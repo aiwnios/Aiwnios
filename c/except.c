@@ -5,6 +5,7 @@
 #include "aiwn_multic.h"
 #include "aiwn_que.h"
 #include <setjmp.h>
+#include <stdlib.h>
 #include <string.h>
 // See AIWNIOS_enter_try t in except_*.s
 jmp_buf *__enter_try() {
@@ -17,8 +18,12 @@ jmp_buf *__throw(uint64_t code) {
   Fs->except_ch = code;
   CExcept *ex;
   Fs->catch_except = 0;
-  Fs->except_ch = code;
-  QueRem(ex = Fs->except->last);
+  // With no active try, except->last is the sentinel itself: unlinking it
+  // corrupts the queue and copies garbage from the CQue prefix as a jmp_buf.
+  if (Fs->except->last == Fs->except)
+    abort();
+  ex = Fs->except->last;
+  QueRem(ex);
   memcpy(Fs->throw_pad, ex->ctx, sizeof(ex->ctx));
   A_FREE(ex);
   return &(Fs->throw_pad);
@@ -35,9 +40,10 @@ int64_t AIWNIOS_enter_try() {
 }
 
 void AIWNIOS_throw(uint64_t c) {
-  static CHashExport *exp;
+  static _Thread_local CHashExport *exp;
   if (!exp)
     exp = HashFind("throw", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
-  FFI_CALL_TOS_1(exp->val, c);
+  if (exp && exp->val)
+    FFI_CALL_TOS_1(exp->val, c);
   __builtin_unreachable();
 }

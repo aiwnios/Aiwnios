@@ -21,5 +21,9 @@ aiwnios
 HCRT2.BIN
 HCRT2.DBG.Z
 build
+cranelift_backend/target
 Registry.HC.Z
 *.orig
+tests/new/
+tests/stk/
+tests/gui_*/

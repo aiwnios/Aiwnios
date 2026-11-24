@@ -1,3 +1,11 @@
+//Deferred AOT asm global-VALUE immediates: slots are filled by IET_MAIN thunks
+//in LoadPass2, so the deref must be applied afterwards in LoadPass3.
+#define AOT_DEREF_MAX 256
+U8 *aot_deref_site[AOT_DEREF_MAX];
+U8 *aot_deref_slot[AOT_DEREF_MAX];
+I64 aot_deref_width[AOT_DEREF_MAX];
+I64 aot_deref_cnt;
+
 U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
 {
   U8 *src=*_src,*ptr2,*st_ptr;
@@ -74,6 +82,27 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
         case IET_IMM_I64:
 	  WriteProtectMemCpy(ptr2,&i,8);
 	  break;
+        case IET_ASM_IMM32:
+        case IET_ASM_IMM64:
+	  //AOT asm absolute immediate: write the resolved symbol value.
+	  if(etype==IET_ASM_IMM32)
+	    WriteProtectMemCpy(ptr2,&i,4);
+	  else
+	    WriteProtectMemCpy(ptr2,&i,8);
+	  break;
+        case IET_ASM_IMM_DEREF32:
+        case IET_ASM_IMM_DEREF64:
+	  //Defer: i is the slot ADDRESS; its value is set in LoadPass2.
+	  if(aot_deref_cnt<AOT_DEREF_MAX) {
+	    aot_deref_site[aot_deref_cnt]=ptr2;
+	    aot_deref_slot[aot_deref_cnt]=i;
+	    if(etype==IET_ASM_IMM_DEREF32)
+	      aot_deref_width[aot_deref_cnt]=4;
+	    else
+	      aot_deref_width[aot_deref_cnt]=8;
+	    aot_deref_cnt++;
+	  }
+	  break;
 	case IET_REL_RISCV:
 	  i=i-ToI64(ptr2);
 	  low12 = i - (i & ~((1 << 12) - 1));
@@ -106,7 +135,9 @@ U0 SysSymImportsResolve(U8 *st_ptr,I64 ld_flags)
 	Fs->hash_table,HTT_IMPORT_SYS_SYM)) {
     ptr=tmpiss->module_header_entry;
     LoadOneImport(&ptr,tmpiss->module_base,ld_flags);
-    tmpiss->type=HTT_INVALID;
+    // Unlink instead of leaving an HTT_INVALID tombstone: the old pattern
+    // accumulated dead nodes in Fs->hash_table for the whole bootstrap.
+    HashRemDel(tmpiss,Fs->hash_table);
   }
 }
 
@@ -115,6 +146,7 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
   U8 *ptr2,*ptr3,*st_ptr;
   I64 i,j,cnt,etype;
   CHashExport *tmpex=NULL;
+  aot_deref_cnt=0;
   while (etype=*src++) {
     i=*src(U32 *)++;
     st_ptr=src;
@@ -135,6 +167,10 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	SysSymImportsResolve(st_ptr,ld_flags);
 	break;
       case IET_REL_I0...IET_IMM_I64:
+      case IET_ASM_IMM32:
+      case IET_ASM_IMM64:
+      case IET_ASM_IMM_DEREF32:
+      case IET_ASM_IMM_DEREF64:
 	src=st_ptr-5;
 	LoadOneImport(&src,module_base,ld_flags);
 	break;
@@ -197,6 +233,21 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
   }
 }
 
+U0 LoadPass3()
+{//Apply deferred AOT asm global-VALUE immediates after IET_MAIN ran in LoadPass2.
+  I64 j,v;
+  I32 v32;
+  for(j=0;j<aot_deref_cnt;j++) {
+    v=aot_deref_slot[j](I64 *)[0];
+    if(aot_deref_width[j]==4) {
+      v32=v;
+      WriteProtectMemCpy(aot_deref_site[j],&v32,4);
+    } else
+      WriteProtectMemCpy(aot_deref_site[j],&v,8);
+  }
+  aot_deref_cnt=0;
+}
+
 U0 LoadPass2(U8 *src,U8 *module_base,I64)
 {
   U8 *st_ptr;
@@ -214,6 +265,9 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
       case IET_MAIN:
         code=i+module_base;
 	(*code)();
+	//Apply deferred global-VALUE asm immediates now that init thunks ran;
+	//must happen before the thunk that uses the asm block.
+	LoadPass3();
         break;
       case IET_ABS_ADDR:
         src+=sizeof(U64)*i;
@@ -229,6 +283,7 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
     }
   }
 }
+
 
 CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
 {//Load a .BIN file module into memory.

@@ -291,18 +291,20 @@ public U0 Uf(U8 *st)
     if (dbg_info=tmpf->dbg_info) {
       i=dbg_info->body[dbg_info->max_line+1-dbg_info->min_line];
       ptr=dbg_info->body[0];
+//Cranelift pads code chunks with zeros.  The last source line's extent can
+//include that padding, so trim it: otherwise Uf() prints bogus instructions
+//(typically ADD U8 0[rax]) after the final RET.
+      while(i>ptr&&!i[-1]) i--;
       if (IsCmdLineMode) {
-	CDoc *doc;
-	while(ptr<i) {
-          doc=DocNew;
-	  ptr=DisasOpc(doc,ptr);
-	  DocDump(doc);
-	  DocDel(doc);
-          "\n";
-        }
+//Write directly to DocPut: in command-line mode DocPutS short-circuits to
+//PutS2, so no CDoc entries are allocated at all.  DocMax stops the output
+//document from trimming earlier lines as the disassembly grows.
+        DocMax;
+	while(ptr<i)
+	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
       } else {
 	while(ptr<i)
-	  ptr=DisasOpc(DocPut,ptr);
+	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
       }
       "Code Size:%04X\n",i-dbg_info->body[0](U8*);
     } else

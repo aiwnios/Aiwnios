@@ -1,3 +1,5 @@
+extern U0 RpnArenaFreeAll(CCmpCtrl *cc); //Defined in AIWNIOS_PrsExp.HC
+
 CLexFile *LexFilePush(CCmpCtrl *cc)
 {//#include file push.
   CLexFile *res=CAlloc(sizeof(CLexFile));
@@ -64,6 +66,7 @@ U0 CmpCtrlDel(CCmpCtrl *cc)
   Free(cc->cur_str);
   Free(cc->cur_help_idx);
   Free(cc->dollar_buf);
+  RpnArenaFreeAll(cc);
   Free(cc);
 }
 
@@ -110,7 +113,21 @@ I64 LexGetChar(CCmpCtrl *cc)
   CLexFile *tmpf;
   CDoc *doc;
   CDocEntry *doc_e;
-  if (!LBtr(&cc->flags,CCf_USE_LAST_U16)) {
+  // Fast path: almost every character comes straight out of cur_buf_ptr,
+  // but the old code pushed it through a large switch plus doc/include
+  // handling on every call.  Keep the slow path for NUL, put-back, echo,
+  // newline (increments line_num), CH_CURSOR (skipped by the slow path)
+  // and the CH_SHIFT_SPACE rewrite so behaviour is unchanged.
+  I64 use_last=LBtr(&cc->flags,CCf_USE_LAST_U16);
+  if (!use_last && !(cc->opts&OPTF_ECHO)) {
+    U8 *p=cc->cur_buf_ptr;
+    if (p && p[0] && p[0]!=CH_SHIFT_SPACE && p[0]!='\n' && p[0]!=CH_CURSOR) {
+      cc->cur_buf_ptr=p+1;
+      cc->last_U16=p[0];
+      return p[0];
+    }
+  }
+  if (!use_last) {
 lgc_start1:
     if (!(src=cc->cur_buf_ptr++)) {
       cc->cur_buf_ptr=NULL;
@@ -811,24 +828,7 @@ lex_float_start:
 	      goto lex_end;
 	    }
 lex_else:
-	    j=1;
-	    do {
-	      if (ch=LexGetChar(cc)) {
-		if (ch=='#') {
-		  if (!Lex(cc))
-		    goto lex_end;
-		  i=PrsKeyWord(cc);
-		  if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-			i==KW_IFAOT || i==KW_IFJIT)
-		    j++;
-		  else if (i==KW_ENDIF)
-		    j--;
-		}
-	      } else {
-		cc->token=TK_EOF;
-		goto lex_end;
-	      }
-	    } while (j);
+	    if (LexSkipIfBody(cc,1,FALSE)) goto lex_end;
 	    break;
 
 	  case KW_IF:
@@ -863,25 +863,7 @@ lex_if:
 		  j=2;
 		else
 		  j=1;
-		do {
-		  if (ch=LexGetChar(cc)) {
-		    if (ch=='#') {
-		      if (!Lex(cc))
-			goto lex_end;
-		      i=PrsKeyWord(cc);
-		      if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-			    i==KW_IFAOT || i==KW_IFJIT)
-			j++;
-		      else if (i==KW_ENDIF)
-			j--;
-		      else if (i==KW_ELSE && j==1)
-			break;
-		    }
-		  } else {
-		    cc->token=TK_EOF;
-		    goto lex_end;
-		  }
-		} while (j);
+		if (LexSkipIfBody(cc,j,TRUE)) goto lex_end;
 	      }
 	    }
 	    break;
@@ -901,26 +883,7 @@ lex_ifdef:
 	      goto lex_end;
 	    if (cc->hash_entry)
 	      goto lex_cont;
-	    j=1;
-	    do {
-	      if (ch=LexGetChar(cc)) {
-		if (ch=='#') {
-		  if (!Lex(cc))
-		    goto lex_end;
-		  i=PrsKeyWord(cc);
-		  if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-			i==KW_IFAOT || i==KW_IFJIT)
-		    j++;
-		  else if (i==KW_ENDIF)
-		    j--;
-		  else if (i==KW_ELSE && j==1)
-		    break;
-		}
-	      } else {
-		cc->token=TK_EOF;
-		goto lex_end;
-	      }
-	    } while (j);
+	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
 	    break;
 	  case KW_IFNDEF:
 	    if (cc->flags & CCF_IN_IF) {
@@ -938,26 +901,7 @@ lex_ifndef:
 	      goto lex_end;
 	    if (!cc->hash_entry)
 	      goto lex_cont;
-	    j=1;
-	    do {
-	      if (ch=LexGetChar(cc)) {
-		if (ch=='#') {
-		  if (!Lex(cc))
-		    goto lex_end;
-		  i=PrsKeyWord(cc);
-		  if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-			i==KW_IFAOT || i==KW_IFJIT)
-		    j++;
-		  else if (i==KW_ENDIF)
-		    j--;
-		  else if (i==KW_ELSE && j==1)
-		    break;
-		}
-	      } else {
-		cc->token=TK_EOF;
-		goto lex_end;
-	      }
-	    } while (j);
+	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
 	    break;
 	  case KW_IFAOT:
 	    if (cc->flags & CCF_IN_IF) {
@@ -967,26 +911,7 @@ lex_ifndef:
 lex_ifaot:
 	    if (cc->flags & CCF_AOT_COMPILE)
 	      goto lex_cont;
-	    j=1;
-	    do {
-	      if (ch=LexGetChar(cc)) {
-		if (ch=='#') {
-		  if (!Lex(cc))
-		    goto lex_end;
-		  i=PrsKeyWord(cc);
-		  if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-			i==KW_IFAOT || i==KW_IFJIT)
-		    j++;
-		  else if (i==KW_ENDIF)
-		    j--;
-		  else if (i==KW_ELSE && j==1)
-		    break;
-		}
-	      } else {
-		cc->token=TK_EOF;
-		goto lex_end;
-	      }
-	    } while (j);
+	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
 	    break;
 	  case KW_IFJIT:
 	    if (cc->flags & CCF_IN_IF) {
@@ -996,26 +921,7 @@ lex_ifaot:
 lex_ifjit:
 	    if (!(cc->flags & CCF_AOT_COMPILE))
 	      goto lex_cont;
-	    j=1;
-	    do {
-	      if (ch=LexGetChar(cc)) {
-		if (ch=='#') {
-		  if (!Lex(cc))
-		    goto lex_end;
-		  i=PrsKeyWord(cc);
-		  if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-			i==KW_IFAOT || i==KW_IFJIT)
-		    j++;
-		  else if (i==KW_ENDIF)
-		    j--;
-		  else if (i==KW_ELSE && j==1)
-		    break;
-		}
-	      } else {
-		cc->token=TK_EOF;
-		goto lex_end;
-	      }
-	    } while (j);
+	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
 	    break;
 	  case KW_ENDIF:
 	    if (cc->flags & CCF_IN_IF) {

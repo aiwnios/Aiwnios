@@ -5,7 +5,6 @@
 #include "c/aiwn_mem.h"
 #include "c/aiwn_multic.h"
 #if !defined(__EMSCRIPTEN__)
-#  include <SDL.h>
 #else
 #  include "aiwn_bytecode.h"
 #  include <SDL2/SDL.h>
@@ -31,7 +30,62 @@
 #      include <sys/param.h>
 #      include <sys/tls.h>
 #    else
-#      include <ucontext.h>
+#ifndef __USE_GNU
+#define __USE_GNU
+#endif
+#      include <sys/ucontext.h>
+#ifndef REG_R8
+enum
+{
+  REG_R8 = 0,
+# define REG_R8		REG_R8
+  REG_R9,
+# define REG_R9		REG_R9
+  REG_R10,
+# define REG_R10	REG_R10
+  REG_R11,
+# define REG_R11	REG_R11
+  REG_R12,
+# define REG_R12	REG_R12
+  REG_R13,
+# define REG_R13	REG_R13
+  REG_R14,
+# define REG_R14	REG_R14
+  REG_R15,
+# define REG_R15	REG_R15
+  REG_RDI,
+# define REG_RDI	REG_RDI
+  REG_RSI,
+# define REG_RSI	REG_RSI
+  REG_RBP,
+# define REG_RBP	REG_RBP
+  REG_RBX,
+# define REG_RBX	REG_RBX
+  REG_RDX,
+# define REG_RDX	REG_RDX
+  REG_RAX,
+# define REG_RAX	REG_RAX
+  REG_RCX,
+# define REG_RCX	REG_RCX
+  REG_RSP,
+# define REG_RSP	REG_RSP
+  REG_RIP,
+# define REG_RIP	REG_RIP
+  REG_EFL,
+# define REG_EFL	REG_EFL
+  REG_CSGSFS,		/* Actually short cs, gs, fs, __pad0.  */
+# define REG_CSGSFS	REG_CSGSFS
+  REG_ERR,
+# define REG_ERR	REG_ERR
+  REG_TRAPNO,
+# define REG_TRAPNO	REG_TRAPNO
+  REG_OLDMASK,
+# define REG_OLDMASK	REG_OLDMASK
+  REG_CR2
+# define REG_CR2	REG_CR2
+};
+#endif
+
 #    endif
 #    if __FreeBSD__ + __NetBSD__ > 0
 #      include <machine/sysarch.h>
@@ -45,6 +99,7 @@
 #      error Compiler too old (should never happen)
 #    endif
 #  endif
+
 /****************************************************************
  * The Windows TIB has an ULONG[31] array at offset %gs:0x80
  * This array's size is 0x80, which gives us plenty of space
@@ -386,7 +441,7 @@ static void *threadrt(void *_pair) {
   Fs = calloc(sizeof *Fs, 1);
   VFsThrdInit();
   TaskInit(Fs, NULL, 0);
-  Fs->hash_table->next = pair->parent_table;
+  HashTableChain(Fs->hash_table, pair->parent_table);
   SetHolyGs(pair->gs);
   void (*fp)();
   fp = pair->fp;
@@ -401,6 +456,8 @@ static _Atomic(pid_t) which_interupt;
 #    endif
 
 void InteruptCore(int64_t core) {
+  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
+    return;
 #    ifndef POOP_TLS
   pthread_kill(cores[core].pt, SIGUSR1);
 #    else
@@ -513,9 +570,13 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     parent_table = Fs->hash_table;
   CorePair *ptr = calloc(1, sizeof *ptr);
   ptr->fp = fp, ptr->gs = gs, ptr->num = core, ptr->parent_table = parent_table;
+  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores)) {
+    free(ptr);
+    return;
+  }
+  snprintf(ptr->name, sizeof ptr->name, "Seth(Core%" PRIu64 ")", core);
   CCPU *c = &cores[core];
   pthread_create(&c->pt, 0, threadrt, ptr);
-  snprintf(ptr->name, sizeof ptr->name, "Seth(Core%" PRIu64 ")", core);
 #    ifdef __APPLE__
   pthread_cond_init(&c->wake_cond, NULL);
 #    endif
@@ -564,15 +625,17 @@ void MPSleepHP(int64_t ns) {
 }
 
 void MPAwake(int64_t core) {
+  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
+    return;
   LBts(&cores[core].no_sleep, 0);
   if (Bt(&cores[core].wake_futex, 0)) {
 #    if defined(__OpenBSD__)
-    futex(&cores[core_num].wake_futex, FUTEX_WAKE, 1, NULL, NULL);
+    futex(&cores[core].wake_futex, FUTEX_WAKE, 1, NULL, NULL);
 #    elif defined(__linux__)
     syscall(SYS_futex, &cores[core].wake_futex, FUTEX_WAKE, 1, NULL, NULL, 0);
 #    elif defined(__NetBSD__)
-    syscall(SYS___futex, &cores[core_num].wake_futex, FUTEX_WAKE, 1, NULL, NULL,
-            0, 0);
+    syscall(SYS___futex, &cores[core].wake_futex, FUTEX_WAKE, 1, NULL, NULL, 0,
+            0);
 #    elif defined(__FreeBSD__)
     _umtx_op(&cores[core].wake_futex, UMTX_OP_WAKE, 1, NULL, NULL);
 #    elif defined(__APPLE__)
@@ -586,6 +649,8 @@ void MPAwake(int64_t core) {
   }
 }
 void __ShutdownCore(int core) {
+  if (core < 0 || core >= (int) (sizeof cores / sizeof *cores))
+    return;
 #    ifndef POOP_TLS
   pthread_kill(cores[core].pt, SIGUSR2);
 #    else
@@ -597,8 +662,10 @@ void __ShutdownCore(int core) {
 
 // Freq in microseconds
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
+  if (c < 0 || c >= (int) (sizeof cores / sizeof *cores))
+    return;
   if (!fp) {
-    struct itimerval none;
+    struct itimerval none = {0};
     none.it_value.tv_sec = 0;
     none.it_value.tv_usec = 0;
     setitimer(ITIMER_PROF, &none, NULL);
@@ -653,6 +720,8 @@ int64_t GetTicksHP() {
   return (t.QuadPart - start.QuadPart) * 1e6 / freq.QuadPart;
 }
 void SpawnCore(void *fp, void *gs, int64_t core) {
+  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
+    return;
   CHashTable *parent_table = 0;
   if (Fs)
     parent_table = Fs->hash_table;
@@ -675,7 +744,8 @@ void MPSleepHP(int64_t us) {
 // Dont make this static,used for miscWIN.s
 void ForceYield0() {
   CHashExport *y = HashFind("Yield", glbl_table, HTT_EXPORT_SYS_SYM, 1);
-  FFI_CALL_TOS_0(y->val);
+  if (y)
+    FFI_CALL_TOS_0(y->val);
 }
 
 void InteruptCore(int64_t core) {

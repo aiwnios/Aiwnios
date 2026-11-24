@@ -81,8 +81,11 @@ static void lzw_init(struct lzw_state *state) {
 int64_t lzw_decompress(const uint8_t *src, size_t slen, uint8_t *dest,
                        size_t dlen) {
   static struct lzw_state _state, *state = &_state;
-  if (!state->was_init)
-    lzw_init(state);
+  // The only caller (window icon) decompresses a complete buffer on every
+  // call.  The old persistent static state left rptr at EOF after the first
+  // call, so redraws returned 0 without touching dest (uninitialized pixels).
+  // Reinitialize per complete buffer; also makes concurrent callers safe.
+  lzw_init(state);
 
   // Keep local copies so that we can exit and continue without losing bits.
   uint32_t bitres = state->bitres;

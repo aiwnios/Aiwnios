@@ -4,6 +4,9 @@ cmake_minimum_required(VERSION 3.13 FATAL_ERROR)
 
 option(BUILD_HCRT "Build kernel" ON)
 option(USE_BYTECODE "Use bytecode" OFF)
+# Bootstrap under the fault handler (`aiwnios -db`) so a crash prints a
+# backtrace rather than dying silently.  OFF gives the plain `aiwnios -b`.
+option(AIWN_BOOT_DEBUG "Run the bootstrap with -db" ON)
 if (DEFINED EMSCRIPTEN)
 	set (USE_BYTECODE ON)
 	set(BUILD_HCRT OFF)
@@ -57,17 +60,13 @@ set_target_properties(aiwnios
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 
-if(NOT DEFINED EMSCRIPTEN)
 find_package(SDL2 REQUIRED)
 if (NOT SDL2_FOUND)
   message(FATAL_ERROR "Please install SDL2")
 endif ()
 target_include_directories(aiwnios PUBLIC ${SDL2_INCLUDE_DIRS})
 
-if (ARCH STREQUAL arm64)
-  target_link_directories(aiwnios PUBLIC /usr/local/lib)
-  target_link_libraries(aiwnios PRIVATE SDL2::SDL2)
-elseif (ARCH STREQUAL x86_64)
+if (ARCH STREQUAL x86_64)
   if (NOT WIN32)
     if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
       target_link_directories(aiwnios PUBLIC /usr/local/lib)
@@ -77,21 +76,13 @@ elseif (ARCH STREQUAL x86_64)
     #please dont change this
     target_link_libraries(aiwnios PRIVATE SDL2::SDL2-static)
   endif ()
+else ()
+  message(FATAL_ERROR "kys")
 endif ()
-else()
-target_link_options(aiwnios PRIVATE 
-        "-sUSE_SDL=2"
-        "-sWASM=1"
-        "-sALLOW_MEMORY_GROWTH=1"
-        "-sMEMORY_GROWTH_GEOMETRIC_STEP=1"
-        "-sSINGLE_FILE=1"
-        "-lidbfs.js"
-		-Wl,--export-all		
-        --embed-file ${CMAKE_CURRENT_SOURCE_DIR}/wasmStage@/
-)
-endif()
 
 add_subdirectory(vendor)
+
+target_compile_options(aiwnios PRIVATE -g3 )#-Dnullptr=NULL -D_Thread_local=__thread --save-temps --useComputedGoto)
 
 if (CMAKE_BUILD_TYPE STREQUAL "MinSizeRel"
     OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
@@ -122,26 +113,44 @@ endif ()
 if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
   target_link_libraries(aiwnios PRIVATE procstat)
 endif ()
+# `numa` is Linux-only; the C code guards every NUMA call with __linux__.
 target_link_libraries(aiwnios PRIVATE m)
+if (NOT WIN32)
+  target_link_libraries(aiwnios PRIVATE numa)
+endif ()
 
 if (WIN32)
-  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt -static)
+  # Rust's windows-gnu std additionally pulls in the registry/user-profile
+  # APIs, on top of the system libs the C side already needs.
+  # `synchronization` provides WaitOnAddress/WakeByAddress* used by Rust std.
+  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 userenv synchronization -static)
 else()
   target_link_libraries(aiwnios PRIVATE pthread)
-  if (ARCH STREQUAL "riscv64")
-    target_link_libraries(aiwnios PRIVATE SDL2)
-  endif ()
 endif()
 
-if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN)
+# The bootstrap steps run the freshly built compiler.  When cross-compiling a
+# Windows binary on a non-Windows host they must go through an emulator (wine).
+# Set -DAIWN_SKIP_BOOTSTRAP=ON to build only aiwnios.exe (useful while porting).
+option(AIWN_SKIP_BOOTSTRAP "Skip the HCRT2.BIN / Registry.HC.Z bootstrap targets" OFF)
+if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
   set(USE_WINE NO)
-  if ((NOT CMAKE_SYSTEM MATCHES Windows) AND WIN32)
+  if (WIN32 AND NOT CMAKE_HOST_SYSTEM_NAME STREQUAL "Windows")
+    find_program(WINE_EXECUTABLE wine REQUIRED)
     set(USE_WINE YES)
   endif ()
 
-  set(BUILD_CMD aiwnios -b)
+  # `-db` runs the bootstrap under the fault handler (-d lets an external
+  # debugger own faults), so a crash prints a backtrace instead of dying
+  # silently.  Set -DAIWN_BOOT_DEBUG=OFF to go back to plain `-b`.
+  set(BOOT_FLAGS -db)
+  if (NOT AIWN_BOOT_DEBUG)
+    set(BOOT_FLAGS -b)
+  endif ()
+  set(BUILD_CMD aiwnios ${BOOT_FLAGS})
+  set(REGISTRY_CMD aiwnios -c FreshOnce.HC)
   if (USE_WINE)
-    list(PREPEND BUILD_CMD wine64)
+    list(PREPEND BUILD_CMD "${WINE_EXECUTABLE}")
+    list(PREPEND REGISTRY_CMD "${WINE_EXECUTABLE}")
   endif ()
   add_custom_target(HCRT2.BIN
     ALL
@@ -151,7 +160,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN)
   )
   add_custom_target(Registry.HC.Z
     ALL
-    COMMAND aiwnios -c FreshOnce.HC
+    COMMAND ${REGISTRY_CMD}
     DEPENDS HCRT2.BIN aiwnios
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
   )
@@ -164,120 +173,5 @@ endif ()
 
 add_subdirectory(misc)
 
-#
-# Install section
-#
-if(NOT WIN32)
-  #Nroot here,CMAKE_INSTALL_PREFIX on windows has a C:/..... (So it gets combined with cwd to somethinf like)
-  #  C:/dsdasd/C:/foofie
-  set(CPACK_PACKAGING_INSTALL_PREFIX ${CMAKE_INSTALL_PREFIX})
-endif()
-
-
-set (CPACK_PACKAGE_VERSION_MAJOR 0)
-set (CPACK_PACKAGE_VERSION_MINOR 9)
-set (CPACK_PACKAGE_VERSION_PATCH 0)
-set (AIWNIOS_VERSION "${CPACK_PACKAGE_VERSION_MAJOR}.${CPACK_PACKAGE_VERSION_MINOR}.${CPACK_PACKAGE_VERSION_PATCH}")
-
-# FreeBSD
-set (CPACK_FREEBSD_PACKAGE_NAME "aiwnios")
-set (CPACK_FREEBSD_PACKAGE_COMMENT "A HolyC Compiler/Runtime for FreeBSD,Linux and Windows.")
-set (CPACK_FREEBSD_PACKAGE_DESCRIPTION "A HolyC Compiler/Runtime for FreeBSD,Linux and Windows.")
-set (CPACK_FREEBSD_PACKAGE_WWW "Coming soon!")
-set (CPACK_FREEBSD_PACKAGE_LICENSE "BSD-3 clause")
-set (CPACK_FREEBSD_PACKAGE_MAINTAINER "nrootconauto@gmail.com")
-set (CPACK_FREEBSD_PACKAGE_ORIGIN "devel/aiwnios")
-set (CPACK_FREEBSD_PACKAGE_DEPS "devel/sdl20")
-
-# Debian
-set (CPACK_DEBIAN_PACKAGE_PRIORITY "standard")
-set (CPACK_DEBIAN_PACKAGE_SECTION "devel")
-set (CPACK_DEBIAN_PACKAGE_DESCRIPTION "A HolyC Compiler/Runtime for Linux,Windows and FreeBSD")
-set (CPACK_DEBIAN_PACKAGE_MAINTAINER "nrootconauto@gmail.com")
-set (CPACK_DEBIAN_PACKAGE_DEPENDS "libsdl2-2.0-0")
-set (CPACK_DEBIAN_PACKAGE_VERSION "${AIWNIOS_VERSION}")
-
-#Windows
-if(WIN32)
-  set(CPACK_NSIS_IGNORE_LICENSE_PAGE 1)
-  set(CPACK_NSIS_CREATE_ICONS_EXTRA
-    "CreateShortCut '$SMPROGRAMS\\\\$STARTMENU_FOLDER\\\\Aiwnios.lnk' '$INSTDIR\\\\bin\\\\aiwnios.exe' '' '$INSTDIR\\\\logo.ico' \n \
-    CreateShortCut '$SMPROGRAMS\\\\$STARTMENU_FOLDER\\\\AiwniosFreshEnviroment.lnk' '$INSTDIR\\\\bin\\\\aiwnios.exe' '-n' 	'$INSTDIR\\\\logo.ico'"
-  )
-  set(CPACK_NSIS_DELETE_ICONS_EXTRA
-    "Delete '$SMPROGRAMS\\\\$START_MENU\\\\Aiwnios.lnk' \n \
-    Delete '$SMPROGRAMS\\\\$START_MENU\\\\AiwniosFreshEnviroment.lnk'")
- set(CPACK_NSIS_EXTRA_INSTALL_COMMANDS " 
-   SetRegView 64
-   WriteRegStr HKLM 'SOFTWARE\\\\Aiwnios' 'InstallAt' '$INSTDIR\\\\T_Template' #Dont use T(use T_Template),I will commit in the future to check permisions
-   SetRegView Default
-                ")
- set(CPACK_NSIS_EXTRA_UNINSTALL_COMMANDS " 
-    SetRegView 64
-    DeleteRegKey HKLM 'SOFTWARE\\\\Aiwnios'
-    SetRegView Default
-    ")
- #set (CPACK_NSIS_MUI_WELCOMEFINISHPAGE_BITMAP "${CMAKE_CURRENT_SOURCE_DIR}/Install.bmp")
- #set (CPACK_NSIS_MUI_UNWELCOMEFINISHPAGE_BITMAP "${CMAKE_CURRENT_SOURCE_DIR}/Uninstall.bmp")
- set (CPACK_NSIS_BRANDING_TEXT "")
-endif()
-include (CPack)
-
-set(
-  TEMPLATE_FILES
-  HSNotes.DD
-  AfterEgypt
-  Doc
-  Apps
-  AiwniosHelp
-  Src
-  God/Vocab.DD
-  PersonalMenu.DD
-  HCRT2.BIN
-  HCRT2.DBG.Z
-  Demo
-  misc/Bible.TXT.Z
-  Src/ACDefs.DATA
-  Src/ACWords.DATA
-)
-
-if(NOT WIN32)
-  install(PROGRAMS aiwnios TYPE BIN)
-  install(FILES img/aiwnios.png DESTINATION share/icons)
-  install(FILES aiwnios.desktop DESTINATION share/applications)
-  foreach(F IN LISTS TEMPLATE_FILES)
-    if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${F}")
-      install(
-        DIRECTORY 
-        "${CMAKE_CURRENT_SOURCE_DIR}/${F}"
-        DESTINATION share/aiwnios
-      )
-    else()
-       install (
-         FILES
-          "${CMAKE_CURRENT_SOURCE_DIR}/${F}"
-         DESTINATION share/aiwnios
-       )
-    endif()
-  endforeach()
-else()
-  install(PROGRAMS aiwnios.exe TYPE BIN)
-  install (FILES "${CMAKE_CURRENT_SOURCE_DIR}/img/logo.ico" DESTINATION .)
-  foreach(F IN LISTS TEMPLATE_FILES)
-    if(IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${F}")
-      install(
-        DIRECTORY 
-        "${CMAKE_CURRENT_SOURCE_DIR}/${F}"
-        DESTINATION T_Template
-      )
-     else()
-       install (
-         FILES
-         "${CMAKE_CURRENT_SOURCE_DIR}/${F}"
-         DESTINATION T_Template
-       )
-     endif()
-   endforeach()     
-endif()
 
 # vim: set expandtab ts=2 sw=2 :

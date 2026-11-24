@@ -162,7 +162,6 @@ static int64_t K2SC(char ch) {
 
 #  if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) ||      \
       defined(__OpenBSD__) || defined(__NetBSD__)
-#    include <SDL.h>
 #    include <sys/ioctl.h>
 #    include <termios.h>
 #    include <unistd.h>

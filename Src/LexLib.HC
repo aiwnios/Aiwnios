@@ -1,3 +1,31 @@
+// Skip a false #if body up to its matching #else/#endif.  `j` is the initial
+// nesting depth (2 when the skipped token itself opened a nested #if);
+// break_on_else distinguishes the plain #else skip from conditional bodies.
+// Returns TRUE when input ended (cc->token set to TK_EOF): caller goes lex_end.
+Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else)
+{
+  I64 ch,i;
+  do {
+    if (ch=LexGetChar(cc)) {
+      if (ch=='#') {
+        if (!Lex(cc)) return TRUE;
+        i=PrsKeyWord(cc);
+        if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
+            i==KW_IFAOT || i==KW_IFJIT)
+          j++;
+        else if (i==KW_ENDIF)
+          j--;
+        else if (break_on_else && i==KW_ELSE && j==1)
+          return FALSE;
+      }
+    } else {
+      cc->token=TK_EOF;
+      return TRUE;
+    }
+  } while (j);
+  return FALSE;
+}
+
 U0 LexBackupLastChar(CCmpCtrl *cc)
 {
   CLexFile *tmpf=cc->lex_include_stk;

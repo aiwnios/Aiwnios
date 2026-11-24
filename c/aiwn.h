@@ -21,14 +21,9 @@ struct CTask;
 extern int64_t sdl_window_grab_enable;
 
 struct CCmpCtrl;
-struct CRPN;
-struct CHashClass;
 struct CHashClass;
 struct CCodeCtrl;
-struct CHashFun;
 struct CCodeMisc;
-
-struct CHashTable;
 int64_t IsValidPtr(char *chk);
 void InteruptCore(int64_t core);
 // Sets how many bytes before function start a symbol starts at

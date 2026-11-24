@@ -39,7 +39,7 @@ void TaskInit(CTask *task, void *addr, int64_t stk_sz) {
       (void *)(-0x10 & (int64_t)(task->stack + MSize(task->stack))));
 #endif
   QueIns(except, task->except);
-  task->hash_table = HashTableNew(1 << 10, task);
+  task->hash_table = HashTableNew();
   if (Fs && Fs != task)
-    task->hash_table->next = Fs->hash_table;
+    HashTableChain(task->hash_table, Fs->hash_table);
 }

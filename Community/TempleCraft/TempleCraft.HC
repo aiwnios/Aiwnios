@@ -715,7 +715,7 @@ U0 WorldInteract(I64 y, I64 x)
     {
     BLOCKINTERACT:
       U8 id = map[y][x].id;
-      switch(id)
+      switch(id)
       { 
       default:
         break;
@@ -1119,7 +1119,7 @@ U0 DrawIt(CTask *task,CDC *dc)
       }
       //Fix for very specific case where the bg block above the player
       //Will overlap the player's head( render that block ahead of time)
-      if( j==hy && i ==hx && IsValid(j-1,i))
+      if( j==hy && i ==hx && IsValid(j-1,i))
       {
        
         //if(map[j-1][i].id)
@@ -1198,7 +1198,7 @@ U0 DrawIt(CTask *task,CDC *dc)
       Render the player body again for the
       line above so it doesn't clip
       */
-      if(j==hy-1&& i =hx 
+      if(j==hy-1&& i ==hx 
       && human.pos.x % 1 < 0.5)
       {
          if(GODMODE)

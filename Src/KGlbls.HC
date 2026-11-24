@@ -6,6 +6,11 @@ CTask *sys_macro_task;
 CDoc *sys_clip_doc;
 
 CTask *adam_task,*sys_focus_task;
+
+//Scratch: defined-symbol name in an inline-asm operand, captured by the
+//expression parser and consumed by PrsAsmImm (by value; no C FFI, no hash-list
+//insertion).  See Src/AsmX64.HC / AIWNIOS_PrsExp.HC.
+U8 aiwn_asm_sym_name[64];
 I64 sys_num_spawned_tasks;
 
 CTask *sys_winmgr_task,*sys_task_being_scrn_updated;

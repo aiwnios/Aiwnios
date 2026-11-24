@@ -32,6 +32,8 @@ extern CD3I32 *LexD3I32(CCmpCtrl *cc,CD3I32 *p);
 extern U0 LexExcept(CCmpCtrl *cc,U8 *str=NULL);
 extern I64 LexExpression(CCmpCtrl *cc);
 extern U8 *LexExpression2Bin(CCmpCtrl *cc,I64 *_type=NULL);
+extern U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL);
+Bool lex_fold_hit;
 extern F64 LexExpressionF64(CCmpCtrl *cc);
 extern I64 LexExpressionI64(CCmpCtrl *cc);
 extern U8 *LexExtStr(CCmpCtrl *cc,I64 *_size=NULL,Bool lex_next=TRUE);

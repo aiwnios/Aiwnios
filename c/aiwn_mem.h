@@ -18,6 +18,9 @@ typedef struct CTask {
 
 struct CHashTable;
 struct CMemUnused;
+#if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+typedef struct CSlab CSlab;
+#endif
 #define HClF_LOCKED        1
 #define MEM_HEAP_HASH_SIZE 1024
 #define MEM_PAG_BITS       (12)
@@ -54,6 +57,11 @@ typedef struct CMemBlk {
   void *rx;
   void *rw;
   int64_t shm_pag;
+#else
+#  if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+  void *slab;       // Backing CSlab (NULL means legacy mmap/calloc block)
+  int64_t order;    // Buddy order; free chunks store pags = -(order+1)
+#  endif
 #endif
 } CMemBlk;
 typedef struct __attribute__((packed)) CMemUnused {
@@ -75,13 +83,9 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t);
 void __AIWNIOS_Free(void *ptr);
 char *__AIWNIOS_StrDup(char *str, void *t);
 
-char *__AIWNIOS_StrDup(char *str, void *t);
 void HeapCtrlDel(CHeapCtrl *ct);
 CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t code_heap);
-void *__AIWNIOS_CAlloc(int64_t cnt, void *t);
 int64_t MSize(void *ptr);
-void __AIWNIOS_Free(void *ptr);
-void *__AIWNIOS_MAlloc(int64_t cnt, void *t);
 
 int SetWriteNP(int);
 // Returns good region if good,else NULL and after is set how many bytes OOB

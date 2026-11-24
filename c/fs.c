@@ -73,13 +73,14 @@ _Thread_local char thrd_pwd[0x200];
 _Thread_local char thrd_drv;
 
 static char *__VFsFileNameAbs(char *name) {
-  char ret[0x200], *cur;
-  cur = StPCpy(ret, mount_points[toupper(thrd_drv) - 'A']);
-  cur = StPCpy(cur, thrd_pwd);
-  if (name) {
-    cur = StPCpy(cur, "/");
-    cur = StPCpy(cur, name);
-  }
+  int di = toupper((unsigned char)thrd_drv) - 'A';
+  if (di < 0 || di > 'z' - 'a')
+    di = 0;
+  char ret[0x200];
+  int n = snprintf(ret, sizeof ret, "%s%s%s%s", mount_points[di], thrd_pwd,
+                   name ? "/" : "", name ? name : "");
+  if (n < 0 || n >= (int)sizeof ret)
+    return NULL; // path does not fit; never overflow the fixed buffer
   return strdup(ret);
 }
 
@@ -96,7 +97,8 @@ static int __FIsDir(char *path) {
   return PathIsDirectoryA(path);
 #else
   struct stat s;
-  stat(path, &s);
+  if (stat(path, &s))
+    return 0;
   return S_ISDIR(s.st_mode);
 #endif
 }
@@ -109,18 +111,32 @@ char *FileRead(char *fn, int64_t *sz) {
     return A_CALLOC(8, 0);
   }
   struct stat st;
-  fstat(fd, &st);
-  char *ret = A_MALLOC(st.st_size + 1, NULL);
-  if (!ret) {
+  // Keep the caller's "missing file" contract (8 zero bytes, sz=0), but do
+  // not trust fstat or assume one read() fills the buffer.
+  if (fstat(fd, &st) || st.st_size < 0 || st.st_size > (1ll << 32)) {
+    close(fd);
     if (sz)
       *sz = 0;
     return A_CALLOC(8, 0);
   }
-  read(fd, ret, st.st_size);
-  ret[st.st_size] = 0;
+  char *ret = A_MALLOC(st.st_size + 1, NULL);
+  if (!ret) {
+    close(fd);
+    if (sz)
+      *sz = 0;
+    return A_CALLOC(8, 0);
+  }
+  int64_t got = 0;
+  while (got < st.st_size) {
+    ssize_t r = read(fd, ret + got, st.st_size - got);
+    if (r <= 0)
+      break;
+    got += r;
+  }
   close(fd);
+  ret[got] = 0;
   if (sz)
-    *sz = st.st_size;
+    *sz = got;
   return ret;
 }
 
@@ -143,6 +159,7 @@ static bool VFsCd(char *to, bool make) {
     mkdir(to, 0700);
     goto success;
   }
+  free(to);
   return false;
 success:
   free(to);
@@ -201,7 +218,8 @@ int64_t VFsDel(char *p) {
 int64_t VFsUnixTime(char *name) {
   char *fn = __VFsFileNameAbs(name);
   struct stat s;
-  stat(fn, &s);
+  if (!fn || stat(fn, &s))
+    s.st_mtime = 0;
   free(fn);
   return s.st_mtime;
 }
@@ -288,8 +306,11 @@ char **VFsDir(void) {
 char **VFsDir(void) {
   int64_t sz;
   char **ret;
-  char *fn = __VFsFileNameAbs(""), *end_fn = fn + strlen(fn);
-  while (*--end_fn == '/')
+  char *fn = __VFsFileNameAbs("");
+  if (!fn)
+    return A_CALLOC(8, 0);
+  char *end_fn = fn + strlen(fn);
+  while (end_fn > fn && *--end_fn == '/')
     *end_fn = 0;
   DIR *dir = opendir(fn);
   if (!dir) {
@@ -381,7 +402,9 @@ int64_t VFsFileRead(char *name, int64_t *len) {
       *len = 0;
     return 0;
   }
-  return (int64_t)FileRead(name, len);
+  int64_t res = (int64_t)FileRead(name, len);
+  free(name);
+  return res;
 }
 
 int VFsFileExists(char *path) {
@@ -394,10 +417,11 @@ int VFsFileExists(char *path) {
 }
 
 int VFsMountDrive(char let, char *path) {
-  int idx = toupper(let) - 'A';
-  char *p = StPCpy(mount_points[idx], path);
-  strcpy(p, "/");
-  return 1;
+  int idx = toupper((unsigned char)let) - 'A';
+  if (idx < 0 || idx > 'z' - 'a')
+    return 0;
+  int n = snprintf(mount_points[idx], sizeof mount_points[idx], "%s/", path);
+  return n >= 0 && n < (int)sizeof mount_points[idx];
 }
 
 int64_t VFsFBlkRead(void *d, int64_t sz, int f) {
@@ -423,13 +447,13 @@ int64_t VFsTrunc(char *fn, int64_t sz) {
   int fail = truncate(fn, sz);
   free(fn);
   FS_SYNC();
-  return 1;
+  return fail != -1;
 }
 
 void VFsSetPwd(char *pwd) {
   if (!pwd)
     pwd = "/";
-  strcpy(thrd_pwd, pwd);
+  snprintf(thrd_pwd, sizeof thrd_pwd, "%s", pwd);
 }
 
 int64_t VFsDirMk(char *f) {
@@ -492,7 +516,7 @@ static void CopyDir(char *dst, char *src) {
 
 static int __FIsNewer(char const *fn, char const *fn2) {
 #ifndef _WIN64
-  struct stat s, s2;
+  struct stat s = {0}, s2 = {0};
   stat(fn, &s), stat(fn2, &s2);
   int64_t r = mktime(localtime(&s.st_ctime)),
           r2 = mktime(localtime(&s2.st_ctime));

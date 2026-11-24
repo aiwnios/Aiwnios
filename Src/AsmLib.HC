@@ -2,18 +2,25 @@ U0 AOTStoreCodeU8(CCmpCtrl *cc,U8 b)
 {
   CAOTCtrl *aotc=cc->aotc;
   I64 i=aotc->rip>>AOT_BIN_BLK_BITS;
-  CAOTBinBlk *tmpbin=aotc->bin;
-  while (i--)
-    if (!(tmpbin=tmpbin->next)) {
-      i=aotc->rip>>AOT_BIN_BLK_BITS+1;
-      tmpbin=&aotc->bin;
-      while (i--) {
-	if (!tmpbin->next)
-	  tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
-	tmpbin=tmpbin->next;
+  CAOTBinBlk *tmpbin;
+  if(aotc->last_bin && aotc->last_bin_idx==i)
+    tmpbin=aotc->last_bin;
+  else {
+    tmpbin=aotc->bin;
+    while (i--)
+      if (!(tmpbin=tmpbin->next)) {
+        i=aotc->rip>>AOT_BIN_BLK_BITS+1;
+        tmpbin=&aotc->bin;
+        while (i--) {
+          if (!tmpbin->next)
+            tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
+          tmpbin=tmpbin->next;
+        }
+        break;
       }
-      break;
-    }
+    aotc->last_bin=tmpbin;
+    aotc->last_bin_idx=aotc->rip>>AOT_BIN_BLK_BITS;
+  }
   tmpbin->body[aotc->rip++ & (AOT_BIN_BLK_SIZE-1)]=b;
   if (aotc->lst) {
     if (aotc->lst_col>=24) {
@@ -103,21 +110,38 @@ U0 AOTStoreCodeU64(CCmpCtrl *cc,U64 q)
   }
 }
 
+// Find the AOT block holding `rip`, using the shared last-block cache.
+// The random-access writers used to walk the block list from the head for
+// every single byte (O(n^2) over the code blob); FillInShortCalls patches four
+// bytes per short call, so this was the dominant bootstrap hotspot.
+CAOTBinBlk *AOTBlkForRip(CCmpCtrl *cc,I64 rip)
+{
+  CAOTCtrl *aotc=cc->aotc;
+  CAOTBinBlk *tmpbin;
+  I64 i,idx=rip>>AOT_BIN_BLK_BITS;
+  if(aotc->last_bin && aotc->last_bin_idx==idx)
+    return aotc->last_bin;
+  tmpbin=&aotc->bin;
+  i=idx+1; // &bin is one step before block 0
+  while(i--) {
+    if(!tmpbin->next) {
+      tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
+      tmpbin->next->next=NULL;
+    }
+    tmpbin=tmpbin->next;
+  }
+  aotc->last_bin=tmpbin;
+  aotc->last_bin_idx=idx;
+  return tmpbin;
+}
+
 U0 AOTStoreCodeU8At(CCmpCtrl *cc,I64 rip,...)
 {
   CAOTCtrl *aotc=cc->aotc;
   CAOTBinBlk *tmpbin;
-  I64 i,j;
+  I64 j;
   for (j=0;j<argc;j++) {
-    i=rip>>AOT_BIN_BLK_BITS+1;
-    tmpbin=&aotc->bin;
-    while (i--) {
-      if (!tmpbin->next) {
-	tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
-	tmpbin->next->next=NULL;
-      }
-      tmpbin=tmpbin->next;
-    }
+    tmpbin=AOTBlkForRip(cc,rip);
     tmpbin->body[rip++ & (AOT_BIN_BLK_SIZE-1)]=argv[j];
   }
   if (rip>aotc->num_bin_U8s)
@@ -127,17 +151,9 @@ U0 AOTOrBytesU8At(CCmpCtrl *cc,I64 rip,...)
 {
   CAOTCtrl *aotc=cc->aotc;
   CAOTBinBlk *tmpbin;
-  I64 i,j;
+  I64 j;
   for (j=0;j<argc;j++) {
-    i=rip>>AOT_BIN_BLK_BITS+1;
-    tmpbin=&aotc->bin;
-    while (i--) {
-      if (!tmpbin->next) {
-	tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
-	tmpbin->next->next=NULL;
-      }
-      tmpbin=tmpbin->next;
-    }
+    tmpbin=AOTBlkForRip(cc,rip);
     tmpbin->body[rip++ & (AOT_BIN_BLK_SIZE-1)]|=argv[j];
   }
   if (rip>aotc->num_bin_U8s)
@@ -148,19 +164,45 @@ U0 AOTAndBytesU8At(CCmpCtrl *cc,I64 rip,...)
 {
   CAOTCtrl *aotc=cc->aotc;
   CAOTBinBlk *tmpbin;
-  I64 i,j;
+  I64 j;
   for (j=0;j<argc;j++) {
-    i=rip>>AOT_BIN_BLK_BITS+1;
-    tmpbin=&aotc->bin;
-    while (i--) {
-      if (!tmpbin->next) {
-	tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
-	tmpbin->next->next=NULL;
-      }
-      tmpbin=tmpbin->next;
-    }
+    tmpbin=AOTBlkForRip(cc,rip);
     tmpbin->body[rip++ & (AOT_BIN_BLK_SIZE-1)]&=argv[j];
   }
   if (rip>aotc->num_bin_U8s)
     aotc->num_bin_U8s=rip;
+}
+
+// Bulk-append cnt bytes to the AOT blob.  One MemCpy per compiled fragment
+// replaces the old per-byte/per-U64 AOTStoreCode* loops.
+U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 cnt)
+{
+  CAOTCtrl *aotc=cc->aotc;
+  CAOTBinBlk *tmpbin;
+  I64 i,n,off,idx;
+  while (cnt) {
+    off=aotc->rip&(AOT_BIN_BLK_SIZE-1);
+    idx=aotc->rip>>AOT_BIN_BLK_BITS;
+    if (aotc->last_bin && aotc->last_bin_idx==idx)
+      tmpbin=aotc->last_bin;
+    else {
+      tmpbin=aotc->bin;
+      i=idx;
+      while (i--) {
+        if (!tmpbin->next)
+          tmpbin->next=CAlloc(sizeof(CAOTBinBlk));
+        tmpbin=tmpbin->next;
+      }
+      aotc->last_bin=tmpbin;
+      aotc->last_bin_idx=idx;
+    }
+    n=AOT_BIN_BLK_SIZE-off;
+    if (n>cnt) n=cnt;
+    MemCpy(tmpbin->body+off,src,n);
+    src+=n;
+    aotc->rip+=n;
+    cnt-=n;
+  }
+  if (aotc->rip>aotc->num_bin_U8s)
+    aotc->num_bin_U8s=aotc->rip;
 }

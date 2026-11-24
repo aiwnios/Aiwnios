@@ -14,8 +14,12 @@
 #  include <sys/types.h>
 #  include <unistd.h>
 static void InitSock() {
-  // These are not my freind
-  signal(SIGPIPE, SIG_IGN);
+  // These are not my freind -- but installing the handler once is enough.
+  static int done;
+  if (!done) {
+    signal(SIGPIPE, SIG_IGN);
+    done = 1;
+  }
 }
 #else
 #  define _WIN32_WINNT 0x603
@@ -94,20 +98,30 @@ CNetAddr *NetAddrNew(char *host, int64_t port, int64_t ipv) {
   hints.ai_socktype = 0;
   hints.ai_flags = AI_PASSIVE;
   sprintf(buf, "%d", port);
-  getaddrinfo(host, buf, &hints, &ret->ai);
+  if (getaddrinfo(host, buf, &hints, &ret->ai)) {
+    A_FREE(ret);
+    return NULL;
+  }
   return ret;
 }
 
 void NetAddrDel(CNetAddr *addr) {
-  freeaddrinfo(addr->ai);
+  if (!addr)
+    return;
+  if (addr->ai)
+    freeaddrinfo(addr->ai);
   A_FREE(addr);
 }
 
 void NetConnect(int64_t socket, CNetAddr *address) {
+  if (!address || !address->ai)
+    return;
   connect(socket, address->ai->ai_addr, address->ai->ai_addrlen);
 }
 
 void NetBindIn(int64_t socket, CNetAddr *address) {
+  if (!address || !address->ai)
+    return;
   bind(socket, address->ai->ai_addr, address->ai->ai_addrlen);
 }
 void NetListen(int64_t socket, int64_t max) {
@@ -136,6 +150,8 @@ void NetClose(int64_t s) {
 #endif
 }
 int64_t NetWrite(int64_t s, char *data, int64_t len) {
+  if (len < 0 || !data)
+    return -1;
 #if defined(_WIN32) || defined(WIN32)
   return send(s, data, len, 0);
 #else
@@ -143,6 +159,8 @@ int64_t NetWrite(int64_t s, char *data, int64_t len) {
 #endif
 }
 int64_t NetRead(int64_t s, char *data, int64_t len) {
+  if (len < 0 || !data)
+    return -1;
 #if defined(_WIN32) || defined(WIN32)
   return recv(s, data, len, 0);
 #else
@@ -150,16 +168,23 @@ int64_t NetRead(int64_t s, char *data, int64_t len) {
 #endif
 }
 static int64_t _PollFor(int64_t _for, int64_t argc, int64_t *argv) {
-  struct pollfd poll_for[argc];
   int64_t idx;
+#if defined(_WIN32) || defined(WIN32)
+  /* Win64 SOCKETs are UINT_PTR-sized; struct pollfd.fd would truncate them. */
+  WSAPOLLFD poll_for[argc];
   for (idx = 0; idx != argc; idx++) {
-    poll_for[idx].fd = argv[0];
+    poll_for[idx].fd = (SOCKET)argv[idx];
     poll_for[idx].events = _for;
     poll_for[idx].revents = 0;
   }
-#if defined(_WIN32) || defined(WIN32)
   WSAPoll(poll_for, argc, 0);
 #else
+  struct pollfd poll_for[argc];
+  for (idx = 0; idx != argc; idx++) {
+    poll_for[idx].fd = argv[idx];
+    poll_for[idx].events = _for;
+    poll_for[idx].revents = 0;
+  }
   poll(poll_for, argc, 0);
 #endif
   for (idx = 0; idx != argc; idx++) {
@@ -198,8 +223,10 @@ int64_t NetUDPSocketNew(int64_t ipv) {
   int64_t fam;
   if (ipv == 4)
     fam = AF_INET;
-  if (ipv == 6)
+  else if (ipv == 6)
     fam = AF_INET6;
+  else
+    return -1;
   int64_t s = socket(fam, SOCK_DGRAM, 0);
 #if defined(_WIN32) || defined(WIN32)
   // https://stackoverflow.com/questions/17227092/how-to-make-send-non-blocking-in-winsock
@@ -221,9 +248,18 @@ int64_t NetUDPSocketNew(int64_t ipv) {
 }
 
 int64_t NetUDPRecvFrom(int64_t s, char *buf, int64_t len, CInAddr **from) {
+  if (len < 0 || !buf)
+    return -1;
+  if (from)
+    *from = NULL;
   CInAddr tmp;
+  memset(&tmp, 0, sizeof tmp);
   int alen = sizeof(tmp.sa);
   int64_t r = recvfrom(s, buf, len, 0, &tmp.sa, &alen);
+  // SO_RCVTIMEO makes timeout the normal path -- never format an address
+  // from an uninitialized struct on error/timeout.
+  if (r < 0)
+    return r;
 #if defined(WIN32) || defined(_WIN32)
   char buf2[2048];
   inet_ntop(tmp.sa.sin_family, &tmp.sa.sin_addr, buf2, 2048);
@@ -250,10 +286,14 @@ CInAddr *NetUDPAddrNew(char *host, int64_t port, int64_t ipv) {
   int64_t fam;
   if (ipv == 4)
     fam = AF_INET;
-  if (ipv == 6)
+  else if (ipv == 6)
     fam = AF_INET6;
-  CInAddr *ret = A_CALLOC(sizeof(CInAddr), NULL);
+  else
+    return NULL;
   struct hostent *hoste = gethostbyname(host);
+  if (!hoste || !hoste->h_addr)
+    return NULL;
+  CInAddr *ret = A_CALLOC(sizeof(CInAddr), NULL);
   ret->sa.sin_family = fam;
   ret->sa.sin_port = htons(port);
   ret->sa.sin_addr = *((struct in_addr *)hoste->h_addr);
@@ -264,10 +304,14 @@ CInAddr *NetUDPAddrNew(char *host, int64_t port, int64_t ipv) {
 }
 
 int64_t NetUDPSendTo(int64_t s, char *buf, int64_t len, CInAddr *to) {
+  if (len < 0 || !buf || !to)
+    return -1;
   return sendto(s, buf, len, 0, &to->sa, sizeof(to->sa));
 }
 
 void NetUDPAddrDel(CInAddr *a) {
+  if (!a)
+    return;
   A_FREE(a->address);
   A_FREE(a);
 }

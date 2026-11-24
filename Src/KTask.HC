@@ -20,6 +20,18 @@ U0 Exit()
 }
 Bool TaskValidate(CTask *task)
 {//return TRUE if task looks valid.
+#ifdef AIWN_SLAB_ALLOC
+  // Slab storage is never unmapped, so a task pointer that passes the
+  // self-pointer/signature check cannot fault.  Skip the old get_mempolicy()
+  // syscall that cost thousands of FFI calls per frame in the window manager.
+  if (!task||task->addr!=task ||
+	task->task_signature!=TASK_SIGNATURE_VAL)
+    return FALSE;
+  else
+    return TRUE;
+#else
+  // No slab allocator: a stale task pointer may point at unmapped memory, so
+  // the signature check alone would fault.  Probe it first.
   if(!IsValidPtr(task))
     return FALSE;
   if (!task||task->addr!=task ||
@@ -27,6 +39,7 @@ Bool TaskValidate(CTask *task)
     return FALSE;
   else
     return TRUE;
+#endif
 }
 
 I64 BirthWait(CTask **_task,I64 task_num=-1)
@@ -186,6 +199,9 @@ CTask *Spawn(U0 (*fp_start_addr)(U8 *data),U8 *data=NULL,U8 *task_name=NULL,
   task->parent_task=parent;
   task->gs=parent->gs;
   TaskInit(task,stk_size);
+  // AIWNIOS_makecontext reserves the 8 bytes a real `call` would push, so a
+  // fresh task enters CallPooPoo with rsp%16==8 like any other callee.  Don't
+  // subtract 8 here too -- the FFI thunk no longer realigns misaligned callers.
   MakeContext(task->context_save_area,&CallPooPoo,(task->stk+MSize(task->stk))&-16);
   task->user_data=fp_start_addr;
   task->user_data2=data;

@@ -16,6 +16,9 @@ typedef struct CMemberLst {
 #define MLF_STATIC        1
 #define MLF_DFT_AVAILABLE 2
   int64_t off, reg, use_cnt, flags;
+  // C-side only: index into OptPassRegAlloc's mv[] scratch array, set once
+  // when the array is built so the hot IC_LOCAL/IC_ADDR_OF scans are O(1).
+  int64_t opt_idx;
   union {
     int64_t dft_val;
     double dft_val_flt;
@@ -37,15 +40,14 @@ typedef struct CMemberLst {
 #define HTT_IMPORT_SYS_SYM2 0x200 // See arm_loader.c
 
 typedef struct CHash {
-  struct CHash *next;
   char *str;
   int32_t type, use_cnt;
 } CHash;
-typedef struct CHashTable {
-  struct CHashTable *next;
-  int64_t mask, locked_flags;
-  CHash **body;
-} CHashTable;
+// `CHashTable` is an opaque Rust handle (`cranelift_backend/src/hash.rs`): a
+// plain hashbrown `name -> entries` map plus an insertion-order list.  C only
+// passes the handle back to the functions declared at the bottom of this
+// header, so there is no bucket array, type chain or per-task arena to touch.
+typedef struct CHashTable CHashTable;
 typedef struct CHashDefineStr {
   struct CHash base;
   char *src_link;
@@ -87,6 +89,9 @@ typedef struct CHashClass {
 
 #define CLSF_VARGS  1
 #define CLSF_FUNPTR 2
+// Set by __PrsBindCSymbol for symbols bound to host C code.
+#define CLSF_CIMPORT       4 // bound to a C function
+#define CLSF_CIMPORT_NAKED 8 // bound to the raw C function (no STK_* wrapper)
 
   int64_t member_cnt, ptr_star_cnt, raw_type, flags, use_cnt, sz;
   struct CHashClass *base_class;
@@ -117,13 +122,15 @@ typedef struct CHashGlblVar {
   CHashFun *fun_ptr;
 } CHashGlblVar;
 
-void HashTableDel(CHashTable *table);
-int64_t HashRemDel(CHash *h, CHashTable *table, int64_t inst);
 void HashAdd(CHash *h, CHashTable *table);
-CHash **HashBucketFind(char *str, CHashTable *table);
+// Remove an entry from this table.  The Rust table caches each entry's HTT_
+// type bits so lookups never dereference the CHash; call this instead of
+// setting `h->type = HTT_INVALID` to keep that cache exact.
+void HashRemove(CHash *h, CHashTable *table);
+void HashTableForEach(CHashTable *table, void (*cb)(CHash *, void *),
+                      void *user_data);
+void HashTableChain(CHashTable *child, CHashTable *parent);
 CHash *HashSingleTableFind(char *str, CHashTable *table, int64_t type,
                            int64_t inst);
 CHash *HashFind(char *str, CHashTable *table, int64_t type, int64_t inst);
-CHashTable *HashTableNew(int64_t sz, void *task);
-void HashDel(CHash *h);
-int64_t HashStr(char *str);
+CHashTable *HashTableNew(void);

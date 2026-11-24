@@ -154,8 +154,9 @@ public U0 WinZBufUpdate()
 
     MemSet(gr.win_uncovered_bitmap,0,(gr.highest_uncovered+7)>>3+1);
     gr.highest_uncovered=z-1;
+    // Built under BreakLock; consumers only read with Bt.  No atomic needed.
     for (ptr=gr.win_z_buf,i=TEXT_ROWS*TEXT_COLS;i;i--)
-      LBts(gr.win_uncovered_bitmap,*ptr++);
+      Bts(gr.win_uncovered_bitmap,*ptr++);
   }
 }
 

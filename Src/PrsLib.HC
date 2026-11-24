@@ -81,7 +81,9 @@ CHashFun *PrsFunNew()
 U0 COCInit(CCmpCtrl *cc)
 {
   CCodeCtrl *tmpcbh=&cc->coc;
-  QueInit(&tmpcbh->coc_head.next);
+  if(!cc->ir)
+    CirInit(cc); //initialises the dense execution-order array
+  tmpcbh->coc_ir_head=CirNewHead(cc);
   QueInit(&tmpcbh->coc_next_misc);
 }
 
@@ -106,21 +108,44 @@ U0 COCPop(CCmpCtrl *cc)
 
 U0 COCAppend(CCmpCtrl *cc, CCodeCtrl *tmpcbh)
 {
-  CQue *back,*front,*to_insert,*to_insert2;
+  CIRNode *h1,*h2;
+  CIRArray *a;
+  I64 h1i,h2i,f1,l1,f2,l2;
   //
-  // AIWNIOS is true REVERSE polish notation,so final elements come at the front
+  // AIWNIOS is true REVERSE polish notation,so final elements come at the front.
+  // Splice tmpcbh's flat CIR segment in front of the current segment:
+  //   h1 -> [f2 .. l2] -> [f1 .. l1] -> h1
   //
-  if (tmpcbh->coc_head.next!=&cc->coc.coc_head.next) {
-    back=&cc->coc.coc_head;
-    front=cc->coc.coc_head.next;
-    to_insert=tmpcbh->coc_head.next;
-    to_insert2=tmpcbh->coc_head.last;
-    //back->[to_insert,to_insert2]->front
-    front->last=to_insert2;
-    to_insert2->next=front;
-    back->next=to_insert;
-    to_insert->last=back;
+  h1=cc->coc.coc_ir_head;
+  h2=tmpcbh->coc_ir_head;
+  if(h2 && h2->next!=h2->idx) {
+    a=h1->ir;
+    h1i=h1->idx;
+    h2i=h2->idx;
+    f1=h1->next;
+    l1=h1->prev;
+    f2=h2->next;
+    l2=h2->prev;
+    if(f1==h1i) {
+      //Current segment is empty: adopt tmpcbh's whole circle.
+      a->node[h1i]->next=f2;
+      a->node[f2]->prev=h1i;
+      a->node[l2]->next=h1i;
+      a->node[h1i]->prev=l2;
+    } else {
+      a->node[h1i]->next=f2;
+      a->node[f2]->prev=h1i;
+      a->node[l2]->next=f1;
+      a->node[f1]->prev=l2;
+      a->node[l1]->next=h1i;
+      a->node[h1i]->prev=l1;
+    }
   }
+  //The child's nodes are now in h1's physical chain, executing after h1's
+  //existing nodes.  Rebuild the dense execution-order array to splice the
+  //child's range in at the tail (the array is shared by all code contexts of
+  //this CCmpCtrl, so a plain append would leave discarded contexts behind).
+  CirOrderRebuild(cc,h1);
   if (tmpcbh->coc_next_misc!=&cc->coc.coc_next_misc) {
     cc->coc.coc_last_misc->next=tmpcbh->coc_next_misc;
     tmpcbh->coc_next_misc->last=cc->coc.coc_last_misc;
@@ -177,7 +202,7 @@ U0 COCDel(CCmpCtrl *cc,CCodeCtrl *coc)
 {
   CCodeMisc *cm,*cm1;
   U8 *undef=NULL;
-  QueDel(&coc->coc_head.next);
+  //Arena-owned CIR nodes: freed by CirFreeAll when the CCmpCtrl dies.
   cm=coc->coc_next_misc;
   while (cm!=&coc->coc_next_misc) {
     cm1=cm->next;
@@ -218,17 +243,11 @@ U0 COCDel(CCmpCtrl *cc,CCodeCtrl *coc)
 
 U0 COCHeaderPut(CCmpCtrl *cc,I64 pass,Bool put)
 {
-  CIntermediateCode *tmpi;
   if (Bt(&cc->flags,CCf_PASS_TRACE_PRESENT)) {
     if (put) {
       if (Bt(&cc->saved_pass_trace,pass-1)) {
 	"$$IV,1$$Pass %d:$$IV,0$$\n",pass-1;
-	tmpi=cc->coc.coc_head.next;
-	while (tmpi->ic_code) {
-	  if (tmpi->ic_flags&ICF_PASS_TRACE)
-	    ICPut(cc,tmpi);
-	  tmpi=tmpi->next;
-	}
+  //Obsolete CIntermediateCode pass-trace walk (CIR replaced it).
       }
     } else if (Bt(&cc->saved_pass_trace,pass))
       "$$IV,1$$Pass %d:$$IV,0$$\n",pass;

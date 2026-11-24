@@ -5,6 +5,7 @@
 #include "aiwn_mem.h"
 #include "aiwn_que.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 typedef struct _CHashImport {
   CHash base;
@@ -13,6 +14,14 @@ typedef struct _CHashImport {
 } _CHashImport;
 
 #define IET_END 0
+// AOT asm global-VALUE immediates, deferred until after IET_MAIN (LoadPass2).
+#define IET_ASM_IMM_DEREF32 26
+#define IET_ASM_IMM_DEREF64 27
+#define AOT_DEREF_MAX 256
+static char *aot_deref_site[AOT_DEREF_MAX];
+static char *aot_deref_slot[AOT_DEREF_MAX];
+static int aot_deref_width[AOT_DEREF_MAX];
+static int aot_deref_cnt;
 // reserved
 #define IET_REL_I0      2 // Fictitious
 #define IET_IMM_U0      3 // Fictitious
@@ -152,6 +161,24 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
       case IET_IMM_I64:
         IMM(int64_t);
         break;
+      case 13: case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
+        if (etype == 13) {
+          IMM(int32_t);
+        } else {
+          IMM(int64_t);
+        }
+        break;
+      case IET_ASM_IMM_DEREF32: case IET_ASM_IMM_DEREF64: {
+        // i is the slot ADDRESS; its value is filled by IET_MAIN in LoadPass2.
+        if (aot_deref_cnt < AOT_DEREF_MAX) {
+          aot_deref_site[aot_deref_cnt] = ptr2;
+          aot_deref_slot[aot_deref_cnt] = (char *)i;
+          aot_deref_width[aot_deref_cnt] =
+              (etype == IET_ASM_IMM_DEREF32) ? 4 : 8;
+          aot_deref_cnt++;
+        }
+        break;
+      }
       case IET_REL_RISCV: {
         /*
          * AUIPC d,X
@@ -197,6 +224,7 @@ static void SysSymImportsResolve2(char *st_ptr, int64_t ld_flags) {
                                       HTT_IMPORT_SYS_SYM2, 1)) {
     ptr = tmpiss->module_header_entry;
     LoadOneImport(&ptr, tmpiss->module_base, ld_flags);
+    HashRemove(&tmpiss->base, Fs->hash_table);
     tmpiss->base.type = HTT_INVALID;
   }
   SetWriteNP(old);
@@ -206,6 +234,7 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags) {
   char *ptr2, *ptr3, *st_ptr;
   int64_t i, j, cnt, etype;
   CHashExport *tmpex = NULL;
+  aot_deref_cnt = 0;
   while (etype = *src++) {
     i = READ_NUM(src, int32_t);
     src += 4;
@@ -235,7 +264,9 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags) {
       SysSymImportsResolve2(st_ptr, ld_flags);
       break;
     case IET_REL_I0 ... IET_REL_RISCV:
-      src = st_ptr - 9;
+    case 13: case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
+    case IET_ASM_IMM_DEREF32: case IET_ASM_IMM_DEREF64:
+      src = (etype >= 13) ? (st_ptr - 5) : (st_ptr - 9);
       LoadOneImport(&src, module_base, ld_flags);
       break;
     case IET_ABS_ADDR:
@@ -329,6 +360,23 @@ static void LoadPass2(char *src, char *module_base) {
       break;
     }
   }
+}
+
+static void LoadPass3(void) {
+  for (int j = 0; j < aot_deref_cnt; j++) {
+    uint64_t v = 0;
+    memcpy(&v, aot_deref_slot[j], sizeof v);
+    if (aot_deref_width[j] == 4) {
+      uint32_t v32 = (uint32_t)v;
+      memcpy(MemGetWritePtr(aot_deref_site[j]), &v32, 4);
+    } else {
+      memcpy(MemGetWritePtr(aot_deref_site[j]), &v, 8);
+    }
+#ifndef __EMSCRIPTEN__
+    __builtin___clear_cache(aot_deref_site[j], aot_deref_site[j] + aot_deref_width[j]);
+#endif
+  }
+  aot_deref_cnt = 0;
 }
 
 /*
@@ -430,22 +478,29 @@ lo_skip:
   LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data, 0);
 #if !defined(__EMSCRIPTEN__)
   LoadPass2((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data);
+  LoadPass3();
 #endif
   return bfh_addr;
 }
 
-void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr)) {
-  int64_t idx = 0;
-  CHashExport *h;
-  for (idx = 0; idx <= Fs->hash_table->mask; idx++) {
-    for (h = Fs->hash_table->body[idx]; h; h = h->base.next) {
-      if (h->base.type & HTT_EXPORT_SYS_SYM) {
-        FFI_CALL_TOS_2(cb, h->base.str, h->val);
-      } else if (h->base.type & HTT_FUN) {
-        FFI_CALL_TOS_2(cb, h->base.str, ((CHashFun *)h)->fun_ptr);
-      }
-    }
+typedef struct ImportSymsState {
+  void (*cb)(char *name, void *addr);
+} ImportSymsState;
+
+static void import_syms_cb(CHash *h, void *ud) {
+  ImportSymsState *st = ud;
+  if (h->type & HTT_EXPORT_SYS_SYM) {
+    FFI_CALL_TOS_2(st->cb, h->str, ((CHashExport *)h)->val);
+  } else if (h->type & HTT_FUN) {
+    FFI_CALL_TOS_2(st->cb, h->str, ((CHashFun *)h)->fun_ptr);
   }
+}
+
+void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr)) {
+  if (getenv("AIWN_NO_IMPORT"))
+    return;
+  ImportSymsState st = {cb};
+  HashTableForEach(Fs->hash_table, import_syms_cb, &st);
 }
 #if defined(__EMSCRIPTEN__)
 char *LoadMainsWasm(char *src, char *module_base) {

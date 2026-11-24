@@ -12,7 +12,7 @@ elseif (ARCH STREQUAL "x86_64")
     set(ASM_SOURCES
       "${CMAKE_CURRENT_SOURCE_DIR}/miscWIN.s"
       "${CMAKE_CURRENT_SOURCE_DIR}/swapctxWIN.s"
-      "${CMAKE_CURRENT_SOURCE_DIR}/miscTOSX86.s")
+      "${CMAKE_CURRENT_SOURCE_DIR}/miscTOSWIN.s")
   if(NOT USE_BYTECODE)
     set (ASM_SOURCES "${ASM_SOURCES}" "${CMAKE_CURRENT_SOURCE_DIR}/ffi_call_tos_WIN.s")
   endif()

@@ -184,13 +184,12 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
 #endif
       r=COCCompile(cc,&size,&cc->htc.fun->dbg_info,NULL);
     if (r) {
-      j=(size+7)>>3;
-      for (i=0;i<j;i++)
-        AOTStoreCodeU64(cc,r[i]);
+      AOTStoreCodeBuf(cc,r(U8 *),size);
       Free(r);
     }
-//Dont fill in relocations,but fill in short calls
-    FillInShortCalls(cc); //Added by nroot
+// Short calls are resolved once at the end of CmpBuf (FillInShortCalls
+    // there), not after every function: the per-function call rescanned the
+    // whole growing next_ie list and was O(n^2) across the bootstrap.
   } else {
     old_trace=LBtr(&cc->opts,OPTf_TRACE);
 #ifdef TARGET_BYTECODE
@@ -614,7 +613,7 @@ U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
   CSwitchCase *header=NULL,*tmps,*tmps1;	//Leaks on except
   CSubSwitch head,*tmpss;			//Leaks on except
   CCodeMisc *lb_dft,*lb_fwd_case,*mc_jt,*lb_entry,**jmp_table;
-  CRPN *tmpi_sub,*tmpi_cmp,*tmpi_jmp,*tmpi_start;
+  CIRNode *tmpi_sub,*tmpi_cmp,*tmpi_jmp,*tmpi_start;
   Bool dft_found=FALSE,nobound;
   I64 i,k_start=I64_MIN,k_end,lo=I64_MAX,hi=I64_MIN,range;
 
@@ -679,7 +678,7 @@ sw_cont:
 	      case KW_START:
 	      case KW_CASE:
 	      case KW_DFT:
-		if (cc->coc.coc_head.last==tmpi_start) {
+		if (cc->ir->node[cc->coc.coc_ir_head->prev]==tmpi_start) {
 		  RPNDel(tmpi_jmp);
 		  tmpss->lb_start=NULL;
 		} else {
@@ -839,7 +838,7 @@ U0 PrsNoWarn(CCmpCtrl *cc)
 U0 PrsPutStr(CCmpCtrl *cc)
 {
   I64 argc_cnt;
-  CRPN *argc;
+  CIRNode *argc;
   Bool is_print,is_putchars,needs_var=FALSE;
   CHashFun *tmpf;
   CCodeMisc *cm;
@@ -1042,34 +1041,15 @@ CmpFixUpJITAsm(cc,tmpaot);
 		  case KW_ASM:
 //TODO gutted by nrootconauto in favor of his own assembler,I will do some investigation here
 #ifdef TARGET_RISCV
-		    if (tmpaot=PrsAsmBlk(cc)) {
-		      //If we are not in a function,we will jump past the assembly block
-		      // to avoid running it
-		      if(!cc->htc.fun) {
-		        g_lb=COCMiscNew(cc,CMT_LABEL);
-		        RPNAddNew(cc,IC_JMP,g_lb,NULL,FALSE);
-		      }
-		      RPNAddNew(cc,IC_ASM,tmpaot,NULL,FALSE);
-		      cc->flags|=CCF_HAS_MISC_DATA;
-		      if(!cc->htc.fun)
-		        RPNAddNew(cc,IC_LABEL,g_lb,NULL,FALSE);
-		    }
+#define PRS_ASM_BLK 1
 #endif
 #ifdef TARGET_X86
-		    if (tmpaot=PrsAsmBlk(cc)) {
-		      //If we are not in a function,we will jump past the assembly block
-		      // to avoid running it
-		      if(!cc->htc.fun) {
-		        g_lb=COCMiscNew(cc,CMT_LABEL);
-		        RPNAddNew(cc,IC_JMP,g_lb,NULL,FALSE);
-		      }
-		      RPNAddNew(cc,IC_ASM,tmpaot,NULL,FALSE);
-		      cc->flags|=CCF_HAS_MISC_DATA;
-		      if(!cc->htc.fun)
-		        RPNAddNew(cc,IC_LABEL,g_lb,NULL,FALSE);
-		    }
+#define PRS_ASM_BLK 1
 #endif
 #ifdef TARGET_AARCH64
+#define PRS_ASM_BLK 1
+#endif
+#ifdef PRS_ASM_BLK
 		    if (tmpaot=PrsAsmBlk(cc)) {
 		      //If we are not in a function,we will jump past the assembly block
 		      // to avoid running it
@@ -1260,7 +1240,7 @@ sm_import:
 		    if (!PrsExpression(cc,NULL,FALSE))
 		      LexExcept(cc,"Expected an expression at: ");
 //Lunk added by nroot,we will convert the result to the return type(F64 or not F64)
-		    if(cc->coc.coc_head.next(CRPN*)->ic_class->raw_type==RT_F64) {
+		    if(cc->ir->node[cc->coc.coc_ir_head->next]->ic_class->raw_type==RT_F64) {
 		      if(cc->htc.fun->return_class->raw_type==RT_F64) {
 //No need to do anything
 		      } else {

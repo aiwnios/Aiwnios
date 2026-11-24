@@ -311,12 +311,15 @@ U0 InitSymbols() {
 #ifdef STAGE1
   ExePutS(KernelAHH,"/Src/KernelA.HH");
   ImportSymbolsToHolyC(&ImportSymbolsCB);
-  if(FileFind("/HCRT2.DBG.Z")) DbgInfoRead("/HCRT2.DBG.Z");
 #else
 //BOOTSTRAP is defined
   ExeFile("T:/Src/KernelA.HH");
   ImportSymbolsToHolyC(&ImportSymbolsCB);
 #endif
+  // Load the line/address map in command-line sessions too.  Without it
+  // Uf(), Man(), SrcLineNum() and %%P call-stack formatting have no symbol
+  // data, which showed up as bare "&" / "." entries in exception dumps.
+  if(FileFind("/HCRT2.DBG.Z")) DbgInfoRead("/HCRT2.DBG.Z");
   #ifdef GEN_HEADERS
   DocWrite(unfound);
   DocDel(unfound);

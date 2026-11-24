@@ -5,6 +5,11 @@
 #define X86_OPCF_ADD_REG 0b10
 #define X86_OPCF_REXW 0b100
 #define X86_OPCF_REX 0b1000
+// Per-opcode architectural segment-size flags curated in the CSV `mode`
+// column (Intel SDM semantics, not derived from operand widths).
+#define X86_MODF_NOT64 4  // row invalid in 64-bit mode (e.g. INTO)
+#define X86_MODF_OP16  5  // natural operand size 16: needs 0x66 unless USE16
+#define X86_MODF_OP32  6  // natural operand size 32: needs 0x66 under USE16
 
 #define X86_OPERAND_R8 1
 #define X86_OPERAND_RM8 2
@@ -14,7 +19,6 @@
 #define X86_OPERAND_RM32 6
 #define X86_OPERAND_R64 7
 #define X86_OPERAND_RM64 8
-#define X86_OPERAND_IMM8 9
 #define X86_OPERAND_IMM16 10
 #define X86_OPERAND_IMM32 11
 #define X86_OPERAND_IMM64 12
@@ -55,18 +59,30 @@
 #define X86_OPERAND_RMMM64 48
 //TODO,Nroot is not implementeing vector types now.
 #define X86_OPERAND_M128 49
+#define X86_OPERAND_M80  50 // x87 80-bit memory operand
+#define X86_OPERAND_VVVV 51 // VEX.vvvv source register
+
+// Declarative opcode table generated from Src/X64_ops.csv.  Both the
+// disassembler here and the assembler in AsmX64.HC consume the same rows.
+#include "X64Opcodes.HC"
 
 class CX86Opcode:CHash {
   //-1 for absent
   I16 pf,_0f,po,so;
   I32 flags;
+  U8 mode; // X86_MODF_* from CSV `mode` column
 //low 8 is type,high 8 is value(what register)
   U16 operands[4];
 //private
   CQue asm_hash_que;
 //addi reg is used in conjuntion to X86_OPCF_ADD_REG
 //It is the added reg to the opcode
-  I8 addi_reg,arity,pad[6];
+  I8 addi_reg,arity,pad[3];
+  // VEX encoding: -1 for legacy rows; otherwise the opcode map (1=0F,
+  // 2=0F38, 3=0F3A) with pp/W supplied below.  so is reused as the map
+  // for the asm_hash[] bucket so VEX rows never collide with legacy ones.
+  I8 vex,vex_pp,vex_w;
+  U8 *op_disp_name; // canonical mnemonic to print (NULL means ->str)
 };
 
 CQue asm_hash[0x10000];
@@ -168,6 +184,81 @@ CX86Opcode *AO(U8 *name,I64 pf,I64 _0f,I64 po,I64 so,I64 flags,...) {
   Free(opc);
   Free(name);
   return opc;
+}
+// Build the hash/bucket entries from one generated table row.  This is the
+// data-driven twin of AO(): the alias splitting, ADD_REG expansion and
+// prefix-precedence ordering are identical, so existing lookup behaviour is
+// preserved while the table itself is now declarative.
+U0 AORow(I64 row) {
+  CX86Opcode *opc=CAlloc(sizeof CX86Opcode),*opc2,*test;
+  I64 idx,idx2,at,cnt;
+  U8 *name;
+  I64 pf=x86_op_pf[row],so=x86_op_so[row],vex=x86_op_vex[row];
+  I32 flags=x86_op_flags[row];
+  opc->type=HTT_OPCODE;
+  opc->pf=pf;
+  opc->_0f=x86_op_esc[row];
+  opc->po=x86_op_po[row];
+  opc->so=so;
+  opc->flags=flags;
+  opc->mode=x86_op_mode[row];
+  for(idx=0;idx!=4;idx++)
+    opc->operands[idx]=x86_op_ops[row*4+idx];
+  opc->vex=vex;
+  opc->vex_pp=x86_op_vex_pp[row];
+  opc->vex_w=x86_op_vex_w[row];
+  opc->op_disp_name=x86_op_op_disp_name[row];
+  opc->addi_reg=x86_op_addi[row];
+  for(idx=0;idx!=4;idx++)
+    if(opc->operands[idx].u8[0]&&opc->operands[idx].u8[0]!=X86_OPERAND_EXT)
+      opc->arity++;
+//VEX rows live in their own bucket range: po|(map<<8).
+  if(vex!=-1)
+    at=opc->po|(vex<<8);
+  else if(so==-1)
+    at=opc->po;
+  else
+    at=opc->po|(so<<8);
+  name=StrNew(x86_op_name[row]);
+  idx=StrOcc(name,',')+1;
+  for(idx2=0;idx-1!=idx2;idx2++)
+    *StrLastOcc(name,",")=0;
+  for(idx2=0;idx!=idx2;idx2++) {
+    test=HashFind(LstSub(idx2,name),cmp.asm_hash,HTT_OPCODE);
+    if(test&&test->arity!=opc->arity) {
+      DbgPrint("ARITYMISSAMATCH:%s\n",LstSub(idx2,name));
+      throw('AsmItrn');
+    }
+    cnt=8;
+    if(flags&X86_OPCF_ADD_REG) {
+      while(--cnt>=0) {
+        opc2=MAllocIdent(opc);
+        opc2->addi_reg=cnt;
+        opc2->str=StrNew(LstSub(idx2,name));
+        HashAdd(opc2,cmp.asm_hash);
+        if(pf==-1)
+          QueIns(&opc2->asm_hash_que,asm_hash[at+cnt].last);
+        else
+          QueIns(&opc2->asm_hash_que,&asm_hash[at+cnt]);
+      }
+    } else {
+      opc2=MAllocIdent(opc);
+      opc2->str=StrNew(LstSub(idx2,name));
+      HashAdd(opc2,cmp.asm_hash);
+      //Unprefixed forms go last: prefixed forms have higher precedence.
+      if(pf==-1)
+        QueIns(&opc2->asm_hash_que,asm_hash[at].last);
+      else
+        QueIns(&opc2->asm_hash_que,&asm_hash[at]);
+    }
+  }
+  Free(opc);
+  Free(name);
+}
+U0 X86OpcodesInit() {
+  I64 row;
+  for(row=0;row!=X86_OPCODE_ROWS_CNT;row++)
+    AORow(row);
 }
 //Returns TRUE if just a register,or FALSE if indirect
 Bool DecodeSib(U8 *data,I64 rex,I64 *r,I64 *s,I64 *i,I64 *b,I64 *o,I64 *sz=NULL) {
@@ -438,58 +529,76 @@ U8 *RegIdx2Str(I64 r,I64 sz=8,Bool rex=FALSE) {
 #define RS_XMM 2
 #define RS_X87 3
 #define RS_MM 4
-U0 PrintRMMode(CDoc *doc,U8 segment,I64 rex=0,U8 *data,I64 sz,Bool small=FALSE,I64 reg_set=RS_GP) {
+//Assemble one disassembly line in a stack buffer and emit it with a single
+//DocPrint.  DocPutS otherwise allocates a CDocEntry per token (and runs
+//DocRecalc in GUI mode), which made a 21KB function take ~10s.
+#define X86_LINE_CAP 512
+class CX86Line {
+  U8 buf[X86_LINE_CAP];
+  I64 len;
+};
+U0 X86LinePrint(CX86Line *out,U8 *fmt,...) {
+  U8 tmp[256];
+  U8 *st=StrPrintJoin(tmp,fmt,argc,argv);
+  I64 n=StrLen(st);
+  if(out->len+n>=X86_LINE_CAP-1)
+    n=X86_LINE_CAP-1-out->len;
+  if(n>0) MemCpy(out->buf+out->len,st,n);
+  out->len+=n;
+  out->buf[out->len]=0;
+}
+U0 PrintRMMode(CX86Line *out,U8 segment,I64 rex=0,U8 *data,I64 sz,Bool small=FALSE,I64 reg_set=RS_GP) {
   switch(sz) {
-    case 1: DocPrint(doc,"U8 "); break;
-    case 2: DocPrint(doc,"U16 "); break;
-    case 4: DocPrint(doc,"U32 "); break;
-    case 8: DocPrint(doc,"U64 "); break;
-    case 16: DocPrint(doc,"U128 "); break;
+    case 1: X86LinePrint(out,"U8 "); break;
+    case 2: X86LinePrint(out,"U16 "); break;
+    case 4: X86LinePrint(out,"U32 "); break;
+    case 8: X86LinePrint(out,"U64 "); break;
+    case 16: X86LinePrint(out,"U128 "); break;
   }
   I64 s,i,b,o;
   if(DecodeSib(data,rex,NULL,&s,&i,&b,&o)) {
     switch(reg_set) {
       case RS_GP:
-        DocPrint(doc,"%s ",RegIdx2Str(b,sz,rex));
+        X86LinePrint(out,"%s ",RegIdx2Str(b,sz,rex));
 	return;
       case RS_XMM:
-        DocPrint(doc,"%s ",RegIdx2StrXmm(b));
+        X86LinePrint(out,"%s ",RegIdx2StrXmm(b));
 	return;
       case RS_X87:
-        DocPrint(doc,"%s ",RegIdx2StrX87(b));
+        X86LinePrint(out,"%s ",RegIdx2StrX87(b));
 	return;
       case RS_MM:
-        DocPrint(doc,"%s ",RegIdx2StrMm(b));
+        X86LinePrint(out,"%s ",RegIdx2StrMm(b));
 	return;
     }
   }
   switch(segment) {
-    case 0x2E: DocPrint(doc,"CS ");break;
-    case 0x36: DocPrint(doc,"SS ");break;
-    case 0x3E: DocPrint(doc,"DS ");break;
-    case 0x26: DocPrint(doc,"ES ");break;
-    case 0x64: DocPrint(doc,"FS ");break;
-    case 0x65: DocPrint(doc,"GS ");break;
+    case 0x2E: X86LinePrint(out,"CS ");break;
+    case 0x36: X86LinePrint(out,"SS ");break;
+    case 0x3E: X86LinePrint(out,"DS ");break;
+    case 0x26: X86LinePrint(out,"ES ");break;
+    case 0x64: X86LinePrint(out,"FS ");break;
+    case 0x65: X86LinePrint(out,"GS ");break;
   }
 
   if(o!=INVALID_PTR&&i==-1&&b==-1) {
-    DocPrint(doc,"[");
-    DocPrint(doc,"%X",o);
-    DocPrint(doc,"] ");
+    X86LinePrint(out,"[");
+    X86LinePrint(out,"%X",o);
+    X86LinePrint(out,"] ");
     return;
   }
   if(o!=INVALID_PTR)
-    DocPrint(doc,"%X",o);
-  DocPrint(doc,"[");
+    X86LinePrint(out,"%X",o);
+  X86LinePrint(out,"[");
   if(b!=-1) {
-    DocPrint(doc,"%s",RegIdx2Str(b,8-4*small,rex));
-    if(i!=-1) DocPrint(doc,"+");
+    X86LinePrint(out,"%s",RegIdx2Str(b,8-4*small,rex));
+    if(i!=-1) X86LinePrint(out,"+");
   }
   if(i!=-1)
-    DocPrint(doc,"%s",RegIdx2Str(i,8-4*small,rex));
+    X86LinePrint(out,"%s",RegIdx2Str(i,8-4*small,rex));
   if(s!=-1)
-    DocPrint(doc,"*%d",s);
-  DocPrint(doc,"] ");
+    X86LinePrint(out,"*%d",s);
+  X86LinePrint(out,"] ");
 }
 I64 GetOpcodeReg(CX86Opcode *opc,I64 rex,U8 *data) {
   I64 idx=0,m_reg,b_reg;
@@ -511,14 +620,44 @@ I64 GetOpcodeReg(CX86Opcode *opc,I64 rex,U8 *data) {
   }
   throw('UAsmItrn');
 }
-U8 *DisasOpc(CDoc *doc_out,U8 *data) {
-  CDoc *doc=DocNew;
+// Print a moffs address at its real width.  A 67-prefixed address is 4
+// bytes in 64-bit mode, not 8; the old code always read 8.
+U0 PrintMOFF(CX86Line *out,U8 seg_prefix,U8 *data,I64 sz) {
+  switch(seg_prefix) {
+    case 0x2E: X86LinePrint(out,"CS:");break;
+    case 0x36: X86LinePrint(out,"SS:");break;
+    case 0x3E: X86LinePrint(out,"DS:");break;
+    case 0x26: X86LinePrint(out,"ES:");break;
+    case 0x64: X86LinePrint(out,"FS:");break;
+    case 0x65: X86LinePrint(out,"GS:");break;
+  }
+//A moffs is an absolute address, not a code pointer: print it numerically
+//rather than with %P (which tries to resolve it to a nearby symbol).
+  if(sz==4)
+    X86LinePrint(out,"[%X] ",(data+sz)(U32*)[-1]);
+  else
+    X86LinePrint(out,"[%X] ",(data+sz)(U64*)[-1]);
+}
+// sym_name/sym_base let callers that already know the containing function
+// supply the address label directly.  Otherwise %P resolves it through the
+// symbol table on every instruction (a 256-entry cache scan, plus a full
+// hash-table scan on a miss) -- the single biggest remaining hot-path cost.
+U8 *DisasOpc(CDoc *doc_out,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
+//Disassembly is a pure text stream: write straight into doc_out instead of
+//building a temporary CDoc per instruction and copying it with DocInsDoc.
+//The old path allocated/freed two documents per instruction, ran DocRecalc
+//several times and doubled all entry allocations (see DEVLOG).
+  CX86Line line;
+  line.len=0;
+  line.buf[0]=0;
   U8 *odata=data;
   I64 prefix_groups=0,opc,ext,i;
   Bool found_opc=FALSE;
   I64 pf1=-1,cnt,cnt2;
   Bool _66=FALSE,_67=FALSE,_0f=FALSE;
   I64 rex=0,len;
+  I64 vex=-1,vex_pp=0,vex_w=0,vex_vvvv=15,vex_l=0;
+  U8 *vex_data=NULL;
   U8 seg_prefix=0;
   Bool has_modrm=FALSE,wants_rexw=FALSE;
   CX86Opcode *cur,*head,*valid_opc=NULL;
@@ -526,6 +665,32 @@ U8 *DisasOpc(CDoc *doc_out,U8 *data) {
   U8 *od;
 prefix:
   while(TRUE) {
+//VEX prefixes: C5 (2-byte, 0F map) or C4 (3-byte, any map).  R/X/B are
+//inverted in the VEX payload; synthesize an equivalent REX byte so the
+//existing ModRM/SIB decoder and register naming work unchanged.
+    if(*data==0xc5||*data==0xc4) {
+      U8 b1,b2;
+      vex_data=data;
+      b1=data[1];
+      if(*data==0xc5) {
+        vex=1,vex_w=0;
+        vex_vvvv=(b1>>3)&0xf;
+        vex_l=(b1>>2)&1;
+        rex=(~b1&0x80)>>5;
+        data+=2;
+      } else {
+        b2=data[2];
+        vex=b1&0xf;
+        vex_w=(b1>>7)&1;
+        rex=((~b1&0x70)>>4)|(vex_w<<3);
+        vex_vvvv=(b2>>3)&0xf;
+        vex_l=(b2>>2)&1;
+        data+=3;
+      }
+      vex_pp=data[-1]&3;
+      if(vex==1) _0f=TRUE;
+      break;
+    }
     if(!Bt(&prefix_groups,1)) {
       switch(*data) {
         case 0xf0:
@@ -549,8 +714,8 @@ prefix:
 	  case 0x64: break;
 	  case 0x65: break;
 //AMD does have these,I am not checking for Branch instructions either
-	    //          case 0x2e: DocPrint(doc,"BranchNotTaken "); break;
-	    //          case 0x3e: DocPrint(doc,"BranchTaken "); break;
+	    //          case 0x2e: X86LinePrint(&line,"BranchNotTaken "); break;
+	    //          case 0x3e: X86LinePrint(&line,"BranchTaken "); break;
         end:
 	  seg_prefix=*data++;
 	  goto prefix;
@@ -585,16 +750,39 @@ prefix:
       }
     break;
   }
-//First try 16bit opcode
-  opc=data(U16*)[0],imm_off=2;
-//Account for op,00
-  if(!opc.u8[1])
+//VEX opcodes are always one byte after the prefix; the map selects the
+//bucket so VEX rows never alias legacy one-byte opcodes.
+  if(vex!=-1) {
+    opc=*data|(vex<<8);
     imm_off=1;
-  if(!QueCnt(&asm_hash[opc]))
-    opc=*data,imm_off=1;
+  } else {
+//First try 16bit opcode
+    opc=data(U16*)[0],imm_off=2;
+//Account for op,00
+    if(!opc.u8[1])
+      imm_off=1;
+    if(!QueCnt(&asm_hash[opc]))
+      opc=*data,imm_off=1;
+  }
   if(!QueCnt(&asm_hash[opc])) {
 bad:
-    DocPrint(doc,"(Bad,%X)",opc);
+//The old code printed (Bad,..) into a temp doc that was never copied to
+//doc_out, so emit nothing here and only resynchronise the byte stream.
+//An unknown VEX instruction still has a ModRM/SIB and possibly an
+//immediate.  Skipping only the opcode would resynchronise in the middle
+//of the instruction and cascade into bogus mnemonics.
+    if(vex!=-1) {
+      I64 vex_bad_sz=0;
+      DecodeSib(data+1,rex,&ext,NULL,NULL,NULL,NULL,&vex_bad_sz);
+      return data+1+vex_bad_sz;
+    }
+//A 0F38/0F3A opcode consumed two bytes; skipping one would split the
+//secondary opcode byte off as a bogus standalone instruction.
+    if(imm_off==2) {
+      I64 esc_bad_sz=0;
+      DecodeSib(data+2,rex,&ext,NULL,NULL,NULL,NULL,&esc_bad_sz);
+      return data+2+esc_bad_sz;
+    }
     return data+1;
   }
   data+=imm_off;
@@ -614,42 +802,53 @@ bad:
   for(cur=head->next;cur!=head;cur=cur->next) {
     cur=cur(U8*)-offset(CX86Opcode.asm_hash_que);
     data=od;
+    if(vex!=-1) {
+//VEX rows carry their mandatory prefix in pp and their W bit in the
+//payload.  A row with vex_pp/vex_w of -1 accepts any value.
+      if(cur->vex!=vex)
+        goto next;
+      if(cur->vex_pp!=-1&&cur->vex_pp!=vex_pp)
+        goto next;
+      if(cur->vex_w!=-1&&cur->vex_w!=vex_w)
+        goto next;
+    } else {
 //If our old valid opcode wants(and has) a rex.w,ignore "newer" canidates that lack the need for a rex.
-    if(valid_opc&&!(cur->flags&X86_OPCF_REXW))
-      if(wants_rexw&&valid_opc->flags&X86_OPCF_REXW)
-        goto next;
+      if(valid_opc&&!(cur->flags&X86_OPCF_REXW))
+        if(wants_rexw&&valid_opc->flags&X86_OPCF_REXW)
+          goto next;
 //If our valid opcode uses _66,ensure _66 is used by our "newer" one 
-    if(valid_opc)
-      switch(valid_opc->pf) {
-        case -1:
-	  break;
+      if(valid_opc)
+        switch(valid_opc->pf) {
+          case -1:
+	    break;
+          case 0x66:
+	    if(cur->pf!=0x66)
+	      goto next;
+	    break;
+          default:
+	    if(cur->pf==-1)
+	      goto next;
+        }
+      switch(cur->pf) {
         case 0x66:
-	  if(cur->pf!=0x66)
+          if(!_66)
 	    goto next;
-	  break;
-        default:
-	  if(cur->pf==-1)
+          break;
+        case 0xf0:
+        case 0xf1:
+        case 0xf2:
+        case 0xf3:
+        case 0x9b:
+          if(pf1!=cur->pf)
 	    goto next;
+          break;
       }
-    switch(cur->pf) {
-      case 0x66:
-        if(!_66)
-	  goto next;
-        break;
-      case 0xf0:
-      case 0xf1:
-      case 0xf2:
-      case 0xf3:
-      case 0x9b:
-        if(pf1!=cur->pf)
-	  goto next;
-        break;
-    }
-    if((cur->_0f==0xf)!=_0f)
-      goto next;
-    if(cur->flags&X86_OPCF_REXW)
-      if(!(rex&0b1000))
+      if((cur->_0f==0xf)!=_0f)
         goto next;
+      if(cur->flags&X86_OPCF_REXW)
+        if(!(rex&0b1000))
+          goto next;
+    }
     if(cur->flags&X86_OPCF_MODRM) {
       DecodeSib(data,rex,&ext,NULL,NULL,NULL,NULL,&len);
       for(cnt=0;cnt!=4;cnt++)
@@ -666,6 +865,8 @@ bad:
 	  case X86_OPERAND_M16:
 	  case X86_OPERAND_M32:
 	  case X86_OPERAND_M64:
+	  case X86_OPERAND_M80:
+	  case X86_OPERAND_M128:
 //Returns TRUE if a fuckin register motherfucker
 	    if(DecodeSib(data,rex,&ext,NULL,NULL,NULL,NULL))
 	      goto next;
@@ -675,6 +876,7 @@ bad:
 	  case X86_OPERAND_R16:
 	  case X86_OPERAND_R32:
 	  case X86_OPERAND_R64:
+	  case X86_OPERAND_VVVV:
 	  case X86_OPERAND_STi:
 	  case X86_OPERAND_FR:
 	  case X86_OPERAND_SREG:
@@ -696,6 +898,12 @@ next:
   }
   if(valid_opc) {
     cur=valid_opc;
+//Address comes first, as it did when the temp document was inserted after
+//this print into doc_out.
+    if(sym_name&&sym_base&&odata>=sym_base)
+      X86LinePrint(&line,"&%s+0x%04X\t\t",sym_name,odata-sym_base);
+    else
+      X86LinePrint(&line,"%P\t\t",odata);
     switch(cur->pf) {
       case 0x66: //If 0x66 is part of the opcode,it may be an SSE prefix,so ignore it?
         _66=FALSE;
@@ -710,205 +918,211 @@ next:
     if(Bt(&prefix_groups,1))
       switch(pf1) {
         case 0xf0:
-	  DocPrint(doc,"LOCK ");
+	  X86LinePrint(&line,"LOCK ");
 	  break; 
         case 0xf2:
-	  DocPrint(doc,"REPNZ ");
+	  X86LinePrint(&line,"REPNZ ");
 	  break;
         case 0xf3:
-	  DocPrint(doc,"REPZ ");
+	  X86LinePrint(&line,"REPZ ");
 	  break;
 
       }
-    DocPrint(doc,"%s ",cur->str);
+    if(cur->op_disp_name)
+      X86LinePrint(&line,"%s ",cur->op_disp_name);
+    else
+      X86LinePrint(&line,"%s ",cur->str);
     imm_off=0;
     if(cur->flags&X86_OPCF_MODRM)
       DecodeSib(data,rex,&ext,NULL,NULL,NULL,NULL,&imm_off);
     for(cnt=0;cnt!=4;cnt++) {
       switch(cur->operands[cnt]&0xff) {
         start:
-	  if(cnt) DocPrint(doc,", ");
+	  if(cnt) X86LinePrint(&line,", ");
 	  case X86_OPERAND_R8:
-	    DocPrint(doc,"U8 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),1));
+	    X86LinePrint(&line,"U8 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),1));
 	    break;
 	  case X86_OPERAND_RM8:
-	    PrintRMMode(doc,seg_prefix,rex,data,1,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,1,_67);
 	    break;
 	  case X86_OPERAND_R16:
-	    DocPrint(doc,"U16 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),2));
+	    X86LinePrint(&line,"U16 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),2));
 	    break;
 	  case X86_OPERAND_RM16:
-	    PrintRMMode(doc,seg_prefix,rex,data,2,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,2,_67);
 	    break;
 	  case X86_OPERAND_R32:
-	    DocPrint(doc,"U32 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),4));
+	    X86LinePrint(&line,"U32 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),4));
 	    break;
 	  case X86_OPERAND_RM32:
-	    PrintRMMode(doc,seg_prefix,rex,data,4,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,4,_67);
 	    break;
 	  case X86_OPERAND_R64:
-	    DocPrint(doc,"U64 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),8));
+	    X86LinePrint(&line,"U64 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),8));
 	    break;
 	  case X86_OPERAND_RM64:
-	    PrintRMMode(doc,seg_prefix,rex,data,8,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67);
 	    break;
 	  case X86_OPERAND_IMM8:
-	    DocPrint(doc,"I8 %d ",data(U8*)[imm_off]);
+	    X86LinePrint(&line,"I8 %d ",data(U8*)[imm_off]);
 	    imm_off++;
 	    break;
 	  case X86_OPERAND_IMM16:
-	    DocPrint(doc,"I16 %d ",(data+imm_off)(I16*)[0]);
+	    X86LinePrint(&line,"I16 %d ",(data+imm_off)(I16*)[0]);
 	    imm_off+=2;
 	    break;
 	  case X86_OPERAND_IMM32:
-	    DocPrint(doc,"I32 %d ",(data+imm_off)(I32*)[0]);
+	    X86LinePrint(&line,"I32 %d ",(data+imm_off)(I32*)[0]);
 	    imm_off+=4;
 	    break;
 	  case X86_OPERAND_IMM64:
-	    DocPrint(doc,"I64 %d ",(data+imm_off)(U64*)[0]);
+	    X86LinePrint(&line,"I64 %d ",(data+imm_off)(U64*)[0]);
 	    imm_off+=8;
 	    break;
 	  case X86_OPERAND_CONST_R8:
-	    DocPrint(doc,"U8 %s ",RegIdx2Str(cur->operands[cnt].u8[1],1));
+	    X86LinePrint(&line,"U8 %s ",RegIdx2Str(cur->operands[cnt].u8[1],1));
 	    break;
 	  case X86_OPERAND_CONST_R16:
-	    DocPrint(doc,"U16 %s ",RegIdx2Str(cur->operands[cnt].u8[1],2));
+	    X86LinePrint(&line,"U16 %s ",RegIdx2Str(cur->operands[cnt].u8[1],2));
 	    break;
 	  case X86_OPERAND_CONST_R32:
-	    DocPrint(doc,"U32 %s ",RegIdx2Str(cur->operands[cnt].u8[1],4));
+	    X86LinePrint(&line,"U32 %s ",RegIdx2Str(cur->operands[cnt].u8[1],4));
 	    break;
 	  case X86_OPERAND_CONST_R64:
-	    DocPrint(doc,"U64 %s ",RegIdx2Str(cur->operands[cnt].u8[1],8));
+	    X86LinePrint(&line,"U64 %s ",RegIdx2Str(cur->operands[cnt].u8[1],8));
 	    break;
 	  case X86_OPERAND_RMx:
 	    if(_66) 
-	      PrintRMMode(doc,seg_prefix,rex,data,2,_67);
+	      PrintRMMode(&line,seg_prefix,rex,data,2,_67);
 	    else if(!(rex&0b1000))
-	      PrintRMMode(doc,seg_prefix,rex,data,4,_67);
+	      PrintRMMode(&line,seg_prefix,rex,data,4,_67);
 	    else
-	      PrintRMMode(doc,seg_prefix,rex,data,8,_67);
+	      PrintRMMode(&line,seg_prefix,rex,data,8,_67);
 	    break;
 	  case X86_OPERAND_Rx:
 	    if(_66) 
-	      DocPrint(doc,"U16 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),2));
+	      X86LinePrint(&line,"U16 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),2));
 	    else if(!(rex&0b1000))
-	      DocPrint(doc,"U32 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),4));
+	      X86LinePrint(&line,"U32 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),4));
 	    else
-	      DocPrint(doc,"U64 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),8));
+	      X86LinePrint(&line,"U64 %s ",RegIdx2Str(GetOpcodeReg(cur,rex,data),8));
 	    break;
 	  case X86_OPERAND_CONST_IMM:
-	    DocPrint(doc,"I64 %d ",cur->operands[cnt].u8[1]);
+	    X86LinePrint(&line,"I64 %d ",cur->operands[cnt].u8[1]);
 	    break;
 	  case X86_OPERAND_IMMx:
 	    if(_66) {
-	      DocPrint(doc,"I16 %d ",(data+imm_off)(I16*)[0]);
+	      X86LinePrint(&line,"I16 %d ",(data+imm_off)(I16*)[0]);
 	      imm_off+=2;
 	    } else {
-	      DocPrint(doc,"I32 %d ",(data+imm_off)(I32*)[0]);
+	      X86LinePrint(&line,"I32 %d ",(data+imm_off)(I32*)[0]);
 	      imm_off+=4;
 	    }
 	    break;
 	  case X86_OPERAND_CONST_Rx:
 	    if(_66) 
-	      DocPrint(doc,"U16 %s ",RegIdx2Str(cur->operands[cnt].u8[1],2));
+	      X86LinePrint(&line,"U16 %s ",RegIdx2Str(cur->operands[cnt].u8[1],2));
 	    else if(!(rex&0b1000))
-	      DocPrint(doc,"U32 %s ",RegIdx2Str(cur->operands[cnt].u8[1],4));
+	      X86LinePrint(&line,"U32 %s ",RegIdx2Str(cur->operands[cnt].u8[1],4));
 	    else
-	      DocPrint(doc,"U64 %s ",RegIdx2Str(cur->operands[cnt].u8[1],8));
+	      X86LinePrint(&line,"U64 %s ",RegIdx2Str(cur->operands[cnt].u8[1],8));
 	    break;
 	    break;
 	  case X86_OPERAND_RXMM:
-	    DocPrint(doc,"U128 %s ",RegIdx2StrXmm(GetOpcodeReg(cur,rex,data)));
+	    X86LinePrint(&line,"U128 %s ",RegIdx2StrXmm(GetOpcodeReg(cur,rex,data)));
 	    break;
 	  case X86_OPERAND_RMXMM:
 	  case X86_OPERAND_RMXMM128:
-	    PrintRMMode(doc,seg_prefix,rex,data,16,_67,RS_XMM);
+	    PrintRMMode(&line,seg_prefix,rex,data,16,_67,RS_XMM);
 	    break;
 	  case X86_OPERAND_RMXMM64:
-	    PrintRMMode(doc,seg_prefix,rex,data,8,_67,RS_XMM);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67,RS_XMM);
 	    break;
 	  case X86_OPERAND_RMXMM32:
-	    PrintRMMode(doc,seg_prefix,rex,data,4,_67,RS_XMM);
+	    PrintRMMode(&line,seg_prefix,rex,data,4,_67,RS_XMM);
 	    break;
 	  case X86_OPERAND_RMM:
-	    DocPrint(doc,"U64 %s ",RegIdx2StrMm(GetOpcodeReg(cur,rex,data)));
+	    X86LinePrint(&line,"U64 %s ",RegIdx2StrMm(GetOpcodeReg(cur,rex,data)));
 	    break;
 	  case X86_OPERAND_RMMM:
-	    PrintRMMode(doc,seg_prefix,rex,data,8,_67,RS_MM);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67,RS_MM);
 	    break;
 	  case X86_OPERAND_REL8:
-	    DocPrint(doc,"I8 %P ",(data+1)+(data+imm_off)(I8*)[0]);
+	    X86LinePrint(&line,"I8 %P ",(data+1)+(data+imm_off)(I8*)[0]);
 	    imm_off+=1;
 	    break;
 	  case X86_OPERAND_REL32:
-	    DocPrint(doc,"I32 %P ",(data+4)+(data+imm_off)(I32*)[0]);
+	    X86LinePrint(&line,"I32 %P ",(data+4)+(data+imm_off)(I32*)[0]);
 	    imm_off+=4;
 	    break;
 	  case X86_OPERAND_M8:
-	    PrintRMMode(doc,seg_prefix,rex,data,1,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,1,_67);
 	    break;
 	  case X86_OPERAND_M16:
-	    PrintRMMode(doc,seg_prefix,rex,data,2,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,2,_67);
 	    break;
 	  case X86_OPERAND_M32:
-	    PrintRMMode(doc,seg_prefix,rex,data,4,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,4,_67);
 	    break;
 	  case X86_OPERAND_M64:
-	    PrintRMMode(doc,seg_prefix,rex,data,8,_67);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67);
 	    break;
 	  case X86_OPERAND_ST0:
-	    DocPrint(doc,"F64 ST0");
+	    X86LinePrint(&line,"F64 ST0");
 	    break;
 	  case X86_OPERAND_STi:
-	    DocPrint(doc,"F64 ST%d",GetOpcodeReg(cur,rex,data));
+	    X86LinePrint(&line,"F64 ST%d",GetOpcodeReg(cur,rex,data));
 	    break;
 	  case X86_OPERAND_FRM32:
-	    PrintRMMode(doc,seg_prefix,rex,data,4,_67,RS_X87);
+	    PrintRMMode(&line,seg_prefix,rex,data,4,_67,RS_X87);
 	    break;
 	  case X86_OPERAND_FRM64:
-	    PrintRMMode(doc,seg_prefix,rex,data,8,_67,RS_X87);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67,RS_X87);
 	    break;
           case X86_OPERAND_M128:
-	    PrintRMMode(doc,seg_prefix,rex,data,16,_67,RS_X87);
+	    PrintRMMode(&line,seg_prefix,rex,data,16,_67,RS_X87);
+	    break;
+	  case X86_OPERAND_M80:
+	    PrintRMMode(&line,seg_prefix,rex,data,10,_67,RS_X87);
+	    break;
+	  case X86_OPERAND_VVVV:
+	    if(_66)
+	      X86LinePrint(&line,"U16 %s ",RegIdx2Str(vex_vvvv,2));
+	    else if(!(rex&0b1000))
+	      X86LinePrint(&line,"U32 %s ",RegIdx2Str(vex_vvvv,4));
+	    else
+	      X86LinePrint(&line,"U64 %s ",RegIdx2Str(vex_vvvv,8));
 	    break;
 	  case X86_OPERAND_Mx:
 	    if(_66) 
-	      PrintRMMode(doc,seg_prefix,rex,data,2,_67);
+	      PrintRMMode(&line,seg_prefix,rex,data,2,_67);
 	    else if(!(rex&0b1000))
-	      PrintRMMode(doc,seg_prefix,rex,data,4,_67);
+	      PrintRMMode(&line,seg_prefix,rex,data,4,_67);
 	    else
-	      PrintRMMode(doc,seg_prefix,rex,data,8,_67);
+	      PrintRMMode(&line,seg_prefix,rex,data,8,_67);
 	    break;
 	  case X86_OPERAND_SREG:
-	    DocPrint(doc,"%s ",RegIdx2StrSReg(GetOpcodeReg(cur,rex,data)));
+	    X86LinePrint(&line,"%s ",RegIdx2StrSReg(GetOpcodeReg(cur,rex,data)));
 	    break;
-	  start:
-	    case X86_OPERAND_MOFF8:
-	      DocPrint(doc,"I8  ");
-	      imm_off+=8;
-	      break;
-	    case X86_OPERAND_MOFFx:
-	      if(_66) 
-	        DocPrint(doc,"I16 ");
-	      else if(!(rex&0b1000))
-	        DocPrint(doc,"I32 ");
-	      else
-	        DocPrint(doc,"I64 ");
-	      imm_off+=8;
-	      break;
-	  end:
-	    switch(seg_prefix) {
-	      case 0x2E: DocPrint(doc,"CS:");break;
-	      case 0x36: DocPrint(doc,"SS:");break;
-	      case 0x3E: DocPrint(doc,"DS:");break;
-	      case 0x26: DocPrint(doc,"ES:");break;
-	      case 0x64: DocPrint(doc,"FS:");break;
-	      case 0x65: DocPrint(doc,"GS:");break;
-	    }
-	    DocPrint(doc,"[%P] ",(data+imm_off)(I64*)[-1]);
+	  case X86_OPERAND_MOFF8:
+	    X86LinePrint(&line,"I8  ");
+	    imm_off=8;
+	    if(_67) imm_off=4;
+	    PrintMOFF(&line,seg_prefix,data,imm_off);
+	    break;
+	  case X86_OPERAND_MOFFx:
+	    if(_66)
+	      X86LinePrint(&line,"I16 ");
+	    else if(!(rex&0b1000))
+	      X86LinePrint(&line,"I32 ");
+	    else
+	      X86LinePrint(&line,"I64 ");
+	    imm_off=8;
+	    if(_67) imm_off=4;
+	    PrintMOFF(&line,seg_prefix,data,imm_off);
 	    break;
 	  case X86_OPERAND_RMMM64:
-	    PrintRMMode(doc,seg_prefix,rex,data,8,_67,RS_MM);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67,RS_MM);
         end:
 	  break;
         case X86_OPERAND_EXT:
@@ -919,10 +1133,7 @@ next:
 	  throw("UAsmItrn");
       }
     }
-    DocPrint(doc_out,"%P\t\t",odata);
-    DocInsDoc(doc_out,doc);
-    DocDel(doc);
-    DocPrint(doc_out,"\n");
+    DocPrint(doc_out,"%s\n",line.buf);
     return data+imm_off;
   }
 //wut
@@ -1050,912 +1261,7 @@ U0 UAsmInit() {
   AR("ST7",7,REGT_FSTK);
 
 
-  AO("ADC",-1,-1,0x10,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("ADC",-1,-1,0x11,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("ADC",-1,-1,0x12,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("ADC",-1,-1,0x13,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("ADC",-1,-1,0x14,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("ADC",-1,-1,0x15,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("ADC",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("ADC",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,2);
-  AO("ADC",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-
-  AO("ADD",-1,-1,0x00,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("ADD",-1,-1,0x01,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("ADD",-1,-1,0x02,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("ADD",-1,-1,0x03,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("ADD",-1,-1,0x04,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("ADD",-1,-1,0x05,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("ADD",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,0);
-  AO("ADD",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,0);
-  AO("ADD",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,0);
-
-  AO("ADDPD",0x66,0xf,0x58,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ADDPS",-1,0xf,0x58,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ADDSD",0xf2,0xf,0x58,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("ADDSS",0xf3,0xf,0x58,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("ADDSUBPD",0x66,0xf,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ADDSUBPS",0xf2,0xf,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-
-  AO("AND",-1,-1,0x20,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("AND",-1,-1,0x21,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("AND",-1,-1,0x22,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("AND",-1,-1,0x23,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("AND",-1,-1,0x24,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("AND",-1,-1,0x25,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("AND",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-  AO("AND",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,4);
-  AO("AND",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-
-  AO("ANDNPD",0x66,0xf,0x55,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ANDNPS",-1,0xf,0x55,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ANDPD",0x66,0xf,0x54,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ANDPS",-1,0xf,0x54,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-
-  AO("BLENDPD",-1,0xf,0x3a,0xd,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("BLENDPS",-1,0xf,0x3a,0xc,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-
-  AO("BSF",-1,0xf,0xbc,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("BSR",-1,0xf,0xbd,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("BSWAP",-1,0xf,0xc8,-1,X86_OPCF_ADD_REG,X86_OPERAND_Rx);
-  AO("BT",-1,0xf,0xa3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("BT",-1,0xf,0xba,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-  AO("BTC",-1,0xf,0xba,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,7);
-  AO("BTC",-1,0xf,0xbb,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("BTR",-1,0xf,0xb3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("BTR",-1,0xf,0xba,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("BTS",-1,0xf,0xab,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8);
-  AO("BTS",-1,0xf,0xba,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,5);
-  
-  AO("CALL",-1,-1,0xe8,-1,0,X86_OPERAND_REL32);
-  AO("CALL",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,2);
-  AO("CALLF",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,3);
-
-  AO("CBW",0x66,-1,0x98,-1,0);
-  AO("CWDE",-1,-1,0x98,-1,0);
-  AO("CDQE",-1,-1,0x98,-1,X86_OPCF_REXW);
-
-  AO("CLC",-1,-1,0xf8,-1,0);
-  AO("CLD",-1,-1,0xfc,-1,0);
-  AO("CLFLUSH",-1,0xf,0xae,-1,X86_OPCF_MODRM,X86_OPERAND_M8,X86_OPERAND_EXT,7);
-  AO("CLI",-1,-1,0xfa,-1,0);
-  AO("CMC",-1,-1,0xf5,-1,0);
-
-  AO("CMOVB,CMOVNAE,CMOVC",-1,0xf,0x42,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVBE,CMOVNA",-1,0xf,0x46,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVL,CMOVNGE",-1,0xf,0x4c,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVLE,CMOVNG",-1,0xf,0x4e,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNB,CMOVAE,CMOVNC",-1,0xf,0x43,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNBE,CMOVA",-1,0xf,0x47,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNL,CMOVGE",-1,0xf,0x4d,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNLE,CMOVG",-1,0xf,0x4f,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNO",-1,0xf,0x41,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNP,CMOVPO",-1,0xf,0x4b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNS",-1,0xf,0x49,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVNZ,CMOVNE",-1,0xf,0x45,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVO",-1,0xf,0x40,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVP,CMOVPE",-1,0xf,0x4a,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVS",-1,0xf,0x48,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMOVZ,CMOVE",-1,0xf,0x44,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-
-  AO("CMP",-1,-1,0x38,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("CMP",-1,-1,0x39,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("CMP",-1,-1,0x3a,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("CMP",-1,-1,0x3b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CMP",-1,-1,0x3c,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("CMP",-1,-1,0x3d,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("CMP",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,7,X86_OPERAND_IMM8);
-  AO("CMP",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,7,X86_OPERAND_IMMx);
-  AO("CMP",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,7,X86_OPERAND_IMM8);
-
-  AO("CMPPD",0x66,0xf,0xc2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("CMPPS",-1,0xf,0xc2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-
-  AO("CMPSB",-1,-1,0xa6,-1,0);
-  AO("CMPSW",0x66,-1,0xa7,-1,0);
-  AO("CMPSD",-1,-1,0xa7,-1,0);
-  AO("CMPSQ",-1,-1,0xa7,-1,X86_OPCF_REXW);
-
-  AO("CMPSD2",0xf2,0xf,0xc2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64,X86_OPERAND_IMM8);
-  AO("CMPSS2",0xf3,0xf,0xc2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32,X86_OPERAND_IMM8);
-
-  AO("CMPXCHG",-1,0xf,0xb0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_R8);
-  AO("CMPXCHG",-1,0xf,0xb1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_Rx);
-  AO("CMPXCHG8B",-1,0xf,0xc7,-1,X86_OPCF_MODRM,X86_OPERAND_RM64,X86_OPERAND_CONST_R32,REG_RAX,X86_OPERAND_CONST_R32,REG_RDX,X86_OPERAND_EXT,1);
-  AO("CMPXCHG16B",-1,0xf,0xc7,-1,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RM64,X86_OPERAND_CONST_R32,REG_RAX,X86_OPERAND_CONST_R32,REG_RDX,X86_OPERAND_EXT,1);
-
-  AO("COMISD",0x66,0xf,0x2f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("COMISS",-1,0xf,0x2f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-
-  AO("CPUID",-1,0xf,0xa2,-1,0);
-  AO("CRC32",0xf2,0xf,0x38,0xf0,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RM8);
-  AO("CRC32",0xf2,0xf,0x38,0xf1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("CVTDQ2PD",0xf3,0xf,0xe6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTDQ2PS",-1,0xf,0x5b,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPD2DQ",0xf2,0xf,0xe6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPD2PI",0x66,0xf,0x2d,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMXMM128);
-  AO("CVTPD2PS",0x66,0xf,0x5a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPI2PD",0x66,0xf,0x2a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("CVTPI2PS",-1,0xf,0x2a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("CVTPS2DQ",0x66,0xf,0x5b,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPS2PD",-1,0xf,0x5a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPS2PI",-1,0xf,0x2d,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMXMM64);
-  AO("CVTSD2SI",0xf2,0xf,0x2d,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMXMM64);
-  AO("CVTSD2SS",0xf2,0xf,0x5a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("CVTSI2SD",0xf2,0xf,0x2a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RM64);
-  AO("CVTSI2SS",0xf3,0xf,0x2a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RM64);
-  AO("CVTSS2SD",0xf3,0xf,0x5a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("CVTSS2SI",0xf3,0xf,0x2d,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMXMM32);
-  AO("CVTPD2DQ",0x66,0xf,0xe6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPD2PI",0x66,0xf,0x2c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTPS2DQ",0xf3,0xf,0x5b,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("CVTTPS2PI",-1,0xf,0x2c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("CVTTSD2SI",0xf2,0xf,0x2c,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMXMM64);
-  AO("CVTTSS2SI",0xf3,0xf,0x2c,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMXMM32);
-  AO("CWD",0x66,-1,0x99,-1,0);
-  AO("CDQ",-1,-1,0x99,-1,0);
-  AO("CQO",-1,-1,0x99,-1,X86_OPCF_REXW);
-  AO("DEC",-1,-1,0xfe,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,1);
-  AO("DEC",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,1);
-  AO("DIV",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,6);
-  AO("DIV",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,6);
-  AO("DIVPD",0x66,0xf,0x5e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("DIVPS",-1,0xf,0x5e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("DIVSD",0xf2,0xf,0x5e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("DIVSS",0xf3,0xf,0x5e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("DPPD",0x66,0xf,0x3a,0x41,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("DPPSS",0x66,0xf,0x3a,0x40,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("DPPSS",0x66,0xf,0x3a,0x40,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("EMMX",-1,0xf,0x77,-1,0);
-  AO("ENTER",-1,-1,0xc8,-1,0,X86_OPERAND_IMM16,X86_OPERAND_IMM8);
-  AO("EXTRACTPS",0x66,0xf,0x3a,0x17,X86_OPCF_MODRM,X86_OPERAND_RM32,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("F2XM1",-1,-1,0xd9,0xf0,0);
-  AO("FABS",-1,-1,0xd9,0xe1,0);
-  AO("FADD",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,0);
-  AO("FADD",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM64,X86_OPERAND_EXT,0);
-  AO("FADD",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,0);
-  AO("FADDP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,0);
-  AO("FBLD",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,4);
-//  AO("FBSTP",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_FM80,X86_OPERAND_EXT,6);
-  AO("FCHS",-1,-1,0xd9,0xe0,0);
-  AO("FCLEX",0x9b,-1,0xdb,0xe2,0);
-  AO("FCMOVB",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,0);
-  AO("FCMOVBE",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,2);
-  AO("FCMOVE",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,1);
-  AO("FCMOVNB",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,0);
-  AO("FCMOVNBE",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,2);
-  AO("FCMOVNE",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,1);
-  AO("FCMOVNU",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,3);
-  AO("FCMOVU",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,3);
-  AO("FCOM",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,2);
-  AO("FCOM",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM64,X86_OPERAND_EXT,2);
-  AO("FCOM2",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,2);
-  AO("FCOMI",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,6);
-  AO("FCOMIP",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,6);
-  AO("FCOMP",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,3);
-  AO("FCOMP",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,3);
-  AO("FCOMPP",-1,-1,0xde,0xd9,0);
-  AO("FCOS",-1,-1,0xd9,0xff,0);
-  AO("FDECSTP",-1,-1,0xd9,0xf6,0);
-  AO("FDIV",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,6);
-  AO("FDIV",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,6);
-  AO("FDIV",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,7);
-  AO("FDIVP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,7);
-  AO("FDIVR",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,7);
-  AO("FDIVR",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,6);
-  AO("FDIVR",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,7);
-  AO("FDIVRP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,6);
-  AO("FFREE",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_EXT,0);
-  AO("FIADD",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,0);
-  AO("FIADD",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,0);
-  AO("FICOM",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,2);
-  AO("FICOM",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,2);
-  AO("FICOMP",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,3);
-  AO("FICOMP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,3);
-  AO("FIDIV",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,6);
-  AO("FIDIV",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,6);
-  AO("FIDIVR",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,7);
-  AO("FIDIVR",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,7);
-  AO("FILD",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,0);
-  AO("FILD",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,0);
-  AO("FILD",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,5);
-  AO("FIMUL",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,1);
-  AO("FIMUL",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,1);
-  AO("FINCSTP",-1,-1,0xd9,0xf7,0);
-  AO("FINIT",0x9b,-1,0xdb,0xe3,0);
-  AO("FIST",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_EXT,2);
-  AO("FIST",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,2);
-  AO("FISTP",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_EXT,3);
-  AO("FISTP",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,3);
-  AO("FISTP",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,7);
-  AO("FISTTP",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_EXT,1);
-  AO("FISTTP",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,1);
-  AO("FISTTP",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,1);
-  AO("FISUB",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,4);
-  AO("FISUB",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,4);
-  AO("FISUBR",-1,-1,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,5);
-  AO("FISUBR",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M16,X86_OPERAND_EXT,5);
-  AO("FLD",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,0);
-//  AO("FLD",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M80,X86_OPERAND_EXT,5);
-  AO("FLD",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,0);
-  AO("FLD1",-1,-1,0xd9,0xe8,0);
-  AO("FLDCW",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,5);
-  AO("FLDENV",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_EXT,4);
-  AO("FLDL2E",-1,-1,0xd9,0xea,0);
-  AO("FLDL2T",-1,-1,0xd9,0xe9,0);
-  AO("FLDLG2",-1,-1,0xd9,0xec,0);
-  AO("FLDLN2",-1,-1,0xd9,0xed,0);
-  AO("FLDPI",-1,-1,0xd9,0xeb,0);
-  AO("FLDZ",-1,-1,0xd9,0xee,0);
-  AO("FMUL",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,1);
-  AO("FMUL",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,1);
-  AO("FMUL",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,1);
-  AO("FMULP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,1);
-  AO("FNCLEX",-1,-1,0xdb,0xe2,0);
-  AO("FNINIT",-1,-1,0xdb,0xe3,0);
-  AO("FNSAVE",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,6);
-  AO("FNSTCW",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,7);
-  AO("FNSTENV",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,6);
-  AO("FNSTSW",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,7);
-  AO("FNSTSW",-1,-1,0xdf,0xe0,0,X86_OPERAND_CONST_R16,REG_RAX);
-  AO("FPREM",-1,-1,0xd9,0xf8,0);
-  AO("FPREM1",-1,-1,0xd9,0xf5,0);
-  AO("FPATAN",-1,-1,0xd9,0xf3,0);
-  AO("FPTAN",-1,-1,0xd9,0xf2,0);
-  AO("FRNDINT",-1,-1,0xd9,0xfc,0);
-  AO("FPRSTOR",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,4);
-  AO("FSAVE",0x9b,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,6);
-  AO("FSCALE",-1,-1,0xd9,0xfd,0);
-  AO("FSIN",-1,-1,0xd9,0xfe,0);
-  AO("FSINCOS",-1,-1,0xd9,0xfb,0);
-  AO("FSQRT",-1,-1,0xd9,0xfa,0);
-  AO("FST",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_ST0,X86_OPERAND_EXT,2);
-  AO("FST",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_ST0,X86_OPERAND_EXT,2);
-  AO("FST",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,2);
-  AO("FSTCW",0x9b,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,7);
-  AO("FSTENV",0x9b,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,6);
-  AO("FSTP",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_ST0,X86_OPERAND_EXT,3);
-//  AO("FSTP",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_M80,X86_OPERAND_ST0,X86_OPERAND_EXT,7);
-  AO("FSTP",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_ST0,X86_OPERAND_EXT,3);
-  AO("FSTP",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,3);
-  AO("FSTSW",0x9b,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,7);
-  AO("FSTSW",0x9b,-1,0xdf,0xe0,0,X86_OPERAND_CONST_R16,REG_RAX);
-  AO("FSUB",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M32,X86_OPERAND_EXT,4);
-  AO("FSUB",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,4);
-  AO("FSUB",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,4);
-  AO("FSUB",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,5);
-  AO("FSUBP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,5);
-  AO("FSUBR",-1,-1,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_FRM32,X86_OPERAND_EXT,5);
-  AO("FSUBR",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,4);
-  AO("FSUBR",-1,-1,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_M64,X86_OPERAND_EXT,5);
-  AO("FSUBRP",-1,-1,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_STi,X86_OPERAND_ST0,X86_OPERAND_EXT,4);
-  AO("FTST",-1,-1,0xd9,0xe4,0);
-  AO("FUCOM",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,4);
-  AO("FUCOMI",-1,-1,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,5);
-  AO("FUCOMIP",-1,-1,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,5);
-  AO("FUCOMP",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,5);
-  AO("FUCOMP",-1,-1,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,5);
-  AO("FUCOMPP",-1,-1,0xde,0xd9,0);
-  AO("FXAM",-1,-1,0xd9,0xe5,0);
-  AO("FXCH",-1,-1,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_ST0,X86_OPERAND_STi,X86_OPERAND_EXT,1);
-  AO("FXRSTOR",-1,0xf,0xae,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,1);
-  AO("FXSAVE",-1,0xf,0xae,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,0);
-  AO("FXTRACT",-1,-1,0xd9,0xf4,0);
-  AO("FYL2X",-1,-1,0xd9,0xf1,0);
-  AO("FYL2XP1",-1,-1,0xd9,0xf9,0);
-
-
-  AO("HADDPD",0x66,0x0f,0x7c,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("HADDPS",0xf2,0x0f,0x7c,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("HLT",-1,-1,0xf4,-1,0);
-  AO("HSUBPD",0x66,0x0f,0x7d,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("HSUBPS",0xf2,0x0f,0x7d,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("IDIV",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,7);
-  AO("IDIV",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,7);
-  AO("IMUL3",-1,-1,0x69,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx,X86_OPERAND_IMMx);
-  AO("IMUL3",-1,-1,0x6b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx,X86_OPERAND_IMM8);
-  AO("IMUL",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,5);
-  AO("IMUL",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,5);
-  AO("IMUL2",-1,0xf,0xaf,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-
-  AO("IN",-1,-1,0xe4,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("IN",-1,-1,0xe5,-1,0,X86_OPERAND_CONST_R32,REG_RAX,X86_OPERAND_IMM8);
-  AO("IN",-1,-1,0xec,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_CONST_R16,REG_RDX);
-  AO("IN",-1,-1,0xed,-1,0,X86_OPERAND_CONST_R32,REG_RAX,X86_OPERAND_CONST_R16,REG_RDX);
-
-  AO("INC",-1,-1,0xfe,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("INC",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,0);
-
-  AO("INSB",-1,-1,0x6c,-1,0);
-  AO("INSW",0x66,-1,0x6d,-1,0);
-  AO("INSD",-1,-1,0x6d,-1,0);
-
-  AO("INSERTPS",0x66,0xf,0x3a,0x21,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32,X86_OPERAND_IMM8);
-  AO("INT3",-1,-1,0xcc,-1,0);
-  AO("INT",-1,-1,0xcd,-1,0,X86_OPERAND_IMM8);
-  AO("INT1",-1,-1,0xf1,-1,0,X86_OPERAND_IMM8);
-  AO("ICEBP",-1,-1,0xf1,-1,0,X86_OPERAND_IMM8);
-  AO("INTO",-1,-1,0xf1,-1,0);
-  AO("INVD",-1,0xf,0x8,-1,0);
-  AO("IRETD,IRET",-1,-1,0xcf,-1,0);
-  AO("IRETQ",-1,-1,0xcf,-1,X86_OPCF_REXW);
-
-
-  AO("JB,JNAE,JC",-1,-1,0x72,-1,0,X86_OPERAND_REL8);
-  AO("JB,JNAE,JC",-1,0xf,0x82,-1,0,X86_OPERAND_REL32);
-  AO("JBE,JNA",-1,-1,0x76,-1,0,X86_OPERAND_REL8);
-  AO("JBE,JNA",-1,0xf,0x86,-1,0,X86_OPERAND_REL32);
-  AO("JECXZ,JRCXZ",-1,-1,0xe3,-1,0,X86_OPERAND_REL8);
-  AO("JL,JNGE",-1,-1,0x7c,-1,0,X86_OPERAND_REL8);
-  AO("JL,JNGE",-1,0xf,0x8c,-1,0,X86_OPERAND_REL32);
-  AO("JLE,JNG",-1,-1,0x7e,-1,0,X86_OPERAND_REL8);
-  AO("JLE,JNG",-1,0xf,0x8e,-1,0,X86_OPERAND_REL32);
-  AO("JMP",-1,-1,0xe9,-1,0,X86_OPERAND_REL32);
-  AO("JMP",-1,-1,0xeb,-1,0,X86_OPERAND_REL8);
-  AO("JMP",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,4);
-  AO("JMPF",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,5);
-
-  AO("JNB,JAE,JNC",-1,-1,0x73,-1,0,X86_OPERAND_REL8);
-  AO("JNB,JAE,JNC",-1,0xf,0x83,-1,0,X86_OPERAND_REL32);
-  AO("JNBE,JA",-1,-1,0x77,-1,0,X86_OPERAND_REL8);
-  AO("JNBE,JA",-1,0xf,0x87,-1,0,X86_OPERAND_REL32);
-  AO("JNL,JGE",-1,-1,0x7d,-1,0,X86_OPERAND_REL8);
-  AO("JNL,JGE",-1,0xf,0x8d,-1,0,X86_OPERAND_REL32);
-  AO("JNLE,JG",-1,-1,0x7f,-1,0,X86_OPERAND_REL8);
-  AO("JNLE,JG",-1,0xf,0x8f,-1,0,X86_OPERAND_REL32);
-  AO("JNO",-1,-1,0x71,-1,0,X86_OPERAND_REL8);
-  AO("JNO",-1,0xf,0x81,-1,0,X86_OPERAND_REL32);
-  AO("JNP,JPO",-1,-1,0x7b,-1,0,X86_OPERAND_REL8);
-  AO("JNP,JPO",-1,0xf,0x8b,-1,0,X86_OPERAND_REL32);
-  AO("JNZ,JNE",-1,-1,0x75,-1,0,X86_OPERAND_REL8);
-  AO("JNZ,JNE",-1,0xf,0x85,-1,0,X86_OPERAND_REL32);
-  AO("JO",-1,-1,0x70,-1,0,X86_OPERAND_REL8);
-  AO("JO",-1,0xf,0x80,-1,0,X86_OPERAND_REL32);
-  AO("JPE,JP",-1,-1,0x7a,-1,0,X86_OPERAND_REL8);
-  AO("JPE,JP",-1,0xf,0x8a,-1,0,X86_OPERAND_REL32);
-  AO("JNS",-1,-1,0x79,-1,0,X86_OPERAND_REL8);
-  AO("JNS",-1,0xf,0x89,-1,0,X86_OPERAND_REL32);
-  AO("JS",-1,-1,0x78,-1,0,X86_OPERAND_REL8);
-  AO("JS",-1,0xf,0x88,-1,0,X86_OPERAND_REL32);
-  AO("JZ,JE",-1,-1,0x74,-1,0,X86_OPERAND_REL8);
-  AO("JZ,JE",-1,0xf,0x84,-1,0,X86_OPERAND_REL32);
-
-  AO("LAHF",-1,-1,0x9f,-1,0);
-  AO("LAR",-1,0xf,0x2,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_M16);
-//  AO("LDDQU",-1,0xf,0x2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("LDMXCSR",-1,0xf,0xae,-1,X86_OPCF_MODRM,X86_OPERAND_M32,X86_OPERAND_EXT,2);
-  AO("LEA",-1,-1,0x8d,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("LEAVE",-1,-1,0xc9,-1,0);
-  AO("MFENCE",-1,0xf,0xae,0xf0,0);
-  AO("LFS",-1,-1,0x0f,0xb4,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("LGDT",-1,-1,0x0f,0x01,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_EXT,2);
-  AO("LGS",-1,-1,0x0f,0xb5,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("LIDT",-1,-1,0x0f,0x01,X86_OPCF_MODRM,X86_OPERAND_Mx,X86_OPERAND_EXT,3);
-  AO("LLDT",-1,-1,0x0f,0x00,X86_OPCF_MODRM,X86_OPERAND_Mx,X86_OPERAND_EXT,2);
-  AO("LMSW",-1,-1,0x0f,0x01,X86_OPCF_MODRM,X86_OPERAND_Mx,X86_OPERAND_EXT,6);
-  AO("LODSB",-1,-1,0xac,-1,0);
-  AO("LODSW",0x66,-1,0xad,-1,0);
-  AO("LODSD",-1,-1,0xad,-1,0);
-  AO("LODSQ",-1,-1,0xad,-1,X86_OPCF_REXW);
-
-  AO("LOOP",-1,-1,0xe2,-1,0,X86_OPERAND_REL8);
-  AO("LOOPNZ,LOOPNE",-1,-1,0xe0,-1,0,X86_OPERAND_REL8);
-  AO("LOOPZ,LOOPE",-1,-1,0xe1,-1,0,X86_OPERAND_REL8);
-
-  AO("LSL",-1,0xf,0x3,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("LSS",-1,0xf,0xb2,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("LTR",-1,0xf,0xb2,-1,X86_OPCF_MODRM,X86_OPERAND_RM16,X86_OPERAND_EXT,3);
-  AO("MAXPD",0x66,0xf,0x5f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MAXPS",-1,0xf,0x5f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MAXSD",0xf2,0xf,0x5f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MAXSS",0xf3,0xf,0x5f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("LFENCE",-1,0xf,0xae,0xe8,0);
-  AO("MINPD",0x66,0xf,0x5d,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MINPS",-1,0xf,0x5d,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MINSD",0xf2,0xf,0x5d,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MINSS",0xf3,0xf,0x5d,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("MONITOR",-1,0xf,0x1,0xc8,X86_OPCF_MODRM,X86_OPERAND_M8,X86_OPERAND_EXT,1);
-
-  AO("MOV",-1,-1,0x88,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("MOV",-1,-1,0x89,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("MOV",-1,-1,0x8a,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("MOV",-1,-1,0x8b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("MOV",-1,-1,0x8c,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_SREG);
-  AO("MOV",-1,-1,0x8e,-1,X86_OPCF_MODRM,X86_OPERAND_SREG,X86_OPERAND_RM16);
-  AO("MOV",-1,-1,0xa0,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_MOFF8);
-  AO("MOV",-1,-1,0xa1,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_MOFFx);
-  AO("MOV",-1,-1,0xa2,-1,0,X86_OPERAND_MOFF8,X86_OPERAND_CONST_R8,REG_RAX);
-  AO("MOV",-1,-1,0xa3,-1,0,X86_OPERAND_MOFFx,X86_OPERAND_CONST_Rx,REG_RAX);
-
-  AO("MOV",-1,-1,0xb0,-1,X86_OPCF_ADD_REG,X86_OPERAND_R8,X86_OPERAND_IMM8);
-  AO("MOV",-1,-1,0xb8,-1,X86_OPCF_ADD_REG|X86_OPCF_REXW,X86_OPERAND_R64,X86_OPERAND_IMM64);
-  AO("MOV",0x66,-1,0xb8,-1,X86_OPCF_ADD_REG,X86_OPERAND_R16,X86_OPERAND_IMM16);
-  AO("MOV",-1,-1,0xb8,-1,X86_OPCF_ADD_REG,X86_OPERAND_R32,X86_OPERAND_IMM32);
-  AO("MOV",-1,-1,0xc6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,0);
-  AO("MOV",-1,-1,0xc7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,0);
-/*
-  TODO move from debug registes
-*/
-  AO("MOVAPD",0x66,0xf,0x28,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MOVAPD",0x66,0xf,0x29,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM128,X86_OPERAND_RXMM);
-  AO("MOVAPS",-1,0xf,0x28,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MOVAPS",-1,0xf,0x29,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM128,X86_OPERAND_RXMM);
-  AO("MOVBE",-1,0xf,0x38,0xf0,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("MOVBE",-1,0xf,0x38,0xf1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("MOVD",-1,0xf,0x6e,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RM32);
-  AO("MOVQ",-1,0xf,0x6e,-1,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RMM,X86_OPERAND_RM64);
-  AO("MOVD",0x66,0xf,0x6e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RM32);
-  AO("MOVQ",0x66,0xf,0x6e,-1,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RXMM,X86_OPERAND_RM64);
-  AO("MOVD",-1,0xf,0x7e,-1,X86_OPCF_MODRM,X86_OPERAND_RM32,X86_OPERAND_RMM);
-  AO("MOVQ",-1,0xf,0x7e,-1,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RM64,X86_OPERAND_RMM);
-  AO("MOVD",0x66,0xf,0x7e,-1,X86_OPCF_MODRM,X86_OPERAND_RM32,X86_OPERAND_RXMM);
-  AO("MOVQ",0x66,0xf,0x7e,-1,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RM64,X86_OPERAND_RXMM);
-  AO("MOVDDUP",0xf2,0xf,0x12,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVDQ2Q",0xf2,0xf,0xd6,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMXMM64);
-  AO("MOVSB",-1,-1,0xa4,-1,0);
-  AO("MOVSW",0x66,-1,0xa5,-1,0);
-  AO("MOVSD",-1,-1,0xa5,-1,0);
-  AO("MOVSQ",-1,-1,0xa5,-1,X86_OPCF_REXW);
-  AO("MOVSS",0xf3,0xf,0x10,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("MOVSS",0xf3,0xf,0x11,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM32	,X86_OPERAND_RXMM);
-  AO("MOVSD2",0xf2,0xf,0x10,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVSD2",0xf2,0xf,0x11,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM64,X86_OPERAND_RXMM);
-  AO("MOVDQA",0x66,0xf,0x6f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MOVDQA",0x66,0xf,0x7f,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM128,X86_OPERAND_RXMM);
-  AO("MOVDQU",0xf3,0xf,0x6f,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MOVDQU",0xf3,0xf,0x7f,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM128,X86_OPERAND_RXMM);
-  AO("MOVHLPS",-1,0xf,0x12,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MOVHPD",0x66,0xf,0x16,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M64);
-  AO("MOVHPD",0x66,0xf,0x17,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_RXMM);
-  AO("MOVHPS",-1,0xf,0x16,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M64);
-  AO("MOVHPS",-1,0xf,0x17,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_RXMM);
-  AO("MOVLHPS",-1,0xf,0x16,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM);
-  AO("MOVLPD",0x66,0xf,0x12,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M64);
-  AO("MOVLPD",0x66,0xf,0x13,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_RXMM);
-  AO("MOVLPS",-1,0xf,0x12,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M64);
-  AO("MOVLPS",-1,0xf,0x13,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_RXMM);
-  AO("MOVMSKPD",0x66,0xf,0x50,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RXMM);
-  AO("MOVMSKPS",-1,0xf,0x50,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RXMM);
-  AO("MOVNTDQ",0x66,0xf,0xe7,-1,X86_OPCF_MODRM,X86_OPERAND_M128,X86_OPERAND_RXMM);
-  AO("MOVNTI",-1,0xf,0xc3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("MOVNTQ",-1,0xf,0xe7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RMM);
-  AO("MOVNTPD",-1,0xf,0x2b,-1,X86_OPCF_MODRM,X86_OPERAND_M128,X86_OPERAND_RXMM);
-  AO("MOVNTPS",-1,0xf,0x2b,-1,X86_OPCF_MODRM,X86_OPERAND_M128,X86_OPERAND_RXMM);
-  AO("MOVNTQ",-1,0xf,0xe7,-1,X86_OPCF_MODRM,X86_OPERAND_M64,X86_OPERAND_RMM);
-  AO("MOVQ",-1,0xf,0x6f,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("MOVQ",0xf3,0xf,0x7e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVQ",-1,0xf,0x7f,-1,X86_OPCF_MODRM,X86_OPERAND_RMMM64,X86_OPERAND_RMM);
-  AO("MOVQ",0x66,0xf,0xd6,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM64,X86_OPERAND_RMM);
-  AO("MOVQ2DQ",0xf3,0xf,0xd6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMMM);
-  AO("MOVSD2",0xf2,0xf,0x10,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVSD2",0xf2,0xf,0x11,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM64,X86_OPERAND_RXMM);
-  AO("MOVSHDUP",0xf3,0xf,0x16,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVSLDUP",0xf3,0xf,0x12,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVSX",-1,0xf,0xbe,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RM8);
-  AO("MOVSX",-1,0xf,0xbf,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RM16);
-  AO("MOVSXD",-1,-1,0x63,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RM32);
-  AO("MOVUPD",0x66,0xf,0x10,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MOVUPD",0x66,0xf,0x11,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM128,X86_OPERAND_RXMM);
-  AO("MOVUPS",-1,0xf,0x10,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MOVUPS",-1,0xf,0x11,-1,X86_OPCF_MODRM,X86_OPERAND_RMXMM128,X86_OPERAND_RXMM);
-  AO("MOVZX",-1,0xf,0xb6,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RM8);
-  AO("MOVZX",-1,0xf,0xb7,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RM16);
-  AO("MPSADBW",0x66,0xf,0x3a,0x42,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MUL",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,4);
-  AO("MUL",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,4);
-  AO("MULPD",0x66,0xf,0x59,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MULPS",-1,0xf,0x59,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("MULSD",0xf2,0xf,0x59,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("MULSS",0xf3,0xf,0x59,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("MWAIT",-1,0xf,0xf7,0xc9,0);
-  AO("NEG",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,3);
-  AO("NEG",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,3);
-  AO("NOP",-1,-1,0x90,-1,0);
-  AO("NOT",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,2);
-  AO("NOT",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,2);
-  AO("OR",-1,-1,0x08,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("OR",-1,-1,0x09,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("OR",-1,-1,0x0a,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("OR",-1,-1,0x0b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("OR",-1,-1,0x0c,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("OR",-1,-1,0x0d,-1,0,X86_OPERAND_CONST_R64,REG_RAX,X86_OPERAND_IMMx);
-  AO("OR",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,1);
-  AO("OR",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,1);
-  AO("OR",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,1);
-  AO("ORPD",0x66,0xf,0x56,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("ORPS",-1,0xf,0x56,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("OUT",-1,-1,0xe6,-1,0,X86_OPERAND_IMM8,X86_OPERAND_CONST_R8,REG_RAX);
-  AO("OUT",-1,-1,0xe7,-1,0,X86_OPERAND_IMM8,X86_OPERAND_CONST_R32,REG_RAX);
-  AO("OUT",-1,-1,0xee,-1,0,X86_OPERAND_CONST_R16,REG_RDX,X86_OPERAND_CONST_R8,REG_RAX);
-  AO("OUT",-1,-1,0xef,-1,0,X86_OPERAND_CONST_R16,REG_RDX,X86_OPERAND_CONST_R32,REG_RAX);
-  AO("OUTSB",-1,-1,0x6e,-1,0);
-  AO("OUTSW",0x66,-1,0x6f,-1,0);
-  AO("OUTSD",-1,-1,0x6f,-1,0);
-
-  AO("PACKSSDW",-1,0xf,0x6b,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PACKSSDW",0x66,0xf,0x6b,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PACKSSDB",-1,0xf,0x63,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PACKSSDB",0x66,0xf,0x63,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PACKUSWB",-1,0xf,0x67,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PACKUSWB",0x66,0xf,0x67,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDB",-1,0xf,0xfc,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDB",0x66,0xf,0xfc,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDD",-1,0xf,0xfe,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDD",0x66,0xf,0xfe,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDQ",-1,0xf,0xd4,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDQ",0x66,0xf,0xd4,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDSB",-1,0xf,0xec,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDSB",0x66,0xf,0xec,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDSW",-1,0xf,0xed,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDSW",0x66,0xf,0xed,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDUSB",-1,0xf,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDUSB",0x66,0xf,0xdc,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDUSW",-1,0xf,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDUSW",0x66,0xf,0xdd,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDW",-1,0xf,0xfd,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PADDW",0x66,0xf,0xfd,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PADDW",-1,0xf,0x3a,0xf,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PADDW",0x66,0xf,0x3a,0xf,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PAND",-1,0xf,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PAND",0x66,0xf,0xdb,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PANDN",-1,0xf,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PANDN",0x66,0xf,0xdf,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PAUSE",0xf3,-1,0x90,-1,0);
-  AO("PAVGB",-1,0xf,0xe0,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PAVGB",0x66,0xf,0xe0,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PAVGW",-1,0xf,0xe3,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PAVGW",0x66,0xf,0xe3,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-//  AO("PBLENDW",0x66,0xf,0x3a,0xe,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("PCMPEQB",-1,0xf,0x74,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PCMPEQB",0x66,0xf,0x74,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PCMPEQD",-1,0xf,0x76,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PCMPEQD",0x66,0xf,0x76,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PCMPEQW",-1,0xf,0x75,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PCMPEQW",0x66,0xf,0x75,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-//PCMPESTRI
-//PCMPESTRM
-  AO("PCMPGTB",-1,0xf,0x64,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PCMPGTB",0x66,0xf,0x64,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PCMPGTD",-1,0xf,0x66,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PCMPGTD",0x66,0xf,0x66,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PCMPGTW",-1,0xf,0x65,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PCMPGTW",0x66,0xf,0x65,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-//PCMPISTRI
-//PCMPISTRM
-  AO("PEXTRB",0x66,0xf,0x3a,0x14,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PEXTRB",0x66,0xf,0x3a,0x14,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PEXTRD",0x66,0xf,0x3a,0x16,X86_OPCF_MODRM,X86_OPERAND_RM32,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PEXTRQ",0x66,0xf,0x3a,0x16,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RM64,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PEXTRW",0x66,0xf,0x3a,0x15,X86_OPCF_MODRM,X86_OPERAND_RM16,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PEXTRW",-1,0xf,0xc5,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PEXTRW",0x66,0xf,0xc5,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMM,X86_OPERAND_IMM8);
-  AO("PINSRB",0x66,0xf,0x3a,0x20,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M8,X86_OPERAND_IMM8);
-  AO("PINSRB",0x66,0xf,0x3a,0x20,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_Rx,X86_OPERAND_IMM8);
-  AO("PINSRD",0x66,0xf,0x3a,0x22,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M32,X86_OPERAND_IMM8);
-  AO("PINSRD",0x66,0xf,0x3a,0x22,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_Rx,X86_OPERAND_IMM8);
-  AO("PINSRQ",0x66,0xf,0x3a,0x22,X86_OPCF_MODRM|X86_OPCF_REXW,X86_OPERAND_RXMM,X86_OPERAND_RM64,X86_OPERAND_IMM8);
-  AO("PINSRW",-1,0xf,0xc4,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_M16,X86_OPERAND_IMM8);
-  AO("PINSRW",0x66,0xf,0xc4,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_Rx,X86_OPERAND_IMM8);
-  AO("PMADDWD",-1,0xf,0xf5,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMADDWD",0x66,0xf,0xf5,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("PMAXSW",-1,0xf,0xee,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMAXSW",0x66,0xf,0xee,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("PMAXUB",-1,0xf,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMAXUB",0x66,0xf,0xde,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("PMINSW",-1,0xf,0xea,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMINSW",0x66,0xf,0xea,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("PMINUB",-1,0xf,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMINUB",0x66,0xf,0xda,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("PMOVMSKB",-1,0xf,0xd7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RMM);
-  AO("PMOVMSKB",0x66,0xf,0xd7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RXMM);
-  AO("PMULHUW",-1,0xf,0xe4,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMULHUW",0x66,0xf,0xe4,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RMXMM128);
-  AO("PMULHW",-1,0xf,0xe5,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMULHW",0x66,0xf,0xe5,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RMXMM128);
-  AO("PMULLW",-1,0xf,0xd5,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMULLW",0x66,0xf,0xd5,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RMXMM128);
-  AO("PMULUDQ",-1,0xf,0xf4,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-//  AO("PMULUDW",0x66,0xf,0xf4,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_RMXMM128);
-
-  AO("POP",-1,-1,0x58,-1,X86_OPCF_ADD_REG,X86_OPERAND_R64);
-  AO("POP",-1,-1,0x8f,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_EXT,0);
-//POP GS
-//POP FS
-  AO("POPCNT",0xf3,0xf,0xb8,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("POPF",-1,-1,0x9d,-1,0);
-  AO("POR",-1,0xf,0xeb,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("POR",0x66,0xf,0xeb,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM);
-//  AO("PREFETCHNTA",-1,0xf,0x18,-1,X86_OPCF_MODRM,X86_OPERAND_M8,X86_OPERAND_EXT,0);
-//  AO("PREFETCHT0",-1,0xf,0x18,-1,X86_OPCF_MODRM,X86_OPERAND_M8,X86_OPERAND_EXT,1);
-//  AO("PREFETCHT1",-1,0xf,0x18,-1,X86_OPCF_MODRM,X86_OPERAND_M8,X86_OPERAND_EXT,2);
-//  AO("PREFETCHT2",-1,0xf,0x18,-1,X86_OPCF_MODRM,X86_OPERAND_M8,X86_OPERAND_EXT,3);
-  AO("PSADBW",-1,0xf,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSADBW",0x66,0xf,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RXMM);
-  AO("PSHUFD",0x66,0xf,0x70,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PSHUFHW",0xf3,0xf,0x70,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PSHUFLW",0xf2,0xf,070,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PSHUFW",0xf2,0xf,0x70,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RXMM,X86_OPERAND_IMM8);
-  AO("PSHUFW",-1,0xf,0x70,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64,X86_OPERAND_IMM8);
-  AO("PSLLD",-1,0xf,0x72,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("PSLLD",0x66,0xf,0x72,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("PSLLD",-1,0xf,0xf2,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSLLD",0x66,0xf,0xf2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSLLDQ",0x66,0xf,0x73,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_EXT,7);
-  AO("PSLLQ",-1,0xf,0x73,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("PSLLQ",0x66,0xf,0x73,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("PSLLQ",-1,0xf,0xf3,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSLLQ",0x66,0xf,0xf3,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSLLW",-1,0xf,0x71,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("PSLLW",0x66,0xf,0x71,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("PSLLW",-1,0xf,0xf1,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSLLW",0x66,0xf,0xf1,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSRAD",-1,0xf,0x72,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-  AO("PSRAD",0x66,0xf,0x72,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-  AO("PSRAD",-1,0xf,0xe2,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSRAD",0x66,0xf,0xe2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSRAW",-1,0xf,0x71,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRAW",0x66,0xf,0x71,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRAW",-1,0xf,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSRAW",0x66,0xf,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSRLD",-1,0xf,0x72,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRLD",0x66,0xf,0x72,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRLD",-1,0xf,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSRLD",0x66,0xf,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSRLDQ",0x66,0xf,0x73,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_EXT,3,X86_OPERAND_IMM8);
-  AO("PSRLQ",-1,0xf,0x73,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRLQ",0x66,0xf,0x73,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRLQ",-1,0xf,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSRLQ",0x66,0xf,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSRLW",-1,0xf,0x71,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRLW",0x66,0xf,0x71,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("PSRLW",-1,0xf,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSRLW",0x66,0xf,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBB",-1,0xf,0xf8,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBB",0x66,0xf,0xf8,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBD",-1,0xf,0xfa,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBD",0x66,0xf,0xfa,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBQ",-1,0xf,0xfb,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBQ",0x66,0xf,0xfb,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBSB",-1,0xf,0xe8,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBSB",0x66,0xf,0xe8,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBSW",-1,0xf,0xe9,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBSW",0x66,0xf,0xe9,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBUSB",-1,0xf,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBUSB",0x66,0xf,0xd8,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBUSW",-1,0xf,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBUSW",0x66,0xf,0xd9,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PSUBW",-1,0xf,0xf9,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PSUBW",0x66,0xf,0xf9,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKHBW",-1,0xf,0x68,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PUNPCKHBW",0x66,0xf,0x68,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKHDQ",-1,0xf,0x6a,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PUNPCKHDQ",0x66,0xf,0x6a,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKHQDQ",0x66,0xf,0x6d,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKHWD",-1,0xf,0x69,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PUNPCKHWD",0x66,0xf,0x69,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKLBW",-1,0xf,0x60,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PUNPCKLBW",0x66,0xf,0x60,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKLDQ",-1,0xf,0x62,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PUNPCKLDQ",0x66,0xf,0x62,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKLQDQ",0x66,0xf,0x6c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("PUNPCKLWD",-1,0xf,0x61,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PUNPCKLWD",0x66,0xf,0x61,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
- 
-  AO("PUSH",-1,-1,0x50,-1,X86_OPCF_ADD_REG,X86_OPERAND_R64);
-  AO("PUSH",-1,-1,0x68,-1,0,X86_OPERAND_IMM32);
-  AO("PUSH",-1,-1,0x6a,-1,0,X86_OPERAND_IMM8);
-  AO("PUSH",-1,-1,0xff,-1,X86_OPCF_MODRM,X86_OPERAND_EXT,6,X86_OPERAND_RMx);
-//PUSH FS
-//PUSH Gs
-  AO("PUSHFQ,PUSHF",-1,-1,0x9c,-1,0);
-
-  AO("PXOR",-1,0xf,0xef,-1,X86_OPCF_MODRM,X86_OPERAND_RMM,X86_OPERAND_RMMM64);
-  AO("PXOR",0x66,0xf,0xef,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-
-  AO("RCL",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("RCL",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,2);
-  AO("RCL",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,2);
-  AO("RCL",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,2);
-  AO("RCL",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,2);
-  AO("RCL",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,2);
-
-//  AO("RCPPS",-1,0xf,0x53,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("RCPSS",0xf3,0xf,0x53,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-
-  AO("RCR",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,3);
-  AO("RCR",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,3);
-  AO("RCR",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,3);
-  AO("RCR",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,3);
-  AO("RCR",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,3);
-  AO("RCR",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,3);
-
-  AO("RDMSR",-1,0xf,0x32,-1,0);
-  AO("RDPMC",-1,0xf,0x33,-1,0);
-  AO("RDTSC",-1,0xf,0x31,-1,0);
-  AO("RDTSCP",-1,0xf,0x1,0xf9,0);
-
-  AO("RETF1",-1,-1,0xca,-1,0,X86_OPERAND_IMM16);
-  AO("RETF",-1,-1,0xcb,-1,0);
-  AO("RET1",-1,-1,0xc2,-1,0,X86_OPERAND_IMM16);
-  AO("RET",-1,-1,0xc3,-1,0);
-
-  AO("ROL",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,0);
-  AO("ROL",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,0);
-  AO("ROL",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,0);
-  AO("ROL",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,0);
-  AO("ROL",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,0);
-  AO("ROL",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,0);
-  AO("ROR",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,1);
-  AO("ROR",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,1);
-  AO("ROR",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,1);
-  AO("ROR",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,1);
-  AO("ROR",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,1);
-  AO("ROR",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,1);
-
-  AO("ROUNDPD",0x66,0xF,0x3A,0x9,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("ROUNDPS",0x66,0xF,0x3A,0x8,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("ROUNDSD",0x66,0xF,0x3A,0xa,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64,X86_OPERAND_IMM8);
-  AO("ROUNDSS",0x66,0xF,0x3A,0xb,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32,X86_OPERAND_IMM8);
-
-  AO("RSM",-1,0xf,0xaa,-1,0);
-
-  AO("RSQRTPS",-1,0xf,0x52,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("RSQRTSS",0xf3,0xf,0x52,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-
-  AO("SAHF",-1,-1,0x9e,-1,0);
-
-  AO("SAL",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("SAL",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("SAL",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,6);
-  AO("SAL",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,6);
-  AO("SAL",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,6);
-  AO("SAL",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,6);
-  AO("SAR",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,7);
-  AO("SAR",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,7);
-  AO("SAR",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,7);
-  AO("SAR",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,7);
-  AO("SAR",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,7);
-  AO("SAR",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,7);
-
-  AO("SBB",-1,-1,0x18,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("SBB",-1,-1,0x19,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("SBB",-1,-1,0x1a,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("SBB",-1,-1,0x1b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("SBB",-1,-1,0x1c,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("SBB",-1,-1,0x1d,-1,0,X86_OPERAND_CONST_R64,REG_RAX,X86_OPERAND_IMMx);
-  AO("SBB",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,3);
-  AO("SBB",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,3);
-  AO("SBB",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,3);
-
-
-  AO("SETB,SETNAE,SETC",-1,0xf,0x92,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETBE,SETNA",-1,0xf,0x96,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETL,SETNGE",-1,0xf,0x9c,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETLE,SETNG",-1,0xf,0x9e,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNB,SETAE,SETNC",-1,0xf,0x93,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNBE,SETA",-1,0xf,0x97,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNL,SETGE",-1,0xf,0x9d,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNLE,SETG",-1,0xf,0x9f,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNO",-1,0xf,0x91,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNP,SETPO",-1,0xf,0x9b,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNS",-1,0xf,0x99,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETNZ,SETNE",-1,0xf,0x95,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETO",-1,0xf,0x90,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETP,SETPE",-1,0xf,0x9a,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETS",-1,0xf,0x98,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-  AO("SETZ,SETE",-1,0xf,0x94,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_EXT,0);
-
-  AO("SCASB",-1,-1,0xae,-1,0);
-  AO("SCASW",0x66,-1,0xaf,-1,0);
-  AO("SCASD",-1,-1,0xaf,-1,0);
-  AO("SCASQ",-1,-1,0xaf,-1,X86_OPCF_REXW);
-
-//SGDT
-  AO("SHL,SAL",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-  AO("SHL,SAL",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,4);
-  AO("SHL,SAL",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,4);
-  AO("SHL,SAL",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,4);
-  AO("SHL,SAL",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,4);
-  AO("SHL,SAL",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,4);
-
-  AO("SHLD",-1,0xf,0xa4,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx,X86_OPERAND_IMM8);
-  AO("SHLD",-1,0xf,0xa5,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx,X86_OPERAND_CONST_R8,REG_RCX);
-
-  AO("SHR",-1,-1,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,5);
-  AO("SHR",-1,-1,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,5);
-  AO("SHR",-1,-1,0xd0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,5);
-  AO("SHR",-1,-1,0xd1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_IMM,1,X86_OPERAND_EXT,5);
-  AO("SHR",-1,-1,0xd2,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,5);
-  AO("SHR",-1,-1,0xd3,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_CONST_R8,REG_RCX,X86_OPERAND_EXT,5);
-
-  AO("SHRD",-1,0xf,0xac,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx,X86_OPERAND_IMM8);
-  AO("SHRD",-1,0xf,0xad,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx,X86_OPERAND_CONST_R8,REG_RCX);
-
-  AO("SHUFPD",0x66,0xF,0xc6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-  AO("SHUFPS",-1,0xF,0xc6,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128,X86_OPERAND_IMM8);
-
-//SIDT
-//SLDT
-//SMSW
-  AO("SQRTPD",0x66,0xF,0x51,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("SQRTPS",-1,0xF,0x51,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("SQRTSD",0xf2,0xF,0x51,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("SQRTSS",0xf3,0xF,0x51,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  
-  AO("STC",-1,-1,0xf9,-1,0);  
-  AO("STD",-1,-1,0xfd,-1,0);  
-  AO("STI",-1,-1,0xfb,-1,0);  
-//STMXCSR
-  AO("STOSB",-1,-1,0xaa,-1,0);
-  AO("STOSW",0x66,-1,0xaa,-1,0);
-  AO("STOSD",-1,-1,0xab,-1,0);
-  AO("STOSQ",-1,-1,0xab,-1,X86_OPCF_REXW);
-//STR
-  AO("SUB",-1,-1,0x28,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("SUB",-1,-1,0x29,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("SUB",-1,-1,0x2a,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("SUB",-1,-1,0x2b,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("SUB",-1,-1,0x2c,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("SUB",-1,-1,0x2d,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("SUB",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,5);
-  AO("SUB",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,5);
-  AO("SUB",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,5);
-
-  AO("SUBPD",0x66,0xF,0x5c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("SUBPS",-1,0xF,0x5c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("SUBSD",0xf2,0xF,0x5c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("SUBSS",0xf3,0xF,0x5c,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-
-  AO("VERR",-1,0xf,0x00,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,4);
-  AO("VERW",-1,0xf,0x00,-1,X86_OPCF_MODRM,X86_OPERAND_M16,X86_OPERAND_EXT,5);
-
-//SWAPGS
-  //SYSCAL
-  //SYSENTER
-  //SYSRET
-  AO("TEST",-1,-1,0x84,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("TEST",-1,-1,0x85,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("TEST",-1,-1,0xa8,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("TEST",-1,-1,0xa9,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("TEST",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,0);
-  AO("TEST",-1,-1,0xf6,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,1);
-  AO("TEST",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,0);
-  AO("TEST",-1,-1,0xf7,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,1);
-
-  AO("UD",-1,0x0F,0xB9,-1,0);
-  AO("UD2",-1,0x0F,0xB,-1,0);
-
-  AO("UCOMISD",0x66,0xF,0x2e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("UCOMISS",-1,0xF,0x2e,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM32);
-  AO("UNPCKHPD",0x66,0xF,0x15,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("UNPCKHPS",-1,0xF,0x15,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("UNPCKLPD",0x66,0xF,0x14,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("UNPCKLPS",-1,0xF,0x14,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM64);
-  AO("WBINVD",-1,0xF,0x09,-1,0);
-  AO("WRMSR",-1,0xf,0x30,-1,0);
-  AO("XADD",-1,0xf,0xc0,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("XADD",-1,0xf,0xc1,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("XCHG",-1,-1,0x86,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("XCHG",-1,-1,0x87,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("XCHG",-1,-1,0x90,-1,X86_OPCF_ADD_REG,X86_OPERAND_Rx,X86_OPERAND_CONST_Rx,REG_RAX);
-  AO("XGETBV",-1,0xF,0x1,0xD0,0);
-  AO("XLAT,XLATB",-1,-1,0xd7,-1,0);
-
-  AO("XOR",-1,-1,0x30,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_R8);
-  AO("XOR",-1,-1,0x31,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_Rx);
-  AO("XOR",-1,-1,0x32,-1,X86_OPCF_MODRM,X86_OPERAND_R8,X86_OPERAND_RM8);
-  AO("XOR",-1,-1,0x33,-1,X86_OPCF_MODRM,X86_OPERAND_Rx,X86_OPERAND_RMx);
-  AO("XOR",-1,-1,0x34,-1,0,X86_OPERAND_CONST_R8,REG_RAX,X86_OPERAND_IMM8);
-  AO("XOR",-1,-1,0x35,-1,0,X86_OPERAND_CONST_Rx,REG_RAX,X86_OPERAND_IMMx);
-  AO("XOR",-1,-1,0x80,-1,X86_OPCF_MODRM,X86_OPERAND_RM8,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-  AO("XOR",-1,-1,0x81,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMMx,X86_OPERAND_EXT,6);
-  AO("XOR",-1,-1,0x83,-1,X86_OPCF_MODRM,X86_OPERAND_RMx,X86_OPERAND_IMM8,X86_OPERAND_EXT,6);
-
-  AO("LOCK",-1,-1,0xf0,-1,0);
-  AO("REPNE,REPNZ",-1,-1,0xf2,-1,0);
-  AO("REP,REPE,REPZ",-1,-1,0xf3,-1,0);
-  AO("XORPD",0x66,0xF,0x57,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
-  AO("XORPS",-1,0xF,0x57,-1,X86_OPCF_MODRM,X86_OPERAND_RXMM,X86_OPERAND_RMXMM128);
+  X86OpcodesInit();
 //XRSTOR
 //XSAVE
 //XSAVE

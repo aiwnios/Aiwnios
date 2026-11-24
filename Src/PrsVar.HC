@@ -3,9 +3,9 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 {
   U8 *dst=*_dst;
   I64 (*machine_code)();
-  I64 i,j,r,old_flags,type,size;
+  I64 i,j,r,old_flags,type,size,constant;
   CMemberLst *tmpm;
-  CRPN *rpn;
+  CIRNode *rpn;
   CIntermediateCode *tmpi;
   CAOTCtrl *aotc=cc->aotc;
   CAOTAbsAddr *tmpa;
@@ -42,7 +42,25 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
       old_flags=cc->flags;
       cc->flags=CCF_NO_ABSS | cc->flags &
 	    ~(CCF_AOT_COMPILE|CCF_HAS_MISC_DATA|CCF_NOT_CONST);
-      machine_code=LexExpression2Bin(cc,&type);
+      machine_code=LexExpression2BinEx(cc,&type,&constant);
+// Pure constant initializers need no Cranelift JIT.  Generated tables such
+// as X64Opcodes.HC have tens of thousands of these, and compiling each one
+// dominates their parse time.  AOT mode needs the full compile path because
+// it emits an assignment thunk instead of storing the constant directly.
+      if (lex_fold_hit && !(old_flags&CCF_AOT_COMPILE)) {
+        LexPopNoRestore(cc);
+        r=constant;
+        if (type==RT_F64 && tmpc->raw_type!=RT_F64)
+          r=r(F64);
+        else if (type!=RT_F64 && tmpc->raw_type==RT_F64)
+          r(F64)=r;
+        MemCpy(dst,&r,tmpc->size);
+        dst+=tmpc->size;
+        cc->flags=cc->flags&~CCF_NO_ABSS|old_flags&
+          (CCF_HAS_MISC_DATA|CCF_AOT_COMPILE);
+        *_dst=dst;
+        return;
+      }
       if (old_flags&CCF_AOT_COMPILE
 	    /*cc->flags&CCF_NOT_CONST && */ //Const-folding is done in the C end
 	//Nroot forces all AOT globals to go on the heap for Apple hardedned runtime
@@ -71,18 +89,13 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	  while(cc->aotc->rip&3)
 	    AOTStoreCodeU8(cc,0);
 
-	  if(Bt(&cc->opts,OPTf_BYTE_CODE))
-	    machine_code=COCCompile(cc,&size,NULL,NULL);
-	  else
-	    machine_code=COCCompile(cc,&size,NULL,NULL);
+	  machine_code=COCCompile(cc,&size,NULL,NULL);
 	  if (machine_code) {
 	    tmpie=CAlloc(sizeof(CAOTImportExport));
 	    tmpie->type=IET_MAIN;
 	    QueIns(tmpie,cc->aot->last_ie);
       tmpie->rip=cc->aotc->rip;
-	    for (i=0;i<size;i++) {
-	      AOTStoreCodeU8(cc,machine_code(U8*)[i]);
-	    }
+	    AOTStoreCodeBuf(cc,machine_code(U8 *),size);
 	    Free(machine_code);
 	    }
 	  }
@@ -230,15 +243,12 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
   PrsVarInit2(cc,&dst,tmpc,&tmpm->dim,tmpm->static_data_rip,
         &tmpm->static_data,Bt(&cc->flags,CCf_AOT_COMPILE),pass,NULL);
   if (cc->flags&CCF_AOT_COMPILE && pass==2) {
-    if (cc->coc.coc_head.next!=&cc->coc.coc_head) {
-      RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc->coc.coc_head.next),FALSE);
+    if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
+      RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
 //ARM likes 4byte align for instrcutions
       while(cc->aotc->rip%4)
         AOTStoreCodeU8(cc,0);
-      if(Bt(&cc->opts,OPTf_BYTE_CODE))
-        machine_code=COCCompile(cc,&size,NULL,NULL);
-      else
-        machine_code=COCCompile(cc,&size,NULL,NULL);
+      machine_code=COCCompile(cc,&size,NULL,NULL);
       if (machine_code) {
         if (pass==2) {
 	  tmpie=CAlloc(sizeof(CAOTImportExport));

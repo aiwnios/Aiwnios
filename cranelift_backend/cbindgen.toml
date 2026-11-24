@@ -1,0 +1,19 @@
+# Generates c/cl_bridge_generated.h from the C<->Rust FFI surface in this crate.
+# The generated header is committed, so a C build never needs cbindgen; build.rs
+# regenerates it whenever this config or the FFI declarations change.
+language = "C"
+pragma_once = true
+no_includes = true
+sys_includes = ["stdint.h"]
+autogen_warning = "/* Generated from cranelift_backend by cbindgen. Do not edit. */"
+documentation = false
+tab_width = 2
+
+[export]
+# CHash / CHashTable / the HTT_* bits are defined in c/aiwn_hash.h; emitting a
+# second copy here would be a conflicting definition.
+exclude = ["CHash", "memcpy", "memset", "memmove", "memcmp"]
+
+[export.rename]
+"ClFlatNode" = "CLFlatNode"
+"FuncInfo" = "CLFuncInfo"

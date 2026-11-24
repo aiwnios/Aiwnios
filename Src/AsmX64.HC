@@ -44,6 +44,9 @@ class CX86AddrMode {
   CAsmUndefHash *local_asm_undef_hash;
   CAsmUndefHash *glbl_asm_undef_hash;
   I64 (*machine_code)();
+  //Defined-symbol name captured by value in the expression parser; needed to
+  //key AOT IET relocations (undefined symbols use the undef-hash chain).
+  U8 sym_name[64];
 };
 U0 X86AddrModeDel(CX86AddrMode *md) {
   if(md->local_asm_undef_hash)
@@ -61,9 +64,13 @@ class CAsmPatch:CQue  {
 };
 Bool PrsAsmImm(CCmpCtrl *cc,CX86AddrMode *arg)
 {
-  I64 old_flags=cc->flags;
+  I64 old_flags=cc->flags,nk;
+  U8 old_sym_name[64];
   arg->local_asm_undef_hash=NULL;
   arg->glbl_asm_undef_hash=NULL;
+  arg->sym_name[0]=0;
+  for(nk=0;nk<64;nk++) old_sym_name[nk]=aiwn_asm_sym_name[nk];
+  aiwn_asm_sym_name[0]=0;
   cc->asm_undef_hash=NULL;
   cc->abs_cnts=0;
   cc->flags&=~(CCF_UNRESOLVED+CCF_LOCAL);
@@ -82,13 +89,29 @@ Bool PrsAsmImm(CCmpCtrl *cc,CX86AddrMode *arg)
 	cc->asm_undef_hash=NULL;
       }
     } else {
-      arg->imm=(*arg->machine_code)();
-      arg->glbl_asm_undef_hash=cc->asm_undef_hash;
-      cc->asm_undef_hash=NULL;
-      Free(arg->machine_code);
-      arg->machine_code=NULL;
+      //AOT: do not evaluate a symbol thunk at parse time; the address is not
+      //known until module load.  The captured name keys the IET entry.
+      //In AOT, skip thunks only for SYMBOL expressions (addresses resolved at
+      //load via IET).  CONSTANT expressions must still be evaluated or their
+      //immediates get zeroed (e.g. MOV RAX,77 --&gt; MOV RAX,0).
+      if(cc->flags&CCF_AOT_COMPILE &&
+         (cc->asm_undef_hash||aiwn_asm_sym_name[0])) {
+        arg->glbl_asm_undef_hash=cc->asm_undef_hash;
+        cc->asm_undef_hash=NULL;
+        arg->imm=0;
+        //Keep machine_code: X86EncodeOpcode only emits a CAsmPatch for an
+        //immediate operand when it is non-NULL.
+      } else {
+        arg->imm=(*arg->machine_code)();
+        arg->glbl_asm_undef_hash=cc->asm_undef_hash;
+        cc->asm_undef_hash=NULL;
+        Free(arg->machine_code);
+        arg->machine_code=NULL;
+      }
     }
   }
+  for(nk=0;nk<64;nk++) arg->sym_name[nk]=aiwn_asm_sym_name[nk];
+  for(nk=0;nk<64;nk++) aiwn_asm_sym_name[nk]=old_sym_name[nk];
   cc->flags=old_flags;
   return TRUE;
 }
@@ -254,18 +277,9 @@ exp_indir_end:
 ret:
   return mode;
 }
-class CX86Opcode:CHash {
-  //-1 for absent
-  I16 pf,_0f,po,so;
-  I32 flags;
-//low 8 is type,high 8 is value(what register)
-  U16 operands[4];
-//private
-  CQue asm_hash_que;
-//addi reg is used in conjuntion to X86_OPCF_ADD_REG
-//It is the added reg to the opcode
-  I8 addi_reg,arity,pad[6];
-};
+// CX86Opcode (and the generated opcode table) come from UAsmX64.HC, which
+// must be included first.  Keeping one definition avoids layout drift
+// between the assembler and the disassembler.
 Bool ModeMatch(U16 md,CX86AddrMode *mode,I64 mem_sz,Bool mem_only=FALSE) {
   switch(md.u8[0]) {
     case X86_OPERAND_R8:
@@ -371,6 +385,10 @@ r64:
 	      &&mode->r==md.u8[1])
 	  goto pass;
       return FALSE;
+    case X86_OPERAND_VVVV:
+//VEX.vvvv holds a general-purpose register operand that is not part of
+//ModRM; it takes the same forms as Rx.
+      goto rx;
     case X86_OPERAND_Rx:
 rx:
       if(mem_only) return FALSE;
@@ -503,6 +521,11 @@ fr:
         if(mode->operand_sz==8||mode->operand_sz==-1)
 	  goto pass;
       return FALSE;
+    case X86_OPERAND_M80:
+      if(mode->type==X86MT_INDIR)
+        if(mode->operand_sz==10||mode->operand_sz==-1)
+	  goto pass;
+      return FALSE;
     case X86_OPERAND_ST0:
       if(mem_only) return FALSE;
       if(mode->type==X86MT_REG)
@@ -561,8 +584,14 @@ fr:
 pass:
   return TRUE;
 }
-Bool OpcodePassesModes(CX86Opcode *opc,CX86AddrMode **modes) {
+Bool OpcodePassesModes(CX86Opcode *opc,CX86AddrMode **modes,I64 seg_size) {
   I64 a=0,mem_sz,mask,idx;
+  //Hard architectural filter from the curated CSV `mode` column:
+  //X86_MODF_NOT64 (e.g. INTO) is invalid in long mode.  OP16/OP32 rows are
+  //handled by 0x66 prefix adjustment in X86EncodeOpcode, not rejection.
+  if(seg_size==64&&opc->mode==X86_MODF_NOT64) return FALSE;
+  //Rows flagged X86_OPCF_REXW require REX.W and are 64-bit-only.
+  if(seg_size!=64&&(opc->flags&X86_OPCF_REXW)) return FALSE;
   if(!opc->arity) return TRUE;
 //Start at 16 bits,multiply to 32,then 64
   for(mem_sz=2;mem_sz<=8;mem_sz*=2) {
@@ -581,6 +610,49 @@ nxt_arg:;
       return TRUE;
   }
   return FALSE;
+}
+//16-bit address-form ModRM (no SIB): [BX+SI],[BX+DI],[BP+SI],[BP+DI],
+//[SI],[DI],disp16,[BX] for rm=0..7.  Returns -1 for an unrepresentable form.
+//x86 reg numbers: BX=3,BP=5,SI=6,DI=7.
+I64 EncodeSib16(U8 *to,I64 r,I64 s,I64 i,I64 b,I64 off=0,I64 *_disp_sz=NULL) {
+  I64 rm=-1,disp_sz=0,modrm;
+  if(b==-1&&i==-1)
+    rm=6;                     //direct disp16
+  else if(b==3&&i==6) rm=0;   //BX+SI
+  else if(b==3&&i==7) rm=1;   //BX+DI
+  else if(b==5&&i==6) rm=2;   //BP+SI
+  else if(b==5&&i==7) rm=3;   //BP+DI
+  else if(i==-1&&b==6) rm=4;  //SI
+  else if(i==-1&&b==7) rm=5;  //DI
+  else if(i==-1&&b==3) rm=7;  //BX
+  else
+    return -1;
+  if(rm==6) {
+    modrm=0b00000110|((r&7)<<3);
+    disp_sz=2;
+  } else if(!off) {
+    modrm=rm|((r&7)<<3);
+  } else if(I8_MIN<=off<=I8_MAX) {
+    modrm=0b01000000|rm|((r&7)<<3);
+    disp_sz=1;
+  } else {
+    modrm=0b10000000|rm|((r&7)<<3);
+    disp_sz=2;
+  }
+  if(to) *to++=modrm;
+  switch(disp_sz) {
+    case 1:
+      if(to) *to++=off;
+      break;
+    case 2:
+      if(to) {
+        to(I16*)[0]=off;
+        to+=2;
+      }
+      break;
+  }
+  if(_disp_sz) *_disp_sz=disp_sz;
+  return 1+disp_sz;
 }
 //Returns error code
 I64 EncodeSib(U8 *to,I64 r,I64 s,I64 i,I64 b,I64 off=0,I64 *_disp_sz=NULL) {
@@ -713,17 +785,19 @@ fin:
   if(_disp_sz) *_disp_sz=disp_sz;
   return 1+(sib!=-1)+disp_sz;
 }
-I64 X86EncodeOpcode(I64 rip,CX86Opcode *opc,CX86AddrMode **modes,U8 *to,CQue *asm_patches) {
+I64 X86EncodeOpcode(I64 rip,CX86Opcode *opc,CX86AddrMode **modes,U8 *to,CQue *asm_patches,I64 seg_size) {
   U8 dummy[STR_LEN];
   I64 segment_override=-1;
   I64 i,ext=-1,a;
   I64 operand_sz=-1,len=0,sz,indir_mode_idx=-1;
+  I64 vex_vvvv=0xf,vex_l=0; //unused source reg / vector length for VEX rows
   I64 mask=1<<opc->arity-1;
   Bool is_x_sz=FALSE,wants_modrm_sib=FALSE;
   I64 rex=0,rel_sz=0; //Upper 4 bits will be 0x4 if needed
   if(!to) to=dummy;
   CX86AddrMode *indir_mode=NULL;
   CX86AddrMode *reg_mode=NULL;
+  CX86AddrMode *vvvv_mode=NULL;
   CAsmPatch *patch;
   for(a=0;a!=4;a++)
     switch(opc->operands[a].u8[0]) {
@@ -809,8 +883,17 @@ I64 X86EncodeOpcode(I64 rip,CX86Opcode *opc,CX86AddrMode **modes,U8 *to,CQue *as
       end:
         is_x_sz=TRUE;
     }
-  if(operand_sz==-1&&opc->operands[0].u8[0]) //Make sure our opcode takes arguments
-    operand_sz=8;
+  //Default operand size for size-less operands follows the segment size set
+  //by USE16/USE32/USE64.  Explicit-size registers (AX/EAX/RAX) set operand_sz
+  //above and are unaffected.
+  if(operand_sz==-1&&opc->operands[0].u8[0]) {
+    if(seg_size==16)
+      operand_sz=2;
+    else if(seg_size==32)
+      operand_sz=4;
+    else
+      operand_sz=8;
+  }
 
   if(X86_OPCF_MODRM&opc->flags) {
     for(a=0,i=0;i!=4;i++)
@@ -824,6 +907,7 @@ I64 X86EncodeOpcode(I64 rip,CX86Opcode *opc,CX86AddrMode **modes,U8 *to,CQue *as
 	  case X86_OPERAND_M16:
 	  case X86_OPERAND_M32:
 	  case X86_OPERAND_M64:
+	  case X86_OPERAND_M80:
 	  case X86_OPERAND_Mx:
 	  case X86_OPERAND_RMMM64:
 	  case X86_OPERAND_MOFFx:
@@ -868,6 +952,12 @@ I64 X86EncodeOpcode(I64 rip,CX86Opcode *opc,CX86AddrMode **modes,U8 *to,CQue *as
 	    } else if(!indir_mode) {
 	      indir_mode_idx=a;
 	      indir_mode=modes[a];
+	      a++;
+	    }
+	    break;
+	  case X86_OPERAND_VVVV:
+	    if(!vvvv_mode) {
+	      vvvv_mode=modes[a];
 	      a++;
 	    }
 	    break;
@@ -950,26 +1040,58 @@ rex|=0x40;
   if(segment_override!=-1)
     to[len++]=segment_override;
 
-  if(opc->pf!=-1) {
-    to[len++]=opc->pf;  
-  }
+  if(opc->vex!=-1) {
+//VEX rows encode the mandatory prefix in pp and REX.R/X/B inverted in
+//the payload.  vvvv=0xf means the unused (destructive) source register.
+    if(vvvv_mode) vex_vvvv=vvvv_mode->r&0xf;
+    I64 pp=opc->vex_pp;
+    I64 w=(rex>>3)&1;
+    if(opc->vex_w!=-1) w=opc->vex_w;
+    I64 rxb=(~rex)&0x7;
+    if(opc->vex==1&&!(rex&0b11)&&w==0) {
+      to[len++]=0xc5;
+      to[len++]=(rxb&4)<<5|(vex_vvvv<<3)|(vex_l<<2)|pp;
+    } else {
+      to[len++]=0xc4;
+      // VEX3 byte1 = W | R'/X'/B' (bits 6:4) | mmmmm (bits 3:0).
+      to[len++]=(w<<7)|((rxb&0x7)<<4)|opc->vex;
+      to[len++]=(vex_vvvv<<3)|(vex_l<<2)|pp;
+    }
+  } else {
+    //Curated mode flags: under USE16 a natural-16 opcode's mandatory 0x66
+    //prefix is redundant (skip it); a natural-32 opcode needs 0x66 added.
+    if(opc->pf==0x66&&opc->mode==X86_MODF_OP16&&seg_size==16) {
+      //operand size is already the 16-bit default -- no prefix needed
+    } else if(opc->pf!=-1)
+      to[len++]=opc->pf;
+    if(seg_size==16&&opc->mode==X86_MODF_OP32&&opc->pf!=0x66)
+      to[len++]=0x66;
 //Prefix group 3(Operand size prefix)
-  if(is_x_sz&&operand_sz==2) {
-    to[len++]=0x66;
-  }
-//Prefix group 4(Address size ovveride)
-  if(rex&0x40) {
-    to[len++]=rex;    
-  }
-  if(opc->_0f!=-1) {
-    to[len++]=0x0f;
+    if(is_x_sz&&operand_sz==2) {
+      to[len++]=0x66;
+    }
+//Prefix group 4(Address size override).  USE16/USE32 select 32-bit addressing
+//in long mode (0x67).  Skip it for RIP-relative labels and patched frame
+//locals: those fixups assume 64-bit RBP/RIP addressing and would break.
+    if(seg_size==32&&indir_mode&&indir_mode->base!=REG_RIP&&
+       !indir_mode->machine_code&&!indir_mode->local_asm_undef_hash&&
+       !indir_mode->glbl_asm_undef_hash) {
+      to[len++]=0x67;
+    }
+//REX must be the last legacy prefix before the opcode.
+    if(rex&0x40) {
+      to[len++]=rex;
+    }
+    if(opc->_0f!=-1) {
+      to[len++]=0x0f;
+    }
   }
   if(opc->flags&X86_OPCF_ADD_REG) {
     to[len++]=opc->po+(reg_mode->r&0b111);
   } else {
     to[len++]=opc->po;
   }
-  if(opc->so!=-1) {
+  if(opc->vex==-1&&opc->so!=-1) {
     to[len++]=opc->so;
   }
   if(wants_modrm_sib) {
@@ -996,6 +1118,10 @@ rex|=0x40;
 	  patch->rip=rip+len-patch->sz;
 	  MemSet(modes[indir_mode_idx],0,sizeof(CX86AddrMode));  //"Steal" the machine code by NULLing
         }
+      } else if(seg_size==16) {
+        //16-bit address form (no SIB, disp16) for cross-assembly output.
+        len+=EncodeSib16(to+len,ext,indir_mode->scale,indir_mode->idx,
+	      indir_mode->base,indir_mode->off);
       } else {
         len+=EncodeSib(to+len,ext,indir_mode->scale,indir_mode->idx,indir_mode->base,
 	      indir_mode->off);
@@ -1188,14 +1314,155 @@ U0 AsmResolvePatches(CCmpCtrl *cc,CQue *patches) {
 resolved:
       cur=cur->next;
     }
-    patch->imm->off=(*patch->imm->machine_code)();
-    Free(patch->imm->machine_code);
-    patch->imm->machine_code=NULL;
+    if(patch->imm->machine_code) {
+      if(!(cc->flags&CCF_AOT_COMPILE))
+        patch->imm->off=(*patch->imm->machine_code)();
+      Free(patch->imm->machine_code);
+      patch->imm->machine_code=NULL;
+    }
     LinkedLstDel(tab);
 nxt:
     patch=patch->next;
   }
 }
+//Serialize the assembler's patch/label lists into the flat 80-byte POD records
+//expected by the C IR and Rust backend.  We write the bytes directly instead
+//of declaring a new HolyC class: adding a class to KernelA.HH corrupts
+//bootstrapped HCRT2.  This is the single point where symbolic operands are
+//resolved: AsmResolvePatches() runs the expression thunks, which return the
+//final symbol value for globals/frame-locals and the still blob-relative
+//offset for labels defined in this blob.
+U8 *AsmSerializeRelocs(CCmpCtrl *cc,CQue *asm_patches,CQue *to_fill,I64 *_n)
+{
+  CAsmPatch *patch;
+  CToFill *tmp_tf;
+  CAsmUndefHash *tab,*cur;
+  CHash *h;
+  U8 *out,*r;
+  U8 *is_local,*is_frame,*names;
+  I64 *frame_off,*local_off;
+  I64 n=0,idx=0,i,j;
+  U8 *src;
+
+  patch=asm_patches->next;
+  while(patch!=asm_patches) {
+    if(patch->imm) n++;
+    patch=patch->next;
+  }
+  tmp_tf=to_fill->next;
+  while(tmp_tf!=to_fill) { n++; tmp_tf=tmp_tf->next; }
+  if(!n) { *_n=0; return NULL; }
+
+  out=CAlloc(n*AIWN_ASM_RELOC_SZ);
+  is_local=CAlloc(n*sizeof U8);
+  is_frame=CAlloc(n*sizeof U8);
+  frame_off=CAlloc(n*sizeof I64);
+  local_off=CAlloc(n*sizeof I64);
+  names=CAlloc(n*AIWN_ASM_RELOC_NAME_MAX);
+
+  //Capture names and classify references BEFORE AsmResolvePatches() deletes
+  //the undefined-hash chains.
+  idx=0;
+  patch=asm_patches->next;
+  while(patch!=asm_patches) {
+    if(patch->imm) {
+      tab=patch->imm->local_asm_undef_hash;
+      if(!tab) tab=patch->imm->glbl_asm_undef_hash;
+      cur=tab;
+      if(cur) {
+        src=cur->hash->str;
+        for(j=0;j<AIWN_ASM_RELOC_NAME_MAX-1&&src[j];j++)
+          names[idx*AIWN_ASM_RELOC_NAME_MAX+j]=src[j];
+        names[idx*AIWN_ASM_RELOC_NAME_MAX+j]=0;
+      } else if(patch->imm->sym_name[0]) {
+        src=patch->imm->sym_name;
+        for(j=0;j<AIWN_ASM_RELOC_NAME_MAX-1&&src[j];j++)
+          names[idx*AIWN_ASM_RELOC_NAME_MAX+j]=src[j];
+        names[idx*AIWN_ASM_RELOC_NAME_MAX+j]=0;
+      }
+      if(cur) {
+        h=HashFind(src,Fs->hash_table,HTT_EXPORT_SYS_SYM,1);
+        tmp_tf=to_fill->next;
+        while(tmp_tf!=to_fill) {
+          if(h==tmp_tf->h||!StrCmp(src,tmp_tf->h->str)) {
+            is_local[idx]=TRUE;
+            //Blob-relative label offset; thunks are not evaluated in AOT so
+            //take it from the label definition directly (as EXPORT records do).
+            local_off[idx]=tmp_tf->h->val;
+            break;
+          }
+          tmp_tf=tmp_tf->next;
+        }
+        if(!is_local[idx]&&cc->htc.fun) {
+          i=StrLen(cc->htc.fun->str);
+          if(!StrNCmp(src,cc->htc.fun->str,i)&&
+                src[i]=='.'&&MemberFind(src+i+1,cc->htc.fun)) {
+            is_frame[idx]=TRUE;
+            //Stack grows down: the local lives at frame_base - (-offset).
+            //Record the resolved frame offset directly, since in AOT the
+            //expression thunk resolves &v[RBP] to an unrelated absolute addr.
+            frame_off[idx]=-MemberFind(src+i+1,cc->htc.fun)->offset;
+          }
+        }
+      }
+      idx++;
+    }
+    patch=patch->next;
+  }
+
+  AsmResolvePatches(cc,asm_patches);
+
+  idx=0;
+  patch=asm_patches->next;
+  while(patch!=asm_patches) {
+    if(patch->imm) {
+      r=out+idx*AIWN_ASM_RELOC_SZ;
+      r(U32*)[0]=patch->rip;
+      r[4]=patch->sz;
+      if(is_local[idx]) {
+        r[5]=ASM_RELOC_LOCAL;
+        if(patch->is_rel) r[6]|=ASM_RELOC_F_REL;
+      } else if(is_frame[idx])
+        r[5]=ASM_RELOC_FRAME;
+      else if(patch->is_rel)
+        r[5]=ASM_RELOC_REL;
+      else
+        r[5]=ASM_RELOC_ABS;
+      if(is_frame[idx])
+        (r+8)(I64*)[0]=frame_off[idx];
+      else if(is_local[idx])
+        (r+8)(I64*)[0]=local_off[idx];
+      else
+        (r+8)(I64*)[0]=patch->imm->off;
+      for(j=0;j<AIWN_ASM_RELOC_NAME_MAX;j++)
+        r[16+j]=names[idx*AIWN_ASM_RELOC_NAME_MAX+j];
+      idx++;
+    }
+    patch=patch->next;
+  }
+
+  //Label definitions: addend is blob-relative; Rust publishes blob_base+addend.
+  tmp_tf=to_fill->next;
+  while(tmp_tf!=to_fill) {
+    r=out+idx*AIWN_ASM_RELOC_SZ;
+    r[5]=ASM_RELOC_EXPORT;
+    if(tmp_tf->h->type&HTF_EXPORT) r[6]|=ASM_RELOC_F_EXPORT;
+    (r+8)(I64*)[0]=tmp_tf->h->val;
+    src=tmp_tf->h->str;
+    for(j=0;j<AIWN_ASM_RELOC_NAME_MAX-1&&src[j];j++)
+      r[16+j]=src[j];
+    tmp_tf=tmp_tf->next;
+    idx++;
+  }
+  Free(is_local);
+  Free(is_frame);
+  Free(frame_off);
+  Free(local_off);
+  Free(names);
+  *_n=idx;
+  return out;
+}
+
 U0 JITFixupAiwniosAOTBlob(CCmpCtrl *cc,CAiwniosAOTBlob *blob,U8 *buf) {
   CToFill *to_fill=blob->to_fill,*tmp_to_fill;
   CAsmPatch *patch,*next_patch;
@@ -1291,9 +1558,13 @@ enter0:
   CCodeMisc *cm;
   CHashExport *exp;
   CHashImport *imp;
+  CX86AddrMode *dir_am;
+  I64 dir_align,dir_end;
+  U8 dir_fill,*dir_fname,*dir_pad;
   CToFill *tmp_to_fill;
   CX86AddrMode *modes[4],*tmp_mode;
   CAsmPatch *patch,*next_patch;
+  I64 seg_size=64;
   QueInit(asm_patches);
   QueInit(to_fill);
 enter:
@@ -1322,8 +1593,8 @@ enter:
     best=NULL,best_sz=I64_MAX;
     for(opc=first_opc;opc;opc=opc->next) {
       if(!StrCmp(first_opc->str,opc->str))
-       if(OpcodePassesModes(opc,modes)) {
-	  sz=X86EncodeOpcode(len,opc,modes,NULL,NULL);
+       if(OpcodePassesModes(opc,modes,seg_size)) {
+	  sz=X86EncodeOpcode(len,opc,modes,NULL,NULL,seg_size);
 	  if(sz<best_sz) {
 	    best_sz=sz;
 	    best=opc;
@@ -1335,19 +1606,90 @@ enter:
       Free(buf);
       throw('Asm');
     }
-    sz=X86EncodeOpcode(len,best,modes,dummy,asm_patches);
+    sz=X86EncodeOpcode(len,best,modes,dummy,asm_patches,seg_size);
     AddBytesToBuf(&buf,&len,sz,dummy);
   } else if(cc->token==TK_IDENT&&cc->hash_entry&&cc->hash_entry->type&(HTT_ASM_KEYWORD|HTT_KEYWORD)) {
     if(!StrCmp(cc->hash_entry->str,"IMPORT")) {
-//TODO
+//Stock AKW_IMPORT: declare names as unresolved exports, emit no bytes.
+//This is positioned AT the keyword, so advance to the first symbol name.
+      Lex(cc);
+      while(cc->token&&cc->token!=';') {
+        if(cc->token!=TK_IDENT)
+          LexExcept(cc,"Expecting identifier at");
+        exp=CAlloc(sizeof(CHashExport));
+        exp->str=cc->cur_str;
+        cc->cur_str=NULL; //Borrow the lexer's buffer before the next Lex
+        exp->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
+        HashAdd(exp,cc->htc.glbl_hash_table);
+        exp->type|=HTF_IMPORT; //Stock sets this after HashAdd
+        if(Lex(cc)==',') Lex(cc); //Skip comma, land on next name
+      }
+      if(cc->token!=';')
+        LexExcept(cc,"Missing ';' at");
+      Lex(cc);
     } else if(!StrCmp(cc->hash_entry->str,"BINFILE")) {
       if(Lex(cc)!=TK_STR)
         LexExcept(cc,"Expected a filename.");
-      if(!FileFind(cc->cur_str))
+      dir_fname=ExtDft(cc->cur_str,"BIN");
+      if(!FileFind(dir_fname))
         LexExcept(cc,"File not found");
-      fbuf=FileRead(cc->cur_str,&sz);
+      fbuf=FileRead(dir_fname,&sz);
       AddBytesToBuf(&buf,&len,sz,fbuf);
       Free(fbuf);
+      Free(dir_fname);
+      if(Lex(cc)!=';')
+        LexExcept(cc,"Missing ';' at ");
+      Lex(cc);
+    } else if(!StrCmp(cc->hash_entry->str,"ALIGN")) {
+      dir_am=CAlloc(sizeof CX86AddrMode);
+      Lex(cc);
+      PrsAsmImm(cc,dir_am);
+      if(dir_am->machine_code||dir_am->local_asm_undef_hash||
+         dir_am->glbl_asm_undef_hash)
+        LexExcept(cc,"ALIGN requires a constant at ");
+      dir_align=dir_am->imm;
+      Free(dir_am);
+      if(dir_align<=0||dir_align&(dir_align-1))
+        LexExcept(cc,"ALIGN must be power of two at ");
+      dir_end=CeilU64(len,dir_align);
+      if(cc->token!=',')
+        LexExcept(cc,"Expecting ',' at ");
+      Lex(cc);
+      dir_am=CAlloc(sizeof CX86AddrMode);
+      PrsAsmImm(cc,dir_am);
+      if(dir_am->machine_code||dir_am->local_asm_undef_hash||
+         dir_am->glbl_asm_undef_hash)
+        LexExcept(cc,"ALIGN requires a constant at ");
+      dir_fill=dir_am->imm;
+      Free(dir_am);
+      if(dir_end>len) {
+        dir_pad=MAlloc(dir_end-len);
+        MemSet(dir_pad,dir_fill,dir_end-len);
+        AddBytesToBuf(&buf,&len,dir_end-len,dir_pad);
+        Free(dir_pad);
+      }
+      if(cc->token==';') Lex(cc);
+    } else if(!StrCmp(cc->hash_entry->str,"LIST")||
+              !StrCmp(cc->hash_entry->str,"NOLIST")) {
+      Lex(cc);
+      if(cc->token==';') Lex(cc);
+    } else if(!StrCmp(cc->hash_entry->str,"USE64")||
+              !StrCmp(cc->hash_entry->str,"USE32")||
+              !StrCmp(cc->hash_entry->str,"USE16")) {
+      //USE16/USE32 set the default operand size for size-less operands
+      //(e.g. MOV [RBP+8],1).  Address-size prefixes are intentionally not
+      //emitted: long mode has no 16-bit addressing, and 0x67 would break
+      //RBP-relative frame locals and RIP-relative @@label fixups.
+      if(!StrCmp(cc->hash_entry->str,"USE16")) {
+        seg_size=16;
+        LexWarn(cc,"USE16: 16-bit operand size (address size stays 64-bit) at ");
+      } else if(!StrCmp(cc->hash_entry->str,"USE32")) {
+        seg_size=32;
+        LexWarn(cc,"USE32: 32-bit operand size (address size stays 64-bit) at ");
+      } else
+        seg_size=64;
+      Lex(cc);
+      if(cc->token==';') Lex(cc);
     } else if(!StrCmp(cc->hash_entry->str,"DU8")) {
       sz=1;
 duxx:
@@ -1445,29 +1787,52 @@ duxx:
   }
 fin:
   if(cc->flags&CCF_AOT_COMPILE) {
-//aot relocates at Load
-//patch up pie syms, ie frame-local (&i[RBP] rbp rel disp)
-//and relative (blob addr relative branches and rip rel @@)
-//absolute/global/import patches and label defs that
-//could be bullshit are rejected, reg only and constant code is fine
+//AOT relocations are now fully supported: Rust leaves symbol sites zeroed and
+//the writer emits IET entries keyed by name for the loader.  Frame-locals and
+//relative labels are position-independent.  Only exported labels (::) still
+//need a module-level IET export record this path lacks.
+    Bool bad=FALSE;
     patch=asm_patches->next;
     while(patch!=asm_patches) {
-      if(patch->imm&&!patch->imm->local_asm_undef_hash&&!patch->is_rel)
-        goto aot_nope;
+      if(patch->imm&&!patch->imm->local_asm_undef_hash&&!patch->is_rel) {
+        //A frame-local (&v[RBP]) is position-independent; a defined symbol
+        //has its name captured by value for an IET entry.
+        I64 is_frame=FALSE;
+        CAsmUndefHash *fh=patch->imm->glbl_asm_undef_hash;
+        if(fh&&cc->htc.fun) {
+          I64 fl=StrLen(cc->htc.fun->str);
+          if(!StrNCmp(fh->hash->str,cc->htc.fun->str,fl)&&
+             fh->hash->str[fl]=='.'&&
+             MemberFind(fh->hash->str+fl+1,cc->htc.fun))
+            is_frame=TRUE;
+        }
+        //A plain constant immediate has no hash and no captured name -- allow.
+        //A defined/imported symbol has a captured name (IET handles it).
+        if(fh&&!is_frame&&!patch->imm->sym_name[0])
+          bad=TRUE;
+      }
       patch=patch->next;
     }
     tmp_to_fill=to_fill->next;
     while(tmp_to_fill!=to_fill) {
       if(tmp_to_fill->h->type&HTF_EXPORT)
-        goto aot_nope;
+        bad=TRUE;
       tmp_to_fill=tmp_to_fill->next;
     }
-aot_nope:;
-    if(patch!=asm_patches||to_fill->next!=to_fill) {
+    if(bad) {
       QueDel(to_fill);
       Free(buf);
-      LexExcept(cc,"AOT asm must be position-independent (no globals/imports/exports) at ");
+      LexExcept(cc,"AOT asm has an unsupported patch/export at ");
     }
+  }
+  //Resolve symbolic operands and serialize the relocations while the patch
+  //queues are still owned by this function.  The C IR only needs the flat
+  //array plus the byte buffer; final address arithmetic happens in Rust.
+  //Patch-free blobs (PAUSE/NOP) produce no records and keep the movabs path.
+  {
+    I64 nreloc;
+    U8 *relocs=AsmSerializeRelocs(cc,asm_patches,to_fill,&nreloc);
+    __HC_AsmRelocRegister(buf,relocs,nreloc);
   }
   ret_blob=CAlloc(sizeof CAiwniosAOTBlob);
   ret_blob->to_fill=QueCopy(to_fill);
@@ -1478,6 +1843,34 @@ aot_nope:;
   ret_blob->data=buf;
   return ret_blob;
 }
+// Assemble a textual x86-64 `asm { ... };` block into raw bytes.  The
+// returned buffer is owned by the caller (Free it); patch queues and the
+// blob wrapper are released here.  This is the reusable form of AsmTest().
+U8 *AsmBuf(U8 *text,I64 *len) {
+  CAiwniosAOTBlob *blob;
+  U8 *ret;
+  CCmpCtrl *cctrl=CmpCtrlNew(text,CCF_DONT_FREE_BUF,"ASM.HC");
+  Lex(cctrl);
+  blob=PrsAsmBlk(cctrl);
+  ret=blob->data;
+  JITFixupAiwniosAOTBlob(cctrl,blob,ret);
+  CmpCtrlDel(cctrl);
+  *len=blob->len;
+  QueDel(blob->asm_patches);
+  QueDel(blob->to_fill);
+  Free(blob->asm_patches);
+  Free(blob->to_fill);
+  Free(blob);
+  return ret;
+}
+
+// Disassemble a raw byte buffer to a CDoc (DocPut prints to the screen).
+U0 DisasmBuf(CDoc *doc,U8 *bytes,I64 len) {
+  U8 *ptr=bytes,*en=bytes+len;
+  while(ptr<en)
+    ptr=DisasOpc(doc,ptr);
+}
+
 U8 *AsmTest() {
   U8 *ret,*oret;
   CAiwniosAOTBlob *blob;

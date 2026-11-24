@@ -1,7 +1,13 @@
+#include <stdio.h>
 #pragma once
+#include "cir.h"
+
+// Cached env lookups: getenv() is called per compile / per symbol resolve.
+int64_t AiwnClDebugCached(void);
+int64_t AiwnDumpIRCached(void);
 #define ERR         (-1ull)
 #define INVALID_PTR ((void*)ERR)
-typedef struct CRPN CRPN;
+typedef struct CHeapCtrl CHeapCtrl;
 #include "aiwn_hash.h"
 #include "aiwn_asm.h"
 #include <stdint.h>
@@ -111,7 +117,8 @@ typedef enum {
 } LexTok;
 typedef struct CCodeCtrl {
   struct CCodeCtrl *next;
-  CQue *ir_code;
+  CQue *ir_code; // legacy: NULL after CIR conversion
+  CIRArray *ir;  // the single flat index-based IR
   CQue *code_misc;
   struct CCodeMisc *break_to;
   int64_t final_pass; // See OptPassFinal
@@ -122,7 +129,7 @@ typedef struct CCodeCtrl {
 } CCodeCtrl;
 typedef struct CCodeMiscRef {
   struct CCodeMiscRef *next;
-  CRPN *from_ic;
+  CIRNode *from_ic;
   int32_t *add_to, offset;
   // For arm
   int32_t (*patch_cond_br)(int64_t, int64_t);
@@ -214,7 +221,7 @@ typedef struct CCmpCtrl {
   // private for AARCH64 for use with IC_LOCK
   // I will use the ldxsr/stxr instructions in a loop
   int64_t aarch64_atomic_loop_start;
-  CRPN *cur_rpn;
+  CIRNode *cur_rpn;
 } CCmpCtrl;
 #define PRSF_CLASS    1
 #define PRSF_UNION    2
@@ -390,7 +397,7 @@ typedef struct CICArg {
   };
   int8_t __SIB_scale, pop_n_tmp_regs;
   char is_tmp;
-  CRPN *__sib_base_rpn, *__sib_idx_rpn;
+  CIRNode *__sib_base_rpn, *__sib_idx_rpn;
 } CICArg;
 enum {
   ICF_SPILLED = 1, // See PushSpilledTmp in XXX_backend.c
@@ -408,37 +415,106 @@ enum {
   ICF_SPILLS_TMP_REGS = 1024,
   ICF_DOESNT_SPILL_TMP_REGS = 2048,
 };
-struct CRPN {
-  CQue base;
+// The IR node type is CIRNode (see cir.h).  Extra type-analysis pointers that
+// used to live as separate CIRNode fields are kept in the node's misc2/3/4 slots
+// (the C frontend never used those slots); access them through the helpers
+// below so the Rust backend can keep the compact CIRNode layout.
 
-  int16_t type, length, raw_type, flags, ic_line;
-  CHashClass *ic_class;
-  CHashFun *ic_fun;
-  CArrayDim *ic_dim;
-  union {
-    double flt;
-    char *raw_bytes;
-    int64_t integer;
-    char *string;
-    CMemberLst *local_mem;
-    CHashGlblVar *global_var;
-    CCodeMisc *code_misc;
-    CCodeMisc *break_to;
-  };
-  CCodeMisc *code_misc2, *code_misc3, *code_misc4;
-  CICArg res, tmp_res;
-  CRPN *tree1, *tree2, *ic_fwd;
-  // Use with Bt,includes temporaries
-  uint32_t changes_iregs, changes_fregs;
-  uint32_t changes_iregs2, changes_fregs2;
-  // Will be stored into this reg if ICF_STUFF_IN_REG is set
-  void *start_ptr, *end_ptr;
-  char stuff_in_reg;
-};
+extern __thread CCodeCtrl *CIR_CurCC;
+CIRNode *CirNew(void);
+CIRNode *CirNewTail(void);
+static inline int32_t CirIdxCached(CIRNode *n) {
+  if (!n) return CIR_NONE;
+  // The node carries its own index: no hash probe, no linear scan on the hot
+  // path.  Validate against the current code context in case the node came
+  // from a different (freed) context.  A failed check can only mean CIR_NONE.
+  int32_t v = n->idx;
+  if (v > 0 && v <= CIR_CurCC->ir->n && CIR_AT(CIR_CurCC->ir, v) == n)
+    return v;
+  return CIR_NONE;
+}
+
+// Navigation is written out at each call site as a direct array dereference.
+static inline void CirMoveAfter(int32_t ni, int32_t after) {
+  CIRArray *a = CIR_CurCC->ir;
+  int32_t hp = CIR_AT(a, 0)->prev;
+  int32_t p = CIR_AT(a, ni)->prev, nx = CIR_AT(a, ni)->next;
+  // Unlink from the current position first: the insertion below assumes the
+  // node is detached and does not repair its old neighbours.
+  CIR_AT(a, p)->next = nx;
+  CIR_AT(a, nx)->prev = p;
+  int32_t an = CIR_AT(a, after)->next;
+  CIR_AT(a, ni)->prev = after;
+  CIR_AT(a, ni)->next = an;
+  CIR_AT(a, after)->next = ni;
+  CIR_AT(a, an)->prev = ni;
+  if (hp == ni)
+    CIR_AT(a, 0)->prev = p;
+  if (after == hp)
+    CIR_AT(a, 0)->prev = ni;
+}
+// Physical-chain surgery only (no order[] update).
+static inline void CirPhysMoveAfter(CIRNode *n, CIRNode *to) {
+  if (!n || !to) return;
+  int32_t ni = CirIdxCached(n), ti = CirIdxCached(to);
+  if (ni <= 0 || ti < 0 || ni == ti) return;
+  if (CIR_AT(CIR_CurCC->ir, ni)->prev == ti) return;
+  CirMoveAfter(ni, ti);
+}
+static inline void CirInsAfter(CIRNode *n, CIRNode *to) {
+  if (!n || !to) return;
+  CirPhysMoveAfter(n, to);
+  // Physically after `to` == executes before `to`.
+  CIR_OrderInsert(CIR_CurCC, to->order_pos, n);
+}
+static inline void CirInsBefore(CIRNode *n, CIRNode *before) {
+  if (!n || !before) return;
+  int32_t bi = CirIdxCached(before);
+  if (bi < 0) return;
+  CirPhysMoveAfter(n, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, bi)->prev));
+  // Physically before `before` == executes after `before`.
+  CIR_OrderInsert(CIR_CurCC, before->order_pos + 1, n);
+}
+static inline void CirInsTail(CIRNode *n) {
+  if (!n) return;
+  int32_t ni = CirIdxCached(n);
+  if (ni <= 0) return;
+  // Normal nodes were front-inserted by CIR_New; only the deferred CALL/RET
+  // nodes (allocated with CIR_NewTail) still need the physical move.
+  if (CIR_AT(CIR_CurCC->ir, ni)->prev != CIR_HEAD)
+    CirMoveAfter(ni, CIR_HEAD);
+  CIR_Emit(CIR_CurCC, n);
+}
+static inline void CirRem(CIRNode *n) {
+  CIR_Remove(CIR_CurCC, CirIdxCached(n));
+}
+// Type-analysis pointers that the compact CIRNode union cannot hold alongside
+// an integer/flt payload.  The C frontend never uses misc2/3/4 itself.
+static inline CHashClass *CIR_Class(CIRNode *n) { return (CHashClass *)n->misc2; }
+static inline void CIR_SetClass(CIRNode *n, CHashClass *c) { n->misc2 = (void *)c; }
+static inline CHashFun *CIR_Fun(CIRNode *n) { return (CHashFun *)n->misc3; }
+static inline void CIR_SetFun(CIRNode *n, CHashFun *f) { n->misc3 = (void *)f; }
+static inline CArrayDim *CIR_Dim(CIRNode *n) { return (CArrayDim *)n->misc4; }
+static inline void CIR_SetDim(CIRNode *n, CArrayDim *d) { n->misc4 = (void *)d; }
+// index<->pointer helpers for the structural links
+// Copy only the payload of a designated initializer, preserving the structural
+// links that CIR_New() already wired up.
+static inline void CirSet(CIRNode *n, CIRNode v) {
+  n->op = v.op;
+  n->length = v.length;
+  n->raw = v.raw;
+  n->flags = v.flags;
+  n->line = v.line;
+  __builtin_memcpy(&n->integer, &v.integer, 8);
+  n->misc2 = v.misc2;
+  n->misc3 = v.misc3;
+  n->misc4 = v.misc4;
+}
+static inline CHashFun **CIR_FunAddr(CIRNode *n) { return (CHashFun **)&n->misc3; }
 
 extern char *Compile(struct CCmpCtrl *cctrl, int64_t *sz, char **dbg_info,
                      struct CHeapCtrl *);
-void ICFree(CRPN *ic);
+void ICFree(CIRNode *ic);
 CHashClass *PrsClassNew();
 char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
                char *write_to);
@@ -449,49 +525,30 @@ int64_t PrsI64(CCmpCtrl *ccmp);
 int64_t _PrsStmt(CCmpCtrl *ccmp);
 int64_t ParseWarn(CCmpCtrl *ctrl, char *fmt, ...);
 int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags);
-int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CRPN *rpn);
+int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn);
 void SysSymImportsResolve(char *sym, int64_t flags);
-CRPN *ParserDumpIR(CRPN *rpn, int64_t indent);
-CRPN *ICArgN(CRPN *rpn, int64_t n);
-CRPN *ICFwd(CRPN *rpn);
+CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent);
+CIRNode *ICArgN(CIRNode *rpn, int64_t n);
+CIRNode *ICFwd(CIRNode *rpn);
 CCmpCtrl *CmpCtrlNew(CLexer *lex);
 CMemberLst *MemberFind(char *needle, CHashClass *cls);
-CMemberLst *MemberFind(char *needle, CHashClass *cls);
 CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t flags);
-CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags);
-int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
-                int64_t *is_func_decl, int64_t flags, char *import_name);
 int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
                 int64_t *is_func_decl, int64_t flags, char *import_name);
 int64_t PrsTry(CCmpCtrl *cctrl);
-int64_t PrsTry(CCmpCtrl *cctrl);
-int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...);
 int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...);
 int64_t PrsReturn(CCmpCtrl *ccmp);
-int64_t PrsReturn(CCmpCtrl *ccmp);
-int64_t PrsGoto(CCmpCtrl *ccmp);
 int64_t PrsGoto(CCmpCtrl *ccmp);
 int64_t PrsLabel(CCmpCtrl *ccmp);
 int64_t PrsScope(CCmpCtrl *ccmp);
-int64_t PrsScope(CCmpCtrl *ccmp);
-int64_t PrsSwitch(CCmpCtrl *ccmp);
-int64_t PrsSwitch(CCmpCtrl *cctrl);
 int64_t PrsSwitch(CCmpCtrl *cctrl);
 int64_t PrsFor(CCmpCtrl *ccmp);
-int64_t PrsFor(CCmpCtrl *ccmp);
-int64_t PrsWhile(CCmpCtrl *ccmp);
 int64_t PrsWhile(CCmpCtrl *ccmp);
 int64_t PrsDo(CCmpCtrl *ccmp);
-int64_t PrsDo(CCmpCtrl *ccmp);
-int64_t PrsIf(CCmpCtrl *ccmp);
 int64_t PrsIf(CCmpCtrl *ccmp);
 int64_t PrsStmt(CCmpCtrl *ccmp);
-int64_t PrsStmt(CCmpCtrl *ccmp);
-int64_t PrsKw(CCmpCtrl *ccmp, int64_t);
 int64_t PrsKw(CCmpCtrl *ccmp, int64_t kwt);
 CCodeMisc *CodeMiscNew(CCmpCtrl *ccmp, int64_t type);
-CHashClass *PrsType(CCmpCtrl *ccmp, CHashClass *base, char **name,
-                    CHashFun **fun, CArrayDim *dim);
 CHashClass *PrsType(CCmpCtrl *ccmp, CHashClass *base, char **name,
                     CHashFun **fun, CArrayDim *dim);
 void PrsTests();
@@ -500,6 +557,7 @@ void TaskInit(struct CTask *task, void *addr, int64_t stk_sz);
 struct CHeapCtrl *HeapCtrlInit(struct CHeapCtrl *ct, struct CTask *task,
                                int64_t is_code_heap);
 void TaskExit();
+
 extern _Thread_local struct CTask *HolyFs;
 extern _Thread_local struct CTask *Fs;
 
@@ -621,24 +679,52 @@ int64_t X86JmpReg(char *to, int64_t r);
 CCodeCtrl *CodeCtrlPush(CCmpCtrl *ccmp);
 CCodeCtrl *CodeCtrlPop(CCmpCtrl *ccmp);
 void CodeCtrlDel(CCodeCtrl *ctrl);
-CRPN *__HC_ICAdd_Typecast(CCodeCtrl *cc, int64_t rt, int64_t ptr_cnt);
-CRPN *__HC_ICAdd_SubCall(CCodeCtrl *cc, CCodeMisc *cm);
-CRPN *__HC_ICAdd_SubProlog(CCodeCtrl *cc);
-CRPN *__HC_ICAdd_SubRet(CCodeCtrl *cc);
-CRPN *__HC_ICAdd_UnboundedSwitch(CCodeCtrl *cc, CCodeMisc *misc);
-CRPN *__HC_ICAdd_PreInc(CCodeCtrl *cc, int64_t amt);
-CRPN *__HC_ICAdd_Call(CCodeCtrl *cc, int64_t arity, int64_t rt, int64_t ptrs);
-CRPN *__HC_ICAdd_F64(CCodeCtrl *cc, double f);
-CRPN *__HC_ICAdd_I64(CCodeCtrl *cc, int64_t integer);
-CRPN *__HC_ICAdd_PreDec(CCodeCtrl *cc, int64_t amt);
-CRPN *__HC_ICAdd_PostDec(CCodeCtrl *cc, int64_t amt);
-CRPN *__HC_ICAdd_PostInc(CCodeCtrl *cc, int64_t amt);
-CRPN *__HC_ICAdd_RawBytes(CCodeCtrl *cc, char *bytes, int64_t cnt);
-void __HC_ICSetLock(CRPN *l);
-CRPN *__HC_ICAdd_RelocUnqiue(CCmpCtrl *, CCodeCtrl *, int64_t *, char *,
+CIRNode *__HC_ICAdd_Typecast(CCodeCtrl *cc, int64_t rt, int64_t ptr_cnt);
+CIRNode *__HC_ICAdd_SubCall(CCodeCtrl *cc, CCodeMisc *cm);
+CIRNode *__HC_ICAdd_SubProlog(CCodeCtrl *cc);
+CIRNode *__HC_ICAdd_SubRet(CCodeCtrl *cc);
+CIRNode *__HC_ICAdd_UnboundedSwitch(CCodeCtrl *cc, CCodeMisc *misc);
+CIRNode *__HC_ICAdd_PreInc(CCodeCtrl *cc, int64_t amt);
+CIRNode *__HC_ICAdd_Call(CCodeCtrl *cc, int64_t arity, int64_t rt, int64_t ptrs);
+CIRNode *__HC_ICAdd_F64(CCodeCtrl *cc, double f);
+CIRNode *__HC_ICAdd_I64(CCodeCtrl *cc, int64_t integer);
+CIRNode *__HC_ICAdd_PreDec(CCodeCtrl *cc, int64_t amt);
+CIRNode *__HC_ICAdd_PostDec(CCodeCtrl *cc, int64_t amt);
+CIRNode *__HC_ICAdd_PostInc(CCodeCtrl *cc, int64_t amt);
+CIRNode *__HC_ICAdd_RawBytes(CCodeCtrl *cc, char *bytes, int64_t cnt);
+
+// ---- Inline-asm relocations carried on an IC_RAW_BYTES node ----------------
+// The HolyC assembler (Src/AsmX64.HC) serializes its CAsmPatch/CToFill lists
+// into this flat POD array; it is stored on the IR node's `misc4` field and
+// consumed by the Cranelift backend after the blob has been placed in the
+// code heap.  Keep the layout byte-for-byte identical to the HolyC-side
+// writer and to AsmRelocOut in cranelift_backend/src/lib.rs.
+#define AIWN_ASM_RELOC_NAME_MAX 64
+typedef struct CAsmReloc {
+  uint32_t off;   // byte offset of the patch site inside the blob
+  uint8_t width;  // 1, 2, 4 or 8
+  uint8_t kind;   // 0=ABS, 1=REL, 2=EXPORT, 3=FRAME, 4=LOCAL
+  uint8_t flags;  // bit0=HTF_EXPORT, bit1=LOCAL reloc is relative
+  uint8_t pad;
+  int64_t addend; // resolved value; for LOCAL/EXPORT: blob-relative label offset
+  char name[AIWN_ASM_RELOC_NAME_MAX]; // NUL-padded symbol/label name
+} CAsmReloc;
+
+typedef struct CAsmRelocArray {
+  int32_t n;
+  CAsmReloc v[];
+} CAsmRelocArray;
+
+CIRNode *__HC_ICAdd_RawBytesEx(CCodeCtrl *cc, char *bytes, int64_t cnt,
+                               CAsmReloc *relocs, int64_t nreloc);
+// PrsAsmBlk registers the flat reloc array for a blob (keyed by its data
+// pointer); __HC_ICAdd_RawBytesEx picks it up later from AiwniosCompile.
+void __HC_AsmRelocRegister(char *bytes, CAsmReloc *relocs, int64_t nreloc);
+void __HC_ICSetLock(CIRNode *l);
+CIRNode *__HC_ICAdd_RelocUnqiue(CCmpCtrl *, CCodeCtrl *, int64_t *, char *,
                              int64_t, int64_t);
 
-#define HC_IC_BINDINGH(name) CRPN *__##name(CCodeCtrl *cc);
+#define HC_IC_BINDINGH(name) CIRNode *__##name(CCodeCtrl *cc);
 HC_IC_BINDINGH(HC_ICAdd_GetVaArgsPtr)
 HC_IC_BINDINGH(HC_ICAdd_Pow)
 HC_IC_BINDINGH(HC_ICAdd_Eq)
@@ -711,9 +797,9 @@ HC_IC_BINDINGH(HC_ICAdd_Fs)
 HC_IC_BINDINGH(HC_ICAdd_Gs)
 HC_IC_BINDINGH(HC_ICAdd_ToBool)
 
-CRPN *__HC_ICAdd_FReg(CCodeCtrl *cc, int64_t r);
-CRPN *__HC_ICAdd_IReg(CCodeCtrl *cc, int64_t r, int64_t rt, int64_t ptr_cnt);
-CRPN *__HC_ICAdd_Frame(CCodeCtrl *cc, int64_t off, int64_t rt, int64_t ptr_cnt);
+CIRNode *__HC_ICAdd_FReg(CCodeCtrl *cc, int64_t r);
+CIRNode *__HC_ICAdd_IReg(CCodeCtrl *cc, int64_t r, int64_t rt, int64_t ptr_cnt);
+CIRNode *__HC_ICAdd_Frame(CCodeCtrl *cc, int64_t off, int64_t rt, int64_t ptr_cnt);
 CCodeMisc *__HC_CodeMiscJmpTableNew(CCmpCtrl *ccmp, CCodeMisc *labels,
                                     void **table_address, int64_t hi);
 CCodeMisc *__HC_CodeMiscStrNew(CCmpCtrl *ccmp, char *str, int64_t sz);
@@ -723,47 +809,45 @@ CCodeCtrl *__HC_CodeCtrlPush(CCmpCtrl *ccmp);
 CCodeCtrl *__HC_CodeCtrlPop(CCmpCtrl *ccmp);
 char *__HC_Compile(CCmpCtrl *ccmp, int64_t *sz, char **dbg_info,
                    struct CHeapCtrl *heap);
-CRPN *__HC_ICAdd_Goto(CCodeCtrl *cc, CCodeMisc *cm);
-CRPN *__HC_ICAdd_GotoIf(CCodeCtrl *cc, CCodeMisc *cm);
-CRPN *__HC_ICAdd_Str(CCodeCtrl *cc, CCodeMisc *cm);
-CRPN *__HC_ICAdd_Label(CCodeCtrl *cc, CCodeMisc *misc);
-CRPN *__HC_ICAdd_Arg(CCodeCtrl *cc, int64_t arg);
-CRPN *__HC_ICAdd_SetFrameSize(CCodeCtrl *cc, int64_t arg);
-CRPN *__HC_ICAdd_Reloc(CCmpCtrl *cmpc, CCodeCtrl *cc, int64_t *pat_addr,
+CIRNode *__HC_ICAdd_Goto(CCodeCtrl *cc, CCodeMisc *cm);
+CIRNode *__HC_ICAdd_GotoIf(CCodeCtrl *cc, CCodeMisc *cm);
+CIRNode *__HC_ICAdd_Str(CCodeCtrl *cc, CCodeMisc *cm);
+CIRNode *__HC_ICAdd_Label(CCodeCtrl *cc, CCodeMisc *misc);
+CIRNode *__HC_ICAdd_Arg(CCodeCtrl *cc, int64_t arg);
+CIRNode *__HC_ICAdd_SetFrameSize(CCodeCtrl *cc, int64_t arg);
+CIRNode *__HC_ICAdd_Reloc(CCmpCtrl *cmpc, CCodeCtrl *cc, int64_t *pat_addr,
                        char *sym, int64_t rt, int64_t ptrs);
 int64_t IsCmdLineMode();
 int64_t IsCmdLineMode2();
 CCodeMisc *AddRelocMisc(CCmpCtrl *cctrl, char *name);
-CRPN *__HC_ICAdd_Deref(CCodeCtrl *cc, int64_t rt, int64_t ptr_cnt);
-void __HC_ICSetLine(CRPN *r, int64_t ln);
-CRPN *__HC_ICAdd_Switch(CCodeCtrl *cc, CCodeMisc *misc, CCodeMisc *dft);
-CRPN *__HC_ICAdd_Vargs(CCodeCtrl *cc, int64_t arity);
-CRPN *__HC_ICAdd_StaticData(CCmpCtrl *cmp, CCodeCtrl *cc, int64_t at, char *d,
+CIRNode *__HC_ICAdd_Deref(CCodeCtrl *cc, int64_t rt, int64_t ptr_cnt);
+void __HC_ICSetLine(CIRNode *r, int64_t ln);
+CIRNode *__HC_ICAdd_Switch(CCodeCtrl *cc, CCodeMisc *misc, CCodeMisc *dft);
+CIRNode *__HC_ICAdd_Vargs(CCodeCtrl *cc, int64_t arity);
+CIRNode *__HC_ICAdd_StaticData(CCmpCtrl *cmp, CCodeCtrl *cc, int64_t at, char *d,
                             int64_t len);
-CRPN *__HC_ICAdd_StaticRef(CCodeCtrl *cc, int64_t off, int64_t rt,
+CIRNode *__HC_ICAdd_StaticRef(CCodeCtrl *cc, int64_t off, int64_t rt,
                            int64_t ptrs);
-CRPN *__HC_ICAdd_SetStaticsSize(CCodeCtrl *cc, int64_t len);
+CIRNode *__HC_ICAdd_SetStaticsSize(CCodeCtrl *cc, int64_t len);
 char *Load(char *fbuf, int64_t size);
-CRPN *__HC_ICAdd_ShortAddr(CCmpCtrl *, CCodeCtrl *cc, char *name,
+CIRNode *__HC_ICAdd_ShortAddr(CCmpCtrl *, CCodeCtrl *cc, char *name,
                            CCodeMisc *ptr);
 
 void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr));
 CCmpCtrl *CmpCtrlDel(CCmpCtrl *d);
-;
 
-void __HC_SetAOTRelocBeforeRIP(CRPN *r, int64_t off);
+void __HC_SetAOTRelocBeforeRIP(CIRNode *r, int64_t off);
 int64_t __HC_CodeMiscIsUsed(CCodeMisc *cm);
 extern CCodeMiscRef *CodeMiscAddRef(CCodeMisc *misc, int32_t *addr);
 extern void __HC_CodeMiscInterateThroughRefs(
     CCodeMisc *cm, void (*fptr)(void *addr, void *user_data), void *user_data);
 
-extern void *GenFFIBinding(void *fptr, int64_t arity);
-extern void *GenFFIBindingNaked(void *fptr, int64_t arity);
+extern void *GenFFIBinding(CHeapCtrl *heap, void *fptr, int64_t arity);
+extern void *GenFFIBindingNaked(CHeapCtrl *heap, void *fptr, int64_t arity);
 extern void PrsBindCSymbolNaked(char *name, void *ptr, int64_t arity);
 extern void PrsBindCSymbol(char *name, void *ptr, int64_t arity);
 void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc);
 
-CRPN *__HC_ICAdd_GetVargsPtr(CCodeCtrl *cc);
+CIRNode *__HC_ICAdd_GetVargsPtr(CCodeCtrl *cc);
 
-void CacheRPNArgs(CCmpCtrl *cctrl);
-extern int64_t DolDocDumpIR(char *to, int64_t, CRPN *);
+extern int64_t DolDocDumpIR(char *to, int64_t, CIRNode *);

@@ -1,3 +1,4 @@
+#include <stdatomic.h>
 #include "c/aiwn_asm.h"
 #include "c/aiwn_logo.h"
 #include "c/aiwn_mem.h"
@@ -6,6 +7,11 @@
 #include "c/aiwn_windows.h"
 #include "c/lzw.h"
 #if !defined(__EMSCRIPTEN__)
+// mingw's SDL headers pull in x86intrin.h, which needs the AVX types that
+// this define suppresses on Linux.
+#  if !defined(_WIN32) && !defined(WIN32)
+#    define _IMMINTRIN_H_INCLUDED
+#  endif
 #  include <SDL.h>
 #  include <SDL_pixels.h>
 #  include <SDL_render.h>
@@ -26,19 +32,40 @@ static SDL_Surface *window_icon;
 static SDL_Window *window;
 static SDL_Rect view_port;
 static SDL_Renderer *renderer;
+static SDL_Texture *screen_texture; // persistent; recreated only on init
 static SDL_Thread *sdl_main_thread;
 int64_t user_ev_num;
 static SDL_mutex *screen_mutex, *screen_mutex2;
 static int64_t screen_ready = 0, screen_update_in_progress = 0;
+// Set before tearing SDL down.  The worker core can still be inside
+// UpdateScreen()/SDL_PushEvent() when the main thread stops draining SDL
+// events on window close; without this flag it can block forever holding
+// screen_mutex while DeinitVideo waits for that same mutex.
+static _Atomic int video_shutting_down;
 #define USER_CODE_DRAW_WIN_NEW 1
 #define USER_CODE_UPDATE       2
 void DeinitVideo() {
-  if (screen_mutex)
-    SDL_LockMutex(screen_mutex);
+  atomic_store_explicit(&video_shutting_down, 1, memory_order_relaxed);
+  // Do NOT take screen_mutex here: the worker may be blocked in
+  // SDL_PushEvent() with it held (the event queue is no longer drained after
+  // SDL_QUIT).  At process teardown it is safe to leave the mutex allocated.
+  if (screen_texture) {
+    SDL_DestroyTexture(screen_texture);
+    screen_texture = NULL;
+  }
   if (renderer)
     SDL_DestroyRenderer(renderer);
   if (window)
     SDL_DestroyWindow(window);
+  if (screen) {
+    SDL_FreeSurface(screen);
+    screen = NULL;
+  }
+  if (window_icon) {
+    SDL_FreeSurface(window_icon);
+    window_icon = NULL;
+  }
+  screen_ready = 0;
 }
 static void _DrawWindowNew() {
 #ifndef __EMSCRIPTEN__
@@ -133,12 +160,14 @@ void DrawWindowNew() {
 #ifdef __EMSCRIPTEN__
   _DrawWindowNew();
 #else
+  atomic_store_explicit(&video_shutting_down, 0, memory_order_relaxed);
   SDL_Event event;
   memset(&event, 0, sizeof event);
   event.user.code = USER_CODE_DRAW_WIN_NEW;
   event.type = user_ev_num;
   SDL_PushEvent(&event);
-  while (!Bt(&screen_ready, 0))
+  while (!Bt(&screen_ready, 0) &&
+         !atomic_load_explicit(&video_shutting_down, memory_order_relaxed))
     SDL_Delay(1);
   return;
 #endif
@@ -148,7 +177,8 @@ void UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
 #ifdef __EMSCRIPTEN__
   _UpdateScreen(px, w, h, w_internal);
 #else
-  if (!Bt(&screen_ready, 0))
+  if (!Bt(&screen_ready, 0) ||
+      atomic_load_explicit(&video_shutting_down, memory_order_relaxed))
     return;
 
   SDL_Event event;
@@ -169,7 +199,16 @@ int64_t ScreenUpdateInProgress(int64_t *_ __attribute__((unused))) {
 }
 static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   int64_t idx;
-  SDL_Texture *text;
+  if (!screen)
+    return;
+  // The exported entry point accepts arbitrary w/h; never overrun the
+  // fixed 640x480 surface (the standard caller always passes 640,480).
+  if (w < 0 || w > screen->pitch)
+    w = screen->pitch;
+  if (h < 0 || h > screen->h)
+    h = screen->h;
+  if (!px || w_internal < w)
+    return;
   SDL_LockSurface(screen);
   char *dst = screen->pixels;
   for (idx = 0; idx != h; idx++) {
@@ -178,22 +217,50 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
     dst += screen->pitch;
   }
   SDL_UnlockSurface(screen);
+  // Reuse one texture across frames.  The old code created and destroyed an
+  // SDL_Texture every frame (plus its 1.2 MB upload).  screen is an 8-bit
+  // indexed surface, so expand through its palette into the streaming
+  // texture's ABGR pixels.
+  if (!screen_texture) {
+    screen_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
+                                       SDL_TEXTUREACCESS_STREAMING,
+                                       screen->w, screen->h);
+    if (!screen_texture) {
+      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
+                               "Failed to create texture.", NULL);
+      exit(EXIT_FAILURE);
+    }
+  }
+  void *texels;
+  int pitch;
+  if (!SDL_LockTexture(screen_texture, NULL, &texels, &pitch)) {
+    // Convert the 8-bit indexed surface into ABGR texels.  Pack the 256
+    // palette entries once (256 ops) instead of re-loading the SDL_Color
+    // struct and redoing the shifts for every one of the 307200 pixels.
+    const SDL_Color *colors = screen->format->palette->colors;
+    uint32_t packed[256];
+    for (int c = 0; c != 256; c++)
+      packed[c] = ((uint32_t)colors[c].a << 24) |
+                  ((uint32_t)colors[c].b << 16) |
+                  ((uint32_t)colors[c].g << 8) | (uint32_t)colors[c].r;
+    const uint8_t *src = screen->pixels;
+    for (int64_t y = 0; y != screen->h; y++) {
+      uint32_t *dst = (uint32_t *)((char *)texels + y * pitch);
+      for (int64_t x = 0; x != screen->w; x++)
+        dst[x] = packed[src[x]];
+      src += screen->pitch;
+    }
+    SDL_UnlockTexture(screen_texture);
+  }
   SDL_RenderClear(renderer);
   UpdateViewPort();
-  text = SDL_CreateTextureFromSurface(renderer, screen);
-  if (!text) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
-                             "Failed to create texture.", NULL);
-    exit(EXIT_FAILURE);
-  }
-  SDL_RenderCopy(renderer, text, NULL, &view_port);
+  SDL_RenderCopy(renderer, screen_texture, NULL, &view_port);
   SDL_RenderPresent(renderer);
-  SDL_DestroyTexture(text);
   LBtr(&screen_update_in_progress, 0);
 }
 
 void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
-  if (!screen)
+  if (!screen || i < 0 || i > 15)
     return;
   union {
     uint64_t i;
@@ -662,6 +729,8 @@ void InputLoop(void *ul) {
         continue;
       switch (e.type) {
       case SDL_QUIT:
+        // Let the worker core observe the shutdown too.
+        *(uint64_t *)ul = 1;
         return;
       case SDL_USEREVENT:
         switch (e.user.code) {

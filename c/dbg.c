@@ -188,12 +188,12 @@ static int64_t MsgPoll() {
   ReleaseMutex(debugger_mtx);
   return r;
 }
-static void ReadMsg(char *buf) {
+static void ReadMsg(char *buf, size_t cap) {
   while (!MsgPoll())
     ;
   WaitForSingleObject(debugger_mtx, INFINITE);
   _CDbgMsgQue *msg = debugger_msgs.last;
-  strcpy(buf, msg->msg);
+  snprintf(buf, cap, "%s", msg->msg);
   QueRem(msg);
   free(msg);
   ReleaseMutex(debugger_mtx);
@@ -230,17 +230,18 @@ found:;
 }
 #  else
 static int debugger_pipe[2];
-static void ReadMsg(char *buf) {
+static void ReadMsg(char *buf, size_t cap) {
   if (!debugger_pipe[0])
     return;
   char ch;
   size_t ptr = 0;
   // Dont read all a once
-  while (read(debugger_pipe[0], &ch, 1) == 1) {
+  while (ptr + 1 < cap && read(debugger_pipe[0], &ch, 1) == 1) {
     buf[ptr++] = ch;
     if (!ch)
       break;
   }
+  buf[ptr] = 0;
 }
 static void WriteMsg(char const *fmt, ...) {
   if (!debugger_pipe[1])
@@ -378,12 +379,9 @@ static void PTWriteAPtr(int64_t tid, void *to, uint64_t v) {
 #  if defined(__linux__)
 #    if defined(_M_ARM64) || defined(__aarch64__) || defined(__x86_64__) ||    \
         defined(__riscv) || defined(__riscv__)
-  for (s = 0; s != 8 / 2; s++) {
-    if (!s)
-      ptrace(PTRACE_POKETEXT, tid, to + s, v & 0xffff);
-    else
-      ptrace(PTRACE_POKETEXT, tid, to + s * 2, (v >> (s * 16ul)) & 0xfffful);
-  }
+  // PTRACE_POKETEXT writes a whole machine word.  The old 2-byte-offset loop
+  // clobbered neighbouring slots and faults on non-x86 unaligned addresses.
+  ptrace(PTRACE_POKETEXT, tid, to, v);
 #    endif
 #  elif defined(__FreeBSD__)
   for (s = 0; s != 8 / 4; s++)
@@ -426,11 +424,11 @@ void DebuggerBegin() {
     return;
   } else {
 #  if !(defined(_WIN32) || defined(WIN32))
-    wait(tid);
+    waitpid(tid, NULL, 0);
     ptrace(PT_CONTINUE, tid, 1, NULL);
 #  endif
     while (1) {
-      ReadMsg(buf);
+      ReadMsg(buf, sizeof buf);
       if (strcmp(buf, DBG_MSG_OK))
         exit(1);
       else
@@ -446,7 +444,7 @@ void DebuggerBegin() {
     QueInit(&fuckups);
     while (1) {
       if (MsgPoll()) {
-        ReadMsg(buf);
+        ReadMsg(buf, sizeof buf);
         ptr = buf;
         task = NULL;
         while (1) {
@@ -713,7 +711,7 @@ void DebuggerBegin() {
                 QueRem(fu);
                 free(fu);
               } else {
-#  if defined(_WI32) || defined(WIN32)
+#  if defined(_WIN32) || defined(WIN32)
                 AllowNext(tid);
 #  else
 #    if defined(__x86_64__)
@@ -824,7 +822,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     REG_RIP,
   };
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[32];
+  int64_t actx[32] = {0};
   actx[0] = ctx->gregs[REG_RIP];
   actx[1] = ctx->gregs[REG_RSP];
   actx[2] = ctx->gregs[REG_RBP];
@@ -839,7 +837,8 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
     FFI_CALL_TOS_2(exp->val, sig, actx);
   } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    ctx->gregs[0] = exp->val;
+    // gregs[0] is REG_R8 on Linux; redirect RIP or the fault repeats forever.
+    ctx->gregs[REG_RIP] = (unsigned long)(uintptr_t)exp->val;
   } else
     abort();
   return; // returning calls setcontext

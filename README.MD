@@ -74,6 +74,45 @@ cd ..
 ```
 4. You will see the `aiwnios` binary in the directory
 
+### Linux → Windows cross-compilation (mingw-w64 + Wine)
+
+The C frontend, the Cranelift staticlib and the Win64 assembly shims can all be
+cross-built from Linux. On Arch the toolchain is in `extra`:
+
+```sh
+sudo pacman -S mingw-w64-gcc mingw-w64-winpthreads wine
+rustup target add x86_64-pc-windows-gnu
+```
+
+SDL2 for mingw is not in the Arch repos; grab the prebuilt
+`SDL2-devel-<ver>-mingw.tar.gz` from the SDL releases page and extract it
+somewhere. Then point the bundled toolchain file at its CMake config:
+
+```sh
+cmake -S . -B build-win \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
+  -DAIWN_MINGW_SDL2_DIR=/path/to/SDL2-2.x.x/x86_64-w64-mingw32/lib/cmake/SDL2
+cmake --build build-win
+```
+
+This produces `aiwnios.exe` in the repository root. The toolchain file sets
+`AIWN_RUST_TARGET=x86_64-pc-windows-gnu`, so cargo builds the backend staticlib
+for the same target as the C code; it also selects `x86_64-w64-mingw32-gcc` as
+the ASM and C compiler and keeps host programs (cargo / wine) findable.
+
+Copy `SDL2.dll` from the mingw SDL2 package's `bin/` directory next to
+`aiwnios.exe`. The bootstrap targets run the freshly built `.exe` through Wine
+automatically when cross-compiling. If you only need the binary (for example
+while iterating on the port), pass `-DAIWN_SKIP_BOOTSTRAP=ON`.
+
+To test the generated code under Wine:
+
+```sh
+export WINEPREFIX=$PWD/.wine WINEDEBUG=-all
+wine aiwnios.exe -b                          # regenerate HCRT2.BIN with Win64 ABI
+wine aiwnios.exe -c tests/t/t01_arith.HC     # JIT smoke test
+```
+
 ### MacOS
 
 Your on your own. Use homebrew to install packages, rest is same as FreeBSD

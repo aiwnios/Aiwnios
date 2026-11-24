@@ -1,6 +1,8 @@
 #define SDL_MAIN_HANDLED 1
 #define AIWN_BOOTSTRAP
 #define AIWNIOS_TESTS
+#include <stdatomic.h>
+
 #include "argtable3.h"
 #include "c/aiwn_asm.h"
 #include "c/aiwn_bytecode.h"
@@ -8,6 +10,7 @@
 #include "c/aiwn_fs.h"
 #include "c/aiwn_lexparser.h"
 #include "c/aiwn_mem.h"
+#include "c/cl_bridge.h"
 #include "c/aiwn_multic.h"
 #include "c/aiwn_que.h"
 #include "c/aiwn_snd.h"
@@ -16,7 +19,16 @@
 #include "c/aiwn_windows.h"
 #include "isocline.h"
 #if !defined(__EMSCRIPTEN__)
-#  include <SDL.h>
+// On Linux this suppresses immintrin.h (its AVX types clash with the
+// compiler's own use of them here).  mingw's SDL headers include x86intrin.h,
+// which needs those AVX types, so the define must not leak into Windows.
+#  if !defined(_WIN32) && !defined(WIN32)
+#    define _IMMINTRIN_H_INCLUDED
+#  endif
+#  include <SDL2/SDL.h>
+/*#  include <SDL2/SDL_clipboard.h>
+#  include <SDL2/SDL_events.h>
+#  include <SDL2/SDL_messagebox.h>*/
 #else
 #  include <SDL2/SDL.h>
 #  include <emscripten.h>
@@ -71,14 +83,15 @@ typedef union {
 int64_t sdl_window_grab_enable = 0;
 struct arg_lit *arg_help, *arg_overwrite, *arg_new_boot_dir, *arg_asan_enable,
     *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
-                               *arg_grab, *arg_fast_fail, *arg_s;
+                               *arg_grab, *arg_fast_fail, *arg_s, *arg_verify_code;
+struct arg_str *arg_boot_opt_level, *arg_jit_opt_level;
 struct arg_file *arg_t_dir, *arg_bootstrap_bin, *arg_boot_files, *arg_pidfile;
 static struct arg_end *_arg_end;
 
 #ifdef AIWNIOS_TESTS
 // Import PrintI first
 static void PrintI(char *str, int64_t i) {
-  printf("%s:%lld\n", str, i);
+  printf("%s:%lld\n", str, (long long)i);
 }
 
 static void PrintF(char *str, double f) {
@@ -102,15 +115,15 @@ static void STK_PrintPtr(int64_t *stk) {
 static int64_t STK_DolDocDumpIR(int64_t *stk) {
   int64_t len = 0, ir_cnt, idx;
   CCmpCtrl *cctrl = (CCmpCtrl *)(stk[2]);
-  CRPN *c, *head = cctrl->code_ctrl->ir_code, **array;
+  CIRNode *c, **array;
   ir_cnt = 0;
-  for (c = head->base.next; c != head; c = ICFwd(c)) {
+  for (c = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); c != CIR_AT(CIR_CurCC->ir, 0); c = ICFwd(c)) {
     ir_cnt++;
   }
   array = A_MALLOC(ir_cnt * sizeof(void *), NULL);
   idx = 0;
   // REVERSE polish notation
-  for (c = head->base.next; c != head; c = ICFwd(c)) {
+  for (c = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); c != CIR_AT(CIR_CurCC->ir, 0); c = ICFwd(c)) {
     array[ir_cnt - ++idx] = c;
   }
   for (idx = 0; idx != ir_cnt; idx++)
@@ -397,19 +410,20 @@ static int64_t __GetTicksHP(void) {
   return GetTicksHP(); // From multic.c
 #else
   struct timespec ts;
-  static int64_t initial = 0;
-  int64_t theTick = 0U;
-  if (!initial) {
-    clock_gettime(CLOCK_REALTIME, &ts);
-    theTick = ts.tv_nsec / 1000;
-    theTick += ts.tv_sec * 1000000U;
-    initial = theTick;
-    return 0;
-  }
+  static _Atomic int64_t initial = 0;
+  int64_t theTick, origin;
   clock_gettime(CLOCK_REALTIME, &ts);
   theTick = ts.tv_nsec / 1000;
   theTick += ts.tv_sec * 1000000U;
-  return theTick - initial;
+  origin = atomic_load_explicit(&initial, memory_order_relaxed);
+  if (!origin) {
+    int64_t expected = 0;
+    if (atomic_compare_exchange_strong_explicit(&initial, &expected, theTick,
+          memory_order_relaxed, memory_order_relaxed))
+      return 0; // this caller established the origin
+    origin = expected;
+  }
+  return theTick - origin;
 #endif
 }
 static int64_t __GetTicks(void) {
@@ -430,8 +444,10 @@ static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
     return;
   }
 #    ifdef __linux__
-  if (port != __iofd_cur_port)
-    lseek(__iofd, port, SEEK_SET);
+  if (port != __iofd_cur_port) {
+    if (lseek(__iofd, port, SEEK_SET) != -1)
+      __iofd_cur_port = port;
+  }
   write(__iofd, &wut, sz);
 #    elif defined(__FreeBSD__)
   ioctl(__iofd, IODEV_PIO,
@@ -454,8 +470,10 @@ static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
   }
 #    ifdef __linux__
   uint64_t res = 0;
-  if (port != __iofd_cur_port)
-    lseek(__iofd, port, SEEK_SET);
+  if (port != __iofd_cur_port) {
+    if (lseek(__iofd, port, SEEK_SET) != -1)
+      __iofd_cur_port = port;
+  }
   read(__iofd, &res, sz);
   return res;
 #    elif defined(__FreeBSD__)
@@ -554,24 +572,56 @@ RepOut(32);
 static int64_t STK_CSPRNG(int64_t *stk) {
   int64_t sz = stk[1];
   char *buf = (char *)stk[0];
-  static int fd = -1;
-  static char tmp[1024];
-  static int64_t cur;
-  if (fd == -1)
-    Initrand(fd);
+  static _Thread_local int fd = -1;
+  static _Thread_local char tmp[1024];
+  static _Thread_local int64_t cur;
   if (!buf || sz < 0)
     return 0;
   else if (!sz)
     return 1;
-  else if (sz <= sizeof tmp) {
+  if (fd == -1)
+    Initrand(fd);
+#ifndef _WIN32
+  if (fd < 0)
+    return 0;
+#endif
+  if (sz <= (int64_t)sizeof tmp) {
     int64_t ret = 1;
-    if (!cur || sizeof tmp < cur + sz)
-      cur = 0, ret = Getrand(fd, tmp, sizeof tmp);
+    if (!cur || (int64_t)sizeof tmp < cur + sz) {
+      cur = 0;
+#ifdef _WIN32
+      ret = Getrand(fd, tmp, sizeof tmp);
+#else
+      // Loop until the whole pool is filled; a short read must not be
+      // handed out as full entropy (the old Getrand macro equated them).
+      ret = 1;
+      int64_t got = 0;
+      while (got < (int64_t)sizeof tmp) {
+        ssize_t r = read(fd, tmp + got, sizeof tmp - got);
+        if (r <= 0)
+          return 0;
+        got += r;
+      }
+#endif
+    }
     memcpy(buf, tmp + cur, sz);
     cur += sz;
     return ret;
-  } else
-    return Getrand(fd, buf, sz);
+  }
+#ifndef _WIN32
+  {
+    int64_t got = 0;
+    while (got < sz) {
+      ssize_t r = read(fd, buf + got, sz - got);
+      if (r <= 0)
+        return 0;
+      got += r;
+    }
+    return 1;
+  }
+#else
+  return Getrand(fd, buf, sz);
+#endif
 }
 static int64_t MemCmp(char *a, char *b, int64_t s) {
   return memcmp(a, b, s);
@@ -587,6 +637,8 @@ static char *AiwniosGetClipboard() {
   if (!SDL_HasClipboardText())
     return A_STRDUP("", NULL);
   has = SDL_GetClipboardText();
+  if (!has)
+    return A_STRDUP("", NULL);
   ret = A_STRDUP(has, NULL);
   SDL_free(has);
   return ret;
@@ -922,6 +974,25 @@ static void STK___HC_CmpCtrl_SetAOT(int64_t *stk) {
 static int64_t STK__HC_ICAdd_RawBytes(int64_t *stk) {
   return (int64_t)__HC_ICAdd_RawBytes((CCmpCtrl *)stk[0], (char *)stk[1],
                                       stk[2]);
+}
+
+static int64_t STK__HC_ICAdd_RawBytesEx(int64_t *stk) {
+  return (int64_t)__HC_ICAdd_RawBytesEx((CCodeCtrl *)stk[0], (char *)stk[1],
+                                        stk[2], (CAsmReloc *)stk[3], stk[4]);
+}
+
+static int64_t STK__HC_AsmRelocRegister(int64_t *stk) {
+  __HC_AsmRelocRegister((char *)stk[0], (CAsmReloc *)stk[1], stk[2]);
+  return 0;
+}
+
+static int64_t STK_CL_AotAsmRelocCount(int64_t *stk) {
+  return CL_AotAsmRelocCount();
+}
+static int64_t STK_CL_AotAsmRelocAt(int64_t *stk) {
+  CL_AotAsmRelocAt(stk[0], (void **)stk[1], (char **)stk[2],
+                   (int64_t *)stk[3], (int64_t *)stk[4]);
+  return 0;
 }
 
 static int64_t STK___HC_ICAdd_GetVargsPtr(int64_t *stk) {
@@ -1341,6 +1412,17 @@ static int64_t STK_BoundsCheck(int64_t *stk) {
   return BoundsCheck((void *)stk[0], (int64_t *)stk[1]);
 }
 
+// HolyC FFI: CL_SetOptLevel(which, level).  which 0=bootstrap/AOT, 1=runtime
+// JIT; level 0=none, 1=speed, 2=speed_and_size.  Returns the previous level.
+static int64_t STK_CLSetOptLevel(int64_t *stk) {
+  int64_t prev = CL_GetOptLevel((int)stk[0]);
+  CL_SetOptLevel((int)stk[0], (int)stk[1]);
+  return prev;
+}
+static int64_t STK_CLGetOptLevel(int64_t *stk) {
+  return CL_GetOptLevel((int)stk[0]);
+}
+
 static int64_t STK_NetPollForHangup(int64_t *stk) {
   return NetPollForHangup(stk[0], stk[1]);
 }
@@ -1542,6 +1624,11 @@ static int64_t STK_AiwniosPackBootCommand(int64_t *s) {
 }
 
 static void BootAiwnios(char *bootstrap_text) {
+  char *override = getenv("AIWN_BOOT_OVERRIDE");
+  if (override)
+    bootstrap_text = override;
+  if (getenv("AIWN_DUMP_IR"))
+    setvbuf(stdout, NULL, _IONBF, 0);
   // Run a dummy expression to link the functions into the hash table
   CLexer *lex = LexerNew("None", !bootstrap_text ? "1+1;" : bootstrap_text);
   CCmpCtrl *ccmp = CmpCtrlNew(lex);
@@ -1552,11 +1639,16 @@ static void BootAiwnios(char *bootstrap_text) {
   CodeCtrlPush(ccmp);
   Lex(lex);
   while (PrsStmt(ccmp)) {
-    to_run = Compile(ccmp, NULL, NULL, NULL);
-    old = SetWriteNP(1);
-    FFI_CALL_TOS_0(to_run);
-    SetWriteNP(old);
-    A_FREE(to_run);
+    // Declarations and preprocessor statements emit no IR at all.  Compiling
+    // and running a function that just returns 0 for each of them is pure
+    // waste (Cranelift setup dominates the whole bootstrap).
+    if (CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next) != CIR_AT(CIR_CurCC->ir, 0)) {
+      to_run = Compile(ccmp, NULL, NULL, ccmp->final_hc);
+      old = SetWriteNP(1);
+      FFI_CALL_TOS_0(to_run);
+      SetWriteNP(old);
+      A_FREE(to_run);
+    }
     CodeCtrlPop(ccmp);
     CodeCtrlPush(ccmp);
     // TODO make a better way of doing this
@@ -1575,6 +1667,8 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("CmdLineGetStr", CmdLineGetStr, 1);
     PrsAddSymbol("MPSetProfilerInt", STK_MPSetProfilerInt, 3);
     PrsAddSymbol("BoundsCheck", STK_BoundsCheck, 2);
+    PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
+    PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
 #ifdef USE_BYTECODE
     PrsAddSymbol("BCCompile", &STK_BCCompile, 4);
     PrsAddSymbol("BCCtxDel", &STK_BCCtxDel, 1);
@@ -1590,6 +1684,10 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("MakeContext", STK_AIWNIOS_makecontext, 3);
 #endif
     PrsAddSymbol("__HC_ICAdd_RawBytes", STK__HC_ICAdd_RawBytes, 3);
+    PrsAddSymbol("__HC_ICAdd_RawBytesEx", STK__HC_ICAdd_RawBytesEx, 5);
+    PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
+    PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
+    PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
     PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);
     PrsAddSymbol("__HC_CodeMiscIsUsed", STK___HC_CodeMiscIsUsed, 1);
     PrsAddSymbol("AiwniosSetClipboard", STK_AiwniosSetClipboard, 1);
@@ -1658,6 +1756,23 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("Floor", STK_floor, 1);
     PrsAddSymbol("Ceil", STK_ceil, 1);
     PrsAddSymbol("Sqrt", STK_sqrt, 1);
+    // Raw SysV helpers used by Cranelift-generated AOT code. These are named
+    // explicitly so the HCRT module loader can relocate them.
+    PrsAddSymbolNaked("CL_FsLoad", (void *)CL_FsLoad, 1);
+    PrsAddSymbolNaked("CL_GsLoad", (void *)CL_GsLoad, 1);
+    if (getenv("AIWN_CL_DEBUG")) {
+      CHashFun *dbgfun = (CHashFun *)HashFind("CL_FsLoad", Fs->hash_table,
+                                              HTT_FUN | HTT_GLBL_VAR, 1);
+      fprintf(stderr, "BOOT CL_FsLoad fun=%p type=%x argc=%d\n",
+              dbgfun ? dbgfun->fun_ptr : NULL,
+              dbgfun ? dbgfun->base.base.type : 0,
+              dbgfun ? (int)dbgfun->argc : -1);
+    }
+    PrsAddSymbolNaked("CL_Sin", (void *)CL_Sin, 1);
+    PrsAddSymbolNaked("CL_Cos", (void *)CL_Cos, 1);
+    PrsAddSymbolNaked("CL_Tan", (void *)CL_Tan, 1);
+    PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
+    PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
     PrsAddSymbol("MemCmp", STK_memcmp, 3);
     PrsAddSymbol("Bt", STK_Bt, 2);
     PrsAddSymbol("LBtc", STK_LBtc, 2);
@@ -1781,7 +1896,6 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1);
     PrsAddSymbol("__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1);
     PrsAddSymbol("__HC_Compile", STK___HC_Compile, 4);
-    PrsAddSymbol("__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3);
     PrsAddSymbol("__HC_CodeMiscJmpTableNew", STK___HC_CodeMiscJmpTableNew, 4);
     PrsAddSymbol("__HC_ICAdd_Label", STK___HC_ICAdd_Label, 2);
     PrsAddSymbol("__HC_ICAdd_Goto", STK___HC_ICAdd_Goto, 2);
@@ -1921,18 +2035,30 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
       goto normal;
     }
     offset = *(int64_t *)(fbuf + size - 8);
-    if (!(offset > 0 && offset < size)) {
+    if (!(offset > 0 && offset + (int64_t)sizeof(CAiwniosPack) <= size)) {
       A_FREE(fbuf);
       goto normal;
     }
     CAiwniosPack *cpack = fbuf + offset;
+    // Every sub-offset/size comes from the file: bound it against the buffer.
+    if (cpack->hcrt_offset < 0 || cpack->hcrt_size < 0 ||
+        cpack->hcrt_offset > size ||
+        cpack->hcrt_size > size - cpack->hcrt_offset ||
+        cpack->ramdisk_offset < 0 || cpack->ramdisk_size < 0 ||
+        cpack->ramdisk_offset > size ||
+        cpack->ramdisk_size > size - cpack->ramdisk_offset) {
+      A_FREE(fbuf);
+      goto normal;
+    }
     hcrt = fbuf + cpack->hcrt_offset;
     hcrt_size = cpack->hcrt_size;
     ramdisk_ptr = fbuf + cpack->ramdisk_offset;
     ramdisk_size = cpack->ramdisk_size;
     boot_command = cpack->boot_command;
-    printf("PACK_HCRT:%p,%d\n", cpack->hcrt_offset, cpack->hcrt_size);
-    printf("PACK_RAMDISK:%p,%d\n", cpack->ramdisk_offset, cpack->ramdisk_size);
+    printf("PACK_HCRT:%lld,%lld\n", (long long)cpack->hcrt_offset,
+           (long long)cpack->hcrt_size);
+    printf("PACK_RAMDISK:%lld,%lld\n", (long long)cpack->ramdisk_offset,
+           (long long)cpack->ramdisk_size);
     printf("PACK_BOOTCOMD:%s\n", cpack->boot_command);
   } else {
   normal:;
@@ -1956,6 +2082,15 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #if __OpenBSD + __NetBSD__ > 0
     extra = "#define __OpenBSD__";
 #endif
+#if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+    // The C runtime backs allocations with never-unmapped slabs on this
+    // target; expose that to HolyC so TaskValidate can skip the validity
+    // syscall (on other targets CTask pointers may be unmapped and must be
+    // probed with IsValidPtr).
+#  define AIWN_SLAB_BOOTSTRAP_LINE "#define AIWN_SLAB_ALLOC 1\n"
+#else
+#  define AIWN_SLAB_BOOTSTRAP_LINE ""
+#endif
 #define BOOTSTRAP_FMT                                                          \
   "#define TARGET_%s 1\n"                                                      \
   "#define lastclass \"U8\"\n"                                                 \
@@ -1963,6 +2098,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define IMPORT_AIWNIOS_SYMS 1\n"                                            \
   "#define TEXT_MODE 1\n"                                                      \
   "#define BOOTSTRAP 1\n"                                                      \
+  AIWN_SLAB_BOOTSTRAP_LINE                                                     \
   "#define PAUSE ;\n" /*Bootstrap compiler doesnt do ASM*/                     \
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \
@@ -2016,6 +2152,17 @@ static void AiwniosBye() {
     DeinitVideo();
     DeinitSound();
     SDL_Quit();
+    // SDL cleanup can still leave a worker core winding down or an SDL thread
+    // holding a lock; returning from main/atexit has been observed to hang with
+    // the window already gone.  Once the surfaces are released, terminate the
+    // process outright so a close always completes.
+#if defined(_WIN32) || defined(WIN32)
+    while (1)
+      TerminateProcess(GetCurrentProcess(), (UINT)quit_code);
+#else
+    fflush(NULL);
+    _Exit((int)quit_code);
+#endif
   }
 }
 static void ExitAiwnios(int64_t *stk) {
@@ -2030,15 +2177,20 @@ static void ExitAiwnios(int64_t *stk) {
     SDL_PushEvent(&qev);
   }
 }
-static int64_t IsAiwniosPackApp() {
+int64_t IsAiwniosPackApp() {
 #if !defined(__EMSCRIPTEN__)
   char signature[9];
   signature[8] = 0;
   if (exe_name) {
     FILE *f = fopen(exe_name, "rb");
-    fseek(f, -16, SEEK_END);
-    fread(signature, 1, 8, f);
-    fclose(f);
+    if (f) {
+      if (!fseek(f, -16, SEEK_END) || fread(signature, 1, 8, f) == 8)
+        signature[8] = 0;
+      else
+        signature[0] = 0;
+      fclose(f);
+    } else
+      signature[0] = 0;
     if (!strcmp(signature, "AiwnPack"))
       return 1;
   }
@@ -2066,9 +2218,10 @@ int main(int argc, char **argv) {
   atexit(&AiwniosBye);
 #ifndef _WIN64
   struct rlimit rl;
-  getrlimit(RLIMIT_NOFILE, &rl);
-  rl.rlim_cur = rl.rlim_max;
-  setrlimit(RLIMIT_NOFILE, &rl);
+  if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+    rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+  }
 #endif
   __bootstrap_tls();
   void *argtable[] = {
@@ -2095,6 +2248,18 @@ int main(int argc, char **argv) {
       arg_grab = arg_lit0(
           "g", "grab-focus",
           "Grab the keyboard(Windows/Logo key will be handled by aiwnios)"),
+      arg_verify_code = arg_lit0(
+          "V", "verify-code",
+          "Run the Cranelift verifier on every compiled function(off by "
+          "default)."),
+      arg_boot_opt_level =
+          arg_str0(NULL, "boot-opt-level", "<level>",
+                   "Cranelift opt level for the bootstrap compiler: none, "
+                   "speed, speed_and_size (default speed_and_size)."),
+      arg_jit_opt_level =
+          arg_str0(NULL, "jit-opt-level", "<level>",
+                   "Cranelift opt level for runtime JIT: none, speed, "
+                   "speed_and_size (default speed)."),
       arg_no_debug = arg_lit0(
           "d", "user-debugger",
           "Faults will be handled by an external debugger(such as gdb)."),
@@ -2109,7 +2274,7 @@ int main(int argc, char **argv) {
       arg_fast_fail =
           arg_lit0("F", "fast-fail",
                    "Instantly fail on signals(like segmentation faults)."),
-      _arg_end = arg_end(20),
+      _arg_end = arg_end(22),
   };
   int64_t errors, idx;
   errors = arg_parse(argc, argv, argtable);
@@ -2122,6 +2287,31 @@ int main(int argc, char **argv) {
   }
   if (arg_fast_fail->count)
     is_fast_fail = 1;
+  // The Cranelift verifier is off by default; `--verify-code` turns it on.
+  // AIWN_VERIFY_CODE=1 in the environment forces it on regardless (the dev
+  // harnesses set it so a hand-typed command line still gets verified).
+  CL_SetVerifyCode(arg_verify_code->count ? 1 : 0);
+  // Cranelift opt levels.  --boot-opt-level affects the AOT bootstrap compiler;
+  // --jit-opt-level affects code compiled after HCRT2 is loaded.  The defaults
+  // in the backend are speed_and_size and speed respectively.
+  if (arg_boot_opt_level->count) {
+    int64_t lvl = CL_OptLevelFromName(arg_boot_opt_level->sval[0]);
+    if (lvl < 0) {
+      printf("Unknown bootstrap opt level '%s' (use none, speed, speed_and_size).\n",
+             arg_boot_opt_level->sval[0]);
+      exit(1);
+    }
+    CL_SetOptLevel(0, lvl);
+  }
+  if (arg_jit_opt_level->count) {
+    int64_t lvl = CL_OptLevelFromName(arg_jit_opt_level->sval[0]);
+    if (lvl < 0) {
+      printf("Unknown JIT opt level '%s' (use none, speed, speed_and_size).\n",
+             arg_jit_opt_level->sval[0]);
+      exit(1);
+    }
+    CL_SetOptLevel(1, lvl);
+  }
   if (arg_grab->count)
     sdl_window_grab_enable = 1;
 #if defined(__x86_64__) && (defined(__FreeBSD__) || defined(__linux__))
@@ -2256,7 +2446,7 @@ int main(int argc, char **argv) {
     return 0;
 #else
 #  ifdef USE_BYTECODE
-    SpawnCore(GenFFIBinding(&Boot, 0), argv[0], 0);
+    SpawnCore(GenFFIBinding(NULL, &Boot, 0), argv[0], 0);
 #  else
     // This is ok,ask nroot why if you care to know
     SpawnCore(&Boot, argv[0], 0);

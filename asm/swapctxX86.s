@@ -3,18 +3,25 @@
 .global AIWNIOS_setcontext
 .global AIWNIOS_makecontext
 
+# Context layout (kept compatible with the old stack-ABI version so Src's
+# CExcept storage still works):
+#   0 rip, 1 rsp, 2 rbp, 3 r11, 4 r12, 5 r13, 6 r14, 7 r15,
+#   9..17 xmm6..xmm14, 19 xmm15, 20 r10, 21 rdi, 22 rsi
+# The argument is now passed in RDI (SysV) instead of on the stack.
+
 AIWNIOS_getcontext:
-  pop rdx
-  pop rax
+  mov rax,rdi
+  mov rdx,qword ptr [rsp]
   mov qword ptr [rax+0*8],rdx
-  mov qword ptr [rax+1*8],rsp
+  lea rdx,[rsp+8]
+  mov qword ptr [rax+1*8],rdx
   mov qword ptr [rax+2*8],rbp
   mov qword ptr [rax+3*8],r11
   mov qword ptr [rax+4*8],r12
   mov qword ptr [rax+5*8],r13
   mov qword ptr [rax+6*8],r14
   mov qword ptr [rax+7*8],r15
-  movsd qword ptr [rax+9*8],xmm6 # qword because double
+  movsd qword ptr [rax+9*8],xmm6
   movsd qword ptr [rax+10*8],xmm7
   movsd qword ptr [rax+11*8],xmm8
   movsd qword ptr [rax+12*8],xmm9
@@ -27,11 +34,11 @@ AIWNIOS_getcontext:
   mov qword ptr [rax+20*8],r10
   mov qword ptr [rax+21*8],rdi
   mov qword ptr [rax+22*8],rsi
-  mov rax,0
-  jmp rdx
+  xor eax,eax
+  ret
 
 AIWNIOS_setcontext:
-  mov rax,qword ptr [rsp+8]
+  mov rax,rdi
   mov rcx,qword ptr [rax+0*8]
   mov rsp,qword ptr [rax+1*8]
   mov rbp,qword ptr [rax+2*8]
@@ -56,7 +63,14 @@ AIWNIOS_setcontext:
   mov rax,1
   jmp rcx
 
+# Seed a fresh context as if its entry point had been reached by `call`:
+# setcontext enters via `jmp` (no pushed return address), so leave 8 bytes for
+# the return address and make the entry rsp 8 mod 16 like a normal callee.
+# Generated frames are 0 mod 16 in the body, which is only correct at call
+# sites when the entry parity matches a real call.  The caller passes the
+# 16-aligned stack top; do NOT also adjust it at the call sites.
 AIWNIOS_makecontext:
   mov qword ptr [rdi+0*8],rsi
+  lea rdx,[rdx-8]
   mov qword ptr [rdi+1*8],rdx
   ret

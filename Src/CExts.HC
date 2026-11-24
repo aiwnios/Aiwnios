@@ -13,14 +13,6 @@ extern Bool IsLexExpression2Bin(CCmpCtrl *cc,U8 **_machine_code);
 extern I64 Lex(CCmpCtrl *cc);
 extern I64 LexExpression(CCmpCtrl *cc);
 extern I64 LexGetChar(CCmpCtrl *cc);
-extern CCodeMisc *OptLabelFwd(CCodeMisc *lb);
-extern CIntermediateCode *OptPass012(CCmpCtrl *cc);
-extern U0 OptPass3(CCmpCtrl *cc,COptReg *reg_offsets);
-extern U0 OptPass4(CCmpCtrl *cc,COptReg *reg_offsets,I64 *_type);
-extern U0 OptPass5(CCmpCtrl *cc);
-extern U0 OptPass6(CCmpCtrl *cc);
-extern I64 OptPass789A(
-	CCmpCtrl *cc,COptReg *reg_offsets,U8 *buf,CDbgInfo **_dbg);
 extern CHashClass *PrsClass(
 	CCmpCtrl *cc,I64 keyword,I64 fsp_flags,Bool is_extern);
 extern CHashFun *PrsFunJoin(
@@ -40,4 +32,4 @@ extern I64 PrsUnaryTerm(
 extern U0 PrsVarInit2(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,
 	CArrayDim *tmpad,U8 *data_addr_rip,U8 **_base,Bool data_heap,I64 pass,CHash * to);
 extern U0 FillInShortCalls(CCmpCtrl *cc);
-extern CHashClass *AssignRawTypeToNode(CRPN *r);
+extern CHashClass *AssignRawTypeToNode(CIRNode *r);

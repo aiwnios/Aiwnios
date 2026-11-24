@@ -82,6 +82,8 @@ import U8 *__HC_CmpCtrlNew();
 import U8 *__HC_CodeCtrlPush(U8*);
 import U0 __HC_CodeCtrlPop(U8*);
 import U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *);
+import I64 CL_AotAsmRelocCount();
+import U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
 import U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 import U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
 import U8 *__HC_ICAdd_Label(U8*,U8*);
@@ -182,6 +184,8 @@ extern U8 *__HC_CmpCtrlNew();
 extern U8 *__HC_CodeCtrlPush(U8*);
 extern U0 __HC_CodeCtrlPop(U8*);
 extern U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *c);
+extern I64 CL_AotAsmRelocCount();
+extern U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
 extern U8 *__HC_CodeMiscLabelNew(U8 *,U8 **patch_addr=NULL);
 extern U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 extern U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
@@ -339,9 +343,14 @@ I64 VarFRegToReg(I64 r)  {
 // Replaces IC_CALL_INDIRECT(IC_ADDR_IMPORT) with Short jumps if not import
 //
 U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) {
-  CRPN *head=&cc->coc.coc_head,*cur,*new;
+  CIRNode *head=cc->coc.coc_ir_head,*cur,*new;
   CCodeMisc *misc;
-  for(cur=head->next;cur!=head;cur=cur->next) {
+  CIRArray *arr=head->ir;
+  I64 oi;
+  //order[] is execution order; walk it backward for the old reverse-order
+  //physical walk.  This pass only touches per-node flags, so order is benign.
+  for(oi=arr->n_order-1;oi>=1;oi--) {
+    cur=arr->node[arr->order[oi]];
     if(cur->type==IC_ADDR_IMPORT) {
       misc=cur->ic_data;
       if(!(misc->h->type&HTF_IMPORT)&&(misc->flags&CMF_SHORT_ADDR)) {
@@ -366,25 +375,6 @@ next:;
 
 
 
-I64 IRegIsAvail(CHashFun *fun,I64 r) {
-  CMemberLst *mlst=fun->member_lst_and_root;
-  while(mlst) {
-    if(mlst->reg==r&&mlst->member_class->raw_type!=RT_F64)
-      return FALSE;
-    mlst=mlst->next;
-  }
-  return TRUE;
-}
-
-I64 FRegIsAvail(CHashFun *fun,I64 r) {
-  CMemberLst *mlst=fun->member_lst_and_root;
-  while(mlst) {
-    if(mlst->reg==r&&mlst->member_class->raw_type==RT_F64)
-      return FALSE;
-    mlst=mlst->next;
-  }
-  return TRUE;
-}
 class CBitSet {
   union {
     U8 *body;
@@ -393,129 +383,12 @@ class CBitSet {
   I64 cnt,body_sz;
 };
 
-CBitSet BitSetNew() {
-  CBitSet *bs=CAlloc(sizeof CBitSet);
-  bs->body=CAlloc(8);
-  bs->body_sz=8;
-  return bs;
-}
-U0 BitSetDel(CBitSet *bs) {
-  Free(bs->body);
-  Free(bs);
-} 
-U0 BitSetAdd(CBitSet *bs,I64 b) {
-  I64 *new;
-  if(0x10000<b) throw('Compiler');
-  if(bs->body_sz<=b>>3) {
-    new=CAlloc(8+b>>3);
-    MemCpy(new,bs->body,bs->body_sz);
-    Free(bs->body);
-    bs->body=new;
-    bs->body_sz=8+b>>3;
-  }
-  Bts(bs->body,b);
-}
 U0 BitSetRem(CBitSet *bs,I64 b) {
   I64 *new;
   if(0x10000<b) throw('Compiler');
   if(bs->body_sz<=b>>3)
     return;
   Btr(bs->body,b);
-}
-I64 BitSetCnt(CBitSet *bs) {
-  I64 c=0,i=bs->body_sz;
-  while(--i>=0)
-    c+=set_bits_table[bs->body[i]];
-  return c;
-}
-U0 BitSetRemAll(CBitSet *bs,CBitSet *bs2) {
-//Sizes are always aligned to 8
-  I64 min=MinI64(bs->body_sz,bs2->body_sz)>>3;
-  while(--min>=0) {
-    bs->body_u64[min]&=~bs2->body_u64[min];
-  }
-}
-U0 BitSetAddAll(CBitSet *bs,CBitSet *bs2) {
-  I64 *new,idx;
-  if(bs->body_sz<bs2->body_sz) {
-    new=CAlloc(bs2->body_sz);
-    MemCpy(new,bs->body,bs->body_sz);
-    Free(bs->body);
-    bs->body=new;
-    bs->body_sz=bs2->body_sz;
-  }
-//Sizes are always aligned to 8
-  idx=bs2->body_sz>>3;
-  while(--idx>=0) {
-   bs->body_u64[idx]|=bs2->body_u64[idx];
-  }
-}
-I64 BitSetWidth(CBitSet *bs) {
-  return bs->body_sz*8;
-}
-Bool BitSetHas(CBitSet *bs,I64 b) {
-  if(bs->body_sz<=b>>3)
-    return FALSE;
-  if(bs->body[b>>3]&(1<<(b&7))) {
-    return TRUE;
-  }
-  return FALSE;
-}
-class CI64Set {
-  I64 cnt,cap;
-  I64 *body;
-};
-U0 I64SetDel(CI64Set *s) {
-  Free(s->body);
-  Free(s);
-}
-CI64Set *I64SetNew() {
-  CI64Set *s=CAlloc(sizeof(CI64Set));
-  s->cap=16;
-  s->body=CAlloc(16*8);
-  return s;
-}
-Bool I64SetHas(CI64Set *s,I64 v) {
-  I64 i=s->cnt;
-  I64 *body=s->body;
-  while(i>0)
-    if(body[--i]==v)
-      return TRUE;
-  return FALSE;
-}
-U0 I64SetAdd(CI64Set *s,I64 v,Bool allow_repeats=FALSE) {
-  if(!allow_repeats)
-    if(I64SetHas(s,v))
-      return;
-  I64 *new;
-  if(s->cnt+1>=s->cap) {
-     new=CAlloc(MSize(s->body)+16*8);
-     s->cap+=16;
-     MemCpy(new,s->body,s->cnt*8);
-     Free(s->body);
-     s->body=new;
-  }
-  s->body[s->cnt++]=v;
-}
-U0 I64SetAddAll(CI64Set *s,CI64Set *from) {
-  I64 idx=from->cnt;
-  while(--idx>=0)
-   I64SetAdd(s,from->body[idx]);
-}
-U0 I64SetRem(CI64Set *s,I64 v) {
-  I64 idx,ptr=0,del=0;
-  for(idx=0;idx!=s->cnt;idx++) {
-    if(s->body[idx]!=v)
-      s->body[ptr++]=s->body[idx];
-    else
-      del++;
-  }
-  s->cnt-=del;
-}
-U0 I64SetRemAll(CI64Set *s,CI64Set *from) {
-  I64 idx=from->cnt;
-  while(--idx>=0)
-   I64SetRem(s,from->body[idx]);
 }
 #ifdef TARGET_X86
 I64 VarIRegToReg(I64 r)  {
@@ -587,20 +460,10 @@ static Bool IsTLSReloc(CCodeMisc *misc) {
 	return TRUE;
   return FALSE;
 }
-static Bool IsFunArg(CHashFun *fun,CMemberLst *lst) {
-  if(!fun) return FALSE;
-  CMemberLst *mlst=fun->member_lst_and_root;
-  I64 idx,off=0;
-  if(fun->flags&(1<<Ff_DOT_DOT_DOT))
-    off+=2;
-  for(idx=0;idx!=fun->arg_cnt+off;idx++) {
-    if(lst==mlst) return TRUE;
-    mlst=mlst->next;
-  }
-  return FALSE;
-}
+// Return the argument index of lst in fun, or -1.  Doubles as the old
+// IsFunArg() test (>=0) so the member list is walked only once per local.
 static I64 FunArgIdx(CHashFun *fun,CMemberLst *lst) {
-  if(!fun) return FALSE;
+  if(!fun) return -1;
   CMemberLst *mlst=fun->member_lst_and_root;
   I64 idx,off=0;
   if(fun->flags&(1<<Ff_DOT_DOT_DOT))
@@ -611,712 +474,17 @@ static I64 FunArgIdx(CHashFun *fun,CMemberLst *lst) {
   }
   return -1;
 }
-Bool IsKill(I64 t) {
-  switch(t) {
-    case IC_SHL_EQU:
-    case IC_MUL_EQU:
-    case IC_SHR_EQU:
-    case IC_DIV_EQU:
-    case IC_MOD_EQU:
-    case IC_AND_EQU:
-    case IC_OR_EQU:
-    case IC_XOR_EQU:
-    case IC_ADD_EQU:
-    case IC_SUB_EQU:
-    case IC_ASSIGN:
-    case IC__PP:
-    case IC__MM:
-    case IC_PP_:
-    case IC_MM_:
-      return TRUE;
-  }
-  return FALSE;
-}
-CRPN *NthArgument(CRPN *r,I64 a) {
-  r=r->next;
-  while(--a>=0) {
-    r=ICNext(r);
-  }
-  return r;
-}
-I64 FoffToMemberIdx(CCmpCtrl *cc,I64 foff) {
-  CMemberLst *mlst=cc->htc.fun->member_lst_and_root;
-  I64 idx=0;
-  while(mlst) {
-    if(mlst->offset==foff)
-      return idx;
-    mlst=mlst->next;
-    idx++;
-  }
- 
- return -1;
-}
-CRPN *LabelToRPN(CCmpCtrl *cc,CCodeMisc *cm) {
-  CRPN *head=&cc->coc.coc_head,*c;
-  if(cm->rpn) return cm->rpn;
-  for(c=head->next;c!=head;c=c->next) {
-    if(c->type==IC_LABEL&&c->ic_data==cm) {
-       cm->rpn=c;
-       return c;
-    }
-  }
-  return NULL;
-}
-CMemberLst *NthMember(CCmpCtrl *cc,I64 i) {
-  CMemberLst *lst=cc->htc.fun->member_lst_and_root;
-  while(--i>=0) {
-    if(!lst) return NULL;
-    lst=lst->next;
-  }
-  return lst;
-} 
-U0 DumpNthVar(CCmpCtrl *cc,I64 live) {
-  CMemberLst *lst=cc->htc.fun->member_lst_and_root;
-  while(--live>=0) {
-    if(!lst) return;
-    lst=lst->next;
-  }
-  if(!lst) return;
-  DbgPrint("%s,",lst->str);
-}
-U0 DumpLiveSet(CCmpCtrl *cc,CI64Set * set) {
-  I64 bit;
-  for(bit=0;bit!=set->cnt;bit++)
-    DumpNthVar(cc,set->body[bit]);
-}
-//Kind of like SSA
-class CVarRenumber {
-  CI64Set *nodes;
-  I64 idx;
-  I64 new_foffset;
-};
-class CVarRenumbers:CI64Set {
-  I64 foffset;
-};
-class CGraphColoring {
-  I64 *colors;
-};
-class CGraph {
-  CI64Set **connects; //Use Bt
-};
-//This will restore the original IC_FRAME offsets
-U0 VarRenumbersDel(CVarRenumbers *s) { 
-  I64 o_foff=s->foffset;
-  I64 cnt=s->cnt,cnt2;
-  CVarRenumber *rn;
-  CRPN *cur,*next;
-  while(--cnt>=0) {
-    rn=s->body[cnt];
-    cnt2=rn->nodes->cnt;
-    while(--cnt2>=0) {
-      cur=rn->nodes->body[cnt2];
-      next=ICNext(cur);
-      while(next!=cur) {
-	if(cur->type==IC_FRAME&&cur->ic_data==rn->new_foffset)
-	  cur->ic_data=o_foff;
-	cur=cur->next;
-      }
-    }
-    I64SetDel(rn->nodes);
-    Free(rn);
-  }
-  Free(s->body);
-  Free(s);
-}
-Bool InfectAdjacent(CI64Set *add_to,CRPN *a,I64 midx) {
-  CI64Set *stack;
-  CI64Set *set;
-  I64 cnt;
-  CRPN *tmp;
-  if(!BitSetHas(a->live_in,midx)&&!BitSetHas(a->kill_regs,midx))
-    return FALSE;
-  if(a->visited) return FALSE;
-  stack=I64SetNew;
-  I64SetAdd(stack,a,TRUE);
-  while(stack->cnt) {
-    a=stack->body[--stack->cnt];
-    a->visited=TRUE;
-    if(!BitSetHas(a->live_in,midx)&&!BitSetHas(a->kill_regs,midx)) goto skip;
-    I64SetAdd(add_to,a,TRUE);  
-    set=a->user_data;
-    for(cnt=0;cnt!=set->cnt;cnt++) {
-      tmp=set->body[cnt];
-      if(!tmp->visited)
-        I64SetAdd(stack,tmp,TRUE);
-    }
-    set=a->user_data2;
-    for(cnt=0;cnt!=set->cnt;cnt++) {
-      tmp=set->body[cnt];
-      if(!tmp->visited)
-        I64SetAdd(stack,tmp,TRUE);
-    }
-skip:;
-  }
-  I64SetDel(stack);
-  return TRUE;
-}
-I64 MakeNumberedMember(CCmpCtrl *cc,I64 from_member,I64 num,I64 tmp_off,CMemberLst **who=NULL) {
-  I64 mc;
-  CMemberLst *nth=NthMember(cc,from_member),*new;
-  new=CAlloc(sizeof CMemberLst);
-  new->str=MStrPrint("%s.%d",nth->str,num);
-  new->member_class=nth->member_class;
-  new->reg=REG_ALLOC;
-  new->use_cnt=1; //Avoid "unused" var warnings
-  new->offset=tmp_off;
-  MemberAdd(cc,new,cc->htc.fun,PRS1B_LOCAL_VAR);
-  if(who) *who=new;
-  new=cc->htc.fun->member_lst_and_root;
-  cc->htc.fun->member_cnt++;
-  mc=0;
-  while(new) {
-   mc++;
-   new=new->next;
-  }
-  return mc-1;
-}
-CVarRenumbers *GenerateRenumbersForVar(CCmpCtrl *cc,I64 member,I64 *foff) {
-  I64 new_foff=*foff,cnt=0,idx;
-  CRPN *head=&cc->coc.coc_head,*cur;
-  CMemberLst *mlst=NthMember(cc,member),*who;
-  CVarRenumbers *ret=CAlloc(sizeof CVarRenumbers);
-  CVarRenumber *renum;
-  CI64Set *tset;
-  CRPN *cur2,*next2,cnt2;
-  ret->body=CAlloc(16*8);
-  ret->cap=16;
-  ret->foffset=mlst->offset;
-  tset=I64SetNew;
-  for(cur=head->next;cur!=head;cur=ICNext(cur)) {
-    cur->visited=FALSE;
-  }
-  for(cur=head->next;cur!=head;cur=ICNext(cur)) {
-    if(InfectAdjacent(tset,cur,member)) {
-      *foff-=8;
-      
-      renum=CAlloc(sizeof CVarRenumber);
-      renum->idx=MakeNumberedMember(cc,member,cnt++,*foff,&who);
-      renum->nodes=I64SetNew;
-      renum->new_foffset=*foff;
-      for(idx=0;idx!=tset->cnt;idx++)
-        I64SetAdd(renum->nodes,tset->body[idx],TRUE);
+// Cached lookups for fixed well-known symbols.  These are resolved once
+// instead of re-hashing the same name for every IC_FS/IC_GS node or function.
+CHash *cg_whine_oob,*cg_fs_load,*cg_gs_load,*cg_fs_sym,*cg_gs_sym;
 
-      //Renumber the offsets
-      for(cnt2=tset->cnt-1;cnt2>=0;cnt2--) {
-        cur2=tset->body[cnt2];
-        next2=ICNext(cur2);
-
-	BitSetRem(cur2->live_in,member);
-	BitSetRem(cur2->live_out,member);
-	BitSetRem(cur2->kill_regs,member);
-
-	BitSetAdd(cur2->live_in,renum->idx);
-	BitSetAdd(cur2->live_out,renum->idx);
-	BitSetAdd(cur2->kill_regs,renum->idx);
-
-        while(next2!=cur2) {
-	  if(cur2->type==IC_FRAME&&cur2->ic_data==ret->foffset) {
-	    who->use_cnt++;
-	    cur2->ic_data=renum->new_foffset;
-	  }
-	  cur2=cur2->next;
-        }
-      }
-      tset->cnt=0;
-      I64SetAdd(ret,renum);
-    }
-  }
-  I64SetDel(tset);
-  return ret;
-}
-U0 GraphColoringDel(CGraphColoring *c) {
-  Free(c->colors);
-  Free(c);
-}
-Bool IsPtrVar(CCmpCtrl *cc,I64 foff) {
-  CRPN *rpn,*head=&cc->coc.coc_head,*rpn2;
-  for(rpn=head->next;rpn!=head;) { 
-    if(rpn->type==IC_DEREF) {
-      rpn2=ICNext(rpn);
-      while(rpn!=rpn2) {
-	if(rpn->type==IC_FRAME&&rpn->ic_data==foff) {
-	  return TRUE;
-	}
-	rpn=rpn->next;
-      }
-    } else
-      rpn=rpn->next;
-  }
-  return FALSE;
-}
-CGraphColoring *GraphColor(CCmpCtrl *cc,Bool ireg=TRUE) {
-  CGraph *graph=CAlloc(sizeof CGraph);
-  CGraphColoring *coloring=CAlloc(sizeof CGraphColoring);
-  CRPN *rpn,*head=&cc->coc.coc_head;
-  I64 bit,tmp,bit2,tmp2,mcnt=0,color;
-  I64 reg_cnt,nth_best,penalty,best_penalty;
-  CMemberLst *lst=cc->htc.fun->member_lst_and_root,**flat;
-  COptMemberVar *mv; 
-  I64 foff=cc->htc.fun->size,run,adj_score;
-  CI64Set *renumbers=I64SetNew,*adjacent;
-  U8 *canidates;
-  while(lst) {
-    mcnt++;
-    lst=lst->next;
-  }
-  mv=CAlloc(sizeof(COptMemberVar)*mcnt);
-  lst=cc->htc.fun->member_lst_and_root;
-  for(tmp=0;tmp!=mcnt;tmp++) {
-    mv[tmp].m=lst;
-    lst=lst->next;
-  }
-  tmp2=mcnt;
-  for(tmp=0;tmp!=mcnt;tmp++) {
-    lst=mv[tmp].m;
-    if(!IsFunArg(cc->htc.fun,lst)) {
-      if(!(lst->reg==REG_NONE||0<=lst->reg<REG_REGS_NUM)) {
-        if(lst->member_class->raw_type==RT_F64&&!ireg) {
-re_number:;
-	  I64SetAdd(renumbers,GenerateRenumbersForVar(cc,tmp,&foff));
-        } else if(lst->member_class->raw_type!=RT_F64&&ireg) {
-	  goto re_number;
-        }
-      }
-    }
-  }
-  Free(mv);
-  //Recompute with the splits
-  lst=cc->htc.fun->member_lst_and_root;
-  mcnt=0;
-  while(lst) {
-    mcnt++;
-    lst=lst->next;
-  }
-  flat=CAlloc(8*mcnt);
-  mv=CAlloc(sizeof(COptMemberVar)*mcnt);
-  lst=cc->htc.fun->member_lst_and_root;
-  for(tmp=0;tmp!=mcnt;tmp++) {
-    flat[tmp]=lst;
-    mv[tmp].m=lst;
-    mv[tmp].score=lst->use_cnt;
-    lst=lst->next;
-  }
-
-  for(rpn=head->next;rpn!=head;rpn=rpn->next) {
-    if(rpn->type==IC_FRAME) {
-      for(tmp=0;tmp!=mcnt;tmp++) {
-        if(mv[tmp].m->offset==rpn->ic_data) {
-	  if(rpn->last(CRPN*)->type==IC_ADDR) {
-	    mv[tmp].addrof_cnt++;
-	    mv[tmp].score=0;
-	    mv[tmp].m->reg=REG_NONE;
-	  } else if(cc->flags&CCF_NO_REG_OPT||GetOption(OPTf_BYTE_CODE)) {
-	    mv[tmp].score=0;
-	    mv[tmp].m->reg=REG_NONE;
-	  } else if(!mv[tmp].addrof_cnt)
-	    mv[tmp].score++;
-        }
-      }
-    }
-  }
-
-
-  coloring->colors=CAlloc(8*mcnt);
-  canidates=MAlloc(mcnt+64);
-  graph->connects=CAlloc(8*mcnt);
-  for(tmp=0;tmp!=mcnt;tmp++) {
-    graph->connects[tmp]=I64SetNew;
-  }
-  for(rpn=head->next;rpn!=head;rpn=rpn->next) {
-    if(rpn->live_in&&rpn->kill_regs) {
-      for(tmp=BitSetWidth(rpn->live_in)-1;tmp>=0;tmp--) {
-        if(BitSetHas(rpn->live_in,tmp)) {
-          bit=tmp;
-          if(!(flat[bit]->member_class->raw_type==RT_F64^^!ireg)&&flat[bit]->reg!=REG_NONE) {
-	    for(tmp2=BitSetWidth(rpn->live_in)-1;tmp2>=0;tmp2--) {
-	      if(BitSetHas(rpn->live_in,tmp2)) {
-	        bit2=tmp2;
-	        if(!(flat[bit2]->member_class->raw_type==RT_F64^^!ireg)&&flat[bit2]->reg!=REG_NONE) {
-	          I64SetAdd(graph->connects[bit],bit2);
-	          I64SetAdd(graph->connects[bit2],bit);
-	        }
-	      }
-	    }
-//Include kill regs
-	    for(tmp2=BitSetWidth(rpn->kill_regs)-1;tmp2>=0;tmp2--) {
-              if(BitSetHas(rpn->kill_regs,tmp2)) {
-	        bit2=tmp2;
-	        if(!(flat[bit2]->member_class->raw_type==RT_F64^^!ireg)&&flat[bit2]->reg!=REG_NONE) {
-	          I64SetAdd(graph->connects[bit],bit2);
-	          I64SetAdd(graph->connects[bit2],bit);
-	        }
-	      }
-	    }
-	  }
-        }
-      }
-    }
-  }
-  if(ireg)
-    reg_cnt=AIWNIOS_IREG_CNT;
-  else
-    reg_cnt=AIWNIOS_FREG_CNT;
-//Pre-color varaibles that are defined via "reg" keyword
-  for(tmp=0;tmp!=mcnt;tmp++) {
-    if(0<=mv[tmp].m->reg<REG_REGS_NUM) {
-      coloring->colors[tmp]=mv[tmp].m->reg;
-    }
-  }
-
-  best_penalty=I64_MAX;
-  I64 *best_colors=CAlloc(8*mcnt);
-  QSort(mv,mcnt,sizeof (COptMemberVar),&OptMVCompare);
-
-  MemSetI64(coloring->colors,-1,mcnt);
-  for(run=2;run>=0;--run) {
-    for(nth_best=mcnt-1;nth_best>=0;nth_best--) {
-      for(tmp=0;tmp!=mcnt;tmp++) {
-        if(mv[nth_best].m==flat[tmp]) {//Unused var?
-          if(!graph->connects[tmp]->cnt) {
-	    coloring->colors[tmp]=-1;
-	    break;
-          }
-          MemSet(canidates,TRUE,reg_cnt);
-          for(tmp2=0;tmp2!=mcnt;tmp2++) {
-	    if(I64SetHas(graph->connects[tmp],tmp2)) {
-	      if(tmp!=tmp2) {
-	        color=coloring->colors[tmp2];
-	        canidates[color]=FALSE;
-	      }
-	    }
-          }
-
-	  color=coloring->colors[tmp];
-	  if(color!=-1) {
-	    if(canidates[color]) {
-	      goto skip;
-	    }
-	  }
-          coloring->colors[tmp]=-1;
-          for(color=0;color!=reg_cnt;color++) {
-	    if(canidates[color]) {
-	      coloring->colors[tmp]=color;
-	      break;
-	    }
-          }
-#ifdef TARGET_X86
-//Right here our color points to R13(VarIRegToReg(color)==R13)
-	  if(ireg&&canidates[color]) { 
-//Try register R13(has quircks with being used with SIBs)
-//https://wiki.osdev.org/X86-64_Instruction_Encoding
-            if(!IsPtrVar(cc,flat[tmp]->offset)) {
-	      coloring->colors[tmp]=color;
-	      break;
-	    }
-	  }
-#endif
-skip:;
-        }
-      }
-    }
-
-    penalty=0;
-    for(tmp=0;tmp!=mcnt;tmp++) {
-      if(coloring->colors[tmp]==-1&&flat[tmp]->reg!=REG_NONE) {
-        adjacent=graph->connects[tmp];
-	if(adjacent->cnt)
-          penalty+=flat[tmp]->use_cnt;
-      }
-    }
-    if(penalty<best_penalty) {
-      best_penalty=penalty;
-      MemCpy(best_colors,coloring->colors,8*mcnt);
-    }
-    if(!penalty)
-      break;
-
-//Make spilled registers unspilled to check if they are good.
-      for(tmp=0;tmp!=mcnt;tmp++) {
-        adjacent=graph->connects[tmp];
-	if(!adjacent->cnt)
-	  goto skip2;
-        if(flat[tmp]->reg!=REG_NONE&&coloring->colors[tmp]==-1)  {  //Not Predefined
-          MemSet(canidates,TRUE,reg_cnt);
-	  adj_score=I16_MAX;
-	  for(tmp2=0;tmp2!=adjacent->cnt;tmp2++) {
-	    color=coloring->colors[adjacent->body[tmp2]];
-	    if(color!=-1) {
-	      canidates[color]=FALSE;
-	      adj_score=MinI64(adj_score,flat[tmp2]->use_cnt);
-	    }
-          }
-	  for(tmp2=0;tmp2!=reg_cnt;tmp2++) {
-	    if(canidates[tmp2]) {
-	      coloring->colors[tmp]=tmp2;
-	      goto skip2;
-	    }
-	  }
-	  for(tmp2=0;tmp2!=adjacent->cnt;tmp2++) {
-	    if(adj_score==flat[tmp2]->use_cnt) {
-	      coloring->colors[tmp2]=-1;
-	      break;
-	    }
-	  }
-skip2:;
-        }
-      }
-  }
-  MemCpy(coloring->colors,best_colors,8*mcnt);
-  Free(best_colors);
-
-  for(tmp=0;tmp!=mcnt;tmp++) {
-    if(!(flat[tmp]->member_class->raw_type==RT_F64^^!ireg))
-      if(flat[tmp]->reg==REG_ALLOC||flat[tmp]->reg==REG_UNDEF) {
-        if(coloring->colors[tmp]==-1)
-	  flat[tmp]->reg=REG_NONE;
-        else if(ireg)
-	  flat[tmp]->reg=VarIRegToReg(coloring->colors[tmp]);
-	        else
-	  flat[tmp]->reg=VarFRegToReg(coloring->colors[tmp]);
-      }
-    I64SetDel(graph->connects[tmp]);
-  }
-
-  for(rpn=head->last;rpn!=head;rpn=rpn->last) {
-    if(rpn->type==IC_FRAME) {
-      for(tmp=0;tmp!=mcnt;tmp++) {
-        if(rpn->ic_data==mv[tmp].m->offset) {
-//I hope your arhcitectue of choice has less than REG_NONE registers
-	  if(0<=mv[tmp].m->reg<REG_NONE) { //REG_NONE is 32,other buddies are larger
-	    rpn->type=IC_REG;
-	    rpn->ic_data=mv[tmp].m->reg;
-	  }
-	  break;
-        }
-      }
-    }
-  }
-
-//Keep area for the poo poo tempraries for FunRep
-  cc->htc.fun->size=foff;
-
-  tmp=renumbers->cnt;
-  while(--tmp>=0)
-    VarRenumbersDel(renumbers->body[tmp]);
-  I64SetDel(renumbers);
-  Free(graph->connects);
-  Free(canidates);
-  Free(flat);
-  Free(graph);
-  Free(mv);
-  return coloring;
-}
-U0 _RPNConnect(CRPN *to,CRPN *from) {
-  I64SetAdd(to->user_data,from);
-  I64SetAdd(from->user_data2,to);
-}
-U0 LiveVariableAnalysis(CCmpCtrl *cc) {
-  CRPN *rpn,*head=&cc->coc.coc_head,**flat,*end_rpn,*start_rpn,*arg,*jump_to,*rpn2;
-  CCodeMisc *tab;
-//On first_run I generate the graph connections,no need to recompute each time
-  Bool changed=FALSE,first_run=TRUE;
-  I64 cnt=0,idx,idx2;
-  I64 which;
-  I64 *old_live,old_in,old_out;
-  CI64Set *changed1=I64SetNew,*changed2=I64SetNew,*tmp_set;
-  rpn=head->next;
-  while(rpn!=head) {
-    rpn=ICNext(rpn);
-    cnt++;
-  }
-  I64 run=0;
-  flat=CAlloc(cnt*8);
-  idx=0;
-  rpn=head->next;
-  while(rpn!=head) {
-//REVERSE polish notation
-    flat[cnt-idx-1]=rpn;
-    idx++;
-    rpn->user_data=I64SetNew;
-    rpn->user_data2=I64SetNew;
-    rpn->live_in=BitSetNew;
-    rpn->live_out=BitSetNew;
-    rpn->kill_regs=BitSetNew;
-    rpn->use_regs=BitSetNew;
-    I64SetAdd(changed1,rpn,TRUE);
-    rpn=ICNext(rpn);
-  }
-  do {
-    for(idx=0;idx!=cnt;idx++) {
-      flat[idx]->visited=FALSE;
-      flat[idx]->changed=FALSE;
-    }
-    changed=FALSE;
-    for(idx=0;idx!=changed1->cnt;idx++) {
-      start_rpn=changed1->body[idx];
-      end_rpn=ICNext(start_rpn);
-
-      old_in=BitSetCnt(start_rpn->live_in);
-      old_out=BitSetCnt(start_rpn->live_out);
-
-      if(first_run)
-        for(rpn=start_rpn;rpn!=end_rpn;rpn=rpn->next) {
-	  idx2=intermediate_code_table[rpn->type].arg_cnt;
-	  switch(idx2) {
-	    case IS_V_ARG:
-	      idx2=rpn->length;
-	      break;
-	    case IS_2_ARG:
-	      idx2=2;
-	      break;
-	    case IS_1_ARG:
-	      idx2=1;
-	      break;
-	    case IS_0_ARG:
-	      idx2=0;
-	      break;
-	  }
-	  if(IsKill(rpn->type)) {
-	    arg=NthArgument(rpn,--idx2);
-	    if(arg->type==IC_FRAME) {
-	      which=FoffToMemberIdx(cc,arg->ic_data);
-	      if(rpn->type==IC__MM||rpn->type==IC__PP||
-		    rpn->type==IC_MM_||rpn->type==IC_PP_||
-		    rpn->type==IC_SHL_EQU||
-		    rpn->type==IC_MUL_EQU||
-		    rpn->type==IC_SHR_EQU||
-		    rpn->type==IC_DIV_EQU||
-		    rpn->type==IC_MOD_EQU||
-		    rpn->type==IC_AND_EQU||
-		    rpn->type==IC_OR_EQU||
-		    rpn->type==IC_XOR_EQU||
-		    rpn->type==IC_SUB_EQU||
-		    rpn->type==IC_ADD_EQU)
-	        BitSetAdd(start_rpn->use_regs,which);
-	      BitSetAdd(start_rpn->kill_regs,which);
-	    }
-	  }
-          while(--idx2>=0) {
-	    arg=NthArgument(rpn,idx2);
-	    if(arg->type==IC_FRAME) {
-	      which=FoffToMemberIdx(cc,arg->ic_data);
-	      BitSetAdd(start_rpn->use_regs,which);
-	    }
-	  }
-        }
-
-      rpn=start_rpn;
-      switch(rpn->type) {
-        case IC_BR_ZERO ... IC_BR_NOT_BTC:
-	  if(first_run) {
-	    jump_to=LabelToRPN(cc,rpn->ic_data);
-	    if(!jump_to) throw('Compiler');
-	    _RPNConnect(jump_to,rpn);
-	    BitSetAddAll(rpn->live_out,jump_to->live_in);
-	    goto next_ic;
-	  } else {
-use_outgoing:
-	    for(idx2=0;idx2!=rpn->user_data2(CI64Set*)->cnt;idx2++) {
-	      jump_to=rpn->user_data2(CI64Set*)->body[idx2];
-	      BitSetAddAll(rpn->live_out,jump_to->live_in);
-	    }
-	    break;
-	  }
-        case IC_NOBOUND_SWITCH:
-        case IC_SWITCH:
-	  if(first_run) {
-	    tab=rpn->ic_data;
-	    for(idx2=0;idx2!=tab->range;idx2++) {
-	      if(tab->jmp_table[idx2]) {
-	        jump_to=LabelToRPN(cc,tab->jmp_table[idx2]);
-	        if(!jump_to) throw('Compiler');
-	        BitSetAddAll(rpn->live_out,jump_to->live_in);
-	        _RPNConnect(jump_to,rpn);
-	      }
-	    }
-	    if(tab->dft) {
-	      jump_to=LabelToRPN(cc,tab->dft);
-	      BitSetAddAll(rpn->live_out,jump_to->live_in);
-	      _RPNConnect(jump_to,rpn);
-	    }
-	  } else
-	    goto use_outgoing;
-	  break;
-        case IC_RET:
-	  break;
-	    case IC_JMP:
-	  if(first_run) {
-	    jump_to=LabelToRPN(cc,rpn->ic_data);
-	    if(jump_to) {
-	      BitSetAddAll(rpn->live_out,jump_to->live_in);
-	      _RPNConnect(jump_to,rpn);
-	    }
-	  } else
-	    goto use_outgoing;
-	  break;
-        case IC_SUB_CALL:
-//Special behavior,we are kind of linking the ends(IC_SUB_CALL/IC_SUB_RET) in a weird way
-//DO NOT first_run CHECK THIS
-	  jump_to=LabelToRPN(cc,rpn->ic_data);
-	  if(jump_to) {
-	    BitSetAddAll(rpn->live_out,jump_to->live_in);
-	    _RPNConnect(jump_to,rpn);
-//Also connect to end of SUB_CALL
-	    for(idx2=0;idx2!=cnt;idx2++) {
-	     if(flat[idx2]->type==IC_SUB_RET&&flat[idx2]->ic_data==rpn->ic_data) {
-	        jump_to=flat[idx2];
-	        _RPNConnect(rpn,jump_to);
-	        BitSetAddAll(jump_to->live_out,rpn->live_in);
-	      }
-	    }
-	  }
-	  goto next_ic;
-	  break;
-        case IC_SUB_RET:
-	  break;
-        default:
-next_ic:
-	  if(first_run) {
-	    for(idx2=0;idx2!=cnt;idx2++) {
-	      if(flat[idx2]==rpn&&idx2+1<cnt) {
-	        BitSetAddAll(rpn->live_out,flat[idx2+1]->live_in);
-	        _RPNConnect(flat[idx2+1],rpn);
-	        break;
-	      }
-	    }
-	  } else
-	    goto use_outgoing;
-      }
-      BitSetRemAll(rpn->live_in,rpn->live_in);
-      BitSetAddAll(rpn->live_in,rpn->live_out);
-      BitSetRemAll(rpn->live_in,rpn->kill_regs);
-      BitSetAddAll(rpn->live_in,rpn->use_regs);
-
-      if(old_in!=BitSetCnt(rpn->live_in)||BitSetCnt(rpn->live_out)!=old_out) {
-        changed|=TRUE;
-        I64SetAdd(changed2,rpn,TRUE);
-        tmp_set=rpn->user_data;
-        for(idx2=0;idx2!=tmp_set->cnt;idx2++) {
-          rpn2=tmp_set->body[idx2];
-          if(!rpn2->changed)
-            I64SetAdd(changed2,rpn2,TRUE);
-        }
-      }
-    }
-    first_run=FALSE;
-    SwapI64(&changed1,&changed2);
-    changed2->cnt=0;
-  } while(changed);
-
-  Free(flat);
-  I64SetDel(changed1);
-  I64SetDel(changed2);
-}
-//
-// Turns my CRPN from the parser into the IC for the C side
+// Turns my CIRNode from the parser into the IC for the C side
 //
 U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=FALSE) {
-  CRPN *head=&cc->coc.coc_head,*cur,*new;
+  CIRNode *head=cc->coc.coc_ir_head,*cur,*newn;
+  CIRArray *arr=head->ir;
+  I64 oi,farg_idx;
+  U8 *new;
   CCodeMisc *misc,**table;
   CMemberLst *mlst,*mlst2;
   COptMemberVar *mv=NULL;
@@ -1339,8 +507,12 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
   I64 statics_sz=0;
   static I64 static_cnt=0;
   stat_nam=MStrPrint(".STATIC_%d",static_cnt++);
+  //Code contexts share one CIRArray per CCmpCtrl: restrict order[] to the
+  //active context before any of the walks below use it.
+  CirOrderRebuild(cc,head);
 //Turn all IC_IMM_I64s that are used as F64's to IC_IMM_I64
-  for(cur=head->next;cur!=head;cur=cur->next) {
+  for(oi=arr->n_order-1;oi>=1;oi--) {
+    cur=arr->node[arr->order[oi]];
     if(cur->ic_class&&cur->type!=IC_HOLYC_TYPECAST) {
       if(!cur->ic_dim&&!cur->ic_class->ptr_stars_cnt&&OptClassFwd(cur->ic_class)->raw_type==RT_F64) {
         idx=intermediate_code_table[cur->type].arg_cnt;
@@ -1357,7 +529,11 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
 	  default:
 	    idx=0;
         }
-	new=cur->next;
+	//Physical next == previous execution node in order[] (guard the head).
+	if(oi>1)
+	  newn=arr->node[arr->order[oi-1]];
+	else
+	  newn=head;
 	switch(cur->type) {
 	  case IC_CALL:
 	  case IC_CALL_INDIRECT:
@@ -1368,38 +544,53 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
 	    goto skip_convert;
 	}
         while(--idx>=0) {
-	  if(new->type==IC_IMM_I64) {
-	    new->type=IC_IMM_F64;
-	    new->imm_f64=new->imm_i64;
-	    new->ic_class=cmp.internal_types[RT_F64];
+	  //NOTE(nroot): The operands of DEREF/ARRAY_ACC are ADDRESSES,never
+	  // float values. Converting them to F64 loses the low bits of the
+	  // pointer (a latent stock bug that only survived when MAlloc
+	  // happened to return F64-exact addresses).
+	  if(newn->type==IC_IMM_I64&&cur->type!=IC_DEREF) {
+	    newn->type=IC_IMM_F64;
+	    newn->imm_f64=newn->imm_i64;
+	    newn->ic_class=cmp.internal_types[RT_F64];
 	  }
-	  new=ICNext(new);
+	  newn=ICNext(newn);
 	}
 skip_convert:;
       }
     }
   }
-  if(GetOption(OPTf_BOUNDS_CHECK)&&HashFind("WhineOOB",cc->htc.glbl_hash_table,HTT_FUN)) {
-    for(cur=head->next;cur!=head;cur=cur->next) {
+  if(!cg_whine_oob)
+    cg_whine_oob=HashFind("WhineOOB",cc->htc.glbl_hash_table,HTT_FUN);
+  if(GetOption(OPTf_BOUNDS_CHECK)&&cg_whine_oob) {
+    //Snapshot reverse-execution order: CirInsBefore/After below grow order[].
+    I64 snap_n=arr->n_order,oi2;
+    CIRNode **snap=MAlloc(snap_n*sizeof(CIRNode *));
+    for(oi2=0;oi2<snap_n;oi2++)
+      snap[oi2]=arr->node[arr->order[oi2]];
+    for(oi=snap_n-1;oi>=1;oi--) {
+      cur=snap[oi];
       if(cur->type==IC_DEREF) {
-        new=CAlloc(sizeof CRPN);
-        new->type=IC_ADDR_IMPORT;
-        new->ic_class=cmp.internal_types[RT_I64];
-        new->ic_data=CodeMiscHashNew(cc,HashFind("WhineOOB",cc->htc.glbl_hash_table,HTT_FUN));
-        QueInsRev(new,RPNNext(cur)); 
-        new=CAlloc(sizeof CRPN);
-        new->type=IC_CALL_INDIRECT;
-        new->length=2;
-        new->ic_class=cmp.internal_types[RT_I64];
-        QueIns(new,cur);
+        newn=RpnAlloc(cc);
+        newn->type=IC_ADDR_IMPORT;
+        newn->ic_class=cmp.internal_types[RT_I64];
+        newn->ic_data=CodeMiscHashNew(cc,cg_whine_oob);
+        CirInsBefore(RPNNext(cur),newn);
+        newn=RpnAlloc(cc);
+        newn->type=IC_CALL_INDIRECT;
+        newn->length=2;
+        newn->ic_class=cmp.internal_types[RT_I64];
+        CirInsAfter(cur,newn);
       }
-    }    
+    }
+    Free(snap);
   }
   #ifdef TARGET_X86
-  if(cc->flags&CCF_AOT_COMPILE)
-    AiwniosMakeShortJmps(cc,acc);
+  #define AIWN_AOT_SHORT_JMPS 1
   #endif
   #ifdef TARGET_RISCV
+  #define AIWN_AOT_SHORT_JMPS 1
+  #endif
+  #ifdef AIWN_AOT_SHORT_JMPS
   if(cc->flags&CCF_AOT_COMPILE)
     AiwniosMakeShortJmps(cc,acc);
   #endif
@@ -1416,27 +607,16 @@ skip_convert:;
   //  sure arent getting the address of said location
   //
   if(cc->htc.fun) {
-  #ifdef  TARGET_BYTECODE
-        mlst=cc->htc.fun->member_lst_and_root;
-      while(mlst) {
-        mlst->reg=REG_NONE;
-	mlst=mlst->next;
-}
-  #else
-    if(GetOption(OPTf_NO_REG_VAR)||GetOption(OPTf_BYTE_CODE)) {
-      mlst=cc->htc.fun->member_lst_and_root;
-      while(mlst) {
-        mlst->reg=REG_NONE;
-	mlst=mlst->next;
-      }
-    } else {
-    #ifndef TARGET_BYTECODE
-      LiveVariableAnalysis(cc);
-      GraphColoringDel(GraphColor(cc,TRUE));
-      GraphColoringDel(GraphColor(cc,FALSE));
-    #endif
-    }
-    #endif
+  // Keep named hardware register locals (reg R15): the Rust backend pins
+  // them to Cranelift's pinned register with no save/restore, matching the
+  // TempleOS -ffixed-r15 semantics.  Unnamed `reg` and address-taken locals
+  // still use ordinary SSA/frame slots.
+  mlst=cc->htc.fun->member_lst_and_root;
+  while(mlst) {
+    if(!(0<=mlst->reg<REG_NONE))
+      mlst->reg=REG_NONE;
+    mlst=mlst->next;
+  }
     member_cnt=cc->htc.fun->member_cnt;
     mlst=cc->htc.fun->member_lst_and_root;
     if(cc->htc.fun->flags&(1<<Ff_DOT_DOT_DOT)) {
@@ -1491,7 +671,8 @@ skip_convert:;
         if(foff&(align-1))
           foff+=align-(foff&(align-1)); //Align to 8
         #else 
-	if(IsFunArg(cc->htc.fun,mlst)&&!(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv"))) {
+	farg_idx=FunArgIdx(cc->htc.fun,mlst);
+	if(farg_idx>=0&&!(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv"))) {
 	  //Arguments are passed on stack so no need to mode
 	  foff_lookup[idx].i32[0]=mlst->offset;
 	  //16 to offset [PC,RBP] pair at base 
@@ -1503,7 +684,7 @@ skip_convert:;
 	  //RISCV now uses a native SysV ABI srot of
 	  goto no_farg;
 	  #else
-	  mlst->offset=-16-8*FunArgIdx(cc->htc.fun,mlst);
+	  mlst->offset=-16-8*farg_idx;
 	  #endif
           foff_lookup[idx].i32[1]=mlst->offset;
 	} else {
@@ -1538,7 +719,8 @@ found_offset:;;
   }
 
   //Replace the old frame address with the new one 
-  for(cur=head->last;cur!=head;cur=cur->last)
+  for(oi=1;oi<arr->n_order;oi++) {
+    cur=arr->node[arr->order[oi]];
     if(cur->type==IC_FRAME)
       for(idx=0;idx!=member_cnt;idx++) {
         foff=foff_lookup[idx].i32[0];
@@ -1547,6 +729,7 @@ found_offset:;;
           break;
         }
       }
+  }
   Free(foff_lookup);
   
   //
@@ -1561,33 +744,39 @@ found_offset:;;
     for(idx=0;idx!=argc;idx++) {
       if(mlst->reg==REG_NONE)
         __HC_ICAdd_Frame(cc2,mlst->offset,mlst->member_class->raw_type,0);
-      else if(mlst->member_class->raw_type!=RT_F64) {
-        __HC_ICAdd_IReg(cc2,mlst->reg,mlst->member_class->raw_type,0);
-      } else {
-        __HC_ICAdd_FReg(cc2,mlst->reg);      
+      else {
+        // Encode `reg Rn` parameters the same way PrsExp encodes locals:
+        // R15 -> AIWN_PINNED_R15_ID, other GPRs -> AIWN_REGVAR_BASE-n.  Raw
+        // physical register ids here would be mistaken for direct hardware
+        // register references, leaving the incoming argument un-loaded into
+        // the physical register.
+        I64 reg_id=mlst->reg;
+        if(reg_id==15)
+          reg_id=AIWN_PINNED_R15_ID;
+        else if(0<reg_id&&reg_id<REG_NONE&&reg_id!=4&&reg_id!=5)
+          reg_id=AIWN_REGVAR_BASE-reg_id;
+        if(mlst->member_class->raw_type!=RT_F64)
+          __HC_ICAdd_IReg(cc2,reg_id,mlst->member_class->raw_type,0);
+        else
+          __HC_ICAdd_FReg(cc2,reg_id);
       }
 
-#ifdef TARGET_X86
 //Not yet implemented for AARCH64
+      #ifdef TARGET_X86
+      #define AIWN_VA_ARGS_BINDING 1
+      #endif
+      #ifdef TARGET_RISCV
+      #define AIWN_VA_ARGS_BINDING 1
+      #endif
+      #ifdef TARGET_BYTECODE
+      #define AIWN_VA_ARGS_BINDING 1
+      #endif
+      #ifdef AIWN_VA_ARGS_BINDING
       if(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv")) {
         __HC_ICAdd_GetVargsPtr(cc2);
       } else
         __HC_ICAdd_Arg(cc2,idx);
-#endif
-#ifdef TARGET_RISCV
-//Not yet implemented for AARCH64
-      if(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv")) {
-        __HC_ICAdd_GetVargsPtr(cc2);
-      } else
-        __HC_ICAdd_Arg(cc2,idx);
-#endif
-#ifdef TARGET_BYTECODE
-//Not yet implemented for AARCH64
-      if(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv")) {
-        __HC_ICAdd_GetVargsPtr(cc2);
-      } else
-        __HC_ICAdd_Arg(cc2,idx);
-#endif
+      #endif
 
 #ifdef TARGET_AARCH64
         __HC_ICAdd_Arg(cc2,idx);
@@ -1672,14 +861,16 @@ found_offset:;;
   //
   // Classes with base type's need to be OptClassFwd'ed to reduce down to thier base type,otherwise
   //   it is probably an RT_I64
-  for(cur=head->last;cur!=head;cur=cur->last) {
+  for(oi=1;oi<arr->n_order;oi++) {
+    cur=arr->node[arr->order[oi]];
     if(cur->ic_class)
       cur->ic_class=OptClassFwd(cur->ic_class);
   }
   //
-  // Step 6,convert the CRPN's into AIWNIOS rpns
+  // Step 6,convert the CIRNode's into AIWNIOS rpns
   //
-  for(cur=head->last;cur!=head;cur=cur->last) {
+  for(oi=1;oi<arr->n_order;oi++) {
+    cur=arr->node[arr->order[oi]];
     switch(cur->type) {
     break;case IC_MAX_I64:
       new=__HC_ICAdd_Max_I64(cc2);
@@ -1690,75 +881,52 @@ found_offset:;;
     break;case IC_MIN_U64:
       new=__HC_ICAdd_Min_U64(cc2);
     break;case IC_FS:
+    //
+    // HolyC TLS model (x86_64): Fs->x compiles to "load fixed offset from
+    // %gs, then deref".  Cranelift cannot address segments directly, so we
+    // call the raw asm helper CL_FsLoad(off) which does the exact load the
+    // old backend emitted inline (mov reg,gs:[off]).  The offset comes from
+    // the __Fs symbol (= GetHolyFsPtr()); the helper import goes through the
+    // standard CMT_HASH_ENTRY+IC_RELOC linkage so the AOT writer registers
+    // it for the module loader.
+    //
     if(!cur->ic_data) {
-    //Unique references to the TLS offset(unlike normal functions whose pointer is stored at the end of the function and loaded from there)
       misc=cur->ic_data=COCMiscNew(cc,CMT_HASH_ENTRY);
-      misc->h=HashFind("__Fs",cc->htc.glbl_hash_table,HTT_FUN);
-      if(!misc->h)
-        misc->h=HashFind("__Fs",Fs->hash_table,HTT_FUN); //Maybe we arent AOT Compiling
+      if(!cg_fs_load) {
+        cg_fs_load=HashFind("CL_FsLoad",cc->htc.glbl_hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
+        if(!cg_fs_load)
+          cg_fs_load=HashFind("CL_FsLoad",Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
+      }
+      misc->h=cg_fs_load;
     }
     misc=cur->ic_data;
     misc->addr=INVALID_PTR;
     misc->flags&=~CMF_SHORT_ADDR;
-    #ifdef TARGET_X86
-    force_segment=TRUE;
-    #else
-    force_segment=FALSE;
-    #endif
-    if(force_segment) {
-      //Bypass import and use raw one on X86,they are predictable
-      misc->h=HashFind("__Fs",Fs->hash_table,HTT_FUN);
-      new=__HC_ICAdd_I64(cc2,misc->h(CHashFun*)->exe_addr);      
-    } else if(!(misc->h->type&HTF_IMPORT)) {
-      new=__HC_ICAdd_I64(cc2,misc->h(CHashFun*)->exe_addr);
-    } else
-      new=__HC_ICAdd_RelocUnique(
-          acc,
-          cc2,
-          &misc->addr,
-          "__Fs",
-          RT_U8,
-          1
-        );
-    new=__HC_ICAdd_Fs(cc2);
-	break;case IC_GS:
-	
-	if(!cur->ic_data) {
-    //Unique references to the TLS offset(unlike normal functions whose pointer is stored at the end of the function and loaded from there)
+    new=__HC_ICAdd_RelocUnique(acc,cc2,&misc->addr,"CL_FsLoad",RT_I64,0);
+    if(!cg_fs_sym) cg_fs_sym=HashFind("__Fs",Fs->hash_table,HTT_FUN);
+    new=__HC_ICAdd_I64(cc2,cg_fs_sym(CHashFun*)->exe_addr);
+    new=__HC_ICAdd_Call(cc2,1,RT_I64,0);
+    break;case IC_GS:
+    if(!cur->ic_data) {
       misc=cur->ic_data=COCMiscNew(cc,CMT_HASH_ENTRY);
-      misc->h=HashFind("__Gs",cc->htc.glbl_hash_table,HTT_FUN);
-      if(!misc->h)
-        misc->h=HashFind("__Gs",Fs->hash_table,HTT_FUN); //Maybe we arent AOT Compiling
+      if(!cg_gs_load) {
+        cg_gs_load=HashFind("CL_GsLoad",cc->htc.glbl_hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
+        if(!cg_gs_load)
+          cg_gs_load=HashFind("CL_GsLoad",Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
+      }
+      misc->h=cg_gs_load;
     }
     misc=cur->ic_data;
-    misc->flags&=~CMF_SHORT_ADDR;
     misc->addr=INVALID_PTR;
-    
-    #ifdef TARGET_X86
-    force_segment=TRUE;
-    #else
-    force_segment=FALSE;
-    #endif
-    if(force_segment) {
-      //Bypass import and use raw one on X86,they are predictable
-      misc->h=HashFind("__Gs",Fs->hash_table,HTT_FUN);
-      new=__HC_ICAdd_I64(cc2,misc->h(CHashFun*)->exe_addr);      
-    } else if(!(misc->h->type&HTF_IMPORT)) {
-      new=__HC_ICAdd_I64(cc2,misc->h(CHashFun*)->exe_addr);
-    } else
-      new=__HC_ICAdd_RelocUnique(
-          acc,
-          cc2,
-          &misc->addr,
-          "__Gs",
-          RT_U8,
-          1
-        );
-    new=__HC_ICAdd_Gs(cc2);
+    misc->flags&=~CMF_SHORT_ADDR;
+    new=__HC_ICAdd_RelocUnique(acc,cc2,&misc->addr,"CL_GsLoad",RT_I64,0);
+    if(!cg_gs_sym) cg_gs_sym=HashFind("__Gs",Fs->hash_table,HTT_FUN);
+    new=__HC_ICAdd_I64(cc2,cg_gs_sym(CHashFun*)->exe_addr);
+    new=__HC_ICAdd_Call(cc2,1,RT_I64,0);
 	    break;case IC_LOCK:
     new=__HC_ICAdd_Lock(cc2);    
     break;case IC_FRAME:
-    if(cur->last(CRPN*)->type==IC_ADDR) {
+    if(oi+1<arr->n_order&&arr->node[arr->order[oi+1]]->type==IC_ADDR) {
       //Our HolyC part accounts for the pointers for us
       new=__HC_ICAdd_Frame(cc2,cur->ic_data,RT_U8,0);
     } else if(cur->ic_class->ptr_stars_cnt)
@@ -1932,7 +1100,7 @@ break;case IC_ASM:
     new=__HC_ICAdd_Typecast(cc2,cur->ic_class->raw_type,0);
     break;case IC_ADDR:
 //Change of plans,I am making statics Relocations to be filled on the heap
-    if(cur->next(CRPN*)->type!=IC_STATIC)
+    if(oi<2||arr->node[arr->order[oi-1]]->type!=IC_STATIC)
       new=__HC_ICAdd_Addr(cc2);
     break;case IC_COMMA:
     new=__HC_ICAdd_Comma(cc2);
@@ -2086,7 +1254,7 @@ break;case IC_ASM:
       __HC_ICAdd_I64(cc2,mlst->offset);
       __HC_ICAdd_Add(cc2);
     }
-    if(cur->last(CRPN*)->type!=IC_ADDR) {
+    if(oi+1>=arr->n_order||arr->node[arr->order[oi+1]]->type!=IC_ADDR) {
       __HC_ICAdd_Deref(cc2,cur->ic_class->raw_type,0);
     }
   }
@@ -2108,7 +1276,33 @@ break;case IC_ASM:
   else
 #endif
     machine_code=__HC_Compile(acc,&idx,aiwnios_dbg_info,Fs->code_heap);
-  
+
+  //AOT inline-asm symbol relocations: Rust zeroed the sites and recorded
+  //(exec site, name, IET type).  Convert to CAOTImportExport for the loader.
+  if(cc->flags&CCF_AOT_COMPILE) {
+    I64 nasm=CL_AotAsmRelocCount(),k;
+    for(k=0;k<nasm;k++) {
+      U8 *site,*nm;
+      I64 aoff,typ;
+      CL_AotAsmRelocAt(k,&site,&nm,&aoff,&typ);
+      tmpaie=CAlloc(sizeof(CAOTImportExport));
+      tmpaie->type=typ;
+      //An ABS asm immediate naming a GLOBAL var must write the VALUE held at
+      //the symbol's slot, not the slot address.  The slot is filled by an
+      //IET_MAIN thunk in LoadPass2, so defer the deref to LoadPass3.
+      if(typ==IET_ASM_IMM32||typ==IET_ASM_IMM64) {
+        CHash *gh=HashFind(nm,cc->htc.glbl_hash_table,HTT_GLBL_VAR,1);
+        if(gh) {
+          if(typ==IET_ASM_IMM32) tmpaie->type=IET_ASM_IMM_DEREF32;
+          else tmpaie->type=IET_ASM_IMM_DEREF64;
+        }
+      }
+      tmpaie->str=StrNew(nm);
+      tmpaie->rip=cc->aotc->rip+(site-machine_code);
+      tmpaie->offset=aoff;
+      QueIns(tmpaie,cc->aot->last_ie);
+    }
+  }
 
   if(cc->pass_trace&&cc->htc.fun) {
      U8 *dumb_dump=NULL;
@@ -2231,10 +1425,7 @@ break;case IC_ASM:
           //[reloc type 1][reloc offset 4][target-offset 4][name?]NULL]
           //Nroot adds an aditional byte to specify NULL after we load the silly sauce 
           h->module_header_entry=CAlloc(StrLen(h->str)+8+1+1);
-          if(IsTLSReloc(misc))
-	    h->module_header_entry[0]=IET_IMM_I64;
-          else 
-	    h->module_header_entry[0]=IET_IMM_I64;
+          h->module_header_entry[0]=IET_IMM_I64;
           h->module_header_entry[1](U32)=misc->addr(U8*)-machine_code;
           h->module_header_entry[5](U32)=0;
           StrCpy(h->module_header_entry+8+1,h->str);
@@ -2268,13 +1459,8 @@ break;case IC_ASM:
   //
   // For CAiwniosAOTBlob,Fill in the relocations
   //
-  for(cur=head->last;cur!=head;cur=cur->last)  {
-    if(cur->live_in) BitSetDel(cur->live_in);
-    if(cur->live_out) BitSetDel(cur->live_out);
-    if(cur->use_regs) BitSetDel(cur->use_regs);
-    if(cur->kill_regs) BitSetDel(cur->kill_regs);
-    if(cur->user_data) I64SetDel(cur->user_data);
-    if(cur->user_data2) I64SetDel(cur->user_data2);
+  for(oi=1;oi<arr->n_order;oi++)  {
+    cur=arr->node[arr->order[oi]];
     if(cur->type==IC_ASM) {
 //TODO AOT(?)
       if(cur->ic_data(CAiwniosAOTBlob*)->final_start_addr) {
@@ -2296,17 +1482,23 @@ break;case IC_ASM:
 }
 
 U8 *COCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
-  CRPN *rpn=cc->coc.coc_head.next;
+  CIRArray *arr=cc->ir;
+  CIRNode *rpn;
+  CirOrderRebuild(cc,cc->coc.coc_ir_head);
+  rpn=arr->node[arr->order[arr->n_order-1]]; //last in execution order
   if(rpn->type==IC_RET&&_type)
-    *_type=AssignRawTypeToNode(rpn->next)->raw_type;
+    *_type=AssignRawTypeToNode(rpn->ir->node[rpn->next])->raw_type;
   U8 *mc=AiwniosCompile(cc,_code_size,_dbg,FALSE);
   return mc;
 }
 #ifdef TARGET_BYTECODE
 U8 *COCBCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
-  CRPN *rpn=cc->coc.coc_head.next;
+  CIRArray *arr=cc->ir;
+  CIRNode *rpn;
+  CirOrderRebuild(cc,cc->coc.coc_ir_head);
+  rpn=arr->node[arr->order[arr->n_order-1]]; //last in execution order
   if(rpn->type==IC_RET&&_type)
-    *_type=AssignRawTypeToNode(rpn->next)->raw_type;
+    *_type=AssignRawTypeToNode(rpn->ir->node[rpn->next])->raw_type;
   U8 *mc=AiwniosCompile(cc,_code_size,_dbg,TRUE);
   return mc;
 }

@@ -1,0 +1,35 @@
+[package]
+name = "cranelift_backend"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+cranelift-codegen = "0.137.3"
+cranelift-control = "0.137.3"
+cranelift-frontend = "0.137.3"
+cranelift-native = "0.137.3"
+hashbrown = "0.17.1"
+rustc-hash = "2.1.3"
+mimalloc = { version = "0.1.52", "features" = ["override"] }
+
+[build-dependencies]
+cbindgen = { version = "=0.29.4", default-features = false }
+
+# Vendored fork.  Package versions above are unchanged -- only the source of
+# these two crates is redirected to the local fork (proper inline asm, register
+# variables, and Cranelift-owned relocation finalization).  Keeping this in the
+# manifest, rather than .cargo/config.toml, means the patch applies no matter
+# how cargo is invoked (e.g. with --manifest-path from the repo root).
+[patch.crates-io]
+cranelift-codegen = { path = "vendor/cranelift-codegen" }
+cranelift-codegen-meta = { path = "vendor/cranelift-codegen-meta" }
+
+[profile.release]
+panic = "abort"
+lto = "fat"
+incremental = true
+codegen-units = 256
+opt-level = 3

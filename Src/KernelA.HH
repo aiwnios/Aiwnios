@@ -48,9 +48,7 @@ extern class CTask;
 #define F64_MAX (0x7FEFFFFFFFFFFFFF(F64))
 #define F64_MIN (0xFFEFFFFFFFFFFFFF(F64))
 #define inf	(0x7FF0000000000000(F64))
-#ifndef BOOTSTRAP
 #define ã	(0x400921FB54442D18(F64))
-#endif
 #define pi	(0x400921FB54442D18(F64))
 #define exp_1	(0x4005BF0A8B145769(F64)) //The number "e"
 #define log2_10 (0x400A934F0979A371(F64))
@@ -403,6 +401,14 @@ class CPatchTableAbsAddr
 #define IET_REL_I64		10
 #define IET_IMM_I64		11
 #define IET_REL_RISCV	12
+//AOT asm absolute immediate: for globals, write the VALUE at the slot
+//(not the slot address).  For functions, write fun_ptr directly.
+#define IET_ASM_IMM32	13
+#define IET_ASM_IMM64	14
+//ABS asm immediate naming a global var: write *(slot) (the VALUE), not the slot addr.
+//Deferred to LoadPass3 because slots are filled by IET_MAIN thunks in LoadPass2.
+#define IET_ASM_IMM_DEREF32	26
+#define IET_ASM_IMM_DEREF64	27
 #define IEF_IMM_NOT_REL		1
 //reserved
 #define IET_REL32_EXPORT	16
@@ -1621,13 +1627,36 @@ class CICArg
   I64	disp;
 };
 
-extern class CRPN; //See AIWNIOS_PrsExp.HC 
-
-class CICTreeLinks
-{
+extern class CCmpCtrl;
+extern class CIRChunk; //per-compile chunk arena for CIRNode storage
+extern class CIRArray; //Flat, index-based IR (see AIWNIOS_PrsExp.HC); defined
+                       //here because PrsLib.HC is compiled before AIWNIOS_PrsExp.HC.
+class CIRNode {
+  I64 idx;             //index in ir->node
+  I64 order_pos;       //position in ir->order (-1 until emitted)
+  CIRArray *ir;        //owning array (stable for the CCmpCtrl's lifetime)
+  I64 type,ic_line,ic_flags;
+  CHashClass *ic_class;
+  CArrayDim *ic_dim;
+  I64 arg1,arg2;       //tree links as node indices (was t.arg1_tree/arg2_tree)
   CHashClass *arg1_class,*arg2_class;
-  CRPN *arg1_tree,*arg2_tree;
-  CHashClass *class2;
+  union {
+    I64 length;
+    I64 imm_i64;
+    F64 imm_f64;
+    CHashGlblVar *glbl_var;
+    I64 ic_data;
+  };
+  I64 prev,next,fwd;   //structural links as node indices
+};
+class CIRArray {
+  CIRNode **node;      //node[0]=sentinel, node[1..n]=real nodes
+  I64 n,cap;
+  //dense EXECUTION-order list of node indices; order[0]=array sentinel
+  I64 *order,n_order,order_cap;
+  CCmpCtrl *cc;        //owning compiler context (set by CirInit)
+  CIRChunk *chunk_head; //per-compile chunk arena for CIRNode storage
+  I64 chunk_used,chunk_cap;
 };
 
 class CIntermediateCodeBase
@@ -1647,29 +1676,18 @@ class CIntermediateCode:CIntermediateCodeBase
   CHashClass *ic_class,*ic_class2;
   CICArg arg1,arg2,res;
   U8	arg1_type_pointed_to; //Used for $LK,"IST_ASSIGN",A="MN:IST_ASSIGN"$ and $LK,"IST_DEREF",A="MN:IST_DEREF"$ $LK,"ic_codes",A="MN:intermediate_code_table"$.
-  union {
-    U8 ic_body[IC_BODY_SIZE];
-    //Tree Links are created in OptPass012.  An ADD opcode, for example,
-    //points back to its two earlier arg CIntermediateCode's.
-
-    //Tree links get destroyed during Pass789A when they get overwrites
-    //by machine code.	(Saves room to union the output machine code buffer
-    //with these links, since they are not needed after pass4.
-
-    //Tree links are used during passes 012 and 3 for determining types.
-    CICTreeLinks t;
-  };
+  U8 ic_body[IC_BODY_SIZE];
 };
 
 class CPrsStk
 {
   I64	ptr, //This is the shunting yard stack(.u32[1]==PREC,.u32[0]==TYPE)
 	stk[255],
-	ptr2, //This is the CAlloc'ed CRPN's 
+	ptr2, //This is the CAlloc'ed CIRNode's 
 	stk2[255],
   ptr3,
-  /* Added by nroot. This is the stack of CRPN's in forward order used to make an AST.
-   * if we have 1+2,the stack will be [1,2,+],the 1 and 2 will be poped into a CICTreeLinks and '+' will
+  /* Added by nroot. This is the stack of CIRNode's in forward order used to make an AST.
+   * if we have 1+2,the stack will be [1,2,+],the 1 and 2 will be poped into a tree link and '+' will
    * sit at the bottom
    */
   stk3[255];
@@ -1796,6 +1814,11 @@ POP R8 POP RDI POP RSI POP RBP POP RBX POP RDX POP RCX POP RAX
 #define REG_NONE	32	//noreg flag sets it to this
 #define REG_ALLOC	33	//reg flag sets it to this
 #define REG_UNDEF	I8_MIN
+// IREG id for `reg R15` locals; must match PINNED_R15_ID in the Rust backend.
+#define AIWN_PINNED_R15_ID (-1001)
+//Base id for `reg Rn` vars on other GPRs: -2000-n.  The value lives in a
+//frame slot and is synced to/from physical Rn around inline-asm blocks.
+#define AIWN_REGVAR_BASE (-2000)
 
 #define REGG_CLOBBERED		0x013F //RAX,RCX,RDX,RBX,R8
 #define REGG_SAVED		0x0030 //RBP,RSP
@@ -1824,6 +1847,24 @@ class CAsmUndefHash
   CAsmUndefHash	*next;
   CHashExport	*hash;
 };
+
+// Flat inline-assembly relocation record shared with the C IR and the Rust
+// backend.  Keep byte-for-byte in sync with CAsmReloc in c/aiwn_lexparser.h
+// and AsmRelocOut in cranelift_backend/src/lib.rs.  These are only
+// #defines + an extern decl: adding a class here corrupts bootstrapped HCRT2.
+#define AIWN_ASM_RELOC_NAME_MAX 64
+#define AIWN_ASM_RELOC_SZ 80
+#define ASM_RELOC_ABS    0
+#define ASM_RELOC_REL    1
+#define ASM_RELOC_EXPORT 2
+#define ASM_RELOC_FRAME  3
+#define ASM_RELOC_LOCAL  4
+#define ASM_RELOC_F_EXPORT 1
+#define ASM_RELOC_F_REL    2
+extern U0 __HC_AsmRelocRegister(U8 *bytes,U8 *relocs,I64 n);
+//Scratch for a defined symbol's name in an inline-asm operand; captured
+//by the expression parser and consumed by PrsAsmImm (by value).
+extern U8 aiwn_asm_sym_name[64];
 
 class CAsmNum
 {
@@ -2026,7 +2067,7 @@ class CCodeCtrl
 {
   CCodeCtrl *coc_next;
   CCodeMisc *coc_next_misc,*coc_last_misc;
-  CQue	coc_head; //Changed by NRoot,see CRPN in AIWNIOS_PrsExp.HC 
+  CIRNode *coc_ir_head; //Sentinel of this context's flat CIR list
 };
 
 #define __DATE__ #exe{StreamPrint("\"%D\"",Now);}
@@ -2070,6 +2111,10 @@ class CAOTCtrl
   CLexFile *lst_last_lfn;
   I64	seg_size;
   Bool	lst;
+  // Cached block for sequential AOTStoreCode* writes: the old code walked
+  // the bin list from the head for EVERY byte (O(n^2) over the code blob).
+  CAOTBinBlk *last_bin;
+  I64	last_bin_idx;
 };
 
 //Tokens
@@ -2206,11 +2251,7 @@ public class CCmpCtrl
   I64	pass,opts,pass_trace,saved_pass_trace,
 	error_cnt,warning_cnt;
 
-  //For intermediate codes with multiple float ops (int<->float conversions)
-  I64	cur_ic_float_op_num,last_ic_float_op_num;
-  CIntermediateCode *last_float_op_ic;
-  Bool	last_dont_pushable,last_dont_popable,last_float_op_pos,
-	dont_push_float,pad[4];
+  Bool	pad[4];
 
   CCodeCtrl coc;
   CPrsStk *ps;
@@ -2218,20 +2259,19 @@ public class CCmpCtrl
   I64	aot_depth,pmt_line;
 //Added by nroot,used for @@labels
   I64 asm_local_scope;
+  CIRArray *ir; //Flat index-based IR node array,see AIWNIOS_PrsExp.HC
 };
 
 public class CCmpGlbls
 {
   CHashTable *asm_hash;
   CHashClass *internal_types[RT_RTS_NUM];
-  CIntermediateCode ic_nop;
   U32	*dual_U16_tokens1,*dual_U16_tokens2,*dual_U16_tokens3,
 	*binary_ops;
   I64	num_reg_vars,num_non_ptr_vars,
-	stk_tmps_mask,reg_vars_mask,non_ptr_vars_mask;
+	reg_vars_mask,non_ptr_vars_mask;
   U8	*to_reg_vars_map,*non_ptr_vars_map;
-  I64	size_arg_mask[9],
-	compiled_lines;
+  I64	compiled_lines;
 };
 
 class CUAsmGlbls
@@ -3745,7 +3785,7 @@ public class CScrnCastGlbls
   I8	ona;
 };
 
-#define FUN_SEG_CACHE_SIZE	256
+#define FUN_SEG_CACHE_SIZE	1024
 class CFunSegCache
 {
   I64	base,limit;
@@ -3850,6 +3890,8 @@ import Bool IsCmdLineMode();
 import Bool IsCmdLineMode2();
 import U8 *MPSetProfilerInt(U0 (*fp)(U8 *fs),I64 c,I64);
 import U8 *BoundsCheck(U8 *ptr,I64 *oob_bytes);
+import I64 CL_SetOptLevel(I64 which,I64 level);
+import I64 CL_GetOptLevel(I64 which);
 import I64 Call(U8 *);
 import I64 CallArgs(U8 *,I64 argc,I64 *argv);
 import I64 CallVaArgs(U8 *,I64 argc1,I64 *argv1,...);
@@ -4043,6 +4085,8 @@ extern CCPU *Gs();
 extern CTask *Fs();
 extern U0 SetGs(CCPU *);
 extern U8 *BoundsCheck(U8 *ptr,I64 *oob_bytes);
+extern I64 CL_SetOptLevel(I64 which,I64 level);
+extern I64 CL_GetOptLevel(I64 which);
 extern F64 Pow(F64,F64);
 extern U0 SndFreq(I64);
 extern U0 __SleepHP(I64);
@@ -5176,21 +5220,21 @@ extern U0 PolyFillSetFs(CTask *t) ;
 extern U0 PrsBindCSymbols() ;
 extern U0 Poopacle() ;
 extern U0 AiwniosWriteDbgInfo(CTask *universe,U8 *to) ;
-extern Bool IsPtrNode(CRPN *rpn) ;
-extern U0 RPNDel(CRPN *rpn) ;
+extern Bool IsPtrNode(CIRNode *rpn) ;
+extern U0 RPNDel(CIRNode *rpn) ;
 extern CHashClass *DerefType(CHashClass *cls) ;
 extern CHashClass *AddrOfType(CHashClass *cls) ;
-extern I64 RPNPtrWidth(CRPN *r) ;
-extern CHashClass *AssignRawTypeToNode(CRPN *r) ;
+extern I64 RPNPtrWidth(CIRNode *r) ;
+extern CHashClass *AssignRawTypeToNode(CIRNode *r) ;
 extern U0 PrsOffsetOf(CCmpCtrl *cc);
 extern U0 PrsSizeOf(CCmpCtrl *cc);
-extern U0 RPNAdd(CCmpCtrl *cc,CRPN *rpn,Bool add_to_prs_stk=TRUE) ;
-extern CRPN *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool add_to_prs_stk=TRUE) ;
+extern U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) ;
+extern CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool add_to_prs_stk=TRUE) ;
 extern U0 PushOpers(CCmpCtrl *cc,I64 cur_prec,Bool fin=FALSE) ;
 extern I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) ;
 extern CCodeMisc *CodeMiscHashNew(CCmpCtrl *cc,CHash* h) ;
 extern U0 DbgPrint(U8 *fmt,...) ;
-extern CRPN *DumpRPN(CRPN *rpn,I64 indent=0) ;
+extern CIRNode *DumpRPN(CIRNode *rpn,I64 indent=0) ;
 extern U0 PrsMembers(CCmpCtrl *cc) ;
 extern Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) ;
 extern U0 ParserTest() ;
@@ -5199,8 +5243,8 @@ extern Bool IsLexExpression2Bin(CCmpCtrl *cc,U8 **_machine_code);
 extern I64 LexExpressionI64(CCmpCtrl *cc);
 extern F64 LexExpressionF64(CCmpCtrl *cc);
 extern I64 LexExpression(CCmpCtrl *cc);
-extern CRPN *RPNNext(CRPN *rpn) ;
-extern CRPN *RPNArgN(CRPN *rpn,I64 arg) ;
+extern CIRNode *RPNNext(CIRNode *rpn) ;
+extern CIRNode *RPNArgN(CIRNode *rpn,I64 arg) ;
 extern U0 AOTStoreCodeU8(CCmpCtrl *cc,U8 b);
 extern U0 AOTStoreCodeU32(CCmpCtrl *cc,U32 d);
 extern U0 AOTStoreCodeU64(CCmpCtrl *cc,U64 q);
@@ -6906,10 +6950,12 @@ _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 extern CCmpGlbls cmp;
 //Added by Mr nrootconauto
-extern U8 *DisasOpc(CDoc *doc,U8 *data);
+extern U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL);
 extern U0 Uf(U8 *st); 
 extern I64 CallExtStr(U8 *,...);
 extern U8 *PrsAsmBlk(CCmpCtrl *cc,I64 flags=0);
+extern U8 *AsmBuf(U8 *text,I64 *len);
+extern U0 DisasmBuf(CDoc *doc,U8 *bytes,I64 len);
 class CAiwniosAOTBlob {
   CQue *asm_patches;
   CQue *to_fill;

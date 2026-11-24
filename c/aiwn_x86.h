@@ -382,3 +382,7 @@ uint8_t ErectREX(int64_t big, int64_t reg, int64_t index, int64_t base);
 uint8_t MODRMRegReg(int64_t a, int64_t b);
 uint8_t MODRMRip32(int64_t a);
 uint8_t MODRMSIB(int64_t a);
+int64_t SEG_GS(char *to, int64_t dummy);
+int64_t SEG_FS(char *to, int64_t dummy);
+int64_t MovRAXMoffs32(char *to, int64_t off);
+

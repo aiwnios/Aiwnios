@@ -1,5 +1,3 @@
-I64 scrn_lock=0; //Added to remove screen flickering
-
 //Uses $LK,"fixed-point",A="FI:::/Demo/Lectures/FixedPoint.HC"$.
 
 
@@ -440,14 +438,10 @@ for each spot.
   CalcNormals;
   panel_head=NULL;
   mp.init_not_done_flags=1<<mp_cnt-1;
-//Dont dead-lock on lots of cores.
-  for (i=1;i<mp_cnt;i++) {
-    JobQue(&MPDoPanels,Fs,i);
-  }
-  MPDoPanels(Fs);
-  while (mp.init_not_done_flags) {
-    Sleep(1);
-  }
+  for (i=0;i<mp_cnt;i++)
+    Spawn(&MPDoPanels,Fs,"Do Panels",i);
+  while (mp.init_not_done_flags)
+    Sleep(1);
 }
 
 F64 claws_down;
@@ -509,13 +503,10 @@ U0 ClawsDraw(CTask *task,CDC *dc)
 CDC *main_dc;
 U0 DrawIt(CTask *task,CDC *dc)
 {
-  while(Bts(&scrn_lock,0))
-    Yield;
   main_dc->flags|=DCF_NO_TRANSPARENTS;
   GrBlot(dc,0,0,main_dc);
   if (claws_down)
     ClawsDraw(task,dc);
-  LBtr(&scrn_lock,0);
 }
 
 /*
@@ -863,8 +854,6 @@ U0 DrawHorizon(CDC *dc)
 
 U0 Core0Talons()
 {
-  while(LBts(&scrn_lock,0))
-   Yield;
   CDC *dc=DCAlias(main_dc,Fs);
   I64 i,xx,yy,elev,height,cx=Fs->pix_width>>1,cy=Fs->pix_height>>1;
   F64 min_strip_width,tt;
@@ -941,7 +930,6 @@ U0 Core0Talons()
   //We made an alias of this we don't want freed.
   dc->depth_buf=NULL;
   DCDel(dc);
-  LBtr(&scrn_lock,0);
   Refresh;
 }
 

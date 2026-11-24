@@ -3,11 +3,22 @@
 .global AIWNIOS_setcontext
 .global AIWNIOS_makecontext
 
+# Context layout (same as swapctxX86.s so Src's CExcept storage stays
+# compatible):
+#   0 rip, 1 rsp, 2 rbp, 3 r11, 4 r12, 5 r13, 6 r14, 7 r15,
+#   9..17 xmm6..xmm14, 19 xmm15, 20 r10, 21 rdi, 22 rsi
+#
+# Win64 passes the single context pointer in RCX (not on the stack as the old
+# pre-Cranelift backend assumed).  The saved RIP is the return address and the
+# saved RSP points just past it, so getcontext returns 0 normally and
+# setcontext jumps to the saved RIP with result 1.
+
 AIWNIOS_getcontext:
-  pop rdx
-  pop rax
+  mov rax,rcx
+  mov rdx,qword ptr [rsp]
   mov qword ptr [rax+0*8],rdx
-  mov qword ptr [rax+1*8],rsp
+  lea rdx,[rsp+8]
+  mov qword ptr [rax+1*8],rdx
   mov qword ptr [rax+2*8],rbp
   mov qword ptr [rax+3*8],r11
   mov qword ptr [rax+4*8],r12
@@ -27,11 +38,11 @@ AIWNIOS_getcontext:
   mov qword ptr [rax+20*8],r10
   mov qword ptr [rax+21*8],rdi
   mov qword ptr [rax+22*8],rsi
-  mov rax,0
-  jmp rdx
+  xor eax,eax
+  ret
 
 AIWNIOS_setcontext:
-  mov rax,qword ptr [rsp+8]
+  mov rax,rcx
   mov rcx,qword ptr [rax+0*8]
   mov rsp,qword ptr [rax+1*8]
   mov rbp,qword ptr [rax+2*8]
@@ -56,7 +67,13 @@ AIWNIOS_setcontext:
   mov rax,1
   jmp rcx
 
+# void AIWNIOS_makecontext(void *ctx, void *rip, void *rsp)
+# Win64 args: RCX=ctx, RDX=rip, R8=rsp (already correct in the old file).
+# As on SysV: setcontext enters via `jmp`, so reserve the 8 bytes a real
+# `call` would have pushed.  Generated frames are 0 mod 16 in the body and
+# expect callee entry rsp 8 mod 16.  The caller passes the 16-aligned top.
 AIWNIOS_makecontext:
   mov qword ptr [rcx+0*8],rdx
+  lea r8,[r8-8]
   mov qword ptr [rcx+1*8],r8
   ret

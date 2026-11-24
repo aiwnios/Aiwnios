@@ -423,5 +423,13 @@ U0 CMiscInit() {
   CmpAddKw(cmp.asm_hash,"DU16",49);
   CmpAddKw(cmp.asm_hash,"DU32",50);
   CmpAddKw(cmp.asm_hash,"DU64",51);
+  CmpAddKw(cmp.asm_hash,"IMPORT",AKW_IMPORT);
+  CmpAddKw(cmp.asm_hash,"ALIGN",AKW_ALIGN);
+  CmpAddKw(cmp.asm_hash,"BINFILE",AKW_BINFILE);
+  CmpAddKw(cmp.asm_hash,"LIST",AKW_LIST);
+  CmpAddKw(cmp.asm_hash,"NOLIST",AKW_NOLIST);
+  CmpAddKw(cmp.asm_hash,"USE16",AKW_USE16);
+  CmpAddKw(cmp.asm_hash,"USE32",AKW_USE32);
+  CmpAddKw(cmp.asm_hash,"USE64",AKW_USE64);
   adam_task->hash_table->next=cmp.asm_hash;
 }

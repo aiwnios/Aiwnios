@@ -72,7 +72,8 @@ extern CTask *TaskEnd();
 U0 Yield() {
   CTask *task=Fs;
   CBpt *bp;
-  Gs->last_yield=cnts.jiffies=__GetTicks;
+  I64 now=__GetTicks; // one clock read per yield, not one per skipped task
+  Gs->last_yield=cnts.jiffies=now;
   if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
     for(bp=task->bpt_lst;bp;bp=bp->next) {
       *bp->addr=bp->val;
@@ -128,7 +129,7 @@ next:
     task=TaskEnd();
     goto next;
   }
-  if(task->wake_jiffy>__GetTicks) {
+  if(task->wake_jiffy>now) {
     goto next;
   }
 

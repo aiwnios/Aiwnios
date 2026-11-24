@@ -90,16 +90,36 @@ U0 FunSegCacheAdd(CHash *tmps,U8 *addr)
   I64 i;
   CDbgInfo *dbg_info;
   CFunSegCache *tmpfsc;
-  if (tmps && tmps->type&HTT_FUN &&
-	(dbg_info=tmps(CHashFun *)->dbg_info)) {
-    i=dbg.fun_seg_cache_index++;
-    tmpfsc=&dbg.fun_seg_cache[i&(FUN_SEG_CACHE_SIZE-1)];
-    tmpfsc->base=dbg_info->body[0];
-    if (addr<tmpfsc->base)
+  // Cache export-sys-syms too: backtraces print C functions (PrintWarn,
+  // Caller, ...) and those have no dbg_info, so they previously fell through
+  // to the full HashFunSegFind scan on every single lookup.
+  if (tmps && (tmps->type&HTT_FUN || tmps->type&HTT_EXPORT_SYS_SYM)) {
+    // Index by address, not round-robin: backtraces resolve the same handful
+    // of addresses repeatedly, so an address-indexed slot hits instead of
+    // being evicted after every 256 lookups.
+    lock i=(addr(I64)>>6)&(FUN_SEG_CACHE_SIZE-4);
+    // 4-way set-associative: address-indexed sets avoid the round-robin
+    // eviction storm, and the 4 ways absorb collisions between hot functions.
+    I64 k,best_k=0;
+    F64 oldest=1e300;
+    for (k=0;k<4;k++) {
+      tmpfsc=&dbg.fun_seg_cache[i+k];
+      if (!tmpfsc->str[0]) { best_k=k; break; }
+      if (tmpfsc->time_stamp<oldest) { oldest=tmpfsc->time_stamp; best_k=k; }
+    }
+    tmpfsc=&dbg.fun_seg_cache[i+best_k];
+    if (tmps->type&HTT_FUN && (dbg_info=tmps(CHashFun *)->dbg_info)) {
+      tmpfsc->base=dbg_info->body[0];
+      if (addr<tmpfsc->base)
+	tmpfsc->base=addr;
+      tmpfsc->limit=dbg_info->body[dbg_info->max_line+1-dbg_info->min_line];
+      if (addr>=tmpfsc->limit)
+	tmpfsc->limit=addr+1;
+    } else {
+      // No line table: cache this exact address only.
       tmpfsc->base=addr;
-    tmpfsc->limit=dbg_info->body[dbg_info->max_line+1-dbg_info->min_line];
-    if (addr>=tmpfsc->limit)
       tmpfsc->limit=addr+1;
+    }
     i=MinI64(StrLen(tmps->str),FUN_SEG_CACHE_STR_LEN-1);
     MemCpy(tmpfsc->str,tmps->str,i);
     tmpfsc->str[i]=0;
@@ -116,13 +136,25 @@ U8 *FunSegCacheFind(U8 *addr,I64 *_offset)
     *_offset=0;
     return "SYS_IDLE_PT";
   } else */ {
-    timeout=tS+8.0;
-    for (i=0;i<FUN_SEG_CACHE_SIZE;i++,tmpfsc++)
+    // Entries were stamped with tS (now) but required time_stamp > tS+8.0,
+    // so the cache could NEVER hit and every lookup fell through to the
+    // full HashFunSegFind bucket walk.  Accept entries from the last 8s.
+    timeout=tS-8.0;
+    // O(1) direct lookup in the address-indexed slot (the old code linearly
+    // scanned every slot for every address).
+    I64 k,slot=(addr(I64)>>6)&(FUN_SEG_CACHE_SIZE-4);
+    for (k=0;k<4;k++) {
+      tmpfsc=&dbg.fun_seg_cache[slot+k];
       if (tmpfsc->base<=addr<tmpfsc->limit &&
 	    tmpfsc->time_stamp>timeout) {
 	*_offset=addr-tmpfsc->base;
-	return tmpfsc->str;
+	// A cache slot can hold an empty name (e.g. an export whose str was
+	// recycled).  Returning it made %P print a bare "&" / "." instead of
+	// a usable symbol.  Fall through to the full lookup instead.
+	if(tmpfsc->str[0])
+	  return tmpfsc->str;
       }
+    }
     return NULL;
   }
 }
@@ -147,7 +179,9 @@ U0 StrPrintFunSeg(U8 *buf,I64 addr,I64 field_len,I64 flags)
 	str=tmpex->str;
       }
     }
-    if (str) {
+    // An empty symbol is not a name: print the hex address below rather than
+    // a bare "&" (or "." in the comma form).
+    if (str && *str) {
       if (_offset>0xFFFF) _offset=0xFFFF;
       if (flags&PRTF_COMMA) {
 	if (is_fun) {

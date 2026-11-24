@@ -91,16 +91,11 @@ static void LexWarn(CLexer *lex, char *fmt, ...) {
 }
 
 static int64_t __IsCondDirective(const char *str) {
-  if (!strcmp("if", str))
-    return 1;
-  if (!strcmp("ifaot", str))
-    return 1;
-  if (!strcmp("ifjit", str))
-    return 1;
-  if (!strcmp("ifdef", str))
-    return 1;
-  if (!strcmp("ifndef", str))
-    return 1;
+  static const char *const directives[] = {"if", "ifaot", "ifjit", "ifdef",
+                                           "ifndef"};
+  for (int i = 0; i != 5; i++)
+    if (!strcmp(directives[i], str))
+      return 1;
   return 0;
 }
 
@@ -263,6 +258,11 @@ re_enter:;
   CHashDefineStr *define;
   CLexFile *new_file, *actual_file;
   char *dir;
+  // HolyC identifiers are CP437, so bytes 0x80..0xFF are valid name
+  // characters (pi is 0xE8 in the checked-in KernelA.HH).  LexAdvChr
+  // sign-extends a signed char, hence the cast before the range test.
+  if ((uint8_t)chr1 >= 0x80)
+    goto lex_name;
   switch (chr1) {
   case '`':
     return lex->cur_tok = '`';
@@ -582,9 +582,20 @@ re_enter:;
   case '@':
   case 'a' ... 'z':
   case 'A' ... 'Z':
+  lex_name:
     lex->flags |= LEXF_USE_LAST_CHAR;
     for (;;) {
-      switch (chr1 = LexAdvChr(lex)) {
+      chr1 = LexAdvChr(lex);
+      // CP437 continuation bytes (LexAdvChr sign-extends them).
+      if ((uint8_t)chr1 >= 0x80) {
+        if (idx + 1 >= STR_LEN) {
+          LexErr(lex, "Name is too long.");
+          return lex->cur_tok = ERR;
+        }
+        lex->string[idx++] = chr1;
+        continue;
+      }
+      switch (chr1) {
         break;
       case '_':
       case '@':
@@ -650,9 +661,9 @@ re_enter:;
         CodeCtrlPush(cc);
         Lex(lex);
         if (ParseExpr(cc, 0)) {
-          CRPN *rtrn = A_CALLOC(sizeof(CRPN), 0);
-          rtrn->type = IC_RET;
-          QueIns(rtrn, cc->code_ctrl->ir_code);
+          CIRNode *rtrn = CirNew();
+          rtrn->op = IC_RET;
+          CirInsTail(rtrn);
           if (code = Compile(cc, NULL, NULL, NULL)) {
             ret = FFI_CALL_TOS_0(code);
           }
