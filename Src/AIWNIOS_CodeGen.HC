@@ -808,9 +808,16 @@ next_raw:;
   // AIWN: AOT statement compiles use a fresh CCmpCtrl (no cur_fun).  Hand the
   // enclosing function's stable name to the backend before compiling so the
   // finished body can be registered as an AOT inline candidate.  Non-function
-  // AOT statements (global initializers, asm blocks) leave it unset.
-  if (cc->flags&CCF_AOT_COMPILE && cc->htc.fun)
-    CL_AotSetFunName(acc,cc->htc.fun->str);
+  // AOT statements (global initializers, asm blocks) must CLEAR it: the C
+  // side keeps backend_user_data0 across compiles, so a stale function name
+  // would let the Cranelift inliner register a 3-node initializer thunk as
+  // that function's body and replace the real call with `return 1`.
+  if (cc->flags&CCF_AOT_COMPILE) {
+    if (cc->htc.fun)
+      CL_AotSetFunName(acc,cc->htc.fun->str);
+    else
+      CL_AotSetFunName(acc,NULL);
+  }
 #ifdef TARGET_BYTECODE
   if (byte_code)
     machine_code=BCCompile(acc,&idx,aiwnios_dbg_info,Fs->data_heap);

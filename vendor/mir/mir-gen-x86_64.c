@@ -476,7 +476,13 @@ static void machinize_call (gen_ctx_t gen_ctx, MIR_insn_t call_insn) {
     gen_add_insn_before (gen_ctx, call_insn, new_insn);
     if (call_insn->aiwn_vargc_p) {
       /* AIWN: opt-in evidence of the AL/AH split at each vararg call. */
-      if (getenv ("AIWN_GENDUMP"))
+      /* Hoisted: this is checked at every variadic call site. */
+      static int gendump_inited = 0, gendump_on = 0;
+      if (AIWN_ENV_INIT_P (gendump_inited)) {
+        gendump_on = getenv ("AIWN_GENDUMP") != NULL;
+        gendump_inited = 1;
+      }
+      if (gendump_on)
         fprintf (stderr, "AIWN_VARARG_CALL al=%ld ah=%lld\n",
                  (long) (fp_arg_num < 8 ? fp_arg_num : 8),
                  (long long) call_insn->aiwn_vargc);

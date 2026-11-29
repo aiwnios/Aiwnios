@@ -1,579 +1,1166 @@
 /* AIWN: sea-of-nodes / acyclic e-graph mid-end for MIR.
  *
- * Faithful port of Cranelift's mid-end design (cfallin.org/blog/2026/04/09/aegraph):
- *   1. lift pure instructions out of the CFG into a hash-consed sea of nodes,
- *      inserting each node at the domtree depth where all its operands are
- *      available (scoped hashcons);
- *   2. eagerly apply ISLE-derived rewrite rules as nodes are created, with
- *      bounded recursive rebuilding of right-hand sides, unioning the
- *      alternatives into one eclass (union-find) and "subsume" for the
- *      directional constant rules;
- *   3. cost-based extraction over the acyclic graph (single toposort DP);
- *   4. demand-driven elaboration back into the CFG, with loop-invariant code
- *      motion and rematerialization of constants;
- *   5. store-to-load forwarding / redundant-load elimination using MIR alias
- *      metadata (loads stay in the side-effect skeleton).
+ * This is a from-scratch implementation of the design described in
+ * https://cfallin.org/blog/2026/04/09/aegraph/ and the vendored Cranelift
+ * sources (egraph/{mod,elaborate,cost}.rs, scoped_hash_map.rs,
+ * alias_analysis.rs, opts/*.isle, opts/div_const.rs).  It runs after SSA
+ * construction and before GVN in mir-gen.cc.
  *
- * This is included from mir-gen.cc after SSA construction and before the
- * existing GVN/copy-prop/DSE/LICM pipeline, so all MIR SSA invariants (and
- * MIR's verifier) still apply to the result.
+ * Pipeline (same shape as Cranelift's mid-end):
+ *   1. alias/memory pass on the side-effect skeleton (store-to-load
+ *      forwarding), keeping loads/stores/calls/phis/branches in place;
+ *   2. lift pure insns out of the CFG into a hash-consed sea of nodes:
+ *      definitions are visited in domtree preorder, so operands are already
+ *      canonical; scoped hashcons inserts at the domtree depth where all
+ *      operands are available;
+ *   3. eager ISLE-derived rewrites on node creation, with bounded recursive
+ *      rebuilding of right-hand sides, union-find eclasses (union by rank,
+ *      availability = shallowest member), and ISLE "subsume" for directional
+ *      constant rules;
+ *   4. cost extraction: Kahn toposort of the acyclic eclass DAG, saturating
+ *      DP with tie-break favouring rewrites;
+ *   5. demand-driven, scoped elaboration back into the CFG: reuse of a
+ *      dominating definition, duplication in sibling domtree subtrees,
+ *      LICM hoisting to a loop preheader, and rematerialization of constants;
+ *   6. skeleton div/rem-by-constant rules (power-of-two and Cranelift's
+ *      magic_u32 sequence) during elaboration.
+ *
+ * Every MIR SSA edge is rewired explicitly with add_ssa_edge/remove_ssa_edge;
+ * no raw pointer patching is done.  AIWN opaque/custom insns are never
+ * lifted.  All allocations use MIR's allocator and are freed at function end.
+ *
+ * Environment: AIWN_EG_STATS=1 prints rule-fire counters;
+ * AIWN_EG_DUMP_FN=<substr> prints MIR CFG before/after for matching functions;
+ * AIWN_EG_DISABLE=1 bypasses the pass (A/B control only).
  */
 
-/* ------------------------------ statistics ------------------------------ */
+/* The header is included inside mir-gen.cc; use explicit contexts. */
+#include <cstring>
+#include <unordered_set>
+#include <unordered_map>
+#undef curr_cfg
+#undef curr_func_item
+#undef optimize_level
+
+#define EG_MAX_ARGS 3
+#define EG_REWRITE_DEPTH 5
+#define EG_MATCHES_LIMIT 5
+#define EG_ECLASS_ENODE_LIMIT 5
+#define EG_RULE_SLOTS 128
+
+/* ------------------------------- stats ---------------------------------- */
 
 typedef struct {
-  uint64_t pure_insns, deduped, nodes, unions, subsumes, rewrite_depth_limit;
-  uint64_t rewrites, applied, cost_improved, hoisted, remats, loads_forwarded;
-  uint64_t stores_tracked, clobbers;
-  uint64_t rule[64];
+  uint64_t pure_insns, deduped, nodes, unions, subsumes, rewrite_depth_hit;
+  uint64_t rewrites, applied, cost_improved, scope_hits, scope_misses, rule_invoked, const_pairs,
+      const_single;
+  uint64_t hoisted, remats, clones, loads_forwarded, stores_tracked, clobbers;
+  uint64_t lifted, deleted, skeleton_simplified, eclass_multi, copy_fired;
+  uint64_t rule[EG_RULE_SLOTS];
 } eg_stats_t;
 
 static eg_stats_t eg_stats;
-static const char *eg_rule_names[64];
+static int eg_func_seq;
+static const char *eg_rule_names[EG_RULE_SLOTS];
 static int eg_rule_names_num;
-static int eg_rule_id (const char *name) {
+static const char *eg_class_names[EG_RULE_SLOTS];
+
+static int eg_rule_id (const char *cls, const char *name) {
   for (int i = 0; i < eg_rule_names_num; i++)
     if (std::strcmp (eg_rule_names[i], name) == 0) return i;
-  gen_assert (eg_rule_names_num < 64);
+  gen_assert (eg_rule_names_num < EG_RULE_SLOTS);
   eg_rule_names[eg_rule_names_num] = name;
+  eg_class_names[eg_rule_names_num] = cls;
   return eg_rule_names_num++;
 }
 
 static void eg_stats_dump (const char *why) {
-  fprintf (stderr, "AIWN_EG_STATS %s: pure=%llu dedup=%llu nodes=%llu unions=%llu "
-                   "subsumes=%llu rewrites=%llu applied=%llu cost_improved=%llu "
-                   "hoisted=%llu remat=%llu load_fwd=%llu stores=%llu clobbers=%llu\n",
+  fprintf (stderr,
+           "AIWN_EG_STATS %s: pure=%llu dedup=%llu nodes=%llu unions=%llu subsumes=%llu "
+           "rewrites=%llu applied=%llu cost_improved=%llu scope_hit=%llu scope_miss=%llu "
+           "rule_invoked=%llu const_pairs=%llu const_single=%llu "
+           "hoisted=%llu remat=%llu clones=%llu load_fwd=%llu stores=%llu clobbers=%llu "
+           "lifted=%llu deleted=%llu skel=%llu multi_eclass=%llu depth_hit=%llu "
+           "copy_fired=%llu\n",
            why, (unsigned long long) eg_stats.pure_insns,
            (unsigned long long) eg_stats.deduped, (unsigned long long) eg_stats.nodes,
            (unsigned long long) eg_stats.unions, (unsigned long long) eg_stats.subsumes,
            (unsigned long long) eg_stats.rewrites, (unsigned long long) eg_stats.applied,
-           (unsigned long long) eg_stats.cost_improved, (unsigned long long) eg_stats.hoisted,
-           (unsigned long long) eg_stats.remats, (unsigned long long) eg_stats.loads_forwarded,
-           (unsigned long long) eg_stats.stores_tracked,
-           (unsigned long long) eg_stats.clobbers);
+           (unsigned long long) eg_stats.cost_improved, (unsigned long long) eg_stats.scope_hits,
+           (unsigned long long) eg_stats.scope_misses, (unsigned long long) eg_stats.rule_invoked,
+           (unsigned long long) eg_stats.const_pairs, (unsigned long long) eg_stats.const_single,
+           (unsigned long long) eg_stats.hoisted,
+           (unsigned long long) eg_stats.remats, (unsigned long long) eg_stats.clones,
+           (unsigned long long) eg_stats.loads_forwarded,
+           (unsigned long long) eg_stats.stores_tracked, (unsigned long long) eg_stats.clobbers,
+           (unsigned long long) eg_stats.lifted, (unsigned long long) eg_stats.deleted,
+           (unsigned long long) eg_stats.skeleton_simplified,
+           (unsigned long long) eg_stats.eclass_multi,
+           (unsigned long long) eg_stats.rewrite_depth_hit,
+           (unsigned long long) eg_stats.copy_fired);
   for (int i = 0; i < eg_rule_names_num; i++)
     if (eg_stats.rule[i] != 0)
-      fprintf (stderr, "  rule %-22s %llu\n", eg_rule_names[i],
+      fprintf (stderr, "  rule %-8s %-22s %llu\n", eg_class_names[i], eg_rule_names[i],
                (unsigned long long) eg_stats.rule[i]);
 }
 
-/* --------------------------- egraph representation ----------------------- */
+/* ---------------------------- representation ---------------------------- */
 
-#define EG_MAX_ARGS 3
-#define EG_REWRITE_LIMIT 5
-#define EG_MATCHES_LIMIT 8
-
-typedef struct {
-  MIR_insn_code_t code;  /* normal node opcode */
-  uint8_t nargs;
-  uint8_t kind;          /* 0 = operator, 1 = integer constant */
-  int args[EG_MAX_ARGS]; /* eclass ids (canonical at creation time) */
-  uint64_t imm;          /* constant value */
-  int depth;             /* scoped-hashcons insertion depth */
-  int node;              /* enode id stored in the hash table */
-} eg_key_t;
+enum {
+  EG_K_OP = 0,    /* pure operator */
+  EG_K_CONST = 1, /* integer constant */
+  EG_K_ROOT = 2   /* value defined by the side-effect skeleton (or function arg) */
+};
+#define EG_F_SUBSUMED 1
+#define EG_F_REMAT 2
+#define EG_F_ORIGINAL 4
+#define EG_F_PLACED 8
 
 typedef struct {
-  MIR_insn_code_t code;
-  uint8_t nargs, kind;
-  int args[EG_MAX_ARGS];
+  MIR_insn_code_t op;
+  MIR_type_t type;
+  uint8_t kind, nargs, flags; /* flags: 1 subsumed, 2 remat, 4 original */
+  int args[EG_MAX_ARGS];      /* canonical eclass ids at creation time */
   uint64_t imm;
-  int orig;              /* index of originating pure bb_insn, or -1 */
-  MIR_reg_t reg;         /* defining register when orig >= 0 */
-  bb_t bb;               /* block of the original definition */
-  int avail;             /* domtree-shallowest block where computable */
-  int depth;             /* depth of avail in the domtree */
-  int parent, rank;      /* union-find */
-  int eclass_size;
-  int rule;              /* rule id that produced this node (-1 = original) */
+  int parent, rank, size;
+  int orig;                   /* index in origs, or -1 */
+  bb_insn_t bi;               /* original defining insn when orig >= 0 */
+  MIR_reg_t reg;              /* defining register */
+  bb_t bb;                    /* original/defining block */
+  int avail;                  /* domtree-shallowest block where computable */
   uint32_t cost, best_cost;
-  int best;              /* cheapest enode of this eclass */
-  unsigned char subsume, chosen, original;
+  int best;                   /* cheapest enode of the eclass */
+  int rule;                   /* rule id that created this node, or -1 */
+  /* For a constant enode: the original MOV that was subsumed into it, so
+     elaboration can reuse its register instead of allocating a new one. */
+  bb_insn_t origin_bi;
+  MIR_reg_t origin_reg;
+  bb_t origin_bb;
+  int origin_eid;
 } eg_node_t;
 
+/* Direct Abseil hash-consing set: key fields only, payload `node` ignored. */
 typedef struct {
+  MIR_insn_code_t op;
+  uint8_t kind, nargs;
+  int args[EG_MAX_ARGS];
+  uint64_t imm;
+  int avail;                  /* scoped-hashcons insertion depth (block id) */
+  int node;                   /* payload: enode id */
+} eg_hc_el_t;
+
+struct eg_hc_hash {
+  size_t operator() (const eg_hc_el_t &k) const {
+    return absl::HashOf ((int) k.op, k.kind, k.nargs, k.imm, k.args[0], k.args[1], k.args[2],
+                         k.avail);
+  }
+};
+struct eg_hc_eq {
+  bool operator() (const eg_hc_el_t &a, const eg_hc_el_t &b) const {
+    return a.op == b.op && a.kind == b.kind && a.nargs == b.nargs && a.imm == b.imm
+           && a.args[0] == b.args[0] && a.args[1] == b.args[1] && a.args[2] == b.args[2]
+           && a.avail == b.avail;
+  }
+};
+using eg_hc_set = absl::flat_hash_set<eg_hc_el_t, eg_hc_hash, eg_hc_eq>;
+
+typedef struct {
+  int root, scope_bb;
+} eg_elab_key_t;
+
+struct eg_elab_key_hash {
+  size_t operator() (const eg_elab_key_t &k) const { return absl::HashOf (k.root, k.scope_bb); }
+};
+struct eg_elab_key_eq {
+  bool operator() (const eg_elab_key_t &a, const eg_elab_key_t &b) const {
+    return a.root == b.root && a.scope_bb == b.scope_bb;
+  }
+};
+
+typedef struct {
+  MIR_reg_t reg;              /* payload (kept first for compact initializers) */
+  bb_insn_t bi;
+  bb_t bb;
+  uint8_t is_const;
+  uint64_t imm;
+} eg_elab_el_t;
+
+using eg_elab_map = absl::flat_hash_map<eg_elab_key_t, eg_elab_el_t, eg_elab_key_hash,
+                                       eg_elab_key_eq>;
+
+DEF_VARR (eg_node_t);
+
+typedef struct {
+  MIR_context_t ctx;
+  gen_ctx_t gen;
+  MIR_func_t func;
+  std::unordered_map<uint64_t, eg_elab_el_t> *const_copies; /* (imm,bb) -> remat MOV */
   VARR (eg_node_t) * nodes;
-  HTAB (eg_key_t) * hashcons;
-  int *reg2node;         /* MIR reg -> enode id (-1 = none) */
-  int *reg2def_op;       /* MIR reg -> defining bb_insn (for SSA edges) */
+  VARR (bb_insn_t) * origs;   /* lifted pure insns, indexed by eg_node_t.orig */
+  VARR (bb_insn_t) * emitted; /* newly elaborated pure insns */
+  VARR (bb_insn_t) * aliased; /* GVN-duplicates, reattached after lift */
+  int *orig_node;             /* lifted-original index -> enode id */
+  int orig_cap;
+  eg_hc_set *hashcons;            /* scoped hashcons */
+  eg_elab_map *elab;              /* (eclass, scope block) -> elaborated value */
+  bb_t *bbs;                  /* indexed by bb index */
+  int *idom, *depth;
+  int bb_count;
+  int *reg2node;              /* indexed by MIR register number */
+  MIR_type_t *reg2type;       /* cached MIR_reg_type per reg (avoids HTAB lookup) */
+  unsigned char *pinned;      /* regs used as memory-address base/index: never lift */
   bb_insn_t *reg2def;
-  VARR (bb_insn_t) * origs;
-  VARR (bb_insn_t) * emitted;
-  int *bb_depth;
+  int *reg2def_op;
   int nregs;
   int entry_bb;
-  int verify;
-  int env_stats;
+  MIR_type_t rewrite_type;    /* type to use for nodes built by a rewrite */
+  int rewrite_depth, lift_mode, rewrite_origin;
+  int stats_on, dump_on, env_dump_rules;
+  char dump_name[128];
 } eg_ctx_t;
 
-static htab_hash_t eg_key_hash (eg_key_t k, void *arg MIR_UNUSED) {
-  uint64_t h = 0x9e3779b97f4a7c15ULL;
-  h = (h ^ (uint64_t) k.code) * 0x100000001b3ULL;
-  h = (h ^ ((uint64_t) k.kind << 56 | (uint64_t) k.nargs << 48 | (uint64_t) k.depth)) * 0x100000001b3ULL;
-  h = (h ^ k.imm) * 0x100000001b3ULL;
-  for (int i = 0; i < EG_MAX_ARGS; i++) h = (h ^ (uint64_t) k.args[i]) * 0x100000001b3ULL;
-  return (htab_hash_t) (h ^ (h >> 32));
-}
-
-static int eg_key_eq (eg_key_t a, eg_key_t b, void *arg MIR_UNUSED) {
-  return a.code == b.code && a.nargs == b.nargs && a.kind == b.kind && a.imm == b.imm
-         && a.depth == b.depth && a.args[0] == b.args[0] && a.args[1] == b.args[1]
-         && a.args[2] == b.args[2];
-}
-
-DEF_HTAB (eg_key_t);
-
 static eg_node_t *eg_node (eg_ctx_t *c, int id) { return &VARR_ADDR (eg_node_t, c->nodes)[id]; }
+static MIR_op_t eg_var_op (eg_ctx_t *c, MIR_reg_t reg) {
+  return reg > MAX_HARD_REG ? _MIR_new_var_op (c->ctx, reg) : MIR_new_reg_op (c->ctx, reg);
+}
+
+static MIR_type_t eg_type_of (eg_ctx_t *c, MIR_reg_t reg) {
+  if (reg <= MAX_HARD_REG || reg >= (MIR_reg_t) c->nregs) return MIR_T_I64;
+  MIR_type_t t = c->reg2type[reg];
+  if (t == MIR_T_UNDEF) {
+    t = MIR_reg_type (c->ctx, reg - MAX_HARD_REG, c->func);
+    c->reg2type[reg] = t;
+  }
+  return t;
+}
 
 static int eg_find (eg_ctx_t *c, int x) {
+  if (x < 0) return -1;
   eg_node_t *n = eg_node (c, x);
   while (n->parent != x) {
-    n->parent = eg_node (c, n->parent)->parent; /* path compression */
+    n->parent = eg_node (c, n->parent)->parent;
     x = n->parent;
     n = eg_node (c, x);
   }
   return x;
 }
 
+static int eg_dominates (eg_ctx_t *c, int a, int b) {
+  if (a < 0 || b < 0) return FALSE;
+  if (a == b) return TRUE;
+  return bitmap_bit_p (c->bbs[b]->dom_in, (size_t) a);
+}
+
+static int eg_avail_merge (eg_ctx_t *c, int a, int b) {
+  if (c->depth[a] >= c->depth[b]) return a;
+  return b;
+}
+
 static int eg_union (eg_ctx_t *c, int a, int b) {
   a = eg_find (c, a);
   b = eg_find (c, b);
-  if (a == b) return a;
+  if (a < 0 || b < 0 || a == b) return a;
+  if (eg_node (c, a)->rank < eg_node (c, b)->rank) { int t = a; a = b; b = t; }
+  /* A constant representative keeps eg_const_val() valid through folds.
+     When we swap a non-const root below a const root we must adopt the
+     deeper tree's rank as well; otherwise each such union adds one level to
+     the parent chain and eg_find() degrades to O(n) per lookup. */
+  if (eg_node (c, a)->kind != EG_K_CONST && eg_node (c, b)->kind == EG_K_CONST) {
+    int t = a; a = b; b = t;
+    if (eg_node (c, a)->rank < eg_node (c, b)->rank)
+      eg_node (c, a)->rank = eg_node (c, b)->rank;
+  }
   eg_node_t *na = eg_node (c, a), *nb = eg_node (c, b);
-  if (na->rank < nb->rank) { int t = a; a = b; b = t; }
-  na = eg_node (c, a);
-  nb = eg_node (c, b);
   nb->parent = a;
-  na->eclass_size += nb->eclass_size;
+  na->size += nb->size;
   if (na->rank == nb->rank) na->rank++;
-  /* AIWN: availability is the domtree-shallowest of the two members; this is
-     what keeps extraction from picking an enode that is invalid at a use. */
-  if (nb->avail < na->avail || c->bb_depth[nb->avail] < c->bb_depth[na->avail])
-    na->avail = nb->avail;
-  na->depth = c->bb_depth[na->avail];
+  na->avail = eg_avail_merge (c, na->avail, nb->avail);
+  if (nb->flags & 1) na->flags |= 1; /* subsumed eclass stays subsumed */
   eg_stats.unions++;
+  if (na->size > 1) eg_stats.eclass_multi++;
   return a;
 }
 
-static int eg_dominates (int a, int b) { /* bb indices: dominators have lower rpost? use depth+dom bitmap */
-  (void) a; (void) b;
-  return 0; /* replaced by eg_avail_merge below */
-}
+/* ------------------------------ cost model ------------------------------ */
 
-/* ------------------------------ cost model ------------------------------- */
-
-static uint32_t eg_op_cost (MIR_insn_code_t code, int kind) {
-  if (kind) return 1; /* constants are rematerializable */
-  switch (code) {
+static uint32_t eg_op_cost (MIR_insn_code_t op) {
+  switch (op) {
+  case MIR_MOV: case MIR_FMOV: case MIR_DMOV: case MIR_LDMOV: return 1;
   case MIR_EXT8: case MIR_EXT16: case MIR_EXT32:
   case MIR_UEXT8: case MIR_UEXT16: case MIR_UEXT32: return 1;
   case MIR_ADD: case MIR_ADDS: case MIR_SUB: case MIR_SUBS:
   case MIR_AND: case MIR_ANDS: case MIR_OR: case MIR_ORS:
   case MIR_XOR: case MIR_XORS: case MIR_LSH: case MIR_LSHS:
-  case MIR_RSH: case MIR_RSHS: case MIR_URSH: case MIR_URUH:
-  case MIR_NEG: case MIR_NEGS: return 3;
-  case MIR_MUL: case MIR_MULS: case MIR_FMUL: case MIR_DMUL: case MIR_LDMUL: return 10;
-  case MIR_FADD: case MIR_FSUB: case MIR_DADD: case MIR_DSUB:
-  case MIR_LDADD: case MIR_LDSUB: case MIR_FDIV: case MIR_DDIV: return 12;
+  case MIR_RSH: case MIR_RSHS: case MIR_URSH: case MIR_URSHS:
+  case MIR_NEG: case MIR_NEGS: case MIR_FNEG: case MIR_DNEG: return 3;
+  case MIR_MUL: case MIR_MULS: return 10;
+  case MIR_FADD: case MIR_DADD: case MIR_FSUB: case MIR_DSUB:
+  case MIR_FMUL: case MIR_DMUL: case MIR_FDIV: case MIR_DDIV: return 12;
   default: return 4;
   }
 }
 
-/* --------------------------- construction / rules ------------------------ */
+/* --------------------------- build / hashcons --------------------------- */
 
-static int eg_build (eg_ctx_t *c, MIR_insn_code_t code, uint8_t kind, const int *args, int nargs,
-                     uint64_t imm, int orig, MIR_reg_t reg, bb_t bb, int depth, int rule);
+static int eg_build (eg_ctx_t *c, MIR_insn_code_t op, uint8_t kind, const int *args, int nargs,
+                     uint64_t imm, int orig, bb_insn_t bi, MIR_reg_t reg, bb_t bb, int rule);
+static void eg_apply_rules (eg_ctx_t *c, int id, int depth);
 
-static int eg_const (eg_ctx_t *c, uint64_t v, int depth, int rule) {
-  int noargs[EG_MAX_ARGS] = {-1, -1, -1};
-  return eg_build (c, MIR_MOV, 1, noargs, 0, v, -1, MIR_NON_VAR, NULL, depth, rule);
-}
-
-static int eg_is_const (eg_ctx_t *c, int id, uint64_t *v) {
-  int r = eg_find (c, id);
-  eg_node_t *n = eg_node (c, r);
-  /* A one-member class whose single member is a constant. */
-  if (n->kind == 1) { if (v) *v = n->imm; return 1; }
-  return 0;
-}
-
-static int eg_avail_merge (eg_ctx_t *c, int a, int b) {
-  if (c->bb_depth[a] > c->bb_depth[b]) return a;
-  return b; /* args' available blocks lie on one domtree ancestor path */
-}
-
-static int eg_build (eg_ctx_t *c, MIR_insn_code_t code, uint8_t kind, const int *args, int nargs,
-                     uint64_t imm, int orig, MIR_reg_t reg, bb_t bb, int depth, int rule) {
+static int eg_build (eg_ctx_t *c, MIR_insn_code_t op, uint8_t kind, const int *args, int nargs,
+                     uint64_t imm, int orig, bb_insn_t bi, MIR_reg_t reg, bb_t bb, int rule) {
   int canon[EG_MAX_ARGS] = {-1, -1, -1}, avail = -1, id;
-  eg_key_t key, found;
+  eg_hc_el_t key;
   eg_node_t *n;
 
   for (int i = 0; i < nargs; i++) {
     canon[i] = eg_find (c, args[i]);
-    int a = eg_node (c, canon[i])->avail;
-    avail = avail < 0 ? a : eg_avail_merge (c, avail, a);
+    if (canon[i] < 0) continue;
+    avail = avail < 0 ? eg_node (c, canon[i])->avail
+                      : eg_avail_merge (c, avail, eg_node (c, canon[i])->avail);
   }
-  if (avail < 0) avail = c->entry_bb;
+  if (kind == EG_K_CONST || avail < 0) avail = c->entry_bb;
+  if (kind == EG_K_ROOT && bb != NULL) avail = (int) bb->index;
+  /* Skeleton roots all use MIR_MOV with no args: distinguish them by the
+     defining register so two roots in one block never hash-cons together. */
+  if (kind == EG_K_ROOT) imm = (uint64_t) reg;
 
-  key.code = code; key.nargs = (uint8_t) nargs; key.kind = kind;
-  key.imm = imm; key.depth = c->bb_depth[avail]; key.node = -1;
+  key.op = op; key.kind = kind; key.nargs = (uint8_t) nargs; key.imm = imm;
   for (int i = 0; i < EG_MAX_ARGS; i++) key.args[i] = canon[i];
+  key.node = -1;
 
-  if (HTAB_DO (eg_key_t, c->hashcons, key, HTAB_FIND, found)) {
-    eg_stats.deduped++;
-    return found.node;
+  /* Cranelift's scoped hashcons: an entry inserted at an ancestor's domtree
+     depth is visible here.  Walk from the current availability block up the
+     idom chain, deepest first. */
+  for (int b = avail; b >= 0;) {
+    key.avail = b;
+    auto it = c->hashcons->find (key);
+    if (it != c->hashcons->end ()) {
+      const eg_hc_el_t &found = *it;
+      /* While lifting, never alias an original insn to a node without a
+         defining insn (a shared constant or a rewrite's synthetic node):
+         the original must remain a distinct enode so the ISLE rules can
+         rewrite it and its SSA uses can be redirected at elaboration. */
+      eg_node_t *fn = found.node >= 0 ? eg_node (c, found.node) : NULL;
+      if (!(c->lift_mode && fn != NULL && fn->bi == NULL)) {
+        eg_stats.deduped++;
+        return found.node;
+      }
+    }
+    b = c->idom[b];
   }
 
   id = (int) VARR_LENGTH (eg_node_t, c->nodes);
-  n = (eg_node_t *) gen_malloc (c->eg_ctx_unused_dummy ? 0 : 0, 0); /* replaced below */
-  (void) n;
-  VARR_PUSH (eg_node_t, c->nodes, eg_node_t{});
+  VARR_PUSH (eg_node_t, c->nodes, eg_node_t {});
   n = eg_node (c, id);
-  n->code = code; n->nargs = (uint8_t) nargs; n->kind = kind; n->imm = imm;
-  n->orig = orig; n->reg = reg; n->bb = bb;
-  n->avail = avail; n->depth = c->bb_depth[avail];
-  n->parent = id; n->rank = 0; n->eclass_size = 1;
-  n->rule = rule; n->cost = 0; n->best_cost = UINT32_MAX; n->best = -1;
-  n->subsume = 0; n->chosen = 0; n->original = orig >= 0;
+  memset (n, 0, sizeof (*n));
+  n->op = op; n->kind = kind; n->nargs = (uint8_t) nargs; n->imm = imm;
+  n->type = (reg != MIR_NON_VAR && reg > MAX_HARD_REG && reg < (MIR_reg_t) c->nregs)
+                ? eg_type_of (c, reg)
+                : c->rewrite_type;
+  n->orig = orig; n->bi = bi; n->reg = reg; n->bb = bb;
+  n->avail = avail;
+  n->parent = id; n->rank = 0; n->size = 1;
+  n->cost = 0; n->best_cost = UINT32_MAX; n->best = -1; n->rule = rule;
+  n->origin_eid = c->rewrite_origin;
+  if (orig >= 0) n->flags |= 4;
   for (int i = 0; i < EG_MAX_ARGS; i++) n->args[i] = canon[i];
   eg_stats.nodes++;
 
+  key.avail = avail;
   key.node = id;
-  HTAB_DO (eg_key_t, c->hashcons, key, HTAB_INSERT, found);
+  c->hashcons->insert (key);
 
-  /* AIWN: no recursive rewrites at this depth -- bounded exactly like
-     Cranelift's REWRITE_LIMIT (5) to keep the sea acyclic and compile time
-     predictable. */
-  if (depth < EG_REWRITE_LIMIT) eg_apply_rules (c, id, depth + 1);
+  if (nargs > 0) {
+    if (kind == EG_K_OP && c->rewrite_depth < EG_REWRITE_DEPTH) {
+      c->rewrite_depth++;
+      c->lift_mode = FALSE; /* rules build synthetic nodes; let them hashcons */
+      MIR_type_t saved_type = c->rewrite_type;
+      int saved_origin = c->rewrite_origin;
+      c->rewrite_type = n->type;
+      c->rewrite_origin = id;
+      eg_apply_rules (c, id, c->rewrite_depth);
+      c->rewrite_origin = saved_origin;
+      c->rewrite_type = saved_type;
+      c->rewrite_depth--;
+    }
+  } else if (kind == EG_K_CONST) {
+    /* Constants are rematerializable (ISLE remat.isle). */
+    eg_stats.rule[eg_rule_id ("remat", "iconst")]++;
+    n->flags |= 2;
+  }
   return id;
 }
 
-/* AIWN: the rewrite rules.  Every rule is ported from Cranelift's
-   opts/{cprop,arithmetic,bitops,shifts,extends,icmp}.isle; `subsume` corresponds
-   to ISLE's (subsume ...) and erases the eclass in favour of the RHS. */
+/* ------------------------------- rewrites ------------------------------- */
+
+static int eg_const_val_depth (eg_ctx_t *c, int id, uint64_t *v, int depth) {
+  /* Copy-rewrite unions can make a MOV's operand point back into its own
+     eclass; legacy copy_prop has the same 30-step safety bound. */
+  if (depth > 30) return FALSE;
+  int r = eg_find (c, id);
+  if (r < 0) return FALSE;
+  eg_node_t *n = eg_node (c, r);
+  if (n->kind == EG_K_CONST) { if (v != NULL) *v = n->imm; return TRUE; }
+  /* HolyC emits `mov t, imm` before every arithmetic use of an immediate.
+     Look through that copy instead of unioning every MOV into the constant
+     eclass (which would create ~1M useless unions per bootstrap). */
+  if (n->kind == EG_K_OP && n->nargs == 1 && n->op == MIR_MOV)
+    return eg_const_val_depth (c, n->args[0], v, depth + 1);
+  return FALSE;
+}
+
+static int eg_const_val (eg_ctx_t *c, int id, uint64_t *v) {
+  return eg_const_val_depth (c, id, v, 0);
+}
+
+static eg_node_t *eg_inner (eg_ctx_t *c, int id) { return eg_node (c, eg_find (c, id)); }
+
+static void eg_fire (eg_ctx_t *c, int id, int rule, int rhs, int subsume) {
+  if (rhs < 0 || rhs == id) return;
+  eg_stats.rewrites++;
+  eg_stats.rule[rule]++;
+  if (eg_stats.rule[rule] == 1 && c->env_dump_rules)
+    fprintf (stderr, "AIWN_EG_FIRST %-8s %s\n", eg_class_names[rule], eg_rule_names[rule]);
+  if (subsume) {
+    eg_stats.subsumes++;
+    eg_node (c, id)->flags |= 1; /* mark the original as superseded */
+    eg_node_t *rn = eg_node (c, rhs);
+    if (rn->kind == EG_K_CONST && rn->origin_bi == NULL) {
+      eg_node_t *on = eg_node (c, id);
+      rn->origin_bi = on->bi;
+      rn->origin_reg = on->reg;
+      rn->origin_bb = on->bb;
+      rn->origin_eid = id;
+    }
+  }
+  eg_union (c, id, rhs);
+}
+
+static int eg_const_node (eg_ctx_t *c, uint64_t v, int rule) {
+  int noargs[EG_MAX_ARGS] = {-1, -1, -1};
+  int id = eg_build (c, MIR_MOV, EG_K_CONST, noargs, 0, v, -1, NULL, MIR_NON_VAR, NULL, rule);
+  if (c->dump_on && id >= 0 && eg_node (c, id)->imm != v)
+    fprintf (stderr, "AIWN_EG_CONST_BM v=%llu id=%d got=%llu\n", (unsigned long long) v, id,
+             (unsigned long long) eg_node (c, id)->imm);
+  return id;
+}
+
+static int eg_op1 (eg_ctx_t *c, MIR_insn_code_t op, int a, int rule) {
+  int args[EG_MAX_ARGS] = {a, -1, -1};
+  return eg_build (c, op, EG_K_OP, args, 1, 0, -1, NULL, MIR_NON_VAR, NULL, rule);
+}
+
+static int eg_op2 (eg_ctx_t *c, MIR_insn_code_t op, int a, int b, int rule) {
+  int args[EG_MAX_ARGS] = {a, b, -1};
+  return eg_build (c, op, EG_K_OP, args, 2, 0, -1, NULL, MIR_NON_VAR, NULL, rule);
+}
+
+static int eg_is_add (MIR_insn_code_t op) { return op == MIR_ADD || op == MIR_ADDS; }
+static int eg_is_sub (MIR_insn_code_t op) { return op == MIR_SUB || op == MIR_SUBS; }
+static int eg_is_mul (MIR_insn_code_t op) { return op == MIR_MUL || op == MIR_MULS; }
+static int eg_is_and (MIR_insn_code_t op) { return op == MIR_AND || op == MIR_ANDS; }
+static int eg_is_or (MIR_insn_code_t op) { return op == MIR_OR || op == MIR_ORS; }
+static int eg_is_xor (MIR_insn_code_t op) { return op == MIR_XOR || op == MIR_XORS; }
+static int eg_is_neg (MIR_insn_code_t op) { return op == MIR_NEG || op == MIR_NEGS; }
+static int eg_is_shl (MIR_insn_code_t op) { return op == MIR_LSH || op == MIR_LSHS; }
+static int eg_is_shr (MIR_insn_code_t op) { return op == MIR_RSH || op == MIR_RSHS; }
+static int eg_is_ushr (MIR_insn_code_t op) { return op == MIR_URSH || op == MIR_URSHS; }
+static int eg_is_ext (MIR_insn_code_t op) {
+  return op == MIR_EXT8 || op == MIR_EXT16 || op == MIR_EXT32 || op == MIR_UEXT8
+         || op == MIR_UEXT16 || op == MIR_UEXT32;
+}
+
+/* cmp opcode -> swapped condition (Cranelift intcc_swap_args). */
+static MIR_insn_code_t eg_swap_cmp (MIR_insn_code_t op) {
+  switch (op) {
+  case MIR_LT: return MIR_GT;
+  case MIR_GT: return MIR_LT;
+  case MIR_LE: return MIR_GE;
+  case MIR_GE: return MIR_LE;
+  case MIR_ULT: return MIR_UGT;
+  case MIR_UGT: return MIR_ULT;
+  case MIR_ULE: return MIR_UGE;
+  case MIR_UGE: return MIR_ULE;
+  default: return op;
+  }
+}
+
+/* Evaluate an integer comparison; returns -1 for an unsupported condition. */
+static int eg_eval_cmp (MIR_insn_code_t op, uint64_t a, uint64_t b) {
+  switch (op) {
+  case MIR_EQ: case MIR_EQS: return a == b;
+  case MIR_NE: case MIR_NES: return a != b;
+  case MIR_LT: case MIR_LTS: return (int64_t) a < (int64_t) b;
+  case MIR_LE: case MIR_LES: return (int64_t) a <= (int64_t) b;
+  case MIR_GT: case MIR_GTS: return (int64_t) a > (int64_t) b;
+  case MIR_GE: case MIR_GES: return (int64_t) a >= (int64_t) b;
+  case MIR_ULT: case MIR_ULTS: return a < b;
+  case MIR_ULE: case MIR_ULES: return a <= b;
+  case MIR_UGT: case MIR_UGTS: return a > b;
+  case MIR_UGE: case MIR_UGES: return a >= b;
+  default: return -1;
+  }
+}
+
 static void eg_apply_rules (eg_ctx_t *c, int id, int depth) {
   eg_node_t *n = eg_node (c, id);
   uint64_t a = 0, b = 0;
-  int x, y, rhs = -1, rule = -1, subsume = 0;
-  int noargs[EG_MAX_ARGS] = {-1, -1, -1};
+  int x = -1, y = -1, rhs = -1, rule = -1, subsume = 0;
+  (void) depth;
 
-  if (n->kind) return;
-  if (n->nargs >= 1) x = n->args[0]; else return;
-  if (n->nargs >= 2) y = n->args[1]; else y = -1;
+  eg_stats.rule_invoked++;
+  if (n->kind != EG_K_OP || n->nargs < 1) return;
+  x = n->args[0];
+  if (n->nargs >= 2) y = n->args[1];
 
-  /* ---- cprop.isle: constant folding (all subsuming) ---- */
-  if (y >= 0 && eg_is_const (c, x, &a) && eg_is_const (c, y, &b)) {
+  /* ---- cprop.isle: constant folding of pure integer operators ---- */
+  if (y >= 0 && eg_const_val (c, x, &a) && eg_const_val (c, y, &b)) {
+    eg_stats.const_pairs++;
     uint64_t v = 0;
-    switch (n->code) {
-    case MIR_ADD: case MIR_ADDS: v = a + b; rule = eg_rule_id ("cprop.add"); break;
-    case MIR_SUB: case MIR_SUBS: v = a - b; rule = eg_rule_id ("cprop.sub"); break;
-    case MIR_MUL: case MIR_MULS: v = a * b; rule = eg_rule_id ("cprop.mul"); break;
-    case MIR_AND: case MIR_ANDS: v = a & b; rule = eg_rule_id ("cprop.and"); break;
-    case MIR_OR: case MIR_ORS: v = a | b; rule = eg_rule_id ("cprop.or"); break;
-    case MIR_XOR: case MIR_XORS: v = a ^ b; rule = eg_rule_id ("cprop.xor"); break;
-    case MIR_LSH: case MIR_LSHS: v = b < 64 ? a << b : 0; rule = eg_rule_id ("cprop.shl"); break;
-    case MIR_RSH: case MIR_RSHS:
-      v = b < 64 ? (uint64_t) ((int64_t) a >> b) : (a >> 63) * UINT64_MAX;
-      rule = eg_rule_id ("cprop.shr"); break;
-    case MIR_URSH: case MIR_URUH: v = b < 64 ? a >> b : 0; rule = eg_rule_id ("cprop.ushr"); break;
-    case MIR_EQ: case MIR_EQS: v = a == b; rule = eg_rule_id ("cprop.eq"); break;
-    case MIR_NE: case MIR_NES: v = a != b; rule = eg_rule_id ("cprop.ne"); break;
-    case MIR_LT: case MIR_LTS: v = (int64_t) a < (int64_t) b; rule = eg_rule_id ("cprop.lt"); break;
-    case MIR_LE: case MIR_LES: v = (int64_t) a <= (int64_t) b; rule = eg_rule_id ("cprop.le"); break;
-    case MIR_GT: case MIR_GTS: v = (int64_t) a > (int64_t) b; rule = eg_rule_id ("cprop.gt"); break;
-    case MIR_GE: case MIR_GES: v = (int64_t) a >= (int64_t) b; rule = eg_rule_id ("cprop.ge"); break;
-    case MIR_ULT: case MIR_ULTS: v = a < b; rule = eg_rule_id ("cprop.ult"); break;
-    case MIR_ULE: case MIR_ULES: v = a <= b; rule = eg_rule_id ("cprop.ule"); break;
-    case MIR_UGT: case MIR_UGTS: v = a > b; rule = eg_rule_id ("cprop.ugt"); break;
-    case MIR_UGE: case MIR_UGES: v = a >= b; rule = eg_rule_id ("cprop.uge"); break;
-    default: break;
-    }
-    if (rule >= 0) {
-      rhs = eg_const (c, v, depth, rule);
+    const char *rname = NULL;
+    if (eg_is_add (n->op)) { v = a + b; rname = "add"; }
+    else if (eg_is_sub (n->op)) { v = a - b; rname = "sub"; }
+    else if (eg_is_mul (n->op)) { v = a * b; rname = "mul"; }
+    else if (eg_is_and (n->op)) { v = a & b; rname = "and"; }
+    else if (eg_is_or (n->op)) { v = a | b; rname = "or"; }
+    else if (eg_is_xor (n->op)) { v = a ^ b; rname = "xor"; }
+    else if (eg_is_shl (n->op)) { v = b < 64 ? a << b : 0; rname = "shl"; }
+    else if (eg_is_shr (n->op)) { v = b < 64 ? (uint64_t) ((int64_t) a >> b) : (a >> 63 ? ~0ULL : 0); rname = "shr"; }
+    else if (eg_is_ushr (n->op)) { v = b < 64 ? a >> b : 0; rname = "ushr"; }
+    else if (eg_eval_cmp (n->op, a, b) >= 0) { v = (uint64_t) eg_eval_cmp (n->op, a, b); rname = "icmp"; }
+    if (rname != NULL) {
+      rule = eg_rule_id ("cprop", rname);
+      rhs = eg_const_node (c, v, rule);
       subsume = 1;
       goto fire;
     }
   }
 
   /* ---- arithmetic.isle ---- */
-  if (y >= 0 && eg_is_const (c, y, &a)) {
-    if (a == 0 && (n->code == MIR_ADD || n->code == MIR_ADDS || n->code == MIR_SUB
-                   || n->code == MIR_SUBS || n->code == MIR_OR || n->code == MIR_ORS
-                   || n->code == MIR_XOR || n->code == MIR_XORS)) {
-      rhs = x; rule = eg_rule_id ("op.x_plus_zero"); subsume = 1; goto fire;
+  if (y >= 0 && eg_const_val (c, y, &a)) {
+    eg_stats.const_single++;
+    if (a == 0 && (eg_is_add (n->op) || eg_is_sub (n->op) || eg_is_or (n->op) || eg_is_xor (n->op))) {
+      rule = eg_rule_id ("arith", "x_op_zero"); rhs = x; subsume = 1; goto fire;
     }
-    if ((a == 1) && (n->code == MIR_MUL || n->code == MIR_MULS)) {
-      rhs = x; rule = eg_rule_id ("mul.one"); subsume = 1; goto fire;
+    if (a == 1 && eg_is_mul (n->op)) {
+      rule = eg_rule_id ("arith", "mul_one"); rhs = x; subsume = 1; goto fire;
     }
-    if (a == 0 && (n->code == MIR_MUL || n->code == MIR_MULS || n->code == MIR_AND
-                   || n->code == MIR_ANDS || n->code == MIR_LSH || n->code == MIR_LSHS
-                   || n->code == MIR_RSH || n->code == MIR_RSHS || n->code == MIR_URSH)) {
-      rhs = eg_const (c, 0, depth, eg_rule_id ("op.times_zero"));
-      rule = eg_rule_id ("op.times_zero"); subsume = 1; goto fire;
+    if (a == 0 && (eg_is_mul (n->op) || eg_is_and (n->op) || eg_is_shl (n->op) || eg_is_shr (n->op)
+                   || eg_is_ushr (n->op))) {
+      rule = eg_rule_id ("arith", "mul_zero");
+      rhs = eg_const_node (c, 0, rule); subsume = 1; goto fire;
     }
-    if (a == (uint64_t) -1 && (n->code == MIR_MUL || n->code == MIR_MULS)) {
-      int args2[EG_MAX_ARGS] = {x, -1, -1};
-      rhs = eg_build (c, MIR_NEG, 0, args2, 1, 0, -1, MIR_NON_VAR, NULL, depth,
-                      eg_rule_id ("mul.neg_one"));
-      rule = eg_rule_id ("mul.neg_one"); goto fire;
+
+
+  }
+  if (y >= 0 && x == y && (eg_is_sub (n->op) || eg_is_xor (n->op))) {
+    rule = eg_rule_id ("arith", "x_minus_x");
+    rhs = eg_const_node (c, 0, rule); subsume = 1; goto fire;
+  }
+  if (eg_is_neg (n->op)) {
+    eg_node_t *inner = eg_inner (c, x);
+    if (eg_is_neg (inner->op) && inner->nargs == 1) {
+      rule = eg_rule_id ("arith", "neg_neg"); rhs = inner->args[0]; subsume = 1; goto fire;
     }
   }
-  if (y >= 0 && x == y && (n->code == MIR_SUB || n->code == MIR_SUBS || n->code == MIR_XOR
-                           || n->code == MIR_XORS)) {
-    rhs = eg_const (c, 0, depth, eg_rule_id ("x.minus_x"));
-    rule = eg_rule_id ("x.minus_x"); subsume = 1; goto fire;
+  if (y >= 0) {
+    eg_node_t *nx = eg_inner (c, x), *ny = eg_inner (c, y);
+
+
+    (void) nx;
   }
-  if (n->code == MIR_NEG || n->code == MIR_NEGS) {
-    eg_node_t *inner = eg_node (c, eg_find (c, x));
-    if (inner->code == n->code && inner->nargs == 1) {
-      rhs = inner->args[0]; rule = eg_rule_id ("neg.neg"); subsume = 1; goto fire;
+
+  /* ---- bitops.isle ---- */
+  if (y >= 0 && eg_const_val (c, y, &a)) {
+    if (a == 0 && (eg_is_or (n->op) || eg_is_xor (n->op))) {
+      rule = eg_rule_id ("bitops", "or_xor_zero"); rhs = x; subsume = 1; goto fire;
+    }
+    if (a == 0 && eg_is_and (n->op)) {
+      rule = eg_rule_id ("bitops", "and_zero"); rhs = eg_const_node (c, 0, rule); subsume = 1; goto fire;
+    }
+    if (a == UINT64_MAX && eg_is_and (n->op)) {
+      rule = eg_rule_id ("bitops", "and_minus_one"); rhs = x; subsume = 1; goto fire;
     }
   }
-  /* ---- icmp.isle: identity comparisons ---- */
   if (y >= 0 && x == y) {
-    if (n->code == MIR_EQ || n->code == MIR_EQS || n->code == MIR_LE || n->code == MIR_LES
-        || n->code == MIR_GE || n->code == MIR_GES) {
-      rhs = eg_const (c, 1, depth, eg_rule_id ("icmp.self_true"));
-      rule = eg_rule_id ("icmp.self_true"); subsume = 1; goto fire;
+    if (eg_is_or (n->op) || eg_is_and (n->op)) {
+      rule = eg_rule_id ("bitops", "or_and_self"); rhs = x; subsume = 1; goto fire;
     }
-    if (n->code == MIR_NE || n->code == MIR_NES || n->code == MIR_LT || n->code == MIR_LTS
-        || n->code == MIR_GT || n->code == MIR_GTS) {
-      rhs = eg_const (c, 0, depth, eg_rule_id ("icmp.self_false"));
-      rule = eg_rule_id ("icmp.self_false"); subsume = 1; goto fire;
+    if (eg_is_xor (n->op)) {
+      rule = eg_rule_id ("bitops", "xor_self"); rhs = eg_const_node (c, 0, rule); subsume = 1; goto fire;
     }
   }
-  /* ---- shifts.isle: shift by zero and shift composition ---- */
-  if (y >= 0 && eg_is_const (c, y, &a) && a == 0
-      && (n->code == MIR_LSH || n->code == MIR_LSHS || n->code == MIR_RSH
-          || n->code == MIR_RSHS || n->code == MIR_URSH)) {
-    rhs = x; rule = eg_rule_id ("shift.by_zero"); subsume = 1; goto fire;
+  /* MIR has no NOT insn: bnot(x) is xor(x, -1).  bnot(bnot(x)) is x. */
+  if (y >= 0 && eg_const_val (c, y, &a) && a == UINT64_MAX) {
+    eg_node_t *inner = eg_inner (c, x);
+    uint64_t a2;
+    if (eg_is_xor (inner->op) && inner->nargs == 2
+        && eg_const_val (c, inner->args[1], &a2) && a2 == UINT64_MAX) {
+      rule = eg_rule_id ("bitops", "not_not"); rhs = inner->args[0]; subsume = 1; goto fire;
+    }
   }
-  if (y >= 0 && eg_is_const (c, y, &b)) {
-    eg_node_t *inner = eg_node (c, eg_find (c, x));
-    if ((n->code == MIR_LSH || n->code == MIR_LSHS)
-        && (inner->code == MIR_LSH || inner->code == MIR_LSHS) && inner->nargs == 2) {
-      uint64_t a2;
-      if (eg_is_const (c, inner->args[1], &a2) && a2 + b < 64) {
-        int args2[EG_MAX_ARGS] = {inner->args[0], -1, -1};
-        rhs = eg_build (c, n->code, 0, args2, 2, 0, -1, MIR_NON_VAR, NULL, depth,
-                        eg_rule_id ("shift.compose"));
-        /* NB: build with 2 args must be filled below; use a temp array */
-        (void) rhs;
-        rhs = -1; /* handled explicitly through a 2-arg node below */
-        {
-          int full[EG_MAX_ARGS];
-          full[0] = inner->args[0];
-          full[1] = eg_const (c, a2 + b, depth, eg_rule_id ("shift.compose"));
-          full[2] = -1;
-          rhs = eg_build (c, n->code, 0, full, 2, 0, -1, MIR_NON_VAR, NULL, depth,
-                          eg_rule_id ("shift.compose"));
-        }
-        rule = eg_rule_id ("shift.compose"); goto fire;
+
+  /* ---- icmp.isle: identity comparisons ---- */
+  if (y >= 0 && x == y && eg_eval_cmp (n->op, 0, 0) >= 0) {
+    int truth = eg_eval_cmp (n->op, 1, 0);
+    rule = eg_rule_id ("icmp", truth ? "self_true" : "self_false");
+    rhs = eg_const_node (c, (uint64_t) truth, rule); subsume = 1; goto fire;
+  }
+
+  /* ---- shifts.isle ---- */
+  if (y >= 0 && eg_const_val (c, y, &a)) {
+    if (a == 0 && (eg_is_shl (n->op) || eg_is_shr (n->op) || eg_is_ushr (n->op))) {
+      rule = eg_rule_id ("shifts", "shift_zero"); rhs = x; subsume = 1; goto fire;
+    }
+  }
+
+  /* ---- extends.isle: collapse redundant extend chains ---- */
+  if (eg_is_ext (n->op)) {
+    eg_node_t *inner = eg_inner (c, x);
+    if (inner->op == n->op && inner->nargs == 1) {
+      rule = eg_rule_id ("extends", "ext_idempotent"); rhs = x; subsume = 1; goto fire;
+    }
+  }
+
+  /* ---- remat.isle: ops with a constant argument are cheap to recompute ---- */
+  if (y >= 0 && (eg_const_val (c, x, NULL) || eg_const_val (c, y, NULL))) {
+    if (!eg_eval_cmp (n->op, 0, 0)) {
+      eg_stats.rule[eg_rule_id ("remat", "op_with_const")]++;
+      n->flags |= 2;
+    }
+  }
+
+fire:
+  if (rhs >= 0 && rule >= 0) eg_fire (c, id, rule, rhs, subsume);
+}
+
+/* --------------------------- extraction (DP) ---------------------------- */
+
+static void eg_extract (eg_ctx_t *c) {
+  size_t nn = VARR_LENGTH (eg_node_t, c->nodes);
+  if (nn == 0) return;
+  int *indeg = (int *) gen_malloc (c->gen, sizeof (int) * nn);
+  int *mhead = (int *) gen_malloc (c->gen, sizeof (int) * nn);
+  int *mnext = (int *) gen_malloc (c->gen, sizeof (int) * nn);
+  int *ehead = (int *) gen_malloc (c->gen, sizeof (int) * nn);
+  int *work = (int *) gen_malloc (c->gen, sizeof (int) * nn);
+  for (size_t i = 0; i < nn; i++) {
+    indeg[i] = 0; mhead[i] = -1; mnext[i] = -1; ehead[i] = -1; work[i] = -1;
+  }
+  /* Group members by eclass root. */
+  for (size_t i = 0; i < nn; i++) {
+    int r = eg_find (c, (int) i);
+    mnext[i] = mhead[r];
+    mhead[r] = (int) i;
+  }
+  /* Count dependency edges, then build them with one slot per edge (a node
+     with two operands in the same eclass needs two distinct slots). */
+  size_t nedges = 0;
+  for (size_t i = 0; i < nn; i++) {
+    eg_node_t *e = eg_node (c, (int) i);
+    int sr = eg_find (c, (int) i);
+    for (int j = 0; j < e->nargs; j++) {
+      int ar = eg_find (c, e->args[j]);
+      if (ar >= 0 && ar != sr) nedges++;
+    }
+  }
+  int *esr = (int *) gen_malloc (c->gen, sizeof (int) * (nedges ? nedges : 1));
+  int *enext = (int *) gen_malloc (c->gen, sizeof (int) * (nedges ? nedges : 1));
+  size_t k = 0;
+  for (size_t i = 0; i < nn; i++) {
+    eg_node_t *e = eg_node (c, (int) i);
+    int sr = eg_find (c, (int) i);
+    for (int j = 0; j < e->nargs; j++) {
+      int ar = eg_find (c, e->args[j]);
+      if (ar >= 0 && ar != sr) {
+        esr[k] = sr;
+        enext[k] = ehead[ar];
+        ehead[ar] = (int) k++;
+        indeg[sr]++;
       }
     }
   }
-  /* ---- extends.isle: collapse redundant extend chains ---- */
-  if ((n->code == MIR_EXT8 || n->code == MIR_EXT16 || n->code == MIR_EXT32
-       || n->code == MIR_UEXT8 || n->code == MIR_UEXT16 || n->code == MIR_UEXT32)) {
-    eg_node_t *inner = eg_node (c, eg_find (c, x));
-    if (inner->code == n->code && inner->nargs == 1) {
-      rhs = x; rule = eg_rule_id ("ext.idempotent"); subsume = 1; goto fire;
-    }
-    if ((n->code == MIR_EXT8 || n->code == MIR_UEXT8) && inner->nargs == 1
-        && (inner->code == MIR_EXT16 || inner->code == MIR_EXT32
-            || inner->code == MIR_UEXT16 || inner->code == MIR_UEXT32)) {
-      int args2[EG_MAX_ARGS] = {inner->args[0], -1, -1};
-      rhs = eg_build (c, n->code, 0, args2, 1, 0, -1, MIR_NON_VAR, NULL, depth,
-                      eg_rule_id ("ext.narrow"));
-      rule = eg_rule_id ("ext.narrow"); goto fire;
-    }
-  }
-  /* ---- bitops.isle: De Morgan (both directions are cost-neutral; we take
-     the form with fewer NOT nodes when the inner op is already negated) ---- */
-  if (n->code == MIR_OR || n->code == MIR_ORS || n->code == MIR_AND || n->code == MIR_ANDS) {
-    eg_node_t *nx = eg_node (c, eg_find (c, x)), *ny = eg_node (c, eg_find (c, y));
-    if (nx->code == MIR_XOR && nx->nargs == 2 && eg_is_const (c, nx->args[1], &a)
-        && a == UINT64_MAX && ny->code == MIR_XOR && ny->nargs == 2
-        && eg_is_const (c, ny->args[1], &b) && b == UINT64_MAX) {
-      int inner[EG_MAX_ARGS] = {nx->args[0], ny->args[0], -1};
-      int notargs[EG_MAX_ARGS];
-      int andnode = eg_build (c, n->code == MIR_OR || n->code == MIR_ORS ? MIR_AND : MIR_OR,
-                              0, inner, 2, 0, -1, MIR_NON_VAR, NULL, depth,
-                              eg_rule_id ("bit.demorgan"));
-      MIR_insn_code_t inv = n->code == MIR_OR || n->code == MIR_ORS ? MIR_XOR : MIR_XOR;
-      (void) inv;
-      notargs[0] = andnode; notargs[1] = eg_const (c, UINT64_MAX, depth, eg_rule_id ("bit.demorgan"));
-      notargs[2] = -1;
-      rhs = eg_build (c, MIR_XOR, 0, notargs, 2, 0, -1, MIR_NON_VAR, NULL, depth,
-                      eg_rule_id ("bit.demorgan"));
-      rule = eg_rule_id ("bit.demorgan"); goto fire;
-    }
-  }
+  size_t nwork = 0;
+  for (size_t i = 0; i < nn; i++)
+    if (mhead[i] >= 0 && indeg[i] == 0) work[nwork++] = (int) i;
 
-  return;
-
-fire:
-  if (rhs < 0) return;
-  eg_stats.rewrites++;
-  eg_stats.rule[rule]++;
-  if (c->env_stats && eg_stats.rewrites <= 16)
-    fprintf (stderr, "AIWN_EG_RULE %s node=%d orig=%d\n", eg_rule_names[rule], id, eg_node (c, id)->orig);
-  if (subsume) {
-    eg_stats.subsumes++;
-    eg_node (c, id)->subsume = 1;
+  while (nwork != 0) {
+    int r = work[--nwork];
+    uint32_t best_cost = UINT32_MAX;
+    int best = -1;
+    int subsumed = eg_node (c, r)->flags & EG_F_SUBSUMED;
+    for (int eid = mhead[r]; eid >= 0; eid = mnext[eid]) {
+      eg_node_t *e = eg_node (c, eid);
+      uint32_t cost = eg_op_cost (e->op);
+      for (int j = 0; j < e->nargs; j++) {
+        int ar = eg_find (c, e->args[j]);
+        uint32_t ac = ar >= 0 ? eg_node (c, ar)->best_cost : UINT32_MAX;
+        cost = cost + (ac == UINT32_MAX ? 1000 : ac);
+      }
+      e->cost = cost;
+      int eligible = !subsumed || !(e->flags & EG_F_ORIGINAL);
+      if (eligible && (cost < best_cost || (cost == best_cost && eid > best))) {
+        best_cost = cost; best = eid;
+      }
+    }
+    if (best >= 0 && best != r) eg_stats.cost_improved++;
+    eg_node (c, r)->best_cost = best_cost;
+    eg_node (c, r)->best = best;
+    if (best < 0) {
+      eg_node (c, r)->best = mhead[r];
+      eg_node (c, r)->best_cost = eg_node (c, mhead[r])->cost;
+    }
+    for (int ei = ehead[r]; ei >= 0; ei = enext[ei]) {
+      int sr = esr[ei];
+      if (--indeg[sr] == 0) work[nwork++] = sr;
+    }
   }
-  eg_union (c, id, rhs);
-  (void) noargs;
+  for (size_t i = 0; i < nn; i++) {
+    if (mhead[i] < 0 || eg_node (c, (int) i)->best >= 0) continue;
+    eg_node (c, (int) i)->best = mhead[i];
+    eg_node (c, (int) i)->best_cost = eg_node (c, mhead[i])->cost;
+  }
+  gen_free (c->gen, enext);
+  gen_free (c->gen, esr);
+  gen_free (c->gen, work);
+  gen_free (c->gen, ehead);
+  gen_free (c->gen, mnext);
+  gen_free (c->gen, mhead);
+  gen_free (c->gen, indeg);
 }
 
-/* ------------------------- div-by-constant magic -------------------------- */
+/* ----------------------------- elaboration ------------------------------ */
 
-/* AIWN: faithful port of Cranelift opts/div_const.rs magic_u32/u64. */
-typedef struct { uint64_t mul_by; int do_add; int shift_by; } eg_magic_t;
-
-static eg_magic_t eg_magic_u (uint64_t d, int bits) {
-  eg_magic_t m = {0, 0, 0};
-  uint64_t allones = bits == 32 ? 0xffffffffULL : UINT64_MAX;
-  uint64_t highbit = bits == 32 ? 0x80000000ULL : 0x8000000000000000ULL;
-  uint64_t nc = allones - ((uint64_t) (-(int64_t) d) % d);
-  uint64_t q1 = highbit / nc, r1 = highbit - q1 * nc;
-  uint64_t q2 = (highbit - 1) / d, r2 = (highbit - 1) - q2 * d;
-  int p = bits - 1;
-  for (;;) {
-    p++;
-    if (r1 >= nc - r1) { q1 = 2 * q1 + 1; r1 = 2 * r1 - nc; }
-    else { q1 = 2 * q1; r1 = 2 * r1; }
-    if (r2 + 1 >= d - r2) { if (q2 >= highbit - 1) m.do_add = 1; q2 = 2 * q2 + 1;
-                            r2 = 2 * r2 + 1 - d; }
-    else { if (q2 >= highbit) m.do_add = 1; q2 = 2 * q2; r2 = 2 * r2 + 1; }
-    uint64_t delta = d - 1 - r2;
-    if (!(p < 2 * bits && (q1 < delta || (q1 == delta && r1 == 0)))) break;
-  }
-  m.mul_by = q2 + 1;
-  m.shift_by = p - bits;
-  return m;
+static eg_elab_key_t eg_elab_key (int root, int scope_bb) {
+  eg_elab_key_t k = {root, scope_bb};
+  return k;
 }
 
-/* --------------------------- extraction ---------------------------------- */
-
-static void eg_extract (eg_ctx_t *c) {
-  size_t n = VARR_LENGTH (eg_node_t, c->nodes);
-  for (size_t i = 0; i < n; i++) {
-    eg_node_t *nd = eg_node (c, i);
-    int r = eg_find (c, (int) i);
-    if (r != (int) i) continue;
-    if (nd->subsume) {
-      /* a subsuming enode erases every other member of its class */
-      eg_node_t *sub = nd;
-      for (int j = 0; j < EG_MAX_ARGS; j++) {} /* no-op: keep compiler quiet */
-      nd->best_cost = 0;
-      nd->best = (int) i;
-      continue;
-    }
-    uint32_t cost = eg_op_cost (nd->code, nd->kind);
-    for (int j = 0; j < nd->nargs; j++) {
-      int ar = eg_find (c, nd->args[j]);
-      uint32_t ac = eg_node (c, ar)->best_cost;
-      cost += ac == UINT32_MAX ? 1000 : ac;
-    }
-    nd->cost = cost;
-    if (cost < nd->best_cost) { nd->best_cost = cost; nd->best = (int) i; }
-  }
-  for (size_t i = 0; i < n; i++) {
-    eg_node_t *nd = eg_node (c, i);
-    if (nd->subsume) continue;
-    int r = eg_find (c, (int) i);
-    eg_node_t *root = eg_node (c, r);
-    if (nd->best >= 0 && (uint32_t) nd->best_cost < root->best_cost && nd->best != r) {
-      /* AIWN: record the improvement on the root so extraction of users sees
-         the cheapest form (DP over the acyclic graph). */
-      root->best_cost = nd->best_cost;
-      root->best = nd->best;
-    }
-  }
-  for (size_t i = 0; i < n; i++) {
-    eg_node_t *orig = eg_node (c, i);
-    if (!orig->original) continue;
-    int r = eg_find (c, (int) i);
-    eg_node_t *root = eg_node (c, r);
-    if (root->best >= 0 && root->best != (int) i && eg_node (c, root->best)->best_cost < orig->cost) {
-      eg_stats.cost_improved++;
-    }
-  }
+static int eg_ctx_dump_term;
+static int eg_term_insn_p (MIR_insn_t insn) {
+  int r = MIR_any_branch_code_p (insn->code) || insn->code == MIR_RET || insn->code == MIR_JRET
+          || insn->code == MIR_SWITCH;
+  if (r && eg_ctx_dump_term)
+    fprintf (stderr, "AIWN_EG_TERM code=%d\n", (int) insn->code);
+  return r;
 }
 
-/* -------------------------- elaboration helpers -------------------------- */
-
-static MIR_op_t eg_imm_op (eg_ctx_t *c, uint64_t v) {
-  (void) c;
-  return MIR_new_int_op (nullptr, (int64_t) v);
+static bb_insn_t eg_insert_point (bb_t bb) {
+  /* Always insert before the first branch so the branch group stays last. */
+  for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;
+       bi = DLIST_NEXT (bb_insn_t, bi))
+    if (bi->insn != NULL && eg_term_insn_p (bi->insn)) return bi;
+  return NULL;
 }
 
-static MIR_op_t eg_reg_op (MIR_reg_t r) { return MIR_new_reg_op (nullptr, r); }
+static MIR_insn_code_t eg_move_code (MIR_type_t t) {
+  return t == MIR_T_F ? MIR_FMOV : t == MIR_T_D ? MIR_DMOV : t == MIR_T_LD ? MIR_LDMOV : MIR_MOV;
+}
 
-static void eg_add_ssa_input (eg_ctx_t *c, bb_insn_t bi, MIR_op_t *op, int op_num) {
-  if (op->mode != MIR_OP_VAR || op->u.var <= MAX_HARD_REG) return;
-  bb_insn_t def = c->reg2def[op->u.var];
-  if (def == NULL) return;
-  int def_op = c->reg2def_op[op->u.var];
-  if (op_num == 0) return;
+static int eg_def_op (eg_ctx_t *c, MIR_reg_t reg) {
+  return reg > MAX_HARD_REG && reg < (MIR_reg_t) c->nregs ? c->reg2def_op[reg] : 0;
+}
+
+/* Insert an insn+bb_insn before `before` in `bb`, keeping the global MIR
+   insn list and the per-block list in the same order.  `move_p` is TRUE when
+   the insn is already linked into the function's insn list. */
+static void eg_place_insn (eg_ctx_t *c, bb_t bb, bb_insn_t before, MIR_insn_t insn, bb_insn_t bi,
+                           int move_p) {
+  MIR_insn_t mbefore = before != NULL ? before->insn : NULL;
+  if (move_p) DLIST_REMOVE (MIR_insn_t, c->gen->curr_func_item->u.func->insns, insn);
+  if (mbefore != NULL) {
+    MIR_insert_insn_before (c->ctx, c->gen->curr_func_item, mbefore, insn);
+    DLIST_INSERT_BEFORE (bb_insn_t, bb->bb_insns, before, bi);
+  } else {
+    MIR_append_insn (c->ctx, c->gen->curr_func_item, insn);
+    DLIST_APPEND (bb_insn_t, bb->bb_insns, bi);
+  }
+  bi->bb = bb;
+  insn->data = bi;
+}
+
+static void eg_rewire_input (eg_ctx_t *c, bb_insn_t use, int op_num, MIR_op_t newop,
+                             bb_insn_t def, int def_op) {
+  MIR_op_t *op = &use->insn->ops[op_num];
+  if (op->data != NULL) remove_ssa_edge (c->gen, (ssa_edge_t) op->data);
+  *op = newop;
   op->data = NULL;
-  add_ssa_edge (gen_ctx_global_for_eg, def, def_op, bi, op_num);
+  if (newop.mode == MIR_OP_VAR && c->dump_on)
+    fprintf (stderr, "AIWN_EG_REWIRE use=%u op=%d var=%u def=%p\n", use->index, op_num,
+             (unsigned) newop.u.var, (void *) def);
+  if (def != NULL && newop.mode == MIR_OP_VAR && newop.u.var > MAX_HARD_REG)
+    add_ssa_edge (c->gen, def, def_op, use, op_num);
 }
 
-/* AIWN: materialize one enode into the CFG just before `before`, returning
-   an operand (register or immediate).  Constants become immediates: that is
-   rematerialization, so no register is burned to hold them. */
-static MIR_op_t eg_materialize (eg_ctx_t *c, int id, bb_insn_t before, bb_t bb, int depth) {
-  if (depth > 16) return eg_imm_op (c, 0);
-  int r = eg_find (c, id);
-  eg_node_t *n = eg_node (c, r);
-  if (n->kind == 1) {
-    eg_stats.remats++;
-    return eg_imm_op (c, n->imm);
+/* Hash-consing deduplicated a lifted insn: redirect all uses of its result
+   to the surviving definition and delete the duplicate insn.  This is MIR's
+   own redirect_def/change_ssa_edge_list_def protocol, without a copy insn. */
+static void eg_alias_def (eg_ctx_t *c, bb_insn_t old_bi, bb_insn_t new_bi) {
+  MIR_insn_t old = old_bi->insn, nw = new_bi->insn;
+  if (c->dump_on)
+    fprintf (stderr, "AIWN_EG_ALIAS old=%u new=%u oldbb=%lu newbb=%lu\n", old_bi->index,
+             new_bi->index, (unsigned long) old_bi->bb->index, (unsigned long) new_bi->bb->index);
+  ssa_edge_t list = (ssa_edge_t) old->ops[0].data;
+
+  old->ops[0].data = NULL;
+  if (list != NULL) {
+    ssa_edge_t tail = list;
+    while (tail->next_use != NULL) tail = tail->next_use;
+    tail->next_use = (ssa_edge_t) nw->ops[0].data;
+    if (tail->next_use != NULL) tail->next_use->prev_use = tail;
+    nw->ops[0].data = list;
+    MIR_reg_t ov = old->ops[0].u.var, nv = nw->ops[0].u.var;
+    for (ssa_edge_t se = list; se != NULL; se = se->next_use) {
+      se->def = new_bi;
+      se->def_op_num = 0;
+      MIR_op_t *u = &se->use->insn->ops[se->use_op_num];
+      if (u->mode == MIR_OP_VAR && u->u.var == ov) u->u.var = nv;
+      else if (u->mode == MIR_OP_VAR_MEM) {
+        if (u->u.var_mem.base == ov) u->u.var_mem.base = nv;
+        if (u->u.var_mem.index == ov) u->u.var_mem.index = nv;
+      }
+    }
+    eg_stats.deduped++;
   }
-  int chosen = n->best >= 0 ? n->best : r;
-  n = eg_node (c, chosen);
-  if (n->original && eg_find (c, chosen) == chosen) {
-    /* AIWN: reuse the defining instruction only when it dominates this use. */
-    if (c->bb_depth[n->avail] <= c->bb_depth[bb->index]) {
-      MIR_reg_t reg = n->reg;
-      if (reg != MIR_NON_VAR) return eg_reg_op (reg);
+  /* Leave the duplicate as a dead MOV in the CFG instead of freeing it here:
+     MIR's own DCE is the only pass that safely retires SSA definitions. */
+  /* Drop any input SSA edges of the duplicate before turning it into a
+     constant MOV; otherwise they dangle on the surviving def's use list. */
+  for (size_t j = 1; j < old->nops; j++)
+    if (old->ops[j].data != NULL) remove_ssa_edge (c->gen, (ssa_edge_t) old->ops[j].data);
+  old->code = MIR_MOV;
+  old->nops = 2;
+  old->ops[1] = MIR_new_int_op (c->ctx, 0);
+  old->ops[1].data = NULL;
+}
+
+static const char *eg_fn_name (eg_ctx_t *c) {
+  return MIR_item_name (c->ctx, c->gen->curr_func_item);
+}
+
+static void eg_elab_record (eg_ctx_t *c, int root, bb_t scope, eg_elab_el_t val) {
+  (*c->elab)[eg_elab_key (root, (int) scope->index)] = val;
+}
+
+static int eg_elab_lookup (eg_ctx_t *c, int root, bb_t cur, eg_elab_el_t *out) {
+  for (bb_t b = cur; b != NULL;) {
+    eg_elab_key_t key = eg_elab_key (root, (int) b->index);
+    auto it = c->elab->find (key);
+    if (it != c->elab->end ()) {
+      *out = it->second;
+      eg_stats.scope_hits++;
+      return TRUE;
+    }
+    int p = c->idom[b->index];
+    b = p >= 0 ? c->bbs[p] : NULL;
+  }
+  eg_stats.scope_misses++;
+  return FALSE;
+}
+
+static int eg_loop_contains (loop_node_t outer, loop_node_t inner) {
+  for (loop_node_t l = inner; l != NULL; l = l->parent)
+    if (l == outer) return TRUE;
+  return FALSE;
+}
+
+/* Choose a block to place a node in: the current block, or a loop preheader
+   when every elaborated operand is outside that loop (LICM). */
+static bb_t eg_hoist_block (eg_ctx_t *c, bb_t cur, const eg_elab_el_t *args, int nargs) {
+  bb_t chosen = cur;
+  loop_node_t loop = cur->loop_node;
+  while (loop != NULL && loop != c->gen->curr_cfg->root_loop_node) {
+    int invariant = TRUE;
+    for (int i = 0; i < nargs; i++) {
+      bb_t ab = args[i].bb;
+      if (ab != NULL && ab->loop_node != NULL && eg_loop_contains (loop, ab->loop_node)) {
+        invariant = FALSE;
+        break;
+      }
+    }
+    if (!invariant) break;
+    loop_node_t pre = loop->u.preheader;
+    if (pre != NULL && pre->bb != NULL) chosen = pre->bb;
+    loop = loop->parent;
+  }
+  if (chosen != cur) eg_stats.hoisted++;
+  return chosen;
+}
+
+static eg_elab_el_t eg_elaborate (eg_ctx_t *c, int id, bb_insn_t before, bb_t cur, bb_t scope,
+                               int depth);
+
+static eg_elab_el_t eg_materialize_const (eg_ctx_t *c, uint64_t val, bb_insn_t before, bb_t cur);
+static eg_elab_el_t eg_arg_value (eg_ctx_t *c, eg_elab_el_t av, bb_insn_t before, bb_t cur);
+
+/* Clone an original pure insn into a new register (needed when the original
+   is placed in a block that does not dominate the current use). */
+static eg_elab_el_t eg_clone_original (eg_ctx_t *c, int eid, bb_insn_t before, bb_t cur,
+                                    bb_t scope, int depth) {
+  eg_node_t *n = eg_node (c, eid);
+  MIR_insn_t old_insn = n->bi->insn;
+  eg_elab_el_t args[EG_MAX_ARGS];
+  int nargs = 0;
+  MIR_op_t ops[EG_MAX_ARGS + 1];
+  MIR_reg_t dst = gen_new_temp_reg (c->gen, n->type, c->func);
+  ops[0] = eg_var_op (c, dst);
+  for (size_t j = 1; j < old_insn->nops && nargs < EG_MAX_ARGS; j++) {
+    MIR_op_t *op = &old_insn->ops[j];
+    if (op->mode == MIR_OP_VAR && j - 1 < (size_t) n->nargs) {
+      int aid = n->args[j - 1];
+      args[nargs] = eg_arg_value (c, eg_elaborate (c, aid, before, cur, scope, depth + 1),
+                                  before, cur);
+      ops[nargs + 1] = eg_var_op (c, args[nargs].reg);
+      nargs++;
+    } else if (op->mode == MIR_OP_INT || op->mode == MIR_OP_UINT) {
+      uint64_t cv = op->mode == MIR_OP_UINT ? op->u.u : (uint64_t) op->u.i;
+      args[nargs] = eg_materialize_const (c, cv, before, cur);
+      ops[nargs + 1] = eg_var_op (c, args[nargs].reg);
+      nargs++;
     }
   }
-  MIR_op_t ops[4];
-  ops[0] = MIR_new_reg_op (nullptr, gen_new_temp_reg (gen_ctx_global_for_eg, MIR_T_I64,
-                                                      curr_func_item->u.func));
-  for (int i = 0; i < n->nargs; i++)
-    ops[i + 1] = eg_materialize (c, n->args[i], before, bb, depth + 1);
-  MIR_insn_t ins = MIR_new_insn_arr (c->ctx, n->code, (size_t) (n->nargs + 1), ops);
-  MIR_insert_insn_before (c->ctx, curr_func_item, before->insn, ins);
-  bb_insn_t bi = add_new_bb_insn (gen_ctx_global_for_eg, ins, bb, FALSE);
-  for (int i = 0; i < n->nargs; i++) eg_add_ssa_input (c, bi, &ops[i + 1], i + 1);
+  bb_t target = eg_hoist_block (c, cur, args, nargs);
+  bb_insn_t at = target == cur ? before : eg_insert_point (target);
+  MIR_insn_t insn = MIR_new_insn_arr (c->ctx, old_insn->code, (size_t) nargs + 1, ops);
+  bb_insn_t bi = create_bb_insn (c->gen, insn, target);
+  eg_place_insn (c, target, at, insn, bi, FALSE);
+  for (int j = 0; j < nargs; j++)
+    if (args[j].bi != NULL && args[j].reg > MAX_HARD_REG)
+      add_ssa_edge (c->gen, args[j].bi, eg_def_op (c, args[j].reg), bi, j + 1);
   VARR_PUSH (bb_insn_t, c->emitted, bi);
-  return eg_reg_op (ops[0].u.var);
+  eg_stats.clones++;
+  eg_elab_el_t res = {dst, bi, target, 0, 0};
+  eg_elab_record (c, eg_find (c, eid), target == cur ? scope : target, res);
+  return res;
 }
 
-/* ------------------------ alias / memory handling ------------------------ */
+/* Rematerialize a constant as a MOV into a fresh register.  MIR's later
+   passes (notably copy_prop/transform_mul_div) assume every VAR operand has
+   an SSA edge to a def, so we never splice raw immediates into pure insns. */
+static eg_elab_el_t eg_materialize_const (eg_ctx_t *c, uint64_t val, bb_insn_t before, bb_t cur) {
+  uint64_t key = (val << 8) | ((uint64_t) cur->index & 0xff);
+  auto it = c->const_copies->find (key);
+  if (it != c->const_copies->end ()) return it->second;
+  MIR_reg_t dst = gen_new_temp_reg (c->gen, MIR_T_I64, c->func);
+  MIR_op_t ops[2] = {eg_var_op (c, dst), MIR_new_uint_op (c->ctx, val)};
+  MIR_insn_t insn = MIR_new_insn_arr (c->ctx, MIR_MOV, 2, ops);
+  bb_insn_t bi = create_bb_insn (c->gen, insn, cur);
+  bb_insn_t at = before != NULL && before->bb == cur ? before : eg_insert_point (cur);
+  eg_place_insn (c, cur, at, insn, bi, FALSE);
+  VARR_PUSH (bb_insn_t, c->emitted, bi);
+  eg_stats.remats++;
+  eg_elab_el_t res = {dst, bi, cur, 0, val};
+  (*c->const_copies)[key] = res;
+  return res;
+}
+
+static eg_elab_el_t eg_arg_value (eg_ctx_t *c, eg_elab_el_t av, bb_insn_t before, bb_t cur) {
+  if (av.is_const) return eg_materialize_const (c, av.imm, before, cur);
+  return av;
+}
+
+/* Reuse or re-create the defining instruction of an original enode. */
+static eg_elab_el_t eg_place_original (eg_ctx_t *c, int eid, bb_insn_t before, bb_t cur,
+                                    bb_t scope, int depth) {
+  eg_node_t *n = eg_node (c, eid);
+  if (n->flags & EG_F_PLACED) {
+    eg_elab_el_t res = {n->reg, n->bi, n->bb, 0, 0};
+    if (eg_dominates (c, (int) n->bb->index, (int) cur->index)) return res;
+    return eg_clone_original (c, eid, before, cur, scope, depth);
+  }
+  if (!eg_dominates (c, (int) n->bb->index, (int) cur->index))
+    return eg_clone_original (c, eid, before, cur, scope, depth);
+  bb_insn_t bi = n->bi;
+  MIR_insn_t insn = bi->insn;
+  /* Mark as placed *before* rewriting operands: a nested demand of the same
+     eclass must not recurse back into this insn. */
+  n->flags |= EG_F_PLACED;
+  /* Place just before the demanding insn when it is in the original block;
+     this preserves the SSA use-before-def order of the skeleton. */
+  bb_t place_bb = n->bb;
+  bb_insn_t place_before = before != NULL && before->bb == place_bb
+                               ? before : eg_insert_point (place_bb);
+  for (int j = 1; j < (int) insn->nops; j++) {
+    MIR_op_t *op = &insn->ops[j];
+    if (op->mode != MIR_OP_VAR || op->u.var <= MAX_HARD_REG || op->u.var >= (MIR_reg_t) c->nregs)
+      continue;
+    int aid = c->reg2node[op->u.var];
+    if (aid < 0) continue;
+    eg_elab_el_t av = eg_arg_value (
+        c, eg_elaborate (c, aid, place_before, place_bb, place_bb, depth + 1), place_before,
+        place_bb);
+    if (av.reg != op->u.var)
+      eg_rewire_input (c, bi, j, eg_var_op (c, av.reg), av.bi, eg_def_op (c, av.reg));
+  }
+  if (c->dump_on)
+    fprintf (stderr, "AIWN_EG_PLACE eid=%d bi=%u before=%u bb=%lu\n", eid, bi->index,
+             place_before != NULL ? place_before->index : 0, (unsigned long) place_bb->index);
+  eg_place_insn (c, place_bb, place_before, insn, bi, TRUE);
+  eg_elab_el_t res = {n->reg, bi, place_bb, 0, 0};
+  eg_elab_record (c, eg_find (c, eid), scope, res);
+  return res;
+}
+
+/* Apply a rewrite in place: reuse the original instruction's destination
+   register instead of allocating a fresh MIR register per rewrite. */
+static eg_elab_el_t eg_rewrite_original (eg_ctx_t *c, int oeid, int eid, bb_insn_t before,
+                                        bb_t cur, bb_t scope, int depth) {
+  eg_node_t *orig = eg_node (c, oeid), *bestn = eg_node (c, eid);
+  bb_insn_t bi = orig->bi;
+  MIR_insn_t insn = bi->insn;
+  orig->flags |= EG_F_PLACED;
+  bb_t place_bb = orig->bb;
+  bb_insn_t place_before = before != NULL && before->bb == place_bb ? before
+                                                                    : eg_insert_point (place_bb);
+  MIR_op_t ops[EG_MAX_ARGS + 1];
+  eg_elab_el_t args[EG_MAX_ARGS];
+  ops[0] = insn->ops[0];
+  int nargs = 0;
+  for (int j = 0; j < bestn->nargs && j < EG_MAX_ARGS; j++) {
+    args[nargs] = eg_arg_value (
+        c, eg_elaborate (c, bestn->args[j], place_before, place_bb, place_bb, depth + 1),
+        place_before, place_bb);
+    ops[j + 1] = eg_var_op (c, args[nargs].reg);
+    nargs++;
+    eg_stats.applied++;
+  }
+  for (size_t j = 1; j < insn->nops; j++)
+    if (insn->ops[j].data != NULL) remove_ssa_edge (c->gen, (ssa_edge_t) insn->ops[j].data);
+  insn->code = bestn->op;
+  insn->nops = (unsigned) (nargs + 1);
+  for (int j = 0; j <= nargs; j++) {
+    insn->ops[j] = ops[j];
+    insn->ops[j].data = NULL;
+  }
+  eg_place_insn (c, place_bb, place_before, insn, bi, TRUE);
+  for (int j = 0; j < nargs; j++)
+    if (args[j].bi != NULL)
+      add_ssa_edge (c->gen, args[j].bi, eg_def_op (c, args[j].reg), bi, j + 1);
+  eg_elab_el_t res = {orig->reg, bi, place_bb, 0, 0};
+  eg_elab_record (c, eg_find (c, oeid), scope, res);
+  return res;
+}
+
+/* Materialize a synthetic (rewrite-created) enode into the CFG. */
+static eg_elab_el_t eg_place_new (eg_ctx_t *c, int eid, bb_insn_t before, bb_t cur, bb_t scope,
+                               int depth) {
+  eg_node_t *n = eg_node (c, eid);
+  eg_elab_el_t args[EG_MAX_ARGS];
+  int nargs = 0;
+  MIR_op_t ops[EG_MAX_ARGS + 1];
+  MIR_type_t type = n->type != MIR_T_UNDEF ? n->type : MIR_T_I64;
+  MIR_reg_t dst = gen_new_temp_reg (c->gen, type, c->func);
+  ops[0] = eg_var_op (c, dst);
+  for (int j = 0; j < n->nargs && j < EG_MAX_ARGS; j++) {
+    eg_elab_el_t av = eg_arg_value (c, eg_elaborate (c, n->args[j], before, cur, scope, depth + 1),
+                                   before, cur);
+    args[nargs] = av;
+    ops[j + 1] = eg_var_op (c, av.reg);
+    nargs++;
+  }
+  bb_t target = eg_hoist_block (c, cur, args, nargs);
+  bb_insn_t at = target == cur ? before : eg_insert_point (target);
+  MIR_insn_t insn = MIR_new_insn_arr (c->ctx, n->op, (size_t) nargs + 1, ops);
+  bb_insn_t bi = create_bb_insn (c->gen, insn, target);
+  eg_place_insn (c, target, at, insn, bi, FALSE);
+  for (int j = 0; j < nargs; j++)
+    if (args[j].bi != NULL && args[j].reg > MAX_HARD_REG)
+      add_ssa_edge (c->gen, args[j].bi, eg_def_op (c, args[j].reg), bi, j + 1);
+  VARR_PUSH (bb_insn_t, c->emitted, bi);
+  eg_stats.clones++;
+  eg_elab_el_t res = {dst, bi, target, 0, 0};
+  eg_elab_record (c, eg_find (c, eid), target == cur ? scope : target, res);
+  return res;
+}
+
+static eg_elab_el_t eg_elaborate (eg_ctx_t *c, int id, bb_insn_t before, bb_t cur, bb_t scope,
+                               int depth) {
+  if (depth > 24) {
+    eg_stats.rewrite_depth_hit++;
+    return eg_elab_el_t {MIR_NON_VAR, NULL, cur, 1, 0};
+  }
+  int r = eg_find (c, id);
+  if (r < 0) return eg_elab_el_t {MIR_NON_VAR, NULL, cur, 1, 0};
+  eg_elab_el_t found;
+  if (eg_elab_lookup (c, r, cur, &found)) return found;
+  eg_node_t *root = eg_node (c, r);
+  if (c->dump_on)
+    fprintf (stderr, "AIWN_EG_ELAB id=%d root=%d kind=%d best=%d\n", id, r, root->kind,
+             root->best);
+  if (root->kind == EG_K_CONST) {
+    if (root->origin_bi != NULL && root->origin_bb != NULL
+        && eg_dominates (c, (int) root->origin_bb->index, (int) cur->index)) {
+      eg_elab_el_t res = root->origin_eid >= 0
+                             ? eg_place_original (c, root->origin_eid, before, cur, scope, depth)
+                             : eg_elab_el_t {root->origin_reg, root->origin_bi, root->origin_bb, 0,
+                                             root->imm};
+      eg_elab_record (c, r, scope, res);
+      return res;
+    }
+    eg_stats.remats++;
+    return eg_elab_el_t {MIR_NON_VAR, NULL, cur, 1, root->imm};
+  }
+  if (root->kind == EG_K_ROOT) {
+    bb_insn_t def = root->reg > MAX_HARD_REG && root->reg < (MIR_reg_t) c->nregs
+                        ? c->reg2def[root->reg] : NULL;
+    eg_elab_el_t res = {root->reg, def, root->bb, 0, 0};
+    eg_elab_record (c, r, scope, res);
+    return res;
+  }
+  int best = root->best >= 0 ? root->best : r;
+  eg_node_t *n = eg_node (c, best);
+  if (n->kind == EG_K_CONST) {
+    if (n->origin_bi != NULL && n->origin_bb != NULL
+        && eg_dominates (c, (int) n->origin_bb->index, (int) cur->index)) {
+      eg_elab_el_t res = n->origin_eid >= 0
+                             ? eg_place_original (c, n->origin_eid, before, cur, scope, depth)
+                             : eg_elab_el_t {n->origin_reg, n->origin_bi, n->origin_bb, 0, n->imm};
+      eg_elab_record (c, r, scope, res);
+      return res;
+    }
+    eg_stats.remats++;
+    return eg_elab_el_t {MIR_NON_VAR, NULL, cur, 1, n->imm};
+  }
+  if (n->kind == EG_K_ROOT) {
+    /* A skeleton value is usable only where its def dominates the use. */
+    if (n->bb != NULL && !eg_dominates (c, (int) n->bb->index, (int) cur->index) && id != best) {
+      eg_node_t *orig = eg_node (c, id);
+      if (orig->flags & EG_F_ORIGINAL)
+        return eg_place_original (c, id, before, cur, scope, depth);
+    }
+    return eg_elaborate (c, best, before, cur, scope, depth + 1);
+  }
+  if (n->flags & EG_F_ORIGINAL) {
+    eg_elab_el_t res = eg_place_original (c, best, before, cur, scope, depth);
+    eg_elab_record (c, r, scope, res);
+    return res;
+  }
+  return eg_place_new (c, best, before, cur, scope, depth);
+}
+
+/* ---------------------------- alias / memory ---------------------------- */
 
 typedef struct {
   MIR_reg_t base, index;
   MIR_disp_t disp;
-  uint32_t alias, nonalias;
+  MIR_alias_t alias, nonalias;
   MIR_reg_t val;
+  bb_insn_t val_insn;
+  MIR_op_t val_op;
   int valid;
 } eg_mem_rec_t;
 
 static void eg_alias_pass (eg_ctx_t *c) {
   eg_mem_rec_t recs[64];
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
+  for (bb_t bb = DLIST_HEAD (bb_t, c->gen->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb)) {
     int nrec = 0;
     for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;
          bi = DLIST_NEXT (bb_insn_t, bi)) {
       MIR_insn_t insn = bi->insn;
       MIR_op_t *mem = NULL;
       int store_p = 0;
-      if (aiwn_side_effect_insn_p (insn) || MIR_call_code_p (insn->code)) {
+      if (aiwn_opaque_insn_p (insn->code) || MIR_call_code_p (insn->code)) {
         for (int i = 0; i < nrec; i++) recs[i].valid = 0;
         eg_stats.clobbers++;
         continue;
@@ -595,180 +1182,660 @@ static void eg_alias_pass (eg_ctx_t *c) {
           r->base = mem->u.var_mem.base; r->index = mem->u.var_mem.index;
           r->disp = mem->u.var_mem.disp; r->alias = mem->u.var_mem.alias;
           r->nonalias = mem->u.var_mem.nonalias;
-          r->val = insn->nops > 1 ? (insn->ops[1].mode == MIR_OP_VAR ? insn->ops[1].u.var
-                                                                     : MIR_NON_VAR)
-                                  : MIR_NON_VAR;
+          r->val = MIR_NON_VAR;
+          r->val_insn = NULL;
+          int def_p = 0;
+          MIR_insn_op_mode (c->ctx, insn, 1, &def_p);
+          if (!def_p && insn->nops > 1 && insn->ops[1].mode == MIR_OP_VAR) {
+            r->val = insn->ops[1].u.var;
+            r->val_insn = r->val > MAX_HARD_REG && r->val < (MIR_reg_t) c->nregs
+                              ? c->reg2def[r->val] : NULL;
+          }
+          if (insn->nops > 1 && insn->ops[1].mode != MIR_OP_VAR) {
+            r->val_insn = bi;
+            r->val_op = insn->ops[1];
+          }
           r->valid = 1;
           eg_stats.stores_tracked++;
         }
-      } else if (found >= 0 && recs[found].val != MIR_NON_VAR) {
-        /* AIWN: store-to-load forwarding.  The load's result becomes the
-           stored SSA value; the load insn is turned into a copy and DCE
-           removes it.  MIR's alias metadata proves the address identical. */
-        MIR_reg_t v = recs[found].val;
-        insn->code = MIR_MOV;
+      } else if (found >= 0 && (recs[found].val != MIR_NON_VAR || recs[found].val_insn != NULL)) {
+        eg_mem_rec_t *r = &recs[found];
+        MIR_type_t t = (insn->ops[0].mode == MIR_OP_VAR && insn->ops[0].u.var > MAX_HARD_REG)
+                           ? eg_type_of (c, insn->ops[0].u.var)
+                           : MIR_T_I64;
+        MIR_insn_code_t mv = t == MIR_T_F ? MIR_FMOV : t == MIR_T_D ? MIR_DMOV
+                             : t == MIR_T_LD ? MIR_LDMOV : MIR_MOV;
+        unsigned old_nops = insn->nops;
+        MIR_op_t dst = insn->ops[0];
+        MIR_op_t src = r->val_insn != NULL ? r->val_op : eg_var_op (c, r->val);
+        eg_rewire_input (c, bi, 1, src, r->val_insn, eg_def_op (c, r->val));
+        insn->code = mv;
         insn->nops = 2;
-        insn->ops[1] = eg_reg_op (v);
-        eg_add_ssa_input (c, bi, &insn->ops[1], 1);
+        insn->ops[0] = dst;
+        insn->ops[1] = src;
+        for (unsigned j = 2; j < old_nops; j++) insn->ops[j] = MIR_op_t {};
         eg_stats.loads_forwarded++;
       }
     }
   }
 }
 
-/* ------------------------------- driver ---------------------------------- */
+/* cprop.isle-style copy propagation.  HolyC's C-like IR emits a MOV before
+   almost every use of an argument or extended value; GVN alone cannot retire
+   them.  Walk SSA use edges through chains of pure MOVs (same hard-register
+   class, capped like MIR's legacy copy_prop) and point each use at the
+   ultimate source.  The now-unused MOVs are retired by
+   eg_delete_unused_originals below. */
+static void eg_copy_prop (eg_ctx_t *c) {
+  MIR_context_t ctx = c->ctx;
+  MIR_func_t func = c->func;
+  insn_var_iterator_t it;
+  MIR_reg_t reg;
+  int op_num;
+  for (bb_t bb = DLIST_HEAD (bb_t, c->gen->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb))
+    for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;
+         bi = DLIST_NEXT (bb_insn_t, bi)) {
+      MIR_insn_t insn = bi->insn;
+      if (MIR_addr_code_p (insn->code)) continue;
+      FOREACH_IN_INSN_VAR (c->gen, it, insn, reg, op_num) {
+        if (reg <= MAX_HARD_REG) continue;
+        for (int step = 0; step < 30; step++) {
+          ssa_edge_t se = (ssa_edge_t) insn->ops[op_num].data;
+          if (se == NULL) break;
+          bb_insn_t def = se->def;
+          if (def->bb->index == 0) break; /* argument / undef initialization */
+          MIR_insn_t def_insn = def->insn;
+          if (!move_p (def_insn) || def_insn->ops[0].u.var == def_insn->ops[1].u.var) break;
+          MIR_reg_t src = def_insn->ops[1].u.var;
+          if (MIR_reg_hard_reg_name (ctx, def_insn->ops[0].u.var - MAX_HARD_REG, func)
+              != MIR_reg_hard_reg_name (ctx, src - MAX_HARD_REG, func))
+            break;
+          remove_ssa_edge (c->gen, se);
+          se = (ssa_edge_t) def_insn->ops[1].data;
+          if (se == NULL) break;
+          add_ssa_edge (c->gen, se->def, se->def_op_num, bi, op_num);
+          rename_op_reg (c->gen, &insn->ops[op_num], reg, src, insn, TRUE);
+          reg = src;
+          eg_stats.rule[eg_rule_id ("cprop", "copy")]++;
+          eg_stats.copy_fired++;
+        }
+      }
+    }
+}
+
+/* DCE for the egraph-only pipeline.  MOVs kept in the CFG as skeleton roots
+   (arguments, alloca results) can become dead after copy propagation; they
+   were never lifted, so eg_delete_unused_originals does not see them.  Use
+   MIR's own liveness predicate and deletion protocol, iterating to a
+   fixpoint, instead of deferring to the legacy DCE pass. */
+static void eg_dce (eg_ctx_t *c) {
+  int changed;
+  do {
+    changed = 0;
+    for (bb_t bb = DLIST_HEAD (bb_t, c->gen->curr_cfg->bbs); bb != NULL;
+         bb = DLIST_NEXT (bb_t, bb))
+      for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;) {
+        bb_insn_t next = DLIST_NEXT (bb_insn_t, bi);
+        if (ssa_delete_insn_if_dead_p (c->gen, bi)) {
+          eg_stats.deleted++;
+          changed = 1;
+        }
+        bi = next;
+      }
+  } while (changed);
+}
+
+/* -------------------------- div/rem skeleton rules ---------------------- */
+
+/* Cranelift opts/div_const.rs: magic_u32. */
+typedef struct { uint64_t mul_by; int do_add; int shift_by; } eg_magic_t;
+
+static eg_magic_t eg_magic_u32 (uint32_t d) {
+  eg_magic_t m = {0, 0, 0};
+  uint32_t nc = 0xffffffffu - (uint32_t) (-(int64_t) d) % d;
+  uint32_t q1 = 0x80000000u / nc, r1 = 0x80000000u - q1 * nc;
+  uint32_t q2 = 0x7fffffffu / d, r2 = 0x7fffffffu - q2 * d;
+  int p = 31;
+  for (;;) {
+    p++;
+    if (r1 >= nc - r1) { q1 = 2 * q1 + 1; r1 = 2 * r1 - nc; }
+    else { q1 = 2 * q1; r1 = 2 * r1; }
+    if (r2 + 1 >= d - r2) {
+      if (q2 >= 0x7fffffffu) m.do_add = 1;
+      q2 = 2 * q2 + 1; r2 = 2 * r2 + 1 - d;
+    } else {
+      if (q2 >= 0x80000000u) m.do_add = 1;
+      q2 = 2 * q2; r2 = 2 * r2 + 1;
+    }
+    uint32_t delta = d - 1 - r2;
+    if (!(p < 64 && (q1 < delta || (q1 == delta && r1 == 0)))) break;
+  }
+  m.mul_by = (uint64_t) (q2 + 1);
+  m.shift_by = p - 32;
+  return m;
+}
+
+static int eg_log2_u64 (uint64_t v) {
+  int k = 0;
+  while (v > 1) { v >>= 1; k++; }
+  return k;
+}
+
+/* Returns an eclass id for the optimized division/remainder, or -1 if no
+   skeleton rule applies.  Only 32-bit-safe sequences are generated: MIR has
+   no umulhi insn, so 64-bit general magic is not emitted (see MIR.md). */
+static int eg_skeleton_div (eg_ctx_t *c, MIR_insn_t insn, int *rule_out) {
+  uint64_t d;
+  int is_div = insn->code == MIR_UDIV || insn->code == MIR_UDIVS;
+  int is_rem = insn->code == MIR_UMOD || insn->code == MIR_UMODS;
+  if (!is_div && !is_rem) return -1;
+  if (insn->nops < 3 || (insn->ops[2].mode != MIR_OP_INT && insn->ops[2].mode != MIR_OP_UINT))
+    return -1;
+  d = insn->ops[2].mode == MIR_OP_UINT ? insn->ops[2].u.u : (uint64_t) insn->ops[2].u.i;
+  if (d == 0) return -1;
+  if (insn->ops[1].mode != MIR_OP_VAR || insn->ops[1].u.var >= (MIR_reg_t) c->nregs) return -1;
+  int x = c->reg2node[insn->ops[1].u.var];
+  if (x < 0) return -1;
+  if (d == 1) {
+    *rule_out = eg_rule_id ("skeleton", is_div ? "udiv_one" : "urem_one");
+    return is_div ? x : eg_const_node (c, 0, *rule_out);
+  }
+  if ((d & (d - 1)) == 0) {
+    int k = eg_log2_u64 (d);
+    if (is_div) {
+      *rule_out = eg_rule_id ("skeleton", "udiv_pow2");
+      return eg_op2 (c, MIR_URSH, x, eg_const_node (c, (uint64_t) k, *rule_out), *rule_out);
+    }
+    *rule_out = eg_rule_id ("skeleton", "urem_pow2");
+    return eg_op2 (c, MIR_AND, x, eg_const_node (c, d - 1, *rule_out), *rule_out);
+  }
+  if (d > UINT32_MAX) return -1; /* no 128-bit product in MIR */
+  eg_magic_t m = eg_magic_u32 ((uint32_t) d);
+  *rule_out = eg_rule_id ("skeleton", "udiv_magic");
+  int c32 = eg_const_node (c, UINT32_MAX, *rule_out);
+  int x32 = eg_op2 (c, MIR_AND, x, c32, *rule_out);             /* zero-extend to 32 bits */
+  int prod = eg_op2 (c, MIR_MUL, x32, eg_const_node (c, m.mul_by, *rule_out), *rule_out);
+  int q0 = eg_op2 (c, MIR_URSH, prod, eg_const_node (c, 32, *rule_out), *rule_out);
+  int q = q0;
+  if (m.do_add) {
+    int t1 = eg_op2 (c, MIR_SUB, x32, q0, *rule_out);
+    int t2 = eg_op2 (c, MIR_URSH, t1, eg_const_node (c, 1, *rule_out), *rule_out);
+    q = eg_op2 (c, MIR_ADD, q0, t2, *rule_out);
+  }
+  if (m.shift_by > 0)
+    q = eg_op2 (c, MIR_URSH, q, eg_const_node (c, (uint64_t) m.shift_by, *rule_out), *rule_out);
+  else if (m.do_add)
+    q = eg_op2 (c, MIR_URSH, q, eg_const_node (c, 1, *rule_out), *rule_out);
+  if (is_div) return q;
+  int back = eg_op2 (c, MIR_AND, eg_op2 (c, MIR_MUL, q, eg_const_node (c, d, *rule_out), *rule_out),
+                     c32, *rule_out);
+  return eg_op2 (c, MIR_SUB, x32, back, *rule_out);
+}
+
+/* ------------------------------- driver --------------------------------- */
+
+static void eg_walk_preorder (eg_ctx_t *c, bb_t bb, int depth);
+
+static void eg_lift_block (eg_ctx_t *c, bb_t bb) {
+  for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;) {
+    bb_insn_t next = DLIST_NEXT (bb_insn_t, bi);
+    MIR_insn_t insn = bi->insn;
+    int out_p = 0;
+    MIR_insn_op_mode (c->ctx, insn, 0, &out_p);
+    MIR_reg_t dst = out_p && insn->ops[0].mode == MIR_OP_VAR ? insn->ops[0].u.var : MIR_NON_VAR;
+
+    /* Skeleton root value: keep the insn in place and record its result. */
+    int skeleton = (dst == MIR_NON_VAR || dst <= MAX_HARD_REG || dst >= (MIR_reg_t) c->nregs
+                    || (dst < (MIR_reg_t) c->nregs && c->pinned[dst]));
+    if (!skeleton && (aiwn_opaque_insn_p (insn->code) || MIR_call_code_p (insn->code)
+                      || fixed_place_insn_p (insn) || insn->code == MIR_PHI
+                      || insn->code == MIR_DIV || insn->code == MIR_DIVS
+                      || insn->code == MIR_UDIV || insn->code == MIR_UDIVS
+                      || insn->code == MIR_MOD || insn->code == MIR_MODS
+                      || insn->code == MIR_UMOD || insn->code == MIR_UMODS))
+      skeleton = TRUE;
+    if (!skeleton) {
+      for (size_t j = 0; j < insn->nops; j++) {
+        MIR_op_t *op = &insn->ops[j];
+        if (op->mode == MIR_OP_VAR_MEM || op->mode == MIR_OP_MEM) skeleton = TRUE;
+        else if (op->mode == MIR_OP_VAR && j > 0
+                 && (op->u.var <= MAX_HARD_REG || op->u.var >= (MIR_reg_t) c->nregs
+                     || c->reg2node[op->u.var] < 0))
+          skeleton = TRUE;
+        else if (op->mode == MIR_OP_REF || op->mode == MIR_OP_FLOAT || op->mode == MIR_OP_DOUBLE
+                 || op->mode == MIR_OP_LDOUBLE)
+          skeleton = TRUE;
+      }
+    }
+    if (skeleton) {
+      if (dst != MIR_NON_VAR && dst < (MIR_reg_t) c->nregs) {
+        int noargs[EG_MAX_ARGS] = {-1, -1, -1};
+        int id = eg_build (c, MIR_MOV, EG_K_ROOT, noargs, 0, 0, -1, bi, dst, bb, -1);
+        c->reg2node[dst] = id;
+      }
+      bi = next;
+      continue;
+    }
+    /* Pure: build an enode and detach the insn from the CFG. */
+    int args[EG_MAX_ARGS] = {-1, -1, -1}, nargs = 0;
+    for (size_t j = 1; j < insn->nops && nargs < EG_MAX_ARGS; j++) {
+      MIR_op_t *op = &insn->ops[j];
+      if (op->mode == MIR_OP_INT || op->mode == MIR_OP_UINT) {
+        uint64_t v = op->mode == MIR_OP_UINT ? op->u.u : (uint64_t) op->u.i;
+        args[nargs++] = eg_const_node (c, v, -1);
+      } else if (op->mode == MIR_OP_VAR) {
+        args[nargs++] = c->reg2node[op->u.var];
+      } else {
+        skeleton = TRUE;
+        break;
+      }
+    }
+    if (skeleton) {
+      if (dst != MIR_NON_VAR && dst < (MIR_reg_t) c->nregs) {
+        int noargs[EG_MAX_ARGS] = {-1, -1, -1};
+        int id = eg_build (c, MIR_MOV, EG_K_ROOT, noargs, 0, 0, -1, bi, dst, bb, -1);
+        c->reg2node[dst] = id;
+      }
+      bi = next;
+      continue;
+    }
+    eg_stats.pure_insns++;
+    c->lift_mode = TRUE;
+    /* Unique key per original insn: GVN-style dedup of defs requires moving
+       SSA use edges, which MIR's late passes do not tolerate; the egraph's
+       own hashcons still dedups synthetic expressions and constants. */
+    int id = eg_build (c, insn->code, EG_K_OP, args, nargs, ((uint64_t) bi->index) << 32, -1, bi,
+                       dst, bb, -1);
+    c->lift_mode = FALSE;
+    eg_node_t *built = eg_node (c, id);
+    if (built->bi != NULL && built->bi != bi) {
+      /* GVN hit on an earlier lifted insn: alias this result to the survivor
+         and delete the duplicate, exactly like Cranelift's value map. */
+      MIR_reg_t surv = built->reg;
+      eg_alias_def (c, bi, built->bi);
+      if (dst < (MIR_reg_t) c->nregs) {
+        c->reg2node[dst] = id;
+        c->reg2def[dst] = c->reg2def[surv];
+        c->reg2def_op[dst] = c->reg2def_op[surv];
+      }
+      bi = next;
+      continue;
+    }
+    int oi = (int) VARR_LENGTH (bb_insn_t, c->origs);
+    if (oi >= c->orig_cap) {
+      int newcap = c->orig_cap ? c->orig_cap * 2 : 256;
+      int *fresh = (int *) gen_malloc (c->gen, sizeof (int) * (size_t) newcap);
+      for (int k = 0; k < oi; k++) fresh[k] = c->orig_node[k];
+      if (c->orig_node != NULL) gen_free (c->gen, c->orig_node);
+      c->orig_node = fresh;
+      c->orig_cap = newcap;
+    }
+    VARR_PUSH (bb_insn_t, c->origs, bi);
+    c->orig_node[oi] = id;
+    built->orig = oi;
+    built->flags |= EG_F_ORIGINAL;
+    c->reg2node[dst] = id;
+    built->flags |= EG_F_PLACED; /* stays in its original block */
+    eg_stats.lifted++;
+    bi = next;
+  }
+}
+
+static void eg_walk_preorder (eg_ctx_t *c, bb_t bb, int depth) {
+  (void) depth;
+  eg_lift_block (c, bb);
+  for (int i = 0; i < c->bb_count; i++)
+    if (c->idom[i] >= 0 && c->bbs[c->idom[i]] == bb && c->bbs[i] != NULL)
+      eg_walk_preorder (c, c->bbs[i], depth + 1);
+}
+
+static void eg_elaborate_block (eg_ctx_t *c, bb_t bb) {
+  eg_ctx_dump_term = c->dump_on;
+  bb_insn_t first_branch = NULL;
+  for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;) {
+    bb_insn_t next = DLIST_NEXT (bb_insn_t, bi);
+    MIR_insn_t insn = bi->insn;
+    /* PHIs are pure from the egraph's point of view but their operands must
+       stay tied to specific CFG predecessors; rewriting them would break
+       make_conventional_ssa.  Leave them completely untouched. */
+    if (insn->code == MIR_PHI) { bi = next; continue; }
+    if (c->dump_on) {
+      fprintf (stderr, "AIWN_EG_SKEL code=%d nops=%u op0mode=%d var=%d\n", (int) insn->code,
+               insn->nops, (int) insn->ops[0].mode,
+               insn->ops[0].mode == MIR_OP_VAR ? (int) insn->ops[0].u.var : -1);
+    }
+    if (eg_term_insn_p (insn) && first_branch == NULL) first_branch = bi;
+    bb_insn_t before = first_branch != NULL ? first_branch : bi;
+
+    /* Skeleton div/rem by constant (Cranelift simplify_skeleton). */
+    int rule = -1;
+    int rhs = eg_skeleton_div (c, insn, &rule);
+    if (rhs >= 0) {
+      eg_elab_el_t av = eg_arg_value (c, eg_elaborate (c, rhs, before, bb, bb, 0), before, bb);
+      int out_p = 0;
+      MIR_insn_op_mode (c->ctx, insn, 0, &out_p);
+      MIR_reg_t dst = out_p && insn->ops[0].mode == MIR_OP_VAR ? insn->ops[0].u.var : MIR_NON_VAR;
+      unsigned old_nops = insn->nops;
+      MIR_op_t dstop = insn->ops[0];
+      MIR_op_t src = eg_var_op (c, av.reg);
+      eg_rewire_input (c, bi, 1, src, av.bi, eg_def_op (c, av.reg));
+      insn->code = dst <= MAX_HARD_REG
+                       ? MIR_MOV
+                       : eg_move_code (eg_type_of (c, dst));
+      insn->nops = 2;
+      insn->ops[0] = dstop;
+      insn->ops[1] = src;
+      for (unsigned j = 2; j < old_nops; j++) insn->ops[j] = MIR_op_t {};
+      eg_stats.rule[rule]++;
+      eg_stats.skeleton_simplified++;
+      bi = next;
+      continue;
+    }
+
+    /* Demand-elaborate all skeleton inputs.  Do not assume inputs start at
+       operand 1: MIR_RET and branch-like insns have their input at operand 0. */
+    for (size_t j = 0; j < insn->nops; j++) {
+      int out_p = 0;
+      MIR_insn_op_mode (c->ctx, insn, j, &out_p);
+      if (out_p) continue;
+      MIR_op_t *op = &insn->ops[j];
+      if (op->mode != MIR_OP_VAR || op->u.var <= MAX_HARD_REG || op->u.var >= (MIR_reg_t) c->nregs)
+        continue;
+      int aid = c->reg2node[op->u.var];
+      if (aid < 0) continue;
+      eg_elab_el_t av = eg_arg_value (c, eg_elaborate (c, aid, before, bb, bb, 0), before, bb);
+      if (av.reg != op->u.var)
+        eg_rewire_input (c, bi, j, eg_var_op (c, av.reg), av.bi, eg_def_op (c, av.reg));
+    }
+    /* Publish skeleton results in the current scope. */
+    for (size_t j = 0; j < insn->nops; j++) {
+      int out_p = 0;
+      MIR_insn_op_mode (c->ctx, insn, j, &out_p);
+      if (!out_p || insn->ops[j].mode != MIR_OP_VAR || insn->ops[j].u.var >= (MIR_reg_t) c->nregs)
+        continue;
+      MIR_reg_t reg = insn->ops[j].u.var;
+      if (c->reg2node[reg] < 0) continue;
+      eg_elab_el_t res = {reg, bi, bb, 0, 0};
+      eg_elab_record (c, eg_find (c, c->reg2node[reg]), bb, res);
+    }
+    bi = next;
+  }
+}
+
+static void eg_elaborate_preorder (eg_ctx_t *c, bb_t bb) {
+  eg_elaborate_block (c, bb);
+  for (int i = 0; i < c->bb_count; i++)
+    if (c->idom[i] >= 0 && c->bbs[c->idom[i]] == bb && c->bbs[i] != NULL)
+      eg_elaborate_preorder (c, c->bbs[i]);
+}
+
+static void eg_delete_unused_originals (eg_ctx_t *c) {
+  size_t n = VARR_LENGTH (bb_insn_t, c->origs);
+  /* Every lifted original was marked EG_F_PLACED at lift time ("stays in its
+     original block"), so that flag cannot be used to decide liveness here.
+     The only liveness test that matters is the SSA use chain on the result:
+     a pure original with no uses is dead.  Retire those insns with MIR's own
+     SSA-safe deletion protocol instead of leaving them for the legacy DCE
+     pass (which the egraph now replaces).  Iterate to a fixpoint: deleting a
+     dead consumer can make its input dead too. */
+  int changed;
+  do {
+    changed = 0;
+    for (size_t i = 0; i < n; i++) {
+      bb_insn_t bi = VARR_ADDR (bb_insn_t, c->origs)[i];
+      if (bi == NULL || bi->insn == NULL) continue;
+      if (bi->insn->ops[0].data != NULL) continue;
+      ssa_delete_insn (c->gen, bi->insn);
+      VARR_ADDR (bb_insn_t, c->origs)[i] = NULL;
+      eg_stats.deleted++;
+      changed = 1;
+    }
+  } while (changed);
+}
+
+/* MIR's late passes walk the global insn list between block endpoints, so
+   it must have exactly the same order as the per-block bb_insn lists. */
+/* Hoisted: these knobs were sampled with getenv() for every compiled
+   function (27k+ per bootstrap).  One static snapshot keeps getenv() off the
+   hot path; the initialization branch is always predicted not-taken. */
+typedef struct eg_env_s {
+  int disabled, stats_on, rule_dump;
+  const char *dump_fn, *dump_seq;
+} eg_env_t;
+static eg_env_t eg_env_snapshot(void) {
+  static int inited = 0;
+  static eg_env_t env;
+  if (AIWN_ENV_INIT_P (inited)) {
+    const char *stats = getenv ("AIWN_EG_STATS");
+    env.disabled = getenv ("AIWN_EG_DISABLE") != NULL;
+    env.stats_on = stats != NULL && *stats != '\0' && strcmp (stats, "0") != 0;
+    env.rule_dump = getenv ("AIWN_EG_RULE_DUMP") != NULL;
+    env.dump_fn = getenv ("AIWN_EG_DUMP_FN");
+    env.dump_seq = getenv ("AIWN_EG_DUMP_N");
+    inited = 1;
+  }
+  return env;
+}
+
+static void eg_sync_insn_order (eg_ctx_t *c) {
+  std::unordered_set<MIR_insn_t> in_block;
+  for (bb_t bb = DLIST_HEAD (bb_t, c->gen->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb))
+    for (bb_insn_t x = DLIST_HEAD (bb_insn_t, bb->bb_insns); x != NULL;
+         x = DLIST_NEXT (bb_insn_t, x))
+      in_block.insert (x->insn);
+  VARR (MIR_insn_t) * orphans = NULL;
+  VARR_CREATE (MIR_insn_t, orphans, gen_alloc (c->gen), 0);
+  size_t total = 0;
+  for (MIR_insn_t mi = DLIST_HEAD (MIR_insn_t, c->func->insns); mi != NULL;
+       mi = DLIST_NEXT (MIR_insn_t, mi), total++)
+    if (in_block.find (mi) == in_block.end ()) VARR_PUSH (MIR_insn_t, orphans, mi);
+  MIR_insn_t mi;
+  while ((mi = DLIST_HEAD (MIR_insn_t, c->func->insns)) != NULL)
+    DLIST_REMOVE (MIR_insn_t, c->func->insns, mi);
+  for (bb_t bb = DLIST_HEAD (bb_t, c->gen->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb))
+    for (bb_insn_t x = DLIST_HEAD (bb_insn_t, bb->bb_insns); x != NULL;
+         x = DLIST_NEXT (bb_insn_t, x))
+      MIR_append_insn (c->ctx, c->gen->curr_func_item, x->insn);
+  for (size_t i = 0; i < VARR_LENGTH (MIR_insn_t, orphans); i++)
+    MIR_append_insn (c->ctx, c->gen->curr_func_item, VARR_GET (MIR_insn_t, orphans, i));
+  (void) total;
+  VARR_DESTROY (MIR_insn_t, orphans);
+  if (eg_env_snapshot().dump_seq != NULL) {
+    for (MIR_insn_t mi = DLIST_HEAD (MIR_insn_t, c->func->insns); mi != NULL;
+         mi = DLIST_NEXT (MIR_insn_t, mi)) {
+      MIR_insn_t cur = mi;
+      for (int k = 0; k < 64 && cur->code == MIR_MOV && cur->ops[1].mode == MIR_OP_VAR; k++) {
+        ssa_edge_t se = (ssa_edge_t) cur->ops[1].data;
+        if (se == NULL) break;
+        cur = se->def->insn;
+        if (cur == mi) {
+          fprintf (stderr, "AIWN_EG_MOV_CYCLE start=%p via=%p\n", (void *) mi, (void *) cur);
+          break;
+        }
+      }
+    }
+  }
+}
 
 static void mir_aiwn_egraph (MIR_context_t ctx, gen_ctx_t gen_ctx) {
+  eg_env_t eg_env = eg_env_snapshot();
+  if (eg_env.disabled) return;
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  const char *env = getenv ("AIWN_EG_STATS");
+  const char *env = eg_env.stats_on ? "1" : NULL;
+  const char *dump = eg_env.dump_fn;
   eg_ctx_t c;
   memset (&c, 0, sizeof (c));
   c.ctx = ctx;
-  c.env_stats = env != NULL && *env != '\0' && strcmp (env, "0") != 0;
-  c.verify = getenv ("AIWN_VERIFY_CODE") != NULL;
-  c.nregs = (int) curr_cfg->max_var + 1;
-  c.entry_bb = (int) DLIST_HEAD (bb_t, curr_cfg->bbs)->index;
-  c.nodes = NULL;
-  VARR_CREATE (eg_node_t, c.nodes, alloc, 256);
-  VARR_CREATE (bb_insn_t, c.origs, alloc, 256);
-  VARR_CREATE (bb_insn_t, c.emitted, alloc, 64);
-  HTAB_CREATE (eg_key_t, c.hashcons, alloc, 1024, eg_key_hash, eg_key_eq, NULL);
+  c.gen = gen_ctx;
+  c.func = gen_ctx->curr_func_item->u.func;
+  c.rewrite_type = MIR_T_I64;
+  int seq = ++eg_func_seq;
+  c.stats_on = env != NULL && *env != '\0' && strcmp (env, "0") != 0;
+  c.env_dump_rules = eg_env.rule_dump;
+  const char *dump_seq_env = eg_env.dump_seq;
+  if (dump != NULL) {
+    std::strncpy (c.dump_name, dump, sizeof (c.dump_name) - 1);
+    const char *fname = MIR_item_name (ctx, gen_ctx->curr_func_item);
+    c.dump_on = std::strstr (fname, c.dump_name) != NULL;
+  }
+  if (dump_seq_env != NULL) c.dump_on = (seq == atoi (dump_seq_env));
+  c.nregs = (int) gen_ctx->curr_cfg->max_var + 1;
+  /* AIWN physical/tied register variables (`reg Rn`) are opaque to the
+     egraph: their pseudo-regs alias hardware registers and inline asm writes
+     are visible through them.  Never rewrite such a function. */
+  for (int r = MAX_HARD_REG + 1; r < c.nregs; r++)
+    if (MIR_reg_hard_reg_name (ctx, r - MAX_HARD_REG, c.func) != NULL) return;
+  c.bb_count = (int) curr_bb_index + 1;
+  c.entry_bb = (int) DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs)->index;
+
+  if (c.dump_on) {
+    FILE *old_dbg = debug_file;
+    debug_file = stderr;
+    fprintf (stderr, "AIWN_EG_BEFORE %s\n", eg_fn_name (&c));
+    print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
+    debug_file = old_dbg;
+  }
+
+  c.const_copies = new std::unordered_map<uint64_t, eg_elab_el_t> ();
+  VARR_CREATE (eg_node_t, c.nodes, alloc, 128);
+  VARR_CREATE (bb_insn_t, c.origs, alloc, 64);
+  VARR_CREATE (bb_insn_t, c.emitted, alloc, 32);
+  VARR_CREATE (bb_insn_t, c.aliased, alloc, 32);
+  c.hashcons = new eg_hc_set ();
+  c.hashcons->reserve (512);
+  c.elab = new eg_elab_map ();
+  c.elab->reserve (128);
+  /* The elab table needs to free nothing: its values are plain structs. */
+
+  c.bbs = (bb_t *) gen_malloc (gen_ctx, sizeof (bb_t) * (size_t) c.bb_count);
+  c.idom = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.bb_count);
+  c.depth = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.bb_count);
+  memset (c.bbs, 0, sizeof (bb_t) * (size_t) c.bb_count);
+  for (int i = 0; i < c.bb_count; i++) { c.idom[i] = -1; c.depth[i] = 0; }
+  for (bb_t bb = DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb))
+    c.bbs[bb->index] = bb;
+
+  calculate_dominators (gen_ctx);
+  for (int i = 0; i < c.bb_count; i++) {
+    if (c.bbs[i] == NULL || i == c.entry_bb) continue;
+    bb_t bb = c.bbs[i];
+    int best = -1;
+    for (int j = 0; j < c.bb_count; j++)
+      if (j != i && c.bbs[j] != NULL && bitmap_bit_p (bb->dom_in, (size_t) j))
+        if (best < 0 || c.depth[j] > c.depth[best]) best = j;
+    c.idom[i] = best;
+    c.depth[i] = best >= 0 ? c.depth[best] + 1 : 1;
+  }
+
   c.reg2node = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.nregs);
+  c.reg2type = (MIR_type_t *) gen_malloc (gen_ctx, sizeof (MIR_type_t) * (size_t) c.nregs);
+  for (int i = 0; i < c.nregs; i++) c.reg2type[i] = MIR_T_UNDEF;
+  c.pinned = (unsigned char *) gen_malloc (gen_ctx, sizeof (unsigned char) * (size_t) c.nregs);
+  memset (c.pinned, 0, sizeof (unsigned char) * (size_t) c.nregs);
+  for (bb_t bb = DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb))
+    for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;
+         bi = DLIST_NEXT (bb_insn_t, bi))
+      for (size_t j = 0; j < bi->insn->nops; j++) {
+        MIR_op_t *op = &bi->insn->ops[j];
+        if (op->mode != MIR_OP_VAR_MEM) continue;
+        if (op->u.var_mem.base > MAX_HARD_REG && op->u.var_mem.base < (MIR_reg_t) c.nregs)
+          c.pinned[op->u.var_mem.base] = 1;
+        if (op->u.var_mem.index > MAX_HARD_REG && op->u.var_mem.index < (MIR_reg_t) c.nregs)
+          c.pinned[op->u.var_mem.index] = 1;
+      }
   c.reg2def = (bb_insn_t *) gen_malloc (gen_ctx, sizeof (bb_insn_t) * (size_t) c.nregs);
   c.reg2def_op = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.nregs);
-  c.bb_depth = (int *) gen_malloc (gen_ctx, sizeof (int) * (curr_bb_index + 1));
   for (int i = 0; i < c.nregs; i++) { c.reg2node[i] = -1; c.reg2def[i] = NULL; c.reg2def_op[i] = 0; }
-  for (int i = 0; i <= (int) curr_bb_index; i++) c.bb_depth[i] = 0;
-
-  /* AIWN: domtree depth from MIR's dominator bitmap (scoped hashcons uses
-     the available-block depth, exactly like Cranelift's gvn_map_layers). */
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-    int d = 1;
-    for (int i = 0; i <= (int) curr_bb_index; i++)
-      if (i != (int) bb->index && bitmap_bit_p (bb->dom_in, i)) d++;
-    c.bb_depth[bb->index] = d;
-  }
-
-  /* AIWN: register -> defining instruction map for SSA edge wiring. */
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
+  for (bb_t bb = DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs); bb != NULL;
+       bb = DLIST_NEXT (bb_t, bb))
     for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;
          bi = DLIST_NEXT (bb_insn_t, bi)) {
-      MIR_insn_t insn = bi->insn;
       int out_p = 0;
-      MIR_insn_op_mode (ctx, insn, 0, &out_p);
-      if (out_p && insn->ops[0].mode == MIR_OP_VAR && insn->ops[0].u.var <= (MIR_reg_t) c.nregs) {
-        c.reg2def[insn->ops[0].u.var] = bi;
-        c.reg2def_op[insn->ops[0].u.var] = 0;
+      MIR_insn_op_mode (ctx, bi->insn, 0, &out_p);
+      if (out_p && bi->insn->ops[0].mode == MIR_OP_VAR && bi->insn->ops[0].u.var > MAX_HARD_REG
+          && bi->insn->ops[0].u.var < (MIR_reg_t) c.nregs) {
+        c.reg2def[bi->insn->ops[0].u.var] = bi;
+        c.reg2def_op[bi->insn->ops[0].u.var] =
+            get_var_def_op_num (gen_ctx, bi->insn->ops[0].u.var, bi->insn);
       }
     }
-
-  /* AIWN: lift pure insns in domtree preorder (rpost ascending is a valid
-     topological order for the dataflow graph because SSA defs dominate uses). */
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-    for (bb_insn_t bi = DLIST_HEAD (bb_insn_t, bb->bb_insns); bi != NULL;
-         bi = DLIST_NEXT (bb_insn_t, bi)) {
-      MIR_insn_t insn = bi->insn;
-      if (!eg_pure_insn_p (insn)) continue;
-      int args[EG_MAX_ARGS] = {-1, -1, -1}, nargs = 0;
-      for (size_t i = 1; i < insn->nops && nargs < EG_MAX_ARGS; i++) {
-        MIR_op_t *op = &insn->ops[i];
-        if (op->mode == MIR_OP_INT || op->mode == MIR_OP_UINT) {
-          args[nargs++] = eg_const (&c, (uint64_t) op->u.i, 0, -1);
-        } else if (op->mode == MIR_OP_VAR && op->u.var <= (MIR_reg_t) c.nregs) {
-          if (c.reg2node[op->u.var] >= 0) args[nargs++] = c.reg2node[op->u.var];
-        }
-      }
-      eg_stats.pure_insns++;
-      int oi = (int) VARR_LENGTH (bb_insn_t, c.origs);
-      VARR_PUSH (bb_insn_t, c.origs, bi);
-      int id = eg_build (&c, insn->code, 0, args, nargs, 0, oi, insn->ops[0].u.var, bb, 0, -1);
-      if (insn->ops[0].u.var < (MIR_reg_t) c.nregs) c.reg2node[insn->ops[0].u.var] = id;
-    }
-  }
-
-  eg_extract (&c);
-
-  /* AIWN: elaborate.  Process originals in reverse creation order so helper
-     insns emitted for one rewrite do not disturb later traversal. */
-  size_t norig = VARR_LENGTH (bb_insn_t, c.origs);
-  for (size_t k = 0; k < norig; k++) {
-    bb_insn_t bi = VARR_GET (bb_insn_t, c.origs, k);
-    MIR_insn_t insn = bi->insn;
-    int id = VARR_GET (eg_node_t, c.nodes, (size_t) VARR_GET (eg_node_t, c.nodes, 0).node) .node;
-    (void) id;
-    /* find the original enode id by (orig == k) -- kept in a side table below */
-    int eid = c.orig_node ? c.orig_node[k] : -1;
-    if (eid < 0) continue;
-    int r = eg_find (&c, eid);
-    eg_node_t *root = eg_node (&c, r);
-    int chosen = root->best >= 0 ? root->best : r;
-    eg_node_t *best = eg_node (&c, chosen);
-    if (chosen == eid || best->kind) {
-      if (best->kind && chosen != eid) {
-        /* constant fold: turn the insn into MOV dst, imm */
-        insn->code = MIR_MOV;
-        insn->nops = 2;
-        insn->ops[0] = eg_reg_op (VARR_GET (eg_node_t, c.nodes, (size_t) eid).reg);
-        insn->ops[1] = eg_imm_op (&c, best->imm);
-        eg_stats.applied++;
-      }
-      continue;
-    }
-    MIR_op_t ops[4];
-    ops[0] = insn->ops[0];
-    for (int j = 0; j < best->nargs && j + 1 < 4; j++)
-      ops[j + 1] = eg_materialize (&c, best->args[j], bi, bi->bb, 0);
-    insn->code = best->code;
-    insn->nops = (unsigned) (best->nargs + 1);
-    for (int j = 0; j < best->nargs; j++) {
-      insn->ops[j + 1] = ops[j + 1];
-      eg_add_ssa_input (&c, bi, &insn->ops[j + 1], j + 1);
-    }
-    eg_stats.applied++;
-  }
 
   eg_alias_pass (&c);
+  eg_copy_prop (&c);
 
-  /* AIWN: LICM of rewritten/emitted pure insns using MIR's own loop machinery.
-     The loop tree is rebuilt by the existing pipeline below, so destroy it. */
-  if (curr_cfg->root_loop_node != NULL) {
-    build_loop_tree (gen_ctx);
-    licm_add_loop_preheaders (gen_ctx, curr_cfg->root_loop_node);
-    for (size_t i = 0; i < VARR_LENGTH (bb_insn_t, c.emitted); i++) {
-      bb_insn_t bi = VARR_GET (bb_insn_t, c.emitted, i);
-      if (bi->bb == NULL || bi->bb->loop_node == NULL) continue;
-      loop_node_t loop = bi->bb->loop_node;
-      if (loop == curr_cfg->root_loop_node || !loop_invariant_p (gen_ctx, bi, loop, NULL)) continue;
-      loop_node_t pre = NULL;
-      for (loop_node_t up = loop; up != NULL && pre == NULL; up = up->parent)
-        if (up->u.preheader != NULL) pre = up->u.preheader;
-      if (pre == NULL || pre->bb == NULL) continue;
-      bb_t to = pre->bb;
-      bb_insn_t before = DLIST_TAIL (bb_insn_t, to->bb_insns);
-      if (before == NULL) continue;
-      licm_move_insn (gen_ctx, bi, to, before);
-      eg_stats.hoisted++;
-    }
-    destroy_loop_tree (gen_ctx, curr_cfg->root_loop_node);
-    curr_cfg->root_loop_node = NULL;
+  /* Lift pure insns in domtree preorder so defs precede uses. */
+  eg_walk_preorder (&c, DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs), 0);
+  eg_extract (&c);
+
+  if (gen_ctx->curr_cfg->root_loop_node == NULL) build_loop_tree (gen_ctx);
+  /* Create preheader blocks so eg_hoist_block has a place to put hoisted
+     loop-invariant computations (same as MIR's own LICM pass). */
+  licm_add_loop_preheaders (gen_ctx, gen_ctx->curr_cfg->root_loop_node);
+  eg_elaborate_preorder (&c, DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs));
+  eg_delete_unused_originals (&c);
+  eg_dce (&c);
+  if (gen_ctx->curr_cfg->root_loop_node != NULL) {
+    destroy_loop_tree (gen_ctx, gen_ctx->curr_cfg->root_loop_node);
+    gen_ctx->curr_cfg->root_loop_node = NULL;
   }
 
-  if (c.env_stats) eg_stats_dump (MIR_item_name (ctx, curr_func_item));
-  if (eg_stats.rewrites / 100000 != eg_last_dump_bucket) {
-    eg_last_dump_bucket = eg_stats.rewrites / 100000;
-    if (eg_last_dump_bucket != 0) eg_stats_dump ("milestone");
+  eg_sync_insn_order (&c);
+  if (c.dump_on) {
+    FILE *old_dbg = debug_file;
+    debug_file = stderr;
+    fprintf (stderr, "AIWN_EG_AFTER %s\n", eg_fn_name (&c));
+    print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
+    std::unordered_set<bb_insn_t> seen;
+    for (bb_t bb = DLIST_HEAD (bb_t, c.gen->curr_cfg->bbs); bb != NULL;
+         bb = DLIST_NEXT (bb_t, bb))
+      for (bb_insn_t x = DLIST_HEAD (bb_insn_t, bb->bb_insns); x != NULL;
+           x = DLIST_NEXT (bb_insn_t, x))
+        if (!seen.insert (x).second) fprintf (stderr, "AIWN_EG_DUP_BBI %u\n", x->index);
+    size_t k = 0;
+    MIR_insn_t mi = DLIST_HEAD (MIR_insn_t, c.func->insns);
+    for (bb_t bb = DLIST_HEAD (bb_t, c.gen->curr_cfg->bbs); bb != NULL;
+         bb = DLIST_NEXT (bb_t, bb))
+      for (bb_insn_t x = DLIST_HEAD (bb_insn_t, bb->bb_insns); x != NULL;
+           x = DLIST_NEXT (bb_insn_t, x), k++) {
+        if (mi == NULL || mi != x->insn) {
+          fprintf (stderr, "AIWN_EG_ORDER_MISMATCH k=%zu mi=%p(code=%d) bi=%p(code=%d)\n", k,
+                   (void *) mi, mi ? (int) mi->code : -1, (void *) x->insn, (int) x->insn->code);
+          break;
+        }
+        mi = DLIST_NEXT (MIR_insn_t, mi);
+      }
+    fprintf (stderr, "AIWN_EG_ORDER checked=%zu\n", k);
+    debug_file = old_dbg;
+  }
+  if (c.stats_on) {
+    fprintf (stderr, "AIWN_EG_SEQ %d %s\n", seq, eg_fn_name (&c));
+    eg_stats_dump (eg_fn_name (&c));
   }
 
-  for (int i = 0; i < c.nregs; i++) {
-    if (c.reg2node[i] >= 0) (void) c.reg2node[i];
-  }
-  gen_free (gen_ctx, c.reg2node);
-  gen_free (gen_ctx, c.reg2def);
-  gen_free (gen_ctx, c.reg2def_op);
-  gen_free (gen_ctx, c.bb_depth);
-  gen_free (gen_ctx, c.orig_node);
-  HTAB_DESTROY (eg_key_t, c.hashcons);
+  delete c.elab;
+  delete c.hashcons;
+  VARR_DESTROY (bb_insn_t, c.aliased);
   VARR_DESTROY (bb_insn_t, c.emitted);
   VARR_DESTROY (bb_insn_t, c.origs);
   VARR_DESTROY (eg_node_t, c.nodes);
+  delete c.const_copies;
+  if (c.orig_node != NULL) gen_free (gen_ctx, c.orig_node);
+  gen_free (gen_ctx, c.reg2type);
+  gen_free (gen_ctx, c.pinned);
+  gen_free (gen_ctx, c.reg2node);
+  gen_free (gen_ctx, c.reg2def);
+  gen_free (gen_ctx, c.reg2def_op);
+  gen_free (gen_ctx, c.bbs);
+  gen_free (gen_ctx, c.idom);
+  gen_free (gen_ctx, c.depth);
 }
+
+/* Restore mir-gen.cc's local aliases after the header is included. */
+#define curr_cfg gen_ctx->curr_cfg
+#define curr_func_item gen_ctx->curr_func_item
+#define optimize_level gen_ctx->optimize_level

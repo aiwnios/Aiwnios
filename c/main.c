@@ -1375,7 +1375,7 @@ static void BootAiwnios(char *bootstrap_text) {
   char *override = getenv("AIWN_BOOT_OVERRIDE");
   if (override)
     bootstrap_text = override;
-  if (getenv("AIWN_DUMP_IR"))
+  if (AiwnDumpIRCached())
     setvbuf(stdout, NULL, _IONBF, 0);
   // Run a dummy expression to link the functions into the hash table
   CLexer *lex = LexerNew("None", !bootstrap_text ? "1+1;" : bootstrap_text);

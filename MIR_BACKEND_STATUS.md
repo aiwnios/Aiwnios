@@ -954,3 +954,35 @@ tree **3452 ms** vs **3868 ms** (~11% faster).  Suite 30/1, all 18
 checks (2 skips), verifier clean, both backends bootstrap green.
 Cranelift `-c` still fails with `Except::0:0:0:0:0:0` on this host,
 identically on unmodified main `888df79` (pre-existing).
+
+## 2026-11-28 (egraph owns copy-prop/DCE/rank, commit 16f4467)
+
+Localized and fixed inside `vendor/mir/mir-egraph.h`: dead lifted originals
+(`EG_F_PLACED` misused as liveness -> SSA-safe deletion fixpoint), missing copy
+propagation in XOR default (`eg_copy_prop`, real `cprop.copy` counter), dangling
+skeleton MOVs (`eg_dce`), union-by-rank after const-root swap, and bounded
+`eg_const_val`. `AIWN_EG_STATS`: `copy_fired=685`, `deleted=407` for CAlloc;
+JIT CAlloc 70 insns/352 B -> 65/320 B (matches legacy).
+
+Verified: MIR default `Errs:0 Warns:1713 Code:4D5118 Size:59219E`, legacy
+opt-in `Code:4D0B88 Size:58DC0E`, suite 30/1, all 18 checks, verifier clean;
+Cranelift bootstrap `Code:3BED78 Size:478CBA`, suite 30/1. A/B 10 pairs:
+3178 ms vs pre-unification control 3558 ms (~10.7% faster).
+
+Remaining honest blocker: AOT code size still +17,808 B (+0.31%) vs legacy,
+from outside the lifted-egraph path. Egraph-owned CSE/RLE was attempted with
+counters (`expr_cse=143`, `rle_stores=137`, `load_cse=0`) but SSA-safe rewrites
+crashed (`Fatal failure in matching insn: mov hr0, v2`); not shipped.
+
+## 2026-11-28 (Cranelift -c fault fixed, commit 1421935)
+
+Root cause: statement/global-initializer AOT thunks inherited stale
+`backend_user_data0` names (`BlkDevsInitAll`), so a 3-node initializer was
+registered as an inline candidate and overwrote the real body; KMain's
+BlkDevsInitAll call disappeared. Fix clears `CL_AotSetFunName(acc, NULL)` when
+there is no `cc->htc.fun`. Verification: MIR and Cranelift two bootstraps
+`Errs:0 Warns:1713`, suite 30/1, all 18 checks with the `tests/new/Src`
+symlink, verifier clean; Cranelift `-c` smoke OK. Cranelift bootstrap checksum
+varied slightly run-to-run (3BF2D8/3BF308, Size 479234/479264), but suite and
+inlining were stable; AOT asm check failures were harness symlink setup, not
+code regressions.

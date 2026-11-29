@@ -5,6 +5,8 @@
 // Cached env lookups: getenv() is called per compile / per symbol resolve.
 int64_t AiwnClDebugCached(void);
 int64_t AiwnDumpIRCached(void);
+const char *AiwnDumpIRFnCached(void);
+int64_t AiwnNoImportCached(void);
 #define ERR         (-1ull)
 #define INVALID_PTR ((void *)ERR)
 typedef struct CHeapCtrl CHeapCtrl;

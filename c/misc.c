@@ -62,6 +62,25 @@ int64_t AiwnDumpIRCached(void) {
   return g_dump_ir;
 }
 
+// Remaining C-side env knobs are read on every compile / symbol resolve; keep
+// them as one-shot cached loads too (no getenv on the hot path).
+const char *AiwnDumpIRFnCached(void) {
+  static const char *cached;
+  static int inited;
+  if (!inited) {
+    cached = getenv("AIWN_DUMP_IR_FN");
+    inited = 1;
+  }
+  return cached;
+}
+
+int64_t AiwnNoImportCached(void) {
+  static int64_t cached = -1;
+  if (cached < 0)
+    cached = !!getenv("AIWN_NO_IMPORT");
+  return cached;
+}
+
 int64_t DoNothing() {
   return 0;
 }

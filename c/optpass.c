@@ -1441,7 +1441,7 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   }
   cctrl->flags = old_flags;
   if (AiwnDumpIRCached()) {
-    const char *dump_fn = getenv("AIWN_DUMP_IR_FN");
+    const char *dump_fn = AiwnDumpIRFnCached();
     if (dump_fn) {
       const char *cur_fn = cctrl->cur_fun && cctrl->cur_fun->base.base.str
                                ? cctrl->cur_fun->base.base.str

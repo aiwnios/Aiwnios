@@ -1,4 +1,5 @@
 #include "aiwn_asm.h"
+#include "aiwn_lexparser.h"
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
@@ -502,7 +503,7 @@ static void import_syms_cb(CHash *h, void *ud) {
 }
 
 void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr)) {
-  if (getenv("AIWN_NO_IMPORT"))
+  if (AiwnNoImportCached())
     return;
   ImportSymsState st = {cb};
   HashTableForEach(Fs->hash_table, import_syms_cb, &st);

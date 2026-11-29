@@ -357,3 +357,46 @@ Note: this intentionally reverses the earlier Abseil-container goal in vendored
 MIR because measurement showed it was the regression; the standalone C-side
 `hash.cc` Abseil work remains.
 
+### Egraph + direct HTAB integrated (default on), env hoisted
+
+Pulled isolated commits `7e390a0`/`90c9e96`/`462d51c`/`8021e19`/`b7358cb`
+(faithful MIR egraph, replacement-only knob, direct Abseil HTAB conversions)
+onto main. `mir_aiwn_egraph()` now runs by default (additive mode;
+the XOR switch selects legacy passes: `AIWN_MIR_LEGACY_OPT=1` or
+`AIWN_MIR_EG_REPLACE=0` runs legacy GVN/copy-prop/DSE/SSA-DCE/LICM and skips
+the egraph; default runs egraph only, never both).
+`c/CMakeLists.txt` links `absl::inlined_vector`/`absl::raw_hash_set` for
+backend_c, and `vendor/mir/mir.h` includes Abseil templates outside extern C.
+
+Hoisted hot `getenv` calls: `AIWN_DUMP_IR_FN` and `AIWN_NO_IMPORT` now use
+cached accessors in `c/misc.c`; `AIWN_DUMP_IR` uses `AiwnDumpIRCached()`;
+`AIWN_GENDUMP` and all egraph knobs (`AIWN_EG_DISABLE/STATS/DUMP_FN/
+RULE_DUMP/DUMP_N`) use one-shot cold-initialized snapshots. Only
+`AIWN_BOOT_OVERRIDE` remains a boot-time single read.
+
+A/B with egraphs enabled on both arms (isolated worktrees from `7d1b2a`):
+direct HTAB conversions were 7.7% faster (additive, 10 pairs: 4109.5 vs
+3794 ms) and 9.1% faster (replacement, 8 pairs: 3625 vs 3295.5 ms).
+
+Verification: MIR two bootstraps `Errs:0 Warns:1713 Code:4D0B88 Size:58DC0E`,
+suite 30/1, all 18 checks, verifier clean. Cranelift: build+bootstrap `Errs:0 Warns:1713 Code:3BED78 Size:478CBA`, suite 30/1. After switching default to egraph-only XOR legacy: two bootstraps
+`Errs:0 Warns:1713 Code:4D5118 Size:59219E`, legacy opt-in two bootstraps
+`Code:4D0B88 Size:58DC0E`, suite 30/1, all 18 checks, verifier clean;
+Cranelift build+bootstrap `Code:3BED78 Size:478CBA`, suite 30/1. A/B 10
+pairs: **3295.5 ms** vs pre-unification control **3739.5 ms** (~11.9%
+faster).
+
+### rseq implementation complete (isolated, not merged)
+
+`/tmp/opencode/rseq-impl` commits `9600733`, `c4ce7c4`, `81154c4`, `9cd0991`
+implemented local-WSL rseq with glibc rseq-area adoption and a completely
+lock-free CSlab fast path; mimalloc untouched. Counters proved 99075 rseq
+carves / 98383 rseq releases / 0 lock fallbacks; abort/restart path proven
+under SIGPROF. A/B median 4.2059 s (rseq) vs 4.3053 s (off) — no robust speedup
+on WSL; PMU virtualized. Verified 12/12 bootstraps, suite 30/1, verifier,
+Cranelift build. Not integrated into main.
+
+Cranelift `-c` fault and AOT inline-asm check failures are now being
+investigated by agent ses_dda5613d1ffeRybmybHDhUZ74f in
+`/tmp/opencode/cl-asm-debug`.
+

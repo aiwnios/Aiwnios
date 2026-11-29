@@ -6,6 +6,16 @@
 
 #define MIR_H
 
+/* AIWN: Abseil templates must be included outside extern "C"; the direct
+   flat_hash containers used by the egraph need these declarations. */
+#ifdef __cplusplus
+#include "absl/container/flat_hash_map.h"
+#include "absl/container/inlined_vector.h"
+#include "absl/hash/hash.h"
+#include <new>
+#include <vector>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

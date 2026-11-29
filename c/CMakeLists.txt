@@ -115,6 +115,10 @@ target_compile_options(backend_c PRIVATE
   -fno-exceptions -fno-stack-protector -Wno-unused-parameter
   $<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
   $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+
+# AIWN: Abseil headers/link closure for the direct flat_hash containers used
+# by the MIR egraph and opt-pass tables (VARR/HTAB-native MIR stays compact).
+target_link_libraries(backend_c PUBLIC absl::inlined_vector absl::raw_hash_set)
 add_library(backend_cxx STATIC "${CMAKE_CURRENT_SOURCE_DIR}/hash.cc")
 target_include_directories(backend_cxx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(backend_cxx PROPERTIES
