@@ -14,7 +14,8 @@ extern void DoNothing();
 
 // The C and Rust PODs must stay byte-identical: CL_AsmRelocAt copies between
 // them field-by-field, but the backend relies on the sizes being equal.
-_Static_assert(sizeof(CAsmReloc) == sizeof(AsmRelocOut), "CAsmReloc size changed");
+_Static_assert(sizeof(CAsmReloc) == sizeof(AsmRelocOut),
+               "CAsmReloc size changed");
 _Static_assert(__builtin_offsetof(CAsmReloc, addend) ==
                    __builtin_offsetof(AsmRelocOut, addend),
                "CAsmReloc addend offset changed");
@@ -22,93 +23,34 @@ _Static_assert(__builtin_offsetof(CAsmReloc, name) ==
                    __builtin_offsetof(AsmRelocOut, name),
                "CAsmReloc name offset changed");
 
-// ---- flat IR snapshot -------------------------------------------------------
-// Reusable per-thread scratch buffer.  compile_impl is guarded against reentry
-// on a thread, so one array can be built per compile and borrowed until the next
-// call on that thread.  realloc keeps the allocation across the 27k+ compiles.
-static _Thread_local CLFlatNode *cl_flat_nodes;
-static _Thread_local int32_t *cl_map;
-static _Thread_local int32_t cl_flat_cap;
-
-#define CIR_LINK(x) ((x) > 0 && (x) < n ? (uint32_t)(x) : CL_NODE_NONE)
-
+// ---- zero-copy IR view ------------------------------------------------------
+// No snapshot, no translation, no second graph: hand the backend the borrowed
+// CIRArray's chunk table and execution-order list.  CL_IrNode()/CL_IrLink()
+// in cl_bridge.h resolve nodes in place; the arena stays owned by HolyC (or by
+// the C code context) for the whole compile.  There is no per-thread scratch
+// buffer and no generation map to clear, so the cost is independent of the
+// arena's lifetime size (it reaches ~500k slots over a bootstrap).
 CLIrArray CL_IrArrayBuild(CCmpCtrl *cc) {
   CIRArray *a = cc->code_ctrl->ir;
-  if (!a)
-    return (CLIrArray){NULL, 0}; // no flat IR: let Rust report it loudly
-  int32_t n = a->n + 1;
-  int32_t cnt = 1;
-  for (int32_t e = 1; e < a->n_order; e++)
-    if (a->order[e])
-      cnt++;
-  int32_t need = n > cnt ? n : cnt;
-  if (need > cl_flat_cap) {
-    int32_t cap = cl_flat_cap ? cl_flat_cap : 256;
-    while (cap < need)
-      cap *= 2;
-    CLFlatNode *p = (CLFlatNode *)realloc(cl_flat_nodes, (size_t)cap * sizeof *p);
-    if (!p)
-      return (CLIrArray){NULL, 0};
-    cl_flat_nodes = p;
-    int32_t *m = realloc(cl_map, (size_t)cap * sizeof *m);
-    if (!m)
-      return (CLIrArray){NULL, 0};
-    cl_map = m;
-    cl_flat_cap = cap;
-  }
-  // The CIR frontends emit nodes in execution order into a->order[].  Build a
-  // physical-index -> execution-index remap for the structural links.  order[]
-  // is a permutation of 0..n-1, so every link maps to exactly one slot.
-  memset(cl_map, 0, (size_t)n * sizeof *cl_map);
-  int32_t out = 1;
-  for (int32_t e = 1; e < a->n_order; e++) {
-    if (!a->order[e])
-      continue;
-    cl_map[a->order[e]] = out++;
-  }
-  CLFlatNode *f = cl_flat_nodes;
-  memset(f, 0, sizeof f[0] * (size_t)cnt);
-  f[0].op = IC_NOP;
-  f[0].next = cnt > 1 ? 1u : CL_NODE_NONE;
-  out = 1;
-  for (int32_t e = 1; e < a->n_order; e++) {
-    if (!a->order[e])
-      continue;
-    int32_t dst = out++;
-    CIRNode *nd = CIR_AT(a, a->order[e]);
-    CLFlatNode *d = &f[dst];
-    d->op = nd->op;
-    d->raw_type = nd->raw;
-    d->length = nd->length;
-    d->line = nd->line;
-    d->flags = nd->flags;
-    d->integer = (uint64_t)nd->integer;
-    d->misc = nd->misc;
-    d->global = nd->global;
-    // IC_RAW_BYTES carries its CAsmRelocArray in misc4 (misc is the byte
-    // pointer union); forward it through the flat node's otherwise-unused
-    // `fun` slot so the Rust backend can apply relocations after placement.
-    d->fun = d->op == IC_RAW_BYTES ? nd->misc4 : nd->misc3;
-    d->next = dst + 1 < cnt ? (uint32_t)(dst + 1) : 0u;
-#define REMAP(x) ((x) > 0 && (x) < n ? (uint32_t)cl_map[x] : CL_NODE_NONE)
-    d->fwd = REMAP(nd->fwd);
-    d->arg1 = REMAP(nd->arg1);
-    d->callee = (nd->op == IC_CALL || nd->op == __IC_CALL) ? REMAP(nd->callee)
-                                                           : CL_NODE_NONE;
-#undef REMAP
-  }
-  return (CLIrArray){cl_flat_nodes, cnt};
+  if (!a || !a->chunk || !a->order)
+    return (CLIrArray){NULL, NULL, 0, 0}; // let the backend report it loudly
+  return (CLIrArray){(const CLFlatNode *const *)a->chunk, a->order, a->n,
+                     a->n_order};
 }
-#undef CIR_LINK
 
 static int64_t CountProArgs(CCmpCtrl *cc) {
   CIRArray *a = cc->code_ctrl->ir;
   int64_t n = 0;
   if (!a)
     return 0;
-  for (int32_t i = 1; i <= a->n; i++)
-    if (CIR_AT(a, i)->op == __IC_ARG || CIR_AT(a, i)->op == IC_GET_VARGS_PTR)
+  // Only nodes in the active code context's execution order are arguments;
+  // HolyC shares one arena across nested compiles, so stale arena slots must
+  // not be counted.
+  for (int32_t e = 1; e < a->n_order; e++) {
+    CIRNode *nd = CIR_AT(a, a->order[e]);
+    if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR)
       n++;
+  }
   return n;
 }
 void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
@@ -125,8 +67,8 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
     out->frame_size = 0;
     if (a) {
       // One pass gathers frame size, argument count and vargs presence.
-      for (int32_t i = 1; i <= a->n; i++) {
-        CIRNode *nd = CIR_AT(a, i);
+      for (int32_t e = 1; e < a->n_order; e++) {
+        CIRNode *nd = CIR_AT(a, a->order[e]);
         if (nd->op == __IC_SET_FRAME_SIZE && out->frame_size == 0)
           out->frame_size = nd->integer;
         if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR)
@@ -170,32 +112,45 @@ const char *CL_CurFuncName(CCmpCtrl *cc) {
   return cc->cur_fun->base.base.str;
 }
 
-int64_t CL_ProArgCount(CCmpCtrl *cc) { return CountProArgs(cc); }
+int64_t CL_ProArgCount(CCmpCtrl *cc) {
+  return CountProArgs(cc);
+}
 
 uint32_t CL_ProArgIndex(CCmpCtrl *cc, int64_t i) {
   CIRArray *a = cc->code_ctrl->ir;
   int64_t n = CountProArgs(cc), k = 0;
   if (i < 0 || i >= n || !a)
     return CL_NODE_NONE;
-  // order[] is execution order; the i-th __IC_ARG node in that order is the
-  // i-th incoming argument.  cl_map translates its arena slot to the snapshot
-  // index the Rust backend uses.
+  // order[] is execution order; its slot index is the backend's node handle.
+  // The i-th __IC_ARG node in that order is the i-th incoming argument.
   for (int32_t e = 1; e < a->n_order; e++) {
     CIRNode *nd = CIR_AT(a, a->order[e]);
     if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR) {
       if (k++ == i)
-        return cl_map ? cl_map[a->order[e]] : e;
+        return (uint32_t)e;
     }
   }
   return CL_NODE_NONE;
 }
 
-int64_t CL_MiscLo(CCodeMisc *m) { return m->lo; }
-int64_t CL_MiscHi(CCodeMisc *m) { return m->hi; }
-int64_t CL_MiscInteger(CCodeMisc *m) { return m->integer; }
-int64_t CL_MiscStrLen(CCodeMisc *m) { return m->str_len; }
-char *CL_MiscStr(CCodeMisc *m) { return m->str; }
-CCodeMisc *CL_MiscDft(CCodeMisc *m) { return m->dft_lab; }
+int64_t CL_MiscLo(CCodeMisc *m) {
+  return m->lo;
+}
+int64_t CL_MiscHi(CCodeMisc *m) {
+  return m->hi;
+}
+int64_t CL_MiscInteger(CCodeMisc *m) {
+  return m->integer;
+}
+int64_t CL_MiscStrLen(CCodeMisc *m) {
+  return m->str_len;
+}
+char *CL_MiscStr(CCodeMisc *m) {
+  return m->str;
+}
+CCodeMisc *CL_MiscDft(CCodeMisc *m) {
+  return m->dft_lab;
+}
 int64_t CL_MiscJmpCount(CCodeMisc *m) {
   if (!m || !m->jmp_tab)
     return 0;
@@ -206,7 +161,9 @@ CCodeMisc *CL_MiscJmpAt(CCodeMisc *m, int64_t i) {
     return NULL;
   return m->jmp_tab[i];
 }
-void CL_MiscStealStr(CCodeMisc *m) { m->str = NULL; }
+void CL_MiscStealStr(CCodeMisc *m) {
+  m->str = NULL;
+}
 int32_t CL_GlobalKind(CHashGlblVar *g) {
   if (!g)
     return 0;
@@ -358,8 +315,8 @@ void CL_AsmAddExport(const char *name, uint64_t val, int32_t is_export) {
 // into CAOTImportExport entries. Scalar-only API keeps the struct boundary.
 typedef struct CL_AotAsmReloc {
   struct CL_AotAsmReloc *next;
-  void  *site;
-  char  *name;
+  void *site;
+  char *name;
   int64_t offset;
   int64_t type;
   int64_t width;
@@ -368,9 +325,23 @@ static _Thread_local CL_AotAsmReloc *aot_ar_head, *aot_ar_tail;
 static _Thread_local int64_t aot_ar_count;
 static _Thread_local CL_AotAsmReloc *aot_ar_cursor;
 static _Thread_local int64_t aot_ar_next_idx;
+// AIWN: enclosing-function name of an AOT statement compile.  The HolyC code
+// generator sets it through CL_AotSetFunName (bound as a C symbol in main.c);
+// the Rust inliner uses it as the stable identity of a candidate body.
+const char *CL_AotFunName(CCmpCtrl *cc) {
+  if (!cc || !cc->backend_user_data0)
+    return NULL;
+  return (const char *)(uintptr_t)cc->backend_user_data0;
+}
+
 void CL_AotAsmRelocClear(void) {
   CL_AotAsmReloc *p = aot_ar_head, *n;
-  while (p) { n = p->next; free(p->name); free(p); p = n; }
+  while (p) {
+    n = p->next;
+    free(p->name);
+    free(p);
+    p = n;
+  }
   aot_ar_head = aot_ar_tail = NULL;
   aot_ar_count = 0;
   aot_ar_cursor = NULL;
@@ -378,12 +349,20 @@ void CL_AotAsmRelocClear(void) {
 }
 void CL_AotAsmRelocAdd(void *site, const char *name, int64_t offset,
                        int64_t type, int64_t width) {
-  if (!name || !*name) return;
+  if (!name || !*name)
+    return;
   CL_AotAsmReloc *p = calloc(1, sizeof *p);
-  if (!p) return;
-  p->site = site; p->name = strdup(name);
-  p->offset = offset; p->type = type; p->width = width;
-  if (aot_ar_tail) aot_ar_tail->next = p; else aot_ar_head = p;
+  if (!p)
+    return;
+  p->site = site;
+  p->name = strdup(name);
+  p->offset = offset;
+  p->type = type;
+  p->width = width;
+  if (aot_ar_tail)
+    aot_ar_tail->next = p;
+  else
+    aot_ar_head = p;
   aot_ar_tail = p;
   aot_ar_count++;
   aot_ar_cursor = NULL;
@@ -407,10 +386,14 @@ void CL_AotAsmRelocAt(int64_t i, void **site, char **name, int64_t *offset,
   aot_ar_next_idx = i + 1;
   if (!p)
     return;
-  if (site) *site = p->site;
-  if (name) *name = p->name;
-  if (offset) *offset = p->offset;
-  if (type) *type = p->type;
+  if (site)
+    *site = p->site;
+  if (name)
+    *name = p->name;
+  if (offset)
+    *offset = p->offset;
+  if (type)
+    *type = p->type;
 }
 
 int32_t CL_FunVargsByName(const char *name) {
@@ -418,6 +401,124 @@ int32_t CL_FunVargsByName(const char *name) {
   if (!h)
     return 0;
   return !!(((CHashFun *)h)->base.flags & CLSF_VARGS);
+}
+// AIWN: declared parameter/return raw types by stable symbol name.  The
+// backend needs the *declared* signature (not the raw type of an individual
+// expression) to type F64 arguments/returns as F64, which is what puts them
+// in XMM registers under the host ABI.  AOT statement compiles have no
+// CCmpCtrl::cur_fun, so the same name-based lookup serves both worlds.
+static CHashFun *FunByName(const char *name) {
+  if (!name || !*name || !Fs || !Fs->hash_table)
+    return NULL;
+  CHash *h = HashFind((char *)name, Fs->hash_table, HTT_FUN, 1);
+  return h ? (CHashFun *)h : NULL;
+}
+int32_t CL_FunArgRawByName(const char *name, int64_t i) {
+  CHashFun *f = FunByName(name);
+  if (!f)
+    return RT_UNDEF;
+  CMemberLst *m = f->base.members_lst;
+  while (m && i-- > 0)
+    m = m->next;
+  return m && m->member_class ? m->member_class->raw_type : RT_U0;
+}
+// AIWN: 1 = non-naked C import (bound to an FFI thunk that still takes every
+// argument as an i64 in a GPR), 2 = naked C import (the raw host function),
+// 0 = an ordinary HolyC function.  AOT short calls resolve a C import by name
+// just like JIT calls, so the backend needs this to keep feeding the legacy
+// thunks their GPR bit patterns until the c/ FFI_CALL_TOS_* call sites are
+// migrated to direct host-ABI calls.
+int32_t CL_FunCImportKindByName(const char *name) {
+  CHashFun *f = FunByName(name);
+  if (f)
+    return (f->base.flags & CLSF_CIMPORT) != 0 ? 1 : 0;
+  if (!name || !*name || !Fs || !Fs->hash_table)
+    return 0;
+  CHash *h = HashFind((char *)name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
+  if (!h)
+    return 0;
+  CHashExport *e = (CHashExport *)h;
+  // PrsBindCSymbol stores the raw C function in ->oval.  A naked import's
+  // ->val is that same function; a non-naked one's ->val is the FFI thunk.
+  // AOT-resolved exports have no `oval`: their ->val is the raw host function.
+  return (!e->oval || (void *)e->val == (void *)e->oval) ? 2 : 1;
+}
+// AIWN: the self-hosted compiler emits calls by their resolved code-heap
+// address with no symbol name.  FFI thunks live in that same heap, so identify
+// them by address: the backend must keep passing GPR bit patterns to a legacy
+// (non-naked) thunk while using the host ABI for real HolyC code.
+typedef struct {
+  void *addr;
+  int32_t kind;
+} CL_CImportScan;
+static void CL_CImportScanCb(CHash *h, void *ud) {
+  CL_CImportScan *s = ud;
+  if (s->kind)
+    return;
+  if (h->type & HTT_FUN) {
+    CHashFun *f = (CHashFun *)h;
+    if ((f->base.flags & CLSF_CIMPORT) && (void *)f->fun_ptr == s->addr)
+      s->kind = 1;
+  } else if (h->type & HTT_EXPORT_SYS_SYM) {
+    CHashExport *e = (CHashExport *)h;
+    if ((void *)e->val == s->addr)
+      s->kind = (!e->oval || (void *)e->val == (void *)e->oval) ? 2 : 1;
+  }
+}
+int32_t CL_FunCImportKindByAddr(void *addr) {
+  CL_CImportScan s = {addr, 0};
+  if (!addr || !Fs || !Fs->hash_table)
+    return 0;
+  HashTableForEach(Fs->hash_table, CL_CImportScanCb, &s);
+  return s.kind;
+}
+// AIWN: declared parameter raw type of an unnamed (address-only) HolyC call.
+// The self-hosted compiler resolves callees by address, so this is how the
+// backend learns that an F64-typed HolyC parameter takes an F64 in XMM0.
+typedef struct {
+  void *addr;
+  int64_t idx;
+  int32_t raw;
+} CL_FunRawScan;
+static void CL_FunRawScanCb(CHash *h, void *ud) {
+  CL_FunRawScan *s = ud;
+  if (s->raw != RT_UNDEF || !(h->type & HTT_FUN))
+    return;
+  CHashFun *f = (CHashFun *)h;
+  if ((void *)f->fun_ptr != s->addr && (void *)f->orig_fun_ptr != s->addr)
+    return;
+  CMemberLst *m = f->base.members_lst;
+  while (m && s->idx-- > 0)
+    m = m->next;
+  if (m && m->member_class)
+    s->raw = m->member_class->raw_type;
+}
+int32_t CL_FunArgRawByAddr(void *addr, int64_t i) {
+  CL_FunRawScan s = {addr, i, RT_UNDEF};
+  if (!addr || !Fs || !Fs->hash_table)
+    return RT_UNDEF;
+  HashTableForEach(Fs->hash_table, CL_FunRawScanCb, &s);
+  return s.raw;
+}
+// AIWN: varargs flag of an unnamed (address-only) HolyC callee.
+typedef struct {
+  void *addr;
+  int32_t vargs;
+} CL_FunVargsScan;
+static void CL_FunVargsScanCb(CHash *h, void *ud) {
+  CL_FunVargsScan *s = ud;
+  if (s->vargs || !(h->type & HTT_FUN))
+    return;
+  CHashFun *f = (CHashFun *)h;
+  if ((void *)f->fun_ptr == s->addr || (void *)f->orig_fun_ptr == s->addr)
+    s->vargs = !!(f->base.flags & CLSF_VARGS);
+}
+int32_t CL_FunVargsByAddr(void *addr) {
+  CL_FunVargsScan s = {addr, 0};
+  if (!addr || !Fs || !Fs->hash_table)
+    return 0;
+  HashTableForEach(Fs->hash_table, CL_FunVargsScanCb, &s);
+  return s.vargs;
 }
 int32_t CL_FunArgDefaultByName(const char *name, int64_t i, int64_t *out) {
   CHash *h = HashFind((char *)name, Fs->hash_table, HTT_FUN, 1);
@@ -456,14 +557,16 @@ void *CL_CodeAlloc(CHeapCtrl *heap, int64_t sz) {
     sz = 1;
   return A_CALLOC(sz, heap ? heap : Fs->code_heap);
 }
-void *CL_CodeWritePtr(void *exec) { return MemGetWritePtr(exec); }
+void *CL_CodeWritePtr(void *exec) {
+  return MemGetWritePtr(exec);
+}
 
 void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
   void *e = MemGetExecPtr(exec_slot);
   CHashImport *imp;
   if (AiwnClDebugCached())
-    fprintf(stderr, "reloc slot %s at %p (aot=%d)\n",
-            m->str ? m->str : "?", e, is_aot);
+    fprintf(stderr, "reloc slot %s at %p (aot=%d)\n", m->str ? m->str : "?", e,
+            is_aot);
   if (CL_IS_SET(m->addr))
     return;
   m->addr = e;
@@ -488,11 +591,15 @@ int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args) {
   (void)nargs;
   if (!fptr)
     return 0;
-  return ((int64_t(*)(int64_t *))fptr)(args);
+  return ((int64_t (*)(int64_t *))fptr)(args);
 }
 
-void *CL_Addr_FFIDispatch(void) { return (void *)&CL_FFI_Dispatch; }
-void *CL_DoNothingAddr(void) { return (void *)&DoNothing; }
+void *CL_Addr_FFIDispatch(void) {
+  return (void *)&CL_FFI_Dispatch;
+}
+void *CL_DoNothingAddr(void) {
+  return (void *)&DoNothing;
+}
 
 // ---- C-import thunk: hand-emitted x86-64 stub -------------------------------
 //
@@ -517,7 +624,9 @@ void *CL_DoNothingAddr(void) { return (void *)&DoNothing; }
 
 #define CL_FFI_BODY_OFF 32
 
-static void cl_emit8(uint8_t **pp, uint8_t v) { *(*pp)++ = v; }
+static void cl_emit8(uint8_t **pp, uint8_t v) {
+  *(*pp)++ = v;
+}
 static void cl_emit32(uint8_t **pp, uint32_t v) {
   memcpy(*pp, &v, 4);
   *pp += 4;
@@ -531,10 +640,10 @@ static void cl_emit64(uint8_t **pp, uint64_t v) {
 // ---- Win64 (Microsoft x64 ABI) thunk ----------------------------------------
 //
 // Cranelift emits native-ABI calls, so on x86_64 Windows the generated caller
-// passes args 1-4 in rcx,rdx,r8,r9 and args 5-6 on the stack.  With the caller's
-// `push rbp; mov rbp,rsp` frame those stack args live at [rbp+0x30]/[rbp+0x38]
-// (32-byte home space + 8-byte return address).  The caller also reserves the
-// stub's 32-byte home space before the call.
+// passes args 1-4 in rcx,rdx,r8,r9 and args 5-6 on the stack.  With the
+// caller's `push rbp; mov rbp,rsp` frame those stack args live at
+// [rbp+0x30]/[rbp+0x38] (32-byte home space + 8-byte return address).  The
+// caller also reserves the stub's 32-byte home space before the call.
 //
 // Layout (two real rbp frames, so Caller()/__CallerBP() in Src/KDbg.HC still
 // walk a valid backchain):
@@ -582,22 +691,33 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   uint8_t *base = (uint8_t *)CL_CodeWritePtr(exec);
   memset(base, 0x90, total);
   uint8_t *p = base;
-  // Outer trampoline: keep the rbp chain, reserve the body's home space, call it.
-  cl_emit8(&p, 0x55);                                      // push rbp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xe5);   // mov rbp,rsp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x83); cl_emit8(&p, 0xec);
-  cl_emit8(&p, 0x20);                                      // sub rsp,32
-  cl_emit8(&p, 0xe8);                                      // call body
+  // Outer trampoline: keep the rbp chain, reserve the body's home space, call
+  // it.
+  cl_emit8(&p, 0x55); // push rbp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xe5); // mov rbp,rsp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x83);
+  cl_emit8(&p, 0xec);
+  cl_emit8(&p, 0x20); // sub rsp,32
+  cl_emit8(&p, 0xe8); // call body
   cl_emit32(&p, (uint32_t)(CL_FFI_BODY_OFF - (int)((p - base) + 4)));
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xec);   // mov rsp,rbp
-  cl_emit8(&p, 0x5d);                                      // pop rbp
-  cl_emit8(&p, 0xc3);                                      // ret
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xec); // mov rsp,rbp
+  cl_emit8(&p, 0x5d); // pop rbp
+  cl_emit8(&p, 0xc3); // ret
 
   p = base + CL_FFI_BODY_OFF;
-  cl_emit8(&p, 0x55);                                      // push rbp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xe5);   // mov rbp,rsp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x83); cl_emit8(&p, 0xec);
-  cl_emit8(&p, (uint8_t)frame);                            // sub rsp,frame
+  cl_emit8(&p, 0x55); // push rbp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xe5); // mov rbp,rsp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x83);
+  cl_emit8(&p, 0xec);
+  cl_emit8(&p, (uint8_t)frame); // sub rsp,frame
   // Win64 register args -> args[] at [rsp+0x20 + 8*i].
   static const uint8_t argregs[4][4] = {
       {0x48, 0x89, 0x4c, 0x24}, // [rsp+disp8] = rcx
@@ -613,31 +733,49 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   // Stack args 5 and 6: original [rbp_outer+0x30/+0x38] == [rbp+0x60/+0x68].
   for (int i = 4; i < n; i++) {
     if (i == 4) {
-      cl_emit8(&p, 0x4c); cl_emit8(&p, 0x8b); cl_emit8(&p, 0x55);
-      cl_emit8(&p, 0x60);                                  // mov r10,[rbp+0x60]
-      cl_emit8(&p, 0x4c); cl_emit8(&p, 0x89); cl_emit8(&p, 0x54);
+      cl_emit8(&p, 0x4c);
+      cl_emit8(&p, 0x8b);
+      cl_emit8(&p, 0x55);
+      cl_emit8(&p, 0x60); // mov r10,[rbp+0x60]
+      cl_emit8(&p, 0x4c);
+      cl_emit8(&p, 0x89);
+      cl_emit8(&p, 0x54);
       cl_emit8(&p, 0x24);
-      cl_emit8(&p, (uint8_t)(0x20 + 8 * i));               // mov [rsp+..],r10
-    } else { // i == 5
-      cl_emit8(&p, 0x4c); cl_emit8(&p, 0x8b); cl_emit8(&p, 0x5d);
-      cl_emit8(&p, 0x68);                                  // mov r11,[rbp+0x68]
-      cl_emit8(&p, 0x4c); cl_emit8(&p, 0x89); cl_emit8(&p, 0x5c);
+      cl_emit8(&p, (uint8_t)(0x20 + 8 * i)); // mov [rsp+..],r10
+    } else {                                 // i == 5
+      cl_emit8(&p, 0x4c);
+      cl_emit8(&p, 0x8b);
+      cl_emit8(&p, 0x5d);
+      cl_emit8(&p, 0x68); // mov r11,[rbp+0x68]
+      cl_emit8(&p, 0x4c);
+      cl_emit8(&p, 0x89);
+      cl_emit8(&p, 0x5c);
       cl_emit8(&p, 0x24);
-      cl_emit8(&p, (uint8_t)(0x20 + 8 * i));               // mov [rsp+..],r11
+      cl_emit8(&p, (uint8_t)(0x20 + 8 * i)); // mov [rsp+..],r11
     }
   }
-  // Win64 call: rcx=fptr, rdx=nargs, r8=&args[0]; 32-byte home at [rsp+0..0x20].
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0xb9);
-  cl_emit64(&p, (uint64_t)(uintptr_t)fptr);                // movabs rcx,fptr
-  cl_emit8(&p, 0xba); cl_emit32(&p, (uint32_t)n);          // mov edx,nargs
-  cl_emit8(&p, 0x4c); cl_emit8(&p, 0x8d); cl_emit8(&p, 0x44);
-  cl_emit8(&p, 0x24); cl_emit8(&p, 0x20);                  // lea r8,[rsp+0x20]
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0xb8);
-  cl_emit64(&p, (uint64_t)(uintptr_t)&CL_FFI_Dispatch);    // movabs rax,dispatch
-  cl_emit8(&p, 0xff); cl_emit8(&p, 0xd0);                  // call rax
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xec); // mov rsp,rbp
-  cl_emit8(&p, 0x5d);                                      // pop rbp
-  cl_emit8(&p, 0xc3);                                      // ret
+  // Win64 call: rcx=fptr, rdx=nargs, r8=&args[0]; 32-byte home at
+  // [rsp+0..0x20].
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0xb9);
+  cl_emit64(&p, (uint64_t)(uintptr_t)fptr); // movabs rcx,fptr
+  cl_emit8(&p, 0xba);
+  cl_emit32(&p, (uint32_t)n); // mov edx,nargs
+  cl_emit8(&p, 0x4c);
+  cl_emit8(&p, 0x8d);
+  cl_emit8(&p, 0x44);
+  cl_emit8(&p, 0x24);
+  cl_emit8(&p, 0x20); // lea r8,[rsp+0x20]
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0xb8);
+  cl_emit64(&p, (uint64_t)(uintptr_t)&CL_FFI_Dispatch); // movabs rax,dispatch
+  cl_emit8(&p, 0xff);
+  cl_emit8(&p, 0xd0); // call rax
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xec); // mov rsp,rbp
+  cl_emit8(&p, 0x5d); // pop rbp
+  cl_emit8(&p, 0xc3); // ret
   return exec;
 }
 #else
@@ -661,19 +799,28 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   uint8_t *p = base;
   // Trampoline: keep the rbp chain and call the body.  Generated callers
   // already have rsp%16==0 here (see the header comment), so no realignment.
-  cl_emit8(&p, 0x55);                                      // push rbp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xe5);   // mov rbp,rsp
+  cl_emit8(&p, 0x55); // push rbp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xe5); // mov rbp,rsp
   // disp = BODY_OFF - (bytes-before-disp + 4) = BODY_OFF - (5 + 4).
-  cl_emit8(&p, 0xe8); cl_emit32(&p, CL_FFI_BODY_OFF - 9);   // call body
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xec);   // mov rsp,rbp
-  cl_emit8(&p, 0x5d);                                      // pop rbp
-  cl_emit8(&p, 0xc3);                                      // ret
+  cl_emit8(&p, 0xe8);
+  cl_emit32(&p, CL_FFI_BODY_OFF - 9); // call body
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xec); // mov rsp,rbp
+  cl_emit8(&p, 0x5d); // pop rbp
+  cl_emit8(&p, 0xc3); // ret
 
   p = base + CL_FFI_BODY_OFF;
-  cl_emit8(&p, 0x55);                                      // push rbp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xe5);   // mov rbp,rsp
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x81); cl_emit8(&p, 0xec);
-  cl_emit32(&p, (uint32_t)frame);                          // sub rsp,frame
+  cl_emit8(&p, 0x55); // push rbp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xe5); // mov rbp,rsp
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x81);
+  cl_emit8(&p, 0xec);
+  cl_emit32(&p, (uint32_t)frame); // sub rsp,frame
   static const uint8_t argregs[6][4] = {
       {0x48, 0x89, 0x7c, 0x24}, // [rsp+disp8] = rdi
       {0x48, 0x89, 0x74, 0x24}, // rsi
@@ -687,17 +834,26 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
     p += 4;
     cl_emit8(&p, (uint8_t)(i * 8));
   }
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0xbf);
-  cl_emit64(&p, (uint64_t)(uintptr_t)fptr);                // movabs rdi,fptr
-  cl_emit8(&p, 0xbe); cl_emit32(&p, (uint32_t)n);          // mov esi,nargs
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x8d); cl_emit8(&p, 0x54);
-  cl_emit8(&p, 0x24); cl_emit8(&p, 0);                     // lea rdx,[rsp]
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0xb8);
-  cl_emit64(&p, (uint64_t)(uintptr_t)&CL_FFI_Dispatch);    // movabs rax,dispatch
-  cl_emit8(&p, 0xff); cl_emit8(&p, 0xd0);                  // call rax
-  cl_emit8(&p, 0x48); cl_emit8(&p, 0x89); cl_emit8(&p, 0xec); // mov rsp,rbp
-  cl_emit8(&p, 0x5d);                                      // pop rbp
-  cl_emit8(&p, 0xc3);                                      // ret
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0xbf);
+  cl_emit64(&p, (uint64_t)(uintptr_t)fptr); // movabs rdi,fptr
+  cl_emit8(&p, 0xbe);
+  cl_emit32(&p, (uint32_t)n); // mov esi,nargs
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x8d);
+  cl_emit8(&p, 0x54);
+  cl_emit8(&p, 0x24);
+  cl_emit8(&p, 0); // lea rdx,[rsp]
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0xb8);
+  cl_emit64(&p, (uint64_t)(uintptr_t)&CL_FFI_Dispatch); // movabs rax,dispatch
+  cl_emit8(&p, 0xff);
+  cl_emit8(&p, 0xd0); // call rax
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x89);
+  cl_emit8(&p, 0xec); // mov rsp,rbp
+  cl_emit8(&p, 0x5d); // pop rbp
+  cl_emit8(&p, 0xc3); // ret
   return exec;
 }
 #endif
@@ -713,35 +869,21 @@ void CL_FinalizeJmpTab(CCodeMisc *m, void *exec_addr) {
   if (m->patch_addr)
     *m->patch_addr = e;
 }
-//
-// HolyC TLS model: the compiler emits IC_FS(off)/IC_GS(off) where `off` is a
-// fixed offset from the segment base (GetHolyFsPtr()/GetHolyGsPtr(), set up by
-// __bootstrap_tls()).  The value at seg:[off] is the CTask*/CCPU* pointer.
-// Cranelift cannot express segment-relative loads, so the backend calls these
-// tiny helpers with the offset operand; they perform the exact segment load
-// the old x86 backend emitted inline (mov reg, gs:[off]).
-//
-#if __OpenBSD__ + __NetBSD__ > 0
-#define CL_SEG_PREFIX "fs"
-#else
-#define CL_SEG_PREFIX "gs"
-#endif
-int64_t CL_FsLoad(int64_t off) {
-  int64_t v;
-  asm volatile("movq %%" CL_SEG_PREFIX ":(%1),%0" : "=r"(v) : "r"(off));
-  return v;
+double CL_Sin(double x) {
+  return sin(x);
 }
-int64_t CL_GsLoad(int64_t off) {
-  int64_t v;
-  asm volatile("movq %%" CL_SEG_PREFIX ":(%1),%0" : "=r"(v) : "r"(off));
-  return v;
+double CL_Cos(double x) {
+  return cos(x);
 }
-
-double CL_Sin(double x) { return sin(x); }
-double CL_Cos(double x) { return cos(x); }
-double CL_Tan(double x) { return tan(x); }
-double CL_Atan(double x) { return atan(x); }
-double CL_Pow(double x, double y) { return pow(x, y); }
+double CL_Tan(double x) {
+  return tan(x);
+}
+double CL_Atan(double x) {
+  return atan(x);
+}
+double CL_Pow(double x, double y) {
+  return pow(x, y);
+}
 
 //
 // The only code generator.  `OptPassFinal` is what `Compile()` calls; the

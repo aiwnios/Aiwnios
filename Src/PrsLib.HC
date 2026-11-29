@@ -119,7 +119,7 @@ U0 COCAppend(CCmpCtrl *cc, CCodeCtrl *tmpcbh)
   h1=cc->coc.coc_ir_head;
   h2=tmpcbh->coc_ir_head;
   if(h2 && h2->next!=h2->idx) {
-    a=h1->ir;
+    a=cc->ir;
     h1i=h1->idx;
     h2i=h2->idx;
     f1=h1->next;
@@ -160,6 +160,11 @@ CCodeMisc *COCMiscNew(CCmpCtrl *cc,I64 ty)
   CCodeMisc *res=CAlloc(sizeof(CCodeMisc));
   res->addr=INVALID_PTR;
   res->type=ty;
+  // Labels and jump tables are consumed directly by the C backend, which
+  // writes their final address through patch_addr.  Set it at construction
+  // instead of patching every misc in a later translation pass.
+  if(ty==CMT_LABEL||ty==CMT_GOTO_LABEL||ty==CMT_ASM_LABEL)
+    res->patch_addr=&res->addr;
   QueIns(res,cc->coc.coc_last_misc);
   return res;
 }

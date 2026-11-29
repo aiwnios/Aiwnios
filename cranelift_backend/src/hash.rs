@@ -288,11 +288,7 @@ pub extern "C" fn HashSingleTableFind(
 pub type HashIterCB = extern "C" fn(*mut CHash, *mut c_void);
 
 #[unsafe(no_mangle)]
-pub extern "C" fn HashTableForEach(
-    table: *mut CHashTable,
-    cb: HashIterCB,
-    ud: *mut c_void,
-) {
+pub extern "C" fn HashTableForEach(table: *mut CHashTable, cb: HashIterCB, ud: *mut c_void) {
     // A plain function pointer (not Option<fn>) keeps cbindgen's declaration a
     // simple `HashIterCB` instead of a wrapper struct; C may still pass NULL.
     if table.is_null() || (cb as usize) == 0 {

@@ -34,7 +34,7 @@ enter:;
   if (!lex->file)
     return 0;
   // We terminate the silly sauces with 0 as per ASCII nul character
-  if (ret = lex->file->text[lex->file->pos]) {
+  if (ret = (unsigned char)lex->file->text[lex->file->pos]) {
     lex->file->pos++;
     if (ret == 5 || ret == '\r') // TempleOS cursor charactor
       goto enter;
@@ -261,8 +261,6 @@ re_enter:;
   // HolyC identifiers are CP437, so bytes 0x80..0xFF are valid name
   // characters (pi is 0xE8 in the checked-in KernelA.HH).  LexAdvChr
   // sign-extends a signed char, hence the cast before the range test.
-  if ((uint8_t)chr1 >= 0x80)
-    goto lex_name;
   switch (chr1) {
   case '`':
     return lex->cur_tok = '`';
@@ -582,26 +580,16 @@ re_enter:;
   case '@':
   case 'a' ... 'z':
   case 'A' ... 'Z':
-  lex_name:
+  case 0x80 ... 0xff:
     lex->flags |= LEXF_USE_LAST_CHAR;
     for (;;) {
-      chr1 = LexAdvChr(lex);
-      // CP437 continuation bytes (LexAdvChr sign-extends them).
-      if ((uint8_t)chr1 >= 0x80) {
-        if (idx + 1 >= STR_LEN) {
-          LexErr(lex, "Name is too long.");
-          return lex->cur_tok = ERR;
-        }
-        lex->string[idx++] = chr1;
-        continue;
-      }
-      switch (chr1) {
-        break;
+      switch (chr1 = LexAdvChr(lex)) {
       case '_':
       case '@':
       case 'a' ... 'z':
       case 'A' ... 'Z':
       case '0' ... '9':
+      case 0x80 ... 0xff:
         if (idx + 1 >= STR_LEN) {
           LexErr(lex, "Name is too long.");
           return lex->cur_tok = ERR;

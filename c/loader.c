@@ -17,7 +17,7 @@ typedef struct _CHashImport {
 // AOT asm global-VALUE immediates, deferred until after IET_MAIN (LoadPass2).
 #define IET_ASM_IMM_DEREF32 26
 #define IET_ASM_IMM_DEREF64 27
-#define AOT_DEREF_MAX 256
+#define AOT_DEREF_MAX       256
 static char *aot_deref_site[AOT_DEREF_MAX];
 static char *aot_deref_slot[AOT_DEREF_MAX];
 static int aot_deref_width[AOT_DEREF_MAX];
@@ -161,14 +161,16 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
       case IET_IMM_I64:
         IMM(int64_t);
         break;
-      case 13: case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
+      case 13:
+      case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
         if (etype == 13) {
           IMM(int32_t);
         } else {
           IMM(int64_t);
         }
         break;
-      case IET_ASM_IMM_DEREF32: case IET_ASM_IMM_DEREF64: {
+      case IET_ASM_IMM_DEREF32:
+      case IET_ASM_IMM_DEREF64: {
         // i is the slot ADDRESS; its value is filled by IET_MAIN in LoadPass2.
         if (aot_deref_cnt < AOT_DEREF_MAX) {
           aot_deref_site[aot_deref_cnt] = ptr2;
@@ -264,8 +266,10 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags) {
       SysSymImportsResolve2(st_ptr, ld_flags);
       break;
     case IET_REL_I0 ... IET_REL_RISCV:
-    case 13: case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
-    case IET_ASM_IMM_DEREF32: case IET_ASM_IMM_DEREF64:
+    case 13:
+    case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
+    case IET_ASM_IMM_DEREF32:
+    case IET_ASM_IMM_DEREF64:
       src = (etype >= 13) ? (st_ptr - 5) : (st_ptr - 9);
       LoadOneImport(&src, module_base, ld_flags);
       break;
@@ -373,7 +377,8 @@ static void LoadPass3(void) {
       memcpy(MemGetWritePtr(aot_deref_site[j]), &v, 8);
     }
 #ifndef __EMSCRIPTEN__
-    __builtin___clear_cache(aot_deref_site[j], aot_deref_site[j] + aot_deref_width[j]);
+    __builtin___clear_cache(aot_deref_site[j],
+                            aot_deref_site[j] + aot_deref_width[j]);
 #endif
   }
   aot_deref_cnt = 0;

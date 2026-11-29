@@ -33,19 +33,36 @@ static int64_t F642I64(double d) {
 
 static int64_t PtrWidthOfRPN(CIRNode *rpn) {
   int64_t r = 1;
+  CHashClass *cls = CIR_Class(rpn);
+  if (!cls)
+    return 1;
+  if (HcClassIsHoly(cls)) {
+    // HolyC allocates the pointer-star variants contiguously with its own
+    // packed CHashClass stride, not the C struct's stride.
+    HcCHashClass *hc = (HcCHashClass *)cls;
+    if (CIR_Dim(rpn)) {
+      if (CIR_Dim(rpn)->next)
+        r *= CIR_Dim(rpn)->next->total_cnt;
+      r *= hc->size;
+    } else
+      r *= HcClassBase(hc)->size;
+    return r;
+  }
   if (CIR_Dim(rpn)) {
     if (CIR_Dim(rpn)->next)
       r *= CIR_Dim(rpn)->next->total_cnt;
-    r *= CIR_Class(rpn)->sz;
+    r *= cls->sz;
   } else
-    r *= CIR_Class(rpn)[-1].sz;
+    r *= cls[-1].sz;
 
   return r;
 }
 
 static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
   int64_t cnt, cnt2, vargc;
-  CIRNode *rpn2 = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next), *ic, *last;
+  CIRNode *rpn2 =
+              CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+          *ic, *last;
   CHashFun *ic_fun;
   CMemberLst *arg;
   for (cnt = 0; cnt != rpn->length; cnt++)
@@ -121,7 +138,14 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
     ic->op = IC_I64;
     ic->integer = vargc;
     AssignRawTypeToNode(cctrl, ic);
-    CirInsAfter(ic, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (last)->idx)->next)))->idx)->prev));
+    CirInsAfter(
+        ic,
+        CIR_AT(CIR_CurCC->ir,
+               CIR_AT(CIR_CurCC->ir,
+                      (ICFwd(CIR_AT(CIR_CurCC->ir,
+                                    CIR_AT(CIR_CurCC->ir, (last)->idx)->next)))
+                          ->idx)
+                   ->prev));
     rpn->length = cnt2 + 2;
   }
 }
@@ -133,7 +157,8 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
 //
 void OptPassFixFunArgs(CCmpCtrl *cctrl) {
   CIRNode *rpn;
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     switch (rpn->op) {
       break;
@@ -172,14 +197,16 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
   CIRNode *rpn, *new, *lit, *new2, *new3, *a, *b, **list;
   CArrayDim *dim;
   int64_t cnt = 0, cnt2, total_off, raw_type;
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     if (IsPtrExpandOp(rpn->op))
       cnt++;
   }
   list = A_CALLOC(sizeof(CIRNode *) * cnt, cctrl->hc);
   cnt = 0;
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     if (IsPtrExpandOp(rpn->op))
       list[cnt++] = rpn;
@@ -195,10 +222,15 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       break;
     case IC_SUB_EQ:
     case IC_SUB:
+      // The HolyC front end already materializes pointer/array scaling in
+      // Src/AIWNIOS_PrsExp.HC (RPNPtrWidth / IC_MUL insertion).  Adding C's
+      // scaling on top of adopted HolyC IR double-scales it.
+      if (CIR_IsBorrowed(CIR_CurCC->ir))
+        break;
       b = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
       a = ICFwd(b);
-      if (CIR_Class(a)->ptr_star_cnt || CIR_Dim(a)) {
-        if (CIR_Class(b)->ptr_star_cnt || CIR_Dim(b)) {
+      if (CIR_ClassStars(a) || CIR_Dim(a)) {
+        if (CIR_ClassStars(b) || CIR_Dim(b)) {
           new = CirNew();
           new->op = IC_DIV;
           CirInsBefore(new, rpn);
@@ -221,9 +253,11 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       break;
     case IC_ADD_EQ:
     case IC_ADD:
+      if (CIR_IsBorrowed(CIR_CurCC->ir))
+        break;
       b = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
       a = ICFwd(b);
-      if (CIR_Class(a)->ptr_star_cnt || CIR_Dim(a)) {
+      if (CIR_ClassStars(a) || CIR_Dim(a)) {
         new = CirNew();
         new->op = IC_MUL;
         CirInsBefore(new, b);
@@ -232,7 +266,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
         lit->integer = PtrWidthOfRPN(a);
         CirInsAfter(lit, new);
         AssignRawTypeToNode(cctrl, new);
-      } else if ((CIR_Class(b)->ptr_star_cnt || CIR_Dim(b)) &&
+      } else if ((CIR_ClassStars(b) || CIR_Dim(b)) &&
                  rpn->op != IC_ADD_EQ) {
         new = CirNew();
         new->op = IC_MUL;
@@ -245,6 +279,8 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       }
       break;
     case IC_ARRAY_ACC:
+      if (CIR_IsBorrowed(CIR_CurCC->ir))
+        break;
       b = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
       a = ICFwd(b);
       dim = CIR_Dim(rpn);
@@ -284,7 +320,8 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
     case IC_ARROW:
     addrof_arr:
       // If we already have a addrof,no need to do it twice
-      if (CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->prev) != CIR_AT(CIR_CurCC->ir, 0)) {
+      if (CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->prev) !=
+          CIR_HEAD_NODE(CIR_CurCC)) {
         b = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->prev);
         if (b->op == IC_ADDR_OF) {
           break;
@@ -325,7 +362,8 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       dim = NULL;
     }
   }
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     switch (rpn->op) {
       break;
@@ -372,8 +410,8 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
     }
   }
   // Remove addresses of dereferences
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next);
-       rpn != CIR_AT(CIR_CurCC->ir, 0);) {
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);) {
     a = rpn;
     b = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
     if (a->op == IC_ADDR_OF) {
@@ -390,14 +428,16 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
 }
 
 #define COMM_ACCUMULATE_FUN(name, __type, oper, is_i64, only_rightside)        \
-  static __type name(CCmpCtrl *cctrl, CIRNode *rpn, int64_t operator, __type cur, \
-                     int64_t first) {                                          \
-    if (rpn->op != operator)                                                 \
+  static __type name(CCmpCtrl *cctrl, CIRNode *rpn, int64_t operator,          \
+                     __type cur, int64_t first) {                              \
+    if (rpn->op != operator)                                                   \
       return cur;                                                              \
-    CIRNode *b = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next), *a;                                              \
+    CIRNode *b = CIR_AT(CIR_CurCC->ir,                                         \
+                        CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),              \
+            *a;                                                                \
     a = ICFwd(b);                                                              \
     if (IsConst(a) && !first && !only_rightside) {                             \
-      if (a->op != IC_F64)                                                   \
+      if (a->op != IC_F64)                                                     \
         cur oper a->integer;                                                   \
       else                                                                     \
         cur oper a->flt;                                                       \
@@ -406,7 +446,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       return name(cctrl, b, operator, cur, 0);                                 \
     }                                                                          \
     if (IsConst(b) && !first) {                                                \
-      if (b->op != IC_F64)                                                   \
+      if (b->op != IC_F64)                                                     \
         cur oper b->integer;                                                   \
       else                                                                     \
         cur oper b->flt;                                                       \
@@ -416,29 +456,29 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
     }                                                                          \
     if (first) {                                                               \
       if (IsConst(a) && !only_rightside) {                                     \
-        if (a->op != IC_F64)                                                 \
+        if (a->op != IC_F64)                                                   \
           cur oper a->integer;                                                 \
         else                                                                   \
           cur oper a->flt;                                                     \
         cur = name(cctrl, b, operator, cur, 0);                                \
         if (!is_i64) {                                                         \
-          a->op = IC_F64;                                                    \
+          a->op = IC_F64;                                                      \
           a->flt = cur;                                                        \
         } else {                                                               \
-          a->op = IC_I64;                                                    \
+          a->op = IC_I64;                                                      \
           a->integer = cur;                                                    \
         }                                                                      \
       } else if (IsConst(b)) {                                                 \
-        if (b->op != IC_F64)                                                 \
+        if (b->op != IC_F64)                                                   \
           cur oper b->integer;                                                 \
         else                                                                   \
           cur oper b->flt;                                                     \
         cur = name(cctrl, a, operator, cur, 0);                                \
         if (!is_i64) {                                                         \
-          b->op = IC_F64;                                                    \
+          b->op = IC_F64;                                                      \
           b->flt = cur;                                                        \
         } else {                                                               \
-          b->op = IC_I64;                                                    \
+          b->op = IC_I64;                                                      \
           b->integer = cur;                                                    \
         }                                                                      \
       }                                                                        \
@@ -458,7 +498,8 @@ COMM_ACCUMULATE_FUN(MulComConstsI642, int64_t, *=, 1, 1);
 
 void OptPassMergeCommunitives(CCmpCtrl *cctrl) {
   CIRNode *rpn;
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     switch (rpn->op) {
       break;
@@ -491,39 +532,39 @@ void OptPassMergeCommunitives(CCmpCtrl *cctrl) {
 
 void OptPassConstFold(CCmpCtrl *cctrl) {
 #define SET_AB                                                                 \
-  if (next->op == IC_F64)                                                    \
+  if (next->op == IC_F64)                                                      \
     b = next->flt;                                                             \
   else                                                                         \
     b = next->integer;                                                         \
   next = ICFwd(next);                                                          \
-  if (next->op == IC_F64)                                                    \
+  if (next->op == IC_F64)                                                      \
     a = next->flt;                                                             \
   else                                                                         \
     a = next->integer;
 #define SET_A2B2                                                               \
-  if (next->op == IC_F64)                                                    \
+  if (next->op == IC_F64)                                                      \
     b2 = next->flt;                                                            \
   else                                                                         \
     b2 = next->integer;                                                        \
   next = ICFwd(next);                                                          \
-  if (next->op == IC_F64)                                                    \
+  if (next->op == IC_F64)                                                      \
     a2 = next->flt;                                                            \
   else                                                                         \
     a2 = next->integer;
 // Both operands of a binary RPN node are compile-time constants.  Sets `next`
 // to the first operand for the SET_AB/SET_A2B2 macros that follow.
 #define BOTH_CONST                                                             \
-  (IsConst(next = CIR_AT(CIR_CurCC->ir,                                       \
+  (IsConst(next = CIR_AT(CIR_CurCC->ir,                                        \
                          CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) &&          \
-   IsConst(ICFwd(CIR_AT(CIR_CurCC->ir,                                        \
-                        CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))))
+   IsConst(                                                                    \
+       ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))))
   CIRNode *rpn, *next;
   double a, b;
   int64_t a2, b2, changed;
 loop:
   changed = 0;
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next);
-       CIR_AT(CIR_CurCC->ir, 0) != rpn;) {
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       CIR_HEAD_NODE(CIR_CurCC) != rpn;) {
     switch (rpn->op) {
       break;
     case IC_TO_BOOL:
@@ -560,7 +601,8 @@ loop:
       abort();
       break;
     case IC_TYPECAST:
-      if (IsConst(next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+      if (IsConst(next = CIR_AT(CIR_CurCC->ir,
+                                CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
         if (rpn->raw == RT_F64) {
           switch (rpn->op) {
           default:
@@ -586,7 +628,8 @@ loop:
       } else
         goto next1;
     case IC_NEG:
-      if (IsConst(next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+      if (IsConst(next = CIR_AT(CIR_CurCC->ir,
+                                CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
         rpn->raw = next->raw;
         CIR_SetClass(rpn, CIR_Class(next));
         if (next->op == IC_F64) {
@@ -604,7 +647,8 @@ loop:
       rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
       break;
     case IC_POS:
-      if (IsConst(next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+      if (IsConst(next = CIR_AT(CIR_CurCC->ir,
+                                CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
         rpn->raw = next->raw;
         CIR_SetClass(rpn, CIR_Class(next));
         if (next->op == IC_F64) {
@@ -635,7 +679,8 @@ loop:
       } else
         goto next1;
     binop_next:
-      ICFree(ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+      ICFree(ICFwd(
+          CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
       ICFree(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
       changed = 1;
       rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
@@ -686,7 +731,7 @@ loop:
 #ifdef __x86_64__
           // DivZero is runtime, bubble it up
           // also avoids host UB for INT64_MIN/-1 which faults at runtime too
-	  // just uglier
+          // just uglier
           if (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1))
             goto next1;
 #endif
@@ -720,7 +765,7 @@ loop:
         if (rpn->raw == RT_F64) {
           SET_AB;
           rpn->op = IC_F64;
-	  // type punned
+          // type punned
           rpn->integer = F642I64(a) & F642I64(b);
         } else {
           SET_A2B2;
@@ -818,7 +863,8 @@ loop:
       goto binop_next;
       break;
     case IC_LNOT:
-      if (IsConst(next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+      if (IsConst(next = CIR_AT(CIR_CurCC->ir,
+                                CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
         rpn->op = IC_I64;
         if (next->op == IC_F64)
           rpn->integer = !next->flt;
@@ -830,7 +876,8 @@ loop:
       goto next1;
       break;
     case IC_BNOT:
-      if (IsConst(next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+      if (IsConst(next = CIR_AT(CIR_CurCC->ir,
+                                CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
         rpn->op = IC_I64;
         if (next->op == IC_F64)
           rpn->integer = ~next->integer; // Type punning
@@ -1078,7 +1125,8 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
       mv[i].m->reg = REG_NONE;
     mv[i++].score = 1;
   }
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     // Only IC_LOCAL (use count) and IC_ADDR_OF (address-taken => no register)
     // affect allocation.  Every other opcode was a no-op `continue` in the
@@ -1181,7 +1229,8 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
   if (cctrl->cur_fun)
     cctrl->cur_fun->base.sz = off; // Stack size
   // Replace references of function members to IC_LOCAL/IREG/FREG
-  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); rpn != CIR_AT(CIR_CurCC->ir, 0);
+  for (rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       rpn != CIR_HEAD_NODE(CIR_CurCC);
        rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) {
     if (rpn->op == IC_LOCAL) {
       if (rpn->local_mem->flags & MLF_STATIC) {
@@ -1208,7 +1257,7 @@ void OptPassRemoveUselessArith(CCmpCtrl *cctrl) {
   int64_t is_value;
 #define RPN_IS_VALUE(RPN, v)                                                   \
   is_value = 0;                                                                \
-  switch (RPN->op) {                                                         \
+  switch (RPN->op) {                                                           \
     break;                                                                     \
   case IC_I64:                                                                 \
     is_value = RPN->integer == v;                                              \
@@ -1216,8 +1265,8 @@ void OptPassRemoveUselessArith(CCmpCtrl *cctrl) {
   case IC_F64:                                                                 \
     is_value = RPN->flt == v;                                                  \
   }
-  for (r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); r != CIR_AT(CIR_CurCC->ir, 0);
-       r = next2) {
+  for (r = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       r != CIR_HEAD_NODE(CIR_CurCC); r = next2) {
     next2 = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next);
     switch (r->op) {
       break;
@@ -1281,8 +1330,8 @@ void OptPassRemoveUselessArith(CCmpCtrl *cctrl) {
 }
 static void OptPassRemoveUselessTypecasts(CCmpCtrl *cctrl) {
   CIRNode *r, *next;
-  for (r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); r != CIR_AT(CIR_CurCC->ir, 0);
-       r = next) {
+  for (r = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       r != CIR_HEAD_NODE(CIR_CurCC); r = next) {
     next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next);
     if (r->op == IC_TYPECAST) {
       if ((r->raw == RT_F64) == (next->raw == RT_F64)) {
@@ -1296,8 +1345,8 @@ static void OptPassRemoveUselessTypecasts(CCmpCtrl *cctrl) {
 static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
   CIRNode *r, *arg, *next, *base, *off;
   int64_t run;
-  for (r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); r != CIR_AT(CIR_CurCC->ir, 0);
-       r = next) {
+  for (r = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       r != CIR_HEAD_NODE(CIR_CurCC); r = next) {
     next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next);
     if (r->op == IC_ADD) {
       for (run = 0; run != 2; run++) {
@@ -1334,8 +1383,8 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
   nxt:;
   }
   // When we do "cd3.z" we have *(base_ptr+16). Turn *(base+16) into a frame ptr
-  for (r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); r != CIR_AT(CIR_CurCC->ir, 0);
-       r = next) {
+  for (r = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       r != CIR_HEAD_NODE(CIR_CurCC); r = next) {
     next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next);
     if (r->op == IC_DEREF && next->op == IC_ADDR_OF) {
       base = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (next)->idx)->next);
@@ -1353,8 +1402,8 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
 // The shared optimization pipeline for both JIT/AOT (Compile) and bytecode
 // (CompileBC) code generation.  Kept in one place so the two cannot drift.
 static void RunOptPasses(CCmpCtrl *cctrl) {
-  for (CIRNode *r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next);
-       r != CIR_AT(CIR_CurCC->ir, 0);
+  for (CIRNode *r = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       r != CIR_HEAD_NODE(CIR_CurCC);
        r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next))
     AssignRawTypeToNode(cctrl, r);
   OptPassFixFunArgs(cctrl);
@@ -1378,13 +1427,15 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   //  - `arg1` of a relational operator and `fwd` of its physical successor,
   //    used together to detect C-style chained comparisons.
   // Computing every link for every node cost ~20% of bootstrap time.
-  for (r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next); r != CIR_AT(CIR_CurCC->ir, 0); r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next)) {
+  for (r = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+       r != CIR_HEAD_NODE(CIR_CurCC);
+       r = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next)) {
     if ((r->op == IC_CALL || r->op == __IC_CALL) && !r->callee)
       r->callee = (ICArgN(r, r->length))->idx;
     if (r->op == IC_LT || r->op == IC_GT || r->op == IC_LE || r->op == IC_GE) {
       CIRNode *q = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (r)->idx)->next);
       r->arg1 = (ICArgN(r, 1))->idx;
-      if (q && q != CIR_AT(CIR_CurCC->ir, 0))
+      if (q && q != CIR_HEAD_NODE(CIR_CurCC))
         q->fwd = (ICFwd(q))->idx;
     }
   }
@@ -1402,19 +1453,21 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
     }
     int64_t cnt = 0, cnt2 = 0, i;
     CIRNode *q;
-    for (q = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next);
-         q != CIR_AT(CIR_CurCC->ir, 0); q = ICFwd(q))
+    for (q = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+         q != CIR_HEAD_NODE(CIR_CurCC); q = ICFwd(q))
       cnt++;
     CIRNode **fwd = A_CALLOC(sizeof(CIRNode *) * (cnt + 1), NULL);
-    for (q = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next);
-         q != CIR_AT(CIR_CurCC->ir, 0); q = ICFwd(q))
+    for (q = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+         q != CIR_HEAD_NODE(CIR_CurCC); q = ICFwd(q))
       fwd[cnt - 1 - cnt2++] = q;
-    fprintf(stdout, "FN[%s]:", cctrl->cur_fun && cctrl->cur_fun->base.base.str
-                                   ? cctrl->cur_fun->base.base.str
-                                   : "");
+    fprintf(stdout, "FN[%s]:",
+            cctrl->cur_fun && cctrl->cur_fun->base.base.str
+                ? cctrl->cur_fun->base.base.str
+                : "");
     fprintf(stdout, "SEQ:");
-    for (q = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, 0)->next);
-         q != CIR_AT(CIR_CurCC->ir, 0); q = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (q)->idx)->next)) {
+    for (q = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+         q != CIR_HEAD_NODE(CIR_CurCC);
+         q = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (q)->idx)->next)) {
       fprintf(stderr, " %d", q->op);
       if (q->op == IC_BASE_PTR || q->op == IC_I64 || q->op == IC_IREG)
         fprintf(stderr, "(%lld)", (long long)q->integer);
@@ -1431,7 +1484,7 @@ skip_dump_ir:;
 }
 
 #ifdef USE_BYTECODE
-#include "aiwn_bytecode.h"
+#  include "aiwn_bytecode.h"
 char *CompileBC(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                 CHeapCtrl *heap) {
   int64_t old_flags = cctrl->flags;

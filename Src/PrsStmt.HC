@@ -161,6 +161,8 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
   saved_leave_label=cc->lb_leave;
   cc->lb_leave=COCMiscNew(cc,CMT_LABEL);
   cc->flags&=~CCF_HAS_RETURN;
+  cc->stmt_lvl=0;
+  cc->fun_last_exp=0;
   PrsStmt(cc,,,0);
 
   if (cc->max_line<cc->min_line)
@@ -168,6 +170,11 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
 
   if (cc->htc.fun->return_class->size && !(cc->flags&CCF_HAS_RETURN))
     LexWarn(cc,"Function should return val ");
+// AIWN: TempleOS leaves the value of the last expression statement in
+// RAX even for U0 functions.  Make it explicit: the backend zeroes RAX
+// on a bare fallthrough and constant-folds away an unused expression.
+  if (!(cc->flags&CCF_HAS_RETURN) && cc->fun_last_exp)
+    RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc,cc->ir->node[cc->fun_last_exp]),FALSE);
   RPNAddNew(cc,IC_LABEL,cc->lb_leave,0,FALSE);
   cc->lb_leave=saved_leave_label;
   cc->htc.fun->size&=~7;
@@ -500,7 +507,9 @@ U0 PrsIf(CCmpCtrl *cc,I64 try_cnt,CCodeMisc *lb_break)
   old=cc->ps;
   lb=COCMiscNew(cc,CMT_LABEL);
   cc->ps=&stk;
-  RPNAddNew(cc,IC_BR_ZERO,lb);
+  //AIWN: emit C shape directly: LNOT then GOTO_IF.
+  RPNAddNew(cc,IC_NOT,lb);
+  RPNAddNew(cc,HC_C_GOTO_IF,lb,,FALSE);
   cc->ps=old;
   PrsStmt(cc,try_cnt,lb_break);
   k=PrsKeyWord(cc);
@@ -529,7 +538,8 @@ U0 PrsWhile(CCmpCtrl *cc,I64 try_cnt)
     LexExcept(cc,"Missing ')' at ");
   Lex(cc);
   lb_done=COCMiscNew(cc,CMT_LABEL);
-  RPNAddNew(cc,IC_BR_ZERO,lb_done,,FALSE);
+  RPNAddNew(cc,IC_NOT,lb_done,,FALSE);
+  RPNAddNew(cc,HC_C_GOTO_IF,lb_done,,FALSE);
   PrsStmt(cc,try_cnt,lb_done);
   RPNAddNew(cc,IC_JMP,lb,,FALSE);
   RPNAddNew(cc,IC_LABEL,lb_done,,FALSE);
@@ -551,7 +561,7 @@ U0 PrsDoWhile(CCmpCtrl *cc,I64 try_cnt)
     throw('Compiler');
   if (cc->token!=')')
     LexExcept(cc,"Missing ')' at ");
-  RPNAddNew(cc,IC_BR_NOT_ZERO,lb,,FALSE);
+  RPNAddNew(cc,HC_C_GOTO_IF,lb,,FALSE);
   RPNAddNew(cc,IC_LABEL,lb_done,,FALSE);
   if (Lex(cc)!=';')
     LexExcept(cc,"Missing ';' at");
@@ -573,7 +583,8 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
   lb_done=COCMiscNew(cc,CMT_LABEL);
-  RPNAddNew(cc,IC_BR_ZERO,lb_done,,FALSE);
+  RPNAddNew(cc,IC_NOT,lb_done,,FALSE);
+  RPNAddNew(cc,HC_C_GOTO_IF,lb_done,,FALSE);
 
   if (cc->token!=';')
     LexExcept(cc,"Missing ';' at");
@@ -635,8 +646,8 @@ U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
   mc_jt->begin->use_cnt++;
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  tmpi_sub=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64],FALSE);
-  RPNAddNew(cc,IC_SUB,,cmp.internal_types[RT_I64],FALSE);
+  tmpi_sub=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
+  RPNAddNew(cc,IC_SUB,,cmp.internal_types[RT_I64-RT_I0],FALSE);
   if (nobound) {
     RPNAddNew(cc,IC_NOBOUND_SWITCH,mc_jt,,FALSE);
     if (cc->token!=']')
@@ -673,13 +684,13 @@ sw_cont:
 	  while (cc->token && cc->token!='}') {
 	    switch (PrsKeyWord(cc)) {
 	      case KW_END:
-		RPNDel(tmpi_jmp);
+		RPNDel(cc,tmpi_jmp);
 		goto sw_sub_end;
 	      case KW_START:
 	      case KW_CASE:
 	      case KW_DFT:
 		if (cc->ir->node[cc->coc.coc_ir_head->prev]==tmpi_start) {
-		  RPNDel(tmpi_jmp);
+		  RPNDel(cc,tmpi_jmp);
 		  tmpss->lb_start=NULL;
 		} else {
 //Whose start am I returning too(Nroot was here)Used for live vairable anaylsis
@@ -819,6 +830,10 @@ sw_sub_end:
   mc_jt->dft=lb_dft;
   mc_jt->jmp_table=jmp_table;
   mc_jt->range=range;
+  // C's CL_MiscJmpCount reads lo/hi; finalization writes addr2.
+  mc_jt->lo=0;
+  mc_jt->hi=range-1;
+  mc_jt->patch_addr=&mc_jt->addr2;
 }
 
 U0 PrsNoWarn(CCmpCtrl *cc)
@@ -868,19 +883,19 @@ U0 PrsPutStr(CCmpCtrl *cc)
   
   argc_cnt=0; //Include the function
   if(is_print) {
-    RPNAddNew(cc,IC_ADDR_IMPORT,tmpf,cmp.internal_types[RT_PTR],FALSE);
+    RPNAddNew(cc,IC_ADDR_IMPORT,tmpf,cmp.internal_types[RT_PTR-RT_I0],FALSE);
     if(!needs_var) {
       cm=COCMiscNew(cc,CMT_STR_CONST);
       cm->str=LexExtStr(cc,&st_len);
       cm->st_len=st_len;
-      RPNAddNew(cc,IC_STR_CONST,cm,cmp.internal_types[RT_PTR],FALSE);
+      RPNAddNew(cc,IC_STR_CONST,cm,cmp.internal_types[RT_PTR-RT_I0],FALSE);
     } else {
       if(!PrsExpression(cc,,PEF_NO_COMMA))
         LexExcept(cc,"Expected an expression at ");
     }
     argc_cnt++;
     //Will be filled in later
-    argc=RPNAddNew(cc,IC_IMM_I64,-1,cmp.internal_types[RT_I64],FALSE);
+    argc=RPNAddNew(cc,IC_IMM_I64,-1,cmp.internal_types[RT_I64-RT_I0],FALSE);
     while(cc->token==',') {
       Lex(cc);
       argc_cnt++;
@@ -893,18 +908,18 @@ U0 PrsPutStr(CCmpCtrl *cc)
     argc->ic_data=argc_cnt-1; //-1 ignores fmt string
     argc=RPNAddNew(cc,IC_VARGS,argc_cnt-1,,FALSE); //-1 ignores fmt string
     //3 is for func,str,argc,argv
-    RPNAddNew(cc,IC_CALL_INDIRECT,4,cmp.internal_types[RT_PTR],FALSE);
+    RPNAddNew(cc,IC_CALL_INDIRECT,4,cmp.internal_types[RT_PTR-RT_I0],FALSE);
   } else if(is_putchars) {
-    RPNAddNew(cc,IC_ADDR_IMPORT,tmpf,cmp.internal_types[RT_PTR],FALSE);
+    RPNAddNew(cc,IC_ADDR_IMPORT,tmpf,cmp.internal_types[RT_PTR-RT_I0],FALSE);
     if(!needs_var) {
-      RPNAddNew(cc,IC_IMM_I64,cc->cur_i64,cmp.internal_types[RT_PTR],FALSE);
+      RPNAddNew(cc,IC_IMM_I64,cc->cur_i64,cmp.internal_types[RT_PTR-RT_I0],FALSE);
       Lex(cc);
     } else {
       if(!PrsExpression(cc,,PEF_NO_COMMA))
         LexExcept(cc,"Expected an expression at ");
     }
     argc_cnt++;
-    RPNAddNew(cc,IC_CALL_INDIRECT,argc_cnt+1,cmp.internal_types[RT_PTR],FALSE); //+1 for function
+    RPNAddNew(cc,IC_CALL_INDIRECT,argc_cnt+1,cmp.internal_types[RT_PTR-RT_I0],FALSE); //+1 for function
   } else {
     LexExcept(cc,"Poodles: Internal compiler error,ask nroot ");
   }
@@ -950,7 +965,7 @@ U0 PrsStreamBlk(CCmpCtrl *cc)
 U0 PrsTryBlk(CCmpCtrl *cc,I64 try_cnt)
 {
   CCodeMisc	*lb_catch,*lb_done,*lb_untry;
-  CHashClass	*tmpc=cmp.internal_types[RT_PTR];
+  CHashClass	*tmpc=cmp.internal_types[RT_PTR-RT_I0];
   CHashFun	*tmp_try=HashFind("SysTry",cc->htc.hash_table_lst,HTT_FUN),
 	*tmp_untry=HashFind("SysUntry",cc->htc.hash_table_lst,HTT_FUN),
   *tmp_a_ent=HashFind("AIWNIOS_SetJmp",cc->htc.hash_table_lst,HTT_FUN),
@@ -975,7 +990,7 @@ U0 PrsTryBlk(CCmpCtrl *cc,I64 try_cnt)
   RPNAddNew(cc,IC_ADDR_IMPORT,tmp_try,tmpc,FALSE);
   RPNAddNew(cc,IC_CALL_INDIRECT,1,tmpc,FALSE);
   RPNAddNew(cc,IC_CALL_INDIRECT,2,tmpc,FALSE);
-  RPNAddNew(cc,IC_BR_NOT_ZERO,lb_catch,tmpc,FALSE);
+  RPNAddNew(cc,HC_C_GOTO_IF,lb_catch,,FALSE);
 
   PrsStmt(cc,try_cnt+1);
 
@@ -1013,10 +1028,13 @@ else if (tmpaot=CmpJoin(cc,CMPF_ASM_BLK|CMPF_ONE_ASM_INS))
 CmpFixUpJITAsm(cc,tmpaot);
 */
     fsp_flags=FSF_ASM;
-  } else
+  } else {
+    cc->stmt_lvl++;
     while (TRUE) {
       while (cc->token==',')
         Lex(cc);
+      if (cc->stmt_lvl==2)
+        cc->fun_last_exp=0;
       if (cc->token=='{') {
         Lex(cc);
         while (cc->token!='}' && cc->token!=TK_EOF)
@@ -1218,19 +1236,19 @@ sm_import:
 		        cc->abs_cnts.externs++;
 		        if (cc->flags&CCF_AOT_COMPILE) {
 			  RPNAddNew(cc,IC_ADDR_IMPORT,
-			        tmp_untry,cmp.internal_types[RT_PTR],FALSE);
+			        tmp_untry,cmp.internal_types[RT_PTR-RT_I0],FALSE);
 			  RPNAddNew(cc,IC_CALL_INDIRECT,1,
-			        cmp.internal_types[RT_PTR],FALSE);
+			        cmp.internal_types[RT_PTR-RT_I0],FALSE);
 		        } else {
 			  RPNAddNew(cc,IC_IMM_I64,&tmp_untry->exe_addr,,FALSE);
 			  RPNAddNew(cc,IC_DEREF,,FALSE);
 			  RPNAddNew(cc,IC_CALL_INDIRECT,1,
-			        cmp.internal_types[RT_PTR],FALSE);
+			        cmp.internal_types[RT_PTR-RT_I0],FALSE);
 		        }
 		      } else {
 		        RPNAddNew(cc,IC_IMM_I64,tmp_untry->exe_addr,,FALSE);
 		        RPNAddNew(cc,IC_CALL_INDIRECT,
-			      1,cmp.internal_types[RT_PTR],FALSE);
+			      1,cmp.internal_types[RT_PTR-RT_I0],FALSE);
 		      }
 		    }
 		  }
@@ -1260,7 +1278,7 @@ sm_import:
 		    if (cc->htc.fun->return_class->size)
 		      LexWarn(cc,"Function should return val ");
 //ICAdd(cc,IC_JMP,cc->lb_leave,0); RETURN's  are handled by AIWNIOS as IC_RET,they do housekeeping for you
-		    RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64],FALSE);
+		    RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
 		    RPNAddNew(cc,IC_RET,,cc->htc.fun->return_class,FALSE);
 		  }
 		  goto sm_semicolon;
@@ -1358,6 +1376,8 @@ try_label:
 sm_prs_exp:
 	  if (!PrsExpression(cc,NULL,TRUE))
 	      LexExcept(cc,"Expected an expression at: ");
+	  if (cc->stmt_lvl==2 && cc->htc.fun)
+	    cc->fun_last_exp=cc->coc.coc_ir_head->next;
 sm_semicolon:
 	  if (cmp_flags&CMPF_PRS_SEMICOLON) {
 	    if (cc->token==';')
@@ -1370,6 +1390,9 @@ sm_semicolon:
 	  goto sm_done; //TK_EOF
       }
     }
+  }
 sm_done:
+  if (!(cmp_flags&CMPF_ONE_ASM_INS))
+    cc->stmt_lvl--;
   return fsp_flags&FSF_ASM;
 }

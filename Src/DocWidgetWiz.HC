@@ -579,17 +579,17 @@ U0 EdInsCursorMovement()
 
 U0 EdInsData()
 {
-  I64 i,type=RT_I64;
+  I64 i,type=ST_I64;
   U8 *st,buf[512],raw_type[16];
   CEdDataNum *e=CAlloc(sizeof(CEdDataNum));
   e->term=TRUE;
   e->len=DOCE_LEN_DFT;
   if ((i=PopUpPickDefineSub("ST_NATURAL_TYPES"))>=0) {
     *buf=0;
-    i+=RT_I8;
-    if (i==RT_F32)
-      i=RT_F64;
-    if (i==RT_UF32) {//U8 *
+    i+=ST_I8;
+    if (i==ST_F32)
+      i=ST_F64;
+    if (i==ST_UF32) {//U8 *
       i=DocForm(e(CEdDataStr *),,,,ctrl_L_footer);
       if (e->remalloc) {
 	CatPrint(buf,"+M");
@@ -601,7 +601,7 @@ U0 EdInsData()
       i=DocForm(e,,,,ctrl_L_footer);
     }
     if (i) {
-      if (type==RT_I64)
+      if (type==ST_I64)
 	*raw_type=0;
       else
 	StrPrint(raw_type,",RT=%Z",type,"ST_RAW_TYPES");
@@ -628,11 +628,11 @@ U0 EdInsCheckBox()
 {
   U8 *st,buf[512],raw_type[16];
   CEdCheckBox *e=CAlloc(sizeof(CEdCheckBox));
-  e->type=RT_I8-RT_I8;
+  e->type=ST_I8-ST_I8;
   if (DocForm(e,,,,ctrl_L_footer)) {
     *buf=0;
-    e->type+=RT_I8;
-    if (e->type==RT_I8)
+    e->type+=ST_I8;
+    if (e->type==ST_I8)
       *raw_type=0;
     else
       StrPrint(raw_type,",RT=%Z",e->type,"ST_RAW_TYPES");
@@ -649,11 +649,11 @@ U0 EdInsLst()
 {
   U8 *st1,*st2,buf[512],raw_type[16];
   CEdLst *e=CAlloc(sizeof(CEdLst));
-  e->type=RT_I64-RT_I8;
+  e->type=ST_I64-ST_I8;
   if (DocForm(e,,,,ctrl_L_footer)) {
     *buf=0;
-    e->type+=RT_I8;
-    if (e->type==RT_I64)
+    e->type+=ST_I8;
+    if (e->type==ST_I64)
       *raw_type=0;
     else
       StrPrint(raw_type,",RT=%Z",e->type,"ST_RAW_TYPES");

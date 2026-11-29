@@ -24,7 +24,7 @@ machines,and WebAssembly,although other architectures are planned for the future
 
 I develop on a lot of computers. For ARM I use an Apple M1 MacBook(MacOS x Asahi Linux). For RISC-V I use a [LicheePi4](https://wiki.sipeed.com/hardware/en/lichee/th1520/lpi4a/2_unbox.html). Make sure you buy one Trump imposes tariffs on sexy RISCV machines(I also test on a [StarFive VisionFive 2](https://www.starfivetech.com/en/site/boards)). For X86_64 I use alot of old and new machines.
 
-To build Aiwnios, you will need a C compiler, SDL2 development libraries and headers, and cmake. LTO with Clang/lld is supported if you like something saucy.
+To build Aiwnios, you will need a C compiler, SDL2 development libraries and headers, and cmake. Link-time optimisation is on by default for every compiled target (`-DAIWN_LTO=OFF` disables it). GCC needs its LTO plugin; Clang needs LLD or mold (and uses full LTO). MSVC is not supported -- use clang-cl.
 
 Build with the following after cloning:
 

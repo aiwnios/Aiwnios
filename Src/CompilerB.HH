@@ -1,3 +1,14 @@
+// The C backend code context lives on every HolyC CCmpCtrl so that IR
+// emitters can allocate CCodeMisc nodes while parsing.
+#ifdef IMPORT_AIWNIOS_SYMS
+import U8 *__HC_CmpCtrlNew();
+import U8 *__HC_CmpCtrlDel(U8 *cc);
+import U8 *__HC_CodeMiscLabelNew(U8 *cc,U8 **patch_addr=NULL);
+#else
+extern U8 *__HC_CmpCtrlNew();
+extern U8 *__HC_CmpCtrlDel(U8 *cc);
+extern U8 *__HC_CodeMiscLabelNew(U8 *cc,U8 **patch_addr=NULL);
+#endif
 extern U0 CInit(Bool first);
 extern I64 ExeFile(U8 *name,I64 ccf_flags=0);
 extern I64 ExeFile2(U8 *name,I64 ccf_flags=0);

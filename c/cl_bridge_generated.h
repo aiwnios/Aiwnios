@@ -9,25 +9,31 @@
 typedef struct CHashTable CHashTable;
 
 typedef struct CLFlatNode {
+  int32_t idx;
+  int32_t order_pos;
   int32_t op;
-  int32_t raw_type;
+  int32_t next;
+  int32_t prev;
+  int32_t fwd;
+  int32_t arg1;
+  int32_t arg2;
+  int32_t callee;
   int32_t length;
-  int32_t line;
-  uint64_t integer;
-  void *misc;
-  void *global;
-  void *fun;
-  uint32_t next;
-  uint32_t fwd;
-  uint32_t arg1;
-  uint32_t callee;
+  int32_t raw;
   int32_t flags;
-  int32_t reserved;
+  int32_t line;
+  int32_t pad;
+  uint64_t integer;
+  void *misc2;
+  void *misc3;
+  void *misc4;
 } CLFlatNode;
 
 typedef struct CLIrArray {
-  const struct CLFlatNode *nodes;
+  const struct CLFlatNode *const *chunks;
+  const int32_t *order;
   int32_t n;
+  int32_t n_order;
 } CLIrArray;
 
 typedef struct CLFuncInfo {
@@ -62,6 +68,8 @@ extern int32_t CL_FunMemberSlot(struct CCmpCtrl *cc, int64_t i, int64_t *out);
 extern int32_t CL_FunMemberRaw(struct CCmpCtrl *cc, int64_t i);
 
 extern const char *CL_CurFuncName(struct CCmpCtrl *cc);
+
+extern const char *CL_AotFunName(struct CCmpCtrl *cc);
 
 extern uint32_t CL_ProArgIndex(struct CCmpCtrl *cc, int64_t i);
 
@@ -113,6 +121,16 @@ extern int32_t CL_FunArityByName(const char *name);
 
 extern int32_t CL_FunVargsByName(const char *name);
 
+extern int32_t CL_FunArgRawByName(const char *name, int64_t i);
+
+extern int32_t CL_FunCImportKindByName(const char *name);
+
+extern int32_t CL_FunCImportKindByAddr(void *addr);
+
+extern int32_t CL_FunArgRawByAddr(void *addr, int64_t i);
+
+extern int32_t CL_FunVargsByAddr(void *addr);
+
 extern int32_t CL_FunArgDefaultByName(const char *name, int64_t i, int64_t *out);
 
 extern void *CL_SymValByName(const char *name);
@@ -155,10 +173,6 @@ extern int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args);
 
 extern void *CL_Addr_FFIDispatch(void);
 
-extern int64_t CL_FsLoad(int64_t off);
-
-extern int64_t CL_GsLoad(int64_t off);
-
 extern double CL_Sin(double x);
 
 extern double CL_Cos(double x);
@@ -194,3 +208,5 @@ CHash *HashFind(char *s, struct CHashTable *table, int64_t typ, int64_t inst);
 CHash *HashSingleTableFind(char *s, struct CHashTable *table, int64_t typ, int64_t inst);
 
 void HashTableForEach(struct CHashTable *table, HashIterCB cb, void *ud);
+
+void CL_InlineStats(int64_t *out);

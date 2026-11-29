@@ -1,4 +1,3 @@
-#include <stdatomic.h>
 #include "c/aiwn_asm.h"
 #include "c/aiwn_logo.h"
 #include "c/aiwn_mem.h"
@@ -6,6 +5,7 @@
 #include "c/aiwn_tui.h"
 #include "c/aiwn_windows.h"
 #include "c/lzw.h"
+#include <stdatomic.h>
 #if !defined(__EMSCRIPTEN__)
 // mingw's SDL headers pull in x86intrin.h, which needs the AVX types that
 // this define suppresses on Linux.
@@ -222,9 +222,9 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   // indexed surface, so expand through its palette into the streaming
   // texture's ABGR pixels.
   if (!screen_texture) {
-    screen_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
-                                       SDL_TEXTUREACCESS_STREAMING,
-                                       screen->w, screen->h);
+    screen_texture =
+        SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
+                          SDL_TEXTUREACCESS_STREAMING, screen->w, screen->h);
     if (!screen_texture) {
       SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
                                "Failed to create texture.", NULL);
@@ -241,8 +241,8 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
     uint32_t packed[256];
     for (int c = 0; c != 256; c++)
       packed[c] = ((uint32_t)colors[c].a << 24) |
-                  ((uint32_t)colors[c].b << 16) |
-                  ((uint32_t)colors[c].g << 8) | (uint32_t)colors[c].r;
+                  ((uint32_t)colors[c].b << 16) | ((uint32_t)colors[c].g << 8) |
+                  (uint32_t)colors[c].r;
     const uint8_t *src = screen->pixels;
     for (int64_t y = 0; y != screen->h; y++) {
       uint32_t *dst = (uint32_t *)((char *)texels + y * pitch);
@@ -623,7 +623,7 @@ static int32_t __ScanKey(int64_t *ch, int64_t *sc, SDL_Event *_e) {
         *sc = mod | (SC_F1 + e.key.keysym.scancode - SDL_SCANCODE_F1);
         return 1;
       default:
-	return 1;
+        return 1;
       }
     } else if (e.type == SDL_KEYUP) {
       mod |= SCF_KEY_UP;

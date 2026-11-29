@@ -6,10 +6,10 @@
 int64_t AiwnClDebugCached(void);
 int64_t AiwnDumpIRCached(void);
 #define ERR         (-1ull)
-#define INVALID_PTR ((void*)ERR)
+#define INVALID_PTR ((void *)ERR)
 typedef struct CHeapCtrl CHeapCtrl;
-#include "aiwn_hash.h"
 #include "aiwn_asm.h"
+#include "aiwn_hash.h"
 #include <stdint.h>
 struct CTask;
 // This represents a peice of text being lexed(it could be a file macro, or
@@ -119,6 +119,7 @@ typedef struct CCodeCtrl {
   struct CCodeCtrl *next;
   CQue *ir_code; // legacy: NULL after CIR conversion
   CIRArray *ir;  // the single flat index-based IR
+  int32_t ir_head_idx; // adopted HolyC arrays keep their real head here
   CQue *code_misc;
   struct CCodeMisc *break_to;
   int64_t final_pass; // See OptPassFinal
@@ -140,7 +141,7 @@ typedef struct CCodeMiscRef {
   // Used for RISC-V
   int8_t is_jal;     // Not JALR
   int8_t is_4_bytes; // Default is 8 bytes
-  //Used for bytecode
+  // Used for bytecode
   int8_t is_rel;
 } CCodeMiscRef;
 typedef struct CCodeMisc {
@@ -168,11 +169,11 @@ typedef struct CCodeMisc {
   };
   void **patch_addr;
   union {
-	  #ifdef __EMSCRIPTEN__
+#ifdef __EMSCRIPTEN__
     uint64_t *jmp_tab;
-    #else
+#else
     struct CCodeMisc **jmp_tab;
-    #endif
+#endif
     double flt;
     int64_t integer;
   };
@@ -222,6 +223,11 @@ typedef struct CCmpCtrl {
   // I will use the ldxsr/stxr instructions in a loop
   int64_t aarch64_atomic_loop_start;
   CIRNode *cur_rpn;
+  // AIWN: TempleOS "last expression leaves its value in RAX" rule.  The
+  // function-body parser records its last top-level expression here; PrsDecl
+  // adds an implicit IC_RET for it when the body has no explicit return.
+  CIRNode *fun_last_exp;
+  int stmt_lvl, has_return;
 } CCmpCtrl;
 #define PRSF_CLASS    1
 #define PRSF_UNION    2
@@ -416,15 +422,17 @@ enum {
   ICF_DOESNT_SPILL_TMP_REGS = 2048,
 };
 // The IR node type is CIRNode (see cir.h).  Extra type-analysis pointers that
-// used to live as separate CIRNode fields are kept in the node's misc2/3/4 slots
-// (the C frontend never used those slots); access them through the helpers
-// below so the Rust backend can keep the compact CIRNode layout.
+// used to live as separate CIRNode fields are kept in the node's misc2/3/4
+// slots (the C frontend never used those slots); access them through the
+// helpers below so the Rust backend can keep the compact CIRNode layout.
 
 extern __thread CCodeCtrl *CIR_CurCC;
+#define CIR_HEAD_NODE(cc) CIR_AT((cc)->ir, (cc)->ir_head_idx)
 CIRNode *CirNew(void);
 CIRNode *CirNewTail(void);
 static inline int32_t CirIdxCached(CIRNode *n) {
-  if (!n) return CIR_NONE;
+  if (!n)
+    return CIR_NONE;
   // The node carries its own index: no hash probe, no linear scan on the hot
   // path.  Validate against the current code context in case the node came
   // from a different (freed) context.  A failed check can only mean CIR_NONE.
@@ -455,30 +463,38 @@ static inline void CirMoveAfter(int32_t ni, int32_t after) {
 }
 // Physical-chain surgery only (no order[] update).
 static inline void CirPhysMoveAfter(CIRNode *n, CIRNode *to) {
-  if (!n || !to) return;
+  if (!n || !to)
+    return;
   int32_t ni = CirIdxCached(n), ti = CirIdxCached(to);
-  if (ni <= 0 || ti < 0 || ni == ti) return;
-  if (CIR_AT(CIR_CurCC->ir, ni)->prev == ti) return;
+  if (ni <= 0 || ti < 0 || ni == ti)
+    return;
+  if (CIR_AT(CIR_CurCC->ir, ni)->prev == ti)
+    return;
   CirMoveAfter(ni, ti);
 }
 static inline void CirInsAfter(CIRNode *n, CIRNode *to) {
-  if (!n || !to) return;
+  if (!n || !to)
+    return;
   CirPhysMoveAfter(n, to);
   // Physically after `to` == executes before `to`.
   CIR_OrderInsert(CIR_CurCC, to->order_pos, n);
 }
 static inline void CirInsBefore(CIRNode *n, CIRNode *before) {
-  if (!n || !before) return;
+  if (!n || !before)
+    return;
   int32_t bi = CirIdxCached(before);
-  if (bi < 0) return;
+  if (bi < 0)
+    return;
   CirPhysMoveAfter(n, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, bi)->prev));
   // Physically before `before` == executes after `before`.
   CIR_OrderInsert(CIR_CurCC, before->order_pos + 1, n);
 }
 static inline void CirInsTail(CIRNode *n) {
-  if (!n) return;
+  if (!n)
+    return;
   int32_t ni = CirIdxCached(n);
-  if (ni <= 0) return;
+  if (ni <= 0)
+    return;
   // Normal nodes were front-inserted by CIR_New; only the deferred CALL/RET
   // nodes (allocated with CIR_NewTail) still need the physical move.
   if (CIR_AT(CIR_CurCC->ir, ni)->prev != CIR_HEAD)
@@ -490,12 +506,63 @@ static inline void CirRem(CIRNode *n) {
 }
 // Type-analysis pointers that the compact CIRNode union cannot hold alongside
 // an integer/flt payload.  The C frontend never uses misc2/3/4 itself.
-static inline CHashClass *CIR_Class(CIRNode *n) { return (CHashClass *)n->misc2; }
-static inline void CIR_SetClass(CIRNode *n, CHashClass *c) { n->misc2 = (void *)c; }
-static inline CHashFun *CIR_Fun(CIRNode *n) { return (CHashFun *)n->misc3; }
-static inline void CIR_SetFun(CIRNode *n, CHashFun *f) { n->misc3 = (void *)f; }
-static inline CArrayDim *CIR_Dim(CIRNode *n) { return (CArrayDim *)n->misc4; }
-static inline void CIR_SetDim(CIRNode *n, CArrayDim *d) { n->misc4 = (void *)d; }
+static inline CHashClass *CIR_Class(CIRNode *n) {
+  return (CHashClass *)n->misc2;
+}
+static inline void CIR_SetClass(CIRNode *n, CHashClass *c) {
+  n->misc2 = (void *)c;
+}
+// Borrowed IR carries both HolyC-layout and C-layout CHashClass pointers:
+// HolyC emits the former, C's opt passes attach the latter (via HashFind) to
+// synthesized nodes.  HcClassIsHoly() discriminates by raw_type placement;
+// C's aligned struct reads the wrong bytes for raw_type/ptr_star_cnt on the
+// HolyC classes, and the pointer-star stride differs too (143 B in HolyC vs
+// sizeof(CHashClass) in C).
+#include "hc_ir_mirror.h"
+// Borrowed HolyC IR can carry C-layout classes too: the C opt passes attach
+// classes from C's own hash table (HashFind("I64i"/"U8i"/...)) to synthesized
+// nodes, while nodes emitted by HolyC carry HolyC's packed CHashClass.
+// Discriminate by where a plausible raw_type lives: HolyC packs it at byte
+// 93, C aligns it at 56.  Reading the wrong layout produced bogus element
+// widths (e.g. 0xd700000000000000 for a U8* subtraction in DefineLstLoad and
+// 100/64 instead of 10/8 for the internal-type tables in CMiscInit).
+static inline int HcClassIsHoly(CHashClass *c) {
+  if (!c || !CIR_IsBorrowed(CIR_CurCC->ir))
+    return 0;
+  int64_t hraw = ((HcCHashClass *)c)->raw_type;
+  int64_t craw = c->raw_type;
+  int hok = RT_I0 <= hraw && hraw <= RT_FUNC;
+  int cok = RT_I0 <= craw && craw <= RT_FUNC;
+  return hok && !cok;
+}
+static inline int64_t CIR_ClassRaw(CIRNode *n) {
+  CHashClass *c = CIR_Class(n);
+  if (!c)
+    return RT_UNDEF;
+  if (HcClassIsHoly(c))
+    return ((HcCHashClass *)c)->raw_type;
+  return c->raw_type;
+}
+static inline int64_t CIR_ClassStars(CIRNode *n) {
+  CHashClass *c = CIR_Class(n);
+  if (!c)
+    return 0;
+  if (HcClassIsHoly(c))
+    return ((HcCHashClass *)c)->ptr_stars_cnt;
+  return c->ptr_star_cnt;
+}
+static inline CHashFun *CIR_Fun(CIRNode *n) {
+  return (CHashFun *)n->misc3;
+}
+static inline void CIR_SetFun(CIRNode *n, CHashFun *f) {
+  n->misc3 = (void *)f;
+}
+static inline CArrayDim *CIR_Dim(CIRNode *n) {
+  return (CArrayDim *)n->misc4;
+}
+static inline void CIR_SetDim(CIRNode *n, CArrayDim *d) {
+  n->misc4 = (void *)d;
+}
 // index<->pointer helpers for the structural links
 // Copy only the payload of a designated initializer, preserving the structural
 // links that CIR_New() already wired up.
@@ -510,7 +577,9 @@ static inline void CirSet(CIRNode *n, CIRNode v) {
   n->misc3 = v.misc3;
   n->misc4 = v.misc4;
 }
-static inline CHashFun **CIR_FunAddr(CIRNode *n) { return (CHashFun **)&n->misc3; }
+static inline CHashFun **CIR_FunAddr(CIRNode *n) {
+  return (CHashFun **)&n->misc3;
+}
 
 extern char *Compile(struct CCmpCtrl *cctrl, int64_t *sz, char **dbg_info,
                      struct CHeapCtrl *);
@@ -579,8 +648,8 @@ char *WhichFun(char *fptr);
 // These are used by optpass
 //
 #if defined(USE_BYTECODE)
-#  define AIWNIOS_IREG_START 0
-#  define AIWNIOS_IREG_CNT    0
+#  define AIWNIOS_IREG_START     0
+#  define AIWNIOS_IREG_CNT       0
 #  define AIWNIOS_REG_FP         0
 #  define AIWNIOS_REG_SP         0
 #  define AIWNIOS_TMP_IREG_POOP  0
@@ -625,7 +694,8 @@ enum {
 #  define AIWNIOS_TMP_FREG_START 3
 #  define AIWNIOS_TMP_FREG_CNT   (5 - 3 + 1)
 #  define AIWNIOS_FREG_CNT       (15 - 6 + 1)
-#elif (defined(__OpenBSD__) || defined(__NetBSD__) || defined(__linux__) || defined(__FreeBSD__)) &&  \
+#elif (defined(__OpenBSD__) || defined(__NetBSD__) || defined(__linux__) ||    \
+       defined(__FreeBSD__)) &&                                                \
     (defined(_M_ARM64) || defined(__aarch64__))
 #  define AIWNIOS_IREG_START     19
 #  define AIWNIOS_IREG_CNT       (27 - 19 + 1)
@@ -679,19 +749,6 @@ int64_t X86JmpReg(char *to, int64_t r);
 CCodeCtrl *CodeCtrlPush(CCmpCtrl *ccmp);
 CCodeCtrl *CodeCtrlPop(CCmpCtrl *ccmp);
 void CodeCtrlDel(CCodeCtrl *ctrl);
-CIRNode *__HC_ICAdd_Typecast(CCodeCtrl *cc, int64_t rt, int64_t ptr_cnt);
-CIRNode *__HC_ICAdd_SubCall(CCodeCtrl *cc, CCodeMisc *cm);
-CIRNode *__HC_ICAdd_SubProlog(CCodeCtrl *cc);
-CIRNode *__HC_ICAdd_SubRet(CCodeCtrl *cc);
-CIRNode *__HC_ICAdd_UnboundedSwitch(CCodeCtrl *cc, CCodeMisc *misc);
-CIRNode *__HC_ICAdd_PreInc(CCodeCtrl *cc, int64_t amt);
-CIRNode *__HC_ICAdd_Call(CCodeCtrl *cc, int64_t arity, int64_t rt, int64_t ptrs);
-CIRNode *__HC_ICAdd_F64(CCodeCtrl *cc, double f);
-CIRNode *__HC_ICAdd_I64(CCodeCtrl *cc, int64_t integer);
-CIRNode *__HC_ICAdd_PreDec(CCodeCtrl *cc, int64_t amt);
-CIRNode *__HC_ICAdd_PostDec(CCodeCtrl *cc, int64_t amt);
-CIRNode *__HC_ICAdd_PostInc(CCodeCtrl *cc, int64_t amt);
-CIRNode *__HC_ICAdd_RawBytes(CCodeCtrl *cc, char *bytes, int64_t cnt);
 
 // ---- Inline-asm relocations carried on an IC_RAW_BYTES node ----------------
 // The HolyC assembler (Src/AsmX64.HC) serializes its CAsmPatch/CToFill lists
@@ -701,12 +758,13 @@ CIRNode *__HC_ICAdd_RawBytes(CCodeCtrl *cc, char *bytes, int64_t cnt);
 // writer and to AsmRelocOut in cranelift_backend/src/lib.rs.
 #define AIWN_ASM_RELOC_NAME_MAX 64
 typedef struct CAsmReloc {
-  uint32_t off;   // byte offset of the patch site inside the blob
-  uint8_t width;  // 1, 2, 4 or 8
-  uint8_t kind;   // 0=ABS, 1=REL, 2=EXPORT, 3=FRAME, 4=LOCAL
-  uint8_t flags;  // bit0=HTF_EXPORT, bit1=LOCAL reloc is relative
+  uint32_t off;  // byte offset of the patch site inside the blob
+  uint8_t width; // 1, 2, 4 or 8
+  uint8_t kind;  // 0=ABS, 1=REL, 2=EXPORT, 3=FRAME, 4=LOCAL
+  uint8_t flags; // bit0=HTF_EXPORT, bit1=LOCAL reloc is relative
   uint8_t pad;
-  int64_t addend; // resolved value; for LOCAL/EXPORT: blob-relative label offset
+  int64_t
+      addend; // resolved value; for LOCAL/EXPORT: blob-relative label offset
   char name[AIWN_ASM_RELOC_NAME_MAX]; // NUL-padded symbol/label name
 } CAsmReloc;
 
@@ -715,91 +773,12 @@ typedef struct CAsmRelocArray {
   CAsmReloc v[];
 } CAsmRelocArray;
 
-CIRNode *__HC_ICAdd_RawBytesEx(CCodeCtrl *cc, char *bytes, int64_t cnt,
-                               CAsmReloc *relocs, int64_t nreloc);
 // PrsAsmBlk registers the flat reloc array for a blob (keyed by its data
 // pointer); __HC_ICAdd_RawBytesEx picks it up later from AiwniosCompile.
 void __HC_AsmRelocRegister(char *bytes, CAsmReloc *relocs, int64_t nreloc);
 void __HC_ICSetLock(CIRNode *l);
-CIRNode *__HC_ICAdd_RelocUnqiue(CCmpCtrl *, CCodeCtrl *, int64_t *, char *,
-                             int64_t, int64_t);
 
-#define HC_IC_BINDINGH(name) CIRNode *__##name(CCodeCtrl *cc);
-HC_IC_BINDINGH(HC_ICAdd_GetVaArgsPtr)
-HC_IC_BINDINGH(HC_ICAdd_Pow)
-HC_IC_BINDINGH(HC_ICAdd_Eq)
-HC_IC_BINDINGH(HC_ICAdd_Div)
-HC_IC_BINDINGH(HC_ICAdd_Sqrt)
-HC_IC_BINDINGH(HC_ICAdd_Sub)
-HC_IC_BINDINGH(HC_ICAdd_Mul)
-HC_IC_BINDINGH(HC_ICAdd_Add)
-HC_IC_BINDINGH(HC_ICAdd_Comma)
-HC_IC_BINDINGH(HC_ICAdd_Addr)
-HC_IC_BINDINGH(HC_ICAdd_Xor)
-HC_IC_BINDINGH(HC_ICAdd_Mod)
-HC_IC_BINDINGH(HC_ICAdd_Or)
-HC_IC_BINDINGH(HC_ICAdd_Lt)
-HC_IC_BINDINGH(HC_ICAdd_Gt)
-HC_IC_BINDINGH(HC_ICAdd_Le)
-HC_IC_BINDINGH(HC_ICAdd_Ge)
-HC_IC_BINDINGH(HC_ICAdd_Sqr)
-HC_IC_BINDINGH(HC_ICAdd_LNot)
-HC_IC_BINDINGH(HC_ICAdd_BNot)
-HC_IC_BINDINGH(HC_ICAdd_AndAnd)
-HC_IC_BINDINGH(HC_ICAdd_OrOr)
-HC_IC_BINDINGH(HC_ICAdd_XorXor)
-HC_IC_BINDINGH(HC_ICAdd_EqEq)
-HC_IC_BINDINGH(HC_ICAdd_Ne)
-HC_IC_BINDINGH(HC_ICAdd_Lsh)
-HC_IC_BINDINGH(HC_ICAdd_Rsh)
-HC_IC_BINDINGH(HC_ICAdd_AddEq)
-HC_IC_BINDINGH(HC_ICAdd_SubEq)
-HC_IC_BINDINGH(HC_ICAdd_MulEq)
-HC_IC_BINDINGH(HC_ICAdd_DivEq)
-HC_IC_BINDINGH(HC_ICAdd_LshEq)
-HC_IC_BINDINGH(HC_ICAdd_Lock)
-HC_IC_BINDINGH(HC_ICAdd_RshEq)
-HC_IC_BINDINGH(HC_ICAdd_AndEq)
-HC_IC_BINDINGH(HC_ICAdd_OrEq)
-HC_IC_BINDINGH(HC_ICAdd_XorEq)
-HC_IC_BINDINGH(HC_ICAdd_ModEq)
-HC_IC_BINDINGH(HC_ICAdd_Neg)
-HC_IC_BINDINGH(HC_ICAdd_And)
-HC_IC_BINDINGH(HC_ICAdd_EqEq)
-HC_IC_BINDINGH(HC_ICAdd_Ret)
-HC_IC_BINDINGH(HC_ICAdd_Add)
-HC_IC_BINDINGH(HC_ICAdd_ToI64)
-HC_IC_BINDINGH(HC_ICAdd_ToF64)
-HC_IC_BINDINGH(HC_ICAdd_BT)
-HC_IC_BINDINGH(HC_ICAdd_BTC)
-HC_IC_BINDINGH(HC_ICAdd_BTS)
-HC_IC_BINDINGH(HC_ICAdd_BTR)
-HC_IC_BINDINGH(HC_ICAdd_LBTC)
-HC_IC_BINDINGH(HC_ICAdd_LBTS)
-HC_IC_BINDINGH(HC_ICAdd_LBTR)
-HC_IC_BINDINGH(HC_ICAdd_Max_I64)
-HC_IC_BINDINGH(HC_ICAdd_Max_U64)
-HC_IC_BINDINGH(HC_ICAdd_Min_I64)
-HC_IC_BINDINGH(HC_ICAdd_Min_U64)
-HC_IC_BINDINGH(HC_ICAdd_Min_F64)
-HC_IC_BINDINGH(HC_ICAdd_Max_F64)
-HC_IC_BINDINGH(HC_ICAdd_SIGN_I64)
-HC_IC_BINDINGH(HC_ICAdd_SQR_I64)
-HC_IC_BINDINGH(HC_ICAdd_SQR_U64)
-HC_IC_BINDINGH(HC_ICAdd_SQR)
-HC_IC_BINDINGH(HC_ICAdd_ABS)
-HC_IC_BINDINGH(HC_ICAdd_SQRT)
-HC_IC_BINDINGH(HC_ICAdd_SIN)
-HC_IC_BINDINGH(HC_ICAdd_COS)
-HC_IC_BINDINGH(HC_ICAdd_TAN)
-HC_IC_BINDINGH(HC_ICAdd_ATAN)
-HC_IC_BINDINGH(HC_ICAdd_Fs)
-HC_IC_BINDINGH(HC_ICAdd_Gs)
-HC_IC_BINDINGH(HC_ICAdd_ToBool)
 
-CIRNode *__HC_ICAdd_FReg(CCodeCtrl *cc, int64_t r);
-CIRNode *__HC_ICAdd_IReg(CCodeCtrl *cc, int64_t r, int64_t rt, int64_t ptr_cnt);
-CIRNode *__HC_ICAdd_Frame(CCodeCtrl *cc, int64_t off, int64_t rt, int64_t ptr_cnt);
 CCodeMisc *__HC_CodeMiscJmpTableNew(CCmpCtrl *ccmp, CCodeMisc *labels,
                                     void **table_address, int64_t hi);
 CCodeMisc *__HC_CodeMiscStrNew(CCmpCtrl *ccmp, char *str, int64_t sz);
@@ -809,29 +788,11 @@ CCodeCtrl *__HC_CodeCtrlPush(CCmpCtrl *ccmp);
 CCodeCtrl *__HC_CodeCtrlPop(CCmpCtrl *ccmp);
 char *__HC_Compile(CCmpCtrl *ccmp, int64_t *sz, char **dbg_info,
                    struct CHeapCtrl *heap);
-CIRNode *__HC_ICAdd_Goto(CCodeCtrl *cc, CCodeMisc *cm);
-CIRNode *__HC_ICAdd_GotoIf(CCodeCtrl *cc, CCodeMisc *cm);
-CIRNode *__HC_ICAdd_Str(CCodeCtrl *cc, CCodeMisc *cm);
-CIRNode *__HC_ICAdd_Label(CCodeCtrl *cc, CCodeMisc *misc);
-CIRNode *__HC_ICAdd_Arg(CCodeCtrl *cc, int64_t arg);
-CIRNode *__HC_ICAdd_SetFrameSize(CCodeCtrl *cc, int64_t arg);
-CIRNode *__HC_ICAdd_Reloc(CCmpCtrl *cmpc, CCodeCtrl *cc, int64_t *pat_addr,
-                       char *sym, int64_t rt, int64_t ptrs);
 int64_t IsCmdLineMode();
 int64_t IsCmdLineMode2();
 CCodeMisc *AddRelocMisc(CCmpCtrl *cctrl, char *name);
-CIRNode *__HC_ICAdd_Deref(CCodeCtrl *cc, int64_t rt, int64_t ptr_cnt);
 void __HC_ICSetLine(CIRNode *r, int64_t ln);
-CIRNode *__HC_ICAdd_Switch(CCodeCtrl *cc, CCodeMisc *misc, CCodeMisc *dft);
-CIRNode *__HC_ICAdd_Vargs(CCodeCtrl *cc, int64_t arity);
-CIRNode *__HC_ICAdd_StaticData(CCmpCtrl *cmp, CCodeCtrl *cc, int64_t at, char *d,
-                            int64_t len);
-CIRNode *__HC_ICAdd_StaticRef(CCodeCtrl *cc, int64_t off, int64_t rt,
-                           int64_t ptrs);
-CIRNode *__HC_ICAdd_SetStaticsSize(CCodeCtrl *cc, int64_t len);
 char *Load(char *fbuf, int64_t size);
-CIRNode *__HC_ICAdd_ShortAddr(CCmpCtrl *, CCodeCtrl *cc, char *name,
-                           CCodeMisc *ptr);
 
 void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr));
 CCmpCtrl *CmpCtrlDel(CCmpCtrl *d);
@@ -848,6 +809,5 @@ extern void PrsBindCSymbolNaked(char *name, void *ptr, int64_t arity);
 extern void PrsBindCSymbol(char *name, void *ptr, int64_t arity);
 void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc);
 
-CIRNode *__HC_ICAdd_GetVargsPtr(CCodeCtrl *cc);
 
 extern int64_t DolDocDumpIR(char *to, int64_t, CIRNode *);

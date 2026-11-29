@@ -12,8 +12,8 @@
 
 #include <inttypes.h>
 #include <signal.h>
-#include <stdlib.h>
 #include <stddef.h>
+#include <stdlib.h>
 
 #ifdef __x86_64__
 #  include <errno.h>
@@ -30,61 +30,60 @@
 #      include <sys/param.h>
 #      include <sys/tls.h>
 #    else
-#ifndef __USE_GNU
-#define __USE_GNU
-#endif
+#      ifndef __USE_GNU
+#        define __USE_GNU
+#      endif
 #      include <sys/ucontext.h>
-#ifndef REG_R8
-enum
-{
+#      ifndef REG_R8
+enum {
   REG_R8 = 0,
-# define REG_R8		REG_R8
+#        define REG_R8      REG_R8
   REG_R9,
-# define REG_R9		REG_R9
+#        define REG_R9      REG_R9
   REG_R10,
-# define REG_R10	REG_R10
+#        define REG_R10     REG_R10
   REG_R11,
-# define REG_R11	REG_R11
+#        define REG_R11     REG_R11
   REG_R12,
-# define REG_R12	REG_R12
+#        define REG_R12     REG_R12
   REG_R13,
-# define REG_R13	REG_R13
+#        define REG_R13     REG_R13
   REG_R14,
-# define REG_R14	REG_R14
+#        define REG_R14     REG_R14
   REG_R15,
-# define REG_R15	REG_R15
+#        define REG_R15     REG_R15
   REG_RDI,
-# define REG_RDI	REG_RDI
+#        define REG_RDI     REG_RDI
   REG_RSI,
-# define REG_RSI	REG_RSI
+#        define REG_RSI     REG_RSI
   REG_RBP,
-# define REG_RBP	REG_RBP
+#        define REG_RBP     REG_RBP
   REG_RBX,
-# define REG_RBX	REG_RBX
+#        define REG_RBX     REG_RBX
   REG_RDX,
-# define REG_RDX	REG_RDX
+#        define REG_RDX     REG_RDX
   REG_RAX,
-# define REG_RAX	REG_RAX
+#        define REG_RAX     REG_RAX
   REG_RCX,
-# define REG_RCX	REG_RCX
+#        define REG_RCX     REG_RCX
   REG_RSP,
-# define REG_RSP	REG_RSP
+#        define REG_RSP     REG_RSP
   REG_RIP,
-# define REG_RIP	REG_RIP
+#        define REG_RIP     REG_RIP
   REG_EFL,
-# define REG_EFL	REG_EFL
-  REG_CSGSFS,		/* Actually short cs, gs, fs, __pad0.  */
-# define REG_CSGSFS	REG_CSGSFS
+#        define REG_EFL     REG_EFL
+  REG_CSGSFS, /* Actually short cs, gs, fs, __pad0.  */
+#        define REG_CSGSFS  REG_CSGSFS
   REG_ERR,
-# define REG_ERR	REG_ERR
+#        define REG_ERR     REG_ERR
   REG_TRAPNO,
-# define REG_TRAPNO	REG_TRAPNO
+#        define REG_TRAPNO  REG_TRAPNO
   REG_OLDMASK,
-# define REG_OLDMASK	REG_OLDMASK
+#        define REG_OLDMASK REG_OLDMASK
   REG_CR2
-# define REG_CR2	REG_CR2
+#        define REG_CR2     REG_CR2
 };
-#endif
+#      endif
 
 #    endif
 #    if __FreeBSD__ + __NetBSD__ > 0
@@ -649,7 +648,7 @@ void MPAwake(int64_t core) {
   }
 }
 void __ShutdownCore(int core) {
-  if (core < 0 || core >= (int) (sizeof cores / sizeof *cores))
+  if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
     return;
 #    ifndef POOP_TLS
   pthread_kill(cores[core].pt, SIGUSR2);
@@ -662,7 +661,7 @@ void __ShutdownCore(int core) {
 
 // Freq in microseconds
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
-  if (c < 0 || c >= (int) (sizeof cores / sizeof *cores))
+  if (c < 0 || c >= (int)(sizeof cores / sizeof *cores))
     return;
   if (!fp) {
     struct itimerval none = {0};

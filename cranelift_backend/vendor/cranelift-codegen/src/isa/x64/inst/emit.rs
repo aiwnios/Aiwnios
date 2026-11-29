@@ -318,7 +318,7 @@ pub(crate) fn emit(
         // An optional AIWN header carries relocation records so a CALL's
         // disp32 can be resolved by Context::finalize_relocs() against the
         // final code position -- no separate data blob or wrapper call.
-        Inst::RawAsmBytes { data } => {
+        Inst::RawAsmBytes { data, .. } => {
             let d = data.as_slice();
             if d.len() >= 12 && &d[..4] == b"AIWN" {
                 let n = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize;

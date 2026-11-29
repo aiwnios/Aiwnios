@@ -30,19 +30,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
   list(APPEND c_opts -fno-ret-protector)
 endif ()
 
-if (CMAKE_BUILD_TYPE STREQUAL "MinSizeRel"
-    OR CMAKE_INTERPROCEDURAL_OPTIMIZATION)
-  if (CMAKE_C_COMPILER_ID MATCHES "Clang")
-    set_target_properties(argtable3 isocline 
-      PROPERTIES
-        INTERPROCEDURAL_OPTIMIZATION OFF)
-    target_compile_options(c_opts INTERFACE -flto=full)
-  else ()
-    set_target_properties(argtable3 isocline 
-      PROPERTIES
-        INTERPROCEDURAL_OPTIMIZATION ON)
-  endif ()
-endif ()
+# IPO comes from the global AIWN_LTO policy; do not override it per target.
 
 target_link_libraries(argtable3 PRIVATE c_opts)
 target_link_libraries(isocline  PRIVATE c_opts)

@@ -385,4 +385,3 @@ uint8_t MODRMSIB(int64_t a);
 int64_t SEG_GS(char *to, int64_t dummy);
 int64_t SEG_FS(char *to, int64_t dummy);
 int64_t MovRAXMoffs32(char *to, int64_t off);
-

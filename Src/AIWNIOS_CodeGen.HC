@@ -6,75 +6,8 @@
 #ifdef IMPORT_AIWNIOS_SYMS
 import U0 __HC_SetAOTRelocBeforeRIP(U8 *,I64); //See aiwn.h(TAKES number of bytes before current RIP the symbol is located at)
 import U8 *__HC_CmpCtrlDel(U8 *);
-import U8 *__HC_ICAdd_Sqr(U8 *);
-import U8 *__HC_ICAdd_RawBytes(U8*,U8*,I64);
-import U8 *__HC_ICAdd_GetVargsPtr(U8*);
-import U8 *__HC_ICAdd_ToF64(U8 *);
-import U8 *__HC_ICAdd_ToI64(U8 *);
 import U0 __HC_ICSetLine(U8*,I64);
-import U8 *__HC_ICAdd_Sqrt(U8 *);
-import U8 *__HC_ICAdd_Max_I64(U8 *);
-import U8 *__HC_ICAdd_Min_I64(U8 *);
-import U8 *__HC_ICAdd_Max_U64(U8 *);
-import U8 *__HC_ICAdd_Min_U64(U8 *);
-import U8 *__HC_ICAdd_Max_F64(U8 *);
-import U8 *__HC_ICAdd_Min_F64(U8 *);
-import U8 *__HC_ICAdd_Typecast(U8 *,I64,I64);
-import U8 *__HC_ICAdd_SubCall(U8 *,U8 *);
-import U8 *__HC_ICAdd_SubProlog(U8 *);
-import U8 *__HC_ICAdd_SubRet(U8 *);
-import U8 *__HC_ICAdd_BoundedSwitch(U8*,U8*,U8*);
-import U8 *__HC_ICAdd_UnboundedSwitch(U8 *,U8 *);
-import U8 *__HC_ICAdd_PreInc(U8 *,I64);
-import U8 *__HC_ICAdd_Call(U8*,I64,I64 rt,I64 ptrs);
-import U8 *__HC_ICAdd_F64(U8*,F64);
-import U8 *__HC_ICAdd_I64(U8*,I64);
-import U8 * __HC_ICAdd_PreDec(U8*,I64);
-import U8 * __HC_ICAdd_PostDec(U8*,I64);
-import U8 * __HC_ICAdd_PostInc(U8*,I64);
-import U8 * __HC_ICAdd_Pow(U8 *);
-import U8 * __HC_ICAdd_Lock(U8 *);
-import U8 * __HC_ICAdd_Eq(U8*);
-import U8 * __HC_ICAdd_Div(U8*);
-import U8 * __HC_ICAdd_Sub(U8*);
-import U8 * __HC_ICAdd_Mul(U8*);
-import U8 * __HC_ICAdd_Add(U8*);
-import U8 * __HC_ICAdd_Deref(U8*,I64 rt,I64 ptrs);
-import U8 * __HC_ICAdd_Comma(U8*);
 import U0 __HC_ICSetLock(U8*);
-import U8 * __HC_ICAdd_ToBool(U8*);
-import U8 * __HC_ICAdd_Addr(U8*);
-import U8 * __HC_ICAdd_Xor(U8*);
-import U8 * __HC_ICAdd_Mod(U8*);
-import U8 * __HC_ICAdd_Or(U8*);
-import U8 * __HC_ICAdd_Lt(U8*);
-import U8 * __HC_ICAdd_Gt(U8*);
-import U8 * __HC_ICAdd_Le(U8*);
-import U8 * __HC_ICAdd_Ge(U8*);
-import U8 * __HC_ICAdd_LNot(U8*);
-import U8 * __HC_ICAdd_BNot(U8*);
-import U8 * __HC_ICAdd_AndAnd(U8*);
-import U8 * __HC_ICAdd_And(U8*);
-import U8 * __HC_ICAdd_OrOr(U8*);
-import U8 * __HC_ICAdd_XorXor(U8*);
-import U8 * __HC_ICAdd_Ne(U8*);
-import U8 * __HC_ICAdd_EqEq(U8*);
-import U8 * __HC_ICAdd_Lsh(U8*);
-import U8 * __HC_ICAdd_Rsh(U8*);
-import U8 * __HC_ICAdd_AddEq(U8*);
-import U8 * __HC_ICAdd_SubEq(U8*);
-import U8 * __HC_ICAdd_MulEq(U8*);
-import U8 * __HC_ICAdd_DivEq(U8*);
-import U8 * __HC_ICAdd_LshEq(U8*);
-import U8 * __HC_ICAdd_RshEq(U8*);
-import U8 * __HC_ICAdd_AndEq(U8*);
-import U8 * __HC_ICAdd_OrEq(U8*);
-import U8 * __HC_ICAdd_XorEq(U8*);
-import U8 * __HC_ICAdd_ModEq(U8*);
-import U8 * __HC_ICAdd_FReg(U8*,I64);
-import U8 * __HC_ICAdd_Vargs(U8 *,I64);
-import U8 * __HC_ICAdd_IReg(U8*,I64 r,I64 rt,I64 ptrs);
-import U8 * __HC_ICAdd_Frame(U8*,I64 off,I64 rt,I64 ptrs);
 import U8 *__HC_CodeMiscJmpTableNew(U8 *,U8 **cmts,I64 lo,I64 hi);
 import U8 *__HC_CodeMiscStrNew(U8*,U8*,I64 sz);
 import U8 *__HC_CodeMiscLabelNew(U8*,U8**patch_addr=NULL);
@@ -84,99 +17,19 @@ import U0 __HC_CodeCtrlPop(U8*);
 import U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *);
 import I64 CL_AotAsmRelocCount();
 import U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
+// AIWN: AOT bodies are compiled into a fresh CCmpCtrl with no cur_fun.  Tag
+// it with the enclosing function's stable name so the backend can register
+// the body as an inline candidate in the AOT namespace (never a code address).
+import U0 CL_AotSetFunName(U8 *ccmp,U8 *fun_name);
 import U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 import U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
-import U8 *__HC_ICAdd_Label(U8*,U8*);
-import U8 *__HC_ICAdd_Goto(U8*,U8*);
-import U8 *__HC_ICAdd_GotoIf(U8*,U8*)
-import U8 *__HC_ICAdd_Str(U8*,U8*); //Takes a AIWNIOS code misc
-import U8 *__HC_ICAdd_Neg(U8*);
-import U8 *__HC_ICAdd_Ret(U8*);
-import U8 *__HC_ICAdd_Arg(U8*,I64);
-import U8 *__HC_ICAdd_SetFrameSize(U8*,I64);
-import U8 *__HC_ICAdd_Reloc(U8 *ccmp,U8 *cc,U64*,U8 *sym,I64 rt,I64 ptrsctrl);
-import U8 *__HC_ICAdd_RelocUnique(U8 *ccmp,U8 *cc,U64*,U8 *sym,I64 rt,I64 ptrsctrl);
-import U8 *__HC_ICAdd_StaticData(U8 *ccmp,U8 *cc,I64 at,U8 *d,I64 lctrl);
-import U8 *__HC_ICAdd_SetStaticsSize(U8 *,I64 szctrl);
-import U8 *__HC_ICAdd_StaticRef(U8 *,I64 off,I64 rt,I64 ptrsctrl);
-import U8 *__HC_ICAdd_ShortAddr(U8 *cc,U8*cctrl,U8*,U8**);
 import U0 __HC_CmpCtrlSetRip(U8*,I64);
-import U8 * __HC_ICAdd_BT(U8*);
-import U8 * __HC_ICAdd_BTC(U8*);
-import U8 * __HC_ICAdd_BTR(U8*);
-import U8 * __HC_ICAdd_BTS(U8*);
-import U8 * __HC_ICAdd_LBTC(U8*);
-import U8 * __HC_ICAdd_LBTR(U8*);
-import U8 * __HC_ICAdd_LBTS(U8*);
 import U0 __HC_CodeMiscInterateThroughRefs(U8 *,U0(*fptr)(U8*addr,U8*ud),U8*user_data);
-import U8 * __HC_ICAdd_Fs(U8*);
-import U8 * __HC_ICAdd_Gs(U8*);
+// AIWN: Stage 0 IR handoff.  One crossing replaces the per-node loop below.
+import I64 __HC_DirectHandoff(U8 *meta);
 #else
-extern  U8 *__HC_ICAdd_Max_I64(U8 *);
-extern U8 *__HC_ICAdd_Min_I64(U8 *);
-extern U8 *__HC_ICAdd_Max_U64(U8 *);
-extern U8 *__HC_ICAdd_Min_U64(U8 *);
-extern U8 *__HC_ICAdd_Max_F64(U8 *);
-extern U8 *__HC_ICAdd_Min_F64(U8 *);
-extern U8 *__HC_ICAdd_GetVargsPtr(U8*);
-extern U8 *__HC_ICAdd_RawBytes(U8*,U8*,I64);
 extern U0 __HC_CodeMiscInterateThroughRefs(U8 *,U0(*fptr)(U8*addr,U8*ud),U8*user_data);
-extern U8 * __HC_ICAdd_ToF64(U8 *);
-extern U8 * __HC_ICAdd_ToI64(U8 *);
 extern U0 __HC_ICSetLine(U8*,I64);
-extern U8 * __HC_ICAdd_Typecast(U8 *,I64,I64);
-extern U8 * __HC_ICAdd_SubCall(U8 *,U8 *);
-extern U8 * __HC_ICAdd_SubProlog(U8 *);
-extern U8 * __HC_ICAdd_SubRet(U8 *);
-extern U8 * __HC_ICAdd_BoundedSwitch(U8*,U8*,U8*);
-extern U8 * __HC_ICAdd_UnboundedSwitch(U8 *,U8 *);
-extern U8 * __HC_ICAdd_PreInc(U8 *,I64);
-extern U8 * __HC_ICAdd_Call(U8*,I64,I64 rt,I64 ptrs);
-extern U8 * __HC_ICAdd_F64(U8*,F64);
-extern U8 * __HC_ICAdd_I64(U8*,I64);
-extern U8 * __HC_ICAdd_PreDec(U8*,I64);
-extern U8 * __HC_ICAdd_PostDec(U8*,I64);
-extern U8 * __HC_ICAdd_PostInc(U8*,I64);
-extern U8 * __HC_ICAdd_Pow(U8 *);
-extern U8 * __HC_ICAdd_Eq(U8*);
-extern U8 * __HC_ICAdd_Div(U8*);
-extern U8 * __HC_ICAdd_Sub(U8*);
-extern U8 * __HC_ICAdd_Mul(U8*);
-extern U8 * __HC_ICAdd_Add(U8*);
-extern U8 * __HC_ICAdd_Deref(U8*,I64 rt,I64 ptrs);
-extern U8 * __HC_ICAdd_Comma(U8*);
-extern U8 * __HC_ICAdd_Addr(U8*);
-extern U8 * __HC_ICAdd_Xor(U8*);
-extern U8 * __HC_ICAdd_Mod(U8*);
-extern U8 * __HC_ICAdd_Or(U8*);
-extern U8 * __HC_ICAdd_Lt(U8*);
-extern U8 * __HC_ICAdd_Gt(U8*);
-extern U8 * __HC_ICAdd_Le(U8*);
-extern U8 * __HC_ICAdd_Ge(U8*);
-extern U8 * __HC_ICAdd_LNot(U8*);
-extern U8 * __HC_ICAdd_BNot(U8*);
-extern U8 * __HC_ICAdd_AndAnd(U8*);
-extern U8 * __HC_ICAdd_And(U8*);
-extern U8 * __HC_ICAdd_OrOr(U8*);
-extern U8 * __HC_ICAdd_XorXor(U8*);
-extern U8 * __HC_ICAdd_Ne(U8*);
-extern U8 * __HC_ICAdd_EqEq(U8*);
-extern U8 * __HC_ICAdd_Lsh(U8*);
-extern U8 * __HC_ICAdd_Rsh(U8*);
-extern U8 * __HC_ICAdd_AddEq(U8*);
-extern U8 * __HC_ICAdd_SubEq(U8*);
-extern U8 * __HC_ICAdd_MulEq(U8*);
-extern U8 * __HC_ICAdd_DivEq(U8*);
-extern U8 * __HC_ICAdd_LshEq(U8*);
-extern U8 * __HC_ICAdd_RshEq(U8*);
-extern U8 * __HC_ICAdd_AndEq(U8*);
-extern U8 * __HC_ICAdd_OrEq(U8*);
-extern U8 * __HC_ICAdd_XorEq(U8*);
-extern U8 * __HC_ICAdd_ModEq(U8*);
-extern U8 * __HC_ICAdd_FReg(U8*,I64);
-extern U8 * __HC_ICAdd_Ds(U8 *,I64);
-extern U8 * __HC_ICAdd_IReg(U8*,I64 r,I64 rt,I64 ptrs);
-extern U8 * __HC_ICAdd_Frame(U8*,I64 off,I64 rt,I64 ptrs);
 extern U8 *__HC_CodeMiscJmpTableNew(U8 *,U8 **cmts,I64 lo,I64 hi);
 extern U8 *__HC_CodeMiscStrNew(U8*,U8*,I64 sz);
 extern U8 *__HC_CodeMiscLabelNew(U8*,U8**);
@@ -186,33 +39,36 @@ extern U0 __HC_CodeCtrlPop(U8*);
 extern U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *c);
 extern I64 CL_AotAsmRelocCount();
 extern U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
+extern U0 CL_AotSetFunName(U8 *ccmp,U8 *fun_name);
 extern U8 *__HC_CodeMiscLabelNew(U8 *,U8 **patch_addr=NULL);
 extern U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 extern U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
-extern U8 *__HC_ICAdd_Label(U8*,U8*);
-extern U8 *__HC_ICAdd_Goto(U8*,U8*);
-extern U8 *__HC_ICAdd_GotoIf(U8*,U8*)
-extern U8 *__HC_ICAdd_Str(U8*,U8*); //Takes a AIWNIOS code misc
-extern U8 *__HC_ICAdd_Neg(U8*);
-extern U8 *__HC_ICAdd_Ret(U8*);
-extern U8 *__HC_ICAdd_Arg(U8*,I64);
-extern U8 *__HC_ICAdd_SetFrameSize(U8*,I64);
-extern U8 *__HC_ICAdd_Reloc(U8 *ccmp,U8 *cc,U64*,U8 *sym,I64 rt,I64 ptrsctrl);
-extern U8 *__HC_ICAdd_StaticData(U8 *ccmp,U8 *cc,I64 at,U8 *d,I64 lctrl);
-extern U8 *__HC_ICAdd_SetStaticsSize(U8 *,I64 szctrl);
-extern U8 *__HC_ICAdd_StaticRef(U8 *,I64 off,I64 rt,I64 ptrsctrl);
-extern U8 *__HC_ICAdd_ShortAddr(U8 *cc,U8*cctrl,U8*,U8**);
 extern U0 __HC_CmpCtrlSetRip(U8*,I64);
-extern U8 * __HC_ICAdd_BT(U8*);
-extern U8 * __HC_ICAdd_BTC(U8*);
-extern U8 * __HC_ICAdd_BTR(U8*);
-extern U8 * __HC_ICAdd_BTS(U8*);
-extern U8 * __HC_ICAdd_LBTC(U8*);
-extern U8 * __HC_ICAdd_LBTR(U8*);
-extern U8 * __HC_ICAdd_LBTS(U8*);
-extern U8 * __HC_ICAdd_Fs(U8*);
-extern U8 * __HC_ICAdd_Gs(U8*)
+extern I64 __HC_DirectHandoff(U8 *meta);
 #endif
+//
+// AIWN: the handoff descriptor must match c/hc_ir_mirror.h's HcHandoffMeta
+// field-for-field.  It carries only pointers and values already available in
+// AiwniosCompile -- no HolyC layout is reinterpreted on the C side.
+//
+class CHandoffMeta {
+  U8 *acc,*cc2;
+  CIRArray *arr;
+  CIRNode *head;
+  CCodeMisc *misc_head,*misc_last;
+  CHashTable *glbl_ht,*fs_ht;
+  CHash **cache_whine_oob,**cache_fs_load,**cache_gs_load;
+  CHash **cache_fs_sym,**cache_gs_sym;
+  I64 cc_flags,aot_rip,dbg_min_line,dbg_max_line;
+  U8 *stat_nam;
+  I64 internal_i64;
+  CHashFun *fun;
+  CMemberLst *mlst;
+  I64 member_cnt,argc,fun_size;
+  I64 *statics_sz,*reported_min_ln,*reported_max_ln;
+  U8 **undef_label;
+  I64 is_aot;
+};
 //
 // See arm_backend.c
 //
@@ -343,32 +199,33 @@ I64 VarFRegToReg(I64 r)  {
 // Replaces IC_CALL_INDIRECT(IC_ADDR_IMPORT) with Short jumps if not import
 //
 U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) {
-  CIRNode *head=cc->coc.coc_ir_head,*cur,*new;
-  CCodeMisc *misc;
-  CIRArray *arr=head->ir;
+  CIRNode *head=cc->coc.coc_ir_head,*cur;
+  CCodeMisc *misc,*lbl;
+  CIRArray *arr=cc->ir;
   I64 oi;
-  //order[] is execution order; walk it backward for the old reverse-order
-  //physical walk.  This pass only touches per-node flags, so order is benign.
+  // AOT short calls are emitted directly as C's IC_SHORT_ADDR.  The label
+  // misc is the C-contract patch slot; its name is the callee symbol.
   for(oi=arr->n_order-1;oi>=1;oi--) {
     cur=arr->node[arr->order[oi]];
     if(cur->type==IC_ADDR_IMPORT) {
       misc=cur->ic_data;
+      if(misc&&misc->h) {
       if(!(misc->h->type&HTF_IMPORT)&&(misc->flags&CMF_SHORT_ADDR)) {
-force:
-        misc->addr=__HC_CodeMiscLabelNew(cc2);
-        cur->ic_flags|=ICF_SHORT_JMP;
-      } else {
-      //No use imports as short addresses
-        misc->flags&=~CMF_SHORT_ADDR;
-/* Nroot removed this as not all platforms have easy access to lower 32bits
-#ifdef TARGET_X86
-//In X86_64,i will put all functions in low 32bits to avoid viener wfunctions.
-goto force;
-#endif
-*/
+        lbl=__HC_CodeMiscLabelNew(cc2);
+        // The old misc stays in the chain: the post-compile CMF_SHORT_ADDR
+        // walk keys off its ->addr to find the label whose slots need patching.
+        misc->addr=lbl;
+        lbl->type=CMT_SHORT_ADDR;
+        if(!lbl->str)
+          lbl->str=StrNew(misc->h->str);
+        cur->type=HC_C_SHORT_ADDR;
+        cur->misc=lbl;
+        cur->ic_class=cmp.internal_types[RT_U8-RT_I0]+1;
+        cur->raw=RT_PTR;
+      } else
+        misc->flags&=~CMF_SHORT_ADDR; // never use imports as short addresses
       }
     }
-next:;
   }
 }
 
@@ -478,11 +335,61 @@ static I64 FunArgIdx(CHashFun *fun,CMemberLst *lst) {
 // instead of re-hashing the same name for every IC_FS/IC_GS node or function.
 CHash *cg_whine_oob,*cg_fs_load,*cg_gs_load,*cg_fs_sym,*cg_gs_sym;
 
-// Turns my CIRNode from the parser into the IC for the C side
-//
+// AIWN Stage 3: emit the prologue directly into the shared C-layout IR.
+U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
+  CIRNode *n,*dest,*head=cc->coc.coc_ir_head;
+  CMemberLst **args;
+  I64 idx;
+  // CirInsBefore(head,...) appends to the physical tail, which is the FIRST
+  // node in execution order after CirOrderRebuild().  Emit the prologue in
+  // reverse parameter order (ARG then dest per parameter, frame size last)
+  // so execution order is SET_FRAME_SIZE, dest0, ARG0, dest1, ARG1, ...
+  // -- exactly what the old C-side handoff built in its fresh C IR array.
+  args=CAlloc(argc*sizeof(CMemberLst *));
+  for(idx=0;mlst&&idx<argc;idx++,mlst=mlst->next)
+    args[idx]=mlst;
+  for(idx=argc-1;idx>=0;idx--) {
+    mlst=args[idx];
+    if(mlst) {
+    n=CirNew(cc);
+    if((mlst->flags&MLF_DOT_DOT_DOT)&&mlst->str&&!StrCmp(mlst->str,"argv"))
+      n->type=HC_C_GET_VARGS_PTR;
+    else {
+      n->type=HC_C_ARG;
+      n->ic_data=idx;
+    }
+    CirInsBefore(cc,head,n);
+    if(mlst->reg==REG_NONE) {
+      dest=CirNew(cc); dest->type=HC_C_BASE_PTR; dest->ic_data=mlst->offset;
+      dest->ic_class=cmp.internal_types[mlst->member_class->raw_type-RT_I0];
+      dest->raw=mlst->member_class->raw_type;
+    } else {
+      I64 rid=mlst->reg;
+      if(rid==15) rid=-1001;
+      else if(0<rid&&rid<REG_NONE&&rid!=4&&rid!=5) rid=-2000-rid;
+      dest=CirNew(cc); dest->integer=rid;
+      if(mlst->member_class->raw_type!=RT_F64) {
+        dest->type=HC_C_IREG;
+        dest->ic_class=cmp.internal_types[mlst->member_class->raw_type-RT_I0];
+        dest->raw=mlst->member_class->raw_type;
+      } else {
+        dest->type=HC_C_FREG;
+        dest->ic_class=cmp.internal_types[RT_F64-RT_I0];
+        dest->raw=RT_F64;
+      }
+    }
+    CirInsBefore(cc,head,dest);
+    }
+  }
+  Free(args);
+  n=CirNew(cc); n->type=HC_C_SET_FRAME_SIZE; n->ic_data=fun_size;
+  CirInsBefore(cc,head,n);
+  CirOrderRebuild(cc,head);
+}
+
 U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=FALSE) {
   CIRNode *head=cc->coc.coc_ir_head,*cur,*newn;
-  CIRArray *arr=head->ir;
+  CIRArray *arr=cc->ir;
   I64 oi,farg_idx;
   U8 *new;
   CCodeMisc *misc,**table;
@@ -497,7 +404,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
   I64 idx,argc,member_cnt=0,ir=AIWNIOS_IREG_START,fr=AIWNIOS_FREG_START,foff,*foff_lookup=NULL,align,idx2;
   I64 reported_min_ln=I16_MAX,reported_max_ln=I16_MIN;
   U8 **aiwnios_dbg_info=NULL;
-  U8 *acc=__HC_CmpCtrlNew(),*machine_code,*stat_nam,*dumb_crap_apple;
+  U8 *acc=cc->aiwn_acc,*machine_code,*stat_nam,*dumb_crap_apple;
   I64 *table_ptr;
   U8 *cc2=__HC_CodeCtrlPush(acc);
   U8 *dumb_static;
@@ -505,11 +412,17 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
   U8 *name_ptr=name,*name2_ptr=name2;
   Bool force_segment=FALSE;
   I64 statics_sz=0;
-  static I64 static_cnt=0;
-  stat_nam=MStrPrint(".STATIC_%d",static_cnt++);
+  stat_nam=cc->aiwn_stat_nam;
   //Code contexts share one CIRArray per CCmpCtrl: restrict order[] to the
   //active context before any of the walks below use it.
   CirOrderRebuild(cc,head);
+  // Collect only the inline-asm blobs present in this compile's IR.  The
+  // emission site attached each blob to its IC_LABEL node's HolyC-only misc4.
+  for(oi=arr->n_order-1;oi>=1;oi--) {
+    cur=arr->node[arr->order[oi]];
+    if(cur->type==IC_LABEL&&cur->ic_dim)
+      AiwnAsmBlobAdd(cur->ic_dim(CAiwniosAOTBlob *));
+  }
 //Turn all IC_IMM_I64s that are used as F64's to IC_IMM_I64
   for(oi=arr->n_order-1;oi>=1;oi--) {
     cur=arr->node[arr->order[oi]];
@@ -518,7 +431,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
         idx=intermediate_code_table[cur->type].arg_cnt;
         switch(idx) {
 	  case IS_V_ARG:
-	    idx=cur->length;
+	    idx=cur->ic_data;
 	    break;
 	  case IS_2_ARG:
 	    idx=2;
@@ -551,9 +464,9 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
 	  if(newn->type==IC_IMM_I64&&cur->type!=IC_DEREF) {
 	    newn->type=IC_IMM_F64;
 	    newn->imm_f64=newn->imm_i64;
-	    newn->ic_class=cmp.internal_types[RT_F64];
+	    newn->ic_class=cmp.internal_types[RT_F64-RT_I0];
 	  }
-	  newn=ICNext(newn);
+	  newn=ICNext(cc,newn);
 	}
 skip_convert:;
       }
@@ -572,14 +485,15 @@ skip_convert:;
       if(cur->type==IC_DEREF) {
         newn=RpnAlloc(cc);
         newn->type=IC_ADDR_IMPORT;
-        newn->ic_class=cmp.internal_types[RT_I64];
+        newn->ic_class=cmp.internal_types[RT_I64-RT_I0];
         newn->ic_data=CodeMiscHashNew(cc,cg_whine_oob);
-        CirInsBefore(RPNNext(cur),newn);
+        AiwnAddrImportFinish(cc,newn);
+        CirInsBefore(cc,RPNNext(cc,cur),newn);
         newn=RpnAlloc(cc);
         newn->type=IC_CALL_INDIRECT;
-        newn->length=2;
-        newn->ic_class=cmp.internal_types[RT_I64];
-        CirInsAfter(cur,newn);
+        newn->ic_data=2;
+        newn->ic_class=cmp.internal_types[RT_I64-RT_I0];
+        CirInsAfter(cc,cur,newn);
       }
     }
     Free(snap);
@@ -721,7 +635,7 @@ found_offset:;;
   //Replace the old frame address with the new one 
   for(oi=1;oi<arr->n_order;oi++) {
     cur=arr->node[arr->order[oi]];
-    if(cur->type==IC_FRAME)
+    if(cur->type==HC_C_BASE_PTR)
       for(idx=0;idx!=member_cnt;idx++) {
         foff=foff_lookup[idx].i32[0];
         if(foff==cur->ic_data) {
@@ -732,130 +646,7 @@ found_offset:;;
   }
   Free(foff_lookup);
   
-  //
-  // Step 1.5,Assign the variables from the arguments
-  //
-  if(cc->htc.fun) {
-    __HC_ICAdd_SetFrameSize(cc2,cc->htc.fun->size);
-    mlst=cc->htc.fun->member_lst_and_root;
-    argc=cc->htc.fun->arg_cnt;
-   if(cc->htc.fun->flags&(1<<Ff_DOT_DOT_DOT))
-      argc+=2;
-    for(idx=0;idx!=argc;idx++) {
-      if(mlst->reg==REG_NONE)
-        __HC_ICAdd_Frame(cc2,mlst->offset,mlst->member_class->raw_type,0);
-      else {
-        // Encode `reg Rn` parameters the same way PrsExp encodes locals:
-        // R15 -> AIWN_PINNED_R15_ID, other GPRs -> AIWN_REGVAR_BASE-n.  Raw
-        // physical register ids here would be mistaken for direct hardware
-        // register references, leaving the incoming argument un-loaded into
-        // the physical register.
-        I64 reg_id=mlst->reg;
-        if(reg_id==15)
-          reg_id=AIWN_PINNED_R15_ID;
-        else if(0<reg_id&&reg_id<REG_NONE&&reg_id!=4&&reg_id!=5)
-          reg_id=AIWN_REGVAR_BASE-reg_id;
-        if(mlst->member_class->raw_type!=RT_F64)
-          __HC_ICAdd_IReg(cc2,reg_id,mlst->member_class->raw_type,0);
-        else
-          __HC_ICAdd_FReg(cc2,reg_id);
-      }
-
-//Not yet implemented for AARCH64
-      #ifdef TARGET_X86
-      #define AIWN_VA_ARGS_BINDING 1
-      #endif
-      #ifdef TARGET_RISCV
-      #define AIWN_VA_ARGS_BINDING 1
-      #endif
-      #ifdef TARGET_BYTECODE
-      #define AIWN_VA_ARGS_BINDING 1
-      #endif
-      #ifdef AIWN_VA_ARGS_BINDING
-      if(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv")) {
-        __HC_ICAdd_GetVargsPtr(cc2);
-      } else
-        __HC_ICAdd_Arg(cc2,idx);
-      #endif
-
-#ifdef TARGET_AARCH64
-        __HC_ICAdd_Arg(cc2,idx);
-#endif
-      mlst=mlst->next;
-    }
-    Free(mv);
-  } else {
-    #ifdef TARGET_X86
-    __HC_ICAdd_SetFrameSize(cc2,0);
-    #endif
-    #ifdef TARGET_AARCH64
-    __HC_ICAdd_SetFrameSize(cc2,16);
-    #endif
-    #ifdef TARGET_RISCV
-    __HC_ICAdd_SetFrameSize(cc2,16);
-    #endif
-    
-  }
-  //
-  //
-  // Step 2,convert CCodeMisc's to AIWNIOS codegen CCodeMiscs
-  //
-  for(misc=cc->coc.coc_next_misc;misc!=&cc->coc.coc_next_misc;misc=misc->next) {
-    switch(misc->type) {
-    break;case CMT_HASH_ENTRY:
-      //See spider thing for more notes 
-    break;case CMT_LABEL:
-    misc->addr=__HC_CodeMiscLabelNew(acc,&misc->addr2);
-    break;case CMT_GOTO_LABEL:
-      if(!(misc->flags&CMF_DEFINED)&&misc->str) {
-	PrintErr("Undefined reference to label \"%s\".\n",misc->str);
-	LexExcept(cc,"Undefined label reference");
-      }
-      misc->addr=__HC_CodeMiscLabelNew(acc,&misc->addr2);
-    break;case CMT_STR_CONST:
-      misc->addr=__HC_CodeMiscStrNew(acc,misc->str,misc->st_len);
-    //
-    // Skip this for now,we want to assign the labels AIWNIOS codegen CCodeMiscs to
-    //  the labels and we will pass the labels'->addr to __HC_CodeMiscJmpTableNew
-    //break;case CMT_JMP_TABLE:
-    //  misc->addr=__HC_CodeMiscJmpTableNew(cc2);
-    //
-    }
-  }
-  //See above note
-  for(misc=cc->coc.coc_next_misc;misc!=&cc->coc.coc_next_misc;misc=misc->next) {
-    if(misc->type==CMT_JMP_TABLE) {
-      table=CAlloc(misc->range*8);
-      for(idx=0;idx!=misc->range;idx++)
-        table[idx]=misc->jmp_table[idx]->addr;
-      misc->addr=__HC_CodeMiscJmpTableNew(acc,table,&misc->addr2,misc->range);
-      Free(table);
-    }
-  }
-  //
-  // Step 3,Convert static addresses to static offsets and compute statics size
-  //
-  if(cc->htc.fun) {
-    //
-    // foff_lookup will have form [orig_static_data1,offset1,...,orig_static_dataN,offsetN]
-    //
-    foff=0;
-    mlst=cc->htc.fun->member_lst_and_root;
-    for(idx=0;idx!=member_cnt;idx++) {
-      if(mlst->flags&MLF_STATIC) {
-//TODO
-//        __HC_ICAdd_StaticData(acc,cc2,foff,mlst->static_data,mlst->member_class->size*mlst->dim.total_cnt);
-		mlst->offset=foff;
-        foff+=mlst->member_class->size*mlst->dim.total_cnt;
-        if(foff%8)
-          foff+=8-foff%8;
-      }
-      mlst=mlst->next;
-    }
-    if(foff) {
-      statics_sz=foff;
-    }
-  }
+  Free(mv);
   //
   // Step 4,OptClassFwd the ic_class'es to reduce to I64 to I64i's etc
   //
@@ -866,410 +657,160 @@ found_offset:;;
     if(cur->ic_class)
       cur->ic_class=OptClassFwd(cur->ic_class);
   }
-  //
-  // Step 6,convert the CIRNode's into AIWNIOS rpns
-  //
+  // CHashClass.raw_type already holds the C-contract RT_* value: copy it
+  // straight into node->raw, no translation table.
   for(oi=1;oi<arr->n_order;oi++) {
     cur=arr->node[arr->order[oi]];
-    switch(cur->type) {
-    break;case IC_MAX_I64:
-      new=__HC_ICAdd_Max_I64(cc2);
-    break;case IC_MAX_U64:
-      new=__HC_ICAdd_Max_U64(cc2);
-    break;case IC_MIN_I64:
-      new=__HC_ICAdd_Min_I64(cc2);
-    break;case IC_MIN_U64:
-      new=__HC_ICAdd_Min_U64(cc2);
-    break;case IC_FS:
-    //
-    // HolyC TLS model (x86_64): Fs->x compiles to "load fixed offset from
-    // %gs, then deref".  Cranelift cannot address segments directly, so we
-    // call the raw asm helper CL_FsLoad(off) which does the exact load the
-    // old backend emitted inline (mov reg,gs:[off]).  The offset comes from
-    // the __Fs symbol (= GetHolyFsPtr()); the helper import goes through the
-    // standard CMT_HASH_ENTRY+IC_RELOC linkage so the AOT writer registers
-    // it for the module loader.
-    //
-    if(!cur->ic_data) {
-      misc=cur->ic_data=COCMiscNew(cc,CMT_HASH_ENTRY);
-      if(!cg_fs_load) {
-        cg_fs_load=HashFind("CL_FsLoad",cc->htc.glbl_hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
-        if(!cg_fs_load)
-          cg_fs_load=HashFind("CL_FsLoad",Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
-      }
-      misc->h=cg_fs_load;
+    if(cur->type==HC_C_BASE_PTR) {
+      // Finalize the frame-slot raw type here, where the execution successor
+      // is known: address-of and pointer slots are generic pointers.
+      CIRNode *aft=NULL;
+      CHashClass *fc=cur->ic_class;
+      if(oi+1<arr->n_order)
+        aft=arr->node[arr->order[oi+1]];
+      if(fc)
+        fc=OptClassFwd(fc);
+      if(aft&&aft->type==IC_ADDR)
+        cur->raw=RT_PTR;
+      else if(fc&&fc->ptr_stars_cnt)
+        cur->raw=RT_PTR;
+      else if(!cur->ic_dim&&fc)
+        cur->raw=fc->raw_type;
+      else
+        cur->raw=RT_I64;
+      goto next_raw;
     }
-    misc=cur->ic_data;
-    misc->addr=INVALID_PTR;
-    misc->flags&=~CMF_SHORT_ADDR;
-    new=__HC_ICAdd_RelocUnique(acc,cc2,&misc->addr,"CL_FsLoad",RT_I64,0);
-    if(!cg_fs_sym) cg_fs_sym=HashFind("__Fs",Fs->hash_table,HTT_FUN);
-    new=__HC_ICAdd_I64(cc2,cg_fs_sym(CHashFun*)->exe_addr);
-    new=__HC_ICAdd_Call(cc2,1,RT_I64,0);
-    break;case IC_GS:
-    if(!cur->ic_data) {
-      misc=cur->ic_data=COCMiscNew(cc,CMT_HASH_ENTRY);
-      if(!cg_gs_load) {
-        cg_gs_load=HashFind("CL_GsLoad",cc->htc.glbl_hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
-        if(!cg_gs_load)
-          cg_gs_load=HashFind("CL_GsLoad",Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
-      }
-      misc->h=cg_gs_load;
+    if(cur->type==HC_C_IREG||cur->type==HC_C_FREG) {
+      cur->raw=RT_I64;
+      if(cur->ic_class)
+        cur->raw=cur->ic_class->raw_type;
+      goto next_raw;
     }
-    misc=cur->ic_data;
-    misc->addr=INVALID_PTR;
-    misc->flags&=~CMF_SHORT_ADDR;
-    new=__HC_ICAdd_RelocUnique(acc,cc2,&misc->addr,"CL_GsLoad",RT_I64,0);
-    if(!cg_gs_sym) cg_gs_sym=HashFind("__Gs",Fs->hash_table,HTT_FUN);
-    new=__HC_ICAdd_I64(cc2,cg_gs_sym(CHashFun*)->exe_addr);
-    new=__HC_ICAdd_Call(cc2,1,RT_I64,0);
-	    break;case IC_LOCK:
-    new=__HC_ICAdd_Lock(cc2);    
-    break;case IC_FRAME:
-    if(oi+1<arr->n_order&&arr->node[arr->order[oi+1]]->type==IC_ADDR) {
-      //Our HolyC part accounts for the pointers for us
-      new=__HC_ICAdd_Frame(cc2,cur->ic_data,RT_U8,0);
-    } else if(cur->ic_class->ptr_stars_cnt)
-      //All pointer arithmetic is pre-computed
-      new=__HC_ICAdd_Frame(cc2,cur->ic_data,RT_PTR,0);
-    else if(!cur->ic_dim)
-      new=__HC_ICAdd_Frame(cc2,cur->ic_data,cur->ic_class->raw_type,0);
+    if(cur->type==HC_C_RELOC&&cur->ic_data) {
+      CCodeMisc *rm=cur->ic_data;
+      if(rm->flags&CMF_STATIC) {
+        cur->raw=RT_PTR;
+        goto next_raw;
+      }
+    }
+    if(cur->ic_class)
+      cur->raw=cur->ic_class->raw_type;
     else
-      new=__HC_ICAdd_Frame(cc2,cur->ic_data,RT_I64,0);
-    break;case IC_BR_ZERO:
-    new=__HC_ICAdd_LNot(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_BR_NOT_ZERO:
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    //break;case IC_BR_CARRY: ???
-    //break;case IC_BR_NOT_CARRY: ???
-    break;case IC_BR_EQU_EQU:
-    new=__HC_ICAdd_EqEq(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_BR_NOT_EQU:
-    new=__HC_ICAdd_Ne(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_BR_LESS:
-    new=__HC_ICAdd_Lt(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_BR_GREATER_EQU:
-    new=__HC_ICAdd_Ge(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_BR_GREATER:
-    new=__HC_ICAdd_Gt(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_BR_LESS_EQU:
-    new=__HC_ICAdd_Le(cc2);
-    new=__HC_ICAdd_GotoIf(cc2,cur->ic_data(CCodeMisc*)->addr);
-    //break;case IC_BR_EQU_EQU2: ???
-    //break;case IC_BR_NOT_EQU2:  ???
-    //break;case IC_BR_LESS2 ???
-    //break;case IC_BR_GREATER_EQU2 ???
-    //break;case IC_BR_GREATER2 ???
-    //break;case IC_BR_LESS_EQU2 ???
-    //break;case IC_BR_AND_ZERO ???
-    //break;case IC_BR_AND_NOT_ZERO ???
-    //break;case IC_BR_MM_ZERO ???
-    //break;case IC_BR_MM_NOT_ZERO ???
-    //break;case IC_BR_AND_AND_ZERO ???
-    //break;case IC_BR_AND_AND_NOT_ZERO ???
-    //break;case IC_BR_OR_OR_ZERO ???
-    //break;case IC_BR_OR_OR_NOT_ZERO ???
-    break;case IC_END: //This is symbolic 
-    break;case IC_NOP1:
-    break;case IC_END_EXP:
-    break;case IC_NOP2:
-    break;case IC_LABEL:
-      new=__HC_ICAdd_Label(cc2,cur->ic_data(CCodeMisc*)->addr);
-break;case IC_ASM:
-  __HC_ICAdd_Label(cc2,__HC_CodeMiscLabelNew(acc,&cur->ic_data(CAiwniosAOTBlob*)->final_start_addr));
-   new=__HC_ICAdd_RawBytes(cc2,cur->ic_data(CAiwniosAOTBlob*)->data,cur->ic_data(CAiwniosAOTBlob*)->len);
-            
-//break;case IC_CALL_START: AIWNIOS DOESNT USE THESE
-    //break;case IC_CALL_END:
-    //break;case IC_CALL_END2:
-    //break;case IC_RETURN_VAL:
-    //break;case IC_RETURN_VAL2:
-    break;case IC_IMM_I64:
-    new=__HC_ICAdd_I64(cc2,cur->imm_i64);
-    break;case IC_IMM_F64:
-    new=__HC_ICAdd_F64(cc2,cur->imm_f64);
-    break;case IC_STR_CONST:
-    new=__HC_ICAdd_Str(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_ABS_ADDR:
-    misc=COCMiscNew(cc,CMT_LABEL);
-    misc->str=MStrPrint("0x%x",cur->imm_i64);
-    misc->flags&=~CMF_SHORT_ADDR;
-    misc->addr=INVALID_PTR;
-    new=__HC_ICAdd_Reloc(
-          acc,
-          cc2,
-          &misc->addr,
-          misc->str,
-          RT_U8,
-          1
-        );
-    break;case IC_ADDR_IMPORT:
-    //
-    //Aiwnios ALWAYS takes 1 import misc for each IMPORTED symbol(which can
-    //  be looked up multiple times by the function)
-    //          _____
-    // ________/     \________
-    // | |   /( ^___^ )\   | |
-    // | |  | /( \_/ )\ |  | |
-    // | |  | | \___/ | |  | |
-    //_/_| _|_|       |_|_ |_ \_
-    //
-    h=cur->ic_data(CCodeMisc*)->h;
-    if(cur->ic_flags&ICF_SHORT_JMP) {
-      new=__HC_ICAdd_ShortAddr(acc,cc2,h->str,cur->ic_data(CCodeMisc*)->addr);
-      break;
-    }
-    if(h->type&HTT_GLBL_VAR) {
-      if((h(CHashGlblVar*)->flags&GVF_EXTERN)||cc->flags&CCF_AOT_COMPILE) {
-        new=__HC_ICAdd_RelocUnique( //Unique because of ->offset
-          acc,
-          cc2,
-          &cur->ic_data(CCodeMisc*)->addr,
-          h->str,
-          RT_U8,
-          1
-        );
-      } else {
-        new=__HC_ICAdd_I64(
-          cc2,
-          h(CHashGlblVar*)->data_addr
-        );
-      }
-    } else if(h->type&HTT_FUN) {
-      if((h(CHashFun*)->flags&(1<<Cf_EXTERN))||cc->flags&CCF_AOT_COMPILE) {
-        new=__HC_ICAdd_Reloc(
-            acc,
-            cc2,
-            &cur ->ic_data(CCodeMisc*)->addr,
-            h->str,
-            RT_U8,
-            1
-          );
-      } else {
-        new=__HC_ICAdd_I64(
-          cc2,
-          h(CHashFun*)->exe_addr
-        );
-      }
-    } else if(!(h->type&HTF_RESOLVE)) {
-        new=__HC_ICAdd_Reloc(
-            acc,
-            cc2,
-            &cur ->ic_data(CCodeMisc*)->addr,
-            h->str,
-            RT_U8,
-            1
-          );
-    } else {
-        new=__HC_ICAdd_I64(
-          cc2,
-          h(CHashExport*)->val
-	);
-    }
-    if(cc->flags&CCF_AOT_COMPILE) {
-      if(h->type&HTT_GLBL_VAR&&h->type&HTF_EXPORT) {
-        __HC_SetAOTRelocBeforeRIP(new,h(CHashGlblVar*)->data_addr_rip-cc->aotc->rip);
-      } else if(h->type&HTT_FUN&&!Bt(&(h(CHashFun*)->flags),Cf_EXTERN)) {
-        __HC_SetAOTRelocBeforeRIP(new,h(CHashFun*)->exe_addr-cc->aotc->rip);
+      cur->raw=RT_I64;
+    if(cur->ic_class&&cur->ic_class->ptr_stars_cnt&&
+	  cur->raw==RT_I64)
+      cur->raw=RT_PTR;
+next_raw:;
+  }
+  //
+  // The old C-side handoff assigned static locals their offsets in a separate
+  // statics census (after the frame-offset remap above).  Keep that here: the
+  // IC_STATIC conversion below needs each member's offset in the statics slot,
+  // and the post-compile initializer copy uses the same numbers.
+  if(cc->htc.fun) {
+    // Offsets are assigned when each static local is declared.  Only the
+    // total slot size is still needed here (initializer copy / AOT heap).
+    mlst=cc->htc.fun->member_lst_and_root;
+    for(idx=0;idx!=member_cnt&&mlst;idx++,mlst=mlst->next) {
+      if(mlst->flags&MLF_STATIC) {
+        I64 send=mlst->offset+mlst->member_class->size*mlst->dim.total_cnt;
+        if(send>statics_sz)
+          statics_sz=send;
       }
     }
-    break;case IC_REG:
-    if(cur->ic_dim) {
-        new=__HC_ICAdd_IReg(cc2,cur->imm_i64,cmp.internal_types[RT_I64],0);
-    } else {
-      if(cur->ic_class->raw_type==RT_F64) {
-        new=__HC_ICAdd_FReg(cc2,cur->imm_i64);
-      } else {
-        new=__HC_ICAdd_IReg(cc2,cur->imm_i64,cur->ic_class->raw_type,0);
-      }
-    }
-    break;case IC_TO_I64:
-    new=__HC_ICAdd_ToI64(cc2);
-    break;case IC_TO_F64:
-    new=__HC_ICAdd_ToF64(cc2);
-    break;case IC_TO_BOOL:
-    new=__HC_ICAdd_ToBool(cc2);
-    break;case IC_TOUPPER:  //TODO
-    break;case IC_HOLYC_TYPECAST:
-    new=__HC_ICAdd_Typecast(cc2,cur->ic_class->raw_type,0);
-    break;case IC_ADDR:
-//Change of plans,I am making statics Relocations to be filled on the heap
-    if(oi<2||arr->node[arr->order[oi-1]]->type!=IC_STATIC)
-      new=__HC_ICAdd_Addr(cc2);
-    break;case IC_COMMA:
-    new=__HC_ICAdd_Comma(cc2);
-    break;case IC_COM:
-    new=__HC_ICAdd_BNot(cc2);
-    break;case IC_NOT:
-    new=__HC_ICAdd_LNot(cc2);
-    break;case IC_UNARY_MINUS:
-    new=__HC_ICAdd_Neg(cc2);
-    break;case IC_SQRT:
-    new=__HC_ICAdd_Sqrt(cc2);
-    break;case IC_DEREF:
-    new=__HC_ICAdd_Deref(cc2,cur->ic_class->raw_type,0);
-    //break;case IC_DEREF_PP //NOT USED BY AIWINIOS
-    //break;case IC_DEREF_MM //DITTO
-    break;case IC__PP:
-    new=__HC_ICAdd_PostInc(cc2,cur->ic_data);
-    break;case IC__MM:
-    new=__HC_ICAdd_PostDec(cc2,cur->ic_data);
-    break;case IC_PP_:
-    new=__HC_ICAdd_PreInc(cc2,cur->ic_data);
-    break;case IC_MM_:
-    new=__HC_ICAdd_PreDec(cc2,cur->ic_data);
-    break;case IC_SHL:
-    new=__HC_ICAdd_Lsh(cc2);
-    break;case IC_SHR:
-    new=__HC_ICAdd_Rsh(cc2);
-    //break;case IC_SHL_CONST: NOT USED BY AIWNIOS
-    //break;case IC_SHR_CONST: NOT USED BY AIWNIOS
-    break;case IC_POWER:
-    throw("Compiler");
-    break;case IC_MUL:
-    new=__HC_ICAdd_Mul(cc2);
-    break;case IC_DIV:
-    new=__HC_ICAdd_Div(cc2);
-    break;case IC_MOD:
-    new=__HC_ICAdd_Mod(cc2);
-    break;case IC_AND:
-    new=__HC_ICAdd_And(cc2);
-    break;case IC_OR:
-    new=__HC_ICAdd_Or(cc2);
-    break;case IC_XOR:
-    new=__HC_ICAdd_Xor(cc2);
-    break;case IC_BT:
-    new=__HC_ICAdd_BT(cc2);
-    break;case IC_BTS:
-    new=__HC_ICAdd_BTS(cc2);
-    break;case IC_BTC:
-    new=__HC_ICAdd_BTC(cc2);
-    break;case IC_BTR:
-    new=__HC_ICAdd_BTR(cc2);
-    break;case IC_LBTS:
-    new=__HC_ICAdd_LBTS(cc2);
-    break;case IC_LBTC:
-    new=__HC_ICAdd_LBTC(cc2);
-    break;case IC_LBTR:
-    new=__HC_ICAdd_LBTR(cc2);
-    break;
-    case IC_SQR:
-	  new=__HC_ICAdd_Sqr(cc2);
-	  break;
-	break;case IC_ADD:
-    new=__HC_ICAdd_Add(cc2);
-    break;case IC_SUB:
-    new=__HC_ICAdd_Sub(cc2);
-    //break;case IC_ADD_CONST NOT USED BY AIWNIOS
-    //break;case IC_SUB_CONST NOT USED BY AIWNIOS
-    break;case IC_EQU_EQU:
-    new=__HC_ICAdd_EqEq(cc2);
-    break;case IC_NOT_EQU:
-    new=__HC_ICAdd_Ne(cc2);
-    break;case IC_LESS:
-    new=__HC_ICAdd_Lt(cc2);
-    break;case IC_GREATER_EQU:
-    new=__HC_ICAdd_Ge(cc2);
-    break;case IC_GREATER:
-    new=__HC_ICAdd_Gt(cc2);
-    break;case IC_LESS_EQU:
-    new=__HC_ICAdd_Le(cc2);
-    //break;case IC_PUSH_CMP NOT USED BY AIWNIOS
-    break;case IC_AND_AND:
-    new=__HC_ICAdd_AndAnd(cc2);
-    break;case IC_OR_OR:
-    new=__HC_ICAdd_OrOr(cc2);
-    break;case IC_XOR_XOR:
-    new=__HC_ICAdd_XorXor(cc2);
-    break;case IC_ASSIGN:
-    new=__HC_ICAdd_Eq(cc2);
-    //break;case IC_ASSIGN_PP //NOT USED BY AIWNIOS
-    //break;case IC_ASSIGN_MM //DITTO
-    break;case IC_SHL_EQU:
-    new=__HC_ICAdd_LshEq(cc2);
-    break;case IC_SHR_EQU:
-    new=__HC_ICAdd_RshEq(cc2);
-    break;case IC_MUL_EQU:
-    new=__HC_ICAdd_MulEq(cc2);
-    break;case IC_DIV_EQU:
-    new=__HC_ICAdd_DivEq(cc2);
-    break;case IC_MOD_EQU:
-    new=__HC_ICAdd_ModEq(cc2);
-    break;case IC_AND_EQU:
-    new=__HC_ICAdd_AndEq(cc2);
-    break;case IC_OR_EQU:
-    new=__HC_ICAdd_OrEq(cc2);
-    break;case IC_XOR_EQU:
-    new=__HC_ICAdd_XorEq(cc2);
-    break;case IC_ADD_EQU:
-    new=__HC_ICAdd_AddEq(cc2);
-    break;case IC_SUB_EQU:
-    new=__HC_ICAdd_SubEq(cc2);
-    break;case IC_JMP:
-    new=__HC_ICAdd_Goto(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_SUB_RET:
-    new=__HC_ICAdd_SubRet(cc2);
-    break;case IC_SUB_CALL:
-    new=__HC_ICAdd_SubCall(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_SWITCH:
-    misc=cur->ic_data(CCodeMisc*);
-    __HC_ICAdd_BoundedSwitch(cc2,misc->addr,misc->dft->addr);
-    break;case IC_NOBOUND_SWITCH:
-    __HC_ICAdd_UnboundedSwitch(cc2,cur->ic_data(CCodeMisc*)->addr);
-    break;case IC_RET:
-    new=__HC_ICAdd_Ret(cc2);
-    break;case IC_CALL_INDIRECT:
-    new=__HC_ICAdd_Call(
-      cc2,
-      cur->length-1,
-      cur->ic_class->raw_type,
-      0);
-    /*TODO 
-    IC_CALL
-    IC_CALL_INDIRECT2
-    IC_CALL_IMPORT
-    IC_CALL_EXTERN
-    */
-    break;case IC_VARGS:
-    new=__HC_ICAdd_Vargs(cc2,cur->ic_data);
-    break;case IC_STATIC:   
-    //HolyC side accounts for the ptr arithmetic for us
-    new=__HC_ICAdd_Reloc(
-          acc,
-          cc2,
-          &cur->ic_data(CCodeMisc*)->addr,
-          stat_nam,
-          RT_I64,
-          0
-    );
-    if(cur->ic_data(CCodeMisc*)->offset) {
-      misc=cur->ic_data;
-      mlst=misc->offset; //See AIWNIOS_PrsExp.HC
-      __HC_ICAdd_I64(cc2,mlst->offset);
-      __HC_ICAdd_Add(cc2);
-    }
-    if(oi+1>=arr->n_order||arr->node[arr->order[oi+1]]->type!=IC_ADDR) {
-      __HC_ICAdd_Deref(cc2,cur->ic_class->raw_type,0);
+    if(statics_sz&7)
+      statics_sz+=8-(statics_sz&7);
+  }
+  // The old C handoff also reported the source-line span of every emitted
+  // node to AiwniosCompile.  In the direct-adoption path the nodes are already
+  // in C shape, but that census still has to run: without it aiwnios_dbg_info
+  // stays NULL and the function's debug body[] never gets its end address
+  // (Uf() then reads a stale NULL and prints a garbage "Code Size").
+  for(oi=1;oi<arr->n_order;oi++) {
+    cur=arr->node[arr->order[oi]];
+    if(cur->ic_line&&cur->ic_line>=cc->min_line) {
+      if(cur->ic_line>reported_max_ln)
+        reported_max_ln=cur->ic_line;
+      if(cur->ic_line<reported_min_ln)
+        reported_min_ln=cur->ic_line;
     }
   }
-  if(cur->ic_line&&cur->ic_line>=cc->min_line) { //check for oddities(maybe includes accross a file boundary)
-      reported_max_ln=MaxI64(reported_max_ln,cur->ic_line);
-      reported_min_ln=MinI64(reported_min_ln,cur->ic_line);
-      __HC_ICSetLine(new,cur->ic_line);
-    }
-    if(cur->ic_flags&ICF_LOCK)
-	__HC_ICSetLock(new);
-}
+  // Reinterpret the few HolyC-specific opcodes in place; no C IR graph is
+  // built and no per-node FFI call is made.
+  // Step 5,hand the whole HolyC IR to C in ONE crossing.  The C handoff
+  // reproduces the old per-node __HC_ICAdd_* loop together with the
+  // prologue synthesis, CCodeMisc conversion and statics census.  All
+  // pre-passes above and all post-passes below stay in HolyC.
+  //
+  CHandoffMeta hm;
+  hm.acc=acc;
+  hm.cc2=cc2;
+  hm.arr=cc->ir;
+  hm.head=head;
+  hm.misc_head=&cc->coc.coc_next_misc;
+  hm.misc_last=cc->coc.coc_last_misc;
+  hm.glbl_ht=cc->htc.glbl_hash_table;
+  hm.fs_ht=Fs->hash_table;
+  hm.cache_whine_oob=&cg_whine_oob;
+  hm.cache_fs_load=&cg_fs_load;
+  hm.cache_gs_load=&cg_gs_load;
+  hm.cache_fs_sym=&cg_fs_sym;
+  hm.cache_gs_sym=&cg_gs_sym;
+  hm.cc_flags=cc->flags;
+  hm.aot_rip=0;
+  if(cc->flags&CCF_AOT_COMPILE)
+    hm.aot_rip=cc->aotc->rip;
+  hm.dbg_min_line=cc->min_line;
+  hm.dbg_max_line=cc->max_line;
+  hm.stat_nam=stat_nam;
+  hm.internal_i64=RT_I64;
+  hm.fun=cc->htc.fun;
+  if(hm.fun) {
+    hm.mlst=cc->htc.fun->member_lst_and_root;
+    hm.member_cnt=member_cnt;
+    argc=cc->htc.fun->arg_cnt;
+    if(cc->htc.fun->flags&(1<<Ff_DOT_DOT_DOT))
+      argc+=2;
+    hm.argc=argc;
+    hm.fun_size=cc->htc.fun->size;
+  } else {
+    hm.mlst=NULL;
+    hm.member_cnt=0;
+    hm.argc=0;
+    hm.fun_size=0;
+    #ifdef TARGET_AARCH64
+    hm.fun_size=16;
+    #endif
+    #ifdef TARGET_RISCV
+    hm.fun_size=16;
+    #endif
+  }
+  hm.statics_sz=&statics_sz;
+  hm.reported_min_ln=&reported_min_ln;
+  hm.reported_max_ln=&reported_max_ln;
+  hm.undef_label=&dumb_crap_apple;
+  hm.is_aot=0;
+  if(cc->flags&CCF_AOT_COMPILE)
+    hm.is_aot=1;
+  // The offset pass leaves mlst on the LAST member; the prologue always
+  // starts from the head of the function's argument list.
+  AiwniosPrologue(cc,hm.fun_size,hm.mlst,hm.argc);
+  I64 handoff_res=__HC_DirectHandoff(&hm);
+  if(handoff_res==2) {
+    PrintErr("Undefined reference to label \"%s\".\n",dumb_crap_apple);
+    LexExcept(cc,"Undefined label reference");
+  } else if(handoff_res==1)
+    throw("Compiler");
   if(reported_min_ln!=I16_MAX) {
     aiwnios_dbg_info=CAlloc(8*(reported_max_ln-reported_min_ln+2));
   } else 
 	aiwnios_dbg_info=NULL;
+  // AIWN: AOT statement compiles use a fresh CCmpCtrl (no cur_fun).  Hand the
+  // enclosing function's stable name to the backend before compiling so the
+  // finished body can be registered as an AOT inline candidate.  Non-function
+  // AOT statements (global initializers, asm blocks) leave it unset.
+  if (cc->flags&CCF_AOT_COMPILE && cc->htc.fun)
+    CL_AotSetFunName(acc,cc->htc.fun->str);
 #ifdef TARGET_BYTECODE
   if (byte_code)
     machine_code=BCCompile(acc,&idx,aiwnios_dbg_info,Fs->data_heap);
@@ -1453,30 +994,21 @@ break;case IC_ASM:
     }
   }
   
-  Free(stat_nam);
-  __HC_CodeCtrlPop(acc);
-  
   //
   // For CAiwniosAOTBlob,Fill in the relocations
   //
-  for(oi=1;oi<arr->n_order;oi++)  {
-    cur=arr->node[arr->order[oi]];
-    if(cur->type==IC_ASM) {
-//TODO AOT(?)
-      if(cur->ic_data(CAiwniosAOTBlob*)->final_start_addr) {
-        JITFixupAiwniosAOTBlob(cc,cur->ic_data,cur->ic_data(CAiwniosAOTBlob*)->final_start_addr);
-//__HC_ICAdd_RawBytes (above) copied the unpatched bytes into the C IR
-//before the final address was known (used by rip relative disp32)
-// label is emitted right before the bytes,so bytes start exactly at final_start_addr
-        WriteProtectMemCpy(cur->ic_data(CAiwniosAOTBlob*)->final_start_addr,
-          cur->ic_data(CAiwniosAOTBlob*)->data,
-          cur->ic_data(CAiwniosAOTBlob*)->len);
-      }
-
-      AiwniosAOTBlobDel(cur->ic_data);
+  for(oi=0;oi<aiwn_asm_blobs_n;oi++) {
+    CAiwniosAOTBlob *blob=aiwn_asm_blobs[oi];
+    if(blob->final_start_addr) {
+      JITFixupAiwniosAOTBlob(cc,blob,blob->final_start_addr);
+      // The label is emitted right before the bytes, so bytes start exactly
+      // at final_start_addr (used by rip-relative disp32 patching).
+      WriteProtectMemCpy(blob->final_start_addr,blob->data,blob->len);
     }
+    AiwniosAOTBlobDel(blob);
   }
-  __HC_CmpCtrlDel(acc);
+  aiwn_asm_blobs_n=0;
+  __HC_CodeCtrlPop(acc); // borrowed array stays owned by HolyC
   COCDel(cc,&cc->coc);
   return machine_code;
 }
@@ -1487,7 +1019,7 @@ U8 *COCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
   CirOrderRebuild(cc,cc->coc.coc_ir_head);
   rpn=arr->node[arr->order[arr->n_order-1]]; //last in execution order
   if(rpn->type==IC_RET&&_type)
-    *_type=AssignRawTypeToNode(rpn->ir->node[rpn->next])->raw_type;
+    *_type=AssignRawTypeToNode(cc,cc->ir->node[rpn->next])->raw_type;
   U8 *mc=AiwniosCompile(cc,_code_size,_dbg,FALSE);
   return mc;
 }
@@ -1498,7 +1030,7 @@ U8 *COCBCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
   CirOrderRebuild(cc,cc->coc.coc_ir_head);
   rpn=arr->node[arr->order[arr->n_order-1]]; //last in execution order
   if(rpn->type==IC_RET&&_type)
-    *_type=AssignRawTypeToNode(rpn->ir->node[rpn->next])->raw_type;
+    *_type=AssignRawTypeToNode(cc,cc->ir->node[rpn->next])->raw_type;
   U8 *mc=AiwniosCompile(cc,_code_size,_dbg,TRUE);
   return mc;
 }

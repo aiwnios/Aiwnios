@@ -11,24 +11,74 @@ U8 *LexStmt2Bin(CCmpCtrl *cc,I64 *_type,I64 cmp_flags=0)
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
       rpn=cc->ir->node[cc->coc.coc_ir_head->next];
       switch(rpn->type) {
-        // Opcode ranges from KernelA.HH.  Deliberately excluded: IC_TOUPPER,
-        // IC_ADDR, IC_DEREF_PP/MM, IC_ADD_CONST/SUB_CONST, IC_PUSH_CMP and
-        // all statement/control opcodes (they have no expression value).
-        case IC_IMM_I64 ... IC_ADDR_IMPORT:
-        case IC_TO_I64 ... IC_TO_BOOL:
+        case IC_IMM_I64:
+        case IC_IMM_F64:
+        case IC_STR_CONST:
+        case IC_ABS_ADDR:
+        case IC_ADDR_IMPORT:
+        case HC_C_SHORT_ADDR:
+        case IC_TO_I64:
+        case IC_TO_F64:
+        case IC_TO_BOOL:
         case IC_HOLYC_TYPECAST:
-        case IC_COM ... IC_DEREF:
-        case IC__PP ... IC_POWER:
-        case IC_MUL ... IC_SUB:
-        case IC_EQU_EQU ... IC_LESS_EQU:
-        case IC_AND_AND ... IC_SUB_EQU:
-        case IC_CALL ... IC_CALL_EXTERN:
+        case IC_COM:
+        case IC_NOT:
+        case IC_UNARY_MINUS:
+        case IC_DEREF:
+        case IC__PP:
+        case IC__MM:
+        case IC_PP_:
+        case IC_MM_:
+        case HC_C_POST_INC:
+        case HC_C_POST_DEC:
+        case IC_SHL:
+        case IC_SHR:
+        case IC_SHL_CONST:
+        case IC_SHR_CONST:
+        case IC_POWER:
+        case IC_MUL:
+        case IC_DIV:
+        case IC_MOD:
+        case IC_AND:
+        case IC_OR:
+        case IC_XOR:
+        case IC_ADD:
+        case IC_SUB:
+        case IC_ADD_CONST:
+        case IC_SUB_CONST:
+        case IC_EQU_EQU:
+        case IC_NOT_EQU:
+        case IC_LESS:
+        case IC_GREATER_EQU:
+        case IC_GREATER:
+        case IC_LESS_EQU:
+        case IC_AND_AND:
+        case IC_OR_OR:
+        case IC_XOR_XOR:
+        case IC_ASSIGN:
+        case IC_ASSIGN_PP:
+        case IC_ASSIGN_MM:
+        case IC_SHL_EQU:
+        case IC_SHR_EQU:
+        case IC_MUL_EQU:
+        case IC_DIV_EQU:
+        case IC_MOD_EQU:
+        case IC_AND_EQU:
+        case IC_OR_EQU:
+        case IC_XOR_EQU:
+        case IC_ADD_EQU:
+        case IC_SUB_EQU:
+        case IC_CALL:
+        case IC_CALL_INDIRECT:
+        case IC_CALL_INDIRECT2:
+        case IC_CALL_IMPORT:
+        case IC_CALL_EXTERN:
         case IC_SQR:
         case IC_COMMA:
-	  RPNAddNew(cc,IC_RET,0,AssignRawTypeToNode(rpn),FALSE);
+	  RPNAddNew(cc,IC_RET,0,AssignRawTypeToNode(cc,rpn),FALSE);
 	  break;default:
-	  RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64],FALSE);
-	  RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64],FALSE);
+	  RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
+	  RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
       }
       if(cc->flags&CCF_AOT_COMPILE)
 //ARM likes 4byte align for instrcutions

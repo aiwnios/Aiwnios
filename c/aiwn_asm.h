@@ -26,7 +26,7 @@ extern int64_t LBts(void *ptr, int64_t);
     ({                                                                         \
       _Bool __ret = 0;                                                         \
       asm(#inst "\t%[Idx],%[Mem]"                                              \
-          : "=@ccc"(__ret), [Mem] "+m"(*(char(*)[(idx) / 8 + 1])(mem))   \
+          : "=@ccc"(__ret), [Mem] "+m"(*(char (*)[(idx) / 8 + 1])(mem))        \
           : [Idx] "r"(idx)                                                     \
           : "cc");                                                             \
       __ret;                                                                   \
@@ -43,12 +43,12 @@ extern int64_t LBts(void *ptr, int64_t);
 
 #define Bsr(x)                                                                 \
   ({                                                                           \
-    int64_t __x = (int64_t)(x);                                                     \
+    int64_t __x = (int64_t)(x);                                                \
     __x ? __builtin_popcountll(-2) - __builtin_clzll(__x) : -1;                \
   })
 #define Bsf(x)                                                                 \
   ({                                                                           \
-    int64_t __x = (int64_t)(x);                                                     \
+    int64_t __x = (int64_t)(x);                                                \
     __x ? __builtin_ctzll(__x) : -1;                                           \
   })
 
@@ -65,11 +65,12 @@ extern int64_t FFI_CALL_TOS_4(void *fptr, int64_t, int64_t, int64_t, int64_t);
 extern int64_t FFI_CALL_TOS_CUSTOM_BP(uint64_t bp, void *fp, uint64_t ip);
 extern int64_t TempleOS_CallN(void (*fptr)(), int64_t argc, int64_t *argv);
 extern int64_t TempleOS_Call(void (*fptr)(void));
-extern int64_t TempleOS_CallVaArgs(void (*fptr)(void), int64_t argc, int64_t *argv);
+extern int64_t TempleOS_CallVaArgs(void (*fptr)(void), int64_t argc,
+                                   int64_t *argv);
 
 #if defined(__EMSCRIPTEN__)
-int64_t FFI_CALL_TOS_0_FEW_INSTS(void *fptr,int64_t iterations);
-#  define PAUSE ;	
+int64_t FFI_CALL_TOS_0_FEW_INSTS(void *fptr, int64_t iterations);
+#  define PAUSE ;
 #elif defined(_M_ARM64) || defined(__aarch64__)
 #  define PAUSE asm("yield ");
 #elif defined(__x86_64__)

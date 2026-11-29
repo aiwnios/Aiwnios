@@ -58,8 +58,8 @@ static int8_t *WriteSample(int8_t *out, int8_t v) {
       big *= !!v * copysign(volume, v);
     } else {
       // Unsigned formats are centered at 1<<(bits-1), not zero.
-      big = (1ll << (SDL_AUDIO_BITSIZE(have.format) - 1)) +
-            (int64_t)(v * volume);
+      big =
+          (1ll << (SDL_AUDIO_BITSIZE(have.format) - 1)) + (int64_t)(v * volume);
     }
   }
   if (SDL_AUDIO_ISBIGENDIAN(have.format))

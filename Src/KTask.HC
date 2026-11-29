@@ -284,7 +284,9 @@ I64 ExeCmdLine(CCmpCtrl *cc)
   imachine=machine_code;
 	res=(*imachine)();
 	Fs->answer=res;
-	Fs->answer_type=type;
+	if (type==RT_I0) Fs->answer_type=ST_I0;
+	else if (type==RT_F64) Fs->answer_type=ST_F64;
+	else Fs->answer_type=ST_I64;
   Fs->answer_time=tS-t0;
 	Fs->new_answer=TRUE;
 	cc->pmt_line=0;

@@ -54,11 +54,17 @@ CCmpCtrl *CmpCtrlNew(U8 *buf=NULL,I64 flags=0,U8 *filename=NULL)
     buf=CAlloc(8);
   tmpf->buf=tmpf->buf_ptr=tmpf->line_start=cc->cur_buf_ptr=buf;
   tmpf->line_num=1;
+  cc->aiwn_acc=__HC_CmpCtrlNew();
   return cc;
 }
 
 U0 CmpCtrlDel(CCmpCtrl *cc)
 {//Free CCmpCtrl.
+  if(cc->aiwn_acc) {
+    __HC_CmpCtrlDel(cc->aiwn_acc);
+    cc->aiwn_acc=NULL;
+  }
+  Free(cc->aiwn_stat_nam);
   while (LexFilePop(cc));
   LinkedLstDel(cc->lex_prs_stk);
   LinkedLstDel(cc->htc.next);

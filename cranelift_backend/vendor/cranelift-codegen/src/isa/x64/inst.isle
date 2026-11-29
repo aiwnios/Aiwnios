@@ -44,7 +44,10 @@
                       (dst PReg))
 
        ;; Aiwnios fork: emit raw machine bytes inline (proper inline asm).
-       (RawAsmBytes (data AsmBytes))
+       ;; AIWN: `clobber_rax` lets the lowering mark the implicit RAX write of
+       ;; the variadic AX payload so regalloc spills live values out of RAX.
+       (RawAsmBytes (data AsmBytes)
+                    (clobber_rax u8))
 
        ;; Aiwnios fork: `mov dst, gs:[off]` with a regalloc-chosen destination.
        (FsLoad (off i64)

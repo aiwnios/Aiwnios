@@ -70,14 +70,14 @@ U0 DocDataFmt(CDoc *doc,CDocEntry *doc_e,I64 d=DOCM_CANCEL)
       } else
 	ptr=&doc_e->data;
       switch (doc_e->raw_type) {
-	case RT_I0:
-	case RT_U0:	d=0;		break;
-	case RT_I8:	d=*ptr(I8 *);	break;
-	case RT_U8:	d=*ptr(U8 *);	break;
-	case RT_I16:	d=*ptr(I16 *);	break;
-	case RT_U16:	d=*ptr(U16 *);	break;
-	case RT_I32:	d=*ptr(I32 *);	break;
-	case RT_U32:	d=*ptr(U32 *);	break;
+	case ST_I0:
+	case ST_U0:	d=0;		break;
+	case ST_I8:	d=*ptr(I8 *);	break;
+	case ST_U8:	d=*ptr(U8 *);	break;
+	case ST_I16:	d=*ptr(I16 *);	break;
+	case ST_U16:	d=*ptr(U16 *);	break;
+	case ST_I32:	d=*ptr(I32 *);	break;
+	case ST_U32:	d=*ptr(U32 *);	break;
 	default:	d=*ptr(I64 *);
       }
     }
@@ -146,11 +146,11 @@ U0 DocDataScan(CDoc *doc,CDocEntry *doc_e)
 	doc_e->tag[--i]=0;
       if (i>doc_e->len+doc_e->min_col)
 	doc_e->tag[doc_e->len+doc_e->min_col]=0;
-      if (RT_I8<=doc_e->raw_type<=RT_U32) {
+      if (ST_I8<=doc_e->raw_type<=ST_U32) {
 	StrScan(doc_e->tag,doc_e->aux_str,&d,doc_e->my_fmt_data);
 	if (doc_e->de_flags & DOCEF_HAS_TERMINATOR)
 	  doc_e->tag[i]='_';
-      } else if (RT_I64<=doc_e->raw_type<=RT_UF64) {
+      } else if (ST_I64<=doc_e->raw_type<=ST_UF64) {
 	if (doc_e->de_flags & DOCEF_REMALLOC_DATA) {
 	  ptr=MAlloc(i-doc_e->min_col+8,doc->mem_task);
 	  MemCpy(ptr,doc_e->tag+doc_e->min_col,i-doc_e->min_col+1);
@@ -185,18 +185,18 @@ U0 DocDataScan(CDoc *doc,CDocEntry *doc_e)
 	d=FALSE;
     }
     switch (doc_e->raw_type) {
-      case RT_I8:
-      case RT_U8:
+      case ST_I8:
+      case ST_U8:
 	*ptr(U8 *)=d;
-      case RT_I0:
-      case RT_U0:
+      case ST_I0:
+      case ST_U0:
 	break;
-      case RT_I16:
-      case RT_U16:
+      case ST_I16:
+      case ST_U16:
 	*ptr(U16 *)=d;
 	break;
-      case RT_I32:
-      case RT_U32:
+      case ST_I32:
+      case ST_U32:
 	*ptr(U32 *)=d;
 	break;
       default:
@@ -245,8 +245,26 @@ public Bool DocForm(U8 *_d,U8 *class_name=lastclass,
 	      doc_e->tag=MAlloc(doc_e->len+doc_e->min_col+2,
 		    doc->mem_task); //+2 because "_\0"
 	    }
-	  } else if (LBtr(&doc_e->de_flags,DOCEf_DFT_RAW_TYPE))
-	    doc_e->raw_type=tmpc2->raw_type;
+	  } else if (LBtr(&doc_e->de_flags,DOCEf_DFT_RAW_TYPE)) {
+	    // DolDoc display tags still use the legacy ST_RAW_TYPES numbering.
+	    switch (tmpc2->raw_type) {
+	      case RT_I0:   doc_e->raw_type=ST_I0;   break;
+	      case RT_U0:   doc_e->raw_type=ST_U0;   break;
+	      case RT_I8:   doc_e->raw_type=ST_I8;   break;
+	      case RT_U8:   doc_e->raw_type=ST_U8;   break;
+	      case RT_I16:  doc_e->raw_type=ST_I16;  break;
+	      case RT_U16:  doc_e->raw_type=ST_U16;  break;
+	      case RT_I32:  doc_e->raw_type=ST_I32;  break;
+	      case RT_U32:  doc_e->raw_type=ST_U32;  break;
+	      case RT_I64:  doc_e->raw_type=ST_I64;  break;
+	      case RT_U64:  doc_e->raw_type=ST_U64;  break;
+	      case RT_PTR:  doc_e->raw_type=ST_I64;  break; // old ST_PTR alias
+	      case RT_F32:  doc_e->raw_type=ST_F32;  break;
+	      case RT_UF32: doc_e->raw_type=ST_UF32; break;
+	      case RT_F64:  doc_e->raw_type=ST_F64;  break;
+	      case RT_UF64: doc_e->raw_type=ST_UF64; break;
+	    }
+	  }
 	}
       }
       if (doc_e->de_flags&DOCEF_REMALLOC_DATA) {

@@ -824,7 +824,8 @@ public class CHashClass:CHashSrcSym
 {//See $LK,"PrsClassNew",A="MN:PrsClassNew"$(). base_class of $LK,"CHashFun",A="MN:CHashFun"$
   I64	size,neg_offset;
   U32	member_cnt;
-  U8	ptr_stars_cnt,raw_type;
+  U8	ptr_stars_cnt;
+  I64	raw_type;
   U16	flags;
   CMemberLst *member_lst_and_root, //Head of linked list and head of tree.
 	*member_class_base_root, //For finding dup class local vars.
@@ -1540,22 +1541,44 @@ public class CAutoCompleteDictGlbls
 #define OPTF_ECHO		(1<<OPTf_ECHO)
 
 //See $LK,"ST_RAW_TYPES",A="MN:ST_RAW_TYPES"$
-#define RT_I0		2
-#define RT_U0		3
-#define RT_I8		4
-#define RT_U8		5
-#define RT_I16		6
-#define RT_U16		7
-#define RT_I32		8
-#define RT_U32		9
-#define RT_I64		10
-#define RT_PTR		10 //Signed to allow negative err codes. $LK,"DOCM_CANCEL",A="MN:DOCM_CANCEL"$
-#define RT_U64		11
-#define RT_F32		12 //Not implemented
-#define RT_UF32		13 //Not implemented, Fictitious
-#define RT_F64		14
-#define RT_UF64		15 //Fictitious
-#define RT_RTS_NUM	16
+// AIWN: ST_* are the legacy TempleOS numbers kept ONLY for DolDoc display
+// tags (ST_RAW_TYPES) and similar UI strings.  CHashClass.raw_type, IR
+// node->raw and cmp.internal_types[] use the single C-contract RT_* space.
+#define ST_I0		2
+#define ST_U0		3
+#define ST_I8		4
+#define ST_U8		5
+#define ST_I16		6
+#define ST_U16		7
+#define ST_I32		8
+#define ST_U32		9
+#define ST_I64		10
+#define ST_PTR		10
+#define ST_U64		11
+#define ST_F32		12
+#define ST_UF32		13
+#define ST_F64		14
+#define ST_UF64		15
+#define ST_RTS_NUM	16
+// AIWN Stage 2: C-contract raw types (c/aiwn_hash.h).  These are the values
+// stored in IR node->raw so Stage 3 can adopt HolyC IR without translation.
+#define RT_UNDEF	0
+#define RT_I0		-2
+#define RT_U0		-1
+#define RT_I8		1
+#define RT_U8		2
+#define RT_I16		3
+#define RT_U16		4
+#define RT_I32		5
+#define RT_U32		6
+#define RT_I64		7
+#define RT_U64		8
+#define RT_PTR		9
+#define RT_F64		10
+#define RT_FUNC		11
+#define RT_F32		12
+#define RT_UF32		13
+#define RT_UF64		14
 #define RTF_UNSIGNED	1
 #define RTG_MASK	0xFF
 
@@ -1603,8 +1626,9 @@ public class CAutoCompleteDictGlbls
 #define ICf_DONT_PUSH_FLOAT0		21 // 3bits
 #define ICf_DONT_POP_FLOAT0		24 // 3bits
 #define ICF_ALT_TEMPLATE		0x008000000
-#define ICF_LOCK			0x010000000
-#define ICf_LOCK			28
+#define ICF_LOCK			128 //C: ICF_LOCK_EXPR
+#define ICF_LOCK_EXPR		128
+#define ICf_LOCK		28
 #define ICF_NO_RIP			0x020000000
 #define ICF_DEL_PREV_INS		0x040000000
 #define ICF_PREV_DELETED		0x080000000
@@ -1628,35 +1652,76 @@ class CICArg
 };
 
 extern class CCmpCtrl;
+extern class CCodeMisc;
 extern class CIRChunk; //per-compile chunk arena for CIRNode storage
 extern class CIRArray; //Flat, index-based IR (see AIWNIOS_PrsExp.HC); defined
                        //here because PrsLib.HC is compiled before AIWNIOS_PrsExp.HC.
+// AIWN: CIRNode is LAYOUT-COMPATIBLE with the C frontend's c/cir.h CIRNode.
+// 88 bytes: int32 navigation/links at 0..52, an 8-byte aligned payload union at
+// 56, and misc2/misc3/misc4 at 64/72/80.  Anonymous unions keep the historical
+// HolyC field names on the same slots (type==op, ic_line==line, etc.) so the
+// self-hosted compiler needs no mechanical field rename.  The HolyC-only
+// back pointer lives in the CIRChunk tail; ic_class/ic_fun/ic_dim live in
+// misc2/misc3/misc4 so the backend consumes HolyC nodes unchanged.
+// arg1_class/arg2_class moved to side arrays in CIRArray (there are only
+// three misc slots but four HolyC type pointers).
 class CIRNode {
-  I64 idx;             //index in ir->node
-  I64 order_pos;       //position in ir->order (-1 until emitted)
-  CIRArray *ir;        //owning array (stable for the CCmpCtrl's lifetime)
-  I64 type,ic_line,ic_flags;
-  CHashClass *ic_class;
-  CArrayDim *ic_dim;
-  I64 arg1,arg2;       //tree links as node indices (was t.arg1_tree/arg2_tree)
-  CHashClass *arg1_class,*arg2_class;
+  I32 idx;             //index in the chunk arena
+  I32 order_pos;       //position in ir->order (-1 until emitted)
   union {
-    I64 length;
-    I64 imm_i64;
-    F64 imm_f64;
-    CHashGlblVar *glbl_var;
-    I64 ic_data;
+    I32 op;
+    I32 type;     //IC_* (C contract numbering since Stage 2)
   };
-  I64 prev,next,fwd;   //structural links as node indices
+  I32 next,prev;       //physical chain, newest-first from head->next
+  I32 fwd,arg1,arg2;   //tree links as node indices
+  I32 callee;          //set by the C opt pass for CALL nodes
+  I32 length,raw;
+  union {
+    I32 flags;
+    I32 ic_flags;
+  };
+  union {
+    I32 line;
+    I32 ic_line;
+  };
+  I32 pad;             //C's union at 56 needs 8-byte alignment
+  union {
+    I64 integer;
+    I64 imm_i64;
+    I64 ic_data;
+    F64 flt;
+    F64 imm_f64;
+    CHashGlblVar *glbl_var,*global;
+    CHashClass *iclass;
+    CHashFun *fun;
+    CArrayDim *dim;
+    CCodeMisc *misc;
+  };
+  union {
+    CHashClass *ic_class; //C contract misc2: class pointer
+    U8 *misc2;
+  };
+  union {
+    CHashFun *ic_fun;     //C contract misc3: function pointer
+    U8 *misc3;
+  };
+  union {
+    CArrayDim *ic_dim;    //C contract misc4: dimension pointer
+    U8 *misc4;
+  };
 };
+// AIWN: the first 40 bytes are the C c/cir.h CIRArray prefix; C may use a
+// CIRArray* on a HolyC array's prefix without reading the extras.  The
+// `node` directory and arg-class side arrays are HolyC-only tail fields.
 class CIRArray {
-  CIRNode **node;      //node[0]=sentinel, node[1..n]=real nodes
-  I64 n,cap;
-  //dense EXECUTION-order list of node indices; order[0]=array sentinel
-  I64 *order,n_order,order_cap;
+  CIRChunk **chunk;    //stable chunk pointers, indexed by idx>>5
+  I32 n,cap,nchunk,chunk_cap;
+  I32 *order;          //dense EXECUTION-order list; order[0]=sentinel
+  I32 n_order,order_cap;
+  //---- HolyC-only tail (not visible to C) ----
   CCmpCtrl *cc;        //owning compiler context (set by CirInit)
-  CIRChunk *chunk_head; //per-compile chunk arena for CIRNode storage
-  I64 chunk_used,chunk_cap;
+  CIRNode **node;      //node[0]=sentinel, node[1..n]=real nodes
+  CHashClass **arg1_cls,**arg2_cls; //HolyC argument type analysis
 };
 
 class CIntermediateCodeBase
@@ -1693,17 +1758,21 @@ class CPrsStk
   stk3[255];
 };
 
-#define CMT_LABEL		0
-#define CMT_ASM_LABEL		1
-#define CMT_GOTO_LABEL		2
+// AIWN Stage 2: shared misc types use the C contract's numbers.
+#define CMT_LABEL		1
+#define CMT_JMP_TABLE		2
 #define CMT_STR_CONST		3
-#define CMT_JMP_TABLE		4
-#define CMT_FLOAT_CONSTS	5
-#define CMT_ARRAY_DIM		6
-#define CMT_HASH_ENTRY		7
+#define CMT_FLOAT_CONSTS	4
+#define CMT_ARRAY_DIM		5
+#define CMT_HASH_ENTRY		6
+#define CMT_STATIC_DATA		7
+#define CMT_SHORT_ADDR		8
+// HolyC-only misc kinds (never reach the backend).
+#define CMT_ASM_LABEL		9
+#define CMT_GOTO_LABEL		10
 
-#define CMF_POP_CMP		0x01
-#define CMF_DEFINED		0x02
+#define CMF_POP_CMP		0x100 //AIWN: CMF_DEFINED is C contract 0x1
+#define CMF_DEFINED		0x01 //C contract
 #define CMF_I8_JMP_TABLE	0x04
 #define CMF_U8_JMP_TABLE	0x08
 #define CMF_I16_JMP_TABLE	0x10
@@ -1713,34 +1782,46 @@ class CPrsStk
 
 #define CM_CONSTS_NUM		16
 
+// AIWN Stage 3: CCodeMisc is LAYOUT-COMPATIBLE with c/aiwn_lexparser.h's
+// struct (112-byte C prefix), so the backend can consume the HolyC misc graph
+// directly.  The first field is CQue {next,last} (C's queue order was changed
+// to match HolyC).  Aliases keep the historical HolyC names on the same slots;
+// fields the C backend does not read move to the HolyC-only tail.
 class CCodeMisc
 {
-  CCodeMisc *next,*last,*fwd,*dft,*begin;
-  U8	*str;
-  U32	type,flags;
-  I64	use_cnt;
-  //
-  //Nroot uses this to point to the CCodeMisc's from parser.c
-  //
-  // Currently aiwnios will start out using the C code generator so you can
-  //   port it to other archs easily(->addr)
-  
-  //addr2 is used for CMT_JMP_TABLE for pointing to the actual table in memory
-  U8	*addr,*addr2; 
+  CCodeMisc *next,*last;        // 0,8   -- CQue base
+  U32	type,flags;              // 16,20
+  I64	lo,hi;                   // 24,32
+  U8	*str;                     // 40
+  U8	*addr;                    // 48   -- backend writes the final address
   union {
-    I64 st_len;		//STR_CONST
-    I64 num_consts;	//FLOAT_CONSTS
-    I64 range;
-    I64 rip;		//ASM_LABEL
-    I64 offset; //Added by nroot,used for short label's members(CD3.y has an offset of 8)
-  }
-  union {
-    CCodeMisc **jmp_table;
-    F64	*float_consts;
-    CArrayDim *dim;
-    CHash *h;
+    CCodeMisc *dft_lab;         // 56   -- C switch default label
+    CCodeMisc *dft;             // HolyC alias (same meaning)
+    I64	st_len;                 // STR_CONST length (exclusive with dft)
+    I64 str_len;                // C contract name for st_len
   };
-  U8 *rpn; //Used with CMT_LABEL(think IC_LABEL)
+  union {
+    U8	**patch_addr;           // 64   -- C writes *patch_addr = final address
+    U8	*addr2;                 // HolyC jmp-table slot alias
+  };
+  union {
+    CCodeMisc **jmp_tab;        // 72   -- C jmp table
+    CCodeMisc **jmp_table;      // HolyC alias
+    F64	flt;
+    I64	integer;
+  };
+  I32	aot_before_hint,use_cnt,code_off; // 80,84,88
+  I64	freg_alive_bmp;          // 96
+  U8	*refs;                    // 104  -- CCodeMiscRef*
+  // ---- HolyC-only tail (not read by C) ----
+  CHash *h;                     // 112
+  I64	range;                   // 120
+  F64	*float_consts;           // 128
+  CArrayDim *dim;               // 136
+  I64	num_consts;              // 144
+  I64	rip;                     // 152
+  I64	offset;                  // 160
+  CCodeMisc *fwd,*begin;        // 168,176
 };
 
 #define IEF_OP_SIZE16		0x001
@@ -2179,7 +2260,7 @@ class CLexHashTableContext
 #define CCF_CMD_LINE		0x001
 #define CCF_PMT			0x002
 #define CCf_PMT			1
-#define CCF_QUESTION_HELP	0x004
+#define CCF_QUESTION_HELP	0x10000000000 //AIWN: moved (C CCF_AOT_COMPILE is 0x4)
 #define CCF_DONT_FREE_BUF	0x008
 #define CCF_NO_DEFINES		0x010
 #define CCF_IN_IF		0x020
@@ -2210,7 +2291,7 @@ class CLexHashTableContext
 #define CCF_USE_LAST_U16	0x0200000000
 #define CCf_USE_LAST_U16	33
 #define CCF_LAST_WAS_DOT	0x0400000000
-#define CCF_AOT_COMPILE		0x0800000000
+#define CCF_AOT_COMPILE		0x004 //C contract (was 0x0800000000)
 #define CCf_AOT_COMPILE		35
 #define CCF_NO_ABSS		0x1000000000
 #define CCF_PAREN		0x2000000000
@@ -2260,12 +2341,23 @@ public class CCmpCtrl
 //Added by nroot,used for @@labels
   I64 asm_local_scope;
   CIRArray *ir; //Flat index-based IR node array,see AIWNIOS_PrsExp.HC
+  // AIWN: TempleOS rule - the value of the last expression statement in a
+  // function body is left in RAX, even for U0 functions.  stmt_lvl is the
+  // PrsStmt nesting depth (2 == statement in a function-body brace);
+  // fun_last_exp is the
+  // newest IR node of the last top-level expression statement, or 0.
+  I64 stmt_lvl,fun_last_exp;
+  // AIWN: the C code context is created here (not per AiwniosCompile) so
+  // emission sites can create CCodeMisc nodes while parsing.  The statics
+  // census and the relocation name are likewise assigned at emission time.
+  U8 *aiwn_acc,*aiwn_stat_nam;
+  I64 aiwn_statics_sz;
 };
 
 public class CCmpGlbls
 {
   CHashTable *asm_hash;
-  CHashClass *internal_types[RT_RTS_NUM];
+  CHashClass *internal_types[RT_FUNC-RT_I0+1];
   U32	*dual_U16_tokens1,*dual_U16_tokens2,*dual_U16_tokens3,
 	*binary_ops;
   I64	num_reg_vars,num_non_ptr_vars,
@@ -5221,11 +5313,11 @@ extern U0 PrsBindCSymbols() ;
 extern U0 Poopacle() ;
 extern U0 AiwniosWriteDbgInfo(CTask *universe,U8 *to) ;
 extern Bool IsPtrNode(CIRNode *rpn) ;
-extern U0 RPNDel(CIRNode *rpn) ;
+extern U0 RPNDel(CCmpCtrl *cc,CIRNode *rpn) ;
 extern CHashClass *DerefType(CHashClass *cls) ;
 extern CHashClass *AddrOfType(CHashClass *cls) ;
 extern I64 RPNPtrWidth(CIRNode *r) ;
-extern CHashClass *AssignRawTypeToNode(CIRNode *r) ;
+extern CHashClass *AssignRawTypeToNode(CCmpCtrl *cc,CIRNode *r) ;
 extern U0 PrsOffsetOf(CCmpCtrl *cc);
 extern U0 PrsSizeOf(CCmpCtrl *cc);
 extern U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) ;
@@ -5234,7 +5326,7 @@ extern U0 PushOpers(CCmpCtrl *cc,I64 cur_prec,Bool fin=FALSE) ;
 extern I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) ;
 extern CCodeMisc *CodeMiscHashNew(CCmpCtrl *cc,CHash* h) ;
 extern U0 DbgPrint(U8 *fmt,...) ;
-extern CIRNode *DumpRPN(CIRNode *rpn,I64 indent=0) ;
+extern CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0) ;
 extern U0 PrsMembers(CCmpCtrl *cc) ;
 extern Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) ;
 extern U0 ParserTest() ;
@@ -5243,8 +5335,8 @@ extern Bool IsLexExpression2Bin(CCmpCtrl *cc,U8 **_machine_code);
 extern I64 LexExpressionI64(CCmpCtrl *cc);
 extern F64 LexExpressionF64(CCmpCtrl *cc);
 extern I64 LexExpression(CCmpCtrl *cc);
-extern CIRNode *RPNNext(CIRNode *rpn) ;
-extern CIRNode *RPNArgN(CIRNode *rpn,I64 arg) ;
+extern CIRNode *RPNNext(CCmpCtrl *cc,CIRNode *rpn) ;
+extern CIRNode *RPNArgN(CCmpCtrl *cc,CIRNode *rpn,I64 arg) ;
 extern U0 AOTStoreCodeU8(CCmpCtrl *cc,U8 b);
 extern U0 AOTStoreCodeU32(CCmpCtrl *cc,U32 d);
 extern U0 AOTStoreCodeU64(CCmpCtrl *cc,U64 q);
@@ -6662,245 +6754,230 @@ class CSpritePtMeshU8s : CSpriteBase
 extern I64 sprite_elem_base_sizes[SPT_TYPES_NUM];
 #include "Headers.HH";
 
-#define IC_END			0x00
-#define IC_NOP1			0x01
-#define IC_END_EXP		0x02
-#define IC_NOP2			0x03
-#define IC_LABEL		0x04
-#define IC_CALL_START		0x05
-#define IC_CALL_END		0x06
-#define IC_CALL_END2		0x07
-#define IC_RETURN_VAL		0x08
-#define IC_RETURN_VAL2		0x09
-#define IC_IMM_I64		0x0A
-#define IC_IMM_F64		0x0B
-#define IC_STR_CONST		0x0C
-#define IC_ABS_ADDR		0x0D
-#define IC_ADDR_IMPORT		0x0E
-#define IC_HEAP_GLBL		0x0F
-#define IC_SIZEOF		0x10
-#define IC_TYPE			0x11
-#define IC_GET_LABEL		0x12
-#define IC_RBP			0x13
-#define IC_REG			0x14
-#define IC_FS			0x15
-#define IC_MOV_FS		0x16
-#define IC_GS			0x17
-#define IC_MOV_GS		0x18
+#define IC_END              0x6F
+#define IC_NOP1             0x70
+#define IC_END_EXP          0x71
+#define IC_NOP2             0x72
+#define IC_LABEL            0x05
+#define IC_CALL_START       0x73
+#define IC_CALL_END         0x74
+#define IC_CALL_END2        0x75
+#define IC_RETURN_VAL       0x76
+#define IC_RETURN_VAL2      0x77
+#define IC_IMM_I64          0x39
+#define IC_IMM_F64          0x3A
+#define IC_STR_CONST        0x0E
+#define IC_ABS_ADDR         0x4D
+#define IC_ADDR_IMPORT      0x78
+#define IC_HEAP_GLBL        0x79
+#define IC_SIZEOF           0x7A
+#define IC_TYPE             0x7B
+#define IC_GET_LABEL        0x7C
+#define IC_RBP              0x7D
+#define IC_REG              0x7E
+#define IC_FS               107
+#define IC_MOV_FS           0x80
+#define IC_GS               108
+#define IC_MOV_GS           0x82
+#define IC_LEA              0x83
+#define IC_MOV              0x84
+#define IC_TO_I64           0x03
+#define IC_TO_F64           0x04
+#define IC_TO_BOOL          0x6D
+#define IC_TOUPPER          0x85
+#define IC_HOLYC_TYPECAST   0x44
+#define IC_ADDR             0x18
+#define IC_COM              0x1F
+#define IC_NOT              0x1E
+#define IC_UNARY_MINUS      0x0B
+#define IC_DEREF            0x16
+#define IC_DEREF_PP         0x86
+#define IC_DEREF_MM         0x87
+#define IC__PP              0x88
+#define IC__MM              0x89
+#define IC_PP_              0x22
+#define IC_MM_              0x23
+#define IC_SHL              0x2B
+#define IC_SHR              0x2C
+#define IC_SHL_CONST        0x8A
+#define IC_SHR_CONST        0x8B
+#define IC_POWER            0x8C
+#define IC_MUL              0x15
+#define IC_DIV              0x14
+#define IC_MOD              0x1A
+#define IC_AND              0x17
+#define IC_OR               0x1B
+#define IC_XOR              0x19
+#define IC_ADD              0x11
+#define IC_SUB              0x13
+#define IC_ADD_CONST        0x8D
+#define IC_SUB_CONST        0x8E
+#define IC_EQU_EQU          0x27
+#define IC_NOT_EQU          0x28
+#define IC_LESS             0x1C
+#define IC_GREATER_EQU      0x2A
+#define IC_GREATER          0x1D
+#define IC_LESS_EQU         0x29
+#define IC_PUSH_CMP         0x8F
+#define IC_AND_AND          0x24
+#define IC_OR_OR            0x25
+#define IC_XOR_XOR          0x26
+#define IC_ASSIGN           0x12
+#define IC_ASSIGN_PP        0x90
+#define IC_ASSIGN_MM        0x91
+#define IC_SHL_EQU          0x31
+#define IC_SHR_EQU          0x32
+#define IC_MUL_EQU          0x2F
+#define IC_DIV_EQU          0x30
+#define IC_MOD_EQU          0x38
+#define IC_AND_EQU          0x33
+#define IC_OR_EQU           0x34
+#define IC_XOR_EQU          0x35
+#define IC_ADD_EQU          0x2D
+#define IC_SUB_EQU          0x2E
+#define IC_JMP              0x00
+#define IC_SUB_CALL         0x43
+#define IC_SWITCH           0x40
+#define IC_NOBOUND_SWITCH   0x3F
+#define IC_ADD_RSP          0x92
+#define IC_ADD_RSP1         0x93
+#define IC_ENTER            0x94
+#define IC_PUSH_REGS        0x95
+#define IC_POP_REGS         0x96
+#define IC_LEAVE            0x97
+#define IC_RET              0x3C
+#define IC_CALL             0x3D
+#define IC_CALL_INDIRECT    0x4E
+#define IC_CALL_INDIRECT2   0x98
+#define IC_CALL_IMPORT      0x99
+#define IC_CALL_EXTERN      0x9A
+#define IC_ASM              0x68
+#define IC_PUSH             0x9B
+#define IC_POP              0x9C
+#define IC_CLFLUSH          0x9D
+#define IC_INVLPG           0x9E
+#define IC_IN_U8            0x9F
+#define IC_IN_U16           0xA0
+#define IC_IN_U32           0xA1
+#define IC_OUT_U8           0xA2
+#define IC_OUT_U16          0xA3
+#define IC_OUT_U32          0xA4
+#define IC_GET_RFLAGS       0xA5
+#define IC_CARRY            0xA6
+#define IC_SET_RFLAGS       0xA7
+#define IC_GET_RAX          0xA8
+#define IC_SET_RAX          0xA9
+#define IC_GET_RBP          0xAA
+#define IC_SET_RBP          0xAB
+#define IC_GET_RSP          0xAC
+#define IC_SET_RSP          0xAD
+#define IC_RIP              0xAE
+#define IC_RDTSC            0xAF
+#define IC_BT               0x53
+#define IC_BTS              0x55
+#define IC_BTR              0x56
+#define IC_BTC              0x54
+#define IC_LBTS             0x58
+#define IC_LBTR             0x59
+#define IC_LBTC             0x57
+#define IC_BSF              0xB0
+#define IC_BSR              0xB1
+#define IC_QUE_INIT         0xB2
+#define IC_QUE_INS          0xB3
+#define IC_QUE_INS_REV      0xB4
+#define IC_QUE_REM          0xB5
+#define IC_STRLEN           0xB6
+#define IC_BR_ZERO          0xB7
+#define IC_BR_NOT_ZERO      0xB8
+#define IC_BR_CARRY         0xB9
+#define IC_BR_NOT_CARRY     0xBA
+#define IC_BR_EQU_EQU       0xBB
+#define IC_BR_NOT_EQU       0xBC
+#define IC_BR_LESS          0xBD
+#define IC_BR_GREATER_EQU   0xBE
+#define IC_BR_GREATER       0xBF
+#define IC_BR_LESS_EQU      0xC0
+#define IC_BR_EQU_EQU2      0xC1
+#define IC_BR_NOT_EQU2      0xC2
+#define IC_BR_LESS2         0xC3
+#define IC_BR_GREATER_EQU2  0xC4
+#define IC_BR_GREATER2      0xC5
+#define IC_BR_LESS_EQU2     0xC6
+#define IC_BR_AND_ZERO      0xC7
+#define IC_BR_AND_NOT_ZERO  0xC8
+#define IC_BR_MM_ZERO       0xC9
+#define IC_BR_MM_NOT_ZERO   0xCA
+#define IC_BR_AND_AND_ZERO  0xCB
+#define IC_BR_AND_AND_NOT_ZERO0xCC
+#define IC_BR_OR_OR_ZERO    0xCD
+#define IC_BR_OR_OR_NOT_ZERO0xCE
+#define IC_BR_BT            0xCF
+#define IC_BR_BTS           0xD0
+#define IC_BR_BTR           0xD1
+#define IC_BR_BTC           0xD2
+#define IC_BR_NOT_BT        0xD3
+#define IC_BR_NOT_BTS       0xD4
+#define IC_BR_NOT_BTR       0xD5
+#define IC_BR_NOT_BTC       0xD6
+#define IC_SWAP_U8          0xD7
+#define IC_SWAP_U16         0xD8
+#define IC_SWAP_U32         0xD9
+#define IC_SWAP_I64         0xDA
+#define IC_ABS_I64          0xDB
+#define IC_SIGN_I64         0x60
+#define IC_MIN_I64          0x5B
+#define IC_MIN_U64          0x5D
+#define IC_MAX_I64          0x5A
+#define IC_MAX_U64          0x5C
+#define IC_MOD_U64          0xDC
+#define IC_SQR_I64          0x61
+#define IC_SQR_U64          0x62
+#define IC_SQR              0x01
+#define IC_ABS              0x63
+#define IC_SQRT             0x6E
+#define IC_SIN              0x64
+#define IC_COS              0x65
+#define IC_TAN              0x66
+#define IC_ATAN             0x67
+#define IC_COMMA            0x3E
+#define IC_SUB_RET          0x41
+#define IC_FRAME            0x07
+#define IC_VARGS            0x4A
+#define IC_STATIC           0x06
+#define IC_LOCK             0x6A
+#define IC_ICS_NUM		0xDD
 
-#define IC_LEA			0x19
-#define IC_MOV			0x1A
-
-#define IC_TO_I64		0x1B
-#define IC_TO_F64		0x1C
-#define IC_TO_BOOL		0x1D
-#define IC_TOUPPER		0x1E
-#define IC_HOLYC_TYPECAST	0x1F
-
-#define IC_ADDR			0x20
-#define IC_COM			0x21 //Bitwise COMplement
-#define IC_NOT			0x22
-#define IC_UNARY_MINUS		0x23
-
-#define IC_DEREF		0x24
-#define IC_DEREF_PP		0x25
-#define IC_DEREF_MM		0x26
-#define IC__PP			0x27
-#define IC__MM			0x28
-#define IC_PP_			0x29
-#define IC_MM_			0x2A
-
-#define IC_SHL			0x2B
-#define IC_SHR			0x2C
-#define IC_SHL_CONST		0x2D
-#define IC_SHR_CONST		0x2E
-#define IC_POWER		0x2F
-
-#define IC_MUL			0x30
-#define IC_DIV			0x31
-#define IC_MOD			0x32
-
-#define IC_AND			0x33
-
-#define IC_OR			0x34
-#define IC_XOR			0x35
-
-#define IC_ADD			0x36
-#define IC_SUB			0x37
-#define IC_ADD_CONST		0x38
-#define IC_SUB_CONST		0x39
-
-#define IC_EQU_EQU		0x3A
-#define IC_NOT_EQU		0x3B
-#define IC_LESS			0x3C
-#define IC_GREATER_EQU		0x3D
-#define IC_GREATER		0x3E
-#define IC_LESS_EQU		0x3F
-#define IC_PUSH_CMP		0x40
-
-#define IC_AND_AND		0x41
-
-#define IC_OR_OR		0x42
-#define IC_XOR_XOR		0x43
-
-#define IC_ASSIGN		0x44
-#define IC_ASSIGN_PP		0x45
-#define IC_ASSIGN_MM		0x46
-
-#define IC_SHL_EQU		0x47
-#define IC_SHR_EQU		0x48
-#define IC_MUL_EQU		0x49
-#define IC_DIV_EQU		0x4A
-#define IC_MOD_EQU		0x4B
-#define IC_AND_EQU		0x4C
-#define IC_OR_EQU		0x4D
-#define IC_XOR_EQU		0x4E
-#define IC_ADD_EQU		0x4F
-#define IC_SUB_EQU		0x50
-
-#define IC_JMP			0x51
-#define IC_SUB_CALL		0x52
-#define IC_SWITCH		0x53
-#define IC_NOBOUND_SWITCH		0x54
-
-#define IC_ADD_RSP		0x55
-#define IC_ADD_RSP1		0x56
-#define IC_ENTER		0x57
-#define IC_PUSH_REGS		0x58
-#define IC_POP_REGS		0x59
-#define IC_LEAVE		0x5A
-#define IC_RET			0x5B
-
-#define IC_CALL			0x5C
-#define IC_CALL_INDIRECT	0x5D
-#define IC_CALL_INDIRECT2	0x5E
-#define IC_CALL_IMPORT		0x5F
-#define IC_CALL_EXTERN		0x60
-
-#define IC_ASM			0x61
-#define IC_PUSH			0x62
-#define IC_POP			0x63
-
-#define IC_CLFLUSH		0x64
-#define IC_INVLPG		0x65
-
-#define IC_IN_U8		0x66
-#define IC_IN_U16		0x67
-#define IC_IN_U32		0x68
-#define IC_OUT_U8		0x69
-#define IC_OUT_U16		0x6A
-#define IC_OUT_U32		0x6B
-
-#define IC_GET_RFLAGS		0x6C
-#define IC_CARRY		0x6D
-#define IC_SET_RFLAGS		0x6E
-#define IC_GET_RAX		0x6F
-#define IC_SET_RAX		0x70
-#define IC_GET_RBP		0x71
-#define IC_SET_RBP		0x72
-#define IC_GET_RSP		0x73
-#define IC_SET_RSP		0x74
-#define IC_RIP			0x75
-
-#define IC_RDTSC		0x76
-
-#define IC_BT			0x77
-#define IC_BTS			0x78
-#define IC_BTR			0x79
-#define IC_BTC			0x7A
-#define IC_LBTS			0x7B
-#define IC_LBTR			0x7C
-#define IC_LBTC			0x7D
-#define IC_BSF			0x7E
-#define IC_BSR			0x7F
-
-#define IC_QUE_INIT		0x80
-#define IC_QUE_INS		0x81
-#define IC_QUE_INS_REV		0x82
-#define IC_QUE_REM		0x83
-
-#define IC_STRLEN		0x84
-
-#define IC_BR_ZERO		0x85
-#define IC_BR_NOT_ZERO		0x86
-#define IC_BR_CARRY		0x87
-#define IC_BR_NOT_CARRY		0x88
-
-#define IC_BR_EQU_EQU		0x89
-#define IC_BR_NOT_EQU		0x8A
-#define IC_BR_LESS		0x8B
-#define IC_BR_GREATER_EQU	0x8C
-#define IC_BR_GREATER		0x8D
-#define IC_BR_LESS_EQU		0x8E
-
-#define IC_BR_EQU_EQU2		0x8F
-#define IC_BR_NOT_EQU2		0x90
-#define IC_BR_LESS2		0x91
-#define IC_BR_GREATER_EQU2	0x92
-#define IC_BR_GREATER2		0x93
-#define IC_BR_LESS_EQU2		0x94
-
-#define IC_BR_AND_ZERO		0x95
-#define IC_BR_AND_NOT_ZERO	0x96
-#define IC_BR_MM_ZERO		0x97
-#define IC_BR_MM_NOT_ZERO	0x98
-#define IC_BR_AND_AND_ZERO	0x99
-#define IC_BR_AND_AND_NOT_ZERO	0x9A
-#define IC_BR_OR_OR_ZERO	0x9B
-#define IC_BR_OR_OR_NOT_ZERO	0x9C
-
-#define IC_BR_BT		0x9D
-#define IC_BR_BTS		0x9E
-#define IC_BR_BTR		0x9F
-#define IC_BR_BTC		0xA0
-#define IC_BR_NOT_BT		0xA1
-#define IC_BR_NOT_BTS		0xA2
-#define IC_BR_NOT_BTR		0xA3
-#define IC_BR_NOT_BTC		0xA4
-
-#define IC_SWAP_U8		0xA5
-#define IC_SWAP_U16		0xA6
-#define IC_SWAP_U32		0xA7
-#define IC_SWAP_I64		0xA8
-
-#define IC_ABS_I64		0xA9
-#define IC_SIGN_I64		0xAA
-#define IC_MIN_I64		0xAB
-#define IC_MIN_U64		0xAC
-#define IC_MAX_I64		0xAD
-#define IC_MAX_U64		0xAE
-#define IC_MOD_U64		0xAF
-#define IC_SQR_I64		0xB0
-#define IC_SQR_U64		0xB1
-#define IC_SQR			0xB2
-#define IC_ABS			0xB3
-#define IC_SQRT			0xB4
-#define IC_SIN			0xB5
-#define IC_COS			0xB6
-#define IC_TAN			0xB7
-#define IC_ATAN			0xB8
-#define IC_COMMA  0xB9 //Added by nroot
-#define IC_SUB_RET  0xBA //Added by nroot
-#define IC_FRAME  0xBB //Added by nroot
-#define IC_VARGS  0xBC //Added by nroot
-#define IC_STATIC  0xBD //Added by nroot
-#define IC_LOCK  0xBE //Added by nroot
-
-#define IC_ICS_NUM		0xBF
+//AIWN: C-backend opcode numbers (c/aiwn_lexparser.h).  HolyC emits these
+//directly for nodes whose C contract differs from the historical IC_* number.
+#define HC_C_GOTO_IF        2
+#define HC_C_POST_INC       32
+#define HC_C_POST_DEC       33
+#define HC_C_PRE_INC        34
+#define HC_C_PRE_DEC        35
+#define HC_C_BASE_PTR       69
+#define HC_C_IREG           70
+#define HC_C_FREG           71
+#define HC_C_ARG            75
+#define HC_C_SET_FRAME_SIZE 76
+#define HC_C_RELOC          77
+#define HC_C_SHORT_ADDR     82
+#define HC_C_RAW_BYTES      104
+#define HC_C_GET_VARGS_PTR  105
+#define HC_C_NOP            9
 
 
 #ifndef BOOTSTRAP
-#define IC_FS 0x15
-#define IC_GS 0x17
-#define IC_BT			0x77
-#define IC_BTS			0x78
-#define IC_BTR			0x79
-#define IC_BTC			0x7A
-#define IC_LBTS			0x7B
-#define IC_LBTR			0x7C
-#define IC_LBTC			0x7D
-#define IC_TO_I64		0x1B
-#define IC_TO_F64		0x1C
+#define IC_FS		107
+#define IC_GS		108
+#define IC_BT		0x53
+#define IC_BTS		0x55
+#define IC_BTR		0x56
+#define IC_BTC		0x54
+#define IC_LBTS		0x58
+#define IC_LBTR		0x59
+#define IC_LBTC		0x57
+#define IC_TO_I64		0x03
+#define IC_TO_F64		0x04
 _intern IC_TO_I64 I64 ToI64(F64);
 _intern IC_TO_F64 F64 ToF64(I64);
 _intern IC_TO_BOOL Bool ToBool(I64);

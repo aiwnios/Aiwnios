@@ -1,6 +1,6 @@
 #include "aiwn_mem.h"
-#include "cl_bridge.h"
 #include "aiwn_multic.h"
+#include "cl_bridge.h"
 #include <string.h>
 #ifdef USE_BYTECODE
 #  include "aiwn_bytecode.h"

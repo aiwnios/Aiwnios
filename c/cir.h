@@ -15,7 +15,7 @@
 #define CIR_HEAD 0
 
 #define CIR_CHUNK_BITS 5
-#define CIR_CHUNK_SZ  (1u << CIR_CHUNK_BITS)
+#define CIR_CHUNK_SZ   (1u << CIR_CHUNK_BITS)
 #define CIR_CHUNK_MASK (CIR_CHUNK_SZ - 1u)
 
 struct CCmpCtrl;
@@ -24,11 +24,11 @@ typedef struct CIRNode CIRNode;
 
 struct CIRNode {
   // ---- hot navigation: fits in the first 16-byte word ----
-  int32_t idx;    // index in the arena (O(1) pointer->index lookup)
+  int32_t idx;       // index in the arena (O(1) pointer->index lookup)
   int32_t order_pos; // position in CIRArray.order (-1 until emitted)
-  int32_t op;     // IC_* opcode
-  int32_t next;   // next in physical order
-  int32_t prev;   // previous in physical order
+  int32_t op;        // IC_* opcode
+  int32_t next;      // next in physical order
+  int32_t prev;      // previous in physical order
   // ---- warm links ----
   int32_t fwd;    // node after this subtree (was ICFwd)
   int32_t arg1;   // first operand root (was ICArgN(r,1))
@@ -64,22 +64,27 @@ typedef struct CIRArray {
   int32_t cap;      // total slot capacity (nchunk * CIR_CHUNK_SZ)
   int32_t nchunk;
   int32_t chunk_cap;
-  int32_t *order;   // dense EXECUTION-order list of node indices; order[0]=0
-  int32_t n_order;  // number of emitted nodes + sentinel
+  int32_t *order;  // dense EXECUTION-order list of node indices; order[0]=0
+  int32_t n_order; // number of emitted nodes + sentinel
   int32_t order_cap;
 } CIRArray;
 
 // Direct slot access — no null checks, no bounds checks.  Returns CIRNode*.
 #define CIR_AT(a, i)                                                           \
-  (&(a)->chunk[(uint32_t)(i) >> CIR_CHUNK_BITS]                                 \
-                ->node[(uint32_t)(i) & CIR_CHUNK_MASK])
+  (&(a)->chunk[(uint32_t)(i) >> CIR_CHUNK_BITS]                                \
+        ->node[(uint32_t)(i) & CIR_CHUNK_MASK])
 
 // ---- API (implemented in c/cir.c) ----
 CIRArray *CIR_Init(struct CCodeCtrl *cc);
-CIRNode *CIR_New(struct CCodeCtrl *cc); // front-insert a zeroed node
+// HolyC-owned arrays are borrowed for the duration of a compile.  The C side
+// records them in a per-thread registry so CIR_Del() never frees an array
+// whose owner is the HolyC compiler context.
+void CIR_BorrowAdd(CIRArray *a);
+int CIR_IsBorrowed(CIRArray *a);
+CIRNode *CIR_New(struct CCodeCtrl *cc);     // front-insert a zeroed node
 CIRNode *CIR_NewTail(struct CCodeCtrl *cc); // tail-allocate (deferred ops)
 void CIR_Reserve(struct CCodeCtrl *cc, int32_t extra); // ensure capacity
-void CIR_Remove(struct CCodeCtrl *cc, int32_t node); // tombstone + unlink
+void CIR_Remove(struct CCodeCtrl *cc, int32_t node);   // tombstone + unlink
 void CIR_Del(struct CCodeCtrl *cc);
 void CIR_OrderReserve(struct CCodeCtrl *cc, int32_t need);
 void CIR_Emit(struct CCodeCtrl *cc, CIRNode *n);

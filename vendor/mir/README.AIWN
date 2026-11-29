@@ -1,0 +1,14 @@
+# Vendored MIR (upstream, unmodified)
+
+This directory contains the library sources of the MIR project
+(https://github.com/vnmakarov/mir), MIT-licensed, vendored verbatim at upstream
+commit `dc2c763f1c8bc746102ce87933d866335f9e6c06`.
+
+Only files needed to build `libmir.a` (the MIR API + generator + interpreter +
+c2mir core) are included; the upstream tests, drivers and benchmark corpora are
+not.  The import itself is verbatim upstream; Aiwnios-specific capabilities
+(code sink, raw bytes, segment loads, atomics, bitcasts, relocation/line-map
+APIs, RWX allocation) are applied on top and are always marked with `AIWN:`
+comments.  `real-time.h` is the verbatim upstream file.
+
+Upstream: Copyright (C) 2018-2024 Vladimir Makarov.  See LICENSE.

@@ -499,8 +499,46 @@ and `cmake/toolchains/mingw-w64-x86_64.cmake` for the flags.  The key points:
   `Caller()` backchain difference accepted).  It normalizes Wine's CRLF
   output before diffing.
 
+## AIWN inlining (Cranelift inline library)
+
+`cranelift_backend/src/inline.rs` implements Cranelift's `Inline` trait and is
+invoked through `Context::inline()` after `FunctionBuilder::finalize()` and
+before `ctx.compile()`.  Cranelift supplies only the mechanics, so the policy
+is the AIWN port of the MIR heuristic (`vendor/mir/mir.c:
+aiwn_inline_func_eligible` / `aiwn_mark_inline_calls`):
+
+- Callee identity is the hex-encoded raw CP437 HolyC symbol, carried in the
+  per-site CLIF name (`__icall_<seq>_<hex>` / `__ishort_<seq>_<hex>`).  The
+  serial and the code address are relocation keys only — never an identity.
+  JIT and AOT bodies are separate namespaces; duplicate/incompatible names
+  become an inlining tombstone.
+- A candidate is <= 50 instructions (CLIF after its own inlining pass),
+  non-vararg, single i64 result, one frame slot, and has no raw asm, blob
+  symbol, pinned GPR, indirect/tail call or call instruction.  Callers are
+  capped at 200 instructions with MIR's 50%-growth bound; direct/self
+  recursion is rejected.
+- Non-leaf candidates are now allowed.  Cranelift copies a callee's
+  `ExternalName::TestCase` verbatim, and AIWN's per-site name embeds the
+  stable HolyC symbol (hex CP437 key).  A call copied out of an inlined body
+  is therefore re-resolved in the *caller's* `finalize_relocs`: JIT names go
+  through `CL_SymValByName` (so a recycled code address is never reused);
+  AOT `__ishort_` names are delegated and get a fresh `CCodeMisc` from the
+  caller's `CCmpCtrl` via `CL_RelocMiscForName` before `CL_AddShortRef`.
+  Indirect/tail/try calls and anonymous address-keyed calls are still
+  rejected.  A bootstrap with `AIWN_INLINE_DBG=1` reports ~34 non-leaf
+  inlines (`nonleaf_registered=50 nonleaf_inlined=34`); nested calls are
+  left as calls (`visit_callee=false`), since the candidate already went
+  through its own inlining pass before registration.
+
+A bootstrap with `AIWN_INLINE_DBG=1` reports ~87 JIT + 69 AOT inlines and
+`rejected`/`indirect` counters for calls that stay calls.  The C bridge now
+also binds `CL_AotSetFunName` so AOT statement compiles publish their stable
+name; `CL_InlineStats(i64 *out)` exposes the counters.
+
 ## Debug knobs
 
+- `AIWN_INLINE_DBG=1` — log candidate registration, each inlined call and a
+  cumulative counter line (JIT and AOT inlines are marked `[aot]`).
 - `AIWN_DUMP_IR=1` — dump IR trees + physical node sequence for each compile
   (very noisy — filter on `SEQ:` / `__HC_Compile`).  `AIWN_DUMP_IR_FN=<fn|*>`
   filters by function name.

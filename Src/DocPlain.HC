@@ -182,8 +182,8 @@ U8 *Doc2PlainText(CDoc *doc,CDocEntry *doc_e)
 	  buf2=MStrPrint("%sBP=\"%$$Q\",",buf,doc_e->bin_ptr_link);
 	  break;
 	case DOCEf_RAW_TYPE:
-	  if (doc_e->type_u8==DOCT_CHECK_BOX&&doc_e->raw_type!=RT_I8 ||
-		doc_e->type_u8!=DOCT_CHECK_BOX&&doc_e->raw_type!=RT_I64)
+	  if (doc_e->type_u8==DOCT_CHECK_BOX&&doc_e->raw_type!=ST_I8 ||
+		doc_e->type_u8!=DOCT_CHECK_BOX&&doc_e->raw_type!=ST_I64)
 	    buf2=MStrPrint("%sRT=%Z,",buf,doc_e->raw_type,"ST_RAW_TYPES");
 	  break;
 	case DOCEf_SHIFTED_X:
@@ -239,13 +239,13 @@ CDocEntry *PrsDollarCmd(CDoc *doc,U8 *st)
       doc_e->type=i;
       doc_e->de_flags=doldoc.dft_de_flags[i];
       doc_e->type|=doldoc.dft_type_flags[i];
-      doc_e->raw_type=RT_I64;
+      doc_e->raw_type=ST_I64;
       doc_e->len=DOCE_LEN_DFT;
       j=PrsDocFlags(cc,&doc_e->de_flags,&doc_e->type);
       cc->htc.hash_table_lst=old_hash_table_lst;
       switch (i) {
 	case DOCT_CHECK_BOX:
-	  doc_e->raw_type=RT_I8;
+	  doc_e->raw_type=ST_I8;
 	  break;
 	case DOCT_HEX_ED:
 	  while (cc->token==',')

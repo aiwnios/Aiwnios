@@ -4638,7 +4638,12 @@
 
 (rule (lower (asm_bytes bytes))
       (side_effect (SideEffectNoResult.Inst
-                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes)))))
+                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes) 0))))
+
+;; AIWN: the variadic AX payload writes RAX; declare the clobber to regalloc.
+(rule (lower (asm_bytes_clobber_rax bytes))
+      (side_effect (SideEffectNoResult.Inst
+                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes) 1))))
 
 ;; `fs_load` loads from gs:[off] into a fresh allocatable GPR.
 (decl fs_load_lowered (Imm64) Gpr)

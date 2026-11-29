@@ -23,12 +23,12 @@ void DebuggerBegin() {
 void InstallDbgSignalsForThread() {
 }
 #else
-#ifndef __USE_GNU
-#  define __USE_GNU
-#endif
-#ifndef _XOPEN_SOURCE
-#  define _XOPEN_SOURCE    800
-#endif
+#  ifndef __USE_GNU
+#    define __USE_GNU
+#  endif
+#  ifndef _XOPEN_SOURCE
+#    define _XOPEN_SOURCE 800
+#  endif
 #  include "aiwn_bytecode.h"
 #  include "c/aiwn_asm.h"
 #  include "c/aiwn_except.h"

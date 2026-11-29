@@ -17,6 +17,7 @@ use alloc::vec::Vec;
 use core::fmt::{self, Write};
 use core::slice;
 use cranelift_assembler_x64 as asm;
+use regalloc2::PRegSet;
 use smallvec::{SmallVec, smallvec};
 
 pub mod args;
@@ -541,9 +542,13 @@ impl PrettyPrint for Inst {
                 format!("movq {}, {}", pretty_print_reg(src, 8), pretty_print_reg(dst, 8))
             }
 
-            Inst::RawAsmBytes { data } => {
+            Inst::RawAsmBytes { data, clobber_rax } => {
                 let s = data.iter().map(|b| format!("{b:02x}")).collect::<String>();
-                format!("asm_bytes {s}")
+                if *clobber_rax != 0 {
+                    format!("asm_bytes_rax {s}")
+                } else {
+                    format!("asm_bytes {s}")
+                }
             }
 
             Inst::FsLoad { off, dst } => {
@@ -933,7 +938,14 @@ fn x64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_fixed_nonallocatable(*dst);
         }
         Inst::MovPRegToPReg { .. } => {} // both operands are non-allocatable PRegs
-        Inst::RawAsmBytes { .. } => {} // no register operands
+        Inst::RawAsmBytes { clobber_rax, .. } => {
+            // AIWN: the variadic AX payload is `mov eax,imm32`; hide it from
+            // SSA regalloc as an RAX clobber so no live value is kept in RAX
+            // across the blob (and then copied into an argument register).
+            if *clobber_rax != 0 {
+                collector.reg_clobbers(PRegSet::empty().with(regs::rax().to_real_reg().unwrap().into()));
+            }
+        }
         Inst::FsLoad { dst, .. } => collector.reg_def(dst),
         Inst::CvtUint64ToFloatSeq {
             src,

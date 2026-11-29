@@ -73,6 +73,7 @@ typedef struct CHashClass {
   // TODO make a mechanism for assigning hardware regs
 
 // DO NOT TOUCH
+#define RT_I0    -2
 #define RT_U0    -1
 #define RT_UNDEF 0
 #define RT_I8i   1

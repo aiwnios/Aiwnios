@@ -14,6 +14,8 @@
 
 // The C symbol table: one hashbrown map per task (see hash.rs).
 mod hash;
+// AIWN: HolyC inlining heuristic on top of Cranelift's inlining library.
+mod inline;
 // Route all Rust-side allocations through mimalloc (the Cargo feature also
 // overrides the process malloc).  The allocator churn from compiling 27k+
 // functions is a large part of bootstrap time.
@@ -21,8 +23,8 @@ use mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
-use std::cell::Cell;
 use hashbrown::{HashMap, HashSet};
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::rc::Rc;
@@ -44,16 +46,16 @@ fn regvar_reg(id: i64) -> Option<u8> {
     None
 }
 
+use cranelift_codegen::Context;
+use cranelift_codegen::ir::SourceLoc;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::Imm64;
 use cranelift_codegen::ir::{
-    types, AbiParam, Block, BlockArg, ExternalName, GlobalValueData, InstBuilder, MemFlagsData, Signature,
-    StackSlot, Value,
+    AbiParam, Block, BlockArg, ExternalName, GlobalValueData, InstBuilder, MemFlagsData, Signature,
+    StackSlot, Value, types,
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::SourceLoc;
-use cranelift_codegen::Context;
 use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
@@ -189,6 +191,9 @@ unsafe extern "C" {
     fn CL_FunMemberSlot(cc: *mut CCmpCtrl, i: i64, out: *mut i64) -> i32;
     fn CL_FunMemberRaw(cc: *mut CCmpCtrl, i: i64) -> i32;
     fn CL_CurFuncName(cc: *mut CCmpCtrl) -> *const c_char;
+    // AIWN: stable enclosing-function name of an AOT statement compile (set
+    // through CL_AotSetFunName), or NULL for non-function AOT compiles.
+    fn CL_AotFunName(cc: *mut CCmpCtrl) -> *const c_char;
     fn CL_ProArgIndex(cc: *mut CCmpCtrl, i: i64) -> u32;
     fn CL_ProArgCount(cc: *mut CCmpCtrl) -> i64;
 
@@ -218,6 +223,14 @@ unsafe extern "C" {
     fn CL_RelocName(m: *mut CCodeMisc) -> *const c_char;
     fn CL_FunArityByName(name: *const c_char) -> i32;
     fn CL_FunVargsByName(name: *const c_char) -> i32;
+    // AIWN: declared signature by stable symbol name.  F64 parameters and
+    // results must be typed as F64 so Cranelift puts them in XMM registers;
+    // the HolyC IR itself only carries I64 bit patterns.
+    fn CL_FunArgRawByName(name: *const c_char, i: i64) -> i32;
+    fn CL_FunCImportKindByName(name: *const c_char) -> i32;
+    fn CL_FunCImportKindByAddr(addr: *mut c_void) -> i32;
+    fn CL_FunArgRawByAddr(addr: *mut c_void, i: i64) -> i32;
+    fn CL_FunVargsByAddr(addr: *mut c_void) -> i32;
     fn CL_FunArgDefaultByName(name: *const c_char, i: i64, out: *mut i64) -> i32;
     fn CL_SymValByName(name: *const c_char) -> *mut c_void;
 
@@ -228,8 +241,7 @@ unsafe extern "C" {
     fn CL_AsmAddExport(name: *const c_char, val: u64, is_export: i32);
     // AOT asm relocation side-table (scalar API; C bridge).
     fn CL_AotAsmRelocClear();
-    fn CL_AotAsmRelocAdd(site: *mut c_void, name: *const c_char, offset: i64,
-                         typ: i64, width: i64);
+    fn CL_AotAsmRelocAdd(site: *mut c_void, name: *const c_char, offset: i64, typ: i64, width: i64);
 
     fn CL_FunNodeArity(fun: *mut CHashFun) -> i32;
 
@@ -249,8 +261,6 @@ unsafe extern "C" {
     fn CL_MakeFFIThunk(heap: *mut CHeapCtrl, fptr: *mut c_void, arity: i64) -> *mut c_void;
     fn CL_FFI_Dispatch(fptr: *mut c_void, nargs: i64, args: *mut i64) -> i64;
     fn CL_Addr_FFIDispatch() -> *mut c_void;
-    fn CL_FsLoad(off: i64) -> i64;
-    fn CL_GsLoad(off: i64) -> i64;
     fn CL_Sin(x: f64) -> f64;
     fn CL_Cos(x: f64) -> f64;
     fn CL_Tan(x: f64) -> f64;
@@ -272,58 +282,157 @@ unsafe extern "C" {
 // Helper functions guaranteed to exist in every aiwnios build.  The tuple is
 // (AOT relocation name, JIT address), indexed by the helper id used by the
 // IR opcodes and `helper_call`.  These replace CL_Helper/CL_HelperName.
-fn helpers() -> &'static [(&'static str, usize); 7] {
-    static T: OnceLock<[(&'static str, usize); 7]> = OnceLock::new();
-    T.get_or_init(|| [
-        ("CL_FsLoad", CL_FsLoad as *const () as usize),
-        ("CL_GsLoad", CL_GsLoad as *const () as usize),
-        ("CL_Sin", CL_Sin as *const () as usize),
-        ("CL_Cos", CL_Cos as *const () as usize),
-        ("CL_Tan", CL_Tan as *const () as usize),
-        ("CL_Atan", CL_Atan as *const () as usize),
-        ("CL_Pow", CL_Pow as *const () as usize),
-    ])
+fn helpers() -> &'static [(&'static str, usize); 5] {
+    static T: OnceLock<[(&'static str, usize); 5]> = OnceLock::new();
+    T.get_or_init(|| {
+        [
+            ("CL_Sin", CL_Sin as *const () as usize),
+            ("CL_Cos", CL_Cos as *const () as usize),
+            ("CL_Tan", CL_Tan as *const () as usize),
+            ("CL_Atan", CL_Atan as *const () as usize),
+            ("CL_Pow", CL_Pow as *const () as usize),
+        ]
+    })
 }
 
 // Cranelift LibCall -> (name for diagnostics, address), indexed by the
 // `which` values used in the relocation loop.  Replaces CL_LibCallAddr.
 fn libcalls() -> &'static [(&'static str, usize); 4] {
     static T: OnceLock<[(&'static str, usize); 4]> = OnceLock::new();
-    T.get_or_init(|| [
-        ("memcpy", memcpy as *const () as usize),
-        ("memset", memset as *const () as usize),
-        ("memmove", memmove as *const () as usize),
-        ("memcmp", memcmp as *const () as usize),
-    ])
+    T.get_or_init(|| {
+        [
+            ("memcpy", memcpy as *const () as usize),
+            ("memset", memset as *const () as usize),
+            ("memmove", memmove as *const () as usize),
+            ("memcmp", memcmp as *const () as usize),
+        ]
+    })
 }
 
-// Flat IR snapshot (must match CLFlatNode in c/cl_bridge.h).  One FFI call
-// hands the whole compile unit to Rust; the hot loop reads fields directly
-// instead of calling a CL_* accessor per node.
+// Zero-copy IR view (must match CLFlatNode/CLIrArray in c/cl_bridge.h).  One
+// FFI call hands Rust the borrowed CIRArray's chunk table and execution-order
+// list; nodes are read in place and never copied or translated.
 // Public so cbindgen emits the C #define too -- one source of truth.
 pub const CL_NODE_NONE: u32 = 0xFFFF_FFFF;
+const CIR_CHUNK_BITS: u32 = 5;
+const CIR_CHUNK_MASK: u32 = (1u32 << CIR_CHUNK_BITS) - 1;
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct ClFlatNode {
+    idx: i32,
+    order_pos: i32,
     op: i32,
-    raw_type: i32,
+    next: i32,
+    prev: i32,
+    fwd: i32,
+    arg1: i32,
+    arg2: i32,
+    callee: i32,
     length: i32,
-    line: i32,
-    integer: u64,
-    misc: *mut c_void,
-    global: *mut c_void,
-    fun: *mut c_void,
-    next: u32,
-    fwd: u32,
-    arg1: u32,
-    callee: u32,
+    raw: i32,
     flags: i32,
-    reserved: i32,
+    line: i32,
+    pad: i32,
+    integer: u64,
+    misc2: *mut c_void,
+    misc3: *mut c_void,
+    misc4: *mut c_void,
 }
 #[repr(C)]
 struct CLIrArray {
-    nodes: *const ClFlatNode,
+    chunks: *const *const ClFlatNode,
+    order: *const i32,
     n: i32,
+    n_order: i32,
+}
+
+impl ClFlatNode {
+    // CIRNode's payload union aliases the pointer members (`misc`, `global`)
+    // with `integer`; Rust cannot spell overlapping named fields, so use an
+    // accessor instead of a second (wrongly offset) pointer slot.
+    #[inline(always)]
+    fn misc(&self) -> *mut c_void {
+        self.integer as *mut c_void
+    }
+}
+
+// Index space is unchanged: a node handle is a slot in CIRArray.order, and
+// `flat[i]` resolves that slot straight into the compiler's chunk arena.
+struct Ir<'a> {
+    chunks: *const *const ClFlatNode,
+    order: &'a [i32],
+    n: usize,
+}
+impl<'a> Ir<'a> {
+    #[inline(always)]
+    fn from_arr(arr: &CLIrArray) -> Ir<'a> {
+        Ir {
+            chunks: arr.chunks,
+            order: unsafe {
+                std::slice::from_raw_parts(arr.order, arr.n_order.max(0) as usize)
+            },
+            n: arr.n.max(0) as usize,
+        }
+    }
+    #[inline(always)]
+    fn phys(&self, p: u32) -> &'a ClFlatNode {
+        debug_assert!((p as usize) <= self.n);
+        unsafe {
+            let chunk = *self.chunks.add((p >> crate::CIR_CHUNK_BITS) as usize);
+            &*chunk.add((p & crate::CIR_CHUNK_MASK) as usize)
+        }
+    }
+    #[inline(always)]
+    fn at(&self, exec: usize) -> &'a ClFlatNode {
+        self.phys(unsafe { *self.order.get_unchecked(exec) } as u32)
+    }
+    #[inline(always)]
+    fn len(&self) -> usize {
+        self.order.len()
+    }
+    #[inline(always)]
+    fn get(&self, exec: usize) -> Option<&'a ClFlatNode> {
+        if exec < self.order.len() {
+            Some(self.at(exec))
+        } else {
+            None
+        }
+    }
+    // A CIRNode tree link is an arena index.  Keep it only if it still names a
+    // node emitted by this compile (the old generation-tagged remap did the
+    // same thing without clearing ~500k stale arena slots).
+    #[inline(always)]
+    fn link(&self, p: i32) -> u32 {
+        if p <= 0 {
+            return CL_NODE_NONE;
+        }
+        let nd = self.phys(p as u32);
+        let pos = nd.order_pos;
+        if pos > 0 && (pos as usize) < self.order.len() && self.order[pos as usize] == p {
+            pos as u32
+        } else {
+            CL_NODE_NONE
+        }
+    }
+    // Previous live execution slot (tombstoned order[] entries are skipped).
+    #[inline(always)]
+    fn prev_exec(&self, exec: u32) -> u32 {
+        let mut e = exec;
+        while e > 1 {
+            e -= 1;
+            if unsafe { *self.order.get_unchecked(e as usize) } != 0 {
+                return e;
+            }
+        }
+        CL_NODE_NONE
+    }
+}
+impl std::ops::Index<usize> for Ir<'_> {
+    type Output = ClFlatNode;
+    #[inline(always)]
+    fn index(&self, exec: usize) -> &ClFlatNode {
+        self.at(exec)
+    }
 }
 
 // IR opcodes, raw types and flags are generated from the C headers by
@@ -332,7 +441,6 @@ struct CLIrArray {
 // still exist, so a C-side rename fails the build instead of silently changing
 // the backend's behaviour.
 include!(concat!(env!("OUT_DIR"), "/ir_constants.rs"));
-
 
 // ---------------------------------------------------------------------------
 
@@ -366,9 +474,89 @@ fn dump_ir() -> bool {
 }
 #[inline]
 fn env_verify() -> bool {
-    *VERIFY_CACHE.get_or_init(|| {
-        std::env::var_os("AIWN_VERIFY_CODE").is_some_and(|v| v != "0")
-    })
+    *VERIFY_CACHE.get_or_init(|| std::env::var_os("AIWN_VERIFY_CODE").is_some_and(|v| v != "0"))
+}
+
+// AIWN: the declared signature of a HolyC function, keyed by its stable symbol
+// name.  Both frontends lower calls with plain I64 bit patterns; only the
+// declaration says which of those bits are really F64.  Typing them as F64 in
+// the Cranelift signature is what makes the host ABI put them in XMM registers
+// (and publish an F64 result in XMM0).  AOT statement compiles have no
+// `cur_fun`, so the C bridge resolves AOT names in the HolyC hash table too.
+fn declared_sig(name: &[u8]) -> Vec<i32> {
+    let Ok(cname) = std::ffi::CString::new(name) else {
+        return Vec::new();
+    };
+    unsafe {
+        let arity = CL_FunArityByName(cname.as_ptr()).max(0) as usize;
+        let mut args = Vec::with_capacity(arity);
+        for i in 0..arity {
+            args.push(CL_FunArgRawByName(cname.as_ptr(), i as i64));
+        }
+        args
+    }
+}
+
+// AIWN: the self-hosted frontend compiles with no `cur_fun` and no stable
+// symbol name on either the function or its call sites.  Recover the same
+// types from the IR: the prologue destinations carry each parameter's declared
+// raw type, and a stack walk over the execution-order snapshot finds the raw
+// type of the value IC_RET consumes.  The frontends have already inserted the
+// IC_TO_F64/IC_TO_I64 conversions required by the declaration, so these are
+// the types the host ABI must see.
+fn ir_declared(flat: &Ir<'_>, cc: *mut CCmpCtrl, info: &FuncInfo) -> Vec<i32> {
+    let mut args = Vec::with_capacity(info.param_count.max(0) as usize);
+    if info.has_cur_fun != 0 {
+        for i in 0..info.param_count {
+            args.push(unsafe { CL_FunMemberRaw(cc, i) });
+        }
+    } else {
+        for i in 0..info.param_count {
+            let argi = unsafe { CL_ProArgIndex(cc, i) };
+            let dest = if argi > 1 {
+                argi as usize - 1
+            } else {
+                usize::MAX
+            };
+            args.push(flat.get(dest).map(|nd| nd.raw).unwrap_or(RT_I64I));
+        }
+    }
+    args
+}
+
+fn fun_is_vargs(name: &[u8]) -> bool {
+    let Ok(cname) = std::ffi::CString::new(name) else {
+        return false;
+    };
+    unsafe { CL_FunVargsByName(cname.as_ptr()) != 0 }
+}
+
+// AIWN: see CL_FunCImportKindByName in c/cl_bridge.c.
+fn fun_cimport_kind(name: &[u8]) -> i32 {
+    let Ok(cname) = std::ffi::CString::new(name) else {
+        return 0;
+    };
+    unsafe { CL_FunCImportKindByName(cname.as_ptr()) }
+}
+
+// AIWN: the target ABI is a COMPILE-TIME choice, never a runtime branch.
+// Cranelift's ISA does the register assignment: Win64 puts integer args in
+// RCX/RDX/R8/R9, FP args in XMM0-3, reserves 32 bytes of shadow space and
+// returns in RAX/XMM0; SysV uses RDI/RSI/RDX/RCX/R8/R9, XMM0-7 and RAX/XMM0.
+// Our dual I64+F64 result signature and typed F64 parameters map onto both
+// automatically -- no register numbers are hard-coded in this module.
+#[cfg(windows)]
+const MAX_XMM_ARGS: usize = 4;
+#[cfg(not(windows))]
+const MAX_XMM_ARGS: usize = 8;
+
+#[cfg(windows)]
+fn check_target_abi(cc: CallConv) {
+    assert_eq!(cc, CallConv::WindowsFastcall);
+}
+#[cfg(not(windows))]
+fn check_target_abi(cc: CallConv) {
+    assert_eq!(cc, CallConv::SystemV);
 }
 
 // IC_IREG/IC_FREG ids are abstract virtual-register numbers from the
@@ -377,25 +565,6 @@ fn env_verify() -> bool {
 // registers and of spills to the stack.  Ids that never appear as an
 // IREG/FREG node (e.g. an address-taken local the frontend left on the frame)
 // still fall back to a stack slot in ireg_lvalue/freg_lvalue.
-
-// Only the two Fs/Gs helper names matter to the CALL lowering (everything else
-// is just "some relocation").  A Copy tag avoids allocating a String per
-// IC_RELOC node and cloning it when the value is propagated through IC_DEREF.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum RelocTag {
-    None,
-    FsLoad,
-    GsLoad,
-    Other,
-}
-
-fn reloc_tag(name: &[u8]) -> RelocTag {
-    match name {
-        b"CL_FsLoad" => RelocTag::FsLoad,
-        b"CL_GsLoad" => RelocTag::GsLoad,
-        _ => RelocTag::Other,
-    }
-}
 
 #[derive(Clone)]
 struct Val {
@@ -415,12 +584,15 @@ struct Val {
     chain_hi: Option<Value>,
     chain_hi_raw: i32,
     chain_bool: Option<Value>,
+    // Set when this lvalue is a direct HolyC `FRAME(off)` slot.  F64 slots are
+    // kept in SSA (XMM) registers; an `&local` or an inline-asm frame reloc
+    // forces the current value back to memory before the address is exposed.
+    frame_off: Option<i64>,
     // Set when `bits` came from a compile-time-known absolute address in the
     // low 2 GiB code heap: the call lowering can then emit a real `E8 rel32`
     // instead of a register-indirect call.
     known_addr: Option<usize>,
     // Set by IC_RELOC so a call can recognise the Fs/Gs helper symbols.
-    reloc_tag: RelocTag,
 }
 
 impl Val {
@@ -438,12 +610,15 @@ impl Val {
             chain_hi: None,
             chain_hi_raw: 0,
             chain_bool: None,
+            frame_off: None,
             known_addr: None,
-            reloc_tag: RelocTag::None,
         }
     }
     fn rvalue(v: Value, raw: i32, origin: u32) -> Val {
-        Val { bits: Some(v), ..Val::base(raw, origin) }
+        Val {
+            bits: Some(v),
+            ..Val::base(raw, origin)
+        }
     }
     fn rvalue_known(v: Value, raw: i32, origin: u32, addr: usize) -> Val {
         Val {
@@ -453,13 +628,29 @@ impl Val {
         }
     }
     fn lvalue(addr: Value, raw: i32, origin: u32) -> Val {
-        Val { addr: Some(addr), ..Val::base(raw, origin) }
+        Val {
+            addr: Some(addr),
+            ..Val::base(raw, origin)
+        }
+    }
+    fn frame_lvalue(addr: Value, raw: i32, origin: u32, off: i64) -> Val {
+        Val {
+            addr: Some(addr),
+            frame_off: Some(off),
+            ..Val::base(raw, origin)
+        }
     }
     fn reg(var: Variable, raw: i32, origin: u32) -> Val {
-        Val { var: Some(var), ..Val::base(raw, origin) }
+        Val {
+            var: Some(var),
+            ..Val::base(raw, origin)
+        }
     }
     fn pinned(slot: StackSlot, raw: i32, origin: u32) -> Val {
-        Val { pinned: Some(slot), ..Val::base(raw, origin) }
+        Val {
+            pinned: Some(slot),
+            ..Val::base(raw, origin)
+        }
     }
     fn pinned_n(slot: StackSlot, idx: u8, raw: i32, origin: u32) -> Val {
         Val {
@@ -495,7 +686,7 @@ const ASM_RELOC_EXPORT: u8 = 2;
 const ASM_RELOC_FRAME: u8 = 3;
 const ASM_RELOC_LOCAL: u8 = 4;
 const ASM_RELOC_F_EXPORT: u8 = 1; // symbol was declared with `::`
-const ASM_RELOC_F_REL: u8 = 2;    // a LOCAL label reference is relative
+const ASM_RELOC_F_REL: u8 = 2; // a LOCAL label reference is relative
 // IET patch-table entry types (match Src/KernelA.HH and c/loader.c).
 const IET_REL_I32: i64 = 8;
 const IET_ASM_IMM32: i64 = 13;
@@ -514,6 +705,11 @@ struct Backend {
     // above remain the fallback for address-taken locals.
     ireg_vars: HashMap<i64, Variable>,
     freg_vars: HashMap<i64, Variable>,
+    // AIWN: F64 `FRAME(off)` slots held as SSA F64 values (XMM registers).
+    f64_frame_vars: HashMap<i64, Variable>,
+    // Slots whose address escaped to memory (`&x`, inline asm, debug): writes
+    // are mirrored to the frame slot so a pointer sees the current value.
+    f64_frame_escaped: HashSet<i64>,
     label_blocks: HashMap<usize, Block>,
     data: Vec<DataItem>,
     // Generated names (`dataN`, `__shortcall_N`) are shared via Rc<str>: a
@@ -540,6 +736,10 @@ struct Backend {
     // One name per distinct known address, so repeated calls to the same
     // target don't allocate a fresh formatted String and map entry each time.
     call_names: HashMap<usize, String>,
+    // AIWN: per-site serial for call names that carry a stable HolyC symbol
+    // key.  The serial is only a CLIF/relocation key; the inliner uses the
+    // hex-encoded symbol suffix, never a recycled code address.
+    inline_call_seq: u64,
     // Stack slot holding the incoming pinned-reg value across a reg-var
     // function.  R15 is callee-saved under the native ABI, but Cranelift's
     // pinned ISA excludes it from callee-save, so the function must save it
@@ -561,6 +761,23 @@ struct Backend {
     // we build -- generated functions, helper calls, C imports -- uses it so
     // generated code agrees with the C compiler on where arguments live.
     call_conv: CallConv,
+    // AIWN: every generated function publishes its I64 result bits in XMM0
+    // as well as RAX.  The self-hosted compiler often drops the declared
+    // return class from the IR, so an IR-only test would miss real F64
+    // results; the extra result is harmless for I64 callers.
+    ret_f64: bool,
+    // Declared parameter types, cached per compile: every call site of the
+    // same callee needs the same argument types.
+    declared: HashMap<Vec<u8>, Vec<i32>>,
+    // AIWN: remember the original F64 value for each I64 bit pattern made by
+    // `from_f64` so `to_f64`/`as_f64` can reuse it instead of emitting a pair
+    // of `vmovq` instructions just to reinterpret the same bits.
+    f64_of_bits: HashMap<Value, Value>,
+    // FFI-thunk addresses resolved by the self-hosted compiler (no symbol
+    // name on the call).  The scan is cached per compile.
+    cimport_addr: HashMap<usize, i32>,
+    // Declared argument raws of unnamed HolyC callees, keyed by (address, index).
+    arg_raw_addr: HashMap<(usize, usize), i32>,
 }
 
 impl Backend {
@@ -638,6 +855,17 @@ impl Backend {
         if let Some(_slot) = v.pinned {
             return b.ins().get_pinned_reg(types::I64);
         }
+        // AIWN: read an F64 frame local from its SSA/XMM value, not from the
+        // frame slot (an escaped slot must be read back from memory).  Keep
+        // this independent of `v.raw`: `x(I64)` is a bit-reinterpreting cast
+        // of storage and must see the same bits held in XMM.
+        if let Some(off) = v.frame_off {
+            if !self.f64_frame_escaped.contains(&off) {
+                if let Some(x) = self.f64_frame_load(b, off) {
+                    return x;
+                }
+            }
+        }
         let addr = v.addr.expect("lvalue without address");
         let x = self.load_from(b, addr, v.raw);
         v.bits = Some(x);
@@ -691,9 +919,25 @@ impl Backend {
         raw: i32,
         bits: Value,
     ) -> Result<(), String> {
+        // AIWN: F64 frame locals live in XMM SSA variables; only an escaped
+        // slot is mirrored into memory.  This keeps `x op= y` and `x++` off
+        // the GPR<->XMM round trip too.
+        if Backend::is_f64(raw) {
+            if let Some(off) = v.frame_off {
+                if self.f64_frame_store(b, off, bits) {
+                    return Ok(());
+                }
+            }
+        } else if let Some(off) = v.frame_off {
+            // AIWN: a non-F64 store through a cast of an F64 local needs the
+            // real frame slot; publish the SSA value there before storing.
+            if self.f64_frame_vars.contains_key(&off) {
+                self.f64_frame_escape(b, off);
+            }
+        }
         let vty = b.func.dfg.value_type(bits);
         let word = if vty == types::F64 {
-            b.ins().bitcast(types::I64, MemFlagsData::new(), bits)
+            self.from_f64(b, bits)
         } else {
             bits
         };
@@ -715,6 +959,55 @@ impl Backend {
         } else {
             Err("store to non-lvalue".into())
         }
+    }
+
+    // AIWN: declared parameter types cache (see `declared_sig`).  A compile
+    // may contain dozens of calls to the same symbol; look it up once.
+    fn declared(&mut self, name: &[u8]) -> Vec<i32> {
+        if let Some(v) = self.declared.get(name) {
+            return v.clone();
+        }
+        let v = declared_sig(name);
+        self.declared.insert(name.to_vec(), v.clone());
+        v
+    }
+
+    // AIWN: HolyC returns an F64 as an I64 bit pattern in RAX, but host-ABI
+    // callers read F64 results from XMM0.  Publish both: the function's
+    // signature has I64 as its first result (RAX) and, for declared F64
+    // functions, F64 as its second result (XMM0).
+    fn emit_return(&mut self, b: &mut FunctionBuilder, bits: Value) {
+        self.restore_pinned(b);
+        if self.ret_f64 {
+            let f = self.to_f64(b, bits);
+            b.ins().return_(&[bits, f]);
+        } else {
+            b.ins().return_(&[bits]);
+        }
+    }
+
+    // AIWN: SysV requires AL = the number of vector registers used for a
+    // variadic call; HolyC additionally carries its argument count in AH.
+    // Emit `mov eax, imm32` right before the call so AX holds both bytes.
+    // Cranelift has no variadic signature, so this is the minimal explicit
+    // encoding of the two conventions in one register.  MAX_XMM_ARGS is a
+    // compile-time ABI constant: 8 on SysV (XMM0-7), 4 on Win64 (XMM0-3).
+    fn emit_ax_override(&self, b: &mut FunctionBuilder, argc: i64, vec_args: usize) {
+        let argc = argc.clamp(0, 256) as u32;
+        let vec = vec_args.min(MAX_XMM_ARGS) as u32;
+        let ax = (argc << 8) | vec;
+        let mut bytes = vec![0xb8]; // mov eax, imm32
+        bytes.extend_from_slice(&ax.to_le_bytes());
+        let c = b
+            .func
+            .dfg
+            .constants
+            .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
+        // AIWN: the blob is a plain `mov eax,imm32`.  Mark RAX as clobbered so
+        // Cranelift cannot keep a live value there across it: otherwise it
+        // may copy the AX payload into an argument register after the blob
+        // (e.g. `dc` of GrPrint3 becomes 0x100 and faults in the WM).
+        b.ins().asm_bytes_clobber_rax(c);
     }
 
     // Restore the incoming pinned-reg value saved in the prologue.  Must run
@@ -739,12 +1032,54 @@ impl Backend {
         b.ins().isub(self.frame_base, imm)
     }
 
+    // AIWN: F64 frame slots live in SSA/XMM registers.  `store_to` mirrors
+    // the value into the frame slot only once its address has escaped, so a
+    // pointer or an inline-asm blob sees current bits and no ordinary F64
+    // local pays a store/load round trip through a GPR.
+    fn f64_frame_store(&mut self, b: &mut FunctionBuilder, off: i64, bits: Value) -> bool {
+        let Some(&v) = self.f64_frame_vars.get(&off) else {
+            return false;
+        };
+        let f = self.to_f64(b, bits);
+        b.def_var(v, f);
+        if self.f64_frame_escaped.contains(&off) {
+            let addr = self.frame_addr(b, off);
+            self.store_to(b, addr, RT_F64, bits);
+        }
+        true
+    }
+
+    fn f64_frame_load(&mut self, b: &mut FunctionBuilder, off: i64) -> Option<Value> {
+        let &v = self.f64_frame_vars.get(&off)?;
+        let f = b.use_var(v);
+        Some(self.from_f64(b, f))
+    }
+
+    // AIWN: `&some_struct` exposes the whole object, not just the frame slot
+    // named by the ADDR_OF operand.  Escape every F64 slot in the function so
+    // a callee (or inline asm) writing through that pointer is observed.
+    fn f64_frame_escape_all(&mut self, b: &mut FunctionBuilder) {
+        let offs: Vec<i64> = self.f64_frame_vars.keys().copied().collect();
+        for off in offs {
+            self.f64_frame_escape(b, off);
+        }
+    }
+
+    fn f64_frame_escape(&mut self, b: &mut FunctionBuilder, off: i64) {
+        let Some(&v) = self.f64_frame_vars.get(&off) else {
+            return;
+        };
+        if self.f64_frame_escaped.insert(off) {
+            // Publish the value held in XMM so memory reads see it.
+            let f = b.use_var(v);
+            let bits = self.from_f64(b, f);
+            let addr = self.frame_addr(b, off);
+            self.store_to(b, addr, RT_F64, bits);
+        }
+    }
+
     // Lazily allocate an 8-byte slot for an abstract IREG/FREG id.
-    fn reg_addr(
-        map: &mut HashMap<i64, StackSlot>,
-        b: &mut FunctionBuilder,
-        id: i64,
-    ) -> Value {
+    fn reg_addr(map: &mut HashMap<i64, StackSlot>, b: &mut FunctionBuilder, id: i64) -> Value {
         let slot = *map.entry(id).or_insert_with(|| scratch_slot(b, 8));
         b.ins().stack_addr(types::I64, slot, 0)
     }
@@ -761,7 +1096,10 @@ impl Backend {
     // local) it stays a stack slot, which is the conservative fallback.
     fn ireg_lvalue(&mut self, b: &mut FunctionBuilder, id: i64, raw: i32, origin: u32) -> Val {
         if id == PINNED_R15_ID {
-            let slot = *self.ireg_slots.entry(id).or_insert_with(|| scratch_slot(b, 8));
+            let slot = *self
+                .ireg_slots
+                .entry(id)
+                .or_insert_with(|| scratch_slot(b, 8));
             return Val::pinned(slot, raw, origin);
         }
         if let Some(n) = regvar_reg(id) {
@@ -770,7 +1108,10 @@ impl Backend {
             // R15 shares the -1001 slot key with the Fs/Gs segment-load path
             // so a segment load clobbering R15 restores the same shadow value.
             let key = if n == 15 { PINNED_R15_ID } else { id };
-            let slot = *self.ireg_slots.entry(key).or_insert_with(|| scratch_slot(b, 8));
+            let slot = *self
+                .ireg_slots
+                .entry(key)
+                .or_insert_with(|| scratch_slot(b, 8));
             return Val::pinned_n(slot, n, raw, origin);
         }
         if let Some(&v) = self.ireg_vars.get(&id) {
@@ -799,19 +1140,28 @@ impl Backend {
         misc: *mut CCodeMisc,
         args: &[Value],
         sig: cranelift_codegen::ir::SigRef,
+        stable_key: &str,
     ) -> Option<Value> {
-        // Reuse one synthetic name per CCodeMisc instead of allocating a
-        // fresh __shortcall_N for every call site.  Each site still registers
-        // its own short ref (its disp32 differs), but the symbol table no
-        // longer grows by thousands of duplicate names/strings, and the
-        // relocation resolver does one lookup per symbol instead of per site.
+        // AIWN: when the callee has a stable HolyC symbol name, put it in the
+        // CLIF call name (hex-encoded: ExternalName::testcase is ASCII-only).
+        // That name, not the AOT short-ref token, is the inliner's identity.
+        // The short-ref symbol must still be registered per name below so the
+        // AOT writer patches each disp32 site.
         let key = misc as usize;
-        let name = if let Some(n) = self.short_by_misc.get(&key) {
-            n.clone()
+        let name = if stable_key.is_empty() {
+            // Reuse one synthetic name per CCodeMisc for unnamed calls.
+            if let Some(n) = self.short_by_misc.get(&key) {
+                n.clone()
+            } else {
+                let n: Rc<str> = format!("__shortcall_{}", self.short_syms.len()).into();
+                self.short_syms.insert(n.clone(), misc);
+                self.short_by_misc.insert(key, n.clone());
+                n
+            }
         } else {
-            let n: Rc<str> = format!("__shortcall_{}", self.short_syms.len()).into();
+            let n: Rc<str> = format!("__ishort_{}_{}", self.inline_call_seq, stable_key).into();
+            self.inline_call_seq += 1;
             self.short_syms.insert(n.clone(), misc);
-            self.short_by_misc.insert(key, n.clone());
             n
         };
         let fref = direct_ref(b, &name, sig);
@@ -830,6 +1180,11 @@ impl Backend {
     }
 
     fn to_f64(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
+        // AIWN: if these bits were produced by `from_f64`, the F64 SSA value
+        // is already available -- reuse it instead of reinterpreting via GPR.
+        if let Some(&f) = self.f64_of_bits.get(&v) {
+            return f;
+        }
         b.ins().bitcast(types::F64, MemFlagsData::new(), v)
     }
     //
@@ -845,7 +1200,11 @@ impl Backend {
         }
     }
     fn from_f64(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
-        b.ins().bitcast(types::I64, MemFlagsData::new(), v)
+        let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+        // AIWN: remember the reverse mapping so a later `to_f64` reuses `v`
+        // and no GPR<->XMM `vmovq` round trip is emitted for a pure reinterp.
+        self.f64_of_bits.insert(bits, v);
+        bits
     }
     //
     // Box a float *result* back into the 64-bit word the destination raw type
@@ -865,13 +1224,7 @@ impl Backend {
     // F64 `%` = a - trunc(a/b)*b, inline so AOT needs no reloc to host fmod.
     // The quotient uses a saturating I64 cast: supported for |a/b| <= 2^63
     // (see tests/t124_mod.HC for the boundary cases).
-    fn fmod_inline(
-        &mut self,
-        b: &mut FunctionBuilder,
-        a: Value,
-        c: Value,
-        dest_raw: i32,
-    ) -> Value {
+    fn fmod_inline(&mut self, b: &mut FunctionBuilder, a: Value, c: Value, dest_raw: i32) -> Value {
         let q = b.ins().fdiv(a, c);
         let qi = b.ins().fcvt_to_sint_sat(types::I64, q);
         let qf = b.ins().fcvt_from_sint(types::F64, qi);
@@ -997,18 +1350,48 @@ impl Backend {
         bit_test(b, prev, mask, zero)
     }
 
-    fn build_sig(&mut self, b: &mut FunctionBuilder, n: usize, f64_args: Option<&[bool]>, ret_f64: bool) -> cranelift_codegen::ir::SigRef {
+    fn build_sig(
+        &mut self,
+        b: &mut FunctionBuilder,
+        n: usize,
+        f64_args: Option<&[bool]>,
+        ret_f64: bool,
+    ) -> cranelift_codegen::ir::SigRef {
+        self.build_sig_ex(b, n, f64_args, ret_f64, false)
+    }
+
+    // AIWN: `dual_ret` builds a HolyC function's own convention: the I64 bit
+    // pattern is the first result (RAX) and, when `ret_f64`, an F64 second
+    // result carries the same bits in XMM0.  Host-ABI calls (C imports and
+    // helpers) keep a single F64/I64 result instead.
+    fn build_sig_ex(
+        &mut self,
+        b: &mut FunctionBuilder,
+        n: usize,
+        f64_args: Option<&[bool]>,
+        ret_f64: bool,
+        dual_ret: bool,
+    ) -> cranelift_codegen::ir::SigRef {
         let mut sig = Signature::new(self.call_conv);
         if let Some(fs) = f64_args {
             for &f in fs {
-                sig.params.push(AbiParam::new(if f { types::F64 } else { types::I64 }));
+                sig.params
+                    .push(AbiParam::new(if f { types::F64 } else { types::I64 }));
             }
         } else {
             for _ in 0..n {
                 sig.params.push(AbiParam::new(types::I64));
             }
         }
-        sig.returns.push(AbiParam::new(if ret_f64 { types::F64 } else { types::I64 }));
+        if dual_ret {
+            sig.returns.push(AbiParam::new(types::I64));
+            if ret_f64 {
+                sig.returns.push(AbiParam::new(types::F64));
+            }
+        } else {
+            sig.returns
+                .push(AbiParam::new(if ret_f64 { types::F64 } else { types::I64 }));
+        }
         b.import_signature(sig)
     }
 
@@ -1028,7 +1411,7 @@ impl Backend {
         name: &str,
         args: &[Value],
         orig: &[Val],
-        flat: &[ClFlatNode],
+        flat: &Ir<'_>,
     ) -> Option<Value> {
         let cfg = isa.frontend_config();
         let const_arg = |idx: usize, allow_chr: bool| -> Option<i64> {
@@ -1052,8 +1435,16 @@ impl Backend {
                     if let Some(sz) = const_size(2) {
                         // HolyC's MemCpy wraps libc memmove (overlap allowed),
                         // so request the overlapping-safe lowering.
-                        b.emit_small_memory_copy(cfg, args[0], args[1], sz,
-                            1, 1, false, MemFlagsData::new());
+                        b.emit_small_memory_copy(
+                            cfg,
+                            args[0],
+                            args[1],
+                            sz,
+                            1,
+                            1,
+                            false,
+                            MemFlagsData::new(),
+                        );
                     } else {
                         b.call_memmove(cfg, args[0], args[1], args[2]);
                     }
@@ -1064,8 +1455,7 @@ impl Backend {
                 if args.len() >= 3 {
                     if let (Some(sz), Some(c)) = (const_size(2), const_arg(1, true)) {
                         if (0..=255).contains(&c) {
-                            b.emit_small_memset(cfg, args[0], c as u8, sz,
-                                1, MemFlagsData::new());
+                            b.emit_small_memset(cfg, args[0], c as u8, sz, 1, MemFlagsData::new());
                             return Some(args[0]);
                         }
                     }
@@ -1080,11 +1470,16 @@ impl Backend {
                     // it to HolyC's I64 result.  `NotEqual` keeps memcmp's
                     // truthiness (0 when equal, nonzero when different).
                     let cmp = if let Some(sz) = const_size(2) {
-                        b.emit_small_memory_compare(cfg, IntCC::NotEqual,
-                            args[0], args[1], sz,
+                        b.emit_small_memory_compare(
+                            cfg,
+                            IntCC::NotEqual,
+                            args[0],
+                            args[1],
+                            sz,
                             std::num::NonZeroU8::new(1).unwrap(),
                             std::num::NonZeroU8::new(1).unwrap(),
-                            MemFlagsData::new())
+                            MemFlagsData::new(),
+                        )
                     } else {
                         let raw = b.call_memcmp(cfg, args[0], args[1], args[2]);
                         b.ins().icmp_imm_s(IntCC::NotEqual, raw, 0)
@@ -1095,8 +1490,16 @@ impl Backend {
             "MemMove" => {
                 if args.len() >= 3 {
                     if let Some(sz) = const_size(2) {
-                        b.emit_small_memory_copy(cfg, args[0], args[1], sz,
-                            1, 1, false, MemFlagsData::new());
+                        b.emit_small_memory_copy(
+                            cfg,
+                            args[0],
+                            args[1],
+                            sz,
+                            1,
+                            1,
+                            false,
+                            MemFlagsData::new(),
+                        );
                     } else {
                         b.call_memmove(cfg, args[0], args[1], args[2]);
                     }
@@ -1108,7 +1511,13 @@ impl Backend {
         None
     }
 
-    fn call_addr(&mut self, b: &mut FunctionBuilder, addr: Value, args: &[Value], sig: cranelift_codegen::ir::SigRef) -> Option<Value> {
+    fn call_addr(
+        &mut self,
+        b: &mut FunctionBuilder,
+        addr: Value,
+        args: &[Value],
+        sig: cranelift_codegen::ir::SigRef,
+    ) -> Option<Value> {
         let inst = b.ins().call_indirect(sig, addr, args);
         first_result(b, inst)
     }
@@ -1126,14 +1535,16 @@ impl Backend {
         // post-link byte patching.  R15 is reserved in functions with Fs/Gs
         // (has_pinned above), and saved/restored at the function boundary.
         let mut bytes = vec![
-            0x65,       // GS segment prefix (Linux/Windows; both HolyFs/Gs use GS)
+            0x65, // GS segment prefix (Linux/Windows; both HolyFs/Gs use GS)
             0x4c, 0x8b, // REX.WR + MOV r64, r/m64
             0x3c, 0x25, // ModRM reg=R15, rm=SIB; SIB base=disp32
         ];
         bytes.extend_from_slice(&(off as u32).to_le_bytes());
-        let c = b.func.dfg.constants.insert(
-            cranelift_codegen::ir::ConstantData::from(bytes.as_slice()),
-        );
+        let c = b
+            .func
+            .dfg
+            .constants
+            .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
         b.ins().asm_bytes(c);
         let v = b.ins().get_pinned_reg(types::I64);
         // If this function also has a `reg R15` local, restore its value from
@@ -1156,18 +1567,34 @@ impl Backend {
         addr: usize,
         args: &[Value],
         sig: cranelift_codegen::ir::SigRef,
+        stable_key: &str,
     ) -> Option<Value> {
         if addr as u64 >= 0x8000_0000 {
+            // AIWN: Cranelift's inliner only visits direct `call`
+            // instructions; a host address (C import / helper thunk) stays an
+            // indirect call and therefore a call.  Such callees have no
+            // HolyC CLIF body to inline anyway.
             let v = b.ins().iconst(types::I64, addr as i64);
             return self.call_addr(b, v, args, sig);
         }
-        if !self.call_names.contains_key(&addr) {
-            let n = format!("__call_{}_{}", addr, self.call_targets.len());
+        let name = if stable_key.is_empty() {
+            if !self.call_names.contains_key(&addr) {
+                let n = format!("__call_{}_{}", addr, self.call_targets.len());
+                self.call_targets.insert(n.clone(), addr);
+                self.call_names.insert(addr, n);
+            }
+            self.call_names[&addr].clone()
+        } else {
+            // AIWN: a fresh per-site CLIF name carrying the stable symbol; the
+            // serial is a relocation key only, never used to identify a
+            // callee.  Anonymous address-derived names stay for calls whose
+            // HolyC symbol is not present in the IR.
+            let n = format!("__icall_{}_{}", self.inline_call_seq, stable_key);
+            self.inline_call_seq += 1;
             self.call_targets.insert(n.clone(), addr);
-            self.call_names.insert(addr, n);
-        }
-        let name = &self.call_names[&addr];
-        let fref = direct_ref(b, name, sig);
+            n
+        };
+        let fref = direct_ref(b, &name, sig);
         let inst = b.ins().call(fref, args);
         first_result(b, inst)
     }
@@ -1245,8 +1672,14 @@ fn atomic_rmw_widen(
     val: Value,
 ) -> Value {
     let ty = atomic_type(raw);
-    let narrow = if ty == types::I64 { val } else { b.ins().ireduce(ty, val) };
-    let prev = b.ins().atomic_rmw(ty, MemFlagsData::new(), op, addr, narrow);
+    let narrow = if ty == types::I64 {
+        val
+    } else {
+        b.ins().ireduce(ty, val)
+    };
+    let prev = b
+        .ins()
+        .atomic_rmw(ty, MemFlagsData::new(), op, addr, narrow);
     match ty {
         types::I8 if raw == RT_I8I => b.ins().sextend(types::I64, prev),
         types::I8 => b.ins().uextend(types::I64, prev),
@@ -1266,22 +1699,25 @@ fn atomic_rmw_widen(
 fn cp437_to_utf8(bytes: &[u8]) -> String {
     // Indexed by byte - 0x80, straight out of the CP437 character ROM.
     const HIGH: [char; 128] = [
-        '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00E4}', '\u{00E0}', '\u{00E5}', '\u{00E7}',
-        '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{00EC}', '\u{00C4}', '\u{00C5}',
-        '\u{00C9}', '\u{00E6}', '\u{00C6}', '\u{00F4}', '\u{00F6}', '\u{00F2}', '\u{00FB}', '\u{00F9}',
-        '\u{00FF}', '\u{00D6}', '\u{00DC}', '\u{00F8}', '\u{00A3}', '\u{00D8}', '\u{00D7}', '\u{0192}',
-        '\u{00E1}', '\u{00ED}', '\u{00F3}', '\u{00FA}', '\u{00F1}', '\u{00D1}', '\u{00AA}', '\u{00BA}',
-        '\u{00BF}', '\u{00AE}', '\u{00AC}', '\u{00BD}', '\u{00BC}', '\u{00A1}', '\u{00AB}', '\u{00BB}',
-        '\u{2591}', '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
-        '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{255C}', '\u{255B}', '\u{2510}',
-        '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}', '\u{255E}', '\u{255F}',
-        '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}', '\u{2550}', '\u{256C}', '\u{2567}',
-        '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}', '\u{2558}', '\u{2552}', '\u{2553}', '\u{256B}',
-        '\u{256A}', '\u{2518}', '\u{250C}', '\u{2588}', '\u{2584}', '\u{258C}', '\u{2590}', '\u{2580}',
-        '\u{03B1}', '\u{00DF}', '\u{0393}', '\u{03C0}', '\u{03A3}', '\u{03C3}', '\u{00B5}', '\u{03C4}',
-        '\u{03A6}', '\u{0398}', '\u{03A9}', '\u{03B4}', '\u{221E}', '\u{03C6}', '\u{03B5}', '\u{2229}',
-        '\u{2261}', '\u{00B1}', '\u{2265}', '\u{2264}', '\u{2320}', '\u{2321}', '\u{00F7}', '\u{2248}',
-        '\u{00B0}', '\u{2219}', '\u{00B7}', '\u{221A}', '\u{207F}', '\u{00B2}', '\u{25A0}', '\u{00A0}',
+        '\u{00C7}', '\u{00FC}', '\u{00E9}', '\u{00E2}', '\u{00E4}', '\u{00E0}', '\u{00E5}',
+        '\u{00E7}', '\u{00EA}', '\u{00EB}', '\u{00E8}', '\u{00EF}', '\u{00EE}', '\u{00EC}',
+        '\u{00C4}', '\u{00C5}', '\u{00C9}', '\u{00E6}', '\u{00C6}', '\u{00F4}', '\u{00F6}',
+        '\u{00F2}', '\u{00FB}', '\u{00F9}', '\u{00FF}', '\u{00D6}', '\u{00DC}', '\u{00F8}',
+        '\u{00A3}', '\u{00D8}', '\u{00D7}', '\u{0192}', '\u{00E1}', '\u{00ED}', '\u{00F3}',
+        '\u{00FA}', '\u{00F1}', '\u{00D1}', '\u{00AA}', '\u{00BA}', '\u{00BF}', '\u{00AE}',
+        '\u{00AC}', '\u{00BD}', '\u{00BC}', '\u{00A1}', '\u{00AB}', '\u{00BB}', '\u{2591}',
+        '\u{2592}', '\u{2593}', '\u{2502}', '\u{2524}', '\u{2561}', '\u{2562}', '\u{2556}',
+        '\u{2555}', '\u{2563}', '\u{2551}', '\u{2557}', '\u{255D}', '\u{255C}', '\u{255B}',
+        '\u{2510}', '\u{2514}', '\u{2534}', '\u{252C}', '\u{251C}', '\u{2500}', '\u{253C}',
+        '\u{255E}', '\u{255F}', '\u{255A}', '\u{2554}', '\u{2569}', '\u{2566}', '\u{2560}',
+        '\u{2550}', '\u{256C}', '\u{2567}', '\u{2568}', '\u{2564}', '\u{2565}', '\u{2559}',
+        '\u{2558}', '\u{2552}', '\u{2553}', '\u{256B}', '\u{256A}', '\u{2518}', '\u{250C}',
+        '\u{2588}', '\u{2584}', '\u{258C}', '\u{2590}', '\u{2580}', '\u{03B1}', '\u{00DF}',
+        '\u{0393}', '\u{03C0}', '\u{03A3}', '\u{03C3}', '\u{00B5}', '\u{03C4}', '\u{03A6}',
+        '\u{0398}', '\u{03A9}', '\u{03B4}', '\u{221E}', '\u{03C6}', '\u{03B5}', '\u{2229}',
+        '\u{2261}', '\u{00B1}', '\u{2265}', '\u{2264}', '\u{2320}', '\u{2321}', '\u{00F7}',
+        '\u{2248}', '\u{00B0}', '\u{2219}', '\u{00B7}', '\u{221A}', '\u{207F}', '\u{00B2}',
+        '\u{25A0}', '\u{00A0}',
     ];
     let mut out = String::with_capacity(bytes.len());
     for &b in bytes {
@@ -1335,11 +1771,10 @@ fn mem_builtin_name(addr: usize) -> Option<&'static str> {
 
 fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
     match ty {
-        IC_I64 | IC_F64 | IC_STR | IC_CHR | IC_STATIC | IC_BASE_PTR | IC_IREG
-        | IC_FREG | IC_GLOBAL | IC_RELOC | IC_SHORT_ADDR => (0, 1),
-        IC_NOP | __IC_SET_FRAME_SIZE | IC_SUB_PROLOG | __IC_SET_STATIC_DATA
-        | __IC_STATICS_SIZE | IC_LABEL | IC_GOTO | IC_SUB_CALL | IC_SUB_RET
-        | IC_LOCK | IC_RAW_BYTES => (0, 0),
+        IC_I64 | IC_F64 | IC_STR | IC_CHR | IC_STATIC | IC_BASE_PTR | IC_IREG | IC_FREG
+        | IC_GLOBAL | IC_RELOC | IC_SHORT_ADDR => (0, 1),
+        IC_NOP | __IC_SET_FRAME_SIZE | IC_SUB_PROLOG | __IC_SET_STATIC_DATA | __IC_STATICS_SIZE
+        | IC_LABEL | IC_GOTO | IC_SUB_CALL | IC_SUB_RET | IC_LOCK | IC_RAW_BYTES => (0, 0),
         IC_RET | IC_GOTO_IF => (1, 0),
         __IC_ARG | IC_GET_VARGS_PTR => (1, 0),
         IC_BOUNDED_SWITCH | IC_UNBOUNDED_SWITCH => (1, 0),
@@ -1347,11 +1782,10 @@ fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
         __IC_VARGS => (len.max(0) as usize, 1),
         IC_STORE => (2, 0),
         // unary
-        IC_NEG | IC_POS | IC_LNOT | IC_BNOT | IC_TO_I64 | IC_TO_F64 | IC_TO_BOOL
-        | IC_TYPECAST | IC_SQRT | IC_SQR | IC_SQR_I64 | IC_SQR_U64 | IC_ABS
-        | IC_SIGN_I64 | IC_SIN | IC_COS | IC_TAN | IC_ATAN | IC_DEREF
-        | IC_ADDR_OF | IC_POST_INC | IC_POST_DEC | IC_PRE_INC | IC_PRE_DEC
-        | IC_LOAD | IC_FS | IC_GS => (1, 1),
+        IC_NEG | IC_POS | IC_LNOT | IC_BNOT | IC_TO_I64 | IC_TO_F64 | IC_TO_BOOL | IC_TYPECAST
+        | IC_SQRT | IC_SQR | IC_SQR_I64 | IC_SQR_U64 | IC_ABS | IC_SIGN_I64 | IC_SIN | IC_COS
+        | IC_TAN | IC_ATAN | IC_DEREF | IC_ADDR_OF | IC_POST_INC | IC_POST_DEC | IC_PRE_INC
+        | IC_PRE_DEC | IC_LOAD | IC_FS | IC_GS => (1, 1),
         // binary
         _ => (2, 1),
     }
@@ -1372,19 +1806,40 @@ unsafe fn compile_impl(
         is_aot: 0,
     };
     CL_GetFuncInfo(cc, &mut info);
-    // One FFI call snapshots the whole compile unit.  The returned array is
-    // borrowed scratch owned by the bridge, valid until the next build on this
-    // thread (compile_impl is guarded against reentry).
+    // One FFI call borrows the compiler's CIRArray for this compile: no node
+    // snapshot, no translation.  The chunk table and order list stay valid
+    // until the next build on this thread (compile_impl is guarded against
+    // reentry).
     let flat_arr = unsafe { CL_IrArrayBuild(cc) };
-    if flat_arr.nodes.is_null() || flat_arr.n <= 0 {
-        return Err("flat IR snapshot empty".into());
+    if flat_arr.order.is_null() || flat_arr.n_order <= 0 || flat_arr.chunks.is_null() {
+        return Err("IR view empty".into());
     }
-    let flat = unsafe { std::slice::from_raw_parts(flat_arr.nodes, flat_arr.n as usize) };
+    let flat = Ir::from_arr(&flat_arr);
+    // AIWN: statement/expression compiles have no `cur_fun` and no AOT
+    // function name.  Give their debug lines a stable `__stmt_<line>` label;
+    // this is display-only and never enters the inliner or the generated code.
+    let mut stmt_line = 0i64;
+    for i in 1..flat.len() {
+        let l = flat[i].line as i64;
+        if l > 0 && (stmt_line == 0 || l < stmt_line) {
+            stmt_line = l;
+        }
+    }
+    let cname0 = cstr(CL_CurFuncName(cc));
+    let cname0 = if cname0.is_empty() {
+        cstr(CL_AotFunName(cc))
+    } else {
+        cname0
+    };
+    let display_name = if cname0.is_empty() {
+        format!("__stmt_{}", stmt_line)
+    } else {
+        cname0.clone()
+    };
     if cl_debug() {
-        let fnm = cstr(CL_CurFuncName(cc));
         eprintln!(
             "CL compile aot={} fun='{}' argc={}",
-            info.is_aot, fnm, info.param_count
+            info.is_aot, display_name, info.param_count
         );
     }
 
@@ -1404,34 +1859,36 @@ unsafe fn compile_impl(
     // PINNED_R15_ID.  Such functions use a separate ISA with enable_pinned_reg
     // so R15 is reserved and get/set_pinned_reg are legal; normal functions
     // keep the stock ISA with R15 fully allocatable.
-    let has_pinned = flat.iter().any(|n| {
-        (n.op == IC_IREG || n.op == IC_FREG) && n.integer as i64 == PINNED_R15_ID
-    }) || flat.iter().any(|n| n.op == IC_FS || n.op == IC_GS)
-      || flat.iter().any(|n| {
-          // Fs/Gs can also be lowered as calls to CL_FsLoad/CL_GsLoad imports.
-          if n.misc.is_null() || n.op != IC_RELOC {
-              return false;
-          }
-          let nm = cstr_bytes(unsafe { CL_RelocName(n.misc as *mut CCodeMisc) });
-          nm == b"CL_FsLoad" || nm == b"CL_GsLoad"
-      });
+    let mut has_pinned = false;
     // Collect distinct physical GPRs used by `reg Rn` proxy vars.  Each gets a
     // frame slot plus sync in the inline-asm blob prologue/epilogue.
     let mut regvar_regs: Vec<u8> = Vec::new();
-    for n in flat.iter() {
+    for i in 1..flat.len() {
+        let n = &flat[i];
         if n.op == IC_IREG || n.op == IC_FREG {
+            if n.integer as i64 == PINNED_R15_ID {
+                has_pinned = true;
+            }
             if let Some(r) = regvar_reg(n.integer as i64) {
                 if !regvar_regs.contains(&r) {
                     regvar_regs.push(r);
                 }
             }
+        } else if n.op == IC_FS || n.op == IC_GS {
+            has_pinned = true;
         }
     }
     regvar_regs.sort_unstable();
     // Build a 16-bit pin mask: reg vars + R15 for Fs/Gs and legacy reg R15.
     let mut pin_mask: u16 = 0;
-    for &r in &regvar_regs { if r < 16 { pin_mask |= 1u16 << r; } }
-    if has_pinned { pin_mask |= 1u16 << 15; }
+    for &r in &regvar_regs {
+        if r < 16 {
+            pin_mask |= 1u16 << r;
+        }
+    }
+    if has_pinned {
+        pin_mask |= 1u16 << 15;
+    }
 
     // `has_cur_fun != 0` identifies the C frontend (`c/`): this is the
     // bootstrap-only compiler that builds HCRT2.BIN, not the self-hosted
@@ -1451,14 +1908,24 @@ unsafe fn compile_impl(
     } else {
         let mut fb = settings::builder();
         fb.set("is_pic", "false").map_err(|e| e.to_string())?;
-        fb.set("opt_level", opt_level_string(want_opt)).map_err(|e| e.to_string())?;
-        fb.set("preserve_frame_pointers", "true").map_err(|e| e.to_string())?;
-        fb.set("enable_verifier", if want_verify { "true" } else { "false" })
+        fb.set("opt_level", opt_level_string(want_opt))
             .map_err(|e| e.to_string())?;
-        fb.set("enable_pinned_reg", if pin_mask != 0 { "true" } else { "false" })
+        fb.set("preserve_frame_pointers", "true")
             .map_err(|e| e.to_string())?;
-        fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string()).map_err(|e| e.to_string())?;
-        fb.set("pinned_gpr_hi", &((pin_mask >> 8) as u8).to_string()).map_err(|e| e.to_string())?;
+        fb.set(
+            "enable_verifier",
+            if want_verify { "true" } else { "false" },
+        )
+        .map_err(|e| e.to_string())?;
+        fb.set(
+            "enable_pinned_reg",
+            if pin_mask != 0 { "true" } else { "false" },
+        )
+        .map_err(|e| e.to_string())?;
+        fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
+            .map_err(|e| e.to_string())?;
+        fb.set("pinned_gpr_hi", &((pin_mask >> 8) as u8).to_string())
+            .map_err(|e| e.to_string())?;
         // These never help the HolyC runtime: no unwind tables are consumed,
         // and all code lives in a trusted in-process code heap.  Disable them
         // for every compile, including the self-hosted HCRT code generator.
@@ -1470,24 +1937,84 @@ unsafe fn compile_impl(
         if bootstrap_c {
             // Only the throwaway stage-0 C compiler favours compile speed
             // over code quality; HCRT codegen keeps the backtracking allocator.
-            fb.set("regalloc_algorithm", "single_pass").map_err(|e| e.to_string())?;
+            fb.set("regalloc_algorithm", "single_pass")
+                .map_err(|e| e.to_string())?;
         }
         let i: Arc<dyn cranelift_codegen::isa::TargetIsa> = native_builder()
             .map_err(|e| e.to_string())?
-            .finish(settings::Flags::new(fb)).map_err(|e| e.to_string())?;
+            .finish(settings::Flags::new(fb))
+            .map_err(|e| e.to_string())?;
         state.isa_map.insert(isa_key, i.clone());
         i
     };
     let call_conv = isa.default_call_conv();
+    check_target_abi(call_conv);
     let ctx = &mut state.ctx;
     ctx.clear();
     let fbctx = &mut state.fbctx;
     let ctrl_plane = &mut state.ctrl;
+    // AIWN: keep F64 frame locals/parameters in XMM registers.  The HolyC IR
+    // addresses every scalar local as `FRAME(off)`; a bitcast to i64 followed
+    // by a store/load and a bitcast back used to force a GPR<->XMM `movq`
+    // round trip.  Map each purely-F64 frame slot to an SSA F64 Variable
+    // instead.  Slots that are also referenced with another raw type stay in
+    // memory (the inline-asm / address-taken escape paths are handled below).
+    let mut f64_frame_offsets: Vec<i64> = Vec::new();
+    {
+        let mut bad: HashSet<i64> = HashSet::new();
+        for i in 0..flat.len() {
+            let nd = &flat[i];
+            if nd.op == IC_BASE_PTR {
+                let off = nd.integer as i64;
+                if Backend::is_f64(nd.raw) {
+                    if !f64_frame_offsets.contains(&off) && !bad.contains(&off) {
+                        f64_frame_offsets.push(off);
+                    }
+                } else {
+                    bad.insert(off);
+                    f64_frame_offsets.retain(|&o| o != off);
+                }
+            }
+        }
+        f64_frame_offsets.sort_unstable();
+    }
+
+    // AIWN: type the function by its *declared* signature, not by the uniform
+    // I64 HolyC IR.  F64 parameters live in XMM registers under the host ABI;
+    // an F64 result is returned in XMM0 in addition to the I64 bits in RAX.
+    let fun_name = cstr(CL_CurFuncName(cc));
+    let fun_name = if fun_name.is_empty() {
+        cstr(CL_AotFunName(cc))
+    } else {
+        fun_name
+    };
+    let mut declared_args = declared_sig(fun_name.as_bytes());
+    if declared_args.len() < info.param_count.max(0) as usize {
+        let ir_args = ir_declared(&flat, cc, &info);
+        if declared_args.is_empty() {
+            declared_args = ir_args;
+        } else {
+            while declared_args.len() < ir_args.len() {
+                declared_args.push(ir_args[declared_args.len()]);
+            }
+        }
+    }
+    // AIWN: publish the I64 result bits in XMM0 for EVERY generated function
+    // (see `Backend::ret_f64`).  The second result is harmless for I64 callers.
+    let ret_f64 = true;
     let mut sig = Signature::new(call_conv);
-    for _ in 0..info.param_count {
-        sig.params.push(AbiParam::new(types::I64));
+    for i in 0..info.param_count {
+        let raw = declared_args.get(i as usize).copied().unwrap_or(RT_I64I);
+        sig.params.push(AbiParam::new(if Backend::is_f64(raw) {
+            types::F64
+        } else {
+            types::I64
+        }));
     }
     sig.returns.push(AbiParam::new(types::I64));
+    if ret_f64 {
+        sig.returns.push(AbiParam::new(types::F64));
+    }
     ctx.func.signature = sig;
 
     // Determine the exact negative-offset span addressed through the frame
@@ -1515,7 +2042,7 @@ unsafe fn compile_impl(
                     break;
                 }
                 // __IC_ARG destination is the preceding node in execution order.
-                let dest0 = if argn0 > 1 { argn0 - 1 } else { CL_NODE_NONE };
+                let dest0 = flat.prev_exec(argn0);
                 if dest0 != CL_NODE_NONE {
                     let dn0 = &flat[dest0 as usize];
                     if dn0.op == IC_BASE_PTR {
@@ -1537,13 +2064,13 @@ unsafe fn compile_impl(
     let regvar_bytes = 16u32 * regvar_regs.len() as u32;
     let frame_bytes =
         (((info.frame_size.max(0) as u32) + neg_span + 16 + regvar_bytes + 15) & !15).max(16);
-    let frame_slot = ctx.func.create_sized_stack_slot(
-        cranelift_codegen::ir::StackSlotData::new(
+    let frame_slot = ctx
+        .func
+        .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
             cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
             frame_bytes,
             4,
-        ),
-    );
+        ));
 
     // HolyC treats every register used as a `reg Rn` variable as callee-saved:
     // stock saves the incoming value in the prologue and restores it before
@@ -1552,9 +2079,17 @@ unsafe fn compile_impl(
     // borrowing ctx.func with the FunctionBuilder.
     let pin_slots: Vec<(StackSlot, u8)> = (0u8..16)
         .filter(|&idx| idx != 4 && idx != 5 && (pin_mask & (1u16 << idx)) != 0)
-        .map(|idx| (ctx.func.create_sized_stack_slot(
-            cranelift_codegen::ir::StackSlotData::new(
-                cranelift_codegen::ir::StackSlotKind::ExplicitSlot, 8, 3)), idx))
+        .map(|idx| {
+            (
+                ctx.func
+                    .create_sized_stack_slot(cranelift_codegen::ir::StackSlotData::new(
+                        cranelift_codegen::ir::StackSlotKind::ExplicitSlot,
+                        8,
+                        3,
+                    )),
+                idx,
+            )
+        })
         .collect();
 
     let mut b = FunctionBuilder::new(&mut ctx.func, fbctx);
@@ -1568,7 +2103,6 @@ unsafe fn compile_impl(
     let sub_ret = b.declare_var(types::I64);
     let zero = b.ins().iconst(types::I64, 0);
     b.def_var(sub_ret, zero);
-
     let mut be = Backend {
         cc,
         strings_on_heap: info.strings_on_heap != 0,
@@ -1578,6 +2112,8 @@ unsafe fn compile_impl(
         label_blocks: HashMap::new(),
         ireg_vars: HashMap::new(),
         freg_vars: HashMap::new(),
+        f64_frame_vars: HashMap::new(),
+        f64_frame_escaped: HashSet::new(),
         data: Vec::new(),
         data_by_name: HashMap::new(),
         str_syms: HashMap::new(),
@@ -1597,19 +2133,41 @@ unsafe fn compile_impl(
         jmp_tables: Vec::new(),
         call_targets: HashMap::new(),
         call_names: HashMap::new(),
+        inline_call_seq: 0,
         saved_pinned: Vec::new(),
         regvar_regs,
         regvar_off_base: 16 + neg_span as i64,
         asm_relocs: Vec::new(),
         asm_frame_delta: 0,
         call_conv,
+        ret_f64,
+        declared: HashMap::new(),
+        f64_of_bits: HashMap::new(),
+        cimport_addr: HashMap::new(),
+        arg_raw_addr: HashMap::new(),
     };
+
+    // AIWN: declare every F64 frame slot at the entry block so `use_var` is
+    // dominated in loops and on every branch.  Cranelift's regalloc keeps
+    // these in XMM registers; the frame slot is only used if the address
+    // escapes (see IC_ADDR_OF / inline-asm frame relocs).
+    if !f64_frame_offsets.is_empty() {
+        let fzero = b.ins().f64const(0.0);
+        for &off in &f64_frame_offsets {
+            let v = b.declare_var(types::F64);
+            b.def_var(v, fzero);
+            be.f64_frame_vars.insert(off, v);
+        }
+    }
 
     // Save the incoming values of all pinned callee-saved GPRs.
     for &(slot, idx) in &pin_slots {
         let addr = b.ins().stack_addr(types::I64, slot, 0);
-        let v = if idx == 15 { b.ins().get_pinned_reg(types::I64) }
-                else { b.ins().get_pinned_reg_n(types::I64, idx as i64) };
+        let v = if idx == 15 {
+            b.ins().get_pinned_reg(types::I64)
+        } else {
+            b.ins().get_pinned_reg_n(types::I64, idx as i64)
+        };
         b.ins().store(MemFlagsData::new(), v, addr, 0);
     }
     be.saved_pinned = pin_slots;
@@ -1620,7 +2178,8 @@ unsafe fn compile_impl(
     {
         let mut ids_i: Vec<i64> = Vec::new();
         let mut ids_f: Vec<i64> = Vec::new();
-        for nd in flat {
+        for i in 0..flat.len() {
+            let nd = &flat[i];
             let id = nd.integer as i64;
             match nd.op {
                 IC_IREG if !ids_i.contains(&id) => ids_i.push(id),
@@ -1653,8 +2212,27 @@ unsafe fn compile_impl(
                 2 => be.freg_lvalue(&mut b, off, raw, 0),
                 _ => return Err(format!("bad member slot kind {} for arg {}", kind, i)),
             };
-            let p = params[i as usize];
-            be.store_lvalue(&mut b, &dest, raw, p)?;
+            let mut p = params[i as usize];
+            // AIWN: an F64 parameter arrives in an XMM register.  Keep it in
+            // the SSA F64 variable for its frame slot instead of bitcasting
+            // to I64 and storing it to memory (a GPR round trip).
+            let pf = if b.func.dfg.value_type(p) == types::F64 {
+                Some(p)
+            } else {
+                None
+            };
+            if let Some(f) = pf {
+                p = be.from_f64(&mut b, f);
+            }
+            let ssa = match kind {
+                0 => be.f64_frame_vars.get(&off).copied(),
+                _ => None,
+            };
+            if let (Some(f), Some(v)) = (pf, ssa) {
+                b.def_var(v, f);
+            } else {
+                be.store_lvalue(&mut b, &dest, raw, p)?;
+            }
             if info.is_vargs != 0 && i == info.param_count - 1 {
                 // Last member is argv: remember it for IC_GET_VARGS_PTR.
                 let s = scratch_slot(&mut b, 8);
@@ -1669,7 +2247,10 @@ unsafe fn compile_impl(
         // in execution order.
         let n = CL_ProArgCount(cc);
         if n != info.param_count {
-            return Err(format!("prologue arg mismatch {} vs {}", n, info.param_count));
+            return Err(format!(
+                "prologue arg mismatch {} vs {}",
+                n, info.param_count
+            ));
         }
         for i in 0..n {
             let argi = CL_ProArgIndex(cc, i);
@@ -1677,37 +2258,59 @@ unsafe fn compile_impl(
                 return Err("prologue arg dest missing".into());
             }
             // destination is the preceding node in execution order
-            let dest = if argi > 1 { argi - 1 } else { CL_NODE_NONE };
+            let dest = flat.prev_exec(argi);
             if dest == CL_NODE_NONE {
                 return Err("prologue arg dest out of range".into());
             }
             let dn = &flat[dest as usize];
             let dt = dn.op;
-            let raw = dn.raw_type;
+            let raw = dn.raw;
             let dest = match dt {
                 IC_BASE_PTR => Val::lvalue(be.frame_addr(&mut b, dn.integer as i64), raw, 0),
                 IC_IREG => be.ireg_lvalue(&mut b, dn.integer as i64, raw, 0),
                 IC_FREG => be.freg_lvalue(&mut b, dn.integer as i64, raw, 0),
                 _ => return Err(format!("unsupported prologue dest type {}", dt)),
             };
-            let p = params[i as usize];
+            let mut p = params[i as usize];
+            let pf = if b.func.dfg.value_type(p) == types::F64 {
+                Some(p)
+            } else {
+                None
+            };
+            if let Some(f) = pf {
+                p = be.from_f64(&mut b, f);
+            }
+            // AIWN: keep an F64 parameter in its frame slot's SSA variable.
+            let ssa = if dt == IC_BASE_PTR {
+                be.f64_frame_vars.get(&(dn.integer as i64)).copied()
+            } else {
+                None
+            };
+            let ssa_done = if let (Some(f), Some(v)) = (pf, ssa) {
+                b.def_var(v, f);
+                true
+            } else {
+                false
+            };
             if flat[argi as usize].op == IC_GET_VARGS_PTR {
                 let s = scratch_slot(&mut b, 8);
                 let a = b.ins().stack_addr(types::I64, s, 0);
                 b.ins().store(MemFlagsData::new(), p, a, 0);
                 be.argv_slot = Some(s);
             }
-            be.store_lvalue(&mut b, &dest, raw, p)?;
+            if !ssa_done {
+                be.store_lvalue(&mut b, &dest, raw, p)?;
+            }
         }
     }
 
-    // The snapshot is built by CL_IrArrayBuild in EXECUTION order (the CIR
-    // frontends emit into a dense order[] array).  Iterate forward; no .rev().
+    // CIRArray.order is the backend's execution-order node list; walk it
+    // forward, skipping tombstoned slots exactly as the old snapshot did.
     let mut nodes: Vec<u32> = Vec::new();
-    let mut walk = flat[0].next;
-    while walk != CL_NODE_NONE && walk != 0 {
-        nodes.push(walk);
-        walk = flat[walk as usize].next;
+    for e in 1..flat.len() as u32 {
+        if flat.order[e as usize] != 0 {
+            nodes.push(e);
+        }
     }
     // FAST PATH: ~5000 of the 27k bootstrap compiles are a single IC_NOP
     // statement, which can only return 0.  Skip Cranelift entirely but
@@ -1777,7 +2380,7 @@ unsafe fn compile_impl(
     let mut label_last: HashMap<usize, usize> = HashMap::new();
     for (idx, &r) in nodes.iter().enumerate() {
         if flat[r as usize].op == IC_LABEL {
-            label_last.insert(flat[r as usize].misc as usize, idx);
+            label_last.insert(flat[r as usize].misc() as usize, idx);
         }
     }
     let mut sc_pending: HashMap<usize, (usize, i32)> = HashMap::new();
@@ -1811,12 +2414,16 @@ unsafe fn compile_impl(
     for &r in nodes.iter() {
         let ty = flat[r as usize].op;
         if ty == IC_LT || ty == IC_GT || ty == IC_LE || ty == IC_GE {
-            let nx = if r > 1 { r - 1 } else { CL_NODE_NONE };
-            let nxt = if nx == CL_NODE_NONE { CL_NODE_NONE } else { flat[nx as usize].fwd };
+            let nx = flat.prev_exec(r);
+            let nxt = if nx == CL_NODE_NONE {
+                CL_NODE_NONE
+            } else {
+                flat.link(flat[nx as usize].fwd)
+            };
             if nxt != CL_NODE_NONE {
                 let nt = flat[nxt as usize].op;
                 if nt == IC_LT || nt == IC_GT || nt == IC_LE || nt == IC_GE {
-                    let a1 = flat[r as usize].arg1;
+                    let a1 = flat.link(flat[r as usize].arg1);
                     if a1 != CL_NODE_NONE {
                         chain_links.insert(a1);
                     }
@@ -1882,7 +2489,9 @@ unsafe fn compile_impl(
                 b.ins().brif(c, skip_blk, &[], rhs_blk, &[]);
             }
             b.switch_to_block(skip_blk);
-            let sv = b.ins().iconst(types::I64, if kind == IC_AND_AND { 0 } else { 1 });
+            let sv = b
+                .ins()
+                .iconst(types::I64, if kind == IC_AND_AND { 0 } else { 1 });
             b.ins().jump(after, &[BlockArg::Value(sv)]);
             b.switch_to_block(rhs_blk);
             cur_block = rhs_blk;
@@ -1892,7 +2501,7 @@ unsafe fn compile_impl(
             // fall through and lower the first RHS node
         }
         if ty == IC_LABEL {
-            let m = nd.misc as *mut CCodeMisc;
+            let m = nd.misc() as *mut CCodeMisc;
             // One CCodeMisc can carry *several* IC_LABEL nodes: a `switch` with
             // a repeated `default:` (HolyC allows it and `PrsSwitch` only warns
             // -- "Repeat default in switch!") emits an IC_LABEL for each
@@ -1933,7 +2542,7 @@ unsafe fn compile_impl(
         match ty {
             IC_NOP | __IC_SET_FRAME_SIZE | __IC_ARG | IC_SUB_PROLOG | IC_LOCK => {}
             __IC_SET_STATIC_DATA => {
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 if be.statics_idx == usize::MAX {
                     return Err("__IC_SET_STATIC_DATA without statics area".into());
                 }
@@ -1959,7 +2568,7 @@ unsafe fn compile_impl(
                 // pattern* instead of using the double.  Likewise an IC_I64
                 // that got folded in an F64 context is demoted here so the
                 // backend never bitcasts an integer as a double.
-                let raw = nd.raw_type;
+                let raw = nd.raw;
                 let raw = if raw == RT_F64 { RT_I64I } else { raw };
                 let ip = nd.integer as i64;
                 let v = b.ins().iconst(types::I64, ip);
@@ -1975,15 +2584,16 @@ unsafe fn compile_impl(
                 }
             }
             IC_F64 => {
-                stack.push(Val::rvalue(
-                    b.ins().iconst(types::I64, nd.integer as i64),
-                    RT_F64,
-                    node,
-                ));
+                // AIWN: materialise F64 literals in XMM directly.  The I64
+                // alias is kept for HolyC bit-reinterpretation casts, but
+                // `to_f64` reuses this F64 value instead of a vmovq round trip.
+                let f = b.ins().f64const(f64::from_bits(nd.integer));
+                let bits = be.from_f64(&mut b, f);
+                stack.push(Val::rvalue(bits, RT_F64, node));
             }
             IC_STR => {
-                let m = nd.misc as *mut CCodeMisc;
-                let raw = nd.raw_type;
+                let m = nd.misc() as *mut CCodeMisc;
+                let raw = nd.raw;
                 if be.strings_on_heap {
                     let p = CL_MiscStr(m) as i64;
                     CL_MiscStealStr(m);
@@ -2005,18 +2615,19 @@ unsafe fn compile_impl(
                 }
             }
             IC_BASE_PTR => {
-                let addr = be.frame_addr(&mut b, nd.integer as i64);
-                stack.push(Val::lvalue(addr, nd.raw_type, node));
+                let off = nd.integer as i64;
+                let addr = be.frame_addr(&mut b, off);
+                stack.push(Val::frame_lvalue(addr, nd.raw, node, off));
             }
             IC_IREG => {
-                stack.push(be.ireg_lvalue(&mut b, nd.integer as i64, nd.raw_type, node));
+                stack.push(be.ireg_lvalue(&mut b, nd.integer as i64, nd.raw, node));
             }
             IC_FREG => {
-                stack.push(be.freg_lvalue(&mut b, nd.integer as i64, nd.raw_type, node));
+                stack.push(be.freg_lvalue(&mut b, nd.integer as i64, nd.raw, node));
             }
             IC_STATIC => {
                 let addr = b.ins().iconst(types::I64, nd.integer as i64);
-                stack.push(Val::lvalue(addr, nd.raw_type, node));
+                stack.push(Val::lvalue(addr, nd.raw, node));
             }
             __IC_STATIC_REF => {
                 let name = be
@@ -2031,10 +2642,10 @@ unsafe fn compile_impl(
                     let o = b.ins().iconst(types::I64, off);
                     b.ins().iadd(base, o)
                 };
-                stack.push(Val::lvalue(addr, nd.raw_type, node));
+                stack.push(Val::lvalue(addr, nd.raw, node));
             }
             IC_GLOBAL => {
-                let g = nd.global as *mut CHashGlblVar;
+                let g = nd.misc() as *mut CHashGlblVar;
                 let kind = CL_GlobalKind(g);
                 match kind {
                     1 => {
@@ -2064,7 +2675,12 @@ unsafe fn compile_impl(
                     }
                     2 => {
                         if cl_debug() {
-                            eprintln!("GLBL-JIT name={:?} addr={:p} raw={}", cstr(CL_GlobalName(g)), CL_GlobalPtr(g), CL_GlobalRawType(g));
+                            eprintln!(
+                                "GLBL-JIT name={:?} addr={:p} raw={}",
+                                cstr(CL_GlobalName(g)),
+                                CL_GlobalPtr(g),
+                                CL_GlobalRawType(g)
+                            );
                         }
                         if be.is_aot {
                             let m = CL_GlobalRelocMisc(cc, g);
@@ -2088,16 +2704,18 @@ unsafe fn compile_impl(
                 }
             }
             IC_RELOC => {
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 if !be.is_aot {
                     // JIT: mirror the stock backend — a symbol that is
                     // already defined gets its absolute address embedded
                     // directly; only undefined symbols (forward refs) use
                     // the patchable slot + CHashImport mechanism.
-                    let raw = cstr_bytes(CL_RelocName(nd.misc as *mut CCodeMisc));
+                    let raw = cstr_bytes(CL_RelocName(nd.misc() as *mut CCodeMisc));
                     if cl_debug() {
                         let nm = cp437_to_utf8(raw);
-                        let p0 = if raw.is_empty() { None } else {
+                        let p0 = if raw.is_empty() {
+                            None
+                        } else {
                             let cs0 = std::ffi::CString::new(raw).unwrap();
                             Some(unsafe { CL_SymValByName(cs0.as_ptr()) })
                         };
@@ -2108,8 +2726,7 @@ unsafe fn compile_impl(
                         let p = unsafe { CL_SymValByName(cs.as_ptr()) };
                         if !p.is_null() {
                             let v = b.ins().iconst(types::I64, p as i64);
-                            let mut val = Val::rvalue(v, nd.raw_type, node);
-                            val.reloc_tag = reloc_tag(raw);
+                            let mut val = Val::rvalue(v, nd.raw, node);
                             stack.push(val);
                             continue;
                         }
@@ -2118,13 +2735,12 @@ unsafe fn compile_impl(
                 let name = be.reloc_symbol(m)?;
                 let slot = be.data_symbol(&mut b, &name);
                 let v = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
-                let mut val = Val::rvalue(v, nd.raw_type, node);
-                val.reloc_tag = reloc_tag(cstr_bytes(CL_RelocName(nd.misc as *mut CCodeMisc)));
+                let mut val = Val::rvalue(v, nd.raw, node);
                 stack.push(val);
             }
             IC_DEREF => {
                 let mut src = stack.pop().ok_or("deref underflow")?;
-                if nd.raw_type == RT_FUNC {
+                if nd.raw == RT_FUNC {
                     // Dereferencing a function pointer does not load code when
                     // the operand is storage for the pointer (e.g. `*fp`).
                     // An rvalue address, on the other hand, is the storage
@@ -2142,8 +2758,8 @@ unsafe fn compile_impl(
                             chain_hi: None,
                             chain_hi_raw: 0,
                             chain_bool: None,
+                            frame_off: src.frame_off,
                             known_addr: src.known_addr,
-                            reloc_tag: src.reloc_tag,
                         });
                     } else {
                         let a = be.ensure_bits(&mut b, &mut src);
@@ -2164,21 +2780,29 @@ unsafe fn compile_impl(
                     let src_nd = &flat[src.origin as usize];
                     if src_nd.op == IC_F64 {
                         let f = f64::from_bits(src_nd.integer);
-                        if f.is_finite() && f >= 65536.0 && f < 140737488355328.0 && f == f.trunc() {
+                        if f.is_finite() && f >= 65536.0 && f < 140737488355328.0 && f == f.trunc()
+                        {
                             let addr = f as i64;
                             stack.push(Val::lvalue(
                                 b.ins().iconst(types::I64, addr),
-                                nd.raw_type,
+                                nd.raw,
                                 node,
                             ));
                             continue;
                         }
                     }
-                    stack.push(Val::lvalue(ptr, nd.raw_type, node));
+                    stack.push(Val::lvalue(ptr, nd.raw, node));
                 }
             }
             IC_ADDR_OF => {
                 let src = stack.pop().ok_or("addr_of underflow")?;
+                // AIWN: exposing the address of a local forces its F64 frame
+                // slots back into memory; later stores mirror both copies.
+                // A struct's fields have different offsets from `&struct`, so
+                // escape the whole function's F64 frame state conservatively.
+                if src.frame_off.is_some() {
+                    be.f64_frame_escape_all(&mut b);
+                }
                 // A pinned reg var has no machine address, but it keeps a
                 // shadow stack slot (written on every def) so `&i` works.
                 let bits = if let Some(a) = src.addr {
@@ -2188,25 +2812,28 @@ unsafe fn compile_impl(
                 } else {
                     src.bits.ok_or("addr_of of value without address")?
                 };
-                stack.push(Val::rvalue(bits, nd.raw_type, node));
+                stack.push(Val::rvalue(bits, nd.raw, node));
             }
             IC_COMMA => {
                 let mut right = stack.pop().ok_or("comma underflow")?;
                 let _left = stack.pop().ok_or("comma underflow")?;
                 let bits = be.ensure_bits(&mut b, &mut right);
-                stack.push(Val::rvalue(bits, nd.raw_type, node));
+                stack.push(Val::rvalue(bits, nd.raw, node));
             }
-            IC_EQ | IC_ADD_EQ | IC_SUB_EQ | IC_MUL_EQ | IC_DIV_EQ | IC_LSH_EQ
-            | IC_RSH_EQ | IC_AND_EQ | IC_OR_EQ | IC_XOR_EQ | IC_MOD_EQ => {
+            IC_EQ | IC_ADD_EQ | IC_SUB_EQ | IC_MUL_EQ | IC_DIV_EQ | IC_LSH_EQ | IC_RSH_EQ
+            | IC_AND_EQ | IC_OR_EQ | IC_XOR_EQ | IC_MOD_EQ => {
                 let mut right = stack.pop().ok_or("assign underflow rhs")?;
                 let mut lhs = stack.pop().ok_or("assign underflow lhs")?;
-                if lhs.addr.is_none() && lhs.bits.is_none() && lhs.var.is_none()
-                    && lhs.pinned.is_none() {
+                if lhs.addr.is_none()
+                    && lhs.bits.is_none()
+                    && lhs.var.is_none()
+                    && lhs.pinned.is_none()
+                {
                     return Err(format!(
                         "assignment to non-lvalue in {} (node type {}, raw {}, line {}, addr_of_prev={})",
                         cstr(CL_CurFuncName(cc)),
                         flat[lhs.origin as usize].op,
-                        flat[lhs.origin as usize].raw_type,
+                        flat[lhs.origin as usize].raw,
                         flat[lhs.origin as usize].line,
                         lhs.bits.is_some()
                     ));
@@ -2232,65 +2859,83 @@ unsafe fn compile_impl(
                     }
                     be.store_lvalue(&mut b, &lhs, lhs_raw, rbits)?;
                 } else {
-                match lhs.addr {
-                    Some(addr) => {
-                        if ty != IC_EQ
-                            && nd.flags & ICF_LOCK_EXPR != 0
-                            && !Backend::is_f64(lhs_raw)
-                        {
-                            // `lock glbl += x`: single atomic RMW.  Only the
-                            // bit/logical/add ops have a LOCK-prefixed form.
-                            use cranelift_codegen::ir::AtomicRmwOp;
-                            let op = match ty {
-                                IC_ADD_EQ => Some(AtomicRmwOp::Add),
-                                IC_SUB_EQ => Some(AtomicRmwOp::Sub),
-                                IC_AND_EQ => Some(AtomicRmwOp::And),
-                                IC_OR_EQ => Some(AtomicRmwOp::Or),
-                                IC_XOR_EQ => Some(AtomicRmwOp::Xor),
-                                _ => None,
-                            };
-                            if let Some(op) = op {
-                                let prev64 = atomic_rmw_widen(&mut b, lhs_raw, addr, op, rbits);
-                                // The expression value of `a op= b` is the
-                                // new value, i.e. prev op rbits.
-                                rbits = match ty {
-                                    IC_ADD_EQ => b.ins().iadd(prev64, rbits),
-                                    IC_SUB_EQ => b.ins().isub(prev64, rbits),
-                                    IC_AND_EQ => b.ins().band(prev64, rbits),
-                                    IC_OR_EQ => b.ins().bor(prev64, rbits),
-                                    _ => b.ins().bxor(prev64, rbits),
+                    match lhs.addr {
+                        Some(addr) => {
+                            if ty != IC_EQ
+                                && nd.flags & ICF_LOCK_EXPR != 0
+                                && !Backend::is_f64(lhs_raw)
+                            {
+                                // `lock glbl += x`: single atomic RMW.  Only the
+                                // bit/logical/add ops have a LOCK-prefixed form.
+                                use cranelift_codegen::ir::AtomicRmwOp;
+                                let op = match ty {
+                                    IC_ADD_EQ => Some(AtomicRmwOp::Add),
+                                    IC_SUB_EQ => Some(AtomicRmwOp::Sub),
+                                    IC_AND_EQ => Some(AtomicRmwOp::And),
+                                    IC_OR_EQ => Some(AtomicRmwOp::Or),
+                                    IC_XOR_EQ => Some(AtomicRmwOp::Xor),
+                                    _ => None,
                                 };
-                                stack.push(Val::rvalue(rbits, lhs_raw, node));
-                                continue;
+                                if let Some(op) = op {
+                                    let prev64 = atomic_rmw_widen(&mut b, lhs_raw, addr, op, rbits);
+                                    // The expression value of `a op= b` is the
+                                    // new value, i.e. prev op rbits.
+                                    rbits = match ty {
+                                        IC_ADD_EQ => b.ins().iadd(prev64, rbits),
+                                        IC_SUB_EQ => b.ins().isub(prev64, rbits),
+                                        IC_AND_EQ => b.ins().band(prev64, rbits),
+                                        IC_OR_EQ => b.ins().bor(prev64, rbits),
+                                        _ => b.ins().bxor(prev64, rbits),
+                                    };
+                                    stack.push(Val::rvalue(rbits, lhs_raw, node));
+                                    continue;
+                                }
+                            }
+                            if ty != IC_EQ {
+                                // AIWN: an F64 frame local is read from its XMM
+                                // SSA variable; only escaped slots read memory.
+                                let old = if Backend::is_f64(lhs_raw) && lhs.frame_off.is_some() {
+                                    be.ensure_bits(&mut b, &mut lhs)
+                                } else {
+                                    be.load_from(&mut b, addr, lhs_raw)
+                                };
+                                rbits =
+                                    be.compound_rhs(&mut b, ty, old, lhs_raw, rbits, right.raw)?;
+                            }
+                            // AIWN: keep the SSA/XMM value current; mirror to the
+                            // frame slot only when the address escaped.
+                            let ssa = if Backend::is_f64(lhs_raw) {
+                                lhs.frame_off
+                                    .map(|off| be.f64_frame_store(&mut b, off, rbits))
+                                    .unwrap_or(false)
+                            } else {
+                                false
+                            };
+                            if !ssa {
+                                be.store_to(&mut b, addr, lhs_raw, rbits);
                             }
                         }
-                        if ty != IC_EQ {
-                            // compound: load old value boxed from address
-                            let old = be.load_from(&mut b, addr, lhs_raw);
-                            rbits = be.compound_rhs(&mut b, ty, old, lhs_raw, rbits, right.raw)?;
-                        }
-                        be.store_to(&mut b, addr, lhs_raw, rbits);
-                    }
-                    None => {
-                        //
-                        // Assignment to something that is not an lvalue.
-                        // Stock's `ic_eq` falls through to
-                        // `__OptPassFinal(next)` + `ICMov(&next->res, ...)`,
-                        // i.e. the "store" is a register-to-register move (a
-                        // no-op), and `__SexyAssignOp`'s `default:` does the
-                        // same after computing `lhs op rhs`.  So the store is
-                        // discarded and the expression's value is the computed
-                        // result.  This is reachable from perfectly ordinary
-                        // HolyC: `=` is right-associative and `&&` binds
-                        // tighter, so `A && b = c` parses as `(A && b) = c` --
-                        // TempleCraft.HC:1201 is exactly that inside an `if`.
-                        //
-                        if ty != IC_EQ {
-                            let old = be.ensure_bits(&mut b, &mut lhs);
-                            rbits = be.compound_rhs(&mut b, ty, old, lhs_raw, rbits, right.raw)?;
+                        None => {
+                            //
+                            // Assignment to something that is not an lvalue.
+                            // Stock's `ic_eq` falls through to
+                            // `__OptPassFinal(next)` + `ICMov(&next->res, ...)`,
+                            // i.e. the "store" is a register-to-register move (a
+                            // no-op), and `__SexyAssignOp`'s `default:` does the
+                            // same after computing `lhs op rhs`.  So the store is
+                            // discarded and the expression's value is the computed
+                            // result.  This is reachable from perfectly ordinary
+                            // HolyC: `=` is right-associative and `&&` binds
+                            // tighter, so `A && b = c` parses as `(A && b) = c` --
+                            // TempleCraft.HC:1201 is exactly that inside an `if`.
+                            //
+                            if ty != IC_EQ {
+                                let old = be.ensure_bits(&mut b, &mut lhs);
+                                rbits =
+                                    be.compound_rhs(&mut b, ty, old, lhs_raw, rbits, right.raw)?;
+                            }
                         }
                     }
-                }
                 }
                 stack.push(Val::rvalue(rbits, lhs_raw, node));
             }
@@ -2354,21 +2999,29 @@ unsafe fn compile_impl(
                     stack.push(Val::rvalue(retval, raw, node));
                     continue;
                 }
+                // AIWN: F64 frame locals use their SSA/XMM value; escaped
+                // slots are read/written through memory by ensure_bits /
+                // store_lvalue.  Never round-trip a normal F64 local via GPR.
                 let old = if Backend::is_f64(raw) {
-                    b.ins().load(types::F64, MemFlagsData::new(), addr, 0)
+                    be.ensure_bits(&mut b, &mut lhs)
                 } else {
                     be.load_from(&mut b, addr, raw)
                 };
                 let retval = if Backend::is_f64(raw) {
+                    let f = be.to_f64(&mut b, old);
                     let delta = b.ins().f64const(amt as f64);
                     let nv = if ty == IC_POST_INC || ty == IC_PRE_INC {
-                        b.ins().fadd(old, delta)
+                        b.ins().fadd(f, delta)
                     } else {
-                        b.ins().fsub(old, delta)
+                        b.ins().fsub(f, delta)
                     };
-                    b.ins().store(MemFlagsData::new(), nv, addr, 0);
-                    let rv = if ty == IC_POST_INC || ty == IC_POST_DEC { old } else { nv };
-                    be.from_f64(&mut b, rv)
+                    let nv_bits = be.from_f64(&mut b, nv);
+                    be.store_lvalue(&mut b, &lhs, raw, nv_bits)?;
+                    if ty == IC_POST_INC || ty == IC_POST_DEC {
+                        old
+                    } else {
+                        nv_bits
+                    }
                 } else {
                     let delta = b.ins().iconst(types::I64, amt);
                     let nv = if ty == IC_POST_INC || ty == IC_PRE_INC {
@@ -2377,14 +3030,17 @@ unsafe fn compile_impl(
                         b.ins().isub(old, delta)
                     };
                     be.store_to(&mut b, addr, raw, nv);
-                    if ty == IC_POST_INC || ty == IC_POST_DEC { old } else { nv }
+                    if ty == IC_POST_INC || ty == IC_POST_DEC {
+                        old
+                    } else {
+                        nv
+                    }
                 };
                 stack.push(Val::rvalue(retval, raw, node));
             }
-            IC_ADD | IC_SUB | IC_MUL | IC_DIV | IC_MOD | IC_AND | IC_OR | IC_XOR
-            | IC_LSH | IC_RSH | IC_POW | IC_MAX_I64 | IC_MIN_I64 | IC_MAX_U64
-            | IC_MIN_U64 | IC_MAX_F64 | IC_MIN_F64
-            | IC_BT | IC_BTC | IC_BTS | IC_BTR | IC_LBTC | IC_LBTS | IC_LBTR => {
+            IC_ADD | IC_SUB | IC_MUL | IC_DIV | IC_MOD | IC_AND | IC_OR | IC_XOR | IC_LSH
+            | IC_RSH | IC_POW | IC_MAX_I64 | IC_MIN_I64 | IC_MAX_U64 | IC_MIN_U64 | IC_MAX_F64
+            | IC_MIN_F64 | IC_BT | IC_BTC | IC_BTS | IC_BTR | IC_LBTC | IC_LBTS | IC_LBTR => {
                 let mut right = stack.pop().ok_or("binop underflow rhs")?;
                 let mut left = stack.pop().ok_or("binop underflow lhs")?;
                 let lr = left.raw;
@@ -2404,11 +3060,12 @@ unsafe fn compile_impl(
                     let a = be.as_f64(&mut b, lb, lr);
                     let c = be.as_f64(&mut b, rb, rr);
                     let r = be
-                        .helper_call(&mut b, 6, &[a, c], &[true, true], true)
+                        .helper_call(&mut b, 4, &[a, c], &[true, true], true)
                         .unwrap();
                     be.from_f64(&mut b, r)
                 } else if ty == IC_ADD || ty == IC_SUB || ty == IC_MUL || ty == IC_DIV {
-                    if Backend::is_f64(nd.raw_type) || (Backend::is_f64(lr) && Backend::is_f64(rr)) {
+                    if Backend::is_f64(nd.raw) || (Backend::is_f64(lr) && Backend::is_f64(rr))
+                    {
                         let a = be.as_f64(&mut b, lb, lr);
                         let c = be.as_f64(&mut b, rb, rr);
                         let r = match ty {
@@ -2449,21 +3106,21 @@ unsafe fn compile_impl(
                             // An integer `srem` on the raw bit patterns is
                             // meaningless (6.5 % 2*pi became 0, breaking
                             // Wrap() and Talons' roll); use fmod_inline().
-                            if Backend::is_f64(nd.raw_type)
+                            if Backend::is_f64(nd.raw)
                                 || (Backend::is_f64(lr) && Backend::is_f64(rr))
                             {
                                 let a = be.as_f64(&mut b, lb, lr);
                                 let c = be.as_f64(&mut b, rb, rr);
-                                be.fmod_inline(&mut b, a, c, nd.raw_type)
+                                be.fmod_inline(&mut b, a, c, nd.raw)
                             } else if raw_is_unsigned(lr) || raw_is_unsigned(rr) {
                                 b.ins().urem(lb, rb)
                             } else {
                                 b.ins().srem(lb, rb)
                             }
                         }
-                        IC_MAX_I64 | IC_MIN_I64 | IC_MAX_U64 | IC_MIN_U64
-                        | IC_MAX_F64 | IC_MIN_F64 => {
-                            let isf = Backend::is_f64(nd.raw_type);
+                        IC_MAX_I64 | IC_MIN_I64 | IC_MAX_U64 | IC_MIN_U64 | IC_MAX_F64
+                        | IC_MIN_F64 => {
+                            let isf = Backend::is_f64(nd.raw);
                             let choose_left = if isf {
                                 let a = be.as_f64(&mut b, lb, lr);
                                 let c = be.as_f64(&mut b, rb, rr);
@@ -2486,7 +3143,7 @@ unsafe fn compile_impl(
                         _ => return Err("pow unsupported".into()),
                     }
                 };
-                stack.push(Val::rvalue(res, nd.raw_type, node));
+                stack.push(Val::rvalue(res, nd.raw, node));
             }
             IC_EQ_EQ | IC_NE | IC_LT | IC_GT | IC_LE | IC_GE => {
                 let mut right = stack.pop().ok_or("cmp underflow rhs")?;
@@ -2507,7 +3164,7 @@ unsafe fn compile_impl(
                     } else {
                         r2
                     };
-                    let mut v = Val::rvalue(combined, nd.raw_type, node);
+                    let mut v = Val::rvalue(combined, nd.raw, node);
                     v.chain_hi = Some(rb);
                     v.chain_hi_raw = rr;
                     v.chain_bool = Some(combined);
@@ -2516,7 +3173,7 @@ unsafe fn compile_impl(
                     let lr = left.raw;
                     let lb = be.ensure_bits(&mut b, &mut left);
                     let r = be.emit_cmp(&mut b, ty, lb, lr, rb, rr);
-                    stack.push(Val::rvalue(r, nd.raw_type, node));
+                    stack.push(Val::rvalue(r, nd.raw, node));
                 }
             }
             IC_AND_AND | IC_OR_OR | IC_XOR_XOR => {
@@ -2529,14 +3186,14 @@ unsafe fn compile_impl(
                     IC_OR_OR => b.ins().bor(a, c),
                     _ => b.ins().bxor(a, c),
                 };
-                stack.push(Val::rvalue(r, nd.raw_type, node));
+                stack.push(Val::rvalue(r, nd.raw, node));
             }
-            IC_NEG | IC_POS | IC_LNOT | IC_BNOT | IC_TO_BOOL | IC_TO_I64
-            | IC_TO_F64 | IC_TYPECAST | IC_SQRT | IC_SQR | IC_SQR_I64 | IC_SQR_U64
-            | IC_ABS | IC_SIGN_I64 | IC_SIN | IC_COS | IC_TAN | IC_ATAN => {
+            IC_NEG | IC_POS | IC_LNOT | IC_BNOT | IC_TO_BOOL | IC_TO_I64 | IC_TO_F64
+            | IC_TYPECAST | IC_SQRT | IC_SQR | IC_SQR_I64 | IC_SQR_U64 | IC_ABS | IC_SIGN_I64
+            | IC_SIN | IC_COS | IC_TAN | IC_ATAN => {
                 let mut src = stack.pop().ok_or("unop underflow")?;
                 let srcraw = src.raw;
-                let target_raw = nd.raw_type;
+                let target_raw = nd.raw;
                 let v = be.ensure_bits(&mut b, &mut src);
                 let r = match ty {
                     IC_POS => {
@@ -2586,7 +3243,14 @@ unsafe fn compile_impl(
                         // still be assigned to.
                         if src.addr.is_some() {
                             let addr = src.addr.unwrap();
-                            stack.push(Val::lvalue(addr, target_raw, node));
+                            // AIWN: preserve the F64 frame identity across a
+                            // bit-reinterpreting cast so reads still come from
+                            // the XMM SSA value (a write escapes it to memory).
+                            let off = src.frame_off;
+                            stack.push(Val {
+                                frame_off: off,
+                                ..Val::lvalue(addr, target_raw, node)
+                            });
                             continue;
                         }
                         v
@@ -2632,14 +3296,12 @@ unsafe fn compile_impl(
                     IC_SIN | IC_COS | IC_TAN | IC_ATAN => {
                         let f = be.as_f64(&mut b, v, srcraw);
                         let id = match ty {
-                            IC_SIN => 2,
-                            IC_COS => 3,
-                            IC_TAN => 4,
-                            _ => 5,
+                            IC_SIN => 0,
+                            IC_COS => 1,
+                            IC_TAN => 2,
+                            _ => 3,
                         };
-                        let r = be
-                            .helper_call(&mut b, id, &[f], &[true], true)
-                            .unwrap();
+                        let r = be.helper_call(&mut b, id, &[f], &[true], true).unwrap();
                         be.from_f64(&mut b, r)
                     }
                     _ => unreachable!(),
@@ -2649,18 +3311,17 @@ unsafe fn compile_impl(
             IC_RET => {
                 let mut v = stack.pop().ok_or("return underflow")?;
                 let bits = be.ensure_bits(&mut b, &mut v);
-                be.restore_pinned(&mut b);
-                b.ins().return_(&[bits]);
+                be.emit_return(&mut b, bits);
                 terminated = true;
                 pending = None;
             }
             IC_CALL | __IC_CALL => {
                 let n = nd.length as usize;
-                let funnode = nd.callee;
+                let funnode = flat.link(nd.callee);
                 let funnode = if funnode == CL_NODE_NONE { 0 } else { funnode };
                 // The callee node is read repeatedly below; borrow it once.
                 let fnode = &flat[funnode as usize];
-                let fglobal = fnode.global as *mut CHashGlblVar;
+                let fglobal = fnode.misc() as *mut CHashGlblVar;
                 let mut popped: Vec<Val> = Vec::with_capacity(n);
                 for _ in 0..n {
                     let v = stack.pop().ok_or("call arg underflow")?;
@@ -2669,27 +3330,23 @@ unsafe fn compile_impl(
                 let callee = stack.pop().ok_or("call callee underflow")?;
                 popped.reverse();
 
-                // The HolyC compiler lowers Fs/Gs to
-                // `CL_FsLoad(const_off)` / `CL_GsLoad(const_off)`.
-                // Replace that helper call with a code-heap trampoline that
-                // executes the real `mov rax, gs:[off]; ret` directly.
-                if callee.reloc_tag == RelocTag::FsLoad || callee.reloc_tag == RelocTag::GsLoad {
-                    if n == 1 {
-                        let arg0 = &flat[popped[0].origin as usize];
-                        if arg0.op == IC_I64 {
-                            let off = arg0.integer as i64;
-                            let r = be.fsgs_load(&mut b, callee.reloc_tag == RelocTag::GsLoad, off);
-                            stack.push(Val::rvalue(r, nd.raw_type, node));
-                            continue;
-                        }
-                    }
-                }
-
                 let mut bits_args: Vec<Value> = Vec::with_capacity(n);
                 for v in popped.iter_mut() {
                     bits_args.push(be.ensure_bits(&mut b, v));
                 }
 
+                // AIWN: the callee's stable HolyC symbol (raw CP437 bytes).
+                // It is the identity used by the inliner; the address-derived
+                // or short-ref CLIF name remains only a relocation key.
+                let mut callee_name: &[u8] = &[];
+                match fnode.op {
+                    IC_RELOC | IC_SHORT_ADDR => {
+                        callee_name = cstr_bytes(CL_RelocName(fnode.misc() as *mut CCodeMisc));
+                    }
+                    IC_GLOBAL => callee_name = cstr_bytes(CL_GlobalName(fglobal)),
+                    _ => {}
+                }
+                let stable_key = inline::encode_sym(callee_name);
 
                 // Fill omitted default arguments for AOT calls.  The HolyC
                 // frontend does not always materialize them (notably for
@@ -2698,12 +3355,7 @@ unsafe fn compile_impl(
                 {
                     // These arity/default lookups are C-side: feed them the
                     // raw CP437 name bytes, not a UTF-8 re-encoding.
-                    let mut cname: &[u8] = &[];
-                    match fnode.op {
-                        IC_RELOC | IC_SHORT_ADDR => cname = cstr_bytes(CL_RelocName(fnode.misc as *mut CCodeMisc)),
-                        IC_GLOBAL => cname = cstr_bytes(CL_GlobalName(fglobal)),
-                        _ => {}
-                    }
+                    let cname = callee_name;
                     if be.is_aot && !cname.is_empty() {
                         if let Ok(cs) = std::ffi::CString::new(cname) {
                             let ar = CL_FunArityByName(cs.as_ptr());
@@ -2731,10 +3383,10 @@ unsafe fn compile_impl(
                 if !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
                     let addr = flat[funnode as usize].integer as usize;
                     if let Some(name) = mem_builtin_name(addr) {
-                        if let Some(mem) = be.mem_intrinsic(
-                            &mut b, &*isa, name, &bits_args, &popped, flat,
-                        ) {
-                            stack.push(Val::rvalue(mem, nd.raw_type, node));
+                        if let Some(mem) =
+                            be.mem_intrinsic(&mut b, &*isa, name, &bits_args, &popped, &flat)
+                        {
+                            stack.push(Val::rvalue(mem, nd.raw, node));
                             continue;
                         }
                     }
@@ -2742,14 +3394,27 @@ unsafe fn compile_impl(
 
                 let ret = if is_cimport {
                     let cname = cstr(CL_GlobalName(fglobal));
-                    if let Some(mem) = be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, flat) {
-                        stack.push(Val::rvalue(mem, nd.raw_type, node));
+                    if let Some(mem) =
+                        be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, &flat)
+                    {
+                        stack.push(Val::rvalue(mem, nd.raw, node));
                         continue;
                     }
                     let orig = CL_GlobalOrigPtr(fglobal);
                     let naked = (CL_GlobalFunFlags(fglobal) & CLSF_CIMPORT_NAKED) != 0;
+                    if cl_debug() {
+                        eprintln!(
+                            "CL CIMPORT '{}' naked={} argc={}",
+                            cname,
+                            naked,
+                            CL_GlobalFunArity(fglobal)
+                        );
+                    }
                     if orig.is_null() {
-                        return Err(format!("C import '{}' has no original pointer", cstr(CL_GlobalName(fglobal))));
+                        return Err(format!(
+                            "C import '{}' has no original pointer",
+                            cstr(CL_GlobalName(fglobal))
+                        ));
                     }
                     let faddr = b.ins().iconst(types::I64, orig as i64);
                     if naked {
@@ -2761,7 +3426,11 @@ unsafe fn compile_impl(
                             let isf = ra == RT_F64;
                             f64s.push(isf);
                             let idx = i;
-                            let v = if idx < bits_args.len() { bits_args[idx] } else { b.ins().iconst(types::I64, 0) };
+                            let v = if idx < bits_args.len() {
+                                bits_args[idx]
+                            } else {
+                                b.ins().iconst(types::I64, 0)
+                            };
                             if isf {
                                 cargs.push(be.to_f64(&mut b, v));
                             } else {
@@ -2785,17 +3454,26 @@ unsafe fn compile_impl(
                             b.ins().store(MemFlagsData::new(), v, base, (i * 8) as i32);
                         }
                         if cl_debug() {
-                            eprintln!("CL STK call {} n={} orig={:?}", cstr(CL_GlobalName(fglobal)), n, orig);
+                            eprintln!(
+                                "CL STK call {} n={} orig={:?}",
+                                cstr(CL_GlobalName(fglobal)),
+                                n,
+                                orig
+                            );
                         }
                         let sig = be.build_sig(&mut b, 1, None, false);
                         be.call_addr(&mut b, faddr, &[base], sig)
                             .unwrap_or_else(|| b.ins().iconst(types::I64, 0))
                     }
                 } else {
-                    // Direct HolyC call: uniform i64 ABI.
+                    // AIWN: direct HolyC call.  F64 arguments go to XMM
+                    // registers ONLY (host ABI); every other argument keeps
+                    // its i64 bit pattern in a GPR.  The result is the i64 bit
+                    // pattern in RAX, with the same bits in XMM0 when the
+                    // callee declares an F64 result.
                     let mut callee2 = callee.clone();
                     let callee_bits = be.ensure_bits(&mut b, &mut callee2);
-                    let argc = CL_FunNodeArity(fnode.fun as *mut CHashFun);
+                    let argc = CL_FunNodeArity(fnode.misc3 as *mut CHashFun);
                     let mut pass = bits_args;
                     if argc > 0 && (argc as usize) != n {
                         // Pad/truncate to the declared arity so the signature
@@ -2808,7 +3486,95 @@ unsafe fn compile_impl(
                             pass.truncate(argc as usize);
                         }
                     }
-                    let sig = be.build_sig(&mut b, pass.len(), None, false);
+                    let dargs = be.declared(callee_name);
+                    // Calls to a host C function/thunk (an IC_I64 callee with a
+                    // host address) have no HolyC declaration; their argument
+                    // bit patterns stay in GPRs.  Only a HolyC callee -- one
+                    // with a declaration, a low code-heap address, or a
+                    // CHashFun/AOT short ref -- gets the new F64/XMM convention.
+                    let mut holyc = !dargs.is_empty()
+                        || callee.known_addr.is_some()
+                        || (be.is_aot && fnode.op == IC_SHORT_ADDR)
+                        || (!fnode.misc3.is_null() && argc > 0);
+                    // A non-naked C import still resolves to the legacy FFI
+                    // thunk, which reads i64 bit patterns from GPRs.  Keep that
+                    // convention until the c/ FFI_CALL_TOS_* call sites move
+                    // to direct host-ABI calls; naked imports already are.
+                    let mut cik = fun_cimport_kind(callee_name);
+                    if cik == 0 {
+                        if let Some(addr) = callee.known_addr {
+                            cik = *be.cimport_addr.entry(addr).or_insert_with(|| unsafe {
+                                CL_FunCImportKindByAddr(addr as *mut c_void)
+                            });
+                        }
+                    }
+                    if cik == 1 {
+                        holyc = false;
+                    }
+                    let mut f64s = vec![false; pass.len()];
+                    if holyc {
+                        for (i, f) in f64s.iter_mut().enumerate() {
+                            // Declared types win; a self-hosted compile has no
+                            // stable symbol, so the frontends' converted
+                            // argument raw types are the declaration in IR.
+                            let addr_raw = callee.known_addr.and_then(|addr| {
+                                let k = (addr, i);
+                                if let Some(&r) = be.arg_raw_addr.get(&k) {
+                                    return (r != RT_UNDEF).then_some(r);
+                                }
+                                let r =
+                                    unsafe { CL_FunArgRawByAddr(addr as *mut c_void, i as i64) };
+                                be.arg_raw_addr.insert(k, r);
+                                (r != RT_UNDEF).then_some(r)
+                            });
+                            let raw = if i < dargs.len() {
+                                dargs[i]
+                            } else if let Some(r) = addr_raw {
+                                r
+                            } else if i < popped.len() {
+                                popped[i].raw
+                            } else {
+                                RT_I64I
+                            };
+                            *f = Backend::is_f64(raw);
+                            if *f {
+                                pass[i] = be.to_f64(&mut b, pass[i]);
+                            }
+                        }
+                    }
+                    // Every HolyC callee publishes its RAX result bits in
+                    // XMM0 too, so no declaration lookup is needed here.
+                    let ret_f64 = holyc;
+                    let sig = be.build_sig_ex(&mut b, 0, Some(&f64s), ret_f64, true);
+                    // SysV varargs need AL = the XMM-register count; HolyC
+                    // also carries argc (the IC_I64 node before argv) in AH.
+                    // The frontends materialize varargs as an __IC_VARGS
+                    // argument (the argv array) preceded by a constant argc.
+                    // Detect it from the IR so unnamed self-hosted calls still
+                    // get the AX override; the name/address lookups cover the
+                    // cases where the argv array was folded away.
+                    let argv_idx = popped.iter().rposition(|v| {
+                        flat.get(v.origin as usize)
+                            .is_some_and(|nd| nd.op == __IC_VARGS)
+                    });
+                    let is_vargs = fun_is_vargs(callee_name)
+                        || argv_idx.is_some()
+                        || callee.known_addr.is_some_and(|addr| unsafe {
+                            CL_FunVargsByAddr(addr as *mut c_void) != 0
+                        });
+                    if holyc && is_vargs {
+                        let ai = argv_idx
+                            .map(|i| i.saturating_sub(1))
+                            .unwrap_or(pass.len().saturating_sub(2));
+                        let ai = ai.min(popped.len().saturating_sub(1));
+                        let cnt = popped
+                            .get(ai)
+                            .and_then(|v| flat.get(v.origin as usize))
+                            .filter(|nd| nd.op == IC_I64 || nd.op == IC_F64)
+                            .map(|nd| nd.integer as i64)
+                            .unwrap_or(0);
+                        be.emit_ax_override(&mut b, cnt, f64s.iter().filter(|&&f| f).count());
+                    }
                     // When the callee is a compile-time-known address in the
                     // low-2GiB code heap, emit a real PC-relative `E8` call;
                     // otherwise fall back to the register-indirect form.
@@ -2816,16 +3582,22 @@ unsafe fn compile_impl(
                         // Direct call whose disp32 is patched by the AOT
                         // short-reloc writer, so the disassembler can show
                         // the resolved symbol name.
-                        be.call_short(&mut b, fnode.misc as *mut CCodeMisc, &pass, sig)
+                        be.call_short(
+                            &mut b,
+                            fnode.misc() as *mut CCodeMisc,
+                            &pass,
+                            sig,
+                            &stable_key,
+                        )
                     } else {
                         match callee.known_addr {
-                            Some(addr) => be.call_known(&mut b, addr, &pass, sig),
+                            Some(addr) => be.call_known(&mut b, addr, &pass, sig, &stable_key),
                             None => be.call_addr(&mut b, callee_bits, &pass, sig),
                         }
                     };
                     ret.unwrap_or_else(|| b.ins().iconst(types::I64, 0))
                 };
-                stack.push(Val::rvalue(ret, nd.raw_type, node));
+                stack.push(Val::rvalue(ret, nd.raw, node));
             }
             __IC_VARGS => {
                 let n = nd.length as usize;
@@ -2838,7 +3610,8 @@ unsafe fn compile_impl(
                 let base = b.ins().stack_addr(types::I64, slot, 0);
                 for (i, v) in vals.iter_mut().enumerate() {
                     let bits = be.ensure_bits(&mut b, v);
-                    b.ins().store(MemFlagsData::new(), bits, base, (i * 8) as i32);
+                    b.ins()
+                        .store(MemFlagsData::new(), bits, base, (i * 8) as i32);
                 }
                 stack.push(Val::rvalue(base, RT_I64I, node));
             }
@@ -2853,7 +3626,7 @@ unsafe fn compile_impl(
                 be.store_lvalue(&mut b, &dest, RT_I64I, v)?;
             }
             IC_GOTO => {
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 let blk = be.label_block(&mut b, m);
                 b.ins().jump(blk, &[]);
                 terminated = true;
@@ -2864,7 +3637,7 @@ unsafe fn compile_impl(
                 let bits = be.ensure_bits(&mut b, &mut cond);
                 let zero = b.ins().iconst(types::I64, 0);
                 let c = b.ins().icmp(IntCC::NotEqual, bits, zero);
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 let target = be.label_block(&mut b, m);
                 let next = b.create_block();
                 b.ins().brif(c, target, &[], next, &[]);
@@ -2874,7 +3647,7 @@ unsafe fn compile_impl(
             IC_BOUNDED_SWITCH | IC_UNBOUNDED_SWITCH => {
                 let mut val = stack.pop().ok_or("switch underflow")?;
                 let bits = be.ensure_bits(&mut b, &mut val);
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 let cnt = CL_MiscJmpCount(m);
                 let lo = CL_MiscLo(m);
                 let dft = CL_MiscDft(m);
@@ -2891,7 +3664,8 @@ unsafe fn compile_impl(
                     let cur = b.current_block().expect("no current block");
                     let blk = b.create_block();
                     b.switch_to_block(blk);
-                    b.ins().trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+                    b.ins()
+                        .trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
                     b.switch_to_block(cur);
                     blk
                 } else {
@@ -2922,7 +3696,7 @@ unsafe fn compile_impl(
                 pending = None;
             }
             IC_SUB_CALL => {
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 let target = be.label_block(&mut b, m);
                 let (id, cont) = *be
                     .sub_call_cont
@@ -2949,7 +3723,8 @@ unsafe fn compile_impl(
                 }
                 b.ins().jump(dft, &[]);
                 b.switch_to_block(dft);
-                b.ins().trap(cranelift_codegen::ir::TrapCode::unwrap_user(2));
+                b.ins()
+                    .trap(cranelift_codegen::ir::TrapCode::unwrap_user(2));
                 terminated = true;
                 pending = None;
             }
@@ -2957,9 +3732,8 @@ unsafe fn compile_impl(
                 // HolyC TLS: the operand is the fixed offset (FS_OFF=0xF0 /
                 // GS_OFF=0xF8 on x86-64) and the result is the pointer stored
                 // at seg:[off].  Emit a tiny code-heap trampoline containing
-                // the exact `mov rax, gs:[off]; ret` instead of calling the C
-                // helper.  Non-constant offsets (never used by the compiler)
-                // still go through CL_FsLoad/CL_GsLoad.
+                // the exact `mov rax, gs:[off]; ret`.  The offset is always
+                // an IC_I64 constant; anything else is rejected.
                 let mut op = stack.pop().ok_or("fs/gs underflow")?;
                 let src = op.origin;
                 let src_nd = &flat[src as usize];
@@ -2968,36 +3742,57 @@ unsafe fn compile_impl(
                     let r = be.fsgs_load(&mut b, ty == IC_GS, off);
                     stack.push(Val::rvalue(r, RT_I64I, node));
                 } else {
-                    let off = be.ensure_bits(&mut b, &mut op);
-                    let id = if ty == IC_FS { 0 } else { 1 };
-                    let r = be
-                        .helper_call(&mut b, id, &[off], &[false], false)
-                        .ok_or("fs/gs helper")?;
-                    stack.push(Val::rvalue(r, RT_I64I, node));
+                    return Err("fs/gs offset must be a constant".to_string());
                 }
             }
             IC_LOAD => {
                 let mut src = stack.pop().ok_or("load underflow")?;
-                let ptr = be.ensure_bits(&mut b, &mut src);
-                let v = be.load_from(&mut b, ptr, nd.raw_type);
-                stack.push(Val::rvalue(v, nd.raw_type, node));
+                let ssa = if Backend::is_f64(nd.raw) {
+                    src.frame_off.and_then(|off| {
+                        // An escaped slot is written by a pointer/asm; read
+                        // the memory copy instead of the stale SSA value.
+                        if be.f64_frame_escaped.contains(&off) {
+                            None
+                        } else {
+                            be.f64_frame_load(&mut b, off)
+                        }
+                    })
+                } else {
+                    None
+                };
+                let v = if let Some(v) = ssa {
+                    v
+                } else {
+                    let ptr = be.ensure_bits(&mut b, &mut src);
+                    be.load_from(&mut b, ptr, nd.raw)
+                };
+                stack.push(Val::rvalue(v, nd.raw, node));
             }
             IC_STORE => {
                 let mut val = stack.pop().ok_or("store underflow")?;
                 let dest = stack.pop().ok_or("store underflow")?;
                 let bits = be.ensure_bits(&mut b, &mut val);
-                be.store_lvalue(&mut b, &dest, nd.raw_type, bits)?;
+                let ssa = if Backend::is_f64(nd.raw) {
+                    dest.frame_off
+                        .map(|off| be.f64_frame_store(&mut b, off, bits))
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                if !ssa {
+                    be.store_lvalue(&mut b, &dest, nd.raw, bits)?;
+                }
             }
             IC_SHORT_ADDR => {
                 if !be.is_aot {
                     return Err("IC_SHORT_ADDR outside AOT".into());
                 }
-                let m = nd.misc as *mut CCodeMisc;
+                let m = nd.misc() as *mut CCodeMisc;
                 let name: Rc<str> = format!("short{}", be.short_seq).into();
                 be.short_seq += 1;
                 be.short_syms.insert(name.clone(), m);
                 let addr = be.sym_ref(&mut b, &name);
-                stack.push(Val::rvalue(addr, nd.raw_type, node));
+                stack.push(Val::rvalue(addr, nd.raw, node));
             }
             IC_LOCAL | IC_ARROW | IC_DOT | IC_ARRAY_ACC | IC_PAREN | IC_NAME
             | __IC_STATICS_SIZE => {
@@ -3006,8 +3801,8 @@ unsafe fn compile_impl(
             IC_RAW_BYTES => {
                 // Inline asm has no CLIF representation and `nop()` emits no
                 // bytes on x64.  The HolyC assembler forwards a flat relocation
-                // array through the flat node's `fun` slot.
-                let reloc_ptr = nd.fun;
+                // array through the borrowed node's misc4 slot.
+                let reloc_ptr = nd.misc4;
                 let nreloc = if reloc_ptr.is_null() {
                     0
                 } else {
@@ -3019,7 +3814,19 @@ unsafe fn compile_impl(
                 // Relocations are encoded in an AIWN header that the forked
                 // emitter registers with finalize_relocs(), so the disp32 is
                 // patched against the final code position with no wrapper.
-                let mut inline_relocs: Vec<(u32,u8,u8,i64,String)> = Vec::new();
+                // AIWN: an inline-asm FRAME reloc addresses a raw frame slot.
+                // Force any F64 SSA slot it names back into memory first.
+                for i in 0..nreloc {
+                    let mut out = std::mem::zeroed::<AsmRelocOut>();
+                    unsafe { CL_AsmRelocAt(reloc_ptr, i, &mut out) };
+                    if out.kind == ASM_RELOC_FRAME {
+                        // AIWN: a raw frame reloc is an explicit memory
+                        // constraint; treat the whole F64 frame state as
+                        // escaped (a struct base can cover several slots).
+                        be.f64_frame_escape_all(&mut b);
+                    }
+                }
+                let mut inline_relocs: Vec<(u32, u8, u8, i64, String)> = Vec::new();
                 let inline_ok = !be.is_aot;
                 if inline_ok {
                     for i in 0..nreloc {
@@ -3033,15 +3840,16 @@ unsafe fn compile_impl(
                         }
                         let sym = format!("__asmreloc_{}_{}", i, be.call_targets.len());
                         be.call_targets.insert(sym.clone(), out.addend as usize);
-                        inline_relocs.push((out.off, out.width, out.kind,
-                                            out.addend, sym));
+                        inline_relocs.push((out.off, out.width, out.kind, out.addend, sym));
                     }
                 }
                 let body = if nd.integer == 0 || nd.length <= 0 {
                     Vec::new()
                 } else {
-                    unsafe { std::slice::from_raw_parts(
-                        nd.integer as *const u8, nd.length as usize) }.to_vec()
+                    unsafe {
+                        std::slice::from_raw_parts(nd.integer as *const u8, nd.length as usize)
+                    }
+                    .to_vec()
                 };
                 if inline_ok && (inline_relocs.len() == nreloc as usize || nreloc == 0) {
                     if body.is_empty() {
@@ -3053,14 +3861,20 @@ unsafe fn compile_impl(
                     enc.extend_from_slice(&(body.len() as u32).to_le_bytes());
                     for (off, width, kind, addend, name) in &inline_relocs {
                         enc.extend_from_slice(&off.to_le_bytes());
-                        enc.push(*width); enc.push(*kind); enc.push(0); enc.push(0);
+                        enc.push(*width);
+                        enc.push(*kind);
+                        enc.push(0);
+                        enc.push(0);
                         enc.extend_from_slice(&addend.to_le_bytes());
                         enc.extend_from_slice(&(name.len() as u32).to_le_bytes());
                         enc.extend_from_slice(name.as_bytes());
                     }
                     enc.extend_from_slice(&body);
-                    let constant = b.func.dfg.constants.insert(
-                        cranelift_codegen::ir::ConstantData::from(enc.as_slice()));
+                    let constant = b
+                        .func
+                        .dfg
+                        .constants
+                        .insert(cranelift_codegen::ir::ConstantData::from(enc.as_slice()));
                     b.ins().asm_bytes(constant);
                 } else {
                     // AOT (or blob-relative relocs): data item + wrapper call.
@@ -3084,13 +3898,19 @@ unsafe fn compile_impl(
                     for i in 0..nreloc {
                         let mut out = std::mem::zeroed::<AsmRelocOut>();
                         unsafe { CL_AsmRelocAt(reloc_ptr, i, &mut out) };
-                        let nul = out.name.iter().position(|&c| c == 0)
+                        let nul = out
+                            .name
+                            .iter()
+                            .position(|&c| c == 0)
                             .unwrap_or(out.name.len());
                         let name = String::from_utf8_lossy(&out.name[..nul]).into_owned();
                         relocs.push(AsmReloc {
                             off: out.off + bytes_before_body as u32,
-                            width: out.width, kind: out.kind, flags: out.flags,
-                            addend: out.addend, name,
+                            width: out.width,
+                            kind: out.kind,
+                            flags: out.flags,
+                            addend: out.addend,
+                            name,
                         });
                     }
                     let data_idx = be.data.len();
@@ -3113,12 +3933,46 @@ unsafe fn compile_impl(
     }
     if !terminated {
         let z = b.ins().iconst(types::I64, 0);
-        be.restore_pinned(&mut b);
-        b.ins().return_(&[z]);
+        be.emit_return(&mut b, z);
     }
 
     b.seal_all_blocks();
     b.finalize(isa.frontend_config());
+
+    // AIWN: run Cranelift's inlining library with the HolyC heuristic.  This
+    // must happen after the FunctionBuilder has finalized the CFG and before
+    // ctx.compile(), so the candidate bodies we register are already inlined
+    // themselves (the CLIF analogue of MIR registering candidates after
+    // MIR_link/process_inlines).
+    let aot = be.is_aot;
+    let cur_name = if aot {
+        cstr(unsafe { CL_AotFunName(cc) })
+    } else {
+        cstr(unsafe { CL_CurFuncName(cc) })
+    };
+    if let Err(e) = inline::run(ctx, aot, cur_name.clone()) {
+        let (lmin, lmax) = (dbg_min as u32, dbg_max as u32);
+        eprintln!(
+            "AIWN inline failed in '{}' nodes={} lines={}..{}: {}",
+            display_name,
+            nodes.len(),
+            lmin,
+            lmax,
+            e
+        );
+        return Err(e);
+    }
+    inline::register_candidate(
+        inline::encode_sym(cstr_bytes(if aot {
+            CL_AotFunName(cc)
+        } else {
+            CL_CurFuncName(cc)
+        })),
+        aot,
+        &ctx.func,
+        info.is_vargs != 0,
+    );
+    inline::report_stats();
 
     if cl_dump() {
         eprintln!("{}", ctx.func.display());
@@ -3138,7 +3992,7 @@ unsafe fn compile_impl(
             let (lmin, lmax) = line_span;
             eprintln!(
                 "CL compile failed in '{}' nodes={} lines={}..{}",
-                cstr(CL_CurFuncName(cc)),
+                display_name,
                 nodes.len(),
                 lmin,
                 lmax
@@ -3221,15 +4075,37 @@ unsafe fn compile_impl(
                 (base + offsets[idx]) as u64,
             ));
         }
-        be.call_targets
-            .get(target_name)
-            .map(|&a| cranelift_codegen::ResolvedReloc::Absolute(a as u64))
+        if let Some(&addr) = be.call_targets.get(target_name) {
+            return Some(cranelift_codegen::ResolvedReloc::Absolute(addr as u64));
+        }
+
+        // AIWN: a call copied out of an inlined non-leaf body is not in this
+        // compile's own maps.  Its CLIF name embeds the stable HolyC symbol,
+        // so resolve that symbol *now* (never a frozen code address from the
+        // callee's compile: code heaps recycle addresses on redefinition).
+        // An AOT short-ref name carries the same symbol; its disp32 is left
+        // for the HolyC loader, with a fresh CCodeMisc owned by this compile
+        // registered in the short-ref loop below.
+        if target_name.starts_with("__ishort_") {
+            return Some(cranelift_codegen::ResolvedReloc::Delegate);
+        }
+        if let Some(key) = inline::call_key(target_name) {
+            if let Some(csym) = inline::decode_sym_cstr(key) {
+                let addr = unsafe { CL_SymValByName(csym.as_ptr()) } as usize;
+                if addr != 0 {
+                    return Some(cranelift_codegen::ResolvedReloc::Absolute(addr as u64));
+                }
+            }
+        }
+        None
     })
     .map_err(|e| e.to_string())?;
 
     // Re-borrow the (now relocated) code and copy it straight into the code
     // heap.  No intermediate Vec: MachBufferFinalized already owns the bytes.
-    let code = ctx.compiled_code().ok_or("no compiled code after finalization")?;
+    let code = ctx
+        .compiled_code()
+        .ok_or("no compiled code after finalization")?;
     let code_buf = code.code_buffer();
     ptr::copy_nonoverlapping(code_buf.as_ptr(), wp, code_len);
     // zero the rest
@@ -3250,13 +4126,18 @@ unsafe fn compile_impl(
             // In AOT an absolute JIT address is meaningless (module relocated
             // at load), so do not publish it.
             if r.kind == ASM_RELOC_EXPORT {
-                if be.is_aot { continue; }
+                if be.is_aot {
+                    continue;
+                }
                 let label_addr = (blob_base + r.addend) as u64;
                 let cname = std::ffi::CString::new(r.name.as_bytes())
                     .map_err(|_| "asm export name has an interior NUL".to_string())?;
                 unsafe {
-                    CL_AsmAddExport(cname.as_ptr(), label_addr,
-                                    (r.flags & ASM_RELOC_F_EXPORT) as i32);
+                    CL_AsmAddExport(
+                        cname.as_ptr(),
+                        label_addr,
+                        (r.flags & ASM_RELOC_F_EXPORT) as i32,
+                    );
                 }
                 if cl_debug() {
                     eprintln!("asm export {} = {:#x}", r.name, label_addr);
@@ -3289,12 +4170,30 @@ unsafe fn compile_impl(
                 // needs IET_REL_I32 (write a PC-relative displacement).
                 let iet = match r.kind {
                     ASM_RELOC_REL => IET_REL_I32,
-                    ASM_RELOC_ABS => if w == 4 { IET_ASM_IMM32 } else { IET_ASM_IMM64 },
+                    ASM_RELOC_ABS => {
+                        if w == 4 {
+                            IET_ASM_IMM32
+                        } else {
+                            IET_ASM_IMM64
+                        }
+                    }
                     _ => IET_ASM_IMM64,
                 };
-                unsafe { CL_AotAsmRelocAdd(wp.add(at) as *mut c_void, cname.as_ptr(),
-                                           r.addend, iet, w as i64); }
-                if cl_debug() { eprintln!("asm aot reloc site=+{} name='{}' iet={} w={}", at, r.name, iet, w); }
+                unsafe {
+                    CL_AotAsmRelocAdd(
+                        wp.add(at) as *mut c_void,
+                        cname.as_ptr(),
+                        r.addend,
+                        iet,
+                        w as i64,
+                    );
+                }
+                if cl_debug() {
+                    eprintln!(
+                        "asm aot reloc site=+{} name='{}' iet={} w={}",
+                        at, r.name, iet, w
+                    );
+                }
                 continue;
             }
             let mut s = r.addend;
@@ -3334,11 +4233,27 @@ unsafe fn compile_impl(
             }
             _ => continue,
         };
+        let at = unsafe { wp.add(rel.offset as usize) };
         if let Some(&m) = be.short_syms.get(target_name) {
-            let at = unsafe { wp.add(rel.offset as usize) };
             unsafe { CL_AddShortRef(m, at as *mut c_void) };
             if cl_debug() {
                 eprintln!("short call reloc off={} name={}", rel.offset, target_name);
+            }
+        } else if let Some(key) = inline::call_key(target_name) {
+            // Inherited from an inlined AOT body: create/look up the misc in
+            // THIS compile's CCmpCtrl (the callee's is long gone) and register
+            // the disp32 site against the stable symbol name.
+            if let Some(csym) = inline::decode_sym_cstr(key) {
+                let m = unsafe { CL_RelocMiscForName(cc, csym.as_ptr()) };
+                if !m.is_null() {
+                    unsafe { CL_AddShortRef(m, at as *mut c_void) };
+                    if cl_debug() {
+                        eprintln!(
+                            "inlined short call reloc off={} name={}",
+                            rel.offset, target_name
+                        );
+                    }
+                }
             }
         }
     }
@@ -3374,7 +4289,7 @@ unsafe fn compile_impl(
         let (lmin, lmax) = line_span;
         eprintln!(
             "FUNC '{}' at {:p} size {} aot={} nodes={} lines={}..{} verify={}",
-            cstr(CL_CurFuncName(cc)),
+            display_name,
             exec,
             total,
             be.is_aot,
@@ -3406,8 +4321,8 @@ unsafe fn compile_impl(
             let idx = line - dbg_min;
             if idx >= 0 && idx < slots {
                 unsafe {
-                    *dbg_info.add(idx as usize) = (exec as *mut u8).add(off as usize)
-                        as *mut c_char;
+                    *dbg_info.add(idx as usize) =
+                        (exec as *mut u8).add(off as usize) as *mut c_char;
                 }
             }
         }
@@ -3449,10 +4364,34 @@ impl Backend {
             let cc = match ty {
                 IC_EQ_EQ => IntCC::Equal,
                 IC_NE => IntCC::NotEqual,
-                IC_LT => if unsigned { IntCC::UnsignedLessThan } else { IntCC::SignedLessThan },
-                IC_GT => if unsigned { IntCC::UnsignedGreaterThan } else { IntCC::SignedGreaterThan },
-                IC_LE => if unsigned { IntCC::UnsignedLessThanOrEqual } else { IntCC::SignedLessThanOrEqual },
-                _ => if unsigned { IntCC::UnsignedGreaterThanOrEqual } else { IntCC::SignedGreaterThanOrEqual },
+                IC_LT => {
+                    if unsigned {
+                        IntCC::UnsignedLessThan
+                    } else {
+                        IntCC::SignedLessThan
+                    }
+                }
+                IC_GT => {
+                    if unsigned {
+                        IntCC::UnsignedGreaterThan
+                    } else {
+                        IntCC::SignedGreaterThan
+                    }
+                }
+                IC_LE => {
+                    if unsigned {
+                        IntCC::UnsignedLessThanOrEqual
+                    } else {
+                        IntCC::SignedLessThanOrEqual
+                    }
+                }
+                _ => {
+                    if unsigned {
+                        IntCC::UnsignedGreaterThanOrEqual
+                    } else {
+                        IntCC::SignedGreaterThanOrEqual
+                    }
+                }
             };
             b.ins().icmp(cc, lb, rb)
         };
@@ -3596,8 +4535,7 @@ fn opt_level_string(level: i32) -> &'static str {
 
 #[inline]
 fn verify_code() -> bool {
-    VERIFY_CODE.load(Ordering::Relaxed) != 0
-        || env_verify()
+    VERIFY_CODE.load(Ordering::Relaxed) != 0 || env_verify()
 }
 
 #[unsafe(no_mangle)]

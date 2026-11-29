@@ -9,6 +9,15 @@ mkdir -p "$RUN"
 ln -sf "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
 ln -sf "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
 
+# AIWN: generated code uses the host ABI.  Win64 passes pointer/integer args
+# in RCX,RDX,R8,R9 and reserves 32 bytes of shadow space; SysV uses RDI,RSI,
+# RDX,RCX,R8,R9.  The generated HolyC source selects the argument register at
+# compile time with #ifdef (the harness only decides which macro to define).
+ABI_DEFINE=
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ABI_DEFINE='#define WIN64_ABI 1' ;;
+esac
+
 run_hc() {
   local name=$1
   (cd "$RUN" && timeout 4 "$ROOT/aiwnios" -c "$name.HC" 2>&1)
@@ -54,12 +63,18 @@ Main;
 HC
 check "frame-local relocation" "$(run_hc asm_reloc_b)" 'B_V=123'
 
-# (c) Symbol import: set RDI from a global, then CALL the C import PutS.
-cat > "$RUN/asm_reloc_c.HC" <<'HC'
+# (c) Symbol import: set the host ABI arg-0 register from a global, then CALL PutS.
+{
+  echo "$ABI_DEFINE"
+  cat <<'HC'
 U8 *msg="HELLO_ASM\n";
 U0 Main() {
   asm {
+#ifdef WIN64_ABI
+    MOV RCX,msg
+#else
     MOV RDI,msg
+#endif
     CALL &PutS
     // RET omitted: a RET in inline asm returns from the enclosing function
   };
@@ -67,6 +82,7 @@ U0 Main() {
 }
 Main;
 HC
+} > "$RUN/asm_reloc_c.HC"
 out=$(run_hc asm_reloc_c)
 check "symbol import call" "$out" 'HELLO_ASM'
 check "asm returns cleanly" "$out" 'C_DONE'

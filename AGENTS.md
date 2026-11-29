@@ -235,3 +235,78 @@ Constant-folding pitfalls (see DEVLOG.md "X64Opcodes.HC parse bottleneck"):
   `!(old_flags&CCF_AOT_COMPILE)`; AOT needs the assignment-thunk path.
 - HolyC casts are postfix (`ptr(I64)`), not C-style prefix (`(I64)ptr`).  The C
   frontend also cannot parse local declarations inside a `switch` case.
+
+## MIR backend port (2026-11-26, in progress)
+
+- The Rust/Cranelift backend is being replaced by `c/backend.c` (C) plus
+  `c/hash.cc` (Abseil hash), both native in the aiwnios binary; see `MIR.md`
+  and `MIR_BACKEND_STATUS.md`. The oracle is `~/devel/aiwn-cranelift`.
+- All MIR changes are vendored under `vendor/mir/` with `AIWN:` comments. Do not
+  work around a missing MIR feature in `c/backend.c`.
+- Oracle facts that must not be "simplified": non-naked C imports are called
+  through `CL_GlobalOrigPtr` with an `int64_t[]` argument array via an indirect
+  register call; `GenFFIBinding` (the thunk) is the symbol address, not the
+  direct-call target. Intra-HolyC calls are E8 rel32, patched by short refs.
+- Bootstrap with MIR completes twice (`Errs:0 Warns:1714`); `tests/run.sh` is
+  `pass=30 fail=1` (known `t02_f64` `Caller()` backchain), all 16
+  `tests/check_*.sh` pass, and the headless GUI renders the correct
+  BlazeItFgt logo with zero WM restarts (see `MIR_BACKEND_STATUS.md`).
+- MIR treats `jmpi` as a block terminator: never append instructions after
+  a `jmpi` in the same block (a no-default switch trap silently deleted the
+  whole case chain and crashed the GUI). Put the trap out of line.
+- For automated GUI runs use `Xvfb :99` only — `DISPLAY=:0` is WSLg and pops
+  windows onto the user's real desktop. Screenshot with `import -window $W`.
+- TempleOS `switch [x]` with no default is a computed jump through a table
+  of case-label addresses (no bounds check, no trap); the oracle's trap is
+  only a Cranelift-terminator workaround. Our table uses native `MIR_LADDR`
+  into a stack slot plus `MIR_JMPI`.
+- A call/intrinsic as the last statement of a function body leaves its value
+  in RAX, even for `U0` — both frontends emit an implicit `IC_RET` for it.
+- GPR<->XMM bitcasts use VEX VMOVQ on AVX hosts and SSE2 MOVQ otherwise;
+  MIR has no ISA-detection API, so the backend calls CPUID directly and
+  honors `AIWN_NO_AVX=1` for the conservative path. glibc's auxv-derived
+  CPU model is not reliable under qemu-user.
+- MIR optimization level is always 2 — Cranelift's `speed` and
+  `speed_and_size` are the same setting. `AIWN_VERIFY_CODE=1` now passes
+  (the optional verifier runs after `make_io_dup_op_insns`).
+- `-DAIWN_BACKEND=CRANELIFT` selects the original Rust backend; MIR is the
+  default. Both write `./aiwnios` (root-level output dir), so after switching
+  build dirs you MUST `rm -f ./aiwnios` before rebuilding or CMake may leave
+  the other backend's binary in place.
+- Raw `setcc` byte destinations 4-7 require a REX prefix (else DH/BH, not
+  SIL/DIL); MIR models raw-asm hard-register clobbers so level-2 RA keeps
+  live values out of GPRs an inline-asm blob overwrites.
+- Inlining is AIWN-specific (Cranelift has no heuristics). Callees are
+  matched by stable symbol name via `emit_call`'s `aiwn_name`; raw addresses
+  must NEVER be used as callee identity (recycled addresses corrupted the
+  self-hosted compiler). `AIWN_INLINE_DBG=1` reports the inlines.
+- Explicit `reg R10`/`reg R11` are physical GPRs. MIR picks unpinned scratch
+  temps per function (`AIWN_TEMP_DBG=1`); do not hard-code R10/R11 as temps in
+  emitters or RA. On Win64, slabs are eager on >=8 GiB total / >=4 GiB free
+  hosts, otherwise the legacy allocator is used (lazy slabs were 4.9x slower).
+- ABI: F64 args live in XMM only and callees read them there; results are in
+  BOTH XMM0 and RAX. Variadic AL = vector-arg count, AH = HolyC argc (<=256).
+  Win64 paths are compile-time `#ifdef`, not runtime branches. This is an
+  intentional TempleOS break but SysV-compatible. `FFI_CALL_TOS_*` call sites
+  are still present (to be migrated by a later agent). Never spill F64
+  params/locals to frame slots unless inline asm/address-of requires it.
+- Build uses global LTO (`AIWN_LTO`, default ON); half-LTO aborts under Clang.
+  Abseil is trimmed to the flat_map/hash dependency closure (6 objects).
+  `c/hash.cc` uses `absl::Hash<string_view>`. No `setjmp`/`longjmp` in the
+  MIR backend; errors use an explicit flag/label and "MIR backend:" text.
+- Small constant memcpy/memset/memcmp (<=128 bytes) use AIWN vector insns:
+  YMM (never ZMM), SSE2 MOVDQU, then 8/4/2/1-byte GPR tails.
+- AOT direct calls (`IC_SHORT_ADDR`, E8 rel32) also carry F64 args in XMM;
+  only `IC_I64` raw-address calls may be GPR-bit-pattern FFI calls. A
+  mismatch corrupts WinMgr timing math (fast flashing, bad CPU counters).
+- `MIR_AIWN_SKIP` bisect knob was removed (STALE mention only); opt level 2 is
+  mandatory — never disable optimization to make a test pass.
+- All non-GUI aiwnios runs use `-d` and `timeout <= 10s` (`-db`, `-dc`); tests
+  use `timeout 4`. The GUI is excluded from the short-timeout rule.
+- MIR numbers XMM hard registers from `XMM0_HARD_REG` (16), so a custom
+  emitter's REX.R/B bit must be `(reg - XMM0_HARD_REG) >= 8`; using
+  `reg >= 8` encodes xmm0-7 as xmm8-15. Signature: `Sqrt(2)` printed `2`.
+- `IC_SQRT` must be native `sqrtsd` (oracle's `b.ins().sqrt`), never a raw
+  `movabs` of libc `sqrt` into AOT code. `MIR_AIWN_DNEG` uses a scalar const
+  load + register xorpd because MIR's legacy `xorpd m128` needs an aligned
+  const pool that an AOT blob cannot guarantee.

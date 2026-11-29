@@ -244,7 +244,7 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
         &tmpm->static_data,Bt(&cc->flags,CCf_AOT_COMPILE),pass,NULL);
   if (cc->flags&CCF_AOT_COMPILE && pass==2) {
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
-      RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
+      RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
 //ARM likes 4byte align for instrcutions
       while(cc->aotc->rip%4)
         AOTStoreCodeU8(cc,0);
@@ -382,7 +382,7 @@ CHashClass *PrsType(CCmpCtrl *cc,CHashClass **_tmpc1,
     if (Lex(cc)!='(')
       LexExcept(cc,"Expecting '(' at ");
     fun_ptr=PrsFunJoin(cc,tmpc1,NULL,fsp_flags)+ptr_stars_cnt;
-    tmpc1=cmp.internal_types[RT_PTR]+ptr_stars_cnt;
+    tmpc1=cmp.internal_types[RT_PTR-RT_I0]+ptr_stars_cnt;
   }
   PrsArrayDims(cc,mode,tmpad);
 
@@ -408,7 +408,7 @@ U0 PrsDotDotDot(CCmpCtrl *cc,CHashFun *tmpf,I64 _reg)
   Lex(cc);
   tmpm=MemberLstNew(_reg);
   tmpm->flags=MLF_DOT_DOT_DOT;
-  tmpm->member_class=cmp.internal_types[RT_I64];
+  tmpm->member_class=cmp.internal_types[RT_I64-RT_I0];
   tmpm->str=StrNew("argc");
   tmpm->offset=tmpf->size;
   tmpm->size=8;
@@ -418,7 +418,7 @@ U0 PrsDotDotDot(CCmpCtrl *cc,CHashFun *tmpf,I64 _reg)
 
   tmpm=MemberLstNew(_reg);
   tmpm->flags=MLF_DOT_DOT_DOT;
-  tmpm->member_class=cmp.internal_types[RT_I64]; //Changed by nroot,argv is a pointer,not an array
+  tmpm->member_class=cmp.internal_types[RT_I64-RT_I0]; //Changed by nroot,argv is a pointer,not an array
   tmpm->member_class++;
   tmpm->str=StrNew("argv");
   tmpm->offset=tmpf->size;
@@ -553,6 +553,26 @@ pvl_restart3:
       else
 	MemberAdd(cc,tmpm,tmpc,PRS1B_NULL);
       tmpc->member_cnt++;
+      if (mode.u8[1]==PRS1B_STATIC_LOCAL_VAR) {
+	// The statics census happens at declaration time so the IR emitter can
+	// bake the member's slot offset into its ADD immediate.  Walk the
+	// function's members in declaration order, exactly like the old census.
+	CMemberLst *sm;
+	I64 soff=0,ssz;
+	sm=NULL;
+	if (cc->htc.fun)
+	  sm=cc->htc.fun->member_lst_and_root;
+	for (;sm&&sm!=tmpm;sm=sm->next) {
+	  if (sm->flags&MLF_STATIC) {
+	    soff+=sm->member_class->size*sm->dim.total_cnt;
+	    if (soff&7) soff+=8-(soff&7);
+	  }
+	}
+	tmpm->offset=soff;
+	ssz=soff+tmpm->member_class->size*tmpm->dim.total_cnt;
+	if (ssz&7) ssz+=8-(ssz&7);
+	cc->aiwn_statics_sz=ssz;
+      }
 
       tmpc2=tmpm->member_class;
       i=tmpc2->size*tmpm->dim.total_cnt;

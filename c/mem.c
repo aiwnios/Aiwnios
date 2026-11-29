@@ -57,8 +57,8 @@ fp_GetProcessMitigationPolicy_t *DynamicFptr_GetProcessMitigationPolicy() {
   return ret;
 }
 
-typedef BOOL (*fp_SetProcessMitigationPolicy_t)(PROCESS_MITIGATION_POLICY, PVOID,
-                                                SIZE_T);
+typedef BOOL (*fp_SetProcessMitigationPolicy_t)(PROCESS_MITIGATION_POLICY,
+                                                PVOID, SIZE_T);
 fp_SetProcessMitigationPolicy_t DynamicFptr_SetProcessMitigationPolicy() {
   static int init = 0;
   static fp_SetProcessMitigationPolicy_t ret = NULL;
@@ -471,11 +471,14 @@ int SetWriteNP(int st) {
   }
   return old;
 }
-#else
-int SetWriteNP(int st) { return st; }
+#  else
+int SetWriteNP(int st) {
+  return st;
+}
 #  endif
 
-#  if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
+      !defined(USE_BYTECODE)
 static void slab_release(CMemBlk *blk);
 #  endif
 static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
@@ -536,7 +539,8 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 #  endif
   QueRem(blk);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
-#  if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
+      !defined(USE_BYTECODE)
   if (blk->slab) {
     slab_release(blk);
     return;
@@ -639,15 +643,76 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   return ret;
 }
 #  else // !__OpenBSD__ && !__NetBSD__
-#    if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#    if defined(_WIN64)
+// Disable ACG once before any RWX allocation (the code slab is reserved before
+// the legacy path's old inline init would have run).  Also cache the allocation
+// granularity the legacy path rounds to.
+static uint64_t win_ag;
+// AIWN: false = use the big slabs; true = skip them entirely.
+static bool win_skip_slab;
+static void win_mem_init(void) {
+  static bool init;
+  if (init)
+    return;
+  SYSTEM_INFO si;
+  GetSystemInfo(&si);
+  win_ag = si.dwAllocationGranularity;
+  // AIWN: a reserve-only slab needs a VirtualQuery guard in slab_release
+  // (uncommitted buddies cannot be read), and that guard dominated
+  // bootstrap time in profiling.  Commit the slabs eagerly on machines
+  // with enough RAM; otherwise skip the slabs and use the legacy
+  // per-allocation allocator, which only commits what it hands out.
+  MEMORYSTATUSEX ms = {0};
+  ms.dwLength = sizeof ms;
+  BOOL got_mem = GlobalMemoryStatusEx(&ms);
+  win_skip_slab = !(got_mem && ms.ullTotalPhys >= (8ull << 30) &&
+                    ms.ullAvailPhys >= (4ull << 30));
+  fprintf(stderr,
+          "AIWN: mem policy: TotalPhys=%.2fGiB AvailPhys=%.2fGiB -> %s\n",
+          ms.ullTotalPhys / 1073741824.0, ms.ullAvailPhys / 1073741824.0,
+          win_skip_slab ? "legacy allocator (slabs disabled)"
+                        : "eager slabs (512MiB data + 128MiB code)");
+  fp_SetProcessMitigationPolicy_t fp_SetProcessMitigationPolicy =
+      DynamicFptr_SetProcessMitigationPolicy();
+  if (fp_SetProcessMitigationPolicy) {
+    PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamic_code_policy = {0};
+    /* Disable ACG: this is a JIT, so dynamic code generation must be allowed.
+     */
+    dynamic_code_policy.ProhibitDynamicCode = 0;
+    if (!fp_SetProcessMitigationPolicy(ProcessDynamicCodePolicy,
+                                       &dynamic_code_policy,
+                                       sizeof dynamic_code_policy))
+      fprintf(stderr,
+              "WARNING: SetProcessMitigationPolicy(ProcessDynamicCodePolicy)"
+              " failed (GetLastError=%lu): dynamic code generation may be "
+              "blocked by ACG.\n",
+              (unsigned long)GetLastError());
+  } else {
+    fprintf(stderr,
+            "WARNING: could not resolve SetProcessMitigationPolicy: cannot "
+            "disable ACG; dynamic code generation may be blocked.\n");
+  }
+  init = true;
+}
+#    endif
+#    if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&      \
+        !defined(USE_BYTECODE)
 /* ---- two-slab backing allocator ----
- * Two large slabs are reserved lazily on first use: an RWX MAP_32BIT slab for
+ * Two large slabs are reserved lazily on first use: an RWX low-32 slab for
  * code (rel32 calls require addresses below 2GiB) and a plain RW slab for
  * data.  Chunks are page-aligned powers of two handed out by a bump cursor;
  * freed chunks are recycled through per-order free lists and coalesced with
  * their buddy.  Slab storage is never unmapped, so every pointer into it
  * stays stable for the life of the process.  If no slab can be reserved the
- * caller falls through to the original per-allocation mmap/calloc path.
+ * caller falls through to the original per-allocation mmap/VirtualAlloc path.
+ * Linux uses MAP_32BIT; Win64 uses NewVirtualChunk(low32=true) for code.
+ *
+ * On Win64 the slabs are reserved AND committed up front when the machine
+ * has at least 8GiB total and 4GiB available RAM (win_mem_init()); on
+ * smaller machines the slabs are skipped and the legacy per-allocation
+ * VirtualAlloc path is used.  A reserve-only slab was measured several times
+ * slower because slab_release() needs a VirtualQuery guard for uncommitted
+ * buddies.  Linux keeps its demand-paged anonymous mmap.
  */
 struct CSlab {
   CSlab *next;
@@ -665,18 +730,31 @@ static CSlab *slab_reserve(int is_code) {
   // Bisect on failure: 128->64->32->16->8->4MiB (code),
   // 512->256->128->64->32->16MiB (data).
   for (i = 0; i < 6; i++, want >>= 1) {
+#      if defined(_WIN64)
+    // NewVirtualChunk(low32, exec) mirrors the Linux MAP_32BIT|PROT_EXEC code
+    // slab: RWX below 2GiB for rel32 code, plain RW anywhere for data.
+    // win_mem_init() (called by MemPagTaskAlloc) already disabled ACG.
+    p = NewVirtualChunk((uint64_t)want, is_code, is_code);
+    if (p)
+      break;
+#      else
     p = mmap(NULL, (size_t)want,
              PROT_READ | PROT_WRITE | (is_code ? PROT_EXEC : 0),
              MAP_PRIVATE | MAP_ANONYMOUS | (is_code ? MAP_32BIT : 0), -1, 0);
     if (p != MAP_FAILED)
       break;
     p = NULL;
+#      endif
   }
   if (!p)
     return NULL;
   CSlab *s = calloc(1, sizeof(CSlab));
   if (!s) {
+#      if defined(_WIN64)
+    VirtualFree(p, 0, MEM_RELEASE);
+#      else
     munmap(p, (size_t)want);
+#      endif
     return NULL;
   }
   s->base = s->bump = (char *)p;
@@ -694,6 +772,11 @@ static CSlab *slab_reserve(int is_code) {
 }
 
 static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
+#      if defined(_WIN64)
+  // AIWN: low-RAM hosts use the legacy per-allocation allocator.
+  if (win_skip_slab)
+    return NULL;
+#      endif
   int k = 0;
   int64_t v = 1;
   while (v < pags) {
@@ -719,8 +802,8 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
       for (int m = k; m < 20 && !r; m++) {
         if (s->free[m].next == &s->free[m])
           continue;
-        CMemBlk *b = (CMemBlk *)((char *)s->free[m].next -
-                                offsetof(CMemBlk, base));
+        CMemBlk *b =
+            (CMemBlk *)((char *)s->free[m].next - offsetof(CMemBlk, base));
         QueRem(&b->base);
         while (m > k) {
           int64_t half = 1ll << (m - 1);
@@ -788,7 +871,11 @@ static void slab_release(CMemBlk *blk) {
 static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!hc)
     hc = Fs->heap;
-#    if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#    if defined(_WIN64)
+  win_mem_init(); // ACG must be off before the RWX code slab is reserved.
+#    endif
+#    if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&      \
+        !defined(USE_BYTECODE)
   {
     CSlab *s = NULL;
     CMemBlk *p = slab_carve(hc->is_code_heap, pags, &s);
@@ -803,37 +890,10 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #    endif
   void *at = NULL;
 #    ifdef _WIN64
-  static bool init;
-  static uint64_t ag;
-  if (!init) {
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    ag = si.dwAllocationGranularity;
-    fp_SetProcessMitigationPolicy_t fp_SetProcessMitigationPolicy =
-        DynamicFptr_SetProcessMitigationPolicy();
-    if (fp_SetProcessMitigationPolicy) {
-      PROCESS_MITIGATION_DYNAMIC_CODE_POLICY dynamic_code_policy = {0};
-      /* Disable ACG: this is a JIT, so dynamic code generation must be allowed. */
-      dynamic_code_policy.ProhibitDynamicCode = 0;
-      if (!fp_SetProcessMitigationPolicy(ProcessDynamicCodePolicy,
-                                         &dynamic_code_policy,
-                                         sizeof dynamic_code_policy))
-        fprintf(stderr,
-                "WARNING: SetProcessMitigationPolicy(ProcessDynamicCodePolicy)"
-                " failed (GetLastError=%lu): dynamic code generation may be "
-                "blocked by ACG.\n",
-                (unsigned long)GetLastError());
-    } else {
-      fprintf(stderr,
-              "WARNING: could not resolve SetProcessMitigationPolicy: cannot "
-              "disable ACG; dynamic code generation may be blocked.\n");
-    }
-    init = true;
-  }
-  int64_t b = (pags * MEM_PAG_SIZE) / ag * ag, _try, addr;
+  int64_t b = (pags * MEM_PAG_SIZE) / win_ag * win_ag, _try, addr;
   CMemBlk *ret = NULL;
-  if ((pags * MEM_PAG_SIZE) % ag)
-    b += ag;
+  if ((pags * MEM_PAG_SIZE) % win_ag)
+    b += win_ag;
   ret = NewVirtualChunk(b, bc_enable || hc->is_code_heap, hc->is_code_heap);
   if (!ret)
     return NULL;
@@ -863,9 +923,13 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
                (hc->is_code_heap ? MAP_JIT | MAP_NOCACHE : 0),
            -1, 0);
 #      else
-  CMemBlk *ret =
-      hc->is_code_heap ? mmap(at, b, PROT_EXEC | PROT_READ | PROT_WRITE,
-           MAP_PRIVATE | MAP_ANONYMOUS | add_flags, -1, 0) : calloc(b, 1);
+  // AIWN: anonymous mmap is already zero-filled lazily by the kernel;
+  // calloc(b,1) forced the pages to be touched up front.  Free() uses
+  // munmap for this path on every non-Apple POSIX target.
+  CMemBlk *ret = mmap(at, b,
+                      hc->is_code_heap ? PROT_EXEC | PROT_READ | PROT_WRITE
+                                       : PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | add_flags, -1, 0);
 #      endif
 #      if defined(__x86_64__)
   if (ret == MAP_FAILED && (add_flags & MAP_32BIT))
@@ -874,12 +938,14 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
                MAP_PRIVATE | MAP_ANONYMOUS | add_flags, -1, 0);
 
   // Just give it a 64bit address and hope for the best
-  if ((ret == MAP_FAILED && (add_flags & MAP_32BIT)) || (!ret && !hc->is_code_heap))
-    ret = hc->is_code_heap ? mmap(NULL, b,
-               PROT_EXEC | PROT_READ | PROT_WRITE,
-               MAP_PRIVATE | MAP_ANONYMOUS | (add_flags & ~MAP_32BIT), -1, 0) : calloc(b, 1);
+  // AIWN: same lazy-zero mmap fallback for the 32-bit-address retry.
+  if (ret == MAP_FAILED && (add_flags & MAP_32BIT))
+    ret = mmap(NULL, b,
+               hc->is_code_heap ? PROT_EXEC | PROT_READ | PROT_WRITE
+                                : PROT_READ | PROT_WRITE,
+               MAP_PRIVATE | MAP_ANONYMOUS | (add_flags & ~MAP_32BIT), -1, 0);
 #      endif
-  if (ret == MAP_FAILED || (!ret && !hc->is_code_heap))
+  if (ret == MAP_FAILED)
     return NULL;
 #    endif
   int64_t threshold = MEM_HEAP_HASH_SIZE >> 4, cnt, something_happened;
@@ -1169,7 +1235,8 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     PAUSE;
   for (m = ct->mem_blks.next; m != &ct->mem_blks; m = next) {
     next = m->base.next;
-#if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&          \
+    !defined(USE_BYTECODE)
     if (m->slab) {
       // Slab storage outlives individual heaps: recycle the chunk instead of
       // unmapping it so pointers handed to other heaps stay valid.
@@ -1227,11 +1294,11 @@ int64_t IsValidPtr(char *chk) {
 #endif
 
 #if defined(_WIN64) || defined(_WIN32)
-#  define MEM MEM_RESERVE | MEM_COMMIT
 #  define VALLOC(addr, sz, memflags, pagflags)                                 \
     VirtualAlloc((void *)addr, sz, memflags, pagflags)
 // requirement: popcnt(to) == 1
 #  define ALIGNNUM(x, to) ((x + to - 1) & ~(to - 1))
+// Reserve and commit in one step.
 static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec) {
   static bool running, init, topdown;
   static uint64_t ag, cur = 0x10000, max = (1ull << 31) - 1;
@@ -1252,6 +1319,8 @@ static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec) {
       topdown = true;
     init = true;
   }
+  DWORD flags = MEM_RESERVE | MEM_COMMIT;
+  DWORD prot = exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
   void *ret;
   while (LBts(&running, 0))
     while (Bt(&running, 0))
@@ -1263,16 +1332,14 @@ static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec) {
       region = (uint64_t)mbi.BaseAddress + mbi.RegionSize;
       uint64_t addr = ALIGNNUM((uint64_t)mbi.BaseAddress, ag);
       if ((mbi.State & MEM_FREE) && sz <= region - addr) {
-        ret = VALLOC(addr, sz, MEM,
-                     exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
+        ret = VALLOC(addr, sz, flags, prot);
         cur = (uint64_t)ret + sz;
         goto ret;
       }
     }
   }
   /* Fallback if we cant grab a 32bit address */
-  ret = VALLOC(NULL, sz, MEM | (MEM_TOP_DOWN * topdown),
-               exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE);
+  ret = VALLOC(NULL, sz, flags | (MEM_TOP_DOWN * topdown), prot);
 ret:
   LBtr(&running, 0);
   return ret;
@@ -1384,12 +1451,12 @@ ret:
 }
 
 #  endif // Linux
-#ifdef __linux__
-#include <numa.h>
-#include <numaif.h>
-#endif
+#  ifdef __linux__
+#    include <numa.h>
+#    include <numaif.h>
+#  endif
 int64_t IsValidPtr(char *chk) {
-#ifndef __linux__
+#  ifndef __linux__
   static int64_t ps;
   int64_t mptr = chk;
   if (!ps)
@@ -1397,12 +1464,12 @@ int64_t IsValidPtr(char *chk) {
   mptr &= ~(ps - 1);
   // https://renatocunha.com/2015/12/msync-pointer-validity/
   return -1 != msync(mptr, ps, MS_ASYNC);
-#else
-  //10%p faster
+#  else
+  // 10%p faster
   return !get_mempolicy(0, 0, 0, chk, MPOL_F_ADDR);
-#endif
+#  endif
 }
-#endif   // Posix
+#endif // Posix
 
 // Returns good region if good,else NULL and after is set how many bytes OOB
 // Returns INVALID_PTR on error

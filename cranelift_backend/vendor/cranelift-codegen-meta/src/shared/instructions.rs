@@ -3507,6 +3507,24 @@ pub(crate) fn define(
         .other_side_effects(),
     );
 
+    // AIWN: same raw-byte emission, but tells regalloc that RAX is written by
+    // the blob.  Variadic calls set AL/AH with `mov eax,imm32` immediately
+    // before the call; without this clobber Cranelift may keep a live value in
+    // RAX across the blob and move it into an argument register afterwards,
+    // silently replacing that argument with the AX payload.
+    ig.push(
+        Inst::new(
+            "asm_bytes_clobber_rax",
+            r#"
+        Emit raw machine bytes from the constant pool and mark RAX as
+        clobbered so no live SSA value is assigned to RAX across the blob.
+        "#,
+            &formats.unary_const,
+        )
+        .operands_in(&[Operand::new("bytes", &entities.pool_constant)])
+        .other_side_effects(),
+    );
+
     // Aiwnios fork: segment-relative load `mov reg, gs/fs:[off]` with the
     // destination register chosen by the register allocator.
     ig.push(

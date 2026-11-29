@@ -26,54 +26,101 @@ extern CIRNode *CirNewHead(CCmpCtrl *cc);
 // CIRNode / CIRArray are defined in KernelA.HH so that PrsLib.HC can use
 // them before this file is included.
 
-// Chunked arena for CIRNode storage.  Chunks are allocated per-CIRArray
-// (hence per compile context) and never move, so CIRNode* stays stable while
-// a->node (the index directory) keeps growing independently.
+// AIWN: chunked arena of C-layout CIRNode structs.  Chunks never move, so
+// CIRNode* stays stable while the index directory grows.  The first 40 bytes
+// of CIRArray are the C c/cir.h prefix; `node` and the arg-class arrays are
+// HolyC-only tail fields.
 class CIRChunk {
-  CIRChunk *next;
-  CIRNode *node;
+  CIRNode node[32];
 };
-#define CIR_CHUNK_N 64
+#define CIR_CHUNK_N     32
+#define CIR_CHUNK_BITS  5
+#define CIR_CHUNK_MASK  31
 
-//Allocate one CIRNode from a's chunk arena, zeroed like CAlloc was.  Use
-//CAlloc (MAlloc+MemSet) so a fresh chunk's node block is all-zero.
-CIRNode *CirChunkAlloc(CIRArray *a) {
-  if(!a->chunk_head || a->chunk_used>=a->chunk_cap) {
-    CIRChunk *c=CAlloc(sizeof CIRChunk);
-    c->node=CAlloc(CIR_CHUNK_N*sizeof(CIRNode));
-    c->next=a->chunk_head;
-    a->chunk_head=c;
-    a->chunk_used=0;
-    a->chunk_cap=CIR_CHUNK_N;
+// The active IR array is per CCmpCtrl.  Nested compiles push their array and
+// pop it on free, so a helper that only has a CIRNode still resolves the right
+// arena (CIRNode.misc2/3/4 now belong to the C backend contract).
+
+CIRNode *CirAt(CIRArray *a,I64 idx) {
+  I64 chunk=idx>>CIR_CHUNK_BITS;
+  I64 slot=idx&CIR_CHUNK_MASK;
+  return &a->chunk[chunk]->node[slot];
+}
+
+//Grow the arena by one inline-node chunk (and the index directory with it).
+U0 CirAddChunk(CIRArray *a) {
+  I64 oldcap=a->cap,oldnchunk=a->nchunk;
+  I64 newcap;
+  I64 i;
+  if(oldcap)
+    newcap=oldcap*2;
+  else
+    newcap=CIR_CHUNK_N;
+  a->nchunk=newcap/CIR_CHUNK_N;
+  a->chunk_cap=a->nchunk;
+  CIRChunk **nc=MAlloc(a->nchunk*sizeof(CIRChunk *));
+  if(oldnchunk)
+    MemCpy(nc,a->chunk,oldnchunk*sizeof(CIRChunk *));
+  Free(a->chunk);
+  a->chunk=nc;
+  for(i=oldnchunk;i<a->nchunk;i++)
+    a->chunk[i]=CAlloc(sizeof CIRChunk);
+  a->cap=newcap;
+  if(oldcap) {
+    CIRNode **nn=MAlloc(newcap*sizeof(CIRNode *));
+    MemSet(nn,0,newcap*sizeof(CIRNode *));
+    MemCpy(nn,a->node,oldcap*sizeof(CIRNode *));
+    Free(a->node);
+    a->node=nn;
+    CHashClass **c1=MAlloc(newcap*sizeof(CHashClass *));
+    MemSet(c1,0,newcap*sizeof(CHashClass *));
+    MemCpy(c1,a->arg1_cls,oldcap*sizeof(CHashClass *));
+    Free(a->arg1_cls);
+    a->arg1_cls=c1;
+    CHashClass **c2=MAlloc(newcap*sizeof(CHashClass *));
+    MemSet(c2,0,newcap*sizeof(CHashClass *));
+    MemCpy(c2,a->arg2_cls,oldcap*sizeof(CHashClass *));
+    Free(a->arg2_cls);
+    a->arg2_cls=c2;
+  } else {
+    a->node=MAlloc(newcap*sizeof(CIRNode *));
+    MemSet(a->node,0,newcap*sizeof(CIRNode *));
+    a->arg1_cls=MAlloc(newcap*sizeof(CHashClass *));
+    MemSet(a->arg1_cls,0,newcap*sizeof(CHashClass *));
+    a->arg2_cls=MAlloc(newcap*sizeof(CHashClass *));
+    MemSet(a->arg2_cls,0,newcap*sizeof(CHashClass *));
   }
-  CIRNode *n=&a->chunk_head->node[a->chunk_used];
-  a->chunk_used=a->chunk_used+1;
+}
+
+//Allocate one zeroed CIRNode from the chunk arena.  Indices are stable.
+CIRNode *CirChunkAlloc(CIRArray *a) {
+  // Match c/cir.c: n is the highest allocated index, not the node count.
+  if(!a->chunk||a->n+1>=a->cap)
+    CirAddChunk(a);
+  I64 idx=a->n+1;
+  a->n=idx;
+  CIRNode *n=CirAt(a,idx);
+  n->idx=idx;
+  a->node[idx]=n;
   return n;
 }
 
 CIRArray *CirInit(CCmpCtrl *cc) {
-  CIRArray *a=MAlloc(sizeof CIRArray);
-  a->chunk_head=NULL;
-  a->chunk_used=0;
-  a->chunk_cap=0;
-  a->cap=64;
-  a->n=0;
-  a->node=MAlloc(a->cap*sizeof(CIRNode *));
-  MemSet(a->node,0,a->cap*sizeof(CIRNode *));
-  CIRNode *sent=CirChunkAlloc(a);
+  CIRArray *a=CAlloc(sizeof CIRArray);
+  a->cc=cc;
+  CirAddChunk(a); // sentinel lives at index 0; n stays 0 until the first node
+  CIRNode *sent=CirAt(a,0);
   sent->idx=0;
-  sent->ir=a;
+  sent->ic_class=NULL;
   sent->prev=0;
   sent->next=0;
   sent->fwd=0;
   sent->order_pos=0;
-  a->node[0]=sent;
   a->order_cap=64;
-  a->order=MAlloc(a->order_cap*sizeof(I64));
-  MemSet(a->order,0,a->order_cap*sizeof(I64));
+  a->order=MAlloc(a->order_cap*sizeof(I32));
+  MemSet(a->order,0,a->order_cap*sizeof(I32));
   a->order[0]=0;
   a->n_order=1;
-  a->cc=cc;
   cc->ir=a;
   return a;
 }
@@ -82,14 +129,14 @@ CIRArray *CirInit(CCmpCtrl *cc) {
 U0 CirOrderEnsure(CCmpCtrl *cc,I64 need) {
   CIRArray *a=cc->ir;
   I64 cap;
-  I64 *o;
+  I32 *o;
   if(need<=a->order_cap)
     return;
   cap=a->order_cap;
   while(cap<need)
     cap=cap*2;
-  o=MAlloc(cap*sizeof(I64));
-  MemCpy(o,a->order,a->n_order*sizeof(I64));
+  o=MAlloc(cap*sizeof(I32));
+  MemCpy(o,a->order,a->n_order*sizeof(I32));
   Free(a->order);
   a->order=o;
   a->order_cap=cap;
@@ -130,7 +177,7 @@ U0 CirOrderInsert(CCmpCtrl *cc,I64 pos,CIRNode *n) {
   }
 }
 
-//Remove n from the execution-order array.
+//Remove n from the execution-order array (HolyC compacts; C tombstones).
 U0 CirOrderRemove(CCmpCtrl *cc,CIRNode *n) {
   CIRArray *a=cc->ir;
   I64 pos,i;
@@ -176,27 +223,18 @@ CIRNode *CirNew(CCmpCtrl *cc) {
   CIRArray *a=cc->ir;
   if(!a)
     a=CirInit(cc);
-  if(a->n+1>=a->cap) {
-    I64 old=a->cap;
-    a->cap=a->cap*2;
-    CIRNode **nn=MAlloc(a->cap*sizeof(CIRNode *));
-    MemCpy(nn,a->node,old*sizeof(CIRNode *));
-    MemSet(nn+old,0,(a->cap-old)*sizeof(CIRNode *));
-    Free(a->node);
-    a->node=nn;
-  }
   CIRNode *n=CirChunkAlloc(a);
-  a->n=a->n+1;
-  I64 idx=a->n;
-  a->node[idx]=n;
-  n->idx=idx;
-  n->ir=a;
+  I64 idx=n->idx;
   n->order_pos=-1;
   n->prev=idx;
   n->next=idx;
-  n->fwd=idx;
-  n->arg1=idx;
-  n->arg2=idx;
+  n->fwd=0;
+  n->arg1=0;
+  n->arg2=0;
+  n->callee=0;
+  n->ic_class=NULL;
+  n->ic_fun=NULL;
+  n->ic_dim=NULL;
   return n;
 }
 
@@ -206,11 +244,26 @@ CIRNode *CirNewHead(CCmpCtrl *cc) {
   CIRNode *h=CirNew(cc);
   h->prev=h->idx;
   h->next=h->idx;
-  h->fwd=h->idx;
+  h->fwd=0;
   return h;
 }
+
+//HolyC argument type analysis (there are only three misc slots on a C node).
+CHashClass *CirArg1Cls(CCmpCtrl *cc,CIRNode *n) {
+  return cc->ir->arg1_cls[n->idx];
+}
+U0 CirSetArg1Cls(CCmpCtrl *cc,CIRNode *n,CHashClass *c) {
+  cc->ir->arg1_cls[n->idx]=c;
+}
+CHashClass *CirArg2Cls(CCmpCtrl *cc,CIRNode *n) {
+  return cc->ir->arg2_cls[n->idx];
+}
+U0 CirSetArg2Cls(CCmpCtrl *cc,CIRNode *n,CHashClass *c) {
+  cc->ir->arg2_cls[n->idx]=c;
+}
+
 //Added by Nroot
-extern U0 RPNDel(CIRNode *);
+extern U0 RPNDel(CCmpCtrl *,CIRNode *);
 extern U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool ad_to_prs_stk=TRUE);
 extern CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool add_to_prs_stk=TRUE);
 #define PEF_END_EXPR 0x1 //Same as TRUE

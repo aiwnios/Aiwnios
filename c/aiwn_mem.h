@@ -18,7 +18,8 @@ typedef struct CTask {
 
 struct CHashTable;
 struct CMemUnused;
-#if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&          \
+    !defined(USE_BYTECODE)
 typedef struct CSlab CSlab;
 #endif
 #define HClF_LOCKED        1
@@ -58,9 +59,10 @@ typedef struct CMemBlk {
   void *rw;
   int64_t shm_pag;
 #else
-#  if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
-  void *slab;       // Backing CSlab (NULL means legacy mmap/calloc block)
-  int64_t order;    // Buddy order; free chunks store pags = -(order+1)
+#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
+      !defined(USE_BYTECODE)
+  void *slab;    // Backing CSlab (NULL means legacy mmap/VirtualAlloc block)
+  int64_t order; // Buddy order; free chunks store pags = -(order+1)
 #  endif
 #endif
 } CMemBlk;
@@ -69,7 +71,7 @@ typedef struct __attribute__((packed)) CMemUnused {
   struct CMemUnused *next;
   struct CMemUnused *last; // Used for used memory only
   CHeapCtrl *hc;
-  int64_t caller1,caller2; // Used for used memory only
+  int64_t caller1, caller2; // Used for used memory only
   int64_t which_bucket;
   int64_t sz; // MUST BE LAST MEMBER FOR MAllocAligned
 } CMemUnused;
@@ -98,5 +100,5 @@ void *MemGetWritePtr(void *ptr);
 void *MemGetExecPtr(void *ptr);
 #if !(__OpenBSD__ + __NetBSD__ > 0)
 #  define MemGetWritePtr(x) (x)
-#  define MemGetExecPtr(x) (x)
+#  define MemGetExecPtr(x)  (x)
 #endif

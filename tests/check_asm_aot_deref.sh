@@ -11,19 +11,6 @@ mkdir -p "$RUN"
 ln -sf "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
 ln -sf "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
 
-cat > "$RUN/aot_deref_src.HC" <<'HC'
-#include "Src/KernelA.HH"
-U8 *gmsg="AOT_GLOBAL_VALUE_OK\n";
-U0 AotMain() {
-  asm {
-    MOV RDI,gmsg
-    CALL &PutS
-  };
-  "AOT_DEREF_DONE\n";
-}
-AotMain;
-HC
-
 cat > "$RUN/aot_deref_drv.HC" <<'HC'
 U0 Main() {
   Cmp("aot_deref_src.HC",NULL,NULL);
@@ -36,6 +23,32 @@ U0 Main() {
 }
 Main;
 HC
+
+# AIWN: Win64 passes arg 0 in RCX; SysV/TempleOS in RDI.  Compile-time
+# selection inside the generated source (the harness only defines the macro).
+ABI_DEFINE=
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ABI_DEFINE='#define WIN64_ABI 1' ;;
+esac
+{
+  echo "$ABI_DEFINE"
+  cat <<'HC'
+#include "Src/KernelA.HH"
+U8 *gmsg="AOT_GLOBAL_VALUE_OK\n";
+U0 AotMain() {
+  asm {
+#ifdef WIN64_ABI
+    MOV RCX,gmsg
+#else
+    MOV RDI,gmsg
+#endif
+    CALL &PutS
+  };
+  "AOT_DEREF_DONE\n";
+}
+AotMain;
+HC
+} > "$RUN/aot_deref_src.HC"
 
 rm -f "$RUN/aot_deref_src.BIN.Z"
 out=$(cd "$RUN" && timeout 4 "$ROOT/aiwnios" -c aot_deref_drv.HC 2>&1)

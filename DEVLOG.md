@@ -2346,3 +2346,180 @@ verify mode clean, suite pass=30 fail=1 (known `Caller()` depth difference),
 15/15 check scripts pass, GUI rendered (14260-byte frame) and
 `talons_keys.sh` FREEZECHECK=ALIVE.  Win64 was not re-tested here (no mingw
 SDL2 config), but the parity invariant is now caller-side on both ABIs.
+
+## 2026-11-26 — MIR port: bootstrap completes, AOT load still faults
+
+The MIR backend (`c/backend.c` + `c/hash.cc`, vendor/mir) now completes the
+bootstrap twice with `Errs:0 Warns:1714` and regenerates HCRT2.BIN. Fixes, all
+AIWN-labelled and checked against the Cranelift oracle:
+
+- `combine_substitute`: custom MIR insns (raw bytes, segment loads, atomics,
+  blob refs) need hard registers at raw-emission time; post-RA `combine` was
+  substituting virtual registers into them and the x64 emitter asserted.
+  Custom insns are now excluded as substitution sources and targets.
+- `CL_FunNodeArity(fnode.fun)` replaces `CL_GlobalFunArity(fg)` in the direct
+  call path (`lib.rs:2798`); the wrong field produced argc=256/1046600 AOT
+  "too many call arguments" loops. Extra args are truncated to declared arity.
+- C-import calls are `call_indirect` through a `movabs` of the raw host address
+  (`lib.rs:2753-2774`). A direct E8 cannot encode a host pointer in the AOT
+  blob and was relocated into a random low code-heap function.
+- MIR GVN no longer value-numbers custom insns: their identity is in
+  `aiwn_imm0/1`, which expression hashing ignored, so two `MIR_AIWN_BLOB_REF`
+  to different data items were CSE'd into one load.
+
+`./aiwnios -c -t tests/new t75_tiny.HC` still SIGSEGVs during `LoadPass2`
+(IET_MAIN) with our BIN (pass=0 fail=31). Empirical bisection: AOT opt level 1
+works; at level 2, skipping `{build_ssa2,gvn,copy_prop,ssa_dce,loop_licm,
+conventional_ssa}` works, and re-enabling *either* `ssa_dce` *or* `licm`
+reproduces the fault. (STALE: that bisect used a temporary `MIR_AIWN_SKIP`
+knob which has since been removed; optimizing must never be disabled.)
+
+Later 2026-11-26 (root causes, fix applied, verification pending):
+- MIR `ssa_dead_code_elimination` and `loop_invariant_p` treated AIWN custom
+  insns as pure. A `MIR_AIWN_BLOB_REF` feeding only a raw emitter had no
+  explicit SSA uses and was deleted along with its relocation site; LICM could
+  hoist TLS loads/atomics across calls. Added `aiwn_side_effect_insn_p()` in
+  mir-gen.c: custom insns + BITCAST are never deleted or hoisted, DCE's cascade
+  preserves their defs, and delete/move sites assert. Also corrected the
+  ATOMIC_BIT/RMW operand descriptors (phantom 4th operand removed).
+- `IC_SHORT_ADDR` values no longer use a magic `movabs 0x80000000|N`:
+  `FillInShortCalls` writes a *relative* disp32, which left a build-time high
+  half and produced the observed call to 0x48200000. They now use the
+  oracle's colocated sym_ref shape (`DK_SHORT` blob item + `lea r,[rip+disp32]`
+  site registered with `CL_AddShortRef`).
+- All aiwnios runs now use `-d` with `timeout <= 5s`; full regeneration and
+  `tests/run.sh` are deferred to the harness. No runaway logs were created.
+
+## 2026-11-27 (MIR port state — see MIR_BACKEND_STATUS.md for full detail)
+
+- MIR backend is the default, fully bootstrapped: two `-db` runs
+  `Errs:0 Warns:1714 Code:4C9208 Size:5852D2`; `tests/run.sh` pass=30 fail=1;
+  all 16 `check_*.sh` pass; GUI renders on Xvfb :99. Non-GUI runs use
+  `-d` with `timeout <= 10s` (the old `<=5s` rule is STALE).
+- Cranelift oracle divergences deliberately approved by the user: TempleOS
+  RAX rule (last expression of a function body, even in U0, leaves value in
+  RAX) and non-defaulted `switch [x]` (unconditional computed jump through a
+  table of case labels, no bounds check/trap). Everything else follows the
+  oracle; a full audit found no likely-to-matter divergence in exercised paths.
+- Opt level is always 2. The verifier false positives were a checkpoint bug,
+  not missing patterns. Level 2 exposed and fixed a `setcc` REX encoding bug
+  in the atomic-bit emitter (output looked like CP437 garbage but was stale
+  x86-64 code bytes) and missing hard-register clobber modeling for raw asm.
+- No UTF-8 library is needed: the garbage-byte investigation found no text
+  conversion on the print path, pure-ASCII source, and byte-exact matches
+  between the "garbage" and emitted machine code.
+- AVX-aware bitcasts: VEX VMOVQ on AVX hosts, SSE2 MOVQ otherwise; CPUID is
+  queried directly (glibc's auxv-based detection is wrong under qemu-user),
+  with `AIWN_NO_AVX=1` override. qemu-x86_64 with that override bootstraps
+  cleanly and shows `MOVQ=227, VMOVQ=0` — non-AVX path verified.
+- Inlining: neither this build nor the Cranelift oracle inlines calls; `Uf()`
+  symbolizes CALL targets via `%P`/FunSeg. Vendored Cranelift `inline.rs`
+  provides inlining-as-a-library with NO heuristics and the normal pipeline
+  never invokes it. Do not invent a heuristic without user direction.
+- Allocator: evaluating vendored mimalloc as a system-malloc override while
+  keeping Aiwnios's CHeapCtrl ABI, 56-byte CMemUnused header, MSize, bounds
+  checker, and low-32 RWX code heap. Prior measurement of mimalloc as a Rust
+  global allocator was ~0%; slabs already fixed the backing-churn bottleneck.
+- Backburner DONE: MIR now emits directly into a slab-backed RWX buffer
+  (`MIR_gen_set_code_buffer_reserve`, commit 56be7bf) — no temporary buffer
+  or memcpy. Win64 slabs are reserved with `MEM_RESERVE|PAGE_NOACCESS` and
+  committed per chunk at carve time (0952451/42e2b68), verified under MSYS2
+  with real mingw-w64; PAGE_GUARD/chkstk was investigated and rejected
+  (guard auto-advance is stack-only and `dbg.c` owns the first VEH).
+  Large POSIX chunks now use anonymous mmap instead of calloc.
+- Cosmopolitan investigation: the ~14x page-fault blow-up was Aiwnios's own
+  slab path being compiled out because cosmocc undefines `__linux__`; after
+  fixing that guard and GS/TLS ownership, Cosmo+mimalloc is ~13% slower than
+  glibc+mimalloc. Cosmo's `madvise` rejects `MADV_HUGEPAGE` (no THP).
+- Allocator override (vendored mimalloc v3.7.1, commits 98d041d + 08db19a)
+  is functionally clean but ~10% slower at bootstrap (3976 -> 4371 ms
+  median). Investigation ongoing: WSL's mmap semantics may be the cause
+  (Windows routing/indirection changing arena reserve/commit cost). The user
+  leans toward keeping the override because system libc malloc is untrusted.
+- Experiment (isolated clone `~/devel/aiwn-cosmo`): link Aiwnios against
+  Cosmopolitan **libc only** (not APE/its runtime) and A/B bootstrap timings.
+  Motivation: Cosmopolitan focuses heavily on libc performance; replacing
+  glibc entirely might beat both the default and the mimalloc-override builds.
+  RESULT: not viable. `cosmopolitan.a` builds standalone, but a normal ELF
+  needs Cosmo's APE CRT/linker script; without it `__libc_start_main` is
+  undefined. With APE, 288 undefined symbols remain (SDL2 DSO, libstdc++,
+  glibc-internal symbols, libnuma). No Cosmo-linked binary to time; report
+  in `~/devel/aiwn-cosmo/COSMO_LINK_REPORT.md`.
+- Inlining: name-keyed AIWN passes now active on BOTH backends. Address-based
+  matching was rejected (recycled code addresses corrupted the self-hosted
+  compiler by inlining `HashAdd` into `ImportSymbolsCB`).
+- Final global LTO (`AIWN_LTO`, default ON) applies IPO to all targets;
+  half-LTO aborted under Clang in `Misc_Caller()`. Abseil is trimmed at the
+  vendored declarations to 6 objects (LTO ON) / 74 (LTO OFF); `c/hash.cc`
+  uses `absl::Hash<string_view>` (~2-8% faster lookups than FxHash).
+- Cranelift GUI blank background was an undeclared RAX clobber in the variadic
+  AX `asm_bytes` override: RAX held GrPrint3's CDC*, overwritten with 0x100.
+  Vendored fork now has `asm_bytes_clobber_rax`. F64 params/locals stay in XMM.
+- MIR GUI fast flashing / broken CPU counters: AOT direct calls (`IC_SHORT_ADDR`)
+  passed F64 args in GPRs while callees expected XMM, corrupting Clamp/Max and
+  WinMgr timing math. Fixed; CPU counters and ~30/s redraw rate match stock.
+- MSYS2/mingw-w64: global LTO, Cranelift builds and bootstraps with stable rust
+  after dropping nightly-only `-Z threads`/unsupported `-C relro-level=off`.
+  MIR needed explicit zero-init of AIWN direct-emission fields in target_ctx
+  (Windows heap fills fresh allocations with 0xBAADF00D) and `MIR_BSTART/BEND`
+  scoping of C-import arg-array allocas (Win64 shadow space was balanced but
+  the arg alloca leaked per loop iteration, overflowing the task stack). Both
+  fixed; Windows MIR bootstrap reaches Errs:0 Warns:1714.
+
+## 2026-11-28 (Stage 3 direct handoff, second attempt — unfinished)
+
+Worktree `/tmp/opencode/ir-stage3fix` (branch `stage3-direct-ir`) now has a
+WIP implementation of the direct handoff on top of `b2774b6`:
+
+- `Src/KernelA.HH`: `CIRNode.misc2/3/4` are now `ic_class`/`ic_fun`/`ic_dim`
+  (C-contract class/fun/dim pointers for every opcode); `CCodeMisc` is the
+  C layout; `CIRArray` carries `c_borrowed` so C borrows the array and HolyC
+  keeps `cc->ir` live until `CirFreeAll`.
+- `Src/CompilerA.HH`: `CirChunkAlloc` follows C's `n = highest index`
+  convention (fixed an off-by-one that crashed `CL_GetFuncInfo` at a chunk
+  boundary, c/cl_bridge.c:133), and the `__HC_CurIR` global is GONE:
+  `CirArg1Cls/2Cls` and the setters take `cc` explicitly.
+- `Src/AIWNIOS_PrsExp.HC`, `Src/AIWNIOS_CodeGen.HC`, `Src/CMain.HC`,
+  `Src/PrsStmt.HC`, `Src/PrsVar.HC`: every node-array read is now
+  `cc->ir->node[...]`; `AssignRawTypeToNode`, `ICNext`, `RPNNext`, `RPNArgN`,
+  `DumpRPN`, `RPNDel`, `CirInsAfter/Before`, `CirRem` all take `cc`.
+- `Src/AIWNIOS_CodeGen.HC:AiwniosDirectConvert()` rewrites the few
+  HolyC-only opcodes in place (FRAME→BASE_PTR, REG→IREG/FREG,
+  ADDR_IMPORT→RELOC/I64/SHORT_ADDR, FS/GS→RELOC+I64+__IC_CALL,
+  BR_ZERO/NOT_ZERO, __PP/__MM, ASM→LABEL+RAW_BYTES, switch misc lo/hi and
+  patch addresses) — no C IR builder calls and no per-node FFI.
+- `AiwniosPrologue()` emits C prologue opcodes in reverse insertion order so
+  execution order is SET_FRAME_SIZE, dest/ARG pairs (fixed the WIP's
+  `prologue arg dest out of range`, c/backend.c:2299).
+- `c/cl_bridge.c`: `CountProArgs` and `CL_GetFuncInfo` iterate `a->order[]`
+  instead of all arena slots (HolyC shares one arena across nested compiles).
+  This is the one C behaviour adjustment; no C struct/enum/backend change.
+
+Remaining blocker: bootstrap still aborts. With the ir-widen HCRT2.BIN
+driver we reached `MIR backend: raw asm: null/empty blob`; with the
+ir-base driver the same source produces empty `FN[]:SEQ:` dumps and a JIT
+crash in `QueDel`. The available prebuilt HCRT2.BIN files each encode a
+different compiler layout/raw-type contract than `b2774b6`, so the first
+bootstrap cannot be driven reliably from any of them; a matching
+`b2774b6` boot binary is needed. No wrapper/handoff code was reintroduced.
+
+## Evidence-only check: `CirAt`/IR helpers are inlined (2026-11-28)
+
+Task-list item 4 asked for an evidence-only check that the small IR helpers
+(`CirAt`, `CirInsBefore/After`, `ICNext`) are inlined into their callers, with
+no code change based on the result.  Evidence from the current MIR/HCRT
+binary, using the HolyC disassembler in `-c` mode:
+
+```
+$ printf 'Uf("AiwniosCompile");\n' > irc-inline.HC
+$ ./aiwnios -c irc-inline.HC | grep 'CALL I32 &'
+# 15 CAlloc, 5 StrNew, 3 QueIns, 3 MemCpy, ... but ZERO CirAt / CirIns* /
+# ICNext / RPNNext calls (4079 disassembly lines, Code Size:4430)
+```
+
+`AiwniosCompile` is the main consumer of those helpers (the frame-offset
+remap, the F64 retype walk, `AiwniosDirectConvert`, and bounds-check
+insertion).  The absence of any `CALL I32 &CirAt`/`&CirIns*`/`&ICNext`
+target in its disassembly means MIR inlined them (the helpers are tiny and
+level-2 optimization is mandatory).  No source change was made from this
+check.

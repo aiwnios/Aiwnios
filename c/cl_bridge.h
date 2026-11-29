@@ -23,13 +23,69 @@ typedef struct CHashFun CHashFun;
 
 #include "cl_bridge_generated.h"
 
-// AOT asm reloc side-table accessors (Rust calls Add/Clear from generated header).
+// AOT asm reloc side-table accessors (Rust calls Add/Clear from generated
+// header).
 int64_t CL_AotAsmRelocCount(void);
 void CL_AotAsmRelocAt(int64_t i, void **site, char **name, int64_t *offset,
                       int64_t *type);
 
-// Keep the hand-written Rust mirror in sync (ClFlatNode in lib.rs).
-_Static_assert(sizeof(CLFlatNode) == 72, "CLFlatNode size changed");
-_Static_assert(__builtin_offsetof(CLFlatNode, integer) == 16, "CLFlatNode layout changed");
-_Static_assert(__builtin_offsetof(CLFlatNode, misc) == 24, "CLFlatNode layout changed");
-_Static_assert(__builtin_offsetof(CLFlatNode, next) == 48, "CLFlatNode layout changed");
+#include "cir.h"
+
+// CLFlatNode is a zero-copy view of c/cir.h CIRNode.  Keep the C and Rust
+// mirrors honest: a layout change in either must fail the build, never silently
+// reinterpret a field.
+_Static_assert(sizeof(CLFlatNode) == sizeof(CIRNode),
+               "CLFlatNode no longer mirrors CIRNode");
+_Static_assert(__builtin_offsetof(CLFlatNode, op) ==
+                   __builtin_offsetof(CIRNode, op),
+               "CLFlatNode.op changed");
+_Static_assert(__builtin_offsetof(CLFlatNode, integer) ==
+                   __builtin_offsetof(CIRNode, integer),
+               "CLFlatNode.integer changed");
+_Static_assert(__builtin_offsetof(CLFlatNode, misc3) ==
+                   __builtin_offsetof(CIRNode, misc3),
+               "CLFlatNode.misc3 changed");
+_Static_assert(__builtin_offsetof(CLFlatNode, misc4) ==
+                   __builtin_offsetof(CIRNode, misc4),
+               "CLFlatNode.misc4 changed");
+
+// The flat "index" of the backend is an execution-order slot in CIRArray.order.
+// Node data is never copied: resolve the slot to the borrowed arena node.
+#define CL_IR_CHUNK_BITS CIR_CHUNK_BITS
+#define CL_IR_CHUNK_MASK CIR_CHUNK_MASK
+
+// CIRNode's payload union aliases pointer members with `integer`; the Rust
+// mirror uses a method for the same reason.
+#define CL_NODE_MISC(nd) ((void *)(uintptr_t)(nd)->integer)
+
+static inline const CLFlatNode *CL_IrNode(const CLIrArray *a, uint32_t exec) {
+  uint32_t phys = (uint32_t)a->order[exec];
+  return (const CLFlatNode *)a->chunks[phys >> CL_IR_CHUNK_BITS] +
+         (phys & CL_IR_CHUNK_MASK);
+}
+
+// CIRNode tree links are arena indices.  Translate one to an execution-order
+// slot only if it still names a live node of this compile (the old generation
+// tag did the same job without touching stale arena slots).
+static inline uint32_t CL_IrLink(const CLIrArray *a, int32_t phys) {
+  if (phys <= 0)
+    return CL_NODE_NONE;
+  const CLFlatNode *nd =
+      (const CLFlatNode *)a->chunks[(uint32_t)phys >> CL_IR_CHUNK_BITS] +
+      ((uint32_t)phys & CL_IR_CHUNK_MASK);
+  int32_t pos = nd->order_pos;
+  if (pos > 0 && pos < a->n_order && a->order[pos] == phys)
+    return (uint32_t)pos;
+  return CL_NODE_NONE;
+}
+
+// The node preceding `exec` in execution order.  Tombstoned order[] slots are
+// skipped, matching the dense snapshot the backend used to consume.
+static inline uint32_t CL_IrPrevExec(const CLIrArray *a, uint32_t exec) {
+  while (exec > 1) {
+    exec--;
+    if (a->order[exec])
+      return exec;
+  }
+  return CL_NODE_NONE;
+}

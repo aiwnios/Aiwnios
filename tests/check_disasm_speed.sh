@@ -37,10 +37,26 @@ e=$(date +%s%N)
 ms=$(( (e-s)/1000000 ))
 echo "Z80Run Uf: ${ms} ms (rc=$rc), $(wc -l < "$BENCH/disasm.log") lines"
 [ "$rc" -eq 0 ] || { echo "FAIL: Uf exited $rc" >&2; exit 1; }
-grep -aq 'Code Size:54EE' "$BENCH/disasm.log" || {
-  echo "FAIL: incomplete disassembly" >&2; tail -5 "$BENCH/disasm.log"; exit 1; }
-grep -a '&Z80Run+0x54ED' "$BENCH/disasm.log" | grep -aq 'RET' || {
-  echo "FAIL: final RET missing" >&2; exit 1; }
+# AIWN: the exact byte count is a property of the code generator (Cranelift's
+# oracle emits 0x54EE, MIR emits 0x9AD4), not a semantic result.  Derive the
+# expected end address from Uf's own "Code Size" line so the guard still proves
+# the disassembly is complete from offset 0 through the final RET.
+size_hex=$(grep -ao 'Code Size:[0-9A-Fa-f][0-9A-Fa-f]*' "$BENCH/disasm.log" \
+           | tail -1 | cut -d: -f2)
+[ -n "$size_hex" ] || { echo "FAIL: no Code Size line" >&2; tail -5 "$BENCH/disasm.log"; exit 1; }
+size=$((16#$size_hex))
+[ "$size" -ge 4096 ] || { echo "FAIL: implausibly small Z80Run ($size bytes)" >&2; exit 1; }
+grep -aq '&Z80Run+0x0000' "$BENCH/disasm.log" || {
+  echo "FAIL: disassembly does not start at offset 0" >&2; exit 1; }
+# MIR colocates the function's string/blob data after the code, so Uf walks
+# past the epilogue into data.  The epilogue RET must still be at the very end
+# of the CODE, i.e. in the last tenth of the reported allocation.
+last_ret=$(grep -a '&Z80Run+0x[0-9A-Fa-f][0-9A-Fa-f]*' "$BENCH/disasm.log" \
+           | grep 'RET' | tail -1 | sed -n 's/.*&Z80Run+0x\([0-9A-Fa-f]*\).*/\1/p')
+[ -n "$last_ret" ] || { echo "FAIL: no RET in Z80Run disassembly" >&2; exit 1; }
+last_ret_dec=$((16#$last_ret))
+[ "$last_ret_dec" -ge $((size * 9 / 10)) ] || {
+  echo "FAIL: final RET at 0x$last_ret is too far from end (size=$size_hex)" >&2; exit 1; }
 bogus=$(grep -aE '\b(STC|OUTSB|OUTSD|OUTSW|ENTER|XLATB|FADDP)\b' "$BENCH/disasm.log" | wc -l)
 [ "$bogus" -eq 0 ] || { echo "FAIL: $bogus bogus mnemonics" >&2; exit 1; }
 # 3s is far above the optimised time but far below the old multi-second stall.
