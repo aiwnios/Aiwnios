@@ -433,6 +433,13 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_def(rd);
             collector.reg_use(rm);
         }
+        // AIWN: raw inline asm; optionally marks x0 as clobbered.
+        Inst::RawAsmBytes { clobber_x0, .. } => {
+            if *clobber_x0 != 0 {
+                let x0: regalloc2::PReg = regs::xreg(0).to_real_reg().unwrap().into();
+                collector.reg_clobbers(regalloc2::PRegSet::empty().with(x0));
+            }
+        }
         Inst::MovFromPReg { rd, rm } => {
             debug_assert!(rd.to_reg().is_virtual());
             collector.reg_def(rd);
@@ -1501,6 +1508,14 @@ impl Inst {
                 let rd = pretty_print_ireg(rd.to_reg(), size);
                 let rm = pretty_print_ireg(rm, size);
                 format!("mov {rd}, {rm}")
+            }
+            &Inst::RawAsmBytes { ref data, clobber_x0 } => {
+                let s = data.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                if clobber_x0 != 0 {
+                    format!("asm_bytes_x0 {s}")
+                } else {
+                    format!("asm_bytes {s}")
+                }
             }
             &Inst::MovFromPReg { rd, rm } => {
                 let rd = pretty_print_ireg(rd.to_reg(), OperandSize::Size64);

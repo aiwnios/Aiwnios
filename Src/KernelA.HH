@@ -7008,6 +7008,11 @@ _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 #ifdef TARGET_AARCH64
+//AIWN: bit intrinsics must be parsed via their opcode when used as a value
+//(e.g. "%d",LBtc(arr,1)).  Without _intern declarations AArch64 saw only
+//the plain imports, so LBtc was treated as an operator.  The backend
+//lowers these opcodes on every target.
+_intern IC_LBTC Bool LBtc(U8*,I64);
 _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
 _intern IC_SQR F64 Sqr(F64);
@@ -7017,6 +7022,16 @@ _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 #ifdef TARGET_RISCV
+//AIWN: the bit intrinsics are lowered directly as LL/SC opcodes in MIR and
+//Cranelift on every target.  Declare them here so the self-hosted compiler
+//parses Bt/Bts/Btc/Btr/LBts/LBtc/LBtr calls as IC_* nodes, not plain imports.
+_intern IC_BT Bool Bt(U8*,I64);
+_intern IC_BTS Bool Bts(U8*,I64);
+_intern IC_BTC Bool Btc(U8*,I64);
+_intern IC_BTR Bool Btr(U8*,I64);
+_intern IC_LBTS Bool LBts(U8*,I64);
+_intern IC_LBTC Bool LBtc(U8*,I64);
+_intern IC_LBTR Bool LBtr(U8*,I64);
 _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
 _intern IC_MAX_I64 I64 MaxI64(I64,I64);

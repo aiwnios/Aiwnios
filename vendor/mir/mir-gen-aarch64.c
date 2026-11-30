@@ -1,3 +1,8 @@
+/* AIWN: AArch64 has no x86 VEX-MOVQ choice; the embedder calls this hook from
+   shared c/backend.c, so provide a no-op here (the x86_64 generator owns the
+   real implementation). */
+void _MIR_aiwn_set_use_vex_movq (int on) { (void) on; }
+
 /* This file is a part of MIR project.
    Copyright (C) 2020-2024 Vladimir Makarov <vmakarov.gcc@gmail.com>.
 */
@@ -11,6 +16,7 @@ static void fancy_abort (int code) {
 #include <limits.h>
 
 #include "mir-aarch64.h"
+#include "mir-gen.h" /* AIWN: MIR_aiwn_asm_reloc_t and blob-site API */
 
 static const MIR_reg_t FP_HARD_REG = R29_HARD_REG;
 static const MIR_reg_t LINK_HARD_REG = R30_HARD_REG;
@@ -754,6 +760,18 @@ struct target_ctx {
   VARR (label_ref_t) * label_refs;
   VARR (uint64_t) * abs_address_locs;
   VARR (MIR_code_reloc_t) * relocs;
+  /* AIWN: direct emission into an embedder-reserved RWX code buffer, as in
+     mir-gen-x86_64.c.  The result_code VARR temporarily points at that buffer;
+     the original scratch store is saved here and restored after translation. */
+  uint8_t *aiwn_code_varr_saved;
+  size_t aiwn_code_varr_saved_cap;
+  uint8_t *aiwn_direct_buf;
+  size_t aiwn_direct_cap;
+  int aiwn_direct_p;
+  /* AIWN: HolyC custom-insn payload sites, as in mir-gen-x86_64.c. */
+  VARR (uint64_t) * aiwn_tblob_ref_tokens;
+  VARR (uint64_t) * aiwn_tblob_ref_offs;
+  VARR (MIR_aiwn_asm_reloc_t) * aiwn_tasm_relocs;
 };
 
 #define alloca_p gen_ctx->target_ctx->alloca_p
@@ -769,6 +787,14 @@ struct target_ctx {
 #define label_refs gen_ctx->target_ctx->label_refs
 #define abs_address_locs gen_ctx->target_ctx->abs_address_locs
 #define relocs gen_ctx->target_ctx->relocs
+#define aiwn_code_varr_saved gen_ctx->target_ctx->aiwn_code_varr_saved
+#define aiwn_code_varr_saved_cap gen_ctx->target_ctx->aiwn_code_varr_saved_cap
+#define aiwn_direct_buf gen_ctx->target_ctx->aiwn_direct_buf
+#define aiwn_direct_cap gen_ctx->target_ctx->aiwn_direct_cap
+#define aiwn_direct_p gen_ctx->target_ctx->aiwn_direct_p
+#define aiwn_tblob_ref_tokens gen_ctx->target_ctx->aiwn_tblob_ref_tokens
+#define aiwn_tblob_ref_offs gen_ctx->target_ctx->aiwn_tblob_ref_offs
+#define aiwn_tasm_relocs gen_ctx->target_ctx->aiwn_tasm_relocs
 
 static MIR_disp_t target_get_stack_slot_offset (gen_ctx_t gen_ctx, MIR_type_t type MIR_UNUSED,
                                                 MIR_reg_t slot) {
@@ -1345,7 +1371,19 @@ struct pattern {
 #define MUL_BNO (MUL_BO + 1)
 #define ARM_INSN_BOUND (MUL_BNO + 1)
 
+/* AIWN: typed register matcher for MIR_AIWN_BITCAST.  MIR numbers V hard regs
+   from V0_HARD_REG (32), so a GPR var is either < V0_HARD_REG or has an MIR
+   integer type before RA. */
+static int aiwn_gpr_var_p (gen_ctx_t gen_ctx, MIR_reg_t var) {
+  if (var <= MAX_HARD_REG) return target_hard_reg_type_ok_p (var, MIR_T_I64);
+  return MIR_int_type_p (
+      MIR_reg_type (gen_ctx->ctx, var - MAX_HARD_REG, curr_func_item->u.func));
+}
+
 static const struct pattern patterns[] = {
+  /* AIWN: GPR <-> FPR bitcasts (fmov, no rounding or conversion). */
+  {MIR_AIWN_BITCAST, "x g", "9e670000:fffffc00 vd0 rn1"}, /* fmov Dd,Xn */
+  {MIR_AIWN_BITCAST, "g x", "9e660000:fffffc00 rd0 vn1"}, /* fmov Xd,Dn */
   {MIR_MOV, "r h31", "91000000:fffffc00 rd0 hn1f"}, /* mov Rd,SP */
   {MIR_MOV, "h31 r", "91000000:fffffc00 hd1f rn1"}, /* mov SP,Rn */
   {MIR_MOV, "r r", "aa0003e0:ffe0ffe0 rd0 rm1"},    /* mov Rd,Rm */
@@ -1993,6 +2031,12 @@ static int pattern_match_p (gen_ctx_t gen_ctx, const struct pattern *pat, MIR_in
     case 'r':
       if (op.mode != MIR_OP_VAR) return FALSE;
       break;
+    case 'g': /* AIWN: GPR var */
+      if (op.mode != MIR_OP_VAR || !aiwn_gpr_var_p (gen_ctx, op.u.var)) return FALSE;
+      break;
+    case 'x': /* AIWN: FPR var */
+      if (op.mode != MIR_OP_VAR || aiwn_gpr_var_p (gen_ctx, op.u.var)) return FALSE;
+      break;
     case 'h':
       if (op.mode != MIR_OP_VAR) return FALSE;
       ch = *++p;
@@ -2542,10 +2586,373 @@ static int target_memory_ok_p (gen_ctx_t gen_ctx, MIR_op_t *op_ref) {
 }
 
 static int target_insn_ok_p (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  /* AIWN: HolyC custom emitters have no MIR pattern by design. */
+  if (aiwn_custom_insn_p (insn->code)) return TRUE;
   return find_insn_pattern_replacement (gen_ctx, insn) != NULL;
 }
 
+/* AIWN: ADR xDst,#imm21; ADD xDst,xDst,#lo2.  Both immediates are placeholders
+   finalized by c/backend.c from the BLOB-RELATIVE site/target displacement.
+   ADR is position independent under module relocation: code and data share
+   one blob, so their difference is invariant.  ADRP+ADD would instead bake the
+   compile-time absolute page offset into both immediates and break as soon as
+   the module is loaded at a base with a different page offset.  The ADD covers
+   data items that are not 4-byte aligned (ADR can only reach 4-byte-aligned
+   addresses); it is emitted unconditionally so the site width is fixed. */
+static void aiwn_out_blob_ref (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
+  gen_assert (dst <= SP_HARD_REG && dst != R28_HARD_REG);
+  VARR_PUSH (uint64_t, aiwn_tblob_ref_tokens, insn->aiwn_imm0);
+  VARR_PUSH (uint64_t, aiwn_tblob_ref_offs, VARR_LENGTH (uint8_t, result_code));
+  put_uint64 (gen_ctx, 0x10000000u | dst, 4); /* adr xDst, #0 */
+  put_uint64 (gen_ctx, 0x91000000u | (dst << 5) | dst, 4); /* add xDst,xDst,#0 */
+}
+
+/* AIWN: Fs/Gs load, mirroring stock-aiwnios/c/arm_backend.c:4472-4505:
+   x28 holds the per-thread __fsgs[2] base, the fixed IR offset selects
+   __fsgs[0] (Fs, CTask*) or __fsgs[1] (Gs, CCPU*), and the value loaded from
+   that slot is the pointer.  Stock computes `add x1,x0,x28; ldr dst,[x1,#0]`;
+   the single `ldr dst,[x28,#off]` below is the same addressing (off is a byte
+   offset of the SLOT, never of the final value).  Small aligned offsets use
+   the 12-bit scaled immediate; larger ones borrow MIR's fixed R9 scratch. */
+static void aiwn_out_seg_load (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
+  int64_t off = (int64_t) insn->aiwn_imm1; /* imm0 is the Fs/Gs selector */
+  gen_assert (dst <= SP_HARD_REG && dst != R28_HARD_REG);
+  if (off >= 0 && (off & 7) == 0 && off / 8 < (1 << 12)) {
+    put_uint64 (gen_ctx, 0xf9400000u | ((uint32_t)(off / 8) << 10)
+                | (R28_HARD_REG << 5) | dst, 4);
+  } else {
+    uint64_t v = (uint64_t) off;
+    put_uint64 (gen_ctx, 0xd2800000u | ((v & 0xffff) << 5) | R9_HARD_REG, 4);
+    for (unsigned hw = 1; hw < 4; hw++) {
+      uint32_t imm = (uint32_t)((v >> (16 * hw)) & 0xffff);
+      if (imm)
+        put_uint64 (gen_ctx, 0xf2800000u | (imm << 5) | (hw << 21) | R9_HARD_REG, 4);
+    }
+    put_uint64 (gen_ctx, 0xf8600000u | (R9_HARD_REG << 16) | (3u << 13)
+                | (1u << 11) | (R28_HARD_REG << 5) | dst, 4);
+  }
+}
+
+/* AIWN: scalar FP helper insns.  DNEG/DSQRT operate on V registers; SET_XMM0
+   publishes the dual x0/v0 result by fmov d0,xN. */
+static void aiwn_out_fp_helper (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  if (insn->code == MIR_AIWN_SET_XMM0) {
+    gen_assert (insn->nops == 1 && insn->ops[0].mode == MIR_OP_VAR);
+    MIR_reg_t src = (MIR_reg_t) insn->ops[0].u.var;
+    gen_assert (src <= SP_HARD_REG && src != R28_HARD_REG);
+    put_uint64 (gen_ctx, 0x9e670000u | (src << 5), 4);
+    return;
+  }
+  gen_assert (insn->nops == 2);
+  MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
+  MIR_reg_t src = (MIR_reg_t) insn->ops[1].u.var;
+  gen_assert (dst >= V0_HARD_REG && src >= V0_HARD_REG);
+  uint32_t base = insn->code == MIR_AIWN_DNEG ? 0x1e614000u : 0x1e61c000u;
+  put_uint64 (gen_ctx, base | ((src - V0_HARD_REG) << 5) | (dst - V0_HARD_REG), 4);
+}
+
+/* AIWN: GPR scratch R9/R10 are fixed in mir-aarch64.h, so the small-memory
+   emitters may use them without spilling a live value. */
+static void aiwn_ldst (gen_ctx_t gen_ctx, MIR_reg_t base, int64_t off, int width,
+                       int load_p) {
+  uint32_t op;
+  int scale;
+  switch (width) {
+  case 8: op = load_p ? 0xf9400000u : 0xf9000000u; scale = 8; break;
+  case 4: op = load_p ? 0xb9400000u : 0xb9000000u; scale = 4; break;
+  case 2: op = load_p ? 0x79400000u : 0x79000000u; scale = 2; break;
+  default: gen_assert (width == 1); op = load_p ? 0x39400000u : 0x39000000u; scale = 1; break;
+  }
+  gen_assert (off >= 0 && off / scale < (1 << 12));
+  put_uint64 (gen_ctx, op | ((uint32_t)(off / scale) << 10) | (base << 5)
+              | R9_HARD_REG, 4);
+}
+
+static void aiwn_movi64 (gen_ctx_t gen_ctx, uint64_t v) {
+  put_uint64 (gen_ctx, 0xd2800000u | ((v & 0xffff) << 5) | R9_HARD_REG, 4);
+  for (unsigned hw = 1; hw < 4; hw++) {
+    uint32_t imm = (uint32_t)((v >> (16 * hw)) & 0xffff);
+    if (imm)
+      put_uint64 (gen_ctx, 0xf2800000u | (imm << 5) | (hw << 21) | R9_HARD_REG, 4);
+  }
+}
+
+/* AIWN: small memcpy/memset/memcmp.  The runtime dst/src comparison selects
+   a copy direction, so overlapping buffers behave like memmove (the x86_64
+   generator does the same).  Branch displacements are patched once both
+   straight-line runs have been emitted. */
+static void aiwn_out_memcpy_small (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
+  MIR_reg_t src = (MIR_reg_t) insn->ops[1].u.var;
+  size_t size = (size_t) insn->aiwn_imm0;
+  gen_assert (size > 0 && size <= 128 && dst < V0_HARD_REG && src < V0_HARD_REG);
+  size_t cmp_pc = VARR_LENGTH (uint8_t, result_code);
+  put_uint64 (gen_ctx, 0xeb00001fu | (src << 5) | dst, 4); /* cmp dst,src */
+  size_t ls_pc = VARR_LENGTH (uint8_t, result_code);
+  put_uint64 (gen_ctx, 0x540000a9u, 4);                    /* b.ls forward */
+  put_uint64 (gen_ctx, 0x91000000u | ((uint32_t)size << 10) | (src << 5) | R10_HARD_REG, 4);
+  put_uint64 (gen_ctx, 0xeb00001fu | (R10_HARD_REG << 5) | dst, 4); /* cmp dst,end */
+  size_t ge_pc = VARR_LENGTH (uint8_t, result_code);
+  put_uint64 (gen_ctx, 0x5400004au, 4);                    /* b.ge forward */
+  size_t back_pc = VARR_LENGTH (uint8_t, result_code);
+  for (int64_t off = (int64_t) size; off > 0;) {
+    int width = off >= 8 ? 8 : off >= 4 ? 4 : off >= 2 ? 2 : 1;
+    off -= width;
+    aiwn_ldst (gen_ctx, src, off, width, TRUE);
+    aiwn_ldst (gen_ctx, dst, off, width, FALSE);
+  }
+  size_t jump_pc = VARR_LENGTH (uint8_t, result_code);
+  put_uint64 (gen_ctx, 0x14000000u, 4); /* b end */
+  size_t fwd_pc = VARR_LENGTH (uint8_t, result_code);
+  for (int64_t off = 0; off < (int64_t) size;) {
+    int width = (int64_t) size - off >= 8 ? 8 : (int64_t) size - off >= 4 ? 4
+                : (int64_t) size - off >= 2 ? 2 : 1;
+    aiwn_ldst (gen_ctx, src, off, width, TRUE);
+    aiwn_ldst (gen_ctx, dst, off, width, FALSE);
+    off += width;
+  }
+  size_t end_pc = VARR_LENGTH (uint8_t, result_code);
+  ((uint32_t *) (VARR_ADDR (uint8_t, result_code) + ls_pc))[0] =
+      0x540000a9u | (uint32_t)(((fwd_pc - ls_pc) / 4) << 5);
+  ((uint32_t *) (VARR_ADDR (uint8_t, result_code) + ge_pc))[0] =
+      0x5400004au | (uint32_t)(((fwd_pc - ge_pc) / 4) << 5);
+  ((uint32_t *) (VARR_ADDR (uint8_t, result_code) + jump_pc))[0] =
+      0x14000000u | (uint32_t)(end_pc - jump_pc) / 4;
+  (void) cmp_pc; (void) back_pc;
+}
+
+static void aiwn_out_memset_small (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
+  size_t size = (size_t) insn->aiwn_imm0;
+  uint64_t byte = insn->aiwn_imm1;
+  gen_assert (size > 0 && size <= 128 && byte < 256 && dst < V0_HARD_REG);
+  uint64_t pattern = byte * 0x0101010101010101ULL;
+  aiwn_movi64 (gen_ctx, pattern);
+  int64_t off = 0;
+  while (off < (int64_t) size) {
+    int width = (int64_t) size - off >= 8 ? 8 : (int64_t) size - off >= 4 ? 4
+                : (int64_t) size - off >= 2 ? 2 : 1;
+    aiwn_ldst (gen_ctx, dst, off, width, FALSE);
+    off += width;
+  }
+}
+
+static void aiwn_out_memcmp_small (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  MIR_reg_t result = (MIR_reg_t) insn->ops[0].u.var;
+  MIR_reg_t lhs = (MIR_reg_t) insn->ops[1].u.var;
+  MIR_reg_t rhs = (MIR_reg_t) insn->ops[2].u.var;
+  size_t size = (size_t) insn->aiwn_imm0;
+  gen_assert (size > 0 && size <= 128 && result < V0_HARD_REG
+              && lhs < V0_HARD_REG && rhs < V0_HARD_REG);
+  size_t first_cbnz = (size_t) -1;
+  for (int64_t off = 0; off < (int64_t) size;) {
+    int width = (int64_t) size - off >= 8 ? 8 : (int64_t) size - off >= 4 ? 4
+                : (int64_t) size - off >= 2 ? 2 : 1;
+    aiwn_ldst (gen_ctx, lhs, off, width, TRUE); /* x9 = lhs chunk */
+    /* Second load must use a different scratch: re-emit into R10 manually. */
+    uint32_t op;
+    int scale;
+    if (width == 8) { op = 0xf9400000u; scale = 8; }
+    else if (width == 4) { op = 0xb9400000u; scale = 4; }
+    else if (width == 2) { op = 0x79400000u; scale = 2; }
+    else { op = 0x39400000u; scale = 1; }
+    put_uint64 (gen_ctx, op | ((uint32_t)(off / scale) << 10) | (rhs << 5)
+                | R10_HARD_REG, 4);
+    put_uint64 (gen_ctx, 0xca0a0129u, 4); /* eor x9, x9, x10 */
+    if (first_cbnz == (size_t) -1) first_cbnz = VARR_LENGTH (uint8_t, result_code);
+    put_uint64 (gen_ctx, 0xb5000000u | (R9_HARD_REG << 5), 4); /* cbnz x9,diff */
+    off += width;
+  }
+  put_uint64 (gen_ctx, 0x52800009u | result, 4); /* mov wResult,#0 */
+  size_t jump_pc = VARR_LENGTH (uint8_t, result_code);
+  put_uint64 (gen_ctx, 0x14000000u, 4); /* b end */
+  size_t diff_pc = VARR_LENGTH (uint8_t, result_code);
+  put_uint64 (gen_ctx, 0x52800029u | result, 4); /* mov wResult,#1 */
+  size_t end_pc = VARR_LENGTH (uint8_t, result_code);
+  uint32_t *code = (uint32_t *) VARR_ADDR (uint8_t, result_code);
+  for (size_t p = first_cbnz; p < diff_pc; p += 4)
+    if ((code[p / 4] & 0xff00001fu) == (0xb5000000u | R9_HARD_REG))
+      code[p / 4] |= (uint32_t)(((diff_pc - p) / 4) << 5);
+  code[jump_pc / 4] = 0x14000000u | (uint32_t)((end_pc - jump_pc) / 4);
+}
+
+/* AIWN: inline asm blobs (AIWN relocation header + payload), as in the x86_64
+   generator.  Relocation sites are reported after code placement. */
+static void aiwn_out_raw_bytes (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  size_t len = 0;
+  const uint8_t *p = _MIR_aiwn_get_raw_bytes (gen_ctx->ctx, insn->aiwn_imm0, &len);
+  if (p == NULL) {
+    fprintf (stderr, "MIR_aiwn: no raw bytes registered for id %llu\n",
+             (unsigned long long) insn->aiwn_imm0);
+    exit (1);
+  }
+  if (len >= 12 && memcmp (p, "AIWN", 4) == 0) {
+    uint32_t n = (uint32_t) p[4] | ((uint32_t) p[5] << 8) | ((uint32_t) p[6] << 16)
+                 | ((uint32_t) p[7] << 24);
+    uint32_t plen = (uint32_t) p[8] | ((uint32_t) p[9] << 8) | ((uint32_t) p[10] << 16)
+                    | ((uint32_t) p[11] << 24);
+    size_t pos = 12;
+    MIR_aiwn_asm_reloc_t rels[256];
+    size_t nrels = 0;
+    for (uint32_t i = 0; i < n && pos + 20 <= len; i++) {
+      uint32_t nlen = (uint32_t) p[pos + 16] | ((uint32_t) p[pos + 17] << 8)
+                      | ((uint32_t) p[pos + 18] << 16) | ((uint32_t) p[pos + 19] << 24);
+      pos += 20;
+      if (pos + nlen > len || nrels >= 256) break;
+      MIR_aiwn_asm_reloc_t *r = &rels[nrels++];
+      memset (r, 0, sizeof (*r));
+      r->off = (uint32_t) p[pos - 20] | ((uint32_t) p[pos - 19] << 8)
+               | ((uint32_t) p[pos - 18] << 16) | ((uint32_t) p[pos - 17] << 24);
+      r->width = p[pos - 16];
+      r->kind = p[pos - 15];
+      r->flags = p[pos - 14];
+      uint64_t addend = 0;
+      for (int j = 0; j < 8; j++) addend |= (uint64_t) p[pos - 12 + j] << (8 * j);
+      r->addend = (int64_t) addend;
+      size_t cpy = nlen < sizeof (r->name) - 1 ? nlen : sizeof (r->name) - 1;
+      memcpy (r->name, p + pos, cpy);
+      pos += nlen;
+    }
+    if (pos <= len) {
+      size_t start = VARR_LENGTH (uint8_t, result_code);
+      size_t body = plen <= len - pos ? plen : len - pos;
+      VARR_PUSH_ARR (uint8_t, result_code, p + pos, body);
+      for (size_t i = 0; i < nrels; i++) {
+        rels[i].site = start + rels[i].off;
+        VARR_PUSH (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs, rels[i]);
+      }
+      return;
+    }
+  }
+  VARR_PUSH_ARR (uint8_t, result_code, p, len);
+}
+
+/* AIWN: LOCK BTS/BTR/BTC lowered to an AArch64 LL/SC loop.  Operands are
+   (dst=old bit, addr=qword pointer, bit=index within the qword); imm0 is the
+   operation (0=test,1=set,2=clear,3=complement) and imm1 the lock flag.  X9/X10
+   are MIR's fixed integer temps, so the loop cannot clobber allocated values.
+   The bit-index register is dead once the mask is built, so it holds the old
+   bit while dst holds each trial word. */
+/* AIWN: canonical AArch64 bitstring semantics from asm/miscAARCH64.s:
+   byte = bit>>3, mask = 1<<(bit&7), old bit returned in x0, and the L variants
+   use acquire/release ldaxrb/stlxrb retry loops.  The three fixed integer
+   temps hold the byte pointer, the mask/status and the trial byte; dst is
+   written only after addr's last use because RA may alias dst with addr. */
+static void aiwn_out_atomic_bit (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
+  MIR_reg_t addr = (MIR_reg_t) insn->ops[1].u.var;
+  MIR_reg_t bit = (MIR_reg_t) insn->ops[2].u.var;
+  int op = (int) (insn->aiwn_imm0 & 0xff);
+  int locked = (int) (insn->aiwn_imm1 & 1) != 0;
+  const MIR_reg_t byte_ptr = TEMP_INT_HARD_REG1;
+  const MIR_reg_t mask = TEMP_INT_HARD_REG2;
+  const MIR_reg_t byte_val = TEMP_INT_HARD_REG3;
+
+  gen_assert (dst <= MAX_HARD_REG && addr <= MAX_HARD_REG && bit <= MAX_HARD_REG);
+  /* lsr Xptr,Xbit,#3 ; add Xptr,Xaddr,Xptr (byte index, no scaling) */
+  put_uint64 (gen_ctx, 0xd3400000u | (3u << 16) | (63u << 10)
+              | ((uint32_t) bit << 5) | byte_ptr, 4);
+  put_uint64 (gen_ctx, 0x8b000000u | ((uint32_t) byte_ptr << 16)
+              | ((uint32_t) addr << 5) | byte_ptr, 4);
+  /* mov Wmask,#1 ; lslv Wmask,Wmask,Wbit */
+  put_uint64 (gen_ctx, 0x52800000u | (1u << 5) | mask, 4);
+  put_uint64 (gen_ctx, 0x1ac02000u | ((uint32_t) bit << 16)
+              | ((uint32_t) mask << 5) | mask, 4);
+
+  size_t loop_start = VARR_LENGTH (uint8_t, result_code);
+  /* ldaxrb Wbyte,[Xptr] for L variants, ldxrb otherwise */
+  put_uint64 (gen_ctx, (locked ? 0x085ffc00u : 0x085f7c00u)
+              | ((uint32_t) byte_ptr << 5) | byte_val, 4);
+  /* tst Wbyte,Wmask ; cset Xdst,ne (old bit, zero-extended) */
+  put_uint64 (gen_ctx, 0x6a00001fu | ((uint32_t) mask << 16)
+              | ((uint32_t) byte_val << 5), 4);
+  put_uint64 (gen_ctx, 0x9a9f07e0u | dst, 4);
+
+  if (op != 0) {
+    uint32_t modify = op == 1 ? 0x2a000000u   /* orr Wbyte,Wbyte,Wmask */
+                      : op == 2 ? 0x0a000000u /* bic Wbyte,Wbyte,Wmask */
+                                : 0x4a000000u; /* eor Wbyte,Wbyte,Wmask */
+    put_uint64 (gen_ctx, modify | ((uint32_t) mask << 16)
+                | ((uint32_t) byte_val << 5) | byte_val, 4);
+    /* stlxrb Wmask,Wbyte,[Xptr] (L) / stxrb (non-L); Wmask is the status. */
+    put_uint64 (gen_ctx, (locked ? 0x0800fc00u : 0x08007c00u)
+                | ((uint32_t) mask << 16) | ((uint32_t) byte_ptr << 5)
+                | byte_val, 4);
+    size_t cbnz_pc = VARR_LENGTH (uint8_t, result_code);
+    put_uint64 (gen_ctx, 0x35000000u | mask, 4); /* cbnz Wmask,loop */
+    int64_t rel = ((int64_t) loop_start - (int64_t) cbnz_pc) / 4;
+    ((uint32_t *) (VARR_ADDR (uint8_t, result_code) + cbnz_pc))[0]
+      |= ((uint32_t) rel & 0x7ffffu) << 5;
+  }
+}
+
+static void aiwn_out_custom (gen_ctx_t gen_ctx, MIR_insn_t insn) {
+  if (insn->code == MIR_AIWN_ATOMIC_BIT) {
+    aiwn_out_atomic_bit (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_BLOB_REF) {
+    aiwn_out_blob_ref (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_SEG_LOAD) {
+    aiwn_out_seg_load (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_DNEG || insn->code == MIR_AIWN_DSQRT
+      || insn->code == MIR_AIWN_SET_XMM0) {
+    aiwn_out_fp_helper (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_MEMCPY_SMALL) {
+    aiwn_out_memcpy_small (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_MEMSET_SMALL) {
+    aiwn_out_memset_small (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_MEMCMP_SMALL) {
+    aiwn_out_memcmp_small (gen_ctx, insn);
+    return;
+  }
+  if (insn->code == MIR_AIWN_RAW_BYTES) {
+    aiwn_out_raw_bytes (gen_ctx, insn);
+    return;
+  }
+  fprintf (stderr, "AIWN: unsupported custom insn on aarch64: %s\n",
+           MIR_insn_name (gen_ctx->ctx, insn->code));
+  abort ();
+}
+
 static void target_split_insns (gen_ctx_t gen_ctx MIR_UNUSED) {}
+
+/* AIWN: emit straight into the embedder's reserved RWX buffer.  Every AArch64
+   emitter writes through VARR_PUSH/VARR_ADDR, so changing result_code's
+   backing store is enough; the capacity is an upper bound from the reserve
+   callback and VARR_EXPAND must never reallocate it. */
+static void aiwn_code_varr_use_external (gen_ctx_t gen_ctx, uint8_t *buf, size_t cap) {
+  gen_assert (!aiwn_direct_p && buf != NULL && cap != 0);
+  aiwn_code_varr_saved = VARR_ADDR (uint8_t, result_code);
+  aiwn_code_varr_saved_cap = VARR_CAPACITY (uint8_t, result_code);
+  VARR_USE_EXTERNAL (uint8_t, result_code, buf, cap);
+  aiwn_direct_buf = buf;
+  aiwn_direct_cap = cap;
+  aiwn_direct_p = TRUE;
+  gen_ctx->aiwn_direct_code_p = TRUE;
+}
+
+static void aiwn_code_varr_restore (gen_ctx_t gen_ctx) {
+  if (!aiwn_direct_p) return;
+  gen_assert (VARR_ADDR (uint8_t, result_code) == aiwn_direct_buf);
+  VARR_RESTORE_EXTERNAL (uint8_t, result_code);
+  aiwn_direct_buf = NULL;
+  aiwn_direct_cap = 0;
+  aiwn_direct_p = FALSE;
+  gen_ctx->aiwn_direct_code_p = FALSE;
+}
 
 static uint8_t *target_translate (gen_ctx_t gen_ctx, size_t *len) {
   MIR_context_t ctx = gen_ctx->ctx;
@@ -2557,11 +2964,47 @@ static uint8_t *target_translate (gen_ctx_t gen_ctx, size_t *len) {
   VARR_TRUNC (uint8_t, result_code, 0);
   VARR_TRUNC (label_ref_t, label_refs, 0);
   VARR_TRUNC (uint64_t, abs_address_locs, 0);
+  VARR_TRUNC (uint64_t, aiwn_tblob_ref_tokens, 0); /* AIWN */
+  VARR_TRUNC (uint64_t, aiwn_tblob_ref_offs, 0);   /* AIWN */
+  VARR_TRUNC (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs, 0); /* AIWN */
+  /* AIWN: reserve the final RWX buffer up front when the embedder provides a
+     reserve callback.  AArch64 insns are 4 bytes each; 32 bytes per insn plus
+     a fixed margin covers the 16-byte-aligned constant pool and switch pads. */
+  if (gen_ctx->code_reserve != NULL) {
+    size_t estimate = 0, capacity, actual = 0;
+    uint8_t *buf;
+    for (insn = DLIST_HEAD (MIR_insn_t, curr_func_item->u.func->insns); insn != NULL;
+         insn = DLIST_NEXT (MIR_insn_t, insn)) {
+      if (insn->code == MIR_LABEL || insn->code == MIR_USE) continue;
+      if (insn->code == MIR_AIWN_MEMCPY_SMALL)
+        estimate += (size_t) insn->aiwn_imm0 * 8 + 64;
+      else if (insn->code == MIR_AIWN_MEMSET_SMALL)
+        estimate += (size_t) insn->aiwn_imm0 * 2 + 32;
+      else if (insn->code == MIR_AIWN_MEMCMP_SMALL)
+        estimate += (size_t) insn->aiwn_imm0 * 10 + 64;
+      else if (insn->code == MIR_AIWN_RAW_BYTES) {
+        size_t raw_len = 0;
+        _MIR_aiwn_get_raw_bytes (gen_ctx->ctx, insn->aiwn_imm0, &raw_len);
+        estimate += raw_len + 64;
+      } else
+        estimate += 32;
+    }
+    if (estimate <= SIZE_MAX - 1024) {
+      capacity = estimate + 1024;
+      buf = gen_ctx->code_reserve (capacity, &actual, gen_ctx->code_reserve_ud);
+      if (buf != NULL && actual >= capacity)
+        aiwn_code_varr_use_external (gen_ctx, buf, actual);
+    }
+  }
   for (insn = DLIST_HEAD (MIR_insn_t, curr_func_item->u.func->insns); insn != NULL;
        insn = DLIST_NEXT (MIR_insn_t, insn)) {
     if (insn->code == MIR_LABEL) {
       set_label_disp (gen_ctx, insn, VARR_LENGTH (uint8_t, result_code));
     } else if (insn->code != MIR_USE) {
+      if (aiwn_custom_insn_p (insn->code)) {
+        aiwn_out_custom (gen_ctx, insn);
+        continue;
+      }
       replacement = find_insn_pattern_replacement (gen_ctx, insn);
       if (replacement == NULL) {
         fprintf (stderr, "fatal failure in matching insn:");
@@ -2605,11 +3048,21 @@ static void target_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = base + get_int64 (base + reloc.offset, 8);
+    reloc.value = aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset, 8);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),
                         VARR_ADDR (MIR_code_reloc_t, relocs));
+  /* AIWN: publish blob-ref and inline-asm patch sites after code placement. */
+  for (size_t i = 0; i < VARR_LENGTH (uint64_t, aiwn_tblob_ref_tokens); i++) {
+    VARR_PUSH (uint64_t, aiwn_blob_ref_tokens,
+               VARR_GET (uint64_t, aiwn_tblob_ref_tokens, i));
+    VARR_PUSH (uint64_t, aiwn_blob_ref_offs,
+               VARR_GET (uint64_t, aiwn_tblob_ref_offs, i));
+  }
+  _MIR_aiwn_add_asm_relocs (gen_ctx->ctx, base,
+                            VARR_ADDR (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs),
+                            VARR_LENGTH (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs));
   gen_setup_lrefs (gen_ctx, base);
 }
 
@@ -2629,11 +3082,18 @@ static void target_bb_translate_start (gen_ctx_t gen_ctx) {
   VARR_TRUNC (uint8_t, result_code, 0);
   VARR_TRUNC (label_ref_t, label_refs, 0);
   VARR_TRUNC (uint64_t, abs_address_locs, 0);
+  VARR_TRUNC (uint64_t, aiwn_tblob_ref_tokens, 0); /* AIWN */
+  VARR_TRUNC (uint64_t, aiwn_tblob_ref_offs, 0);   /* AIWN */
+  VARR_TRUNC (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs, 0); /* AIWN */
 }
 
 static void target_bb_insn_translate (gen_ctx_t gen_ctx, MIR_insn_t insn, void **jump_addrs) {
   const char *replacement;
   if (insn->code == MIR_LABEL) return;
+  if (aiwn_custom_insn_p (insn->code)) {
+    aiwn_out_custom (gen_ctx, insn);
+    return;
+  }
   replacement = find_insn_pattern_replacement (gen_ctx, insn);
   gen_assert (replacement != NULL);
   out_insn (gen_ctx, insn, replacement, jump_addrs);
@@ -2698,7 +3158,7 @@ static void target_bb_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = base + get_int64 (base + reloc.offset, 8);
+    reloc.value = aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset, 8);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),
@@ -2739,10 +3199,20 @@ static void target_init (gen_ctx_t gen_ctx) {
   MIR_context_t ctx = gen_ctx->ctx;
 
   gen_ctx->target_ctx = gen_malloc (gen_ctx, sizeof (struct target_ctx));
+  /* AIWN: target_ctx is raw malloc memory; initialize the direct-emission
+     state explicitly (see mir-gen-x86_64.c:target_init). */
+  aiwn_code_varr_saved = NULL;
+  aiwn_code_varr_saved_cap = 0;
+  aiwn_direct_buf = NULL;
+  aiwn_direct_cap = 0;
+  aiwn_direct_p = FALSE;
   VARR_CREATE (uint8_t, result_code, alloc, 0);
   VARR_CREATE (label_ref_t, label_refs, alloc, 0);
   VARR_CREATE (uint64_t, abs_address_locs, alloc, 0);
   VARR_CREATE (MIR_code_reloc_t, relocs, alloc, 0);
+  VARR_CREATE (uint64_t, aiwn_tblob_ref_tokens, alloc, 0); /* AIWN */
+  VARR_CREATE (uint64_t, aiwn_tblob_ref_offs, alloc, 0);   /* AIWN */
+  VARR_CREATE (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs, alloc, 0); /* AIWN */
   patterns_init (gen_ctx);
   temp_jump = MIR_new_insn (ctx, MIR_JMP, MIR_new_label_op (ctx, NULL));
   temp_jump_replacement = find_insn_pattern_replacement (gen_ctx, temp_jump);
@@ -2752,10 +3222,14 @@ static void target_finish (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
   patterns_finish (gen_ctx);
   _MIR_free_insn (gen_ctx->ctx, temp_jump);
+  aiwn_code_varr_restore (gen_ctx); /* never free an embedder-owned code buffer */
   VARR_DESTROY (uint8_t, result_code);
   VARR_DESTROY (label_ref_t, label_refs);
   VARR_DESTROY (uint64_t, abs_address_locs);
   VARR_DESTROY (MIR_code_reloc_t, relocs);
+  VARR_DESTROY (uint64_t, aiwn_tblob_ref_tokens); /* AIWN */
+  VARR_DESTROY (uint64_t, aiwn_tblob_ref_offs);   /* AIWN */
+  VARR_DESTROY (MIR_aiwn_asm_reloc_t, aiwn_tasm_relocs); /* AIWN */
   MIR_free (alloc, gen_ctx->target_ctx);
   gen_ctx->target_ctx = NULL;
 }

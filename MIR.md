@@ -400,3 +400,262 @@ Cranelift `-c` fault and AOT inline-asm check failures are now being
 investigated by agent ses_dda5613d1ffeRybmybHDhUZ74f in
 `/tmp/opencode/cl-asm-debug`.
 
+### AArch64-linux port active (two-pass, isolated)
+
+Agent ses_dda2abd16ffeRLK1h80mqwj3lW in `/tmp/opencode/aarch64-port` from HEAD
+`b734f33`. Pass 1: commit `AARCH64_PORT_PLAN.md` for x28-reserved AAPCS64
+porting of both MIR and Cranelift backends. Pass 2: implement incrementally
+with cross toolchain + qemu-user, pluggable arch switches, TLS/register-var/
+inline-asm support, and bounded verification. Nothing pulled into main.
+
+### rseq arena investigation result (isolated, not merged)
+
+`/tmp/opencode/rseq-impl` commits `b01ac19` (copy harness cherry-pick) and
+`e4510f1` (arena probes/counters/docs). CHeapCtrlArena locks showed ZERO
+contention across bootstrap and Talons: `pick=1357905 pick_contend=0
+alloc=1391237 alloc_contend=0 free=1219921 free_contend=0`. No per-CPU arena
+caches were added (no unused scaffolding). Talons under Xvfb :99 (6 pairs,
+20 Up keys @80ms, hard timeout 100): wall median 22075.5 ms (RSEQ=0) vs
+22071.0 ms (RSEQ=1), CPU 2.085 vs 2.105 s — no speedup; all runs rendered
+frames, ALIVE freeze checks, zero aborts/contention. Signal-abort test still
+reached RSEQ_SIG stub (aborts=1). Final isolated tree: two bootstraps
+`Errs:0 Warns:1713 Code:4D0B48 Size:58DBCE`, suite 30/1, 18/18 checks with
+copy harness, verifier clean, Cranelift bootstrap green. Not integrated into
+main because there is no measured benefit.
+
+### Queued next TLS ABI change (after current aarch64 agent reports)
+
+User decision: replace the indirect TLS model with a direct segment-offset
+model because host-ABI decisions already made OS-agnostic HCRT infeasible.
+
+- AArch64: `__fsgs[2]` becomes a per-thread `char` buffer; `GS_OFF = 4096`
+  (sizeof CTask is about a page); x28 carries a 5120-byte buffer per thread;
+  backend emits a direct reference to members (base offset + member offset).
+  This supersedes the earlier "x28 holds two pointers" model from stock;
+  preserve the stock semantics but change the representation.
+- Linux amd64: similarly use `lea/mov %gs:FS_OFF/GS_OFF + member offset`
+  directly instead of loading a pointer from the segment slot.
+- Windows: if `wr/rdfsbase` is available and `rdfsbase` reports the FS base is
+  unset, use the same direct segment-offset scheme as Linux amd64; otherwise
+  keep the current `%gs` offset indirection.
+
+The first aarch64 agent reported partial progress at `7857961` (plan, CMake,
+MIR/Cranelift aarch64 lowering, no libnuma stub; qemu reaches self-hosted
+parsing then `StrLen(NULL)`). A NEW agent (ses_dd9ebe5e0ffeQVVgvgFdLL6JSt) was
+launched in `/tmp/opencode/aarch64-tls` from that handoff to implement the
+direct TLS ABI redesign and fix the qemu blocker. C/HolyC/Rust sides must use compile-time arch/OS switches,
+no scattered monkey-patching; verify cross-aarch64/qemu and x86/Win64 paths.
+
+### AArch64 tests active
+
+Direct TLS redesign was reverted at isolated handoff `9757bdb` because it
+blocked native -c and qemu (user authorized revert; robust TLS design deferred
+until port completes). Port work continues in `/tmp/opencode/aarch64-tls`.
+New agent ses_dd97c3537ffejH35fb8IKHVFBO in `/tmp/opencode/a64-asm-tests` is
+adding AArch64 assembly/AOT/register-variable/ABI tests under qemu-user, with
+native x86 unaffected. GUI verification (Xvfb :99 only) and configurable
+switch/cfg cleanup remain part of the objective.
+
+AArch64 asm-test agent was paused at user request before the port is green:
+no test commits were made; `/tmp/opencode/a64-asm-tests` remains at `9757bdb`
+with only local debug edits/untracked build dirs. It will be resumed after the
+port agent fixes the `MStrPrint -> NULL -> StrLen(NULL)` qemu blocker.
+
+### Queued after aarch64 port: read-only full-tree x86-assumption audit
+
+After the active aarch64 port agent finishes, launch a READ-ONLY subagent to
+sweep the entire tree (`c/`, `Src/`, `asm/`, `cranelift_backend/src`, vendored
+fork/MIR, tests, CMake) for x86-specific assumptions and hacks of the kind
+`IC_GLOBAL` direct calls only when function pointer `< 0x80000000`. Report
+file:line evidence, no edits. Root cause relayed to active agent: AArch64
+code-heap addresses are high, so such calls fall back to `DoNothing`.
+
+### Queued after aarch64 port: x86 GUI/Talons fault
+
+User reports x86 currently does not show spinning sprites in `PersonalMenu.DD`,
+and Talons faults with:
+```
+MIR backend: fs/gs offset must be a constant
+[0]::$LK,"0",A="AD:0x0"$
+[1]::$LK,"&Talons+0x0688",A="AD:0x41C3B6F8"$
+[2]::$LK,"&PostCleanUp+0x041E",A="AD:0x41A0F28E"$
+...
+[12]::$LK,"&CallPooPoo+0x0089",A="AD:0x40E29269"$
+```
+Likely related to Fs/Gs/TLS offset lowering in GUI runtime paths. Do not work on
+it until the active aarch64 port agent finishes; then root-cause with gdb
+(`-d`, `up`, `p WhichFun($pc)`), GUI under Xvfb :99 only, and fix faithfully.
+
+### aarch64 port progress (isolated a64-strdebug)
+
+Agent fixed three x86-only assumptions in `4a9b388`: LTO link dropping
+`-ffixed-x28` (x28 clobbered by host argc), `IC_GLOBAL` direct-call only for
+pointers `<0x80000000` (high aarch64 code addresses fell back to `DoNothing`,
+causing `MStrPrint -> NULL -> StrLen(NULL)`), and frame-offset shift guard
+missing `__aarch64__` (frame slots overwritten). Hypotheses disproved with
+evidence: glibc strlen does not clobber x28; `AIWN_EG_DISABLE=1` did not change
+the fault. Native x86 stayed green (suite 30/1, 18 checks, verifier).
+Remaining blocker: qemu `Cd("T\xe7/Src")` corrupted `':'` byte from `%C`
+formatting; new agent ses_dd925cdd0ffeMAuEqKyXbAlpAp is continuing.
+
+
+### aarch64 handoff (2026-11-29, isolated `a64-strdebug` at `66dabc0`)
+
+Self-hosted blockers fixed: aarch64 `Sqr` intrinsic body conflict and
+`DisasOpc` arity mismatch (`f53de36`); HolyC chained-comparison patch-table
+misclassification (`8be4031`). Native x86: two bootstraps `Errs:0 Warns:1713`,
+suite `30/1`. Cross qemu-aarch64: two bootstraps `Errs:0 Warns:1706`.
+Cross `-c` still broken (ADRP+ADD data refs baked against the compile-time
+base; indirect call loads a stale pointer and faults). A loader pre-pass was
+explicitly rejected by the user and removed (`43c6adb`). A new agent
+(`ses_dd8b4ab35ffe2SQ8Q8ZAL7O8fg`) is implementing a proper MIR/codegen fix,
+having read stock `~/devel/stock-aiwnios/c/` and all port markdown first.
+Direct TLS redesign remains reverted. Do not integrate into main until the
+full cross suite is green.
+
+### Post-port refactor plan (not yet started)
+
+Once the aarch64 port is green, hoist the env lookups out of hot/backend
+code: `c/backend.c` currently calls `aiwn_env_*()` (`getenv` wrappers) at
+~15 scattered sites (`AIWN_CL_DEBUG`, `AIWN_VERIFY_CODE`, `AIWN_NO_AVX`,
+`AIWN_BLOBDBG`, `AIWN_SCDBG`, `AIWN_CL_DUMP*`, `AIWN_FLATDUMP`,
+`AIWN_GENDUMP`). Collect them once into an `AIWN_Env` struct initialized at
+startup, then read plain bools/pointers in the backend. Likewise move
+`__aarch64__` / `AIWN_ARCH_*` conditionals into `c/aiwn_arch.h` macros with
+named capabilities (e.g. `AIWN_ARCH_HAS_VEX`, `AIWN_ARCH_TLS_MODEL`,
+`AIWN_ARCH_BLOB_REF_KIND`) instead of adding more `#ifdef` sites in
+`c/backend.c`, `c/loader.c` and `vendor/mir`. Verify with the full suite
+after the refactor; no behaviour changes.
+
+### aarch64 ADR/codegen fix accepted (isolated `0114c10`)
+
+The agent replaced baked `ADRP+ADD` blob references with `ADR+ADD` finalized
+from blob-relative displacements (`vendor/mir/mir-gen-aarch64.c`,
+`c/backend.c`), removed IET 29 from new module format, and rewrote the
+AArch64 FFI thunk to emit at offset 0 with proper x0..x7 packing and a 128
+byte frame. Native: two bootstraps `Errs:0 Warns:1713`, suite `30/1`, all
+18 checks, verifier clean. Cross: two bootstraps `Errs:0 Warns:1706`.
+Remaining cross `-c` fault moved to a distinct argument/lvalue lowering bug
+in `SPutChar` (`_dst` receives a `U8*` string instead of `U8**`); the same
+agent is continuing. Main remains untouched until the full cross suite is
+green.
+
+### aarch64 frame-layout fix and stale-BIN trap (`caca3fb`)
+
+`Src/AIWNIOS_CodeGen.HC` had an aarch64-only branch that named a local's
+frame slot before reserving its size, so arrays grew upward into earlier
+locals (e.g. `tmp_buf[256]` at offset 224 covered `_dst` at 216; hex-digit
+formatting overwrote `_dst` with ASCII). Fixed by mirroring the x86 order.
+Native gates and cross bootstraps remain green.
+
+Trap: native verification leaves an x86 `HCRT2.BIN` in the repo root and
+`tests/new/`; every cross `-c` test must first rebuild the cross binary,
+run two cross bootstraps and copy `HCRT2.BIN`/`HCRT2.DBG.Z` into
+`tests/new/`. A stale x86 BIN produces misleading SIGILL traces.
+Current cross `-c` fault (with the correct ARM BIN) is a missing callee load
+in an AOT call: `adr x0,<slot>; add x0,#0; fmov d0,x19; blr x0` calls the
+slot address instead of loading the function pointer from it, landing in
+non-pointer bytes at module offset 0x262460. The agent is fixing it.
+
+### AArch64 bitstring lowering reference
+
+`asm/miscAARCH64.s` `Bt/Bts/Btc/Btr/LBts/LBtc/LBtr` define the canonical
+semantics: byte index `bit>>3`, mask `1<<(bit&7)`, `ldxrb`/`ldaxrb`, `tst`,
+`cset`, and `stlxrb` retry loops for L variants. Use as a reference for
+proper `IC_{L,}BT*` lowering in MIR/Cranelift — NOT as an FFI shortcut that
+calls those routines. Applies to both the current callee-load fix and the
+AArch64 backend work.
+
+### aarch64 port green at codegen level (`bf858c5`, isolated)
+
+The AOT inline-asm wrapper was still x86-encoded; it now emits an AArch64
+`stp/fmov/body/ldp/ret` sequence that restores the x29 backchain. Also
+lowered `IC_{L,}BT*` properly: aarch64 `_intern` declarations added,
+`emit_bitstring` uses byte semantics (`bit>>3`, `1<<(bit&7)`, LL/SC) via a
+vendored MIR custom insn and Cranelift I8 `atomic_rmw`, matching
+`asm/miscAARCH64.s`. `t110_lbt.HC` matches stock exactly.
+
+Verified: native MIR 2 bootstraps `Errs:0 Warns:1713`, suite `30/1`, 18/18
+checks, verifier clean; cross MIR 2 bootstraps `Errs:0 Warns:1706`, cross
+verifier clean, cross `-c` suite `=== pass=30 fail=1` (only known `t02_f64`
+`Caller()` backchain); native GUI under Xvfb `:99` rendered. Native
+Cranelift 30/1 + verifier clean; cross Cranelift still hits the older
+`strlen(NULL)` blocker and is not claimed green. AArch64-specific asm tests
+are being added in `/tmp/opencode/a64-asm-tests2`; integration into main
+waits for those. Env-hoisting/cfg refactor is the final step.
+
+### Port follow-ups in parallel worktrees (2026-11-29)
+
+- `/tmp/opencode/cirfix`: stale CIR context/order bug behind the Talons
+  `fs/gs offset must be a constant` fault (shared arena lets sibling code
+  contexts leak nodes into `order[]`).
+- `/tmp/opencode/bsdports`: OpenBSD/NetBSD amd64, W^X via
+  `MemGetWritePtr`/`MemGetExecPtr`/`WriteProtectMemCpy`, Cranelift disallowed.
+- `/tmp/opencode/riscvport`: riscv64-linux with the RISC-V SysV ABI,
+  general semantics oracle `~/devel/stock-aiwnios/c/riscv_backend.c`.
+
+Main tree stays clean at `f1ce645` until each agent's verified work is
+integrated.
+
+### RISC-V status pending
+
+The riscv64-linux SysV port is committed in `/tmp/opencode/riscvport`
+(`a08a370`) with cross toolchain/sysroot, MIR lowering, FFI thunk, backchain
+fixes and six riscv64 checks. Native gates are green, but the cross bootstrap
+still faults with a stale JIT register passed to `AIWNIOS_StrDup`; the same
+agent is fixing the RISC-V SSA/RA issue before integration. No RISC-V cross
+success is claimed yet.
+
+### RISC-V blocker detail (2026-11-29)
+
+Cross bootstrap still aborts with F64 bits passed as `AIWNIOS_StrDup`'s
+pointer. Fresh evidence: the faulting AOT function saves its first argument in
+`s1`, then a conditional branch skips a `ld s1,global-slot` reload before
+calling `StrDup`; the caller at module offset ~0x306070 emits
+`fmv.x.d a0,fa2` before calling a slot holding `StrNew`. The FFI thunk and C
+wrappers preserve s1; branchless `select_reg` did not fix it and was reverted.
+A fresh agent is investigating the general AOT/MIR lowering bug. No RISC-V
+cross success is claimed.
+
+### RISC-V progress (fresh agent)
+
+Cross bootstrap is now green twice: the RV64 Zdinx GPR/FPR bitcast `funct7`
+values were swapped in `vendor/mir/mir-gen-riscv64.c` (`fmv.x.d` was emitted
+where `fmv.d.x` was required), plus the FFI thunk's bitcast and `ld ra`
+encodings, a `CMF_SHORT_ADDR` mis-tagging of C imports, and a RISC-V `DisasOpc`
+arity shim. Native gates remain green. Cross `-c` still fails because an
+`IET_MAIN` slot at BIN offset `0x62e0c` holds the bootstrap-time JIT address
+of `TaskInit` and is never patched; the same agent is fixing that generally.
+
+### Legacy-path cleanup launched
+
+A dedicated agent in `/tmp/opencode/remove-legacy` is deleting the dead
+AArch64 type-29 ADRP compatibility paths (`PatchLegacyAdrp`,
+`IET_LEGACY_AARCH64_ADRP_REL`, HolyC loader cases). Current codegen emits
+PC-relative ADR+ADD and no such records. Integration waits for native and
+cross AArch64 suites to stay green.
+
+### Real BSD testing launched
+
+A dedicated agent in `/tmp/opencode/bsd-real` is installing/using
+`qemu-system-x86_64 -enable-kvm` with NOPASSWD sudo to boot real OpenBSD and
+NetBSD amd64 guests, build and run aiwnios inside them, and replace the
+compile-only status in `BSD_PORT_STATUS.md` with full-system evidence. No
+result is claimed yet.
+
+### RISC-V cross `-c` state
+
+Cross bootstraps are green (`Errs:0 Warns:1708`) and the stale-JIT jump is
+gone. Cross `-c` now faults with `BadFree` in `__AIWNIOS_Free` from AOT thunk
+`0x124b4`; suspected remaining bad GOT literal. A root-CAOT fix for relocation
+registration (`Src/AIWNIOS_CodeGen.HC`) is in the isolated worktree and the
+same agent is continuing. No cross suite/check result is claimed.
+
+### RISC-V BadFree corrected diagnosis
+
+GOT relocations are present and their slot values are valid module addresses;
+the cross `-c` failure is a real double-free in AOT-compiled HolyC code: AOT
+function `0x12a648` calls A → result stored, calls B(result,0), then frees the
+first result twice (second free sees zeroed `un->hc` and throws BadFree). The
+same agent is tracing the source function and general lowering bug. No cross
+suite result claimed.

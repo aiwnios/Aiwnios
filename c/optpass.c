@@ -1213,14 +1213,17 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
       sz = mv[i].m->member_class->sz;
       sz *= mv[i].m->dim.total_cnt;
       mv[i].m->off = off;
-#if defined(__x86_64__) || defined(__riscv) || defined(__riscv__) ||           \
-    defined(USE_BYTECODE)
-      // In X86_64 the base pointer above of the  stack's bottom,
-      // I will move the items down by thier size so they are at the bottom
-      //
-      //  RBP<===base ptr+0
-      //  I64 x(local_mem->off+=8) //Move x to be 8 bytes below RBP
-      //  RSP<=== -8 //Move x down here
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) ||         \
+    defined(__riscv__) || defined(USE_BYTECODE)
+      // The MIR backend's frame model is the same on every target:
+      // `frame_base = frame_alloc + frame_size` and FRAME(off) resolves to
+      // `frame_base - off`.  Offsets therefore have to name the *end* of
+      // each slot (off += slot size), or the first local lands one past the
+      // frame and consecutive slots overlap: on aarch64 the unshifted
+      // offsets 0/8/16 made a 12-byte MemSet at FRAME(16) overwrite the
+      // pointer at FRAME(8), which is why Str2Date passed a truncated
+      // address to StrNCmp.  This used to be guarded as x86/RISC-V only;
+      // that was an x86 frame-layout assumption, not an ABI difference.
       mv[i].m->off += mv[i].m->member_class->sz * mv[i].m->dim.total_cnt;
 #endif
       off += sz;
@@ -1364,9 +1367,16 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
           goto fin;
           break;
         case IC_BASE_PTR:
-// Stack grows down
-#if defined(__x86_64__) || defined(__riscv) || defined(__riscv__) ||           \
-    defined(USE_BYTECODE)
+// MIR's frame model is target-independent: frame_base = frame_alloc +
+// frame_size and FRAME(off) resolves to frame_base - off.  An array element
+// at index i therefore lives at FRAME(base - i*size), not FRAME(base + ...).
+// The aarch64 port used += here (copied from the "stack grows up" fallback)
+// while the frame-offset shift in OptPassRegAlloc already treats aarch64 like
+// x86/RISC-V; the two halves have to agree or local arrays are reversed:
+// `U8 drv[3]; drv[0]='T'; drv[1]=':'; drv[2]=0;` produced "T\xea/" instead of
+// "T:/" in DirNameAbs, which in turn broke Cd("T:/Src") in the bootstrap.
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) ||         \
+    defined(__riscv__) || defined(USE_BYTECODE)
           base->integer -= off->integer;
 #else
           base->integer += off->integer;

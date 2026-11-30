@@ -7,8 +7,13 @@
             )
       )
 )
+(type AsmBytes extern (enum))
+
 (type MInst
       (enum
+       ;; Aiwnios fork: emit raw machine bytes inline (HolyC inline asm).
+       (RawAsmBytes (data AsmBytes)
+                    (clobber_x0 u8))
        ;; A no-op of zero size.
        (Nop0)
 

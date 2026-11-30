@@ -1396,17 +1396,15 @@ impl MachInstEmit for Inst {
                     }
                 }
             }
+            // AIWN: raw machine bytes (HolyC inline asm / x28 TLS load).
+            &Inst::RawAsmBytes { ref data, .. } => {
+                sink.put_data(data.as_slice());
+            }
             &Inst::MovFromPReg { rd, rm } => {
                 let rm: Reg = rm.into();
-                debug_assert!(
-                    [
-                        regs::fp_reg(),
-                        regs::stack_reg(),
-                        regs::link_reg(),
-                        regs::pinned_reg()
-                    ]
-                    .contains(&rm)
-                );
+                // AIWN: explicit `reg Rn` variables may pin ANY GPR via the
+                // fork's indexed pinned-reg accessors, not just x21.
+                debug_assert!(rm.class() == RegClass::Int);
                 assert!(rm.class() == RegClass::Int);
                 assert!(rd.to_reg().class() == rm.class());
                 let size = OperandSize::Size64;
@@ -1414,15 +1412,8 @@ impl MachInstEmit for Inst {
             }
             &Inst::MovToPReg { rd, rm } => {
                 let rd: Writable<Reg> = Writable::from_reg(rd.into());
-                debug_assert!(
-                    [
-                        regs::fp_reg(),
-                        regs::stack_reg(),
-                        regs::link_reg(),
-                        regs::pinned_reg()
-                    ]
-                    .contains(&rd.to_reg())
-                );
+                // AIWN: any GPR can be a pinned reg-var destination.
+                debug_assert!(rd.to_reg().class() == RegClass::Int);
                 assert!(rd.to_reg().class() == RegClass::Int);
                 assert!(rm.class() == rd.to_reg().class());
                 let size = OperandSize::Size64;

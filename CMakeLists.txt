@@ -112,6 +112,76 @@ endif ()
 include (DetectArch)
 target_architecture(ARCH)
 
+# AIWN: one global target-OS switch, mirrored by c/aiwn_arch.h and written into
+# c/generated.h.  CMAKE_SYSTEM_NAME is authoritative for a real cross build;
+# AIWN_OS is an explicit override used for host-emulation/configure checks
+# (`-DAIWN_OS=OPENBSD|NETBSD`).  OpenBSD and NetBSD use a dual RX/RW mapping
+# for JIT code (W^X), which is the reason the backend restriction below exists.
+set(AIWN_OS "" CACHE STRING "Target OS override: empty, NATIVE, OPENBSD or NETBSD")
+set_property(CACHE AIWN_OS PROPERTY STRINGS "" NATIVE OPENBSD NETBSD)
+string(TOUPPER "${AIWN_OS}" AIWN_OS_UPPER)
+if (AIWN_OS_UPPER STREQUAL "")
+  if (CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
+    set(AIWN_OS_UPPER OPENBSD)
+  elseif (CMAKE_SYSTEM_NAME STREQUAL "NetBSD")
+    set(AIWN_OS_UPPER NETBSD)
+  else ()
+    set(AIWN_OS_UPPER NATIVE)
+  endif ()
+endif ()
+if (NOT AIWN_OS_UPPER MATCHES "^(NATIVE|OPENBSD|NETBSD)$")
+  message(FATAL_ERROR "AIWN_OS must be NATIVE, OPENBSD or NETBSD, got '${AIWN_OS}'")
+endif ()
+if (AIWN_OS_UPPER STREQUAL OPENBSD)
+  set(AIWN_OS_OPENBSD 1)
+  set(AIWN_OS_NETBSD 0)
+elseif (AIWN_OS_UPPER STREQUAL NETBSD)
+  set(AIWN_OS_OPENBSD 0)
+  set(AIWN_OS_NETBSD 1)
+else ()
+  set(AIWN_OS_OPENBSD 0)
+  set(AIWN_OS_NETBSD 0)
+endif ()
+if (AIWN_OS_OPENBSD OR AIWN_OS_NETBSD)
+  set(AIWN_OS_BSD_WX ON)
+else ()
+  set(AIWN_OS_BSD_WX OFF)
+endif ()
+message(STATUS "AIWN target OS: ${AIWN_OS_UPPER} (W^X dual mapping: ${AIWN_OS_BSD_WX})")
+
+# AIWN: one global arch switch.  DetectArch reports aarch64 as "arm64".
+# -ffixed-x28 must be visible to *every* C/C++ target (aiwnios, MIR, Abseil,
+# mimalloc, vendor libs): x28 holds the HolyC __fsgs[2] TLS pair, so no
+# compiler-generated code may allocate it.  Assembler sources are consumed by
+# the C compiler driver but do not accept the flag, hence the language filter.
+if (ARCH STREQUAL "arm64")
+  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffixed-x28>")
+  # LTO re-optimizes at link time using the linker command's options, which
+  # do not inherit add_compile_options().  Without this, GCC allocates x28
+  # as an ordinary callee-saved register in link-time-generated code (seen
+  # in main()'s inlined arg_parse(): `ubfiz x2,x28,#3,#32`), clobbering the
+  # HolyC __fsgs[2] base that __bootstrap_tls() installed in x28.  That
+  # corrupts the heap/TLS state and ultimately makes MStrPrint() return
+  # NULL during the self-hosted bootstrap.
+  add_link_options(-ffixed-x28)
+endif ()
+
+# AIWN: the original Rust/Cranelift backend cannot honour OpenBSD/NetBSD's
+# mandatory W^X dual mapping (its code sink assumes one RWX address for both
+# writing and executing).  MIR is the only backend on those targets.  Declare
+# the option here so the error is emitted at configure time, before any cargo
+# rules, backend source or link artifact is created.
+set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
+set_property(CACHE AIWN_BACKEND PROPERTY STRINGS MIR CRANELIFT)
+string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
+if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
+  message(FATAL_ERROR
+    "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
+    "OpenBSD/NetBSD enforce W^X and the runtime's dual RX/RW mapping is "
+    "available only to the MIR backend. Reconfigure with "
+    "-DAIWN_BACKEND=MIR (the default on these targets).")
+endif ()
+
 # AIWN: Abseil is vendored unmodified; add it before c/ so absl:: targets
 # exist when the backend targets are declared.
 add_subdirectory(vendor/abseil)
@@ -138,7 +208,7 @@ if (NOT SDL2_FOUND)
 endif ()
 target_include_directories(aiwnios PUBLIC ${SDL2_INCLUDE_DIRS})
 
-if (ARCH STREQUAL x86_64)
+if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64)
   if (NOT WIN32)
     if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
       target_link_directories(aiwnios PUBLIC /usr/local/lib)
@@ -152,6 +222,21 @@ else ()
   message(FATAL_ERROR "kys")
 endif ()
 
+# AIWN: OpenBSD's ld.so only searches /usr/lib (there is no ld.so.conf), and
+# NetBSD's SDL2/X11 libraries live outside its default search path too.  Record
+# the package/X11 directories so a native BSD build runs without LD_LIBRARY_PATH.
+if (AIWN_OS_OPENBSD)
+  # DT_RPATH (not DT_RUNPATH) is inherited by SDL2's transitive X11 deps.
+  target_link_options(aiwnios PRIVATE "-Wl,--disable-new-dtags"
+    "-Wl,-rpath,/usr/local/lib" "-Wl,-rpath,/usr/X11R6/lib")
+elseif (AIWN_OS_NETBSD)
+  # pkgsrc SDL2 needs X11 libs from /usr/X11R7/lib and libffi/epoll-shim from
+  # /usr/pkg/lib, neither of which is in the default linker search path.
+  target_link_directories(aiwnios PRIVATE /usr/pkg/lib /usr/X11R7/lib)
+  target_link_options(aiwnios PRIVATE "-Wl,--disable-new-dtags"
+    "-Wl,-rpath,/usr/pkg/lib" "-Wl,-rpath,/usr/X11R7/lib")
+endif ()
+
 add_subdirectory(vendor)
 
 target_compile_options(aiwnios PRIVATE -g3 )#-Dnullptr=NULL -D_Thread_local=__thread --save-temps --useComputedGoto)
@@ -161,9 +246,12 @@ target_compile_options(aiwnios PRIVATE -g3 )#-Dnullptr=NULL -D_Thread_local=__th
 if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
   target_link_libraries(aiwnios PRIVATE procstat)
 endif ()
-# `numa` is Linux-only; the C code guards every NUMA call with __linux__.
 target_link_libraries(aiwnios PRIVATE m)
-if (NOT WIN32)
+# AIWN: libnuma is only used by c/mem.c's Linux/x86_64 IsValidPtr() fast path.
+# AArch64 takes the native msync() fallback, and the BSDs have no libnuma at
+# all, so avoid both the link dependency and any stub library (see
+# AARCH64_PORT_PLAN.md and c/mem.c:1453-1466).
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH STREQUAL "x86_64")
   target_link_libraries(aiwnios PRIVATE numa)
 endif ()
 

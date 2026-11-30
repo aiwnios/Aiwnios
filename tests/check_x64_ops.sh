@@ -4,10 +4,11 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
+. "$HERE/harness_common.sh"
 RUN=$HERE/new
 mkdir -p "$RUN"
 for f in "$ROOT"/HCRT2.BIN "$ROOT"/HCRT2.DBG.Z; do
-  [ -f "$f" ] && ln -sf "$f" "$RUN/$(basename "$f")"
+  [ -f "$f" ] && aiwn_copy_file "$f" "$RUN/$(basename "$f")"
 done
 
 pass=0; fail=0

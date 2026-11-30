@@ -159,9 +159,15 @@ F64 Sign(F64 a) {
     return -1;
 }
 
+//AIWN: on aarch64 Sqr is declared `_intern IC_SQR F64 Sqr(F64)` in
+//KernelA.HH.  Keeping a compiled body here would overwrite CHashFun.exe_addr
+//with the code address, so later call sites would use that address (truncated
+//to 32 bits) as an IR opcode.  The intrinsic is a* a and needs no body.
+#ifndef TARGET_AARCH64
 F64 Sqr(F64 a) {
   return a*a;
 }
+#endif
 
 F64 Wrap(F64 a,F64 base=-pi)
 {//Returns angle in range [base,base+2*ã)

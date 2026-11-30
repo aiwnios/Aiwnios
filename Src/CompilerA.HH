@@ -202,19 +202,25 @@ U0 CirOrderRemove(CCmpCtrl *cc,CIRNode *n) {
 
 //Rebuild the execution-order array from a code context's physical chain.
 //The physical chain is walked from head->prev (oldest first), which is
-//execution order.  Code contexts share one array per CCmpCtrl, so this is
-//called at code-entry points to restrict order[] to the active context.
+//execution order.  All code contexts of one CCmpCtrl share this array, so
+//order[] must be rebuilt at every code-entry point to contain only nodes
+//owned by the active context.  `pad` is the owner tag stamped by CirNew();
+//a node allocated in another context can still be physically linked here
+//when that context was popped without being appended.
 U0 CirOrderRebuild(CCmpCtrl *cc,CIRNode *head) {
   CIRArray *a=cc->ir;
   CIRNode *cur;
-  I64 pos=1;
+  I64 pos=1,tag;
   if(!a||!head)
     return;
+  tag=head->idx;
   for(cur=a->node[head->prev];cur!=head;cur=a->node[cur->prev]) {
-    CirOrderEnsure(cc,pos+1);
-    a->order[pos]=cur->idx;
-    cur->order_pos=pos;
-    pos=pos+1;
+    if(cur->pad==tag) {
+      CirOrderEnsure(cc,pos+1);
+      a->order[pos]=cur->idx;
+      cur->order_pos=pos;
+      pos=pos+1;
+    }
   }
   a->n_order=pos;
 }
@@ -226,6 +232,12 @@ CIRNode *CirNew(CCmpCtrl *cc) {
   CIRNode *n=CirChunkAlloc(a);
   I64 idx=n->idx;
   n->order_pos=-1;
+  //Record the code context that owns this node.  CIRNode.pad is C's union
+  //alignment slot, so this costs no layout space and is invisible to the
+  //backend.  COCAppend re-tags a child's nodes when it adopts them.
+  n->pad=0;
+  if(cc->coc.coc_ir_head)
+    n->pad=cc->coc.coc_ir_head->idx;
   n->prev=idx;
   n->next=idx;
   n->fwd=0;
@@ -242,6 +254,8 @@ CIRNode *CirNew(CCmpCtrl *cc) {
 //itself, so an empty list is head->next==head->idx.
 CIRNode *CirNewHead(CCmpCtrl *cc) {
   CIRNode *h=CirNew(cc);
+  //The sentinel owns itself; CirNew saw the previous context's head.
+  h->pad=h->idx;
   h->prev=h->idx;
   h->next=h->idx;
   h->fwd=0;

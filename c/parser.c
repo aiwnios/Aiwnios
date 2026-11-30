@@ -5,6 +5,7 @@
 #endif
 extern void DoNothing();
 #include "aiwn_asm.h"
+#include "aiwn_code_ptr.h"
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
@@ -1491,7 +1492,7 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
   CHash *thing = HashFind(sym, Fs->hash_table, HTT_FUN | HTT_GLBL_VAR, 1);
   void *with;
   if (thing->type & HTT_FUN) {
-    with = ((CHashFun *)thing)->fun_ptr;
+    with = aiwn_publish_code_ptr(((CHashFun *)thing)->fun_ptr);
   } else if (thing->type & HTT_GLBL_VAR) {
     with = ((CHashGlblVar *)thing)->data_addr;
   } else
@@ -1503,13 +1504,18 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
              HashSingleTableFind(sym, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) {
     if (AiwnClDebugCached())
       fprintf(stderr, "resolve %s -> %p at %p\n", sym, with, imp->address);
+    // AIWN: CL_FinalizeRelocEx publishes the EXEC address in the hash entry
+    // (the AOT writer and backends need that spelling), so a JIT import slot
+    // must be written through its RW alias on OpenBSD/NetBSD's W^X mapping.
+    void *slot = MemGetWritePtr(imp->address);
     SetWriteNP(0);
-    *imp->address = with; // TODO make TempleOS like
+    *(void **)slot = with; // TODO make TempleOS like
     SetWriteNP(1);
 #if defined(__APPLE__)
     sys_icache_invalidate(imp->address, 8);
 #elif !defined(USE_BYTECODE)
-    __builtin___clear_cache(imp->address, imp->address + 8);
+    __builtin___clear_cache(MemGetExecPtr(slot),
+                            (char *)MemGetExecPtr(slot) + 8);
 #endif
     HashRemove(&imp->base, Fs->hash_table);
     imp->base.type = HTT_INVALID;
@@ -4869,7 +4875,7 @@ void __HC_CodeMiscInterateThroughRefs(CCodeMisc *cm,
   CCodeMiscRef *refs = cm->refs;
   int old = SetWriteNP(1);
   while (refs) {
-    FFI_CALL_TOS_2(fptr, MemGetExecPtr(refs->add_to), user_data);
+    FFI_CALL_TOS_2(fptr, aiwn_publish_code_ptr(refs->add_to), user_data);
     refs = refs->next;
   }
   SetWriteNP(old);

@@ -414,13 +414,18 @@ case 0b111: return "SXTX";
   }
   return NULL;
 }
-U8 *DisasOpc(CDoc *doc,U32 *ptr) {
+//AIWN: keep the same signature as the x86 disassembler and the KernelA.HH
+//prototype.  ADbg.HC calls with (doc,data,sym_name,sym_base); a two-argument
+//aarch64 version made the self-hosted parser reject the call ("Expected a
+//')'") while compiling ADbg.HC.
+U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
+  U32 *ptr=data;
   U32 inst=*ptr;
   CArm64Opc **opcs,*opc;
   I64 off,mul;
   U8 specific,specific2;
   opcs=arm64_opcodes_flat;
-  if(!opcs) return ptr+1;
+  if(!opcs) return (ptr+1)(U8*);
   while(opc=*opcs) {
     if(opc->mask&inst==opc->value) {
       if(!(specific=opc->specific))
@@ -833,7 +838,7 @@ U8 *DisasOpc(CDoc *doc,U32 *ptr) {
   }
   "???\n";
 pass:;
-  return ptr+1;
+  return (ptr+1)(U8*);
 }
 U32 *GenTests(I64 from,I64 to) {
   U32 *bytes=CAlloc(to*4),*ptr=bytes;

@@ -187,10 +187,13 @@ typedef enum {
   INSN_EL (AIWN_ATOMIC_BIT),
   INSN_EL (AIWN_ATOMIC_RMW),
   /* AIWN: load the address of a caller-laid-out data item that follows the
-     generated code in the same blob: `lea dst, [rip+disp32]`.  The disp32 is
-     a placeholder; the embedder finalizes it after generation from the site
-     reported by MIR_get_blob_ref_sites (token -> item offset).  Position
-     independent, so the same encoding serves JIT and AOT. */
+     generated code in the same blob: `lea dst, [rip+disp32]` on x86-64,
+     `adr dst, #imm21; add dst, dst, #lo2` on AArch64.  The displacement is a
+     placeholder; the
+     embedder finalizes it after generation from the BLOB-RELATIVE site
+     reported by MIR_get_blob_ref_sites (token -> item offset).  Both encodings
+     are PC-relative within the blob, so JIT and relocated AOT modules share
+     one encoding without load-time patching. */
   INSN_EL (AIWN_BLOB_REF),
   /* AIWN: F64 sign flip without an aligned memory operand (legacy xorpd m128
      faults when the AOT blob shifts MIR's const pool off a 16-byte boundary). */

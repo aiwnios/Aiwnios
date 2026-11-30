@@ -1,4 +1,6 @@
 // AIWN MIR backend.  Faithful C port of cranelift_backend/src/lib.rs: same IR
+#include "aiwn_code_ptr.h"
+
 // snapshot, same value semantics, same reloc / AOT side-table contract.  MIR is
 // the code generator; every compiler detail is reached through the CL_* bridge.
 #include "cl_bridge.h"
@@ -7,10 +9,13 @@
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
 
+#include "aiwn_arch.h"
 #include "mir-gen.h"
 #include "mir.h"
 
-#if defined(__GNUC__) || defined(__clang__)
+// AIWN: CPUID is an x86-only instruction; aarch64 has no <cpuid.h> and the
+// AVX/VEX-MOVQ selection below is unconditionally disabled there.
+#if AIWN_ARCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
 #  include <cpuid.h>
 #endif
 
@@ -52,6 +57,14 @@
 #define AIWN_IET_ASM_IMM32 13
 #define AIWN_IET_ASM_IMM64 14
 
+// AIWN: every code patch is made through the RW alias of the Aiwnios code
+// heap.  Instruction-cache maintenance (where the target needs it) must name
+// the EXEC alias: OpenBSD/NetBSD map the same pages twice under W^X.
+static void aiwn_flush_code(void *rw_site, size_t len) {
+  void *exec = aiwn_publish_code_ptr(rw_site);
+  __builtin___clear_cache((char *)exec, (char *)exec + len);
+}
+
 // ---------------------------------------------------------------------------
 // Options / environment (one-time reads, like the Rust OnceLock caches)
 // ---------------------------------------------------------------------------
@@ -64,44 +77,54 @@
 #else
 #  define AIWN_ENV_FIRST(init) (!(init))
 #endif
-static int env_cached_flag(const char *name, int zero_is_false, int *inited,
-                           int *value) {
-  if (AIWN_ENV_FIRST(*inited)) {
-    const char *v = getenv(name);
-    *value = v != NULL && (!zero_is_false || strcmp(v, "0"));
-    *inited = 1;
-  }
-  return *value;
+// AIWN: all knobs are gathered in one place, once per process.  Call sites
+// read plain struct fields; no getenv() and no per-knob lazy state remains in
+// the backend.  The 0.999 probability keeps the one-time initialization in a
+// cold block so the hot path is a single cached load + predictable branch.
+typedef struct AiwnEnv {
+  int cl_debug, cl_dump, cl_dump_fail, verify, no_avx, flatdump, scdbg,
+      blobdbg;
+  const char *cl_dump_fn, *gendump;
+} AiwnEnv;
+
+static int aiwn_env_flag(const char *name, int zero_is_false) {
+  const char *v = getenv(name);
+  return v != NULL && (!zero_is_false || strcmp(v, "0"));
 }
-static const char *env_cached_str(const char *name, int *inited,
-                                  const char **value) {
-  if (AIWN_ENV_FIRST(*inited)) {
-    *value = getenv(name);
-    *inited = 1;
+
+static AiwnEnv aiwn_env_snapshot(void) {
+  static AiwnEnv env;
+  static int inited;
+  if (AIWN_ENV_FIRST(inited)) {
+    env.cl_debug = aiwn_env_flag("AIWN_CL_DEBUG", 0);
+    env.cl_dump = aiwn_env_flag("AIWN_CL_DUMP", 0);
+    env.cl_dump_fn = getenv("AIWN_CL_DUMP_FN");
+    env.cl_dump_fail = aiwn_env_flag("AIWN_CL_DUMP_FAIL", 0);
+    env.verify = aiwn_env_flag("AIWN_VERIFY_CODE", 1);
+    env.no_avx = aiwn_env_flag("AIWN_NO_AVX", 1);
+    env.flatdump = aiwn_env_flag("AIWN_FLATDUMP", 0);
+    env.scdbg = aiwn_env_flag("AIWN_SCDBG", 0);
+    env.gendump = getenv("AIWN_GENDUMP");
+    env.blobdbg = aiwn_env_flag("AIWN_BLOBDBG", 0);
+    inited = 1;
   }
-  return *value;
+  return env;
 }
-#define AIWN_ENV_FLAG_FN(fn, name, zero_is_false)                              \
-  static int fn(void) {                                                        \
-    static int inited, value;                                                  \
-    return env_cached_flag(name, zero_is_false, &inited, &value);              \
-  }
-#define AIWN_ENV_STR_FN(fn, name)                                              \
-  static const char *fn(void) {                                                \
-    static int inited;                                                         \
-    static const char *value;                                                  \
-    return env_cached_str(name, &inited, &value);                              \
-  }
-AIWN_ENV_FLAG_FN(cl_debug, "AIWN_CL_DEBUG", 0)
-AIWN_ENV_FLAG_FN(aiwn_env_cl_dump, "AIWN_CL_DUMP", 0)
-AIWN_ENV_STR_FN(aiwn_env_cl_dump_fn, "AIWN_CL_DUMP_FN")
-AIWN_ENV_FLAG_FN(cl_dump_fail, "AIWN_CL_DUMP_FAIL", 0)
-AIWN_ENV_FLAG_FN(aiwn_env_verify, "AIWN_VERIFY_CODE", 1)
-AIWN_ENV_FLAG_FN(aiwn_env_no_avx, "AIWN_NO_AVX", 1)
-AIWN_ENV_FLAG_FN(aiwn_env_flatdump, "AIWN_FLATDUMP", 0)
-AIWN_ENV_FLAG_FN(aiwn_env_scdbg, "AIWN_SCDBG", 0)
-AIWN_ENV_STR_FN(aiwn_env_gendump, "AIWN_GENDUMP")
-AIWN_ENV_FLAG_FN(aiwn_env_blobdbg, "AIWN_BLOBDBG", 0)
+
+#define AIWN_ENV_FLAG_FN(fn, field)                                            \
+  static int fn(void) { return aiwn_env_snapshot().field; }
+#define AIWN_ENV_STR_FN(fn, field)                                             \
+  static const char *fn(void) { return aiwn_env_snapshot().field; }
+AIWN_ENV_FLAG_FN(cl_debug, cl_debug)
+AIWN_ENV_FLAG_FN(aiwn_env_cl_dump, cl_dump)
+AIWN_ENV_STR_FN(aiwn_env_cl_dump_fn, cl_dump_fn)
+AIWN_ENV_FLAG_FN(cl_dump_fail, cl_dump_fail)
+AIWN_ENV_FLAG_FN(aiwn_env_verify, verify)
+AIWN_ENV_FLAG_FN(aiwn_env_no_avx, no_avx)
+AIWN_ENV_FLAG_FN(aiwn_env_flatdump, flatdump)
+AIWN_ENV_FLAG_FN(aiwn_env_scdbg, scdbg)
+AIWN_ENV_STR_FN(aiwn_env_gendump, gendump)
+AIWN_ENV_FLAG_FN(aiwn_env_blobdbg, blobdbg)
 
 // AIWN: AIWN_CL_DUMP_FN=<name> restricts AIWN_CL_DUMP to one function.
 static int cl_dump_for(const char *fn) {
@@ -223,6 +246,19 @@ static void __attribute__((noreturn)) aiwn_mir_error(MIR_error_type_t ty,
 // ---------------------------------------------------------------------------
 // Values
 // ---------------------------------------------------------------------------
+
+// A call target comes from HolyC's symbol table, so it is usable whenever it
+// is not one of the unresolved-symbol sentinels.  There is deliberately no
+// address-range test: the old <2GiB check encoded the x86-64 MAP_32BIT code
+// heap, and made every AArch64 JIT function fall back to a DoNothing import
+// slot.  MIR materialises a full-width pointer and calls through a register
+// on both backends, so high and low code addresses are equally valid.
+static int aiwn_valid_call_target(void *p) {
+  if (!p || p == (void *)(uintptr_t)UINT64_MAX || p == CL_DoNothingAddr())
+    return 0;
+  return 1;
+}
+
 typedef enum { VK_RVALUE, VK_LVALUE, VK_REG, VK_PINNED } ValKind;
 typedef struct {
   ValKind kind;
@@ -233,7 +269,7 @@ typedef struct {
   MIR_reg_t chain_hi;
   int chain_hi_raw;
   MIR_reg_t chain_bool;
-  int known_addr; // low (<2GiB) absolute code-heap address for E8 rel32
+  int64_t known_addr; // absolute call target from the symbol table, 0 if unknown
   int vargs_n;    // AIWN: for a __IC_VARGS result, the extras count (-1 else)
   /* AIWN: 1-based index of a forwarded F64-parameter frame slot, or 0.  The
      slot is materialized on demand when its address escapes, so the incoming
@@ -572,6 +608,20 @@ aiwn_fail:
 static int is_f64(int raw) {
   return raw == RT_F64;
 }
+
+// AIWN: HolyC array indexing on an F64[] emits `+` with an IC_F64 byte-offset
+// (8.0, 16.0, ...) and an IC_ADDR_OF pointer.  The result node is tagged
+// RT_F64, so the generic mixed-arithmetic rule would do an FP add and use the
+// resulting bit pattern (e.g. 0x4020000000000000) as the address -- a guaranteed
+// fault (observed in MatrixLookAt/Draw.HC and in local F64[] assignments).
+// Convert such a constant offset to its integer value instead.
+static int64_t f64_byte_offset(uint64_t bits, int *ok) {
+  double d;
+  memcpy(&d, &bits, sizeof d);
+  *ok = isfinite(d) && d == floor(d) && d >= (double)INT64_MIN &&
+        d < 9223372036854775808.0;
+  return *ok ? (int64_t)d : 0;
+}
 static int raw_unsigned(int raw) {
   return raw == RT_U8i || raw == RT_U16i || raw == RT_U32i || raw == RT_U64i ||
          raw == RT_PTR;
@@ -699,7 +749,7 @@ static void fparam_materialize(Be *b, int fp) {
   if (fp <= 0 || fp > b->nfparams || !b->fparams[fp - 1].live)
     return;
   MIR_reg_t a = new_i64(b);
-  addi(b, a, b->frame_base, -b->fparams[fp - 1].off);
+  addi(b, a, b->frame_alloc, b->fparams[fp - 1].off);
   // AIWN: direct XMM store of the bit pattern (MIR_DMOV m64, xmm), never a
   // GPR bitcast.
   emit2(b, MIR_DMOV, MIR_new_mem_op(b->ctx, MIR_T_D, 0, a, 0, 1),
@@ -711,13 +761,10 @@ static void fparam_materialize_all(Be *b) {
     fparam_materialize(b, i + 1);
 }
 
-// AIWN: MIR's hard-register names (mir-x86_64.h target_hard_reg_names).  The
-// oracle's `get_pinned_reg_n` / `set_pinned_reg_n` are modelled by tying a
-// function global register to the matching physical GPR; MIR only accepts its
-// own lowercase names here (e.g. "rdi", not "r7").
-static const char *const aiwn_hard_reg_names[16] = {
-    "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
-    "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15"};
+// AIWN: MIR's hard-register names now come from c/aiwn_arch.h: x86 "rax".."r15",
+// AArch64 "r0".."r30"/"v0".."v31".  The oracle's get/set_pinned_reg_n are
+// modelled by tying a function global register to the matching physical GPR.
+#define aiwn_hard_reg_names aiwn_hard_ireg_names
 
 // AIWN: Val.pin_idx is the PHYSICAL register number, not an index into b.pins
 // (which holds only the pinned regs live in this function).
@@ -1195,6 +1242,16 @@ static MIR_reg_t emit_bitstring(Be *b, MIR_reg_t addr, MIR_reg_t bit, int ty) {
            : (ty == IC_BTC || ty == IC_LBTC) ? 3
                                              : 0;
   int lock = ty == IC_LBTC || ty == IC_LBTS || ty == IC_LBTR;
+#if AIWN_CAP_BITSTRING_LLSC
+  // AIWN: AArch64 bitstring semantics are BYTE based (asm/miscAARCH64.s):
+  // byte = bit>>3, mask = 1<<(bit&7), old bit in x0, acquire/release LL/SC
+  // for the L variants.  Do the whole operation in one vendored MIR custom
+  // insn so RA sees a single op and the generator emits ldaxrb/stlxrb.
+  MIR_reg_t res = new_i64(b);
+  emit_insn(b, MIR_aiwn_atomic_bit(b->ctx, rop(res), rop(addr), rop(bit), op,
+                                   lock));
+  return res;
+#else
   MIR_reg_t six = new_i64(b), three = new_i64(b), sixty3 = new_i64(b),
             one = new_i64(b);
   movi(b, six, 6);
@@ -1238,6 +1295,7 @@ static MIR_reg_t emit_bitstring(Be *b, MIR_reg_t addr, MIR_reg_t bit, int ty) {
     emit2(b, MIR_MOV, MIR_new_mem_op(b->ctx, MIR_T_I64, 0, a2, 0, 1), rop(nv));
   }
   return res;
+#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -1495,10 +1553,14 @@ static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
   if (b->is_aot && has_name &&
       (r->kind == AIWN_ASM_RELOC_ABS || r->kind == AIWN_ASM_RELOC_REL)) {
     memset(site, 0, (size_t)w);
+    aiwn_flush_code(site, (size_t)w);
     int64_t iet = r->kind == AIWN_ASM_RELOC_REL ? AIWN_IET_REL_I32
                   : w == 4                      ? AIWN_IET_ASM_IMM32
                                                 : AIWN_IET_ASM_IMM64;
-    CL_AotAsmRelocAdd(site, r->name, r->addend, iet, w);
+    // AIWN: HolyC computes `rip = site - machine_code`, and machine_code is
+    // the EXEC pointer, so publish the EXEC alias of the patch site.  The
+    // zeroing above was made through `site` (the RW alias).
+    CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), r->name, r->addend, iet, w);
     if (cl_debug())
       fprintf(stderr, "asm aot reloc site=%#lx name='%s' iet=%lld w=%d\n",
               (unsigned long)(uintptr_t)site, r->name, (long long)iet, w);
@@ -1516,6 +1578,7 @@ static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
   }
   (void)base;
   asm_write_patch(site, w, s);
+  aiwn_flush_code(site, (size_t)w);
   if (cl_debug())
     fprintf(stderr,
             "asm reloc site=%#lx kind=%d flags=%#x addend=%#lx -> %#lx\n",
@@ -1818,7 +1881,7 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
   size_t pad = (16 - ((uintptr_t)raw & 15)) & 15;
   s->write = raw + pad;
-  s->exec = MemGetExecPtr(s->write);
+  s->exec = aiwn_publish_code_ptr(s->write);
   s->total = total;
   memset(s->write, 0, total);
   return s->write;
@@ -1838,7 +1901,7 @@ static uint8_t *aiwn_code_reserve(size_t capacity, size_t *actual_capacity,
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
   size_t pad = (16 - ((uintptr_t)raw & 15)) & 15;
   s->write = raw + pad;
-  s->exec = MemGetExecPtr(s->write);
+  s->exec = aiwn_publish_code_ptr(s->write);
   s->total = capacity + s->extra;       // provisional; fixed after generation
   s->data_off = align_up(capacity, 16); // provisional
   memset(s->write, 0, capacity + s->extra);
@@ -1894,7 +1957,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
                                   &arr, (uint32_t)n),
             (long long)info.param_count);
 
-  int has_pinned = 0, regvar_regs[16] = {0}, label_nodes = 0;
+  int has_pinned = 0, regvar_regs[AIWN_MAX_REG_VAR + 1] = {0}, label_nodes = 0;
   int64_t statics_size = 0, dbg_min = 0, dbg_max = 0;
   for (int i = 1; i < n; i++) {
     const CLFlatNode *nd = FLAT_AT(i);
@@ -1909,13 +1972,14 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       int64_t id = (int64_t)nd->integer, r = -1;
       if (id < AIWN_REGVAR_BASE) {
         int64_t k = AIWN_REGVAR_BASE - id;
-        if (k >= 0 && k < 16)
+        if (k >= 0 && k <= AIWN_MAX_REG_VAR)
           r = (int)k;
       }
       /* AIWN: R10/R11 are MIR's default scratch temps, but MIR relocates them
          per function when a global func reg pins one (see mir-gen.c), so they
-         can be used as physical reg vars like any other GPR. */
-      if (r >= 0 && r != 4 && r != 5)
+         can be used as physical reg vars like any other GPR.  x28 is the TLS
+         pointer on aarch64 and is never a reg var (aiwn_regvar_valid). */
+      if (r >= 0 && aiwn_regvar_valid(r) && r != 4 && r != 5)
         regvar_regs[r] = 1;
     }
     if (nd->op == __IC_STATICS_SIZE && (int64_t)nd->integer > statics_size)
@@ -1947,15 +2011,22 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
 
   // Fast path: a single IC_NOP returns 0.
   if (nnodes == 1 && FLAT_AT(nodes[0])->op == IC_NOP) {
-    void *exec = CL_CodeAlloc(heap, 3);
+    // AIWN: x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.  This is one
+    // of the few places where the backend writes machine bytes directly, so
+    // it needs the same arch switch as the MIR emitters.
+#if AIWN_CAP_RAW_NOP_AARCH64
+    static const unsigned char nop_bytes[8] = {0x00, 0x00, 0x80, 0x52,
+                                               0xc0, 0x03, 0x5f, 0xd6};
+#else
+    static const unsigned char nop_bytes[3] = {0x31, 0xc0, 0xc3};
+#endif
+    void *exec = CL_CodeAlloc(heap, (int64_t)sizeof nop_bytes);
     if (!exec)
       FAIL("code allocation failed");
     unsigned char *p = (unsigned char *)CL_CodeWritePtr(exec);
-    p[0] = 0x31;
-    p[1] = 0xc0;
-    p[2] = 0xc3;
+    memcpy(p, nop_bytes, sizeof nop_bytes);
     if (res_sz)
-      *res_sz = 3;
+      *res_sz = (int64_t)sizeof nop_bytes;
     if (dbg_info)
       dbg_info[0] = (char *)exec;
     free(nodes);
@@ -2028,7 +2099,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         int kind = CL_GlobalKind(g);
         void *p = CL_GlobalPtr(g);
         if ((kind == 2 && (b.is_aot || !p)) ||
-            (kind == 1 && (!p || (uintptr_t)p >= 0x80000000))) {
+            (kind == 1 && !aiwn_valid_call_target(p))) {
           CCodeMisc *m = CL_GlobalRelocMisc(cc, g);
           if (m && find_data(&b, DK_RELOC, m) < 0) {
             DataItem *d = data_add(&b, DK_RELOC, 8, m);
@@ -2145,8 +2216,11 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   // as `frame_alloc + 16*(r-1)` wrote past the end of the HolyC frame whenever
   // the highest live reg id (e.g. R15 for Fs/Gs) exceeded the number of pinned
   // regs, clobbering the saved RBP/return address.
-  for (int r = 0; r < 16; r++) {
-    if (!regvar_regs[r] && !(has_pinned && r == 15))
+  for (int r = 0; r <= AIWN_MAX_REG_VAR; r++) {
+    // x28 is the TLS pointer; it is never a general-purpose pin on aarch64.
+    if (!aiwn_regvar_valid(r))
+      continue;
+    if (!regvar_regs[r] && !(has_pinned && r == AIWN_PINNED_GPR))
       continue;
     char ln[24];
     const char *rn = aiwn_hard_reg_names[r];
@@ -2331,8 +2405,11 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         // AIWN: `reg Rn` parameters arrive encoded like locals (-2000-n, or
         // -1001 for R15), not as the raw physical id.  Decode them here or the
         // argument is stored to a stack slot and never loaded into the GPR.
-        if (id < AIWN_REGVAR_BASE && id >= AIWN_REGVAR_BASE - 15)
-          target = (int)(AIWN_REGVAR_BASE - id);
+        if (id < AIWN_REGVAR_BASE && id >= AIWN_REGVAR_BASE - AIWN_MAX_REG_VAR) {
+          int k = (int)(AIWN_REGVAR_BASE - id);
+          if (aiwn_regvar_valid(k))
+            target = k;
+        }
         else if (id == AIWN_PINNED_R15)
           target = 15;
         if (target >= 0)
@@ -2501,8 +2578,8 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       movi(&b, v, (int64_t)nd->integer);
       Val x = val_r(v, raw, (uint32_t)r);
       int64_t ip = (int64_t)nd->integer;
-      if (ip >= 0x10000 && ip < 0x80000000)
-        x.known_addr = (int)ip;
+      if (ip >= 0x10000 && aiwn_valid_call_target((void *)(uintptr_t)ip))
+        x.known_addr = ip;
       stack[sp++] = x;
       break;
     }
@@ -2551,7 +2628,8 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
     case IC_FREG: {
       int64_t id = (int64_t)nd->integer;
       if (ty == IC_IREG && id < AIWN_REGVAR_BASE &&
-          id >= AIWN_REGVAR_BASE - 15) {
+          id >= AIWN_REGVAR_BASE - AIWN_MAX_REG_VAR &&
+          aiwn_regvar_valid((int)(AIWN_REGVAR_BASE - id))) {
         int target = (int)(AIWN_REGVAR_BASE - id), idx = -1;
         for (int p = 0; p < b.npins; p++)
           if (b.pins[p].idx == target)
@@ -2595,11 +2673,11 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       int kind = CL_GlobalKind(g);
       if (kind == 1) {
         void *f = CL_GlobalPtr(g);
-        if (f && (uintptr_t)f != UINT64_MAX && (uintptr_t)f < 0x80000000) {
+        if (aiwn_valid_call_target(f)) {
           MIR_reg_t v = new_i64(&b);
           movi(&b, v, (int64_t)(uintptr_t)f);
           Val x = val_r(v, RT_FUNC, (uint32_t)r);
-          x.known_addr = (int)(uintptr_t)f;
+          x.known_addr = (int64_t)(uintptr_t)f;
           stack[sp++] = x;
         } else {
           CCodeMisc *m = CL_GlobalRelocMisc(cc, g);
@@ -2667,6 +2745,10 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       // FillInShortCalls patches with `fun->exe_addr - (rip+4)`.  Emit the
       // same shape with a blob-ref `lea dst,[rip+disp32]` whose site is
       // registered as a short ref instead of a blob-internal address.
+      // On AArch64 a sym_ref cannot be a materialized function address with
+      // ADR (limited to +/-1 MiB), so use the same relocation-slot model as
+      // DK_RELOC: ADR to the slot, then load the 64-bit address from it.  The
+      // HolyC AOT writer patches that slot with IET_IMM_I64.
       if (!b.is_aot)
         FAIL("IC_SHORT_ADDR outside AOT");
       CCodeMisc *sm = (CCodeMisc *)CL_NODE_MISC(nd);
@@ -2680,7 +2762,14 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         idx = b.ndata - 1;
       }
       MIR_reg_t v = data_addr(&b, idx, 0);
+#if AIWN_CAP_DEREF_VIA_LOAD
+      MIR_reg_t a = new_i64(&b);
+      emit2(&b, MIR_MOV, rop(a),
+            MIR_new_mem_op(b.ctx, MIR_T_I64, 0, v, 0, 1));
+      stack[sp++] = val_r(a, nd->raw, (uint32_t)r);
+#else
       stack[sp++] = val_r(v, nd->raw, (uint32_t)r);
+#endif
       break;
     }
     case IC_DEREF: {
@@ -2734,7 +2823,12 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
                                             : src.bits;
       if (!a)
         FAIL("addr_of of value without address");
-      stack[sp++] = val_r(a, nd->raw, (uint32_t)r);
+      // AIWN: the parser tags ADDR_OF of an F64[] element as RT_F64 (its
+      // element type), but the value is an address.  Keeping RT_F64 here makes
+      // call marshalling run the F64->I64 numeric conversion on the bit
+      // pattern, passing NULL instead of the array address (MatrixLookAt ->
+      // MatrixInvert).  An address is always a pointer.
+      stack[sp++] = val_r(a, RT_PTR, (uint32_t)r);
       break;
     }
     case IC_COMMA: {
@@ -2902,6 +2996,23 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       // D value directly instead.  Bitstring ops still need raw bits.
       int fop = (ty < IC_BT || ty > IC_LBTR) &&
                 (is_f64(nd->raw) || (is_f64(lr) && is_f64(rr)));
+      // AIWN: see f64_byte_offset() -- recognize ADDR_OF +/- F64 byte offset.
+      int ptr_off = 0;
+      int64_t ptr_imm = 0;
+      const CLFlatNode *ln = left.origin < (uint32_t)n
+                                 ? FLAT_AT(left.origin) : NULL;
+      const CLFlatNode *rn = right.origin < (uint32_t)n
+                                 ? FLAT_AT(right.origin) : NULL;
+      const CLFlatNode *cn = NULL;
+      if ((ty == IC_ADD || ty == IC_SUB) && fop && ln && rn) {
+        if (ln->op == IC_ADDR_OF && rn->op == IC_F64)
+          cn = rn;
+        else if (rn->op == IC_ADDR_OF && ln->op == IC_F64 &&
+                 ty == IC_ADD)
+          cn = ln;
+        if (cn)
+          ptr_imm = f64_byte_offset((uint64_t)cn->integer, &ptr_off);
+      }
       MIR_reg_t lb = 0, rb = 0, res;
       if (!fop) {
         lb = ensure_bits(&b, &left);
@@ -2918,7 +3029,26 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         emit_call(&b, "CL_Pow", NULL, pr, rop(faddr), d, aa, 2);
         res = from_f64(&b, d);
       } else if (ty == IC_ADD || ty == IC_SUB || ty == IC_MUL || ty == IC_DIV) {
-        if (fop) {
+        if (ptr_off) {
+          // Pointer + integral F64 byte offset: keep it in the integer domain.
+          int addr_left = ln->op == IC_ADDR_OF;
+          MIR_reg_t p = ensure_bits(&b, addr_left ? &left : &right);
+          MIR_reg_t d = new_i64(&b);
+          if (ptr_imm == 0)
+            movi(&b, d, 0);
+          if (ty == IC_SUB && addr_left) {
+            if (ptr_imm)
+              bini(&b, MIR_SUB, d, p, ptr_imm);
+            else
+              bin(&b, MIR_SUB, d, p, d);
+          } else {
+            if (ptr_imm)
+              bini(&b, MIR_ADD, d, p, ptr_imm);
+            else
+              bin(&b, MIR_ADD, d, p, d);
+          }
+          res = d;
+        } else if (fop) {
           MIR_reg_t a = ensure_f64(&b, &left), c = ensure_f64(&b, &right),
                     d = new_d(&b);
           bin(&b,
@@ -3760,10 +3890,33 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       } else {
         // AOT (or blob-relative relocs): call a tiny code blob whose prologue
         // installs the HolyC frame base, exactly as in lib.rs:3066-3102.
+#if AIWN_CAP_FRAME_PTR_FROM_V0
+        // AIWN: the AOT blob is called with the frame base in v0 (F64 bits).
+        // Install it in x29 (the AArch64 HolyC frame pointer) around the
+        // inline-asm body and preserve the caller's x29/x30 backchain.  The
+        // old x86 wrapper bytes were still being emitted on aarch64, so a
+        // `PAUSE` inline asm blob jumped straight into x86 instructions.
+        static const unsigned char prologue[8] = {
+            0xfd, 0x7b, 0xbf, 0xa9, // stp x29,x30,[sp,#-16]!
+            0x1d, 0x00, 0x66, 0x9e, // fmov x29,d0
+        };
+        static const unsigned char epilogue[8] = {
+            0xfd, 0x7b, 0xc1, 0xa8, // ldp x29,x30,[sp],#16
+            0xc0, 0x03, 0x5f, 0xd6, // ret
+        };
+        // The assembler appends `ret` to the body; drop it so the wrapper's
+        // epilogue restores x29/x30 before returning.
+        size_t body_len =
+            (len >= 4 && body[len - 4] == 0xc0 && body[len - 3] == 0x03 &&
+             body[len - 2] == 0x5f && body[len - 1] == 0xd6)
+                ? len - 4
+                : len;
+#else
         static const unsigned char prologue[6] = {0x55, 0x66, 0x48,
                                                   0x0f, 0x7e, 0xc5};
         size_t body_len = body[len - 1] == 0xc3 ? len - 1 : len;
         static const unsigned char epilogue[2] = {0x5d, 0xc3};
+#endif
         int idx = b.ndata;
         // AIWN: append straight into the data item instead of staging a
         // temporary malloc'd blob and copying it again.
@@ -3947,9 +4100,11 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
                       (int64_t)(uintptr_t)b.exec,
                       (int64_t)(uintptr_t)b.exec + (int64_t)sink.data_off);
   }
-  // AIWN: finalize every MIR_AIWN_BLOB_REF disp32.  Site and target are both
-  // blob-internal, so one disp32 serves JIT and AOT (module load shifts both
-  // equally) -- the position-independent data model of the Rust oracle.
+  // AIWN: finalize every MIR_AIWN_BLOB_REF.  Site and target are both in the
+  // same blob; PC-relative encodings (x86 lea / AArch64 adr) therefore survive
+  // module relocation without any load-time relocation record.  Never bake a
+  // compile-time absolute base into these instructions: AOT modules are
+  // copied to a base with a different page offset.
   for (size_t i = 0; i < nblob_refs; i++) {
     size_t tok = (size_t)blob_tokens[i];
     if (tok >= (size_t)b.nblob_refs)
@@ -3958,9 +4113,32 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
     int64_t extra = b.blob_refs[tok].extra;
     if (idx < 0 || idx >= b.ndata)
       FAIL("blob ref item out of range");
+    int64_t target = (int64_t)sink.data_off + (int64_t)b.data[idx].off + extra;
+#if AIWN_CAP_BLOB_REF_ADR
+    // AArch64 BLOB_REF is `adr xDst,#imm21; add xDst,xDst,#lo2`, both with
+    // zero placeholders.  ADR's imm21 is the SIGNED BYTE offset: immlo (bits
+    // 30:29) holds its low two bits, immhi (bits 23:5) the remaining 19.  The
+    // ADD handles data items that are not 4-byte aligned.  A blob-relative
+    // displacement is correct at both compile-time and load-time addresses;
+    // range is +/-1 MiB, far larger than any statement's blob (~37 KiB max).
+    uint32_t *site = (uint32_t *)(void *)(b.base + blob_offs[i]);
+    uint32_t dst = site[0] & 0x1fu;
+    int64_t disp = target - (int64_t)blob_offs[i];
+    int64_t aligned = disp & ~3;
+    if (aligned < -(1 << 20) || aligned >= (1 << 20))
+      FAIL("blob ref ADR overflow");
+    site[0] = 0x10000000u | dst | ((uint32_t)(aligned & 3) << 29) |
+              ((uint32_t)((aligned >> 2) & 0x7ffff) << 5);
+    site[1] = 0x91000000u | ((uint32_t)(disp & 3) << 10) | (dst << 5) | dst;
+    aiwn_flush_code(site, 8);
+    if (aiwn_env_blobdbg())
+      fprintf(stderr,
+              "BLOBREF tok=%zu site=%zu target=%lld a64=%08x/%08x disp=%lld\n",
+              tok, (size_t)blob_offs[i], (long long)target, site[0], site[1],
+              (long long)disp);
+#else
     if (b.data[idx].kind == DK_SHORT)
       continue; /* AIWN: short-ref site, registered below */
-    int64_t target = (int64_t)sink.data_off + (int64_t)b.data[idx].off + extra;
     int64_t disp = target - ((int64_t)blob_offs[i] + 4);
     int32_t d32 = (int32_t)disp;
     if ((int64_t)d32 != disp)
@@ -3972,6 +4150,8 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
               tok, (size_t)blob_offs[i], (long long)target, sink.data_off,
               b.code_len, (long long)disp);
     memcpy(b.base + blob_offs[i], &d32, 4);
+    aiwn_flush_code(b.base + blob_offs[i], 4);
+#endif
   }
   // Reloc slots: JIT patches them through the import mechanism (the slot
   // address is final here); AOT hands the blob slot to CL_FinalizeRelocEx,
@@ -4033,8 +4213,14 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       FAIL("short-addr site without a symbol");
     /* AIWN: MIR_get_blob_ref_sites reports offsets from the sink buffer;
        CL_AddShortRef needs the absolute blob address (the AOT writer
-       computes rip as addr - machine_code). */
+       computes rip as addr - machine_code).  On AArch64 the patch target is
+       the 8-byte slot the ADR loads from, not the ADR instruction itself. */
+#if AIWN_CAP_SHORTREF_PTR_SLOT
+    void *site =
+        (void *)(uintptr_t)(b.base + sink.data_off + (size_t)b.data[idx].off);
+#else
     void *site = (void *)(uintptr_t)(b.base + blob_offs[i]);
+#endif
     if (aiwn_env_scdbg())
       fprintf(stderr, "SHORT-ADDR site=%#lx misc=%p\n",
               (unsigned long)blob_offs[i], (void *)b.data[idx].misc);
@@ -4153,7 +4339,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
     // AIWN: query CPUID directly.  glibc's __builtin_cpu_supports() can be
     // initialized from the host auxv, which reports host features even under
     // qemu-user with a pre-AVX -cpu model; CPUID reflects the emulated ISA.
-#if defined(__GNUC__) || defined(__clang__)
+#if AIWN_ARCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
     unsigned eax, ebx, ecx, edx;
     int avx = 0;
     if (__get_cpuid(1, &eax, &ebx, &ecx, &edx))

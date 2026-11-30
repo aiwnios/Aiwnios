@@ -2842,6 +2842,31 @@
 (rule (lower (set_pinned_reg val))
       (side_effect (write_pinned_reg val)))
 
+;; Aiwnios fork: indexed pinned GPRs for explicit `reg Rn` variables.
+(decl preg_from_imm64 (Imm64) PReg)
+(extern constructor preg_from_imm64 preg_from_imm64)
+(decl preg_from_u8 (u8) PReg)
+(extern constructor preg_from_u8 preg_from_u8)
+
+(rule (lower (get_pinned_reg_n _ idx))
+      (mov_from_preg (preg_from_imm64 idx)))
+
+(rule (lower (set_pinned_reg_n a (u8_from_uimm8 idx)))
+      (side_effect (mov_to_preg (preg_from_u8 idx) a)))
+
+;; Aiwnios fork: raw machine bytes (HolyC inline asm / TLS load).
+(decl asm_bytes_from_constant (Constant) AsmBytes)
+(extern constructor asm_bytes_from_constant asm_bytes_from_constant)
+
+(rule (lower (asm_bytes bytes))
+      (side_effect (SideEffectNoResult.Inst
+                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes) 0))))
+
+;; AIWN: x0-clobbering variant (the SysV AX payload analogue).
+(rule (lower (asm_bytes_clobber_rax bytes))
+      (side_effect (SideEffectNoResult.Inst
+                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes) 1))))
+
 ;;; Rules for `bitcast` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 ; SIMD&FP <=> SIMD&FP

@@ -1,3 +1,5 @@
+#include "aiwn_arch.h"
+#include "aiwn_code_ptr.h"
 #include "aiwn_asm.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_except.h"
@@ -35,6 +37,11 @@ static int aot_deref_cnt;
 #define IET_REL_I64     10
 #define IET_IMM_I64     11
 #define IET_REL_RISCV   12
+/* AIWN: AArch64 short call.  The patch word is `BL imm26`, so the linker must
+   rewrite bits 25:0 with (target - site) >> 2, not add a 32-bit displacement
+   as IET_REL_I32 does for x86 E8 rel32.  Emitted by
+   Src/AIWNIOS_CodeGen.HC:AddShortReloc under TARGET_AARCH64. */
+#define IET_REL_AARCH64_CALL 28
 #define IEF_IMM_NOT_REL 1
 // reserved
 #define IET_REL32_EXPORT     16
@@ -50,6 +57,19 @@ static int aot_deref_cnt;
 
 static int64_t Is12Bit(int64_t i) {
   return i >= -(1 << 11) && i <= (1 << 11) - 1;
+}
+
+/* AIWN: patch an AArch64 `B`/`BL imm26` instruction in place.  Keep the
+   original opcode bits (distinguishing B from BL) and rewrite only the
+   signed 26-bit word displacement. */
+static void PatchAArch64Branch(char *site, int64_t target) {
+  uint32_t word;
+  memcpy(&word, MemGetWritePtr(site), sizeof word);
+  int64_t delta = target - (int64_t)(uintptr_t)site;
+  word = (word & 0xfc000000u) | ((uint32_t)(delta >> 2) & 0x03ffffffu);
+  memcpy(MemGetWritePtr(site), &word, sizeof word);
+  __builtin___clear_cache(MemGetExecPtr(site),
+                          (char *)MemGetExecPtr(site) + sizeof word);
 }
 
 static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
@@ -70,6 +90,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
     src += 4;
     switch (etype) {
     case IET_REL_I0 ... IET_REL_RISCV:
+    case IET_REL_AARCH64_CALL:
       offset = READ_NUM(src, int32_t);
       src += 4;
       break;
@@ -109,12 +130,14 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
     {                                                                          \
       size_t off = OFF(T);                                                     \
       memcpy(MemGetWritePtr(ptr2), &off, sizeof(T));                           \
-      __builtin___clear_cache(ptr2, ptr2 + sizeof(T));                         \
+      __builtin___clear_cache(MemGetExecPtr(ptr2),                             \
+                              (char *)MemGetExecPtr(ptr2) + sizeof(T));        \
     }
 #  define IMM(T)                                                               \
     {                                                                          \
       memcpy(MemGetWritePtr(ptr2), &i, sizeof(T));                             \
-      __builtin___clear_cache(ptr2, ptr2 + sizeof(T));                         \
+      __builtin___clear_cache(MemGetExecPtr(ptr2),                             \
+                              (char *)MemGetExecPtr(ptr2) + sizeof(T));        \
     }
 #else
 #  define REL(T)                                                               \
@@ -131,11 +154,11 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
     if (tmpex) {
       ptr2 = module_base + i;
       if (tmpex->base.type & HTT_FUN)
-        i = ((CHashFun *)tmpex)->fun_ptr;
+        i = (int64_t)(uintptr_t)aiwn_publish_code_ptr(((CHashFun *)tmpex)->fun_ptr);
       else if (tmpex->base.type & HTT_GLBL_VAR)
         i = ((CHashGlblVar *)tmpex)->data_addr;
       else
-        i = tmpex->val;
+        i = (int64_t)(uintptr_t)aiwn_publish_code_ptr(tmpex->val);
       i += offset;
       switch (etype) {
       case IET_REL_I8:
@@ -182,6 +205,9 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
         }
         break;
       }
+      case IET_REL_AARCH64_CALL:
+        PatchAArch64Branch(ptr2, i);
+        break;
       case IET_REL_RISCV: {
         /*
          * AUIPC d,X
@@ -194,18 +220,28 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
          */
         int64_t idx = (char *)i - (char *)ptr2;
         int64_t low12 = idx - (idx & ~((1 << 12) - 1));
-        switch (*(int32_t *)(ptr2) >> 12) {
+        // AIWN: patch through the RW alias; the module may live in a W^X
+        // dual mapping on OpenBSD/NetBSD.
+        char *rw = MemGetWritePtr(ptr2);
+        int32_t hi, lo;
+        memcpy(&hi, rw, sizeof hi);
+        memcpy(&lo, rw + 4, sizeof lo);
+        switch (hi >> 12) {
         default:
         case 1:
         case 2: {
-          *(int32_t *)(ptr2) &= 0xfff;
+          hi &= 0xfff;
           if (Is12Bit(low12)) { /*Chekc for bit 12 being set*/
-            *(int32_t *)(ptr2) |= (idx >> 12) << 12;
-            *(int32_t *)((char *)ptr2 + 4) |= low12 << 20;
+            hi |= (idx >> 12) << 12;
+            lo |= low12 << 20;
           } else {
-            *(int32_t *)(ptr2) |= ((idx >> 12) + 1) << 12;
-            *(int32_t *)((char *)ptr2 + 4) |= low12 << 20;
+            hi |= ((idx >> 12) + 1) << 12;
+            lo |= low12 << 20;
           }
+          memcpy(rw, &hi, sizeof hi);
+          memcpy(rw + 4, &lo, sizeof lo);
+          __builtin___clear_cache(MemGetExecPtr(ptr2),
+                                  (char *)MemGetExecPtr(ptr2) + 8);
           break;
         }
         }
@@ -378,8 +414,9 @@ static void LoadPass3(void) {
       memcpy(MemGetWritePtr(aot_deref_site[j]), &v, 8);
     }
 #ifndef __EMSCRIPTEN__
-    __builtin___clear_cache(aot_deref_site[j],
-                            aot_deref_site[j] + aot_deref_width[j]);
+    __builtin___clear_cache(MemGetExecPtr(aot_deref_site[j]),
+                            (char *)MemGetExecPtr(aot_deref_site[j]) +
+                                aot_deref_width[j]);
 #endif
   }
   aot_deref_cnt = 0;
@@ -408,8 +445,7 @@ typedef struct __attribute__((packed)) CBinFile {
   char data[];
 } CBinFile;
 
-#if !defined(USE_BYTECODE) && defined(__x86_64__) &&                           \
-    (__NetBSD__ + __OpenBSD__ > 0)
+#if !defined(USE_BYTECODE) && defined(__x86_64__) && AIWN_OS_BSD_WX
 typedef char xmm __attribute__((vector_size(16), aligned(1)));
 _Static_assert('e' == 0x65);
 
@@ -465,8 +501,7 @@ char *Load(char *fbuf, int64_t size) {
   bfh = A_MALLOC(size, hc);
   memcpy(MemGetWritePtr(bfh), fbuf, size); // MemGetWritePtr(obfh) for
 
-#if !defined(USE_BYTECODE) && defined(__x86_64__) &&                           \
-    (__OpenBSD__ + __NetBSD__ > 0)
+#if !defined(USE_BYTECODE) && defined(__x86_64__) && AIWN_OS_BSD_WX
   // OX86, gcc multicharacter literals are big endian
   if (bfh->bin_signature != '68XO')
     RewriteSegments(MemGetWritePtr(bfh));

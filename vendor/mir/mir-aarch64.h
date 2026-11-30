@@ -33,7 +33,8 @@ static const char *const target_hard_reg_names[] = {
 #define MAX_HARD_REG V31_HARD_REG
 
 /* Hard regs not used in machinized code, preferably call used ones. */
-static const MIR_reg_t TEMP_INT_HARD_REG1 = R9_HARD_REG, TEMP_INT_HARD_REG2 = R10_HARD_REG;
+static const MIR_reg_t TEMP_INT_HARD_REG1 = R9_HARD_REG, TEMP_INT_HARD_REG2 = R10_HARD_REG,
+                         TEMP_INT_HARD_REG3 = R11_HARD_REG;
 static const MIR_reg_t TEMP_FLOAT_HARD_REG1 = V16_HARD_REG, TEMP_FLOAT_HARD_REG2 = V17_HARD_REG;
 static const MIR_reg_t TEMP_DOUBLE_HARD_REG1 = V16_HARD_REG, TEMP_DOUBLE_HARD_REG2 = V17_HARD_REG;
 static const MIR_reg_t TEMP_LDOUBLE_HARD_REG1 = V16_HARD_REG;
@@ -55,8 +56,12 @@ static inline int target_fixed_hard_reg_p (MIR_context_t ctx MIR_UNUSED, MIR_reg
 #if defined(__APPLE__)
   if (hard_reg == R18_HARD_REG) return TRUE;
 #endif
+  /* AIWN: x28 holds __fsgs[2] (c/multic.c) and is reserved in every C/C++
+     object via -ffixed-x28.  MIR's RA must never allocate it either. */
+  if (hard_reg == R28_HARD_REG) return TRUE;
   return (hard_reg == R29_HARD_REG /*FP*/ || hard_reg == SP_HARD_REG
           || hard_reg == TEMP_INT_HARD_REG1 || hard_reg == TEMP_INT_HARD_REG2
+          || hard_reg == TEMP_INT_HARD_REG3
           || hard_reg == TEMP_FLOAT_HARD_REG1 || hard_reg == TEMP_FLOAT_HARD_REG2
           || hard_reg == TEMP_DOUBLE_HARD_REG1 || hard_reg == TEMP_DOUBLE_HARD_REG2
           || hard_reg == TEMP_LDOUBLE_HARD_REG1 || hard_reg == TEMP_LDOUBLE_HARD_REG2);

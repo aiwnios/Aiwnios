@@ -27,3 +27,8 @@ Registry.HC.Z
 tests/new/
 tests/stk/
 tests/gui_*/
+
+# Cross build directory for the aarch64 toolchain
+build-a64/
+
+build-a64-x11/

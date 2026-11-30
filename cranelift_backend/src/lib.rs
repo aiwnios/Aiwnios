@@ -23,6 +23,8 @@ use mimalloc::MiMalloc;
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
+mod arch;
+
 use hashbrown::{HashMap, HashSet};
 use std::cell::Cell;
 use std::ffi::{c_char, c_void};
@@ -31,20 +33,10 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 const PINNED_R15_ID: i64 = -1001;
-const REGVAR_BASE: i64 = -2000;
-// A `reg Rn` variable is encoded by the HolyC compiler as -2000-n (or -1001
-// for R15).  Both locals and function parameters use this encoding; raw
-// physical register numbers in IC_IREG nodes are direct hardware-register
-// references (RAX, RCX, ...) and must NOT be pinned.
-fn regvar_reg(id: i64) -> Option<u8> {
-    if id < REGVAR_BASE {
-        let n = REGVAR_BASE - id;
-        if (0..16).contains(&n) {
-            return Some(n as u8);
-        }
-    }
-    None
-}
+// AIWN: architecture-dependent ABI and reg-var rules live in arch.rs, the
+// Rust mirror of c/aiwn_arch.h.  Raw physical register ids in IC_IREG nodes
+// are direct hardware references and must never be pinned.
+use arch::{MAX_FP_REG_ARGS, PINNED_GPR, TLS_REG, check_target_abi, regvar_reg};
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::SourceLoc;
@@ -539,25 +531,10 @@ fn fun_cimport_kind(name: &[u8]) -> i32 {
     unsafe { CL_FunCImportKindByName(cname.as_ptr()) }
 }
 
-// AIWN: the target ABI is a COMPILE-TIME choice, never a runtime branch.
-// Cranelift's ISA does the register assignment: Win64 puts integer args in
-// RCX/RDX/R8/R9, FP args in XMM0-3, reserves 32 bytes of shadow space and
-// returns in RAX/XMM0; SysV uses RDI/RSI/RDX/RCX/R8/R9, XMM0-7 and RAX/XMM0.
-// Our dual I64+F64 result signature and typed F64 parameters map onto both
-// automatically -- no register numbers are hard-coded in this module.
-#[cfg(windows)]
-const MAX_XMM_ARGS: usize = 4;
-#[cfg(not(windows))]
-const MAX_XMM_ARGS: usize = 8;
-
-#[cfg(windows)]
-fn check_target_abi(cc: CallConv) {
-    assert_eq!(cc, CallConv::WindowsFastcall);
-}
-#[cfg(not(windows))]
-fn check_target_abi(cc: CallConv) {
-    assert_eq!(cc, CallConv::SystemV);
-}
+// AIWN: the target ABI is a COMPILE-TIME choice (arch.rs), never a runtime
+// branch.  AArch64 is AAPCS64: x0-x7 integer, v0-v7 FP/HFA, x0/v0 results,
+// with x28 reserved for HolyC's __fsgs[2] TLS pair.  Win64/SysV keep their
+// existing dual I64+F64 result signature.
 
 // IC_IREG/IC_FREG ids are abstract virtual-register numbers from the
 // frontends.  They are mapped to Cranelift SSA Variables (see the pre-scan
@@ -993,8 +970,13 @@ impl Backend {
     // encoding of the two conventions in one register.  MAX_XMM_ARGS is a
     // compile-time ABI constant: 8 on SysV (XMM0-7), 4 on Win64 (XMM0-3).
     fn emit_ax_override(&self, b: &mut FunctionBuilder, argc: i64, vec_args: usize) {
+        // AAPCS64 has no AL/AH vector-count convention: HolyC already carries
+        // argc/argv explicitly as normal arguments, so nothing to publish.
+        if cfg!(target_arch = "aarch64") {
+            return;
+        }
         let argc = argc.clamp(0, 256) as u32;
-        let vec = vec_args.min(MAX_XMM_ARGS) as u32;
+        let vec = vec_args.min(MAX_FP_REG_ARGS) as u32;
         let ax = (argc << 8) | vec;
         let mut bytes = vec![0xb8]; // mov eax, imm32
         bytes.extend_from_slice(&ax.to_le_bytes());
@@ -1265,16 +1247,12 @@ impl Backend {
     //
     // BT/BTS/BTR/BTC and their locked LB* variants.
     //
-    // `bit` is a *bit index* into the byte array at `addr`, so the touched
-    // qword lives at `addr + (bit >> 6) * 8` and the bit inside it is
-    // `1 << (bit & 63)` -- exactly what x86's `BT r/m64, r64` computes.
-    //
-    // The non-locked forms do a plain load/modify/store.  The locked forms use
-    // Cranelift's `atomic_rmw`, which lowers to a real `lock`-prefixed
-    // instruction (`lock or/and/xor`) or a `cmpxchg` loop, so the RMW is
-    // atomic w.r.t. other cores.  The old value is always read, so the
-    // "unused result" fast paths do not apply -- the generic cmpxchg sequence
-    // is used, matching the LOCKed x86 opcodes the old backend emitted.
+    // x86 uses qword bit semantics: addr + (bit>>6)*8 and 1<<(bit&63),
+    // exactly what `BT r/m64, r64` computes.  AArch64 uses BYTE semantics
+    // (asm/miscAARCH64.s): addr + (bit>>3), mask = 1<<(bit&7), with
+    // ldaxrb/stlxrb retry loops for the L variants.  Cranelift's I8
+    // `atomic_rmw` lowers to exactly those acquire/release byte loops on
+    // aarch64, so the same IR shape is faithful on both targets.
     //
     fn emit_bitstring(
         &mut self,
@@ -1291,6 +1269,55 @@ impl Backend {
             _ => 3, // BTC / LBTC
         };
         let is_lock = matches!(ty, IC_LBTC | IC_LBTS | IC_LBTR);
+
+        if cfg!(target_arch = "aarch64") {
+            // AIWN: byte-index semantics and I8 atomics (ldaxrb/stlxrb).
+            let flags = MemFlagsData::new();
+            let three = b.ins().iconst(types::I64, 3);
+            let seven = b.ins().iconst(types::I64, 7);
+            let one8 = b.ins().iconst(types::I8, 1);
+            let zero8 = b.ins().iconst(types::I8, 0);
+            let byteoff = b.ins().ushr(bit, three);
+            let a2 = b.ins().iadd(addr, byteoff);
+            let bitpos64 = b.ins().band(bit, seven);
+            let bitpos = b.ins().ireduce(types::I8, bitpos64);
+            let mask8 = b.ins().ishl(one8, bitpos);
+            use cranelift_codegen::ir::AtomicRmwOp;
+            if !is_lock {
+                let byte = b.ins().load(types::I8, flags, a2, 0);
+                let oldbit = bit_test(b, byte, mask8, zero8);
+                match op {
+                    0 => {}
+                    1 => {
+                        let nv = b.ins().bor(byte, mask8);
+                        b.ins().store(flags, nv, a2, 0);
+                    }
+                    2 => {
+                        let nm = b.ins().bnot(mask8);
+                        let nv = b.ins().band(byte, nm);
+                        b.ins().store(flags, nv, a2, 0);
+                    }
+                    _ => {
+                        let nv = b.ins().bxor(byte, mask8);
+                        b.ins().store(flags, nv, a2, 0);
+                    }
+                }
+                return oldbit;
+            }
+            let rmw = match op {
+                1 => AtomicRmwOp::Or,
+                2 => AtomicRmwOp::And,
+                3 => AtomicRmwOp::Xor,
+                _ => AtomicRmwOp::Or,
+            };
+            let input = match op {
+                1 | 3 => mask8,
+                2 => b.ins().bnot(mask8),
+                _ => zero8,
+            };
+            let prev = b.ins().atomic_rmw(types::I8, flags, rmw, a2, input);
+            return bit_test(b, prev, mask8, zero8);
+        }
 
         let flags = MemFlagsData::new();
         let six = b.ins().iconst(types::I64, 6);
@@ -1529,6 +1556,24 @@ impl Backend {
     // Windows both HolyFs and HolyGs live in GS; OpenBSD/NetBSD use FS for
     // HolyGs (handled by the emitter's segment prefix).
     fn fsgs_load(&mut self, b: &mut FunctionBuilder, _is_gs: bool, off: i64) -> Value {
+        if cfg!(target_arch = "aarch64") {
+            // Stock AArch64 semantics (stock-aiwnios/c/arm_backend.c:4472-4505):
+            // x28 is the base of the per-thread __fsgs[2] array; `off` selects
+            // slot 0 (Fs/CTask*) or 1 (Gs/CCPU*), and the loaded word is the
+            // pointer.  The fork's raw asm writes pinned scratch x9, which is
+            // then read as an SSA value with get_pinned_reg_n.
+            let mut bytes = vec![0xf9u8, 0x40, 0x00, 0x00]; // ldr x9,[x28,#off]
+            let imm = (off as u32 / 8) & 0xfff;
+            bytes[1] |= ((imm >> 6) as u8) & 0x3f;
+            bytes[2] |= ((imm & 0x3f) as u8) << 2;
+            let c = b
+                .func
+                .dfg
+                .constants
+                .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
+            b.ins().asm_bytes(c);
+            return b.ins().get_pinned_reg_n(types::I64, 9);
+        }
         // Proper Fs/Gs load via the fork: emit `mov r15, gs:[off]` with the
         // working asm_bytes instruction, then read R15 with get_pinned_reg.
         // This gives Cranelift a real SSA value with no movabs placeholder or
@@ -1867,7 +1912,15 @@ unsafe fn compile_impl(
         let n = &flat[i];
         if n.op == IC_IREG || n.op == IC_FREG {
             if n.integer as i64 == PINNED_R15_ID {
-                has_pinned = true;
+                // On x86 R15 is the legacy single pin.  On AArch64 Cranelift's
+                // single pinned register is x21, chosen by arch.rs.
+                if cfg!(target_arch = "x86_64") {
+                    has_pinned = true;
+                } else if let Some(r) = regvar_reg(n.integer as i64) {
+                    if !regvar_regs.contains(&r) {
+                        regvar_regs.push(r);
+                    }
+                }
             }
             if let Some(r) = regvar_reg(n.integer as i64) {
                 if !regvar_regs.contains(&r) {
@@ -1875,7 +1928,13 @@ unsafe fn compile_impl(
                 }
             }
         } else if n.op == IC_FS || n.op == IC_GS {
-            has_pinned = true;
+            if cfg!(target_arch = "x86_64") {
+                has_pinned = true;
+            } else if !regvar_regs.contains(&9) {
+                // x9 is the pinned scratch written by fsgs_load (x28 holds
+                // the TLS base, not a CLIF-accessible register).
+                regvar_regs.push(9);
+            }
         }
     }
     regvar_regs.sort_unstable();
@@ -1922,10 +1981,14 @@ unsafe fn compile_impl(
             if pin_mask != 0 { "true" } else { "false" },
         )
         .map_err(|e| e.to_string())?;
-        fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
-            .map_err(|e| e.to_string())?;
-        fb.set("pinned_gpr_hi", &((pin_mask >> 8) as u8).to_string())
-            .map_err(|e| e.to_string())?;
+        if cfg!(target_arch = "x86_64") {
+            // These masks are x64-only (GPRs 8..15).  AArch64's single pinned
+            // register is x21, selected by the ISA itself.
+            fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
+                .map_err(|e| e.to_string())?;
+            fb.set("pinned_gpr_hi", &((pin_mask >> 8) as u8).to_string())
+                .map_err(|e| e.to_string())?;
+        }
         // These never help the HolyC runtime: no unwind tables are consumed,
         // and all code lives in a trusted in-process code heap.  Disable them
         // for every compile, including the self-hosted HCRT code generator.
@@ -2318,8 +2381,12 @@ unsafe fn compile_impl(
     // cleared for the next compile.
     if nodes.len() == 1 && flat[nodes[0] as usize].op == IC_NOP {
         b.finalize(isa.frontend_config());
-        let bytes: [u8; 2] = [0x31, 0xc0]; // xor eax, eax
-        let total: i64 = 3;
+        // AIWN: x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.
+        #[cfg(target_arch = "aarch64")]
+        let bytes: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
+        #[cfg(target_arch = "x86_64")]
+        let bytes: [u8; 3] = [0x31, 0xc0, 0xc3];
+        let total: i64 = bytes.len() as i64;
         let exec = CL_CodeAlloc(heap, total);
         if exec.is_null() {
             return Err("code allocation failed".into());
@@ -2327,7 +2394,6 @@ unsafe fn compile_impl(
         let wp = CL_CodeWritePtr(exec) as *mut u8;
         unsafe {
             ptr::copy_nonoverlapping(bytes.as_ptr(), wp, bytes.len());
-            *wp.add(2) = 0xc3; // ret
         }
         return Ok(exec);
     }
@@ -3881,18 +3947,31 @@ unsafe fn compile_impl(
                     if body.is_empty() {
                         return Err("raw asm: null/empty blob".into());
                     }
-                    let prologue = [0x55u8, 0x66, 0x48, 0x0f, 0x7e, 0xc5];
+                    // AIWN: the AOT blob wrapper must preserve the AAPCS64
+                    // x29/x30 frame chain, just as x86 preserves rbp.
+                    #[cfg(target_arch = "aarch64")]
+                    let prologue: &[u8] = &[0xfd, 0x7b, 0xbf, 0xa9]; // stp x29,x30,[sp,#-16]!
+                    #[cfg(target_arch = "x86_64")]
+                    let prologue: &[u8] = &[0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5];
                     let mut bytes = Vec::with_capacity(body.len() + prologue.len() + 32);
-                    bytes.extend_from_slice(&prologue);
+                    bytes.extend_from_slice(prologue);
                     let bytes_before_body = bytes.len();
+                    #[cfg(target_arch = "aarch64")]
+                    let body_end = body.len(); // HolyC ARM asm ends with its own RET
+                    #[cfg(target_arch = "x86_64")]
                     let body_end = if body.last() == Some(&0xc3) {
                         body.len() - 1
                     } else {
                         body.len()
                     };
                     bytes.extend_from_slice(&body[..body_end]);
-                    bytes.push(0x5d); // POP RBP
-                    bytes.push(0xc3); // RET
+                    #[cfg(target_arch = "aarch64")]
+                    bytes.extend_from_slice(&[0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6]);
+                    #[cfg(target_arch = "x86_64")]
+                    {
+                        bytes.push(0x5d); // POP RBP
+                        bytes.push(0xc3); // RET
+                    }
 
                     let mut relocs = Vec::new();
                     for i in 0..nreloc {

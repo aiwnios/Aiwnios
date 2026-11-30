@@ -1,3 +1,4 @@
+#include "aiwn_arch.h"
 #include "aiwn_asm.h"
 #include "aiwn_except.h"
 #include "aiwn_mem.h"
@@ -113,7 +114,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   free(blk);
 }
 #else
-#  if __OpenBSD__ + __NetBSD__ > 0
+#  if AIWN_OS_BSD_WX
 /* THESE ARE MOTHERFUCKIN SORTED BY ->rx
  * Keep it that way or the computer will get confused.
  * */
@@ -259,8 +260,73 @@ end:
   return cur;
 }
 
+// AIWN: W^X-safe code mapping for consumers outside the Aiwnios heap (MIR's
+// default code allocator allocates thunks and wrappers this way).  Map two
+// aliases of the same pages, register them like the heap's own pairs, and
+// hand out the executable alias.  Writes go through MemGetWritePtr(rx).
+void *AiwnMapCodePair(size_t len, void **rw_out) {
+  if (!len)
+    return NULL;
+  size_t ps = (size_t)sysconf(_SC_PAGESIZE);
+  len = (len + ps - 1) & ~(ps - 1);
+  void *rx = MAP_FAILED, *rw = MAP_FAILED;
+#if AIWN_OS_OPENBSD
+  char name[] = "/tmp/AiwnMIRXXXXXX";
+  int fd = shm_mkstemp(name);
+  if (fd < 0)
+    return NULL;
+  shm_unlink(name);
+  if (ftruncate(fd, (off_t)len) < 0) {
+    close(fd);
+    return NULL;
+  }
+  rx = mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+  rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  close(fd);
+#elif AIWN_OS_NETBSD
+  rx = mmap(NULL, len, PROT_MPROTECT(PROT_EXEC | PROT_READ | PROT_WRITE),
+            MAP_PRIVATE | MAP_ANON, -1, 0);
+  if (rx != MAP_FAILED) {
+    rw = mremap(rx, len, 0, len, MAP_REMAPDUP);
+    if (rw != MAP_FAILED) {
+      if (mprotect(rw, len, PROT_READ | PROT_WRITE) < 0 ||
+          mprotect(rx, len, PROT_READ | PROT_EXEC) < 0) {
+        munmap(rw, len);
+        munmap(rx, len);
+        return NULL;
+      }
+    }
+  }
+#endif
+  if (rx == MAP_FAILED || rw == MAP_FAILED) {
+    if (rx != MAP_FAILED)
+      munmap(rx, len);
+    if (rw != MAP_FAILED)
+      munmap(rw, len);
+    return NULL;
+  }
+  AddMemPair(rw, rx, (int64_t)len, -1);
+  *rw_out = rw;
+  return rx;
+}
+
+void AiwnUnmapCodePair(void *exec, size_t len) {
+  CMemPair *mp = GetMemPairForPtrRX(exec);
+  if (!mp)
+    return;
+  char *rw = mp->rw;
+  while (LBts(&mem_pairs_lock, 0))
+    PAUSE;
+  mp->rw = mp->rx = 0;
+  mp->len = 0;
+  LBtr(&mem_pairs_lock, 0);
+  if (rw)
+    munmap(rw, len);
+  munmap(exec, len);
+}
+
 #  endif
-#  ifdef __OpenBSD__
+#  if AIWN_OS_OPENBSD
 
 static void *OBSD_SexyGetLow32(int64_t len, int fd) {
   static int64_t ps = 0;
@@ -477,8 +543,8 @@ int SetWriteNP(int st) {
 }
 #  endif
 
-#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
-      !defined(USE_BYTECODE)
+#  if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
+     defined(__x86_64__) && !defined(USE_BYTECODE)
 static void slab_release(CMemBlk *blk);
 #  endif
 static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
@@ -490,7 +556,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   b = (blk->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
 
 #  endif
-#  if defined(__OpenBSD__)
+#  if AIWN_OS_OPENBSD
   CMemBlk *rw, *rx;
   blk = blk->rw;
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
@@ -502,7 +568,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   if (rx && rx != rw)
     munmap(rx, b);
   return;
-#  elif defined(__NetBSD__)
+#  elif AIWN_OS_NETBSD
   CMemBlk *rw, *rx;
   blk = blk->rw;
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
@@ -539,12 +605,19 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 #  endif
   QueRem(blk);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
-#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
-      !defined(USE_BYTECODE)
+#  if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
+     defined(__x86_64__) && !defined(USE_BYTECODE)
   if (blk->slab) {
     slab_release(blk);
     return;
   }
+#  endif
+#  if AIWN_ARCH_AARCH64
+  // AIWN: JIT code and its import slots stay referenced after the compile
+  // context is gone.  With no slab allocator on aarch64, keep the RWX page
+  // mapped instead of unmapping it (x86 takes the slab_release path above).
+  if (hc->is_code_heap)
+    return;
 #  endif
 #  ifdef _WIN64
   VirtualFree(blk, 0, MEM_RELEASE);
@@ -562,7 +635,7 @@ static void *GetAvailRegion32(int64_t b);
 #  else
 static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec);
 #  endif
-#  if defined(__OpenBSD__) && !defined(USE_BYTECODE)
+#  if AIWN_OS_OPENBSD && !defined(USE_BYTECODE)
 static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!hc)
     hc = Fs->heap;
@@ -591,7 +664,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return ret;
 }
-#  elif defined(__NetBSD__)
+#  elif AIWN_OS_NETBSD
 
 static void GetAvail32(int64_t sz, void **_rw, void **_rx) {
   static uintptr_t cur, ps;
@@ -642,7 +715,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return ret;
 }
-#  else // !__OpenBSD__ && !__NetBSD__
+#  else // !AIWN_OS_OPENBSD && !AIWN_OS_NETBSD
 #    if defined(_WIN64)
 // Disable ACG once before any RWX allocation (the code slab is reserved before
 // the legacy path's old inline init would have run).  Also cache the allocation
@@ -695,8 +768,8 @@ static void win_mem_init(void) {
   init = true;
 }
 #    endif
-#    if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&      \
-        !defined(USE_BYTECODE)
+#    if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&            \
+         defined(__x86_64__) && !defined(USE_BYTECODE)
 /* ---- two-slab backing allocator ----
  * Two large slabs are reserved lazily on first use: an RWX low-32 slab for
  * code (rel32 calls require addresses below 2GiB) and a plain RW slab for
@@ -874,8 +947,8 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #    if defined(_WIN64)
   win_mem_init(); // ACG must be off before the RWX code slab is reserved.
 #    endif
-#    if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&      \
-        !defined(USE_BYTECODE)
+#    if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&            \
+         defined(__x86_64__) && !defined(USE_BYTECODE)
   {
     CSlab *s = NULL;
     CMemBlk *p = slab_carve(hc->is_code_heap, pags, &s);
@@ -1007,7 +1080,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   if (cnt <= MEM_HEAP_HASH_SIZE)
     cnt = NextPower2(cnt);
   // XXX TODO arm64 OpenBSD optpassfinal
-#if !defined(__x86_64__) && defined(__OpenBSD__) && !defined(USE_BYTECODE)
+#if AIWN_OS_OPENBSD && !defined(__x86_64__) && !defined(USE_BYTECODE)
   if (hc->is_code_heap)
     goto big;
 #endif
@@ -1032,7 +1105,7 @@ again:;
     // cut both VMA churn and kernel zeroing substantially.
     ret = MemPagTaskAlloc(
         (pags = ((cnt + 256 * MEM_PAG_SIZE - 1) >> MEM_PAG_BITS)) + 1, hc);
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
     ret = ((CMemBlk *)ret)->rw;
 #endif
     if (!ret) {
@@ -1067,7 +1140,7 @@ big:
   while (LBts(&hc->locked_flags, 1))
     PAUSE;
   ret = MemPagTaskAlloc(1 + ((cnt + sizeof(CMemBlk)) >> MEM_PAG_BITS), hc);
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
   ret = ((CMemBlk *)ret)->rw;
 #endif
   LBtr(&hc->locked_flags, 1);
@@ -1095,7 +1168,7 @@ almost_done:
     memset(&bc_good_bitmap[(int64_t)ret / 8], 7, orig / 8);
   }
   SetWriteNP(old_wnp);
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
   if (hc->is_code_heap) {
     // Translate back to rx if code_heap
     while (LBts(&hc->locked_flags, 1))
@@ -1142,7 +1215,7 @@ void __AIWNIOS_Free(void *ptr) {
   hc = un->hc;
   hc->used_u8s -= un->sz;
   which_bucket = un->which_bucket;
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
   if (hc->is_code_heap) {
     // Translate back to rx if code_heap
     while (LBts(&hc->locked_flags, 1))
@@ -1221,7 +1294,7 @@ CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t is_code_heap) {
     ct->arenas[a].malloc_free_lst = &new_nul;
     QueInit(&ct->arenas[a].used_next);
   }
-#if defined(__OpenBSD__) && !defined(USE_BYTECODE)
+#if AIWN_OS_OPENBSD && !defined(USE_BYTECODE)
   ct->buddies = calloc(1, sizeof(CBuddyPair));
   ct->buddies->offset_r = (1ul << 31) / 2;
 #endif
@@ -1235,13 +1308,24 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     PAUSE;
   for (m = ct->mem_blks.next; m != &ct->mem_blks; m = next) {
     next = m->base.next;
-#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&          \
-    !defined(USE_BYTECODE)
+#if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
+    defined(__x86_64__) && !defined(USE_BYTECODE)
     if (m->slab) {
       // Slab storage outlives individual heaps: recycle the chunk instead of
       // unmapping it so pointers handed to other heaps stay valid.
       QueRem(&m->base);
       slab_release(m);
+      continue;
+    }
+#endif
+#if AIWN_ARCH_AARCH64
+    // AIWN: aarch64 has no slab allocator, so a code-heap block must stay
+    // mapped after the temporary compile heap is deleted: JIT code and its
+    // import slots are still referenced by the HolyC hash table (see
+    // SysSymImportsResolve).  Leaking the RWX page is the intended behaviour,
+    // matching the x86 slab path above.
+    if (ct->is_code_heap) {
+      QueRem(&m->base);
       continue;
     }
 #endif
@@ -1260,7 +1344,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     free(m);
 #endif
   }
-#if defined(__OpenBSD__) && !defined(USE_BYTECODE)
+#if AIWN_OS_OPENBSD && !defined(USE_BYTECODE)
   if (ct->code_shm_fd)
     close(ct->code_shm_fd);
   OBSD_SexyBuddyDel0(ct->buddies);
@@ -1451,12 +1535,15 @@ ret:
 }
 
 #  endif // Linux
-#  ifdef __linux__
+// AIWN: libnuma's get_mempolicy() is a Linux/x86_64 fast path only.  AArch64
+// uses the native msync() fallback below, so cross builds need no numa
+// headers, no libnuma and no stub library.
+#  if defined(__linux__) && AIWN_ARCH_X86_64
 #    include <numa.h>
 #    include <numaif.h>
 #  endif
 int64_t IsValidPtr(char *chk) {
-#  ifndef __linux__
+#  if AIWN_OS_BSD_WX || !defined(__linux__) || !AIWN_ARCH_X86_64
   static int64_t ps;
   int64_t mptr = chk;
   if (!ps)
@@ -1497,7 +1584,7 @@ void *BoundsCheck(void *ptr, int64_t *after) {
 }
 
 int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len) {
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
   CMemPair *mp = GetMemPairForPtrRX(dst);
   if (mp) {
     return (int64_t *)memcpy(mp->rw + (dst - mp->rx), src, len);
@@ -1513,7 +1600,7 @@ int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len) {
 }
 
 void *(MemGetWritePtr)(void *ptr) {
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
   CMemPair *mp = GetMemPairForPtrRX(ptr);
   if (!mp)
     return ptr;
@@ -1523,7 +1610,7 @@ void *(MemGetWritePtr)(void *ptr) {
   return ptr;
 }
 void *(MemGetExecPtr)(void *ptr) {
-#if __OpenBSD__ + __NetBSD__ > 0 && !defined(USE_BYTECODE)
+#if AIWN_OS_BSD_WX && !defined(USE_BYTECODE)
   CMemPair *mp = GetMemPairForPtrRW(ptr);
   if (!mp)
     return ptr;

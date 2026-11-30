@@ -1549,25 +1549,11 @@ use_intern:
 	    rpn->ic_data=0;
 //next is the old dummy function,not needed as we are using an intermendiate
 	    RPNDel(cc,next);
-	    //AIWN: segment loads are IR, not C helper calls.  Emit the
-	    //IC_I64(__Fs/__Gs) operand here so AiwniosCompile needs no
-	    //FS/GS-specific conversion pass.
-	    if(rpn->type==IC_FS||rpn->type==IC_GS) {
-	      U8 *fsym="__Fs";
-	      CHash *fsh;
-	      CIRNode *ci;
-	      if(rpn->type==IC_GS)
-		fsym="__Gs";
-	      fsh=HashFind(fsym,Fs->hash_table,HTT_FUN);
-	      ci=RpnAlloc(cc);
-	      ci->type=IC_IMM_I64;
-	      ci->imm_i64=0;
-	      if(fsh)
-		ci->imm_i64=fsh(CHashFun*)->exe_addr;
-	      ci->ic_class=cmp.internal_types[RT_I64-RT_I0];
-	      ci->raw=RT_I64;
-	      CirInsAfter(cc,rpn,ci);
-	    }
+	    //AIWN: the IC_I64(__Fs/__Gs) offset operand is emitted by
+	    //AiwniosCompile, after the I64->F64 immediate pass.  Creating it
+	    //here would let that pass rewrite a segment offset (which must
+	    //always stay an integer) into an F64 literal when the segment
+	    //load sits inside a floating-point expression tree.
 	  }
         } else {
 	  if(tok==TK_IDENT&&cc->hash_entry) {

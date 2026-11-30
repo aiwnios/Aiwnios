@@ -10,6 +10,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
+. "$HERE/harness_common.sh"
 BUILD=${AIWN_WIN_BUILD:-/tmp/opencode/aiwn-build-win}
 SDL2_DIR=${AIWN_MINGW_SDL2_DIR:-}
 STOCKDIR=${STOCKDIR:-/home/user/devel/stock-aiwnios}
@@ -48,13 +49,13 @@ check $? "Wine bootstrap Errs:0"
 # Behaviour comparison.  Wine emits CRLF, so strip \r before diffing.
 mkdir -p "$HERE/new" "$HERE/stk"
 for f in "$HERE"/t/*.HC; do
-  ln -sf "$f" "$HERE/new/$(basename "$f")"
-  ln -sf "$f" "$HERE/stk/$(basename "$f")"
+  aiwn_copy_file "$f" "$HERE/new/$(basename "$f")"
+  aiwn_copy_file "$f" "$HERE/stk/$(basename "$f")"
 done
-ln -sf "$ROOT/HCRT2.BIN" "$HERE/new/HCRT2.BIN"
-ln -sf "$ROOT/HCRT2.DBG.Z" "$HERE/new/HCRT2.DBG.Z"
-[ -f "$STOCKDIR/HCRT2.BIN" ] && ln -sf "$STOCKDIR/HCRT2.BIN" "$HERE/stk/HCRT2.BIN"
-[ -f "$STOCKDIR/HCRT2.DBG.Z" ] && ln -sf "$STOCKDIR/HCRT2.DBG.Z" "$HERE/stk/HCRT2.DBG.Z"
+aiwn_copy_file "$ROOT/HCRT2.BIN" "$HERE/new/HCRT2.BIN"
+aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$HERE/new/HCRT2.DBG.Z"
+[ -f "$STOCKDIR/HCRT2.BIN" ] && aiwn_copy_file "$STOCKDIR/HCRT2.BIN" "$HERE/stk/HCRT2.BIN"
+[ -f "$STOCKDIR/HCRT2.DBG.Z" ] && aiwn_copy_file "$STOCKDIR/HCRT2.DBG.Z" "$HERE/stk/HCRT2.DBG.Z"
 
 filter='WARNING: Fun|ERROR: File not found|Fun header args'
 pass=0; fail=0

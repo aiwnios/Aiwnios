@@ -303,7 +303,15 @@ U0 AddShortReloc(U8 *addr,CAddShortRelocData *data) {
   #ifdef TARGET_RISCV
   tmpaie->type=IET_REL_RISCV;
   #else
+   #ifdef TARGET_AARCH64
+  // AArch64 short addresses are materialized by ADR to an 8-byte slot plus
+  // LDR from that slot (the ADR range of +/-1 MiB cannot encode arbitrary
+  // function addresses).  Patch the SLOT with the absolute symbol address,
+  // just like a DK_RELOC slot; IET_IMM_I64 does exactly that.
+  tmpaie->type=IET_IMM_I64;
+   #else
   tmpaie->type=IET_REL_I32;
+   #endif
   #endif
   tmpaie->str=StrNew(data->cm->h->str);
   tmpaie->rip=data->cc->aotc->rip+(addr-data->machine_code);
@@ -401,7 +409,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
   CAOTHeapGlbl *tmpgh,*glbl_gh;
   CAOTHeapGlblRef *tmpghr;
   CAddShortRelocData fill_user_data;
-  I64 idx,argc,member_cnt=0,ir=AIWNIOS_IREG_START,fr=AIWNIOS_FREG_START,foff,*foff_lookup=NULL,align,idx2;
+  I64 idx,argc,member_cnt=0,ir=AIWNIOS_IREG_START,fr=AIWNIOS_FREG_START,foff,*foff_lookup=NULL,align,idx2,tmpimm;
   I64 reported_min_ln=I16_MAX,reported_max_ln=I16_MIN;
   U8 **aiwnios_dbg_info=NULL;
   U8 *acc=cc->aiwn_acc,*machine_code,*stat_nam,*dumb_crap_apple;
@@ -470,6 +478,30 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=
 	}
 skip_convert:;
       }
+    }
+  }
+  //AIWN: segment offsets must stay IC_I64 constants.  Stock emits this
+  //node in the C handoff, after the I64->F64 pass above.  Emitting it in
+  //the parser instead let that pass rewrite the offset of an Fs/Gs load
+  //nested in a floating-point expression into an F64 literal, which the
+  //backend correctly rejects.  Build it here in the compile's context.
+  for(oi=arr->n_order-1;oi>=1;oi--) {
+    CIRNode *ci;
+    CHash *fsh;
+    cur=arr->node[arr->order[oi]];
+    if(cur->type==IC_FS||cur->type==IC_GS) {
+      if(cur->type==IC_GS)
+	fsh=HashFind("__Gs",Fs->hash_table,HTT_FUN);
+      else
+	fsh=HashFind("__Fs",Fs->hash_table,HTT_FUN);
+      ci=CirNew(cc);
+      ci->type=IC_IMM_I64;
+      ci->imm_i64=0;
+      if(fsh)
+	ci->imm_i64=fsh(CHashFun*)->exe_addr;
+      ci->ic_class=cmp.internal_types[RT_I64-RT_I0];
+      ci->raw=RT_I64;
+      CirInsAfter(cc,cur,ci);
     }
   }
   if(!cg_whine_oob)
@@ -578,12 +610,15 @@ skip_convert:;
       align=8;
       if(mlst->reg==REG_NONE) {
         #ifdef TARGET_AARCH64
-        foff_lookup[idx].i32[1]=foff;
+        //AIWN: reserve the slot before naming it (same order as x86).  Arrays
+        //grow toward the frame base, so naming the slot first made tmp_buf[256]
+        //overlap _dst and formatted bytes overwrote the pointer.
         foff_lookup[idx].i32[0]=mlst->offset;
-        mlst->offset=foff;
-        foff+=mlst->member_class->size*mlst->dim.total_cnt;  
+        foff+=mlst->member_class->size*mlst->dim.total_cnt;
         if(foff&(align-1))
           foff+=align-(foff&(align-1)); //Align to 8
+        mlst->offset=foff;
+        foff_lookup[idx].i32[1]=foff;
         #else 
 	farg_idx=FunArgIdx(cc->htc.fun,mlst);
 	if(farg_idx>=0&&!(mlst->flags&MLF_DOT_DOT_DOT&&!StrCmp(mlst->str,"argv"))) {
@@ -986,7 +1021,10 @@ next_raw:;
       tmpabs->type=AAT_ADD_U64;
       tmpabs->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
       cc->aotc->abss=tmpabs;	
-      misc->addr(U64*)[0]=Str2I64(misc->str);
+      //W^X: misc->addr is the exec alias on OpenBSD/NetBSD,so write the
+      //absolute value through the runtime helper (maps to the RW alias).
+      tmpimm=Str2I64(misc->str);
+      WriteProtectMemCpy(misc->addr,&tmpimm,8);
     } else if(misc->addr!=INVALID_PTR&&misc->type==CMT_JMP_TABLE&&cc->flags&CCF_AOT_COMPILE) {
       for(idx=0;idx<misc->range;idx++) {
         tmpabs=CAlloc(sizeof(CAOTAbsAddr));

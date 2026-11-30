@@ -4,10 +4,11 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
+. "$HERE/harness_common.sh"
 RUN=$HERE/new
 mkdir -p "$RUN"
-ln -sf "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
-ln -sf "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
+aiwn_copy_file "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
+aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
 
 # AIWN: Win64 passes arg 0 in RCX; SysV/TempleOS in RDI.  Select at compile
 # time in the generated HolyC source (#ifdef), not with a runtime branch.

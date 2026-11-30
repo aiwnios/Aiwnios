@@ -1,9 +1,11 @@
 // C <-> Rust bridge for the Cranelift backend. See cl_bridge.h.
 #include "cl_bridge.h"
+#include "aiwn_code_ptr.h"
 #include "aiwn_hash.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
+#include "aiwn_arch.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -562,7 +564,7 @@ void *CL_CodeWritePtr(void *exec) {
 }
 
 void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
-  void *e = MemGetExecPtr(exec_slot);
+  void *e = aiwn_publish_code_ptr(exec_slot);
   CHashImport *imp;
   if (AiwnClDebugCached())
     fprintf(stderr, "reloc slot %s at %p (aot=%d)\n", m->str ? m->str : "?", e,
@@ -575,16 +577,18 @@ void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
   if (is_aot)
     return; // the HCRT module loader fills this slot in
   imp = A_CALLOC(sizeof(CHashImport), NULL);
+  // AIWN: m->addr / the IET patch table carry the EXEC address; SysSymImportsResolve
+  // writes through ->address, which must be the RW alias on OpenBSD/NetBSD.
   *imp = (CHashImport){
       .base = {.type = HTT_IMPORT_SYS_SYM,
                .str = A_STRDUP(m->str ? m->str : "", NULL)},
-      .address = (char **)e,
+      .address = (char **)MemGetWritePtr(e),
   };
   HashAdd(imp, Fs->hash_table);
 }
 
 void CL_AddShortRef(CCodeMisc *m, void *exec_addr) {
-  CodeMiscAddRef(m, (int32_t *)MemGetExecPtr(exec_addr));
+  CodeMiscAddRef(m, (int32_t *)aiwn_publish_code_ptr(exec_addr));
 }
 
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args) {
@@ -623,6 +627,75 @@ void *CL_DoNothingAddr(void) {
 // emitted.  The two rbp frames stay -- Caller()/__CallerBP() walk them.
 
 #define CL_FFI_BODY_OFF 32
+
+#if AIWN_ARCH_AARCH64
+// ---- AAPCS64 C-import thunk -------------------------------------------------
+//
+// AOT code produced by the self-hosted HolyC compiler calls a C import with
+// the HolyC argument convention (x0..x7, result x0 and v0).  The thunk is the
+// ADDRESS stored in AOT reloc slots, so it must pack those registers into the
+// int64_t[] the STK_* wrapper expects -- exactly like the x86 thunk.  The JIT
+// path calls STK_* directly with an args array and never enters this thunk.
+// x29/x30 form the Caller() backchain; x28 (TLS) is untouched; SP stays
+// 16-byte aligned across the dispatch call.
+static void cl_emit_movz_movk(uint32_t **q, unsigned reg, uint64_t v) {
+  // Always emit MOVZ, even when imm16==0: MOVK only patches one halfword and
+  // would otherwise leave the caller's argument value in the other bits.
+  *(*q)++ = 0xD2800000u | ((uint32_t)(v & 0xffff) << 5) | reg; // movz
+  for (unsigned hw = 1; hw < 4; hw++) {
+    uint32_t imm = (uint32_t)((v >> (16 * hw)) & 0xffff);
+    if (imm)
+      *(*q)++ = 0xF2800000u | (imm << 5) | (hw << 21) | reg; // movk
+  }
+}
+
+void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  fptr = aiwn_publish_code_ptr (fptr); /* AIWN: W^X-safe callee */
+  int n = (int)arity;
+  if (n < 0)
+    n = 0;
+  if (n > 8)
+    n = 8; // AAPCS64 has eight integer argument registers
+  int frame = (8 * n + 15) & ~15;
+  if (frame < 16)
+    frame = 16;
+  // Worst case (8 args, 4 movk words each for fptr and dispatch): 2 prologue
+  // + sub + 8 stores + mov + 4 + 1 + 4 + blr + fmov + add + ldp + ret = 26
+  // words = 104 bytes.  Round up to 128 so the NOP padding never runs past the
+  // allocation (the old 48-byte size let later code-heap users overwrite ret).
+  size_t total = 128;
+  void *exec = CL_CodeAlloc(heap, (int64_t)total);
+  if (!exec)
+    return NULL;
+  uint8_t *base = (uint8_t *)CL_CodeWritePtr(exec);
+  memset(base, 0, total);
+  uint32_t *q = (uint32_t *)(void *)base;
+  *q++ = 0xA9BF7BFDu; // stp x29,x30,[sp,#-16]!
+  *q++ = 0x910003FDu; // mov x29,sp
+  *q++ = 0xD10003FFu | ((uint32_t)frame << 10); // sub sp,sp,#frame
+  for (int i = 0; i < n; i++)
+    // STR (unsigned immediate) encodes the SCALED offset: imm12 = byte/8.
+    *q++ = 0xF9000000u | ((uint32_t)i << 10) | (31u << 5) |
+           (uint32_t)i; // str xI,[sp,#8*I]
+  *q++ = 0x910003E2u; // mov x2,sp  (int64_t args[])
+  cl_emit_movz_movk(&q, 0, (uint64_t)(uintptr_t)fptr); // x0 = fptr
+  *q++ = 0x52800000u | ((uint32_t)n << 5) | 1u;        // w1 = nargs
+  cl_emit_movz_movk(&q, 3, (uint64_t)(uintptr_t)&CL_FFI_Dispatch);
+  *q++ = 0xD63F0060u;          // blr x3
+  *q++ = 0x9E670000u;          // fmov d0,x0 (dual publication)
+  *q++ = 0x910003FFu | ((uint32_t)frame << 10); // add sp,sp,#frame
+  *q++ = 0xA8C17BFDu;          // ldp x29,x30,[sp],#16
+  *q++ = 0xD65F03C0u;          // ret
+  while ((size_t)((uint8_t *)q - base) < total)
+    *q++ = 0xD503201Fu; // nop padding
+  // AIWN: invalidate the EXEC alias: on OpenBSD/NetBSD the RW alias used for
+  // emission is a different virtual address from the one the CPU fetches.
+  __builtin___clear_cache(exec, (char *)exec + total);
+  if (getenv("AIWN_A64_FAULT"))
+    fprintf(stderr, "AIWN_FFI_THUNK fptr=%p arity=%d at=%p\n", fptr, n, exec);
+  return exec;
+}
+#else
 
 static void cl_emit8(uint8_t **pp, uint8_t v) {
   *(*pp)++ = v;
@@ -671,6 +744,7 @@ static void cl_emit64(uint8_t **pp, uint64_t v) {
 // rsp is 16-byte aligned at the call.  Only volatile regs (rax,rcx,rdx,r8,r9,
 // r10,r11) are touched; rbx/rsi/rdi/r12-r15 and XMM6-XMM15 are preserved.
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  fptr = aiwn_publish_code_ptr (fptr); /* AIWN: W^X-safe callee */
   int n = (int)arity;
   if (n < 0)
     n = 0;
@@ -780,6 +854,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
 }
 #else
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  fptr = aiwn_publish_code_ptr (fptr); /* AIWN: W^X-safe callee */
   int n = (int)arity;
   if (n < 0)
     n = 0;
@@ -856,7 +931,8 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit8(&p, 0xc3); // ret
   return exec;
 }
-#endif
+#endif // _WIN32
+#endif // AIWN_ARCH_AARCH64
 
 int64_t CL_DbgInfoSlots(void *dbg_info) {
   if (!dbg_info)
@@ -864,7 +940,7 @@ int64_t CL_DbgInfoSlots(void *dbg_info) {
   return MSize(dbg_info) / 8;
 }
 void CL_FinalizeJmpTab(CCodeMisc *m, void *exec_addr) {
-  void *e = MemGetExecPtr(exec_addr);
+  void *e = aiwn_publish_code_ptr(exec_addr);
   m->addr = e;
   if (m->patch_addr)
     *m->patch_addr = e;

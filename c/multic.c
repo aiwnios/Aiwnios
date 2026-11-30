@@ -1,3 +1,4 @@
+#include "c/aiwn_arch.h"
 #include "c/aiwn_asm.h"
 #include "c/aiwn_except.h"
 #include "c/aiwn_fs.h"
@@ -25,6 +26,8 @@
 #      include <tib.h>
 #      define POOP_TLS
 #    elif defined(__NetBSD__)
+/* AIWN: _lwp_setprivate() is declared in <lwp.h>, not <sys/tls.h>. */
+#      include <lwp.h>
 #      include <libelf.h>
 #      include <link.h>
 #      include <sys/param.h>
@@ -121,7 +124,7 @@ enum {
  * Linux/FreeBSD use FS for TLS, but we will allocate space on
  * %gs for compatibility with windows ABI. (__bootstrap_tls())
  ***************************************************************/
-#  if __OpenBSD__ + __NetBSD__ > 0
+#  if AIWN_CAP_TLS_FS_SEGMENT
 #    define FS_OFF   0xF0
 #    define GS_OFF   0xF8
 #    define ThreadFs (*(void *__seg_fs *)FS_OFF)
@@ -334,7 +337,7 @@ typedef struct {
 #  elif defined(__FreeBSD__)
 #    include <sys/types.h>
 #    include <sys/umtx.h>
-#  elif __OpenBSD__ + __NetBSD__ > 0
+#  elif AIWN_OS_BSD_WX
 #    include <sys/futex.h>
 #  elif defined(__APPLE__)
 #    define PRIVATE 1

@@ -140,6 +140,15 @@ U0 COCAppend(CCmpCtrl *cc, CCodeCtrl *tmpcbh)
       a->node[l1]->next=h1i;
       a->node[h1i]->prev=l1;
     }
+    //The spliced nodes now belong to h1's code context.  Re-tag them so a
+    //later CirOrderRebuild(h1) keeps them in order[].
+    CIRNode *r=a->node[f2];
+    while(1) {
+      r->pad=h1i;
+      if(r->idx==l2)
+	break;
+      r=a->node[r->next];
+    }
   }
   //The child's nodes are now in h1's physical chain, executing after h1's
   //existing nodes.  Rebuild the dense execution-order array to splice the

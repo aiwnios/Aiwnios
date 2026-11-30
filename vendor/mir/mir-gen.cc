@@ -107,6 +107,7 @@ static void varr_error (const char *message) { util_error (NULL, message); }
 #define MIR_VARR_ERROR varr_error
 
 #include "mir.h"
+#include "aiwn_code_ptr.h" /* AIWN: RW->exec publication helper (W^X BSDs) */
 #include "mir-dlist.h"
 #include "mir-bitmap.h"
 #include "mir-htab.h"
@@ -10033,6 +10034,9 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
   }
   if (machine_code_p) {
     code = target_translate (gen_ctx, &code_len);
+    /* AIWN: in-place patching needs the RW spelling on W^X BSDs; `call_addr`
+       below is the exec spelling that generated code and thunks must use. */
+    uint8_t *rebase_base = code;
     /* AIWN: target_translate emits straight into the embedder's reserved
        buffer when one was provided; `code` is already the final entry
        address, so no allocation and no code memcpy happen here.  Restore the
@@ -10046,7 +10050,10 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
                (unsigned long) code_len);
     if (gen_ctx->aiwn_direct_code_p) {
       gen_ctx->aiwn_direct_count++;
-      machine_code = func_item->u.func->call_addr = code;
+      /* AIWN: `code` is the sink's RW alias on W^X BSDs.  Thunks and all
+         generated code must call the executable alias, so publish it here;
+         target_rebase() still gets the RW pointer for in-place patching. */
+      machine_code = func_item->u.func->call_addr = aiwn_publish_code_ptr (code);
       aiwn_code_varr_restore (gen_ctx);
       _MIR_aiwn_set_no_prot (ctx, TRUE);
     } else if (gen_ctx->code_sink != NULL) {
@@ -10063,13 +10070,15 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
         exit (1);
       }
       memcpy (dst, code, code_len);
-      machine_code = func_item->u.func->call_addr = dst;
+      rebase_base = dst;
+      machine_code = func_item->u.func->call_addr = aiwn_publish_code_ptr (dst);
       _MIR_aiwn_set_no_prot (ctx, TRUE);
     } else {
       _MIR_aiwn_set_no_prot (ctx, FALSE);
-      machine_code = func_item->u.func->call_addr = _MIR_publish_code (ctx, code, code_len);
+      rebase_base = _MIR_publish_code (ctx, code, code_len);
+      machine_code = func_item->u.func->call_addr = aiwn_publish_code_ptr (rebase_base);
     }
-    target_rebase (gen_ctx, func_item->u.func->call_addr);
+    target_rebase (gen_ctx, rebase_base);
 #if MIR_GEN_CALL_TRACE
     func_item->u.func->call_addr = _MIR_get_wrapper (ctx, func_item, print_and_execute_wrapper);
 #endif

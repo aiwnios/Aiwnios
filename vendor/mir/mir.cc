@@ -3,6 +3,7 @@
 */
 
 #include "mir.h"
+#include "aiwn_code_ptr.h" /* AIWN: RW->exec publication helper (W^X BSDs) */
 #include "mir-code-alloc.h"
 
 DEF_VARR (MIR_insn_t);
@@ -5122,6 +5123,15 @@ void _MIR_flush_code_cache (void *start, void *bound) {
 }
 
 #if !defined(MIR_BOOTSTRAP) || !defined(__APPLE__) || !defined(__aarch64__)
+#if defined(__OpenBSD__) || defined(__NetBSD__)
+/* AIWN: MIR's thunks/wrappers live in a dual RW/RX mapping on BSD.  The
+   pointer handed out by default_mem_map is the executable alias, so all code
+   writes must go through its writable alias. */
+extern "C" void *MemGetWritePtr (void *);
+#define AIWN_CODE_WRITE_ADDR(p) ((uint8_t *) MemGetWritePtr (p))
+#else
+#define AIWN_CODE_WRITE_ADDR(p) (p)
+#endif
 void _MIR_set_code (MIR_code_alloc_t code_alloc, size_t prot_start, size_t prot_len, uint8_t *base,
                     size_t nloc, const MIR_code_reloc_t *relocs, size_t reloc_size) {
   /* AIWN: when the code lives in a caller-owned RWX buffer, flipping
@@ -5129,11 +5139,12 @@ void _MIR_set_code (MIR_code_alloc_t code_alloc, size_t prot_start, size_t prot_
      MIR_gen_set_code_sink; the data copies below are all that is needed. */
   if (!code_alloc->aiwn_no_prot_p)
     MIR_mem_protect (code_alloc, (uint8_t *) prot_start, prot_len, PROT_WRITE_EXEC);
+  uint8_t *dst = AIWN_CODE_WRITE_ADDR (base);
   if (reloc_size == 0) {
     for (size_t i = 0; i < nloc; i++)
-      memcpy (base + relocs[i].offset, &relocs[i].value, sizeof (void *));
+      memcpy (dst + relocs[i].offset, &relocs[i].value, sizeof (void *));
   } else {
-    for (size_t i = 0; i < nloc; i++) memcpy (base + relocs[i].offset, relocs[i].value, reloc_size);
+    for (size_t i = 0; i < nloc; i++) memcpy (dst + relocs[i].offset, relocs[i].value, reloc_size);
   }
   if (!code_alloc->aiwn_no_prot_p)
     MIR_mem_protect (code_alloc, (uint8_t *) prot_start, prot_len, PROT_READ_EXEC);

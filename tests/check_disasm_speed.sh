@@ -8,6 +8,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
+. "$HERE/harness_common.sh"
 BENCH=$HERE/new/z80bench
 mkdir -p "$BENCH"
 
@@ -22,8 +23,8 @@ sed -i \
   -e '1906,1907c\// removed for bench: was CCP; Exit;' \
   "$BENCH/Z802.HC"
 sed -i '249,251c\// removed for bench: was WinBorder/WinMax/Fs->draw_it' "$BENCH/ANSI.HC"
-ln -sf "$ROOT/HCRT2.BIN" "$BENCH/HCRT2.BIN"
-ln -sf "$ROOT/HCRT2.DBG.Z" "$BENCH/HCRT2.DBG.Z"
+aiwn_copy_file "$ROOT/HCRT2.BIN" "$BENCH/HCRT2.BIN"
+aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$BENCH/HCRT2.DBG.Z"
 cat > "$BENCH/driver.HC" <<'HC'
 #include "Z802.HC";
 DocMax;

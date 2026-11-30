@@ -1,2 +1,8 @@
 [build]
 rustflags = ["-Z", "threads=8", "-C", "force-frame-pointers=yes", "-C", "target-cpu=native", "-C", "no-redzone=yes", "-C", "relro-level=off"]
+
+# AIWN: -C target-cpu=native describes the x86_64 HOST and crashes rustc when
+# it is applied to an aarch64 cross build.  Target-specific rustflags replace
+# [build] rustflags for that target, so keep only target-neutral flags here.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-Z", "threads=8", "-C", "force-frame-pointers=yes", "-C", "no-redzone=yes", "-C", "relro-level=off"]

@@ -33,6 +33,9 @@ use crate::{
 };
 use alloc::boxed::Box;
 use alloc::vec::Vec;
+
+/// Aiwnios fork: inline-asm bytes owned by the emitted machine instruction.
+type AsmBytes = Box<Vec<u8>>;
 use regalloc2::PReg;
 
 type BoxCallInfo = Box<CallInfo<ExternalName>>;
@@ -75,6 +78,20 @@ pub struct ExtendedValue {
 
 impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
     isle_lower_prelude_methods!();
+
+    // Aiwnios fork: indexed pinned GPR access for explicit `reg Rn` vars.
+    fn preg_from_imm64(&mut self, idx: Imm64) -> PReg {
+        crate::isa::aarch64::inst::regs::xreg_preg(idx.bits() as u8)
+    }
+    fn preg_from_u8(&mut self, idx: u8) -> PReg {
+        crate::isa::aarch64::inst::regs::xreg_preg(idx)
+    }
+
+    // Aiwnios fork: raw inline-asm bytes from the IR constant pool.
+    fn asm_bytes_from_constant(&mut self, c: crate::ir::Constant) -> AsmBytes {
+        let data = self.lower_ctx.get_constant_data(c);
+        Box::new(data.as_slice().to_vec())
+    }
 
     fn gen_call_info(
         &mut self,

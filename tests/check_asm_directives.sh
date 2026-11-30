@@ -3,10 +3,11 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
+. "$HERE/harness_common.sh"
 RUN=$HERE/new
 mkdir -p "$RUN"
-ln -sf "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
-ln -sf "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
+aiwn_copy_file "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
+aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
 
 printf '\x90\xC3' > "$RUN/binfile_test.bin"
 cat > "$RUN/asmdirs.HC" <<'HC'

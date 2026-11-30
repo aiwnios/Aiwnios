@@ -239,8 +239,9 @@ CAOT *CmpBuf(U8 *buf,U8 *map_name=NULL,
   CAOT *res=NULL;
   cc=CmpCtrlNew(buf,CCF_DONT_FREE_BUF);
   cc->flags|=CCF_AOT_COMPILE;
-  #ifdef TARGET_AARCH64
-  //For MacOS RWX protections. 
+  #ifdef TARGET_AARCH64_APPLE
+  // For MacOS RWX protections only.  Linux/AArch64 has a RWX code heap, so
+  // globals stay in their normal location (see c/main.c's bootstrap text).
   cc->opts|=1<<OPTf_GLBLS_ON_DATA_HEAP;
   #endif
   #ifdef TARGET_X86
@@ -342,7 +343,11 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
     tmpie=tmpaot->next_ie;
     while (tmpie!=&tmpaot->next_ie) {
       tmpie1=tmpie->next;
-      if (!tmpie->type || IET_REL32_EXPORT<=tmpie->type<=IET_IMM64_EXPORT) {
+      //AIWN: use an explicit range.  HolyC's chained comparison evaluated
+      //(16<=type)<=19, which also matched IET_REL_AARCH64_CALL (28), writing
+      //it without its offset word.
+      if (!tmpie->type ||
+	(IET_REL32_EXPORT<=tmpie->type && tmpie->type<=IET_IMM64_EXPORT)) {
 	QueRem(tmpie);
 	*ptr++=tmpie->type;
 	*ptr(U32 *)++=tmpie->rip;

@@ -5,6 +5,20 @@
 #include <stdlib.h>
 #include "mir-code-alloc.h"
 
+#if defined(__OpenBSD__) || defined(__NetBSD__)
+/* AIWN: W^X forbids RWX mmap on both BSDs.  Use the runtime's dual RW/RX
+   alias mapping; MIR sees only the executable alias, and _MIR_set_code writes
+   through MemGetWritePtr(). */
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern void *AiwnMapCodePair(size_t len, void **rw);
+extern void AiwnUnmapCodePair(void *exec, size_t len);
+#ifdef __cplusplus
+}
+#endif
+#endif
+
 #ifdef __GNUC__
 #define CODE_ALLOC_UNUSED __attribute__ ((unused))
 #else
@@ -63,13 +77,24 @@ int default_mem_protect (void *addr, size_t len, MIR_mem_protect_t prot, void *u
 #endif
 
 static int default_mem_unmap (void *addr, size_t len, void *user_data CODE_ALLOC_UNUSED) {
+#if defined(__OpenBSD__) || defined(__NetBSD__)
+  /* AIWN: unmap both aliases and drop the pair-table entry. */
+  AiwnUnmapCodePair (addr, len);
+  return 0;
+#else
   return munmap (addr, len);
+#endif
 }
 
 static void *default_mem_map (size_t len, void *user_data CODE_ALLOC_UNUSED) {
 #if defined(__APPLE__) && defined(__aarch64__)
   return mmap (NULL, len, PROT_EXEC | PROT_WRITE | PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_JIT,
                -1, 0);
+#elif defined(__OpenBSD__) || defined(__NetBSD__)
+  /* AIWN: dual RW/RX aliases registered with the runtime's pair table. */
+  void *rw = NULL;
+  void *rx = AiwnMapCodePair (len, &rw);
+  return rx != NULL ? rx : MAP_FAILED;
 #else
   /* AIWN: RWX from the start -- no W^X flip needed when relocations land. */
   return mmap (NULL, len, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

@@ -1,3 +1,10 @@
+/* AIWN: OpenBSD hides SIGWINCH/SIGINFO behind __BSD_VISIBLE as soon as
+   _XOPEN_SOURCE (set below) is defined.  The debugger needs those signals on
+   every POSIX host, so request the BSD extensions explicitly. */
+#if defined(__OpenBSD__) && !defined(_BSD_SOURCE)
+# define _BSD_SOURCE 1
+#endif
+
 #ifdef __EMSCRIPTEN__
 #  include "c/aiwn_asm.h"
 #  include "c/aiwn_bytecode.h"
@@ -60,6 +67,9 @@ void InstallDbgSignalsForThread() {
 #    include <unistd.h>
 #    ifdef __OpenBSD__
 #      include <machine/reg.h>
+/* AIWN: on OpenBSD the sigaction context argument is a struct sigcontext
+   (ucontext_t is an alias for it), not the glibc ucontext_t. */
+#      include <machine/signal.h>
 #    else
 #      include <ucontext.h>
 #    endif
@@ -252,7 +262,7 @@ static void WriteMsg(char const *fmt, ...) {
   va_end(l);
   write(debugger_pipe[1], "", 1);
 }
-#    if __OpenBSD__ + __NetBSD__ > 0
+#    if AIWN_OS_BSD_WX
 #      include <poll.h>
 #      define POLL_IN POLLIN
 #    endif
@@ -390,8 +400,8 @@ static void PTWriteAPtr(int64_t tid, void *to, uint64_t v) {
 }
 void DebuggerBegin() {
   pid_t tid = 0;
-#  if __OpenBSD__ + __NetBSD__ > 0
-  // OpenBSD ptrace is poopy
+#  if AIWN_OS_BSD_WX
+  // OpenBSD/NetBSD ptrace is poopy
   return;
 #  endif
 
@@ -766,9 +776,23 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     throw(c);
   }
   CHashExport *exp;
-  // OpenBSD doesnt put anything juicy in the __ctx ,do man 2 sigaction
   void *fp;
-  int64_t actx[32];
+  /* AIWN: OpenBSD's sigaction context is a `struct sigcontext *`: the same
+     register array the debugger/sigreturn path consumes.  Leaving it
+     uninitialized made the HolyC handler restore a bogus RIP and fault again
+     inside sigreturn. */
+  struct sigcontext *sc = __ctx;
+  int64_t actx[32] = {0};
+  actx[0] = sc->sc_rip;
+  actx[1] = sc->sc_rsp;
+  actx[2] = sc->sc_rbp;
+  actx[3] = sc->sc_rbx;
+  actx[4] = sc->sc_r10;
+  actx[5] = sc->sc_r11;
+  actx[6] = sc->sc_r12;
+  actx[7] = sc->sc_r13;
+  actx[8] = sc->sc_r14;
+  actx[9] = sc->sc_r15;
   // AiwniosDbgCB will return 1 for singlestep
   if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
     fp = exp->val;
@@ -890,6 +914,16 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   mcontext_t *ctx = &_ctx->uc_mcontext;
   CHashExport *exp;
   int64_t is_single_step;
+  // AIWN: bounded aarch64 fault trace for port debugging.  Off by default.
+  if (getenv("AIWN_A64_FAULT")) {
+    uint32_t word = 0;
+    memcpy(&word, (void *)(uintptr_t)ctx->pc, sizeof word);
+    fprintf(stderr,
+            "AIWN_A64_FAULT sig=%d pc=%p word=%08x addr=%p x28=%p sp=%p\n",
+            sig, (void *)(uintptr_t)ctx->pc, word,
+            sig == SIGSEGV || sig == SIGBUS ? info->si_addr : NULL,
+            (void *)(uintptr_t)ctx->regs[28], (void *)(uintptr_t)ctx->sp);
+  }
   // See swapctxAARCH64.s
   //  I have a secret,im only filling in saved registers as they are used
   //  for vairables in Aiwnios. I dont have plans on adding tmp registers

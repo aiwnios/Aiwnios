@@ -1,7 +1,30 @@
 #-*- vi: set et ft=cmake ts=2 sts=2 sw=2 fenc=utf-8            :vi -*-┐
 #─────────────────────────────────────────────────────────────────────┘
+# AIWN: single C-side arch view, mirrored by c/aiwn_arch.h.  DetectArch
+# names aarch64 "arm64"; keep that spelling out of the C sources.
+if (ARCH STREQUAL "arm64")
+  set(AIWN_ARCH_AARCH64 1)
+  set(AIWN_ARCH_X86_64 0)
+elseif (ARCH STREQUAL "x86_64")
+  set(AIWN_ARCH_AARCH64 0)
+  set(AIWN_ARCH_X86_64 1)
+else ()
+  message(FATAL_ERROR "Unsupported AIWN architecture: ${ARCH}")
+endif ()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/generated.h.in"
                "${CMAKE_CURRENT_BINARY_DIR}/generated.h" @ONLY)
+# AIWN: fail early on a BSD target even if c/ is configured as a standalone
+# subdirectory; the root CMakeLists emits the same error before any target is
+# created.  MIR is the only backend that uses MemGetWritePtr/MemGetExecPtr for
+# every JIT write and relocation patch.
+if (AIWN_OS_BSD_WX)
+  string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
+  if (AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
+    message(FATAL_ERROR
+      "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
+      "OpenBSD/NetBSD W^X requires the MIR backend's dual RX/RW mapping.")
+  endif ()
+endif ()
 
 set(CMAKE_C_FLAGS_RELEASE "-O3")
 set(C_SOURCES
@@ -29,10 +52,9 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ulock.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
-if (ARCH STREQUAL "x86_64")
-  list(APPEND C_SOURCES
-    cl_bridge.c)
-endif ()
+# AIWN: the CL_* contract is consumed by both the MIR and Cranelift backends,
+# so cl_bridge.c is not x86-only.
+list(APPEND C_SOURCES cl_bridge.c)
 
 add_executable(aiwnios ${C_SOURCES})
 target_compile_options(aiwnios PRIVATE -Wstrict-prototypes -Werror-implicit-function-declaration -fno-exceptions)
@@ -71,21 +93,28 @@ if (ARCH STREQUAL "x86_64")
   else ()
     list(APPEND COMP_OPTS -mno-shstk -fno-plt -mno-red-zone)
   endif ()
-if (CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
+# AIWN: -fno-ret-protector is a Clang-only flag (OpenBSD's base clang enables
+# the return-address protector by default).  GCC 11 from packages rejects it,
+# and GCC's stack protector is already disabled by -fno-stack-protector above.
+if (CMAKE_SYSTEM_NAME STREQUAL "OpenBSD" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   list(APPEND COMP_OPTS -fno-ret-protector)
 endif ()
+elseif (ARCH STREQUAL "arm64")
+  # AAPCS64: x28 is the HolyC TLS pointer (__fsgs[2], see c/multic.c).  It is
+  # not a platform register on Linux (unlike x18 on Darwin), but it is
+  # callee-saved, so no generated code may clobber it.  -ffixed-x28 is also
+  # applied globally from the root CMakeLists for every C/C++ target.
+  list(APPEND COMP_OPTS -fno-plt)
 endif()
 
 target_sources(${PROJECT_NAME} PRIVATE ${C_SOURCES})
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
-# AIWN: selectable code generator.  MIR is the default; CRANELIFT builds the
-# original Rust backend for A/B comparison.  Both implement the same CL_*
-# contract consumed by c/cl_bridge.c, so no C source changes are needed.
-set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
-set_property(CACHE AIWN_BACKEND PROPERTY STRINGS MIR CRANELIFT)
-string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
+# AIWN: selectable code generator.  The cache option is declared in the root
+# CMakeLists so the BSD restriction can be checked before any target exists;
+# this just validates the value and reports it.  MIR is the default; CRANELIFT
+# builds the original Rust backend for A/B comparison on Linux/Windows only.
 if (NOT AIWN_BACKEND_UPPER STREQUAL "MIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR "AIWN_BACKEND must be MIR or CRANELIFT, got '${AIWN_BACKEND}'")
 endif ()
@@ -145,13 +174,25 @@ target_include_directories(mimalloc_override PRIVATE "${MIMALLOC_DIR}/include")
 # encoded free lists, padding and guarded pages cost ~30% of bootstrap time.
 # Force the release allocator explicitly.
 target_compile_definitions(mimalloc_override PRIVATE MI_STATIC_LIB MI_MALLOC_OVERRIDE=1 MI_DEBUG=0)
+# AIWN: GCC 11 from OpenBSD packages emits an undefined `__builtin_thread_pointer`
+# symbol for x86_64 (base clang does not).  mimalloc auto-enables that builtin
+# for GCC >= 11; disable it so the FS:0 TLS-slot fallback is used instead.
+if (AIWN_OS_BSD_WX AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  target_compile_definitions(mimalloc_override PRIVATE MI_USE_BUILTIN_THREAD_POINTER=0)
+endif ()
 set_target_properties(mimalloc_override PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
   POSITION_INDEPENDENT_CODE ON)
 target_compile_options(mimalloc_override PRIVATE -fno-exceptions -Wno-unused-parameter)
 # $<TARGET_OBJECTS> forces the object into the link even though no aiwnios
 # source references an mi_* symbol directly -- required for ELF interposition.
-target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:mimalloc_override>)
+# AIWN: on NetBSD, libc's pthread_atfork()/arc4random_buf() initialization
+# calls malloc before the C runtime is ready; mimalloc's interposer recurses
+# into itself and faults.  No in-tree code needs mimalloc, so skip the global
+# override on W^X BSD targets and use the system allocator there.
+if (NOT AIWN_OS_BSD_WX)
+  target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:mimalloc_override>)
+endif ()
 
 target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
 
@@ -168,8 +209,24 @@ if (AIWN_RUST_TARGET)
 else ()
   set(CRANELIFT_LIB "${CRANELIFT_DIR}/target/release/libcranelift_backend.a")
 endif ()
-set(CRANELIFT_CFLAGS "-mno-red-zone -fno-exceptions -fno-omit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables")
+set(CRANELIFT_CFLAGS "-fno-exceptions -fno-omit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables")
+if (ARCH STREQUAL "x86_64")
+  string(APPEND CRANELIFT_CFLAGS " -mno-red-zone")
+elseif (ARCH STREQUAL "arm64")
+  # Any C compiled by cc inside the crate must keep x28 free for HolyC TLS.
+  string(APPEND CRANELIFT_CFLAGS " -ffixed-x28")
+endif ()
 set(CRANELIFT_CARGO_ENV "CC=${CMAKE_C_COMPILER}" "CFLAGS=${CRANELIFT_CFLAGS}")
+if (ARCH STREQUAL "arm64")
+  # AIWN: this nightly's rustc SIGSEGVs on the host-targeted `-C
+  # target-cpu=native` / fat-LTO / incremental combination when cross-building
+  # the aarch64 staticlib (see cranelift_backend/.cargo/config.toml).  Disable
+  # those for the cross target only; native builds keep the original profile.
+  list(APPEND CRANELIFT_CARGO_ENV
+    "CARGO_INCREMENTAL=0"
+    "CARGO_PROFILE_RELEASE_LTO=off"
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1")
+endif ()
 if (AIWN_RUST_TARGET)
   string(REPLACE "-" "_" _rust_target_uc "${AIWN_RUST_TARGET}")
   string(TOUPPER "${_rust_target_uc}" _rust_target_uc)
@@ -205,7 +262,12 @@ target_link_libraries(aiwnios PRIVATE "${CRANELIFT_LIB}" m)
 endif ()
 
 if (NOT WIN32)
-  # libdl does not exist on Windows (GetProcAddress is in kernel32) and
-  # winpthreads is already pulled in by the mingw toolchain itself.
-  target_link_libraries(aiwnios PRIVATE dl pthread)
+  # libdl does not exist on Windows (GetProcAddress is in kernel32) or on
+  # OpenBSD/NetBSD (dlopen(3) lives in libc there); winpthreads is already
+  # pulled in by the mingw toolchain itself.  Nothing in-tree calls dlopen
+  # directly.
+  if (NOT AIWN_OS_BSD_WX)
+    target_link_libraries(aiwnios PRIVATE dl)
+  endif ()
+  target_link_libraries(aiwnios PRIVATE pthread)
 endif ()

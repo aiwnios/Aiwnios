@@ -2483,7 +2483,7 @@ static void target_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = base + get_int64 (base + reloc.offset);
+    reloc.value = aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),
@@ -2597,7 +2597,7 @@ static void target_bb_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = base + get_int64 (base + reloc.offset);
+    reloc.value = aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),

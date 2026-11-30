@@ -4,6 +4,8 @@
 
 #include <limits.h>
 
+/* AIWN: OS capabilities are defined once in c/aiwn_arch.h (generated.h). */
+#include "aiwn_arch.h"
 #include "mir-x86_64.h"
 
 static const MIR_reg_t FP_HARD_REG = BP_HARD_REG;
@@ -3466,7 +3468,7 @@ static void aiwn_out_seg_load (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
 
   gen_assert (dst <= MAX_HARD_REG);
-#if __OpenBSD__ + __NetBSD__ > 0
+#if AIWN_CAP_TLS_FS_SEGMENT
   put_byte (gen_ctx, 0x64); /* AIWN: fs on OpenBSD/NetBSD */
 #else
   put_byte (gen_ctx, 0x65); /* AIWN: gs elsewhere */
@@ -3922,6 +3924,9 @@ static void store_call_ref (gen_ctx_t gen_ctx, MIR_item_t ref_func_item, uint8_t
 
 static void change_calls (gen_ctx_t gen_ctx, uint8_t *base) {
   MIR_context_t ctx = gen_ctx->ctx;
+  /* AIWN: base is the RW alias on W^X BSDs; every address we hand back to the
+     embedder (AOT short-ref sites) must name the executable alias. */
+  uint8_t *exec_base = aiwn_publish_code_ptr (base);
   /* changing calls to rel32 calls: */
   for (size_t i = 0; i < VARR_LENGTH (const_ref_t, const_refs); i++) {
     const_ref_t cr = VARR_GET (const_ref_t, const_refs, i);
@@ -3930,7 +3935,7 @@ static void change_calls (gen_ctx_t gen_ctx, uint8_t *base) {
     gen_assert (base[cr.pc - 1] == 0x15 || base[cr.pc - 1] == 0x25);
     if (cr.func_item != NULL) store_call_ref (gen_ctx, cr.func_item, (uint8_t *) base + cr.pc - 2);
     uint64_t v = VARR_GET (uint64_t, const_pool, cr.const_num);
-    int64_t off = (int64_t) v - (int64_t) (base + cr.next_insn_disp);
+    int64_t off = (int64_t) v - (int64_t) (exec_base + cr.next_insn_disp);
     if (!int32_p (off)) {
       /* AIWN: only E8 rel32 calls are reported, so out-of-range indirect
          calls (FFI targets outside +-2GiB) are deliberately skipped. */
@@ -3948,7 +3953,7 @@ static void change_calls (gen_ctx_t gen_ctx, uint8_t *base) {
          Report the disp32 itself: the HolyC short-ref writer patches four
          bytes at this site, and patching the opcode instead produced garbage
          call instructions in the AOT blob. */
-      VARR_PUSH (size_t, aiwn_call_offs, (size_t) (base + cr.pc));
+      VARR_PUSH (size_t, aiwn_call_offs, (size_t) (exec_base + cr.pc));
       VARR_PUSH (aiwn_cstr_t, aiwn_call_names, name == NULL ? "" : name);
     }
     if (gen_ctx->code_sink != NULL)
@@ -3960,11 +3965,12 @@ static void change_calls (gen_ctx_t gen_ctx, uint8_t *base) {
 
 static void target_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   MIR_code_reloc_t reloc;
+  uint8_t *exec_base = aiwn_publish_code_ptr (base);
 
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = base + get_int64 (base + reloc.offset, 8);
+    reloc.value = exec_base + get_int64 (base + reloc.offset, 8);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   if (gen_ctx->code_sink != NULL)
@@ -3977,12 +3983,12 @@ static void target_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
      rebased; plain J fields hold their literal absolute value). */
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     size_t off = (size_t) VARR_GET (uint64_t, abs_address_locs, i);
-    VARR_PUSH (size_t, aiwn_abs_imm_offs, (size_t) (base + off));
+    VARR_PUSH (size_t, aiwn_abs_imm_offs, (size_t) (exec_base + off));
     VARR_PUSH (size_t, aiwn_abs_imm_vals, (size_t) get_int64 (base + off, 8));
   }
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, aiwn_imm64_locs); i++) {
     size_t off = (size_t) VARR_GET (uint64_t, aiwn_imm64_locs, i);
-    VARR_PUSH (size_t, aiwn_abs_imm_offs, (size_t) (base + off));
+    VARR_PUSH (size_t, aiwn_abs_imm_offs, (size_t) (exec_base + off));
     VARR_PUSH (size_t, aiwn_abs_imm_vals, (size_t) get_int64 (base + off, 8));
   }
   /* AIWN: hand the blob-ref sites to the embedder (gen_ctx-level vectors,
@@ -4101,7 +4107,10 @@ static uint8_t *target_bb_translate_finish (gen_ctx_t gen_ctx, size_t *len) {
 
 static void setup_rel32 (gen_ctx_t gen_ctx, label_ref_t *lr, uint8_t *base, void *addr) {
   MIR_context_t ctx = gen_ctx->ctx;
-  int64_t offset = (int64_t) addr - (int64_t) (base + lr->next_insn_disp);
+  /* AIWN: patch through `base` (RW), but compute the displacement against
+     the executable alias so a direct call reaches the real function. */
+  int64_t offset =
+    (int64_t) addr - (int64_t) (aiwn_publish_code_ptr (base) + lr->next_insn_disp);
   int32_t rel32 = (int32_t) offset;
 
   if (lr->abs_addr_p || !(INT32_MIN <= offset && offset <= INT32_MAX)) {
@@ -4114,6 +4123,7 @@ static void setup_rel32 (gen_ctx_t gen_ctx, label_ref_t *lr, uint8_t *base, void
 static void target_bb_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   MIR_context_t ctx = gen_ctx->ctx;
   MIR_code_reloc_t reloc;
+  uint8_t *exec_base = aiwn_publish_code_ptr (base);
 
   /* Setting up relative labels */
   for (size_t i = 0; i < VARR_LENGTH (label_ref_t, label_refs); i++) {
@@ -4128,7 +4138,7 @@ static void target_bb_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = base + get_int64 (base + reloc.offset, 8);
+    reloc.value = exec_base + get_int64 (base + reloc.offset, 8);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),

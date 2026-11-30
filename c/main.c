@@ -512,7 +512,7 @@ static uint64_t __aiwn_in(uint64_t ul1, uint64_t ul2) {
   return -1ull;
 }
 #  endif
-#  if !(__NetBSD__ + __OpenBSD__ > 0)
+#  if !AIWN_OS_BSD_WX
 static void STK_OutU8(uint64_t *stk) {
   __aiwn_out(stk[1], stk[0], 1);
 }
@@ -539,7 +539,7 @@ static uint64_t STK_InU32(uint64_t *stk) {
 #    define RepOut(n)                                                          \
       static void STK_RepOutU##n(uint64_t *) __attribute__((alias("STK_"       \
                                                                   "InU32")))
-#  elif !(__NetBSD__ + __OpenBSD__ > 0)
+#  elif !AIWN_OS_BSD_WX
 #    define RepIn(n)                                                           \
       static void STK_RepInU##n(uint64_t *stk) {                               \
         uint64_t port = stk[2], cnt = stk[1];                                  \
@@ -1351,7 +1351,7 @@ static int64_t STK_WriteProtectMemCpy(int64_t *stk) {
 #if defined(__APPLE__)
   sys_icache_invalidate(ptr, stk[2]);
 #elif !defined(USE_BYTECODE)
-  __builtin___clear_cache(ptr, stk[0] + stk[2]);
+  __builtin___clear_cache(ptr, (char *)ptr + stk[2]);
 #endif
   return r;
 }
@@ -1473,7 +1473,7 @@ static void BootAiwnios(char *bootstrap_text) {
     X(StrCpy, 2);
     X(StrICmp, 2);
     X(StrNICmp, 3);
-#if defined(__x86_64__) && !(__OpenBSD__ + __NetBSD__ > 0)
+#if defined(__x86_64__) && !AIWN_OS_BSD_WX
     X(OutU8, 2);
     X(OutU16, 2);
     X(OutU32, 2);
@@ -1728,14 +1728,18 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     FuzzTest3();*/
   if (arg_bootstrap_bin->count) {
     char const *extra = "";
-#if __OpenBSD + __NetBSD__ > 0
+#if AIWN_OS_BSD_WX
+    // AIWN: HolyC's TLS relocation rewrite checks this define; the self-hosted
+    // compiler emits fs (not gs) segment loads on the W^X BSD targets.
     extra = "#define __OpenBSD__";
 #endif
-#if defined(__linux__) && defined(__x86_64__) && !defined(USE_BYTECODE)
+#if !AIWN_OS_BSD_WX && defined(__linux__) && defined(__x86_64__) &&            \
+    !defined(USE_BYTECODE)
     // The C runtime backs allocations with never-unmapped slabs on this
     // target; expose that to HolyC so TaskValidate can skip the validity
     // syscall (on other targets CTask pointers may be unmapped and must be
-    // probed with IsValidPtr).
+    // probed with IsValidPtr).  The BSD W^X targets use a different backing
+    // allocator, so they must not inherit this define.
 #  define AIWN_SLAB_BOOTSTRAP_LINE "#define AIWN_SLAB_ALLOC 1\n"
 #else
 #  define AIWN_SLAB_BOOTSTRAP_LINE ""
@@ -1760,6 +1764,9 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #elif defined(__aarch64__) || defined(_M_ARM64)
 #  if defined(__APPLE__)
     host_abi = "Apple";
+    // Apple Silicon needs globals on the data heap (W^X); Linux aarch64 has
+    // an RWX code heap and keeps the default location.
+    extra = "#define TARGET_AARCH64_APPLE 1\n";
 #  else
     host_abi = "SysV";
 #  endif
@@ -1769,7 +1776,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #elif defined(__x86_64__)
 #  ifdef _WIN32
     host_abi = "Win";
-#  elif __OpenBSD__ + __NetBSD__ > 0
+#  elif AIWN_OS_BSD_WX
     host_abi = "OpenBSD";
 #  else
     host_abi = "SysV";

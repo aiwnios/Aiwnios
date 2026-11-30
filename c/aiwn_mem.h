@@ -1,7 +1,9 @@
 #pragma once
+#include "aiwn_arch.h"
 #include "aiwn_multic.h"
 #include "aiwn_que.h"
 #include <setjmp.h>
+#include <stddef.h>
 #include <stdint.h>
 typedef struct CTask {
   void *pad;
@@ -18,8 +20,8 @@ typedef struct CTask {
 
 struct CHashTable;
 struct CMemUnused;
-#if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&          \
-    !defined(USE_BYTECODE)
+#if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
+    defined(__x86_64__) && !defined(USE_BYTECODE)
 typedef struct CSlab CSlab;
 #endif
 #define HClF_LOCKED        1
@@ -45,7 +47,7 @@ typedef struct CHeapCtrl {
   int64_t arena_lock;
   CHeapCtrlArena arenas[16];
   CQue mem_blks;
-#if defined(__OpenBSD__)
+#if AIWN_OS_OPENBSD
   int code_shm_fd;
   CBuddyPair *buddies;
 #endif
@@ -54,10 +56,17 @@ typedef struct CMemBlk {
   CQue base;
   CQue base2;
   int64_t pags;
-#if __OpenBSD__ + __NetBSD__ > 0
+#if AIWN_CAP_DUAL_CODE_MAP
   void *rx;
   void *rw;
   int64_t shm_pag;
+  // AIWN: the dual-map fields add 24 bytes to the C-only header.  Padding to
+  // 72 keeps sizeof(CMemBlk)+sizeof(CMemUnused) a multiple of 16, so every
+  // allocation (in particular a JIT code blob) is 16-byte aligned and
+  // CL_Compile can return the allocation base to A_FREE.  Without this the
+  // MIR code sink's alignment pad shifted the returned code pointer past its
+  // CMemUnused header and the bootstrap died with BadFree.
+  int64_t _align_pad;
 #else
 #  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
       !defined(USE_BYTECODE)
@@ -98,7 +107,16 @@ void InitBoundsChecker();
 extern int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len);
 void *MemGetWritePtr(void *ptr);
 void *MemGetExecPtr(void *ptr);
-#if !(__OpenBSD__ + __NetBSD__ > 0)
+#if AIWN_OS_BSD_WX
+// AIWN: W^X-safe mapping for code that is not allocated from an Aiwnios code
+// heap (MIR's thunks/wrappers).  Returns the exec alias; *rw receives the
+// writable alias.  AiwnUnmapCodePair() takes the exec alias.
+void *AiwnMapCodePair(size_t len, void **rw);
+void AiwnUnmapCodePair(void *exec, size_t len);
+#endif
+#if !AIWN_CAP_DUAL_CODE_MAP
+// AIWN: with no dual mapping (Linux/Win64/macOS/aarch64) the write and exec
+// aliases are the same pointer; the helpers collapse to identity.
 #  define MemGetWritePtr(x) (x)
 #  define MemGetExecPtr(x)  (x)
 #endif
