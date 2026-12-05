@@ -614,9 +614,19 @@ impl ABIMachineSpec for Riscv64MachineDeps {
         }
     }
 
-    fn get_machine_env(_flags: &settings::Flags, _call_conv: isa::CallConv) -> &MachineEnv {
-        static MACHINE_ENV: MachineEnv = create_reg_environment();
-        &MACHINE_ENV
+    fn get_machine_env(flags: &settings::Flags, _call_conv: isa::CallConv) -> &MachineEnv {
+        // Aiwnios: one environment per 32-bit physical reg-var mask.
+        use hashbrown::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        let mask = u32::from(flags.pinned_gpr_lo())
+            | (u32::from(flags.pinned_gpr_hi()) << 8)
+            | (u32::from(flags.pinned_gpr_16_23()) << 16)
+            | (u32::from(flags.pinned_gpr_24_31()) << 24);
+        static CACHE: OnceLock<Mutex<HashMap<u32, &'static MachineEnv>>> = OnceLock::new();
+        let mut cache = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        cache.entry(mask).or_insert_with(|| {
+            Box::leak(Box::new(create_reg_environment(mask)))
+        })
     }
 
     fn get_regs_clobbered_by_call(
@@ -958,7 +968,7 @@ const ALL_CLOBBERS: PRegSet = PRegSet::empty()
 
 const NO_CLOBBERS: PRegSet = PRegSet::empty();
 
-const fn create_reg_environment() -> MachineEnv {
+fn create_reg_environment(pinned_mask: u32) -> MachineEnv {
     // Some C Extension instructions can only use a subset of the registers.
     // x8 - x15, f8 - f15, v8 - v15 so we should prefer to use those since
     // they allow us to emit C instructions more often.
@@ -1078,12 +1088,22 @@ const fn create_reg_environment() -> MachineEnv {
             .with(pv_reg(31)),
     ];
 
-    MachineEnv {
+    let mut env = MachineEnv {
         preferred_regs_by_class,
         non_preferred_regs_by_class,
         fixed_stack_slots: vec![],
         scratch_by_class: [None, None, None],
+    };
+    // Aiwnios: explicit reg vars are physical registers for the whole
+    // function, so regalloc must never reuse them for SSA values or spills.
+    for n in 0..32 {
+        if pinned_mask & (1u32 << n) != 0 {
+            let r = px_reg(n as usize);
+            env.preferred_regs_by_class[0].remove(r);
+            env.non_preferred_regs_by_class[0].remove(r);
+        }
     }
+    env
 }
 
 impl Riscv64MachineDeps {

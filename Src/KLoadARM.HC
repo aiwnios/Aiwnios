@@ -149,6 +149,12 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
   aot_deref_cnt=0;
   while (etype=*src++) {
     i=*src(U32 *)++;
+#ifdef TARGET_RISCV
+    //Use an if, not another range case: adding this range to this switch
+    //miscompiles the C frontend's bounded-switch lowering during bootstrap.
+    if (etype>=IET_REL_I0 && etype<=IET_REL_RISCV)
+      src+=4; // [bin offset, target addend]
+#endif
     st_ptr=src;
     src+=StrLen(st_ptr)+1;
     switch (etype) {
@@ -166,7 +172,14 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	HashAdd(tmpex,Fs->hash_table);
 	SysSymImportsResolve(st_ptr,ld_flags);
 	break;
+#ifdef TARGET_RISCV
+      case IET_REL_I0...IET_REL_RISCV:
+	src=st_ptr-9;
+	LoadOneImport(&src,module_base,ld_flags);
+	break;
+#else
       case IET_REL_I0...IET_IMM_I64:
+#endif
       case IET_ASM_IMM32:
       case IET_ASM_IMM64:
       case IET_ASM_IMM_DEREF32:
@@ -304,7 +317,12 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
 
   //See $$LK,"Patch Table Generation",A="FF:::/Compiler/CMain.HC,IET_ABS_ADDR"$$
   module_align=1<<bfh->module_align_bits;
+#ifdef TARGET_RISCV
+  // Cmp() emits an RV64 module, not a legacy TempleOS binary.
+  if (!module_align || bfh->bin_signature!='RV64') {
+#else
   if (!module_align || bfh->bin_signature!=BIN_SIGNATURE_VAL) {
+#endif
     Free(bfh);
     Free(fbuf);
     throw('BinModul');

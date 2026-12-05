@@ -6,6 +6,8 @@ use crate::isa::riscv64::lower::isle::generated_code::{
     CaOp, CbOp, CiOp, CiwOp, ClOp, CrOp, CsOp, CssOp, CsznOp, FpuOPWidth, ZcbMemOp,
 };
 use cranelift_control::ControlPlane;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 pub struct EmitInfo {
     #[expect(dead_code, reason = "may want to be used in the future")]
@@ -178,6 +180,8 @@ impl Inst {
             | Inst::LoadAddr { .. }
             | Inst::Mov { .. }
             | Inst::MovFromPReg { .. }
+            | Inst::MovToPReg { .. }
+            | Inst::RawAsmBytes { .. }
             | Inst::Fence { .. }
             | Inst::EBreak
             | Inst::Udf { .. }
@@ -1377,8 +1381,62 @@ impl Inst {
                 .emit(sink, emit_info, state);
             }
 
+            // Aiwnios fork: raw HolyC assembly.  The optional AIWN header
+            // carries absolute/PC-relative records into Cranelift's own
+            // relocation list; no post-link patcher is involved.
+            &Inst::RawAsmBytes { ref data, .. } => {
+                let d = data.as_slice();
+                if d.len() >= 12 && &d[..4] == b"AIWN" {
+                    let n = u32::from_le_bytes(d[4..8].try_into().unwrap()) as usize;
+                    let plen = u32::from_le_bytes(d[8..12].try_into().unwrap()) as usize;
+                    let mut p = 12usize;
+                    let mut relocs = Vec::new();
+                    let mut valid = true;
+                    for _ in 0..n {
+                        if p + 20 > d.len() {
+                            valid = false;
+                            break;
+                        }
+                        let off = u32::from_le_bytes(d[p..p + 4].try_into().unwrap());
+                        let width = d[p + 4];
+                        let kind = d[p + 5];
+                        let addend = i64::from_le_bytes(d[p + 8..p + 16].try_into().unwrap());
+                        let nlen = u32::from_le_bytes(d[p + 16..p + 20].try_into().unwrap()) as usize;
+                        p += 20;
+                        if p + nlen > d.len() {
+                            valid = false;
+                            break;
+                        }
+                        let name = String::from_utf8_lossy(&d[p..p + nlen]).into_owned();
+                        p += nlen;
+                        relocs.push((off, width, kind, addend, name));
+                    }
+                    if valid && plen <= d.len().saturating_sub(p) {
+                        let start = sink.cur_offset();
+                        sink.put_data(&d[p..p + plen]);
+                        for (off, width, kind, _addend, name) in relocs {
+                            let reloc_kind = if kind == 1 {
+                                Reloc::RiscvCallPlt
+                            } else if kind == 0 && width == 8 {
+                                Reloc::Abs8
+                            } else {
+                                continue;
+                            };
+                            let target = ExternalName::testcase(name);
+                            sink.add_reloc_at_offset(start + off, reloc_kind, &target, 0);
+                        }
+                        return;
+                    }
+                }
+                sink.put_data(d);
+            }
+
             &Inst::MovFromPReg { rd, rm } => {
                 Inst::gen_move(rd, Reg::from(rm), I64).emit(sink, emit_info, state);
+            }
+            &Inst::MovToPReg { rd, rm } => {
+                Inst::gen_move(Writable::from_reg(Reg::from(rd)), rm, I64)
+                    .emit(sink, emit_info, state);
             }
 
             &Inst::BrTable {

@@ -226,7 +226,11 @@ U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) {
     if(cur->type==IC_ADDR_IMPORT) {
       misc=cur->ic_data;
       if(misc&&misc->h) {
-      if(!(misc->h->type&HTF_IMPORT)&&(misc->flags&CMF_SHORT_ADDR)) {
+      if(!(misc->h->type&HTF_IMPORT)
+      #ifdef TARGET_RISCV
+	    &&(misc->h->type&(HTF_EXPORT|HTF_RESOLVE))
+      #endif
+	    &&(misc->flags&CMF_SHORT_ADDR)) {
         lbl=__HC_CodeMiscLabelNew(cc2);
         // The old misc stays in the chain: the post-compile CMF_SHORT_ADDR
         // walk keys off its ->addr to find the label whose slots need patching.
@@ -925,7 +929,18 @@ next_raw:;
       tmpaie->str=StrNew(nm);
       tmpaie->rip=cc->aotc->rip+(site-machine_code);
       tmpaie->offset=aoff;
+#ifdef TARGET_RISCV
+      //AIWN: nested CmpJoin contexts each have their own CAOT, but only the
+      //root CAOT's next_ie list is written into the module patch table by
+      //CMain.HC.  Attach all relocations there; the root's FillInShortCalls
+      //resolves them after the module is complete.
+      CAOT *root_aot=cc->aot;
+      while(root_aot->parent_aot)
+	root_aot=root_aot->parent_aot;
+      QueIns(tmpaie,root_aot->last_ie);
+#else
       QueIns(tmpaie,cc->aot->last_ie);
+#endif
     }
   }
 

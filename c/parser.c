@@ -1501,7 +1501,6 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
     throw(*(int64_t *)"Resolve");
   if (!with)
     return;
-  SetWriteNP(0);
   while (imp =
              HashSingleTableFind(sym, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) {
     if (AiwnClDebugCached())
@@ -1510,9 +1509,9 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
     // (the AOT writer and backends need that spelling), so a JIT import slot
     // must be written through its RW alias on OpenBSD/NetBSD's W^X mapping.
     void *slot = MemGetWritePtr(imp->address);
-    SetWriteNP(0);
+    int old = SetWriteNP(0);
     *(void **)slot = with; // TODO make TempleOS like
-    SetWriteNP(1);
+    SetWriteNP(old);
 #if defined(__APPLE__)
     sys_icache_invalidate(imp->address, 8);
 #elif !defined(USE_BYTECODE)

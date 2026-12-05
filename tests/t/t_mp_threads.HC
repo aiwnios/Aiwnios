@@ -24,8 +24,8 @@ I64 MpSumWorker(I64 ncores) {
 U0 TestJobQueSum() {
   I64 ncores = mp_cnt;
   if (ncores < 1) ncores = 1;
-  if (ncores > 8) ncores = 8;
-  CJob *jobs[8];
+  if (ncores > MP_PROCESSORS_NUM) ncores = MP_PROCESSORS_NUM;
+  CJob *jobs[MP_PROCESSORS_NUM];
   I64 i, total = 0;
   for (i = 0; i < ncores; i++)
     jobs[i] = JobQue(&MpSumWorker, ncores, i, 0);

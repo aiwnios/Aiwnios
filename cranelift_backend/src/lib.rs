@@ -19,11 +19,39 @@ mod inline;
 // Route all Rust-side allocations through mimalloc (the Cargo feature also
 // overrides the process malloc).  The allocator churn from compiling 27k+
 // functions is a large part of bootstrap time.
+#[cfg(not(target_family = "wasm"))]
 use mimalloc::MiMalloc;
+#[cfg(not(target_family = "wasm"))]
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
+/// cbindgen:ignore
+#[cfg(target_family = "wasm")]
+mod wasm_alloc {
+    use std::alloc::{GlobalAlloc, Layout};
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        fn memalign(align: usize, size: usize) -> *mut c_void;
+        fn free(ptr: *mut c_void);
+    }
+    pub struct EmscriptenAlloc;
+    unsafe impl GlobalAlloc for EmscriptenAlloc {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            let align = layout.align().max(std::mem::size_of::<usize>());
+            let size = layout.size().max(1);
+            unsafe { memalign(align, size) as *mut u8 }
+        }
+        unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
+            unsafe { free(ptr as *mut c_void) }
+        }
+    }
+}
+#[cfg(target_family = "wasm")]
+#[global_allocator]
+static GLOBAL: wasm_alloc::EmscriptenAlloc = wasm_alloc::EmscriptenAlloc;
+
 mod arch;
+mod wasm_export;
 
 use hashbrown::{HashMap, HashSet};
 use std::cell::Cell;
@@ -36,14 +64,16 @@ const PINNED_R15_ID: i64 = -1001;
 // AIWN: architecture-dependent ABI and reg-var rules live in arch.rs, the
 // Rust mirror of c/aiwn_arch.h.  Raw physical register ids in IC_IREG nodes
 // are direct hardware references and must never be pinned.
-use arch::{MAX_FP_REG_ARGS, PINNED_GPR, TLS_REG, check_target_abi, regvar_reg};
+use arch::{
+    MAX_FP_REG_ARGS, PINNED_GPR, TLS_REG, TLS_SCRATCH_REG, check_target_abi, regvar_reg,
+};
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::SourceLoc;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::immediates::Imm64;
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, ExternalName, GlobalValueData, InstBuilder, MemFlagsData, Signature,
+    AbiParam, Block, BlockArg, ExternalName, GlobalValueData, InstBuilder, JumpTableData, MemFlagsData, Signature,
     StackSlot, Value, types,
 };
 use cranelift_codegen::isa::CallConv;
@@ -65,11 +95,9 @@ struct ReuseState {
     // A second ISA has the pinned register enabled for HolyC `reg R15`
     // functions; normal code keeps R15 allocatable with the stock ISA.
     verify: Option<bool>,
-    opt: Option<i32>,
-    // ISAs cached by (16-bit pinned-GPR mask, C-frontend bootstrap flag).
-    // The bootstrap compiler is compiled for speed, not for the quality of
-    // the code it emits, so it gets different Cranelift settings.
-    isa_map: HashMap<(u16, bool), Arc<dyn cranelift_codegen::isa::TargetIsa>>,
+    // ISAs cached by (32-bit pinned-GPR mask, C-frontend bootstrap flag, opt level).
+    // RV64 needs all 32 bits; x86 uses only the low 16.
+    isa_map: HashMap<(u32, bool, i32), Arc<dyn cranelift_codegen::isa::TargetIsa>>,
 }
 
 impl ReuseState {
@@ -79,7 +107,6 @@ impl ReuseState {
             fbctx: FunctionBuilderContext::new(),
             ctrl: ControlPlane::default(),
             verify: None,
-            opt: None,
             isa_map: HashMap::new(),
         }
     }
@@ -117,7 +144,12 @@ impl Drop for ReuseGuard {
         REUSE_BUSY.with(|b| b.set(false));
     }
 }
+#[cfg(not(target_family = "wasm"))]
 use cranelift_native::builder as native_builder;
+#[cfg(target_family = "wasm")]
+fn native_builder() -> Result<cranelift_codegen::isa::Builder, String> {
+    cranelift_codegen::isa::lookup_by_name("x86_64").map_err(|e| e.to_string())
+}
 
 // ---------------------------------------------------------------------------
 // C bridge
@@ -240,6 +272,8 @@ unsafe extern "C" {
     fn CL_CodeAlloc(heap: *mut CHeapCtrl, sz: i64) -> *mut c_void;
     fn CL_CodeWritePtr(exec: *mut c_void) -> *mut c_void;
     fn CL_FinalizeRelocEx(m: *mut CCodeMisc, exec_slot: *mut c_void, is_aot: i32);
+    fn CL_FinalizeShortReloc(m: *mut CCodeMisc, exec_slot: *mut c_void);
+    fn CL_RelocAddend(m: *mut CCodeMisc) -> i64;
     fn CL_AddShortRef(m: *mut CCodeMisc, exec_addr: *mut c_void);
     fn CL_FinalizeJmpTab(m: *mut CCodeMisc, exec_addr: *mut c_void);
     fn CL_DbgInfoSlots(dbg_info: *mut c_void) -> i64;
@@ -638,10 +672,10 @@ impl Val {
     }
 }
 
-struct DataItem {
-    bytes: Vec<u8>,
-    align: usize,
-    misc: Option<*mut CCodeMisc>,
+pub(crate) struct DataItem {
+    pub(crate) bytes: Vec<u8>,
+    pub(crate) align: usize,
+    pub(crate) misc: Option<*mut CCodeMisc>,
 }
 
 // Rust-owned copy of one CAsmReloc.  Resolved values are absolute addresses
@@ -703,6 +737,9 @@ struct Backend {
     statics_sym: Option<Rc<str>>,
     statics_idx: usize,
     is_aot: bool,
+    is_wasm_aot: bool,
+    wasm_short_syms: HashMap<usize, Rc<str>>,
+    wasm_short_slots: Vec<(usize, *mut CCodeMisc)>,
     short_syms: HashMap<Rc<str>, *mut CCodeMisc>,
     short_by_misc: HashMap<usize, Rc<str>>,
     short_seq: usize,
@@ -972,7 +1009,7 @@ impl Backend {
     fn emit_ax_override(&self, b: &mut FunctionBuilder, argc: i64, vec_args: usize) {
         // AAPCS64 has no AL/AH vector-count convention: HolyC already carries
         // argc/argv explicitly as normal arguments, so nothing to publish.
-        if cfg!(target_arch = "aarch64") {
+        if cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
             return;
         }
         let argc = argc.clamp(0, 256) as u32;
@@ -998,7 +1035,7 @@ impl Backend {
         for &(slot, idx) in &self.saved_pinned {
             let addr = b.ins().stack_addr(types::I64, slot, 0);
             let v = b.ins().load(types::I64, MemFlagsData::new(), addr, 0);
-            if idx == 15 {
+            if cfg!(target_arch = "x86_64") && idx == 15 {
                 b.ins().set_pinned_reg(v);
             } else {
                 b.ins().set_pinned_reg_n(v, idx);
@@ -1077,24 +1114,26 @@ impl Backend {
     // Otherwise (and for any id not pre-declared, e.g. an address-taken
     // local) it stays a stack slot, which is the conservative fallback.
     fn ireg_lvalue(&mut self, b: &mut FunctionBuilder, id: i64, raw: i32, origin: u32) -> Val {
-        if id == PINNED_R15_ID {
+        if !self.is_wasm_aot && id == PINNED_R15_ID && !cfg!(target_arch = "riscv64") {
             let slot = *self
                 .ireg_slots
                 .entry(id)
                 .or_insert_with(|| scratch_slot(b, 8));
             return Val::pinned(slot, raw, origin);
         }
-        if let Some(n) = regvar_reg(id) {
-            // True reg var: value lives in physical Rn.  A shadow slot keeps
-            // &i / debug working; reads/writes use the indexed pinned opcodes.
-            // R15 shares the -1001 slot key with the Fs/Gs segment-load path
-            // so a segment load clobbering R15 restores the same shadow value.
-            let key = if n == 15 { PINNED_R15_ID } else { id };
-            let slot = *self
-                .ireg_slots
-                .entry(key)
-                .or_insert_with(|| scratch_slot(b, 8));
-            return Val::pinned_n(slot, n, raw, origin);
+        if !self.is_wasm_aot {
+            if let Some(n) = regvar_reg(id) {
+                // True reg var: value lives in physical Rn.  A shadow slot keeps
+                // &i / debug working; reads/writes use the indexed pinned opcodes.
+                // R15 shares the -1001 slot key with the Fs/Gs segment-load path
+                // so a segment load clobbering R15 restores the same shadow value.
+                let key = if n == 15 { PINNED_R15_ID } else { id };
+                let slot = *self
+                    .ireg_slots
+                    .entry(key)
+                    .or_insert_with(|| scratch_slot(b, 8));
+                return Val::pinned_n(slot, n, raw, origin);
+            }
         }
         if let Some(&v) = self.ireg_vars.get(&id) {
             Val::reg(v, raw, origin)
@@ -1270,8 +1309,67 @@ impl Backend {
         };
         let is_lock = matches!(ty, IC_LBTC | IC_LBTS | IC_LBTR);
 
-        if cfg!(target_arch = "aarch64") {
-            // AIWN: byte-index semantics and I8 atomics (ldaxrb/stlxrb).
+        if cfg!(target_arch = "riscv64") {
+            // stock asm/miscRISCV.s: align the address down to a 32-bit word,
+            // fold (addr&3)*8 into the bit index, then use bit&31 and LR/AMO.W.
+            // This is deliberately not the x86 qword BT fallback.
+            let flags = MemFlagsData::new();
+            let three = b.ins().iconst(types::I64, 3);
+            let five = b.ins().iconst(types::I64, 5);
+            let two = b.ins().iconst(types::I64, 2);
+            let neg_four = b.ins().iconst(types::I64, -4);
+            let thirty1 = b.ins().iconst(types::I64, 31);
+            let one32 = b.ins().iconst(types::I32, 1);
+            let zero32 = b.ins().iconst(types::I32, 0);
+            let base = b.ins().band(addr, neg_four);
+            let byte_in_word = b.ins().band(addr, three);
+            let extra = b.ins().ishl(byte_in_word, three);
+            let bit = b.ins().iadd(bit, extra);
+            let word_index = b.ins().ushr(bit, five);
+            let word_off = b.ins().ishl(word_index, two);
+            let a2 = b.ins().iadd(base, word_off);
+            let bitpos64 = b.ins().band(bit, thirty1);
+            let bitpos = b.ins().ireduce(types::I32, bitpos64);
+            let mask = b.ins().ishl(one32, bitpos);
+            use cranelift_codegen::ir::AtomicRmwOp;
+            if !is_lock {
+                let word = b.ins().load(types::I32, flags, a2, 0);
+                let oldbit = bit_test(b, word, mask, zero32);
+                match op {
+                    0 => {}
+                    1 => {
+                        let nv = b.ins().bor(word, mask);
+                        b.ins().store(flags, nv, a2, 0);
+                    }
+                    2 => {
+                        let nm = b.ins().bnot(mask);
+                        let nv = b.ins().band(word, nm);
+                        b.ins().store(flags, nv, a2, 0);
+                    }
+                    _ => {
+                        let nv = b.ins().bxor(word, mask);
+                        b.ins().store(flags, nv, a2, 0);
+                    }
+                }
+                return oldbit;
+            }
+            let rmw = match op {
+                1 => AtomicRmwOp::Or,
+                2 => AtomicRmwOp::And,
+                3 => AtomicRmwOp::Xor,
+                _ => AtomicRmwOp::Or,
+            };
+            let input = match op {
+                1 | 3 => mask,
+                2 => b.ins().bnot(mask),
+                _ => zero32,
+            };
+            let prev = b.ins().atomic_rmw(types::I32, flags, rmw, a2, input);
+            return bit_test(b, prev, mask, zero32);
+        }
+
+        if cfg!(target_arch = "aarch64") || self.is_wasm_aot {
+            // AIWN: byte-index semantics and I8 atomics (ldaxrb/stlxrb / wasm rmw8).
             let flags = MemFlagsData::new();
             let three = b.ins().iconst(types::I64, 3);
             let seven = b.ins().iconst(types::I64, 7);
@@ -1549,6 +1647,40 @@ impl Backend {
         first_result(b, inst)
     }
 
+    fn wasm_intrinsic_call(
+        &mut self,
+        b: &mut FunctionBuilder,
+        name: &str,
+        args: &[Value],
+    ) -> Value {
+        let mut sig = Signature::new(self.call_conv);
+        for _ in args {
+            sig.params.push(AbiParam::new(types::I64));
+        }
+        sig.returns.push(AbiParam::new(types::I64));
+        let sig_ref = b.import_signature(sig);
+        let func_ref = b.import_function(cranelift_codegen::ir::ExtFuncData {
+            name: ExternalName::testcase(name),
+            signature: sig_ref,
+            colocated: false,
+            patchable: false,
+        });
+        let inst = b.ins().call(func_ref, args);
+        first_result(b, inst).unwrap()
+    }
+
+    fn wasm_short_symbol(&mut self, m: *mut CCodeMisc) -> Rc<str> {
+        let key = m as usize;
+        if let Some(existing) = self.wasm_short_syms.get(&key) {
+            return existing.clone();
+        }
+        let idx = self.data.len();
+        let name = self.add_data(vec![0u8; 8], 8, None);
+        self.wasm_short_syms.insert(key, name.clone());
+        self.wasm_short_slots.push((idx, m));
+        name
+    }
+
     // HolyC Fs/Gs access is a segment-relative load.  With the forked
     // Cranelift this is a first-class CLIF instruction that lowers directly
     // to `mov dst, gs:[off]` -- no movabs placeholder, no post-link byte
@@ -1556,6 +1688,24 @@ impl Backend {
     // Windows both HolyFs and HolyGs live in GS; OpenBSD/NetBSD use FS for
     // HolyGs (handled by the emitter's segment prefix).
     fn fsgs_load(&mut self, b: &mut FunctionBuilder, _is_gs: bool, off: i64) -> Value {
+        if cfg!(target_arch = "riscv64") {
+            // RISC-V SysV reserves tp (x4) for native TLS.  GetHoly{Fs,Gs}Ptr
+            // return the byte offset of their __thread pointer slots from tp.
+            // Load through reserved t4 (x29), then expose it as an SSA value.
+            assert!((-2048..2048).contains(&off), "RV64 TLS offset out of range");
+            let insn = ((off as u32) << 20)
+                | (4u32 << 15)
+                | (3u32 << 12)
+                | ((TLS_SCRATCH_REG as u32) << 7)
+                | 0x03;
+            let c = b
+                .func
+                .dfg
+                .constants
+                .insert(cranelift_codegen::ir::ConstantData::from(insn.to_le_bytes().as_slice()));
+            b.ins().asm_bytes(c);
+            return b.ins().get_pinned_reg_n(types::I64, TLS_SCRATCH_REG as i64);
+        }
         if cfg!(target_arch = "aarch64") {
             // Stock AArch64 semantics (stock-aiwnios/c/arm_backend.c:4472-4505):
             // x28 is the base of the per-thread __fsgs[2] array; `off` selects
@@ -1836,6 +1986,27 @@ fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
     }
 }
 
+enum WasmExportRequest {
+    Function { name: String, path: std::path::PathBuf, runtime: bool },
+    AuditAot,
+}
+
+fn wasm_export_request() -> Option<&'static WasmExportRequest> {
+    static EXPORT: OnceLock<Option<WasmExportRequest>> = OnceLock::new();
+    EXPORT
+        .get_or_init(|| {
+            if std::env::var_os("AIWN_CL_WASM_AUDIT_AOT").is_some() {
+                return Some(WasmExportRequest::AuditAot);
+            }
+            Some(WasmExportRequest::Function {
+                name: std::env::var("AIWN_CL_WASM_FUNCTION").ok()?,
+                path: std::env::var_os("AIWN_CL_WASM_OUTPUT")?.into(),
+                runtime: std::env::var_os("AIWN_CL_WASM_RUNTIME").is_some(),
+            })
+        })
+        .as_ref()
+}
+
 unsafe fn compile_impl(
     cc: *mut CCmpCtrl,
     res_sz: *mut i64,
@@ -1900,6 +2071,8 @@ unsafe fn compile_impl(
     } else {
         JIT_OPT_LEVEL.load(Ordering::Relaxed)
     };
+    let is_wasm_aot = info.is_aot != 0 && wasm_export::aot_bundle_active();
+    let is_wasm_target = cfg!(target_family = "wasm") || is_wasm_aot;
     // Detect a HolyC `reg R15` local: the frontend lowers it to IC_IREG with
     // PINNED_R15_ID.  Such functions use a separate ISA with enable_pinned_reg
     // so R15 is reserved and get/set_pinned_reg are legal; normal functions
@@ -1908,45 +2081,47 @@ unsafe fn compile_impl(
     // Collect distinct physical GPRs used by `reg Rn` proxy vars.  Each gets a
     // frame slot plus sync in the inline-asm blob prologue/epilogue.
     let mut regvar_regs: Vec<u8> = Vec::new();
-    for i in 1..flat.len() {
-        let n = &flat[i];
-        if n.op == IC_IREG || n.op == IC_FREG {
-            if n.integer as i64 == PINNED_R15_ID {
-                // On x86 R15 is the legacy single pin.  On AArch64 Cranelift's
-                // single pinned register is x21, chosen by arch.rs.
-                if cfg!(target_arch = "x86_64") {
-                    has_pinned = true;
-                } else if let Some(r) = regvar_reg(n.integer as i64) {
+    if !is_wasm_target {
+        for i in 1..flat.len() {
+            let n = &flat[i];
+            if n.op == IC_IREG || n.op == IC_FREG {
+                if n.integer as i64 == PINNED_R15_ID {
+                    // On x86 R15 is the legacy single pin.  On AArch64 Cranelift's
+                    // single pinned register is x21, chosen by arch.rs.
+                    if cfg!(target_arch = "x86_64") {
+                        has_pinned = true;
+                    } else if let Some(r) = regvar_reg(n.integer as i64) {
+                        if !regvar_regs.contains(&r) {
+                            regvar_regs.push(r);
+                        }
+                    }
+                }
+                if let Some(r) = regvar_reg(n.integer as i64) {
                     if !regvar_regs.contains(&r) {
                         regvar_regs.push(r);
                     }
                 }
-            }
-            if let Some(r) = regvar_reg(n.integer as i64) {
-                if !regvar_regs.contains(&r) {
-                    regvar_regs.push(r);
+            } else if n.op == IC_FS || n.op == IC_GS {
+                if cfg!(target_arch = "x86_64") {
+                    has_pinned = true;
+                } else if !regvar_regs.contains(&TLS_SCRATCH_REG) {
+                    // Raw asm writes a reserved scratch GPR, then get_pinned_reg_n
+                    // turns it into an SSA value.  RV64 uses t4 (x29), AArch64 x9.
+                    regvar_regs.push(TLS_SCRATCH_REG);
                 }
-            }
-        } else if n.op == IC_FS || n.op == IC_GS {
-            if cfg!(target_arch = "x86_64") {
-                has_pinned = true;
-            } else if !regvar_regs.contains(&9) {
-                // x9 is the pinned scratch written by fsgs_load (x28 holds
-                // the TLS base, not a CLIF-accessible register).
-                regvar_regs.push(9);
             }
         }
     }
     regvar_regs.sort_unstable();
-    // Build a 16-bit pin mask: reg vars + R15 for Fs/Gs and legacy reg R15.
-    let mut pin_mask: u16 = 0;
+    // Build the target's pin mask: reg vars plus the Fs/Gs scratch register.
+    let mut pin_mask: u32 = 0;
     for &r in &regvar_regs {
-        if r < 16 {
-            pin_mask |= 1u16 << r;
+        if r < 32 {
+            pin_mask |= 1u32 << r;
         }
     }
     if has_pinned {
-        pin_mask |= 1u16 << 15;
+        pin_mask |= 1u32 << 15;
     }
 
     // `has_cur_fun != 0` identifies the C frontend (`c/`): this is the
@@ -1954,13 +2129,14 @@ unsafe fn compile_impl(
     // HolyC code generator in `Src/`.  Favour compile speed there -- the
     // generated code is a throwaway stage-0 compiler, not shipped runtime.
     let bootstrap_c = info.has_cur_fun != 0;
-    let isa_key = (pin_mask, bootstrap_c);
+    let isa_key = (pin_mask, bootstrap_c, want_opt);
 
-    // ISAs are cached by (pin mask, bootstrap flag); rebuild on verify/opt change.
-    if state.verify != Some(want_verify) || state.opt != Some(want_opt) {
+    // Embedded #exe statements can interleave JIT and AOT compiles. Keep an
+    // ISA for each optimization level rather than rebuilding both on every
+    // transition. The verifier flag is common to all cached ISAs.
+    if state.verify != Some(want_verify) {
         state.isa_map.clear();
         state.verify = Some(want_verify);
-        state.opt = Some(want_opt);
     }
     let isa = if let Some(i) = state.isa_map.get(&isa_key) {
         i.clone()
@@ -1982,12 +2158,25 @@ unsafe fn compile_impl(
         )
         .map_err(|e| e.to_string())?;
         if cfg!(target_arch = "x86_64") {
-            // These masks are x64-only (GPRs 8..15).  AArch64's single pinned
-            // register is x21, selected by the ISA itself.
             fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
                 .map_err(|e| e.to_string())?;
-            fb.set("pinned_gpr_hi", &((pin_mask >> 8) as u8).to_string())
+            fb.set("pinned_gpr_hi", &(((pin_mask >> 8) & 0xff) as u8).to_string())
                 .map_err(|e| e.to_string())?;
+        } else if cfg!(target_arch = "riscv64") {
+            fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
+                .map_err(|e| e.to_string())?;
+            fb.set("pinned_gpr_hi", &(((pin_mask >> 8) & 0xff) as u8).to_string())
+                .map_err(|e| e.to_string())?;
+            fb.set(
+                "pinned_gpr_16_23",
+                &(((pin_mask >> 16) & 0xff) as u8).to_string(),
+            )
+            .map_err(|e| e.to_string())?;
+            fb.set(
+                "pinned_gpr_24_31",
+                &(((pin_mask >> 24) & 0xff) as u8).to_string(),
+            )
+            .map_err(|e| e.to_string())?;
         }
         // These never help the HolyC runtime: no unwind tables are consumed,
         // and all code lives in a trusted in-process code heap.  Disable them
@@ -2140,8 +2329,14 @@ unsafe fn compile_impl(
     // every return, even for caller-saved GPRs such as R11.  Save every pinned
     // GPR (except the RSP/RBP stack pointers).  Create the save slots before
     // borrowing ctx.func with the FunctionBuilder.
-    let pin_slots: Vec<(StackSlot, u8)> = (0u8..16)
-        .filter(|&idx| idx != 4 && idx != 5 && (pin_mask & (1u16 << idx)) != 0)
+    let pin_slots: Vec<(StackSlot, u8)> = (0u8..32)
+        .filter(|&idx| (idx < 16 || cfg!(target_arch = "riscv64"))
+            && (pin_mask & (1u32 << idx)) != 0)
+        .filter(|&idx| if cfg!(target_arch = "riscv64") {
+            idx != 2 && idx != 3 && idx != 4 && idx != 8 && idx != 30 && idx != 31
+        } else {
+            idx != 4 && idx != 5
+        })
         .map(|idx| {
             (
                 ctx.func
@@ -2190,6 +2385,9 @@ unsafe fn compile_impl(
         statics_sym: None,
         statics_idx: usize::MAX,
         is_aot: info.is_aot != 0,
+        is_wasm_aot: is_wasm_target,
+        wasm_short_syms: HashMap::new(),
+        wasm_short_slots: Vec::new(),
         short_syms: HashMap::new(),
         short_by_misc: HashMap::new(),
         short_seq: 0,
@@ -2226,7 +2424,7 @@ unsafe fn compile_impl(
     // Save the incoming values of all pinned callee-saved GPRs.
     for &(slot, idx) in &pin_slots {
         let addr = b.ins().stack_addr(types::I64, slot, 0);
-        let v = if idx == 15 {
+        let v = if cfg!(target_arch = "x86_64") && idx == 15 {
             b.ins().get_pinned_reg(types::I64)
         } else {
             b.ins().get_pinned_reg_n(types::I64, idx as i64)
@@ -2379,13 +2577,17 @@ unsafe fn compile_impl(
     // statement, which can only return 0.  Skip Cranelift entirely but
     // finalize the builder first so the reusable FunctionBuilderContext is
     // cleared for the next compile.
-    if nodes.len() == 1 && flat[nodes[0] as usize].op == IC_NOP {
+    if !is_wasm_target && nodes.len() == 1 && flat[nodes[0] as usize].op == IC_NOP {
         b.finalize(isa.frontend_config());
         // AIWN: x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.
         #[cfg(target_arch = "aarch64")]
         let bytes: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
+        #[cfg(target_arch = "riscv64")]
+        let bytes: [u8; 8] = [0x13, 0x05, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00];
         #[cfg(target_arch = "x86_64")]
         let bytes: [u8; 3] = [0x31, 0xc0, 0xc3];
+        #[cfg(target_family = "wasm")]
+        let bytes: [u8; 0] = [];
         let total: i64 = bytes.len() as i64;
         let exec = CL_CodeAlloc(heap, total);
         if exec.is_null() {
@@ -2791,8 +2993,15 @@ unsafe fn compile_impl(
                         let cs = std::ffi::CString::new(raw).unwrap();
                         let p = unsafe { CL_SymValByName(cs.as_ptr()) };
                         if !p.is_null() {
-                            let v = b.ins().iconst(types::I64, p as i64);
-                            let mut val = Val::rvalue(v, nd.raw, node);
+                            let mut v = b.ins().iconst(types::I64, p as i64);
+                            if be.is_wasm_aot {
+                                let addend = unsafe { CL_RelocAddend(m) };
+                                if addend != 0 {
+                                    let c = b.ins().iconst(types::I64, addend);
+                                    v = b.ins().iadd(v, c);
+                                }
+                            }
+                            let val = Val::rvalue(v, nd.raw, node);
                             stack.push(val);
                             continue;
                         }
@@ -2800,7 +3009,14 @@ unsafe fn compile_impl(
                 }
                 let name = be.reloc_symbol(m)?;
                 let slot = be.data_symbol(&mut b, &name);
-                let v = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
+                let mut v = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
+                if be.is_wasm_aot {
+                    let addend = unsafe { CL_RelocAddend(m) };
+                    if addend != 0 {
+                        let c = b.ins().iconst(types::I64, addend);
+                        v = b.ins().iadd(v, c);
+                    }
+                }
                 let mut val = Val::rvalue(v, nd.raw, node);
                 stack.push(val);
             }
@@ -3130,8 +3346,45 @@ unsafe fn compile_impl(
                         .unwrap();
                     be.from_f64(&mut b, r)
                 } else if ty == IC_ADD || ty == IC_SUB || ty == IC_MUL || ty == IC_DIV {
-                    if Backend::is_f64(nd.raw) || (Backend::is_f64(lr) && Backend::is_f64(rr))
-                    {
+                    let fop =
+                        Backend::is_f64(nd.raw) || (Backend::is_f64(lr) && Backend::is_f64(rr));
+                    let f64_byte_off = |bits: u64| -> Option<i64> {
+                        let d = f64::from_bits(bits);
+                        if d.is_finite()
+                            && d == d.floor()
+                            && d >= (i64::MIN as f64)
+                            && d < 9223372036854775808.0
+                        {
+                            Some(d as i64)
+                        } else {
+                            None
+                        }
+                    };
+                    let ptr_off = if fop && (ty == IC_ADD || ty == IC_SUB) {
+                        let ln = flat.get(left.origin as usize);
+                        let rn = flat.get(right.origin as usize);
+                        match (ln, rn) {
+                            (Some(l), Some(r)) if l.op == IC_ADDR_OF && r.op == IC_F64 => {
+                                f64_byte_off(r.integer as u64).map(|off| (lb, off, true))
+                            }
+                            (Some(l), Some(r))
+                                if ty == IC_ADD && r.op == IC_ADDR_OF && l.op == IC_F64 =>
+                            {
+                                f64_byte_off(l.integer as u64).map(|off| (rb, off, false))
+                            }
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((ptr_bits, off, addr_left)) = ptr_off {
+                        let imm = b.ins().iconst(types::I64, off);
+                        if ty == IC_SUB && addr_left {
+                            b.ins().isub(ptr_bits, imm)
+                        } else {
+                            b.ins().iadd(ptr_bits, imm)
+                        }
+                    } else if fop {
                         let a = be.as_f64(&mut b, lb, lr);
                         let c = be.as_f64(&mut b, rb, rr);
                         let r = match ty {
@@ -3446,7 +3699,7 @@ unsafe fn compile_impl(
                 // `IC_GLOBAL` node, so `is_cimport` above is false for the
                 // three memory builtins.  Match that address as well so JIT
                 // takes the same inline path as the C frontend's compiles.
-                if !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
+                if !be.is_wasm_aot && !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
                     let addr = flat[funnode as usize].integer as usize;
                     if let Some(name) = mem_builtin_name(addr) {
                         if let Some(mem) =
@@ -3458,7 +3711,62 @@ unsafe fn compile_impl(
                     }
                 }
 
-                let ret = if is_cimport {
+                let ret = if be.is_wasm_aot
+                    && matches!(
+                        callee_name,
+                        b"AIWNIOS_SetJmp"
+                            | b"AIWNIOS_LongJmp"
+                            | b"TaskContextSetRIP"
+                            | b"AiwnWasmYield"
+                    ) {
+                    match callee_name {
+                        b"AIWNIOS_SetJmp" => {
+                            if bits_args.len() != 1 {
+                                return Err("AIWNIOS_SetJmp expects 1 argument".into());
+                            }
+                            be.wasm_intrinsic_call(&mut b, "__wasm_setjmp", &bits_args)
+                        }
+                        b"AIWNIOS_LongJmp" => {
+                            if bits_args.len() != 1 {
+                                return Err("AIWNIOS_LongJmp expects 1 argument".into());
+                            }
+                            be.wasm_intrinsic_call(&mut b, "__wasm_longjmp", &bits_args);
+                            b.ins().iconst(types::I64, 0)
+                        }
+                        b"TaskContextSetRIP" => {
+                            if bits_args.len() != 2 {
+                                return Err("TaskContextSetRIP expects 2 arguments".into());
+                            }
+                            be.wasm_intrinsic_call(&mut b, "__wasm_context_set_rip", &bits_args);
+                            b.ins().iconst(types::I64, 0)
+                        }
+                        b"AiwnWasmYield" => {
+                            if bits_args.len() != 2 {
+                                return Err("AiwnWasmYield expects 2 arguments".into());
+                            }
+                            be.wasm_intrinsic_call(&mut b, "__wasm_yield", &bits_args)
+                        }
+                        _ => unreachable!(),
+                    }
+                } else if be.is_wasm_aot {
+                    let mut callee2 = callee.clone();
+                    let callee_bits = be.ensure_bits(&mut b, &mut callee2);
+                    let argc = CL_FunNodeArity(fnode.misc3 as *mut CHashFun);
+                    let mut pass = bits_args;
+                    if argc > 0 && (argc as usize) != n {
+                        if (argc as usize) > pass.len() {
+                            while pass.len() < argc as usize {
+                                pass.push(b.ins().iconst(types::I64, 0));
+                            }
+                        } else {
+                            pass.truncate(argc as usize);
+                        }
+                    }
+                    let f64s = vec![false; pass.len()];
+                    let sig = be.build_sig_ex(&mut b, 0, Some(&f64s), false, true);
+                    be.call_addr(&mut b, callee_bits, &pass, sig)
+                        .unwrap_or_else(|| b.ins().iconst(types::I64, 0))
+                } else if is_cimport {
                     let cname = cstr(CL_GlobalName(fglobal));
                     if let Some(mem) =
                         be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, &flat)
@@ -3737,27 +4045,56 @@ unsafe fn compile_impl(
                 } else {
                     be.label_block(&mut b, dft)
                 };
-                if ty == IC_BOUNDED_SWITCH {
-                    let hi = CL_MiscHi(m);
-                    let outside = b.create_block();
-                    let lok = b.ins().iconst(types::I64, lo);
-                    let hik = b.ins().iconst(types::I64, hi);
-                    let below = b.ins().icmp(IntCC::SignedLessThan, bits, lok);
-                    let above = b.ins().icmp(IntCC::SignedGreaterThan, bits, hik);
-                    let oor = b.ins().bor(below, above);
-                    b.ins().brif(oor, dftblk, &[], outside, &[]);
-                    b.switch_to_block(outside);
+                if (8..=4096).contains(&cnt) {
+                    // The frontend has already materialized the contiguous
+                    // range [lo, hi], including default entries for holes.
+                    // Subtract in i64 and guard the full-width unsigned
+                    // index *before* narrowing: e.g. lo + 2^32 must not
+                    // silently select case zero.
+                    let index = b.ins().iadd_imm_s(bits, lo.wrapping_neg());
+                    let in_range = b.create_block();
+                    let outside = b.ins().icmp_imm_s(
+                        IntCC::UnsignedGreaterThanOrEqual, index, cnt,
+                    );
+                    b.ins().brif(outside, dftblk, &[], in_range, &[]);
+                    b.switch_to_block(in_range);
+                    let mut destinations = Vec::with_capacity(cnt as usize);
+                    for i in 0..cnt {
+                        let target = CL_MiscJmpAt(m, i);
+                        let block = if target.is_null() {
+                            dftblk
+                        } else {
+                            be.label_block(&mut b, target)
+                        };
+                        destinations.push(b.func.dfg.block_call(block, &[]));
+                    }
+                    let default = b.func.dfg.block_call(dftblk, &[]);
+                    let table = b.create_jump_table(JumpTableData::new(default, &destinations));
+                    let index32 = b.ins().ireduce(types::I32, index);
+                    b.ins().br_table(index32, table);
+                } else {
+                    if ty == IC_BOUNDED_SWITCH {
+                        let hi = CL_MiscHi(m);
+                        let outside = b.create_block();
+                        let lok = b.ins().iconst(types::I64, lo);
+                        let hik = b.ins().iconst(types::I64, hi);
+                        let below = b.ins().icmp(IntCC::SignedLessThan, bits, lok);
+                        let above = b.ins().icmp(IntCC::SignedGreaterThan, bits, hik);
+                        let oor = b.ins().bor(below, above);
+                        b.ins().brif(oor, dftblk, &[], outside, &[]);
+                        b.switch_to_block(outside);
+                    }
+                    for i in 0..cnt {
+                        let targetm = CL_MiscJmpAt(m, i);
+                        let target = if targetm.is_null() { dftblk } else { be.label_block(&mut b, targetm) };
+                        let nxt = b.create_block();
+                        let val_i = b.ins().iconst(types::I64, lo + i);
+                        let c = b.ins().icmp(IntCC::Equal, bits, val_i);
+                        b.ins().brif(c, target, &[], nxt, &[]);
+                        b.switch_to_block(nxt);
+                    }
+                    b.ins().jump(dftblk, &[]);
                 }
-                for i in 0..cnt {
-                    let targetm = CL_MiscJmpAt(m, i);
-                    let target = be.label_block(&mut b, targetm);
-                    let nxt = b.create_block();
-                    let val_i = b.ins().iconst(types::I64, lo + i);
-                    let c = b.ins().icmp(IntCC::Equal, bits, val_i);
-                    b.ins().brif(c, target, &[], nxt, &[]);
-                    b.switch_to_block(nxt);
-                }
-                b.ins().jump(dftblk, &[]);
                 terminated = true;
                 pending = None;
             }
@@ -3854,11 +4191,18 @@ unsafe fn compile_impl(
                     return Err("IC_SHORT_ADDR outside AOT".into());
                 }
                 let m = nd.misc() as *mut CCodeMisc;
-                let name: Rc<str> = format!("short{}", be.short_seq).into();
-                be.short_seq += 1;
-                be.short_syms.insert(name.clone(), m);
-                let addr = be.sym_ref(&mut b, &name);
-                stack.push(Val::rvalue(addr, nd.raw, node));
+                if be.is_wasm_aot {
+                    let name = be.wasm_short_symbol(m);
+                    let slot = be.data_symbol(&mut b, &name);
+                    let addr = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
+                    stack.push(Val::rvalue(addr, nd.raw, node));
+                } else {
+                    let name: Rc<str> = format!("short{}", be.short_seq).into();
+                    be.short_seq += 1;
+                    be.short_syms.insert(name.clone(), m);
+                    let addr = be.sym_ref(&mut b, &name);
+                    stack.push(Val::rvalue(addr, nd.raw, node));
+                }
             }
             IC_LOCAL | IC_ARROW | IC_DOT | IC_ARRAY_ACC | IC_PAREN | IC_NAME
             | __IC_STATICS_SIZE => {
@@ -3951,22 +4295,48 @@ unsafe fn compile_impl(
                     // x29/x30 frame chain, just as x86 preserves rbp.
                     #[cfg(target_arch = "aarch64")]
                     let prologue: &[u8] = &[0xfd, 0x7b, 0xbf, 0xa9]; // stp x29,x30,[sp,#-16]!
+                    #[cfg(target_arch = "riscv64")]
+                    let prologue: &[u8] = &[
+                        0x13, 0x01, 0x01, 0xff, // addi sp,sp,-16
+                        0x23, 0x30, 0x81, 0x00, // sd s0,0(sp)
+                        0x23, 0x34, 0x11, 0x00, // sd ra,8(sp)
+                        0x13, 0x04, 0x05, 0x00, // mv s0,a0 (HolyC frame base)
+                    ];
                     #[cfg(target_arch = "x86_64")]
                     let prologue: &[u8] = &[0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5];
+                    #[cfg(target_family = "wasm")]
+                    let prologue: &[u8] = &[];
                     let mut bytes = Vec::with_capacity(body.len() + prologue.len() + 32);
                     bytes.extend_from_slice(prologue);
                     let bytes_before_body = bytes.len();
                     #[cfg(target_arch = "aarch64")]
                     let body_end = body.len(); // HolyC ARM asm ends with its own RET
+                    #[cfg(target_arch = "riscv64")]
+                    let body_end = if body.len() >= 4
+                        && body[body.len() - 4..] == [0x67, 0x80, 0x00, 0x00]
+                    {
+                        body.len() - 4 // drop the assembler's trailing ret
+                    } else {
+                        body.len()
+                    };
                     #[cfg(target_arch = "x86_64")]
                     let body_end = if body.last() == Some(&0xc3) {
                         body.len() - 1
                     } else {
                         body.len()
                     };
+                    #[cfg(target_family = "wasm")]
+                    let body_end = body.len();
                     bytes.extend_from_slice(&body[..body_end]);
                     #[cfg(target_arch = "aarch64")]
                     bytes.extend_from_slice(&[0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6]);
+                    #[cfg(target_arch = "riscv64")]
+                    bytes.extend_from_slice(&[
+                        0x03, 0x34, 0x01, 0x00, // ld s0,0(sp)
+                        0x83, 0x30, 0x81, 0x00, // ld ra,8(sp)
+                        0x13, 0x01, 0x01, 0x01, // addi sp,sp,16
+                        0x67, 0x80, 0x00, 0x00, // ret
+                    ]);
                     #[cfg(target_arch = "x86_64")]
                     {
                         bytes.push(0x5d); // POP RBP
@@ -3995,9 +4365,16 @@ unsafe fn compile_impl(
                     let data_idx = be.data.len();
                     let name = be.add_data(bytes, 16, None);
                     be.asm_relocs.push((data_idx, relocs));
-                    let sig = be.build_sig(&mut b, 0, Some(&[true]), false);
+                    // RV64 passes the raw frame pointer in a0; x86/AArch64
+                    // retain their historical F64-bit argument wrapper.
+                    let wrapper_f64 = !cfg!(target_arch = "riscv64");
+                    let sig = be.build_sig(&mut b, 0, Some(&[wrapper_f64]), false);
                     let fref = direct_ref(&mut b, &name, sig);
-                    let frame_bits = be.to_f64(&mut b, be.frame_base);
+                    let frame_bits = if wrapper_f64 {
+                        be.to_f64(&mut b, be.frame_base)
+                    } else {
+                        be.frame_base
+                    };
                     b.ins().call(fref, &[frame_bits]);
                 }
             }
@@ -4063,6 +4440,52 @@ unsafe fn compile_impl(
     } else {
         (dbg_min as u32, dbg_max as u32)
     };
+    // Export one selected interactive function for Wasm lowering experiments.
+    // The native executable still installs native code for all functions.
+    match wasm_export_request() {
+        Some(WasmExportRequest::Function { name, path, runtime })
+            if !aot && display_name == *name =>
+        {
+            let result = wasm_export::export(&ctx.func, &*isa, *runtime)
+                .and_then(|bytes| std::fs::write(path, bytes).map_err(|error| error.to_string()));
+            match result {
+                Ok(()) => eprintln!("Cranelift WASM exported {name}"),
+                Err(error) => eprintln!("Cranelift WASM export rejected {name}: {error}"),
+            }
+        }
+        Some(WasmExportRequest::AuditAot) if aot => {
+            // Audit the real stock AOT input without altering its output.
+            match wasm_export::export(&ctx.func, &*isa, true) {
+                Ok(_) => eprintln!("CL_WASM_AOT\tEMITTED\t{display_name}"),
+                Err(error) => eprintln!("CL_WASM_AOT\tREJECT\t{display_name}\t{error}"),
+            }
+        }
+        _ => {}
+    }
+    if is_wasm_aot {
+        return wasm_export::compile_aot_bundle_func(
+            &ctx.func,
+            &*isa,
+            &be.data,
+            &be.data_by_name,
+            &be.wasm_short_slots,
+            &be.jmp_tables,
+            &display_name,
+            unsafe { CL_AotFunName(cc) },
+            res_sz,
+        );
+    }
+    #[cfg(target_family = "wasm")]
+    return wasm_export::compile_wasm_jit_func(
+        &ctx.func,
+        &*isa,
+        &be.data,
+        &be.data_by_name,
+        &be.jmp_tables,
+        &display_name,
+        res_sz,
+    );
+    #[allow(unreachable_code)]
     let compiled = ctx.compile(&*isa, &mut *ctrl_plane);
     let code = match compiled {
         Ok(c) => c,
@@ -4354,8 +4777,8 @@ unsafe fn compile_impl(
             }
         }
     }
-    // Jump tables are dead data for Cranelift (switches use compare chains),
-    // but the HolyC AOT builder expects the misc to be finalized.
+    // Cranelift emits its own relative jump tables in the code buffer. The
+    // HolyC AOT writer still expects its separate misc table to be finalized.
     for (m, name, _cnt) in be.jmp_tables.iter() {
         let idx = *be.data_by_name.get(name).unwrap();
         let addr = unsafe { wp.add(offsets[idx]) } as *mut c_void;

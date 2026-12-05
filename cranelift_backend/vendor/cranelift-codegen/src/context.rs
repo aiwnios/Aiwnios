@@ -258,7 +258,9 @@ impl Context {
         for rel in &relocs {
             let name = match &rel.target {
                 RelocTarget::ExternalName(n) => n,
-                _ => return Err(String::from("finalize_relocs: non-external target")),
+                // RISC-V PCREL_LO12 records name the AUIPC label.  The paired
+                // external HI20/CALL relocation below patches both words.
+                _ => continue,
             };
             let target = match resolve(name) {
                 Some(ResolvedReloc::Absolute(a)) => a as i64,
@@ -289,6 +291,20 @@ impl Context {
                         return Err(String::from("finalize_relocs: bad X86CallPCRel4 site"));
                     }
                     data[at..at + 4].copy_from_slice(&((s + a - p) as i32).to_le_bytes());
+                }
+                Reloc::RiscvCallPlt | Reloc::RiscvPCRelHi20 | Reloc::RiscvGotHi20 => {
+                    if at + 8 > data.len() {
+                        return Err(String::from("finalize_relocs: RISC-V pair out of bounds"));
+                    }
+                    let delta = s + a - p;
+                    let hi = (delta + 0x800) >> 12;
+                    let lo = delta - (hi << 12);
+                    let hi_word = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                    let lo_word = u32::from_le_bytes(data[at + 4..at + 8].try_into().unwrap());
+                    let hi_word = (hi_word & 0xfff) | ((hi as u32) << 12);
+                    let lo_word = (lo_word & 0x000f_ffff) | (((lo as u32) & 0xfff) << 20);
+                    data[at..at + 4].copy_from_slice(&hi_word.to_le_bytes());
+                    data[at + 4..at + 8].copy_from_slice(&lo_word.to_le_bytes());
                 }
                 other => return Err(alloc::format!("finalize_relocs: unsupported kind {:?}", other)),
             }

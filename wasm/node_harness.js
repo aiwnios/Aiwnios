@@ -12,6 +12,8 @@
  *     --wait <sec>       Seconds to run after command is queued (default: 5)
  *     --timeout <sec>    Hard wall-clock timeout in seconds (default: 30)
  *     --png <file>       Dump final 640x480 RGBA canvas framebuffer to PNG
+ *     --min-frames <n>  Fail unless the canvas receives at least n frames
+ *     --rgb <file>       Dump final canvas as packed RGB8 (no image codec)
  *     --mount <h:v>      Mount host file <h> at virtual path <v> before boot
  *     --expect-file <v:s> Assert virtual file <v> contains substring <s> at end
  *     --threads <0|1>    Enable/disable pthreads (default: 1)
@@ -19,6 +21,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const zlib = require('zlib');
@@ -33,6 +36,8 @@ let keyDelaySec = 1.5;
 let waitSec = 5.0;
 let timeoutSec = 30.0;
 let pngPath = null;
+let minFrames = 0;
+let rgbPath = null;
 let mounts = [];
 let expectFiles = [];
 let threadsEnabled = true;
@@ -47,6 +52,8 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--wait' && i + 1 < args.length) waitSec = parseFloat(args[++i]);
   else if (a === '--timeout' && i + 1 < args.length) timeoutSec = parseFloat(args[++i]);
   else if (a === '--png' && i + 1 < args.length) pngPath = path.resolve(args[++i]);
+  else if (a === '--min-frames' && i + 1 < args.length) minFrames = Number(args[++i]);
+  else if (a === '--rgb' && i + 1 < args.length) rgbPath = path.resolve(args[++i]);
   else if (a === '--mount' && i + 1 < args.length) mounts.push(args[++i]);
   else if (a === '--expect-file' && i + 1 < args.length) expectFiles.push(args[++i]);
   else if (a === '--threads' && i + 1 < args.length) threadsEnabled = args[++i] !== '0';
@@ -55,6 +62,11 @@ for (let i = 0; i < args.length; i++) {
     console.error('Unknown arg:', a);
     process.exit(2);
   }
+}
+
+if (!Number.isSafeInteger(minFrames) || minFrames < 0) {
+  console.error('--min-frames must be a nonnegative integer');
+  process.exit(2);
 }
 
 const t0 = performance.now();
@@ -238,7 +250,7 @@ const win = makeEventTarget({
   location: { href: 'http://localhost/', search: threadsEnabled ? '' : '?threads=0' },
   navigator: {
     userAgent: 'NodeHarness',
-    hardwareConcurrency: 2,
+    hardwareConcurrency: Math.max(1, Math.min(128, os.cpus().length || 2)),
     getGamepads: () => [],
     userActivation: { isActive: true, hasBeenActive: true },
   },
@@ -383,12 +395,25 @@ function finish(reason) {
     }
   }
   const stats = summarizeFramebuffer();
+  if (reason === 'timeout')
+    fatalErrors.push('Hard timeout expired');
+  if (stats.frames < minFrames)
+    fatalErrors.push(`Expected at least ${minFrames} rendered frames; got ${stats.frames}`);
   if (fatalErrors.length)
     console.error(`[${ts()}] FATALS:\n  ` + fatalErrors.join('\n  '));
   console.log(`[${ts()}] DONE (${reason}) frames=${stats.frames} colors=${stats.uniqueColors} nonWhite=${stats.nonWhitePixels}/${stats.totalPixels} fatals=${fatalErrors.length}`);
   if (pngPath) {
     writePng(pngPath, canvasW, canvasH, fb);
     console.log(`[${ts()}] PNG written: ${pngPath}`);
+  }
+  if (rgbPath) {
+    const rgb = Buffer.alloc(canvasW * canvasH * 3);
+    for (let src = 0, dst = 0; src < fb.length; src += 4, dst += 3) {
+      rgb[dst] = fb[src];
+      rgb[dst + 1] = fb[src + 1];
+      rgb[dst + 2] = fb[src + 2];
+    }
+    fs.writeFileSync(rgbPath, rgb);
   }
   process.exit(fatalErrors.length ? 1 : 0);
 }
@@ -467,6 +492,14 @@ function scheduleKeysAndFinish() {
       });
       setTimeout(() => finish('wait-complete'), keysList.length * 400 + waitSec * 1000);
     }, keyDelaySec * 1000);
+  } else if (!cmd && minFrames) {
+    // Emscripten becoming ready does not mean the HolyC desktop has started.
+    // Wait for actual presentation, with the hard timeout still in force.
+    const waitForFrames = () => {
+      if (putImageDataCount >= minFrames) finish('wait-complete');
+      else setTimeout(waitForFrames, 50);
+    };
+    setTimeout(waitForFrames, waitSec * 1000);
   } else {
     setTimeout(() => finish('wait-complete'), waitSec * 1000);
   }

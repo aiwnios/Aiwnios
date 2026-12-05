@@ -5,7 +5,19 @@
 <title>Aiwnios</title>
 </head>
 <body>
-<canvas id="canvas" width="640" height="480"></canvas>
+<div id="toolbar" style="margin-bottom:6px;display:flex;gap:8px;align-items:center;font-family:sans-serif;font-size:13px;">
+  <button id="btn-export-disk" type="button" disabled>Export Disk (.pack.gz)</button>
+  <button id="btn-import-disk" type="button" disabled>Import Disk…</button>
+  <input id="file-import-disk" type="file" accept=".gz,.pack" style="display:none">
+  <button id="btn-sync-clip" type="button" disabled>Paste Clipboard</button>
+  <button id="btn-copy-clip" type="button" disabled>Copy Guest Clipboard</button>
+</div>
+<form id="clip-fallback" hidden>
+  <label for="clip-text">Paste or type text to send to Aiwnios</label>
+  <textarea id="clip-text" rows="2"></textarea>
+  <button type="submit">Paste into Aiwnios</button>
+</form>
+<canvas tabindex="0" id="canvas" width="640" height="480"></canvas>
 <pre id="out" role="status">Loading Aiwnios…</pre>
 <script src="features_data.js"></script>
 <script>
@@ -41,6 +53,12 @@ async function readFile(name) {
 async function gunzipBytes(bytes) {
   const ds = new DecompressionStream('gzip');
   const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function gzipBytes(bytes) {
+  const cs = new CompressionStream('gzip');
+  const stream = new Blob([bytes]).stream().pipeThrough(cs);
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
@@ -114,6 +132,82 @@ async function start() {
       output.textContent = 'HCRT2.BIN=' + image.length + ' bytes';
     }],
     onRuntimeInitialized: function() {
+      const btnExport = document.getElementById('btn-export-disk');
+      const btnImport = document.getElementById('btn-import-disk');
+      const fileImport = document.getElementById('file-import-disk');
+      const btnClip = document.getElementById('btn-sync-clip');
+      const btnCopy = document.getElementById('btn-copy-clip');
+      const clipForm = document.getElementById('clip-fallback');
+      const clipText = document.getElementById('clip-text');
+      const focusGuest = () => Module.canvas.focus();
+      const sendPaste = () => {
+        clipForm.hidden = true;
+        clipText.value = '';
+        focusGuest();
+        Module._AiwnWasmQueuePaste();
+      };
+      btnExport.disabled = false;
+      btnImport.disabled = false;
+      btnClip.disabled = false;
+      btnCopy.disabled = false;
+      btnExport.addEventListener('click', async () => {
+        try {
+          output.textContent = 'Exporting disk image…';
+          const {bytes, files} = Module.aiwnExportDiskPack();
+          const gz = await gzipBytes(bytes);
+          const url = URL.createObjectURL(new Blob([gz], {type: 'application/gzip'}));
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'aiwnios-disk.pack.gz';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          output.textContent = 'Exported ' + files + ' files (' +
+              (gz.byteLength / 1048576).toFixed(2) + ' MiB gzipped)';
+        } catch (e) { reportError(e); }
+      });
+      btnImport.addEventListener('click', () => fileImport.click());
+      fileImport.addEventListener('change', async () => {
+        const f = fileImport.files && fileImport.files[0];
+        fileImport.value = '';
+        if (!f) return;
+        try {
+          output.textContent = 'Importing ' + f.name + '…';
+          let raw = new Uint8Array(await f.arrayBuffer());
+          if (raw.byteLength >= 2 && raw[0] === 0x1f && raw[1] === 0x8b)
+            raw = await gunzipBytes(raw);
+          const count = Module.aiwnImportDiskPack(raw);
+          output.textContent = 'Imported ' + count + ' files from ' + f.name;
+        } catch (e) { reportError(e); }
+      });
+      btnClip.addEventListener('click', () => {
+        // A real paste into an editable field works without asking the site
+        // for persistent clipboard-read permission.
+        clipForm.hidden = !clipForm.hidden;
+        if (!clipForm.hidden) clipText.focus();
+        else focusGuest();
+      });
+      clipForm.addEventListener('keydown', e => e.stopPropagation());
+      clipForm.addEventListener('keyup', e => e.stopPropagation());
+      clipForm.addEventListener('submit', e => {
+        e.preventDefault();
+        Module.aiwnClipboardText = clipText.value;
+        sendPaste();
+      });
+      btnCopy.addEventListener('click', async () => {
+        const text = Module.aiwnClipboardText;
+        if (typeof text !== 'string') {
+          output.textContent = 'Nothing copied in Aiwnios yet';
+          return;
+        }
+        try {
+          await navigator.clipboard.writeText(text);
+          output.textContent = 'Copied Aiwnios clipboard';
+        } catch (e) {
+          output.textContent = 'Browser did not allow clipboard write';
+        } finally {
+          focusGuest();
+        }
+      });
       const command = new URLSearchParams(location.search).get('c');
       if (command) setTimeout(() => runUrlCommand(command).catch(reportError), 0);
     },

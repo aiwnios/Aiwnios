@@ -1,6 +1,11 @@
 ;; Instruction formats.
+(type AsmBytes extern (enum))
+
 (type MInst
   (enum
+    ;; Aiwnios fork: raw HolyC inline assembly, optionally clobbering a0.
+    (RawAsmBytes (data AsmBytes)
+                 (clobber_a0 u8))
     ;; A no-op of zero size.
     (Nop0)
     (Nop4)
@@ -174,6 +179,11 @@
     (MovFromPReg
       (rd WritableReg)
       (rm PReg))
+
+    ;; Aiwnios fork: move a virtual GPR to a physical pinned GPR.
+    (MovToPReg
+      (rd PReg)
+      (rm Reg))
 
     (Fence
       (pred FenceReq)
@@ -3203,6 +3213,17 @@
   (let ((rd WritableXReg (temp_writable_xreg))
         (_ Unit (emit (MInst.MovFromPReg rd rm))))
     rd))
+
+;; Aiwnios fork: indexed physical GPR access for explicit `reg Rn` vars.
+(decl gen_mov_to_preg (PReg Reg) SideEffectNoResult)
+(rule (gen_mov_to_preg rd rm)
+      (SideEffectNoResult.Inst (MInst.MovToPReg rd rm)))
+(decl preg_from_imm64 (Imm64) PReg)
+(extern constructor preg_from_imm64 preg_from_imm64)
+(decl preg_from_u8 (u8) PReg)
+(extern constructor preg_from_u8 preg_from_u8)
+(decl pinned_reg () PReg)
+(extern constructor pinned_reg pinned_reg)
 
 (decl fp_reg () PReg)
 (extern constructor fp_reg fp_reg)

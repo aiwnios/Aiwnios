@@ -121,6 +121,18 @@ pub(crate) fn define() -> SettingGroup {
         "",
         0,
     );
+    settings.add_num(
+        "pinned_gpr_16_23",
+        "Bitmask of pinned GPRs 16..23 (Aiwnios RV64 register variables).",
+        "",
+        0,
+    );
+    settings.add_num(
+        "pinned_gpr_24_31",
+        "Bitmask of pinned GPRs 24..31 (Aiwnios RV64 register variables).",
+        "",
+        0,
+    );
 
     settings.add_bool(
         "enable_pinned_reg",

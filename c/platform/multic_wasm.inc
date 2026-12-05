@@ -3,10 +3,22 @@
 #  include <time.h>
 int64_t mp_cnt();
 CHashTable *glbl_table;
-/* TempleOS core 0 stays on the main UI thread; core 1 is a real pthread.
+/* TempleOS core 0 stays on the main UI thread; cores 1..mp_cnt()-1 are real
+ * Emscripten pthreads sized to the host PC's logical core count.
  * The clock pthread is detached and invisible to HolyC. */
 int64_t mp_cnt() {
-  return AiwnWasmThreadsEnabled() ? AIWN_WASM_CORE_COUNT : 1;
+  if (!AiwnWasmThreadsEnabled())
+    return 1;
+  static int64_t cached = 0;
+  if (!cached) {
+    int64_t n = AiwnWasmHostCores();
+    if (n < 1)
+      n = 1;
+    if (n > AIWN_WASM_MAX_CORES)
+      n = AIWN_WASM_MAX_CORES;
+    cached = n;
+  }
+  return cached;
 }
 void MPSetProfilerInt(void *fp, int c, int64_t feq) {
   (void)fp, (void)c, (void)feq;
@@ -51,7 +63,7 @@ static void *aiwn_core_thread(void *p) {
   return NULL;
 }
 void SpawnCore(void *fp, void *gs, int64_t core) {
-  if (core <= 0 || core >= AIWN_WASM_CORE_COUNT) {
+  if (core <= 0 || core >= mp_cnt()) {
     /* Core 0: Boot()/UI stays on the main thread, as on native. */
     SetHolyGs(gs);
     FFI_CALL_TOS_0(fp);
@@ -67,9 +79,8 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   if (!pair)
     return;
   pair->fp = fp, pair->gs = gs, pair->core = core;
-  /* Fs is TLS: hand the worker the boot task that was current here, instead
-   * of looking it up with the C symbol table from a second wasm instance
-   * (that Abseil map is not safe to read concurrently with the main boot). */
+  /* InitCPUs installs the new core's private HolyC task around SpawnCore.
+   * Capture it here; the worker must never use Adam's live continuation. */
   pair->fs = GetHolyFs();
   pthread_t tid;
   /* The seth task will set this too, but publishing it here keeps any

@@ -589,8 +589,16 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
   m->addr = e;
   if (m->patch_addr)
     *m->patch_addr = e;
-  if (is_aot)
+  if (is_aot) {
+#if AIWN_ARCH_RISCV64
+    // AIWN: register the slot with the AOT writer directly.  The HolyC misc
+    // ref walk does not see every reloc misc (some live in nested compile
+    // contexts), which left GOT slots holding stale compile-time addresses.
+    if (m->str && *m->str)
+      CL_AotAsmRelocAdd(exec_slot, m->str, 0, 11 /* IET_IMM_I64 */, 8);
+#endif
     return; // the HCRT module loader fills this slot in
+  }
   imp = A_CALLOC(sizeof(CHashImport), NULL);
   // AIWN: m->addr / the IET patch table carry the EXEC address; SysSymImportsResolve
   // writes through ->address, which must be the RW alias on OpenBSD/NetBSD.
@@ -693,6 +701,9 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
   if (!exec)
     return NULL;
+#if defined(__APPLE__)
+  int old = SetWriteNP(0);
+#endif
   uint8_t *base = (uint8_t *)CL_CodeWritePtr(exec);
   memset(base, 0, total);
   uint32_t *q = (uint32_t *)(void *)base;
@@ -717,8 +728,87 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   // AIWN: invalidate the EXEC alias: on OpenBSD/NetBSD the RW alias used for
   // emission is a different virtual address from the one the CPU fetches.
   AIWN_CLEAR_CACHE(exec, (char *)exec + total);
+#if defined(__APPLE__)
+  SetWriteNP(old);
+#endif
   if (getenv("AIWN_A64_FAULT"))
     fprintf(stderr, "AIWN_FFI_THUNK fptr=%p arity=%d at=%p\n", fptr, n, exec);
+  return exec;
+}
+#elif AIWN_ARCH_RISCV64
+// ---- RISC-V SysV C-import thunk --------------------------------------------
+//
+// AOT HolyC code calls a C import with a0-a7 holding integer arguments and
+// fa0-fa7 holding doubles.  The thunk is the ADDRESS in the reloc slot, so it
+// must pack a0-a7 into the int64_t[] the STK_* wrapper expects and call
+// CL_FFI_Dispatch(fptr, nargs, args) with the psABI argument registers.  The
+// result is dual-published in a0 and fa0.  s0 (x8) is the frame pointer that
+// Caller()/Misc_Caller walk, so establish it before the dispatch call.
+static void rv_put32(uint32_t **q, uint32_t w) {
+  *(*q)++ = w;
+}
+static void rv_movi64(uint32_t **q, unsigned rd, uint64_t v) {
+  // Full 64-bit materialization; JIT/AOT code-heap addresses are far above
+  // the signed 32-bit range.  t1 (x6) is caller-saved and not an argument.
+  uint32_t lo2 = (uint32_t) v, hi2 = (uint32_t) (v >> 32);
+  uint32_t hi20lo = (lo2 + 0x800u) >> 12;
+  uint32_t hi20hi = (hi2 + 0x800u) >> 12;
+  int32_t lo12lo = (int32_t) lo2 - ((int32_t) hi20lo << 12);
+  int32_t lo12hi = (int32_t) hi2 - ((int32_t) hi20hi << 12);
+  rv_put32(q, (hi20lo << 12) | (rd << 7) | 0x37);              /* lui rd,hi */
+  rv_put32(q, ((uint32_t)lo12lo << 20) | (rd << 15) | (rd << 7) | 0x13); /* addi */
+  rv_put32(q, (hi20hi << 12) | (6u << 7) | 0x37);              /* lui t1,hi */
+  rv_put32(q, ((uint32_t)lo12hi << 20) | (6u << 15) | (6u << 7) | 0x13); /* addi */
+  rv_put32(q, (32u << 20) | (1u << 12) | (6u << 15) | (6u << 7) | 0x13); /* slli t1,t1,32 */
+  rv_put32(q, (6u << 20) | (rd << 15) | (rd << 7) | 0x33);     /* add rd,rd,t1 */
+}
+void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  int n = (int) arity;
+  if (n < 0)
+    n = 0;
+  if (n > 8)
+    n = 8; // RISC-V SysV has eight integer argument registers
+  int frame = (8 * n + 15) & ~15;
+  if (frame < 16)
+    frame = 16;
+  // Worst case: 3 prologue + sub + 8 stores + 2 fptr movi + 1 argc + 1 args
+  // + 3 dispatch movi + jalr + fmv + 5 epilogue = ~31 words.  Round up so NOP
+  // padding can never run into the next code-heap allocation.
+  size_t total = 192;
+  void *exec = CL_CodeAlloc(heap, (int64_t) total);
+  if (!exec)
+    return NULL;
+  uint8_t *base = (uint8_t *) CL_CodeWritePtr(exec);
+  memset(base, 0, total);
+  uint32_t *q = (uint32_t *)(void *) base;
+  rv_put32(&q, 0xff010113u); // addi sp,sp,-16
+  rv_put32(&q, 0x00813023u); // sd s0,0(sp)
+  rv_put32(&q, 0x00113423u); // sd ra,8(sp)
+  rv_put32(&q, 0x00010413u); // mv s0,sp   (addi s0,sp,0)
+  rv_put32(&q, 0x00010113u | ((uint32_t)(-frame) << 20)); // addi sp,sp,-frame
+  for (int i = 0; i < n; i++) {
+    uint32_t off = (uint32_t)(8 * i);
+    // S-type immediates are split: imm[4:0] at bits 11:7 and imm[11:5]
+    // at bits 31:25.  Folding the whole byte offset into bits 11:7 worked
+    // only for a0-a3; a4's offset 32 changed funct3 and was never stored.
+    rv_put32(&q, ((off & 0xfe0u) << 20) | ((uint32_t)(10 + i) << 20) |
+                     (2u << 15) | (3u << 12) | ((off & 0x1fu) << 7) | 0x23);
+  } // sd aI,8*I(sp)
+  rv_movi64(&q, 10, (uint64_t)(uintptr_t) fptr); // a0 = fptr
+  rv_put32(&q, ((uint32_t)n << 20) | (11u << 7) | 0x13); // addi a1,zero,n
+  rv_put32(&q, 0x00010613u); // mv a2,sp   (addi a2,sp,0)
+  rv_movi64(&q, 5, (uint64_t)(uintptr_t) &CL_FFI_Dispatch); // t0 = dispatch
+  rv_put32(&q, 0x000280e7u); // jalr ra,0(t0)
+  // AIWN: funct7 occupies bits 31:25, so 0x79 must be shifted by 25.
+  rv_put32(&q, (0x79u << 25) | (10u << 15) | (10u << 7) | 0x53); // fmv.d.x fa0,a0
+  rv_put32(&q, 0x00010113u | ((uint32_t)frame << 20)); // addi sp,sp,frame
+  rv_put32(&q, 0x00013403u); // ld s0,0(sp)
+  rv_put32(&q, 0x00813083u); // ld ra,8(sp) (funct3=3, rd=ra)
+  rv_put32(&q, 0x01010113u); // addi sp,sp,16
+  rv_put32(&q, 0x00008067u); // ret
+  while ((uint8_t *)q - base < (ptrdiff_t)total)
+    rv_put32(&q, 0x00000013u); // nop padding
+  __builtin___clear_cache(base, base + total);
   return exec;
 }
 #else

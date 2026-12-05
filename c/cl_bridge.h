@@ -26,6 +26,8 @@ typedef struct CHashFun CHashFun;
 // WASM forward calls use linear-memory slots filled with table indices, not
 // native short-ref sites whose m->addr was preset to a label.
 void CL_FinalizeShortReloc(struct CCodeMisc *m, void *exec_slot);
+// The WASM emitter reads the addend from the HolyC-only relocation tail.
+int64_t CL_RelocAddend(struct CCodeMisc *m);
 
 // AOT asm reloc side-table accessors (Rust calls Add/Clear from generated
 // header).

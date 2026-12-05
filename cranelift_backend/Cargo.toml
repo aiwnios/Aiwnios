@@ -6,14 +6,20 @@ edition = "2024"
 [lib]
 crate-type = ["staticlib"]
 
+[features]
+wasm-hcrt = []
+
 [dependencies]
-cranelift-codegen = "0.137.3"
+cranelift-codegen = { version = "0.137.3", default-features = false, features = ["std", "x86"] }
 cranelift-control = "0.137.3"
 cranelift-frontend = "0.137.3"
-cranelift-native = "0.137.3"
 hashbrown = "0.17.1"
 rustc-hash = "2.1.3"
-mimalloc = { version = "0.1.52", "features" = ["override"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+cranelift-codegen = "0.137.3"
+cranelift-native = "0.137.3"
+mimalloc = { version = "0.1.52", features = ["override"] }
 
 [build-dependencies]
 cbindgen = { version = "=0.29.4", default-features = false }

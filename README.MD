@@ -1,17 +1,18 @@
 
 # Welcome to Aiwnios
 
-This is a HolyC Compiler/Runtime written for 64bit x86, aarch64 (includes ***MacOS***) ,RISC-V
-machines,and WebAssembly,although other architectures are planned for the future. This project is largely complete (aside from adding support for other architectures) so stay tuned.
+Aiwnios is a HolyC compiler and runtime. This branch uses MIR by default
+and retains Cranelift for supported native builds.
 
-## Support table
+## Support on this branch
 
-| Architecture | OS |
-|--|--|
-| x86_64 | Windows, Linux and FreeBSD |
-| aarch64 | Linux, FreeBSD and ***MacOS*** |
-| rv64 (RISC-V 64) | Linux |
-| wasm | On the internet(slow) |
+| Architecture | Target | Status |
+|--|--|--|
+| x86_64 | Linux, Windows, FreeBSD | Build targets; Linux and Win64 native regressions verified (Win64 under Wine) |
+| aarch64 | Linux, FreeBSD | Build targets; Linux headless Talons verified under qemu-user |
+| aarch64 | macOS (Apple Silicon) | MIR build cross-linked; native bootstrap and runtime not yet verified |
+| riscv64 | Linux | MIR and Cranelift (RV64GC / LP64D), both verified under qemu-user |
+| wasm64 | Web browser | MIR WebAssembly build |
 
 ## Screenshot
 <div align="center">
@@ -22,9 +23,7 @@ machines,and WebAssembly,although other architectures are planned for the future
 
 ### FreeBSD/Linux
 
-I develop on a lot of computers. For ARM I use an Apple M1 MacBook(MacOS x Asahi Linux). For RISC-V I use a [LicheePi4](https://wiki.sipeed.com/hardware/en/lichee/th1520/lpi4a/2_unbox.html). Make sure you buy one Trump imposes tariffs on sexy RISCV machines(I also test on a [StarFive VisionFive 2](https://www.starfivetech.com/en/site/boards)). For X86_64 I use alot of old and new machines.
-
-To build Aiwnios, you will need a C compiler, SDL2 development libraries and headers, and cmake. Link-time optimisation is on by default for every compiled target (`-DAIWN_LTO=OFF` disables it). GCC needs its LTO plugin; Clang needs LLD or mold (and uses full LTO). MSVC is not supported -- use clang-cl.
+To build Aiwnios, you will need a C/C++ toolchain, SDL2 development libraries and headers, and CMake. Link-time optimisation is on by default for every compiled target (`-DAIWN_LTO=OFF` disables it). GCC needs its LTO plugin; Clang needs LLD or mold (and uses full LTO). MSVC is not supported -- use clang-cl.
 
 Build with the following after cloning:
 
@@ -113,58 +112,107 @@ wine aiwnios.exe -b                          # regenerate HCRT2.BIN with Win64 A
 wine aiwnios.exe -c tests/t/t01_arith.HC     # JIT smoke test
 ```
 
-### MacOS
+### macOS (Apple Silicon)
 
-Your on your own. Use homebrew to install packages, rest is same as FreeBSD
-
-### Web Assembly
-
-  First build a valid (bytecode) HCRT2.BIN by doing this.
-```sh
-mkdir bytecode
-cd bytecode
-cmake -DUSE_BYTECODE=on ..
-make -j8
-```
-  Now you will need to make a `wasmStage` directory with your files in it.
+Use a native arm64 shell with Xcode Command Line Tools and Homebrew's CMake
+and SDL2. Build the MIR runtime, then bootstrap a fresh image on the Mac.
+Do not reuse a Linux/AArch64 `HCRT2.BIN`: the Apple build keeps mutable
+globals off the JIT pages.
 
 ```sh
-mkdir wasmStage
-cp HCRT2.BIN wasmStage
-cp HCRT2.DBG.Z wasmStage
-cp PersonalMenu.DD wasmStage
-cp -r Src wasmStage/Src
-cp -r Doc wasmStage/Doc
-cp -r Demo wasmStage/Demo
-cp -r Apps wasmStage/Apps
+brew install cmake sdl2
+build="$PWD/build-macos"
+cmake -S . -B "$build" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DAIWN_BACKEND=MIR -DAIWN_SKIP_BOOTSTRAP=ON \
+  -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$build" \
+  -DCMAKE_PREFIX_PATH="$(brew --prefix sdl2)"
+cmake --build "$build" --target aiwnios --parallel
+bin="$build/aiwnios.app/Contents/MacOS/aiwnios"
+stage=$(mktemp -d)
+cp -R Src "$stage/"
+ln -s "$PWD/God" "$stage/God"
+(cd "$stage" && "$bin" -db)                    # expect Errs:0
+cat > "$stage/smoke.HC" <<'EOF'
+I64 G=40;
+I64 Count() { static I64 n; n++; return G+n; }
+I64 first=Count(), second=Count();
+"JIT_WX:%d,%d\n", first, second;
+ExitAiwnios;
+EOF
+"$bin" -dFc -t "$stage" smoke.HC               # expect JIT_WX:41,42
 ```
 
- **You might want to compress the Src/Demo/Doc/Apps** directories before the next step.(Dont compress HCRT2.BIN).
+The arm64 Mach-O build was cross-linked on Linux against macOS SDK 14.5 and
+SDL2 2.32.10. A native Mac is required to verify bootstrap, JIT execution,
+and the SDL window; a successful cross-link does not verify those.
 
-	
-```
-./aiwnios -c 
-	Del("wasmStage/Src/ACDefs.DATA");
-	Del("wasmStage/Src/ACWords.DATA");
-	Zip("wasmStage/Src");
-	Zip("wasmStage/Demo");
-	Zip("wasmStage/Doc");
-	Zip("wasmStage/Apps");
-	Exit;
-```
+### Native regression tests
 
-
-  Now build wasmAiwnios (you will need emscripten).
+From the repository root:
 
 ```sh
-mkdir wasmAiwn
-cd wasmAiwn
-# Activate emscripten SDK or something before this
-emcmake cmake -DUSE_BYTECODE=on ..
-emmake make
-cd ..
-emrun ./aiwnios.html
+./scripts/test-native.sh                    # clean MIR bootstrap, arithmetic JIT, multicore
+./scripts/test-native.sh --talons           # SDL dummy-driver gameplay, no display or PNGs
+./scripts/test-native.sh --talons-self-test # additionally check injected failure detection
+./scripts/test-native.sh --workloads        # exact SDL pixels, editor, stock demos, utilities
+./scripts/test-wasm.sh workloads            # same pixel oracle on Node canvas
 ```
+
+The Talons regression checks rapid roll and pitch, consumed key messages,
+completed frames, changing terrain pixels, Enter restart, and Escape.
+It does not test physical keyboard mapping. For an existing target build,
+including qemu-user and Wine invocations, see [tests/README.md](tests/README.md).
+
+### Linux RISC-V cross-build (MIR or Cranelift + qemu-user)
+
+The RV64 changes from `riscvport/head` and `riscv-cl/head` in the project
+archive are integrated into this branch, including the follow-up AOT
+relocation fix. The backends are the existing MIR and Cranelift generators.
+
+Install a `riscv64-linux-gnu` C/C++ toolchain, qemu-user and RV64 SDL2.
+Point CMake at the target SDL2 config and QEMU at the guest userspace:
+
+```sh
+SDL2_DIR=/path/to/rv64/lib/cmake/SDL2 \
+QEMU_LD_PREFIX=/path/to/rv64/sysroot \
+  ./scripts/test-riscv64.sh --backend MIR --talons
+```
+
+For Cranelift, first install the Rust target with
+`rustup target add riscv64gc-unknown-linux-gnu` using the pinned toolchain,
+then run the same command with `--backend CRANELIFT`. The two backends use
+separate default build directories.
+
+The script compiles this checkout, generates two fresh RV64 kernel images,
+checks mixed and stack-passed arguments, inline assembly, AOT loading,
+narrow and multicore atomics, and optionally runs the headless Talons suite. It prints
+the log directory. On Debian with the guest libraries installed alongside
+the host libraries, use `QEMU_LD_PREFIX=/` and
+`RV64_GUEST_LIBS=/usr/lib/riscv64-linux-gnu:/lib/riscv64-linux-gnu`.
+Do not reuse HCRT2.BIN from another architecture or checkout.
+
+### WebAssembly
+
+Build with a native C/C++ toolchain, CMake, SDL2 development headers, Python 3,
+and Emscripten 7.0.1 (`scripts/build-wasm.sh` auto-sources `/etc/profile.d/emscripten.sh` if present):
+
+```sh
+./scripts/build-wasm.sh
+./scripts/test-wasm.sh      # Headless 11-case Node.js test suite (no browser needed)
+./scripts/serve-wasm.sh     # Serves http://127.0.0.1:8114/wasm/run.html
+```
+
+Open [the Aiwnios GUI](http://127.0.0.1:8114/wasm/run.html) in a browser with
+memory64, multi-memory, threads, exnref, SIMD, tail calls and JSPI support. The
+server sets COOP and COEP for shared memory, and opts in to Chromium's
+JavaScript self-profiling API for `Prof` and `ProfRep`.
+
+`scripts/build-wasm.sh` builds a slim ~1.7 MB `aiwnios.wasm` runtime, bootstraps
+a single-module `HCRT2.BIN.gz` (~3.8 MB), and packs runtime assets (`Src/`, `Doc/`,
+`Demo/`, `Community/`, `PersonalMenu.DD`) into `assets.pack.gz` (~21 MB). All
+games compile on demand at runtime.
+
+For full developer documentation, scripts, architecture, and roadmap, see **[docs/INDEX.md](docs/INDEX.md)**.
 
 # TUI Mode
 

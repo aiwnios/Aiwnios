@@ -25,8 +25,6 @@ impl LowerBackend for Riscv64Backend {
     }
 
     fn maybe_pinned_reg(&self) -> Option<Reg> {
-        // pinned register is a register that you want put anything in it.
-        // right now riscv64 not support this feature.
-        None
+        Some(regs::pinned_reg())
     }
 }

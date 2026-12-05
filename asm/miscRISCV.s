@@ -45,20 +45,29 @@ LBtc:
   jalr zero,ra
 
 Misc_Caller:
+  # AIWN: frames are laid out by MIR: [fp] = previous fp, [fp+8] = return
+  # address (the same shape as AArch64 x29).  Stock's RISC-V backend used
+  # [fp-16]/[fp-8]; walking that layout here dereferenced -9 and faulted.
   addi sp,sp,-16
   sd fp,(sp)
   sd ra,8(sp)
-  addi fp,sp,16
+  # The JIT frame chain is [fp] = parent, [fp+8] = saved return address.
+  mv fp,sp
   addi t1,a0,0
   addi a0,zero,0
   add t2,fp,zero
 .L_loop:
   beq t2,zero,.L_fail
-  ld a0,-8(t2)
+  ld a0,8(t2)
   beq zero,t1,.L_fin2
 .L_fin:
   addi t1,t1,-1
-  ld t2,-16(t2)
+  ld t3,(t2)
+  # Frames grow downwards: a previous fp that is not strictly greater than
+  # the current one is not a frame (host code may leave s0 with a small
+  # integer under LTO).  Stop instead of dereferencing it.
+  bge t2,t3,.L_fin2
+  mv t2,t3
   j .L_loop
 .L_fin2:
   ld fp,(sp)
@@ -67,7 +76,7 @@ Misc_Caller:
 .L_fail:
   li a0,0
   j .L_fin2
-  
+
 
 Bt:
 #move the pointer down to align to 4 bytes,or else BUS ERROR

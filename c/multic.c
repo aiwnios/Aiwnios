@@ -312,10 +312,9 @@ typedef struct {
 #    include <sys/umtx.h>
 #  elif AIWN_OS_BSD_WX
 #    include <sys/futex.h>
-#  elif defined(__APPLE__)
-#    define PRIVATE 1
-#    include "c/ulock.h" //Not canoical
-#    undef PRIVATE
+#  elif defined(__APPLE__) && defined(__aarch64__)
+#    include <mach/arm/thread_status.h>
+#    include <sys/ucontext.h>
 #  endif
 
 #  ifndef _WIN64
@@ -336,7 +335,9 @@ typedef struct {
   pid_t tid;
 #    endif
 #    ifdef __APPLE__
+  pthread_mutex_t wake_mutex;
   pthread_cond_t wake_cond;
+  bool wake_pending;
 #    endif
 } CCPU;
 

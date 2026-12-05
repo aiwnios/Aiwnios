@@ -503,7 +503,7 @@ char *Load(char *fbuf, int64_t size) {
   CBinFile *bfh;
   CBinFile *bfh_addr;
   CHeapCtrl *hc = HeapCtrlInit(NULL, Fs, 1);
-  SetWriteNP(0);
+  int old = SetWriteNP(0);
   bfh = A_MALLOC(size, hc);
   memcpy(MemGetWritePtr(bfh), fbuf, size); // MemGetWritePtr(obfh) for
 
@@ -517,6 +517,7 @@ char *Load(char *fbuf, int64_t size) {
   module_align = 1 << bfh->module_align_bits;
   if (!module_align /*|| bfh->bin_signature != BIN_SIGNATURE_VAL*/) {
     A_FREE(bfh);
+    SetWriteNP(old);
     throw(READ_NUM("BINM", int32_t));
   }
   bfh_addr = bfh;
@@ -524,6 +525,11 @@ char *Load(char *fbuf, int64_t size) {
 lo_skip:
 #if !defined(__EMSCRIPTEN__)
   LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data, 0);
+#if defined(__APPLE__)
+  // Initializers run during pass 2. Flush their instructions before the
+  // loader switches the MAP_JIT region back to execute mode.
+  AIWN_CLEAR_CACHE((char *)bfh_addr, (char *)bfh_addr + size);
+#endif
   LoadPass2((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data);
   LoadPass3();
 #else
@@ -531,6 +537,7 @@ lo_skip:
      image's symbol slots before executing its initializers. */
   (void)0;
 #endif
+  SetWriteNP(old);
   return bfh_addr;
 }
 

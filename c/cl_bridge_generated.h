@@ -116,8 +116,6 @@ extern struct CCodeMisc *CL_RelocMiscForName(struct CCmpCtrl *cc, const char *na
 extern struct CCodeMisc *CL_GlobalRelocMisc(struct CCmpCtrl *cc, struct CHashGlblVar *g);
 
 extern const char *CL_RelocName(struct CCodeMisc *m);
-/* AOT addend folded into the reloc's HolyC tail (element offsets). */
-extern int64_t CL_RelocAddend(struct CCodeMisc *m);
 
 extern int32_t CL_FunArityByName(const char *name);
 
@@ -158,6 +156,10 @@ extern void *CL_CodeAlloc(struct CHeapCtrl *heap, int64_t sz);
 extern void *CL_CodeWritePtr(void *exec);
 
 extern void CL_FinalizeRelocEx(struct CCodeMisc *m, void *exec_slot, int32_t is_aot);
+
+extern void CL_FinalizeShortReloc(struct CCodeMisc *m, void *exec_slot);
+
+extern int64_t CL_RelocAddend(struct CCodeMisc *m);
 
 extern void CL_AddShortRef(struct CCodeMisc *m, void *exec_addr);
 
@@ -212,3 +214,47 @@ CHash *HashSingleTableFind(char *s, struct CHashTable *table, int64_t typ, int64
 void HashTableForEach(struct CHashTable *table, HashIterCB cb, void *ud);
 
 void CL_InlineStats(int64_t *out);
+
+extern void *AiwnWasmDataBase(void);
+
+extern uintptr_t AiwnWasmDataUsed(void);
+
+extern void AiwnWasmDataMark(void);
+
+extern uintptr_t AiwnWasmDataStart(void);
+
+extern void *AiwnWasmDataAlloc(uintptr_t n);
+
+void CL_AotBundleBegin(void);
+
+int32_t CL_AotBundleActive(void);
+
+uint64_t CL_AotBundleBase(void);
+
+void CL_AotFuncAdd(const char *name, uint64_t index);
+
+int32_t CL_AotFuncCount(void);
+
+const char *CL_AotFuncName(int32_t k);
+
+uint64_t CL_AotFuncIndex(int32_t k);
+
+uint8_t *CL_AotBundleFinish(uintptr_t *len, int32_t *nfuncs);
+
+void CL_AotSlotReset(void);
+
+int32_t CL_AotSlotCount(void);
+
+const char *CL_AotSlotName(int32_t k);
+
+void *CL_AotSlotAddress(int32_t k);
+
+extern int32_t AiwnWasmLateLink(void);
+
+extern int64_t AiwnWasmPollFlagAddr(void);
+
+uint8_t *MIR_wasm_pending(uintptr_t *len);
+
+uint8_t *AiwnWasmLastModuleBytes(void);
+
+uintptr_t AiwnWasmLastModuleLen(void);

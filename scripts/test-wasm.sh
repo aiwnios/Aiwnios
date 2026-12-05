@@ -8,10 +8,13 @@
 # Examples:
 #   scripts/test-wasm.sh                 # Run all 11 acceptance tests
 #   scripts/test-wasm.sh boot varoom     # Run specific cases only
+#   scripts/test-wasm.sh workloads      # Exact RGB scenes + file/DolDoc/Sort
+#   scripts/test-wasm.sh boot-stress    # 12 independent boots, no game or screenshots
 #
 # Environment:
 #   AIWN_WASM_SITE   Site directory (default: build-wasm/site)
-#   AIWN_TEST_OUT    Output directory for PNG screenshots (default: /tmp/aiwn-node-test)
+#   AIWN_TEST_OUT    Output directory (default: /tmp/aiwn-node-test)
+#   AIWN_BOOT_TRIALS Number of boot-stress trials (default: 12)
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -42,7 +45,33 @@ run_one() {
 
 for c in "$@"; do
   case "$c" in
-    boot)        run_one boot --wait 4 ;;
+    workloads)
+      workload_out=$(mktemp -d "$OUT/workloads.XXXXXX")
+      printf 'Workload results: %s\n' "$workload_out"
+      python3 -B "$ROOT/tests/workload/run_wasm.py" --site "$SITE" --out "$workload_out"
+      ;;
+    jit-dispatch)
+      run_one jit-dispatch --mount "$ROOT/tests/workload/jit_dispatch.HC:/jit_dispatch.HC" \
+        --cmd '#include "/jit_dispatch.HC";' --expect-file '/JitDispatchResult:PASS' --wait 4 --timeout 20
+      ;;
+    boot-stress)
+      trials=${AIWN_BOOT_TRIALS:-12}
+      if [[ ! "$trials" =~ ^[1-9][0-9]*$ ]]; then
+        echo 'AIWN_BOOT_TRIALS must be a positive integer' >&2
+        exit 2
+      fi
+      logs=$(mktemp -d "$OUT/boot-stress.XXXXXX")
+      for ((i=1; i<=trials; ++i)); do
+        if ! timeout 25s node "$ROOT/wasm/node_harness.js" --site "$SITE" --wait 4 \
+            --min-frames 2 --timeout 20 > "$logs/boot-$i.log" 2>&1; then
+          echo "Cold boot $i/$trials failed: $logs/boot-$i.log" >&2
+          cat "$logs/boot-$i.log" >&2
+          exit 1
+        fi
+      done
+      printf '%s cold boots passed: %s\n' "$trials" "$logs"
+      ;;
+    boot)        run_one boot --wait 4 --min-frames 2 ;;
     ed_personal) run_one ed_personal --cmd 'Ed("PersonalMenu.DD");' --wait 4 ;;
     man_uf)      run_one man_uf --cmd 'Man("Uf");' --wait 4 ;;
     uf_uf)       run_one uf_uf --cmd 'Uf("Uf");' --wait 3 ;;
@@ -56,9 +85,9 @@ for c in "$@"; do
     mp_threads)  run_one mp_threads --mount "$ROOT/tests/t/t_mp_threads.HC:/t_mp_threads.HC" --cmd '#include "/t_mp_threads.HC";' --expect-file '/mp_test_result.txt:MP_THREADS_PASS' --wait 5 --timeout 25 ;;
     *)
       echo "Unknown test case: $c" >&2
-      echo "Valid cases: boot ed_personal man_uf uf_uf callerrep ctrl_alt_c ctrl_alt_x ctrl_m talons varoom zrun mp_threads" >&2
+      echo "Valid cases: workloads jit-dispatch boot-stress boot ed_personal man_uf uf_uf callerrep ctrl_alt_c ctrl_alt_x ctrl_m talons varoom zrun mp_threads" >&2
       exit 1
       ;;
   esac
 done
-printf 'SELECTED NODE TESTS PASSED (PNGs in %s)\n' "$OUT"
+printf 'SELECTED NODE TESTS PASSED (artifacts in %s)\n' "$OUT"

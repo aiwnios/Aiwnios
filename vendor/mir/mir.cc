@@ -5151,13 +5151,22 @@ extern "C" void *MemGetWritePtr (void *);
 #else
 #define AIWN_CODE_WRITE_ADDR(p) (p)
 #endif
+#if defined(AIWN_MIR_APPLE_JIT)
+extern int SetWriteNP (int);
+#endif
 void _MIR_set_code (MIR_code_alloc_t code_alloc, size_t prot_start, size_t prot_len, uint8_t *base,
                     size_t nloc, const MIR_code_reloc_t *relocs, size_t reloc_size) {
   /* AIWN: when the code lives in a caller-owned RWX buffer, flipping
      protection here would mprotect a page we do not own.  The flag is set by
      MIR_gen_set_code_sink; the data copies below are all that is needed. */
+#if defined(AIWN_MIR_APPLE_JIT)
+  /* Both MIR-owned thunks and caller-owned blobs use MAP_JIT. Preserve the
+     thread's mode when a relocation is nested inside the caller's write scope. */
+  int old = SetWriteNP (0);
+#else
   if (!code_alloc->aiwn_no_prot_p)
     MIR_mem_protect (code_alloc, (uint8_t *) prot_start, prot_len, PROT_WRITE_EXEC);
+#endif
   uint8_t *dst = AIWN_CODE_WRITE_ADDR (base);
   if (reloc_size == 0) {
     for (size_t i = 0; i < nloc; i++)
@@ -5165,8 +5174,12 @@ void _MIR_set_code (MIR_code_alloc_t code_alloc, size_t prot_start, size_t prot_
   } else {
     for (size_t i = 0; i < nloc; i++) memcpy (dst + relocs[i].offset, relocs[i].value, reloc_size);
   }
+#if defined(AIWN_MIR_APPLE_JIT)
+  SetWriteNP (old);
+#else
   if (!code_alloc->aiwn_no_prot_p)
     MIR_mem_protect (code_alloc, (uint8_t *) prot_start, prot_len, PROT_READ_EXEC);
+#endif
 }
 #endif
 

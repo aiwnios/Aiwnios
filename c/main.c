@@ -735,6 +735,16 @@ static double Arg(double x, double y) {
 }
 static char *AiwniosGetClipboard() {
   char *has, *ret;
+#if defined(__EMSCRIPTEN__)
+  int64_t len = AiwnWasmGetClipboard(NULL, 0);
+  if (len >= 0) {
+    ret = A_MALLOC(len + 1, NULL);
+    if (!ret)
+      return A_STRDUP("", NULL);
+    AiwnWasmGetClipboard(ret, len + 1);
+    return ret;
+  }
+#endif
   if (!SDL_HasClipboardText())
     return A_STRDUP("", NULL);
   has = SDL_GetClipboardText();
@@ -745,8 +755,12 @@ static char *AiwniosGetClipboard() {
   return ret;
 }
 static void AiwniosSetClipboard(char *c) {
-  if (c)
+  if (c) {
     SDL_SetClipboardText(c);
+#if defined(__EMSCRIPTEN__)
+    AiwnWasmSetClipboard(c);
+#endif
+  }
 }
 
 static void TaskContextSetRIP(int64_t *ctx, void *p) {
@@ -2133,38 +2147,12 @@ EMSCRIPTEN_KEEPALIVE int AiwnWasmRunText(const char *text) {
   return fn && FFI_CALL_TOS_1(fn, (int64_t)(uintptr_t)text);
 }
 
-/* Normally the image's InitCPUs() calls SpawnCore(&SCRoutine,cpu1,1) while
- * the image loads.  Builds that folded that loop (`#define mp_cnt 1`) need a
- * C-side fallback: after loading, resolve SCRoutine and the CCPU slot by
- * name and start the seth task on a real pthread.  The UI task stays on the
- * main thread; aiwn_wasm_core_spawned[] prevents a double spawn. */
-static int aiwn_wasm_core1_started;
-static void aiwn_wasm_start_core1(void) {
-  if (aiwn_wasm_core1_started || aiwn_wasm_core_spawned[1] ||
-      !AiwnWasmThreadsEnabled())
-    return;
-  aiwn_wasm_core1_started = 1;
-  void *entry = CL_SymValByName("SCRoutine");
-  void *cgs = CL_SymValByName("AiwnWasmCoreGs");
-  if (!entry || !cgs) {
-    fprintf(stderr, "AIWN core1: SCRoutine/AiwnWasmCoreGs not found\n");
-    return;
-  }
-  int64_t gs = FFI_CALL_TOS_1(cgs, 1);
-  if (!gs) {
-    fprintf(stderr, "AIWN core1: no CCPU slot\n");
-    return;
-  }
-  SpawnCore(entry, (void *)(uintptr_t)gs, 1);
-}
-
 EMSCRIPTEN_KEEPALIVE int EMMainLoop(void) {
   if (loaded_hcrt) {
     /* The bundle's continuation slot must point at the boot task before any
      * generated function runs (a Yield saves its pc/locals there). */
     AiwnWasmSetFsTask((int64_t)(uintptr_t)Fs);
     loaded_hcrt_ptr = LoadMainsWasm(loaded_hcrt_ptr, loaded_hcrt);
-    aiwn_wasm_start_core1();
   }
   EMInputLoopRun(&quit);
   return quit != 0;

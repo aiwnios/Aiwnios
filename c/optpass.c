@@ -1434,6 +1434,13 @@ static void RunOptPasses(CCmpCtrl *cctrl) {
 char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
               CHeapCtrl *heap) {
   CIRNode *r;
+#if defined(__riscv)
+  // AIWN: nested asm parsing can pop the current CCodeCtrl without leaving a
+  // valid thread-local CIR_CurCC.  The compile has its own context, so use it
+  // when the TLS pointer is stale/NULL instead of dereferencing NULL below.
+  if (!CIR_CurCC && cctrl->code_ctrl)
+    CIR_CurCC = cctrl->code_ctrl;
+#endif
   int64_t old_flags = cctrl->flags;
   RunOptPasses(cctrl);
   // Populate only the index links the Rust backend actually reads:

@@ -74,7 +74,7 @@ if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
     "SHELL:-mreference-types" "SHELL:-mbulk-memory"
     "SHELL:-mnontrapping-fptoint" "SHELL:-msign-ext"
     "SHELL:-mextended-const" "SHELL:-mtail-call" "SHELL:-mmultimemory")
-  set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR (wasm generator in vendored MIR)" FORCE)
+  set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
   set(USE_BYTECODE OFF CACHE BOOL "The ABC bytecode path is not used under WASM" FORCE)
   set(BUILD_HCRT OFF CACHE BOOL "No native bootstrap under Emscripten" FORCE)
 else()
@@ -120,13 +120,20 @@ if (NOT CMAKE_CXX_COMPILER_ID STREQUAL CMAKE_C_COMPILER_ID)
   endif ()
 endif ()
 if (AIWN_LTO)
-  if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+  if (APPLE AND CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
+    # AppleClang's native ld understands LTO; ELF linkers are not suitable.
+    include(CheckIPOSupported)
+    check_ipo_supported(RESULT _aiwn_ipo_ok OUTPUT _aiwn_ipo_err LANGUAGES C CXX)
+    if (NOT _aiwn_ipo_ok)
+      message(FATAL_ERROR "AIWN_LTO=ON but AppleClang IPO is unavailable: ${_aiwn_ipo_err}")
+    endif ()
+  elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
     # Clang emits LLVM bitcode: GNU ld.bfd does not understand it, so an
     # LTO-aware linker is mandatory.  CMake's own IPO support check would also
     # fail with bfd, hence the explicit toolchain selection here.
     find_program(AIWN_MOLD_EXECUTABLE mold)
     find_program(AIWN_LLD_EXECUTABLE lld)
-    if (AIWN_MOLD_EXECUTABLE)
+    if (AIWN_MOLD_EXECUTABLE AND NOT APPLE)
       set(_aiwn_lto_linker mold)
     elseif (AIWN_LLD_EXECUTABLE)
       set(_aiwn_lto_linker lld)
@@ -151,6 +158,9 @@ endif ()
 
 include (DetectArch)
 target_architecture(ARCH)
+if (APPLE AND NOT ARCH STREQUAL "arm64")
+  message(FATAL_ERROR "The macOS port targets Apple Silicon; configure with -DCMAKE_OSX_ARCHITECTURES=arm64.")
+endif ()
 
 # AIWN: one global target-OS switch, mirrored by c/aiwn_arch.h and written into
 # c/generated.h.  CMAKE_SYSTEM_NAME is authoritative for a real cross build;
@@ -194,6 +204,13 @@ message(STATUS "AIWN target OS: ${AIWN_OS_UPPER} (W^X dual mapping: ${AIWN_OS_BS
 # mimalloc, vendor libs): x28 holds the HolyC __fsgs[2] TLS pair, so no
 # compiler-generated code may allocate it.  Assembler sources are consumed by
 # the C compiler driver but do not accept the flag, hence the language filter.
+if (ARCH STREQUAL "riscv64")
+  # LTO re-optimizes at link time; without the flag on the link line the
+  # link-time-generated host code may use s0 (x8) as an ordinary register,
+  # breaking the fp chain walked by Misc_Caller/HolyC Caller().
+  add_link_options(-fno-omit-frame-pointer)
+endif ()
+
 if (ARCH STREQUAL "arm64")
   add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffixed-x28>")
   # LTO re-optimizes at link time using the linker command's options, which
@@ -214,8 +231,14 @@ endif ()
 set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
 set_property(CACHE AIWN_BACKEND PROPERTY STRINGS MIR CRANELIFT)
 string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
-if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "MIR")
-  message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=MIR")
+if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "MIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
+  message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=MIR or -DAIWN_BACKEND=CRANELIFT")
+endif ()
+if (ARCH STREQUAL "riscv64" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  message(FATAL_ERROR "RV64 is currently supported on Linux only.")
+endif ()
+if (APPLE AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
+  message(FATAL_ERROR "macOS support requires -DAIWN_BACKEND=MIR for MAP_JIT write protection.")
 endif ()
 if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR
@@ -275,7 +298,9 @@ if (AIWN_WASM)
     "SHELL:-sWASM=1"
     "SHELL:-sUSE_SDL=2"
     "SHELL:-sALLOW_MEMORY_GROWTH=1"
-    "SHELL:-sGROWABLE_ARRAYBUFFERS=2"
+    # WebGL rejects uploads backed by growable SharedArrayBuffer objects.
+    # Keep memory.grow, but refresh JS views onto fixed-length buffers.
+    "SHELL:-sGROWABLE_ARRAYBUFFERS=0"
     "SHELL:-sMEMORY_GROWTH_GEOMETRIC_STEP=1"
     # AIWN: the HolyC compiler bootstrap recurses deeply (parser, expression
     # trees); the default wasm stack (~128 KiB) overflows into static data and
@@ -296,10 +321,10 @@ if (AIWN_WASM)
     # and the scheduler resumes it later by resolving the parked promise.
     "SHELL:-sJSPI=1"
     "SHELL:-sJSPI_EXPORTS=EMMainLoop"
-    # AIWN: real WASM threads + shared memory.  A dedicated pthread acts as
-    # the TempleOS IRQ clock. SpawnCore uses the other pooled worker for
-    # HolyC core 1.
-    "SHELL:-sPTHREAD_POOL_SIZE=2"
+    # AIWN: real WASM threads + shared memory.  Size the pthread pool to the
+    # host's logical core count (1 detached IRQ clock pthread + mp_cnt - 1
+    # TempleOS worker cores; core 0 stays on the main thread).
+    "SHELL:-sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency"
     "SHELL:-sSHARED_MEMORY=1"
     "SHELL:-lidbfs.js"
     "SHELL:-Wl,--export-table"
@@ -317,8 +342,14 @@ else ()
     message(FATAL_ERROR "Please install SDL2")
   endif ()
   target_include_directories(aiwnios PUBLIC ${SDL2_INCLUDE_DIRS})
+  if (APPLE AND SDL2_FRAMEWORK_PARENT_PATH)
+    # The official SDL2.framework uses @rpath; make SDK/framework installs
+    # runnable from the build directory as well as Homebrew dylib installs.
+    set_property(TARGET aiwnios APPEND PROPERTY BUILD_RPATH
+      "${SDL2_FRAMEWORK_PARENT_PATH}")
+  endif ()
 
-  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64)
+  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64 OR ARCH STREQUAL riscv64)
     if (NOT WIN32)
       if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
         target_link_directories(aiwnios PUBLIC /usr/local/lib)
@@ -373,7 +404,7 @@ if (WIN32)
   # APIs, on top of the system libs the C side already needs.
   # `synchronization` provides WaitOnAddress/WakeByAddress* used by Rust std.
   target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 userenv synchronization -static)
-elseif(NOT AIWN_WASM)
+elseif(NOT AIWN_WASM AND NOT APPLE)
   target_link_libraries(aiwnios PRIVATE pthread)
 endif()
 

@@ -2717,6 +2717,26 @@
 (rule (lower (return args))
       (lower_return args))
 
+;;; Rules for physical/pinned registers and Aiwnios raw assembly ;;;;;;;;;;;;;;
+
+(rule (lower (get_pinned_reg _))
+      (gen_mov_from_preg (pinned_reg)))
+(rule (lower (set_pinned_reg val))
+      (side_effect (gen_mov_to_preg (pinned_reg) val)))
+(rule (lower (get_pinned_reg_n _ idx))
+      (gen_mov_from_preg (preg_from_imm64 idx)))
+(rule (lower (set_pinned_reg_n val (u8_from_uimm8 idx)))
+      (side_effect (gen_mov_to_preg (preg_from_u8 idx) val)))
+
+(decl asm_bytes_from_constant (Constant) AsmBytes)
+(extern constructor asm_bytes_from_constant asm_bytes_from_constant)
+(rule (lower (asm_bytes bytes))
+      (side_effect (SideEffectNoResult.Inst
+                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes) 0))))
+(rule (lower (asm_bytes_clobber_rax bytes))
+      (side_effect (SideEffectNoResult.Inst
+                     (MInst.RawAsmBytes (asm_bytes_from_constant bytes) 1))))
+
 ;;; Rules for `get_{frame,stack}_pointer` and `get_return_address` ;;;;;;;;;;;;;
 
 (rule (lower (get_frame_pointer _))

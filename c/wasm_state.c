@@ -107,6 +107,34 @@ EM_JS(int, AiwnWasmThreadsEnabled, (void), {
       typeof location !== 'undefined' && location && location.search ? location.search : "") ? 1 : 0;
 });
 
+EM_JS(int, AiwnWasmHostCores, (void), {
+  if (typeof navigator !== 'undefined' && navigator && navigator.hardwareConcurrency)
+    return Math.max(1, Math.min(128, navigator.hardwareConcurrency | 0));
+  return 2;
+});
+
+EM_JS(void, AiwnWasmSetClipboard, (const char *text), {
+  const s = text ? UTF8ToString(Number(text)) : "";
+  Module.aiwnClipboardText = s;
+  if (typeof navigator !== 'undefined' && navigator && navigator.clipboard &&
+      typeof navigator.clipboard.writeText === 'function') {
+    try { navigator.clipboard.writeText(s).catch(() => {}); } catch (e) {}
+  }
+});
+
+EM_JS(int64_t, AiwnWasmGetClipboard, (char *dst, int64_t cap), {
+  if (typeof Module.aiwnClipboardText !== 'string')
+    return -1n;
+  const bytes = new TextEncoder().encode(Module.aiwnClipboardText);
+  if (!dst || cap <= 0n)
+    return BigInt(bytes.length);
+  const maxCopy = Math.min(bytes.length, Number(cap) - 1);
+  const out = Number(dst);
+  Module.HEAPU8.set(bytes.subarray(0, maxCopy), out);
+  Module.HEAPU8[out + maxCopy] = 0;
+  return BigInt(maxCopy);
+});
+
 EMSCRIPTEN_KEEPALIVE void *AiwnWasmPendingAddress(void) {
   size_t len;
   return MIR_wasm_pending(&len);
@@ -965,8 +993,7 @@ EM_JS(void, AiwnWasmCoreSetup, (void *fp, int64_t core, void *fs), {
   Module.aiwnBundleRange = [base, nfuncs];
   Module.aiwnCodeIndices = new Set([base]);
   Module.aiwnParkedCore = new Map();
-  /* SCRoutine swaps Fs to a fresh self task with no JS entry; leave the
-   * segment owner unset (park falls back to the HolyC self value). */
+  /* The seth task has no JS entry; park falls back to the HolyC self value. */
   Module.aiwnSegOwner = 0;
   Module.aiwnCImports = new Map();
   Module.aiwnCImportNames = new Map();

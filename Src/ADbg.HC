@@ -351,6 +351,7 @@ public U0 Uf(U8 *st)
     DocPrint(DocPut,"; wasm: no disassembly for '%s'\n",st);
 #else
   U8 *ptr,*i;
+  U32 *rv_ptr;
   CHashSrcSym *tmpf;
   CDbgInfo *dbg_info;
   if (tmpf=HashFind(st,Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM)) {
@@ -369,10 +370,20 @@ public U0 Uf(U8 *st)
 //document from trimming earlier lines as the disassembly grows.
         DocMax;
 	while(ptr<i)
+#ifdef TARGET_RISCV
+// AIWN: the RISC-V disassembler only takes (doc, data) and walks U32 words;
+// the x86 version adds symbol-name/base arguments for label formatting.
+	  rv_ptr=ptr; ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
+#else
 	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
+#endif
       } else {
 	while(ptr<i)
+#ifdef TARGET_RISCV
+	  rv_ptr=ptr; ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
+#else
 	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
+#endif
       }
       "Code Size:%04X\n",i-dbg_info->body[0](U8*);
     } else

@@ -65,6 +65,47 @@ exercises the equivalent HolyC short-ref (`IC_SHORT_ADDR`) mechanism, which is
 what `CALL &Marker` lowers to on this target.  The x86 byte-encoding checks are
 never run under qemu.
 
+## Native Talons regression (no display server)
+
+```sh
+./scripts/test-native.sh --talons           # clean native bootstrap, CLI gates, Talons
+./scripts/test-native.sh --talons-self-test # additionally exercise the failure detectors
+```
+
+For an existing build, skip rebuilding by running the same harness directly:
+
+```sh
+python3 -B tests/gui/talons_headless.py --boot "$PWD/build-native" \
+  --trials 2 -- "$PWD/build-native/aiwnios"
+```
+
+This uses Python 3.8+ and SDL's software/dummy drivers. No Xvfb, xdotool,
+ImageMagick, browser or PNGs are involved. It launches the normal game from
+a private boot drive, posts key messages into HolyC's regular input queue,
+and verifies exact key counts, steep signed attitudes, progressing live
+frames, changes in the terrain raster, Enter restart and clean Escape plus
+process exit. It cannot verify host key mapping or a real display driver; use
+the Xvfb driver below when those are the features under test. Self-tests
+deliberately drop a key, freeze the frame counter, or blank the game raster
+in temporary copies and require distinct failure reports.
+
+For qemu-user or Wine on a POSIX host, supply the matching fresh target boot
+images and put the runner before the executable. Every guest receives
+`-d -t .` automatically. For example:
+
+```sh
+python3 -B tests/gui/talons_headless.py --boot "$A64_BUILD" \
+  --start-timeout 60 --timeout 15 -- qemu-aarch64 -L "$A64_SYSROOT" "$A64_BUILD/aiwnios"
+```
+
+For RV64, `scripts/test-riscv64.sh --backend MIR --talons` builds and verifies
+the current checkout. Select `--backend CRANELIFT` to verify that backend
+separately. For Wine, use the Win64 executable and a dedicated `WINEPREFIX`. The harness prints its results
+directory (or set `--out`), containing JSONL results and per-trial logs. Each
+checkpoint records frame counter, exact Left/Right/Up/Down counters, roll and
+pitch in radians, game-over state, live-frame counter, raster fingerprint
+and terrain pixel sample count.
+
 ## GUI suites (headless Xvfb)
 
 `Xvfb :99 -screen 0 1280x1024x24` must be running.  Export
@@ -78,6 +119,132 @@ never run under qemu.
   preferred driver: configurable, humanlike key intervals (50-100 ms), a
   two-frame freeze check, and a Ctrl+Alt+X responsiveness probe.
 
+For cross-target regression use `talons_stress.py` instead of judging PNG
+file sizes. It JIT-compiles Talons as usual on an isolated T: drive, adding
+test-only samples to the staged copy. It requires Python 3.8+, Xvfb/xauth and
+xdotool; ImageMagick is optional for failure screenshots. Use fresh kernel
+images built by the target executable. Example:
+
+```sh
+xvfb-run -a -s '-screen 0 640x480x24 -extension GLX' \
+  python3 tests/gui/talons_stress.py --assets "$PWD" --boot "$A64_BUILD" \
+  --out "$PWD/build-talons/a64-roll" --case roll-right --trials 1 \
+  -- qemu-aarch64 -L "$A64_SYSROOT" "$A64_BUILD/aiwnios" -d
+```
+
+The guest `-d` disables the runtime's internal ptrace debugger, which cannot run under
+qemu-user. For Win64 use the MinGW executable and a fresh Win64 kernel; set
+`SDL_VIDEODRIVER=windows` and point `WINEPREFIX` at a dedicated test prefix
+before launching via `wine`. If Xvfb teardown produces startup flakes, use a
+fresh Xvfb display for each trial, as in the example, and report these
+separately from in-game results.
+
+The JSONL samples record completed frames, four accepted key counts in
+Left/Right/Up/Down order, roll and pitch in radians, whether the game is over,
+and completed live-flight frames. A pass requires actual input and frame
+progress plus normal Escape cleanup. Normal terrain collisions can prompt
+a restart before the next phase; a responsive Game Over screen is not a hang.
+Use separate output directories for each run.
+
 Screenshots/logs are written to `gui_<tag>/` under the current directory
 (gitignored).  A blank frame is ~295 bytes; a rendered one is >4 KB.  A working
 run keeps changing frames and Ctrl+Alt+X opens the green-bordered debugger.
+
+## Stock workloads and presented pixels
+
+```sh
+./scripts/test-native.sh --workloads
+./scripts/test-wasm.sh workloads
+./scripts/test-wasm.sh boot-stress                      # fresh Node processes; no game loaded
+./scripts/test-riscv64.sh --backend MIR --workloads       # or CRANELIFT
+```
+
+The native runner needs Python 3, Xvfb, xauth and ImageMagick. It creates its own
+640×480 Xvfb display and reads the RGB pixels SDL actually presented. No physical
+display, human screenshot inspection, or PNG-size heuristic is involved. The
+WASM variant needs Node 26+ and uses the same oracle against the Canvas shim;
+it does not cover browser-specific compositing. The boot stress case starts
+12 independent Node processes by default (override with `AIWN_BOOT_TRIALS`).
+Each must present actual frames and report no runtime errors within the timeout.
+Build the WASM runtime and its kernel image together with `scripts/build-wasm.sh`
+after changing how workers start.
+
+For a native build that already exists:
+
+```sh
+python3 -B tests/workload/run.py --boot "$PWD/build-native" \
+  --out "$PWD/build-talons/workloads-manual" -- "$PWD/build-native/aiwnios"
+```
+
+Use repeated `--case` options to select cases, e.g. `--case utilities` runs
+without Xvfb. For qemu-user use a fresh target boot image and put the QEMU
+command first after `--`. For Wine, use `--video-driver windows` and a dedicated
+`WINEPREFIX`. Progress, process exit, and guest completion markers are separate
+checks; a guest that exits without completing the case cannot pass.
+
+| Case | What it verifies |
+|---|---|
+| `raster` | All 307,200 RGB pixels, checked twice against an independently computed scene: the 16-color palette, upper-nibble aliases, clipping, transparent blits through a compressed GR save/load, line geometry, and presentation after changing one palette entry. |
+| `editor` | Open the real DolDoc editor, insert a character and save over the guest input queue. Check exact saved bytes (including the DolDoc cursor marker), confirm the first text line repaints and the third does not, then close. |
+| `collision` | Run the unmodified stock demo, check colors and motion in two actual frames, then exit via Escape. |
+| `sprite` | Run the unmodified ElephantWalk demo including its appended sprite data. Verify the transformed sprite visibly moves down after a key press, then exits. |
+| `utilities` | Compressed binary filesystem round trip, edit/save/reparse a styled DolDoc document with a link, and run stock `Sort` with duplicate removal and byte-exact output. |
+
+Talons and the workloads share `tests/harness_core.py` for drive staging,
+startup tasks, command resolution, SDL setup, polling, and process-group cleanup.
+`Src/`, `God/`, and `Doc/` are stock boot inputs. In particular,
+`UserStartUp` reads `Doc/Start.DD` and `DocTermNew` reads `Doc/EdPullDown.DD`.
+Omitting `Doc/` from the temporary T: drive caused spurious missing-file
+warnings even when those files were in the checkout.
+
+The separation between application checks and a pixel oracle follows the
+[Kosmos Temple desktop's porting guide](https://www.moderntelepathy.com/labs/templeos/docs/docs/apps/01-porting-method/index.html).
+[TempleOS-Web](https://github.com/ParkerrDev/TempleOS-Web) separately tests
+byte-preserving game asset handling and disk persistence. [ZealOS Actions](https://github.com/Zeal-Operating-System/ZealOS/actions)
+shows ISO build automation; that is useful for boot artifacts but does not
+replace a rendering assertion.
+
+### Real-browser WASM smoke tests
+
+With Python Playwright, Pillow and an installed browser, run the shipped
+page through a local COOP/COEP server:
+
+```sh
+./scripts/serve-wasm.sh
+# In another shell:
+python3 -B tests/workload/run_browser.py --out build-wasm/browser-check
+```
+
+The runner uses fresh browser contexts for cold boot, sends a real browser
+key into HolyC, compares canvas screenshots to the two RGB reference scenes,
+and exercises Talons with arrow-key bursts, restart, and Escape. Use
+`--require-webgl` to assert that the application's canvas actually receives
+WebGL draw calls rather than falling back to software canvas presentation. Use
+`--browser firefox` or `--browser webkit` to test another installed Playwright
+engine, or `--executable /path/to/brave` to use an installed Chromium-based
+browser. An unsupported capability is reported separately from a runtime
+failure; the runner exits with status 77 in that case.
+
+The default run also downloads a real gzip disk export, validates its APAK
+entries, and re-imports both gzip and raw copies into fresh guests. It checks
+guest-written text, nested binary data, a zero-byte file, and rejection of a
+truncated archive without overwriting existing files. Run it alone with
+`--case disk`. Import overlays files on the live guest; APAK does not record
+empty directories or remove files missing from the archive.
+
+The optional clipboard case uses a separate OS clipboard peer and a real X11
+paste shortcut. It checks multiline UTF-8 bytes at the guest, the toolbar
+paste field, and copy back to the OS without granting clipboard-read permission
+to the site. Use a disposable Xvfb display so the test cannot change your
+desktop clipboard. On a Wayland desktop, pin the test processes to X11:
+
+```sh
+mkdir -p build-wasm
+cc -o build-wasm/browser-clipboard-x11 tests/workload/browser_clipboard_x11.c \
+  $(pkg-config --cflags --libs gtk+-3.0 xtst x11)
+env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET XDG_SESSION_TYPE=x11 GDK_BACKEND=x11 \
+  xvfb-run -a -s '-screen 0 1280x900x24' \
+  python3 -B tests/workload/run_browser.py --headed --case clipboard \
+  --clipboard-helper "$PWD/build-wasm/browser-clipboard-x11" \
+  --out build-wasm/browser-clipboard-check
+```

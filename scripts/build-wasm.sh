@@ -9,11 +9,14 @@
 #   aiwnios.js        Emscripten JS loader (~300 KB)
 #   HCRT2.BIN.gz      Gzipped single-bundle WASM HCRT kernel (~3.8 MB)
 #   HCRT2.DBG.Z       Debug symbol table
-#   assets.pack.gz    Gzipped runtime filesystem archive (Src, Doc, Demo, Community)
+#   assets.pack.gz    Gzipped runtime filesystem archive (Src, Doc, Demo, Community, God)
 #   wasm/run.html     Browser entry page
 #
 # Environment:
-#   AIWN_BUILD_JOBS   Parallel build jobs (default: nproc).
+#   AIWN_BUILD_JOBS    Parallel build jobs (default: nproc).
+#   AIWN_BACKEND       Default backend for both HCRT and runtime: MIR (default) or CRANELIFT.
+#   AIWN_HCRT_BACKEND  Override backend for AOT HCRT2.BIN emission (MIR or CRANELIFT).
+#   AIWN_WASM_BACKEND  Override backend for in-browser JIT aiwnios.wasm (MIR or CRANELIFT).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)

@@ -23,26 +23,39 @@ typedef struct {
   int failed;
 } wasm_buf_t;
 
-static void wb_putc (wasm_buf_t *b, uint8_t c) {
+static int wb_reserve (wasm_buf_t *b, size_t n) {
   if (b->failed)
-    return;
-  if (b->len == b->cap) {
-    size_t ncap = b->cap ? b->cap * 2 : 256;
-    uint8_t *nd = (uint8_t *) realloc (b->data, ncap);
-    if (nd == NULL) {
-      b->failed = 1;
-      return;
-    }
-    b->data = nd;
-    b->cap = ncap;
+    return 0;
+  if (n <= b->cap - b->len)
+    return 1;
+  if (n > SIZE_MAX - b->len) {
+    b->failed = 1;
+    return 0;
   }
-  b->data[b->len++] = c;
+  size_t need = b->len + n;
+  size_t cap = b->cap ? b->cap : 256;
+  while (cap < need)
+    cap = cap <= SIZE_MAX / 2 ? cap * 2 : need;
+  uint8_t *data = (uint8_t *) realloc (b->data, cap);
+  if (!data) {
+    b->failed = 1;
+    return 0;
+  }
+  b->data = data;
+  b->cap = cap;
+  return 1;
+}
+
+static void wb_putc (wasm_buf_t *b, uint8_t c) {
+  if (wb_reserve (b, 1))
+    b->data[b->len++] = c;
 }
 
 static void wb_write (wasm_buf_t *b, const void *p, size_t n) {
-  const uint8_t *s = (const uint8_t *) p;
-  for (size_t i = 0; i < n; i++)
-    wb_putc (b, s[i]);
+  if (n && wb_reserve (b, n)) {
+    memcpy (b->data + b->len, p, n);
+    b->len += n;
+  }
 }
 
 static void wb_u32 (wasm_buf_t *b, uint32_t v) {
@@ -82,6 +95,10 @@ static void wb_str (wasm_buf_t *b, const char *s) {
 }
 
 static void wb_section (wasm_buf_t *b, uint8_t id, wasm_buf_t *body) {
+  if (body->failed) {
+    b->failed = 1;
+    return;
+  }
   wb_putc (b, id);
   wb_u32 (b, (uint32_t) body->len);
   wb_write (b, body->data, body->len);
@@ -115,6 +132,7 @@ enum {
   W_THROW = 0x08,
   W_THROW_REF = 0x0a,
   W_BR = 0x0c,
+  W_BR_TABLE = 0x0e,
   W_RETURN = 0x0f,
   W_CALL = 0x10,
   W_CALL_INDIRECT = 0x11,
@@ -147,6 +165,7 @@ enum {
   W_I32_LTU = 0x49,
   W_I32_GE_U = 0x4f,
   W_I32_ADD = 0x6a,
+  W_I32_OR = 0x72,
   W_I64_EQZ = 0x50,
   W_I64_EQ = 0x51,
   W_I64_NE = 0x52,
@@ -249,7 +268,7 @@ typedef struct {
   uint32_t nlocals;
   uint32_t pc_local, retval_local;
   uint32_t eh_state_local, eh_code_local, setjmp_resume_local, setjmp_result_local,
-      alloca_base_local, exn_local, vec_acc_local, call_callee_local,
+      alloca_base_local, exn_local, call_callee_local,
       bundle_end_global; /* defined __aiwn_bundle_end global, or UINT32_MAX */
   int failed;
   MIR_insn_t *insns;
@@ -347,6 +366,8 @@ static uint32_t wvar_local (wgen_t *w, MIR_reg_t var) {
   }
   if (w->nvars <= (size_t) var) {
     size_t nn = ((size_t) var) + 16;
+    if (w->runtime_stack && !w->self_index && nn < w->nvars * 2)
+      nn = w->nvars * 2;
     wvar_t *nv = (wvar_t *) realloc (w->vars, nn * sizeof *nv);
     if (nv == NULL) {
       wfail (w, "out of memory");
@@ -521,19 +542,10 @@ static void w_simd (wgen_t *w, uint32_t op) {
 /* Alignment hint = log2 of the access width.  Declaring the natural
  * alignment lets the engine use aligned loads/stores; declaring 0 (1 byte)
  * for every access forces the slow unaligned path on every bulk copy. */
-static void w_memarg (wgen_t *w, unsigned width) {
+static void w_memarg (wgen_t *w, unsigned width, unsigned off) {
   wb_u32 (&w->body, width == 16 ? 4 : width == 8 ? 3 : width == 4 ? 2
                     : width == 2 ? 1 : 0);
-  wb_u32 (&w->body, 0); /* offset */
-}
-
-static void w_op_addr (wgen_t *w, MIR_op_t op, int64_t off) {
-  w_get (w, op, 0);
-  if (off) {
-    wb_putc (&w->body, W_I64_CONST);
-    wb_i64 (&w->body, off);
-    wb_putc (&w->body, W_I64_ADD);
-  }
+  wb_u32 (&w->body, off);
 }
 
 static uint8_t w_unsigned_load (unsigned width) {
@@ -556,37 +568,44 @@ static uint8_t w_narrow_store (unsigned width) {
 
 /* Emit one exact-width copy.  The caller chooses forward/backward order, so
  * this is memmove-safe even when the source and destination overlap. */
-static void w_copy_chunk (wgen_t *w, MIR_op_t dst, MIR_op_t src, int64_t off, unsigned width) {
-  w_op_addr (w, dst, off);
-  w_op_addr (w, src, off);
-  if (width == 16) {
-    w_simd (w, W_V128_LOAD);
-    w_memarg (w, width);
-    w_simd (w, W_V128_STORE);
-  } else {
-    wb_putc (&w->body, w_unsigned_load (width));
-    w_memarg (w, width);
-    wb_putc (&w->body, w_narrow_store (width));
-  }
-  w_memarg (w, width);
-}
-
-static void w_memcpy_run (wgen_t *w, MIR_op_t dst, MIR_op_t src, size_t size, int backward) {
-  int64_t off = backward ? (int64_t) size : 0;
-  size_t remain = size;
-  for (unsigned width = 16; width; width >>= 1) {
-    while (remain >= width) {
-      if (backward) off -= (int64_t) width;
-      w_copy_chunk (w, dst, src, off, width);
-      if (!backward) off += (int64_t) width;
-      remain -= width;
+/* Up to eight vector chunks (plus a scalar tail) fit in a small bounded
+   operand stack. Push each destination and loaded value first, then store in
+   reverse order. No store can clobber any overlapping source bytes and no
+   runtime direction branch or second copy of the Wasm body is needed. */
+static void w_memcpy_small (wgen_t *w, MIR_op_t dst, MIR_op_t src, size_t size) {
+  unsigned chunks[12], n = 0;
+  size_t off = 0;
+  for (unsigned width = 16; width; width >>= 1)
+    while (size - off >= width) {
+      chunks[n++] = width;
+      w_get (w, dst, 0);
+      w_get (w, src, 0);
+      if (width == 16)
+        w_simd (w, W_V128_LOAD);
+      else
+        wb_putc (&w->body, w_unsigned_load (width));
+      w_memarg (w, width, (unsigned) off);
+      off += width;
     }
+  while (n > 0) {
+    unsigned width = chunks[--n];
+    off -= width;
+    if (width == 16)
+      w_simd (w, W_V128_STORE);
+    else
+      wb_putc (&w->body, w_narrow_store (width));
+    w_memarg (w, width, (unsigned) off);
   }
 }
 
 static void w_memset_chunk (wgen_t *w, MIR_op_t dst, int64_t off, unsigned width,
                             unsigned byte, uint64_t magic) {
-  w_op_addr (w, dst, off);
+  w_get (w, dst, 0);
+  if (off) {
+    wb_putc (&w->body, W_I64_CONST);
+    wb_i64 (&w->body, off);
+    wb_putc (&w->body, W_I64_ADD);
+  }
   if (width == 16) {
     w_simd (w, W_V128_CONST);
     for (unsigned i = 0; i < 16; i++)
@@ -597,39 +616,28 @@ static void w_memset_chunk (wgen_t *w, MIR_op_t dst, int64_t off, unsigned width
     wb_i64 (&w->body, (int64_t) magic);
     wb_putc (&w->body, w_narrow_store (width));
   }
-  w_memarg (w, width);
+  w_memarg (w, width, 0);
 }
 
 static void w_memcmp_chunk (wgen_t *w, MIR_op_t lhs, MIR_op_t rhs, int64_t off, unsigned width) {
-  w_op_addr (w, lhs, off);
+  w_get (w, lhs, 0);
   if (width == 16) {
     w_simd (w, W_V128_LOAD);
   } else {
     wb_putc (&w->body, w_unsigned_load (width));
   }
-  w_memarg (w, width);
-  w_op_addr (w, rhs, off);
+  w_memarg (w, width, (unsigned) off);
+  w_get (w, rhs, 0);
   if (width == 16) {
     w_simd (w, W_V128_LOAD);
   } else {
     wb_putc (&w->body, w_unsigned_load (width));
   }
-  w_memarg (w, width);
-  if (width == 16) {
+  w_memarg (w, width, (unsigned) off);
+  if (width == 16)
     w_simd (w, W_V128_XOR);
-    wb_putc (&w->body, W_LOCAL_GET);
-    wb_u32 (&w->body, w->vec_acc_local);
-    w_simd (w, W_V128_OR);
-    wb_putc (&w->body, W_LOCAL_SET);
-    wb_u32 (&w->body, w->vec_acc_local);
-  } else {
+  else
     wb_putc (&w->body, W_I64_XOR);
-    wb_putc (&w->body, W_LOCAL_GET);
-    wb_u32 (&w->body, w->retval_local);
-    wb_putc (&w->body, W_I64_OR);
-    wb_putc (&w->body, W_LOCAL_SET);
-    wb_u32 (&w->body, w->retval_local);
-  }
 }
 
 static void w_abs_load (wgen_t *w, int64_t off) {
@@ -1194,16 +1202,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
       wfail (w, "small memcpy size is outside 1..128");
       break;
     }
-    /* memmove semantics: dst > src copies from the end, otherwise forwards. */
-    w_get (w, insn->ops[0], 0);
-    w_get (w, insn->ops[1], 0);
-    wb_putc (b, W_I64_GTU);
-    wb_putc (b, W_IF);
-    wb_putc (b, 0x40);
-    w_memcpy_run (w, insn->ops[0], insn->ops[1], size, 1);
-    wb_putc (b, W_ELSE);
-    w_memcpy_run (w, insn->ops[0], insn->ops[1], size, 0);
-    wb_putc (b, W_END);
+    w_memcpy_small (w, insn->ops[0], insn->ops[1], size);
     break;
   }
   case MIR_AIWN_MEMSET_SMALL: {
@@ -1233,32 +1232,29 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
       wfail (w, "small memcmp size is outside 1..128");
       break;
     }
-    w_simd (w, W_V128_CONST);
-    for (unsigned i = 0; i < 16; i++)
-      wb_putc (b, 0);
-    wb_putc (b, W_LOCAL_SET);
-    wb_u32 (b, w->vec_acc_local);
-    wb_putc (b, W_I64_CONST);
-    wb_i64 (b, 0);
-    wb_putc (b, W_LOCAL_SET);
-    wb_u32 (b, w->retval_local); /* scalar accumulator is scratch until RET */
-    for (unsigned width = 16; width; width >>= 1) {
-      while (remain >= width) {
+    int have_vec = 0, have_tail = 0;
+    while (remain >= 16) {
+      w_memcmp_chunk (w, insn->ops[1], insn->ops[2], off, 16);
+      if (have_vec) w_simd (w, W_V128_OR);
+      have_vec = 1;
+      off += 16;
+      remain -= 16;
+    }
+    if (have_vec) w_simd (w, W_V128_ANY_TRUE);
+    for (unsigned width = 8; width; width >>= 1)
+      if (remain >= width) {
         w_memcmp_chunk (w, insn->ops[1], insn->ops[2], off, width);
-        off += (int64_t) width;
+        if (have_tail) wb_putc (b, W_I64_OR);
+        have_tail = 1;
+        off += width;
         remain -= width;
       }
+    if (have_tail) {
+      wb_putc (b, W_I64_EQZ);
+      wb_putc (b, W_I32_EQZ);
+      if (have_vec) wb_putc (b, W_I32_OR);
     }
-    wb_putc (b, W_LOCAL_GET);
-    wb_u32 (b, w->vec_acc_local);
-    w_simd (w, W_V128_ANY_TRUE);
     wb_putc (b, W_I64_EXTEND_I32_U);
-    wb_putc (b, W_LOCAL_GET);
-    wb_u32 (b, w->retval_local);
-    wb_putc (b, W_I64_EQZ);
-    wb_putc (b, W_I32_EQZ);
-    wb_putc (b, W_I64_EXTEND_I32_U);
-    wb_putc (b, W_I64_OR);
     w_set (w, insn->ops[0].u.var, 0);
     break;
   }
@@ -2027,6 +2023,54 @@ static int w_needs_pc_check (wgen_t *w, size_t k) {
   return 0;
 }
 
+/* Use a bounded jump table for control-flow-heavy JIT bodies. Keep MIR PCs
+   as instruction ordinals: setjmp, task resumes, and the debugger already use
+   them. Closing a nested block enters its case; straight-line code then falls
+   through until a real MIR transfer. Very large functions retain the old
+   dispatch to avoid deep Wasm nesting and sparse jump table overhead. */
+static int w_emit_table_dispatch (wgen_t *w) {
+  if (!w->runtime_stack || w->self_index || w->ninsns > 2048)
+    return 0;
+  unsigned cases = 0;
+  for (size_t k = 0; k < w->ninsns; k++) {
+    /* Computed jumps retain the legacy path and its diagnostics. */
+    if (w->insns[k]->code == MIR_JMPI)
+      return 0;
+    cases += w_needs_pc_check (w, k);
+  }
+  if (cases < 8 || cases > 192)
+    return 0;
+
+  wasm_buf_t *b = &w->body;
+  for (unsigned i = 0; i < cases; i++) {
+    wb_putc (b, W_BLOCK);
+    wb_putc (b, 0x40);
+  }
+  wb_putc (b, W_LOCAL_GET);
+  wb_u32 (b, w->pc_local);
+  wb_putc (b, W_BR_TABLE);
+  wb_u32 (b, (uint32_t) w->ninsns);
+  unsigned entry = 0;
+  for (size_t k = 0; k < w->ninsns; k++)
+    wb_u32 (b, w_needs_pc_check (w, k) ? entry++ : cases + 1);
+  wb_u32 (b, cases + 1); /* invalid/end PC exits the dispatch loop */
+
+  unsigned open = cases;
+  for (size_t k = 0; k < w->ninsns && !w->failed; k++) {
+    if (w_needs_pc_check (w, k)) {
+      wb_putc (b, W_END);
+      open--;
+    }
+    MIR_insn_t insn = w->insns[k];
+    if (w_emit_insn (w, insn, k)) {
+      wb_putc (b, W_BR);
+      /* RET has already populated the return local. No need to redispatch. */
+      wb_u32 (b, open + (insn->code == MIR_RET));
+    }
+  }
+  return 1;
+}
+
 static void w_emit_func (wgen_t *w) {
   wasm_buf_t *b = &w->body;
   MIR_func_t f = w->func->u.func;
@@ -2035,17 +2079,19 @@ static void w_emit_func (wgen_t *w) {
 
   w->ninsns = DLIST_LENGTH (MIR_insn_t, f->insns);
   w->insns = (MIR_insn_t *) malloc (w->ninsns * sizeof *w->insns);
-  for (insn = DLIST_HEAD (MIR_insn_t, f->insns); insn != NULL;
-       insn = DLIST_NEXT (MIR_insn_t, insn))
-    w->insns[i++] = insn;
-  if (w->insns == NULL) {
+  if (!w->insns) {
     wfail (w, "out of memory");
     return;
   }
-  /* Reserve i64 local 0 as the program counter (a wasm i32 local is
-   * declared separately ahead of all i64 locals).  A reserved MIR var
-   * number keeps wvar_local()'s index allocation from reusing it. */
-  (void) wvar_local (w, f->last_temp_num + 10001);
+  for (insn = DLIST_HEAD (MIR_insn_t, f->insns); insn != NULL;
+       insn = DLIST_NEXT (MIR_insn_t, insn))
+    w->insns[i++] = insn;
+
+  /* JIT locals start after the separately declared i32 PC. There is no
+     reason to allocate/serialize a fake variable at index last_temp+10001.
+     Preserve the old local numbering for AOT and standalone emitters. */
+  if (!w->runtime_stack || w->self_index)
+    (void) wvar_local (w, f->last_temp_num + 10001);
 
   /* Pass 1: discover all MIR vars so the local declaration is exact. */
   for (size_t k = 0; k < w->ninsns; k++) {
@@ -2077,20 +2123,19 @@ static void w_emit_func (wgen_t *w) {
   w->scratch_local[2] = w->nlocals + WASM_FUNC_NARGS + 10;
   w->frame_cell_local = w->nlocals + WASM_FUNC_NARGS + 11;
   w->exn_local = w->nlocals + WASM_FUNC_NARGS + 13;
-  w->vec_acc_local = w->nlocals + WASM_FUNC_NARGS + 14;
 
   wasm_buf_t locals = {0};
   locals.alloc = w->alloc;
   wb_u32 (&locals, w->nlocals + 12); /* vars + return + EH state/code + setjmp + result + frame + callee + 3 scratch + frame cell */
   wb_putc (&locals, W_I64);
-  wb_u32 (b, 4); /* i32 pc, i64 values, exnref, v128 memcmp accumulator */
+  wb_u32 (b, 3); /* i32 pc, i64 values, exnref */
   wb_u32 (b, 1);
   wb_putc (b, W_I32);
   wb_write (b, locals.data, locals.len);
+  b->failed |= locals.failed;
+  free (locals.data);
   wb_u32 (b, 1);
   wb_putc (b, W_EXNREF);
-  wb_u32 (b, 1);
-  wb_putc (b, W_V128);
 
   /* Materialize MIR argument registers from the uniform i64-bit-pattern ABI.
      A resumed continuation subsequently overwrites them from WasmState. */
@@ -2198,51 +2243,55 @@ static void w_emit_func (wgen_t *w) {
   wb_putc (b, 0x40);
   wb_putc (b, W_LOOP);
   wb_putc (b, 0x40);
-  int block_open = 0;
-  for (size_t k = 0; k < w->ninsns && !w->failed; k++) {
-    insn = w->insns[k];
-    if (w_needs_pc_check (w, k)) {
-      /* Close the previous basic block; the whole straight-line run belongs
-       * inside this guard, not outside it. */
-      if (block_open) {
-        wb_putc (b, W_END);
-        block_open = 0;
+  if (!w_emit_table_dispatch (w)) {
+    int block_open = 0;
+    for (size_t k = 0; k < w->ninsns && !w->failed; k++) {
+      insn = w->insns[k];
+      if (w_needs_pc_check (w, k)) {
+        /* Close the previous basic block; the whole straight-line run belongs
+         * inside this guard, not outside it. */
+        if (block_open) {
+          wb_putc (b, W_END);
+          block_open = 0;
+        }
+        wb_putc (b, W_LOCAL_GET);
+        wb_u32 (b, w->pc_local);
+        wb_putc (b, W_I32_CONST);
+        wb_i32 (b, (int32_t) k);
+        wb_putc (b, W_I32_EQ);
+        wb_putc (b, W_IF);
+        wb_putc (b, 0x40);
+        block_open = 1;
+        /* Announce the next block boundary so straight-line code needs no pc
+         * store until then. */
+        size_t next = k + 1;
+        while (next < w->ninsns && !w_needs_pc_check (w, next))
+          next++;
+        wb_putc (b, W_I32_CONST);
+        wb_i32 (b, (int32_t) next);
+        wb_putc (b, W_LOCAL_SET);
+        wb_u32 (b, w->pc_local);
       }
-      wb_putc (b, W_LOCAL_GET);
-      wb_u32 (b, w->pc_local);
-      wb_putc (b, W_I32_CONST);
-      wb_i32 (b, (int32_t) k);
-      wb_putc (b, W_I32_EQ);
-      wb_putc (b, W_IF);
-      wb_putc (b, 0x40);
-      block_open = 1;
-      /* Announce the next block boundary so straight-line code needs no pc
-       * store until then. */
-      size_t next = k + 1;
-      while (next < w->ninsns && !w_needs_pc_check (w, next))
-        next++;
-      wb_putc (b, W_I32_CONST);
-      wb_i32 (b, (int32_t) next);
-      wb_putc (b, W_LOCAL_SET);
-      wb_u32 (b, w->pc_local);
+      w_emit_insn (w, insn, k);
     }
-    w_emit_insn (w, insn, k);
-  }
-  if (block_open)
+    if (block_open)
+      wb_putc (b, W_END);
+    if (w->failed)
+      return;
+    /* dispatch loop continues while pc < ninsns */
+    wb_putc (b, W_LOCAL_GET);
+    wb_u32 (b, w->pc_local);
+    wb_putc (b, W_I32_CONST);
+    wb_i32 (b, (int32_t) w->ninsns);
+    wb_putc (b, W_I32_LTU);
+    wb_putc (b, W_IF);
+    wb_putc (b, 0x40);
+    wb_putc (b, W_BR);
+    wb_u32 (b, 1);
     wb_putc (b, W_END);
+  }
   if (w->failed)
     return;
-  /* dispatch loop continues while pc < ninsns */
-  wb_putc (b, W_LOCAL_GET);
-  wb_u32 (b, w->pc_local);
-  wb_putc (b, W_I32_CONST);
-  wb_i32 (b, (int32_t) w->ninsns);
-  wb_putc (b, W_I32_LTU);
-  wb_putc (b, W_IF);
-  wb_putc (b, 0x40);
-  wb_putc (b, W_BR);
-  wb_u32 (b, 1);
-  wb_putc (b, W_END);
   wb_putc (b, W_END); /* loop */
   wb_putc (b, W_END); /* dispatch block */
   if (needs_frame)
@@ -2348,9 +2397,10 @@ void *MIR_wasm_bundle_gen (MIR_context_t ctx, MIR_item_t func, size_t *out_len) 
   w.frame_cell_import = 3; /* ffi, yield, task switch, frame cell */
   w.task_switch_import = 2;
   w_emit_func (&w);
-  if (w.failed) {
+  if (w.failed || w.body.failed) {
     if (out_len)
       *out_len = 0;
+    free (w.body.data);
     free (w.vars);
     free (w.insns);
     return NULL;
@@ -2642,8 +2692,8 @@ uint8_t *MIR_wasm_emit_module_ex (MIR_context_t ctx, MIR_item_t func, size_t *ou
 uint8_t *MIR_wasm_emit_module_ex (MIR_context_t ctx, MIR_item_t func, size_t *out_len,
                                   unsigned flags) {
   MIR_alloc_t alloc = NULL; (void) ctx;
-  wasm_buf_t out = {0}, type = {0}, imp = {0}, fns = {0}, tag = {0}, elem = {0}, code = {0}, start = {0}, exp = {0}, glob = {0};
-  out.alloc = type.alloc = imp.alloc = fns.alloc = tag.alloc = elem.alloc = code.alloc = start.alloc = exp.alloc = glob.alloc = alloc;
+  wasm_buf_t out = {0}, type = {0}, imp = {0}, fns = {0}, tag = {0}, elem = {0}, code = {0}, start = {0}, exp = {0}, glob = {0}, patch = {0}, names = {0};
+  out.alloc = type.alloc = imp.alloc = fns.alloc = tag.alloc = elem.alloc = code.alloc = start.alloc = exp.alloc = glob.alloc = patch.alloc = names.alloc = alloc;
   wgen_t w = {0};
   w.ctx = ctx;
   w.alloc = alloc;
@@ -2793,17 +2843,12 @@ uint8_t *MIR_wasm_emit_module_ex (MIR_context_t ctx, MIR_item_t func, size_t *ou
   wb_u32 (&elem, w.imported_funcs); /* generated function after host imports */
 
   w_emit_func (&w);
-  if (w.failed) {
-    if (out_len)
-      *out_len = 0;
-    return NULL;
-  }
+  if (w.failed || w.body.failed)
+    goto fail;
 
   /* patch function: base = table.grow(null,1); table.init(base,0,1);
    *                i32.store(i64 address 0, base) -- publish the table index.
    * Table indices stay i32 under memory64; only the memory address is i64. */
-  wasm_buf_t patch = {0};
-  patch.alloc = alloc;
   if (w.runtime_stack && w.table64) {
     /* Grow the table to __aiwn_table_index+1 (sparse-safe: a worker thread
        link-on-demands modules out of order), init at that index, publish
@@ -2904,6 +2949,8 @@ uint8_t *MIR_wasm_emit_module_ex (MIR_context_t ctx, MIR_item_t func, size_t *ou
   wb_putc (&patch, W_END);
 patch_done:
 
+  if (patch.failed)
+    goto fail;
   wb_u32 (&code, 2);
   wb_u32 (&code, (uint32_t) w.body.len);
   wb_write (&code, w.body.data, w.body.len);
@@ -2943,19 +2990,35 @@ patch_done:
   wb_section (&out, 9, &elem);
   wb_section (&out, 10, &code);
 
-  wasm_buf_t names = {0};
   wb_u32 (&names, 1);
   wb_u32 (&names, w.imported_funcs);
   wb_str (&names, MIR_item_name (ctx, func));
   wb_debug_names (&out, "AIWNIOS-JIT", &names);
-  free (names.data);
-  if (out.failed) {
-    if (out_len)
-      *out_len = 0;
-    return NULL;
-  }
+  if (out.failed)
+    goto fail;
   if (out_len)
     *out_len = out.len;
+  goto cleanup;
+fail:
+  free (out.data);
+  out.data = NULL;
+  if (out_len)
+    *out_len = 0;
+cleanup:
+  free (names.data);
+  free (type.data);
+  free (imp.data);
+  free (fns.data);
+  free (tag.data);
+  free (elem.data);
+  free (code.data);
+  free (start.data);
+  free (exp.data);
+  free (glob.data);
+  free (patch.data);
+  free (w.body.data);
+  free (w.vars);
+  free (w.insns);
   return out.data;
 }
 

@@ -68,18 +68,21 @@ U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE)
   x29=task->context_save_area[11];
 #endif
 #ifdef TARGET_RISCV
+  // AIWN: MIR's RV64 frame keeps the previous fp at [fp] and the return
+  // address at [fp+8] (same shape as AArch64 x29).  Stock's RISC-V backend
+  // used [fp-16]/[fp-8]; that layout no longer applies.
   x29=task->context_save_area[2];
   if (num) {
     while (x29) {
       if(!ChkOnStk(x29,task))
         break;
-      ptr=x29-1;
+      ptr=x29+1;
       if(!ptr) break;
       if (! --num)
 	return *ptr;
-      if (x29>=x29[-2])
+      if (x29>=*x29)
 	break;
-      x29=x29[-2];
+      x29=*x29;
     }
     return NULL;
   } else {
@@ -164,11 +167,11 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
       x29=task->context_save_area[2];
   }
   while (ChkOnStk(x29,task)) {
-    ptr=x29-1;
+    ptr=x29+1;
     "%08X:%08tX:%P\n",ptr,*ptr,*ptr;
-    if (x29>=x29[-2])
+    if (x29>=*x29)
       break;
-    x29=x29[-2];
+    x29=*x29;
   }
   return;
   #endif
@@ -214,8 +217,8 @@ U0 DumbStackTrace(U8 **rbp,U8 *rip) {
   DbgPrint("[0]::%P\n",rip);
 #ifdef TARGET_RISCV
   while(ChkOnStk(rbp,Fs)) {
-    DbgPrint("[%d]::%P\n",cnt++,rbp[-1]);
-    rbp=rbp[-2];
+    DbgPrint("[%d]::%P\n",cnt++,rbp[1]);
+    rbp=*rbp;
   }
 
 #else
@@ -536,7 +539,8 @@ public U0 S(U8 *ip=INVALID_PTR,CTask *task=NULL) //Single-step.
     rbp=*rbp;
 #endif
 #ifdef TARGET_RISCV
-    rbp=rbp[1];
+    // AIWN: MIR frame layout, see Caller() above.
+    rbp=*rbp;
 #endif
   } else {
     rsp=task->rsp;

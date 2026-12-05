@@ -44,6 +44,12 @@ static const char *const target_hard_reg_names[] = {
 
 /* Hard regs not used in machinized code, preferably call used ones. */
 static const MIR_reg_t TEMP_INT_HARD_REG1 = T5_HARD_REG, TEMP_INT_HARD_REG2 = T6_HARD_REG;
+/* AIWN: a third fixed integer temp for HolyC custom-atomics / small-memory
+   emitters (the x86_64 and aarch64 generators have their own scratch sets).
+   x29/T4 is callee-saved; keeping it out of RA costs nothing in JIT code. */
+static const MIR_reg_t TEMP_INT_HARD_REG3 = T4_HARD_REG;
+/* AIWN: a fourth fixed scratch for the wide RMW merge sequence. */
+static const MIR_reg_t TEMP_INT_HARD_REG4 = T3_HARD_REG;
 static const MIR_reg_t TEMP_FLOAT_HARD_REG1 = FT10_HARD_REG, TEMP_FLOAT_HARD_REG2 = FT11_HARD_REG;
 static const MIR_reg_t TEMP_DOUBLE_HARD_REG1 = FT10_HARD_REG, TEMP_DOUBLE_HARD_REG2 = FT11_HARD_REG;
 /* we use only builtins for long double ops: */
@@ -67,6 +73,8 @@ static inline int target_fixed_hard_reg_p (MIR_context_t ctx MIR_UNUSED, MIR_reg
   return (hard_reg == ZERO_HARD_REG || hard_reg == FP_HARD_REG || hard_reg == SP_HARD_REG
           || hard_reg == GP_HARD_REG || hard_reg == TP_HARD_REG  // ???
           || hard_reg == TEMP_INT_HARD_REG1 || hard_reg == TEMP_INT_HARD_REG2
+          || hard_reg == TEMP_INT_HARD_REG3 || hard_reg == TEMP_INT_HARD_REG4 /* AIWN */
+          || hard_reg == T2_HARD_REG /* subword atomic RMW */
           || hard_reg == TEMP_FLOAT_HARD_REG1 || hard_reg == TEMP_FLOAT_HARD_REG2
           || hard_reg == TEMP_DOUBLE_HARD_REG1 || hard_reg == TEMP_DOUBLE_HARD_REG2
           || hard_reg == TEMP_LDOUBLE_HARD_REG1 || hard_reg == TEMP_LDOUBLE_HARD_REG2);

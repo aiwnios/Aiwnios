@@ -107,16 +107,17 @@ int64_t AiwnWasmAwake(void);
 void AiwnWasmInterrupt(void);
 /* Shared-memory IRQ clock: linear-memory address of the atomic word the
  * dedicated pthread publishes and HolyC time imports read. */
-/* TempleOS cores on WASM.  Core 0 is the main UI thread; core 1 is the
- * `SCRoutine` seth task on a real Emscripten pthread.  The detached clock
- * pthread is not a TempleOS core.  Keep this in sync with
- * -sPTHREAD_POOL_SIZE in CMakeLists.txt. */
-#define AIWN_WASM_CORE_COUNT 2
+/* Maximum TempleOS cores on WASM (matches MP_PROCESSORS_NUM).  Core 0 stays
+ * on the main UI thread; cores 1..mp_cnt()-1 run on real Emscripten pthreads
+ * sized dynamically to the host's hardwareConcurrency.  The detached clock
+ * pthread is not a TempleOS core. */
+#define AIWN_WASM_MAX_CORES 128
+#define AIWN_WASM_CORE_COUNT AIWN_WASM_MAX_CORES
 /* Shared-memory wake counters, one per HolyC core.  MPAwake() bumps the
  * target core's word; a JS tick in that worker resolves its parked JSPI
  * stacks, so a core thread can be woken from the main thread without a
  * cross-worker promise. */
-extern int64_t aiwn_wasm_core_wake[AIWN_WASM_CORE_COUNT];
+extern int64_t aiwn_wasm_core_wake[AIWN_WASM_MAX_CORES];
 int64_t AiwnWasmCoreWakeAddress(void);
 /* Core ownership of a CTask, recorded when its context is made.  Yield()
  * refuses to start a task belonging to another worker: Emscripten gives each
@@ -130,8 +131,9 @@ int64_t AiwnWasmYieldCoresAddress(void);
 void AiwnWasmCoreSetup(void *fp, int64_t core, void *fs)
     AIWN_WASM_IMPORT(AiwnWasmCoreSetup);
 int AiwnWasmThreadsEnabled(void) AIWN_WASM_IMPORT(AiwnWasmThreadsEnabled);
+int AiwnWasmHostCores(void) AIWN_WASM_IMPORT(AiwnWasmHostCores);
 /* One spawn per TempleOS core (InitCPUs and the C fallback may both ask). */
-extern int aiwn_wasm_core_spawned[AIWN_WASM_CORE_COUNT];
+extern int aiwn_wasm_core_spawned[AIWN_WASM_MAX_CORES];
 /* Called at JIT loop backedges to ask the scheduler to handle Ctrl+Alt+C/X. */
 int64_t AiwnWasmBreakCheck(void);
 int64_t AiwnWasmPollFlagAddr(void);
@@ -143,6 +145,11 @@ int64_t AiwnWasmCallStack(int64_t dst, int64_t cap);
 int64_t AiwnWasmSymVal(const char *name);
 /* Disassemble a generated function by table index. Caller frees with Free. */
 uint8_t *AiwnWasmUfIndex(int64_t index);
+/* Browser clipboard bridge (navigator.clipboard + DOM paste events). */
+void AiwnWasmSetClipboard(const char *text)
+    AIWN_WASM_IMPORT(AiwnWasmSetClipboard);
+int64_t AiwnWasmGetClipboard(char *dst, int64_t cap)
+    AIWN_WASM_IMPORT(AiwnWasmGetClipboard);
 int64_t AiwnWasmBundleBase(void);
 int64_t AiwnWasmBundleCount(void);
 int64_t AiwnWasmClockAddress(void);

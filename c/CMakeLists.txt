@@ -6,10 +6,17 @@ if (ARCH STREQUAL "arm64")
   set(AIWN_ARCH_AARCH64 1)
   set(AIWN_ARCH_X86_64 0)
   set(AIWN_ARCH_WASM 0)
+  set(AIWN_ARCH_RISCV64 0)
 elseif (ARCH STREQUAL "x86_64")
   set(AIWN_ARCH_AARCH64 0)
   set(AIWN_ARCH_X86_64 1)
   set(AIWN_ARCH_WASM 0)
+  set(AIWN_ARCH_RISCV64 0)
+elseif (ARCH STREQUAL "riscv64")
+  set(AIWN_ARCH_AARCH64 0)
+  set(AIWN_ARCH_X86_64 0)
+  set(AIWN_ARCH_WASM 0)
+  set(AIWN_ARCH_RISCV64 1)
 elseif (ARCH STREQUAL "wasm32")
   # AIWN: WebAssembly is a Harvard-architecture target: code and data live in
   # separate address spaces, function pointers are table indices and there are
@@ -18,6 +25,7 @@ elseif (ARCH STREQUAL "wasm32")
   set(AIWN_ARCH_AARCH64 0)
   set(AIWN_ARCH_X86_64 0)
   set(AIWN_ARCH_WASM 1)
+  set(AIWN_ARCH_RISCV64 0)
 else ()
   message(FATAL_ERROR "Unsupported AIWN architecture: ${ARCH}")
 endif ()
@@ -114,6 +122,14 @@ elseif (ARCH STREQUAL "arm64")
   # not a platform register on Linux (unlike x18 on Darwin), but it is
   # callee-saved, so no generated code may clobber it.  -ffixed-x28 is also
   # applied globally from the root CMakeLists for every C/C++ target.
+  if (NOT APPLE)
+    list(APPEND COMP_OPTS -fno-plt)
+  endif ()
+elseif (ARCH STREQUAL "riscv64")
+  # RISC-V SysV: tp is the thread pointer, reserved by the toolchain for
+  # __thread.  Fs/Gs are TLS-relative slots (c/multic.c), so no extra fixed
+  # register is needed.  The MIR generator emits RV64IMAFDC; -fno-plt keeps
+  # PLT stubs out of the code heap's direct-call paths.
   list(APPEND COMP_OPTS -fno-plt)
 endif()
 
@@ -157,13 +173,15 @@ target_include_directories(backend_c PRIVATE
 set_target_properties(backend_c PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS ON)
-if (AIWN_WASM)
-  # AIWN: Clang has no -fpermissive.  Compile the same MIR C sources as C on
-  # wasm and select their native HTAB mid-end (still full level-2 optimization)
-  # instead of the C++-only Abseil/egraph spellings.  backend_cxx remains C++.
+if (AIWN_WASM OR APPLE)
+  # Clang cannot accept the MIR sources' implicit pointer conversions in C++.
+  # Use the C-native HTAB mid-end; the separate Abseil bridge remains C++.
   set_source_files_properties("${MIR_DIR}/mir.cc" "${MIR_DIR}/mir-gen.cc"
     PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;c")
   target_compile_definitions(backend_c PRIVATE AIWN_MIR_C_ONLY=1)
+endif ()
+if (APPLE AND ARCH STREQUAL "arm64")
+  target_compile_definitions(backend_c PRIVATE AIWN_MIR_APPLE_JIT=1)
 endif ()
 # AIWN: the vendored MIR sources are C translated to C++; -fpermissive keeps
 # the many implicit void* conversions legal while the C API stays unchanged.
@@ -228,30 +246,33 @@ option(AIWN_NO_MIMALLOC "Do not interpose mimalloc over malloc (debug/ASan build
 # (dlmalloc) while an interposed malloc/free would route to mimalloc; freeing a
 # dlmalloc chunk through mimalloc (or vice versa) corrupts the heap.  Use the
 # platform allocator there.
-if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM)
+# Darwin's allocator is shared with the Cocoa/SDL frameworks.
+if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM AND NOT APPLE)
   target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:mimalloc_override>)
 endif ()
 
 target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
-# AIWN: WASM is still the MIR backend; the wasm generator lives inside
-# vendored MIR (mir-gen-wasm.c), selected by mir-gen.cc on wasm32.  Only the
-# output format changes: a WebAssembly module instead of host machine code.
-if (AIWN_WASM)
-  set_target_properties(aiwnios PROPERTIES SUFFIX ".html")
-endif ()
 
 else ()
-# AIWN: original Cranelift backend, retained for A/B comparison.  Restored
-# from the pre-MIR CMake rules; the Rust staticlib is built with cargo.
+# AIWN: Cranelift backend (native x86_64/arm64/riscv64, native WASM HCRT emitter,
+# or wasm64 Emscripten in-browser JIT).
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 set(CRANELIFT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../cranelift_backend")
+if (AIWN_WASM AND NOT AIWN_RUST_TARGET)
+  set(AIWN_RUST_TARGET "wasm64-unknown-unknown")
+endif ()
 if (NOT AIWN_RUST_TARGET)
   set(AIWN_RUST_TARGET "")
 endif ()
-if (AIWN_RUST_TARGET)
-  set(CRANELIFT_LIB "${CRANELIFT_DIR}/target/${AIWN_RUST_TARGET}/release/libcranelift_backend.a")
+if (AIWN_WASM_HCRT OR AIWN_WASM)
+  set(CRANELIFT_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cranelift-target")
 else ()
-  set(CRANELIFT_LIB "${CRANELIFT_DIR}/target/release/libcranelift_backend.a")
+  set(CRANELIFT_TARGET_DIR "${CRANELIFT_DIR}/target")
+endif ()
+if (AIWN_RUST_TARGET)
+  set(CRANELIFT_LIB "${CRANELIFT_TARGET_DIR}/${AIWN_RUST_TARGET}/release/libcranelift_backend.a")
+else ()
+  set(CRANELIFT_LIB "${CRANELIFT_TARGET_DIR}/release/libcranelift_backend.a")
 endif ()
 set(CRANELIFT_CFLAGS "-fno-exceptions -fno-omit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables")
 if (ARCH STREQUAL "x86_64")
@@ -261,7 +282,13 @@ elseif (ARCH STREQUAL "arm64")
   string(APPEND CRANELIFT_CFLAGS " -ffixed-x28")
 endif ()
 set(CRANELIFT_CARGO_ENV "CC=${CMAKE_C_COMPILER}" "CFLAGS=${CRANELIFT_CFLAGS}")
-if (ARCH STREQUAL "arm64")
+if (AIWN_WASM)
+  set(CRANELIFT_CARGO_ENV
+    "CARGO_INCREMENTAL=0"
+    "CARGO_PROFILE_RELEASE_LTO=off"
+    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1"
+    "CARGO_PROFILE_RELEASE_OPT_LEVEL=s")
+elseif (ARCH STREQUAL "arm64" OR (ARCH STREQUAL "riscv64" AND CMAKE_CROSSCOMPILING))
   # AIWN: this nightly's rustc SIGSEGVs on the host-targeted `-C
   # target-cpu=native` / fat-LTO / incremental combination when cross-building
   # the aarch64 staticlib (see cranelift_backend/.cargo/config.toml).  Disable
@@ -271,7 +298,7 @@ if (ARCH STREQUAL "arm64")
     "CARGO_PROFILE_RELEASE_LTO=off"
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1")
 endif ()
-if (AIWN_RUST_TARGET)
+if (AIWN_RUST_TARGET AND NOT AIWN_WASM)
   string(REPLACE "-" "_" _rust_target_uc "${AIWN_RUST_TARGET}")
   string(TOUPPER "${_rust_target_uc}" _rust_target_uc)
   list(APPEND CRANELIFT_CARGO_ENV
@@ -279,6 +306,11 @@ if (AIWN_RUST_TARGET)
     "CC_${_rust_target_uc}=${CMAKE_C_COMPILER}")
 endif ()
 set(CRANELIFT_CARGO_ARGS build --release)
+if (AIWN_WASM)
+  list(APPEND CRANELIFT_CARGO_ARGS -Z build-std=std,panic_abort --features wasm-hcrt --target-dir "${CRANELIFT_TARGET_DIR}")
+elseif (AIWN_WASM_HCRT)
+  list(APPEND CRANELIFT_CARGO_ARGS --features wasm-hcrt --target-dir "${CRANELIFT_TARGET_DIR}")
+endif ()
 if (AIWN_RUST_TARGET)
   list(APPEND CRANELIFT_CARGO_ARGS --target ${AIWN_RUST_TARGET})
 endif ()
@@ -298,6 +330,7 @@ add_custom_command(
           "${CRANELIFT_DIR}/src/lib.rs"
           "${CRANELIFT_DIR}/src/hash.rs"
           "${CRANELIFT_DIR}/src/inline.rs"
+          "${CRANELIFT_DIR}/src/wasm_export.rs"
           ${CRANELIFT_VENDOR_SOURCES}
   COMMENT "Building Cranelift backend")
 add_custom_target(cranelift_backend DEPENDS "${CRANELIFT_LIB}")
@@ -305,13 +338,19 @@ add_dependencies(aiwnios cranelift_backend)
 target_link_libraries(aiwnios PRIVATE "${CRANELIFT_LIB}" m)
 endif ()
 
+if (AIWN_WASM)
+  set_target_properties(aiwnios PROPERTIES SUFFIX ".html")
+endif ()
+
 if (NOT WIN32)
   # libdl does not exist on Windows (GetProcAddress is in kernel32) or on
   # OpenBSD/NetBSD (dlopen(3) lives in libc there); winpthreads is already
-  # pulled in by the mingw toolchain itself.  Nothing in-tree calls dlopen
-  # directly.
-  if (NOT AIWN_OS_BSD_WX)
-    target_link_libraries(aiwnios PRIVATE dl)
+  # pulled in by the mingw toolchain itself. Darwin supplies both through
+  # libSystem, so do not pass ELF library names to the Mach-O linker.
+  if (NOT APPLE)
+    if (NOT AIWN_OS_BSD_WX)
+      target_link_libraries(aiwnios PRIVATE dl)
+    endif ()
+    target_link_libraries(aiwnios PRIVATE pthread)
   endif ()
-  target_link_libraries(aiwnios PRIVATE pthread)
 endif ()

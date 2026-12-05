@@ -6,6 +6,7 @@
 #define AIWN_ARCH_X86_64 @AIWN_ARCH_X86_64@
 #define AIWN_ARCH_AARCH64 @AIWN_ARCH_AARCH64@
 #define AIWN_ARCH_WASM    @AIWN_ARCH_WASM@
+#define AIWN_ARCH_RISCV64 @AIWN_ARCH_RISCV64@
 
 /* AIWN: target OS, configured once by CMake.  The #ifndef guards let the
    BSD compile-emulation harness (tests/bsd_emu.sh) predefine these from the

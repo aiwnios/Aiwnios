@@ -6,7 +6,7 @@
 # Context layout (kept compatible with the old stack-ABI version so Src's
 # CExcept storage still works):
 #   0 rip, 1 rsp, 2 rbp, 3 r11, 4 r12, 5 r13, 6 r14, 7 r15,
-#   9..17 xmm6..xmm14, 19 xmm15, 20 r10, 21 rdi, 22 rsi
+#   8 rbx, 9..17 xmm6..xmm14, 19 xmm15, 20 r10, 21 rdi, 22 rsi
 # The argument is now passed in RDI (SysV) instead of on the stack.
 
 AIWNIOS_getcontext:
@@ -21,6 +21,7 @@ AIWNIOS_getcontext:
   mov qword ptr [rax+5*8],r13
   mov qword ptr [rax+6*8],r14
   mov qword ptr [rax+7*8],r15
+  mov qword ptr [rax+8*8],rbx
   movsd qword ptr [rax+9*8],xmm6
   movsd qword ptr [rax+10*8],xmm7
   movsd qword ptr [rax+11*8],xmm8
@@ -47,6 +48,7 @@ AIWNIOS_setcontext:
   mov r13,qword ptr [rax+5*8]
   mov r14,qword ptr [rax+6*8]
   mov r15,qword ptr [rax+7*8]
+  mov rbx,qword ptr [rax+8*8]
   movsd xmm6,qword ptr [rax+9*8]
   movsd xmm7,qword ptr [rax+10*8]
   movsd xmm8,qword ptr [rax+11*8]

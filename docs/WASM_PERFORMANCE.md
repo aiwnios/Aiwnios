@@ -1,0 +1,88 @@
+# WASM profile after splitting the MIR backend
+
+Measured on Linux (Ryzen 7 7745HX), Chrome for Testing 158.0.8127.107,
+headless WebGL using SwiftShader, with four reported guest cores. The
+before/after runs used the same previously built HCRT and assets, fresh
+browser contexts, and alternating build order. The timed runs did not
+enable the CPU sampler. This is a local CPU comparison, not a physical
+GPU or mobile benchmark.
+
+| Phase | Before median (range), n=5 | After median (range), n=5 |
+|---|---:|---:|
+| Cold navigation to guest ready and presenting | 3,123 ms (3,118–3,223) | 3,145 ms (3,105–3,175) |
+| Talons include and JIT, excluding map initialization | 300 ms (294–307) | 299 ms (295–307) |
+| Talons entry to first completed terrain draw | 7,032 ms (6,974–7,085) | 6,985 ms (6,942–7,187) |
+
+The ranges overlap. The refactor does not show a clear runtime regression
+or speedup in these runs. The runtime binary grew from 1,701,626 to
+1,707,380 bytes (+0.34%). A freshly bootstrapped HCRT's 14,253,898-byte
+WASM code section, function/table layout and name section were byte-for-byte
+identical to the prior image. The full image was not byte-identical:
+initialized data and outer metadata differed. Exact RGB and guest workload
+checks also passed with the freshly generated image.
+
+## Where to optimize
+
+1. **Talons rasterizer (steady play).** In three 4-second page-main-thread
+   CPU profiles, the exclusive time of `GrHLine`, `GrLineFat3`,
+   `GrFillTri0`, `GrVLine`, `GrRect` and `GrBlot` totaled 69–90% of
+   non-idle time. On the two claw-heavy traces, `GrHLine` alone was 46–47%
+   and `GrLineFat3` another 32–34%, mostly below
+   `Sprite3 → GrLine3 → GrLineFat3`. In the other trace, triangle filling
+   was largest (29%). Start in `Src/GrBitMap.HC`: try a common-case
+   opaque, non-dithered, constant-depth span loop that chooses the raster
+   operation outside the pixel loop. Keep the existing path for clipping
+   and other draw modes, and test exact pixels, equal-depth ties, clipping,
+   and depth writes. Compare the same camera pose, since following a live
+   flight is not deterministic even with a fixed map seed.
+2. **Talons map build (time to play).** Timers inside the staged game
+   measured medians of 2.45 s for `InitElevations`, 1.85 s for panel
+   generation plus waiting, and 0.10 s for `CalcNormals`, across three
+   profiled runs. `InitElevations` revisits overlapping rectangles in
+   a 1,024×1,024 grid. A 2-D rectangle-difference buffer and one prefix-sum
+   pass can reduce the writes while preserving RNG order and final clamping.
+   Measure worker slices before optimizing panel construction; the page
+   profile does not sample the workers.
+   A staged prototype matched every byte of the 1,024×1,024 elevation grid
+   for five seeds. The first generation fell from 2.45 s to 80 ms; the
+   median across the five paired runs was 837 ms versus 31 ms, around
+   27× for the elevation routine alone. The timings alternate which
+   implementation runs first. This prototype was not applied to the
+   shipped game and does not measure a 27× speedup for map or game startup.
+3. **Cold boot and JIT.** In the cold samples, 69–70% of busy time was
+   unattributed browser `(program)` time; it is not justified to call it
+   lexer or MIR time. In the Talons include phase, `Lex` accounted for
+   17–18% inclusive, while the named `w_emit_func` frame accounted for
+   around 1% inclusive. LTO can inline functions and CDP leaves some
+   generated code labeled `fn`. These profiles do not establish that the
+   MIR backend is the main JIT cost. Start with lexer and document-reading
+   costs if JIT latency becomes a priority, and instrument the renderer,
+   WASM module and worker boundaries separately rather than relying on
+   inclusive FFI samples.
+
+## Verification and limits
+
+The Linux native bootstrap, JIT arithmetic and 16-core suite passed. The
+WASM Node acceptance suite passed, and the control workloads also passed
+with the newly bootstrapped HCRT. Chromium verified both 307,200-pixel RGB
+oracles and the full Talons roll/pitch/restart/Escape sequence with real
+WebGL draw calls. The new backend object cross-compiled for AArch64 Linux,
+RV64 Linux, Win64 and Apple Silicon; that is build-only coverage for those
+targets, not a new cross-runtime test.
+
+A separate startup probe timed the main-page asynchronous kernel bundle
+instantiation at about 9 ms and saw 949 synchronous WASM module constructor
+calls before ready. Those are API observations, not a breakdown of the
+large `(program)` bucket; V8 can defer compilation and the CPU sampler
+does not account for worker or GPU cost.
+
+## Reproduce
+
+See [build and test](BUILD_AND_TEST.md#profiling) for
+`tests/workload/profile_wasm.py`. The script saves one raw DevTools
+`.cpuprofile` per phase and a JSON summary for each trial. Its staged
+Talons fixture preserves the binary sprites, compiles the actual game,
+writes a one-time marker after a terrain draw and confirms presentation
+continues before exiting with Escape. Main-thread samples do not measure
+the GPU or worker CPU. Raw runs from this comparison are in
+`build-wasm/backend-audit/profiles/` on the test machine.

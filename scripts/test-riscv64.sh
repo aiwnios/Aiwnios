@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Build the CURRENT tree for RV64, bootstrap twice, then exercise JIT/AOT.
+# Usage: scripts/test-riscv64.sh [--backend MIR|CRANELIFT] [--build-dir DIR] [--talons] [--workloads]
+# Env: SDL2_DIR, QEMU_LD_PREFIX, RV64_GUEST_LIBS, AIWN_BUILD_JOBS.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+build=""
+backend=MIR
+talons=0
+workloads=0
+while (($#)); do
+  case "$1" in
+    --backend) backend="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
+    --build-dir) build="${2:?--build-dir requires a directory}"; shift 2 ;;
+    --talons) talons=1; shift ;;
+    --workloads) workloads=1; shift ;;
+    -h|--help) sed -n '2,4p' "$0"; exit ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+backend=${backend^^}
+[[ "$backend" == MIR || "$backend" == CRANELIFT ]] || { echo "Invalid backend: $backend" >&2; exit 2; }
+build=${build:-"$root/build-riscv64-${backend,,}"}
+mkdir -p "$build"
+build=$(cd "$build" && pwd)
+[[ "$build" != "$root" ]] || { echo "Use a separate build directory" >&2; exit 2; }
+runner=(qemu-riscv64)
+[[ ! ${QEMU_LD_PREFIX:-} ]] || runner+=(-L "$QEMU_LD_PREFIX")
+[[ ! ${RV64_GUEST_LIBS:-} ]] || runner+=(-E "LD_LIBRARY_PATH=$RV64_GUEST_LIBS")
+extra=()
+[[ ! ${SDL2_DIR:-} ]] || extra+=("-DSDL2_DIR=$SDL2_DIR")
+cmake -S "$root" -B "$build" \
+  -DCMAKE_TOOLCHAIN_FILE="$root/cmake/toolchains/riscv64-linux-gnu.cmake" \
+  -DAIWN_BACKEND="$backend" -DAIWN_SKIP_BOOTSTRAP=ON \
+  -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$build" "${extra[@]}"
+cmake --build "$build" --target aiwnios --parallel "${AIWN_BUILD_JOBS:-4}"
+stage=$(mktemp -d "$build/rv64-test.XXXXXX")
+echo "RV64 results: $stage"
+ln -s "$root/Src" "$root/God" "$root/Doc" "$stage/"
+cp "$root/tests/rv64/"*.HC "$root/tests/t/t_mp_threads.HC" "$stage/"
+printf '#include "t_mp_threads.HC";\nExitAiwnios;\n' > "$stage/mp.HC"
+run() {
+  local name=$1 seconds=$2
+  shift 2
+  if ! (cd "$stage" && timeout "$seconds" "${runner[@]}" "$build/aiwnios" "$@") > "$stage/$name.log" 2>&1; then
+    tail -c 8192 "$stage/$name.log" >&2
+    return 1
+  fi
+}
+require() {
+  local name=$1 marker=$2
+  if ! grep -aE -- "$marker" "$stage/$name.log"; then
+    echo "$name: missing $marker" >&2
+    tail -c 8192 "$stage/$name.log" >&2
+    return 1
+  fi
+}
+for i in 1 2; do
+  run "bootstrap-$i" 240 -db
+  require "bootstrap-$i" '^Errs:0 '
+done
+run abi 45 -dFc -t . abi.HC
+run args 45 -dFc -t . args.HC
+for marker in '^RV_INTEGER:285$' '^RV_FLOAT:287\.25$' '^RV_ASM:77$'; do require abi "$marker"; done
+for marker in '^RV_ARGS:3:\[mix 7 2\.5 ok\]$' '^RV_ARGS:0:\[empty\]$'; do require args "$marker"; done
+run aot 60 -dFc -t . load.HC
+for marker in '^RV_AOT_LOCAL:88$' '^RV_AOT_IMPORT:77$' '^RV_AOT_GLOBAL_OK$' '^RV_AOT_RETURNED$'; do
+  require aot "$marker"
+done
+! grep -aq 'Unresolved Reference:' "$stage/aot.log" || { cat "$stage/aot.log" >&2; exit 1; }
+run atomic 45 -dFc -t . atomic.HC
+require atomic '^RV_NARROW:41,0,43,91,15,1200$'
+run memset 45 -dFc -t . memset.HC
+require memset '^RV_MEMSET_PASS$'
+run mp 60 -dFc -t . mp.HC
+require mp '^MP_THREADS_PASS'
+if ((talons)); then
+  python3 -B "$root/tests/gui/talons_headless.py" --boot "$stage" --out "$stage/talons" \
+    --start-timeout 60 --timeout 15 -- "${runner[@]}" "$build/aiwnios"
+fi
+if ((workloads)); then
+  python3 -B "$root/tests/workload/run.py" --boot "$stage" --out "$stage/workloads" \
+    --timeout 60 -- "${runner[@]}" "$build/aiwnios"
+fi
+echo "RV64 $backend TESTS PASSED"

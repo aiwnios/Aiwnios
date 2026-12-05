@@ -1017,9 +1017,11 @@ CCodeMisc *CodeMiscHashNew(CCmpCtrl *cc,CHash* h) {
   }
   #endif
   #ifdef TARGET_RISCV
-  //In RISCV do the same
+  // PC-relative AUIPC+ADDI short references only reach module-local symbols.
+  // Extern declarations use an absolute relocation slot instead: their JIT
+  // address can be arbitrarily far from the loaded AOT module.
   if(cc->flags&CCF_AOT_COMPILE) {
-    if(!(h->type&HTF_IMPORT)) {
+    if(!(h->type&HTF_IMPORT)&&(h->type&(HTF_EXPORT|HTF_RESOLVE))) {
       cur=COCMiscNew(cc,CMT_HASH_ENTRY);
       cur->flags|=CMF_SHORT_ADDR;
       cur->h=h;
@@ -1874,8 +1876,15 @@ ins_label:
 		        CodeMiscHashNew(cc,cc->hash_entry),
 		        cc->hash_entry,
 		        );
+		      // AIWN: C imports are relocated through CL_FinalizeRelocEx;
+		      // only AOT-local symbols can use a short E8-style reference,
+		      // and CodeMiscHashNew() already tags those.  Marking an import
+		      // CMF_SHORT_ADDR left ->addr pointing at the relocation slot,
+		      // which the post-compile walk then mistook for a CCodeMisc.
 		      #ifdef TARGET_RISCV
-		      rpn->ic_data(CCodeMisc*)->flags|=CMF_SHORT_ADDR;
+		      if(!(cc->hash_entry->type&HTF_IMPORT)&&
+			    (cc->hash_entry->type&(HTF_EXPORT|HTF_RESOLVE)))
+			rpn->ic_data(CCodeMisc*)->flags|=CMF_SHORT_ADDR;
 		      #endif
 		} else {
 		  rpn=RPNAddNew(
@@ -1926,8 +1935,18 @@ ins_label:
 	        implicit_call:
 	        arity=ImplicitFunCall(cc,ic_fun,0);
 	        if(ic_fun->flags&(1<<Ff_DOT_DOT_DOT)) {
+#ifdef TARGET_RISCV
+//An argc of 0 still needs an IC_VARGS node: it is what tells the back end
+//this is a varargs call (has_vargs_node in c/backend.c's IC_CALL) and makes
+//it pass an argv array.  Without it the callee's GET_VARGS_PTR reads a
+//garbage pointer -- a varargs fun called as `Fun;` faults on argv[0].
+		  RPNAddNew(cc,IC_IMM_I64,0); //argc=0
+		  RPNAddNew(cc,IC_VARGS,0);   //empty argv
+		  arity+=2;
+#else
 		  RPNAddNew(cc,IC_IMM_I64,0); //Add argc,argv not needed
 		  arity++;
+#endif
 	        }
 	        arity++;//Include function
 	        if(Bt(&ic_fun->flags,Ff_INTERNAL)) {

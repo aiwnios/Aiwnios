@@ -103,6 +103,12 @@ pub fn writable_fp_reg() -> Writable<Reg> {
     Writable::from_reg(fp_reg())
 }
 
+/// Legacy single pinned register; indexed Aiwnios reg vars may use any GPR.
+pub const PINNED_REG: u8 = 21;
+pub fn pinned_reg() -> Reg {
+    x_reg(PINNED_REG as usize)
+}
+
 /// Get a reference to the first temporary, sometimes "spill temporary",
 /// register. This register is used in various ways as a temporary.
 #[inline]

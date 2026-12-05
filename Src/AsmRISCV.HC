@@ -1,3 +1,23 @@
+// AIWN: opcode-type tags.  Stock used multi-character HolyC constants such
+// as 'SC' and 'LR', whose numeric values are ~20K-60K; the HolyC compiler then
+// expands switch(op_type) into a 59K-way linear chain (~90K locals), which
+// makes MIR's SSA construction pathological under qemu-user.  Small dense tags
+// keep the switch compact without changing assembler semantics.
+#define OT_SC  1
+#define OT_R   2
+#define OT_LR  3
+#define OT_RS  4
+#define OT_R2  5
+#define OT_Il  6
+#define OT_I   7
+#define OT_S   8
+#define OT_Ss  9
+#define OT_Rs 10
+#define OT_B  11
+#define OT_U  12
+#define OT_J  13
+#define OT_PS 14
+#define OT_FE 15
 class CAiwniosAOTBlob {
   CQue *asm_patches;
   CQue *to_fill;
@@ -132,7 +152,7 @@ U0 JITFixupAiwniosAOTBlob(CCmpCtrl *cc,CAiwniosAOTBlob *blob,U8 *buf) {
         rel=TRUE;
       else if(!StrCmp(opc->str,"AUIPC"))
         rel=TRUE;
-      if(opc->op_type.u8[0]=='B')
+      if(opc->op_type==OT_B)
         rel=TRUE;
     }
     if(patch->imm) {
@@ -479,7 +499,7 @@ CRiscVOpcode *APause(U8 *name,U32 o) {
   CRiscVOpcode *opc=CAlloc(sizeof CRiscVOpcode);
   opc->str=StrNew(name);
   opc->type=HTT_OPCODE;
-  opc->op_type='PS';
+  opc->op_type=OT_PS;
   opc->opc=o;
   HashAdd(opc,riscv_opcs);
   return opc;
@@ -488,7 +508,7 @@ CRiscVOpcode *AFence(U8 *name,U32 o) {
   CRiscVOpcode *opc=CAlloc(sizeof CRiscVOpcode);
   opc->str=StrNew(name);
   opc->type=HTT_OPCODE;
-  opc->op_type='FE';
+  opc->op_type=OT_FE;
   opc->opc=o;
   HashAdd(opc,riscv_opcs);
   return opc;
@@ -499,47 +519,47 @@ CRiscVOpcode *AOf(U8 *name,U32 o,U64 f3,U64 f7,U64 type,U64 r2_style=0) {
   return opc;
 }
 U0 InitOpcodes()  {
-  AO("LUI",0b0110111,0,0,'U');
-  AO("AUIPC",0b0010111,0,0,'U');
-  AO("JAL",0b1101111,0,0,'J');
-  AO("JALR",0b1100111,0,0,'I');
-  AO("BEQ",0b1100011,0b1,0,'B');
-  AO("BNE",0b1100011,0,0,'B');
-  AO("BLT",0b1100011,0b100,0,'B');
-  AO("BGE",0b1100011,0b101,0,'B');
-  AO("BLTU",0b1100011,0b110,0,'B');
-  AO("BGEU",0b1100011,0b111,0,'B');
-  AO("LB",0b0000011,0,0,'Il');
-  AO("LH",0b0000011,0b001,0,'Il');
-  AO("LW",0b0000011,0b010,0,'Il');
-  AO("LBU",0b0000011,0b100,0,'Il');
-  AO("LHU",0b0000011,0b101,0,'Il');
+  AO("LUI",0b0110111,0,0,OT_U);
+  AO("AUIPC",0b0010111,0,0,OT_U);
+  AO("JAL",0b1101111,0,0,OT_J);
+  AO("JALR",0b1100111,0,0,OT_I);
+  AO("BEQ",0b1100011,0b1,0,OT_B);
+  AO("BNE",0b1100011,0,0,OT_B);
+  AO("BLT",0b1100011,0b100,0,OT_B);
+  AO("BGE",0b1100011,0b101,0,OT_B);
+  AO("BLTU",0b1100011,0b110,0,OT_B);
+  AO("BGEU",0b1100011,0b111,0,OT_B);
+  AO("LB",0b0000011,0,0,OT_Il);
+  AO("LH",0b0000011,0b001,0,OT_Il);
+  AO("LW",0b0000011,0b010,0,OT_Il);
+  AO("LBU",0b0000011,0b100,0,OT_Il);
+  AO("LHU",0b0000011,0b101,0,OT_Il);
 
-  AO("SB",0b0100011,0,0,'Ss');
-  AO("SH",0b0100011,0b001,0,'Ss');
-  AO("SW",0b0100011,0b010,0,'Ss');
+  AO("SB",0b0100011,0,0,OT_Ss);
+  AO("SH",0b0100011,0b001,0,OT_Ss);
+  AO("SW",0b0100011,0b010,0,OT_Ss);
 
-  AO("ADDI",0b0010011,0,0,'I');
-  AO("SLTI",0b0010011,0b010,0,'I');
-  AO("SLTIU",0b0010011,0b011,0,'I');
-  AO("XORI",0b0010011,0b100,0,'I');
-  AO("ORI",0b0010011,0b110,0,'I');
-  AO("ANDI",0b0010011,0b111,0,'I');
+  AO("ADDI",0b0010011,0,0,OT_I);
+  AO("SLTI",0b0010011,0b010,0,OT_I);
+  AO("SLTIU",0b0010011,0b011,0,OT_I);
+  AO("XORI",0b0010011,0b100,0,OT_I);
+  AO("ORI",0b0010011,0b110,0,OT_I);
+  AO("ANDI",0b0010011,0b111,0,OT_I);
 
-  AO("SLLI",0b0010011,0b001,0,'Rs');
-  AO("SRLI",0b0010011,0b101,0,'Rs');
-  AO("SRAI",0b0010011,0b101,0b100000,'Rs',0b010000);
+  AO("SLLI",0b0010011,0b001,0,OT_Rs);
+  AO("SRLI",0b0010011,0b101,0,OT_Rs);
+  AO("SRAI",0b0010011,0b101,0b100000,OT_Rs,0b010000);
 
-  AO("ADD",0b0110011,0b000,0,'R');
-  AO("SUB",0b0110011,0b000,0b100000,'R');
-  AO("SLL",0b0110011,0b001,0b000000,'R');
-  AO("SLT",0b0110011,0b010,0b000000,'R');
-  AO("SLTU",0b0110011,0b011,0b000000,'R');
-  AO("XOR",0b0110011,0b100,0b000000,'R');
-  AO("SRL",0b0110011,0b101,0b000000,'R');
-  AO("SRA",0b0110011,0b101,0b100000,'R');
-  AO("OR",0b0110011,0b110,0b000000,'R');
-  AO("AND",0b0110011,0b111,0b000000,'R');
+  AO("ADD",0b0110011,0b000,0,OT_R);
+  AO("SUB",0b0110011,0b000,0b100000,OT_R);
+  AO("SLL",0b0110011,0b001,0b000000,OT_R);
+  AO("SLT",0b0110011,0b010,0b000000,OT_R);
+  AO("SLTU",0b0110011,0b011,0b000000,OT_R);
+  AO("XOR",0b0110011,0b100,0b000000,OT_R);
+  AO("SRL",0b0110011,0b101,0b000000,OT_R);
+  AO("SRA",0b0110011,0b101,0b100000,OT_R);
+  AO("OR",0b0110011,0b110,0b000000,OT_R);
+  AO("AND",0b0110011,0b111,0b000000,OT_R);
 
   APause("PAUSE",0b0001111);
   AFence("FENCE",0b0001111);
@@ -547,116 +567,116 @@ U0 InitOpcodes()  {
 //ECALL
 //EBREAK
 
-  AO("LWU",0b0000011,0b110,0,'Il');
-  AO("LD",0b0000011,0b011,0,'Il');
-  AO("SD",0b0100011,0b011,0,'Ss');
-  AO("SLLI",0b0010011,0b001,0,'I');
-  AO("SRLI",0b0010011,0b101,0,'I');
-  AO("SRAI",0b0010011,0b101,0b100000,'I');
-  AO("ADDIW",0b0011011,0b000,0,'I');
-  AO("SLLIW",0b0011011,0b000,0,'I');
-  AO("SRLIW",0b0011011,0b000,0,'I');
-  AO("SRAIW",0b0011011,0b000,0b0100000,'I');
-  AO("ADDW",0b0111011,0b000,0,'R');
-  AO("SUBW",0b0111011,0b000,0b0100000,'R');
-  AO("SLLW",0b0111011,0b001,0,'R');
-  AO("SRLW",0b0111011,0b101,0,'R');
-  AO("SRAW",0b0111011,0b101,0b0100000,'R');
+  AO("LWU",0b0000011,0b110,0,OT_Il);
+  AO("LD",0b0000011,0b011,0,OT_Il);
+  AO("SD",0b0100011,0b011,0,OT_Ss);
+  AO("SLLI",0b0010011,0b001,0,OT_I);
+  AO("SRLI",0b0010011,0b101,0,OT_I);
+  AO("SRAI",0b0010011,0b101,0b100000,OT_I);
+  AO("ADDIW",0b0011011,0b000,0,OT_I);
+  AO("SLLIW",0b0011011,0b000,0,OT_I);
+  AO("SRLIW",0b0011011,0b000,0,OT_I);
+  AO("SRAIW",0b0011011,0b000,0b0100000,OT_I);
+  AO("ADDW",0b0111011,0b000,0,OT_R);
+  AO("SUBW",0b0111011,0b000,0b0100000,OT_R);
+  AO("SLLW",0b0111011,0b001,0,OT_R);
+  AO("SRLW",0b0111011,0b101,0,OT_R);
+  AO("SRAW",0b0111011,0b101,0b0100000,OT_R);
 
-  AO("MUL",0b0110011,0,1,'R');
-  AO("MULH",0b0110011,1,1,'R');
-  AO("MULHS",0b0110011,0b10,1,'R');
-  AO("MULHSU",0b0110011,0b11,1,'R');
-  AO("DIV",0b0110011,0b100,1,'R');
-  AO("DIVU",0b0110011,0b101,1,'R');
-  AO("REM",0b0110011,0b110,1,'R');
-  AO("REMU",0b0110011,0b111,1,'R');
-  AO("MULW",0b0110011,0,1,'R');
-  AO("DIVW",0b0110011,0b100,1,'R');
-  AO("DIVUW",0b0110011,0b101,1,'R');
-  AO("REMW",0b0110011,0b110,1,'R');
-  AO("REMUW",0b0110011,0b111,1,'R');
+  AO("MUL",0b0110011,0,1,OT_R);
+  AO("MULH",0b0110011,1,1,OT_R);
+  AO("MULHS",0b0110011,0b10,1,OT_R);
+  AO("MULHSU",0b0110011,0b11,1,OT_R);
+  AO("DIV",0b0110011,0b100,1,OT_R);
+  AO("DIVU",0b0110011,0b101,1,OT_R);
+  AO("REM",0b0110011,0b110,1,OT_R);
+  AO("REMU",0b0110011,0b111,1,OT_R);
+  AO("MULW",0b0110011,0,1,OT_R);
+  AO("DIVW",0b0110011,0b100,1,OT_R);
+  AO("DIVUW",0b0110011,0b101,1,OT_R);
+  AO("REMW",0b0110011,0b110,1,OT_R);
+  AO("REMUW",0b0110011,0b111,1,OT_R);
 
-  AO("LRW",0b0101111,0b010,0b0001011,'LR');
-  AO("SCW",0b0101111,0b010,0b0001111,'SC');
-  AO("AMOSWAPW",0b0101111,0b010,0b0000111,'SC');
-  AO("AMOADDW",0b0101111,0b010,0b0000011,'SC');
-  AO("AMOXORW",0b0101111,0b010,0b0010011,'SC');
-  AO("AMOANDW",0b0101111,0b010,0b0110011,'SC');
-  AO("AMOANDW",0b0101111,0b010,0b0100011,'SC');
-  AO("AMOMINW",0b0101111,0b010,0b1000011,'SC');
-  AO("AMOMAXW",0b0101111,0b010,0b1010011,'SC');
-  AO("AMOMINUW",0b0101111,0b010,0b1100011,'SC');
-  AO("AMOMAXUW",0b0101111,0b010,0b1110011,'SC');
+  AO("LRW",0b0101111,0b010,0b0001011,OT_LR);
+  AO("SCW",0b0101111,0b010,0b0001111,OT_SC);
+  AO("AMOSWAPW",0b0101111,0b010,0b0000111,OT_SC);
+  AO("AMOADDW",0b0101111,0b010,0b0000011,OT_SC);
+  AO("AMOXORW",0b0101111,0b010,0b0010011,OT_SC);
+  AO("AMOANDW",0b0101111,0b010,0b0110011,OT_SC);
+  AO("AMOANDW",0b0101111,0b010,0b0100011,OT_SC);
+  AO("AMOMINW",0b0101111,0b010,0b1000011,OT_SC);
+  AO("AMOMAXW",0b0101111,0b010,0b1010011,OT_SC);
+  AO("AMOMINUW",0b0101111,0b010,0b1100011,OT_SC);
+  AO("AMOMAXUW",0b0101111,0b010,0b1110011,OT_SC);
  
-  AO("LRD",0b0101111,0b011,0b0001011,'LR');
-  AO("SCD",0b0101111,0b011,0b0001111,'SC');
-  AO("AMOSWAPD",0b0101111,0b011,0b0000111,'SC');
-  AO("AMOADDD",0b0101111,0b011,0b0000011,'SC');
-  AO("AMOXORD",0b0101111,0b011,0b0010011,'SC');
-  AO("AMOANDD",0b0101111,0b011,0b0110011,'SC');
-  AO("AMOORD",0b0101111,0b011,0b0100011,'SC');
-  AO("AMOMIND",0b0101111,0b011,0b1000011,'SC');
-  AO("AMOMAXD",0b0101111,0b011,0b1010011,'SC');
-  AO("AMOMINUD",0b0101111,0b011,0b1100011,'SC');
-  AO("AMOMAXUD",0b0101111,0b011,0b1110011,'SC');
+  AO("LRD",0b0101111,0b011,0b0001011,OT_LR);
+  AO("SCD",0b0101111,0b011,0b0001111,OT_SC);
+  AO("AMOSWAPD",0b0101111,0b011,0b0000111,OT_SC);
+  AO("AMOADDD",0b0101111,0b011,0b0000011,OT_SC);
+  AO("AMOXORD",0b0101111,0b011,0b0010011,OT_SC);
+  AO("AMOANDD",0b0101111,0b011,0b0110011,OT_SC);
+  AO("AMOORD",0b0101111,0b011,0b0100011,OT_SC);
+  AO("AMOMIND",0b0101111,0b011,0b1000011,OT_SC);
+  AO("AMOMAXD",0b0101111,0b011,0b1010011,OT_SC);
+  AO("AMOMINUD",0b0101111,0b011,0b1100011,OT_SC);
+  AO("AMOMAXUD",0b0101111,0b011,0b1110011,OT_SC);
 
 //RV32F
   I64 rm=1; //Round towards Z
-  AOf("FLW",0b0000111,0b010,0,'Il');
-  AOf("FSW",0b0100111,0b010,0,'Ss');
-  AOf("FADDS",0b1010011,rm,0b0000000,'R');
-  AOf("FSUBS",0b1010011,rm,0b0000100,'R');
-  AOf("FMULS",0b1010011,rm,0b0001000,'R');
-  AOf("FDIVS",0b1010011,rm,0b0001100,'R');
-  AOf("FSQRTS",0b1010011,rm,0b0101100,'RS');
-  AOf("FSGNJS",0b1010011,0b0010000,0b001,'R');
-  AOf("FSGNJNS",0b1010011,0b0010000,0b001,'R');
-  AOf("FSGNJXS",0b1010011,0b0010000,0b010,'R');
-  AOf("FMINS",0b1010011,0b0010100,0b000,'R');
-  AOf("FMAXS",0b1010011,0b0010100,0b001,'R');
-  AOf("FCVTWS",0b1010011,0b1100000,0b000,'R2',0);
-  AOf("FCVTWUS",0b1010011,0b1100000,0b000,'R2',1);
-  AOf("FMVXS",0b1010011,0b1110000,0b000,'R2',1);
-  AOf("FEQS",0b1010011,0b1010000,0b010,'R',1);
-  AOf("FLTS",0b1010011,0b1010000,0b001,'R',1);
-  AOf("FLES",0b1010011,0b1010000,0b000,'R',1);
-  AOf("FCLASSS",0b1010011,0b001,0b1110000,'R2',0);
-  AOf("FCVTSW",0b1010011,rm,0b1100000,'R2',0b00010);
-  AOf("FCVTSWU",0b1010011,rm,0b1100000,'R2',0b00011);
-  AOf("FCVTSL",0b1010011,rm,0b1101000,'R2',0b00010);
-  AOf("FCVTSLU",0b1010011,rm,0b1101000,'R2',0b00011);
+  AOf("FLW",0b0000111,0b010,0,OT_Il);
+  AOf("FSW",0b0100111,0b010,0,OT_Ss);
+  AOf("FADDS",0b1010011,rm,0b0000000,OT_R);
+  AOf("FSUBS",0b1010011,rm,0b0000100,OT_R);
+  AOf("FMULS",0b1010011,rm,0b0001000,OT_R);
+  AOf("FDIVS",0b1010011,rm,0b0001100,OT_R);
+  AOf("FSQRTS",0b1010011,rm,0b0101100,OT_RS);
+  AOf("FSGNJS",0b1010011,0b0010000,0b001,OT_R);
+  AOf("FSGNJNS",0b1010011,0b0010000,0b001,OT_R);
+  AOf("FSGNJXS",0b1010011,0b0010000,0b010,OT_R);
+  AOf("FMINS",0b1010011,0b0010100,0b000,OT_R);
+  AOf("FMAXS",0b1010011,0b0010100,0b001,OT_R);
+  AOf("FCVTWS",0b1010011,0b1100000,0b000,OT_R2,0);
+  AOf("FCVTWUS",0b1010011,0b1100000,0b000,OT_R2,1);
+  AOf("FMVXS",0b1010011,0b1110000,0b000,OT_R2,1);
+  AOf("FEQS",0b1010011,0b1010000,0b010,OT_R,1);
+  AOf("FLTS",0b1010011,0b1010000,0b001,OT_R,1);
+  AOf("FLES",0b1010011,0b1010000,0b000,OT_R,1);
+  AOf("FCLASSS",0b1010011,0b001,0b1110000,OT_R2,0);
+  AOf("FCVTSW",0b1010011,rm,0b1100000,OT_R2,0b00010);
+  AOf("FCVTSWU",0b1010011,rm,0b1100000,OT_R2,0b00011);
+  AOf("FCVTSL",0b1010011,rm,0b1101000,OT_R2,0b00010);
+  AOf("FCVTSLU",0b1010011,rm,0b1101000,OT_R2,0b00011);
 //RV32D
-  AOf("FLD",0b0000111,0b011,0,'Il');
-  AOf("FSD",0b0100111,0b011,0,'Il');
-  AOf("FADD",0b1010011,rm,0b0000001,'R');
-  AOf("FSUB",0b1010011,rm,0b0000101,'R');
-  AOf("FMUL",0b1010011,rm,0b0001001,'R');
-  AOf("FDIV",0b1010011,rm,0b0001101,'R');
-  AOf("FSQRT",0b1010011,rm,0b0101101,'RS');
-  AOf("FSGNJ",0b1010011,0b000,0b0010001,'R');
-  AOf("FSGNJN",0b1010011,0b001,0b0010001,'R');
-  AOf("FSGNJX",0b1010011,0b010,0b0010001,'R');
-  AOf("FMIN",0b1010011,0b000,0b0010101,'R');
-  AOf("FMAX",0b1010011,0b001,0b0010101,'R');
-  AOf("FCVTSD",0b1010011,rm,0b100000,'R2',1);
-  AOf("FCVTDS",0b1010011,rm,0b100001,'R2',0);
-  AOf("FEQ",0b1010011,0b010,0b1010001,'R',1);
-  AOf("FLT",0b1010011,0b001,0b1010001,'R',1);
-  AOf("FLE",0b1010011,0b000,0b1010001,'R',1);
-  AOf("FCLASS",0b1010011,0b001,0b1110000,'R2',0);
-  AOf("FCVTLD",0b1010011,rm,0b1100001,'R2',0b00010);
-  AOf("FCVTLUD",0b1010011,rm,0b1100001,'R2',0b00011);
-  AOf("FCVTDL",0b1010011,rm,0b1101001,'R2',0b00010);
-  AOf("FCVTDLU",0b1010011,rm,0b1101001,'R2',0b00011);
+  AOf("FLD",0b0000111,0b011,0,OT_Il);
+  AOf("FSD",0b0100111,0b011,0,OT_Il);
+  AOf("FADD",0b1010011,rm,0b0000001,OT_R);
+  AOf("FSUB",0b1010011,rm,0b0000101,OT_R);
+  AOf("FMUL",0b1010011,rm,0b0001001,OT_R);
+  AOf("FDIV",0b1010011,rm,0b0001101,OT_R);
+  AOf("FSQRT",0b1010011,rm,0b0101101,OT_RS);
+  AOf("FSGNJ",0b1010011,0b000,0b0010001,OT_R);
+  AOf("FSGNJN",0b1010011,0b001,0b0010001,OT_R);
+  AOf("FSGNJX",0b1010011,0b010,0b0010001,OT_R);
+  AOf("FMIN",0b1010011,0b000,0b0010101,OT_R);
+  AOf("FMAX",0b1010011,0b001,0b0010101,OT_R);
+  AOf("FCVTSD",0b1010011,rm,0b100000,OT_R2,1);
+  AOf("FCVTDS",0b1010011,rm,0b100001,OT_R2,0);
+  AOf("FEQ",0b1010011,0b010,0b1010001,OT_R,1);
+  AOf("FLT",0b1010011,0b001,0b1010001,OT_R,1);
+  AOf("FLE",0b1010011,0b000,0b1010001,OT_R,1);
+  AOf("FCLASS",0b1010011,0b001,0b1110000,OT_R2,0);
+  AOf("FCVTLD",0b1010011,rm,0b1100001,OT_R2,0b00010);
+  AOf("FCVTLUD",0b1010011,rm,0b1100001,OT_R2,0b00011);
+  AOf("FCVTDL",0b1010011,rm,0b1101001,OT_R2,0b00010);
+  AOf("FCVTDLU",0b1010011,rm,0b1101001,OT_R2,0b00011);
 
 
-  AOf("FMVXD",0b1010011,0,0b1110001,'R2',0b000000);
-  AOf("FMVDX",0b1010011,0,0b1111001,'R2',0b000000);
-  AOf("FCVTWD",0b1010011,rm,0b1100001,'R2',0b000000);
-  AOf("FCVTWUD",0b1010011,rm,0b1100001,'R2',0b00001);
-  AOf("FCVTDW",0b1010011,rm,0b1101001,'R2',0b00010);
-  AOf("FCVTDWU",0b1010011,rm,0b1101001,'R2',0b00011);
+  AOf("FMVXD",0b1010011,0,0b1110001,OT_R2,0b000000);
+  AOf("FMVDX",0b1010011,0,0b1111001,OT_R2,0b000000);
+  AOf("FCVTWD",0b1010011,rm,0b1100001,OT_R2,0b000000);
+  AOf("FCVTWUD",0b1010011,rm,0b1100001,OT_R2,0b00001);
+  AOf("FCVTDW",0b1010011,rm,0b1101001,OT_R2,0b00010);
+  AOf("FCVTDWU",0b1010011,rm,0b1101001,OT_R2,0b00011);
 
 }
 InitOpcodes;
@@ -672,43 +692,43 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
   if(!opc)
     return ret;
   switch(opc->op_type) {
-    case 'SC':
-    case 'R':
+    case OT_SC:
+    case OT_R:
       want=3;
       break;
-    case 'LR':
-    case 'RS':
-    case 'R2':
+    case OT_LR:
+    case OT_RS:
+    case OT_R2:
       want=2;
       break;
-    case 'Il':
+    case OT_Il:
       want=2;
       break;
-    case 'I':
+    case OT_I:
       want=3;
       break;
-    case 'S':
+    case OT_S:
       want=3;
       break;
-    case 'Ss':
+    case OT_Ss:
       want=2;
       break;
-    case 'Rs':
+    case OT_Rs:
       want=2;
       break;
-    case 'B':
+    case OT_B:
       want=3;
       break;
-    case 'U':
+    case OT_U:
       want=2;
       break;
-    case 'J':
+    case OT_J:
       want=2;
       break;
-    case 'PS':
+    case OT_PS:
       want=0;
       break;
-    case 'FE':
+    case OT_FE:
       want=2;
       break;
   }
@@ -764,7 +784,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
     }
   }
   switch(opc->op_type) {
-    case 'SC':
+    case OT_SC:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -776,7 +796,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a indirect operand.");
       ret=RISCV_R(opc->f7,poo[1]->reg,poo[2]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'LR':
+    case OT_LR:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -785,7 +805,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a indirect operand.");
       ret=RISCV_R(opc->f7,0,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'Rs': //Shift
+    case OT_Rs: //Shift
       for(argc=0;argc!=want;argc++) {
         have=poo[argc];
       }
@@ -800,7 +820,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a immediater operand.");
       ret=RISCV_I((poo[2]->value&(1<<6-1))|opc->extra<<6,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'RS': //Sqrt
+    case OT_RS: //Sqrt
       for(argc=0;argc!=want;argc++) {
         have=poo[argc];
         if(have->type!='Reg')
@@ -808,7 +828,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
       }
       ret=RISCV_I(opc->f7<<5|opc->extra,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'R2':
+    case OT_R2:
       for(argc=0;argc!=want;argc++) {
         have=poo[argc];
         if(have->type!='Reg')
@@ -816,7 +836,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
       }
       ret=RISCV_R(opc->f7,opc->extra,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'R':
+    case OT_R:
       for(argc=0;argc!=want;argc++) {
         have=poo[argc];
         if(have->type!='Reg')
@@ -824,7 +844,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
       }
       ret=RISCV_R(opc->f7,poo[2]->reg,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'Il':
+    case OT_Il:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -833,7 +853,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected an indirect operand.");
       ret=RISCV_I(poo[1]->value,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       goto imm;
-    case 'I':
+    case OT_I:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -845,7 +865,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a number operand.");
       ret=RISCV_I(poo[2]->value,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       goto imm;
-    case 'Ss':
+    case OT_Ss:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -854,7 +874,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a Indirect operand.");
       ret=RISCV_S(poo[1]->value,poo[0]->reg,opc->f3,poo[1]->reg,opc->opc);
       goto imm;
-    case 'B':
+    case OT_B:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -866,7 +886,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a number operand.");
       ret=RISCV_B(poo[2]->value,poo[0]->reg,poo[1]->reg,opc->f3,opc->opc);
       goto imm;
-    case 'U':
+    case OT_U:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -875,7 +895,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a number operand.");
       ret=RISCV_U(poo[1]->value,poo[0]->reg,opc->opc);
       goto imm;
-    case 'J':
+    case OT_J:
       have=poo[0];
       if(have->type!='Reg')
         LexExcept(cc,"Expected a register operand.");
@@ -884,7 +904,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected a number operand.");
       ret=RISCV_J(poo[1]->value,poo[0]->reg,opc->opc);
       goto imm;
-    case 'FE':
+    case OT_FE:
       have=poo[0];
       if(have->type!='Iorw')
         LexExcept(cc,"Expected an iorw operand.");
@@ -893,7 +913,7 @@ I64 AsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         LexExcept(cc,"Expected an iorw operand.");
       ret=RISCV_FENCE(0,poo[0]->reg,poo[1]->reg,0,0,0,opc->opc);
       goto imm;
-    case 'PS':
+    case OT_PS:
       ret=RISCV_FENCE(0,1,0,0,0,0,opc->opc);
 imm:
       for(argc=0;argc!=want;argc++) {
@@ -921,34 +941,34 @@ I64 AsmOpcode0(CAiwniosAOTBlob *blob,CRiscVOpcode *opc,CAddrMode **poo) {
   I64 want,argc,ret=-1;
   CAsmPatch *patch;
   switch(opc->op_type) {
-    case 'LR':
+    case OT_LR:
       ret=RISCV_R(opc->f7,0,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'R':
+    case OT_R:
       ret=RISCV_R(opc->f7,poo[2]->reg,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'Il':
+    case OT_Il:
       ret=RISCV_I(poo[1]->value,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'I':
+    case OT_I:
       ret=RISCV_I(poo[2]->value,poo[1]->reg,opc->f3,poo[0]->reg,opc->opc);
       break;
-    case 'Ss':
+    case OT_Ss:
       ret=RISCV_S(poo[1]->value,poo[0]->reg,opc->f3,poo[1]->reg,opc->opc);
       break;
-    case 'B':
+    case OT_B:
       ret=RISCV_B(poo[2]->value,poo[0]->reg,poo[1]->reg,opc->f3,opc->opc);
       break;
-    case 'U':
+    case OT_U:
       ret=RISCV_U(poo[1]->value,poo[0]->reg,opc->opc);
       break;
-    case 'J':
+    case OT_J:
       ret=RISCV_J(poo[1]->value,poo[0]->reg,opc->opc);
       break;
-    case 'FE':
+    case OT_FE:
       ret=RISCV_FENCE(0,poo[0]->reg,poo[1]->reg,0,0,0,opc->opc);
       break;
-    case 'PS':
+    case OT_PS:
       ret=RISCV_FENCE(0,1,0,0,0,0,opc->opc);
       break;
   } 

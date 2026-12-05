@@ -1,14 +1,43 @@
-extern void NtDelayExecution(BOOLEAN, LARGE_INTEGER *),
-    NtSetTimerResolution(ULONG, BOOLEAN, PULONG),
-    NtCreateKeyedEvent(HANDLE, void const *, BOOLEAN, int64_t *),
-    NtWaitForKeyedEvent(HANDLE, void const *, BOOLEAN, int64_t *),
-    NtReleaseKeyedEvent(HANDLE, void const *, BOOLEAN, int64_t *);
-uint64_t NtAlertThreadByThreadId(HANDLE);
+typedef LONG AIWN_NTSTATUS;
+#ifndef STATUS_SUCCESS
+#  define STATUS_SUCCESS ((AIWN_NTSTATUS)0x00000000L)
+#endif
+#ifndef STATUS_TIMEOUT
+#  define STATUS_TIMEOUT ((AIWN_NTSTATUS)0x00000102L)
+#endif
+#define AIWN_KEYEDEVENT_WAIT       0x0001u
+#define AIWN_KEYEDEVENT_WAKE       0x0002u
+#define AIWN_KEYEDEVENT_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | AIWN_KEYEDEVENT_WAIT | AIWN_KEYEDEVENT_WAKE)
+
+extern AIWN_NTSTATUS NTAPI NtDelayExecution(BOOLEAN, PLARGE_INTEGER);
+extern AIWN_NTSTATUS NTAPI NtSetTimerResolution(ULONG, BOOLEAN, PULONG);
+
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtCreateKeyedEvent)(PHANDLE, ACCESS_MASK, void *, ULONG);
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtWaitForKeyedEvent)(HANDLE, const void *, BOOLEAN, PLARGE_INTEGER);
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtReleaseKeyedEvent)(HANDLE, const void *, BOOLEAN, PLARGE_INTEGER);
+
+static HANDLE win_keyed_event;
+static PFN_NtWaitForKeyedEvent pNtWaitForKeyedEvent;
+static PFN_NtReleaseKeyedEvent pNtReleaseKeyedEvent;
+
 __attribute__((constructor)) static void init(void) {
+  HMODULE ntdll = GetModuleHandleA("ntdll.dll");
   NtSetTimerResolution(
-      GetProcAddress(GetModuleHandle("ntdll.dll"), "wine_get_version") ? 10000
-                                                                       : 5000,
+      (ntdll && GetProcAddress(ntdll, "wine_get_version")) ? 10000 : 5000,
       1, &(ULONG){0});
+  if (ntdll) {
+    PFN_NtCreateKeyedEvent pCreate =
+        (PFN_NtCreateKeyedEvent)(void *)GetProcAddress(ntdll, "NtCreateKeyedEvent");
+    pNtWaitForKeyedEvent =
+        (PFN_NtWaitForKeyedEvent)(void *)GetProcAddress(ntdll, "NtWaitForKeyedEvent");
+    pNtReleaseKeyedEvent =
+        (PFN_NtReleaseKeyedEvent)(void *)GetProcAddress(ntdll, "NtReleaseKeyedEvent");
+    if (pCreate && pNtWaitForKeyedEvent && pNtReleaseKeyedEvent) {
+      HANDLE h = NULL;
+      if (pCreate(&h, AIWN_KEYEDEVENT_ALL_ACCESS, NULL, 0) == STATUS_SUCCESS)
+        win_keyed_event = h;
+    }
+  }
 }
 static int64_t inc = 1;
 static int64_t pf_prof_active;
@@ -51,13 +80,57 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   SetThreadPriority(cores[core].thread, THREAD_PRIORITY_HIGHEST);
   nproc++;
 }
+/* Keyed-event sleep/wake state machine on cores[c].sleep:
+ *   0 = IDLE    (running)
+ *   1 = WAITING (entering or blocked in NtWaitForKeyedEvent)
+ *   2 = WOKEN   (a single waker claimed 1->2 and will call NtReleaseKeyedEvent)
+ *
+ * Every 1->2 CAS pairs 1-to-1 with a single NtWaitForKeyedEvent call on
+ * key=&cores[c] (guaranteed even/aligned), so NtReleaseKeyedEvent never blocks
+ * waiting for a missing waiter and MPAwake never loses a wakeup. */
+enum {
+  WIN_SLEEP_IDLE = 0,
+  WIN_SLEEP_WAITING = 1,
+  WIN_SLEEP_WOKEN = 2,
+};
+
 void MPSleepHP(int64_t us) {
-  if (LBtr(&cores[core_num].no_sleep, 0))
+  CCPU *c = &cores[core_num];
+  if (LBtr(&c->no_sleep, 0))
     return;
-  LBts(&cores[core_num].sleep, 0);
+  if (!win_keyed_event) {
+    LBts(&c->sleep, 0);
+    LARGE_INTEGER delay = {.QuadPart = -us * 10};
+    NtDelayExecution(TRUE, &delay);
+    LBtr(&c->sleep, 0);
+    return;
+  }
+  __atomic_store_n(&c->sleep, WIN_SLEEP_WAITING, __ATOMIC_SEQ_CST);
+  if (LBtr(&c->no_sleep, 0)) {
+    int64_t expected = WIN_SLEEP_WAITING;
+    if (__atomic_compare_exchange_n(&c->sleep, &expected, WIN_SLEEP_IDLE, 0,
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+      return;
+    /* A waker already transitioned 1->2 and is releasing our key; pair with it. */
+    pNtWaitForKeyedEvent(win_keyed_event, c, FALSE, NULL);
+    __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
+    return;
+  }
   LARGE_INTEGER delay = {.QuadPart = -us * 10};
-  NtDelayExecution(TRUE, &delay);
-  LBtr(&cores[core_num].sleep, 0);
+  AIWN_NTSTATUS st = pNtWaitForKeyedEvent(win_keyed_event, c, FALSE, &delay);
+  if (st == STATUS_SUCCESS) {
+    /* Paired with a waker's NtReleaseKeyedEvent. */
+    __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
+    return;
+  }
+  /* Timed out (or other status): try to transition 1->0.  If a waker beat us
+   * and transitioned 1->2, consume its paired NtReleaseKeyedEvent. */
+  int64_t expected = WIN_SLEEP_WAITING;
+  if (!__atomic_compare_exchange_n(&c->sleep, &expected, WIN_SLEEP_IDLE, 0,
+                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+    pNtWaitForKeyedEvent(win_keyed_event, c, FALSE, NULL);
+    __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
+  }
 }
 // Dont make this static,used for miscWIN.s
 void ForceYield0() {
@@ -92,18 +165,22 @@ static void nopf(uint64_t i) {
   (void)i;
 }
 
-// here's the deal, this is how it works:
-// NtDelayExecution pauses the thread til
-// the time expires or an APC is raise.
-// (if the first arg is true) so we raise
-// an APC that does nothing to wake it up
-// http://undocumented.ntinternals.net/UserMode/Undocumented%20Functions/NT%20Objects/Thread/NtDelayExecution.html
-// https://learn.microsoft.com/en-us/windows/win32/fileio/alertable-i-o
 void MPAwake(int64_t c) {
-  LBts(&cores[c].no_sleep, 0);
-  if (!LBtr(&cores[c].sleep, 0))
+  if (c < 0 || c >= (int64_t)(sizeof cores / sizeof *cores))
     return;
-  QueueUserAPC(nopf, cores[c].thread, 0);
+  CCPU *core = &cores[c];
+  LBts(&core->no_sleep, 0);
+  if (!win_keyed_event) {
+    if (!LBtr(&core->sleep, 0))
+      return;
+    QueueUserAPC(nopf, core->thread, 0);
+    return;
+  }
+  int64_t expected = WIN_SLEEP_WAITING;
+  if (!__atomic_compare_exchange_n(&core->sleep, &expected, WIN_SLEEP_WOKEN, 0,
+                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+    return;
+  pNtReleaseKeyedEvent(win_keyed_event, core, FALSE, NULL);
 }
 
 void __ShutdownCore(int core) {
@@ -163,7 +240,6 @@ static void WinProf(_4b _0, _4b _1, _8b _2, _8b _3, _8b _4) {
 // thank god ms never removes anything
 
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
-  static MMRESULT pf_prof_timer;
   CCPU *core = cores + c;
   if (fp) {
     core->profiler_freq = f / 1e3;

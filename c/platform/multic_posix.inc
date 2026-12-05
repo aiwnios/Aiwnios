@@ -6,6 +6,11 @@ static _Atomic(pid_t) which_interupt;
 void InteruptCore(int64_t core) {
   if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
     return;
+#    if defined(__APPLE__)
+  // Wake an idle core before interrupting it: the wait holds SIGUSR1
+  // blocked until its condition mutex has been released.
+  MPAwake(core);
+#    endif
 #    ifndef POOP_TLS
   pthread_kill(cores[core].pt, SIGUSR1);
 #    else
@@ -22,7 +27,9 @@ static void InteruptRt(int sig, siginfo_t *info, void *__ctx) {
   sigemptyset(&set);
   sigaddset(&set, SIGUSR1);
   pthread_sigmask(SIG_UNBLOCK, &set, NULL);
-#    ifndef __OpenBSD__
+#    if defined(__APPLE__)
+  mcontext_t ctx = _ctx->uc_mcontext;
+#    elif !defined(__OpenBSD__)
   mcontext_t *ctx = &_ctx->uc_mcontext;
 #    elif defined(POOP_TLS) && defined(__OpenBSD__)
   if (TCB_TO_TIB(__get_tcb())->tib_tid != which_interupt) {
@@ -51,6 +58,11 @@ static void InteruptRt(int sig, siginfo_t *info, void *__ctx) {
     FFI_CALL_TOS_2(fp, NULL, ctx->regs[29]);
 #      elif defined(__OpenBSD__)
     FFI_CALL_TOS_2(fp, NULL, NULL);
+#      elif defined(__APPLE__)
+    int old = SetWriteNP(1);
+    FFI_CALL_TOS_2(fp, arm_thread_state64_get_pc(ctx->__ss),
+                   arm_thread_state64_get_fp(ctx->__ss));
+    SetWriteNP(old);
 #      endif
 #    elif defined(__riscv)
 #      ifdef __linux__
@@ -125,9 +137,6 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   snprintf(ptr->name, sizeof ptr->name, "Seth(Core%" PRIu64 ")", core);
   CCPU *c = &cores[core];
   pthread_create(&c->pt, 0, threadrt, ptr);
-#    ifdef __APPLE__
-  pthread_cond_init(&c->wake_cond, NULL);
-#    endif
 }
 
 int64_t mp_cnt() {
@@ -138,6 +147,64 @@ int64_t mp_cnt() {
 }
 
 #    include <errno.h>
+#    if defined(__APPLE__)
+/* The old weak ulock fallback signalled with a different mutex from the
+   waiter, and initialized the condition after spawning the thread. Keep the
+   pending wake and wait predicate under one mutex; wakes before sleep count. */
+static pthread_once_t apple_wake_once = PTHREAD_ONCE_INIT;
+
+static void AppleWakeInit(void) {
+  for (size_t i = 0; i < sizeof cores / sizeof *cores; i++) {
+    pthread_mutex_init(&cores[i].wake_mutex, NULL);
+    pthread_cond_init(&cores[i].wake_cond, NULL);
+  }
+}
+
+static void AppleBlockBreak(sigset_t *old) {
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGUSR1);
+  pthread_sigmask(SIG_BLOCK, &set, old);
+}
+
+void MPSleepHP(int64_t us) {
+  sigset_t old;
+  AppleBlockBreak(&old);
+  pthread_once(&apple_wake_once, AppleWakeInit);
+  CCPU *c = &cores[core_num];
+  pthread_mutex_lock(&c->wake_mutex);
+  if (!c->wake_pending && us > 0) {
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += us / 1000000;
+    until.tv_nsec += (us % 1000000) * 1000;
+    if (until.tv_nsec >= 1000000000) {
+      until.tv_sec++;
+      until.tv_nsec -= 1000000000;
+    }
+    while (!c->wake_pending &&
+           pthread_cond_timedwait(&c->wake_cond, &c->wake_mutex, &until) == 0) {
+    }
+  }
+  c->wake_pending = false;
+  pthread_mutex_unlock(&c->wake_mutex);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+
+void MPAwake(int64_t core) {
+  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
+    return;
+  sigset_t old;
+  AppleBlockBreak(&old);
+  pthread_once(&apple_wake_once, AppleWakeInit);
+  CCPU *c = &cores[core];
+  pthread_mutex_lock(&c->wake_mutex);
+  c->wake_pending = true;
+  pthread_cond_signal(&c->wake_cond);
+  pthread_mutex_unlock(&c->wake_mutex);
+  pthread_sigmask(SIG_SETMASK, &old, NULL);
+}
+#    else
 void MPSleepHP(int64_t ns) {
   if (LBtr(&cores[core_num].no_sleep, 0))
     return;
@@ -154,20 +221,6 @@ void MPSleepHP(int64_t ns) {
           0);
 #    elif defined(__FreeBSD__)
   _umtx_op(&cores[core_num].wake_futex, UMTX_OP_WAIT, 1, NULL, &ts);
-#    elif defined(__APPLE__)
-  if (__ulock_wait) {
-    __ulock_wait(UL_COMPARE_AND_WAIT_SHARED, &cores[core_num].wake_futex, 1,
-                 ns);
-  } else {
-    clock_gettime(CLOCK_REALTIME, &ts);
-    ts.tv_nsec += (ns % 1000000) * 1000U;
-    ts.tv_sec += ts.tv_nsec / 1000000000U;
-    ts.tv_nsec %= 1000000000U;
-    ts.tv_sec += ns / 1000000;
-    pthread_mutex_t mtx = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_lock(&mtx);
-    pthread_cond_timedwait(&cores[core_num].wake_cond, &mtx, &ts);
-  }
 #    endif
   LBtr(&cores[core_num].wake_futex, 0);
 }
@@ -186,16 +239,10 @@ void MPAwake(int64_t core) {
             0);
 #    elif defined(__FreeBSD__)
     _umtx_op(&cores[core].wake_futex, UMTX_OP_WAKE, 1, NULL, NULL);
-#    elif defined(__APPLE__)
-    if (__ulock_wake) {
-      __ulock_wake(UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL,
-                   &cores[core].wake_futex, 1);
-    } else {
-      pthread_cond_signal(&cores[core].wake_cond);
-    }
 #    endif
   }
 }
+#    endif
 void __ShutdownCore(int core) {
   if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
     return;

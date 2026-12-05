@@ -14,7 +14,7 @@ run_case() {
   node "$src/wasm/node_harness.js" --site "$site" "$@" --png "$out/$name.png"
 }
 
-run_case boot --wait 4
+run_case boot --wait 4 --min-frames 2
 run_case ed_personal --cmd 'Ed("PersonalMenu.DD");' --wait 4
 run_case man_uf --cmd 'Man("Uf");' --wait 4
 run_case uf_uf --cmd 'Uf("Uf");' --wait 3

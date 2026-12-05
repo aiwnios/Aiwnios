@@ -317,7 +317,7 @@ U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf)
 {//Resolve a #include name against the directory of the file holding the
  //directive.  Fall back to the task's current directory for names that are
  //only reachable that way (and for the synthetic buffer Cmp() lexes first).
-  U8 *parent,*dir,*tail,*res;
+  U8 *parent,*dir,*tail,*tmp,*res;
   if (!fbuf || !*fbuf || (fbuf[1]==':') || *fbuf=='/')
     return FileNameAbs(fbuf,FUF_Z_OR_NOT_Z);
   if (parent=cc->lex_include_stk->full_name) {
@@ -325,8 +325,9 @@ U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf)
     tail=CAlloc(StrLen(dir)+2);
     StrLastRem(dir,"/",tail);	//Do not mutate the CLexFile name in place.
     if (*dir) {
-      res=MStrPrint("%s/%s",dir,fbuf);
-      res=FileNameAbs(res,FUF_Z_OR_NOT_Z);
+      tmp=MStrPrint("%s/%s",dir,fbuf);
+      res=FileNameAbs(tmp,FUF_Z_OR_NOT_Z);
+      Free(tmp);
       if (FileFind(res,,FUF_Z_OR_NOT_Z|FUF_JUST_FILES)) {
 	Free(dir);
 	Free(tail);

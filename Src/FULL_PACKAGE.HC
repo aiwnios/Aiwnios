@@ -211,9 +211,11 @@ TaskInit(adam_task,0);
 #endif
 
 U0 SCRoutine() {
+#ifndef TARGET_WASM
   SetFs(adam_task);//For Caller
   CTask *self=CAlloc(sizeof CTask,adam_task);
   SetFs(self);
+#endif
   TaskInit(Fs,0);
   Fs->task_signature=TASK_SIGNATURE_VAL;
   Fs->gs=Gs;
@@ -241,7 +243,18 @@ U0 InitCPUs() {
     c->num=idx;
     c->idle_factor=0.01;
     QueInit(&c->next_dying);
+#ifdef TARGET_WASM
+    // SpawnCore captures Fs for the new worker. It needs a private task
+    // before entering any generated code: frames and saved continuations
+    // live in the task's context, which Adam is still using on core zero.
+    CTask *parent_fs=Fs;
+    CTask *worker_fs=CAlloc(sizeof CTask,adam_task);
+    SetFs(worker_fs);
+#endif
     SpawnCore(&SCRoutine,c,idx);
+#ifdef TARGET_WASM
+    SetFs(parent_fs);
+#endif
     do PAUSE
     while (!Bt(&c->ready,0));
   }
@@ -323,6 +336,9 @@ U0 InitSymbols() {
 #ifdef TARGET_AARCH64
   ExePrint("#define TARGET_AARCH64\n;");
 #endif
+#ifdef TARGET_AARCH64_APPLE
+  ExePrint("#define TARGET_AARCH64_APPLE\n;");
+#endif
 #ifdef TARGET_RISCV
   ExePrint("#define TARGET_RISCV\n;");
 #endif
@@ -361,6 +377,9 @@ U8 *body=
 	#endif
 	#ifdef TARGET_AARCH64
 	"#define TARGET_AARCH64 1\n"
+	#endif
+	#ifdef TARGET_AARCH64_APPLE
+	"#define TARGET_AARCH64_APPLE 1\n"
 	#endif
 	#ifdef TARGET_RISCV
 	"#define TARGET_RISCV 1\n"

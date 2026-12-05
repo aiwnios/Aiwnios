@@ -26,6 +26,7 @@ use alloc::vec::Vec;
 use regalloc2::PReg;
 use wasmtime_core::math::{f32_cvt_to_int_bounds, f64_cvt_to_int_bounds};
 
+type AsmBytes = Box<Vec<u8>>;
 type BoxCallInfo = Box<CallInfo<ExternalName>>;
 type BoxCallIndInfo = Box<CallInfo<Reg>>;
 type BoxReturnCallInfo = Box<ReturnCallInfo<ExternalName>>;
@@ -62,6 +63,20 @@ impl<'a, 'b> RV64IsleContext<'a, 'b, MInst, Riscv64Backend> {
 
 impl generated_code::Context for RV64IsleContext<'_, '_, MInst, Riscv64Backend> {
     isle_lower_prelude_methods!();
+
+    // Aiwnios fork: physical reg vars and raw inline-asm constants.
+    fn preg_from_imm64(&mut self, idx: Imm64) -> PReg {
+        px_reg(idx.bits() as usize)
+    }
+    fn preg_from_u8(&mut self, idx: u8) -> PReg {
+        px_reg(idx as usize)
+    }
+    fn pinned_reg(&mut self) -> PReg {
+        super::super::inst::regs::pinned_reg().to_real_reg().unwrap().into()
+    }
+    fn asm_bytes_from_constant(&mut self, c: crate::ir::Constant) -> AsmBytes {
+        Box::new(self.lower_ctx.get_constant_data(c).as_slice().to_vec())
+    }
 
     fn gen_call_info(
         &mut self,

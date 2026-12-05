@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack runtime filesystem assets (Src, Doc, Community, Demo, PersonalMenu.DD)
+"""Pack runtime filesystem assets (Src, Doc, Community, Demo, God, PersonalMenu.DD)
 into a single gzip-compressed archive (assets.pack.gz) for the WebAssembly
 runtime, keeping aiwnios.wasm small (~1-2 MB instead of 62 MB).
 
@@ -17,7 +17,7 @@ import os
 import struct
 import sys
 
-DEFAULT_ENTRIES = ["Src", "Doc", "Community", "Demo", "PersonalMenu.DD"]
+DEFAULT_ENTRIES = ["Src", "Doc", "Community", "Demo", "God", "PersonalMenu.DD"]
 
 
 def collect_files(root, entries):

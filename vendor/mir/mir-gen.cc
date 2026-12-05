@@ -278,6 +278,7 @@ struct gen_ctx {
   int aiwn_direct_code_p;          /* AIWN: current function was emitted into that buffer */
   VARR (size_t) * aiwn_abs_imm_offs, * aiwn_abs_imm_vals; /* relocated imm64 sites */
   VARR (size_t) * aiwn_call_offs;                         /* E8 rel32 call sites */
+  VARR (size_t) * aiwn_got_slots;                         /* 64-bit GOT literal slots */
   VARR (aiwn_cstr_t) * aiwn_call_names;                  /* ...and their names */
   VARR (size_t) * aiwn_line_nums, * aiwn_line_offs;       /* first offset per line */
   VARR (aiwn_line_slot_t) * aiwn_line_index;              /* AIWN: line -> vector index */
@@ -346,6 +347,7 @@ struct gen_ctx {
 #define aiwn_abs_imm_offs gen_ctx->aiwn_abs_imm_offs
 #define aiwn_abs_imm_vals gen_ctx->aiwn_abs_imm_vals
 #define aiwn_call_offs gen_ctx->aiwn_call_offs
+#define aiwn_got_slots gen_ctx->aiwn_got_slots
 #define aiwn_call_names gen_ctx->aiwn_call_names
 #define aiwn_blob_ref_tokens gen_ctx->aiwn_blob_ref_tokens
 #define aiwn_blob_ref_offs gen_ctx->aiwn_blob_ref_offs
@@ -1953,7 +1955,10 @@ static void build_func_cfg (gen_ctx_t gen_ctx) {
 #endif
 #if defined(TARGET_EXPAND_MULOS) || defined(TARGET_EXPAND_UMULOS)
       case MIR_MULOS:
-      case MIR_UMULOS:
+      case MIR_UMULOS: {
+        /* AIWN: brace this case: C++ rejects a jump past `ext_code`'s
+           initialization from a later case label (riscv64 defines both
+           TARGET_EXPAND_MULOS and TARGET_EXPAND_MULO). */
         /* [u]ext32 t1,a1; [u]ext32 t2,a2;[u]mul t1,t1,t2; [u]ext32 r,t1;..; b(ne|eq) lab,t1,r */
         bo_insn = find_bo (gen_ctx, insn);
 #ifndef TARGET_EXPAND_UMULOS
@@ -1982,6 +1987,7 @@ static void build_func_cfg (gen_ctx_t gen_ctx) {
         MIR_insert_insn_after (ctx, curr_func_item, bo_insn, new_insn);
         MIR_remove_insn (gen_ctx->ctx, curr_func_item, bo_insn);
         continue;
+        }
 #endif
 #if defined(TARGET_EXPAND_MULO) || defined(TARGET_EXPAND_UMULO)
       case MIR_MULO:
@@ -9996,6 +10002,7 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
   VARR_TRUNC (size_t, aiwn_abs_imm_offs, 0);
   VARR_TRUNC (size_t, aiwn_abs_imm_vals, 0);
   VARR_TRUNC (size_t, aiwn_call_offs, 0);
+  VARR_TRUNC (size_t, aiwn_got_slots, 0);
   VARR_TRUNC (aiwn_cstr_t, aiwn_call_names, 0);
   VARR_TRUNC (size_t, aiwn_line_nums, 0);
   VARR_TRUNC (size_t, aiwn_line_offs, 0);
@@ -10423,6 +10430,32 @@ void _MIR_aiwn_add_asm_relocs (MIR_context_t ctx, uint8_t *base,
   }
 }
 
+void _MIR_aiwn_add_got_slot (MIR_context_t ctx, size_t site, size_t slot) {
+  gen_ctx_t gen_ctx = *gen_ctx_loc (ctx);
+  if (gen_ctx == NULL) return;
+  VARR_PUSH (size_t, aiwn_got_slots, site);
+  VARR_PUSH (size_t, aiwn_got_slots, slot);
+}
+
+size_t MIR_get_got_slots (MIR_context_t ctx, size_t **offs) {
+  gen_ctx_t gen_ctx = *gen_ctx_loc (ctx);
+  size_t n = gen_ctx == NULL ? 0 : VARR_LENGTH (size_t, aiwn_got_slots);
+  if (offs != NULL) *offs = NULL;
+  if (n == 0) return 0;
+  if (offs != NULL) {
+    *offs = malloc (n * sizeof (size_t));
+    memcpy (*offs, VARR_ADDR (size_t, aiwn_got_slots), n * sizeof (size_t));
+  }
+  return n;
+}
+
+void _MIR_aiwn_add_call_site (MIR_context_t ctx, size_t off, const char *name) {
+  gen_ctx_t gen_ctx = *gen_ctx_loc (ctx);
+  if (gen_ctx == NULL || name == NULL) return;
+  VARR_PUSH (size_t, aiwn_call_offs, off);
+  VARR_PUSH (aiwn_cstr_t, aiwn_call_names, name);
+}
+
 size_t MIR_get_asm_reloc_sites (MIR_context_t ctx, MIR_aiwn_asm_reloc_t **out) {
   gen_ctx_t gen_ctx = *gen_ctx_loc (ctx);
   size_t n = gen_ctx == NULL ? 0 : VARR_LENGTH (MIR_aiwn_asm_reloc_t, aiwn_asm_relocs);
@@ -10656,6 +10689,7 @@ void MIR_gen_init (MIR_context_t ctx) {
   VARR_CREATE (size_t, aiwn_abs_imm_offs, alloc, 16);
   VARR_CREATE (size_t, aiwn_abs_imm_vals, alloc, 16);
   VARR_CREATE (size_t, aiwn_call_offs, alloc, 16);
+  VARR_CREATE (size_t, aiwn_got_slots, alloc, 16);
   VARR_CREATE (aiwn_cstr_t, aiwn_call_names, alloc, 16);
   VARR_CREATE (size_t, aiwn_line_nums, alloc, 16);
   VARR_CREATE (size_t, aiwn_line_offs, alloc, 16);
@@ -10747,6 +10781,7 @@ void MIR_gen_finish (MIR_context_t ctx) {
   VARR_DESTROY (spot_attr_t, spot2attr);
   /* AIWN: backend hook state. */
   VARR_DESTROY (size_t, aiwn_abs_imm_offs);
+  VARR_DESTROY (size_t, aiwn_got_slots);
   VARR_DESTROY (uint64_t, aiwn_blob_ref_tokens);
   VARR_DESTROY (uint64_t, aiwn_blob_ref_offs);
   VARR_DESTROY (MIR_aiwn_asm_reloc_t, aiwn_asm_relocs);

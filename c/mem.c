@@ -533,29 +533,15 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
 }
 #  endif
 #  if defined(__APPLE__)
-static CQue code_pages = {0};
-_Thread_local int is_write_np = 123;
-void InvalidateCache() {
-  CMemBlk *blk;
-  CQue *head, *cur, cnt;
-  // Mac exclusive! CLEAR THE CODE PAGES
-  if (code_pages.next) {
-    head = &code_pages;
-    for (cur = head->next; cur != head; cur = cur->next) {
-      blk = (char *)cur - offsetof(CMemBlk, base2);
-      AIWN_CLEAR_CACHE(blk, (char *)blk + blk->pags * MEM_PAG_SIZE);
-    }
-  }
-}
-
 #    include <pthread.h>
+// New threads start in execute mode. Keep the prior mode so nested writers
+// (MIR relocations, heap bookkeeping, loader patches) can restore it exactly.
+static _Thread_local int is_write_protected = 1;
 int SetWriteNP(int st) {
-  int old = is_write_np;
-  is_write_np = st;
+  int old = is_write_protected;
   if (st != old) {
     pthread_jit_write_protect_np(st);
-    if (!old && st)
-      InvalidateCache();
+    is_write_protected = st;
   }
   return old;
 }
@@ -644,10 +630,6 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 #  ifdef _WIN64
   VirtualFree(blk, 0, MEM_RELEASE);
 #  else
-#    if defined(__APPLE__)
-  if (blk->base2.next)
-    QueRem(&blk->base2);
-#    endif
   munmap(blk, b);
 #  endif
 }
@@ -1014,9 +996,8 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #      endif
 #      if defined(__APPLE__)
   CMemBlk *ret =
-      mmap(at, b, (hc->is_code_heap ? PROT_EXEC : PROT_READ) | PROT_WRITE,
-           MAP_PRIVATE | MAP_ANONYMOUS | add_flags |
-               (hc->is_code_heap ? MAP_JIT | MAP_NOCACHE : 0),
+      mmap(at, b, PROT_READ | PROT_WRITE | (hc->is_code_heap ? PROT_EXEC : 0),
+           MAP_PRIVATE | MAP_ANONYMOUS | (hc->is_code_heap ? MAP_JIT : 0),
            -1, 0);
 #      else
   // AIWN: anonymous mmap is already zero-filled lazily by the kernel;
@@ -1049,11 +1030,6 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   QueIns(&ret->base, hc->mem_blks.last);
   ret->pags = pags;
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
-#    if defined(__APPLE__)
-  if (!code_pages.next) {
-    QueInit(&code_pages);
-  }
-#    endif
   return ret;
 }
 #  endif

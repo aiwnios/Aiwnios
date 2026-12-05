@@ -73,6 +73,32 @@
 #  define AIWN_VARARG_AAPCS64   0
 #  define AIWN_TLS_FS_OFF       0
 #  define AIWN_TLS_GS_OFF       0
+#elif AIWN_ARCH_RISCV64
+#  if !defined(__riscv) && !defined(__riscv__)
+#    error "generated.h says riscv64 but the compiler targets another arch"
+#  endif
+#  if __riscv_xlen != 64
+#    error "only RV64 is supported"
+#  endif
+#  define AIWN_ARCH_NAME "riscv64"
+// AIWN: `tp` is the RISC-V thread pointer and is reserved by the toolchain
+// for __thread.  Fs/Gs live in the per-thread TLS block at negative offsets
+// from tp (c/multic.c), so no explicit global-pointer register is needed.
+// The allocatable explicit reg vars are x1-x27: x0 is zero, x2/x3/x4 are
+// sp/gp/tp, x8 is fp, and x30/x31 are MIR's fixed generator scratch regs.
+#  define AIWN_PINNED_GPR      0
+#  define AIWN_MAX_REG_VAR     27
+// RISC-V SysV: a0-a7 for integer args, fa0-fa7 for FP args; results in
+// a0/a1 and fa0/fa1.  MIR's riscv64 generator implements this ABI natively.
+#  define AIWN_MAX_INT_REG_ARGS 8
+#  define AIWN_MAX_FP_REG_ARGS  8
+#  define AIWN_VARARG_SYSV_AH   0
+#  define AIWN_VARARG_AAPCS64   0
+// Offsets of the two __thread pointer slots from tp (filled in at runtime by
+// GetHolyFsPtr/GetHolyGsPtr; these are placeholder values for C-side users
+// that only need a nonzero marker).
+#  define AIWN_TLS_FS_OFF       (-16)
+#  define AIWN_TLS_GS_OFF       (-8)
 #else
 #  error "unsupported AIWN architecture"
 #endif
@@ -81,12 +107,16 @@
 // The backend tests these instead of spelling out an architecture, so adding
 // a target means defining capabilities here (and the Rust/MIR mirrors), not
 // editing a dozen #if sites.
-#define AIWN_CAP_BITSTRING_LLSC     AIWN_ARCH_AARCH64  // byte-index LL/SC bit ops
+#define AIWN_CAP_BITSTRING_LLSC     (AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64) // byte-index LL/SC bit ops
 #define AIWN_CAP_BLOB_REF_ADR       AIWN_ARCH_AARCH64  // PC-relative ADR+ADD refs
+#define AIWN_CAP_BLOB_REF_AUIPC     AIWN_ARCH_RISCV64  // PC-relative AUIPC+ADDI refs
 #define AIWN_CAP_SHORTREF_PTR_SLOT  AIWN_ARCH_AARCH64  // patch target is a slot
-#define AIWN_CAP_FRAME_PTR_FROM_V0  AIWN_ARCH_AARCH64  // AOT wrapper x29 <- d0
+#define AIWN_CAP_SHORTREF_JALR      AIWN_ARCH_RISCV64  // patch target is AUIPC+JALR
+#define AIWN_CAP_FRAME_PTR_FROM_V0  (AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64) // AOT wrapper FP <- fa0/d0
 #define AIWN_CAP_DEREF_VIA_LOAD     AIWN_ARCH_AARCH64  // GLOBAL value needs ldr
 #define AIWN_CAP_RAW_NOP_AARCH64    AIWN_ARCH_AARCH64  // mov w0,#0; ret stub
+#define AIWN_CAP_RAW_NOP_RISCV64    AIWN_ARCH_RISCV64  // li a0,0; ret stub
+#define AIWN_CAP_SEG_LOAD_TP        AIWN_ARCH_RISCV64  // Fs/Gs are TLS-relative
 
 // WebAssembly modules are compiled/instantiated by the engine; there is no
 // host instruction cache to flush and Clang rejects llvm.clear_cache on wasm.
@@ -109,6 +139,9 @@ static inline int aiwn_regvar_valid(int n) {
   return n >= 0 && n <= AIWN_MAX_REG_VAR
 #  if AIWN_ARCH_AARCH64
          && n != 28
+#  elif AIWN_ARCH_RISCV64
+         /* x0 zero, x2 sp, x3 gp, x4 tp (TLS), x8 fp and x7/x28-x31 MIR temps. */
+         && n != 0 && n != 2 && n != 3 && n != 4 && n != 7 && n != 8 && n < 28
 #  endif
       ;
 #endif
@@ -128,7 +161,7 @@ static const char *const aiwn_hard_freg_names[16] = {
 // Placeholders only: the WASM emitter rejects every use of a physical reg.
 static const char *const aiwn_hard_ireg_names[1] = {NULL};
 static const char *const aiwn_hard_freg_names[1] = {NULL};
-#else
+#elif AIWN_ARCH_AARCH64
 static const char *const aiwn_hard_ireg_names[31] = {
     "r0",  "r1",  "r2",  "r3",  "r4",  "r5",  "r6",  "r7",
     "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
@@ -139,4 +172,15 @@ static const char *const aiwn_hard_freg_names[32] = {
     "v8",  "v9",  "v10", "v11", "v12", "v13", "v14", "v15",
     "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
     "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"};
+#elif AIWN_ARCH_RISCV64
+static const char *const aiwn_hard_ireg_names[32] = {
+    "r0",  "r1",  "r2",  "r3",  "r4",  "r5",  "r6",  "r7",
+    "r8",  "r9",  "r10", "r11", "r12", "r13", "r14", "r15",
+    "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23",
+    "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31"};
+static const char *const aiwn_hard_freg_names[32] = {
+    "f0",  "f1",  "f2",  "f3",  "f4",  "f5",  "f6",  "f7",
+    "f8",  "f9",  "f10", "f11", "f12", "f13", "f14", "f15",
+    "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23",
+    "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31"};
 #endif

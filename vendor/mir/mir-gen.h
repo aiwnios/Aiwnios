@@ -95,6 +95,12 @@ extern size_t MIR_get_asm_reloc_sites (MIR_context_t ctx, MIR_aiwn_asm_reloc_t *
    after the generated code has been placed at `base`. */
 extern void _MIR_aiwn_add_asm_relocs (MIR_context_t ctx, uint8_t *base,
                                       const MIR_aiwn_asm_reloc_t *rels, size_t n);
+/* AIWN: target generators publish call sites (code offset + symbol name) so
+   the embedder can patch them; x86 reports E8 sites, RV64 reports AUIPC/JALR. */
+extern void _MIR_aiwn_add_call_site (MIR_context_t ctx, size_t off, const char *name);
+/* AIWN: 64-bit GOT slots holding absolute addresses (RV64 import calls). */
+extern void _MIR_aiwn_add_got_slot (MIR_context_t ctx, size_t site, size_t slot);
+extern size_t MIR_get_got_slots (MIR_context_t ctx, size_t **offs);
 
 /* AIWN: first code offset per source line for the most recently generated
    function.  Returns a count and sets *lines and *offs to malloc'd arrays that

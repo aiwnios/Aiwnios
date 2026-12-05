@@ -1,3 +1,8 @@
+/* Darwin's signal/ucontext extensions are required below. */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+# define _DARWIN_C_SOURCE 1
+#endif
+
 /* AIWN: OpenBSD hides SIGWINCH/SIGINFO behind __BSD_VISIBLE as soon as
    _XOPEN_SOURCE (set below) is defined.  The debugger needs those signals on
    every POSIX host, so request the BSD extensions explicitly. */
@@ -787,6 +792,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
       defined(__NetBSD__)
 #    if defined(__APPLE__)
 #      include <arm/_mcontext.h>
+#      include <mach/arm/thread_status.h>
 #    endif
 static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   ucontext_t *_ctx = __ctx;
@@ -889,49 +895,48 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 
 #      endif
 #    elif defined(__aarch64__) || defined(_M_ARM64)
+#      if defined(__APPLE__)
+  mcontext_t ctx = _ctx->uc_mcontext;
+#      else
   mcontext_t *ctx = &_ctx->uc_mcontext;
+#      endif
   CHashExport *exp;
-  int64_t is_single_step;
-  // AIWN: bounded aarch64 fault trace for port debugging.  Off by default.
+  // AIWN: bounded Linux aarch64 fault trace for port debugging.
+#      if defined(__linux__)
   if (getenv("AIWN_A64_FAULT")) {
     uint32_t word = 0;
-    memcpy(&word, (void *)(uintptr_t)ctx->pc, sizeof word);
+    if (ctx->pc)
+      memcpy(&word, (void *)(uintptr_t)ctx->pc, sizeof word);
     fprintf(stderr,
             "AIWN_A64_FAULT sig=%d pc=%p word=%08x addr=%p x28=%p sp=%p\n",
             sig, (void *)(uintptr_t)ctx->pc, word,
             sig == SIGSEGV || sig == SIGBUS ? info->si_addr : NULL,
             (void *)(uintptr_t)ctx->regs[28], (void *)(uintptr_t)ctx->sp);
   }
-  // See swapctxAARCH64.s
-  //  I have a secret,im only filling in saved registers as they are used
-  //  for vairables in Aiwnios. I dont have plans on adding tmp registers
-  //  in here anytime soon
+#      endif
+  // Match the saved-register layout in swapctxAARCH64.s.
   int64_t (*fp)(int64_t sig, int64_t *ctx), (*fp2)();
-  int64_t actx[(30 - 18 + 1) + (15 - 8 + 1) + 1];
-  int64_t i, i2, sz, fp_idx;
-  for (i = 18; i <= 30; i++)
-    if (i - 18 != 12) // the 12th one is the return register
+  int64_t actx[(30 - 18 + 1) + (15 - 8 + 1) + 2] = {0};
+  for (int i = 18; i <= 29; i++) {
 #      if defined(__linux__)
-      actx[i - 18] = ctx->regs[i];
+    actx[i - 18] = ctx->regs[i];
 #      elif defined(__FreeBSD__)
-      actx[i - 18] = ctx->mc_gpregs.gp_x[i];
+    actx[i - 18] = ctx->mc_gpregs.gp_x[i];
 #      elif defined(__APPLE__)
-// See the
-// /Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk/usr/include/mach/arm/_structs.h
-// file actx[i-18]=ctx->__ss.__x[i];
+    if (i < 29)
+      actx[i - 18] = ctx->__ss.__x[i];
 #      endif
-#      if defined(__linux__)
-  actx[22] = ctx->pc;
-#      elif defined(__FreeBSD__)
-#      endif
+  }
 #      if defined(__linux__)
   actx[21] = ctx->sp;
+  actx[22] = ctx->pc;
 #      elif defined(__FreeBSD__)
   actx[21] = ctx->mc_gpregs.gp_sp;
 #      elif defined(__APPLE__)
-// See the
-// /Library/Developer/CommandLineTools/SDKs/MacOSX14.4.sdk/usr/include/mach/arm/_structs.h
-// file actx[21]=ctx->__ss.__sp;
+  // x29 is separate from the x0..x28 array in Darwin's thread state.
+  actx[11] = arm_thread_state64_get_fp(ctx->__ss);
+  actx[21] = arm_thread_state64_get_sp(ctx->__ss);
+  actx[22] = arm_thread_state64_get_pc(ctx->__ss);
 #      endif
   // AiwniosDbgCB will return 1 for singlestep
   if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {

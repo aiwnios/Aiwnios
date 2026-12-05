@@ -919,26 +919,23 @@ Module.aiwnLateLink = function(pendingPtr, pendingSize, wantIndex) {
   const expected = Number(table.length);
   const tableIndex = new WebAssembly.Global({value: 'i32', mutable: false}, expected);
   const resumeState = new WebAssembly.Global({value: 'i64', mutable: true}, 0n);
-  /* No explicit validate: the Module constructor below throws on invalid
-   * bytes anyway, and validating here paid a full extra parse per JIT
-   * function at compile time. */
-  let instance;
-  try {
-    instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
-      env: {memory, __indirect_function_table: table, __aiwn_table_index: tableIndex,
-        __stack_pointer: wasmExports['__stack_pointer'],
-        __aiwn_scratch: Module.aiwnScratch,
-        __aiwn_ffi: wasmExports['AiwnWasmFfiTrampoline'],
-      __aiwn_ffi_suspend: new WebAssembly.Suspending(Module.aiwnFfiCallSuspend),
-      __aiwn_yield: new WebAssembly.Suspending(Module.aiwnWasmYield),
-      __aiwn_frame_cell: wasmExports['AiwnWasmFrameCell'],
-        __aiwn_exn_tag: Module.aiwnExnTag,
-        __aiwn_jit_call: new WebAssembly.Suspending(Module.aiwnJitCall),
-        __aiwn_resume_state: resumeState}
-    });
-  } catch (e) {
-    throw e;
-  }
+  /* JSPI wrappers are tied to this worker, not to an aux module.
+     The table index and resume global still belong to each instance. */
+  const bindings = Module.aiwnAuxBindings ||= {
+    memory, __indirect_function_table: table,
+    __stack_pointer: wasmExports['__stack_pointer'],
+    __aiwn_scratch: Module.aiwnScratch,
+    __aiwn_ffi: wasmExports['AiwnWasmFfiTrampoline'],
+    __aiwn_ffi_suspend: new WebAssembly.Suspending(Module.aiwnFfiCallSuspend),
+    __aiwn_yield: new WebAssembly.Suspending(Module.aiwnWasmYield),
+    __aiwn_frame_cell: wasmExports['AiwnWasmFrameCell'],
+    __aiwn_exn_tag: Module.aiwnExnTag,
+    __aiwn_jit_call: new WebAssembly.Suspending(Module.aiwnJitCall)
+  };
+  /* Module validates as it compiles; don't parse each function twice. */
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
+    env: {...bindings, __aiwn_table_index: tableIndex, __aiwn_resume_state: resumeState}
+  });
   const actual = new Uint32Array(Module.aiwnScratch.buffer, 0, 1)[0];
   if (actual !== expected)
     throw new Error('AIWN late-link index mismatch: expected ' + expected + ', got ' + actual);
@@ -1043,4 +1040,132 @@ Module.aiwnProfStop = async function(minHits) {
     used += line.length;
   }
   return {ok: true, text: out};
+};
+
+/* --- Browser clipboard bridge (DOM paste + Async Clipboard API) --- */
+Module.aiwnClipboardText = null;
+if (!aiwnIsWorker && typeof window !== 'undefined' && window &&
+    typeof window.addEventListener === 'function') {
+  const pageOwnsInput = target => target &&
+      (target.isContentEditable || target.matches?.('input, textarea, select'));
+  window.addEventListener('keydown', function(e) {
+    if (pageOwnsInput(e.target) || e.altKey) return;
+    if (((e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyV') ||
+        (e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Insert')) {
+      // SDL consumes this key and prevents the browser's paste action. Leave
+      // the default intact, and send the guest its key only after actual text
+      // arrives. Reading the clipboard asynchronously here races guest paste.
+      e.stopImmediatePropagation();
+    }
+  }, true);
+  window.addEventListener('paste', function(e) {
+    if (pageOwnsInput(e.target) || !e.isTrusted ||
+        !e.clipboardData?.types.includes('text/plain') ||
+        typeof Module._AiwnWasmQueuePaste !== 'function')
+      return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    Module.aiwnClipboardText = e.clipboardData.getData('text/plain');
+    Module._AiwnWasmQueuePaste();
+  }, true);
+}
+
+/* --- In-memory disk image export / import (APAK binary archive) --- */
+Module.aiwnExportDiskPack = function() {
+  const FS = Module.FS;
+  if (!FS) throw new Error('FS not initialized');
+  const skipTop = new Set(['dev', 'proc', 'tmp', 'HCRT2.BIN', 'HCRT2.DBG.Z']);
+  const entries = [];
+  const te = new TextEncoder();
+  let totalBytes = 8;
+  function walk(dir, depth) {
+    let names;
+    try { names = FS.readdir(dir); } catch (e) { return; }
+    names.sort();
+    for (const name of names) {
+      if (name === '.' || name === '..') continue;
+      if (depth === 0 && skipTop.has(name)) continue;
+      const full = dir === '/' ? '/' + name : dir + '/' + name;
+      let st;
+      try { st = FS.stat(full); } catch (e) { continue; }
+      if (FS.isDir(st.mode)) {
+        walk(full, depth + 1);
+      } else if (FS.isFile(st.mode)) {
+        let data;
+        try { data = FS.readFile(full); } catch (e) { continue; }
+        const pbytes = te.encode(full);
+        entries.push({pbytes, data});
+        totalBytes += 2 + pbytes.length + 4 + data.length;
+      }
+    }
+  }
+  walk('/', 0);
+  const out = new Uint8Array(totalBytes);
+  const dv = new DataView(out.buffer);
+  dv.setUint32(0, 0x4b415041, true); /* 'APAK' */
+  dv.setUint32(4, entries.length, true);
+  let at = 8;
+  for (const e of entries) {
+    dv.setUint16(at, e.pbytes.length, true); at += 2;
+    out.set(e.pbytes, at); at += e.pbytes.length;
+    dv.setUint32(at, e.data.length, true); at += 4;
+    out.set(e.data, at); at += e.data.length;
+  }
+  return {bytes: out, files: entries.length};
+};
+
+Module.aiwnImportDiskPack = function(raw) {
+  const FS = Module.FS;
+  if (!FS) throw new Error('FS not initialized');
+  const u8 = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  if (u8.byteLength < 8 || dv.getUint32(0, true) !== 0x4b415041)
+    throw new Error('Invalid APAK disk image');
+  const count = dv.getUint32(4, true);
+  const td = new TextDecoder();
+  const entries = [];
+  const paths = new Set();
+  const reserved = new Set(['dev', 'proc', 'tmp', 'HCRT2.BIN', 'HCRT2.DBG.Z']);
+  let at = 8;
+  const requireBytes = size => {
+    if (size > u8.byteLength - at) throw new Error('Truncated APAK disk image');
+  };
+  // Validate the entire archive before touching the running guest's disk.
+  for (let i = 0; i < count; i++) {
+    requireBytes(2);
+    const plen = dv.getUint16(at, true); at += 2;
+    requireBytes(plen + 4);
+    const vpath = td.decode(u8.subarray(at, at + plen)); at += plen;
+    const parts = vpath.slice(1).split('/');
+    if (!vpath.startsWith('/') || reserved.has(parts[0]) ||
+        vpath.includes('\0') || parts.some(p => !p || p === '.' || p === '..') ||
+        paths.has(vpath))
+      throw new Error('Invalid APAK disk entry path');
+    paths.add(vpath);
+    const dlen = dv.getUint32(at, true); at += 4;
+    requireBytes(dlen);
+    entries.push({vpath, parts, data: u8.subarray(at, at + dlen)});
+    at += dlen;
+  }
+  if (at !== u8.byteLength) throw new Error('Unexpected trailing APAK data');
+
+  const dirs = new Set(['/']);
+  for (const {vpath, parts} of entries) {
+    let dir = '';
+    for (const part of parts.slice(0, -1)) {
+      dir += '/' + part;
+      if (paths.has(dir)) throw new Error('Conflicting APAK file and directory');
+      if (!dirs.has(dir)) {
+        const node = FS.analyzePath(dir).object;
+        if (node && !FS.isDir(node.mode)) throw new Error('APAK directory conflicts with a file');
+        dirs.add(dir);
+      }
+    }
+    const node = FS.analyzePath(vpath).object;
+    if (node && !FS.isFile(node.mode)) throw new Error('APAK file conflicts with a directory');
+  }
+  for (const dir of dirs)
+    if (!FS.analyzePath(dir).exists) FS.mkdir(dir);
+  for (const {vpath, data} of entries) FS.writeFile(vpath, data);
+  return count;
 };

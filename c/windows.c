@@ -19,6 +19,8 @@
 #  include <SDL_video.h>
 #else
 #  include <SDL2/SDL.h>
+#  include <emscripten.h>
+#  include "platform/wasm_palette.h"
 #  include <SDL2/SDL_pixels.h>
 #  include <SDL2/SDL_render.h>
 #  include <SDL2/SDL_surface.h>
@@ -244,11 +246,17 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
                   ((uint32_t)colors[c].b << 16) | ((uint32_t)colors[c].g << 8) |
                   (uint32_t)colors[c].r;
     const uint8_t *src = screen->pixels;
-    for (int64_t y = 0; y != screen->h; y++) {
-      uint32_t *dst = (uint32_t *)((char *)texels + y * pitch);
-      for (int64_t x = 0; x != screen->w; x++)
-        dst[x] = packed[src[x]];
-      src += screen->pitch;
+#if defined(__EMSCRIPTEN__)
+    if (!aiwn_wasm_expand_palette(src, screen->pitch, texels, pitch,
+                                  screen->w, screen->h, packed))
+#endif
+    {
+      for (int64_t y = 0; y != screen->h; y++) {
+        uint32_t *dst = (uint32_t *)((char *)texels + y * pitch);
+        for (int64_t x = 0; x != screen->w; x++)
+          dst[x] = packed[src[x]];
+        src += screen->pitch;
+      }
     }
     SDL_UnlockTexture(screen_texture);
   }
@@ -653,6 +661,20 @@ void SetKBCallback(void *fptr) {
       SDL_AddEventWatch(KBCallback, NULL);
   }
 }
+#if defined(__EMSCRIPTEN__)
+EMSCRIPTEN_KEEPALIVE void AiwnWasmQueuePaste(void) {
+  SDL_Event event = {0};
+  event.type = SDL_KEYDOWN;
+  event.key.state = SDL_PRESSED;
+  event.key.keysym.scancode = SDL_SCANCODE_V;
+  event.key.keysym.sym = SDLK_v;
+  event.key.keysym.mod = KMOD_LCTRL;
+  SDL_PushEvent(&event);
+  event.type = SDL_KEYUP;
+  event.key.state = SDL_RELEASED;
+  SDL_PushEvent(&event);
+}
+#endif
 // x,y,z,(l<<1)|r
 static void (*ms_cb)(int64_t, int64_t, int64_t, int64_t);
 static int SDLCALL MSCallback(void *d, SDL_Event *e) {

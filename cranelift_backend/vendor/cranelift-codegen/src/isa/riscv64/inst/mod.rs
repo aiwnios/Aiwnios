@@ -412,9 +412,20 @@ fn riscv64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_use(rm);
             collector.reg_def(rd);
         }
+        Inst::RawAsmBytes { clobber_a0, .. } => {
+            if *clobber_a0 != 0 {
+                collector.reg_clobbers(regalloc2::PRegSet::empty().with(px_reg(10)));
+            }
+        }
         Inst::MovFromPReg { rd, rm } => {
-            debug_assert!([px_reg(2), px_reg(8)].contains(rm));
+            debug_assert!(rm.class() == RegClass::Int);
             collector.reg_def(rd);
+            collector.reg_fixed_nonallocatable(*rm);
+        }
+        Inst::MovToPReg { rd, rm } => {
+            debug_assert!(rd.class() == RegClass::Int);
+            collector.reg_fixed_nonallocatable(*rd);
+            collector.reg_use(rm);
         }
         Inst::Fence { .. } => {}
         Inst::EBreak => {}
@@ -1470,10 +1481,22 @@ impl Inst {
 
                 format!("{op} {rd},{rm}")
             }
+            &MInst::RawAsmBytes { ref data, clobber_a0 } => {
+                let s = data.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                if clobber_a0 != 0 {
+                    format!("asm_bytes_a0 {s}")
+                } else {
+                    format!("asm_bytes {s}")
+                }
+            }
             &MInst::MovFromPReg { rd, rm } => {
                 let rd = format_reg(rd.to_reg());
-                debug_assert!([px_reg(2), px_reg(8)].contains(&rm));
                 let rm = reg_name(Reg::from(rm));
+                format!("mv {rd},{rm}")
+            }
+            &MInst::MovToPReg { rd, rm } => {
+                let rd = reg_name(Reg::from(rd));
+                let rm = format_reg(rm);
                 format!("mv {rd},{rm}")
             }
             &MInst::Fence { pred, succ } => {
