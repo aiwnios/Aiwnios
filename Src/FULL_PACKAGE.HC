@@ -1,4 +1,5 @@
 #include "KernelA.HH"
+
 #ifdef BOOTSTRAP
 #define mp_cnt 1
 #endif
@@ -30,6 +31,11 @@ do_it:
 U8 *MAlloc(I64 cnt,CTask *task=NULL) {
   U8 *hc;
   CMemUnused *m;
+#ifdef TARGET_WASM
+  /* A task pointer from a different process has bits above 32 set; wasm64
+     linear memory here is far below 4 GiB.  Treat it as the default heap. */
+  if(task && task(I64)>>32) task=NULL;
+#endif
   if(task) {
 //Heap?
     if(task->task_signature.u8[0]=='H') {
@@ -53,6 +59,11 @@ do_it:
 U8 *CAlloc(I64 cnt,CTask *task=NULL) {
   U8 *hc;
   CMemUnused *m;
+#ifdef TARGET_WASM
+  /* A task pointer from a different process has bits above 32 set; wasm64
+     linear memory here is far below 4 GiB.  Treat it as the default heap. */
+  if(task && task(I64)>>32) task=NULL;
+#endif
   if(task) {
 //Heap?
     if(task->task_signature.u8[0]=='H') {
@@ -195,6 +206,9 @@ TaskInit(adam_task,0);
 #include "UAsmARM64.HC"
 #include "AsmARM64.HC"
 #endif
+#ifdef TARGET_WASM
+#include "UAsmWasm.HC"
+#endif
 
 U0 SCRoutine() {
   SetFs(adam_task);//For Caller
@@ -202,6 +216,7 @@ U0 SCRoutine() {
   SetFs(self);
   TaskInit(Fs,0);
   Fs->task_signature=TASK_SIGNATURE_VAL;
+  Fs->gs=Gs;
   Gs->seth_task=Fs;
   LBts(&(Gs->ready),0);
   CoreAPSethTask;
@@ -299,6 +314,9 @@ U0 InitSymbols() {
 #ifdef TARGET_BYTECODE
   ExePrint("#define TARGET_BYTECODE\n;");
 #endif
+#ifdef TARGET_WASM
+  ExePrint("#define TARGET_WASM\n;");
+#endif
 #ifdef TARGET_X86
   ExePrint("#define TARGET_X86\n;");
 #endif
@@ -338,6 +356,9 @@ U8 *body=
 	#ifdef TARGET_BYTECODE
 	"#define TARGET_BYTECODE 21\n"
 	#endif
+	#ifdef TARGET_WASM
+	"#define TARGET_WASM 1\n"
+	#endif
 	#ifdef TARGET_AARCH64
 	"#define TARGET_AARCH64 1\n"
 	#endif
@@ -376,6 +397,26 @@ U8 *body=
 #include "FileMgr.HC"
 #include "KDbg.HC"
 #include "ADbg.HC"
+#ifdef TARGET_WASM
+//WASM images register compiled functions as CHashExport, which DbgInfoRead()
+//does not decorate with source links.  Restore them for Man()/help lookups.
+WasmDbgInfoFix;
+
+public Bool AiwnWasmQueueCommand(U8 *text)
+{
+  CTask *task=sys_focus_task;
+  if (!TaskValidate(task) || !Bt(&task->task_flags,TASKf_CMD_LINE_PMT))
+    return FALSE;
+  I64 last=0;
+  while (*text) {
+    last=*text++;
+    PostMsg(task,MSG_KEY_DOWN,last,0,1<<JOBf_DONT_FILTER);
+  }
+  if (last!='\n')
+    PostMsg(task,MSG_KEY_DOWN,'\n',0,1<<JOBf_DONT_FILTER);
+  return TRUE;
+}
+#endif
 #include "ARegistry.HC"
 #include "CHash.HC"
 #include "AHash.HC"

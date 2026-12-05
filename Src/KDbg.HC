@@ -1,5 +1,12 @@
 
 #ifdef TARGET_BYTECODE
+#define TARGET_SAVED_CONTEXT 1
+#endif
+#ifdef TARGET_WASM
+#define TARGET_SAVED_CONTEXT 1
+#endif
+
+#ifdef TARGET_BYTECODE
 U8 *Caller(I64 c=0) {
   U8 **rbp=GetRBP;
   while(ChkOnStk(rbp,Fs)) {
@@ -54,7 +61,7 @@ U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE)
 #ifdef TARGET_X86
   x29=task->context_save_area[2];
 #endif
-#ifdef TARGET_BYTECODE
+#ifdef TARGET_SAVED_CONTEXT
   x29=TaskContextGetRBP(task->context_save_area);
 #endif
 #ifdef TARGET_AARCH64
@@ -93,7 +100,7 @@ U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE)
     }
     return NULL;
   } else {
-#ifdef TARGET_BYTECODE
+#ifdef TARGET_SAVED_CONTEXT
   return TaskContextGetRIP(task->context_save_area);
 #endif
 #ifdef TARGET_X86
@@ -112,6 +119,19 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
 {//Prints a report of calling routines.
   I64 **ptr;
   if (!task) task=GetDebuggedProcess;
+#ifdef TARGET_WASM
+  { //Generated wasm has no rbp chain: V8's host-call stack still contains
+    //every wasm frame.  JS maps their table indices back to function names.
+    U8 buf[8192];
+    I64 n=AiwnWasmCallStack(&buf[0],8192);
+    Print("CallerRep:\n");
+    if (n>0)
+      Print("%s",buf);
+    else
+      DbgPutS("CallerRep: no wasm frames\n");
+    return;
+  }
+#endif
   #ifdef TARGET_X86
   if (!x29) {
     if (task==Fs)
@@ -120,7 +140,7 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
       x29=task->context_save_area[2];
   }
   #endif
-  #ifdef TARGET_BYTECODE
+  #ifdef TARGET_SAVED_CONTEXT
   if (!x29) {
     if (task==Fs)
       x29=TaskContextGetRBP(task);
@@ -178,7 +198,7 @@ U0 DebuggerSpawn(CTask *debugee) {
   #ifdef TARGET_AARCH64
   "Oh,and welcome to %P(%s)\n",debugee->context_save_area[22],src_link=SrcEdLink(debugee->context_save_area[22]);
   #endif
-  #ifdef TARGET_BYTECODE
+  #ifdef TARGET_SAVED_CONTEXT
   "Oh,and welcome to %P(%s)\n",TaskContextGetRIP(debugee->context_save_area),src_link=SrcEdLink(TaskContextGetRIP(debugee->context_save_area));
   #endif
   "\n";
@@ -223,7 +243,7 @@ U0 AiwniosDbgCB(I64 sig,I64 *_gps) {
     gps[2]=rbp;
   }
   #endif
-  #ifdef TARGET_BYTECODE
+  #ifdef TARGET_SAVED_CONTEXT
   I64 oip=TaskContextGetRIP(gps),rbp=TaskContextGetRBP(gps); 
   #endif
   #ifdef TARGET_AARCH64
@@ -333,6 +353,9 @@ Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
 #ifdef TARGET_BYTECODE
 	  ;//*addr=0x00100073; TODO TODO
 #endif
+#ifdef TARGET_WASM
+      ;//wasm code bytes are not patchable; breakpoints must use WasmState
+#endif
   }
   if(bl)
     BreakUnlock;
@@ -397,8 +420,13 @@ I64 B2(CTask *task=NULL,Bool live=TRUE)
 U0 G(U8 *ip=INVALID_PTR,CTask *task=NULL)
 {//Go
   if (!task) task=GetDebuggedProcess;
+#ifdef TARGET_WASM
+  if (ip!=INVALID_PTR) TaskContextSetRIP(task->context_save_area,ip);
+  if (BptFind(TaskContextGetRIP(task->context_save_area),task))
+#else
   if (ip!=INVALID_PTR) task->context_save_area[12]=ip;
   if (BptFind(task->context_save_area[12],task))
+#endif
     "\nDo one of the following, first:\n"
 	  ">S;\t\t\t//Single step\n"
 	  ">B2;\t\t\t//Clear all break points\n"
@@ -440,7 +468,7 @@ public Bool ViewFrameVars(I64 frame=0,I64 depth=2) {
   rbp=t->context_save_area[11];
   rip=t->context_save_area[22];
 #endif
-#ifdef TARGET_BYTECODE
+#ifdef TARGET_SAVED_CONTEXT
   rbp=TaskContextGetRBP(t->context_save_area);
   rip=TaskContextGetRIP(t->context_save_area);
 #endif

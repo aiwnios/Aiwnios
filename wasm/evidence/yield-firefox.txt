@@ -1,0 +1,9 @@
+starting...
+crossOriginIsolated: true
+shared memory64 bytes: 65536
+generated module bytes: 738
+WebAssembly.validate: true
+Yield sequence: 0:5949454c44 1:5949454c44 0:5949454c44 1:5949454c44 0:5949454c44 1:5949454c44 0:4 1:4
+task invocation counts: 4,4
+completed-state magic cleared: true
+RESULT: OK

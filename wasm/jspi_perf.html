@@ -1,0 +1,45 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>JSPI / call-path cost probe</title></head>
+<body>
+<pre id="out">running</pre>
+<script>
+const log = [];
+const say = s => { log.push(s); document.getElementById('out').textContent = log.join('\n'); };
+
+async function main() {
+  const bytes = await fetch('jspi_perf.wasm').then(r => r.arrayBuffer());
+  const idBytes = await fetch('jspi_perf_id.wasm').then(r => r.arrayBuffer());
+  const tbl = new WebAssembly.Table({element: 'anyfunc', initial: 4, maximum: 4});
+  const id = (await WebAssembly.instantiate(idBytes)).instance.exports.id;
+  tbl.set(1, id);
+
+  const plain = (x) => x;                                  // plain JS import
+  const susp = new WebAssembly.Suspending(async (x) => x);  // resolved promise
+  const inst = (await WebAssembly.instantiate(bytes, {env: {tbl, plain, susp}})).instance;
+  const direct = WebAssembly.promising(inst.exports.direct);
+  const viaPlain = WebAssembly.promising(inst.exports.viaPlain);
+  const viaSusp = WebAssembly.promising(inst.exports.viaSusp);
+
+  const N = 200000n;
+  async function time(name, fn) {
+    fn(1000n); // warm up
+    await fn(1000n);
+    const t0 = performance.now();
+    const r = await fn(N);
+    const ms = performance.now() - t0;
+    say(name + ': ' + ms.toFixed(1) + ' ms for ' + N + ' calls (' +
+        (Number(N) / (ms / 1000) / 1e6).toFixed(2) + ' M calls/s) sum=' + r);
+    return ms;
+  }
+  const a = await time('direct call_indirect   ', direct);
+  const b = await time('JS plain import        ', viaPlain);
+  const c = await time('JS Suspending import   ', viaSusp);
+  say('overhead vs direct: plain ' + (b / a).toFixed(1) + 'x, suspending ' +
+      (c / a).toFixed(1) + 'x');
+  say('RESULT: OK');
+}
+main().catch(e => { say('EXCEPTION: ' + (e && e.stack ? e.stack : e)); say('RESULT: FAIL'); });
+</script>
+</body>
+</html>

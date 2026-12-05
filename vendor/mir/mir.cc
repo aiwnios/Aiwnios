@@ -66,6 +66,7 @@ struct MIR_context {
   VARR (MIR_proto_t) * unspec_protos; /* protos of unspec insns (set only during initialization) */
   VARR (char) * temp_string;
   VARR (uint8_t) * temp_data, *used_label_p;
+  uint8_t used_label_gen;
   HTAB (MIR_item_t) * module_item_tab;
   /* Module to keep items potentially used by all modules:  */
   struct MIR_module environment_module;
@@ -426,6 +427,11 @@ static const struct insn_desc insn_descs[] = {
   {MIR_AIWN_MEMCMP_SMALL,
    "aiwn-memcmp-small",
    {MIR_OP_INT | OUT_FLAG, MIR_OP_INT, MIR_OP_INT, MIR_OP_BOUND}},
+  {MIR_AIWN_THROW, "aiwn-throw", {MIR_OP_INT, MIR_OP_INT, MIR_OP_BOUND}},
+  {MIR_AIWN_YIELD, "aiwn-yield", {MIR_OP_REG, MIR_OP_BOUND}},
+  {MIR_AIWN_SETJMP, "aiwn-setjmp", {MIR_OP_INT | OUT_FLAG, MIR_OP_INT, MIR_OP_BOUND}},
+  {MIR_AIWN_LONGJMP, "aiwn-longjmp", {MIR_OP_INT, MIR_OP_BOUND}},
+  {MIR_AIWN_CONTEXT_SET_RIP, "aiwn-context-set-rip", {MIR_OP_INT, MIR_OP_INT, MIR_OP_BOUND}},
   {MIR_INVALID_INSN, "invalid-insn", {MIR_OP_BOUND}},
 };
 
@@ -759,7 +765,7 @@ static const char **item_name_ptr (MIR_item_t item) {
   case MIR_ref_data_item: return &item->u.ref_data->name;
   case MIR_lref_data_item: return &item->u.lref_data->name;
   case MIR_expr_data_item: return &item->u.expr_data->name;
-  default: mir_assert (FALSE);
+  default: mir_assert (FALSE); return NULL;
   }
 }
 
@@ -943,6 +949,7 @@ MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
   VARR_CREATE (char, temp_string, alloc, 64);
   VARR_CREATE (uint8_t, temp_data, alloc, 512);
   VARR_CREATE (uint8_t, used_label_p, alloc, 512);
+  ctx->used_label_gen = 1;
 #if !MIR_NO_IO
   io_init (ctx);
 #endif
@@ -3656,7 +3663,13 @@ static void simplify_finish (MIR_context_t ctx) {
 
 static void simplify_module_init (MIR_context_t ctx) {
   new_label_num = 0;
-  VARR_TRUNC (uint8_t, used_label_p, 0);
+  /* AIWN: generation-stamped used_label_p avoids O(N^2) zeroing/re-pushing
+     up to the monotonically growing ctx->curr_label_num on every module. */
+  if (++ctx->used_label_gen == 0) {
+    size_t len = VARR_LENGTH (uint8_t, used_label_p);
+    if (len != 0) memset (VARR_ADDR (uint8_t, used_label_p), 0, len);
+    ctx->used_label_gen = 1;
+  }
 }
 
 static void vn_empty (MIR_context_t ctx) { HTAB_CLEAR (val_t, val_tab); }
@@ -3978,18 +3991,24 @@ static void make_one_ret (MIR_context_t ctx, MIR_item_t func_item) {
 
 static void mark_used_label (MIR_context_t ctx, MIR_label_t label) {
   int64_t label_num = label->ops[0].u.i;
-  while (label_num >= (int64_t) VARR_LENGTH (uint8_t, used_label_p))
-    VARR_PUSH (uint8_t, used_label_p, FALSE);
-  VARR_SET (uint8_t, used_label_p, label_num, TRUE);
+  size_t len = VARR_LENGTH (uint8_t, used_label_p);
+  if (label_num >= (int64_t) len) {
+    size_t new_len = (size_t) label_num + 1;
+    VARR_EXPAND (uint8_t, used_label_p, new_len);
+    memset (VARR_ADDR (uint8_t, used_label_p) + len, 0, new_len - len);
+    used_label_p->els_num = new_len;
+  }
+  VARR_SET (uint8_t, used_label_p, label_num, ctx->used_label_gen);
 }
 
 static void remove_unused_and_enumerate_labels (MIR_context_t ctx, MIR_item_t func_item) {
+  uint8_t gen = ctx->used_label_gen;
   for (size_t i = 0; i < VARR_LENGTH (MIR_insn_t, labels); i++) {
     MIR_insn_t label = VARR_GET (MIR_insn_t, labels, i);
     int64_t label_num = label->ops[0].u.i;
 
     if (label_num < (int64_t) VARR_LENGTH (uint8_t, used_label_p)
-        && VARR_GET (uint8_t, used_label_p, label_num)) {
+        && VARR_GET (uint8_t, used_label_p, label_num) == gen) {
       label->ops[0] = MIR_new_int_op (ctx, new_label_num++);
       continue;
     }
@@ -5117,7 +5136,7 @@ static code_holder_t *get_last_code_holder (MIR_context_t ctx, size_t size) {
 }
 
 void _MIR_flush_code_cache (void *start, void *bound) {
-#if defined(__GNUC__) && !defined(__MIRC__)
+#if defined(__GNUC__) && !defined(__MIRC__) && !defined(__wasm__)
   __builtin___clear_cache (start, bound);
 #endif
 }
@@ -7697,6 +7716,10 @@ void _MIR_dump_code (const char *name, uint8_t *code, size_t code_len) {
 #error "RISCV 128-bit floats (Q set) is not supported"
 #endif
 #include "mir-riscv64.c"
+#elif defined(__wasm__) || defined(__wasm32__) || defined(__EMSCRIPTEN__)
+/* AIWN: on wasm32 MIR core needs the target machine-description hooks for its
+   mid-end, but the WASM generator (mir-gen-wasm.c) never emits x86 bytes. */
+#include "mir-x86_64.c"
 #else
 #error "undefined or unsupported generation target"
 #endif

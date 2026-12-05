@@ -435,8 +435,8 @@ static void generate_icode (MIR_context_t ctx, MIR_item_t func_item) {
                           || ops[1].u.ref->item_type == MIR_func_item));
       push_insn_start (interp_ctx,
                        imm_call_p              ? (code == MIR_JCALL ? IC_IMM_JCALL : IC_IMM_CALL)
-                       : code == MIR_INLINE || code == MIR_INLAY ? MIR_CALL
-                                                                 : code,
+                       : code == MIR_INLINE || code == MIR_INLAY ? (MIR_full_insn_code_t) MIR_CALL
+                                                                 : (MIR_full_insn_code_t) code,
                        insn);
       if (code == MIR_SWITCH) {
         VARR_PUSH (MIR_insn_t, branches, insn);

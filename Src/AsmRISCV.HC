@@ -259,7 +259,9 @@ Bool PrsAsmImm(CCmpCtrl *cc,CAddrMode *arg)
       arg->value=(*arg->machine_code)();
       arg->glbl_asm_undef_hash=cc->asm_undef_hash;
       cc->asm_undef_hash=NULL;
-      Free(arg->machine_code);
+      #ifndef TARGET_WASM
+        Free(arg->machine_code); /* wasm machine_code is a table index */
+#endif
       arg->machine_code=NULL;
     }
   }

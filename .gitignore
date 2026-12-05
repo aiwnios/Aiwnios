@@ -32,3 +32,13 @@ tests/gui_*/
 build-a64/
 
 build-a64-x11/
+
+# WASM-only build tree and generated artifacts (evidence text files are kept)
+build-wasm/
+build-native/
+aiwn_wasm_hello.html
+aiwn_wasm_hello.js
+aiwn_wasm_hello.wasm
+aiwnios.html
+aiwnios.js
+aiwnios.wasm

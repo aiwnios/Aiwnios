@@ -1,0 +1,295 @@
+[3048585:3048585:1201/080753.300313:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3048585:3048585:1201/080753.301785:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3048554:3048554:1201/080753.316215:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3048660:3048660:1201/080753.380664:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3048660:3048660:1201/080753.381872:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3048554:3048554:1201/080753.392710:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3048554:3048554:1201/080753.392726:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3048681:3048681:1201/080753.395106:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3048681:3048681:1201/080753.396624:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3048554:3048554:1201/080753.400748:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3048691:3048691:1201/080753.404661:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3048691:3048691:1201/080753.405859:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3048701:3048701:1201/080753.413113:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3048554:3048554:1201/080753.739502:INFO:CONSOLE:47] "AIWN ENV link fn 1d99590:1d995e8:544866304", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3048554:3048554:1201/080754.611666:INFO:CONSOLE:47] "AIWN ENV link fn 1d99590:1d995e8:815726592", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3048554:3048554:1201/080755.401528:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3048554:3048554:1201/080755.402042:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3048554:3048554:1201/080755.538850:INFO:CONSOLE:18] " 61 57(0) 8 5[L0x124d32e0] 61 24 69(0) 8 5[L0x124d35e0] 9 2 30 30 70(3) 18 57(0) 22 17 57(2792) 61 8 5[L0x124d1be0] 0 32 70(0) 18 61 17 57(2) 70(0) 8 22 17 21 57(8) 70(0) 17 57(2728) 61 8 2 30 28 57(8) 70(0) 5[L0x124d36e0] 18 57(0) 70(0) 18 70(2) 22 17 57(2720) 61 8 9 9 61 8 61 57(2048) 17 57(16) 70(1) 24 69(0) 8 5[L0x124d29e0] 0 2 30 39 17 57(2696) 61 8 70(1) 9 18 22 17 57(2704) 61 8 70(1)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3048554:3048554:1201/080755.539357:INFO:CONSOLE:13] "FN[throw]:SEQ:= CExcept*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539374:INFO:CONSOLE:13] "  DEREF(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539383:INFO:CONSOLE:13] "    + CExcept*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539391:INFO:CONSOLE:13] "      I64:2704", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539399:INFO:CONSOLE:13] "      CALLCTask*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539405:INFO:CONSOLE:13] "        GLOBAL:Fs", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539430:INFO:CONSOLE:13] "  IREG(1)CExcept*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539440:INFO:CONSOLE:13] "NOP", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539483:INFO:CONSOLE:13] "GOTO_IF:0x124d29e0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539492:INFO:CONSOLE:13] "  !I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539500:INFO:CONSOLE:13] "    == I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539506:INFO:CONSOLE:13] "      + CExcept*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539514:INFO:CONSOLE:13] "        I64:2696", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539520:INFO:CONSOLE:13] "        CALLCTask*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539601:INFO:CONSOLE:13] "          GLOBAL:Fs", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539640:INFO:CONSOLE:13] "      IREG(1)CExcept*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539653:INFO:CONSOLE:13] "GOTO:panic", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539698:INFO:CONSOLE:13] "LABEL:0x124d29e0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539710:INFO:CONSOLE:13] "CALLU8i*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539719:INFO:CONSOLE:13] "  I64:2048", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539872:INFO:CONSOLE:13] "  + I64[2048](RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539890:INFO:CONSOLE:13] "    I64:16", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539917:INFO:CONSOLE:13] "    IREG(1)CExcept*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.539940:INFO:CONSOLE:13] "  ADDR_OFI64[2048](RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540046:INFO:CONSOLE:13] "    FRAME(0)I64[2048](RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540196:INFO:CONSOLE:13] "  GLOBAL:MemCpy", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540212:INFO:CONSOLE:13] "CALLU0(RT_U0)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540312:INFO:CONSOLE:13] "  GLOBAL:SysUntry", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540348:INFO:CONSOLE:13] "NOP", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540360:INFO:CONSOLE:13] "NOP", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540398:INFO:CONSOLE:13] "= I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540409:INFO:CONSOLE:13] "  IREG(2)I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540417:INFO:CONSOLE:13] "  DEREF(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540441:INFO:CONSOLE:13] "    + I64(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540455:INFO:CONSOLE:13] "      I64:2720", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540530:INFO:CONSOLE:13] "      CALLCTask*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540552:INFO:CONSOLE:13] "        GLOBAL:Fs", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540615:INFO:CONSOLE:13] "= I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540637:INFO:CONSOLE:13] "  I64:0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540645:INFO:CONSOLE:13] "  IREG(0)I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540681:INFO:CONSOLE:13] "LABEL:0x124d36e0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540699:INFO:CONSOLE:13] "GOTO_IF:0x124d1be0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540746:INFO:CONSOLE:13] "  !I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540756:INFO:CONSOLE:13] "    < I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540792:INFO:CONSOLE:13] "      I64:8", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540860:INFO:CONSOLE:13] "      IREG(0)I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540885:INFO:CONSOLE:13] "= U8i*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540959:INFO:CONSOLE:13] "  CALLU8i*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.540994:INFO:CONSOLE:13] "    + I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541071:INFO:CONSOLE:13] "      I64:2", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541100:INFO:CONSOLE:13] "      IREG(0)I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541179:INFO:CONSOLE:13] "    GLOBAL:Caller", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541204:INFO:CONSOLE:13] "  DEREFU8i*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541225:INFO:CONSOLE:13] "    + U8i*[8](RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541263:INFO:CONSOLE:13] "      * I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541310:INFO:CONSOLE:13] "        I64:8", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541403:INFO:CONSOLE:13] "        IREG(0)I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541465:INFO:CONSOLE:13] "      + U8i*[8](RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541493:INFO:CONSOLE:13] "        I64:2728", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541572:INFO:CONSOLE:13] "        CALLCTask*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541660:INFO:CONSOLE:13] "          GLOBAL:Fs", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541684:INFO:CONSOLE:13] "x++I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541730:INFO:CONSOLE:13] "  IREG(0)I64(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541743:INFO:CONSOLE:13] "GOTO:(null)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541799:INFO:CONSOLE:13] "LABEL:0x124d1be0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541828:INFO:CONSOLE:13] "= U64(RT_U64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541891:INFO:CONSOLE:13] "  I64:0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541914:INFO:CONSOLE:13] "  DEREF(RT_U64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.541961:INFO:CONSOLE:13] "    + U64(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542028:INFO:CONSOLE:13] "      I64:2792", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542053:INFO:CONSOLE:13] "      CALLCTask*(RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542063:INFO:CONSOLE:13] "        GLOBAL:Fs", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542072:INFO:CONSOLE:13] "GOTO_IF:0x124d35e0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542185:INFO:CONSOLE:13] "  !I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542219:INFO:CONSOLE:13] "    !I64i(RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542276:INFO:CONSOLE:13] "      IREG(3)U64(RT_U64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542301:INFO:CONSOLE:13] "NOP", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542348:INFO:CONSOLE:13] "LABEL:0x124d35e0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542373:INFO:CONSOLE:13] "CALLU0(RT_U0)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542388:INFO:CONSOLE:13] "  ADDR_OFI64[2048](RT_PTR)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542497:INFO:CONSOLE:13] "    FRAME(0)I64[2048](RT_I64i)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542524:INFO:CONSOLE:13] "  GLOBAL:AIWNIOS_LongJmp", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542534:INFO:CONSOLE:13] "LABEL:0x124d32e0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542544:INFO:CONSOLE:13] "CALLU0(RT_U0)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542566:INFO:CONSOLE:13] "  I64:0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.542589:INFO:CONSOLE:13] "  GLOBAL:PutExcept", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (13)
+[3048554:3048554:1201/080755.551426:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3048554:3048554:1201/080755.582994:INFO:CONSOLE:47] "AIWN ENV link QueDel 1d99590:1d995e8:1087111168", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3048554:3048554:1201/080756.069652:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3048554:3048554:1201/080756.070107:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3048554:3048554:1201/080756.643768:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.643834:INFO:CONSOLE:47] "AIWN ENV after 200 1d99590:20666f2073692073:1087111168", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3048554:3048554:1201/080756.644013:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,4,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644318:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644349:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644461:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644580:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644613:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644689:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644713:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644910:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.644961:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645065:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645102:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645210:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645319:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645449:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645487:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645584:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645697:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645790:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645853:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.645990:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646077:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646205:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646261:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646377:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646433:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646552:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646607:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.646761:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3048554:3048554:1201/080756.656013:INFO:CONSOLE:30] "RuntimeError: memory access out of bounds
+    at aiwnios.wasm.strncmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3080]:0x157bab)
+    at aiwnios.wasm.getenv (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2947]:0x1544c8)
+    at aiwnios.wasm.gvn_modify (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1303]:0x9e80c)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1271]:0x8dc64)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1270]:0x89e71)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[998]:0x4f4ad)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[996]:0x45a6b)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[719]:0x1f562)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115d8)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1afe3)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3048554:3048554:1201/080756.656061:INFO:CONSOLE:1] "Uncaught (in promise) RuntimeError: memory access out of bounds", source: http://127.0.0.1:8114/aiwnios.wasm (1)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR:  61 57(0) 8 5[L0x124d32e0] 61 24 69(0) 8 5[L0x124d35e0] 9 2 30 30 70(3) 18 57(0) 22 17 57(2792) 61 8 5[L0x124d1be0] 0 32 70(0) 18 61 17 57(2) 70(0) 8 22 17 21 57(8) 70(0) 17 57(2728) 61 8 2 30 28 57(8) 70(0) 5[L0x124d36e0] 18 57(0) 70(0) 18 70(2) 22 17 57(2720) 61 8 9 9 61 8 61 57(2048) 17 57(16) 70(1) 24 69(0) 8 5[L0x124d29e0] 0 2 30 39 17 57(2696) 61 8 70(1) 9 18 22 17 57(2704) 61 8 70(1)
+FN[throw]:SEQ:= CExcept*(RT_PTR)
+  DEREF(RT_PTR)
+    + CExcept*(RT_PTR)
+      I64:2704
+      CALLCTask*(RT_PTR)
+        GLOBAL:Fs
+  IREG(1)CExcept*(RT_PTR)
+NOP
+GOTO_IF:0x124d29e0
+
+  !I64i(RT_I64i)
+    == I64i(RT_I64i)
+      + CExcept*(RT_PTR)
+        I64:2696
+        CALLCTask*(RT_PTR)
+          GLOBAL:Fs
+      IREG(1)CExcept*(RT_PTR)
+GOTO:panic
+LABEL:0x124d29e0
+CALLU8i*(RT_PTR)
+  I64:2048
+  + I64[2048](RT_PTR)
+    I64:16
+    IREG(1)CExcept*(RT_PTR)
+  ADDR_OFI64[2048](RT_PTR)
+    FRAME(0)I64[2048](RT_I64i)
+  GLOBAL:MemCpy
+CALLU0(RT_U0)
+  GLOBAL:SysUntry
+NOP
+NOP
+= I64(RT_I64i)
+  IREG(2)I64(RT_I64i)
+  DEREF(RT_I64i)
+    + I64(RT_PTR)
+      I64:2720
+      CALLCTask*(RT_PTR)
+        GLOBAL:Fs
+= I64(RT_I64i)
+  I64:0
+  IREG(0)I64(RT_I64i)
+LABEL:0x124d36e0
+GOTO_IF:0x124d1be0
+
+  !I64i(RT_I64i)
+    &lt; I64i(RT_I64i)
+      I64:8
+      IREG(0)I64(RT_I64i)
+= U8i*(RT_PTR)
+  CALLU8i*(RT_PTR)
+    + I64i(RT_I64i)
+      I64:2
+      IREG(0)I64(RT_I64i)
+    GLOBAL:Caller
+  DEREFU8i*(RT_PTR)
+    + U8i*[8](RT_PTR)
+      * I64i(RT_I64i)
+        I64:8
+        IREG(0)I64(RT_I64i)
+      + U8i*[8](RT_PTR)
+        I64:2728
+        CALLCTask*(RT_PTR)
+          GLOBAL:Fs
+x++I64i(RT_I64i)
+  IREG(0)I64(RT_I64i)
+GOTO:(null)
+LABEL:0x124d1be0
+= U64(RT_U64i)
+  I64:0
+  DEREF(RT_U64i)
+    + U64(RT_PTR)
+      I64:2792
+      CALLCTask*(RT_PTR)
+        GLOBAL:Fs
+GOTO_IF:0x124d35e0
+
+  !I64i(RT_I64i)
+    !I64i(RT_I64i)
+      IREG(3)U64(RT_U64i)
+NOP
+LABEL:0x124d35e0
+CALLU0(RT_U0)
+  ADDR_OFI64[2048](RT_PTR)
+    FRAME(0)I64[2048](RT_I64i)
+  GLOBAL:AIWNIOS_LongJmp
+LABEL:0x124d32e0
+CALLU0(RT_U0)
+  I64:0
+  GLOBAL:PutExcept
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+REJECT: RuntimeError: memory access out of bounds
+    at aiwnios.wasm.strncmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3080]:0x157bab)
+    at aiwnios.wasm.getenv (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2947]:0x1544c8)
+    at aiwnios.wasm.gvn_modify (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1303]:0x9e80c)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1271]:0x8dc64)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1270]:0x89e71)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[998]:0x4f4ad)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[996]:0x45a6b)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[719]:0x1f562)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115d8)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1afe3)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3048587:3048621:1201/080756.748131:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3048587:3048621:1201/080756.748201:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

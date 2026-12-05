@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>JSPI shared-table cross-instance probe (memory64)</title></head>
+<body>
+<pre id="out">running</pre>
+<script>
+const log = [];
+function say(s) { log.push(s); document.getElementById('out').textContent = log.join('\n'); }
+
+async function main() {
+  say('WebAssembly.Suspending: ' + (typeof WebAssembly.Suspending === 'function'));
+  say('WebAssembly.promising: ' + (typeof WebAssembly.promising === 'function'));
+  const [hBytes, tBytes] = await Promise.all([
+    fetch('jspi_table_head.wasm').then(r => r.arrayBuffer()),
+    fetch('jspi_table_tail.wasm').then(r => r.arrayBuffer()),
+  ]);
+
+  const pending = [];
+  const suspend = new WebAssembly.Suspending(
+    (tag) => new Promise(resolve => { pending.push({tag, resolve}); }));
+  // One table shared by both instances: the head reaches the tail with a
+  // plain call_indirect, exactly like aiwnios late-links generated code.
+  const tbl = new WebAssembly.Table({element: 'anyfunc', initial: 4, maximum: 4});
+
+  const tail = (await WebAssembly.instantiate(tBytes,
+      {env: {suspend, tbl}})).instance;
+  const head = (await WebAssembly.instantiate(hBytes,
+      {env: {suspend, tbl}})).instance;
+  const headR = WebAssembly.promising(head.exports.head);
+
+  const p1 = headR(1n);
+  const p2 = headR(2n);
+  await new Promise(r => setTimeout(r, 50));
+  say('pending suspensions: ' + pending.length + ' (expect 2)');
+  say('head entered=' + head.exports.entered.value + ' resumed=' +
+      head.exports.resumed.value + ' tail entered=' + tail.exports.bEntered.value +
+      ' (expect 2/0/2)');
+
+  const second = pending.pop();
+  const first = pending.pop();
+  say('resume first with 100, second with 200');
+  first.resolve(100n);
+  second.resolve(200n);
+  const r1 = await p1, r2 = await p2;
+  const expect1 = 1n * 10n + (3n + 100n) + 4321n; // 4434
+  const expect2 = 2n * 10n + (3n + 200n) + 4321n; // 4544
+  say('chain1 result=' + r1 + ' expect=' + expect1);
+  say('chain2 result=' + r2 + ' expect=' + expect2);
+  say('head entered=' + head.exports.entered.value + ' resumed=' +
+      head.exports.resumed.value + ' tail entered=' + tail.exports.bEntered.value +
+      ' (expect 2/2/2)');
+  say('mem[0]=' + new BigInt64Array(head.exports.mem.buffer)[0] + ' (expect 4321)');
+  const ok = r1 === expect1 && r2 === expect2 &&
+             head.exports.resumed.value === 2n && tail.exports.bEntered.value === 2n &&
+             new BigInt64Array(head.exports.mem.buffer)[0] === 4321n;
+  say('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+}
+
+main().catch(e => { say('EXCEPTION: ' + (e && e.stack ? e.stack : e)); say('RESULT: FAIL'); });
+</script>
+</body>
+</html>

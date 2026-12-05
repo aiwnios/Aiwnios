@@ -7,6 +7,8 @@
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
 #include "aiwn_que.h"
+#include "aiwn_wasm.h"
+#include "aiwn_wasm_bundle.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,6 +56,10 @@ static int aot_deref_cnt;
 #define IET_DATA_HEAP        23
 #define IET_ZEROED_DATA_HEAP 24 // Not really used
 #define IET_MAIN             25
+/* 29 and 30 were used by the former per-function WASM image format. */
+#define IET_WASM_BUNDLE      31
+#define IET_WASM_SYM         32
+#define IET_WASM_FUNC        33
 
 static int64_t Is12Bit(int64_t i) {
   return i >= -(1 << 11) && i <= (1 << 11) - 1;
@@ -68,7 +74,7 @@ static void PatchAArch64Branch(char *site, int64_t target) {
   int64_t delta = target - (int64_t)(uintptr_t)site;
   word = (word & 0xfc000000u) | ((uint32_t)(delta >> 2) & 0x03ffffffu);
   memcpy(MemGetWritePtr(site), &word, sizeof word);
-  __builtin___clear_cache(MemGetExecPtr(site),
+  AIWN_CLEAR_CACHE(MemGetExecPtr(site),
                           (char *)MemGetExecPtr(site) + sizeof word);
 }
 
@@ -130,13 +136,13 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
     {                                                                          \
       size_t off = OFF(T);                                                     \
       memcpy(MemGetWritePtr(ptr2), &off, sizeof(T));                           \
-      __builtin___clear_cache(MemGetExecPtr(ptr2),                             \
+      AIWN_CLEAR_CACHE(MemGetExecPtr(ptr2),                             \
                               (char *)MemGetExecPtr(ptr2) + sizeof(T));        \
     }
 #  define IMM(T)                                                               \
     {                                                                          \
       memcpy(MemGetWritePtr(ptr2), &i, sizeof(T));                             \
-      __builtin___clear_cache(MemGetExecPtr(ptr2),                             \
+      AIWN_CLEAR_CACHE(MemGetExecPtr(ptr2),                             \
                               (char *)MemGetExecPtr(ptr2) + sizeof(T));        \
     }
 #else
@@ -240,7 +246,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
           }
           memcpy(rw, &hi, sizeof hi);
           memcpy(rw + 4, &lo, sizeof lo);
-          __builtin___clear_cache(MemGetExecPtr(ptr2),
+          AIWN_CLEAR_CACHE(MemGetExecPtr(ptr2),
                                   (char *)MemGetExecPtr(ptr2) + 8);
           break;
         }
@@ -414,7 +420,7 @@ static void LoadPass3(void) {
       memcpy(MemGetWritePtr(aot_deref_site[j]), &v, 8);
     }
 #ifndef __EMSCRIPTEN__
-    __builtin___clear_cache(MemGetExecPtr(aot_deref_site[j]),
+    AIWN_CLEAR_CACHE(MemGetExecPtr(aot_deref_site[j]),
                             (char *)MemGetExecPtr(aot_deref_site[j]) +
                                 aot_deref_width[j]);
 #endif
@@ -516,10 +522,14 @@ char *Load(char *fbuf, int64_t size) {
   bfh_addr = bfh;
 
 lo_skip:
-  LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data, 0);
 #if !defined(__EMSCRIPTEN__)
+  LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data, 0);
   LoadPass2((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data);
   LoadPass3();
+#else
+  /* LoadMainsWasm installs the single WebAssembly bundle and resolves the
+     image's symbol slots before executing its initializers. */
+  (void)0;
 #endif
   return bfh_addr;
 }
@@ -544,51 +554,210 @@ void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr)) {
   HashTableForEach(Fs->hash_table, import_syms_cb, &st);
 }
 #if defined(__EMSCRIPTEN__)
+int AiwnWasmLinkBundle(void *ptr, int64_t len, int64_t data_base,
+                       int64_t data_len, int64_t base, int64_t nfuncs);
+void *AiwnWasmDataBase(void);
+static int64_t aiwn_wasm_bundle_base, aiwn_wasm_bundle_n;
+int64_t AiwnWasmBundleBase(void) { return aiwn_wasm_bundle_base; }
+int64_t AiwnWasmBundleCount(void) { return aiwn_wasm_bundle_n; }
+/* Address range of the image's data segment (arena), valid in this process. */
+static uintptr_t aiwn_wasm_data_lo, aiwn_wasm_data_hi;
+static int64_t aiwn_wasm_mains;
+
+/* Symbol value in THIS process.  Image table indices/data addresses are
+   meaningless here, so every image slot is re-resolved by name. */
+static void *wasm_sym_value(char *name) {
+  CHash *h = HashFind(name, Fs->hash_table,
+                      HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
+  if (!h)
+    return NULL;
+  if (h->type & HTT_FUN)
+    return ((CHashFun *)h)->fun_ptr;
+  if (h->type & HTT_GLBL_VAR)
+    return ((CHashGlblVar *)h)->data_addr;
+  return (void *)(uintptr_t)((CHashExport *)h)->val;
+}
+
+/* Register an 8-byte image slot.  If the symbol is already defined its value
+   is written now; otherwise the import stays in the hash table so a later
+   definition (a runtime global created by an IET_MAIN statement) fills it. */
+static void wasm_slot_register(char *name, void *slot) {
+  if (!name || !*name) {
+    /* Unnamed relocation: a raw pointer cell of unknown provenance. */
+    *(void **)slot = NULL;
+    return;
+  }
+  void *v = wasm_sym_value(name);
+  if (v) {
+    *(void **)slot = v;
+    return;
+  }
+  /* Not defined (yet).  Do NOT clear the baked value: most image slots are
+     data items, and string literals are recorded with their text as the slot
+     "name" -- clearing them would destroy the literal.  A genuine forward
+     reference (a runtime global defined by a later IET_MAIN) starts at zero
+     and is filled by wasm_export_add when its definition arrives. */
+  CHashImport *imp = A_CALLOC(sizeof *imp, NULL);
+  imp->base.str = A_STRDUP(name, NULL);
+  imp->base.type = HTT_IMPORT_SYS_SYM;
+  imp->address = (char **)slot;
+  HashAdd(imp, Fs->hash_table);
+}
+
+/* An image function: its stable address is bundle_base + ordinal. */
+static void wasm_export_add(char *name, int64_t val) {
+  CHashExport *e = A_CALLOC(sizeof *e, NULL);
+  e->base.str = A_STRDUP(name, NULL);
+  e->base.type = HTT_EXPORT_SYS_SYM;
+  e->val = val;
+  HashAdd(e, Fs->hash_table);
+  CHashImport *imp;
+  while (imp = HashSingleTableFind(name, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) {
+    *(void **)imp->address = (void *)(uintptr_t)val;
+    HashRemove(&imp->base, Fs->hash_table);
+    imp->base.type = HTT_INVALID;
+  }
+}
+
 char *LoadMainsWasm(char *src, char *module_base) {
-  char *st_ptr;
+  char *st_ptr, *table;
   int64_t i, etype, cnt2;
   void (*fptr)();
+  int64_t image_code_size = ((CBinFile *)module_base)->patch_table_offset -
+                            (int64_t)sizeof(CBinFile);
   if (!src)
     src = module_base + ((CBinFile *)module_base)->patch_table_offset;
   module_base = ((CBinFile *)module_base)->data;
-again:;
-  char *osrc = src;
-  if (etype = *src++) {
-    i = READ_NUM(src, int32_t);
-    src += 4;
-    switch (etype) {
-    case IET_REL_I0 ... IET_REL_RISCV:
-      // Special has form [BINOFF,OFFSET]
+  table = src;
+  /* Two passes, like the native LoadPass1/2/3 split.  The patch table
+     interleaves IET_WASM_SYM with IET_MAIN: a one-pass walk would run an
+     initializer before the slots it loads through are resolved, so its
+     stores landed at address 0 and the globals stayed zero (the char_bmp
+     arrays, and every other forward-referenced global). */
+  for (int pass = 0; pass < 2; pass++) {
+    src = table;
+    for (;;) {
+      etype = *(uint8_t *)src;
+      if (!etype)
+        break;
+      char *osrc = src;
+      src++;
+      i = READ_NUM(src, int32_t);
       src += 4;
-    }
-    st_ptr = src;
-    src += strlen(st_ptr) + 1;
-    switch (etype) {
-    case IET_MAIN:
-      fptr = (i + module_base);
-      if (FFI_CALL_TOS_0_FEW_INSTS(fptr, 1 << 21 /* Savage*/))
-        return osrc;
-      goto again;
-      break;
-    case IET_ABS_ADDR:
-      src += sizeof(int32_t) * i;
-      break;
-    case IET_CODE_HEAP:
-    case IET_ZEROED_CODE_HEAP:
-      src += 4 + sizeof(int32_t) * i;
-      break;
-    case IET_DATA_HEAP:
-    case IET_ZEROED_DATA_HEAP:
-      cnt2 = READ_NUM(src, int64_t);
-      // I64 size
-      // U8 data[cnt2];
-      // union {I32 ptr,I32 offset}[i]
-      src += 8 + sizeof(int32_t) * i * 2 + cnt2;
-      break;
-    default:
-      goto again;
+      if (etype >= IET_REL_I0 && etype <= IET_REL_RISCV)
+        /* Special has form [BINOFF,OFFSET] */
+        src += 4;
+      st_ptr = src;
+      src += strlen(st_ptr) + 1;
+      switch (etype) {
+      case IET_WASM_BUNDLE: {
+        /* [i64 base][i64 nfuncs][i64 data_len][i64 dstart][i64 module_len]
+           [module bytes].  One instantiation installs every image function
+           at base+ordinal and restores the image's data segment. */
+        int64_t base, n, datalen, dstart, modlen;
+        memcpy(&base, src, sizeof base);
+        src += sizeof base;
+        memcpy(&n, src, sizeof n);
+        src += sizeof n;
+        memcpy(&datalen, src, sizeof datalen);
+        src += sizeof datalen;
+        memcpy(&dstart, src, sizeof dstart);
+        src += sizeof dstart;
+        memcpy(&modlen, src, sizeof modlen);
+        src += sizeof modlen;
+        if (pass == 0) {
+          AiwnWasmBundleRemember((uint8_t *)src, (size_t) modlen);
+          aiwn_wasm_bundle_base = base;
+          aiwn_wasm_bundle_n = n;
+          /* dstart is already absolute: the image carries Base()+Start(). */
+          aiwn_wasm_data_lo = (uintptr_t)dstart;
+          aiwn_wasm_data_hi = aiwn_wasm_data_lo + (uintptr_t)datalen;
+          if (!AiwnWasmLinkBundle(src, modlen, (int64_t)dstart,
+                                  datalen, base, n)) {
+            fprintf(stderr, "AIWN FATAL: AOT bundle instantiation failed\n");
+            return osrc;
+          }
+        }
+        src += modlen;
+        break;
+      }
+      case IET_WASM_FUNC:
+        if (pass == 0) {
+          wasm_export_add(st_ptr, i);
+          /* IET_WASM_FUNC values are bundle_base+ordinal, but V8 reports
+             function indices: five host imports (ffi, yield, task switch,
+             frame cell, jit_call) precede the bundle's defined functions. */
+          AiwnWasmRegisterFuncName(5 + (i - aiwn_wasm_bundle_base), st_ptr);
+        }
+        break;
+      case IET_WASM_SYM:
+        if (pass == 0) {
+          wasm_slot_register(st_ptr, (void *)(uintptr_t)i);
+        }
+        break;
+      case IET_REL32_EXPORT:
+        if (pass == 0) {
+          if (i >= aiwn_wasm_bundle_base &&
+              i < aiwn_wasm_bundle_base + aiwn_wasm_bundle_n)
+            wasm_export_add(st_ptr, i);
+          else if (i > 0 && i < image_code_size) {
+            /* A global object stored in the image's code/data area.
+               Function exports also carry a code offset here; those are
+               already registered from IET_WASM_FUNC and must not be
+               redefined as data addresses. */
+            CHash *already = HashFind(st_ptr, Fs->hash_table,
+                                      HTT_EXPORT_SYS_SYM | HTT_FUN, 1);
+            if (!already)
+              wasm_export_add(st_ptr, (int64_t)(uintptr_t)(module_base + i));
+          }
+        }
+        break;
+      case IET_MAIN:
+        /* The image was compiled in a different process: globals that held
+           build-time task pointers must be the load-time task before any
+           initializer runs. */
+        if (pass == 1) {
+          static int task_globals_fixed;
+          if (!task_globals_fixed) {
+            task_globals_fixed = 1;
+            const char *names[] = {"adam_task", "sys_focus_task", NULL};
+            for (int k = 0; names[k]; k++) {
+              CHash *h = HashFind((char *)names[k], Fs->hash_table,
+                                  HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
+              if (!h)
+                continue;
+              if (h->type & HTT_GLBL_VAR) {
+                CHashGlblVar *g = (CHashGlblVar *)h;
+                if (g->data_addr)
+                  *(void **)g->data_addr = Fs;
+              } else {
+                *(void **)(uintptr_t)((CHashExport *)h)->val = Fs;
+              }
+            }
+          }
+          fptr = (void *)(uintptr_t)i;
+          if (FFI_CALL_TOS_0_FEW_INSTS(fptr, 1 << 21 /* Savage*/))
+            return osrc;
+        }
+        break;
+      case IET_ABS_ADDR:
+        src += sizeof(int32_t) * i;
+        break;
+      case IET_CODE_HEAP:
+      case IET_ZEROED_CODE_HEAP:
+        src += 4 + sizeof(int32_t) * i;
+        break;
+      case IET_DATA_HEAP:
+      case IET_ZEROED_DATA_HEAP:
+        cnt2 = READ_NUM(src, int64_t);
+        src += 8 + sizeof(int32_t) * i * 2 + cnt2;
+        break;
+      }
     }
   }
+  fprintf(stderr, "AIWN shipped HCRT: base=%lld funcs=%lld main=%lld\n",
+          (long long)aiwn_wasm_bundle_base,
+          (long long)aiwn_wasm_bundle_n, (long long)aiwn_wasm_mains);
   return src;
 }
 

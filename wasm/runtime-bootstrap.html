@@ -1,0 +1,128 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+<canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+    if (!Module.aiwnSaved && s.indexOf('Errs:') >= 0) {
+      Module.aiwnSaved = true;
+      for (const f of ['/HCRT2.BIN', '/HCRT2.DBG.Z']) {
+        try {
+          const b = Module.FS.readFile(f);
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', '/__save' + f, false); /* sync: exit() follows */
+          xhr.send(b);
+          console.log('saved ' + f + ' (' + b.length + ' bytes)');
+        } catch (e) { console.log('save ' + f + ': ' + e); }
+      }
+    }
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  },
+};
+/* CTask ring dump in JS for bootstrap failure diagnosis. */
+function aiwnDumpTasks(h, tag) {
+  const dv = new DataView(Module.wasmMemory.buffer);
+  const q = off => Number(dv.getBigInt64(Number(off), true));
+  const name = p => {
+    let s = '';
+    const b = Number(p) + 2504;
+    for (let i = 0; i < 32; i++) {
+      const c = Module.HEAPU8[b + i];
+      if (!c) break;
+      s += String.fromCharCode(c);
+    }
+    return s;
+  };
+  const one = (p, label) => {
+    const t = Number(p);
+    if (!t || (t & 7)) return label + ' ' + p;
+    return label + ' ' + t.toString(16) + ' name=' + name(t) +
+      ' flags=' + q(t + 24).toString(16) + ' wake=' + q(t + 16) +
+      ' nw=' + Number(q(t + 2902)).toString(16) +
+      ' f2=' + q(t + 2934).toString(16) +
+      ' parent=' + Number(q(t + 120)).toString(16) +
+      ' next=' + Number(q(t + 128)).toString(16);
+  };
+  const fs = Number(h[23]), arg = Number(h[19]);
+  try {
+    if (Module.aiwnScratch) {
+      const sc = new DataView(Module.aiwnScratch.buffer);
+      console.log('TD[' + tag + '] scratch idx=' + sc.getUint32(0, true) +
+                  ' badjmpi=' + sc.getBigInt64(16, true).toString(16));
+    }
+  } catch (e) { console.log('TD scratch read failed: ' + e); }
+  const nm = i => (Module.aiwnModuleNames.get(Number(i)) || ('#' + Number(i)));
+  console.log('TD[' + tag + '] last=' + nm(h[33]) + ' prev=' + nm(h[34]) +
+              ' pass=' + h[12] + ' cnt=' + h[11]);
+  console.log('TD[' + tag + '] ' + one(fs, 'Fs') + '\nTD[' + tag + '] ' + one(arg, 'arg'));
+  let t = arg;
+  for (let i = 0; i < 32; i++) {
+    if (!t || (t & 7)) break;
+    console.log('TD[' + tag + '] ring ' + one(t, 'T'));
+    t = Number(q(t + 128));
+    if (t === arg) break;
+  }
+}
+
+/* Hang poller for bootstrap failure diagnosis. */
+let aiwnLastSig = '';
+setInterval(() => {
+  try {
+    if (!Module.wasmMemory) return;
+    const h = new BigInt64Array(Module.wasmMemory.buffer);
+    const sig = 'func=' + Number(h[9]) +
+                '(' + (Module.aiwnModuleNames.get(Number(h[9])) || '?') + ')' +
+                ' pc=' + Number(h[10]) + ' cnt=' + h[11] +
+                ' links=' + (Module.aiwnLinkCount || 0) +
+                ' sp=?'+
+                ' mem=' + (Module.wasmMemory ? (Module.wasmMemory.buffer.byteLength >> 20) + 'M' : '?') +
+                ' head=0x' + (h[16] < 0n ? (h[16] + (1n<<64n)) : h[16]).toString(16) +
+                ' code=' + h[17] + ' que=0x' + (h[18] < 0n ? (h[18] + (1n<<64n)) : h[18]).toString(16) +
+                ' task=0x' + (h[19] < 0n ? (h[19] + (1n<<64n)) : h[19]).toString(16) +
+                ' isFs=' + h[20] + ' empty=' + h[21] + ' isMsg=' + h[22] +
+                ' Fs=0x' + (h[23] < 0n ? (h[23] + (1n<<64n)) : h[23]).toString(16) +
+                ' nxt=0x' + (h[26] < 0n ? (h[26] + (1n<<64n)) : h[26]).toString(16) +
+                ' ctl=0x' + (h[27] < 0n ? (h[27] + (1n<<64n)) : h[27]).toString(16) +
+                ' flg=' + h[28] + ' msc=' + h[29];
+    if (sig !== aiwnLastSig) { console.log('POLL ' + sig); aiwnLastSig = sig; }
+    if (!Module.aiwnDumpedTasks && Number(h[12]) > 1000) {
+      Module.aiwnDumpedTasks = true;
+      aiwnDumpTasks(h, 'POLL');
+    }
+  } catch (e) {}
+}, 2000);
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  if (typeof Module !== 'undefined' && Module.wasmMemory) {
+    const h = new BigInt64Array(Module.wasmMemory.buffer);
+    const msg = 'SLOTS func=' + Number(h[9]) + ' pc=' + Number(h[10]) + ' cnt=' + h[11] +
+                ' pass=' + h[12] + ' trapidx=' + Number(h[13]) + ' trappc=' + Number(h[14]) +
+                ' name=' + (Module.aiwnModuleNames.get(Number(h[13])) || '?');
+    console.log(msg);
+    document.getElementById('out').textContent += '\n' + msg;
+    try { aiwnDumpTasks(h, 'TRAP'); } catch (e) { console.log('TD dump failed: ' + e); }
+    try { console.log('FFIRING ' + (Module.aiwnFfiRing || []).join(' | ')); } catch (e) {}
+  }
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async src="../aiwnios.js"></script>

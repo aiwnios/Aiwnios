@@ -75,16 +75,5 @@ Bool BreakLock(CTask *task=NULL)
   return !LBts(&task->task_flags,TASKf_BREAK_LOCKED);
 }
 
-Bool BreakUnlock(CTask *task=NULL)
-{//Reenables <CTRL-ALT-c> and issues any pending breaks.
-  Bool res;
-  if (!task) task=Fs;
-  res=LBtr(&task->task_flags,TASKf_BREAK_LOCKED);
-  if (LBtr(&task->task_flags,TASKf_PENDING_BREAK)) {
-    if (task==Fs)
-      Break;
-    else
-      TaskContextSetRIP(task->context_save_area,&Break);
-  }
-  return res;
-}
+//BreakUnlock() has its single definition in Sched.HC.  A duplicate
+//here used to shadow it (including the TARGET_WASM wake branch).

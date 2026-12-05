@@ -67,7 +67,9 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	    /*!Bt(&cc->opts,OPTf_GLBLS_ON_DATA_HEAP)*/
 	) {
 	cc->flags=cc->flags&~CCF_NO_ABSS|CCF_AOT_COMPILE;
+#ifndef TARGET_WASM
 	Free(machine_code);
+#endif
 	if (pass==2) {
 	   MemSet(dst,0,tmpc->size);
 	   LexPopRestore(cc);
@@ -94,9 +96,13 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	    tmpie=CAlloc(sizeof(CAOTImportExport));
 	    tmpie->type=IET_MAIN;
 	    QueIns(tmpie,cc->aot->last_ie);
+#ifdef TARGET_WASM
+	    tmpie->rip=machine_code(I64); /* table index; blob already queued */
+#else
       tmpie->rip=cc->aotc->rip;
 	    AOTStoreCodeBuf(cc,machine_code(U8 *),size);
 	    Free(machine_code);
+#endif
 	    }
 	  }
 	  COCPop(cc);
@@ -109,7 +115,11 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	r=(*machine_code)();
 	if (!(cc->flags & CCF_HAS_MISC_DATA)||pass==1)
 	  if(!is_str)
-	    Free(machine_code);
+#ifndef TARGET_WASM
+	    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
+#else
+	    ;
+#endif
 
 	if (type==RT_F64 &&
 	      tmpc->raw_type!=RT_F64)
@@ -250,6 +260,14 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
         AOTStoreCodeU8(cc,0);
       machine_code=COCCompile(cc,&size,NULL,NULL);
       if (machine_code) {
+#ifdef TARGET_WASM
+        if (pass==2) {
+	  tmpie=CAlloc(sizeof(CAOTImportExport));
+	  tmpie->type=IET_MAIN;
+	  tmpie->rip=machine_code(I64); /* table index; blob already queued */
+	  QueIns(tmpie,cc->aot->last_ie);
+        }
+#else
         if (pass==2) {
 	  tmpie=CAlloc(sizeof(CAOTImportExport));
 	  tmpie->type=IET_MAIN;
@@ -259,6 +277,7 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
 	    AOTStoreCodeU8(cc,machine_code(U8*)[i]);
         }
         Free(machine_code);
+#endif
       }
     } //TODO: else del misc?
     COCPop(cc);

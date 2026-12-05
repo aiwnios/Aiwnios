@@ -214,6 +214,20 @@ typedef enum {
   /* bool GPR var, lhs GPR var, rhs GPR var; imm0 = byte count.  The result
      is 0 when all bytes are equal and 1 otherwise. */
   INSN_EL (AIWN_MEMCMP_SMALL),
+  /* AIWN: WASM HolyC exception/debugger unwind.  Operands are the linear-memory
+     WasmState pointer and the 64-bit HolyC exception code.  Native targets do
+     not emit this instruction; their existing setjmp/longjmp path is unchanged. */
+  INSN_EL (AIWN_THROW),
+  /* AIWN: cooperative WASM Yield.  Save pc/all MIR locals to the WasmState
+     pointed to by the operand and return WASM_YIELD_RESULT.  The generated
+     function's memory[32] context slot selects the state to resume. */
+  INSN_EL (AIWN_YIELD),
+  /* AIWN: return-twice context operations. SETJMP has (out,state), LONGJMP
+     has (state), and CONTEXT_SET_RIP redirects a saved task to a fresh table
+     function (e.g. Break) without restoring the old function's locals. */
+  INSN_EL (AIWN_SETJMP),
+  INSN_EL (AIWN_LONGJMP),
+  INSN_EL (AIWN_CONTEXT_SET_RIP),
   INSN_EL (INVALID_INSN),
   INSN_EL (INSN_BOUND), /* Should be the last  */
 } MIR_insn_code_t;
@@ -225,7 +239,12 @@ typedef enum {
    is excluded; use aiwn_side_effect_insn_p() in mir-gen.c when it must be
    treated as opaque as well. */
 #define MIR_AIWN_INSN_FIRST MIR_AIWN_RAW_BYTES
-#define MIR_AIWN_INSN_LAST MIR_AIWN_MEMCMP_SMALL
+#define MIR_AIWN_INSN_LAST MIR_AIWN_CONTEXT_SET_RIP
+#define MIR_WASM_EMIT_SHARED_MEMORY 0x1
+#define MIR_WASM_EMIT_TABLE64 0x2
+#define MIR_WASM_EMIT_RUNTIME_STACK 0x4
+#define MIR_WASM_YIELD_RESULT INT64_C(0x5949454c44) /* "YIELD" */
+#define MIR_WASM_LONGJMP_RESULT INT64_C(0x4c4f4e474a4d50) /* "LONGJMP" */
 static inline int aiwn_custom_insn_p (MIR_insn_code_t code) {
   return code >= MIR_AIWN_INSN_FIRST && code <= MIR_AIWN_INSN_LAST && code != MIR_AIWN_BITCAST;
 }

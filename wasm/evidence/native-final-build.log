@@ -1,0 +1,27 @@
+[ 16%] Built target FFI
+[ 16%] Built target absl_city
+[ 16%] Built target absl_raw_logging_internal
+[ 32%] Built target argtable3
+[ 36%] Built target mimalloc_override
+[ 56%] Built target isocline
+[ 60%] Built target absl_throw_delegate
+[ 60%] Built target absl_hash
+[ 64%] Built target absl_hashtablez_sampler
+[ 68%] Built target absl_raw_hash_set
+[ 68%] Built target backend_cxx
+[ 72%] Built target backend_c
+[ 80%] Building C object c/CMakeFiles/aiwnios.dir/mem.c.o
+[ 80%] Building C object c/CMakeFiles/aiwnios.dir/optpass.c.o
+[ 80%] Linking CXX executable /tmp/opencode/wasm-impl/aiwnios
+/tmp/opencode/wasm-impl/c/aiwn_tui.h:4:6: warning: type of ‘TermSetKbCb’ does not match original declaration [-Wlto-type-mismatch]
+    4 | void TermSetKbCb(void *fptr, void *);
+      |      ^
+/tmp/opencode/wasm-impl/c/tui.c:414:6: note: type mismatch in parameter 2
+  414 | void TermSetKbCb(void *fptr) {
+      |      ^
+/tmp/opencode/wasm-impl/c/tui.c:414:6: note: ‘TermSetKbCb’ was previously declared here
+/tmp/opencode/wasm-impl/vendor/mir/mir-interp.c: In function ‘VARR_MIR_val_tpush’:
+/tmp/opencode/wasm-impl/vendor/mir/mir-interp.c:73:1: note: the ABI of passing union with ‘long double’ has changed in GCC 4.4
+   73 | DEF_VARR (MIR_val_t);
+      | ^
+[100%] Built target aiwnios

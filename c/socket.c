@@ -46,6 +46,8 @@ typedef struct CNetAddr {
 } CNetAddr;
 int64_t NetIP4ByHost(char *host) {
   CNetAddr *addr = NetAddrNew(host, 0, 4);
+  if (!addr || !addr->ai)
+    return 0;
   char *a = inet_ntoa(((struct sockaddr_in *)addr->ai->ai_addr)->sin_addr);
   NetAddrDel(addr);
   return inet_addr(a);
@@ -97,7 +99,7 @@ CNetAddr *NetAddrNew(char *host, int64_t port, int64_t ipv) {
   hints.ai_family = fam;
   hints.ai_socktype = 0;
   hints.ai_flags = AI_PASSIVE;
-  sprintf(buf, "%d", port);
+  snprintf(buf, sizeof(buf), "%lld", (long long)port);
   if (getaddrinfo(host, buf, &hints, &ret->ai)) {
     A_FREE(ret);
     return NULL;

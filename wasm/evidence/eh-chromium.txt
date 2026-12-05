@@ -1,0 +1,59 @@
+[2780906:2780906:1130/115428.274200:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[2780827:2780827:1130/115428.287257:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[2780827:2780827:1130/115428.389877:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[2780827:2780827:1130/115428.389915:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[2780827:2780827:1130/115428.398669:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[2780827:2780827:1130/115428.487446:INFO:CONSOLE:6] "generated module bytes: 340", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488072:INFO:CONSOLE:6] "WebAssembly.validate: true", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488235:INFO:CONSOLE:6] "table length before: 1", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488270:INFO:CONSOLE:6] "table length after: 2", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488293:INFO:CONSOLE:6] "caught state+code+nonnull-exnref result: 0x123b", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488302:INFO:CONSOLE:6] "debugger WasmState pointer: 0x1234", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488345:INFO:CONSOLE:6] "HolyC exception code: 7", source: http://127.0.0.1:8112/eh.html (6)
+[2780827:2780827:1130/115428.488391:INFO:CONSOLE:6] "RESULT: OK", source: http://127.0.0.1:8112/eh.html (6)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN MIR-WASM EH/exnref harness</title>
+</head><body><pre id="out">starting...
+generated module bytes: 340
+WebAssembly.validate: true
+table length before: 1
+table length after: 2
+caught state+code+nonnull-exnref result: 0x123b
+debugger WasmState pointer: 0x1234
+HolyC exception code: 7
+RESULT: OK</pre>
+<script>
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+(() => {
+  try {
+    const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const u8 = decode('AGFzbQEAAAABGwVgAABgAAF+YAR+fn5+AX5gAn5+AGAAA35+aQIxAgNlbnYGbWVtb3J5AgQBA2VudhlfX2luZGlyZWN0X2Z1bmN0aW9uX3RhYmxlAXAAAQMDAgEADQMBAAMHCwEHV2FzbUFkZAAACAEBCQUBAQABAArYAQK2AQMBfwd+AWkCBB9AAQEAAAJAA0AgAEEARgRAQgchAkEBIQALIABBAUYEQCACQgV8IQJBAiEACyAAQQJGBEBCtCQhA0EDIQALIABBA0YEQEIHIQRBBCEACyAAQQRGBEAgAyAECAALIABBBUYEQEIAIQJBBiEACyAAQQZGBEAgAiEFQQchAAsgAEEHSQRADAELCwsgBQ8LAAshCCEHIQZCCCAGNwMAQhAgBzcDACAGIAd8IAjRrXwLHgEBf9BwQQH8DwAhACAAQQBBAfwMAABCACAANgIACw==');
+    const host = decode('AGFzbQEAAAAFAwEEAQcKAQZtZW1vcnkCAA==');
+    const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+    const table = new WebAssembly.Table({initial: 1, element: 'anyfunc'});
+    log('generated module bytes: ' + u8.length);
+    log('WebAssembly.validate: ' + WebAssembly.validate(u8));
+    const before = table.length;
+    new WebAssembly.Instance(new WebAssembly.Module(u8), {
+      env: {memory, __indirect_function_table: table}
+    });
+    const base = new Uint32Array(memory.buffer, 0, 1)[0];
+    const result = table.get(base)();
+    const state = new BigUint64Array(memory.buffer, 8, 1)[0];
+    const code = new BigUint64Array(memory.buffer, 16, 1)[0];
+    log('table length before: ' + before);
+    log('table length after: ' + table.length);
+    log('caught state+code+nonnull-exnref result: 0x' + result.toString(16));
+    log('debugger WasmState pointer: 0x' + state.toString(16));
+    log('HolyC exception code: ' + code);
+    const ok = WebAssembly.validate(u8) && table.length === before + 1 &&
+      result === 0x123bn && state === 0x1234n && code === 7n;
+    log('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+  } catch (e) {
+    log('EXCEPTION: ' + e);
+    log('RESULT: FAIL');
+  }
+})();
+</script>
+</body></html>

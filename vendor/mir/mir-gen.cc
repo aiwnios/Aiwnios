@@ -111,7 +111,9 @@ static void varr_error (const char *message) { util_error (NULL, message); }
 #include "mir-dlist.h"
 #include "mir-bitmap.h"
 #include "mir-htab.h"
+#ifndef AIWN_MIR_C_ONLY
 #include "absl/container/flat_hash_set.h"
+#endif
 #include "mir-hash.h"
 #include "mir-gen.h"
 
@@ -410,10 +412,8 @@ static void aiwn_line_index_reset (gen_ctx_t gen_ctx) {
   VARR (aiwn_line_slot_t) *index = gen_ctx->aiwn_line_index;
   size_t cap = VARR_LENGTH (aiwn_line_slot_t, index);
 
-  for (size_t i = 0; i < cap; i++) {
-    aiwn_line_slot_t empty = {0, 0};
-    VARR_SET (aiwn_line_slot_t, index, i, empty);
-  }
+  if (cap != 0)
+    memset (VARR_ADDR (aiwn_line_slot_t, index), 0, cap * sizeof (aiwn_line_slot_t));
   gen_ctx->aiwn_line_index_used = 0;
 }
 
@@ -432,7 +432,7 @@ static int aiwn_line_first_p (gen_ctx_t gen_ctx, size_t line, size_t off) {
       if (slot.line == line) return FALSE;
       pos = (pos + 1) & mask;
     }
-    if (gen_ctx->aiwn_line_index_used + 1 >= cap) { /* keep a free slot */
+    if ((gen_ctx->aiwn_line_index_used + 1) * 2 >= cap) { /* keep <= 50% load factor */
       aiwn_line_index_grow (gen_ctx);
       index = gen_ctx->aiwn_line_index;
       continue;
@@ -486,8 +486,35 @@ DEF_VARR (MIR_code_reloc_t);
 #error "RISCV 128-bit floats (Q set) is not supported"
 #endif
 #include "mir-gen-riscv64.c"
+#elif defined(__wasm__) || defined(__wasm32__) || defined(__EMSCRIPTEN__)
+/* AIWN: MIR's mid-end still uses the native machine-description hooks, but
+   no x86/aarch64 bytes are ever emitted on wasm32: mir-gen-wasm.c emits a
+   WebAssembly module and MIR_gen exits before target_translate(). */
+#include "mir-gen-x86_64.c"
 #else
 #error "undefined or unsupported generation target"
+#endif
+
+/* AIWN: WebAssembly module emitter, included in the generator translation
+   unit so it shares the gen_ctx and MIR allocator. */
+#if defined(__wasm__) || defined(__wasm32__) || defined(__EMSCRIPTEN__) || \
+    defined(AIWN_MIR_WASM_EMIT)
+/* The emitter is C; on a native host this TU is C++, so keep its API
+ * unmangled for c/backend.c. */
+#ifdef __cplusplus
+extern "C" {
+#endif
+#include "mir-gen-wasm.c"
+#ifdef __cplusplus
+}
+#endif
+
+static uint8_t *aiwn_wasm_pending_module;
+static size_t aiwn_wasm_pending_len;
+uint8_t *MIR_wasm_pending (size_t *len) {
+  if (len) *len = aiwn_wasm_pending_len;
+  return aiwn_wasm_pending_module;
+}
 #endif
 
 typedef struct bb_stub *bb_stub_t;
@@ -2395,6 +2422,10 @@ typedef struct def_tab_el {
   MIR_reg_t reg; /* another key */
   bb_insn_t def;
 } def_tab_el_t;
+#ifdef AIWN_MIR_C_ONLY
+DEF_HTAB (def_tab_el_t);
+#define def_tab_set HTAB (def_tab_el_t)
+#else
 struct def_tab_hash {
   size_t operator() (const def_tab_el_t &el) const { return absl::HashOf (el.bb, el.reg); }
 };
@@ -2404,6 +2435,7 @@ struct def_tab_eq {
   }
 };
 using def_tab_set = absl::flat_hash_set<def_tab_el_t, def_tab_hash, def_tab_eq>;
+#endif
 
 DEF_VARR (ssa_edge_t);
 DEF_VARR (char);
@@ -2427,6 +2459,17 @@ struct ssa_ctx {
 #define ssa_edges_to_process gen_ctx->ssa_ctx->ssa_edges_to_process
 #define curr_reg_indexes gen_ctx->ssa_ctx->curr_reg_indexes
 #define reg_name gen_ctx->ssa_ctx->reg_name
+
+#ifdef AIWN_MIR_C_ONLY
+static htab_hash_t def_tab_el_hash (def_tab_el_t el, void *arg MIR_UNUSED) {
+  return (htab_hash_t) mir_hash_finish (
+    mir_hash_step (mir_hash_step (mir_hash_init (0x33), (uint64_t) el.bb), (uint64_t) el.reg));
+}
+
+static int def_tab_el_eq (def_tab_el_t el1, def_tab_el_t el2, void *arg MIR_UNUSED) {
+  return el1.reg == el2.reg && el1.bb == el2.bb;
+}
+#endif
 
 static MIR_insn_code_t get_move_code (MIR_type_t type) {
   return (type == MIR_T_F    ? MIR_FMOV
@@ -2514,8 +2557,12 @@ static bb_insn_t get_def (gen_ctx_t gen_ctx, MIR_reg_t reg, bb_t bb) {
 
   el.bb = bb;
   el.reg = reg;
+#ifdef AIWN_MIR_C_ONLY
+  if (HTAB_DO (def_tab_el_t, def_tab, el, HTAB_FIND, tab_el)) return tab_el.def;
+#else
   auto dit = def_tab->find (el);
   if (dit != def_tab->end ()) return dit->def;
+#endif
   if (DLIST_LENGTH (in_edge_t, bb->in_edges) == 1) {
     if ((src = DLIST_HEAD (in_edge_t, bb->in_edges)->src)->index == 0) { /* start bb: args */
       return get_fake_insn (gen_ctx, arg_bb_insns, reg);
@@ -2524,7 +2571,11 @@ static bb_insn_t get_def (gen_ctx_t gen_ctx, MIR_reg_t reg, bb_t bb) {
   }
   op = _MIR_new_var_op (ctx, reg);
   el.def = def = create_phi (gen_ctx, bb, op);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DO (def_tab_el_t, def_tab, el, HTAB_INSERT, tab_el);
+#else
   def_tab->insert (el);
+#endif
   return el.def;
 }
 
@@ -2893,9 +2944,13 @@ static void process_bb_insn_for_ssa (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
     el.bb = bb;
     el.reg = reg;
     el.def = bb_insn;
+#ifdef AIWN_MIR_C_ONLY
+    HTAB_DO (def_tab_el_t, def_tab, el, HTAB_REPLACE, el);
+#else
     auto dit = def_tab->find (el);
     if (dit != def_tab->end ()) *dit = el;
     else def_tab->insert (el);
+#endif
   }
 }
 
@@ -2906,7 +2961,11 @@ static void build_ssa (gen_ctx_t gen_ctx, int rename_p) {
 
   gen_assert (VARR_LENGTH (bb_insn_t, arg_bb_insns) == 0
               && VARR_LENGTH (bb_insn_t, undef_insns) == 0);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CLEAR (def_tab_el_t, def_tab);
+#else
   def_tab->clear ();
+#endif
   VARR_TRUNC (bb_t, worklist, 0);
   for (bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
     VARR_PUSH (bb_t, worklist, bb);
@@ -3048,8 +3107,12 @@ static void init_ssa (gen_ctx_t gen_ctx) {
   VARR_CREATE (bb_insn_t, undef_insns, alloc, 0);
   VARR_CREATE (bb_insn_t, phis, alloc, 0);
   VARR_CREATE (bb_insn_t, deleted_phis, alloc, 0);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CREATE (def_tab_el_t, def_tab, alloc, 1024, def_tab_el_hash, def_tab_el_eq, gen_ctx);
+#else
   def_tab = new def_tab_set ();
   def_tab->reserve (1024);
+#endif
   VARR_CREATE (ssa_edge_t, ssa_edges_to_process, alloc, 512);
   VARR_CREATE (size_t, curr_reg_indexes, alloc, 4096);
   VARR_CREATE (char, reg_name, alloc, 20);
@@ -3060,7 +3123,11 @@ static void finish_ssa (gen_ctx_t gen_ctx) {
   VARR_DESTROY (bb_insn_t, undef_insns);
   VARR_DESTROY (bb_insn_t, phis);
   VARR_DESTROY (bb_insn_t, deleted_phis);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DESTROY (def_tab_el_t, def_tab);
+#else
   delete def_tab;
+#endif
   VARR_DESTROY (ssa_edge_t, ssa_edges_to_process);
   VARR_DESTROY (size_t, curr_reg_indexes);
   VARR_DESTROY (char, reg_name);
@@ -3611,6 +3678,10 @@ typedef struct expr {
 DEF_VARR (expr_t);
 static htab_hash_t expr_hash (expr_t e, void *arg);
 static int expr_eq (expr_t e1, expr_t e2, void *arg);
+#ifdef AIWN_MIR_C_ONLY
+DEF_HTAB (expr_t);
+#define expr_set HTAB (expr_t)
+#else
 struct expr_hasher {
   gen_ctx_t gen_ctx;
   size_t operator() (expr_t e) const { return (size_t) expr_hash (e, gen_ctx); }
@@ -3620,6 +3691,7 @@ struct expr_eq_functor {
   bool operator() (expr_t a, expr_t b) const { return expr_eq (a, b, gen_ctx); }
 };
 using expr_set = absl::flat_hash_set<expr_t, expr_hasher, expr_eq_functor>;
+#endif
 
 typedef struct mem_expr {
   MIR_insn_t insn;    /* load or store */
@@ -3632,6 +3704,10 @@ static htab_hash_t mem_expr_hash (mem_expr_t e, void *arg);
 static int mem_expr_eq (mem_expr_t e1, mem_expr_t e2, void *arg);
 
 DEF_VARR (mem_expr_t);
+#ifdef AIWN_MIR_C_ONLY
+DEF_HTAB (mem_expr_t);
+#define mem_expr_set HTAB (mem_expr_t)
+#else
 struct mem_expr_hasher {
   size_t operator() (mem_expr_t e) const { return (size_t) mem_expr_hash (e, NULL); }
 };
@@ -3639,6 +3715,7 @@ struct mem_expr_eq_functor {
   bool operator() (mem_expr_t a, mem_expr_t b) const { return mem_expr_eq (a, b, NULL); }
 };
 using mem_expr_set = absl::flat_hash_set<mem_expr_t, mem_expr_hasher, mem_expr_eq_functor>;
+#endif
 
 struct insn_nop_pair {
   bb_insn_t bb_insn;
@@ -3924,25 +4001,37 @@ static int find_expr (gen_ctx_t gen_ctx, MIR_insn_t insn, expr_t *e) {
   struct expr es;
 
   es.insn = insn;
+#ifdef AIWN_MIR_C_ONLY
+  return HTAB_DO (expr_t, expr_tab, &es, HTAB_FIND, *e);
+#else
   auto it = expr_tab->find (&es);
   if (it == expr_tab->end ()) return FALSE;
   *e = *it;
   return TRUE;
+#endif
 }
 
 static void insert_expr (gen_ctx_t gen_ctx, expr_t e) {
   expr_t MIR_UNUSED e2;
 
   gen_assert (!find_expr (gen_ctx, e->insn, &e2));
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DO (expr_t, expr_tab, e, HTAB_INSERT, e);
+#else
   expr_tab->insert (e);
+#endif
 }
 
 static void replace_expr (gen_ctx_t gen_ctx, expr_t e) {
   expr_t MIR_UNUSED e2;
 
   gen_assert (find_expr (gen_ctx, e->insn, &e2));
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DO (expr_t, expr_tab, e, HTAB_REPLACE, e);
+#else
   expr_tab->erase (e);
   expr_tab->insert (e);
+#endif
 }
 
 static expr_t add_expr (gen_ctx_t gen_ctx, MIR_insn_t insn, int replace_p) {
@@ -4008,8 +4097,12 @@ static mem_expr_t find_mem_expr (gen_ctx_t gen_ctx, MIR_insn_t mem_insn) {
     move_code_p (mem_insn->code)
     && (mem_insn->ops[0].mode == MIR_OP_VAR_MEM || mem_insn->ops[1].mode == MIR_OP_VAR_MEM));
   e = VARR_GET (mem_expr_t, mem_exprs, ((bb_insn_t) mem_insn->data)->mem_index);
+#ifdef AIWN_MIR_C_ONLY
+  if (HTAB_DO (mem_expr_t, mem_expr_tab, e, HTAB_FIND, tab_e)) return tab_e;
+#else
   auto it = mem_expr_tab->find (e);
   if (it != mem_expr_tab->end ()) return *it;
+#endif
   return NULL;
 }
 
@@ -4022,10 +4115,15 @@ static mem_expr_t add_mem_insn (gen_ctx_t gen_ctx, MIR_insn_t mem_insn) {
     && (mem_insn->ops[0].mode == MIR_OP_VAR_MEM || mem_insn->ops[1].mode == MIR_OP_VAR_MEM));
   e = VARR_GET (mem_expr_t, mem_exprs, bb_insn->mem_index);
   e->next = NULL;
+#ifdef AIWN_MIR_C_ONLY
+  if (HTAB_DO (mem_expr_t, mem_expr_tab, e, HTAB_FIND, tab_e)) e->next = tab_e;
+  HTAB_DO (mem_expr_t, mem_expr_tab, e, HTAB_REPLACE, tab_e);
+#else
   auto it = mem_expr_tab->find (e);
   if (it != mem_expr_tab->end ()) e->next = *it;
   mem_expr_tab->erase (e);
   mem_expr_tab->insert (e);
+#endif
   return e;
 }
 
@@ -4118,7 +4216,6 @@ static MIR_insn_t skip_moves (gen_ctx_t gen_ctx, MIR_insn_t insn) {
      form a cycle after GVN rewrites; an unbounded walk here hung the
      bootstrap.  Stopping early only misses a CSE opportunity. */
   int limit = 32;
-  if (getenv ("AIWN_EG_DUMP_N") != NULL) limit = 64;
 
   while (insn->code == MIR_MOV && insn->ops[1].mode == MIR_OP_VAR && limit-- > 0) {
     if ((se = insn->ops[1].data) == NULL
@@ -5216,9 +5313,17 @@ static void gvn (gen_ctx_t gen_ctx) {
 }
 
 static void gvn_clear (gen_ctx_t gen_ctx) {
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CLEAR (expr_t, expr_tab);
+#else
   expr_tab->clear ();
+#endif
   while (VARR_LENGTH (expr_t, exprs) != 0) gen_free (gen_ctx, VARR_POP (expr_t, exprs));
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CLEAR (mem_expr_t, mem_expr_tab);
+#else
   mem_expr_tab->clear ();
+#endif
   while (VARR_LENGTH (mem_expr_t, mem_exprs) != 0)
     gen_free (gen_ctx, VARR_POP (mem_expr_t, mem_exprs));
 }
@@ -5229,22 +5334,38 @@ static void init_gvn (gen_ctx_t gen_ctx) {
 
   gen_ctx->gvn_ctx = gen_malloc (gen_ctx, sizeof (struct gvn_ctx));
   VARR_CREATE (expr_t, exprs, alloc, 512);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CREATE (expr_t, expr_tab, alloc, 1024, expr_hash, expr_eq, gen_ctx);
+#else
   expr_tab = new expr_set (1024, expr_hasher {gen_ctx}, expr_eq_functor {gen_ctx});
+#endif
   temp_mem_insn
     = MIR_new_insn (ctx, MIR_MOV,
                     _MIR_new_var_mem_op (ctx, MIR_T_I64, 0, MIR_NON_VAR, MIR_NON_VAR, 0),
                     _MIR_new_var_op (ctx, 0));
   VARR_CREATE (mem_expr_t, mem_exprs, alloc, 256);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CREATE (mem_expr_t, mem_expr_tab, alloc, 512, mem_expr_hash, mem_expr_eq, gen_ctx);
+#else
   mem_expr_tab = new mem_expr_set (512, mem_expr_hasher {}, mem_expr_eq_functor {});
+#endif
   VARR_CREATE (insn_nop_pair_t, insn_nop_pairs, alloc, 16);
 }
 
 static void finish_gvn (gen_ctx_t gen_ctx) {
   VARR_DESTROY (expr_t, exprs);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DESTROY (expr_t, expr_tab);
+#else
   delete expr_tab;
+#endif
   gen_free (gen_ctx, temp_mem_insn); /* ??? */
   VARR_DESTROY (mem_expr_t, mem_exprs);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DESTROY (mem_expr_t, mem_expr_tab);
+#else
   delete mem_expr_tab;
+#endif
   VARR_DESTROY (insn_nop_pair_t, insn_nop_pairs);
   gen_free (gen_ctx, gen_ctx->gvn_ctx);
   gen_ctx->gvn_ctx = NULL;
@@ -7596,6 +7717,10 @@ typedef struct lr_gap {
 } lr_gap_t;
 
 DEF_VARR (lr_gap_t);
+#ifdef AIWN_MIR_C_ONLY
+DEF_HTAB (lr_gap_t);
+#define lr_gap_set HTAB (lr_gap_t)
+#else
 struct lr_gap_hash {
   size_t operator() (const lr_gap_t &el) const { return absl::HashOf (el.hreg, el.lr->start); }
 };
@@ -7605,6 +7730,7 @@ struct lr_gap_eq {
   }
 };
 using lr_gap_set = absl::flat_hash_set<lr_gap_t, lr_gap_hash, lr_gap_eq>;
+#endif
 
 typedef struct spill_el {
   MIR_reg_t reg;
@@ -7668,15 +7794,31 @@ struct ra_ctx {
 #define spill_gen gen   /* pseudo regs fully spilled in BB, for them spill_kill is false */
 #define spill_kill kill /* pseudo regs referenced in the BB and should use assigned hreg */
 
+#ifdef AIWN_MIR_C_ONLY
+static htab_hash_t lr_gap_hash (lr_gap_t el, void *arg MIR_UNUSED) {
+  return (htab_hash_t) mir_hash_finish (
+    mir_hash_step (mir_hash_step (mir_hash_init (0x88), (uint64_t) el.hreg),
+                   (uint64_t) el.lr->start));
+}
+
+static int lr_gap_eq (lr_gap_t el1, lr_gap_t el2, void *arg MIR_UNUSED) {
+  return el1.hreg == el2.hreg && el1.lr->start == el2.lr->start;
+}
+#endif
+
 static void insert_lr_gap (gen_ctx_t gen_ctx, int hreg, MIR_type_t type, MIR_reg_t reg,
                            live_range_t lr) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  lr_gap_t el = {hreg, type, reg, lr}, tab_el;
+  lr_gap_t el = {(int16_t) hreg, (int16_t) type, reg, lr}, tab_el;
   gen_assert (lr->lr_bb != NULL);
   if (lr_gap_bitmaps[hreg] == NULL)
     lr_gap_bitmaps[hreg] = bitmap_create2 (alloc, 3 * lr->start / 2);
   bitmap_set_bit_p (lr_gap_bitmaps[hreg], lr->start);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DO (lr_gap_t, lr_gap_tab, el, HTAB_INSERT, tab_el);
+#else
   lr_gap_tab->insert (el);
+#endif
 }
 
 static void delete_lr_gap (gen_ctx_t gen_ctx, int hreg, live_range_t lr) {
@@ -7685,7 +7827,11 @@ static void delete_lr_gap (gen_ctx_t gen_ctx, int hreg, live_range_t lr) {
   bitmap_clear_bit_p (lr_gap_bitmaps[hreg], lr->start);
   el.hreg = hreg;
   el.lr = lr;
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DO (lr_gap_t, lr_gap_tab, el, HTAB_DELETE, tab_el);
+#else
   lr_gap_tab->erase (el);
+#endif
 }
 
 static inline int find_lr_gap (gen_ctx_t gen_ctx, int hreg, int point, lr_gap_t *tab_el) {
@@ -7695,23 +7841,35 @@ static inline int find_lr_gap (gen_ctx_t gen_ctx, int hreg, int point, lr_gap_t 
   el.hreg = hreg;
   lr.start = point;
   el.lr = &lr;
+#ifdef AIWN_MIR_C_ONLY
+  return HTAB_DO (lr_gap_t, lr_gap_tab, el, HTAB_FIND, *tab_el);
+#else
   auto it = lr_gap_tab->find (el);
   if (it == lr_gap_tab->end ()) return FALSE;
   *tab_el = *it;
   return TRUE;
+#endif
 }
 
 static void init_lr_gap_tab (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
   for (int i = 0; i <= MAX_HARD_REG; i++) lr_gap_bitmaps[i] = NULL;
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_CREATE (lr_gap_t, lr_gap_tab, alloc, 1024, lr_gap_hash, lr_gap_eq, NULL);
+#else
   lr_gap_tab = new lr_gap_set ();
   lr_gap_tab->reserve (1024);
+#endif
 }
 
 static void finish_lr_gap_tab (gen_ctx_t gen_ctx) {
   for (int i = 0; i <= MAX_HARD_REG; i++)
     if (lr_gap_bitmaps[i] != NULL) bitmap_destroy (lr_gap_bitmaps[i]);
+#ifdef AIWN_MIR_C_ONLY
+  HTAB_DESTROY (lr_gap_t, lr_gap_tab);
+#else
   delete lr_gap_tab;
+#endif
 }
 
 static int allocno_info_compare_func (const void *a1, const void *a2) {
@@ -7887,7 +8045,7 @@ static MIR_reg_t get_hard_reg_with_split (gen_ctx_t gen_ctx, MIR_reg_t reg, MIR_
       } else if (lr->lr_bb == NULL) { /* not a gap */
         break;
       } else { /* spill this pseudo reg gap */
-        lr_gap_t lr_gap = {hreg, type, reg, lr};
+        lr_gap_t lr_gap = {(int16_t) hreg, (int16_t) type, reg, lr};
         cost = gap_lr_spill_cost (gen_ctx, lr_gap.lr);
         profit -= cost;
         VARR_PUSH (lr_gap_t, curr_gaps, lr_gap);
@@ -8036,7 +8194,11 @@ static void assign (gen_ctx_t gen_ctx) {
       && !target_call_used_hard_reg_p (AIWN_MEM_TMP_VEC, MIR_T_D))
     bitmap_set_bit_p (func_used_hard_regs, AIWN_MEM_TMP_VEC);
 #endif
+#ifdef AIWN_MIR_C_ONLY
+  if (!simplified_p) HTAB_CLEAR (lr_gap_t, lr_gap_tab);
+#else
   if (!simplified_p) lr_gap_tab->clear ();
+#endif
   for (int n = 0; n < nregs; n++) { /* hard reg and stack slot assignment */
     reg = VARR_GET (allocno_info_t, sorted_regs, n).reg;
     if (VARR_GET (MIR_reg_t, reg_renumber, reg) != MIR_NON_VAR) continue;
@@ -9735,6 +9897,9 @@ static const int collect_bb_stat_p = FALSE;
    passes ONLY -- the egraph is skipped, so the two pipelines never both run.
    Cached with a cold initialization branch: getenv() never enters the hot path. */
 static int mir_eg_replace_only_p (void) {
+#ifdef AIWN_MIR_C_ONLY
+  return 0; /* full level-2 legacy GVN/copy-prop/DSE/SSA-DCE/LICM pipeline */
+#else
   static int cached = -1;
   if (cached < 0) {
     const char *legacy = getenv ("AIWN_MIR_LEGACY_OPT");
@@ -9746,11 +9911,14 @@ static int mir_eg_replace_only_p (void) {
     }
   }
   return cached;
+#endif
 }
 
+#ifndef AIWN_MIR_C_ONLY
 /* AIWN: sea-of-nodes / acyclic e-graph mid-end (see MIR.md and mir-egraph.h).
    Included here so it can reuse MIR's SSA, dominator and loop helpers. */
 #include "mir-egraph.h"
+#endif
 
 /* AIWN: bounded per-function pass dump (AIWN_MIR_PASS_DUMP=<substr>). */
 static const char *aiwn_pass_dump_filter (void) {
@@ -9875,6 +10043,7 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
       print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
     });
   }
+#ifndef AIWN_MIR_C_ONLY
   if (optimize_level >= 2 && mir_eg_replace_only_p ()) {
     mir_aiwn_egraph (ctx, gen_ctx);
     DEBUG (2, {
@@ -9882,6 +10051,7 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
       print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
     });
   }
+#endif
   if (optimize_level >= 2 && !mir_eg_replace_only_p ()) {
     DEBUG (2, { fprintf (debug_file, "+++++++++++++GVN:\n"); });
     gvn (gen_ctx);
@@ -9960,6 +10130,57 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
       print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
     });
   }
+#if defined(__wasm__) || defined(__wasm32__) || defined(__EMSCRIPTEN__) || \
+    defined(AIWN_MIR_WASM_EMIT)
+  /* AIWN: emit after the full level-2 mid-end, before native machinize/RA.
+     WASM owns its locals and call ABI, so x86-64/aarch64 target lowering must
+     not run.  The module is kept for JS late-link glue (MIR_wasm_pending). */
+  if (MIR_wasm_bundle_active () && func_item->u.func->aiwn_aot) {
+    /* AOT: append this body to the image's single bundle module.  The
+       returned value is the function's stable table address
+       (bundle base + ordinal). */
+    size_t blen = 0;
+    void *bentry = MIR_wasm_bundle_gen (ctx, func_item, &blen);
+    if (bentry == NULL)
+      MIR_get_error_func (ctx) (MIR_invalid_insn_error,
+                                "MIR WASM bundle emission failed for %s",
+                                MIR_item_name (ctx, func_item));
+    gen_ctx->last_code_size = 0;
+    if (optimize_level != 0 && curr_cfg->root_loop_node)
+      destroy_loop_tree (gen_ctx, curr_cfg->root_loop_node);
+    destroy_func_cfg (gen_ctx);
+    _MIR_restore_func_insns (ctx, func_item);
+    func_item->u.func->machine_code = bentry;
+    return bentry;
+  }
+#ifndef AIWN_MIR_WASM_NATIVE_JIT
+  {
+    size_t mlen = 0;
+    uint8_t *mod = MIR_wasm_emit_module_ex (ctx, func_item, &mlen,
+                                             MIR_WASM_EMIT_TABLE64 |
+                                             MIR_WASM_EMIT_RUNTIME_STACK |
+                                             MIR_WASM_EMIT_SHARED_MEMORY);
+    if (mod == NULL || mlen == 0)
+      MIR_get_error_func (ctx) (MIR_invalid_insn_error,
+                                "MIR WASM emitter failed for %s",
+                                MIR_item_name (ctx, func_item));
+    free (aiwn_wasm_pending_module);
+    aiwn_wasm_pending_module = mod;
+    aiwn_wasm_pending_len = mlen;
+    gen_ctx->last_code_size = mlen;
+    /* Unlike the native path below, WASM returns before target_machinize
+       rebuilds the loop tree.  LICM cleanup above has already freed it and set
+       root_loop_node to NULL; do not dereference that NULL during cleanup. */
+    if (optimize_level != 0 && curr_cfg->root_loop_node)
+      destroy_loop_tree (gen_ctx, curr_cfg->root_loop_node);
+    destroy_func_cfg (gen_ctx);
+    _MIR_restore_func_insns (ctx, func_item);
+    /* A table index replaces this Phase-2 placeholder. */
+    func_item->u.func->machine_code = (void *) (uintptr_t) 1;
+    return (void *) (uintptr_t) 1;
+  }
+#endif /* AIWN_MIR_WASM_NATIVE_JIT */
+#endif
   target_machinize (gen_ctx);
   make_io_dup_op_insns (gen_ctx);
   DEBUG (2, {

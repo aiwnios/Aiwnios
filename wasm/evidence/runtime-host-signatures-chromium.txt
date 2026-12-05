@@ -1,0 +1,87 @@
+[3058340:3058340:1201/090947.367704:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3058340:3058340:1201/090947.368729:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3058308:3058308:1201/090947.383365:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3058415:3058415:1201/090947.446173:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3058415:3058415:1201/090947.447683:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3058308:3058308:1201/090947.458211:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3058308:3058308:1201/090947.458226:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3058436:3058436:1201/090947.460946:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3058436:3058436:1201/090947.461925:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3058308:3058308:1201/090947.465651:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3058446:3058446:1201/090947.469779:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3058446:3058446:1201/090947.470982:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3058456:3058456:1201/090947.477753:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3058308:3058308:1201/090949.472514:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3058308:3058308:1201/090949.473213:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3058308:3058308:1201/090949.630229:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3058308:3058308:1201/090950.153191:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3058308:3058308:1201/090950.153605:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3058308:3058308:1201/090950.630443:INFO:CONSOLE:180] "AIWN FFI failure callee=5259 (MAlloc) args=128,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (180)
+[3058308:3058308:1201/090950.630508:INFO:CONSOLE:180] "AIWN FFI failure callee=5880 (DefineLstLoad) args=986581088,986581600,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (180)
+[3058308:3058308:1201/090950.630525:INFO:CONSOLE:180] "AIWN FFI failure callee=6309 (CmpLoadDefines) args=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (180)
+[3058308:3058308:1201/090950.632468:INFO:CONSOLE:30] "RuntimeError: memory access out of bounds
+    at wasm://wasm/8ab64316:wasm-function[1]:0x11a
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/640eb35e:wasm-function[1]:0xe35
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/377188e6:wasm-function[1]:0x428
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/a9172e62:wasm-function[1]:0x210
+    at aiwnios.wasm.FFI_CALL_TOS_0 (wasm://wasm/aiwnios.wasm-09318a8a:wasm-function[734]:0x1f9bb)
+    at aiwnios.wasm.BootAiwnios (wasm://wasm/aiwnios.wasm-09318a8a:wasm-function[357]:0x8ab2)
+    at aiwnios.wasm.Boot (wasm://wasm/aiwnios.wasm-09318a8a:wasm-function[355]:0x8954)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3058308:3058308:1201/090950.632534:INFO:CONSOLE:1] "Uncaught (in promise) RuntimeError: memory access out of bounds", source: wasm://wasm/8ab64316 (1)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+REJECT: RuntimeError: memory access out of bounds
+    at wasm://wasm/8ab64316:wasm-function[1]:0x11a
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/640eb35e:wasm-function[1]:0xe35
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/377188e6:wasm-function[1]:0x428
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/a9172e62:wasm-function[1]:0x210
+    at aiwnios.wasm.FFI_CALL_TOS_0 (wasm://wasm/aiwnios.wasm-09318a8a:wasm-function[734]:0x1f9bb)
+    at aiwnios.wasm.BootAiwnios (wasm://wasm/aiwnios.wasm-09318a8a:wasm-function[357]:0x8ab2)
+    at aiwnios.wasm.Boot (wasm://wasm/aiwnios.wasm-09318a8a:wasm-function[355]:0x8954)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3058342:3058374:1201/090950.719611:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3058342:3058374:1201/090950.719703:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

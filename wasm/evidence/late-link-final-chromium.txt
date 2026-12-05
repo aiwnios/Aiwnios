@@ -1,0 +1,56 @@
+[3035010:3035010:1201/065721.298035:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3034860:3034860:1201/065721.311962:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3034860:3034860:1201/065721.447057:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3034860:3034860:1201/065721.447082:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3034860:3034860:1201/065721.475718:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3034860:3034860:1201/065721.678748:INFO:CONSOLE:6] "generated module bytes: 558", source: http://127.0.0.1:8111/late_link.html (6)
+[3034860:3034860:1201/065721.678844:INFO:CONSOLE:6] "WebAssembly.validate: true", source: http://127.0.0.1:8111/late_link.html (6)
+[3034860:3034860:1201/065721.679022:INFO:CONSOLE:6] "table length before: 1", source: http://127.0.0.1:8111/late_link.html (6)
+[3034860:3034860:1201/065721.679079:INFO:CONSOLE:6] "table length after: 2", source: http://127.0.0.1:8111/late_link.html (6)
+[3034860:3034860:1201/065721.679106:INFO:CONSOLE:6] "patched table index: 1", source: http://127.0.0.1:8111/late_link.html (6)
+[3034860:3034860:1201/065721.679128:INFO:CONSOLE:6] "call_indirect result: 12", source: http://127.0.0.1:8111/late_link.html (6)
+[3034860:3034860:1201/065721.679158:INFO:CONSOLE:6] "RESULT: OK", source: http://127.0.0.1:8111/late_link.html (6)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN MIR-WASM late-link harness</title>
+</head><body><pre id="out">starting...
+generated module bytes: 558
+WebAssembly.validate: true
+table length before: 1
+table length after: 2
+patched table index: 1
+call_indirect result: 12
+RESULT: OK</pre>
+<script>
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+(async () => {
+  try {
+    const [bytes, host] = await Promise.all([
+      fetch('phase1-const.wasm').then(r => r.arrayBuffer()),
+      fetch('memory64-host.wasm').then(r => r.arrayBuffer())
+    ]);
+    const u8 = new Uint8Array(bytes);
+    log('generated module bytes: ' + u8.length);
+    log('WebAssembly.validate: ' + WebAssembly.validate(u8));
+    const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+    const table = new WebAssembly.Table({initial: 1, element: 'anyfunc'});
+    const before = table.length;
+    const mod = new WebAssembly.Module(u8);
+    const inst = new WebAssembly.Instance(mod, {env: {memory, __indirect_function_table: table,
+      __aiwn_table_index: new WebAssembly.Global({value: 'i32', mutable: false}, before)}});
+    const after = table.length;
+    const base = new Uint32Array(memory.buffer, 0, 1)[0];
+    const fn = table.get(base);
+    const result = fn(...Array(16).fill(0n));
+    log('table length before: ' + before);
+    log('table length after: ' + after);
+    log('patched table index: ' + base);
+    log('call_indirect result: ' + result);
+    log('RESULT: ' + (after === before + 1 && result === 12n || result === 12 ? 'OK' : 'FAIL'));
+  } catch (e) {
+    log('EXCEPTION: ' + e);
+    log('RESULT: FAIL');
+  }
+})();
+</script>
+</body></html>

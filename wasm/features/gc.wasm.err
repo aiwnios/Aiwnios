@@ -1,0 +1,3 @@
+wasm/features/gc.wat:1:77: error: unexpected token struct.new, expected ).
+...eld i32))) (func (export "f") (result (ref $s)) struct.new $s (i32.const 1)))
+                                                   ^^^^^^^^^^

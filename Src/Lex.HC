@@ -313,6 +313,33 @@ U8 *LexFirstRem(CCmpCtrl *cc,U8 *marker,I64 *_len=NULL)
   return res;
 }
 
+U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf)
+{//Resolve a #include name against the directory of the file holding the
+ //directive.  Fall back to the task's current directory for names that are
+ //only reachable that way (and for the synthetic buffer Cmp() lexes first).
+  U8 *parent,*dir,*tail,*res;
+  if (!fbuf || !*fbuf || (fbuf[1]==':') || *fbuf=='/')
+    return FileNameAbs(fbuf,FUF_Z_OR_NOT_Z);
+  if (parent=cc->lex_include_stk->full_name) {
+    dir=StrNew(parent);
+    tail=CAlloc(StrLen(dir)+2);
+    StrLastRem(dir,"/",tail);	//Do not mutate the CLexFile name in place.
+    if (*dir) {
+      res=MStrPrint("%s/%s",dir,fbuf);
+      res=FileNameAbs(res,FUF_Z_OR_NOT_Z);
+      if (FileFind(res,,FUF_Z_OR_NOT_Z|FUF_JUST_FILES)) {
+	Free(dir);
+	Free(tail);
+	return res;
+      }
+      Free(res);
+    }
+    Free(dir);
+    Free(tail);
+  }
+  return FileNameAbs(fbuf,FUF_Z_OR_NOT_Z);
+}
+
 U0 LexIncludeStr(CCmpCtrl *cc,U8 *abs_filename,U8 *src,Bool actual_file)
 {
   LexBackupLastChar(cc);
@@ -723,7 +750,7 @@ lex_float_start:
 	    if (Lex(cc)!=TK_STR)
 	      goto lex_end;
 	    fbuf=ExtDft(cc->cur_str,"HC.Z");
-	    buf2=FileNameAbs(fbuf);
+	    buf2=LexIncludeFileName(cc,fbuf);
 	    Free(fbuf);
 	    if (!TEXT_MODE) //TODO Was 1  TODO RESTORE 
 	      LexAttachDoc(cc,,,buf2);

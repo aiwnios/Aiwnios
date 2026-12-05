@@ -1,0 +1,46 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN MIR-WASM memory64 late-link harness</title>
+<pre id="out">starting...</pre>
+<script>
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+(() => {
+  try {
+    // Embedded bytes keep Firefox's --screenshot deterministic: it need not
+    // wait for a fetch.  Regenerate from memory64.wasm/memory64-high-host.wasm.
+    const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const u8 = decode('AGFzbQEAAAABKwVgAABgEH5+fn5+fn5+fn5+fn5+fn4BfmAEfn5+fgF+YAJ+fgBgAAN+fmkCSwMDZW52Bm1lbW9yeQIEAQNlbnYZX19pbmRpcmVjdF9mdW5jdGlvbl90YWJsZQFwAAEDZW52El9fYWl3bl90YWJsZV9pbmRleAN/AAMDAgEADQMBAAMHCwEHV2FzbUFkZAAACAEBCQUBAQABAArVAwKzAwQBfwp+AWkBeyAAIRQgASEVQsAAKQMAIRogGlAEQEKAgMAAIRpCwAAgGjcDAAtCICkDACEXIBdQRQRAIBcpAwBCsYixyuXp1aTBAFEEQCAXQgh8KQMApyEQIBBFRQRAIBdCGHwpAwAhGiAXQih8KQMAIRhCwAAgGDcDACAXQsgAfCkDACEUIBdC0AB8KQMAIRUgF0I4fCkDACESIBdCwAB8KQMAIRMgF0IwfCkDACERIBdCIHwpAwAhGQUgF0IYfCkDACEaQsAAIBo3AwALCwsCBB9AAQEAAAJAA0AgEEEARgRAQgchEkEBIRALIBBBAUYEQCASQgV8IRJBAiEQCyAQQQJGBEBCkICAgBAhE0EDIRALIBBBA0YEQCATQojvmavF6IyRETcDAEEEIRALIBBBBEYEQCATKQMAIRJBBSEQCyAQQQVGBEAgEiEWQQYhEAsgEEEGSQRADAELCwtCwAAgGjcDAEIgKQMAIRcgF1BFBEAgFykDAEKxiLHK5enVpMEAUQRAIBdCADcDAAsLIBYPCwALIRshGCEXQgggFzcDAEIQIBg3AwAgFyAYfCAb0a18Cx4BAX/QcEEB/A8AIQAgAEEAQQH8DAAAQgAgADYCAAs=');
+    const host = decode('AGFzbQEAAAAFBQEEgYAEBwoBBm1lbW9yeQIA');
+    const hostInst = new WebAssembly.Instance(new WebAssembly.Module(host));
+    const memory = hostInst.exports.memory;
+    const table = new WebAssembly.Table({initial: 1, element: 'anyfunc'});
+    const low = new BigUint64Array(memory.buffer, 0x10, 1);
+    low[0] = 0x55aa55aa55aa55aan;
+    log('generated module bytes: ' + u8.length);
+    log('WebAssembly.validate: ' + WebAssembly.validate(u8));
+    log('memory bytes: ' + memory.buffer.byteLength);
+    const before = table.length;
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(u8), {
+      env: {memory, __indirect_function_table: table,
+        __aiwn_table_index: new WebAssembly.Global({value: 'i32', mutable: false}, before)}
+    });
+    const base = new Uint32Array(memory.buffer, 0, 1)[0];
+    const result = table.get(base)(...Array(16).fill(0n));
+    const lowAfter = low[0];
+    const highAfter = new BigUint64Array(memory.buffer, 0x100000010, 1)[0];
+    log('table length before: ' + before);
+    log('table length after: ' + table.length);
+    log('patched table index: ' + base);
+    log('high-address result: 0x' + result.toString(16));
+    log('high-address memory: 0x' + highAfter.toString(16));
+    log('low-alias sentinel: 0x' + lowAfter.toString(16));
+    const ok = WebAssembly.validate(u8) && table.length === before + 1 &&
+      result === 0x1122334455667788n && highAfter === 0x1122334455667788n &&
+      lowAfter === 0x55aa55aa55aa55aan;
+    log('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+  } catch (e) {
+    log('EXCEPTION: ' + e);
+    log('RESULT: FAIL');
+  }
+})();
+</script>

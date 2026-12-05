@@ -52,6 +52,22 @@ timer interrupt.
 Do a $LK,"ProfRep",A="MN:ProfRep"$(), (profiler report)
 after you have collected data.
 */
+#ifdef TARGET_WASM
+// No jiffy timer interrupt on WASM: use Chromium's JS self-profiling API.
+// The buffer carries the error message when the browser bridge returns <0.
+  U8 buf[4096];
+  I64 len;
+  pf_cpu=cpu_num;
+  pf_depth=depth;
+  pf_buf_in_ptr=0;
+  len=AiwnWasmProfStart(&buf[0],4096);
+  if (len<0)
+    Print("%s\n",buf);
+  else {
+    pf_jiffy_start=__GetTicks;
+    LBts(&pf_prof_active,0);
+  }
+#else
   if (!(0<=cpu_num<mp_cnt))
     ST_ERR_ST "Invalid CPU\n";
   else {
@@ -67,6 +83,7 @@ after you have collected data.
     LBts(&pf_prof_active,0);
     MPSetProfilerInt(&ProfTimerInt,pf_cpu,10000);
   }
+#endif
 }
 
 I64 ProfCompare(U8 *i1,U8 *i2)
@@ -76,6 +93,26 @@ I64 ProfCompare(U8 *i1,U8 *i2)
 
 public U0 ProfRep(I64 filter_cnt=1,Bool leave_it=OFF)
 {//Profiler report. Call $LK,"Prof",A="MN:Prof"$() first and collect data.
+#ifdef TARGET_WASM
+// The JS profiler has its own sample buffer: stop it and print the aggregate.
+// Clear pf_prof_active first so a second ProfRep() says "Profiler Not Active".
+  U8 buf[4096];
+  I64 len;
+  if (!LBtr(&pf_prof_active,0)) {
+    Print("Profiler Not Active\n");
+    return;
+  }
+  len=AiwnWasmProfStop(&buf[0],4096,filter_cnt);
+  pf_buf_in_ptr=0;
+  pf_jiffy_end=__GetTicks;
+  if (len<0)
+    Print("%s\n",buf);
+  else {
+    Print("%s\n",buf);
+    if (leave_it)
+      Print("JS profiler stopped (leave_it ignored on WASM)\n");
+  }
+#else
   I64 i,hits,rip,last_rip=0,routine_total=0;
   F64 total_time;
   U8 buf[256],buf2[256],last_buf[256];
@@ -119,4 +156,5 @@ public U0 ProfRep(I64 filter_cnt=1,Bool leave_it=OFF)
     } else
       MPSetProfilerInt(NULL,pf_cpu,0);
   }
+#endif
 }

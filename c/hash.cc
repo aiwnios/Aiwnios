@@ -144,7 +144,7 @@ struct Entries {
 
   template <class Nodes>
   bool remove(Nodes &nodes, uint32_t &free_head, CHash *target) {
-    if (h == target) {
+    while (h == target) {
       if (next) {
         uint32_t i = next;
         h = nodes[i - 1].h;

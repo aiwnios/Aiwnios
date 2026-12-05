@@ -97,6 +97,22 @@ I64 VarFRegToReg(I64 r) {return r+AIWNIOS_FREG_START;}
 #define AIWNIOS_TMP_FREG_CNT 0
 #endif
 
+#ifdef TARGET_WASM
+// WASM owns MIR pseudos directly; there are no physical HolyC register banks.
+#define AIWNIOS_IREG_START 0
+#define AIWNIOS_IREG_CNT 0
+#define AIWNIOS_REG_FP 0
+#define AIWNIOS_REG_SP 0
+#define AIWNIOS_TMP_IREG_POOP 0
+#define AIWNIOS_TMP_IREG_POOP2 0
+#define AIWNIOS_TMP_IREG_START 0
+#define AIWNIOS_TMP_IREG_CNT 0
+#define AIWNIOS_FREG_START 0
+#define AIWNIOS_FREG_CNT 0
+#define AIWNIOS_TMP_FREG_START 0
+#define AIWNIOS_TMP_FREG_CNT 0
+#endif
+
 #ifdef TARGET_RISCV
 #define AIWNIOS_IREG_START 0
 #define AIWNIOS_FREG_START 0
@@ -540,8 +556,12 @@ skip_convert:;
   if(cc->flags&CCF_AOT_COMPILE)
     AiwniosMakeShortJmps(cc,acc);
   #endif
+  /* AIWN: the C-side CCmpCtrl is process-persistent; a latched AOT bit would
+     make later JIT compile-time evaluation return an image bundle index. */
   if(cc->flags&CCF_AOT_COMPILE)
     __HC_CmpCtrl_SetAOT(acc);
+  else
+    __HC_CmpCtrl_ClearAOT(acc);
   if(info) {
     idx=cc->max_line-cc->min_line;
     *info=MAlloc((idx+2)*8+sizeof(CDbgInfo));
@@ -853,6 +873,10 @@ next_raw:;
     else
       CL_AotSetFunName(acc,NULL);
   }
+#ifdef TARGET_WASM
+  if (cc->flags&CCF_AOT_COMPILE)
+    CL_AotSlotReset();
+#endif
 #ifdef TARGET_BYTECODE
   if (byte_code)
     machine_code=BCCompile(acc,&idx,aiwnios_dbg_info,Fs->data_heap);
@@ -860,6 +884,24 @@ next_raw:;
 #endif
     machine_code=__HC_Compile(acc,&idx,aiwnios_dbg_info,Fs->code_heap);
 
+#ifdef TARGET_WASM
+  /* The body was appended to the image's single AOT bundle module.  Record
+     this compile's named relocation slots: at load every slot is re-resolved
+     against the loading process's symbol values (table indices and data
+     addresses are process-local). */
+  if (cc->flags&CCF_AOT_COMPILE) {
+    I64 nslot=CL_AotSlotCount(),sk;
+    for(sk=0;sk<nslot;sk++) {
+      tmpaie=CAlloc(sizeof(CAOTImportExport));
+      tmpaie->type=IET_WASM_SYM;
+      tmpaie->rip=CL_AotSlotAddress(sk)(I64);
+      tmpaie->str=StrNew(CL_AotSlotName(sk));
+      QueIns(tmpaie,cc->aot->last_ie);
+    }
+    if (res_sz)
+      *res_sz=0;
+  }
+#endif
   //AOT inline-asm symbol relocations: Rust zeroed the sites and recorded
   //(exec site, name, IET type).  Convert to CAOTImportExport for the loader.
   if(cc->flags&CCF_AOT_COMPILE) {
@@ -939,7 +981,13 @@ next_raw:;
             tmpgh->size=statics_sz;
             tmpgh->str=StrNew(stat_nam);
             tmpgh->next=cc->aotc->heap_glbls;
+#ifdef TARGET_WASM
+            /* Absolute addresses are baked into generated code, so this data
+               must live at an address the image-loading process reproduces. */
+            tmpgh->data=AiwnWasmDataAlloc(statics_sz);
+#else
             tmpgh->data=CAlloc(statics_sz);
+#endif
             cc->aotc->heap_glbls=tmpgh;
             mlst=cc->htc.fun->member_lst_and_root;
 			for(idx=0;idx!=member_cnt;idx++) {
@@ -951,11 +999,13 @@ next_raw:;
 			   mlst=mlst->next;
 			 }
           }
+#ifndef TARGET_WASM
           tmpghr=CAlloc(sizeof CAOTHeapGlblRef);
           tmpghr->next=tmpgh->references;
           tmpgh->references=tmpghr;
 	      //tmpghr->offset=misc->offset;
           tmpghr->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
+#endif
 	} else {
 	      WriteProtectMemCpy(misc->addr,&dumb_static,8);
 	}
@@ -969,6 +1019,10 @@ next_raw:;
       // dont add a "fill-in-later" for it
       //
       if(cc->flags&CCF_AOT_COMPILE) {
+#ifdef TARGET_WASM
+		/* Named slots already carry absolute addresses (recorded by the
+		   backend); these entries describe native code offsets. */
+#else
 		if(misc->addr!=INVALID_PTR) {
           //All non-imported functions are short calls
           if(misc->flags&CMF_SHORT_ADDR) {
@@ -999,6 +1053,7 @@ next_raw:;
             QueIns(tmpaie,cc->aot->last_ie);
 	  }
         }
+#endif
       } else {
         if(misc->addr!=INVALID_PTR) {
           h=CAlloc(sizeof CHashImport);
@@ -1016,11 +1071,13 @@ next_raw:;
         }
       }
     } else if(misc->addr!=INVALID_PTR&&misc->type==CMT_LABEL&&misc->str&&!StrNCmp("0x",misc->str,2)) {
+#ifndef TARGET_WASM
       tmpabs=CAlloc(sizeof(CAOTAbsAddr));
       tmpabs->next=cc->aotc->abss;
       tmpabs->type=AAT_ADD_U64;
       tmpabs->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
-      cc->aotc->abss=tmpabs;	
+      cc->aotc->abss=tmpabs;
+#endif	
       //W^X: misc->addr is the exec alias on OpenBSD/NetBSD,so write the
       //absolute value through the runtime helper (maps to the RW alias).
       tmpimm=Str2I64(misc->str);

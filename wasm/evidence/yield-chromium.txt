@@ -1,0 +1,55 @@
+[2811385:2811385:1130/143621.559762:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[2811307:2811307:1130/143621.571001:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[2811307:2811307:1130/143621.655360:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[2811307:2811307:1130/143621.655379:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[2811307:2811307:1130/143621.664793:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[2811307:2811307:1130/143621.759607:INFO:CONSOLE:6] "crossOriginIsolated: true", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.759670:INFO:CONSOLE:6] "shared memory64 bytes: 65536", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.759711:INFO:CONSOLE:6] "generated module bytes: 738", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.776896:INFO:CONSOLE:6] "WebAssembly.validate: true", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.776955:INFO:CONSOLE:6] "Yield sequence: 0:5949454c44 1:5949454c44 0:5949454c44 1:5949454c44 0:5949454c44 1:5949454c44 0:4 1:4", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.776968:INFO:CONSOLE:6] "task invocation counts: 4,4", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.777006:INFO:CONSOLE:6] "completed-state magic cleared: true", source: http://127.0.0.1:8113/yield.html (6)
+[2811307:2811307:1130/143621.777033:INFO:CONSOLE:6] "RESULT: OK", source: http://127.0.0.1:8113/yield.html (6)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN MIR-WASM Worker + SAB Yield scheduler</title>
+</head><body><pre id="out">starting...
+crossOriginIsolated: true
+shared memory64 bytes: 65536
+generated module bytes: 738
+WebAssembly.validate: true
+Yield sequence: 0:5949454c44 1:5949454c44 0:5949454c44 1:5949454c44 0:5949454c44 1:5949454c44 0:4 1:4
+task invocation counts: 4,4
+completed-state magic cleared: true
+RESULT: OK</pre>
+<script type="module">
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+try {
+  const bytes = decode('AGFzbQEAAAABGwVgAABgAAF+YAR+fn5+AX5gAn5+AGAAA35+aQIyAgNlbnYGbWVtb3J5AgcBAQNlbnYZX19pbmRpcmVjdF9mdW5jdGlvbl90YWJsZQFwAAEDAwIBAA0DAQADBwsBB1dhc21BZGQAAAgBAQkFAQEAAQAK5QQCwwQEAX8GfgFpAXtCICkDACEFIAVQRQRAIAUpAwBCsYixyuXp1aTBAFEEQCAFQgh8KQMApyEAIAVCKHwpAwAhAiAFQjB8KQMAIQMgBUIgfCkDACEBCwsCBB9AAQEAAAJAA0AgAEEARgRAQgchAkEBIQALIABBAUYEQCACQgV8IQJBAiEACyAAQQJGBEBCAEIgfCkDACEDQQMhAAsgAEEDRgRAQgAhAkEEIQALIABBBEYEQCACQgF8IQJBBSEACyAAQQVGBEAgAyEFIAVCsYixyuXp1aTBADcDACAFQgh8QgY3AwAgBUIofCACNwMAIAVCMHwgAzcDACAFQiB8IAE3AwBCxJiVypQLDwsgAEEGRgRAIAJCAXwhAkEHIQALIABBB0YEQCADIQUgBUKxiLHK5enVpMEANwMAIAVCCHxCCDcDACAFQih8IAI3AwAgBUIwfCADNwMAIAVCIHwgATcDAELEmJXKlAsPCyAAQQhGBEAgAkIBfCECQQkhAAsgAEEJRgRAIAMhBSAFQrGIscrl6dWkwQA3AwAgBUIIfEIKNwMAIAVCKHwgAjcDACAFQjB8IAM3AwAgBUIgfCABNwMAQsSYlcqUCw8LIABBCkYEQCACQgF8IQJBCyEACyAAQQtGBEAgAiEEQQwhAAsgAEEMSQRADAELCwtCICkDACEFIAVQRQRAIAUpAwBCsYixyuXp1aTBAFEEQCAFQgA3AwALCyAEDwsACyEHIQYhBUIIIAU3AwBCECAGNwMAIAUgBnwgB9GtfAseAQF/0HBBAfwPACEAIABBAEEB/AwAAEIAIAA2AgAL');
+  const host = decode('AGFzbQEAAAAFBAEHAQEHCgEGbWVtb3J5AgA=');
+  const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+  const flags = new Int32Array(new SharedArrayBuffer(16));
+  log('crossOriginIsolated: ' + crossOriginIsolated);
+  log('shared memory64 bytes: ' + memory.buffer.byteLength);
+  log('generated module bytes: ' + bytes.length);
+  const worker = new Worker('yield_worker.js');
+  const result = await new Promise(resolve => {
+    worker.onmessage = event => resolve(event.data);
+    worker.onerror = event => resolve({ok: false, error: event.message});
+    worker.postMessage({bytes, memory, flags});
+  });
+  worker.terminate();
+  log('WebAssembly.validate: ' + result.valid);
+  log('Yield sequence: ' + (result.results || []).join(' '));
+  log('task invocation counts: ' + (result.counts || []).join(','));
+  log('completed-state magic cleared: ' + result.magicCleared);
+  if (result.error) log('EXCEPTION: ' + result.error);
+  log('RESULT: ' + (result.ok && crossOriginIsolated ? 'OK' : 'FAIL'));
+} catch (error) {
+  log('EXCEPTION: ' + error);
+  log('RESULT: FAIL');
+}
+</script>
+</body></html>

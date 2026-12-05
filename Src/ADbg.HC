@@ -1,4 +1,52 @@
 #help_index "Debugging/Dump"
+#ifdef TARGET_WASM
+//DbgInfoRead() only attaches source links to HTT_FUN entries.  In a WASM
+//image every compiled function is a CHashExport instead, so Man() would have
+//no src_link to open.  Walk the same compressed map once more and copy just
+//the name/src_link/help-index fields onto the exported symbols.
+U0 WasmDbgInfoFix() {
+  I64 len,type,min,max,cnt,i;
+  U8 *body,*ptr,*name,*link,*ident;
+  CHashSrcSym *tmpf;
+  if(!FileFind("/HCRT2.DBG.Z")) return;
+  body=FileRead("/HCRT2.DBG.Z",&len);
+  if(!body) return;
+  ptr=body;
+  while(ptr<body+len) {
+    type=ptr(I64*)[0];
+    ptr+=sizeof(I64);
+    if(type&HTT_FUN) {
+      name=ptr;
+      ptr+=StrLen(ptr)+1;
+      link=ptr;
+      ptr+=StrLen(ptr)+1;
+      ident=ptr;
+      ptr+=StrLen(ptr)+1;
+      min=ptr(U32*)[0];
+      max=ptr(U32*)[1];
+      ptr+=2*sizeof(U32)+sizeof(U32)*(max-min+2);
+      ptr+=sizeof(U32); //function size
+      cnt=ptr(U32*)[0];
+      ptr+=sizeof(U32);
+      for(i=0;i<cnt;i++) {
+	ptr+=StrLen(ptr)+1; //local name
+	ptr+=StrLen(ptr)+1; //local class
+	ptr+=16;	    //reg, offset, ptr stars, dimension
+      }
+      tmpf=HashFind(name,Fs->hash_table,HTT_EXPORT_SYS_SYM);
+      if(tmpf && !tmpf->src_link && link[0]) {
+	tmpf->src_link=StrNew(link);
+	if(ident[0]) tmpf->idx=StrNew(ident);
+	tmpf->type|=HTF_PUBLIC;
+      }
+    } else if(type&HTT_HELP_FILE) {
+      ptr+=StrLen(ptr)+1;
+      ptr+=StrLen(ptr)+1;
+    }
+  }
+  Free(body);
+}
+#endif
 I64 *TaskRegAddr(CTask *t,I64 r,I64 raw_type=RT_U64) {
 #ifdef TARGET_AARCH64
   //See swapctxAARCH64.s
@@ -282,6 +330,26 @@ public U0 FunRep(U8 *st,U8 *rbp=NULL,I64 max_depth=2,CTask *task=NULL)
 #help_index "Debugging/Unassemble"
 public U0 Uf(U8 *st)
 {//Unassembles a named fun
+#ifdef TARGET_WASM
+  CHashSrcSym *sym=HashFind(st,Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
+  I64 index=0;
+  U8 *body;
+  // Task-local definitions take precedence over the C-side image symbols.
+  if (sym && !(sym->type&HTF_UNRESOLVED)) {
+    if (sym->type&HTT_FUN)
+      index=sym(CHashFun*)->exe_addr(I64);
+    else
+      index=sym(CHashExport*)->val;
+  }
+  if (!index)
+    index=AiwnWasmSymVal(st);
+  if (body=AiwnWasmUfIndex(index)) {
+    DocMax;
+    DocPutS(DocPut,body);
+    Free(body);
+  } else
+    DocPrint(DocPut,"; wasm: no disassembly for '%s'\n",st);
+#else
   U8 *ptr,*i;
   CHashSrcSym *tmpf;
   CDbgInfo *dbg_info;
@@ -310,6 +378,7 @@ public U0 Uf(U8 *st)
     } else
       ;//U(HashVal(tmpf));
   }
+#endif
 }
 public U0 Un(U8 *st,I64 len,U64 seg=64) {
   U8 *en=st+len;

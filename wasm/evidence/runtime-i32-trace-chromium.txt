@@ -1,0 +1,105 @@
+[3062951:3062951:1201/093957.465585:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3062951:3062951:1201/093957.466761:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3062920:3062920:1201/093957.481846:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3063026:3063026:1201/093957.548145:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063026:3063026:1201/093957.549222:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3062920:3062920:1201/093957.560092:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3062920:3062920:1201/093957.560108:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3063046:3063046:1201/093957.562242:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063046:3063046:1201/093957.563373:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3062920:3062920:1201/093957.567124:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3063056:3063056:1201/093957.571306:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063056:3063056:1201/093957.572691:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063066:3063066:1201/093957.577953:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063066:3063066:1201/093957.578995:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063090:3063090:1201/093957.598352:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063090:3063090:1201/093957.599499:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063100:3063100:1201/093957.610829:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063100:3063100:1201/093957.611793:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063119:3063119:1201/093957.620447:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063119:3063119:1201/093957.621532:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063138:3063138:1201/093957.629596:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063138:3063138:1201/093957.630899:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063160:3063160:1201/093957.638686:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063160:3063160:1201/093957.639803:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063176:3063176:1201/093957.651131:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3063176:3063176:1201/093957.652140:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3063186:3063186:1201/093957.658189:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3062920:3062920:1201/093959.487919:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/093959.488327:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/093959.638131:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/094000.138130:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/094000.138491:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/094000.701821:INFO:CONSOLE:18] "WASM pattern failure fn=CirInsAfter insn=mov index=0 code=0 pattern='(' char=(", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/094000.701960:INFO:CONSOLE:23] "Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (23)
+[3062920:3062920:1201/094000.701993:INFO:CONSOLE:18] "Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3062920:3062920:1201/094000.704884:INFO:CONSOLE:30] "RuntimeError: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:512:9)
+    at ___assert_fail (http://127.0.0.1:8114/aiwnios.js:777:10)
+    at aiwnios.wasm.find_insn_pattern (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[1324]:0xa3d3a)
+    at aiwnios.wasm.generate_func_code (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[1273]:0x93a30)
+    at aiwnios.wasm.MIR_gen (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[1272]:0x89f52)
+    at aiwnios.wasm.compile_impl (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[999]:0x4f506)
+    at aiwnios.wasm.CL_Compile (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[997]:0x45ac4)
+    at aiwnios.wasm.OptPassFinal (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[720]:0x1f60a)
+    at aiwnios.wasm.Compile (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[558]:0x11663)
+    at aiwnios.wasm.PrsDecl (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[603]:0x1b08b)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3062920:3062920:1201/094000.704920:INFO:CONSOLE:512] "Uncaught (in promise) RuntimeError: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p). Build with -sASSERTIONS for more info.", source: http://127.0.0.1:8114/aiwnios.js (512)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WASM pattern failure fn=CirInsAfter insn=mov index=0 code=0 pattern='(' char=(
+ABORT: Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p
+RESULT: FAIL
+ERR: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p)
+REJECT: RuntimeError: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:512:9)
+    at ___assert_fail (http://127.0.0.1:8114/aiwnios.js:777:10)
+    at aiwnios.wasm.find_insn_pattern (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[1324]:0xa3d3a)
+    at aiwnios.wasm.generate_func_code (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[1273]:0x93a30)
+    at aiwnios.wasm.MIR_gen (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[1272]:0x89f52)
+    at aiwnios.wasm.compile_impl (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[999]:0x4f506)
+    at aiwnios.wasm.CL_Compile (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[997]:0x45ac4)
+    at aiwnios.wasm.OptPassFinal (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[720]:0x1f60a)
+    at aiwnios.wasm.Compile (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[558]:0x11663)
+    at aiwnios.wasm.PrsDecl (wasm://wasm/aiwnios.wasm-0931a342:wasm-function[603]:0x1b08b)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3062954:3062986:1201/094000.802727:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3062954:3062986:1201/094000.802794:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

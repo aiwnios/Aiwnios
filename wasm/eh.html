@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN MIR-WASM EH/exnref harness</title>
+<pre id="out">starting...</pre>
+<script>
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+(() => {
+  try {
+    const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const u8 = decode('AGFzbQEAAAABKwVgAABgEH5+fn5+fn5+fn5+fn5+fn4BfmAEfn5+fgF+YAJ+fgBgAAN+fmkCSwMDZW52Bm1lbW9yeQIEAQNlbnYZX19pbmRpcmVjdF9mdW5jdGlvbl90YWJsZQFwAAEDZW52El9fYWl3bl90YWJsZV9pbmRleAN/AAMDAgEADQMBAAMHCwEHV2FzbUFkZAAACAEBCQUBAQABAArdAwK7AwQBfwt+AWkBeyAAIRUgASEWQsAAKQMAIRsgG1AEQEKAgMAAIRtCwAAgGzcDAAtCICkDACEYIBhQRQRAIBgpAwBCsYixyuXp1aTBAFEEQCAYQgh8KQMApyEQIBBFRQRAIBhCGHwpAwAhGyAYQih8KQMAIRlCwAAgGTcDACAYQtAAfCkDACEVIBhC2AB8KQMAIRYgGEI4fCkDACESIBhCwAB8KQMAIRMgGELIAHwpAwAhFCAYQjB8KQMAIREgGEIgfCkDACEaBSAYQhh8KQMAIRtCwAAgGzcDAAsLCwIEH0ABAQAAAkADQCAQQQBGBEBCByESQQEhEAsgEEEBRgRAIBJCBXwhEkECIRALIBBBAkYEQEK0JCETQQMhEAsgEEEDRgRAQgchFEEEIRALIBBBBEYEQCATIBQIAAsgEEEFRgRAQgAhEkEGIRALIBBBBkYEQCASIRdBByEQCyAQQQdJBEAMAQsLC0LAACAbNwMAQiApAwAhGCAYUEUEQCAYKQMAQrGIscrl6dWkwQBRBEAgGEIANwMACwsgFw8LAAshHCEZIRhCCCAYNwMAQhAgGTcDACAYIBl8IBzRrXwLHgEBf9BwQQH8DwAhACAAQQBBAfwMAABCACAANgIACw==');
+    const host = decode('AGFzbQEAAAAFAwEEAQcKAQZtZW1vcnkCAA==');
+    const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+    const table = new WebAssembly.Table({initial: 1, element: 'anyfunc'});
+    log('generated module bytes: ' + u8.length);
+    log('WebAssembly.validate: ' + WebAssembly.validate(u8));
+    const before = table.length;
+    new WebAssembly.Instance(new WebAssembly.Module(u8), {
+      env: {memory, __indirect_function_table: table,
+        __aiwn_table_index: new WebAssembly.Global({value: 'i32', mutable: false}, before)}
+    });
+    const base = new Uint32Array(memory.buffer, 0, 1)[0];
+    const result = table.get(base)(...Array(16).fill(0n));
+    const state = new BigUint64Array(memory.buffer, 8, 1)[0];
+    const code = new BigUint64Array(memory.buffer, 16, 1)[0];
+    log('table length before: ' + before);
+    log('table length after: ' + table.length);
+    log('caught state+code+nonnull-exnref result: 0x' + result.toString(16));
+    log('debugger WasmState pointer: 0x' + state.toString(16));
+    log('HolyC exception code: ' + code);
+    const ok = WebAssembly.validate(u8) && table.length === before + 1 &&
+      result === 0x123bn && state === 0x1234n && code === 7n;
+    log('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+  } catch (e) {
+    log('EXCEPTION: ' + e);
+    log('RESULT: FAIL');
+  }
+})();
+</script>

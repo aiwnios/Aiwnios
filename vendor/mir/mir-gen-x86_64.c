@@ -3186,7 +3186,7 @@ static void aiwn_gpr_xor_mem (gen_ctx_t gen_ctx, MIR_reg_t reg, MIR_reg_t base, 
 
 static void aiwn_gpr_or (gen_ctx_t gen_ctx, MIR_reg_t dst, MIR_reg_t src) {
   gen_assert (dst < XMM0_HARD_REG && src < XMM0_HARD_REG);
-  aiwn_rex (gen_ctx, TRUE, src >= 8, dst >= 8);
+  aiwn_rex (gen_ctx, TRUE, dst >= 8, src >= 8);
   put_byte (gen_ctx, 0x0b); /* or r64, r/m64 */
   put_byte (gen_ctx, (uint8_t) (0xc0 | ((dst & 7) << 3) | (src & 7)));
 }
@@ -3534,58 +3534,82 @@ static void aiwn_out_atomic_rmw (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   gen_assert (dst <= MAX_HARD_REG && addr <= MAX_HARD_REG && val <= MAX_HARD_REG);
   if (width == 0) width = 8;
   w = width == 8;
-  if (width == 2) put_byte (gen_ctx, 0x66);
+  /* Helper: emit REX for 8-bit ops when a low-byte reg in 4..7 (SPL..DIL) is used. */
+  int need_rex1 = (width == 1) && (scratch1 >= 4 || scratch2 >= 4 || val >= 4 || dst >= 4);
   /* scratch1 = val (or -val for SUB) */
+  if (width == 2) put_byte (gen_ctx, 0x66);
   aiwn_rex (gen_ctx, w, scratch1 >= 8, val >= 8);
   put_byte (gen_ctx, 0x8b);
   put_byte (gen_ctx, (uint8_t) (0xc0 | ((scratch1 & 7) << 3) | (val & 7)));
   if (op == 1) { /* neg scratch1 */
-    aiwn_rex (gen_ctx, w, FALSE, scratch1 >= 8);
+    if (width == 2) put_byte (gen_ctx, 0x66);
+    if (width == 1 && scratch1 >= 4 && scratch1 < 8)
+      put_byte (gen_ctx, 0x40);
+    else
+      aiwn_rex (gen_ctx, w, FALSE, scratch1 >= 8);
     put_byte (gen_ctx, width == 1 ? 0xf6 : 0xf7);
     put_byte (gen_ctx, (uint8_t) (0xd8 | (scratch1 & 7)));
   }
   if (op <= 1) {
     /* lock xadd [addr], scratch1 -- mem becomes old+scratch1, scratch1 = old. */
     put_byte (gen_ctx, 0xf0);
-    aiwn_rex (gen_ctx, w, scratch1 >= 8, addr >= 8);
+    if (width == 2) put_byte (gen_ctx, 0x66);
+    if (width == 1 && scratch1 >= 4 && scratch1 < 8 && addr < 8)
+      put_byte (gen_ctx, 0x40);
+    else
+      aiwn_rex (gen_ctx, w, scratch1 >= 8, addr >= 8);
     put_byte (gen_ctx, 0x0f);
-    put_byte (gen_ctx, 0xc1);
+    put_byte (gen_ctx, width == 1 ? 0xc0 : 0xc1);
     aiwn_mem_modrm (gen_ctx, (int) (scratch1 & 7), addr);
   } else {
     /* AIWN: AND/OR/XOR have no xadd form: use a lock cmpxchg loop.  scratch1/2
        are the function's fixed MIR temps, so they cannot clobber a live value.
        RAX is saved on the stack and restored before the result is stored. */
-    int logic = op == 2 ? 0x21 : op == 3 ? 0x09 : 0x31; /* and / or / xor */
+    int logic = width == 1 ? (op == 2 ? 0x20 : op == 3 ? 0x08 : 0x30)
+                           : (op == 2 ? 0x21 : op == 3 ? 0x09 : 0x31);
 
+    if (width == 2) put_byte (gen_ctx, 0x66);
     aiwn_rex (gen_ctx, w, scratch2 >= 8, val >= 8);
     put_byte (gen_ctx, 0x8b);
     put_byte (gen_ctx, (uint8_t) (0xc0 | ((scratch2 & 7) << 3) | (val & 7)));
     put_byte (gen_ctx, 0x50); /* push rax */
+    if (width == 2) put_byte (gen_ctx, 0x66);
     aiwn_rex (gen_ctx, w, AX_HARD_REG >= 8, addr >= 8);
-    put_byte (gen_ctx, 0x8b);
-    aiwn_mem_modrm (gen_ctx, AX_HARD_REG, addr); /* rax = [addr] */
+    put_byte (gen_ctx, width == 1 ? 0x8a : 0x8b);
+    aiwn_mem_modrm (gen_ctx, AX_HARD_REG, addr); /* rax/al = [addr] */
     loop_start = (int) VARR_LENGTH (uint8_t, result_code);
+    if (width == 2) put_byte (gen_ctx, 0x66);
     aiwn_rex (gen_ctx, w, scratch1 >= 8, AX_HARD_REG >= 8);
     put_byte (gen_ctx, 0x8b);
     put_byte (gen_ctx, (uint8_t) (0xc0 | ((scratch1 & 7) << 3) | (AX_HARD_REG & 7)));
-    aiwn_rex (gen_ctx, w, scratch2 >= 8, scratch1 >= 8);
+    if (width == 2) put_byte (gen_ctx, 0x66);
+    if (need_rex1 && scratch2 < 8 && scratch1 < 8)
+      put_byte (gen_ctx, 0x40);
+    else
+      aiwn_rex (gen_ctx, w, scratch2 >= 8, scratch1 >= 8);
     put_byte (gen_ctx, (uint8_t) logic); /* and/or/xor r/m, r */
     put_byte (gen_ctx, (uint8_t) (0xc0 | ((scratch2 & 7) << 3) | (scratch1 & 7)));
     put_byte (gen_ctx, 0xf0);
-    aiwn_rex (gen_ctx, w, scratch1 >= 8, addr >= 8);
+    if (width == 2) put_byte (gen_ctx, 0x66);
+    if (width == 1 && scratch1 >= 4 && scratch1 < 8 && addr < 8)
+      put_byte (gen_ctx, 0x40);
+    else
+      aiwn_rex (gen_ctx, w, scratch1 >= 8, addr >= 8);
     put_byte (gen_ctx, 0x0f);
-    put_byte (gen_ctx, 0xb1); /* cmpxchg [addr], scratch1 */
+    put_byte (gen_ctx, width == 1 ? 0xb0 : 0xb1); /* cmpxchg [addr], scratch1 */
     aiwn_mem_modrm (gen_ctx, (int) (scratch1 & 7), addr);
     put_byte (gen_ctx, 0x75); /* jne loop */
-    rel = loop_start - (int) VARR_LENGTH (uint8_t, result_code);
+    rel = loop_start - ((int) VARR_LENGTH (uint8_t, result_code) + 1);
     gen_assert (-128 <= rel && rel < 128);
     put_byte (gen_ctx, (uint8_t) rel);
+    if (width == 2) put_byte (gen_ctx, 0x66);
     aiwn_rex (gen_ctx, w, scratch1 >= 8, AX_HARD_REG >= 8);
     put_byte (gen_ctx, 0x8b);
     put_byte (gen_ctx, (uint8_t) (0xc0 | ((scratch1 & 7) << 3) | (AX_HARD_REG & 7)));
     put_byte (gen_ctx, 0x58); /* pop rax */
   }
   /* dest = old value (scratch1) */
+  if (width == 2) put_byte (gen_ctx, 0x66);
   aiwn_rex (gen_ctx, w, dst >= 8, scratch1 >= 8);
   put_byte (gen_ctx, 0x8b);
   put_byte (gen_ctx, (uint8_t) (0xc0 | ((dst & 7) << 3) | (scratch1 & 7)));
@@ -4110,7 +4134,7 @@ static void setup_rel32 (gen_ctx_t gen_ctx, label_ref_t *lr, uint8_t *base, void
   /* AIWN: patch through `base` (RW), but compute the displacement against
      the executable alias so a direct call reaches the real function. */
   int64_t offset =
-    (int64_t) addr - (int64_t) (aiwn_publish_code_ptr (base) + lr->next_insn_disp);
+    (int64_t) addr - (int64_t) ((uint8_t *) aiwn_publish_code_ptr (base) + lr->next_insn_disp);
   int32_t rel32 = (int32_t) offset;
 
   if (lr->abs_addr_p || !(INT32_MIN <= offset && offset <= INT32_MAX)) {

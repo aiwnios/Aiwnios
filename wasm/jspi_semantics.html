@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>JSPI promising/suspending return semantics</title></head>
+<body>
+<pre id="out">running</pre>
+<script>
+const log = [];
+const say = s => { log.push(s); document.getElementById('out').textContent = log.join('\n'); };
+
+async function main() {
+  const [hBytes, tBytes] = await Promise.all([
+    fetch('jspi_table_head.wasm').then(r => r.arrayBuffer()),
+    fetch('jspi_table_tail.wasm').then(r => r.arrayBuffer()),
+  ]);
+  const pending = [];
+  const suspend = new WebAssembly.Suspending(
+    (tag) => new Promise(resolve => { pending.push({tag, resolve}); }));
+  const tbl = new WebAssembly.Table({element: 'anyfunc', initial: 4, maximum: 4});
+  const tail = (await WebAssembly.instantiate(tBytes, {env: {suspend, tbl}})).instance;
+  const head = (await WebAssembly.instantiate(hBytes, {env: {suspend, tbl}})).instance;
+
+  // 1. A promising-wrapped call that never suspends: does it return the value
+  //    synchronously, or a Promise?  Perf-critical: every generated->generated
+  //    call goes through this boundary.
+  const plain = WebAssembly.promising(head.exports.head);
+  say('promising(f) typeof: ' + typeof plain);
+  // Make sure the tail slot never suspends by resolving its pending promise
+  // synchronously from within the promise passed to the suspender is not
+  // possible; instead test a function with no suspension at all:
+  const plainBytes = await fetch('jspi_plain.wasm').then(r => r.arrayBuffer());
+  const noSuspend = WebAssembly.promising(
+      (await WebAssembly.instantiate(plainBytes)).instance.exports.add);
+  const direct = noSuspend(1n, 2n);
+  say('no-suspend call typeof: ' + typeof direct + ' value: ' + direct);
+  const awaited = await noSuspend(3n, 4n);
+  say('awaited: ' + awaited);
+
+  // 2. A call that DOES suspend must surface as a Promise.
+  const raced = head.exports.head ? plain(5n) : null;
+  say('suspending call typeof: ' + typeof raced + ' isPromise: ' +
+      !!(raced && typeof raced.then === 'function'));
+  await new Promise(r => setTimeout(r, 20));
+  say('pending: ' + pending.length);
+  pending.pop().resolve(1000n);
+  const done = await raced;
+  say('resumed value: ' + done + ' expect=' + (5n*10n + (3n+1000n) + 4321n));
+  const ok = typeof direct === 'bigint' && direct === 3n && awaited === 7n &&
+             done === (5n*10n + (3n+1000n) + 4321n);
+  say('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+}
+main().catch(e => { say('EXCEPTION: ' + (e && e.stack ? e.stack : e)); say('RESULT: FAIL'); });
+</script>
+</body>
+</html>

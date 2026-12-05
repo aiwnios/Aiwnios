@@ -1,0 +1,670 @@
+$ timeout 10 ./aiwnios -db
+WARN StrPrint.HC:141:16 Invalid escape charactor '`'.
+WARN StrPrint.HC:142:20 Invalid escape charactor '`'.
+WARN:Job.HC:96:33 Can't address of extern symbol
+WARN Lex.HC:669:16 Invalid escape charactor '`'.
+WARN Lex.HC:669:30 Invalid escape charactor '`'.
+WARN Keyboard.HC:23:15 Invalid escape charactor '`'.
+WARN Profiler.HC:1:72 AIWN ignore's #help_index's ignored by the C side
+WARN Profiler.HC:2:29 AIWN ignore's #help_file's ignored by the C side
+. . . . WARNING: Fun header args mismatch 'VFsFTrunc'
+. . . . WARNING: Fun header args mismatch 'FSize'
+. . . . WARNING: Fun header args mismatch 'IsDir'
+. . . . WARNING: Fun header args mismatch 'FileRead'
+. . . . WARNING: Fun Header return mismatch 'FileWrite'
+. . . . WARNING: Fun header args mismatch 'GR2MV'
+. . . . ERROR: File not found: "T:/Headers.HH".
+. . . . WARNING: Fun header args mismatch 'ToI64'
+. . . . WARNING: Fun header args mismatch 'ToF64'
+. . . . WARNING: Fun header args mismatch 'MaxI64'
+. . . . WARNING: Fun header args mismatch 'MinI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'IsDir'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'FileRead'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'FileWrite'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'GR2MV'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'ToI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'ToF64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MaxI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MinI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'RPNDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'RPNAdd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'PrsExpression'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'DocPutLine'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'ClassMemberLstDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'LexFirstRem'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'LexPutLine'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'LexStmt2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MemberMetaData'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MemberMetaFind'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_macro_head'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_macro_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_clip_doc'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'adam_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_focus_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'aiwn_asm_sym_name'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_num_spawned_tasks'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_winmgr_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_task_being_scrn_updated'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'rev_bits_table'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'set_bits_table'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'local_time_offset'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'pow10_I64'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_os_version'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'acd'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ac'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'target_fps'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'blkdev'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'cnts'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'dbg'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'dev'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_grid'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_last'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'kbd'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'keydev'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_hard'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_hard_last'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'scrncast'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'fp_getstr2'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'fp_update_ctrls'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_progresses'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ScrnCast'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'busy' in 'Beep' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'Mute' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'SysDbg' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'Raw' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'SingleUser' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'DbgMode' at T:/Src/KMisc.HC
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'cpu_structs'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'task' in 'AMAlloc' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'Print'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'local_time_offset'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha_numeric_no_at'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_word'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_filename'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_dec_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_hex_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_white_space'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol_white_space'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor_dollar'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_macro'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_printable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_displayable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_safe_dollar'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ToUpper'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'instance' in 'HashRemDel' at T:/Src/KHashA.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Print'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha_numeric_no_at'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_word'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_filename'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_dec_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol_white_space'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor_dollar'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_macro'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_printable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_displayable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrPrintHex'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PutHex'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LstMatch'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Spaces2Tabs'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrUtil'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrFirstOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrFirstRem'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrLastOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrLastRem'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrFind'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'WildMatch'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'TaskEnd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'fmachine' in 'ExeCmdLine' at T:/Src/KTask.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dummy' in 'SrvCmdLine' at T:/Src/KTask.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dummy' in 'UserCmdLine' at T:/Src/KTask.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'TaskEnd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ul' in 'CoreAPSethTask' at T:/Src/KExcept.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'was_raw' in 'throw' at T:/Src/KExcept.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'BreakUnlock'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpc1' in 'TaskMsg' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'run_flags' in 'JobRunOne' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old_flags' in 'JobRunOne' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old_flags' in 'JobsHndlr' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'shift' in 'BFieldOrU32' at T:/Src/Compress.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'obit' in 'BFieldExtU32' at T:/Src/Compress.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf2' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ptr' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ch' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'vfs_pwd' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'c' in 'VirtFileRead' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cur_dir_clus' in 'VirtFileRead' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old' in 'VirtFileRead' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ch' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'n' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cur_dir_clus' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cdt' in 'VirtFileWrite' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'attr' in 'VirtFileWrite' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'blk_cnt' in 'VirtFileWrite' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf' in 'VirtFilesFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf2' in 'VirtFilesFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ptr' in 'VirtFilesFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'entry_cnt' in 'VirtMkDir' at T:/Src/DskStrB.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'c' in 'VirtMkDir' at T:/Src/DskStrB.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Dir'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Dir'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dvd_drv_let' in 'DVDImageRead' at T:/Src/DskCDDVD.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'out_name' in 'DVDImageRead' at T:/Src/DskCDDVD.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DVDImageWriteTask'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'd' in 'DVDImageWriteTask' at T:/Src/DskCDDVD.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dvd_drv_let' in 'DVDImageWrite' at T:/Src/DskFmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'in_name' in 'DVDImageWrite' at T:/Src/DskFmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'media_type' in 'DVDImageWrite' at T:/Src/DskFmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'FunSegCacheFind' at T:/Src/FunSeg.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cnt' in 'SrcLineNum' at T:/Src/FunSeg.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'first_line' in 'SrcLineNum' at T:/Src/FunSeg.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'last_line' in 'SrcLineNum' at T:/Src/FunSeg.HC
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'cmp'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'CmpFillTables' at T:/Src/CInit.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'LexPutLine'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpc' in 'UnusedExternWarning' at T:/Src/CExcept.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'MemberMetaData'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'MemberMetaFind'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ClassMemberLstDel'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LexFirstRem'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpi' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpa' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'RPNDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cls' in 'AssignRawTypeToNode' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'PrsOffsetOf' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'PrsSizeOf' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'DumpRPN'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'RPNAdd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'ImplicitFunCall' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'head' in 'CodeMiscHashNew' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DumpRPN'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cm' in 'PrsMembers' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PrsExpression'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ul' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'stk_ptr' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'v' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'intern_code' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn2' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'size' in 'LexExpression2BinEx' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosMakeShortJmps'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'head' in 'AiwniosMakeShortJmps' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'new' in 'BitSetRem' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosCompile'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'byte_code' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'new' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'table' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'glbl_gh' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'fr' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'idx2' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'name2_ptr' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'force_segment' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DbgInfoRead'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpaotie' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpaotie1' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpi_cmp' in 'PrsSwitch' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LexStmt2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'LexStmt2Bin' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'k' in 'LexStmt2Bin' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'mapfile_drv_let' in 'CmpJoin' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argc' in 'RunFile' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argv' in 'RunFile' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argc' in 'RunFile2' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argv' in 'RunFile2' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ptr' in 'FillInShortCalls' at T:/Src/KeyDev.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'low12' in 'FillInShortCalls' at T:/Src/KeyDev.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PutChars'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ch' in 'KDRawPutKey' at T:/Src/KeyDev.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'initial_time' in 'KBCb' at T:/Src/Keyboard.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'freeze_time' in 'KBCb' at T:/Src/Keyboard.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'time_out' in 'KBCb' at T:/Src/Keyboard.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'task' in 'ProfTimerInt' at T:/Src/Profiler.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Prof'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Function should return val in fun 'AR' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'expanded' in 'DecodeSib' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'has_use_m_reg' in 'GetOpcodeReg' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DisasOpc'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'DisasOpc' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'found_opc' in 'DisasOpc' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'has_modrm' in 'DisasOpc' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'SSE_ShuffleByte'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosAOTBlobDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'machine_code' in 'PrsX86AddrMode' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'mask' in 'OpcodePassesModes' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 's' in 'EncodeSib16' at T:/Src/AsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'X86EncodeOpcode'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'b' in 'AsmResolvePatches' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'h' in 'AsmResolvePatches' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'mlst' in 'AsmResolvePatches' at T:/Src/AsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'JITFixupAiwniosAOTBlob'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'PrsAsmBlk'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'scope' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cm' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'imp' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'next_patch' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'CallExtStr'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'bd' in 'KMain' at T:/Src/KMain.HC
+Embedding File "/Src/KernelA.HH"(may take some time)
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'len2' in 'ExeEmbedFile' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'b' in 'ExeEmbedFile' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cnt' in 'ImportSymbolsCB' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Copy'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Size'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Zip'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Unzip'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'GrBlot3'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'GrPlot0'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_palette_std'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_palette_gray'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_x_offsets'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_y_offsets'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_x_offsets2'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_y_offsets2'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'GrZoomInScrn' at T:/Src/GrScrn.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dst3' in 'GrUpdateTextBG' at T:/Src/GrScrn.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'GrBlot3'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Gr3Mesh'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'GR2MV'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sprite_elem_base_sizes'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Sprite3XB'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Sprite3YB'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Sprite3ZB'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'SpriteTransformRect'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'old_ms'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'god'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PopUpRangeF64'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PopUpRangeF64Exp'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PopUpRangeF64Log'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'uS_delay' in 'DocDump' at T:/Src/DocPutS.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DocPutLine'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'EdRILex'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'EdRIExp'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'EdRIStmt'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'TipOfDay'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'start_flag' in 'ACInit' at T:/Src/Mount.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'BookLines'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'CtrlBttnNew'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Find'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'FileOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosDbgCB'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'oframe' in 'ViewFrameVars' at T:/Src/KDbg.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Dr'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'seg' in 'Un' at T:/Src/ARegistry.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'bfh' in 'HashEntrySize' at T:/Src/CHash.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'HashEntriesCompare'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'HashEntriesCompare2'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'HashEntriesCompare3'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ZipRep'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Merge'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'NewFiles'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'CursorRem'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Collapse'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DocOpt'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LineRep'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'SizeRep'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LinkChk'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Words'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LongLines'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'st' in '_CmdLineGetStr' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cmd_line' in 'CmdLine' at T:/Src/AiwniosPack.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old' in 'CmdLine' at T:/Src/AiwniosPack.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'extra' in 'RamDiskImage' at T:/Src/AiwniosPack.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosPack'
+Errs:0 Warns:1713 Code:4D54C8 Size:592584
+rc=0
+$ timeout 10 ./aiwnios -db
+WARN StrPrint.HC:141:16 Invalid escape charactor '`'.
+WARN StrPrint.HC:142:20 Invalid escape charactor '`'.
+WARN:Job.HC:96:33 Can't address of extern symbol
+WARN Lex.HC:669:16 Invalid escape charactor '`'.
+WARN Lex.HC:669:30 Invalid escape charactor '`'.
+WARN Keyboard.HC:23:15 Invalid escape charactor '`'.
+WARN Profiler.HC:1:72 AIWN ignore's #help_index's ignored by the C side
+WARN Profiler.HC:2:29 AIWN ignore's #help_file's ignored by the C side
+. . . . WARNING: Fun header args mismatch 'VFsFTrunc'
+. . . . WARNING: Fun header args mismatch 'FSize'
+. . . . WARNING: Fun header args mismatch 'IsDir'
+. . . . WARNING: Fun header args mismatch 'FileRead'
+. . . . WARNING: Fun Header return mismatch 'FileWrite'
+. . . . WARNING: Fun header args mismatch 'GR2MV'
+. . . . ERROR: File not found: "T:/Headers.HH".
+. . . . WARNING: Fun header args mismatch 'ToI64'
+. . . . WARNING: Fun header args mismatch 'ToF64'
+. . . . WARNING: Fun header args mismatch 'MaxI64'
+. . . . WARNING: Fun header args mismatch 'MinI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'IsDir'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'FileRead'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'FileWrite'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'GR2MV'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'ToI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'ToF64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MaxI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MinI64'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'RPNDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'RPNAdd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'PrsExpression'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'DocPutLine'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'ClassMemberLstDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'LexFirstRem'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'LexPutLine'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'LexStmt2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MemberMetaData'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'MemberMetaFind'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_macro_head'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_macro_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_clip_doc'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'adam_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_focus_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'aiwn_asm_sym_name'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_num_spawned_tasks'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_winmgr_task'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_task_being_scrn_updated'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'rev_bits_table'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'set_bits_table'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'local_time_offset'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'pow10_I64'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_os_version'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'acd'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ac'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'target_fps'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'blkdev'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'cnts'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'dbg'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'dev'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_grid'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_last'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'kbd'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'keydev'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_hard'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'ms_hard_last'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'scrncast'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'fp_getstr2'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'fp_update_ctrls'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sys_progresses'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ScrnCast'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'busy' in 'Beep' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'Mute' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'SysDbg' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'Raw' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'SingleUser' at T:/Src/KMisc.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'val' in 'DbgMode' at T:/Src/KMisc.HC
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'cpu_structs'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'task' in 'AMAlloc' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'Print'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'local_time_offset'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha_numeric_no_at'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_word'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_filename'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_dec_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_hex_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_white_space'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol_white_space'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor_dollar'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_macro'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_printable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_displayable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_safe_dollar'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ToUpper'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'instance' in 'HashRemDel' at T:/Src/KHashA.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Print'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_alpha_numeric_no_at'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_word'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_filename'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_dec_numeric'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol_white_space'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_zero_tab_cr_nl_cursor_dollar'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_macro'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_printable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_displayable'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'char_bmp_non_eol'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrPrintHex'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PutHex'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LstMatch'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Spaces2Tabs'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrUtil'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrFirstOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrFirstRem'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrLastOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrLastRem'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'StrFind'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'WildMatch'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun Header return mismatch 'TaskEnd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'fmachine' in 'ExeCmdLine' at T:/Src/KTask.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dummy' in 'SrvCmdLine' at T:/Src/KTask.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dummy' in 'UserCmdLine' at T:/Src/KTask.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'TaskEnd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ul' in 'CoreAPSethTask' at T:/Src/KExcept.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'was_raw' in 'throw' at T:/Src/KExcept.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'BreakUnlock'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpc1' in 'TaskMsg' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'run_flags' in 'JobRunOne' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old_flags' in 'JobRunOne' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old_flags' in 'JobsHndlr' at T:/Src/Job.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'shift' in 'BFieldOrU32' at T:/Src/Compress.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'obit' in 'BFieldExtU32' at T:/Src/Compress.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf2' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ptr' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ch' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'vfs_pwd' in 'VirtFileFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'c' in 'VirtFileRead' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cur_dir_clus' in 'VirtFileRead' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old' in 'VirtFileRead' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ch' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'n' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cur_dir_clus' in 'VirtFilesDel' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cdt' in 'VirtFileWrite' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'attr' in 'VirtFileWrite' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'blk_cnt' in 'VirtFileWrite' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf' in 'VirtFilesFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'buf2' in 'VirtFilesFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ptr' in 'VirtFilesFind' at T:/Src/FileSysVirt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'entry_cnt' in 'VirtMkDir' at T:/Src/DskStrB.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'c' in 'VirtMkDir' at T:/Src/DskStrB.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Dir'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Dir'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dvd_drv_let' in 'DVDImageRead' at T:/Src/DskCDDVD.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'out_name' in 'DVDImageRead' at T:/Src/DskCDDVD.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DVDImageWriteTask'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'd' in 'DVDImageWriteTask' at T:/Src/DskCDDVD.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dvd_drv_let' in 'DVDImageWrite' at T:/Src/DskFmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'in_name' in 'DVDImageWrite' at T:/Src/DskFmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'media_type' in 'DVDImageWrite' at T:/Src/DskFmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'FunSegCacheFind' at T:/Src/FunSeg.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cnt' in 'SrcLineNum' at T:/Src/FunSeg.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'first_line' in 'SrcLineNum' at T:/Src/FunSeg.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'last_line' in 'SrcLineNum' at T:/Src/FunSeg.HC
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'cmp'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'CmpFillTables' at T:/Src/CInit.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'LexPutLine'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpc' in 'UnusedExternWarning' at T:/Src/CExcept.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'MemberMetaData'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'MemberMetaFind'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ClassMemberLstDel'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LexFirstRem'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpi' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpa' in 'PrsVarInit' at T:/Src/PrsVar.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'RPNDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cls' in 'AssignRawTypeToNode' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'PrsOffsetOf' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'PrsSizeOf' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'DumpRPN'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'RPNAdd'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn' in 'ImplicitFunCall' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'head' in 'CodeMiscHashNew' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DumpRPN'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cm' in 'PrsMembers' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PrsExpression'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ul' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'stk_ptr' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'v' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'intern_code' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'rpn2' in 'PrsExpression' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'size' in 'LexExpression2BinEx' at T:/Src/AIWNIOS_PrsExp.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'IsLexExpression2Bin'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosMakeShortJmps'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'head' in 'AiwniosMakeShortJmps' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'new' in 'BitSetRem' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosCompile'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'byte_code' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'new' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'table' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'glbl_gh' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'fr' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'idx2' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'name2_ptr' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'force_segment' in 'AiwniosCompile' at T:/Src/AIWNIOS_CodeGen.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DbgInfoRead'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpaotie' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpaotie1' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'PrsFun' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'tmpi_cmp' in 'PrsSwitch' at T:/Src/PrsStmt.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LexStmt2Bin'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'LexStmt2Bin' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'k' in 'LexStmt2Bin' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'mapfile_drv_let' in 'CmpJoin' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argc' in 'RunFile' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argv' in 'RunFile' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argc' in 'RunFile2' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'argv' in 'RunFile2' at T:/Src/CMain.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ptr' in 'FillInShortCalls' at T:/Src/KeyDev.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'low12' in 'FillInShortCalls' at T:/Src/KeyDev.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PutChars'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'ch' in 'KDRawPutKey' at T:/Src/KeyDev.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'initial_time' in 'KBCb' at T:/Src/Keyboard.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'freeze_time' in 'KBCb' at T:/Src/Keyboard.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'time_out' in 'KBCb' at T:/Src/Keyboard.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'task' in 'ProfTimerInt' at T:/Src/Profiler.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Prof'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Function should return val in fun 'AR' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'expanded' in 'DecodeSib' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'has_use_m_reg' in 'GetOpcodeReg' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DisasOpc'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'i' in 'DisasOpc' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'found_opc' in 'DisasOpc' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'has_modrm' in 'DisasOpc' at T:/Src/UAsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'SSE_ShuffleByte'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosAOTBlobDel'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'machine_code' in 'PrsX86AddrMode' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'mask' in 'OpcodePassesModes' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 's' in 'EncodeSib16' at T:/Src/AsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'X86EncodeOpcode'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'b' in 'AsmResolvePatches' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'h' in 'AsmResolvePatches' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'mlst' in 'AsmResolvePatches' at T:/Src/AsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'JITFixupAiwniosAOTBlob'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun Header return mismatch 'PrsAsmBlk'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'scope' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cm' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'imp' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'next_patch' in 'PrsAsmBlk' at T:/Src/AsmX64.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'CallExtStr'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'bd' in 'KMain' at T:/Src/KMain.HC
+Embedding File "/Src/KernelA.HH"(may take some time)
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'len2' in 'ExeEmbedFile' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'b' in 'ExeEmbedFile' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cnt' in 'ImportSymbolsCB' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Copy'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Size'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Zip'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Unzip'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'GrBlot3'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Fun header args mismatch 'GrPlot0'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_palette_std'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_palette_gray'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_x_offsets'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_y_offsets'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_x_offsets2'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'gr_y_offsets2'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'j' in 'GrZoomInScrn' at T:/Src/GrScrn.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'dst3' in 'GrUpdateTextBG' at T:/Src/GrScrn.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'GrBlot3'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Gr3Mesh'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'GR2MV'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'sprite_elem_base_sizes'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Sprite3XB'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Sprite3YB'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Sprite3ZB'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'SpriteTransformRect'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'old_ms'
+&PrintWarn &PrsTryBlk &AOTGlblsResolve &CmpJoin WARNING: Unused extern 'god'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PopUpRangeF64'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PopUpRangeF64Exp'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'PopUpRangeF64Log'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'uS_delay' in 'DocDump' at T:/Src/DocPutS.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DocPutLine'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'EdRILex'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'EdRIExp'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'EdRIStmt'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'TipOfDay'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'start_flag' in 'ACInit' at T:/Src/Mount.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'BookLines'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'CtrlBttnNew'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Find'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'FileOcc'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosDbgCB'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'oframe' in 'ViewFrameVars' at T:/Src/KDbg.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Dr'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'seg' in 'Un' at T:/Src/ARegistry.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'bfh' in 'HashEntrySize' at T:/Src/CHash.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'HashEntriesCompare'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'HashEntriesCompare2'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'HashEntriesCompare3'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'ZipRep'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Merge'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'NewFiles'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'CursorRem'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Collapse'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'DocOpt'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LineRep'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'SizeRep'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LinkChk'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'Words'
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'LongLines'
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'st' in '_CmdLineGetStr' at T:/Src/FULL_PACKAGE.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'cmd_line' in 'CmdLine' at T:/Src/AiwniosPack.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'old' in 'CmdLine' at T:/Src/AiwniosPack.HC
+&PrintWarn &PrsGlblVarLst &PrsTryBlk &AOTGlblsResolve WARNING: Unused var 'extra' in 'RamDiskImage' at T:/Src/AiwniosPack.HC
+&PrintWarn &PrsFun &PrsGlblVarLst &PrsTryBlk WARNING: Fun header args mismatch 'AiwniosPack'
+Errs:0 Warns:1713 Code:4D54C8 Size:592584
+rc=0

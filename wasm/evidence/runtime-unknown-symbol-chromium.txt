@@ -1,0 +1,122 @@
+[3055720:3055720:1201/084931.929605:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055720:3055720:1201/084931.930726:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055688:3055688:1201/084931.946554:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3055794:3055794:1201/084932.010645:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055794:3055794:1201/084932.012062:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055688:3055688:1201/084932.022221:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3055688:3055688:1201/084932.022238:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3055811:3055811:1201/084932.023628:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055811:3055811:1201/084932.025130:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055688:3055688:1201/084932.029212:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3055825:3055825:1201/084932.033247:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055825:3055825:1201/084932.034470:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055835:3055835:1201/084932.040158:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055835:3055835:1201/084932.041548:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055870:3055870:1201/084932.062497:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055870:3055870:1201/084932.063580:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055880:3055880:1201/084932.072376:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055880:3055880:1201/084932.073573:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055892:3055892:1201/084932.079656:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055892:3055892:1201/084932.080744:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055909:3055909:1201/084932.090378:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055909:3055909:1201/084932.093791:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055931:3055931:1201/084932.100071:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055931:3055931:1201/084932.101321:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055944:3055944:1201/084932.111589:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3055944:3055944:1201/084932.112541:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3055954:3055954:1201/084932.118973:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3055688:3055688:1201/084932.326683:INFO:CONSOLE:47] "AIWN ENV link fn 0:0:544866304", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3055688:3055688:1201/084933.175262:INFO:CONSOLE:47] "AIWN ENV link fn 0:0:815726592", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3055688:3055688:1201/084933.985469:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084933.986057:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084934.141762:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084934.178668:INFO:CONSOLE:47] "AIWN ENV link fn 0:0:1087111168", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3055688:3055688:1201/084934.674730:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084934.675070:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084935.146723:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987628512,986581600,59,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.147239:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987629344,986581728,42,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.147371:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987630176,986581984,31,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.147673:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987630880,986582240,31,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.147847:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987631584,986582624,71,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.148645:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987632096,986582880,83,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.148949:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987633056,986583264,79,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.149131:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987634016,986583648,87,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.149386:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987634976,986584160,119,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.149630:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987636192,986584672,123,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.149839:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987637728,986584928,33,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.150183:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987638432,986585184,41,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.150473:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987639136,986553248,274,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.150764:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987640608,986586336,19,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.151019:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=987641312,986586592,33,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3055688:3055688:1201/084935.303054:INFO:CONSOLE:18] "C frontend unknown symbol 'AIWNIOS_IREG_START'", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084935.303115:INFO:CONSOLE:18] "ERR:AIWNIOS_CodeGen.HC:412:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084935.303144:INFO:CONSOLE:18] "AIWNIOS_throw code=Prs exp=0 val=0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3055688:3055688:1201/084935.306604:INFO:CONSOLE:30] "RuntimeError: null function
+    at aiwnios.wasm.FFI_CALL_TOS_1 (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[735]:0x1fa06)
+    at aiwnios.wasm.AIWNIOS_throw (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[301]:0x5105)
+    at aiwnios.wasm.ParseErr (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[581]:0x17ab2)
+    at aiwnios.wasm.ParseExpr (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[576]:0x14951)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1b34c)
+    at aiwnios.wasm._PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[592]:0x18d1d)
+    at aiwnios.wasm.PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[593]:0x18e3e)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1b00d)
+    at aiwnios.wasm._PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[592]:0x188f9)
+    at aiwnios.wasm.PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[593]:0x18e3e)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3055688:3055688:1201/084935.306655:INFO:CONSOLE:1] "Uncaught (in promise) RuntimeError: null function", source: http://127.0.0.1:8114/aiwnios.wasm (1)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+ERR: C frontend unknown symbol 'AIWNIOS_IREG_START'
+ERR: ERR:AIWNIOS_CodeGen.HC:412:0 
+ERR: AIWNIOS_throw code=Prs exp=0 val=0
+REJECT: RuntimeError: null function
+    at aiwnios.wasm.FFI_CALL_TOS_1 (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[735]:0x1fa06)
+    at aiwnios.wasm.AIWNIOS_throw (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[301]:0x5105)
+    at aiwnios.wasm.ParseErr (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[581]:0x17ab2)
+    at aiwnios.wasm.ParseExpr (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[576]:0x14951)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1b34c)
+    at aiwnios.wasm._PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[592]:0x18d1d)
+    at aiwnios.wasm.PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[593]:0x18e3e)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1b00d)
+    at aiwnios.wasm._PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[592]:0x188f9)
+    at aiwnios.wasm.PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[593]:0x18e3e)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3055722:3055754:1201/084935.399502:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3055722:3055754:1201/084935.399571:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

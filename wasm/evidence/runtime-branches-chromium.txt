@@ -1,0 +1,84 @@
+[3013449:3013449:1201/053509.312881:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3013449:3013449:1201/053509.313922:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3013419:3013419:1201/053509.329223:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3013525:3013525:1201/053509.392039:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3013525:3013525:1201/053509.393337:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3013419:3013419:1201/053509.405688:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3013419:3013419:1201/053509.405715:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3013545:3013545:1201/053509.407051:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3013545:3013545:1201/053509.408513:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3013419:3013419:1201/053509.414543:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3013555:3013555:1201/053509.417853:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3013555:3013555:1201/053509.419144:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3013565:3013565:1201/053509.426502:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3013419:3013419:1201/053511.206828:INFO:CONSOLE:18] "MIR-wasm: unsupported MIR opcode 193 (aiwn-blob-ref) in wasm emitter", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3013419:3013419:1201/053511.206884:INFO:CONSOLE:18] "MIR-wasm: unsupported MIR opcode in wasm emitter", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3013419:3013419:1201/053511.206916:INFO:CONSOLE:18] "MIR backend: MIR WASM emitter failed for CirAddChunk", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3013419:3013419:1201/053511.207081:INFO:CONSOLE:18] "Aborted()", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3013419:3013419:1201/053511.209048:INFO:CONSOLE:30] "RuntimeError: Aborted(). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:351:9)
+    at __abort_js (http://127.0.0.1:8114/aiwnios.js:5474:7)
+    at aiwnios.wasm.abort (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2847]:0x1505e1)
+    at aiwnios.wasm.aiwn_mir_error (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[999]:0x4f399)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1268]:0x948d4)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1267]:0x89383)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[997]:0x4ef6e)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[995]:0x457a3)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[718]:0x1f47e)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115bf)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3013419:3013419:1201/053511.209094:INFO:CONSOLE:351] "Uncaught (in promise) RuntimeError: Aborted(). Build with -sASSERTIONS for more info.", source: http://127.0.0.1:8114/aiwnios.js (351)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: MIR-wasm: unsupported MIR opcode 193 (aiwn-blob-ref) in wasm emitter
+ERR: MIR-wasm: unsupported MIR opcode in wasm emitter
+ERR: MIR backend: MIR WASM emitter failed for CirAddChunk
+ABORT: 
+RESULT: FAIL
+ERR: Aborted()
+REJECT: RuntimeError: Aborted(). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:351:9)
+    at __abort_js (http://127.0.0.1:8114/aiwnios.js:5474:7)
+    at aiwnios.wasm.abort (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2847]:0x1505e1)
+    at aiwnios.wasm.aiwn_mir_error (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[999]:0x4f399)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1268]:0x948d4)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1267]:0x89383)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[997]:0x4ef6e)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[995]:0x457a3)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[718]:0x1f47e)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115bf)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3013451:3013487:1201/053511.283765:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3013451:3013487:1201/053511.283821:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

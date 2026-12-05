@@ -1,0 +1,108 @@
+[3071001:3071001:1201/102629.130565:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071001:3071001:1201/102629.131746:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3070970:3070970:1201/102629.146637:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3071076:3071076:1201/102629.212920:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071076:3071076:1201/102629.214040:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3070970:3070970:1201/102629.225631:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3070970:3070970:1201/102629.225670:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3071097:3071097:1201/102629.227221:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071097:3071097:1201/102629.228363:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3070970:3070970:1201/102629.234592:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3071107:3071107:1201/102629.237705:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071107:3071107:1201/102629.238935:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071118:3071118:1201/102629.246540:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071118:3071118:1201/102629.248133:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071151:3071151:1201/102629.269672:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071151:3071151:1201/102629.270878:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071161:3071161:1201/102629.281236:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071161:3071161:1201/102629.282359:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071171:3071171:1201/102629.287688:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071171:3071171:1201/102629.288770:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071190:3071190:1201/102629.297545:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071190:3071190:1201/102629.298801:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071210:3071210:1201/102629.306460:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071210:3071210:1201/102629.309525:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071225:3071225:1201/102629.317738:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3071225:3071225:1201/102629.318901:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3071235:3071235:1201/102629.324782:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3070970:3070970:1201/102631.193016:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102631.193644:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102631.347098:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102631.868908:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102631.869634:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102632.776090:INFO:CONSOLE:18] "WARN Keyboard.HC:23:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102632.874998:INFO:CONSOLE:18] "WARN Profiler.HC:1:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102632.875106:INFO:CONSOLE:18] "WARN Profiler.HC:2:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3070970:3070970:1201/102632.949124:INFO:CONSOLE:185] "AIWN FFI failure callee=0 args=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (185)
+[3070970:3070970:1201/102632.949225:INFO:CONSOLE:185] "AIWN FFI failure callee=5253 (ProgressBarsRst) args=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (185)
+[3070970:3070970:1201/102632.949259:INFO:CONSOLE:185] "AIWN FFI failure callee=7060 (SysGlblsInit) args=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (185)
+[3070970:3070970:1201/102632.949279:INFO:CONSOLE:185] "AIWN FFI failure callee=7064 (KMain) args=0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (185)
+[3070970:3070970:1201/102632.957594:INFO:CONSOLE:30] "TypeError: fn is not a function
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/0ff14352:wasm-function[1]:0x2b7
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/18f2993e:wasm-function[1]:0x1765
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/258481da:wasm-function[1]:0x855
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/e6cc75ee:wasm-function[1]:0x229
+    at aiwnios.wasm.FFI_CALL_TOS_0 (wasm://wasm/aiwnios.wasm-09319c46:wasm-function[737]:0x1f96a)
+    at aiwnios.wasm.BootAiwnios (wasm://wasm/aiwnios.wasm-09319c46:wasm-function[358]:0x8a61)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3070970:3070970:1201/102632.957851:INFO:CONSOLE:176] "Uncaught (in promise) TypeError: fn is not a function", source: http://127.0.0.1:8114/aiwnios.js (176)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Keyboard.HC:23:0 
+ERR: WARN Profiler.HC:1:0 
+ERR: WARN Profiler.HC:2:0 
+REJECT: TypeError: fn is not a function
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/0ff14352:wasm-function[1]:0x2b7
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/18f2993e:wasm-function[1]:0x1765
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/258481da:wasm-function[1]:0x855
+    at Module.aiwnFfiCall (http://127.0.0.1:8114/aiwnios.js:176:20)
+    at wasm://wasm/e6cc75ee:wasm-function[1]:0x229
+    at aiwnios.wasm.FFI_CALL_TOS_0 (wasm://wasm/aiwnios.wasm-09319c46:wasm-function[737]:0x1f96a)
+    at aiwnios.wasm.BootAiwnios (wasm://wasm/aiwnios.wasm-09319c46:wasm-function[358]:0x8a61)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3071003:3071036:1201/102633.058906:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3071003:3071036:1201/102633.058979:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

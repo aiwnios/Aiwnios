@@ -1,0 +1,119 @@
+[3049750:3049750:1201/081447.792374:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3049750:3049750:1201/081447.793459:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3049715:3049715:1201/081447.809933:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3049824:3049824:1201/081447.880070:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3049824:3049824:1201/081447.881228:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3049715:3049715:1201/081447.891099:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3049715:3049715:1201/081447.891118:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3049847:3049847:1201/081447.892940:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3049847:3049847:1201/081447.894152:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3049715:3049715:1201/081447.899034:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3049857:3049857:1201/081447.901674:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3049857:3049857:1201/081447.903322:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3049867:3049867:1201/081447.912416:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3049715:3049715:1201/081448.259221:INFO:CONSOLE:47] "AIWN ENV link fn 1d99590:1d995d8:544866304", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3049715:3049715:1201/081449.184908:INFO:CONSOLE:47] "AIWN ENV link fn 1d99590:1d995d8:815726592", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3049715:3049715:1201/081449.922055:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3049715:3049715:1201/081449.922495:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3049715:3049715:1201/081450.057142:INFO:CONSOLE:93] "AIWN THROW MODULE base64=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", source: http://127.0.0.1:8114/aiwnios.js (93)
+[3049715:3049715:1201/081450.064771:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3049715:3049715:1201/081450.098515:INFO:CONSOLE:47] "AIWN ENV link QueDel 1d99590:1d995d8:1087111168", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3049715:3049715:1201/081450.575700:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3049715:3049715:1201/081450.576013:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3049715:3049715:1201/081451.069972:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.070090:INFO:CONSOLE:47] "AIWN ENV after 200 1d99590:20666f2073692073:1087111168", source: http://127.0.0.1:8114/aiwnios.js (47)
+[3049715:3049715:1201/081451.070428:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,4,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.070651:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.070798:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.070903:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071028:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071100:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071232:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071295:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071412:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071519:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071657:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071700:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.071854:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072029:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072184:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072258:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072481:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072575:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072744:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072760:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.072971:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073107:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073256:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073345:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073480:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073581:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073764:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.073803:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5720:throw args=31035216,16,2048,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.074011:INFO:CONSOLE:57] "AIWN CALL200 2885 caller=5880:DefineLstLoad args=0,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0", source: http://127.0.0.1:8114/aiwnios.js (57)
+[3049715:3049715:1201/081451.084231:INFO:CONSOLE:30] "RuntimeError: memory access out of bounds
+    at aiwnios.wasm.strncmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3080]:0x157bab)
+    at aiwnios.wasm.getenv (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2947]:0x1544c8)
+    at aiwnios.wasm.gvn_modify (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1303]:0x9e80c)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1271]:0x8dc64)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1270]:0x89e71)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[998]:0x4f4ad)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[996]:0x45a6b)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[719]:0x1f562)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115d8)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1afe3)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3049715:3049715:1201/081451.084298:INFO:CONSOLE:1] "Uncaught (in promise) RuntimeError: memory access out of bounds", source: http://127.0.0.1:8114/aiwnios.wasm (1)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+REJECT: RuntimeError: memory access out of bounds
+    at aiwnios.wasm.strncmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3080]:0x157bab)
+    at aiwnios.wasm.getenv (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2947]:0x1544c8)
+    at aiwnios.wasm.gvn_modify (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1303]:0x9e80c)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1271]:0x8dc64)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1270]:0x89e71)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[998]:0x4f4ad)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[996]:0x45a6b)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[719]:0x1f562)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115d8)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1afe3)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3049752:3049781:1201/081451.200486:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3049752:3049781:1201/081451.200590:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

@@ -12,7 +12,8 @@ check() {
 
 out=$(cd "$ROOT" && timeout 10 env AIWN_INLINE_DBG=1 "$ROOT/aiwnios" -db 2>&1)
 # IR-unification lineage dropped one warning; accept both baselines.
-check "$out" '^Errs:0 Warns:171[34]' 'bootstrap stayed at the healthy baseline'
+# (1712 since the duplicate BreakUnlock definition was deleted on WASM work.)
+check "$out" '^Errs:0 Warns:171[234]' 'bootstrap stayed at the healthy baseline'
 jit=$(printf '%s\n' "$out" | grep '\[AIWN-INLINE\].* <- ' | grep -v '\[aot\]' | wc -l)
 aot=$(printf '%s\n' "$out" | grep '\[AIWN-INLINE\].* <- .*\[aot\]' | wc -l)
 [ "$jit" -gt 0 ] && echo "PASS: JIT inlines=$jit" || { echo "FAIL: no JIT inlines" >&2; fail=1; }

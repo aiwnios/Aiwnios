@@ -1,0 +1,72 @@
+[3034000:3034000:1201/065622.472401:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3034000:3034000:1201/065622.474091:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3033919:3033919:1201/065622.493591:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3034148:3034148:1201/065622.572040:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3034148:3034148:1201/065622.573374:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3033919:3033919:1201/065622.590932:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3033919:3033919:1201/065622.590955:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3034186:3034186:1201/065622.592860:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3034186:3034186:1201/065622.596650:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3033919:3033919:1201/065622.605386:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3034206:3034206:1201/065622.609412:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3034206:3034206:1201/065622.610798:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3034220:3034220:1201/065622.620832:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3033919:3033919:1201/065622.726820:INFO:CONSOLE:6] "crossOriginIsolated: true", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.727245:INFO:CONSOLE:6] "generated module bytes: 1116", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759278:INFO:CONSOLE:6] "worker call 0: result=0x5949454c44 saved-pc=0x5", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759329:INFO:CONSOLE:6] "worker call 1: result=0x4c4f4e474a4d50 saved-pc=0x5", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759358:INFO:CONSOLE:6] "worker call 2: result=0xa saved-pc=0x5", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759394:INFO:CONSOLE:6] "WebAssembly.validate: true", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759461:INFO:CONSOLE:6] "SetJmp/Yield/LongJmp results: 5949454c44 -> 4c4f4e474a4d50 -> a", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759494:INFO:CONSOLE:6] "invocation count: 3", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.759531:INFO:CONSOLE:6] "completed-state magic cleared: true", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.760008:INFO:CONSOLE:6] "33-word debug layout (RIP,RBP): 1,100000 valid=true", source: http://127.0.0.1:8113/setjmp.html (6)
+[3033919:3033919:1201/065622.760031:INFO:CONSOLE:6] "RESULT: OK", source: http://127.0.0.1:8113/setjmp.html (6)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN MIR-WASM return-twice SetJmp/LongJmp</title>
+</head><body><pre id="out">starting...
+crossOriginIsolated: true
+generated module bytes: 1116
+worker call 0: result=0x5949454c44 saved-pc=0x5
+worker call 1: result=0x4c4f4e474a4d50 saved-pc=0x5
+worker call 2: result=0xa saved-pc=0x5
+WebAssembly.validate: true
+SetJmp/Yield/LongJmp results: 5949454c44 -&gt; 4c4f4e474a4d50 -&gt; a
+invocation count: 3
+completed-state magic cleared: true
+33-word debug layout (RIP,RBP): 1,100000 valid=true
+RESULT: OK</pre>
+<script type="module">
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+try {
+  const bytes = decode('AGFzbQEAAAABKwVgAABgEH5+fn5+fn5+fn5+fn5+fn4BfmAEfn5+fgF+YAJ+fgBgAAN+fmkCTAMDZW52Bm1lbW9yeQIHAQEDZW52GV9faW5kaXJlY3RfZnVuY3Rpb25fdGFibGUBcAABA2VudhJfX2Fpd25fdGFibGVfaW5kZXgDfwADAwIBAA0DAQADBwsBB1dhc21BZGQAAAgBAQkFAQEAAQAKtQcCkwcEAX8MfgFpAXsgACEWIAEhF0LAACkDACEcIBxQBEBCgIDAACEcQsAAIBw3AwALQiApAwAhGSAZUEUEQCAZKQMAQrGIscrl6dWkwQBRBEAgGUIIfCkDAKchECAQRUUEQCAZQhh8KQMAIRwgGUIofCkDACEaQsAAIBo3AwAgGULYAHwpAwAhFiAZQuAAfCkDACEXIBlCOHwpAwAhEiAZQsAAfCkDACETIBlCyAB8KQMAIRQgGULQAHwpAwAhFSAZQjB8KQMAIREgGUIgfCkDACEbBSAZQhh8KQMAIRxCwAAgHDcDAAsLCwIEH0ABAQAAAkADQCAQQQBGBEBCByESQQEhEAsgEEEBRgRAIBJCBXwhEkECIRALIBBBAkYEQEKAwAAhE0EDIRALIBBBA0YEQEKA4AAhFEEEIRALIBBBBEYEQEIAIRJBBSEQCyAQQQVGBEAgEyEZIBlCsYixyuXp1aTBADcDACAZQgh8QgU3AwAgGUIQfCMArTcDACAZQiB8QgA3AwAgGUIYfCAcNwMAIBlCKHxCwAApAwA3AwAgGULYAHwgFjcDACAZQuAAfCAXNwMAIBlCOHwgEjcDACAZQsAAfCATNwMAIBlCyAB8IBQ3AwAgGULQAHwgFTcDACAZQjB8IBE3AwAgGyEVQgAhG0EGIRALIBBBBkYEQEIAQoCAAXwgFTcDAEEHIRALIBBBB0YEQEEIIRAgFVBFBEBBCyEQCwsgEEEIRgRAIBJCAXwhEkEJIRALIBBBCUYEQCAUIRkgGUKxiLHK5enVpMEANwMAIBlCCHxCCjcDACAZQhB8IwCtNwMAIBlCIHxCADcDACAZQhh8IBw3AwAgGUIofELAACkDADcDACAZQtgAfCAWNwMAIBlC4AB8IBc3AwAgGUI4fCASNwMAIBlCwAB8IBM3AwAgGULIAHwgFDcDACAZQtAAfCAVNwMAIBlCMHwgETcDAELEmJXKlAsPCyAQQQpGBEAgEyEZIBlCIHxCATcDAEIgIBk3AwBC0JqpuuTpkyYPCyAQQQtGBEBBDCEQCyAQQQxGBEAgEkIKfCESQQ0hEAsgEEENRgRAIBIhGEEOIRALIBBBDkkEQAwBCwsLQsAAIBw3AwBCICkDACEZIBlQRQRAIBkpAwBCsYixyuXp1aTBAFEEQCAZQgA3AwALCyAYDwsACyEdIRohGUIIIBk3AwBCECAaNwMAIBkgGnwgHdGtfAseAQF/0HBBAfwPACEAIABBAEEB/AwAAEIAIAA2AgAL');
+  const host = decode('AGFzbQEAAAAFBAEHAQEHCgEGbWVtb3J5AgA=');
+  const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+  const flags = new Int32Array(new SharedArrayBuffer(8));
+  log('crossOriginIsolated: ' + crossOriginIsolated);
+  log('generated module bytes: ' + bytes.length);
+  const worker = new Worker('setjmp_worker.js');
+  const result = await new Promise(resolve => {
+    worker.onmessage = event => {
+      if (event.data.progress) log('worker call ' + event.data.call + ': result=0x' + event.data.result + ' saved-pc=0x' + event.data.pc);
+      else resolve(event.data);
+    };
+    worker.onerror = event => resolve({ok: false, error: event.message});
+    worker.postMessage({bytes, memory, flags});
+  });
+  worker.terminate();
+  log('WebAssembly.validate: ' + result.valid);
+  log('SetJmp/Yield/LongJmp results: ' + (result.results || []).join(' -> '));
+  log('invocation count: ' + result.count);
+  log('completed-state magic cleared: ' + result.magicCleared);
+  log('33-word debug layout (RIP,RBP): ' + (result.snapshot || []).join(',') + ' valid=' + result.debugLayout);
+  if (result.error) log('EXCEPTION: ' + result.error);
+  log('RESULT: ' + (result.ok && crossOriginIsolated ? 'OK' : 'FAIL'));
+} catch (error) {
+  log('EXCEPTION: ' + error);
+  log('RESULT: FAIL');
+}
+</script>
+</body></html>

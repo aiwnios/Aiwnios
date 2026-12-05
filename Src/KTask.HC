@@ -130,6 +130,13 @@ I64 TaskInit(CTask *task,I64 stk_size)
 
 #ifndef BOOTSTRAP
   JobCtrlInit(&task->srv_ctrl);
+#else
+#ifdef TARGET_WASM
+  // The WASM port *runs* the bootstrap text instead of AOT-compiling it, so
+  // the cmdline tail (CoreAPSethTask) really executes and needs the same
+  // initialised servant queue any normal runtime task has.
+  JobCtrlInit(&task->srv_ctrl);
+#endif
 #endif
 
   QueInit(&task->next_cc);
@@ -277,9 +284,24 @@ I64 ExeCmdLine(CCmpCtrl *cc)
       }
     }
     cc->flags&=~CCF_HAS_MISC_DATA;
-    machine_code=LexStmt2Bin(cc,&type);
+    machine_code=LexStmt2Bin(cc,&type,CMPF_PRS_SEMICOLON|CMPF_PMT_BOUNDARY);
+#ifdef TARGET_WASM
+    /* Compiling the last function definition in an #include'd file leaves
+       cc->token at EOF while the include stack still holds the caller's
+       buffer.  ExeCmdLine would then stop and silently discard every
+       statement after the #include (e.g. the BlazeItFgt call in zRun.HC).
+       Pop the finished include here so the caller's tokens are compiled. */
+    if (!cc->token && cc->lex_include_stk && cc->lex_include_stk->next)
+      Lex(cc);
+#endif
     if (machine_code!=INVALID_PTR) {
-      if (!(cc->flags&CCF_JUST_LOAD)) {
+      if (!(cc->flags&CCF_JUST_LOAD)
+#ifdef TARGET_WASM
+	  /* An AOT compile returns the image's bundle index, not callable code;
+	     the body runs only after the image is loaded. */
+	  && !(cc->flags&CCF_AOT_COMPILE)
+#endif
+	  ) {
 	t0=tS;
   imachine=machine_code;
 	res=(*imachine)();
@@ -291,9 +313,14 @@ I64 ExeCmdLine(CCmpCtrl *cc)
 	Fs->new_answer=TRUE;
 	cc->pmt_line=0;
       }
+#ifndef TARGET_WASM
+      /* wasm machine_code is a table index, not a heap block */
       if (!(cc->flags&CCF_HAS_MISC_DATA))
 	Free(machine_code);
+#endif
     }
+    if (!cc->token && cc->flags&CCF_PMT)
+      Lex(cc);
   }
   if (Fs->title_src!=TTS_LOCKED_CONST) {
     Fs->title_src=old_title_src;
@@ -400,7 +427,20 @@ I64 TaskEnd()
     cb=task->task_end_cb;
     task->task_end_cb=NULL;
     (*cb)();
+#ifdef TARGET_WASM
+    /* Exit() would TaskEnd again and then Yield with Fs==this task.
+     * On the dying task's own stack (the WAKE_KILL delivery path) that
+     * Yield parks this dead segment and works; via a foreign scan the
+     * scheduler defers to that path instead (Sched.HC).  Guard the
+     * inline removal so a segment resumed through the cb cannot unlink
+     * or re-queue an already-removed task (double-free in TaskKillDying). */
+    if (TaskValidate(task)) {
+      LBts(&task->task_flags,TASKf_KILL_TASK);
+      TaskEnd;
+    }
+#else
     Exit;
+#endif
     return task;
   }
   if (task->parent_task && task->parent_task->popup_task==task) {
@@ -485,3 +525,19 @@ U0 TaskKillDying()
     Gs->kill_jiffy=cnts.jiffies+DYING_JIFFIES;
   }  
 }
+
+#ifdef TARGET_WASM
+/* Prepare core 1's CCPU slot for SpawnCore() (called from InitCPUs, or from
+ * the C fallback when that loop was folded).  Returns its linear address. */
+I64 AiwnWasmCoreGs(I64 core)
+{
+  CCPU *c;
+  if (core<=0 || core>=64) return 0;
+  c=&cpu_structs[core];
+  c->addr=c;
+  c->num=core;
+  c->idle_factor=0.01;
+  QueInit(&c->next_dying);
+  return c(I64);
+}
+#endif

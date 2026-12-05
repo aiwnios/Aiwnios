@@ -12,6 +12,35 @@
 #include "aiwn_arch.h"
 #include "mir-gen.h"
 #include "mir.h"
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#  define AIWN_WASM_EMIT 1
+#else
+#  define AIWN_WASM_EMIT 0
+#endif
+#if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT
+#  define AIWN_WASM_HCRT_C 1
+#else
+#  define AIWN_WASM_HCRT_C 0
+#endif
+#if AIWN_WASM_EMIT
+#  include "aiwn_wasm.h"
+extern uint8_t *MIR_wasm_pending(size_t *len);
+void MIR_wasm_bundle_begin(MIR_context_t ctx, uint64_t base, unsigned flags);
+int MIR_wasm_bundle_count(void);
+uint8_t *MIR_wasm_bundle_finish(MIR_context_t ctx, uint64_t data_base,
+                                const void *data, size_t data_len,
+                                size_t *out_len, int *out_nfuncs);
+#endif
+
+#if AIWN_WASM_EMIT
+/* The AOT writer serialises the module bytes into the image, but the backend
+   only returns a table index for the function address, so publish the buffer
+   separately (valid until the next compile). */
+static uint8_t *aiwn_wasm_last_module;
+static size_t aiwn_wasm_last_module_len;
+uint8_t *AiwnWasmLastModuleBytes(void) { return aiwn_wasm_last_module; }
+size_t AiwnWasmLastModuleLen(void) { return aiwn_wasm_last_module_len; }
+#endif
 
 // AIWN: CPUID is an x86-only instruction; aarch64 has no <cpuid.h> and the
 // AVX/VEX-MOVQ selection below is unconditionally disabled there.
@@ -35,7 +64,9 @@
 // AIWN: host ABI is selected at COMPILE TIME, never at runtime.  MIR's x86-64
 // generator already uses _WIN32 for RCX/RDX/R8/R9 + XMM0-3 + shadow space;
 // these constants describe the same split for the backend's F64 lowering.
-#if defined(_WIN32) || defined(_WIN64)
+#if AIWN_ARCH_WASM
+#  define AIWN_WIN64 0 // aiwn_arch.h supplies the linear-memory argument limits
+#elif defined(_WIN32) || defined(_WIN64)
 #  define AIWN_WIN64            1
 #  define AIWN_MAX_INT_REG_ARGS 4
 #  define AIWN_MAX_FP_REG_ARGS  4
@@ -62,7 +93,7 @@
 // the EXEC alias: OpenBSD/NetBSD map the same pages twice under W^X.
 static void aiwn_flush_code(void *rw_site, size_t len) {
   void *exec = aiwn_publish_code_ptr(rw_site);
-  __builtin___clear_cache((char *)exec, (char *)exec + len);
+  AIWN_CLEAR_CACHE((char *)exec, (char *)exec + len);
 }
 
 // ---------------------------------------------------------------------------
@@ -253,9 +284,20 @@ static void __attribute__((noreturn)) aiwn_mir_error(MIR_error_type_t ty,
 // heap, and made every AArch64 JIT function fall back to a DoNothing import
 // slot.  MIR materialises a full-width pointer and calls through a register
 // on both backends, so high and low code addresses are equally valid.
-static int aiwn_valid_call_target(void *p) {
+static int aiwn_valid_call_target(void *p, int wasm_aot) {
   if (!p || p == (void *)(uintptr_t)UINT64_MAX || p == CL_DoNothingAddr())
     return 0;
+#if AIWN_ARCH_WASM
+  if (wasm_aot) {
+    uint64_t ip = (uint64_t)(uintptr_t)p;
+    uint64_t base = CL_AotBundleBase();
+    if (ip < 0x10000)
+      return ip != 0; /* host C import slot */
+    return ip >= base && ip < base + (uint64_t)MIR_wasm_bundle_count();
+  }
+#else
+  (void) wasm_aot;
+#endif
   return 1;
 }
 
@@ -749,7 +791,7 @@ static void fparam_materialize(Be *b, int fp) {
   if (fp <= 0 || fp > b->nfparams || !b->fparams[fp - 1].live)
     return;
   MIR_reg_t a = new_i64(b);
-  addi(b, a, b->frame_alloc, b->fparams[fp - 1].off);
+  addi(b, a, b->frame_base, -b->fparams[fp - 1].off);
   // AIWN: direct XMM store of the bit pattern (MIR_DMOV m64, xmm), never a
   // GPR bitcast.
   emit2(b, MIR_DMOV, MIR_new_mem_op(b->ctx, MIR_T_D, 0, a, 0, 1),
@@ -1813,7 +1855,7 @@ static MIR_item_t get_proto_ex(Be *b, int nargs, const int *isf, int retf,
   }
   for (int i = 0; i < nargs; i++)
     snprintf(names[i], sizeof names[i], "a%d", i);
-  static int seq;
+  static _Thread_local int seq;
   char name[32];
   snprintf(name, sizeof name, "p%d", seq++);
   return vararg_p
@@ -1854,6 +1896,81 @@ static MIR_insn_t emit_call(Be *b, const char *name, const char *site_name,
   in->aiwn_aot = b->is_aot;
   return in;
 }
+
+#if AIWN_ARCH_WASM
+static int wasm_may_branch_backward(MIR_insn_t insn) {
+  if (insn->code == MIR_JMPI)
+    return 1;
+  if (!MIR_any_branch_code_p(insn->code))
+    return 0;
+  for (size_t i = 0; i < insn->nops; ++i) {
+    MIR_op_t op = insn->ops[i];
+    if (op.mode == MIR_OP_LABEL && op.u.label->data == op.u.label)
+      return 1;
+  }
+  return 0;
+}
+
+static void wasm_poll_before(Be *b, MIR_insn_t branch, MIR_insn_t poll) {
+  MIR_aiwn_set_insn_line(poll, branch->aiwn_line);
+  MIR_insert_insn_before(b->ctx, b->func, branch, poll);
+}
+
+static void wasm_watch_jit_loops(Be *b) {
+#if defined(__EMSCRIPTEN__)
+  if (b->is_aot)
+    return;
+  int64_t poll = (intptr_t)CL_SymValByName("AiwnWasmBreakCheck");
+  int64_t yield = (intptr_t)CL_SymValByName("Yield");
+  int64_t poll_flag = AiwnWasmPollFlagAddr();
+  if (!poll || !yield || !poll_flag)
+    return;
+
+  MIR_item_t proto = NULL;
+  MIR_reg_t pending = 0, result = 0;
+  MIR_context_t ctx = b->ctx;
+  for (MIR_insn_t insn = DLIST_HEAD(MIR_insn_t, b->mf->insns); insn;
+       insn = DLIST_NEXT(MIR_insn_t, insn)) {
+    if (insn->code == MIR_LABEL)
+      insn->data = insn;
+    if (!wasm_may_branch_backward(insn))
+      continue;
+
+    if (!proto) {
+      proto = get_proto(b, 0, NULL, 0);
+      pending = new_i64(b);
+      result = new_i64(b);
+    }
+
+    /* Timer-driven shared-memory epoch poll: aiwn_clock_thread sets
+     * aiwn_wasm_poll_flag only if the main thread has gone >=50ms without
+     * yielding (or keydown sets it immediately on Ctrl+Alt+C/X).  Hot loops
+     * execute only 1 byte load + 1 predicted-taken branch with zero counter. */
+    MIR_label_t done = MIR_new_label(ctx);
+    wasm_poll_before(b, insn, MIR_new_insn(ctx, MIR_MOV, rop(pending),
+        MIR_new_mem_op(ctx, MIR_T_U8, poll_flag, 0, 0, 1)));
+    wasm_poll_before(b, insn, MIR_new_insn(ctx, MIR_BF, lop(b, done),
+                                            rop(pending)));
+
+    MIR_op_t call_ops[] = {MIR_new_ref_op(ctx, proto), iop(poll), rop(result)};
+    MIR_insn_t call = MIR_new_insn_arr(ctx, MIR_CALL, 3, call_ops);
+    call->aiwn_name = _MIR_uniq_string(ctx, "AiwnWasmBreakCheck");
+    wasm_poll_before(b, insn, call);
+    wasm_poll_before(b, insn, MIR_new_insn(ctx, MIR_BF, lop(b, done),
+                                            rop(result)));
+    call_ops[1] = iop(yield);
+    wasm_poll_before(b, insn, MIR_new_insn_arr(ctx, MIR_CALL, 3, call_ops));
+    wasm_poll_before(b, insn, done);
+  }
+  for (MIR_insn_t insn = DLIST_HEAD(MIR_insn_t, b->mf->insns); insn;
+       insn = DLIST_NEXT(MIR_insn_t, insn))
+    if (insn->code == MIR_LABEL)
+      insn->data = NULL;
+#else
+  (void)b;
+#endif
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Code sink: one allocator for code + data blob, all inside the Aiwnios heap.
@@ -1939,6 +2056,124 @@ static const char *aiwn_compile_dbg_name(const char *name,
   return buf;
 }
 
+// AIWN: one long-lived MIR context for the whole process, like the Rust
+// backend's per-thread ReuseState.  Per-compile MIR_init/MIR_finish freed the
+// item memory that live reloc slots and import registrations point into
+// (ASAN: heap-use-after-free in SysSymImportsResolve), and it paid context
+// setup on every one of ~27k bootstrap compiles.
+static _Thread_local MIR_context_t aiwn_tls_ctx;
+static _Thread_local int aiwn_tls_ready;
+static MIR_context_t aiwn_mir_ctx(void) {
+  if (!aiwn_tls_ready) {
+    aiwn_tls_ctx = MIR_init();
+    MIR_set_error_func(aiwn_tls_ctx, aiwn_mir_error);
+    MIR_gen_init(aiwn_tls_ctx);
+    aiwn_tls_ready = 1;
+  }
+  return aiwn_tls_ctx;
+}
+
+/* Set only in WASM-emit builds while an AOT bundle is being produced;
+   declared unconditionally because compile_impl's success check reads it
+   on every target (it is always 0 for native backends). */
+static int aiwn_aot_bundle;
+#if AIWN_WASM_EMIT
+/* AOT images are one WebAssembly module: all compiled functions are emitted
+   into a bundle, installed at a fixed table base, and share one data segment
+   at the fixed AOT arena.  Function values are therefore stable constants. */
+#define AIWN_WASM_BUNDLE_BASE UINT64_C(1048576)
+
+typedef struct { char *name; uint64_t index; } AiwnWasmFun;
+static AiwnWasmFun *aiwn_funcs;
+static int aiwn_funcs_n, aiwn_funcs_cap;
+
+void CL_AotBundleBegin(void) {
+  aiwn_aot_bundle = 1;
+  aiwn_funcs_n = 0;
+  AiwnWasmDataMark();
+  MIR_wasm_bundle_begin(aiwn_mir_ctx(), AIWN_WASM_BUNDLE_BASE,
+                        MIR_WASM_EMIT_TABLE64 | MIR_WASM_EMIT_RUNTIME_STACK |
+                        MIR_WASM_EMIT_SHARED_MEMORY);
+}
+int CL_AotBundleActive(void) { return aiwn_aot_bundle; }
+uint64_t CL_AotBundleBase(void) { return AIWN_WASM_BUNDLE_BASE; }
+void CL_AotFuncAdd(const char *name, uint64_t index) {
+  if (!name || !*name)
+    return;
+  for (int i = 0; i < aiwn_funcs_n; i++)
+    if (!strcmp(aiwn_funcs[i].name, name)) {
+      aiwn_funcs[i].index = index;
+      return;
+    }
+  if (aiwn_funcs_n == aiwn_funcs_cap) {
+    int nc = aiwn_funcs_cap ? aiwn_funcs_cap * 2 : 64;
+    AiwnWasmFun *nf = realloc(aiwn_funcs, (size_t)nc * sizeof *nf);
+    if (!nf)
+      return;
+    aiwn_funcs = nf;
+    aiwn_funcs_cap = nc;
+  }
+  aiwn_funcs[aiwn_funcs_n].name = strdup(name);
+  aiwn_funcs[aiwn_funcs_n].index = index;
+  aiwn_funcs_n++;
+}
+int CL_AotFuncCount(void) { return aiwn_funcs_n; }
+const char *CL_AotFuncName(int k) {
+  return k >= 0 && k < aiwn_funcs_n ? aiwn_funcs[k].name : "";
+}
+uint64_t CL_AotFuncIndex(int k) {
+  return k >= 0 && k < aiwn_funcs_n ? aiwn_funcs[k].index : 0;
+}
+uint8_t *CL_AotBundleFinish(size_t *len, int *nfuncs) {
+  aiwn_aot_bundle = 0;
+  /* The bytes are [start, used); their baked addresses are arena+start+off,
+     so the active data segment must be placed at arena+start. */
+  return MIR_wasm_bundle_finish(
+      aiwn_mir_ctx(),
+      (uint64_t)(uintptr_t)AiwnWasmDataBase() + AiwnWasmDataStart(),
+      (uint8_t *)AiwnWasmDataBase() + AiwnWasmDataStart(),
+      AiwnWasmDataUsed() - AiwnWasmDataStart(), len, nfuncs);
+}
+
+/* Named relocation slots of the current AOT compile.  At load the image
+   re-registers each slot so symbol resolution fills it with the value of the
+   symbol in *that* process (image table indices are meaningless there). */
+typedef struct {
+  char *name;
+  void *address;
+} AiwnWasmSlot;
+static AiwnWasmSlot *aiwn_slots;
+static int aiwn_slots_n, aiwn_slots_cap;
+
+void CL_AotSlotReset(void) { aiwn_slots_n = 0; }
+void CL_AotSlotAdd(const char *name, void *address) {
+  /* Unnamed slots are still recorded: the image must be able to zero them at
+     load, otherwise a build-process pointer written during the build survives
+     into the new process (this is how a stale task pointer reached MAlloc). */
+  if (!address)
+    return;
+  if (aiwn_slots_n == aiwn_slots_cap) {
+    int nc = aiwn_slots_cap ? aiwn_slots_cap * 2 : 64;
+    AiwnWasmSlot *ns = realloc(aiwn_slots, (size_t)nc * sizeof *ns);
+    if (!ns)
+      return;
+    aiwn_slots = ns;
+    aiwn_slots_cap = nc;
+  }
+  aiwn_slots[aiwn_slots_n].name = strdup(name);
+  aiwn_slots[aiwn_slots_n].address = address;
+  aiwn_slots_n++;
+}
+int CL_AotSlotCount(void) { return aiwn_slots_n; }
+const char *CL_AotSlotName(int k) {
+  return k >= 0 && k < aiwn_slots_n ? aiwn_slots[k].name : "";
+}
+void *CL_AotSlotAddress(int k) {
+  return k >= 0 && k < aiwn_slots_n ? aiwn_slots[k].address : NULL;
+}
+#endif
+
+
 static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
                           CHeapCtrl *heap) {
   CLFuncInfo info;
@@ -2010,7 +2245,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
 
   // Fast path: a single IC_NOP returns 0.
-  if (nnodes == 1 && FLAT_AT(nodes[0])->op == IC_NOP) {
+  if (!AIWN_ARCH_WASM && !AIWN_WASM_HCRT_C && nnodes == 1 && FLAT_AT(nodes[0])->op == IC_NOP) {
     // AIWN: x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.  This is one
     // of the few places where the backend writes machine bytes directly, so
     // it needs the same arch switch as the MIR emitters.
@@ -2035,22 +2270,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
 
   Be b;
   memset(&b, 0, sizeof b);
-  // AIWN: one long-lived MIR context for the whole process, like the Rust
-  // backend's per-thread ReuseState.  Per-compile MIR_init/MIR_finish freed
-  // the item memory that live reloc slots and import registrations point
-  // into (ASAN: heap-use-after-free in SysSymImportsResolve), and it paid
-  // context setup on every one of ~27k bootstrap compiles.
-  {
-    static _Thread_local MIR_context_t tls_ctx;
-    static _Thread_local int tls_ready;
-    if (!tls_ready) {
-      tls_ctx = MIR_init();
-      MIR_set_error_func(tls_ctx, aiwn_mir_error);
-      MIR_gen_init(tls_ctx);
-      tls_ready = 1;
-    }
-    b.ctx = tls_ctx;
-  }
+  b.ctx = aiwn_mir_ctx();
   b.ir = &arr;
   b.n = n;
   b.is_aot = info.is_aot != 0;
@@ -2099,7 +2319,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         int kind = CL_GlobalKind(g);
         void *p = CL_GlobalPtr(g);
         if ((kind == 2 && (b.is_aot || !p)) ||
-            (kind == 1 && !aiwn_valid_call_target(p))) {
+            (kind == 1 && !aiwn_valid_call_target(p, b.is_aot))) {
           CCodeMisc *m = CL_GlobalRelocMisc(cc, g);
           if (m && find_data(&b, DK_RELOC, m) < 0) {
             DataItem *d = data_add(&b, DK_RELOC, 8, m);
@@ -2169,14 +2389,27 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   // stable name from CL_AotSetFunName instead.  "fn" is the anonymous fallback
   // for statement compiles that are not part of a function body.
   const char *fname = b.is_aot ? b.aot_fun_name : CL_CurFuncName(cc);
+  /* AOT bodies live in the image's bundle and are never callable in the build
+     process.  A JIT compile in the same MIR context must not have its imports
+     linked to an AOT function item of the same HolyC name (that item's
+     machine_code is a bundle index, not a table address), so give AOT items a
+     distinct linkage name. */
+  const char *mname = fname && *fname ? fname : "fn";
+#if AIWN_WASM_EMIT
+  char aot_mname[256];
+  if (b.is_aot) {
+    snprintf(aot_mname, sizeof aot_mname, "aiwn$aot$%s", mname);
+    mname = aot_mname;
+  }
+#endif
   int vararg_p = info.is_vargs || fun_is_vargs(declared_fun(&b, cc));
   if (vararg_p)
-    b.func = MIR_new_vararg_func_arr(b.ctx, fname && *fname ? fname : "fn",
+    b.func = MIR_new_vararg_func_arr(b.ctx, mname,
                                      (size_t)nres, rt, (size_t)info.param_count,
                                      vars);
   else
-    b.func = MIR_new_func_arr(b.ctx, fname && *fname ? fname : "fn",
-                              (size_t)nres, rt, (size_t)info.param_count, vars);
+    b.func = MIR_new_func_arr(b.ctx, mname, (size_t)nres, rt,
+                              (size_t)info.param_count, vars);
   aiwn_open_func = b.func;
   b.mf = b.func->u.func;
   b.mf->aiwn_aot = b.is_aot;
@@ -2578,7 +2811,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       movi(&b, v, (int64_t)nd->integer);
       Val x = val_r(v, raw, (uint32_t)r);
       int64_t ip = (int64_t)nd->integer;
-      if (ip >= 0x10000 && aiwn_valid_call_target((void *)(uintptr_t)ip))
+      if (ip >= 0x10000 && aiwn_valid_call_target((void *)(uintptr_t)ip, b.is_aot))
         x.known_addr = ip;
       stack[sp++] = x;
       break;
@@ -2673,7 +2906,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       int kind = CL_GlobalKind(g);
       if (kind == 1) {
         void *f = CL_GlobalPtr(g);
-        if (aiwn_valid_call_target(f)) {
+        if (aiwn_valid_call_target(f, b.is_aot)) {
           MIR_reg_t v = new_i64(&b);
           movi(&b, v, (int64_t)(uintptr_t)f);
           Val x = val_r(v, RT_FUNC, (uint32_t)r);
@@ -2724,6 +2957,14 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         if (p) {
           MIR_reg_t v = new_i64(&b);
           movi(&b, v, (int64_t)(uintptr_t)p);
+#if AIWN_WASM_EMIT
+          int64_t addend = CL_RelocAddend(m);
+          if (addend) {
+            MIR_reg_t c = new_i64(&b);
+            movi(&b, c, addend);
+            bin(&b, MIR_ADD, v, v, c);
+          }
+#endif
           Val x = val_r(v, nd->raw, (uint32_t)r);
           stack[sp++] = x;
           break;
@@ -2735,6 +2976,21 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       MIR_reg_t slot = data_addr(&b, idx, 0), v = new_i64(&b);
       emit2(&b, MIR_MOV, rop(v),
             MIR_new_mem_op(b.ctx, MIR_T_I64, 0, slot, 0, 1));
+      // AIWN: the self-hosted compiler folds `global + constant` (array
+      // element indices and friends) into the reloc misc's HolyC-tail offset.
+      // The wasm loader resolves slots by name only (no addend), so the
+      // backend must add it here; the native loader applies the IET offset
+      // word itself, and native JIT miscs are C-layout (byte 156 is not the
+      // HolyC tail) -- adding it on native double-applies/corrupts (fb0d0f8
+      // broke native RUN; verified by bisect).
+#if AIWN_WASM_EMIT
+      int64_t addend = CL_RelocAddend(m);
+      if (addend) {
+        MIR_reg_t c = new_i64(&b);
+        movi(&b, c, addend);
+        bin(&b, MIR_ADD, v, v, c);
+      }
+#endif
       Val x = val_r(v, nd->raw, (uint32_t)r);
       stack[sp++] = x;
       break;
@@ -2892,10 +3148,8 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
           // register-to-register move nobody reads) and the expression
           // value is the computed result; reachable from ordinary HolyC
           // like `A && b = c` (TempleCraft.HC:1201).
-          if (ty != IC_EQ) {
-            MIR_reg_t old = ensure_bits(&b, &lhs);
-            rb = compound(&b, ty, old, lr, rb, right.raw);
-          }
+          // Note: compound() already ran above for non-IC_EQ when
+          // lhs.kind != VK_REG/VK_PIN/VK_LVALUE.
         } else
           store_lvalue(&b, &lhs, lr, rb);
         stack[sp++] = val_r(rb, lr, (uint32_t)r);
@@ -3289,7 +3543,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         MIR_reg_t gt = new_i64(&b), lt = new_i64(&b);
         bin(&b, MIR_GT, gt, v, z);
         bin(&b, MIR_LT, lt, v, z);
-        res = select_reg(&b, MIR_T_I64, gt, o, m);
+        res = select_reg(&b, MIR_T_I64, gt, o, z);
         res = select_reg(&b, MIR_T_I64, lt, m, res);
       } else if (ty == IC_SIN || ty == IC_COS || ty == IC_TAN ||
                  ty == IC_ATAN) {
@@ -3392,6 +3646,27 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       int is_cimport = fnode->op == IC_GLOBAL && fg && CL_GlobalKind(fg) == 1 &&
                        (CL_GlobalFunFlags(fg) & CLSF_CIMPORT);
       int handled = 0;
+#if AIWN_WASM_EMIT
+      // These are generated-code context operations, not host C calls.  A host
+      // setjmp cannot capture an auxiliary WebAssembly module's pc/locals.
+      if ((AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b.is_aot)) && !strcmp(cname, "AIWNIOS_SetJmp")) {
+        if (nargs != 1) FAIL("AIWNIOS_SetJmp expects one WasmState pointer");
+        MIR_op_t ops[2] = {rop(ret), rop(ba[0])};
+        emit_arr(&b, MIR_AIWN_SETJMP, 2, ops);
+        handled = 1;
+      } else if ((AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b.is_aot)) && !strcmp(cname, "AIWNIOS_LongJmp")) {
+        if (nargs != 1) FAIL("AIWNIOS_LongJmp expects one WasmState pointer");
+        emit1(&b, MIR_AIWN_LONGJMP, rop(ba[0]));
+        movi(&b, ret, 0);
+        handled = 1;
+      } else if ((AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b.is_aot)) && !strcmp(cname, "TaskContextSetRIP")) {
+        if (nargs != 2) FAIL("TaskContextSetRIP expects state and table function");
+        MIR_op_t ops[2] = {rop(ba[0]), rop(ba[1])};
+        emit_arr(&b, MIR_AIWN_CONTEXT_SET_RIP, 2, ops);
+        movi(&b, ret, 0);
+        handled = 1;
+      }
+#endif
       const char *memname = cname;
       int mem_builtin = 0;
       // AIWN: JIT calls from the HolyC frontend use an IC_I64 callee with
@@ -3403,7 +3678,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
           mem_builtin = 1;
         }
       }
-      if ((is_cimport || mem_builtin) && nargs >= 3 &&
+      if (!handled && (is_cimport || mem_builtin) && nargs >= 3 &&
           (!strcmp(memname, "MemCpy") || !strcmp(memname, "MemMove") ||
            !strcmp(memname, "MemSet") || !strcmp(memname, "MemCmp"))) {
         int cmp = !strcmp(memname, "MemCmp");
@@ -3468,7 +3743,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
             mov(&b, ret, ba[0]);
           handled = 1;
         }
-      } else if (is_cimport) {
+      } else if (!handled && is_cimport) {
         void *orig = CL_GlobalOrigPtr(fg);
         if (!orig)
           FAIL("C import '%s' has no original pointer", cname);
@@ -3794,7 +4069,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         MIR_label_t resume = nl(&b, "sw_resume");
         emit1(&b, MIR_JMP, lop(&b, resume));
         ap(&b, dft);
-        emit1(&b, MIR_JMPI, iop(0)); // trap: jump through NULL
+        emit1(&b, MIR_JMPI, iop(-1)); // trap: jump through NULL (-1 is not a pc)
         ap(&b, resume);
       }
       if (ty == IC_BOUNDED_SWITCH) {
@@ -3826,11 +4101,28 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         MIR_reg_t base = b.jtab_slot;
         MIR_reg_t idx = new_i64(&b), slot = new_i64(&b), target = new_i64(&b);
         bini(&b, MIR_SUB, idx, bits, lo);
+#if AIWN_WASM_EMIT
+        /* On native an out-of-range switch value reads whatever follows the
+           table and faults.  In wasm every pc is a valid integer, so reading
+           past the table would silently dispatch to another entry; trap
+           instead (unsigned compare also rejects negative indices). */
+        MIR_label_t sw_oor = nl(&b, "sw_oor");
+        {
+          MIR_reg_t inr = new_i64(&b);
+          bini(&b, MIR_ULT, inr, idx, (int64_t) cnt); // in range?
+          MIR_op_t br[3] = {lop(&b, sw_oor), rop(inr), iop(0)};
+          emit_arr(&b, MIR_BEQ, 3, br); // jump to the trap when not in range
+        }
+#endif
         bini(&b, MIR_LSH, idx, idx, 3);
         bin(&b, MIR_ADD, slot, base, idx);
         emit2(&b, MIR_MOV, rop(target),
               MIR_new_mem_op(b.ctx, MIR_T_I64, 0, slot, 0, 1));
         emit1(&b, MIR_JMPI, rop(target));
+#if AIWN_WASM_EMIT
+        ap(&b, sw_oor);
+        emit1(&b, MIR_JMPI, iop(-1)); // not a pc: the emitter traps
+#endif
       } else
         emit1(&b, MIR_JMP, lop(&b, dft));
       break;
@@ -3862,7 +4154,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         ap(&b, sub_ret_default);
         sub_ret_default_placed = 1;
       }
-      emit1(&b, MIR_JMPI, iop(2)); // trap
+      emit1(&b, MIR_JMPI, iop(-1)); // trap (-1 is not a pc)
       break;
     }
     case IC_RAW_BYTES: {
@@ -3952,6 +4244,10 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
   AIWN_PROPAGATE(); // last lowering node's helper failed
 
+#if AIWN_ARCH_WASM
+  wasm_watch_jit_loops(&b);
+#endif
+
   // Fallthrough return.
   restore_pins(&b);
   if (b.ret_f64) {
@@ -4022,15 +4318,108 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
   sink.extra = b.data_total;
   // AIWN: Cranelift's "speed" and "speed_and_size" are the same setting;
-  // MIR has no such split, so always use its fullest supported level (2).
+  // MIR has no such split, so always use its fullest supported level (2)
+  // on native.  The wasm JIT path exits before machinize/RA (V8 redoes
+  // the work), so level 1 there -- level 2's SSA/coalescing passes are
+  // pure fixed cost per tiny JIT function.  AOT bundle keeps level 2.
   (void)aiwn_opt_level;
+#if AIWN_WASM_EMIT
+  MIR_gen_set_optimize_level(b.ctx, b.is_aot ? 2 : 1);
+#else
   MIR_gen_set_optimize_level(b.ctx, 2);
+#endif
   MIR_gen_set_verify(b.ctx, CL_GetVerifyCode());
   MIR_gen_set_code_sink(b.ctx, aiwn_code_sink, &sink); // fallback
   MIR_gen_set_code_buffer_reserve(b.ctx, aiwn_code_reserve, &sink);
+#if AIWN_WASM_EMIT
+  /* Native BLOB_REF is RIP-relative to a colocated data blob.  An auxiliary
+     WebAssembly module instead shares the host's linear memory: place the JIT
+     data there and turn each token into an absolute i64 address before MIR's
+     level-2 mid-end runs.  The allocation has code lifetime, just like the
+     table entry that references it. */
+  if (b.data_total && (AIWN_ARCH_WASM || b.is_aot)) {
+    /* AIWN: AOT needs the same treatment -- its string/static/jump-table data
+       must live at absolute linear-memory addresses too (the aux module cannot
+       RIP-relate to a blob that is never loaded). */
+    unsigned char *wasm_data;
+    if (b.is_aot) {
+      /* AOT code is reloaded in another process, so its data must live at an
+         address that process can reproduce: the stable BSS arena. */
+      wasm_data = AiwnWasmDataAlloc((size_t)b.data_total);
+    } else {
+      wasm_data = calloc(1, b.data_total);
+      if (!wasm_data)
+        FAIL("out of memory for WASM data blob");
+    }
+    for (int i = 0; i < b.ndata; i++) {
+      DataItem *d = &b.data[i];
+      if (d->bytes && d->len)
+        memcpy(wasm_data + d->off, d->bytes, d->len);
+    }
+    for (MIR_insn_t insn = DLIST_HEAD(MIR_insn_t, b.mf->insns), next; insn;
+         insn = next) {
+      next = DLIST_NEXT(MIR_insn_t, insn);
+      if (insn->code != MIR_AIWN_BLOB_REF)
+        continue;
+      size_t tok = (size_t)insn->aiwn_imm0;
+      if (tok >= (size_t)b.nblob_refs)
+        FAIL("WASM blob ref token out of range");
+      int idx = b.blob_refs[tok].idx;
+      if (idx < 0 || idx >= b.ndata)
+        FAIL("WASM blob ref item out of range");
+      int64_t target = (int64_t)(uintptr_t)(wasm_data + b.data[idx].off +
+                                            b.blob_refs[tok].extra);
+      /* BLOB_REF has only its output operand; do not append ops[1] in place. */
+      MIR_insn_t mov = MIR_new_insn(b.ctx, MIR_MOV, insn->ops[0],
+                                    MIR_new_int_op(b.ctx, target));
+      mov->aiwn_line = insn->aiwn_line;
+      DLIST_INSERT_BEFORE(MIR_insn_t, b.mf->insns, insn, mov);
+      MIR_remove_insn(b.ctx, b.func, insn);
+    }
+    for (int i = 0; i < b.ndata; i++) {
+      DataItem *d = &b.data[i];
+      if (!d->misc)
+        continue;
+      if (d->kind == DK_RELOC) {
+        CL_FinalizeRelocEx(d->misc, wasm_data + d->off, 0);
+        if (b.is_aot)
+          CL_AotSlotAdd(CL_RelocName(d->misc), wasm_data + d->off);
+      } else if (d->kind == DK_SHORT) {
+        CL_FinalizeShortReloc(d->misc, wasm_data + d->off);
+        if (b.is_aot)
+          CL_AotSlotAdd(CL_RelocName(d->misc), wasm_data + d->off);
+      }
+    }
+  }
+#endif
   MIR_load_module(b.ctx, b.mod);
   MIR_link(b.ctx, NULL, NULL);
   void *entry = MIR_gen(b.ctx, b.func);
+#if AIWN_WASM_EMIT
+  if (aiwn_aot_bundle && b.is_aot) {
+    /* MIR_wasm_bundle_gen already appended the body; `entry` is BASE+ordinal.
+       There is no standalone module and no build-time table link.  A JIT
+       compile that happens *inside* an AOT pass (#exe blocks, initializer
+       evaluation) is NOT in the bundle: MIR_gen late-links it and returns its
+       live table index, so it must take the normal single-module path. */
+    if (b.aot_fun_name && *b.aot_fun_name)
+      CL_AotFuncAdd(b.aot_fun_name, (uint64_t)(uintptr_t)entry);
+    b.code_len = 0;
+    b.base = NULL;
+    b.exec = entry;
+    b.total = 0;
+    goto wasm_finalize;
+  }
+#ifndef AIWN_MIR_WASM_NATIVE_JIT
+  size_t wasm_module_len = 0;
+  sink.write = MIR_wasm_pending(&wasm_module_len);
+  entry = (void *)(uintptr_t)AiwnWasmLateLink();
+  b.func->u.func->machine_code = entry;
+  b.func->u.func->call_addr = entry;
+  sink.exec = entry;
+  b.code_len = wasm_module_len;
+#endif /* AIWN_MIR_WASM_NATIVE_JIT */
+#endif
   // AIWN: register finished bodies as inlining candidates for later compiles.
   // The pass is conservative (small, payload-free, no pinned regs) and matches
   // call sites by the stable HolyC symbol name, so recycled code addresses and
@@ -4040,8 +4429,23 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   if ((b.is_aot && b.aot_fun_name && *b.aot_fun_name) || !b.is_aot)
     MIR_aiwn_register_inline_candidate(b.ctx, b.func);
   b.code_len = MIR_gen_get_code_size(b.ctx);
-  if (!entry || !sink.write || b.code_len == 0)
+  if (!entry || (!aiwn_aot_bundle && (!sink.write || b.code_len == 0)))
     FAIL("code generation failed");
+#if AIWN_WASM_EMIT
+#ifndef AIWN_MIR_WASM_NATIVE_JIT
+  /* AIWN: AOT compiles emit one aux module per function too (no bundles), so
+     they late-link exactly like JIT bodies: the module bytes land in the AOT
+     code-heap reservation (the image records them) and the published code
+     pointer is the stable table index.  Calls between generated functions go
+     through call_indirect on that index, so no byte patching is needed. */
+  b.base = sink.write;
+  b.exec = entry; /* stable table index published by the late-link start fn */
+  b.total = wasm_module_len;
+  aiwn_wasm_last_module = (uint8_t *) sink.write;
+  aiwn_wasm_last_module_len = wasm_module_len;
+  goto wasm_finalize;
+#endif /* AIWN_MIR_WASM_NATIVE_JIT */
+#endif
   // AIWN: the reservation was sized from MIR's conservative estimate; lay out
   // the data blob from the ACTUAL code size so AOT checksums stay stable.
   sink.data_off = align_up(b.code_len, 16);
@@ -4251,6 +4655,9 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       free(offs);
   }
 
+#if AIWN_WASM_EMIT
+wasm_finalize:
+#endif
   if (res_sz)
     *res_sz = (int64_t)b.total;
   if (cl_debug())
@@ -4303,6 +4710,25 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   free(b.call_flags);
   free(b.blob_refs);
   free(b.asm_relocs);
+  for (int i = 0; i < b.ndata; i++)
+    free(b.data[i].bytes);
+  free(b.data);
+  for (int i = 0; i < b.nimports; i++)
+    free(b.imports[i].name);
+  free(b.imports);
+  for (int i = 0; i < b.ncall_targets; i++)
+    free(b.call_targets[i].name);
+  free(b.call_targets);
+  for (int i = 0; i < b.nshorts; i++)
+    free(b.shorts[i].name);
+  free(b.shorts);
+  free(b.labels);
+  free(b.pins);
+  free(b.ireg.v);
+  free(b.ireg.ids);
+  free(b.freg.v);
+  free(b.freg.ids);
+  free(b.ops);
   return (char *)b.exec;
 aiwn_fail:
   // AIWN: explicit error path (no longjmp).  The MIR context is

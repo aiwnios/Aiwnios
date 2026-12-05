@@ -1,13 +1,109 @@
+#ifdef TARGET_WASM
+/* WASM cmdline statement batching.  A top-level statement normally gets its
+   own JIT compile (one MIR function, one late-linked wasm module, retained
+   forever).  Files like Community/blazeitfgt/Obj/LL.HC are 5,622 assignment
+   statements: per-statement modules take >20 minutes and gigabytes of RSS
+   in the browser (native pays ~25us per statement).  Accumulate consecutive
+   plain load/store/arithmetic statements into one CIR segment and
+   compile+execute once -- flush at 512 statements, at any statement whose
+   segment holds a call/jump/return/asm node, on parse error (discard), at
+   EOF, and before a definition statement takes effect.  A flushing
+   statement is compiled with the batch, so calls like Cd() still execute
+   before later statements are parsed, and a throw mid-batch aborts the
+   rest of the batch exactly as it aborts the cmdline loop today. */
+I64 aiwn_batch_cnt=0,aiwn_batch_marker=0;
+CIRNode *aiwn_batch_head=NULL;
+Bool AiwnBatchSimple(CCmpCtrl *cc)
+{//TRUE if every CIR node added since aiwn_batch_marker is a plain
+ //load/store/arithmetic node (no call, jump, return or asm).
+  CIRNode *head=cc->coc.coc_ir_head;
+  I64 idx=head->next,guard=0;
+  while(idx!=aiwn_batch_marker&&idx!=head->idx&&guard++<1000000) {
+    switch(cc->ir->node[idx]->type) {
+      case IC_IMM_I64: case IC_IMM_F64: case IC_STR_CONST:
+      case IC_ABS_ADDR: case IC_ADDR_IMPORT: case HC_C_SHORT_ADDR:
+      case IC_TO_I64: case IC_TO_F64: case IC_TO_BOOL: case IC_HOLYC_TYPECAST:
+      case IC_COM: case IC_NOT: case IC_UNARY_MINUS: case IC_DEREF:
+      case IC__PP: case IC__MM: case IC_PP_: case IC_MM_:
+      case HC_C_POST_INC: case HC_C_POST_DEC:
+      case IC_SHL: case IC_SHR: case IC_SHL_CONST: case IC_SHR_CONST:
+      case IC_POWER: case IC_MUL: case IC_DIV: case IC_MOD:
+      case IC_AND: case IC_OR: case IC_XOR:
+      case IC_ADD: case IC_SUB: case IC_ADD_CONST: case IC_SUB_CONST:
+      case IC_EQU_EQU: case IC_NOT_EQU: case IC_LESS: case IC_GREATER_EQU:
+      case IC_GREATER: case IC_LESS_EQU: case IC_AND_AND: case IC_OR_OR:
+      case IC_XOR_XOR: case IC_ASSIGN: case IC_ASSIGN_PP: case IC_ASSIGN_MM:
+      case IC_SHL_EQU: case IC_SHR_EQU: case IC_MUL_EQU: case IC_DIV_EQU:
+      case IC_MOD_EQU: case IC_AND_EQU: case IC_OR_EQU: case IC_XOR_EQU:
+      case IC_ADD_EQU: case IC_SUB_EQU: case IC_SQR: case IC_COMMA:
+	break;
+      default:
+	return FALSE;
+    }
+    idx=cc->ir->node[idx]->next;
+  }
+  return TRUE;
+}
+#endif
+
 U8 *LexStmt2Bin(CCmpCtrl *cc,I64 *_type,I64 cmp_flags=0)
 {//Compile one cc stmt to bin code.
-  I64 size,i,j,k,*res=INVALID_PTR;
+  I64 size,i,j,k,*res=INVALID_PTR,prs_ret;
   CCodeCtrl *tmpcbh;
   CIRNode *rpn;
+  Bool force=FALSE;
+#ifdef TARGET_WASM
+  I64 err0=cc->error_cnt,
+      save_cnt=aiwn_batch_cnt,save_marker=aiwn_batch_marker;
+  CIRNode *save_head=aiwn_batch_head;
+  Bool batch_ok=!(cc->flags&(CCF_AOT_COMPILE|CCF_JUST_LOAD))&&!cc->aot_depth,
+       cont=batch_ok&&save_head!=NULL&&cc->coc.coc_ir_head==save_head&&save_cnt>0;
+#endif
   LBtr(&cc->flags,CCf_PASS_TRACE_PRESENT);
   if (cc->aot_depth==2)
     COCPush(cc);
+#ifdef TARGET_WASM
+  if(cont)
+    aiwn_batch_marker=cc->coc.coc_ir_head->next;
+  else {
+    COCInit(cc);
+    aiwn_batch_marker=cc->coc.coc_ir_head->idx;
+    aiwn_batch_cnt=0;
+    aiwn_batch_head=cc->coc.coc_ir_head;
+  }
+#else
   COCInit(cc);
-  if (!PrsStmt(cc,,,cmp_flags)) {
+#endif
+  prs_ret=PrsStmt(cc,,,cmp_flags);
+#ifdef TARGET_WASM
+  if(aiwn_batch_head!=cc->coc.coc_ir_head) {
+    /* A nested compile on another CCmpCtrl claimed the batch globals during
+       PrsStmt; restore this call's saved state and its segment marker.  The
+       nested batch's unflushed segment is discarded -- nested parses during
+       a statement are #exe-style, whose call statements flush normally. */
+    aiwn_batch_cnt=save_cnt;
+    aiwn_batch_marker=save_marker;
+    aiwn_batch_head=save_head;
+    cont=batch_ok&&save_head!=NULL&&cc->coc.coc_ir_head==save_head&&save_cnt>0;
+    if(cont)
+      aiwn_batch_marker=save_marker;
+  }
+  if(batch_ok) {
+    if(cc->error_cnt!=err0) {
+      aiwn_batch_cnt=0;
+    } else if(!prs_ret&&cc->token&&aiwn_batch_cnt<512&&AiwnBatchSimple(cc)) {
+      aiwn_batch_cnt++;
+      aiwn_batch_head=cc->coc.coc_ir_head;
+      return INVALID_PTR;
+    } else {
+      if(prs_ret&&aiwn_batch_cnt>0&&
+	  cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx)
+	force=TRUE;
+      aiwn_batch_cnt=0;
+    }
+  }
+#endif
+  if (!prs_ret||force) {
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
       rpn=cc->ir->node[cc->coc.coc_ir_head->next];
       switch(rpn->type) {
@@ -93,9 +189,13 @@ U8 *LexStmt2Bin(CCmpCtrl *cc,I64 *_type,I64 cmp_flags=0)
       if (res) {
         if (cc->flags&CCF_AOT_COMPILE) {
 	  j=cc->aotc->rip;
+#ifdef TARGET_WASM
+	  /* MIR appended the body to the image bundle. res is its table index. */
+#else
 	  AOTStoreCodeBuf(cc,res(U8 *),size);
 	  Free(res);
 	  res=j;
+#endif
         }
       }
     } //TODO: else del misc?
@@ -251,6 +351,10 @@ CAOT *CmpBuf(U8 *buf,U8 *map_name=NULL,
   #endif
   #endif
   QueIns(cc,Fs->last_cc);
+#ifdef TARGET_WASM
+  /* One AOT image = one stable data arena region + one bundle module. */
+  CL_AotBundleBegin();
+#endif
   res=CmpJoin(cc,CMPF_LEX_FIRST,map_name,mapfile_drv_let);
   if (error_cnt)   *error_cnt=cc->error_cnt;
   if (warning_cnt) *warning_cnt=cc->warning_cnt;
@@ -260,10 +364,50 @@ CAOT *CmpBuf(U8 *buf,U8 *map_name=NULL,
   return res;
 }
 
+#ifdef TARGET_WASM
+I64 WasmPatchTableSize(CAOT *aot,I64 bundle_len)
+{//Bundle header, module bytes, and IET_END.
+  I64 n=1+4+1+5*sizeof(I64)+bundle_len,k,refs;
+  CAOTAbsAddr *a;
+  CAOTHeapGlbl *g;
+  CAOTHeapGlblRef *r;
+  CAOTImportExport *ie;
+  for (k=0;k<CL_AotFuncCount();k++)
+    n+=6+StrLen(CL_AotFuncName(k));
+
+  refs=0;
+  for (a=aot->abss;a;a=a->next)
+    if (!(a->type&IEF_IMM_NOT_REL))
+      refs++;
+  if (refs)
+    n+=6+4*refs;
+
+  for (g=aot->heap_glbls;g;g=g->next) {
+    refs=0;
+    for (r=g->references;r;r=r->next)
+      refs++;
+    if (refs) {
+      n+=6+sizeof(I64)+g->size+8*refs;
+      if (g->str)
+	n+=StrLen(g->str);
+    }
+  }
+
+  for (ie=aot->next_ie;ie!=&aot->next_ie;ie=ie->next) {
+    n+=6;
+    if (ie->str)
+      n+=StrLen(ie->str);
+    if (IET_REL_I0<=ie->type && ie->type<=IET_REL_RISCV)
+      n+=4;
+  }
+  return n+1;
+}
+#endif
+
 I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 {//AOT Compile HC or PRJ file a and output BIN file. Returns err_cnt.
   U8 *ptr,*fbuf=NULL,*fbuf2=NULL,*fbuf3=NULL,
-	*patch_table=MAlloc(0x800000);
+	*patch_table=NULL;
   CAOT *tmpaot;
   I64 i,cnt,size=0,error_cnt=0,warning_cnt=0,aot_U8s=0;
   CBinFile *bfh;
@@ -271,6 +415,10 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
   CAOTAbsAddr *tmpa,*tmpa1;
   CAOTHeapGlblRef *tmphgr,*tmphgr1;
   CAOTHeapGlbl *tmphg,*tmphg1;
+#ifdef TARGET_WASM
+  I64 blen=0,bn=0,dsz,fk,fi,fl;
+  U8 *bbytes,*fn;
+#endif
 
   fbuf=ExtDft(filename,"PRJ.Z");
   fbuf2=MStrPrint("#include \"%s\"",fbuf);
@@ -279,8 +427,48 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 
   if (tmpaot=CmpBuf(fbuf2,fbuf3,&error_cnt,&warning_cnt,mapfile_drv_let)) {
     aot_U8s=tmpaot->aot_U8s;
+#ifdef TARGET_WASM
+    //Write directly into the output. The module alone can exceed the
+    //native 8 MiB patch-table reservation.
+    dsz=AiwnWasmDataUsed()-AiwnWasmDataStart();
+    bbytes=CL_AotBundleFinish(&blen,&bn);
+    if (!bbytes) {
+      PrintErr("AOT bundle emission failed\n");
+      Free(tmpaot->buf);
+      QueDel(tmpaot);
+      Free(tmpaot);
+      Free(fbuf);
+      Free(fbuf2);
+      Free(fbuf3);
+      return error_cnt+1;
+    }
+    size=sizeof(CBinFile)+aot_U8s+WasmPatchTableSize(tmpaot,blen)+31;
+    bfh=MAlloc(size);
+    ptr=bfh(U8 *)+sizeof(CBinFile)+aot_U8s;
+
+    *ptr++=IET_WASM_BUNDLE;
+    *ptr(U32 *)++=0;
+    *ptr++=0;
+    *ptr(I64 *)++=CL_AotBundleBase();
+    *ptr(I64 *)++=bn;
+    *ptr(I64 *)++=dsz;
+    *ptr(I64 *)++=AiwnWasmDataBase()+AiwnWasmDataStart();
+    *ptr(I64 *)++=blen;
+    MemCpy(ptr,bbytes,blen);
+    ptr+=blen;
+    for (fk=0;fk<CL_AotFuncCount();fk++) {
+      fn=CL_AotFuncName(fk);
+      fi=CL_AotFuncIndex(fk);
+      fl=StrLen(fn);
+      *ptr++=IET_WASM_FUNC;
+      *ptr(U32 *)++=fi;
+      MemCpy(ptr,fn,fl+1);
+      ptr+=fl+1;
+    }
+#else
+    patch_table=MAlloc(0x800000);
     ptr=patch_table;
-//See $LK,"Load",A="MN:Load"$()
+#endif
     cnt=0;
     tmpa=tmpaot->abss;
     while (tmpa) {
@@ -321,11 +509,18 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 	} else
 	  *ptr++=0;
 	*ptr(I64 *)++=tmphg->size;
-	if(!tmphg->data)
+	if(!tmphg->data) {
+#ifdef TARGET_WASM
+	  tmphg->data=AiwnWasmDataAlloc(tmphg->size);
+#else
 	  tmphg->data=CAlloc(tmphg->size);
+#endif
+	}
 	MemCpy(ptr,tmphg->data,tmphg->size);
 	ptr+=tmphg->size;
-	Free(tmphg->data);
+#ifndef TARGET_WASM
+	Free(tmphg->data); /* on wasm this lives in the stable AOT data arena */
+#endif
 	tmphgr=tmphg->references;
 	while (tmphgr) {
 	  tmphgr1=tmphgr->next;
@@ -376,6 +571,7 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
       switch(tmpie->type) {
       case IET_REL_I0 ... IET_REL_RISCV:
 		*ptr(I32 *)++=tmpie->offset;
+		break;
       }
       if (tmpie->str) {
 	i=StrLen(tmpie->str);
@@ -390,11 +586,15 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
     }
 
     *ptr++=IET_END;
+#ifdef TARGET_WASM
+    MemSet(ptr,0,bfh(U8 *)+size-ptr);
+#else
     MemSet(ptr,0,16);
     i=ptr-patch_table;
 //Needs 16 ALIGN
     size=(sizeof(CBinFile)+aot_U8s+i+15)+16;
     bfh=MAlloc(size);
+#endif
     bfh->jmp=0xEB+256*(sizeof(CBinFile)-2);
     bfh->reserved=0;
     bfh->org=tmpaot->org;
@@ -415,9 +615,14 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 #ifdef TARGET_RISCV
     bfh->bin_signature='RV64';
 #endif
+#ifdef TARGET_WASM
+    bfh->bin_signature='WASM';
+#endif
     MemCpy(bfh(U8 *)+sizeof(CBinFile),tmpaot->buf,aot_U8s);
+#ifndef TARGET_WASM
     MemCpy(bfh(U8 *)+sizeof(CBinFile)+aot_U8s,patch_table,
 	  size-aot_U8s-sizeof(CBinFile));
+#endif
 	Free(fbuf2);
     if (out_name)
       fbuf2=ExtDft(out_name,"BIN.Z");

@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN WASM feature probe (Xvfb :99)</title>
+<pre id="out">probing...</pre>
+<script>
+const log = s => { document.getElementById('out').textContent += s + "\n"; };
+const names = ['mutable_globals','multi_value','sign_ext','sat_fp_to_int','bulk_memory',
+  'reference_types','simd128','relaxed_simd','tail_call','extended_const',
+  'exceptions_exnref','threads','memory64','multi_memory','js_string_builtins',
+  'typed_funcrefs'];
+(async () => {
+  log('userAgent=' + navigator.userAgent);
+  log('crossOriginIsolated=' + crossOriginIsolated);
+  log('SharedArrayBuffer=' + (typeof SharedArrayBuffer));
+  log('Atomics.wait=' + (typeof Atomics.wait));
+  log('WebAssembly.Suspending=' + (typeof WebAssembly.Suspending));
+  for (const n of names) {
+    try {
+      const b = await (await fetch('features/' + n + '.wasm')).arrayBuffer();
+      const ok = WebAssembly.validate(b);
+      let inst = '-';
+      if (ok) {
+        try {
+          const imports = n === 'js_string_builtins'
+            ? { 'wasm:js-string': { concat: (a,b) => a + b } }
+            : n === 'extended_const' ? { env: { g: new WebAssembly.Global({value:'i32', mutable:false}, 0) } }
+            : {};
+          new WebAssembly.Instance(new WebAssembly.Module(b), imports);
+          inst = 'instantiate=OK';
+        } catch (e) { inst = 'instantiate=FAIL:' + e.message; }
+      }
+      log(n + ': validate=' + ok + ' ' + inst);
+    } catch (e) { log(n + ': FETCH/ERROR ' + e); }
+  }
+  log('DONE');
+})();
+</script>

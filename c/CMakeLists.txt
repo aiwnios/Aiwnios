@@ -5,9 +5,19 @@
 if (ARCH STREQUAL "arm64")
   set(AIWN_ARCH_AARCH64 1)
   set(AIWN_ARCH_X86_64 0)
+  set(AIWN_ARCH_WASM 0)
 elseif (ARCH STREQUAL "x86_64")
   set(AIWN_ARCH_AARCH64 0)
   set(AIWN_ARCH_X86_64 1)
+  set(AIWN_ARCH_WASM 0)
+elseif (ARCH STREQUAL "wasm32")
+  # AIWN: WebAssembly is a Harvard-architecture target: code and data live in
+  # separate address spaces, function pointers are table indices and there are
+  # no physical registers, segment offsets or dual code mappings.  All of
+  # those capabilities are switched off for wasm32.
+  set(AIWN_ARCH_AARCH64 0)
+  set(AIWN_ARCH_X86_64 0)
+  set(AIWN_ARCH_WASM 1)
 else ()
   message(FATAL_ERROR "Unsupported AIWN architecture: ${ARCH}")
 endif ()
@@ -108,6 +118,14 @@ elseif (ARCH STREQUAL "arm64")
 endif()
 
 target_sources(${PROJECT_NAME} PRIVATE ${C_SOURCES})
+if (AIWN_WASM)
+  target_sources(${PROJECT_NAME} PRIVATE wasm_state.c wasm_misc.c
+                 aiwn_wasm_bundle.c wasm_disasm.c)
+endif ()
+if (AIWN_WASM_HCRT)
+  target_sources(${PROJECT_NAME} PRIVATE wasm_hcrt_native.c aiwn_wasm_bundle.c)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_WASM_HCRT=1)
+endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
@@ -122,6 +140,7 @@ message(STATUS "AIWN backend: ${AIWN_BACKEND_UPPER}")
 
 if (AIWN_BACKEND_UPPER STREQUAL "MIR")
 # AIWN: MIR backend.  MIR is a small C JIT library vendored under vendor/mir.
+# On wasm32 its generator is mir-gen-wasm.c (WebAssembly module emitter).
 # c/backend.c implements the CL_* contract used by c/cl_bridge.c; c/hash.cc is
 # a C++ wrapper over Abseil's flat_hash_map (FxHash + arena-owned keys).
 set(MIR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mir")
@@ -138,10 +157,24 @@ target_include_directories(backend_c PRIVATE
 set_target_properties(backend_c PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS ON)
+if (AIWN_WASM)
+  # AIWN: Clang has no -fpermissive.  Compile the same MIR C sources as C on
+  # wasm and select their native HTAB mid-end (still full level-2 optimization)
+  # instead of the C++-only Abseil/egraph spellings.  backend_cxx remains C++.
+  set_source_files_properties("${MIR_DIR}/mir.cc" "${MIR_DIR}/mir-gen.cc"
+    PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;c")
+  target_compile_definitions(backend_c PRIVATE AIWN_MIR_C_ONLY=1)
+endif ()
 # AIWN: the vendored MIR sources are C translated to C++; -fpermissive keeps
 # the many implicit void* conversions legal while the C API stays unchanged.
+if (AIWN_WASM_HCRT)
+  target_compile_definitions(backend_c PRIVATE AIWN_WASM_HCRT=1
+    AIWN_MIR_WASM_EMIT=1 AIWN_MIR_WASM_NATIVE_JIT=1)
+endif ()
 target_compile_options(backend_c PRIVATE
   -fno-exceptions -fno-stack-protector -Wno-unused-parameter
+  $<$<C_COMPILER_ID:GNU>:-Wno-psabi>
+  $<$<CXX_COMPILER_ID:GNU>:-Wno-psabi>
   $<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
   $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 
@@ -190,11 +223,22 @@ target_compile_options(mimalloc_override PRIVATE -fno-exceptions -Wno-unused-par
 # calls malloc before the C runtime is ready; mimalloc's interposer recurses
 # into itself and faults.  No in-tree code needs mimalloc, so skip the global
 # override on W^X BSD targets and use the system allocator there.
-if (NOT AIWN_OS_BSD_WX)
+option(AIWN_NO_MIMALLOC "Do not interpose mimalloc over malloc (debug/ASan builds)" OFF)
+# AIWN: on WASM, Emscripten internals allocate through emscripten_builtin_*
+# (dlmalloc) while an interposed malloc/free would route to mimalloc; freeing a
+# dlmalloc chunk through mimalloc (or vice versa) corrupts the heap.  Use the
+# platform allocator there.
+if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM)
   target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:mimalloc_override>)
 endif ()
 
 target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
+# AIWN: WASM is still the MIR backend; the wasm generator lives inside
+# vendored MIR (mir-gen-wasm.c), selected by mir-gen.cc on wasm32.  Only the
+# output format changes: a WebAssembly module instead of host machine code.
+if (AIWN_WASM)
+  set_target_properties(aiwnios PROPERTIES SUFFIX ".html")
+endif ()
 
 else ()
 # AIWN: original Cranelift backend, retained for A/B comparison.  Restored

@@ -12,7 +12,7 @@
 #include <string.h>
 
 #define CL_IS_SET(p) ((p) && (void *)(p) != INVALID_PTR)
-extern void DoNothing();
+extern int64_t DoNothing();
 
 // The C and Rust PODs must stay byte-identical: CL_AsmRelocAt copies between
 // them field-by-field, but the backend relies on the sizes being equal.
@@ -231,6 +231,20 @@ CCodeMisc *CL_GlobalRelocMisc(CCmpCtrl *cc, CHashGlblVar *g) {
 }
 const char *CL_RelocName(CCodeMisc *m) {
   return m && m->str ? m->str : "";
+}
+/* HolyC-only tail of class CCodeMisc (KernelA.HH:1807): the self-hosted
+   compiler's array-element initializers store the element byte offset in
+   ->offset (PrsVar.HC: cm->offset=dst-*_base).  HolyC packs class fields to
+   their own size only, so the tail's I64s are 4-mod-8 aligned: the offset
+   lives at byte 156 (verified live against the initializer thunks, whose
+   addends are 4,8,12,...).  The C struct ends before the tail, so read it raw.
+   AOT code that loads a global address through a relocation slot must add this
+   to the slot value (native does the same via the IET_REL_* offset word). */
+#define HC_MISC_OFFSET_BYTE 156
+_Static_assert(HC_MISC_OFFSET_BYTE >= sizeof(CCodeMisc),
+               "HolyC tail overlaps the C CCodeMisc");
+int64_t CL_RelocAddend(CCodeMisc *m) {
+  return m ? *(int64_t *)((char *)m + HC_MISC_OFFSET_BYTE) : 0;
 }
 int32_t CL_FunArityByName(const char *name) {
   CHash *h = HashFind((char *)name, Fs->hash_table, HTT_FUN, 1);
@@ -563,13 +577,14 @@ void *CL_CodeWritePtr(void *exec) {
   return MemGetWritePtr(exec);
 }
 
-void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
+static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
+                              int force) {
   void *e = aiwn_publish_code_ptr(exec_slot);
   CHashImport *imp;
   if (AiwnClDebugCached())
     fprintf(stderr, "reloc slot %s at %p (aot=%d)\n", m->str ? m->str : "?", e,
             is_aot);
-  if (CL_IS_SET(m->addr))
+  if (!force && CL_IS_SET(m->addr))
     return;
   m->addr = e;
   if (m->patch_addr)
@@ -585,6 +600,17 @@ void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
       .address = (char **)MemGetWritePtr(e),
   };
   HashAdd(imp, Fs->hash_table);
+}
+
+void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
+  finalize_reloc_ex(m, exec_slot, is_aot, 0);
+}
+
+void CL_FinalizeShortReloc(CCodeMisc *m, void *exec_slot) {
+  /* Native short refs deliberately preset m->addr to their label.  WASM uses a
+     table-index import instead of a native rel32 site, so it must still create
+     the forward-symbol record and patch the slot when the definition arrives. */
+  finalize_reloc_ex(m, exec_slot, 0, 1);
 }
 
 void CL_AddShortRef(CCodeMisc *m, void *exec_addr) {
@@ -690,7 +716,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
     *q++ = 0xD503201Fu; // nop padding
   // AIWN: invalidate the EXEC alias: on OpenBSD/NetBSD the RW alias used for
   // emission is a different virtual address from the one the CPU fetches.
-  __builtin___clear_cache(exec, (char *)exec + total);
+  AIWN_CLEAR_CACHE(exec, (char *)exec + total);
   if (getenv("AIWN_A64_FAULT"))
     fprintf(stderr, "AIWN_FFI_THUNK fptr=%p arity=%d at=%p\n", fptr, n, exec);
   return exec;

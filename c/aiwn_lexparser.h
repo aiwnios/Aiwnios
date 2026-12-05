@@ -810,6 +810,7 @@ extern void *GenFFIBindingNaked(CHeapCtrl *heap, void *fptr, int64_t arity);
 extern void PrsBindCSymbolNaked(char *name, void *ptr, int64_t arity);
 extern void PrsBindCSymbol(char *name, void *ptr, int64_t arity);
 void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc);
+void __HC_CmpCtrl_ClearAOT(CCmpCtrl *cc);
 
 
 extern int64_t DolDocDumpIR(char *to, int64_t, CIRNode *);

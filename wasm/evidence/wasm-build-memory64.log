@@ -1,0 +1,375 @@
+emmake: "make -C build-wasm aiwnios -j8" in "/tmp/opencode/wasm-impl"
+make: Entering directory '/tmp/opencode/wasm-impl/build-wasm'
+[  1%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_cmd.c.o
+[  1%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_raw_logging_internal.dir/internal/raw_logging.cc.o
+[  1%] Building CXX object vendor/abseil/absl/types/CMakeFiles/absl_source_location.dir/source_location.cc.o
+[  1%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_civil_time.dir/internal/cctz/src/civil_time_detail.cc.o
+[  1%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_log_severity.dir/log_severity.cc.o
+[  1%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_fixed.cc.o
+[  1%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_utf8_for_code_point.dir/internal/utf8_for_code_point.cc.o
+[  1%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_spinlock_wait.dir/internal/spinlock_wait.cc.o
+[  3%] Linking CXX static library libabsl_source_location.a
+[  3%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_date.c.o
+[  3%] Linking CXX static library libabsl_utf8_for_code_point.a
+[  3%] Linking CXX static library libabsl_spinlock_wait.a
+[  3%] Built target absl_source_location
+[  3%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_dbl.c.o
+[  3%] Built target absl_utf8_for_code_point
+[  5%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_dstr.c.o
+[  7%] Building CXX object vendor/abseil/absl/hash/CMakeFiles/absl_city.dir/internal/city.cc.o
+[  7%] Built target absl_spinlock_wait
+[  9%] Building C object c/CMakeFiles/mimalloc_override.dir/__/vendor/mimalloc/src/static.c.o
+[  9%] Linking CXX static library libabsl_raw_logging_internal.a
+[  9%] Linking CXX static library libabsl_log_severity.a
+[  9%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_end.c.o
+[ 11%] Linking CXX static library libabsl_civil_time.a
+[ 11%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_file.c.o
+[ 13%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_format.cc.o
+[ 13%] Built target absl_log_severity
+[ 13%] Built target absl_raw_logging_internal
+[ 15%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/isocline.c.o
+[ 15%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_if.cc.o
+[ 15%] Built target absl_civil_time
+[ 15%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/attr.c.o
+[ 15%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/bbcode.c.o
+[ 17%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_hashtable.c.o
+[ 17%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_int.c.o
+[ 17%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_lit.c.o
+[ 19%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/common.c.o
+[ 19%] Linking CXX static library libabsl_city.a
+[ 19%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/completions.c.o
+[ 19%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/completers.c.o
+[ 19%] Built target absl_city
+[ 21%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/editline.c.o
+[ 23%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_rem.c.o
+[ 23%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_base.dir/casts.cc.o
+[ 23%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_base.dir/internal/cycleclock.cc.o
+[ 23%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_rex.c.o
+[ 23%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_base.dir/internal/spinlock.cc.o
+[ 25%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_base.dir/internal/sysinfo.cc.o
+[ 25%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/highlight.c.o
+[ 25%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_impl.cc.o
+[ 25%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_info.cc.o
+[ 25%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_str.c.o
+[ 25%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/history.c.o
+[ 25%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_utils.c.o
+[ 27%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_libc.cc.o
+[ 29%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/stringbuf.c.o
+[ 31%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/argtable3.c.o
+[ 31%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_base.dir/internal/thread_identity.cc.o
+[ 31%] Building C object vendor/argtable3/src/CMakeFiles/argtable3.dir/arg_getopt_long.c.o
+[ 31%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/term.c.o
+[ 31%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_base.dir/internal/unscaledcycleclock.cc.o
+[ 31%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_lookup.cc.o
+[ 31%] Linking C static library libargtable3_static.a
+[ 31%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/tty_esc.c.o
+[ 33%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/tty.c.o
+[ 33%] Building C object vendor/isocline/CMakeFiles/isocline.dir/src/undo.c.o
+[ 33%] Built target argtable3
+[ 35%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_throw_delegate.dir/throw_delegate.cc.o
+[ 37%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_debugging_internal.dir/internal/address_is_readable.cc.o
+[ 37%] Linking C static library libisocline.a
+[ 39%] Building CXX object vendor/abseil/absl/hash/CMakeFiles/absl_hash.dir/internal/hash.cc.o
+[ 39%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/time_zone_posix.cc.o
+[ 39%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_debugging_internal.dir/internal/elf_mem_image.cc.o
+[ 39%] Built target isocline
+[ 39%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_debugging_internal.dir/internal/vdso_support.cc.o
+[ 41%] Linking CXX static library libabsl_base.a
+[ 43%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time_zone.dir/internal/cctz/src/zone_info_source.cc.o
+[ 43%] Built target absl_base
+[ 43%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_malloc_internal.dir/internal/low_level_alloc.cc.o
+[ 45%] Linking CXX static library libabsl_debugging_internal.a
+[ 45%] Building CXX object vendor/abseil/absl/base/CMakeFiles/absl_tracing_internal.dir/internal/tracing.cc.o
+[ 45%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_decode_rust_punycode.dir/internal/decode_rust_punycode.cc.o
+[ 45%] Built target absl_debugging_internal
+[ 45%] Building CXX object vendor/abseil/absl/numeric/CMakeFiles/absl_int128.dir/int128.cc.o
+[ 45%] Linking CXX static library libabsl_throw_delegate.a
+[ 47%] Linking CXX static library libabsl_tracing_internal.a
+[ 47%] Built target mimalloc_override
+[ 47%] Built target absl_throw_delegate
+[ 49%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings_internal.dir/internal/ostringstream.cc.o
+[ 49%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings_internal.dir/internal/utf8.cc.o
+[ 49%] Linking CXX static library libabsl_time_zone.a
+[ 49%] Built target absl_tracing_internal
+[ 49%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings_internal.dir/internal/escaping.cc.o
+[ 49%] Built target absl_time_zone
+[ 49%] Linking CXX static library libabsl_hash.a
+[ 49%] Linking CXX static library libabsl_decode_rust_punycode.a
+[ 49%] Linking CXX static library libabsl_malloc_internal.a
+[ 49%] Built target absl_hash
+[ 49%] Built target absl_malloc_internal
+[ 50%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_stacktrace.dir/stacktrace.cc.o
+[ 50%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_graphcycles_internal.dir/internal/graphcycles.cc.o
+[ 50%] Built target absl_decode_rust_punycode
+[ 50%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_demangle_rust.dir/internal/demangle_rust.cc.o
+[ 50%] Linking CXX static library libabsl_int128.a
+[ 50%] Linking CXX static library libabsl_strings_internal.a
+[ 50%] Built target absl_int128
+[ 50%] Linking CXX static library libabsl_demangle_rust.a
+[ 50%] Built target absl_strings_internal
+[ 50%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/charconv.cc.o
+[ 52%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/escaping.cc.o
+[ 52%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/ascii.cc.o
+[ 54%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/internal/charconv_bigint.cc.o
+[ 54%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/internal/charconv_parse.cc.o
+[ 54%] Linking CXX static library libabsl_stacktrace.a
+[ 54%] Built target absl_demangle_rust
+[ 56%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_demangle_internal.dir/internal/demangle.cc.o
+[ 56%] Built target absl_stacktrace
+[ 56%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/internal/damerau_levenshtein_distance.cc.o
+[ 58%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/internal/memutil.cc.o
+[ 58%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/internal/stringify_sink.cc.o
+[ 58%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/match.cc.o
+[ 58%] Linking CXX static library libabsl_graphcycles_internal.a
+[ 60%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/numbers.cc.o
+[ 60%] Built target absl_graphcycles_internal
+[ 60%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/str_cat.cc.o
+[ 60%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/str_replace.cc.o
+[ 62%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/str_split.cc.o
+[ 62%] Linking CXX static library libabsl_demangle_internal.a
+[ 62%] Building CXX object vendor/abseil/absl/strings/CMakeFiles/absl_strings.dir/substitute.cc.o
+[ 62%] Built target absl_demangle_internal
+[ 62%] Linking CXX static library libabsl_strings.a
+[ 62%] Built target absl_strings
+[ 66%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time.dir/clock.cc.o
+[ 66%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time.dir/civil_time.cc.o
+[ 66%] Building CXX object vendor/abseil/absl/debugging/CMakeFiles/absl_symbolize.dir/symbolize.cc.o
+[ 68%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time.dir/time.cc.o
+[ 68%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time.dir/duration.cc.o
+[ 68%] Building CXX object vendor/abseil/absl/time/CMakeFiles/absl_time.dir/format.cc.o
+[ 68%] Linking CXX static library libabsl_symbolize.a
+[ 68%] Built target absl_symbolize
+[ 68%] Linking CXX static library libabsl_time.a
+[ 68%] Built target absl_time
+[ 70%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_kernel_timeout_internal.dir/internal/kernel_timeout.cc.o
+[ 70%] Linking CXX static library libabsl_kernel_timeout_internal.a
+[ 70%] Built target absl_kernel_timeout_internal
+[ 72%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/blocking_counter.cc.o
+[ 72%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/futex_waiter.cc.o
+[ 72%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/create_thread_identity.cc.o
+[ 72%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/barrier.cc.o
+[ 74%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/per_thread_sem.cc.o
+[ 74%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/pthread_waiter.cc.o
+[ 74%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/sem_waiter.cc.o
+[ 76%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/stdcpp_waiter.cc.o
+[ 76%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/waiter_base.cc.o
+[ 76%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/internal/win32_waiter.cc.o
+[ 78%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/notification.cc.o
+[ 78%] Building CXX object vendor/abseil/absl/synchronization/CMakeFiles/absl_synchronization.dir/mutex.cc.o
+[ 78%] Linking CXX static library libabsl_synchronization.a
+[ 78%] Built target absl_synchronization
+[ 78%] Building CXX object vendor/abseil/absl/container/CMakeFiles/absl_hashtablez_sampler.dir/internal/hashtablez_sampler.cc.o
+[ 78%] Building CXX object vendor/abseil/absl/container/CMakeFiles/absl_hashtablez_sampler.dir/internal/hashtablez_sampler_force_weak_definition.cc.o
+[ 80%] Linking CXX static library libabsl_hashtablez_sampler.a
+[ 80%] Built target absl_hashtablez_sampler
+[ 80%] Building CXX object vendor/abseil/absl/container/CMakeFiles/absl_raw_hash_set.dir/internal/raw_hash_set.cc.o
+[ 82%] Linking CXX static library libabsl_raw_hash_set.a
+[ 82%] Built target absl_raw_hash_set
+[ 84%] Building CXX object c/CMakeFiles/backend_cxx.dir/hash.cc.o
+[ 84%] Building CXX object c/CMakeFiles/backend_c.dir/__/vendor/mir/mir-gen.cc.o
+[ 84%] Building C object c/CMakeFiles/backend_c.dir/backend.c.o
+[ 84%] Building CXX object c/CMakeFiles/backend_c.dir/__/vendor/mir/mir.cc.o
+In file included from /tmp/opencode/wasm-impl/c/backend.c:13:
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:57:58: warning: '/*' within block comment [-Wcomment]
+   57 |    function.  Both functions return a count and set *offs/*vals (resp.
+      |                                                          ^
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:58:9: warning: '/*' within block comment [-Wcomment]
+   58 |    *offs/*names) to malloc'd arrays that the caller must free().  Offsets are
+      |         ^
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:70:36: warning: '/*' within block comment [-Wcomment]
+   70 |    Returns a count and sets *tokens/*offs to malloc'd arrays that the caller
+      |                                    ^
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:100:46: warning: '/*' within block comment [-Wcomment]
+  100 |    function.  Returns a count and sets *lines/*offs to malloc'd arrays that
+      |                                              ^
+/tmp/opencode/wasm-impl/c/backend.c:44:11: warning: 'AIWN_MAX_INT_REG_ARGS' macro redefined [-Wmacro-redefined]
+   44 | #  define AIWN_MAX_INT_REG_ARGS 6
+      |           ^
+/tmp/opencode/wasm-impl/c/aiwn_arch.h:70:11: note: previous definition is here
+   70 | #  define AIWN_MAX_INT_REG_ARGS 0
+      |           ^
+/tmp/opencode/wasm-impl/c/backend.c:45:11: warning: 'AIWN_MAX_FP_REG_ARGS' macro redefined [-Wmacro-redefined]
+   45 | #  define AIWN_MAX_FP_REG_ARGS  8
+      |           ^
+/tmp/opencode/wasm-impl/c/aiwn_arch.h:71:11: note: previous definition is here
+   71 | #  define AIWN_MAX_FP_REG_ARGS  0
+      |           ^
+/tmp/opencode/wasm-impl/c/backend.c:1942:14: error: llvm.clear_cache is not supported on wasm
+ 1942 | static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
+      |              ^
+/tmp/opencode/wasm-impl/c/backend.c:1540:13: error: llvm.clear_cache is not supported on wasm
+ 1540 | static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
+      |             ^
+/tmp/opencode/wasm-impl/c/backend.c:1540:13: error: llvm.clear_cache is not supported on wasm
+6 warnings and 3 errors generated.
+make[3]: *** [c/CMakeFiles/backend_c.dir/build.make:80: c/CMakeFiles/backend_c.dir/backend.c.o] Error 1
+make[3]: *** Waiting for unfinished jobs....
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:26:1: error: assigning to 'HTAB_MIR_inline_cand_t *' from incompatible type 'void *'
+   26 | DEF_HTAB (MIR_inline_cand_t);
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:34:1: error: assigning to 'HTAB_MIR_aiwn_raw_blob_t *' from incompatible type 'void *'
+   34 | DEF_HTAB (MIR_aiwn_raw_blob_t);
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:39:1: error: assigning to 'HTAB_MIR_item_t *' from incompatible type 'void *'
+   39 | DEF_HTAB (MIR_item_t);
+      | ^~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir.cc:146:
+/tmp/opencode/wasm-impl/vendor/mir/mir-reduce.h:292:23: error: cannot initialize a variable of type 'struct reduce_data *' with an rvalue of type 'void *'
+  292 |   struct reduce_data *data = MIR_malloc (alloc, sizeof (struct reduce_data));
+      |                       ^      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-reduce.h:350:23: error: cannot initialize a variable of type 'struct reduce_data *' with an rvalue of type 'void *'
+  350 |   struct reduce_data *data = MIR_malloc (alloc, sizeof (struct reduce_data));
+      |                       ^      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:465:1: error: assigning to 'HTAB_string_t *' from incompatible type 'void *'
+  465 | DEF_HTAB (string_t);
+      | ^~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:504:19: error: assigning to 'char *' from incompatible type 'void *'
+  504 |   if ((heap_str = MIR_malloc (ctx->alloc, str.len)) == NULL)
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:567:1: error: assigning to 'HTAB_size_t *' from incompatible type 'void *'
+  567 | DEF_HTAB (size_t);
+      | ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:582:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  582 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:589:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  589 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:596:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  596 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:603:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  603 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:610:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  610 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:617:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  617 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:627:35: error: assigning to 'func_regs_t' (aka 'struct func_regs *') from incompatible type 'void *'
+  627 |   if ((func_regs = func->internal = MIR_malloc (ctx->alloc, sizeof (struct func_regs))) == NULL)
+      |                    ~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:647:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  647 |   func_regs_t func_regs = func->internal;
+      |               ^           ~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:704:5: error: no matching function for call to 'bitmap_set_bit_p'
+  704 |     bitmap_set_bit_p (func_module->data, hr); /* hard regs used for globals */
+      |     ^~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-bitmap.h:81:19: note: candidate function not viable: cannot convert argument of incomplete type 'void *' to 'bitmap_t' (aka 'struct VARR_bitmap_el_t *') for 1st argument
+   81 | static inline int bitmap_set_bit_p (bitmap_t bm, size_t nb) {
+      |                   ^                 ~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:732:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  732 |   func_regs_t func_regs = func->internal;
+      |               ^           ~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:911:14: error: assigning to 'MIR_context_t' (aka 'struct MIR_context *') from incompatible type 'void *'
+  911 |   if ((ctx = MIR_malloc (alloc, sizeof (struct MIR_context))) == NULL)
+      |              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:116:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:57:58: warning: '/*' within block comment [-Wcomment]
+   57 |    function.  Both functions return a count and set *offs/*vals (resp.
+      |                                                          ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:58:9: warning: '/*' within block comment [-Wcomment]
+   58 |    *offs/*names) to malloc'd arrays that the caller must free().  Offsets are
+      |         ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:70:36: warning: '/*' within block comment [-Wcomment]
+   70 |    Returns a count and sets *tokens/*offs to malloc'd arrays that the caller
+      |                                    ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:100:46: warning: '/*' within block comment [-Wcomment]
+  100 |    function.  Returns a count and sets *lines/*offs to malloc'd arrays that
+      |                                              ^
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-stub.c:93:17: error: use of undeclared identifier 'MIR_NON_HARD_REG'
+   93 |   *hr1 = *hr2 = MIR_NON_HARD_REG;
+      |                 ^~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:520:28: error: field has incomplete type 'struct target_bb_version'
+  520 |   struct target_bb_version target_data; /* data container for the target code */
+      |                            ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:182:16: note: forward declaration of 'target_bb_version'
+  182 | typedef struct target_bb_version *target_bb_version_t;
+      |                ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:689:12: error: cannot initialize return object of type 'dead_var_t' (aka 'struct dead_var *') with an rvalue of type 'void *'
+  689 |     return gen_malloc (gen_ctx, sizeof (struct dead_var));
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:769:26: error: assigning to 'insn_data_t' (aka 'struct insn_data *') from incompatible type 'void *'
+  769 |   insn_data = insn->data = gen_malloc (gen_ctx, sizeof (struct insn_data));
+      |               ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:779:15: error: cannot initialize a variable of type 'insn_data_t' (aka 'struct insn_data *') with an lvalue of type 'void *'
+  779 |   insn_data_t insn_data = insn->data;
+      |               ^           ~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:788:13: error: cannot initialize a variable of type 'bb_insn_t' (aka 'struct bb_insn *') with an rvalue of type 'void *'
+  788 |   bb_insn_t bb_insn = gen_malloc (gen_ctx, sizeof (struct bb_insn));
+      |             ^         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:845:44: error: assigning to 'bb_insn_t' (aka 'struct bb_insn *') from incompatible type 'void *'
+  845 |   if (before != NULL && (bb_insn = before->data)->bb == bb) {
+      |                                    ~~~~~~~~^~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:853:22: error: assigning to 'bb_insn_t' (aka 'struct bb_insn *') from incompatible type 'void *'
+  853 |     bb_insn = after->data;
+      |               ~~~~~~~^~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:870:5: error: no matching function for call to 'delete_bb_insn'
+  870 |     delete_bb_insn (gen_ctx, insn->data);
+      |     ^~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:818:13: note: candidate function not viable: cannot convert argument of incomplete type 'void *' to 'bb_insn_t' (aka 'struct bb_insn *') for 2nd argument
+  818 | static void delete_bb_insn (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
+      |             ^                                  ~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:898:13: error: cannot initialize a variable of type 'bb_insn_t' (aka 'struct bb_insn *') with an lvalue of type 'void *'
+  898 |   bb_insn_t bb_insn = insn->data, before_bb_insn = before->data;
+      |             ^         ~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:898:35: error: cannot initialize a variable of type 'bb_insn_t' (aka 'struct bb_insn *') with an lvalue of type 'void *'
+  898 |   bb_insn_t bb_insn = insn->data, before_bb_insn = before->data;
+      |                                   ^                ~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:917:31: error: assigning to 'insn_data_t' (aka 'struct insn_data *') from incompatible type 'void *'
+  917 |   if ((insn_data = call_insn->data)->u.call_hard_reg_args == NULL)
+      |                    ~~~~~~~~~~~^~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:918:39: error: assigning to 'bitmap_t' (aka 'struct VARR_bitmap_el_t *') from incompatible type 'void *'
+  918 |     insn_data->u.call_hard_reg_args = (void *) bitmap_create2 (alloc, MAX_HARD_REG + 1);
+      |                                       ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:971:26: error: use of undeclared identifier 'target_nth_loc'
+  971 |     if ((curr_hard_reg = target_nth_loc (hard_reg, type, i)) <= MAX_HARD_REG)
+      |                          ^~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:1003:13: error: assigning to 'bitmap_t' (aka 'struct VARR_bitmap_el_t *') from incompatible type 'void *'
+ 1003 |   globals = _MIR_get_module_global_var_hard_regs (ctx, module);
+      |             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:1008:45: error: no matching function for call to 'target_call_used_hard_reg_p'
+ 1008 |     gen_ctx->aiwn_temp_int_needs_save[n] = !target_call_used_hard_reg_p (r, MIR_T_UNDEF);
+      |                                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-stub.c:65:19: note: candidate function not viable: requires single argument 'hard_reg', but 2 arguments were provided
+   65 | static inline int target_call_used_hard_reg_p (MIR_reg_t hard_reg) {
+      |                   ^                            ~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:1035:8: error: cannot initialize a variable of type 'bb_t' (aka 'struct bb *') with an rvalue of type 'void *'
+ 1035 |   bb_t bb = gen_malloc (gen_ctx, sizeof (struct bb));
+      |        ^    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:1077:10: error: cannot initialize a variable of type 'edge_t' (aka 'struct edge *') with an rvalue of type 'void *'
+ 1077 |   edge_t e = gen_malloc (gen_ctx, sizeof (struct edge));
+      |          ^   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:1308:15: error: cannot initialize a variable of type 'loop_node_t' (aka 'struct loop_node *') with an rvalue of type 'void *'
+ 1308 |   loop_node_t loop_node = gen_malloc (gen_ctx, sizeof (struct loop_node));
+      |               ^           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+20 errors generated.
+make[3]: *** [c/CMakeFiles/backend_c.dir/build.make:95: c/CMakeFiles/backend_c.dir/__/vendor/mir/mir.cc.o] Error 1
+[ 84%] Linking CXX static library libbackend_cxx.a
+4 warnings and 20 errors generated.
+make[3]: *** [c/CMakeFiles/backend_c.dir/build.make:110: c/CMakeFiles/backend_c.dir/__/vendor/mir/mir-gen.cc.o] Error 1
+make[2]: *** [CMakeFiles/Makefile2:6117: c/CMakeFiles/backend_c.dir/all] Error 2
+make[2]: *** Waiting for unfinished jobs....
+[ 84%] Built target backend_cxx
+make[1]: *** [CMakeFiles/Makefile2:6065: c/CMakeFiles/aiwnios.dir/rule] Error 2
+make: *** [Makefile:1697: aiwnios] Error 2
+make: Leaving directory '/tmp/opencode/wasm-impl/build-wasm'

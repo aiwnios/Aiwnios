@@ -310,3 +310,36 @@ Constant-folding pitfalls (see DEVLOG.md "X64Opcodes.HC parse bottleneck"):
   `movabs` of libc `sqrt` into AOT code. `MIR_AIWN_DNEG` uses a scalar const
   load + register xorpd because MIR's legacy `xorpd m128` needs an aligned
   const pool that an AOT blob cannot guarantee.
+
+## WASM target (in progress)
+
+- Emscripten still selects `AIWN_BACKEND=MIR`; `AIWN_WASM` is a target marker,
+  never another backend enum. The WebAssembly emitter is vendored as
+  `vendor/mir/mir-gen-wasm.c` and is dispatched by `mir-gen.cc` on wasm32.
+- `-sMEMORY64=1` is mandatory for the 64-bit HolyC ABI. Generated modules use
+  i64 linear-memory addresses. Full Emscripten modules also import table64,
+  so table operations and `call_indirect` use i64 indices; standalone probes
+  retain i32 tables. Do not re-add pointer truncation or a 4-GiB shortcut.
+- Browser tests run under Xvfb `:99` only. `WASM_IMPLEMENTATION.md` records
+  exact commands/evidence; `WASM_FEATURES.md` is the feature/support matrix.
+  Debugger/`Yield()` support is required. W^X is not a WASM design goal.
+- `MIR_AIWN_THROW(state,code)` uses `try_table`/`catch_ref` with an exnref and
+  debugger snapshot payload. The three `MIR_AIWN_MEM*_SMALL` operations use
+  v128 chunks and exact scalar tails; memcpy must retain overlap-safe order.
+- `MIR_AIWN_YIELD(state)` saves/restores dispatch pc and all MIR locals through
+  the memory[32] `WasmState` slot. Shared-memory emission is selected with
+  `MIR_WASM_EMIT_SHARED_MEMORY`; the Worker/SAB two-task scheduler is proven.
+- Emscripten Clang has no `-fpermissive`: wasm compiles the same MIR sources
+  as C (`AIWN_MIR_C_ONLY`) with native HTABs and the full level-2 legacy
+  mid-end; native C++ MIR/egraph is unchanged. Emission happens after that
+  mid-end. `AIWN_CLEAR_CACHE` is a no-op only on wasm, not on native targets.
+- `MIR_AIWN_SETJMP`/`LONGJMP` provide return-twice continuations; the 33-word
+  C debugger snapshot is byte-compatible with `WasmState`, and CTask's saved
+  context starts at byte 280. Full-runtime allocas import and restore
+  Emscripten's `__stack_pointer`; never use low linear memory as a frame heap.
+- Generated calls use a uniform `(i64 x16) -> i64` ABI; host C imports with
+  immediate table indices use `Module.aiwnFfiCall`. The full runtime links and
+  `-b` reaches `StrPrint.HC`/`Job.HC`, but currently traps in MIR level-2's
+  `destroy_loop_tree`. Standalone SetJmp/LongJmp, memory64, EH, SIMD and Yield
+  tests pass in both browsers. Statement debug polls, deep parent-frame
+  unwinding and a real `CBpt` session remain open; no ABC or debugger stubs.

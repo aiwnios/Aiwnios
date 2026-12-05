@@ -492,7 +492,27 @@ U0 AiwnAddrImportFinish(CCmpCtrl *cc,CIRNode *n) {
     fn=h;
     if((fn->flags&(1<<Cf_EXTERN))||(cc->flags&CCF_AOT_COMPILE))
       goto mk_reloc;
+#ifdef TARGET_WASM
+    if(!StrCmp(h->str,"AIWNIOS_SetJmp") ||
+       !StrCmp(h->str,"AIWNIOS_LongJmp") ||
+       !StrCmp(h->str,"TaskContextSetRIP"))
+      goto mk_reloc;
+#endif
     addr=fn->exe_addr;
+  } else if(h->type&HTT_EXPORT_SYS_SYM) {
+    //AIWN: a resolved image export already holds its final address (a WASM
+    //table index in RUN mode).  Ordinary identifier expressions use it
+    //directly; string statements must do the same.  A named reloc slot here
+    //would be an import created after image load, which nothing resolves.
+    //Keep AOT and unresolved exports on the by-name relocation path.
+    if(!(cc->flags&CCF_AOT_COMPILE) && !(h->type&HTF_UNRESOLVED) &&
+       h(CHashExport*)->val) {
+      addr=h(CHashExport*)->val;
+      n->type=IC_IMM_I64;
+      n->imm_i64=addr;
+      return;
+    }
+    goto mk_reloc;
   } else if(!(h->type&HTF_RESOLVE))
     goto mk_reloc;
   else
@@ -1088,8 +1108,9 @@ U0 PrsMembers(CCmpCtrl *cc) {
       }
       Lex(cc);
       mlst=MemberFind(cc->cur_str,cls);
-      if(!mlst||ic_dim)
+      if(!mlst||ic_dim) {
         LexExcept(cc,"Invalid member at");
+      }
       off+=mlst->offset;
       cls=mlst->member_class;
       ic_dim=mlst->dim.next;
@@ -2164,6 +2185,9 @@ U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL)
   U8 *res=NULL;
   I64 size;
   CHashFun *old_fun;
+#ifdef TARGET_WASM
+  I64 old_flags;
+#endif
   Bool old_trace=LBtr(&cc->flags,CCf_PASS_TRACE_PRESENT);
   COCPush(cc);
   COCInit(cc);
@@ -2176,7 +2200,18 @@ U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL)
     }
     old_fun=cc->htc.fun; //Changed by nroot
     cc->htc.fun=NULL;
+#ifdef TARGET_WASM
+    /* The caller runs this expression in the build process (default argument
+       values, assembler immediates, LexExpression).  An AOT compile would
+       append it to the image bundle and return a bundle index that is not
+       callable here; compile it as JIT so the result is a live table index. */
+    old_flags=cc->flags;
+    cc->flags&=~CCF_AOT_COMPILE;
+#endif
     res=AiwniosCompile(cc);
+#ifdef TARGET_WASM
+    cc->flags=old_flags;
+#endif
     cc->htc.fun=old_fun;
     if(_type) *_type=AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next])->raw_type; 
   } else
@@ -2211,7 +2246,9 @@ I64 LexExpressionI64(CCmpCtrl *cc)
   }
   if (machine_code) {
     res=(*machine_code)();
-    Free(machine_code);
+#ifndef TARGET_WASM
+    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
+#endif
     if (type==RT_F64)
       res=ToI64(res(F64));
   } else
@@ -2230,7 +2267,9 @@ F64 LexExpressionF64(CCmpCtrl *cc)
   }
   if (machine_code) {
     res=(*machine_code)();
-    Free(machine_code);
+#ifndef TARGET_WASM
+    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
+#endif
     if (type!=RT_F64)
       res(F64)=ToF64(res);
   } else
@@ -2247,7 +2286,9 @@ I64 LexExpression(CCmpCtrl *cc)
     return constant;
   if (machine_code) {
     res=(*machine_code)();
-    Free(machine_code);
+#ifndef TARGET_WASM
+    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
+#endif
   } else
     res=0;
   return res;

@@ -4,6 +4,7 @@
 #include "aiwn_mem.h"
 #include "aiwn_que.h"
 #include <setjmp.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,15 @@ void TaskInit(CTask *task, void *addr, int64_t stk_sz) {
   memset(task, 0, sizeof(CTask));
   task->heap = HeapCtrlInit(NULL, task, 0);
   task->code_heap = HeapCtrlInit(NULL, task, 1);
+#if defined(__EMSCRIPTEN__)
+  /* AIWN WASM: HolyC code reads CTask through its own class layout
+     (Src/KernelA.HH): code_heap at 32 and data_heap at 40.  The C mirror in
+     c/aiwn_mem.h has a different layout (and no data_heap), so publish the
+     two heaps at the class offsets as well.  Everything the image allocates
+     through HolyC MAlloc() uses data_heap. */
+  *(CHeapCtrl **)((char *)task + 32) = task->code_heap;
+  *(CHeapCtrl **)((char *)task + 40) = task->heap;
+#endif
   task->except = A_MALLOC(sizeof(CQue), task);
   task->stack = A_MALLOC(stk_sz, task);
   QueInit(task->except);

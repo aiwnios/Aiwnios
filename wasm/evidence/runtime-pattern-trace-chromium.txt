@@ -1,0 +1,91 @@
+[3060878:3060878:1201/092725.286379:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3060878:3060878:1201/092725.287645:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3060846:3060846:1201/092725.301787:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3060953:3060953:1201/092725.367210:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3060953:3060953:1201/092725.368448:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3060846:3060846:1201/092725.377496:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3060846:3060846:1201/092725.377512:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3060972:3060972:1201/092725.380031:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3060972:3060972:1201/092725.381130:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3060846:3060846:1201/092725.384454:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3060982:3060982:1201/092725.388544:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3060982:3060982:1201/092725.389833:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3060992:3060992:1201/092725.396762:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3060846:3060846:1201/092727.355286:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092727.355867:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092727.504437:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092727.993830:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092727.994275:INFO:CONSOLE:18] "WARN Lex.HC:669:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092728.525712:INFO:CONSOLE:18] "WASM pattern failure fn=CirInsAfter insn=mov pattern='(' char=(", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092728.525838:INFO:CONSOLE:23] "Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (23)
+[3060846:3060846:1201/092728.525868:INFO:CONSOLE:18] "Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3060846:3060846:1201/092728.528625:INFO:CONSOLE:30] "RuntimeError: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:508:9)
+    at ___assert_fail (http://127.0.0.1:8114/aiwnios.js:773:10)
+    at aiwnios.wasm.find_insn_pattern (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[1324]:0xa3c86)
+    at aiwnios.wasm.generate_func_code (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[1273]:0x93a30)
+    at aiwnios.wasm.MIR_gen (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[1272]:0x89f52)
+    at aiwnios.wasm.compile_impl (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[999]:0x4f506)
+    at aiwnios.wasm.CL_Compile (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[997]:0x45ac4)
+    at aiwnios.wasm.OptPassFinal (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[720]:0x1f60a)
+    at aiwnios.wasm.Compile (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[558]:0x11663)
+    at aiwnios.wasm.PrsDecl (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[603]:0x1b08b)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3060846:3060846:1201/092728.528723:INFO:CONSOLE:508] "Uncaught (in promise) RuntimeError: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p). Build with -sASSERTIONS for more info.", source: http://127.0.0.1:8114/aiwnios.js (508)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WARN Lex.HC:669:0 
+ERR: WASM pattern failure fn=CirInsAfter insn=mov pattern='(' char=(
+ABORT: Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p
+RESULT: FAIL
+ERR: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p)
+REJECT: RuntimeError: Aborted(Assertion failed: 0, at: /tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c,2256,pattern_match_p). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:508:9)
+    at ___assert_fail (http://127.0.0.1:8114/aiwnios.js:773:10)
+    at aiwnios.wasm.find_insn_pattern (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[1324]:0xa3c86)
+    at aiwnios.wasm.generate_func_code (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[1273]:0x93a30)
+    at aiwnios.wasm.MIR_gen (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[1272]:0x89f52)
+    at aiwnios.wasm.compile_impl (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[999]:0x4f506)
+    at aiwnios.wasm.CL_Compile (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[997]:0x45ac4)
+    at aiwnios.wasm.OptPassFinal (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[720]:0x1f60a)
+    at aiwnios.wasm.Compile (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[558]:0x11663)
+    at aiwnios.wasm.PrsDecl (wasm://wasm/aiwnios.wasm-09319ec6:wasm-function[603]:0x1b08b)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3060880:3060911:1201/092728.619602:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3060880:3060911:1201/092728.619662:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN MIR-WASM Worker + SAB Yield scheduler</title>
+<pre id="out">starting...</pre>
+<script type="module">
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+try {
+  const bytes = decode('AGFzbQEAAAABKwVgAABgEH5+fn5+fn5+fn5+fn5+fn4BfmAEfn5+fgF+YAJ+fgBgAAN+fmkCTAMDZW52Bm1lbW9yeQIHAQEDZW52GV9faW5kaXJlY3RfZnVuY3Rpb25fdGFibGUBcAABA2VudhJfX2Fpd25fdGFibGVfaW5kZXgDfwADAwIBAA0DAQADBwsBB1dhc21BZGQAAAgBAQkFAQEAAQAKtQcCkwcEAX8KfgFpAXsgACEUIAEhFULAACkDACEaIBpQBEBCgIDAACEaQsAAIBo3AwALQiApAwAhFyAXUEUEQCAXKQMAQrGIscrl6dWkwQBRBEAgF0IIfCkDAKchECAQRUUEQCAXQhh8KQMAIRogF0IofCkDACEYQsAAIBg3AwAgF0LIAHwpAwAhFCAXQtAAfCkDACEVIBdCOHwpAwAhEiAXQsAAfCkDACETIBdCMHwpAwAhESAXQiB8KQMAIRkFIBdCGHwpAwAhGkLAACAaNwMACwsLAgQfQAEBAAACQANAIBBBAEYEQEIHIRJBASEQCyAQQQFGBEAgEkIFfCESQQIhEAsgEEECRgRAQgBCIHwpAwAhE0EDIRALIBBBA0YEQEIAIRJBBCEQCyAQQQRGBEAgEkIBfCESQQUhEAsgEEEFRgRAIBMhFyAXQrGIscrl6dWkwQA3AwAgF0IIfEIGNwMAIBdCEHwjAK03AwAgF0IgfEIANwMAIBdCGHwgGjcDACAXQih8QsAAKQMANwMAIBdCyAB8IBQ3AwAgF0LQAHwgFTcDACAXQjh8IBI3AwAgF0LAAHwgEzcDACAXQjB8IBE3AwBCxJiVypQLDwsgEEEGRgRAIBJCAXwhEkEHIRALIBBBB0YEQCATIRcgF0KxiLHK5enVpMEANwMAIBdCCHxCCDcDACAXQhB8IwCtNwMAIBdCIHxCADcDACAXQhh8IBo3AwAgF0IofELAACkDADcDACAXQsgAfCAUNwMAIBdC0AB8IBU3AwAgF0I4fCASNwMAIBdCwAB8IBM3AwAgF0IwfCARNwMAQsSYlcqUCw8LIBBBCEYEQCASQgF8IRJBCSEQCyAQQQlGBEAgEyEXIBdCsYixyuXp1aTBADcDACAXQgh8Qgo3AwAgF0IQfCMArTcDACAXQiB8QgA3AwAgF0IYfCAaNwMAIBdCKHxCwAApAwA3AwAgF0LIAHwgFDcDACAXQtAAfCAVNwMAIBdCOHwgEjcDACAXQsAAfCATNwMAIBdCMHwgETcDAELEmJXKlAsPCyAQQQpGBEAgEkIBfCESQQshEAsgEEELRgRAIBIhFkEMIRALIBBBDEkEQAwBCwsLQsAAIBo3AwBCICkDACEXIBdQRQRAIBcpAwBCsYixyuXp1aTBAFEEQCAXQgA3AwALCyAWDwsACyEbIRghF0IIIBc3AwBCECAYNwMAIBcgGHwgG9GtfAseAQF/0HBBAfwPACEAIABBAEEB/AwAAEIAIAA2AgAL');
+  const host = decode('AGFzbQEAAAAFBAEHAQEHCgEGbWVtb3J5AgA=');
+  const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+  const flags = new Int32Array(new SharedArrayBuffer(16));
+  log('crossOriginIsolated: ' + crossOriginIsolated);
+  log('shared memory64 bytes: ' + memory.buffer.byteLength);
+  log('generated module bytes: ' + bytes.length);
+  const worker = new Worker('yield_worker.js');
+  const result = await new Promise(resolve => {
+    worker.onmessage = event => resolve(event.data);
+    worker.onerror = event => resolve({ok: false, error: event.message});
+    worker.postMessage({bytes, memory, flags});
+  });
+  worker.terminate();
+  log('WebAssembly.validate: ' + result.valid);
+  log('Yield sequence: ' + (result.results || []).join(' '));
+  log('task invocation counts: ' + (result.counts || []).join(','));
+  log('completed-state magic cleared: ' + result.magicCleared);
+  if (result.error) log('EXCEPTION: ' + result.error);
+  log('RESULT: ' + (result.ok && crossOriginIsolated ? 'OK' : 'FAIL'));
+} catch (error) {
+  log('EXCEPTION: ' + error);
+  log('RESULT: FAIL');
+}
+</script>

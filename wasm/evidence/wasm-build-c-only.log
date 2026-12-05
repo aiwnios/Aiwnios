@@ -1,0 +1,72 @@
+emmake: "make -C build-wasm-next aiwnios -j8" in "/tmp/opencode/wasm-impl"
+make: Entering directory '/tmp/opencode/wasm-impl/build-wasm-next'
+[  1%] Built target absl_source_location
+[  1%] Built target absl_spinlock_wait
+[  1%] Built target absl_log_severity
+[ 11%] Built target argtable3
+[ 11%] Built target absl_utf8_for_code_point
+[ 11%] Built target absl_raw_logging_internal
+[ 13%] Built target absl_civil_time
+[ 29%] Built target absl_time_zone
+[ 29%] Built target isocline
+[ 31%] Built target mimalloc_override
+[ 33%] Built target absl_city
+[ 37%] Built target absl_debugging_internal
+[ 39%] Built target absl_throw_delegate
+[ 43%] Built target absl_base
+[ 45%] Built target absl_hash
+[ 47%] Built target absl_tracing_internal
+[ 47%] Built target absl_decode_rust_punycode
+[ 47%] Built target absl_malloc_internal
+[ 47%] Built target absl_int128
+[ 49%] Built target absl_strings_internal
+[ 49%] Built target absl_demangle_rust
+[ 50%] Built target absl_stacktrace
+[ 50%] Built target absl_graphcycles_internal
+[ 52%] Built target absl_demangle_internal
+[ 62%] Built target absl_strings
+[ 64%] Built target absl_symbolize
+[ 68%] Built target absl_time
+[ 70%] Built target absl_kernel_timeout_internal
+[ 78%] Built target absl_synchronization
+[ 80%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Building C object c/CMakeFiles/backend_c.dir/__/vendor/mir/mir-gen.cc.o
+[ 82%] Built target backend_cxx
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:118:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:57:58: warning: '/*' within block comment [-Wcomment]
+   57 |    function.  Both functions return a count and set *offs/*vals (resp.
+      |                                                          ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:58:9: warning: '/*' within block comment [-Wcomment]
+   58 |    *offs/*names) to malloc'd arrays that the caller must free().  Offsets are
+      |         ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:70:36: warning: '/*' within block comment [-Wcomment]
+   70 |    Returns a count and sets *tokens/*offs to malloc'd arrays that the caller
+      |                                    ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:100:46: warning: '/*' within block comment [-Wcomment]
+  100 |    function.  Returns a count and sets *lines/*offs to malloc'd arrays that
+      |                                              ^
+4 warnings generated.
+[ 84%] Linking CXX static library libbackend_c.a
+[ 86%] Built target backend_c
+[ 86%] Building C object c/CMakeFiles/aiwnios.dir/cir.c.o
+[ 88%] Building C object c/CMakeFiles/aiwnios.dir/cque.c.o
+[ 88%] Building C object c/CMakeFiles/aiwnios.dir/dbg.c.o
+[ 88%] Building C object c/CMakeFiles/aiwnios.dir/except.c.o
+[ 88%] Building C object c/CMakeFiles/aiwnios.dir/bungis.c.o
+[ 90%] Building C object c/CMakeFiles/aiwnios.dir/ffi_gen.c.o
+[ 90%] Building C object c/CMakeFiles/aiwnios.dir/direct_handoff.c.o
+[ 90%] Building C object c/CMakeFiles/aiwnios.dir/fs.c.o
+/tmp/opencode/wasm-impl/c/dbg.c:22:25: error: call to undeclared function 'AiwnBCDbgCurContext'; ISO C99 and later do not support implicit function declarations [-Wimplicit-function-declaration]
+   22 |   memcpy(write_regs_to, AiwnBCDbgCurContext(), sizeof(ABCFrame));
+      |                         ^
+/tmp/opencode/wasm-impl/c/dbg.c:22:55: error: use of undeclared identifier 'ABCFrame'
+   22 |   memcpy(write_regs_to, AiwnBCDbgCurContext(), sizeof(ABCFrame));
+      |                                                       ^~~~~~~~
+2 errors generated.
+make[3]: *** [c/CMakeFiles/aiwnios.dir/build.make:125: c/CMakeFiles/aiwnios.dir/dbg.c.o] Error 1
+make[3]: *** Waiting for unfinished jobs....
+make[2]: *** [CMakeFiles/Makefile2:6058: c/CMakeFiles/aiwnios.dir/all] Error 2
+make[1]: *** [CMakeFiles/Makefile2:6065: c/CMakeFiles/aiwnios.dir/rule] Error 2
+make: *** [Makefile:1697: aiwnios] Error 2
+make: Leaving directory '/tmp/opencode/wasm-impl/build-wasm-next'

@@ -1,0 +1,71 @@
+[2785014:2785014:1130/120814.156841:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[2784902:2784902:1130/120814.184715:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[2784902:2784902:1130/120814.278616:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[2784902:2784902:1130/120814.278642:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[2784902:2784902:1130/120814.290465:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[2784902:2784902:1130/120814.423950:INFO:CONSOLE:6] "generated module bytes: 343", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424005:INFO:CONSOLE:6] "WebAssembly.validate: true", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424022:INFO:CONSOLE:6] "memory bytes: 4295032832", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424041:INFO:CONSOLE:6] "table length before: 1", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424058:INFO:CONSOLE:6] "table length after: 2", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424091:INFO:CONSOLE:6] "patched table index: 1", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424107:INFO:CONSOLE:6] "high-address result: 0x1122334455667788", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424140:INFO:CONSOLE:6] "high-address memory: 0x1122334455667788", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424159:INFO:CONSOLE:6] "low-alias sentinel: 0x55aa55aa55aa55aa", source: http://127.0.0.1:8112/memory64.html (6)
+[2784902:2784902:1130/120814.424213:INFO:CONSOLE:6] "RESULT: OK", source: http://127.0.0.1:8112/memory64.html (6)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN MIR-WASM memory64 late-link harness</title>
+</head><body><pre id="out">starting...
+generated module bytes: 343
+WebAssembly.validate: true
+memory bytes: 4295032832
+table length before: 1
+table length after: 2
+patched table index: 1
+high-address result: 0x1122334455667788
+high-address memory: 0x1122334455667788
+low-alias sentinel: 0x55aa55aa55aa55aa
+RESULT: OK</pre>
+<script>
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+(() => {
+  try {
+    // Embedded bytes keep Firefox's --screenshot deterministic: it need not
+    // wait for a fetch.  Regenerate from memory64.wasm/memory64-high-host.wasm.
+    const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+    const u8 = decode('AGFzbQEAAAABGwVgAABgAAF+YAR+fn5+AX5gAn5+AGAAA35+aQIxAgNlbnYGbWVtb3J5AgQBA2VudhlfX2luZGlyZWN0X2Z1bmN0aW9uX3RhYmxlAXAAAQMDAgEADQMBAAMHCwEHV2FzbUFkZAAACAEBCQUBAQABAArbAQK5AQMBfwZ+AWkCBB9AAQEAAAJAA0AgAEEARgRAQgchAkEBIQALIABBAUYEQCACQgV8IQJBAiEACyAAQQJGBEBCkICAgBAhA0EDIQALIABBA0YEQCADQojvmavF6IyRETcDAEEEIQALIABBBEYEQCADKQMAIQJBBSEACyAAQQVGBEAgAiEEQQYhAAsgAEEGSQRADAELCwsgBA8LAAshByEGIQVCCCAFNwMAQhAgBjcDACAFIAZ8IAfRrXwLHgEBf9BwQQH8DwAhACAAQQBBAfwMAABCACAANgIACw==');
+    const host = decode('AGFzbQEAAAAFBQEEgYAEBwoBBm1lbW9yeQIA');
+    const hostInst = new WebAssembly.Instance(new WebAssembly.Module(host));
+    const memory = hostInst.exports.memory;
+    const table = new WebAssembly.Table({initial: 1, element: 'anyfunc'});
+    const low = new BigUint64Array(memory.buffer, 0x10, 1);
+    low[0] = 0x55aa55aa55aa55aan;
+    log('generated module bytes: ' + u8.length);
+    log('WebAssembly.validate: ' + WebAssembly.validate(u8));
+    log('memory bytes: ' + memory.buffer.byteLength);
+    const before = table.length;
+    const inst = new WebAssembly.Instance(new WebAssembly.Module(u8), {
+      env: {memory, __indirect_function_table: table}
+    });
+    const base = new Uint32Array(memory.buffer, 0, 1)[0];
+    const result = table.get(base)();
+    const lowAfter = low[0];
+    const highAfter = new BigUint64Array(memory.buffer, 0x100000010, 1)[0];
+    log('table length before: ' + before);
+    log('table length after: ' + table.length);
+    log('patched table index: ' + base);
+    log('high-address result: 0x' + result.toString(16));
+    log('high-address memory: 0x' + highAfter.toString(16));
+    log('low-alias sentinel: 0x' + lowAfter.toString(16));
+    const ok = WebAssembly.validate(u8) && table.length === before + 1 &&
+      result === 0x1122334455667788n && highAfter === 0x1122334455667788n &&
+      lowAfter === 0x55aa55aa55aa55aan;
+    log('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+  } catch (e) {
+    log('EXCEPTION: ' + e);
+    log('RESULT: FAIL');
+  }
+})();
+</script>
+</body></html>

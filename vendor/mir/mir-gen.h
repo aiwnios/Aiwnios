@@ -54,8 +54,8 @@ extern void MIR_gen_set_code_buffer_reserve (MIR_context_t ctx, MIR_code_reserve
 extern size_t MIR_gen_get_code_size (MIR_context_t ctx);
 
 /* AIWN: relocation/fixup site reporting for the most recently generated
-   function.  Both functions return a count and set *offs/*vals (resp.
-   *offs/*names) to malloc'd arrays that the caller must free().  Offsets are
+   function.  Both functions return a count and set *offs and *vals (resp.
+   *offs and *names) to malloc'd arrays that the caller must free().  Offsets are
    ABSOLUTE addresses in the generated code:
      - MIR_get_abs_imm_locs: every emitted absolute imm64 field; `vals[i]` is
        the final relocated 64-bit value stored there.
@@ -67,7 +67,7 @@ extern size_t MIR_get_abs_imm_locs (MIR_context_t ctx, size_t **offs, uint64_t *
 extern size_t MIR_get_call_sites (MIR_context_t ctx, size_t **offs, const char ***names);
 
 /* AIWN: every MIR_AIWN_BLOB_REF site of the most recently generated function.
-   Returns a count and sets *tokens/*offs to malloc'd arrays that the caller
+   Returns a count and sets *tokens and *offs to malloc'd arrays that the caller
    must free().  `offs[i]` is the absolute address of the disp32 field of the
    `lea` (one byte past the modrm); `tokens[i]` is the opaque token given to
    MIR_aiwn_blob_ref.  The embedder finalizes disp32 = item_addr - (site+4). */
@@ -97,7 +97,7 @@ extern void _MIR_aiwn_add_asm_relocs (MIR_context_t ctx, uint8_t *base,
                                       const MIR_aiwn_asm_reloc_t *rels, size_t n);
 
 /* AIWN: first code offset per source line for the most recently generated
-   function.  Returns a count and sets *lines/*offs to malloc'd arrays that
+   function.  Returns a count and sets *lines and *offs to malloc'd arrays that
    the caller must free().  Entries are ordered by increasing offset. */
 extern size_t MIR_gen_get_line_map (MIR_context_t ctx, size_t **lines, size_t **offs);
 

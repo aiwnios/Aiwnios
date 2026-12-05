@@ -1,0 +1,271 @@
+emmake: "make -C build-wasm aiwnios -j8" in "/tmp/opencode/wasm-impl"
+make: Entering directory '/tmp/opencode/wasm-impl/build-wasm'
+[  1%] Built target absl_spinlock_wait
+[  1%] Built target absl_source_location
+[  1%] Built target absl_utf8_for_code_point
+[  1%] Built target absl_log_severity
+[  1%] Built target absl_raw_logging_internal
+[ 11%] Built target argtable3
+[ 13%] Built target absl_civil_time
+[ 19%] Built target absl_time_zone
+[ 21%] Built target mimalloc_override
+[ 23%] Built target absl_city
+[ 33%] Built target absl_debugging_internal
+[ 37%] Built target isocline
+[ 39%] Built target absl_throw_delegate
+[ 43%] Built target absl_base
+[ 45%] Built target absl_hash
+[ 47%] Built target absl_tracing_internal
+[ 47%] Built target absl_decode_rust_punycode
+[ 47%] Built target absl_malloc_internal
+[ 47%] Built target absl_int128
+[ 49%] Built target absl_strings_internal
+[ 49%] Built target absl_demangle_rust
+[ 50%] Built target absl_stacktrace
+[ 50%] Built target absl_graphcycles_internal
+[ 52%] Built target absl_demangle_internal
+[ 62%] Built target absl_strings
+[ 64%] Built target absl_symbolize
+[ 68%] Built target absl_time
+[ 70%] Built target absl_kernel_timeout_internal
+[ 78%] Built target absl_synchronization
+[ 80%] Built target absl_hashtablez_sampler
+[ 82%] Built target absl_raw_hash_set
+[ 82%] Built target backend_cxx
+[ 84%] Building C object c/CMakeFiles/backend_c.dir/backend.c.o
+[ 84%] Building CXX object c/CMakeFiles/backend_c.dir/__/vendor/mir/mir.cc.o
+[ 84%] Building CXX object c/CMakeFiles/backend_c.dir/__/vendor/mir/mir-gen.cc.o
+In file included from /tmp/opencode/wasm-impl/c/backend.c:13:
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:57:58: warning: '/*' within block comment [-Wcomment]
+   57 |    function.  Both functions return a count and set *offs/*vals (resp.
+      |                                                          ^
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:58:9: warning: '/*' within block comment [-Wcomment]
+   58 |    *offs/*names) to malloc'd arrays that the caller must free().  Offsets are
+      |         ^
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:70:36: warning: '/*' within block comment [-Wcomment]
+   70 |    Returns a count and sets *tokens/*offs to malloc'd arrays that the caller
+      |                                    ^
+/tmp/opencode/wasm-impl/c/../vendor/mir/mir-gen.h:100:46: warning: '/*' within block comment [-Wcomment]
+  100 |    function.  Returns a count and sets *lines/*offs to malloc'd arrays that
+      |                                              ^
+/tmp/opencode/wasm-impl/c/backend.c:44:11: warning: 'AIWN_MAX_INT_REG_ARGS' macro redefined [-Wmacro-redefined]
+   44 | #  define AIWN_MAX_INT_REG_ARGS 6
+      |           ^
+/tmp/opencode/wasm-impl/c/aiwn_arch.h:70:11: note: previous definition is here
+   70 | #  define AIWN_MAX_INT_REG_ARGS 0
+      |           ^
+/tmp/opencode/wasm-impl/c/backend.c:45:11: warning: 'AIWN_MAX_FP_REG_ARGS' macro redefined [-Wmacro-redefined]
+   45 | #  define AIWN_MAX_FP_REG_ARGS  8
+      |           ^
+/tmp/opencode/wasm-impl/c/aiwn_arch.h:71:11: note: previous definition is here
+   71 | #  define AIWN_MAX_FP_REG_ARGS  0
+      |           ^
+/tmp/opencode/wasm-impl/c/backend.c:1942:14: error: llvm.clear_cache is not supported on wasm
+ 1942 | static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
+      |              ^
+/tmp/opencode/wasm-impl/c/backend.c:1540:13: error: llvm.clear_cache is not supported on wasm
+ 1540 | static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
+      |             ^
+/tmp/opencode/wasm-impl/c/backend.c:1540:13: error: llvm.clear_cache is not supported on wasm
+6 warnings and 3 errors generated.
+make[3]: *** [c/CMakeFiles/backend_c.dir/build.make:80: c/CMakeFiles/backend_c.dir/backend.c.o] Error 1
+make[3]: *** Waiting for unfinished jobs....
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:26:1: error: assigning to 'HTAB_MIR_inline_cand_t *' from incompatible type 'void *'
+   26 | DEF_HTAB (MIR_inline_cand_t);
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:116:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:57:58: warning: '/*' within block comment [-Wcomment]
+   57 |    function.  Both functions return a count and set *offs/*vals (resp.
+      |                                                          ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:58:9: warning: '/*' within block comment [-Wcomment]
+   58 |    *offs/*names) to malloc'd arrays that the caller must free().  Offsets are
+      |         ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:70:36: warning: '/*' within block comment [-Wcomment]
+   70 |    Returns a count and sets *tokens/*offs to malloc'd arrays that the caller
+      |                                    ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.h:100:46: warning: '/*' within block comment [-Wcomment]
+  100 |    function.  Returns a count and sets *lines/*offs to malloc'd arrays that
+      |                                              ^
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:34:1: error: assigning to 'HTAB_MIR_aiwn_raw_blob_t *' from incompatible type 'void *'
+   34 | DEF_HTAB (MIR_aiwn_raw_blob_t);
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:39:1: error: assigning to 'HTAB_MIR_item_t *' from incompatible type 'void *'
+   39 | DEF_HTAB (MIR_item_t);
+      | ^~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir.cc:146:
+/tmp/opencode/wasm-impl/vendor/mir/mir-reduce.h:292:23: error: cannot initialize a variable of type 'struct reduce_data *' with an rvalue of type 'void *'
+  292 |   struct reduce_data *data = MIR_malloc (alloc, sizeof (struct reduce_data));
+      |                       ^      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-reduce.h:350:23: error: cannot initialize a variable of type 'struct reduce_data *' with an rvalue of type 'void *'
+  350 |   struct reduce_data *data = MIR_malloc (alloc, sizeof (struct reduce_data));
+      |                       ^      ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:350:13: error: no matching function for call to '_MIR_builtin_func'
+  350 |           = _MIR_builtin_func (ctx, curr_func_item->module, "mir.arg_memcpy", memcpy);
+      |             ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'void *(void *__restrict, const void *__restrict, size_t)' (aka 'void *(void *__restrict, const void *__restrict, unsigned long)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:467:1: error: assigning to 'HTAB_string_t *' from incompatible type 'void *'
+  467 | DEF_HTAB (string_t);
+      | ^~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:600:25: error: no matching function for call to '_MIR_builtin_func'
+  600 |     *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2F, mir_ui2f);
+      |                         ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'float (uint64_t)' (aka 'float (unsigned long long)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:606:25: error: no matching function for call to '_MIR_builtin_func'
+  606 |     *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2D, mir_ui2d);
+      |                         ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'double (uint64_t)' (aka 'double (unsigned long long)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:612:25: error: no matching function for call to '_MIR_builtin_func'
+  612 |     *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2LD, mir_ui2ld);
+      |                         ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'long double (uint64_t)' (aka 'long double (unsigned long long)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:618:25: error: no matching function for call to '_MIR_builtin_func'
+  618 |     *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2I, mir_ld2i);
+      |                         ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'int64_t (long double)' (aka 'long long (long double)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:624:25: error: no matching function for call to '_MIR_builtin_func'
+  624 |     *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, VA_ARG, va_arg_builtin);
+      |                         ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'void *(void *, uint64_t)' (aka 'void *(void *, unsigned long long)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:631:9: error: no matching function for call to '_MIR_builtin_func'
+  631 |       = _MIR_builtin_func (ctx, curr_func_item->module, VA_BLOCK_ARG, va_block_arg_builtin);
+      |         ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.h:900:19: note: candidate function not viable: no known conversion from 'void (void *, void *, size_t, uint64_t)' (aka 'void (void *, void *, unsigned long, unsigned long long)') to 'void *' for 4th argument
+  900 | extern MIR_item_t _MIR_builtin_func (MIR_context_t ctx, MIR_module_t module, const char *name,
+      |                   ^
+  901 |                                      void *addr);
+      |                                      ~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:506:19: error: assigning to 'char *' from incompatible type 'void *'
+  506 |   if ((heap_str = MIR_malloc (ctx->alloc, str.len)) == NULL)
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:569:1: error: assigning to 'HTAB_size_t *' from incompatible type 'void *'
+  569 | DEF_HTAB (size_t);
+      | ^~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-htab.h:101:10: note: expanded from macro 'DEF_HTAB'
+  101 |     ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+      |          ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:584:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  584 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:591:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  591 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:598:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  598 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:605:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  605 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:612:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  612 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:619:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  619 |   func_regs_t func_regs = arg;
+      |               ^           ~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:629:35: error: assigning to 'func_regs_t' (aka 'struct func_regs *') from incompatible type 'void *'
+  629 |   if ((func_regs = func->internal = MIR_malloc (ctx->alloc, sizeof (struct func_regs))) == NULL)
+      |                    ~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:649:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  649 |   func_regs_t func_regs = func->internal;
+      |               ^           ~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:706:5: error: no matching function for call to 'bitmap_set_bit_p'
+  706 |     bitmap_set_bit_p (func_module->data, hr); /* hard regs used for globals */
+      |     ^~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-bitmap.h:81:19: note: candidate function not viable: cannot convert argument of incomplete type 'void *' to 'bitmap_t' (aka 'struct VARR_bitmap_el_t *') for 1st argument
+   81 | static inline int bitmap_set_bit_p (bitmap_t bm, size_t nb) {
+      |                   ^                 ~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:734:15: error: cannot initialize a variable of type 'func_regs_t' (aka 'struct func_regs *') with an lvalue of type 'void *'
+  734 |   func_regs_t func_regs = func->internal;
+      |               ^           ~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir.cc:913:14: error: assigning to 'MIR_context_t' (aka 'struct MIR_context *') from incompatible type 'void *'
+  913 |   if ((ctx = MIR_malloc (alloc, sizeof (struct MIR_context))) == NULL)
+      |              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+In file included from /tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:493:
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:3929:12: error: cannot initialize a variable of type 'uint8_t *' (aka 'unsigned char *') with an rvalue of type 'void *'
+ 3929 |   uint8_t *exec_base = aiwn_publish_code_ptr (base);
+      |            ^           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:3968:12: error: cannot initialize a variable of type 'uint8_t *' (aka 'unsigned char *') with an rvalue of type 'void *'
+ 3968 |   uint8_t *exec_base = aiwn_publish_code_ptr (base);
+      |            ^           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:4016:39: error: cannot initialize a variable of type 'uint8_t *' (aka 'unsigned char *') with an lvalue of type 'void *'
+ 4016 |     uint8_t *addr_loc, *addr_before, *addr = ref_func->machine_code;
+      |                                       ^      ~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:4113:62: error: arithmetic on a pointer to void
+ 4113 |     (int64_t) addr - (int64_t) (aiwn_publish_code_ptr (base) + lr->next_insn_disp);
+      |                                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~ ^
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:4126:12: error: cannot initialize a variable of type 'uint8_t *' (aka 'unsigned char *') with an rvalue of type 'void *'
+ 4126 |   uint8_t *exec_base = aiwn_publish_code_ptr (base);
+      |            ^           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen-x86_64.c:4181:25: error: assigning to 'struct target_ctx *' from incompatible type 'void *'
+ 4181 |   gen_ctx->target_ctx = gen_malloc (gen_ctx, sizeof (struct target_ctx));
+      |                         ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:689:12: error: cannot initialize return object of type 'dead_var_t' (aka 'struct dead_var *') with an rvalue of type 'void *'
+  689 |     return gen_malloc (gen_ctx, sizeof (struct dead_var));
+      |            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:769:26: error: assigning to 'insn_data_t' (aka 'struct insn_data *') from incompatible type 'void *'
+  769 |   insn_data = insn->data = gen_malloc (gen_ctx, sizeof (struct insn_data));
+      |               ~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:779:15: error: cannot initialize a variable of type 'insn_data_t' (aka 'struct insn_data *') with an lvalue of type 'void *'
+  779 |   insn_data_t insn_data = insn->data;
+      |               ^           ~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:788:13: error: cannot initialize a variable of type 'bb_insn_t' (aka 'struct bb_insn *') with an rvalue of type 'void *'
+  788 |   bb_insn_t bb_insn = gen_malloc (gen_ctx, sizeof (struct bb_insn));
+      |             ^         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:845:44: error: assigning to 'bb_insn_t' (aka 'struct bb_insn *') from incompatible type 'void *'
+  845 |   if (before != NULL && (bb_insn = before->data)->bb == bb) {
+      |                                    ~~~~~~~~^~~~
+/tmp/opencode/wasm-impl/vendor/mir/mir-gen.cc:853:22: error: assigning to 'bb_insn_t' (aka 'struct bb_insn *') from incompatible type 'void *'
+  853 |     bb_insn = after->data;
+      |               ~~~~~~~^~~~
+fatal error: too many errors emitted, stopping now [-ferror-limit=]
+20 errors generated.
+make[3]: *** [c/CMakeFiles/backend_c.dir/build.make:95: c/CMakeFiles/backend_c.dir/__/vendor/mir/mir.cc.o] Error 1
+4 warnings and 20 errors generated.
+make[3]: *** [c/CMakeFiles/backend_c.dir/build.make:110: c/CMakeFiles/backend_c.dir/__/vendor/mir/mir-gen.cc.o] Error 1
+make[2]: *** [CMakeFiles/Makefile2:6117: c/CMakeFiles/backend_c.dir/all] Error 2
+make[1]: *** [CMakeFiles/Makefile2:6065: c/CMakeFiles/aiwnios.dir/rule] Error 2
+make: *** [Makefile:1697: aiwnios] Error 2
+make: Leaving directory '/tmp/opencode/wasm-impl/build-wasm'

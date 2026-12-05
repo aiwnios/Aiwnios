@@ -1,0 +1,86 @@
+[3041645:3041645:1201/072212.901552:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3041645:3041645:1201/072212.902986:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3041614:3041614:1201/072212.918619:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3041720:3041720:1201/072212.983871:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3041720:3041720:1201/072212.985097:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3041614:3041614:1201/072212.994540:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3041614:3041614:1201/072212.994566:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3041742:3041742:1201/072212.997095:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3041742:3041742:1201/072212.998448:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3041614:3041614:1201/072213.004240:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3041752:3041752:1201/072213.007838:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3041752:3041752:1201/072213.009030:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3041762:3041762:1201/072213.015548:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3041614:3041614:1201/072214.965177:INFO:CONSOLE:18] "WARN StrPrint.HC:141:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3041614:3041614:1201/072214.965677:INFO:CONSOLE:18] "WARN StrPrint.HC:142:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3041614:3041614:1201/072215.124449:INFO:CONSOLE:18] "WARN:Job.HC:96:0 ", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3041614:3041614:1201/072215.514979:INFO:CONSOLE:18] "MIR-wasm: bad loop bb root=0 bb=0xffffffffffffffff entry=0 parent=0 heap=1087111168", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3041614:3041614:1201/072215.515117:INFO:CONSOLE:18] "Aborted()", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[3041614:3041614:1201/072215.516910:INFO:CONSOLE:30] "RuntimeError: Aborted(). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:356:9)
+    at __abort_js (http://127.0.0.1:8114/aiwnios.js:5479:7)
+    at aiwnios.wasm.abort (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2850]:0x151396)
+    at aiwnios.wasm.destroy_loop_tree (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1317]:0xa27cf)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1271]:0x9521a)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1270]:0x89e61)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[998]:0x4f4ad)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[996]:0x45a6b)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[719]:0x1f562)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115d8)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3041614:3041614:1201/072215.516958:INFO:CONSOLE:356] "Uncaught (in promise) RuntimeError: Aborted(). Build with -sASSERTIONS for more info.", source: http://127.0.0.1:8114/aiwnios.js (356)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: WARN StrPrint.HC:141:0 
+ERR: WARN StrPrint.HC:142:0 
+ERR: WARN:Job.HC:96:0 
+ERR: MIR-wasm: bad loop bb root=0 bb=0xffffffffffffffff entry=0 parent=0 heap=1087111168
+ABORT: 
+RESULT: FAIL
+ERR: Aborted()
+REJECT: RuntimeError: Aborted(). Build with -sASSERTIONS for more info.
+    at abort (http://127.0.0.1:8114/aiwnios.js:356:9)
+    at __abort_js (http://127.0.0.1:8114/aiwnios.js:5479:7)
+    at aiwnios.wasm.abort (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[2850]:0x151396)
+    at aiwnios.wasm.destroy_loop_tree (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1317]:0xa27cf)
+    at aiwnios.wasm.generate_func_code (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1271]:0x9521a)
+    at aiwnios.wasm.MIR_gen (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1270]:0x89e61)
+    at aiwnios.wasm.compile_impl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[998]:0x4f4ad)
+    at aiwnios.wasm.CL_Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[996]:0x45a6b)
+    at aiwnios.wasm.OptPassFinal (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[719]:0x1f562)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x115d8)
+RESULT: FAIL</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+  document.getElementById('out').textContent += '\nRESULT: FAIL';
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3041647:3041677:1201/072215.595165:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3041647:3041677:1201/072215.595232:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

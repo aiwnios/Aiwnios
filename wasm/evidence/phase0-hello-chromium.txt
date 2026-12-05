@@ -1,0 +1,1 @@
+[2731811:2731811:1130/060318.495535:INFO:CONSOLE:1] "hello-wasm: AIWN_BACKEND=WASM scaffold OK", source: http://127.0.0.1:8110/aiwn_wasm_hello.html (1)

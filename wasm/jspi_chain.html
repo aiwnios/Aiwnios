@@ -1,0 +1,72 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>JSPI cross-instance chain probe</title></head>
+<body>
+<pre id="out">running</pre>
+<script>
+const log = [];
+function say(s) { log.push(s); document.getElementById('out').textContent = log.join('\n'); }
+
+async function main() {
+  const hasSuspending = typeof WebAssembly.Suspending === 'function';
+  const hasPromising = typeof WebAssembly.promising === 'function';
+  say('WebAssembly.Suspending: ' + hasSuspending);
+  say('WebAssembly.promising: ' + hasPromising);
+  if (!hasSuspending || !hasPromising) { say('RESULT: FAIL (no JSPI)'); return; }
+
+  const [aBytes, bBytes] = await Promise.all([
+    fetch('jspi_chain_a.wasm').then(r => r.arrayBuffer()),
+    fetch('jspi_chain_b.wasm').then(r => r.arrayBuffer()),
+  ]);
+
+  // Each started chain parks its resume callback; resolving it continues the
+  // WHOLE stack (module B activation + module A activation) exactly where it
+  // stopped.  Two chains pending at once == two live wasm stacks, which is
+  // what a HolyC CTask needs.
+  const pending = [];
+  const suspendImport = new WebAssembly.Suspending(
+    (tag) => new Promise(resolve => { pending.push({tag, resolve}); }));
+
+  const B = (await WebAssembly.instantiate(bBytes,
+      {env: {suspend: suspendImport}})).instance;
+  const Br = WebAssembly.promising(B.exports.run);
+
+  const A = (await WebAssembly.instantiate(aBytes,
+      {env: {callB: new WebAssembly.Suspending(async (x) => await Br(x))}})).instance;
+  const Ar = WebAssembly.promising(A.exports.run);
+
+  // Start two independent stacks.  Neither has finished yet.
+  const p1 = Ar(1n);
+  const p2 = Ar(2n);
+  await new Promise(r => setTimeout(r, 50));
+  say('pending suspensions: ' + pending.length + ' (expect 2)');
+  say('A entered=' + A.exports.entered.value + ' resumed=' + A.exports.resumed.value +
+      ' B entered=' + B.exports.bEntered.value + ' (expect 2/0/2)');
+
+  // Resume in reverse order with different values to prove the stacks are
+  // independent and that each A local/marker survived its own suspension.
+  const second = pending.pop();
+  const first = pending.pop();
+  say('resume order: first tag=' + first.tag + ' value=100, second tag=' +
+      second.tag + ' value=200');
+  first.resolve(100n);
+  second.resolve(200n);
+  const r1 = await p1;
+  const r2 = await p2;
+  const expect1 = 1n * 10n + (3n + 100n) + 4321n; // 4434
+  const expect2 = 2n * 10n + (3n + 200n) + 4321n; // 4444
+  say('chain1 result=' + r1 + ' expect=' + expect1);
+  say('chain2 result=' + r2 + ' expect=' + expect2);
+  say('A entered=' + A.exports.entered.value + ' resumed=' + A.exports.resumed.value +
+      ' B entered=' + B.exports.bEntered.value + ' (expect 2/2/2)');
+  say('mem[0]=' + new BigInt64Array(A.exports.mem.buffer)[0] + ' (expect 4321)');
+  const ok = Number(r1) === Number(expect1) && Number(r2) === Number(expect2) &&
+             A.exports.resumed.value === 2n && B.exports.bEntered.value === 2n &&
+             new BigInt64Array(A.exports.mem.buffer)[0] === 4321n;
+  say('RESULT: ' + (ok ? 'OK' : 'FAIL'));
+}
+
+main().catch(e => { say('EXCEPTION: ' + (e && e.stack ? e.stack : e)); say('RESULT: FAIL'); });
+</script>
+</body>
+</html>

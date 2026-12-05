@@ -3,6 +3,7 @@
 // AIWN_ARCH_* macros into c/generated.h; nothing here re-detects the host via
 // __aarch64__ except a consistency assertion.  Rust has the mirror in
 // cranelift_backend/src/arch.rs, MIR has the mirror in vendor/mir/mir-*.h.
+#include <stddef.h>
 #include "generated.h"
 
 // AIWN: target OS capabilities.  AIWN_OS_* come from c/generated.h (CMake's
@@ -54,6 +55,24 @@
 #  define AIWN_VARARG_AAPCS64   1
 #  define AIWN_TLS_FS_OFF       0
 #  define AIWN_TLS_GS_OFF       8
+#elif AIWN_ARCH_WASM
+#  if !defined(__wasm__) && !defined(__wasm32__) && !defined(__EMSCRIPTEN__)
+#    error "generated.h says wasm32 but the compiler targets another arch"
+#  endif
+#  define AIWN_ARCH_NAME "wasm32"
+// WASM has no physical GPRs to pin, no segment-based TLS and no code/data
+// dual mapping.  Explicit `reg Rn` is rejected by aiwn_regvar_valid(); Fs/Gs
+// go through imported accessor functions returning offsets in linear memory.
+// W^X stays scoped to the three native targets via AIWN_CAP_DUAL_CODE_MAP
+// above (which is AIWN_OS_BSD_WX, hence 0 here) -- it is not a wasm concern.
+#  define AIWN_PINNED_GPR      0
+#  define AIWN_MAX_REG_VAR     0
+#  define AIWN_MAX_INT_REG_ARGS 0
+#  define AIWN_MAX_FP_REG_ARGS  0
+#  define AIWN_VARARG_SYSV_AH   0
+#  define AIWN_VARARG_AAPCS64   0
+#  define AIWN_TLS_FS_OFF       0
+#  define AIWN_TLS_GS_OFF       0
 #else
 #  error "unsupported AIWN architecture"
 #endif
@@ -69,6 +88,14 @@
 #define AIWN_CAP_DEREF_VIA_LOAD     AIWN_ARCH_AARCH64  // GLOBAL value needs ldr
 #define AIWN_CAP_RAW_NOP_AARCH64    AIWN_ARCH_AARCH64  // mov w0,#0; ret stub
 
+// WebAssembly modules are compiled/instantiated by the engine; there is no
+// host instruction cache to flush and Clang rejects llvm.clear_cache on wasm.
+#if AIWN_ARCH_WASM
+#  define AIWN_CLEAR_CACHE(start, end) ((void) (start), (void) (end))
+#else
+#  define AIWN_CLEAR_CACHE(start, end) __builtin___clear_cache ((start), (end))
+#endif
+
 #define AIWN_PINNED_R15_ID (-1001)
 #define AIWN_REGVAR_BASE   (-2000)
 
@@ -76,11 +103,15 @@
 // on aarch64: writing it would move the TLS pointer into a compiler-visible
 // register and corrupt every subsequent Fs/Gs access.
 static inline int aiwn_regvar_valid(int n) {
+#if AIWN_ARCH_WASM
+  return 0; // no physical registers in WebAssembly
+#else
   return n >= 0 && n <= AIWN_MAX_REG_VAR
-#if AIWN_ARCH_AARCH64
+#  if AIWN_ARCH_AARCH64
          && n != 28
-#endif
+#  endif
       ;
+#endif
 }
 
 // MIR's hard-register names (see vendor/mir/mir-x86_64.h and
@@ -93,6 +124,10 @@ static const char *const aiwn_hard_ireg_names[16] = {
 static const char *const aiwn_hard_freg_names[16] = {
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
     "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"};
+#elif AIWN_ARCH_WASM
+// Placeholders only: the WASM emitter rejects every use of a physical reg.
+static const char *const aiwn_hard_ireg_names[1] = {NULL};
+static const char *const aiwn_hard_freg_names[1] = {NULL};
 #else
 static const char *const aiwn_hard_ireg_names[31] = {
     "r0",  "r1",  "r2",  "r3",  "r4",  "r5",  "r6",  "r7",

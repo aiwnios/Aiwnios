@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aiwnios</title>
+</head>
+<body>
+<canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out" role="status">Loading Aiwnios…</pre>
+<script src="features_data.js"></script>
+<script>
+const output = document.getElementById('out');
+
+function missingFeatures() {
+  const missing = [];
+  if (!crossOriginIsolated)
+    missing.push('cross-origin isolation (COOP/COEP)');
+  if (typeof SharedArrayBuffer !== 'function')
+    missing.push('SharedArrayBuffer');
+  if (typeof WebAssembly === 'undefined') {
+    missing.push('WebAssembly');
+    return missing;
+  }
+  if (typeof WebAssembly.Suspending !== 'function' ||
+      typeof WebAssembly.promising !== 'function')
+    missing.push('JSPI');
+  for (const feature of ['memory64', 'multi_memory', 'threads', 'exceptions_exnref',
+                         'simd128', 'relaxed_simd', 'tail_call']) {
+    const bytes = Uint8Array.from(atob(FEATURE_WASM[feature]), c => c.charCodeAt(0));
+    if (!WebAssembly.validate(bytes)) missing.push(feature.replaceAll('_', ' '));
+  }
+  return missing;
+}
+
+async function readFile(name) {
+  const response = await fetch('../' + name);
+  if (!response.ok) throw new Error(name + ' returned HTTP ' + response.status);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+async function gunzipBytes(bytes) {
+  const ds = new DecompressionStream('gzip');
+  const stream = new Blob([bytes]).stream().pipeThrough(ds);
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function readMaybeGzip(name) {
+  const gz = await fetch('../' + name + '.gz');
+  if (gz.ok) return gunzipBytes(new Uint8Array(await gz.arrayBuffer()));
+  return readFile(name);
+}
+
+function unpackAssets(FS, raw) {
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (raw.byteLength < 8 || dv.getUint32(0, true) !== 0x4b415041)
+    throw new Error('Invalid assets.pack archive');
+  const count = dv.getUint32(4, true);
+  const td = new TextDecoder();
+  const dirs = new Set(['/']);
+  let at = 8;
+  for (let i = 0; i < count; i++) {
+    const plen = dv.getUint16(at, true); at += 2;
+    const vpath = td.decode(raw.subarray(at, at + plen)); at += plen;
+    const dlen = dv.getUint32(at, true); at += 4;
+    const data = raw.subarray(at, at + dlen); at += dlen;
+    const slash = vpath.lastIndexOf('/');
+    if (slash > 0) {
+      let cur = '';
+      for (const seg of vpath.slice(1, slash).split('/')) {
+        cur += '/' + seg;
+        if (!dirs.has(cur)) {
+          try { FS.mkdir(cur); } catch (_) {}
+          dirs.add(cur);
+        }
+      }
+    }
+    FS.writeFile(vpath, data);
+  }
+}
+
+function reportError(error) {
+  output.textContent += '\n' + error;
+  console.error(error);
+}
+
+async function runUrlCommand(command) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (Module.ccall('AiwnWasmRunText', 'number', ['string'], [command])) return;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+  throw new Error('The Aiwnios command line did not become ready');
+}
+
+var Module;
+async function start() {
+  const missing = missingFeatures();
+  if (missing.length) throw new Error('Aiwnios requires ' + missing.join(', '));
+  const [image, debug, assetsRaw] = await Promise.all([
+    readMaybeGzip('HCRT2.BIN'),
+    readFile('HCRT2.DBG.Z'),
+    readMaybeGzip('assets.pack').catch(() => null),
+  ]);
+  if (image.byteLength < 32 || new DataView(image.buffer, image.byteOffset, image.byteLength).getUint32(4, true) !== 0x4d534157)
+    throw new Error('HCRT2.BIN is not a WebAssembly HCRT image');
+  Module = {
+    arguments: [],
+    canvas: document.getElementById('canvas'),
+    print: (...args) => { output.textContent += '\n' + args.join(' '); },
+    printErr: (...args) => reportError(args.join(' ')),
+    preRun: [function() {
+      if (assetsRaw) unpackAssets(Module.FS, assetsRaw);
+      Module.FS.writeFile('/HCRT2.BIN', image, {canOwn: true});
+      Module.FS.writeFile('/HCRT2.DBG.Z', debug, {canOwn: true});
+      output.textContent = 'HCRT2.BIN=' + image.length + ' bytes';
+    }],
+    onRuntimeInitialized: function() {
+      const command = new URLSearchParams(location.search).get('c');
+      if (command) setTimeout(() => runUrlCommand(command).catch(reportError), 0);
+    },
+    onAbort: reportError,
+  };
+  const script = document.createElement('script');
+  script.src = '../aiwnios.js';
+  script.onerror = () => reportError('Could not load aiwnios.js');
+  document.body.appendChild(script);
+}
+start().catch(error => {
+  output.textContent = '';
+  reportError(error);
+});
+</script>
+</body>
+</html>

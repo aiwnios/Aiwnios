@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN MIR-WASM return-twice SetJmp/LongJmp</title>
+<pre id="out">starting...</pre>
+<script type="module">
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+const decode = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+try {
+  const bytes = decode('AGFzbQEAAAABKwVgAABgEH5+fn5+fn5+fn5+fn5+fn4BfmAEfn5+fgF+YAJ+fgBgAAN+fmkCTAMDZW52Bm1lbW9yeQIHAQEDZW52GV9faW5kaXJlY3RfZnVuY3Rpb25fdGFibGUBcAABA2VudhJfX2Fpd25fdGFibGVfaW5kZXgDfwADAwIBAA0DAQADBwsBB1dhc21BZGQAAAgBAQkFAQEAAQAKtQcCkwcEAX8MfgFpAXsgACEWIAEhF0LAACkDACEcIBxQBEBCgIDAACEcQsAAIBw3AwALQiApAwAhGSAZUEUEQCAZKQMAQrGIscrl6dWkwQBRBEAgGUIIfCkDAKchECAQRUUEQCAZQhh8KQMAIRwgGUIofCkDACEaQsAAIBo3AwAgGULYAHwpAwAhFiAZQuAAfCkDACEXIBlCOHwpAwAhEiAZQsAAfCkDACETIBlCyAB8KQMAIRQgGULQAHwpAwAhFSAZQjB8KQMAIREgGUIgfCkDACEbBSAZQhh8KQMAIRxCwAAgHDcDAAsLCwIEH0ABAQAAAkADQCAQQQBGBEBCByESQQEhEAsgEEEBRgRAIBJCBXwhEkECIRALIBBBAkYEQEKAwAAhE0EDIRALIBBBA0YEQEKA4AAhFEEEIRALIBBBBEYEQEIAIRJBBSEQCyAQQQVGBEAgEyEZIBlCsYixyuXp1aTBADcDACAZQgh8QgU3AwAgGUIQfCMArTcDACAZQiB8QgA3AwAgGUIYfCAcNwMAIBlCKHxCwAApAwA3AwAgGULYAHwgFjcDACAZQuAAfCAXNwMAIBlCOHwgEjcDACAZQsAAfCATNwMAIBlCyAB8IBQ3AwAgGULQAHwgFTcDACAZQjB8IBE3AwAgGyEVQgAhG0EGIRALIBBBBkYEQEIAQoCAAXwgFTcDAEEHIRALIBBBB0YEQEEIIRAgFVBFBEBBCyEQCwsgEEEIRgRAIBJCAXwhEkEJIRALIBBBCUYEQCAUIRkgGUKxiLHK5enVpMEANwMAIBlCCHxCCjcDACAZQhB8IwCtNwMAIBlCIHxCADcDACAZQhh8IBw3AwAgGUIofELAACkDADcDACAZQtgAfCAWNwMAIBlC4AB8IBc3AwAgGUI4fCASNwMAIBlCwAB8IBM3AwAgGULIAHwgFDcDACAZQtAAfCAVNwMAIBlCMHwgETcDAELEmJXKlAsPCyAQQQpGBEAgEyEZIBlCIHxCATcDAEIgIBk3AwBC0JqpuuTpkyYPCyAQQQtGBEBBDCEQCyAQQQxGBEAgEkIKfCESQQ0hEAsgEEENRgRAIBIhGEEOIRALIBBBDkkEQAwBCwsLQsAAIBw3AwBCICkDACEZIBlQRQRAIBkpAwBCsYixyuXp1aTBAFEEQCAZQgA3AwALCyAYDwsACyEdIRohGUIIIBk3AwBCECAaNwMAIBkgGnwgHdGtfAseAQF/0HBBAfwPACEAIABBAEEB/AwAAEIAIAA2AgAL');
+  const host = decode('AGFzbQEAAAAFBAEHAQEHCgEGbWVtb3J5AgA=');
+  const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+  const flags = new Int32Array(new SharedArrayBuffer(8));
+  log('crossOriginIsolated: ' + crossOriginIsolated);
+  log('generated module bytes: ' + bytes.length);
+  const worker = new Worker('setjmp_worker.js');
+  const result = await new Promise(resolve => {
+    worker.onmessage = event => {
+      if (event.data.progress) log('worker call ' + event.data.call + ': result=0x' + event.data.result + ' saved-pc=0x' + event.data.pc);
+      else resolve(event.data);
+    };
+    worker.onerror = event => resolve({ok: false, error: event.message});
+    worker.postMessage({bytes, memory, flags});
+  });
+  worker.terminate();
+  log('WebAssembly.validate: ' + result.valid);
+  log('SetJmp/Yield/LongJmp results: ' + (result.results || []).join(' -> '));
+  log('invocation count: ' + result.count);
+  log('completed-state magic cleared: ' + result.magicCleared);
+  log('33-word debug layout (RIP,RBP): ' + (result.snapshot || []).join(',') + ' valid=' + result.debugLayout);
+  if (result.error) log('EXCEPTION: ' + result.error);
+  log('RESULT: ' + (result.ok && crossOriginIsolated ? 'OK' : 'FAIL'));
+} catch (error) {
+  log('EXCEPTION: ' + error);
+  log('RESULT: FAIL');
+}
+</script>

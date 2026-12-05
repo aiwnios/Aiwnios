@@ -98,10 +98,16 @@ CHashFun *PrsFunJoin(CCmpCtrl *cc,CHashClass *tmp_return,
     tmpf->used_reg_mask=REGG_CLOBBERED+REGG_SAVED+REGG_STK_TMP;
     tmpf->clobbered_reg_mask=REGG_CLOBBERED+REGG_STK_TMP;
     tmpf->str=name;
+#ifdef TARGET_WASM
+    /* Bundle functions have no build-process address; the image records their
+       table index, and the running compiler must never call exe_addr. */
+    tmpf->exe_addr=&UndefinedExtern;
+#else
     if (cc->flags&CCF_AOT_COMPILE)
       tmpf->exe_addr=aotc->rip;
     else
       tmpf->exe_addr=&UndefinedExtern;
+#endif
     LBts(&tmpf->flags,Cf_EXTERN);
     tmpf->flags|=fsp_flags&FSG_FUN_FLAGS1;
     if (name) //if not fun_ptr
@@ -182,18 +188,35 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
 //ARM likes 4byte align for instrcutions
     while(cc->aotc->rip%4)
       AOTStoreCodeU8(cc,0);
+#ifndef TARGET_WASM
+    /* The bundle records each function's table index separately.  exe_addr is
+       shared with the compiler that is still running: overwriting it with a
+       build-time offset makes HashVal() calls land in the wrong place. */
     cc->htc.fun->exe_addr=cc->aotc->rip;
+#endif
     cc->htc.fun->type|=HTF_EXPORT|HTF_RESOLVE;
+#ifdef TARGET_WASM
+    /* AOT body compiles run with no cur_fun in the backend's view; hand the
+       stable symbol name over so the image can register name->table-index. */
+    if (cc->flags&CCF_AOT_COMPILE && cc->htc.fun)
+      CL_AotSetFunName(cc->aiwn_acc,cc->htc.fun->str);
+#endif
 #ifdef TARGET_BYTECODE
     if(Bt(&cc->opts,OPTf_BYTE_CODE)) {
       r=COCBCCompile(cc,&size,&cc->htc.fun->dbg_info,NULL);
     } else
 #endif
       r=COCCompile(cc,&size,&cc->htc.fun->dbg_info,NULL);
+#ifdef TARGET_WASM
+    /* The body is in the image's bundle; `r` is its stable table index
+       (bundle base + ordinal).  Do NOT store it in exe_addr: the compiler
+       itself reads exe_addr through HashVal() while it is still running. */
+#else
     if (r) {
       AOTStoreCodeBuf(cc,r(U8 *),size);
       Free(r);
     }
+#endif
 // Short calls are resolved once at the end of CmpBuf (FillInShortCalls
     // there), not after every function: the per-function call rescanned the
     // whole growing next_ie list and was O(n^2) across the bootstrap.
@@ -856,11 +879,35 @@ U0 PrsPutStr(CCmpCtrl *cc)
   CIRNode *argc;
   Bool is_print,is_putchars,needs_var=FALSE;
   CHashFun *tmpf;
+#ifdef TARGET_WASM
+  CHashExport *newex;
+#endif
   CCodeMisc *cm;
   I64 st_len;
 
+//AIWN: WASM RUN mode loads the image's functions as late-linked exports,
+//not as HTT_FUN symbols in the HolyC hash chain.  A string/char statement
+//must resolve Print()/PutChars() the same way an ordinary identifier does:
+//prefer a real function symbol (bootstrap/AOT behaviour unchanged), then
+//fall back to an image export or a global alias installed by
+//ImportSymbolsCB().  AiwnAddrImportFinish() turns a resolved export into an
+//immediate table index in JIT mode, so the indirect call works.
     if (cc->token==TK_CHAR_CONST) {
-      if (!(tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_FUN)))
+      if (!(tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_FUN)) &&
+	  !(cc->flags&CCF_AOT_COMPILE)) {
+	if (!(tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_EXPORT_SYS_SYM)))
+	  tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_GLBL_VAR);
+      }
+#ifdef TARGET_WASM
+      if (!tmpf) {
+	newex=CAlloc(sizeof(CHashExport));
+	newex->str=StrNew("PutChars");
+	newex->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
+	HashAdd(newex,cc->htc.glbl_hash_table);
+	tmpf=newex;
+      }
+#endif
+      if (!tmpf)
 	LexExcept(cc,"Missing header for Print() and PutChars() at ");
       if (!cc->cur_i64) {//empty char signals PutChars with variable
   needs_var=TRUE;
@@ -869,7 +916,21 @@ U0 PrsPutStr(CCmpCtrl *cc)
       is_print=FALSE;
       is_putchars=TRUE;
     } else {
-      if (!(tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_FUN)))
+      if (!(tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_FUN)) &&
+	  !(cc->flags&CCF_AOT_COMPILE)) {
+	if (!(tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_EXPORT_SYS_SYM)))
+	  tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_GLBL_VAR);
+      }
+#ifdef TARGET_WASM
+      if (!tmpf) {
+	newex=CAlloc(sizeof(CHashExport));
+	newex->str=StrNew("Print");
+	newex->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
+	HashAdd(newex,cc->htc.glbl_hash_table);
+	tmpf=newex;
+      }
+#endif
+      if (!tmpf)
 	LexExcept(cc,"Missing header for Print() and PutChars() at ");
       if (!*cc->cur_str) { //empty string signals Print with variable fmt_str
 	Lex(cc);
@@ -962,6 +1023,31 @@ U0 PrsStreamBlk(CCmpCtrl *cc)
   Lex(cc); //Skip '}'
 }
 
+#ifdef TARGET_WASM
+//Same symbol fallback as PrsPutStr(): image functions live in the image's
+//export table, not in a JIT task's HolyC hash chain.  Emit unresolved-export
+//relocs so the C backend resolves them by name at JIT time.
+CHash *AiwnTrySym(CCmpCtrl *cc,U8 *name) {
+  CHash *h=HashFind(name,cc->htc.hash_table_lst,HTT_FUN);
+  CHashExport *e;
+  if(h)
+    return h;
+  if(!(cc->flags&CCF_AOT_COMPILE)) {
+    h=HashFind(name,cc->htc.hash_table_lst,HTT_EXPORT_SYS_SYM);
+    if(!h)
+      h=HashFind(name,cc->htc.hash_table_lst,HTT_GLBL_VAR);
+    if(h)
+      return h;
+    e=CAlloc(sizeof(CHashExport));
+    e->str=StrNew(name);
+    e->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
+    HashAdd(e,cc->htc.glbl_hash_table);
+    return e;
+  }
+  return NULL;
+}
+#endif
+
 U0 PrsTryBlk(CCmpCtrl *cc,I64 try_cnt)
 {
   CCodeMisc	*lb_catch,*lb_done,*lb_untry;
@@ -970,6 +1056,16 @@ U0 PrsTryBlk(CCmpCtrl *cc,I64 try_cnt)
 	*tmp_untry=HashFind("SysUntry",cc->htc.hash_table_lst,HTT_FUN),
   *tmp_a_ent=HashFind("AIWNIOS_SetJmp",cc->htc.hash_table_lst,HTT_FUN),
   *tmp_end_catch=HashFind("EndCatch",cc->htc.hash_table_lst,HTT_FUN);
+#ifdef TARGET_WASM
+  if(!tmp_try)
+    tmp_try=AiwnTrySym(cc,"SysTry");
+  if(!tmp_untry)
+    tmp_untry=AiwnTrySym(cc,"SysUntry");
+  if(!tmp_a_ent)
+    tmp_a_ent=AiwnTrySym(cc,"AIWNIOS_SetJmp");
+  if(!tmp_end_catch)
+    tmp_end_catch=AiwnTrySym(cc,"EndCatch");
+#endif
 
   if (!tmp_try || !tmp_untry || !tmp_a_ent)
     LexExcept(cc,"Missing header for SysTry(),EndCatch(),AIWNIOS_SetJmp() and SysUntry() at ");
@@ -1012,6 +1108,17 @@ U0 PrsTryBlk(CCmpCtrl *cc,I64 try_cnt)
   RPNAddNew(cc,IC_LABEL,lb_done,0,FALSE);
 }
 
+I64 PrsStmtNext(CCmpCtrl *cc,I64 cmp_flags)
+{//Finish compiling a complete statement before asking for the next command.
+  I64 token;
+  if (!(cmp_flags&CMPF_PMT_BOUNDARY) || !(cc->flags&CCF_PMT))
+    return Lex(cc);
+  cc->flags&=~CCF_PMT;
+  token=Lex(cc);
+  cc->flags|=CCF_PMT;
+  return token;
+}
+
 Bool PrsStmt(CCmpCtrl *cc,I64 try_cnt=0,
   CCodeMisc *lb_break=NULL,I64 cmp_flags=CMPF_PRS_SEMICOLON)
 {
@@ -1020,6 +1127,7 @@ Bool PrsStmt(CCmpCtrl *cc,I64 try_cnt=0,
   CCodeMisc *g_lb;
   U8 *import_name;
   CHashFun *tmp_untry;
+  CHashFun *tmp_log;
   CAOT *tmpaot;
   if (cmp_flags&CMPF_ONE_ASM_INS) {
 /*if (cc->flags&CCF_AOT_COMPILE || cc->aot_depth) TODO NO-RESTORE?(ASM)
@@ -1041,10 +1149,10 @@ CmpFixUpJITAsm(cc,tmpaot);
 	  PrsStmt(cc,try_cnt,lb_break);
         if (cc->lex_include_stk==cc->fun_lex_file)
 	  cc->max_line=cc->lex_include_stk->line_num;
-        if (Lex(cc)!=',') goto sm_done;
+        if (PrsStmtNext(cc,cmp_flags)!=',') goto sm_done;
       } else if (cc->token==';') {
         if (cmp_flags&CMPF_PRS_SEMICOLON)
-	  Lex(cc);
+	  PrsStmtNext(cc,cmp_flags);
         if (cc->token!=',') goto sm_done;
       } else {
         if (cc->token==TK_IDENT) {
@@ -1362,9 +1470,8 @@ try_label:
 	    RPNAddNew(cc,IC_LABEL,g_lb,0,FALSE);
 	    if (Lex(cc)==':') //skip cur_str
 	      Lex(cc); //skip colon
-	    else {
+	    else
 	      LexExcept(cc,"Undefined identifier at ");
-	    }
 	    if (!cc->htc.fun)
 	      LexExcept(cc,"No global labels at ");
 	    if (cc->token!=',') goto sm_done;
@@ -1381,7 +1488,7 @@ sm_prs_exp:
 sm_semicolon:
 	  if (cmp_flags&CMPF_PRS_SEMICOLON) {
 	    if (cc->token==';')
-	      Lex(cc);
+	      PrsStmtNext(cc,cmp_flags);
 	    else if (cc->token!=',')
 	      LexExcept(cc,"Missing ';' at");
 	  }

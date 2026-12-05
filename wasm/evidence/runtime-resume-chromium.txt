@@ -1,0 +1,86 @@
+[3007500:3007500:1201/050920.147425:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007500:3007500:1201/050920.148610:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007470:3007470:1201/050920.163547:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[3007576:3007576:1201/050920.229839:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007576:3007576:1201/050920.231047:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007470:3007470:1201/050920.240756:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[3007470:3007470:1201/050920.240774:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[3007596:3007596:1201/050920.242661:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007596:3007596:1201/050920.243875:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007470:3007470:1201/050920.248705:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[3007606:3007606:1201/050920.251560:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007606:3007606:1201/050920.252850:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007616:3007616:1201/050920.258624:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007616:3007616:1201/050920.260107:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007651:3007651:1201/050920.282216:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007651:3007651:1201/050920.283471:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007661:3007661:1201/050920.292059:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007661:3007661:1201/050920.293441:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007680:3007680:1201/050920.303373:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007680:3007680:1201/050920.304891:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007690:3007690:1201/050920.312284:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007690:3007690:1201/050920.313496:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007711:3007711:1201/050920.320920:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007711:3007711:1201/050920.321899:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007723:3007723:1201/050920.331797:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[3007723:3007723:1201/050920.332885:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[3007735:3007735:1201/050920.338208:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[3007470:3007470:1201/050921.970621:INFO:CONSOLE:30] "RuntimeError: function signature mismatch
+    at aiwnios.wasm.rpost_cmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1355]:0xad097)
+    at aiwnios.wasm.wrapper_cmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3033]:0x155206)
+    at aiwnios.wasm.sift (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3025]:0x154e49)
+    at aiwnios.wasm.trinkle (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3027]:0x155095)
+    at aiwnios.wasm.__qsort_r (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3024]:0x154c96)
+    at aiwnios.wasm.qsort (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3032]:0x1551fa)
+    at aiwnios.wasm.OptPassRegAlloc (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[553]:0x10586)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x10bd8)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1afb5)
+    at aiwnios.wasm._PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[592]:0x1883f)", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (30)
+[3007470:3007470:1201/050921.970657:INFO:CONSOLE:1] "Uncaught (in promise) RuntimeError: function signature mismatch", source: http://127.0.0.1:8114/aiwnios.wasm (1)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+REJECT: RuntimeError: function signature mismatch
+    at aiwnios.wasm.rpost_cmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[1355]:0xad097)
+    at aiwnios.wasm.wrapper_cmp (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3033]:0x155206)
+    at aiwnios.wasm.sift (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3025]:0x154e49)
+    at aiwnios.wasm.trinkle (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3027]:0x155095)
+    at aiwnios.wasm.__qsort_r (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3024]:0x154c96)
+    at aiwnios.wasm.qsort (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[3032]:0x1551fa)
+    at aiwnios.wasm.OptPassRegAlloc (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[553]:0x10586)
+    at aiwnios.wasm.Compile (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[557]:0x10bd8)
+    at aiwnios.wasm.PrsDecl (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[602]:0x1afb5)
+    at aiwnios.wasm._PrsStmt (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[592]:0x1883f)</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+    document.getElementById('out').textContent += '\nRESULT: FAIL';
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+[3007502:3007536:1201/050922.045939:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.
+[3007502:3007536:1201/050922.046006:WARNING:net/extras/sqlite/sqlite_persistent_store_backend_base.cc:182] Failed to post task from FlushAndNotifyInBackground@net/extras/sqlite/sqlite_persistent_store_backend_base.cc:232 to client_task_runner_.

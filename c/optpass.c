@@ -1091,14 +1091,16 @@ typedef struct {
   int64_t score;
   CMemberLst *m;
 } COptMemberVar;
-static int64_t OptMemberVarSort(COptMemberVar *a, COptMemberVar *b) {
-  return a->score - b->score;
+static int OptMemberVarSort(const COptMemberVar *a, const COptMemberVar *b) {
+  /* qsort's callback returns int.  Besides avoiding overflow, the exact type
+     matters for WASM's checked call_indirect signatures. */
+  return (a->score > b->score) - (a->score < b->score);
 }
 
-static int64_t OptMemberVarSortSz(COptMemberVar *a, COptMemberVar *b) {
+static int OptMemberVarSortSz(const COptMemberVar *a, const COptMemberVar *b) {
   int64_t asz = a->m->member_class->sz * a->m->dim.total_cnt;
   int64_t bsz = b->m->member_class->sz * b->m->dim.total_cnt;
-  return asz - bsz;
+  return (asz > bsz) - (asz < bsz);
 }
 
 void OptPassRegAlloc(CCmpCtrl *cctrl) {
@@ -1149,7 +1151,7 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
     }
   }
   qsort(mv, cnt = cctrl->cur_fun->base.member_cnt, sizeof(COptMemberVar),
-        (void *)&OptMemberVarSort);
+        OptMemberVarSort);
   // Virtual register ids are abstract names only: Cranelift's SSA allocator
   // decides where each value lives (register or stack spill).  The old code
   // assigned hardware register numbers and then immediately forced REG_NONE,
@@ -1171,7 +1173,7 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
     }
   }
   // Time to assign the rest of the function members to the base pointer
-  qsort(mv, cnt, sizeof(COptMemberVar), (void *)&OptMemberVarSortSz);
+  qsort(mv, cnt, sizeof(COptMemberVar), OptMemberVarSortSz);
 #if defined(__riscv__) || defined(__riscv)
   // In RiscV
   //  s0    -> TOP
@@ -1214,7 +1216,8 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
       sz *= mv[i].m->dim.total_cnt;
       mv[i].m->off = off;
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) ||         \
-    defined(__riscv__) || defined(USE_BYTECODE)
+    defined(__riscv__) || defined(USE_BYTECODE) || defined(__wasm__) ||         \
+    defined(__EMSCRIPTEN__)
       // The MIR backend's frame model is the same on every target:
       // `frame_base = frame_alloc + frame_size` and FRAME(off) resolves to
       // `frame_base - off`.  Offsets therefore have to name the *end* of
@@ -1376,7 +1379,8 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
 // `U8 drv[3]; drv[0]='T'; drv[1]=':'; drv[2]=0;` produced "T\xea/" instead of
 // "T:/" in DirNameAbs, which in turn broke Cd("T:/Src") in the bootstrap.
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) ||         \
-    defined(__riscv__) || defined(USE_BYTECODE)
+    defined(__riscv__) || defined(USE_BYTECODE) || defined(__wasm__) ||         \
+    defined(__EMSCRIPTEN__)
           base->integer -= off->integer;
 #else
           base->integer += off->integer;

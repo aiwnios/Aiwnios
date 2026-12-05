@@ -2,6 +2,9 @@
 #include "aiwn_asm.h"
 #include "aiwn_except.h"
 #include "aiwn_mem.h"
+#if defined(__EMSCRIPTEN__)
+#  include "aiwn_wasm.h"
+#endif
 #include <assert.h>
 #include <ctype.h>
 #include <stdbool.h>
@@ -89,7 +92,17 @@ void InitBoundsChecker() {
   bc_good_bitmap = calloc(want, 1);
   bc_enable = 1;
 }
-#if defined(USE_BYTECODE)
+/* AIWN: the bytecode build already allocated page blocks straight from
+ * malloc(); stock kept that path for USE_BYTECODE only.  The WASM build needs
+ * it too: emscripten's mmap emulation stops handing out address space around
+ * 1 GiB, which killed the HCRT compile in StrNew, while malloc/sbrk keeps
+ * growing up to the module's memory maximum. */
+#if defined(USE_BYTECODE) || defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
+/* WASM has no W^X: page blocks and the code heap stay readable/writable, and
+   creation/clearing of the instruction cache is a no-op (the engine owns it). */
+int SetWriteNP(int st) { return st; }
+#endif
 static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!hc)
     hc = Fs->heap;
@@ -100,6 +113,15 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   CMemBlk *rw = 0, *rx = 0;
   b = (pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
   ret = malloc(b);
+#if defined(__EMSCRIPTEN__)
+  if (!ret) {
+    static int pag_oom_prints;
+    if (pag_oom_prints++ < 8)
+      fprintf(stderr, "AIWN PAG-OOM bytes=%lld pags=%lld mempages=%zu\n",
+              (long long)b, (long long)pags,
+              (size_t)__builtin_wasm_memory_size(0));
+  }
+#endif
   memset(ret, 0, sizeof(CMemBlk));
   rw = rx = ret;
 
@@ -230,7 +252,7 @@ static CMemPair *GetMemPairForPtrRW(void *rw) {
     PAUSE;
   len = mem_pairs_len;
   CMemPair *cur = mem_pairs + len;
-  if (mem_pair_last_idx_rx < len) {
+  if (mem_pair_last_idx_rw < len) {
     cur = mem_pairs + mem_pair_last_idx_rw;
     if (cur->rw <= rw) {
       if (cur->rw + cur->len > rw) {
@@ -521,7 +543,7 @@ void InvalidateCache() {
     head = &code_pages;
     for (cur = head->next; cur != head; cur = cur->next) {
       blk = (char *)cur - offsetof(CMemBlk, base2);
-      __builtin___clear_cache(blk, (char *)blk + blk->pags * MEM_PAG_SIZE);
+      AIWN_CLEAR_CACHE(blk, (char *)blk + blk->pags * MEM_PAG_SIZE);
     }
   }
 }
@@ -929,8 +951,9 @@ static void slab_release(CMemBlk *blk) {
     QueRem(&buddy->base);
     if (buddy_off < off)
       off = buddy_off;
-    if (++k >= 20)
+    if (k + 1 >= 20)
       break;
+    ++k;
   }
   CMemBlk *m = (CMemBlk *)(s->base + off);
   m->pags = -(k + 1);
@@ -1056,6 +1079,17 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   if (!cnt)
     return NULL;
   int old_wnp = SetWriteNP(0);
+#if defined(__EMSCRIPTEN__)
+  /* wasm64: valid linear-memory addresses are far below 4 GiB in this port.
+     A pointer with bit 32+ set is a stale build-process value; treat it like
+     NULL (default heap) instead of dereferencing it. */
+  if (t && ((uintptr_t)t >> 32)) {
+    static int bad_heap_prints;
+    if (bad_heap_prints++ < 8)
+      fprintf(stderr, "AIWN bad heap ptr %p; using Fs->heap\n", t);
+    t = NULL;
+  }
+#endif
   if (!t)
     t = Fs->heap;
   int64_t orig = cnt;
@@ -1109,6 +1143,15 @@ again:;
     ret = ((CMemBlk *)ret)->rw;
 #endif
     if (!ret) {
+#if defined(__EMSCRIPTEN__)
+      {
+        static int oom_prints;
+        if (oom_prints++ < 8)
+          fprintf(stderr, "AIWN MALLOC-OOM req=%lld pags=%lld mempages=%zu\n",
+                  (long long)orig, (long long)pags,
+                  (size_t)__builtin_wasm_memory_size(0));
+      }
+#endif
       // Fix: bit 1 was locked above, not bit 2 -- unlocking the wrong bit
       // left every later allocation spinning forever on OOM.
       LBtr(&hc->locked_flags, 1);
@@ -1145,6 +1188,14 @@ big:
 #endif
   LBtr(&hc->locked_flags, 1);
   if (!ret) {
+#if defined(__EMSCRIPTEN__)
+    {
+      static int big_oom_prints;
+      if (big_oom_prints++ < 8)
+        fprintf(stderr, "AIWN MALLOC-BIG-OOM req=%lld mempages=%zu\n",
+                (long long)orig, (size_t)__builtin_wasm_memory_size(0));
+    }
+#endif
     LBtr(&hc->arena_lock, arena_idx);
     SetWriteNP(old_wnp);
     return NULL;
@@ -1199,14 +1250,32 @@ void __AIWNIOS_Free(void *ptr) {
   int64_t cnt, which_bucket, which_bucket2;
   if (!ptr)
     return;
+#if defined(__EMSCRIPTEN__)
+  /* Late-linked functions are table entries owned by the module registry, not
+     linear-memory allocations.  Their MIR byte buffers are reclaimed by the
+     next compile; freeing a table index as a heap pointer corrupts memory. */
+  if (AiwnWasmIsCodePtr(ptr))
+    return;
+#endif
   int oldwnp = SetWriteNP(0);
   un--;           // Area before ptr is CMemUnused*
   if (un->sz < 0) // Aligned chunks are negative and point to start
     un = un->sz + (char *)un;
-  if (!un->hc)
+  if (!un->hc || un->hc->hc_signature != 'H') {
+#if defined(__EMSCRIPTEN__)
+    { static int bf_n;
+      if (bf_n++ < 12) {
+        char *t = (char *)Fs;
+        long long nex = t ? *(long long *)(t + 2664) : 0;
+        long long lex = t ? *(long long *)(t + 2672) : 0;
+        fprintf(stderr, "BADFREE ptr=%p hdr=%p sz=%lld hc=%p Fs=%p "
+                        "next_except=%p last_except=%p\n",
+                ptr, (void *)un, (long long)un->sz, (void *)un->hc,
+                (void *)Fs, (void *)(intptr_t)nex, (void *)(intptr_t)lex);
+      } }
+#endif
     throw(*(int64_t *)"BadFree");
-  if (un->hc->hc_signature != 'H')
-    throw(*(int64_t *)"BadFree");
+  }
   if (bc_enable) {
     cnt = MSize(ptr);
     assert((int64_t)ptr < (1ll << 31));
@@ -1464,8 +1533,9 @@ typedef struct CRange {
   uint64_t s;
   uint64_t e;
 } CRange;
-static int64_t RangeSort(CRange *a, CRange *b) {
-  return a->s - b->s;
+static int RangeSort(const CRange *a, const CRange *b) {
+  /* Keep the exact qsort callback signature for WASM indirect calls. */
+  return (a->s > b->s) - (a->s < b->s);
 }
 static void *GetAvailRegion32(int64_t len) {
   int64_t poop_ant;

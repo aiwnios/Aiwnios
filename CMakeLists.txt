@@ -7,11 +7,6 @@ option(USE_BYTECODE "Use bytecode" OFF)
 # Bootstrap under the fault handler (`aiwnios -db`) so a crash prints a
 # backtrace rather than dying silently.  OFF gives the plain `aiwnios -b`.
 option(AIWN_BOOT_DEBUG "Run the bootstrap with -db" ON)
-if (DEFINED EMSCRIPTEN)
-	set (USE_BYTECODE ON)
-	set(BUILD_HCRT OFF)
-endif()
-
 
 if (CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_CURRENT_BINARY_DIR)
   message(FATAL_ERROR "MAY NOT BUILD FROM ROOT")
@@ -40,6 +35,51 @@ set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 project(aiwnios
   LANGUAGES C CXX ASM
   DESCRIPTION "HolyC compiler")
+
+# AIWN: emit the browser WASM HCRT2.BIN from a NATIVE build, so `-b` takes
+# seconds instead of minutes.  This is a target-format switch (the generated
+# image contains a WASM bundle); the host still executes native code.
+option(AIWN_WASM_HCRT "Emit the browser WASM HCRT2.BIN from a native build" OFF)
+set(AIWN_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH
+    "Output directory for the aiwnios executable and its runtime files")
+
+# AIWN: the WASM-only path uses the MIR backend with a new wasm generator in
+# vendored MIR (vendor/mir/mir-gen-wasm.c), not a new AIWN_BACKEND enum value
+# and not Cranelift.  Emscripten (whose toolchain is loaded by project())
+# therefore selects the normal MIR backend and never turns USE_BYTECODE on.
+# AIWN_WASM is only a target/config marker; wasm32 is a first-class arch/OS
+# switch below.  W^X stays scoped to the three native targets (§7.2 of
+# WASM_ASSESSMENT.md).  Must run after project(), before add_subdirectory(c).
+if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
+  if (AIWN_WASM_HCRT)
+    message(FATAL_ERROR "AIWN_WASM_HCRT requires a native host build")
+  endif ()
+  set(AIWN_WASM 1)
+  # AIWN: HolyC/C structs embed 64-bit pointers (see c/hc_ir_mirror.h's
+  # layout assertions), so wasm32's 32-bit pointers are ABI-incompatible.
+  # MEMORY64 gives i64 pointers and keeps the layout mirrors valid.
+  add_compile_options("--target=wasm64")
+  add_link_options("SHELL:--target=wasm64")
+  # Enable every WebAssembly proposal the runtime and the MIR emitter rely on,
+  # so clang itself emits the best available instruction selection (the aux
+  # modules produced by vendor/mir/mir-gen-wasm.c already use SIMD128, bulk
+  # memory, reference types, multimemory and exnref directly).
+  add_compile_options(
+    "-O3" "-msimd128" "-mrelaxed-simd" "-mmultivalue" "-mreference-types"
+    "-mbulk-memory" "-mnontrapping-fptoint" "-msign-ext" "-mextended-const"
+    "-mtail-call" "-mmultimemory"
+    "-matomics" "-mbulk-memory" "-pthread")
+  add_link_options(
+    "SHELL:-pthread" "SHELL:-msimd128" "SHELL:-mrelaxed-simd" "SHELL:-mmultivalue"
+    "SHELL:-mreference-types" "SHELL:-mbulk-memory"
+    "SHELL:-mnontrapping-fptoint" "SHELL:-msign-ext"
+    "SHELL:-mextended-const" "SHELL:-mtail-call" "SHELL:-mmultimemory")
+  set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR (wasm generator in vendored MIR)" FORCE)
+  set(USE_BYTECODE OFF CACHE BOOL "The ABC bytecode path is not used under WASM" FORCE)
+  set(BUILD_HCRT OFF CACHE BOOL "No native bootstrap under Emscripten" FORCE)
+else()
+  set(AIWN_WASM 0)
+endif()
 
 # AIWN: MSVC is not supported.  Its code generation and ABI assumptions do
 # not match the x86-64 backend/runtime contract (and it cannot compile the
@@ -174,6 +214,9 @@ endif ()
 set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
 set_property(CACHE AIWN_BACKEND PROPERTY STRINGS MIR CRANELIFT)
 string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
+if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "MIR")
+  message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=MIR")
+endif ()
 if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR
     "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
@@ -182,8 +225,8 @@ if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
     "-DAIWN_BACKEND=MIR (the default on these targets).")
 endif ()
 
-# AIWN: Abseil is vendored unmodified; add it before c/ so absl:: targets
-# exist when the backend targets are declared.
+# AIWN: WASM uses vendored MIR, which depends on the trimmed Abseil
+# flat_hash_set/flat_hash_map closure (mir-gen.cc, c/hash.cc).  Keep it.
 add_subdirectory(vendor/abseil)
 
 add_subdirectory(c)
@@ -191,9 +234,30 @@ if (NOT DEFINED EMSCRIPTEN)
   add_subdirectory(asm)
 endif()
 
+# AIWN: Phase 0 scaffold target.  Built by default in the WASM configuration
+# so `emcmake cmake` + `emmake make aiwn_wasm_hello` proves the toolchain and
+# the wasm32 arch/OS switches work before the full runtime is ported.
+if (AIWN_WASM)
+  add_executable(aiwn_wasm_hello "${CMAKE_CURRENT_SOURCE_DIR}/wasm/experiments/hello.c")
+  set_target_properties(aiwn_wasm_hello PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    SUFFIX ".html")
+  target_link_options(aiwn_wasm_hello PRIVATE
+    "SHELL:-sWASM=1"
+    "SHELL:-sUSE_SDL=2"
+    "SHELL:-sALLOW_MEMORY_GROWTH=1"
+    "SHELL:-sGROWABLE_ARRAYBUFFERS=2"
+    "SHELL:-sMEMORY_GROWTH_GEOMETRIC_STEP=1"
+    "SHELL:-lidbfs.js"
+    "SHELL:-Wl,--export-table"
+    "SHELL:-Wl,--growable-table"
+    "SHELL:-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','cwrap','HEAPU8','wasmTable']")
+  target_compile_options(aiwn_wasm_hello PRIVATE "--use-port=sdl2")
+endif()
+
 set_target_properties(aiwnios
   PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+    RUNTIME_OUTPUT_DIRECTORY "${AIWN_RUNTIME_OUTPUT_DIRECTORY}"
     C_VISIBILITY_PRESET hidden
     C_STANDARD 11
     C_STANDARD_REQUIRED YES
@@ -202,24 +266,71 @@ set_target_properties(aiwnios
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 
 
-find_package(SDL2 REQUIRED)
-if (NOT SDL2_FOUND)
-  message(FATAL_ERROR "Please install SDL2")
-endif ()
-target_include_directories(aiwnios PUBLIC ${SDL2_INCLUDE_DIRS})
+if (AIWN_WASM)
+  # Emscripten supplies SDL2 via -sUSE_SDL=2 (see link options below); there
+  # is no host SDL2 CMake package in a wasm cross build.
+  target_compile_options(aiwnios PRIVATE "--use-port=sdl2")
+  target_link_options(aiwnios PRIVATE
+    "SHELL:--profiling-funcs"
+    "SHELL:-sWASM=1"
+    "SHELL:-sUSE_SDL=2"
+    "SHELL:-sALLOW_MEMORY_GROWTH=1"
+    "SHELL:-sGROWABLE_ARRAYBUFFERS=2"
+    "SHELL:-sMEMORY_GROWTH_GEOMETRIC_STEP=1"
+    # AIWN: the HolyC compiler bootstrap recurses deeply (parser, expression
+    # trees); the default wasm stack (~128 KiB) overflows into static data and
+    # corrupts globals such as ThreadFs.  Native gets an 8 MiB stack, so give
+    # the wasm build a generous one (memory64 reserves only address space).
+    "SHELL:-sSTACK_SIZE=67108864"
+    # AIWN: the bootstrap (and the serialised-module AOT pass) grows the wasm
+    # heap well past 2 GiB; without a larger declared maximum memory.grow
+    # fails and the legacy allocator reports PAG-OOM.
+    "SHELL:-sMAXIMUM_MEMORY=8589934592"
+    "SHELL:-sINITIAL_MEMORY=268435456"
+    # AIWN: the vendored mimalloc static library is a native target; on wasm the
+    # libc allocator is emscripten's, so select its mimalloc implementation
+    # instead of building one.  The HolyC heap (__AIWNIOS_MAlloc) sits on top.
+    "SHELL:-sMALLOC=mimalloc"
+    # AIWN: real JSPI (no polyfill).  HolyC tasks own independent wasm stacks;
+    # Yield() suspends the whole stack through a WebAssembly.Suspending import
+    # and the scheduler resumes it later by resolving the parked promise.
+    "SHELL:-sJSPI=1"
+    "SHELL:-sJSPI_EXPORTS=EMMainLoop"
+    # AIWN: real WASM threads + shared memory.  A dedicated pthread acts as
+    # the TempleOS IRQ clock. SpawnCore uses the other pooled worker for
+    # HolyC core 1.
+    "SHELL:-sPTHREAD_POOL_SIZE=2"
+    "SHELL:-sSHARED_MEMORY=1"
+    "SHELL:-lidbfs.js"
+    "SHELL:-Wl,--export-table"
+    "SHELL:-Wl,--growable-table"
+    "SHELL:-Wl,--export=__stack_pointer"
+    "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/wasm/runtime_glue.js"
+    "SHELL:-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','cwrap','HEAPU8','wasmTable','wasmMemory','stackAlloc','stackSave','stackRestore']"
+    "SHELL:-sEXPORTED_FUNCTIONS=['_main','_AiwnWasmRunText','_AiwnWasmFfiTrampoline','_AiwnWasmTaskSwitch','_AiwnWasmBootContext','_AiwnWasmSetFsTask','_AiwnWasmClockAddress','_AiwnWasmPollFlagAddr','_AiwnWasmTouchYield']")
 
-if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64)
-  if (NOT WIN32)
-    if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
-      target_link_directories(aiwnios PUBLIC /usr/local/lib)
-    endif ()
-    target_link_libraries(aiwnios PRIVATE SDL2::SDL2)
-  else ()
-    #please dont change this
-    target_link_libraries(aiwnios PRIVATE SDL2::SDL2-static)
-  endif ()
+  set_property(TARGET aiwnios APPEND PROPERTY LINK_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/wasm/runtime_glue.js")
 else ()
-  message(FATAL_ERROR "kys")
+  find_package(SDL2 REQUIRED)
+  if (NOT SDL2_FOUND)
+    message(FATAL_ERROR "Please install SDL2")
+  endif ()
+  target_include_directories(aiwnios PUBLIC ${SDL2_INCLUDE_DIRS})
+
+  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64)
+    if (NOT WIN32)
+      if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+        target_link_directories(aiwnios PUBLIC /usr/local/lib)
+      endif ()
+      target_link_libraries(aiwnios PRIVATE SDL2::SDL2)
+    else ()
+      #please dont change this
+      target_link_libraries(aiwnios PRIVATE SDL2::SDL2-static)
+    endif ()
+  else ()
+    message(FATAL_ERROR "kys")
+  endif ()
 endif ()
 
 # AIWN: OpenBSD's ld.so only searches /usr/lib (there is no ld.so.conf), and
@@ -246,12 +357,14 @@ target_compile_options(aiwnios PRIVATE -g3 )#-Dnullptr=NULL -D_Thread_local=__th
 if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
   target_link_libraries(aiwnios PRIVATE procstat)
 endif ()
-target_link_libraries(aiwnios PRIVATE m)
+if (NOT AIWN_WASM)
+  target_link_libraries(aiwnios PRIVATE m)
+endif ()
 # AIWN: libnuma is only used by c/mem.c's Linux/x86_64 IsValidPtr() fast path.
 # AArch64 takes the native msync() fallback, and the BSDs have no libnuma at
 # all, so avoid both the link dependency and any stub library (see
 # AARCH64_PORT_PLAN.md and c/mem.c:1453-1466).
-if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH STREQUAL "x86_64")
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH STREQUAL "x86_64" AND NOT AIWN_WASM)
   target_link_libraries(aiwnios PRIVATE numa)
 endif ()
 
@@ -260,7 +373,7 @@ if (WIN32)
   # APIs, on top of the system libs the C side already needs.
   # `synchronization` provides WaitOnAddress/WakeByAddress* used by Rust std.
   target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 userenv synchronization -static)
-else()
+elseif(NOT AIWN_WASM)
   target_link_libraries(aiwnios PRIVATE pthread)
 endif()
 
@@ -287,6 +400,10 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
   # being debugged.  -dFc makes it fast-fail under the fault handler instead of
   # wedging the bootstrap target.
   set(REGISTRY_CMD aiwnios -dFc FreshOnce.HC)
+  if (AIWN_WASM_HCRT)
+    # A WASM image cannot be loaded natively just to rebuild the registry.
+    set(REGISTRY_CMD "${CMAKE_COMMAND}" -E echo "skip Registry.HC.Z for WASM HCRT")
+  endif ()
   if (USE_WINE)
     list(PREPEND BUILD_CMD "${WINE_EXECUTABLE}")
     list(PREPEND REGISTRY_CMD "${WINE_EXECUTABLE}")

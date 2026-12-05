@@ -3,15 +3,22 @@
  **/
 #if defined(__EMSCRIPTEN__)
 #  include "aiwn_tui.h"
-void TermSetKbCb(void *fptr, void *) {
+void TermSetKbCb(void *fptr, void *data) {
+  (void)fptr;
+  (void)data;
 }
-void AiwniosTUIEnable() {
+void AiwniosTUIEnable(void) {
 }
 void TermSize(int64_t *a, int64_t *b) {
+  (void)a;
+  (void)b;
 }
-void TermSetMsCb(void *) {
+void TermSetMsCb(void *fptr) {
+  (void)fptr;
 }
-void TUIInputLoop(int64_t *ul) {};
+void TUIInputLoop(int64_t *ul) {
+  (void)ul;
+}
 #else
 #  include "c/aiwn_asm.h"
 #  include "c/aiwn_mem.h"
@@ -411,12 +418,16 @@ void AiwniosTUIEnable() {
 void TUIInputLoop(int64_t *ul) {
   InputThread(ul);
 }
-void TermSetKbCb(void *fptr) {
+void TermSetKbCb(void *fptr, void *data) {
+  (void)data;
   kb_cb = fptr;
 }
 void TermSize(int64_t *a, int64_t *b) {
   struct winsize wsz;
-  ioctl(STDOUT_FILENO, TIOCGWINSZ, &wsz);
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &wsz) != 0) {
+    wsz.ws_col = 80;
+    wsz.ws_row = 25;
+  }
   if (a)
     *a = wsz.ws_col;
   if (b)
@@ -445,7 +456,8 @@ void TermSize(int64_t *a, int64_t *b) {
   if (b)
     *b = term_y;
 }
-void TermSetKbCb(void *fptr) {
+void TermSetKbCb(void *fptr, void *data) {
+  (void)data;
   kb_cb = fptr;
 }
 static void AiwniosTUIDisable() {

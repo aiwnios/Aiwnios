@@ -1,0 +1,88 @@
+[2930523:2930523:1201/030423.776008:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930523:2930523:1201/030423.777078:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930489:2930489:1201/030423.793088:WARNING:chrome/browser/signin/account_consistency_mode_manager.cc:74] Desktop Identity Consistency cannot be enabled as no OAuth client ID and client secret have been configured.
+[2930597:2930597:1201/030423.858338:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930597:2930597:1201/030423.859424:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930489:2930489:1201/030423.870429:ERROR:dbus/object_proxy.cc:572] Failed to call method: org.freedesktop.DBus.Properties.GetAll: object_path= /org/freedesktop/UPower/devices/DisplayDevice: org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable
+[2930489:2930489:1201/030423.870445:WARNING:dbus/property.cc:174] GetAll request failed for: org.freedesktop.UPower.Device
+[2930618:2930618:1201/030423.872364:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930618:2930618:1201/030423.873343:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930489:2930489:1201/030423.877996:WARNING:ui/base/idle/idle_linux.cc:111] None of the known D-Bus ScreenSaver services could be used.
+[2930628:2930628:1201/030423.881197:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930628:2930628:1201/030423.882288:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930652:2930652:1201/030423.909211:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930652:2930652:1201/030423.910199:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930662:2930662:1201/030423.919400:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930662:2930662:1201/030423.920476:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930677:2930677:1201/030423.928983:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930677:2930677:1201/030423.930326:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930700:2930700:1201/030423.940730:ERROR:ui/gl/init/gl_factory.cc:110] Requested GL implementation (gl=none,angle=none) not found in allowed implementations: [(gl=egl-angle,angle=default)].
+[2930700:2930700:1201/030423.942000:ERROR:components/viz/service/main/viz_main_impl.cc:192] Exiting GPU process due to errors during initialization
+[2930716:2930716:1201/030423.948457:WARNING:sandbox/policy/linux/sandbox_linux.cc:405] InitializeSandbox() called with multiple threads in process gpu-process.
+[2930489:2930489:1201/030424.138145:INFO:CONSOLE:18] "AIWN Boot before Compile", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[2930489:2930489:1201/030424.207097:INFO:CONSOLE:18] "AIWN backend before MIR_gen aot=0 machine=0", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[2930489:2930489:1201/030424.217283:INFO:CONSOLE:18] "AIWN MIR emitted fn bytes=560 machine_code_p=1", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[2930489:2930489:1201/030424.217497:INFO:CONSOLE:18] "AIWN Boot after Compile=0x1", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[2930489:2930489:1201/030424.217643:INFO:CONSOLE:18] "AIWN FFI_CALL_TOS_0 fptr=0x1 pending=560", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (18)
+[2930489:2930489:1201/030424.221438:INFO:CONSOLE:29] "LinkError: WebAssembly.Instance(): cannot import i64 table as i32
+    at Module.aiwnLateLink (http://127.0.0.1:8114/aiwnios.js:49:3)
+    at AiwnWasmLateLink (http://127.0.0.1:8114/aiwnios.js:10727:45)
+    at aiwnios.wasm.FFI_CALL_TOS_0 (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[732]:0x1f8ea)
+    at aiwnios.wasm.BootAiwnios (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[356]:0x8a33)
+    at aiwnios.wasm.Boot (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[354]:0x889f)
+    at aiwnios.wasm.main (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[352]:0x860c)
+    at http://127.0.0.1:8114/aiwnios.js:11378:49
+    at callMain (http://127.0.0.1:8114/aiwnios.js:11426:15)
+    at run (http://127.0.0.1:8114/aiwnios.js:11462:22)
+    at http://127.0.0.1:8114/aiwnios.js:11471:25", source: http://127.0.0.1:8114/wasm/runtime-bootstrap.html (29)
+[2930489:2930489:1201/030424.221483:INFO:CONSOLE:49] "Uncaught (in promise) LinkError: WebAssembly.Instance(): cannot import i64 table as i32", source: http://127.0.0.1:8114/aiwnios.js (49)
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>AIWN non-bytecode WASM bootstrap</title>
+</head><body><canvas id="canvas" width="640" height="480"></canvas>
+<pre id="out">starting...
+ERR: AIWN Boot before Compile
+ERR: AIWN backend before MIR_gen aot=0 machine=0
+ERR: AIWN MIR emitted fn bytes=560 machine_code_p=1
+ERR: AIWN Boot after Compile=0x1
+ERR: AIWN FFI_CALL_TOS_0 fptr=0x1 pending=560
+REJECT: LinkError: WebAssembly.Instance(): cannot import i64 table as i32
+    at Module.aiwnLateLink (http://127.0.0.1:8114/aiwnios.js:49:3)
+    at AiwnWasmLateLink (http://127.0.0.1:8114/aiwnios.js:10727:45)
+    at aiwnios.wasm.FFI_CALL_TOS_0 (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[732]:0x1f8ea)
+    at aiwnios.wasm.BootAiwnios (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[356]:0x8a33)
+    at aiwnios.wasm.Boot (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[354]:0x889f)
+    at aiwnios.wasm.main (http://127.0.0.1:8114/aiwnios.wasm:wasm-function[352]:0x860c)
+    at http://127.0.0.1:8114/aiwnios.js:11378:49
+    at callMain (http://127.0.0.1:8114/aiwnios.js:11426:15)
+    at run (http://127.0.0.1:8114/aiwnios.js:11462:22)
+    at http://127.0.0.1:8114/aiwnios.js:11471:25</pre>
+<script>
+var Module = {
+  arguments: ['-b'],
+  canvas: document.getElementById('canvas'),
+  print: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\n' + s;
+    console.log(s);
+  },
+  printErr: (...args) => {
+    const s = args.join(' ');
+    document.getElementById('out').textContent += '\nERR: ' + s;
+    console.error(s);
+  },
+  onAbort: (what) => {
+    const s = String(what && what.stack ? what.stack : what);
+    document.getElementById('out').textContent += '\nABORT: ' + s;
+    console.error(s);
+  }
+};
+window.addEventListener('unhandledrejection', event => {
+  const s = String(event.reason && event.reason.stack ? event.reason.stack : event.reason);
+  document.getElementById('out').textContent += '\nREJECT: ' + s;
+  console.error(s);
+});
+</script>
+<script async="" src="../aiwnios.js"></script>
+</body></html>
+72371 bytes written to file wasm/evidence/runtime-continue-chromium.png

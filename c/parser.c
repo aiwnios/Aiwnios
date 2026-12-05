@@ -3,7 +3,9 @@
 #if defined(__APPLE__)
 #  include <libkern/OSCacheControl.h>
 #endif
-extern void DoNothing();
+#include <stdint.h>
+extern int64_t DoNothing();
+#include "aiwn_arch.h"
 #include "aiwn_asm.h"
 #include "aiwn_code_ptr.h"
 #include "aiwn_except.h"
@@ -1514,7 +1516,7 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
 #if defined(__APPLE__)
     sys_icache_invalidate(imp->address, 8);
 #elif !defined(USE_BYTECODE)
-    __builtin___clear_cache(MemGetExecPtr(slot),
+    AIWN_CLEAR_CACHE(MemGetExecPtr(slot),
                             (char *)MemGetExecPtr(slot) + 8);
 #endif
     HashRemove(&imp->base, Fs->hash_table);
@@ -1972,7 +1974,8 @@ next:
           goto next;
         }
       } else {
-        A_FREE(ic);
+        /* CIR nodes are slots in the chunked CIRArray arena, not individual
+           heap allocations; the arena reclaims them with its code control. */
         ParseErr(ccmp, "Unknown symbol '%s'.", ccmp->lex->string);
         return 0;
       }
@@ -2250,22 +2253,27 @@ int64_t ParseWarn(CCmpCtrl *ctrl, char *fmt, ...) {
   va_list lst;
   va_start(lst, fmt);
   char buf[STR_LEN];
-  vsprintf(buf, fmt, lst);
+  vsnprintf(buf, sizeof(buf), fmt, lst);
   va_end(lst);
-  return fprintf(AIWNIOS_OSTREAM, "WARN:%s:%d:%d %s\n",
-                 ctrl->lex->file->filename, ctrl->lex->file->ln + 1,
-                 ctrl->lex->file->col + 1, buf);
+  const char *fn = (ctrl->lex && ctrl->lex->file) ? ctrl->lex->file->filename : "<eof>";
+  int ln = (ctrl->lex && ctrl->lex->file) ? (int)ctrl->lex->file->ln + 1 : 0;
+  int col = (ctrl->lex && ctrl->lex->file) ? (int)ctrl->lex->file->col + 1 : 0;
+  return fprintf(AIWNIOS_OSTREAM, "WARN:%s:%d:%d %s\n", fn, ln, col, buf);
 }
 
 int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...) {
   va_list lst;
   va_start(lst, fmt);
   char buf[STR_LEN];
-  vsprintf(buf, fmt, lst);
+  vsnprintf(buf, sizeof(buf), fmt, lst);
   va_end(lst);
-  fprintf(AIWNIOS_OSTREAM, "ERR:%s:%d:%d %s\n", ctrl->lex->file->filename,
-          ctrl->lex->file->ln + 1, ctrl->lex->file->col + 1, buf);
-  throw(*(int64_t *)"Prs\0\0\0\0\0");
+  const char *fn = (ctrl->lex && ctrl->lex->file) ? ctrl->lex->file->filename : "<eof>";
+  int ln = (ctrl->lex && ctrl->lex->file) ? (int)ctrl->lex->file->ln + 1 : 0;
+  int col = (ctrl->lex && ctrl->lex->file) ? (int)ctrl->lex->file->col + 1 : 0;
+  fprintf(AIWNIOS_OSTREAM, "ERR:%s:%d:%d %s\n", fn, ln, col, buf);
+  int64_t code = 0;
+  memcpy(&code, "Prs", 3);
+  throw(code);
   __builtin_trap();
 }
 
@@ -4852,6 +4860,16 @@ void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc) {
   if (AiwnClDebugCached())
     fprintf(stderr, "SET_AOT cc=%p\n", (void *)cc);
   cc->flags |= CCF_AOT_COMPILE;
+}
+/* AIWN: one C CCmpCtrl is reused for every compile issued by a HolyC
+   CCmpCtrl.  AOT-ness is a property of the *current* compilation, but
+   __HC_CmpCtrl_SetAOT only ever sets it, so a compile-time-evaluation
+   expression (default argument values, assembler immediates, LexExpression)
+   that runs after an AOT compile inherited a latched AOT bit, emitted its body
+   into the image bundle and returned a bundle index the build process then
+   tried to call.  Mirror the HolyC side on every compile. */
+void __HC_CmpCtrl_ClearAOT(CCmpCtrl *cc) {
+  cc->flags &= ~CCF_AOT_COMPILE;
 }
 
 

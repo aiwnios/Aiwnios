@@ -1,0 +1,11 @@
+starting...
+crossOriginIsolated: true
+generated module bytes: 891
+worker call 0: result=0x5949454c44 saved-pc=0x5
+worker call 1: result=0x4c4f4e474a4d50 saved-pc=0x5
+worker call 2: result=0xa saved-pc=0x5
+WebAssembly.validate: true
+SetJmp/Yield/LongJmp results: 5949454c44 -> 4c4f4e474a4d50 -> a
+invocation count: 3
+completed-state magic cleared: true
+RESULT: OK

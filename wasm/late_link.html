@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>AIWN MIR-WASM late-link harness</title>
+<pre id="out">starting...</pre>
+<script>
+const log = (s) => { document.getElementById('out').textContent += "\n" + s; console.log(s); };
+(async () => {
+  try {
+    const [bytes, host] = await Promise.all([
+      fetch('phase1-const.wasm').then(r => r.arrayBuffer()),
+      fetch('memory64-host.wasm').then(r => r.arrayBuffer())
+    ]);
+    const u8 = new Uint8Array(bytes);
+    log('generated module bytes: ' + u8.length);
+    log('WebAssembly.validate: ' + WebAssembly.validate(u8));
+    const memory = new WebAssembly.Instance(new WebAssembly.Module(host)).exports.memory;
+    const table = new WebAssembly.Table({initial: 1, element: 'anyfunc'});
+    const before = table.length;
+    const mod = new WebAssembly.Module(u8);
+    const inst = new WebAssembly.Instance(mod, {env: {memory, __indirect_function_table: table,
+      __aiwn_table_index: new WebAssembly.Global({value: 'i32', mutable: false}, before)}});
+    const after = table.length;
+    const base = new Uint32Array(memory.buffer, 0, 1)[0];
+    const fn = table.get(base);
+    const result = fn(...Array(16).fill(0n));
+    log('table length before: ' + before);
+    log('table length after: ' + after);
+    log('patched table index: ' + base);
+    log('call_indirect result: ' + result);
+    log('RESULT: ' + (after === before + 1 && result === 12n || result === 12 ? 'OK' : 'FAIL'));
+  } catch (e) {
+    log('EXCEPTION: ' + e);
+    log('RESULT: FAIL');
+  }
+})();
+</script>

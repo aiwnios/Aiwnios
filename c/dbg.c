@@ -6,29 +6,7 @@
 #endif
 
 #ifdef __EMSCRIPTEN__
-#  include "c/aiwn_asm.h"
-#  include "c/aiwn_bytecode.h"
-#  include "c/aiwn_except.h"
-#  include "c/aiwn_hash.h"
-#  include "c/aiwn_mem.h"
-#  include "c/aiwn_multic.h"
-#  include "c/aiwn_que.h"
-#  include <emscripten.h>
-#  include <stdint.h>
-#  include <string.h>
-void DebuggerClientSetGreg(void *task, int64_t which, int64_t v) {
-}
-void DebuggerClientStart(void *task, void **write_regs_to) {
-  memcpy(write_regs_to, AiwnBCDbgCurContext(), sizeof(ABCFrame));
-}
-void DebuggerClientEnd(void *task, int64_t wants_singlestep) {
-}
-void DebuggerClientWatchThisTID() {
-}
-void DebuggerBegin() {
-}
-void InstallDbgSignalsForThread() {
-}
+#  include "platform/dbg_wasm.inc"
 #else
 #  ifndef __USE_GNU
 #    define __USE_GNU

@@ -23,6 +23,10 @@ typedef struct CHashFun CHashFun;
 
 #include "cl_bridge_generated.h"
 
+// WASM forward calls use linear-memory slots filled with table indices, not
+// native short-ref sites whose m->addr was preset to a label.
+void CL_FinalizeShortReloc(struct CCodeMisc *m, void *exec_slot);
+
 // AOT asm reloc side-table accessors (Rust calls Add/Clear from generated
 // header).
 int64_t CL_AotAsmRelocCount(void);

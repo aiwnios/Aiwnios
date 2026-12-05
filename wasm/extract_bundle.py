@@ -1,0 +1,161 @@
+#!/usr/bin/env python3
+"""Check a WASM image's single bundle and optionally extract or export a function."""
+
+import argparse
+from pathlib import Path
+import struct
+
+
+BIN_HEADER = struct.Struct('<4x4sqqq')
+BUNDLE_HEADER = struct.Struct('<QQQQQ')
+WASM_HEADER = b'\x00asm\x01\x00\x00\x00'
+
+
+def read_image(image, check_hcrt):
+    signature, _, pos, file_size = BIN_HEADER.unpack_from(image)
+    if signature != b'WASM' or not BIN_HEADER.size <= pos < file_size == len(image):
+        raise ValueError('invalid WASM image header')
+
+    bundle = None
+    functions = []
+    while image[pos]:
+        kind, value = struct.unpack_from('<BI', image, pos)
+        pos += 5
+        if 2 <= kind <= 12:
+            pos += 4
+        name_end = image.index(0, pos)
+        name = image[pos:name_end]
+        pos = name_end + 1
+        if kind == 31:  # IET_WASM_BUNDLE
+            if bundle is not None:
+                raise ValueError('image contains more than one WASM bundle')
+            base, count, data_len, data_base, module_len = BUNDLE_HEADER.unpack_from(image, pos)
+            pos += BUNDLE_HEADER.size
+            bundle = image[pos:pos + module_len]
+            pos += module_len
+            if not count or not bundle.startswith(WASM_HEADER):
+                raise ValueError('invalid WASM bundle header')
+        elif kind in (29, 30):
+            raise ValueError('image contains a legacy per-function WASM record')
+        elif kind in (25, 33):  # IET_MAIN, IET_WASM_FUNC
+            functions.append((value, name))
+        elif kind in (23, 24):  # data heaps
+            data_size, = struct.unpack_from('<Q', image, pos)
+            pos += 8 + data_size + 8 * value
+        elif kind in (21, 22):  # code heaps
+            pos += 4 + 4 * value
+        elif kind == 20:  # absolute addresses
+            pos += 4 * value
+
+    if bundle is None:
+        raise ValueError('image has no WASM bundle')
+    for index, name in functions:
+        if not base <= index < base + count:
+            raise ValueError(f'function index {index} is outside the WASM bundle')
+        if check_hcrt and name in (b'BlazeItFgt', b'Talons', b'Varoom'):
+            raise ValueError(f'game {name.decode()} was compiled into the HCRT image')
+    return bundle, base, count, data_base, data_len
+
+
+def read_leb(buf, pos=0, signed=False):
+    value = 0
+    for shift in range(0, 70, 7):
+        byte = buf[pos]
+        pos += 1
+        value |= (byte & 0x7f) << shift
+        if byte < 0x80:
+            if signed and byte & 0x40:
+                value -= 1 << (shift + 7)
+            return value, pos
+    raise ValueError('overlong LEB128 integer')
+
+
+def uleb(value):
+    out = bytearray()
+    while value >= 0x80:
+        out.append((value & 0x7f) | 0x80)
+        value >>= 7
+    out.append(value)
+    return out
+
+
+def sections(bundle):
+    pos = len(WASM_HEADER)
+    while pos < len(bundle):
+        kind = bundle[pos]
+        size, start = read_leb(bundle, pos + 1)
+        pos = start + size
+        if pos > len(bundle):
+            raise ValueError('truncated WASM section')
+        yield kind, memoryview(bundle)[start:pos]
+
+
+def active_segment(body):
+    count, pos = read_leb(body)
+    flags, pos = read_leb(body, pos)
+    if count != 1 or flags != 0 or body[pos] not in (0x41, 0x42):
+        raise ValueError('expected one active segment with a constant offset')
+    offset, pos = read_leb(body, pos + 1, signed=True)
+    if body[pos] != 0x0b:
+        raise ValueError('invalid segment initializer')
+    length, pos = read_leb(body, pos + 1)
+    return offset, length, pos
+
+
+def check_bundle(bundle, base, count, data_base, data_len):
+    wasm_sections = dict(sections(bundle))
+    if any(read_leb(wasm_sections[kind])[0] != count for kind in (3, 10)):
+        raise ValueError('function count differs from the WASM bundle header')
+    elem = wasm_sections[9]
+    offset, length, pos = active_segment(elem)
+    if offset != base or length != count:
+        raise ValueError('element segment does not match the recorded table range')
+    first_function, _ = read_leb(elem, pos)
+    for ordinal in range(count):
+        index, pos = read_leb(elem, pos)
+        if index != first_function + ordinal:
+            raise ValueError('bundle table entries are out of definition order')
+    if data_len:
+        data = wasm_sections[11]
+        offset, length, pos = active_segment(data)
+        if offset != data_base or length != data_len or len(data) != pos + length:
+            raise ValueError('data segment does not match the recorded data range')
+    return first_function
+
+
+def add_hot_export(bundle, index):
+    entry = b'\x03hot\x00' + uleb(index)
+    out = bytearray(WASM_HEADER)
+    for kind, body in sections(bundle):
+        if kind == 7:
+            count, pos = read_leb(body)
+            body = uleb(count + 1) + body[pos:].tobytes() + entry
+        out.append(kind)
+        out += uleb(len(body))
+        out += body
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('image', type=Path)
+    parser.add_argument('output', type=Path, nargs='?')
+    parser.add_argument('hot_ordinal', type=int, nargs='?', default=-1)
+    parser.add_argument('--check-hcrt', action='store_true')
+    args = parser.parse_args()
+    try:
+        bundle, base, count, data_base, data_len = read_image(args.image.read_bytes(), args.check_hcrt)
+        first_function = check_bundle(bundle, base, count, data_base, data_len)
+        if args.hot_ordinal >= 0:
+            if args.hot_ordinal >= count:
+                raise ValueError('hot function ordinal is outside the WASM bundle')
+            bundle = add_hot_export(bundle, first_function + args.hot_ordinal)
+        if args.output:
+            args.output.write_bytes(bundle)
+    except (IndexError, KeyError, OSError, ValueError, struct.error) as error:
+        parser.exit(1, f'{args.image}: {error}\n')
+    print(f'{args.image}: one WASM bundle, {len(bundle):,} bytes, {count:,} functions at {base:#x}')
+
+
+if __name__ == '__main__':
+    main()

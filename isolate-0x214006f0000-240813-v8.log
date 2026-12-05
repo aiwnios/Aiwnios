@@ -1,0 +1,17 @@
+v8-version,15,8,62,31,0
+v8-platform,linux,linux
+new,CodeRange,0x633983000000,0
+new,MemoryChunk,0x306000000000,262144
+new,MemoryChunk,0x306000040000,262144
+new,MemoryChunk,0x306000080000,262144
+new,MemoryChunk,0x3060000c0000,262144
+new,MemoryChunk,0x306000100000,262144
+new,MemoryChunk,0x306000140000,262144
+new,MemoryChunk,0x306000180000,262144
+new,MemoryChunk,0x3060001c0000,262144
+new,MemoryChunk,0x306000200000,262144
+heap-capacity,1048512
+heap-available,4397727616
+new,MemoryChunk,0x306001000000,262144
+new,MemoryChunk,0x13a701000000,262144
+new,MemoryChunk,0x306001040000,262144

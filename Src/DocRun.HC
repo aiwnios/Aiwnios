@@ -46,10 +46,30 @@ public I64 DocEntryRun(CDoc *doc,CDocEntry *doc_e,
 	  PopUp(st,Fs);
 	  Free(st);
 	} else {
+#ifdef TARGET_WASM
+	  /* The stock In() path posts the macro to the InputFilterTask, which
+	     prints it into the terminal doc for the cmdline Lex to consume.
+	     On WASM that printed text is never consumed (the filter task's
+	     ExePrint execution prints into the temp stream doc, verified by
+	     trace), so run the macro here in the clicking task instead --
+	     the task native ends up executing it in.  When this click arrived
+	     via DocGetStr2's ESC path (TASKf_CMD_LINE_PMT set), also post a
+	     synthetic Enter (below) so the still-waiting GetStr returns and
+	     the cmdline Lex prints the next prompt for the new directory. */
+	  if (Bt(&(Fs->task_flags),TASKf_CMD_LINE_PMT)) {
+	    ExePutS(doc_e->left_macro);
+	    /* DocGetStr2 (inside CmdLinePmt) is still waiting for Enter after
+	       the ESC-path entry run; post one so it returns (empty line) and
+	       the cmdline Lex prints the new prompt for the new directory. */
+	    Msg(MSG_KEY_DOWN,'\n',0,0);
+	  } else
+	    ExePutS(doc_e->left_macro);
+#else
 	  if (doc_e->de_flags & DOCEF_LEFT_IN_STR)
 	    InStr("%s",doc_e->left_macro);
 	  else
 	    In("%s",doc_e->left_macro);
+#endif
 	}
 	has_action=TRUE;
       }

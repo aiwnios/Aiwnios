@@ -1,0 +1,25 @@
+BUILD_OK
+=== bootstraps ===
+Errs:0 Warns:1713 Code:4D54C8 Size:592584
+Errs:0 Warns:1713 Code:4D54C8 Size:592584
+=== verifier ===
+Errs:0 Warns:1713 Code:4D54C8 Size:592584
+=== suite ===
+=== pass=30 fail=1
+=== checks ===
+tests/check_asm.sh: PASS
+tests/check_asm_aot.sh: PASS
+tests/check_asm_aot_deref.sh: PASS
+tests/check_asm_aot_sym.sh: PASS
+tests/check_asm_directives.sh: PASS
+tests/check_asm_reloc.sh: PASS
+tests/check_debug_info.sh: PASS
+tests/check_disasm_speed.sh: PASS
+tests/check_import.sh: PASS
+tests/check_mode_flags.sh: PASS
+tests/check_raw_bytes.sh: PASS
+tests/check_regvar_all.sh: PASS
+tests/check_regvar_physical.sh: PASS
+tests/check_regvar_r10r11.sh: PASS
+tests/check_rel32.sh: PASS
+tests/check_x64_ops.sh: PASS

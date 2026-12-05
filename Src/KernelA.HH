@@ -408,6 +408,17 @@ class CPatchTableAbsAddr
 //ABS asm immediate naming a global var: write *(slot) (the VALUE), not the slot addr.
 //Deferred to LoadPass3 because slots are filled by IET_MAIN thunks in LoadPass2.
 #define IET_ASM_IMM_DEREF32	26
+//29 and 30 were used by the former per-function WASM image format.
+//WASM AOT bundle: one module with every compiled function.  Payload is the
+//module bytes; the loader instantiates it and installs the functions at the
+//recorded table base (c/loader.c).
+#define IET_WASM_BUNDLE		31
+//WASM AOT named relocation slot: `rip` is the absolute linear-memory address
+//of the 8-byte slot; the loader re-registers it for symbol resolution.
+#define IET_WASM_SYM		32
+//WASM AOT named function: `rip` is its stable table address (bundle base +
+//ordinal); the loader registers it in the runtime symbol table.
+#define IET_WASM_FUNC		33
 #define IET_ASM_IMM_DEREF64	27
 #define IEF_IMM_NOT_REL		1
 //reserved
@@ -3216,6 +3227,11 @@ class CBpt
   //On RISCV all the insts are 32bit unless compressed ISA 8|
   U32	*addr,val;
 #endif
+#ifdef TARGET_WASM
+  // WASM code cannot be patched, but KDbg.HC's saved-context path still
+  // references bp->addr/bp->val, so the members must exist for it to compile.
+  U8	*addr,val;
+#endif
 };
 
 class CExcept
@@ -3996,6 +4012,7 @@ import U0 AiwniosSetClipboard(U8 *);
 import U0 InteruptCore(I64);
 import F64 Exp(F64);
 import U0 __HC_CmpCtrl_SetAOT(U8 *);
+import U0 __HC_CmpCtrl_ClearAOT(U8 *);
 import U0 ImportSymbolsToHolyC(U8 (*cb)(U8*,U8*));
 import U0 __Sleep(I64);
 import U0 __SleepHP(I64);
@@ -4079,6 +4096,28 @@ import CCPU *Gs();
 import CTask *Fs();
 import U0 SetFs(CTask *);
 import I64 AIWNIOS_SetJmp(I64 *); //Returns 1 if called,else 0 if LongJmped to
+// WASM only: park the calling task's WebAssembly stack and resume
+// `next_task` (0 = park only).  Real JSPI suspension.
+import U0 AiwnWasmYield(I64 park_task,I64 next_task);
+// WASM only: spinlock hint used by PAUSE.
+import U0 AiwnWasmPause();
+import U0 AiwnWasmLog(I64 a,I64 b);
+import U8 *AiwnWasmLastModuleBytes();
+import U8 *AiwnWasmDataAlloc(I64);
+import U8 *AiwnWasmDataBase();
+import I64 AiwnWasmDataUsed();
+import U0 AiwnWasmDataMark();
+import I64 AiwnWasmDataStart();
+import U0 CL_AotBundleBegin();
+import U8 *CL_AotBundleFinish(I64 *len,I64 *nfuncs);
+import I64 CL_AotBundleBase();
+import U0 CL_AotSlotReset();
+import I64 CL_AotFuncCount();
+import U8 *CL_AotFuncName(I64 k);
+import I64 CL_AotFuncIndex(I64 k);
+import I64 CL_AotSlotCount();
+import U8 *CL_AotSlotName(I64 k);
+import I64 CL_AotSlotAddress(I64 k);
 import U0 AIWNIOS_LongJmp(I64 *);
 import I64 __GetTicks();
 import Bool IsValidPtr(U8*);
@@ -4091,6 +4130,21 @@ import I64 TaskContextGetRIP(U8*);
 import I64 TaskContextGetRBP(U8*);
 #else
 import U8 *Caller(I64 c=0);
+#endif
+// WASM keeps a saved context too (KDbg.HC defines TARGET_SAVED_CONTEXT for
+// TARGET_WASM and calls these), so it needs the same declarations the bytecode
+// build has.
+#ifdef TARGET_WASM
+import I64 TaskContextGetRIP(U8*);
+import I64 TaskContextGetRBP(U8*);
+// JS self-profiling (Chromium only).  Wrappers take a U8 buffer and its
+// capacity; ProfStop also takes a minimum sample count.  Return >=0: bytes
+// written (0 for a successful start), <0: -bytes of error text in the buffer.
+import I64 AiwnWasmProfStart(U8 *buf,I64 cap);
+import I64 AiwnWasmProfStop(U8 *buf,I64 cap,I64 min_hits);
+import I64 AiwnWasmCallStack(U8 *buf,I64 cap);
+import I64 AiwnWasmSymVal(U8 *name);
+import U8 *AiwnWasmUfIndex(I64 index);
 #endif
 import I64 UnixNow();
 import U0 VFsFTrunc(U8i*,I64i);
@@ -4138,6 +4192,15 @@ import Bool CSPRNG(U8 *,I64);
 #ifdef TARGET_BYTECODE
 extern I64 TaskContextGetRIP(U8*);
 extern I64 TaskContextGetRBP(U8*);
+#endif
+#ifdef TARGET_WASM
+extern I64 TaskContextGetRIP(U8*);
+extern I64 TaskContextGetRBP(U8*);
+extern I64 AiwnWasmProfStart(U8 *buf,I64 cap);
+extern I64 AiwnWasmProfStop(U8 *buf,I64 cap,I64 min_hits);
+extern I64 AiwnWasmCallStack(U8 *buf,I64 cap);
+extern I64 AiwnWasmSymVal(U8 *name);
+extern U8 *AiwnWasmUfIndex(I64 index);
 #endif
 extern U8 *DolDocDumpIR(U8 *to,I64 len,U8 *c_rpn);
 extern U8 *AiwniosPackBootCommand();
@@ -4232,6 +4295,27 @@ extern I64 Bsr(I64);
 extern U0 PutS(U8*);
 extern U0 SetFs(CTask *);
 extern I64 AIWNIOS_SetJmp(I64 *); //Returns 1 if called,else 0 if LongJmped to
+// WASM only: park the calling task's WebAssembly stack and resume `next_task`
+// (0 = park only).  Real JSPI suspension, not a saved-context polyfill.
+extern U0 AiwnWasmYield(I64 park_task,I64 next_task);
+// WASM only: spinlock hint used by PAUSE.
+extern U0 AiwnWasmPause();
+extern U8 *AiwnWasmLastModuleBytes();
+extern U8 *AiwnWasmDataAlloc(I64);
+extern U8 *AiwnWasmDataBase();
+extern I64 AiwnWasmDataUsed();
+extern U0 AiwnWasmDataMark();
+extern I64 AiwnWasmDataStart();
+extern U0 CL_AotBundleBegin();
+extern U8 *CL_AotBundleFinish(I64 *len,I64 *nfuncs);
+extern I64 CL_AotBundleBase();
+extern U0 CL_AotSlotReset();
+extern I64 CL_AotFuncCount();
+extern U8 *CL_AotFuncName(I64 k);
+extern I64 CL_AotFuncIndex(I64 k);
+extern I64 CL_AotSlotCount();
+extern U8 *CL_AotSlotName(I64 k);
+extern I64 CL_AotSlotAddress(I64 k);
 extern U0 AIWNIOS_LongJmp(I64 *);
 extern I64 __GetTicks();
 extern Bool IsValidPtr(U8*);
@@ -5158,6 +5242,7 @@ class CFind
 #define CMPF_ONE_ASM_INS	2
 #define CMPF_LEX_FIRST		4
 #define CMPF_PRS_SEMICOLON	8
+#define CMPF_PMT_BOUNDARY	16
 #define PEF_END_EXPR 0x1 //Same as TRUE
 #define PEF_PAREN 0x2
 #define PEF_ARRAY 0x4
@@ -5801,8 +5886,10 @@ extern I64 CeilI64(I64 num,I64 to);
 extern F64 ToF64(I64 i) ;
 extern I64 ToI64(F64 i) ;
 extern I64 ClampI64(I64 i,I64 lo,I64 hi) ;
+#ifndef TARGET_WASM
 extern I64 MinI64(I64 a,I64 b) ;
 extern I64 MaxI64(I64 a,I64 b) ;
+#endif
 extern I64 SqrI64(I64 i) ;
 extern I64 DistSqrI64(I64 x1,I64 y1,I64 x2,I64 y2);
 extern U0 R2P(F64 *_mag=NULL,F64 *_arg=NULL,F64 x,F64 y);
@@ -7004,8 +7091,6 @@ _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
 _intern IC_MAX_I64 I64 MaxI64(I64,I64);
 _intern IC_MIN_I64 I64 MinI64(I64,I64);
-_intern IC_MAX_U64 U64 MaxU64(U64,U64);
-_intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 #ifdef TARGET_AARCH64
 //AIWN: bit intrinsics must be parsed via their opcode when used as a value
@@ -7036,6 +7121,28 @@ _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
 _intern IC_MAX_I64 I64 MaxI64(I64,I64);
 _intern IC_MIN_I64 I64 MinI64(I64,I64);
+_intern IC_MAX_U64 U64 MaxU64(U64,U64);
+_intern IC_MIN_U64 U64 MinU64(U64,U64);
+#endif
+#ifdef TARGET_WASM
+//AIWN: the bit intrinsics are lowered directly as qword bit ops in MIR on
+//every target (emit_bitstring / MIR_AIWN_ATOMIC_BIT in the wasm generator).
+//Declare them here so the self-hosted compiler parses Bt/Bts/Btc/Btr/
+//LBts/LBtc/LBtr calls as IC_* nodes, not plain imports: on wasm an import
+//call is a JS round trip, and the doc/lex scanners call Bt per character.
+_intern IC_BT Bool Bt(U8*,I64);
+_intern IC_BTS Bool Bts(U8*,I64);
+_intern IC_BTC Bool Btc(U8*,I64);
+_intern IC_BTR Bool Btr(U8*,I64);
+_intern IC_LBTS Bool LBts(U8*,I64);
+_intern IC_LBTC Bool LBtc(U8*,I64);
+_intern IC_LBTR Bool LBtr(U8*,I64);
+//AIWN: without these _intern declarations MinI64()/MaxI64() compile as
+//ordinary calls to an image symbol whose WASM slot is unresolved (the
+//KMath.HC bodies are BOOTSTRAP-only), so they return 0.  That zeroed the
+//clipped text length in TextLenStr and blanked every DolDoc body.
+_intern IC_MAX_I64 I64 MaxI64(I64 a,I64 b) ;
+_intern IC_MIN_I64 I64 MinI64(I64 a,I64 b) ;
 _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
@@ -7422,4 +7529,12 @@ extern I64 BCRun(U8 *bc_ctx);
 extern U0 BCDel(U8 *bc);
 #endif
 #define PAUSE ;
+#endif
+
+// WASM's spin loops should actually pause; every other target keeps stock's
+// behaviour, where PAUSE is assembler text inside `asm { }` (a macro here would
+// expand inside asm buffers and destroy the emitted instruction -- see
+// tests/check_asm_directives.sh) and `;` only for the bytecode build.
+#ifdef TARGET_WASM
+#define PAUSE AiwnWasmPause;
 #endif

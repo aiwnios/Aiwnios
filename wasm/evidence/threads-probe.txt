@@ -1,0 +1,16 @@
+# wasm64 + threads probe (emcc 7.0.1-git), 2026-12-03T12:39:49Z
+# Build: emcc t.c -o t.html --target=wasm64 -pthread -sPTHREAD_POOL_SIZE=3 -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=8589934592 -O1
+# Memory:  - memory[0] pages: initial=256 max=131072 shared i64 <- env.memory
+# Node:
+wasm threads probe: size_t=8
+worker 2 counter=3
+worker 1 counter=1
+worker 3 counter=6
+total=6
+
+# Chromium 158 headless, Xvfb :99, COOP/COEP server:
+[151601:151601:1203/043940.180284:INFO:CONSOLE:1] "wasm threads probe: size_t=8", source: http://127.0.0.1:8129/t.html (1)
+[151601:151601:1203/043940.183111:INFO:CONSOLE:1] "worker 1 counter=1", source: http://127.0.0.1:8129/t.html (1)
+[151601:151601:1203/043940.184187:INFO:CONSOLE:1] "worker 2 counter=3", source: http://127.0.0.1:8129/t.html (1)
+[151601:151601:1203/043940.184784:INFO:CONSOLE:1] "worker 3 counter=6", source: http://127.0.0.1:8129/t.html (1)
+[151601:151601:1203/043940.185105:INFO:CONSOLE:1] "total=6", source: http://127.0.0.1:8129/t.html (1)

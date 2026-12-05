@@ -659,3 +659,50 @@ function `0x12a648` calls A → result stored, calls B(result,0), then frees the
 first result twice (second free sees zeroed `un->hc` and throws BadFree). The
 same agent is tracing the source function and general lowering bug. No cross
 suite result claimed.
+
+### RISC-V next blocker
+
+After the GOT-literal double-free fix, cross `-c` reaches a new SIGILL at guest
+`0x203272`: an 8-byte raw blob `bf a9 1d 00 66 9e 0f 00` with no AOT
+relocation record, likely a stale/truncated JIT address in a jump table or
+raw-bytes blob. The same agent is identifying the emitter and fixing the
+general AOT lowering bug. No cross suite result claimed.
+
+### RISC-V LL/SC fix and init-lock hang
+
+I fixed the atomic bit intrinsic so the result register cannot alias the
+bit-index input: the RV64 emitter now uses `AIWN_WORD_TEMP` for the loaded/new
+word, so LBts/LBtr return the OLD bit correctly (verified in qemu in_asm).
+Cross bootstraps stay green, but cross `-c` now hangs in a second BlkDevLock
+spin: init acquires a drive/block-device lock and never releases it (one lock,
+no unlock observed). The same agent is tracing that path. No cross suite
+result claimed.
+
+### Stock RISC-V lock/bit routine reference
+
+`~/devel/stock-aiwnios/asm/miscRISCV.s:15-150` defines `Bt/Bts/Btc/Btr`
+(byte-addressed, mask `1<<(bit&7)`) and `LBts/LBtc/LBtr` (word-aligned AMO,
+`(addr&3)*8` bit adjustment, mask `1<<(bit&31)`, old bit returned). Our direct
+LL/SC lowering must match those semantics; this is the reference for the
+remaining init-lock hang in `DrvLock`/`BlkDevLock`.
+
+### Correction: Cranelift on riscv64 (queued, not yet started)
+
+Cranelift rejection applies ONLY to OpenBSD/NetBSD amd64. riscv64 must ALSO
+support Cranelift. Current riscv64 work disallows it in CMake and
+`cranelift_backend/src/lib.rs::emit_bitstring` has no riscv64 branch (it falls
+through to x86 qword bit semantics). After the MIR riscv64 port and build
+scripts are green, add a riscv64 Cranelift path with the stock `miscRISCV.s`
+word-aligned bit semantics (LR/SC or A-extension AMO) and the RISC-V SysV
+calling convention, re-enable Cranelift in the riscv64 build scripts, and
+verify both backends. Do not do this before the MIR port is green.
+
+### RISC-V MIR port nearly green
+
+Commit `1d8385f` in the isolated worktree fixes the lock bit-clear
+(`andi`→`xori` in the atomic bit/RMW emitter) and old-bit return; cross `-c`
+suite is now `=== pass=30 fail=1` (known t02 backchain), native gates green.
+Four of six riscv64 checks pass; `check_aot_riscv64.sh` and
+`check_asm_riscv64.sh` still fail in the AOT `Cmp()`/`Load()` path. The same
+agent is finishing those before integration. Cranelift riscv64 support stays
+queued until this MIR work is fully green.

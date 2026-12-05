@@ -374,6 +374,16 @@ U0 KBCb(I64 c,I64 s) {
   kbd.timestamp=cnts.jiffies;
   c=ScanCode2Char(s&0x7f);
   if(!(s&SCF_KEY_UP)&&s&SCF_ALT&&s&SCF_CTRL&&(c=='c'||c=='x')&&TaskValidate(sys_focus_task)) {
+    /*Set the flag here, on the SDL pump stack, not only in
+      CheckForKBData(): a task spinning in a tight loop never lets the
+      WinMgr task run CheckForKBData, so the break would never register. */
+    if(c=='c') {
+      if(!Bt(&SYS_CTRL_ALT_FLAGS,CTRL_ALT_C))
+	LBts(&SYS_CTRL_ALT_FLAGS,CTRL_ALT_C);
+    } else {
+      if(!Bt(&SYS_CTRL_ALT_FLAGS,CTRL_ALT_X))
+	LBts(&SYS_CTRL_ALT_FLAGS,CTRL_ALT_X);
+    }
     if (__GetTicks>=cpu_structs[0].last_yield+500)
       InteruptCore(0);
   }
