@@ -436,13 +436,24 @@ static const struct insn_desc insn_descs[] = {
   {MIR_INVALID_INSN, "invalid-insn", {MIR_OP_BOUND}},
 };
 
+uint8_t _MIR_insn_out_mask[MIR_INSN_BOUND];
+
 static void check_and_prepare_insn_descs (MIR_context_t ctx) {
   size_t i, j;
 
   VARR_CREATE (size_t, insn_nops, ctx->alloc, 0);
   for (i = 0; i < MIR_INSN_BOUND; i++) {
     mir_assert (insn_descs[i].code == i);
-    for (j = 0; insn_descs[i].op_modes[j] != MIR_OP_BOUND; j++);
+    uint8_t mask = 0;
+    for (j = 0; insn_descs[i].op_modes[j] != MIR_OP_BOUND; j++) {
+      if ((insn_descs[i].op_modes[j] & OUT_FLAG) != 0 && j < 4) mask |= (uint8_t) (1u << j);
+    }
+    if (i == MIR_CALL || i == MIR_INLINE || i == MIR_INLAY || i == MIR_UNSPEC) mask = 0xFF;
+    else if (i == MIR_ADDR || i == MIR_ADDR8 || i == MIR_ADDR16 || i == MIR_ADDR32 || i == MIR_PHI)
+      mask = 1u;
+    else if (i == MIR_RET || i == MIR_SWITCH || i == MIR_USE)
+      mask = 0;
+    _MIR_insn_out_mask[i] = mask;
     VARR_PUSH (size_t, insn_nops, j);
   }
 }
@@ -1713,6 +1724,42 @@ static MIR_reg_t new_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t ty
 
 MIR_reg_t MIR_new_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t type, const char *name) {
   return new_func_reg (ctx, func, type, name, NULL);
+}
+
+MIR_reg_t _MIR_new_temp_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t type,
+                                  const char *base_name) {
+  func_regs_t func_regs = (func_regs_t) func->internal;
+  reg_desc_t rd;
+  MIR_var_t var;
+  MIR_reg_t reg;
+  size_t rdn;
+
+  type = canon_type (type);
+  reg = (MIR_reg_t) VARR_LENGTH (MIR_var_t, func->vars) + 1;
+  if (func->global_vars != NULL) reg += (MIR_reg_t) VARR_LENGTH (MIR_var_t, func->global_vars);
+  rd.name = (char *) base_name; /* already interned in ctx->string_tab */
+  rd.hard_reg_name = NULL;
+  rd.type = type;
+  rd.reg = reg;
+  rdn = VARR_LENGTH (reg_desc_t, func_regs->reg_descs);
+  VARR_PUSH (reg_desc_t, func_regs->reg_descs, rd);
+  if ((size_t) reg >= func_regs->reg2rdn_cap) {
+    size_t cap = func_regs->reg2rdn_cap ? func_regs->reg2rdn_cap * 2 : 128;
+    while (cap <= (size_t) reg) cap *= 2;
+    func_regs->reg2rdn_idx = (size_t *) MIR_realloc (ctx->alloc, func_regs->reg2rdn_idx,
+                                                     func_regs->reg2rdn_cap * sizeof (size_t),
+                                                     cap * sizeof (size_t));
+    if (func_regs->reg2rdn_idx == NULL)
+      MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for reg index");
+    memset (func_regs->reg2rdn_idx + func_regs->reg2rdn_cap, 0,
+            (cap - func_regs->reg2rdn_cap) * sizeof (size_t));
+    func_regs->reg2rdn_cap = cap;
+  }
+  func_regs->reg2rdn_idx[reg] = rdn;
+  var.type = type;
+  var.name = NULL; /* anonymous temp: not in name2rdn_tab/reg2rdn_tab */
+  VARR_PUSH (MIR_var_t, func->vars, var);
+  return reg;
 }
 
 MIR_reg_t MIR_new_global_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t type,
@@ -3221,6 +3268,12 @@ void _MIR_restore_func_insns (MIR_context_t ctx, MIR_item_t func_item) {
     MIR_var_t var = VARR_POP (MIR_var_t, func->vars);
     func_regs_t func_regs = (func_regs_t) func->internal;
 
+    if (var.name == NULL) {
+      MIR_reg_t reg = (MIR_reg_t) VARR_LENGTH (MIR_var_t, func->vars) + 1;
+      if (func->global_vars != NULL) reg += (MIR_reg_t) VARR_LENGTH (MIR_var_t, func->global_vars);
+      if ((size_t) reg < func_regs->reg2rdn_cap) func_regs->reg2rdn_idx[reg] = 0;
+      continue;
+    }
     rd = find_rd_by_name (ctx, var.name, func);
     mir_assert (rd != NULL);
     rdn = rd - VARR_ADDR (reg_desc_t, func_regs->reg_descs);

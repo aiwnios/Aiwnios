@@ -151,8 +151,14 @@ typedef struct {
 
 struct eg_hc_hash {
   size_t operator() (const eg_hc_el_t &k) const {
-    return absl::HashOf ((int) k.op, k.kind, k.nargs, k.imm, k.args[0], k.args[1], k.args[2],
-                         k.avail);
+    uint64_t h = ((uint64_t) k.op << 16) ^ ((uint64_t) k.kind << 8) ^ (uint64_t) k.nargs;
+    h ^= k.imm * 0x9e3779b97f4a7c15ULL;
+    h ^= ((uint64_t) (uint32_t) k.args[0] << 32) | (uint32_t) k.args[1];
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= ((uint64_t) (uint32_t) k.args[2] << 32) | (uint32_t) k.avail;
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ULL;
+    return (size_t) (h ^ (h >> 33));
   }
 };
 struct eg_hc_eq {
@@ -169,11 +175,33 @@ typedef struct {
 } eg_elab_key_t;
 
 struct eg_elab_key_hash {
-  size_t operator() (const eg_elab_key_t &k) const { return absl::HashOf (k.root, k.scope_bb); }
+  size_t operator() (const eg_elab_key_t &k) const {
+    uint64_t h = ((uint64_t) (uint32_t) k.root << 32) | (uint32_t) k.scope_bb;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    return (size_t) (h ^ (h >> 33));
+  }
 };
 struct eg_elab_key_eq {
   bool operator() (const eg_elab_key_t &a, const eg_elab_key_t &b) const {
     return a.root == b.root && a.scope_bb == b.scope_bb;
+  }
+};
+
+struct eg_u64_hash {
+  size_t operator() (uint64_t k) const {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    return (size_t) (k ^ (k >> 33));
+  }
+};
+
+struct eg_ptr_hash {
+  size_t operator() (MIR_insn_t p) const {
+    uint64_t k = (uintptr_t) p;
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    return (size_t) (k ^ (k >> 33));
   }
 };
 
@@ -187,14 +215,39 @@ typedef struct {
 
 using eg_elab_map = absl::flat_hash_map<eg_elab_key_t, eg_elab_el_t, eg_elab_key_hash,
                                        eg_elab_key_eq>;
+using eg_const_map = absl::flat_hash_map<uint64_t, eg_elab_el_t, eg_u64_hash>;
+using eg_insn_set = absl::flat_hash_set<MIR_insn_t, eg_ptr_hash>;
 
 DEF_VARR (eg_node_t);
+
+struct eg_scratch {
+  eg_const_map *const_copies;
+  eg_hc_set *hashcons;
+  eg_elab_map *elab;
+  eg_insn_set *in_block;
+  VARR (eg_node_t) * nodes;
+  VARR (bb_insn_t) * origs;
+  VARR (bb_insn_t) * emitted;
+  VARR (bb_insn_t) * aliased;
+  VARR (MIR_insn_t) * orphans;
+  int *orig_node;
+  int orig_cap;
+  bb_t *bbs;
+  int *idom, *depth;
+  int bb_cap;
+  int *reg2node;
+  MIR_type_t *reg2type;
+  unsigned char *pinned;
+  bb_insn_t *reg2def;
+  int *reg2def_op;
+  int reg_cap;
+};
 
 typedef struct {
   MIR_context_t ctx;
   gen_ctx_t gen;
   MIR_func_t func;
-  std::unordered_map<uint64_t, eg_elab_el_t> *const_copies; /* (imm,bb) -> remat MOV */
+  eg_const_map *const_copies; /* (imm,bb) -> remat MOV */
   VARR (eg_node_t) * nodes;
   VARR (bb_insn_t) * origs;   /* lifted pure insns, indexed by eg_node_t.orig */
   VARR (bb_insn_t) * emitted; /* newly elaborated pure insns */
@@ -203,6 +256,8 @@ typedef struct {
   int orig_cap;
   eg_hc_set *hashcons;            /* scoped hashcons */
   eg_elab_map *elab;              /* (eclass, scope block) -> elaborated value */
+  eg_insn_set *in_block;          /* reusable set for eg_sync_insn_order */
+  VARR (MIR_insn_t) * orphans;    /* reusable buffer for eg_sync_insn_order */
   bb_t *bbs;                  /* indexed by bb index */
   int *idom, *depth;
   int bb_count;
@@ -1648,14 +1703,15 @@ static eg_env_t eg_env_snapshot(void) {
 }
 
 static void eg_sync_insn_order (eg_ctx_t *c) {
-  std::unordered_set<MIR_insn_t> in_block;
+  eg_insn_set &in_block = *c->in_block;
+  if (!in_block.empty ()) in_block.clear ();
   for (bb_t bb = DLIST_HEAD (bb_t, c->gen->curr_cfg->bbs); bb != NULL;
        bb = DLIST_NEXT (bb_t, bb))
     for (bb_insn_t x = DLIST_HEAD (bb_insn_t, bb->bb_insns); x != NULL;
          x = DLIST_NEXT (bb_insn_t, x))
       in_block.insert (x->insn);
-  VARR (MIR_insn_t) * orphans = NULL;
-  VARR_CREATE (MIR_insn_t, orphans, gen_alloc (c->gen), 0);
+  VARR (MIR_insn_t) * orphans = c->orphans;
+  VARR_TRUNC (MIR_insn_t, orphans, 0);
   size_t total = 0;
   for (MIR_insn_t mi = DLIST_HEAD (MIR_insn_t, c->func->insns); mi != NULL;
        mi = DLIST_NEXT (MIR_insn_t, mi), total++)
@@ -1671,7 +1727,6 @@ static void eg_sync_insn_order (eg_ctx_t *c) {
   for (size_t i = 0; i < VARR_LENGTH (MIR_insn_t, orphans); i++)
     MIR_append_insn (c->ctx, c->gen->curr_func_item, VARR_GET (MIR_insn_t, orphans, i));
   (void) total;
-  VARR_DESTROY (MIR_insn_t, orphans);
   if (eg_env_snapshot().dump_seq != NULL) {
     for (MIR_insn_t mi = DLIST_HEAD (MIR_insn_t, c->func->insns); mi != NULL;
          mi = DLIST_NEXT (MIR_insn_t, mi)) {
@@ -1689,10 +1744,54 @@ static void eg_sync_insn_order (eg_ctx_t *c) {
   }
 }
 
+static struct eg_scratch *eg_get_scratch (gen_ctx_t gen_ctx) {
+  struct eg_scratch *sc = (struct eg_scratch *) gen_ctx->eg_scratch;
+  if (sc == NULL) {
+    MIR_alloc_t alloc = gen_alloc (gen_ctx);
+    sc = (struct eg_scratch *) gen_malloc (gen_ctx, sizeof (struct eg_scratch));
+    memset (sc, 0, sizeof (*sc));
+    sc->const_copies = new eg_const_map ();
+    sc->hashcons = new eg_hc_set ();
+    sc->elab = new eg_elab_map ();
+    sc->in_block = new eg_insn_set ();
+    VARR_CREATE (eg_node_t, sc->nodes, alloc, 128);
+    VARR_CREATE (bb_insn_t, sc->origs, alloc, 64);
+    VARR_CREATE (bb_insn_t, sc->emitted, alloc, 32);
+    VARR_CREATE (bb_insn_t, sc->aliased, alloc, 32);
+    VARR_CREATE (MIR_insn_t, sc->orphans, alloc, 32);
+    gen_ctx->eg_scratch = sc;
+  }
+  return sc;
+}
+
+static void mir_aiwn_egraph_finish (gen_ctx_t gen_ctx) {
+  struct eg_scratch *sc = (struct eg_scratch *) gen_ctx->eg_scratch;
+  if (sc == NULL) return;
+  delete sc->const_copies;
+  delete sc->hashcons;
+  delete sc->elab;
+  delete sc->in_block;
+  VARR_DESTROY (eg_node_t, sc->nodes);
+  VARR_DESTROY (bb_insn_t, sc->origs);
+  VARR_DESTROY (bb_insn_t, sc->emitted);
+  VARR_DESTROY (bb_insn_t, sc->aliased);
+  VARR_DESTROY (MIR_insn_t, sc->orphans);
+  if (sc->orig_node != NULL) gen_free (gen_ctx, sc->orig_node);
+  if (sc->bbs != NULL) gen_free (gen_ctx, sc->bbs);
+  if (sc->idom != NULL) gen_free (gen_ctx, sc->idom);
+  if (sc->depth != NULL) gen_free (gen_ctx, sc->depth);
+  if (sc->reg2node != NULL) gen_free (gen_ctx, sc->reg2node);
+  if (sc->reg2type != NULL) gen_free (gen_ctx, sc->reg2type);
+  if (sc->pinned != NULL) gen_free (gen_ctx, sc->pinned);
+  if (sc->reg2def != NULL) gen_free (gen_ctx, sc->reg2def);
+  if (sc->reg2def_op != NULL) gen_free (gen_ctx, sc->reg2def_op);
+  gen_free (gen_ctx, sc);
+  gen_ctx->eg_scratch = NULL;
+}
+
 static void mir_aiwn_egraph (MIR_context_t ctx, gen_ctx_t gen_ctx) {
   eg_env_t eg_env = eg_env_snapshot();
   if (eg_env.disabled) return;
-  MIR_alloc_t alloc = gen_alloc (gen_ctx);
   const char *env = eg_env.stats_on ? "1" : NULL;
   const char *dump = eg_env.dump_fn;
   eg_ctx_t c;
@@ -1728,20 +1827,40 @@ static void mir_aiwn_egraph (MIR_context_t ctx, gen_ctx_t gen_ctx) {
     debug_file = old_dbg;
   }
 
-  c.const_copies = new std::unordered_map<uint64_t, eg_elab_el_t> ();
-  VARR_CREATE (eg_node_t, c.nodes, alloc, 128);
-  VARR_CREATE (bb_insn_t, c.origs, alloc, 64);
-  VARR_CREATE (bb_insn_t, c.emitted, alloc, 32);
-  VARR_CREATE (bb_insn_t, c.aliased, alloc, 32);
-  c.hashcons = new eg_hc_set ();
-  c.hashcons->reserve (512);
-  c.elab = new eg_elab_map ();
-  c.elab->reserve (128);
-  /* The elab table needs to free nothing: its values are plain structs. */
+  struct eg_scratch *sc = eg_get_scratch (gen_ctx);
+  if (!sc->const_copies->empty ()) sc->const_copies->clear ();
+  if (!sc->hashcons->empty ()) sc->hashcons->clear ();
+  if (!sc->elab->empty ()) sc->elab->clear ();
+  VARR_TRUNC (eg_node_t, sc->nodes, 0);
+  VARR_TRUNC (bb_insn_t, sc->origs, 0);
+  VARR_TRUNC (bb_insn_t, sc->emitted, 0);
+  VARR_TRUNC (bb_insn_t, sc->aliased, 0);
+  c.const_copies = sc->const_copies;
+  c.nodes = sc->nodes;
+  c.origs = sc->origs;
+  c.emitted = sc->emitted;
+  c.aliased = sc->aliased;
+  c.hashcons = sc->hashcons;
+  c.elab = sc->elab;
+  c.in_block = sc->in_block;
+  c.orphans = sc->orphans;
+  c.orig_node = sc->orig_node;
+  c.orig_cap = sc->orig_cap;
 
-  c.bbs = (bb_t *) gen_malloc (gen_ctx, sizeof (bb_t) * (size_t) c.bb_count);
-  c.idom = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.bb_count);
-  c.depth = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.bb_count);
+  if (c.bb_count > sc->bb_cap) {
+    int new_cap = sc->bb_cap ? sc->bb_cap : 64;
+    while (new_cap < c.bb_count) new_cap *= 2;
+    if (sc->bbs != NULL) gen_free (gen_ctx, sc->bbs);
+    if (sc->idom != NULL) gen_free (gen_ctx, sc->idom);
+    if (sc->depth != NULL) gen_free (gen_ctx, sc->depth);
+    sc->bbs = (bb_t *) gen_malloc (gen_ctx, sizeof (bb_t) * (size_t) new_cap);
+    sc->idom = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) new_cap);
+    sc->depth = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) new_cap);
+    sc->bb_cap = new_cap;
+  }
+  c.bbs = sc->bbs;
+  c.idom = sc->idom;
+  c.depth = sc->depth;
   memset (c.bbs, 0, sizeof (bb_t) * (size_t) c.bb_count);
   for (int i = 0; i < c.bb_count; i++) { c.idom[i] = -1; c.depth[i] = 0; }
   for (bb_t bb = DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs); bb != NULL;
@@ -1753,17 +1872,38 @@ static void mir_aiwn_egraph (MIR_context_t ctx, gen_ctx_t gen_ctx) {
     if (c.bbs[i] == NULL || i == c.entry_bb) continue;
     bb_t bb = c.bbs[i];
     int best = -1;
-    for (int j = 0; j < c.bb_count; j++)
-      if (j != i && c.bbs[j] != NULL && bitmap_bit_p (bb->dom_in, (size_t) j))
+    bitmap_iterator_t bi;
+    size_t bit;
+    for (bitmap_iterator_init (&bi, bb->dom_in); bitmap_iterator_next (&bi, &bit);) {
+      int j = (int) bit;
+      if (j != i && j < c.bb_count && c.bbs[j] != NULL)
         if (best < 0 || c.depth[j] > c.depth[best]) best = j;
+    }
     c.idom[i] = best;
     c.depth[i] = best >= 0 ? c.depth[best] + 1 : 1;
   }
 
-  c.reg2node = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.nregs);
-  c.reg2type = (MIR_type_t *) gen_malloc (gen_ctx, sizeof (MIR_type_t) * (size_t) c.nregs);
+  if (c.nregs > sc->reg_cap) {
+    int new_cap = sc->reg_cap ? sc->reg_cap : 256;
+    while (new_cap < c.nregs) new_cap *= 2;
+    if (sc->reg2node != NULL) gen_free (gen_ctx, sc->reg2node);
+    if (sc->reg2type != NULL) gen_free (gen_ctx, sc->reg2type);
+    if (sc->pinned != NULL) gen_free (gen_ctx, sc->pinned);
+    if (sc->reg2def != NULL) gen_free (gen_ctx, sc->reg2def);
+    if (sc->reg2def_op != NULL) gen_free (gen_ctx, sc->reg2def_op);
+    sc->reg2node = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) new_cap);
+    sc->reg2type = (MIR_type_t *) gen_malloc (gen_ctx, sizeof (MIR_type_t) * (size_t) new_cap);
+    sc->pinned = (unsigned char *) gen_malloc (gen_ctx, sizeof (unsigned char) * (size_t) new_cap);
+    sc->reg2def = (bb_insn_t *) gen_malloc (gen_ctx, sizeof (bb_insn_t) * (size_t) new_cap);
+    sc->reg2def_op = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) new_cap);
+    sc->reg_cap = new_cap;
+  }
+  c.reg2node = sc->reg2node;
+  c.reg2type = sc->reg2type;
+  c.pinned = sc->pinned;
+  c.reg2def = sc->reg2def;
+  c.reg2def_op = sc->reg2def_op;
   for (int i = 0; i < c.nregs; i++) c.reg2type[i] = MIR_T_UNDEF;
-  c.pinned = (unsigned char *) gen_malloc (gen_ctx, sizeof (unsigned char) * (size_t) c.nregs);
   memset (c.pinned, 0, sizeof (unsigned char) * (size_t) c.nregs);
   for (bb_t bb = DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs); bb != NULL;
        bb = DLIST_NEXT (bb_t, bb))
@@ -1777,8 +1917,6 @@ static void mir_aiwn_egraph (MIR_context_t ctx, gen_ctx_t gen_ctx) {
         if (op->u.var_mem.index > MAX_HARD_REG && op->u.var_mem.index < (MIR_reg_t) c.nregs)
           c.pinned[op->u.var_mem.index] = 1;
       }
-  c.reg2def = (bb_insn_t *) gen_malloc (gen_ctx, sizeof (bb_insn_t) * (size_t) c.nregs);
-  c.reg2def_op = (int *) gen_malloc (gen_ctx, sizeof (int) * (size_t) c.nregs);
   for (int i = 0; i < c.nregs; i++) { c.reg2node[i] = -1; c.reg2def[i] = NULL; c.reg2def_op[i] = 0; }
   for (bb_t bb = DLIST_HEAD (bb_t, gen_ctx->curr_cfg->bbs); bb != NULL;
        bb = DLIST_NEXT (bb_t, bb))
@@ -1846,22 +1984,8 @@ static void mir_aiwn_egraph (MIR_context_t ctx, gen_ctx_t gen_ctx) {
     eg_stats_dump (eg_fn_name (&c));
   }
 
-  delete c.elab;
-  delete c.hashcons;
-  VARR_DESTROY (bb_insn_t, c.aliased);
-  VARR_DESTROY (bb_insn_t, c.emitted);
-  VARR_DESTROY (bb_insn_t, c.origs);
-  VARR_DESTROY (eg_node_t, c.nodes);
-  delete c.const_copies;
-  if (c.orig_node != NULL) gen_free (gen_ctx, c.orig_node);
-  gen_free (gen_ctx, c.reg2type);
-  gen_free (gen_ctx, c.pinned);
-  gen_free (gen_ctx, c.reg2node);
-  gen_free (gen_ctx, c.reg2def);
-  gen_free (gen_ctx, c.reg2def_op);
-  gen_free (gen_ctx, c.bbs);
-  gen_free (gen_ctx, c.idom);
-  gen_free (gen_ctx, c.depth);
+  sc->orig_node = c.orig_node;
+  sc->orig_cap = c.orig_cap;
 }
 
 /* Restore mir-gen.cc's local aliases after the header is included. */

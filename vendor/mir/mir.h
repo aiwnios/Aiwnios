@@ -660,6 +660,8 @@ extern const char *MIR_item_name (MIR_context_t ctx, MIR_item_t item);
 extern MIR_func_t MIR_get_item_func (MIR_context_t ctx, MIR_item_t item);
 extern MIR_reg_t MIR_new_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t type,
                                    const char *name);
+extern MIR_reg_t _MIR_new_temp_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t type,
+                                         const char *base_name);
 extern MIR_reg_t MIR_new_global_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_t type,
                                           const char *name, const char *hard_reg_name);
 extern void MIR_finish_func (MIR_context_t ctx);
@@ -684,6 +686,15 @@ extern MIR_insn_t MIR_copy_insn (MIR_context_t ctx, MIR_insn_t insn);
 extern const char *MIR_insn_name (MIR_context_t ctx, MIR_insn_code_t code);
 extern size_t MIR_insn_nops (MIR_context_t ctx, MIR_insn_t insn);
 extern MIR_op_mode_t MIR_insn_op_mode (MIR_context_t ctx, MIR_insn_t insn, size_t nop, int *out_p);
+extern uint8_t _MIR_insn_out_mask[MIR_INSN_BOUND];
+
+static inline int _MIR_insn_op_out_p (MIR_context_t ctx, MIR_insn_t insn, size_t nop) {
+  uint8_t mask = _MIR_insn_out_mask[insn->code];
+  if (mask != 0xFF) return nop < 4 ? (int) ((mask >> nop) & 1u) : 0;
+  int out_p;
+  MIR_insn_op_mode (ctx, insn, nop, &out_p);
+  return out_p;
+}
 
 extern MIR_insn_t MIR_new_label (MIR_context_t ctx);
 
