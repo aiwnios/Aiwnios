@@ -201,6 +201,8 @@ char *CL_Compile(struct CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info, struc
 
 struct CHashTable *HashTableNew(void);
 
+uint64_t HashTableGen(struct CHashTable *table);
+
 void HashTableChain(struct CHashTable *child, struct CHashTable *parent);
 
 void HashAdd(CHash *h, struct CHashTable *table);

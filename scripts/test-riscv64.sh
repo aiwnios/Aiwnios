@@ -30,6 +30,8 @@ runner=(qemu-riscv64)
 [[ ! ${RV64_GUEST_LIBS:-} ]] || runner+=(-E "LD_LIBRARY_PATH=$RV64_GUEST_LIBS")
 extra=()
 [[ ! ${SDL2_DIR:-} ]] || extra+=("-DSDL2_DIR=$SDL2_DIR")
+[[ ! ${AIWN_LTO:-} ]] || extra+=("-DAIWN_LTO=$AIWN_LTO")
+[[ ! ${AIWN_CLANG:-} ]] || extra+=("-DAIWN_CLANG=$AIWN_CLANG")
 cmake -S "$root" -B "$build" \
   -DCMAKE_TOOLCHAIN_FILE="$root/cmake/toolchains/riscv64-linux-gnu.cmake" \
   -DAIWN_BACKEND="$backend" -DAIWN_SKIP_BOOTSTRAP=ON \

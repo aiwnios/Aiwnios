@@ -91,7 +91,7 @@ enum {
 #      endif
 
 #    endif
-#    if __FreeBSD__ + __NetBSD__ > 0
+#    if defined(__FreeBSD__) || defined(__NetBSD__)
 #      include <machine/sysarch.h>
 #    endif
 #  endif
@@ -308,6 +308,7 @@ typedef struct {
 #  ifdef __linux__
 #    include <linux/futex.h>
 #  elif defined(__FreeBSD__)
+#    include <pthread_np.h>
 #    include <sys/types.h>
 #    include <sys/umtx.h>
 #  elif AIWN_OS_BSD_WX
@@ -375,7 +376,7 @@ CHashTable *glbl_table;
 
 #  ifdef __APPLE__
 #    define pthread_setname_np(a, b) pthread_setname_np(b)
-#  elif __NetBSD__
+#  elif defined(__NetBSD__)
 #    define pthread_setname_np(a, b) pthread_setname_np(a, b, 0)
 #  endif
 static void *threadrt(void *_pair) {

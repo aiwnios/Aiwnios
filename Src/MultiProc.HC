@@ -4,7 +4,7 @@ U0 CoreAPSethTask()
   Bool bl;
   U8 *ul;
   CTask *task,task1;
-  I64 mS,t;
+  I64 mS,t,dt,sw;
   while (TRUE) {
     bl=BreakLock;
     do {
@@ -30,12 +30,21 @@ U0 CoreAPSethTask()
         mS=task->wake_jiffy-t;
 next:;
     }
+    dt=0;
     if(mS>0) {
-      Gs->idle_pt_hits+=mS;
       __Sleep(mS);
+      dt=__GetTicks-t;
+      if (dt>0)
+        Gs->idle_pt_hits+=dt;
+    }
+    sw=Gs->swap_cnter;
+    Yield;
+    if (mS>0 && dt<=0 && Gs->swap_cnter==sw) {
+      dt=__GetTicks-t;
+      if (dt>0)
+        Gs->idle_pt_hits+=dt;
     }
     Gs->total_jiffies=__GetTicks;
-    Yield;
     LBtr(&(Fs->task_flags),TASKf_IDLE);
   }
 }

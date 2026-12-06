@@ -1180,13 +1180,23 @@ impl ABIMachineSpec for AArch64MachineDeps {
     }
 
     fn get_machine_env(flags: &settings::Flags, _call_conv: isa::CallConv) -> &MachineEnv {
+        // Aiwnios: one environment per 32-bit physical reg-var mask.
+        use hashbrown::HashMap;
+        use std::sync::{Mutex, OnceLock};
+        let mut mask = u32::from(flags.pinned_gpr_lo())
+            | (u32::from(flags.pinned_gpr_hi()) << 8)
+            | (u32::from(flags.pinned_gpr_16_23()) << 16)
+            | (u32::from(flags.pinned_gpr_24_31()) << 24);
         if flags.enable_pinned_reg() {
-            static MACHINE_ENV: MachineEnv = create_reg_env(true);
-            &MACHINE_ENV
-        } else {
-            static MACHINE_ENV: MachineEnv = create_reg_env(false);
-            &MACHINE_ENV
+            mask |= 1u32 << PINNED_REG;
         }
+        // x28 is globally reserved for HolyC's __fsgs[2] TLS pointer.
+        mask |= 1u32 << 28;
+        static CACHE: OnceLock<Mutex<HashMap<u32, &'static MachineEnv>>> = OnceLock::new();
+        let mut cache = CACHE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap();
+        cache.entry(mask).or_insert_with(|| {
+            Box::leak(Box::new(create_reg_env(mask)))
+        })
     }
 
     fn get_regs_clobbered_by_call(call_conv: isa::CallConv, is_exception: bool) -> PRegSet {
@@ -1239,11 +1249,19 @@ impl ABIMachineSpec for AArch64MachineDeps {
         fixed_frame_storage_size: u32,
         outgoing_args_size: u32,
     ) -> FrameLayout {
+        let mut pinned_mask = u32::from(flags.pinned_gpr_lo())
+            | (u32::from(flags.pinned_gpr_hi()) << 8)
+            | (u32::from(flags.pinned_gpr_16_23()) << 16)
+            | (u32::from(flags.pinned_gpr_24_31()) << 24);
+        if flags.enable_pinned_reg() {
+            pinned_mask |= 1u32 << PINNED_REG;
+        }
+        pinned_mask |= 1u32 << 28;
         let mut regs: Vec<Writable<RealReg>> = regs
             .iter()
             .cloned()
             .filter(|r| {
-                is_reg_saved_in_prologue(call_conv, flags.enable_pinned_reg(), sig, r.to_reg())
+                is_reg_saved_in_prologue(call_conv, pinned_mask, sig, r.to_reg())
             })
             .collect();
 
@@ -1391,7 +1409,7 @@ impl AArch64MachineDeps {
 /// callee-save?
 fn is_reg_saved_in_prologue(
     call_conv: isa::CallConv,
-    enable_pinned_reg: bool,
+    pinned_mask: u32,
     sig: &Signature,
     r: RealReg,
 ) -> bool {
@@ -1410,13 +1428,13 @@ fn is_reg_saved_in_prologue(
     match r.class() {
         RegClass::Int => {
             // x19 - x28 inclusive are callee-saves.
-            // However, x21 is the pinned reg if `enable_pinned_reg`
-            // is set, and is implicitly globally-allocated, hence not
-            // callee-saved in prologues.
-            if enable_pinned_reg && r.hw_enc() == PINNED_REG {
+            // Pinned registers (including x28 TLS and reg Rn variables) are
+            // excluded from prologue saves here (HolyC saves reg Rn via pin_slots).
+            let enc = r.hw_enc();
+            if enc < 32 && (pinned_mask & (1u32 << enc)) != 0 {
                 false
             } else {
-                r.hw_enc() >= 19 && r.hw_enc() <= 28
+                enc >= 19 && enc <= 28
             }
         }
         RegClass::Float => {
@@ -1649,35 +1667,32 @@ const WINCH_CLOBBERS: PRegSet = winch_clobbers();
 const ALL_CLOBBERS: PRegSet = all_clobbers();
 const NO_CLOBBERS: PRegSet = PRegSet::empty();
 
-const fn create_reg_env(enable_pinned_reg: bool) -> MachineEnv {
+fn create_reg_env(pinned_mask: u32) -> MachineEnv {
     const fn preg(r: Reg) -> PReg {
         r.to_real_reg().unwrap().preg()
     }
 
-    let mut env = MachineEnv {
+    let mut preferred_int = PRegSet::empty();
+    for r in 0u8..=15 {
+        if (pinned_mask & (1u32 << r)) == 0 {
+            preferred_int.add(preg(xreg(r)));
+        }
+    }
+    let mut non_preferred_int = PRegSet::empty();
+    for r in 19u8..=27 {
+        if (pinned_mask & (1u32 << r)) == 0 {
+            non_preferred_int.add(preg(xreg(r)));
+        }
+    }
+
+    MachineEnv {
         preferred_regs_by_class: [
-            PRegSet::empty()
-                .with(preg(xreg(0)))
-                .with(preg(xreg(1)))
-                .with(preg(xreg(2)))
-                .with(preg(xreg(3)))
-                .with(preg(xreg(4)))
-                .with(preg(xreg(5)))
-                .with(preg(xreg(6)))
-                .with(preg(xreg(7)))
-                .with(preg(xreg(8)))
-                .with(preg(xreg(9)))
-                .with(preg(xreg(10)))
-                .with(preg(xreg(11)))
-                .with(preg(xreg(12)))
-                .with(preg(xreg(13)))
-                .with(preg(xreg(14)))
-                .with(preg(xreg(15))),
+            preferred_int,
             // x16 and x17 are spilltmp and tmp2 (see above).
             // x18 could be used by the platform to carry inter-procedural state;
             // conservatively assume so and make it not allocatable.
-            // x19-28 are callee-saved and so not preferred.
-            // x21 is the pinned register (if enabled) and not allocatable if so.
+            // x19-27 are callee-saved and so not preferred.
+            // x28 is globally reserved for HolyC TLS (__fsgs[2]).
             // x29 is FP, x30 is LR, x31 is SP/ZR.
             PRegSet::empty()
                 .with(preg(vreg(0)))
@@ -1709,17 +1724,7 @@ const fn create_reg_env(enable_pinned_reg: bool) -> MachineEnv {
             PRegSet::empty(),
         ],
         non_preferred_regs_by_class: [
-            PRegSet::empty()
-                .with(preg(xreg(19)))
-                .with(preg(xreg(20)))
-                // x21 is pinned reg if enabled; we add to this list below if not.
-                .with(preg(xreg(22)))
-                .with(preg(xreg(23)))
-                .with(preg(xreg(24)))
-                .with(preg(xreg(25)))
-                .with(preg(xreg(26)))
-                .with(preg(xreg(27)))
-                .with(preg(xreg(28))),
+            non_preferred_int,
             PRegSet::empty()
                 .with(preg(vreg(8)))
                 .with(preg(vreg(9)))
@@ -1734,12 +1739,5 @@ const fn create_reg_env(enable_pinned_reg: bool) -> MachineEnv {
         ],
         fixed_stack_slots: vec![],
         scratch_by_class: [None, None, None],
-    };
-
-    if !enable_pinned_reg {
-        debug_assert!(PINNED_REG == 21);
-        env.non_preferred_regs_by_class[0].add(preg(xreg(PINNED_REG)));
     }
-
-    env
 }

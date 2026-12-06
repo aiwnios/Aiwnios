@@ -93,6 +93,7 @@ CHashReg *AR(U8 *name,I64 idx,I64 rt) {
   r->reg_num=idx;
   r->reg_type=rt;
   HashAdd(r,cmp.asm_hash);
+  return r;
 }
 CX86Opcode *AO(U8 *name,I64 pf,I64 _0f,I64 po,I64 so,I64 flags,...) {
   I64 idx,op=0,at,idx2;
@@ -642,7 +643,8 @@ U0 PrintMOFF(CX86Line *out,U8 seg_prefix,U8 *data,I64 sz) {
 // supply the address label directly.  Otherwise %P resolves it through the
 // symbol table on every instruction (a 256-entry cache scan, plus a full
 // hash-table scan on a miss) -- the single biggest remaining hot-path cost.
-U8 *DisasOpc(CDoc *doc_out,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
+U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
+  CDoc *doc_out=doc;
 //Disassembly is a pure text stream: write straight into doc_out instead of
 //building a temporary CDoc per instruction and copying it with DocInsDoc.
 //The old path allocated/freed two documents per instruction, ran DocRecalc

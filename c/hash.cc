@@ -186,6 +186,7 @@ struct CHashTable {
   absl::InlinedVector<Node, 2048> nodes;
   uint32_t free_node = 0; // 1-based head of the recycled node list
   CHashTable *parent = nullptr;
+  uint64_t epoch = 1;
 
   uint32_t node_alloc() {
     if (free_node) {
@@ -228,6 +229,10 @@ CHashTable *HashTableNew(void) {
   return new CHashTable();
 }
 
+uint64_t HashTableGen(CHashTable *table) {
+  return table ? table->epoch : 0;
+}
+
 void HashTableChain(CHashTable *child, CHashTable *parent) {
   if (child)
     child->parent = parent;
@@ -238,6 +243,7 @@ void HashAdd(CHash *h, CHashTable *table) {
     return;
   string_view key(h->str ? h->str : "");
   uint32_t typ = static_cast<uint32_t>(h->type) & kHttBits;
+  table->epoch++;
   auto it = table->map.find(key);
   if (it != table->map.end()) {
     table->push(it->second, h, typ);

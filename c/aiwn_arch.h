@@ -35,8 +35,13 @@
 // pinned-register request; R0-R14 are the Cranelift/MIR physical pins.
 #  define AIWN_PINNED_GPR      15
 #  define AIWN_MAX_REG_VAR     15
-#  define AIWN_MAX_INT_REG_ARGS 6
-#  define AIWN_MAX_FP_REG_ARGS  8
+#  if defined(_WIN32) || defined(_WIN64)
+#    define AIWN_MAX_INT_REG_ARGS 4
+#    define AIWN_MAX_FP_REG_ARGS  4
+#  else
+#    define AIWN_MAX_INT_REG_ARGS 6
+#    define AIWN_MAX_FP_REG_ARGS  8
+#  endif
 #  define AIWN_VARARG_SYSV_AH   1
 #  define AIWN_VARARG_AAPCS64   0
 #  define AIWN_TLS_FS_OFF       0xF0

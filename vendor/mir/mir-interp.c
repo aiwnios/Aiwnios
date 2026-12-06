@@ -504,7 +504,7 @@ static void generate_icode (MIR_context_t ctx, MIR_item_t func_item) {
     }
   }
   func_item->data = func_desc
-    = MIR_malloc (ctx->alloc, sizeof (struct func_desc) + VARR_LENGTH (MIR_val_t, code_varr) * sizeof (MIR_val_t));
+    = (func_desc_t) MIR_malloc (ctx->alloc, sizeof (struct func_desc) + VARR_LENGTH (MIR_val_t, code_varr) * sizeof (MIR_val_t));
   if (func_desc == NULL)
     (*MIR_get_error_func (ctx)) (MIR_alloc_error, "no memory for interpreter code");
   memmove (func_desc->code, VARR_ADDR (MIR_val_t, code_varr),
@@ -933,8 +933,8 @@ static code_t call_insn_execute (MIR_context_t ctx, code_t pc, MIR_val_t *bp, co
                                  int imm_p) {
   struct interp_ctx *interp_ctx = ctx->interp_ctx;
   int64_t nops = get_i (ops); /* #args w/o nop, insn, and ff interface address */
-  MIR_insn_t insn = get_a (ops + 1);
-  MIR_item_t proto_item = get_a (ops + 3);
+  MIR_insn_t insn = (MIR_insn_t) get_a (ops + 1);
+  MIR_item_t proto_item = (MIR_item_t) get_a (ops + 3);
   void *func_addr = imm_p ? get_a (ops + 4) : *get_aop (bp, ops + 4);
   size_t start = proto_item->u.proto->nres + 5;
 
@@ -1072,7 +1072,7 @@ static void OPTIMIZE eval (MIR_context_t ctx, func_desc_t func_desc, MIR_val_t *
     L_jmpi_finish :
 #endif
   { /* jmpi thunk return */
-    pc = jmpi_val;
+    pc = (code_t) jmpi_val;
     END_INSN;
   }
 
@@ -1534,23 +1534,23 @@ common_addr:;
 
   CASE (MIR_JMPI, 1) { /* jmpi thunk */
     void **r = get_aop (bp, ops);
-    pc = *r;
+    pc = (code_t) *r;
     END_INSN;
   }
 
   CASE (MIR_CALL, 0) {
-    int (*func_addr) (void *buf) = *get_aop (bp, ops + 4);
+    int (*func_addr) (void *buf) = (int (*) (void *)) (*get_aop (bp, ops + 4));
 
     if (func_addr != setjmp_addr) {
       pc = call_insn_execute (ctx, pc, bp, ops, FALSE);
     } else {
       int res;
       int64_t nops = get_i (ops); /* #args w/o nop, insn, and ff interface address */
-      MIR_item_t proto_item = get_a (ops + 3);
+      MIR_item_t proto_item = (MIR_item_t) get_a (ops + 3);
       size_t start = proto_item->u.proto->nres + 5;
       bp[-2].a = pc;
       res = (*func_addr) (*get_aop (bp, ops + start));
-      ops = pc = bp[-2].a;
+      ops = pc = (code_t) bp[-2].a;
       nops = get_i (ops);
       bp[get_i (ops + 5)].i = res;
       pc += nops + 3; /* nops itself, the call insn, add ff interface address */
@@ -1558,18 +1558,18 @@ common_addr:;
     END_INSN;
   }
   CASE (IC_IMM_CALL, 0) {
-    int (*func_addr) (void *buf) = get_a (ops + 4);
+    int (*func_addr) (void *buf) = (int (*) (void *)) get_a (ops + 4);
 
     if (func_addr != setjmp_addr) {
       pc = call_insn_execute (ctx, pc, bp, ops, TRUE);
     } else {
       int res;
       int64_t nops = get_i (ops); /* #args w/o nop, insn, and ff interface address */
-      MIR_item_t proto_item = get_a (ops + 3);
+      MIR_item_t proto_item = (MIR_item_t) get_a (ops + 3);
       size_t start = proto_item->u.proto->nres + 5;
       bp[-2].a = pc;
       res = (*func_addr) (*get_aop (bp, ops + start));
-      ops = pc = bp[-2].a;
+      ops = pc = (code_t) bp[-2].a;
       nops = get_i (ops);
       bp[get_i (ops + 5)].i = res;
       pc += nops + 3; /* nops itself, the call insn, add ff interface address */
@@ -1581,19 +1581,19 @@ common_addr:;
   SCASE (MIR_INLAY, 0, mir_assert (FALSE));
 
   CASE (MIR_JCALL, 0) {
-    int (*func_addr) (void *buf) = *get_aop (bp, ops + 4);
+    int (*func_addr) (void *buf) = (int (*) (void *)) (*get_aop (bp, ops + 4));
     if (func_addr == setjmp_addr)
       (*MIR_get_error_func (ctx)) (MIR_invalid_insn_error, "jcall of setjmp");
     call_insn_execute (ctx, pc, bp, ops, FALSE);
-    pc = jret_addr;
+    pc = (code_t) jret_addr;
     END_INSN;
   }
   CASE (IC_IMM_JCALL, 0) {
-    int (*func_addr) (void *buf) = get_a (ops + 4);
+    int (*func_addr) (void *buf) = (int (*) (void *)) get_a (ops + 4);
     if (func_addr == setjmp_addr)
       (*MIR_get_error_func (ctx)) (MIR_invalid_insn_error, "jcall of setjmp");
     call_insn_execute (ctx, pc, bp, ops, TRUE);
-    pc = jret_addr;
+    pc = (code_t) jret_addr;
     END_INSN;
   }
 
@@ -1706,7 +1706,7 @@ default: mir_assert (FALSE);
 
 static inline func_desc_t get_func_desc (MIR_item_t func_item) {
   mir_assert (func_item->item_type == MIR_func_item);
-  return func_item->data;
+  return (func_desc_t) func_item->data;
 }
 
 static htab_hash_t ff_interface_hash (ff_interface_t i, void *arg MIR_UNUSED) {
@@ -1755,7 +1755,7 @@ static void *get_ff_interface (MIR_context_t ctx, size_t arg_vars_num, size_t nr
   ffi_s.arg_descs = arg_descs;
   if (HTAB_DO (ff_interface_t, ff_interface_tab, &ffi_s, HTAB_FIND, tab_ffi))
     return tab_ffi->interface_addr;
-  ffi = MIR_malloc (ctx->alloc, sizeof (struct ff_interface) + sizeof (_MIR_arg_desc_t) * nargs
+  ffi = (ff_interface_t) MIR_malloc (ctx->alloc, sizeof (struct ff_interface) + sizeof (_MIR_arg_desc_t) * nargs
                     + sizeof (MIR_type_t) * nres);
   ffi->arg_vars_num = arg_vars_num;
   ffi->nres = nres;
@@ -1878,7 +1878,7 @@ static void interp_init (MIR_context_t ctx) {
   addr_offset8 = _MIR_addr_offset (ctx, MIR_ADDR8);
   addr_offset16 = _MIR_addr_offset (ctx, MIR_ADDR16);
   addr_offset32 = _MIR_addr_offset (ctx, MIR_ADDR32);
-  if ((interp_ctx = ctx->interp_ctx = MIR_malloc (alloc, sizeof (struct interp_ctx))) == NULL)
+  if ((interp_ctx = ctx->interp_ctx = (struct interp_ctx *) MIR_malloc (alloc, sizeof (struct interp_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
 #if DIRECT_THREADED_DISPATCH
   eval (ctx, NULL, NULL, NULL);
@@ -1896,8 +1896,8 @@ static void interp_init (MIR_context_t ctx) {
 #if MIR_INTERP_TRACE
   trace_insn_ident = 0;
 #endif
-  bstart_builtin = _MIR_get_bstart_builtin (ctx);
-  bend_builtin = _MIR_get_bend_builtin (ctx);
+  bstart_builtin = (void *(*) (void)) _MIR_get_bstart_builtin (ctx);
+  bend_builtin = (void (*) (void *)) _MIR_get_bend_builtin (ctx);
 }
 
 static void interp_finish (MIR_context_t ctx) {
@@ -1928,7 +1928,7 @@ static void interp_arr_varg (MIR_context_t ctx, MIR_item_t func_item, MIR_val_t 
   mir_assert (func_item->item_type == MIR_func_item);
   if (func_item->data == NULL) generate_icode (ctx, func_item);
   func_desc = get_func_desc (func_item);
-  bp = alloca ((func_desc->nregs + 2) * sizeof (MIR_val_t));
+  bp = (MIR_val_t *) alloca ((func_desc->nregs + 2) * sizeof (MIR_val_t));
   bp++; /* reserved for setjmp/longjmp */
   bp[0].a = va;
   bp++;
@@ -1968,7 +1968,7 @@ void MIR_interp_arr_varg (MIR_context_t ctx, MIR_item_t func_item, MIR_val_t *re
   mir_assert (func_item->item_type == MIR_func_item);
   if (func_item->data == NULL) generate_icode (ctx, func_item);
   func_desc = get_func_desc (func_item);
-  bp = alloca ((func_desc->nregs + 2) * sizeof (MIR_val_t));
+  bp = (MIR_val_t *) alloca ((func_desc->nregs + 2) * sizeof (MIR_val_t));
   bp++; /* reserved for setjmp/longjmp */
 #if VA_LIST_IS_ARRAY_P
   bp[0].a = va;
@@ -2045,7 +2045,7 @@ static void interp (MIR_context_t ctx, MIR_item_t func_item, va_list va, MIR_val
 }
 
 static void redirect_interface_to_interp (MIR_context_t ctx, MIR_item_t func_item) {
-  _MIR_redirect_thunk (ctx, func_item->addr, _MIR_get_interp_shim (ctx, func_item, interp));
+  _MIR_redirect_thunk (ctx, func_item->addr, _MIR_get_interp_shim (ctx, func_item, (void *) interp));
 }
 
 void MIR_set_interp_interface (MIR_context_t ctx, MIR_item_t func_item) {

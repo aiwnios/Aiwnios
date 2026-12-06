@@ -19,13 +19,17 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
      the pointer returned here.  Legacy xorpd/movdqa encode a 16-byte-aligned
      memory operand, so the AOT blob's code base must itself be 16-aligned;
      otherwise the WinMgr task faults in LowPass1's MIR_DNEG. */
-  size_t alloc = total + 16;
+  size_t alloc = total + 24;
   void *exec = CL_CodeAlloc(s->heap, (int64_t)alloc);
   if (!exec)
     return NULL;
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
   size_t pad = (16 - ((uintptr_t)raw & 15)) & 15;
+  if (pad && pad < sizeof(int64_t))
+    pad += 16;
   s->write = raw + pad;
+  if (pad)
+    ((int64_t *)s->write)[-1] = -(int64_t)pad;
   s->exec = aiwn_publish_code_ptr(s->write);
   s->total = total;
   memset(s->write, 0, total);
@@ -39,13 +43,17 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
 static uint8_t *aiwn_code_reserve(size_t capacity, size_t *actual_capacity,
                                   void *ud) {
   Sink *s = ud;
-  size_t alloc = capacity + s->extra + 16;
+  size_t alloc = capacity + s->extra + 24;
   void *exec = CL_CodeAlloc(s->heap, (int64_t)alloc);
   if (!exec)
     return NULL;
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
   size_t pad = (16 - ((uintptr_t)raw & 15)) & 15;
+  if (pad && pad < sizeof(int64_t))
+    pad += 16;
   s->write = raw + pad;
+  if (pad)
+    ((int64_t *)s->write)[-1] = -(int64_t)pad;
   s->exec = aiwn_publish_code_ptr(s->write);
   s->total = capacity + s->extra;       // provisional; fixed after generation
   s->data_off = align_up(capacity, 16); // provisional

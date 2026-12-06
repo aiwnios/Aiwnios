@@ -154,6 +154,16 @@ EM_JS(int, AiwnWasmIsCodePtr, (void *ptr), {
   return Module.aiwnIsCodePtr(ptr);
 });
 
+EM_JS(int, AiwnWasmLinkWorkerJit, (int64_t idx), {
+  const p = Number(idx);
+  if (Module.aiwnCodeIndices && Module.aiwnCodeIndices.has(p)) return 1;
+  if (Module.aiwnLinkJitAt && Module.aiwnLinkJitAt(p)) {
+    if (Module.aiwnCodeIndices) Module.aiwnCodeIndices.add(p);
+    return 1;
+  }
+  return 0;
+});
+
 /* AIWN profiler: bridge to Chromium's JS Self-Profiling API (see
  * wasm/runtime_glue.js).  Both wrappers copy a NUL-terminated string into the
  * caller's linear-memory buffer and return its byte length; a negative return
@@ -336,8 +346,14 @@ EM_JS(int64_t, AiwnWasmParkAndWake, (int64_t self, int64_t next), {
  * (and, once threads are enabled, `memory.atomic.wait32` becomes usable).  This
  * keeps the loop from being an empty statement without inventing a busy body
  * that the engine would optimise away. */
+#include <emscripten/threading.h>
 void AiwnWasmPause(void) {
   __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  /* On the browser main thread, spinning on a C/HolyC lock held by a worker
+   * that is blocked on a main-thread-proxied Emscripten syscall (e.g. mmap /
+   * sbrk / stdio) deadlocks unless we drain the proxy queue here. */
+  if (emscripten_is_main_runtime_thread())
+    emscripten_main_thread_process_queued_calls();
 }
 
 /* The generated code reads the current continuation-state pointer from a
@@ -723,10 +739,19 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
    * may not yet be late-linked into this worker's wasmTable, so ask
    * AiwnWasmIsCodePtr to late-link them first. */
   if (ucallee >= 0x100000ULL) {
-    if (AiwnWasmCurrentCore() != 0 &&
-        ucallee >= (uint64_t)(AiwnWasmBundleBase() + AiwnWasmBundleCount())) {
-      if (!AiwnWasmIsCodePtr((void *)(uintptr_t)ucallee))
-        return 0;
+    if (AiwnWasmCurrentCore() != 0) {
+      uint64_t bend = (uint64_t)(AiwnWasmBundleBase() + AiwnWasmBundleCount());
+      if (ucallee >= bend) {
+        static _Thread_local uint64_t linked_jit[256]; /* 16384 JIT slots */
+        uint64_t rel = ucallee - bend;
+        int cached = rel < 16384 && (linked_jit[rel >> 6] & (1ULL << (rel & 63)));
+        if (!cached) {
+          if (!AiwnWasmLinkWorkerJit((int64_t)ucallee))
+            return 0;
+          if (rel < 16384)
+            linked_jit[rel >> 6] |= 1ULL << (rel & 63);
+        }
+      }
     }
     return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
                          int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,

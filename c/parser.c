@@ -18,13 +18,6 @@ extern int64_t DoNothing();
 #include <limits.h>
 #include <stdarg.h>
 #include <string.h>
-__thread CCodeCtrl *CIR_CurCC;
-CIRNode *CirNew(void) {
-  return CIR_New(CIR_CurCC);
-}
-CIRNode *CirNewTail(void) {
-  return CIR_NewTail(CIR_CurCC);
-}
 CCodeCtrl *CodeCtrlPush(CCmpCtrl *ccmp) {
   CCodeCtrl *cctrl;
   cctrl = A_CALLOC(sizeof(CCodeCtrl), ccmp->hc);
@@ -38,14 +31,12 @@ CCodeCtrl *CodeCtrlPush(CCmpCtrl *ccmp) {
   CIR_AT(cctrl->ir, CIR_HEAD)->op = IC_NOP; // C-side sentinel op
   QueInit(cctrl->code_misc);
   ccmp->code_ctrl = cctrl;
-  CIR_CurCC = cctrl;
   return cctrl;
 }
 
 CCodeCtrl *CodeCtrlPopNoFree(CCmpCtrl *cc) {
   CCodeCtrl *ctrl = cc->code_ctrl;
   cc->code_ctrl = ctrl->next;
-  CIR_CurCC = cc->code_ctrl;
   return ctrl;
 }
 
@@ -99,7 +90,6 @@ void CodeCtrlAppend(CCmpCtrl *ccmp, CCodeCtrl *ct) {
     }
     ca->n = 0;
   }
-  CIR_CurCC = parent;
 
   CQue *head = ccmp->code_ctrl->code_misc, *next;
   // Splice ct's misc queue in once.  The old verbatim second copy re-linked
@@ -164,8 +154,6 @@ void CodeCtrlDel(CCodeCtrl *ctrl) {
   }
   CIR_Del(ctrl);
   QueDel(ctrl->code_misc);
-  if (CIR_CurCC == ctrl)
-    CIR_CurCC = ctrl->next;
   A_FREE(ctrl);
 }
 
@@ -180,7 +168,6 @@ CCodeCtrl *CodeCtrlPop(CCmpCtrl *ccmp) {
   CCodeCtrl *next = ccmp->code_ctrl->next, *c = ccmp->code_ctrl;
   CodeCtrlDel(c);
   ccmp->code_ctrl = next;
-  CIR_CurCC = next;
   return next;
 }
 
@@ -195,7 +182,7 @@ int64_t PrsScope(CCmpCtrl *ccmp);
 int64_t PrsLabel(CCmpCtrl *ccmp);
 int64_t PrsGoto(CCmpCtrl *ccmp);
 int64_t PrsReturn(CCmpCtrl *ccmp);
-int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...);
+AIWN_NORETURN int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...);
 int64_t PrsTry(CCmpCtrl *cctrl); // YES
 int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
                 int64_t *is_func_decl, int64_t flags, char *import_name);
@@ -256,7 +243,7 @@ CCmpCtrl *CmpCtrlNew(CLexer *lex) {
 // Forward the RPN cursor past a node's operands.  The opcodes fall into four
 // behavioral groups; listing them together removes ~70 one-line bodies that
 // did nothing but `goto` a shared label (with a dead `break` after each).
-CIRNode *ICFwd(CIRNode *rpn) {
+CIRNode *ICFwd(CCodeCtrl *cc, CIRNode *rpn) {
   // Number of expression roots still to consume, including `rpn`.  The
   // recursive version replaced one node by its operand roots and walked one
   // root at a time; `pending` tracks that same work list iteratively so a
@@ -386,8 +373,8 @@ CIRNode *ICFwd(CIRNode *rpn) {
     default:
       __builtin_trap();
     }
-    rpn = CIR_AT(CIR_CurCC->ir,
-                 CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    rpn = CIR_AT(cc->ir,
+                 CIR_AT(cc->ir, (rpn)->idx)->next);
   }
   return rpn;
 }
@@ -412,14 +399,14 @@ static char *PrsString(CCmpCtrl *ccmp, int64_t *sz) {
   return ret;
 }
 
-CIRNode *ICArgN(CIRNode *rpn, int64_t n) {
+CIRNode *ICArgN(CCodeCtrl *cc, CIRNode *rpn, int64_t n) {
   if (n == 1 && rpn->arg1)
-    return CIR_AT(CIR_CurCC->ir, rpn->arg1);
+    return CIR_AT(cc->ir, rpn->arg1);
   if (n == 2 && rpn->arg2)
-    return CIR_AT(CIR_CurCC->ir, rpn->arg2);
-  rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    return CIR_AT(cc->ir, rpn->arg2);
+  rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
   while (--n >= 0)
-    rpn = ICFwd(rpn);
+    rpn = ICFwd(cc, rpn);
   return rpn;
 }
 static void DumpRPNDim(CArrayDim *dim) {
@@ -427,11 +414,11 @@ static void DumpRPNDim(CArrayDim *dim) {
     DumpRPNDim(dim->next);
   printf("[%ld]", dim->cnt);
 }
-static void DumpRPNType(CIRNode *rpn) {
+static void DumpRPNType(CCodeCtrl *cc, CIRNode *rpn) {
   int64_t stars;
   if (CIR_Class(rpn)) {
-    stars = CIR_ClassStars(rpn);
-    if (CIR_ClassRaw(rpn) != RT_FUNC)
+    stars = CIR_ClassStars(cc, rpn);
+    if (CIR_ClassRaw(cc, rpn) != RT_FUNC)
       printf("%s", CIR_Class(rpn)[-stars].base.str);
     while (--stars >= 0)
       printf("*");
@@ -480,7 +467,7 @@ static void DumpRPNType(CIRNode *rpn) {
   }
 }
 
-CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
+CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
   int64_t idx;
   CIRNode *orig_rpn = rpn;
 #define INDENT                                                                 \
@@ -508,7 +495,7 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     goto binop;
   case IC_LOCK:
     printf("IC_LOCK:\n");
-    ParserDumpIR(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
                  indent + 1);
     goto ret;
   case IC_RAW_BYTES:
@@ -525,29 +512,29 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     break;
   case __IC_STATIC_REF:
     printf("SET_STATIC_REF:(%ld)", rpn->integer);
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
     goto ret;
   case IC_SHORT_ADDR:
     printf("SHORT_ADDR:%s\n", rpn->misc->str);
-    return ICFwd(rpn);
+    return ICFwd(cc, rpn);
   case IC_RELOC:
     printf("RELOC:%s\n", rpn->misc->str);
-    return ICFwd(rpn);
+    return ICFwd(cc, rpn);
   case IC_TO_BOOL:
     printf("TO_BOOL\n");
     goto unop;
   case IC_GET_VARGS_PTR:
     printf("GET_VARGS_PTR:\n");
-    return ParserDumpIR(
-        CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    return ParserDumpIR(cc, 
+        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
         indent + 1);
   case __IC_VARGS:
     printf("VARGS:%d\n", rpn->length);
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
     for (idx = 0; idx != orig_rpn->length; idx++) {
-      ParserDumpIR(rpn, indent + 1);
-      rpn = ICFwd(rpn);
+      ParserDumpIR(cc, rpn, indent + 1);
+      rpn = ICFwd(cc, rpn);
     }
     return rpn;
   case IC_GOTO_IF:
@@ -556,7 +543,7 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     break;
   case __IC_SET_FRAME_SIZE:
     printf("SET_FRAME_SIZE: %p\n", rpn->integer);
-    return CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    return CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
     break;
   case __IC_ARG:
     printf("ARG %p\n", rpn->integer);
@@ -564,14 +551,14 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     break;
   case IC_STATIC:
     printf("STATIC %p ", rpn->integer);
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
     goto ret;
   case IC_TYPECAST:
     printf("TYPECAST");
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
-    ParserDumpIR(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
                  indent + 1);
     goto ret;
     break;
@@ -590,7 +577,7 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
   case IC_UNBOUNDED_SWITCH:
     printf("SWITCH[]");
   swit:
-    ParserDumpIR(ICArgN(rpn, 0), indent + 1);
+    ParserDumpIR(cc, ICArgN(cc, rpn, 0), indent + 1);
     goto ret;
     break;
   case IC_TO_I64:
@@ -612,20 +599,20 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     goto unop;
   case __IC_CALL:
   case IC_CALL:
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
     printf("CALL");
-    DumpRPNType(orig_rpn);
+    DumpRPNType(cc, orig_rpn);
     printf("\n");
     for (idx = 0; idx != orig_rpn->length; idx++) {
-      ParserDumpIR(rpn, indent + 1);
-      rpn = ICFwd(rpn);
+      ParserDumpIR(cc, rpn, indent + 1);
+      rpn = ICFwd(cc, rpn);
     }
-    ParserDumpIR(rpn, indent + 1);
+    ParserDumpIR(cc, rpn, indent + 1);
     goto ret;
     break;
   case IC_COMMA:
     printf(",");
-    DumpRPNType(orig_rpn);
+    DumpRPNType(cc, orig_rpn);
     goto binop;
     break;
   case IC_BT:
@@ -651,19 +638,19 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     goto binop;
   case IC_BASE_PTR:
     printf("FRAME(%ld)", rpn->integer);
-    DumpRPNType(orig_rpn);
+    DumpRPNType(cc, orig_rpn);
     printf("\n");
     goto ret;
     break;
   case IC_IREG:
     printf("IREG(%ld)", rpn->integer);
-    DumpRPNType(orig_rpn);
+    DumpRPNType(cc, orig_rpn);
     printf("\n");
     goto ret;
     break;
   case IC_FREG:
     printf("FREG(%ld)", rpn->integer);
-    DumpRPNType(orig_rpn);
+    DumpRPNType(cc, orig_rpn);
     printf("\n");
     goto ret;
     break;
@@ -677,7 +664,7 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     break;
   case IC_RET:
     printf("RETURN\n");
-    ParserDumpIR(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
                  indent + 1);
     goto ret;
     break;
@@ -694,13 +681,13 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     break;
   case IC_GLOBAL:
     printf("GLOBAL:%s", rpn->global->base.str);
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
     goto ret;
     break;
   case IC_LOCAL:
     printf("LOCAL:%s", rpn->local_mem->str);
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
     goto ret;
     break;
@@ -868,8 +855,8 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     printf(".%s", rpn->local_mem->str);
   member:
     printf(" ");
-    DumpRPNType(rpn);
-    ParserDumpIR(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    DumpRPNType(cc, rpn);
+    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
                  indent + 1);
     goto ret;
   case IC_ARROW:
@@ -894,12 +881,12 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
     printf("[]");
   binop:
     printf(" ");
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
-    rpn = ParserDumpIR(
-        CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    rpn = ParserDumpIR(cc, 
+        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
         indent + 1);
-    rpn = ParserDumpIR(rpn, indent + 1);
+    rpn = ParserDumpIR(cc, rpn, indent + 1);
     goto ret;
     break;
   case IC_SQRT:
@@ -912,9 +899,9 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
   case IC_POS:
     printf("+");
   unop:
-    DumpRPNType(rpn);
+    DumpRPNType(cc, rpn);
     printf("\n");
-    ParserDumpIR(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next),
+    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
                  indent + 1);
     goto ret;
   default:
@@ -924,7 +911,7 @@ CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent) {
   //???
   __builtin_unreachable();
 ret:
-  return ICFwd(orig_rpn);
+  return ICFwd(cc, orig_rpn);
 }
 static int64_t AddBytes(char *to, int64_t len, char *fmt, ...) {
   va_list va;
@@ -943,12 +930,12 @@ static int64_t DolDocDumpDim(char *to, int64_t len, CArrayDim *dim) {
   return len;
 }
 
-static int64_t DolDocDumpType(char *to, int64_t len, CIRNode *rpn) {
+static int64_t DolDocDumpType(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
   int64_t stars;
   len = AddBytes(to, len, "$LTBLUE$");
   if (CIR_Class(rpn)) {
-    stars = CIR_ClassStars(rpn);
-    if (CIR_ClassRaw(rpn) != RT_FUNC)
+    stars = CIR_ClassStars(cc, rpn);
+    if (CIR_ClassRaw(cc, rpn) != RT_FUNC)
       len = AddBytes(to, len, "%s", CIR_Class(rpn)[-stars].base.str);
     while (--stars >= 0)
       len = AddBytes(to, len, "*");
@@ -1004,7 +991,7 @@ static int64_t DolDocUnMacro(char *to, int64_t len, CIRNode *rpn) {
   return len;
 }
 
-int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
+int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
   int64_t idx;
   CIRNode *orig_rpn = rpn;
   switch (rpn->op) {
@@ -1069,10 +1056,10 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
     len = AddBytes(to, len, "$PURPLE$VARGS$FD$\n");
     len = DolDocUnMacro(to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
     for (idx = 0; idx != orig_rpn->length; idx++) {
-      len = DolDocDumpIR(to, len, rpn);
-      rpn = ICFwd(rpn);
+      len = DolDocDumpIR(cc, to, len, rpn);
+      rpn = ICFwd(cc, rpn);
     }
     len = AddBytes(to, len, "$ID,-2$");
     return len;
@@ -1086,21 +1073,21 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
     break;
   case __IC_ARG:
     len = AddBytes(to, len, "$PURPLE$ARG(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     return len;
     break;
   case IC_STATIC:
     len = AddBytes(to, len, "$PURPLE$STATIC(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     return len;
   case IC_TYPECAST:
     len = AddBytes(to, len, "$PURPLE$TYPECAST$FD$\n", rpn->integer);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     len = DolDocUnMacro(to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    len = DolDocDumpIR(
+    len = DolDocDumpIR(cc, 
         to, len,
-        CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next));
     len = AddBytes(to, len, "$ID,-2$");
     goto ret;
     break;
@@ -1124,9 +1111,9 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
   swit:
     len = DolDocUnMacro(to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    len = DolDocDumpIR(
+    len = DolDocDumpIR(cc, 
         to, len,
-        CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next));
     len = AddBytes(to, len, "$ID,-2$");
     goto ret;
     break;
@@ -1151,14 +1138,14 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
   case IC_CALL:
     len = AddBytes(to, len, "$PURPLE$CALL:$FD$\n");
     len = DolDocUnMacro(to, len, rpn);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
     for (idx = 0; idx != orig_rpn->length; idx++) {
-      len = DolDocDumpIR(to, len, rpn);
-      rpn = ICFwd(rpn);
+      len = DolDocDumpIR(cc, to, len, rpn);
+      rpn = ICFwd(cc, rpn);
     }
-    len = DolDocDumpIR(to, len, rpn);
+    len = DolDocDumpIR(cc, to, len, rpn);
     len = AddBytes(to, len, "$ID,-2$");
     goto ret;
     break;
@@ -1189,17 +1176,17 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
     goto binop;
   case IC_BASE_PTR:
     len = AddBytes(to, len, "$PURPLE$FRAME(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     goto ret;
     break;
   case IC_IREG:
     len = AddBytes(to, len, "$PURPLE$IREG(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     goto ret;
     break;
   case IC_FREG:
     len = AddBytes(to, len, "$PURPLE$FREG(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     goto ret;
     break;
   case IC_RET:
@@ -1406,12 +1393,12 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
   case IC_ARRAY_ACC:
   binop:
     len = DolDocUnMacro(to, len, rpn);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
+    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
     for (idx = 0; idx != 2; idx++) {
-      len = DolDocDumpIR(to, len, rpn);
-      rpn = ICFwd(rpn);
+      len = DolDocDumpIR(cc, to, len, rpn);
+      rpn = ICFwd(cc, rpn);
     }
     len = AddBytes(to, len, "$ID,-2$");
     goto ret;
@@ -1430,10 +1417,10 @@ int64_t DolDocDumpIR(char *to, int64_t len, CIRNode *rpn) {
     len = AddBytes(to, len, "$PURPLE$+a$FD$\n");
   unop:
     len = DolDocUnMacro(to, len, rpn);
-    len = DolDocDumpType(to, len, rpn);
+    len = DolDocDumpType(cc, to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next);
-    len = DolDocDumpIR(to, len, rpn);
+    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
+    len = DolDocDumpIR(cc, to, len, rpn);
     len = AddBytes(to, len, "$ID,-2$");
     goto ret;
   default:
@@ -1514,7 +1501,7 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
     SetWriteNP(old);
 #if defined(__APPLE__)
     sys_icache_invalidate(imp->address, 8);
-#elif !defined(USE_BYTECODE)
+#else
     AIWN_CLEAR_CACHE(MemGetExecPtr(slot),
                             (char *)MemGetExecPtr(slot) + 8);
 #endif
@@ -1527,8 +1514,8 @@ static int64_t SetIncAmt(CCmpCtrl *ccmp, CIRNode *target) {
   int64_t a = 1;
   AssignRawTypeToNode(
       ccmp,
-      next = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (target)->idx)->next));
-  if (CIR_Dim(next) || CIR_ClassStars(next)) {
+      next = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (target)->idx)->next));
+  if (CIR_Dim(next) || CIR_ClassStars(ccmp->code_ctrl, next)) {
     if (CIR_Dim(next)) {
       a *= CIR_Dim(next)->total_cnt;
       a *= CIR_Class(next)->sz;
@@ -1545,11 +1532,11 @@ int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags) {
   {                                                                            \
     CIRNode *ic = NULL;                                                        \
     if (ccmp->lex->cur_tok == TK_INC_INC)                                      \
-      (ic = CirNew())->op = IC_POST_INC;                                       \
+      (ic = CirNew(ccmp->code_ctrl))->op = IC_POST_INC;                                       \
     else if (ccmp->lex->cur_tok == TK_DEC_DEC)                                 \
-      (ic = CirNew())->op = IC_POST_DEC;                                       \
+      (ic = CirNew(ccmp->code_ctrl))->op = IC_POST_DEC;                                       \
     if (ic) {                                                                  \
-      CirInsTail(ic);                                                          \
+      CirInsTail(ccmp->code_ctrl, ic);                                                          \
       AssignRawTypeToNode(ccmp, ic);                                           \
       SetIncAmt(ccmp, ic);                                                     \
       Lex(ccmp->lex);                                                          \
@@ -1560,7 +1547,7 @@ int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags) {
   int64_t prec_stk[0x100];
   int64_t stk_ptr = 0, idx;
   CIRNode *ic, *ic2,
-      *orig = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+      *orig = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
   char *string;
   CMemberLst *local;
   CHashGlblVar *global_var;
@@ -1597,12 +1584,12 @@ next:
       if (ccmp->lex->cur_tok != ')')
         ParseErr(ccmp, "Expected a ')'.");
       Lex(ccmp->lex);
-      CirSet(ic = CirNew(),
+      CirSet(ic = CirNew(ccmp->code_ctrl),
              (CIRNode){
                  .op = IC_I64,
                  .integer = MemberFind(ccmp->lex->string, tc_class)->off,
              });
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       binop_before = 0;
       goto next;
       break;
@@ -1621,9 +1608,9 @@ next:
         arg = tc_class->sz * dummy_dim.total_cnt;
         if (dummy_dim.next)
           ArrayDimDel(dummy_dim.next);
-        (ic = CirNew())->op = type = IC_I64;
+        (ic = CirNew(ccmp->code_ctrl))->op = type = IC_I64;
         ic->integer = arg;
-        CirInsTail(ic);
+        CirInsTail(ccmp->code_ctrl, ic);
         if (ccmp->lex->cur_tok != ')')
           ParseErr(ccmp, "Expected a ')'.");
         Lex(ccmp->lex);
@@ -1635,9 +1622,9 @@ next:
           ParseErr(ccmp, "Expected a typename.");
         arg = tc_class->sz;
         Lex(ccmp->lex);
-        (ic = CirNew())->op = type = IC_I64;
+        (ic = CirNew(ccmp->code_ctrl))->op = type = IC_I64;
         ic->integer = arg;
-        CirInsTail(ic);
+        CirInsTail(ccmp->code_ctrl, ic);
         binop_before = 0;
         goto next;
       } else
@@ -1771,20 +1758,20 @@ next:
             //
             // I64 Foo() {}
             // If we have Foo(F64),treat it as Foo()(F64)
-            ic2 = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+            ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
             if (ic2->op == IC_GLOBAL) {
               if (ic2->global->base.type & HTT_FUN) {
-                (ic = CirNewTail())->op = IC_CALL;
-                CirInsTail(ic);
+                (ic = CirNewTail(ccmp->code_ctrl))->op = IC_CALL;
+                CirInsTail(ccmp->code_ctrl, ic);
                 AssignRawTypeToNode(ccmp, ic);
               }
             }
             //
             // See ghost ahead
             //
-            ic2 = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+            ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
 
-            CirSet(ic = CirNew(),
+            CirSet(ic = CirNew(ccmp->code_ctrl),
                    (CIRNode){
                        .op = IC_TYPECAST,
                        .misc4 = (void *)(A_CALLOC(sizeof(CArrayDim), NULL)),
@@ -1801,7 +1788,7 @@ next:
               CIR_SetDim(ic, NULL);
             }
             binop_before = 0;
-            CirInsTail(ic);
+            CirInsTail(ccmp->code_ctrl, ic);
             if (ccmp->lex->cur_tok != ')')
               ParseErr(ccmp, "Expected a ')'.");
             Lex(ccmp->lex);
@@ -1816,13 +1803,13 @@ next:
             // the result
             if (ic2->op == IC_GLOBAL) {
               // If IC_ADDR_OF comes before,dont do an implicit call
-              if (ic_stk[stk_ptr - 1] == IC_ADDR_OF) {
+              if (stk_ptr > 0 && ic_stk[stk_ptr - 1] == IC_ADDR_OF) {
                 // Do nothing
                 if (ic2->global->base.type & HTF_EXTERN)
                   ParseErr(ccmp, "Can't address of extern symbol");
               } else if (ic2->global->base.type & HTT_FUN) {
-                (ic = CirNewTail())->op = IC_CALL;
-                CirInsBefore(ic, ic2);
+                (ic = CirNewTail(ccmp->code_ctrl))->op = IC_CALL;
+                CirInsBefore(ccmp->code_ctrl, ic, ic2);
               }
             }
             goto next;
@@ -1831,20 +1818,20 @@ next:
         } else {
           // Is func
         is_func_call:
-          (ic = CirNewTail())->op = IC_CALL;
+          (ic = CirNewTail(ccmp->code_ctrl))->op = IC_CALL;
           for (arg = 0;;) {
-            ic2 = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+            ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
             ParseExpr(ccmp, PEF_NO_COMMA);
-            if (ic2 != CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next))
+            if (ic2 != CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next))
               arg++;
             if (ccmp->lex->cur_tok == ')') {
               Lex(ccmp->lex);
               break;
             }
-            if (ic2 == CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next)) {
+            if (ic2 == CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next)) {
               // Found no argument so make a IC_NOP
-              (ic2 = CirNew())->op = IC_NOP;
-              CirInsTail(ic2);
+              (ic2 = CirNew(ccmp->code_ctrl))->op = IC_NOP;
+              CirInsTail(ccmp->code_ctrl, ic2);
               arg++;
             }
             if (ccmp->lex->cur_tok == ',') {
@@ -1853,7 +1840,7 @@ next:
               ParseErr(ccmp, "Expected a ')'.");
           }
           ic->length = arg;
-          CirInsTail(ic);
+          CirInsTail(ccmp->code_ctrl, ic);
           AssignRawTypeToNode(ccmp, ic);
           goto next;
         }
@@ -1868,8 +1855,8 @@ next:
         if (ic_stk[idx] == IC_PAREN) {
           Lex(ccmp->lex);
           while (ic_stk[--stk_ptr] != IC_PAREN) {
-            (ic = CirNew())->op = ic_stk[stk_ptr];
-            CirInsTail(ic);
+            (ic = CirNew(ccmp->code_ctrl))->op = ic_stk[stk_ptr];
+            CirInsTail(ccmp->code_ctrl, ic);
             AssignRawTypeToNode(ccmp, ic);
             if (ic->op == IC_PRE_DEC || ic->op == IC_PRE_INC)
               SetIncAmt(ccmp, ic);
@@ -1892,14 +1879,14 @@ next:
         if (ic_stk[idx] == IC_ARRAY_ACC) {
           Lex(ccmp->lex);
           while (ic_stk[--stk_ptr] != IC_ARRAY_ACC) {
-            (ic = CirNew())->op = ic_stk[stk_ptr];
-            CirInsTail(ic);
+            (ic = CirNew(ccmp->code_ctrl))->op = ic_stk[stk_ptr];
+            CirInsTail(ccmp->code_ctrl, ic);
             AssignRawTypeToNode(ccmp, ic);
             if (ic->op == IC_PRE_DEC || ic->op == IC_PRE_INC)
               SetIncAmt(ccmp, ic);
           }
-          (ic = CirNew())->op = IC_ARRAY_ACC;
-          CirInsTail(ic);
+          (ic = CirNew(ccmp->code_ctrl))->op = IC_ARRAY_ACC;
+          CirInsTail(ccmp->code_ctrl, ic);
           AssignRawTypeToNode(ccmp, ic);
           POST_XXX_CHECK;
           goto next;
@@ -1910,18 +1897,18 @@ next:
     case TK_I64:
       binop_before = 0;
       prec = -2;
-      (ic = CirNew())->op = type = IC_I64;
+      (ic = CirNew(ccmp->code_ctrl))->op = type = IC_I64;
       ic->integer = ccmp->lex->integer;
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       Lex(ccmp->lex);
       goto next;
       break;
     case TK_F64:
       binop_before = 0;
       prec = -2;
-      (ic = CirNew())->op = type = IC_F64;
+      (ic = CirNew(ccmp->code_ctrl))->op = type = IC_F64;
       ic->flt = ccmp->lex->flt;
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       Lex(ccmp->lex);
       goto next;
       break;
@@ -1931,7 +1918,7 @@ next:
       if (PrsKw(ccmp, TK_KW_OFFSET))
         goto offo;
       binop_before = 0;
-      ic = CirNew();
+      ic = CirNew(ccmp->code_ctrl);
       if (ccmp->cur_fun) {
         if (local = MemberFind(ccmp->lex->string, ccmp->cur_fun)) {
           ic->op = IC_LOCAL;
@@ -1946,7 +1933,7 @@ next:
         goto name_pass;
       } else if (global_var =
                      HashFind(ccmp->lex->string, Fs->hash_table, HTT_FUN, 1)) {
-        if (CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next)->op ==
+        if (CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next)->op ==
             IC_ADDR_OF) {
           ic->op = IC_GLOBAL;
           ic->global = global_var;
@@ -1962,14 +1949,14 @@ next:
               if (ic->global->base.type & HTF_EXTERN)
                 ParseWarn(ccmp, "Can't address of extern symbol");
             } else if (ic->global->base.type & HTT_FUN) {
-              CirInsTail(ic);
+              CirInsTail(ccmp->code_ctrl, ic);
               ic2 = ic;
-              (ic = CirNewTail())->op = IC_CALL;
-              CirInsBefore(ic, ic2);
+              (ic = CirNewTail(ccmp->code_ctrl))->op = IC_CALL;
+              CirInsBefore(ccmp->code_ctrl, ic, ic2);
               goto next;
             }
           }
-          CirInsTail(ic);
+          CirInsTail(ccmp->code_ctrl, ic);
           goto next;
         }
       } else {
@@ -1980,14 +1967,14 @@ next:
       }
     name_pass:
       Lex(ccmp->lex);
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       POST_XXX_CHECK;
       goto next;
       break;
     case TK_STR:
       binop_before = 0;
       string = PrsString(ccmp, &str_len);
-      ic = CirNew();
+      ic = CirNew(ccmp->code_ctrl);
       ic->op = IC_STR;
       for (misc = ccmp->code_ctrl->code_misc->next;
            ccmp->code_ctrl->code_misc != misc; misc = misc->base.next) {
@@ -2003,15 +1990,15 @@ next:
       misc->str = string;
       ic->misc = misc;
     found_str:
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       goto next;
       break;
     case TK_CHR:
       binop_before = 0;
-      ic = CirNew();
+      ic = CirNew(ccmp->code_ctrl);
       ic->op = IC_CHR;
       ic->integer = ccmp->lex->integer;
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       Lex(ccmp->lex);
       goto next;
       break;
@@ -2149,20 +2136,20 @@ next:
     case TK_ARROW:
       Lex(ccmp->lex);
       AssignRawTypeToNode(
-          ccmp, ic2 = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next));
+          ccmp, ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next));
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a name.");
-      if (!CIR_ClassStars(ic2))
+      if (!CIR_ClassStars(ccmp->code_ctrl, ic2))
         ParseErr(ccmp, "Can't get member of non-pointer/array.");
       if (!MemberFind(ccmp->lex->string, CIR_Class(ic2) - 1))
         ParseErr(ccmp, "Class '%s' is missing member '%s'\n",
                  CIR_Class(ic2)[-1].base.str, ccmp->lex->string);
-      CirSet(ic = CirNew(),
+      CirSet(ic = CirNew(ccmp->code_ctrl),
              (CIRNode){
                  .op = IC_ARROW,
                  .local_mem = MemberFind(ccmp->lex->string, CIR_Class(ic2) - 1),
              });
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       CIR_SetFun(ic, ic->local_mem->fun_ptr);
       Lex(ccmp->lex);
       binop_before = 0;
@@ -2172,18 +2159,18 @@ next:
     case '.':
       Lex(ccmp->lex);
       AssignRawTypeToNode(
-          ccmp, ic2 = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next));
+          ccmp, ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next));
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a name.");
       if (!MemberFind(ccmp->lex->string, CIR_Class(ic2)))
         ParseErr(ccmp, "Class '%s' is missing member '%s'\n",
                  CIR_Class(ic2)->base.str, ccmp->lex->string);
-      CirSet(ic = CirNew(),
+      CirSet(ic = CirNew(ccmp->code_ctrl),
              (CIRNode){
                  .op = IC_DOT,
                  .local_mem = MemberFind(ccmp->lex->string, CIR_Class(ic2)),
              });
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       Lex(ccmp->lex);
       binop_before = 0;
       POST_XXX_CHECK;
@@ -2212,8 +2199,8 @@ next:
           goto pass;
         goto fail;
       pass:
-        (ic = CirNew())->op = ic_stk[stk_ptr - 1];
-        CirInsTail(ic);
+        (ic = CirNew(ccmp->code_ctrl))->op = ic_stk[stk_ptr - 1];
+        CirInsTail(ccmp->code_ctrl, ic);
         AssignRawTypeToNode(ccmp, ic);
         if (ic->op == IC_PRE_DEC || ic->op == IC_PRE_INC)
           SetIncAmt(ccmp, ic);
@@ -2226,9 +2213,9 @@ next:
   }
 fin:
   while (stk_ptr) {
-    ic = CirNew();
+    ic = CirNew(ccmp->code_ctrl);
     ic->op = ic_stk[stk_ptr - 1];
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     AssignRawTypeToNode(ccmp, ic);
     if (ic->op == IC_PRE_DEC || ic->op == IC_PRE_INC)
       SetIncAmt(ccmp, ic);
@@ -2237,15 +2224,15 @@ fin:
   if (ccmp->is_lock_expr && orig) {
     // Stamp every node produced by this expression (the head is the
     // sentinel).  The backend only acts on the flag for RMW-capable ops.
-    CIRNode *walk = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+    CIRNode *walk = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
     while (walk && walk != orig) {
       walk->flags |= ICF_LOCK_EXPR;
-      walk = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, walk->idx)->next);
+      walk = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, walk->idx)->next);
     }
     if (walk)
       walk->flags |= ICF_LOCK_EXPR;
   }
-  return orig != CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+  return orig != CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
 }
 
 int64_t ParseWarn(CCmpCtrl *ctrl, char *fmt, ...) {
@@ -2304,7 +2291,7 @@ int64_t PrsGoto(CCmpCtrl *ccmp) {
       ParseErr(ccmp, "Expected a name.");
       return 0;
     }
-    rpn = CirNew();
+    rpn = CirNew(ccmp->code_ctrl);
     rpn->op = IC_GOTO;
     for (misc = ccmp->code_ctrl->code_misc->next;
          misc != ccmp->code_ctrl->code_misc; misc = misc->base.next) {
@@ -2319,7 +2306,7 @@ int64_t PrsGoto(CCmpCtrl *ccmp) {
     rpn->misc->str = A_CALLOC(ccmp->lex->str_len + 1, NULL);
     memcpy(rpn->misc->str, ccmp->lex->string, ccmp->lex->str_len + 1);
   found:
-    CirInsTail(rpn);
+    CirInsTail(ccmp->code_ctrl, rpn);
     Lex(ccmp->lex);
     if (ccmp->lex->cur_tok != ';') {
       ParseErr(ccmp, "Expected a ';'.");
@@ -2348,7 +2335,7 @@ label_loop:
             ccmp->lex->string, Fs->hash_table,
             HTT_GLBL_VAR | HTT_GLBL_VAR | HTT_CLASS | HTT_KEYWORD | HTT_FUN, 1))
       goto not_label;
-    rpn = CirNew();
+    rpn = CirNew(ccmp->code_ctrl);
     rpn->op = IC_LABEL;
     found_label = 1;
     for (misc = ccmp->code_ctrl->code_misc->next;
@@ -2374,7 +2361,7 @@ label_loop:
   }
 not_label:
   if (found_label) {
-    CirInsTail(rpn);
+    CirInsTail(ccmp->code_ctrl, rpn);
     if (!PrsStmt(ccmp)) {
       ParseErr(ccmp, "Expected a statement for a label.");
     }
@@ -2402,14 +2389,14 @@ not_label:
     }
     Lex(ccmp->lex);
     if (ccmp->flags & CCF_IN_SUBSWITCH_START_BLOCK) {
-      rpn = CirNew();
+      rpn = CirNew(ccmp->code_ctrl);
       rpn->op = IC_SUB_RET;
-      CirInsTail(rpn);
+      CirInsTail(ccmp->code_ctrl, rpn);
     } else {
-      rpn = CirNew();
+      rpn = CirNew(ccmp->code_ctrl);
       rpn->op = IC_GOTO;
       rpn->misc = ccmp->code_ctrl->break_to;
-      CirInsTail(rpn);
+      CirInsTail(ccmp->code_ctrl, rpn);
     }
     return 1;
   }
@@ -2501,9 +2488,9 @@ not_label:
     mloop:
       if (ccmp->cur_fun) {
         // IF we added a RPN,we assigned(?)
-        rpn = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+        rpn = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
         PrsDecl(ccmp, cls, ccmp->cur_fun, NULL, flags, NULL);
-        if (CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next) != rpn)
+        if (CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next) != rpn)
           assign_cnt++;
       } else
         goto prs_global_loop;
@@ -2523,15 +2510,15 @@ not_label:
   }
   if (ccmp->lex->cur_tok == TK_STR) {
     string = PrsString(ccmp, &str_len);
-    CirSet(rpn = CirNew(),
+    CirSet(rpn = CirNew(ccmp->code_ctrl),
            (CIRNode){
                .op = IC_GLOBAL,
                .global = HashFind("Print", Fs->hash_table, HTT_FUN, 1),
            });
     if (!rpn->global)
       ParseErr(ccmp, "'Print' function doesnt exist yet.");
-    CirInsTail(rpn);
-    (rpn = CirNew())->op = IC_STR;
+    CirInsTail(ccmp->code_ctrl, rpn);
+    (rpn = CirNew(ccmp->code_ctrl))->op = IC_STR;
     for (misc = ccmp->code_ctrl->code_misc->next;
          ccmp->code_ctrl->code_misc != misc; misc = misc->base.next) {
       if (misc->type == CMT_STRING)
@@ -2546,7 +2533,7 @@ not_label:
   found_str:
     rpn->misc = misc;
     argc = 1;
-    CirInsTail(rpn);
+    CirInsTail(ccmp->code_ctrl, rpn);
     for (;;) {
       switch (ccmp->lex->cur_tok) {
         break;
@@ -2566,20 +2553,20 @@ not_label:
       }
     }
   fin_str:
-    CirSet(rpn = CirNew(), (CIRNode){
+    CirSet(rpn = CirNew(ccmp->code_ctrl), (CIRNode){
                                .op = IC_CALL,
                                .length = argc,
                            });
-    CirInsTail(rpn);
+    CirInsTail(ccmp->code_ctrl, rpn);
     if (ccmp->stmt_lvl == 1 && ccmp->cur_fun)
       ccmp->fun_last_exp =
-          CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+          CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
     return 1;
   }
   if (ccmp->lex->cur_tok == ';') {
     Lex(ccmp->lex);
-    (rpn = CirNew())->op = IC_NOP;
-    CirInsTail(rpn);
+    (rpn = CirNew(ccmp->code_ctrl))->op = IC_NOP;
+    CirInsTail(ccmp->code_ctrl, rpn);
     return 1;
   }
   if (ParseExpr(ccmp, 0)) {
@@ -2588,14 +2575,14 @@ not_label:
     Lex(ccmp->lex);
     if (ccmp->stmt_lvl == 1 && ccmp->cur_fun)
       ccmp->fun_last_exp =
-          CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+          CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
     return 1;
   }
   return 0;
 }
 
 int64_t PrsStmt(CCmpCtrl *ccmp) {
-  CIRNode *old = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next), *cur,
+  CIRNode *old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next), *cur,
           *new;
   // Nested statements (if/while bodies, blocks) must not supply the
   // function's implicit return value: only a top-level expression statement
@@ -2605,11 +2592,11 @@ int64_t PrsStmt(CCmpCtrl *ccmp) {
   ccmp->stmt_lvl++;
   char ret = _PrsStmt(ccmp);
   ccmp->stmt_lvl--;
-  if (old == CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next)) {
-    (old = CirNew())->op = IC_NOP;
-    CirInsTail(old);
-  } else if (ICFwd(cur = CIR_AT(CIR_CurCC->ir,
-                                CIR_HEAD_NODE(CIR_CurCC)->next)) != old) {
+  if (old == CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next)) {
+    (old = CirNew(ccmp->code_ctrl))->op = IC_NOP;
+    CirInsTail(ccmp->code_ctrl, old);
+  } else if (ICFwd(ccmp->code_ctrl, cur = CIR_AT(ccmp->code_ctrl->ir,
+                                CIR_HEAD_NODE(ccmp->code_ctrl)->next)) != old) {
   }
   return ret;
 }
@@ -2617,7 +2604,7 @@ int64_t PrsScope(CCmpCtrl *ccmp) { // YES
   CIRNode *ic, *old, *cur;
   int64_t old_cnt;
   if (ccmp->lex->cur_tok == '{') {
-    old = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
+    old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
     Lex(ccmp->lex);
     while (ccmp->lex->cur_tok != '}') {
       if (!PrsStmt(ccmp)) {
@@ -2639,7 +2626,7 @@ void OptPassConstFold(CCmpCtrl *cctrl);
 // still reference symbols fall back to Compile().
 static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
                             bool *is_f64) {
-  CIRArray *a = CIR_CurCC->ir;
+  CIRArray *a = ccmp->code_ctrl->ir;
   CIRNode *head = CIR_AT(a, 0), *r, *only = NULL;
   int64_t cnt = 0;
   for (r = CIR_AT(a, CIR_AT(a, 0)->next); r != head;
@@ -2697,9 +2684,9 @@ int64_t PrsI64(CCmpCtrl *ccmp) {
   ccmp->cur_fun = NULL;
   CodeCtrlPush(ccmp);
   ParseExpr(ccmp, PEF_NO_COMMA);
-  ret = CirNewTail();
+  ret = CirNewTail(ccmp->code_ctrl);
   ret->op = IC_RET;
-  CirInsTail(ret);
+  CirInsTail(ccmp->code_ctrl, ret);
   {
     int64_t ci = 0;
     double cf = 0;
@@ -2714,8 +2701,8 @@ int64_t PrsI64(CCmpCtrl *ccmp) {
   binf = (void *)bin;
   int old = SetWriteNP(1);
   if (AssignRawTypeToNode(
-          ccmp, CIR_AT(CIR_CurCC->ir,
-                       CIR_AT(CIR_CurCC->ir, (CIR_HEAD_NODE(CIR_CurCC))->idx)
+          ccmp, CIR_AT(ccmp->code_ctrl->ir,
+                       CIR_AT(ccmp->code_ctrl->ir, (CIR_HEAD_NODE(ccmp->code_ctrl))->idx)
                            ->next)) != RT_F64) {
     res = FFI_CALL_TOS_0(binf);
   } else {
@@ -2741,9 +2728,9 @@ double PrsF64(CCmpCtrl *ccmp) {
   ccmp->cur_fun = NULL;
   CodeCtrlPush(ccmp);
   ParseExpr(ccmp, PEF_NO_COMMA);
-  ret = CirNewTail();
+  ret = CirNewTail(ccmp->code_ctrl);
   ret->op = IC_RET;
-  CirInsTail(ret);
+  CirInsTail(ccmp->code_ctrl, ret);
   {
     int64_t ci = 0;
     double cf = 0;
@@ -2758,8 +2745,8 @@ double PrsF64(CCmpCtrl *ccmp) {
   binf = (void *)bin;
   int old = SetWriteNP(1);
   if (AssignRawTypeToNode(
-          ccmp, CIR_AT(CIR_CurCC->ir,
-                       CIR_AT(CIR_CurCC->ir, (CIR_HEAD_NODE(CIR_CurCC))->idx)
+          ccmp, CIR_AT(ccmp->code_ctrl->ir,
+                       CIR_AT(ccmp->code_ctrl->ir, (CIR_HEAD_NODE(ccmp->code_ctrl))->idx)
                            ->next)) != RT_F64) {
     res = FFI_CALL_TOS_0(bin);
   } else {
@@ -3049,11 +3036,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
                                },
                            .raw_type = RT_FUNC,
                        },
-#ifdef USE_BYTECODE
-                   .fun_ptr = INVALID_PTR,
-#else
                    .fun_ptr = DoNothing,
-#endif
                    .return_class = cls};
     HashAdd(fun, Fs->hash_table);
     if (flags & (PRSF_EXTERN | PRSF__EXTERN)) {
@@ -3095,9 +3078,9 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
     // RAX even for U0 functions.  The backend zeroes RAX on a fallthrough
     // and DCEs an unused expression, so make that value an explicit return.
     if (ccmp->fun_last_exp && !ccmp->has_return) {
-      CIRNode *ret = CirNewTail();
+      CIRNode *ret = CirNewTail(ccmp->code_ctrl);
       ret->op = IC_RET;
-      CirInsTail(ret);
+      CirInsTail(ccmp->code_ctrl, ret);
     }
     //
     // Here's the deal. The function will stay "extern" so if it call's
@@ -3170,14 +3153,14 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
       }
     } else if (add_to) { // TODO is a local???
       Lex(ccmp->lex);
-      CirSet(rpn = CirNew(), (CIRNode){
+      CirSet(rpn = CirNew(ccmp->code_ctrl), (CIRNode){
                                  .op = IC_LOCAL,
                                  .local_mem = lst,
                              });
-      CirInsTail(rpn);
+      CirInsTail(ccmp->code_ctrl, rpn);
       ParseExpr(ccmp, PEF_NO_COMMA);
-      (rpn = CirNew())->op = IC_EQ;
-      CirInsTail(rpn);
+      (rpn = CirNew(ccmp->code_ctrl))->op = IC_EQ;
+      CirInsTail(ccmp->code_ctrl, rpn);
     }
   }
   if (!add_to && lst->str) {
@@ -3240,14 +3223,14 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
         PrsArray(ccmp, glbl_var->var_class, glbl_var->dim.next,
                  glbl_var->data_addr);
       } else {
-        CirSet(rpn = CirNew(), (CIRNode){
+        CirSet(rpn = CirNew(ccmp->code_ctrl), (CIRNode){
                                    .op = IC_GLOBAL,
                                    .global = glbl_var,
                                });
-        CirInsTail(rpn);
+        CirInsTail(ccmp->code_ctrl, rpn);
         ParseExpr(ccmp, PEF_NO_COMMA);
-        (rpn = CirNew())->op = IC_EQ;
-        CirInsTail(rpn);
+        (rpn = CirNew(ccmp->code_ctrl))->op = IC_EQ;
+        CirInsTail(ccmp->code_ctrl, rpn);
       }
     }
     goto ret;
@@ -3265,39 +3248,39 @@ int64_t PrsWhile(CCmpCtrl *ccmp) { // YES
     old_break_to = ccmp->code_ctrl->break_to; // Restored
     break_to = ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
     enter_label = CodeMiscNew(ccmp, CMT_LABEL);
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_LABEL,
                               .misc = enter_label,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     if (ccmp->lex->cur_tok != '(')
       ParseErr(ccmp, "Expected a '('.");
     Lex(ccmp->lex);
     if (!ParseExpr(ccmp, 0))
       ParseErr(ccmp, "Expected expression.");
-    (ic = CirNew())->op = IC_LNOT;
-    CirInsTail(ic);
-    CirSet(ic = CirNew(), (CIRNode){
+    (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
+    CirInsTail(ccmp->code_ctrl, ic);
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_GOTO_IF,
                               .misc = break_to,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     if (ccmp->lex->cur_tok != ')')
       ParseErr(ccmp, "Expected a ')'.");
     Lex(ccmp->lex);
     if (!PrsStmt(ccmp)) {
       ParseErr(ccmp, "Expected expression.");
     }
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_GOTO,
                               .misc = enter_label,
                           });
-    CirInsTail(ic);
-    CirSet(ic = CirNew(), (CIRNode){
+    CirInsTail(ccmp->code_ctrl, ic);
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_LABEL,
                               .misc = break_to,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     ccmp->code_ctrl->break_to = old_break_to;
     return 1;
   }
@@ -3310,11 +3293,11 @@ int64_t PrsDo(CCmpCtrl *ccmp) {
   if (PrsKw(ccmp, TK_KW_DO)) {
     enter_label = CodeMiscNew(ccmp, CMT_LABEL);
     old_break_to = ccmp->code_ctrl->break_to; // Restored
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_LABEL,
                               .misc = enter_label,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
     PrsStmt(ccmp);
     if (!PrsKw(ccmp, TK_KW_WHILE))
@@ -3330,16 +3313,16 @@ int64_t PrsDo(CCmpCtrl *ccmp) {
     if (ccmp->lex->cur_tok != ';')
       ParseErr(ccmp, "Expected a ';'.");
     Lex(ccmp->lex);
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_GOTO_IF,
                               .misc = enter_label,
                           });
-    CirInsTail(ic);
-    CirSet(ic = CirNew(), (CIRNode){
+    CirInsTail(ccmp->code_ctrl, ic);
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_LABEL,
                               .misc = ccmp->code_ctrl->break_to,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     ccmp->code_ctrl->break_to = old_break_to;
     return 1;
   }
@@ -3365,21 +3348,21 @@ int64_t PrsFor(CCmpCtrl *ccmp) { // YES
       ParseErr(ccmp, "Expected a ';'.");
     Lex(ccmp->lex);
     enter_label = CodeMiscNew(ccmp, CMT_LABEL);
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_LABEL,
                               .misc = enter_label,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     if (!ParseExpr(ccmp, 0)) {
       ParseErr(ccmp, "Expected a condition.");
     }
-    (ic = CirNew())->op = IC_LNOT;
-    CirInsTail(ic);
-    CirSet(ic = CirNew(), (CIRNode){
+    (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
+    CirInsTail(ccmp->code_ctrl, ic);
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_GOTO_IF,
                               .misc = break_to,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     if (ccmp->lex->cur_tok != ';')
       ParseErr(ccmp, "Expected a ';'.");
     Lex(ccmp->lex);
@@ -3396,16 +3379,16 @@ int64_t PrsFor(CCmpCtrl *ccmp) { // YES
       CodeCtrlAppend(ccmp, cctrl);
       CodeCtrlDel(cctrl);
     }
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_GOTO,
                               .misc = enter_label,
                           });
-    CirInsTail(ic);
-    CirSet(ic = CirNew(), (CIRNode){
+    CirInsTail(ccmp->code_ctrl, ic);
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_LABEL,
                               .misc = break_to,
                           });
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
     ccmp->code_ctrl->break_to = old_break_to;
     return 1;
   }
@@ -3420,10 +3403,10 @@ int64_t PrsIf(CCmpCtrl *ccmp) {
       ParseErr(ccmp, "Expected a '('.");
     Lex(ccmp->lex);
     ParseExpr(ccmp, 0);
-    (ic = CirNew())->op = IC_LNOT;
-    CirInsTail(ic);
-    (ic = CirNew())->op = IC_GOTO_IF;
-    CirInsTail(ic);
+    (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
+    CirInsTail(ccmp->code_ctrl, ic);
+    (ic = CirNew(ccmp->code_ctrl))->op = IC_GOTO_IF;
+    CirInsTail(ccmp->code_ctrl, ic);
     misc = CodeMiscNew(ccmp, CMT_LABEL);
     ic->misc = misc;
     if (ccmp->lex->cur_tok != ')')
@@ -3432,28 +3415,28 @@ int64_t PrsIf(CCmpCtrl *ccmp) {
     PrsStmt(ccmp);
     if (PrsKw(ccmp, TK_KW_ELSE)) {
       misc2 = CodeMiscNew(ccmp, CMT_LABEL);
-      CirSet(ic = CirNew(), (CIRNode){
+      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                                 .op = IC_GOTO,
                                 .misc = misc2,
                             });
-      CirInsTail(ic);
-      CirSet(ic = CirNew(), (CIRNode){
+      CirInsTail(ccmp->code_ctrl, ic);
+      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                                 .op = IC_LABEL,
                                 .misc = misc,
                             });
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
       PrsStmt(ccmp);
-      CirSet(ic = CirNew(), (CIRNode){
+      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                                 .op = IC_LABEL,
                                 .misc = misc2,
                             });
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
     } else {
-      CirSet(ic = CirNew(), (CIRNode){
+      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                                 .op = IC_LABEL,
                                 .misc = misc,
                             });
-      CirInsTail(ic);
+      CirInsTail(ccmp->code_ctrl, ic);
     }
     return 1;
   }
@@ -3471,28 +3454,28 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     return rpn->raw;
   switch (rpn->op) {
   case IC_SQRT:
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
     return rpn->raw = RT_F64;
     break;
   case IC_MAX_I64:
   case IC_MIN_I64:
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 0));
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
     CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
     return rpn->raw = RT_I64i;
     break;
   case IC_MIN_U64:
   case IC_MAX_U64:
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 0));
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
     CIR_SetClass(rpn, HashFind("U64i", Fs->hash_table, HTT_CLASS, 1));
     return rpn->raw = RT_U64i;
     break;
   case IC_MIN_F64:
   case IC_MAX_F64:
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 0));
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
     CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
     return rpn->raw = RT_F64;
     break;
@@ -3503,7 +3486,7 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     break;
   case IC_LOCK: // Lock means "lock *ptr++;",it operates on expressions as a
                 // whole
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     return rpn->raw = RT_U0; // dummy
     break;
   case IC_BT:
@@ -3513,8 +3496,8 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
   case IC_LBTR:
   case IC_LBTS:
   case IC_LBTC:
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 1));
-    AssignRawTypeToNode(ccmp, ICArgN(rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
     return rpn->raw = RT_I64i;
     break;
@@ -3530,7 +3513,7 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     break;
   case IC_TO_BOOL:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
   case IC_TO_I64:
     CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
     return rpn->raw = RT_I64i;
@@ -3540,26 +3523,26 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     return rpn->raw = RT_F64;
     break;
   case IC_TYPECAST:
-    return rpn->raw = CIR_ClassRaw(rpn);
+    return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     break;
   case __IC_CALL:
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (orig_rpn)->idx)->next);
+    rpn = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (orig_rpn)->idx)->next);
     for (arg = 0; arg != orig_rpn->length + 1; arg++) {
       if (rpn->op != IC_NOP)
         AssignRawTypeToNode(ccmp, rpn);
-      rpn = ICFwd(rpn);
+      rpn = ICFwd(ccmp->code_ctrl, rpn);
     }
     orig_rpn->callee = (rpn)->idx;
     return rpn->raw = (int32_t)(uintptr_t)CIR_Class(rpn);
   case IC_CALL:
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (orig_rpn)->idx)->next);
+    rpn = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (orig_rpn)->idx)->next);
     for (arg = 0; arg != orig_rpn->length; arg++) {
       if (rpn->op != IC_NOP)
         AssignRawTypeToNode(ccmp, rpn);
-      rpn = ICFwd(rpn);
+      rpn = ICFwd(ccmp->code_ctrl, rpn);
     }
     if (RT_PTR == AssignRawTypeToNode(ccmp, rpn)) {
-      if (CIR_ClassStars(rpn) > 1)
+      if (CIR_ClassStars(ccmp->code_ctrl, rpn) > 1)
         ParseErr(ccmp, "Can't call this pointer."); // TODO add type name
     }
     orig_rpn->callee = (rpn)->idx;
@@ -3571,11 +3554,11 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
       ParseErr(ccmp, "Excess arguments for function");
     }
     mlst = fun->base.members_lst;
-    rpn = CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (orig_rpn)->idx)->next);
+    rpn = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (orig_rpn)->idx)->next);
     for (arg = 0; arg != orig_rpn->length; arg++) {
       if (arg >= fun->argc)
         break;
-      rpn = ICArgN(orig_rpn, orig_rpn->length - arg - 1);
+      rpn = ICArgN(ccmp->code_ctrl, orig_rpn, orig_rpn->length - arg - 1);
       if (rpn->op == IC_NOP)
         if (!(mlst->flags & MLF_DFT_AVAILABLE)) {
           ParseErr(ccmp, "No default value for argument %d.", arg);
@@ -3592,23 +3575,23 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     }
     CIR_SetClass(orig_rpn, fun->return_class);
     CIR_SetDim(orig_rpn, NULL);
-    orig_rpn->raw = CIR_ClassRaw(orig_rpn);
+    orig_rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, orig_rpn);
     break;
   case IC_COMMA:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     AssignRawTypeToNode(
         ccmp,
-        ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     CIR_SetClass(rpn,
-                 CIR_Class(CIR_AT(CIR_CurCC->ir,
-                                  CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-    CIR_SetDim(rpn, CIR_Dim(CIR_AT(CIR_CurCC->ir,
-                                   CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-    CIR_SetFun(rpn, CIR_Fun(CIR_AT(CIR_CurCC->ir,
-                                   CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+                 CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
+                                  CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    CIR_SetDim(rpn, CIR_Dim(CIR_AT(ccmp->code_ctrl->ir,
+                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
+                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     return rpn->raw =
-               CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)
+               CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)
                    ->raw;
     break;
   case IC_GLOBAL:
@@ -3616,7 +3599,7 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
       CIR_SetClass(rpn, rpn->global->var_class);
       CIR_SetDim(rpn, rpn->global->dim.next);
       CIR_SetFun(rpn, rpn->global->fun_ptr);
-      return rpn->raw = CIR_ClassRaw(rpn);
+      return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     } else if (rpn->global->base.type & HTT_FUN) {
       fun = rpn->global;
       CIR_SetClass(rpn, &fun->base);
@@ -3630,25 +3613,25 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     CIR_SetClass(rpn, rpn->local_mem->member_class);
     CIR_SetDim(rpn, rpn->local_mem->dim.next);
     CIR_SetFun(rpn, rpn->local_mem->fun_ptr);
-    return rpn->raw = CIR_ClassRaw(rpn);
+    return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     break;
   case IC_NEG:
   unop:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     if (BETWEEN(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)->raw,
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)->raw,
             RT_I8i, RT_U32i)) {
       // Promote to 64bit
       rpn->raw = RT_I64i;
     } else {
       rpn->raw =
-          CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)->raw;
+          CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)->raw;
       CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-      CIR_SetFun(rpn, CIR_Fun(CIR_AT(CIR_CurCC->ir,
-                                     CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+      CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
+                                     CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
       CIR_SetDim(rpn, NULL);
     }
     goto ret;
@@ -3674,32 +3657,32 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
   case IC_ADD:
     a = AssignRawTypeToNode(
         ccmp,
-        ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     b = AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     if (a == RT_PTR || b == RT_PTR) {
       if (a == RT_PTR) {
         rpn->raw = RT_PTR;
         CIR_SetClass(
-            rpn, CIR_Class(ICFwd(CIR_AT(
-                     CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+            rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(
+                     ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
         CIR_SetDim(
-            rpn, CIR_Dim(ICFwd(CIR_AT(
-                     CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+            rpn, CIR_Dim(ICFwd(ccmp->code_ctrl, CIR_AT(
+                     ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
         CIR_SetFun(
-            rpn, CIR_Fun(ICFwd(CIR_AT(
-                     CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+            rpn, CIR_Fun(ICFwd(ccmp->code_ctrl, CIR_AT(
+                     ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
       } else {
         rpn->raw = RT_PTR;
         CIR_SetClass(
-            rpn, CIR_Class(CIR_AT(CIR_CurCC->ir,
-                                  CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+            rpn, CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
+                                  CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
         CIR_SetFun(rpn,
-                   CIR_Fun(CIR_AT(CIR_CurCC->ir,
-                                  CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+                   CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
+                                  CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
         CIR_SetDim(rpn,
-                   CIR_Dim(CIR_AT(CIR_CurCC->ir,
-                                  CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+                   CIR_Dim(CIR_AT(ccmp->code_ctrl->ir,
+                                  CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
       }
       return rpn->raw;
     } else if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(a, RT_I8i, RT_U32i)) {
@@ -3715,21 +3698,21 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
   case IC_SUB:
     a = AssignRawTypeToNode(
         ccmp,
-        ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     b = AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     // PTR-idx
     if (a == RT_PTR) {
       rpn->raw = RT_PTR;
       CIR_SetClass(
-          rpn, CIR_Class(ICFwd(CIR_AT(
-                   CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+          rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(
+                   ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
       CIR_SetDim(
-          rpn, CIR_Dim(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+          rpn, CIR_Dim(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
       CIR_SetFun(
-          rpn, CIR_Fun(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+          rpn, CIR_Fun(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
       return rpn->raw;
     } else if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(a, RT_I8i, RT_U32i)) {
       // Promote to I64i
@@ -3742,9 +3725,9 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
   binop:
     a = AssignRawTypeToNode(
         ccmp,
-        ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     b = AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(b, RT_I8i, RT_U32i)) {
       // Promote to I64i
       a = RT_I64i;
@@ -3757,29 +3740,29 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     break;
   case IC_DEREF:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     if (!CIR_Class(
-             CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))
+             CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))
              ->ptr_star_cnt) {
       ParseErr(ccmp, "Can't derefernce a non-pointer/array.");
       return 0;
     }
-    CIR_SetDim(rpn, CIR_Dim(CIR_AT(CIR_CurCC->ir,
-                                   CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-    CIR_SetFun(rpn, CIR_Fun(CIR_AT(CIR_CurCC->ir,
-                                   CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+    CIR_SetDim(rpn, CIR_Dim(CIR_AT(ccmp->code_ctrl->ir,
+                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
+                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     if (!CIR_Dim(rpn))
       goto no_dim;
     if (!CIR_Dim(rpn)->next) {
     no_dim:
       CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)) -
+                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)) -
                        1);
     } else {
       CIR_SetDim(rpn, CIR_Dim(rpn)->next);
     }
-    rpn->raw = CIR_ClassRaw(rpn);
+    rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     return rpn->raw;
     break;
   case IC_AND:
@@ -3787,52 +3770,52 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     break;
   case IC_SQR:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
-    return rpn->raw = CIR_ClassRaw(rpn);
+    return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     break;
   case IC_DOT:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     if (CIR_Class(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))
             ->ptr_star_cnt ||
         CIR_Dim(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))) {
       ParseErr(ccmp, "Must not be a pointer to use a '.' operator.");
       return 0;
     }
     CIR_SetClass(rpn, rpn->local_mem->member_class);
     CIR_SetDim(rpn, rpn->local_mem->dim.next);
     CIR_SetFun(rpn, rpn->local_mem->fun_ptr);
-    return rpn->raw = CIR_ClassRaw(rpn);
+    return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     break;
   case IC_ADDR_OF:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     if (CIR_Class(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))
             ->ptr_star_cnt >= STAR_CNT) {
       ParseErr(ccmp, "Too many pointer stars.");
       return 0;
     }
     if (CIR_Dim(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) {
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))) {
       CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-      CIR_SetDim(rpn, CIR_Dim(CIR_AT(CIR_CurCC->ir,
-                                     CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+      CIR_SetDim(rpn, CIR_Dim(CIR_AT(ccmp->code_ctrl->ir,
+                                     CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     } else {
       CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-      if (CIR_ClassRaw(rpn) == RT_FUNC)
+                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+      if (CIR_ClassRaw(ccmp->code_ctrl, rpn) == RT_FUNC)
         CIR_SetClass(rpn, HashFind("U8i", Fs->hash_table, HTT_CLASS, 1));
       CIR_SetClass(rpn, CIR_Class(rpn) + 1);
     }
-    CIR_SetFun(rpn, CIR_Fun(CIR_AT(CIR_CurCC->ir,
-                                   CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+    CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
+                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     return rpn->raw = RT_PTR;
     break;
   // Binary arithmetic/logical ops share binop's two-operand promotion.
@@ -3874,20 +3857,20 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
   case IC_ADD_EQ:
   abinop:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     AssignRawTypeToNode(
         ccmp,
-        ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
+        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
     CIR_SetClass(
-        rpn, CIR_Class(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+        rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
     CIR_SetFun(rpn,
-               CIR_Fun(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+               CIR_Fun(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
     CIR_SetDim(rpn,
-               CIR_Dim(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
-    rpn->raw = CIR_ClassRaw(rpn);
+               CIR_Dim(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
+    rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     return rpn->raw;
     break;
   // Compound assignments share abinop's operand/class walk.
@@ -3903,11 +3886,11 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     break;
   case IC_ARROW:
     AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     CIR_SetClass(rpn, rpn->local_mem->member_class);
     CIR_SetFun(rpn, rpn->local_mem->fun_ptr);
     CIR_SetDim(rpn, rpn->local_mem->dim.next);
-    rpn->raw = CIR_ClassRaw(rpn);
+    rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     return rpn->raw;
     break;
   case IC_MOD_EQ:
@@ -3923,36 +3906,36 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
     break;
   case IC_ARRAY_ACC:
     b = AssignRawTypeToNode(
-        ccmp, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next));
+        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
     a = AssignRawTypeToNode(
         ccmp,
-        ICFwd(CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)));
-    if (CIR_Class(ICFwd(CIR_AT(CIR_CurCC->ir,
-                               CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)))
+        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    if (CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                               CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))
                 ->ptr_star_cnt == 0 &&
-        !CIR_Dim(ICFwd(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)))) {
+        !CIR_Dim(ICFwd(ccmp->code_ctrl, 
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))) {
       ParseErr(ccmp, "Expected a pointer or array type for array access.");
       return 0;
     }
-    if (CIR_Dim(ICFwd(
-            CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)))) {
+    if (CIR_Dim(ICFwd(ccmp->code_ctrl, 
+            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))) {
       CIR_SetClass(
-          rpn, CIR_Class(ICFwd(CIR_AT(
-                   CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
+          rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(
+                   ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
       CIR_SetDim(rpn,
-                 CIR_Dim(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                      CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next)))
+                 CIR_Dim(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                      CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))
                      ->next);
     } else
       CIR_SetClass(
-          rpn, CIR_Class(ICFwd(CIR_AT(
-                   CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))) -
+          rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(
+                   ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))) -
                    1);
     CIR_SetFun(rpn,
-               CIR_Fun(ICFwd(CIR_AT(CIR_CurCC->ir,
-                                    CIR_AT(CIR_CurCC->ir, (rpn)->idx)->next))));
-    return rpn->raw = CIR_ClassRaw(rpn);
+               CIR_Fun(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
+                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
+    return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
   }
 ret:
   switch (rpn->raw) {
@@ -4147,8 +4130,8 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
     Lex(cctrl->lex);
   }
   // `add` is set exactly when we created a fresh class above, i.e. when it
-  // is not in the table yet.  This replaces the old `!CIR_AT(CIR_CurCC->ir,
-  // CIR_AT(CIR_CurCC->ir, (bungis)->idx)->next)` test (the hash table no longer
+  // is not in the table yet.  This replaces the old `!CIR_AT(cctrl->code_ctrl->ir,
+  // CIR_AT(cctrl->code_ctrl->ir, (bungis)->idx)->next)` test (the hash table no longer
   // keeps a `next` chain in CHash).
   if (bungis && add && bungis->base.str)
     HashAdd(bungis, Fs->hash_table);
@@ -4163,29 +4146,29 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
   return bungis;
 }
 
-void ICFree(CIRNode *ic) {
+void ICFree(CCodeCtrl *cc, CIRNode *ic) {
   // CIR_Del frees every node in the array; just unlink/tombstone here so no
   // dangling pointer is left in CIR_AT(cc->ir, ).
-  CirRem(ic);
+  CirRem(cc, ic);
 }
 
 int64_t PrsReturn(CCmpCtrl *ccmp) { // YES
   if (!PrsKw(ccmp, TK_KW_RETURN))
     return 0;
   ccmp->has_return = 1;
-  CIRNode *ret = CirNewTail(), *ic;
+  CIRNode *ret = CirNewTail(ccmp->code_ctrl), *ic;
   ret->op = IC_RET;
   if (!ccmp->cur_fun)
     ParseErr(ccmp, "Unexpected return(not in function).");
   if (ccmp->lex->cur_tok == ';') {
     if (ccmp->cur_fun->return_class->raw_type != RT_U0)
       ParseWarn(ccmp, "Empty return in non-U0 function.");
-    CirSet(ic = CirNew(), (CIRNode){
+    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
                               .op = IC_I64,
                               .integer = 0,
                           });
-    CirInsTail(ic);
-    CirInsTail(ret);
+    CirInsTail(ccmp->code_ctrl, ic);
+    CirInsTail(ccmp->code_ctrl, ret);
     Lex(ccmp->lex);
     return 1;
   }
@@ -4193,14 +4176,14 @@ int64_t PrsReturn(CCmpCtrl *ccmp) { // YES
   // Check if they are not the same
   if ((ccmp->cur_fun->return_class->raw_type == RT_F64) ^
       (AssignRawTypeToNode(
-           ccmp, CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next)) ==
+           ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next)) ==
        RT_F64)) {
-    (ic = CirNew())->op = (ccmp->cur_fun->return_class->raw_type == RT_F64)
+    (ic = CirNew(ccmp->code_ctrl))->op = (ccmp->cur_fun->return_class->raw_type == RT_F64)
                               ? IC_TO_F64
                               : IC_TO_I64;
-    CirInsTail(ic);
+    CirInsTail(ccmp->code_ctrl, ic);
   }
-  CirInsTail(ret);
+  CirInsTail(ccmp->code_ctrl, ret);
   if (ccmp->lex->cur_tok != ';')
     ParseErr(ccmp, "Expected a ';'");
   Lex(ccmp->lex);
@@ -4251,8 +4234,8 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       ParseErr(cctrl, "Expected an expression.");
       return 0;
     }
-    (switch_ir = CirNew())->op = IC_UNBOUNDED_SWITCH;
-    CirInsTail(switch_ir);
+    (switch_ir = CirNew(cctrl->code_ctrl))->op = IC_UNBOUNDED_SWITCH;
+    CirInsTail(cctrl->code_ctrl, switch_ir);
     if (cctrl->lex->cur_tok != ']') {
       ParseErr(cctrl, "Expected a ']'.");
       return 0;
@@ -4264,8 +4247,8 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       ParseErr(cctrl, "Expected an expression.");
       return 0;
     }
-    (switch_ir = CirNew())->op = IC_BOUNDED_SWITCH;
-    CirInsTail(switch_ir);
+    (switch_ir = CirNew(cctrl->code_ctrl))->op = IC_BOUNDED_SWITCH;
+    CirInsTail(cctrl->code_ctrl, switch_ir);
     // IR will be in reverse polish notation
     // start,(cond),end,BOUNDED_SWITCH
     if (cctrl->lex->cur_tok != ')') {
@@ -4273,6 +4256,8 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       return 0;
     } else
       Lex(cctrl->lex);
+  } else {
+    ParseErr(cctrl, "Expected '(' or '['.");
   }
   if (cctrl->lex->cur_tok != '{') {
     ParseErr(cctrl, "Expected a '{'.");
@@ -4294,26 +4279,26 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       // (IC_SUB_CALL) ->code_misc=((CSubSwitch*)subs.base.last)->code_misc
       //
       if (cctrl->flags & CCF_IN_SUBSWITCH_START_BLOCK) {
-        (tmpir = CirNew())->op = IC_SUB_RET;
-        CirInsTail(tmpir);
+        (tmpir = CirNew(cctrl->code_ctrl))->op = IC_SUB_RET;
+        CirInsTail(cctrl->code_ctrl, tmpir);
         switch_ir->length++;
         cctrl->flags &= ~CCF_IN_SUBSWITCH_START_BLOCK;
       }
 
       // Make a label
-      CirSet(label = CirNew(), (CIRNode){
+      CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
                                    .op = IC_LABEL,
                                    .misc = CodeMiscNew(cctrl, CMT_LABEL),
                                });
-      CirInsTail(label);
+      CirInsTail(cctrl->code_ctrl, label);
       // There is a subswitch if the last item in the CQue doesnt point to
       // itself
       if (&subs != (tmpss = subs.base.last)) {
-        CirSet(tmpir = CirNew(), (CIRNode){
+        CirSet(tmpir = CirNew(cctrl->code_ctrl), (CIRNode){
                                      .op = IC_SUB_CALL,
                                      .misc = tmpss->lb_start,
                                  });
-        CirInsTail(tmpir);
+        CirInsTail(cctrl->code_ctrl, tmpir);
       }
       tmps = A_CALLOC(sizeof(CSwitchCase), NULL);
 #define INS_TMPSS                                                              \
@@ -4371,14 +4356,14 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       lb_dft->flags |= CMF_DEFINED;
       Lex(cctrl->lex);
       // We provide a IC_NOP as label's consume a statemnet
-      (tmpir = CirNew())->op = IC_NOP;
-      CirInsTail(tmpir);
+      (tmpir = CirNew(cctrl->code_ctrl))->op = IC_NOP;
+      CirInsTail(cctrl->code_ctrl, tmpir);
       // Make a start label(IC_LABEL consumed the next ir)
-      CirSet(label = CirNew(), (CIRNode){
+      CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
                                    .op = IC_LABEL,
                                    .misc = lb_dft, // See me
                                });
-      CirInsTail(label);
+      CirInsTail(cctrl->code_ctrl, label);
       goto add_stmt;
     } else if (PrsKw(cctrl, TK_KW_START)) {
       if (cctrl->lex->cur_tok != ':') {
@@ -4393,13 +4378,13 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       };
       QueIns(tmpss, subs.base.last);
       // Make a start label(IC_LABEL consumed the next ir)
-      (label = CirNew())->op = IC_LABEL;
+      (label = CirNew(cctrl->code_ctrl))->op = IC_LABEL;
       tmpss->lb_start = label->misc = CodeMiscNew(cctrl, CMT_LABEL);
-      CirInsTail(label);
+      CirInsTail(cctrl->code_ctrl, label);
       // set cctrl->code_ctrl->break_to to the exit of the subswitch
       cctrl->code_ctrl->break_to = tmpss->lb_exit;
-      (tmpir = CirNew())->op = IC_SUB_PROLOG;
-      CirInsTail(tmpir);
+      (tmpir = CirNew(cctrl->code_ctrl))->op = IC_SUB_PROLOG;
+      CirInsTail(cctrl->code_ctrl, tmpir);
       // look here
       in_start_code = 1;
     add_stmt:
@@ -4412,14 +4397,14 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       }
       QueRem(tmpss = subs.base.last);
       // We provide a IC_NOP as label's consume a statemnet
-      (tmpir = CirNew())->op = IC_NOP;
-      CirInsTail(tmpir);
+      (tmpir = CirNew(cctrl->code_ctrl))->op = IC_NOP;
+      CirInsTail(cctrl->code_ctrl, tmpir);
       // Make a end label
-      CirSet(label = CirNew(), (CIRNode){
+      CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
                                    .op = IC_LABEL,
                                    .misc = tmpss->lb_exit,
                                });
-      CirInsTail(label);
+      CirInsTail(cctrl->code_ctrl, label);
       cctrl->code_ctrl->break_to = tmpss->prev_break_to;
       A_FREE(tmpss);
       if (cctrl->lex->cur_tok != ':') {
@@ -4438,20 +4423,20 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
 ret:
   if (!(lb_dft->flags & CMF_DEFINED)) {
     // Make a end label
-    CirSet(label = CirNew(), (CIRNode){
+    CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
                                  .op = IC_LABEL,
                                  .misc = lb_dft = CodeMiscNew(cctrl, CMT_LABEL),
                              });
-    CirInsTail(label);
+    CirInsTail(cctrl->code_ctrl, label);
     ++switch_ir->length;
   }
   // Define lb_exit
   // Make a end label
-  CirSet(label = CirNew(), (CIRNode){
+  CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
                                .op = IC_LABEL,
                                .misc = lb_exit,
                            });
-  CirInsTail(label);
+  CirInsTail(cctrl->code_ctrl, label);
   ++switch_ir->length;
 
   Lex(cctrl->lex);
@@ -4544,72 +4529,72 @@ int64_t PrsTry(CCmpCtrl *cctrl) {
   catch_misc = CodeMiscNew(cctrl, CMT_LABEL);
   exit_misc = CodeMiscNew(cctrl, CMT_LABEL);
   // AIWNIOS_SetJmp(SysTry())
-  CirSet(rpn = CirNew(),
+  CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
              .global = HashFind("AIWNIOS_SetJmp", Fs->hash_table, HTT_FUN, 1),
          });
-  CirInsTail(rpn);
-  CirSet(rpn = CirNew(),
+  CirInsTail(cctrl->code_ctrl, rpn);
+  CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
              .global = HashFind("SysTry", Fs->hash_table, HTT_FUN, 1),
          });
-  CirInsTail(rpn);
-  (rpn = CirNewTail())->op = IC_CALL;
-  CirInsTail(rpn);
-  CirSet(rpn = CirNew(), (CIRNode){
+  CirInsTail(cctrl->code_ctrl, rpn);
+  (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
+  CirInsTail(cctrl->code_ctrl, rpn);
+  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
                              .op = IC_CALL,
                              .length = 1,
                          });
-  CirInsTail(rpn);
-  CirSet(rpn = CirNew(), (CIRNode){
+  CirInsTail(cctrl->code_ctrl, rpn);
+  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
                              .op = IC_GOTO_IF,
                              .misc = catch_misc,
                          });
-  CirInsTail(rpn);
+  CirInsTail(cctrl->code_ctrl, rpn);
   // See below note
   PrsStmt(cctrl);
   // We will call SysUntry if we succesful got through the try block
-  CirSet(rpn = CirNew(),
+  CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
              .global = HashFind("SysUntry", Fs->hash_table, HTT_FUN, 1),
          });
-  CirInsTail(rpn);
-  (rpn = CirNewTail())->op = IC_CALL;
-  CirInsTail(rpn);
-  CirSet(rpn = CirNew(), (CIRNode){
+  CirInsTail(cctrl->code_ctrl, rpn);
+  (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
+  CirInsTail(cctrl->code_ctrl, rpn);
+  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
                              .op = IC_GOTO,
                              .misc = exit_misc,
                          });
-  CirInsTail(rpn);
+  CirInsTail(cctrl->code_ctrl, rpn);
   //
   if (!PrsKw(cctrl, TK_KW_CATCH))
     ParseErr(cctrl, "Expected 'catch'.");
   // Catch label is here
-  CirSet(rpn = CirNew(), (CIRNode){
+  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
                              .op = IC_LABEL,
                              .misc = catch_misc,
                          });
-  CirInsTail(rpn);
+  CirInsTail(cctrl->code_ctrl, rpn);
   // Our catch block
   PrsStmt(cctrl);
   // Call EndCatch
-  CirSet(rpn = CirNew(),
+  CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
              .global = HashFind("EndCatch", Fs->hash_table, HTT_FUN, 1),
          });
-  CirInsTail(rpn);
-  (rpn = CirNewTail())->op = IC_CALL;
-  CirInsTail(rpn);
+  CirInsTail(cctrl->code_ctrl, rpn);
+  (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
+  CirInsTail(cctrl->code_ctrl, rpn);
   // Exit label is here
-  CirSet(rpn = CirNew(), (CIRNode){
+  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
                              .op = IC_LABEL,
                              .misc = exit_misc,
                          });
-  CirInsTail(rpn);
+  CirInsTail(cctrl->code_ctrl, rpn);
   return 1;
 }
 #ifdef AIWNIOS_TESTS

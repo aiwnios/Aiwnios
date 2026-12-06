@@ -197,7 +197,8 @@ U0 WinCalcIdles()
   if ((t->calc_idle_delta_time=
 	(calc_idle_time=tS)-t->last_calc_idle_time)>.25) {
     bl=BreakLock;
-    total_jiffies=cpu_structs[0].total_jiffies;
+    total_jiffies=__GetTicks;
+    cpu_structs[0].total_jiffies=total_jiffies;
     for (i=0;i<mp_cnt;i++)
       idle_pt_hits[i]=cpu_structs[i].idle_pt_hits;
     if(bl) BreakUnlock;

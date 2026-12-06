@@ -82,20 +82,6 @@ I64 VarFRegToReg(I64 r) {return r+AIWNIOS_FREG_START;}
 #endif
 
 
-#ifdef TARGET_BYTECODE
-#define AIWNIOS_IREG_START 0
-#define AIWNIOS_IREG_CNT 0
-#define AIWNIOS_REG_FP 0
-#define AIWNIOS_REG_SP 0
-#define AIWNIOS_TMP_IREG_POOP 0 //Platform register,I use it as a poo poo
-#define AIWNIOS_TMP_IREG_POOP2 0 //I use it as a second poo poo ALWAYS
-#define AIWNIOS_TMP_IREG_START 0
-#define AIWNIOS_TMP_IREG_CNT 0
-#define AIWNIOS_FREG_START 0
-#define AIWNIOS_FREG_CNT 0
-#define AIWNIOS_TMP_FREG_START 0
-#define AIWNIOS_TMP_FREG_CNT 0
-#endif
 
 #ifdef TARGET_WASM
 // WASM owns MIR pseudos directly; there are no physical HolyC register banks.
@@ -284,14 +270,6 @@ I64 VarIRegToReg(I64 r)  {
   throw('Compile');
 }
 #endif
-#ifdef TARGET_BYTECODE
-I64 VarIRegToReg(I64 r)  {
-  throw('Compile');
-}
-I64 VarFRegToReg(I64 r)  {
-  throw('Compile');
-}
-#endif
 class CAddShortRelocData {
 	CCmpCtrl *cc;
 	CCodeMisc *cm;
@@ -415,7 +393,7 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
   CirOrderRebuild(cc,head);
 }
 
-U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info,Bool byte_code=FALSE) {
+U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_code=FALSE) {
   CIRNode *head=cc->coc.coc_ir_head,*cur,*newn;
   CIRArray *arr=cc->ir;
   I64 oi,farg_idx;
@@ -653,12 +631,7 @@ skip_convert:;
 	  //RISCV now uses a native SysV ABI srot of
 	  goto no_farg;
 	  #endif
-	  #ifdef TARGET_BYTECODE
-	  //RISCV now uses a native SysV ABI srot of
-	  goto no_farg;
-	  #else
 	  mlst->offset=-16-8*farg_idx;
-	  #endif
           foff_lookup[idx].i32[1]=mlst->offset;
 	} else {
 	no_farg:
@@ -880,11 +853,6 @@ next_raw:;
 #ifdef TARGET_WASM
   if (cc->flags&CCF_AOT_COMPILE)
     CL_AotSlotReset();
-#endif
-#ifdef TARGET_BYTECODE
-  if (byte_code)
-    machine_code=BCCompile(acc,&idx,aiwnios_dbg_info,Fs->data_heap);
-  else
 #endif
     machine_code=__HC_Compile(acc,&idx,aiwnios_dbg_info,Fs->code_heap);
 
@@ -1140,18 +1108,6 @@ U8 *COCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
   U8 *mc=AiwniosCompile(cc,_code_size,_dbg,FALSE);
   return mc;
 }
-#ifdef TARGET_BYTECODE
-U8 *COCBCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
-  CIRArray *arr=cc->ir;
-  CIRNode *rpn;
-  CirOrderRebuild(cc,cc->coc.coc_ir_head);
-  rpn=arr->node[arr->order[arr->n_order-1]]; //last in execution order
-  if(rpn->type==IC_RET&&_type)
-    *_type=AssignRawTypeToNode(cc,cc->ir->node[rpn->next])->raw_type;
-  U8 *mc=AiwniosCompile(cc,_code_size,_dbg,TRUE);
-  return mc;
-}
-#endif
 
 /**
  * Has format 

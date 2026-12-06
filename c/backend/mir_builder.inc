@@ -97,7 +97,8 @@ static MIR_insn_t emit_cast(Be *b, MIR_reg_t dst, MIR_reg_t src) {
   int src_d = MIR_reg_type(b->ctx, src, b->mf) == MIR_T_D;
   if (dst_d == src_d)
     return emit2(b, dst_d ? MIR_DMOV : MIR_MOV, rop(dst), rop(src));
-  return emit_insn(b, MIR_aiwn_bitcast(b->ctx, rop(dst), rop(src)));
+  return emit_insn(b, dst_d ? MIR_aiwn_i2d_bits(b->ctx, rop(dst), rop(src))
+                            : MIR_aiwn_d2i_bits(b->ctx, rop(dst), rop(src)));
 }
 static MIR_insn_t emit0(Be *b, MIR_insn_code_t c) {
   return emit_arr(b, c, 0, NULL);

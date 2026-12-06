@@ -19,9 +19,9 @@ mod inline;
 // Route all Rust-side allocations through mimalloc (the Cargo feature also
 // overrides the process malloc).  The allocator churn from compiling 27k+
 // functions is a large part of bootstrap time.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "macos"), not(miri)))]
 use mimalloc::MiMalloc;
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(not(target_family = "wasm"), not(target_os = "macos"), not(miri)))]
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
@@ -64,9 +64,9 @@ const PINNED_R15_ID: i64 = -1001;
 // AIWN: architecture-dependent ABI and reg-var rules live in arch.rs, the
 // Rust mirror of c/aiwn_arch.h.  Raw physical register ids in IC_IREG nodes
 // are direct hardware references and must never be pinned.
-use arch::{
-    MAX_FP_REG_ARGS, PINNED_GPR, TLS_REG, TLS_SCRATCH_REG, check_target_abi, regvar_reg,
-};
+#[cfg(target_arch = "x86_64")]
+use arch::MAX_FP_REG_ARGS;
+use arch::{TLS_SCRATCH_REG, check_target_abi, regvar_reg};
 
 use cranelift_codegen::Context;
 use cranelift_codegen::ir::SourceLoc;
@@ -78,6 +78,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
+#[cfg(not(target_family = "wasm"))]
 use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
@@ -90,6 +91,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 struct ReuseState {
     ctx: Context,
     fbctx: FunctionBuilderContext,
+    #[cfg(not(target_family = "wasm"))]
     ctrl: ControlPlane,
     // ISAs are rebuilt only when --verify-code or the opt level changes.
     // A second ISA has the pinned register enabled for HolyC `reg R15`
@@ -105,6 +107,7 @@ impl ReuseState {
         Self {
             ctx: Context::new(),
             fbctx: FunctionBuilderContext::new(),
+            #[cfg(not(target_family = "wasm"))]
             ctrl: ControlPlane::default(),
             verify: None,
             isa_map: HashMap::new(),
@@ -185,6 +188,7 @@ pub struct CHashFun {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 struct FuncInfo {
     frame_size: i64,
     param_count: i64,
@@ -873,21 +877,34 @@ impl Backend {
         // frame slot (an escaped slot must be read back from memory).  Keep
         // this independent of `v.raw`: `x(I64)` is a bit-reinterpreting cast
         // of storage and must see the same bits held in XMM.
-        if let Some(off) = v.frame_off {
-            if !self.f64_frame_escaped.contains(&off) {
-                if let Some(x) = self.f64_frame_load(b, off) {
-                    return x;
-                }
-            }
+        if let Some(off) = v.frame_off
+            && !self.f64_frame_escaped.contains(&off)
+            && let Some(x) = self.f64_frame_load(b, off)
+        {
+            return x;
         }
         let addr = v.addr.expect("lvalue without address");
-        let x = self.load_from(b, addr, v.raw);
+        let flags = if v.frame_off.is_some() {
+            MemFlagsData::new().with_notrap()
+        } else {
+            MemFlagsData::new()
+        };
+        let x = self.load_from_flags(b, addr, v.raw, flags);
         v.bits = Some(x);
         x
     }
 
     fn load_from(&mut self, b: &mut FunctionBuilder, addr: Value, raw: i32) -> Value {
-        let flags = MemFlagsData::new();
+        self.load_from_flags(b, addr, raw, MemFlagsData::new())
+    }
+
+    fn load_from_flags(
+        &mut self,
+        b: &mut FunctionBuilder,
+        addr: Value,
+        raw: i32,
+        flags: MemFlagsData,
+    ) -> Value {
         // Narrow loads are sign- or zero-extended to HolyC's uniform i64 word.
         let (ty, signed) = match raw {
             RT_I8I => (types::I8, true),
@@ -909,6 +926,17 @@ impl Backend {
     }
 
     fn store_to(&mut self, b: &mut FunctionBuilder, addr: Value, raw: i32, bits: Value) {
+        self.store_to_flags(b, addr, raw, bits, MemFlagsData::new());
+    }
+
+    fn store_to_flags(
+        &mut self,
+        b: &mut FunctionBuilder,
+        addr: Value,
+        raw: i32,
+        bits: Value,
+        flags: MemFlagsData,
+    ) {
         let ty = match raw {
             RT_U0 => return,
             RT_I8I | RT_U8I => types::I8,
@@ -921,7 +949,7 @@ impl Backend {
         } else {
             b.ins().ireduce(ty, bits)
         };
-        b.ins().store(MemFlagsData::new(), v, addr, 0);
+        b.ins().store(flags, v, addr, 0);
     }
 
     // Store through an lvalue.  SSA register lvalues use def_var; everything
@@ -937,10 +965,10 @@ impl Backend {
         // slot is mirrored into memory.  This keeps `x op= y` and `x++` off
         // the GPR<->XMM round trip too.
         if Backend::is_f64(raw) {
-            if let Some(off) = v.frame_off {
-                if self.f64_frame_store(b, off, bits) {
-                    return Ok(());
-                }
+            if let Some(off) = v.frame_off
+                && self.f64_frame_store(b, off, bits)
+            {
+                return Ok(());
             }
         } else if let Some(off) = v.frame_off {
             // AIWN: a non-F64 store through a cast of an F64 local needs the
@@ -951,7 +979,7 @@ impl Backend {
         }
         let vty = b.func.dfg.value_type(bits);
         let word = if vty == types::F64 {
-            self.from_f64(b, bits)
+            self.f64_to_bits(b, bits)
         } else {
             bits
         };
@@ -960,7 +988,7 @@ impl Backend {
             Ok(())
         } else if let Some(slot) = v.pinned {
             let addr = b.ins().stack_addr(types::I64, slot, 0);
-            b.ins().store(MemFlagsData::new(), word, addr, 0);
+            b.ins().store(MemFlagsData::trusted(), word, addr, 0);
             if let Some(idx) = v.pin_idx {
                 b.ins().set_pinned_reg_n(word, idx);
             } else {
@@ -968,7 +996,12 @@ impl Backend {
             }
             Ok(())
         } else if let Some(addr) = v.addr {
-            self.store_to(b, addr, raw, bits);
+            let flags = if v.frame_off.is_some() {
+                MemFlagsData::new().with_notrap()
+            } else {
+                MemFlagsData::new()
+            };
+            self.store_to_flags(b, addr, raw, bits, flags);
             Ok(())
         } else {
             Err("store to non-lvalue".into())
@@ -993,7 +1026,7 @@ impl Backend {
     fn emit_return(&mut self, b: &mut FunctionBuilder, bits: Value) {
         self.restore_pinned(b);
         if self.ret_f64 {
-            let f = self.to_f64(b, bits);
+            let f = self.bits_to_f64(b, bits);
             b.ins().return_(&[bits, f]);
         } else {
             b.ins().return_(&[bits]);
@@ -1007,26 +1040,28 @@ impl Backend {
     // encoding of the two conventions in one register.  MAX_XMM_ARGS is a
     // compile-time ABI constant: 8 on SysV (XMM0-7), 4 on Win64 (XMM0-3).
     fn emit_ax_override(&self, b: &mut FunctionBuilder, argc: i64, vec_args: usize) {
-        // AAPCS64 has no AL/AH vector-count convention: HolyC already carries
-        // argc/argv explicitly as normal arguments, so nothing to publish.
-        if cfg!(any(target_arch = "aarch64", target_arch = "riscv64")) {
-            return;
+        // Only x86-64 uses the SysV/Win64 AL/AH vector-count convention.
+        // AAPCS64, RV64, and WASM pass argc/argv explicitly as normal arguments.
+        #[cfg(target_arch = "x86_64")]
+        {
+            let argc = argc.clamp(0, 256) as u32;
+            let vec = vec_args.min(MAX_FP_REG_ARGS) as u32;
+            let ax = (argc << 8) | vec;
+            let mut bytes = vec![0xb8]; // mov eax, imm32
+            bytes.extend_from_slice(&ax.to_le_bytes());
+            let c = b
+                .func
+                .dfg
+                .constants
+                .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
+            // AIWN: the blob is a plain `mov eax,imm32`.  Mark RAX as clobbered so
+            // Cranelift cannot keep a live value there across it: otherwise it
+            // may copy the AX payload into an argument register after the blob
+            // (e.g. `dc` of GrPrint3 becomes 0x100 and faults in the WM).
+            b.ins().asm_bytes_clobber_rax(c);
         }
-        let argc = argc.clamp(0, 256) as u32;
-        let vec = vec_args.min(MAX_FP_REG_ARGS) as u32;
-        let ax = (argc << 8) | vec;
-        let mut bytes = vec![0xb8]; // mov eax, imm32
-        bytes.extend_from_slice(&ax.to_le_bytes());
-        let c = b
-            .func
-            .dfg
-            .constants
-            .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
-        // AIWN: the blob is a plain `mov eax,imm32`.  Mark RAX as clobbered so
-        // Cranelift cannot keep a live value there across it: otherwise it
-        // may copy the AX payload into an argument register after the blob
-        // (e.g. `dc` of GrPrint3 becomes 0x100 and faults in the WM).
-        b.ins().asm_bytes_clobber_rax(c);
+        #[cfg(not(target_arch = "x86_64"))]
+        let _ = (b, argc, vec_args);
     }
 
     // Restore the incoming pinned-reg value saved in the prologue.  Must run
@@ -1059,7 +1094,7 @@ impl Backend {
         let Some(&v) = self.f64_frame_vars.get(&off) else {
             return false;
         };
-        let f = self.to_f64(b, bits);
+        let f = self.bits_to_f64(b, bits);
         b.def_var(v, f);
         if self.f64_frame_escaped.contains(&off) {
             let addr = self.frame_addr(b, off);
@@ -1071,7 +1106,7 @@ impl Backend {
     fn f64_frame_load(&mut self, b: &mut FunctionBuilder, off: i64) -> Option<Value> {
         let &v = self.f64_frame_vars.get(&off)?;
         let f = b.use_var(v);
-        Some(self.from_f64(b, f))
+        Some(self.f64_to_bits(b, f))
     }
 
     // AIWN: `&some_struct` exposes the whole object, not just the frame slot
@@ -1091,7 +1126,7 @@ impl Backend {
         if self.f64_frame_escaped.insert(off) {
             // Publish the value held in XMM so memory reads see it.
             let f = b.use_var(v);
-            let bits = self.from_f64(b, f);
+            let bits = self.f64_to_bits(b, f);
             let addr = self.frame_addr(b, off);
             self.store_to(b, addr, RT_F64, bits);
         }
@@ -1121,19 +1156,19 @@ impl Backend {
                 .or_insert_with(|| scratch_slot(b, 8));
             return Val::pinned(slot, raw, origin);
         }
-        if !self.is_wasm_aot {
-            if let Some(n) = regvar_reg(id) {
-                // True reg var: value lives in physical Rn.  A shadow slot keeps
-                // &i / debug working; reads/writes use the indexed pinned opcodes.
-                // R15 shares the -1001 slot key with the Fs/Gs segment-load path
-                // so a segment load clobbering R15 restores the same shadow value.
-                let key = if n == 15 { PINNED_R15_ID } else { id };
-                let slot = *self
-                    .ireg_slots
-                    .entry(key)
-                    .or_insert_with(|| scratch_slot(b, 8));
-                return Val::pinned_n(slot, n, raw, origin);
-            }
+        if !self.is_wasm_aot
+            && let Some(n) = regvar_reg(id)
+        {
+            // True reg var: value lives in physical Rn.  A shadow slot keeps
+            // &i / debug working; reads/writes use the indexed pinned opcodes.
+            // R15 shares the -1001 slot key with the Fs/Gs segment-load path
+            // so a segment load clobbering R15 restores the same shadow value.
+            let key = if n == 15 { PINNED_R15_ID } else { id };
+            let slot = *self
+                .ireg_slots
+                .entry(key)
+                .or_insert_with(|| scratch_slot(b, 8));
+            return Val::pinned_n(slot, n, raw, origin);
         }
         if let Some(&v) = self.ireg_vars.get(&id) {
             Val::reg(v, raw, origin)
@@ -1200,8 +1235,8 @@ impl Backend {
         blk
     }
 
-    fn to_f64(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
-        // AIWN: if these bits were produced by `from_f64`, the F64 SSA value
+    fn bits_to_f64(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
+        // AIWN: if these bits were produced by `f64_to_bits`, the F64 SSA value
         // is already available -- reuse it instead of reinterpreting via GPR.
         if let Some(&f) = self.f64_of_bits.get(&v) {
             return f;
@@ -1215,14 +1250,14 @@ impl Backend {
     //
     fn as_f64(&mut self, b: &mut FunctionBuilder, v: Value, raw: i32) -> Value {
         if Backend::is_f64(raw) {
-            self.to_f64(b, v)
+            self.bits_to_f64(b, v)
         } else {
             self.int_to_f64(b, v, raw)
         }
     }
-    fn from_f64(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
+    fn f64_to_bits(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
         let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
-        // AIWN: remember the reverse mapping so a later `to_f64` reuses `v`
+        // AIWN: remember the reverse mapping so a later `bits_to_f64` reuses `v`
         // and no GPR<->XMM `vmovq` round trip is emitted for a pure reinterp.
         self.f64_of_bits.insert(bits, v);
         bits
@@ -1237,7 +1272,7 @@ impl Backend {
     //
     fn box_float(&mut self, b: &mut FunctionBuilder, v: Value, dest_raw: i32) -> Value {
         if Backend::is_f64(dest_raw) {
-            self.from_f64(b, v)
+            self.f64_to_bits(b, v)
         } else {
             self.f64_to_int(b, v, dest_raw)
         }
@@ -1272,7 +1307,7 @@ impl Backend {
     fn boolify(&mut self, b: &mut FunctionBuilder, v: &mut Val) -> Value {
         let bits = self.ensure_bits(b, v);
         if Backend::is_f64(v.raw) {
-            let f = self.to_f64(b, bits);
+            let f = self.bits_to_f64(b, bits);
             let zero = b.ins().f64const(0.0);
             let c = b.ins().fcmp(FloatCC::NotEqual, f, zero);
             b.ins().uextend(types::I64, c)
@@ -1578,11 +1613,11 @@ impl Backend {
             }
             "MemSet" => {
                 if args.len() >= 3 {
-                    if let (Some(sz), Some(c)) = (const_size(2), const_arg(1, true)) {
-                        if (0..=255).contains(&c) {
-                            b.emit_small_memset(cfg, args[0], c as u8, sz, 1, MemFlagsData::new());
-                            return Some(args[0]);
-                        }
+                    if let (Some(sz), Some(c)) = (const_size(2), const_arg(1, true))
+                        && (0..=255).contains(&c)
+                    {
+                        b.emit_small_memset(cfg, args[0], c as u8, sz, 1, MemFlagsData::new());
+                        return Some(args[0]);
                     }
                     let ch8 = b.ins().ireduce(types::I8, args[1]);
                     b.call_memset(cfg, args[0], ch8, args[2]);
@@ -1612,24 +1647,22 @@ impl Backend {
                     return Some(b.ins().uextend(types::I64, cmp));
                 }
             }
-            "MemMove" => {
-                if args.len() >= 3 {
-                    if let Some(sz) = const_size(2) {
-                        b.emit_small_memory_copy(
-                            cfg,
-                            args[0],
-                            args[1],
-                            sz,
-                            1,
-                            1,
-                            false,
-                            MemFlagsData::new(),
-                        );
-                    } else {
-                        b.call_memmove(cfg, args[0], args[1], args[2]);
-                    }
-                    return Some(args[0]);
+            "MemMove" if args.len() >= 3 => {
+                if let Some(sz) = const_size(2) {
+                    b.emit_small_memory_copy(
+                        cfg,
+                        args[0],
+                        args[1],
+                        sz,
+                        1,
+                        1,
+                        false,
+                        MemFlagsData::new(),
+                    );
+                } else {
+                    b.call_memmove(cfg, args[0], args[1], args[2]);
                 }
+                return Some(args[0]);
             }
             _ => {}
         }
@@ -1712,17 +1745,17 @@ impl Backend {
             // slot 0 (Fs/CTask*) or 1 (Gs/CCPU*), and the loaded word is the
             // pointer.  The fork's raw asm writes pinned scratch x9, which is
             // then read as an SSA value with get_pinned_reg_n.
-            let mut bytes = vec![0xf9u8, 0x40, 0x00, 0x00]; // ldr x9,[x28,#off]
+            // 64-bit unsigned-offset LDR: 0xf9400000 | (imm12 << 10) | (Rn << 5) | Rt
             let imm = (off as u32 / 8) & 0xfff;
-            bytes[1] |= ((imm >> 6) as u8) & 0x3f;
-            bytes[2] |= ((imm & 0x3f) as u8) << 2;
+            let insn: u32 =
+                0xf940_0000u32 | (imm << 10) | (u32::from(arch::TLS_REG) << 5) | u32::from(TLS_SCRATCH_REG);
             let c = b
                 .func
                 .dfg
                 .constants
-                .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
+                .insert(cranelift_codegen::ir::ConstantData::from(insn.to_le_bytes().as_slice()));
             b.ins().asm_bytes(c);
-            return b.ins().get_pinned_reg_n(types::I64, 9);
+            return b.ins().get_pinned_reg_n(types::I64, TLS_SCRATCH_REG as i64);
         }
         // Proper Fs/Gs load via the fork: emit `mov r15, gs:[off]` with the
         // working asm_bytes instruction, then read R15 with get_pinned_reg.
@@ -2090,16 +2123,16 @@ unsafe fn compile_impl(
                     // single pinned register is x21, chosen by arch.rs.
                     if cfg!(target_arch = "x86_64") {
                         has_pinned = true;
-                    } else if let Some(r) = regvar_reg(n.integer as i64) {
-                        if !regvar_regs.contains(&r) {
-                            regvar_regs.push(r);
-                        }
-                    }
-                }
-                if let Some(r) = regvar_reg(n.integer as i64) {
-                    if !regvar_regs.contains(&r) {
+                    } else if let Some(r) = regvar_reg(n.integer as i64)
+                        && !regvar_regs.contains(&r)
+                    {
                         regvar_regs.push(r);
                     }
+                }
+                if let Some(r) = regvar_reg(n.integer as i64)
+                    && !regvar_regs.contains(&r)
+                {
+                    regvar_regs.push(r);
                 }
             } else if n.op == IC_FS || n.op == IC_GS {
                 if cfg!(target_arch = "x86_64") {
@@ -2157,27 +2190,7 @@ unsafe fn compile_impl(
             if pin_mask != 0 { "true" } else { "false" },
         )
         .map_err(|e| e.to_string())?;
-        if cfg!(target_arch = "x86_64") {
-            fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
-                .map_err(|e| e.to_string())?;
-            fb.set("pinned_gpr_hi", &(((pin_mask >> 8) & 0xff) as u8).to_string())
-                .map_err(|e| e.to_string())?;
-        } else if cfg!(target_arch = "riscv64") {
-            fb.set("pinned_gpr_lo", &((pin_mask & 0xff) as u8).to_string())
-                .map_err(|e| e.to_string())?;
-            fb.set("pinned_gpr_hi", &(((pin_mask >> 8) & 0xff) as u8).to_string())
-                .map_err(|e| e.to_string())?;
-            fb.set(
-                "pinned_gpr_16_23",
-                &(((pin_mask >> 16) & 0xff) as u8).to_string(),
-            )
-            .map_err(|e| e.to_string())?;
-            fb.set(
-                "pinned_gpr_24_31",
-                &(((pin_mask >> 24) & 0xff) as u8).to_string(),
-            )
-            .map_err(|e| e.to_string())?;
-        }
+        arch::configure_pinned_gprs(&mut fb, pin_mask)?;
         // These never help the HolyC runtime: no unwind tables are consumed,
         // and all code lives in a trusted in-process code heap.  Disable them
         // for every compile, including the self-hosted HCRT code generator.
@@ -2204,7 +2217,6 @@ unsafe fn compile_impl(
     let ctx = &mut state.ctx;
     ctx.clear();
     let fbctx = &mut state.fbctx;
-    let ctrl_plane = &mut state.ctrl;
     // AIWN: keep F64 frame locals/parameters in XMM registers.  The HolyC IR
     // addresses every scalar local as `FRAME(off)`; a bitcast to i64 followed
     // by a store/load and a bitcast back used to force a GPR<->XMM `movq`
@@ -2330,13 +2342,7 @@ unsafe fn compile_impl(
     // GPR (except the RSP/RBP stack pointers).  Create the save slots before
     // borrowing ctx.func with the FunctionBuilder.
     let pin_slots: Vec<(StackSlot, u8)> = (0u8..32)
-        .filter(|&idx| (idx < 16 || cfg!(target_arch = "riscv64"))
-            && (pin_mask & (1u32 << idx)) != 0)
-        .filter(|&idx| if cfg!(target_arch = "riscv64") {
-            idx != 2 && idx != 3 && idx != 4 && idx != 8 && idx != 30 && idx != 31
-        } else {
-            idx != 4 && idx != 5
-        })
+        .filter(|&idx| (pin_mask & (1u32 << idx)) != 0 && arch::is_saveable_pin_reg(idx))
         .map(|idx| {
             (
                 ctx.func
@@ -2483,7 +2489,7 @@ unsafe fn compile_impl(
                 None
             };
             if let Some(f) = pf {
-                p = be.from_f64(&mut b, f);
+                p = be.f64_to_bits(&mut b, f);
             }
             let ssa = match kind {
                 0 => be.f64_frame_vars.get(&off).copied(),
@@ -2539,7 +2545,7 @@ unsafe fn compile_impl(
                 None
             };
             if let Some(f) = pf {
-                p = be.from_f64(&mut b, f);
+                p = be.f64_to_bits(&mut b, f);
             }
             // AIWN: keep an F64 parameter in its frame slot's SSA variable.
             let ssa = if dt == IC_BASE_PTR {
@@ -2578,16 +2584,10 @@ unsafe fn compile_impl(
     // finalize the builder first so the reusable FunctionBuilderContext is
     // cleared for the next compile.
     if !is_wasm_target && nodes.len() == 1 && flat[nodes[0] as usize].op == IC_NOP {
+        b.ins().trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
+        b.seal_all_blocks();
         b.finalize(isa.frontend_config());
-        // AIWN: x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.
-        #[cfg(target_arch = "aarch64")]
-        let bytes: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0x5f, 0xd6];
-        #[cfg(target_arch = "riscv64")]
-        let bytes: [u8; 8] = [0x13, 0x05, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00];
-        #[cfg(target_arch = "x86_64")]
-        let bytes: [u8; 3] = [0x31, 0xc0, 0xc3];
-        #[cfg(target_family = "wasm")]
-        let bytes: [u8; 0] = [];
+        let bytes = arch::NOP_STUB_BYTES;
         let total: i64 = bytes.len() as i64;
         let exec = CL_CodeAlloc(heap, total);
         if exec.is_null() {
@@ -2596,6 +2596,12 @@ unsafe fn compile_impl(
         let wp = CL_CodeWritePtr(exec) as *mut u8;
         unsafe {
             ptr::copy_nonoverlapping(bytes.as_ptr(), wp, bytes.len());
+            if !res_sz.is_null() {
+                *res_sz = total;
+            }
+            if !dbg_info.is_null() {
+                *dbg_info.add(0) = exec as *mut c_char;
+            }
         }
         return Ok(exec);
     }
@@ -2840,12 +2846,13 @@ unsafe fn compile_impl(
                 let raw = if raw == RT_F64 { RT_I64I } else { raw };
                 let ip = nd.integer as i64;
                 let v = b.ins().iconst(types::I64, ip);
-                // A call callee is often an IC_I64 holding the address of an
-                // FFI thunk (JIT imports resolve to fun_ptr).  Mark low code-
-                // heap addresses as known so the call lowering emits a direct
-                // E8 rel32 like AOT does, instead of a register-indirect call.
-                // Small integers are never valid code addresses; ignore them.
-                if ip >= 0x10000 && ip < 0x8000_0000 {
+                // A call callee is often an IC_I64 holding a JIT/HCRT function
+                // or FFI-thunk address.  Mark any non-small positive address
+                // as known (not just <2 GiB, because Linux/macOS AArch64 code
+                // heaps live at 48-bit addresses) so `holyc` / `CL_FunArgRawByAddr`
+                // / `CL_FunCImportKindByAddr` resolve its ABI; `call_known`
+                // still uses register-indirect calls for >=2 GiB addresses.
+                if ip >= 0x10000 && (ip as usize) != usize::MAX {
                     stack.push(Val::rvalue_known(v, raw, node, ip as usize));
                 } else {
                     stack.push(Val::rvalue(v, raw, node));
@@ -2856,7 +2863,7 @@ unsafe fn compile_impl(
                 // alias is kept for HolyC bit-reinterpretation casts, but
                 // `to_f64` reuses this F64 value instead of a vmovq round trip.
                 let f = b.ins().f64const(f64::from_bits(nd.integer));
-                let bits = be.from_f64(&mut b, f);
+                let bits = be.f64_to_bits(&mut b, f);
                 stack.push(Val::rvalue(bits, RT_F64, node));
             }
             IC_STR => {
@@ -2919,14 +2926,14 @@ unsafe fn compile_impl(
                     1 => {
                         let f = CL_GlobalPtr(g);
                         let raw = RT_FUNC;
-                        // A known function address in the low 2 GiB can be
-                        // called with a real `E8 rel32` in both JIT and AOT
-                        // code.  Carrying it as `known_addr` makes the call
-                        // lowering emit a direct call whose patched target
-                        // the disassembler can resolve to a symbol name.
-                        // Only the AOT module writer's own reloc slots need
-                        // the register-indirect form.
-                        if !f.is_null() && f as usize != usize::MAX && (f as usize) < 0x8000_0000 {
+                        // A known function address is usable directly whenever
+                        // it is not null or INVALID_PTR.  `call_known` emits a
+                        // direct rel32 call for low <2GiB x86-64 code-heap
+                        // targets and a register-indirect call for high
+                        // addresses (AArch64/RV64 JIT functions and host C
+                        // imports).  Do NOT gate this on `< 0x8000_0000` or
+                        // AArch64 JIT functions fall back to DoNothing slots.
+                        if !f.is_null() && f as usize != usize::MAX {
                             stack.push(Val::rvalue_known(
                                 b.ins().iconst(types::I64, f as i64),
                                 raw,
@@ -3017,7 +3024,7 @@ unsafe fn compile_impl(
                         v = b.ins().iadd(v, c);
                     }
                 }
-                let mut val = Val::rvalue(v, nd.raw, node);
+                let val = Val::rvalue(v, nd.raw, node);
                 stack.push(val);
             }
             IC_DEREF => {
@@ -3062,7 +3069,7 @@ unsafe fn compile_impl(
                     let src_nd = &flat[src.origin as usize];
                     if src_nd.op == IC_F64 {
                         let f = f64::from_bits(src_nd.integer);
-                        if f.is_finite() && f >= 65536.0 && f < 140737488355328.0 && f == f.trunc()
+                        if f.is_finite() && (65536.0..140737488355328.0).contains(&f) && f == f.trunc()
                         {
                             let addr = f as i64;
                             stack.push(Val::lvalue(
@@ -3128,7 +3135,7 @@ unsafe fn compile_impl(
                     rbits = if Backend::is_f64(lhs_raw) {
                         be.int_to_f64(&mut b, rbits, right.raw)
                     } else {
-                        let fv = be.to_f64(&mut b, rbits);
+                        let fv = be.bits_to_f64(&mut b, rbits);
                         be.f64_to_int(&mut b, fv, lhs_raw)
                     };
                 }
@@ -3230,14 +3237,14 @@ unsafe fn compile_impl(
                     let amt = nd.integer as i64;
                     let old = be.ensure_bits(&mut b, &mut lhs);
                     let nv = if Backend::is_f64(raw) {
-                        let fv = be.to_f64(&mut b, old);
+                        let fv = be.bits_to_f64(&mut b, old);
                         let delta = b.ins().f64const(amt as f64);
                         let res = if ty == IC_POST_INC || ty == IC_PRE_INC {
                             b.ins().fadd(fv, delta)
                         } else {
                             b.ins().fsub(fv, delta)
                         };
-                        be.from_f64(&mut b, res)
+                        be.f64_to_bits(&mut b, res)
                     } else {
                         let delta = b.ins().iconst(types::I64, amt);
                         if ty == IC_POST_INC || ty == IC_PRE_INC {
@@ -3290,14 +3297,14 @@ unsafe fn compile_impl(
                     be.load_from(&mut b, addr, raw)
                 };
                 let retval = if Backend::is_f64(raw) {
-                    let f = be.to_f64(&mut b, old);
+                    let f = be.bits_to_f64(&mut b, old);
                     let delta = b.ins().f64const(amt as f64);
                     let nv = if ty == IC_POST_INC || ty == IC_PRE_INC {
                         b.ins().fadd(f, delta)
                     } else {
                         b.ins().fsub(f, delta)
                     };
-                    let nv_bits = be.from_f64(&mut b, nv);
+                    let nv_bits = be.f64_to_bits(&mut b, nv);
                     be.store_lvalue(&mut b, &lhs, raw, nv_bits)?;
                     if ty == IC_POST_INC || ty == IC_POST_DEC {
                         old
@@ -3344,7 +3351,7 @@ unsafe fn compile_impl(
                     let r = be
                         .helper_call(&mut b, 4, &[a, c], &[true, true], true)
                         .unwrap();
-                    be.from_f64(&mut b, r)
+                    be.f64_to_bits(&mut b, r)
                 } else if ty == IC_ADD || ty == IC_SUB || ty == IC_MUL || ty == IC_DIV {
                     let fop =
                         Backend::is_f64(nd.raw) || (Backend::is_f64(lr) && Backend::is_f64(rr));
@@ -3365,12 +3372,12 @@ unsafe fn compile_impl(
                         let rn = flat.get(right.origin as usize);
                         match (ln, rn) {
                             (Some(l), Some(r)) if l.op == IC_ADDR_OF && r.op == IC_F64 => {
-                                f64_byte_off(r.integer as u64).map(|off| (lb, off, true))
+                                f64_byte_off(r.integer).map(|off| (lb, off, true))
                             }
                             (Some(l), Some(r))
                                 if ty == IC_ADD && r.op == IC_ADDR_OF && l.op == IC_F64 =>
                             {
-                                f64_byte_off(l.integer as u64).map(|off| (rb, off, false))
+                                f64_byte_off(l.integer).map(|off| (rb, off, false))
                             }
                             _ => None,
                         }
@@ -3393,7 +3400,7 @@ unsafe fn compile_impl(
                             IC_MUL => b.ins().fmul(a, c),
                             _ => b.ins().fdiv(a, c),
                         };
-                        be.from_f64(&mut b, r)
+                        be.f64_to_bits(&mut b, r)
                     } else {
                         match ty {
                             IC_ADD => b.ins().iadd(lb, rb),
@@ -3516,8 +3523,7 @@ unsafe fn compile_impl(
                 let v = be.ensure_bits(&mut b, &mut src);
                 let r = match ty {
                     IC_POS => {
-                        if src.addr.is_some() {
-                            let addr = src.addr.unwrap();
+                        if let Some(addr) = src.addr {
                             stack.push(Val::lvalue(addr, target_raw, node));
                             continue;
                         }
@@ -3525,9 +3531,9 @@ unsafe fn compile_impl(
                     }
                     IC_NEG => {
                         if Backend::is_f64(srcraw) {
-                            let f = be.to_f64(&mut b, v);
+                            let f = be.bits_to_f64(&mut b, v);
                             let n = b.ins().fneg(f);
-                            be.from_f64(&mut b, n)
+                            be.f64_to_bits(&mut b, n)
                         } else {
                             let z = b.ins().iconst(types::I64, 0);
                             b.ins().isub(z, v)
@@ -3542,7 +3548,7 @@ unsafe fn compile_impl(
                     IC_TO_BOOL => be.boolify(&mut b, &mut src),
                     IC_TO_I64 => {
                         if Backend::is_f64(srcraw) {
-                            let f = be.to_f64(&mut b, v);
+                            let f = be.bits_to_f64(&mut b, v);
                             be.f64_to_int(&mut b, f, target_raw)
                         } else {
                             v
@@ -3553,15 +3559,14 @@ unsafe fn compile_impl(
                             v
                         } else {
                             let f = be.int_to_f64(&mut b, v, srcraw);
-                            be.from_f64(&mut b, f)
+                            be.f64_to_bits(&mut b, f)
                         }
                     }
                     IC_TYPECAST => {
                         // A cast is a bit reinterpretation.  If the source is
                         // an lvalue, keep its address so casts of storage can
                         // still be assigned to.
-                        if src.addr.is_some() {
-                            let addr = src.addr.unwrap();
+                        if let Some(addr) = src.addr {
                             // AIWN: preserve the F64 frame identity across a
                             // bit-reinterpreting cast so reads still come from
                             // the XMM SSA value (a write escapes it to memory).
@@ -3577,25 +3582,25 @@ unsafe fn compile_impl(
                     IC_SQRT => {
                         let f = be.as_f64(&mut b, v, srcraw);
                         let r = b.ins().sqrt(f);
-                        be.from_f64(&mut b, r)
+                        be.f64_to_bits(&mut b, r)
                     }
                     IC_SQR | IC_SQR_I64 | IC_SQR_U64 => {
                         if Backend::is_f64(srcraw) || Backend::is_f64(target_raw) {
                             let f = be.as_f64(&mut b, v, srcraw);
                             let r = b.ins().fmul(f, f);
-                            be.from_f64(&mut b, r)
+                            be.f64_to_bits(&mut b, r)
                         } else {
                             b.ins().imul(v, v)
                         }
                     }
                     IC_ABS => {
                         if Backend::is_f64(srcraw) {
-                            let f = be.to_f64(&mut b, v);
+                            let f = be.bits_to_f64(&mut b, v);
                             let z = b.ins().f64const(0.0);
                             let c = b.ins().fcmp(FloatCC::LessThan, f, z);
                             let n = b.ins().fneg(f);
                             let r = b.ins().select(c, n, f);
-                            be.from_f64(&mut b, r)
+                            be.f64_to_bits(&mut b, r)
                         } else {
                             let zero = b.ins().iconst(types::I64, 0);
                             let c = b.ins().icmp(IntCC::SignedLessThan, v, zero);
@@ -3621,7 +3626,7 @@ unsafe fn compile_impl(
                             _ => 3,
                         };
                         let r = be.helper_call(&mut b, id, &[f], &[true], true).unwrap();
-                        be.from_f64(&mut b, r)
+                        be.f64_to_bits(&mut b, r)
                     }
                     _ => unreachable!(),
                 };
@@ -3675,16 +3680,17 @@ unsafe fn compile_impl(
                     // These arity/default lookups are C-side: feed them the
                     // raw CP437 name bytes, not a UTF-8 re-encoding.
                     let cname = callee_name;
-                    if be.is_aot && !cname.is_empty() {
-                        if let Ok(cs) = std::ffi::CString::new(cname) {
-                            let ar = CL_FunArityByName(cs.as_ptr());
-                            if ar > n as i32 && CL_FunVargsByName(cs.as_ptr()) == 0 {
-                                for i in n as i32..ar {
-                                    let mut bits: i64 = 0;
-                                    CL_FunArgDefaultByName(cs.as_ptr(), i as i64, &mut bits);
-                                    let v = b.ins().iconst(types::I64, bits);
-                                    bits_args.push(v);
-                                }
+                    if be.is_aot
+                        && !cname.is_empty()
+                        && let Ok(cs) = std::ffi::CString::new(cname)
+                    {
+                        let ar = CL_FunArityByName(cs.as_ptr());
+                        if ar > n as i32 && CL_FunVargsByName(cs.as_ptr()) == 0 {
+                            for i in n as i32..ar {
+                                let mut bits: i64 = 0;
+                                CL_FunArgDefaultByName(cs.as_ptr(), i as i64, &mut bits);
+                                let v = b.ins().iconst(types::I64, bits);
+                                bits_args.push(v);
                             }
                         }
                     }
@@ -3701,13 +3707,12 @@ unsafe fn compile_impl(
                 // takes the same inline path as the C frontend's compiles.
                 if !be.is_wasm_aot && !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
                     let addr = flat[funnode as usize].integer as usize;
-                    if let Some(name) = mem_builtin_name(addr) {
-                        if let Some(mem) =
+                    if let Some(name) = mem_builtin_name(addr)
+                        && let Some(mem) =
                             be.mem_intrinsic(&mut b, &*isa, name, &bits_args, &popped, &flat)
-                        {
-                            stack.push(Val::rvalue(mem, nd.raw, node));
-                            continue;
-                        }
+                    {
+                        stack.push(Val::rvalue(mem, nd.raw, node));
+                        continue;
                     }
                 }
 
@@ -3806,7 +3811,7 @@ unsafe fn compile_impl(
                                 b.ins().iconst(types::I64, 0)
                             };
                             if isf {
-                                cargs.push(be.to_f64(&mut b, v));
+                                cargs.push(be.bits_to_f64(&mut b, v));
                             } else {
                                 cargs.push(v);
                             }
@@ -3816,7 +3821,7 @@ unsafe fn compile_impl(
                         let sig = be.build_sig(&mut b, 0, Some(&f64s), retf);
                         let r = be.call_addr(&mut b, faddr, &cargs, sig);
                         match r {
-                            Some(x) if retf => be.from_f64(&mut b, x),
+                            Some(x) if retf => be.f64_to_bits(&mut b, x),
                             Some(x) => x,
                             None => b.ins().iconst(types::I64, 0),
                         }
@@ -3875,12 +3880,12 @@ unsafe fn compile_impl(
                     // convention until the c/ FFI_CALL_TOS_* call sites move
                     // to direct host-ABI calls; naked imports already are.
                     let mut cik = fun_cimport_kind(callee_name);
-                    if cik == 0 {
-                        if let Some(addr) = callee.known_addr {
-                            cik = *be.cimport_addr.entry(addr).or_insert_with(|| unsafe {
-                                CL_FunCImportKindByAddr(addr as *mut c_void)
-                            });
-                        }
+                    if cik == 0
+                        && let Some(addr) = callee.known_addr
+                    {
+                        cik = *be.cimport_addr.entry(addr).or_insert_with(|| unsafe {
+                            CL_FunCImportKindByAddr(addr as *mut c_void)
+                        });
                     }
                     if cik == 1 {
                         holyc = false;
@@ -3912,7 +3917,7 @@ unsafe fn compile_impl(
                             };
                             *f = Backend::is_f64(raw);
                             if *f {
-                                pass[i] = be.to_f64(&mut b, pass[i]);
+                                pass[i] = be.bits_to_f64(&mut b, pass[i]);
                             }
                         }
                     }
@@ -4137,7 +4142,7 @@ unsafe fn compile_impl(
                 // at seg:[off].  Emit a tiny code-heap trampoline containing
                 // the exact `mov rax, gs:[off]; ret`.  The offset is always
                 // an IC_I64 constant; anything else is rejected.
-                let mut op = stack.pop().ok_or("fs/gs underflow")?;
+                let op = stack.pop().ok_or("fs/gs underflow")?;
                 let src = op.origin;
                 let src_nd = &flat[src as usize];
                 if src_nd.op == IC_I64 {
@@ -4291,57 +4296,13 @@ unsafe fn compile_impl(
                     if body.is_empty() {
                         return Err("raw asm: null/empty blob".into());
                     }
-                    // AIWN: the AOT blob wrapper must preserve the AAPCS64
-                    // x29/x30 frame chain, just as x86 preserves rbp.
-                    #[cfg(target_arch = "aarch64")]
-                    let prologue: &[u8] = &[0xfd, 0x7b, 0xbf, 0xa9]; // stp x29,x30,[sp,#-16]!
-                    #[cfg(target_arch = "riscv64")]
-                    let prologue: &[u8] = &[
-                        0x13, 0x01, 0x01, 0xff, // addi sp,sp,-16
-                        0x23, 0x30, 0x81, 0x00, // sd s0,0(sp)
-                        0x23, 0x34, 0x11, 0x00, // sd ra,8(sp)
-                        0x13, 0x04, 0x05, 0x00, // mv s0,a0 (HolyC frame base)
-                    ];
-                    #[cfg(target_arch = "x86_64")]
-                    let prologue: &[u8] = &[0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5];
-                    #[cfg(target_family = "wasm")]
-                    let prologue: &[u8] = &[];
+                    let prologue = arch::ASM_WRAPPER_PROLOGUE;
                     let mut bytes = Vec::with_capacity(body.len() + prologue.len() + 32);
                     bytes.extend_from_slice(prologue);
                     let bytes_before_body = bytes.len();
-                    #[cfg(target_arch = "aarch64")]
-                    let body_end = body.len(); // HolyC ARM asm ends with its own RET
-                    #[cfg(target_arch = "riscv64")]
-                    let body_end = if body.len() >= 4
-                        && body[body.len() - 4..] == [0x67, 0x80, 0x00, 0x00]
-                    {
-                        body.len() - 4 // drop the assembler's trailing ret
-                    } else {
-                        body.len()
-                    };
-                    #[cfg(target_arch = "x86_64")]
-                    let body_end = if body.last() == Some(&0xc3) {
-                        body.len() - 1
-                    } else {
-                        body.len()
-                    };
-                    #[cfg(target_family = "wasm")]
-                    let body_end = body.len();
+                    let body_end = arch::asm_body_len_without_ret(&body);
                     bytes.extend_from_slice(&body[..body_end]);
-                    #[cfg(target_arch = "aarch64")]
-                    bytes.extend_from_slice(&[0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6]);
-                    #[cfg(target_arch = "riscv64")]
-                    bytes.extend_from_slice(&[
-                        0x03, 0x34, 0x01, 0x00, // ld s0,0(sp)
-                        0x83, 0x30, 0x81, 0x00, // ld ra,8(sp)
-                        0x13, 0x01, 0x01, 0x01, // addi sp,sp,16
-                        0x67, 0x80, 0x00, 0x00, // ret
-                    ]);
-                    #[cfg(target_arch = "x86_64")]
-                    {
-                        bytes.push(0x5d); // POP RBP
-                        bytes.push(0xc3); // RET
-                    }
+                    bytes.extend_from_slice(arch::ASM_WRAPPER_EPILOGUE);
 
                     let mut relocs = Vec::new();
                     for i in 0..nreloc {
@@ -4371,7 +4332,7 @@ unsafe fn compile_impl(
                     let sig = be.build_sig(&mut b, 0, Some(&[wrapper_f64]), false);
                     let fref = direct_ref(&mut b, &name, sig);
                     let frame_bits = if wrapper_f64 {
-                        be.to_f64(&mut b, be.frame_base)
+                        be.bits_to_f64(&mut b, be.frame_base)
                     } else {
                         be.frame_base
                     };
@@ -4466,26 +4427,41 @@ unsafe fn compile_impl(
         return wasm_export::compile_aot_bundle_func(
             &ctx.func,
             &*isa,
-            &be.data,
-            &be.data_by_name,
-            &be.wasm_short_slots,
-            &be.jmp_tables,
+            &be,
             &display_name,
             unsafe { CL_AotFunName(cc) },
             res_sz,
         );
     }
     #[cfg(target_family = "wasm")]
-    return wasm_export::compile_wasm_jit_func(
-        &ctx.func,
-        &*isa,
-        &be.data,
-        &be.data_by_name,
-        &be.jmp_tables,
-        &display_name,
-        res_sz,
-    );
-    #[allow(unreachable_code)]
+    {
+        let _ = heap;
+        match wasm_export::compile_wasm_jit_func(&ctx.func, &*isa, &be, &display_name, res_sz) {
+            Ok(exec) => {
+                if !dbg_info.is_null() {
+                    unsafe {
+                        *dbg_info.add(0) = exec as *mut c_char;
+                    }
+                }
+                Ok(exec)
+            }
+            Err(e) => {
+                let (lmin, lmax) = line_span;
+                eprintln!(
+                    "CL wasm jit failed in '{}' nodes={} lines={}..{}: {}",
+                    display_name,
+                    nodes.len(),
+                    lmin,
+                    lmax,
+                    e
+                );
+                Err(e)
+            }
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    {
+    let ctrl_plane = &mut state.ctrl;
     let compiled = ctx.compile(&*isa, &mut *ctrl_plane);
     let code = match compiled {
         Ok(c) => c,
@@ -4591,12 +4567,12 @@ unsafe fn compile_impl(
         if target_name.starts_with("__ishort_") {
             return Some(cranelift_codegen::ResolvedReloc::Delegate);
         }
-        if let Some(key) = inline::call_key(target_name) {
-            if let Some(csym) = inline::decode_sym_cstr(key) {
-                let addr = unsafe { CL_SymValByName(csym.as_ptr()) } as usize;
-                if addr != 0 {
-                    return Some(cranelift_codegen::ResolvedReloc::Absolute(addr as u64));
-                }
+        if let Some(key) = inline::call_key(target_name)
+            && let Some(csym) = inline::decode_sym_cstr(key)
+        {
+            let addr = unsafe { CL_SymValByName(csym.as_ptr()) } as usize;
+            if addr != 0 {
+                return Some(cranelift_codegen::ResolvedReloc::Absolute(addr as u64));
             }
         }
         None
@@ -4836,6 +4812,7 @@ unsafe fn compile_impl(
     // MachBufferInner box back to its per-thread pool for the next compile.
     state.ctx.recycle_code_buffer();
     Ok(exec)
+    }
 }
 
 impl Backend {
@@ -5040,19 +5017,30 @@ fn verify_code() -> bool {
     VERIFY_CODE.load(Ordering::Relaxed) != 0 || env_verify()
 }
 
+/// Enable or disable Cranelift IR verification.
+///
+/// # Safety
+/// Safe to call from C at any time; updates a process-wide atomic flag.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_SetVerifyCode(on: i32) {
     VERIFY_CODE.store(if on != 0 { 1 } else { 0 }, Ordering::Relaxed);
 }
 
+/// Return non-zero if Cranelift IR verification is enabled.
+///
+/// # Safety
+/// Safe to call from C at any time; reads a process-wide atomic flag.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_GetVerifyCode() -> i32 {
     verify_code() as i32
 }
 
-// Set the Cranelift opt level.  which: 0 = bootstrap/AOT, 1 = runtime JIT.
-// level: 0 = none, 1 = speed, 2 = speed_and_size.  Invalid which/level values
-// are ignored so a misconfigured HolyC call cannot break the next compile.
+/// Set the Cranelift opt level.  `which`: 0 = bootstrap/AOT, 1 = runtime JIT.
+/// `level`: 0 = none, 1 = speed, 2 = speed_and_size.  Invalid values are
+/// ignored so a misconfigured HolyC call cannot break the next compile.
+///
+/// # Safety
+/// Safe to call from C at any time; updates a process-wide atomic flag.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_SetOptLevel(which: i32, level: i32) {
     if !(0..=2).contains(&level) {
@@ -5065,6 +5053,11 @@ pub unsafe extern "C" fn CL_SetOptLevel(which: i32, level: i32) {
     }
 }
 
+/// Return the configured Cranelift opt level for `which` (0 = AOT, 1 = JIT),
+/// or -1 for an invalid selector.
+///
+/// # Safety
+/// Safe to call from C at any time; reads a process-wide atomic flag.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_GetOptLevel(which: i32) -> i32 {
     match which {
@@ -5074,7 +5067,10 @@ pub unsafe extern "C" fn CL_GetOptLevel(which: i32) -> i32 {
     }
 }
 
-// Parse the CLI strings ("none"/"speed"/"speed_and_size") into a level code.
+/// Parse the CLI strings (`"none"`, `"speed"`, `"speed_and_size"`) into a level code.
+///
+/// # Safety
+/// `name` must be null or a valid NUL-terminated C string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_OptLevelFromName(name: *const c_char) -> i32 {
     let s = unsafe { cstr(name) }.to_ascii_lowercase();
@@ -5089,6 +5085,12 @@ pub unsafe extern "C" fn CL_OptLevelFromName(name: *const c_char) -> i32 {
 // ---------------------------------------------------------------------------
 // C entry point
 // ---------------------------------------------------------------------------
+/// Compile a HolyC IR function owned by `cctrl` and return its executable entry.
+///
+/// # Safety
+/// `cctrl` must point to a valid `CCmpCtrl` for the duration of the call.
+/// `res_sz`, `dbg_info`, and `heap` must each be null or valid pointers to
+/// caller-owned storage matching the `OptPassFinal` C ABI.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CL_Compile(
     cctrl: *mut CCmpCtrl,
@@ -5113,7 +5115,557 @@ pub unsafe extern "C" fn CL_Compile(
 
 #[cfg(test)]
 mod tests {
-    use super::cp437_to_utf8;
+    use super::*;
+    use std::cell::RefCell;
+
+    fn make_node(idx: i32, op: i32, raw: i32) -> ClFlatNode {
+        ClFlatNode {
+            idx,
+            order_pos: idx,
+            op,
+            next: -1,
+            prev: -1,
+            fwd: -1,
+            arg1: -1,
+            arg2: -1,
+            callee: -1,
+            length: 0,
+            raw,
+            flags: 0,
+            line: idx + 1,
+            pad: 0,
+            integer: 0,
+            misc2: ptr::null_mut(),
+            misc3: ptr::null_mut(),
+            misc4: ptr::null_mut(),
+        }
+    }
+
+    struct MockState {
+        chunks: Vec<[ClFlatNode; 32]>,
+        chunk_ptrs: Vec<*const ClFlatNode>,
+        order: Vec<i32>,
+        info: FuncInfo,
+        name: std::ffi::CString,
+        allocs: Vec<(*mut u8, std::alloc::Layout)>,
+    }
+
+    impl MockState {
+        fn new(name: &str, frame_size: i64, param_count: i64) -> Self {
+            let mut s = Self {
+                chunks: Vec::new(),
+                chunk_ptrs: Vec::new(),
+                order: Vec::new(),
+                info: FuncInfo {
+                    frame_size,
+                    param_count,
+                    is_vargs: 0,
+                    has_cur_fun: 1,
+                    strings_on_heap: 0,
+                    is_aot: 0,
+                },
+                name: std::ffi::CString::new(name).unwrap(),
+                allocs: Vec::new(),
+            };
+            // CIRArray slot 0 is the reserved sentinel; real nodes start at 1.
+            s.push(make_node(0, IC_NOP, RT_I64I));
+            s
+        }
+
+        fn push(&mut self, mut node: ClFlatNode) -> i32 {
+            let idx = self.order.len() as i32;
+            node.idx = idx;
+            node.order_pos = idx;
+            let ci = (idx as usize) >> CIR_CHUNK_BITS;
+            let si = (idx as usize) & (CIR_CHUNK_MASK as usize);
+            while self.chunks.len() <= ci {
+                self.chunks.push([make_node(0, IC_NOP, RT_I64I); 32]);
+            }
+            self.chunks[ci][si] = node;
+            self.order.push(idx);
+            idx
+        }
+
+        fn freeze_ptrs(&mut self) {
+            self.chunk_ptrs = self.chunks.iter().map(|c| c.as_ptr()).collect();
+        }
+
+        fn clear_allocs(&mut self) {
+            for (p, layout) in self.allocs.drain(..) {
+                unsafe { std::alloc::dealloc(p, layout) };
+            }
+        }
+    }
+
+    impl Drop for MockState {
+        fn drop(&mut self) {
+            self.clear_allocs();
+        }
+    }
+
+    thread_local! {
+        static MOCK: RefCell<Option<MockState>> = const { RefCell::new(None) };
+    }
+
+    /// cbindgen:ignore
+    mod mock_c_bridge {
+        use super::*;
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_IrArrayBuild(_cc: *mut CCmpCtrl) -> CLIrArray {
+            MOCK.with(|m| {
+                let b = m.borrow();
+                let s = b.as_ref().expect("mock state set");
+                CLIrArray {
+                    chunks: s.chunk_ptrs.as_ptr(),
+                    order: s.order.as_ptr(),
+                    n: s.order.len() as i32,
+                    n_order: s.order.len() as i32,
+                }
+            })
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GetFuncInfo(_cc: *mut CCmpCtrl, out: *mut FuncInfo) {
+            MOCK.with(|m| {
+                let b = m.borrow();
+                let s = b.as_ref().unwrap();
+                unsafe { *out = s.info };
+            });
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunMemberCount(_cc: *mut CCmpCtrl) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunMemberSlot(_cc: *mut CCmpCtrl, _i: i64, _out: *mut i64) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunMemberRaw(_cc: *mut CCmpCtrl, _i: i64) -> i32 { RT_I64I }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_CurFuncName(_cc: *mut CCmpCtrl) -> *const c_char {
+            MOCK.with(|m| m.borrow().as_ref().unwrap().name.as_ptr())
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AotFunName(_cc: *mut CCmpCtrl) -> *const c_char { ptr::null() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_ProArgIndex(_cc: *mut CCmpCtrl, _i: i64) -> u32 { CL_NODE_NONE }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_ProArgCount(_cc: *mut CCmpCtrl) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscLo(_m: *mut CCodeMisc) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscHi(_m: *mut CCodeMisc) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscInteger(_m: *mut CCodeMisc) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscStrLen(_m: *mut CCodeMisc) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscStr(_m: *mut CCodeMisc) -> *mut c_char { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscDft(_m: *mut CCodeMisc) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscJmpCount(_m: *mut CCodeMisc) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscJmpAt(_m: *mut CCodeMisc, _i: i64) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscStealStr(_m: *mut CCodeMisc) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalKind(_g: *mut CHashGlblVar) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalPtr(_g: *mut CHashGlblVar) -> *mut c_void { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalOrigPtr(_g: *mut CHashGlblVar) -> *mut c_void { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalRawType(_g: *mut CHashGlblVar) -> i32 { RT_I64I }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalFunFlags(_g: *mut CHashGlblVar) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalFunArity(_g: *mut CHashGlblVar) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalFunArgRaw(_g: *mut CHashGlblVar, _i: i64) -> i32 { RT_I64I }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalFunRetRaw(_g: *mut CHashGlblVar) -> i32 { RT_I64I }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalName(_g: *mut CHashGlblVar) -> *const c_char { c"".as_ptr() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_RelocMiscForName(_cc: *mut CCmpCtrl, _name: *const c_char) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_GlobalRelocMisc(_cc: *mut CCmpCtrl, _g: *mut CHashGlblVar) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_RelocName(_m: *mut CCodeMisc) -> *const c_char { c"".as_ptr() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunArityByName(_name: *const c_char) -> i32 { -1 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunVargsByName(_name: *const c_char) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunArgRawByName(_name: *const c_char, _i: i64) -> i32 { RT_UNDEF }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunCImportKindByName(_name: *const c_char) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunCImportKindByAddr(_addr: *mut c_void) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunArgRawByAddr(_addr: *mut c_void, _i: i64) -> i32 { RT_UNDEF }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunVargsByAddr(_addr: *mut c_void) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunArgDefaultByName(_name: *const c_char, _i: i64, _out: *mut i64) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_SymValByName(_name: *const c_char) -> *mut c_void { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AsmRelocCount(_relocs: *mut c_void) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AsmRelocAt(_relocs: *mut c_void, _i: i32, _out: *mut AsmRelocOut) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AsmAddExport(_name: *const c_char, _val: u64, _is_export: i32) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AotAsmRelocClear() {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AotAsmRelocAdd(_site: *mut c_void, _name: *const c_char, _offset: i64, _typ: i64, _width: i64) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FunNodeArity(_fun: *mut CHashFun) -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_CodeAlloc(_heap: *mut CHeapCtrl, sz: i64) -> *mut c_void {
+            let len = (sz.max(16) as usize + 15) & !15;
+            let layout = std::alloc::Layout::from_size_align(len, 16).unwrap();
+            let p = unsafe { std::alloc::alloc_zeroed(layout) };
+            MOCK.with(|m| {
+                if let Some(s) = m.borrow_mut().as_mut() {
+                    s.allocs.push((p, layout));
+                }
+            });
+            p.cast()
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_CodeWritePtr(exec: *mut c_void) -> *mut c_void { exec }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FinalizeRelocEx(_m: *mut CCodeMisc, _exec_slot: *mut c_void, _is_aot: i32) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FinalizeShortReloc(_m: *mut CCodeMisc, _exec_slot: *mut c_void) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_RelocAddend(_m: *mut CCodeMisc) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_AddShortRef(_m: *mut CCodeMisc, _exec_addr: *mut c_void) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FinalizeJmpTab(_m: *mut CCodeMisc, _exec_addr: *mut c_void) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_DbgInfoSlots(_dbg_info: *mut c_void) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_DoNothingAddr() -> *mut c_void { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn __HC_NoteBadNode(_p: *mut c_void, _ty: i64) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MakeFFIThunk(_heap: *mut CHeapCtrl, _fptr: *mut c_void, _arity: i64) -> *mut c_void { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_FFI_Dispatch(_fptr: *mut c_void, _nargs: i64, _args: *mut i64) -> i64 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_Addr_FFIDispatch() -> *mut c_void { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_Sin(x: f64) -> f64 { x.sin() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_Cos(x: f64) -> f64 { x.cos() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_Tan(x: f64) -> f64 { x.tan() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_Atan(x: f64) -> f64 { x.atan() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_Pow(x: f64, y: f64) -> f64 { x.powf(y) }
+        #[cfg(feature = "wasm-hcrt")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn AiwnWasmDataAlloc(_sz: usize) -> *mut c_void { ptr::null_mut() }
+        #[cfg(feature = "wasm-hcrt")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn AiwnWasmDataBase() -> *mut c_void { ptr::null_mut() }
+        #[cfg(feature = "wasm-hcrt")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn AiwnWasmDataUsed() -> usize { 0 }
+        #[cfg(feature = "wasm-hcrt")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn AiwnWasmDataStart() -> usize { 0 }
+        #[cfg(feature = "wasm-hcrt")]
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn AiwnWasmDataMark() {}
+    }
+
+    fn run_mock_compile(mut state: MockState) -> i64 {
+        state.freeze_ptrs();
+        MOCK.with(|m| *m.borrow_mut() = Some(state));
+        unsafe {
+            CL_SetOptLevel(1, 0); // opt_level=none for fast Miri execution
+            let mut sz: i64 = 0;
+            let code = CL_Compile(ptr::null_mut(), &mut sz, ptr::null_mut(), ptr::null_mut());
+            assert!(!code.is_null(), "CL_Compile returned null");
+            MOCK.with(|m| *m.borrow_mut() = None);
+            // Release thread-local ReuseState so Miri reports zero leaks.
+            let p = REUSE_PTR.with(|c| c.replace(ptr::null_mut()));
+            if !p.is_null() {
+                drop(Box::from_raw(p));
+            }
+            sz
+        }
+    }
+
+    #[test]
+    fn opt_level_and_verify_c_abi() {
+        unsafe {
+            CL_SetVerifyCode(1);
+            assert_eq!(CL_GetVerifyCode(), 1);
+            CL_SetVerifyCode(0);
+            assert_eq!(CL_GetVerifyCode(), 0);
+
+            CL_SetOptLevel(0, 2);
+            assert_eq!(CL_GetOptLevel(0), 2);
+            CL_SetOptLevel(1, 1);
+            assert_eq!(CL_GetOptLevel(1), 1);
+            CL_SetOptLevel(1, 99); // invalid ignored
+            assert_eq!(CL_GetOptLevel(1), 1);
+            assert_eq!(CL_GetOptLevel(9), -1);
+
+            assert_eq!(CL_OptLevelFromName(c"none".as_ptr()), 0);
+            assert_eq!(CL_OptLevelFromName(c"SPEED".as_ptr()), 1);
+            assert_eq!(CL_OptLevelFromName(c"speed_and_size".as_ptr()), 2);
+            assert_eq!(CL_OptLevelFromName(c"invalid".as_ptr()), -1);
+            assert_eq!(CL_OptLevelFromName(ptr::null()), -1);
+        }
+    }
+
+    #[test]
+    fn compile_int_alu_bitwise_cmp_and_locals() {
+        let mut st = MockState::new("mock_int_alu", 32, 0);
+        // local0 = 42
+        let mut n = make_node(0, IC_BASE_PTR, RT_I64I);
+        n.integer = (-8i64) as u64;
+        st.push(n);
+        let mut c42 = make_node(0, IC_I64, RT_I64I);
+        c42.integer = 42;
+        st.push(c42);
+        st.push(make_node(0, IC_EQ, RT_I64I));
+        st.push(make_node(0, IC_NOP, RT_I64I));
+
+        // local0 += 7; local0 -= 2; local0 *= 3; ++local0; local0--;
+        for &(op, imm) in &[(IC_ADD_EQ, 7u64), (IC_SUB_EQ, 2), (IC_MUL_EQ, 3)] {
+            let mut bp = make_node(0, IC_BASE_PTR, RT_I64I);
+            bp.integer = (-8i64) as u64;
+            st.push(bp);
+            let mut ci = make_node(0, IC_I64, RT_I64I);
+            ci.integer = imm;
+            st.push(ci);
+            st.push(make_node(0, op, RT_I64I));
+            st.push(make_node(0, IC_NOP, RT_I64I));
+        }
+        for &op in &[IC_PRE_INC, IC_POST_DEC] {
+            let mut bp = make_node(0, IC_BASE_PTR, RT_I64I);
+            bp.integer = (-8i64) as u64;
+            st.push(bp);
+            st.push(make_node(0, op, RT_I64I));
+            st.push(make_node(0, IC_NOP, RT_I64I));
+        }
+
+        // Compute ((local0 + 5) - 1) * 3 / 2 % 7 & 15 | 4 ^ 1 << 1 >> 1
+        let mut bp = make_node(0, IC_BASE_PTR, RT_I64I);
+        bp.integer = (-8i64) as u64;
+        st.push(bp);
+        for &(op, imm) in &[
+            (IC_ADD, 5u64),
+            (IC_SUB, 1),
+            (IC_MUL, 3),
+            (IC_DIV, 2),
+            (IC_MOD, 7),
+            (IC_AND, 15),
+            (IC_OR, 4),
+            (IC_XOR, 1),
+            (IC_LSH, 1),
+            (IC_RSH, 1),
+        ] {
+            let mut ci = make_node(0, IC_I64, RT_I64I);
+            ci.integer = imm;
+            st.push(ci);
+            st.push(make_node(0, op, RT_I64I));
+        }
+        // Unary ops & comparisons
+        st.push(make_node(0, IC_NEG, RT_I64I));
+        st.push(make_node(0, IC_BNOT, RT_I64I));
+        st.push(make_node(0, IC_LNOT, RT_I64I));
+        st.push(make_node(0, IC_TO_BOOL, RT_I64I));
+        let mut c0 = make_node(0, IC_I64, RT_I64I);
+        c0.integer = 0;
+        st.push(c0);
+        st.push(make_node(0, IC_LT, RT_I64I));
+        st.push(make_node(0, IC_RET, RT_I64I));
+
+        assert!(run_mock_compile(st) > 0);
+    }
+
+    #[test]
+    fn compile_f64_arithmetic_casts_and_branches() {
+        let mut st = MockState::new("mock_f64_cfg", 32, 0);
+        // F64 local = 3.5 + 2.5 * 2.0 - 1.0 / 2.0
+        let mut bp = make_node(0, IC_BASE_PTR, RT_F64);
+        bp.integer = (-8i64) as u64;
+        st.push(bp);
+        let mut f1 = make_node(0, IC_F64, RT_F64);
+        f1.integer = 3.5f64.to_bits();
+        st.push(f1);
+        let mut f2 = make_node(0, IC_F64, RT_F64);
+        f2.integer = 2.5f64.to_bits();
+        st.push(f2);
+        st.push(make_node(0, IC_ADD, RT_F64));
+        let mut f3 = make_node(0, IC_F64, RT_F64);
+        f3.integer = 2.0f64.to_bits();
+        st.push(f3);
+        st.push(make_node(0, IC_MUL, RT_F64));
+        st.push(make_node(0, IC_SQRT, RT_F64));
+        st.push(make_node(0, IC_NEG, RT_F64));
+        st.push(make_node(0, IC_ABS, RT_F64));
+        st.push(make_node(0, IC_EQ, RT_F64));
+        st.push(make_node(0, IC_NOP, RT_F64));
+
+        // Branch on (local > 1.0)
+        let mut bp2 = make_node(0, IC_BASE_PTR, RT_F64);
+        bp2.integer = (-8i64) as u64;
+        st.push(bp2);
+        let mut f_one = make_node(0, IC_F64, RT_F64);
+        f_one.integer = 1.0f64.to_bits();
+        st.push(f_one);
+        st.push(make_node(0, IC_GT, RT_I64I));
+        let mut lbl_misc = CCodeMisc { _p: ptr::null_mut() };
+        let mut br = make_node(0, IC_GOTO_IF, RT_I64I);
+        br.integer = (&mut lbl_misc as *mut CCodeMisc) as usize as u64;
+        st.push(br);
+
+        let mut c10 = make_node(0, IC_I64, RT_I64I);
+        c10.integer = 10;
+        st.push(c10);
+        st.push(make_node(0, IC_RET, RT_I64I));
+
+        let mut lbl = make_node(0, IC_LABEL, RT_I64I);
+        lbl.integer = (&mut lbl_misc as *mut CCodeMisc) as usize as u64;
+        st.push(lbl);
+        let mut bp3 = make_node(0, IC_BASE_PTR, RT_F64);
+        bp3.integer = (-8i64) as u64;
+        st.push(bp3);
+        st.push(make_node(0, IC_TO_I64, RT_I64I));
+        st.push(make_node(0, IC_RET, RT_I64I));
+
+        assert!(run_mock_compile(st) > 0);
+    }
+
+    #[test]
+    fn compile_narrow_deref_regs_math_bitops_and_nop_fastpath() {
+        // 1. Single IC_NOP fast-path.
+        let mut nop_st = MockState::new("mock_nop", 0, 0);
+        nop_st.push(make_node(0, IC_NOP, RT_I64I));
+        assert!(run_mock_compile(nop_st) >= 0);
+
+        // 2. Narrow loads/stores, addr_of/deref, ireg/freg, math, bitops, compound assigns.
+        let mut st = MockState::new("mock_rich", 64, 0);
+
+        // Exercise narrow load/store widths via frame locals at different offsets.
+        for &(i, raw) in [
+            (1i64, RT_I8I),
+            (2, RT_U8I),
+            (3, RT_I16I),
+            (4, RT_U16I),
+            (5, RT_I32I),
+            (6, RT_U32I),
+        ]
+        .iter()
+        {
+            let off = (-8 * i) as u64;
+            let mut bp = make_node(0, IC_BASE_PTR, raw);
+            bp.integer = off;
+            st.push(bp);
+            let mut v = make_node(0, IC_I64, raw);
+            v.integer = 7;
+            st.push(v);
+            st.push(make_node(0, IC_EQ, raw));
+            let mut bp2 = make_node(0, IC_BASE_PTR, raw);
+            bp2.integer = off;
+            st.push(bp2);
+            st.push(make_node(0, IC_ADDR_OF, RT_I64I));
+            st.push(make_node(0, IC_DEREF, raw));
+            st.push(make_node(0, IC_COMMA, raw));
+        }
+
+        // Remaining compound assignments + pre_dec / post_inc.
+        for &op in &[
+            IC_DIV_EQ, IC_MOD_EQ, IC_AND_EQ, IC_OR_EQ, IC_XOR_EQ, IC_LSH_EQ, IC_RSH_EQ,
+        ] {
+            let mut bp = make_node(0, IC_BASE_PTR, RT_I64I);
+            bp.integer = (-8i64) as u64;
+            st.push(bp);
+            let mut v = make_node(0, IC_I64, RT_I64I);
+            v.integer = 2;
+            st.push(v);
+            st.push(make_node(0, op, RT_I64I));
+        }
+        for &op in &[IC_POST_INC, IC_PRE_DEC] {
+            let mut bp = make_node(0, IC_BASE_PTR, RT_I64I);
+            bp.integer = (-8i64) as u64;
+            st.push(bp);
+            st.push(make_node(0, op, RT_I64I));
+        }
+
+        // Virtual ireg & freg locals + typecast + unary math ops.
+        let mut ir = make_node(0, IC_IREG, RT_I64I);
+        ir.integer = 1;
+        st.push(ir);
+        let mut c9 = make_node(0, IC_I64, RT_I64I);
+        c9.integer = 9;
+        st.push(c9);
+        st.push(make_node(0, IC_EQ, RT_I64I));
+        st.push(make_node(0, IC_POS, RT_I64I));
+        st.push(make_node(0, IC_SQR_I64, RT_I64I));
+        st.push(make_node(0, IC_SQR_U64, RT_U64I));
+        st.push(make_node(0, IC_SIGN_I64, RT_I64I));
+        st.push(make_node(0, IC_TO_F64, RT_F64));
+        st.push(make_node(0, IC_SQR, RT_F64));
+        st.push(make_node(0, IC_SIN, RT_F64));
+        st.push(make_node(0, IC_COS, RT_F64));
+        st.push(make_node(0, IC_TAN, RT_F64));
+        st.push(make_node(0, IC_ATAN, RT_F64));
+        let mut f2 = make_node(0, IC_F64, RT_F64);
+        f2.integer = 2.0f64.to_bits();
+        st.push(f2);
+        st.push(make_node(0, IC_POW, RT_F64));
+        st.push(make_node(0, IC_TYPECAST, RT_I64I));
+
+        // Comparisons: EQ_EQ, NE, LE, GE.
+        for &op in &[IC_EQ_EQ, IC_NE, IC_LE, IC_GE] {
+            let mut c1 = make_node(0, IC_I64, RT_I64I);
+            c1.integer = 1;
+            st.push(c1);
+            st.push(make_node(0, op, RT_I64I));
+        }
+
+        // Bit ops: BT, BTS, BTR, BTC, LBTS, LBTR, LBTC.
+        for &op in &[IC_BT, IC_BTS, IC_BTR, IC_BTC, IC_LBTS, IC_LBTR, IC_LBTC] {
+            let mut bp = make_node(0, IC_BASE_PTR, RT_I64I);
+            bp.integer = (-8i64) as u64;
+            st.push(bp);
+            st.push(make_node(0, IC_ADDR_OF, RT_I64I));
+            let mut bit = make_node(0, IC_I64, RT_I64I);
+            bit.integer = 3;
+            st.push(bit);
+            st.push(make_node(0, op, RT_I64I));
+            st.push(make_node(0, IC_COMMA, RT_I64I));
+        }
+
+        // Unconditional goto over dead code.
+        let mut lbl_misc = CCodeMisc { _p: ptr::null_mut() };
+        let mut jmp = make_node(0, IC_GOTO, RT_I64I);
+        jmp.integer = (&mut lbl_misc as *mut CCodeMisc) as usize as u64;
+        st.push(jmp);
+        let mut dead = make_node(0, IC_I64, RT_I64I);
+        dead.integer = 999;
+        st.push(dead);
+        let mut lbl = make_node(0, IC_LABEL, RT_I64I);
+        lbl.integer = (&mut lbl_misc as *mut CCodeMisc) as usize as u64;
+        st.push(lbl);
+
+        let mut retv = make_node(0, IC_I64, RT_I64I);
+        retv.integer = 0;
+        st.push(retv);
+        st.push(make_node(0, IC_RET, RT_I64I));
+
+        assert!(run_mock_compile(st) > 0);
+    }
 
     #[test]
     fn cp437_decode_basic() {

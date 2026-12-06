@@ -98,7 +98,7 @@ DEF_VARR (htab_ind_t)
                                                                                                  \
     for (size = 2; min_size > size; size *= 2)                                                   \
       ;                                                                                          \
-    ht = MIR_malloc (alloc, sizeof (*ht));                                                       \
+    ht = (HTAB (T) *) MIR_malloc (alloc, sizeof (*ht));                                           \
     if (ht == NULL) mir_htab_error ("htab: no memory");                                          \
     VARR_CREATE (HTAB_EL (T), ht->els, alloc, size);                                             \
     VARR_TAILOR (HTAB_EL (T), ht->els, size);                                                    \

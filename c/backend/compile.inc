@@ -236,11 +236,13 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
 #endif
   int vararg_p = info.is_vargs || fun_is_vargs(declared_fun(&b, cc));
+#if AIWN_ARCH_X86_64
   if (vararg_p)
     b.func = MIR_new_vararg_func_arr(b.ctx, mname,
                                      (size_t)nres, rt, (size_t)info.param_count,
                                      vars);
   else
+#endif
     b.func = MIR_new_func_arr(b.ctx, mname, (size_t)nres, rt,
                               (size_t)info.param_count, vars);
   aiwn_open_func = b.func;

@@ -15,13 +15,15 @@ from talons_stress import KEYS, instrument, state
 # Expected signed attitude bounds in radians; retain controls' own wrapping.
 CASES = {
     "roll": [("Left", 34, 5, -1), ("Right", 68, 5, 1)],
-    "pitch": [("Up", 30, 6, -1), ("Down", 60, 6, 1)],
-    "banked": [("Left", 23, 5, -1), ("Up", 30, 6, -1),
-               ("Right", 46, 5, 1), ("Down", 45, 6, None)],
+    # Pull nose UP ("Down" key in flight-sim controls) before pitching down so
+    # forward flight climbs away from the terrain on slower 2-core / QEMU hosts.
+    "pitch": [("Down", 30, 6, 1), ("Up", 60, 6, -1)],
+    "banked": [("Left", 23, 5, -1), ("Down", 30, 6, 1),
+               ("Right", 46, 5, 1), ("Up", 45, 6, None)],
 }
 
 FRAME_PROBE = r"""
-I64 th_hash,th_terrain;
+I64 th_hash,th_terrain,th_x,th_y,th_z;
 F64 th_roll,th_pitch;
 Bool th_game_over;
 U0 THProbeFrame()
@@ -42,6 +44,9 @@ U0 THProbeFrame()
   th_roll=roll;
   th_pitch=pitch;
   th_game_over=!!game_tf;
+  th_x=x;
+  th_y=y;
+  th_z=z;
 }
 """
 
@@ -56,9 +61,10 @@ U0 THCheckpoint()
 {
   U8 *name,*s;
   name=MStrPrint("T:/TalonsProbe%d",th_probe++);
-  s=MStrPrint("%d %d %d %d %d %1.6f %1.6f %d %d %d %d\n",
+  s=MStrPrint("%d %d %d %d %d %1.6f %1.6f %d %d %d %d %d %d %d\n",
     ts_frames,ts_keys[0],ts_keys[1],ts_keys[2],ts_keys[3],
-    th_roll,th_pitch,th_game_over,ts_flying,th_hash,th_terrain);
+    th_roll,th_pitch,th_game_over,ts_flying,th_hash,th_terrain,
+    th_x,th_y,th_z);
   THWrite(name,s);
   Free(s);
   Free(name);
@@ -93,7 +99,7 @@ U0 THFeed(CTask *game)
   THWrite("T:/TalonsProgress","restart");
   frames=ts_frames;
   PostMsg(game,MSG_KEY_DOWN,'\n',0,1<<JOBf_DONT_FILTER);
-  while (ts_frames<=frames || roll || pitch || game_tf)
+  while (ts_frames<=frames || th_roll || th_pitch || th_game_over)
     Sleep(1);
   THCheckpoint;
   THWrite("T:/TalonsProgress","escape");
@@ -137,7 +143,7 @@ def checkpoints(drive, count):
     rows = []
     for i in range(count):
         fields = read(drive / f"TalonsProbe{i}").split()
-        if len(fields) != 11:
+        if len(fields) != 14:
             break
         try:
             rows.append(tuple(map(int, fields[:5])) + tuple(map(float, fields[5:7]))
@@ -174,6 +180,8 @@ def verify(case, samples):
             return "wrong-attitude"
         if after[9] == before[9]:
             return "stale-raster"
+        if after[11:14] == before[11:14]:
+            return "no-forward-movement"
     before, after = samples[-2:]
     if (after[0] <= before[0] or after[1:5] != before[1:5] or after[8] <= before[8]
             or abs(after[5]) > 1e-5 or abs(after[6]) > 1e-5 or after[7]):
@@ -191,7 +199,7 @@ def run(args, folder, case, seed, fault=None):
     boot_task(drive, "T:/Demo/Games/Talons.HC", "Talons headless game")
     phase, last, last_move = "boot", None, 0
     start = phase_start = time.monotonic()
-    with guest(args.command, drive, folder / "run.log") as proc:
+    with guest(args.command, drive, folder / "run.log", video=args.video) as proc:
         while proc.poll() is None:
             now = time.monotonic()
             stage = read(drive / "TalonsProgress")
@@ -227,6 +235,8 @@ def main():
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--start-timeout", type=float, default=40, help="boot and restart timeout in seconds")
     p.add_argument("--timeout", type=float, default=8, help="input phase and exit watchdog in seconds")
+    p.add_argument("--video", default="x11" if "DISPLAY" in __import__("os").environ else "dummy",
+                   help="SDL video driver (default: x11 when DISPLAY is set, else dummy)")
     p.add_argument("--self-test", action="store_true", help="also prove the watchdog detects injected faults")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- RUNNER [ARGS] EXECUTABLE")
     args = p.parse_args()
@@ -253,6 +263,13 @@ def main():
             print(json.dumps(row), file=log, flush=True)
             print(f"{case}{'/'+fault if fault else ''}: {row['result']} (expected {expected}, "
                   f"{row['seconds']}s)", flush=True)
+            if row["result"] != expected:
+                print(f"  samples={row.get('samples')} last_state={row.get('last_state')} "
+                      f"stage={row.get('startup_stage')!r}", flush=True)
+                glog = args.out / f"{i+1:02d}-{case}{'-'+fault if fault else ''}" / "run.log"
+                if glog.exists():
+                    for gl in glog.read_text(errors="replace").splitlines()[-15:]:
+                        print(f"  guest: {gl}", flush=True)
             failed |= row["result"] != expected
     return int(failed)
 

@@ -3,7 +3,7 @@
 #ifdef _WIN32
 extern void Misc_ForceYield();
 #endif
-#if !defined(__x86_64__) || defined(USE_BYTECODE)
+#if !defined(__x86_64__)
 extern int64_t Bt(void *ptr, int64_t);
 extern int64_t Btc(void *ptr, int64_t);
 extern int64_t Btr(void *ptr, int64_t);
@@ -70,7 +70,8 @@ extern int64_t TempleOS_CallVaArgs(void (*fptr)(void), int64_t argc,
 
 #if defined(__EMSCRIPTEN__)
 int64_t FFI_CALL_TOS_0_FEW_INSTS(void *fptr, int64_t iterations);
-#  define PAUSE ;
+void AiwnWasmPause(void);
+#  define PAUSE AiwnWasmPause()
 #elif defined(_M_ARM64) || defined(__aarch64__)
 #  define PAUSE asm("yield ");
 #elif defined(__x86_64__)

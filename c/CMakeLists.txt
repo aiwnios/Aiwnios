@@ -148,7 +148,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
 # AIWN: selectable code generator.  The cache option is declared in the root
 # CMakeLists so the BSD restriction can be checked before any target exists;
 # this just validates the value and reports it.  MIR is the default; CRANELIFT
-# builds the original Rust backend for A/B comparison on Linux/Windows only.
+# is supported on every platform except OpenBSD/NetBSD W^X.
 if (NOT AIWN_BACKEND_UPPER STREQUAL "MIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR "AIWN_BACKEND must be MIR or CRANELIFT, got '${AIWN_BACKEND}'")
 endif ()
@@ -173,18 +173,9 @@ target_include_directories(backend_c PRIVATE
 set_target_properties(backend_c PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS ON)
-if (AIWN_WASM OR APPLE)
-  # Clang cannot accept the MIR sources' implicit pointer conversions in C++.
-  # Use the C-native HTAB mid-end; the separate Abseil bridge remains C++.
-  set_source_files_properties("${MIR_DIR}/mir.cc" "${MIR_DIR}/mir-gen.cc"
-    PROPERTIES LANGUAGE C COMPILE_OPTIONS "-x;c")
-  target_compile_definitions(backend_c PRIVATE AIWN_MIR_C_ONLY=1)
-endif ()
 if (APPLE AND ARCH STREQUAL "arm64")
   target_compile_definitions(backend_c PRIVATE AIWN_MIR_APPLE_JIT=1)
 endif ()
-# AIWN: the vendored MIR sources are C translated to C++; -fpermissive keeps
-# the many implicit void* conversions legal while the C API stays unchanged.
 if (AIWN_WASM_HCRT)
   target_compile_definitions(backend_c PRIVATE AIWN_WASM_HCRT=1
     AIWN_MIR_WASM_EMIT=1 AIWN_MIR_WASM_NATIVE_JIT=1)
@@ -193,7 +184,7 @@ target_compile_options(backend_c PRIVATE
   -fno-exceptions -fno-stack-protector -Wno-unused-parameter
   $<$<C_COMPILER_ID:GNU>:-Wno-psabi>
   $<$<CXX_COMPILER_ID:GNU>:-Wno-psabi>
-  $<$<COMPILE_LANGUAGE:CXX>:-fpermissive>
+  $<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>
   $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 
 # AIWN: Abseil headers/link closure for the direct flat_hash containers used
@@ -252,6 +243,16 @@ if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM AND NOT APPLE)
 endif ()
 
 target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
+if (WIN32)
+  # Ubuntu's MinGW-w64 uses winpthreads for Abseil's thread_identity.cc.
+  # Attaching pthread to absl_base guarantees -lpthread appears after
+  # libabsl_base.a in CMake's transitive static archive link order.
+  if (TARGET absl_base)
+    target_link_libraries(absl_base PUBLIC pthread)
+  else ()
+    target_link_libraries(aiwnios PRIVATE pthread)
+  endif ()
+endif ()
 
 else ()
 # AIWN: Cranelift backend (native x86_64/arm64/riscv64, native WASM HCRT emitter,
@@ -280,6 +281,9 @@ if (ARCH STREQUAL "x86_64")
 elseif (ARCH STREQUAL "arm64")
   # Any C compiled by cc inside the crate must keep x28 free for HolyC TLS.
   string(APPEND CRANELIFT_CFLAGS " -ffixed-x28")
+endif ()
+if (CMAKE_C_COMPILER_TARGET)
+  string(APPEND CRANELIFT_CFLAGS " --target=${CMAKE_C_COMPILER_TARGET}")
 endif ()
 set(CRANELIFT_CARGO_ENV "CC=${CMAKE_C_COMPILER}" "CFLAGS=${CRANELIFT_CFLAGS}")
 if (AIWN_WASM)
@@ -328,6 +332,7 @@ add_custom_command(
           "${CRANELIFT_DIR}/cbindgen.toml"
           "${CMAKE_CURRENT_SOURCE_DIR}/../rust-toolchain.toml"
           "${CRANELIFT_DIR}/src/lib.rs"
+          "${CRANELIFT_DIR}/src/arch.rs"
           "${CRANELIFT_DIR}/src/hash.rs"
           "${CRANELIFT_DIR}/src/inline.rs"
           "${CRANELIFT_DIR}/src/wasm_export.rs"

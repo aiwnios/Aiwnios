@@ -53,6 +53,13 @@ int default_mem_protect (void *addr, size_t len, MIR_mem_protect_t prot,
      unnecessary and would only slow the JIT down. */
 #if !defined(__APPLE__) || !defined(__aarch64__)
   return 0;
+#elif defined(AIWN_MIR_APPLE_JIT)
+  /* AIWN: SetWriteNP() in c/platform/mem_posix.inc caches the thread's JIT
+     write-protect mode and wraps compile_impl/_MIR_set_code.  Calling
+     pthread_jit_write_protect_np() directly here would desync that cache and
+     lock MAP_JIT mid-compile.  Only flush the icache on PROT_READ. */
+  if (native_prot & PROT_READ) sys_icache_invalidate (addr, len);
+  return 0;
 #else
   if ((native_prot & PROT_WRITE) && pthread_jit_write_protect_supported_np ())
     pthread_jit_write_protect_np (FALSE);

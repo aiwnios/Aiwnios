@@ -3,8 +3,8 @@
  * This is a from-scratch implementation of the design described in
  * https://cfallin.org/blog/2026/04/09/aegraph/ and the vendored Cranelift
  * sources (egraph/{mod,elaborate,cost}.rs, scoped_hash_map.rs,
- * alias_analysis.rs, opts/*.isle, opts/div_const.rs).  It runs after SSA
- * construction and before GVN in mir-gen.cc.
+ * alias_analysis.rs, opts/isle, opts/div_const.rs).  It runs after SSA
+ * construction in mir-gen.cc.
  *
  * Pipeline (same shape as Cranelift's mid-end):
  *   1. alias/memory pass on the side-effect skeleton (store-to-load
@@ -1143,6 +1143,8 @@ static eg_elab_el_t eg_elaborate (eg_ctx_t *c, int id, bb_insn_t before, bb_t cu
 typedef struct {
   MIR_reg_t base, index;
   MIR_disp_t disp;
+  MIR_scale_t scale;
+  MIR_type_t type;
   MIR_alias_t alias, nonalias;
   MIR_reg_t val;
   bb_insn_t val_insn;
@@ -1172,33 +1174,60 @@ static void eg_alias_pass (eg_ctx_t *c) {
       for (int i = 0; i < nrec; i++) {
         eg_mem_rec_t *r = &recs[i];
         if (r->valid && r->base == mem->u.var_mem.base && r->index == mem->u.var_mem.index
-            && r->disp == mem->u.var_mem.disp && r->alias == mem->u.var_mem.alias
+            && r->scale == mem->u.var_mem.scale && r->disp == mem->u.var_mem.disp
+            && r->type == mem->u.var_mem.type && r->alias == mem->u.var_mem.alias
             && r->nonalias == mem->u.var_mem.nonalias) { found = i; break; }
       }
       if (store_p) {
+        /* Any store may alias other tracked memory locations unless proven disjoint. */
+        for (int i = 0; i < nrec; i++) {
+          if (i == found || !recs[i].valid) continue;
+          if (recs[i].base == mem->u.var_mem.base && recs[i].index == mem->u.var_mem.index
+              && recs[i].scale == mem->u.var_mem.scale) {
+            int64_t a0 = recs[i].disp, a1 = a0 + 8;
+            int64_t b0 = mem->u.var_mem.disp, b1 = b0 + 8;
+            if (a1 <= b0 || b1 <= a0) continue;
+          }
+          recs[i].valid = 0;
+        }
+        int plain_store = (insn->code == MIR_MOV || insn->code == MIR_FMOV
+                           || insn->code == MIR_DMOV || insn->code == MIR_LDMOV)
+                          && (mem->u.var_mem.type == MIR_T_I64 || mem->u.var_mem.type == MIR_T_U64
+                              || mem->u.var_mem.type == MIR_T_P || mem->u.var_mem.type == MIR_T_F
+                              || mem->u.var_mem.type == MIR_T_D || mem->u.var_mem.type == MIR_T_LD);
+        if (!plain_store) {
+          if (found >= 0) recs[found].valid = 0;
+          continue;
+        }
         if (found < 0 && nrec < 64) found = nrec++;
         if (found >= 0) {
           eg_mem_rec_t *r = &recs[found];
           r->base = mem->u.var_mem.base; r->index = mem->u.var_mem.index;
-          r->disp = mem->u.var_mem.disp; r->alias = mem->u.var_mem.alias;
-          r->nonalias = mem->u.var_mem.nonalias;
+          r->scale = mem->u.var_mem.scale; r->disp = mem->u.var_mem.disp;
+          r->type = mem->u.var_mem.type;
+          r->alias = mem->u.var_mem.alias; r->nonalias = mem->u.var_mem.nonalias;
           r->val = MIR_NON_VAR;
           r->val_insn = NULL;
+          r->val_op = MIR_op_t {};
           int def_p = 0;
           MIR_insn_op_mode (c->ctx, insn, 1, &def_p);
           if (!def_p && insn->nops > 1 && insn->ops[1].mode == MIR_OP_VAR) {
             r->val = insn->ops[1].u.var;
             r->val_insn = r->val > MAX_HARD_REG && r->val < (MIR_reg_t) c->nregs
                               ? c->reg2def[r->val] : NULL;
-          }
-          if (insn->nops > 1 && insn->ops[1].mode != MIR_OP_VAR) {
+            r->val_op = insn->ops[1];
+          } else if (insn->nops > 1 && insn->ops[1].mode != MIR_OP_VAR
+                     && insn->ops[1].mode != MIR_OP_VAR_MEM && insn->ops[1].mode != MIR_OP_MEM) {
             r->val_insn = bi;
             r->val_op = insn->ops[1];
           }
           r->valid = 1;
           eg_stats.stores_tracked++;
         }
-      } else if (found >= 0 && (recs[found].val != MIR_NON_VAR || recs[found].val_insn != NULL)) {
+      } else if (found >= 0
+                 && (insn->code == MIR_MOV || insn->code == MIR_FMOV
+                     || insn->code == MIR_DMOV || insn->code == MIR_LDMOV)
+                 && (recs[found].val != MIR_NON_VAR || recs[found].val_insn != NULL)) {
         eg_mem_rec_t *r = &recs[found];
         MIR_type_t t = (insn->ops[0].mode == MIR_OP_VAR && insn->ops[0].u.var > MAX_HARD_REG)
                            ? eg_type_of (c, insn->ops[0].u.var)
@@ -1207,7 +1236,7 @@ static void eg_alias_pass (eg_ctx_t *c) {
                              : t == MIR_T_LD ? MIR_LDMOV : MIR_MOV;
         unsigned old_nops = insn->nops;
         MIR_op_t dst = insn->ops[0];
-        MIR_op_t src = r->val_insn != NULL ? r->val_op : eg_var_op (c, r->val);
+        MIR_op_t src = r->val != MIR_NON_VAR ? eg_var_op (c, r->val) : r->val_op;
         eg_rewire_input (c, bi, 1, src, r->val_insn, eg_def_op (c, r->val));
         insn->code = mv;
         insn->nops = 2;

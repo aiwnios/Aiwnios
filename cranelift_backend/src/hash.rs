@@ -73,7 +73,7 @@ struct Ent {
 //   bit 0 set            -> `ptr & !1` is a `Box<Vec<Ent>>` (only for names
 //                           with >1 entry; max 11 measured on a bootstrap).
 struct Entries {
-    ptr: usize,
+    ptr: *mut c_void,
     typ: u32,
 }
 
@@ -81,32 +81,44 @@ impl Entries {
     #[inline]
     fn one(h: *mut CHash, typ: u32) -> Self {
         Entries {
-            ptr: h as usize,
+            ptr: h.cast::<c_void>(),
             typ,
         }
     }
 
     #[inline]
     fn is_many(&self) -> bool {
-        self.ptr & 1 != 0
+        self.ptr.addr() & 1 != 0
+    }
+
+    #[inline]
+    fn one_ptr(&self) -> *mut CHash {
+        self.ptr.cast::<CHash>()
+    }
+
+    #[inline]
+    fn many_ptr(&self) -> *mut Vec<Ent> {
+        self.ptr.map_addr(|a| a & !1).cast::<Vec<Ent>>()
     }
 
     #[inline]
     fn push(&mut self, h: *mut CHash, typ: u32) {
         if self.is_many() {
             unsafe {
-                (&mut *((self.ptr & !1) as *mut Vec<Ent>)).push(Ent { h, typ });
+                (*self.many_ptr()).push(Ent { h, typ });
             }
         } else {
             // First duplicate: promote the inline entry to a heap Vec.
             let v = vec![
                 Ent {
-                    h: self.ptr as *mut CHash,
+                    h: self.one_ptr(),
                     typ: self.typ,
                 },
                 Ent { h, typ },
             ];
-            self.ptr = Box::into_raw(Box::new(v)) as usize | 1;
+            self.ptr = Box::into_raw(Box::new(v))
+                .cast::<c_void>()
+                .map_addr(|a| a | 1);
         }
     }
 
@@ -115,7 +127,7 @@ impl Entries {
     #[inline]
     fn find(&self, mask: u32, n: &mut i64) -> Option<*mut CHash> {
         if self.is_many() {
-            let v = unsafe { &*((self.ptr & !1) as *const Vec<Ent>) };
+            let v = unsafe { &*self.many_ptr() };
             for e in v.iter().rev() {
                 if e.typ & mask != 0 {
                     *n -= 1;
@@ -127,7 +139,7 @@ impl Entries {
         } else if self.typ & mask != 0 {
             *n -= 1;
             if *n == 0 {
-                return Some(self.ptr as *mut CHash);
+                return Some(self.one_ptr());
             }
         }
         None
@@ -136,11 +148,21 @@ impl Entries {
     // Drop the entry with this `CHash*`; report whether the name is now empty.
     fn remove(&mut self, h: *mut CHash) -> bool {
         if self.is_many() {
-            let v = unsafe { &mut *((self.ptr & !1) as *mut Vec<Ent>) };
+            let v = unsafe { &mut *self.many_ptr() };
             v.retain(|e| e.h != h);
             v.is_empty()
         } else {
-            self.ptr as *mut CHash == h
+            self.one_ptr() == h
+        }
+    }
+}
+
+impl Drop for Entries {
+    fn drop(&mut self) {
+        if self.is_many() {
+            unsafe {
+                drop(Box::from_raw(self.many_ptr()));
+            }
         }
     }
 }
@@ -149,6 +171,7 @@ impl Entries {
 pub struct CHashTable {
     map: HashMap<Box<[u8]>, Entries, FxBuildHasher>,
     parent: *mut CHashTable,
+    epoch: u64,
 }
 
 #[inline]
@@ -169,7 +192,16 @@ pub extern "C" fn HashTableNew() -> *mut CHashTable {
     Box::into_raw(Box::new(CHashTable {
         map: HashMap::with_hasher(FxBuildHasher),
         parent: std::ptr::null_mut(),
+        epoch: 1,
     }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn HashTableGen(table: *mut CHashTable) -> u64 {
+    if table.is_null() {
+        return 0;
+    }
+    unsafe { (*table).epoch }
 }
 
 #[unsafe(no_mangle)]
@@ -197,6 +229,7 @@ pub extern "C" fn HashAdd(h: *mut CHash, table: *mut CHashTable) {
                 e.insert(Entries::one(h, typ));
             }
         }
+        t.epoch = t.epoch.wrapping_add(1);
     }
 }
 
@@ -217,6 +250,7 @@ pub extern "C" fn HashRemove(h: *mut CHash, table: *mut CHashTable) {
         if empty {
             t.map.remove(key);
         }
+        t.epoch = t.epoch.wrapping_add(1);
     }
 }
 
@@ -277,7 +311,7 @@ pub extern "C" fn HashSingleTableFind(
     unsafe {
         let t = &*table;
         let mut n = inst;
-        find_in_table(t, as_bytes(s), typ as u32, &mut n).unwrap_or(std::ptr::null_mut())
+        find_in_table(t, as_bytes(s), typ as u32, &mut n).unwrap_or_default()
     }
 }
 
@@ -298,12 +332,12 @@ pub extern "C" fn HashTableForEach(table: *mut CHashTable, cb: HashIterCB, ud: *
         let t = &*table;
         for e in t.map.values() {
             if e.is_many() {
-                let v = &*((e.ptr & !1) as *const Vec<Ent>);
+                let v = &*e.many_ptr();
                 for ent in v.iter().rev() {
                     cb(ent.h, ud);
                 }
             } else {
-                cb(e.ptr as *mut CHash, ud);
+                cb(e.one_ptr(), ud);
             }
         }
     }
@@ -316,14 +350,142 @@ pub extern "C" fn HashTableForEach(table: *mut CHashTable, cb: HashIterCB, ud: *
 // measurably slows down the whole binary.
 #[cfg(test)]
 mod bench {
-    use super::{CHash, HashAdd, HashFind, HashTableNew};
-    use std::ffi::CString;
+    use super::{
+        CHash, HashAdd, HashFind, HashRemove, HashSingleTableFind, HashTableChain,
+        HashTableForEach, HashTableGen, HashTableNew,
+    };
+    use std::ffi::{CString, c_void};
     use std::os::raw::c_char;
     use std::time::Instant;
 
     #[test]
+    fn hash_crud_shadow_chain_iter() {
+        let parent = HashTableNew();
+        let child = HashTableNew();
+        HashTableChain(child, parent);
+
+        let sym_a = CString::new("alpha").unwrap();
+        let sym_b = CString::new("beta").unwrap();
+        let sym_a_ptr = sym_a.as_ptr() as *mut c_char;
+        let sym_b_ptr = sym_b.as_ptr() as *mut c_char;
+
+        let mut p1 = Box::new(CHash {
+            str: sym_a_ptr,
+            typ: 0x4,
+            use_cnt: 0,
+        });
+        let mut c1 = Box::new(CHash {
+            str: sym_a_ptr,
+            typ: 0x4,
+            use_cnt: 0,
+        });
+        let mut c2 = Box::new(CHash {
+            str: sym_a_ptr,
+            typ: 0x10,
+            use_cnt: 0,
+        });
+        let mut c3 = Box::new(CHash {
+            str: sym_b_ptr,
+            typ: 0x4,
+            use_cnt: 0,
+        });
+
+        let p1_ptr: *mut CHash = &mut *p1;
+        let c1_ptr: *mut CHash = &mut *c1;
+        let c2_ptr: *mut CHash = &mut *c2;
+        let c3_ptr: *mut CHash = &mut *c3;
+
+        HashAdd(p1_ptr, parent);
+        HashAdd(c1_ptr, child);
+        HashAdd(c2_ptr, child); // triggers Entries::many (Vec<Ent>)
+        HashAdd(c3_ptr, child);
+
+        // Newest-first lookup across type masks and parent chain.
+        assert_eq!(HashFind(sym_a_ptr, child, 0x10, 1), c2_ptr);
+        assert_eq!(HashFind(sym_a_ptr, child, 0x4, 1), c1_ptr);
+        assert_eq!(HashFind(sym_a_ptr, child, 0x4, 2), p1_ptr);
+        assert!(HashSingleTableFind(sym_a_ptr, child, 0x4, 2).is_null());
+
+        // Iterate child table and verify all 3 entries are visited.
+        extern "C" fn count_cb(_h: *mut CHash, ud: *mut c_void) {
+            unsafe {
+                *(ud as *mut usize) += 1;
+            }
+        }
+        let mut visited = 0usize;
+        HashTableForEach(child, count_cb, (&mut visited as *mut usize).cast());
+        assert_eq!(visited, 3);
+
+        // Remove shadowed entries back down to empty.
+        HashRemove(c2_ptr, child);
+        assert!(HashFind(sym_a_ptr, child, 0x10, 1).is_null());
+        HashRemove(c1_ptr, child);
+        assert_eq!(HashFind(sym_a_ptr, child, 0x4, 1), p1_ptr);
+        HashRemove(c3_ptr, child);
+        assert!(HashFind(sym_b_ptr, child, 0x4, 1).is_null());
+
+        unsafe {
+            drop(Box::from_raw(child));
+            drop(Box::from_raw(parent));
+        }
+    }
+
+    #[test]
+    fn hash_null_safety_and_middle_remove() {
+        extern "C" fn noop_cb(_h: *mut CHash, _ud: *mut c_void) {}
+        HashTableChain(std::ptr::null_mut(), std::ptr::null_mut());
+        HashAdd(std::ptr::null_mut(), std::ptr::null_mut());
+        HashRemove(std::ptr::null_mut(), std::ptr::null_mut());
+        assert!(HashFind(std::ptr::null_mut(), std::ptr::null_mut(), 0x4, 1).is_null());
+        assert!(HashSingleTableFind(std::ptr::null_mut(), std::ptr::null_mut(), 0x4, 1).is_null());
+        HashTableForEach(std::ptr::null_mut(), noop_cb, std::ptr::null_mut());
+        assert_eq!(HashTableGen(std::ptr::null_mut()), 0);
+
+        // Shadow 3 entries under the same name, remove middle, then first, then last.
+        let t = HashTableNew();
+        let g0 = HashTableGen(t);
+        assert!(g0 >= 1);
+        let sym = CString::new("dup").unwrap();
+        let sym_ptr = sym.as_ptr() as *mut c_char;
+        let mut h1 = Box::new(CHash { str: sym_ptr, typ: 0x4, use_cnt: 0 });
+        let mut h2 = Box::new(CHash { str: sym_ptr, typ: 0x4, use_cnt: 0 });
+        let mut h3 = Box::new(CHash { str: sym_ptr, typ: 0x4, use_cnt: 0 });
+        let (p1, p2, p3): (*mut CHash, *mut CHash, *mut CHash) = (&mut *h1, &mut *h2, &mut *h3);
+        HashAdd(p1, t);
+        HashAdd(p2, t);
+        HashAdd(p3, t);
+
+        assert_eq!(HashFind(sym_ptr, t, 0x4, 1), p3);
+        assert_eq!(HashFind(sym_ptr, t, 0x4, 2), p2);
+        assert_eq!(HashFind(sym_ptr, t, 0x4, 3), p1);
+
+        HashRemove(p2, t);
+        assert_eq!(HashFind(sym_ptr, t, 0x4, 1), p3);
+        assert_eq!(HashFind(sym_ptr, t, 0x4, 2), p1);
+        assert!(HashFind(sym_ptr, t, 0x4, 3).is_null());
+
+        HashRemove(p1, t);
+        HashRemove(p3, t);
+        assert!(HashFind(sym_ptr, t, 0x4, 1).is_null());
+
+        unsafe {
+            drop(Box::from_raw(t));
+        }
+    }
+
+    #[test]
     fn lookup_bench() {
+        #[cfg(miri)]
+        const NAMES: usize = 32;
+        #[cfg(not(miri))]
         const NAMES: usize = 6113; // same order of magnitude as a bootstrap
+        #[cfg(miri)]
+        const WARM: usize = 64;
+        #[cfg(not(miri))]
+        const WARM: usize = 100_000;
+        #[cfg(miri)]
+        const LOOKUPS: usize = 128;
+        #[cfg(not(miri))]
         const LOOKUPS: usize = 5_000_000;
 
         let names: Vec<CString> = (0..NAMES)
@@ -342,7 +504,7 @@ mod bench {
         }
 
         // Warm caches and branch predictors.
-        for k in 0..100_000 {
+        for k in 0..WARM {
             let idx = k % NAMES;
             let found = !HashFind(names[idx].as_ptr() as *mut c_char, table, 0x4, 1).is_null();
             assert_eq!(found, idx & 1 == 0);
@@ -366,5 +528,8 @@ mod bench {
         );
         let expected = (0..LOOKUPS).filter(|k| (k % NAMES) & 1 == 0).count();
         assert_eq!(found, expected);
+        unsafe {
+            drop(Box::from_raw(table));
+        }
     }
 }

@@ -306,6 +306,54 @@ impl Context {
                     data[at..at + 4].copy_from_slice(&hi_word.to_le_bytes());
                     data[at + 4..at + 8].copy_from_slice(&lo_word.to_le_bytes());
                 }
+                Reloc::Arm64Call => {
+                    if at + 4 > data.len() {
+                        return Err(String::from("finalize_relocs: Arm64Call out of bounds"));
+                    }
+                    let delta = s + a - p;
+                    let word = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                    let patched = (word & 0xfc00_0000) | (((delta >> 2) as u32) & 0x03ff_ffff);
+                    data[at..at + 4].copy_from_slice(&patched.to_le_bytes());
+                }
+                Reloc::Aarch64AdrPrelPgHi21 => {
+                    if at + 4 > data.len() {
+                        return Err(String::from("finalize_relocs: Aarch64AdrPrelPgHi21 out of bounds"));
+                    }
+                    let delta = s + a - p;
+                    let word = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                    let patched = if (-0x10_0000..0x10_0000).contains(&delta) {
+                        // Rewrite ADRP to purely PC-relative ADR so AOT code blobs
+                        // remain position-independent at any 4-byte alignment
+                        // (HCRT2.BIN copies blobs to arbitrary non-page-aligned offsets).
+                        let immlo = (delta as u32) & 0x3;
+                        let immhi = ((delta as u32) >> 2) & 0x7_ffff;
+                        0x1000_0000 | (immlo << 29) | (immhi << 5) | (word & 0x1f)
+                    } else {
+                        let page_s = ((s + a) as u64) & !0xfff;
+                        let page_p = (p as u64) & !0xfff;
+                        let delta_pages = (page_s.wrapping_sub(page_p) as i64) >> 12;
+                        let immlo = (delta_pages as u32) & 0x3;
+                        let immhi = ((delta_pages as u32) >> 2) & 0x7_ffff;
+                        (word & 0x9f00_001f) | (immlo << 29) | (immhi << 5)
+                    };
+                    data[at..at + 4].copy_from_slice(&patched.to_le_bytes());
+                }
+                Reloc::Aarch64AddAbsLo12Nc => {
+                    if at + 4 > data.len() {
+                        return Err(String::from("finalize_relocs: Aarch64AddAbsLo12Nc out of bounds"));
+                    }
+                    let prev_is_adr = at >= 4
+                        && (u32::from_le_bytes(data[at - 4..at].try_into().unwrap()) & 0x9f00_0000)
+                            == 0x1000_0000;
+                    let patched = if prev_is_adr {
+                        0xd503_201f // nop (ADR already materialized the exact PC-relative address)
+                    } else {
+                        let lo12 = ((s + a) as u32) & 0xfff;
+                        let word = u32::from_le_bytes(data[at..at + 4].try_into().unwrap());
+                        (word & 0xffc0_03ff) | (lo12 << 10)
+                    };
+                    data[at..at + 4].copy_from_slice(&patched.to_le_bytes());
+                }
                 other => return Err(alloc::format!("finalize_relocs: unsupported kind {:?}", other)),
             }
         }

@@ -26,7 +26,7 @@ READ_GUEST = """path => {
     try { return Module.FS.readFile(path, {encoding: 'utf8'}); }
     catch (_) { return ''; }
 }"""
-DEFAULT_CASES = ("boot", "standard", "recolored", "talons", "disk")
+DEFAULT_CASES = ("boot", "standard", "recolored", "talons", "varoom", "disk")
 CASES = (*DEFAULT_CASES, "clipboard")
 
 TRACK_WEBGL = """() => {
@@ -62,8 +62,12 @@ def read(page, path):
 
 def queue(page, source, timeout):
     page.wait_for_function(
-        """src => !document.querySelector('#btn-export-disk').disabled &&
-                  typeof Module?.ccall === 'function' && Module.ccall('AiwnWasmRunText', 'number', ['string'], [src])""",
+        """src => {
+            if (document.querySelector('#btn-export-disk').disabled) return 0;
+            if (typeof Module?.ccall !== 'function') return 0;
+            try { return Module.ccall('AiwnWasmRunText', 'number', ['string'], [src]); }
+            catch (_) { return 0; }
+        }""",
         arg=source, timeout=timeout, polling=100,
     )
 
@@ -83,7 +87,7 @@ def screenshot(page, filename, timeout):
         return image.convert("RGB").tobytes()
 
 
-def raster(page, folder, recolor, timeout):
+def raster(page, folder, recolor, timeout, browser_name="chromium"):
     mount(page, "/Workload.HC", (HERE / "raster.HC").read_bytes())
     queue(page, "#define WORKLOAD_WASM\n"
           + ("#define WORKLOAD_RECOLOR\n" if recolor else "")
@@ -92,11 +96,15 @@ def raster(page, folder, recolor, timeout):
     until(page, timeout, lambda: read(page, path) == "yes", path)
     want = expected(recolor)
     got = b""
+    # Firefox's software WebGL compositor can round premultiplied channels by up to 2 LSB (e.g. 0xAA -> 0xA9).
+    tol = 2 if browser_name == "firefox" else 0
 
     def matches():
         nonlocal got
         got = screenshot(page, None, timeout)
-        return got == want
+        if tol == 0:
+            return got == want
+        return len(got) == len(want) and all(abs(a - b) <= tol for a, b in zip(got, want))
 
     try:
         until(page, timeout, matches, "exact rendered RGB frame")
@@ -106,7 +114,8 @@ def raster(page, folder, recolor, timeout):
             save_ppm(folder / "actual.ppm", got)
             raise RuntimeError(str(compare(got, want))) from err
         raise
-    return {**summarize(got), "different_pixels": 0}
+    diff = 0 if got == want else sum(1 for i in range(0, len(want), 3) if got[i:i+3] != want[i:i+3])
+    return {**summarize(got), "different_pixels": diff, "max_channel_tol": tol}
 
 
 def talons(page, folder, timeout):
@@ -303,6 +312,26 @@ def clipboard(page, helper, timeout):
 
 
 
+def varoom(page, folder, timeout):
+    queue(page, '#include "Demo/Games/Varoom.HC";', timeout)
+
+    def rendered():
+        rgb = screenshot(page, None, timeout)
+        colors = len({rgb[i:i+3] for i in range(0, len(rgb), 21)})
+        return (rgb, colors) if colors >= 8 else None
+
+    first, colors = until(page, timeout, rendered, "Varoom first frame")
+    screenshot(page, folder / "varoom-before.png", timeout)
+
+    def animated():
+        rgb = screenshot(page, None, timeout)
+        return rgb if rgb != first else None
+
+    after = until(page, timeout, animated, "Varoom animated frame")
+    screenshot(page, folder / "varoom.png", timeout)
+    return {**summarize(after), "unique_colors": colors, "animated": True}
+
+
 def run_case(browser, args, case, folder):
     context = browser.new_context(viewport={"width": 1000, "height": 780}, device_scale_factor=1)
     context.add_init_script(f"({TRACK_WEBGL})();")
@@ -321,13 +350,15 @@ def run_case(browser, args, case, folder):
         queue(page, 'FileWrite("BrowserReady","ok",2);', args.timeout)
         until(page, args.timeout, lambda: read(page, "/BrowserReady") == "ok", "HolyC ready marker")
         if case in ("standard", "recolored"):
-            result = raster(page, folder, case == "recolored", args.timeout)
+            result = raster(page, folder, case == "recolored", args.timeout, args.browser)
         elif case == "disk":
             result = disk(page, folder, args.timeout)
         elif case == "clipboard":
             result = clipboard(page, args.clipboard_helper, args.timeout)
         elif case == "talons":
             result = talons(page, folder, args.timeout)
+        elif case == "varoom":
+            result = varoom(page, folder, args.timeout)
         else:
             queue(page, 'FileWrite("BrowserKeysReady","ok",2);'
                   'if(GetKey==97) FileWrite("BrowserKeys","ok",2);', args.timeout)
@@ -349,6 +380,10 @@ def run_case(browser, args, case, folder):
         return {"status": "pass", "webgl_draws": draws, **features, **result}
     finally:
         (folder / "console.json").write_text(json.dumps({"page_errors": errors, "console": console}, indent=2))
+        try:
+            page.goto("about:blank", timeout=5000)
+        except Error:
+            pass
         context.close()
 
 

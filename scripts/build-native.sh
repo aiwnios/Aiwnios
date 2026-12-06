@@ -1,31 +1,37 @@
 #!/usr/bin/env bash
-# Build the native Aiwnios MIR binary out-of-tree in build-native/.
+# Build the native Aiwnios binary out-of-tree in build-native/.
 #
 # Usage:
-#   scripts/build-native.sh [--bootstrap] [--build-dir DIR]
+#   scripts/build-native.sh [--backend MIR|CRANELIFT] [--bootstrap] [--build-dir DIR]
 #
 # Options:
+#   --backend NAME    Code generator backend: MIR (default) or CRANELIFT.
 #   --bootstrap       Also run `./aiwnios -db` in a clean staging dir to verify
-#                     and emit build-native/HCRT2.BIN and HCRT2.DBG.Z.
+#                     and emit <build-dir>/HCRT2.BIN and HCRT2.DBG.Z.
 #   --build-dir DIR   Override the build directory (default: build-native).
 #
 # Environment:
+#   AIWN_BACKEND      Default backend when --backend is not passed (default: MIR).
 #   AIWN_BUILD_JOBS   Parallel build jobs (default: nproc).
 #   AIWN_BUILD_TYPE   CMake build type (default: Release).
+#   AIWN_CMAKE_ARGS   Extra arguments forwarded to cmake configure.
+#   AIWN_BOOTSTRAP_BACKTRACE  On an abort, retry under LLDB and log the backtrace.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BUILD_DIR="$ROOT/build-native"
+BACKEND=${AIWN_BACKEND:-MIR}
+BUILD_DIR=""
 DO_BOOTSTRAP=0
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -35,27 +41,78 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
+if [[ "$BACKEND" != "MIR" && "$BACKEND" != "CRANELIFT" ]]; then
+  echo "Invalid backend: $BACKEND (expected MIR or CRANELIFT)" >&2
+  exit 1
+fi
+if [[ -z "$BUILD_DIR" ]]; then
+  if [[ "$BACKEND" == "MIR" ]]; then
+    BUILD_DIR="$ROOT/build-native"
+  else
+    BUILD_DIR="$ROOT/build-native-cranelift"
+  fi
+fi
+
 mkdir -p "$BUILD_DIR"
 BUILD_DIR=$(cd "$BUILD_DIR" && pwd)
 
+EXTRA_ARGS=()
+if [[ -n "${AIWN_CMAKE_ARGS:-}" ]]; then
+  # shellcheck disable=SC2206
+  EXTRA_ARGS=(${AIWN_CMAKE_ARGS})
+fi
+
 cmake -S "$ROOT" -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
-  -DAIWN_BACKEND=MIR \
+  -DAIWN_BACKEND="$BACKEND" \
   -DAIWN_SKIP_BOOTSTRAP=ON \
-  -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$BUILD_DIR"
+  -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$BUILD_DIR" \
+  "${EXTRA_ARGS[@]}"
 
 cmake --build "$BUILD_DIR" --target aiwnios --parallel "$JOBS"
-echo "Built native binary: $BUILD_DIR/aiwnios"
+BIN="$BUILD_DIR/aiwnios"
+if [[ -x "$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios" ]]; then
+  BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
+fi
+echo "Built native binary ($BACKEND): $BIN"
+
+TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+run_with_timeout() {
+  local secs=$1
+  shift
+  if [[ -n "$TIMEOUT_BIN" ]]; then
+    "$TIMEOUT_BIN" "$secs" "$@"
+  else
+    "$@"
+  fi
+}
 
 if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
   staging=$(mktemp -d "$BUILD_DIR/bootstrap.XXXXXX")
   trap 'rm -rf -- "$staging"' EXIT
   cp -R "$ROOT/Src" "$staging/Src"
-  (cd "$staging" && timeout 30s "$BUILD_DIR/aiwnios" -db) > "$BUILD_DIR/bootstrap.log" 2>&1 || {
+  status=0
+  (cd "$staging" && run_with_timeout 60s "$BIN" -db) > "$BUILD_DIR/bootstrap.log" 2>&1 || status=$?
+  if ((status != 0)); then
     tail -n 30 "$BUILD_DIR/bootstrap.log" >&2
-    exit 1
-  }
+    if [[ "${AIWN_BOOTSTRAP_BACKTRACE:-0}" == 1 && "$status" == 134 ]] && command -v lldb >/dev/null; then
+      # Preserve the original failure. Rerun once in a fresh staging directory
+      # so a partial HCRT from the first attempt cannot affect the backtrace.
+      debug_stage=$(mktemp -d "$BUILD_DIR/bootstrap-debug.XXXXXX")
+      trap 'rm -rf -- "$staging" "$debug_stage"' EXIT
+      cp -R "$ROOT/Src" "$debug_stage/Src"
+      (cd "$debug_stage" && run_with_timeout 90s lldb --batch \
+        -o 'settings set target.disable-aslr false' -o run \
+        -k 'thread backtrace all' \
+        -k 'frame select 5' -k 'register read' -k 'disassemble -s $pc-96 -e $pc+32' \
+        -k 'frame select 6' -k 'register read' -k 'disassemble -s $pc-236 -e $pc+32' \
+        -- "$BIN" -db) > "$BUILD_DIR/bootstrap-lldb.log" 2>&1 || true
+      tail -n 100 "$BUILD_DIR/bootstrap-lldb.log" >&2
+    fi
+    exit "$status"
+  fi
   grep '^Errs:0 ' "$BUILD_DIR/bootstrap.log"
   cp "$staging/HCRT2.BIN" "$staging/HCRT2.DBG.Z" "$BUILD_DIR/"
-  ls -lh "$BUILD_DIR/aiwnios" "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z"
+  ls -lh "$BIN" "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z"
 fi

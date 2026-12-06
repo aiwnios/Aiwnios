@@ -13,7 +13,6 @@
 #endif
 #include "c/aiwn_arch.h"
 #include "c/aiwn_asm.h"
-#include "c/aiwn_bytecode.h"
 #include "c/aiwn_except.h"
 #include "c/aiwn_fs.h"
 #include "c/aiwn_lexparser.h"
@@ -130,21 +129,20 @@ static void STK_PrintPtr(int64_t *stk) {
 static int64_t STK_DolDocDumpIR(int64_t *stk) {
   int64_t len = 0, ir_cnt, idx;
   CCmpCtrl *cctrl = (CCmpCtrl *)(stk[2]);
+  CCodeCtrl *cc = cctrl->code_ctrl;
   CIRNode *c, **array;
   ir_cnt = 0;
-  for (c = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
-       c != CIR_HEAD_NODE(CIR_CurCC); c = ICFwd(c)) {
+  for (c = CIR_First(cc); c != CIR_HEAD_NODE(cc); c = ICFwd(cc, c)) {
     ir_cnt++;
   }
   array = A_MALLOC(ir_cnt * sizeof(void *), NULL);
   idx = 0;
   // REVERSE polish notation
-  for (c = CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next);
-       c != CIR_HEAD_NODE(CIR_CurCC); c = ICFwd(c)) {
+  for (c = CIR_First(cc); c != CIR_HEAD_NODE(cc); c = ICFwd(cc, c)) {
     array[ir_cnt - ++idx] = c;
   }
   for (idx = 0; idx != ir_cnt; idx++)
-    len = DolDocDumpIR((char *)stk[0], len, array[idx]);
+    len = DolDocDumpIR(cc, (char *)stk[0], len, array[idx]);
   A_FREE(array);
   return len;
 }
@@ -178,6 +176,8 @@ static void FuzzTest1() {
   strcpy(tf, "FUZZ1.HC");
   char buf[BUFSIZ + 64];
   FILE *f = fopen(tf, "w");
+  if (!f)
+    return;
   fprintf(f, "extern U0 PrintI(U8i *,I64i);\n");
   // Do complicated expr to dirty some temp registers
   fprintf(
@@ -258,6 +258,8 @@ static void FuzzTest2() {
   strcpy(tf, "FUZZ2.HC");
   char buf[BUFSIZ + 64];
   FILE *f = fopen(tf, "w");
+  if (!f)
+    return;
   fprintf(f, "extern U0 PrintF(U8i *,F64);\n");
   // Do complicated expr to dirty some temp registers
   fprintf(f, "F64 Fa() {F64 a=50,b=2,c=1; return c+(10*b)+(a*(1+!!c))+b;}\n");
@@ -327,6 +329,8 @@ static void FuzzTest3() {
   strcpy(tf, "FUZZ3.HC");
   char buf[BUFSIZ + 64];
   FILE *f = fopen(tf, "w");
+  if (!f)
+    return;
   fprintf(f, "extern U0 PrintPtr(U8i *,I64i);\n");
   // Do complicated expr to dirty some temp registers
   fprintf(f, "I64i Fa() {I64i a=50,b=2,c=1; return "
@@ -449,6 +453,7 @@ static int64_t STK_60fps(int64_t *stk) {
 _Atomic int64_t aiwn_wasm_clock_us;
 _Atomic int64_t aiwn_wasm_last_yield_us;
 _Atomic uint8_t aiwn_wasm_poll_flag;
+static _Atomic(int64_t *) aiwn_wasm_jiffies_ptr;
 static pthread_once_t aiwn_clock_once = PTHREAD_ONCE_INIT;
 
 static void *aiwn_clock_thread(void *unused) {
@@ -466,6 +471,10 @@ static void *aiwn_clock_thread(void *unused) {
     int64_t elapsed = now - origin;
     atomic_store_explicit(&aiwn_wasm_clock_us, elapsed,
                           memory_order_relaxed);
+    int64_t *jp = atomic_load_explicit(&aiwn_wasm_jiffies_ptr,
+                                       memory_order_acquire);
+    if (jp)
+      __atomic_store_n(jp, elapsed / 1000, __ATOMIC_RELAXED);
     /* Timer-driven break-check epoch: only arm the single-byte JIT loop poll
      * flag if the main thread has gone >=50 ms without yielding.  Normal
      * 30/60 FPS loops never trigger a JSPI event-loop suspension. */
@@ -499,6 +508,13 @@ EMSCRIPTEN_KEEPALIVE void AiwnWasmTouchYield(void) {
   int64_t now = atomic_load_explicit(&aiwn_wasm_clock_us, memory_order_relaxed);
   atomic_store_explicit(&aiwn_wasm_last_yield_us, now, memory_order_relaxed);
   atomic_store_explicit(&aiwn_wasm_poll_flag, 0, memory_order_relaxed);
+  if (!atomic_load_explicit(&aiwn_wasm_jiffies_ptr, memory_order_relaxed)) {
+    void *CL_SymValByName(const char *name);
+    void *v = CL_SymValByName("cnts");
+    if (v)
+      atomic_store_explicit(&aiwn_wasm_jiffies_ptr, (int64_t *)v,
+                            memory_order_release);
+  }
 }
 #endif
 
@@ -1287,11 +1303,7 @@ static void STK___HC_ICSetLine(int64_t *stk) {
 
 
 static int64_t STK_Misc_Caller(int64_t *stk) {
-#ifdef USE_BYTECODE
-  return NULL;
-#else
   return (int64_t)Misc_Caller(stk[0]);
-#endif
 }
 static void STK_VFsSetPwd(int64_t *stk) {
   VFsSetPwd(stk[0]);
@@ -1477,35 +1489,6 @@ static void STK_NetUDPAddrDel(int64_t *stk) {
   NetUDPAddrDel(stk[0]);
 }
 
-#ifdef USE_BYTECODE
-static int64_t STK_BCCompile(int64_t *stk) {
-  return (int64_t)CompileBC((void *)stk[0], (void *)stk[1], (void *)stk[2],
-                            (void *)stk[3]);
-}
-static int64_t STK_BCCtxNew(int64_t *stk) {
-  return (int64_t)ABCStateNew((void *)stk[0], (void *)stk[1], stk[2],
-                              (void *)stk[3]);
-}
-static int64_t STK_BCCtxDel(int64_t *stk) {
-  ABCStateDel((void *)stk);
-  return 0;
-}
-
-static int64_t STK_BCDel(int64_t *stk) {
-  AiwnBCDel((void *)stk);
-  return 0;
-}
-static int64_t STK_BCRun(int64_t *stk) {
-  return ABCRun((void *)stk[0]);
-}
-static int64_t STK_AiwnBCCall(int64_t *stk) {
-  return AiwnBCCall((void *)stk[0]);
-}
-static int64_t STK_AiwnBCCallArgs(int64_t *stk) {
-  return AiwnBCCallArgs((void *)stk[0], stk[0], (void *)stk[1]);
-}
-#endif
-
 static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
   char **ass = VFsDir();
   if (!ass)
@@ -1525,7 +1508,6 @@ int64_t IsCmdLineMode() {
   return arg_bootstrap_bin->count != 0 || arg_cmd_line->count != 0;
 }
 int64_t IsCmdLineMode2() {
-  // On windows im not supporting --tui yet
   if (arg_cmd_line2 == NULL)
     return 0;
   return arg_cmd_line2->count != 0;
@@ -1568,7 +1550,7 @@ static int64_t STK_WriteProtectMemCpy(int64_t *stk) {
   int64_t r = (int64_t)WriteProtectMemCpy(ptr, (char *)stk[1], stk[2]);
 #if defined(__APPLE__)
   sys_icache_invalidate(ptr, stk[2]);
-#elif !defined(USE_BYTECODE)
+#else
   AIWN_CLEAR_CACHE(ptr, (char *)ptr + stk[2]);
 #endif
   return r;
@@ -1608,8 +1590,7 @@ static void BootAiwnios(char *bootstrap_text) {
     // Declarations and preprocessor statements emit no IR at all.  Compiling
     // and running a function that just returns 0 for each of them is pure
     // waste (Cranelift setup dominates the whole bootstrap).
-    if (CIR_AT(CIR_CurCC->ir, CIR_HEAD_NODE(CIR_CurCC)->next) !=
-        CIR_HEAD_NODE(CIR_CurCC)) {
+    if (CIR_First(ccmp->code_ctrl) != CIR_HEAD_NODE(ccmp->code_ctrl)) {
       to_run = Compile(ccmp, NULL, NULL, ccmp->final_hc);
 
       old = SetWriteNP(1);
@@ -1631,17 +1612,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("BoundsCheck", STK_BoundsCheck, 2);
     PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
     PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
-#ifdef USE_BYTECODE
-    PrsAddSymbol("BCCompile", &STK_BCCompile, 4);
-    PrsAddSymbol("BCCtxDel", &STK_BCCtxDel, 1);
-    PrsAddSymbol("BCCtxNew", &STK_BCCtxNew, 4);
-    PrsAddSymbol("BCRun", &STK_BCRun, 1);
-    PrsAddSymbol("BCDel", &STK_BCDel, 1);
-    PrsAddSymbol("MakeContext", AiwnBCMakeContext, 3);
-    PrsAddSymbol("TaskContextSetRIP", AiwnBCTaskContextSetRIP, 2);
-    PrsAddSymbol("TaskContextGetRIP", AiwnBCTaskContextGetRIP, 1);
-    PrsAddSymbol("TaskContextGetRBP", AiwnBCTaskContextGetRBP, 1);
-#elif defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
     PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
     PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);
     PrsAddSymbol("TaskContextGetRBP", AiwnWasmTaskContextGetRBP, 1);
@@ -1774,9 +1745,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("SetFs", STK_SetHolyFs, 1);
     PrsAddSymbol("Fs", STK_GetHolyFs, 0);
     PrsAddSymbol("WriteProtectMemCpy", STK_WriteProtectMemCpy, 3);
-#ifdef USE_BYTECODE
-    PrsAddSymbolNaked("GetRBP", &AiwnBC_FP, 0);
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
     PrsAddSymbolNaked("GetRBP", &AiwnWasmTaskContextGetFP, 0);
 #else
     PrsAddSymbolNaked("GetRBP", &Misc_BP, 0);
@@ -1807,12 +1776,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1);
     // These dudes will expected to return to a location on the stack,SO DONT
     // MUDDY THE STACK WITH ABI "translations"
-#ifdef USE_BYTECODE
-    PrsAddSymbolNaked("AIWNIOS_SetJmp", AiwnBCContextGet, 1);
-    PrsAddSymbolNaked("AIWNIOS_LongJmp", AiwnBCContextSet, 1);
-    PrsAddSymbol("Call", STK_AiwnBCCall, 1);
-    PrsAddSymbol("CallArgs", STK_AiwnBCCallArgs, 3);
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
     /* These two symbols are MIR context opcodes, not host C functions. */
     PrsAddSymbolNaked("AIWNIOS_SetJmp", NULL, 1);
     PrsAddSymbolNaked("AIWNIOS_LongJmp", NULL, 1);
@@ -1998,7 +1962,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     extra = "#define __OpenBSD__";
 #endif
 #if !AIWN_OS_BSD_WX && defined(__linux__) && defined(__x86_64__) &&            \
-    !defined(USE_BYTECODE) && !(defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+    !(defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
     // The C runtime backs allocations with never-unmapped slabs on this
     // target; expose that to HolyC so TaskValidate can skip the validity
     // syscall (on other targets CTask pointers may be unmapped and must be
@@ -2019,13 +1983,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \
   "#include \"Src/FULL_PACKAGE.HC\";;\n"
-#if defined(USE_BYTECODE)
-    host_abi = "ABC";
-    extra = "";
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "BYTECODE", ";", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "BYTECODE", ";", host_abi, extra);
-#elif defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__aarch64__) || defined(_M_ARM64)
 #  if defined(__APPLE__)
     host_abi = "Apple";
     // Apple Silicon needs globals on the data heap (W^X); Linux aarch64 has
@@ -2080,6 +2038,7 @@ static void AiwniosBye() {
   static int64_t done = 0;
   if (!done) {
     done = 1;
+    AiwniosTUIDisable();
     DeinitVideo();
     DeinitSound();
     SDL_Quit();
@@ -2222,7 +2181,7 @@ int main(int argc, char **argv) {
       sixty_fps = arg_lit0("6", "60fps", "Run in 60 fps mode."),
       arg_cmd_line = arg_lit0("c", NULL, "Run in command line mode(dumb)."),
       arg_cmd_line2 = arg_lit0(
-          NULL, "tui", "Run in text mode(command line mode on steriods)."),
+          NULL, "tui", "Run in text mode (command line mode on steroids)."),
       arg_boot_files =
           arg_filen(NULL, NULL, "Command Line Boot files", 0, 100000,
                     "Files to run on  boot in command line mode."),
@@ -2414,12 +2373,8 @@ int main(int argc, char **argv) {
     AiwnWasmStartMainLoop();
     return 0;
 #else
-#  ifdef USE_BYTECODE
-    SpawnCore(GenFFIBinding(NULL, &Boot, 0), argv[0], 0);
-#  else
     // This is ok,ask nroot why if you care to know
     SpawnCore(&Boot, argv[0], 0);
-#  endif
     InputLoop(&quit);
 #endif
   } else {

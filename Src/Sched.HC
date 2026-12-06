@@ -75,11 +75,13 @@ extern U0 AiwnWasmYield(I64 park_task,I64 next_task);
 #else
 #define TaskContextSave AIWNIOS_SetJmp(Fs->context_save_area)
 #endif
-extern CTask *TaskEnd();
+extern I64 TaskEnd();
 U0 TaskContextRestore(CTask *task) {
   CBpt *bp;
 #ifdef TARGET_WASM
   CTask *self=Fs;
+  if (task!=self)
+    Gs->swap_cnter++;
   AiwnWasmYield(self,task);
   /* The waking stack may have left Fs pointing at another task; re-assert
    * our own identity, as native does after its context switch. */
@@ -108,6 +110,8 @@ U0 TaskContextRestore(CTask *task) {
     }
   }
 #endif
+  if (task!=Fs)
+    Gs->swap_cnter++;
   task->swap_cnter++;
   SetFs(task);
   AIWNIOS_LongJmp(task->context_save_area);

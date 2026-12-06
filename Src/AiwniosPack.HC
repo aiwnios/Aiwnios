@@ -55,7 +55,7 @@ CDrv *MountRamDisk(U8 *rd,I64 len) {
   RedSeaInit(dv);
   return dv;
 }
-U0 AiwniosPack(U8 *result_name,U8 *boot_command,U8 *root,U8 *hcrt_bin="/HCRT2.BIN") {
+U0 AiwniosPack(U8 *result_name,U8 *boot_command=NULL,U8 *root,U8 *hcrt_bin="/HCRT2.BIN") {
   if(!boot_command) boot_command="";
   if(!FileFind("/aiwnios")&&!FileFind("/aiwnios.exe")) {
     "I need aiwnios(or aiwnios.exe) to be present\n";

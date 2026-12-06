@@ -111,9 +111,7 @@ static void varr_error (const char *message) { util_error (NULL, message); }
 #include "mir-dlist.h"
 #include "mir-bitmap.h"
 #include "mir-htab.h"
-#ifndef AIWN_MIR_C_ONLY
 #include "absl/container/flat_hash_set.h"
-#endif
 #include "mir-hash.h"
 #include "mir-gen.h"
 
@@ -160,7 +158,6 @@ typedef struct func_cfg *func_cfg_t;
 struct target_ctx;
 struct data_flow_ctx;
 struct ssa_ctx;
-struct gvn_ctx;
 struct lr_ctx;
 struct coalesce_ctx;
 struct ra_ctx;
@@ -248,7 +245,6 @@ struct gen_ctx {
   struct target_ctx *target_ctx;
   struct data_flow_ctx *data_flow_ctx;
   struct ssa_ctx *ssa_ctx;
-  struct gvn_ctx *gvn_ctx;
   struct lr_ctx *lr_ctx;
   struct coalesce_ctx *coalesce_ctx;
   struct ra_ctx *ra_ctx;
@@ -513,6 +509,9 @@ extern "C" {
 
 static uint8_t *aiwn_wasm_pending_module;
 static size_t aiwn_wasm_pending_len;
+#ifdef __cplusplus
+extern "C"
+#endif
 uint8_t *MIR_wasm_pending (size_t *len) {
   if (len) *len = aiwn_wasm_pending_len;
   return aiwn_wasm_pending_module;
@@ -697,7 +696,7 @@ static dead_var_t get_dead_var (gen_ctx_t gen_ctx) {
   dead_var_t dv;
 
   if ((dv = DLIST_HEAD (dead_var_t, free_dead_vars)) == NULL)
-    return gen_malloc (gen_ctx, sizeof (struct dead_var));
+    return (dead_var_t) gen_malloc (gen_ctx, sizeof (struct dead_var));
   DLIST_REMOVE (dead_var_t, free_dead_vars, dv);
   return dv;
 }
@@ -777,7 +776,7 @@ static void setup_insn_data (gen_ctx_t gen_ctx, MIR_insn_t insn, bb_t bb) {
     insn->data = bb;
     return;
   }
-  insn_data = insn->data = gen_malloc (gen_ctx, sizeof (struct insn_data));
+  insn_data = (insn_data_t) (insn->data = gen_malloc (gen_ctx, sizeof (struct insn_data)));
   insn_data->bb = bb;
   insn_data->u.call_hard_reg_args = NULL;
 }
@@ -787,7 +786,7 @@ static bb_t get_insn_data_bb (MIR_insn_t insn) {
 }
 
 static void delete_insn_data (gen_ctx_t gen_ctx, MIR_insn_t insn) {
-  insn_data_t insn_data = insn->data;
+  insn_data_t insn_data = (insn_data_t) insn->data;
 
   if (insn_data == NULL || !insn_data_p (insn)) return;
   if (MIR_call_code_p (insn->code) && insn_data->u.call_hard_reg_args != NULL)
@@ -796,7 +795,7 @@ static void delete_insn_data (gen_ctx_t gen_ctx, MIR_insn_t insn) {
 }
 
 static bb_insn_t create_bb_insn (gen_ctx_t gen_ctx, MIR_insn_t insn, bb_t bb) {
-  bb_insn_t bb_insn = gen_malloc (gen_ctx, sizeof (struct bb_insn));
+  bb_insn_t bb_insn = (bb_insn_t) gen_malloc (gen_ctx, sizeof (struct bb_insn));
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
 
   insn->data = bb_insn;
@@ -853,7 +852,7 @@ static void create_new_bb_insns (gen_ctx_t gen_ctx, MIR_insn_t before, MIR_insn_
       setup_insn_data (gen_ctx, insn, bb);
     return;
   }
-  if (before != NULL && (bb_insn = before->data)->bb == bb) {
+  if (before != NULL && (bb_insn = (bb_insn_t) before->data)->bb == bb) {
     for (insn = DLIST_NEXT (MIR_insn_t, before); insn != after;
          insn = DLIST_NEXT (MIR_insn_t, insn), bb_insn = new_bb_insn) {
       new_bb_insn = create_bb_insn (gen_ctx, insn, bb);
@@ -861,7 +860,7 @@ static void create_new_bb_insns (gen_ctx_t gen_ctx, MIR_insn_t before, MIR_insn_
     }
   } else {
     gen_assert (after != NULL);
-    bb_insn = after->data;
+    bb_insn = (bb_insn_t) after->data;
     insn = (before == NULL ? DLIST_HEAD (MIR_insn_t, curr_func_item->u.func->insns)
                            : DLIST_NEXT (MIR_insn_t, before));
     for (; insn != after; insn = DLIST_NEXT (MIR_insn_t, insn)) {
@@ -878,7 +877,7 @@ static void gen_delete_insn (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   if (optimize_level == 0)
     delete_insn_data (gen_ctx, insn);
   else
-    delete_bb_insn (gen_ctx, insn->data);
+    delete_bb_insn (gen_ctx, (bb_insn_t) insn->data);
   MIR_remove_insn (gen_ctx->ctx, curr_func_item, insn);
 }
 
@@ -906,7 +905,7 @@ static void gen_add_insn_after (gen_ctx_t gen_ctx, MIR_insn_t after, MIR_insn_t 
 }
 
 static void gen_move_insn_before (gen_ctx_t gen_ctx, MIR_insn_t before, MIR_insn_t insn) {
-  bb_insn_t bb_insn = insn->data, before_bb_insn = before->data;
+  bb_insn_t bb_insn = (bb_insn_t) insn->data, before_bb_insn = (bb_insn_t) before->data;
 
   DLIST_REMOVE (MIR_insn_t, curr_func_item->u.func->insns, insn);
   MIR_insert_insn_before (gen_ctx->ctx, curr_func_item, before, insn);
@@ -925,8 +924,8 @@ static void MIR_UNUSED setup_call_hard_reg_args (gen_ctx_t gen_ctx, MIR_insn_t c
     bitmap_set_bit_p (((bb_insn_t) call_insn->data)->call_hard_reg_args, hard_reg);
     return;
   }
-  if ((insn_data = call_insn->data)->u.call_hard_reg_args == NULL)
-    insn_data->u.call_hard_reg_args = (void *) bitmap_create2 (alloc, MAX_HARD_REG + 1);
+  if ((insn_data = (insn_data_t) call_insn->data)->u.call_hard_reg_args == NULL)
+    insn_data->u.call_hard_reg_args = (bitmap_t) (void *) bitmap_create2 (alloc, MAX_HARD_REG + 1);
   bitmap_set_bit_p (insn_data->u.call_hard_reg_args, hard_reg);
 }
 
@@ -1011,7 +1010,7 @@ void _MIR_aiwn_setup_temp_int_hard_regs (MIR_context_t ctx, MIR_module_t module,
   int n = 0;
 
   if (gen_ctx == NULL) return;
-  globals = _MIR_get_module_global_var_hard_regs (ctx, module);
+  globals = (bitmap_t) _MIR_get_module_global_var_hard_regs (ctx, module);
   for (int i = 0; aiwn_temp_int_candidate (i) != MIR_NON_VAR; i++) {
     MIR_reg_t r = aiwn_temp_int_candidate (i);
     if (r == extra_pinned || (globals != NULL && bitmap_bit_p (globals, r))) continue;
@@ -1043,7 +1042,7 @@ static MIR_reg_t get_temp_hard_reg (gen_ctx_t gen_ctx, MIR_type_t type, int firs
 }
 
 static bb_t create_bb (gen_ctx_t gen_ctx, MIR_insn_t insn) {
-  bb_t bb = gen_malloc (gen_ctx, sizeof (struct bb));
+  bb_t bb = (bb_t) gen_malloc (gen_ctx, sizeof (struct bb));
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
 
   bb->pre = bb->rpost = bb->bfs = 0;
@@ -1085,7 +1084,7 @@ static void insert_new_bb_before (gen_ctx_t gen_ctx, bb_t before, bb_t bb) {
 
 static edge_t create_edge (gen_ctx_t gen_ctx, bb_t src, bb_t dst, int fall_through_p,
                            int append_p) {
-  edge_t e = gen_malloc (gen_ctx, sizeof (struct edge));
+  edge_t e = (edge_t) gen_malloc (gen_ctx, sizeof (struct edge));
 
   e->src = src;
   e->dst = dst;
@@ -1316,7 +1315,7 @@ static loop_node_t top_loop_node (bb_t bb) {
 }
 
 static loop_node_t create_loop_node (gen_ctx_t gen_ctx, bb_t bb) {
-  loop_node_t loop_node = gen_malloc (gen_ctx, sizeof (struct loop_node));
+  loop_node_t loop_node = (loop_node_t) gen_malloc (gen_ctx, sizeof (struct loop_node));
 
   loop_node->index = curr_loop_node_index++;
   loop_node->bb = bb;
@@ -1772,7 +1771,7 @@ static void rename_op_reg (gen_ctx_t gen_ctx, MIR_op_t *op_ref, MIR_reg_t reg, M
              MIR_reg_name (ctx, reg - MAX_HARD_REG, func),
              MIR_reg_name (ctx, new_reg - MAX_HARD_REG, func),
              (long unsigned) ((bb_insn_t) insn->data)->index);
-    print_bb_insn (gen_ctx, insn->data, FALSE);
+    print_bb_insn (gen_ctx, (bb_insn_t) insn->data, FALSE);
   });
 }
 
@@ -2141,7 +2140,7 @@ static void destroy_func_cfg (gen_ctx_t gen_ctx) {
       gen_assert (insn->data != NULL);
       delete_insn_data (gen_ctx, insn);
     } else {
-      bb_insn = insn->data;
+      bb_insn = (bb_insn_t) insn->data;
       gen_assert (bb_insn != NULL);
       delete_bb_insn (gen_ctx, bb_insn);
     }
@@ -2225,7 +2224,7 @@ static void solve_dataflow (gen_ctx_t gen_ctx, int forward_p, void (*con_func_0)
 
 static void init_data_flow (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  gen_ctx->data_flow_ctx = gen_malloc (gen_ctx, sizeof (struct data_flow_ctx));
+  gen_ctx->data_flow_ctx = (struct data_flow_ctx *) gen_malloc (gen_ctx, sizeof (struct data_flow_ctx));
   VARR_CREATE (bb_t, worklist, alloc, 0);
   VARR_CREATE (bb_t, pending, alloc, 0);
   bb_to_consider = bitmap_create2 (alloc, 512);
@@ -2351,7 +2350,7 @@ static int clone_bbs (gen_ctx_t gen_ctx) {
         VARR_PUSH (bb_t, worklist, bb);
     } else if (!MIR_branch_code_p (last_dst_insn->code)) {
       next_insn = DLIST_NEXT (MIR_insn_t, last_dst_insn);
-      next_bb_insn = next_insn->data;
+      next_bb_insn = (bb_insn_t) next_insn->data;
       gen_assert (next_insn->code == MIR_LABEL);
       new_insn = MIR_new_insn (ctx, MIR_JMP, MIR_new_label_op (ctx, next_insn));
       MIR_insert_insn_after (ctx, curr_func_item, after, new_insn);
@@ -2428,10 +2427,6 @@ typedef struct def_tab_el {
   MIR_reg_t reg; /* another key */
   bb_insn_t def;
 } def_tab_el_t;
-#ifdef AIWN_MIR_C_ONLY
-DEF_HTAB (def_tab_el_t);
-#define def_tab_set HTAB (def_tab_el_t)
-#else
 struct def_tab_hash {
   size_t operator() (const def_tab_el_t &el) const { return absl::HashOf (el.bb, el.reg); }
 };
@@ -2441,7 +2436,6 @@ struct def_tab_eq {
   }
 };
 using def_tab_set = absl::flat_hash_set<def_tab_el_t, def_tab_hash, def_tab_eq>;
-#endif
 
 DEF_VARR (ssa_edge_t);
 DEF_VARR (char);
@@ -2466,16 +2460,6 @@ struct ssa_ctx {
 #define curr_reg_indexes gen_ctx->ssa_ctx->curr_reg_indexes
 #define reg_name gen_ctx->ssa_ctx->reg_name
 
-#ifdef AIWN_MIR_C_ONLY
-static htab_hash_t def_tab_el_hash (def_tab_el_t el, void *arg MIR_UNUSED) {
-  return (htab_hash_t) mir_hash_finish (
-    mir_hash_step (mir_hash_step (mir_hash_init (0x33), (uint64_t) el.bb), (uint64_t) el.reg));
-}
-
-static int def_tab_el_eq (def_tab_el_t el1, def_tab_el_t el2, void *arg MIR_UNUSED) {
-  return el1.reg == el2.reg && el1.bb == el2.bb;
-}
-#endif
 
 static MIR_insn_code_t get_move_code (MIR_type_t type) {
   return (type == MIR_T_F    ? MIR_FMOV
@@ -2512,7 +2496,7 @@ static bb_insn_t redundant_phi_def (gen_ctx_t gen_ctx, bb_insn_t phi, int *def_o
 
   *def_op_num_ref = 0;
   for (size_t op_num = 1; op_num < phi->insn->nops; op_num++) { /* check input defs: */
-    def = phi->insn->ops[op_num].data;
+    def = (bb_insn_t) phi->insn->ops[op_num].data;
     if (def == same || def == phi) continue;
     if (same != NULL) return NULL;
     same = def;
@@ -2537,7 +2521,7 @@ static bb_insn_t create_phi (gen_ctx_t gen_ctx, bb_t bb, MIR_op_t op) {
   } else {
     gen_add_insn_before (gen_ctx, bb_insn->insn, phi_insn);
   }
-  phi_insn->ops[0].data = phi = phi_insn->data;
+  phi_insn->ops[0].data = phi = (bb_insn_t) phi_insn->data;
   VARR_PUSH (bb_insn_t, phis, phi);
   return phi;
 }
@@ -2563,12 +2547,8 @@ static bb_insn_t get_def (gen_ctx_t gen_ctx, MIR_reg_t reg, bb_t bb) {
 
   el.bb = bb;
   el.reg = reg;
-#ifdef AIWN_MIR_C_ONLY
-  if (HTAB_DO (def_tab_el_t, def_tab, el, HTAB_FIND, tab_el)) return tab_el.def;
-#else
   auto dit = def_tab->find (el);
   if (dit != def_tab->end ()) return dit->def;
-#endif
   if (DLIST_LENGTH (in_edge_t, bb->in_edges) == 1) {
     if ((src = DLIST_HEAD (in_edge_t, bb->in_edges)->src)->index == 0) { /* start bb: args */
       return get_fake_insn (gen_ctx, arg_bb_insns, reg);
@@ -2577,11 +2557,7 @@ static bb_insn_t get_def (gen_ctx_t gen_ctx, MIR_reg_t reg, bb_t bb) {
   }
   op = _MIR_new_var_op (ctx, reg);
   el.def = def = create_phi (gen_ctx, bb, op);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DO (def_tab_el_t, def_tab, el, HTAB_INSERT, tab_el);
-#else
   def_tab->insert (el);
-#endif
   return el.def;
 }
 
@@ -2598,7 +2574,7 @@ static void add_phi_operands (gen_ctx_t gen_ctx, MIR_reg_t reg, bb_insn_t phi) {
 }
 
 static bb_insn_t skip_redundant_phis (bb_insn_t def) {
-  while (def->insn->code == MIR_PHI && def != def->insn->ops[0].data) def = def->insn->ops[0].data;
+  while (def->insn->code == MIR_PHI && def != def->insn->ops[0].data) def = (bb_insn_t) def->insn->ops[0].data;
   return def;
 }
 
@@ -2617,7 +2593,7 @@ static void minimize_ssa (gen_ctx_t gen_ctx, size_t insns_num) {
     for (i = 0; i < VARR_LENGTH (bb_insn_t, phis); i++) {
       phi = VARR_GET (bb_insn_t, phis, i);
       for (j = 1; j < phi->insn->nops; j++)
-        phi->insn->ops[j].data = skip_redundant_phis (phi->insn->ops[j].data);
+        phi->insn->ops[j].data = skip_redundant_phis ((bb_insn_t) phi->insn->ops[j].data);
       if ((def = redundant_phi_def (gen_ctx, phi, &op_num)) == NULL) {
         VARR_SET (bb_insn_t, phis, saved_bound++, phi);
         continue;
@@ -2640,7 +2616,7 @@ static void minimize_ssa (gen_ctx_t gen_ctx, size_t insns_num) {
       insn = bb_insn->insn;
       FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
         if (insn->ops[op_num].data == NULL) continue;
-        insn->ops[op_num].data = skip_redundant_phis (insn->ops[op_num].data);
+        insn->ops[op_num].data = skip_redundant_phis ((bb_insn_t) insn->ops[op_num].data);
       }
     }
   for (i = 0; i < VARR_LENGTH (bb_insn_t, deleted_phis); i++) {
@@ -2659,7 +2635,7 @@ static void print_op_data (gen_ctx_t gen_ctx, void *op_data, bb_insn_t from) {
 
   if (op_data == NULL) {
     fprintf (debug_file, "_");
-  } else if ((se = op_data)->def != from) {
+  } else if ((se = (ssa_edge_t) op_data)->def != from) {
     fprintf (debug_file, "%d", se->def->index);
   } else {
     for (; se != NULL; se = se->next_use)
@@ -2672,7 +2648,7 @@ static void print_op_data (gen_ctx_t gen_ctx, void *op_data, bb_insn_t from) {
 static ssa_edge_t add_ssa_edge_1 (gen_ctx_t gen_ctx, bb_insn_t def, int def_op_num, bb_insn_t use,
                                   int use_op_num, int dup_p MIR_UNUSED) {
   MIR_op_t *op_ref;
-  ssa_edge_t ssa_edge = gen_malloc (gen_ctx, sizeof (struct ssa_edge));
+  ssa_edge_t ssa_edge = (ssa_edge_t) gen_malloc (gen_ctx, sizeof (struct ssa_edge));
 
   gen_assert (use_op_num >= 0 && def_op_num >= 0 && def_op_num < (1 << 16));
   gen_assert (def->insn->code != MIR_CALL || def_op_num != 0);
@@ -2684,7 +2660,7 @@ static ssa_edge_t add_ssa_edge_1 (gen_ctx_t gen_ctx, bb_insn_t def, int def_op_n
   gen_assert (dup_p || use->insn->ops[use_op_num].data == NULL);
   use->insn->ops[use_op_num].data = ssa_edge;
   op_ref = &def->insn->ops[def_op_num];
-  ssa_edge->next_use = op_ref->data;
+  ssa_edge->next_use = (ssa_edge_t) op_ref->data;
   if (ssa_edge->next_use != NULL) ssa_edge->next_use->prev_use = ssa_edge;
   ssa_edge->prev_use = NULL;
   op_ref->data = ssa_edge;
@@ -2721,7 +2697,7 @@ static void remove_insn_ssa_edges (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   ssa_edge_t ssa_edge;
   for (size_t i = 0; i < insn->nops; i++) {
     /* output operand refers to chain of ssa edges -- remove them all: */
-    while ((ssa_edge = insn->ops[i].data) != NULL) remove_ssa_edge (gen_ctx, ssa_edge);
+    while ((ssa_edge = (ssa_edge_t) insn->ops[i].data) != NULL) remove_ssa_edge (gen_ctx, ssa_edge);
   }
 }
 
@@ -2755,11 +2731,11 @@ static void redirect_def (gen_ctx_t gen_ctx, MIR_insn_t insn, MIR_insn_t by, int
 #endif
   by->ops[0].data = insn->ops[0].data;
   insn->ops[0].data = NULL; /* make redundant insn having no uses */
-  change_ssa_edge_list_def (by->ops[0].data, by->data, 0, insn->ops[0].u.var, by->ops[0].u.var);
+  change_ssa_edge_list_def ((ssa_edge_t) by->ops[0].data, (bb_insn_t) by->data, 0, insn->ops[0].u.var, by->ops[0].u.var);
   if (def_use_ssa_p) {
     gen_assert (move_p (by) && insn->ops[0].mode == MIR_OP_VAR && by->ops[1].mode == MIR_OP_VAR
                 && insn->ops[0].u.var == by->ops[1].u.var);
-    add_ssa_edge (gen_ctx, insn->data, 0, by->data, 1);
+    add_ssa_edge (gen_ctx, (bb_insn_t) insn->data, 0, (bb_insn_t) by->data, 1);
   }
 }
 
@@ -2784,7 +2760,7 @@ static void process_insn_inputs_for_ssa_def_use_repr (gen_ctx_t gen_ctx, bb_insn
 
   FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
     if (var <= MAX_HARD_REG) continue;
-    def = insn->ops[op_num].data;
+    def = (bb_insn_t) insn->ops[op_num].data;
     gen_assert (def != NULL);
     insn->ops[op_num].data = NULL;
     add_ssa_edge (gen_ctx, def, get_var_def_op_num (gen_ctx, var, def->insn), bb_insn, op_num);
@@ -2852,7 +2828,7 @@ static int pop_to_rename (gen_ctx_t gen_ctx, ssa_edge_t *ssa_edge) {
 }
 
 static void process_insn_to_rename (gen_ctx_t gen_ctx, MIR_insn_t insn, int op_num) {
-  for (ssa_edge_t curr_edge = insn->ops[op_num].data; curr_edge != NULL;
+  for (ssa_edge_t curr_edge = (ssa_edge_t) insn->ops[op_num].data; curr_edge != NULL;
        curr_edge = curr_edge->next_use)
     push_to_rename (gen_ctx, curr_edge);
 }
@@ -2876,7 +2852,7 @@ static void rename_bb_insn (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
   insn = bb_insn->insn;
   FOREACH_OUT_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
     if (var <= MAX_HARD_REG) continue;
-    ssa_edge = insn->ops[op_num].data;
+    ssa_edge = (ssa_edge_t) insn->ops[op_num].data;
     if (ssa_edge != NULL && ssa_edge->flag) continue; /* already processed */
     DEBUG (2, {
       fprintf (debug_file, "  Start def insn %-5lu", (long unsigned) bb_insn->index);
@@ -2916,7 +2892,7 @@ static void rename_regs (gen_ctx_t gen_ctx) {
       insn = bb_insn->insn;
       FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
         if (var <= MAX_HARD_REG || MIR_addr_code_p (insn->code)) continue;
-        ssa_edge = insn->ops[op_num].data;
+        ssa_edge = (ssa_edge_t) insn->ops[op_num].data;
         ssa_edge->flag = FALSE;
       }
     }
@@ -2950,13 +2926,9 @@ static void process_bb_insn_for_ssa (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
     el.bb = bb;
     el.reg = reg;
     el.def = bb_insn;
-#ifdef AIWN_MIR_C_ONLY
-    HTAB_DO (def_tab_el_t, def_tab, el, HTAB_REPLACE, el);
-#else
     auto dit = def_tab->find (el);
-    if (dit != def_tab->end ()) *dit = el;
+    if (dit != def_tab->end ()) const_cast<def_tab_el_t &> (*dit).def = bb_insn;
     else def_tab->insert (el);
-#endif
   }
 }
 
@@ -2967,11 +2939,7 @@ static void build_ssa (gen_ctx_t gen_ctx, int rename_p) {
 
   gen_assert (VARR_LENGTH (bb_insn_t, arg_bb_insns) == 0
               && VARR_LENGTH (bb_insn_t, undef_insns) == 0);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CLEAR (def_tab_el_t, def_tab);
-#else
   def_tab->clear ();
-#endif
   VARR_TRUNC (bb_t, worklist, 0);
   for (bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
     VARR_PUSH (bb_t, worklist, bb);
@@ -3025,7 +2993,7 @@ static void make_conventional_ssa (gen_ctx_t gen_ctx) { /* requires life info */
       gen_assert (dest_var != MIR_NON_VAR);
       e = DLIST_HEAD (in_edge_t, bb->in_edges);
       for (size_t i = 1; i < insn->nops; i++) {
-        se = insn->ops[i].data;
+        se = (ssa_edge_t) insn->ops[i].data;
         insn->ops[i].data = NULL;
         new_insn = MIR_new_insn (ctx, move_code, _MIR_new_var_op (ctx, dest_var), insn->ops[i]);
         if ((tail = DLIST_TAIL (bb_insn_t, e->src->bb_insns)) == NULL) {
@@ -3044,9 +3012,9 @@ static void make_conventional_ssa (gen_ctx_t gen_ctx) { /* requires life info */
           gen_add_insn_after (gen_ctx, tail->insn, new_insn);
         }
         new_insn->ops[1].data = se;
-        se->use = new_insn->data;
+        se->use = (bb_insn_t) new_insn->data;
         se->use_op_num = 1;
-        add_ssa_edge (gen_ctx, new_insn->data, 0, bb_insn, (int) i);
+        add_ssa_edge (gen_ctx, (bb_insn_t) new_insn->data, 0, bb_insn, (int) i);
         insn->ops[i].mode = MIR_OP_VAR;
         insn->ops[i].u.var = dest_var;
         e = DLIST_NEXT (in_edge_t, e);
@@ -3057,9 +3025,9 @@ static void make_conventional_ssa (gen_ctx_t gen_ctx) { /* requires life info */
         gen_add_insn_after (gen_ctx, insn, new_insn);
         new_insn->ops[0].data = insn->ops[0].data;
         insn->ops[0] = new_insn->ops[1];
-        change_ssa_edge_list_def (new_insn->ops[0].data, new_insn->data, 0, MIR_NON_VAR,
+        change_ssa_edge_list_def ((ssa_edge_t) new_insn->ops[0].data, (bb_insn_t) new_insn->data, 0, MIR_NON_VAR,
                                   MIR_NON_VAR);
-        add_ssa_edge (gen_ctx, bb_insn, 0, new_insn->data, 1);
+        add_ssa_edge (gen_ctx, bb_insn, 0, (bb_insn_t) new_insn->data, 1);
       }
     }
 }
@@ -3092,7 +3060,7 @@ static void undo_build_ssa (gen_ctx_t gen_ctx) {
       insn = bb_insn->insn;
       FOREACH_OUT_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
         /* all sse after ssa combine available only from defs */
-        for (se = insn->ops[op_num].data; se != NULL; se = next_se) {
+        for (se = (ssa_edge_t) insn->ops[op_num].data; se != NULL; se = next_se) {
           next_se = se->next_use;
           free_ssa_edge (gen_ctx, se);
         }
@@ -3108,17 +3076,13 @@ static void undo_build_ssa (gen_ctx_t gen_ctx) {
 
 static void init_ssa (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  gen_ctx->ssa_ctx = gen_malloc (gen_ctx, sizeof (struct ssa_ctx));
+  gen_ctx->ssa_ctx = (struct ssa_ctx *) gen_malloc (gen_ctx, sizeof (struct ssa_ctx));
   VARR_CREATE (bb_insn_t, arg_bb_insns, alloc, 0);
   VARR_CREATE (bb_insn_t, undef_insns, alloc, 0);
   VARR_CREATE (bb_insn_t, phis, alloc, 0);
   VARR_CREATE (bb_insn_t, deleted_phis, alloc, 0);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CREATE (def_tab_el_t, def_tab, alloc, 1024, def_tab_el_hash, def_tab_el_eq, gen_ctx);
-#else
   def_tab = new def_tab_set ();
   def_tab->reserve (1024);
-#endif
   VARR_CREATE (ssa_edge_t, ssa_edges_to_process, alloc, 512);
   VARR_CREATE (size_t, curr_reg_indexes, alloc, 4096);
   VARR_CREATE (char, reg_name, alloc, 20);
@@ -3129,11 +3093,7 @@ static void finish_ssa (gen_ctx_t gen_ctx) {
   VARR_DESTROY (bb_insn_t, undef_insns);
   VARR_DESTROY (bb_insn_t, phis);
   VARR_DESTROY (bb_insn_t, deleted_phis);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DESTROY (def_tab_el_t, def_tab);
-#else
   delete def_tab;
-#endif
   VARR_DESTROY (ssa_edge_t, ssa_edges_to_process);
   VARR_DESTROY (size_t, curr_reg_indexes);
   VARR_DESTROY (char, reg_name);
@@ -3154,7 +3114,7 @@ static int collect_addr_uses (gen_ctx_t gen_ctx, bb_insn_t bb_insn,
   int res = TRUE;
 
   gen_assert (MIR_addr_code_p (bb_insn->insn->code) || move_p (bb_insn->insn));
-  for (ssa_edge_t se = bb_insn->insn->ops[0].data; se != NULL; se = se->next_use) {
+  for (ssa_edge_t se = (ssa_edge_t) bb_insn->insn->ops[0].data; se != NULL; se = se->next_use) {
     if (se->use->insn->ops[se->use_op_num].mode == MIR_OP_VAR_MEM) {
       gen_assert (move_code_p (se->use->insn->code) && se->use_op_num <= 1);
       if (bb_mem_insns != NULL) VARR_PUSH (bb_insn_t, bb_mem_insns, se->use);
@@ -3230,7 +3190,7 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
         if (!bitmap_bit_p (addr_regs, insn->ops[0].u.var)) continue;
         DEBUG (2, {
           fprintf (debug_file, "  deleting phi for pseudo transformed into memory ");
-          print_bb_insn (gen_ctx, insn->data, TRUE);
+          print_bb_insn (gen_ctx, (bb_insn_t) insn->data, TRUE);
         });
         ssa_delete_insn (gen_ctx, insn);
       } else if (insn->code == MIR_USE) {
@@ -3239,7 +3199,7 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
         for (size_t i = 0; i < insn->nops; i++) {
           gen_assert (insn->ops[i].mode == MIR_OP_VAR);
           if (!bitmap_bit_p (addr_regs, insn->ops[i].u.var)) continue;
-          remove_ssa_edge (gen_ctx, insn->ops[i].data);
+          remove_ssa_edge (gen_ctx, (ssa_edge_t) insn->ops[i].data);
           for (size_t j = i; j + 1 < insn->nops; j++) insn->ops[j] = insn->ops[j + 1];
           change_p = TRUE;
           i--;
@@ -3248,7 +3208,7 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
         if (change_p) {
           DEBUG (2, {
             fprintf (debug_file, "  modifying use to ");
-            print_bb_insn (gen_ctx, insn->data, TRUE);
+            print_bb_insn (gen_ctx, (bb_insn_t) insn->data, TRUE);
           });
         }
       } else if (!MIR_addr_code_p (insn->code)) { /* change reg to memory */
@@ -3279,7 +3239,7 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
             prev_reg = reg;
             DEBUG (2, {
               fprintf (debug_file, "    adding before: ");
-              print_bb_insn (gen_ctx, addr_insn->data, TRUE);
+              print_bb_insn (gen_ctx, (bb_insn_t) addr_insn->data, TRUE);
             });
           }
           type = MIR_reg_type (ctx, reg - MAX_HARD_REG, func);
@@ -3292,10 +3252,10 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
             gen_add_insn_after (gen_ctx, insn, new_insn);
             gen_assert (insn->ops[op_num].mode == MIR_OP_VAR);
             insn->ops[op_num].u.var = new_reg;
-            while ((se = insn->ops[op_num].data) != NULL) remove_ssa_edge (gen_ctx, se);
+            while ((se = (ssa_edge_t) insn->ops[op_num].data) != NULL) remove_ssa_edge (gen_ctx, se);
             if (!ssa_rebuild_p) {
-              add_ssa_edge (gen_ctx, addr_insn->data, 0, new_insn->data, 0);
-              add_ssa_edge (gen_ctx, bb_insn, op_num, new_insn->data, 1);
+              add_ssa_edge (gen_ctx, (bb_insn_t) addr_insn->data, 0, (bb_insn_t) new_insn->data, 0);
+              add_ssa_edge (gen_ctx, bb_insn, op_num, (bb_insn_t) new_insn->data, 1);
             }
           } else { /* ... = p => addr t2, p (no edge for p); t = mem[t2]; ... = t */
             new_insn = MIR_new_insn (ctx, move_code, _MIR_new_var_op (ctx, new_reg),
@@ -3308,15 +3268,15 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
                           && insn->ops[op_num].u.var_mem.base == reg);
               insn->ops[op_num].u.var_mem.base = new_reg;
             }
-            if (insn->ops[op_num].data != NULL) remove_ssa_edge (gen_ctx, insn->ops[op_num].data);
+            if (insn->ops[op_num].data != NULL) remove_ssa_edge (gen_ctx, (ssa_edge_t) insn->ops[op_num].data);
             if (!ssa_rebuild_p) {
-              add_ssa_edge (gen_ctx, addr_insn->data, 0, new_insn->data, 1);
-              add_ssa_edge (gen_ctx, new_insn->data, 0, bb_insn, op_num);
+              add_ssa_edge (gen_ctx, (bb_insn_t) addr_insn->data, 0, (bb_insn_t) new_insn->data, 1);
+              add_ssa_edge (gen_ctx, (bb_insn_t) new_insn->data, 0, bb_insn, op_num);
             }
           }
           DEBUG (2, {
             fprintf (debug_file, "    adding %s: ", out_p ? "after" : "before");
-            print_bb_insn (gen_ctx, new_insn->data, TRUE);
+            print_bb_insn (gen_ctx, (bb_insn_t) new_insn->data, TRUE);
             fprintf (debug_file, "    changing to ");
             print_bb_insn (gen_ctx, bb_insn, TRUE);
           });
@@ -3324,7 +3284,7 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
       } else if (!bitmap_bit_p (addr_regs, insn->ops[1].u.var)) {
         /* addr a, p: change reg mem to reg */
         MIR_UNUSED int res = addr_eliminable_p (gen_ctx, bb_insn, temp_bb_insns);
-        se = insn->ops[1].data;
+        se = (ssa_edge_t) insn->ops[1].data;
         gen_assert (res);
         while (VARR_LENGTH (bb_insn_t, temp_bb_insns) != 0) {
           /* ... = m[a] => ... = p; m[a] = ... => p = ... */
@@ -3343,14 +3303,14 @@ static void transform_addrs (gen_ctx_t gen_ctx) {
           default: break;
           }
           if (use_insn->ops[op_num].data != NULL)
-            remove_ssa_edge (gen_ctx, use_insn->ops[op_num].data);
+            remove_ssa_edge (gen_ctx, (ssa_edge_t) use_insn->ops[op_num].data);
           use_insn->ops[op_num].mode = MIR_OP_VAR;
           use_insn->ops[op_num].u.var = insn->ops[1].u.var;
           if (!ssa_rebuild_p) add_ssa_edge (gen_ctx, se->def, se->def_op_num, use_bb_insn, op_num);
         }
         DEBUG (2, {
           fprintf (debug_file, "  deleting ");
-          print_bb_insn (gen_ctx, insn->data, TRUE);
+          print_bb_insn (gen_ctx, (bb_insn_t) insn->data, TRUE);
         });
         ssa_delete_insn (gen_ctx, insn);
       }
@@ -3398,9 +3358,9 @@ static MIR_insn_t transform_mul_div (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   case MIR_DIVS: new_code = MIR_RSHS; break;
   default: return insn;
   }
-  sh = power2_int_op (insn->ops[2].data, &op_ref);
+  sh = power2_int_op ((ssa_edge_t) insn->ops[2].data, &op_ref);
   if (sh < 0 && (insn->code == MIR_MUL || insn->code == MIR_MULS)
-      && (sh = power2_int_op (insn->ops[1].data, &op_ref)) >= 0) {
+      && (sh = power2_int_op ((ssa_edge_t) insn->ops[1].data, &op_ref)) >= 0) {
     temp[0] = insn->ops[1];
     insn->ops[1] = insn->ops[2];
     insn->ops[2] = temp[0];
@@ -3413,8 +3373,8 @@ static MIR_insn_t transform_mul_div (gen_ctx_t gen_ctx, MIR_insn_t insn) {
     new_insns[0]->ops[1].data = NULL;
     gen_add_insn_before (gen_ctx, insn, new_insns[0]);
     redirect_def (gen_ctx, insn, new_insns[0], FALSE);
-    se = insn->ops[1].data;
-    add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_insns[0]->data, 1);
+    se = (ssa_edge_t) insn->ops[1].data;
+    add_ssa_edge (gen_ctx, se->def, se->def_op_num, (bb_insn_t) new_insns[0]->data, 1);
     n = 1;
   } else if (insn->code != MIR_DIV && insn->code != MIR_DIVS) {
     temp[0] = _MIR_new_var_op (ctx, gen_new_temp_reg (gen_ctx, MIR_T_I64, func));
@@ -3424,9 +3384,9 @@ static MIR_insn_t transform_mul_div (gen_ctx_t gen_ctx, MIR_insn_t insn) {
     new_insns[1]->ops[1].data = NULL;
     gen_add_insn_before (gen_ctx, insn, new_insns[1]);
     redirect_def (gen_ctx, insn, new_insns[1], FALSE);
-    se = insn->ops[1].data;
-    add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_insns[1]->data, 1);
-    add_ssa_edge (gen_ctx, new_insns[0]->data, 0, new_insns[1]->data, 2);
+    se = (ssa_edge_t) insn->ops[1].data;
+    add_ssa_edge (gen_ctx, se->def, se->def_op_num, (bb_insn_t) new_insns[1]->data, 1);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[0]->data, 0, (bb_insn_t) new_insns[1]->data, 2);
     n = 2;
   } else {
     for (int i = 0; i < 6; i++)
@@ -3449,25 +3409,25 @@ static MIR_insn_t transform_mul_div (gen_ctx_t gen_ctx, MIR_insn_t insn) {
     new_insns[5] = MIR_new_insn (ctx, MIR_MOV, temp[5], MIR_new_int_op (ctx, sh));
     new_insns[6] = MIR_new_insn (ctx, new_code, insn->ops[0], temp[4], temp[5]);
     for (int i = 0; i < 7; i++) gen_add_insn_before (gen_ctx, insn, new_insns[i]);
-    add_ssa_edge (gen_ctx, new_insns[0]->data, 0, new_insns[1]->data, 2);
-    add_ssa_edge (gen_ctx, new_insns[1]->data, 0, new_insns[3]->data, 1);
-    add_ssa_edge (gen_ctx, new_insns[2]->data, 0, new_insns[3]->data, 2);
-    add_ssa_edge (gen_ctx, new_insns[3]->data, 0, new_insns[4]->data, 1);
-    add_ssa_edge (gen_ctx, new_insns[4]->data, 0, new_insns[6]->data, 1);
-    add_ssa_edge (gen_ctx, new_insns[5]->data, 0, new_insns[6]->data, 2);
-    se = insn->ops[1].data;
-    add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_insns[1]->data, 1);
-    add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_insns[4]->data, 2);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[0]->data, 0, (bb_insn_t) new_insns[1]->data, 2);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[1]->data, 0, (bb_insn_t) new_insns[3]->data, 1);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[2]->data, 0, (bb_insn_t) new_insns[3]->data, 2);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[3]->data, 0, (bb_insn_t) new_insns[4]->data, 1);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[4]->data, 0, (bb_insn_t) new_insns[6]->data, 1);
+    add_ssa_edge (gen_ctx, (bb_insn_t) new_insns[5]->data, 0, (bb_insn_t) new_insns[6]->data, 2);
+    se = (ssa_edge_t) insn->ops[1].data;
+    add_ssa_edge (gen_ctx, se->def, se->def_op_num, (bb_insn_t) new_insns[1]->data, 1);
+    add_ssa_edge (gen_ctx, se->def, se->def_op_num, (bb_insn_t) new_insns[4]->data, 2);
     redirect_def (gen_ctx, insn, new_insns[6], FALSE);
     n = 7;
   }
   DEBUG (2, {
     for (int i = 0; i < n; i++) {
       fprintf (debug_file, i == 0 ? "      adding " : "        and ");
-      print_bb_insn (gen_ctx, new_insns[i]->data, TRUE);
+      print_bb_insn (gen_ctx, (bb_insn_t) new_insns[i]->data, TRUE);
     }
     fprintf (debug_file, "        and deleting ");
-    print_bb_insn (gen_ctx, insn->data, TRUE);
+    print_bb_insn (gen_ctx, (bb_insn_t) insn->data, TRUE);
   });
   ssa_delete_insn (gen_ctx, insn);
   return new_insns[n - 1];
@@ -3501,252 +3461,7 @@ static int cmp_res64_p (MIR_insn_code_t cmp_code) {
   }
 }
 
-static void copy_prop (gen_ctx_t gen_ctx) {
-  MIR_context_t ctx = gen_ctx->ctx;
-  MIR_func_t func = curr_func_item->u.func;
-  MIR_insn_t insn, def_insn, new_insn, mov_insn;
-  MIR_op_t temp_op;
-  bb_insn_t bb_insn, next_bb_insn, def;
-  ssa_edge_t se, se2;
-  int op_num, w, w2, sign_p, sign2_p;
-  MIR_reg_t var, reg, new_reg, src_reg;
-  insn_var_iterator_t iter;
-
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-    for (bb_insn = DLIST_HEAD (bb_insn_t, bb->bb_insns); bb_insn != NULL; bb_insn = next_bb_insn) {
-      next_bb_insn = DLIST_NEXT (bb_insn_t, bb_insn);
-      insn = bb_insn->insn;
-      if (MIR_addr_code_p (insn->code)) {
-        continue; /* no input reg propagation */
-      }
-      FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
-        if (var <= MAX_HARD_REG) continue;
-        reg = var;
-        for (int n = 0; n < 30; n++) { /* unreachable code can create loops in copies */
-          se = insn->ops[op_num].data;
-          def = se->def;
-          if (def->bb->index == 0) break; /* arg init or undef insn */
-          def_insn = def->insn;
-          if (!move_p (def_insn) || def_insn->ops[0].u.var == def_insn->ops[1].u.var) break;
-          src_reg = def_insn->ops[1].u.var;
-          gen_assert (src_reg > MAX_HARD_REG);
-          if (MIR_reg_hard_reg_name (ctx, def_insn->ops[0].u.var - MAX_HARD_REG, func)
-              != MIR_reg_hard_reg_name (ctx, src_reg - MAX_HARD_REG, func))
-            break;
-          DEBUG (2, {
-            fprintf (debug_file, "  Propagate from copy insn ");
-            print_bb_insn (gen_ctx, def, FALSE);
-          });
-          new_reg = def_insn->ops[1].u.var;
-          gen_assert (reg > MAX_HARD_REG && new_reg > MAX_HARD_REG);
-          remove_ssa_edge (gen_ctx, se);
-          se = def_insn->ops[1].data;
-          add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, op_num);
-          rename_op_reg (gen_ctx, &insn->ops[op_num], reg, new_reg, insn, TRUE);
-          reg = new_reg;
-        }
-      }
-      if (move_p (insn) && insn->ops[0].data != NULL && (se = insn->ops[1].data) != NULL
-          && se->def == DLIST_PREV (bb_insn_t, bb_insn)
-          && (se = se->def->insn->ops[se->def_op_num].data) != NULL && se->next_use != NULL
-          && se->next_use->next_use == NULL
-          && (se->use == DLIST_NEXT (bb_insn_t, bb_insn)
-              || se->next_use->use == DLIST_NEXT (bb_insn_t, bb_insn))) {
-        /* a = ...; non-dead insn: b = a; ... = a & only two uses of a =>  b = ...; ... = b */
-        MIR_op_t *def_op_ref = &se->def->insn->ops[se->def_op_num];
-        remove_ssa_edge (gen_ctx, insn->ops[1].data);
-        se = def_op_ref->data;
-        gen_assert (se != NULL && se->next_use == NULL
-                    && se->use == DLIST_NEXT (bb_insn_t, bb_insn));
-        def_op_ref->u.var = insn->ops[0].u.var;
-        MIR_op_t *use_op_ref = &se->use->insn->ops[se->use_op_num];
-        gen_assert (use_op_ref->mode == MIR_OP_VAR || use_op_ref->mode == MIR_OP_VAR_MEM);
-        if (use_op_ref->mode == MIR_OP_VAR)
-          use_op_ref->u.var = def_op_ref->u.var;
-        else
-          use_op_ref->u.var_mem.base = def_op_ref->u.var;
-        change_ssa_edge_list_def (insn->ops[0].data, se->def, se->def_op_num, MIR_NON_VAR,
-                                  MIR_NON_VAR);
-        se->next_use = insn->ops[0].data;
-        se->next_use->prev_use = se;
-        insn->ops[0].data = insn->ops[1].data = NULL;
-        DEBUG (2, {
-          fprintf (debug_file, "    Remove move %-5lu", (unsigned long) bb_insn->index);
-          print_bb_insn (gen_ctx, bb_insn, FALSE);
-        });
-        gen_delete_insn (gen_ctx, insn);
-        continue;
-      }
-      insn = transform_mul_div (gen_ctx, insn);
-      bb_insn = insn->data;
-      w = get_ext_params (insn->code, &sign_p);
-      if (w == 0 || insn->ops[1].mode != MIR_OP_VAR) continue;
-      se = insn->ops[1].data;
-      def_insn = se->def->insn;
-      if (cmp_res64_p (def_insn->code)) {
-        DEBUG (2, {
-          fprintf (debug_file, "    Change code of insn %lu ", (unsigned long) bb_insn->index);
-          MIR_output_insn (ctx, debug_file, insn, func, FALSE);
-          fprintf (debug_file, "    to move\n");
-        });
-        insn->code = MIR_MOV;
-        next_bb_insn = bb_insn; /* process the new move */
-        continue;
-      }
-      w2 = get_ext_params (def_insn->code, &sign2_p);
-      if (w2 != 0 && w <= w2) {
-        /* [u]ext2<w2> b,a; ...[u]ext1<w> c,b -> [u]ext1<w> c,a when <w> <= <w2>: */
-        DEBUG (2, {
-          fprintf (debug_file, "    Change code of insn %lu: before",
-                   (unsigned long) bb_insn->index);
-          MIR_output_insn (ctx, debug_file, insn, func, FALSE);
-        });
-        insn->ops[1].u.var = def_insn->ops[1].u.var;
-        remove_ssa_edge (gen_ctx, se);
-        se = def_insn->ops[1].data;
-        add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, 1);
-        DEBUG (2, {
-          fprintf (debug_file, "    after ");
-          print_bb_insn (gen_ctx, bb_insn, FALSE);
-        });
-        next_bb_insn = bb_insn; /* process ext again */
-        continue;
-      } else if (w2 != 0 && w2 < w && (sign_p || !sign2_p)) { /* exclude ext<w2>, uext<w> pair */
-        /* [u]ext1<w2> b,a; .. [u]ext<w> c,b -> .. [u]ext1<w2> c,a */
-        DEBUG (2, {
-          fprintf (debug_file, "    Change code of insn %lu: before",
-                   (unsigned long) bb_insn->index);
-          MIR_output_insn (ctx, debug_file, insn, func, FALSE);
-        });
-        insn->code = def_insn->code;
-        insn->ops[1].u.var = def_insn->ops[1].u.var;
-        remove_ssa_edge (gen_ctx, se);
-        se = def_insn->ops[1].data;
-        add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, 1);
-        DEBUG (2, {
-          fprintf (debug_file, "    after ");
-          print_bb_insn (gen_ctx, bb_insn, FALSE);
-        });
-        next_bb_insn = bb_insn; /* process ext again */
-        continue;
-      }
-      if (!sign_p && (def_insn->code == MIR_AND || def_insn->code == MIR_ANDS)) {
-        if ((se2 = def_insn->ops[1].data) != NULL && (mov_insn = se2->def->insn)->code == MIR_MOV
-            && (mov_insn->ops[1].mode == MIR_OP_INT || mov_insn->ops[1].mode == MIR_OP_UINT))
-          SWAP (def_insn->ops[1], def_insn->ops[2], temp_op);
-        if ((se2 = def_insn->ops[2].data) == NULL || (mov_insn = se2->def->insn)->code != MIR_MOV
-            || (mov_insn->ops[1].mode != MIR_OP_INT && mov_insn->ops[1].mode != MIR_OP_UINT))
-          continue;
-        uint64_t c1 = mov_insn->ops[1].u.u;
-        uint64_t c2 = w == 8 ? 0xff : w == 16 ? 0xffff : 0xffffffff;
-        /* and r1,r2,c1; ... uext r, r1 => and r1,r2,c1; ... mov t, c1 & c2; and r, r2, t */
-        DEBUG (2, {
-          fprintf (debug_file, "    Change code of insn %lu ", (unsigned long) bb_insn->index);
-          MIR_output_insn (ctx, debug_file, insn, func, FALSE);
-        });
-        new_reg = gen_new_temp_reg (gen_ctx, MIR_T_I64, func);
-        mov_insn = MIR_new_insn (ctx, MIR_MOV, _MIR_new_var_op (ctx, new_reg),
-                                 MIR_new_int_op (ctx, c1 & c2));
-        gen_add_insn_before (gen_ctx, insn, mov_insn);
-        new_insn = MIR_new_insn (ctx, MIR_AND, insn->ops[0], /* include ssa def list */
-                                 _MIR_new_var_op (ctx, def_insn->ops[1].u.var),
-                                 _MIR_new_var_op (ctx, new_reg));
-        gen_add_insn_before (gen_ctx, insn, new_insn);
-        remove_ssa_edge (gen_ctx, se);                                /* r1 */
-        add_ssa_edge (gen_ctx, mov_insn->data, 0, new_insn->data, 2); /* t */
-        se = def_insn->ops[1].data;
-        add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_insn->data, 1); /* r2 */
-        insn->ops[0].data = NULL;
-        change_ssa_edge_list_def (new_insn->ops[0].data, new_insn->data, 0, MIR_NON_VAR,
-                                  MIR_NON_VAR); /* r */
-        ssa_delete_insn (gen_ctx, insn);
-        DEBUG (2, {
-          fprintf (debug_file, " on ");
-          MIR_output_insn (ctx, debug_file, mov_insn, func, FALSE);
-          fprintf (debug_file, " and ");
-          MIR_output_insn (ctx, debug_file, new_insn, func, TRUE);
-        });
-      }
-    }
-  }
-}
-
-/* New Page */
-
-/* Removing redundant insns through GVN.  */
-
-typedef struct expr {
-  MIR_insn_t insn;
-  uint32_t num;       /* the expression number (0, 1 ...) */
-  MIR_reg_t temp_reg; /* 0 initially and reg used to remove redundant expr */
-} *expr_t;
-
-DEF_VARR (expr_t);
-static htab_hash_t expr_hash (expr_t e, void *arg);
-static int expr_eq (expr_t e1, expr_t e2, void *arg);
-#ifdef AIWN_MIR_C_ONLY
-DEF_HTAB (expr_t);
-#define expr_set HTAB (expr_t)
-#else
-struct expr_hasher {
-  gen_ctx_t gen_ctx;
-  size_t operator() (expr_t e) const { return (size_t) expr_hash (e, gen_ctx); }
-};
-struct expr_eq_functor {
-  gen_ctx_t gen_ctx;
-  bool operator() (expr_t a, expr_t b) const { return expr_eq (a, b, gen_ctx); }
-};
-using expr_set = absl::flat_hash_set<expr_t, expr_hasher, expr_eq_functor>;
-#endif
-
-typedef struct mem_expr {
-  MIR_insn_t insn;    /* load or store */
-  uint32_t mem_num;   /* the memory expression number (0, 1 ...) */
-  MIR_reg_t temp_reg; /* 0 initially and reg used to remove redundant load/store */
-  struct mem_expr *next;
-} *mem_expr_t;
-
-static htab_hash_t mem_expr_hash (mem_expr_t e, void *arg);
-static int mem_expr_eq (mem_expr_t e1, mem_expr_t e2, void *arg);
-
-DEF_VARR (mem_expr_t);
-#ifdef AIWN_MIR_C_ONLY
-DEF_HTAB (mem_expr_t);
-#define mem_expr_set HTAB (mem_expr_t)
-#else
-struct mem_expr_hasher {
-  size_t operator() (mem_expr_t e) const { return (size_t) mem_expr_hash (e, NULL); }
-};
-struct mem_expr_eq_functor {
-  bool operator() (mem_expr_t a, mem_expr_t b) const { return mem_expr_eq (a, b, NULL); }
-};
-using mem_expr_set = absl::flat_hash_set<mem_expr_t, mem_expr_hasher, mem_expr_eq_functor>;
-#endif
-
-struct insn_nop_pair {
-  bb_insn_t bb_insn;
-  size_t nop;
-};
-typedef struct insn_nop_pair insn_nop_pair_t;
-
-DEF_VARR (insn_nop_pair_t);
-
-struct gvn_ctx {
-  MIR_insn_t temp_mem_insn;
-  VARR (expr_t) * exprs; /* the expr number -> expression */
-  VARR (mem_expr_t) * mem_exprs;
-  expr_set *expr_tab; /* keys: insn code and input operands */
-  /* keys: gvn val of memory address -> list of mem exprs: last added is the first */
-  mem_expr_set *mem_expr_tab;
-  VARR (insn_nop_pair_t) * insn_nop_pairs;
-};
-
-#define temp_mem_insn gen_ctx->gvn_ctx->temp_mem_insn
-#define exprs gen_ctx->gvn_ctx->exprs
-#define mem_exprs gen_ctx->gvn_ctx->mem_exprs
-#define expr_tab gen_ctx->gvn_ctx->expr_tab
-#define mem_expr_tab gen_ctx->gvn_ctx->mem_expr_tab
-#define insn_nop_pairs gen_ctx->gvn_ctx->insn_nop_pairs
+/* AIWN: legacy GVN/copy_prop/DSE/SSA-DCE/LICM passes stripped; egraph mid-end is unconditional. */
 
 static void dom_con_func_0 (bb_t bb) { bitmap_clear (bb->dom_in); }
 
@@ -3777,9 +3492,6 @@ static void calculate_dominators (gen_ctx_t gen_ctx) {
   solve_dataflow (gen_ctx, TRUE, dom_con_func_0, dom_con_func_n, dom_trans_func);
 }
 
-#define mem_av_in in
-#define mem_av_out out
-
 static int may_alias_p (MIR_alias_t alias1, MIR_alias_t alias2, MIR_alias_t nonalias1,
                         MIR_alias_t nonalias2) {
   return (alias1 == 0 || alias2 == 0 || alias1 == alias2)
@@ -3790,347 +3502,6 @@ static int may_mem_alias_p (const MIR_op_t *mem1, const MIR_op_t *mem2) {
   gen_assert (mem1->mode == MIR_OP_VAR_MEM && mem2->mode == MIR_OP_VAR_MEM);
   return may_alias_p (mem1->u.var_mem.alias, mem2->u.var_mem.alias, mem1->u.var_mem.nonalias,
                       mem2->u.var_mem.nonalias);
-}
-
-static void mem_av_con_func_0 (bb_t bb) { bitmap_clear (bb->mem_av_in); }
-
-static int mem_av_con_func_n (gen_ctx_t gen_ctx, bb_t bb) {
-  edge_t e, head;
-  bitmap_t prev_mem_av_in = temp_bitmap;
-
-  bitmap_copy (prev_mem_av_in, bb->mem_av_in);
-  head = DLIST_HEAD (in_edge_t, bb->in_edges);
-  bitmap_copy (bb->mem_av_in, head->src->mem_av_out);
-  for (e = DLIST_NEXT (in_edge_t, head); e != NULL; e = DLIST_NEXT (in_edge_t, e))
-    bitmap_and (bb->mem_av_in, bb->mem_av_in, e->src->mem_av_out); /* mem_av_in &= mem_av_out */
-  return !bitmap_equal_p (bb->mem_av_in, prev_mem_av_in);
-}
-
-static int mem_av_trans_func (gen_ctx_t gen_ctx, bb_t bb) {
-  int alias_p;
-  size_t nel, nel2;
-  MIR_insn_t insn, mem_insn;
-  MIR_op_t *mem_ref;
-  bitmap_iterator_t bi, bi2;
-  bitmap_t prev_mem_av_out = temp_bitmap;
-
-  bitmap_copy (prev_mem_av_out, bb->mem_av_out);
-  bitmap_copy (bb->mem_av_out, bb->gen);
-  if (!bb->call_p) {
-    FOREACH_BITMAP_BIT (bi, bb->mem_av_in, nel) {
-      alias_p = FALSE;
-      insn = VARR_GET (mem_expr_t, mem_exprs, nel)->insn;
-      mem_ref = insn->ops[0].mode == MIR_OP_VAR_MEM ? &insn->ops[0] : &insn->ops[1];
-      FOREACH_BITMAP_BIT (bi2, bb->gen, nel2) { /* consider only stores */
-        mem_insn = VARR_GET (mem_expr_t, mem_exprs, nel2)->insn;
-        if (mem_insn->ops[0].mode == MIR_OP_VAR_MEM
-            && may_mem_alias_p (mem_ref, &mem_insn->ops[0])) {
-          alias_p = TRUE;
-          break;
-        }
-      }
-      if (!alias_p) bitmap_set_bit_p (bb->mem_av_out, nel);
-    }
-  }
-  return !bitmap_equal_p (bb->mem_av_out, prev_mem_av_out);
-}
-
-static void update_mem_availability (gen_ctx_t gen_ctx, bitmap_t mem_av, bb_insn_t mem_bb_insn) {
-  size_t nel;
-  bitmap_iterator_t bi;
-  MIR_insn_t mem_insn;
-  MIR_op_t *mem_ref = &mem_bb_insn->insn->ops[0];
-  int ld_p;
-
-  gen_assert (move_code_p (mem_bb_insn->insn->code));
-  if ((ld_p = mem_ref->mode != MIR_OP_VAR_MEM)) mem_ref = &mem_bb_insn->insn->ops[1];
-  gen_assert (mem_ref->mode == MIR_OP_VAR_MEM);
-  FOREACH_BITMAP_BIT (bi, mem_av, nel) {
-    mem_insn = VARR_GET (mem_expr_t, mem_exprs, nel)->insn;
-    if (!ld_p
-        && may_mem_alias_p (&mem_insn->ops[mem_insn->ops[0].mode == MIR_OP_VAR_MEM ? 0 : 1],
-                            mem_ref))
-      bitmap_clear_bit_p (mem_av, nel);
-  }
-  bitmap_set_bit_p (mem_av, mem_bb_insn->mem_index);
-}
-
-/* Insns that may change memory not visible in their operands: calls, and the
-   va_* insns, which update the va_list until the target lowers them (after
-   GVN) into calls. */
-static int mem_clobber_insn_p (MIR_insn_t insn) {
-  /* AIWN: custom emitters have hidden side effects (locked RMW, TLS/segment
-     loads, inline-asm blobs, blob/reloc site registration).  GVN and DSE
-     must not move loads/stores across them just as they do not across calls. */
-  return (MIR_call_code_p (insn->code) || insn->code == MIR_VA_START || insn->code == MIR_VA_ARG
-          || insn->code == MIR_VA_BLOCK_ARG || insn->code == MIR_VA_END
-          || aiwn_custom_insn_p (insn->code));
-}
-
-static void calculate_memory_availability (gen_ctx_t gen_ctx) {
-  MIR_context_t ctx = gen_ctx->ctx;
-
-  DEBUG (2, { fprintf (debug_file, "Calculate memory availability:\n"); });
-  gen_assert (VARR_LENGTH (mem_expr_t, mem_exprs) == 0);
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-    DEBUG (2, { fprintf (debug_file, "  BB%lu:\n", (unsigned long) bb->index); });
-    bitmap_clear (bb->gen);
-    for (bb_insn_t bb_insn = DLIST_HEAD (bb_insn_t, bb->bb_insns); bb_insn != NULL;
-         bb_insn = DLIST_NEXT (bb_insn_t, bb_insn)) {
-      MIR_insn_t insn = bb_insn->insn;
-      mem_expr_t e;
-      size_t mem_num;
-
-      if (mem_clobber_insn_p (insn)) { /* ??? improving */
-        bitmap_clear (bb->gen);
-        continue;
-      }
-      if (!move_code_p (insn->code)) continue;
-      if (insn->ops[0].mode != MIR_OP_VAR_MEM && insn->ops[1].mode != MIR_OP_VAR_MEM) continue;
-      mem_num = VARR_LENGTH (mem_expr_t, mem_exprs);
-      bb_insn->mem_index = (uint32_t) mem_num;
-      DEBUG (2, {
-        fprintf (debug_file, "     Adding mem insn %-5llu:", (unsigned long long) mem_num);
-        MIR_output_insn (ctx, debug_file, insn, curr_func_item->u.func, TRUE);
-      });
-      e = gen_malloc (gen_ctx, sizeof (struct mem_expr));
-      e->insn = bb_insn->insn;
-      e->temp_reg = MIR_NON_VAR;
-      e->mem_num = (uint32_t) mem_num;
-      e->next = NULL;
-      VARR_PUSH (mem_expr_t, mem_exprs, e);
-      if (insn->ops[0].mode == MIR_OP_VAR_MEM || insn->ops[1].mode == MIR_OP_VAR_MEM)
-        update_mem_availability (gen_ctx, bb->gen, bb_insn);
-    }
-    DEBUG (2, { output_bitmap (gen_ctx, "   Mem availabilty gen:", bb->gen, FALSE, NULL); });
-  }
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
-    bitmap_set_bit_range_p (bb->mem_av_out, 0, VARR_LENGTH (mem_expr_t, mem_exprs));
-  solve_dataflow (gen_ctx, TRUE, mem_av_con_func_0, mem_av_con_func_n, mem_av_trans_func);
-  DEBUG (2, {
-    fprintf (debug_file, "BB mem availability in/out:\n");
-    for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-      fprintf (debug_file, "  BB%lu:\n", (unsigned long) bb->index);
-      output_bitmap (gen_ctx, "    mem av in:", bb->mem_av_in, FALSE, NULL);
-      output_bitmap (gen_ctx, "    mem av out:", bb->mem_av_out, FALSE, NULL);
-    }
-  });
-}
-
-#undef mem_av_in
-#undef mem_av_out
-
-static int op_eq (gen_ctx_t gen_ctx, MIR_op_t op1, MIR_op_t op2) {
-  return MIR_op_eq_p (gen_ctx->ctx, op1, op2);
-}
-
-static int multi_out_insn_p (MIR_insn_t insn) {
-  if (!MIR_call_code_p (insn->code)) return FALSE;
-  gen_assert (insn->ops[0].u.ref->item_type == MIR_proto_item);
-  return insn->ops[0].u.ref->u.proto->nres > 1;
-}
-
-static MIR_type_t canonic_mem_type (MIR_type_t type) {
-  switch (type) {
-  case MIR_T_U64: return MIR_T_I64;
-#ifdef MIR_PTR32
-  case MIR_T_P: return MIR_T_I32;
-#else
-  case MIR_T_P: return MIR_T_I64;
-#endif
-  default: return type;
-  }
-}
-
-static int expr_eq (expr_t e1, expr_t e2, void *arg) {
-  gen_ctx_t gen_ctx = arg;
-  MIR_context_t ctx = gen_ctx->ctx;
-  MIR_insn_t insn1 = e1->insn, insn2 = e2->insn;
-  size_t i, nops;
-  int out_p;
-  ssa_edge_t ssa_edge1, ssa_edge2;
-
-  if (insn1->code != insn2->code) return FALSE;
-  nops = MIR_insn_nops (gen_ctx->ctx, insn1);
-  for (i = 0; i < nops; i++) {
-    MIR_insn_op_mode (ctx, insn1, i, &out_p);
-    if (out_p && insn1->ops[i].mode != MIR_OP_VAR_MEM) continue;
-    if ((insn1->ops[i].mode != MIR_OP_VAR || insn2->ops[i].mode != MIR_OP_VAR)
-        && (insn1->ops[i].mode != MIR_OP_VAR_MEM || insn2->ops[i].mode != MIR_OP_VAR_MEM)
-        && !op_eq (gen_ctx, insn1->ops[i], insn2->ops[i]))
-      return FALSE;
-    ssa_edge1 = insn1->ops[i].data;
-    ssa_edge2 = insn2->ops[i].data;
-    if (ssa_edge1 != NULL && ssa_edge2 != NULL
-        && (ssa_edge1->def->gvn_val_const_p != ssa_edge2->def->gvn_val_const_p
-            || ssa_edge1->def->gvn_val != ssa_edge2->def->gvn_val
-            /* we can not be sure what definition we use in multi-output insn: */
-            || multi_out_insn_p (ssa_edge1->def->insn) || multi_out_insn_p (ssa_edge2->def->insn)))
-      return FALSE;
-    if (insn1->ops[i].mode == MIR_OP_VAR_MEM && insn2->ops[i].mode == MIR_OP_VAR_MEM
-        && canonic_mem_type (insn1->ops[i].u.var_mem.type)
-             != canonic_mem_type (insn2->ops[i].u.var_mem.type))
-      return FALSE;
-  }
-  return TRUE;
-}
-
-static htab_hash_t expr_hash (expr_t e, void *arg) {
-  gen_ctx_t gen_ctx = arg;
-  MIR_context_t ctx = gen_ctx->ctx;
-  size_t i, nops;
-  int out_p;
-  ssa_edge_t ssa_edge;
-  htab_hash_t h = (htab_hash_t) mir_hash_init (0x42);
-
-  h = (htab_hash_t) mir_hash_step (h, (uint64_t) e->insn->code);
-  nops = MIR_insn_nops (ctx, e->insn);
-  for (i = 0; i < nops; i++) {
-    MIR_insn_op_mode (ctx, e->insn, i, &out_p);
-    if (out_p && e->insn->ops[i].mode != MIR_OP_VAR_MEM) continue;
-    if (e->insn->ops[i].mode != MIR_OP_VAR && e->insn->ops[i].mode != MIR_OP_VAR_MEM)
-      h = MIR_op_hash_step (ctx, h, e->insn->ops[i]);
-    if ((ssa_edge = e->insn->ops[i].data) != NULL) {
-      h = (htab_hash_t) mir_hash_step (h, (uint64_t) ssa_edge->def->gvn_val_const_p);
-      h = (htab_hash_t) mir_hash_step (h, (uint64_t) ssa_edge->def->gvn_val);
-      if (e->insn->ops[i].mode == MIR_OP_VAR_MEM) {
-        gen_assert (e->insn->ops[i].u.var_mem.disp == 0);
-        h = (htab_hash_t) mir_hash_step (h, (uint64_t) canonic_mem_type (
-                                              e->insn->ops[i].u.var_mem.type));
-      }
-    }
-  }
-  return (htab_hash_t) mir_hash_finish (h);
-}
-
-static int find_expr (gen_ctx_t gen_ctx, MIR_insn_t insn, expr_t *e) {
-  struct expr es;
-
-  es.insn = insn;
-#ifdef AIWN_MIR_C_ONLY
-  return HTAB_DO (expr_t, expr_tab, &es, HTAB_FIND, *e);
-#else
-  auto it = expr_tab->find (&es);
-  if (it == expr_tab->end ()) return FALSE;
-  *e = *it;
-  return TRUE;
-#endif
-}
-
-static void insert_expr (gen_ctx_t gen_ctx, expr_t e) {
-  expr_t MIR_UNUSED e2;
-
-  gen_assert (!find_expr (gen_ctx, e->insn, &e2));
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DO (expr_t, expr_tab, e, HTAB_INSERT, e);
-#else
-  expr_tab->insert (e);
-#endif
-}
-
-static void replace_expr (gen_ctx_t gen_ctx, expr_t e) {
-  expr_t MIR_UNUSED e2;
-
-  gen_assert (find_expr (gen_ctx, e->insn, &e2));
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DO (expr_t, expr_tab, e, HTAB_REPLACE, e);
-#else
-  expr_tab->erase (e);
-  expr_tab->insert (e);
-#endif
-}
-
-static expr_t add_expr (gen_ctx_t gen_ctx, MIR_insn_t insn, int replace_p) {
-  expr_t e = gen_malloc (gen_ctx, sizeof (struct expr));
-
-  /* can not be calls, rets, stores */
-  gen_assert (!MIR_call_code_p (insn->code) && insn->code != MIR_RET && insn->code != MIR_JRET
-              && (!move_code_p (insn->code) || insn->ops[0].mode != MIR_OP_VAR_MEM));
-  e->insn = insn;
-  e->num = ((bb_insn_t) insn->data)->index;
-  e->temp_reg = MIR_NON_VAR;
-  VARR_PUSH (expr_t, exprs, e);
-  if (replace_p)
-    replace_expr (gen_ctx, e);
-  else
-    insert_expr (gen_ctx, e);
-  return e;
-}
-
-static int mem_expr_eq (mem_expr_t e1, mem_expr_t e2, void *arg MIR_UNUSED) {
-  MIR_insn_t st1 = e1->insn, st2 = e2->insn;
-  MIR_op_t *op_ref1 = &st1->ops[0], *op_ref2 = &st2->ops[0];
-  ssa_edge_t ssa_edge1, ssa_edge2;
-
-  gen_assert (move_code_p (st1->code) && move_code_p (st2->code));
-  if (op_ref1->mode != MIR_OP_VAR_MEM) op_ref1 = &st1->ops[1];
-  if (op_ref2->mode != MIR_OP_VAR_MEM) op_ref2 = &st2->ops[1];
-  gen_assert (op_ref1->mode == MIR_OP_VAR_MEM && op_ref2->mode == MIR_OP_VAR_MEM);
-  ssa_edge1 = op_ref1->data;
-  ssa_edge2 = op_ref2->data;
-  return (ssa_edge1 != NULL && ssa_edge2 != NULL
-          && ssa_edge1->def->gvn_val_const_p == ssa_edge2->def->gvn_val_const_p
-          && ssa_edge1->def->gvn_val == ssa_edge2->def->gvn_val
-          && canonic_mem_type (op_ref1->u.var_mem.type)
-               == canonic_mem_type (op_ref2->u.var_mem.type)
-          && op_ref1->u.var_mem.alias == op_ref2->u.var_mem.alias
-          && op_ref1->u.var_mem.nonalias == op_ref2->u.var_mem.nonalias);
-}
-
-static htab_hash_t mem_expr_hash (mem_expr_t e, void *arg MIR_UNUSED) {
-  MIR_insn_t st = e->insn;
-  MIR_op_t *op_ref;
-  ssa_edge_t ssa_edge;
-  htab_hash_t h = (htab_hash_t) mir_hash_init (0x23);
-
-  gen_assert (move_code_p (st->code));
-  op_ref = st->ops[0].mode == MIR_OP_VAR_MEM ? &st->ops[0] : &st->ops[1];
-  gen_assert (op_ref->mode == MIR_OP_VAR_MEM);
-  if ((ssa_edge = op_ref->data) != NULL) {
-    h = (htab_hash_t) mir_hash_step (h, (uint64_t) ssa_edge->def->gvn_val_const_p);
-    h = (htab_hash_t) mir_hash_step (h, (uint64_t) ssa_edge->def->gvn_val);
-  }
-  h = (htab_hash_t) mir_hash_step (h, (uint64_t) canonic_mem_type (op_ref->u.var_mem.type));
-  h = (htab_hash_t) mir_hash_step (h, (uint64_t) op_ref->u.var_mem.alias);
-  h = (htab_hash_t) mir_hash_step (h, (uint64_t) op_ref->u.var_mem.nonalias);
-  return (htab_hash_t) mir_hash_finish (h);
-}
-
-static mem_expr_t find_mem_expr (gen_ctx_t gen_ctx, MIR_insn_t mem_insn) {
-  mem_expr_t tab_e, e;
-
-  gen_assert (
-    move_code_p (mem_insn->code)
-    && (mem_insn->ops[0].mode == MIR_OP_VAR_MEM || mem_insn->ops[1].mode == MIR_OP_VAR_MEM));
-  e = VARR_GET (mem_expr_t, mem_exprs, ((bb_insn_t) mem_insn->data)->mem_index);
-#ifdef AIWN_MIR_C_ONLY
-  if (HTAB_DO (mem_expr_t, mem_expr_tab, e, HTAB_FIND, tab_e)) return tab_e;
-#else
-  auto it = mem_expr_tab->find (e);
-  if (it != mem_expr_tab->end ()) return *it;
-#endif
-  return NULL;
-}
-
-static mem_expr_t add_mem_insn (gen_ctx_t gen_ctx, MIR_insn_t mem_insn) {
-  bb_insn_t bb_insn = mem_insn->data;
-  mem_expr_t tab_e, e;
-
-  gen_assert (
-    move_code_p (mem_insn->code)
-    && (mem_insn->ops[0].mode == MIR_OP_VAR_MEM || mem_insn->ops[1].mode == MIR_OP_VAR_MEM));
-  e = VARR_GET (mem_expr_t, mem_exprs, bb_insn->mem_index);
-  e->next = NULL;
-#ifdef AIWN_MIR_C_ONLY
-  if (HTAB_DO (mem_expr_t, mem_expr_tab, e, HTAB_FIND, tab_e)) e->next = tab_e;
-  HTAB_DO (mem_expr_t, mem_expr_tab, e, HTAB_REPLACE, tab_e);
-#else
-  auto it = mem_expr_tab->find (e);
-  if (it != mem_expr_tab->end ()) e->next = *it;
-  mem_expr_tab->erase (e);
-  mem_expr_tab->insert (e);
-#endif
-  return e;
 }
 
 static MIR_type_t mode2type (MIR_op_mode_t mode) {
@@ -4147,432 +3518,12 @@ static MIR_op_mode_t type2mode (MIR_type_t type) {
                              : MIR_OP_INT);
 }
 
-static MIR_reg_t get_expr_temp_reg (gen_ctx_t gen_ctx, MIR_insn_t insn, MIR_reg_t *temp_reg) {
-  int out_p;
-  MIR_op_mode_t mode;
-
-  if (*temp_reg != MIR_NON_VAR) return *temp_reg;
-  mode = MIR_insn_op_mode (gen_ctx->ctx, insn, 0, &out_p);
-  *temp_reg = gen_new_temp_reg (gen_ctx, mode2type (mode), curr_func_item->u.func);
-  return *temp_reg;
-}
-
 static int fixed_place_insn_p (MIR_insn_t insn) {
   return (insn->code == MIR_RET || insn->code == MIR_JRET || insn->code == MIR_SWITCH
           || insn->code == MIR_LABEL || MIR_call_code_p (insn->code) || insn->code == MIR_ALLOCA
           || insn->code == MIR_BSTART || insn->code == MIR_BEND || insn->code == MIR_VA_START
           || insn->code == MIR_VA_ARG || insn->code == MIR_VA_BLOCK_ARG
           || insn->code == MIR_VA_END);
-}
-
-static int gvn_insn_p (MIR_insn_t insn) {
-  /* AIWN: the custom emitter insns carry their payload in aiwn_imm0/1 fields
-     (blob-ref token, segment offset, raw-byte id, atomic op/lock, ...).  MIR's
-     expression hashing only looks at the opcode and explicit operands, so two
-     blob-refs to DIFFERENT data items are mistaken for the same expression and
-     CSE'd into one load -- which made an AOT global-initializer thunk call
-     through the global's address and store its result onto that address.  A
-     custom insn is not a pure expression; never value-number it.  AIWN: a
-     bitcast is not value-numberable either: expr_hash/expr_eq key on the
-     opcode and source operands only, so bitcasts sharing a source but writing
-     different destination register classes (GPR vs XMM) would be CSE'd into
-     one and the other destination left with a garbage value. */
-  if (aiwn_opaque_insn_p (insn->code)) return FALSE;
-  return !fixed_place_insn_p (insn);
-}
-
-#if !MIR_NO_GEN_DEBUG
-static void print_expr (gen_ctx_t gen_ctx, expr_t e, const char *title) {
-  MIR_context_t ctx = gen_ctx->ctx;
-  size_t nops;
-
-  fprintf (debug_file, "  %s %3lu: ", title, (unsigned long) e->num);
-  fprintf (debug_file, "%s _", MIR_insn_name (ctx, e->insn->code));
-  nops = MIR_insn_nops (ctx, e->insn);
-  for (size_t j = 1; j < nops; j++) {
-    fprintf (debug_file, ", ");
-    MIR_output_op (ctx, debug_file, e->insn->ops[j], curr_func_item->u.func);
-  }
-  fprintf (debug_file, "\n");
-}
-#endif
-
-static int add_sub_const_insn_p (gen_ctx_t gen_ctx, MIR_insn_t insn, int64_t *val) {
-  ssa_edge_t ssa_edge;
-  bb_insn_t def_bb_insn;
-  // ??? , minimal gvn->val
-  if (insn->code != MIR_ADD && insn->code != MIR_SUB && insn->code != MIR_ADDS
-      && insn->code != MIR_SUBS)
-    return FALSE;
-  if ((ssa_edge = insn->ops[2].data) == NULL || !(def_bb_insn = ssa_edge->def)->gvn_val_const_p)
-    return FALSE;
-  MIR_func_t func = curr_func_item->u.func;
-  if (insn->ops[1].mode == MIR_OP_VAR
-      && MIR_reg_hard_reg_name (gen_ctx->ctx, insn->ops[1].u.var - MAX_HARD_REG, func) != NULL)
-    return FALSE;
-  *val = insn->code == MIR_SUB || insn->code == MIR_SUBS ? -def_bb_insn->gvn_val
-                                                         : def_bb_insn->gvn_val;
-  return TRUE;
-}
-
-static MIR_insn_t skip_moves (gen_ctx_t gen_ctx, MIR_insn_t insn) {
-  ssa_edge_t se;
-  MIR_func_t func = curr_func_item->u.func;
-  /* AIWN: bound the move chain.  The egraph may leave short MOV chains that
-     form a cycle after GVN rewrites; an unbounded walk here hung the
-     bootstrap.  Stopping early only misses a CSE opportunity. */
-  int limit = 32;
-
-  while (insn->code == MIR_MOV && insn->ops[1].mode == MIR_OP_VAR && limit-- > 0) {
-    if ((se = insn->ops[1].data) == NULL
-        || MIR_reg_hard_reg_name (gen_ctx->ctx, insn->ops[1].u.var - MAX_HARD_REG, func) != NULL)
-      return insn;
-    insn = se->def->insn;
-  }
-  return insn;
-}
-
-static void print_bb_insn_value (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
-  MIR_context_t ctx = gen_ctx->ctx;
-
-  DEBUG (2, {
-    fprintf (debug_file, "%s%s=%lld for insn %lu:",
-             !bb_insn->alloca_flag                               ? ""
-             : bb_insn->alloca_flag & (MAY_ALLOCA | MUST_ALLOCA) ? "may/must alloca "
-             : bb_insn->alloca_flag & MAY_ALLOCA                 ? "may alloca"
-                                                                 : "must alloca",
-             bb_insn->gvn_val_const_p ? "const val" : "val", (long long) bb_insn->gvn_val,
-             (unsigned long) bb_insn->index);
-    MIR_output_insn (ctx, debug_file, bb_insn->insn, curr_func_item->u.func, TRUE);
-  });
-}
-
-static int get_gvn_op (MIR_insn_t insn, size_t nop, int64_t *val) {
-  MIR_op_t *op_ref = &insn->ops[nop];
-  ssa_edge_t ssa_edge;
-  bb_insn_t def_bb_insn;
-
-  if ((ssa_edge = op_ref->data) != NULL && (def_bb_insn = ssa_edge->def)->gvn_val_const_p) {
-    *val = def_bb_insn->gvn_val;
-    return TRUE;
-  }
-  return FALSE;
-}
-
-static int get_gvn_2ops (MIR_insn_t insn, int64_t *val1) { return get_gvn_op (insn, 1, val1); }
-
-static int get_gvn_3ops (MIR_insn_t insn, int64_t *val1, int64_t *val2) {
-  if (get_gvn_op (insn, 1, val1) && get_gvn_op (insn, 2, val2)) return TRUE;
-  return FALSE;
-}
-
-static int get_gvn_2iops (MIR_insn_t insn, int64_t *p) {
-  int64_t val;
-
-  if (!get_gvn_2ops (insn, &val)) return FALSE;
-  *p = val;
-  return TRUE;
-}
-
-static int get_gvn_2isops (MIR_insn_t insn, int32_t *p) {
-  int64_t val;
-
-  if (!get_gvn_2ops (insn, &val)) return FALSE;
-  *p = (int32_t) val;
-  return TRUE;
-}
-
-static int MIR_UNUSED get_gvn_2usops (MIR_insn_t insn, uint32_t *p) {
-  int64_t val;
-
-  if (!get_gvn_2ops (insn, &val)) return FALSE;
-  *p = (uint32_t) val;
-  return TRUE;
-}
-
-static int get_gvn_3iops (MIR_insn_t insn, int64_t *p1, int64_t *p2) {
-  int64_t val1, val2;
-
-  if (!get_gvn_3ops (insn, &val1, &val2)) return FALSE;
-  *p1 = val1;
-  *p2 = val2;
-  return TRUE;
-}
-
-static int get_gvn_3isops (MIR_insn_t insn, int32_t *p1, int32_t *p2) {
-  int64_t val1, val2;
-
-  if (!get_gvn_3ops (insn, &val1, &val2)) return FALSE;
-  *p1 = (int32_t) val1;
-  *p2 = (int32_t) val2;
-  return TRUE;
-}
-
-static int get_gvn_3uops (MIR_insn_t insn, uint64_t *p1, uint64_t *p2) {
-  int64_t val1, val2;
-
-  if (!get_gvn_3ops (insn, &val1, &val2)) return FALSE;
-  *p1 = val1;
-  *p2 = val2;
-  return TRUE;
-}
-
-static int get_gvn_3usops (MIR_insn_t insn, uint32_t *p1, uint32_t *p2) {
-  int64_t val1, val2;
-
-  if (!get_gvn_3ops (insn, &val1, &val2)) return FALSE;
-  *p1 = (uint32_t) val1;
-  *p2 = (uint32_t) val2;
-  return TRUE;
-}
-
-#define GVN_EXT(tp)                                         \
-  do {                                                      \
-    int64_t p;                                              \
-    if ((const_p = get_gvn_2iops (insn, &p))) val = (tp) p; \
-  } while (0)
-
-#define GVN_IOP2(op)                                      \
-  do {                                                    \
-    int64_t p;                                            \
-    if ((const_p = get_gvn_2iops (insn, &p))) val = op p; \
-  } while (0)
-
-#define GVN_IOP2S(op)                                      \
-  do {                                                     \
-    int32_t p;                                             \
-    if ((const_p = get_gvn_2isops (insn, &p))) val = op p; \
-  } while (0)
-
-#define GVN_IOP3(op)                                                \
-  do {                                                              \
-    int64_t p1, p2;                                                 \
-    if ((const_p = get_gvn_3iops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_IOP3S(op)                                                \
-  do {                                                               \
-    int32_t p1, p2;                                                  \
-    if ((const_p = get_gvn_3isops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_UOP3(op)                                                \
-  do {                                                              \
-    uint64_t p1, p2;                                                \
-    if ((const_p = get_gvn_3uops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_UOP3S(op)                                                \
-  do {                                                               \
-    uint32_t p1, p2;                                                 \
-    if ((const_p = get_gvn_3usops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_IOP30(op)                                          \
-  do {                                                         \
-    if (get_gvn_op (insn, 2, &val) && val != 0) GVN_IOP3 (op); \
-  } while (0)
-
-#define GVN_IOP3S0(op)                                          \
-  do {                                                          \
-    if (get_gvn_op (insn, 2, &val) && val != 0) GVN_IOP3S (op); \
-  } while (0)
-
-#define GVN_UOP30(op)                                          \
-  do {                                                         \
-    if (get_gvn_op (insn, 2, &val) && val != 0) GVN_UOP3 (op); \
-  } while (0)
-
-#define GVN_UOP3S0(op)                                          \
-  do {                                                          \
-    if (get_gvn_op (insn, 2, &val) && val != 0) GVN_UOP3S (op); \
-  } while (0)
-
-#define GVN_ICMP(op)                                                \
-  do {                                                              \
-    int64_t p1, p2;                                                 \
-    if ((const_p = get_gvn_3iops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_ICMPS(op)                                                \
-  do {                                                               \
-    int32_t p1, p2;                                                  \
-    if ((const_p = get_gvn_3isops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_UCMP(op)                                                \
-  do {                                                              \
-    uint64_t p1, p2;                                                \
-    if ((const_p = get_gvn_3uops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-#define GVN_UCMPS(op)                                                \
-  do {                                                               \
-    uint32_t p1, p2;                                                 \
-    if ((const_p = get_gvn_3usops (insn, &p1, &p2))) val = p1 op p2; \
-  } while (0)
-
-static int gvn_phi_val (bb_insn_t phi, int64_t *val) {
-  MIR_insn_t phi_insn = phi->insn;
-  bb_t bb = phi->bb;
-  bb_insn_t def_bb_insn;
-  edge_t e;
-  size_t nop;
-  ssa_edge_t se;
-  int const_p = TRUE, same_p = TRUE;
-
-  nop = 1;
-  for (e = DLIST_HEAD (in_edge_t, bb->in_edges); e != NULL; e = DLIST_NEXT (in_edge_t, e), nop++) {
-    /* Update phi value: */
-    gen_assert (nop < phi_insn->nops);
-    if (same_p) {
-      if ((se = phi_insn->ops[nop].data) == NULL || (def_bb_insn = se->def) == NULL) {
-        same_p = FALSE;
-      } else if (nop == 1) {
-        const_p = def_bb_insn->gvn_val_const_p;
-        *val = def_bb_insn->gvn_val;
-      } else if (const_p != def_bb_insn->gvn_val_const_p || *val != def_bb_insn->gvn_val) {
-        same_p = FALSE;
-      }
-    }
-    if ((se = phi_insn->ops[nop].data) != NULL) {
-      phi->alloca_flag = nop == 1 ? se->def->alloca_flag
-                                  : ((phi->alloca_flag | se->def->alloca_flag) & MAY_ALLOCA)
-                                      | (phi->alloca_flag & se->def->alloca_flag & MUST_ALLOCA);
-    }
-  }
-  if (!same_p) *val = phi->index;
-  return same_p && const_p;
-}
-
-static void remove_edge_phi_ops (gen_ctx_t gen_ctx, edge_t e) {
-  size_t i, nop;
-  edge_t e2;
-  MIR_insn_t insn;
-  ssa_edge_t se;
-
-  for (nop = 1, e2 = DLIST_HEAD (in_edge_t, e->dst->in_edges); e2 != NULL && e2 != e;
-       e2 = DLIST_NEXT (in_edge_t, e2), nop++);
-  gen_assert (e2 != NULL);
-  for (bb_insn_t bb_insn = DLIST_HEAD (bb_insn_t, e->dst->bb_insns); bb_insn != NULL;
-       bb_insn = DLIST_NEXT (bb_insn_t, bb_insn)) {
-    if ((insn = bb_insn->insn)->code == MIR_LABEL) continue;
-    if (insn->code != MIR_PHI) break;
-    if ((se = insn->ops[nop].data) != NULL) remove_ssa_edge (gen_ctx, se);
-    for (i = nop; i + 1 < insn->nops; i++) {
-      insn->ops[i] = insn->ops[i + 1];
-      /* se can be null from some previously removed BB insn: */
-      if ((se = insn->ops[i].data) != NULL) {
-        gen_assert (se->use_op_num == i + 1);
-        se->use_op_num = (uint32_t) i;
-      }
-    }
-    insn->nops--;
-  }
-}
-
-static void MIR_UNUSED remove_dest_phi_ops (gen_ctx_t gen_ctx, bb_t bb) {
-  for (edge_t e = DLIST_HEAD (out_edge_t, bb->out_edges); e != NULL; e = DLIST_NEXT (out_edge_t, e))
-    remove_edge_phi_ops (gen_ctx, e);
-}
-
-static void set_alloca_based_flag (bb_insn_t bb_insn, int must_p) {
-  MIR_insn_t insn = bb_insn->insn;
-  ssa_edge_t se;
-
-  gen_assert (insn->nops >= 2);
-  if (must_p) {
-    if (((se = insn->ops[1].data) != NULL && (se->def->alloca_flag & MUST_ALLOCA))
-        || (insn->nops == 3 && (se = insn->ops[2].data) != NULL
-            && (se->def->alloca_flag & MUST_ALLOCA)))
-      bb_insn->alloca_flag |= MUST_ALLOCA;
-  }
-  if (((se = insn->ops[1].data) != NULL && (se->def->alloca_flag & MAY_ALLOCA))
-      || (insn->nops == 3 && (se = insn->ops[2].data) != NULL
-          && (se->def->alloca_flag & MAY_ALLOCA)))
-    bb_insn->alloca_flag |= MAY_ALLOCA;
-}
-
-static ssa_edge_t skip_move_ssa_edges (ssa_edge_t se, MIR_insn_t *def_insn) {
-  for (;;) {
-    gen_assert (se != NULL);
-    *def_insn = se->def->insn;
-    if (!move_p (*def_insn)) return se;
-    se = (*def_insn)->ops[1].data;
-  }
-}
-
-static MIR_insn_t get_def_disp (ssa_edge_t se, int64_t *disp) {
-  MIR_insn_t def_insn;
-
-  *disp = 0;
-  for (;;) {
-    se = skip_move_ssa_edges (se, &def_insn);
-    if ((def_insn->code != MIR_ADD && def_insn->code != MIR_ADDS && def_insn->code != MIR_SUB
-         && def_insn->code != MIR_SUBS)
-        || (se = def_insn->ops[2].data) == NULL || !se->def->gvn_val_const_p)
-      return def_insn;
-    int add_p = def_insn->code == MIR_ADD || def_insn->code == MIR_ADDS;
-    *disp += add_p ? se->def->gvn_val : -se->def->gvn_val;
-    se = def_insn->ops[1].data; /* new base */
-  }
-}
-
-static void new_mem_loc (gen_ctx_t gen_ctx, MIR_op_t *mem_op_ref, int flag) {
-  /* zero loc is fixed: */
-  int64_t disp;
-  mem_attr_t mem_attr;
-
-  if ((mem_op_ref->u.var_mem.nloc = (uint32_t) VARR_LENGTH (mem_attr_t, mem_attrs)) == 0)
-    mem_op_ref->u.var_mem.nloc = 1;
-  mem_attr.alloca_flag = flag;
-  mem_attr.type = mem_op_ref->u.var_mem.type;
-  mem_attr.alias = mem_op_ref->u.var_mem.alias;
-  mem_attr.nonalias = mem_op_ref->u.var_mem.nonalias;
-  mem_attr.disp_def_p = FALSE;
-  mem_attr.disp = 0;
-  mem_attr.def_insn = NULL;
-  if ((flag & MUST_ALLOCA) != 0) {
-    mem_attr.def_insn = get_def_disp (mem_op_ref->data, &disp);
-    mem_attr.disp_def_p = TRUE;
-    mem_attr.disp = disp;
-  }
-  if (VARR_LENGTH (mem_attr_t, mem_attrs) == 0) VARR_PUSH (mem_attr_t, mem_attrs, mem_attr);
-  DEBUG (2, {
-    fprintf (debug_file, "    new m%lu", (unsigned long) mem_op_ref->u.var_mem.nloc);
-    if (mem_attr.def_insn != NULL)
-      fprintf (debug_file, "(def_insn=%u)", ((bb_insn_t) mem_attr.def_insn->data)->index);
-    if (mem_attr.disp_def_p) fprintf (debug_file, "(disp=%lld)", (long long) mem_attr.disp);
-    if (flag)
-      fprintf (debug_file, " is %s alloca based",
-               flag & (MAY_ALLOCA | MUST_ALLOCA) ? "may/must"
-               : flag & MAY_ALLOCA               ? "may"
-                                                 : "must");
-    fprintf (debug_file, "\n");
-  });
-  VARR_PUSH (mem_attr_t, mem_attrs, mem_attr);
-}
-
-static void update_mem_loc_alloca_flag (gen_ctx_t gen_ctx, size_t nloc, int flag) {
-  int old_flag;
-  mem_attr_t *mem_attr_ref;
-
-  gen_assert (VARR_LENGTH (mem_attr_t, mem_attrs) > nloc);
-  mem_attr_ref = &VARR_ADDR (mem_attr_t, mem_attrs)[nloc];
-  old_flag = mem_attr_ref->alloca_flag;
-  mem_attr_ref->alloca_flag = ((old_flag | flag) & MAY_ALLOCA) | (old_flag & flag & MUST_ALLOCA);
-  DEBUG (2, {
-    if (flag != old_flag) {
-      fprintf (debug_file, "    m%lu ", (unsigned long) nloc);
-      if (!flag)
-        fprintf (debug_file, "is no more alloca based\n");
-      else
-        fprintf (debug_file, "becomes %s alloca based\n",
-                 flag & (MAY_ALLOCA | MUST_ALLOCA) ? "may/must"
-                 : flag & MAY_ALLOCA               ? "may"
-                                                   : "must");
-    }
-  });
 }
 
 static long remove_bb (gen_ctx_t gen_ctx, bb_t bb) {
@@ -4628,971 +3579,6 @@ static long remove_unreachable_bbs (gen_ctx_t gen_ctx) {
   return deleted_insns_num;
 }
 
-static void copy_gvn_info (bb_insn_t to, bb_insn_t from) {
-  to->gvn_val_const_p = from->gvn_val_const_p;
-  to->gvn_val = from->gvn_val;
-  to->alloca_flag = from->alloca_flag;
-}
-
-static void remove_copy (gen_ctx_t gen_ctx, MIR_insn_t insn) {
-  ssa_edge_t se, last_se;
-  bb_insn_t def;
-  int def_op_num;
-
-  gen_assert (move_p (insn) || (insn->code == MIR_PHI && insn->nops == 2));
-  se = insn->ops[1].data;
-  def = se->def;
-  def_op_num = se->def_op_num;
-  remove_ssa_edge (gen_ctx, se);
-  if ((last_se = def->insn->ops[def_op_num].data) != NULL)
-    while (last_se->next_use != NULL) last_se = last_se->next_use;
-  change_ssa_edge_list_def (insn->ops[0].data, def, def_op_num, insn->ops[0].u.var,
-                            insn->ops[1].u.var);
-  if (last_se != NULL)
-    last_se->next_use = insn->ops[0].data;
-  else
-    def->insn->ops[def_op_num].data = insn->ops[0].data;
-  if (insn->ops[0].data != NULL) ((ssa_edge_t) insn->ops[0].data)->prev_use = last_se;
-  insn->ops[0].data = NULL;
-  DEBUG (2, {
-    fprintf (debug_file, "    Remove copy %-5lu", (unsigned long) ((bb_insn_t) insn->data)->index);
-    print_bb_insn (gen_ctx, insn->data, FALSE);
-  });
-  gen_delete_insn (gen_ctx, insn);
-}
-
-/* we are at curr bb from start, return true if can go to start avoiding dst */
-static int reachable_without_visiting_bb_p (gen_ctx_t gen_ctx, bb_t curr, bb_t start,
-                                            bb_t exclude) {
-  if (curr == exclude || !bitmap_set_bit_p (temp_bitmap2, curr->index)) return FALSE;
-  for (edge_t e = DLIST_HEAD (out_edge_t, curr->out_edges); e != NULL;
-       e = DLIST_NEXT (out_edge_t, e))
-    if (e->dst == start || reachable_without_visiting_bb_p (gen_ctx, e->dst, start, exclude))
-      return TRUE;
-  return FALSE;
-}
-
-static int cycle_without_bb_visit_p (gen_ctx_t gen_ctx, bb_t start, bb_t exclude) {
-  bitmap_clear (temp_bitmap2);
-  return reachable_without_visiting_bb_p (gen_ctx, start, start, exclude);
-}
-
-static mem_expr_t find_first_available_mem_expr (mem_expr_t list, bitmap_t available_mem,
-                                                 int any_p) {
-  for (mem_expr_t curr = list; curr != NULL; curr = curr->next)
-    if (bitmap_bit_p (available_mem, ((bb_insn_t) curr->insn->data)->mem_index)
-        && (any_p || curr->insn->ops[0].mode == MIR_OP_VAR_MEM))
-      return curr;
-  return NULL;
-}
-
-/* Memory displacement to prefer for memory address recalculation instead.  */
-#ifndef TARGET_MAX_MEM_DISP
-#define TARGET_MAX_MEM_DISP 127
-#endif
-
-#ifndef TARGET_MIN_MEM_DISP
-#define TARGET_MIN_MEM_DISP -128
-#endif
-
-static void remove_unreachable_bb_edges (gen_ctx_t gen_ctx, bb_t bb, VARR (bb_t) * bbs) {
-  bb_t dst;
-  edge_t e, next_e;
-
-  VARR_TRUNC (bb_t, bbs, 0);
-  VARR_PUSH (bb_t, bbs, bb);
-  while (VARR_LENGTH (bb_t, bbs) != 0) {
-    bb = VARR_POP (bb_t, bbs);
-    DEBUG (2, {
-      fprintf (debug_file, "  Deleting output edges of unreachable bb%lu\n",
-               (unsigned long) bb->index);
-    });
-    for (e = DLIST_HEAD (out_edge_t, bb->out_edges); e != NULL; e = next_e) {
-      next_e = DLIST_NEXT (out_edge_t, e);
-      remove_edge_phi_ops (gen_ctx, e);
-      dst = e->dst;
-      dst->flag = TRUE; /* to recalculate dst mem_av_in */
-      delete_edge (gen_ctx, e);
-      if (dst->index > 2 && DLIST_HEAD (in_edge_t, dst->in_edges) == NULL)
-        VARR_PUSH (bb_t, bbs, dst);
-    }
-  }
-}
-
-static void gvn_modify (gen_ctx_t gen_ctx) {
-  MIR_context_t ctx = gen_ctx->ctx;
-  bb_t bb;
-  bb_insn_t bb_insn, mem_bb_insn, new_bb_insn, new_bb_insn2, next_bb_insn, expr_bb_insn;
-  MIR_reg_t temp_reg;
-  long gvn_insns_num = 0, ccp_insns_num = 0, deleted_branches_num = 0;
-  bitmap_t curr_available_mem = temp_bitmap, removed_mem = temp_bitmap3;
-  MIR_func_t func = curr_func_item->u.func;
-
-  full_escape_p = FALSE;
-  VARR_TRUNC (mem_attr_t, mem_attrs, 0);
-  bitmap_clear (removed_mem);
-  for (size_t i = 0; i < VARR_LENGTH (bb_t, worklist); i++)
-    VARR_GET (bb_t, worklist, i)->flag = FALSE;
-  while (VARR_LENGTH (bb_t, worklist) != 0) {
-    bb = VARR_POP (bb_t, worklist);
-    DEBUG (2, { fprintf (debug_file, "  BB%lu:\n", (unsigned long) bb->index); });
-    if (bb->index > 2 && DLIST_HEAD (in_edge_t, bb->in_edges) == NULL) {
-      /* Unreachable bb because of branch transformation: remove output edges
-         recursively as it shorten phis in successors and this creates more opportunity for
-         optimizations. But don't remove insns as their output can be used in unreachable loops
-         (unreachable loops will be removed in jump optimization pass). */
-      remove_unreachable_bb_edges (gen_ctx, bb, pending);
-      continue;
-    }
-    /* Recalculate mem_avin and mem_av_out: */
-    if (DLIST_HEAD (in_edge_t, bb->in_edges) != NULL && bb->flag
-        && mem_av_con_func_n (gen_ctx, bb)) {
-      DEBUG (2, { fprintf (debug_file, "   changed mem_avin\n"); });
-      bitmap_and_compl (bb->in, bb->in, removed_mem);
-      if (mem_av_trans_func (gen_ctx, bb)) {
-        DEBUG (2, { fprintf (debug_file, "   changed mem_avout\n"); });
-        for (edge_t e = DLIST_HEAD (out_edge_t, bb->out_edges); e != NULL;
-             e = DLIST_NEXT (out_edge_t, e))
-          e->dst->flag = TRUE;
-      }
-    }
-    bitmap_and_compl (curr_available_mem, bb->in, removed_mem);
-    for (bb_insn = DLIST_HEAD (bb_insn_t, bb->bb_insns); bb_insn != NULL; bb_insn = next_bb_insn) {
-      expr_t e, new_e;
-      mem_expr_t prev_mem_expr, mem_expr;
-      MIR_op_t op;
-      int add_def_p, const_p, cont_p;
-      MIR_type_t type;
-      MIR_insn_code_t move_code;
-      MIR_insn_t mem_insn, new_insn, new_insn2, def_insn, after, insn = bb_insn->insn;
-      ssa_edge_t se, se2;
-      bb_insn_t def_bb_insn, new_bb_copy_insn;
-      int64_t val = 0, val2;
-
-      next_bb_insn = DLIST_NEXT (bb_insn_t, bb_insn);
-      if (insn->code == MIR_MOV
-          && (insn->ops[1].mode == MIR_OP_INT || insn->ops[1].mode == MIR_OP_UINT)) {
-        bb_insn->gvn_val_const_p = TRUE;
-        bb_insn->gvn_val = insn->ops[1].u.i;
-        print_bb_insn_value (gen_ctx, bb_insn);
-        continue;
-      }
-      if (mem_clobber_insn_p (insn)) bitmap_clear (curr_available_mem);
-      if (!gvn_insn_p (insn)) continue;
-      const_p = FALSE;
-      switch (insn->code) {
-      case MIR_PHI:
-        const_p = gvn_phi_val (bb_insn, &val);
-        if (const_p) break;
-        if (insn->nops == 2 && insn->ops[0].mode == MIR_OP_VAR && insn->ops[1].mode == MIR_OP_VAR
-            && MIR_reg_hard_reg_name (ctx, insn->ops[0].u.var - MAX_HARD_REG, func) == NULL
-            && MIR_reg_hard_reg_name (ctx, insn->ops[1].u.var - MAX_HARD_REG, func) == NULL) {
-          remove_copy (gen_ctx, insn);
-          continue;
-        }
-        bb_insn->gvn_val_const_p = FALSE;
-        bb_insn->gvn_val = val;
-        print_bb_insn_value (gen_ctx, bb_insn);
-        continue;
-      case MIR_EXT8: GVN_EXT (int8_t); break;
-      case MIR_EXT16: GVN_EXT (int16_t); break;
-      case MIR_EXT32: GVN_EXT (int32_t); break;
-      case MIR_UEXT8: GVN_EXT (uint8_t); break;
-      case MIR_UEXT16: GVN_EXT (uint16_t); break;
-      case MIR_UEXT32: GVN_EXT (uint32_t); break;
-
-      case MIR_NEG: GVN_IOP2 (-); break;
-      case MIR_NEGS: GVN_IOP2S (-); break;
-
-      case MIR_MUL: GVN_IOP3 (*); break;
-      case MIR_MULS: GVN_IOP3S (*); break;
-
-      case MIR_MULO: GVN_IOP3 (*); break;
-      case MIR_MULOS: GVN_IOP3S (*); break;
-      case MIR_UMULO: GVN_UOP3 (*); break;
-      case MIR_UMULOS: GVN_UOP3S (*); break;
-
-      case MIR_DIV: GVN_IOP30 (/); break;
-      case MIR_DIVS: GVN_IOP3S0 (/); break;
-      case MIR_UDIV: GVN_UOP30 (/); break;
-      case MIR_UDIVS: GVN_UOP3S0 (/); break;
-
-      case MIR_MOD: GVN_IOP30 (%); break;
-      case MIR_MODS: GVN_IOP3S0 (%); break;
-      case MIR_UMOD: GVN_UOP30 (%); break;
-      case MIR_UMODS:
-        GVN_UOP3S0 (%);
-        break;
-
-        /* The following insn can be involved in addres calculation too: */
-      case MIR_AND: GVN_IOP3 (&); goto set_alloca_flag;
-      case MIR_ANDS: GVN_IOP3S (&); goto set_alloca_flag;
-      case MIR_OR: GVN_IOP3 (|); goto set_alloca_flag;
-      case MIR_ORS: GVN_IOP3S (|); goto set_alloca_flag;
-      case MIR_XOR: GVN_IOP3 (^); goto set_alloca_flag;
-      case MIR_XORS:
-        GVN_IOP3S (^);
-      set_alloca_flag:
-        set_alloca_based_flag (bb_insn, FALSE);
-        break;
-
-      case MIR_LSH: GVN_IOP3 (<<); break;
-      case MIR_LSHS: GVN_IOP3S (<<); break;
-      case MIR_RSH: GVN_IOP3 (>>); break;
-      case MIR_RSHS: GVN_IOP3S (>>); break;
-      case MIR_URSH: GVN_UOP3 (>>); break;
-      case MIR_URSHS: GVN_UOP3S (>>); break;
-
-      case MIR_EQ: GVN_ICMP (==); break;
-      case MIR_EQS: GVN_ICMPS (==); break;
-      case MIR_NE: GVN_ICMP (!=); break;
-      case MIR_NES: GVN_ICMPS (!=); break;
-
-      case MIR_LT: GVN_ICMP (<); break;
-      case MIR_LTS: GVN_ICMPS (<); break;
-      case MIR_ULT: GVN_UCMP (<); break;
-      case MIR_ULTS: GVN_UCMPS (<); break;
-      case MIR_LE: GVN_ICMP (<=); break;
-      case MIR_LES: GVN_ICMPS (<=); break;
-      case MIR_ULE: GVN_UCMP (<=); break;
-      case MIR_ULES: GVN_UCMPS (<=); break;
-      case MIR_GT: GVN_ICMP (>); break;
-      case MIR_GTS: GVN_ICMPS (>); break;
-      case MIR_UGT: GVN_UCMP (>); break;
-      case MIR_UGTS: GVN_UCMPS (>); break;
-      case MIR_GE: GVN_ICMP (>=); break;
-      case MIR_GES: GVN_ICMPS (>=); break;
-      case MIR_UGE: GVN_UCMP (>=); break;
-      case MIR_UGES:
-        GVN_UCMPS (>=);
-        break;
-        /* special treatement for address canonization: */
-      case MIR_ADD:
-      case MIR_ADDO:
-        set_alloca_based_flag (bb_insn, TRUE);
-        GVN_IOP3 (+);
-        if (!const_p) goto canon_expr;
-        break;
-      case MIR_ADDS:
-      case MIR_ADDOS:
-        set_alloca_based_flag (bb_insn, TRUE);
-        GVN_IOP3S (+);
-        if (!const_p) goto canon_expr;
-        break;
-      case MIR_SUB:
-      case MIR_SUBO:
-        set_alloca_based_flag (bb_insn, TRUE);
-        GVN_IOP3 (-);
-        if (!const_p) goto canon_expr;
-        break;
-      case MIR_SUBS:
-      case MIR_SUBOS:
-        set_alloca_based_flag (bb_insn, TRUE);
-        GVN_IOP3S (-);
-        if (!const_p) goto canon_expr;
-        break;
-      canon_expr:
-        cont_p = TRUE;
-        if ((insn->code == MIR_ADD || insn->code == MIR_ADDS) && (se = insn->ops[1].data) != NULL
-            && se->def->gvn_val_const_p
-            && ((se2 = insn->ops[2].data) == NULL || !se2->def->gvn_val_const_p)) {
-          MIR_op_t temp = insn->ops[2];
-          insn->ops[2] = insn->ops[1];
-          insn->ops[1] = temp;
-          se->use_op_num = 2;
-          se2->use_op_num = 1;
-          DEBUG (2, {
-            fprintf (debug_file, "  exchange ops of insn");
-            MIR_output_insn (ctx, debug_file, insn, func, TRUE);
-          });
-        }
-        if (add_sub_const_insn_p (gen_ctx, insn, &val2) && (se = insn->ops[1].data) != NULL
-            && (def_insn = skip_moves (gen_ctx, se->def->insn)) != NULL
-            && add_sub_const_insn_p (gen_ctx, def_insn, &val)) {
-          /* r1=r0+const; ... r2=r1+const2 =>
-             temp = r0; r1=r0+const; ... r2=r1+const2;r2=temp+(const+const2): */
-          temp_reg = gen_new_temp_reg (gen_ctx, MIR_T_I64, func);
-          op = _MIR_new_var_op (ctx, temp_reg);
-          new_insn = MIR_new_insn (ctx, MIR_MOV, op, def_insn->ops[1]);
-          new_insn->ops[1].data = NULL;
-          gen_add_insn_before (gen_ctx, def_insn, new_insn);
-          new_bb_copy_insn = new_insn->data;
-          se = def_insn->ops[1].data;
-          def_bb_insn = se->def; /* ops[1] def */
-          add_ssa_edge (gen_ctx, def_bb_insn, se->def_op_num, new_bb_copy_insn, 1);
-          copy_gvn_info (new_bb_copy_insn, def_bb_insn);
-          DEBUG (2, {
-            fprintf (debug_file, "  adding insn ");
-            MIR_output_insn (ctx, debug_file, new_insn, func, FALSE);
-            fprintf (debug_file, "  before def insn ");
-            MIR_output_insn (ctx, debug_file, def_insn, func, TRUE);
-          });
-          print_bb_insn_value (gen_ctx, new_bb_copy_insn);
-          new_insn2 = NULL;
-          if (insn->code == MIR_ADDS || insn->code == MIR_SUBS) {
-            if ((uint32_t) val + (uint32_t) val2 == 0) {
-              new_insn = MIR_new_insn (ctx, MIR_MOV, insn->ops[0], op);
-            } else {
-              temp_reg = gen_new_temp_reg (gen_ctx, MIR_T_I64, func);
-              new_insn
-                = MIR_new_insn (ctx, MIR_MOV, _MIR_new_var_op (ctx, temp_reg),
-                                MIR_new_int_op (ctx, (int32_t) ((uint32_t) val + (uint32_t) val2)));
-              new_insn2
-                = MIR_new_insn (ctx, MIR_ADDS, insn->ops[0], op, _MIR_new_var_op (ctx, temp_reg));
-            }
-          } else {
-            if ((uint64_t) val + (uint64_t) val2 == 0) {
-              new_insn = MIR_new_insn (ctx, MIR_MOV, insn->ops[0], op);
-            } else {
-              temp_reg = gen_new_temp_reg (gen_ctx, MIR_T_I64, func);
-              new_insn
-                = MIR_new_insn (ctx, MIR_MOV, _MIR_new_var_op (ctx, temp_reg),
-                                MIR_new_int_op (ctx, (int64_t) ((uint64_t) val + (uint64_t) val2)));
-              new_insn2
-                = MIR_new_insn (ctx, MIR_ADD, insn->ops[0], op, _MIR_new_var_op (ctx, temp_reg));
-            }
-          }
-          new_bb_insn2 = NULL;
-          if (new_insn2 != NULL) {
-            gen_add_insn_after (gen_ctx, insn, new_insn2);
-            new_bb_insn2 = new_insn2->data;
-          }
-          gen_add_insn_after (gen_ctx, insn, new_insn);
-          new_bb_insn = new_insn->data;
-          if (new_insn2 != NULL) {
-            new_bb_insn->gvn_val_const_p = TRUE;
-            new_bb_insn->gvn_val = new_insn->ops[1].u.i;
-            add_ssa_edge (gen_ctx, new_bb_insn, 0, new_bb_insn2, 2);
-          }
-          redirect_def (gen_ctx, insn, (new_insn2 != NULL ? new_insn2 : new_insn), FALSE);
-          add_ssa_edge (gen_ctx, new_bb_copy_insn, 0,
-                        (new_insn2 != NULL ? new_bb_insn2 : new_bb_insn), 1);
-          DEBUG (2, {
-            fprintf (debug_file, "  adding insn after:");
-            MIR_output_insn (ctx, debug_file, new_insn, func, TRUE);
-            if (new_insn2 != NULL) {
-              fprintf (debug_file, "  adding 2nd insn after:");
-              MIR_output_insn (ctx, debug_file, new_insn2, func, TRUE);
-            }
-          });
-          if (new_insn2 != NULL) { /* start with modified add */
-            next_bb_insn = new_bb_insn;
-            continue;
-          }
-          set_alloca_based_flag (new_bb_copy_insn, TRUE);
-          cont_p = new_insn->code != MIR_MOV || new_insn->ops[1].mode != MIR_OP_VAR;
-          if (!cont_p) set_alloca_based_flag (new_bb_insn, TRUE);
-          insn = new_insn; /* to consider new insn next */
-          bb_insn = new_bb_insn;
-          next_bb_insn = DLIST_NEXT (bb_insn_t, bb_insn);
-        }
-        if (cont_p) break;
-        /* fall through */
-      case MIR_MOV:
-      case MIR_FMOV:
-      case MIR_DMOV:
-      case MIR_LDMOV:
-        if (insn->ops[0].mode == MIR_OP_VAR_MEM) { /* store */
-          if ((se = insn->ops[1].data) != NULL && se->def->alloca_flag) full_escape_p = TRUE;
-          se = insn->ops[0].data; /* address def actually */
-          mem_expr = find_mem_expr (gen_ctx, insn);
-          prev_mem_expr = find_first_available_mem_expr (mem_expr, curr_available_mem, FALSE);
-          /* If we can reach prev available store bb from itself w/o going through given bb then
-             it means it can be stores with different addresses and we just have the same
-             memory only for the last store and can not make dead store in prev expr bb.  It
-             is also not worth to reuse stored value as it will create a move from some loop
-             containing prev expr bb and not containing given bb.  Make new memory for such
-             case.  */
-          int new_mem_p
-            = (prev_mem_expr != NULL
-               && cycle_without_bb_visit_p (gen_ctx, ((bb_insn_t) prev_mem_expr->insn->data)->bb,
-                                            bb));
-          prev_mem_expr = find_first_available_mem_expr (mem_expr, curr_available_mem, TRUE);
-          def_bb_insn = ((ssa_edge_t) insn->ops[1].data)->def;
-          if (new_mem_p || prev_mem_expr == NULL) {
-            new_mem_loc (gen_ctx, &insn->ops[0], se->def->alloca_flag);
-          } else if (prev_mem_expr->insn->ops[0].mode
-                     == MIR_OP_VAR_MEM) { /* mem = x; ... ; mem=y */
-            insn->ops[0].u.var_mem.nloc = prev_mem_expr->insn->ops[0].u.var_mem.nloc;
-            update_mem_loc_alloca_flag (gen_ctx, insn->ops[0].u.var_mem.nloc, se->def->alloca_flag);
-          } else { /* x = mem; ...; mem = y */
-            gen_assert (prev_mem_expr->insn->ops[1].mode == MIR_OP_VAR_MEM);
-            insn->ops[0].u.var_mem.nloc = prev_mem_expr->insn->ops[1].u.var_mem.nloc;
-            update_mem_loc_alloca_flag (gen_ctx, insn->ops[0].u.var_mem.nloc, se->def->alloca_flag);
-            bb_insn_t prev_bb_insn = prev_mem_expr->insn->data;
-            if (def_bb_insn->gvn_val_const_p == prev_bb_insn->gvn_val_const_p
-                && def_bb_insn->gvn_val == prev_bb_insn->gvn_val) { /* x == y: remove insn */
-              gen_assert (def_bb_insn->alloca_flag == prev_bb_insn->alloca_flag);
-              DEBUG (2, {
-                fprintf (debug_file, "  deleting ");
-                print_bb_insn (gen_ctx, insn->data, TRUE);
-              });
-              bitmap_clear_bit_p (curr_available_mem, bb_insn->mem_index);
-              bitmap_set_bit_p (removed_mem, bb_insn->mem_index);
-              ssa_delete_insn (gen_ctx, insn);
-              continue;
-            }
-          }
-          add_mem_insn (gen_ctx, insn);
-          update_mem_availability (gen_ctx, curr_available_mem, bb_insn);
-          copy_gvn_info (bb_insn, def_bb_insn);
-          print_bb_insn_value (gen_ctx, bb_insn);
-          continue;
-        } else if (insn->ops[1].mode == MIR_OP_VAR_MEM) { /* load */
-          if (insn->ops[0].data == NULL) continue;        /* dead load */
-          se = insn->ops[1].data;                         /* address def actually */
-          mem_expr = find_mem_expr (gen_ctx, insn);
-          mem_expr = find_first_available_mem_expr (mem_expr, curr_available_mem, TRUE);
-          if (mem_expr == NULL) {
-            new_mem_loc (gen_ctx, &insn->ops[1], se->def->alloca_flag);
-            add_mem_insn (gen_ctx, insn);
-          } else {
-            MIR_op_t *op_ref;
-            mem_insn = mem_expr->insn;
-            op_ref
-              = mem_insn->ops[0].mode == MIR_OP_VAR_MEM ? &mem_insn->ops[0] : &mem_insn->ops[1];
-            insn->ops[1].u.var_mem.nloc = op_ref->u.var_mem.nloc;
-            update_mem_loc_alloca_flag (gen_ctx, op_ref->u.var_mem.nloc, se->def->alloca_flag);
-            if (!bitmap_bit_p (curr_available_mem, (mem_bb_insn = mem_insn->data)->mem_index)
-                /* last available load can become dead: */
-                || (mem_insn->ops[1].mode == MIR_OP_VAR_MEM && mem_insn->ops[0].data == NULL)) {
-              add_mem_insn (gen_ctx, insn);
-            } else { /* (mem=x|x=mem); ...; r=mem => (mem=x|x=mem); t=x; ...; r=t */
-              /* When forwarding from a store of an integer type narrower than
-                 64 bits, the loaded value is the stored register *extended*
-                 from the memory type, not the raw stored register: materialize
-                 the temp with the corresponding extension insn (issue #423).  */
-              MIR_insn_code_t temp_code = insn->code;
-              if (op_ref == &mem_insn->ops[0] && insn->code == MIR_MOV) {
-                switch (op_ref->u.var_mem.type) {
-                case MIR_T_I8: temp_code = MIR_EXT8; break;
-                case MIR_T_U8: temp_code = MIR_UEXT8; break;
-                case MIR_T_I16: temp_code = MIR_EXT16; break;
-                case MIR_T_U16: temp_code = MIR_UEXT16; break;
-                case MIR_T_I32: temp_code = MIR_EXT32; break;
-                case MIR_T_U32: temp_code = MIR_UEXT32; break;
-                default: break;
-                }
-              }
-              temp_reg = mem_expr->temp_reg;
-              add_def_p = temp_reg == MIR_NON_VAR;
-              if (add_def_p) {
-                mem_expr->temp_reg = temp_reg
-                  = get_expr_temp_reg (gen_ctx, mem_expr->insn, &mem_expr->temp_reg);
-                new_insn = MIR_new_insn (ctx, temp_code, _MIR_new_var_op (ctx, temp_reg),
-                                         op_ref == &mem_insn->ops[0] ? mem_insn->ops[1]
-                                                                     : mem_insn->ops[0]);
-                new_insn->ops[1].data = NULL; /* remove ssa edge taken from load/store op */
-                gen_add_insn_after (gen_ctx, mem_insn, new_insn);
-                new_bb_insn = new_insn->data;
-                if (temp_code == insn->code)                /* an extended value is a new value: */
-                  copy_gvn_info (new_bb_insn, mem_bb_insn); /* otherwise keep its fresh one */
-                se = op_ref == &mem_insn->ops[0] ? mem_insn->ops[1].data : mem_insn->ops[0].data;
-                add_ssa_edge (gen_ctx, se->def, se->def_op_num, new_bb_insn, 1);
-                DEBUG (2, {
-                  fprintf (debug_file, "  adding insn ");
-                  MIR_output_insn (ctx, debug_file, new_insn, func, FALSE);
-                  fprintf (debug_file, "  after def insn ");
-                  MIR_output_insn (ctx, debug_file, mem_insn, func, TRUE);
-                });
-              }
-              bitmap_clear_bit_p (curr_available_mem, bb_insn->mem_index);
-              bitmap_set_bit_p (removed_mem, bb_insn->mem_index);
-              remove_ssa_edge (gen_ctx, (ssa_edge_t) insn->ops[1].data);
-              insn->ops[1] = _MIR_new_var_op (ctx, temp_reg); /* changing mem */
-              def_insn = DLIST_NEXT (MIR_insn_t, mem_insn);
-              add_ssa_edge (gen_ctx, def_insn->data, 0, bb_insn, 1);
-              copy_gvn_info (bb_insn, (bb_insn_t) def_insn->data);
-              print_bb_insn_value (gen_ctx, bb_insn);
-              gvn_insns_num++;
-              DEBUG (2, {
-                fprintf (debug_file, "  changing curr insn to ");
-                MIR_output_insn (ctx, debug_file, insn, func, TRUE);
-              });
-              continue;
-            }
-          }
-          update_mem_availability (gen_ctx, curr_available_mem, bb_insn);
-        } else if (move_p (insn) && (se = insn->ops[1].data) != NULL && !fake_insn_p (se->def)
-                   && (se = se->def->insn->ops[se->def_op_num].data) != NULL && se->next_use == NULL
-                   && MIR_reg_hard_reg_name (ctx, insn->ops[0].u.var - MAX_HARD_REG, func) == NULL
-                   && MIR_reg_hard_reg_name (ctx, insn->ops[1].u.var - MAX_HARD_REG, func)
-                        == NULL) {
-          /* one source for definition: remove copy */
-          gen_assert (se->use == bb_insn && se->use_op_num == 1);
-          remove_copy (gen_ctx, insn);
-          continue;
-        }
-        break;
-      case MIR_BT:
-      case MIR_BTS:
-        const_p = get_gvn_op (insn, 1, &val);
-        if (const_p && insn->code == MIR_BTS) val = (int32_t) val;
-        break;
-      case MIR_BF:
-      case MIR_BFS:
-        const_p = get_gvn_op (insn, 1, &val);
-        if (const_p) {
-          if (insn->code == MIR_BF)
-            val = !val;
-          else
-            val = !(int32_t) val;
-        }
-        break;
-      case MIR_BEQ: GVN_ICMP (==); break;
-      case MIR_BEQS: GVN_ICMPS (==); break;
-      case MIR_BNE: GVN_ICMP (!=); break;
-      case MIR_BNES: GVN_ICMPS (!=); break;
-
-      case MIR_BLT: GVN_ICMP (<); break;
-      case MIR_BLTS: GVN_ICMPS (<); break;
-      case MIR_UBLT: GVN_UCMP (<); break;
-      case MIR_UBLTS: GVN_UCMPS (<); break;
-      case MIR_BLE: GVN_ICMP (<=); break;
-      case MIR_BLES: GVN_ICMPS (<=); break;
-      case MIR_UBLE: GVN_UCMP (<=); break;
-      case MIR_UBLES: GVN_UCMPS (<=); break;
-      case MIR_BGT: GVN_ICMP (>); break;
-      case MIR_BGTS: GVN_ICMPS (>); break;
-      case MIR_UBGT: GVN_UCMP (>); break;
-      case MIR_UBGTS: GVN_UCMPS (>); break;
-      case MIR_BGE: GVN_ICMP (>=); break;
-      case MIR_BGES: GVN_ICMPS (>=); break;
-      case MIR_UBGE: GVN_UCMP (>=); break;
-      case MIR_UBGES: GVN_UCMPS (>=); break;
-      default: break;
-      }
-      if (const_p) {
-        ccp_insns_num++;
-        print_bb_insn_value (gen_ctx, bb_insn);
-        if (MIR_any_branch_code_p (insn->code)) {
-          gen_assert (insn->code != MIR_SWITCH);
-          if (val == 0) {
-            DEBUG (2, {
-              fprintf (debug_file, "  removing branch insn ");
-              MIR_output_insn (ctx, debug_file, insn, curr_func_item->u.func, TRUE);
-              fprintf (debug_file, "\n");
-            });
-            ssa_delete_insn (gen_ctx, insn);
-            edge_t edge = DLIST_EL (out_edge_t, bb->out_edges, 1);
-            remove_edge_phi_ops (gen_ctx, edge);
-            edge->dst->flag = TRUE; /* to recalculate dst mem_av_in */
-            delete_edge (gen_ctx, edge);
-            deleted_branches_num++;
-          } else {
-            new_insn = MIR_new_insn (ctx, MIR_JMP, insn->ops[0]); /* label is always 0-th op */
-            DEBUG (2, {
-              fprintf (debug_file, "  changing branch insn ");
-              MIR_output_insn (ctx, debug_file, insn, curr_func_item->u.func, FALSE);
-              fprintf (debug_file, " onto jump insn ");
-              MIR_output_insn (ctx, debug_file, new_insn, curr_func_item->u.func, TRUE);
-              fprintf (debug_file, "\n");
-            });
-            MIR_insert_insn_before (ctx, curr_func_item, insn, new_insn);
-            remove_insn_ssa_edges (gen_ctx, insn);
-            MIR_remove_insn (ctx, curr_func_item, insn);
-            new_insn->data = bb_insn;
-            bb_insn->insn = new_insn;
-            edge_t edge = DLIST_EL (out_edge_t, bb->out_edges, 0);
-            remove_edge_phi_ops (gen_ctx, edge);
-            edge->dst->flag = TRUE; /* to recalculate dst mem_av_in */
-            delete_edge (gen_ctx, edge);
-          }
-        } else { /* x=... and x is const => x=...; x=const */
-          new_insn = MIR_new_insn (ctx, MIR_MOV, insn->ops[0], MIR_new_int_op (ctx, val));
-          after = insn->code == MIR_PHI ? get_last_bb_phi_insn (insn) : insn;
-          gen_add_insn_after (gen_ctx, after, new_insn);
-          new_bb_insn = new_insn->data;
-          redirect_def (gen_ctx, insn, new_insn, FALSE);
-          new_bb_insn->gvn_val_const_p = TRUE;
-          new_bb_insn->gvn_val = val;
-          gvn_insns_num++;
-          DEBUG (2, {
-            fprintf (debug_file, "  Adding insn after:");
-            MIR_output_insn (ctx, debug_file, new_insn, func, TRUE);
-          });
-          print_bb_insn_value (gen_ctx, new_bb_insn);
-        }
-        continue;
-      }
-      if (MIR_any_branch_code_p (insn->code) || insn->code == MIR_PHI) continue;
-      e = NULL;
-      if (move_p (insn)) {
-        def_bb_insn = ((ssa_edge_t) insn->ops[1].data)->def;
-        copy_gvn_info (bb_insn, def_bb_insn);
-      } else if (!MIR_overflow_insn_code_p (insn->code)) {
-        /* r=e; ...; x=e => r=e; t=r; ...; x=e; x=t */
-        if (!find_expr (gen_ctx, insn, &e)) {
-          e = add_expr (gen_ctx, insn, FALSE);
-          DEBUG (2, { print_expr (gen_ctx, e, "Adding"); });
-        } else if (move_code_p (insn->code) && insn->ops[1].mode == MIR_OP_VAR_MEM
-                   && !bitmap_bit_p (curr_available_mem, ((bb_insn_t) e->insn->data)->mem_index)) {
-          e = add_expr (gen_ctx, insn, TRUE);
-          DEBUG (2, { print_expr (gen_ctx, e, "Replacing"); });
-        }
-        bb_insn->gvn_val_const_p = FALSE;
-        bb_insn->gvn_val = e->num;
-        bb_insn->alloca_flag = ((bb_insn_t) e->insn->data)->alloca_flag;
-      }
-      print_bb_insn_value (gen_ctx, bb_insn);
-      if (e == NULL || e->insn == insn || (imm_move_p (insn) && insn->ops[1].mode != MIR_OP_REF))
-        continue;
-      if (MIR_addr_code_p (insn->code)) {
-        continue;
-      } else if ((insn->code == MIR_ADD || insn->code == MIR_SUB)
-                 && (se = insn->ops[0].data) != NULL && se->next_use == NULL
-                 && se->use->insn->ops[se->use_op_num].mode == MIR_OP_VAR_MEM
-                 && (((se2 = insn->ops[2].data) != NULL && imm_move_p (se2->def->insn))
-                     || (insn->code == MIR_ADD && (se2 = insn->ops[1].data) != NULL
-                         && imm_move_p (se2->def->insn)))) {
-        /* Do not recalculate reg + const if it is only used in address: */
-        int64_t disp = se2->def->insn->ops[1].u.i;
-        if (insn->code == MIR_SUB) disp = -disp;
-        if (TARGET_MIN_MEM_DISP <= disp && disp <= TARGET_MAX_MEM_DISP) continue;
-      }
-      expr_bb_insn = e->insn->data;
-      if (bb->index != expr_bb_insn->bb->index
-          && !bitmap_bit_p (bb->dom_in, expr_bb_insn->bb->index))
-        continue;
-      add_def_p = e->temp_reg == MIR_NON_VAR;
-      temp_reg = get_expr_temp_reg (gen_ctx, e->insn, &e->temp_reg);
-      op = _MIR_new_var_op (ctx, temp_reg);
-      type = MIR_reg_type (ctx, temp_reg - MAX_HARD_REG, func);
-#ifndef NDEBUG
-      int out_p;
-      MIR_insn_op_mode (ctx, insn, 0, &out_p); /* result here is always 0-th op */
-      gen_assert (out_p);
-#endif
-      move_code = get_move_code (type);
-      if (add_def_p) {
-        gen_assert (e->insn->ops[0].mode == MIR_OP_VAR);
-        new_insn = MIR_new_insn (ctx, move_code, op, _MIR_new_var_op (ctx, e->insn->ops[0].u.var));
-        gen_add_insn_after (gen_ctx, e->insn, new_insn);
-        new_bb_insn = new_insn->data;
-        redirect_def (gen_ctx, e->insn, new_insn, TRUE);
-        if (!find_expr (gen_ctx, new_insn, &new_e)) new_e = add_expr (gen_ctx, new_insn, FALSE);
-        new_bb_insn->gvn_val_const_p = FALSE;
-        new_bb_insn->gvn_val = e->num;
-        new_bb_insn->alloca_flag = ((bb_insn_t) e->insn->data)->alloca_flag;
-        DEBUG (2, {
-          fprintf (debug_file, "  adding insn ");
-          MIR_output_insn (ctx, debug_file, new_insn, func, FALSE);
-          fprintf (debug_file, "  after def insn ");
-          MIR_output_insn (ctx, debug_file, e->insn, func, TRUE);
-        });
-      }
-      new_insn = MIR_new_insn (ctx, move_code, insn->ops[0], op);
-      gen_add_insn_after (gen_ctx, insn, new_insn);
-      new_bb_insn = new_insn->data;
-      redirect_def (gen_ctx, insn, new_insn, FALSE);
-      def_insn = DLIST_NEXT (MIR_insn_t, e->insn);
-      add_ssa_edge (gen_ctx, def_insn->data, 0, new_insn->data, 1);
-      if (!find_expr (gen_ctx, new_insn, &new_e)) new_e = add_expr (gen_ctx, new_insn, FALSE);
-      new_bb_insn->gvn_val_const_p = FALSE;
-      new_bb_insn->gvn_val = e->num;
-      new_bb_insn->alloca_flag = ((bb_insn_t) e->insn->data)->alloca_flag;
-      gvn_insns_num++;
-      DEBUG (2, {
-        fprintf (debug_file, "  adding insn ");
-        MIR_output_insn (ctx, debug_file, new_insn, func, FALSE);
-        fprintf (debug_file, "  after use insn ");
-        MIR_output_insn (ctx, debug_file, insn, func, TRUE);
-      });
-    }
-  }
-  DEBUG (1, {
-    fprintf (debug_file,
-             "%5ld found GVN redundant insns, %ld ccp insns, %ld deleted "
-             "branches\n",
-             gvn_insns_num, ccp_insns_num, deleted_branches_num);
-  });
-}
-
-static void gvn (gen_ctx_t gen_ctx) {
-  calculate_memory_availability (gen_ctx);
-  calculate_dominators (gen_ctx);
-  VARR_TRUNC (bb_t, worklist, 0);
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
-    VARR_PUSH (bb_t, worklist, bb);
-  qsort (VARR_ADDR (bb_t, worklist), VARR_LENGTH (bb_t, worklist), sizeof (bb_t), post_cmp);
-  gvn_modify (gen_ctx);
-}
-
-static void gvn_clear (gen_ctx_t gen_ctx) {
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CLEAR (expr_t, expr_tab);
-#else
-  expr_tab->clear ();
-#endif
-  while (VARR_LENGTH (expr_t, exprs) != 0) gen_free (gen_ctx, VARR_POP (expr_t, exprs));
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CLEAR (mem_expr_t, mem_expr_tab);
-#else
-  mem_expr_tab->clear ();
-#endif
-  while (VARR_LENGTH (mem_expr_t, mem_exprs) != 0)
-    gen_free (gen_ctx, VARR_POP (mem_expr_t, mem_exprs));
-}
-
-static void init_gvn (gen_ctx_t gen_ctx) {
-  MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  MIR_context_t ctx = gen_ctx->ctx;
-
-  gen_ctx->gvn_ctx = gen_malloc (gen_ctx, sizeof (struct gvn_ctx));
-  VARR_CREATE (expr_t, exprs, alloc, 512);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CREATE (expr_t, expr_tab, alloc, 1024, expr_hash, expr_eq, gen_ctx);
-#else
-  expr_tab = new expr_set (1024, expr_hasher {gen_ctx}, expr_eq_functor {gen_ctx});
-#endif
-  temp_mem_insn
-    = MIR_new_insn (ctx, MIR_MOV,
-                    _MIR_new_var_mem_op (ctx, MIR_T_I64, 0, MIR_NON_VAR, MIR_NON_VAR, 0),
-                    _MIR_new_var_op (ctx, 0));
-  VARR_CREATE (mem_expr_t, mem_exprs, alloc, 256);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CREATE (mem_expr_t, mem_expr_tab, alloc, 512, mem_expr_hash, mem_expr_eq, gen_ctx);
-#else
-  mem_expr_tab = new mem_expr_set (512, mem_expr_hasher {}, mem_expr_eq_functor {});
-#endif
-  VARR_CREATE (insn_nop_pair_t, insn_nop_pairs, alloc, 16);
-}
-
-static void finish_gvn (gen_ctx_t gen_ctx) {
-  VARR_DESTROY (expr_t, exprs);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DESTROY (expr_t, expr_tab);
-#else
-  delete expr_tab;
-#endif
-  gen_free (gen_ctx, temp_mem_insn); /* ??? */
-  VARR_DESTROY (mem_expr_t, mem_exprs);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DESTROY (mem_expr_t, mem_expr_tab);
-#else
-  delete mem_expr_tab;
-#endif
-  VARR_DESTROY (insn_nop_pair_t, insn_nop_pairs);
-  gen_free (gen_ctx, gen_ctx->gvn_ctx);
-  gen_ctx->gvn_ctx = NULL;
-}
-
-/* New page */
-
-/* Dead store elimination */
-
-#define mem_live_in in
-#define mem_live_out out
-#define mem_live_gen gen
-#define mem_live_kill kill
-
-static void mem_live_con_func_0 (bb_t bb) {
-  if (bb->index != 1) bitmap_clear (bb->mem_live_in);
-}
-
-static int mem_live_con_func_n (gen_ctx_t gen_ctx MIR_UNUSED, bb_t bb) {
-  edge_t e;
-  int change_p = FALSE;
-
-  for (e = DLIST_HEAD (out_edge_t, bb->out_edges); e != NULL; e = DLIST_NEXT (out_edge_t, e))
-    change_p |= bitmap_ior (bb->mem_live_out, bb->mem_live_out, e->dst->mem_live_in);
-  return change_p;
-}
-
-static int mem_live_trans_func (gen_ctx_t gen_ctx MIR_UNUSED, bb_t bb) {
-  return bitmap_ior_and_compl (bb->mem_live_in, bb->mem_live_gen, bb->mem_live_out,
-                               bb->mem_live_kill);
-}
-
-static int alloca_arg_p (gen_ctx_t gen_ctx MIR_UNUSED, MIR_insn_t call_insn) {
-  MIR_proto_t proto;
-  ssa_edge_t se;
-
-  gen_assert (MIR_call_code_p (call_insn->code) && call_insn->ops[0].mode == MIR_OP_REF
-              && call_insn->ops[0].u.ref->item_type == MIR_proto_item);
-  proto = call_insn->ops[0].u.ref->u.proto;
-  for (size_t i = proto->nres + 1; i < call_insn->nops; i++) {
-    if (call_insn->ops[i].mode != MIR_OP_VAR && call_insn->ops[i].mode != MIR_OP_VAR_MEM) continue;
-    if ((se = call_insn->ops[i].data) == NULL) continue;
-    if ((se->def->alloca_flag & MUST_ALLOCA) || (se->def->alloca_flag & MAY_ALLOCA)) return TRUE;
-  }
-  return FALSE;
-}
-
-static void update_call_mem_live (gen_ctx_t gen_ctx, bitmap_t mem_live, MIR_insn_t call_insn) {
-  gen_assert (MIR_call_code_p (call_insn->code));
-  gen_assert (call_insn->ops[0].mode == MIR_OP_REF
-              && call_insn->ops[0].u.ref->item_type == MIR_proto_item);
-  if (full_escape_p || alloca_arg_p (gen_ctx, call_insn)) {
-    bitmap_set_bit_range_p (mem_live, 1, VARR_LENGTH (mem_attr_t, mem_attrs));
-  } else {
-    mem_attr_t *mem_attr_addr = VARR_ADDR (mem_attr_t, mem_attrs);
-
-    for (size_t i = 1; i < VARR_LENGTH (mem_attr_t, mem_attrs); i++)
-      if (!mem_attr_addr[i].alloca_flag) bitmap_set_bit_p (mem_live, i);
-  }
-}
-
-static int alloca_mem_intersect_p (gen_ctx_t gen_ctx, uint32_t nloc1, MIR_type_t type1,
-                                   uint32_t nloc2, MIR_type_t type2) {
-  MIR_context_t ctx = gen_ctx->ctx;
-  mem_attr_t *mem_attr_ref1 = &VARR_ADDR (mem_attr_t, mem_attrs)[nloc1];
-  mem_attr_t *mem_attr_ref2 = &VARR_ADDR (mem_attr_t, mem_attrs)[nloc2];
-  int64_t disp1, disp2, size1, size2;
-
-  gen_assert (nloc1 != 0 && nloc2 != 0);
-  if (!mem_attr_ref1->disp_def_p || !mem_attr_ref2->disp_def_p) return TRUE;
-  if (mem_attr_ref1->def_insn == NULL || mem_attr_ref1->def_insn != mem_attr_ref2->def_insn)
-    return TRUE;
-  disp1 = mem_attr_ref1->disp;
-  disp2 = mem_attr_ref2->disp;
-  size1 = _MIR_type_size (ctx, type1);
-  size2 = _MIR_type_size (ctx, type2);
-  if (disp2 <= disp1 && disp1 < disp2 + size2) return TRUE;
-  return disp1 <= disp2 && disp2 < disp1 + size1;
-}
-
-static void make_live_from_mem (gen_ctx_t gen_ctx, MIR_op_t *mem_ref, bitmap_t gen, bitmap_t kill,
-                                int must_alloca_p) {
-  mem_attr_t *mem_attr_addr = VARR_ADDR (mem_attr_t, mem_attrs);
-
-  gen_assert (mem_ref->mode == MIR_OP_VAR_MEM);
-  for (size_t i = 1; i < VARR_LENGTH (mem_attr_t, mem_attrs); i++) {
-    if (!may_alias_p (mem_ref->u.var_mem.alias, mem_attr_addr[i].alias, mem_ref->u.var_mem.nonalias,
-                      mem_attr_addr[i].nonalias))
-      continue;
-    if (must_alloca_p && (mem_attr_addr[i].alloca_flag & MUST_ALLOCA)
-        && !alloca_mem_intersect_p (gen_ctx, mem_ref->u.var_mem.nloc, mem_ref->u.var_mem.type,
-                                    (uint32_t) i, mem_attr_addr[i].type))
-      continue;
-    /* all aliased but unintersected must alloca: */
-    bitmap_set_bit_p (gen, i);
-    if (kill != NULL) bitmap_clear_bit_p (kill, i);
-  }
-}
-
-static MIR_insn_t initiate_bb_mem_live_info (gen_ctx_t gen_ctx, MIR_insn_t bb_tail_insn) {
-  bb_t bb = get_insn_bb (gen_ctx, bb_tail_insn);
-  MIR_insn_t insn;
-  ssa_edge_t se;
-  uint32_t nloc;
-
-  for (insn = bb_tail_insn; insn != NULL && get_insn_bb (gen_ctx, insn) == bb;
-       insn = DLIST_PREV (MIR_insn_t, insn)) {
-    if (MIR_call_code_p (insn->code)) update_call_mem_live (gen_ctx, bb->mem_live_gen, insn);
-    if (!move_code_p (insn->code)) continue;
-    if (insn->ops[0].mode == MIR_OP_VAR_MEM) { /* store */
-      if ((nloc = insn->ops[0].u.var_mem.nloc) != 0) {
-        bitmap_clear_bit_p (bb->mem_live_gen, nloc);
-        bitmap_set_bit_p (bb->mem_live_kill, nloc);
-      }
-    } else if (insn->ops[1].mode == MIR_OP_VAR_MEM) { /* load */
-      if ((nloc = insn->ops[1].u.var_mem.nloc) != 0) {
-        bitmap_set_bit_p (bb->mem_live_gen, nloc);
-        bitmap_clear_bit_p (bb->mem_live_kill, nloc);
-        se = insn->ops[1].data;
-        make_live_from_mem (gen_ctx, &insn->ops[1], bb->mem_live_gen, bb->mem_live_kill,
-                            se != NULL && (se->def->alloca_flag & MUST_ALLOCA));
-      } else {
-        bitmap_set_bit_range_p (bb->mem_live_gen, 1, VARR_LENGTH (mem_attr_t, mem_attrs));
-      }
-    }
-  }
-  return insn;
-}
-
-static void initiate_mem_live_info (gen_ctx_t gen_ctx) {
-  bb_t exit_bb = DLIST_EL (bb_t, curr_cfg->bbs, 1);
-  mem_attr_t *mem_attr_addr;
-
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-    gen_assert (bb->mem_live_in != NULL && bb->mem_live_out != NULL && bb->mem_live_gen != NULL
-                && bb->mem_live_kill != NULL);
-    bitmap_clear (bb->mem_live_in);
-    bitmap_clear (bb->mem_live_out);
-    bitmap_clear (bb->mem_live_gen);
-    bitmap_clear (bb->mem_live_kill);
-  }
-  for (MIR_insn_t tail = DLIST_TAIL (MIR_insn_t, curr_func_item->u.func->insns); tail != NULL;)
-    tail = initiate_bb_mem_live_info (gen_ctx, tail);
-  mem_attr_addr = VARR_ADDR (mem_attr_t, mem_attrs);
-  for (size_t i = 1; i < VARR_LENGTH (mem_attr_t, mem_attrs); i++) {
-    if (mem_attr_addr[i].alloca_flag & MUST_ALLOCA) continue; /* skip alloca memory */
-    bitmap_set_bit_p (exit_bb->mem_live_in, i);
-    bitmap_set_bit_p (exit_bb->mem_live_out, i);
-  }
-}
-
-#if !MIR_NO_GEN_DEBUG
-static void print_mem_bb_live_info (gen_ctx_t gen_ctx, bb_t bb) {
-  fprintf (debug_file, "BB %3lu:\n", (unsigned long) bb->index);
-  output_bitmap (gen_ctx, "   Mem live in:", bb->mem_live_in, FALSE, NULL);
-  output_bitmap (gen_ctx, "   Mem live out:", bb->mem_live_out, FALSE, NULL);
-  output_bitmap (gen_ctx, "   Mem live gen:", bb->mem_live_gen, FALSE, NULL);
-  output_bitmap (gen_ctx, "   Mem live kill:", bb->mem_live_kill, FALSE, NULL);
-}
-#endif
-
-static void calculate_mem_live_info (gen_ctx_t gen_ctx) {
-  initiate_mem_live_info (gen_ctx);
-  solve_dataflow (gen_ctx, FALSE, mem_live_con_func_0, mem_live_con_func_n, mem_live_trans_func);
-  DEBUG (2, {
-    for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
-      print_mem_bb_live_info (gen_ctx, bb);
-  });
-}
-
-static void dse (gen_ctx_t gen_ctx) {
-  MIR_insn_t insn;
-  uint32_t nloc;
-  long dead_stores_num = 0;
-  ssa_edge_t se;
-  bb_insn_t bb_insn, prev_bb_insn;
-  bitmap_t live = temp_bitmap;
-
-  calculate_mem_live_info (gen_ctx);
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb)) {
-    bitmap_copy (live, bb->mem_live_out);
-    for (bb_insn = DLIST_TAIL (bb_insn_t, bb->bb_insns); bb_insn != NULL; bb_insn = prev_bb_insn) {
-      prev_bb_insn = DLIST_PREV (bb_insn_t, bb_insn);
-      insn = bb_insn->insn;
-      if (MIR_call_code_p (insn->code)) update_call_mem_live (gen_ctx, live, insn);
-      if (!move_code_p (insn->code)) continue;
-      if (insn->ops[0].mode == MIR_OP_VAR_MEM) { /* store */
-        if ((nloc = insn->ops[0].u.var_mem.nloc) != 0) {
-          if (!bitmap_clear_bit_p (live, nloc)) {
-            DEBUG (2, {
-              fprintf (debug_file, "Removing dead store ");
-              print_bb_insn (gen_ctx, bb_insn, FALSE);
-            });
-            ssa_delete_insn (gen_ctx, insn);
-            dead_stores_num++;
-          }
-        }
-      } else if (insn->ops[1].mode == MIR_OP_VAR_MEM) { /* load */
-        if ((nloc = insn->ops[1].u.var_mem.nloc) != 0) {
-          bitmap_set_bit_p (live, nloc);
-          se = insn->ops[1].data;
-          make_live_from_mem (gen_ctx, &insn->ops[1], live, NULL,
-                              se != NULL && (se->def->alloca_flag & MUST_ALLOCA));
-        } else {
-          bitmap_set_bit_range_p (live, 1, VARR_LENGTH (mem_attr_t, mem_attrs));
-        }
-      }
-    }
-  }
-  DEBUG (1, { fprintf (debug_file, "%5ld removed dead stores\n", dead_stores_num); });
-}
-
-#undef mem_live_in
-#undef mem_live_out
-#undef mem_live_gen
-#undef mem_live_kill
-
-/* New Page */
-
-/* SSA dead code elimination */
-
 static int reachable_bo_exists_p (bb_insn_t bb_insn) {
   for (; bb_insn != NULL; bb_insn = DLIST_NEXT (bb_insn_t, bb_insn))
     if (bb_insn->insn->code == MIR_BO || bb_insn->insn->code == MIR_UBO
@@ -5646,7 +3632,7 @@ static int ssa_dead_insn_p (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
   if (fake_insn_p (bb_insn)) return FALSE;
   FOREACH_OUT_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
     output_exists_p = TRUE;
-    if (insn->ops[op_num].mode == MIR_OP_VAR_MEM || (ssa_edge = insn->ops[op_num].data) != NULL)
+    if (insn->ops[op_num].mode == MIR_OP_VAR_MEM || (ssa_edge = (ssa_edge_t) insn->ops[op_num].data) != NULL)
       return FALSE;
   }
   if (!MIR_overflow_insn_code_p (insn->code)
@@ -5664,62 +3650,6 @@ static int ssa_delete_insn_if_dead_p (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
   ssa_delete_insn (gen_ctx, bb_insn->insn);
   return TRUE;
 }
-
-static void ssa_dead_code_elimination (gen_ctx_t gen_ctx) {
-  MIR_insn_t insn;
-  bb_insn_t bb_insn, def;
-  int op_num;
-  MIR_reg_t var;
-  insn_var_iterator_t iter;
-  ssa_edge_t ssa_edge;
-  long dead_insns_num = 0;
-
-  DEBUG (2, { fprintf (debug_file, "+++++++++++++Dead code elimination:\n"); });
-  VARR_TRUNC (bb_insn_t, temp_bb_insns, 0);
-  /* AIWN: the egraph creates shared defs, so one dead def can be discovered
-     from several uses.  Queue each bb_insn once; deleting it twice corrupts
-     the insn list. */
-  bitmap_t eg_queued = bitmap_create2 (gen_alloc (gen_ctx),
-                                       (size_t) curr_cfg->curr_bb_insn_index + 1);
-#define EG_QUEUE(BI)                                                                               \
-  do {                                                                                             \
-    if (!bitmap_bit_p (eg_queued, (BI)->index)) {                                                  \
-      bitmap_set_bit_p (eg_queued, (BI)->index);                                                   \
-      VARR_PUSH (bb_insn_t, temp_bb_insns, (BI));                                                  \
-    }                                                                                              \
-  } while (0)
-  for (bb_t bb = DLIST_HEAD (bb_t, curr_cfg->bbs); bb != NULL; bb = DLIST_NEXT (bb_t, bb))
-    for (bb_insn = DLIST_HEAD (bb_insn_t, bb->bb_insns); bb_insn != NULL;
-         bb_insn = DLIST_NEXT (bb_insn_t, bb_insn))
-      if (ssa_dead_insn_p (gen_ctx, bb_insn)) EG_QUEUE (bb_insn);
-  while (VARR_LENGTH (bb_insn_t, temp_bb_insns) != 0) {
-    bb_insn = VARR_POP (bb_insn_t, temp_bb_insns);
-    insn = bb_insn->insn;
-    DEBUG (2, {
-      fprintf (debug_file, "  Removing dead insn %-5lu", (unsigned long) bb_insn->index);
-      print_bb_insn (gen_ctx, bb_insn, FALSE);
-    });
-    FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
-      if ((ssa_edge = insn->ops[op_num].data) == NULL) continue;
-      def = ssa_edge->def;
-      /* AIWN: a custom insn's explicit inputs may be the only recorded uses of
-         a value it needs at raw-emit time; never cascade into its defs. */
-      if (aiwn_side_effect_insn_p (def->insn)) continue;
-      remove_ssa_edge (gen_ctx, ssa_edge);
-      if (ssa_dead_insn_p (gen_ctx, def)) EG_QUEUE (def);
-    }
-    gen_assert (!aiwn_side_effect_insn_p (insn)); /* AIWN: invariant guard */
-    gen_delete_insn (gen_ctx, insn);
-    dead_insns_num++;
-  }
-  bitmap_destroy (eg_queued);
-#undef EG_QUEUE
-  DEBUG (1, { fprintf (debug_file, "%5ld removed SSA dead insns\n", dead_insns_num); });
-}
-
-/* New Page */
-
-/* Loop invariant motion */
 
 static edge_t find_loop_entry_edge (bb_t loop_entry) {
   edge_t e, entry_e = NULL;
@@ -5784,223 +3714,6 @@ static void licm_add_loop_preheaders (gen_ctx_t gen_ctx, loop_node_t loop) {
   }
 }
 
-static int loop_invariant_p (gen_ctx_t gen_ctx, loop_node_t loop, bb_insn_t bb_insn,
-                             bitmap_t loop_invariant_insn_bitmap) {
-  MIR_insn_t insn = bb_insn->insn;
-  bb_t bb = bb_insn->bb;
-  loop_node_t curr_loop;
-  int op_num;
-  MIR_reg_t var;
-  ssa_edge_t se;
-  insn_var_iterator_t iter;
-
-  if (aiwn_side_effect_insn_p (insn)) return FALSE; /* AIWN: opaque side effects */
-  if (MIR_any_branch_code_p (insn->code) || insn->code == MIR_PHI || insn->code == MIR_RET
-      || insn->code == MIR_JRET || insn->code == MIR_LABEL || MIR_call_code_p (insn->code)
-      || insn->code == MIR_ALLOCA || insn->code == MIR_BSTART || insn->code == MIR_BEND
-      || insn->code == MIR_VA_START || insn->code == MIR_VA_ARG || insn->code == MIR_VA_BLOCK_ARG
-      || insn->code == MIR_VA_END
-      /* possible exception insns: */
-      || insn->code == MIR_DIV || insn->code == MIR_DIVS || insn->code == MIR_UDIV
-      || insn->code == MIR_UDIVS || insn->code == MIR_MOD || insn->code == MIR_MODS
-      || insn->code == MIR_UMOD || insn->code == MIR_UMODS)
-    return FALSE;
-  for (size_t i = 0; i < insn->nops; i++) {
-    if (insn->ops[i].mode == MIR_OP_VAR_MEM) return FALSE;
-    if (insn->ops[i].mode == MIR_OP_VAR && bitmap_bit_p (tied_regs, insn->ops[i].u.var))
-      return FALSE;
-  }
-  FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
-    se = insn->ops[op_num].data;
-    gen_assert (se != NULL);
-    bb_insn = se->def;
-    if (loop_invariant_insn_bitmap != NULL
-        && bitmap_bit_p (loop_invariant_insn_bitmap, bb_insn->index))
-      continue;
-    bb = bb_insn->bb;
-    for (curr_loop = loop->parent; curr_loop != NULL; curr_loop = curr_loop->parent)
-      if (curr_loop == bb->loop_node->parent) break;
-    if (curr_loop == NULL) return FALSE;
-  }
-  return TRUE;
-}
-
-static void licm_move_insn (gen_ctx_t gen_ctx, bb_insn_t bb_insn, bb_t to, bb_insn_t before) {
-  MIR_context_t ctx = gen_ctx->ctx;
-  bb_t bb = bb_insn->bb;
-  MIR_insn_t insn = bb_insn->insn;
-  bb_insn_t last = DLIST_TAIL (bb_insn_t, to->bb_insns);
-
-  gen_assert (!aiwn_side_effect_insn_p (insn)); /* AIWN: invariant guard */
-  gen_assert (before != NULL);
-  DLIST_REMOVE (bb_insn_t, bb->bb_insns, bb_insn);
-  DLIST_REMOVE (MIR_insn_t, curr_func_item->u.func->insns, insn);
-  if (last != NULL && last->insn->code == MIR_JMP) {
-    DLIST_INSERT_BEFORE (bb_insn_t, to->bb_insns, last, bb_insn);
-    MIR_insert_insn_before (ctx, curr_func_item, last->insn, insn);
-  } else {
-    DLIST_APPEND (bb_insn_t, to->bb_insns, bb_insn);
-    MIR_insert_insn_before (ctx, curr_func_item, before->insn, insn);
-  }
-  bb_insn->bb = to;
-}
-
-static void mark_as_moved (gen_ctx_t gen_ctx, bb_insn_t bb_insn,
-                           bitmap_t loop_invariant_bb_insn_bitmap,
-                           bitmap_t bb_insns_to_move_bitmap) {
-  int op_num;
-  MIR_reg_t var;
-  insn_var_iterator_t iter;
-  ssa_edge_t se;
-
-  VARR_TRUNC (bb_insn_t, temp_bb_insns2, 0);
-  VARR_PUSH (bb_insn_t, temp_bb_insns2, bb_insn);
-  gen_assert (bitmap_bit_p (loop_invariant_bb_insn_bitmap, bb_insn->index));
-  while (VARR_LENGTH (bb_insn_t, temp_bb_insns2) != 0) {
-    bb_insn = VARR_POP (bb_insn_t, temp_bb_insns2);
-    bitmap_set_bit_p (bb_insns_to_move_bitmap, bb_insn->index);
-    FOREACH_IN_INSN_VAR (gen_ctx, iter, bb_insn->insn, var, op_num)
-    if ((se = bb_insn->insn->ops[op_num].data) != NULL
-        && !aiwn_side_effect_insn_p (se->def->insn) /* AIWN: never drag raw emitters */
-        && bitmap_bit_p (loop_invariant_bb_insn_bitmap, bb_insn->index))
-      VARR_PUSH (bb_insn_t, temp_bb_insns2, se->def);
-  }
-}
-
-static int non_invariant_use_p (gen_ctx_t gen_ctx, bb_insn_t bb_insn,
-                                bitmap_t loop_invariant_bb_insn_bitmap) {
-  int op_num;
-  MIR_reg_t var;
-  insn_var_iterator_t iter;
-  ssa_edge_t se;
-
-  FOREACH_OUT_INSN_VAR (gen_ctx, iter, bb_insn->insn, var, op_num) {
-    for (se = bb_insn->insn->ops[op_num].data; se != NULL; se = se->next_use)
-      if (!bitmap_bit_p (loop_invariant_bb_insn_bitmap, se->use->index)) return TRUE;
-  }
-  return FALSE;
-}
-
-static int expensive_insn_p (MIR_insn_t insn) {
-  return insn->code == MIR_MUL || insn->code == MIR_MULS;
-}
-
-static int loop_licm (gen_ctx_t gen_ctx, loop_node_t loop) {
-  MIR_insn_t insn;
-  bb_insn_t bb_insn;
-  loop_node_t node;
-  int subloop_p = FALSE, move_p = FALSE, op_num;
-  MIR_reg_t var;
-  ssa_edge_t se;
-  insn_var_iterator_t iter;
-  bitmap_t loop_invariant_bb_insn_bitmap = temp_bitmap;
-  bitmap_t bb_insns_to_move_bitmap = temp_bitmap2;
-  VARR (bb_insn_t) *loop_invariant_bb_insns = temp_bb_insns;
-
-  for (node = DLIST_HEAD (loop_node_t, loop->children); node != NULL;
-       node = DLIST_NEXT (loop_node_t, node))
-    if (node->bb == NULL) {
-      subloop_p = TRUE;
-      if (loop_licm (gen_ctx, node)) move_p = TRUE; /* process sub-loops first */
-    }
-  if (subloop_p || curr_cfg->root_loop_node == loop || loop->u.preheader == NULL)
-    return move_p; /* e.g. root or unreachable root */
-  DEBUG (2, {
-    fprintf (debug_file, "Processing Loop%3lu for loop invariant motion:\n",
-             (unsigned long) loop->index);
-  });
-  VARR_TRUNC (bb_insn_t, loop_invariant_bb_insns, 0);
-  bitmap_clear (loop_invariant_bb_insn_bitmap);
-  for (node = DLIST_HEAD (loop_node_t, loop->children); node != NULL;
-       node = DLIST_NEXT (loop_node_t, node)) {
-    if (node->bb == NULL) continue; /* skip subloops */
-    for (bb_insn = DLIST_HEAD (bb_insn_t, node->bb->bb_insns); bb_insn != NULL;
-         bb_insn = DLIST_NEXT (bb_insn_t, bb_insn))
-      if (loop_invariant_p (gen_ctx, loop, bb_insn, NULL)) { /* Push start invariants */
-        VARR_PUSH (bb_insn_t, loop_invariant_bb_insns, bb_insn);
-        bitmap_set_bit_p (loop_invariant_bb_insn_bitmap, bb_insn->index);
-      }
-  }
-  for (size_t i = 0; i < VARR_LENGTH (bb_insn_t, loop_invariant_bb_insns); i++) {
-    /* Add insns becoming invariant if we move its inputs: */
-    bb_insn = VARR_GET (bb_insn_t, loop_invariant_bb_insns, i);
-    insn = bb_insn->insn;
-    FOREACH_OUT_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
-      for (se = insn->ops[op_num].data; se != NULL; se = se->next_use) {
-        if (loop_invariant_p (gen_ctx, loop, se->use, loop_invariant_bb_insn_bitmap)
-            && bitmap_set_bit_p (loop_invariant_bb_insn_bitmap, se->use->index))
-          VARR_PUSH (bb_insn_t, loop_invariant_bb_insns, se->use);
-      }
-    }
-  }
-  bitmap_clear (bb_insns_to_move_bitmap);
-  for (int i = (int) VARR_LENGTH (bb_insn_t, loop_invariant_bb_insns) - 1; i >= 0; i--) {
-    bb_insn = VARR_GET (bb_insn_t, loop_invariant_bb_insns, i);
-    insn = bb_insn->insn;
-    DEBUG (2, {
-      fprintf (debug_file, "  Considering invariant ");
-      print_bb_insn (gen_ctx, bb_insn, FALSE);
-    });
-    if (bitmap_bit_p (bb_insns_to_move_bitmap, bb_insn->index)) {
-      DEBUG (2, { fprintf (debug_file, "     -- already marked as moved\n"); });
-      continue;
-    }
-    if (expensive_insn_p (insn)) {
-      DEBUG (2, { fprintf (debug_file, "     -- marked as moved becuase it is costly\n"); });
-      mark_as_moved (gen_ctx, bb_insn, loop_invariant_bb_insn_bitmap, bb_insns_to_move_bitmap);
-      continue;
-    }
-    int can_be_moved = TRUE, input_var_p = FALSE;
-    FOREACH_IN_INSN_VAR (gen_ctx, iter, insn, var, op_num) {
-      input_var_p = TRUE;
-      if ((se = insn->ops[op_num].data) != NULL
-          && bitmap_bit_p (loop_invariant_bb_insn_bitmap, se->def->index)
-          && !bitmap_bit_p (bb_insns_to_move_bitmap, se->def->index)
-          && non_invariant_use_p (gen_ctx, se->def, loop_invariant_bb_insn_bitmap)) {
-        can_be_moved = FALSE;
-        break;
-      }
-    }
-    DEBUG (2, {
-      if (input_var_p)
-        fprintf (debug_file, "     -- %s be moved because reg presure consideration\n",
-                 can_be_moved ? "can" : "can't");
-      else
-        fprintf (debug_file, "     -- can't be moved because single insn\n");
-    });
-    if (can_be_moved && input_var_p)
-      mark_as_moved (gen_ctx, bb_insn, loop_invariant_bb_insn_bitmap, bb_insns_to_move_bitmap);
-  }
-  for (size_t i = 0; i < VARR_LENGTH (bb_insn_t, loop_invariant_bb_insns); i++) {
-    bb_insn = VARR_GET (bb_insn_t, loop_invariant_bb_insns, i);
-    if (!bitmap_bit_p (bb_insns_to_move_bitmap, bb_insn->index)) continue;
-    insn = bb_insn->insn;
-    DEBUG (2, {
-      fprintf (debug_file, "  Move invariant (target bb%lu) %-5lu",
-               (unsigned long) loop->u.preheader->bb->index, (unsigned long) bb_insn->index);
-      print_bb_insn (gen_ctx, bb_insn, FALSE);
-    });
-    licm_move_insn (gen_ctx, bb_insn, loop->u.preheader->bb,
-                    DLIST_HEAD (bb_insn_t, loop->entry->bb->bb_insns));
-    move_p = TRUE;
-  }
-  return move_p;
-}
-
-static int licm (gen_ctx_t gen_ctx) {
-  loop_node_t node;
-  for (node = DLIST_HEAD (loop_node_t, curr_cfg->root_loop_node->children); node != NULL;
-       node = DLIST_NEXT (loop_node_t, node))
-    if (node->bb == NULL) break;
-  if (node == NULL) return FALSE; /* no loops */
-  licm_add_loop_preheaders (gen_ctx, curr_cfg->root_loop_node);
-  return loop_licm (gen_ctx, curr_cfg->root_loop_node);
-}
-
-/* New Page */
-
-/* Pressure relief */
-
 static int pressure_relief (gen_ctx_t gen_ctx) {
   MIR_context_t ctx = gen_ctx->ctx;
   MIR_func_t func = curr_func_item->u.func;
@@ -6017,7 +3730,7 @@ static int pressure_relief (gen_ctx_t gen_ctx) {
       insn = bb_insn->insn;
       if (!move_code_p (insn->code) || insn->ops[0].mode != MIR_OP_VAR
           || insn->ops[1].mode == MIR_OP_VAR || insn->ops[1].mode == MIR_OP_VAR_MEM
-          || (se = insn->ops[0].data) == NULL || se->next_use != NULL || (use = se->use)->bb == bb
+          || (se = (ssa_edge_t) insn->ops[0].data) == NULL || se->next_use != NULL || (use = se->use)->bb == bb
           || use->insn->code == MIR_PHI)
         continue;
       if ((loop = use->bb->loop_node) != NULL) {
@@ -6056,7 +3769,7 @@ typedef struct addr_info {
 
 static int get_int_const (gen_ctx_t gen_ctx, MIR_op_t *op_ref, int64_t *c) {
   if (op_ref->mode == MIR_OP_VAR) {
-    ssa_edge_t se = op_ref->data;
+    ssa_edge_t se = (ssa_edge_t) op_ref->data;
     if (se == NULL || se->def->insn->code != MIR_MOV) return FALSE;
     op_ref = &se->def->insn->ops[1];
   }
@@ -6111,7 +3824,7 @@ static int var_plus_const (gen_ctx_t gen_ctx, ssa_edge_t se, bb_t from_bb, MIR_o
   } else {
     return FALSE;
   }
-  if ((se = res_ref->data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def)) return FALSE;
+  if ((se = (ssa_edge_t) res_ref->data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def)) return FALSE;
   *var_op_ref = res_ref;
   return TRUE;
 }
@@ -6140,7 +3853,7 @@ static int var_mult_const (gen_ctx_t gen_ctx, ssa_edge_t se, bb_t from_bb, MIR_o
   }
   if (res_ref == NULL) return FALSE;
   if (*c < 0 || *c > MIR_MAX_SCALE) return FALSE;
-  if ((se = res_ref->data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def)) return FALSE;
+  if ((se = (ssa_edge_t) res_ref->data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def)) return FALSE;
   *var_op_ref = res_ref;
   return TRUE;
 }
@@ -6154,9 +3867,9 @@ static int var_plus_var (gen_ctx_t gen_ctx, ssa_edge_t se, bb_t from_bb, MIR_op_
   MIR_insn_t insn = se->def->insn;
   if (insn->code != MIR_ADD || insn->ops[1].mode != MIR_OP_VAR || insn->ops[2].mode != MIR_OP_VAR)
     return FALSE;
-  if ((se = insn->ops[1].data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def))
+  if ((se = (ssa_edge_t) insn->ops[1].data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def))
     return FALSE;
-  if ((se = insn->ops[2].data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def))
+  if ((se = (ssa_edge_t) insn->ops[2].data) != NULL && se->def->bb != from_bb && cycle_phi_p (se->def))
     return FALSE;
   *var_op_ref1 = &insn->ops[1];
   *var_op_ref2 = &insn->ops[2];
@@ -6195,10 +3908,10 @@ static int update_addr_p (gen_ctx_t gen_ctx, bb_t from_bb, MIR_op_t *mem_op_ref,
     temp_addr_info = *addr_info;
     temp_stop_index_p = stop_index_p;
     if (!stop_base_p) {
-      if (var_plus_const (gen_ctx, addr_info->base->data, from_bb, &addr_info->base, &c)) {
+      if (var_plus_const (gen_ctx, (ssa_edge_t) addr_info->base->data, from_bb, &addr_info->base, &c)) {
         addr_info->disp += c;
       } else if (addr_info->scale == 1
-                 && var_mult_const (gen_ctx, addr_info->base->data, from_bb, &addr_info->base,
+                 && var_mult_const (gen_ctx, (ssa_edge_t) addr_info->base->data, from_bb, &addr_info->base,
                                     &c)) {
         if (c != 1) {
           SWAP (addr_info->base, addr_info->index, temp_op_ref);
@@ -6206,7 +3919,7 @@ static int update_addr_p (gen_ctx_t gen_ctx, bb_t from_bb, MIR_op_t *mem_op_ref,
           addr_info->scale = (MIR_scale_t) c;
         }
       } else if (addr_info->index == NULL
-                 && var_plus_var (gen_ctx, addr_info->base->data, from_bb, &addr_info->base,
+                 && var_plus_var (gen_ctx, (ssa_edge_t) addr_info->base->data, from_bb, &addr_info->base,
                                   &addr_info->index)) {
         stop_index_p = FALSE;
       }
@@ -6219,9 +3932,9 @@ static int update_addr_p (gen_ctx_t gen_ctx, bb_t from_bb, MIR_op_t *mem_op_ref,
     stop_index_p = temp_stop_index_p;
     stop_base_p = TRUE;
     if (stop_index_p) return change_p;
-    if (var_plus_const (gen_ctx, addr_info->index->data, from_bb, &addr_info->index, &c)) {
+    if (var_plus_const (gen_ctx, (ssa_edge_t) addr_info->index->data, from_bb, &addr_info->index, &c)) {
       addr_info->disp += c * addr_info->scale;
-    } else if (var_mult_const (gen_ctx, addr_info->index->data, from_bb, &addr_info->index, &c)) {
+    } else if (var_mult_const (gen_ctx, (ssa_edge_t) addr_info->index->data, from_bb, &addr_info->index, &c)) {
       addr_info->scale *= (MIR_scale_t) c;
     } else {
       gen_assert (addr_info->base != NULL || addr_info->scale != 1);
@@ -6292,7 +4005,7 @@ static bb_insn_t combine_branch_and_cmp (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
 
   if (code != MIR_BT && code != MIR_BF && code != MIR_BTS && code != MIR_BFS) return NULL;
   op_ref = &insn->ops[1];
-  if (op_ref->mode != MIR_OP_VAR || (se = op_ref->data) == NULL) return NULL;
+  if (op_ref->mode != MIR_OP_VAR || (se = (ssa_edge_t) op_ref->data) == NULL) return NULL;
   def_bb_insn = se->def;
   def_insn = def_bb_insn->insn;
   if ((code = get_combined_br_code (code == MIR_BT || code == MIR_BTS, def_insn->code))
@@ -6304,9 +4017,9 @@ static bb_insn_t combine_branch_and_cmp (gen_ctx_t gen_ctx, bb_insn_t bb_insn) {
   MIR_insert_insn_before (ctx, curr_func_item, insn, new_insn);
   ssa_delete_insn (gen_ctx, insn);
   bb_insn = add_new_bb_insn (gen_ctx, new_insn, bb, TRUE);
-  se = def_insn->ops[1].data;
+  se = (ssa_edge_t) def_insn->ops[1].data;
   if (se != NULL) add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, 1);
-  se = def_insn->ops[2].data;
+  se = (ssa_edge_t) def_insn->ops[2].data;
   if (se != NULL) add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, 2);
   DEBUG (2, {
     fprintf (debug_file, "      changing to ");
@@ -6370,10 +4083,10 @@ static void ssa_combine (gen_ctx_t gen_ctx) {  // tied reg, alias ???
           insn->ops[i] = saved_op;
           continue;
         }
-        remove_ssa_edge (gen_ctx, saved_op.data);
-        if (addr_info.base != NULL && (se = addr_info.base->data) != NULL)
+        remove_ssa_edge (gen_ctx, (ssa_edge_t) saved_op.data);
+        if (addr_info.base != NULL && (se = (ssa_edge_t) addr_info.base->data) != NULL)
           add_ssa_edge (gen_ctx, se->def, se->def_op_num, bb_insn, (int) i);
-        if (addr_info.index != NULL && (se = addr_info.index->data) != NULL)
+        if (addr_info.index != NULL && (se = (ssa_edge_t) addr_info.index->data) != NULL)
           add_ssa_edge_dup (gen_ctx, se->def, se->def_op_num, bb_insn, (int) i);
         DEBUG (2, {
           fprintf (debug_file, "    changing mem op %lu to ", (unsigned long) i);
@@ -6521,7 +4234,7 @@ static MIR_insn_t initiate_bb_live_info (gen_ctx_t gen_ctx, MIR_insn_t bb_tail_i
   insn_var_iterator_t insn_var_iter;
   bitmap_t clobbers;
   bitmap_t global_hard_regs
-    = _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
+    = (bitmap_t) _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
 
   reg_infos = VARR_ADDR (reg_info_t, curr_cfg->reg_info);
   bb_freq = 1;
@@ -6602,7 +4315,7 @@ static void initiate_live_info (gen_ctx_t gen_ctx, int freq_p) {
   MIR_reg_t max_var, n;
   reg_info_t ri;
   bitmap_t global_hard_regs
-    = _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
+    = (bitmap_t) _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
 
   VARR_TRUNC (reg_info_t, curr_cfg->reg_info, 0);
   max_var = get_max_var (gen_ctx);
@@ -6745,7 +4458,7 @@ static lr_bb_t create_lr_bb (gen_ctx_t gen_ctx, bb_t bb, lr_bb_t next) {
   if ((lr_bb = free_lr_bb_list) != NULL) {
     free_lr_bb_list = free_lr_bb_list->next;
   } else {
-    lr_bb = gen_malloc (gen_ctx, sizeof (struct lr_bb));
+    lr_bb = (lr_bb_t) gen_malloc (gen_ctx, sizeof (struct lr_bb));
   }
   lr_bb->bb = bb;
   lr_bb->next = next;
@@ -6787,7 +4500,7 @@ static live_range_t create_live_range (gen_ctx_t gen_ctx, int start, int finish,
   if ((lr = free_lr_list) != NULL) {
     free_lr_list = free_lr_list->next;
   } else {
-    lr = gen_malloc (gen_ctx, sizeof (struct live_range));
+    lr = (live_range_t) gen_malloc (gen_ctx, sizeof (struct live_range));
   }
   gen_assert (start >= 0);
   gen_assert (finish < 0 || start <= finish);
@@ -7110,7 +4823,7 @@ static void free_func_live_ranges (gen_ctx_t gen_ctx) {
 
 static void init_live_ranges (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  gen_ctx->lr_ctx = gen_malloc (gen_ctx, sizeof (struct lr_ctx));
+  gen_ctx->lr_ctx = (struct lr_ctx *) gen_malloc (gen_ctx, sizeof (struct lr_ctx));
   VARR_CREATE (int, var_to_scan_var_map, alloc, 0);
   VARR_CREATE (MIR_reg_t, scan_var_to_var_map, alloc, 0);
   init_lr_bbs (gen_ctx);
@@ -7242,9 +4955,9 @@ static void jump_opt (gen_ctx_t gen_ctx) {
           fprintf (debug_file, "  Changing label in branch insn ");
           MIR_output_insn (ctx, debug_file, insn, curr_func_item->u.func, FALSE);
         });
-        label_bb_insn = insn->ops[0].u.label->data;
+        label_bb_insn = (bb_insn_t) insn->ops[0].u.label->data;
         insn->ops[0].u.label = last_label;
-        last_label_bb_insn = last_label->data;
+        last_label_bb_insn = (bb_insn_t) last_label->data;
         gen_assert (label_bb_insn->bb != last_label_bb_insn->bb);
         e = find_edge (bb, label_bb_insn->bb);
         e->dst = last_label_bb_insn->bb;
@@ -7569,7 +5282,7 @@ static void coalesce (gen_ctx_t gen_ctx) {
 
 static void init_coalesce (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  gen_ctx->coalesce_ctx = gen_malloc (gen_ctx, sizeof (struct coalesce_ctx));
+  gen_ctx->coalesce_ctx = (struct coalesce_ctx *) gen_malloc (gen_ctx, sizeof (struct coalesce_ctx));
   VARR_CREATE (mv_t, moves, alloc, 0);
   VARR_CREATE (MIR_reg_t, first_coalesced_reg, alloc, 0);
   VARR_CREATE (MIR_reg_t, next_coalesced_reg, alloc, 0);
@@ -7723,10 +5436,6 @@ typedef struct lr_gap {
 } lr_gap_t;
 
 DEF_VARR (lr_gap_t);
-#ifdef AIWN_MIR_C_ONLY
-DEF_HTAB (lr_gap_t);
-#define lr_gap_set HTAB (lr_gap_t)
-#else
 struct lr_gap_hash {
   size_t operator() (const lr_gap_t &el) const { return absl::HashOf (el.hreg, el.lr->start); }
 };
@@ -7736,7 +5445,6 @@ struct lr_gap_eq {
   }
 };
 using lr_gap_set = absl::flat_hash_set<lr_gap_t, lr_gap_hash, lr_gap_eq>;
-#endif
 
 typedef struct spill_el {
   MIR_reg_t reg;
@@ -7800,17 +5508,6 @@ struct ra_ctx {
 #define spill_gen gen   /* pseudo regs fully spilled in BB, for them spill_kill is false */
 #define spill_kill kill /* pseudo regs referenced in the BB and should use assigned hreg */
 
-#ifdef AIWN_MIR_C_ONLY
-static htab_hash_t lr_gap_hash (lr_gap_t el, void *arg MIR_UNUSED) {
-  return (htab_hash_t) mir_hash_finish (
-    mir_hash_step (mir_hash_step (mir_hash_init (0x88), (uint64_t) el.hreg),
-                   (uint64_t) el.lr->start));
-}
-
-static int lr_gap_eq (lr_gap_t el1, lr_gap_t el2, void *arg MIR_UNUSED) {
-  return el1.hreg == el2.hreg && el1.lr->start == el2.lr->start;
-}
-#endif
 
 static void insert_lr_gap (gen_ctx_t gen_ctx, int hreg, MIR_type_t type, MIR_reg_t reg,
                            live_range_t lr) {
@@ -7820,11 +5517,7 @@ static void insert_lr_gap (gen_ctx_t gen_ctx, int hreg, MIR_type_t type, MIR_reg
   if (lr_gap_bitmaps[hreg] == NULL)
     lr_gap_bitmaps[hreg] = bitmap_create2 (alloc, 3 * lr->start / 2);
   bitmap_set_bit_p (lr_gap_bitmaps[hreg], lr->start);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DO (lr_gap_t, lr_gap_tab, el, HTAB_INSERT, tab_el);
-#else
   lr_gap_tab->insert (el);
-#endif
 }
 
 static void delete_lr_gap (gen_ctx_t gen_ctx, int hreg, live_range_t lr) {
@@ -7833,11 +5526,7 @@ static void delete_lr_gap (gen_ctx_t gen_ctx, int hreg, live_range_t lr) {
   bitmap_clear_bit_p (lr_gap_bitmaps[hreg], lr->start);
   el.hreg = hreg;
   el.lr = lr;
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DO (lr_gap_t, lr_gap_tab, el, HTAB_DELETE, tab_el);
-#else
   lr_gap_tab->erase (el);
-#endif
 }
 
 static inline int find_lr_gap (gen_ctx_t gen_ctx, int hreg, int point, lr_gap_t *tab_el) {
@@ -7847,35 +5536,23 @@ static inline int find_lr_gap (gen_ctx_t gen_ctx, int hreg, int point, lr_gap_t 
   el.hreg = hreg;
   lr.start = point;
   el.lr = &lr;
-#ifdef AIWN_MIR_C_ONLY
-  return HTAB_DO (lr_gap_t, lr_gap_tab, el, HTAB_FIND, *tab_el);
-#else
   auto it = lr_gap_tab->find (el);
   if (it == lr_gap_tab->end ()) return FALSE;
   *tab_el = *it;
   return TRUE;
-#endif
 }
 
 static void init_lr_gap_tab (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
   for (int i = 0; i <= MAX_HARD_REG; i++) lr_gap_bitmaps[i] = NULL;
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_CREATE (lr_gap_t, lr_gap_tab, alloc, 1024, lr_gap_hash, lr_gap_eq, NULL);
-#else
   lr_gap_tab = new lr_gap_set ();
   lr_gap_tab->reserve (1024);
-#endif
 }
 
 static void finish_lr_gap_tab (gen_ctx_t gen_ctx) {
   for (int i = 0; i <= MAX_HARD_REG; i++)
     if (lr_gap_bitmaps[i] != NULL) bitmap_destroy (lr_gap_bitmaps[i]);
-#ifdef AIWN_MIR_C_ONLY
-  HTAB_DESTROY (lr_gap_t, lr_gap_tab);
-#else
   delete lr_gap_tab;
-#endif
 }
 
 static int allocno_info_compare_func (const void *a1, const void *a2) {
@@ -7903,7 +5580,7 @@ static int hreg_in_bitmap_p (int hreg, MIR_type_t type, int nregs, bitmap_t bm) 
   return FALSE;
 }
 
-static MIR_reg_t get_hard_reg (gen_ctx_t gen_ctx, MIR_reg_t type, bitmap_t conflict_locs) {
+static MIR_reg_t get_hard_reg (gen_ctx_t gen_ctx, MIR_type_t type, bitmap_t conflict_locs) {
   MIR_reg_t hreg, curr_hreg, best_hreg = MIR_NON_VAR;
   int n, k, nregs, best_saved_p = FALSE;
   for (n = 0; n <= MAX_HARD_REG; n++) {
@@ -7933,7 +5610,7 @@ static MIR_reg_t get_hard_reg (gen_ctx_t gen_ctx, MIR_reg_t type, bitmap_t confl
   return best_hreg;
 }
 
-static int available_hreg_p (int hreg, MIR_reg_t type, int nregs, bitmap_t *conflict_locs,
+static int available_hreg_p (int hreg, MIR_type_t type, int nregs, bitmap_t *conflict_locs,
                              live_range_t lr) {
   for (int j = lr->start; j <= lr->finish; j++) {
     if (bitmap_bit_p (conflict_locs[j], hreg)) return FALSE;
@@ -8014,7 +5691,7 @@ static void find_lr_gaps (gen_ctx_t gen_ctx, live_range_t for_lr, MIR_reg_t hreg
 }
 
 /* If we find a hard reg then info about spilled lrs will in spill_gaps */
-static MIR_reg_t get_hard_reg_with_split (gen_ctx_t gen_ctx, MIR_reg_t reg, MIR_reg_t type,
+static MIR_reg_t get_hard_reg_with_split (gen_ctx_t gen_ctx, MIR_reg_t reg, MIR_type_t type,
                                           live_range_t start_lr) {
   MIR_reg_t hreg, curr_hreg, best_hreg = MIR_NON_VAR;
   int n, k, nregs, profit, cost, best_profit = 0, gap_size, best_gap_size = 0;
@@ -8072,7 +5749,7 @@ static MIR_reg_t get_hard_reg_with_split (gen_ctx_t gen_ctx, MIR_reg_t reg, MIR_
   return best_hreg;
 }
 
-static MIR_reg_t get_new_stack_slot (gen_ctx_t gen_ctx, MIR_reg_t type, int *slots_num_ref) {
+static MIR_reg_t get_new_stack_slot (gen_ctx_t gen_ctx, MIR_type_t type, int *slots_num_ref) {
   MIR_reg_t best_loc;
   int k, slots_num = 1;
 
@@ -8124,7 +5801,7 @@ static void assign (gen_ctx_t gen_ctx) {
   bitmap_t *used_locs_addr, *busy_used_locs_addr;
   allocno_info_t allocno_info;
   MIR_func_t func = curr_func_item->u.func;
-  bitmap_t global_hard_regs = _MIR_get_module_global_var_hard_regs (ctx, curr_func_item->module);
+  bitmap_t global_hard_regs = (bitmap_t) _MIR_get_module_global_var_hard_regs (ctx, curr_func_item->module);
   const char *msg;
   const int simplified_p = ONLY_SIMPLIFIED_RA || optimize_level < 2 || jmpi_p;
   bitmap_t conflict_locs = conflict_locs1, spill_lr_starts = temp_bitmap2;
@@ -8200,11 +5877,7 @@ static void assign (gen_ctx_t gen_ctx) {
       && !target_call_used_hard_reg_p (AIWN_MEM_TMP_VEC, MIR_T_D))
     bitmap_set_bit_p (func_used_hard_regs, AIWN_MEM_TMP_VEC);
 #endif
-#ifdef AIWN_MIR_C_ONLY
-  if (!simplified_p) HTAB_CLEAR (lr_gap_t, lr_gap_tab);
-#else
   if (!simplified_p) lr_gap_tab->clear ();
-#endif
   for (int n = 0; n < nregs; n++) { /* hard reg and stack slot assignment */
     reg = VARR_GET (allocno_info_t, sorted_regs, n).reg;
     if (VARR_GET (MIR_reg_t, reg_renumber, reg) != MIR_NON_VAR) continue;
@@ -8268,9 +5941,9 @@ static void assign (gen_ctx_t gen_ctx) {
         bitmap_set_bit_p (spill_lr_starts, lr_gap.lr->start);
         continue; /* spilled gap of the current reg */
       }
-      slots_num = target_locs_num (lr_gap.hreg, lr_gap.type);
+      slots_num = target_locs_num (lr_gap.hreg, (MIR_type_t) lr_gap.type);
       for (k = 0; k < slots_num; k++) {
-        MIR_reg_t curr_hr = target_nth_loc (lr_gap.hreg, lr_gap.type, k);
+        MIR_reg_t curr_hr = target_nth_loc (lr_gap.hreg, (MIR_type_t) lr_gap.type, k);
         delete_lr_gap (gen_ctx, curr_hr, lr_gap.lr);
         for (j = lr_gap.lr->start; j <= lr_gap.lr->finish; j++)
           bitmap_clear_bit_p (used_locs_addr[j], curr_hr);
@@ -8382,7 +6055,7 @@ static MIR_reg_t add_ld_st (gen_ctx_t gen_ctx, MIR_op_t *mem_op, MIR_reg_t loc, 
     if (optimize_level == 0) {
       new_insn->data = get_insn_data_bb (anchor);
     } else {
-      bb_insn = anchor->data;
+      bb_insn = (bb_insn_t) anchor->data;
       new_bb_insn = create_bb_insn (gen_ctx, new_insn, bb_insn->bb);
       if (after_p)
         DLIST_INSERT_AFTER (bb_insn_t, bb_insn->bb->bb_insns, bb_insn, new_bb_insn);
@@ -8393,7 +6066,7 @@ static MIR_reg_t add_ld_st (gen_ctx_t gen_ctx, MIR_op_t *mem_op, MIR_reg_t loc, 
   return hard_reg;
 }
 
-static MIR_reg_t get_reload_hreg (gen_ctx_t gen_ctx, MIR_reg_t var, MIR_reg_t type, int out_p) {
+static MIR_reg_t get_reload_hreg (gen_ctx_t gen_ctx, MIR_reg_t var, MIR_type_t type, int out_p) {
   MIR_reg_t hr;
   insn_reload_t *reloads = out_p ? out_reloads : in_reloads;
   int rld_num = 0, *reloads_num = out_p ? &out_reloads_num : &in_reloads_num;
@@ -8711,7 +6384,7 @@ static int rewrite_insn (gen_ctx_t gen_ctx, MIR_insn_t insn, MIR_reg_t base_reg,
          exactly as for a call -- the blob may write their hard registers. */
       if ((clobbers = aiwn_hard_reg_clobbers (gen_ctx, insn)) != NULL) {
         size_t nel;
-        bb_insn_t bb_insn = insn->data;
+        bb_insn_t bb_insn = (bb_insn_t) insn->data;
         bitmap_iterator_t bi;
         FOREACH_BITMAP_BIT (bi, clobbers, nel) {
           update_live ((MIR_reg_t) nel, TRUE, data->live);
@@ -8806,7 +6479,7 @@ static int rewrite_insn (gen_ctx_t gen_ctx, MIR_insn_t insn, MIR_reg_t base_reg,
         MIR_output_insn (ctx, debug_file, insn, curr_func_item->u.func, TRUE);
       });
       bb_insn_t bb_insn;
-      if (optimize_level > 0 && (bb_insn = insn->data) != NULL
+      if (optimize_level > 0 && (bb_insn = (bb_insn_t) insn->data) != NULL
           && DLIST_HEAD (bb_insn_t, bb_insn->bb->bb_insns) == bb_insn
           && DLIST_TAIL (bb_insn_t, bb_insn->bb->bb_insns) == bb_insn) { /* avoid empty bb */
         MIR_insn_t nop = MIR_new_insn_arr (gen_ctx->ctx, MIR_USE, 0, NULL);
@@ -8825,7 +6498,7 @@ static void rewrite (gen_ctx_t gen_ctx) {
   MIR_reg_t base_reg = target_get_stack_slot_base_reg (gen_ctx);
   size_t insns_num = 0, movs_num = 0, deleted_movs_num = 0;
   bitmap_t global_hard_regs
-    = _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
+    = (bitmap_t) _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
   const int simplified_p = ONLY_SIMPLIFIED_RA || optimize_level < 2 || jmpi_p;
 
   if (simplified_p) {
@@ -8955,7 +6628,9 @@ static int spill_el_cmp (const spill_el_t *e1, const spill_el_t *e2) {
   return e1->reg == e2->reg ? 0 : e1->reg < e2->reg ? -1 : 1; /* smaller reg first */
 }
 
-static int spill_el_sort_cmp (const void *e1, const void *e2) { return spill_el_cmp (e1, e2); }
+static int spill_el_sort_cmp (const void *e1, const void *e2) {
+  return spill_el_cmp ((const spill_el_t *) e1, (const spill_el_t *) e2);
+}
 
 static void make_uniq_spill_els (gen_ctx_t gen_ctx) {
   size_t i, last, len = VARR_LENGTH (spill_el_t, spill_els);
@@ -9152,7 +6827,7 @@ static void reg_alloc (gen_ctx_t gen_ctx) {
 
 static void init_ra (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  gen_ctx->ra_ctx = gen_malloc (gen_ctx, sizeof (struct ra_ctx));
+  gen_ctx->ra_ctx = (struct ra_ctx *) gen_malloc (gen_ctx, sizeof (struct ra_ctx));
   VARR_CREATE (MIR_reg_t, reg_renumber, alloc, 0);
   VARR_CREATE (allocno_info_t, sorted_regs, alloc, 0);
   VARR_CREATE (bitmap_t, used_locs, alloc, 0);
@@ -9374,10 +7049,10 @@ static int combine_delete_insn (gen_ctx_t gen_ctx, MIR_insn_t def_insn, bb_insn_
   if (var_ref_ages_addr[var] != curr_bb_var_ref_age || var_refs_addr[var].del_p) return FALSE;
   DEBUG (2, {
     fprintf (debug_file, "      deleting now dead insn ");
-    print_bb_insn (gen_ctx, def_insn->data, TRUE);
+    print_bb_insn (gen_ctx, (bb_insn_t) def_insn->data, TRUE);
   });
   remove_bb_insn_dead_var (gen_ctx, bb_insn, var);
-  move_bb_insn_dead_vars (gen_ctx, bb_insn, def_insn->data, hard_reg_used_in_bb_insn_p);
+  move_bb_insn_dead_vars (gen_ctx, bb_insn, (bb_insn_t) def_insn->data, hard_reg_used_in_bb_insn_p);
   /* We should delete the def insn here because of possible substitution of the def
      insn 'r0 = ... r0 ...'.  We still need valid entry for def here to find obsolete
      definiton, e.g. "r1 = r0; r0 = ...; r0 = ... (deleted); ...= ...r1..." */
@@ -9461,20 +7136,20 @@ static int combine_substitute (gen_ctx_t gen_ctx, bb_insn_t *bb_insn_ref, long *
       gen_move_insn_before (gen_ctx, insn, def_insn);
       DEBUG (2, {
         fprintf (debug_file, "      moving insn ");
-        print_bb_insn (gen_ctx, def_insn->data, FALSE);
+        print_bb_insn (gen_ctx, (bb_insn_t) def_insn->data, FALSE);
         fprintf (debug_file, "      before insn ");
         print_bb_insn (gen_ctx, bb_insn, TRUE);
       });
       def_insn->ops[0] = insn->ops[0];
       DEBUG (2, {
         fprintf (debug_file, "      changing it to ");
-        print_bb_insn (gen_ctx, def_insn->data, TRUE);
+        print_bb_insn (gen_ctx, (bb_insn_t) def_insn->data, TRUE);
         fprintf (debug_file, "      deleting insn ");
         print_bb_insn (gen_ctx, bb_insn, TRUE);
       });
       gen_delete_insn (gen_ctx, insn);
       (*deleted_insns_num)++;
-      *bb_insn_ref = def_insn->data;
+      *bb_insn_ref = (bb_insn_t) def_insn->data;
       return TRUE;
     }
   }
@@ -9623,7 +7298,7 @@ static void remove_property_insn (gen_ctx_t gen_ctx, MIR_insn_t insn) {
     });
     new_insn->data = insn->data;
     if (optimize_level > 0) {
-      bb_insn_t bb_insn = insn->data;
+      bb_insn_t bb_insn = (bb_insn_t) insn->data;
       bb_insn->insn = new_insn;
     }
     MIR_remove_insn (ctx, curr_func_item, insn);
@@ -9706,7 +7381,7 @@ static void combine (gen_ctx_t gen_ctx, int no_property_p) {
         } else if ((new_insn = combine_exts (gen_ctx, bb_insn, &deleted_insns_num)) != NULL) {
           /* ssa ext removal is not enough as we can add ext insn in machinize for args and rets
            */
-          bb_insn = new_insn->data;
+          bb_insn = (bb_insn_t) new_insn->data;
           insn = new_insn;
           nops = MIR_insn_nops (ctx, insn);
           block_change_p = TRUE;
@@ -9763,7 +7438,7 @@ static void combine (gen_ctx_t gen_ctx, int no_property_p) {
 
 static void init_combine (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
-  gen_ctx->combine_ctx = gen_malloc (gen_ctx, sizeof (struct combine_ctx));
+  gen_ctx->combine_ctx = (struct combine_ctx *) gen_malloc (gen_ctx, sizeof (struct combine_ctx));
   curr_bb_var_ref_age = 0;
   VARR_CREATE (size_t, var_ref_ages, alloc, 0);
   VARR_CREATE (var_ref_t, var_refs, alloc, 0);
@@ -9810,7 +7485,7 @@ static void dead_code_elimination (gen_ctx_t gen_ctx) {
   insn_var_iterator_t insn_var_iter;
   long dead_insns_num = 0;
   bitmap_t global_hard_regs
-    = _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
+    = (bitmap_t) _MIR_get_module_global_var_hard_regs (gen_ctx->ctx, curr_func_item->module);
 
   gen_assert (optimize_level > 0);
   DEBUG (2, { fprintf (debug_file, "+++++++++++++Dead code elimination:\n"); });
@@ -9897,34 +7572,10 @@ static void *print_and_execute_wrapper (gen_ctx_t gen_ctx, MIR_item_t called_fun
 
 static const int collect_bb_stat_p = FALSE;
 
-/* AIWN: egraph XOR legacy optimization.  By default the egraph mid-end runs
-   and MIR's legacy GVN/copy-prop/DSE/SSA-DCE/LICM do NOT.  Setting
-   `AIWN_MIR_LEGACY_OPT=1` (or `AIWN_MIR_EG_REPLACE=0`) selects the legacy
-   passes ONLY -- the egraph is skipped, so the two pipelines never both run.
-   Cached with a cold initialization branch: getenv() never enters the hot path. */
-static int mir_eg_replace_only_p (void) {
-#ifdef AIWN_MIR_C_ONLY
-  return 0; /* full level-2 legacy GVN/copy-prop/DSE/SSA-DCE/LICM pipeline */
-#else
-  static int cached = -1;
-  if (cached < 0) {
-    const char *legacy = getenv ("AIWN_MIR_LEGACY_OPT");
-    if (legacy != NULL && *legacy != '\0' && strcmp (legacy, "0") != 0)
-      cached = 0;
-    else {
-      const char *v = getenv ("AIWN_MIR_EG_REPLACE");
-      cached = !(v != NULL && *v != '\0' && strcmp (v, "0") == 0);
-    }
-  }
-  return cached;
-#endif
-}
 
-#ifndef AIWN_MIR_C_ONLY
 /* AIWN: sea-of-nodes / acyclic e-graph mid-end (see MIR.md and mir-egraph.h).
    Included here so it can reuse MIR's SSA, dominator and loop helpers. */
 #include "mir-egraph.h"
-#endif
 
 /* AIWN: bounded per-function pass dump (AIWN_MIR_PASS_DUMP=<substr>). */
 static const char *aiwn_pass_dump_filter (void) {
@@ -9991,7 +7642,7 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
      not be counted as clobbered.  Every other hard reg may be written by the
      blob and needs the call-like save/restore treatment. */
   {
-    bitmap_t globals = _MIR_get_module_global_var_hard_regs (ctx, func_item->module);
+    bitmap_t globals = (bitmap_t) _MIR_get_module_global_var_hard_regs (ctx, func_item->module);
     bitmap_clear (aiwn_asm_clobbered_regs);
     for (int i = 0; i <= MAX_HARD_REG; i++)
       if (globals == NULL || !bitmap_bit_p (globals, i))
@@ -10011,7 +7662,7 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
   VARR_TRUNC (uint64_t, aiwn_blob_ref_offs, 0);
   VARR_TRUNC (MIR_aiwn_asm_reloc_t, aiwn_asm_relocs, 0);
   _MIR_duplicate_func_insns (ctx, func_item);
-  curr_cfg = func_item->data = gen_malloc (gen_ctx, sizeof (struct func_cfg));
+  curr_cfg = (func_cfg_t) (func_item->data = gen_malloc (gen_ctx, sizeof (struct func_cfg)));
   build_func_cfg (gen_ctx);
   bbs_num = curr_bb_index;
   DEBUG (2, {
@@ -10050,58 +7701,12 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
       print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
     });
   }
-#ifndef AIWN_MIR_C_ONLY
-  if (optimize_level >= 2 && mir_eg_replace_only_p ()) {
+  if (optimize_level >= 2) {
     mir_aiwn_egraph (ctx, gen_ctx);
     DEBUG (2, {
       fprintf (debug_file, "+++++++++++++MIR after aegraph mid-end:\n");
       print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
     });
-  }
-#endif
-  if (optimize_level >= 2 && !mir_eg_replace_only_p ()) {
-    DEBUG (2, { fprintf (debug_file, "+++++++++++++GVN:\n"); });
-    gvn (gen_ctx);
-    DEBUG (2, {
-      fprintf (debug_file, "+++++++++++++MIR after GVN:\n");
-      print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
-    });
-    gvn_clear (gen_ctx);
-  }
-  if (optimize_level >= 2 && !mir_eg_replace_only_p ()) {
-    DEBUG (2, { fprintf (debug_file, "+++++++++++++Copy Propagation:\n"); });
-    copy_prop (gen_ctx);
-    DEBUG (2, {
-      fprintf (debug_file, "+++++++++++++MIR after Copy Propagation:\n");
-      print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
-    });
-  }
-  if (optimize_level >= 2 && !mir_eg_replace_only_p ()) {
-    DEBUG (2, { fprintf (debug_file, "+++++++++++++DSE:\n"); });
-    dse (gen_ctx);
-    DEBUG (2, {
-      fprintf (debug_file, "+++++++++++++MIR after DSE:\n");
-      print_CFG (gen_ctx, TRUE, FALSE, TRUE, TRUE, NULL);
-    });
-  }
-  if (optimize_level >= 2 && !mir_eg_replace_only_p ()) {
-    ssa_dead_code_elimination (gen_ctx);
-    DEBUG (2, {
-      fprintf (debug_file, "+++++++++++++MIR after dead code elimination:\n");
-      print_CFG (gen_ctx, TRUE, TRUE, TRUE, TRUE, NULL);
-    });
-  }
-  if (optimize_level >= 2 && !mir_eg_replace_only_p ()) {
-    build_loop_tree (gen_ctx);
-    DEBUG (2, { print_loop_tree (gen_ctx, TRUE); });
-    if (licm (gen_ctx)) {
-      DEBUG (2, {
-        fprintf (debug_file, "+++++++++++++MIR after loop invariant motion:\n");
-        print_CFG (gen_ctx, TRUE, TRUE, TRUE, TRUE, NULL);
-      });
-    }
-    destroy_loop_tree (gen_ctx, curr_cfg->root_loop_node);
-    curr_cfg->root_loop_node = NULL;
   }
   if (optimize_level >= 2 && pressure_relief (gen_ctx)) {
     DEBUG (2, {
@@ -10311,7 +7916,7 @@ static void *generate_func_code (MIR_context_t ctx, MIR_item_t func_item, int ma
     func_item->u.func->call_addr = _MIR_get_wrapper (ctx, func_item, print_and_execute_wrapper);
 #endif
     DEBUG (2, {
-      _MIR_dump_code (NULL, machine_code, code_len);
+      _MIR_dump_code (NULL, (uint8_t *) machine_code, code_len);
       fprintf (debug_file, "code size = %lu:\n", (unsigned long) code_len);
     });
     _MIR_redirect_thunk (ctx, func_item->addr, func_item->u.func->call_addr);
@@ -10406,11 +8011,11 @@ size_t MIR_get_abs_imm_locs (MIR_context_t ctx, size_t **offs, uint64_t **vals) 
   if (vals != NULL) *vals = NULL;
   if (n == 0) return 0;
   if (offs != NULL) {
-    *offs = malloc (n * sizeof (size_t));
+    *offs = (size_t *) malloc (n * sizeof (size_t));
     memcpy (*offs, VARR_ADDR (size_t, aiwn_abs_imm_offs), n * sizeof (size_t));
   }
   if (vals != NULL) {
-    *vals = malloc (n * sizeof (uint64_t));
+    *vals = (uint64_t *) malloc (n * sizeof (uint64_t));
     for (size_t i = 0; i < n; i++) (*vals)[i] = (uint64_t) VARR_GET (size_t, aiwn_abs_imm_vals, i);
   }
   return n;
@@ -10443,7 +8048,7 @@ size_t MIR_get_got_slots (MIR_context_t ctx, size_t **offs) {
   if (offs != NULL) *offs = NULL;
   if (n == 0) return 0;
   if (offs != NULL) {
-    *offs = malloc (n * sizeof (size_t));
+    *offs = (size_t *) malloc (n * sizeof (size_t));
     memcpy (*offs, VARR_ADDR (size_t, aiwn_got_slots), n * sizeof (size_t));
   }
   return n;
@@ -10463,7 +8068,7 @@ size_t MIR_get_asm_reloc_sites (MIR_context_t ctx, MIR_aiwn_asm_reloc_t **out) {
   if (out != NULL) *out = NULL;
   if (n == 0) return 0;
   if (out != NULL) {
-    *out = malloc (n * sizeof (**out));
+    *out = (MIR_aiwn_asm_reloc_t *) malloc (n * sizeof (**out));
     if (*out != NULL)
       memcpy (*out, VARR_ADDR (MIR_aiwn_asm_reloc_t, aiwn_asm_relocs),
               n * sizeof (**out));
@@ -10481,11 +8086,11 @@ size_t MIR_get_blob_ref_sites (MIR_context_t ctx, uint64_t **tokens, size_t **of
   if (offs != NULL) *offs = NULL;
   if (n == 0) return 0;
   if (tokens != NULL) {
-    *tokens = malloc (n * sizeof (uint64_t));
+    *tokens = (uint64_t *) malloc (n * sizeof (uint64_t));
     memcpy (*tokens, VARR_ADDR (uint64_t, aiwn_blob_ref_tokens), n * sizeof (uint64_t));
   }
   if (offs != NULL) {
-    *offs = malloc (n * sizeof (size_t));
+    *offs = (size_t *) malloc (n * sizeof (size_t));
     memcpy (*offs, VARR_ADDR (uint64_t, aiwn_blob_ref_offs), n * sizeof (size_t));
   }
   return n;
@@ -10499,11 +8104,11 @@ size_t MIR_get_call_sites (MIR_context_t ctx, size_t **offs, const char ***names
   if (names != NULL) *names = NULL;
   if (n == 0) return 0;
   if (offs != NULL) {
-    *offs = malloc (n * sizeof (size_t));
+    *offs = (size_t *) malloc (n * sizeof (size_t));
     memcpy (*offs, VARR_ADDR (size_t, aiwn_call_offs), n * sizeof (size_t));
   }
   if (names != NULL) {
-    *names = malloc (n * sizeof (const char *));
+    *names = (const char **) malloc (n * sizeof (const char *));
     memcpy (*names, VARR_ADDR (aiwn_cstr_t, aiwn_call_names), n * sizeof (const char *));
   }
   return n;
@@ -10517,11 +8122,11 @@ size_t MIR_gen_get_line_map (MIR_context_t ctx, size_t **lines, size_t **offs) {
   if (offs != NULL) *offs = NULL;
   if (n == 0) return 0;
   if (lines != NULL) {
-    *lines = malloc (n * sizeof (size_t));
+    *lines = (size_t *) malloc (n * sizeof (size_t));
     memcpy (*lines, VARR_ADDR (size_t, aiwn_line_nums), n * sizeof (size_t));
   }
   if (offs != NULL) {
-    *offs = malloc (n * sizeof (size_t));
+    *offs = (size_t *) malloc (n * sizeof (size_t));
     memcpy (*offs, VARR_ADDR (size_t, aiwn_line_offs), n * sizeof (size_t));
   }
   return n;
@@ -10549,7 +8154,7 @@ static bb_version_t get_bb_version (gen_ctx_t gen_ctx, bb_stub_t bb_stub, uint32
     *addr = bb_version->addr;
     return bb_version;
   }
-  bb_version = gen_malloc_and_mark_to_free (gen_ctx, sizeof (struct bb_version)
+  bb_version = (bb_version_t) gen_malloc_and_mark_to_free (gen_ctx, sizeof (struct bb_version)
                                                        + (n_attrs <= 1 ? 0 : n_attrs)
                                                            * sizeof (spot_attr_t));
   target_init_bb_version_data (&bb_version->target_data);
@@ -10588,7 +8193,7 @@ static void create_bb_stubs (gen_ctx_t gen_ctx) {
     new_bb_p = MIR_any_branch_code_p (insn->code) || insn->code == MIR_RET || insn->code == MIR_JRET
                || insn->code == MIR_PRBEQ || insn->code == MIR_PRBNE;
   }
-  curr_func_item->data = bb_stubs = gen_malloc (gen_ctx, sizeof (struct bb_stub) * n_bbs);
+  curr_func_item->data = bb_stubs = (bb_stub_t) gen_malloc (gen_ctx, sizeof (struct bb_stub) * n_bbs);
   n_bbs = 0;
   new_bb_p = TRUE;
   for (insn = DLIST_HEAD (MIR_insn_t, curr_func_item->u.func->insns); insn != NULL;
@@ -10625,11 +8230,11 @@ static void create_bb_stubs (gen_ctx_t gen_ctx) {
   }
 #endif
   for (MIR_lref_data_t lref = curr_func_item->u.func->first_lref; lref != NULL; lref = lref->next) {
-    bb_stub_t lab_bb_stub = lref->label->data;
+    bb_stub_t lab_bb_stub = (bb_stub_t) lref->label->data;
     void *addr, *addr2;
     (void) get_bb_version (gen_ctx, lab_bb_stub, 0, NULL, FALSE, &addr);
     if (lref->label2 != NULL) {
-      lab_bb_stub = lref->label2->data;
+      lab_bb_stub = (bb_stub_t) lref->label2->data;
       (void) get_bb_version (gen_ctx, lab_bb_stub, 0, NULL, FALSE, &addr2);
       addr = (void *) ((char *) addr - (char *) addr2);
     }
@@ -10642,14 +8247,13 @@ void MIR_gen_init (MIR_context_t ctx) {
   MIR_alloc_t alloc = MIR_get_alloc (ctx);
   gen_ctx_t gen_ctx, *gen_ctx_ptr = gen_ctx_loc (ctx);
 
-  *gen_ctx_ptr = gen_ctx = MIR_malloc (alloc, sizeof (struct gen_ctx));
+  *gen_ctx_ptr = gen_ctx = (gen_ctx_t) MIR_malloc (alloc, sizeof (struct gen_ctx));
   if (gen_ctx == NULL) util_error (gen_ctx, "no memory");
 
   gen_ctx->ctx = ctx;
   optimize_level = 2;
   gen_ctx->target_ctx = NULL;
   gen_ctx->data_flow_ctx = NULL;
-  gen_ctx->gvn_ctx = NULL;
   gen_ctx->lr_ctx = NULL;
   gen_ctx->ra_ctx = NULL;
   gen_ctx->combine_ctx = NULL;
@@ -10709,7 +8313,6 @@ void MIR_gen_init (MIR_context_t ctx) {
   init_dead_vars (gen_ctx);
   init_data_flow (gen_ctx);
   init_ssa (gen_ctx);
-  init_gvn (gen_ctx);
   init_live_ranges (gen_ctx);
   init_coalesce (gen_ctx);
   init_ra (gen_ctx);
@@ -10724,7 +8327,7 @@ void MIR_gen_init (MIR_context_t ctx) {
     call_used_hard_regs[type] = bitmap_create2 (alloc, MAX_HARD_REG + 1);
     for (int i = 0; i <= MAX_HARD_REG; i++) {
       /* We need call_used_hard_regs even for fixed regs in combine. */
-      if (target_call_used_hard_reg_p (i, type)) bitmap_set_bit_p (call_used_hard_regs[type], i);
+      if (target_call_used_hard_reg_p (i, (MIR_type_t) type)) bitmap_set_bit_p (call_used_hard_regs[type], i);
     }
   }
   /* AIWN: inline asm is opaque -- assume it may write any hard register.
@@ -10736,7 +8339,7 @@ void MIR_gen_init (MIR_context_t ctx) {
   addr_regs = bitmap_create2 (alloc, 256);
   insn_to_consider = bitmap_create2 (alloc, 1024);
   func_used_hard_regs = bitmap_create2 (alloc, MAX_HARD_REG + 1);
-  bb_wrapper = _MIR_get_bb_wrapper (ctx, gen_ctx, bb_version_generator);
+  bb_wrapper = _MIR_get_bb_wrapper (ctx, gen_ctx, (void *) bb_version_generator);
   overall_bbs_num = overall_gen_bbs_num = 0;
 }
 
@@ -10749,7 +8352,6 @@ void MIR_gen_finish (MIR_context_t ctx) {
   }
   finish_data_flow (gen_ctx);
   finish_ssa (gen_ctx);
-  finish_gvn (gen_ctx);
   finish_live_ranges (gen_ctx);
   finish_coalesce (gen_ctx);
   finish_ra (gen_ctx);
@@ -10833,7 +8435,7 @@ void MIR_set_lazy_gen_interface (MIR_context_t ctx, MIR_item_t func_item) {
   void *addr;
 
   if (func_item == NULL) return;
-  addr = _MIR_get_wrapper (ctx, func_item, generate_func_and_redirect_to_func_code);
+  addr = _MIR_get_wrapper (ctx, func_item, (void *) generate_func_and_redirect_to_func_code);
   _MIR_redirect_thunk (ctx, func_item->addr, addr);
 }
 
@@ -10977,7 +8579,7 @@ static void generate_bb_version_machine_code (gen_ctx_t gen_ctx, bb_version_t bb
           VARR_PUSH (spot_attr_t, spot_attrs, VARR_GET (spot_attr_t, spot2attr, nel));
         }
         VARR_TRUNC (void_ptr_t, succ_bb_addrs, 0);
-        branch_bb_stub = curr_insn->ops[1].u.label->data;
+        branch_bb_stub = (bb_stub_t) curr_insn->ops[1].u.label->data;
         (void) get_bb_version (gen_ctx, branch_bb_stub,
                                (uint32_t) VARR_LENGTH (spot_attr_t, spot_attrs),
                                VARR_ADDR (spot_attr_t, spot_attrs), FALSE, &addr);
@@ -11007,7 +8609,7 @@ static void generate_bb_version_machine_code (gen_ctx_t gen_ctx, bb_version_t bb
     target_bb_insn_translate (gen_ctx, curr_insn, NULL);
   } else if (curr_insn->code == MIR_SWITCH) {
     for (size_t i = 1; i < curr_insn->nops; i++) {
-      branch_bb_stub = curr_insn->ops[i].u.label->data;
+      branch_bb_stub = (bb_stub_t) curr_insn->ops[i].u.label->data;
       (void) get_bb_version (gen_ctx, branch_bb_stub,
                              (uint32_t) VARR_LENGTH (spot_attr_t, spot_attrs),
                              VARR_ADDR (spot_attr_t, spot_attrs), FALSE, &addr);
@@ -11015,7 +8617,7 @@ static void generate_bb_version_machine_code (gen_ctx_t gen_ctx, bb_version_t bb
     }
     target_bb_insn_translate (gen_ctx, curr_insn, VARR_ADDR (void_ptr_t, succ_bb_addrs));
   } else if (MIR_branch_code_p (curr_insn->code)) {  // ??? generate branch
-    branch_bb_stub = curr_insn->ops[0].u.label->data;
+    branch_bb_stub = (bb_stub_t) curr_insn->ops[0].u.label->data;
     (void) get_bb_version (gen_ctx, branch_bb_stub,
                            (uint32_t) VARR_LENGTH (spot_attr_t, spot_attrs),
                            VARR_ADDR (spot_attr_t, spot_attrs), FALSE, &addr);
@@ -11032,10 +8634,10 @@ static void generate_bb_version_machine_code (gen_ctx_t gen_ctx, bb_version_t bb
   }
   code = target_bb_translate_finish (gen_ctx, &code_len);
   addr = _MIR_publish_code (ctx, code, code_len);
-  target_bb_rebase (gen_ctx, addr);
-  target_setup_succ_bb_version_data (gen_ctx, addr);
+  target_bb_rebase (gen_ctx, (uint8_t *) addr);
+  target_setup_succ_bb_version_data (gen_ctx, (uint8_t *) addr);
   DEBUG (1, {
-    _MIR_dump_code (NULL, addr, code_len);
+    _MIR_dump_code (NULL, (uint8_t *) addr, code_len);
     fprintf (debug_file, "BBStub%llx code size = %lu:\n", (unsigned long long) bb_stub,
              (unsigned long) code_len);
   });
@@ -11061,7 +8663,7 @@ void MIR_set_lazy_bb_gen_interface (MIR_context_t ctx, MIR_item_t func_item) {
   void *addr;
 
   if (func_item == NULL) return; /* finish setting interfaces */
-  addr = _MIR_get_wrapper (ctx, func_item, generate_func_and_redirect_to_bb_gen);
+  addr = _MIR_get_wrapper (ctx, func_item, (void *) generate_func_and_redirect_to_bb_gen);
   _MIR_redirect_thunk (ctx, func_item->addr, addr);
 }
 

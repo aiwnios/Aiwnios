@@ -569,10 +569,10 @@ impl PatchRegion {
     }
 }
 
-/// Aiwnios fork: per-thread pool of `MachBufferInner` boxes.  Emission
-/// allocates one `Box<MachBufferInner>` per function; a JIT server compiles
-/// thousands of them, so the backend recycles each box after copying the code
-/// out (`Context::recycle_code_buffer`) instead of malloc/free per function.
+// Aiwnios fork: per-thread pool of `MachBufferInner` boxes.  Emission
+// allocates one `Box<MachBufferInner>` per function; a JIT server compiles
+// thousands of them, so the backend recycles each box after copying the code
+// out (`Context::recycle_code_buffer`) instead of malloc/free per function.
 #[cfg(feature = "std")]
 std::thread_local! {
     static MACH_BUFFER_POOL: std::cell::RefCell<Vec<Box<MachBufferInner>>> =

@@ -234,7 +234,7 @@ static void gen_blk_mov (gen_ctx_t gen_ctx, MIR_insn_t anchor, size_t to_disp,
   /* call blk move: */
   proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, BLK_MOV_P, 0, NULL, 3, MIR_T_I64,
                                    "to", MIR_T_I64, "from", MIR_T_I64, "nwords");
-  func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, BLK_MOV, mir_blk_mov);
+  func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, BLK_MOV, (void *) mir_blk_mov);
   freg_op = _MIR_new_var_op (ctx, gen_new_temp_reg (gen_ctx, MIR_T_I64, func));
   new_insn = MIR_new_insn (ctx, MIR_MOV, freg_op, MIR_new_ref_op (ctx, func_import_item));
   gen_add_insn_before (gen_ctx, anchor, new_insn);
@@ -604,122 +604,122 @@ static int get_builtin (gen_ctx_t gen_ctx, MIR_insn_code_t code, MIR_item_t *pro
     res_type = MIR_T_LD;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, I2LD_P, 1, &res_type, 1, MIR_T_I64, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, I2LD, mir_i2ld);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, I2LD, (void *) mir_i2ld);
     return 1;
   case MIR_UI2LD:
     res_type = MIR_T_LD;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, UI2LD_P, 1, &res_type, 1, MIR_T_I64, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2LD, mir_ui2ld);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2LD, (void *) mir_ui2ld);
     return 1;
   case MIR_F2LD:
     res_type = MIR_T_LD;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, F2LD_P, 1, &res_type, 1, MIR_T_F, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, F2LD, mir_f2ld);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, F2LD, (void *) mir_f2ld);
     return 1;
   case MIR_D2LD:
     res_type = MIR_T_LD;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, D2LD_P, 1, &res_type, 1, MIR_T_D, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, D2LD, mir_d2ld);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, D2LD, (void *) mir_d2ld);
     return 1;
   case MIR_LD2I:
     res_type = MIR_T_I64;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, LD2I_P, 1, &res_type, 1, MIR_T_LD, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2I, mir_ld2i);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2I, (void *) mir_ld2i);
     return 1;
   case MIR_LD2F:
     res_type = MIR_T_F;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, LD2F_P, 1, &res_type, 1, MIR_T_LD, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2F, mir_ld2f);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2F, (void *) mir_ld2f);
     return 1;
   case MIR_LD2D:
     res_type = MIR_T_D;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, LD2D_P, 1, &res_type, 1, MIR_T_LD, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2D, mir_ld2d);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2D, (void *) mir_ld2d);
     return 1;
   case MIR_LDADD:
     res_type = MIR_T_LD;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDADD_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDADD, mir_ldadd);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDADD, (void *) mir_ldadd);
     return 2;
   case MIR_LDSUB:
     res_type = MIR_T_LD;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDSUB_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDSUB, mir_ldsub);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDSUB, (void *) mir_ldsub);
     return 2;
   case MIR_LDMUL:
     res_type = MIR_T_LD;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDMUL_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDMUL, mir_ldmul);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDMUL, (void *) mir_ldmul);
     return 2;
   case MIR_LDDIV:
     res_type = MIR_T_LD;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDDIV_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDDIV, mir_lddiv);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDDIV, (void *) mir_lddiv);
     return 2;
   case MIR_LDNEG:
     res_type = MIR_T_LD;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, LDNEG_P, 1, &res_type, 1, MIR_T_LD, "d");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDNEG, mir_ldneg);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDNEG, (void *) mir_ldneg);
     return 1;
   case MIR_LDEQ:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDEQ_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDEQ, mir_ldeq);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDEQ, (void *) mir_ldeq);
     return 2;
   case MIR_LDNE:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDNE_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDNE, mir_ldne);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDNE, (void *) mir_ldne);
     return 2;
   case MIR_LDLT:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDLT_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDLT, mir_ldlt);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDLT, (void *) mir_ldlt);
     return 2;
   case MIR_LDGE:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDGE_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDGE, mir_ldge);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDGE, (void *) mir_ldge);
     return 2;
   case MIR_LDGT:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDGT_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDGT, mir_ldgt);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDGT, (void *) mir_ldgt);
     return 2;
   case MIR_LDLE:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, LDLE_P, 1, &res_type, 2,
                                       MIR_T_LD, "d1", MIR_T_LD, "d2");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDLE, mir_ldle);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LDLE, (void *) mir_ldle);
     return 2;
   case MIR_VA_ARG:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, VA_ARG_P, 1, &res_type, 2,
                                       MIR_T_I64, "va", MIR_T_I64, "type");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, VA_ARG, va_arg_builtin);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, VA_ARG, (void *) va_arg_builtin);
     return 2;
   case MIR_VA_BLOCK_ARG:
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, VA_BLOCK_ARG_P, 0, NULL, 4, MIR_T_I64,
                             "res", MIR_T_I64, "va", MIR_T_I64, "size", MIR_T_I64, "ncase");
     *func_import_item
-      = _MIR_builtin_func (ctx, curr_func_item->module, VA_BLOCK_ARG, va_block_arg_builtin);
+      = _MIR_builtin_func (ctx, curr_func_item->module, VA_BLOCK_ARG, (void *) va_block_arg_builtin);
     return 4;
   default: return 0;
   }
@@ -1447,8 +1447,8 @@ static const struct pattern patterns[] = {
      FPR untouched, which corrupted pointer arguments in calls with F64
      defaults (observed as StrDup(<F64 bits>) during bootstrap).  Verified
      against binutils: 0xf2060553 fmv.d.x fa0,a2 / 0xe2060553 fmv.x.d a0,fa2. */
-  {MIR_AIWN_BITCAST, "x g", "O53 F0 f79 rd0 rs1"}, /* fmv.d.x fd,xs */
-  {MIR_AIWN_BITCAST, "g x", "O53 F0 f71 rd0 rs1"}, /* fmv.x.d xd,fs */
+  {MIR_AIWN_I2D_BITS, "x g", "O53 F0 f79 rd0 rs1"}, /* fmv.d.x fd,xs */
+  {MIR_AIWN_D2I_BITS, "g x", "O53 F0 f71 rd0 rs1"}, /* fmv.x.d xd,fs */
 #if COMPRESS_INSNS
   {MIR_MOV, "r r", "o2 b8 rd0 rt1"}, /* c.mv rd,rs2 */
 #endif
@@ -3310,7 +3310,7 @@ static void target_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset, 8);
+    reloc.value = (uint8_t *) aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset, 8);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),
@@ -3445,7 +3445,7 @@ static void target_bb_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
     reloc.offset = VARR_GET (uint64_t, abs_address_locs, i);
-    reloc.value = aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset, 8);
+    reloc.value = (uint8_t *) aiwn_publish_code_ptr (base) + get_int64 (base + reloc.offset, 8);
     VARR_PUSH (MIR_code_reloc_t, relocs, reloc);
   }
   _MIR_update_code_arr (gen_ctx->ctx, base, VARR_LENGTH (MIR_code_reloc_t, relocs),
@@ -3495,7 +3495,7 @@ static void target_init (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
   MIR_context_t ctx = gen_ctx->ctx;
   check_hard_reg_alloc_order ();
-  gen_ctx->target_ctx = gen_malloc (gen_ctx, sizeof (struct target_ctx));
+  gen_ctx->target_ctx = (struct target_ctx *) gen_malloc (gen_ctx, sizeof (struct target_ctx));
   VARR_CREATE (uint8_t, result_code, alloc, 0);
   VARR_CREATE (label_ref_t, label_refs, alloc, 0);
   VARR_CREATE (const_ref_t, const_refs, alloc, 0);

@@ -180,11 +180,6 @@ U8 *LexStmt2Bin(CCmpCtrl *cc,I64 *_type,I64 cmp_flags=0)
 //ARM likes 4byte align for instrcutions
         while(cc->aotc->rip%4)
 	  AOTStoreCodeU8(cc,0);
-#ifdef TARGET_BYTECODE
-      if(Bt(&cc->opts,OPTf_BYTE_CODE)) {
-        res=COCBCCompile(cc,&size,NULL,_type);
-      } else
-#endif
         res=COCCompile(cc,&size,NULL,_type);
       if (res) {
         if (cc->flags&CCF_AOT_COMPILE) {
@@ -601,9 +596,6 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
     bfh->module_align_bits=tmpaot->max_align_bits;
     bfh->patch_table_offset=sizeof(CBinFile)+aot_U8s;
     bfh->file_size=size;
-#ifdef TARGET_BYTECODE
-    bfh->bin_signature='BYTC';
-#endif
 #ifdef TARGET_X86
     bfh->bin_signature='X86';
     if(HOST_ABI=='OpenBSD')

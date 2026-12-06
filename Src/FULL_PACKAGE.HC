@@ -129,7 +129,7 @@ U8 *MAllocAligned(I64 size,I64 alignment,
 }
 
 CTask *aiwnios_boot_task=__CAlloc(sizeof CTask);
-extern U0 Print(U8*,...);
+extern U0 Print(U8 *fmt,...);
 
 U0 SwapU8(U8 *a,U8 *b) {
   U8 tmp=*a;
@@ -324,9 +324,6 @@ U0 ImportSymbolsCB(U8 *name,U8 *addr) {
 CDoc *unfound=DocNew("unfound.DD");
 #endif
 U0 InitSymbols() {
-#ifdef TARGET_BYTECODE
-  ExePrint("#define TARGET_BYTECODE\n;");
-#endif
 #ifdef TARGET_WASM
   ExePrint("#define TARGET_WASM\n;");
 #endif
@@ -368,9 +365,6 @@ U8 *body=
 	"#define TEXT_MODE 0\n"
 	#ifdef TARGET_X86
 	"#define TARGET_X86 1\n"
-	#endif
-	#ifdef TARGET_BYTECODE
-	"#define TARGET_BYTECODE 21\n"
 	#endif
 	#ifdef TARGET_WASM
 	"#define TARGET_WASM 1\n"
@@ -513,12 +507,7 @@ if(!IsCmdLineMode) {
   if (_SixtyFPS)
     SetFPS(60.);
 
-#ifndef TARGET_BYTECODE
   ACInit("~:/Src/*.HC*;*.HH*");
-#endif
-#ifdef TARGET_BYTECODE
-  ACInit("~:/Src/Kernel*.HH*;*.HH*");
-#endif
   OnceExe;
   if(FileFind("~/HomeKeyPlugIns.HC"))
     ExeFile("~/HomeKeyPlugIns.HC");

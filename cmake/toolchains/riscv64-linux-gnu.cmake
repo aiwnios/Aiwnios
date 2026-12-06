@@ -9,9 +9,20 @@
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR riscv64)
 
-set(CMAKE_C_COMPILER   riscv64-linux-gnu-gcc)
-set(CMAKE_CXX_COMPILER riscv64-linux-gnu-g++)
-set(CMAKE_ASM_COMPILER riscv64-linux-gnu-gcc)
+if (AIWN_CLANG)
+  set(CMAKE_C_COMPILER   clang)
+  set(CMAKE_CXX_COMPILER clang++)
+  set(CMAKE_ASM_COMPILER clang)
+  set(CMAKE_C_COMPILER_TARGET   riscv64-linux-gnu)
+  set(CMAKE_CXX_COMPILER_TARGET riscv64-linux-gnu)
+  set(CMAKE_ASM_COMPILER_TARGET riscv64-linux-gnu)
+  set(_aiwn_riscv_sysroot_probe riscv64-linux-gnu-gcc)
+else ()
+  set(CMAKE_C_COMPILER   riscv64-linux-gnu-gcc)
+  set(CMAKE_CXX_COMPILER riscv64-linux-gnu-g++)
+  set(CMAKE_ASM_COMPILER riscv64-linux-gnu-gcc)
+  set(_aiwn_riscv_sysroot_probe riscv64-linux-gnu-gcc)
+endif ()
 
 # RV64IMAFDC is the MIR generator's minimum (see vendor/mir/mir-gen.cc).
 # The scripts use `fcvt.d.l`, `fmv.x.d`, LR/SC and compressed instructions.
@@ -23,7 +34,7 @@ set(CMAKE_ASM_FLAGS_INIT "-march=rv64imafdc -mabi=lp64d")
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 
 if (NOT AIWN_RISCV_SYSROOT)
-  execute_process(COMMAND ${CMAKE_C_COMPILER} -print-sysroot
+  execute_process(COMMAND ${_aiwn_riscv_sysroot_probe} -print-sysroot
     OUTPUT_VARIABLE _aiwn_riscv_sysroot OUTPUT_STRIP_TRAILING_WHITESPACE)
   set(AIWN_RISCV_SYSROOT "${_aiwn_riscv_sysroot}" CACHE PATH
       "riscv64-linux glibc sysroot" FORCE)

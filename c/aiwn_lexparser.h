@@ -428,25 +428,36 @@ enum {
 // slots (the C frontend never used those slots); access them through the
 // helpers below so the Rust backend can keep the compact CIRNode layout.
 
-extern __thread CCodeCtrl *CIR_CurCC;
 #define CIR_HEAD_NODE(cc) CIR_AT((cc)->ir, (cc)->ir_head_idx)
-CIRNode *CirNew(void);
-CIRNode *CirNewTail(void);
-static inline int32_t CirIdxCached(CIRNode *n) {
+static inline CIRNode *CIR_Next(CCodeCtrl *cc, CIRNode *n) {
+  return CIR_AT(cc->ir, n->next);
+}
+static inline CIRNode *CIR_Prev(CCodeCtrl *cc, CIRNode *n) {
+  return CIR_AT(cc->ir, n->prev);
+}
+static inline CIRNode *CIR_First(CCodeCtrl *cc) {
+  return CIR_AT(cc->ir, CIR_HEAD_NODE(cc)->next);
+}
+static inline CIRNode *CirNew(CCodeCtrl *cc) {
+  return CIR_New(cc);
+}
+static inline CIRNode *CirNewTail(CCodeCtrl *cc) {
+  return CIR_NewTail(cc);
+}
+static inline int32_t CirIdxCached(CCodeCtrl *cc, CIRNode *n) {
   if (!n)
     return CIR_NONE;
   // The node carries its own index: no hash probe, no linear scan on the hot
-  // path.  Validate against the current code context in case the node came
-  // from a different (freed) context.  A failed check can only mean CIR_NONE.
+  // path.  Validate against the code context in case the node came from a
+  // different (freed) context.  A failed check can only mean CIR_NONE.
   int32_t v = n->idx;
-  if (v > 0 && v <= CIR_CurCC->ir->n && CIR_AT(CIR_CurCC->ir, v) == n)
+  if (v > 0 && v <= cc->ir->n && CIR_AT(cc->ir, v) == n)
     return v;
   return CIR_NONE;
 }
 
-// Navigation is written out at each call site as a direct array dereference.
-static inline void CirMoveAfter(int32_t ni, int32_t after) {
-  CIRArray *a = CIR_CurCC->ir;
+static inline void CirMoveAfter(CCodeCtrl *cc, int32_t ni, int32_t after) {
+  CIRArray *a = cc->ir;
   int32_t hp = CIR_AT(a, 0)->prev;
   int32_t p = CIR_AT(a, ni)->prev, nx = CIR_AT(a, ni)->next;
   // Unlink from the current position first: the insertion below assumes the
@@ -464,47 +475,47 @@ static inline void CirMoveAfter(int32_t ni, int32_t after) {
     CIR_AT(a, 0)->prev = ni;
 }
 // Physical-chain surgery only (no order[] update).
-static inline void CirPhysMoveAfter(CIRNode *n, CIRNode *to) {
+static inline void CirPhysMoveAfter(CCodeCtrl *cc, CIRNode *n, CIRNode *to) {
   if (!n || !to)
     return;
-  int32_t ni = CirIdxCached(n), ti = CirIdxCached(to);
+  int32_t ni = CirIdxCached(cc, n), ti = CirIdxCached(cc, to);
   if (ni <= 0 || ti < 0 || ni == ti)
     return;
-  if (CIR_AT(CIR_CurCC->ir, ni)->prev == ti)
+  if (CIR_AT(cc->ir, ni)->prev == ti)
     return;
-  CirMoveAfter(ni, ti);
+  CirMoveAfter(cc, ni, ti);
 }
-static inline void CirInsAfter(CIRNode *n, CIRNode *to) {
+static inline void CirInsAfter(CCodeCtrl *cc, CIRNode *n, CIRNode *to) {
   if (!n || !to)
     return;
-  CirPhysMoveAfter(n, to);
+  CirPhysMoveAfter(cc, n, to);
   // Physically after `to` == executes before `to`.
-  CIR_OrderInsert(CIR_CurCC, to->order_pos, n);
+  CIR_OrderInsert(cc, to->order_pos, n);
 }
-static inline void CirInsBefore(CIRNode *n, CIRNode *before) {
+static inline void CirInsBefore(CCodeCtrl *cc, CIRNode *n, CIRNode *before) {
   if (!n || !before)
     return;
-  int32_t bi = CirIdxCached(before);
+  int32_t bi = CirIdxCached(cc, before);
   if (bi < 0)
     return;
-  CirPhysMoveAfter(n, CIR_AT(CIR_CurCC->ir, CIR_AT(CIR_CurCC->ir, bi)->prev));
+  CirPhysMoveAfter(cc, n, CIR_AT(cc->ir, CIR_AT(cc->ir, bi)->prev));
   // Physically before `before` == executes after `before`.
-  CIR_OrderInsert(CIR_CurCC, before->order_pos + 1, n);
+  CIR_OrderInsert(cc, before->order_pos + 1, n);
 }
-static inline void CirInsTail(CIRNode *n) {
+static inline void CirInsTail(CCodeCtrl *cc, CIRNode *n) {
   if (!n)
     return;
-  int32_t ni = CirIdxCached(n);
+  int32_t ni = CirIdxCached(cc, n);
   if (ni <= 0)
     return;
   // Normal nodes were front-inserted by CIR_New; only the deferred CALL/RET
   // nodes (allocated with CIR_NewTail) still need the physical move.
-  if (CIR_AT(CIR_CurCC->ir, ni)->prev != CIR_HEAD)
-    CirMoveAfter(ni, CIR_HEAD);
-  CIR_Emit(CIR_CurCC, n);
+  if (CIR_AT(cc->ir, ni)->prev != CIR_HEAD)
+    CirMoveAfter(cc, ni, CIR_HEAD);
+  CIR_Emit(cc, n);
 }
-static inline void CirRem(CIRNode *n) {
-  CIR_Remove(CIR_CurCC, CirIdxCached(n));
+static inline void CirRem(CCodeCtrl *cc, CIRNode *n) {
+  CIR_Remove(cc, CirIdxCached(cc, n));
 }
 // Type-analysis pointers that the compact CIRNode union cannot hold alongside
 // an integer/flt payload.  The C frontend never uses misc2/3/4 itself.
@@ -528,8 +539,8 @@ static inline void CIR_SetClass(CIRNode *n, CHashClass *c) {
 // 93, C aligns it at 56.  Reading the wrong layout produced bogus element
 // widths (e.g. 0xd700000000000000 for a U8* subtraction in DefineLstLoad and
 // 100/64 instead of 10/8 for the internal-type tables in CMiscInit).
-static inline int HcClassIsHoly(CHashClass *c) {
-  if (!c || !CIR_IsBorrowed(CIR_CurCC->ir))
+static inline int HcClassIsHoly(CCodeCtrl *cc, CHashClass *c) {
+  if (!c || !CIR_IsBorrowed(cc->ir))
     return 0;
   int64_t hraw = ((HcCHashClass *)c)->raw_type;
   int64_t craw = c->raw_type;
@@ -537,19 +548,19 @@ static inline int HcClassIsHoly(CHashClass *c) {
   int cok = RT_I0 <= craw && craw <= RT_FUNC;
   return hok && !cok;
 }
-static inline int64_t CIR_ClassRaw(CIRNode *n) {
+static inline int64_t CIR_ClassRaw(CCodeCtrl *cc, CIRNode *n) {
   CHashClass *c = CIR_Class(n);
   if (!c)
     return RT_UNDEF;
-  if (HcClassIsHoly(c))
+  if (HcClassIsHoly(cc, c))
     return ((HcCHashClass *)c)->raw_type;
   return c->raw_type;
 }
-static inline int64_t CIR_ClassStars(CIRNode *n) {
+static inline int64_t CIR_ClassStars(CCodeCtrl *cc, CIRNode *n) {
   CHashClass *c = CIR_Class(n);
   if (!c)
     return 0;
-  if (HcClassIsHoly(c))
+  if (HcClassIsHoly(cc, c))
     return ((HcCHashClass *)c)->ptr_stars_cnt;
   return c->ptr_star_cnt;
 }
@@ -585,7 +596,7 @@ static inline CHashFun **CIR_FunAddr(CIRNode *n) {
 
 extern char *Compile(struct CCmpCtrl *cctrl, int64_t *sz, char **dbg_info,
                      struct CHeapCtrl *);
-void ICFree(CIRNode *ic);
+void ICFree(CCodeCtrl *cc, CIRNode *ic);
 CHashClass *PrsClassNew();
 char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
                char *write_to);
@@ -598,9 +609,9 @@ int64_t ParseWarn(CCmpCtrl *ctrl, char *fmt, ...);
 int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags);
 int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn);
 void SysSymImportsResolve(char *sym, int64_t flags);
-CIRNode *ParserDumpIR(CIRNode *rpn, int64_t indent);
-CIRNode *ICArgN(CIRNode *rpn, int64_t n);
-CIRNode *ICFwd(CIRNode *rpn);
+CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent);
+CIRNode *ICArgN(CCodeCtrl *cc, CIRNode *rpn, int64_t n);
+CIRNode *ICFwd(CCodeCtrl *cc, CIRNode *rpn);
 CCmpCtrl *CmpCtrlNew(CLexer *lex);
 CMemberLst *MemberFind(char *needle, CHashClass *cls);
 CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t flags);
@@ -649,20 +660,7 @@ char *WhichFun(char *fptr);
 //
 // These are used by optpass
 //
-#if defined(USE_BYTECODE)
-#  define AIWNIOS_IREG_START     0
-#  define AIWNIOS_IREG_CNT       0
-#  define AIWNIOS_REG_FP         0
-#  define AIWNIOS_REG_SP         0
-#  define AIWNIOS_TMP_IREG_POOP  0
-#  define AIWNIOS_TMP_IREG_POOP2 0
-#  define AIWNIOS_TMP_IREG_START 0
-#  define AIWNIOS_TMP_IREG_CNT   2
-#  define AIWNIOS_FREG_START     0
-#  define AIWNIOS_TMP_FREG_START 0
-#  define AIWNIOS_TMP_FREG_CNT   0
-#  define AIWNIOS_FREG_CNT       0
-#elif defined(__x86_64__)
+#if defined(__x86_64__)
 enum {
   RAX = 0,
   RCX = 1,
@@ -813,4 +811,4 @@ void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc);
 void __HC_CmpCtrl_ClearAOT(CCmpCtrl *cc);
 
 
-extern int64_t DolDocDumpIR(char *to, int64_t, CIRNode *);
+extern int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t, CIRNode *);

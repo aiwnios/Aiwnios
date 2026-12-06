@@ -136,7 +136,8 @@ CHashFun *PrsFunJoin(CCmpCtrl *cc,CHashClass *tmp_return,
 	PrintWarn("Fun Header return mismatch '%s'\n",tmpf->str);
 	cc->warning_cnt++;
       }
-      if (!MemberLstCmp(tmpf->member_lst_and_root,header_lst,header_arg_cnt)) {
+      if (tmpf->arg_cnt!=header_arg_cnt ||
+	    !MemberLstCmp(tmpf->member_lst_and_root,header_lst,header_arg_cnt)) {
 	PrintWarn("Fun header args mismatch '%s'\n",tmpf->str);
 	cc->warning_cnt++;
       }
@@ -201,11 +202,6 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
     if (cc->flags&CCF_AOT_COMPILE && cc->htc.fun)
       CL_AotSetFunName(cc->aiwn_acc,cc->htc.fun->str);
 #endif
-#ifdef TARGET_BYTECODE
-    if(Bt(&cc->opts,OPTf_BYTE_CODE)) {
-      r=COCBCCompile(cc,&size,&cc->htc.fun->dbg_info,NULL);
-    } else
-#endif
       r=COCCompile(cc,&size,&cc->htc.fun->dbg_info,NULL);
 #ifdef TARGET_WASM
     /* The body is in the image's bundle; `r` is its stable table index
@@ -222,12 +218,6 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
     // whole growing next_ie list and was O(n^2) across the bootstrap.
   } else {
     old_trace=LBtr(&cc->opts,OPTf_TRACE);
-#ifdef TARGET_BYTECODE
-    if(Bt(&cc->opts,OPTf_BYTE_CODE))
-      cc->htc.fun->exe_addr=COCBCCompile(
-	    cc,&size,&cc->htc.fun->dbg_info,NULL);
-    else
-#endif
       cc->htc.fun->exe_addr=COCCompile(
 	    cc,&size,&cc->htc.fun->dbg_info,NULL);
     if (old_trace) {

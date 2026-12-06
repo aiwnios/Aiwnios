@@ -366,7 +366,7 @@ Module.aiwnWasmYield = function(self, next) {
         if (gs) nextCore = Number(dv.getBigInt64(gs + 8, true));
       } catch (e) {}
     }
-    if (nextCore !== selfCore && nextCore >= 0 && nextCore < 2) {
+    if (nextCore !== selfCore && nextCore >= 0 && nextCore < 128) {
       try {
         const wa = Number(wasmExports['AiwnWasmCoreWakeAddress']());
         const wv = new BigInt64Array(wasmMemory.buffer, wa + nextCore * 8, 1);
@@ -879,7 +879,7 @@ Module.aiwnLinkJitAt = function(idx) {
   const env = {env: Object.assign({}, Module.aiwnWorkerEnv.env, {
     __aiwn_table_index: new WebAssembly.Global(
       {value: 'i32', mutable: false}, rec.base)})};
-  const inst = new WebAssembly.Instance(new WebAssembly.Module(rec.bytes), env);
+  const inst = new WebAssembly.Instance(new WebAssembly.Module(rec.bytes.slice()), env);
   if (inst.exports.__aiwn_bundle_end) {
     try { inst.exports.__aiwn_bundle_end.value = BigInt(Module.aiwnBundleEnd || 0); }
     catch (e) {}

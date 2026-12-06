@@ -361,7 +361,7 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
   if (!name)
     return 0;
   name = __VFsFileNameAbs(name);
-  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res;
+  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
   free(name);
   if (-1 != fd) {
     res = write(fd, data, len);
@@ -490,10 +490,10 @@ static void CopyDir(char *dst, char *src) {
           fclose(write);
         continue;
       }
-      while (r = fread(buffer, 1, sizeof(buffer), read)) {
-        if (r < 0)
-          break;
+      while ((r = fread(buffer, 1, sizeof(buffer), read)) > 0) {
         fwrite(buffer, 1, r, write);
+        if (r < (int64_t)sizeof(buffer))
+          break;
       }
       fclose(read);
       fclose(write);

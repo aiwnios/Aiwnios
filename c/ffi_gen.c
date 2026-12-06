@@ -2,17 +2,7 @@
 #include "aiwn_multic.h"
 #include "cl_bridge.h"
 #include <string.h>
-#ifdef USE_BYTECODE
-#  include "aiwn_bytecode.h"
-void *GenFFIBinding(CHeapCtrl *heap, void *fptr, int64_t arity) {
-  (void)heap;
-  return BCGenerateFFICall(fptr);
-}
-void *GenFFIBindingNaked(CHeapCtrl *heap, void *fptr, int64_t arity) {
-  (void)heap;
-  return BCGenerateFFICall(fptr);
-}
-#elif defined(__EMSCRIPTEN__)
+#if defined(__EMSCRIPTEN__)
 /* AIWN WASM: a C function pointer is already a wasm table index.  Wrapping it
    in the native FFI thunk would emit x86 machine code into linear memory and
    publish an address that is not a table index, so symbol values (exe_addr,

@@ -4,21 +4,19 @@
 #include "cir.h"
 #include "aiwn_lexparser.h"
 
-extern __thread CCodeCtrl *CIR_CurCC;
 // Defined in parser.c; takes the relocation array registered by the HolyC
 // assembler for a blob's byte buffer.
 CAsmRelocArray *asm_reloc_take(char *bytes);
 
-// One crossing: adopt the HolyC array as the C code context's IR and leave
-// CIR_CurCC pointing at that context for the following __HC_Compile().
-// The array is registered as borrowed: CIR_Del() skips it and HolyC's
-// CirFreeAll() remains the single owner, so cc->ir stays valid after Compile().
+// One crossing: adopt the HolyC array as the C code context's IR for the
+// following __HC_Compile().  The array is registered as borrowed: CIR_Del()
+// skips it and HolyC's CirFreeAll() remains the single owner, so cc->ir stays
+// valid after Compile().
 int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   CCodeCtrl *cc2 = m->cc2;
   CIR_Del(cc2); // discard the empty C IR CodeCtrlPush made
   cc2->ir = (CIRArray *)m->arr;
   CIR_BorrowAdd(cc2->ir);
-  CIR_CurCC = cc2;
   cc2->ir_head_idx = m->head ? ((CIRNode *)m->head)->idx : CIR_HEAD;
   CIR_AT(cc2->ir, CIR_HEAD)->op = IC_NOP;
   // The old __HC_ICAdd_RawBytesEx consumed the assembler's relocation array

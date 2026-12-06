@@ -1,13 +1,16 @@
 /* See https://viewsourcecode.org/snaptoken/kilo/
  *
- **/
+ * Text-mode (TUI) terminal input/output backend for POSIX and Windows.
+ */
+#include "c/aiwn_tui.h"
 #if defined(__EMSCRIPTEN__)
-#  include "aiwn_tui.h"
 void TermSetKbCb(void *fptr, void *data) {
   (void)fptr;
   (void)data;
 }
 void AiwniosTUIEnable(void) {
+}
+void AiwniosTUIDisable(void) {
 }
 void TermSize(int64_t *a, int64_t *b) {
   (void)a;
@@ -28,44 +31,14 @@ void TUIInputLoop(int64_t *ul) {
 #  include <string.h>
 
 static void (*kb_cb)(int64_t, void *);
-static void *kb_cb_data;
 static void SendOut(int64_t c, int64_t sc) {
   SetWriteNP(1);
   if (kb_cb)
     FFI_CALL_TOS_2(kb_cb, c, sc);
 }
 #  define CH_CTRLA        0x01
-#  define CH_CTRLB        0x02
-#  define CH_CTRLC        0x03
-#  define CH_CTRLD        0x04
-#  define CH_CTRLE        0x05
-#  define CH_CTRLF        0x06
-#  define CH_CTRLG        0x07
-#  define CH_CTRLH        0x08
-#  define CH_CTRLI        0x09
-#  define CH_CTRLJ        0x0A
-#  define CH_CTRLK        0x0B
-#  define CH_CTRLL        0x0C
-#  define CH_CTRLM        0x0D
-#  define CH_CTRLN        0x0E
-#  define CH_CTRLO        0x0F
-#  define CH_CTRLP        0x10
-#  define CH_CTRLQ        0x11
-#  define CH_CTRLR        0x12
-#  define CH_CTRLS        0x13
-#  define CH_CTRLT        0x14
-#  define CH_CTRLU        0x15
-#  define CH_CTRLV        0x16
-#  define CH_CTRLW        0x17
-#  define CH_CTRLX        0x18
-#  define CH_CTRLY        0x19
-#  define CH_CTRLZ        0x1A
-#  define CH_CURSOR       0x05
 #  define CH_BACKSPACE    0x08
 #  define CH_ESC          0x1B
-#  define CH_SHIFT_ESC    0x1C
-#  define CH_SHIFT_SPACE  0x1F
-#  define CH_SPACE        0x20
 
 // Scan code flags
 #  define SCf_E0_PREFIX   7
@@ -99,9 +72,7 @@ static void SendOut(int64_t c, int64_t sc) {
 #  define SCF_NO_SHIFT    (1 << SCf_NO_SHIFT)
 #  define SCF_KEY_DESC    (1 << SCf_KEY_DESC)
 
-// TempleOS places a 1 in bit 7 for
-// keys with an E0 prefix.
-// See \dLK,"::/Doc/CharOverview.DD"\d and \dLK,"KbdHndlr",A="MN:KbdHndlr"\d().
+// TempleOS scan codes
 #  define SC_ESC          0x01
 #  define SC_BACKSPACE    0x0E
 #  define SC_TAB          0x0F
@@ -134,13 +105,9 @@ static void SendOut(int64_t c, int64_t sc) {
 #  define SC_F10          0x44
 #  define SC_F11          0x57
 #  define SC_F12          0x58
-#  define SC_PAUSE        0x61
-#  define SC_GUI          0xDB
-#  define SC_PRTSCRN1     0xAA
-#  define SC_PRTSCRN2     0xB7
 
 // http://www.rohitab.com/discuss/topic/39438-keyboard-driver/
-static char keys[] = {
+static const char keys[] = {
     0,   CH_ESC, '1',  '2', '3',  '4', '5', '6', '7', '8', '9', '0', '-',
     '=', '\b',   '\t', 'q', 'w',  'e', 'r', 't', 'y', 'u', 'i', 'o', 'p',
     '[', ']',    '\n', 0,   'a',  's', 'd', 'f', 'g', 'h', 'j', 'k', 'l',
@@ -148,21 +115,18 @@ static char keys[] = {
     '.', '/',    0,    '*', 0,    ' ', 0,   0,   0,   0,   0,   0,   0,
     0,   0,      0,    0,   0,    0,   0,   0,   0,   '-', 0,   '5', 0,
     '+', 0,      0,    0,   0,    0,   0,   0,   0,   0,   0,   0};
-static int64_t IsShift(char ch) {
-  if (isupper(ch))
-    return 1;
-  return NULL != strchr("~!@#$%^&*()_+{}|:\"<>?", ch);
-}
-static int64_t K2SC(char ch) {
-  int64_t i = 0;
+
+static int64_t K2SC(unsigned char ch) {
   const char *shift = "~!@#$%^&*()_+{}|:\"<>?";
   const char *unshift = "`1234567890-=[]\\;',./";
-  const char *ptr = strchr(shift, ch);
+  const char *ptr = ch ? strchr(shift, ch) : NULL;
   if (ptr)
-    ch = unshift[ptr - shift];
-  for (; i != sizeof(keys) / sizeof(*keys); i++) {
-    if (keys[i] == ch)
-      return i;
+    ch = (unsigned char)unshift[ptr - shift];
+  else
+    ch = (unsigned char)tolower(ch);
+  for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
+    if ((unsigned char)keys[i] == ch)
+      return (int64_t)i;
   }
   return -1;
 }
@@ -172,10 +136,24 @@ static int64_t K2SC(char ch) {
 #    include <sys/ioctl.h>
 #    include <termios.h>
 #    include <unistd.h>
+
+static int64_t IsShift(unsigned char ch) {
+  if (isupper(ch))
+    return 1;
+  return ch != 0 && strchr("~!@#$%^&*()_+{}|:\"<>?", ch) != NULL;
+}
+
 static struct termios orig_termios;
-static void enableRawMode() {
-  struct termios raw;
-  tcgetattr(STDIN_FILENO, &raw);
+static int tui_enabled = 0;
+static int tui_has_termios = 0;
+
+static void enableRawMode(void) {
+  if (!isatty(STDIN_FILENO))
+    return;
+  if (tcgetattr(STDIN_FILENO, &orig_termios) != 0)
+    return;
+  tui_has_termios = 1;
+  struct termios raw = orig_termios;
   raw.c_iflag &= ~(BRKINT | ICRNL | INPCK | ISTRIP | IXON);
   raw.c_oflag &= ~(OPOST);
   raw.c_cflag |= (CS8);
@@ -184,122 +162,139 @@ static void enableRawMode() {
   raw.c_cc[VTIME] = 1;
   tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
 }
-static void disableRawMode() {
-  tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig_termios);
-  puts("\e[?1006;1015;1003l"); // Disable mouse trackin'
-  puts("\e[?1049l");           // Alternate screen buffer
+
+void AiwniosTUIDisable(void) {
+  if (!tui_enabled)
+    return;
+  tui_enabled = 0;
+  if (tui_has_termios)
+    tcsetattr(STDIN_FILENO, TCSAFLUSH, &orig_termios);
+  // Disable SGR mouse tracking, restore cursor, reset attributes, exit alt screen.
+  fputs("\x1b[?1003;1006l\x1b[?25h\x1b[0m\x1b[?1049l", stdout);
+  fflush(stdout);
 }
-static int ReadChr() {
-  char c;
-  if (1 == read(STDIN_FILENO, &c, 1))
-    return c;
-  return 0;
+
+static int ReadChr(void) {
+  unsigned char c = 0;
+  if (read(STDIN_FILENO, &c, 1) == 1)
+    return (int)c;
+  return -1;
 }
 
 static void (*ms_cb)(int64_t, int64_t, int64_t, int64_t);
 static int64_t ms_z = 0;
+
 void TermSetMsCb(void *c) {
   ms_cb = c;
-  // Enable mouse trackin.
-  puts("\e[?1003;1006;1016h");
-  puts("\e[?1049h"); // Alternate screen buffer
+  // Enable SGR cell-coordinate mouse tracking (1003 = any-event, 1006 = SGR).
+  // Do NOT enable 1016 (pixel coordinates): coordinates below are scaled by 8.
+  fputs("\x1b[?1003;1006h", stdout);
+  fflush(stdout);
+}
+
+static int64_t DecodeCsiMod(int mod) {
+  if (mod <= 1)
+    return 0;
+  int bits = mod - 1;
+  int64_t flags = 0;
+  if (bits & 1)
+    flags |= SCF_SHIFT;
+  if (bits & 2)
+    flags |= SCF_ALT;
+  if (bits & 4)
+    flags |= SCF_CTRL;
+  return flags;
 }
 
 static void InputThread(void *ul) {
-  char c;
+  int ch;
   int64_t flags, lr = 0;
-  char _buf[256], *buf = _buf;
-  int a, b, c2, ptr;
-  int ms;
-  while (!*(uint64_t *)ul) {
+  char buf[256];
+  while (!*(volatile uint64_t *)ul) {
     flags = 0;
-    c = ReadChr();
-    if (c == 127) {
-      SendOut(CH_BACKSPACE, K2SC(CH_BACKSPACE));
+    ch = ReadChr();
+    if (ch < 0)
+      continue;
+    if (ch == 127 || ch == CH_BACKSPACE) {
+      SendOut(CH_BACKSPACE, SC_BACKSPACE);
       continue;
     }
-    if (c == '\r') {
-      SendOut('\n', K2SC('\n'));
+    if (ch == '\t') {
+      SendOut('\t', SC_TAB);
       continue;
     }
-    if (1 <= c && c <= 26) {
-      c = 'a' + c - 1;
-      flags = SCF_CTRL;
-      SendOut((CH_CTRLA + c - 1), K2SC(c) | flags);
+    if (ch == '\r' || ch == '\n') {
+      SendOut('\n', SC_ENTER);
       continue;
     }
-    if (c == 27) {
-      c = ReadChr();
-      if (c == '[') {
-        // https://en.wikipedia.org/wiki/ANSI_escape_code
-        for (ptr = 0; ptr < 255; ptr++) {
-          c = ReadChr();
-          if (!c)
+    if (1 <= ch && ch <= 26) {
+      unsigned char letter = (unsigned char)('a' + ch - 1);
+      SendOut(ch, K2SC(letter) | SCF_CTRL);
+      continue;
+    }
+    if (ch == CH_ESC) {
+      int next = ReadChr();
+      if (next == '[') {
+        int ptr = 0;
+        for (; ptr < (int)sizeof(buf) - 1; ptr++) {
+          int k = ReadChr();
+          if (k < 0)
             break;
-          buf[ptr] = c;
-          if (c == '~' || isalpha(c)) {
+          buf[ptr] = (char)k;
+          if (k == '~' || isalpha(k)) {
             ptr++;
             break;
           }
         }
         buf[ptr] = 0;
-        a = 1;
-        b = 0;
-        ms = 0;
-        if (buf[0] == '<')
-          ms = 1;
-        if (strlen(buf + ms) == 1) {
-          // ESC[letter
-          c = buf[0];
-        } else if (ms && strchr(buf + ms, ';')) {
-          // Check for a;b;c2c
-          int cnt = 0;
-          for (ptr = 0; buf[ptr]; ptr++)
-            if (buf[ptr] == ';')
-              cnt++;
-          if (cnt == 1)
-            sscanf(buf + ms, "%d;%d%c", &b, &a, &c);
-          else if (cnt == 2)
-            sscanf(buf + ms, "%d;%d;%d%c", &b, &a, &c2, &c);
-        } else {
-          sscanf(buf + ms, "%d%c", &a, &c);
+        if (ptr == 0) {
+          SendOut(CH_ESC, SC_ESC);
+          continue;
         }
-        if (b & 1)
-          flags |= SCF_SHIFT;
-        if (b & 2)
-          flags |= SCF_ALT;
-        if (b & 4)
-          flags |= SCF_CTRL;
-        if (ms) {
-          if (ms_cb) {
+        if (buf[0] == '<') {
+          int b = 0, col = 1, row = 1;
+          char kind = 0;
+          if (sscanf(buf + 1, "%d;%d;%d%c", &b, &col, &row, &kind) == 4 && ms_cb) {
+            int btn = b & 3;
+            int motion = (b & 32) != 0;
+            int wheel = (b & 64) != 0;
+            if (col > 0)
+              col--;
+            if (row > 0)
+              row--;
             SetWriteNP(1);
-            // https://stackoverflow.com/questions/5966903/how-to-get-mousemove-and-mouseclick-in-bash
-            if (c == 'M') {
-              a--;          // 0 based instead of 1 based
-              c2--;         // ditto 21
-              if (b == 2) { // Right click
-                lr |= 0b01;
-              } else if (b == 0) { // Left click
-                lr |= 0b10;
-              } else if (b == 64) {
+            if (wheel) {
+              if (btn == 0)
                 ms_z--;
-              } else if (b == 65) {
+              else if (btn == 1)
                 ms_z++;
+            } else if (!motion) {
+              if (kind == 'M') {
+                if (btn == 0)
+                  lr |= 0b10;
+                else if (btn == 2)
+                  lr |= 0b01;
+              } else if (kind == 'm') {
+                if (btn == 0)
+                  lr &= ~0b10;
+                else if (btn == 2)
+                  lr &= ~0b01;
               }
-              FFI_CALL_TOS_4(ms_cb, a * 8 + 4, c2 * 8 + 4, ms_z, lr);
-            } else if (c == 'm') {
-              a--;
-              c2--;
-              if (b == 2)
-                lr &= ~0b01;
-              if (b == 0)
-                lr &= ~0b10;
-              FFI_CALL_TOS_4(ms_cb, a * 8 + 4, c2 * 8 + 4, ms_z, lr);
             }
+            FFI_CALL_TOS_4(ms_cb, col * 8 + 4, row * 8 + 4, ms_z, lr);
           }
           continue;
         }
-        switch (c) {
+        int a = 1, mod = 1;
+        char final_ch = buf[ptr - 1];
+        if (ptr > 1) {
+          if (strchr(buf, ';'))
+            sscanf(buf, "%d;%d%c", &a, &mod, &final_ch);
+          else
+            sscanf(buf, "%d%c", &a, &final_ch);
+        }
+        flags = DecodeCsiMod(mod);
+        switch (final_ch) {
         case 'A':
           SendOut(0, SC_CURSOR_UP | flags);
           break;
@@ -313,37 +308,29 @@ static void InputThread(void *ul) {
           SendOut(0, SC_CURSOR_LEFT | flags);
           break;
         case 'F':
-        end:
           SendOut(0, SC_END | flags);
           break;
         case 'H':
-        home:
           SendOut(0, SC_HOME | flags);
           break;
         case 'P':
-        f1:
-          if (a == 1)
-            SendOut(0, SC_F1 | flags);
+          SendOut(0, SC_F1 | flags);
           break;
         case 'Q':
-        f2:
-          if (a == 1)
-            SendOut(0, SC_F2 | flags);
+          SendOut(0, SC_F2 | flags);
           break;
         case 'R':
-        f3:
-          if (a == 1)
-            SendOut(0, SC_F3 | flags);
+          SendOut(0, SC_F3 | flags);
           break;
         case 'S':
-        f4:
-          if (a == 1)
-            SendOut(0, SC_F4 | flags);
+          SendOut(0, SC_F4 | flags);
           break;
         case '~':
           switch (a) {
           case 1:
-            goto home;
+          case 7:
+            SendOut(0, SC_HOME | flags);
+            break;
           case 2:
             SendOut(0, SC_INS | flags);
             break;
@@ -351,148 +338,269 @@ static void InputThread(void *ul) {
             SendOut(0, SC_DELETE | flags);
             break;
           case 4:
-            goto end;
+          case 8:
+            SendOut(0, SC_END | flags);
+            break;
           case 5:
             SendOut(0, SC_PAGE_UP | flags);
             break;
           case 6:
             SendOut(0, SC_PAGE_DOWN | flags);
             break;
-          case 7:
-            goto home;
-          case 8:
-            goto end;
-          case 10 ... 15:
-            SendOut(0, (SC_F1 + a - 10) | flags);
+          case 11:
+            SendOut(0, SC_F1 | flags);
             break;
-          case 17 ... 21:
-            SendOut(0, (SC_F6 + a - 17) | flags);
+          case 12:
+            SendOut(0, SC_F2 | flags);
+            break;
+          case 13:
+            SendOut(0, SC_F3 | flags);
+            break;
+          case 14:
+            SendOut(0, SC_F4 | flags);
+            break;
+          case 15:
+            SendOut(0, SC_F5 | flags);
+            break;
+          case 17:
+            SendOut(0, SC_F6 | flags);
+            break;
+          case 18:
+            SendOut(0, SC_F7 | flags);
+            break;
+          case 19:
+            SendOut(0, SC_F8 | flags);
+            break;
+          case 20:
+            SendOut(0, SC_F9 | flags);
+            break;
+          case 21:
+            SendOut(0, SC_F10 | flags);
+            break;
+          case 23:
+            SendOut(0, SC_F11 | flags);
+            break;
+          case 24:
+            SendOut(0, SC_F12 | flags);
             break;
           }
           break;
         }
-      } else if (!c)
+      } else if (next < 0) {
         SendOut(CH_ESC, SC_ESC);
-      else if (c) {
-        if (c == 'O') {
-          switch (c = ReadChr()) {
-          case 'P':
-            goto f1;
-          case 'Q':
-            goto f2;
-          case 'R':
-            goto f3;
-          case 'S':
-            goto f4;
-          }
+      } else if (next == 'O') {
+        int ss3 = ReadChr();
+        switch (ss3) {
+        case 'P':
+          SendOut(0, SC_F1);
+          break;
+        case 'Q':
+          SendOut(0, SC_F2);
+          break;
+        case 'R':
+          SendOut(0, SC_F3);
+          break;
+        case 'S':
+          SendOut(0, SC_F4);
+          break;
+        case 'H':
+          SendOut(0, SC_HOME);
+          break;
+        case 'F':
+          SendOut(0, SC_END);
+          break;
         }
-        if (1 <= c && c <= 26) {
-          c = 'a' + c - 1;
-          flags |= SCF_CTRL;
-          SendOut(CH_CTRLA + c - 1, SCF_ALT | K2SC(c) | flags);
+      } else {
+        if (1 <= next && next <= 26) {
+          unsigned char letter = (unsigned char)('a' + next - 1);
+          SendOut(next, SCF_ALT | SCF_CTRL | K2SC(letter));
           continue;
         }
-        if (IsShift(c)) {
+        unsigned char uc = (unsigned char)next;
+        if (IsShift(uc))
           flags |= SCF_SHIFT;
-          c = tolower(c);
-        }
-        SendOut(c, SCF_ALT | K2SC(c));
+        int64_t sc = K2SC(uc);
+        if (sc > 0)
+          SendOut(uc, SCF_ALT | sc | flags);
       }
-    } else if (c) {
-      b = c;
-      if (IsShift(c)) {
+    } else if (ch > 0) {
+      unsigned char uc = (unsigned char)ch;
+      if (IsShift(uc))
         flags |= SCF_SHIFT;
-        c = tolower(c);
-      }
-      a = K2SC(c);
-      if (a > 0)
-        SendOut(b, a | flags);
+      int64_t sc = K2SC(uc);
+      if (sc > 0)
+        SendOut(uc, sc | flags);
     }
   }
 }
-void AiwniosTUIEnable() {
-  tcgetattr(STDIN_FILENO, &orig_termios);
-  atexit(&disableRawMode);
+
+void AiwniosTUIEnable(void) {
+  if (tui_enabled)
+    return;
+  tui_enabled = 1;
   enableRawMode();
+  fputs("\x1b[?1049h\x1b[?25l", stdout);
+  fflush(stdout);
+  atexit(&AiwniosTUIDisable);
 }
+
 void TUIInputLoop(int64_t *ul) {
   InputThread(ul);
 }
+
 void TermSetKbCb(void *fptr, void *data) {
   (void)data;
   kb_cb = fptr;
 }
+
 void TermSize(int64_t *a, int64_t *b) {
   struct winsize wsz;
-  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &wsz) != 0) {
-    wsz.ws_col = 80;
-    wsz.ws_row = 25;
+  int cols = 80, rows = 25;
+  if (ioctl(STDOUT_FILENO, TIOCGWINSZ, &wsz) == 0 && wsz.ws_col > 0 &&
+      wsz.ws_row > 0) {
+    cols = wsz.ws_col;
+    rows = wsz.ws_row;
   }
   if (a)
-    *a = wsz.ws_col;
+    *a = cols;
   if (b)
-    *b = wsz.ws_row;
+    *b = rows;
 }
 #  else
 #    include <windows.h>
-#    include <stdio.h>
-static DWORD old_stdin_mode, old_stdout_mode;
-static HANDLE stdin_handle = NULL;
-static HANDLE stdout_handle = NULL;
-static int64_t term_x = 20, term_y = 20, ms_x = 0, ms_y = 0, ms_z = 0,
-               size_taitned = 0;
+#    ifndef ENABLE_VIRTUAL_TERMINAL_PROCESSING
+#      define ENABLE_VIRTUAL_TERMINAL_PROCESSING 0x0004
+#    endif
+#    ifndef DISABLE_NEWLINE_AUTO_WRAP
+#      define DISABLE_NEWLINE_AUTO_WRAP 0x0008
+#    endif
+#    ifndef ENABLE_EXTENDED_FLAGS
+#      define ENABLE_EXTENDED_FLAGS 0x0080
+#    endif
+#    ifndef ENABLE_QUICK_EDIT_MODE
+#      define ENABLE_QUICK_EDIT_MODE 0x0040
+#    endif
+
+static DWORD old_stdin_mode = 0, old_stdout_mode = 0;
+static UINT old_in_cp = 0, old_out_cp = 0;
+static HANDLE stdin_handle = INVALID_HANDLE_VALUE;
+static HANDLE stdout_handle = INVALID_HANDLE_VALUE;
+static int win_tui_enabled = 0;
+static int64_t term_x = 80, term_y = 25, ms_z = 0;
 static void (*ms_cb)(int64_t, int64_t, int64_t, int64_t);
-void TermSize(int64_t *a, int64_t *b) {
+
+static void WinRefreshTermSize(void) {
   CONSOLE_SCREEN_BUFFER_INFO scrn;
-  if (stdout_handle && size_taitned) {
-    if (GetConsoleScreenBufferInfo(stdout_handle, &scrn)) {
-      term_x = scrn.dwSize.X;
-      term_y = scrn.dwSize.Y;
-      size_taitned = 0;
+  if (stdout_handle == INVALID_HANDLE_VALUE || stdout_handle == NULL)
+    stdout_handle = GetStdHandle(STD_OUTPUT_HANDLE);
+  if (stdout_handle != INVALID_HANDLE_VALUE && stdout_handle != NULL &&
+      GetConsoleScreenBufferInfo(stdout_handle, &scrn)) {
+    // Use the visible viewport (srWindow), NOT dwSize (scrollback buffer).
+    int64_t w = (int64_t)(scrn.srWindow.Right - scrn.srWindow.Left + 1);
+    int64_t h = (int64_t)(scrn.srWindow.Bottom - scrn.srWindow.Top + 1);
+    if (w > 0 && h > 0) {
+      term_x = w;
+      term_y = h;
     }
   }
+}
+
+void TermSize(int64_t *a, int64_t *b) {
+  WinRefreshTermSize();
   if (a)
     *a = term_x;
   if (b)
     *b = term_y;
 }
+
 void TermSetKbCb(void *fptr, void *data) {
   (void)data;
   kb_cb = fptr;
 }
-static void AiwniosTUIDisable() {
-  SetConsoleMode(stdout_handle, old_stdout_mode);
-  SetConsoleMode(stdin_handle, old_stdin_mode);
-  CloseHandle(stdin_handle);
-  CloseHandle(stdout_handle);
-  puts("\e[?1049h"); // Alternate screen buffer
+
+void AiwniosTUIDisable(void) {
+  if (!win_tui_enabled)
+    return;
+  win_tui_enabled = 0;
+  // Restore cursor, reset SGR, and exit alternate screen while VT mode is active.
+  fputs("\x1b[?25h\x1b[0m\x1b[?1049l", stdout);
+  fflush(stdout);
+  if (stdout_handle != INVALID_HANDLE_VALUE && stdout_handle != NULL)
+    SetConsoleMode(stdout_handle, old_stdout_mode);
+  if (stdin_handle != INVALID_HANDLE_VALUE && stdin_handle != NULL)
+    SetConsoleMode(stdin_handle, old_stdin_mode);
+  if (old_out_cp)
+    SetConsoleOutputCP(old_out_cp);
+  if (old_in_cp)
+    SetConsoleCP(old_in_cp);
+  // Never CloseHandle() on STD_INPUT_HANDLE / STD_OUTPUT_HANDLE.
 }
-void AiwniosTUIEnable() {
+
+void AiwniosTUIEnable(void) {
+  if (win_tui_enabled)
+    return;
+  win_tui_enabled = 1;
   stdin_handle = GetStdHandle(STD_INPUT_HANDLE);
-  GetConsoleMode(stdin_handle, &old_stdin_mode);
-  SetConsoleMode(stdin_handle, ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT);
   stdout_handle = GetStdHandle(STD_OUTPUT_HANDLE);
-  GetConsoleMode(stdout_handle, &old_stdout_mode);
-  SetConsoleMode(stdout_handle,
-                 ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING);
-  puts("\e[?1049l"); // Alternate screen buffer
+  old_in_cp = GetConsoleCP();
+  old_out_cp = GetConsoleOutputCP();
+  SetConsoleCP(CP_UTF8);
+  SetConsoleOutputCP(CP_UTF8);
+
+  if (stdin_handle != INVALID_HANDLE_VALUE && stdin_handle != NULL) {
+    GetConsoleMode(stdin_handle, &old_stdin_mode);
+    // ENABLE_EXTENDED_FLAGS with ENABLE_QUICK_EDIT_MODE cleared is required
+    // so Windows Console delivers mouse clicks instead of selecting text.
+    DWORD in_mode = ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT | ENABLE_WINDOW_INPUT;
+    SetConsoleMode(stdin_handle, in_mode);
+  }
+  if (stdout_handle != INVALID_HANDLE_VALUE && stdout_handle != NULL) {
+    GetConsoleMode(stdout_handle, &old_stdout_mode);
+    DWORD out_mode = old_stdout_mode | ENABLE_PROCESSED_OUTPUT |
+                     ENABLE_VIRTUAL_TERMINAL_PROCESSING |
+                     DISABLE_NEWLINE_AUTO_WRAP;
+    if (!SetConsoleMode(stdout_handle, out_mode)) {
+      out_mode = old_stdout_mode | ENABLE_PROCESSED_OUTPUT |
+                 ENABLE_VIRTUAL_TERMINAL_PROCESSING;
+      SetConsoleMode(stdout_handle, out_mode);
+    }
+  }
+  WinRefreshTermSize();
+  // Enter alternate screen buffer and hide cursor.
+  fputs("\x1b[?1049h\x1b[?25l", stdout);
+  fflush(stdout);
   atexit(&AiwniosTUIDisable);
 }
+
 void TermSetMsCb(void *c) {
   ms_cb = c;
 }
+
 void TUIInputLoop(int64_t *ul) {
-  INPUT_RECORD buf[512];
-  DWORD read;
-  int64_t i, flags, flags2;
-  size_taitned = 1;
-  while (!*ul) {
-    ReadConsoleInput(stdin_handle, buf, 512, &read);
-    for (i = 0; i < read; i++) {
+  INPUT_RECORD buf[128];
+  DWORD nread = 0;
+  if (stdin_handle == INVALID_HANDLE_VALUE || stdin_handle == NULL)
+    stdin_handle = GetStdHandle(STD_INPUT_HANDLE);
+  WinRefreshTermSize();
+  while (!*(volatile uint64_t *)ul) {
+    DWORD wait = WaitForSingleObject(stdin_handle, 50);
+    if (wait != WAIT_OBJECT_0)
+      continue;
+    if (!ReadConsoleInput(stdin_handle, buf, 128, &nread))
+      continue;
+    for (DWORD i = 0; i < nread; i++) {
       switch (buf[i].EventType) {
       case KEY_EVENT: {
         KEY_EVENT_RECORD *ptr = &buf[i].Event.KeyEvent;
-        flags = 0;
+        if (!ptr->bKeyDown)
+          break;
+        WORD vk = ptr->wVirtualKeyCode;
+        // Ignore bare modifier / lock keys without character output.
+        if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
+            vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL ||
+            vk == VK_SCROLL)
+          break;
+        int64_t flags = 0;
         if (ptr->dwControlKeyState & CAPSLOCK_ON)
           flags |= SCF_CAPS;
         if (ptr->dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED))
@@ -502,101 +610,124 @@ void TUIInputLoop(int64_t *ul) {
         if (ptr->dwControlKeyState & SHIFT_PRESSED)
           flags |= SCF_SHIFT;
 
-        if (ptr->bKeyDown) {
-          switch (ptr->wVirtualKeyCode) {
-            break;
-          case VK_BACK:
-            SendOut(CH_BACKSPACE, SC_BACKSPACE | flags);
-            break;
-          case VK_TAB:
-            SendOut('\t', K2SC('\t') | flags);
-            break;
-          case VK_RETURN:
-            SendOut('\n', K2SC('\n') | flags);
-            break;
-          case VK_ESCAPE:
-            SendOut(0, SC_ESC | flags);
-            break;
-          case VK_SPACE:
-            SendOut(' ', K2SC(' ') | flags);
-            break;
-          case VK_PRIOR:
-            SendOut(0, SC_PAGE_UP | flags);
-            break;
-          case VK_NEXT:
-            SendOut(0, SC_PAGE_DOWN | flags);
-            break;
-          case VK_END:
-            SendOut(0, SC_END | flags);
-            break;
-          case VK_HOME:
-            SendOut(0, SC_HOME | flags);
-            break;
-          case VK_LEFT:
-            SendOut(0, SC_CURSOR_LEFT | flags);
-            break;
-          case VK_RIGHT:
-            SendOut(0, SC_CURSOR_RIGHT | flags);
-            break;
-          case VK_UP:
-            SendOut(0, SC_CURSOR_UP | flags);
-            break;
-          case VK_DOWN:
-            SendOut(0, SC_CURSOR_DOWN | flags);
-            break;
-          case VK_INSERT:
-            SendOut(0, SC_INS | flags);
-            break;
-          case VK_DELETE:
-            SendOut(0, SC_DELETE | flags);
-            break;
-          case 0x30 ... 0x39:
-            SendOut(ptr->uChar.AsciiChar,
-                    K2SC(tolower(ptr->uChar.AsciiChar)) | flags);
-            break;
-          case 0x41 ... 0x5A:
-            SendOut(ptr->uChar.AsciiChar,
-                    K2SC(tolower(ptr->uChar.AsciiChar)) | flags);
-            break;
-          case VK_F1 ... VK_F24:
-            SendOut(0, (SC_F1 + ptr->wVirtualKeyCode - VK_F1) | flags);
-            break;
-          case VK_NUMLOCK:
-            SendOut(0, SC_NUM | flags);
-            break;
-          default:
-            SendOut(ptr->uChar.AsciiChar,
-                    K2SC(tolower(ptr->uChar.AsciiChar)) | flags);
-            break;
+        switch (vk) {
+        case VK_BACK:
+          SendOut(CH_BACKSPACE, SC_BACKSPACE | flags);
+          break;
+        case VK_TAB:
+          SendOut('\t', SC_TAB | flags);
+          break;
+        case VK_RETURN:
+          SendOut('\n', SC_ENTER | flags);
+          break;
+        case VK_ESCAPE:
+          SendOut(CH_ESC, SC_ESC | flags);
+          break;
+        case VK_SPACE:
+          SendOut(' ', K2SC(' ') | flags);
+          break;
+        case VK_PRIOR:
+          SendOut(0, SC_PAGE_UP | flags);
+          break;
+        case VK_NEXT:
+          SendOut(0, SC_PAGE_DOWN | flags);
+          break;
+        case VK_END:
+          SendOut(0, SC_END | flags);
+          break;
+        case VK_HOME:
+          SendOut(0, SC_HOME | flags);
+          break;
+        case VK_LEFT:
+          SendOut(0, SC_CURSOR_LEFT | flags);
+          break;
+        case VK_RIGHT:
+          SendOut(0, SC_CURSOR_RIGHT | flags);
+          break;
+        case VK_UP:
+          SendOut(0, SC_CURSOR_UP | flags);
+          break;
+        case VK_DOWN:
+          SendOut(0, SC_CURSOR_DOWN | flags);
+          break;
+        case VK_INSERT:
+          SendOut(0, SC_INS | flags);
+          break;
+        case VK_DELETE:
+          SendOut(0, SC_DELETE | flags);
+          break;
+        case VK_F1 ... VK_F10:
+          SendOut(0, (SC_F1 + vk - VK_F1) | flags);
+          break;
+        case VK_F11:
+          SendOut(0, SC_F11 | flags);
+          break;
+        case VK_F12:
+          SendOut(0, SC_F12 | flags);
+          break;
+        case VK_NUMLOCK:
+          SendOut(0, SC_NUM | flags);
+          break;
+        case 0x41 ... 0x5A: {
+          unsigned char letter = (unsigned char)('a' + (vk - 0x41));
+          unsigned char ch = (flags & SCF_CTRL)
+                                 ? (unsigned char)(CH_CTRLA + (vk - 0x41))
+                                 : (unsigned char)ptr->uChar.AsciiChar;
+          if (!ch)
+            ch = (flags & SCF_SHIFT) ? (unsigned char)toupper(letter) : letter;
+          int64_t sc = K2SC(letter);
+          if (sc > 0)
+            SendOut(ch, sc | flags);
+          break;
+        }
+        default: {
+          unsigned char ch = (unsigned char)ptr->uChar.AsciiChar;
+          if (ch != 0) {
+            int64_t sc = K2SC(ch);
+            if (sc > 0)
+              SendOut(ch, sc | flags);
           }
+          break;
+        }
         }
       } break;
       case WINDOW_BUFFER_SIZE_EVENT: {
-        WINDOW_BUFFER_SIZE_RECORD *ptr = &buf[i].Event.WindowBufferSizeEvent;
-        term_x = ptr->dwSize.X;
-        term_y = ptr->dwSize.Y;
-        size_taitned = 0;
+        WinRefreshTermSize();
       } break;
       case MOUSE_EVENT: {
         MOUSE_EVENT_RECORD *ptr = &buf[i].Event.MouseEvent;
-        if (ptr->dwEventFlags & MOUSE_WHEELED)
-          if (ptr->dwButtonState >> (8 * sizeof(WORD)) > 0)
-            ms_z++;
-          else
+        if (ptr->dwEventFlags & MOUSE_WHEELED) {
+          SHORT delta = (SHORT)HIWORD(ptr->dwButtonState);
+          if (delta > 0)
             ms_z--;
+          else if (delta < 0)
+            ms_z++;
+        }
         if (ms_cb) {
           int64_t lr = 0;
           if (ptr->dwButtonState & FROM_LEFT_1ST_BUTTON_PRESSED)
             lr |= 0b10;
           if (ptr->dwButtonState & RIGHTMOST_BUTTON_PRESSED)
             lr |= 0b01;
-          FFI_CALL_TOS_4(ms_cb, ptr->dwMousePosition.X * 8 + 4,
-                         ptr->dwMousePosition.Y * 8 + 4, ms_z, lr);
+          int64_t mx = ptr->dwMousePosition.X;
+          int64_t my = ptr->dwMousePosition.Y;
+          CONSOLE_SCREEN_BUFFER_INFO scrn;
+          if (stdout_handle != INVALID_HANDLE_VALUE && stdout_handle != NULL &&
+              GetConsoleScreenBufferInfo(stdout_handle, &scrn)) {
+            mx -= scrn.srWindow.Left;
+            my -= scrn.srWindow.Top;
+          }
+          if (mx < 0)
+            mx = 0;
+          if (my < 0)
+            my = 0;
+          SetWriteNP(1);
+          FFI_CALL_TOS_4(ms_cb, mx * 8 + 4, my * 8 + 4, ms_z, lr);
         }
       } break;
       }
     }
   }
-};
+}
 #  endif
 #endif

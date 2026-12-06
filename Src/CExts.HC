@@ -4,7 +4,7 @@ extern U0 DocDel(CDoc *doc);
 extern U0 DocLoad(CDoc *doc,U8 *src2,I64 size);
 extern CDoc *DocNew(U8 *filename=NULL,CTask *task=NULL);
 extern CDocEntry *DocPrint(CDoc *doc=NULL,U8 *fmt,...);
-extern CDocEntry *DocPutLine(CDoc *doc,CDocEntry *doc_e);
+extern CDocEntry *DocPutLine(CDoc *doc=NULL,CDocEntry *doc_e);
 extern I64 DocSize(CDoc *doc);
 extern Bool DocWrite(CDoc *doc,Bool prompt=FALSE);
 extern U8 *CmdLinePmt();

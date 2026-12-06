@@ -3216,9 +3216,6 @@ class CBpt
 #ifdef TARGET_X86
   U8	*addr,val;
 #endif
-#ifdef TARGET_BYTECODE
-  U32	*addr,val;
-#endif
 #ifdef TARGET_AARCH64
   //On ARM64 all the insts are 32bit
   U32	*addr,val;
@@ -4124,13 +4121,7 @@ import Bool IsValidPtr(U8*);
 #define MSize2 MSize
 import U64 LBtr(U8 *,I64);
 import U64 LBts(U8 *,I64);
-#ifdef TARGET_BYTECODE
-extern U8 *Caller(I64 c=0);
-import I64 TaskContextGetRIP(U8*);
-import I64 TaskContextGetRBP(U8*);
-#else
 import U8 *Caller(I64 c=0);
-#endif
 // WASM keeps a saved context too (KDbg.HC defines TARGET_SAVED_CONTEXT for
 // TARGET_WASM and calls these), so it needs the same declarations the bytecode
 // build has.
@@ -4163,9 +4154,7 @@ import U8i *VFsDirMk(U8i*);
 import U8i *VFsFWrite(U8i*,U8i*,I64i);
 import Bool VFsDel(U8i*);
 import U8i **VFsDir();
-import I64 FSize(U8*);
 import I64 FUnixTime(U8*);
-import U0 VFsFTrunc(U8*,I64);
 import F64 Sqrt(F64);
 import I64 MemCmp(U8*,U8*,I64);
 import Bool _SixtyFPS();
@@ -4189,10 +4178,6 @@ import U0 AiwniosTUIEnable();
 import U0 TermSize(I64 *c,I64 *r);
 import Bool CSPRNG(U8 *,I64);
 #else
-#ifdef TARGET_BYTECODE
-extern I64 TaskContextGetRIP(U8*);
-extern I64 TaskContextGetRBP(U8*);
-#endif
 #ifdef TARGET_WASM
 extern I64 TaskContextGetRIP(U8*);
 extern I64 TaskContextGetRBP(U8*);
@@ -4341,9 +4326,7 @@ extern U8i *VFsDirMk(U8i*);
 extern U8i *VFsFWrite(U8i*,U8i*,I64i);
 extern Bool VFsDel(U8i*);
 extern U8i **VFsDir();
-extern I64 FSize(U8*);
 extern I64 FUnixTime(U8*);
-extern U0 VFsFTrunc(U8*,I64);
 extern F64 Sqrt(F64);
 #endif
 extern U8 *MemCpy(U8*,U8*,I64);
@@ -4354,9 +4337,9 @@ extern U8 *MemSetU64(U64 *,U64 ch,I64 sz);
 extern U8 *MemSetI64(I64 *,I64 ch,I64 sz);
 extern I64 StrLen(I64);
 extern I64 StrCmp(U8*,U8*);
-extern U64 ToUpper(U64);
-extern U8 *FileRead(U8 *,I64 *,I64 *attr=NULL);
-extern U0 FileWrite(U8 *filename,U8 *fbuf,I64 size,CDate cdt=0,I64 attr=0);
+extern U64 ToUpper(U64 ch);
+extern U8 *FileRead(U8 *filename,I64 *_size=NULL,I64 *_attr=NULL);
+extern I64 FileWrite(U8 *filename,U8 *fbuf,I64 size,CDate cdt=0,I64 attr=0);
 
 extern I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0);
 
@@ -4383,7 +4366,7 @@ extern U0 DrvsRelease();
 extern U0 BlkDevsRelease();
 extern U8 Drv2Let(CDrv *dv=NULL);
 extern Bool FileFind(U8 *filename,CDirEntry *_de=NULL,I64 fuf_flags=FUF_Z_OR_NOT_Z);
-extern Bool IsDir(U8*);
+extern Bool IsDir(U8 *dir_name);
 extern Bool _SixtyFPS();
 extern CBlkDev *BlkDevChk(CBlkDev *bd,Bool except=TRUE); 
 extern CDrv *Let2Drv(U8 drv_let=0,Bool except=TRUE);
@@ -4478,7 +4461,7 @@ extern U8 *EdSprite(I64 bin_num);
 extern I64 ExeDoc(CDoc *doc,I64 ccf_flags=0);
 extern I64 FindWiz();
 extern I64 GetI64(U8 *msg=NULL,I64 dft=0,I64 lo=I64_MIN,I64 hi=I64_MAX);
-extern Bool GrPlot0(CDC *dc,I64 x,I64 y);
+extern Bool GrPlot0(CDC *dc=0,I64 x,I64 y);
 extern CMenuEntry *MenuEntryFind(CMenu *haystack_menu,U8 *needle_full_name);
 extern CMenu *MenuFilePush(U8 *filename);
 extern U0 MenuPop();
@@ -5388,7 +5371,7 @@ extern I64 CopyTree(U8 *src_files_find_mask,U8 *dst_files_find_mask,	Bool no_mas
 extern I64 DelTreeDirs(CDirEntry *tmpde1);
 extern I64 DelTreeFiles(CDirEntry *tmpde1);
 extern I64 DelTree(U8 *files_find_mask,U8 *fu_flags=NULL);
-extern U0 AiwniosMakeShortJmps(CCmpCtrl *cc) ;
+extern U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) ;
 extern U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_code=FALSE) ;
 extern U8 *COCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) ;
 extern U0 PrsBindCSymbol(U8 *as,U8 *fptr) ;
@@ -5682,7 +5665,7 @@ extern U0 GrInit1();
 extern U0 GrSetUpTables();
 extern U0 WinZBufFill(CTask *task);
 extern U0 GrInit2();
-extern I64 GR2MV(U8 *print_fmt="VID548212302816.MV",	U8 *files_find_mask,U8 *fu_flags=NULL);
+extern I64 GR2MV(U8 *print_fmt="VID%03d.MV",	U8 *files_find_mask,U8 *fu_flags=NULL);
 extern Bool Line(U8 *aux_data,I64 x1,I64 y1,I64 z1,I64 x2,I64 y2,I64 z2,	Bool (*fp_plot)(U8 *aux,I64 x,I64 y,I64 z),I64 step=1,I64 start=0);
 extern I64 *Mat4x4MulMat4x4Equ(I64 *dst,I64 *m1,I64 *m2);
 extern I64 *Mat4x4MulMat4x4New(I64 *m1,I64 *m2,CTask *mem_task=NULL);
@@ -5928,7 +5911,7 @@ extern U0 Sleep(I64 mS);
 extern F64 Ona2Freq(I8 ona);
 extern I8 Freq2Ona(F64 freq);
 extern U0 Snd(I8 ona=0);
-extern Bool ScrnCast(Bool val=ON,Bool just_audio=FALSE,U8 *print_fmt="B:/Tmp/7FA3FFE3E0.GR");
+extern Bool ScrnCast(Bool val=ON,Bool just_audio=FALSE,U8 *print_fmt="T:/Video/%X.GR");
 extern U0 SndRst();
 extern U0 Beep(I8 ona=62,Bool busy=FALSE);
 extern Bool Mute(Bool val);
@@ -6102,7 +6085,6 @@ extern U0 Yield() ;
 extern U0 TaskQueIns(CTask *task,CTask *pred=NULL);
 extern U0 TaskQueRem(CTask *task);
 extern U0 TaskQueInsChild(CTask *task);
-extern I64 GR2MV(U8 *print_fmt="VID548212302816.MV",	U8 *files_find_mask,U8 *fu_flags=NULL);
 extern U0 SndShift(CSndData *head,F64 dt=0);
 extern I64 AUWrite(U8 *filename,CSndData *head,CDate *t0_now,F64 t0_tS);
 extern U0 GrInit4();
@@ -6391,13 +6373,13 @@ extern I64 FF(U8 *files_find_mask,U8 *fu_flags=NULL);
 extern I64 Zip(U8 *files_find_mask="*",U8 *fu_flags=NULL);
 extern I64 Unzip(U8 *files_find_mask="*.Z",U8 *fu_flags=NULL);
 extern U0 DbgInfoWrite(CHashTable *h,U8 *name);
-extern U0 DbgInfoRead(U8 *name);
+extern U0 DbgInfoRead(U8 *file);
 extern Bool ChkOnStk(U8 *ptr,CTask *task=NULL) ;
 extern U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE);
 extern CTask *GetDebuggedProcess() ;
 extern U0 CallerRep(U8 **x29=NULL,CTask *task=NULL);
 extern U0 DebuggerSpawn(CTask *debugee) ;
-extern U0 AiwniosDbgCB(I64 *gps) ;
+extern U0 AiwniosDbgCB(I64 sig,I64 *_gps) ;
 extern CBpt *BptFind(U8 *needle_addr,CTask *haystack_task=NULL,Bool rem=FALSE);
 extern Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE);
 extern Bool BptR(U8 *addr,CTask *task=NULL,Bool live=TRUE,Bool rem=TRUE);
@@ -7065,19 +7047,9 @@ extern I64 sprite_elem_base_sizes[SPT_TYPES_NUM];
 #define IC_LBTC		0x57
 #define IC_TO_I64		0x03
 #define IC_TO_F64		0x04
-_intern IC_TO_I64 I64 ToI64(F64);
-_intern IC_TO_F64 F64 ToF64(I64);
+_intern IC_TO_I64 I64 ToI64(F64 i);
+_intern IC_TO_F64 F64 ToF64(I64 i);
 _intern IC_TO_BOOL Bool ToBool(I64);
-#ifdef TARGET_BYTECODE
-_intern IC_FS CTask *Fs();
-_intern IC_GS CCPU *Gs();
-#endif
-#ifdef TARGET_BYTECODE
-extern I64 MaxI64(I64,I64);
-extern I64 MinI64(I64,I64);
-extern U64 MaxU64(U64,U64);
-extern U64 MinU64(U64,U64);
-#endif
 #ifdef TARGET_X86
 _intern IC_SQRT F64 Sqrt(F64);
 _intern IC_BT Bool Bt(U8*,I64);
@@ -7089,8 +7061,8 @@ _intern IC_LBTC Bool LBtc(U8*,I64);
 _intern IC_LBTR Bool LBtr(U8*,I64);
 _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
-_intern IC_MAX_I64 I64 MaxI64(I64,I64);
-_intern IC_MIN_I64 I64 MinI64(I64,I64);
+_intern IC_MAX_I64 I64 MaxI64(I64 a,I64 b);
+_intern IC_MIN_I64 I64 MinI64(I64 a,I64 b);
 #endif
 #ifdef TARGET_AARCH64
 //AIWN: bit intrinsics must be parsed via their opcode when used as a value
@@ -7100,9 +7072,9 @@ _intern IC_MIN_I64 I64 MinI64(I64,I64);
 _intern IC_LBTC Bool LBtc(U8*,I64);
 _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
-_intern IC_SQR F64 Sqr(F64);
-_intern IC_MAX_I64 I64 MaxI64(I64,I64);
-_intern IC_MIN_I64 I64 MinI64(I64,I64);
+_intern IC_SQR F64 Sqr(F64 a);
+_intern IC_MAX_I64 I64 MaxI64(I64 a,I64 b);
+_intern IC_MIN_I64 I64 MinI64(I64 a,I64 b);
 _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
@@ -7119,8 +7091,8 @@ _intern IC_LBTC Bool LBtc(U8*,I64);
 _intern IC_LBTR Bool LBtr(U8*,I64);
 _intern IC_FS CTask *Fs();
 _intern IC_GS CCPU *Gs();
-_intern IC_MAX_I64 I64 MaxI64(I64,I64);
-_intern IC_MIN_I64 I64 MinI64(I64,I64);
+_intern IC_MAX_I64 I64 MaxI64(I64 a,I64 b);
+_intern IC_MIN_I64 I64 MinI64(I64 a,I64 b);
 _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
@@ -7151,7 +7123,7 @@ extern CCmpGlbls cmp;
 //Added by Mr nrootconauto
 extern U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL);
 extern U0 Uf(U8 *st); 
-extern I64 CallExtStr(U8 *,...);
+extern I64 CallExtStr(U8 *str,...);
 extern U8 *PrsAsmBlk(CCmpCtrl *cc,I64 flags=0);
 extern U8 *AsmBuf(U8 *text,I64 *len);
 extern U0 DisasmBuf(CDoc *doc,U8 *bytes,I64 len);
@@ -7168,7 +7140,7 @@ extern U0 JITFixupAiwniosAOTBlob(CCmpCtrl *cc,CAiwniosAOTBlob *blob,U8 *buf);
 extern U0 AsmResolvePatches(CCmpCtrl *cc,CQue *patches);
 extern I64 X86EncodeOpcode(I64 rip,U8 *opc,U8 **modes,U8 *to,CQue *asm_patches);
 #ifdef TARGET_X86
-extern U8 SSE_ShuffleByte(I64 a,I64 b,I64 c,I64 d);
+extern I8 SSE_ShuffleByte(I64 a,I64 b,I64 c,I64 d);
 #endif
 #define HDR_NUM	16
 #define REGISTRY_FILENAME "~/Registry.HC.Z"
@@ -7387,7 +7359,7 @@ extern U8 SSE_ShuffleByte(I64 a,I64 b,I64 c,I64 d);
 #define PRSF_UNION		0x010000
 
 extern U8 *WhineOOB(U8 *ptr);
-public extern U0 Prof(I64 depth=0,I64 cpu_num=0);
+public extern U0 Prof(I64 depth=10,I64 cpu_num=0);
 public extern U0 ProfRep(I64 filter_cnt=1,Bool leave_it=OFF);
 #define __AIWNIOS__
 
@@ -7452,7 +7424,7 @@ extern U0 HeapWho();
 //For bootsrapping
 extern U0 ExeEmbedFile(U8 *fn);
 extern U0 CmdLineRunFiles();
-extern U0 Dr(CTask *t=NULL);
+extern U0 Dr(CTask *task=NULL);
 //See Src/AiwniosPack.HC
 extern U0 AiwniosPack(U8 *result_name,U8 *boot_command=NULL,U8 *root,U8 *hcrt_bin="/HCRT2.BIN");
 extern U0 AiwniosPackLoad();
@@ -7514,22 +7486,6 @@ public extern I64 LongLines(U8 *files_find_mask="*",I64 cols=80,U8 *fu_flags=NUL
 public extern U0 SU(U8 *files_find_mask,I64 suf_flags,U8 *fu_flags=NULL,F64 indent_scale_factor=0);
 public extern U0 S2T(U8 *files_find_mask,U8 *fu_flags=NULL);
 
-#ifdef TARGET_BYTECODE
-#ifdef IMPORT_AIWNIOS_SYMS
-import U8 *BCCompile(U8 *cc,I64 *res_sz,U8 **dbg_info,CHeapCtrl *);
-import U0 BCCtxDel(U8 *);
-import U8 *BCCtxNew(U8 *bc_addr,I64 *stk,I64 argc,I64 *argv);
-import I64 BCRun(U8 *bc_ctx);
-import U0 BCDel(U8 *bc);
-#else
-extern U8 *BCCompile(U8 *cc,I64 *res_sz,U8 **dbg_info,CHeapCtrl *);
-extern U0 BCCtxDel(U8 *);
-extern U8 *BCCtxNew(U8 *bc_addr,I64 *stk,I64 argc,I64 *argv);
-extern I64 BCRun(U8 *bc_ctx);
-extern U0 BCDel(U8 *bc);
-#endif
-#define PAUSE ;
-#endif
 
 // WASM's spin loops should actually pause; every other target keeps stock's
 // behaviour, where PAUSE is assembler text inside `asm { }` (a macro here would

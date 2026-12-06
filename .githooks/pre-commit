@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Optional pre-commit hook: runs bug-finding static analysis on staged files.
+# Enable with:  git config core.hooksPath .githooks
+# Skip once:    AIWN_SKIP_LINT=1 git commit ...   (or: git commit --no-verify)
+if [ "${AIWN_SKIP_LINT:-0}" = "1" ]; then
+  echo "[pre-commit] AIWN_SKIP_LINT=1 set; skipping static analysis."
+  exit 0
+fi
+
+ROOT="$(git rev-parse --show-toplevel)"
+exec "$ROOT/scripts/lint.sh" --staged

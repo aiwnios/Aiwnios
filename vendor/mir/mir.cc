@@ -404,10 +404,11 @@ static const struct insn_desc insn_descs[] = {
      bare stack-slot number, which the encoders cannot encode). */
   {MIR_AIWN_RAW_BYTES, "aiwn-raw-bytes", {MIR_OP_BOUND}},
   {MIR_AIWN_SEG_LOAD, "aiwn-seg-load", {MIR_OP_INT | OUT_FLAG, MIR_OP_BOUND}},
-  /* BITCAST moves raw bits GPR<->XMM, so its operands are genuinely
-     mixed-class and must stay MIR_OP_UNDEF; spilled operands are handled by
-     the memory-form patterns in mir-gen-x86_64.c. */
-  {MIR_AIWN_BITCAST, "aiwn-bitcast", {MIR_OP_UNDEF | OUT_FLAG, MIR_OP_UNDEF, MIR_OP_BOUND}},
+  /* AIWN: typed GPR<->FPR bitcasts with concrete operand modes so MIR's
+     register allocator reload pass always reloads spilled doubles into FPRs
+     and spilled ints into GPRs (never MIR_OP_UNDEF). */
+  {MIR_AIWN_I2D_BITS, "aiwn-i2d-bits", {MIR_OP_DOUBLE | OUT_FLAG, MIR_OP_INT, MIR_OP_BOUND}},
+  {MIR_AIWN_D2I_BITS, "aiwn-d2i-bits", {MIR_OP_INT | OUT_FLAG, MIR_OP_DOUBLE, MIR_OP_BOUND}},
   /* AIWN: op/lock/width metadata lives in aiwn_imm0/1, not in a fourth
      operand; a phantom operand made SSA pass iterators see an extra input. */
   {MIR_AIWN_ATOMIC_BIT,
@@ -419,7 +420,7 @@ static const struct insn_desc insn_descs[] = {
   {MIR_AIWN_BLOB_REF, "aiwn-blob-ref", {MIR_OP_INT | OUT_FLAG, MIR_OP_BOUND}},
   {MIR_AIWN_DNEG, "aiwn-dneg", {MIR_OP_DOUBLE | OUT_FLAG, MIR_OP_DOUBLE, MIR_OP_BOUND}},
   {MIR_AIWN_DSQRT, "aiwn-dsqrt", {MIR_OP_DOUBLE | OUT_FLAG, MIR_OP_DOUBLE, MIR_OP_BOUND}},
-  {MIR_AIWN_SET_XMM0, "aiwn-set-xmm0", {MIR_OP_UNDEF, MIR_OP_BOUND}},
+  {MIR_AIWN_SET_XMM0, "aiwn-set-xmm0", {MIR_OP_INT, MIR_OP_BOUND}},
   /* AIWN: all operands are concrete i64 GPR values so the reload pass can
      classify them; metadata lives on the insn's imm fields. */
   {MIR_AIWN_MEMCPY_SMALL, "aiwn-memcpy-small", {MIR_OP_INT, MIR_OP_INT, MIR_OP_BOUND}},
@@ -507,7 +508,7 @@ static string_t string_store (MIR_context_t ctx, VARR (string_t) * *strs,
   string_t el, string;
 
   if (string_find (strs, str_tab, str, &el)) return el;
-  if ((heap_str = MIR_malloc (ctx->alloc, str.len)) == NULL)
+  if ((heap_str = (char *) MIR_malloc (ctx->alloc, str.len)) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for strings");
   memcpy (heap_str, str.s, str.len);
   string.str.s = heap_str;
@@ -585,42 +586,42 @@ typedef struct func_regs {
 } *func_regs_t;
 
 static int name2rdn_eq (size_t rdn1, size_t rdn2, void *arg) {
-  func_regs_t func_regs = arg;
+  func_regs_t func_regs = (func_regs_t) arg;
   reg_desc_t *addr = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
   return strcmp (addr[rdn1].name, addr[rdn2].name) == 0;
 }
 
 static htab_hash_t name2rdn_hash (size_t rdn, void *arg) {
-  func_regs_t func_regs = arg;
+  func_regs_t func_regs = (func_regs_t) arg;
   reg_desc_t *addr = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
   return (htab_hash_t) mir_hash (addr[rdn].name, strlen (addr[rdn].name), 0);
 }
 
 static int hrn2rdn_eq (size_t rdn1, size_t rdn2, void *arg) {
-  func_regs_t func_regs = arg;
+  func_regs_t func_regs = (func_regs_t) arg;
   reg_desc_t *addr = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
   return strcmp (addr[rdn1].hard_reg_name, addr[rdn2].hard_reg_name) == 0;
 }
 
 static htab_hash_t hrn2rdn_hash (size_t rdn, void *arg) {
-  func_regs_t func_regs = arg;
+  func_regs_t func_regs = (func_regs_t) arg;
   reg_desc_t *addr = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
   return (htab_hash_t) mir_hash (addr[rdn].hard_reg_name, strlen (addr[rdn].hard_reg_name), 0);
 }
 
 static int reg2rdn_eq (size_t rdn1, size_t rdn2, void *arg) {
-  func_regs_t func_regs = arg;
+  func_regs_t func_regs = (func_regs_t) arg;
   reg_desc_t *addr = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
   return addr[rdn1].reg == addr[rdn2].reg;
 }
 
 static htab_hash_t reg2rdn_hash (size_t rdn, void *arg) {
-  func_regs_t func_regs = arg;
+  func_regs_t func_regs = (func_regs_t) arg;
   reg_desc_t *addr = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
   return (htab_hash_t) mir_hash_finish (mir_hash_step (mir_hash_init (0), addr[rdn].reg));
@@ -630,7 +631,7 @@ static void func_regs_init (MIR_context_t ctx, MIR_func_t func) {
   func_regs_t func_regs;
   reg_desc_t rd = {MIR_T_I64, 0, NULL, NULL};
 
-  if ((func_regs = func->internal = MIR_malloc (ctx->alloc, sizeof (struct func_regs))) == NULL)
+  if ((func_regs = (func_regs_t) (func->internal = MIR_malloc (ctx->alloc, sizeof (struct func_regs)))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for func regs info");
   VARR_CREATE (reg_desc_t, func_regs->reg_descs, ctx->alloc, 50);
   VARR_PUSH (reg_desc_t, func_regs->reg_descs, rd); /* for 0 reg */
@@ -650,7 +651,7 @@ static int target_fixed_hard_reg_p (MIR_context_t ctx, MIR_reg_t hard_reg); /* A
 static MIR_reg_t create_func_reg (MIR_context_t ctx, MIR_func_t func, const char *name,
                                   const char *hard_reg_name, MIR_reg_t reg, MIR_type_t type,
                                   int any_p, char **name_ptr) {
-  func_regs_t func_regs = func->internal;
+  func_regs_t func_regs = (func_regs_t) func->internal;
   MIR_module_t func_module;
   reg_desc_t rd, *rd_ref;
   size_t rdn, tab_rdn;
@@ -707,7 +708,7 @@ static MIR_reg_t create_func_reg (MIR_context_t ctx, MIR_func_t func, const char
     }
     func_module = func->func_item->module;
     if (func_module->data == NULL) func_module->data = bitmap_create2 (ctx->alloc, 128);
-    bitmap_set_bit_p (func_module->data, hr); /* hard regs used for globals */
+    bitmap_set_bit_p ((bitmap_t) func_module->data, hr); /* hard regs used for globals */
   }
   *name_ptr = rd.name;
   htab_res = HTAB_DO (size_t, func_regs->name2rdn_tab, rdn, HTAB_INSERT, tab_rdn);
@@ -735,7 +736,7 @@ static MIR_reg_t create_func_reg (MIR_context_t ctx, MIR_func_t func, const char
 }
 
 static void func_regs_finish (MIR_context_t ctx, MIR_func_t func) {
-  func_regs_t func_regs = func->internal;
+  func_regs_t func_regs = (func_regs_t) func->internal;
 
   VARR_DESTROY (reg_desc_t, func_regs->reg_descs);
   HTAB_DESTROY (size_t, func_regs->name2rdn_tab);
@@ -914,7 +915,7 @@ MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
   if (code_alloc == NULL) code_alloc = &default_code_alloc;
 
   mir_assert (MIR_OP_BOUND < OUT_FLAG);
-  if ((ctx = MIR_malloc (alloc, sizeof (struct MIR_context))) == NULL)
+  if ((ctx = (MIR_context_t) MIR_malloc (alloc, sizeof (struct MIR_context))) == NULL)
     default_error (MIR_alloc_error, "Not enough memory for ctx");
   ctx->string_ctx = NULL;
   ctx->alias_ctx = NULL;
@@ -937,8 +938,8 @@ MIR_context_t _MIR_init (MIR_alloc_t alloc, MIR_code_alloc_t code_alloc) {
   curr_module = NULL;
   curr_func = NULL;
   curr_label_num = 0;
-  if ((ctx->string_ctx = MIR_malloc (alloc, sizeof (struct string_ctx))) == NULL
-      || (ctx->alias_ctx = MIR_malloc (alloc, sizeof (struct alias_ctx))) == NULL)
+  if ((ctx->string_ctx = (struct string_ctx *) MIR_malloc (alloc, sizeof (struct string_ctx))) == NULL
+      || (ctx->alias_ctx = (struct alias_ctx *) MIR_malloc (alloc, sizeof (struct alias_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   string_init (alloc, &strings, &string_tab);
   string_init (alloc, &aliases, &alias_tab);
@@ -1053,7 +1054,7 @@ static void remove_module (MIR_context_t ctx, MIR_module_t module, int free_modu
     DLIST_REMOVE (MIR_item_t, module->items, item);
     remove_item (ctx, item);
   }
-  if (module->data != NULL) bitmap_destroy (module->data);
+  if (module->data != NULL) bitmap_destroy ((bitmap_t) module->data);
   if (free_module_p) MIR_free (ctx->alloc, module);
 }
 
@@ -1127,7 +1128,7 @@ MIR_module_t MIR_new_module (MIR_context_t ctx, const char *name) {
     MIR_get_error_func (ctx) (MIR_nested_module_error,
                               "Creating module when previous module %s is not finished",
                               curr_module->name);
-  if ((curr_module = MIR_malloc (ctx->alloc, sizeof (struct MIR_module))) == NULL)
+  if ((curr_module = (MIR_module_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_module))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for module %s creation", name);
   init_module (ctx, curr_module, name);
   DLIST_APPEND (MIR_module_t, all_modules, curr_module);
@@ -1274,7 +1275,7 @@ static MIR_item_t create_item (MIR_context_t ctx, MIR_item_type_t item_type,
 
   if (curr_module == NULL)
     MIR_get_error_func (ctx) (MIR_no_module_error, "%s outside module", item_name);
-  if ((item = MIR_malloc (ctx->alloc, sizeof (struct MIR_item))) == NULL)
+  if ((item = (MIR_item_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_item))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of item %s",
                               item_name);
   item->data = NULL;
@@ -1324,7 +1325,7 @@ MIR_item_t MIR_new_forward (MIR_context_t ctx, const char *name) {
 MIR_item_t MIR_new_bss (MIR_context_t ctx, const char *name, size_t len) {
   MIR_item_t tab_item, item = create_item (ctx, MIR_bss_item, "bss");
 
-  item->u.bss = MIR_malloc (ctx->alloc, sizeof (struct MIR_bss));
+  item->u.bss = (MIR_bss_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_bss));
   if (item->u.bss == NULL) {
     MIR_free (ctx->alloc, item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of bss %s", name);
@@ -1379,7 +1380,7 @@ MIR_item_t MIR_new_data (MIR_context_t ctx, const char *name, MIR_type_t el_type
     MIR_get_error_func (ctx) (MIR_wrong_type_error, "wrong type in data %s", name);
   }
   el_len = _MIR_type_size (ctx, el_type);
-  item->u.data = data = MIR_malloc (ctx->alloc, sizeof (struct MIR_data) + el_len * nel);
+  item->u.data = data = (MIR_data_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_data) + el_len * nel);
   if (data == NULL) {
     MIR_free (ctx->alloc, item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of data %s",
@@ -1408,7 +1409,7 @@ MIR_item_t MIR_new_ref_data (MIR_context_t ctx, const char *name, MIR_item_t ref
   MIR_item_t tab_item, item = create_item (ctx, MIR_ref_data_item, "ref data");
   MIR_ref_data_t ref_data;
 
-  item->u.ref_data = ref_data = MIR_malloc (ctx->alloc, sizeof (struct MIR_ref_data));
+  item->u.ref_data = ref_data = (MIR_ref_data_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_ref_data));
   if (ref_data == NULL) {
     MIR_free (ctx->alloc, item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of ref data %s",
@@ -1437,7 +1438,7 @@ MIR_item_t MIR_new_lref_data (MIR_context_t ctx, const char *name, MIR_label_t l
     MIR_get_error_func (ctx) (MIR_alloc_error, "null label for lref data %s",
                               name == NULL ? "" : name);
   }
-  item->u.lref_data = lref_data = MIR_malloc (ctx->alloc, sizeof (struct MIR_lref_data));
+  item->u.lref_data = lref_data = (MIR_lref_data_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_lref_data));
   if (lref_data == NULL) {
     MIR_free (ctx->alloc, item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of lref data %s",
@@ -1463,7 +1464,7 @@ MIR_item_t MIR_new_expr_data (MIR_context_t ctx, const char *name, MIR_item_t ex
   MIR_item_t tab_item, item = create_item (ctx, MIR_expr_data_item, "expr data");
   MIR_expr_data_t expr_data;
 
-  item->u.expr_data = expr_data = MIR_malloc (ctx->alloc, sizeof (struct MIR_expr_data));
+  item->u.expr_data = expr_data = (MIR_expr_data_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_expr_data));
   if (expr_data == NULL) {
     MIR_free (ctx->alloc, item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of expr data %s",
@@ -1492,7 +1493,7 @@ static MIR_proto_t create_proto (MIR_context_t ctx, const char *name, size_t nre
                                  MIR_type_t *res_types, size_t nargs, int vararg_p,
                                  MIR_var_t *args) {
   MIR_proto_t proto
-    = MIR_malloc (ctx->alloc, sizeof (struct MIR_proto) + nres * sizeof (MIR_type_t));
+    = (MIR_proto_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_proto) + nres * sizeof (MIR_type_t));
   MIR_var_t arg;
 
   if (proto == NULL)
@@ -1548,7 +1549,7 @@ MIR_item_t MIR_new_vararg_proto_arr (MIR_context_t ctx, const char *name, size_t
 
 static MIR_item_t new_proto (MIR_context_t ctx, const char *name, size_t nres,
                              MIR_type_t *res_types, size_t nargs, int vararg_p, va_list argp) {
-  MIR_var_t *args = alloca (nargs * sizeof (MIR_var_t));
+  MIR_var_t *args = (MIR_var_t *) alloca (nargs * sizeof (MIR_var_t));
   size_t i;
 
   for (i = 0; i < nargs; i++) {
@@ -1595,7 +1596,7 @@ static MIR_item_t new_func_arr (MIR_context_t ctx, const char *name, size_t nres
       MIR_get_error_func (ctx) (MIR_wrong_type_error, "wrong result type in func %s", name);
   func_item = create_item (ctx, MIR_func_item, "function");
   curr_func = func_item->u.func = func
-    = MIR_malloc (ctx->alloc, sizeof (struct MIR_func) + nres * sizeof (MIR_type_t));
+    = (MIR_func_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_func) + nres * sizeof (MIR_type_t));
   if (func == NULL) {
     MIR_free (ctx->alloc, func_item);
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for creation of func %s", name);
@@ -1648,7 +1649,7 @@ MIR_item_t MIR_new_vararg_func_arr (MIR_context_t ctx, const char *name, size_t 
 static MIR_item_t new_func (MIR_context_t ctx, const char *name, size_t nres, MIR_type_t *res_types,
                             size_t nargs, int vararg_p, va_list argp) {
   size_t i;
-  MIR_var_t *vars = alloca (sizeof (MIR_var_t) * nargs);
+  MIR_var_t *vars = (MIR_var_t *) alloca (sizeof (MIR_var_t) * nargs);
 
   for (i = 0; i < nargs; i++) {
     vars[i].type = (MIR_type_t) va_arg (argp, int);
@@ -1724,7 +1725,7 @@ MIR_reg_t MIR_new_global_func_reg (MIR_context_t ctx, MIR_func_t func, MIR_type_
 
 static reg_desc_t *find_rd_by_name (MIR_context_t ctx MIR_UNUSED, const char *name,
                                     MIR_func_t func) {
-  func_regs_t func_regs = func->internal;
+  func_regs_t func_regs = (func_regs_t) func->internal;
   size_t rdn, temp_rdn;
   reg_desc_t rd;
 
@@ -1742,7 +1743,7 @@ static reg_desc_t *find_rd_by_name (MIR_context_t ctx MIR_UNUSED, const char *na
 }
 
 static reg_desc_t *find_rd_by_reg (MIR_context_t ctx, MIR_reg_t reg, MIR_func_t func) {
-  func_regs_t func_regs = func->internal;
+  func_regs_t func_regs = (func_regs_t) func->internal;
   if ((size_t) reg >= func_regs->reg2rdn_cap || func_regs->reg2rdn_idx[reg] == 0) {
     MIR_get_error_func (ctx) (MIR_undeclared_func_reg_error, "undeclared reg %u of func %s", reg,
                               func->name);
@@ -2040,7 +2041,7 @@ static MIR_item_t load_bss_data_section (MIR_context_t ctx, MIR_item_t item, int
     item->section_head_p = TRUE;
   }
   /* Set up section memory: */
-  for (last_item = item, curr_item = item, addr = item->addr;
+  for (last_item = item, curr_item = item, addr = (uint8_t *) item->addr;
        curr_item != NULL && (curr_item == item || curr_item->addr == NULL);
        last_item = curr_item, curr_item = first_only_p ? NULL : DLIST_NEXT (MIR_item_t, curr_item))
     if (curr_item->item_type == MIR_bss_item
@@ -2150,7 +2151,7 @@ void MIR_load_module (MIR_context_t ctx, MIR_module_t m) {
         fprintf (stderr, "%016llx: %s\n", (unsigned long long) item->addr, item->u.func->name);
 #endif
       }
-      _MIR_redirect_thunk (ctx, item->addr, undefined_interface);
+      _MIR_redirect_thunk (ctx, item->addr, (void *) undefined_interface);
     }
     if (first_item->export_p) { /* update global item table */
       mir_assert (first_item->item_type != MIR_export_item
@@ -2345,17 +2346,42 @@ MIR_op_mode_t _MIR_insn_code_op_mode (MIR_context_t ctx, MIR_insn_code_t code, s
   mode = insn_descs[code].op_modes[nop];
   mir_assert (out_p != NULL);
   *out_p = (mode & OUT_FLAG) != 0;
-  return *out_p ? mode ^ OUT_FLAG : mode;
+  return (MIR_op_mode_t) (*out_p ? mode ^ OUT_FLAG : mode);
 }
 
 MIR_op_mode_t MIR_insn_op_mode (MIR_context_t ctx, MIR_insn_t insn, size_t nop, int *out_p) {
   MIR_insn_code_t code = insn->code;
-  size_t nargs, nops = MIR_insn_nops (ctx, insn);
+  size_t nargs, nops = insn->nops;
   unsigned mode;
 
-  *out_p = FALSE; /* to remove unitialized warning */
-  if (nop >= nops) return MIR_OP_BOUND;
   mir_assert (out_p != NULL);
+#if defined(__GNUC__) || defined(__clang__)
+  if (__builtin_expect (nop >= nops, 0)) {
+#else
+  if (nop >= nops) {
+#endif
+    *out_p = FALSE;
+    return MIR_OP_BOUND;
+  }
+  /* Fast path for regular fixed-arity instructions (~95% of calls): avoid the
+     switch when nop is within op_modes[], op_modes[nop] is populated, and code
+     is not MIR_ADDR..MIR_ADDR32. */
+#if defined(__GNUC__) || defined(__clang__)
+  if (__builtin_expect (nop < 4 && (unsigned) (code - MIR_ADDR) > 3u, 1)) {
+#else
+  if (nop < 4 && (unsigned) (code - MIR_ADDR) > 3u) {
+#endif
+    mode = insn_descs[code].op_modes[nop];
+#if defined(__GNUC__) || defined(__clang__)
+    if (__builtin_expect (mode != MIR_OP_BOUND, 1)) {
+#else
+    if (mode != MIR_OP_BOUND) {
+#endif
+      *out_p = (mode & OUT_FLAG) != 0;
+      return (MIR_op_mode_t) (mode & ~OUT_FLAG);
+    }
+  }
+  *out_p = FALSE; /* to remove unitialized warning */
   switch (code) {
   case MIR_RET:
   case MIR_SWITCH:
@@ -2399,9 +2425,9 @@ MIR_op_mode_t MIR_insn_op_mode (MIR_context_t ctx, MIR_insn_t insn, size_t nop, 
   }
   default:
     mode = insn_descs[code].op_modes[nop];
-    if ((mode & OUT_FLAG) == 0) return mode;
+    if ((mode & OUT_FLAG) == 0) return (MIR_op_mode_t) mode;
     *out_p = TRUE;
-    return mode ^ OUT_FLAG;
+    return (MIR_op_mode_t) (mode ^ OUT_FLAG);
   }
 }
 
@@ -2409,7 +2435,7 @@ static MIR_insn_t create_insn (MIR_context_t ctx, size_t nops, MIR_insn_code_t c
   MIR_insn_t insn;
 
   if (nops == 0) nops = 1;
-  insn = MIR_malloc (ctx->alloc, sizeof (struct MIR_insn) + sizeof (MIR_op_t) * (nops - 1));
+  insn = (MIR_insn_t) MIR_malloc (ctx->alloc, sizeof (struct MIR_insn) + sizeof (MIR_op_t) * (nops - 1));
   if (insn == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for insn creation");
 #if defined(_WIN32) || __SIZEOF_LONG_DOUBLE__ == 8
@@ -2551,7 +2577,7 @@ MIR_insn_t MIR_new_insn_arr (MIR_context_t ctx, MIR_insn_code_t code, size_t nop
 }
 
 static MIR_insn_t new_insn (MIR_context_t ctx, MIR_insn_code_t code, size_t nops, va_list argp) {
-  MIR_op_t *insn_ops = alloca (sizeof (MIR_op_t) * nops);
+  MIR_op_t *insn_ops = (MIR_op_t *) alloca (sizeof (MIR_op_t) * nops);
 
   for (size_t i = 0; i < nops; i++) insn_ops[i] = va_arg (argp, MIR_op_t);
   va_end (argp);
@@ -2677,8 +2703,12 @@ MIR_insn_t MIR_aiwn_blob_ref (MIR_context_t ctx, MIR_op_t dst, uint64_t token) {
   return insn;
 }
 
-MIR_insn_t MIR_aiwn_bitcast (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src) {
-  return MIR_new_insn (ctx, MIR_AIWN_BITCAST, dst, src);
+MIR_insn_t MIR_aiwn_i2d_bits (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src) {
+  return MIR_new_insn (ctx, MIR_AIWN_I2D_BITS, dst, src);
+}
+
+MIR_insn_t MIR_aiwn_d2i_bits (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src) {
+  return MIR_new_insn (ctx, MIR_AIWN_D2I_BITS, dst, src);
 }
 
 MIR_insn_t MIR_aiwn_dneg (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src) {
@@ -2770,7 +2800,7 @@ MIR_insn_t MIR_copy_insn (MIR_context_t ctx, MIR_insn_t insn) {
   size_t size;
   mir_assert (insn != NULL);
   size = sizeof (struct MIR_insn) + sizeof (MIR_op_t) * (insn->nops == 0 ? 0 : insn->nops - 1);
-  MIR_insn_t new_insn = MIR_malloc (ctx->alloc, size);
+  MIR_insn_t new_insn = (MIR_insn_t) MIR_malloc (ctx->alloc, size);
 
   if (new_insn == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory to copy insn %s",
@@ -3140,7 +3170,7 @@ static void redirect_duplicated_labels (MIR_context_t ctx MIR_UNUSED, VARR (MIR_
       bound_label_nop = 2;
     }
     for (n = start_label_nop; n < bound_label_nop; n++)
-      insn->ops[n].u.label = insn->ops[n].u.label->data;
+      insn->ops[n].u.label = (MIR_label_t) insn->ops[n].u.label->data;
   }
   while (VARR_LENGTH (MIR_insn_t, labels) != 0) { /* reset data */
     insn = VARR_POP (MIR_insn_t, labels);
@@ -3170,8 +3200,8 @@ void _MIR_duplicate_func_insns (MIR_context_t ctx, MIR_item_t func_item) {
   for (MIR_lref_data_t lref = func->first_lref; lref != NULL; lref = lref->next) {
     lref->orig_label = lref->label;
     lref->orig_label2 = lref->label2;
-    lref->label = lref->label->data;
-    if (lref->label2 != NULL) lref->label2 = lref->label2->data;
+    lref->label = (MIR_label_t) lref->label->data;
+    if (lref->label2 != NULL) lref->label2 = (MIR_label_t) lref->label2->data;
   }
   redirect_duplicated_labels (ctx, labels, branch_insns);
   VARR_DESTROY (MIR_insn_t, labels);
@@ -3189,7 +3219,7 @@ void _MIR_restore_func_insns (MIR_context_t ctx, MIR_item_t func_item) {
     int res_p = TRUE;
     size_t rdn, tab_rdn;
     MIR_var_t var = VARR_POP (MIR_var_t, func->vars);
-    func_regs_t func_regs = func->internal;
+    func_regs_t func_regs = (func_regs_t) func->internal;
 
     rd = find_rd_by_name (ctx, var.name, func);
     mir_assert (rd != NULL);
@@ -3246,7 +3276,7 @@ void MIR_change_module_ctx (MIR_context_t old_ctx, MIR_module_t m, MIR_context_t
     if (item->item_type == MIR_proto_item) {
       change_var_names (new_ctx, item->u.proto->args);
     } else if (item->item_type == MIR_func_item) {
-      func_regs_t func_regs = item->u.func->internal;
+      func_regs_t func_regs = (func_regs_t) item->u.func->internal;
       reg_desc_t *rds = VARR_ADDR (reg_desc_t, func_regs->reg_descs);
 
       for (size_t i = 1; i < VARR_LENGTH (reg_desc_t, func_regs->reg_descs); i++) {
@@ -3613,7 +3643,7 @@ struct simplify_ctx {
 #define inline_insns_after ctx->simplify_ctx->inline_insns_after
 
 static htab_hash_t val_hash (val_t v, void *arg) {
-  MIR_context_t ctx = arg;
+  MIR_context_t ctx = (MIR_context_t) arg;
   htab_hash_t h;
 
   h = (htab_hash_t) mir_hash_step (mir_hash_init (0), (uint64_t) v.code);
@@ -3624,14 +3654,14 @@ static htab_hash_t val_hash (val_t v, void *arg) {
 }
 
 static int val_eq (val_t v1, val_t v2, void *arg) {
-  MIR_context_t ctx = arg;
+  MIR_context_t ctx = (MIR_context_t) arg;
 
   if (v1.code != v2.code || v1.type != v2.type || !MIR_op_eq_p (ctx, v1.op1, v2.op1)) return FALSE;
   return v1.code == MIR_INSN_BOUND || MIR_op_eq_p (ctx, v1.op2, v2.op2);
 }
 
 static void simplify_init (MIR_context_t ctx) {
-  if ((ctx->simplify_ctx = MIR_malloc (ctx->alloc, sizeof (struct simplify_ctx))) == NULL)
+  if ((ctx->simplify_ctx = (struct simplify_ctx *) MIR_malloc (ctx->alloc, sizeof (struct simplify_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   HTAB_CREATE (val_t, val_tab, ctx->alloc, 512, val_hash, val_eq, ctx);
   VARR_CREATE (MIR_insn_t, temp_insns, ctx->alloc, 0);
@@ -4972,7 +5002,7 @@ MIR_item_t _MIR_builtin_proto (MIR_context_t ctx, MIR_module_t module, const cha
                                size_t nres, MIR_type_t *res_types, size_t nargs, ...) {
   size_t i;
   va_list argp;
-  MIR_var_t *args = alloca (nargs * sizeof (MIR_var_t));
+  MIR_var_t *args = (MIR_var_t *) alloca (nargs * sizeof (MIR_var_t));
   MIR_item_t proto_item;
   MIR_module_t saved_module;
 
@@ -5137,7 +5167,7 @@ static code_holder_t *get_last_code_holder (MIR_context_t ctx, size_t size) {
 
 void _MIR_flush_code_cache (void *start, void *bound) {
 #if defined(__GNUC__) && !defined(__MIRC__) && !defined(__wasm__)
-  __builtin___clear_cache (start, bound);
+  __builtin___clear_cache ((char *) start, (char *) bound);
 #endif
 }
 
@@ -5152,7 +5182,7 @@ extern "C" void *MemGetWritePtr (void *);
 #define AIWN_CODE_WRITE_ADDR(p) (p)
 #endif
 #if defined(AIWN_MIR_APPLE_JIT)
-extern int SetWriteNP (int);
+extern "C" int SetWriteNP (int);
 #endif
 void _MIR_set_code (MIR_code_alloc_t code_alloc, size_t prot_start, size_t prot_len, uint8_t *base,
                     size_t nloc, const MIR_code_reloc_t *relocs, size_t reloc_size) {
@@ -5280,7 +5310,7 @@ uint8_t *_MIR_get_new_code_addr (MIR_context_t ctx, size_t size) {
 }
 
 static void code_init (MIR_context_t ctx) {
-  if ((ctx->machine_code_ctx = MIR_malloc (ctx->alloc, sizeof (struct machine_code_ctx))) == NULL)
+  if ((ctx->machine_code_ctx = (struct machine_code_ctx *) MIR_malloc (ctx->alloc, sizeof (struct machine_code_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   page_size = mem_page_size ();
   VARR_CREATE (code_holder_t, code_holders, ctx->alloc, 128);
@@ -5881,7 +5911,7 @@ static size_t write_modules (MIR_context_t ctx, writer_func_t writer, MIR_module
 }
 
 static size_t reduce_writer (const void *start, size_t len, void *aux_data) {
-  MIR_context_t ctx = aux_data;
+  MIR_context_t ctx = (MIR_context_t) aux_data;
   size_t i, n = 0;
 
   for (i = n = 0; i < len; i++, n++)
@@ -6066,13 +6096,13 @@ static void read_all_strings (MIR_context_t ctx, uint64_t nstr) {
   }
 }
 
-static MIR_type_t tag_type (bin_tag_t tag) { return (MIR_type_t) (tag - TAG_TI8) + MIR_T_I8; }
+static MIR_type_t tag_type (bin_tag_t tag) { return (MIR_type_t) ((tag - TAG_TI8) + MIR_T_I8); }
 
 static MIR_type_t read_type (MIR_context_t ctx, const char *err_msg) {
   int c = get_byte (ctx);
 
   if (TAG_TI8 > c || c > TAG_TRBLOCK) MIR_get_error_func (ctx) (MIR_binary_io_error, err_msg);
-  return tag_type (c);
+  return tag_type ((bin_tag_t) c);
 }
 
 static const char *read_name (MIR_context_t ctx, MIR_module_t module, const char *err_msg) {
@@ -6129,16 +6159,16 @@ static bin_tag_t read_token (MIR_context_t ctx, token_attr_t *attr) {
     break;
     REP8 (TAG_CASE, TI8, TU8, TI16, TU16, TI32, TU32, TI64, TU64)
     REP5 (TAG_CASE, TF, TD, TP, TV, TRBLOCK)
-    attr->t = (MIR_type_t) (c - TAG_TI8) + MIR_T_I8;
+    attr->t = (MIR_type_t) ((c - TAG_TI8) + MIR_T_I8);
     break;
   default:
     if (TAG_TBLOCK <= c && c < TAG_TBLOCK + MIR_BLK_NUM) {
-      attr->t = (MIR_type_t) (c - TAG_TBLOCK) + MIR_T_BLK;
+      attr->t = (MIR_type_t) ((c - TAG_TBLOCK) + MIR_T_BLK);
       break;
     }
     MIR_get_error_func (ctx) (MIR_binary_io_error, "wrong tag %d", c);
   }
-  return c;
+  return (bin_tag_t) c;
 }
 
 static MIR_disp_t read_disp (MIR_context_t ctx) {
@@ -6280,7 +6310,7 @@ static int func_proto_read (MIR_context_t ctx, MIR_module_t module, uint64_t *nr
 
 #ifndef MIR_NO_BIN_COMPRESSION
 static size_t reduce_reader (void *start, size_t len, void *data) {
-  MIR_context_t ctx = data;
+  MIR_context_t ctx = (MIR_context_t) data;
   size_t i;
   int c;
 
@@ -6578,7 +6608,7 @@ void MIR_read_with_func (MIR_context_t ctx, int (*const reader) (MIR_context_t))
         MIR_get_error_func (ctx) (MIR_binary_io_error, "unknown insn name %s", name);
       }
     } else if (TAG_U0 <= tag && tag <= TAG_U8) { /* insn code */
-      MIR_insn_code_t insn_code = attr.u;
+      MIR_insn_code_t insn_code = (MIR_insn_code_t) attr.u;
 
       if (insn_code >= MIR_LABEL)
         MIR_get_error_func (ctx) (MIR_binary_io_error, "wrong insn code %d", insn_code);
@@ -6625,7 +6655,7 @@ void MIR_read (MIR_context_t ctx, FILE *f) {
 
 static void io_init (MIR_context_t ctx) {
   mir_assert (TAG_LAST < 127); /* see bin_tag_t */
-  if ((ctx->io_ctx = MIR_malloc (ctx->alloc, sizeof (struct io_ctx))) == NULL)
+  if ((ctx->io_ctx = (struct io_ctx *) MIR_malloc (ctx->alloc, sizeof (struct io_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   VARR_CREATE (MIR_var_t, proto_vars, ctx->alloc, 0);
   VARR_CREATE (MIR_type_t, proto_types, ctx->alloc, 0);
@@ -7023,7 +7053,7 @@ static MIR_label_t create_label_desc (MIR_context_t ctx, const char *name, int d
 }
 
 static int func_reg_p (MIR_context_t ctx MIR_UNUSED, MIR_func_t func, const char *name) {
-  func_regs_t func_regs = func->internal;
+  func_regs_t func_regs = (func_regs_t) func->internal;
   size_t rdn, tab_rdn;
   reg_desc_t rd;
   int res;
@@ -7075,7 +7105,7 @@ static MIR_type_t str2type (const char *type_name) {
   if (strncmp (type_name, "blk", 3) == 0) {
     int i, n = 0;
     for (i = 3; isdigit (type_name[i]) && n < MIR_BLK_NUM; i++) n = n * 10 + (type_name[i] - '0');
-    if (type_name[i] == 0 && n < MIR_BLK_NUM) return MIR_T_BLK + n;
+    if (type_name[i] == 0 && n < MIR_BLK_NUM) return (MIR_type_t) (MIR_T_BLK + n);
   }
   if (strcmp (type_name, "rblk") == 0) return MIR_T_RBLK;
   return MIR_T_BOUND;
@@ -7617,7 +7647,7 @@ static void scan_init (MIR_context_t ctx) {
   insn_name_t in, el;
   size_t i;
 
-  if ((ctx->scan_ctx = MIR_malloc (ctx->alloc, sizeof (struct scan_ctx))) == NULL)
+  if ((ctx->scan_ctx = (struct scan_ctx *) MIR_malloc (ctx->alloc, sizeof (struct scan_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   VARR_CREATE (char, error_msg_buf, ctx->alloc, 0);
   VARR_CREATE (MIR_var_t, scan_vars, ctx->alloc, 0);
@@ -7628,8 +7658,8 @@ static void scan_init (MIR_context_t ctx) {
   HTAB_CREATE (insn_name_t, insn_name_tab, ctx->alloc, MIR_INSN_BOUND, insn_name_hash, insn_name_eq,
                NULL);
   for (i = 0; i < MIR_INSN_BOUND; i++) {
-    in.code = i;
-    in.name = MIR_insn_name (ctx, i);
+    in.code = (MIR_insn_code_t) i;
+    in.name = MIR_insn_name (ctx, (MIR_insn_code_t) i);
     HTAB_DO (insn_name_t, insn_name_tab, in, HTAB_INSERT, el);
   }
 }
@@ -7768,7 +7798,7 @@ static void hard_reg_name_init (MIR_context_t ctx) {
   hard_reg_desc_t desc, tab_desc;
   int res;
 
-  if ((ctx->hard_reg_ctx = MIR_malloc (ctx->alloc, sizeof (struct hard_reg_ctx))) == NULL)
+  if ((ctx->hard_reg_ctx = (struct hard_reg_ctx *) MIR_malloc (ctx->alloc, sizeof (struct hard_reg_ctx))) == NULL)
     MIR_get_error_func (ctx) (MIR_alloc_error, "Not enough memory for ctx");
   HTAB_CREATE (hard_reg_desc_t, hard_reg_desc_tab, ctx->alloc, 200, hard_reg_desc_hash,
                hard_reg_desc_eq, NULL);

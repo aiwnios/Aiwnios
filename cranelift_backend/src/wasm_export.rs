@@ -12,8 +12,10 @@ use cranelift_codegen::ir::{
     types,
 };
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CString, c_char, c_void};
-use std::rc::Rc;
+#[cfg(feature = "wasm-hcrt")]
+use std::ffi::CString;
+use std::ffi::{c_char, c_void};
+#[cfg(any(feature = "wasm-hcrt", target_family = "wasm"))]
 use std::sync::Mutex;
 
 const GUEST_ARGS: usize = 16;
@@ -203,7 +205,7 @@ struct Chunk {
     starts_with_setjmp: bool,
 }
 
-fn func_call_name<'a>(f: &'a Function, func_ref: cranelift_codegen::ir::FuncRef) -> Option<&'a str> {
+fn func_call_name(f: &Function, func_ref: cranelift_codegen::ir::FuncRef) -> Option<&str> {
     match &f.dfg.ext_funcs[func_ref].name {
         ExternalName::TestCase(tc) => std::str::from_utf8(tc.raw()).ok(),
         _ => None,
@@ -2377,9 +2379,7 @@ fn assemble_bundle_module(
     // Section 3: Functions (all type 1)
     let mut fns = Vec::new();
     unsigned(&mut fns, nfuncs);
-    for _ in 0..nfuncs {
-        fns.push(1);
-    }
+    fns.extend(std::iter::repeat_n(1, nfuncs as usize));
     section(&mut out, 3, &fns);
 
     // Section 13: Tag (0 defined tags — tag 0 is imported)
@@ -2459,14 +2459,15 @@ fn assemble_bundle_module(
 pub(super) unsafe fn compile_aot_bundle_func(
     f: &Function,
     isa: &dyn cranelift_codegen::isa::TargetIsa,
-    data: &[super::DataItem],
-    data_by_name: &hashbrown::HashMap<Rc<str>, usize>,
-    wasm_short_slots: &[(usize, *mut super::CCodeMisc)],
-    jmp_tables: &[(*mut super::CCodeMisc, Rc<str>, i64)],
+    be: &super::Backend,
     display_name: &str,
     aot_fun_name: *const c_char,
     res_sz: *mut i64,
 ) -> Result<*mut c_void> {
+    let data = &be.data;
+    let data_by_name = &be.data_by_name;
+    let wasm_short_slots = &be.wasm_short_slots;
+    let jmp_tables = &be.jmp_tables;
     // 1. Lay out and allocate all function data items in the stable WASM AOT arena.
     let mut offsets = Vec::with_capacity(data.len());
     let mut cur = 0usize;
@@ -2579,14 +2580,10 @@ pub(super) unsafe fn compile_aot_bundle_func(
 }
 
 #[cfg(not(feature = "wasm-hcrt"))]
-#[allow(clippy::too_many_arguments)]
 pub(super) unsafe fn compile_aot_bundle_func(
     _f: &Function,
     _isa: &dyn cranelift_codegen::isa::TargetIsa,
-    _data: &[super::DataItem],
-    _data_by_name: &hashbrown::HashMap<Rc<str>, usize>,
-    _wasm_short_slots: &[(usize, *mut super::CCodeMisc)],
-    _jmp_tables: &[(*mut super::CCodeMisc, Rc<str>, i64)],
+    _be: &super::Backend,
     _display_name: &str,
     _aot_fun_name: *const c_char,
     _res_sz: *mut i64,
@@ -2744,12 +2741,13 @@ pub unsafe extern "C" fn MIR_wasm_pending(len: *mut usize) -> *mut u8 {
 pub(super) unsafe fn compile_wasm_jit_func(
     f: &Function,
     isa: &dyn cranelift_codegen::isa::TargetIsa,
-    data: &[super::DataItem],
-    data_by_name: &hashbrown::HashMap<Rc<str>, usize>,
-    jmp_tables: &[(*mut super::CCodeMisc, Rc<str>, i64)],
+    be: &super::Backend,
     display_name: &str,
     res_sz: *mut i64,
 ) -> Result<*mut c_void> {
+    let data = &be.data;
+    let data_by_name = &be.data_by_name;
+    let jmp_tables = &be.jmp_tables;
     let mut offsets = Vec::with_capacity(data.len());
     let mut cur = 0usize;
     for d in data {
@@ -2853,5 +2851,315 @@ pub unsafe extern "C" fn AiwnWasmLastModuleLen() -> usize {
     #[cfg(not(target_family = "wasm"))]
     {
         0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::export;
+    use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+    use cranelift_codegen::ir::{
+        AbiParam, Function, InstBuilder, MemFlagsData, Signature, StackSlotData, StackSlotKind,
+        types,
+    };
+    use cranelift_codegen::isa::CallConv;
+    use cranelift_codegen::settings::{self, Configurable};
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+
+    fn test_isa() -> std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa> {
+        let mut fb = settings::builder();
+        fb.set("opt_level", "none").unwrap();
+        cranelift_codegen::isa::lookup_by_name("x86_64")
+            .unwrap()
+            .finish(settings::Flags::new(fb))
+            .unwrap()
+    }
+
+    #[test]
+    fn wasm_export_int_f64_control_flow_and_stack() {
+        let isa = test_isa();
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::F64));
+
+        let mut func = Function::with_name_signature(
+            cranelift_codegen::ir::UserFuncName::testcase("test_wasm_fn"),
+            sig,
+        );
+        let mut fbctx = FunctionBuilderContext::new();
+        {
+            let mut b = FunctionBuilder::new(&mut func, &mut fbctx);
+            let entry = b.create_block();
+            let then_b = b.create_block();
+            let else_b = b.create_block();
+            let merge = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.append_block_param(merge, types::I64);
+            b.switch_to_block(entry);
+            b.seal_block(entry);
+
+            let a = b.block_params(entry)[0];
+            let c = b.block_params(entry)[1];
+            let slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                8,
+                3,
+            ));
+            let addr = b.ins().stack_addr(types::I64, slot, 0);
+            b.ins().store(MemFlagsData::new(), a, addr, 0);
+            let loaded = b.ins().load(types::I64, MemFlagsData::new(), addr, 0);
+            let cond = b.ins().icmp(IntCC::SignedGreaterThan, loaded, c);
+            b.ins().brif(cond, then_b, &[], else_b, &[]);
+
+            b.switch_to_block(then_b);
+            b.seal_block(then_b);
+            let fa = b.ins().fcvt_from_sint(types::F64, loaded);
+            let fc = b.ins().fcvt_from_sint(types::F64, c);
+            let fsum = b.ins().fadd(fa, fc);
+            let _fcmp = b.ins().fcmp(FloatCC::GreaterThan, fsum, fa);
+            let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), fsum);
+            b.ins().jump(merge, &[bits.into()]);
+
+            b.switch_to_block(else_b);
+            b.seal_block(else_b);
+            let sum = b.ins().iadd(loaded, c);
+            b.ins().jump(merge, &[sum.into()]);
+
+            b.switch_to_block(merge);
+            b.seal_block(merge);
+            let res = b.block_params(merge)[0];
+            let fzero = b.ins().f64const(0.0);
+            b.ins().return_(&[res, fzero]);
+            b.finalize(isa.frontend_config());
+        }
+
+        let standalone = export(&func, &*isa, false).expect("standalone wasm export");
+        assert!(standalone.starts_with(b"\0asm\x01\x00\x00\x00"));
+        assert!(standalone.len() > 32);
+
+        let runtime = export(&func, &*isa, true).expect("runtime wasm export");
+        assert!(runtime.starts_with(b"\0asm\x01\x00\x00\x00"));
+        assert!(runtime.len() > 32);
+    }
+
+    #[test]
+    fn wasm_export_all_alu_bitwise_narrow_mem_f64_and_select() {
+        let isa = test_isa();
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::F64));
+
+        let mut func = Function::with_name_signature(
+            cranelift_codegen::ir::UserFuncName::testcase("test_alu"),
+            sig,
+        );
+        let mut fbctx = FunctionBuilderContext::new();
+        {
+            let mut b = FunctionBuilder::new(&mut func, &mut fbctx);
+            let entry = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.switch_to_block(entry);
+            b.seal_block(entry);
+
+            let a = b.block_params(entry)[0];
+            let c = b.block_params(entry)[1];
+            let one = b.ins().iconst(types::I64, 1);
+            let nonzero = b.ins().bor(c, one);
+
+            // Integer ALU, bitwise, shifts, div/rem, unary.
+            let mut acc = b.ins().iadd(a, c);
+            acc = b.ins().isub(acc, c);
+            acc = b.ins().imul(acc, nonzero);
+            acc = b.ins().sdiv(acc, nonzero);
+            acc = b.ins().udiv(acc, nonzero);
+            acc = b.ins().srem(acc, nonzero);
+            acc = b.ins().urem(acc, nonzero);
+            acc = b.ins().band(acc, a);
+            acc = b.ins().bor(acc, c);
+            acc = b.ins().bxor(acc, one);
+            acc = b.ins().bnot(acc);
+            acc = b.ins().ineg(acc);
+            acc = b.ins().ishl(acc, one);
+            acc = b.ins().ushr(acc, one);
+            acc = b.ins().sshr(acc, one);
+            acc = b.ins().clz(acc);
+            acc = b.ins().ctz(acc);
+            acc = b.ins().popcnt(acc);
+
+            // Narrow loads/stores + sextend/uextend/ireduce.
+            let slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                16,
+                3,
+            ));
+            let ptr = b.ins().stack_addr(types::I64, slot, 0);
+            let v8 = b.ins().ireduce(types::I8, acc);
+            let v16 = b.ins().ireduce(types::I16, acc);
+            let v32 = b.ins().ireduce(types::I32, acc);
+            b.ins().store(MemFlagsData::new(), v8, ptr, 0);
+            b.ins().store(MemFlagsData::new(), v16, ptr, 2);
+            b.ins().store(MemFlagsData::new(), v32, ptr, 4);
+            let l8s = b.ins().load(types::I8, MemFlagsData::new(), ptr, 0);
+            let l16u = b.ins().load(types::I16, MemFlagsData::new(), ptr, 2);
+            let l32s = b.ins().load(types::I32, MemFlagsData::new(), ptr, 4);
+            let e1 = b.ins().sextend(types::I64, l8s);
+            let e2 = b.ins().uextend(types::I64, l16u);
+            let e3 = b.ins().sextend(types::I64, l32s);
+            acc = b.ins().iadd(acc, e1);
+            acc = b.ins().iadd(acc, e2);
+            acc = b.ins().iadd(acc, e3);
+
+            // Comparisons + select.
+            let cmp_eq = b.ins().icmp(IntCC::Equal, a, c);
+            let cmp_ne = b.ins().icmp(IntCC::NotEqual, a, c);
+            let cmp_lt = b.ins().icmp(IntCC::SignedLessThan, a, c);
+            let cmp_le = b.ins().icmp(IntCC::SignedLessThanOrEqual, a, c);
+            let cmp_ge = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, a, c);
+            let cmp_ult = b.ins().icmp(IntCC::UnsignedLessThan, a, c);
+            let cmp_ule = b.ins().icmp(IntCC::UnsignedLessThanOrEqual, a, c);
+            let cmp_ugt = b.ins().icmp(IntCC::UnsignedGreaterThan, a, c);
+            let cmp_uge = b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, a, c);
+            let sel = b.ins().select(cmp_eq, acc, a);
+            let sel2 = b.ins().select(cmp_ne, sel, c);
+            let _ = (cmp_lt, cmp_le, cmp_ge, cmp_ult, cmp_ule, cmp_ugt, cmp_uge);
+
+            // F64 arithmetic, unary, comparisons, conversions.
+            let fa = b.ins().fcvt_from_sint(types::F64, a);
+            let fc = b.ins().fcvt_from_uint(types::F64, nonzero);
+            let mut f = b.ins().fsub(fa, fc);
+            f = b.ins().fmul(f, fc);
+            f = b.ins().fdiv(f, fc);
+            f = b.ins().fneg(f);
+            f = b.ins().fabs(f);
+            f = b.ins().sqrt(f);
+            let _feq = b.ins().fcmp(FloatCC::Equal, f, fa);
+            let _fne = b.ins().fcmp(FloatCC::NotEqual, f, fa);
+            let _flt = b.ins().fcmp(FloatCC::LessThan, f, fa);
+            let _fle = b.ins().fcmp(FloatCC::LessThanOrEqual, f, fa);
+            let _fge = b.ins().fcmp(FloatCC::GreaterThanOrEqual, f, fa);
+            let fi = b.ins().fcvt_to_sint_sat(types::I64, f);
+            let fu = b.ins().fcvt_to_uint_sat(types::I64, f);
+            let fsum = b.ins().iadd(fi, fu);
+            let out = b.ins().iadd(sel2, fsum);
+            b.ins().return_(&[out, f]);
+            b.finalize(isa.frontend_config());
+        }
+
+        let bytes = export(&func, &*isa, true).expect("alu wasm export");
+        assert!(bytes.starts_with(b"\0asm\x01\x00\x00\x00"));
+    }
+
+    #[test]
+    fn wasm_export_loop_and_br_table_and_calls() {
+        use cranelift_codegen::ir::{BlockCall, JumpTableData};
+        let isa = test_isa();
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::F64));
+
+        let mut func = Function::with_name_signature(
+            cranelift_codegen::ir::UserFuncName::testcase("test_cfg"),
+            sig.clone(),
+        );
+        let mut fbctx = FunctionBuilderContext::new();
+        {
+            let mut b = FunctionBuilder::new(&mut func, &mut fbctx);
+            let entry = b.create_block();
+            let loop_hdr = b.create_block();
+            let case0 = b.create_block();
+            let case1 = b.create_block();
+            let exit = b.create_block();
+            b.append_block_params_for_function_params(entry);
+            b.append_block_param(loop_hdr, types::I64);
+            b.append_block_param(exit, types::I64);
+
+            b.switch_to_block(entry);
+            b.seal_block(entry);
+            let n = b.block_params(entry)[0];
+            // Indirect call through function table + loop + br_table.
+            let mut callee_sig = Signature::new(CallConv::SystemV);
+            callee_sig.params.push(AbiParam::new(types::I64));
+            callee_sig.returns.push(AbiParam::new(types::I64));
+            let callee_sig_ref = b.import_signature(callee_sig);
+            let call_inst = b.ins().call_indirect(callee_sig_ref, n, &[n]);
+            let call_res = b.inst_results(call_inst)[0];
+            let init = b.ins().iadd(n, call_res);
+            b.ins().jump(loop_hdr, &[init.into()]);
+
+            b.switch_to_block(loop_hdr);
+            let i = b.block_params(loop_hdr)[0];
+            let idx = b.ins().ireduce(types::I32, i);
+            let def_call = BlockCall::new(exit, [i.into()], &mut b.func.dfg.value_lists);
+            let c0_call = BlockCall::new(case0, [], &mut b.func.dfg.value_lists);
+            let c1_call = BlockCall::new(case1, [], &mut b.func.dfg.value_lists);
+            let jt_data = JumpTableData::new(def_call, &[c0_call, c1_call]);
+            let jt = b.create_jump_table(jt_data);
+            b.ins().br_table(idx, jt);
+
+            b.switch_to_block(case0);
+            b.seal_block(case0);
+            let next0 = b.ins().iadd_imm_s(i, 1);
+            b.ins().jump(loop_hdr, &[next0.into()]);
+
+            b.switch_to_block(case1);
+            b.seal_block(case1);
+            let next1 = b.ins().iadd_imm_s(i, 2);
+            b.ins().jump(exit, &[next1.into()]);
+
+            b.seal_block(loop_hdr);
+            b.switch_to_block(exit);
+            b.seal_block(exit);
+            let res = b.block_params(exit)[0];
+            let fzero = b.ins().f64const(0.0);
+            b.ins().return_(&[res, fzero]);
+            b.finalize(isa.frontend_config());
+        }
+
+        let bytes = export(&func, &*isa, true).expect("cfg wasm export");
+        assert!(bytes.starts_with(b"\0asm\x01\x00\x00\x00"));
+    }
+
+    #[cfg(feature = "wasm-hcrt")]
+    #[test]
+    fn wasm_bundle_assemble_module() {
+        let bodies = vec![vec![0x00, 0x42, 0x2a, 0x0b]]; // 0 locals, i64.const 42, end
+        let names = vec!["TestFn".to_string()];
+        let data = b"hello\0";
+        let module = super::assemble_bundle_module(&bodies, &names, 0x200000, data);
+        assert!(module.starts_with(b"\0asm\x01\x00\x00\x00"));
+        assert!(module.len() > 64);
+
+        unsafe {
+            super::CL_AotBundleBegin();
+            super::CL_AotSlotReset();
+            assert_eq!(super::CL_AotFuncCount(), 0);
+            assert_eq!(super::CL_AotSlotCount(), 0);
+            assert!(super::CL_AotSlotAddress(0).is_null());
+            assert_eq!(super::CL_AotFuncIndex(0), 0);
+
+            super::CL_AotFuncAdd(c"Foo".as_ptr(), 1048576);
+            super::CL_AotFuncAdd(c"Foo".as_ptr(), 1048577); // update existing
+            assert_eq!(super::CL_AotFuncCount(), 1);
+            assert_eq!(super::CL_AotFuncIndex(0), 1048577);
+            assert_eq!(
+                std::ffi::CStr::from_ptr(super::CL_AotFuncName(0))
+                    .to_str()
+                    .unwrap(),
+                "Foo"
+            );
+
+            let mut len = 0usize;
+            let mut nfuncs = -1i32;
+            let ptr = super::CL_AotBundleFinish(&mut len, &mut nfuncs);
+            assert!(!ptr.is_null());
+            assert!(len >= 8);
+            assert_eq!(nfuncs, 0);
+            super::CL_AotBundleBegin(); // reset state
+        }
     }
 }

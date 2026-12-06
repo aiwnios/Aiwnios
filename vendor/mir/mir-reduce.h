@@ -289,7 +289,7 @@ static void _reduce_reset_next (struct reduce_data *data) {
 
 static inline struct reduce_data *reduce_encode_start (MIR_alloc_t alloc, reduce_writer_t writer,
                                                        void *aux_data) {
-  struct reduce_data *data = MIR_malloc (alloc, sizeof (struct reduce_data));
+  struct reduce_data *data = (struct reduce_data *) MIR_malloc (alloc, sizeof (struct reduce_data));
   char prefix[] = _REDUCE_DATA_PREFIX;
   size_t prefix_size = strlen (prefix);
 
@@ -347,7 +347,7 @@ static inline int reduce_encode_finish (MIR_alloc_t alloc, struct reduce_data *d
 
 static inline struct reduce_data *reduce_decode_start (MIR_alloc_t alloc, reduce_reader_t reader,
                                                        void *aux_data) {
-  struct reduce_data *data = MIR_malloc (alloc, sizeof (struct reduce_data));
+  struct reduce_data *data = (struct reduce_data *) MIR_malloc (alloc, sizeof (struct reduce_data));
   struct _reduce_decode_data *decode_data = &data->u.decode;
   char prefix[] = _REDUCE_DATA_PREFIX, str[sizeof (prefix)];
   size_t prefix_size = strlen (prefix);

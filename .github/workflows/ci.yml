@@ -1,0 +1,756 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, wasm-impl]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 512M
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux-x86_64:
+    name: Linux x86_64 (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [gnu, clang]
+        backend: [MIR, CRANELIFT]
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 512M
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        id: deps
+        run: |
+          sudo apt-get update
+          pkgs="build-essential cmake libsdl2-dev libnuma-dev sccache python3 xvfb xauth imagemagick"
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            pkgs="$pkgs clang mold lld"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Verify Clang can link with mold
+        if: matrix.toolchain == 'clang'
+        run: |
+          mold --version
+          printf 'int main(void) { return 0; }\n' | clang -x c - -fuse-ld=mold -o "$RUNNER_TEMP/aiwn-mold-probe"
+          readelf -p .comment "$RUNNER_TEMP/aiwn-mold-probe" | grep -i mold
+
+      - name: Setup Node.js
+        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Restore Linux sccache
+        id: sccache_store
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: sccache-linux-x64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'c/**', 'CMakeLists.txt', 'cmake/toolchains/**', 'vendor/**', 'cranelift_backend/src/**') }}
+          restore-keys: |
+            sccache-linux-x64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            sccache-linux-x64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Restore Linux Cargo build cache
+        id: cargo_cache
+        if: matrix.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-ci-v2-linux-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            cargo-ci-v2-linux-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-ci-v2-linux-x64-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Build, bootstrap & test native Linux x86_64
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        run: |
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            export CC=clang CXX=clang++
+          else
+            export CC=gcc CXX=g++
+          fi
+          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+            export RUSTC_WRAPPER=sccache
+            export CARGO_INCREMENTAL=0
+          fi
+          ./scripts/test-native.sh \
+            --backend "${{ matrix.backend }}" \
+            --build-dir "build-x64-${{ matrix.toolchain }}-${{ matrix.backend }}" \
+            --talons --workloads
+
+      - name: Run Cranelift Rust unit tests
+        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
+        working-directory: cranelift_backend
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        run: cargo test --lib
+
+      - name: Verify Cranelift standalone WASM export
+        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
+        run: python3 tests/workload/check_cranelift_wasm_export.py build-x64-gnu-CRANELIFT
+
+      - name: Verify Cranelift is rejected only on OpenBSD/NetBSD W^X
+        if: matrix.toolchain == 'gnu' && matrix.backend == 'MIR'
+        run: |
+          for os in OPENBSD NETBSD; do
+            if cmake -S . -B "build-check-$os" -DAIWN_OS="$os" -DAIWN_BACKEND=CRANELIFT >/dev/null 2>&1; then
+              echo "ERROR: CMake unexpectedly allowed CRANELIFT on $os" >&2
+              exit 1
+            fi
+            rm -rf "build-check-$os"
+          done
+          echo "Verified CRANELIFT rejection on OpenBSD and NetBSD"
+
+      - name: Report Linux sccache statistics
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        continue-on-error: true
+        run: sccache --show-stats
+
+      - name: Save Linux sccache
+        if: ${{ !cancelled() && steps.sccache_store.outcome == 'success' && steps.sccache_store.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.sccache_store.outputs.cache-primary-key }}
+
+      - name: Save Cargo build cache
+        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+
+  linux-arm64:
+    name: Linux AArch64 native (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [gnu, clang]
+        backend: [MIR, CRANELIFT]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native AArch64 build dependencies
+        run: |
+          sudo apt-get update
+          pkgs="build-essential cmake libsdl2-dev ccache python3 xvfb xauth imagemagick"
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            pkgs="$pkgs clang mold lld"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Verify Clang can link with mold
+        if: matrix.toolchain == 'clang'
+        run: |
+          mold --version
+          printf 'int main(void) { return 0; }\n' | clang -x c - -fuse-ld=mold -o "$RUNNER_TEMP/aiwn-mold-probe"
+          readelf -p .comment "$RUNNER_TEMP/aiwn-mold-probe" | grep -i mold
+
+      - name: Restore Linux compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ccache-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            ccache-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Restore Linux Cargo build cache
+        id: cargo_cache
+        if: matrix.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            cargo-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Build, bootstrap & test native AArch64
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+        run: |
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            export CC=clang CXX=clang++
+          else
+            export CC=gcc CXX=g++
+          fi
+          ./scripts/test-native.sh \
+            --backend "${{ matrix.backend }}" \
+            --build-dir "build-arm64-${{ matrix.toolchain }}-${{ matrix.backend }}" \
+            --talons --workloads
+
+      - name: Run Cranelift Rust unit tests (native AArch64)
+        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
+        working-directory: cranelift_backend
+        run: cargo test --lib
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Save Cargo build cache
+        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+
+  linux-riscv64:
+    name: Linux RISC-V 64 (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [gnu, clang]
+        backend: [MIR, CRANELIFT]
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 512M
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install RISC-V cross-toolchain & qemu-user
+        id: deps
+        run: |
+          sudo apt-get update
+          pkgs="cmake gcc-riscv64-linux-gnu g++-riscv64-linux-gnu qemu-user sccache curl python3"
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            pkgs="$pkgs clang mold lld"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Install Rust riscv64 target
+        if: matrix.backend == 'CRANELIFT'
+        run: rustup target add riscv64gc-unknown-linux-gnu
+
+      - name: Restore RISC-V sccache
+        id: sccache_store
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: sccache-linux-rv64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'c/**', 'CMakeLists.txt', 'cmake/toolchains/**', 'vendor/**', 'cranelift_backend/src/**') }}
+          restore-keys: |
+            sccache-linux-rv64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            sccache-linux-rv64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Restore Cargo build cache
+        id: cargo_cache
+        if: matrix.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-ci-v2-linux-rv64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            cargo-ci-v2-linux-rv64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-ci-v2-linux-rv64-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Cache cross-built SDL2 for riscv64
+        id: sdl2-rv64
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sdl2-riscv64
+          key: sdl2-2.30.11-riscv64-linux-gnu
+
+      - name: Build SDL2 for riscv64
+        if: steps.sdl2-rv64.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-2.30.11.tar.gz | tar -xz -C /tmp
+          cmake -S /tmp/SDL2-2.30.11 -B /tmp/sdl2-rv64-build \
+            -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=riscv64 \
+            -DCMAKE_C_COMPILER=riscv64-linux-gnu-gcc \
+            -DCMAKE_INSTALL_PREFIX=/tmp/sdl2-riscv64 \
+            -DSDL_SHARED=OFF -DSDL_STATIC=ON -DSDL_TEST=OFF \
+            -DSDL_ALSA=OFF -DSDL_PULSEAUDIO=OFF -DSDL_PIPEWIRE=OFF \
+            -DSDL_X11=OFF -DSDL_WAYLAND=OFF -DSDL_KMSDRM=OFF \
+            -DSDL_OPENGL=OFF -DSDL_OPENGLES=OFF -DSDL_VULKAN=OFF
+          cmake --build /tmp/sdl2-rv64-build --parallel "$(nproc)"
+          cmake --install /tmp/sdl2-rv64-build
+
+      - name: Cross-build & run RISC-V 64 test suite under qemu-riscv64
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: sccache
+          CMAKE_CXX_COMPILER_LAUNCHER: sccache
+          SDL2_DIR: /tmp/sdl2-riscv64/lib/cmake/SDL2
+          QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
+          AIWN_LTO: OFF
+        run: |
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            export AIWN_CLANG=ON
+          fi
+          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+            export RUSTC_WRAPPER=sccache
+            export CARGO_INCREMENTAL=0
+          fi
+          AIWN_BUILD_JOBS="$(nproc)" \
+            ./scripts/test-riscv64.sh \
+              --backend "${{ matrix.backend }}" \
+              --build-dir "build-riscv64-${{ matrix.toolchain }}-${{ matrix.backend }}" \
+              --talons
+
+      - name: Report RISC-V sccache statistics
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        continue-on-error: true
+        run: sccache --show-stats
+
+      - name: Save RISC-V sccache
+        if: ${{ !cancelled() && steps.sccache_store.outcome == 'success' && steps.sccache_store.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ steps.sccache_store.outputs.cache-primary-key }}
+
+      - name: Save Cargo build cache
+        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+
+  windows-x86_64-mingw:
+    name: Windows x86_64 MinGW (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [gnu, clang]
+        backend: [MIR, CRANELIFT]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 toolchain & Wine
+        run: |
+          sudo apt-get update
+          pkgs="cmake gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine wine64 ccache curl"
+          if [ "${{ matrix.toolchain }}" = "clang" ]; then
+            pkgs="$pkgs clang lld"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Install Rust windows-gnu target
+        if: matrix.backend == 'CRANELIFT'
+        run: rustup target add x86_64-pc-windows-gnu
+
+      - name: Restore Windows Cargo build cache
+        id: cargo_cache
+        if: matrix.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            cargo-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Cache MinGW SDL2
+        id: sdl2-mingw
+        uses: actions/cache@v4
+        with:
+          path: /tmp/sdl2-mingw
+          key: sdl2-devel-2.30.11-mingw
+
+      - name: Download official MinGW SDL2
+        if: steps.sdl2-mingw.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p /tmp/sdl2-mingw
+          curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-mingw.tar.gz \
+            | tar -xz -C /tmp/sdl2-mingw --strip-components=1
+
+      - name: Restore Windows compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ccache-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            ccache-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-
+
+      - name: Cross-build & test aiwnios.exe under Wine
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          WINEDEBUG: -all
+        run: ./scripts/ci-windows.sh "${{ matrix.toolchain }}" "${{ matrix.backend }}"
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Save Cargo build cache
+        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+
+  macos-arm64:
+    name: macOS Apple Silicon (${{ matrix.backend }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [MIR, CRANELIFT]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2, ccache & coreutils
+        run: brew install sdl2 ccache coreutils
+
+      - name: Restore macOS compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ci-v2-macos-${{ runner.arch }}-${{ matrix.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ccache-ci-v2-macos-${{ runner.arch }}-${{ matrix.backend }}-
+            ccache-ci-v2-macos-${{ runner.arch }}-
+
+      - name: Restore macOS Cargo build cache
+        id: cargo_cache
+        if: matrix.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-ci-v2-macos-${{ runner.arch }}-
+
+      - name: Build, bootstrap & test Apple Silicon
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          AIWN_CMAKE_ARGS: "-DCMAKE_OSX_ARCHITECTURES=arm64"
+          AIWN_BOOTSTRAP_BACKTRACE: "1"
+        run: ./scripts/test-native.sh --backend "${{ matrix.backend }}" --talons
+
+      - name: Run Cranelift Rust unit tests (macOS Apple Silicon)
+        if: matrix.backend == 'CRANELIFT'
+        working-directory: cranelift_backend
+        run: cargo test --lib
+
+      - name: Save compiler cache
+        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
+
+      - name: Save Cargo build cache
+        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+
+      - name: Collect macOS bootstrap diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-bootstrap-diagnostics-${{ matrix.backend }}
+          path: |
+            build-native/bootstrap.log
+            build-native-cranelift/bootstrap.log
+            build-native/bootstrap-lldb.log
+            build-native-cranelift/bootstrap-lldb.log
+            ~/Library/Logs/DiagnosticReports/aiwnios*.ips
+          if-no-files-found: ignore
+          retention-days: 7
+
+  freebsd-x86_64:
+    name: FreeBSD x86_64 (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [MIR, CRANELIFT]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, bootstrap & test on FreeBSD x86_64
+        id: freebsd
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          mem: 4096
+          copyback: false
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y cmake sdl2 python3 bash curl && pkg clean -ay
+          run: |
+            export PATH="$HOME/.cargo/bin:$PATH" CC=clang CXX=clang++
+            if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+              pkg install -y rustup-init
+              rustup-init -y --default-toolchain none
+              rustup show
+            fi
+            bash ./scripts/test-native.sh --backend "${{ matrix.backend }}" --talons
+            if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+              (cd cranelift_backend && cargo test --lib)
+            fi
+
+      - name: Report prepared FreeBSD image cache hit
+        if: ${{ !cancelled() }}
+        env:
+          FREEBSD_CACHE_HIT: ${{ steps.freebsd.outputs.cache-after-prepare-hit }}
+        run: |
+          printf 'Prepared FreeBSD image cache hit: %s\n' "${FREEBSD_CACHE_HIT:-unavailable}"
+
+  wasm64:
+    name: WebAssembly wasm64 (${{ matrix.backend }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [MIR, CRANELIFT]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libsdl2-dev libnuma-dev python3
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Check disk headroom before Emscripten setup
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          df -i "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+
+      - name: Setup Emscripten 7.0.1
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "7.0.1"
+          actions-cache-folder: emsdk-cache
+
+      - name: Ensure rust-src for wasm64 build-std
+        if: matrix.backend == 'CRANELIFT'
+        run: rustup component add rust-src
+
+      - name: Set Emscripten sysroot cache directory
+        run: echo "EM_CACHE=$RUNNER_TEMP/aiwnios-em-cache" >> "$GITHUB_ENV"
+
+      - name: Restore Emscripten sysroot cache
+        id: em_sysroot
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/aiwnios-em-cache
+          key: emsysroot-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('CMakeLists.txt', 'c/CMakeLists.txt', 'wasm/build.sh') }}
+
+      - name: Restore Cranelift WASM Cargo build cache
+        id: wasm_cargo
+        if: matrix.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            build-wasm-CRANELIFT/hcrt/c/cranelift-target/
+            build-wasm-CRANELIFT/runtime/c/cranelift-target/
+          key: wasm64-cargo-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('rust-toolchain.toml', 'CMakeLists.txt', 'c/CMakeLists.txt', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml', 'cranelift_backend/.cargo/config.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: wasm64-cargo-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('rust-toolchain.toml', 'CMakeLists.txt', 'c/CMakeLists.txt', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml', 'cranelift_backend/.cargo/config.toml') }}-
+
+      - name: Build WASM site (${{ matrix.backend }})
+        id: wasm_build
+        env:
+          AIWN_BACKEND: ${{ matrix.backend }}
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        run: ./scripts/build-wasm.sh "build-wasm-${{ matrix.backend }}"
+
+      - name: Save Emscripten sysroot cache
+        if: ${{ !cancelled() && steps.em_sysroot.outcome == 'success' && steps.em_sysroot.outputs.cache-hit != 'true' && steps.wasm_build.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/aiwnios-em-cache
+          key: ${{ steps.em_sysroot.outputs.cache-primary-key }}
+
+      - name: Save Cranelift WASM Cargo build cache
+        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.wasm_cargo.outcome == 'success' && steps.wasm_cargo.outputs.cache-hit != 'true' && steps.wasm_build.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            build-wasm-CRANELIFT/hcrt/c/cranelift-target/
+            build-wasm-CRANELIFT/runtime/c/cranelift-target/
+          key: ${{ steps.wasm_cargo.outputs.cache-primary-key }}
+
+      - name: Run full headless Node.js WASM test suite (${{ matrix.backend }})
+        run: |
+          AIWN_WASM_SITE="$PWD/build-wasm-${{ matrix.backend }}/site" ./scripts/test-wasm.sh
+          AIWN_WASM_SITE="$PWD/build-wasm-${{ matrix.backend }}/site" ./scripts/test-wasm.sh jit-dispatch workloads
+
+      - name: Run real browser WASM tests (Chromium & Firefox)
+        if: matrix.backend == 'MIR'
+        run: |
+          python3 -m venv .venv-browser
+          .venv-browser/bin/pip install --quiet pillow playwright
+          .venv-browser/bin/playwright install --with-deps chromium firefox
+          ./scripts/serve-wasm.sh 8114 "$PWD/build-wasm-${{ matrix.backend }}/site" >/tmp/wasm-srv.log 2>&1 &
+          SRV_PID=$!
+          trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8114/wasm/run.html >/dev/null 2>&1; then break; fi
+            sleep 0.5
+          done
+          .venv-browser/bin/python tests/workload/run_browser.py \
+            --url http://127.0.0.1:8114/wasm/run.html \
+            --browser chromium --case boot --case standard --case recolored --case varoom --case disk \
+            --out /tmp/browser-ci-chromium
+          .venv-browser/bin/python tests/workload/run_browser.py \
+            --url http://127.0.0.1:8114/wasm/run.html \
+            --browser firefox --timeout 60000 --case boot --case standard --case recolored --case varoom \
+            --out /tmp/browser-ci-firefox
+
+      - name: Upload WASM site artifact
+        if: matrix.backend == 'MIR' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        uses: actions/upload-artifact@v4
+        with:
+          name: aiwnios-wasm-mir
+          path: build-wasm-MIR/site
+
+  static-analysis:
+    name: Static Analysis (clang-tidy, Clippy, Miri)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake libsdl2-dev libnuma-dev clang-tidy
+
+      - name: Install clippy & miri components
+        run: rustup component add clippy miri rust-src
+
+      - name: Restore Cargo registry & Miri sysroot
+        id: cargo_cache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-lint-v2-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**') }}
+          restore-keys: |
+            cargo-lint-v2-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-lint-v2-
+
+      - name: Run bug-finding static analyzers (non-blocking)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
+        run: ./scripts/lint.sh --all --miri --github
+
+      - name: Save Cargo registry & Miri sysroot
+        if: ${{ !cancelled() && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}

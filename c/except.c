@@ -5,6 +5,7 @@
 #include "aiwn_multic.h"
 #include "aiwn_que.h"
 #include <setjmp.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 // See AIWNIOS_enter_try t in except_*.s
@@ -45,5 +46,6 @@ void AIWNIOS_throw(uint64_t c) {
     exp = HashFind("throw", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
   if (exp && exp->val)
     FFI_CALL_TOS_1(exp->val, c);
-  __builtin_unreachable();
+  fprintf(stderr, "AIWNIOS_throw(%.8s) with no throw handler\n", (char *)&c);
+  abort();
 }

@@ -182,7 +182,8 @@ typedef enum {
      INVALID_INSN so that insn_descs[] / MIR_INSN_BOUND stay consistent. */
   INSN_EL (AIWN_RAW_BYTES),  /* no operands; blob id in insn->aiwn_imm0 */
   INSN_EL (AIWN_SEG_LOAD),   /* dest var, INT (0=FS,1=GS), INT (disp32) */
-  INSN_EL (AIWN_BITCAST),    /* dest var, src var; direction inferred from var types */
+  INSN_EL (AIWN_I2D_BITS),
+  INSN_EL (AIWN_D2I_BITS),    /* dest var, src var; direction inferred from var types */
   /* dest var, addr var, bit/val var, INT (op | lock<<8 / width<<8) */
   INSN_EL (AIWN_ATOMIC_BIT),
   INSN_EL (AIWN_ATOMIC_RMW),
@@ -246,7 +247,8 @@ typedef enum {
 #define MIR_WASM_YIELD_RESULT INT64_C(0x5949454c44) /* "YIELD" */
 #define MIR_WASM_LONGJMP_RESULT INT64_C(0x4c4f4e474a4d50) /* "LONGJMP" */
 static inline int aiwn_custom_insn_p (MIR_insn_code_t code) {
-  return code >= MIR_AIWN_INSN_FIRST && code <= MIR_AIWN_INSN_LAST && code != MIR_AIWN_BITCAST;
+  return code >= MIR_AIWN_INSN_FIRST && code <= MIR_AIWN_INSN_LAST
+         && code != MIR_AIWN_I2D_BITS && code != MIR_AIWN_D2I_BITS;
 }
 /* AIWN: the wider set that optimizers must treat as opaque: custom emitters
    plus bitcast (whose destination register class is not visible to GVN/CSE). */
@@ -798,7 +800,8 @@ extern MIR_insn_t MIR_aiwn_raw_bytes (MIR_context_t ctx, uint64_t id);
    `token` is opaque to MIR; the embedder finalizes each reported disp32. */
 extern MIR_insn_t MIR_aiwn_blob_ref (MIR_context_t ctx, MIR_op_t dst, uint64_t token);
 extern MIR_insn_t MIR_aiwn_seg_load (MIR_context_t ctx, MIR_op_t dst, int is_gs, int64_t off);
-extern MIR_insn_t MIR_aiwn_bitcast (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src);
+extern MIR_insn_t MIR_aiwn_i2d_bits (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src);
+extern MIR_insn_t MIR_aiwn_d2i_bits (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src);
 extern MIR_insn_t MIR_aiwn_dneg (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src);
 extern MIR_insn_t MIR_aiwn_dsqrt (MIR_context_t ctx, MIR_op_t dst, MIR_op_t src);
 extern MIR_insn_t MIR_aiwn_set_xmm0 (MIR_context_t ctx, MIR_op_t src);

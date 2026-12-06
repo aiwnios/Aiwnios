@@ -229,10 +229,34 @@ def editor(proc, drive, folder, seconds):
     return {"saved_bytes": len(EDITOR_AFTER), "first_line_repainted": True}
 
 
+def varoom(proc, drive, folder, seconds):
+    def rendered():
+        rgb = capture()
+        if rgb is None:
+            return None
+        colors = len({rgb[i:i+3] for i in range(0, len(rgb), 21)})
+        return (rgb, colors) if colors >= 8 else None
+
+    first, colors = await_value(proc, seconds, "Varoom first frame", rendered)
+    save_ppm(folder/"varoom-before.ppm", first)
+
+    def animated():
+        rgb = capture()
+        if rgb is None:
+            return None
+        diff = sum(1 for i in range(0, len(first), 21) if rgb[i:i+3] != first[i:i+3])
+        return (rgb, diff) if diff >= 100 else None
+
+    second, diff = await_value(proc, seconds, "Varoom animated frame", animated)
+    save_ppm(folder/"varoom.ppm", second)
+    (drive/"VaroomDone").touch()
+    return {**summarize(second), "unique_colors": colors, "changed_samples": diff}
+
+
 EDITOR_BEFORE = b"First line of the editor fixture\nSecond line has different text\nThird line survives saving\n"
 # A DolDoc save persists the cursor after the newly typed Z.
 EDITOR_AFTER = b"Z\x05" + EDITOR_BEFORE
-TESTS = {"raster": raster, "collision": collision, "editor": editor, "sprite": sprite, "utilities": None}
+TESTS = {"raster": raster, "collision": collision, "editor": editor, "sprite": sprite, "varoom": varoom, "utilities": None}
 
 
 def run(args, folder, name):
@@ -242,7 +266,8 @@ def run(args, folder, name):
         drive = Path(temp)
         stage_drive(drive, args.boot, args.assets)
         source = (HERE / (name + ".HC")).read_bytes()
-        game_file = {"collision": "Collision.HC", "sprite": "ElephantWalk.HC"}.get(name)
+        game_file = {"collision": "Collision.HC", "sprite": "ElephantWalk.HC",
+                     "varoom": "Varoom.HC"}.get(name)
         if game_file:
             folder_path = Path("Demo/Games") / game_file
             (drive / folder_path.parent).mkdir(parents=True)
@@ -268,7 +293,8 @@ def run(args, folder, name):
             if proc.wait(timeout=args.timeout):
                 raise RuntimeError(f"guest exited {proc.returncode}")
             marker = {"utilities": "UtilitiesPassed", "collision": "CollisionReturned",
-                      "editor": "EditorReturned", "sprite": "SpriteReturned"}.get(name)
+                      "editor": "EditorReturned", "sprite": "SpriteReturned",
+                      "varoom": "VaroomReturned"}.get(name)
             if marker and not (drive/marker).is_file():
                 raise RuntimeError(f"missing guest marker: {marker}")
             return {"case": name, "status": "pass", **result}
@@ -298,12 +324,13 @@ def main():
         if not (shutil.which("import") or shutil.which("magick")):
             parser.error("GUI cases require ImageMagick")
         if not args.xvfb_ready:
-            if not (shutil.which("xvfb-run") and shutil.which("xauth")):
-                parser.error("GUI cases require Xvfb and xauth")
-            return sp.call(["xvfb-run", "-a", "-n", "120",
-                            "-s", "-screen 0 640x480x24 -noreset -extension GLX",
-                            sys.executable, "-B", str(HERE/"run.py"),
-                            "--xvfb-ready", *sys.argv[1:]])
+            if shutil.which("xvfb-run") and shutil.which("xauth"):
+                return sp.call(["xvfb-run", "-a", "-n", "120",
+                                "-s", "-screen 0 640x480x24 -noreset -extension GLX",
+                                sys.executable, "-B", str(HERE/"run.py"),
+                                "--xvfb-ready", *sys.argv[1:]])
+            if not os.getenv("DISPLAY"):
+                parser.error("GUI cases require Xvfb and xauth (or an active DISPLAY)")
         if not os.getenv("DISPLAY"):
             parser.error("missing Xvfb DISPLAY")
     args.out.mkdir(parents=True, exist_ok=True)

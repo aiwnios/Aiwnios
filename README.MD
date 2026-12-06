@@ -1,18 +1,23 @@
 
 # Welcome to Aiwnios
 
-Aiwnios is a HolyC compiler and runtime. This branch uses MIR by default
-and retains Cranelift for supported native builds.
+Aiwnios is a HolyC compiler and runtime. This branch uses **MIR** by default
+and supports **Cranelift** (`-DAIWN_BACKEND=CRANELIFT`) across all native and
+WebAssembly targets (except OpenBSD/NetBSD W^X, which require MIR's dual RX/RW
+mapping).
 
 ## Support on this branch
 
-| Architecture | Target | Status |
-|--|--|--|
-| x86_64 | Linux, Windows, FreeBSD | Build targets; Linux and Win64 native regressions verified (Win64 under Wine) |
-| aarch64 | Linux, FreeBSD | Build targets; Linux headless Talons verified under qemu-user |
-| aarch64 | macOS (Apple Silicon) | MIR build cross-linked; native bootstrap and runtime not yet verified |
-| riscv64 | Linux | MIR and Cranelift (RV64GC / LP64D), both verified under qemu-user |
-| wasm64 | Web browser | MIR WebAssembly build |
+| Architecture | Target | Backends | CI Verification |
+|--|--|--|--|
+| x86_64 | Linux (GCC & Clang + mold/lld LTO) | MIR, Cranelift | Bootstrap (`-db`), JIT arithmetic, multicore (`t_mp_threads.HC`), Rust unit tests |
+| x86_64 | Windows (MinGW-w64) | MIR, Cranelift | Cross-build + Wine bootstrap (`-db`), JIT arithmetic, multicore |
+| x86_64 | FreeBSD | MIR, Cranelift | Native VM bootstrap (`-db`), JIT arithmetic, multicore, Rust unit tests |
+| aarch64 | Linux | MIR, Cranelift | Native arm64 bootstrap (`-db`), JIT arithmetic, multicore, Rust unit tests |
+| aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `macos-15` bootstrap (`-db`), JIT arithmetic, multicore, Rust unit tests |
+| riscv64 | Linux (RV64GC / LP64D) | MIR, Cranelift | Cross-build + `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore (`scripts/test-riscv64.sh`) |
+| wasm64 | WebAssembly (Browser & Node.js) | MIR, Cranelift | Full 12-case headless Node.js suite + `jit-dispatch` + pixel `workloads` |
+| x86_64 | OpenBSD, NetBSD (W^X) | MIR only | Dual RX/RW mapping (`AIWN_BACKEND=CRANELIFT` rejected at configure time) |
 
 ## Screenshot
 <div align="center">
@@ -240,27 +245,20 @@ CopyTree("Src","Root/Src");
 AiwniosPack("a2.exe","Beep;\n","Root");
 ```
 
-# Future
+## Internals & Developer Manual
 
-I plan on adding something lit like an arm assembler from HolyC.
+Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`, `c/optpass.c`) and the self-hosted compiler (`Src/AIWNIOS_CodeGen.HC`) into a unified flat IR (`c/cir.h` / `CLFlatNode`), then compiles through `OptPassFinal()` → `CL_Compile()` into either:
 
-## Internals
+- **MIR** (`c/backend.c`, `c/backend/*.inc`, `vendor/mir/` — strict C++17 with the Abseil aegraph mid-end), or
+- **Cranelift** (`cranelift_backend/src/lib.rs`, `wasm_export.rs`).
 
-In aiwnios,the secret sauce is in mainly in `*_backend.c`. There you will find the compiler.
-I have gutted out the TempleOS expression parsing code and replaced it with calls to `__HC_ICAdd_XXXXX`
- which will be used in `*_backend.c`. There is a super assembler in `*_asm.c` 
- which you can use. Look at `ffi.c` to see how its used.
-
-**THIS COMPILER USES REVERSE POLISH NOTATION**. And statements are reversed too so
-the last statement is at `head->base.next` and the first one ends at `head->base.last`.
-Email *nrootconauto@gmail.com* for more info(I hear my code is unreadable so I will stop
-explaining here). 
+See **[DEVMAN.md](DEVMAN.md)** for the complete compiler/runtime internals and guide to adding new `IC_*` opcodes, and **[docs/INDEX.md](docs/INDEX.md)** for build scripts, architecture notes, and benchmarks.
 
 ## Sockets
 
 Aiwnios comes with a sockets API.
 
-Here is a simple server for you to play with until Nroot documents the Sockets API
+Here is a simple server for you to play with:
 ```c
 U0 Main () {
   U8 buf[STR_LEN];
@@ -290,134 +288,14 @@ U0 Main () {
 Main;
 ```
 
-## Extending Aiwnios
-### Make an IC_intern
-```c
-_intern IC_SQR F64 Sqr(F64);
-``` 
-### Add IR_code in aiwn_lexparser.h/parser.c
-`aiwn_lexparser.h`
-```c
-enum {
-/*Insert new IR code here */
-IC_GOTO,
-//...
-};
-//Later
-HC_IC_BINDINGH(HC_ICAdd_Sqr)
-```
-
-`parser.c`
-```c
-//Add this
-HC_IC_BINDING(HC_ICAdd_Sqr, IC_SQR);
-```
-### Add entires for the IR code in frontend and backend
-
-  Add entires in these functions
-`parser.c`
-```c
-CRPN *ICFwd(CRPN *rpn) {
-   //...
-   case IC_SQR:
-	goto unop;
-   //...
-}
-CRPN *ParserDumpIR(CRPN *rpn, int64_t indent) {
-	//...
-	case IC_SQR:
-	printf("`2");
-	//...
-}
-int64_t DolDocDumpIR(char *to, int64_t len, CRPN *rpn) ;
-int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CRPN *rpn) {
-	//...
-	case IC_SQR:
-    AssignRawTypeToNode(ccmp, rpn->base.next);
-    //Is a F64,use HashFind
-    rpn->ic_class = HashFind("F64", Fs->hash_table, HTT_CLASS, 1);
-    return rpn->raw_type = rpn->ic_class->raw_type;
-    break;
-	//...
-}
-```
-
-`x86_64_backend.c`
-```c
-static int64_t SpillsTmpRegs(CRPN *rpn) {
-	//...
-	case IC_POS:
-	case IC_SQR:
-	//....
-}
-static int64_t PushTmpDepthFirst(CCmpCtrl *cctrl, CRPN *r, int64_t spilled) {
-	//...
-	  case IC_SQR:
-    goto unop;
-
-	//...
-}
-static void SetKeepTmps(CRPN *rpn) {
-	//...
-	case IC_POS:
-	case IC_SQR: //Is a unop
-	//... 
-}
-static int64_t __OptPassFinal(...) {
-	case IC_SQR:
-	next = ICArgN(rpn, 0);
-    code_off = __OptPassFinal(cctrl, next, bin, code_off);
-    code_off=PutICArgIntoReg(cctrl,&next->arg,RT_F64,0,bin,code_off); //Fallback to reg 0
-    if(rpn->res.mode==MD_REG) {
-		AIWNIOS_ADD_CODE(ARM_fmulReg(rpn->res.reg,next->arg.reg,next->arg.reg));
-	} else {
-		tmp.mode=MD_REG;
-		tmp.raw_type=RT_F64;
-		tmp.reg=MFR(cctrl,0); //MAKE SURE TO MARK THE VARIABLE AS modified
-		AIWNIOS_ADD_CODE(ARM_fmulReg(tmp.reg,rpn->res.reg,next->arg.reg,next->arg.reg));
-		code_off=ICMov(cctrl,&rpn->res,&tmp,bin,code_off);//Move tmp into result.
-	}
-    break;
-}
-```
-
-`Src/AIWNIOS_CodeGen.HC`
-```c
-//At Start of file
-#ifdef IMPORT_AIWNIOS_SYMS
-import U8 *__HC_ICAdd_Sqr(U8 *);
-#else
-extern  U8 *__HC_ICAdd_Sqr(U8 *);
-#endif
-U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info) {
-//...
-    case IC_SQR:
-	  new=__HC_ICAdd_Sqr(cc2);
-	  break;
-//...
-}
-```
-
-`main.c`
-
-```
-static int64_t STK___HC_ICAdd_Sqr(int64_t *stk) {
-  return (int64_t)__HC_ICAdd_Sqr((CCodeCtrl *)stk[0]);
-}
-// main()
-PrsAddSymbol("__HC_ICAdd_Sqr", STK___HC_ICAdd_Sqr, 1);
-```
 ## Credits
 
+- [MIR](https://github.com/vnmakarov/mir)
+- [Cranelift](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift)
+- [Abseil](https://github.com/abseil/abseil-cpp)
+- [mimalloc](https://github.com/microsoft/mimalloc)
 - [argtable3](https://github.com/argtable/argtable3)
+- [isocline](https://github.com/daanx/isocline)
 - [Cmake architecture detector by axr](https://github.com/axr/solar-cmake/blob/master/TargetArch.cmake)
-- [Xbyak Arm assembler](https://github.com/fujitsu/xbyak_aarch64)
 - [sdl2-cmake-modules](https://github.com/aminosbh/sdl2-cmake-modules)
-- [AArch64-Encodung](https://github.com/CAS-Atlantic/AArch64-Encoding)
-
----
-
-# Developer manual
-
-If you want something saucier and want to understand the sauce, look at [the developer manual](DEVMAN.MD)
 

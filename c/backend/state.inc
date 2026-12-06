@@ -10,15 +10,11 @@
 // generator already uses _WIN32 for RCX/RDX/R8/R9 + XMM0-3 + shadow space;
 // these constants describe the same split for the backend's F64 lowering.
 #if AIWN_ARCH_WASM
-#  define AIWN_WIN64 0 // aiwn_arch.h supplies the linear-memory argument limits
+#  define AIWN_WIN64 0
 #elif defined(_WIN32) || defined(_WIN64)
-#  define AIWN_WIN64            1
-#  define AIWN_MAX_INT_REG_ARGS 4
-#  define AIWN_MAX_FP_REG_ARGS  4
+#  define AIWN_WIN64 1
 #else
-#  define AIWN_WIN64            0
-#  define AIWN_MAX_INT_REG_ARGS 6
-#  define AIWN_MAX_FP_REG_ARGS  8
+#  define AIWN_WIN64 0
 #endif
 
 #define AIWN_ASM_RELOC_ABS      0

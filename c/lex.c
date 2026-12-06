@@ -252,7 +252,7 @@ int64_t Lex(CLexer *lex) {
 re_enter:;
   int64_t chr1 = LexAdvChr(lex), chr2;
   int64_t has_base = 0, base = 10, integer = 0, decimal = 0, exponet = 0,
-          zeros = 0, idx = 0, old_flags, in_else;
+          zeros = 0, idx = 0, old_flags, in_else = 0;
   FILE *f;
   char macro_name[STR_LEN];
   CHashDefineStr *define;
@@ -629,6 +629,7 @@ re_enter:;
     }
     break;
   case '#':
+    old_flags = lex->flags;
     if (TK_NAME == Lex(lex)) {
       if (!strcmp(lex->string, "help_file")) {
         Lex(lex); // Go past string
@@ -649,9 +650,9 @@ re_enter:;
         CodeCtrlPush(cc);
         Lex(lex);
         if (ParseExpr(cc, 0)) {
-          CIRNode *rtrn = CirNew();
+          CIRNode *rtrn = CirNew(cc->code_ctrl);
           rtrn->op = IC_RET;
-          CirInsTail(rtrn);
+          CirInsTail(cc->code_ctrl, rtrn);
           if (code = Compile(cc, NULL, NULL, NULL)) {
             ret = FFI_CALL_TOS_0(code);
           }

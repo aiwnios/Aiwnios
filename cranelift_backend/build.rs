@@ -3,9 +3,9 @@
 // Two jobs:
 //  1. Generate Rust constants from the C headers, so the backend never keeps a
 //     second hand-maintained copy of the IC_*/RT_*/ICF_*/CLSF_* values.
-//  2. Regenerate the committed C header with cbindgen from the Rust FFI
-//     surface.  The generated file is committed so ordinary C builds don't
-//     need cbindgen, but cargo keeps it in sync automatically.
+//  2. Optionally regenerate `c/cl_bridge_generated.h` with cbindgen when
+//     `AIWN_UPDATE_CL_BRIDGE=1` is set. Normal builds never mutate the C source
+//     tree.
 use std::env;
 use std::fs;
 use std::path::Path;
@@ -15,22 +15,25 @@ fn main() {
     let crate_dir = Path::new(&crate_dir);
     let c_dir = crate_dir.join("..").join("c");
 
-    // Both headers are inputs to the generated Rust constants and the C header.
+    // Both headers are inputs to the generated Rust constants.
     for f in ["aiwn_lexparser.h", "aiwn_hash.h"] {
         println!("cargo:rerun-if-changed={}", c_dir.join(f).display());
     }
-    println!("cargo:rerun-if-changed=cbindgen.toml");
-    println!("cargo:rerun-if-changed=src/lib.rs");
-    println!("cargo:rerun-if-changed=src/hash.rs");
+    println!("cargo:rerun-if-env-changed=AIWN_UPDATE_CL_BRIDGE");
 
     generate_constants(&c_dir);
 
-    let out = c_dir.join("cl_bridge_generated.h");
-    match cbindgen::generate(crate_dir) {
-        Ok(bindings) => {
-            bindings.write_to_file(&out);
+    if env::var_os("AIWN_UPDATE_CL_BRIDGE").is_some() {
+        println!("cargo:rerun-if-changed=cbindgen.toml");
+        println!("cargo:rerun-if-changed=src/lib.rs");
+        println!("cargo:rerun-if-changed=src/hash.rs");
+        let out = c_dir.join("cl_bridge_generated.h");
+        match cbindgen::generate(crate_dir) {
+            Ok(bindings) => {
+                bindings.write_to_file(&out);
+            }
+            Err(e) => panic!("cbindgen failed to generate {}: {}", out.display(), e),
         }
-        Err(e) => panic!("cbindgen failed to generate {}: {}", out.display(), e),
     }
 }
 

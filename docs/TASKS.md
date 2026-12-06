@@ -13,6 +13,7 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] **Stale WASM workarounds removed** — Removed duplicate `\n` in `AiwnWasmQueueCommand` (`Src/FULL_PACKAGE.HC`) and `#ifndef TARGET_WASM` guard in `Community/blazeitfgt/BlazeItFgt.HC`.
 - [x] **Headless Node.js WASM test harness** — Added `wasm/node_harness.js` (`--mount`, `--expect-file`, `--png`) + `scripts/test-wasm.sh` covering 12 acceptance tests (including `mp_threads`) with zero browser overhead.
 - [x] **WASM multithreading & JIT correctness** — Added `tests/t/t_mp_threads.HC` (runs on both native & WASM), which uncovered and fixed three real WASM bugs: implemented `MIR_AIWN_ATOMIC_RMW` (`i64.atomic.rmw.*`) in `vendor/mir/mir-gen-wasm.c`, fixed JIT `try`/`catch` (`AIWNIOS_SetJmp`/`LongJmp`/`TaskContextSetRIP`) in `Src/AIWNIOS_PrsExp.HC`, and enabled per-task frame cells (`w.per_task_frames = w.runtime_stack`) for JIT modules in `vendor/mir/mir-gen-wasm.c`.
+- [x] **WASM idle_factor, Chromium/Brave 158+ SAB, worker JIT linking & Emscripten proxy-draining PAUSE** — Fixed `idle_factor` accounting (`Src/WinMgr.HC`, `Src/MultiProc.HC`, `Src/Sched.HC`), raised cross-core wake limit to 128 (`wasm/runtime_glue.js`), copied `SharedArrayBuffer` slices before `new WebAssembly.Module(...)` for Chromium/Brave 158+ compatibility, added on-demand worker JIT linking (`AiwnWasmLinkWorkerJit` + per-thread cache in `c/wasm_state.c`), maintained 1000 Hz `cnts.jiffies` from `aiwn_clock_thread` (`c/main.c`), and drained Emscripten's main-thread proxy queue in `AiwnWasmPause()` (`c/aiwn_asm.h`, `c/wasm_state.c`) to prevent AB-BA deadlocks with worker syscalls.
 - [x] **Cleaner native and WASM builds** — Fixed C23/comment/narrowing/return-type/enum/pointer-arith warnings in `c/tui.c`, `c/backend.c`, and `vendor/mir/`.
 
 ### WebAssembly Performance & Size
@@ -31,6 +32,8 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] **Native `setjmp`/`longjmp` context missing RBX** — `asm/swapctxX86.s` and `asm/swapctxWIN.s` saved R11 but not callee-saved RBX. Cranelift keeps live values in RBX across `AIWNIOS_SetJmp`, so after a worker-task `throw` the resumed frame saw a clobbered RBX (corrupt return value, then a hang in `JobResGet`). RBX now uses the free context slot 8; `t_mp_threads.HC` prints `MP_THREADS_PASS` on both native MIR and Cranelift.
 - [x] **MIR compiler speedup** — Generation-stamped `used_label_p` (`vendor/mir/mir.cc`) and `memset`/50%-load hash reset (`vendor/mir/mir-gen.cc`): native bootstrap **2.61s → 2.26s (-13.4%)**.
 - [x] **Platform backend separation** — Split `c/multic.c` and `c/dbg.c` platform code into `c/platform/*.inc`.
+- [x] **Strict C++17 MIR & legacy pass removal** — Stripped MIR's legacy GVN, copy-propagation, DSE, SSA-DCE, and LICM passes (`vendor/mir/mir-gen.cc`) so the Abseil aegraph mid-end is unconditional; removed `-fpermissive` and `AIWN_MIR_C_ONLY` from `c/CMakeLists.txt` and added explicit C++17 casts across `vendor/mir/`. Verified full-LTO Clang+mold and GCC builds for both MIR and Cranelift.
+- [x] **Multi-platform dual-backend CI & platform `#ifdef` audit** — Updated `.github/workflows/ci.yml` to run actual bootstrap/JIT/multicore/WASM tests for both `MIR` and `CRANELIFT` across `x86_64-linux` (GNU & Clang), `x86_64-mingw-w64` (Wine), `x86_64-freebsd`, `aarch64-linux`, `aarch64-darwin`, `riscv64-linux` (`qemu-riscv64`), and `wasm64-unknown-unknown` (pinned Emscripten 7.0.1 + Node.js 26). Restricted `AIWN_BACKEND=CRANELIFT` rejection in `CMakeLists.txt` strictly to OpenBSD/NetBSD W^X; fixed `WriteProtectMemCpy` UB & FreeBSD `GetAvailRegion32` (`c/mem.c`), FreeBSD headers & dead x86-in-aarch64 code (`c/dbg.c`, `c/multic.c`), `OptPassFinal` `SetWriteNP` + `AIWN_CLEAR_CACHE` (`c/cl_bridge/runtime.inc`), and Cranelift macOS/Win64 `CallConv` + `mimalloc` guards (`cranelift_backend/`). Rewrote `DEVMAN.md` and updated `README.MD`.
 - [x] **Repo hygiene & developer ergonomics** — Compartmentalized `scripts/`, organized `docs/` + `docs/archive/`, cleaned binary artifacts, updated `.gitignore`, initialized clean git repo.
 
 ### Native Ports & Games
@@ -42,6 +45,10 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] **Presented-pixel and stock application workload gates**: Test exact 640×480 RGB output before and after a palette change, a real DolDoc edit/save/repaint, Collision animation, an embedded transformed sprite in ElephantWalk, and file/compression/DolDoc/Sort utilities. See [workload commands](../tests/README.md#stock-workloads-and-presented-pixels).
 - [x] **RV64 MIR corrupted inline fills**: Small constant `MemSet` used a 32-bit LUI/ADDI recipe for 64-bit patterns. Emit signed 12-bit digits and guard the result with both byte-level tests and the presented-pixel oracle.
 - [x] **Shared guest lifecycle**: Talons and the new workloads use one drive-staging and process-management core, including stock startup/menu documents.
+- [x] **MIR F64 bitcast spill reload & sprite rotation**: Split `MIR_AIWN_BITCAST` into typed `MIR_AIWN_I2D_BITS` and `MIR_AIWN_D2I_BITS` so spilled F64/I64 bitcasts reload with matching register classes across all MIR targets.
+- [x] **Multicore Talons & forward movement**: Restored multicore `CoreAPTalonsTask` / `MPDrawIt` / `MPCtrl` / `AnimateTask` in `Demo/Games/Talons.HC` while preserving safety guards, fixing the forward-movement regression where a non-`extern` forward-declared `AnimateStep` was never called in JIT mode. Extended `tests/gui/talons_headless.py` to assert `x/y/z` forward movement and support `--video x11`.
+- [x] **Win64 GCC LTO & Apple Silicon W^X hardening**: Fixed Win64 MinGW GCC LTO `_Unwind_SjLj_Resume` undefined reference (`CMakeLists.txt`), and initialized `is_write_protected = -1` in `c/platform/mem_posix.inc` so every Apple Silicon thread synchronizes hardware APRR state on its first `SetWriteNP()`.
+- [x] **GUI (Xvfb) & Browser (Chromium 137+, Firefox 153+) CI**: Added `tests/workload/varoom.HC`, `varoom` cases in `tests/workload/run.py` and `tests/workload/run_browser.py`, Xvfb GUI tests (`--talons --workloads`) and Playwright browser CI (Chromium + Firefox) in `.github/workflows/ci.yml` and `scripts/ci-local.sh`.
 
 ---
 
@@ -52,6 +59,13 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
 - [x] **Load Cranelift WASM into Aiwnios**: Link selected functions via the existing memory64/table64 ABI. Verify shared memory, host FFI, suspending calls and worker replay in Chromium.
 - [x] **Cranelift browser backend**: Implemented symbolic data/function relocations, single-module AOT bundling (`AIWN_HCRT_BACKEND=CRANELIFT`, 6.8 MB raw / 2.1 MB gzipped vs MIR's 14.8 MB / 3.9 MB, 1.25×–10.8× faster AOT kernel workloads), full context/exception ABI (`try_table`/`catch_ref`, per-task downward-growing frame cells, `AIWNIOS_SetJmp`/`AIWNIOS_LongJmp`, `TaskContextSetRIP`), and `wasm64-unknown-unknown` Emscripten JIT (`AIWN_WASM_BACKEND=CRANELIFT`). MIR remains the default in `scripts/build-wasm.sh` for fast dev rebuilds; see [Cranelift WASM performance](CRANELIFT_PERFORMANCE.md#full-kernel--in-browser-wasm-backend).
 
+- [x] **Platform `#ifdef` isolation (`c/mem.c`, `c/dbg.c`, `cranelift_backend/src/arch.rs`)**
+  - Split `c/mem.c` into `c/platform/mem_{wasm,bsd_wx,win32,posix}.inc` and `c/dbg.c` into `c/platform/dbg_{posix,win32,wasm}.inc`.
+  - Hoisted `NOP_STUB_BYTES`, `ASM_WRAPPER_PROLOGUE`/`EPILOGUE`, `asm_body_len_without_ret`, `configure_pinned_gprs`, and `is_saveable_pin_reg` from `cranelift_backend/src/lib.rs` into `cranelift_backend/src/arch.rs`.
+- [x] **Decouple `c/cl_bridge_generated.h` from `cranelift_backend/build.rs`**
+  - Gated `cbindgen` regeneration behind `AIWN_UPDATE_CL_BRIDGE=1` so normal `cargo build` / `cargo test` runs never mutate the C source tree.
+- [x] **Strip dead `USE_BYTECODE` / `TARGET_BYTECODE` `#ifdef`s**
+  - Removed `c/aiwn_bytecode.h`, `USE_BYTECODE` CMake option/guards (`CMakeLists.txt`, `c/`), and `TARGET_BYTECODE` guards across `Src/`.
 - [ ] **Optional slim asset pack (`assets-lite.pack.gz`)**
   - `Community/TOOM` (27 MB raw) and `Src/ACDefs.DATA` (26 MB raw) account for ~90% of `assets.pack.gz`.
   - Support lazy-fetching large optional assets (`TOOM`, `ACDefs.DATA`) on first access or offering a `--lite` pack flag for instant web boot (<5 MB total).
@@ -59,6 +73,10 @@ Structured task tracker replacing the legacy flat `task.md`. Every item lists co
   - Benchmark `wasm-opt -Os` on `aiwnios.wasm` and the bundled `HCRT2.BIN` WASM module while preserving `CallerRep`/`Prof` function names.
 - [ ] **Native CI / unit test expansion**
   - Add standalone native regression runner in `scripts/test-native.sh` that runs `tests/check_*.sh` without requiring an external stock `aiwnios` tree.
+- [ ] **WASM 16-core `CoreAPTalonsTask` browser stall**
+  - Single-core WASM (`--threads 0`) and native 16-core Xvfb both pass Talons, while 16-core browser WASM stalls inside `CoreAPTalonsTask` / `MPDrawIt` synchronization.
+- [ ] **Firefox 159+ IDBFS `disk` reload timeout**
+  - `tests/workload/run_browser.py --cases disk` passes on Chromium 158, while Firefox 159 times out at 60s during the 16-worker IDBFS page reload.
 
 ---
 

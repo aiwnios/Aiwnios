@@ -653,12 +653,12 @@ static int SDLCALL KBCallback(void *d, SDL_Event *e) {
 void SetKBCallback(void *fptr) {
   kb_cb = fptr;
   static int init = 0;
-  if (!init) {
+  if (IsCmdLineMode2()) {
+    TermSetKbCb(fptr, NULL);
     init = 1;
-    if (IsCmdLineMode2()) {
-      TermSetKbCb(fptr, NULL);
-    } else
-      SDL_AddEventWatch(KBCallback, NULL);
+  } else if (!init) {
+    init = 1;
+    SDL_AddEventWatch(KBCallback, NULL);
   }
 }
 #if defined(__EMSCRIPTEN__)
@@ -732,12 +732,12 @@ static int SDLCALL MSCallback(void *d, SDL_Event *e) {
 void SetMSCallback(void *fptr) {
   ms_cb = fptr;
   static int init;
-  if (!init) {
+  if (IsCmdLineMode2()) {
+    TermSetMsCb(fptr);
     init = 1;
-    if (IsCmdLineMode2()) {
-      TermSetMsCb(fptr);
-    } else
-      SDL_AddEventWatch(MSCallback, NULL);
+  } else if (!init) {
+    init = 1;
+    SDL_AddEventWatch(MSCallback, NULL);
   }
 }
 

@@ -12,7 +12,7 @@ if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
 fi
 
 PORT=${1:-8114}
-SITE=${2:-$ROOT/build-wasm/site}
+SITE=${2:-${AIWN_WASM_SITE:-$ROOT/build-wasm/site}}
 
 if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
   echo "Missing $SITE/aiwnios.wasm — run scripts/build-wasm.sh first." >&2

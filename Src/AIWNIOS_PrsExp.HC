@@ -426,7 +426,7 @@ pu_sizeof_member:
     cmp.internal_types[RT_I64-RT_I0],
   );
 }
-extern CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *,I64 x=0);
+extern CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0);
 CIRNode *ICNext(CCmpCtrl *cc,CIRNode *rpn) {
   CIRNode *next=cc->ir->node[rpn->next];
   I64 cnt;

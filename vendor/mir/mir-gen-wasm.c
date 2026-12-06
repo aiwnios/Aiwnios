@@ -328,6 +328,9 @@ static int wbundle_ordinal (MIR_item_t func) {
   return bu->n++;
 }
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 void MIR_wasm_bundle_begin (MIR_context_t ctx, uint64_t base, unsigned flags) {
   if (aiwn_bundle != NULL) {
     for (int i = 0; i < aiwn_bundle->n; i++)
@@ -351,6 +354,9 @@ int MIR_wasm_bundle_active (void) { return aiwn_bundle != NULL; }
 /* Stable table-slot count; used by the backend to reject data pointers
  * masquerading as call targets in WASM AOT images. */
 int MIR_wasm_bundle_count (void) { return aiwn_bundle ? aiwn_bundle->n : 0; }
+#ifdef __cplusplus
+}
+#endif
 
 static void wfail (wgen_t *w, const char *msg) {
   if (!w->failed) {
@@ -1053,7 +1059,8 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_F64_SQRT);
     w_set (w, insn->ops[0].u.var, 1);
     break;
-  case MIR_AIWN_BITCAST:
+  case MIR_AIWN_I2D_BITS:
+  case MIR_AIWN_D2I_BITS:
     /* Every MIR value is already an i64 bit container in this backend. */
     w_get (w, insn->ops[1], 0);
     w_set (w, insn->ops[0].u.var, 0);
@@ -2414,6 +2421,9 @@ void *MIR_wasm_bundle_gen (MIR_context_t ctx, MIR_item_t func, size_t *out_len) 
   return (void *) (uintptr_t) (bu->base + (uint64_t) ord);
 }
 
+#ifdef __cplusplus
+extern "C"
+#endif
 uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
                                  const void *data, size_t data_len,
                                  size_t *out_len, int *out_nfuncs) {

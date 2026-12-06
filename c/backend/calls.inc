@@ -236,10 +236,18 @@ static MIR_item_t get_proto_ex(Be *b, int nargs, const int *isf, int retf,
   static _Thread_local int seq;
   char name[32];
   snprintf(name, sizeof name, "p%d", seq++);
+#if AIWN_ARCH_X86_64
   return vararg_p
              ? MIR_new_vararg_proto_arr(b->ctx, name, 1, res, (size_t)nargs,
                                         vars)
              : MIR_new_proto_arr(b->ctx, name, 1, res, (size_t)nargs, vars);
+#else
+  /* HolyC varargs pass (fixed..., argc, argv) as ordinary fixed parameters;
+     only x86_64 uses SysV vararg %al/%ah semantics.  On Apple Silicon AArch64,
+     marking a MIR prototype vararg triggers Darwin's stack-vararg ABI. */
+  (void)vararg_p;
+  return MIR_new_proto_arr(b->ctx, name, 1, res, (size_t)nargs, vars);
+#endif
 aiwn_fail:
   return 0;
 }

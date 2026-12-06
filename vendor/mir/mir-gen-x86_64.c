@@ -347,7 +347,7 @@ static void machinize_call (gen_ctx_t gen_ctx, MIR_insn_t call_insn) {
           = _MIR_builtin_proto (ctx, curr_func_item->module, "mir.arg_memcpy.p", 0, NULL, 3,
                                 MIR_T_I64, "dest", MIR_T_I64, "src", MIR_T_I64, "n");
         MIR_item_t memcpy_import_item
-          = _MIR_builtin_func (ctx, curr_func_item->module, "mir.arg_memcpy", memcpy);
+          = _MIR_builtin_func (ctx, curr_func_item->module, "mir.arg_memcpy", (void *) memcpy);
         freg_op
           = _MIR_new_var_op (ctx, gen_new_temp_reg (gen_ctx, MIR_T_I64, curr_func_item->u.func));
         dest_reg = gen_new_temp_reg (gen_ctx, MIR_T_I64, curr_func_item->u.func);
@@ -597,38 +597,38 @@ static void get_builtin (gen_ctx_t gen_ctx, MIR_insn_code_t code, MIR_item_t *pr
     res_type = MIR_T_F;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, UI2F_P, 1, &res_type, 1, MIR_T_I64, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2F, mir_ui2f);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2F, (void *) mir_ui2f);
     break;
   case MIR_UI2D:
     res_type = MIR_T_D;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, UI2D_P, 1, &res_type, 1, MIR_T_I64, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2D, mir_ui2d);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2D, (void *) mir_ui2d);
     break;
   case MIR_UI2LD:
     res_type = MIR_T_LD;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, UI2LD_P, 1, &res_type, 1, MIR_T_I64, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2LD, mir_ui2ld);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, UI2LD, (void *) mir_ui2ld);
     break;
   case MIR_LD2I:
     res_type = MIR_T_I64;
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, LD2I_P, 1, &res_type, 1, MIR_T_LD, "v");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2I, mir_ld2i);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, LD2I, (void *) mir_ld2i);
     break;
   case MIR_VA_ARG:
     res_type = MIR_T_I64;
     *proto_item = _MIR_builtin_proto (ctx, curr_func_item->module, VA_ARG_P, 1, &res_type, 2,
                                       MIR_T_I64, "va", MIR_T_I64, "type");
-    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, VA_ARG, va_arg_builtin);
+    *func_import_item = _MIR_builtin_func (ctx, curr_func_item->module, VA_ARG, (void *) va_arg_builtin);
     break;
   case MIR_VA_BLOCK_ARG:
     *proto_item
       = _MIR_builtin_proto (ctx, curr_func_item->module, VA_BLOCK_ARG_P, 0, NULL, 4, MIR_T_I64,
                             "res", MIR_T_I64, "va", MIR_T_I64, "size", MIR_T_I64, "ncase");
     *func_import_item
-      = _MIR_builtin_func (ctx, curr_func_item->module, VA_BLOCK_ARG, va_block_arg_builtin);
+      = _MIR_builtin_func (ctx, curr_func_item->module, VA_BLOCK_ARG, (void *) va_block_arg_builtin);
     break;
   default: assert (FALSE);
   }
@@ -1700,14 +1700,13 @@ static struct pattern patterns[] = {
      (see aiwn_out_* below) because their addressing is operand-dependent. */
   /* movq between a GPR and an XMM.  'g'/'x' are AIWN type-checking forms of
      MIR's 'r' (GPR var / FPR var); the direction follows from the operands. */
-  {MIR_AIWN_BITCAST, "x g", "66 X 0F 6E r0 R1", 0}, /* GPR -> XMM */
-  {MIR_AIWN_BITCAST, "g x", "66 X 0F 7E R0 r1", 0}, /* XMM -> GPR */
-  /* AIWN: spilled-operand forms (movq accepts memory in rm).  The reload
-     pass converts a spilled output operand to a stack-slot mem op; without
-     these patterns the reg-reg patterns would not match and the emitter
-     would never run. */
-  {MIR_AIWN_BITCAST, "md g", "X 89 r1 m0", 0}, /* GPR -> spilled D slot: plain store */
-  {MIR_AIWN_BITCAST, "m3 x", "66 X 0F 7E r1 m0", 0}, /* XMM -> GPR, GPR out in an I64 slot */
+  {MIR_AIWN_I2D_BITS, "x g", "66 X 0F 6E r0 R1", 0}, /* GPR -> XMM */
+  {MIR_AIWN_D2I_BITS, "g x", "66 X 0F 7E R0 r1", 0}, /* XMM -> GPR */
+  /* AIWN: spilled-operand forms (output or input in a stack slot). */
+  {MIR_AIWN_I2D_BITS, "md g", "X 89 r1 m0", 0}, /* GPR -> spilled D slot */
+  {MIR_AIWN_D2I_BITS, "m3 x", "66 X 0F 7E r1 m0", 0}, /* XMM -> spilled I64 slot */
+  {MIR_AIWN_I2D_BITS, "x m3", "F2 Y 0F 10 r0 m1", 0}, /* spilled I64 slot -> XMM (movsd) */
+  {MIR_AIWN_D2I_BITS, "g md", "X 8B r0 m1", 0}, /* spilled D slot -> GPR (mov) */
 
   {MIR_EXT8, "r r", "X 0F BE r0 R1", 0},    /* movsx r0,r1 */
   {MIR_EXT8, "r m0", "X 0F BE r0 m1", 0},   /* movsx r0,m1 */
@@ -3335,7 +3334,8 @@ static size_t aiwn_custom_size (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   case MIR_AIWN_ATOMIC_BIT: return 20; /* lock + rex + 0F xx + modrm/sib/disp + setc + movzx */
   case MIR_AIWN_ATOMIC_RMW: return 44; /* worst case: cmpxchg loop with 32-bit regs */
   case MIR_AIWN_BLOB_REF: return 7;    /* REX.W + 8D /r (rip-rel) + disp32 */
-  case MIR_AIWN_BITCAST: return 5;     /* AIWN: VEX.3 + opcode + modrm */
+  case MIR_AIWN_I2D_BITS:
+  case MIR_AIWN_D2I_BITS: return 5;     /* AIWN: VEX.3 + opcode + modrm */
   case MIR_AIWN_DNEG: return 20;       /* movapd + movsd + xorpd + disp32 */
   case MIR_AIWN_DSQRT: return 8;       /* movapd + sqrtsd, both with REX */
   case MIR_AIWN_SET_XMM0: return 5;    /* 3-byte VEX (or legacy) MOVQ xmm0 <- GPR */
@@ -3410,8 +3410,8 @@ static void aiwn_out_raw_bytes (gen_ctx_t gen_ctx, MIR_insn_t insn) {
 void _MIR_aiwn_set_use_vex_movq (int on) { aiwn_use_vex_movq = on != 0; }
 
 static int aiwn_bitcast_reg_p (MIR_insn_t insn) {
-  return insn->code == MIR_AIWN_BITCAST && insn->ops[0].mode == MIR_OP_VAR
-         && insn->ops[1].mode == MIR_OP_VAR;
+  return (insn->code == MIR_AIWN_I2D_BITS || insn->code == MIR_AIWN_D2I_BITS)
+         && insn->ops[0].mode == MIR_OP_VAR && insn->ops[1].mode == MIR_OP_VAR;
 }
 
 static void aiwn_out_bitcast (gen_ctx_t gen_ctx, MIR_insn_t insn) {
@@ -3814,7 +3814,8 @@ static void aiwn_out_custom (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   case MIR_AIWN_ATOMIC_BIT: aiwn_out_atomic_bit (gen_ctx, insn); break;
   case MIR_AIWN_ATOMIC_RMW: aiwn_out_atomic_rmw (gen_ctx, insn); break;
   case MIR_AIWN_BLOB_REF: aiwn_out_blob_ref (gen_ctx, insn); break;
-  case MIR_AIWN_BITCAST: aiwn_out_bitcast (gen_ctx, insn); break; /* AIWN */
+  case MIR_AIWN_I2D_BITS:
+  case MIR_AIWN_D2I_BITS: aiwn_out_bitcast (gen_ctx, insn); break; /* AIWN */
   case MIR_AIWN_DNEG: aiwn_out_dneg (gen_ctx, insn); break;         /* AIWN */
   case MIR_AIWN_DSQRT: aiwn_out_dsqrt (gen_ctx, insn); break;       /* AIWN */
   case MIR_AIWN_SET_XMM0: aiwn_out_set_xmm0 (gen_ctx, insn); break; /* AIWN */
@@ -3950,7 +3951,7 @@ static void change_calls (gen_ctx_t gen_ctx, uint8_t *base) {
   MIR_context_t ctx = gen_ctx->ctx;
   /* AIWN: base is the RW alias on W^X BSDs; every address we hand back to the
      embedder (AOT short-ref sites) must name the executable alias. */
-  uint8_t *exec_base = aiwn_publish_code_ptr (base);
+  uint8_t *exec_base = (uint8_t *) aiwn_publish_code_ptr (base);
   /* changing calls to rel32 calls: */
   for (size_t i = 0; i < VARR_LENGTH (const_ref_t, const_refs); i++) {
     const_ref_t cr = VARR_GET (const_ref_t, const_refs, i);
@@ -3989,7 +3990,7 @@ static void change_calls (gen_ctx_t gen_ctx, uint8_t *base) {
 
 static void target_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   MIR_code_reloc_t reloc;
-  uint8_t *exec_base = aiwn_publish_code_ptr (base);
+  uint8_t *exec_base = (uint8_t *) aiwn_publish_code_ptr (base);
 
   VARR_TRUNC (MIR_code_reloc_t, relocs, 0);
   for (size_t i = 0; i < VARR_LENGTH (uint64_t, abs_address_locs); i++) {
@@ -4037,7 +4038,7 @@ static void target_change_to_direct_calls (MIR_context_t ctx) {
   for (size_t i = 0; i < len; i++) {
     MIR_item_t ref_func_item = call_refs_addr[i].ref_func_item;
     MIR_func_t ref_func = ref_func_item->u.func;
-    uint8_t *addr_loc, *addr_before, *addr = ref_func->machine_code;
+    uint8_t *addr_loc, *addr_before, *addr = (uint8_t *) ref_func->machine_code;
     uint8_t *call_addr = call_refs_addr[i].call_addr;
     int32_t off = *(int32_t *) (call_addr + 2);
     int call32_p = FALSE;
@@ -4147,7 +4148,7 @@ static void setup_rel32 (gen_ctx_t gen_ctx, label_ref_t *lr, uint8_t *base, void
 static void target_bb_rebase (gen_ctx_t gen_ctx, uint8_t *base) {
   MIR_context_t ctx = gen_ctx->ctx;
   MIR_code_reloc_t reloc;
-  uint8_t *exec_base = aiwn_publish_code_ptr (base);
+  uint8_t *exec_base = (uint8_t *) aiwn_publish_code_ptr (base);
 
   /* Setting up relative labels */
   for (size_t i = 0; i < VARR_LENGTH (label_ref_t, label_refs); i++) {
@@ -4202,7 +4203,7 @@ static void target_init (gen_ctx_t gen_ctx) {
   MIR_alloc_t alloc = gen_alloc (gen_ctx);
   MIR_context_t ctx = gen_ctx->ctx;
 
-  gen_ctx->target_ctx = gen_malloc (gen_ctx, sizeof (struct target_ctx));
+  gen_ctx->target_ctx = (struct target_ctx *) gen_malloc (gen_ctx, sizeof (struct target_ctx));
   /* AIWN: target_ctx is plain malloc memory.  Upstream fields are assigned
      before use, but the direct-emission state we added had no initializer.
      Windows heaps can hand back 0xbaadf00d-filled memory, so the first

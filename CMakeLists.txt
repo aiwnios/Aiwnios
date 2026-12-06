@@ -3,7 +3,6 @@
 cmake_minimum_required(VERSION 3.16 FATAL_ERROR)
 
 option(BUILD_HCRT "Build kernel" ON)
-option(USE_BYTECODE "Use bytecode" OFF)
 # Bootstrap under the fault handler (`aiwnios -db`) so a crash prints a
 # backtrace rather than dying silently.  OFF gives the plain `aiwnios -b`.
 option(AIWN_BOOT_DEBUG "Run the bootstrap with -db" ON)
@@ -43,13 +42,10 @@ option(AIWN_WASM_HCRT "Emit the browser WASM HCRT2.BIN from a native build" OFF)
 set(AIWN_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH
     "Output directory for the aiwnios executable and its runtime files")
 
-# AIWN: the WASM-only path uses the MIR backend with a new wasm generator in
-# vendored MIR (vendor/mir/mir-gen-wasm.c), not a new AIWN_BACKEND enum value
-# and not Cranelift.  Emscripten (whose toolchain is loaded by project())
-# therefore selects the normal MIR backend and never turns USE_BYTECODE on.
+# AIWN: the WASM-only path uses the MIR or Cranelift wasm emitter.
 # AIWN_WASM is only a target/config marker; wasm32 is a first-class arch/OS
-# switch below.  W^X stays scoped to the three native targets (§7.2 of
-# WASM_ASSESSMENT.md).  Must run after project(), before add_subdirectory(c).
+# switch below.  W^X stays scoped to the BSD targets.  Must run after
+# project(), before add_subdirectory(c).
 if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   if (AIWN_WASM_HCRT)
     message(FATAL_ERROR "AIWN_WASM_HCRT requires a native host build")
@@ -75,7 +71,6 @@ if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
     "SHELL:-mnontrapping-fptoint" "SHELL:-msign-ext"
     "SHELL:-mextended-const" "SHELL:-mtail-call" "SHELL:-mmultimemory")
   set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
-  set(USE_BYTECODE OFF CACHE BOOL "The ABC bytecode path is not used under WASM" FORCE)
   set(BUILD_HCRT OFF CACHE BOOL "No native bootstrap under Emscripten" FORCE)
 else()
   set(AIWN_WASM 0)
@@ -90,6 +85,12 @@ if (MSVC OR CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR CMAKE_CXX_COMPILER_ID STREQUA
     "Aiwnios does not support MSVC.  Reconfigure with clang-cl "
     "(e.g. cmake -S . -B build -DCMAKE_C_COMPILER=clang-cl "
     "-DCMAKE_CXX_COMPILER=clang-cl).")
+endif ()
+if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND
+    (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
+  message(FATAL_ERROR
+    "Aiwnios does not support GCC on FreeBSD.  Reconfigure with Clang "
+    "(e.g. -DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=c++).")
 endif ()
 
 # AIWN: the C++ hash table (c/hash.cc) uses Abseil's flat_hash_map.  Keep the
@@ -127,13 +128,17 @@ if (AIWN_LTO)
     if (NOT _aiwn_ipo_ok)
       message(FATAL_ERROR "AIWN_LTO=ON but AppleClang IPO is unavailable: ${_aiwn_ipo_err}")
     endif ()
+  elseif (AIWN_WASM)
+    add_compile_options(-flto=full)
+    add_link_options(-flto=full)
+    message(STATUS "AIWN LTO: full (Emscripten wasm-ld)")
   elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
     # Clang emits LLVM bitcode: GNU ld.bfd does not understand it, so an
     # LTO-aware linker is mandatory.  CMake's own IPO support check would also
     # fail with bfd, hence the explicit toolchain selection here.
     find_program(AIWN_MOLD_EXECUTABLE mold)
-    find_program(AIWN_LLD_EXECUTABLE lld)
-    if (AIWN_MOLD_EXECUTABLE AND NOT APPLE)
+    find_program(AIWN_LLD_EXECUTABLE NAMES lld ld.lld)
+    if (AIWN_MOLD_EXECUTABLE AND NOT APPLE AND NOT WIN32)
       set(_aiwn_lto_linker mold)
     elseif (AIWN_LLD_EXECUTABLE)
       set(_aiwn_lto_linker lld)
@@ -153,6 +158,12 @@ if (AIWN_LTO)
       message(FATAL_ERROR "AIWN_LTO=ON but IPO is unavailable: ${_aiwn_ipo_err}")
     endif ()
     message(STATUS "AIWN LTO: GCC plugin (${CMAKE_C_COMPILER_ID})")
+  endif ()
+elseif (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT APPLE AND NOT WIN32 AND NOT AIWN_WASM)
+  find_program(AIWN_MOLD_EXECUTABLE mold)
+  if (AIWN_MOLD_EXECUTABLE)
+    add_link_options(-fuse-ld=mold)
+    message(STATUS "AIWN linker: mold (Clang, LTO=OFF)")
   endif ()
 endif ()
 
@@ -237,15 +248,23 @@ endif ()
 if (ARCH STREQUAL "riscv64" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "RV64 is currently supported on Linux only.")
 endif ()
-if (APPLE AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
-  message(FATAL_ERROR "macOS support requires -DAIWN_BACKEND=MIR for MAP_JIT write protection.")
-endif ()
 if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR
     "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
     "OpenBSD/NetBSD enforce W^X and the runtime's dual RX/RW mapping is "
     "available only to the MIR backend. Reconfigure with "
     "-DAIWN_BACKEND=MIR (the default on these targets).")
+endif ()
+
+# AIWN: no C++ exceptions or RTTI anywhere in aiwnios, MIR, or vendored Abseil.
+# Passing -fno-exceptions globally (and to the linker when LTO is enabled) keeps
+# GCC LTO + -static on MSYS2/MinGW-w64 from synthesizing _Unwind_SjLj_Resume /
+# _Unwind_Resume references during lto1 after libgcc_eh has been scanned.
+add_compile_options(
+  "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-exceptions>"
+  "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
+if (AIWN_LTO)
+  add_link_options(-fno-exceptions)
 endif ()
 
 # AIWN: WASM uses vendored MIR, which depends on the trimmed Abseil
@@ -358,6 +377,9 @@ else ()
     else ()
       #please dont change this
       target_link_libraries(aiwnios PRIVATE SDL2::SDL2-static)
+      # Windows PE defaults to a 1 MiB stack (vs 8 MiB on Linux/macOS); deep
+      # HolyC bootstrap / MIR egraph recursion overflows 1 MiB under Clang.
+      target_link_options(aiwnios PRIVATE "-Wl,--stack,16777216")
     endif ()
   else ()
     message(FATAL_ERROR "kys")
@@ -403,7 +425,13 @@ if (WIN32)
   # Rust's windows-gnu std additionally pulls in the registry/user-profile
   # APIs, on top of the system libs the C side already needs.
   # `synchronization` provides WaitOnAddress/WakeByAddress* used by Rust std.
-  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 userenv synchronization -static)
+  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 userenv synchronization pthread)
+  if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
+    # GCC LTO + -static on MSYS2/MinGW-w64 can emit _Unwind_SjLj_Resume /
+    # _Unwind_Resume references from libstdc++.a after libgcc_eh is scanned.
+    target_link_libraries(aiwnios PRIVATE gcc_eh)
+  endif ()
+  target_link_options(aiwnios PRIVATE -static)
 elseif(NOT AIWN_WASM AND NOT APPLE)
   target_link_libraries(aiwnios PRIVATE pthread)
 endif()

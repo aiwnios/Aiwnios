@@ -99,7 +99,7 @@ pub fn decode_sym_cstr(key: &str) -> Option<CString> {
         return None;
     }
     let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = char::from(pair[0]).to_digit(16)?;
         let lo = char::from(pair[1]).to_digit(16)?;
         out.push((hi * 16 + lo) as u8);
@@ -112,7 +112,7 @@ pub fn decode_sym_cstr(key: &str) -> Option<CString> {
 fn display_key(key: &str) -> String {
     let bytes = key.as_bytes();
     let mut out = String::with_capacity(bytes.len() / 2);
-    for pair in bytes.chunks_exact(2) {
+    for pair in bytes.as_chunks::<2>().0 {
         let hi = char::from(pair[0]).to_digit(16).unwrap_or(0);
         let lo = char::from(pair[1]).to_digit(16).unwrap_or(0);
         let b = (hi * 16 + lo) as u8;
@@ -282,15 +282,15 @@ pub fn register_candidate(key: String, aot: bool, body: &Function, is_vargs: boo
     REGISTRY.with(|cell| {
         let mut reg = cell.borrow_mut();
         let entry = (key.clone(), aot);
-        if let Some(old) = reg.candidates.get_mut(&entry) {
-            if old.ambiguous || old.body.signature != body.signature {
-                old.ambiguous = true;
-                reg.stats.ambiguous.set(reg.stats.ambiguous.get() + 1);
-                if inline_debug() {
-                    eprintln!("[AIWN-INLINE] ambiguous candidate {key} aot={}", aot as i32);
-                }
-                return;
+        if let Some(old) = reg.candidates.get_mut(&entry)
+            && (old.ambiguous || old.body.signature != body.signature)
+        {
+            old.ambiguous = true;
+            reg.stats.ambiguous.set(reg.stats.ambiguous.get() + 1);
+            if inline_debug() {
+                eprintln!("[AIWN-INLINE] ambiguous candidate {key} aot={}", aot as i32);
             }
+            return;
         }
         if !eligible(body, is_vargs) {
             reg.stats.rejected.set(reg.stats.rejected.get() + 1);
@@ -514,4 +514,151 @@ pub unsafe extern "C" fn CL_InlineStats(out: *mut i64) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CL_InlineStats, call_key, decode_sym_cstr, display_key, encode_sym, register_candidate,
+        run,
+    };
+    use cranelift_codegen::Context;
+    use cranelift_codegen::ir::{
+        AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, Signature, UserExternalName,
+        UserFuncName, types,
+    };
+    use cranelift_codegen::isa::CallConv;
+    use cranelift_codegen::settings::{self, Configurable};
+    use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+
+    fn make_isa() -> std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa> {
+        let mut fb = settings::builder();
+        fb.set("opt_level", "none").unwrap();
+        cranelift_codegen::isa::lookup_by_name("x86_64")
+            .unwrap()
+            .finish(settings::Flags::new(fb))
+            .unwrap()
+    }
+
+    fn build_add_one(name: &str) -> Function {
+        let isa = make_isa();
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        let mut f = Function::with_name_signature(UserFuncName::testcase(name), sig);
+        let mut fbctx = FunctionBuilderContext::new();
+        let mut b = FunctionBuilder::new(&mut f, &mut fbctx);
+        let blk = b.create_block();
+        b.append_block_params_for_function_params(blk);
+        b.switch_to_block(blk);
+        b.seal_block(blk);
+        let x = b.block_params(blk)[0];
+        let r = b.ins().iadd_imm_s(x, 1);
+        b.ins().return_(&[r]);
+        b.finalize(isa.frontend_config());
+        f
+    }
+
+    #[test]
+    fn sym_hex_roundtrip_and_invalid_inputs() {
+        let raw = b"GrPlot3_\xE3\xE8\xE9";
+        let key = encode_sym(raw);
+        let decoded = decode_sym_cstr(&key).expect("valid hex key");
+        assert_eq!(decoded.as_bytes(), raw);
+        assert_eq!(display_key(&key), "GrPlot3_...");
+
+        // Reject odd length, non-hex, and embedded NUL.
+        assert!(decode_sym_cstr("abc").is_none());
+        assert!(decode_sym_cstr("zz").is_none());
+        assert!(decode_sym_cstr("410042").is_none());
+        assert_eq!(decode_sym_cstr("").unwrap().as_bytes(), b"");
+    }
+
+    #[test]
+    fn call_key_extraction() {
+        assert_eq!(call_key("__icall_0_666f6f"), Some("666f6f"));
+        assert_eq!(call_key("__ishort_42_626172"), Some("626172"));
+        assert_eq!(call_key("__icall_7_"), None);
+        assert_eq!(call_key("__shortcall_0"), None);
+        assert_eq!(call_key("plain_fn"), None);
+    }
+
+    #[test]
+    fn inline_stats_ffi_null_and_valid() {
+        unsafe {
+            CL_InlineStats(std::ptr::null_mut());
+            let mut stats = [-1i64; 8];
+            CL_InlineStats(stats.as_mut_ptr());
+            assert!(stats.iter().all(|&v| v >= 0));
+        }
+    }
+
+    #[test]
+    fn inline_register_inline_nonleaf_vargs_and_ambiguous() {
+        let isa = make_isa();
+        let leaf_key = encode_sym(b"test_leaf_inc");
+        let leaf = build_add_one("test_leaf_inc");
+
+        // Empty key and vargs are ignored/rejected cleanly.
+        register_candidate(String::new(), false, &leaf, false);
+        register_candidate(encode_sym(b"test_vargs_fn"), false, &leaf, true);
+
+        // Register leaf candidate.
+        register_candidate(leaf_key.clone(), false, &leaf, false);
+
+        // Build a non-leaf caller that calls `test_leaf_inc` via `__icall_0_<key>`.
+        let mut sig = Signature::new(CallConv::SystemV);
+        sig.params.push(AbiParam::new(types::I64));
+        sig.returns.push(AbiParam::new(types::I64));
+        let mut caller = Function::with_name_signature(UserFuncName::testcase("test_caller"), sig.clone());
+        let mut fbctx = FunctionBuilderContext::new();
+        {
+            let mut b = FunctionBuilder::new(&mut caller, &mut fbctx);
+            let blk = b.create_block();
+            b.append_block_params_for_function_params(blk);
+            b.switch_to_block(blk);
+            b.seal_block(blk);
+            let x = b.block_params(blk)[0];
+            let sig_ref = b.import_signature(sig.clone());
+            let call_name = format!("__icall_0_{leaf_key}");
+            let fref = b.func.import_function(ExtFuncData {
+                name: ExternalName::testcase(call_name.as_bytes()),
+                signature: sig_ref,
+                colocated: false,
+                patchable: false,
+            });
+            let inst = b.ins().call(fref, &[x]);
+            let res = b.inst_results(inst)[0];
+            b.ins().return_(&[res]);
+            b.finalize(isa.frontend_config());
+        }
+
+        // Register as non-leaf before inlining to exercise non-leaf registration path.
+        let nonleaf_key = encode_sym(b"test_nonleaf_wrap");
+        register_candidate(nonleaf_key.clone(), false, &caller, false);
+
+        // Run inliner on caller: should inline `test_leaf_inc`.
+        let mut ctx = Context::for_function(caller);
+        run(&mut ctx, false, "test_caller".into()).expect("inlining succeeds");
+        let mut stats = [0i64; 8];
+        unsafe { CL_InlineStats(stats.as_mut_ptr()) };
+        assert!(stats[0] >= 2); // registered
+        assert!(stats[3] >= 1); // inlined
+
+        // Registering a different signature under the same key marks it ambiguous.
+        let mut sig2 = Signature::new(CallConv::SystemV);
+        sig2.returns.push(AbiParam::new(types::I64));
+        let mut bad = Function::with_name_signature(UserFuncName::testcase("test_leaf_inc"), sig2);
+        {
+            let mut b = FunctionBuilder::new(&mut bad, &mut fbctx);
+            let blk = b.create_block();
+            b.switch_to_block(blk);
+            b.seal_block(blk);
+            let z = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[z]);
+            b.finalize(isa.frontend_config());
+        }
+        register_candidate(leaf_key, false, &bad, false);
+        let _unused = UserExternalName::new(0, 0);
+    }
 }

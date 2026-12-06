@@ -45,8 +45,8 @@ struct x86_64_va_list {
 };
 
 void *va_arg_builtin (void *p, uint64_t t) {
-  struct x86_64_va_list *va = p;
-  MIR_type_t type = t;
+  struct x86_64_va_list *va = (struct x86_64_va_list *) p;
+  MIR_type_t type = (MIR_type_t) t;
   int fp_p = type == MIR_T_F || type == MIR_T_D;
   void *a;
 
@@ -68,7 +68,7 @@ void *va_arg_builtin (void *p, uint64_t t) {
 }
 
 void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
-  struct x86_64_va_list *va = p;
+  struct x86_64_va_list *va = (struct x86_64_va_list *) p;
   size_t size = ((s + 7) / 8) * 8;
   void *a = va->overflow_arg_area;
   union {
@@ -125,8 +125,8 @@ void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
 }
 
 void va_start_interp_builtin (MIR_context_t ctx MIR_UNUSED, void *p, void *a) {
-  struct x86_64_va_list *va = p;
-  va_list *vap = a;
+  struct x86_64_va_list *va = (struct x86_64_va_list *) p;
+  va_list *vap = (va_list *) a;
 
   assert (sizeof (struct x86_64_va_list) == sizeof (va_list));
   *va = *(struct x86_64_va_list *) vap;
@@ -139,22 +139,22 @@ struct x86_64_va_list {
 };
 
 void *va_arg_builtin (void *p, uint64_t t) {
-  struct x86_64_va_list *va = p;
+  struct x86_64_va_list *va = (struct x86_64_va_list *) p;
   void *a = va->arg_area;
   va->arg_area++;
   return a;
 }
 
 void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
-  struct x86_64_va_list *va = p;
+  struct x86_64_va_list *va = (struct x86_64_va_list *) p;
   void *a = s <= 8 ? va->arg_area : *(void **) va->arg_area; /* pass by pointer */
   if (res != NULL) memcpy (res, a, s);
   va->arg_area++;
 }
 
 void va_start_interp_builtin (MIR_context_t ctx, void *p, void *a) {
-  struct x86_64_va_list **va = p;
-  va_list *vap = a;
+  struct x86_64_va_list **va = (struct x86_64_va_list **) p;
+  va_list *vap = (va_list *) a;
 
   assert (sizeof (struct x86_64_va_list) == sizeof (va_list));
   *va = (struct x86_64_va_list *) vap;
@@ -200,7 +200,7 @@ void _MIR_redirect_thunk (MIR_context_t ctx, void *thunk, void *to) {
     memcpy (pattern, long_jmp_pattern, sizeof (long_jmp_pattern));
     memcpy (pattern + 2, &to, 8);
   }
-  _MIR_change_code (ctx, thunk, pattern, sizeof (short_jmp_pattern));
+  _MIR_change_code (ctx, (uint8_t *) thunk, pattern, sizeof (short_jmp_pattern));
 }
 
 static const uint8_t save_pat[] = {
@@ -844,7 +844,7 @@ void *_MIR_get_bb_thunk (MIR_context_t ctx, void *bb_version, void *handler) {
     0xe9, 0,    0, 0, 0,                /* 0xa: jmpq <rel32> */
   };
   res = _MIR_publish_code (ctx, pattern, sizeof (pattern));
-  _MIR_update_code (ctx, res, 1, 2, bb_version);
+  _MIR_update_code (ctx, (uint8_t *) res, 1, 2, bb_version);
   disp = (int32_t) ((char *) handler - ((char *) res + sizeof (pattern)));
   _MIR_change_code (ctx, (uint8_t *) res + 11, (uint8_t *) &disp, 4);
   return res;

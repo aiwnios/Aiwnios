@@ -148,7 +148,7 @@ class Bird
   Bird *next,*last;
   CD3I64 p;
   F64 é;
-} b_head;
+} b_head[mp_cnt];
 
 class Obj
 {
@@ -162,8 +162,8 @@ class Panel
 {//Polygon or Obj
   Panel *next;
   CD3I32 *pts;
-  I64 cnt, update;
-  U16 num_sides;
+  I64 cnt;
+  U16 update,num_sides;
   CColorROPU32 color;
   Obj *next_obj,*last_obj;
 } *panel_head,*panels[MAP_HEIGHT][MAP_WIDTH];
@@ -172,9 +172,11 @@ I64 critical_section_flag;
 I16 elevations[MAP_HEIGHT][MAP_WIDTH];
 CD3 normals[MAP_HEIGHT][MAP_WIDTH];
 
-I64 init_not_done_flags;
-I64 strip_width,render_id;
-F64 animate_time,catch_tone_until;
+class MPCtrl {
+  I64 init_not_done_flags,update_not_done_flags,app_not_done_flags;
+  I64 strip_width[MP_PROCESSORS_NUM];
+  Bool app_done;
+} mp;
 
 F64 game_t0,game_tf,pitch,roll,heading,è,speed;
 Bool invert_pitch,rolled_over;
@@ -391,7 +393,7 @@ U0 MPDoPanels(CTask *task)
     panel_head=start_ptr;
     LBtr(&critical_section_flag,0);
   }
-  LBtr(&init_not_done_flags,Gs->num);
+  LBtr(&mp.init_not_done_flags,Gs->num);
 }
 
 U0 InitElevations()
@@ -435,12 +437,12 @@ for each spot.
   MemSet(panels,0,sizeof(panels));
   CalcNormals;
   panel_head=NULL;
-  init_not_done_flags=0;
+  mp.init_not_done_flags=0;
   for (i=0;i<mp_cnt;i++)
-    LBts(&init_not_done_flags,i);
+    LBts(&mp.init_not_done_flags,i);
   for (i=0;i<mp_cnt;i++)
     Spawn(&MPDoPanels,Fs,"Do Panels",i);
-  while (init_not_done_flags)
+  while (mp.init_not_done_flags)
     Sleep(1);
 }
 
@@ -562,17 +564,19 @@ $SP,"<10>",BI=10$
 
 
 
-The foreground task owns the camera, panel render bookkeeping, and depth
-buffer. Map construction still uses independent rows on multiple cores.
+Cores render strips that +/- 15%. The cores check the panel map array
+and render the panel for each square, marking-it done.
+
+The depth buf is not locked in the graphic routines
+so we get some glitches.
 */
 
-U0 AnimateStep();
 I64 update_jiffy_limit;
 
-U0 DrawTerrain(CTask *task,CDC *dc)
+U0 MPDrawIt(CTask *task,CDC *dc)
 {
-  I64 j,step,update=++render_id,drawn_strips,*s2w,x1,y1,z1,xx,yy,
-	xh,yh,zh,x1h,y1h,x1wa,y1wa,x1wb,y1wb,x3,y3,z3,dd,dd_old,
+  I64 j,update=winmgr.updates&65535,strip_width,*s2w,x1,y1,z1,xx,yy,
+	xh,yh,zh,yh2,xh2,x1h,y1h,x1wa,y1wa,x1wb,y1wb,x3,y3,z3,dd,dd_old,
 	cx=task->pix_width>>1,cy=task->pix_height>>1,r[16],*elems1,*elems_hard;
   Panel reg *tmpp;
   Bird	*tmpb;
@@ -606,6 +610,10 @@ U0 DrawTerrain(CTask *task,CDC *dc)
   zh=-256;
   Mat4x4MulXYZ(s2w,&xh,&yh,&zh);
 
+  //The layer for core1 is not cleared automatically
+  //it is persistent.  I have carefully syncronized to the update
+  //cycle initiated by Core0 to prevent flicker.
+
   dc->flags|=DCF_TRANSFORMATION;
   dc->transform=&EDTransform;
   dc->x=cx;
@@ -631,9 +639,17 @@ U0 DrawTerrain(CTask *task,CDC *dc)
     yy+=y3;
   }
 
-  // Start just in front of the camera and sweep across adjacent strips.
-  x1wa=xx<<8+xh*strip_height>>1/1.3*1.15;
-  y1wa=yy<<8+yh*strip_height>>1/1.3*1.15;
+  if (Gs->num&1) {//alt left-right,right-left
+    yh2=-yh;
+    xh2=-xh;
+  } else {
+    yh2=yh;
+    xh2=xh;
+  }
+
+  //Calc starting point.
+  x1wa=xx<<8+xh*strip_height>>1/1.3*(Gs->num+1.15);
+  y1wa=yy<<8+yh*strip_height>>1/1.3*(Gs->num+1.15);
   x1wb=0;
   y1wb=0;
 
@@ -643,28 +659,23 @@ U0 DrawTerrain(CTask *task,CDC *dc)
   //Take half steps to cover whole grid.
   xh>>=1;  yh>>=1;
   if (!xh && !yh) {
-    // At the pole the projected forward vector has no XY direction.
     xh=128*Cos(heading);
     yh=128*Sin(heading);
+    if (Gs->num&1) {
+      xh2=-xh; yh2=-yh;
+    } else {
+      xh2=xh; yh2=yh;
+    }
+  } else {
+    xh2>>=1; yh2>>=1;
   }
   w_on_map=FALSE;
   dd_old=I64_MAX;
-  // A finite sweep is also required when looking almost straight down:
-  // a projected step can round to zero even while we are still on the map.
-  for (drawn_strips=0;drawn_strips<MAP_WIDTH*2 &&
-        cnts.jiffies<update_jiffy_limit;drawn_strips++) {
+  for (strip_width=0;strip_width<MAP_WIDTH*2 && cnts.jiffies<update_jiffy_limit;strip_width++) {
     x1h=x1wa;
     y1h=y1wa;
     h_on_map=FALSE;
-    // Scan the near ground densely and sample distant terrain more coarsely
-    // so the foreground renderer still reaches the horizon within its budget.
-    for (j=0;j<5*strip_height && cnts.jiffies<update_jiffy_limit;j+=step) {
-      if (j<strip_height)
-        step=1;
-      else if (j<2*strip_height)
-        step=2;
-      else
-        step=4;
+    for (j=0;j<strip_height && cnts.jiffies<update_jiffy_limit;j++) {
       x1=x1h>>8; y1=y1h>>8;
       if (0<=x1<MAP_WIDTH && 0<=y1<MAP_HEIGHT) {
 	if ((tmpp=panels[y1][x1]) && tmpp->update!=update) {
@@ -683,18 +694,18 @@ U0 DrawTerrain(CTask *task,CDC *dc)
 	h_on_map=TRUE;
       } else if (h_on_map)
 	break;
-      x1h+=step*xh;
-      y1h+=step*yh;
+      x1h+=xh;
+      y1h+=yh;
     }
     if (h_on_map)
       w_on_map=TRUE;
     else if (w_on_map) {
-      drawn_strips=I64_MAX;
+      strip_width=I64_MAX;
       break;
     }
-    x1wb-=yh;
-    y1wb+=xh;
-    if (drawn_strips&1) {
+    x1wb-=yh2;
+    y1wb+=xh2;
+    if (strip_width&1) {
       x1wa-=x1wb;
       y1wa-=y1wb;
     } else {
@@ -709,8 +720,8 @@ U0 DrawTerrain(CTask *task,CDC *dc)
     }
   }
 
-  tmpb=b_head.next;
-  while (tmpb!=&b_head) {
+  tmpb=b_head[Gs->num].next;
+  while (tmpb!=&b_head[Gs->num]) {
     elems1=SpriteInterpolate(Tri(tS,0.2),$IB,"<2>",BI=2$,$IB,"<3>",BI=3$);
 
     Mat4x4IdentEqu(r);
@@ -725,7 +736,25 @@ U0 DrawTerrain(CTask *task,CDC *dc)
   }
 
   Free(s2w);
-  strip_width=drawn_strips;
+  mp.strip_width[Gs->num]=strip_width;
+  LBtr(&mp.update_not_done_flags,Gs->num);
+}
+
+U0 CoreAPTalonsTask(CTask *master_task)
+{
+  CDC *dc=DCAlias(main_dc,master_task);
+  while (!mp.app_done) {
+    while (!Bt(&mp.update_not_done_flags,Gs->num) && !mp.app_done)
+      Sleep(1);
+    if (!mp.app_done)
+      MPDrawIt(master_task,dc);
+  }
+
+  //We made an alias of this we don't want freed.
+  dc->depth_buf=NULL;
+
+  DCDel(dc);
+  LBtr(&mp.app_not_done_flags,Gs->num);
 }
 
 U0 DrawHorizon(CDC *dc)
@@ -838,10 +867,8 @@ U0 DrawHorizon(CDC *dc)
 U0 Core0Talons()
 {
   CDC *dc=DCAlias(main_dc,Fs);
-  I64 xx,yy,elev,height,cx=Fs->pix_width>>1,cy=Fs->pix_height>>1;
-  F64 tt;
-
-  AnimateStep;
+  I64 i,xx,yy,elev,height,cx=Fs->pix_width>>1,cy=Fs->pix_height>>1;
+  F64 min_strip_width,tt;
 
   update_jiffy_limit=cnts.jiffies+JIFFY_FREQ/40;
 
@@ -871,9 +898,18 @@ U0 Core0Talons()
     }
   } else {
     DCDepthBufRst(dc);
-    DrawTerrain(Fs,dc);
+    mp.update_not_done_flags=0;
+    for (i=0;i<mp_cnt;i++)
+      LBts(&mp.update_not_done_flags,i);
+    MPDrawIt(Fs,dc);
+    while (mp.update_not_done_flags)
+      Sleep(1);
+
+    min_strip_width=F64_MAX;
+    for (i=0;i<mp_cnt;i++)
+      min_strip_width=Min(min_strip_width,32.0*mp.strip_width[i]/(i+32.0));
     strip_height=ClampI64(
-	  strip_height*Clamp(0.25*strip_width/strip_height,0.9,1.1),
+	  strip_height*Clamp(0.25*min_strip_width/strip_height,0.9,1.1),
 	  64,1024);
 
 
@@ -937,43 +973,30 @@ Obj *FishFind(I64 x1,I64 y1,I64 *_dd)
 
 #define ANIMATE_MS	10
 
-U0 StopCatchTone()
-{
-  if (catch_tone_until) {
-    Snd;
-    music.mute=FALSE;
-    catch_tone_until=0;
-  }
-}
-
-U0 AnimateStep()
-{//Update once, before rendering reads the updated scene.
-  I64 *s2w,x1,y1,z1,dx,dy,dz,dd;
-  F64 now=tS,ms=1000*(now-animate_time),é,d,ticks;
+U0 AnimateTask(I64)
+{//Steadily moves the airplane fwd.
+  I64 i,*s2w,x1,y1,z1,dx,dy,dz,dd;
+  F64 t0=tS,ms,é,d;
   Obj *tmpo;
   Bird	*tmpb;
-  if (catch_tone_until && now>=catch_tone_until)
-    StopCatchTone;
-  if (ms<ANIMATE_MS)
-    return;
-  animate_time=now;
-  ms=Min(ms,100.0);
-  ticks=ms/ANIMATE_MS;
-  if (!game_tf) {
+  while (TRUE) {
+    ms=1000*(tS-t0);
+    t0=tS;
+    if (!game_tf) {
 //Scrn to world coordinates
-    s2w=Mat4x4IdentNew;
-    Mat4x4RotZ(s2w,-roll);
-    Mat4x4RotX(s2w,-è);
-    Mat4x4RotZ(s2w,-heading);
+      s2w=Mat4x4IdentNew;
+      Mat4x4RotZ(s2w,-roll);
+      Mat4x4RotX(s2w,-è);
+      Mat4x4RotZ(s2w,-heading);
 
-    dx=0;dy=0;dz=1<<16;
-    Mat4x4MulXYZ(s2w,&dx,&dy,&dz);
-    x-=speed*ms*COORDINATE_SCALE*dx/1<<16;
-    y-=speed*ms*COORDINATE_SCALE*dy/1<<16;
-    z-=speed*ms*COORDINATE_SCALE*dz/1<<16;
-    Free(s2w);
-    x1=x/COORDINATE_SCALE; y1=y/COORDINATE_SCALE; z1=z/COORDINATE_SCALE;
-    if (z1<(WATER_ELEVATION+3)*MAP_SCALE) {
+      dx=0;dy=0;dz=1<<16;
+      Mat4x4MulXYZ(s2w,&dx,&dy,&dz);
+      x-=speed*ms*COORDINATE_SCALE*dx/1<<16;
+      y-=speed*ms*COORDINATE_SCALE*dy/1<<16;
+      z-=speed*ms*COORDINATE_SCALE*dz/1<<16;
+      Free(s2w);
+      x1=x/COORDINATE_SCALE; y1=y/COORDINATE_SCALE; z1=z/COORDINATE_SCALE;
+      if (z1<(WATER_ELEVATION+3)*MAP_SCALE) {
 	if (z1<WATER_ELEVATION*MAP_SCALE) {
 	  z=WATER_ELEVATION*MAP_SCALE*COORDINATE_SCALE;
 	  if (invert_pitch) {
@@ -1004,32 +1027,55 @@ U0 AnimateStep()
 	    QueRem(tmpo);
 	    Free(tmpo);
 	    music.mute=TRUE;
-	    Snd(74);
-	    catch_tone_until=now+0.2;
+	    Snd(74); Sleep(200); Snd;
+	    music.mute=FALSE;
 	  }
 	}
-    } else {
+      } else {
 	claws_down=0;
 	if (-ã/4<=è<=ã/4)
-	  speed+=ticks*0.0005;
+	  speed+=0.0005;
 	else if (-3*ã/4<=è<=3*ã/4)
-	  speed+=ticks*0.0001;
+	  speed+=0.0001;
 	else
-	  speed-=ticks*0.0001;
-	speed=Clamp(speed+ticks*(0.0005-0.0002*Abs(è)/(ã/4)),0.1,5.0);
-    }
+	  speed-=0.0001;
+	speed=Clamp(speed+(0.0005-0.0002*Abs(è)/(ã/4)),0.1,5.0);
+      }
 
-    tmpb=b_head.next;
-    while (tmpb!=&b_head) {
-      tmpb->p.x+=10*ms/1000*MAP_SCALE*Cos(tmpb->é);
-      tmpb->p.y+=10*ms/1000*MAP_SCALE*Sin(tmpb->é);
+      for (i=0;i<mp_cnt;i++) {
+	tmpb=b_head[i].next;
+	while (tmpb!=&b_head[i]) {
+	  tmpb->p.x+=10*ms/1000*MAP_SCALE*Cos(tmpb->é);
+	  tmpb->p.y+=10*ms/1000*MAP_SCALE*Sin(tmpb->é);
 
-      tmpb->p.z=BIRD_ELEVATION*MAP_SCALE+
-        elevations[MaxI64(0,(tmpb->p.y/MAP_SCALE)%MAP_HEIGHT)][MaxI64(0,(tmpb->p.x/MAP_SCALE)%MAP_WIDTH)];
-      tmpb->é+=2*ã*ms/1000/10;
-      tmpb=tmpb->next;
+	  tmpb->p.z=BIRD_ELEVATION*MAP_SCALE+
+		elevations[MaxI64(0,(tmpb->p.y/MAP_SCALE)%MAP_HEIGHT)][MaxI64(0,(tmpb->p.x/MAP_SCALE)%MAP_WIDTH)];
+	  tmpb->é+=2*ã*ms/1000/10;
+	  tmpb=tmpb->next;
+	}
+      }
     }
+    Refresh;
   }
+}
+
+U0 MPEnd()
+{
+  I64 i;
+  update_jiffy_limit=0;
+  mp.app_not_done_flags=0;
+  for (i=1;i<mp_cnt;i++)
+    LBts(&mp.app_not_done_flags,i);
+  mp.app_done=TRUE;
+//Wait for all cores to exit
+  while (mp.app_not_done_flags)
+    Sleep(1);
+}
+
+U0 TaskEndCB()
+{
+  MPEnd;
+  Exit;
 }
 
 U0 SongTask(I64)
@@ -1070,7 +1116,7 @@ U0 Init()
   game_tf=0;
   fish_left=10;
 
-  render_id=0;
+  MemSet(&mp,0,sizeof(MPCtrl));
   InitMap;
   DCDepthBufAlloc(main_dc);
 
@@ -1091,7 +1137,8 @@ U0 Init()
   yy=y/(MAP_SCALE*COORDINATE_SCALE);
   z+=elevations[yy][xx]*COORDINATE_SCALE;
 
-  QueInit(&b_head);
+  for (i=0;i<mp_cnt;i++)
+    QueInit(&b_head[i]);
 
   for (i=0;i<B_NUM;i++) {
     tmpb=MAlloc(sizeof(Bird));
@@ -1100,16 +1147,20 @@ U0 Init()
     tmpb->p.z=BIRD_ELEVATION*MAP_SCALE+
 	  elevations[tmpb->p.y/MAP_SCALE][tmpb->p.x/MAP_SCALE];
     tmpb->é=2*ã*Rand;
-    QueIns(tmpb,b_head.last);
+    QueIns(tmpb,b_head[i%mp_cnt].last);
   }
 
-  animate_time=game_t0=tS;
+  for (i=1;i<mp_cnt;i++)
+    Spawn(&CoreAPTalonsTask,Fs,"AP Talons",i);
+  Fs->task_end_cb=&TaskEndCB;
+  game_t0=tS;
 }
 
 U0 CleanUp()
 {
+  I64 i;
   Panel *tmpp=panel_head,*tmpp1;
-  StopCatchTone;
+  MPEnd;
   while (tmpp) {
     tmpp1=tmpp->next;
     QueDel(&tmpp->next_obj);
@@ -1117,8 +1168,10 @@ U0 CleanUp()
     Free(tmpp);
     tmpp=tmpp1;
   }
-  QueDel(&b_head);
-  QueInit(&b_head);
+  for (i=0;i<mp_cnt;i++) {
+    QueDel(&b_head[i]);
+    QueInit(&b_head[i]);
+  }
   DCDel(main_dc);
 }
 
@@ -1148,6 +1201,7 @@ U0 Talons()
   Fs->song_task=Spawn(&SongTask,NULL,"Song",,Fs);
   PreInit;
   Init;
+  Fs->animate_task=Spawn(&AnimateTask,NULL,"Animate",,Fs);
   Fs->draw_it=&DrawIt;
   try //in case <CTRL-ALT-c> is pressed.
     do {
@@ -1176,9 +1230,14 @@ U0 Talons()
 	    break;
 	  case '\n':
 	    Fs->draw_it=NULL;
+	    if (Fs->animate_task) {
+	      Kill(Fs->animate_task);
+	      Fs->animate_task=NULL;
+	    }
 	    CleanUp;
 	    Refresh;
 	    Init;
+	    Fs->animate_task=Spawn(&AnimateTask,NULL,"Animate",,Fs);
 	    Fs->draw_it=&DrawIt;
 	    break;
 	}

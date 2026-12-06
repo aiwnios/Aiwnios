@@ -346,7 +346,7 @@ U0 GrUpdateTextModeText()
 	ANSI_CSI"0m" //Default
 	ANSI_CSI"1;1H" //1,1 position
 	ANSI_CSI"30m" //FG BLACK
-	ANSI_CSI"38m" //BG BLACK
+	ANSI_CSI"40m" //BG BLACK
 	ANSI_CSI"?25l" //Hide Cursor
 	);
   while (i--) {

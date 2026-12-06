@@ -66,8 +66,8 @@ struct aarch64_va_list {
 #endif
 
 void *va_arg_builtin (void *p, uint64_t t) {
-  struct aarch64_va_list *va = p;
-  MIR_type_t type = t;
+  struct aarch64_va_list *va = (struct aarch64_va_list *) p;
+  MIR_type_t type = (MIR_type_t) t;
 #if defined(__APPLE__)
   void *a = va->arg_area;
 
@@ -101,7 +101,7 @@ void *va_arg_builtin (void *p, uint64_t t) {
 }
 
 void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
-  struct aarch64_va_list *va = p;
+  struct aarch64_va_list *va = (struct aarch64_va_list *) p;
   MIR_type_t type = (MIR_type_t) (MIR_T_BLK + ncase);
   size_t hfa_n = target_hfa_members (type, s);
 #if defined(__APPLE__)
@@ -165,8 +165,8 @@ void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
 }
 
 void va_start_interp_builtin (MIR_context_t ctx MIR_UNUSED, void *p, void *a) {
-  struct aarch64_va_list *va = p;
-  va_list *vap = a;
+  struct aarch64_va_list *va = (struct aarch64_va_list *) p;
+  va_list *vap = (va_list *) a;
 
   assert (sizeof (struct aarch64_va_list) == sizeof (va_list));
   *va = *(struct aarch64_va_list *) vap;
@@ -247,12 +247,12 @@ static void redirect_thunk_by_reg (MIR_context_t ctx, void *thunk, void *to,
   mir_assert (((uint64_t) thunk & 0x3) == 0 && ((uint64_t) to & 0x3) == 0); /* alignment */
   if (-(int64_t) MAX_BR_OFFSET <= offset && offset < (int64_t) MAX_BR_OFFSET) {
     code[0] = branch_pat2 | ((uint32_t) offset & BR_OFFSET_MASK);
-    _MIR_change_code (ctx, thunk, (uint8_t *) &code[0], sizeof (code[0]));
+    _MIR_change_code (ctx, (uint8_t *) thunk, (uint8_t *) &code[0], sizeof (code[0]));
   } else {
     code[0] = 0x58000040 | temp_reg;        /* ldr x<temp_reg>,8 (pc-relative) */
     code[1] = 0xd61f0000 | (temp_reg << 5); /* br x<temp_reg> */
     *(void **) &code[2] = to;
-    _MIR_change_code (ctx, thunk, (uint8_t *) code, sizeof (code));
+    _MIR_change_code (ctx, (uint8_t *) thunk, (uint8_t *) code, sizeof (code));
   }
 }
 

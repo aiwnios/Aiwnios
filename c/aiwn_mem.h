@@ -21,7 +21,7 @@ typedef struct CTask {
 struct CHashTable;
 struct CMemUnused;
 #if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
-    defined(__x86_64__) && !defined(USE_BYTECODE)
+    defined(__x86_64__)
 typedef struct CSlab CSlab;
 #endif
 #define HClF_LOCKED        1
@@ -68,8 +68,7 @@ typedef struct CMemBlk {
   // CMemUnused header and the bootstrap died with BadFree.
   int64_t _align_pad;
 #else
-#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__) &&        \
-      !defined(USE_BYTECODE)
+#  if (defined(__linux__) || defined(_WIN64)) && defined(__x86_64__)
   void *slab;    // Backing CSlab (NULL means legacy mmap/VirtualAlloc block)
   int64_t order; // Buddy order; free chunks store pags = -(order+1)
 #  endif

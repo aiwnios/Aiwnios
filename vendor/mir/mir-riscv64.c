@@ -75,12 +75,13 @@ struct riscv64_va_list {
 };
 
 void *va_arg_builtin (void *p, uint64_t t) {
-  struct riscv64_va_list *va = p;
-  MIR_type_t type = t;
+  struct riscv64_va_list *va = (struct riscv64_va_list *) p;
+  MIR_type_t type = (MIR_type_t) t;
   void *a = va->arg_area;
 
   if (type == MIR_T_LD && __SIZEOF_LONG_DOUBLE__ == 16) {
-    va->arg_area = a = (char *) (((size_t) a + 15) / 16 * 16); /* align */
+    a = (char *) (((size_t) a + 15) / 16 * 16); /* align */
+    va->arg_area = (uint64_t *) a;
     va->arg_area += 2;
   } else {
     va->arg_area++;
@@ -92,11 +93,12 @@ void *va_arg_builtin (void *p, uint64_t t) {
 }
 
 void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
-  struct riscv64_va_list *va = p;
+  struct riscv64_va_list *va = (struct riscv64_va_list *) p;
   void *a = (void *) va->arg_area;
   if (s <= 2 * 8) {
     if (s > 8 && ncase == 1) {                                   /* BLK1: */
-      va->arg_area = a = (char *) (((size_t) a + 15) / 16 * 16); /* align */
+      a = (char *) (((size_t) a + 15) / 16 * 16); /* align */
+      va->arg_area = (uint64_t *) a;
     }
     va->arg_area += (s + sizeof (uint64_t) - 1) / sizeof (uint64_t);
   } else {
@@ -107,8 +109,8 @@ void va_block_arg_builtin (void *res, void *p, size_t s, uint64_t ncase) {
 }
 
 void va_start_interp_builtin (MIR_context_t ctx MIR_UNUSED, void *p, void *a) {
-  struct riscv64_va_list *va = p;
-  va_list *vap = a;
+  struct riscv64_va_list *va = (struct riscv64_va_list *) p;
+  va_list *vap = (va_list *) a;
 
   assert (sizeof (struct riscv64_va_list) == sizeof (va_list));
   *va = *(struct riscv64_va_list *) vap;
@@ -117,7 +119,7 @@ void va_start_interp_builtin (MIR_context_t ctx MIR_UNUSED, void *p, void *a) {
 void va_end_interp_builtin (MIR_context_t ctx MIR_UNUSED, void *p MIR_UNUSED) {}
 
 static uint8_t *push_insns (VARR (uint8_t) * insn_varr, const void *pat, size_t pat_len) {
-  const uint8_t *p = pat;
+  const uint8_t *p = (const uint8_t *) pat;
   for (size_t i = 0; i < pat_len; i++) VARR_PUSH (uint8_t, insn_varr, p[i]);
   return VARR_ADDR (uint8_t, insn_varr) + VARR_LENGTH (uint8_t, insn_varr) - pat_len;
 }
@@ -171,7 +173,7 @@ static void *get_jump_addr (uint32_t *insns) { /* see get_jump_code */
 }
 
 void *_MIR_get_thunk_addr (MIR_context_t ctx MIR_UNUSED, void *thunk) {
-  return get_jump_addr (thunk);
+  return get_jump_addr ((uint32_t *) thunk);
 }
 
 static void redirect_thunk (MIR_context_t ctx, void *thunk, void *to, int temp_hard_reg) {

@@ -184,7 +184,7 @@ CMemberLst *MemberLstNew(I64 _reg)
 
 Bool  MemberLstCmp(CMemberLst *tmpm1,CMemberLst *tmpm2,I64 cnt=I64_MAX)
 {
-  while (tmpm1 && tmpm2 && cnt--) {
+  while (cnt>0 && tmpm1 && tmpm2) {
     if (StrCmp(tmpm1->str,tmpm2->str) ||
 	  tmpm1->member_class!=tmpm2->member_class ||
 	  tmpm1->member_class_base!=tmpm2->member_class_base)
@@ -196,13 +196,21 @@ Bool  MemberLstCmp(CMemberLst *tmpm1,CMemberLst *tmpm2,I64 cnt=I64_MAX)
       if (tmpm1->flags&MLF_STR_DFT_AVAILABLE) {
 	if (StrCmp(tmpm1->dft_val,tmpm2->dft_val))
 	  return FALSE;
-      } else if (tmpm1->dft_val!=tmpm2->dft_val)
-	return FALSE;
+      } else if (tmpm1->dft_val!=tmpm2->dft_val) {
+	if (!(tmpm1->member_class &&
+	      tmpm1->member_class->ptr_stars_cnt==1 &&
+	      (tmpm1->member_class-1)->raw_type==RT_U8 &&
+	      tmpm1->dft_val && tmpm2->dft_val &&
+	      IsValidPtr(tmpm1->dft_val) && IsValidPtr(tmpm2->dft_val) &&
+	      !StrCmp(tmpm1->dft_val,tmpm2->dft_val)))
+	  return FALSE;
+      }
     }
     tmpm1=tmpm1->next;
     tmpm2=tmpm2->next;
+    cnt--;
   }
-  if (cnt<0 || !tmpm1 && !tmpm2)
+  if (!cnt || !tmpm1 && !tmpm2)
     return TRUE;
   else
     return FALSE;

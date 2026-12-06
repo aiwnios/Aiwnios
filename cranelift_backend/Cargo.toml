@@ -19,6 +19,8 @@ rustc-hash = "2.1.3"
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 cranelift-codegen = "0.137.3"
 cranelift-native = "0.137.3"
+
+[target.'cfg(all(not(target_family = "wasm"), not(target_os = "macos")))'.dependencies]
 mimalloc = { version = "0.1.52", features = ["override"] }
 
 [build-dependencies]

@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Verify native MIR bootstrap, arithmetic JIT and multicore behavior.
+# Verify native bootstrap, arithmetic JIT and multicore behavior.
 #
 # Usage:
-#   scripts/test-native.sh [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
+#   scripts/test-native.sh [--backend MIR|CRANELIFT] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
 # --talons adds a dummy-driver game regression; --workloads adds Xvfb pixel checks.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BUILD_DIR="$ROOT/build-native"
+BACKEND=${AIWN_BACKEND:-MIR}
+BUILD_DIR=""
 TALONS=0
 TALONS_ARGS=()
 WORKLOADS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;
     --talons) TALONS=1; shift ;;
     --talons-self-test) TALONS=1; TALONS_ARGS=(--self-test); shift ;;
@@ -29,7 +31,32 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-"$ROOT/scripts/build-native.sh" --bootstrap --build-dir "$BUILD_DIR"
+BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
+if [[ -z "$BUILD_DIR" ]]; then
+  if [[ "$BACKEND" == "MIR" ]]; then
+    BUILD_DIR="$ROOT/build-native"
+  else
+    BUILD_DIR="$ROOT/build-native-cranelift"
+  fi
+fi
+
+"$ROOT/scripts/build-native.sh" --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
+
+BIN="$BUILD_DIR/aiwnios"
+if [[ -x "$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios" ]]; then
+  BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
+fi
+
+TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+run_with_timeout() {
+  local secs=$1
+  shift
+  if [[ -n "$TIMEOUT_BIN" ]]; then
+    "$TIMEOUT_BIN" "$secs" "$@"
+  else
+    "$@"
+  fi
+}
 
 # Run a quick JIT arithmetic smoke test in a temp directory using the freshly built HCRT2.BIN.
 smoke=$(mktemp -d)
@@ -44,14 +71,14 @@ ExitAiwnios;
 EOF
 run_gate() {
   local name=$1 seconds=$2 marker=$3 file=$4 out status=0
-  out=$(timeout "$seconds" "$BUILD_DIR/aiwnios" -c -t "$smoke" "$file" 2>&1) || status=$?
+  out=$(run_with_timeout "$seconds" "$BIN" -c -t "$smoke" "$file" 2>&1) || status=$?
   if ((status)) || ! grep -Eq "$marker" <<< "$out"; then
     printf '%s failed (exit %d):\n%s\n' "$name" "$status" "$out" >&2
     return 1
   fi
   grep -E "$marker" <<< "$out"
 }
-run_gate "Native JIT arithmetic" 10s '^SMOKE_OK:42[[:space:]]*$' smoke.HC
+run_gate "Native JIT arithmetic ($BACKEND)" 15s '^SMOKE_OK:42[[:space:]]*$' smoke.HC
 
 # Run the multithreading, atomics, spinlock, and deadlock-freedom regression test.
 cp "$ROOT/tests/t/t_mp_threads.HC" "$smoke/t_mp_threads.HC"
@@ -59,15 +86,24 @@ cat > "$smoke/run_mp.HC" <<'EOF'
 #include "t_mp_threads.HC";
 ExitAiwnios;
 EOF
-run_gate "Native multicore" 20s '^MP_THREADS_PASS([[:space:]]|$)' run_mp.HC
+run_gate "Native multicore ($BACKEND)" 30s '^MP_THREADS_PASS([[:space:]]|$)' run_mp.HC
 if ((TALONS)); then
-  PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
-    --boot "$BUILD_DIR" "${TALONS_ARGS[@]}" -- "$BUILD_DIR/aiwnios"
+  if [[ -n "${DISPLAY:-}" ]]; then
+    PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
+  elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+    PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+      python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
+  else
+    PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
+      --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
+  fi
 fi
 if ((WORKLOADS)); then
   workload_out=$(mktemp -d "$BUILD_DIR/workloads.XXXXXX")
   echo "Workload results: $workload_out"
   python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
-    --out "$workload_out" -- "$BUILD_DIR/aiwnios"
+    --out "$workload_out" -- "$BIN"
 fi
-echo "NATIVE TESTS PASSED"
+echo "NATIVE TESTS PASSED ($BACKEND)"

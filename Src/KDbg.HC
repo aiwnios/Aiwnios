@@ -1,24 +1,8 @@
 
-#ifdef TARGET_BYTECODE
-#define TARGET_SAVED_CONTEXT 1
-#endif
 #ifdef TARGET_WASM
 #define TARGET_SAVED_CONTEXT 1
 #endif
 
-#ifdef TARGET_BYTECODE
-U8 *Caller(I64 c=0) {
-  U8 **rbp=GetRBP;
-  while(ChkOnStk(rbp,Fs)) {
-     if(--c<0)
-		break;
-     rbp=*rbp;
-  }
-  if(!ChkOnStk(rbp,Fs))
-    return NULL;
-  return rbp[1];
-} 
-#endif
 //Added by nroot,used for Bounds checker
 U8 *WhineOOB(U8 *ptr) {
   I64 oob=0;
@@ -353,9 +337,6 @@ Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
 	  ;//*addr=0x00100073; TODO TODO
 #endif
 
-#ifdef TARGET_BYTECODE
-	  ;//*addr=0x00100073; TODO TODO
-#endif
 #ifdef TARGET_WASM
       ;//wasm code bytes are not patchable; breakpoints must use WasmState
 #endif
