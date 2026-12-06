@@ -2,14 +2,20 @@
 
 ## Compiler Pipeline
 
-Aiwnios compiles HolyC through a unified MIR backend:
+Aiwnios compiles HolyC from both the stage-0 C frontend and the self-hosted
+HolyC compiler through a unified flat IR (`c/cir.h` / `CLFlatNode`) into either
+**MIR** (default) or **Cranelift** (`-DAIWN_BACKEND=CRANELIFT`):
 
 ```
 HolyC Source (.HC)
-  └─► Parser & RPN Intermediate Code (c/parser.c, Src/Cmp*.HC)
-        └─► MIR IR Lowering (c/backend.c)
-              ├─► Native x86_64 / AArch64 / RISC-V (vendor/mir/mir-gen-*.c)
-              └─► WebAssembly 64-bit (vendor/mir/mir-gen-wasm.c)
+  └─► Parser & Flat CIR (c/parser.c, c/optpass.c, Src/AIWNIOS_CodeGen.HC)
+        └─► OptPassFinal() → CL_Compile()
+              ├─► MIR (c/backend.c, vendor/mir/ — C++17 + Abseil aegraph)
+              │     ├─► Native x86_64 / AArch64 / RISC-V (mir-gen-*.c)
+              │     └─► WebAssembly 64-bit (mir-gen-wasm.c)
+              └─► Cranelift (c/cl_bridge.c, cranelift_backend/)
+                    ├─► Native x86_64 / AArch64 / RISC-V
+                    └─► WebAssembly 64-bit (wasm_export.rs)
 ```
 
 - **AOT Bootstrap (`-b` / `-db`)**: Compiles `Src/` into `HCRT2.BIN` + `HCRT2.DBG.Z`.
@@ -34,9 +40,10 @@ private and preserves the compiler's ability to inline hot builders without LTO.
 ### Memory & Threading
 - Compiled with Emscripten (`memory64`, `multi_memory`, `pthreads`, `JSPI`, `exnref`, `simd128`, `tail_call`).
 - Core 0 runs on the main browser/Node thread; additional TempleOS cores (`MP`) run on Web Workers / `worker_threads` sharing the linear memory and `wasmTable`.
-- Platform-specific concurrency and debugger backends are isolated under `c/platform/`:
+- Platform-specific concurrency, memory, and debugger backends are isolated under `c/platform/`:
   - `c/platform/multic_wasm.inc`, `multic_posix.inc`, `multic_win32.inc`
-  - `c/platform/dbg_wasm.inc`
+  - `c/platform/mem_wasm.inc`, `mem_bsd_wx.inc`, `mem_win32.inc`, `mem_posix.inc`
+  - `c/platform/dbg_wasm.inc`, `dbg_posix.inc`, `dbg_win32.inc`
 
 ### Timer-Driven Break Polling (Zero Spin-Counter Overhead)
 - Instead of counting loop iterations on every backedge, `aiwn_clock_thread` (`c/main.c`) tracks `aiwn_wasm_last_yield_us` and sets a shared atomic byte `aiwn_wasm_poll_flag = 1` only if a core runs >50 ms without yielding.

@@ -15,12 +15,14 @@ All routine workflows are compartmentalized under `scripts/`. Every build is **o
 
 | Script | Purpose |
 |---|---|
-| `scripts/build-native.sh [--bootstrap]` | Build native MIR `build-native/aiwnios` (`--bootstrap` also emits & verifies `HCRT2.BIN` with `Errs:0`). |
-| `scripts/test-native.sh` | Build native MIR, run `-db` bootstrap verification, and execute a HolyC JIT smoke test. |
+| `scripts/build-native.sh [--backend MIR\|CRANELIFT] [--bootstrap]` | Build native `build-native/aiwnios` (`--bootstrap` also emits & verifies `HCRT2.BIN` with `Errs:0`). |
+| `scripts/test-native.sh [--backend MIR\|CRANELIFT] [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
+| `scripts/test-riscv64.sh [--backend MIR\|CRANELIFT] [--talons]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons suite. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native MIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.gz`, compile slim `aiwnios.wasm`, and pack `assets.pack.gz` into `build-wasm/site/`. |
-| `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (all 11 cases or named subsets). |
+| `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (all 12 cases or named subsets). |
 | `scripts/serve-wasm.sh [PORT] [SITE]` | Serve `build-wasm/site/` with COOP/COEP + `Document-Policy: js-profiling` headers. |
+| `scripts/ci-local.sh` | Run local multi-target CI checks (Linux GNU/Clang, Win64, RV64, WASM, GUI/Browser). |
 | `scripts/clean.sh` | Remove `build-wasm/`, `build-native/`, `tests/new/`, `tests/stk/`, and any stray root binaries. |
 
 ---
@@ -59,7 +61,7 @@ Instead of launching headless Chromium/Playwright for routine tests, `wasm/node_
 ### Running the Suite
 
 ```sh
-# All 11 acceptance cases (~55 seconds total):
+# All 12 acceptance cases (~60 seconds total):
 ./scripts/test-wasm.sh
 
 # Single case or subset:
@@ -86,7 +88,7 @@ node wasm/node_harness.js --site build-wasm/site \
 
 ## Profiling
 
-- **Native MIR bootstrap**: `./scripts/bench-native.sh 5` (baseline after recent MIR optimizations: ~2.26s wall-clock / 10.76B cycles).
+- **Native MIR bootstrap**: `./scripts/bench-native.sh 5` (~3.07s task-clock / 12.15B cycles / 22.28B instructions on x86_64 GCC LTO after `get_def` dense table, `_MIR_insn_out_mask`, `_MIR_new_temp_func_reg`, and `eg_scratch` reuse).
 - **WASM in browser**: Start `./scripts/serve-wasm.sh`, open `http://127.0.0.1:8114/wasm/run.html`, and run `Prof(0); ... ProfRep;` (uses Chrome's `Document-Policy: js-profiling` JS Self-Profiling API).
 - **Repeatable browser CPU profiles**: With Python Playwright, Pillow and Chromium installed, run the following against the local server. It writes one DevTools `.cpuprofile` per phase (boot, Talons JIT, map/first terrain, and steady play), plus wall-time and hotspot summaries. Load the raw files in DevTools for call stacks. Repeat `--url` for two local builds and use `--timing-only` for an A/B run without sampling overhead. The profiler measures the page's main thread, not worker CPU or GPU time.
 

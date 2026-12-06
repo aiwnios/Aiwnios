@@ -1,8 +1,18 @@
-# Vendored Abseil C++ (upstream, unmodified)
+# Vendored Abseil C++ (trimmed for Aiwnios)
 
-Abseil C++ is vendored verbatim from https://github.com/abseil/abseil-cpp at
-upstream commit `dcbf2021e84a89871a9bbb3163691f4d54394825`.  Only `.git`,
-`.github` and `ci/` were omitted from the upstream tree; no source file in this
-commit has been modified.  Aiwnios uses `absl::flat_hash_map` to implement the
-C-side `CHashTable` in a small `extern "C"` wrapper (a later, separately
-labelled commit).  Apache-2.0 licensed; see LICENSE.
+Derived from https://github.com/abseil/abseil-cpp at upstream commit
+`dcbf2021e84a89871a9bbb3163691f4d54394825` (Apache-2.0; see LICENSE).
+
+Aiwnios uses `absl::flat_hash_map` / `absl::flat_hash_set`, `absl::InlinedVector`,
+`absl::Hash`, and `absl::string_view` (for the C-side `CHashTable` wrapper in
+`c/hash.cc` and MIR's optimizer/codegen data structures), and keeps `absl/algorithm`
+for future use.
+
+Trimmed relative to upstream:
+- Removed unused modules: `cleanup`, `crc`, `debugging`, `flags`, `log`,
+  `profiling`, `random`, `status`, `synchronization`, `time` (including `cctz`),
+  and `strings/cord*`.
+- Removed `*_test.cc`, `*_benchmark.cc`, `BUILD.bazel`, `MODULE.bazel`, and CI metadata.
+- Stubbed `absl/container/internal/hashtablez_sampler.h` as a header-only no-op
+  (sampling is disabled in Aiwnios) and removed `absl::Cord` overloads from
+  `absl/container/internal/hash_function_defaults.h`.

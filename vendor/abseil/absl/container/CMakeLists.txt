@@ -33,7 +33,6 @@ absl_cc_library(
     absl::config
     absl::container_common
     absl::container_memory
-    absl::cord
     absl::core_headers
     absl::hardening
     absl::layout
@@ -57,7 +56,6 @@ absl_cc_library(
     ${ABSL_DEFAULT_LINKOPTS}
   DEPS
     absl::btree
-    absl::cord
     absl::flat_hash_set
     absl::time
   TESTONLY
@@ -103,7 +101,6 @@ absl_cc_test(
   DEPS
     absl::btree
     absl::btree_test_common
-    absl::cord
     absl::core_headers
     absl::flags
     absl::raw_logging_internal
@@ -532,7 +529,6 @@ absl_cc_library(
   DEPS
     absl::config
     absl::container_common
-    absl::cord
     absl::hash
     absl::string_view
     absl::type_traits
@@ -547,7 +543,6 @@ absl_cc_test(
   COPTS
     ${ABSL_TEST_COPTS}
   DEPS
-    absl::cord
     absl::cord_test_helpers
     absl::flat_hash_map
     absl::flat_hash_set
@@ -659,31 +654,17 @@ absl_cc_test(
     GTest::gmock_main
 )
 
-# AIWN: c/hash.cc's flat_hash_map is header-only and uses its own FxHash, so
-# sampling is compiled out (ABSL_INTERNAL_HASHTABLEZ_SAMPLE is never defined)
-# and hashtablez_sampler's Mutex/Time/Stacktrace code is dead.  With LTO the
-# compiler removes it; without LTO those references must still resolve.
-if (AIWN_LTO)
-  set(_aiwn_htz_deps absl::raw_logging_internal)
-else ()
-  set(_aiwn_htz_deps
-    absl::base absl::synchronization absl::stacktrace absl::time
-    absl::raw_logging_internal)
-endif ()
-
-# Internal-only target, do not depend on directly.
+# AIWN: Header-only no-op stub (sampling is disabled in Aiwnios).
 absl_cc_library(
   NAME
     hashtablez_sampler
   HDRS
     "internal/hashtablez_sampler.h"
-  SRCS
-    "internal/hashtablez_sampler.cc"
-    "internal/hashtablez_sampler_force_weak_definition.cc"
   COPTS
     ${ABSL_DEFAULT_COPTS}
   DEPS
-    ${_aiwn_htz_deps}
+    absl::config
+    absl::container_memory
 )
 
 absl_cc_test(
@@ -926,7 +907,6 @@ absl_cc_library(
   DEPS
     absl::config
     absl::core_headers
-    absl::debugging_internal
     absl::meta
     absl::span
     absl::strings

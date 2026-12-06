@@ -7,7 +7,7 @@ Central hub for human developers and AI coding agents working on Aiwnios.
 ```sh
 # Build & verify WebAssembly (slim 1.7 MB wasm + gzipped assets)
 ./scripts/build-wasm.sh
-./scripts/test-wasm.sh            # 11-case headless Node.js suite (no browser!)
+./scripts/test-wasm.sh            # 12-case headless Node.js suite (no browser!)
 ./scripts/serve-wasm.sh           # Open http://127.0.0.1:8114/wasm/run.html
 
 # Build & verify native MIR runtime
@@ -29,15 +29,13 @@ Central hub for human developers and AI coding agents working on Aiwnios.
 
 | Path | Purpose |
 |---|---|
-| `c/` | C/C++ runtime, HolyC parser, MIR backend entry and phases (`c/backend.c`, `c/backend/`), WASM state/FFI (`c/wasm_state.c`), platform backends (`c/platform/`) |
-| `vendor/mir/` | Vendored MIR compiler + custom x86_64/aarch64/WASM backends (`mir-gen-wasm.c`) |
+| `c/` | C/C++ runtime, HolyC parser, flat CIR (`c/cir.h`), MIR backend (`c/backend.c`, `c/backend/`), Cranelift bridge (`c/cl_bridge.c`), WASM state/FFI (`c/wasm_state.c`), platform backends (`c/platform/`) |
+| `cranelift_backend/` | Optional Rust/Cranelift codegen backend (native x86_64/AArch64/RV64 + WASM64) |
+| `vendor/mir/` | Vendored strict C++17 MIR compiler + Abseil aegraph mid-end + x86_64/AArch64/RV64/WASM64 backends |
+| `vendor/abseil/` | Trimmed Abseil C++ subset (`flat_hash_map`/`set`, `InlinedVector`, `Hash`, `string_view`, `algorithm`) |
 | `Src/` | HolyC kernel & standard library sources (bootstrapped into `HCRT2.BIN`) |
 | `Demo/`, `Doc/`, `Community/` | Runtime assets, documentation, demos, and games (packed into `assets.pack.gz` for WASM) |
 | `wasm/` | WebAssembly runtime glue (`runtime_glue.js`), browser entry (`run.html`), Node harness (`node_harness.js`), asset packer (`pack_assets.py`), server (`serve.py`) |
 | `scripts/` | Developer entrypoints for building, testing, serving, benchmarking, and cleaning |
-| `tests/` | Native HolyC regression and stock-comparison test suite |
-| `docs/` | Maintained documentation (`INDEX.md`, `BUILD_AND_TEST.md`, `ARCHITECTURE.md`, `TASKS.md`) and historical notes (`docs/archive/`) |
-
-## Historical Notes
-
-Older port logs, design investigations, and status journals (AArch64, BSD, Cranelift, early WASM bring-up, `DEVLOG.md`, `WASM_STATUS.md`) are preserved in `docs/archive/` to keep the repository root clean.
+| `tests/` | Native/GUI/browser HolyC regression, Talons, workload, and stock-comparison test suites |
+| `docs/` | Maintained documentation (`INDEX.md`, `BUILD_AND_TEST.md`, `ARCHITECTURE.md`, `TASKS.md`, performance notes) |

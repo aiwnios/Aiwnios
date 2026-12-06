@@ -1,22 +1,22 @@
 
 # Welcome to Aiwnios
 
-Aiwnios is a HolyC compiler and runtime. This branch uses **MIR** by default
+Aiwnios is a HolyC compiler and runtime. It uses **MIR** by default
 and supports **Cranelift** (`-DAIWN_BACKEND=CRANELIFT`) across all native and
 WebAssembly targets (except OpenBSD/NetBSD W^X, which require MIR's dual RX/RW
 mapping).
 
-## Support on this branch
+## Platform Support
 
 | Architecture | Target | Backends | CI Verification |
 |--|--|--|--|
-| x86_64 | Linux (GCC & Clang + mold/lld LTO) | MIR, Cranelift | Bootstrap (`-db`), JIT arithmetic, multicore (`t_mp_threads.HC`), Rust unit tests |
-| x86_64 | Windows (MinGW-w64) | MIR, Cranelift | Cross-build + Wine bootstrap (`-db`), JIT arithmetic, multicore |
-| x86_64 | FreeBSD | MIR, Cranelift | Native VM bootstrap (`-db`), JIT arithmetic, multicore, Rust unit tests |
-| aarch64 | Linux | MIR, Cranelift | Native arm64 bootstrap (`-db`), JIT arithmetic, multicore, Rust unit tests |
-| aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `macos-15` bootstrap (`-db`), JIT arithmetic, multicore, Rust unit tests |
-| riscv64 | Linux (RV64GC / LP64D) | MIR, Cranelift | Cross-build + `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore (`scripts/test-riscv64.sh`) |
-| wasm64 | WebAssembly (Browser & Node.js) | MIR, Cranelift | Full 12-case headless Node.js suite + `jit-dispatch` + pixel `workloads` |
+| x86_64 | Linux (GCC & Clang + mold/lld LTO) | MIR, Cranelift | Bootstrap (`-db`), JIT, multicore (`t_mp_threads.HC`), Xvfb `--talons` + `--workloads`, Rust unit tests |
+| x86_64 | Windows (MinGW-w64, GCC & Clang) | MIR, Cranelift | Cross-build + Wine bootstrap (`-db`), JIT arithmetic, multicore |
+| x86_64 | FreeBSD | MIR, Cranelift | Native VM bootstrap (`-db`), JIT, multicore, `--talons`, Rust unit tests |
+| aarch64 | Linux (GCC & Clang) | MIR, Cranelift | Native arm64 bootstrap (`-db`), JIT, multicore, Xvfb `--talons` + `--workloads`, Rust unit tests |
+| aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `macos-15` bootstrap (`-db`), JIT, multicore, `--talons`, Rust unit tests |
+| riscv64 | Linux (RV64GC / LP64D, GCC & Clang) | MIR, Cranelift | Cross-build + `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, `--talons` (`scripts/test-riscv64.sh`) |
+| wasm64 | WebAssembly (Browser & Node.js) | MIR, Cranelift | 12-case headless Node.js suite + `jit-dispatch` + pixel `workloads` + Playwright Chromium & Firefox CI |
 | x86_64 | OpenBSD, NetBSD (W^X) | MIR only | Dual RX/RW mapping (`AIWN_BACKEND=CRANELIFT` rejected at configure time) |
 
 ## Screenshot
@@ -147,9 +147,8 @@ EOF
 "$bin" -dFc -t "$stage" smoke.HC               # expect JIT_WX:41,42
 ```
 
-The arm64 Mach-O build was cross-linked on Linux against macOS SDK 14.5 and
-SDL2 2.32.10. A native Mac is required to verify bootstrap, JIT execution,
-and the SDL window; a successful cross-link does not verify those.
+Native Apple Silicon (`macos-15`) bootstrap, JIT, multicore, and headless
+`--talons` tests are verified in CI for both MIR and Cranelift.
 
 ### Native regression tests
 
@@ -169,10 +168,6 @@ It does not test physical keyboard mapping. For an existing target build,
 including qemu-user and Wine invocations, see [tests/README.md](tests/README.md).
 
 ### Linux RISC-V cross-build (MIR or Cranelift + qemu-user)
-
-The RV64 changes from `riscvport/head` and `riscv-cl/head` in the project
-archive are integrated into this branch, including the follow-up AOT
-relocation fix. The backends are the existing MIR and Cranelift generators.
 
 Install a `riscv64-linux-gnu` C/C++ toolchain, qemu-user and RV64 SDL2.
 Point CMake at the target SDL2 config and QEMU at the guest userspace:
@@ -203,7 +198,7 @@ and Emscripten 7.0.1 (`scripts/build-wasm.sh` auto-sources `/etc/profile.d/emscr
 
 ```sh
 ./scripts/build-wasm.sh
-./scripts/test-wasm.sh      # Headless 11-case Node.js test suite (no browser needed)
+./scripts/test-wasm.sh      # Headless 12-case Node.js test suite (no browser needed)
 ./scripts/serve-wasm.sh     # Serves http://127.0.0.1:8114/wasm/run.html
 ```
 
