@@ -103,6 +103,16 @@ int SetWriteNP(int);
 extern void *BoundsCheck(void *ptr, int64_t *after);
 int64_t IsValidPtr(char *chk);
 void InitBoundsChecker();
+// Native relocatable shadow-memory bounds checker (0 when disabled / WASM).
+// Shadow byte per 8-byte arena granule:
+//   0      = unallocated / redzone (heap-buffer-overflow)
+//   1..7   = first k bytes valid
+//   8      = all 8 bytes valid
+//   0xFD   = freed (heap-use-after-free, -3 as int8_t)
+extern uintptr_t aiwn_bc_base;
+extern uintptr_t aiwn_bc_span;
+extern uint8_t *aiwn_bc_shadow;
+extern void AiwnBoundsFail(void *ptr, int64_t width);
 extern int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len);
 void *MemGetWritePtr(void *ptr);
 void *MemGetExecPtr(void *ptr);

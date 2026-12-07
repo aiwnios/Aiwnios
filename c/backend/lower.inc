@@ -289,6 +289,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       MIR_reg_t a = new_i64(b);
       addi(b, a, b->frame_base, -(int64_t)nd->integer);
       Val x = val_l(a, nd->raw, (uint32_t)r);
+      x.is_frame = 1;
       // AIWN: consume an unescaped F64 parameter straight from its incoming
       // XMM register.  Keep the slot address so &param can materialize it.
       // The alias is recorded even when this node is typed as a pointer
@@ -645,6 +646,8 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         stack[sp++] = val_r(rv, raw, (uint32_t)r);
         break;
       }
+      if (!lhs.is_frame)
+        emit_bounds_check(b, addr, raw_bytes(raw));
       old = load_from(b, addr, raw);
       if (is_f64(raw)) {
         MIR_reg_t am = new_i64(b), dl, res = new_d(b), f = to_f64(b, old);

@@ -33,37 +33,205 @@
 // Jun 29,Im staying up all night
 //
 
-// Bounds checker works like this.
-// All allocations will be in first 32bits
-// There will be a bitmap of "good" 8bytes(this is ok as most accesses are 8
-// bytes wide) Beacuse the address space will be 2 GB,we can have a fixed length
-// bitmap of 2GB/8/64 int64_t's and i can Bt it to check if it is valid
-//
+// Bounds checker (native 64-bit targets, enabled via `-a`):
+// Reserves a single contiguous relocatable virtual arena [aiwn_bc_base, +span)
+// for data-heap allocations plus a 1-byte-per-8-byte shadow map `aiwn_bc_shadow`.
+// Shadow byte encoding (matches demand-zero anonymous pages):
+//   0    = unallocated / redzone (heap-buffer-overflow)
+//   1..7 = first k bytes of this 8-byte granule are valid
+//   8    = all 8 bytes of this 8-byte granule are valid
+//   0xFD = freed memory (heap-use-after-free; -3 as int8_t)
+// Inline JIT fast path:
+//   off = (uintptr_t)ptr - aiwn_bc_base;
+//   if (off < aiwn_bc_span && (int64_t)((off & 7) + width) > (int8_t)aiwn_bc_shadow[off >> 3])
+//     AiwnBoundsFail(ptr, width);
 
-// Dear reader,you may be wondering what the fuck this is - it is a godless
-// abomination I am forced to call by the law of language, "code". From what I
-// can see GCC 12 and 13 has a bug I am not even sure about what to name it, it
-// seems to have been fixed in GCC 14 but some of the less fortunate of
-// my colleagues are stuck on older versions. This will serve as a historical
-// relic that https://blog.plover.com/2017/11/12/ - a feeble attempt at
-// defending the infalliability of compilers - must forever be ridiculed for its
-// naivety.
-
-#if !defined(__clang__) && __GNUC__ < 14 // we only use either gcc or clang
-static volatile int64_t bc_enable = 0, *volatile bc_enablep = &bc_enable;
-#  define bc_enable (*bc_enablep)
-#else
 static int64_t bc_enable = 0;
-#endif
-static char *bc_good_bitmap;
+uintptr_t aiwn_bc_base = 0;
+uintptr_t aiwn_bc_span = 0;
+uint8_t *aiwn_bc_shadow = NULL;
+
+#define BC_ARENA_SIZE  (1ull << 30) /* 1 GiB relocatable data arena */
+#define BC_SHADOW_SIZE (BC_ARENA_SIZE >> 3) /* 128 MiB shadow map */
+#define BC_POISON_REDZONE 0u
+#define BC_POISON_FREED   0xFDu
+
+static char *bc_arena_bump = NULL;
+static int64_t bc_arena_lock = 0;
+static int64_t bc_error_count = 0;
+static int bc_abort_on_error = 0;
+
 static int64_t NextPower2(uint64_t v) {
   return 1ull << ((sizeof(v) << 3) - __builtin_clzll(v) - !(v & (v - 1)));
 }
 static void **new_nul = &new_nul;
+
+static inline int bc_in_arena(const void *ptr) {
+  return aiwn_bc_base != 0 &&
+         ((uintptr_t)ptr - aiwn_bc_base) < aiwn_bc_span;
+}
+
+static void bc_mark_alloc(void *ptr, int64_t orig, int64_t total_usable) {
+  if (!bc_in_arena(ptr))
+    return;
+  uintptr_t off = (uintptr_t)ptr - aiwn_bc_base;
+  if (orig < 0)
+    orig = 0;
+  if (total_usable < orig)
+    total_usable = orig;
+  size_t full_granules = (size_t)(orig >> 3);
+  size_t tail_bytes = (size_t)(orig & 7);
+  size_t total_granules = (size_t)((total_usable + 7) >> 3);
+  size_t s_off = off >> 3;
+  if (s_off + total_granules > BC_SHADOW_SIZE)
+    total_granules = BC_SHADOW_SIZE - s_off;
+  if (full_granules > total_granules)
+    full_granules = total_granules;
+  if (full_granules)
+    memset(aiwn_bc_shadow + s_off, 8, full_granules);
+  size_t pos = full_granules;
+  if (tail_bytes && pos < total_granules) {
+    aiwn_bc_shadow[s_off + pos] = (uint8_t)tail_bytes;
+    pos++;
+  }
+  if (pos < total_granules)
+    memset(aiwn_bc_shadow + s_off + pos, BC_POISON_REDZONE,
+           total_granules - pos);
+}
+
+static void bc_mark_freed(void *ptr, int64_t total_usable) {
+  if (!bc_in_arena(ptr) || total_usable <= 0)
+    return;
+  uintptr_t off = (uintptr_t)ptr - aiwn_bc_base;
+  size_t s_off = off >> 3;
+  size_t granules = (size_t)((total_usable + 7) >> 3);
+  if (s_off + granules > BC_SHADOW_SIZE)
+    granules = BC_SHADOW_SIZE - s_off;
+  memset(aiwn_bc_shadow + s_off, BC_POISON_FREED, granules);
+}
+
 void InitBoundsChecker() {
-  int64_t want = (1ull << 31) / 8;
-  bc_good_bitmap = calloc(want, 1);
+#if defined(__EMSCRIPTEN__)
+  fprintf(stderr, "AIWN: -a bounds checker is not supported on WebAssembly; ignoring.\n");
+  return;
+#else
+  if (bc_enable)
+    return;
+  const char *abort_env = getenv("AIWN_BC_ABORT");
+  bc_abort_on_error = (abort_env && abort_env[0] != '\0' && abort_env[0] != '0');
+#  if defined(_WIN64) || defined(_WIN32)
+  void *arena = VirtualAlloc(NULL, BC_ARENA_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+  void *shadow = VirtualAlloc(NULL, BC_SHADOW_SIZE, MEM_RESERVE, PAGE_NOACCESS);
+  if (!arena || !shadow) {
+    if (arena)
+      VirtualFree(arena, 0, MEM_RELEASE);
+    if (shadow)
+      VirtualFree(shadow, 0, MEM_RELEASE);
+    fprintf(stderr, "AIWN: InitBoundsChecker failed to reserve virtual arena\n");
+    return;
+  }
+#  else
+  void *arena = mmap(NULL, BC_ARENA_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  void *shadow = mmap(NULL, BC_SHADOW_SIZE, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+  if (arena == MAP_FAILED || shadow == MAP_FAILED) {
+    if (arena != MAP_FAILED)
+      munmap(arena, BC_ARENA_SIZE);
+    if (shadow != MAP_FAILED)
+      munmap(shadow, BC_SHADOW_SIZE);
+    fprintf(stderr, "AIWN: InitBoundsChecker failed to map virtual arena\n");
+    return;
+  }
+#  endif
+  aiwn_bc_base = (uintptr_t)arena;
+  aiwn_bc_span = BC_ARENA_SIZE;
+  aiwn_bc_shadow = (uint8_t *)shadow;
+  bc_arena_bump = (char *)arena;
   bc_enable = 1;
+#endif
+}
+
+#if !defined(__EMSCRIPTEN__)
+static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
+  if (!bc_enable || hc->is_code_heap || !aiwn_bc_base)
+    return NULL;
+  size_t bytes = (size_t)pags * MEM_PAG_SIZE;
+  /* Round up to 4 KiB page multiple and leave one 4 KiB guard/redzone gap. */
+  size_t stride = (bytes + 4095u) & ~4095u;
+  while (LBts(&bc_arena_lock, 0))
+    PAUSE;
+  char *p = bc_arena_bump;
+  if ((uintptr_t)(p - (char *)aiwn_bc_base) + stride > aiwn_bc_span) {
+    LBtr(&bc_arena_lock, 0);
+    return NULL;
+  }
+  bc_arena_bump = p + stride;
+  LBtr(&bc_arena_lock, 0);
+#  if defined(_WIN64) || defined(_WIN32)
+  if (!VirtualAlloc(p, stride, MEM_COMMIT, PAGE_READWRITE))
+    return NULL;
+  uintptr_t s_start = ((uintptr_t)p - aiwn_bc_base) >> 3;
+  size_t s_len = stride >> 3;
+  if (!VirtualAlloc(aiwn_bc_shadow + s_start, s_len, MEM_COMMIT, PAGE_READWRITE))
+    return NULL;
+#  endif
+  CMemBlk *blk = (CMemBlk *)p;
+  QueIns(&blk->base, hc->mem_blks.last);
+  blk->pags = pags;
+  hc->alloced_u8s += pags * MEM_PAG_SIZE;
+  return blk;
+}
+
+static void bc_arena_free(CMemBlk *blk, CHeapCtrl *hc) {
+  size_t bytes = (size_t)blk->pags * MEM_PAG_SIZE;
+  QueRem(blk);
+  hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
+  /* Poison the released block as freed (never unmapped so shadow stays valid). */
+  bc_mark_freed(blk, (int64_t)bytes);
+}
+#endif
+
+void AiwnBoundsFail(void *ptr, int64_t width) {
+  if (!bc_in_arena(ptr))
+    return;
+  if (width <= 0)
+    width = 1;
+  /* Slow-path exact byte verification: handles valid unaligned accesses that
+     straddle two adjacent valid 8-byte granules without false positives. */
+  uintptr_t base_off = (uintptr_t)ptr - aiwn_bc_base;
+  int bad = 0;
+  uint8_t bad_shadow = 0;
+  int64_t bad_byte = 0;
+  for (int64_t i = 0; i < width; i++) {
+    uintptr_t off = base_off + (uintptr_t)i;
+    if (off >= aiwn_bc_span) {
+      bad = 1;
+      bad_shadow = BC_POISON_REDZONE;
+      bad_byte = i;
+      break;
+    }
+    uint8_t s = aiwn_bc_shadow[off >> 3];
+    uint8_t lane = (uint8_t)(off & 7);
+    if (s == BC_POISON_FREED || s == BC_POISON_REDZONE || s > 8 || lane >= s) {
+      bad = 1;
+      bad_shadow = s;
+      bad_byte = i;
+      break;
+    }
+  }
+  if (!bad)
+    return;
+  int64_t count = __atomic_add_fetch(&bc_error_count, 1, __ATOMIC_RELAXED);
+  if (count <= 64) {
+    const char *kind =
+        (bad_shadow == BC_POISON_FREED) ? "heap-use-after-free" : "heap-buffer-overflow";
+    fprintf(stderr,
+            "AIWN BOUNDS: %s at %p (width=%lld, bad_off=+%lld, shadow=0x%02x)\n",
+            kind, ptr, (long long)width, (long long)bad_byte, (unsigned)bad_shadow);
+  }
+  if (bc_abort_on_error)
+    abort();
 }
 
 #if defined(__EMSCRIPTEN__)
@@ -139,6 +307,10 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 
   return;
 #  endif
+  if (bc_in_arena(blk)) {
+    bc_arena_free(blk, hc);
+    return;
+  }
   QueRem(blk);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
 #  if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
@@ -344,6 +516,11 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #    if defined(_WIN64)
   win_mem_init(); // ACG must be off before the RWX code slab is reserved.
 #    endif
+  if (bc_enable && !hc->is_code_heap) {
+    CMemBlk *bc_blk = bc_arena_alloc(pags, hc);
+    if (bc_blk)
+      return bc_blk;
+  }
 #    if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&            \
          defined(__x86_64__)
   {
@@ -364,12 +541,12 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   CMemBlk *ret = NULL;
   if ((pags * MEM_PAG_SIZE) % win_ag)
     b += win_ag;
-  ret = NewVirtualChunk(b, bc_enable || hc->is_code_heap, hc->is_code_heap);
+  ret = NewVirtualChunk(b, hc->is_code_heap, hc->is_code_heap);
   if (!ret)
     return NULL;
 #    else
 #      ifdef __x86_64__
-  int64_t add_flags = bc_enable || hc->is_code_heap ? MAP_32BIT : 0;
+  int64_t add_flags = hc->is_code_heap ? MAP_32BIT : 0;
 #      else
   int64_t add_flags = 0;
 #      endif
@@ -379,11 +556,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
     ps = sysconf(_SC_PAGESIZE);
   b = (pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
 #      if defined(__riscv__) || defined(__riscv)
-  if (hc->is_code_heap || bc_enable)
-    at = GetAvailRegion32(b);
-#      endif
-#      if (defined(__aarch64__) || defined(_M_ARM64)) && !defined(__APPLE__)
-  if (bc_enable)
+  if (hc->is_code_heap)
     at = GetAvailRegion32(b);
 #      endif
 #      if defined(__APPLE__)
@@ -463,8 +636,6 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
     t = Fs->heap;
   int64_t orig = cnt;
   cnt += sizeof(CMemUnused);
-  if (bc_enable)
-    cnt += 16;
   CHeapCtrl *hc = t;
   int64_t pags;
   int64_t which_bucket = 0;
@@ -473,6 +644,8 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
     hc = ((CTask *)hc)->heap;
   if (hc->hc_signature != 'H')
     throw(*(int64_t *)"BadMAll");
+  if (bc_enable && !hc->is_code_heap)
+    cnt += 16;
   CHeapCtrlArena *arena = PickArena(hc);
   // PickArena() acquired arena_lock[arena_idx]; every exit path must release
   // it, including both OOM returns below (otherwise all future allocations
@@ -578,15 +751,9 @@ almost_done:
   hc->used_u8s += cnt;
   ret->hc = hc;
   ret++;
+  if (bc_enable && !hc->is_code_heap)
+    bc_mark_alloc(ret, orig, cnt - (int64_t)sizeof(CMemUnused));
   LBtr(&hc->arena_lock, arena_idx);
-  if (bc_enable) {
-    assert((int64_t)ret < (1ll << 31));
-    if (orig < 8)
-      orig = 8;
-    if (orig & 7)
-      orig = 8 + orig & ~7ll;
-    memset(&bc_good_bitmap[(int64_t)ret / 8], 7, orig / 8);
-  }
   SetWriteNP(old_wnp);
 #if AIWN_OS_BSD_WX
   if (hc->is_code_heap) {
@@ -660,11 +827,6 @@ void __AIWNIOS_Free(void *ptr) {
     }
     throw(*(int64_t *)"BadFree");
   }
-  if (bc_enable) {
-    cnt = MSize(ptr);
-    assert((int64_t)ptr < (1ll << 31));
-    memset(&bc_good_bitmap[(int64_t)ptr / 8], 0, cnt / 8);
-  }
   hc = un->hc;
   hc->used_u8s -= un->sz;
   which_bucket = un->which_bucket;
@@ -683,6 +845,8 @@ void __AIWNIOS_Free(void *ptr) {
 #endif
   while (LBts(&hc->arena_lock, which_bucket))
     PAUSE;
+  if (bc_enable && !hc->is_code_heap)
+    bc_mark_freed(ptr, un->sz - (int64_t)sizeof(CMemUnused));
   un->hc = NULL;
   QueRem(&un->next);
   if (un->sz <= MEM_HEAP_HASH_SIZE) {
@@ -818,28 +982,33 @@ char *__AIWNIOS_StrDup(char *str, void *t) {
 }
 
 
-// Returns good region if good,else NULL and after is set how many bytes OOB
-// Returns INVALID_PTR on error
+// Returns good region if good, else NULL and after is set how many bytes OOB.
+// Returns INVALID_PTR if bounds checking is disabled.
 void *BoundsCheck(void *ptr, int64_t *after) {
   if (!bc_enable)
     return INVALID_PTR;
-  int64_t waste = 0;
-  int64_t optr = ptr;
-  ptr = ((int64_t)ptr) & ~7ll;
   if (after)
     *after = 0;
-  // TOO big
-  if ((int64_t)ptr > 1ll << 31)
+  if (!bc_in_arena(ptr))
     return ptr;
-  while ((int64_t)ptr + waste >= 0) {
-    if (bc_good_bitmap[(int64_t)(ptr + waste) / 8])
-      break;
-    waste -= 8;
+  uintptr_t off = (uintptr_t)ptr - aiwn_bc_base;
+  uint8_t s = aiwn_bc_shadow[off >> 3];
+  uint8_t lane = (uint8_t)(off & 7);
+  if (s >= 1 && s <= 8 && lane < s)
+    return (void *)((uintptr_t)ptr & ~7ull);
+  /* Scan backwards at most 4 KiB to estimate OOB distance from nearest valid granule. */
+  uintptr_t g = off >> 3;
+  uintptr_t limit = g > 512 ? g - 512 : 0;
+  while (g > limit) {
+    g--;
+    uint8_t prev = aiwn_bc_shadow[g];
+    if (prev >= 1 && prev <= 8) {
+      uintptr_t valid_end = (g << 3) + prev;
+      if (after)
+        *after = (int64_t)(off - valid_end);
+      return NULL;
+    }
   }
-  if (!waste || (optr - (int64_t)(ptr + waste)) == 0)
-    return ptr;
-  if (after)
-    *after = optr - (int64_t)(ptr + waste) - 8;
   return NULL;
 }
 

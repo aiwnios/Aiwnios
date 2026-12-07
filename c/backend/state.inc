@@ -53,6 +53,7 @@ typedef struct {
      slot is materialized on demand when its address escapes, so the incoming
      XMM register can be consumed directly. */
   int fparam;
+  uint8_t is_frame;
 } Val;
 
 typedef struct {
@@ -92,6 +93,7 @@ typedef struct {
   const char *aot_fun_name;
   const CLIrArray *ir;
   int n, is_aot, strings_on_heap, line, nregs;
+  MIR_item_t bc_fail_proto;
   DataItem *data;
   int ndata, datacap;
   size_t data_total;

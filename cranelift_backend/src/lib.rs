@@ -16,6 +16,31 @@
 mod hash;
 // AIWN: HolyC inlining heuristic on top of Cranelift's inlining library.
 mod inline;
+
+#[cfg(all(not(test), not(miri), not(target_family = "wasm")))]
+#[inline]
+fn bc_config() -> (u64, u64, u64, u64) {
+    unsafe extern "C" {
+        static aiwn_bc_base: usize;
+        static aiwn_bc_span: usize;
+        static aiwn_bc_shadow: *const u8;
+        fn AiwnBoundsFail(ptr: usize, width: i64);
+    }
+    unsafe {
+        (
+            aiwn_bc_base as u64,
+            aiwn_bc_span as u64,
+            aiwn_bc_shadow as usize as u64,
+            AiwnBoundsFail as *const () as usize as u64,
+        )
+    }
+}
+
+#[cfg(any(test, miri, target_family = "wasm"))]
+#[inline]
+fn bc_config() -> (u64, u64, u64, u64) {
+    (0, 0, 0, 0)
+}
 // Route all Rust-side allocations through mimalloc (the Cargo feature also
 // overrides the process malloc).  The allocator churn from compiling 27k+
 // functions is a large part of bootstrap time.
@@ -894,6 +919,51 @@ impl Backend {
         x
     }
 
+    fn emit_bounds_check(&mut self, b: &mut FunctionBuilder, addr: Value, raw: i32) {
+        if self.is_aot || raw == RT_U0 {
+            return;
+        }
+        let (base, span, shadow, fail_fn) = bc_config();
+        if base == 0 {
+            return;
+        }
+        let width: i64 = match raw {
+            RT_I8I | RT_U8I => 1,
+            RT_I16I | RT_U16I => 2,
+            RT_I32I | RT_U32I => 4,
+            _ => 8,
+        };
+        let base_v = b.ins().iconst(types::I64, base as i64);
+        let off = b.ins().isub(addr, base_v);
+        let in_arena = b.ins().icmp_imm_s(IntCC::UnsignedLessThan, off, span as i64);
+        let chk_blk = b.create_block();
+        let fail_blk = b.create_block();
+        let ok_blk = b.create_block();
+        b.ins().brif(in_arena, chk_blk, &[], ok_blk, &[]);
+        b.switch_to_block(chk_blk);
+        let g = b.ins().ushr_imm_u(off, 3);
+        let sh_base = b.ins().iconst(types::I64, shadow as i64);
+        let sh_ptr = b.ins().iadd(sh_base, g);
+        let sh_byte = b.ins().sload8(types::I64, MemFlagsData::trusted(), sh_ptr, 0);
+        let lane = b.ins().band_imm_u(off, 7);
+        let end_lane = b.ins().iadd_imm_s(lane, width);
+        let is_bad = b.ins().icmp(IntCC::SignedGreaterThan, end_lane, sh_byte);
+        b.ins().brif(is_bad, fail_blk, &[], ok_blk, &[]);
+        b.switch_to_block(fail_blk);
+        let sig = self.build_sig(b, 2, None, false);
+        let mut void_sig = b.func.dfg.signatures[sig].clone();
+        void_sig.returns.clear();
+        let void_sig_ref = b.import_signature(void_sig);
+        let fn_v = b.ins().iconst(types::I64, fail_fn as i64);
+        let w_v = b.ins().iconst(types::I64, width);
+        b.ins().call_indirect(void_sig_ref, fn_v, &[addr, w_v]);
+        b.ins().jump(ok_blk, &[]);
+        b.switch_to_block(ok_blk);
+        b.seal_block(chk_blk);
+        b.seal_block(fail_blk);
+        b.seal_block(ok_blk);
+    }
+
     fn load_from(&mut self, b: &mut FunctionBuilder, addr: Value, raw: i32) -> Value {
         self.load_from_flags(b, addr, raw, MemFlagsData::new())
     }
@@ -905,6 +975,9 @@ impl Backend {
         raw: i32,
         flags: MemFlagsData,
     ) -> Value {
+        if !flags.notrap() {
+            self.emit_bounds_check(b, addr, raw);
+        }
         // Narrow loads are sign- or zero-extended to HolyC's uniform i64 word.
         let (ty, signed) = match raw {
             RT_I8I => (types::I8, true),
@@ -937,6 +1010,9 @@ impl Backend {
         bits: Value,
         flags: MemFlagsData,
     ) {
+        if !flags.notrap() {
+            self.emit_bounds_check(b, addr, raw);
+        }
         let ty = match raw {
             RT_U0 => return,
             RT_I8I | RT_U8I => types::I8,

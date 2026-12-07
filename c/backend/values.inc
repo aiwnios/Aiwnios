@@ -70,6 +70,69 @@ static MIR_type_t load_type(int raw) {
     return MIR_T_I64;
   }
 }
+static int raw_bytes(int raw) {
+  switch (raw) {
+  case RT_U0:
+    return 0;
+  case RT_I8i:
+  case RT_U8i:
+    return 1;
+  case RT_I16i:
+  case RT_U16i:
+    return 2;
+  case RT_I32i:
+  case RT_U32i:
+    return 4;
+  default:
+    return 8;
+  }
+}
+
+static void emit_bounds_check(Be *b, MIR_reg_t addr, int width) {
+#if !AIWN_ARCH_WASM
+  if (!aiwn_bc_base || b->is_aot || width <= 0)
+    return;
+  MIR_reg_t off = new_i64(b);
+  MIR_reg_t base_r = new_i64(b);
+  MIR_reg_t span_r = new_i64(b);
+  movi(b, base_r, (int64_t)aiwn_bc_base);
+  emit3(b, MIR_SUB, rop(off), rop(addr), rop(base_r));
+  movi(b, span_r, (int64_t)aiwn_bc_span);
+  MIR_insn_t ok_lbl = MIR_new_label(b->ctx);
+  emit3(b, MIR_UBGE, MIR_new_label_op(b->ctx, ok_lbl), rop(off), rop(span_r));
+  MIR_reg_t g = new_i64(b);
+  emit3(b, MIR_URSH, rop(g), rop(off), iop(3));
+  MIR_reg_t sh_base = new_i64(b);
+  movi(b, sh_base, (int64_t)(uintptr_t)aiwn_bc_shadow);
+  MIR_reg_t sh_byte = new_i64(b);
+  emit2(b, MIR_MOV, rop(sh_byte),
+        MIR_new_mem_op(b->ctx, MIR_T_I8, 0, sh_base, g, 1));
+  MIR_reg_t lane = new_i64(b);
+  emit3(b, MIR_AND, rop(lane), rop(off), iop(7));
+  emit3(b, MIR_ADD, rop(lane), rop(lane), iop(width));
+  emit3(b, MIR_BLE, MIR_new_label_op(b->ctx, ok_lbl), rop(lane), rop(sh_byte));
+  if (!b->bc_fail_proto) {
+    MIR_var_t args[2] = {{MIR_T_I64, "p", 0}, {MIR_T_I64, "w", 0}};
+    b->bc_fail_proto =
+        MIR_new_proto_arr(b->ctx, "_aiwn_bc_fail_p", 0, NULL, 2, args);
+  }
+  MIR_reg_t fn = new_i64(b);
+  movi(b, fn, (int64_t)(uintptr_t)&AiwnBoundsFail);
+  MIR_op_t ops[4] = {
+      MIR_new_ref_op(b->ctx, b->bc_fail_proto),
+      rop(fn),
+      rop(addr),
+      iop(width),
+  };
+  MIR_append_insn(b->ctx, b->func, MIR_new_insn_arr(b->ctx, MIR_CALL, 4, ops));
+  MIR_append_insn(b->ctx, b->func, ok_lbl);
+#else
+  (void)b;
+  (void)addr;
+  (void)width;
+#endif
+}
+
 static MIR_reg_t load_from(Be *b, MIR_reg_t addr, int raw) {
   // All HolyC values are 64-bit bit patterns; F64 is loaded as I64 and
   // bit-cast at the point of use (exactly like the Cranelift backend).
@@ -220,6 +283,8 @@ static MIR_reg_t ensure_bits(Be *b, Val *v) {
     mov(b, r, pin_reg(b, v->pin_idx));
     return r;
   }
+  if (!v->is_frame)
+    emit_bounds_check(b, v->addr, raw_bytes(v->raw));
   MIR_reg_t r = load_from(b, v->addr, v->raw);
   v->bits = r;
   v->kind = VK_RVALUE;
@@ -241,6 +306,8 @@ static void store_lvalue(Be *b, Val *v, int raw, MIR_reg_t bits) {
     dump_pin(b, "set_pinned_reg_n", v->pin_idx);
     mov(b, pin_reg(b, v->pin_idx), bits);
   } else if (v->kind == VK_LVALUE) {
+    if (!v->is_frame)
+      emit_bounds_check(b, v->addr, raw_bytes(raw));
     if (v->fparam) {
       // AIWN: a new value of the same register class can keep the forwarding
       // alias; any other write to the slot makes the register stale.
