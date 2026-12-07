@@ -162,8 +162,17 @@ static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
   if (!bc_enable || hc->is_code_heap || !aiwn_bc_base)
     return NULL;
   size_t bytes = (size_t)pags * MEM_PAG_SIZE;
-  /* Round up to 4 KiB page multiple and leave one 4 KiB guard/redzone gap. */
-  size_t stride = (bytes + 4095u) & ~4095u;
+#  if defined(_WIN64) || defined(_WIN32)
+  size_t ps = 4096u;
+#  else
+  static size_t ps = 0;
+  if (!ps)
+    ps = (size_t)sysconf(_SC_PAGESIZE);
+  if (ps < 4096u)
+    ps = 4096u;
+#  endif
+  /* Round up to the OS page size (16 KiB on Apple Silicon, 4 KiB elsewhere). */
+  size_t stride = (bytes + ps - 1u) & ~(ps - 1u);
   while (LBts(&bc_arena_lock, 0))
     PAUSE;
   char *p = bc_arena_bump;
@@ -961,6 +970,16 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     PAUSE;
   for (m = ct->mem_blks.next; m != &ct->mem_blks; m = next) {
     next = m->base.next;
+#if !defined(__EMSCRIPTEN__)
+    if (bc_in_arena(m)) {
+      /* Never munmap/VirtualFree individual blocks carved from bc_arena:
+         on 16 KiB-page hosts (macOS Apple Silicon) rounding `b` up to the
+         OS page size unmaps past the block right over bc_arena_bump, and
+         keeping the pages mapped lets UAF checks inspect poisoned shadow. */
+      bc_arena_free(m, ct);
+      continue;
+    }
+#endif
 #if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
     defined(__x86_64__)
     if (m->slab) {
