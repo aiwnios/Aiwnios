@@ -1,6 +1,6 @@
 # Welcome to Aiwnios
 
-Aiwnios is a HolyC compiler and runtime with a dual-backend code generator:
+Aiwnios (αιώνιος; Greek for "eternal") is a HolyC compiler and runtime with a dual-backend code generator:
 MIR (default) and Cranelift (`-DAIWN_BACKEND=CRANELIFT`), targeting native
 64-bit CPUs and native (yep) wasm64 WebAssembly.
 
