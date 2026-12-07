@@ -224,11 +224,42 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
     return;
   int64_t count = __atomic_add_fetch(&bc_error_count, 1, __ATOMIC_RELAXED);
   if (count <= 64) {
+    extern char *WhichFun(char *fptr);
     const char *kind =
         (bad_shadow == BC_POISON_FREED) ? "heap-use-after-free" : "heap-buffer-overflow";
+    void *ra = __builtin_return_address(0);
+    char *caller = WhichFun((char *)ra);
     fprintf(stderr,
-            "AIWN BOUNDS: %s at %p (width=%lld, bad_off=+%lld, shadow=0x%02x)\n",
-            kind, ptr, (long long)width, (long long)bad_byte, (unsigned)bad_shadow);
+            "AIWN BOUNDS: %s at %p (width=%lld, bad_off=+%lld, shadow=0x%02x) in %s (%p)\n",
+            kind, ptr, (long long)width, (long long)bad_byte, (unsigned)bad_shadow,
+            caller ? caller : "?", ra);
+#if defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)
+    void **fp = (void **)__builtin_frame_address(0);
+    for (int d = 0; d < 8 && fp && ((uintptr_t)fp & 7) == 0 && IsValidPtr((char *)fp); d++) {
+      void *pc = fp[1];
+      void **next_fp = (void **)fp[0];
+      if (!pc)
+        break;
+      char *fn = WhichFun((char *)pc);
+      fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
+      if (next_fp <= fp || (uintptr_t)next_fp - (uintptr_t)fp > 0x100000)
+        break;
+      fp = next_fp;
+    }
+#elif defined(__riscv) || defined(__riscv__)
+    void **fp = (void **)__builtin_frame_address(0);
+    for (int d = 0; d < 8 && fp && ((uintptr_t)fp & 7) == 0 && IsValidPtr((char *)(fp - 2)); d++) {
+      void *pc = fp[-1];
+      void **next_fp = (void **)fp[-2];
+      if (!pc)
+        break;
+      char *fn = WhichFun((char *)pc);
+      fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
+      if (next_fp <= fp || (uintptr_t)next_fp - (uintptr_t)fp > 0x100000)
+        break;
+      fp = next_fp;
+    }
+#endif
   }
   if (bc_abort_on_error)
     abort();
