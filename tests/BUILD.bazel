@@ -1,0 +1,90 @@
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+_NATIVE_DATA = [
+    "//:aiwnios",
+    "//:HCRT2.BIN",
+    "//:HCRT2.DBG.Z",
+    "//:src_hc",
+    "//:god_files",
+    "//:doc_files",
+]
+
+sh_test(
+    name = "native_smoke_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "smoke",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+    ],
+    data = _NATIVE_DATA,
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_mp_threads_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "mp_threads",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_mp_threads.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_mp_threads.HC"],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_bounds_check_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "bounds_check",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_bounds_check.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_bounds_check.HC"],
+    timeout = "short",
+)
+
+sh_test(
+    name = "asm_sf_arg_warn_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "sf_arg_warn",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath check_asm_sf_arg_warn.sh)",
+    ],
+    data = _NATIVE_DATA + ["check_asm_sf_arg_warn.sh"],
+    target_compatible_with = ["@platforms//cpu:x86_64"],
+    timeout = "short",
+)
+
+sh_test(
+    name = "wasm_boot_test",
+    size = "medium",
+    srcs = ["bazel_wasm_boot_test.sh"],
+    args = [
+        "$(rootpath //wasm:node_harness.js)",
+        "$(rootpath //:wasm_site/index.html)",
+    ],
+    data = [
+        "//:wasm_site",
+        "//:wasm_site/index.html",
+        "//wasm:node_harness.js",
+    ],
+    tags = [
+        "manual",
+        "wasm",
+    ],
+    timeout = "moderate",
+)

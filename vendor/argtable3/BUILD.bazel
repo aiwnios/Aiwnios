@@ -1,0 +1,28 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//bazel:defs.bzl", "AIWN_VENDOR_COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "argtable3",
+    srcs = [
+        "src/arg_cmd.c",
+        "src/arg_date.c",
+        "src/arg_dbl.c",
+        "src/arg_dstr.c",
+        "src/arg_end.c",
+        "src/arg_file.c",
+        "src/arg_getopt_long.c",
+        "src/arg_hashtable.c",
+        "src/arg_int.c",
+        "src/arg_lit.c",
+        "src/arg_rem.c",
+        "src/arg_rex.c",
+        "src/arg_str.c",
+        "src/arg_utils.c",
+        "src/argtable3.c",
+    ],
+    hdrs = glob(["src/*.h"]),
+    copts = AIWN_VENDOR_COPTS,
+    includes = ["src"],
+)

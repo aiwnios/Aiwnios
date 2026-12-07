@@ -1,0 +1,38 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+package(default_visibility = ["//visibility:public"])
+
+cc_library(
+    name = "ffi",
+    srcs = select({
+        "//bazel:is_wasm": [],
+        "//bazel:windows_x86_64": [
+            "ffi_call_tos_WIN.s",
+            "miscTOSWIN.s",
+            "miscWIN.s",
+            "swapctxWIN.s",
+        ],
+        "//bazel:cpu_x86_64": [
+            "ffi_call_tos.s",
+            "miscTOSX86.s",
+            "miscX86.s",
+            "swapctxX86.s",
+        ],
+        "//bazel:cpu_aarch64": [
+            "ffi_call_tos_aarch64.s",
+            "miscAARCH64.s",
+            "miscTOSaarch64.s",
+            "swapctxAARCH64.s",
+        ],
+        "//bazel:cpu_riscv64": [
+            "ffi_call_tos_RISCV.s",
+            "miscRISCV.s",
+            "swapctxRISCV.s",
+        ],
+        "//conditions:default": [],
+    }),
+    copts = [
+        "-x",
+        "assembler-with-cpp",
+    ],
+)

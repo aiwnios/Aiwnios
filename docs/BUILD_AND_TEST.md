@@ -97,3 +97,42 @@ node wasm/node_harness.js --site build-wasm/site \
     --url http://127.0.0.1:8114/wasm/run.html \
     --out build-wasm/profiles --repeat 3
   ```
+
+---
+
+## Bazel Build & Caching (Coexists with CMake)
+
+The repository supports **Bazel 9 (Bzlmod)** alongside CMake, with pinned toolchains and persistent incremental caching configured in `.bazelrc` and `MODULE.bazel`:
+
+- **Pinned toolchains**:
+  - Bazel `9.3.3` (`.bazelversion`)
+  - Rust `nightly/2026-11-06` edition 2024 (`rules_rust` + `crate_universe` resolving `cranelift_backend/Cargo.lock` directly without Cargo)
+  - Emscripten `7.0.1` (`emsdk` with prebuilt WASM64 + `sdl2-mt` + `libmimalloc-mt` sysroot cache)
+- **Incremental compilation & caching**:
+  - Persistent local caches in `~/.cache/bazel-aiwnios-repo` and `~/.cache/bazel-aiwnios-disk` (compressed) survive `bazel clean` and branch switches.
+  - Pipelined Rust compilation (`--@rules_rust//rust/settings:pipelined_compilation=True`) and fine-grained `cc_library` targets under `c/`, `asm/`, and `vendor/`.
+  - Default mode matches CMake's `-O3` / `opt-level=3` without LTO for sub-second incremental relinks; use `--config=release` for Clang full LTO + LLD (`--config=gcc-lto` for GCC LTO) or `--config=dev` for unoptimized `fastbuild`.
+  - Put host-specific overrides (e.g. `startup --server_javabase=/usr/lib/jvm/java-21-openjdk` if your system defaults to JDK 27) in `.bazelrc.local` (gitignored).
+
+### Common Bazel Commands
+
+```sh
+# Native MIR build + HCRT bootstrap
+bazel build //:aiwnios //:hcrt
+
+# Native Cranelift build (Bazel-native Rust) + HCRT bootstrap
+bazel build --config=cranelift //:aiwnios //:hcrt
+
+# Clang + full LTO + LLD release build (matches CMake AIWN_LTO=ON)
+bazel build --config=clang --config=release //:aiwnios
+
+# Pinned Emscripten 7.0.1 WASM64 site (aiwnios.wasm, aiwnios.js, HCRT2.BIN.gz, HCRT2.DBG.Z, assets.pack.gz)
+bazel build --config=wasm //:wasm_site
+
+# Native + Rust unit tests (MIR or Cranelift)
+bazel test //...
+bazel test --config=cranelift //...
+
+# Headless Node.js WASM64 boot test (or run full suite with AIWN_WASM_SITE=bazel-bin/wasm_site ./scripts/test-wasm.sh)
+bazel test --config=wasm //tests:wasm_boot_test
+```

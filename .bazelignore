@@ -1,0 +1,6 @@
+build-native
+build-native-cranelift
+build-wasm
+cranelift_backend/target
+tests/new
+tests/stk

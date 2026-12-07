@@ -1,0 +1,236 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load(
+    "//bazel:defs.bzl",
+    "AIWN_ARCH_COPTS",
+    "AIWN_CORE_COPTS",
+    "AIWN_GLOBAL_ARCH_COPTS",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "aiwn_hash.h",
+    "aiwn_lexparser.h",
+    "cl_bridge_generated.h",
+    "generated.h.in",
+])
+
+# Generate c/generated.h from c/generated.h.in matching CMake's configure_file().
+genrule(
+    name = "generated_h",
+    srcs = ["generated.h.in"],
+    outs = ["generated.h"],
+    cmd = "sed " + select({
+        "//bazel:os_freebsd": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr/local|g' ",
+        "//conditions:default": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr|g' ",
+    }) + select({
+        "//bazel:is_wasm": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|1|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
+        "//bazel:cpu_x86_64": "-e 's|@AIWN_ARCH_X86_64@|1|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
+        "//bazel:cpu_aarch64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|1|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
+        "//bazel:cpu_riscv64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|1|g' ",
+        "//conditions:default": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
+    }) + select({
+        "//bazel:os_openbsd": "-e 's|@AIWN_OS_OPENBSD@|1|g' -e 's|@AIWN_OS_NETBSD@|0|g' ",
+        "//bazel:os_netbsd": "-e 's|@AIWN_OS_OPENBSD@|0|g' -e 's|@AIWN_OS_NETBSD@|1|g' ",
+        "//conditions:default": "-e 's|@AIWN_OS_OPENBSD@|0|g' -e 's|@AIWN_OS_NETBSD@|0|g' ",
+    }) + "$< > $@",
+)
+
+_SDL_COPTS = select({
+    "//bazel:os_linux": ["-isystem", "/usr/include/SDL2"],
+    "//bazel:os_macos": ["-isystem", "/opt/homebrew/include/SDL2", "-isystem", "/opt/homebrew/include"],
+    "//bazel:os_freebsd": ["-isystem", "/usr/local/include/SDL2", "-isystem", "/usr/local/include"],
+    "//conditions:default": [],
+})
+
+_WASM_HCRT_DEFINES = select({
+    "//bazel:is_wasm_hcrt": ["AIWN_WASM_HCRT=1"],
+    "//conditions:default": [],
+})
+
+_COMMON_C_COPTS = AIWN_CORE_COPTS + AIWN_ARCH_COPTS + _SDL_COPTS
+
+cc_library(
+    name = "hdrs",
+    hdrs = glob([
+        "**/*.h",
+        "**/*.inc",
+    ]) + [":generated.h"],
+    includes = ["."],
+    deps = select({
+        "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],
+        "//conditions:default": [],
+    }),
+)
+
+cc_library(
+    name = "mir_cc",
+    srcs = [
+        "//vendor/mir:mir-gen.cc",
+        "//vendor/mir:mir.cc",
+    ],
+    hdrs = ["//vendor/mir:mir_hdrs"],
+    copts = [
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-fno-stack-protector",
+        "-Wno-unused-parameter",
+        "-Wno-narrowing",
+    ] + AIWN_GLOBAL_ARCH_COPTS,
+    includes = ["../vendor/mir"],
+    local_defines = select({
+        "//bazel:macos_aarch64": ["AIWN_MIR_APPLE_JIT=1"],
+        "//conditions:default": [],
+    }) + select({
+        "//bazel:is_wasm_hcrt": [
+            "AIWN_WASM_HCRT=1",
+            "AIWN_MIR_WASM_EMIT=1",
+            "AIWN_MIR_WASM_NATIVE_JIT=1",
+        ],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":hdrs",
+        "//vendor/abseil",
+    ],
+)
+
+cc_library(
+    name = "backend_c",
+    srcs = ["backend.c"],
+    hdrs = ["//vendor/mir:mir_hdrs"],
+    copts = [
+        "-fno-exceptions",
+        "-fno-stack-protector",
+        "-Wno-unused-parameter",
+    ] + AIWN_GLOBAL_ARCH_COPTS,
+    includes = ["../vendor/mir"],
+    local_defines = select({
+        "//bazel:macos_aarch64": ["AIWN_MIR_APPLE_JIT=1"],
+        "//conditions:default": [],
+    }) + select({
+        "//bazel:is_wasm_hcrt": [
+            "AIWN_WASM_HCRT=1",
+            "AIWN_MIR_WASM_EMIT=1",
+            "AIWN_MIR_WASM_NATIVE_JIT=1",
+        ],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":hdrs",
+        ":mir_cc",
+        "//vendor/abseil",
+    ],
+)
+
+cc_library(
+    name = "backend_cxx",
+    srcs = ["hash.cc"],
+    copts = [
+        "-fno-exceptions",
+        "-fno-rtti",
+    ] + AIWN_GLOBAL_ARCH_COPTS,
+    deps = [
+        ":hdrs",
+        "//vendor/abseil",
+    ],
+)
+
+cc_library(
+    name = "backend_mir",
+    deps = [
+        ":backend_c",
+        ":backend_cxx",
+        ":mir_cc",
+    ] + select({
+        "//bazel:skip_mimalloc": [],
+        "//conditions:default": ["//vendor/mimalloc:mimalloc_override"],
+    }),
+)
+
+cc_library(
+    name = "cl_bridge",
+    srcs = ["cl_bridge.c"],
+    copts = _COMMON_C_COPTS,
+    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
+    deps = [
+        ":hdrs",
+        "//vendor/argtable3",
+        "//vendor/isocline",
+    ],
+)
+
+cc_library(
+    name = "compiler_frontend",
+    srcs = [
+        "cir.c",
+        "direct_handoff.c",
+        "lex.c",
+        "optpass.c",
+        "parser.c",
+    ],
+    copts = _COMMON_C_COPTS,
+    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
+    deps = [
+        ":hdrs",
+        "//vendor/argtable3",
+        "//vendor/isocline",
+    ],
+)
+
+cc_library(
+    name = "runtime_core",
+    srcs = [
+        "bungis.c",
+        "cque.c",
+        "dbg.c",
+        "except.c",
+        "ffi_gen.c",
+        "fs.c",
+        "loader.c",
+        "logo.c",
+        "lzw.c",
+        "mem.c",
+        "misc.c",
+        "multic.c",
+        "socket.c",
+        "sound.c",
+        "tui.c",
+        "windows.c",
+    ] + select({
+        "//bazel:is_wasm": [
+            "aiwn_wasm_bundle.c",
+            "wasm_disasm.c",
+            "wasm_misc.c",
+            "wasm_state.c",
+        ],
+        "//bazel:is_wasm_hcrt": [
+            "aiwn_wasm_bundle.c",
+            "wasm_hcrt_native.c",
+        ],
+        "//conditions:default": [],
+    }),
+    copts = _COMMON_C_COPTS,
+    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
+    deps = [
+        ":hdrs",
+        "//vendor/argtable3",
+        "//vendor/isocline",
+    ],
+)
+
+cc_library(
+    name = "main_lib",
+    srcs = ["main.c"],
+    copts = _COMMON_C_COPTS,
+    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
+    deps = [
+        ":cl_bridge",
+        ":compiler_frontend",
+        ":hdrs",
+        ":runtime_core",
+        "//vendor/argtable3",
+        "//vendor/isocline",
+    ],
+    alwayslink = True,
+)

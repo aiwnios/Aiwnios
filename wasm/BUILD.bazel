@@ -1,0 +1,11 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "extract_bundle.py",
+    "features_data.js",
+    "node_harness.js",
+    "pack_assets.py",
+    "run.html",
+    "runtime_glue.js",
+    "worker_bundle_hook.js",
+])

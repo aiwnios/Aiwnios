@@ -1,0 +1,40 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//bazel:defs.bzl", "AIWN_VENDOR_COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+_SRCS = [
+    "src/attr.c",
+    "src/bbcode.c",
+    "src/common.c",
+    "src/completers.c",
+    "src/completions.c",
+    "src/editline.c",
+    "src/highlight.c",
+    "src/history.c",
+    "src/isocline.c",
+    "src/stringbuf.c",
+    "src/term.c",
+    "src/tty.c",
+    "src/tty_esc.c",
+    "src/undo.c",
+]
+
+cc_library(
+    name = "isocline",
+    srcs = _SRCS,
+    hdrs = glob([
+        "include/**/*.h",
+        "src/*.h",
+    ]),
+    textual_hdrs = glob(
+        ["src/*.c"],
+        exclude = _SRCS,
+    ),
+    copts = AIWN_VENDOR_COPTS,
+    includes = [
+        "include",
+        "src",
+    ],
+    local_defines = ["IC_SEPARATE_OBJS"],
+)

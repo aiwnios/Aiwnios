@@ -1,0 +1,28 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+load("//bazel:defs.bzl", "AIWN_GLOBAL_ARCH_COPTS")
+
+package(default_visibility = ["//visibility:public"])
+
+# Single-file static mimalloc override, mirroring CMake's OBJECT library
+# interposition (`alwayslink = True` forces the object into the final link).
+cc_library(
+    name = "mimalloc_override",
+    srcs = ["src/static.c"],
+    hdrs = glob([
+        "include/**/*.h",
+        "src/**/*.h",
+        "src/**/*.c",
+    ], exclude = ["src/static.c"]),
+    copts = [
+        "-fno-exceptions",
+        "-Wno-unused-parameter",
+        "-fPIC",
+    ] + AIWN_GLOBAL_ARCH_COPTS,
+    includes = ["include"],
+    local_defines = [
+        "MI_STATIC_LIB",
+        "MI_MALLOC_OVERRIDE=1",
+        "MI_DEBUG=0",
+    ],
+    alwayslink = True,
+)

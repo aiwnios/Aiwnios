@@ -1,0 +1,242 @@
+load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+load("//bazel:defs.bzl", "AIWN_WASM_LINKOPTS", "wasm_hcrt_emitter")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "src_hc",
+    srcs = glob(["Src/**"]),
+)
+
+filegroup(
+    name = "god_files",
+    srcs = glob(["God/**"]),
+)
+
+filegroup(
+    name = "doc_files",
+    srcs = glob(["Doc/**"]),
+)
+
+filegroup(
+    name = "runtime_assets_inputs",
+    srcs = glob(
+        [
+            "Src/**",
+            "Doc/**",
+            "Demo/**",
+            "Community/**",
+            "God/**",
+            "AiwniosHelp/**",
+            "Apps/**",
+            "AfterEgypt/**",
+            "DolNet/**",
+            "HSNotes.DD",
+        ],
+        allow_empty = True,
+    ),
+)
+
+_NATIVE_LINKOPTS = select({
+    "//bazel:is_wasm": AIWN_WASM_LINKOPTS + [
+        "--pre-js",
+        "$(location //wasm:runtime_glue.js)",
+        "--post-js",
+        "$(location //wasm:worker_bundle_hook.js)",
+    ],
+    "//bazel:windows_x86_64": [
+        "-Wl,--stack,16777216",
+        "-static",
+        "-lSDL2",
+        "-lm",
+        "-lshlwapi",
+        "-lwinmm",
+        "-lws2_32",
+        "-lntdll",
+        "-lbcrypt",
+        "-ladvapi32",
+        "-luserenv",
+        "-lsynchronization",
+        "-lpthread",
+    ],
+    "//bazel:macos_aarch64": [
+        "-ffixed-x28",
+        "-L/opt/homebrew/lib",
+        "-Wl,-rpath,/opt/homebrew/lib",
+        "-lSDL2",
+        "-lm",
+    ],
+    "//bazel:linux_x86_64": [
+        "-lSDL2",
+        "-lm",
+        "-lnuma",
+        "-ldl",
+        "-lpthread",
+    ],
+    "//bazel:linux_aarch64": [
+        "-ffixed-x28",
+        "-lSDL2",
+        "-lm",
+        "-ldl",
+        "-lpthread",
+    ],
+    "//bazel:linux_riscv64": [
+        "-fno-omit-frame-pointer",
+        "-lSDL2",
+        "-lm",
+        "-ldl",
+        "-lpthread",
+    ],
+    "//bazel:os_freebsd": [
+        "-L/usr/local/lib",
+        "-lSDL2",
+        "-lprocstat",
+        "-lm",
+        "-ldl",
+        "-lpthread",
+    ],
+    "//conditions:default": [
+        "-lSDL2",
+        "-lm",
+        "-ldl",
+        "-lpthread",
+    ],
+})
+
+cc_binary(
+    name = "aiwnios",
+    additional_linker_inputs = select({
+        "//bazel:is_wasm": [
+            "//wasm:runtime_glue.js",
+            "//wasm:worker_bundle_hook.js",
+        ],
+        "//conditions:default": [],
+    }),
+    linkopts = _NATIVE_LINKOPTS,
+    deps = [
+        "//asm:ffi",
+        "//c:main_lib",
+        "//vendor/argtable3",
+        "//vendor/isocline",
+    ] + select({
+        "//bazel:is_wasm": ["//c:backend_mir"],
+        "//bazel:backend_cranelift": ["//cranelift_backend"],
+        "//conditions:default": ["//c:backend_mir"],
+    }),
+)
+
+# Emscripten WASM64 browser runtime (pinned emsdk 7.0.1).
+wasm_cc_binary(
+    name = "aiwnios_wasm",
+    cc_target = ":aiwnios",
+    outputs = [
+        "aiwnios.js",
+        "aiwnios.wasm",
+    ],
+    simd = "relaxed_simd",
+    threads = "emscripten",
+)
+
+# Native host binary configured with AIWN_WASM_HCRT=1 to emit WASM64 HCRT2.BIN.
+wasm_hcrt_emitter(
+    name = "aiwnios_wasm_hcrt",
+    binary = ":aiwnios",
+)
+
+# Bootstrap WASM64 HCRT2.BIN.gz + HCRT2.DBG.Z natively and validate the bundle.
+genrule(
+    name = "wasm_hcrt",
+    srcs = [":src_hc"],
+    outs = [
+        "HCRT2.BIN.gz",
+        "HCRT2.DBG.Z.wasm",
+    ],
+    cmd = """
+    set -euo pipefail
+    STAGE="$$(mktemp -d)"
+    trap 'rm -rf -- "$$STAGE"' EXIT
+    BIN="$$PWD/$(location :aiwnios_wasm_hcrt)"
+    CHECKER="$$PWD/$(location //wasm:extract_bundle.py)"
+    OUT_GZ="$$PWD/$(location HCRT2.BIN.gz)"
+    OUT_DBG="$$PWD/$(location HCRT2.DBG.Z.wasm)"
+    cp -RL Src "$$STAGE/Src"
+    (cd "$$STAGE" && "$$BIN" -db)
+    python3 "$$CHECKER" --check-hcrt "$$STAGE/HCRT2.BIN"
+    gzip -6 -c "$$STAGE/HCRT2.BIN" > "$$OUT_GZ"
+    cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
+    """,
+    tools = [
+        ":aiwnios_wasm_hcrt",
+        "//wasm:extract_bundle.py",
+    ],
+)
+
+# Gzipped runtime filesystem archive for the browser (Src, Doc, Demo, Apps, ...).
+genrule(
+    name = "wasm_assets",
+    srcs = [":runtime_assets_inputs"],
+    outs = ["assets.pack.gz"],
+    cmd = "python3 $(location //wasm:pack_assets.py) . $@",
+    tools = ["//wasm:pack_assets.py"],
+)
+
+genrule(
+    name = "wasm_site",
+    srcs = [
+        ":aiwnios_wasm",
+        ":wasm_assets",
+        ":wasm_hcrt",
+        "//wasm:features_data.js",
+        "//wasm:run.html",
+    ],
+    outs = [
+        "wasm_site/aiwnios.js",
+        "wasm_site/aiwnios.wasm",
+        "wasm_site/assets.pack.gz",
+        "wasm_site/HCRT2.BIN.gz",
+        "wasm_site/HCRT2.DBG.Z",
+        "wasm_site/features_data.js",
+        "wasm_site/index.html",
+    ],
+    cmd = """
+    set -euo pipefail
+    OUT_DIR="$$(dirname "$(location wasm_site/index.html)")"
+    mkdir -p "$$OUT_DIR"
+    for f in $(locations :aiwnios_wasm); do
+      cp "$$f" "$$OUT_DIR/$$(basename "$$f")"
+    done
+    cp "$(location :wasm_assets)" "$$OUT_DIR/assets.pack.gz"
+    for f in $(locations :wasm_hcrt); do
+      case "$$f" in
+        *.BIN.gz) cp "$$f" "$$OUT_DIR/HCRT2.BIN.gz" ;;
+        *.DBG.Z.wasm) cp "$$f" "$$OUT_DIR/HCRT2.DBG.Z" ;;
+      esac
+    done
+    cp "$(location //wasm:features_data.js)" "$$OUT_DIR/features_data.js"
+    cp "$(location //wasm:run.html)" "$$OUT_DIR/index.html"
+    """,
+)
+
+# Bootstrap native HCRT2.BIN and HCRT2.DBG.Z via `aiwnios -db` (hermetic temp dir).
+genrule(
+    name = "hcrt",
+    srcs = [":src_hc"],
+    outs = [
+        "HCRT2.BIN",
+        "HCRT2.DBG.Z",
+    ],
+    cmd = """
+    set -euo pipefail
+    STAGE="$$(mktemp -d)"
+    trap 'rm -rf -- "$$STAGE"' EXIT
+    BIN="$$PWD/$(location :aiwnios)"
+    OUT_BIN="$$PWD/$(location HCRT2.BIN)"
+    OUT_DBG="$$PWD/$(location HCRT2.DBG.Z)"
+    cp -RL Src "$$STAGE/Src"
+    (cd "$$STAGE" && "$$BIN" -db)
+    cp "$$STAGE/HCRT2.BIN" "$$OUT_BIN"
+    cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
+    """,
+    tools = [":aiwnios"],
+)

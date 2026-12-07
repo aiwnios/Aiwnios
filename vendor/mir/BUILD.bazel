@@ -1,0 +1,15 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files(glob([
+    "*.c",
+    "*.cc",
+    "*.h",
+]))
+
+filegroup(
+    name = "mir_hdrs",
+    srcs = glob([
+        "*.h",
+        "*.c",
+    ]),
+)

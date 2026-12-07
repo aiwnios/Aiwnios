@@ -3,6 +3,8 @@ build/
 build-*/
 _deps/
 cranelift_backend/target/
+bazel-*
+.bazelrc.local
 
 # CMake / compiler generated files
 CMakeLists.txt.user

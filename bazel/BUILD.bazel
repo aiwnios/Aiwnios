@@ -1,0 +1,206 @@
+load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag", "string_flag")
+load(":defs.bzl", "emsdk_sysroot_headers")
+
+package(default_visibility = ["//visibility:public"])
+
+# ---- Build settings (mirroring CMake options) ----
+
+string_flag(
+    name = "backend",
+    build_setting_default = "mir",
+    values = [
+        "mir",
+        "cranelift",
+    ],
+)
+
+bool_flag(
+    name = "wasm_hcrt",
+    build_setting_default = False,
+)
+
+bool_flag(
+    name = "no_mimalloc",
+    build_setting_default = False,
+)
+
+bool_flag(
+    name = "boot_debug",
+    build_setting_default = True,
+)
+
+string_flag(
+    name = "os_override",
+    build_setting_default = "native",
+    values = [
+        "native",
+        "openbsd",
+        "netbsd",
+    ],
+)
+
+# ---- Backend config_settings ----
+
+config_setting(
+    name = "backend_mir",
+    flag_values = {":backend": "mir"},
+)
+
+config_setting(
+    name = "backend_cranelift",
+    flag_values = {":backend": "cranelift"},
+)
+
+config_setting(
+    name = "is_wasm_hcrt",
+    flag_values = {":wasm_hcrt": "true"},
+)
+
+config_setting(
+    name = "mimalloc_disabled",
+    flag_values = {":no_mimalloc": "true"},
+)
+
+config_setting(
+    name = "boot_debug_enabled",
+    flag_values = {":boot_debug": "true"},
+)
+
+# ---- Architecture & OS config_settings ----
+
+config_setting(
+    name = "cpu_x86_64",
+    constraint_values = ["@platforms//cpu:x86_64"],
+)
+
+config_setting(
+    name = "cpu_aarch64",
+    constraint_values = ["@platforms//cpu:aarch64"],
+)
+
+config_setting(
+    name = "cpu_riscv64",
+    constraint_values = ["@platforms//cpu:riscv64"],
+)
+
+config_setting(
+    name = "cpu_wasm32",
+    constraint_values = ["@platforms//cpu:wasm32"],
+)
+
+config_setting(
+    name = "cpu_wasm64",
+    constraint_values = ["@platforms//cpu:wasm64"],
+)
+
+selects.config_setting_group(
+    name = "is_wasm",
+    match_any = [
+        ":cpu_wasm32",
+        ":cpu_wasm64",
+    ],
+)
+
+config_setting(
+    name = "os_linux",
+    constraint_values = ["@platforms//os:linux"],
+)
+
+config_setting(
+    name = "os_macos",
+    constraint_values = ["@platforms//os:macos"],
+)
+
+config_setting(
+    name = "os_windows",
+    constraint_values = ["@platforms//os:windows"],
+)
+
+config_setting(
+    name = "os_freebsd",
+    constraint_values = ["@platforms//os:freebsd"],
+)
+
+config_setting(
+    name = "os_openbsd",
+    flag_values = {":os_override": "openbsd"},
+)
+
+config_setting(
+    name = "os_netbsd",
+    flag_values = {":os_override": "netbsd"},
+)
+
+selects.config_setting_group(
+    name = "os_bsd_wx",
+    match_any = [
+        ":os_openbsd",
+        ":os_netbsd",
+    ],
+)
+
+config_setting(
+    name = "linux_x86_64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "macos_aarch64",
+    constraint_values = [
+        "@platforms//os:macos",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "windows_x86_64",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+)
+
+config_setting(
+    name = "linux_aarch64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+)
+
+config_setting(
+    name = "linux_riscv64",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:riscv64",
+    ],
+)
+
+selects.config_setting_group(
+    name = "skip_mimalloc",
+    match_any = [
+        ":mimalloc_disabled",
+        ":os_bsd_wx",
+        ":is_wasm",
+        ":os_macos",
+    ],
+)
+
+# Custom WASM64 platform for Emscripten builds.
+platform(
+    name = "wasm64",
+    constraint_values = [
+        "@platforms//cpu:wasm64",
+        "@platforms//os:emscripten",
+    ],
+)
+
+emsdk_sysroot_headers(
+    name = "emsdk_sysroot_headers",
+    cache = "@emscripten_cache//:emscripten_cache",
+    config = "@emscripten_cache//:emscripten_config",
+)

@@ -1,0 +1,75 @@
+load("@crates//:defs.bzl", "aliases", "all_crate_deps")
+load("@rules_rust//cargo:defs.bzl", "cargo_build_script")
+load("@rules_rust//rust:defs.bzl", "rust_static_library", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "Cargo.lock",
+    "Cargo.toml",
+    "cbindgen.toml",
+])
+
+_RUSTC_FLAGS = [
+    "-Cforce-frame-pointers=yes",
+] + select({
+    "//bazel:linux_x86_64": [
+        "-Cno-redzone=yes",
+        "-Crelro-level=off",
+    ],
+    "//bazel:windows_x86_64": [
+        "-Cno-redzone=yes",
+    ],
+    "//bazel:linux_aarch64": [
+        "-Cno-redzone=yes",
+        "-Crelro-level=off",
+        "-Ctarget-feature=+reserve-x28",
+    ],
+    "//bazel:macos_aarch64": [
+        "-Cno-redzone=yes",
+        "-Ctarget-feature=+reserve-x28",
+    ],
+    "//bazel:linux_riscv64": [
+        "-Crelro-level=off",
+    ],
+    "//bazel:os_freebsd": [
+        "-Cno-redzone=yes",
+        "-Crelro-level=off",
+    ],
+    "//conditions:default": [],
+})
+
+cargo_build_script(
+    name = "build_script",
+    srcs = ["build.rs"],
+    data = [
+        "//c:aiwn_hash.h",
+        "//c:aiwn_lexparser.h",
+    ],
+    edition = "2024",
+    deps = all_crate_deps(build = True),
+)
+
+rust_static_library(
+    name = "cranelift_backend",
+    srcs = [
+        "src/arch.rs",
+        "src/hash.rs",
+        "src/inline.rs",
+        "src/lib.rs",
+    ],
+    aliases = aliases(),
+    crate_name = "cranelift_backend",
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro = True),
+    rustc_flags = _RUSTC_FLAGS,
+    deps = all_crate_deps(normal = True) + [":build_script"],
+)
+
+rust_test(
+    name = "cranelift_backend_test",
+    crate = ":cranelift_backend",
+    edition = "2024",
+    proc_macro_deps = all_crate_deps(proc_macro_dev = True),
+    deps = all_crate_deps(normal_dev = True),
+)

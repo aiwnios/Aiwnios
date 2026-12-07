@@ -1,0 +1,76 @@
+# ---- Common / Incremental & Caching ----
+common --enable_bzlmod
+common --lockfile_mode=update
+
+# Persistent local action & repository caches survive `bazel clean` and branch switches.
+common --repository_cache=~/.cache/bazel-aiwnios-repo
+build --disk_cache=~/.cache/bazel-aiwnios-disk
+build --remote_cache_compression
+
+# Rust incremental/pipelined compilation (emits rmeta early so downstream crates start immediately).
+build --@rules_rust//rust/settings:pipelined_compilation=True
+build --@rules_rust//rust/toolchain/channel=nightly
+
+# Keep C++17 and C11 standards matching CMakeLists.txt.
+build --cxxopt=-std=gnu++17
+build --conlyopt=-std=gnu11
+build --host_cxxopt=-std=gnu++17
+build --host_conlyopt=-std=gnu11
+
+# Preserve debug info (-g3) and disable C++ exceptions/RTTI globally, matching CMakeLists.txt.
+build --copt=-fno-exceptions
+build --cxxopt=-fno-rtti
+build --host_copt=-fno-exceptions
+build --host_cxxopt=-fno-rtti
+
+# ---- Backends ----
+build:mir --//bazel:backend=mir
+build:cranelift --//bazel:backend=cranelift
+
+# ---- Build Modes ----
+# Default (`bazel build //:aiwnios`) matches CMake's Release optimization level (-O3,
+# Rust opt-level=3) without LTO so incremental C/Rust links stay sub-second.
+# Use `--config=release` for full LTO + LLD (matching CMake's AIWN_LTO=ON).
+# Use `--config=dev` for unoptimized fastbuild.
+build --compilation_mode=opt
+build --copt=-O3
+
+build:dev --compilation_mode=fastbuild
+build:dev --copt=-O0
+build:opt --compilation_mode=opt
+build:opt --copt=-O3
+
+build:lto --copt=-flto=full
+build:lto --linkopt=-flto=full
+build:lto --linkopt=-fno-exceptions
+
+build:gcc-lto --copt=-flto=auto
+build:gcc-lto --linkopt=-flto=auto
+build:gcc-lto --linkopt=-fno-exceptions
+
+build:lld --linkopt=-fuse-ld=lld
+build:mold --linkopt=-fuse-ld=mold
+
+build:release --config=opt
+build:release --config=lto
+build:release --config=lld
+
+# Clang host toolchain helper (use with CC=clang CXX=clang++ or --config=clang)
+build:clang --repo_env=CC=clang
+build:clang --repo_env=CXX=clang++
+
+# ---- WASM64 (Emscripten 7.0.1 pinned via emsdk) ----
+build:wasm_hcrt --//bazel:backend=mir
+build:wasm_hcrt --//bazel:wasm_hcrt=true
+
+build:wasm --//bazel:backend=mir
+
+# ---- Rust flags matching cranelift_backend/.cargo/config.toml ----
+build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Zthreads=8
+build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Cforce-frame-pointers=yes
+
+# ---- Test output ----
+test --test_output=errors
+
+# Optional user-local overrides (gitignored)
+try-import %workspace%/.bazelrc.local

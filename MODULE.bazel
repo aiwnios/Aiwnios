@@ -1,0 +1,41 @@
+module(
+    name = "aiwnios",
+    version = "0.1.0",
+)
+
+bazel_dep(name = "bazel_skylib", version = "1.9.2")
+bazel_dep(name = "platforms", version = "1.1.0")
+bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "rules_rust", version = "0.75.0")
+bazel_dep(name = "rules_shell", version = "0.6.1")
+bazel_dep(name = "emsdk", version = "7.0.1")
+
+# Pin rustc to match rust-toolchain.toml (nightly-2026-11-06, edition 2024).
+rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
+rust.toolchain(
+    edition = "2024",
+    versions = ["nightly/2026-11-06"],
+)
+use_repo(rust, "rust_toolchains")
+register_toolchains("@rust_toolchains//:all")
+
+# Resolve cranelift_backend Cargo.lock into Bazel-native rust_library targets.
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.from_cargo(
+    name = "crates",
+    cargo_lockfile = "//cranelift_backend:Cargo.lock",
+    manifests = [
+        "//cranelift_backend:Cargo.toml",
+    ],
+)
+use_repo(crate, "crates")
+
+# Pre-populate Bazel's hermetic Emscripten 7.0.1 cache for WASM64 + pthreads + SDL2 + mimalloc.
+emscripten_cache = use_extension("@emsdk//:emscripten_cache.bzl", "emscripten_cache")
+emscripten_cache.configuration(flags = ["--wasm64"])
+emscripten_cache.targets(targets = [
+    "SYSTEM",
+    "sdl2-mt",
+    "libmimalloc-mt",
+])
+use_repo(emscripten_cache, "emscripten_cache")
