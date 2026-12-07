@@ -71,7 +71,7 @@ jobs:
           CMAKE_CXX_COMPILER_LAUNCHER: ccache
           AIWN_CMAKE_ARGS: "-DCMAKE_OSX_ARCHITECTURES=arm64"
           AIWN_BOOTSTRAP_BACKTRACE: "1"
-        run: ./scripts/build-native.sh --backend "${{ inputs.backend }}"
+        run: ./scripts/build-native.sh --backend "${{ inputs.backend }}" --bootstrap
 
       - name: Fuzz t_mp_threads.HC with AIWN_A64_FAULT=1
         env:
@@ -90,11 +90,6 @@ jobs:
           fi
           echo "Using binary: $BIN"
           mkdir -p "$BUILD_DIR/fuzz-logs"
-
-          # Bootstrap HCRT2.BIN if not already built by build-native.sh
-          if [[ ! -f "$BUILD_DIR/HCRT2.BIN" ]]; then
-            (cd "$BUILD_DIR" && gtimeout 60s "$BIN" -db)
-          fi
 
           stage=$(mktemp -d "$BUILD_DIR/mp-fuzz.XXXXXX")
           cp "$BUILD_DIR/HCRT2.BIN" "$stage/"
