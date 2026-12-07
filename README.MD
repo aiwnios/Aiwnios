@@ -1,9 +1,8 @@
-# Aiwnios
+# Welcome to Aiwnios
 
 Aiwnios is a HolyC compiler and runtime with a dual-backend code generator:
-MIR (default, strict C++17 with an aegraph mid-end) and Cranelift
-(`-DAIWN_BACKEND=CRANELIFT`), targeting native 64-bit CPUs and NATIVE wasm64
-WebAssembly.
+MIR (default) and Cranelift (`-DAIWN_BACKEND=CRANELIFT`), targeting native
+64-bit CPUs and native (yep) wasm64 WebAssembly.
 
 There is no CPU emulator and no bytecode interpreter anywhere in Aiwnios,
 including on the web: in WebAssembly, HolyC compiles straight to real 64-bit
@@ -150,7 +149,7 @@ QEMU_LD_PREFIX=/path/to/rv64/sysroot \
 For Cranelift, install `rustup target add riscv64gc-unknown-linux-gnu` and pass
 `--backend CRANELIFT`.
 
-### WebAssembly (NATIVE wasm64)
+### WebAssembly (true native wasm64)
 
 Aiwnios on WebAssembly does not emulate x86_64 or interpret bytecode: it
 compiles HolyC natively to 64-bit WebAssembly (using `memory64`, `table64`,
@@ -262,8 +261,8 @@ unified flat IR (`c/cir.h` / `CLFlatNode`), then compiles through
 - Cranelift (`cranelift_backend/src/lib.rs`, `wasm_export.rs`).
 
 See [DEVMAN.md](DEVMAN.md) for compiler/runtime internals,
-[docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md) for the NATIVE wasm64
-JIT and runtime deep dive, and [docs/INDEX.md](docs/INDEX.md) for architecture
+[docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md) for the Herculean wasm64 JIT and runtime engineering design akin
+to the Augean Stables, and [docs/INDEX.md](docs/INDEX.md) for architecture
 notes, benchmarks, and the engineering roadmap.
 
 ## Credits

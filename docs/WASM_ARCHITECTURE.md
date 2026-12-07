@@ -10,7 +10,7 @@ Requires Chromium 137+ or Firefox 153+ (or Node.js v24+ for the headless test su
 
 ## 1. What's used (all of them)
 
-WebAssembly 1.0 was designed for single-threaded, 32-bit, non-suspending, non-JIT AOT modules. TempleOS is a 64-bit, multicore, cooperatively multitasked OS with context swapping (of course), HolyC has `try`/`catch`/`throw`, raw 64-bit pointer arithmetic, and a JIT that compiles new code every time you do pretty much anything. Somehow bridging those two requires pulling in virtually the entire modern WASM spec (and this makes it impossible to run on Chrome released before 05/27/25, and for Firefox, 07/21/26).
+WebAssembly 1.0 was designed for single-threaded, 32-bit, non-suspending, non-JIT AOT modules. TempleOS is a 64-bit, multicore, cooperatively multitasked OS with context swapping (of course), HolyC has `try`/`catch`/`throw`, raw 64-bit pointer arithmetic, and a JIT that compiles new code every time you do pretty much anything. Somehow bridging those two requires pulling in virtually the entire modern WASM spec (and this makes it impossible to run on Chrome released before 05/27/25 (v137), and for Firefox, 07/21/26 (v153)).
 
 | Extension | Why |
 |---|---|
@@ -42,7 +42,7 @@ The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoid
   │                      HCRT2.BIN.gz (~3.8 MB)                         │
   └─────────────────────────────────────────────────────────────────────┘
 
-  Stage 2 (Emscripten 7.0.1, memory64 + pthreads + JSPI + exnref + SIMD)
+  Stage 2 (Emscripten 7.0.1 (nightly), memory64 + pthreads + JSPI + exnref + SIMD)
   ┌─────────────────────────────────────────────────────────────────────┐
   │  c/*.c + vendor/mir (or cranelift_backend)  ──►  aiwnios.wasm       │
   │                                                  (~1.7 MB slim!)    │
