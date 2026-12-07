@@ -108,6 +108,13 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 # targets is half-LTO: the linker still cannot see/strip the other objects and
 # there is no cross-target optimisation, which is the whole point of LTO here.
 option(AIWN_LTO "Link-time-optimise every compiled target" ON)
+if (AIWN_LTO AND CMAKE_SYSTEM_NAME STREQUAL "OpenBSD" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
+  find_program(_aiwn_llvm_ar NAMES llvm-ar)
+  if (NOT _aiwn_llvm_ar)
+    message(STATUS "AIWN LTO: disabled on OpenBSD (llvm-ar not installed)")
+    set(AIWN_LTO OFF)
+  endif ()
+endif ()
 set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${AIWN_LTO})
 if (NOT CMAKE_CXX_COMPILER_ID STREQUAL CMAKE_C_COMPILER_ID)
   if (AIWN_LTO)

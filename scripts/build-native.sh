@@ -22,7 +22,7 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BACKEND=${AIWN_BACKEND:-MIR}
 BUILD_DIR=""
 DO_BOOTSTRAP=0
-JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
+JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
 while [[ $# -gt 0 ]]; do

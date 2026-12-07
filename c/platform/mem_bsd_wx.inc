@@ -209,8 +209,7 @@ void AiwnUnmapCodePair(void *exec, size_t len) {
   munmap(exec, len);
 }
 
-#  endif
-#  if AIWN_OS_OPENBSD
+#if AIWN_OS_OPENBSD
 
 static void *OBSD_SexyGetLow32(int64_t len, int fd) {
   static int64_t ps = 0;
@@ -394,8 +393,6 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
   return foffset / ps;
 }
 
-static void *GetAvailRegion32(int64_t b);
-#  if AIWN_OS_OPENBSD
 static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!hc)
     hc = Fs->heap;

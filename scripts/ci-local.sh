@@ -305,8 +305,8 @@ run_bsd_vm() {
     port=2224
     net_dev="virtio-net-pci"
     cpu_extra=""
-    prep_cmd="pkg_add -I cmake sdl2 bash python3"
-    run_env="export CC=clang CXX=clang++"
+    prep_cmd="pkg_add -I cmake sdl2 bash python%3 && (command -v python3 >/dev/null || ln -sf /usr/local/bin/python3.* /usr/local/bin/python3)"
+    run_env="export PATH=/usr/local/bin:\$PATH CC=clang CXX=clang++"
   else
     base_url="https://github.com/anyvm-org/netbsd-builder/releases/download/v2.2.9"
     img_name="netbsd-10.1"
@@ -314,8 +314,8 @@ run_bsd_vm() {
     port=2225
     net_dev="e1000"
     cpu_extra=",-avx512f,-avx512dq,-avx512ifma,-avx512cd,-avx512bw,-avx512vl,-avx512vbmi,-avx512vbmi2,-avx512vnni,-avx512bitalg,-avx512-vpopcntdq,-avx512-bf16,-avx512-fp16,-avx512-vp2intersect"
-    prep_cmd="pkgin -y install clang lld cmake SDL2 bash python312 && ln -sf /usr/pkg/bin/python3.12 /usr/pkg/bin/python3"
-    run_env="export PATH=/usr/pkg/bin:\$PATH CC=clang CXX=clang++"
+    prep_cmd="export PATH=/usr/pkg/bin:/usr/pkg/sbin:\$PATH && (test -f /usr/X11R7/lib/libX11.so.7 || (ftp -o /tmp/xbase.tar.xz https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.1/amd64/binary/sets/xbase.tar.xz && tar -C / -xJpf /tmp/xbase.tar.xz && rm -f /tmp/xbase.tar.xz)) && (command -v pkgin >/dev/null || PKG_PATH=https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.1/All pkg_add pkgin) && pkgin -y install clang lld cmake SDL2 bash python312 && ln -sf /usr/pkg/bin/python3.12 /usr/pkg/bin/python3"
+    run_env="export PATH=/usr/pkg/bin:/usr/pkg/sbin:\$PATH CC=clang CXX=clang++"
   fi
   local qcow="$img_dir/$img_name.qcow2"
   local key="$img_dir/$key_name"
@@ -375,7 +375,7 @@ run_bsd_vm() {
   fi
   if (( rc == 0 )); then
     ssh "${ssh_opts[@]}" root@127.0.0.1 "rm -rf /tmp/aiwnios && mkdir -p /tmp/aiwnios"
-    tar -C "$ROOT" --exclude='.git' --exclude='build-*' --exclude='cranelift_backend/target' -cf - . \
+    tar -C "$ROOT" --exclude='./.git' --exclude='./build-*' --exclude='./cranelift_backend/target' -cf - . \
       | ssh "${ssh_opts[@]}" root@127.0.0.1 "tar -C /tmp/aiwnios -xf -"
     ssh "${ssh_opts[@]}" root@127.0.0.1 \
       "cd /tmp/aiwnios && $run_env && bash ./scripts/test-native.sh --backend MIR --talons" || rc=$?

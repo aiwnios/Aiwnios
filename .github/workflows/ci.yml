@@ -597,9 +597,10 @@ jobs:
           copyback: false
           cache-after-prepare: true
           prepare: |
-            pkg_add -I cmake sdl2 bash python3
+            pkg_add -I cmake sdl2 bash python%3
+            command -v python3 >/dev/null || ln -sf /usr/local/bin/python3.* /usr/local/bin/python3
           run: |
-            export CC=clang CXX=clang++
+            export PATH="/usr/local/bin:$PATH" CC=clang CXX=clang++
             bash ./scripts/test-native.sh --backend MIR --talons
 
       - name: Report prepared OpenBSD image cache hit
@@ -624,10 +625,18 @@ jobs:
           copyback: false
           cache-after-prepare: true
           prepare: |
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH"
+            if [ ! -f /usr/X11R7/lib/libX11.so.7 ]; then
+              rel=$(uname -r)
+              ftp -o /tmp/xbase.tar.xz "https://cdn.netbsd.org/pub/NetBSD/NetBSD-${rel}/amd64/binary/sets/xbase.tar.xz" \
+                || ftp -o /tmp/xbase.tar.xz "https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-${rel}/amd64/binary/sets/xbase.tar.xz"
+              tar -C / -xJpf /tmp/xbase.tar.xz
+              rm -f /tmp/xbase.tar.xz
+            fi
             pkgin -y install clang lld cmake SDL2 bash python312
             ln -sf /usr/pkg/bin/python3.12 /usr/pkg/bin/python3
           run: |
-            export PATH="/usr/pkg/bin:$PATH" CC=clang CXX=clang++
+            export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH" CC=clang CXX=clang++
             bash ./scripts/test-native.sh --backend MIR --talons
 
       - name: Report prepared NetBSD image cache hit
