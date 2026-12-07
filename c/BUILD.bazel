@@ -38,7 +38,6 @@ genrule(
 
 _SDL_COPTS = select({
     "//bazel:os_linux": ["-isystem", "/usr/include/SDL2"],
-    "//bazel:os_macos": ["-isystem", "/opt/homebrew/include/SDL2", "-isystem", "/opt/homebrew/include"],
     "//bazel:os_freebsd": ["-isystem", "/usr/local/include/SDL2", "-isystem", "/usr/local/include"],
     "//conditions:default": [],
 })
@@ -59,6 +58,7 @@ cc_library(
     includes = ["."],
     deps = select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],
+        "//bazel:os_macos": ["@macos_sdl2//:headers"],
         "//conditions:default": [],
     }),
 )

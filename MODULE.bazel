@@ -35,6 +35,10 @@ register_toolchains("@rust_toolchains//:all")
 # Cross-compilation C/C++ toolchains (Linux x86_64 -> Win64 MinGW, RV64, ARM64).
 register_toolchains("//bazel/toolchains:all")
 
+# Expose Homebrew SDL2 headers inside Bazel's sandbox on macOS.
+macos_sdl2 = use_extension("//bazel:macos_sdl2.bzl", "macos_sdl2")
+use_repo(macos_sdl2, "macos_sdl2")
+
 # Resolve cranelift_backend Cargo.lock into Bazel-native rust_library targets.
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.from_cargo(
