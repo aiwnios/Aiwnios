@@ -628,9 +628,10 @@ struct Val {
     // kept in SSA (XMM) registers; an `&local` or an inline-asm frame reloc
     // forces the current value back to memory before the address is exposed.
     frame_off: Option<i64>,
-    // Set when `bits` came from a compile-time-known absolute address in the
-    // low 2 GiB code heap: the call lowering can then emit a real `E8 rel32`
-    // instead of a register-indirect call.
+    // Set when `bits` came from a compile-time-known absolute address (>= 0x10000,
+    // including 48-bit Linux/macOS AArch64 HCRT/JIT heaps) so `holyc`/F64 ABI
+    // metadata can be resolved by address; `call_known` still emits `E8 rel32`
+    // only for in-range targets and falls back to an indirect call otherwise.
     known_addr: Option<usize>,
     // Set by IC_RELOC so a call can recognise the Fs/Gs helper symbols.
 }

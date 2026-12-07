@@ -236,6 +236,9 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
 #endif
   int vararg_p = info.is_vargs || fun_is_vargs(declared_fun(&b, cc));
+  // Only x86_64 uses SysV vararg %al/%ah semantics; on AArch64 (especially
+  // Darwin's stack-vararg ABI), RV64, and WASM, HolyC varargs pass
+  // (fixed..., argc, argv) as plain fixed parameters matching calls.inc.
 #if AIWN_ARCH_X86_64
   if (vararg_p)
     b.func = MIR_new_vararg_func_arr(b.ctx, mname,

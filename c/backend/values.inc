@@ -376,6 +376,9 @@ static MIR_reg_t ensure_f64(Be *b, Val *v) {
 // would be baked into an AOT blob and be stale after HCRT2.BIN is reloaded.
 // Convert unsigned 64-bit values with native insns: (v>>1) is always within
 // the signed range, so (double)(v>>1)*2 + (v&1) is exact for every u64.
+// Convert U64 -> F64 inline as (v >> 1) * 2 + (v & 1) using native insns:
+// MIR lowers MIR_UI2D to a host runtime helper call, which would bake a host
+// address into every AOT conversion site in HCRT2.BIN.
 static MIR_reg_t uint_to_f64(Be *b, MIR_reg_t v) {
   MIR_reg_t one = new_i64(b), half = new_i64(b), low = new_i64(b);
   MIR_reg_t dh = new_d(b), r = new_d(b), dl = new_d(b);
