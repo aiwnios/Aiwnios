@@ -10,7 +10,9 @@ cross_cc_toolchain_config(
     name = "mingw_x86_64_config",
     builtin_include_dirs = [
         "/usr/x86_64-w64-mingw32",
+        "/usr/share/mingw-w64/include",
         "/usr/lib/gcc/x86_64-w64-mingw32",
+        "/usr/lib/gcc-cross/x86_64-w64-mingw32",
         "/tmp/sdl2-mingw/x86_64-w64-mingw32/include",
         "/usr/include",
     ],

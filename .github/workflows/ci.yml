@@ -162,9 +162,11 @@ jobs:
 
       - name: Build & test native Linux x86_64 (Bazel)
         run: |
-          flags=(--config=mold)
+          flags=()
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
+          else
+            flags+=(--config=mold)
           fi
           targets=(
             //tests:native_smoke_test
@@ -255,9 +257,11 @@ jobs:
 
       - name: Build & test native AArch64 (Bazel)
         run: |
-          flags=(--config=mold)
+          flags=()
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
+          else
+            flags+=(--config=mold)
           fi
           targets=(
             //tests:native_smoke_test
@@ -713,7 +717,7 @@ jobs:
 
       - name: Run full headless Node.js WASM test suite (MIR)
         run: |
-          bazel test --config=wasm //tests:wasm_boot_test
+          bazel test --config=wasm --test_env=PATH //tests:wasm_boot_test
           AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh
           AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh jit-dispatch workloads
 
