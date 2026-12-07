@@ -14,6 +14,8 @@ void QueIns(CQue *a, CQue *to) {
 }
 
 void QueRem(CQue *a) {
+  if (!a || !a->next || !a->last)
+    return;
   CQue *next = a->next, *last = a->last;
   next->last = last;
   last->next = next;

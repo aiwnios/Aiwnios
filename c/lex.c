@@ -32,7 +32,7 @@ enter:;
   CLexFile *file = lex->file, *last;
   int64_t ret;
   if (!lex->file)
-    return 0;
+    return lex->cur_char = 0;
   // We terminate the silly sauces with 0 as per ASCII nul character
   if (ret = (unsigned char)lex->file->text[lex->file->pos]) {
     lex->file->pos++;
@@ -216,7 +216,8 @@ fin:
 
 static int64_t LexInt(CLexer *lex, int64_t base) {
   int64_t chr1;
-  int64_t ret = 0, digit;
+  uint64_t ret = 0;
+  int64_t digit;
   while (chr1 = LexAdvChr(lex)) {
     switch (chr1) {
       break;
@@ -236,17 +237,16 @@ static int64_t LexInt(CLexer *lex, int64_t base) {
       // but it may be useful latter.
       //
       lex->flags |= LEXF_USE_LAST_CHAR;
-      return ret;
+      return (int64_t)ret;
     }
     if (digit >= base) {
       goto ret;
     }
     // This when repeated "add"s an empty digit,as each digit is a multipl of
     // base
-    ret *= base;
-    ret += digit;
+    ret = ret * (uint64_t)base + (uint64_t)digit;
   }
-  return ret;
+  return (int64_t)ret;
 }
 int64_t Lex(CLexer *lex) {
 re_enter:;
@@ -609,7 +609,8 @@ re_enter:;
             //   to
             // --->(at plus)
             //
-            lex->file->pos--;
+            if (lex->file && lex->file->pos > 0)
+              lex->file->pos--;
             // We dont want to use the last charactor now that we are in a macro
             lex->flags &= ~LEXF_USE_LAST_CHAR;
             //

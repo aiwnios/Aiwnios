@@ -249,7 +249,10 @@ CIRNode *ICFwd(CCodeCtrl *cc, CIRNode *rpn) {
   // root at a time; `pending` tracks that same work list iteratively so a
   // deeply nested expression cannot overflow the native stack.
   uint64_t pending = 1;
+  CIRNode *head = CIR_HEAD_NODE(cc);
   while (pending != 0) {
+    if (!rpn || rpn == head)
+      return head;
     switch (rpn->op) {
     // Variable-length packed operand lists replace this node with `length`
     // argument expressions.
@@ -400,13 +403,19 @@ static char *PrsString(CCmpCtrl *ccmp, int64_t *sz) {
 }
 
 CIRNode *ICArgN(CCodeCtrl *cc, CIRNode *rpn, int64_t n) {
+  CIRNode *head = CIR_HEAD_NODE(cc);
+  if (!rpn || rpn == head)
+    return head;
   if (n == 1 && rpn->arg1)
     return CIR_AT(cc->ir, rpn->arg1);
   if (n == 2 && rpn->arg2)
     return CIR_AT(cc->ir, rpn->arg2);
   rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-  while (--n >= 0)
+  while (--n >= 0) {
+    if (!rpn || rpn == head)
+      return head;
     rpn = ICFwd(cc, rpn);
+  }
   return rpn;
 }
 static void DumpRPNDim(CArrayDim *dim) {
@@ -1462,6 +1471,8 @@ static int64_t IsRightAssoc(int64_t ic) {
 
 CMemberLst *MemberFind(char *needle, CHashClass *cls) {
   CMemberLst *lst;
+  if (!cls)
+    return NULL;
   for (lst = cls->members_lst; lst; lst = lst->next)
     if (lst->str)
       if (!strcmp(needle, lst->str))
@@ -2139,7 +2150,7 @@ next:
           ccmp, ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next));
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a name.");
-      if (!CIR_ClassStars(ccmp->code_ctrl, ic2))
+      if (!CIR_Class(ic2) || !CIR_ClassStars(ccmp->code_ctrl, ic2))
         ParseErr(ccmp, "Can't get member of non-pointer/array.");
       if (!MemberFind(ccmp->lex->string, CIR_Class(ic2) - 1))
         ParseErr(ccmp, "Class '%s' is missing member '%s'\n",
@@ -2162,6 +2173,8 @@ next:
           ccmp, ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next));
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a name.");
+      if (!CIR_Class(ic2))
+        ParseErr(ccmp, "Can't get member of untyped expression.");
       if (!MemberFind(ccmp->lex->string, CIR_Class(ic2)))
         ParseErr(ccmp, "Class '%s' is missing member '%s'\n",
                  CIR_Class(ic2)->base.str, ccmp->lex->string);
@@ -2186,6 +2199,8 @@ next:
       goto fin;
     }
     if (type == IC_PAREN || type == IC_ARRAY_ACC) {
+      if (stk_ptr >= (int64_t)(sizeof(prec_stk) / sizeof(prec_stk[0])))
+        ParseErr(ccmp, "Expression operator stack overflow.");
       prec_stk[stk_ptr] = prec;
       ic_stk[stk_ptr++] = type;
     } else {
@@ -2207,12 +2222,16 @@ next:
         stk_ptr--;
       }
     fail:
+      if (stk_ptr >= (int64_t)(sizeof(prec_stk) / sizeof(prec_stk[0])))
+        ParseErr(ccmp, "Expression operator stack overflow.");
       prec_stk[stk_ptr] = prec;
       ic_stk[stk_ptr++] = type;
     }
   }
 fin:
   while (stk_ptr) {
+    if (ic_stk[stk_ptr - 1] == IC_PAREN || ic_stk[stk_ptr - 1] == IC_ARRAY_ACC)
+      ParseErr(ccmp, "Unclosed '(' or '['.");
     ic = CirNew(ccmp->code_ctrl);
     ic->op = ic_stk[stk_ptr - 1];
     CirInsTail(ccmp->code_ctrl, ic);
@@ -2582,6 +2601,8 @@ not_label:
 }
 
 int64_t PrsStmt(CCmpCtrl *ccmp) {
+  if (!ccmp || !ccmp->code_ctrl)
+    return 0;
   CIRNode *old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next), *cur,
           *new;
   // Nested statements (if/while bodies, blocks) must not supply the
@@ -3444,14 +3465,20 @@ int64_t PrsIf(CCmpCtrl *ccmp) {
 }
 
 #define BETWEEN(a, min, max) ((a) >= min) && ((a) <= max)
-int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
+static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
+                                        int depth) {
   int64_t a, b, arg;
   CMemberLst *mlst;
   CHashFun *fun;
   char *name;
   CIRNode *orig_rpn = rpn;
+  if (!rpn || rpn == CIR_HEAD_NODE(ccmp->code_ctrl))
+    ParseErr(ccmp, "Malformed expression.");
+  if (depth > 256)
+    ParseErr(ccmp, "Expression too deeply nested.");
   if (rpn->raw)
     return rpn->raw;
+#define AssignRawTypeToNode(c, r) AssignRawTypeToNodeDepth((c), (r), depth + 1)
   switch (rpn->op) {
   case IC_SQRT:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
@@ -3983,6 +4010,11 @@ ret:
   if (rpn->raw == RT_PTR)
     CIR_SetClass(rpn, CIR_Class(rpn) + 1);
   return rpn->raw;
+#undef AssignRawTypeToNode
+}
+
+int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
+  return AssignRawTypeToNodeDepth(ccmp, rpn, 0);
 }
 
 CHashClass *PrsClassNew() {

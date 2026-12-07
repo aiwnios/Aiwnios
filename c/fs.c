@@ -266,38 +266,44 @@ char **VFsDir(void) {
     free(fn);
     return A_CALLOC(8, NULL); // Just an empty array
   }
-  int64_t sz = VFsFSize("");
-  if (sz) {
-    //+1 for "."
-    ret = A_CALLOC((sz + 1 + 1) * 8, NULL);
-    WIN32_FIND_DATAA data;
-    HANDLE dh;
-    char buffer[strlen(fn) + 4];
-    strcpy(buffer, fn);
-    strcat(buffer, "/*");
-    MakePathSane(buffer);
-    while (delim = strchr(buffer, '/'))
-      *delim = '\\';
-    int64_t s64 = 0;
-    dh = FindFirstFileA(buffer, &data);
+  int64_t cap = 16, s64 = 0;
+  ret = A_CALLOC((cap + 2) * sizeof(char *), NULL);
+  WIN32_FIND_DATAA data;
+  HANDLE dh;
+  char buffer[strlen(fn) + 4];
+  strcpy(buffer, fn);
+  strcat(buffer, "/*");
+  MakePathSane(buffer);
+  while (delim = strchr(buffer, '/'))
+    *delim = '\\';
+  dh = FindFirstFileA(buffer, &data);
+  if (dh != INVALID_HANDLE_VALUE) {
     while (FindNextFileA(dh, &data)) {
       // CDIR_FILENAME_LEN  is 38(includes nul terminator)
-      if (strlen(data.cFileName) <= 37)
+      if (strlen(data.cFileName) <= 37) {
+        if (s64 >= cap) {
+          int64_t ncap = cap * 2;
+          char **nret = A_CALLOC((ncap + 2) * sizeof(char *), NULL);
+          memcpy(nret, ret, (size_t)s64 * sizeof(char *));
+          A_FREE(ret);
+          ret = nret;
+          cap = ncap;
+        }
         ret[s64++] = A_STRDUP(data.cFileName, NULL);
+      }
     }
-    ret[s64++] = A_STRDUP(".", NULL);
-    free(fn);
-    // https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilea
-    if (dh != INVALID_HANDLE_VALUE)
-      FindClose(dh);
+    FindClose(dh);
   }
+  ret[s64++] = A_STRDUP(".", NULL);
+  ret[s64] = NULL;
+  free(fn);
   return ret;
 }
 
 #else
 
 char **VFsDir(void) {
-  int64_t sz;
+  int64_t sz = 0, cap = 16;
   char **ret;
   char *fn = __VFsFileNameAbs("");
   if (!fn)
@@ -311,16 +317,20 @@ char **VFsDir(void) {
     return A_CALLOC(8, 0);
   }
   struct dirent *ent;
-  sz = 0;
-  while (ent = readdir(dir))
-    sz++;
-  rewinddir(dir);
-  ret = A_MALLOC((sz + 1) * sizeof(char *), NULL);
-  sz = 0;
-  while (ent = readdir(dir)) {
+  ret = A_MALLOC((cap + 1) * sizeof(char *), NULL);
+  while ((ent = readdir(dir)) != NULL) {
     // CDIR_FILENAME_LEN  is 38(includes nul terminator)
-    if (strlen(ent->d_name) <= 37)
+    if (strlen(ent->d_name) <= 37) {
+      if (sz >= cap) {
+        int64_t ncap = cap * 2;
+        char **nret = A_MALLOC((ncap + 1) * sizeof(char *), NULL);
+        memcpy(nret, ret, (size_t)sz * sizeof(char *));
+        A_FREE(ret);
+        ret = nret;
+        cap = ncap;
+      }
       ret[sz++] = A_STRDUP(ent->d_name, NULL);
+    }
   }
   ret[sz] = 0;
   free(fn);

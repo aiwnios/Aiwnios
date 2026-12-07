@@ -71,7 +71,8 @@ static void CIR_AddChunk(CCodeCtrl *cc, CIRArray *a) {
     int32_t old = a->chunk_cap;
     a->chunk_cap = old ? old * 2 : 4;
     CIRChunk **cc2 = A_CALLOC(sizeof(CIRChunk *) * a->chunk_cap, cc->hc);
-    memcpy(cc2, a->chunk, sizeof(CIRChunk *) * old);
+    if (old > 0 && a->chunk)
+      memcpy(cc2, a->chunk, sizeof(CIRChunk *) * old);
     A_FREE(a->chunk);
     a->chunk = cc2;
   }

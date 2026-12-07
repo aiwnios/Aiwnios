@@ -592,7 +592,7 @@ static int parse_import_section(Module *m) {
       switch (kind) {
       case 0: {
         uint32_t t;
-        if (!rd_u32(&r, &t))
+        if (!rd_u32(&r, &t) || fi >= nf)
           return 0;
         m->import_func_names[fi].module = mn;
         m->import_func_names[fi].module_len = mnl;
@@ -619,7 +619,7 @@ static int parse_import_section(Module *m) {
           if (!rd_sleb(&r, 33, &ht))
             return 0;
         }
-        if (!rd_byte(&r, &mut))
+        if (!rd_byte(&r, &mut) || gi >= ng)
           return 0;
         m->import_global_names[gi].module = mn;
         m->import_global_names[gi].module_len = mnl;
@@ -631,7 +631,7 @@ static int parse_import_section(Module *m) {
       case 4: {
         uint8_t attr;
         uint32_t t;
-        if (!rd_byte(&r, &attr) || !rd_u32(&r, &t))
+        if (!rd_byte(&r, &attr) || !rd_u32(&r, &t) || ti >= nt)
           return 0;
         m->tag_types[ti++] = t;
         break;
@@ -1569,7 +1569,7 @@ static int push_frame(FoldCtx *fc, Expr *node, uint32_t label_arity,
 }
 
 static void append_stmt(FoldCtx *fc, CtrlFrame *f, Expr *e) {
-  if (!e || fc->oom)
+  if (!f || !e || fc->oom)
     return;
   if (!f->node) {
     push_ptr(&fc->root_stmts, &fc->n_root, &fc->cap_root, e, &fc->oom);
@@ -1581,6 +1581,8 @@ static void append_stmt(FoldCtx *fc, CtrlFrame *f, Expr *e) {
 }
 
 static void flush_vstack(FoldCtx *fc, CtrlFrame *f) {
+  if (!f)
+    return;
   for (uint32_t i = 0; i < f->n_vstack; i++)
     append_stmt(fc, f, f->vstack[i]);
   f->n_vstack = 0;
@@ -2065,6 +2067,8 @@ static char *disas_body(const Module *m, uint32_t func_index,
       else
         bputs(&tmp, "if");
       CtrlFrame *f = cur_frame(&fc);
+      if (!f)
+        goto bad;
       Expr *cond = NULL;
       if (f->n_vstack > 0)
         cond = f->vstack[--f->n_vstack];

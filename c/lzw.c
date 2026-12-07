@@ -53,7 +53,8 @@ static inline code_t lzw_node_prefix_len(lzw_node node) {
 }
 
 static inline lzw_node lzw_make_node(sym_t symbol, code_t parent, code_t len) {
-  lzw_node node = (len << PREFIXLEN_SHIFT) | (parent << PARENT_SHIFT) | symbol;
+  lzw_node node = ((lzw_node)len << PREFIXLEN_SHIFT) |
+                  ((lzw_node)parent << PARENT_SHIFT) | (lzw_node)symbol;
   return node;
 }
 
