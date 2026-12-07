@@ -102,9 +102,35 @@ def active_segment(body):
     return offset, length, pos
 
 
+def passive_segment(body):
+    count, pos = read_leb(body)
+    flags, pos = read_leb(body, pos)
+    if count != 1 or flags != 1:
+        raise ValueError('expected one passive data segment')
+    length, pos = read_leb(body, pos)
+    return length, pos
+
+
+def check_exports(body):
+    count, pos = read_leb(body)
+    exports = {}
+    for _ in range(count):
+        nlen, pos = read_leb(body, pos)
+        name = bytes(body[pos:pos + nlen]).decode('utf-8')
+        pos += nlen
+        kind = body[pos]
+        pos += 1
+        index, pos = read_leb(body, pos)
+        exports[name] = (kind, index)
+    return exports
+
+
 def check_bundle(bundle, base, count, data_base, data_len):
     wasm_sections = dict(sections(bundle))
-    if any(read_leb(wasm_sections[kind])[0] != count for kind in (3, 10)):
+    exports = check_exports(wasm_sections[7])
+    has_init = '__aiwn_init_data' in exports
+    expected_funcs = count + (1 if has_init else 0)
+    if any(read_leb(wasm_sections[kind])[0] != expected_funcs for kind in (3, 10)):
         raise ValueError('function count differs from the WASM bundle header')
     elem = wasm_sections[9]
     offset, length, pos = active_segment(elem)
@@ -115,11 +141,15 @@ def check_bundle(bundle, base, count, data_base, data_len):
         index, pos = read_leb(elem, pos)
         if index != first_function + ordinal:
             raise ValueError('bundle table entries are out of definition order')
+    if not has_init or exports['__aiwn_init_data'] != (0, first_function + count):
+        raise ValueError('missing or invalid __aiwn_init_data export')
     if data_len:
+        if 12 not in wasm_sections or read_leb(wasm_sections[12])[0] != 1:
+            raise ValueError('missing or invalid DataCount section for passive data')
         data = wasm_sections[11]
-        offset, length, pos = active_segment(data)
-        if offset != data_base or length != data_len or len(data) != pos + length:
-            raise ValueError('data segment does not match the recorded data range')
+        length, pos = passive_segment(data)
+        if length != data_len or len(data) != pos + length:
+            raise ValueError('passive data segment does not match the recorded data range')
     return first_function
 
 

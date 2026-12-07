@@ -362,11 +362,13 @@ if (AIWN_WASM)
     "SHELL:-Wl,--growable-table"
     "SHELL:-Wl,--export=__stack_pointer"
     "SHELL:--pre-js ${CMAKE_CURRENT_SOURCE_DIR}/wasm/runtime_glue.js"
+    "SHELL:--post-js ${CMAKE_CURRENT_SOURCE_DIR}/wasm/worker_bundle_hook.js"
     "SHELL:-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','cwrap','HEAPU8','wasmTable','wasmMemory','stackAlloc','stackSave','stackRestore']"
     "SHELL:-sEXPORTED_FUNCTIONS=['_main','_AiwnWasmRunText','_AiwnWasmFfiTrampoline','_AiwnWasmTaskSwitch','_AiwnWasmBootContext','_AiwnWasmSetFsTask','_AiwnWasmClockAddress','_AiwnWasmPollFlagAddr','_AiwnWasmTouchYield']")
 
   set_property(TARGET aiwnios APPEND PROPERTY LINK_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/wasm/runtime_glue.js")
+    "${CMAKE_CURRENT_SOURCE_DIR}/wasm/runtime_glue.js"
+    "${CMAKE_CURRENT_SOURCE_DIR}/wasm/worker_bundle_hook.js")
 else ()
   find_package(SDL2 REQUIRED)
   if (NOT SDL2_FOUND)

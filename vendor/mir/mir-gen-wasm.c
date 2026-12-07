@@ -2573,10 +2573,17 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
     wb_putc (&imp, 0x00); /* immutable */
   }
 
-  /* Every function has the uniform generated signature. */
-  wb_u32 (&fns, (uint32_t) bu->n);
+  /* Every guest function has the uniform generated signature (type 1).
+     For runtime_stack (HCRT) bundles, append __aiwn_init_data (type 0: ()->())
+     which initializes the shared data arena via memory.init + data.drop so
+     workers can instantiate the same compiled WebAssembly.Module without
+     clobbering main-thread symbol fixups. */
+  int emit_init = runtime_stack;
+  wb_u32 (&fns, (uint32_t) (bu->n + (emit_init ? 1 : 0)));
   for (int i = 0; i < bu->n; i++)
     wb_u32 (&fns, 1);
+  if (emit_init)
+    wb_u32 (&fns, 0);
 
   wb_u32 (&tag, runtime_stack ? 0 : 1);
   if (!runtime_stack) {
@@ -2601,19 +2608,49 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
       wb_u32 (&elem, (uint32_t) (nimp + i));
   }
 
-  wb_u32 (&code, (uint32_t) bu->n);
+  wb_u32 (&code, (uint32_t) (bu->n + (emit_init ? 1 : 0)));
   for (int i = 0; i < bu->n; i++) {
     wb_u32 (&code, (uint32_t) bu->e[i].body.len);
     wb_write (&code, bu->e[i].body.data, bu->e[i].body.len);
   }
+  if (emit_init) {
+    wasm_buf_t init_body = {0};
+    wb_u32 (&init_body, 0); /* 0 local decls */
+    if (data_len > 0) {
+      wb_putc (&init_body, W_I64_CONST);
+      wb_i64 (&init_body, (int64_t) data_base);
+      wb_putc (&init_body, W_I32_CONST);
+      wb_i32 (&init_body, 0);
+      wb_putc (&init_body, W_I32_CONST);
+      wb_i32 (&init_body, (int32_t) data_len);
+      wb_putc (&init_body, 0xfc);
+      wb_u32 (&init_body, 8); /* memory.init */
+      wb_u32 (&init_body, 0); /* data segment 0 */
+      wb_u32 (&init_body, 0); /* memory 0 */
+      wb_putc (&init_body, 0xfc);
+      wb_u32 (&init_body, 9); /* data.drop */
+      wb_u32 (&init_body, 0); /* data segment 0 */
+    }
+    wb_putc (&init_body, W_END);
+    wb_u32 (&code, (uint32_t) init_body.len);
+    wb_write (&code, init_body.data, init_body.len);
+    free (init_body.data);
+  }
 
-  /* One active data segment at the stable (BSS-reserved) data address. */
+  /* Passive data segment for runtime_stack (initialized once by main thread
+     via __aiwn_init_data); active segment for standalone bundles. */
+  wasm_buf_t datacnt = {0};
   if (data_len > 0) {
     wb_u32 (&data_sec, 1);
-    wb_u32 (&data_sec, 0); /* active, memory 0 */
-    wb_putc (&data_sec, W_I64_CONST);
-    wb_i64 (&data_sec, (int64_t) data_base);
-    wb_putc (&data_sec, W_END);
+    if (emit_init) {
+      wb_u32 (&datacnt, 1);
+      wb_u32 (&data_sec, 1); /* passive */
+    } else {
+      wb_u32 (&data_sec, 0); /* active, memory 0 */
+      wb_putc (&data_sec, W_I64_CONST);
+      wb_i64 (&data_sec, (int64_t) data_base);
+      wb_putc (&data_sec, W_END);
+    }
     wb_u32 (&data_sec, (uint32_t) data_len);
     wb_write (&data_sec, data, data_len);
   } else {
@@ -2631,10 +2668,13 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
     wb_putc (&glob, W_I64_CONST);
     wb_i64 (&glob, 0);
     wb_putc (&glob, W_END);
-    wb_u32 (&expb, 1);
+    wb_u32 (&expb, 2);
     wb_str (&expb, "__aiwn_bundle_end");
     wb_putc (&expb, 0x03); /* global */
     wb_u32 (&expb, 4);
+    wb_str (&expb, "__aiwn_init_data");
+    wb_putc (&expb, 0x00); /* func */
+    wb_u32 (&expb, (uint32_t) (5 + bu->n));
   }
   wb_write (&out, "\0asm", 4);
   wb_write (&out, "\1\0\0\0", 4);
@@ -2647,12 +2687,14 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
     wb_section (&out, 7, &expb);
   }
   wb_section (&out, 9, &elem);
+  if (datacnt.len > 0)
+    wb_section (&out, 12, &datacnt);
   wb_section (&out, 10, &code);
   wb_section (&out, 11, &data_sec);
 
   wasm_buf_t names = {0};
   int first = runtime_stack ? 5 : 0;
-  wb_u32 (&names, (uint32_t) bu->n);
+  wb_u32 (&names, (uint32_t) (bu->n + (emit_init ? 1 : 0)));
   for (int i = 0; i < bu->n; i++) {
     const char *name = MIR_item_name (ctx, bu->e[i].func);
     static const char aot_prefix[] = "aiwn$aot$";
@@ -2661,12 +2703,16 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
     wb_u32 (&names, (uint32_t) (first + i));
     wb_str (&names, name);
   }
+  if (emit_init) {
+    wb_u32 (&names, (uint32_t) (first + bu->n));
+    wb_str (&names, "__aiwn_init_data");
+  }
   wb_debug_names (&out, "AIWNIOS-HCRT", &names);
   free (names.data);
 
   int failed = out.failed || type.failed || imp.failed || fns.failed ||
-               tag.failed || elem.failed || code.failed || data_sec.failed ||
-               glob.failed || expb.failed;
+               tag.failed || elem.failed || datacnt.failed || code.failed ||
+               data_sec.failed || glob.failed || expb.failed;
   int bu_nfuncs = bu->n;
   for (int i = 0; i < bu->n; i++)
     free (bu->e[i].body.data);
@@ -2680,6 +2726,7 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
   free (glob.data);
   free (expb.data);
   free (elem.data);
+  free (datacnt.data);
   free (code.data);
   free (data_sec.data);
   if (failed) {
