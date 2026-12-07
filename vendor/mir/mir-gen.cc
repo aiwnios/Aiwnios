@@ -2572,6 +2572,11 @@ static MIR_insn_t get_last_bb_phi_insn (MIR_insn_t phi_insn) {
   return curr_insn;
 }
 
+/* AIWN: get_def memoizes single-predecessor walks into a generation-stamped
+   dense [bb->index * stride + reg] fast path (falling back to def_tab_map on
+   huge CFGs).  Because build_ssa walks BBs in reverse postorder, a reachable
+   single-predecessor BB's predecessor strictly dominates it and is already
+   finalized; any later def in `bb` overwrites the slot in process_bb_insn_for_ssa. */
 static bb_insn_t get_def (gen_ctx_t gen_ctx, MIR_reg_t reg, bb_t bb) {
   MIR_context_t ctx = gen_ctx->ctx;
   bb_t src;

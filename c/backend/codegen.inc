@@ -24,6 +24,10 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
   if (!exec)
     return NULL;
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
+  /* AIWN: when 16-byte alignment shifts the returned pointer forward, write the
+     MAllocAligned negative offset header immediately before `s->write` so
+     Free() / MSize() walk back to the true CMemUnused header instead of
+     throwing BadFree. */
   size_t pad = (16 - ((uintptr_t)raw & 15)) & 15;
   if (pad && pad < sizeof(int64_t))
     pad += 16;
@@ -48,6 +52,10 @@ static uint8_t *aiwn_code_reserve(size_t capacity, size_t *actual_capacity,
   if (!exec)
     return NULL;
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
+  /* AIWN: when 16-byte alignment shifts the returned pointer forward, write the
+     MAllocAligned negative offset header immediately before `s->write` so
+     Free() / MSize() walk back to the true CMemUnused header instead of
+     throwing BadFree. */
   size_t pad = (16 - ((uintptr_t)raw & 15)) & 15;
   if (pad && pad < sizeof(int64_t))
     pad += 16;

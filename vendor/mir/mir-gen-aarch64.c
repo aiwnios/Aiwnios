@@ -2679,10 +2679,15 @@ static void aiwn_movi64 (gen_ctx_t gen_ctx, uint64_t v) {
   }
 }
 
-/* AIWN: small memcpy/memset/memcmp.  The runtime dst/src comparison selects
-   a copy direction, so overlapping buffers behave like memmove (the x86_64
-   generator does the same).  Branch displacements are patched once both
-   straight-line runs have been emitted. */
+/* AIWN: small memcpy/memset/memcmp.  Compares dst against [src, src+size)
+   to pick a copy direction, so overlapping buffers behave like memmove (the x86_64
+   generator does the same).  Branch displacements are patched once both straight-line
+   runs have been emitted.
+   Encoding invariants (caused macOS Apple Silicon BadFree in CmpJoin when broken):
+   - AArch64 `cmp Rn, Rm` is SUBS XZR, Rn, Rm (Rd=31, Rn in [9:5], Rm in [20:16]).
+   - Branch placeholders must have imm19 == 0 (0x54000009 b.ls / 0x54000002 b.hs)
+     before ORing the signed imm19 displacement, and the overlap check must be
+     unsigned `b.hs` (not signed `b.ge`). */
 static void aiwn_out_memcpy_small (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   MIR_reg_t dst = (MIR_reg_t) insn->ops[0].u.var;
   MIR_reg_t src = (MIR_reg_t) insn->ops[1].u.var;

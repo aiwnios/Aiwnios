@@ -246,6 +246,10 @@ typedef enum {
 #define MIR_WASM_EMIT_RUNTIME_STACK 0x4
 #define MIR_WASM_YIELD_RESULT INT64_C(0x5949454c44) /* "YIELD" */
 #define MIR_WASM_LONGJMP_RESULT INT64_C(0x4c4f4e474a4d50) /* "LONGJMP" */
+/* AIWN: bitcasts are split into typed MIR_AIWN_I2D_BITS (I64->D) and
+   MIR_AIWN_D2I_BITS (D->I64) so MIR's register allocator reloads spilled
+   operands with the matching register class instead of emitting a cross-class
+   load on F64/I64 spills. */
 static inline int aiwn_custom_insn_p (MIR_insn_code_t code) {
   return code >= MIR_AIWN_INSN_FIRST && code <= MIR_AIWN_INSN_LAST
          && code != MIR_AIWN_I2D_BITS && code != MIR_AIWN_D2I_BITS;

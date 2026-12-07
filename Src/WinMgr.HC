@@ -197,6 +197,9 @@ U0 WinCalcIdles()
   if ((t->calc_idle_delta_time=
 	(calc_idle_time=tS)-t->last_calc_idle_time)>.25) {
     bl=BreakLock;
+    // AIWN: read __GetTicks directly instead of cpu_structs[0].total_jiffies;
+    // when Core 0 is busy (e.g. ACInit / heavy load) its seth task doesn't
+    // update total_jiffies, pinning idle_factor to 0.01 (99% CPU) on all cores.
     total_jiffies=__GetTicks;
     cpu_structs[0].total_jiffies=total_jiffies;
     for (i=0;i<mp_cnt;i++)

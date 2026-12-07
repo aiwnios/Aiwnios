@@ -154,6 +154,9 @@ EM_JS(int, AiwnWasmIsCodePtr, (void *ptr), {
   return Module.aiwnIsCodePtr(ptr);
 });
 
+/* AIWN: worker cores may be asked to call a JIT function compiled after worker
+   startup; link it into the worker's table on demand (cached per-thread in
+   AiwnWasmFfiTrampoline's `linked_jit` bitset) instead of returning 0. */
 EM_JS(int, AiwnWasmLinkWorkerJit, (int64_t idx), {
   const p = Number(idx);
   if (Module.aiwnCodeIndices && Module.aiwnCodeIndices.has(p)) return 1;
