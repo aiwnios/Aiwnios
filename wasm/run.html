@@ -3,6 +3,68 @@
 <head>
 <meta charset="utf-8">
 <title>Aiwnios</title>
+<link rel="preload" href="../aiwnios.wasm" as="fetch" crossorigin>
+<link rel="preload" href="../aiwnios.js" as="script">
+<style>
+  #stage {
+    position: relative;
+    width: 640px;
+    height: 480px;
+    background: #000;
+  }
+  #canvas {
+    display: block;
+    width: 640px;
+    height: 480px;
+  }
+  #loading-overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    background: #0000aa;
+    color: #ffff55;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    pointer-events: none;
+    user-select: none;
+    z-index: 2;
+  }
+  #loading-overlay[hidden] {
+    display: none;
+  }
+  #loading-title {
+    font-size: 20px;
+    font-weight: bold;
+    letter-spacing: 2px;
+    color: #ffffff;
+  }
+  #loading-sub {
+    font-size: 12px;
+    color: #55ffff;
+  }
+  #loading-bar-wrap {
+    width: 340px;
+    height: 14px;
+    border: 2px solid #ffffff;
+    background: #000055;
+    padding: 2px;
+    box-sizing: border-box;
+  }
+  #loading-bar {
+    height: 100%;
+    width: 5%;
+    background: #55ff55;
+    transition: width 120ms linear;
+  }
+  #loading-status {
+    font-size: 13px;
+    color: #ffff55;
+    min-height: 18px;
+  }
+</style>
 </head>
 <body>
 <div id="toolbar" style="margin-bottom:6px;display:flex;gap:8px;align-items:center;font-family:sans-serif;font-size:13px;">
@@ -17,11 +79,68 @@
   <textarea id="clip-text" rows="2"></textarea>
   <button type="submit">Paste into Aiwnios</button>
 </form>
-<canvas tabindex="0" id="canvas" width="640" height="480"></canvas>
+<div id="stage">
+  <canvas tabindex="0" id="canvas" width="640" height="480"></canvas>
+  <div id="loading-overlay" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="5">
+    <div id="loading-title">AIWNIOS</div>
+    <div id="loading-sub">NATIVE wasm64 HolyC Compiler &amp; Runtime</div>
+    <div id="loading-bar-wrap"><div id="loading-bar"></div></div>
+    <div id="loading-status">Checking WebAssembly features…</div>
+  </div>
+</div>
 <pre id="out" role="status">Loading Aiwnios…</pre>
 <script src="features_data.js"></script>
 <script>
 const output = document.getElementById('out');
+const loadingOverlay = document.getElementById('loading-overlay');
+const loadingBar = document.getElementById('loading-bar');
+const loadingStatus = document.getElementById('loading-status');
+
+function setLoadingStage(text, pct) {
+  if (!loadingOverlay || loadingOverlay.hidden) return;
+  if (text) loadingStatus.textContent = text;
+  if (typeof pct === 'number') {
+    const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+    loadingBar.style.width = clamped + '%';
+    loadingOverlay.setAttribute('aria-valuenow', String(clamped));
+  }
+}
+
+function hideLoadingOverlay() {
+  if (!loadingOverlay || loadingOverlay.hidden) return;
+  loadingOverlay.hidden = true;
+  loadingOverlay.style.display = 'none';
+}
+
+/* Dismiss the loading overlay on the very first rendered frame so it never
+ * obscures the guest framebuffer or browser pixel-comparison screenshots. */
+(function hookFirstFrame() {
+  const restores = [];
+  const dismiss = () => {
+    hideLoadingOverlay();
+    while (restores.length) restores.pop()();
+  };
+  for (const Ctor of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
+    if (!Ctor || !Ctor.prototype) continue;
+    for (const fn of ['drawArrays', 'drawElements']) {
+      const orig = Ctor.prototype[fn];
+      if (typeof orig !== 'function') continue;
+      Ctor.prototype[fn] = function(...args) {
+        if (this.canvas && this.canvas.id === 'canvas') dismiss();
+        return orig.apply(this, args);
+      };
+      restores.push(() => { Ctor.prototype[fn] = orig; });
+    }
+  }
+  if (window.CanvasRenderingContext2D && CanvasRenderingContext2D.prototype.putImageData) {
+    const orig = CanvasRenderingContext2D.prototype.putImageData;
+    CanvasRenderingContext2D.prototype.putImageData = function(...args) {
+      if (this.canvas && this.canvas.id === 'canvas') dismiss();
+      return orig.apply(this, args);
+    };
+    restores.push(() => { CanvasRenderingContext2D.prototype.putImageData = orig; });
+  }
+})();
 
 function missingFeatures() {
   const missing = [];
@@ -44,9 +163,41 @@ function missingFeatures() {
   return missing;
 }
 
+const dlProgress = { loaded: 0, total: 0 };
+function bumpDownloadProgress() {
+  if (dlProgress.total > 0) {
+    const frac = Math.min(1, dlProgress.loaded / dlProgress.total);
+    const mb = (dlProgress.loaded / 1048576).toFixed(1);
+    const totMb = (dlProgress.total / 1048576).toFixed(1);
+    setLoadingStage('Downloading & decompressing (' + mb + ' / ' + totMb + ' MiB)…', 10 + frac * 55);
+  } else {
+    const mb = (dlProgress.loaded / 1048576).toFixed(1);
+    setLoadingStage('Downloading & decompressing (' + mb + ' MiB)…', 35);
+  }
+}
+
+function trackResponseStream(response) {
+  const cl = Number(response.headers.get('Content-Length') || 0);
+  if (cl > 0) {
+    dlProgress.total += cl;
+    bumpDownloadProgress();
+  }
+  if (!response.body || typeof TransformStream !== 'function')
+    return null;
+  return response.body.pipeThrough(new TransformStream({
+    transform(chunk, controller) {
+      dlProgress.loaded += chunk.byteLength;
+      bumpDownloadProgress();
+      controller.enqueue(chunk);
+    }
+  }));
+}
+
 async function readFile(name) {
   const response = await fetch('../' + name);
   if (!response.ok) throw new Error(name + ' returned HTTP ' + response.status);
+  const tracked = trackResponseStream(response);
+  if (tracked) return new Uint8Array(await new Response(tracked).arrayBuffer());
   return new Uint8Array(await response.arrayBuffer());
 }
 
@@ -64,7 +215,16 @@ async function gzipBytes(bytes) {
 
 async function readMaybeGzip(name) {
   const gz = await fetch('../' + name + '.gz');
-  if (gz.ok) return gunzipBytes(new Uint8Array(await gz.arrayBuffer()));
+  if (gz.ok) {
+    /* Stream-decompress directly from the network response instead of
+     * buffering the entire compressed payload into a Blob first. */
+    const tracked = trackResponseStream(gz);
+    if (tracked && typeof DecompressionStream === 'function') {
+      const ds = new DecompressionStream('gzip');
+      return new Uint8Array(await new Response(tracked.pipeThrough(ds)).arrayBuffer());
+    }
+    return gunzipBytes(new Uint8Array(await gz.arrayBuffer()));
+  }
   return readFile(name);
 }
 
@@ -97,6 +257,7 @@ function unpackAssets(FS, raw) {
 }
 
 function reportError(error) {
+  setLoadingStage('Error: ' + error, 100);
   output.textContent += '\n' + error;
   console.error(error);
 }
@@ -113,6 +274,7 @@ var Module;
 async function start() {
   const missing = missingFeatures();
   if (missing.length) throw new Error('Aiwnios requires ' + missing.join(', '));
+  setLoadingStage('Downloading HCRT2.BIN & assets…', 10);
   const [image, debug, assetsRaw] = await Promise.all([
     readMaybeGzip('HCRT2.BIN'),
     readFile('HCRT2.DBG.Z'),
@@ -120,18 +282,22 @@ async function start() {
   ]);
   if (image.byteLength < 32 || new DataView(image.buffer, image.byteOffset, image.byteLength).getUint32(4, true) !== 0x4d534157)
     throw new Error('HCRT2.BIN is not a WebAssembly HCRT image');
+  setLoadingStage('Initializing WebAssembly runtime…', 70);
   Module = {
     arguments: [],
     canvas: document.getElementById('canvas'),
+    onAiwnStage: setLoadingStage,
     print: (...args) => { output.textContent += '\n' + args.join(' '); },
     printErr: (...args) => reportError(args.join(' ')),
     preRun: [function() {
+      setLoadingStage('Mounting TempleOS filesystem…', 75);
       if (assetsRaw) unpackAssets(Module.FS, assetsRaw);
       Module.FS.writeFile('/HCRT2.BIN', image, {canOwn: true});
       Module.FS.writeFile('/HCRT2.DBG.Z', debug, {canOwn: true});
       output.textContent = 'HCRT2.BIN=' + image.length + ' bytes';
     }],
     onRuntimeInitialized: function() {
+      setLoadingStage('Booting HCRT2.BIN kernel…', 82);
       const btnExport = document.getElementById('btn-export-disk');
       const btnImport = document.getElementById('btn-import-disk');
       const fileImport = document.getElementById('file-import-disk');

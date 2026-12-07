@@ -3,7 +3,29 @@ name: CI
 on:
   push:
     branches: [master, main]
+    paths-ignore:
+      - 'docs/**'
+      - 'img/**'
+      - '*.md'
+      - '*.MD'
   workflow_dispatch:
+    inputs:
+      suite:
+        description: 'CI suite to run (auto = path-filtered, all = full matrix)'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - auto
+          - wasm
+          - linux
+          - arm64
+          - riscv64
+          - win64
+          - macos
+          - bsd
+          - lint
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -15,7 +37,86 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  changes:
+    name: Select CI targets
+    runs-on: ubuntu-24.04
+    outputs:
+      linux: ${{ steps.filter.outputs.linux }}
+      arm64: ${{ steps.filter.outputs.arm64 }}
+      riscv64: ${{ steps.filter.outputs.riscv64 }}
+      win64: ${{ steps.filter.outputs.win64 }}
+      macos: ${{ steps.filter.outputs.macos }}
+      bsd: ${{ steps.filter.outputs.bsd }}
+      wasm: ${{ steps.filter.outputs.wasm }}
+      lint: ${{ steps.filter.outputs.lint }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed files
+        id: filter
+        run: |
+          set -euo pipefail
+          suite="${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'auto' }}"
+          emit() {
+            for k in linux arm64 riscv64 win64 macos bsd wasm lint; do
+              eval "echo \"$k=\${$k}\"" >> "$GITHUB_OUTPUT"
+            done
+          }
+          linux=false arm64=false riscv64=false win64=false macos=false bsd=false wasm=false lint=false
+          if [ "$suite" = "all" ]; then
+            linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true
+            emit; exit 0
+          elif [ "$suite" != "auto" ]; then
+            eval "$suite=true"
+            emit; exit 0
+          fi
+
+          # Compute changed files for push (fallback to full matrix on shallow/initial push).
+          before="${{ github.event.before }}"
+          if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
+            files=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
+          else
+            files=$(git diff --name-only "$before" HEAD || true)
+          fi
+          echo "Changed files:"
+          echo "$files"
+
+          # Ignore doc/workflow-only metadata when other code files are present so
+          # a WASM-only change bundled with a ci.yml tweak still runs only wasm64.
+          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.github/workflows/ci\.yml$)' || true)
+          if [ -z "$non_meta" ]; then
+            if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
+              linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true
+            fi
+            emit; exit 0
+          fi
+
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            case "$f" in
+              wasm/*|scripts/*wasm*|vendor/mir/mir-gen-wasm.c|c/wasm_*|c/aiwn_wasm*|c/backend/wasm.inc|c/platform/*_wasm.inc|tests/workload/run_browser.py|tests/workload/run_wasm.py)
+                wasm=true ;;
+              c/platform/mem_bsd_wx.inc|tests/bsd_emu/*)
+                bsd=true; linux=true ;;
+              c/platform/*_win32.inc|scripts/ci-windows.sh|cmake/toolchains/mingw*|asm/swapctxWIN.s)
+                win64=true ;;
+              scripts/test-riscv64.sh|vendor/mir/mir-gen-riscv64.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
+                riscv64=true ;;
+              vendor/mir/mir-gen-aarch64.c|asm/swapctxAARCH64.s|asm/miscAARCH64.s)
+                arm64=true; macos=true ;;
+              scripts/lint.sh)
+                lint=true ;;
+              *)
+                linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true ;;
+            esac
+          done <<< "$non_meta"
+          emit
+
   linux-x86_64:
+    needs: changes
+    if: needs.changes.outputs.linux == 'true'
     name: Linux x86_64 (${{ matrix.toolchain }} / ${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
@@ -148,6 +249,8 @@ jobs:
           key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
 
   linux-arm64:
+    needs: changes
+    if: needs.changes.outputs.arm64 == 'true'
     name: Linux AArch64 native (${{ matrix.toolchain }} / ${{ matrix.backend }})
     runs-on: ubuntu-24.04-arm
     strategy:
@@ -242,6 +345,8 @@ jobs:
           key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
 
   linux-riscv64:
+    needs: changes
+    if: needs.changes.outputs.riscv64 == 'true'
     name: Linux RISC-V 64 (${{ matrix.toolchain }} / ${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
@@ -365,6 +470,8 @@ jobs:
           key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
 
   windows-x86_64-mingw:
+    needs: changes
+    if: needs.changes.outputs.win64 == 'true'
     name: Windows x86_64 MinGW (${{ matrix.toolchain }} / ${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
@@ -457,6 +564,8 @@ jobs:
           key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
 
   macos-arm64:
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
     name: macOS Apple Silicon (${{ matrix.backend }})
     runs-on: macos-15
     strategy:
@@ -544,6 +653,8 @@ jobs:
           retention-days: 7
 
   freebsd-x86_64:
+    needs: changes
+    if: needs.changes.outputs.bsd == 'true'
     name: FreeBSD x86_64 (${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
@@ -583,6 +694,8 @@ jobs:
           printf 'Prepared FreeBSD image cache hit: %s\n' "${FREEBSD_CACHE_HIT:-unavailable}"
 
   openbsd-x86_64:
+    needs: changes
+    if: needs.changes.outputs.bsd == 'true'
     name: OpenBSD x86_64 (clang / MIR)
     runs-on: ubuntu-24.04
     steps:
@@ -618,6 +731,8 @@ jobs:
           printf 'Prepared OpenBSD image cache hit: %s\n' "${OPENBSD_CACHE_HIT:-unavailable}"
 
   netbsd-x86_64:
+    needs: changes
+    if: needs.changes.outputs.bsd == 'true'
     name: NetBSD x86_64 (clang / MIR)
     runs-on: ubuntu-24.04
     steps:
@@ -667,6 +782,8 @@ jobs:
           printf 'Prepared NetBSD image cache hit: %s\n' "${NETBSD_CACHE_HIT:-unavailable}"
 
   wasm64:
+    needs: changes
+    if: needs.changes.outputs.wasm == 'true'
     name: WebAssembly wasm64 (${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
@@ -791,6 +908,8 @@ jobs:
           path: build-wasm-MIR/site
 
   static-analysis:
+    needs: changes
+    if: needs.changes.outputs.lint == 'true'
     name: Static Analysis (clang-tidy, Clippy, Miri)
     runs-on: ubuntu-24.04
     continue-on-error: true

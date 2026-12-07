@@ -545,6 +545,8 @@ Module.aiwnLinkBundleAsync = async function(pendingPtr, pendingSize, dataBase,
       {value: 'i64', mutable: false},
       BigInt(wasmExports['AiwnWasmYieldWrapperIndex']()));
   Module.aiwnBundleRange = [base, nfuncs];
+  if (typeof Module.onAiwnStage === 'function')
+    Module.onAiwnStage('Compiling ' + nfuncs + ' kernel functions (HCRT2.BIN)…', 86);
   const result = await WebAssembly.instantiate(bytes, {
     env: {memory, __indirect_function_table: table,
       __aiwn_table_index: tableIndex,
@@ -560,6 +562,8 @@ Module.aiwnLinkBundleAsync = async function(pendingPtr, pendingSize, dataBase,
       __aiwn_jit_call: new WebAssembly.Suspending(Module.aiwnJitCall),
       __aiwn_yield_index: yieldIndex}
   });
+  if (typeof Module.onAiwnStage === 'function')
+    Module.onAiwnStage('Starting TempleOS desktop…', 96);
   Module.aiwnBundle = result.instance;
   Module.aiwnBundleEnd = base + nfuncs;
   if (result.instance.exports.__aiwn_bundle_end) {
