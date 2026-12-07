@@ -1,7 +1,9 @@
 /* remember the AOT bundle module bytes so the in-image debugger can
-   disassemble HolyC functions (Src/UAsmWasm.HC).  The pointer is into the
-   loaded image's linear memory and stays valid for the process lifetime. */
+   disassemble HolyC functions (Src/UAsmWasm.HC), and assemble the shared
+   WASM64 HCRT bundle container for both the MIR and Cranelift backends. */
 #include "aiwn_wasm_bundle.h"
+#include <stdlib.h>
+#include <string.h>
 
 static uint8_t *aiwn_wasm_bundle_bytes;
 static size_t aiwn_wasm_bundle_len;
@@ -15,4 +17,371 @@ uint8_t *AiwnWasmBundleBytes(size_t *len) {
   if (len)
     *len = aiwn_wasm_bundle_len;
   return aiwn_wasm_bundle_bytes;
+}
+
+/* ---- Shared WASM64 AOT bundle container assembler ----------------------- */
+typedef struct {
+  uint8_t *data;
+  size_t len, cap;
+  int failed;
+} WBuf;
+
+static void wb_reserve(WBuf *b, size_t extra) {
+  if (b->failed)
+    return;
+  if (b->len + extra <= b->cap)
+    return;
+  size_t nc = b->cap ? b->cap * 2 : 256;
+  while (nc < b->len + extra)
+    nc *= 2;
+  uint8_t *p = (uint8_t *)realloc(b->data, nc);
+  if (!p) {
+    b->failed = 1;
+    return;
+  }
+  b->data = p;
+  b->cap = nc;
+}
+
+static void wb_putc(WBuf *b, uint8_t c) {
+  wb_reserve(b, 1);
+  if (!b->failed)
+    b->data[b->len++] = c;
+}
+
+static void wb_write(WBuf *b, const void *src, size_t n) {
+  if (!n)
+    return;
+  wb_reserve(b, n);
+  if (!b->failed) {
+    memcpy(b->data + b->len, src, n);
+    b->len += n;
+  }
+}
+
+static void wb_u32(WBuf *b, uint32_t v) {
+  do {
+    uint8_t byte = (uint8_t)(v & 0x7fu);
+    v >>= 7;
+    if (v)
+      byte |= 0x80u;
+    wb_putc(b, byte);
+  } while (v);
+}
+
+static void wb_i32(WBuf *b, int32_t v) {
+  for (;;) {
+    uint8_t byte = (uint8_t)(v & 0x7f);
+    v >>= 7;
+    int done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+    if (!done)
+      byte |= 0x80u;
+    wb_putc(b, byte);
+    if (done)
+      break;
+  }
+}
+
+static void wb_i64(WBuf *b, int64_t v) {
+  for (;;) {
+    uint8_t byte = (uint8_t)(v & 0x7f);
+    v >>= 7;
+    int done = (v == 0 && (byte & 0x40) == 0) || (v == -1 && (byte & 0x40) != 0);
+    if (!done)
+      byte |= 0x80u;
+    wb_putc(b, byte);
+    if (done)
+      break;
+  }
+}
+
+static void wb_str(WBuf *b, const char *s) {
+  size_t n = s ? strlen(s) : 0;
+  wb_u32(b, (uint32_t)n);
+  wb_write(b, s, n);
+}
+
+static void wb_section(WBuf *out, uint8_t id, const WBuf *body) {
+  wb_putc(out, id);
+  wb_u32(out, (uint32_t)body->len);
+  wb_write(out, body->data, body->len);
+}
+
+static void wb_import_hdr(WBuf *imp, const char *name) {
+  wb_str(imp, "env");
+  wb_str(imp, name);
+}
+
+uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
+                                int64_t base, int shared_memory,
+                                uint64_t data_base, const uint8_t *data,
+                                size_t data_len, size_t *out_len) {
+  enum {
+    W_I32 = 0x7f,
+    W_I64 = 0x7e,
+    W_FUNCREF = 0x70,
+    W_EXNREF = 0x69,
+    W_I32_CONST = 0x41,
+    W_I64_CONST = 0x42,
+    W_END = 0x0b,
+    W_MISC_PREFIX = 0xfc,
+    GUEST_ARGS = 16
+  };
+
+  WBuf out = {0}, type = {0}, imp = {0}, fns = {0}, tag = {0}, glob = {0};
+  WBuf expb = {0}, elem = {0}, datacnt = {0}, code = {0}, data_sec = {0};
+  WBuf name_sec = {0}, mod_sub = {0}, fn_sub = {0};
+
+  /* Section 1: 9 types */
+  wb_u32(&type, 9);
+  /* 0: () -> () [__aiwn_init_data] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 0);
+  wb_u32(&type, 0);
+  /* 1: (i64 x 16) -> i64 [generated guest function] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, GUEST_ARGS);
+  for (int i = 0; i < GUEST_ARGS; i++)
+    wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 2: (i64 x 4) -> i64 */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 4);
+  for (int i = 0; i < 4; i++)
+    wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 3: (i64, i64) -> () [exception tag] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 2);
+  wb_putc(&type, W_I64);
+  wb_putc(&type, W_I64);
+  wb_u32(&type, 0);
+  /* 4: () -> (i64, i64, exnref) [catch_ref target] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 0);
+  wb_u32(&type, 3);
+  wb_putc(&type, W_I64);
+  wb_putc(&type, W_I64);
+  wb_putc(&type, W_EXNREF);
+  /* 5: (i64 x 18) -> i64 [__aiwn_ffi, __aiwn_jit_call] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, GUEST_ARGS + 2);
+  for (int i = 0; i < GUEST_ARGS + 2; i++)
+    wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 6: (i64, i64) -> i64 [__aiwn_yield] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 2);
+  wb_putc(&type, W_I64);
+  wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 7: () -> i64 [__aiwn_frame_cell] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 0);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 8: (i64) -> i64 [__aiwn_task_switch] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+
+  /* Section 2: 13 imports */
+  wb_u32(&imp, 13);
+  wb_import_hdr(&imp, "__aiwn_ffi");
+  wb_putc(&imp, 0x00);
+  wb_u32(&imp, 5);
+  wb_import_hdr(&imp, "__aiwn_yield");
+  wb_putc(&imp, 0x00);
+  wb_u32(&imp, 6);
+  wb_import_hdr(&imp, "__aiwn_task_switch");
+  wb_putc(&imp, 0x00);
+  wb_u32(&imp, 8);
+  wb_import_hdr(&imp, "__aiwn_frame_cell");
+  wb_putc(&imp, 0x00);
+  wb_u32(&imp, 7);
+  wb_import_hdr(&imp, "__aiwn_jit_call");
+  wb_putc(&imp, 0x00);
+  wb_u32(&imp, 5);
+  wb_import_hdr(&imp, "memory");
+  wb_putc(&imp, 0x02);
+  if (shared_memory) {
+    wb_putc(&imp, 0x07); /* memory64, shared, has max */
+    wb_u32(&imp, 1);
+    wb_u32(&imp, 131072); /* 8 GiB max */
+  } else {
+    wb_putc(&imp, 0x04); /* memory64 */
+    wb_u32(&imp, 1);
+  }
+  wb_import_hdr(&imp, "__aiwn_scratch");
+  wb_putc(&imp, 0x02);
+  wb_putc(&imp, 0x01);
+  wb_u32(&imp, 1);
+  wb_u32(&imp, 1);
+  wb_import_hdr(&imp, "__indirect_function_table");
+  wb_putc(&imp, 0x01);
+  wb_putc(&imp, W_FUNCREF);
+  wb_putc(&imp, 0x04); /* table64 */
+  wb_u32(&imp, 1);
+  wb_import_hdr(&imp, "__aiwn_table_index");
+  wb_putc(&imp, 0x03);
+  wb_putc(&imp, W_I32);
+  wb_putc(&imp, 0x00);
+  wb_import_hdr(&imp, "__stack_pointer");
+  wb_putc(&imp, 0x03);
+  wb_putc(&imp, W_I64);
+  wb_putc(&imp, 0x01);
+  wb_import_hdr(&imp, "__aiwn_resume_state");
+  wb_putc(&imp, 0x03);
+  wb_putc(&imp, W_I64);
+  wb_putc(&imp, 0x01);
+  wb_import_hdr(&imp, "__aiwn_exn_tag");
+  wb_putc(&imp, 0x04);
+  wb_putc(&imp, 0x00);
+  wb_u32(&imp, 3);
+  wb_import_hdr(&imp, "__aiwn_yield_index");
+  wb_putc(&imp, 0x03);
+  wb_putc(&imp, W_I64);
+  wb_putc(&imp, 0x00);
+
+  /* Section 3: Functions (nfuncs guest funcs of type 1 + __aiwn_init_data of type 0) */
+  wb_u32(&fns, (uint32_t)(nfuncs + 1));
+  for (size_t i = 0; i < nfuncs; i++)
+    wb_u32(&fns, 1);
+  wb_u32(&fns, 0);
+
+  /* Section 13: Tag (0 defined; tag 0 is imported) */
+  wb_u32(&tag, 0);
+
+  /* Section 6: Global 4 (__aiwn_bundle_end = 0) */
+  wb_u32(&glob, 1);
+  wb_putc(&glob, W_I64);
+  wb_putc(&glob, 0x01);
+  wb_putc(&glob, W_I64_CONST);
+  wb_i64(&glob, 0);
+  wb_putc(&glob, W_END);
+
+  /* Section 7: Exports */
+  wb_u32(&expb, 2);
+  wb_str(&expb, "__aiwn_bundle_end");
+  wb_putc(&expb, 0x03);
+  wb_u32(&expb, 4);
+  wb_str(&expb, "__aiwn_init_data");
+  wb_putc(&expb, 0x00);
+  wb_u32(&expb, (uint32_t)(5 + nfuncs));
+
+  /* Section 9: Active element segment installing guest functions at `base` */
+  wb_u32(&elem, 1);
+  wb_u32(&elem, 0);
+  wb_putc(&elem, W_I64_CONST);
+  wb_i64(&elem, base);
+  wb_putc(&elem, W_END);
+  wb_u32(&elem, (uint32_t)nfuncs);
+  for (size_t i = 0; i < nfuncs; i++)
+    wb_u32(&elem, (uint32_t)(5 + i));
+
+  /* Section 12: DataCount + Section 11: Passive Data */
+  if (data_len > 0) {
+    wb_u32(&datacnt, 1);
+    wb_u32(&data_sec, 1);
+    wb_u32(&data_sec, 1); /* passive */
+    wb_u32(&data_sec, (uint32_t)data_len);
+    wb_write(&data_sec, data, data_len);
+  } else {
+    wb_u32(&data_sec, 0);
+  }
+
+  /* Section 10: Code */
+  wb_u32(&code, (uint32_t)(nfuncs + 1));
+  for (size_t i = 0; i < nfuncs; i++) {
+    wb_u32(&code, (uint32_t)funcs[i].body_len);
+    wb_write(&code, funcs[i].body, funcs[i].body_len);
+  }
+  {
+    WBuf init_body = {0};
+    wb_u32(&init_body, 0); /* 0 local decls */
+    if (data_len > 0) {
+      wb_putc(&init_body, W_I64_CONST);
+      wb_i64(&init_body, (int64_t)data_base);
+      wb_putc(&init_body, W_I32_CONST);
+      wb_i32(&init_body, 0);
+      wb_putc(&init_body, W_I32_CONST);
+      wb_i32(&init_body, (int32_t)data_len);
+      wb_putc(&init_body, W_MISC_PREFIX);
+      wb_u32(&init_body, 8); /* memory.init */
+      wb_u32(&init_body, 0); /* data segment 0 */
+      wb_u32(&init_body, 0); /* memory 0 */
+      wb_putc(&init_body, W_MISC_PREFIX);
+      wb_u32(&init_body, 9); /* data.drop */
+      wb_u32(&init_body, 0); /* data segment 0 */
+    }
+    wb_putc(&init_body, W_END);
+    wb_u32(&code, (uint32_t)init_body.len);
+    wb_write(&code, init_body.data, init_body.len);
+    if (init_body.failed)
+      code.failed = 1;
+    free(init_body.data);
+  }
+
+  /* Section 0: Custom "name" section */
+  wb_str(&name_sec, "name");
+  wb_str(&mod_sub, "AIWNIOS-HCRT");
+  wb_putc(&name_sec, 0);
+  wb_u32(&name_sec, (uint32_t)mod_sub.len);
+  wb_write(&name_sec, mod_sub.data, mod_sub.len);
+  wb_u32(&fn_sub, (uint32_t)(nfuncs + 1));
+  for (size_t i = 0; i < nfuncs; i++) {
+    wb_u32(&fn_sub, (uint32_t)(5 + i));
+    wb_str(&fn_sub, funcs[i].name ? funcs[i].name : "");
+  }
+  wb_u32(&fn_sub, (uint32_t)(5 + nfuncs));
+  wb_str(&fn_sub, "__aiwn_init_data");
+  wb_putc(&name_sec, 1);
+  wb_u32(&name_sec, (uint32_t)fn_sub.len);
+  wb_write(&name_sec, fn_sub.data, fn_sub.len);
+
+  /* Final assembly */
+  wb_write(&out, "\0asm\1\0\0\0", 8);
+  wb_section(&out, 1, &type);
+  wb_section(&out, 2, &imp);
+  wb_section(&out, 3, &fns);
+  wb_section(&out, 13, &tag);
+  wb_section(&out, 6, &glob);
+  wb_section(&out, 7, &expb);
+  wb_section(&out, 9, &elem);
+  if (datacnt.len > 0)
+    wb_section(&out, 12, &datacnt);
+  wb_section(&out, 10, &code);
+  wb_section(&out, 11, &data_sec);
+  wb_section(&out, 0, &name_sec);
+
+  int failed = out.failed || type.failed || imp.failed || fns.failed ||
+               tag.failed || glob.failed || expb.failed || elem.failed ||
+               datacnt.failed || code.failed || data_sec.failed ||
+               name_sec.failed || mod_sub.failed || fn_sub.failed;
+  free(type.data);
+  free(imp.data);
+  free(fns.data);
+  free(tag.data);
+  free(glob.data);
+  free(expb.data);
+  free(elem.data);
+  free(datacnt.data);
+  free(code.data);
+  free(data_sec.data);
+  free(name_sec.data);
+  free(mod_sub.data);
+  free(fn_sub.data);
+  if (failed) {
+    free(out.data);
+    return NULL;
+  }
+  if (out_len)
+    *out_len = out.len;
+  return out.data;
 }

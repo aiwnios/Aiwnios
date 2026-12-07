@@ -1130,44 +1130,56 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         handled = 1;
       }
 #endif
+      uint32_t orig_arr[3] = {
+          nargs > 0 ? pv[0].origin : CL_NODE_NONE,
+          nargs > 1 ? pv[1].origin : CL_NODE_NONE,
+          nargs > 2 ? pv[2].origin : CL_NODE_NONE,
+      };
+      CLBuiltinInfo bi;
+      int is_builtin =
+          !handled && CL_ClassifyBuiltinCall(ir, (uint32_t)r, cname, is_cimport,
+                                             b->is_aot, nargs, orig_arr, &bi);
 #if AIWN_WASM_EMIT
-      if (!handled && (nargs == 1 || nargs == 3) &&
-          (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
-        const char *sname = cname;
-        if ((!sname || !*sname) && !b->is_aot && fnode->op == IC_I64)
-          sname = wasm_scalar_builtin_name(fnode->integer);
-        if (sname && nargs == 1 &&
-            (!strcmp(sname, "Floor") || !strcmp(sname, "Ceil") ||
-             !strcmp(sname, "Trunc") || !strcmp(sname, "Abs") ||
-             !strcmp(sname, "Sqrt"))) {
+      if (is_builtin && (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
+        switch (bi.kind) {
+        case CL_BI_FLOOR:
+        case CL_BI_CEIL:
+        case CL_BI_TRUNC:
+        case CL_BI_ABS:
+        case CL_BI_SQRT: {
           MIR_reg_t f = as_f64(b, ba[0], pv[0].raw), d = new_d(b);
           MIR_insn_t insn =
               MIR_new_insn(b->ctx, MIR_AIWN_WASM_F64_UNOP, rop(d), rop(f));
-          insn->aiwn_imm0 = !strcmp(sname, "Floor")   ? 0x9c /* f64.floor */
-                            : !strcmp(sname, "Ceil")  ? 0x9b /* f64.ceil */
-                            : !strcmp(sname, "Trunc") ? 0x9d /* f64.trunc */
-                            : !strcmp(sname, "Sqrt")  ? 0x9f /* f64.sqrt */
-                                                      : 0x99; /* f64.abs */
+          insn->aiwn_imm0 = bi.kind == CL_BI_FLOOR   ? 0x9c /* f64.floor */
+                            : bi.kind == CL_BI_CEIL  ? 0x9b /* f64.ceil */
+                            : bi.kind == CL_BI_TRUNC ? 0x9d /* f64.trunc */
+                            : bi.kind == CL_BI_SQRT  ? 0x9f /* f64.sqrt */
+                                                     : 0x99; /* f64.abs */
           emit_insn(b, insn);
           mov(b, ret, from_f64(b, d));
           handled = 1;
-        } else if (sname && nargs == 1 && !strcmp(sname, "Sqr")) {
+          break;
+        }
+        case CL_BI_SQR: {
           MIR_reg_t f = as_f64(b, ba[0], pv[0].raw), d = new_d(b);
           bin(b, MIR_DMUL, d, f, f);
           mov(b, ret, from_f64(b, d));
           handled = 1;
-        } else if (sname && nargs == 1 &&
-                   (!strcmp(sname, "Bsf") || !strcmp(sname, "Bsr") ||
-                    !strcmp(sname, "BCnt"))) {
+          break;
+        }
+        case CL_BI_BSF:
+        case CL_BI_BSR:
+        case CL_BI_BCNT: {
           MIR_insn_t insn =
               MIR_new_insn(b->ctx, MIR_AIWN_WASM_BITSCAN, rop(ret), rop(ba[0]));
-          insn->aiwn_imm0 = !strcmp(sname, "BCnt")  ? 2
-                            : !strcmp(sname, "Bsr") ? 1
-                                                    : 0;
+          insn->aiwn_imm0 = bi.kind == CL_BI_BCNT  ? 2
+                            : bi.kind == CL_BI_BSR ? 1
+                                                   : 0;
           emit_insn(b, insn);
           handled = 1;
-        } else if (sname && nargs == 3 && !strcmp(sname, "Clamp")) {
-          /* Clamp(d, lo, hi): if (d < lo) lo; else if (d > hi) hi; else d */
+          break;
+        }
+        case CL_BI_CLAMP: {
           MIR_reg_t d = as_f64(b, ba[0], pv[0].raw);
           MIR_reg_t lo = as_f64(b, ba[1], pv[1].raw);
           MIR_reg_t hi = as_f64(b, ba[2], pv[2].raw);
@@ -1178,42 +1190,21 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           MIR_reg_t r2 = select_reg(b, MIR_T_D, lt, lo, r1);
           mov(b, ret, from_f64(b, r2));
           handled = 1;
+          break;
+        }
+        default:
+          break;
         }
       }
 #endif
-      const char *memname = cname;
-      int mem_builtin = 0;
-      // JIT calls from the HolyC frontend use an IC_I64 callee with
-      // the thunk address instead of an IC_GLOBAL C import.
-      if (!is_cimport && !b->is_aot && fnode->op == IC_I64 && nargs >= 3) {
-        const char *nm = mem_builtin_name(fnode->integer);
-        if (nm) {
-          memname = nm;
-          mem_builtin = 1;
-        }
-      }
-      if (!handled && (is_cimport || mem_builtin) && nargs >= 3 &&
-          (!strcmp(memname, "MemCpy") || !strcmp(memname, "MemMove") ||
-           !strcmp(memname, "MemSet") || !strcmp(memname, "MemCmp"))) {
-        int cmp = !strcmp(memname, "MemCmp");
-        int isset = !strcmp(memname, "MemSet");
-        // the MIR backend inlines constant sizes up to 128 bytes with
-        // YMM/XMM MOVDQU and 8/4/2/1-byte GPR tails.  Like the oracle's
-        // mem_intrinsic, read constants from the ORIGINAL IR node (the Val's
-        // origin), never from the already-lowered GPR argument.  Wasm copies
-        // and fills with dynamic or larger sizes use memory.copy / memory.fill;
-        // other cases keep the host libc call below.
-        int64_t sz = -1, ch = -1;
-        if (pv[2].origin < (uint32_t)n) {
-          const CLFlatNode *sn = FLAT_AT(pv[2].origin);
-          if (sn->op == IC_I64 && sn->integer >= 0)
-            sz = sn->integer;
-        }
-        if (isset && sz != 0 && pv[1].origin < (uint32_t)n) {
-          const CLFlatNode *cn = FLAT_AT(pv[1].origin);
-          if (cn->op == IC_CHR || cn->op == IC_I64)
-            ch = (uint8_t)cn->integer; /* memset converts its fill to unsigned char */
-        }
+      if (!handled && is_builtin &&
+          (bi.kind == CL_BI_MEMCPY || bi.kind == CL_BI_MEMSET ||
+           bi.kind == CL_BI_MEMCMP)) {
+        int cmp = bi.kind == CL_BI_MEMCMP;
+        int isset = bi.kind == CL_BI_MEMSET;
+        const char *memname = cmp ? "MemCmp" : isset ? "MemSet" : "MemCpy";
+        int64_t sz = bi.const_size;
+        int64_t ch = bi.const_byte;
 #if AIWN_WASM_EMIT
         if (!cmp && !isset && (sz < 0 || sz > 128) &&
             (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
@@ -1231,19 +1222,9 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           handled = 1;
         }
 #endif
-        int cmp_bool_only = 0;
-        if (cmp && r + 1 < n) {
-          int nop = FLAT_AT(r + 1)->op;
-          if (nop == IC_LNOT || nop == IC_TO_BOOL || nop == IC_GOTO_IF)
-            cmp_bool_only = 1;
-          else if (r + 2 < n && nop == IC_I64 && FLAT_AT(r + 1)->integer == 0 &&
-                   (FLAT_AT(r + 2)->op == IC_EQ_EQ ||
-                    FLAT_AT(r + 2)->op == IC_NE))
-            cmp_bool_only = 1;
-        }
         if (!handled && sz >= 0 && sz <= 128 &&
             (!isset || sz == 0 || ch >= 0) &&
-            (!cmp || sz == 0 || cmp_bool_only)) {
+            (!cmp || sz == 0 || bi.cmp_bool_only)) {
           if (sz == 0) {
             if (cmp)
               movi(b, ret, 0);
@@ -1394,7 +1375,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           // builtins, whose STK_* thunks really do take i64 bit patterns.
           else if (fnode->op == IC_SHORT_ADDR ||
                    (fnode->op == IC_I64 && call_addr != 0 &&
-                    !mem_builtin_name(call_addr) &&
+                    !CL_MemBuiltinName(call_addr) &&
                     call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Sin") &&
                     call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Cos") &&
                     call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Tan") &&

@@ -221,3 +221,121 @@ _Static_assert(HC_MISC_OFFSET_BYTE >= sizeof(CCodeMisc),
 int64_t CL_RelocAddend(CCodeMisc *m) {
   return m ? *(int64_t *)((char *)m + HC_MISC_OFFSET_BYTE) : 0;
 }
+
+/* ---- Shared builtin/intrinsic classifier (MIR + Cranelift) -------------- */
+const char *CL_MemBuiltinName(uint64_t addr) {
+  static const char *const names[] = {"MemCpy", "MemMove", "MemSet", "MemCmp"};
+  if (!addr)
+    return NULL;
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+    void *p = CL_SymValByName(names[i]);
+    if (p && (uint64_t)(uintptr_t)p == addr)
+      return names[i];
+  }
+  return NULL;
+}
+
+static const char *cl_scalar_builtin_name(uint64_t addr) {
+  static const char *const names[] = {
+      "Floor", "Ceil", "Trunc", "Abs", "Sqrt", "Sqr", "Bsf", "Bsr", "BCnt",
+      "Clamp"};
+  if (!addr)
+    return NULL;
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+    void *p = CL_SymValByName(names[i]);
+    if (p && (uint64_t)(uintptr_t)p == addr)
+      return names[i];
+  }
+  return NULL;
+}
+
+static int cl_is_mem_name(const char *nm) {
+  return nm && (!strcmp(nm, "MemCpy") || !strcmp(nm, "MemMove") ||
+                !strcmp(nm, "MemSet") || !strcmp(nm, "MemCmp"));
+}
+
+int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
+                           const char *cname, int is_cimport, int is_aot,
+                           int nargs, const uint32_t *arg_origins,
+                           CLBuiltinInfo *out) {
+  out->kind = CL_BI_NONE;
+  out->cmp_bool_only = 0;
+  out->const_size = -1;
+  out->const_byte = -1;
+  if (!ir || !ir->chunks || !ir->order || call_node >= (uint32_t)ir->n_order)
+    return 0;
+
+  const CLFlatNode *call_nd = CL_IrNode(ir, call_node);
+  uint32_t fidx = CL_IrLink(ir, call_nd->callee);
+  const CLFlatNode *fnode =
+      (fidx != CL_NODE_NONE && fidx < (uint32_t)ir->n_order)
+          ? CL_IrNode(ir, fidx)
+          : NULL;
+
+  const char *name = (cname && *cname) ? cname : NULL;
+  int resolved_mem = is_cimport && cl_is_mem_name(name);
+  if (!resolved_mem && !is_cimport && !is_aot && fnode && fnode->op == IC_I64 &&
+      nargs >= 3) {
+    const char *mn = CL_MemBuiltinName((uint64_t)fnode->integer);
+    if (mn) {
+      name = mn;
+      resolved_mem = 1;
+    }
+  }
+  if (resolved_mem && nargs >= 3) {
+    if (!strcmp(name, "MemCmp"))
+      out->kind = CL_BI_MEMCMP;
+    else if (!strcmp(name, "MemSet"))
+      out->kind = CL_BI_MEMSET;
+    else
+      out->kind = CL_BI_MEMCPY;
+
+    if (arg_origins && arg_origins[2] != CL_NODE_NONE &&
+        arg_origins[2] < (uint32_t)ir->n_order) {
+      const CLFlatNode *sn = CL_IrNode(ir, arg_origins[2]);
+      if (sn->op == IC_I64 && sn->integer >= 0)
+        out->const_size = sn->integer;
+    }
+    if (out->kind == CL_BI_MEMSET && out->const_size != 0 && arg_origins &&
+        arg_origins[1] != CL_NODE_NONE &&
+        arg_origins[1] < (uint32_t)ir->n_order) {
+      const CLFlatNode *cn = CL_IrNode(ir, arg_origins[1]);
+      if (cn->op == IC_CHR || cn->op == IC_I64)
+        out->const_byte = (int32_t)(uint8_t)cn->integer;
+    }
+    if (out->kind == CL_BI_MEMCMP && call_node + 1 < (uint32_t)ir->n_order) {
+      const CLFlatNode *n1 = CL_IrNode(ir, call_node + 1);
+      if (n1->op == IC_LNOT || n1->op == IC_TO_BOOL || n1->op == IC_GOTO_IF) {
+        out->cmp_bool_only = 1;
+      } else if (call_node + 2 < (uint32_t)ir->n_order && n1->op == IC_I64 &&
+                 n1->integer == 0) {
+        int op2 = CL_IrNode(ir, call_node + 2)->op;
+        if (op2 == IC_EQ_EQ || op2 == IC_NE)
+          out->cmp_bool_only = 1;
+      }
+    }
+    return 1;
+  }
+
+  if (nargs != 1 && nargs != 3)
+    return 0;
+  if (!name && !is_aot && fnode && fnode->op == IC_I64)
+    name = cl_scalar_builtin_name((uint64_t)fnode->integer);
+  if (!name)
+    return 0;
+
+  if (nargs == 1) {
+    if (!strcmp(name, "Floor")) out->kind = CL_BI_FLOOR;
+    else if (!strcmp(name, "Ceil")) out->kind = CL_BI_CEIL;
+    else if (!strcmp(name, "Trunc")) out->kind = CL_BI_TRUNC;
+    else if (!strcmp(name, "Abs")) out->kind = CL_BI_ABS;
+    else if (!strcmp(name, "Sqrt")) out->kind = CL_BI_SQRT;
+    else if (!strcmp(name, "Sqr")) out->kind = CL_BI_SQR;
+    else if (!strcmp(name, "Bsf")) out->kind = CL_BI_BSF;
+    else if (!strcmp(name, "Bsr")) out->kind = CL_BI_BSR;
+    else if (!strcmp(name, "BCnt")) out->kind = CL_BI_BCNT;
+  } else if (nargs == 3 && !strcmp(name, "Clamp")) {
+    out->kind = CL_BI_CLAMP;
+  }
+  return out->kind != CL_BI_NONE;
+}

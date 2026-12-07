@@ -85,6 +85,37 @@ static inline uint32_t CL_IrLink(const CLIrArray *a, int32_t phys) {
   return CL_NODE_NONE;
 }
 
+// Shared builtin/intrinsic classifier used by both MIR and Cranelift backends.
+typedef enum CLBuiltinKind {
+  CL_BI_NONE = 0,
+  CL_BI_MEMCPY,
+  CL_BI_MEMSET,
+  CL_BI_MEMCMP,
+  CL_BI_FLOOR,
+  CL_BI_CEIL,
+  CL_BI_TRUNC,
+  CL_BI_ABS,
+  CL_BI_SQRT,
+  CL_BI_SQR,
+  CL_BI_BSF,
+  CL_BI_BSR,
+  CL_BI_BCNT,
+  CL_BI_CLAMP,
+} CLBuiltinKind;
+
+typedef struct CLBuiltinInfo {
+  int32_t kind;
+  int32_t cmp_bool_only;
+  int64_t const_size;
+  int32_t const_byte;
+} CLBuiltinInfo;
+
+const char *CL_MemBuiltinName(uint64_t addr);
+int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
+                           const char *cname, int is_cimport, int is_aot,
+                           int nargs, const uint32_t *arg_origins,
+                           CLBuiltinInfo *out);
+
 // The node preceding `exec` in execution order.  Tombstoned order[] slots are
 // skipped, matching the dense snapshot the backend used to consume.
 static inline uint32_t CL_IrPrevExec(const CLIrArray *a, uint32_t exec) {

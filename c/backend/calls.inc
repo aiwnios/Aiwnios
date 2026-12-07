@@ -31,28 +31,8 @@ static int aiwn_valid_call_target(void *p, int wasm_aot) {
 // an IC_I64 callee holding the FFI-thunk address (lib.rs:2726-2741).  Match
 // that address by name so JIT compiles take the same inline path as C-import
 // compiles.  CL_SymValByName resolves the same symbol the thunk wraps.
-static const char *mem_builtin_name(uint64_t addr) {
-  static const char *const names[] = {"MemCpy", "MemMove", "MemSet", "MemCmp"};
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-    void *p = CL_SymValByName(names[i]);
-    if (p && (uint64_t)(uintptr_t)p == addr)
-      return names[i];
-  }
-  return NULL;
-}
-#if AIWN_WASM_EMIT
-static const char *wasm_scalar_builtin_name(uint64_t addr) {
-  static const char *const names[] = {
-      "Floor", "Ceil", "Trunc", "Abs", "Sqrt", "Sqr", "Bsf", "Bsr", "BCnt",
-      "Clamp"};
-  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
-    void *p = CL_SymValByName(names[i]);
-    if (p && (uint64_t)(uintptr_t)p == addr)
-      return names[i];
-  }
-  return NULL;
-}
-#endif
+/* Builtin/intrinsic name resolution lives in c/cl_bridge/ir.inc
+   (CL_MemBuiltinName / CL_ClassifyBuiltinCall), shared with Cranelift. */
 
 // the host ABI types a function by its *declared* signature, not by the
 // raw type of an individual expression.  JIT compiles own their CHashFun; AOT
