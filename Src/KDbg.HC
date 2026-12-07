@@ -52,7 +52,7 @@ U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE)
   x29=task->context_save_area[11];
 #endif
 #ifdef TARGET_RISCV
-  // AIWN: MIR's RV64 frame keeps the previous fp at [fp] and the return
+  // MIR's RV64 frame keeps the previous fp at [fp] and the return
   // address at [fp+8] (same shape as AArch64 x29).  Stock's RISC-V backend
   // used [fp-16]/[fp-8]; that layout no longer applies.
   x29=task->context_save_area[2];
@@ -520,7 +520,7 @@ public U0 S(U8 *ip=INVALID_PTR,CTask *task=NULL) //Single-step.
     rbp=*rbp;
 #endif
 #ifdef TARGET_RISCV
-    // AIWN: MIR frame layout, see Caller() above.
+    // MIR frame layout, see Caller() above.
     rbp=*rbp;
 #endif
   } else {

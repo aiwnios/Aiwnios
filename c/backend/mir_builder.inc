@@ -1,7 +1,7 @@
 // MIR registers, labels, instruction emission and per-function scratch space.
 
 static MIR_reg_t new_reg(Be *b, MIR_type_t ty) {
-  // AIWN: keep the exact "v%d" names (MIR uses them for dumps and lookups) but
+  // keep the exact "v%d" names (MIR uses them for dumps and lookups) but
   // format them without snprintf: this runs ~500k times on a bootstrap.
   char name[16];
   int n = b->nregs++, i = (int)sizeof name - 1;
@@ -32,14 +32,14 @@ static MIR_op_t lop(Be *b, MIR_label_t l) {
   }
   return MIR_new_label_op(b->ctx, l);
 }
-// AIWN: label creation helper.  MIR keeps the label's `data` scratch free for
+// label creation helper.  MIR keeps the label's `data` scratch free for
 // duplication bookkeeping, so leave it NULL here and set it explicitly where
 // needed.
 static MIR_label_t nl(Be *b, const char *site) {
   (void)site;
   return MIR_new_label(b->ctx);
 }
-// AIWN: label lookup by the CCodeMisc that names it.  Small functions use a
+// label lookup by the CCodeMisc that names it.  Small functions use a
 // linear scan (no allocation); large ones get a pointer-keyed index built by
 // the pre-scan, so gotos / switch cases / label definitions stay O(1) instead
 // of re-scanning every label at each reference.
@@ -89,7 +89,7 @@ static MIR_insn_t emit_insn(Be *b, MIR_insn_t in) {
 static MIR_insn_t emit2(Be *b, MIR_insn_code_t c, MIR_op_t a,
                         MIR_op_t d); /* fwd */
 static MIR_insn_t emit_cast(Be *b, MIR_reg_t dst, MIR_reg_t src) {
-  // AIWN: a bitcast between operands of the SAME register class is just a
+  // a bitcast between operands of the SAME register class is just a
   // move (e.g. storing a raw F64 rvalue into an F64 variable); MIR's RA would
   // otherwise allocate both sides into XMMs and the movq GPR<->XMM encoding
   // would not match.  Cross-class bitcasts use the AIWN movq instruction.

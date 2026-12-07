@@ -1,5 +1,5 @@
 #pragma once
-/* AIWN: minimal NetBSD futex(2) declarations for compile-emulation only. */
+/* minimal NetBSD futex(2) declarations for compile-emulation only. */
 #include <time.h>
 #define FUTEX_WAIT 1
 #define FUTEX_WAKE 2

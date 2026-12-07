@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-// AIWN: Stage 3 authorized C-contract adjustment — field order matches HolyC's
+// Stage 3 authorized C-contract adjustment — field order matches HolyC's
 // CQue (Src/KernelA.HH) so CCodeMisc's embedded queue is layout-compatible.
 typedef struct CQue {
   struct CQue *next, *last;

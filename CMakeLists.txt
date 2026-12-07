@@ -35,14 +35,14 @@ project(aiwnios
   LANGUAGES C CXX ASM
   DESCRIPTION "HolyC compiler")
 
-# AIWN: emit the browser WASM HCRT2.BIN from a NATIVE build, so `-b` takes
+# emit the browser WASM HCRT2.BIN from a NATIVE build, so `-b` takes
 # seconds instead of minutes.  This is a target-format switch (the generated
 # image contains a WASM bundle); the host still executes native code.
 option(AIWN_WASM_HCRT "Emit the browser WASM HCRT2.BIN from a native build" OFF)
 set(AIWN_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH
     "Output directory for the aiwnios executable and its runtime files")
 
-# AIWN: the WASM-only path uses the MIR or Cranelift wasm emitter.
+# the WASM-only path uses the MIR or Cranelift wasm emitter.
 # AIWN_WASM is only a target/config marker; wasm32 is a first-class arch/OS
 # switch below.  W^X stays scoped to the BSD targets.  Must run after
 # project(), before add_subdirectory(c).
@@ -51,7 +51,7 @@ if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
     message(FATAL_ERROR "AIWN_WASM_HCRT requires a native host build")
   endif ()
   set(AIWN_WASM 1)
-  # AIWN: HolyC/C structs embed 64-bit pointers (see c/hc_ir_mirror.h's
+  # HolyC/C structs embed 64-bit pointers (see c/hc_ir_mirror.h's
   # layout assertions), so wasm32's 32-bit pointers are ABI-incompatible.
   # MEMORY64 gives i64 pointers and keeps the layout mirrors valid.
   add_compile_options("--target=wasm64")
@@ -76,7 +76,7 @@ else()
   set(AIWN_WASM 0)
 endif()
 
-# AIWN: MSVC is not supported.  Its code generation and ABI assumptions do
+# MSVC is not supported.  Its code generation and ABI assumptions do
 # not match the x86-64 backend/runtime contract (and it cannot compile the
 # inline-asm paths).  Use clang-cl, which is ABI-compatible with the rest of
 # the tree, instead.
@@ -93,14 +93,14 @@ if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND
     "(e.g. -DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=c++).")
 endif ()
 
-# AIWN: the C++ hash table (c/hash.cc) uses Abseil's flat_hash_map.  Keep the
+# the C++ hash table (c/hash.cc) uses Abseil's flat_hash_map.  Keep the
 # C++ side on the same compiler family as C: an LTO link cannot mix gcc and
 # clang objects.
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
-# AIWN: one global LTO policy.  CMAKE_INTERPROCEDURAL_OPTIMIZATION is set here,
+# one global LTO policy.  CMAKE_INTERPROCEDURAL_OPTIMIZATION is set here,
 # before any target is created, so *every* target inherits it: aiwnios,
 # backend_c, backend_cxx, mimalloc_override, the FFI assembly lib (where the
 # property is a no-op), Abseil and the argtable3/isocline vendor libs.  There
@@ -180,7 +180,7 @@ if (APPLE AND NOT ARCH STREQUAL "arm64")
   message(FATAL_ERROR "The macOS port targets Apple Silicon; configure with -DCMAKE_OSX_ARCHITECTURES=arm64.")
 endif ()
 
-# AIWN: one global target-OS switch, mirrored by c/aiwn_arch.h and written into
+# one global target-OS switch, mirrored by c/aiwn_arch.h and written into
 # c/generated.h.  CMAKE_SYSTEM_NAME is authoritative for a real cross build;
 # AIWN_OS is an explicit override used for host-emulation/configure checks
 # (`-DAIWN_OS=OPENBSD|NETBSD`).  OpenBSD and NetBSD use a dual RX/RW mapping
@@ -217,7 +217,7 @@ else ()
 endif ()
 message(STATUS "AIWN target OS: ${AIWN_OS_UPPER} (W^X dual mapping: ${AIWN_OS_BSD_WX})")
 
-# AIWN: one global arch switch.  DetectArch reports aarch64 as "arm64".
+# one global arch switch.  DetectArch reports aarch64 as "arm64".
 # -ffixed-x28 must be visible to *every* C/C++ target (aiwnios, MIR, Abseil,
 # mimalloc, vendor libs): x28 holds the HolyC __fsgs[2] TLS pair, so no
 # compiler-generated code may allocate it.  Assembler sources are consumed by
@@ -241,7 +241,7 @@ if (ARCH STREQUAL "arm64")
   add_link_options(-ffixed-x28)
 endif ()
 
-# AIWN: the original Rust/Cranelift backend cannot honour OpenBSD/NetBSD's
+# the original Rust/Cranelift backend cannot honour OpenBSD/NetBSD's
 # mandatory W^X dual mapping (its code sink assumes one RWX address for both
 # writing and executing).  MIR is the only backend on those targets.  Declare
 # the option here so the error is emitted at configure time, before any cargo
@@ -263,7 +263,7 @@ if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
     "-DAIWN_BACKEND=MIR (the default on these targets).")
 endif ()
 
-# AIWN: no C++ exceptions or RTTI anywhere in aiwnios, MIR, or vendored Abseil.
+# no C++ exceptions or RTTI anywhere in aiwnios, MIR, or vendored Abseil.
 # Passing -fno-exceptions globally (and to the linker when LTO is enabled) keeps
 # GCC LTO + -static on MSYS2/MinGW-w64 from synthesizing _Unwind_SjLj_Resume /
 # _Unwind_Resume references during lto1 after libgcc_eh has been scanned.
@@ -274,7 +274,7 @@ if (AIWN_LTO)
   add_link_options(-fno-exceptions)
 endif ()
 
-# AIWN: WASM uses vendored MIR, which depends on the trimmed Abseil
+# WASM uses vendored MIR, which depends on the trimmed Abseil
 # flat_hash_set/flat_hash_map closure (mir-gen.cc, c/hash.cc).  Keep it.
 add_subdirectory(vendor/abseil)
 
@@ -283,7 +283,7 @@ if (NOT DEFINED EMSCRIPTEN)
   add_subdirectory(asm)
 endif()
 
-# AIWN: Phase 0 scaffold target.  Built by default in the WASM configuration
+# Phase 0 scaffold target.  Built by default in the WASM configuration
 # so `emcmake cmake` + `emmake make aiwn_wasm_hello` proves the toolchain and
 # the wasm32 arch/OS switches work before the full runtime is ported.
 if (AIWN_WASM)
@@ -328,26 +328,26 @@ if (AIWN_WASM)
     # Keep memory.grow, but refresh JS views onto fixed-length buffers.
     "SHELL:-sGROWABLE_ARRAYBUFFERS=0"
     "SHELL:-sMEMORY_GROWTH_GEOMETRIC_STEP=1"
-    # AIWN: the HolyC compiler bootstrap recurses deeply (parser, expression
+    # the HolyC compiler bootstrap recurses deeply (parser, expression
     # trees); the default wasm stack (~128 KiB) overflows into static data and
     # corrupts globals such as ThreadFs.  Native gets an 8 MiB stack, so give
     # the wasm build a generous one (memory64 reserves only address space).
     "SHELL:-sSTACK_SIZE=67108864"
-    # AIWN: the bootstrap (and the serialised-module AOT pass) grows the wasm
+    # the bootstrap (and the serialised-module AOT pass) grows the wasm
     # heap well past 2 GiB; without a larger declared maximum memory.grow
     # fails and the legacy allocator reports PAG-OOM.
     "SHELL:-sMAXIMUM_MEMORY=8589934592"
     "SHELL:-sINITIAL_MEMORY=268435456"
-    # AIWN: the vendored mimalloc static library is a native target; on wasm the
+    # the vendored mimalloc static library is a native target; on wasm the
     # libc allocator is emscripten's, so select its mimalloc implementation
     # instead of building one.  The HolyC heap (__AIWNIOS_MAlloc) sits on top.
     "SHELL:-sMALLOC=mimalloc"
-    # AIWN: real JSPI (no polyfill).  HolyC tasks own independent wasm stacks;
+    # real JSPI (no polyfill).  HolyC tasks own independent wasm stacks;
     # Yield() suspends the whole stack through a WebAssembly.Suspending import
     # and the scheduler resumes it later by resolving the parked promise.
     "SHELL:-sJSPI=1"
     "SHELL:-sJSPI_EXPORTS=EMMainLoop"
-    # AIWN: real WASM threads + shared memory.  Size the pthread pool to the
+    # real WASM threads + shared memory.  Size the pthread pool to the
     # host's logical core count (1 detached IRQ clock pthread + mp_cnt - 1
     # TempleOS worker cores; core 0 stays on the main thread).
     "SHELL:-sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency"
@@ -393,7 +393,7 @@ else ()
   endif ()
 endif ()
 
-# AIWN: OpenBSD's ld.so only searches /usr/lib (there is no ld.so.conf), and
+# OpenBSD's ld.so only searches /usr/lib (there is no ld.so.conf), and
 # NetBSD's SDL2/X11 libraries live outside its default search path too.  Record
 # the package/X11 directories so a native BSD build runs without LD_LIBRARY_PATH.
 if (AIWN_OS_OPENBSD)
@@ -420,7 +420,7 @@ endif ()
 if (NOT AIWN_WASM)
   target_link_libraries(aiwnios PRIVATE m)
 endif ()
-# AIWN: libnuma is only used by c/mem.c's Linux/x86_64 IsValidPtr() fast path.
+# libnuma is only used by c/mem.c's Linux/x86_64 IsValidPtr() fast path.
 # AArch64 takes the native msync() fallback, and the BSDs have no libnuma at
 # all, so avoid both the link dependency and any stub library (see
 # AARCH64_PORT_PLAN.md and c/mem.c:1453-1466).
@@ -462,7 +462,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
     set(BOOT_FLAGS -b)
   endif ()
   set(BUILD_CMD aiwnios ${BOOT_FLAGS})
-  # AIWN: -c currently hangs in FreshOnce.HC while the direct-IR handoff is
+  # -c currently hangs in FreshOnce.HC while the direct-IR handoff is
   # being debugged.  -dFc makes it fast-fail under the fault handler instead of
   # wedging the bootstrap target.
   set(REGISTRY_CMD aiwnios -dFc FreshOnce.HC)

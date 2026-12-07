@@ -1,4 +1,4 @@
-// AIWN: Stage 3 direct IR handoff descriptor.
+// Stage 3 direct IR handoff descriptor.
 //
 // Only the crossing struct and the pointer types it carries are mirrored here.
 // HolyC nodes arrive as C-layout CIRNode/CCodeMisc objects (see c/cir.h and

@@ -1,5 +1,5 @@
 #!/bin/bash
-# AIWN: verify the cranelift backend's inlining pass actually fires during
+# verify the cranelift backend's inlining pass actually fires during
 # bootstrap, in both JIT and AOT namespaces, and leaves non-candidate calls
 # alone.  Works for the MIR backend too (it prints the same debug prefix).
 set -u

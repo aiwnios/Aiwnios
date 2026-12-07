@@ -16,7 +16,7 @@ set(CMAKE_C_COMPILER   aarch64-linux-gnu-gcc)
 set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
 set(CMAKE_ASM_COMPILER aarch64-linux-gnu-gcc)
 
-# AIWN: ARMv8-A is the minimum target.  Nothing in the emitted code may rely
+# ARMv8-A is the minimum target.  Nothing in the emitted code may rely
 # on LSE atomics (ARMv8.1), CRC/crypto extensions or later SIMD features.
 # Host runs on a newer CPU must still execute the ARMv8-A baseline binary.
 set(CMAKE_C_FLAGS_INIT   "-march=armv8-a")

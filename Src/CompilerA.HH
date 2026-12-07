@@ -26,7 +26,7 @@ extern CIRNode *CirNewHead(CCmpCtrl *cc);
 // CIRNode / CIRArray are defined in KernelA.HH so that PrsLib.HC can use
 // them before this file is included.
 
-// AIWN: chunked arena of C-layout CIRNode structs.  Chunks never move, so
+// chunked arena of C-layout CIRNode structs.  Chunks never move, so
 // CIRNode* stays stable while the index directory grows.  The first 40 bytes
 // of CIRArray are the C c/cir.h prefix; `node` and the arg-class arrays are
 // HolyC-only tail fields.

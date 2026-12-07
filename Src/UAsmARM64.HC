@@ -414,7 +414,7 @@ case 0b111: return "SXTX";
   }
   return NULL;
 }
-//AIWN: keep the same signature as the x86 disassembler and the KernelA.HH
+//keep the same signature as the x86 disassembler and the KernelA.HH
 //prototype.  ADbg.HC calls with (doc,data,sym_name,sym_base); a two-argument
 //aarch64 version made the self-hosted parser reject the call ("Expected a
 //')'") while compiling ADbg.HC.

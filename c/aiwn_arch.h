@@ -1,12 +1,12 @@
 #pragma once
-// AIWN: the single C/C++ view of the target architecture.  CMake writes the
+// the single C/C++ view of the target architecture.  CMake writes the
 // AIWN_ARCH_* macros into c/generated.h; nothing here re-detects the host via
 // __aarch64__ except a consistency assertion.  Rust has the mirror in
 // cranelift_backend/src/arch.rs, MIR has the mirror in vendor/mir/mir-*.h.
 #include <stddef.h>
 #include "generated.h"
 
-// AIWN: target OS capabilities.  AIWN_OS_* come from c/generated.h (CMake's
+// target OS capabilities.  AIWN_OS_* come from c/generated.h (CMake's
 // AIWN_OS switch); the compiler-predefined __OpenBSD__/__NetBSD__ are accepted
 // as a fallback for standalone compiles.  Code generation and runtime paths
 // test these named switches instead of spelling out an OS at each site.
@@ -86,7 +86,7 @@
 #    error "only RV64 is supported"
 #  endif
 #  define AIWN_ARCH_NAME "riscv64"
-// AIWN: `tp` is the RISC-V thread pointer and is reserved by the toolchain
+// `tp` is the RISC-V thread pointer and is reserved by the toolchain
 // for __thread.  Fs/Gs live in the per-thread TLS block at negative offsets
 // from tp (c/multic.c), so no explicit global-pointer register is needed.
 // The allocatable explicit reg vars are x1-x27: x0 is zero, x2/x3/x4 are
@@ -108,7 +108,7 @@
 #  error "unsupported AIWN architecture"
 #endif
 
-// AIWN: named capabilities for the few backend code-generation switches.
+// named capabilities for the few backend code-generation switches.
 // The backend tests these instead of spelling out an architecture, so adding
 // a target means defining capabilities here (and the Rust/MIR mirrors), not
 // editing a dozen #if sites.

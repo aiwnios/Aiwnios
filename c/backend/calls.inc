@@ -27,7 +27,7 @@ static int aiwn_valid_call_target(void *p, int wasm_aot) {
   return 1;
 }
 
-// AIWN: the HolyC frontend's runtime calls to the memory builtins arrive as
+// the HolyC frontend's runtime calls to the memory builtins arrive as
 // an IC_I64 callee holding the FFI-thunk address (lib.rs:2726-2741).  Match
 // that address by name so JIT compiles take the same inline path as C-import
 // compiles.  CL_SymValByName resolves the same symbol the thunk wraps.
@@ -41,7 +41,7 @@ static const char *mem_builtin_name(uint64_t addr) {
   return NULL;
 }
 
-// AIWN: the host ABI types a function by its *declared* signature, not by the
+// the host ABI types a function by its *declared* signature, not by the
 // raw type of an individual expression.  JIT compiles own their CHashFun; AOT
 // statement compiles only carry the enclosing name (CL_AotSetFunName), so look
 // the same declaration up in the HolyC symbol table.
@@ -59,7 +59,7 @@ static int fun_ret_f64(CHashFun *fn) {
 static int fun_is_vargs(CHashFun *fn) {
   return fn && (fn->base.flags & CLSF_VARGS) != 0;
 }
-// AIWN: declared parameter raw types, in source order (argc/argv included for
+// declared parameter raw types, in source order (argc/argv included for
 // varargs functions).  Returns the number actually filled.
 static int fun_arg_raws(CHashFun *fn, int *out, int max) {
   int n = 0;
@@ -152,7 +152,7 @@ static CCodeMisc *short_by_name(Be *b, const char *name) {
   return NULL;
 }
 
-// AIWN: signatures of compiled HolyC functions, keyed by entry address.  A
+// signatures of compiled HolyC functions, keyed by entry address.  A
 // call through a function pointer (IC_I64) has no CHashFun on its callee node,
 // but the host ABI still needs the callee's typed prototype: an F64 parameter
 // lives in XMM only, and a varargs body expects argc in %ah.  C-import thunks
@@ -254,7 +254,7 @@ aiwn_fail:
 static MIR_item_t get_proto(Be *b, int nargs, const int *isf, int retf) {
   return get_proto_ex(b, nargs, isf, retf, 0);
 }
-// AIWN: `name` is the callee's stable symbol identity (used by the inlining
+// `name` is the callee's stable symbol identity (used by the inlining
 // pass); `site_name` is the AOT short-ref call-site symbol.  The two differ
 // for short calls: the site name is a per-compile placeholder token, not a
 // function identity.  AOT call sites carry the AOT namespace bit so a JIT
@@ -276,7 +276,7 @@ static MIR_insn_t emit_call(Be *b, const char *name, const char *site_name,
     in->aiwn_name = _MIR_uniq_string(b->ctx, name);
   if (site_name)
     in->aiwn_site_name = _MIR_uniq_string(b->ctx, site_name);
-  // AIWN: keep JIT and AOT bodies in disjoint inline namespaces.  The name is
+  // keep JIT and AOT bodies in disjoint inline namespaces.  The name is
   // a symbol identity, never a code address; the AOT bit only prevents a JIT
   // thunk from being matched by (or inlined into) an AOT blob.
   in->aiwn_aot = b->is_aot;

@@ -1,5 +1,5 @@
 #pragma once
-/* AIWN: one place that turns an internal code pointer into a pointer safe to
+/* one place that turns an internal code pointer into a pointer safe to
  * publish to generated code, hash entries, import slots and AOT records.
  *
  * On Linux/Windows/macOS the write and execute aliases are the same address,

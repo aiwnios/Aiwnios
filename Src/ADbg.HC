@@ -371,7 +371,7 @@ public U0 Uf(U8 *st)
         DocMax;
 	while(ptr<i)
 #ifdef TARGET_RISCV
-// AIWN: the RISC-V disassembler only takes (doc, data) and walks U32 words;
+// the RISC-V disassembler only takes (doc, data) and walks U32 words;
 // the x86 version adds symbol-name/base arguments for label formatting.
 	  rv_ptr=ptr; ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
 #else

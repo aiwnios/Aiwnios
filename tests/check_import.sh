@@ -10,7 +10,7 @@ mkdir -p "$RUN"
 aiwn_copy_file "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
 aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
 
-# AIWN: Win64 passes arg 0 in RCX; SysV/TempleOS in RDI.  Select at compile
+# Win64 passes arg 0 in RCX; SysV/TempleOS in RDI.  Select at compile
 # time in the generated HolyC source (#ifdef), not with a runtime branch.
 ABI_DEFINE=
 case "$(uname -s)" in

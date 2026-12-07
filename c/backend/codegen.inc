@@ -15,7 +15,7 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
   Sink *s = ud;
   s->data_off = align_up(len, 16);
   size_t total = s->data_off + s->extra;
-  /* AIWN: MIR aligns its RIP-relative constant pool to 16 bytes relative to
+  /* MIR aligns its RIP-relative constant pool to 16 bytes relative to
      the pointer returned here.  Legacy xorpd/movdqa encode a 16-byte-aligned
      memory operand, so the AOT blob's code base must itself be 16-aligned;
      otherwise the WinMgr task faults in LowPass1's MIR_DNEG. */
@@ -24,7 +24,7 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
   if (!exec)
     return NULL;
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
-  /* AIWN: when 16-byte alignment shifts the returned pointer forward, write the
+  /* when 16-byte alignment shifts the returned pointer forward, write the
      MAllocAligned negative offset header immediately before `s->write` so
      Free() / MSize() walk back to the true CMemUnused header instead of
      throwing BadFree. */
@@ -40,7 +40,7 @@ static uint8_t *aiwn_code_sink(size_t len, void *ud) {
   return s->write;
 }
 
-// AIWN: MIR can emit straight into a caller-provided RWX buffer, eliminating
+// MIR can emit straight into a caller-provided RWX buffer, eliminating
 // the temporary result_code buffer and the per-function code memcpy.  The
 // capacity comes from MIR's own size estimate; data follows code in the same
 // slab allocation, as in the oracle's colocated data model.
@@ -52,7 +52,7 @@ static uint8_t *aiwn_code_reserve(size_t capacity, size_t *actual_capacity,
   if (!exec)
     return NULL;
   unsigned char *raw = (unsigned char *)CL_CodeWritePtr(exec);
-  /* AIWN: when 16-byte alignment shifts the returned pointer forward, write the
+  /* when 16-byte alignment shifts the returned pointer forward, write the
      MAllocAligned negative offset header immediately before `s->write` so
      Free() / MSize() walk back to the true CMemUnused header instead of
      throwing BadFree. */
@@ -79,7 +79,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
   Sink sink;
   memset(&sink, 0, sizeof sink);
   sink.heap = heap;
-  // AIWN: lay out the blob only now, once every data_add() (including the
+  // lay out the blob only now, once every data_add() (including the
   // DK_SHORT items created by IC_SHORT_ADDR lowering) has run.  The oracle
   // assigns data indices in add_data() and fixes the blob size at the end of
   // the compile, not before lowering.
@@ -90,11 +90,11 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
       b->data[i].off = cur;
       cur += b->data[i].len;
     }
-    // AIWN: the oracle returns a 16-aligned total code+data size (lib.rs:3181).
+    // the oracle returns a 16-aligned total code+data size (lib.rs:3181).
     b->data_total = align_up(cur, 16);
   }
   sink.extra = b->data_total;
-  // AIWN: Cranelift's "speed" and "speed_and_size" are the same setting;
+  // Cranelift's "speed" and "speed_and_size" are the same setting;
   // MIR has no such split, so always use its fullest supported level (2)
   // on native.  The wasm JIT path exits before machinize/RA (V8 redoes
   // the work), so level 1 there -- level 2's SSA/coalescing passes are
@@ -115,7 +115,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
      level-2 mid-end runs.  The allocation has code lifetime, just like the
      table entry that references it. */
   if (b->data_total && (AIWN_ARCH_WASM || b->is_aot)) {
-    /* AIWN: AOT needs the same treatment -- its string/static/jump-table data
+    /* AOT needs the same treatment -- its string/static/jump-table data
        must live at absolute linear-memory addresses too (the aux module cannot
        RIP-relate to a blob that is never loaded). */
     unsigned char *wasm_data;
@@ -197,7 +197,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
   b->code_len = wasm_module_len;
 #endif /* AIWN_MIR_WASM_NATIVE_JIT */
 #endif
-  // AIWN: register finished bodies as inlining candidates for later compiles.
+  // register finished bodies as inlining candidates for later compiles.
   // The pass is conservative (small, payload-free, no pinned regs) and matches
   // call sites by the stable HolyC symbol name, so recycled code addresses and
   // AOT short-call placeholders are never used as identities.  AOT bodies are
@@ -210,7 +210,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
     FAIL("code generation failed");
 #if AIWN_WASM_EMIT
 #ifndef AIWN_MIR_WASM_NATIVE_JIT
-  /* AIWN: AOT compiles emit one aux module per function too (no bundles), so
+  /* AOT compiles emit one aux module per function too (no bundles), so
      they late-link exactly like JIT bodies: the module bytes land in the AOT
      code-heap reservation (the image records them) and the published code
      pointer is the stable table index.  Calls between generated functions go
@@ -223,7 +223,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
   goto wasm_finalize;
 #endif /* AIWN_MIR_WASM_NATIVE_JIT */
 #endif
-  // AIWN: the reservation was sized from MIR's conservative estimate; lay out
+  // the reservation was sized from MIR's conservative estimate; lay out
   // the data blob from the ACTUAL code size so AOT checksums stay stable.
   sink.data_off = align_up(b->code_len, 16);
   sink.total = sink.data_off + sink.extra;
@@ -232,14 +232,14 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
   b->total = sink.total;
   unsigned char *data_blob = b->base + sink.data_off;
   (void)data_blob;
-  // AIWN: MIR reports blob-ref sites once; both the disp32 fixup and the
+  // MIR reports blob-ref sites once; both the disp32 fixup and the
   // IC_SHORT_ADDR short-ref registration below consume the same arrays.
   uint64_t *blob_tokens = NULL;
   size_t *blob_offs = NULL;
   size_t nblob_refs = MIR_get_blob_ref_sites(b->ctx, &blob_tokens, &blob_offs);
 
   // ---- inline JIT asm relocations -------------------------------------
-  // AIWN: MIR's raw-bytes emitter reports each AIWN header record with its
+  // MIR's raw-bytes emitter reports each AIWN header record with its
   // final code address.  Resolve them now, like the oracle's
   // ctx.finalize_relocs() pass.
   {
@@ -270,7 +270,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
     if (d->bytes && d->len)
       memcpy(data_blob + d->off, d->bytes, d->len);
   }
-  // AIWN: apply relocations of blob-wrapped inline asm now that the data blob
+  // apply relocations of blob-wrapped inline asm now that the data blob
   // has its final address (oracle lib.rs:3245-3323).
   for (int i = 0; i < b->nasm_relocs; i++) {
     AsmReloc *rr = &b->asm_relocs[i].r;
@@ -281,7 +281,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
                       (int64_t)(uintptr_t)b->exec,
                       (int64_t)(uintptr_t)b->exec + (int64_t)sink.data_off);
   }
-  // AIWN: finalize every MIR_AIWN_BLOB_REF.  Site and target are both in the
+  // finalize every MIR_AIWN_BLOB_REF.  Site and target are both in the
   // same blob; PC-relative encodings (x86 lea / AArch64 adr) therefore survive
   // module relocation without any load-time relocation record.  Never bake a
   // compile-time absolute base into these instructions: AOT modules are
@@ -318,7 +318,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
               tok, (size_t)blob_offs[i], (long long)target, site[0], site[1],
               (long long)disp);
 #elif AIWN_CAP_BLOB_REF_AUIPC
-    // AIWN: AUIPC rd,hi20 / ADDI rd,rd,lo12.  Patch only the two immediate
+    // AUIPC rd,hi20 / ADDI rd,rd,lo12.  Patch only the two immediate
     // fields, preserving rd/opcode: like ADR, the code/data displacement is
     // invariant when an AOT module is relocated.
     if (b->data[idx].kind == DK_SHORT)
@@ -341,7 +341,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
               tok, (size_t)blob_offs[i], (long long)target, insn[0], insn[1]);
 #else
     if (b->data[idx].kind == DK_SHORT)
-      continue; /* AIWN: short-ref site, registered below */
+      continue; /* short-ref site, registered below */
     int64_t disp = target - ((int64_t)blob_offs[i] + 4);
     int32_t d32 = (int32_t)disp;
     if ((int64_t)d32 != disp)
@@ -438,7 +438,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
     free(call_names);
 
   // ---- IC_SHORT_ADDR value sites ---------------------------------------
-  // AIWN: a short-address value is a `lea dst,[rip+disp32]` emitted through
+  // a short-address value is a `lea dst,[rip+disp32]` emitted through
   // MIR_AIWN_BLOB_REF against a DK_SHORT placeholder.  Its disp32 is a short
   // ref (FillInShortCalls writes `fun->exe_addr - (rip+4)`), not a
   // blob-internal address, so register the site with CL_AddShortRef exactly
@@ -454,7 +454,7 @@ static int generate_code(Be *b, CHeapCtrl *heap, char **dbg_info, int64_t dbg_mi
       continue;
     if (!b->data[idx].misc)
       FAIL("short-addr site without a symbol");
-    /* AIWN: MIR_get_blob_ref_sites reports offsets from the sink buffer;
+    /* MIR_get_blob_ref_sites reports offsets from the sink buffer;
        CL_AddShortRef needs the absolute blob address (the AOT writer
        computes rip as addr - machine_code).  On AArch64 the patch target is
        the 8-byte slot the ADR loads from, not the ADR instruction itself. */

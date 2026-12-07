@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shared helpers for the HolyC test harness.
 #
-# AIWN: run directories must be SELF-CONTAINED COPIES, not symlinks into the
+# run directories must be SELF-CONTAINED COPIES, not symlinks into the
 # repo.  Symlinks caused two classes of confusing failures:
 #   * a stale/absent `tests/new/Src` symlink made AOT sources that
 #     `#include "Src/KernelA.HH"` fail with "File not found: T:/Src";

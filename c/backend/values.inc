@@ -4,7 +4,7 @@ static int is_f64(int raw) {
   return raw == RT_F64;
 }
 
-// AIWN: HolyC array indexing on an F64[] emits `+` with an IC_F64 byte-offset
+// HolyC array indexing on an F64[] emits `+` with an IC_F64 byte-offset
 // (8.0, 16.0, ...) and an IC_ADDR_OF pointer.  The result node is tagged
 // RT_F64, so the generic mixed-arithmetic rule would do an FP add and use the
 // resulting bit pattern (e.g. 0x4020000000000000) as the address -- a guaranteed
@@ -26,7 +26,7 @@ static Val val_base(int raw, uint32_t origin) {
   memset(&v, 0, sizeof v);
   v.raw = raw;
   v.origin = origin;
-  v.vargs_n = -1; // AIWN: only __IC_VARGS results carry a real count.
+  v.vargs_n = -1; // only __IC_VARGS results carry a real count.
   return v;
 }
 static Val val_r(MIR_reg_t r, int raw, uint32_t origin) {
@@ -165,7 +165,7 @@ static void store_to(Be *b, MIR_reg_t addr, int raw, MIR_reg_t bits) {
   emit2(b, MIR_MOV, MIR_new_mem_op(b->ctx, ty, 0, addr, 0, 1), rop(bits));
 }
 
-// AIWN: F64 parameter forwarding.  The frontends hand us parameters as frame
+// F64 parameter forwarding.  The frontends hand us parameters as frame
 // slots, but the host ABI delivers them in XMM registers.  Record the incoming
 // D register against its frame offset and let IC_BASE_PTR reads consume it
 // directly; only materialize the slot when its address escapes (or a varargs
@@ -194,7 +194,7 @@ static int fparam_find(Be *b, int64_t off) {
       return i + 1;
   return 0;
 }
-// AIWN: only F64 can be forwarded: unlike integer parameters it has no narrow
+// only F64 can be forwarded: unlike integer parameters it has no narrow
 // variant whose value the frame slot's load_type()/store_to() must truncate.
 static int fparam_forwardable_raw(int raw) {
   return raw == RT_F64;
@@ -208,7 +208,7 @@ static void fparam_materialize(Be *b, int fp) {
     return;
   MIR_reg_t a = new_i64(b);
   addi(b, a, b->frame_base, -b->fparams[fp - 1].off);
-  // AIWN: direct XMM store of the bit pattern (MIR_DMOV m64, xmm), never a
+  // direct XMM store of the bit pattern (MIR_DMOV m64, xmm), never a
   // GPR bitcast.
   emit2(b, MIR_DMOV, MIR_new_mem_op(b->ctx, MIR_T_D, 0, a, 0, 1),
         rop(b->fparams[fp - 1].reg));
@@ -219,12 +219,12 @@ static void fparam_materialize_all(Be *b) {
     fparam_materialize(b, i + 1);
 }
 
-// AIWN: MIR's hard-register names now come from c/aiwn_arch.h: x86 "rax".."r15",
+// MIR's hard-register names now come from c/aiwn_arch.h: x86 "rax".."r15",
 // AArch64 "r0".."r30"/"v0".."v31".  The oracle's get/set_pinned_reg_n are
 // modelled by tying a function global register to the matching physical GPR.
 #define aiwn_hard_reg_names aiwn_hard_ireg_names
 
-// AIWN: Val.pin_idx is the PHYSICAL register number, not an index into b.pins
+// Val.pin_idx is the PHYSICAL register number, not an index into b.pins
 // (which holds only the pinned regs live in this function).
 static MIR_reg_t pin_reg(Be *b, int idx) {
   for (int p = 0; p < b->npins; p++)
@@ -235,7 +235,7 @@ aiwn_fail:
   return 0;
 }
 
-// AIWN: MIR has no CLIF dump, but AIWN_CL_DUMP is also used as the diagnostic
+// MIR has no CLIF dump, but AIWN_CL_DUMP is also used as the diagnostic
 // that reg vars really use the indexed pinned accessors (the oracle's
 // get_pinned_reg_n / set_pinned_reg_n).  Print the equivalent access at the
 // point where the physical GPR is read/written.
@@ -245,7 +245,7 @@ static void dump_pin(Be *b, const char *op, int idx) {
   fprintf(stderr, "%s %d\n", op, idx);
   (void)b;
 }
-// AIWN: restore every pinned GPR from its shadow slot before returning
+// restore every pinned GPR from its shadow slot before returning
 // (oracle set_pinned_reg_n at every IC_RET and at the implicit fallthrough).
 static void restore_pins(Be *b) {
   for (int p = 0; p < b->npins; p++) {
@@ -274,7 +274,7 @@ static MIR_reg_t ensure_bits(Be *b, Val *v) {
       mov(b, r, v->var);
     return r;
   }
-  // AIWN: a `reg Rn` value lives in the physical GPR (oracle
+  // a `reg Rn` value lives in the physical GPR (oracle
   // get_pinned_reg_n), not in its address-taking shadow slot.  inline asm
   // writes to Rn must be visible through the variable.
   if (v->kind == VK_PINNED) {
@@ -296,10 +296,10 @@ static void store_lvalue(Be *b, Val *v, int raw, MIR_reg_t bits) {
       emit_cast(b, v->var, bits);
     else
       mov(b, v->var, bits);
-    // AIWN: an assignment through a forwarded F64 parameter updates the
+    // an assignment through a forwarded F64 parameter updates the
     // register itself; the slot stays dirty until its address escapes.
   } else if (v->kind == VK_PINNED) {
-    // AIWN: oracle store_lvalue(): keep the shadow slot current for &var /
+    // oracle store_lvalue(): keep the shadow slot current for &var /
     // debug (always a full 64-bit word, lib.rs:703-710), then write the
     // physical register (set_pinned_reg_n).
     store_to(b, v->shadow, RT_I64i, bits);
@@ -309,14 +309,14 @@ static void store_lvalue(Be *b, Val *v, int raw, MIR_reg_t bits) {
     if (!v->is_frame)
       emit_bounds_check(b, v->addr, raw_bytes(raw));
     if (v->fparam) {
-      // AIWN: a new value of the same register class can keep the forwarding
+      // a new value of the same register class can keep the forwarding
       // alias; any other write to the slot makes the register stale.
       if (raw == RT_F64 && MIR_reg_type(b->ctx, bits, b->mf) == MIR_T_D)
         b->fparams[v->fparam - 1].reg = bits;
       else
         fparam_drop(b, v->fparam);
     }
-    // AIWN: store in the value's own register class; no cross-class bitcast.
+    // store in the value's own register class; no cross-class bitcast.
     if (raw == RT_F64 && MIR_reg_type(b->ctx, bits, b->mf) == MIR_T_D)
       emit2(b, MIR_DMOV, MIR_new_mem_op(b->ctx, MIR_T_D, 0, v->addr, 0, 1),
             rop(bits));
@@ -339,7 +339,7 @@ static MIR_reg_t from_f64(Be *b, MIR_reg_t d) {
   emit_cast(b, r, d);
   return r;
 }
-// AIWN: the host ABI passes F64 values in XMM registers.  Reuse an existing
+// the host ABI passes F64 values in XMM registers.  Reuse an existing
 // FPR value instead of round-tripping through a GPR; only real bit-pattern /
 // integer values need a conversion (or a reinterpretating load).
 static MIR_reg_t load_f64(Be *b, MIR_reg_t addr) {
@@ -356,7 +356,7 @@ static MIR_reg_t ensure_f64(Be *b, Val *v) {
     return to_f64(b, v->bits);
   }
   if (v->kind == VK_REG) {
-    // AIWN: reuse the register itself when it already holds a double (e.g. an
+    // reuse the register itself when it already holds a double (e.g. an
     // incoming F64 parameter); a DMOV copy would only add a needless move.
     if (MIR_reg_type(b->ctx, v->var, b->mf) == MIR_T_D)
       return v->var;
@@ -396,7 +396,7 @@ static MIR_reg_t int_to_f64(Be *b, MIR_reg_t v, int raw) {
   return r;
 }
 static MIR_reg_t f64_to_int(Be *b, MIR_reg_t d, int raw) {
-  // AIWN: saturating conversion matching Cranelift's fcvt_to_{sint,uint}_sat:
+  // saturating conversion matching Cranelift's fcvt_to_{sint,uint}_sat:
   // NaN -> 0; fcvt_to_uint_sat also maps every negative value (including -0.0)
   // to 0 and only saturates positive overflow to UINT64_MAX.  The old code
   // used d <= 0 and returned -1 there, so Round(0.0) stored U64_MAX and
@@ -476,7 +476,7 @@ static MIR_reg_t fmod_inline(Be *b, MIR_reg_t a, MIR_reg_t c, int dest_raw) {
   MIR_reg_t q = new_d(b), qi = new_i64(b), qf = new_d(b), pr = new_d(b),
             rm = new_d(b);
   bin(b, MIR_DDIV, q, a, c);
-  // AIWN: the oracle uses fcvt_to_sint_sat for the quotient (lib.rs:868).
+  // the oracle uses fcvt_to_sint_sat for the quotient (lib.rs:868).
   MIR_reg_t qi_sat = f64_to_int(b, q, RT_I64i);
   emit2(b, MIR_MOV, rop(qi), rop(qi_sat));
   emit2(b, MIR_I2D, rop(qf), rop(qi));
@@ -662,7 +662,7 @@ static MIR_reg_t emit_bitstring(Be *b, MIR_reg_t addr, MIR_reg_t bit, int ty) {
                                              : 0;
   int lock = ty == IC_LBTC || ty == IC_LBTS || ty == IC_LBTR;
 #if AIWN_CAP_BITSTRING_LLSC
-  // AIWN: AArch64 bitstring semantics are BYTE based (asm/miscAARCH64.s):
+  // AArch64 bitstring semantics are BYTE based (asm/miscAARCH64.s):
   // byte = bit>>3, mask = 1<<(bit&7), old bit in x0, acquire/release LL/SC
   // for the L variants.  Do the whole operation in one vendored MIR custom
   // insn so RA sees a single op and the generator emits ldaxrb/stlxrb.
@@ -687,7 +687,7 @@ static MIR_reg_t emit_bitstring(Be *b, MIR_reg_t addr, MIR_reg_t bit, int ty) {
   bin(b, MIR_AND, bp, bit, sixty3);
   bin(b, MIR_LSH, mask, one, bp);
   if (lock) {
-    /* AIWN: MIR_AIWN_ATOMIC_BIT's raw emitter implements x86
+    /* MIR_AIWN_ATOMIC_BIT's raw emitter implements x86
        `lock bts/btr/btc r/m64, r64`: its third operand is the bit INDEX within
        the qword (a2 already includes bit>>6*8), not the bit mask used by the
        non-locked path. */

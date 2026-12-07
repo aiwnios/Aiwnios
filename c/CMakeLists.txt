@@ -1,6 +1,6 @@
 #-*- vi: set et ft=cmake ts=2 sts=2 sw=2 fenc=utf-8            :vi -*-┐
 #─────────────────────────────────────────────────────────────────────┘
-# AIWN: single C-side arch view, mirrored by c/aiwn_arch.h.  DetectArch
+# single C-side arch view, mirrored by c/aiwn_arch.h.  DetectArch
 # names aarch64 "arm64"; keep that spelling out of the C sources.
 if (ARCH STREQUAL "arm64")
   set(AIWN_ARCH_AARCH64 1)
@@ -18,7 +18,7 @@ elseif (ARCH STREQUAL "riscv64")
   set(AIWN_ARCH_WASM 0)
   set(AIWN_ARCH_RISCV64 1)
 elseif (ARCH STREQUAL "wasm32")
-  # AIWN: WebAssembly is a Harvard-architecture target: code and data live in
+  # WebAssembly is a Harvard-architecture target: code and data live in
   # separate address spaces, function pointers are table indices and there are
   # no physical registers, segment offsets or dual code mappings.  All of
   # those capabilities are switched off for wasm32.
@@ -31,7 +31,7 @@ else ()
 endif ()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/generated.h.in"
                "${CMAKE_CURRENT_BINARY_DIR}/generated.h" @ONLY)
-# AIWN: fail early on a BSD target even if c/ is configured as a standalone
+# fail early on a BSD target even if c/ is configured as a standalone
 # subdirectory; the root CMakeLists emits the same error before any target is
 # created.  MIR is the only backend that uses MemGetWritePtr/MemGetExecPtr for
 # every JIT write and relocation patch.
@@ -54,7 +54,7 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/except.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ffi_gen.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/fs.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/direct_handoff.c" # AIWN: Stage 3 direct IR handoff
+  "${CMAKE_CURRENT_SOURCE_DIR}/direct_handoff.c" # Stage 3 direct IR handoff
   "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/lex.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/logo.c"
@@ -70,7 +70,7 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ulock.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
-# AIWN: the CL_* contract is consumed by both the MIR and Cranelift backends,
+# the CL_* contract is consumed by both the MIR and Cranelift backends,
 # so cl_bridge.c is not x86-only.
 list(APPEND C_SOURCES cl_bridge.c)
 
@@ -111,7 +111,7 @@ if (ARCH STREQUAL "x86_64")
   else ()
     list(APPEND COMP_OPTS -mno-shstk -fno-plt -mno-red-zone)
   endif ()
-# AIWN: -fno-ret-protector is a Clang-only flag (OpenBSD's base clang enables
+# -fno-ret-protector is a Clang-only flag (OpenBSD's base clang enables
 # the return-address protector by default).  GCC 11 from packages rejects it,
 # and GCC's stack protector is already disabled by -fno-stack-protector above.
 if (CMAKE_SYSTEM_NAME STREQUAL "OpenBSD" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
@@ -145,7 +145,7 @@ endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
-# AIWN: selectable code generator.  The cache option is declared in the root
+# selectable code generator.  The cache option is declared in the root
 # CMakeLists so the BSD restriction can be checked before any target exists;
 # this just validates the value and reports it.  MIR is the default; CRANELIFT
 # is supported on every platform except OpenBSD/NetBSD W^X.
@@ -155,12 +155,12 @@ endif ()
 message(STATUS "AIWN backend: ${AIWN_BACKEND_UPPER}")
 
 if (AIWN_BACKEND_UPPER STREQUAL "MIR")
-# AIWN: MIR backend.  MIR is a small C JIT library vendored under vendor/mir.
+# MIR backend.  MIR is a small C JIT library vendored under vendor/mir.
 # On wasm32 its generator is mir-gen-wasm.c (WebAssembly module emitter).
 # c/backend.c implements the CL_* contract used by c/cl_bridge.c; c/hash.cc is
 # a C++ wrapper over Abseil's flat_hash_map (FxHash + arena-owned keys).
 set(MIR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mir")
-# AIWN: vendored MIR is compiled as C++ (the C API stays extern "C").  Its
+# vendored MIR is compiled as C++ (the C API stays extern "C").  Its
 # VARR/HTAB containers are MIR's own compact macros again: the Absl-backed
 # experiment regressed bootstrap time by ~20% at commit e7e34b4.
 add_library(backend_c STATIC
@@ -187,7 +187,7 @@ target_compile_options(backend_c PRIVATE
   $<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>
   $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
 
-# AIWN: Abseil headers/link closure for the direct flat_hash containers used
+# Abseil headers/link closure for the direct flat_hash containers used
 # by the MIR egraph and opt-pass tables (VARR/HTAB-native MIR stays compact).
 target_link_libraries(backend_c PUBLIC absl::inlined_vector absl::raw_hash_set)
 add_library(backend_cxx STATIC "${CMAKE_CURRENT_SOURCE_DIR}/hash.cc")
@@ -201,7 +201,7 @@ target_compile_options(backend_cxx PRIVATE -fno-exceptions -fno-rtti)
 # interface carries the few .cc-bearing libraries actually needed.
 target_link_libraries(backend_cxx PUBLIC absl::raw_hash_set absl::inlined_vector)
 
-# AIWN: vendored mimalloc v3.7.1.  Build the single-file static library and put
+# vendored mimalloc v3.7.1.  Build the single-file static library and put
 # its object straight into the executable so mimalloc's malloc/calloc/realloc/
 # free definitions interpose our own C/C++ code *and* dynamically linked
 # libraries.  This is a process-wide drop-in override for generic libc malloc
@@ -211,12 +211,12 @@ target_link_libraries(backend_cxx PUBLIC absl::raw_hash_set absl::inlined_vector
 set(MIMALLOC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mimalloc")
 add_library(mimalloc_override OBJECT "${MIMALLOC_DIR}/src/static.c")
 target_include_directories(mimalloc_override PRIVATE "${MIMALLOC_DIR}/include")
-# AIWN: the project overrides CMAKE_C_FLAGS_RELEASE with bare -O3 (no
+# the project overrides CMAKE_C_FLAGS_RELEASE with bare -O3 (no
 # -DNDEBUG), so mimalloc's decl.h would default to MI_DEBUG=2 -- assertions,
 # encoded free lists, padding and guarded pages cost ~30% of bootstrap time.
 # Force the release allocator explicitly.
 target_compile_definitions(mimalloc_override PRIVATE MI_STATIC_LIB MI_MALLOC_OVERRIDE=1 MI_DEBUG=0)
-# AIWN: GCC 11 from OpenBSD packages emits an undefined `__builtin_thread_pointer`
+# GCC 11 from OpenBSD packages emits an undefined `__builtin_thread_pointer`
 # symbol for x86_64 (base clang does not).  mimalloc auto-enables that builtin
 # for GCC >= 11; disable it so the FS:0 TLS-slot fallback is used instead.
 if (AIWN_OS_BSD_WX AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
@@ -228,12 +228,12 @@ set_target_properties(mimalloc_override PROPERTIES
 target_compile_options(mimalloc_override PRIVATE -fno-exceptions -Wno-unused-parameter)
 # $<TARGET_OBJECTS> forces the object into the link even though no aiwnios
 # source references an mi_* symbol directly -- required for ELF interposition.
-# AIWN: on NetBSD, libc's pthread_atfork()/arc4random_buf() initialization
+# on NetBSD, libc's pthread_atfork()/arc4random_buf() initialization
 # calls malloc before the C runtime is ready; mimalloc's interposer recurses
 # into itself and faults.  No in-tree code needs mimalloc, so skip the global
 # override on W^X BSD targets and use the system allocator there.
 option(AIWN_NO_MIMALLOC "Do not interpose mimalloc over malloc (debug/ASan builds)" OFF)
-# AIWN: on WASM, Emscripten internals allocate through emscripten_builtin_*
+# on WASM, Emscripten internals allocate through emscripten_builtin_*
 # (dlmalloc) while an interposed malloc/free would route to mimalloc; freeing a
 # dlmalloc chunk through mimalloc (or vice versa) corrupts the heap.  Use the
 # platform allocator there.
@@ -255,7 +255,7 @@ if (WIN32)
 endif ()
 
 else ()
-# AIWN: Cranelift backend (native x86_64/arm64/riscv64, native WASM HCRT emitter,
+# Cranelift backend (native x86_64/arm64/riscv64, native WASM HCRT emitter,
 # or wasm64 Emscripten in-browser JIT).
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 set(CRANELIFT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../cranelift_backend")
@@ -293,7 +293,7 @@ if (AIWN_WASM)
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1"
     "CARGO_PROFILE_RELEASE_OPT_LEVEL=s")
 elseif (ARCH STREQUAL "arm64" OR (ARCH STREQUAL "riscv64" AND CMAKE_CROSSCOMPILING))
-  # AIWN: this nightly's rustc SIGSEGVs on the host-targeted `-C
+  # this nightly's rustc SIGSEGVs on the host-targeted `-C
   # target-cpu=native` / fat-LTO / incremental combination when cross-building
   # the aarch64 staticlib (see cranelift_backend/.cargo/config.toml).  Disable
   # those for the cross target only; native builds keep the original profile.

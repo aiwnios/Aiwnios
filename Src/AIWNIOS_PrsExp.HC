@@ -500,7 +500,7 @@ U0 AiwnAddrImportFinish(CCmpCtrl *cc,CIRNode *n) {
 #endif
     addr=fn->exe_addr;
   } else if(h->type&HTT_EXPORT_SYS_SYM) {
-    //AIWN: a resolved image export already holds its final address (a WASM
+    //a resolved image export already holds its final address (a WASM
     //table index in RUN mode).  Ordinary identifier expressions use it
     //directly; string statements must do the same.  A named reloc slot here
     //would be an import created after image load, which nothing resolves.
@@ -785,7 +785,7 @@ mul2:
   }
   if(!rpn->ic_class)
     AssignRawTypeToNode(cc,rpn);
-  //AIWN: emit the C backend's post-inc/dec opcode directly.  The parser
+  //emit the C backend's post-inc/dec opcode directly.  The parser
   //still uses IC__PP/IC__MM (with their IS_1_ARG table entries) above, so
   //rewrite only after all table-driven handling of this node is complete.
   //IC_PP_/IC_MM_ already equal HC_C_PRE_INC/HC_C_PRE_DEC.
@@ -793,7 +793,7 @@ mul2:
     rpn->type=HC_C_POST_INC;
   else if(rpn->type==IC__MM)
     rpn->type=HC_C_POST_DEC;
-  //AIWN: IC_HOLYC_TYPECAST already equals C's IC_ITYPECAST (68).  Only its
+  //IC_HOLYC_TYPECAST already equals C's IC_ITYPECAST (68).  Only its
   //payload needs the C shape: fold a redundant cast into its operand or
   //clear the parser-only fields.
   if(rpn->type==IC_ADDR_IMPORT)
@@ -1572,7 +1572,7 @@ use_intern:
 	    rpn->ic_data=0;
 //next is the old dummy function,not needed as we are using an intermendiate
 	    RPNDel(cc,next);
-	    //AIWN: the IC_I64(__Fs/__Gs) offset operand is emitted by
+	    //the IC_I64(__Fs/__Gs) offset operand is emitted by
 	    //AiwniosCompile, after the I64->F64 immediate pass.  Creating it
 	    //here would let that pass rewrite a segment offset (which must
 	    //always stay an integer) into an F64 literal when the segment
@@ -1876,7 +1876,7 @@ ins_label:
 		        CodeMiscHashNew(cc,cc->hash_entry),
 		        cc->hash_entry,
 		        );
-		      // AIWN: C imports are relocated through CL_FinalizeRelocEx;
+		      // C imports are relocated through CL_FinalizeRelocEx;
 		      // only AOT-local symbols can use a short E8-style reference,
 		      // and CodeMiscHashNew() already tags those.  Marking an import
 		      // CMF_SHORT_ADDR left ->addr pointing at the relocation slot,

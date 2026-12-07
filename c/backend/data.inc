@@ -47,7 +47,7 @@ static int find_data(Be *b, DataKind kind, CCodeMisc *m) {
 static size_t align_up(size_t v, size_t a) {
   return (v + a - 1) & ~(a - 1);
 }
-// AIWN: address of a data item inside the blob.  Emits `lea r, [rip+disp32]`
+// address of a data item inside the blob.  Emits `lea r, [rip+disp32]`
 // (MIR_AIWN_BLOB_REF) with a token recorded for the finalization pass; the
 // same encoding serves JIT and AOT because both site and target live in the
 // blob (the Rust oracle's colocated/RIP-relative data model).
@@ -71,7 +71,7 @@ static MIR_reg_t data_addr(Be *b, int idx, int64_t extra) {
 aiwn_fail:
   return 0;
 }
-// AIWN: oracle helper_call (lib.rs:601-623) loads a helper's address from a
+// oracle helper_call (lib.rs:601-623) loads a helper's address from a
 // named reloc slot in AOT (so the module loader can patch it) and embeds the
 // host pointer as an iconst only in JIT.  Using a raw movabs in AOT baked a
 // bootstrap-time JIT thunk address into HCRT2.BIN, which later faulted.
@@ -98,7 +98,7 @@ static MIR_reg_t helper_addr(Be *b, CCmpCtrl *cc, const char *name,
 aiwn_fail:
   return 0;
 }
-// AIWN: copy the HolyC assembler's relocation array into backend-owned memory.
+// copy the HolyC assembler's relocation array into backend-owned memory.
 static int collect_asm_relocs(const CLFlatNode *nd, AsmReloc **out) {
   void *ptr = nd->misc4;
   int n = CL_AsmRelocCount(ptr);
@@ -145,13 +145,13 @@ static void asm_write_patch(unsigned char *site, int width, int64_t value) {
   for (int i = 0; i < width; i++)
     site[i] = (unsigned char)(u >> (8 * i));
 }
-// AIWN: resolve a blob relocation exactly like the oracle's AOT/JIT finalizer
+// resolve a blob relocation exactly like the oracle's AOT/JIT finalizer
 // (lib.rs:3245-3323).  `site` is the absolute patch address, `base` the code
 // blob base, `blob_base` the data blob base.
 static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
                               int64_t base, int64_t blob_base) {
   if (r->kind == AIWN_ASM_RELOC_EXPORT) {
-    // AIWN: label definitions have width 0 and no patch site.
+    // label definitions have width 0 and no patch site.
     if (!b->is_aot)
       CL_AsmAddExport(r->name, (uint64_t)(blob_base + r->addend),
                       (r->flags & AIWN_ASM_RELOC_F_EXPORT) != 0);
@@ -168,7 +168,7 @@ static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
     int64_t iet = r->kind == AIWN_ASM_RELOC_REL ? AIWN_IET_REL_I32
                   : w == 4                      ? AIWN_IET_ASM_IMM32
                                                 : AIWN_IET_ASM_IMM64;
-    // AIWN: HolyC computes `rip = site - machine_code`, and machine_code is
+    // HolyC computes `rip = site - machine_code`, and machine_code is
     // the EXEC pointer, so publish the EXEC alias of the patch site.  The
     // zeroing above was made through `site` (the RW alias).
     CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), r->name, r->addend, iet, w);
@@ -198,7 +198,7 @@ static void asm_resolve_reloc(Be *b, const AsmReloc *r, unsigned char *site,
 aiwn_fail:
   return;
 }
-// AIWN: encode the same inline-asm header the oracle's x64 emitter understands
+// encode the same inline-asm header the oracle's x64 emitter understands
 // (RawAsmBytes); MIR's emitter strips it and reports the patch sites.
 static unsigned char *asm_encode_inline(const AsmReloc *relocs, int n,
                                         const unsigned char *body, size_t len,

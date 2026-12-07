@@ -225,7 +225,7 @@ typedef struct CCmpCtrl {
   // I will use the ldxsr/stxr instructions in a loop
   int64_t aarch64_atomic_loop_start;
   CIRNode *cur_rpn;
-  // AIWN: TempleOS "last expression leaves its value in RAX" rule.  The
+  // TempleOS "last expression leaves its value in RAX" rule.  The
   // function-body parser records its last top-level expression here; PrsDecl
   // adds an implicit IC_RET for it when the body has no explicit return.
   CIRNode *fun_last_exp;

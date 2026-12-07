@@ -39,7 +39,7 @@ static int aot_deref_cnt;
 #define IET_REL_I64     10
 #define IET_IMM_I64     11
 #define IET_REL_RISCV   12
-/* AIWN: AArch64 short call.  The patch word is `BL imm26`, so the linker must
+/* AArch64 short call.  The patch word is `BL imm26`, so the linker must
    rewrite bits 25:0 with (target - site) >> 2, not add a 32-bit displacement
    as IET_REL_I32 does for x86 E8 rel32.  Emitted by
    Src/AIWNIOS_CodeGen.HC:AddShortReloc under TARGET_AARCH64. */
@@ -65,7 +65,7 @@ static int64_t Is12Bit(int64_t i) {
   return i >= -(1 << 11) && i <= (1 << 11) - 1;
 }
 
-/* AIWN: patch an AArch64 `B`/`BL imm26` instruction in place.  Keep the
+/* patch an AArch64 `B`/`BL imm26` instruction in place.  Keep the
    original opcode bits (distinguishing B from BL) and rewrite only the
    signed 26-bit word displacement. */
 static void PatchAArch64Branch(char *site, int64_t target) {
@@ -226,7 +226,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags) {
          */
         int64_t idx = (char *)i - (char *)ptr2;
         int64_t low12 = idx - (idx & ~((1 << 12) - 1));
-        // AIWN: patch through the RW alias; the module may live in a W^X
+        // patch through the RW alias; the module may live in a W^X
         // dual mapping on OpenBSD/NetBSD.
         char *rw = MemGetWritePtr(ptr2);
         int32_t hi, lo;

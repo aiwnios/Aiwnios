@@ -1,4 +1,4 @@
-/* AIWN: Linux-host stand-ins for OpenBSD's W^X allocator syscalls, used only
+/* Linux-host stand-ins for OpenBSD's W^X allocator syscalls, used only
    by tests/bsd_emu_runtime.sh to run the suite with AIWN_OS=OPENBSD. */
 #define _GNU_SOURCE
 #include <fcntl.h>

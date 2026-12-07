@@ -35,7 +35,7 @@
 #    include <unistd.h>
 #    ifdef __OpenBSD__
 #      include <machine/reg.h>
-/* AIWN: on OpenBSD the sigaction context argument is a struct sigcontext
+/* on OpenBSD the sigaction context argument is a struct sigcontext
    (ucontext_t is an alias for it), not the glibc ucontext_t. */
 #      include <machine/signal.h>
 #    else
@@ -572,7 +572,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   }
   CHashExport *exp;
   void *fp;
-  /* AIWN: OpenBSD's sigaction context is a `struct sigcontext *`: the same
+  /* OpenBSD's sigaction context is a `struct sigcontext *`: the same
      register array the debugger/sigreturn path consumes.  Leaving it
      uninitialized made the HolyC handler restore a bogus RIP and fault again
      inside sigreturn. */
@@ -710,7 +710,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   mcontext_t *ctx = &_ctx->uc_mcontext;
 #      endif
   CHashExport *exp;
-  // AIWN: bounded Linux aarch64 fault trace for port debugging.
+  // bounded Linux aarch64 fault trace for port debugging.
 #      if defined(__linux__)
   if (getenv("AIWN_A64_FAULT")) {
     uint32_t word = 0;

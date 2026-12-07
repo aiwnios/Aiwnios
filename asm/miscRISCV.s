@@ -45,7 +45,7 @@ LBtc:
   jalr zero,ra
 
 Misc_Caller:
-  # AIWN: frames are laid out by MIR: [fp] = previous fp, [fp+8] = return
+  # frames are laid out by MIR: [fp] = previous fp, [fp+8] = return
   # address (the same shape as AArch64 x29).  Stock's RISC-V backend used
   # [fp-16]/[fp-8]; walking that layout here dereferenced -9 and faulted.
   addi sp,sp,-16

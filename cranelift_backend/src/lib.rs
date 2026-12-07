@@ -14,7 +14,7 @@
 
 // The C symbol table: one hashbrown map per task (see hash.rs).
 mod hash;
-// AIWN: HolyC inlining heuristic on top of Cranelift's inlining library.
+// HolyC inlining heuristic on top of Cranelift's inlining library.
 mod inline;
 
 #[cfg(all(not(test), not(miri), not(target_family = "wasm")))]
@@ -86,7 +86,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 const PINNED_R15_ID: i64 = -1001;
-// AIWN: architecture-dependent ABI and reg-var rules live in arch.rs, the
+// architecture-dependent ABI and reg-var rules live in arch.rs, the
 // Rust mirror of c/aiwn_arch.h.  Raw physical register ids in IC_IREG nodes
 // are direct hardware references and must never be pinned.
 #[cfg(target_arch = "x86_64")]
@@ -244,7 +244,7 @@ unsafe extern "C" {
     fn CL_FunMemberSlot(cc: *mut CCmpCtrl, i: i64, out: *mut i64) -> i32;
     fn CL_FunMemberRaw(cc: *mut CCmpCtrl, i: i64) -> i32;
     fn CL_CurFuncName(cc: *mut CCmpCtrl) -> *const c_char;
-    // AIWN: stable enclosing-function name of an AOT statement compile (set
+    // stable enclosing-function name of an AOT statement compile (set
     // through CL_AotSetFunName), or NULL for non-function AOT compiles.
     fn CL_AotFunName(cc: *mut CCmpCtrl) -> *const c_char;
     fn CL_ProArgIndex(cc: *mut CCmpCtrl, i: i64) -> u32;
@@ -276,7 +276,7 @@ unsafe extern "C" {
     fn CL_RelocName(m: *mut CCodeMisc) -> *const c_char;
     fn CL_FunArityByName(name: *const c_char) -> i32;
     fn CL_FunVargsByName(name: *const c_char) -> i32;
-    // AIWN: declared signature by stable symbol name.  F64 parameters and
+    // declared signature by stable symbol name.  F64 parameters and
     // results must be typed as F64 so Cranelift puts them in XMM registers;
     // the HolyC IR itself only carries I64 bit patterns.
     fn CL_FunArgRawByName(name: *const c_char, i: i64) -> i32;
@@ -532,7 +532,7 @@ fn env_verify() -> bool {
     *VERIFY_CACHE.get_or_init(|| std::env::var_os("AIWN_VERIFY_CODE").is_some_and(|v| v != "0"))
 }
 
-// AIWN: the declared signature of a HolyC function, keyed by its stable symbol
+// the declared signature of a HolyC function, keyed by its stable symbol
 // name.  Both frontends lower calls with plain I64 bit patterns; only the
 // declaration says which of those bits are really F64.  Typing them as F64 in
 // the Cranelift signature is what makes the host ABI put them in XMM registers
@@ -552,7 +552,7 @@ fn declared_sig(name: &[u8]) -> Vec<i32> {
     }
 }
 
-// AIWN: the self-hosted frontend compiles with no `cur_fun` and no stable
+// the self-hosted frontend compiles with no `cur_fun` and no stable
 // symbol name on either the function or its call sites.  Recover the same
 // types from the IR: the prologue destinations carry each parameter's declared
 // raw type, and a stack walk over the execution-order snapshot finds the raw
@@ -586,7 +586,7 @@ fn fun_is_vargs(name: &[u8]) -> bool {
     unsafe { CL_FunVargsByName(cname.as_ptr()) != 0 }
 }
 
-// AIWN: see CL_FunCImportKindByName in c/cl_bridge.c.
+// see CL_FunCImportKindByName in c/cl_bridge.c.
 fn fun_cimport_kind(name: &[u8]) -> i32 {
     let Ok(cname) = std::ffi::CString::new(name) else {
         return 0;
@@ -594,7 +594,7 @@ fn fun_cimport_kind(name: &[u8]) -> i32 {
     unsafe { CL_FunCImportKindByName(cname.as_ptr()) }
 }
 
-// AIWN: the target ABI is a COMPILE-TIME choice (arch.rs), never a runtime
+// the target ABI is a COMPILE-TIME choice (arch.rs), never a runtime
 // branch.  AArch64 is AAPCS64: x0-x7 integer, v0-v7 FP/HFA, x0/v0 results,
 // with x28 reserved for HolyC's __fsgs[2] TLS pair.  Win64/SysV keep their
 // existing dual I64+F64 result signature.
@@ -745,7 +745,7 @@ struct Backend {
     // above remain the fallback for address-taken locals.
     ireg_vars: HashMap<i64, Variable>,
     freg_vars: HashMap<i64, Variable>,
-    // AIWN: F64 `FRAME(off)` slots held as SSA F64 values (XMM registers).
+    // F64 `FRAME(off)` slots held as SSA F64 values (XMM registers).
     f64_frame_vars: HashMap<i64, Variable>,
     // Slots whose address escaped to memory (`&x`, inline asm, debug): writes
     // are mirrored to the frame slot so a pointer sees the current value.
@@ -779,7 +779,7 @@ struct Backend {
     // One name per distinct known address, so repeated calls to the same
     // target don't allocate a fresh formatted String and map entry each time.
     call_names: HashMap<usize, String>,
-    // AIWN: per-site serial for call names that carry a stable HolyC symbol
+    // per-site serial for call names that carry a stable HolyC symbol
     // key.  The serial is only a CLIF/relocation key; the inliner uses the
     // hex-encoded symbol suffix, never a recycled code address.
     inline_call_seq: u64,
@@ -804,7 +804,7 @@ struct Backend {
     // we build -- generated functions, helper calls, C imports -- uses it so
     // generated code agrees with the C compiler on where arguments live.
     call_conv: CallConv,
-    // AIWN: every generated function publishes its I64 result bits in XMM0
+    // every generated function publishes its I64 result bits in XMM0
     // as well as RAX.  The self-hosted compiler often drops the declared
     // return class from the IR, so an IR-only test would miss real F64
     // results; the extra result is harmless for I64 callers.
@@ -812,7 +812,7 @@ struct Backend {
     // Declared parameter types, cached per compile: every call site of the
     // same callee needs the same argument types.
     declared: HashMap<Vec<u8>, Vec<i32>>,
-    // AIWN: remember the original F64 value for each I64 bit pattern made by
+    // remember the original F64 value for each I64 bit pattern made by
     // `from_f64` so `to_f64`/`as_f64` can reuse it instead of emitting a pair
     // of `vmovq` instructions just to reinterpret the same bits.
     f64_of_bits: HashMap<Value, Value>,
@@ -898,7 +898,7 @@ impl Backend {
         if let Some(_slot) = v.pinned {
             return b.ins().get_pinned_reg(types::I64);
         }
-        // AIWN: read an F64 frame local from its SSA/XMM value, not from the
+        // read an F64 frame local from its SSA/XMM value, not from the
         // frame slot (an escaped slot must be read back from memory).  Keep
         // this independent of `v.raw`: `x(I64)` is a bit-reinterpreting cast
         // of storage and must see the same bits held in XMM.
@@ -1037,7 +1037,7 @@ impl Backend {
         raw: i32,
         bits: Value,
     ) -> Result<(), String> {
-        // AIWN: F64 frame locals live in XMM SSA variables; only an escaped
+        // F64 frame locals live in XMM SSA variables; only an escaped
         // slot is mirrored into memory.  This keeps `x op= y` and `x++` off
         // the GPR<->XMM round trip too.
         if Backend::is_f64(raw) {
@@ -1047,7 +1047,7 @@ impl Backend {
                 return Ok(());
             }
         } else if let Some(off) = v.frame_off {
-            // AIWN: a non-F64 store through a cast of an F64 local needs the
+            // a non-F64 store through a cast of an F64 local needs the
             // real frame slot; publish the SSA value there before storing.
             if self.f64_frame_vars.contains_key(&off) {
                 self.f64_frame_escape(b, off);
@@ -1084,7 +1084,7 @@ impl Backend {
         }
     }
 
-    // AIWN: declared parameter types cache (see `declared_sig`).  A compile
+    // declared parameter types cache (see `declared_sig`).  A compile
     // may contain dozens of calls to the same symbol; look it up once.
     fn declared(&mut self, name: &[u8]) -> Vec<i32> {
         if let Some(v) = self.declared.get(name) {
@@ -1095,7 +1095,7 @@ impl Backend {
         v
     }
 
-    // AIWN: HolyC returns an F64 as an I64 bit pattern in RAX, but host-ABI
+    // HolyC returns an F64 as an I64 bit pattern in RAX, but host-ABI
     // callers read F64 results from XMM0.  Publish both: the function's
     // signature has I64 as its first result (RAX) and, for declared F64
     // functions, F64 as its second result (XMM0).
@@ -1109,7 +1109,7 @@ impl Backend {
         }
     }
 
-    // AIWN: SysV requires AL = the number of vector registers used for a
+    // SysV requires AL = the number of vector registers used for a
     // variadic call; HolyC additionally carries its argument count in AH.
     // Emit `mov eax, imm32` right before the call so AX holds both bytes.
     // Cranelift has no variadic signature, so this is the minimal explicit
@@ -1130,7 +1130,7 @@ impl Backend {
                 .dfg
                 .constants
                 .insert(cranelift_codegen::ir::ConstantData::from(bytes.as_slice()));
-            // AIWN: the blob is a plain `mov eax,imm32`.  Mark RAX as clobbered so
+            // the blob is a plain `mov eax,imm32`.  Mark RAX as clobbered so
             // Cranelift cannot keep a live value there across it: otherwise it
             // may copy the AX payload into an argument register after the blob
             // (e.g. `dc` of GrPrint3 becomes 0x100 and faults in the WM).
@@ -1162,7 +1162,7 @@ impl Backend {
         b.ins().isub(self.frame_base, imm)
     }
 
-    // AIWN: F64 frame slots live in SSA/XMM registers.  `store_to` mirrors
+    // F64 frame slots live in SSA/XMM registers.  `store_to` mirrors
     // the value into the frame slot only once its address has escaped, so a
     // pointer or an inline-asm blob sees current bits and no ordinary F64
     // local pays a store/load round trip through a GPR.
@@ -1185,7 +1185,7 @@ impl Backend {
         Some(self.f64_to_bits(b, f))
     }
 
-    // AIWN: `&some_struct` exposes the whole object, not just the frame slot
+    // `&some_struct` exposes the whole object, not just the frame slot
     // named by the ADDR_OF operand.  Escape every F64 slot in the function so
     // a callee (or inline asm) writing through that pointer is observed.
     fn f64_frame_escape_all(&mut self, b: &mut FunctionBuilder) {
@@ -1274,7 +1274,7 @@ impl Backend {
         sig: cranelift_codegen::ir::SigRef,
         stable_key: &str,
     ) -> Option<Value> {
-        // AIWN: when the callee has a stable HolyC symbol name, put it in the
+        // when the callee has a stable HolyC symbol name, put it in the
         // CLIF call name (hex-encoded: ExternalName::testcase is ASCII-only).
         // That name, not the AOT short-ref token, is the inliner's identity.
         // The short-ref symbol must still be registered per name below so the
@@ -1312,7 +1312,7 @@ impl Backend {
     }
 
     fn bits_to_f64(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
-        // AIWN: if these bits were produced by `f64_to_bits`, the F64 SSA value
+        // if these bits were produced by `f64_to_bits`, the F64 SSA value
         // is already available -- reuse it instead of reinterpreting via GPR.
         if let Some(&f) = self.f64_of_bits.get(&v) {
             return f;
@@ -1333,7 +1333,7 @@ impl Backend {
     }
     fn f64_to_bits(&mut self, b: &mut FunctionBuilder, v: Value) -> Value {
         let bits = b.ins().bitcast(types::I64, MemFlagsData::new(), v);
-        // AIWN: remember the reverse mapping so a later `bits_to_f64` reuses `v`
+        // remember the reverse mapping so a later `bits_to_f64` reuses `v`
         // and no GPR<->XMM `vmovq` round trip is emitted for a pure reinterp.
         self.f64_of_bits.insert(bits, v);
         bits
@@ -1480,7 +1480,7 @@ impl Backend {
         }
 
         if cfg!(target_arch = "aarch64") || self.is_wasm_aot {
-            // AIWN: byte-index semantics and I8 atomics (ldaxrb/stlxrb / wasm rmw8).
+            // byte-index semantics and I8 atomics (ldaxrb/stlxrb / wasm rmw8).
             let flags = MemFlagsData::new();
             let three = b.ins().iconst(types::I64, 3);
             let seven = b.ins().iconst(types::I64, 7);
@@ -1596,7 +1596,7 @@ impl Backend {
         self.build_sig_ex(b, n, f64_args, ret_f64, false)
     }
 
-    // AIWN: `dual_ret` builds a HolyC function's own convention: the I64 bit
+    // `dual_ret` builds a HolyC function's own convention: the I64 bit
     // pattern is the first result (RAX) and, when `ret_f64`, an F64 second
     // result carries the same bits in XMM0.  Host-ABI calls (C imports and
     // helpers) keep a single F64/I64 result instead.
@@ -1874,7 +1874,7 @@ impl Backend {
         stable_key: &str,
     ) -> Option<Value> {
         if addr as u64 >= 0x8000_0000 {
-            // AIWN: Cranelift's inliner only visits direct `call`
+            // Cranelift's inliner only visits direct `call`
             // instructions; a host address (C import / helper thunk) stays an
             // indirect call and therefore a call.  Such callees have no
             // HolyC CLIF body to inline anyway.
@@ -1889,7 +1889,7 @@ impl Backend {
             }
             self.call_names[&addr].clone()
         } else {
-            // AIWN: a fresh per-site CLIF name carrying the stable symbol; the
+            // a fresh per-site CLIF name carrying the stable symbol; the
             // serial is a relocation key only, never used to identify a
             // callee.  Anonymous address-derived names stay for calls whose
             // HolyC symbol is not present in the IR.
@@ -2140,7 +2140,7 @@ unsafe fn compile_impl(
         return Err("IR view empty".into());
     }
     let flat = Ir::from_arr(&flat_arr);
-    // AIWN: statement/expression compiles have no `cur_fun` and no AOT
+    // statement/expression compiles have no `cur_fun` and no AOT
     // function name.  Give their debug lines a stable `__stmt_<line>` label;
     // this is display-only and never enters the inliner or the generated code.
     let mut stmt_line = 0i64;
@@ -2293,7 +2293,7 @@ unsafe fn compile_impl(
     let ctx = &mut state.ctx;
     ctx.clear();
     let fbctx = &mut state.fbctx;
-    // AIWN: keep F64 frame locals/parameters in XMM registers.  The HolyC IR
+    // keep F64 frame locals/parameters in XMM registers.  The HolyC IR
     // addresses every scalar local as `FRAME(off)`; a bitcast to i64 followed
     // by a store/load and a bitcast back used to force a GPR<->XMM `movq`
     // round trip.  Map each purely-F64 frame slot to an SSA F64 Variable
@@ -2319,7 +2319,7 @@ unsafe fn compile_impl(
         f64_frame_offsets.sort_unstable();
     }
 
-    // AIWN: type the function by its *declared* signature, not by the uniform
+    // type the function by its *declared* signature, not by the uniform
     // I64 HolyC IR.  F64 parameters live in XMM registers under the host ABI;
     // an F64 result is returned in XMM0 in addition to the I64 bits in RAX.
     let fun_name = cstr(CL_CurFuncName(cc));
@@ -2339,7 +2339,7 @@ unsafe fn compile_impl(
             }
         }
     }
-    // AIWN: publish the I64 result bits in XMM0 for EVERY generated function
+    // publish the I64 result bits in XMM0 for EVERY generated function
     // (see `Backend::ret_f64`).  The second result is harmless for I64 callers.
     let ret_f64 = true;
     let mut sig = Signature::new(call_conv);
@@ -2490,7 +2490,7 @@ unsafe fn compile_impl(
         arg_raw_addr: HashMap::new(),
     };
 
-    // AIWN: declare every F64 frame slot at the entry block so `use_var` is
+    // declare every F64 frame slot at the entry block so `use_var` is
     // dominated in loops and on every branch.  Cranelift's regalloc keeps
     // these in XMM registers; the frame slot is only used if the address
     // escapes (see IC_ADDR_OF / inline-asm frame relocs).
@@ -2556,7 +2556,7 @@ unsafe fn compile_impl(
                 _ => return Err(format!("bad member slot kind {} for arg {}", kind, i)),
             };
             let mut p = params[i as usize];
-            // AIWN: an F64 parameter arrives in an XMM register.  Keep it in
+            // an F64 parameter arrives in an XMM register.  Keep it in
             // the SSA F64 variable for its frame slot instead of bitcasting
             // to I64 and storing it to memory (a GPR round trip).
             let pf = if b.func.dfg.value_type(p) == types::F64 {
@@ -2623,7 +2623,7 @@ unsafe fn compile_impl(
             if let Some(f) = pf {
                 p = be.f64_to_bits(&mut b, f);
             }
-            // AIWN: keep an F64 parameter in its frame slot's SSA variable.
+            // keep an F64 parameter in its frame slot's SSA variable.
             let ssa = if dt == IC_BASE_PTR {
                 be.f64_frame_vars.get(&(dn.integer as i64)).copied()
             } else {
@@ -2935,7 +2935,7 @@ unsafe fn compile_impl(
                 }
             }
             IC_F64 => {
-                // AIWN: materialise F64 literals in XMM directly.  The I64
+                // materialise F64 literals in XMM directly.  The I64
                 // alias is kept for HolyC bit-reinterpretation casts, but
                 // `to_f64` reuses this F64 value instead of a vmovq round trip.
                 let f = b.ins().f64const(f64::from_bits(nd.integer));
@@ -3161,7 +3161,7 @@ unsafe fn compile_impl(
             }
             IC_ADDR_OF => {
                 let src = stack.pop().ok_or("addr_of underflow")?;
-                // AIWN: exposing the address of a local forces its F64 frame
+                // exposing the address of a local forces its F64 frame
                 // slots back into memory; later stores mirror both copies.
                 // A struct's fields have different offsets from `&struct`, so
                 // escape the whole function's F64 frame state conservatively.
@@ -3257,7 +3257,7 @@ unsafe fn compile_impl(
                                 }
                             }
                             if ty != IC_EQ {
-                                // AIWN: an F64 frame local is read from its XMM
+                                // an F64 frame local is read from its XMM
                                 // SSA variable; only escaped slots read memory.
                                 let old = if Backend::is_f64(lhs_raw) && lhs.frame_off.is_some() {
                                     be.ensure_bits(&mut b, &mut lhs)
@@ -3267,7 +3267,7 @@ unsafe fn compile_impl(
                                 rbits =
                                     be.compound_rhs(&mut b, ty, old, lhs_raw, rbits, right.raw)?;
                             }
-                            // AIWN: keep the SSA/XMM value current; mirror to the
+                            // keep the SSA/XMM value current; mirror to the
                             // frame slot only when the address escaped.
                             let ssa = if Backend::is_f64(lhs_raw) {
                                 lhs.frame_off
@@ -3364,7 +3364,7 @@ unsafe fn compile_impl(
                     stack.push(Val::rvalue(retval, raw, node));
                     continue;
                 }
-                // AIWN: F64 frame locals use their SSA/XMM value; escaped
+                // F64 frame locals use their SSA/XMM value; escaped
                 // slots are read/written through memory by ensure_bits /
                 // store_lvalue.  Never round-trip a normal F64 local via GPR.
                 let old = if Backend::is_f64(raw) {
@@ -3643,7 +3643,7 @@ unsafe fn compile_impl(
                         // an lvalue, keep its address so casts of storage can
                         // still be assigned to.
                         if let Some(addr) = src.addr {
-                            // AIWN: preserve the F64 frame identity across a
+                            // preserve the F64 frame identity across a
                             // bit-reinterpreting cast so reads still come from
                             // the XMM SSA value (a write escapes it to memory).
                             let off = src.frame_off;
@@ -3735,7 +3735,7 @@ unsafe fn compile_impl(
                     bits_args.push(be.ensure_bits(&mut b, v));
                 }
 
-                // AIWN: the callee's stable HolyC symbol (raw CP437 bytes).
+                // the callee's stable HolyC symbol (raw CP437 bytes).
                 // It is the identity used by the inliner; the address-derived
                 // or short-ref CLIF name remains only a relocation key.
                 let mut callee_name: &[u8] = &[];
@@ -3921,7 +3921,7 @@ unsafe fn compile_impl(
                             .unwrap_or_else(|| b.ins().iconst(types::I64, 0))
                     }
                 } else {
-                    // AIWN: direct HolyC call.  F64 arguments go to XMM
+                    // direct HolyC call.  F64 arguments go to XMM
                     // registers ONLY (host ABI); every other argument keeps
                     // its i64 bit pattern in a GPR.  The result is the i64 bit
                     // pattern in RAX, with the same bits in XMM0 when the
@@ -4305,13 +4305,13 @@ unsafe fn compile_impl(
                 // Relocations are encoded in an AIWN header that the forked
                 // emitter registers with finalize_relocs(), so the disp32 is
                 // patched against the final code position with no wrapper.
-                // AIWN: an inline-asm FRAME reloc addresses a raw frame slot.
+                // an inline-asm FRAME reloc addresses a raw frame slot.
                 // Force any F64 SSA slot it names back into memory first.
                 for i in 0..nreloc {
                     let mut out = std::mem::zeroed::<AsmRelocOut>();
                     unsafe { CL_AsmRelocAt(reloc_ptr, i, &mut out) };
                     if out.kind == ASM_RELOC_FRAME {
-                        // AIWN: a raw frame reloc is an explicit memory
+                        // a raw frame reloc is an explicit memory
                         // constraint; treat the whole F64 frame state as
                         // escaped (a struct base can cover several slots).
                         be.f64_frame_escape_all(&mut b);
@@ -4432,7 +4432,7 @@ unsafe fn compile_impl(
     b.seal_all_blocks();
     b.finalize(isa.frontend_config());
 
-    // AIWN: run Cranelift's inlining library with the HolyC heuristic.  This
+    // run Cranelift's inlining library with the HolyC heuristic.  This
     // must happen after the FunctionBuilder has finalized the CFG and before
     // ctx.compile(), so the candidate bodies we register are already inlined
     // themselves (the CLIF analogue of MIR registering candidates after
@@ -4633,7 +4633,7 @@ unsafe fn compile_impl(
             return Some(cranelift_codegen::ResolvedReloc::Absolute(addr as u64));
         }
 
-        // AIWN: a call copied out of an inlined non-leaf body is not in this
+        // a call copied out of an inlined non-leaf body is not in this
         // compile's own maps.  Its CLIF name embeds the stable HolyC symbol,
         // so resolve that symbol *now* (never a frozen code address from the
         // callee's compile: code heaps recycle addresses on redefinition).

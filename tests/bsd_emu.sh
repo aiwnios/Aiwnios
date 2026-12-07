@@ -1,5 +1,5 @@
 #!/bin/bash
-# AIWN: host-emulation compile check for the BSD/amd64 runtime.
+# host-emulation compile check for the BSD/amd64 runtime.
 # No BSD cross toolchain is installed in this environment, so every C/C++
 # translation unit is compiled with -fsyntax-only under the target's predefined
 # OS macro, a small shim tree for the BSD-only libc bits, and the CMake-

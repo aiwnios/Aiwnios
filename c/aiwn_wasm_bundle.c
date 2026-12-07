@@ -1,4 +1,4 @@
-/* AIWN: remember the AOT bundle module bytes so the in-image debugger can
+/* remember the AOT bundle module bytes so the in-image debugger can
    disassemble HolyC functions (Src/UAsmWasm.HC).  The pointer is into the
    loaded image's linear memory and stays valid for the process lifetime. */
 #include "aiwn_wasm_bundle.h"

@@ -1552,7 +1552,7 @@ public class CAutoCompleteDictGlbls
 #define OPTF_ECHO		(1<<OPTf_ECHO)
 
 //See $LK,"ST_RAW_TYPES",A="MN:ST_RAW_TYPES"$
-// AIWN: ST_* are the legacy TempleOS numbers kept ONLY for DolDoc display
+// ST_* are the legacy TempleOS numbers kept ONLY for DolDoc display
 // tags (ST_RAW_TYPES) and similar UI strings.  CHashClass.raw_type, IR
 // node->raw and cmp.internal_types[] use the single C-contract RT_* space.
 #define ST_I0		2
@@ -1667,7 +1667,7 @@ extern class CCodeMisc;
 extern class CIRChunk; //per-compile chunk arena for CIRNode storage
 extern class CIRArray; //Flat, index-based IR (see AIWNIOS_PrsExp.HC); defined
                        //here because PrsLib.HC is compiled before AIWNIOS_PrsExp.HC.
-// AIWN: CIRNode is LAYOUT-COMPATIBLE with the C frontend's c/cir.h CIRNode.
+// CIRNode is LAYOUT-COMPATIBLE with the C frontend's c/cir.h CIRNode.
 // 88 bytes: int32 navigation/links at 0..52, an 8-byte aligned payload union at
 // 56, and misc2/misc3/misc4 at 64/72/80.  Anonymous unions keep the historical
 // HolyC field names on the same slots (type==op, ic_line==line, etc.) so the
@@ -1721,7 +1721,7 @@ class CIRNode {
     U8 *misc4;
   };
 };
-// AIWN: the first 40 bytes are the C c/cir.h CIRArray prefix; C may use a
+// the first 40 bytes are the C c/cir.h CIRArray prefix; C may use a
 // CIRArray* on a HolyC array's prefix without reading the extras.  The
 // `node` directory and arg-class side arrays are HolyC-only tail fields.
 class CIRArray {
@@ -1782,7 +1782,7 @@ class CPrsStk
 #define CMT_ASM_LABEL		9
 #define CMT_GOTO_LABEL		10
 
-#define CMF_POP_CMP		0x100 //AIWN: CMF_DEFINED is C contract 0x1
+#define CMF_POP_CMP		0x100 //CMF_DEFINED is C contract 0x1
 #define CMF_DEFINED		0x01 //C contract
 #define CMF_I8_JMP_TABLE	0x04
 #define CMF_U8_JMP_TABLE	0x08
@@ -2271,7 +2271,7 @@ class CLexHashTableContext
 #define CCF_CMD_LINE		0x001
 #define CCF_PMT			0x002
 #define CCf_PMT			1
-#define CCF_QUESTION_HELP	0x10000000000 //AIWN: moved (C CCF_AOT_COMPILE is 0x4)
+#define CCF_QUESTION_HELP	0x10000000000 //moved (C CCF_AOT_COMPILE is 0x4)
 #define CCF_DONT_FREE_BUF	0x008
 #define CCF_NO_DEFINES		0x010
 #define CCF_IN_IF		0x020
@@ -2352,13 +2352,13 @@ public class CCmpCtrl
 //Added by nroot,used for @@labels
   I64 asm_local_scope;
   CIRArray *ir; //Flat index-based IR node array,see AIWNIOS_PrsExp.HC
-  // AIWN: TempleOS rule - the value of the last expression statement in a
+  // TempleOS rule - the value of the last expression statement in a
   // function body is left in RAX, even for U0 functions.  stmt_lvl is the
   // PrsStmt nesting depth (2 == statement in a function-body brace);
   // fun_last_exp is the
   // newest IR node of the last top-level expression statement, or 0.
   I64 stmt_lvl,fun_last_exp;
-  // AIWN: the C code context is created here (not per AiwniosCompile) so
+  // the C code context is created here (not per AiwniosCompile) so
   // emission sites can create CCodeMisc nodes while parsing.  The statics
   // census and the relocation name are likewise assigned at emission time.
   U8 *aiwn_acc,*aiwn_stat_nam;
@@ -7016,7 +7016,7 @@ extern I64 sprite_elem_base_sizes[SPT_TYPES_NUM];
 #define IC_LOCK             0x6A
 #define IC_ICS_NUM		0xDD
 
-//AIWN: C-backend opcode numbers (c/aiwn_lexparser.h).  HolyC emits these
+//C-backend opcode numbers (c/aiwn_lexparser.h).  HolyC emits these
 //directly for nodes whose C contract differs from the historical IC_* number.
 #define HC_C_GOTO_IF        2
 #define HC_C_POST_INC       32
@@ -7065,7 +7065,7 @@ _intern IC_MAX_I64 I64 MaxI64(I64 a,I64 b);
 _intern IC_MIN_I64 I64 MinI64(I64 a,I64 b);
 #endif
 #ifdef TARGET_AARCH64
-//AIWN: bit intrinsics must be parsed via their opcode when used as a value
+//bit intrinsics must be parsed via their opcode when used as a value
 //(e.g. "%d",LBtc(arr,1)).  Without _intern declarations AArch64 saw only
 //the plain imports, so LBtc was treated as an operator.  The backend
 //lowers these opcodes on every target.
@@ -7079,7 +7079,7 @@ _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 #ifdef TARGET_RISCV
-//AIWN: the bit intrinsics are lowered directly as LL/SC opcodes in MIR and
+//the bit intrinsics are lowered directly as LL/SC opcodes in MIR and
 //Cranelift on every target.  Declare them here so the self-hosted compiler
 //parses Bt/Bts/Btc/Btr/LBts/LBtc/LBtr calls as IC_* nodes, not plain imports.
 _intern IC_BT Bool Bt(U8*,I64);
@@ -7097,7 +7097,7 @@ _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 #ifdef TARGET_WASM
-//AIWN: the bit intrinsics are lowered directly as qword bit ops in MIR on
+//the bit intrinsics are lowered directly as qword bit ops in MIR on
 //every target (emit_bitstring / MIR_AIWN_ATOMIC_BIT in the wasm generator).
 //Declare them here so the self-hosted compiler parses Bt/Bts/Btc/Btr/
 //LBts/LBtc/LBtr calls as IC_* nodes, not plain imports: on wasm an import
@@ -7109,7 +7109,7 @@ _intern IC_BTR Bool Btr(U8*,I64);
 _intern IC_LBTS Bool LBts(U8*,I64);
 _intern IC_LBTC Bool LBtc(U8*,I64);
 _intern IC_LBTR Bool LBtr(U8*,I64);
-//AIWN: without these _intern declarations MinI64()/MaxI64() compile as
+//without these _intern declarations MinI64()/MaxI64() compile as
 //ordinary calls to an image symbol whose WASM slot is unresolved (the
 //KMath.HC bodies are BOOTSTRAP-only), so they return 0.  That zeroed the
 //clipped text length in TextLenStr and blanked every DolDoc body.

@@ -1433,7 +1433,7 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
               CHeapCtrl *heap) {
   CIRNode *r;
 #if defined(__riscv)
-  // AIWN: nested asm parsing can pop the current CCodeCtrl without leaving a
+  // nested asm parsing can pop the current CCodeCtrl without leaving a
   // valid thread-local cctrl->code_ctrl.  The compile has its own context, so use it
   // when the TLS pointer is stale/NULL instead of dereferencing NULL below.
   if (!cctrl->code_ctrl && cctrl->code_ctrl)

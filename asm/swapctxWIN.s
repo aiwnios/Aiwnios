@@ -7,6 +7,8 @@
 # compatible):
 #   0 rip, 1 rsp, 2 rbp, 3 r11, 4 r12, 5 r13, 6 r14, 7 r15,
 #   8 rbx, 9..17 xmm6..xmm14, 19 xmm15, 20 r10, 21 rdi, 22 rsi
+# Callee-saved RBX must be saved in slot 8: Cranelift keeps live values in RBX
+# across AIWNIOS_SetJmp, so omitting it clobbers resumed frames after throw.
 #
 # Win64 passes the single context pointer in RCX (not on the stack as the old
 # pre-Cranelift backend assumed).  The saved RIP is the return address and the

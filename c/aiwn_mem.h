@@ -60,7 +60,7 @@ typedef struct CMemBlk {
   void *rx;
   void *rw;
   int64_t shm_pag;
-  // AIWN: the dual-map fields add 24 bytes to the C-only header.  Padding to
+  // the dual-map fields add 24 bytes to the C-only header.  Padding to
   // 72 keeps sizeof(CMemBlk)+sizeof(CMemUnused) a multiple of 16, so every
   // allocation (in particular a JIT code blob) is 16-byte aligned and
   // CL_Compile can return the allocation base to A_FREE.  Without this the
@@ -117,14 +117,14 @@ extern int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len);
 void *MemGetWritePtr(void *ptr);
 void *MemGetExecPtr(void *ptr);
 #if AIWN_OS_BSD_WX
-// AIWN: W^X-safe mapping for code that is not allocated from an Aiwnios code
+// W^X-safe mapping for code that is not allocated from an Aiwnios code
 // heap (MIR's thunks/wrappers).  Returns the exec alias; *rw receives the
 // writable alias.  AiwnUnmapCodePair() takes the exec alias.
 void *AiwnMapCodePair(size_t len, void **rw);
 void AiwnUnmapCodePair(void *exec, size_t len);
 #endif
 #if !AIWN_CAP_DUAL_CODE_MAP
-// AIWN: with no dual mapping (Linux/Win64/macOS/aarch64) the write and exec
+// with no dual mapping (Linux/Win64/macOS/aarch64) the write and exec
 // aliases are the same pointer; the helpers collapse to identity.
 #  define MemGetWritePtr(x) (x)
 #  define MemGetExecPtr(x)  (x)

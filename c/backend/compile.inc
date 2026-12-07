@@ -36,7 +36,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         if (k >= 0 && k <= AIWN_MAX_REG_VAR)
           r = (int)k;
       }
-      /* AIWN: R10/R11 are MIR's default scratch temps, but MIR relocates them
+      /* R10/R11 are MIR's default scratch temps, but MIR relocates them
          per function when a global func reg pins one (see mir-gen.c), so they
          can be used as physical reg vars like any other GPR.  x28 is the TLS
          pointer on aarch64 and is never a reg var (aiwn_regvar_valid). */
@@ -58,7 +58,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   for (uint32_t w = 1; w < (uint32_t)n; w++)
     if (arr.order[w])
       nodes[nnodes++] = (int)w;
-  if (aiwn_env_flatdump()) { // AIWN: temporary flat-chain debug
+  if (aiwn_env_flatdump()) { // temporary flat-chain debug
     fprintf(stderr, "FLAT[%s]:", CL_CurFuncName(cc));
     for (int i = 0; i < nnodes; i++) {
       const CLFlatNode *dn = FLAT_AT(nodes[i]);
@@ -72,7 +72,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
 
   // Fast path: a single IC_NOP returns 0.
   if (!AIWN_ARCH_WASM && !AIWN_WASM_HCRT_C && nnodes == 1 && FLAT_AT(nodes[0])->op == IC_NOP) {
-    // AIWN: x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.  This is one
+    // x86 `xor eax,eax; ret` vs AArch64 `mov w0,#0; ret`.  This is one
     // of the few places where the backend writes machine bytes directly, so
     // it needs the same arch switch as the MIR emitters.
 #if AIWN_CAP_RAW_NOP_AARCH64
@@ -112,7 +112,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   b.strings_on_heap = info.strings_on_heap != 0;
   b.frame_size = info.frame_size > 0 ? (int)info.frame_size : 0;
   b.statics_idx = SIZE_MAX;
-  // AIWN: an F64 result is returned in XMM0 (SysV) AND RAX (the i64 bit
+  // an F64 result is returned in XMM0 (SysV) AND RAX (the i64 bit
   // pattern TempleOS leaves in the last-expression register).
   b.ret_f64 = fun_ret_f64(declared_fun(&b, cc));
 
@@ -179,19 +179,19 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
     }
   }
   AIWN_PROPAGATE(); // data_add()/data_push() failures during layout
-  // AIWN: data layout is computed AFTER the IR walk.  IC_SHORT_ADDR adds a
+  // data layout is computed AFTER the IR walk.  IC_SHORT_ADDR adds a
   // DK_SHORT item while lowering (see case IC_SHORT_ADDR), i.e. after this
   // point; assigning offsets earlier left that item at off=0 and made its
   // finalization overwrite the string/reloc items at the start of the blob.
 
   // ---- MIR module / function ------------------------------------------
-  // AIWN: the host ABI passes F64 parameters in XMM registers only.  Use the
+  // the host ABI passes F64 parameters in XMM registers only.  Use the
   // declared parameter types on both sides of a call; no GPR shadow argument
   // is emitted for a float.  RAX remains the primary (i64 bit-pattern) return.
-  // AIWN: MIR returns the i64 bit pattern in RAX (TempleOS last-expression
+  // MIR returns the i64 bit pattern in RAX (TempleOS last-expression
   // rule); F64 functions additionally publish the same bits in XMM0 with a
   // custom insn just before RET, so host-ABI callers see the SysV result too.
-  // AIWN: SysV uses MIR's native two-result RET (I64->RAX, D->XMM0).  Win64
+  // SysV uses MIR's native two-result RET (I64->RAX, D->XMM0).  Win64
   // rejects nres>1, so publish XMM0 with a custom insn and return RAX only.
   MIR_type_t rts[2] = {MIR_T_I64, MIR_T_D};
   MIR_type_t *rt = rts;
@@ -218,7 +218,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
     vars[i].name = strdup(name);
     vars[i].size = 0;
   }
-  // AIWN: the JIT compiler has cur_fun on its CCmpCtrl; an AOT body gets its
+  // the JIT compiler has cur_fun on its CCmpCtrl; an AOT body gets its
   // stable name from CL_AotSetFunName instead.  "fn" is the anonymous fallback
   // for statement compiles that are not part of a function body.
   const char *fname = b.is_aot ? b.aot_fun_name : CL_CurFuncName(cc);
@@ -279,7 +279,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   addi(&b, b.frame_base, b.frame_alloc, b.frame_size);
 
   // Physical pinned regs (global func regs) with shadow slots; save incoming.
-  // AIWN: each pinned GPR gets its OWN stack slot, exactly like the oracle's
+  // each pinned GPR gets its OWN stack slot, exactly like the oracle's
   // `scratch_slot(b, 8)` saves (lib.rs:1553-1558).  Computing the slot address
   // as `frame_alloc + 16*(r-1)` wrote past the end of the HolyC frame whenever
   // the highest live reg id (e.g. R15 for Fs/Gs) exceeded the number of pinned
@@ -314,7 +314,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   movi(&b, b.sub_ret, 0);
 
   // ---- pre-scan control-flow metadata --------------------------------
-  // AIWN: one continuation label per IC_SUB_CALL node (oracle
+  // one continuation label per IC_SUB_CALL node (oracle
   // lib.rs:1738-1746). The continuation label is placed right after the
   // sub-call's jump, so the IC_SUB_RET dispatch resumes at the call site.
   MIR_label_t *sub_cont_idx = calloc((size_t)nnodes + 1, sizeof *sub_cont_idx);
@@ -325,7 +325,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   for (int k = 0; k < nnodes; k++)
     if (FLAT_AT(nodes[k])->op == IC_SUB_CALL) {
       sub_cont_idx[k] = nl(&b, "subcont");
-      // AIWN: continuation id = execution ordinal (oracle lib.rs:1741-1742).
+      // continuation id = execution ordinal (oracle lib.rs:1741-1742).
       // Precomputed here instead of re-walking the IR at every sub-call/ret.
       b.sub_ids[k] = ++nsub;
     }
@@ -435,7 +435,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         dest = val_reg(reg_slot(&b, &b.freg, off, MIR_T_D), raw, 0);
       } else
         FAIL("bad member slot kind %d for arg %lld", kind, (long long)i);
-      // AIWN: keep an F64 parameter in its incoming XMM register; the HolyC
+      // keep an F64 parameter in its incoming XMM register; the HolyC
       // frame slot is only materialized if something actually needs its bits.
       if (kind == 0 && fparam_forwardable_raw(praw[i]))
         dest.fparam = fparam_add(&b, off, params[i]);
@@ -461,7 +461,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         MIR_reg_t a = new_i64(&b);
         addi(&b, a, b.frame_base, -(int64_t)dn->integer);
         dest = val_l(a, raw, 0);
-        // AIWN: forward the incoming XMM register instead of spilling it.
+        // forward the incoming XMM register instead of spilling it.
         if (fparam_forwardable_raw(praw[i])) {
           dest.fparam = fparam_add(&b, (int64_t)dn->integer, params[i]);
           forwarded = 1;
@@ -469,7 +469,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       } else if (dn->op == IC_IREG) {
         int64_t id = (int64_t)dn->integer;
         int target = -1, idx = -1;
-        // AIWN: `reg Rn` parameters arrive encoded like locals (-2000-n, or
+        // `reg Rn` parameters arrive encoded like locals (-2000-n, or
         // -1001 for R15), not as the raw physical id.  Decode them here or the
         // argument is stored to a stack slot and never loaded into the GPR.
         if (id < AIWN_REGVAR_BASE && id >= AIWN_REGVAR_BASE - AIWN_MAX_REG_VAR) {
@@ -496,7 +496,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
         store_lvalue(&b, &dest, raw, params[i]);
     }
   }
-  // AIWN: a varargs body reads the raw argument words from its frame, so all
+  // a varargs body reads the raw argument words from its frame, so all
   // forwarded F64 parameters must be present there before the body runs.
   if (vararg_p)
     fparam_materialize_all(&b);
@@ -535,7 +535,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   } else
     emit1(&b, MIR_RET, iop(0));
 
-  // AIWN: MIR_output() for all ~27k bootstrap compiles takes longer than the
+  // MIR_output() for all ~27k bootstrap compiles takes longer than the
   // harnesses' timeout.  With no AIWN_CL_DUMP_FN filter, emit a compact
   // per-function line (the pinned-accessor lines come from dump_pin); with a
   // filter, dump the full MIR of just that function.
@@ -549,7 +549,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
       fprintf(stderr, "CLIF: fn nodes=%d aot=%d pins=%d\n", nnodes, b.is_aot,
               b.npins);
   }
-  { // AIWN: temporary gen dump for && / || miscompile debugging
+  { // temporary gen dump for && / || miscompile debugging
     static int gen_dbg_on = -1;
     if (gen_dbg_on < 0) {
       gen_dbg_on = aiwn_env_gendump() != NULL;
@@ -561,7 +561,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
   MIR_finish_func(b.ctx);
   MIR_finish_module(b.ctx);
-  aiwn_open_func = NULL; // AIWN: the fail-path cleanup must not double-finish
+  aiwn_open_func = NULL; // the fail-path cleanup must not double-finish
   aiwn_open_ctx = NULL;
 
   if (!generate_code(&b, heap, dbg_info, dbg_min))
@@ -593,11 +593,11 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   free(sc_op_at);
   free(chain);
   free(b.label_map);
-  // AIWN: publish the entry address so later function-pointer calls can use
+  // publish the entry address so later function-pointer calls can use
   // this function's typed prototype (XMM for F64, %ah for varargs).
   {
     uint64_t mask = 0;
-    // AIWN: recompute here -- `praw` shares the scratch buffer that call
+    // recompute here -- `praw` shares the scratch buffer that call
     // lowering reuses for per-argument MIR_T_D flags, so its contents at the
     // end of the walk are no longer the declared parameter types.
     for (int64_t i = 0; i < info.param_count && i < 64; i++) {
@@ -642,7 +642,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
 #endif
   return (char *)b.exec;
 aiwn_fail:
-  // AIWN: explicit error path (no longjmp).  The MIR context is
+  // explicit error path (no longjmp).  The MIR context is
   // long-lived; close the module/function so the next compile works.
   if (aiwn_open_func)
     MIR_finish_func(aiwn_open_ctx);

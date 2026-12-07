@@ -10,7 +10,7 @@ RUN=$HERE/new
 mkdir -p "$RUN"
 aiwn_copy_file "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
 aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
-# AIWN: AOT sources include "Src/KernelA.HH" relative to the T: drive.  Stage
+# AOT sources include "Src/KernelA.HH" relative to the T: drive.  Stage
 # that header as a real copy; a stale tests/new/Src symlink used to make these
 # checks fail with "File not found: T:/Src" in fresh worktrees.
 aiwn_copy_file "$ROOT/Src/KernelA.HH" "$RUN/Src/KernelA.HH"

@@ -177,7 +177,7 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
 
   if (cc->htc.fun->return_class->size && !(cc->flags&CCF_HAS_RETURN))
     LexWarn(cc,"Function should return val ");
-// AIWN: TempleOS leaves the value of the last expression statement in
+// TempleOS leaves the value of the last expression statement in
 // RAX even for U0 functions.  Make it explicit: the backend zeroes RAX
 // on a bare fallthrough and constant-folds away an unused expression.
   if (!(cc->flags&CCF_HAS_RETURN) && cc->fun_last_exp)
@@ -520,7 +520,7 @@ U0 PrsIf(CCmpCtrl *cc,I64 try_cnt,CCodeMisc *lb_break)
   old=cc->ps;
   lb=COCMiscNew(cc,CMT_LABEL);
   cc->ps=&stk;
-  //AIWN: emit C shape directly: LNOT then GOTO_IF.
+  //emit C shape directly: LNOT then GOTO_IF.
   RPNAddNew(cc,IC_NOT,lb);
   RPNAddNew(cc,HC_C_GOTO_IF,lb,,FALSE);
   cc->ps=old;
@@ -875,7 +875,7 @@ U0 PrsPutStr(CCmpCtrl *cc)
   CCodeMisc *cm;
   I64 st_len;
 
-//AIWN: WASM RUN mode loads the image's functions as late-linked exports,
+//WASM RUN mode loads the image's functions as late-linked exports,
 //not as HTT_FUN symbols in the HolyC hash chain.  A string/char statement
 //must resolve Print()/PutChars() the same way an ordinary identifier does:
 //prefer a real function symbol (bootstrap/AOT behaviour unchanged), then

@@ -59,7 +59,7 @@ static void cl_emit_movz_movk(uint32_t **q, unsigned reg, uint64_t v) {
 }
 
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
-  fptr = aiwn_publish_code_ptr (fptr); /* AIWN: W^X-safe callee */
+  fptr = aiwn_publish_code_ptr (fptr); /* W^X-safe callee */
   int n = (int)arity;
   if (n < 0)
     n = 0;
@@ -100,7 +100,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   *q++ = 0xD65F03C0u;          // ret
   while ((size_t)((uint8_t *)q - base) < total)
     *q++ = 0xD503201Fu; // nop padding
-  // AIWN: invalidate the EXEC alias: on OpenBSD/NetBSD the RW alias used for
+  // invalidate the EXEC alias: on OpenBSD/NetBSD the RW alias used for
   // emission is a different virtual address from the one the CPU fetches.
   AIWN_CLEAR_CACHE(exec, (char *)exec + total);
 #if defined(__APPLE__)
@@ -174,7 +174,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   rv_put32(&q, 0x00010613u); // mv a2,sp   (addi a2,sp,0)
   rv_movi64(&q, 5, (uint64_t)(uintptr_t) &CL_FFI_Dispatch); // t0 = dispatch
   rv_put32(&q, 0x000280e7u); // jalr ra,0(t0)
-  // AIWN: funct7 occupies bits 31:25, so 0x79 must be shifted by 25.
+  // funct7 occupies bits 31:25, so 0x79 must be shifted by 25.
   rv_put32(&q, (0x79u << 25) | (10u << 15) | (10u << 7) | 0x53); // fmv.d.x fa0,a0
   rv_put32(&q, 0x00010113u | ((uint32_t)frame << 20)); // addi sp,sp,frame
   rv_put32(&q, 0x00013403u); // ld s0,0(sp)
@@ -235,7 +235,7 @@ static void cl_emit64(uint8_t **pp, uint64_t v) {
 // rsp is 16-byte aligned at the call.  Only volatile regs (rax,rcx,rdx,r8,r9,
 // r10,r11) are touched; rbx/rsi/rdi/r12-r15 and XMM6-XMM15 are preserved.
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
-  fptr = aiwn_publish_code_ptr (fptr); /* AIWN: W^X-safe callee */
+  fptr = aiwn_publish_code_ptr (fptr); /* W^X-safe callee */
   int n = (int)arity;
   if (n < 0)
     n = 0;
@@ -345,7 +345,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
 }
 #else
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
-  fptr = aiwn_publish_code_ptr (fptr); /* AIWN: W^X-safe callee */
+  fptr = aiwn_publish_code_ptr (fptr); /* W^X-safe callee */
   int n = (int)arity;
   if (n < 0)
     n = 0;

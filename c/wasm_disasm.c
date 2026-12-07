@@ -1,4 +1,4 @@
-/* AIWN: standalone WebAssembly -> s-expression disassembler.
+/* standalone WebAssembly -> s-expression disassembler.
    See c/wasm_disasm.h for the API.  The decoder is intentionally dependency
    free: the WASM port (and the native tests) can link it without the loader,
    backend or runtime.  Every read is bounded by the module and body lengths;

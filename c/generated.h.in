@@ -1,14 +1,14 @@
 #pragma once
 #define AIWNIOS_INSTALL_DIR "@CMAKE_INSTALL_PREFIX@"
 
-/* AIWN: target architecture, configured once by CMake (DetectArch reports
+/* target architecture, configured once by CMake (DetectArch reports
    aarch64 as "arm64").  c/aiwn_arch.h is the single C/C++ view of this. */
 #define AIWN_ARCH_X86_64 @AIWN_ARCH_X86_64@
 #define AIWN_ARCH_AARCH64 @AIWN_ARCH_AARCH64@
 #define AIWN_ARCH_WASM    @AIWN_ARCH_WASM@
 #define AIWN_ARCH_RISCV64 @AIWN_ARCH_RISCV64@
 
-/* AIWN: target OS, configured once by CMake.  The #ifndef guards let the
+/* target OS, configured once by CMake.  The #ifndef guards let the
    BSD compile-emulation harness (tests/bsd_emu.sh) predefine these from the
    command line without editing the generated file. */
 #ifndef AIWN_OS_OPENBSD

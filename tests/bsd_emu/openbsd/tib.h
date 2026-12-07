@@ -1,5 +1,5 @@
 #pragma once
-/* AIWN: minimal OpenBSD struct tib for compile-emulation only. */
+/* minimal OpenBSD struct tib for compile-emulation only. */
 #include <sys/types.h>
 struct tib {
   void *__tib_self;

@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // Options / environment (one-time reads, like the Rust OnceLock caches)
 // ---------------------------------------------------------------------------
-// AIWN: every knob is read at most once per process.  The 0.999 probability
+// every knob is read at most once per process.  The 0.999 probability
 // tells GCC/Clang to move the getenv initialization to the end of the function
 // (a cold block), leaving the hot path as one cached load + predictable branch.
 #if defined(__GNUC__) || defined(__clang__)
@@ -12,7 +12,7 @@
 #else
 #  define AIWN_ENV_FIRST(init) (!(init))
 #endif
-// AIWN: all knobs are gathered in one place, once per process.  Call sites
+// all knobs are gathered in one place, once per process.  Call sites
 // read plain struct fields; no getenv() and no per-knob lazy state remains in
 // the backend.  The 0.999 probability keeps the one-time initialization in a
 // cold block so the hot path is a single cached load + predictable branch.
@@ -61,7 +61,7 @@ AIWN_ENV_FLAG_FN(aiwn_env_scdbg, scdbg)
 AIWN_ENV_STR_FN(aiwn_env_gendump, gendump)
 AIWN_ENV_FLAG_FN(aiwn_env_blobdbg, blobdbg)
 
-// AIWN: AIWN_CL_DUMP_FN=<name> restricts AIWN_CL_DUMP to one function.
+// AIWN_CL_DUMP_FN=<name> restricts AIWN_CL_DUMP to one function.
 static int cl_dump_for(const char *fn) {
   if (!aiwn_env_cl_dump())
     return 0;
@@ -74,7 +74,7 @@ static int cl_dump_for(const char *fn) {
 // ---------------------------------------------------------------------------
 // AOT enclosing-function identity
 // ---------------------------------------------------------------------------
-// AIWN: an AOT body is compiled one statement at a time into a fresh CCmpCtrl
+// an AOT body is compiled one statement at a time into a fresh CCmpCtrl
 // (`Src/AIWNIOS_CodeGen.HC:AiwniosCompile`), so CL_CurFuncName(acc) is empty
 // even though the parser still knows the enclosing CHashFun in `cc->htc.fun`.
 // The self-hosted compiler tags `acc` through this bridge before __HC_Compile.
@@ -94,7 +94,7 @@ static int64_t aiwn_stk_set_aot_fun_name(int64_t *stk) {
   return 0;
 }
 static void aiwn_bind_aot_name_bridge(void) {
-  // AIWN: BootAiwnios binds its C symbols once after *each* bootstrap
+  // BootAiwnios binds its C symbols once after *each* bootstrap
   // statement, because `import` declarations create the HTT_FUN entry only
   // when they are parsed.  Binding once in CL_Compile would leave our import
   // pointing at DoNothing, so redo the idempotent bind/resolve here.
@@ -120,7 +120,7 @@ int32_t CL_GetOptLevel(int32_t which) {
 int32_t CL_OptLevelFromName(const char *name) {
   if (!name)
     return -1;
-  // AIWN: match the oracle's case-insensitive option parsing (lib.rs:3637).
+  // match the oracle's case-insensitive option parsing (lib.rs:3637).
   char lower[16];
   size_t i = 0;
   for (; i < sizeof lower - 1 && name[i]; i++) {
@@ -171,7 +171,7 @@ static void __attribute__((noreturn)) aiwn_mir_error(MIR_error_type_t ty,
     aiwn_set_error(__VA_ARGS__);                                               \
     goto aiwn_fail;                                                            \
   } while (0)
-// AIWN: forward an error recorded by a helper to the caller's cleanup path.
+// forward an error recorded by a helper to the caller's cleanup path.
 #define AIWN_PROPAGATE()                                                       \
   do {                                                                         \
     if (aiwn_failed)                                                           \

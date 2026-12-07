@@ -10,7 +10,7 @@ mkdir -p "$RUN"
 aiwn_copy_file "$ROOT/HCRT2.BIN" "$RUN/HCRT2.BIN"
 aiwn_copy_file "$ROOT/HCRT2.DBG.Z" "$RUN/HCRT2.DBG.Z"
 
-# AIWN: generated code uses the host ABI.  Win64 passes pointer/integer args
+# generated code uses the host ABI.  Win64 passes pointer/integer args
 # in RCX,RDX,R8,R9 and reserves 32 bytes of shadow space; SysV uses RDI,RSI,
 # RDX,RCX,R8,R9.  The generated HolyC source selects the argument register at
 # compile time with #ifdef (the harness only decides which macro to define).

@@ -1,6 +1,6 @@
 // C++ port of cranelift_backend/src/hash.rs -- the C frontend's symbol table.
 //
-// AIWN: new file.  CHashTable here is the C-side table only; it is NOT the
+// new file.  CHashTable here is the C-side table only; it is NOT the
 // HolyC CHashTable (Src/KHashA.HC, gs:0x80), which has a different layout and
 // implementation.  C holds an opaque handle; no other C struct crosses the
 // boundary.  Abseil is vendored under vendor/abseil with AIWN-labelled CMake

@@ -126,7 +126,7 @@ ret:
 }
 
 #  endif // Linux
-// AIWN: libnuma's get_mempolicy() is a Linux/x86_64 fast path only.  AArch64
+// libnuma's get_mempolicy() is a Linux/x86_64 fast path only.  AArch64
 // uses the native msync() fallback below, so cross builds need no numa
 // headers, no libnuma and no stub library.
 #  if defined(__linux__) && AIWN_ARCH_X86_64

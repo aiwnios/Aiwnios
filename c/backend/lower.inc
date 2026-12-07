@@ -134,7 +134,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       if (sp < 1)
         FAIL("short-circuit rhs underflow");
       Val rv = stack[--sp];
-      // AIWN: MIR has no block params, so the && / || result must be one
+      // MIR has no block params, so the && / || result must be one
       // register that BOTH paths store before the merge label (the oracle
       // merges through a Cranelift block param; lib.rs sc_active).
       MIR_reg_t merged = sc_phi[rhs] ? sc_phi[rhs] : new_i64(b);
@@ -207,7 +207,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       if (sp < 2)
         FAIL("store underflow");
       Val val = stack[--sp], dest = stack[--sp];
-      // AIWN: a store through an opaque pointer may target a forwarded
+      // a store through an opaque pointer may target a forwarded
       // parameter slot; materialize those slots before the write.
       int known_frame_slot = dest.kind == VK_LVALUE &&
                              dest.origin < (uint32_t)n &&
@@ -220,7 +220,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
     }
     case IC_FS:
     case IC_GS: {
-      // AIWN: segment-relative loads are pure IR.  The offset operand is
+      // segment-relative loads are pure IR.  The offset operand is
       // always an IC_I64 constant produced from __Fs/__Gs; no C helper exists.
       if (sp < 1)
         FAIL("fs/gs underflow");
@@ -240,7 +240,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         FAIL("__IC_SET_STATIC_DATA without statics area");
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
       int64_t off = CL_MiscInteger(m), len = CL_MiscStrLen(m);
-      // AIWN: oracle clamps negative offsets to 0 (lib.rs:1940).
+      // oracle clamps negative offsets to 0 (lib.rs:1940).
       if (off < 0)
         off = 0;
       DataItem *d = &b->data[b->statics_idx];
@@ -290,7 +290,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       addi(b, a, b->frame_base, -(int64_t)nd->integer);
       Val x = val_l(a, nd->raw, (uint32_t)r);
       x.is_frame = 1;
-      // AIWN: consume an unescaped F64 parameter straight from its incoming
+      // consume an unescaped F64 parameter straight from its incoming
       // XMM register.  Keep the slot address so &param can materialize it.
       // The alias is recorded even when this node is typed as a pointer
       // (e.g. `&param`), so taking the address invalidates the register.
@@ -376,7 +376,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           fprintf(stderr, "GLBL-JIT name=%s addr=%p raw=%d\n", CL_GlobalName(g),
                   CL_GlobalPtr(g), CL_GlobalRawType(g));
         void *p = CL_GlobalPtr(g);
-        // AIWN: the oracle fails compilation on an unresolved JIT global
+        // the oracle fails compilation on an unresolved JIT global
         // (lib.rs:2076-2084) rather than silently emitting a NULL slot.
         if (!b->is_aot && !p)
           FAIL("unresolved global");
@@ -425,7 +425,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       MIR_reg_t slot = data_addr(b, idx, 0), v = new_i64(b);
       emit2(b, MIR_MOV, rop(v),
             MIR_new_mem_op(b->ctx, MIR_T_I64, 0, slot, 0, 1));
-      // AIWN: the self-hosted compiler folds `global + constant` (array
+      // the self-hosted compiler folds `global + constant` (array
       // element indices and friends) into the reloc misc's HolyC-tail offset.
       // The wasm loader resolves slots by name only (no addend), so the
       // backend must add it here; the native loader applies the IET offset
@@ -445,7 +445,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       break;
     }
     case IC_SHORT_ADDR: {
-      // AIWN: AOT-only address-of-label value.  The oracle uses a colocated
+      // AOT-only address-of-label value.  The oracle uses a colocated
       // sym_ref (lib.rs:2991-3000 -> 591-599): a PC-relative disp32 that
       // FillInShortCalls patches with `fun->exe_addr - (rip+4)`.  Emit the
       // same shape with a blob-ref `lea dst,[rip+disp32]` whose site is
@@ -490,13 +490,13 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         } else
           stack[sp++] = val_l(ensure_bits(b, &src), RT_FUNC, (uint32_t)r);
       } else {
-        // AIWN: a forwarded F64 parameter has both a value and a frame
+        // a forwarded F64 parameter has both a value and a frame
         // address; a dereference needs the slot, so materialize it first.
         if (src.fparam && src.kind == VK_REG) {
           fparam_materialize(b, src.fparam);
           src = val_l(src.addr, src.raw, src.origin);
         }
-        // AIWN: stock-quirk repair (lib.rs:2161-2177).  The Src compiler's
+        // stock-quirk repair (lib.rs:2161-2177).  The Src compiler's
         // IMM_I64->IMM_F64 pass can hand us an F64 constant whose VALUE is
         // the address; use the value, not its IEEE-754 bit pattern.
         MIR_reg_t ptr = 0;
@@ -528,7 +528,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
                                             : src.bits;
       if (!a)
         FAIL("addr_of of value without address");
-      // AIWN: the parser tags ADDR_OF of an F64[] element as RT_F64 (its
+      // the parser tags ADDR_OF of an F64[] element as RT_F64 (its
       // element type), but the value is an address.  Keeping RT_F64 here makes
       // call marshalling run the F64->I64 numeric conversion on the bit
       // pattern, passing NULL instead of the array address (MatrixLookAt ->
@@ -592,7 +592,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       }
       if (!done) {
         if (lhs.kind == VK_RVALUE) {
-          // AIWN: assignment to a true non-lvalue (no reg, pin, or
+          // assignment to a true non-lvalue (no reg, pin, or
           // address).  Stock's ic_eq discards the store (a
           // register-to-register move nobody reads) and the expression
           // value is the computed result; reachable from ordinary HolyC
@@ -696,12 +696,12 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         FAIL("binop underflow");
       Val right = stack[--sp], left = stack[--sp];
       int lr = left.raw, rr = right.raw;
-      // AIWN: an F64 operand must stay in XMM.  ensure_bits() would bitcast
+      // an F64 operand must stay in XMM.  ensure_bits() would bitcast
       // it to a GPR, and as_f64() would bitcast straight back; consume the
       // D value directly instead.  Bitstring ops still need raw bits.
       int fop = (ty < IC_BT || ty > IC_LBTR) &&
                 (is_f64(nd->raw) || (is_f64(lr) && is_f64(rr)));
-      // AIWN: see f64_byte_offset() -- recognize ADDR_OF +/- F64 byte offset.
+      // see f64_byte_offset() -- recognize ADDR_OF +/- F64 byte offset.
       int ptr_off = 0;
       int64_t ptr_imm = 0;
       const CLFlatNode *ln = left.origin < (uint32_t)n
@@ -838,7 +838,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         FAIL("cmp underflow");
       Val right = stack[--sp], left = stack[--sp];
       int rr = right.raw, link = chain[r] || left.chain_hi != 0;
-      // AIWN: F64 comparisons consume the D value directly; only chained
+      // F64 comparisons consume the D value directly; only chained
       // relational compares reuse the previous I64 operand.
       int fcmp = !link && (is_f64(left.raw) || is_f64(rr));
       MIR_reg_t rb, lb, lr;
@@ -1021,7 +1021,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       if (sp < 1)
         FAIL("return underflow");
       Val v = stack[--sp];
-      // AIWN: publish the SAME double in XMM0 without a GPR->XMM bitcast on
+      // publish the SAME double in XMM0 without a GPR->XMM bitcast on
       // the way out.  RAX still carries the i64 bit pattern for TempleOS's
       // last-expression rule.
       MIR_reg_t dret = (b->ret_f64 && is_f64(v.raw)) ? ensure_f64(b, &v) : 0;
@@ -1034,7 +1034,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         emit_insn(b, MIR_aiwn_set_xmm0(b->ctx, rop(pub)));
         emit1(b, MIR_RET, rop(bits));
 #else
-        // AIWN: two distinct return operands -- MIR maps res[0]=I64 to RAX
+        // two distinct return operands -- MIR maps res[0]=I64 to RAX
         // and res[1]=D to XMM0.  The `+0` keeps the operands from being
         // coalesced into one value, which would drop a return register.
         MIR_reg_t d_bits = new_i64(b);
@@ -1067,7 +1067,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         pv[nargs - 1 - i] = t;
       }
       Val callee = stack[--sp];
-      // AIWN: varargs callees take (fixed..., argc, argv), but both
+      // varargs callees take (fixed..., argc, argv), but both
       // frontends already emit the argc IC_I64 node in the call's arg list
       // (c/optpass.c "Pass argc"), so the popped+reversed args map straight
       // onto the callee's parameters — no insertion here (matches oracle).
@@ -1120,7 +1120,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
 #endif
       const char *memname = cname;
       int mem_builtin = 0;
-      // AIWN: JIT calls from the HolyC frontend use an IC_I64 callee with
+      // JIT calls from the HolyC frontend use an IC_I64 callee with
       // the thunk address instead of an IC_GLOBAL C import.
       if (!is_cimport && !b->is_aot && fnode->op == IC_I64 && nargs >= 3) {
         const char *nm = mem_builtin_name(fnode->integer);
@@ -1134,7 +1134,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
            !strcmp(memname, "MemSet") || !strcmp(memname, "MemCmp"))) {
         int cmp = !strcmp(memname, "MemCmp");
         int isset = !strcmp(memname, "MemSet");
-        // AIWN: the MIR backend inlines constant sizes up to 128 bytes with
+        // the MIR backend inlines constant sizes up to 128 bytes with
         // YMM/XMM MOVDQU and 8/4/2/1-byte GPR tails.  Like the oracle's
         // mem_intrinsic, read constants from the ORIGINAL IR node (the Val's
         // origin), never from the already-lowered GPR argument.  Dynamic or
@@ -1178,7 +1178,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           void *libf = isset ? (void *)&memset
                        : cmp ? (void *)&memcmp
                              : (void *)&memmove;
-          // AIWN: the oracle lowers C imports as call_indirect through an
+          // the oracle lowers C imports as call_indirect through an
           // iconst of the raw host address (lib.rs:2753-2774), never a direct
           // call.  A direct E8 cannot represent a host pointer in AOT code (it
           // is outside the low-2GiB code heap) and gets relocated to a random
@@ -1221,7 +1221,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           free(ifs);
           free(ca);
         } else {
-          // AIWN: MIR_ALLOCA is a *dynamic* stack allocation: on x86-64 it
+          // MIR_ALLOCA is a *dynamic* stack allocation: on x86-64 it
           // emits `sub rsp,size; mov reg,rsp` and the space is only
           // reclaimed by the function epilogue.  Repeating it at a call site
           // inside a loop therefore leaks `size` bytes per iteration.  The
@@ -1278,7 +1278,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           // The oracle also truncates extra arguments to the declared arity.
           nargs = argc;
         }
-        // AIWN: only a real HolyC function (CHashFun on the callee node)
+        // only a real HolyC function (CHashFun on the callee node)
         // has the typed host-ABI prototype.  An IC_I64 callee is an FFI
         // thunk or a raw function pointer: the STK_* wrapper / thunk still
         // takes i64 bit patterns in GPRs, so keep its uniform i64 ABI.
@@ -1291,7 +1291,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
             isf[i] = isf[i] == RT_F64;
           else if (sig)
             isf[i] = i < 64 && (sig->f64mask >> i) & 1;
-          // AIWN: an AOT HolyC function loaded from HCRT2.BIN has no entry
+          // an AOT HolyC function loaded from HCRT2.BIN has no entry
           // in the JIT signature registry.  Its frontends already inserted
           // IC_TO_F64/IC_TO_I64 to match the declaration, so the argument's
           // raw type is the declared parameter type.  AOT direct calls are
@@ -1325,7 +1325,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         for (int i = orig_nargs; i < nargs; i++)
           if (isf[i])
             ba[i] = to_f64(b, ba[i]);
-        // AIWN: the frontend marks each variadic call with an IC_I64 argc
+        // the frontend marks each variadic call with an IC_I64 argc
         // node followed by __IC_VARGS.  That is the reliable indicator even
         // when the callee is an AOT entry with no CHashFun in this process.
         int has_vargs_node = orig_nargs >= 2 &&
@@ -1364,7 +1364,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         } else {
           cop = rop(ensure_bits(b, &callee));
         }
-        // AIWN: cn2 is a per-compile import token (AOT short ref or an
+        // cn2 is a per-compile import token (AOT short ref or an
         // address-derived name), never a stable callee identity.  Only the
         // AOT short-call path needs it as a call-site symbol; the inline
         // pass uses the HolyC symbol name in cname.
@@ -1376,7 +1376,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
             b->is_aot && fnode->op == IC_SHORT_ADDR ? cn2 : NULL,
 #endif
             pr, cop, ret, ba, nargs);
-        // AIWN: MIR sets %al to the number of XMM registers used for a
+        // MIR sets %al to the number of XMM registers used for a
         // vararg call (SysV).  HolyC additionally puts the argument count
         // (the IC_I64 argc node, capped at 256) in %ah.  The frontend
         // always materializes argc as a constant IC_I64; keep a register
@@ -1410,7 +1410,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       int cnt = nd->length > 0 ? nd->length : 0;
       if (sp < cnt)
         FAIL("vargs underflow");
-      // AIWN: varargs reads raw argument words out of the caller's frame.
+      // varargs reads raw argument words out of the caller's frame.
       fparam_materialize_all(b);
       MIR_reg_t *vals = regbuf(b, cnt > 0 ? cnt : 1);
       for (int i = 0; i < cnt; i++) {
@@ -1424,7 +1424,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         emit2(b, MIR_MOV, MIR_new_mem_op(b->ctx, MIR_T_I64, i * 8, slot, 0, 1),
               rop(vals[i]));
       Val av = val_r(slot, RT_I64i, (uint32_t)r);
-      // AIWN: HolyC varargs callees take (fixed..., argc, argv); remember
+      // HolyC varargs callees take (fixed..., argc, argv); remember
       // the extras count so IC_CALL can insert the argc argument.
       av.vargs_n = cnt;
       stack[sp++] = av;
@@ -1477,7 +1477,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       CCodeMisc *dm = CL_MiscDft(m);
       int di = dm ? find_label(b, dm) : -1;
       MIR_label_t dft = di >= 0 ? b->labels[di].label : NULL;
-      // AIWN: an unmatched switch value with no default label traps through
+      // an unmatched switch value with no default label traps through
       // a NULL indirect jump (oracle lib.rs:2880-2894).  The trap must live
       // in its own MIR block: MIR treats `jmpi` as a terminator and drops
       // every instruction appended after it in the same block, which used
@@ -1485,7 +1485,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       // block here, then emit the cases after the resume label.
       int computed_jump = 0;
       if (!dft && ty == IC_UNBOUNDED_SWITCH && cnt > 0 && !b->is_aot) {
-        // AIWN: TempleOS `switch [x]` is an unconditional computed jump:
+        // TempleOS `switch [x]` is an unconditional computed jump:
         // index a table of case-label addresses with no bounds check and
         // no default fallback.  An out-of-range x reads whatever lies past
         // the table, exactly as stock does.  The table is built here (the
@@ -1506,7 +1506,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           }
         }
         if (have == cnt) {
-          // AIWN: MIR_LADDR resolves each case label to its final code
+          // MIR_LADDR resolves each case label to its final code
           // address during generation; store them in a stack-resident
           // table indexed by the switch value.  No post-gen patching.
           b->jtab_slot = new_i64(b);
@@ -1521,7 +1521,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
                   rop(a));
           }
           computed_jump = 1;
-          // AIWN: keep the compare chain below: it makes every case label
+          // keep the compare chain below: it makes every case label
           // reachable so MIR keeps their blocks.  The computed jump at the
           // end overrides it at runtime.
         }
@@ -1559,7 +1559,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         ap(b, nl(b, "sw_chain"));
       }
       if (computed_jump) {
-        // AIWN: TempleOS `switch [x]` dispatches unconditionally through
+        // TempleOS `switch [x]` dispatches unconditionally through
         // the table, with no bounds check and no default fallback.
         MIR_reg_t base = b->jtab_slot;
         MIR_reg_t idx = new_i64(b), slot = new_i64(b), target = new_i64(b);
@@ -1670,7 +1670,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
                 ? len - 4
                 : len;
 #elif AIWN_CAP_FRAME_PTR_FROM_V0
-        // AIWN: the AOT blob is called with the frame base in v0 (F64 bits).
+        // the AOT blob is called with the frame base in v0 (F64 bits).
         // Install it in x29 (the AArch64 HolyC frame pointer) around the
         // inline-asm body and preserve the caller's x29/x30 backchain.  The
         // old x86 wrapper bytes were still being emitted on aarch64, so a
@@ -1697,7 +1697,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         static const unsigned char epilogue[2] = {0x5d, 0xc3};
 #endif
         int idx = b->ndata;
-        // AIWN: append straight into the data item instead of staging a
+        // append straight into the data item instead of staging a
         // temporary malloc'd blob and copying it again.
         DataItem *d = data_add(b, DK_BYTES, 16, NULL);
         data_push(b, d, prologue, sizeof prologue);

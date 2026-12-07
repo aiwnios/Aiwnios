@@ -1,4 +1,4 @@
-/* AIWN: WebAssembly s-expression disassembler for the WASM port.  The HolyC
+/* WebAssembly s-expression disassembler for the WASM port.  The HolyC
    Uf() equivalent renders one function in the WASI text style, e.g.
        (func 1
          (local i32)

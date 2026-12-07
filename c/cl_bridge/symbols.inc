@@ -52,7 +52,7 @@ int32_t CL_FunVargsByName(const char *name) {
     return 0;
   return !!(((CHashFun *)h)->base.flags & CLSF_VARGS);
 }
-// AIWN: declared parameter/return raw types by stable symbol name.  The
+// declared parameter/return raw types by stable symbol name.  The
 // backend needs the *declared* signature (not the raw type of an individual
 // expression) to type F64 arguments/returns as F64, which is what puts them
 // in XMM registers under the host ABI.  AOT statement compiles have no
@@ -72,7 +72,7 @@ int32_t CL_FunArgRawByName(const char *name, int64_t i) {
     m = m->next;
   return m && m->member_class ? m->member_class->raw_type : RT_U0;
 }
-// AIWN: 1 = non-naked C import (bound to an FFI thunk that still takes every
+// 1 = non-naked C import (bound to an FFI thunk that still takes every
 // argument as an i64 in a GPR), 2 = naked C import (the raw host function),
 // 0 = an ordinary HolyC function.  AOT short calls resolve a C import by name
 // just like JIT calls, so the backend needs this to keep feeding the legacy
@@ -93,7 +93,7 @@ int32_t CL_FunCImportKindByName(const char *name) {
   // AOT-resolved exports have no `oval`: their ->val is the raw host function.
   return (!e->oval || (void *)e->val == (void *)e->oval) ? 2 : 1;
 }
-// AIWN: O(1) reverse-address cache for unnamed (address-only) HolyC callees.
+// O(1) reverse-address cache for unnamed (address-only) HolyC callees.
 // The self-hosted compiler emits calls by resolved code-heap address with no
 // symbol name; previously CL_FunCImportKindByAddr / CL_FunArgRawByAddr /
 // CL_FunVargsByAddr each did a full O(N) HashTableForEach scan (~13% of

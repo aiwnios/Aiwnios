@@ -1,4 +1,4 @@
-// AIWN: Stage 3 direct IR handoff.  No conversion, no builder calls: HolyC's
+// Stage 3 direct IR handoff.  No conversion, no builder calls: HolyC's
 // CIRArray and CCodeMisc graph already use the C contract (Stage 1+2+3).
 #include "hc_ir_mirror.h"
 #include "cir.h"

@@ -533,7 +533,7 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
     tmpie=tmpaot->next_ie;
     while (tmpie!=&tmpaot->next_ie) {
       tmpie1=tmpie->next;
-      //AIWN: use an explicit range.  HolyC's chained comparison evaluated
+      //use an explicit range.  HolyC's chained comparison evaluated
       //(16<=type)<=19, which also matched IET_REL_AARCH64_CALL (28), writing
       //it without its offset word.
       if (!tmpie->type ||

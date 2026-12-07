@@ -1597,7 +1597,7 @@ enter:
       if(!StrCmp(first_opc->str,opc->str))
        if(OpcodePassesModes(opc,modes,seg_size)) {
 	  sz=X86EncodeOpcode(len,opc,modes,NULL,NULL,seg_size);
-	  //AIWN: MOV R64,symbol must carry a full pointer.  Win64 data-heap
+	  //MOV R64,symbol must carry a full pointer.  Win64 data-heap
 	  //addresses live above 4GiB and the default imm32 row would truncate
 	  //them, so prefer the explicit R64/IMM64 row for symbolic operands.
 	  //Plain constants keep the smallest encoding.

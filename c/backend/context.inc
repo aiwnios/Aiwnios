@@ -3,7 +3,7 @@
 // ---------------------------------------------------------------------------
 // compile_impl
 // ---------------------------------------------------------------------------
-// AIWN: statement/expression compiles have no CCmpCtrl::cur_fun, so
+// statement/expression compiles have no CCmpCtrl::cur_fun, so
 // CL_CurFuncName is empty.  Give those compiles a stable synthetic name from
 // their first IR source line for diagnostics only -- MIR's own function name
 // stays "fn", and no generated code or symbol identity depends on this string.
@@ -25,7 +25,7 @@ static const char *aiwn_compile_dbg_name(const char *name,
   return buf;
 }
 
-// AIWN: one long-lived MIR context for the whole process, like the Rust
+// one long-lived MIR context for the whole process, like the Rust
 // backend's per-thread ReuseState.  Per-compile MIR_init/MIR_finish freed the
 // item memory that live reloc slots and import registrations point into
 // (ASAN: heap-use-after-free in SysSymImportsResolve), and it paid context

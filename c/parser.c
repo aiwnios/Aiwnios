@@ -1492,7 +1492,7 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
              HashSingleTableFind(sym, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) {
     if (AiwnClDebugCached())
       fprintf(stderr, "resolve %s -> %p at %p\n", sym, with, imp->address);
-    // AIWN: CL_FinalizeRelocEx publishes the EXEC address in the hash entry
+    // CL_FinalizeRelocEx publishes the EXEC address in the hash entry
     // (the AOT writer and backends need that spelling), so a JIT import slot
     // must be written through its RW alias on OpenBSD/NetBSD's W^X mapping.
     void *slot = MemGetWritePtr(imp->address);
@@ -3074,7 +3074,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
     ccmp->fun_last_exp = NULL;
     ccmp->has_return = 0;
     PrsScope(ccmp);
-    // AIWN: TempleOS leaves the value of the last expression statement in
+    // TempleOS leaves the value of the last expression statement in
     // RAX even for U0 functions.  The backend zeroes RAX on a fallthrough
     // and DCEs an unused expression, so make that value an explicit return.
     if (ccmp->fun_last_exp && !ccmp->has_return) {
@@ -4707,7 +4707,7 @@ CCodeCtrl *__HC_CodeCtrlPop(CCmpCtrl *ccmp) {
 }
 char *__HC_Compile(CCmpCtrl *ccmp, int64_t *sz, char **dbg_info, CHeapCtrl *h) {
   if (AiwnClDebugCached()) {
-    // AIWN: statement/expression compiles have no cur_fun.  Name them by the
+    // statement/expression compiles have no cur_fun.  Name them by the
     // lexer's current source line so debug logs are useful without touching
     // the generated code.
     const char *fn = (ccmp->cur_fun && ccmp->cur_fun->base.base.str)
@@ -4845,7 +4845,7 @@ void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc) {
     fprintf(stderr, "SET_AOT cc=%p\n", (void *)cc);
   cc->flags |= CCF_AOT_COMPILE;
 }
-/* AIWN: one C CCmpCtrl is reused for every compile issued by a HolyC
+/* one C CCmpCtrl is reused for every compile issued by a HolyC
    CCmpCtrl.  AOT-ness is a property of the *current* compilation, but
    __HC_CmpCtrl_SetAOT only ever sets it, so a compile-time-evaluation
    expression (default argument values, assembler immediates, LexExpression)

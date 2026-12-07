@@ -1,4 +1,4 @@
-/* AIWN: OpenBSD/amd64 compile-emulation prelude (tests/bsd_emu.sh).
+/* OpenBSD/amd64 compile-emulation prelude (tests/bsd_emu.sh).
    Not part of the shipped runtime: it supplies only the BSD-only libc pieces
    the host Linux headers lack so -fsyntax-only can check every C TU. */
 #pragma once

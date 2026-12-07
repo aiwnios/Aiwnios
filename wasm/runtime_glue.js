@@ -366,7 +366,7 @@ Module.aiwnWasmYield = function(self, next) {
         if (gs) nextCore = Number(dv.getBigInt64(gs + 8, true));
       } catch (e) {}
     }
-    // AIWN: guard matches AIWN_WASM_MAX_CORES (128); previously `< 2` starved cores 2..15.
+    // guard matches AIWN_WASM_MAX_CORES (128); previously `< 2` starved cores 2..15.
     if (nextCore !== selfCore && nextCore >= 0 && nextCore < 128) {
       try {
         const wa = Number(wasmExports['AiwnWasmCoreWakeAddress']());
@@ -880,7 +880,7 @@ Module.aiwnLinkJitAt = function(idx) {
   const env = {env: Object.assign({}, Module.aiwnWorkerEnv.env, {
     __aiwn_table_index: new WebAssembly.Global(
       {value: 'i32', mutable: false}, rec.base)})};
-  // AIWN: copy out of SharedArrayBuffer via .slice() — Chromium/Brave 158+
+  // copy out of SharedArrayBuffer via .slice() — Chromium/Brave 158+
   // throws TypeError if a SAB-backed TypedArray is passed to WebAssembly.Module.
   const inst = new WebAssembly.Instance(new WebAssembly.Module(rec.bytes.slice()), env);
   if (inst.exports.__aiwn_bundle_end) {

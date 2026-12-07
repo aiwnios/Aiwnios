@@ -51,7 +51,7 @@ static _Thread_local CL_AotAsmReloc *aot_ar_head, *aot_ar_tail;
 static _Thread_local int64_t aot_ar_count;
 static _Thread_local CL_AotAsmReloc *aot_ar_cursor;
 static _Thread_local int64_t aot_ar_next_idx;
-// AIWN: enclosing-function name of an AOT statement compile.  The HolyC code
+// enclosing-function name of an AOT statement compile.  The HolyC code
 // generator sets it through CL_AotSetFunName (bound as a C symbol in main.c);
 // the Rust inliner uses it as the stable identity of a candidate body.
 const char *CL_AotFunName(CCmpCtrl *cc) {

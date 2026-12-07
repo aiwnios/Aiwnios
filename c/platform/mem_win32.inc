@@ -32,7 +32,7 @@ fp_SetProcessMitigationPolicy_t DynamicFptr_SetProcessMitigationPolicy() {
 // the legacy path's old inline init would have run).  Also cache the allocation
 // granularity the legacy path rounds to.
 static uint64_t win_ag;
-// AIWN: false = use the big slabs; true = skip them entirely.
+// false = use the big slabs; true = skip them entirely.
 static bool win_skip_slab;
 static void win_mem_init(void) {
   static bool init;
@@ -41,7 +41,7 @@ static void win_mem_init(void) {
   SYSTEM_INFO si;
   GetSystemInfo(&si);
   win_ag = si.dwAllocationGranularity;
-  // AIWN: a reserve-only slab needs a VirtualQuery guard in slab_release
+  // a reserve-only slab needs a VirtualQuery guard in slab_release
   // (uncommitted buddies cannot be read), and that guard dominated
   // bootstrap time in profiling.  Commit the slabs eagerly on machines
   // with enough RAM; otherwise skip the slabs and use the legacy

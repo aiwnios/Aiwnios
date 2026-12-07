@@ -31,7 +31,7 @@ uint8_t *MIR_wasm_bundle_finish(MIR_context_t ctx, uint64_t data_base,
                                 size_t *out_len, int *out_nfuncs);
 #endif
 
-// AIWN: CPUID is an x86-only instruction; aarch64 has no <cpuid.h> and the
+// CPUID is an x86-only instruction; aarch64 has no <cpuid.h> and the
 // AVX/VEX-MOVQ selection below is unconditionally disabled there.
 #if AIWN_ARCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
 #  include <cpuid.h>
@@ -62,10 +62,10 @@ uint8_t *MIR_wasm_bundle_finish(MIR_context_t ctx, uint64_t data_base,
 char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                  CHeapCtrl *heap) {
   aiwn_bind_aot_name_bridge();
-  // AIWN: match Cranelift's -march=native choice for raw bitcasts: VEX VMOVQ
+  // match Cranelift's -march=native choice for raw bitcasts: VEX VMOVQ
   // when AVX is available, SSE2 MOVQ otherwise (Core 2 Duo and friends).
   static int vex_selected;
-  // AIWN: CPUID runs exactly once per process; tell GCC/Clang this is the
+  // CPUID runs exactly once per process; tell GCC/Clang this is the
   // unlikely path so the hot CL_Compile prologue stays a single test/branch.
 #if defined(__GNUC__) || defined(__clang__)
 #  define AIWN_ONCE_UNLIKELY(c) __builtin_expect_with_probability((c), 0, .999)
@@ -74,7 +74,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
 #endif
   if (AIWN_ONCE_UNLIKELY(!vex_selected)) {
     vex_selected = 1;
-    // AIWN: query CPUID directly.  glibc's __builtin_cpu_supports() can be
+    // query CPUID directly.  glibc's __builtin_cpu_supports() can be
     // initialized from the host auxv, which reports host features even under
     // qemu-user with a pre-AVX -cpu model; CPUID reflects the emulated ISA.
 #if AIWN_ARCH_X86_64 && (defined(__GNUC__) || defined(__clang__))
@@ -82,7 +82,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
     int avx = 0;
     if (__get_cpuid(1, &eax, &ebx, &ecx, &edx))
       avx = (ecx & (1u << 28)) != 0;
-    // AIWN: explicit conservative override, useful when a CPUID/auxv
+    // explicit conservative override, useful when a CPUID/auxv
     // mismatch (e.g. qemu-user -cpu) would otherwise select VEX code.
     if (aiwn_env_no_avx())
       avx = 0;
@@ -103,7 +103,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
 #if defined(AIWN_MIR_APPLE_JIT)
   SetWriteNP(old);
 #endif
-  // AIWN: report an explicit propagation failure once, at the API boundary,
+  // report an explicit propagation failure once, at the API boundary,
   // exactly where the old setjmp handler printed it.
   if (!result && aiwn_failed)
     fprintf(stderr, "MIR backend: %s\n", aiwn_err_msg);

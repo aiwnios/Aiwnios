@@ -28,7 +28,7 @@
 #      include <tib.h>
 #      define POOP_TLS
 #    elif defined(__NetBSD__)
-/* AIWN: _lwp_setprivate() is declared in <lwp.h>, not <sys/tls.h>. */
+/* _lwp_setprivate() is declared in <lwp.h>, not <sys/tls.h>. */
 #      include <lwp.h>
 #      include <libelf.h>
 #      include <link.h>

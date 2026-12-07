@@ -1,4 +1,4 @@
-// AIWN: opcode-type tags.  Stock used multi-character HolyC constants such
+// opcode-type tags.  Stock used multi-character HolyC constants such
 // as 'SC' and 'LR', whose numeric values are ~20K-60K; the HolyC compiler then
 // expands switch(op_type) into a 59K-way linear chain (~90K locals), which
 // makes MIR's SSA construction pathological under qemu-user.  Small dense tags

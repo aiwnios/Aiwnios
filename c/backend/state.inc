@@ -6,7 +6,7 @@
 #define AIWN_PINNED_R15  (-1001)
 #define AIWN_REGVAR_BASE (-2000)
 
-// AIWN: host ABI is selected at COMPILE TIME, never at runtime.  MIR's x86-64
+// host ABI is selected at COMPILE TIME, never at runtime.  MIR's x86-64
 // generator already uses _WIN32 for RCX/RDX/R8/R9 + XMM0-3 + shadow space;
 // these constants describe the same split for the backend's F64 lowering.
 #if AIWN_ARCH_WASM
@@ -29,7 +29,7 @@
 #define AIWN_IET_ASM_IMM32 13
 #define AIWN_IET_ASM_IMM64 14
 
-// AIWN: every code patch is made through the RW alias of the Aiwnios code
+// every code patch is made through the RW alias of the Aiwnios code
 // heap.  Instruction-cache maintenance (where the target needs it) must name
 // the EXEC alias: OpenBSD/NetBSD map the same pages twice under W^X.
 static void aiwn_flush_code(void *rw_site, size_t len) {
@@ -48,8 +48,8 @@ typedef struct {
   int chain_hi_raw;
   MIR_reg_t chain_bool;
   int64_t known_addr; // absolute call target from the symbol table, 0 if unknown
-  int vargs_n;    // AIWN: for a __IC_VARGS result, the extras count (-1 else)
-  /* AIWN: 1-based index of a forwarded F64-parameter frame slot, or 0.  The
+  int vargs_n;    // for a __IC_VARGS result, the extras count (-1 else)
+  /* 1-based index of a forwarded F64-parameter frame slot, or 0.  The
      slot is materialized on demand when its address escapes, so the incoming
      XMM register can be consumed directly. */
   int fparam;
@@ -62,7 +62,7 @@ typedef struct {
   int cap, n;
 } RegMap;
 
-/* AIWN: DK_SHORT is a placeholder data item whose blob-ref disp32 is a short
+/* DK_SHORT is a placeholder data item whose blob-ref disp32 is a short
    reference (patched by FillInShortCalls with a *relative* displacement), not
    a blob-internal absolute address like the other kinds. */
 typedef enum { DK_BYTES, DK_RELOC, DK_JMPTAB, DK_SHORT } DataKind;
@@ -73,7 +73,7 @@ typedef struct {
   CCodeMisc *misc;
 } DataItem;
 
-/* AIWN: Rust-owned copy of one CAsmReloc (the flat array the HolyC assembler
+/* Rust-owned copy of one CAsmReloc (the flat array the HolyC assembler
    publishes on IC_RAW_BYTES). */
 typedef struct {
   uint32_t off;
@@ -87,7 +87,7 @@ typedef struct {
   MIR_module_t mod;
   MIR_item_t func;
   MIR_func_t mf;
-  /* AIWN: stable enclosing-function name of an AOT statement compile, supplied
+  /* stable enclosing-function name of an AOT statement compile, supplied
      by CL_AotSetFunName.  Empty for non-function AOT compiles (global inits,
      asm blocks) and for JIT compiles. */
   const char *aot_fun_name;
@@ -97,7 +97,7 @@ typedef struct {
   DataItem *data;
   int ndata, datacap;
   size_t data_total;
-  /* AIWN: blob-data references (see data_addr).  Each call site gets a token;
+  /* blob-data references (see data_addr).  Each call site gets a token;
      after generation the token maps to (item, extra) for the disp32 fixup. */
   struct {
     int idx;
@@ -128,15 +128,15 @@ typedef struct {
     int last;
   } *labels;
   int nlabels, labelcap;
-  /* AIWN: open-addressing index over labels[] for functions with many labels.
+  /* open-addressing index over labels[] for functions with many labels.
      Slots hold index+1 (0 means empty); built once in the label pre-scan. */
   int *label_map, label_map_cap;
   int *
       sub_ids; // IC_SUB_CALL continuation ordinals, precomputed in the pre-scan
-  /* AIWN: computed-jump table for no-default `switch [x]` lives in a stack
+  /* computed-jump table for no-default `switch [x]` lives in a stack
      slot filled with MIR_LADDR values (resolved by MIR at generation). */
   MIR_reg_t jtab_slot;
-  /* AIWN: inline-asm relocations of blob-wrapped asm blocks (JIT blob-relative
+  /* inline-asm relocations of blob-wrapped asm blocks (JIT blob-relative
      relocs and every AOT block), applied once the blob has been placed. */
   struct {
     int data_idx;
@@ -145,12 +145,12 @@ typedef struct {
   int nasm_relocs, asm_reloc_cap;
   MIR_reg_t sub_ret;
   MIR_reg_t argv_reg;
-  /* AIWN: an F64-returning function returns the double in XMM0 (SysV) and
+  /* an F64-returning function returns the double in XMM0 (SysV) and
      also writes the i64 bit pattern to RAX (TempleOS last-expression rule). */
   int ret_f64;
   MIR_reg_t frame_alloc, frame_base;
   int frame_size, regvar_base;
-  /* AIWN: F64 parameters arrive in XMM registers.  Until a slot's address
+  /* F64 parameters arrive in XMM registers.  Until a slot's address
      escapes (or varargs needs the raw argument words), keep the value in the
      incoming register instead of spilling it to the HolyC frame.  Integer
      parameters still use their slots: the frontend relies on the slot store's
@@ -167,14 +167,14 @@ typedef struct {
   } *pins;
   int npins, pincap;
   RegMap ireg, freg;
-  /* AIWN: scratch buffers for IC_CALL / __IC_VARGS.  A node's values are
+  /* scratch buffers for IC_CALL / __IC_VARGS.  A node's values are
      consumed before the next node, so one buffer per kind serves every node
      in the function instead of malloc/free per call site. */
   Val *call_vals;
   int call_val_cap;
   MIR_reg_t *call_regs;
   int call_reg_cap;
-  int *call_flags; /* AIWN: per-argument MIR_T_D flags for the next call */
+  int *call_flags; /* per-argument MIR_T_D flags for the next call */
   int call_flag_cap;
   MIR_op_t *ops;
   int opcap;

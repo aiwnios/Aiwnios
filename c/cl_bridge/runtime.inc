@@ -25,7 +25,7 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
     *m->patch_addr = e;
   if (is_aot) {
 #if AIWN_ARCH_RISCV64
-    // AIWN: register the slot with the AOT writer directly.  The HolyC misc
+    // register the slot with the AOT writer directly.  The HolyC misc
     // ref walk does not see every reloc misc (some live in nested compile
     // contexts), which left GOT slots holding stale compile-time addresses.
     if (m->str && *m->str)
@@ -34,7 +34,7 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
     return; // the HCRT module loader fills this slot in
   }
   imp = A_CALLOC(sizeof(CHashImport), NULL);
-  // AIWN: m->addr / the IET patch table carry the EXEC address; SysSymImportsResolve
+  // m->addr / the IET patch table carry the EXEC address; SysSymImportsResolve
   // writes through ->address, which must be the RW alias on OpenBSD/NetBSD.
   *imp = (CHashImport){
       .base = {.type = HTT_IMPORT_SYS_SYM,

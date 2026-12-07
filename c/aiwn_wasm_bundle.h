@@ -1,5 +1,5 @@
 #pragma once
-/* AIWN: bytes of the single AOT bundle module from the loaded HCRT image.
+/* bytes of the single AOT bundle module from the loaded HCRT image.
    The loader hands them to AiwnWasmLinkBundle(); remembering them here lets
    the HolyC Uf()/WasmUf() disassembler read the same module at runtime. */
 #include <stddef.h>

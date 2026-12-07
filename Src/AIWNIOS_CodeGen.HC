@@ -17,7 +17,7 @@ import U0 __HC_CodeCtrlPop(U8*);
 import U8 *__HC_Compile(U8*,I64 *sz=NULL,U8 **dbg_info=NULL,CHeapCtrl *);
 import I64 CL_AotAsmRelocCount();
 import U0 CL_AotAsmRelocAt(I64 i,U8 **site,U8 **name,I64 *offset,I64 *type);
-// AIWN: AOT bodies are compiled into a fresh CCmpCtrl with no cur_fun.  Tag
+// AOT bodies are compiled into a fresh CCmpCtrl with no cur_fun.  Tag
 // it with the enclosing function's stable name so the backend can register
 // the body as an inline candidate in the AOT namespace (never a code address).
 import U0 CL_AotSetFunName(U8 *ccmp,U8 *fun_name);
@@ -25,7 +25,7 @@ import U8 *__HC_CodeMiscStrNew(U8 *,U8*,I64);
 import U8 *__HC_CodeMiscJmpTableNew(U8*,U8**,I64,I64);
 import U0 __HC_CmpCtrlSetRip(U8*,I64);
 import U0 __HC_CodeMiscInterateThroughRefs(U8 *,U0(*fptr)(U8*addr,U8*ud),U8*user_data);
-// AIWN: Stage 0 IR handoff.  One crossing replaces the per-node loop below.
+// Stage 0 IR handoff.  One crossing replaces the per-node loop below.
 import I64 __HC_DirectHandoff(U8 *meta);
 #else
 extern U0 __HC_CodeMiscInterateThroughRefs(U8 *,U0(*fptr)(U8*addr,U8*ud),U8*user_data);
@@ -47,7 +47,7 @@ extern U0 __HC_CmpCtrlSetRip(U8*,I64);
 extern I64 __HC_DirectHandoff(U8 *meta);
 #endif
 //
-// AIWN: the handoff descriptor must match c/hc_ir_mirror.h's HcHandoffMeta
+// the handoff descriptor must match c/hc_ir_mirror.h's HcHandoffMeta
 // field-for-field.  It carries only pointers and values already available in
 // AiwniosCompile -- no HolyC layout is reinterpreted on the C side.
 //
@@ -478,7 +478,7 @@ skip_convert:;
       }
     }
   }
-  //AIWN: segment offsets must stay IC_I64 constants.  Stock emits this
+  //segment offsets must stay IC_I64 constants.  Stock emits this
   //node in the C handoff, after the I64->F64 pass above.  Emitting it in
   //the parser instead let that pass rewrite the offset of an Fs/Gs load
   //nested in a floating-point expression into an F64 literal, which the
@@ -538,7 +538,7 @@ skip_convert:;
   if(cc->flags&CCF_AOT_COMPILE)
     AiwniosMakeShortJmps(cc,acc);
   #endif
-  /* AIWN: the C-side CCmpCtrl is process-persistent; a latched AOT bit would
+  /* the C-side CCmpCtrl is process-persistent; a latched AOT bit would
      make later JIT compile-time evaluation return an image bundle index. */
   if(cc->flags&CCF_AOT_COMPILE)
     __HC_CmpCtrl_SetAOT(acc);
@@ -612,7 +612,7 @@ skip_convert:;
       align=8;
       if(mlst->reg==REG_NONE) {
         #ifdef TARGET_AARCH64
-        //AIWN: reserve the slot before naming it (same order as x86).  Arrays
+        //reserve the slot before naming it (same order as x86).  Arrays
         //grow toward the frame base, so naming the slot first made tmp_buf[256]
         //overlap _dst and formatted bytes overwrote the pointer.
         foff_lookup[idx].i32[0]=mlst->offset;
@@ -837,7 +837,7 @@ next_raw:;
     aiwnios_dbg_info=CAlloc(8*(reported_max_ln-reported_min_ln+2));
   } else 
 	aiwnios_dbg_info=NULL;
-  // AIWN: AOT statement compiles use a fresh CCmpCtrl (no cur_fun).  Hand the
+  // AOT statement compiles use a fresh CCmpCtrl (no cur_fun).  Hand the
   // enclosing function's stable name to the backend before compiling so the
   // finished body can be registered as an AOT inline candidate.  Non-function
   // AOT statements (global initializers, asm blocks) must CLEAR it: the C
@@ -898,7 +898,7 @@ next_raw:;
       tmpaie->rip=cc->aotc->rip+(site-machine_code);
       tmpaie->offset=aoff;
 #ifdef TARGET_RISCV
-      //AIWN: nested CmpJoin contexts each have their own CAOT, but only the
+      //nested CmpJoin contexts each have their own CAOT, but only the
       //root CAOT's next_ie list is written into the module patch table by
       //CMain.HC.  Attach all relocations there; the root's FillInShortCalls
       //resolves them after the module is complete.

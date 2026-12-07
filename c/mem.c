@@ -357,7 +357,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   }
 #  endif
 #  if AIWN_ARCH_AARCH64
-  // AIWN: JIT code and its import slots stay referenced after the compile
+  // JIT code and its import slots stay referenced after the compile
   // context is gone.  With no slab allocator on aarch64, keep the RWX page
   // mapped instead of unmapping it (x86 takes the slab_release path above).
   if (hc->is_code_heap)
@@ -450,7 +450,7 @@ static CSlab *slab_reserve(int is_code) {
 
 static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
 #      if defined(_WIN64)
-  // AIWN: low-RAM hosts use the legacy per-allocation allocator.
+  // low-RAM hosts use the legacy per-allocation allocator.
   if (win_skip_slab)
     return NULL;
 #      endif
@@ -601,7 +601,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
            MAP_PRIVATE | MAP_ANONYMOUS | (hc->is_code_heap ? MAP_JIT : 0),
            -1, 0);
 #      else
-  // AIWN: anonymous mmap is already zero-filled lazily by the kernel;
+  // anonymous mmap is already zero-filled lazily by the kernel;
   // calloc(b,1) forced the pages to be touched up front.  Free() uses
   // munmap for this path on every non-Apple POSIX target.
   CMemBlk *ret = mmap(at, b,
@@ -616,7 +616,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
                MAP_PRIVATE | MAP_ANONYMOUS | add_flags, -1, 0);
 
   // Just give it a 64bit address and hope for the best
-  // AIWN: same lazy-zero mmap fallback for the 32-bit-address retry.
+  // same lazy-zero mmap fallback for the 32-bit-address retry.
   if (ret == MAP_FAILED && (add_flags & MAP_32BIT))
     ret = mmap(NULL, b,
                hc->is_code_heap ? PROT_EXEC | PROT_READ | PROT_WRITE
@@ -972,7 +972,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     }
 #endif
 #if AIWN_ARCH_AARCH64
-    // AIWN: aarch64 has no slab allocator, so a code-heap block must stay
+    // aarch64 has no slab allocator, so a code-heap block must stay
     // mapped after the temporary compile heap is deleted: JIT code and its
     // import slots are still referenced by the HolyC hash table (see
     // SysSymImportsResolve).  Leaking the RWX page is the intended behaviour,

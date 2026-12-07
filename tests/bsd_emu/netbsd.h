@@ -1,4 +1,4 @@
-/* AIWN: NetBSD/amd64 compile-emulation prelude (tests/bsd_emu.sh). */
+/* NetBSD/amd64 compile-emulation prelude (tests/bsd_emu.sh). */
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

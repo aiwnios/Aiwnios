@@ -38,7 +38,7 @@ e=$(date +%s%N)
 ms=$(( (e-s)/1000000 ))
 echo "Z80Run Uf: ${ms} ms (rc=$rc), $(wc -l < "$BENCH/disasm.log") lines"
 [ "$rc" -eq 0 ] || { echo "FAIL: Uf exited $rc" >&2; exit 1; }
-# AIWN: the exact byte count is a property of the code generator (Cranelift's
+# the exact byte count is a property of the code generator (Cranelift's
 # oracle emits 0x54EE, MIR emits 0x9AD4), not a semantic result.  Derive the
 # expected end address from Uf's own "Code Size" line so the guard still proves
 # the disassembly is complete from offset 0 through the final RET.

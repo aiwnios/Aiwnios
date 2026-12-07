@@ -1,4 +1,4 @@
-//! AIWN: HolyC-specific inlining heuristic on top of Cranelift's inlining
+//! HolyC-specific inlining heuristic on top of Cranelift's inlining
 //! library.
 //!
 //! Cranelift deliberately supplies no heuristics: `Context::inline()` walks
@@ -189,7 +189,7 @@ fn has_site_payload(op: Opcode) -> bool {
             | Opcode::SetPinnedRegN
             | Opcode::SymbolValue
             | Opcode::DynamicStackAddr
-            // AIWN: plain `call` is allowed in a candidate now.  Cranelift
+            // plain `call` is allowed in a candidate now.  Cranelift
             // copies the callee's `ExternalName::TestCase` verbatim, and our
             // name embeds the stable HolyC symbol (`__icall_<seq>_<hex>` /
             // `__ishort_<seq>_<hex>`), so the caller can re-resolve it during
@@ -207,7 +207,7 @@ fn has_site_payload(op: Opcode) -> bool {
 
 fn eligible(body: &Function, is_vargs: bool) -> bool {
     let sig = &body.signature;
-    // AIWN: the ABI publishes F64 results in both RAX (the I64 result) and
+    // the ABI publishes F64 results in both RAX (the I64 result) and
     // XMM0 (the F64 result), and passes F64 parameters in XMM registers.  Both
     // are ordinary typed signature entries, so the inliner can safely splice
     // such bodies as long as the call-site signature matches exactly (checked

@@ -28,7 +28,7 @@
 #endif
 #include "c/aiwn_windows.h"
 #include "c/cl_bridge.h"
-#include "c/hc_ir_mirror.h" // AIWN: Stage 0 IR handoff descriptor
+#include "c/hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
 #if !defined(__EMSCRIPTEN__)
@@ -443,7 +443,7 @@ static int64_t STK_60fps(int64_t *stk) {
 }
 #if defined(__EMSCRIPTEN__)
 #  include <pthread.h>
-/* AIWN: the WASM threads proposal gives us a real worker to act as the
+/* the WASM threads proposal gives us a real worker to act as the
  * TempleOS IRQ clock.  One dedicated pthread samples the clock and publishes
  * elapsed microseconds into this shared-memory word; HolyC time imports read
  * it with a relaxed atomic load (a plain wasm i64.atomic.load), so a HOT
@@ -1222,7 +1222,7 @@ static int64_t STK__HC_AsmRelocRegister(int64_t *stk) {
   return 0;
 }
 
-// AIWN: the self-hosted compiler tags each AOT statement compile with its
+// the self-hosted compiler tags each AOT statement compile with its
 // enclosing HolyC function name.  Cranelift builds do not link c/backend.c,
 // which used to bind this lazily, so bind the same stack wrapper at startup
 // in every build.  The name lives in C-only backend_user_data0.
@@ -1957,7 +1957,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   if (arg_bootstrap_bin->count) {
     char const *extra = "";
 #if AIWN_OS_BSD_WX
-    // AIWN: HolyC's TLS relocation rewrite checks this define; the self-hosted
+    // HolyC's TLS relocation rewrite checks this define; the self-hosted
     // compiler emits fs (not gs) segment loads on the W^X BSD targets.
     extra = "#define __OpenBSD__";
 #endif

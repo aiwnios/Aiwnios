@@ -3,7 +3,7 @@
 #  define _DARWIN_C_SOURCE 1
 #endif
 
-/* AIWN: OpenBSD hides SIGWINCH/SIGINFO behind __BSD_VISIBLE as soon as
+/* OpenBSD hides SIGWINCH/SIGINFO behind __BSD_VISIBLE as soon as
    _XOPEN_SOURCE is defined.  The debugger needs those signals on every POSIX
    host, so request the BSD extensions explicitly. */
 #if defined(__OpenBSD__) && !defined(_BSD_SOURCE)

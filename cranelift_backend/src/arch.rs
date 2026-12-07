@@ -1,4 +1,4 @@
-//! AIWN: target-architecture constants for the Cranelift backend.
+//! target-architecture constants for the Cranelift backend.
 //!
 //! This is the Rust mirror of c/aiwn_arch.h.  It is selected by `#[cfg]` on the
 //! backend's compilation target, never by a runtime branch.  AArch64-linux uses
