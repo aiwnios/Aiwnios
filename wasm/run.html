@@ -73,6 +73,7 @@
   <input id="file-import-disk" type="file" accept=".gz,.pack" style="display:none">
   <button id="btn-sync-clip" type="button" disabled>Paste Clipboard</button>
   <button id="btn-copy-clip" type="button" disabled>Copy Guest Clipboard</button>
+  <button id="btn-reload" type="button" onclick="location.reload()">Reload</button>
 </div>
 <form id="clip-fallback" hidden>
   <label for="clip-text">Paste or type text to send to Aiwnios</label>
@@ -83,7 +84,7 @@
   <canvas tabindex="0" id="canvas" width="640" height="480"></canvas>
   <div id="loading-overlay" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="5">
     <div id="loading-title">AIWNIOS</div>
-    <div id="loading-sub">NATIVE wasm64 HolyC Compiler &amp; Runtime</div>
+    <div id="loading-sub">Purely wasm64-native HolyC Compiler &amp; Runtime</div>
     <div id="loading-bar-wrap"><div id="loading-bar"></div></div>
     <div id="loading-status">Checking WebAssembly features…</div>
   </div>

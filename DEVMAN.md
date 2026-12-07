@@ -26,12 +26,12 @@ HolyC Source (.HC)
                          ▼                               ▼
              AIWN_BACKEND=MIR (default)      AIWN_BACKEND=CRANELIFT
              c/backend.c + c/backend/*.inc   cranelift_backend/src/lib.rs
-             vendor/mir/ (strict C++17 +     vendored cranelift-codegen +
-             Abseil aegraph mid-end)         wasm_export.rs
+             vendor/mir/ (strict C++17 +     vendored cranelift-codegen
+             Abseil aegraph mid-end)         (native targets)
                          │                               │
                          └───────────────┬───────────────┘
                                          ▼
-           x86_64 | aarch64 | riscv64 | wasm64-unknown-unknown (AOT + JIT)
+           x86_64 | aarch64 | riscv64 | wasm64 (MIR) (AOT + JIT)
 ```
 
 - **AOT Bootstrap (`aiwnios -b` / `-db`)**: Stage-0 compiles `Src/` into `HCRT2.BIN` + `HCRT2.DBG.Z`. With `-DAIWN_WASM_HCRT=ON`, a native host build emits a single-module WebAssembly `HCRT2.BIN` bundle (`~8,482` kernel functions starting at table base `0x100000`).
@@ -60,7 +60,7 @@ The legacy per-architecture `*_backend.c` emitters and RPN register-spilling pas
 
 ## 3. Code Generation Backends
 
-Select the backend at CMake configure time with `-DAIWN_BACKEND=MIR` (default) or `-DAIWN_BACKEND=CRANELIFT`. Both backends are supported across `x86_64-linux` (GCC and Clang), `x86_64-mingw-w64`, `x86_64-freebsd`, `aarch64-linux`, `aarch64-darwin`, `riscv64-linux`, and `wasm64-unknown-unknown`. The **only** targets that reject `AIWN_BACKEND=CRANELIFT` are `x86_64-openbsd` and `x86_64-netbsd` (whose mandatory W^X dual RX/RW mapping is implemented only in MIR).
+Select the backend at CMake configure time with `-DAIWN_BACKEND=MIR` (default) or `-DAIWN_BACKEND=CRANELIFT`. Both backends are supported across `x86_64-linux` (GCC and Clang), `x86_64-mingw-w64`, `x86_64-freebsd`, `aarch64-linux`, `aarch64-darwin`, and `riscv64-linux`. `AIWN_BACKEND=CRANELIFT` is rejected on `x86_64-openbsd`, `x86_64-netbsd` (mandatory W^X dual RX/RW mapping is implemented only in MIR), and `wasm64` (WebAssembly uses MIR exclusively).
 
 ### 3.1 MIR Backend (`c/backend.c`, `c/backend/*.inc`, `vendor/mir/`)
 
@@ -81,7 +81,6 @@ Select the backend at CMake configure time with `-DAIWN_BACKEND=MIR` (default) o
   - `src/arch.rs`: Rust mirror of `c/aiwn_arch.h` (`CallConv`, `TLS_REG`, `TLS_SCRATCH_REG`, `PINNED_GPR`, `regvar_reg`).
   - `src/inline.rs`: HolyC function inlining heuristics on CLIF.
   - `src/hash.rs`: Per-task symbol table (`hashbrown`).
-  - `src/wasm_export.rs`: Standalone CLIF → WebAssembly emitter for both AOT bundles (`--features wasm-hcrt`) and `wasm64-unknown-unknown` in-browser JIT.
 - `build.rs` extracts `IC_*`, `ICF_*`, `CMT_*`, `RT_*`, `CLSF_*`, and `HTT_*` constants directly from `c/aiwn_lexparser.h` and `c/aiwn_hash.h` so Rust and C never drift.
 
 ---
@@ -112,7 +111,7 @@ Because `__HC_ICAdd_*` builders no longer exist and both frontends emit `CIRNode
    - Handle `IC_SQR` in `c/backend/lower.inc` (and `c/backend/wasm.inc` if it needs custom WASM lowering).
 3. **Lower in Cranelift**:
    - `cranelift_backend/build.rs` automatically imports `IC_SQR` from `c/aiwn_lexparser.h`.
-   - Handle `IC_SQR` in `cranelift_backend/src/lib.rs` (and `cranelift_backend/src/wasm_export.rs` if it requires a special WASM lowering).
+   - Handle `IC_SQR` in `cranelift_backend/src/lib.rs`.
 4. **Verify both backends**:
    - `./scripts/test-native.sh --backend MIR`
    - `./scripts/test-native.sh --backend CRANELIFT`

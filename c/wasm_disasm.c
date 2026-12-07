@@ -33,11 +33,22 @@ typedef struct {
 } WExport;
 
 typedef struct {
+  uint32_t n_params;
+  uint32_t n_results;
+} WType;
+
+typedef struct {
   const uint8_t *module;
   size_t len;
+  uint32_t n_types;
+  WType *types;
   uint32_t n_import_funcs;
   uint32_t n_import_globals;
+  uint32_t n_import_tags;
   uint32_t n_defined_funcs;
+  uint32_t n_tags;
+  const uint8_t *type_sec;
+  size_t type_sec_len;
   const uint8_t *import_sec;
   size_t import_sec_len;
   const uint8_t *func_sec;
@@ -46,8 +57,17 @@ typedef struct {
   size_t code_sec_len;
   const uint8_t *export_sec;
   size_t export_sec_len;
+  const uint8_t *tag_sec;
+  size_t tag_sec_len;
+  const uint8_t *name_sec;
+  size_t name_sec_len;
   WName *import_func_names;
+  uint32_t *import_func_types;
   WName *import_global_names;
+  uint32_t *defined_func_types;
+  uint32_t *tag_types;
+  WName *func_names; /* indexed by wasm func index (imports + defined) */
+  uint32_t n_func_names;
   WExport *exports;
   uint32_t n_exports;
 } Module;
@@ -384,6 +404,10 @@ static void bprintf(Buf *b, const char *fmt, ...) {
 }
 
 static void emit_indent(Buf *b, unsigned level) {
+  /* Cap visual indent so deep Wasm CFG blocks stay readable in an 80-col
+     TempleOS window instead of marching off the right edge. */
+  if (level > 6)
+    level = 6;
   while (level--)
     bputs(b, "  ");
 }
@@ -413,28 +437,13 @@ static void comment_func(Buf *b, const Module *m, uint32_t idx) {
       return;
     }
   }
-  for (uint32_t i = 0; i < m->n_exports; i++)
-    if (m->exports[i].kind == 0 && m->exports[i].index == idx &&
-        m->exports[i].name_len) {
-      bputs(b, " ;; ");
-      put_sanitized(b, m->exports[i].name, m->exports[i].name_len);
-      return;
-    }
-}
-
-static void comment_global(Buf *b, const Module *m, uint32_t idx) {
-  if (idx < m->n_import_globals && m->import_global_names) {
-    const WName *n = &m->import_global_names[idx];
-    if (n->name_len) {
-      bputs(b, " ;; ");
-      put_sanitized(b, n->module, n->module_len);
-      bputc(b, '.');
-      put_sanitized(b, n->name, n->name_len);
-      return;
-    }
+  if (idx < m->n_func_names && m->func_names && m->func_names[idx].name_len) {
+    bputs(b, " ;; ");
+    put_sanitized(b, m->func_names[idx].name, m->func_names[idx].name_len);
+    return;
   }
   for (uint32_t i = 0; i < m->n_exports; i++)
-    if (m->exports[i].kind == 3 && m->exports[i].index == idx &&
+    if (m->exports[i].kind == 0 && m->exports[i].index == idx &&
         m->exports[i].name_len) {
       bputs(b, " ;; ");
       put_sanitized(b, m->exports[i].name, m->exports[i].name_len);
@@ -446,16 +455,57 @@ static void comment_global(Buf *b, const Module *m, uint32_t idx) {
 /* Module parsing                                                      */
 /* ------------------------------------------------------------------ */
 
+static int parse_type_section(Module *m) {
+  Rd r;
+  uint32_t n;
+  r.p = m->type_sec;
+  r.len = m->type_sec_len;
+  r.pos = 0;
+  if (!rd_u32(&r, &n) || n > (1u << 20))
+    return 0;
+  if (!n)
+    return 1;
+  m->types = calloc(n, sizeof(WType));
+  if (!m->types)
+    return 0;
+  for (uint32_t i = 0; i < n; i++) {
+    uint8_t form;
+    uint32_t np, nr;
+    char vt[64];
+    if (!rd_byte(&r, &form))
+      return 1;
+    if (form != 0x60) {
+      /* Non-functype GC/rec entry: stop collecting types gracefully. */
+      m->n_types = i;
+      return 1;
+    }
+    if (!rd_u32(&r, &np) || np > (1u << 16))
+      return 0;
+    for (uint32_t j = 0; j < np; j++)
+      if (!read_valtype(&r, vt, sizeof vt))
+        return 0;
+    if (!rd_u32(&r, &nr) || nr > (1u << 16))
+      return 0;
+    for (uint32_t j = 0; j < nr; j++)
+      if (!read_valtype(&r, vt, sizeof vt))
+        return 0;
+    m->types[i].n_params = np;
+    m->types[i].n_results = nr;
+  }
+  m->n_types = n;
+  return 1;
+}
+
 static int parse_import_section(Module *m) {
   Rd r;
-  uint32_t n, nf = 0, ng = 0;
+  uint32_t n, nf = 0, ng = 0, nt = 0;
   r.p = m->import_sec;
   r.len = m->import_sec_len;
   r.pos = 0;
   if (!rd_u32(&r, &n) || n > (1u << 24))
     return 0;
 
-  /* First pass: validate and count functions/globals. */
+  /* First pass: validate and count functions/globals/tags. */
   for (uint32_t i = 0; i < n; i++) {
     uint8_t kind;
     if (!skip_name(&r) || !skip_name(&r) || !rd_byte(&r, &kind))
@@ -495,6 +545,7 @@ static int parse_import_section(Module *m) {
       uint32_t t;
       if (!rd_byte(&r, &attr) || !rd_u32(&r, &t))
         return 0;
+      nt++;
       break;
     }
     default:
@@ -506,9 +557,12 @@ static int parse_import_section(Module *m) {
 
   m->n_import_funcs = nf;
   m->n_import_globals = ng;
+  m->n_import_tags = nt;
+  m->n_tags = nt;
   if (nf) {
     m->import_func_names = calloc(nf, sizeof(WName));
-    if (!m->import_func_names)
+    m->import_func_types = calloc(nf, sizeof(uint32_t));
+    if (!m->import_func_names || !m->import_func_types)
       return 0;
   }
   if (ng) {
@@ -516,13 +570,18 @@ static int parse_import_section(Module *m) {
     if (!m->import_global_names)
       return 0;
   }
+  if (nt) {
+    m->tag_types = calloc(nt, sizeof(uint32_t));
+    if (!m->tag_types)
+      return 0;
+  }
 
-  /* Second pass: remember module/field names for funcs and globals. */
+  /* Second pass: remember module/field names and type indices. */
   r.pos = 0;
   if (!rd_u32(&r, &n))
     return 0;
   {
-    uint32_t fi = 0, gi = 0;
+    uint32_t fi = 0, gi = 0, ti = 0;
     for (uint32_t i = 0; i < n; i++) {
       const uint8_t *mn, *fn;
       uint32_t mnl, fnl;
@@ -539,6 +598,7 @@ static int parse_import_section(Module *m) {
         m->import_func_names[fi].module_len = mnl;
         m->import_func_names[fi].name = fn;
         m->import_func_names[fi].name_len = fnl;
+        m->import_func_types[fi] = t;
         fi++;
         break;
       }
@@ -573,6 +633,7 @@ static int parse_import_section(Module *m) {
         uint32_t t;
         if (!rd_byte(&r, &attr) || !rd_u32(&r, &t))
           return 0;
+        m->tag_types[ti++] = t;
         break;
       }
       default:
@@ -581,6 +642,31 @@ static int parse_import_section(Module *m) {
     }
   }
   return 1;
+}
+
+static int parse_tag_section(Module *m) {
+  Rd r;
+  uint32_t n;
+  r.p = m->tag_sec;
+  r.len = m->tag_sec_len;
+  r.pos = 0;
+  if (!rd_u32(&r, &n) || n > (1u << 20))
+    return 0;
+  if (!n)
+    return r.pos == r.len;
+  uint32_t *nt = realloc(m->tag_types, (size_t)(m->n_import_tags + n) * sizeof(uint32_t));
+  if (!nt)
+    return 0;
+  m->tag_types = nt;
+  for (uint32_t i = 0; i < n; i++) {
+    uint8_t attr;
+    uint32_t t;
+    if (!rd_byte(&r, &attr) || !rd_u32(&r, &t))
+      return 0;
+    m->tag_types[m->n_import_tags + i] = t;
+  }
+  m->n_tags = m->n_import_tags + n;
+  return r.pos == r.len;
 }
 
 static int parse_export_section(Module *m) {
@@ -612,9 +698,55 @@ static int parse_export_section(Module *m) {
   return r.pos == r.len;
 }
 
+static void parse_name_section(Module *m) {
+  Rd r;
+  uint32_t total = m->n_import_funcs + m->n_defined_funcs;
+  if (!m->name_sec || !total || total > (1u << 22))
+    return;
+  r.p = m->name_sec;
+  r.len = m->name_sec_len;
+  r.pos = 0;
+  /* Skip custom section name ("name"). */
+  if (!skip_name(&r))
+    return;
+  while (r.pos < r.len) {
+    uint8_t sub_id;
+    uint32_t sub_sz;
+    if (!rd_byte(&r, &sub_id) || !rd_u32(&r, &sub_sz) || sub_sz > r.len - r.pos)
+      return;
+    size_t sub_end = r.pos + sub_sz;
+    if (sub_id == 1) { /* function name subsection */
+      uint32_t count;
+      if (!rd_u32(&r, &count))
+        return;
+      m->func_names = calloc(total, sizeof(WName));
+      if (!m->func_names)
+        return;
+      m->n_func_names = total;
+      for (uint32_t i = 0; i < count && r.pos < sub_end; i++) {
+        uint32_t idx, nl;
+        const uint8_t *nm;
+        if (!rd_u32(&r, &idx) || !rd_name(&r, &nm, &nl))
+          break;
+        if (idx < total) {
+          m->func_names[idx].name = nm;
+          m->func_names[idx].name_len = nl;
+        }
+      }
+      return;
+    }
+    r.pos = sub_end;
+  }
+}
+
 static void free_module(Module *m) {
+  free(m->types);
   free(m->import_func_names);
+  free(m->import_func_types);
   free(m->import_global_names);
+  free(m->defined_func_types);
+  free(m->tag_types);
+  free(m->func_names);
   free(m->exports);
   memset(m, 0, sizeof(*m));
 }
@@ -656,6 +788,21 @@ static int parse_module(const uint8_t *module, size_t len, Module *m) {
       seen[id] = 1;
     }
     switch (id) {
+    case 0: {
+      /* Capture the "name" custom section for function symbol annotations. */
+      Rd nr = {sec, sz, 0};
+      const uint8_t *cn;
+      uint32_t cnl;
+      if (rd_name(&nr, &cn, &cnl) && cnl == 4 && memcmp(cn, "name", 4) == 0) {
+        m->name_sec = sec;
+        m->name_sec_len = sz;
+      }
+      break;
+    }
+    case 1:
+      m->type_sec = sec;
+      m->type_sec_len = sz;
+      break;
     case 2:
       m->import_sec = sec;
       m->import_sec_len = sz;
@@ -672,13 +819,23 @@ static int parse_module(const uint8_t *module, size_t len, Module *m) {
       m->code_sec = sec;
       m->code_sec_len = sz;
       break;
+    case 13:
+      m->tag_sec = sec;
+      m->tag_sec_len = sz;
+      break;
     default:
       break;
     }
     pos = hdr.pos + sz;
   }
 
+  if (m->type_sec && !parse_type_section(m))
+    goto fail;
+
   if (m->import_sec && !parse_import_section(m))
+    goto fail;
+
+  if (m->tag_sec && !parse_tag_section(m))
     goto fail;
 
   if (m->func_sec) {
@@ -689,10 +846,16 @@ static int parse_module(const uint8_t *module, size_t len, Module *m) {
     r.pos = 0;
     if (!rd_u32(&r, &n) || n > (1u << 24))
       goto fail;
+    if (n) {
+      m->defined_func_types = calloc(n, sizeof(uint32_t));
+      if (!m->defined_func_types)
+        goto fail;
+    }
     for (uint32_t i = 0; i < n; i++) {
       uint32_t t;
       if (!rd_u32(&r, &t))
         goto fail;
+      m->defined_func_types[i] = t;
     }
     if (r.pos != r.len)
       goto fail;
@@ -721,6 +884,8 @@ static int parse_module(const uint8_t *module, size_t len, Module *m) {
 
   if (m->export_sec && !parse_export_section(m))
     goto fail;
+  if (m->name_sec)
+    parse_name_section(m);
   return 1;
 
 fail:
@@ -1137,9 +1302,44 @@ static const char *const ATOMIC_OPS[] = {
 /* Instruction decoding                                                */
 /* ------------------------------------------------------------------ */
 
-static int read_blocktype(Rd *r, char *out, size_t n) {
+static void lookup_type_arity(const Module *m, uint32_t tidx, uint32_t *np,
+                              uint32_t *nr) {
+  if (tidx < m->n_types && m->types) {
+    *np = m->types[tidx].n_params;
+    *nr = m->types[tidx].n_results;
+  } else {
+    *np = 0;
+    *nr = 0;
+  }
+}
+
+static void lookup_func_arity(const Module *m, uint32_t fidx, uint32_t *np,
+                              uint32_t *nr) {
+  if (fidx < m->n_import_funcs && m->import_func_types) {
+    lookup_type_arity(m, m->import_func_types[fidx], np, nr);
+  } else if (fidx >= m->n_import_funcs &&
+             fidx - m->n_import_funcs < m->n_defined_funcs &&
+             m->defined_func_types) {
+    lookup_type_arity(m, m->defined_func_types[fidx - m->n_import_funcs], np, nr);
+  } else {
+    *np = 0;
+    *nr = 0;
+  }
+}
+
+static uint32_t lookup_tag_params(const Module *m, uint32_t tag_idx) {
+  uint32_t np = 0, nr = 0;
+  if (tag_idx < m->n_tags && m->tag_types)
+    lookup_type_arity(m, m->tag_types[tag_idx], &np, &nr);
+  return np;
+}
+
+static int read_blocktype(const Module *m, Rd *r, char *out, size_t n,
+                          uint32_t *n_params, uint32_t *n_results) {
   uint8_t b;
   int64_t v;
+  *n_params = 0;
+  *n_results = 0;
   if (r->pos >= r->len)
     return 0;
   b = r->p[r->pos];
@@ -1153,6 +1353,7 @@ static int read_blocktype(Rd *r, char *out, size_t n) {
     if (!read_valtype(r, vt, sizeof vt))
       return 0;
     snprintf(out, n, "(result %s)", vt);
+    *n_results = 1;
     return 1;
   }
   if (!rd_sleb(r, 33, &v))
@@ -1160,6 +1361,7 @@ static int read_blocktype(Rd *r, char *out, size_t n) {
   if (v < 0)
     return 0;
   snprintf(out, n, "(type %lld)", (long long)v);
+  lookup_type_arity(m, (uint32_t)v, n_params, n_results);
   return 1;
 }
 
@@ -1183,12 +1385,25 @@ static int read_memarg(Rd *r, uint32_t *align, uint64_t *offset,
   return 1;
 }
 
+static uint32_t op_natural_align(uint8_t op) {
+  switch (op) {
+  case 0x2c: case 0x2d: case 0x30: case 0x31: case 0x3a: case 0x3c: return 0;
+  case 0x2e: case 0x2f: case 0x32: case 0x33: case 0x3b: case 0x3d: return 1;
+  case 0x28: case 0x2a: case 0x34: case 0x35: case 0x36: case 0x38: case 0x3e: return 2;
+  default: return 3;
+  }
+}
+
 static void put_memarg(Buf *b, uint32_t align, uint64_t offset, uint32_t mem,
-                       int has_mem) {
-  unsigned long long bytes = align < 63 ? (1ULL << align) : 0;
-  bprintf(b, " align=%llu offset=%" PRIu64, bytes, offset);
+                       int has_mem, uint32_t nat_align) {
   if (has_mem)
-    bprintf(b, " index=%u", mem);
+    bprintf(b, " %u", mem);
+  if (offset)
+    bprintf(b, " offset=%" PRIu64, offset);
+  if (align != nat_align) {
+    unsigned long long bytes = align < 63 ? (1ULL << align) : 0;
+    bprintf(b, " align=%llu", bytes);
+  }
 }
 
 static void put_f32(Buf *b, uint32_t bits) {
@@ -1215,27 +1430,505 @@ static void put_f64(Buf *b, uint64_t bits) {
   bprintf(b, "%.17g", d);
 }
 
-static void stop_unknown(Buf *b, unsigned *level, const char *what) {
-  bprintf(b, "(unknown %s)\n", what);
-  while (*level) {
-    (*level)--;
-    emit_indent(b, *level);
-    bputs(b, "(end)\n");
+/* ------------------------------------------------------------------ */
+/* Folded WAT s-expression builder & pretty-printer                    */
+/* ------------------------------------------------------------------ */
+
+enum {
+  EXPR_PLAIN = 0,
+  EXPR_BLOCK = 1,
+  EXPR_IF = 2
+};
+
+typedef struct Expr Expr;
+struct Expr {
+  char *head;
+  char *comment;
+  Expr **args;
+  uint32_t n_args;
+  Expr **body;
+  uint32_t n_body, cap_body;
+  Expr **else_body;
+  uint32_t n_else, cap_else;
+  uint8_t kind;
+  uint8_t has_else;
+};
+
+typedef struct {
+  Expr *node; /* NULL for top-level func frame */
+  Expr **vstack;
+  uint32_t n_vstack, cap_vstack;
+  uint32_t label_arity;
+  uint32_t block_results;
+  uint8_t in_else;
+} CtrlFrame;
+
+typedef struct {
+  Expr **all;
+  uint32_t n_all, cap_all;
+  Expr **root_stmts;
+  uint32_t n_root, cap_root;
+  CtrlFrame *frames;
+  uint32_t n_frames, cap_frames;
+  int oom;
+} FoldCtx;
+
+static int push_ptr(Expr ***arr, uint32_t *n, uint32_t *cap, Expr *e, int *oom) {
+  if (*oom)
+    return 0;
+  if (*n == *cap) {
+    uint32_t nc = *cap ? *cap * 2 : 8;
+    Expr **p = realloc(*arr, (size_t)nc * sizeof(Expr *));
+    if (!p) {
+      *oom = 1;
+      return 0;
+    }
+    *arr = p;
+    *cap = nc;
   }
+  (*arr)[(*n)++] = e;
+  return 1;
+}
+
+static char *dup_str(const char *s, int *oom) {
+  if (!s)
+    return NULL;
+  size_t n = strlen(s) + 1;
+  char *p = malloc(n);
+  if (!p) {
+    *oom = 1;
+    return NULL;
+  }
+  memcpy(p, s, n);
+  return p;
+}
+
+static Expr *new_expr(FoldCtx *fc, uint8_t kind, const char *head,
+                      const char *comment) {
+  if (fc->oom)
+    return NULL;
+  Expr *e = calloc(1, sizeof(Expr));
+  if (!e) {
+    fc->oom = 1;
+    return NULL;
+  }
+  e->kind = kind;
+  e->head = dup_str(head, &fc->oom);
+  if (comment && comment[0])
+    e->comment = dup_str(comment, &fc->oom);
+  if (!push_ptr(&fc->all, &fc->n_all, &fc->cap_all, e, &fc->oom)) {
+    free(e->head);
+    free(e->comment);
+    free(e);
+    return NULL;
+  }
+  return e;
+}
+
+static void free_fold_ctx(FoldCtx *fc) {
+  for (uint32_t i = 0; i < fc->n_all; i++) {
+    Expr *e = fc->all[i];
+    free(e->head);
+    free(e->comment);
+    free(e->args);
+    free(e->body);
+    free(e->else_body);
+    free(e);
+  }
+  free(fc->all);
+  free(fc->root_stmts);
+  for (uint32_t i = 0; i < fc->n_frames; i++)
+    free(fc->frames[i].vstack);
+  free(fc->frames);
+}
+
+static CtrlFrame *cur_frame(FoldCtx *fc) {
+  return fc->n_frames ? &fc->frames[fc->n_frames - 1] : NULL;
+}
+
+static int push_frame(FoldCtx *fc, Expr *node, uint32_t label_arity,
+                      uint32_t block_results) {
+  if (fc->oom)
+    return 0;
+  if (fc->n_frames == fc->cap_frames) {
+    uint32_t nc = fc->cap_frames ? fc->cap_frames * 2 : 16;
+    CtrlFrame *p = realloc(fc->frames, (size_t)nc * sizeof(CtrlFrame));
+    if (!p) {
+      fc->oom = 1;
+      return 0;
+    }
+    fc->frames = p;
+    fc->cap_frames = nc;
+  }
+  CtrlFrame *f = &fc->frames[fc->n_frames++];
+  memset(f, 0, sizeof(*f));
+  f->node = node;
+  f->label_arity = label_arity;
+  f->block_results = block_results;
+  return 1;
+}
+
+static void append_stmt(FoldCtx *fc, CtrlFrame *f, Expr *e) {
+  if (!e || fc->oom)
+    return;
+  if (!f->node) {
+    push_ptr(&fc->root_stmts, &fc->n_root, &fc->cap_root, e, &fc->oom);
+  } else if (f->in_else) {
+    push_ptr(&f->node->else_body, &f->node->n_else, &f->node->cap_else, e, &fc->oom);
+  } else {
+    push_ptr(&f->node->body, &f->node->n_body, &f->node->cap_body, e, &fc->oom);
+  }
+}
+
+static void flush_vstack(FoldCtx *fc, CtrlFrame *f) {
+  for (uint32_t i = 0; i < f->n_vstack; i++)
+    append_stmt(fc, f, f->vstack[i]);
+  f->n_vstack = 0;
+}
+
+/* Pop up to `n_pop` operands from the current frame's value stack into `e`,
+   preserving left-to-right operand order.  If `n_push == 1`, push `e` onto
+   the value stack so outer expressions can fold it; otherwise flush any
+   unconsumed stack values first (preserving evaluation order) and emit `e`
+   as a statement. */
+static void emit_folded(FoldCtx *fc, const char *head, const char *comment,
+                        uint32_t n_pop, uint32_t n_push) {
+  CtrlFrame *f = cur_frame(fc);
+  if (!f || fc->oom)
+    return;
+  Expr *e = new_expr(fc, EXPR_PLAIN, head, comment);
+  if (!e)
+    return;
+  uint32_t take = n_pop < f->n_vstack ? n_pop : f->n_vstack;
+  if (take) {
+    e->args = malloc((size_t)take * sizeof(Expr *));
+    if (!e->args) {
+      fc->oom = 1;
+      return;
+    }
+    uint32_t base = f->n_vstack - take;
+    for (uint32_t i = 0; i < take; i++)
+      e->args[i] = f->vstack[base + i];
+    e->n_args = take;
+    f->n_vstack = base;
+  }
+  if (n_push == 1) {
+    push_ptr(&f->vstack, &f->n_vstack, &f->cap_vstack, e, &fc->oom);
+  } else {
+    flush_vstack(fc, f);
+    append_stmt(fc, f, e);
+  }
+}
+
+static uint32_t target_label_arity(const FoldCtx *fc, uint32_t depth) {
+  if (depth >= fc->n_frames)
+    return 0;
+  return fc->frames[fc->n_frames - 1 - depth].label_arity;
+}
+
+/* Return single-line character length of `e` if it can be printed inline,
+   or 0 if it must break across multiple lines. */
+static size_t expr_inline_len(const Expr *e) {
+  if (!e || e->kind != EXPR_PLAIN || e->comment)
+    return 0;
+  size_t len = 2 + strlen(e->head); /* "(" + head + ")" */
+  for (uint32_t i = 0; i < e->n_args; i++) {
+    size_t al = expr_inline_len(e->args[i]);
+    if (!al)
+      return 0;
+    len += 1 + al;
+    if (len > 80)
+      return 0;
+  }
+  return len;
+}
+
+static void print_expr_inline(Buf *b, const Expr *e) {
+  bputc(b, '(');
+  bputs(b, e->head);
+  for (uint32_t i = 0; i < e->n_args; i++) {
+    bputc(b, ' ');
+    print_expr_inline(b, e->args[i]);
+  }
+  bputc(b, ')');
+}
+
+static void print_expr(Buf *b, const Expr *e, unsigned level) {
+  emit_indent(b, level);
+  if (e->kind == EXPR_PLAIN) {
+    size_t il = expr_inline_len(e);
+    if (il && level * 2 + il <= 78) {
+      print_expr_inline(b, e);
+      bputc(b, '\n');
+      return;
+    }
+    bputc(b, '(');
+    bputs(b, e->head);
+    if (e->n_args == 0) {
+      bputc(b, ')');
+      if (e->comment) {
+        bputs(b, " ;; ");
+        bputs(b, e->comment);
+      }
+      bputc(b, '\n');
+      return;
+    }
+    if (e->comment) {
+      bputs(b, " ;; ");
+      bputs(b, e->comment);
+    }
+    bputc(b, '\n');
+    for (uint32_t i = 0; i < e->n_args; i++) {
+      size_t line_start = b->n;
+      print_expr(b, e->args[i], level + 1);
+      if (i + 1 == e->n_args) {
+        /* Never append ')' onto a line ending in a ";;" comment. */
+        int has_comment = 0;
+        if (b->s && b->n > line_start) {
+          size_t scan = b->n;
+          if (scan > 0 && b->s[scan - 1] == '\n')
+            scan--;
+          while (scan > line_start && b->s[scan - 1] != '\n')
+            scan--;
+          if (strstr(b->s + scan, ";;"))
+            has_comment = 1;
+        }
+        if (has_comment) {
+          emit_indent(b, level);
+          bputs(b, ")\n");
+        } else if (b->n > 0 && b->s[b->n - 1] == '\n') {
+          b->n--;
+          b->s[b->n] = 0;
+          bputs(b, ")\n");
+        }
+      }
+    }
+    return;
+  }
+  if (e->kind == EXPR_BLOCK) {
+    bputc(b, '(');
+    bputs(b, e->head);
+    if (e->n_body == 0) {
+      bputs(b, ")\n");
+      return;
+    }
+    bputc(b, '\n');
+    /* Keep consecutive nested (block ...) dispatch ladders at the same indent
+       level so br_table state machines don't form a 30-level diagonal staircase. */
+    int is_block_ladder =
+        strncmp(e->head, "block", 5) == 0 && e->body[0]->kind == EXPR_BLOCK &&
+        strncmp(e->body[0]->head, "block", 5) == 0;
+    for (uint32_t i = 0; i < e->n_body; i++) {
+      unsigned child_lvl =
+          (is_block_ladder && i == 0) ? level : level + 1;
+      print_expr(b, e->body[i], child_lvl);
+    }
+    emit_indent(b, level);
+    bputs(b, ")\n");
+    return;
+  }
+  /* EXPR_IF: (if (result ...)? <cond> (then ...) (else ...)) */
+  bputc(b, '(');
+  bputs(b, e->head);
+  if (e->n_args == 1) {
+    size_t cl = expr_inline_len(e->args[0]);
+    if (cl && level * 2 + 2 + strlen(e->head) + cl <= 78) {
+      bputc(b, ' ');
+      print_expr_inline(b, e->args[0]);
+      bputc(b, '\n');
+    } else {
+      bputc(b, '\n');
+      print_expr(b, e->args[0], level + 1);
+    }
+  } else {
+    bputc(b, '\n');
+  }
+  emit_indent(b, level + 1);
+  if (e->n_body == 0) {
+    bputs(b, "(then)\n");
+  } else {
+    bputs(b, "(then\n");
+    for (uint32_t i = 0; i < e->n_body; i++)
+      print_expr(b, e->body[i], level + 2);
+    emit_indent(b, level + 1);
+    bputs(b, ")\n");
+  }
+  if (e->has_else) {
+    emit_indent(b, level + 1);
+    if (e->n_else == 0) {
+      bputs(b, "(else)\n");
+    } else {
+      bputs(b, "(else\n");
+      for (uint32_t i = 0; i < e->n_else; i++)
+        print_expr(b, e->else_body[i], level + 2);
+      emit_indent(b, level + 1);
+      bputs(b, ")\n");
+    }
+  }
+  emit_indent(b, level);
+  bputs(b, ")\n");
+}
+
+static void func_comment_str(Buf *cb, const Module *m, uint32_t idx) {
+  cb->n = 0;
+  if (cb->s)
+    cb->s[0] = 0;
+  if (idx < m->n_import_funcs && m->import_func_names) {
+    const WName *n = &m->import_func_names[idx];
+    if (n->name_len) {
+      put_sanitized(cb, n->module, n->module_len);
+      bputc(cb, '.');
+      put_sanitized(cb, n->name, n->name_len);
+      return;
+    }
+  }
+  if (idx < m->n_func_names && m->func_names && m->func_names[idx].name_len) {
+    put_sanitized(cb, m->func_names[idx].name, m->func_names[idx].name_len);
+    return;
+  }
+  for (uint32_t i = 0; i < m->n_exports; i++)
+    if (m->exports[i].kind == 0 && m->exports[i].index == idx &&
+        m->exports[i].name_len) {
+      put_sanitized(cb, m->exports[i].name, m->exports[i].name_len);
+      return;
+    }
+}
+
+static void i64_const_comment(Buf *cb, const Module *m, int64_t v) {
+  cb->n = 0;
+  if (cb->s)
+    cb->s[0] = 0;
+  if (v == INT64_C(0x4149574e594c4431)) {
+    bputs(cb, "\"AIWNYLD1\" (resume magic)");
+  } else if (v == INT64_C(0x5949454c44)) {
+    bputs(cb, "\"YIELD\"");
+  } else if (v == INT64_C(0x4c4f4e474a4d50)) {
+    bputs(cb, "\"LONGJMP\"");
+  } else if (v == INT64_C(0x100000)) {
+    bputs(cb, "bundle_base (0x100000)");
+  } else if (m->n_defined_funcs > 1 && v > INT64_C(0x100000) &&
+             (uint64_t)(v - INT64_C(0x100000)) < m->n_defined_funcs) {
+    uint32_t ord = (uint32_t)(v - INT64_C(0x100000));
+    uint32_t fidx = m->n_import_funcs + ord;
+    if (fidx < m->n_func_names && m->func_names &&
+        m->func_names[fidx].name_len) {
+      bputs(cb, "fn ");
+      put_sanitized(cb, m->func_names[fidx].name, m->func_names[fidx].name_len);
+      bprintf(cb, " (table 0x%llx)", (unsigned long long)v);
+    } else {
+      bprintf(cb, "table 0x%llx (func %u)", (unsigned long long)v, fidx);
+    }
+  }
+}
+
+static void global_comment_str(Buf *cb, const Module *m, uint32_t idx) {
+  cb->n = 0;
+  if (cb->s)
+    cb->s[0] = 0;
+  if (idx < m->n_import_globals && m->import_global_names) {
+    const WName *n = &m->import_global_names[idx];
+    if (n->name_len) {
+      put_sanitized(cb, n->module, n->module_len);
+      bputc(cb, '.');
+      put_sanitized(cb, n->name, n->name_len);
+      return;
+    }
+  }
+  for (uint32_t i = 0; i < m->n_exports; i++)
+    if (m->exports[i].kind == 3 && m->exports[i].index == idx &&
+        m->exports[i].name_len) {
+      put_sanitized(cb, m->exports[i].name, m->exports[i].name_len);
+      return;
+    }
+}
+
+static void default_op_arity(uint8_t op, uint32_t *np, uint32_t *nr) {
+  switch (op) {
+  case 0x00: /* unreachable */
+  case 0x01: /* nop */
+    *np = 0; *nr = 0; return;
+  case 0x0a: /* throw_ref */
+  case 0x1a: /* drop */
+    *np = 1; *nr = 0; return;
+  case 0x1b: /* select */
+    *np = 3; *nr = 1; return;
+  case 0x45: /* i32.eqz */
+  case 0x50: /* i64.eqz */
+  case 0x67: case 0x68: case 0x69:
+  case 0x79: case 0x7a: case 0x7b:
+  case 0x8b: case 0x8c: case 0x8d: case 0x8e: case 0x8f: case 0x90: case 0x91:
+  case 0x99: case 0x9a: case 0x9b: case 0x9c: case 0x9d: case 0x9e: case 0x9f:
+  case 0xd1: /* ref.is_null */
+    *np = 1; *nr = 1; return;
+  default:
+    if (op >= 0xa7 && op <= 0xc4) {
+      *np = 1; *nr = 1; return;
+    }
+    /* All remaining single-byte numeric/comparison ops are binary (2 -> 1). */
+    *np = 2; *nr = 1; return;
+  }
+}
+
+static void simd_op_arity(uint32_t sub, uint32_t *np, uint32_t *nr) {
+  if (sub <= 0x0b) { *np = 1; *nr = 1; return; } /* loads/splat-loads */
+  if (sub == 0x0c) { *np = 0; *nr = 1; return; } /* v128.const */
+  if (sub == 0x0d) { *np = 2; *nr = 1; return; } /* i8x16.shuffle */
+  if (sub >= 0x0f && sub <= 0x14) { *np = 1; *nr = 1; return; } /* splat */
+  if (sub >= 0x15 && sub <= 0x22) {
+    /* extract_lane is (1->1), replace_lane is (2->1) */
+    int is_replace = (sub == 0x17 || sub == 0x1a || sub == 0x1c ||
+                      sub == 0x1e || sub == 0x20 || sub == 0x22);
+    *np = is_replace ? 2 : 1; *nr = 1; return;
+  }
+  if (sub == 0x52) { *np = 3; *nr = 1; return; } /* v128.bitselect */
+  if (sub == 0x53) { *np = 1; *nr = 1; return; } /* v128.any_true */
+  if (sub >= 0x54 && sub <= 0x57) { *np = 2; *nr = 1; return; } /* load_lane */
+  if (sub >= 0x58 && sub <= 0x5b) { *np = 2; *nr = 0; return; } /* store_lane */
+  if (sub == 0x5c || sub == 0x5d) { *np = 1; *nr = 1; return; } /* load_zero */
+  if (sub == 0x4d || sub == 0x5e || sub == 0x5f || sub == 0x60 || sub == 0x61 ||
+      sub == 0x62 || sub == 0x63 || sub == 0x64 || sub == 0x67 || sub == 0x68 ||
+      sub == 0x69 || sub == 0x6a || sub == 0x7c || sub == 0x7d || sub == 0x7e ||
+      sub == 0x7f || sub == 0x80 || sub == 0x81 || sub == 0x82 || sub == 0x83 ||
+      sub == 0x84 || sub == 0x87 || sub == 0x88 || sub == 0x89 || sub == 0x8a ||
+      sub == 0xa0 || sub == 0xa1 || sub == 0xa3 || sub == 0xa4 || sub == 0xa7 ||
+      sub == 0xa8 || sub == 0xa9 || sub == 0xaa || sub == 0xc0 || sub == 0xc1 ||
+      sub == 0xc3 || sub == 0xc4 || sub == 0xc7 || sub == 0xc8 || sub == 0xc9 ||
+      sub == 0xca || sub == 0xe0 || sub == 0xe1 || sub == 0xe3 || sub == 0xec ||
+      sub == 0xed || sub == 0xee || sub == 0xef || sub == 0xf8 || sub == 0xf9 ||
+      sub == 0xfa || sub == 0xfb || sub == 0xfc || sub == 0xfd || sub == 0xfe ||
+      sub == 0xff) {
+    *np = 1; *nr = 1; return;
+  }
+  *np = 2; *nr = 1;
+}
+
+static void atomic_op_arity(uint32_t sub, uint32_t *np, uint32_t *nr) {
+  if (sub == 0x03) { *np = 0; *nr = 0; return; } /* atomic.fence */
+  if (sub == 0x00) { *np = 2; *nr = 1; return; } /* notify */
+  if (sub == 0x01 || sub == 0x02) { *np = 3; *nr = 1; return; } /* wait32/64 */
+  if (sub >= 0x10 && sub <= 0x16) { *np = 1; *nr = 1; return; } /* atomic.load */
+  if (sub >= 0x17 && sub <= 0x1d) { *np = 2; *nr = 0; return; } /* atomic.store */
+  if (sub >= 0x48 && sub <= 0x4e) { *np = 3; *nr = 1; return; } /* cmpxchg */
+  *np = 2; *nr = 1; /* atomic.rmw */
 }
 
 static char *disas_body(const Module *m, uint32_t func_index,
                         const uint8_t *body, size_t body_len) {
   Rd r;
-  Buf b;
-  uint32_t n_groups;
-  unsigned level = 1;
+  Buf b, tmp, cbuf;
+  FoldCtx fc;
+  uint32_t n_groups, fn_params = 0, fn_results = 0;
   int terminated = 0;
 
   memset(&b, 0, sizeof b);
+  memset(&tmp, 0, sizeof tmp);
+  memset(&cbuf, 0, sizeof cbuf);
+  memset(&fc, 0, sizeof fc);
   r.p = body;
   r.len = body_len;
   r.pos = 0;
+
+  lookup_func_arity(m, func_index, &fn_params, &fn_results);
 
   if (!rd_u32(&r, &n_groups))
     goto bad;
@@ -1259,6 +1952,9 @@ static char *disas_body(const Module *m, uint32_t func_index,
     bputc(&b, '\n');
   }
 
+  if (!push_frame(&fc, NULL, fn_results, fn_results))
+    goto bad;
+
   for (;;) {
     uint8_t op;
     if (r.pos >= r.len)
@@ -1266,72 +1962,143 @@ static char *disas_body(const Module *m, uint32_t func_index,
     if (!rd_byte(&r, &op))
       goto bad;
 
+    tmp.n = 0;
+    if (tmp.s)
+      tmp.s[0] = 0;
+
     if (op == 0x0b) { /* end */
-      if (!level)
+      CtrlFrame *f = cur_frame(&fc);
+      if (!f)
         goto bad;
-      level--;
-      emit_indent(&b, level);
-      bputs(&b, "(end)\n");
-      if (!level) {
+      flush_vstack(&fc, f);
+      Expr *closed = f->node;
+      uint32_t bres = f->block_results;
+      free(f->vstack);
+      fc.n_frames--;
+      if (fc.n_frames == 0) {
         terminated = r.pos == r.len;
         break;
       }
+      CtrlFrame *parent = cur_frame(&fc);
+      if (closed) {
+        if (bres == 1) {
+          push_ptr(&parent->vstack, &parent->n_vstack, &parent->cap_vstack,
+                   closed, &fc.oom);
+        } else {
+          flush_vstack(&fc, parent);
+          append_stmt(&fc, parent, closed);
+        }
+      }
       continue;
     }
-    if (op == 0x05 || op == 0x19) { /* else / catch_all align with opener */
-      if (!level)
+    if (op == 0x05) { /* else */
+      CtrlFrame *f = cur_frame(&fc);
+      if (!f || !f->node || f->node->kind != EXPR_IF)
         goto bad;
-      emit_indent(&b, level - 1);
-      bprintf(&b, "(%s)\n", OPS[op]);
+      flush_vstack(&fc, f);
+      f->node->has_else = 1;
+      f->in_else = 1;
       continue;
     }
-    if (op == 0x07) { /* legacy catch tag */
-      uint32_t tag;
-      if (!level || !rd_u32(&r, &tag))
+    if (op == 0x07 || op == 0x19) { /* legacy catch / catch_all */
+      CtrlFrame *f = cur_frame(&fc);
+      if (!f)
         goto bad;
-      emit_indent(&b, level - 1);
-      bprintf(&b, "(catch tag=%u)\n", tag);
+      flush_vstack(&fc, f);
+      if (op == 0x07) {
+        uint32_t tag;
+        if (!rd_u32(&r, &tag))
+          goto bad;
+        bprintf(&tmp, "catch %u", tag);
+      } else {
+        bputs(&tmp, "catch_all");
+      }
+      emit_folded(&fc, tmp.s, NULL, 0, 0);
       continue;
     }
-    if (op == 0x18) { /* legacy delegate closes the try body */
+    if (op == 0x18) { /* legacy delegate closes try */
       uint32_t label;
-      if (!level || !rd_u32(&r, &label))
+      CtrlFrame *f = cur_frame(&fc);
+      if (!f || !rd_u32(&r, &label))
         goto bad;
-      emit_indent(&b, level - 1);
-      bprintf(&b, "(delegate %u)\n", label);
-      level--;
+      flush_vstack(&fc, f);
+      bprintf(&tmp, "delegate %u", label);
+      emit_folded(&fc, tmp.s, NULL, 0, 0);
+      Expr *closed = f->node;
+      free(f->vstack);
+      fc.n_frames--;
+      if (fc.n_frames > 0 && closed) {
+        CtrlFrame *parent = cur_frame(&fc);
+        flush_vstack(&fc, parent);
+        append_stmt(&fc, parent, closed);
+      }
       continue;
     }
 
-    emit_indent(&b, level);
     switch (op) {
     case 0x02: /* block */
     case 0x03: /* loop */
-    case 0x04: /* if */
     case 0x06: /* try */
     {
       char bt[96];
-      if (!read_blocktype(&r, bt, sizeof bt))
+      uint32_t bp = 0, br = 0;
+      if (!read_blocktype(m, &r, bt, sizeof bt, &bp, &br))
         goto bad;
       if (bt[0])
-        bprintf(&b, "(%s %s)\n", OPS[op], bt);
+        bprintf(&tmp, "%s %s", OPS[op], bt);
       else
-        bprintf(&b, "(%s)\n", OPS[op]);
-      level++;
+        bputs(&tmp, OPS[op]);
+      CtrlFrame *f = cur_frame(&fc);
+      flush_vstack(&fc, f);
+      Expr *blk = new_expr(&fc, EXPR_BLOCK, tmp.s, NULL);
+      if (!blk || !push_frame(&fc, blk, op == 0x03 ? bp : br, br))
+        goto bad;
+      break;
+    }
+    case 0x04: { /* if */
+      char bt[96];
+      uint32_t bp = 0, br = 0;
+      if (!read_blocktype(m, &r, bt, sizeof bt, &bp, &br))
+        goto bad;
+      if (bt[0])
+        bprintf(&tmp, "if %s", bt);
+      else
+        bputs(&tmp, "if");
+      CtrlFrame *f = cur_frame(&fc);
+      Expr *cond = NULL;
+      if (f->n_vstack > 0)
+        cond = f->vstack[--f->n_vstack];
+      flush_vstack(&fc, f);
+      Expr *ifn = new_expr(&fc, EXPR_IF, tmp.s, NULL);
+      if (!ifn)
+        goto bad;
+      if (cond) {
+        ifn->args = malloc(sizeof(Expr *));
+        if (!ifn->args) {
+          fc.oom = 1;
+          goto bad;
+        }
+        ifn->args[0] = cond;
+        ifn->n_args = 1;
+      }
+      if (!push_frame(&fc, ifn, br, br))
+        goto bad;
       break;
     }
     case 0x08: { /* throw */
       uint32_t tag;
       if (!rd_u32(&r, &tag))
         goto bad;
-      bprintf(&b, "(throw tag=%u)\n", tag);
+      bprintf(&tmp, "throw %u", tag);
+      emit_folded(&fc, tmp.s, NULL, lookup_tag_params(m, tag), 0);
       break;
     }
     case 0x09: { /* rethrow */
       uint32_t label;
       if (!rd_u32(&r, &label))
         goto bad;
-      bprintf(&b, "(rethrow %u)\n", label);
+      bprintf(&tmp, "rethrow %u", label);
+      emit_folded(&fc, tmp.s, NULL, 0, 0);
       break;
     }
     case 0x0c:
@@ -1339,99 +2106,118 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t label;
       if (!rd_u32(&r, &label))
         goto bad;
-      bprintf(&b, "(%s %u)\n", OPS[op], label);
+      bprintf(&tmp, "%s %u", OPS[op], label);
+      uint32_t ta = target_label_arity(&fc, label);
+      if (op == 0x0c)
+        emit_folded(&fc, tmp.s, NULL, ta, 0);
+      else
+        emit_folded(&fc, tmp.s, NULL, 1 + ta, ta);
       break;
     }
     case 0x0e: { /* br_table */
       uint32_t n, label;
       if (!rd_u32(&r, &n))
         goto bad;
-      bputs(&b, "(br_table");
+      bputs(&tmp, "br_table");
       for (uint32_t i = 0; i < n; i++) {
         if (!rd_u32(&r, &label))
           goto bad;
-        bprintf(&b, " %u", label);
+        bprintf(&tmp, " %u", label);
       }
       if (!rd_u32(&r, &label))
         goto bad;
-      bprintf(&b, " %u)\n", label);
+      bprintf(&tmp, " %u", label);
+      emit_folded(&fc, tmp.s, NULL, 1 + target_label_arity(&fc, label), 0);
+      break;
+    }
+    case 0x0f: { /* return */
+      emit_folded(&fc, "return", NULL, fn_results, 0);
       break;
     }
     case 0x10:
     case 0x12: { /* call / return_call */
-      uint32_t idx;
+      uint32_t idx, np = 0, nr = 0;
       if (!rd_u32(&r, &idx))
         goto bad;
-      bprintf(&b, "(%s %u)", OPS[op], idx);
-      comment_func(&b, m, idx);
-      bputc(&b, '\n');
+      lookup_func_arity(m, idx, &np, &nr);
+      bprintf(&tmp, "%s %u", OPS[op], idx);
+      func_comment_str(&cbuf, m, idx);
+      emit_folded(&fc, tmp.s, cbuf.s, np, op == 0x12 ? 0 : nr);
       break;
     }
     case 0x11:
     case 0x13: { /* call_indirect / return_call_indirect */
-      uint32_t type, table;
+      uint32_t type, table, np = 0, nr = 0;
       if (!rd_u32(&r, &type) || !rd_u32(&r, &table))
         goto bad;
-      bprintf(&b, "(%s type=%u index=%u)\n", OPS[op], type, table);
+      lookup_type_arity(m, type, &np, &nr);
+      if (table)
+        bprintf(&tmp, "%s %u (type %u)", OPS[op], table, type);
+      else
+        bprintf(&tmp, "%s (type %u)", OPS[op], type);
+      emit_folded(&fc, tmp.s, NULL, np + 1, op == 0x13 ? 0 : nr);
       break;
     }
     case 0x14:
     case 0x15: { /* call_ref / return_call_ref */
-      uint32_t type;
+      uint32_t type, np = 0, nr = 0;
       if (!rd_u32(&r, &type))
         goto bad;
-      bprintf(&b, "(%s type=%u)\n", OPS[op], type);
+      lookup_type_arity(m, type, &np, &nr);
+      bprintf(&tmp, "%s %u", OPS[op], type);
+      emit_folded(&fc, tmp.s, NULL, np + 1, op == 0x15 ? 0 : nr);
       break;
     }
     case 0x1c: { /* select with result types */
       uint32_t n;
       if (!rd_u32(&r, &n))
         goto bad;
-      bputs(&b, "(select");
+      bputs(&tmp, "select");
       if (n) {
-        bputs(&b, " (result");
+        bputs(&tmp, " (result");
         for (uint32_t i = 0; i < n; i++) {
           char vt[64];
           if (!read_valtype(&r, vt, sizeof vt))
             goto bad;
-          bprintf(&b, " %s", vt);
+          bprintf(&tmp, " %s", vt);
         }
-        bputc(&b, ')');
+        bputc(&tmp, ')');
       }
-      bputs(&b, ")\n");
+      emit_folded(&fc, tmp.s, NULL, 3, 1);
       break;
     }
     case 0x1f: { /* try_table + catch vector */
       char bt[96];
-      uint32_t n;
-      if (!read_blocktype(&r, bt, sizeof bt) || !rd_u32(&r, &n))
+      uint32_t n, bp = 0, br = 0;
+      if (!read_blocktype(m, &r, bt, sizeof bt, &bp, &br) || !rd_u32(&r, &n))
         goto bad;
+      bputs(&tmp, "try_table");
       if (bt[0])
-        bprintf(&b, "(try_table %s)\n", bt);
-      else
-        bputs(&b, "(try_table)\n");
-      level++;
+        bprintf(&tmp, " %s", bt);
       for (uint32_t i = 0; i < n; i++) {
         uint8_t kind;
         if (!rd_byte(&r, &kind))
           goto bad;
-        emit_indent(&b, level);
         if (kind == 0x00 || kind == 0x01) {
           uint32_t tag, label;
           if (!rd_u32(&r, &tag) || !rd_u32(&r, &label))
             goto bad;
-          bprintf(&b, "(%s tag=%u br=%u)\n",
-                  kind ? "catch_ref" : "catch", tag, label);
+          bprintf(&tmp, " (%s %u %u)", kind ? "catch_ref" : "catch", tag, label);
         } else if (kind == 0x02 || kind == 0x03) {
           uint32_t label;
           if (!rd_u32(&r, &label))
             goto bad;
-          bprintf(&b, "(%s br=%u)\n",
-                  kind == 0x03 ? "catch_all_ref" : "catch_all", label);
+          bprintf(&tmp, " (%s %u)", kind == 0x03 ? "catch_all_ref" : "catch_all",
+                  label);
         } else {
           goto bad;
         }
       }
+      CtrlFrame *f = cur_frame(&fc);
+      flush_vstack(&fc, f);
+      Expr *blk = new_expr(&fc, EXPR_BLOCK, tmp.s, NULL);
+      if (!blk || !push_frame(&fc, blk, br, br))
+        goto bad;
       break;
     }
     case 0x20:
@@ -1440,7 +2226,8 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t idx;
       if (!rd_u32(&r, &idx))
         goto bad;
-      bprintf(&b, "(%s %u)\n", OPS[op], idx);
+      bprintf(&tmp, "%s %u", OPS[op], idx);
+      emit_folded(&fc, tmp.s, NULL, op == 0x20 ? 0 : 1, op == 0x21 ? 0 : 1);
       break;
     }
     case 0x23:
@@ -1448,9 +2235,9 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t idx;
       if (!rd_u32(&r, &idx))
         goto bad;
-      bprintf(&b, "(%s %u)", OPS[op], idx);
-      comment_global(&b, m, idx);
-      bputc(&b, '\n');
+      bprintf(&tmp, "%s %u", OPS[op], idx);
+      global_comment_str(&cbuf, m, idx);
+      emit_folded(&fc, tmp.s, cbuf.s, op == 0x23 ? 0 : 1, op == 0x23 ? 1 : 0);
       break;
     }
     case 0x25:
@@ -1458,40 +2245,26 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t idx;
       if (!rd_u32(&r, &idx))
         goto bad;
-      bprintf(&b, "(%s index=%u)\n", OPS[op], idx);
+      bprintf(&tmp, "%s %u", OPS[op], idx);
+      emit_folded(&fc, tmp.s, NULL, op == 0x25 ? 1 : 2, op == 0x25 ? 1 : 0);
       break;
     }
-    case 0x28:
-    case 0x29:
-    case 0x2a:
-    case 0x2b:
-    case 0x2c:
-    case 0x2d:
-    case 0x2e:
-    case 0x2f:
-    case 0x30:
-    case 0x31:
-    case 0x32:
-    case 0x33:
-    case 0x34:
-    case 0x35:
-    case 0x36:
-    case 0x37:
-    case 0x38:
-    case 0x39:
-    case 0x3a:
-    case 0x3b:
-    case 0x3c:
-    case 0x3d:
+    case 0x28: case 0x29: case 0x2a: case 0x2b:
+    case 0x2c: case 0x2d: case 0x2e: case 0x2f:
+    case 0x30: case 0x31: case 0x32: case 0x33:
+    case 0x34: case 0x35:
+    case 0x36: case 0x37: case 0x38: case 0x39:
+    case 0x3a: case 0x3b: case 0x3c: case 0x3d:
     case 0x3e: {
       uint32_t align, mem;
       uint64_t offset;
       int has_mem;
       if (!read_memarg(&r, &align, &offset, &mem, &has_mem))
         goto bad;
-      bprintf(&b, "(%s", OPS[op]);
-      put_memarg(&b, align, offset, mem, has_mem);
-      bputs(&b, ")\n");
+      bputs(&tmp, OPS[op]);
+      put_memarg(&tmp, align, offset, mem, has_mem, op_natural_align(op));
+      int is_store = (op >= 0x36);
+      emit_folded(&fc, tmp.s, NULL, is_store ? 2 : 1, is_store ? 0 : 1);
       break;
     }
     case 0x3f:
@@ -1499,55 +2272,63 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t idx;
       if (!rd_u32(&r, &idx))
         goto bad;
-      bprintf(&b, "(%s index=%u)\n", OPS[op], idx);
+      if (idx)
+        bprintf(&tmp, "%s %u", OPS[op], idx);
+      else
+        bputs(&tmp, OPS[op]);
+      emit_folded(&fc, tmp.s, NULL, op == 0x3f ? 0 : 1, 1);
       break;
     }
     case 0x41: { /* i32.const */
       int64_t v;
       if (!rd_sleb(&r, 32, &v))
         goto bad;
-      bprintf(&b, "(i32.const %d)\n", (int)(int32_t)v);
+      bprintf(&tmp, "i32.const %d", (int)(int32_t)v);
+      emit_folded(&fc, tmp.s, NULL, 0, 1);
       break;
     }
     case 0x42: { /* i64.const */
       int64_t v;
       if (!rd_sleb(&r, 64, &v))
         goto bad;
-      bprintf(&b, "(i64.const %lld)\n", (long long)v);
+      bprintf(&tmp, "i64.const %lld", (long long)v);
+      i64_const_comment(&cbuf, m, v);
+      emit_folded(&fc, tmp.s, cbuf.s, 0, 1);
       break;
     }
     case 0x43: { /* f32.const */
       uint32_t bits;
       if (!rd_u32le(&r, &bits))
         goto bad;
-      bputs(&b, "(f32.const ");
-      put_f32(&b, bits);
-      bputs(&b, ")\n");
+      bputs(&tmp, "f32.const ");
+      put_f32(&tmp, bits);
+      emit_folded(&fc, tmp.s, NULL, 0, 1);
       break;
     }
     case 0x44: { /* f64.const */
       uint64_t bits;
       if (!rd_u64le(&r, &bits))
         goto bad;
-      bputs(&b, "(f64.const ");
-      put_f64(&b, bits);
-      bputs(&b, ")\n");
+      bputs(&tmp, "f64.const ");
+      put_f64(&tmp, bits);
+      emit_folded(&fc, tmp.s, NULL, 0, 1);
       break;
     }
     case 0xd0: { /* ref.null */
       char ht[64];
       if (!read_heaptype(&r, ht, sizeof ht))
         goto bad;
-      bprintf(&b, "(ref.null %s)\n", ht);
+      bprintf(&tmp, "ref.null %s", ht);
+      emit_folded(&fc, tmp.s, NULL, 0, 1);
       break;
     }
     case 0xd2: { /* ref.func */
       uint32_t idx;
       if (!rd_u32(&r, &idx))
         goto bad;
-      bprintf(&b, "(ref.func %u)", idx);
-      comment_func(&b, m, idx);
-      bputc(&b, '\n');
+      bprintf(&tmp, "ref.func %u", idx);
+      func_comment_str(&cbuf, m, idx);
+      emit_folded(&fc, tmp.s, cbuf.s, 0, 1);
       break;
     }
     case 0xd5:
@@ -1555,7 +2336,8 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t label;
       if (!rd_u32(&r, &label))
         goto bad;
-      bprintf(&b, "(%s %u)\n", OPS[op], label);
+      bprintf(&tmp, "%s %u", OPS[op], label);
+      emit_folded(&fc, tmp.s, NULL, 1, 1);
       break;
     }
     case 0xfc: { /* prefixed numeric/bulk-memory/table ops */
@@ -1563,103 +2345,119 @@ static char *disas_body(const Module *m, uint32_t func_index,
       if (!rd_u32(&r, &sub))
         goto bad;
       if (sub < 8) {
-        bprintf(&b, "(%s)\n", FC_OPS[sub]);
+        emit_folded(&fc, FC_OPS[sub], NULL, 1, 1);
       } else if (sub == 0x08) { /* memory.init data mem */
         uint32_t data, mem;
         if (!rd_u32(&r, &data) || !rd_u32(&r, &mem))
           goto bad;
-        bprintf(&b, "(memory.init data=%u index=%u)\n", data, mem);
+        bprintf(&tmp, "memory.init %u %u", mem, data);
+        emit_folded(&fc, tmp.s, NULL, 3, 0);
       } else if (sub == 0x09) { /* data.drop */
         uint32_t data;
         if (!rd_u32(&r, &data))
           goto bad;
-        bprintf(&b, "(data.drop index=%u)\n", data);
+        bprintf(&tmp, "data.drop %u", data);
+        emit_folded(&fc, tmp.s, NULL, 0, 0);
       } else if (sub == 0x0a) { /* memory.copy dst src */
         uint32_t dst, src;
         if (!rd_u32(&r, &dst) || !rd_u32(&r, &src))
           goto bad;
-        bprintf(&b, "(memory.copy index=%u index=%u)\n", dst, src);
+        if (dst || src)
+          bprintf(&tmp, "memory.copy %u %u", dst, src);
+        else
+          bputs(&tmp, "memory.copy");
+        emit_folded(&fc, tmp.s, NULL, 3, 0);
       } else if (sub == 0x0b) { /* memory.fill */
         uint32_t mem;
         if (!rd_u32(&r, &mem))
           goto bad;
-        bprintf(&b, "(memory.fill index=%u)\n", mem);
+        if (mem)
+          bprintf(&tmp, "memory.fill %u", mem);
+        else
+          bputs(&tmp, "memory.fill");
+        emit_folded(&fc, tmp.s, NULL, 3, 0);
       } else if (sub == 0x0c) { /* table.init elem table */
         uint32_t elem, table;
         if (!rd_u32(&r, &elem) || !rd_u32(&r, &table))
           goto bad;
-        bprintf(&b, "(table.init elem=%u index=%u)\n", elem, table);
+        bprintf(&tmp, "table.init %u %u", table, elem);
+        emit_folded(&fc, tmp.s, NULL, 3, 0);
       } else if (sub == 0x0d) { /* elem.drop */
         uint32_t elem;
         if (!rd_u32(&r, &elem))
           goto bad;
-        bprintf(&b, "(elem.drop index=%u)\n", elem);
+        bprintf(&tmp, "elem.drop %u", elem);
+        emit_folded(&fc, tmp.s, NULL, 0, 0);
       } else if (sub == 0x0e) { /* table.copy dst src */
         uint32_t dst, src;
         if (!rd_u32(&r, &dst) || !rd_u32(&r, &src))
           goto bad;
-        bprintf(&b, "(table.copy index=%u index=%u)\n", dst, src);
+        bprintf(&tmp, "table.copy %u %u", dst, src);
+        emit_folded(&fc, tmp.s, NULL, 3, 0);
       } else if (sub >= 0x0f && sub <= 0x11) { /* table.grow/size/fill */
         uint32_t table;
         if (!rd_u32(&r, &table))
           goto bad;
-        bprintf(&b, "(%s index=%u)\n", FC_OPS[sub], table);
+        bprintf(&tmp, "%s %u", FC_OPS[sub], table);
+        emit_folded(&fc, tmp.s, NULL,
+                    sub == 0x10 ? 0 : (sub == 0x0f ? 2 : 3),
+                    sub == 0x11 ? 0 : 1);
       } else {
-        char what[32];
-        snprintf(what, sizeof what, "0xfc 0x%x", sub);
-        stop_unknown(&b, &level, what);
+        bprintf(&tmp, "unknown 0xfc 0x%x", sub);
+        emit_folded(&fc, tmp.s, NULL, 0, 0);
         terminated = 2;
         goto out;
       }
       break;
     }
     case 0xfd: { /* SIMD */
-      uint32_t sub;
+      uint32_t sub, np = 0, nr = 0;
       const char *nm;
       if (!rd_u32(&r, &sub))
         goto bad;
       nm = sub < sizeof SIMD_OPS / sizeof *SIMD_OPS ? SIMD_OPS[sub] : NULL;
       if (!nm) {
-        char what[32];
-        snprintf(what, sizeof what, "0xfd 0x%x", sub);
-        stop_unknown(&b, &level, what);
+        bprintf(&tmp, "unknown 0xfd 0x%x", sub);
+        emit_folded(&fc, tmp.s, NULL, 0, 0);
         terminated = 2;
         goto out;
       }
+      simd_op_arity(sub, &np, &nr);
       if (sub <= 0x0b || sub == 0x5c || sub == 0x5d) {
         uint32_t align, mem;
         uint64_t offset;
         int has_mem;
         if (!read_memarg(&r, &align, &offset, &mem, &has_mem))
           goto bad;
-        bprintf(&b, "(%s", nm);
-        put_memarg(&b, align, offset, mem, has_mem);
-        bputs(&b, ")\n");
+        bputs(&tmp, nm);
+        put_memarg(&tmp, align, offset, mem, has_mem, 4);
+        emit_folded(&fc, tmp.s, NULL, np, nr);
       } else if (sub == 0x0c) { /* v128.const */
         const uint8_t *p;
         if (!rd_bytes(&r, &p, 16))
           goto bad;
-        bputs(&b, "(v128.const i32x4");
+        bputs(&tmp, "v128.const i32x4");
         for (unsigned i = 0; i < 4; i++) {
           uint32_t v = (uint32_t)p[4 * i] | (uint32_t)p[4 * i + 1] << 8 |
                        (uint32_t)p[4 * i + 2] << 16 |
                        (uint32_t)p[4 * i + 3] << 24;
-          bprintf(&b, " 0x%08x", v);
+          bprintf(&tmp, " 0x%08x", v);
         }
-        bputs(&b, ")\n");
+        emit_folded(&fc, tmp.s, NULL, 0, 1);
       } else if (sub == 0x0d) { /* i8x16.shuffle */
         const uint8_t *p;
         if (!rd_bytes(&r, &p, 16))
           goto bad;
-        bputs(&b, "(i8x16.shuffle");
+        bputs(&tmp, "i8x16.shuffle");
         for (unsigned i = 0; i < 16; i++)
-          bprintf(&b, " %u", p[i]);
-        bputs(&b, ")\n");
+          bprintf(&tmp, " %u", p[i]);
+        emit_folded(&fc, tmp.s, NULL, 2, 1);
       } else if (sub >= 0x15 && sub <= 0x22) { /* lane immediate */
         uint8_t lane;
         if (!rd_byte(&r, &lane))
           goto bad;
-        bprintf(&b, "(%s %u)\n", nm, lane);
+        bprintf(&tmp, "%s %u", nm, lane);
+        emit_folded(&fc, tmp.s, NULL, np, nr);
       } else if (sub >= 0x54 && sub <= 0x5b) { /* memarg + lane */
         uint32_t align, mem;
         uint64_t offset;
@@ -1668,28 +2466,29 @@ static char *disas_body(const Module *m, uint32_t func_index,
         if (!read_memarg(&r, &align, &offset, &mem, &has_mem) ||
             !rd_byte(&r, &lane))
           goto bad;
-        bprintf(&b, "(%s", nm);
-        put_memarg(&b, align, offset, mem, has_mem);
-        bprintf(&b, " lane=%u)\n", lane);
+        bputs(&tmp, nm);
+        put_memarg(&tmp, align, offset, mem, has_mem, 0);
+        bprintf(&tmp, " %u", lane);
+        emit_folded(&fc, tmp.s, NULL, np, nr);
       } else {
-        bprintf(&b, "(%s)\n", nm);
+        emit_folded(&fc, nm, NULL, np, nr);
       }
       break;
     }
     case 0xfe: { /* threads */
-      uint32_t sub;
+      uint32_t sub, np = 0, nr = 0;
       if (!rd_u32(&r, &sub))
         goto bad;
       const char *nm = sub < sizeof ATOMIC_OPS / sizeof *ATOMIC_OPS
                            ? ATOMIC_OPS[sub] : NULL;
       if (!nm) {
-        char what[32];
-        snprintf(what, sizeof what, "0xfe 0x%x", sub);
-        stop_unknown(&b, &level, what);
+        bprintf(&tmp, "unknown 0xfe 0x%x", sub);
+        emit_folded(&fc, tmp.s, NULL, 0, 0);
         terminated = 2;
         goto out;
       }
-      bprintf(&b, "(%s", nm);
+      atomic_op_arity(sub, &np, &nr);
+      bputs(&tmp, nm);
       if (sub == 0x03) {
         uint8_t reserved;
         if (!rd_byte(&r, &reserved) || reserved)
@@ -1700,35 +2499,59 @@ static char *disas_body(const Module *m, uint32_t func_index,
         int has_mem;
         if (!read_memarg(&r, &align, &offset, &mem, &has_mem))
           goto bad;
-        put_memarg(&b, align, offset, mem, has_mem);
+        put_memarg(&tmp, align, offset, mem, has_mem, 3);
       }
-      bputs(&b, ")\n");
+      emit_folded(&fc, tmp.s, NULL, np, nr);
       break;
     }
     default: {
       const char *nm = OPS[op];
       if (!nm) {
-        char what[16];
-        snprintf(what, sizeof what, "0x%02x", op);
-        stop_unknown(&b, &level, what);
+        bprintf(&tmp, "unknown 0x%02x", op);
+        emit_folded(&fc, tmp.s, NULL, 0, 0);
         terminated = 2;
         goto out;
       }
-      bprintf(&b, "(%s)\n", nm);
+      uint32_t np = 0, nr = 0;
+      default_op_arity(op, &np, &nr);
+      emit_folded(&fc, nm, NULL, np, nr);
       break;
     }
     }
+    if (fc.oom || tmp.oom)
+      goto bad;
   }
 
 out:
   if (!terminated)
     goto bad;
+  /* Close any unclosed frames on unknown-opcode bailout. */
+  while (fc.n_frames > 0) {
+    CtrlFrame *f = cur_frame(&fc);
+    flush_vstack(&fc, f);
+    Expr *closed = f->node;
+    free(f->vstack);
+    fc.n_frames--;
+    if (fc.n_frames > 0 && closed) {
+      CtrlFrame *parent = cur_frame(&fc);
+      flush_vstack(&fc, parent);
+      append_stmt(&fc, parent, closed);
+    }
+  }
+  for (uint32_t i = 0; i < fc.n_root; i++)
+    print_expr(&b, fc.root_stmts[i], 1);
   bputs(&b, ")\n");
-  if (b.oom)
+  free(tmp.s);
+  free(cbuf.s);
+  free_fold_ctx(&fc);
+  if (b.oom || fc.oom)
     goto bad;
   return b.s;
 
 bad:
+  free(tmp.s);
+  free(cbuf.s);
+  free_fold_ctx(&fc);
   free(b.s);
   return NULL;
 }

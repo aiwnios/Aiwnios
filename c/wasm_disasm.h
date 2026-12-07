@@ -1,10 +1,8 @@
-/* WebAssembly s-expression disassembler for the WASM port.  The HolyC
-   Uf() equivalent renders one function in the WASI text style, e.g.
+/* WebAssembly folded s-expression disassembler for the WASM port.  The HolyC
+   Uf() equivalent renders one function in folded WAT s-expression style, e.g.
        (func 1
          (local i32)
-         (i64.const 72)
-         (global.get 0) ;; env.__aiwn_table_index
-         (end)
+         (i32.add (i32.const 1) (i32.load8_u (i32.const 0)))
        )
    The decoder is standalone (no backend, loader or runtime dependencies) and
    every read is bounded by the module and function body lengths. */

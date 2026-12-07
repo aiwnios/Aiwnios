@@ -255,21 +255,13 @@ if (WIN32)
 endif ()
 
 else ()
-# Cranelift backend (native x86_64/arm64/riscv64, native WASM HCRT emitter,
-# or wasm64 Emscripten in-browser JIT).
+# Cranelift backend (native x86_64/arm64/riscv64).
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 set(CRANELIFT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../cranelift_backend")
-if (AIWN_WASM AND NOT AIWN_RUST_TARGET)
-  set(AIWN_RUST_TARGET "wasm64-unknown-unknown")
-endif ()
 if (NOT AIWN_RUST_TARGET)
   set(AIWN_RUST_TARGET "")
 endif ()
-if (AIWN_WASM_HCRT OR AIWN_WASM)
-  set(CRANELIFT_TARGET_DIR "${CMAKE_CURRENT_BINARY_DIR}/cranelift-target")
-else ()
-  set(CRANELIFT_TARGET_DIR "${CRANELIFT_DIR}/target")
-endif ()
+set(CRANELIFT_TARGET_DIR "${CRANELIFT_DIR}/target")
 if (AIWN_RUST_TARGET)
   set(CRANELIFT_LIB "${CRANELIFT_TARGET_DIR}/${AIWN_RUST_TARGET}/release/libcranelift_backend.a")
 else ()
@@ -286,13 +278,7 @@ if (CMAKE_C_COMPILER_TARGET)
   string(APPEND CRANELIFT_CFLAGS " --target=${CMAKE_C_COMPILER_TARGET}")
 endif ()
 set(CRANELIFT_CARGO_ENV "CC=${CMAKE_C_COMPILER}" "CFLAGS=${CRANELIFT_CFLAGS}")
-if (AIWN_WASM)
-  set(CRANELIFT_CARGO_ENV
-    "CARGO_INCREMENTAL=0"
-    "CARGO_PROFILE_RELEASE_LTO=off"
-    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1"
-    "CARGO_PROFILE_RELEASE_OPT_LEVEL=s")
-elseif (ARCH STREQUAL "arm64" OR (ARCH STREQUAL "riscv64" AND CMAKE_CROSSCOMPILING))
+if (ARCH STREQUAL "arm64" OR (ARCH STREQUAL "riscv64" AND CMAKE_CROSSCOMPILING))
   # this nightly's rustc SIGSEGVs on the host-targeted `-C
   # target-cpu=native` / fat-LTO / incremental combination when cross-building
   # the aarch64 staticlib (see cranelift_backend/.cargo/config.toml).  Disable
@@ -302,7 +288,7 @@ elseif (ARCH STREQUAL "arm64" OR (ARCH STREQUAL "riscv64" AND CMAKE_CROSSCOMPILI
     "CARGO_PROFILE_RELEASE_LTO=off"
     "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1")
 endif ()
-if (AIWN_RUST_TARGET AND NOT AIWN_WASM)
+if (AIWN_RUST_TARGET)
   string(REPLACE "-" "_" _rust_target_uc "${AIWN_RUST_TARGET}")
   string(TOUPPER "${_rust_target_uc}" _rust_target_uc)
   list(APPEND CRANELIFT_CARGO_ENV
@@ -310,11 +296,6 @@ if (AIWN_RUST_TARGET AND NOT AIWN_WASM)
     "CC_${_rust_target_uc}=${CMAKE_C_COMPILER}")
 endif ()
 set(CRANELIFT_CARGO_ARGS build --release)
-if (AIWN_WASM)
-  list(APPEND CRANELIFT_CARGO_ARGS -Z build-std=std,panic_abort --features wasm-hcrt --target-dir "${CRANELIFT_TARGET_DIR}")
-elseif (AIWN_WASM_HCRT)
-  list(APPEND CRANELIFT_CARGO_ARGS --features wasm-hcrt --target-dir "${CRANELIFT_TARGET_DIR}")
-endif ()
 if (AIWN_RUST_TARGET)
   list(APPEND CRANELIFT_CARGO_ARGS --target ${AIWN_RUST_TARGET})
 endif ()
@@ -335,7 +316,6 @@ add_custom_command(
           "${CRANELIFT_DIR}/src/arch.rs"
           "${CRANELIFT_DIR}/src/hash.rs"
           "${CRANELIFT_DIR}/src/inline.rs"
-          "${CRANELIFT_DIR}/src/wasm_export.rs"
           ${CRANELIFT_VENDOR_SOURCES}
   COMMENT "Building Cranelift backend")
 add_custom_target(cranelift_backend DEPENDS "${CRANELIFT_LIB}")

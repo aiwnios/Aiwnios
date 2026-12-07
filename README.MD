@@ -24,7 +24,7 @@ in-browser runtime JIT (see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.m
 | aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `arm64` (`MAP_JIT` W^X) |
 | x86_64 | FreeBSD | MIR, Cranelift | Clang recommended |
 | x86_64 | OpenBSD, NetBSD (W^X) | MIR only (Clang) | Mandatory W^X dual RX/RW mapping |
-| NATIVE wasm64 | WebAssembly (Browser & Node.js) | MIR, Cranelift | Requires Chromium 137+ or Firefox 153+ (Node.js v24+ headless); zero CPU emulation |
+| wasm64 | WebAssembly (Browser & Node.js) | MIR only | Requires Chromium 137+ or Firefox 153+ (Node.js v24+ headless); zero CPU emulation |
 
 ---
 
@@ -164,10 +164,9 @@ SDL2 headers, Python 3, Node.js v24+, and Emscripten 7.0.1 to build:
 ./scripts/serve-wasm.sh     # serves http://127.0.0.1:8114/wasm/run.html with COOP/COEP
 ```
 
-Pass `AIWN_BACKEND=CRANELIFT` to build both `HCRT2.BIN` and the in-browser JIT
-with Cranelift (`wasm64-unknown-unknown`). For a full deep dive into how the
-WASM64 JIT, JSPI task stacks, `exnref` exceptions, and multicore worker linking
-work, see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md).
+For a full deep dive into how the wasm64 JIT, JSPI task stacks, `exnref`
+exceptions, statement batching, and multicore worker linking work, see
+[docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md).
 
 ---
 
@@ -175,7 +174,7 @@ work, see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md).
 
 | Option | Default | Description |
 |---|---|---|
-| `-DAIWN_BACKEND=MIR\|CRANELIFT` | `MIR` | Selects the code generator. `CRANELIFT` is rejected on OpenBSD/NetBSD W^X. |
+| `-DAIWN_BACKEND=MIR\|CRANELIFT` | `MIR` | Selects the code generator. `CRANELIFT` is native-only (rejected on OpenBSD/NetBSD W^X and WebAssembly). |
 | `-DAIWN_LTO=ON\|OFF` | `ON` | Enables link-time optimization (GCC LTO plugin or Clang full LTO with `mold`/`lld`). Set `OFF` for faster incremental builds. |
 | `-DAIWN_SKIP_BOOTSTRAP=ON\|OFF` | `OFF` | Skips running `aiwnios -b` as a post-build CMake target (recommended when building via `scripts/`). |
 | `-DAIWN_RUNTIME_OUTPUT_DIRECTORY=DIR` | build root | Places the compiled `aiwnios` binary in `DIR` instead of polluting the repo root. |
@@ -258,7 +257,7 @@ unified flat IR (`c/cir.h` / `CLFlatNode`), then compiles through
 `OptPassFinal()` → `CL_Compile()` into either:
 
 - MIR (`c/backend.c`, `c/backend/*.inc`, `vendor/mir/`: strict C++17 with the Abseil aegraph mid-end), or
-- Cranelift (`cranelift_backend/src/lib.rs`, `wasm_export.rs`).
+- Cranelift (`cranelift_backend/src/lib.rs`, native x86_64/AArch64/RISC-V).
 
 See [DEVMAN.md](DEVMAN.md) for compiler/runtime internals,
 [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md) for the Herculean wasm64 JIT and runtime engineering design akin

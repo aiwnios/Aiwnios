@@ -7,15 +7,17 @@ mkdir -p "${1:-$src/build-wasm}"
 build=$(CDPATH= cd -- "${1:-$src/build-wasm}" && pwd)
 site="$build/site"
 jobs=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
-hcrt_backend=${AIWN_HCRT_BACKEND:-${AIWN_BACKEND:-MIR}}
-wasm_backend=${AIWN_WASM_BACKEND:-${AIWN_BACKEND:-MIR}}
+case "${AIWN_BACKEND:-MIR}" in
+  MIR|mir) ;;
+  *) printf 'WebAssembly builds only support MIR (got AIWN_BACKEND=%s)\n' "${AIWN_BACKEND}" >&2; exit 1 ;;
+esac
 command -v emcmake >/dev/null || {
   printf 'Put the Emscripten toolchain on PATH before running %s\n' "$0" >&2
   exit 1
 }
 
 cmake -S "$src" -B "$build/hcrt" -DCMAKE_BUILD_TYPE=Release \
-  -DAIWN_BACKEND="$hcrt_backend" -DAIWN_WASM_HCRT=ON -DAIWN_SKIP_BOOTSTRAP=ON \
+  -DAIWN_BACKEND=MIR -DAIWN_WASM_HCRT=ON -DAIWN_SKIP_BOOTSTRAP=ON \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$build/hcrt"
 cmake --build "$build/hcrt" --target aiwnios --parallel "$jobs"
 
@@ -30,12 +32,8 @@ grep '^Errs:0 ' "$build/bootstrap.log"
 test -s "$staging/HCRT2.BIN" && test -s "$staging/HCRT2.DBG.Z"
 python3 "$src/wasm/extract_bundle.py" --check-hcrt "$staging/HCRT2.BIN"
 
-runtime_lto=ON
-if [ "$wasm_backend" = "CRANELIFT" ] || [ "$wasm_backend" = "cranelift" ]; then
-  runtime_lto=OFF
-fi
 emcmake cmake -S "$src" -B "$build/runtime" -DCMAKE_BUILD_TYPE=Release \
-  -DAIWN_BACKEND="$wasm_backend" -DAIWN_LTO="$runtime_lto" \
+  -DAIWN_BACKEND=MIR -DAIWN_LTO=ON \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$site"
 cmake --build "$build/runtime" --target aiwnios --parallel "$jobs"
 

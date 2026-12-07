@@ -12,10 +12,9 @@ HolyC Source (.HC)
         └─► OptPassFinal() -> CL_Compile()
               ├─► MIR (c/backend.c, vendor/mir/: C++17 + Abseil aegraph)
               │     ├─► Native x86_64 / AArch64 / RISC-V (mir-gen-*.c)
-              │     └─► NATIVE wasm64 (mir-gen-wasm.c)
+              │     └─► WebAssembly wasm64 (mir-gen-wasm.c)
               └─► Cranelift (c/cl_bridge.c, cranelift_backend/)
-                    ├─► Native x86_64 / AArch64 / RISC-V
-                    └─► NATIVE wasm64 (wasm_export.rs)
+                    └─► Native x86_64 / AArch64 / RISC-V
 ```
 
 - AOT Bootstrap (`-b` / `-db`): Compiles `Src/` into `HCRT2.BIN` + `HCRT2.DBG.Z`.

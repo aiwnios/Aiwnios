@@ -28,12 +28,12 @@ WebAssembly 1.0 was designed for single-threaded, 32-bit, non-suspending, non-JI
 
 ## 2. Two-Stage Build and Slim Runtime Packaging
 
-The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoids embedding a giant filesystem or precompiled games into the main Wasm binary. Both MIR (`vendor/mir/mir-gen-wasm.c`) and Cranelift (`cranelift_backend/src/wasm_export.rs`) target the exact same runtime contract:
+The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoids embedding a giant filesystem or precompiled games into the main Wasm binary. MIR (`vendor/mir/mir-gen-wasm.c`) compiles both the AOT kernel bundle and the in-browser JIT against the same runtime contract:
 
 ```
   Stage 1 (Native Host Compiler, -DAIWN_WASM_HCRT=ON)
   ┌─────────────────────────────────────────────────────────────────────┐
-  │   Src/*.HC  ──►  Stage-0 C Parser + Flat IR  ──►  MIR / Cranelift   │
+  │   Src/*.HC  ──►  Stage-0 C Parser + Flat IR  ──►  MIR (mir-gen-wasm)│
   │                                                      │              │
   │                   One consolidated wasm64 module ◄───┘              │
   │                   (~8,482 kernel fns, base 0x100000)                │
@@ -44,8 +44,8 @@ The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoid
 
   Stage 2 (Emscripten 7.0.1 (nightly), memory64 + pthreads + JSPI + exnref + SIMD)
   ┌─────────────────────────────────────────────────────────────────────┐
-  │  c/*.c + vendor/mir (or cranelift_backend)  ──►  aiwnios.wasm       │
-  │                                                  (~1.7 MB slim!)    │
+  │  c/*.c + vendor/mir  ──────────────────────────►  aiwnios.wasm      │
+  │                                                   (~1.7 MB slim!)   │
   └─────────────────────────────────────────────────────────────────────┘
 
   Stage 3 (Runtime Asset Packer, wasm/pack_assets.py)
@@ -72,7 +72,7 @@ WebAssembly forbids executing data from linear memory. You cannot `mmap` an exec
   Self-hosted HolyC Compiler (Src/AIWNIOS_CodeGen.HC)
        │  __HC_DirectHandoff(&meta)  (single FFI crossing, zero-copy IR)
        ▼
-  MIR (mir-gen-wasm.c) or Cranelift (wasm_export.rs)
+  MIR (vendor/mir/mir-gen-wasm.c)
        │  Emits a complete, valid .wasm binary module into linear memory
        ▼
   Module.aiwnLateLink(ptr, len, wantIndex)  [wasm/runtime_glue.js]
@@ -131,7 +131,7 @@ On native x86_64/AArch64/RISC-V, compiling and calling a 3-instruction assignmen
 
 Aiwnios avoids this with two workarounds:
 
-1. **AOT kernel bundling**: At bootstrap time (`CL_AotBundleBegin` / `MIR_wasm_bundle_begin` / `EmitMode::Bundle`), all ~8,482 kernel functions are coalesced into one single `.wasm` module (`HCRT2.BIN`) instead of 8,482 separate instantiations (the first iteration before this made HCRT2.BIN nearly entirely filled with module headers and not actual code).
+1. **AOT kernel bundling**: At bootstrap time (`CL_AotBundleBegin` / `MIR_wasm_bundle_begin`), all ~8,482 kernel functions are coalesced into one single `.wasm` module (`HCRT2.BIN`) instead of 8,482 separate instantiations (the first iteration before this made HCRT2.BIN nearly entirely filled with module headers and not actual code).
 2. **Runtime statement batching (`AiwnBatchSimple` in `Src/CMain.HC`)**: During JIT execution (if you're going to read the source (I know you won't): it's checked with `!CCF_AOT_COMPILE && !aot_depth`), `LexStmt2Bin()` does not tear down the IR and emits a Wasm module after every simple statement. Instead, it keeps appending consecutive plain statements into one shared IR segment and returns `INVALID_PTR` ("nothing to run yet") until a flush boundary is hit:
 
 ```
@@ -141,7 +141,7 @@ Aiwnios avoids this with two workarounds:
   │  stmt 2:  x[1] = 34;   ──► AiwnBatchSimple() == TRUE  (cnt = 2)     │
   │  ...                                                                │
   │  stmt 512: x[511] = 9; ──► cnt == 512  ──► FLUSH!                   │
-  │                                            1 IR -> 1 MIR/CLIF fn    │
+  │                                            1 IR -> 1 MIR fn         │
   │                                            -> 1 WebAssembly.Module  │
   │                                            -> execute all 512 once! │
   └─────────────────────────────────────────────────────────────────────┘
@@ -187,7 +187,7 @@ JSPI (`WebAssembly.Suspending` and `WebAssembly.promising`) gives us real, indep
 
 Three subtle invariants had to be solved to make JSPI rock-solid across nested calls, task deaths, and multicore:
 
-1. **Never back generated frames with Emscripten's `__stack_pointer`**: All JSPI task stacks on a thread share Emscripten's single mutable global `__stack_pointer`. If Task A allocates a local struct or an armed `setjmp` buffer on `__stack_pointer` and yields to Task B, Task B immediately overwrites Task A's live frame! Both `mir-gen-wasm.c` and `wasm_export.rs` therefore never use `__stack_pointer` for generated frames: instead they call `__aiwn_frame_cell` (`AiwnWasmFrameCell()`), which returns a per-`CTask` frame-top pointer inside that task's own HolyC heap/stack allocation.
+1. **Never back generated frames with Emscripten's `__stack_pointer`**: All JSPI task stacks on a thread share Emscripten's single mutable global `__stack_pointer`. If Task A allocates a local struct or an armed `setjmp` buffer on `__stack_pointer` and yields to Task B, Task B immediately overwrites Task A's live frame! `mir-gen-wasm.c` therefore never uses `__stack_pointer` for generated frames: instead it calls `__aiwn_frame_cell` (`AiwnWasmFrameCell()`), which returns a per-`CTask` frame-top pointer inside that task's own HolyC heap/stack allocation.
 2. **LIFO parked stacks + `aiwnSegOwner` dual identity**: A single HolyC task can have multiple JSPI segments suspended at once (its top-level entry segment plus a nested FFI/JIT segment entered on its behalf). `Module.aiwnParked` stores a LIFO array per task so the innermost segment always resumes first, and tracks both the HolyC `self` pointer and the JS `aiwnSegOwner` snapshot so `Yield()` mutating `Fs` (for example after killing a task) never loses a continuation.
 3. **`TaskEnd` runs on the dying task's own stack**: A dying task finishes its cleanup on its own JSPI stack before yielding away so the stack unwinds cleanly without stranding parked Promises. And because calling `WebAssembly.promising` on every ordinary C import would allocate a new JSPI stack segment per host call (millions during boot, exhausting V8 stack memory), only the dedicated `__aiwn_yield`, `__aiwn_ffi_suspend`, and `__aiwn_jit_call` imports are suspending; ordinary C imports run synchronously.
 
@@ -275,7 +275,7 @@ Rather than hand-maintaining a brittle table of hundreds of C function signature
 
 Even inside a browser sandbox, TempleOS's self-inspection tools still work:
 
-- **`CallerRep` stack traces**: Emscripten is built with `--profiling-funcs`, and both `mir-gen-wasm.c` and `wasm_export.rs` emit a Wasm `name` custom section for every module. `Module.aiwnCallStack()` parses V8/SpiderMonkey `Error.stack` frames (`wasm-function[N]:0x...`) back into real HolyC symbol names.
+- **`CallerRep` stack traces**: Emscripten is built with `--profiling-funcs`, and `mir-gen-wasm.c` emits a Wasm `name` custom section for every module. `Module.aiwnCallStack()` parses V8/SpiderMonkey `Error.stack` frames (`wasm-function[N]:0x...`) back into real HolyC symbol names.
 - **`ProfRep;` sampling profiler**: Hooks into Chromium's JS Self-Profiling API (`new Profiler(...)`) (Firefox [doesn't](https://bugzil.la/1867361), because they suck) when `Prof;` is run, suspending the HolyC task via JSPI while `Profiler.stop()` collects and symbolizes the trace.
 - **`Uf()` live disassembly**: Reads the raw `.wasm` bytes of any JITted function back out of `aiwn_jit_reg` and disassembles its WebAssembly bytecode right inside the TempleOS terminal.
 - **Headless Node.js v24+ CI (`wasm/node_harness.js`)**: Runs the entire 12-case test suite (boot, JIT, exceptions, multicore `MP`, deadlock freedom, `Varoom`, `Talons`, `zRun`, `TOOM`, `jit-dispatch`, and pixel-exact `workloads`) with zero browser overhead, supplemented by real Playwright Chromium and Firefox CI runs.

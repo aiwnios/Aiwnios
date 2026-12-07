@@ -17,7 +17,7 @@ mod hash;
 // HolyC inlining heuristic on top of Cranelift's inlining library.
 mod inline;
 
-#[cfg(all(not(test), not(miri), not(target_family = "wasm")))]
+#[cfg(all(not(test), not(miri)))]
 #[inline]
 fn bc_config() -> (u64, u64, u64, u64) {
     unsafe extern "C" {
@@ -36,7 +36,7 @@ fn bc_config() -> (u64, u64, u64, u64) {
     }
 }
 
-#[cfg(any(test, miri, target_family = "wasm"))]
+#[cfg(any(test, miri))]
 #[inline]
 fn bc_config() -> (u64, u64, u64, u64) {
     (0, 0, 0, 0)
@@ -44,39 +44,13 @@ fn bc_config() -> (u64, u64, u64, u64) {
 // Route all Rust-side allocations through mimalloc (the Cargo feature also
 // overrides the process malloc).  The allocator churn from compiling 27k+
 // functions is a large part of bootstrap time.
-#[cfg(all(not(target_family = "wasm"), not(target_os = "macos"), not(miri)))]
+#[cfg(all(not(target_os = "macos"), not(miri)))]
 use mimalloc::MiMalloc;
-#[cfg(all(not(target_family = "wasm"), not(target_os = "macos"), not(miri)))]
+#[cfg(all(not(target_os = "macos"), not(miri)))]
 #[global_allocator]
 static GLOBAL: MiMalloc = MiMalloc;
 
-/// cbindgen:ignore
-#[cfg(target_family = "wasm")]
-mod wasm_alloc {
-    use std::alloc::{GlobalAlloc, Layout};
-    use std::ffi::c_void;
-    unsafe extern "C" {
-        fn memalign(align: usize, size: usize) -> *mut c_void;
-        fn free(ptr: *mut c_void);
-    }
-    pub struct EmscriptenAlloc;
-    unsafe impl GlobalAlloc for EmscriptenAlloc {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            let align = layout.align().max(std::mem::size_of::<usize>());
-            let size = layout.size().max(1);
-            unsafe { memalign(align, size) as *mut u8 }
-        }
-        unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-            unsafe { free(ptr as *mut c_void) }
-        }
-    }
-}
-#[cfg(target_family = "wasm")]
-#[global_allocator]
-static GLOBAL: wasm_alloc::EmscriptenAlloc = wasm_alloc::EmscriptenAlloc;
-
 mod arch;
-mod wasm_export;
 
 use hashbrown::{HashMap, HashSet};
 use std::cell::Cell;
@@ -103,7 +77,6 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_codegen::settings::{self, Configurable};
-#[cfg(not(target_family = "wasm"))]
 use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
@@ -116,7 +89,6 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 struct ReuseState {
     ctx: Context,
     fbctx: FunctionBuilderContext,
-    #[cfg(not(target_family = "wasm"))]
     ctrl: ControlPlane,
     // ISAs are rebuilt only when --verify-code or the opt level changes.
     // A second ISA has the pinned register enabled for HolyC `reg R15`
@@ -132,7 +104,6 @@ impl ReuseState {
         Self {
             ctx: Context::new(),
             fbctx: FunctionBuilderContext::new(),
-            #[cfg(not(target_family = "wasm"))]
             ctrl: ControlPlane::default(),
             verify: None,
             isa_map: HashMap::new(),
@@ -172,12 +143,7 @@ impl Drop for ReuseGuard {
         REUSE_BUSY.with(|b| b.set(false));
     }
 }
-#[cfg(not(target_family = "wasm"))]
 use cranelift_native::builder as native_builder;
-#[cfg(target_family = "wasm")]
-fn native_builder() -> Result<cranelift_codegen::isa::Builder, String> {
-    cranelift_codegen::isa::lookup_by_name("x86_64").map_err(|e| e.to_string())
-}
 
 // ---------------------------------------------------------------------------
 // C bridge
@@ -767,9 +733,6 @@ struct Backend {
     statics_sym: Option<Rc<str>>,
     statics_idx: usize,
     is_aot: bool,
-    is_wasm_aot: bool,
-    wasm_short_syms: HashMap<usize, Rc<str>>,
-    wasm_short_slots: Vec<(usize, *mut CCodeMisc)>,
     short_syms: HashMap<Rc<str>, *mut CCodeMisc>,
     short_by_misc: HashMap<usize, Rc<str>>,
     short_seq: usize,
@@ -1226,16 +1189,14 @@ impl Backend {
     // Otherwise (and for any id not pre-declared, e.g. an address-taken
     // local) it stays a stack slot, which is the conservative fallback.
     fn ireg_lvalue(&mut self, b: &mut FunctionBuilder, id: i64, raw: i32, origin: u32) -> Val {
-        if !self.is_wasm_aot && id == PINNED_R15_ID && !cfg!(target_arch = "riscv64") {
+        if id == PINNED_R15_ID && !cfg!(target_arch = "riscv64") {
             let slot = *self
                 .ireg_slots
                 .entry(id)
                 .or_insert_with(|| scratch_slot(b, 8));
             return Val::pinned(slot, raw, origin);
         }
-        if !self.is_wasm_aot
-            && let Some(n) = regvar_reg(id)
-        {
+        if let Some(n) = regvar_reg(id) {
             // True reg var: value lives in physical Rn.  A shadow slot keeps
             // &i / debug working; reads/writes use the indexed pinned opcodes.
             // R15 shares the -1001 slot key with the Fs/Gs segment-load path
@@ -1480,7 +1441,7 @@ impl Backend {
             return bit_test(b, prev, mask, zero32);
         }
 
-        if cfg!(target_arch = "aarch64") || self.is_wasm_aot {
+        if cfg!(target_arch = "aarch64") {
             // byte-index semantics and I8 atomics (ldaxrb/stlxrb / wasm rmw8).
             let flags = MemFlagsData::new();
             let three = b.ins().iconst(types::I64, 3);
@@ -1755,40 +1716,6 @@ impl Backend {
     ) -> Option<Value> {
         let inst = b.ins().call_indirect(sig, addr, args);
         first_result(b, inst)
-    }
-
-    fn wasm_intrinsic_call(
-        &mut self,
-        b: &mut FunctionBuilder,
-        name: &str,
-        args: &[Value],
-    ) -> Value {
-        let mut sig = Signature::new(self.call_conv);
-        for _ in args {
-            sig.params.push(AbiParam::new(types::I64));
-        }
-        sig.returns.push(AbiParam::new(types::I64));
-        let sig_ref = b.import_signature(sig);
-        let func_ref = b.import_function(cranelift_codegen::ir::ExtFuncData {
-            name: ExternalName::testcase(name),
-            signature: sig_ref,
-            colocated: false,
-            patchable: false,
-        });
-        let inst = b.ins().call(func_ref, args);
-        first_result(b, inst).unwrap()
-    }
-
-    fn wasm_short_symbol(&mut self, m: *mut CCodeMisc) -> Rc<str> {
-        let key = m as usize;
-        if let Some(existing) = self.wasm_short_syms.get(&key) {
-            return existing.clone();
-        }
-        let idx = self.data.len();
-        let name = self.add_data(vec![0u8; 8], 8, None);
-        self.wasm_short_syms.insert(key, name.clone());
-        self.wasm_short_slots.push((idx, m));
-        name
     }
 
     // HolyC Fs/Gs access is a segment-relative load.  With the forked
@@ -2096,27 +2023,6 @@ fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
     }
 }
 
-enum WasmExportRequest {
-    Function { name: String, path: std::path::PathBuf, runtime: bool },
-    AuditAot,
-}
-
-fn wasm_export_request() -> Option<&'static WasmExportRequest> {
-    static EXPORT: OnceLock<Option<WasmExportRequest>> = OnceLock::new();
-    EXPORT
-        .get_or_init(|| {
-            if std::env::var_os("AIWN_CL_WASM_AUDIT_AOT").is_some() {
-                return Some(WasmExportRequest::AuditAot);
-            }
-            Some(WasmExportRequest::Function {
-                name: std::env::var("AIWN_CL_WASM_FUNCTION").ok()?,
-                path: std::env::var_os("AIWN_CL_WASM_OUTPUT")?.into(),
-                runtime: std::env::var_os("AIWN_CL_WASM_RUNTIME").is_some(),
-            })
-        })
-        .as_ref()
-}
-
 unsafe fn compile_impl(
     cc: *mut CCmpCtrl,
     res_sz: *mut i64,
@@ -2181,8 +2087,6 @@ unsafe fn compile_impl(
     } else {
         JIT_OPT_LEVEL.load(Ordering::Relaxed)
     };
-    let is_wasm_aot = info.is_aot != 0 && wasm_export::aot_bundle_active();
-    let is_wasm_target = cfg!(target_family = "wasm") || is_wasm_aot;
     // Detect a HolyC `reg R15` local: the frontend lowers it to IC_IREG with
     // PINNED_R15_ID.  Such functions use a separate ISA with enable_pinned_reg
     // so R15 is reserved and get/set_pinned_reg are legal; normal functions
@@ -2191,7 +2095,7 @@ unsafe fn compile_impl(
     // Collect distinct physical GPRs used by `reg Rn` proxy vars.  Each gets a
     // frame slot plus sync in the inline-asm blob prologue/epilogue.
     let mut regvar_regs: Vec<u8> = Vec::new();
-    if !is_wasm_target {
+    {
         for i in 1..flat.len() {
             let n = &flat[i];
             if n.op == IC_IREG || n.op == IC_FREG {
@@ -2468,9 +2372,6 @@ unsafe fn compile_impl(
         statics_sym: None,
         statics_idx: usize::MAX,
         is_aot: info.is_aot != 0,
-        is_wasm_aot: is_wasm_target,
-        wasm_short_syms: HashMap::new(),
-        wasm_short_slots: Vec::new(),
         short_syms: HashMap::new(),
         short_by_misc: HashMap::new(),
         short_seq: 0,
@@ -2660,7 +2561,7 @@ unsafe fn compile_impl(
     // statement, which can only return 0.  Skip Cranelift entirely but
     // finalize the builder first so the reusable FunctionBuilderContext is
     // cleared for the next compile.
-    if !is_wasm_target && nodes.len() == 1 && flat[nodes[0] as usize].op == IC_NOP {
+    if nodes.len() == 1 && flat[nodes[0] as usize].op == IC_NOP {
         b.ins().trap(cranelift_codegen::ir::TrapCode::unwrap_user(1));
         b.seal_all_blocks();
         b.finalize(isa.frontend_config());
@@ -3077,14 +2978,7 @@ unsafe fn compile_impl(
                         let cs = std::ffi::CString::new(raw).unwrap();
                         let p = unsafe { CL_SymValByName(cs.as_ptr()) };
                         if !p.is_null() {
-                            let mut v = b.ins().iconst(types::I64, p as i64);
-                            if be.is_wasm_aot {
-                                let addend = unsafe { CL_RelocAddend(m) };
-                                if addend != 0 {
-                                    let c = b.ins().iconst(types::I64, addend);
-                                    v = b.ins().iadd(v, c);
-                                }
-                            }
+                            let v = b.ins().iconst(types::I64, p as i64);
                             let val = Val::rvalue(v, nd.raw, node);
                             stack.push(val);
                             continue;
@@ -3093,14 +2987,7 @@ unsafe fn compile_impl(
                 }
                 let name = be.reloc_symbol(m)?;
                 let slot = be.data_symbol(&mut b, &name);
-                let mut v = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
-                if be.is_wasm_aot {
-                    let addend = unsafe { CL_RelocAddend(m) };
-                    if addend != 0 {
-                        let c = b.ins().iconst(types::I64, addend);
-                        v = b.ins().iadd(v, c);
-                    }
-                }
+                let v = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
                 let val = Val::rvalue(v, nd.raw, node);
                 stack.push(val);
             }
@@ -3782,7 +3669,7 @@ unsafe fn compile_impl(
                 // `IC_GLOBAL` node, so `is_cimport` above is false for the
                 // three memory builtins.  Match that address as well so JIT
                 // takes the same inline path as the C frontend's compiles.
-                if !be.is_wasm_aot && !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
+                if !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
                     let addr = flat[funnode as usize].integer as usize;
                     if let Some(name) = mem_builtin_name(addr)
                         && let Some(mem) =
@@ -3793,62 +3680,7 @@ unsafe fn compile_impl(
                     }
                 }
 
-                let ret = if be.is_wasm_aot
-                    && matches!(
-                        callee_name,
-                        b"AIWNIOS_SetJmp"
-                            | b"AIWNIOS_LongJmp"
-                            | b"TaskContextSetRIP"
-                            | b"AiwnWasmYield"
-                    ) {
-                    match callee_name {
-                        b"AIWNIOS_SetJmp" => {
-                            if bits_args.len() != 1 {
-                                return Err("AIWNIOS_SetJmp expects 1 argument".into());
-                            }
-                            be.wasm_intrinsic_call(&mut b, "__wasm_setjmp", &bits_args)
-                        }
-                        b"AIWNIOS_LongJmp" => {
-                            if bits_args.len() != 1 {
-                                return Err("AIWNIOS_LongJmp expects 1 argument".into());
-                            }
-                            be.wasm_intrinsic_call(&mut b, "__wasm_longjmp", &bits_args);
-                            b.ins().iconst(types::I64, 0)
-                        }
-                        b"TaskContextSetRIP" => {
-                            if bits_args.len() != 2 {
-                                return Err("TaskContextSetRIP expects 2 arguments".into());
-                            }
-                            be.wasm_intrinsic_call(&mut b, "__wasm_context_set_rip", &bits_args);
-                            b.ins().iconst(types::I64, 0)
-                        }
-                        b"AiwnWasmYield" => {
-                            if bits_args.len() != 2 {
-                                return Err("AiwnWasmYield expects 2 arguments".into());
-                            }
-                            be.wasm_intrinsic_call(&mut b, "__wasm_yield", &bits_args)
-                        }
-                        _ => unreachable!(),
-                    }
-                } else if be.is_wasm_aot {
-                    let mut callee2 = callee.clone();
-                    let callee_bits = be.ensure_bits(&mut b, &mut callee2);
-                    let argc = CL_FunNodeArity(fnode.misc3 as *mut CHashFun);
-                    let mut pass = bits_args;
-                    if argc > 0 && (argc as usize) != n {
-                        if (argc as usize) > pass.len() {
-                            while pass.len() < argc as usize {
-                                pass.push(b.ins().iconst(types::I64, 0));
-                            }
-                        } else {
-                            pass.truncate(argc as usize);
-                        }
-                    }
-                    let f64s = vec![false; pass.len()];
-                    let sig = be.build_sig_ex(&mut b, 0, Some(&f64s), false, true);
-                    be.call_addr(&mut b, callee_bits, &pass, sig)
-                        .unwrap_or_else(|| b.ins().iconst(types::I64, 0))
-                } else if is_cimport {
+                let ret = if is_cimport {
                     let cname = cstr(CL_GlobalName(fglobal));
                     if let Some(mem) =
                         be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, &flat)
@@ -4273,18 +4105,11 @@ unsafe fn compile_impl(
                     return Err("IC_SHORT_ADDR outside AOT".into());
                 }
                 let m = nd.misc() as *mut CCodeMisc;
-                if be.is_wasm_aot {
-                    let name = be.wasm_short_symbol(m);
-                    let slot = be.data_symbol(&mut b, &name);
-                    let addr = b.ins().load(types::I64, MemFlagsData::new(), slot, 0);
-                    stack.push(Val::rvalue(addr, nd.raw, node));
-                } else {
-                    let name: Rc<str> = format!("short{}", be.short_seq).into();
-                    be.short_seq += 1;
-                    be.short_syms.insert(name.clone(), m);
-                    let addr = be.sym_ref(&mut b, &name);
-                    stack.push(Val::rvalue(addr, nd.raw, node));
-                }
+                let name: Rc<str> = format!("short{}", be.short_seq).into();
+                be.short_seq += 1;
+                be.short_syms.insert(name.clone(), m);
+                let addr = be.sym_ref(&mut b, &name);
+                stack.push(Val::rvalue(addr, nd.raw, node));
             }
             IC_LOCAL | IC_ARROW | IC_DOT | IC_ARRAY_ACC | IC_PAREN | IC_NAME
             | __IC_STATICS_SIZE => {
@@ -4478,66 +4303,6 @@ unsafe fn compile_impl(
     } else {
         (dbg_min as u32, dbg_max as u32)
     };
-    // Export one selected interactive function for Wasm lowering experiments.
-    // The native executable still installs native code for all functions.
-    match wasm_export_request() {
-        Some(WasmExportRequest::Function { name, path, runtime })
-            if !aot && display_name == *name =>
-        {
-            let result = wasm_export::export(&ctx.func, &*isa, *runtime)
-                .and_then(|bytes| std::fs::write(path, bytes).map_err(|error| error.to_string()));
-            match result {
-                Ok(()) => eprintln!("Cranelift WASM exported {name}"),
-                Err(error) => eprintln!("Cranelift WASM export rejected {name}: {error}"),
-            }
-        }
-        Some(WasmExportRequest::AuditAot) if aot => {
-            // Audit the real stock AOT input without altering its output.
-            match wasm_export::export(&ctx.func, &*isa, true) {
-                Ok(_) => eprintln!("CL_WASM_AOT\tEMITTED\t{display_name}"),
-                Err(error) => eprintln!("CL_WASM_AOT\tREJECT\t{display_name}\t{error}"),
-            }
-        }
-        _ => {}
-    }
-    if is_wasm_aot {
-        return wasm_export::compile_aot_bundle_func(
-            &ctx.func,
-            &*isa,
-            &be,
-            &display_name,
-            unsafe { CL_AotFunName(cc) },
-            res_sz,
-        );
-    }
-    #[cfg(target_family = "wasm")]
-    {
-        let _ = heap;
-        match wasm_export::compile_wasm_jit_func(&ctx.func, &*isa, &be, &display_name, res_sz) {
-            Ok(exec) => {
-                if !dbg_info.is_null() {
-                    unsafe {
-                        *dbg_info.add(0) = exec as *mut c_char;
-                    }
-                }
-                Ok(exec)
-            }
-            Err(e) => {
-                let (lmin, lmax) = line_span;
-                eprintln!(
-                    "CL wasm jit failed in '{}' nodes={} lines={}..{}: {}",
-                    display_name,
-                    nodes.len(),
-                    lmin,
-                    lmax,
-                    e
-                );
-                Err(e)
-            }
-        }
-    }
-    #[cfg(not(target_family = "wasm"))]
-    {
     let ctrl_plane = &mut state.ctrl;
     let compiled = ctx.compile(&*isa, &mut *ctrl_plane);
     let code = match compiled {
@@ -4889,7 +4654,6 @@ unsafe fn compile_impl(
     // MachBufferInner box back to its per-thread pool for the next compile.
     state.ctx.recycle_code_buffer();
     Ok(exec)
-    }
 }
 
 impl Backend {
@@ -5443,21 +5207,6 @@ mod tests {
         pub unsafe extern "C" fn CL_Atan(x: f64) -> f64 { x.atan() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_Pow(x: f64, y: f64) -> f64 { x.powf(y) }
-        #[cfg(feature = "wasm-hcrt")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn AiwnWasmDataAlloc(_sz: usize) -> *mut c_void { ptr::null_mut() }
-        #[cfg(feature = "wasm-hcrt")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn AiwnWasmDataBase() -> *mut c_void { ptr::null_mut() }
-        #[cfg(feature = "wasm-hcrt")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn AiwnWasmDataUsed() -> usize { 0 }
-        #[cfg(feature = "wasm-hcrt")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn AiwnWasmDataStart() -> usize { 0 }
-        #[cfg(feature = "wasm-hcrt")]
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn AiwnWasmDataMark() {}
     }
 
     fn run_mock_compile(mut state: MockState) -> i64 {

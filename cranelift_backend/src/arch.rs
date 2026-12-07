@@ -15,8 +15,6 @@ pub(crate) const NOP_STUB_BYTES: &[u8] = &[0x00, 0x00, 0x80, 0x52, 0xc0, 0x03, 0
 pub(crate) const NOP_STUB_BYTES: &[u8] = &[0x13, 0x05, 0x00, 0x00, 0x67, 0x80, 0x00, 0x00];
 #[cfg(target_arch = "x86_64")]
 pub(crate) const NOP_STUB_BYTES: &[u8] = &[0x31, 0xc0, 0xc3];
-#[cfg(target_family = "wasm")]
-pub(crate) const NOP_STUB_BYTES: &[u8] = &[];
 
 /// AOT/relocated inline-asm wrapper prologue (preserves frame pointer chain).
 #[cfg(target_arch = "aarch64")]
@@ -30,8 +28,6 @@ pub(crate) const ASM_WRAPPER_PROLOGUE: &[u8] = &[
 ];
 #[cfg(target_arch = "x86_64")]
 pub(crate) const ASM_WRAPPER_PROLOGUE: &[u8] = &[0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5];
-#[cfg(target_family = "wasm")]
-pub(crate) const ASM_WRAPPER_PROLOGUE: &[u8] = &[];
 
 /// AOT/relocated inline-asm wrapper epilogue.
 #[cfg(target_arch = "aarch64")]
@@ -45,8 +41,6 @@ pub(crate) const ASM_WRAPPER_EPILOGUE: &[u8] = &[
 ];
 #[cfg(target_arch = "x86_64")]
 pub(crate) const ASM_WRAPPER_EPILOGUE: &[u8] = &[0x5d, 0xc3]; // pop rbp; ret
-#[cfg(target_family = "wasm")]
-pub(crate) const ASM_WRAPPER_EPILOGUE: &[u8] = &[];
 
 /// Length of an inline-asm body after stripping a trailing `ret` where needed.
 pub(crate) fn asm_body_len_without_ret(body: &[u8]) -> usize {
@@ -96,8 +90,6 @@ pub(crate) fn is_saveable_pin_reg(idx: u8) -> bool {
 pub(crate) const MAX_FP_REG_ARGS: usize = 8;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const MAX_FP_REG_ARGS: usize = if cfg!(windows) { 4 } else { 8 };
-#[cfg(target_family = "wasm")]
-pub(crate) const MAX_FP_REG_ARGS: usize = 0;
 
 #[cfg(target_arch = "aarch64")]
 pub(crate) const TLS_REG: u8 = 28;
@@ -105,8 +97,6 @@ pub(crate) const TLS_REG: u8 = 28;
 pub(crate) const TLS_REG: u8 = 4; // tp: native __thread pointer
 #[cfg(target_arch = "x86_64")]
 pub(crate) const TLS_REG: u8 = 15;
-#[cfg(target_family = "wasm")]
-pub(crate) const TLS_REG: u8 = 0;
 
 /// Scratch GPR written by the raw Fs/Gs load before it becomes an SSA value.
 #[cfg(target_arch = "aarch64")]
@@ -115,8 +105,6 @@ pub(crate) const TLS_SCRATCH_REG: u8 = 9;
 pub(crate) const TLS_SCRATCH_REG: u8 = 29;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const TLS_SCRATCH_REG: u8 = 15;
-#[cfg(target_family = "wasm")]
-pub(crate) const TLS_SCRATCH_REG: u8 = 0;
 
 /// The legacy single pinned register.  Indexed reg vars use the same lowering.
 #[cfg(target_arch = "aarch64")]
@@ -125,8 +113,6 @@ pub(crate) const PINNED_GPR: u8 = 21;
 pub(crate) const PINNED_GPR: u8 = 21;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const PINNED_GPR: u8 = 15;
-#[cfg(target_family = "wasm")]
-pub(crate) const PINNED_GPR: u8 = 0;
 
 #[cfg(target_arch = "aarch64")]
 pub fn check_target_abi(cc: CallConv) {
@@ -150,9 +136,6 @@ pub fn check_target_abi(cc: CallConv) {
         assert_eq!(cc, CallConv::SystemV);
     }
 }
-
-#[cfg(target_family = "wasm")]
-pub fn check_target_abi(_cc: CallConv) {}
 
 /// HolyC `reg Rn` is encoded as -2000-n (legacy R15: -1001).  Reserved target
 /// registers are rejected here as well as in c/aiwn_arch.h.

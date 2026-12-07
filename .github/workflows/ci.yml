@@ -784,12 +784,8 @@ jobs:
   wasm64:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
-    name: WebAssembly wasm64 (${{ matrix.backend }})
+    name: WebAssembly wasm64 (MIR)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
 
@@ -815,10 +811,6 @@ jobs:
           version: "7.0.1"
           actions-cache-folder: emsdk-cache
 
-      - name: Ensure rust-src for wasm64 build-std
-        if: matrix.backend == 'CRANELIFT'
-        run: rustup component add rust-src
-
       - name: Set Emscripten sysroot cache directory
         run: echo "EM_CACHE=$RUNNER_TEMP/aiwnios-em-cache" >> "$GITHUB_ENV"
 
@@ -830,27 +822,9 @@ jobs:
           path: ${{ runner.temp }}/aiwnios-em-cache
           key: emsysroot-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('CMakeLists.txt', 'c/CMakeLists.txt', 'wasm/build.sh') }}
 
-      - name: Restore Cranelift WASM Cargo build cache
-        id: wasm_cargo
-        if: matrix.backend == 'CRANELIFT'
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            build-wasm-CRANELIFT/hcrt/c/cranelift-target/
-            build-wasm-CRANELIFT/runtime/c/cranelift-target/
-          key: wasm64-cargo-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('rust-toolchain.toml', 'CMakeLists.txt', 'c/CMakeLists.txt', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml', 'cranelift_backend/.cargo/config.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
-          restore-keys: wasm64-cargo-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('rust-toolchain.toml', 'CMakeLists.txt', 'c/CMakeLists.txt', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml', 'cranelift_backend/.cargo/config.toml') }}-
-
-      - name: Build WASM site (${{ matrix.backend }})
+      - name: Build WASM site (MIR)
         id: wasm_build
-        env:
-          AIWN_BACKEND: ${{ matrix.backend }}
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
-        run: ./scripts/build-wasm.sh "build-wasm-${{ matrix.backend }}"
+        run: ./scripts/build-wasm.sh "build-wasm-MIR"
 
       - name: Save Emscripten sysroot cache
         if: ${{ !cancelled() && steps.em_sysroot.outcome == 'success' && steps.em_sysroot.outputs.cache-hit != 'true' && steps.wasm_build.outcome == 'success' }}
@@ -860,31 +834,17 @@ jobs:
           path: ${{ runner.temp }}/aiwnios-em-cache
           key: ${{ steps.em_sysroot.outputs.cache-primary-key }}
 
-      - name: Save Cranelift WASM Cargo build cache
-        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.wasm_cargo.outcome == 'success' && steps.wasm_cargo.outputs.cache-hit != 'true' && steps.wasm_build.outcome == 'success' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            build-wasm-CRANELIFT/hcrt/c/cranelift-target/
-            build-wasm-CRANELIFT/runtime/c/cranelift-target/
-          key: ${{ steps.wasm_cargo.outputs.cache-primary-key }}
-
-      - name: Run full headless Node.js WASM test suite (${{ matrix.backend }})
+      - name: Run full headless Node.js WASM test suite (MIR)
         run: |
-          AIWN_WASM_SITE="$PWD/build-wasm-${{ matrix.backend }}/site" ./scripts/test-wasm.sh
-          AIWN_WASM_SITE="$PWD/build-wasm-${{ matrix.backend }}/site" ./scripts/test-wasm.sh jit-dispatch workloads
+          AIWN_WASM_SITE="$PWD/build-wasm-MIR/site" ./scripts/test-wasm.sh
+          AIWN_WASM_SITE="$PWD/build-wasm-MIR/site" ./scripts/test-wasm.sh jit-dispatch workloads
 
       - name: Run real browser WASM tests (Chromium & Firefox)
-        if: matrix.backend == 'MIR'
         run: |
           python3 -m venv .venv-browser
           .venv-browser/bin/pip install --quiet pillow playwright
           .venv-browser/bin/playwright install --with-deps chromium firefox
-          ./scripts/serve-wasm.sh 8114 "$PWD/build-wasm-${{ matrix.backend }}/site" >/tmp/wasm-srv.log 2>&1 &
+          ./scripts/serve-wasm.sh 8114 "$PWD/build-wasm-MIR/site" >/tmp/wasm-srv.log 2>&1 &
           SRV_PID=$!
           trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
           for _ in $(seq 1 20); do
@@ -901,7 +861,7 @@ jobs:
             --out /tmp/browser-ci-firefox
 
       - name: Upload WASM site artifact
-        if: matrix.backend == 'MIR' && github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
         uses: actions/upload-artifact@v4
         with:
           name: aiwnios-wasm-mir

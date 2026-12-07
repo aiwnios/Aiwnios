@@ -31,7 +31,7 @@ Central hub for human developers and AI coding agents working on Aiwnios.
 | Path | Purpose |
 |---|---|
 | `c/` | C/C++ runtime, HolyC parser, flat CIR (`c/cir.h`), MIR backend (`c/backend.c`, `c/backend/`), Cranelift bridge (`c/cl_bridge.c`), WASM state/FFI (`c/wasm_state.c`), platform backends (`c/platform/`) |
-| `cranelift_backend/` | Optional Rust/Cranelift codegen backend (native x86_64/AArch64/RV64 + WASM64) |
+| `cranelift_backend/` | Optional Rust/Cranelift codegen backend (native x86_64/AArch64/RV64) |
 | `vendor/mir/` | Vendored strict C++17 MIR compiler + Abseil aegraph mid-end + x86_64/AArch64/RV64/WASM64 backends |
 | `vendor/abseil/` | Trimmed Abseil C++ subset (`flat_hash_map`/`set`, `InlinedVector`, `Hash`, `string_view`, `algorithm`) |
 | `Src/` | HolyC kernel & standard library sources (bootstrapped into `HCRT2.BIN`) |

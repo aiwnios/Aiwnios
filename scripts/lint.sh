@@ -118,18 +118,17 @@ fi
 if [ "$RUN_RUST" -eq 1 ] && command -v cargo >/dev/null 2>&1; then
   clippy_log="$(mktemp)"
   if (cd "$ROOT/cranelift_backend" && \
-      cargo clippy --all-targets --message-format=short -- -D warnings && \
-      cargo clippy --features wasm-hcrt --all-targets --message-format=short -- -D warnings) \
+      cargo clippy --all-targets --message-format=short -- -D warnings) \
       >"$clippy_log" 2>&1; then
     echo "=== cargo clippy: 0 issues ==="
-    SUMMARY_LINES+=("| cargo clippy (Rust) | default + wasm-hcrt | 0 |")
+    SUMMARY_LINES+=("| cargo clippy (Rust) | default | 0 |")
   else
     CLIPPY_WARNS="$(grep -cE '^(src/|vendor/).*:(warning|error):' "$clippy_log" || echo 1)"
     [ "$CLIPPY_WARNS" -eq 0 ] && CLIPPY_WARNS=1
     echo "=== cargo clippy failed ($CLIPPY_WARNS issue(s)) ==="
     cat "$clippy_log"
     emit_gh_warnings "cargo-clippy" "$clippy_log"
-    SUMMARY_LINES+=("| cargo clippy (Rust) | default + wasm-hcrt | ${CLIPPY_WARNS} |")
+    SUMMARY_LINES+=("| cargo clippy (Rust) | default | ${CLIPPY_WARNS} |")
   fi
   rm -f "$clippy_log"
 

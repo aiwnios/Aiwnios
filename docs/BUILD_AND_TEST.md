@@ -31,9 +31,9 @@ All routine workflows are compartmentalized under `scripts/`. Every build is **o
 
 `scripts/build-wasm.sh` (wrapping `wasm/build.sh`) performs four stages:
 
-1. **Native HCRT emitter** (`build-wasm/hcrt/`): Builds native `aiwnios` with `-DAIWN_BACKEND=${AIWN_HCRT_BACKEND:-MIR} -DAIWN_WASM_HCRT=ON`. MIR is the default for fast dev rebuilds; set `AIWN_HCRT_BACKEND=CRANELIFT` (or `AIWN_BACKEND=CRANELIFT`) for smaller, faster Cranelift WASM output.
+1. **Native HCRT emitter** (`build-wasm/hcrt/`): Builds native `aiwnios` with `-DAIWN_BACKEND=MIR -DAIWN_WASM_HCRT=ON`.
 2. **Bootstrap HCRT** (temp staging dir): Runs `aiwnios -db` against `Src/` to emit a single-module WebAssembly `HCRT2.BIN` (~8,482 functions at `0x100000`), validates `Errs:0`, and checks bundle integrity via `wasm/extract_bundle.py --check-hcrt`.
-3. **Slim Emscripten runtime** (`build-wasm/runtime/` → `build-wasm/site/`): Compiles the C/C++ runtime with `-DAIWN_BACKEND=${AIWN_WASM_BACKEND:-MIR}` and `--profiling-funcs` (no `--embed-file` bloat). Setting `AIWN_WASM_BACKEND=CRANELIFT` compiles `cranelift_backend` for `wasm64-unknown-unknown` (`-Z build-std=std,panic_abort`) so the in-browser JIT also uses Cranelift.
+3. **Slim Emscripten runtime** (`build-wasm/runtime/` -> `build-wasm/site/`): Compiles the C/C++ runtime with `-DAIWN_BACKEND=MIR` and `--profiling-funcs` (no `--embed-file` bloat).
 4. **Asset packaging**: Compresses `HCRT2.BIN` → `HCRT2.BIN.gz` (gzip -6) and packs `Src/`, `Doc/`, `Community/`, `Demo/`, and `PersonalMenu.DD` via `wasm/pack_assets.py` → `assets.pack.gz`.
 
 ### Typical Output Sizes (`build-wasm/site/`)
