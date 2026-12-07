@@ -133,9 +133,9 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          pkgs="build-essential libsdl2-dev libnuma-dev python3 xvfb xauth imagemagick"
+          pkgs="build-essential libsdl2-dev libnuma-dev mold python3 xvfb xauth imagemagick"
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            pkgs="$pkgs clang mold lld"
+            pkgs="$pkgs clang"
           fi
           if [ "${{ matrix.toolchain }}" = "gnu" ] && [ "${{ matrix.backend }}" = "MIR" ]; then
             pkgs="$pkgs cmake"
@@ -162,7 +162,7 @@ jobs:
 
       - name: Build & test native Linux x86_64 (Bazel)
         run: |
-          flags=()
+          flags=(--config=mold)
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
           fi
@@ -178,6 +178,7 @@ jobs:
           fi
           bazel test "${flags[@]}" "${targets[@]}"
           bazel build "${flags[@]}" //:aiwnios //:hcrt
+          readelf -p .comment bazel-bin/aiwnios | grep -i mold
 
           boot_dir="$RUNNER_TEMP/bazel-boot-x64-${{ matrix.toolchain }}-${{ matrix.backend }}"
           rm -rf "$boot_dir"
@@ -228,9 +229,9 @@ jobs:
       - name: Install native AArch64 build dependencies
         run: |
           sudo apt-get update
-          pkgs="build-essential libsdl2-dev python3 xvfb xauth imagemagick"
+          pkgs="build-essential libsdl2-dev mold python3 xvfb xauth imagemagick"
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            pkgs="$pkgs clang mold lld"
+            pkgs="$pkgs clang"
           fi
           sudo apt-get install -y --no-install-recommends $pkgs
 
@@ -254,7 +255,7 @@ jobs:
 
       - name: Build & test native AArch64 (Bazel)
         run: |
-          flags=()
+          flags=(--config=mold)
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
           fi
@@ -269,6 +270,7 @@ jobs:
           fi
           bazel test "${flags[@]}" "${targets[@]}"
           bazel build "${flags[@]}" //:aiwnios //:hcrt
+          readelf -p .comment bazel-bin/aiwnios | grep -i mold
 
           boot_dir="$RUNNER_TEMP/bazel-boot-arm64-${{ matrix.toolchain }}-${{ matrix.backend }}"
           rm -rf "$boot_dir"

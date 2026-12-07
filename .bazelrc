@@ -50,10 +50,11 @@ build:gcc-lto --linkopt=-fno-exceptions
 
 build:lld --linkopt=-fuse-ld=lld
 build:mold --linkopt=-fuse-ld=mold
+build:mold --host_linkopt=-fuse-ld=mold
 
 build:release --config=opt
 build:release --config=lto
-build:release --config=lld
+build:release --config=mold
 
 # Clang host toolchain helper (use with CC=clang CXX=clang++ or --config=clang)
 build:clang --repo_env=CC=clang
