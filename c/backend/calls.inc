@@ -42,7 +42,9 @@ static const char *mem_builtin_name(uint64_t addr) {
 }
 #if AIWN_WASM_EMIT
 static const char *wasm_scalar_builtin_name(uint64_t addr) {
-  static const char *const names[] = {"Floor", "Ceil", "Abs", "Bsf", "Bsr"};
+  static const char *const names[] = {
+      "Floor", "Ceil", "Trunc", "Abs", "Sqrt", "Sqr", "Bsf", "Bsr", "BCnt",
+      "Clamp"};
   for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
     void *p = CL_SymValByName(names[i]);
     if (p && (uint64_t)(uintptr_t)p == addr)

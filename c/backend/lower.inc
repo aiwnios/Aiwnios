@@ -1131,27 +1131,52 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       }
 #endif
 #if AIWN_WASM_EMIT
-      if (!handled && nargs == 1 &&
+      if (!handled && (nargs == 1 || nargs == 3) &&
           (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
         const char *sname = cname;
         if ((!sname || !*sname) && !b->is_aot && fnode->op == IC_I64)
           sname = wasm_scalar_builtin_name(fnode->integer);
-        if (sname && (!strcmp(sname, "Floor") || !strcmp(sname, "Ceil") ||
-                      !strcmp(sname, "Abs"))) {
+        if (sname && nargs == 1 &&
+            (!strcmp(sname, "Floor") || !strcmp(sname, "Ceil") ||
+             !strcmp(sname, "Trunc") || !strcmp(sname, "Abs") ||
+             !strcmp(sname, "Sqrt"))) {
           MIR_reg_t f = as_f64(b, ba[0], pv[0].raw), d = new_d(b);
           MIR_insn_t insn =
               MIR_new_insn(b->ctx, MIR_AIWN_WASM_F64_UNOP, rop(d), rop(f));
-          insn->aiwn_imm0 = !strcmp(sname, "Floor")  ? 0x9c /* f64.floor */
-                            : !strcmp(sname, "Ceil") ? 0x9b /* f64.ceil */
-                                                     : 0x99; /* f64.abs */
+          insn->aiwn_imm0 = !strcmp(sname, "Floor")   ? 0x9c /* f64.floor */
+                            : !strcmp(sname, "Ceil")  ? 0x9b /* f64.ceil */
+                            : !strcmp(sname, "Trunc") ? 0x9d /* f64.trunc */
+                            : !strcmp(sname, "Sqrt")  ? 0x9f /* f64.sqrt */
+                                                      : 0x99; /* f64.abs */
           emit_insn(b, insn);
           mov(b, ret, from_f64(b, d));
           handled = 1;
-        } else if (sname && (!strcmp(sname, "Bsf") || !strcmp(sname, "Bsr"))) {
+        } else if (sname && nargs == 1 && !strcmp(sname, "Sqr")) {
+          MIR_reg_t f = as_f64(b, ba[0], pv[0].raw), d = new_d(b);
+          bin(b, MIR_DMUL, d, f, f);
+          mov(b, ret, from_f64(b, d));
+          handled = 1;
+        } else if (sname && nargs == 1 &&
+                   (!strcmp(sname, "Bsf") || !strcmp(sname, "Bsr") ||
+                    !strcmp(sname, "BCnt"))) {
           MIR_insn_t insn =
               MIR_new_insn(b->ctx, MIR_AIWN_WASM_BITSCAN, rop(ret), rop(ba[0]));
-          insn->aiwn_imm0 = !strcmp(sname, "Bsr") ? 1 : 0;
+          insn->aiwn_imm0 = !strcmp(sname, "BCnt")  ? 2
+                            : !strcmp(sname, "Bsr") ? 1
+                                                    : 0;
           emit_insn(b, insn);
+          handled = 1;
+        } else if (sname && nargs == 3 && !strcmp(sname, "Clamp")) {
+          /* Clamp(d, lo, hi): if (d < lo) lo; else if (d > hi) hi; else d */
+          MIR_reg_t d = as_f64(b, ba[0], pv[0].raw);
+          MIR_reg_t lo = as_f64(b, ba[1], pv[1].raw);
+          MIR_reg_t hi = as_f64(b, ba[2], pv[2].raw);
+          MIR_reg_t gt = new_i64(b), lt = new_i64(b);
+          bin(b, MIR_DGT, gt, d, hi);
+          MIR_reg_t r1 = select_reg(b, MIR_T_D, gt, hi, d);
+          bin(b, MIR_DLT, lt, d, lo);
+          MIR_reg_t r2 = select_reg(b, MIR_T_D, lt, lo, r1);
+          mov(b, ret, from_f64(b, r2));
           handled = 1;
         }
       }

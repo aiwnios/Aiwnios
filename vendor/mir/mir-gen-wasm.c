@@ -190,6 +190,7 @@ enum {
   W_SELECT = 0x1b,
   W_I64_CLZ = 0x79,
   W_I64_CTZ = 0x7a,
+  W_I64_POPCNT = 0x7b,
   W_I64_DIVS = 0x7f,
   W_I64_DIVU = 0x80,
   W_I64_REMS = 0x81,
@@ -207,6 +208,7 @@ enum {
   W_F64_NEG = 0x9a,
   W_F64_CEIL = 0x9b,
   W_F64_FLOOR = 0x9c,
+  W_F64_TRUNC = 0x9d,
   W_F64_SQRT = 0x9f,
   W_F64_ADD = 0xa0,
   W_F64_SUB = 0xa1,
@@ -1071,23 +1073,29 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     w_set (w, insn->ops[0].u.var, 1);
     break;
   case MIR_AIWN_WASM_BITSCAN:
-    /* Bsf(x): x == 0 ? -1 : i64.ctz(x)
-       Bsr(x): x == 0 ? -1 : (63 - i64.clz(x)) */
-    wb_putc (b, W_I64_CONST);
-    wb_i64 (b, -1);
-    if (insn->aiwn_imm0) {
-      wb_putc (b, W_I64_CONST);
-      wb_i64 (b, 63);
+    /* imm0 == 0: Bsf(x) = x == 0 ? -1 : i64.ctz(x)
+       imm0 == 1: Bsr(x) = x == 0 ? -1 : (63 - i64.clz(x))
+       imm0 == 2: BCnt(x) = i64.popcnt(x) */
+    if (insn->aiwn_imm0 == 2) {
       w_get (w, insn->ops[1], 0);
-      wb_putc (b, W_I64_CLZ);
-      wb_putc (b, W_I64_SUB);
+      wb_putc (b, W_I64_POPCNT);
     } else {
+      wb_putc (b, W_I64_CONST);
+      wb_i64 (b, -1);
+      if (insn->aiwn_imm0) {
+        wb_putc (b, W_I64_CONST);
+        wb_i64 (b, 63);
+        w_get (w, insn->ops[1], 0);
+        wb_putc (b, W_I64_CLZ);
+        wb_putc (b, W_I64_SUB);
+      } else {
+        w_get (w, insn->ops[1], 0);
+        wb_putc (b, W_I64_CTZ);
+      }
       w_get (w, insn->ops[1], 0);
-      wb_putc (b, W_I64_CTZ);
+      wb_putc (b, W_I64_EQZ);
+      wb_putc (b, W_SELECT);
     }
-    w_get (w, insn->ops[1], 0);
-    wb_putc (b, W_I64_EQZ);
-    wb_putc (b, W_SELECT);
     w_set (w, insn->ops[0].u.var, 0);
     break;
   case MIR_AIWN_WASM_SELECT:
