@@ -641,7 +641,7 @@ I64 PrsARMInst(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
   CAsmPatch *patch;
   MemSet(imodes,0,sizeof(CARMAddrMode)*16);
   I64 argc=0,argv[16],mod=0,type,tmp;
-  MemSet(argv,0,sizeof(argv));
+  MemSet(argv,0,sizeof(I64)*16);
   I64 ret_opc=-1;
   I64 attempt=1;
   I64 passed=0;
