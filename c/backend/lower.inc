@@ -1206,8 +1206,19 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           handled = 1;
         }
 #endif
+        int cmp_bool_only = 0;
+        if (cmp && r + 1 < n) {
+          int nop = FLAT_AT(r + 1)->op;
+          if (nop == IC_LNOT || nop == IC_TO_BOOL || nop == IC_GOTO_IF)
+            cmp_bool_only = 1;
+          else if (r + 2 < n && nop == IC_I64 && FLAT_AT(r + 1)->integer == 0 &&
+                   (FLAT_AT(r + 2)->op == IC_EQ_EQ ||
+                    FLAT_AT(r + 2)->op == IC_NE))
+            cmp_bool_only = 1;
+        }
         if (!handled && sz >= 0 && sz <= 128 &&
-            (!isset || sz == 0 || ch >= 0)) {
+            (!isset || sz == 0 || ch >= 0) &&
+            (!cmp || sz == 0 || cmp_bool_only)) {
           if (sz == 0) {
             if (cmp)
               movi(b, ret, 0);
@@ -1245,7 +1256,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
           MIR_reg_t rr = new_i64(b);
           emit_call(b, memname, NULL, pr, rop(faddr), rr, ba, 3);
           if (cmp)
-            bini(b, MIR_NE, ret, rr, 0);
+            emit2(b, MIR_EXT32, rop(ret), rop(rr));
           else
             mov(b, ret, ba[0]);
           handled = 1;

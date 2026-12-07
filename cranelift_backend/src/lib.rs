@@ -1610,6 +1610,7 @@ impl Backend {
         args: &[Value],
         orig: &[Val],
         flat: &Ir<'_>,
+        call_node: u32,
     ) -> Option<Value> {
         let cfg = isa.frontend_config();
         let const_arg = |idx: usize, allow_chr: bool| -> Option<i64> {
@@ -1664,11 +1665,20 @@ impl Backend {
             }
             "MemCmp" => {
                 if args.len() >= 3 {
-                    // `emit_small_memory_compare` yields an I8 boolean; widen
-                    // it to HolyC's I64 result.  `NotEqual` keeps memcmp's
-                    // truthiness (0 when equal, nonzero when different).
-                    let cmp = if let Some(sz) = const_size(2) {
-                        b.emit_small_memory_compare(
+                    if const_size(2) == Some(0) {
+                        return Some(b.ins().iconst(types::I64, 0));
+                    }
+                    let idx = call_node as usize;
+                    let bool_only = flat.get(idx + 1).is_some_and(|next| {
+                        matches!(next.op, IC_LNOT | IC_TO_BOOL | IC_GOTO_IF)
+                            || (next.op == IC_I64
+                                && next.integer == 0
+                                && flat
+                                    .get(idx + 2)
+                                    .is_some_and(|n2| matches!(n2.op, IC_EQ_EQ | IC_NE)))
+                    });
+                    if bool_only && let Some(sz) = const_size(2) {
+                        let cmp = b.emit_small_memory_compare(
                             cfg,
                             IntCC::NotEqual,
                             args[0],
@@ -1677,12 +1687,11 @@ impl Backend {
                             std::num::NonZeroU8::new(1).unwrap(),
                             std::num::NonZeroU8::new(1).unwrap(),
                             MemFlagsData::new(),
-                        )
-                    } else {
-                        let raw = b.call_memcmp(cfg, args[0], args[1], args[2]);
-                        b.ins().icmp_imm_s(IntCC::NotEqual, raw, 0)
-                    };
-                    return Some(b.ins().uextend(types::I64, cmp));
+                        );
+                        return Some(b.ins().uextend(types::I64, cmp));
+                    }
+                    let raw = b.call_memcmp(cfg, args[0], args[1], args[2]);
+                    return Some(b.ins().sextend(types::I64, raw));
                 }
             }
             "MemMove" if args.len() >= 3 => {
@@ -3673,7 +3682,7 @@ unsafe fn compile_impl(
                     let addr = flat[funnode as usize].integer as usize;
                     if let Some(name) = mem_builtin_name(addr)
                         && let Some(mem) =
-                            be.mem_intrinsic(&mut b, &*isa, name, &bits_args, &popped, &flat)
+                            be.mem_intrinsic(&mut b, &*isa, name, &bits_args, &popped, &flat, node)
                     {
                         stack.push(Val::rvalue(mem, nd.raw, node));
                         continue;
@@ -3683,7 +3692,7 @@ unsafe fn compile_impl(
                 let ret = if is_cimport {
                     let cname = cstr(CL_GlobalName(fglobal));
                     if let Some(mem) =
-                        be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, &flat)
+                        be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, &flat, node)
                     {
                         stack.push(Val::rvalue(mem, nd.raw, node));
                         continue;
