@@ -2,19 +2,33 @@
 # Benchmark native MIR bootstrap (`-db`) with perf stat (or wall-clock fallback).
 #
 # Usage:
-#   scripts/bench-native.sh [REPEATS]
+#   scripts/bench-native.sh [--bazel|--cmake] [REPEATS]
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
-  exit 0
-fi
+# shellcheck source=scripts/_bazel_common.sh
+source "$ROOT/scripts/_bazel_common.sh"
 
-REPEATS=${1:-3}
+BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
+POS_ARGS=()
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --bazel) BUILD_SYSTEM=bazel; shift ;;
+    --cmake) BUILD_SYSTEM=cmake; shift ;;
+    -h|--help)
+      sed -n '2,5p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      POS_ARGS+=("$1"); shift ;;
+  esac
+done
+
+BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
+REPEATS=${POS_ARGS[0]:-3}
 BIN="$ROOT/build-native/aiwnios"
 if [[ ! -x "$BIN" ]]; then
-  "$ROOT/scripts/build-native.sh"
+  "$ROOT/scripts/build-native.sh" "--${BUILD_SYSTEM}"
 fi
 
 staging=$(mktemp -d)

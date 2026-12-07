@@ -12,6 +12,8 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT"
+# shellcheck source=scripts/_bazel_common.sh
+source "$ROOT/scripts/_bazel_common.sh"
 
 CONFIG="fuzz"
 JOBS="1"
@@ -50,7 +52,7 @@ for t in "${TARGETS[@]}"; do
   BAZEL_TARGETS+=("//tests/fuzz:${t}")
 done
 
-bazel build "--config=${CONFIG}" "${BAZEL_TARGETS[@]}"
+aiwn_bazel build "--config=${CONFIG}" "${BAZEL_TARGETS[@]}"
 
 CORPUS_ROOT="${AIWN_FUZZ_CORPUS:-/tmp/aiwn-fuzz-corpus}"
 CRASH_ROOT="${AIWN_FUZZ_CRASHES:-$CORPUS_ROOT/crashes}"

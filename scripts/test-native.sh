@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Verify native bootstrap, arithmetic JIT and multicore behavior.
+# Verify native bootstrap, arithmetic JIT and multicore behavior using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/test-native.sh [--backend MIR|CRANELIFT] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
+#   scripts/test-native.sh [--bazel|--cmake] [--backend MIR|CRANELIFT] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
 # --talons adds a dummy-driver game regression; --workloads adds Xvfb pixel checks.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/_bazel_common.sh
+source "$ROOT/scripts/_bazel_common.sh"
+
+BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-MIR}
 BUILD_DIR=""
 TALONS=0
@@ -15,6 +19,8 @@ WORKLOADS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --bazel) BUILD_SYSTEM=bazel; shift ;;
+    --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;
     --talons) TALONS=1; shift ;;
@@ -31,6 +37,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
 if [[ -z "$BUILD_DIR" ]]; then
   if [[ "$BACKEND" == "MIR" ]]; then
@@ -40,7 +47,59 @@ if [[ -z "$BUILD_DIR" ]]; then
   fi
 fi
 
-"$ROOT/scripts/build-native.sh" --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
+if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
+  BAZEL_FLAGS=(--compilation_mode=opt)
+  if [[ "$BACKEND" == "CRANELIFT" ]]; then
+    BAZEL_FLAGS+=(--//bazel:backend=cranelift)
+  fi
+  if [[ "${CC:-}" == *clang* ]]; then
+    BAZEL_FLAGS=(--config=clang --config=release)
+    if [[ "$BACKEND" == "CRANELIFT" ]]; then
+      BAZEL_FLAGS+=(--//bazel:backend=cranelift)
+    fi
+  fi
+  if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    BAZEL_FLAGS+=(${AIWN_BAZEL_ARGS})
+  fi
+
+  TEST_TARGETS=(
+    //tests:native_smoke_test
+    //tests:native_mp_threads_test
+    //tests:native_bounds_check_test
+    //tests:asm_sf_arg_warn_test
+  )
+  (cd "$ROOT" && aiwn_bazel test "${BAZEL_FLAGS[@]}" "${TEST_TARGETS[@]}")
+
+  if ((TALONS || WORKLOADS)); then
+    "$ROOT/scripts/build-native.sh" --bazel --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
+    BIN="$BUILD_DIR/aiwnios"
+    if ((TALONS)); then
+      if [[ -n "${DISPLAY:-}" ]]; then
+        PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
+          --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
+      elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+        PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+          python3 "$ROOT/tests/gui/talons_headless.py" \
+          --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
+      else
+        PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
+          --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
+      fi
+    fi
+    if ((WORKLOADS)); then
+      workload_out=$(mktemp -d "$BUILD_DIR/workloads.XXXXXX")
+      echo "Workload results: $workload_out"
+      python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
+        --out "$workload_out" -- "$BIN"
+    fi
+  fi
+  echo "NATIVE TESTS PASSED via Bazel ($BACKEND)"
+  exit 0
+fi
+
+# ---- CMake path (--cmake) ----
+"$ROOT/scripts/build-native.sh" --cmake --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
 
 BIN="$BUILD_DIR/aiwnios"
 if [[ -x "$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios" ]]; then
@@ -130,4 +189,4 @@ if ((WORKLOADS)); then
   python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
     --out "$workload_out" -- "$BIN"
 fi
-echo "NATIVE TESTS PASSED ($BACKEND)"
+echo "NATIVE TESTS PASSED via CMake ($BACKEND)"

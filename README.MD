@@ -30,38 +30,58 @@ in-browser runtime JIT (see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.m
 
 ## Building Locally
 
-All builds are **out-of-tree** (`build-native/`, `build-native-cranelift/`,
-`build-wasm/`) so the repository root stays clean.
+**Bazel** (pinned to `9.3.3` in [`.bazelversion`](.bazelversion)) is the **default**
+build system across all `scripts/` helpers (`bazelisk` is recommended so the
+pinned version is fetched automatically). **CMake** remains fully supported as a
+fallback via `--cmake` or `AIWN_BUILD_SYSTEM=cmake`.
+
+All builds are **out-of-tree** (`bazel-bin/`, `build-native/`,
+`build-native-cranelift/`, `build-wasm/`) so the repository root stays clean.
+
+> **Nix users**: run `nix develop` (or `nix-shell`) to enter a shell with
+> `bazelisk` (honoring `.bazelversion`), JDK 21, `clang`, `mold`, `SDL2`,
+> `numactl`, `nodejs_24`, `python3`, `cmake`, and `ninja` pre-configured.
 
 ### Native Linux (x86_64, AArch64, RISC-V 64)
 
 Prerequisites:
-- C/C++17 toolchain (`gcc`/`g++` with LTO plugin, or `clang`/`clang++` with `mold` or `lld`)
-- `cmake`, `libsdl2-dev` (or `sdl2`), `python3`
-- Optional for Cranelift (`--backend CRANELIFT`): Rust toolchain (pinned in `rust-toolchain.toml`)
-- Note on Linux AArch64 and RISC-V 64: build natively with the exact same commands below; no special cross flags are needed on native arm64/rv64 hardware. On AArch64, `x28` is reserved for HolyC TLS (`-ffixed-x28` is set automatically by CMake). On RISC-V 64, RV64GC / LP64D is targeted.
+- **Bazel (default)**: `bazelisk` (auto-fetches Bazel `9.3.3` from `.bazelversion`), C/C++17 toolchain (`clang` + `mold` recommended, or `gcc`), `libsdl2-dev` (or `sdl2`), `libnuma-dev`, `python3`
+  - Rust (for `--backend CRANELIFT`) and Emscripten `7.0.1` (for WASM64) are fetched and pinned automatically by Bazel (`MODULE.bazel`).
+- **CMake fallback (`--cmake`)**: `cmake`, C/C++17 toolchain, `libsdl2-dev`, `python3`, plus Rust (`rust-toolchain.toml`) for Cranelift or Emscripten `7.0.1` for WASM64.
+- Note on Linux AArch64 and RISC-V 64: build natively with the exact same commands below; no special cross flags are needed on native arm64/rv64 hardware. On AArch64, `x28` is reserved for HolyC TLS (`-ffixed-x28` is set automatically). On RISC-V 64, RV64GC / LP64D is targeted.
 
-Quick build + bootstrap (MIR default):
+Quick build + bootstrap (Bazel + MIR default):
 
 ```sh
-# Build build-native/aiwnios and bootstrap build-native/HCRT2.BIN
+# Build build-native/aiwnios and bootstrap build-native/HCRT2.BIN via Bazel (default)
 ./scripts/build-native.sh --bootstrap
+
+# Run native test suite via Bazel (default)
+./scripts/test-native.sh
 
 # Run from a working directory containing HCRT2.BIN (or pass -t .)
 ./build-native/aiwnios -t .
+
+# Use CMake instead of Bazel
+./scripts/build-native.sh --cmake --bootstrap
+./scripts/test-native.sh --cmake
 ```
 
-Using Cranelift or Clang:
+Using Cranelift, Clang, or direct Bazel commands:
 
 ```sh
 # Cranelift backend (builds into build-native-cranelift/)
 ./scripts/build-native.sh --backend CRANELIFT --bootstrap
 
-# Clang + mold/lld full LTO
+# Clang + mold full LTO
 CC=clang CXX=clang++ ./scripts/build-native.sh --bootstrap
 
-# Disable LTO for faster debug/iteration builds
-AIWN_CMAKE_ARGS="-DAIWN_LTO=OFF" ./scripts/build-native.sh --bootstrap
+# Direct Bazel equivalents
+bazel build --config=release //:aiwnios //:hcrt
+bazel test  --config=release //tests:native_smoke_test //tests:native_mp_threads_test //tests:native_bounds_check_test //tests:asm_sf_arg_warn_test
+
+# CMake: disable LTO for faster debug/iteration builds
+AIWN_CMAKE_ARGS="-DAIWN_LTO=OFF" ./scripts/build-native.sh --cmake --bootstrap
 ```
 
 Manual CMake equivalent:
@@ -155,13 +175,21 @@ Aiwnios on WebAssembly does not emulate x86_64 or interpret bytecode: it
 compiles HolyC natively to 64-bit WebAssembly (using `memory64`, `table64`,
 JSPI, `exnref`, pthreads/atomics, `multi-memory`, `tail-call`, and `simd128`)
 and JIT-compiles games and REPL code on demand inside the browser. Requires
-Chromium 137+ or Firefox 153+ at runtime, and a native C/C++ toolchain, CMake,
-SDL2 headers, Python 3, Node.js v24+, and Emscripten 7.0.1 to build:
+Chromium 137+ or Firefox 153+ at runtime, and Node.js v24+ for headless tests
+(Bazel fetches Emscripten `7.0.1` automatically; `--cmake` uses your system
+Emscripten `7.0.1`):
 
 ```sh
-./scripts/build-wasm.sh     # emits build-wasm/site/{aiwnios.wasm,HCRT2.BIN.gz,assets.pack.gz}
-./scripts/test-wasm.sh      # 12-case headless Node.js test suite (no browser needed)
-./scripts/serve-wasm.sh     # serves http://127.0.0.1:8114/wasm/run.html with COOP/COEP
+# Bazel (default): emits bazel-bin/wasm_site/{aiwnios.wasm,HCRT2.BIN.gz,assets.pack.gz}
+./scripts/build-wasm.sh             # full LTO release (--config=wasm-release)
+./scripts/build-wasm.sh --dev       # fast non-LTO dev build (--config=wasm-dev)
+./scripts/test-wasm.sh              # headless Node.js test suite (no browser needed)
+./scripts/serve-wasm.sh             # serves http://127.0.0.1:8114/wasm/run.html with COOP/COEP
+
+# CMake fallback: emits build-wasm/site/
+./scripts/build-wasm.sh --cmake
+./scripts/test-wasm.sh --cmake
+./scripts/serve-wasm.sh --cmake
 ```
 
 For a full deep dive into how the wasm64 JIT, JSPI task stacks, `exnref`

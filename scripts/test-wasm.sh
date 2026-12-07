@@ -1,29 +1,69 @@
 #!/usr/bin/env bash
 # Run the headless Node.js regression suite for the WebAssembly runtime.
+# Uses Bazel by default (pass --cmake to test build-wasm/site from CMake).
 # Requires Node.js v24+ (no browser needed).
 #
 # Usage:
-#   scripts/test-wasm.sh [CASE_NAME ...]
+#   scripts/test-wasm.sh [--bazel|--cmake] [--dev|--release] [CASE_NAME ...]
 #
 # Examples:
-#   scripts/test-wasm.sh                 # Run all 11 acceptance tests
+#   scripts/test-wasm.sh                 # Run full acceptance suite via Bazel
+#   scripts/test-wasm.sh --cmake         # Run full suite against CMake build-wasm/site
 #   scripts/test-wasm.sh boot varoom     # Run specific cases only
-#   scripts/test-wasm.sh workloads      # Exact RGB scenes + file/DolDoc/Sort
-#   scripts/test-wasm.sh boot-stress    # 12 independent boots, no game or screenshots
+#   scripts/test-wasm.sh workloads       # Exact RGB scenes + file/DolDoc/Sort
+#   scripts/test-wasm.sh boot-stress     # 12 independent boots, no game or screenshots
 #
 # Environment:
-#   AIWN_WASM_SITE   Site directory (default: build-wasm/site)
-#   AIWN_TEST_OUT    Output directory (default: /tmp/aiwn-node-test)
-#   AIWN_BOOT_TRIALS Number of boot-stress trials (default: 12)
+#   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
+#   AIWN_WASM_SITE    Site directory override (default: bazel-bin/wasm_site or build-wasm/site).
+#   AIWN_TEST_OUT     Output directory (default: /tmp/aiwn-node-test).
+#   AIWN_BOOT_TRIALS  Number of boot-stress trials (default: 12).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-SITE=${AIWN_WASM_SITE:-$ROOT/build-wasm/site}
+# shellcheck source=scripts/_bazel_common.sh
+source "$ROOT/scripts/_bazel_common.sh"
+
+BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
+WASM_PROFILE="wasm-release"
+CASES=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --bazel) BUILD_SYSTEM=bazel; shift ;;
+    --cmake) BUILD_SYSTEM=cmake; shift ;;
+    --dev) WASM_PROFILE="wasm-dev"; shift ;;
+    --release) WASM_PROFILE="wasm-release"; shift ;;
+    -h|--help)
+      sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      CASES+=("$1"); shift ;;
+  esac
+done
+
+BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
 OUT=${AIWN_TEST_OUT:-/tmp/aiwn-node-test}
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
-  exit 0
+if [[ "$BUILD_SYSTEM" == "bazel" && ${#CASES[@]} -eq 0 && -z "${AIWN_WASM_SITE:-}" ]]; then
+  BAZEL_FLAGS=("--config=${WASM_PROFILE}" "--test_env=PATH")
+  if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    BAZEL_FLAGS+=(${AIWN_BAZEL_ARGS})
+  fi
+  exec env -C "$ROOT" bash -c 'source "$1/scripts/_bazel_common.sh" && shift && aiwn_bazel test "$@"' _ "$ROOT" "${BAZEL_FLAGS[@]}" //wasm:wasm_node_test
+fi
+
+if [[ -n "${AIWN_WASM_SITE:-}" ]]; then
+  SITE="$AIWN_WASM_SITE"
+elif [[ "$BUILD_SYSTEM" == "bazel" ]]; then
+  SITE="$ROOT/bazel-bin/wasm_site"
+  if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
+    "$ROOT/scripts/build-wasm.sh" --bazel "--${WASM_PROFILE#wasm-}"
+  fi
+else
+  SITE="$ROOT/build-wasm/site"
 fi
 
 if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
@@ -31,7 +71,7 @@ if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
   exit 1
 fi
 
-if [[ $# -eq 0 ]]; then
+if [[ ${#CASES[@]} -eq 0 ]]; then
   exec "$ROOT/wasm/test_node.sh" "$SITE" "$OUT"
 fi
 
@@ -43,7 +83,7 @@ run_one() {
   node "$ROOT/wasm/node_harness.js" --site "$SITE" "$@" --png "$OUT/$name.png" --text "$OUT/$name.txt"
 }
 
-for c in "$@"; do
+for c in "${CASES[@]}"; do
   case "$c" in
     workloads)
       workload_out=$(mktemp -d "$OUT/workloads.XXXXXX")

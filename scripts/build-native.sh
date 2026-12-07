@@ -1,24 +1,31 @@
 #!/usr/bin/env bash
-# Build the native Aiwnios binary out-of-tree in build-native/.
+# Build the native Aiwnios binary using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/build-native.sh [--backend MIR|CRANELIFT] [--bootstrap] [--build-dir DIR]
+#   scripts/build-native.sh [--bazel|--cmake] [--backend MIR|CRANELIFT] [--bootstrap] [--build-dir DIR]
 #
 # Options:
+#   --bazel           Use Bazel (default, pinned in .bazelversion).
+#   --cmake           Use CMake out-of-tree in build-native/.
 #   --backend NAME    Code generator backend: MIR (default) or CRANELIFT.
-#   --bootstrap       Also run `./aiwnios -db` in a clean staging dir to verify
-#                     and emit <build-dir>/HCRT2.BIN and HCRT2.DBG.Z.
-#   --build-dir DIR   Override the build directory (default: build-native).
+#   --bootstrap       Also bootstrap HCRT2.BIN and HCRT2.DBG.Z into <build-dir>.
+#   --build-dir DIR   Override the output/build directory (default: build-native).
 #
 # Environment:
+#   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
 #   AIWN_BACKEND      Default backend when --backend is not passed (default: MIR).
-#   AIWN_BUILD_JOBS   Parallel build jobs (default: nproc).
+#   AIWN_BUILD_JOBS   Parallel build jobs (CMake; default: nproc).
 #   AIWN_BUILD_TYPE   CMake build type (default: Release).
 #   AIWN_CMAKE_ARGS   Extra arguments forwarded to cmake configure.
-#   AIWN_BOOTSTRAP_BACKTRACE  On an abort, retry under LLDB and log the backtrace.
+#   AIWN_BAZEL_ARGS   Extra arguments forwarded to bazel build.
+#   AIWN_BOOTSTRAP_BACKTRACE  On a CMake bootstrap abort, retry under LLDB/GDB.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# shellcheck source=scripts/_bazel_common.sh
+source "$ROOT/scripts/_bazel_common.sh"
+
+BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-MIR}
 BUILD_DIR=""
 DO_BOOTSTRAP=0
@@ -27,11 +34,13 @@ BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --bazel) BUILD_SYSTEM=bazel; shift ;;
+    --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -41,6 +50,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
 if [[ "$BACKEND" != "MIR" && "$BACKEND" != "CRANELIFT" ]]; then
   echo "Invalid backend: $BACKEND (expected MIR or CRANELIFT)" >&2
@@ -57,6 +67,39 @@ fi
 mkdir -p "$BUILD_DIR"
 BUILD_DIR=$(cd "$BUILD_DIR" && pwd)
 
+if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
+  BAZEL_FLAGS=(--compilation_mode=opt)
+  if [[ "$BACKEND" == "CRANELIFT" ]]; then
+    BAZEL_FLAGS+=(--//bazel:backend=cranelift)
+  fi
+  if [[ "${CC:-}" == *clang* ]]; then
+    BAZEL_FLAGS=(--config=clang --config=release)
+    if [[ "$BACKEND" == "CRANELIFT" ]]; then
+      BAZEL_FLAGS+=(--//bazel:backend=cranelift)
+    fi
+  fi
+  if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    BAZEL_FLAGS+=(${AIWN_BAZEL_ARGS})
+  fi
+
+  TARGETS=(//:aiwnios)
+  if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
+    TARGETS+=(//:hcrt)
+  fi
+
+  (cd "$ROOT" && aiwn_bazel build "${BAZEL_FLAGS[@]}" "${TARGETS[@]}")
+  cp -fL "$ROOT/bazel-bin/aiwnios" "$BUILD_DIR/aiwnios"
+  chmod +x "$BUILD_DIR/aiwnios"
+  echo "Built native binary via Bazel ($BACKEND): $BUILD_DIR/aiwnios"
+  if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
+    cp -fL "$ROOT/bazel-bin/HCRT2.BIN" "$ROOT/bazel-bin/HCRT2.DBG.Z" "$BUILD_DIR/"
+    ls -lh "$BUILD_DIR/aiwnios" "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z"
+  fi
+  exit 0
+fi
+
+# ---- CMake path (--cmake) ----
 EXTRA_ARGS=()
 if [[ -n "${AIWN_CMAKE_ARGS:-}" ]]; then
   # shellcheck disable=SC2206
@@ -75,7 +118,7 @@ BIN="$BUILD_DIR/aiwnios"
 if [[ -x "$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios" ]]; then
   BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
 fi
-echo "Built native binary ($BACKEND): $BIN"
+echo "Built native binary via CMake ($BACKEND): $BIN"
 
 TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
 run_with_timeout() {
