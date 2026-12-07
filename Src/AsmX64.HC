@@ -277,6 +277,17 @@ exp_indir_end:
     goto ret;
   }
 ret:
+  //TempleOS pushed arguments at SF_ARG1..SF_ARGn ([RBP+0x10..]), whereas
+  //Aiwnios uses the host ABI (SysV/Win64 register args).  Warn on constant
+  //positive [RBP+disp] (>= SF_ARG1) dereferences so legacy inline asm isn't
+  //silently miscompiled; negative offsets (locals), &local[RBP], [RBP], and
+  //[RBP+8] (saved RBP/RIP) are unaffected.
+  if(mode && mode->type==X86MT_INDIR && !mode->short_addr &&
+     !mode->machine_code && !mode->local_asm_undef_hash &&
+     !mode->glbl_asm_undef_hash && !mode->sym_name[0] &&
+     (mode->base==REG_RBP || (mode->idx==REG_RBP && mode->scale<=1)) &&
+     mode->off>=SF_ARG1)
+    LexWarn(cc,"SF_ARGn / positive [RBP+disp] in inline asm (Aiwnios uses host ABI, not TempleOS stack args) at ");
   return mode;
 }
 // CX86Opcode (and the generated opcode table) come from UAsmX64.HC, which
