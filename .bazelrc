@@ -87,6 +87,27 @@ build:win64 --platforms=//bazel/platforms:windows_x86_64
 build:riscv64 --platforms=//bazel/platforms:linux_riscv64
 build:arm64 --platforms=//bazel/platforms:linux_arm64
 
+# ---- LibFuzzer + ASan + UBSan (Clang, Linux) ----
+build:fuzz --config=clang
+build:fuzz --//bazel:no_mimalloc=true
+build:fuzz --compilation_mode=opt
+build:fuzz --copt=-O2
+build:fuzz --copt=-g
+build:fuzz --copt=-fno-omit-frame-pointer
+build:fuzz --copt=-fsanitize=fuzzer-no-link,address,undefined
+build:fuzz --copt=-fno-sanitize=alignment,function
+build:fuzz --linkopt=-fsanitize=address,undefined
+
+# ---- LibFuzzer + ThreadSanitizer (Clang, Linux, for MT race hunting) ----
+build:fuzz-tsan --config=clang
+build:fuzz-tsan --//bazel:no_mimalloc=true
+build:fuzz-tsan --compilation_mode=opt
+build:fuzz-tsan --copt=-O2
+build:fuzz-tsan --copt=-g
+build:fuzz-tsan --copt=-fno-omit-frame-pointer
+build:fuzz-tsan --copt=-fsanitize=fuzzer-no-link,thread
+build:fuzz-tsan --linkopt=-fsanitize=thread
+
 # ---- Rust flags matching cranelift_backend/.cargo/config.toml ----
 build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Zthreads=8
 build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Cforce-frame-pointers=yes

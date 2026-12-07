@@ -145,4 +145,10 @@ bazel test --config=cranelift //...
 
 # Headless Node.js WASM64 boot test (or run full suite with AIWN_WASM_SITE=bazel-bin/wasm_site ./scripts/test-wasm.sh)
 bazel test --config=wasm //tests:wasm_boot_test
+
+# LibFuzzer + ASan/UBSan suite covering c/ (10 targets, incl. 4-thread MT fuzzers)
+./scripts/fuzz-c.sh 10                         # 10s per target across all 10 fuzzers
+./scripts/fuzz-c.sh 60 fuzz_mem_mt fuzz_fs_vfs # targeted multithreaded fuzzing
+./scripts/fuzz-c.sh --tsan 30 fuzz_mem_mt      # ThreadSanitizer build (--config=fuzz-tsan)
+bazel build --config=fuzz //tests/fuzz:fuzz_lzw
 ```

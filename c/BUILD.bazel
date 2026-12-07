@@ -220,6 +220,30 @@ cc_library(
 )
 
 cc_library(
+    name = "lzw_lib",
+    srcs = ["lzw.c"],
+    hdrs = ["lzw.h"],
+    copts = _COMMON_C_COPTS,
+    deps = [":hdrs"],
+)
+
+cc_library(
+    name = "wasm_disasm_lib",
+    srcs = ["wasm_disasm.c"],
+    hdrs = ["wasm_disasm.h"],
+    copts = _COMMON_C_COPTS,
+    deps = [":hdrs"],
+)
+
+cc_library(
+    name = "wasm_bundle_lib",
+    srcs = ["aiwn_wasm_bundle.c"],
+    hdrs = ["aiwn_wasm_bundle.h"],
+    copts = _COMMON_C_COPTS,
+    deps = [":hdrs"],
+)
+
+cc_library(
     name = "main_lib",
     srcs = ["main.c"],
     copts = _COMMON_C_COPTS,

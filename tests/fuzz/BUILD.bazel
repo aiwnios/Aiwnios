@@ -1,0 +1,141 @@
+load("@rules_cc//cc:defs.bzl", "cc_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+_FUZZ_LINKOPTS = ["-fsanitize=fuzzer"]
+
+_RUNTIME_LINKOPTS = [
+    "-fsanitize=fuzzer",
+    "-lSDL2",
+    "-lm",
+    "-lnuma",
+    "-ldl",
+    "-lpthread",
+]
+
+_RUNTIME_DEPS = [
+    "//asm:ffi",
+    "//c:backend_mir",
+    "//c:cl_bridge",
+    "//c:compiler_frontend",
+    "//c:hdrs",
+    "//c:runtime_core",
+    "//vendor/argtable3",
+    "//vendor/isocline",
+]
+
+cc_binary(
+    name = "fuzz_lzw",
+    srcs = ["fuzz_lzw.c"],
+    linkopts = _FUZZ_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = ["//c:lzw_lib"],
+)
+
+cc_binary(
+    name = "fuzz_wasm_disasm",
+    srcs = ["fuzz_wasm_disasm.c"],
+    linkopts = _FUZZ_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = ["//c:wasm_disasm_lib"],
+)
+
+cc_binary(
+    name = "fuzz_wasm_bundle",
+    srcs = ["fuzz_wasm_bundle.c"],
+    linkopts = _FUZZ_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = [
+        "//c:wasm_bundle_lib",
+        "//c:wasm_disasm_lib",
+    ],
+)
+
+cc_binary(
+    name = "fuzz_hash",
+    srcs = ["fuzz_hash.c"],
+    linkopts = _FUZZ_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = [
+        "//c:backend_cxx",
+        "//c:hdrs",
+    ],
+)
+
+cc_binary(
+    name = "fuzz_mem",
+    srcs = ["fuzz_mem.c"],
+    linkopts = _RUNTIME_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_binary(
+    name = "fuzz_lex_parse",
+    srcs = ["fuzz_lex_parse.c"],
+    linkopts = _RUNTIME_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_binary(
+    name = "fuzz_loader",
+    srcs = ["fuzz_loader.c"],
+    linkopts = _RUNTIME_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_binary(
+    name = "fuzz_mem_mt",
+    srcs = ["fuzz_mem_mt.c"],
+    linkopts = _RUNTIME_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_binary(
+    name = "fuzz_cque_mt",
+    srcs = ["fuzz_cque_mt.c"],
+    linkopts = _RUNTIME_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = _RUNTIME_DEPS,
+)
+
+cc_binary(
+    name = "fuzz_fs_vfs",
+    srcs = ["fuzz_fs_vfs.c"],
+    linkopts = _RUNTIME_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = _RUNTIME_DEPS,
+)
