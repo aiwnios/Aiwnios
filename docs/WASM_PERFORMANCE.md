@@ -86,3 +86,28 @@ writes a one-time marker after a terrain draw and confirms presentation
 continues before exiting with Escape. Main-thread samples do not measure
 the GPU or worker CPU. Raw runs from this comparison are in
 `build-wasm/backend-audit/profiles/` on the test machine.
+
+## Rejected experiments
+
+### Typed function-reference table (`table.get` + `call_ref`) for intra-bundle indirect calls
+
+Prototyped adding a compact 32-bit typed table (`(table nfuncs nfuncs (ref null 1))`)
+populated by an active `flags=6` `(ref 1)` element segment and dispatching
+intra-bundle variable indirect calls via `table.get 1` + `call_ref 1` instead of
+`call_indirect` on `table 0`.
+
+Measured on Node v26.14.0 (V8 TurboFan), 50M calls, median of 5 runs:
+
+| Dispatch path | 50M calls | Notes |
+|---|---:|---|
+| `call_indirect` (`table64 anyfunc @ 0x100000`) | 16.45 ms | V8 flat native `WasmDispatchTable` |
+| `call_indirect` (compact 32-bit `funcref @ 0`) | 16.35 ms | Same native dispatch path |
+| `table.get` + `call_ref` (inside loop) | 44.06 ms | **2.7× slower** — `table.get` invokes V8's `WasmTableGetFuncRef` stub to materialize a GC `WasmFuncRef` wrapper |
+| `call_ref` (ref hoisted into a local) | 12.30 ms | **1.34× faster**, only when `table.get` is avoided |
+
+In full 4 s cold boots, the prototype also grew `HCRT2.BIN` by +137 KB raw and
+increased process user CPU from 7,309 ms to 8,257 ms. Because HolyC stores
+function pointers as raw `I64` integers in linear memory, indirect calls must
+translate `I64 → function` on the fly, where `call_indirect` is already V8's
+fast path. Reverted; do not re-introduce `table.get` + `call_ref` for
+integer-indexed HolyC calls.
