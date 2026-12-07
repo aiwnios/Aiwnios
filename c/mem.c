@@ -502,39 +502,60 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
         }
         b->slab = s;
         b->order = k;
+        b->pags = pags;
         r = b;
       }
-      // No free chunk fit: carve a fresh power-of-two chunk off the bump.
-      if (!r && s->bump + v * MEM_PAG_SIZE <= s->end) {
-        r = (CMemBlk *)s->bump;
-        s->bump += v * MEM_PAG_SIZE;
-        r->slab = s;
-        r->order = k;
+      // No free chunk fit: carve a fresh power-of-two chunk off the bump,
+      // aligned to its own size so buddy XOR addresses are always disjoint.
+      if (!r) {
+        int64_t chunk_bytes = v * MEM_PAG_SIZE;
+        int64_t cur_off = s->bump - s->base;
+        int64_t aligned_off = (cur_off + chunk_bytes - 1) & ~(chunk_bytes - 1);
+        if (s->base + aligned_off + chunk_bytes <= s->end) {
+          // Park any alignment-gap pages on the free lists as aligned buddies.
+          while (cur_off < aligned_off) {
+            int64_t gap_pags = (aligned_off - cur_off) >> MEM_PAG_BITS;
+            int64_t cur_pags = cur_off >> MEM_PAG_BITS;
+            int gj = 0;
+            while (gj + 1 < 20 && ((1ll << (gj + 1)) <= gap_pags) &&
+                   (cur_pags & ((1ll << (gj + 1)) - 1)) == 0)
+              gj++;
+            CMemBlk *g = (CMemBlk *)(s->base + cur_off);
+            g->slab = s;
+            g->order = gj;
+            g->pags = -(gj + 1);
+            QueIns(&g->base, &s->free[gj]);
+            cur_off += (1ll << gj) * MEM_PAG_SIZE;
+          }
+          r = (CMemBlk *)(s->base + aligned_off);
+          s->bump = s->base + aligned_off + chunk_bytes;
+          r->slab = s;
+          r->order = k;
+          r->pags = pags;
+        }
       }
       LBtr(&s->lock, 0);
     }
     if (!r && attempt == 0)
       slab_reserve(is_code); // Nothing fit: try one more fresh slab.
   }
-  if (r) {
-    r->pags = pags;
+  if (r)
     *out_s = r->slab;
-  }
   return r;
 }
 
 static void slab_release(CMemBlk *blk) {
   CSlab *s = (CSlab *)blk->slab;
   int64_t k = blk->order, off = (char *)blk - s->base;
-  int64_t total = s->end - s->base;
   if (k < 0 || k >= 20)
     return;
   while (LBts(&s->lock, 0))
     PAUSE;
+  int64_t bumped = s->bump - s->base;
   for (;;) {
     int64_t bytes = 1ll << k;
     int64_t buddy_off = off ^ (bytes * MEM_PAG_SIZE);
-    if (buddy_off + bytes * MEM_PAG_SIZE > total)
+    if (buddy_off + bytes * MEM_PAG_SIZE > bumped)
       break;
     CMemBlk *buddy = (CMemBlk *)(s->base + buddy_off);
     if (buddy->pags != -(k + 1) || buddy->order != k || buddy->slab != s)
