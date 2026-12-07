@@ -205,6 +205,16 @@ pub struct AsmRelocOut {
 
 unsafe extern "C" {
     fn CL_IrArrayBuild(cc: *mut CCmpCtrl) -> CLIrArray;
+    fn CL_ClassifyBuiltinCall(
+        ir: *const CLIrArray,
+        call_node: u32,
+        cname: *const c_char,
+        is_cimport: i32,
+        is_aot: i32,
+        nargs: i32,
+        arg_origins: *const u32,
+        out: *mut CLBuiltinInfo,
+    ) -> i32;
     fn CL_GetFuncInfo(cc: *mut CCmpCtrl, out: *mut FuncInfo);
     fn CL_FunMemberCount(cc: *mut CCmpCtrl) -> i64;
     fn CL_FunMemberSlot(cc: *mut CCmpCtrl, i: i64, out: *mut i64) -> i32;
@@ -359,6 +369,19 @@ struct ClFlatNode {
     misc3: *mut c_void,
     misc4: *mut c_void,
 }
+const CL_BI_MEMCPY: i32 = 1;
+const CL_BI_MEMSET: i32 = 2;
+const CL_BI_MEMCMP: i32 = 3;
+
+#[repr(C)]
+#[derive(Copy, Clone, Default)]
+struct CLBuiltinInfo {
+    kind: i32,
+    cmp_bool_only: i32,
+    const_size: i64,
+    const_byte: i32,
+}
+
 #[repr(C)]
 struct CLIrArray {
     chunks: *const *const ClFlatNode,
@@ -393,6 +416,15 @@ impl<'a> Ir<'a> {
                 std::slice::from_raw_parts(arr.order, arr.n_order.max(0) as usize)
             },
             n: arr.n.max(0) as usize,
+        }
+    }
+    #[inline(always)]
+    fn as_raw(&self) -> CLIrArray {
+        CLIrArray {
+            chunks: self.chunks,
+            order: self.order.as_ptr(),
+            n: self.n as i32,
+            n_order: self.order.len() as i32,
         }
     }
     #[inline(always)]
@@ -1593,100 +1625,49 @@ impl Backend {
         b.import_signature(sig)
     }
 
-    // Lower HolyC's MemCpy/MemSet/MemCmp calls (C imports) to Cranelift's
-    // memory intrinsics.  The `emit_small_*` helpers take a compile-time size
-    // and already fall back to the appropriate libc LibCall internally once
-    // the copy/set/compare is too large, so no `size <= N` guard is needed.
-    //
-    // `cranelift-frontend`'s API has a `u64` size, not a dynamic `Value`: when
-    // the HolyC IR node is an `IC_I64` constant we read it from the original
-    // Val's `origin` (never from Cranelift's DFG).  For genuinely dynamic sizes
-    // we emit the same libc call the fallback would have emitted.
+    // Lower HolyC's MemCpy/MemMove/MemSet/MemCmp calls via the shared C
+    // builtin classifier (CL_ClassifyBuiltinCall in c/cl_bridge/ir.inc) so
+    // MIR and Cranelift agree on every edge case (const size/fill, MemCmp
+    // sign preservation, JIT address matching).
     unsafe fn mem_intrinsic(
         &mut self,
         b: &mut FunctionBuilder,
         isa: &dyn cranelift_codegen::isa::TargetIsa,
-        name: &str,
+        cname: *const c_char,
+        is_cimport: bool,
         args: &[Value],
         orig: &[Val],
         flat: &Ir<'_>,
+        call_node: u32,
     ) -> Option<Value> {
+        if args.len() < 3 {
+            return None;
+        }
+        let origins = [
+            orig.first().map_or(CL_NODE_NONE, |v| v.origin),
+            orig.get(1).map_or(CL_NODE_NONE, |v| v.origin),
+            orig.get(2).map_or(CL_NODE_NONE, |v| v.origin),
+        ];
+        let raw_ir = flat.as_raw();
+        let mut bi = CLBuiltinInfo::default();
+        if CL_ClassifyBuiltinCall(
+            &raw_ir,
+            call_node,
+            cname,
+            is_cimport as i32,
+            self.is_aot as i32,
+            args.len() as i32,
+            origins.as_ptr(),
+            &mut bi,
+        ) == 0
+        {
+            return None;
+        }
         let cfg = isa.frontend_config();
-        let const_arg = |idx: usize, allow_chr: bool| -> Option<i64> {
-            let o = orig.get(idx)?.origin;
-            if o == CL_NODE_NONE {
-                return None;
-            }
-            let nd = &flat[o as usize];
-            if nd.op == IC_I64 || (allow_chr && nd.op == IC_CHR) {
-                Some(nd.integer as i64)
-            } else {
-                None
-            }
-        };
-        let const_size = |idx: usize| -> Option<u64> {
-            const_arg(idx, false).filter(|&s| s >= 0).map(|s| s as u64)
-        };
-        match name {
-            "MemCpy" => {
-                if args.len() >= 3 {
-                    if let Some(sz) = const_size(2) {
-                        // HolyC's MemCpy wraps libc memmove (overlap allowed),
-                        // so request the overlapping-safe lowering.
-                        b.emit_small_memory_copy(
-                            cfg,
-                            args[0],
-                            args[1],
-                            sz,
-                            1,
-                            1,
-                            false,
-                            MemFlagsData::new(),
-                        );
-                    } else {
-                        b.call_memmove(cfg, args[0], args[1], args[2]);
-                    }
-                    return Some(args[0]);
-                }
-            }
-            "MemSet" => {
-                if args.len() >= 3 {
-                    if let (Some(sz), Some(c)) = (const_size(2), const_arg(1, true))
-                        && (0..=255).contains(&c)
-                    {
-                        b.emit_small_memset(cfg, args[0], c as u8, sz, 1, MemFlagsData::new());
-                        return Some(args[0]);
-                    }
-                    let ch8 = b.ins().ireduce(types::I8, args[1]);
-                    b.call_memset(cfg, args[0], ch8, args[2]);
-                    return Some(args[0]);
-                }
-            }
-            "MemCmp" => {
-                if args.len() >= 3 {
-                    // `emit_small_memory_compare` yields an I8 boolean; widen
-                    // it to HolyC's I64 result.  `NotEqual` keeps memcmp's
-                    // truthiness (0 when equal, nonzero when different).
-                    let cmp = if let Some(sz) = const_size(2) {
-                        b.emit_small_memory_compare(
-                            cfg,
-                            IntCC::NotEqual,
-                            args[0],
-                            args[1],
-                            sz,
-                            std::num::NonZeroU8::new(1).unwrap(),
-                            std::num::NonZeroU8::new(1).unwrap(),
-                            MemFlagsData::new(),
-                        )
-                    } else {
-                        let raw = b.call_memcmp(cfg, args[0], args[1], args[2]);
-                        b.ins().icmp_imm_s(IntCC::NotEqual, raw, 0)
-                    };
-                    return Some(b.ins().uextend(types::I64, cmp));
-                }
-            }
-            "MemMove" if args.len() >= 3 => {
-                if let Some(sz) = const_size(2) {
+        let const_size = (bi.const_size >= 0).then_some(bi.const_size as u64);
+        match bi.kind {
+            CL_BI_MEMCPY => {
+                if let Some(sz) = const_size {
                     b.emit_small_memory_copy(
                         cfg,
                         args[0],
@@ -1700,11 +1681,50 @@ impl Backend {
                 } else {
                     b.call_memmove(cfg, args[0], args[1], args[2]);
                 }
-                return Some(args[0]);
+                Some(args[0])
             }
-            _ => {}
+            CL_BI_MEMSET => {
+                if let Some(sz) = const_size
+                    && (sz == 0 || bi.const_byte >= 0)
+                {
+                    if sz > 0 {
+                        b.emit_small_memset(
+                            cfg,
+                            args[0],
+                            bi.const_byte as u8,
+                            sz,
+                            1,
+                            MemFlagsData::new(),
+                        );
+                    }
+                    return Some(args[0]);
+                }
+                let ch8 = b.ins().ireduce(types::I8, args[1]);
+                b.call_memset(cfg, args[0], ch8, args[2]);
+                Some(args[0])
+            }
+            CL_BI_MEMCMP => {
+                if const_size == Some(0) {
+                    return Some(b.ins().iconst(types::I64, 0));
+                }
+                if bi.cmp_bool_only != 0 && let Some(sz) = const_size {
+                    let cmp = b.emit_small_memory_compare(
+                        cfg,
+                        IntCC::NotEqual,
+                        args[0],
+                        args[1],
+                        sz,
+                        std::num::NonZeroU8::new(1).unwrap(),
+                        std::num::NonZeroU8::new(1).unwrap(),
+                        MemFlagsData::new(),
+                    );
+                    return Some(b.ins().uextend(types::I64, cmp));
+                }
+                let raw = b.call_memcmp(cfg, args[0], args[1], args[2]);
+                Some(b.ins().sextend(types::I64, raw))
+            }
+            _ => None,
         }
-        None
     }
 
     fn call_addr(
@@ -1979,27 +1999,7 @@ unsafe fn cstr(p: *const c_char) -> String {
     cp437_to_utf8(cstr_bytes(p))
 }
 
-// The HolyC frontend lowers a C import to an `IC_I64` immediate holding its
-// FFI-thunk address (there is no `IC_GLOBAL` node), so the `is_cimport` test
-// in the CALL arm never sees MemCpy/MemSet/MemCmp from runtime JIT compiles.
-// Resolve their thunk addresses once and use them to give those calls the
-// same small-size inline lowering the C frontend already gets.
-fn mem_builtin_name(addr: usize) -> Option<&'static str> {
-    use std::sync::OnceLock;
-    static ADDRS: OnceLock<[(usize, &'static str); 3]> = OnceLock::new();
-    let addrs = ADDRS.get_or_init(|| {
-        let mut out = [(0usize, ""); 3];
-        for (slot, name) in out.iter_mut().zip(["MemCpy", "MemSet", "MemCmp"]) {
-            let cs = std::ffi::CString::new(name).unwrap();
-            *slot = (unsafe { CL_SymValByName(cs.as_ptr()) } as usize, name);
-        }
-        out
-    });
-    addrs
-        .iter()
-        .find(|&&(a, _)| a != 0 && a == addr)
-        .map(|&(_, n)| n)
-}
+// Builtin name lookup now lives in c/cl_bridge/ir.inc (CL_ClassifyBuiltinCall).
 
 fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
     match ty {
@@ -3664,17 +3664,24 @@ unsafe fn compile_impl(
                     && CL_GlobalKind(fglobal) == 1
                     && (CL_GlobalFunFlags(fglobal) & CLSF_CIMPORT) != 0;
 
-                // Runtime JIT calls from the HolyC frontend use an `IC_I64`
-                // callee (the import's FFI-thunk address) instead of an
-                // `IC_GLOBAL` node, so `is_cimport` above is false for the
-                // three memory builtins.  Match that address as well so JIT
-                // takes the same inline path as the C frontend's compiles.
-                if !is_cimport && !be.is_aot && fty == IC_I64 && n >= 3 {
-                    let addr = flat[funnode as usize].integer as usize;
-                    if let Some(name) = mem_builtin_name(addr)
-                        && let Some(mem) =
-                            be.mem_intrinsic(&mut b, &*isa, name, &bits_args, &popped, &flat)
-                    {
+                // Match memory builtins (both AOT C-imports and JIT thunk-address
+                // calls) through the shared C classifier.
+                if n >= 3 {
+                    let cname_ptr = if is_cimport {
+                        CL_GlobalName(fglobal)
+                    } else {
+                        ptr::null()
+                    };
+                    if let Some(mem) = be.mem_intrinsic(
+                        &mut b,
+                        &*isa,
+                        cname_ptr,
+                        is_cimport,
+                        &bits_args,
+                        &popped,
+                        &flat,
+                        node,
+                    ) {
                         stack.push(Val::rvalue(mem, nd.raw, node));
                         continue;
                     }
@@ -3682,12 +3689,6 @@ unsafe fn compile_impl(
 
                 let ret = if is_cimport {
                     let cname = cstr(CL_GlobalName(fglobal));
-                    if let Some(mem) =
-                        be.mem_intrinsic(&mut b, &*isa, &cname, &bits_args, &popped, &flat)
-                    {
-                        stack.push(Val::rvalue(mem, nd.raw, node));
-                        continue;
-                    }
                     let orig = CL_GlobalOrigPtr(fglobal);
                     let naked = (CL_GlobalFunFlags(fglobal) & CLSF_CIMPORT_NAKED) != 0;
                     if cl_debug() {
@@ -5064,6 +5065,22 @@ mod tests {
                     n_order: s.order.len() as i32,
                 }
             })
+        }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_ClassifyBuiltinCall(
+            _ir: *const CLIrArray,
+            _call_node: u32,
+            _cname: *const c_char,
+            _is_cimport: i32,
+            _is_aot: i32,
+            _nargs: i32,
+            _arg_origins: *const u32,
+            out: *mut CLBuiltinInfo,
+        ) -> i32 {
+            if !out.is_null() {
+                unsafe { *out = CLBuiltinInfo::default(); }
+            }
+            0
         }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_GetFuncInfo(_cc: *mut CCmpCtrl, out: *mut FuncInfo) {

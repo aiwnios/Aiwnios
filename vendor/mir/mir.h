@@ -215,6 +215,14 @@ typedef enum {
   /* bool GPR var, lhs GPR var, rhs GPR var; imm0 = byte count.  The result
      is 0 when all bytes are equal and 1 otherwise. */
   INSN_EL (AIWN_MEMCMP_SMALL),
+  /* AIWN: WASM-native bulk-memory, math, bitscan, and select intrinsics.
+     Native targets do not emit these instructions. */
+  INSN_EL (AIWN_WASM_MEMORY_COPY), /* dst, src, byte count; wasm64 memory 0 */
+  INSN_EL (AIWN_WASM_MEMORY_FILL), /* dst, fill byte, byte count; wasm64 memory 0 */
+  INSN_EL (AIWN_WASM_F64_UNOP),    /* dst D, src D; imm0 = Wasm f64 opcode (abs/ceil/floor) */
+  INSN_EL (AIWN_WASM_BITSCAN),     /* dst I64, src I64; imm0 = 0 (Bsf/ctz), 1 (Bsr/clz) */
+  INSN_EL (AIWN_WASM_SELECT),      /* dst I64, cond I64, true I64, false I64 */
+  INSN_EL (AIWN_WASM_DSELECT),     /* dst D, cond I64, true D, false D */
   /* AIWN: WASM HolyC exception/debugger unwind.  Operands are the linear-memory
      WasmState pointer and the 64-bit HolyC exception code.  Native targets do
      not emit this instruction; their existing setjmp/longjmp path is unchanged. */

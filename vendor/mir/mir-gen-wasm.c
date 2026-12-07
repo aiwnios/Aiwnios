@@ -187,6 +187,10 @@ enum {
   W_I64_ADD = 0x7c,
   W_I64_SUB = 0x7d,
   W_I64_MUL = 0x7e,
+  W_SELECT = 0x1b,
+  W_I64_CLZ = 0x79,
+  W_I64_CTZ = 0x7a,
+  W_I64_POPCNT = 0x7b,
   W_I64_DIVS = 0x7f,
   W_I64_DIVU = 0x80,
   W_I64_REMS = 0x81,
@@ -200,7 +204,11 @@ enum {
   W_I32_WRAP_I64 = 0xa7,
   W_I64_EXTEND_I32_S = 0xac,
   W_I64_EXTEND_I32_U = 0xad,
+  W_F64_ABS = 0x99,
   W_F64_NEG = 0x9a,
+  W_F64_CEIL = 0x9b,
+  W_F64_FLOOR = 0x9c,
+  W_F64_TRUNC = 0x9d,
   W_F64_SQRT = 0x9f,
   W_F64_ADD = 0xa0,
   W_F64_SUB = 0xa1,
@@ -258,6 +266,27 @@ typedef struct {
    go through the __aiwn_jit_call import (worker link-on-demand). */
 #define AIWN_BUNDLE_BASE_CONST INT64_C(1048576)
 
+typedef struct AiwnWasmBranchHint {
+  uint32_t offset; /* byte offset of `if`/`br_if` from start of func body */
+  uint8_t taken;   /* 0 = unlikely, 1 = likely */
+} AiwnWasmBranchHint;
+
+typedef struct AiwnWasmBundleFunc {
+  const uint8_t *body;
+  size_t body_len;
+  const char *name;
+  const AiwnWasmBranchHint *hints;
+  size_t nhints;
+} AiwnWasmBundleFunc;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+uint8_t *AiwnWasmAssembleBundle (const AiwnWasmBundleFunc *funcs, size_t nfuncs,
+                                 int64_t base, int shared_memory,
+                                 uint64_t data_base, const uint8_t *data,
+                                 size_t data_len, size_t *out_len);
+
 typedef struct {
   MIR_context_t ctx;
   MIR_alloc_t alloc;
@@ -282,7 +311,24 @@ typedef struct {
   uint32_t task_switch_import; /* import index of __aiwn_task_switch */
   uint32_t frame_cell_local; /* address of the task's frame-top cell */
   uint32_t scratch_local[3]; /* MIR_AIWN_ATOMIC_BIT: bit, mask, word */
+  AiwnWasmBranchHint *hints;
+  size_t nhints, cap_hints;
 } wgen_t;
+
+static void w_branch_hint (wgen_t *w, uint8_t taken) {
+  if (w->nhints == w->cap_hints) {
+    size_t nc = w->cap_hints ? w->cap_hints * 2 : 8;
+    AiwnWasmBranchHint *nh =
+        (AiwnWasmBranchHint *) realloc (w->hints, nc * sizeof *nh);
+    if (nh == NULL)
+      return;
+    w->hints = nh;
+    w->cap_hints = nc;
+  }
+  w->hints[w->nhints].offset = (uint32_t) w->body.len;
+  w->hints[w->nhints].taken = taken;
+  w->nhints++;
+}
 
 /* AIWN: AOT bundles.  An AOT image is one WebAssembly module holding every
    compiled function, instead of one module per function.  Function bodies are
@@ -293,6 +339,8 @@ typedef struct {
 typedef struct {
   MIR_item_t func;
   wasm_buf_t body;
+  AiwnWasmBranchHint *hints;
+  size_t nhints;
   int ready;
 } wbundle_entry_t;
 
@@ -333,8 +381,10 @@ extern "C" {
 #endif
 void MIR_wasm_bundle_begin (MIR_context_t ctx, uint64_t base, unsigned flags) {
   if (aiwn_bundle != NULL) {
-    for (int i = 0; i < aiwn_bundle->n; i++)
+    for (int i = 0; i < aiwn_bundle->n; i++) {
       free (aiwn_bundle->e[i].body.data);
+      free (aiwn_bundle->e[i].hints);
+    }
     free (aiwn_bundle->e);
     free (aiwn_bundle);
     aiwn_bundle = NULL;
@@ -1059,6 +1109,49 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_F64_SQRT);
     w_set (w, insn->ops[0].u.var, 1);
     break;
+  case MIR_AIWN_WASM_F64_UNOP:
+    w_get (w, insn->ops[1], 1);
+    wb_putc (b, (uint8_t) insn->aiwn_imm0);
+    w_set (w, insn->ops[0].u.var, 1);
+    break;
+  case MIR_AIWN_WASM_BITSCAN:
+    /* imm0 == 0: Bsf(x) = x == 0 ? -1 : i64.ctz(x)
+       imm0 == 1: Bsr(x) = x == 0 ? -1 : (63 - i64.clz(x))
+       imm0 == 2: BCnt(x) = i64.popcnt(x) */
+    if (insn->aiwn_imm0 == 2) {
+      w_get (w, insn->ops[1], 0);
+      wb_putc (b, W_I64_POPCNT);
+    } else {
+      wb_putc (b, W_I64_CONST);
+      wb_i64 (b, -1);
+      if (insn->aiwn_imm0) {
+        wb_putc (b, W_I64_CONST);
+        wb_i64 (b, 63);
+        w_get (w, insn->ops[1], 0);
+        wb_putc (b, W_I64_CLZ);
+        wb_putc (b, W_I64_SUB);
+      } else {
+        w_get (w, insn->ops[1], 0);
+        wb_putc (b, W_I64_CTZ);
+      }
+      w_get (w, insn->ops[1], 0);
+      wb_putc (b, W_I64_EQZ);
+      wb_putc (b, W_SELECT);
+    }
+    w_set (w, insn->ops[0].u.var, 0);
+    break;
+  case MIR_AIWN_WASM_SELECT:
+  case MIR_AIWN_WASM_DSELECT:
+    /* Every MIR register is an i64 bit container in wasm locals, so select
+       on raw i64 bits works for both I64 and D without reinterpret ops. */
+    w_get (w, insn->ops[2], 0);
+    w_get (w, insn->ops[3], 0);
+    w_get (w, insn->ops[1], 0);
+    wb_putc (b, W_I64_EQZ);
+    wb_putc (b, W_I32_EQZ);
+    wb_putc (b, W_SELECT);
+    w_set (w, insn->ops[0].u.var, 0);
+    break;
   case MIR_AIWN_I2D_BITS:
   case MIR_AIWN_D2I_BITS:
     /* Every MIR value is already an i64 bit container in this backend. */
@@ -1149,6 +1242,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_I32_CONST);
     wb_i32 (b, (int32_t) w->ninsns);
     wb_putc (b, W_I32_GE_U);
+    w_branch_hint (w, 0); /* unlikely: out-of-range computed jump trap */
     wb_putc (b, W_IF);
     wb_putc (b, 0x40);
     wb_putc (b, W_I32_CONST);
@@ -1203,6 +1297,30 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_END);
     terminates = 1;
     break;
+  case MIR_AIWN_WASM_MEMORY_COPY:
+  case MIR_AIWN_WASM_MEMORY_FILL: {
+    const int fill = c == MIR_AIWN_WASM_MEMORY_FILL;
+    const int guard_zero = insn->ops[2].mode != MIR_OP_INT;
+    if (guard_zero) {
+      /* A zero-size no-op must not validate either address. */
+      w_get (w, insn->ops[2], 0);
+      wb_putc (b, W_I64_EQZ);
+      wb_putc (b, W_I32_EQZ);
+      w_branch_hint (w, 1); /* likely: non-zero copy/fill length */
+      wb_putc (b, W_IF);
+      wb_putc (b, 0x40);
+    }
+    w_get (w, insn->ops[0], 0);
+    w_get (w, insn->ops[1], 0);
+    if (fill) wb_putc (b, W_I32_WRAP_I64); /* memory.fill consumes i32, uses low byte */
+    w_get (w, insn->ops[2], 0);
+    wb_putc (b, W_MISC_PREFIX);
+    wb_u32 (b, fill ? 11 : 10); /* memory.fill / memory.copy */
+    wb_u32 (b, 0); /* destination: shared application memory64 */
+    if (!fill) wb_u32 (b, 0); /* source memory for memory.copy only */
+    if (guard_zero) wb_putc (b, W_END);
+    break;
+  }
   case MIR_AIWN_MEMCPY_SMALL: {
     size_t size = (size_t) insn->aiwn_imm0;
     if (size == 0 || size > 128) {
@@ -1614,6 +1732,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
       wb_putc (b, W_I64_CONST);
       wb_i64 (b, (int64_t) aiwn_bundle->base);
       wb_putc (b, W_I64_GEU);
+      w_branch_hint (w, 1); /* likely: bundle/JIT callee */
       wb_putc (b, W_IF);
       wb_putc (b, W_I64); /* if (result i64) */
       if (w->bundle_end_global != UINT32_MAX)
@@ -1624,6 +1743,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
           wb_putc (b, W_GLOBAL_GET);
           wb_u32 (b, w->bundle_end_global);
           wb_putc (b, W_I64_LTU);
+          w_branch_hint (w, 1); /* likely: direct AOT bundle call */
           wb_putc (b, W_IF);
           wb_putc (b, W_I64);
         }
@@ -2192,6 +2312,7 @@ static void w_emit_func (wgen_t *w) {
     wb_putc (b, W_LOCAL_GET);
     wb_u32 (b, w->alloca_base_local);
     wb_putc (b, W_I64_EQZ);
+    w_branch_hint (w, 0); /* unlikely: one-time frame cell init */
     wb_putc (b, W_IF);
     wb_putc (b, 0x40);
     wb_putc (b, W_I64_CONST);
@@ -2207,6 +2328,7 @@ static void w_emit_func (wgen_t *w) {
     wb_putc (b, W_LOCAL_GET);
     wb_u32 (b, w->alloca_base_local);
     wb_putc (b, W_I64_EQZ);
+    w_branch_hint (w, 0); /* unlikely: one-time frame cell init */
     wb_putc (b, W_IF);
     wb_putc (b, 0x40);
     wb_putc (b, W_I64_CONST);
@@ -2408,11 +2530,14 @@ void *MIR_wasm_bundle_gen (MIR_context_t ctx, MIR_item_t func, size_t *out_len) 
     if (out_len)
       *out_len = 0;
     free (w.body.data);
+    free (w.hints);
     free (w.vars);
     free (w.insns);
     return NULL;
   }
   bu->e[ord].body = w.body;
+  bu->e[ord].hints = w.hints;
+  bu->e[ord].nhints = w.nhints;
   bu->e[ord].ready = 1;
   if (out_len)
     *out_len = 0; /* no standalone module bytes */
@@ -2439,258 +2564,38 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
       return NULL;
     }
   }
-  wasm_buf_t out = {0}, type = {0}, imp = {0}, fns = {0}, tag = {0};
-  wasm_buf_t elem = {0}, code = {0}, data_sec = {0};
-  int runtime_stack = bu->runtime_stack;
-  int table64 = bu->table64;
-
-  /* Types: identical to the per-function module (type 1 is the uniform
-     generated-function signature). */
-  wb_putc (&type, runtime_stack ? 9 : 5);
-  wb_putc (&type, 0x60);
-  wb_u32 (&type, 0);
-  wb_u32 (&type, 0); /* 0: patch */
-  wb_putc (&type, 0x60);
-  wb_u32 (&type, WASM_FUNC_NARGS);
-  for (int i = 0; i < WASM_FUNC_NARGS; i++)
-    wb_putc (&type, W_I64);
-  wb_u32 (&type, 1);
-  wb_putc (&type, W_I64); /* 1: generated function */
-  wb_putc (&type, 0x60);
-  wb_u32 (&type, 4);
-  for (int i = 0; i < 4; i++)
-    wb_putc (&type, W_I64);
-  wb_u32 (&type, 1);
-  wb_putc (&type, W_I64); /* 2: call */
-  wb_putc (&type, 0x60);
-  wb_u32 (&type, 2);
-  wb_putc (&type, W_I64);
-  wb_putc (&type, W_I64);
-  wb_u32 (&type, 0); /* 3: tag */
-  wb_putc (&type, 0x60);
-  wb_u32 (&type, 0);
-  wb_u32 (&type, 3);
-  wb_putc (&type, W_I64);
-  wb_putc (&type, W_I64);
-  wb_putc (&type, W_EXNREF); /* 4: catch_ref target */
-  if (runtime_stack) {
-    wb_putc (&type, 0x60);
-    wb_u32 (&type, WASM_FUNC_NARGS + 2);
-    for (int i = 0; i < WASM_FUNC_NARGS + 2; i++)
-      wb_putc (&type, W_I64);
-    wb_u32 (&type, 1);
-    wb_putc (&type, W_I64); /* 5: host FFI (callee, argc, i64 x16) */
-    wb_putc (&type, 0x60);
-    wb_u32 (&type, 2);
-    wb_putc (&type, W_I64);
-    wb_putc (&type, W_I64);
-    wb_u32 (&type, 1);
-    wb_putc (&type, W_I64); /* 6: task switch (self, next) -> i64 */
-    wb_putc (&type, 0x60);
-    wb_u32 (&type, 0);
-    wb_u32 (&type, 1);
-    wb_putc (&type, W_I64); /* 7: frame cell () -> i64 */
-    wb_putc (&type, 0x60);
-    wb_u32 (&type, 1);
-    wb_putc (&type, W_I64);
-    wb_u32 (&type, 1);
-    wb_putc (&type, W_I64); /* 8: task switch (i64) -> i64 */
-  }
-
-  wb_u32 (&imp, runtime_stack ? 13 : 3);
-  if (runtime_stack) {
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_ffi");
-    wb_putc (&imp, 0x00);
-    wb_u32 (&imp, 5);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_yield");
-    wb_putc (&imp, 0x00);
-    wb_u32 (&imp, 6);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_task_switch");
-    wb_putc (&imp, 0x00);
-    wb_u32 (&imp, 8);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_frame_cell");
-    wb_putc (&imp, 0x00);
-    wb_u32 (&imp, 7);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_jit_call");
-    wb_putc (&imp, 0x00);
-    wb_u32 (&imp, 5);
-  }
-  wb_str (&imp, "env");
-  wb_str (&imp, "memory");
-  wb_putc (&imp, 0x02);
-  if (bu->flags & MIR_WASM_EMIT_SHARED_MEMORY) {
-    wb_putc (&imp, 0x07);
-    wb_u32 (&imp, 1);
-    wb_u32 (&imp, 131072); /* 8 GiB maximum, matching the host memory */
-  } else {
-    wb_putc (&imp, 0x04);
-    wb_u32 (&imp, 1);
-  }
-  if (runtime_stack) {
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_scratch");
-    wb_putc (&imp, 0x02);
-    wb_putc (&imp, 0x01);
-    wb_u32 (&imp, 1);
-    wb_u32 (&imp, 1);
-  }
-  wb_str (&imp, "env");
-  wb_str (&imp, "__indirect_function_table");
-  wb_putc (&imp, 0x01);
-  wb_putc (&imp, W_FUNCREF);
-  wb_putc (&imp, table64 ? 0x04 : 0x00);
-  wb_u32 (&imp, 1);
-  wb_str (&imp, "env");
-  wb_str (&imp, "__aiwn_table_index");
-  wb_putc (&imp, 0x03);
-  wb_putc (&imp, W_I32);
-  wb_putc (&imp, 0x00);
-  if (runtime_stack) {
-    wb_str (&imp, "env");
-    wb_str (&imp, "__stack_pointer");
-    wb_putc (&imp, 0x03);
-    wb_putc (&imp, W_I64);
-    wb_putc (&imp, 0x01);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_resume_state");
-    wb_putc (&imp, 0x03);
-    wb_putc (&imp, W_I64);
-    wb_putc (&imp, 0x01);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_exn_tag");
-    wb_putc (&imp, 0x04);
-    wb_putc (&imp, 0x00);
-    wb_u32 (&imp, 3);
-    wb_str (&imp, "env");
-    wb_str (&imp, "__aiwn_yield_index");
-    wb_putc (&imp, 0x03); /* global */
-    wb_putc (&imp, W_I64);
-    wb_putc (&imp, 0x00); /* immutable */
-  }
-
-  /* Every function has the uniform generated signature. */
-  wb_u32 (&fns, (uint32_t) bu->n);
-  for (int i = 0; i < bu->n; i++)
-    wb_u32 (&fns, 1);
-
-  wb_u32 (&tag, runtime_stack ? 0 : 1);
-  if (!runtime_stack) {
-    wb_putc (&tag, 0);
-    wb_u32 (&tag, 3);
-  }
-
-  /* Active element segment installs all functions at base+ordinal.  The host
-     grows the table to cover it before instantiation. */
-  wb_u32 (&elem, 1);
-  wb_u32 (&elem, 0); /* active, table 0 */
-  wb_putc (&elem, table64 ? W_I64_CONST : W_I32_CONST);
-  if (table64)
-    wb_i64 (&elem, (int64_t) bu->base);
-  else
-    wb_i32 (&elem, (int32_t) bu->base);
-  wb_putc (&elem, W_END);
-  wb_u32 (&elem, (uint32_t) bu->n);
-  {
-    int nimp = runtime_stack ? 5 : 0; /* ffi, yield, task switch, frame cell, jit_call */
-    for (int i = 0; i < bu->n; i++)
-      wb_u32 (&elem, (uint32_t) (nimp + i));
-  }
-
-  wb_u32 (&code, (uint32_t) bu->n);
-  for (int i = 0; i < bu->n; i++) {
-    wb_u32 (&code, (uint32_t) bu->e[i].body.len);
-    wb_write (&code, bu->e[i].body.data, bu->e[i].body.len);
-  }
-
-  /* One active data segment at the stable (BSS-reserved) data address. */
-  if (data_len > 0) {
-    wb_u32 (&data_sec, 1);
-    wb_u32 (&data_sec, 0); /* active, memory 0 */
-    wb_putc (&data_sec, W_I64_CONST);
-    wb_i64 (&data_sec, (int64_t) data_base);
-    wb_putc (&data_sec, W_END);
-    wb_u32 (&data_sec, (uint32_t) data_len);
-    wb_write (&data_sec, data, data_len);
-  } else {
-    wb_u32 (&data_sec, 0);
-  }
-
-  /* Defined mutable global __aiwn_bundle_end (index 4): the host sets it
-     to base+nfuncs after instantiation so variable indirect calls can
-     split bundle-range (direct) from JIT-range (jit_call trampoline). */
-  wasm_buf_t glob = {0}, expb = {0};
-  if (runtime_stack) {
-    wb_u32 (&glob, 1);
-    wb_putc (&glob, W_I64);
-    wb_putc (&glob, 0x01); /* mutable */
-    wb_putc (&glob, W_I64_CONST);
-    wb_i64 (&glob, 0);
-    wb_putc (&glob, W_END);
-    wb_u32 (&expb, 1);
-    wb_str (&expb, "__aiwn_bundle_end");
-    wb_putc (&expb, 0x03); /* global */
-    wb_u32 (&expb, 4);
-  }
-  wb_write (&out, "\0asm", 4);
-  wb_write (&out, "\1\0\0\0", 4);
-  wb_section (&out, 1, &type);
-  wb_section (&out, 2, &imp);
-  wb_section (&out, 3, &fns);
-  wb_section (&out, 13, &tag);
-  if (runtime_stack) {
-    wb_section (&out, 6, &glob);
-    wb_section (&out, 7, &expb);
-  }
-  wb_section (&out, 9, &elem);
-  wb_section (&out, 10, &code);
-  wb_section (&out, 11, &data_sec);
-
-  wasm_buf_t names = {0};
-  int first = runtime_stack ? 5 : 0;
-  wb_u32 (&names, (uint32_t) bu->n);
-  for (int i = 0; i < bu->n; i++) {
-    const char *name = MIR_item_name (ctx, bu->e[i].func);
-    static const char aot_prefix[] = "aiwn$aot$";
-    if (strncmp (name, aot_prefix, sizeof aot_prefix - 1) == 0)
-      name += sizeof aot_prefix - 1;
-    wb_u32 (&names, (uint32_t) (first + i));
-    wb_str (&names, name);
-  }
-  wb_debug_names (&out, "AIWNIOS-HCRT", &names);
-  free (names.data);
-
-  int failed = out.failed || type.failed || imp.failed || fns.failed ||
-               tag.failed || elem.failed || code.failed || data_sec.failed ||
-               glob.failed || expb.failed;
   int bu_nfuncs = bu->n;
-  for (int i = 0; i < bu->n; i++)
+  AiwnWasmBundleFunc *funcs =
+      (AiwnWasmBundleFunc *) malloc ((size_t) (bu_nfuncs ? bu_nfuncs : 1) * sizeof *funcs);
+  uint8_t *result = NULL;
+  if (funcs != NULL) {
+    static const char aot_prefix[] = "aiwn$aot$";
+    for (int i = 0; i < bu_nfuncs; i++) {
+      const char *name = MIR_item_name (ctx, bu->e[i].func);
+      if (strncmp (name, aot_prefix, sizeof aot_prefix - 1) == 0)
+        name += sizeof aot_prefix - 1;
+      funcs[i].body = bu->e[i].body.data;
+      funcs[i].body_len = bu->e[i].body.len;
+      funcs[i].name = name;
+      funcs[i].hints = bu->e[i].hints;
+      funcs[i].nhints = bu->e[i].nhints;
+    }
+    result = AiwnWasmAssembleBundle (funcs, (size_t) bu_nfuncs, (int64_t) bu->base,
+                                     (bu->flags & MIR_WASM_EMIT_SHARED_MEMORY) != 0,
+                                     data_base, (const uint8_t *) data, data_len,
+                                     out_len);
+    free (funcs);
+  }
+  for (int i = 0; i < bu_nfuncs; i++) {
     free (bu->e[i].body.data);
+    free (bu->e[i].hints);
+  }
   free (bu->e);
   free (bu);
   aiwn_bundle = NULL;
-  free (type.data);
-  free (imp.data);
-  free (fns.data);
-  free (tag.data);
-  free (glob.data);
-  free (expb.data);
-  free (elem.data);
-  free (code.data);
-  free (data_sec.data);
-  if (failed) {
-    free (out.data);
-    return NULL;
-  }
-  if (out_len)
-    *out_len = out.len;
-  if (out_nfuncs)
+  if (result && out_nfuncs)
     *out_nfuncs = bu_nfuncs;
-  return out.data;
+  return result;
 }
 
 /* ----------------------------- module assembly --------------------------- */
@@ -3027,6 +2932,7 @@ cleanup:
   free (glob.data);
   free (patch.data);
   free (w.body.data);
+  free (w.hints);
   free (w.vars);
   free (w.insns);
   return out.data;

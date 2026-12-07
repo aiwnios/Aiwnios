@@ -105,8 +105,10 @@ void MPSleepHP(int64_t ns) {
   nanosleep(&ts, NULL);
 }
 void MPAwake(int64_t core) {
-  if (core >= 0 && core < AIWN_WASM_CORE_COUNT)
+  if (core >= 0 && core < AIWN_WASM_CORE_COUNT) {
     __atomic_fetch_add(&aiwn_wasm_core_wake[core], 1, __ATOMIC_SEQ_CST);
+    __builtin_wasm_memory_atomic_notify((int *)&aiwn_wasm_core_wake[core], 1);
+  }
   AiwnWasmAwake();
 }
 void InteruptCore(int64_t core) {

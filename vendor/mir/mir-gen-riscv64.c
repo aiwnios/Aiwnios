@@ -3071,15 +3071,15 @@ static void aiwn_out_memcmp_small (gen_ctx_t gen_ctx, MIR_insn_t insn) {
   unsigned rhs = aiwn_gpr ((MIR_reg_t) insn->ops[2].u.var);
   size_t size = (size_t) insn->aiwn_imm0;
   gen_assert (size > 0 && size <= 128);
-  const unsigned acc = AIWN_PTR_TEMP, tmp = AIWN_MASK_TEMP;
+  const unsigned acc = AIWN_PTR_TEMP, tmp1 = AIWN_MASK_TEMP, tmp2 = AIWN_WORD_TEMP;
   aiwn_put (gen_ctx, aiwn_i_type (0, 0, 0, acc, 0x13)); /* li acc,0 */
   for (int64_t off = 0; off < (int64_t) size;) {
     unsigned w = (int64_t) size - off >= 8 ? 8 : (int64_t) size - off >= 4 ? 4
                  : (int64_t) size - off >= 2 ? 2 : 1;
-    aiwn_ldst (gen_ctx, lhs, (int) off, tmp, w, TRUE);
-    aiwn_ldst (gen_ctx, rhs, (int) off, acc, w, TRUE);
-    aiwn_put (gen_ctx, aiwn_r_type (0, acc, tmp, 4, tmp, 0x33)); /* xor tmp,tmp,acc */
-    aiwn_put (gen_ctx, aiwn_r_type (0, tmp, acc, 6, acc, 0x33)); /* or acc,acc,tmp */
+    aiwn_ldst (gen_ctx, lhs, (int) off, tmp1, w, TRUE);
+    aiwn_ldst (gen_ctx, rhs, (int) off, tmp2, w, TRUE);
+    aiwn_put (gen_ctx, aiwn_r_type (0, tmp2, tmp1, 4, tmp1, 0x33)); /* xor tmp1,tmp1,tmp2 */
+    aiwn_put (gen_ctx, aiwn_r_type (0, tmp1, acc, 6, acc, 0x33));   /* or acc,acc,tmp1 */
     off += w;
   }
   aiwn_put (gen_ctx, aiwn_r_type (0, acc, 0, 3, result, 0x33)); /* sltu result,zero,acc */

@@ -498,10 +498,20 @@ static MIR_reg_t boolify(Be *b, Val *v) {
   return r;
 }
 
-// MIR has no select insn: branch around it.
+// MIR has no select insn: branch around it on native targets, or use Wasm's
+// native branchless `select` instruction on WASM.
 static MIR_reg_t select_reg(Be *b, MIR_type_t ty, MIR_reg_t cond, MIR_reg_t a,
                             MIR_reg_t c) {
   MIR_reg_t r = new_reg(b, ty);
+#if AIWN_WASM_EMIT
+  if (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot)) {
+    MIR_insn_code_t op = ty == MIR_T_D ? MIR_AIWN_WASM_DSELECT
+                                       : MIR_AIWN_WASM_SELECT;
+    MIR_op_t ops[4] = {rop(r), rop(cond), rop(a), rop(c)};
+    emit_arr(b, op, 4, ops);
+    return r;
+  }
+#endif
   MIR_insn_code_t mv = ty == MIR_T_D ? MIR_DMOV : MIR_MOV;
   MIR_label_t then = nl(b, "sel_then"), end = nl(b, "sel_end");
   MIR_reg_t t = new_i64(b);

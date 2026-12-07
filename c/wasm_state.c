@@ -910,7 +910,7 @@ void *Misc_Caller(int64_t c) {
  * bundle into its own table and rebuilds the small JS registries from
  * snapshots in shared memory. */
 typedef struct {
-  int64_t ptr, len, base;
+  int64_t ptr, len, base, nfuncs;
 } AiwnWasmBundleDesc;
 static AiwnWasmBundleDesc aiwn_wasm_bundle_desc;
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmBundleDescAddress(void) {
@@ -919,6 +919,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmBundleDescAddress(void) {
   aiwn_wasm_bundle_desc.ptr = (int64_t)(uintptr_t)p;
   aiwn_wasm_bundle_desc.len = (int64_t)len;
   aiwn_wasm_bundle_desc.base = AiwnWasmBundleBase();
+  aiwn_wasm_bundle_desc.nfuncs = AiwnWasmBundleCount();
   return (int64_t)(uintptr_t)&aiwn_wasm_bundle_desc;
 }
 
@@ -956,94 +957,5 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmAdamTask(void) {
 EM_JS(void, AiwnWasmCoreSetup, (void *fp, int64_t core, void *fs), {
   if (!ENVIRONMENT_IS_PTHREAD)
     return;
-  const cc = Number(core);
-  Module.aiwnCore = cc;
-  globalThis.name = 'aiwn-core' + cc; /* em-pthread is only a startup name */
-  const dv = new DataView(wasmMemory.buffer);
-  const daddr = Number(wasmExports['AiwnWasmBundleDescAddress']());
-  const ptr = Number(dv.getBigInt64(daddr, true));
-  const len = Number(dv.getBigInt64(daddr + 8, true));
-  const base = Number(dv.getBigInt64(daddr + 16, true));
-  if (!ptr || !len || !base) {
-    console.error('AIWN core' + cc + ': AOT bundle not loaded');
-    return;
-  }
-  const u8 = aiwnPassiveData(Module.HEAPU8.slice(ptr, ptr + len));
-  let at = 8, nfuncs = 0;
-  const u32 = () => {
-    let v = 0, sh = 0, b;
-    do { b = u8[at++]; v += (b & 127) * 2 ** sh; sh += 7; } while (b & 128);
-    return v;
-  };
-  while (at < u8.length) {
-    const id = u8[at++], sz = u32(), end = at + sz;
-    if (id === 10) { nfuncs = u32(); break; } /* code section */
-    at = end;
-  }
-  const table = wasmTable;
-  const need = base + nfuncs;
-  if (Number(table.length) < need) {
-    const delta = need - Number(table.length);
-    try { table.grow(delta); } catch (e) { table.grow(BigInt(delta)); }
-  }
-  if (!Module.aiwnScratch)
-    Module.aiwnScratch = new WebAssembly.Memory({initial: 1, maximum: 1});
-  if (!Module.aiwnExnTag)
-    Module.aiwnExnTag = new WebAssembly.Tag({parameters: ['i64', 'i64']});
-  const resumeState = new WebAssembly.Global({value: 'i64', mutable: true}, 0n);
-  const tableIndex = new WebAssembly.Global({value: 'i32', mutable: false}, base);
-  const yieldIndex = new WebAssembly.Global(
-      {value: 'i64', mutable: false},
-      BigInt(wasmExports['AiwnWasmYieldWrapperIndex']()));
-  Module.aiwnWorkerEnv = {env: {
-    memory: wasmMemory,
-    __indirect_function_table: table,
-    __aiwn_table_index: tableIndex,
-    __stack_pointer: wasmExports['__stack_pointer'],
-    __aiwn_scratch: Module.aiwnScratch,
-    __aiwn_ffi: wasmExports['AiwnWasmFfiTrampoline'],
-    __aiwn_ffi_suspend: new WebAssembly.Suspending(Module.aiwnFfiCallSuspend),
-    __aiwn_yield: new WebAssembly.Suspending(Module.aiwnWasmYield),
-    __aiwn_frame_cell: wasmExports['AiwnWasmFrameCell'],
-    __aiwn_task_switch: wasmExports['AiwnWasmTaskSwitch'],
-    __aiwn_exn_tag: Module.aiwnExnTag,
-    __aiwn_resume_state: resumeState,
-    __aiwn_jit_call: new WebAssembly.Suspending(Module.aiwnJitCall),
-    __aiwn_yield_index: yieldIndex
-  }};
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(u8), Module.aiwnWorkerEnv);
-  Module.aiwnBundle = instance;
-  Module.aiwnBundleEnd = base + nfuncs;
-  if (instance.exports.__aiwn_bundle_end) {
-    try { instance.exports.__aiwn_bundle_end.value = BigInt(Module.aiwnBundleEnd); }
-    catch (e) {}
-  }
-  Module.aiwnBundleRange = [base, nfuncs];
-  Module.aiwnCodeIndices = new Set([base]);
-  Module.aiwnParkedCore = new Map();
-  /* The seth task has no JS entry; park falls back to the HolyC self value. */
-  Module.aiwnSegOwner = 0;
-  Module.aiwnCImports = new Map();
-  Module.aiwnCImportNames = new Map();
-  const buf = Number(wasmExports['AiwnWasmCImportBufAddress']());
-  const cnt = Number(wasmExports['AiwnWasmCImportDump'](BigInt(buf), BigInt(4096)));
-  for (let i = 0; i < cnt; i++) {
-    const off = buf + i * 32;
-    Module.aiwnCImports.set(Number(dv.getBigInt64(off, true)), {
-      arity: Number(dv.getBigInt64(off + 8, true)),
-      naked: !!Number(dv.getBigInt64(off + 16, true))
-    });
-  }
-  wasmExports['AiwnWasmSetFsTask'](BigInt(fs));
-  resumeState.value = wasmExports['AiwnWasmBootContext']();
-  /* Cross-worker wakeups travel through this shared word: MPAwake() bumps
-   * it, and this worker resolves only the JSPI stacks it actually owns. */
-  const wakeAddr = Number(wasmExports['AiwnWasmCoreWakeAddress']());
-  Module.aiwnCoreWakeLast = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
-  setInterval(() => {
-    const v = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
-    if (v === Module.aiwnCoreWakeLast) return;
-    Module.aiwnCoreWakeLast = v;
-    if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
-  }, 2);
+  Module.aiwnSetupCoreWorker(Number(core), BigInt(fs));
 });

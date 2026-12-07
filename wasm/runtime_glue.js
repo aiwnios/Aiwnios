@@ -81,74 +81,6 @@ function aiwnWasmReader(bytes) {
   return {types, tableTypes};
 }
 
-/* The AOT bundle's data segment initialises the shared absolute data arena.
- * The main thread already instantiated it (and the loader then patched the
- * unresolved-symbol slots in that arena).  A second instance in a pthread
- * must NOT re-run the active segment: that would zero the main thread's
- * resolved slots.  Turn it into a passive segment so the bytes stay in the
- * module for validation but are never applied again. */
-function aiwnPassiveData(src) {
-  const b = src;
-  const read = (p) => {
-    let v = 0, sh = 0, byte;
-    do { byte = b[p++]; v += (byte & 127) * 2 ** sh; sh += 7; } while (byte & 128);
-    return [v, p];
-  };
-  const leb = (v) => {
-    const out = [];
-    do { let x = v & 127; v = Math.floor(v / 128); out.push(x | (v ? 128 : 0)); }
-    while (v);
-    return out;
-  };
-  const chunks = [b.slice(0, 8)];
-  let at = 8;
-  while (at < b.length) {
-    const id = b[at++];
-    const [size, payload] = read(at);
-    const end = payload + size;
-    if (id === 11) { /* data section: rebuild every segment as passive */
-      let p = payload;
-      let nseg, r;
-      [nseg, p] = read(p);
-      const segs = [];
-      for (let i = 0; i < nseg; i++) {
-        let flags;
-        [flags, p] = read(p);
-        if (flags & 2) [, p] = read(p); /* memory index */
-        if (flags & 1) { /* already passive */
-          let cnt;
-          [cnt, p] = read(p);
-          segs.push(b.slice(p, p + cnt));
-          p += cnt;
-        } else {
-          while (b[p++] !== 0x0b) {} /* skip active offset expression */
-          let cnt;
-          [cnt, p] = read(p);
-          segs.push(b.slice(p, p + cnt));
-          p += cnt;
-        }
-      }
-      const body = [nseg];
-      for (const init of segs) body.push(1, ...leb(init.length));
-      const payloadBytes = new Uint8Array(body.length +
-          segs.reduce((n, s) => n + s.length, 0));
-      let q = 0;
-      for (const x of body) payloadBytes[q++] = x;
-      for (const s of segs) { payloadBytes.set(s, q); q += s.length; }
-      chunks.push(new Uint8Array([id, ...leb(payloadBytes.length)]),
-                  payloadBytes);
-    } else {
-      chunks.push(new Uint8Array([id, ...leb(size)]), b.slice(payload, end));
-    }
-    at = end;
-  }
-  const total = chunks.reduce((n, c) => n + c.length, 0);
-  const out = new Uint8Array(total);
-  let at2 = 0;
-  for (const c of chunks) { out.set(c, at2); at2 += c.length; }
-  return out;
-}
-
 /* Pthread workers are handed the compiled module through postMessage and
  * Emscripten instantiates it synchronously in the worker.  Our async fetch
  * path would leave wasmExports unassigned when CMD_RUN arrives, so leave any
@@ -184,18 +116,29 @@ if (!aiwnIsWorker) {
 }
 if (!aiwnIsWorker) Module.instantiateWasm = function(imports, successCallback) {
   const path = locateFile('aiwnios.wasm');
-  const loadBytes = aiwnIsNode
+  const instantiateFromBytes = bytes => {
+    Module.aiwnHostSignatureInfo = aiwnWasmReader(new Uint8Array(bytes));
+    return WebAssembly.instantiate(bytes, imports);
+  };
+  const promise = aiwnIsNode
     ? require('fs').promises.readFile(path).then(buf =>
-        buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+        instantiateFromBytes(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)))
     : fetch(path, {credentials: 'same-origin'}).then(response => {
         if (!response.ok) throw new Error('AIWN wasm fetch failed: ' + response.status);
-        return response.arrayBuffer();
+        if (typeof WebAssembly.instantiateStreaming === 'function') {
+          /* Stream-compile the original Response (enabling V8's persistent disk
+           * code cache) while scanning a clone in parallel for host signatures. */
+          const clone = response.clone();
+          const sigDone = clone.arrayBuffer().then(bytes => {
+            Module.aiwnHostSignatureInfo = aiwnWasmReader(new Uint8Array(bytes));
+          });
+          return WebAssembly.instantiateStreaming(response, imports)
+            .then(result => sigDone.then(() => result))
+            .catch(() => clone.arrayBuffer().then(instantiateFromBytes));
+        }
+        return response.arrayBuffer().then(instantiateFromBytes);
       });
-  loadBytes
-    .then(bytes => {
-      Module.aiwnHostSignatureInfo = aiwnWasmReader(new Uint8Array(bytes));
-      return WebAssembly.instantiate(bytes, imports);
-    })
+  promise
     /* Pass the compiled Module too: Emscripten posts it to pthread workers so
      * they can instantiate synchronously.  Dropping it left workers with an
      * undefined wasmModule. */
@@ -372,6 +315,7 @@ Module.aiwnWasmYield = function(self, next) {
         const wa = Number(wasmExports['AiwnWasmCoreWakeAddress']());
         const wv = new BigInt64Array(wasmMemory.buffer, wa + nextCore * 8, 1);
         Atomics.add(wv, 0, 1n);
+        Atomics.notify(wv, 0, 1);
       } catch (e) {}
       /* Throttle: the scan picks the foreign task again next Yield;
        * returning synchronously spins at full speed bumping the wake word. */
@@ -499,9 +443,67 @@ Module.aiwnIsCodePtr = function(ptr) {
   return !!b && p >= b[0] && p < b[0] + b[1];
 };
 
+/* Shared table/aux/bundle helpers used by main thread, core workers, and JIT.
+ * memory64/table64: some engines expose lengths as BigInt, so do arithmetic
+ * in Numbers and pass whichever form grow() accepts. */
+function aiwnGrowTable(need) {
+  const have = Number(wasmTable.length);
+  if (have < need) {
+    const delta = need - have;
+    try { wasmTable.grow(delta); } catch (e) { wasmTable.grow(BigInt(delta)); }
+  }
+}
+function aiwnEnsureSharedAux() {
+  /* Aux state lives in its own 32-bit memory so nothing the generated code
+     does to the program heap can corrupt it. */
+  if (!Module.aiwnScratch)
+    Module.aiwnScratch = new WebAssembly.Memory({initial: 1, maximum: 1});
+  /* One exception tag for every module: tags are compared by identity, so a
+     per-module tag would prevent a longjmp thrown in one module from being
+     caught by a setjmp frame in another. */
+  if (!Module.aiwnExnTag)
+    Module.aiwnExnTag = new WebAssembly.Tag({parameters: ['i64', 'i64']});
+}
+function aiwnMakeBundleEnv(base) {
+  aiwnEnsureSharedAux();
+  const resumeState = new WebAssembly.Global({value: 'i64', mutable: true}, 0n);
+  const tableIndex = new WebAssembly.Global({value: 'i32', mutable: false}, base);
+  const yieldIndex = new WebAssembly.Global(
+      {value: 'i64', mutable: false},
+      BigInt(wasmExports['AiwnWasmYieldWrapperIndex']()));
+  const env = {env: {
+    memory: wasmMemory,
+    __indirect_function_table: wasmTable,
+    __aiwn_table_index: tableIndex,
+    __stack_pointer: wasmExports['__stack_pointer'],
+    __aiwn_scratch: Module.aiwnScratch,
+    __aiwn_ffi: wasmExports['AiwnWasmFfiTrampoline'],
+    __aiwn_ffi_suspend: new WebAssembly.Suspending(Module.aiwnFfiCallSuspend),
+    __aiwn_yield: new WebAssembly.Suspending(Module.aiwnWasmYield),
+    __aiwn_frame_cell: wasmExports['AiwnWasmFrameCell'],
+    __aiwn_task_switch: wasmExports['AiwnWasmTaskSwitch'],
+    __aiwn_exn_tag: Module.aiwnExnTag,
+    __aiwn_resume_state: resumeState,
+    __aiwn_jit_call: new WebAssembly.Suspending(Module.aiwnJitCall),
+    __aiwn_yield_index: yieldIndex
+  }};
+  return {env, resumeState};
+}
+function aiwnFinishBundle(instance, base, nfuncs) {
+  Module.aiwnBundle = instance;
+  Module.aiwnBundleEnd = base + nfuncs;
+  Module.aiwnBundleRange = [base, nfuncs];
+  if (instance.exports.__aiwn_bundle_end) {
+    try { instance.exports.__aiwn_bundle_end.value = BigInt(Module.aiwnBundleEnd); }
+    catch (e) {}
+  }
+}
+
 /* Instantiate the AOT image's single bundle module.  Its active element
-   segment installs all functions at `base`; the active data segment restores
-   the image's absolute data at `dataBase`. */
+   segment installs all functions at `base`; its passive data segment is
+   initialized once by the main thread via `__aiwn_init_data` (memory.init +
+   data.drop) so pthread workers can instantiate the same compiled
+   WebAssembly.Module without overwriting resolved symbol slots. */
 /* Async: Chrome forbids synchronous compilation/instantiation of modules over
    8 MB on the main thread.  This is called from C through EM_ASYNC_JS and the
    whole call chain is inside the JSPI-exported EMMainLoop, so the await
@@ -516,62 +518,104 @@ Module.aiwnLinkBundleAsync = async function(pendingPtr, pendingSize, dataBase,
   nfuncs = Number(nfuncs);
   if (!pendingSize) throw new Error('AIWN empty AOT bundle');
   const bytes = Module.HEAPU8.slice(pendingPtr, pendingPtr + pendingSize);
-  const table = wasmTable;
-  const memory = wasmMemory;
-  /* memory64/table64: some engines expose lengths as BigInt.  Do all
-     arithmetic in Numbers and pass the API argument in the form it accepts. */
   const need = base + nfuncs;
-  const have = Number(table.length);
-  if (have < need) {
-    const delta = need - have;
-    try { table.grow(delta); } catch (e) { table.grow(BigInt(delta)); }
-  }
-  if (Number(table.length) !== need)
+  aiwnGrowTable(need);
+  if (Number(wasmTable.length) !== need)
     throw new Error('AIWN bundle base ' + base + ' collides with table ' +
-                    table.length);
-  const resumeState = new WebAssembly.Global({value: 'i64', mutable: true}, 0n);
-  Module.aiwnResumeState = resumeState;
+                    wasmTable.length);
   const dataEnd = dataBase + dataLen;
-  if (memory.buffer.byteLength < dataEnd) {
-    const pages = Math.ceil((dataEnd - memory.buffer.byteLength) / 65536);
-    try { memory.grow(pages); } catch (e) { memory.grow(BigInt(pages)); }
+  if (wasmMemory.buffer.byteLength < dataEnd) {
+    const pages = Math.ceil((dataEnd - wasmMemory.buffer.byteLength) / 65536);
+    try { wasmMemory.grow(pages); } catch (e) { wasmMemory.grow(BigInt(pages)); }
   }
-  if (!Module.aiwnScratch)
-    Module.aiwnScratch = new WebAssembly.Memory({initial: 1, maximum: 1});
-  if (!Module.aiwnExnTag)
-    Module.aiwnExnTag = new WebAssembly.Tag({parameters: ['i64', 'i64']});
-  const tableIndex = new WebAssembly.Global({value: 'i32', mutable: false}, base);
-  const yieldIndex = new WebAssembly.Global(
-      {value: 'i64', mutable: false},
-      BigInt(wasmExports['AiwnWasmYieldWrapperIndex']()));
+  const {env, resumeState} = aiwnMakeBundleEnv(base);
+  Module.aiwnResumeState = resumeState;
   Module.aiwnBundleRange = [base, nfuncs];
   if (typeof Module.onAiwnStage === 'function')
     Module.onAiwnStage('Compiling ' + nfuncs + ' kernel functions (HCRT2.BIN)…', 86);
-  const result = await WebAssembly.instantiate(bytes, {
-    env: {memory, __indirect_function_table: table,
-      __aiwn_table_index: tableIndex,
-      __stack_pointer: wasmExports['__stack_pointer'],
-      __aiwn_scratch: Module.aiwnScratch,
-      __aiwn_ffi: wasmExports['AiwnWasmFfiTrampoline'],
-      __aiwn_ffi_suspend: new WebAssembly.Suspending(Module.aiwnFfiCallSuspend),
-      __aiwn_yield: new WebAssembly.Suspending(Module.aiwnWasmYield),
-      __aiwn_frame_cell: wasmExports['AiwnWasmFrameCell'],
-      __aiwn_task_switch: wasmExports['AiwnWasmTaskSwitch'],
-      __aiwn_exn_tag: Module.aiwnExnTag,
-      __aiwn_resume_state: resumeState,
-      __aiwn_jit_call: new WebAssembly.Suspending(Module.aiwnJitCall),
-      __aiwn_yield_index: yieldIndex}
-  });
+  const result = await WebAssembly.instantiate(bytes, env);
+  if (typeof result.instance.exports.__aiwn_init_data !== 'function')
+    throw new Error('AIWN incompatible HCRT2.BIN: missing __aiwn_init_data (rebuild image and runtime together)');
+  result.instance.exports.__aiwn_init_data();
+  if (typeof Module.aiwnShareBundleModule === 'function')
+    Module.aiwnShareBundleModule(result.module);
   if (typeof Module.onAiwnStage === 'function')
     Module.onAiwnStage('Starting TempleOS desktop…', 96);
-  Module.aiwnBundle = result.instance;
-  Module.aiwnBundleEnd = base + nfuncs;
-  if (result.instance.exports.__aiwn_bundle_end) {
-    try { result.instance.exports.__aiwn_bundle_end.value = BigInt(Module.aiwnBundleEnd); }
-    catch (e) {}
-  }
+  aiwnFinishBundle(result.instance, base, nfuncs);
   resumeState.value = wasmExports['AiwnWasmBootContext']();
   return 1;
+};
+
+/* Core pthread worker setup: instantiate the shared compiled AOT bundle
+   (without calling __aiwn_init_data, preserving main-thread symbol fixups)
+   and rebuild this worker's small JS registries from shared memory. */
+Module.aiwnSetupCoreWorker = function(cc, fs) {
+  Module.aiwnCore = cc;
+  globalThis.name = 'aiwn-core' + cc; /* em-pthread is only a startup name */
+  const dv = new DataView(wasmMemory.buffer);
+  const daddr = Number(wasmExports['AiwnWasmBundleDescAddress']());
+  const ptr = Number(dv.getBigInt64(daddr, true));
+  const len = Number(dv.getBigInt64(daddr + 8, true));
+  const base = Number(dv.getBigInt64(daddr + 16, true));
+  const nfuncs = Number(dv.getBigInt64(daddr + 24, true));
+  if (!ptr || !len || !base || !nfuncs) {
+    console.error('AIWN core' + cc + ': AOT bundle not loaded');
+    return;
+  }
+  aiwnGrowTable(base + nfuncs);
+  const {env, resumeState} = aiwnMakeBundleEnv(base);
+  Module.aiwnWorkerEnv = env;
+  const mod = Module.aiwnBundleModule ||
+      new WebAssembly.Module(Module.HEAPU8.slice(ptr, ptr + len));
+  const instance = new WebAssembly.Instance(mod, env);
+  aiwnFinishBundle(instance, base, nfuncs);
+  Module.aiwnCodeIndices = new Set([base]);
+  Module.aiwnParkedCore = new Map();
+  /* The seth task has no JS entry; park falls back to the HolyC self value. */
+  Module.aiwnSegOwner = 0;
+  Module.aiwnCImports = new Map();
+  Module.aiwnCImportNames = new Map();
+  const buf = Number(wasmExports['AiwnWasmCImportBufAddress']());
+  const cnt = Number(wasmExports['AiwnWasmCImportDump'](BigInt(buf), BigInt(4096)));
+  for (let i = 0; i < cnt; i++) {
+    const off = buf + i * 32;
+    Module.aiwnCImports.set(Number(dv.getBigInt64(off, true)), {
+      arity: Number(dv.getBigInt64(off + 8, true)),
+      naked: !!Number(dv.getBigInt64(off + 16, true))
+    });
+  }
+  wasmExports['AiwnWasmSetFsTask'](BigInt(fs));
+  resumeState.value = wasmExports['AiwnWasmBootContext']();
+  /* Cross-worker wakeups travel through this shared word: MPAwake() bumps
+   * and notifies it.  Prefer Atomics.waitAsync (zero idle polling, instant
+   * wakeup) with a 2 ms setInterval fallback on older engines. */
+  const wakeAddr = Number(wasmExports['AiwnWasmCoreWakeAddress']());
+  if (typeof Atomics !== 'undefined' && typeof Atomics.waitAsync === 'function') {
+    let last = Atomics.load(new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1), 0);
+    const armWake = () => {
+      const view = new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1);
+      const res = Atomics.waitAsync(view, 0, last);
+      const onWake = () => {
+        const cur = Atomics.load(new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1), 0);
+        if (cur !== last) {
+          last = cur;
+          if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
+        }
+        armWake();
+      };
+      if (res.async) res.value.then(onWake);
+      else queueMicrotask(onWake);
+    };
+    armWake();
+  } else {
+    Module.aiwnCoreWakeLast = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
+    setInterval(() => {
+      const v = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
+      if (v === Module.aiwnCoreWakeLast) return;
+      Module.aiwnCoreWakeLast = v;
+      if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
+    }, 2);
+  }
 };
 
 const aiwnF64Bits = new DataView(new ArrayBuffer(8));
@@ -876,11 +920,7 @@ Module.aiwnJitCall = async function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7
 Module.aiwnLinkJitAt = function(idx) {
   const rec = Module.aiwnJitRegFind(idx);
   if (!rec || !Module.aiwnWorkerEnv) return null;
-  const need = rec.base + rec.n;
-  const cur = Number(wasmTable.length); /* table64 length is a BigInt */
-  if (cur < need) {
-    try { wasmTable.grow(need - cur); } catch (e) { wasmTable.grow(BigInt(need - cur)); }
-  }
+  aiwnGrowTable(rec.base + rec.n);
   const env = {env: Object.assign({}, Module.aiwnWorkerEnv.env, {
     __aiwn_table_index: new WebAssembly.Global(
       {value: 'i32', mutable: false}, rec.base)})};
@@ -903,24 +943,15 @@ Module.aiwnLateLink = function(pendingPtr, pendingSize, wantIndex) {
   const bytes = Module.HEAPU8.slice(pendingPtr, pendingPtr + pendingSize);
   const table = wasmTable;
   const memory = wasmMemory;
-  /* Aux state lives in its own 32-bit memory so nothing the generated code
-     does to the program heap can corrupt it. */
-  if (!Module.aiwnScratch)
-    Module.aiwnScratch = new WebAssembly.Memory({initial: 1, maximum: 1});
-  /* One exception tag for every aux module.  Tags are compared by identity,
-     so a per-module tag would keep a longjmp thrown in one generated
-     function's module from being caught by the setjmp frame in another
-     (each function is its own module). */
-  if (!Module.aiwnExnTag)
-    Module.aiwnExnTag = new WebAssembly.Tag({parameters: ['i64', 'i64']});
+  aiwnEnsureSharedAux();
   /* A module serialised in a shipped image must keep the table index it had
      in the build process.  Earlier build-time slots can belong to JIT bodies
      that do not exist here; growing the table keeps every later index stable.
      The padded slots are null, so an accidental call traps instead of running
      the wrong function. */
   if (wantIndex >= 0 && Number(table.length) < wantIndex)
-    table.grow(BigInt(wantIndex - Number(table.length)));
-  else if (wantIndex >= 0 && table.length > wantIndex)
+    aiwnGrowTable(wantIndex);
+  else if (wantIndex >= 0 && Number(table.length) > wantIndex)
     throw new Error('AIWN late-link index ' + wantIndex +
                     ' already passed (table length ' + table.length + ')');
   const expected = Number(table.length);
