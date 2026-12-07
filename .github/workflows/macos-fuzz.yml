@@ -1,0 +1,161 @@
+name: macOS Apple Silicon Multicore Fuzz
+
+on:
+  workflow_dispatch:
+    inputs:
+      backend:
+        description: Compiler backend to stress-test
+        required: true
+        default: CRANELIFT
+        type: choice
+        options:
+          - CRANELIFT
+          - MIR
+      iterations:
+        description: Number of t_mp_threads.HC iterations to run
+        required: true
+        default: "50"
+        type: string
+      run_talons:
+        description: Also loop headless Talons trials after MP loop
+        required: true
+        default: false
+        type: boolean
+
+env:
+  CCACHE_DIR: ${{ github.workspace }}/.ccache
+  CCACHE_MAXSIZE: 512M
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-arm64-fuzz:
+    name: macOS Apple Silicon Fuzz (${{ inputs.backend }})
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL2, ccache & coreutils
+        run: brew install sdl2 ccache coreutils
+
+      - name: Restore macOS compiler cache
+        id: ccache
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-ci-v2-macos-${{ runner.arch }}-${{ inputs.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            ccache-ci-v2-macos-${{ runner.arch }}-${{ inputs.backend }}-
+            ccache-ci-v2-macos-${{ runner.arch }}-
+
+      - name: Restore macOS Cargo build cache
+        id: cargo_cache
+        if: inputs.backend == 'CRANELIFT'
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            cranelift_backend/target/
+          key: cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+          restore-keys: |
+            cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
+            cargo-ci-v2-macos-${{ runner.arch }}-
+
+      - name: Build & bootstrap Apple Silicon
+        env:
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          AIWN_CMAKE_ARGS: "-DCMAKE_OSX_ARCHITECTURES=arm64"
+          AIWN_BOOTSTRAP_BACKTRACE: "1"
+        run: ./scripts/build-native.sh --backend "${{ inputs.backend }}"
+
+      - name: Fuzz t_mp_threads.HC with AIWN_A64_FAULT=1
+        env:
+          BACKEND: ${{ inputs.backend }}
+          ITERATIONS: ${{ inputs.iterations }}
+        run: |
+          set -euo pipefail
+          if [[ "$BACKEND" == "MIR" ]]; then
+            BUILD_DIR="$PWD/build-native"
+          else
+            BUILD_DIR="$PWD/build-native-cranelift"
+          fi
+          BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
+          if [[ ! -x "$BIN" ]]; then
+            BIN="$BUILD_DIR/aiwnios"
+          fi
+          echo "Using binary: $BIN"
+          mkdir -p "$BUILD_DIR/fuzz-logs"
+
+          # Bootstrap HCRT2.BIN if not already built by build-native.sh
+          if [[ ! -f "$BUILD_DIR/HCRT2.BIN" ]]; then
+            (cd "$BUILD_DIR" && gtimeout 60s "$BIN" -db)
+          fi
+
+          stage=$(mktemp -d "$BUILD_DIR/mp-fuzz.XXXXXX")
+          cp "$BUILD_DIR/HCRT2.BIN" "$stage/"
+          [[ -f "$BUILD_DIR/HCRT2.DBG.Z" ]] && cp "$BUILD_DIR/HCRT2.DBG.Z" "$stage/"
+          ln -s "$PWD/Src" "$PWD/God" "$PWD/Doc" "$stage/"
+          cp "$PWD/tests/t/t_mp_threads.HC" "$stage/t_mp_threads.HC"
+          cat > "$stage/run_mp.HC" <<'EOF'
+          #include "t_mp_threads.HC";
+          ExitAiwnios;
+          EOF
+
+          fails=0
+          for i in $(seq 1 "$ITERATIONS"); do
+            log="$BUILD_DIR/fuzz-logs/iter-${i}.log"
+            status=0
+            AIWN_A64_FAULT=1 gtimeout 20s "$BIN" -c -t "$stage" run_mp.HC >"$log" 2>&1 || status=$?
+            if ((status != 0)) || ! grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' "$log"; then
+              fails=$((fails + 1))
+              echo "=== FAIL iteration $i/$ITERATIONS (exit $status) ==="
+              cat "$log"
+              echo "=== END FAIL iteration $i ==="
+              if ((fails >= 3)); then
+                echo "Captured $fails failures; stopping early."
+                break
+              fi
+            else
+              if ((i % 10 == 0 || i == ITERATIONS)); then
+                echo "Iteration $i/$ITERATIONS: PASS"
+              fi
+              rm -f "$log"
+            fi
+          done
+
+          echo "Completed fuzzing: $fails failure(s) out of $ITERATIONS max iterations."
+          if ((fails > 0)); then
+            exit 1
+          fi
+
+      - name: Optional Talons headless stress loop
+        if: inputs.run_talons
+        env:
+          BACKEND: ${{ inputs.backend }}
+        run: |
+          if [[ "$BACKEND" == "MIR" ]]; then
+            BUILD_DIR="$PWD/build-native"
+          else
+            BUILD_DIR="$PWD/build-native-cranelift"
+          fi
+          BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
+          [[ -x "$BIN" ]] || BIN="$BUILD_DIR/aiwnios"
+          AIWN_A64_FAULT=1 PYTHONDONTWRITEBYTECODE=1 python3 tests/gui/talons_headless.py \
+            --boot "$BUILD_DIR" --trials 5 -- "$BIN"
+
+      - name: Upload fuzz failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-fuzz-diagnostics-${{ inputs.backend }}
+          path: |
+            build-native/fuzz-logs/**
+            build-native-cranelift/fuzz-logs/**
+            ~/Library/Logs/DiagnosticReports/aiwnios*.ips
+          if-no-files-found: ignore
+          retention-days: 7

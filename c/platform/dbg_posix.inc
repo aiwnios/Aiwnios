@@ -33,6 +33,9 @@
 #    include <sys/types.h>
 #    include <sys/wait.h>
 #    include <unistd.h>
+#    if defined(__APPLE__)
+#      include <dlfcn.h>
+#    endif
 #    ifdef __OpenBSD__
 #      include <machine/reg.h>
 /* on OpenBSD the sigaction context argument is a struct sigcontext
@@ -728,6 +731,62 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
             sig == SIGSEGV || sig == SIGBUS ? info->si_addr : NULL,
             (void *)(uintptr_t)ctx->regs[28], (void *)(uintptr_t)ctx->sp);
   }
+#      elif defined(__APPLE__)
+  if (getenv("AIWN_A64_FAULT")) {
+    extern char *WhichFun(char *fptr);
+    uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(ctx->__ss);
+    uintptr_t lr = (uintptr_t)arm_thread_state64_get_lr(ctx->__ss);
+    uintptr_t sp = (uintptr_t)arm_thread_state64_get_sp(ctx->__ss);
+    uintptr_t fpreg = (uintptr_t)arm_thread_state64_get_fp(ctx->__ss);
+    uint64_t x28 = ctx->__ss.__x[28];
+    uint64_t far = ctx->__es.__far;
+    uint32_t esr = ctx->__es.__esr;
+    uint32_t word = 0;
+    if (pc && ((pc & 3) == 0) && IsValidPtr((char *)pc))
+      memcpy(&word, (void *)pc, sizeof word);
+    char *fn_pc = pc ? WhichFun((char *)pc) : NULL;
+    char *fn_lr = lr ? WhichFun((char *)lr) : NULL;
+    Dl_info dli_pc = {0}, dli_lr = {0};
+    const char *sym_pc = fn_pc;
+    const char *sym_lr = fn_lr;
+    if (!sym_pc && pc && dladdr((void *)pc, &dli_pc) && dli_pc.dli_sname)
+      sym_pc = dli_pc.dli_sname;
+    if (!sym_lr && lr && dladdr((void *)lr, &dli_lr) && dli_lr.dli_sname)
+      sym_lr = dli_lr.dli_sname;
+    fprintf(stderr,
+            "AIWN_A64_FAULT sig=%d code=%d pc=%p (%s) word=%08x lr=%p (%s) "
+            "addr=%p far=%p esr=%08x (ec=%02x) x28=%p sp=%p fp=%p Fs=%p Gs=%p "
+            "x0=%llx x1=%llx x2=%llx x3=%llx\n",
+            sig, info ? info->si_code : 0, (void *)pc, sym_pc ? sym_pc : "?",
+            word, (void *)lr, sym_lr ? sym_lr : "?",
+            (info && (sig == SIGSEGV || sig == SIGBUS)) ? info->si_addr : NULL,
+            (void *)(uintptr_t)far, esr, (esr >> 26) & 0x3fu,
+            (void *)(uintptr_t)x28, (void *)sp, (void *)fpreg, (void *)Fs,
+            (void *)Gs, (unsigned long long)ctx->__ss.__x[0],
+            (unsigned long long)ctx->__ss.__x[1],
+            (unsigned long long)ctx->__ss.__x[2],
+            (unsigned long long)ctx->__ss.__x[3]);
+    void **walk = (void **)fpreg;
+    for (int d = 0; d < 8 && walk && (((uintptr_t)walk & 7) == 0) &&
+                    IsValidPtr((char *)walk);
+         d++) {
+      void *fpc = walk[1];
+      void **next = (void **)walk[0];
+      if (!fpc)
+        break;
+      char *ffn = WhichFun((char *)fpc);
+      Dl_info fdli = {0};
+      const char *fsym = ffn;
+      if (!fsym && dladdr(fpc, &fdli) && fdli.dli_sname)
+        fsym = fdli.dli_sname;
+      fprintf(stderr, "  frame[%d] pc=%p (%s)\n", d, fpc, fsym ? fsym : "?");
+      if (next <= walk || (uintptr_t)next - (uintptr_t)walk > 0x100000)
+        break;
+      walk = next;
+    }
+    fflush(stderr);
+  }
+  SetWriteNP(1);
 #      endif
   // Match the saved-register layout in swapctxAARCH64.s.
   int64_t (*fp)(int64_t sig, int64_t *ctx), (*fp2)();
