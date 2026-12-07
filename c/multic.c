@@ -28,9 +28,10 @@
 #      include <tib.h>
 #      define POOP_TLS
 #    elif defined(__NetBSD__)
-/* _lwp_setprivate() is declared in <lwp.h>, not <sys/tls.h>. */
+/* _lwp_setprivate() is declared in <lwp.h>, not <sys/tls.h>.  Do not include
+   <libelf.h> alongside <link.h>: on NetBSD 10.0 they pull in conflicting
+   <sys/elfdefinitions.h> and <sys/exec_elf.h> Elf32_Ehdr typedefs. */
 #      include <lwp.h>
-#      include <libelf.h>
 #      include <link.h>
 #      include <sys/param.h>
 #      include <sys/tls.h>

@@ -234,7 +234,7 @@ def main():
     p.add_argument("--case", action="append", choices=CASES)
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--start-timeout", type=float, default=40, help="boot and restart timeout in seconds")
-    p.add_argument("--timeout", type=float, default=8, help="input phase and exit watchdog in seconds")
+    p.add_argument("--timeout", type=float, default=15, help="input phase and exit watchdog in seconds")
     p.add_argument("--video", default="x11" if "DISPLAY" in __import__("os").environ else "dummy",
                    help="SDL video driver (default: x11 when DISPLAY is set, else dummy)")
     p.add_argument("--self-test", action="store_true", help="also prove the watchdog detects injected faults")

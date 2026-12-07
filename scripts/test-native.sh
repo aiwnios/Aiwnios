@@ -99,6 +99,15 @@ if ((bc_status)) \
   || ! grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$bc_out" \
   || ! grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$bc_out"; then
   printf 'Native bounds check (%s) failed (exit %d):\n%s\n' "$BACKEND" "$bc_status" "$bc_out" >&2
+  if [[ "${AIWN_BOOTSTRAP_BACKTRACE:-0}" == "1" ]] && command -v lldb >/dev/null 2>&1; then
+    echo "=== Re-running bounds check under lldb ===" >&2
+    run_with_timeout 30s lldb --batch \
+      -o "run -a -c -t $smoke t_bounds_check.HC" \
+      -o "bt all" \
+      -o "register read" \
+      -o "disassemble --pc" \
+      -- "$BIN" 2>&1 | tee "$BUILD_DIR/bootstrap-lldb.log" >&2 || true
+  fi
   exit 1
 fi
 echo "BOUNDS_CHECK_PASS ($BACKEND)"

@@ -762,8 +762,18 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   call_exit:
     fp2 = exp->val;
     FFI_CALL_TOS_0(fp2);
-  } else
+  } else {
+    extern char *WhichFun(char *fptr);
+    void *pc = (void *)(uintptr_t)actx[22];
+    void *sp = (void *)(uintptr_t)actx[21];
+    char *fn = pc ? WhichFun((char *)pc) : NULL;
+    fprintf(stderr,
+            "AIWN FATAL SIGNAL sig=%d pc=%p (%s) addr=%p sp=%p\n",
+            sig, pc, fn ? fn : "?",
+            (sig == SIGSEGV || sig == SIGBUS) ? info->si_addr : NULL, sp);
+    fflush(stderr);
     abort();
+  }
 #    endif
 #    if (defined(__riscv__) || defined(__riscv)) && defined(__linux__)
   CHashExport *exp;
