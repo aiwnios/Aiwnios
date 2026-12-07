@@ -131,8 +131,13 @@ void InitBoundsChecker() {
     return;
   }
 #  else
+#    if defined(__OpenBSD__)
+  void *arena = mmap(NULL, BC_ARENA_SIZE, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+#    else
   void *arena = mmap(NULL, BC_ARENA_SIZE, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+#    endif
   void *shadow = mmap(NULL, BC_SHADOW_SIZE, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
   if (arena == MAP_FAILED || shadow == MAP_FAILED) {
@@ -283,6 +288,10 @@ int SetWriteNP(int st) { return st; }
 static void slab_release(CMemBlk *blk);
 #  endif
 static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
+  if (bc_in_arena(blk)) {
+    bc_arena_free(blk, hc);
+    return;
+  }
 #  ifndef _WIN64
   static int64_t ps;
   int64_t b;
@@ -338,10 +347,6 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 
   return;
 #  endif
-  if (bc_in_arena(blk)) {
-    bc_arena_free(blk, hc);
-    return;
-  }
   QueRem(blk);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
 #  if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \

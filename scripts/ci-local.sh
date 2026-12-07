@@ -5,6 +5,8 @@
 #   arm64   - Linux AArch64 (gnu, clang+mold) x (MIR, CRANELIFT) via qemu-aarch64
 #   riscv64 - Linux RISC-V 64 (gnu, clang+mold) x (MIR, CRANELIFT) via qemu-riscv64
 #   win64   - Windows x86_64 MinGW (gnu, clang+lld) x (MIR, CRANELIFT) via Wine
+#   openbsd - OpenBSD 7.8 x86_64 (clang / MIR) via QEMU+KVM VM
+#   netbsd  - NetBSD 10.1 x86_64 (clang / MIR) via QEMU+KVM VM
 #   wasm    - WebAssembly wasm64 (MIR, CRANELIFT) via Emscripten + Node.js
 #   gui     - Native Xvfb GUI tests (Talons + Varoom + workloads) on MIR & CRANELIFT
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
@@ -19,34 +21,49 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CI_ROOT=${AIWN_CI_ROOT:-/tmp/aiwn-local-ci}
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
-mkdir -p "$CI_ROOT"
+mkdir -p "$CI_ROOT/logs"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
 SUITES=("$@")
 if [[ "${#SUITES[@]}" -eq 0 ]]; then
-  SUITES=(x64 arm64 riscv64 win64 wasm gui browser lint)
+  SUITES=(x64 arm64 riscv64 win64 openbsd netbsd wasm gui browser lint)
 fi
 
 PASS=()
 FAIL=()
+FAIL_LOGS=()
 run_case() {
   local name=$1
   shift
+  local slug=${name//\//-}
+  local log="$CI_ROOT/logs/$slug.log"
   printf '\n================ [CI] %s ================\n' "$name"
-  if "$@"; then
+  if "$@" 2>&1 | tee "$log"; then
     PASS+=("$name")
   else
-    echo "FAILED: $name" >&2
+    echo "FAILED: $name (log: $log)" >&2
     FAIL+=("$name")
+    FAIL_LOGS+=("$name -> $log")
+  fi
+}
+
+diag_qemu_crash() {
+  local stage=$1 diag_log=$2 rc=$3
+  shift 3
+  if ((rc >= 128)); then
+    echo "Crash detected (exit $rc); capturing QEMU CPU/asm trace -> $diag_log" >&2
+    (cd "$stage" && timeout 45s "$@" 2>&1) | tail -n 120 > "$diag_log" || true
+    cat "$diag_log" >&2
   fi
 }
 
 ensure_sdl2_stub() {
-  local arch=$1 cc=$2 dir="$CI_ROOT/sdl2-stub-$arch"
+  local arch=$1 cc=$2
+  local dir="$CI_ROOT/sdl2-stub-$arch"
   if [[ -f "$dir/lib/libSDL2.so" && -f "$dir/lib/cmake/SDL2/SDL2Config.cmake" ]]; then
     return 0
   fi
@@ -81,10 +98,10 @@ run_x64() {
   local tc=$1 be=$2
   local bdir="$CI_ROOT/x64-$tc-$be"
   if [[ "$tc" == "clang" ]]; then
-    CC=clang CXX=clang++ AIWN_BUILD_JOBS="$JOBS" \
+    CC=clang CXX=clang++ AIWN_BUILD_JOBS="$JOBS" AIWN_BOOTSTRAP_BACKTRACE=1 \
       "$ROOT/scripts/test-native.sh" --backend "$be" --build-dir "$bdir"
   else
-    CC=gcc CXX=g++ AIWN_BUILD_JOBS="$JOBS" \
+    CC=gcc CXX=g++ AIWN_BUILD_JOBS="$JOBS" AIWN_BOOTSTRAP_BACKTRACE=1 \
       "$ROOT/scripts/test-native.sh" --backend "$be" --build-dir "$bdir"
   fi
 }
@@ -113,8 +130,15 @@ run_arm64() {
   rm -rf "$stage" && mkdir -p "$stage"
   cp -R "$ROOT/Src" "$ROOT/God" "$ROOT/Doc" "$stage/"
   local qenv=("LD_LIBRARY_PATH=$CI_ROOT/sdl2-stub-aarch64/lib:/usr/aarch64-linux-gnu/lib")
+  local rc=0
   (cd "$stage" && timeout 180s env "${qenv[@]}" qemu-aarch64 -L /usr/aarch64-linux-gnu "$bdir/aiwnios" -db) \
-    > "$bdir/bootstrap.log" 2>&1 || { tail -n 30 "$bdir/bootstrap.log" >&2; return 1; }
+    > "$bdir/bootstrap.log" 2>&1 || rc=$?
+  if ((rc)); then
+    tail -n 40 "$bdir/bootstrap.log" >&2
+    diag_qemu_crash "$stage" "$bdir/bootstrap-crash.log" "$rc" \
+      env "${qenv[@]}" qemu-aarch64 -d cpu,in_asm,int -L /usr/aarch64-linux-gnu "$bdir/aiwnios" -db
+    return 1
+  fi
   grep '^Errs:0 ' "$bdir/bootstrap.log"
   cat > "$stage/smoke.HC" <<'EOF'
 I64 Add(I64 a, I64 b) { return a + b; }
@@ -128,6 +152,14 @@ EOF
   grep -Eq '^SMOKE_OK:42[[:space:]]*$' <<< "$out" || { echo "$out" >&2; return 1; }
   out=$(cd "$stage" && timeout 40s env "${qenv[@]}" qemu-aarch64 -L /usr/aarch64-linux-gnu "$bdir/aiwnios" -dFc -t "$stage" run_mp.HC 2>&1)
   grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out" || { echo "$out" >&2; return 1; }
+  cp "$ROOT/tests/t/t_bounds_check.HC" "$stage/t_bounds_check.HC"
+  out=$(cd "$stage" && timeout 40s env "${qenv[@]}" qemu-aarch64 -L /usr/aarch64-linux-gnu "$bdir/aiwnios" -a -dFc -t "$stage" t_bounds_check.HC 2>&1)
+  grep -Eq '^CLEAN_OK:5,12345678[[:space:]]*$' <<< "$out" \
+    && grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' <<< "$out" \
+    && grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' <<< "$out" \
+    && grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$out" \
+    && grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$out" \
+    || { echo "$out" >&2; return 1; }
 }
 
 run_riscv64() {
@@ -189,6 +221,15 @@ EOF
   out=$(WINEPREFIX="$wprefix" WINEDEBUG=-all SDL_VIDEODRIVER=dummy WINEDLLOVERRIDES="mscoree,mshtml=" \
     timeout 30s "$wine_bin" "$bdir/aiwnios.exe" -c -t "$stage" run_mp.HC 2>&1 | tr -d '\r')
   grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out" || { echo "$out" >&2; return 1; }
+  cp "$ROOT/tests/t/t_bounds_check.HC" "$stage/t_bounds_check.HC"
+  out=$(WINEPREFIX="$wprefix" WINEDEBUG=-all SDL_VIDEODRIVER=dummy WINEDLLOVERRIDES="mscoree,mshtml=" \
+    timeout 30s "$wine_bin" "$bdir/aiwnios.exe" -a -c -t "$stage" t_bounds_check.HC 2>&1 | tr -d '\r')
+  grep -Eq '^CLEAN_OK:5,12345678[[:space:]]*$' <<< "$out" \
+    && grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' <<< "$out" \
+    && grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' <<< "$out" \
+    && grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$out" \
+    && grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$out" \
+    || { echo "$out" >&2; return 1; }
 }
 
 run_wasm() {
@@ -251,6 +292,98 @@ run_browser() {
   return "$rc"
 }
 
+run_bsd_vm() {
+  local os=$1
+  local img_dir="$CI_ROOT/bsd-images"
+  local bdir="$CI_ROOT/$os-clang-MIR"
+  mkdir -p "$img_dir" "$bdir"
+  local base_url img_name key_name port net_dev cpu_extra prep_cmd run_env
+  if [[ "$os" == "openbsd" ]]; then
+    base_url="https://github.com/anyvm-org/openbsd-builder/releases/download/v2.1.1"
+    img_name="openbsd-7.8"
+    key_name="openbsd-7.8-host.id_rsa"
+    port=2224
+    net_dev="virtio-net-pci"
+    cpu_extra=""
+    prep_cmd="pkg_add -I cmake sdl2 bash python3"
+    run_env="export CC=clang CXX=clang++"
+  else
+    base_url="https://github.com/anyvm-org/netbsd-builder/releases/download/v2.2.9"
+    img_name="netbsd-10.1"
+    key_name="netbsd-10.1-host.id_rsa"
+    port=2225
+    net_dev="e1000"
+    cpu_extra=",-avx512f,-avx512dq,-avx512ifma,-avx512cd,-avx512bw,-avx512vl,-avx512vbmi,-avx512vbmi2,-avx512vnni,-avx512bitalg,-avx512-vpopcntdq,-avx512-bf16,-avx512-fp16,-avx512-vp2intersect"
+    prep_cmd="pkgin -y install clang lld cmake SDL2 bash python312 && ln -sf /usr/pkg/bin/python3.12 /usr/pkg/bin/python3"
+    run_env="export PATH=/usr/pkg/bin:\$PATH CC=clang CXX=clang++"
+  fi
+  local qcow="$img_dir/$img_name.qcow2"
+  local key="$img_dir/$key_name"
+  local prep_stamp="$img_dir/$img_name.prepared"
+  if [[ ! -f "$qcow" ]]; then
+    echo "Downloading $img_name.qcow2.zst ..."
+    curl -fsSL "$base_url/$img_name.qcow2.zst" -o "$qcow.zst"
+    zstd -d --rm "$qcow.zst" -o "$qcow"
+  fi
+  if [[ ! -f "$key" ]]; then
+    curl -fsSL "$base_url/$key_name" -o "$key"
+    chmod 600 "$key"
+  fi
+  local accel="tcg"
+  local cpu_arg="max"
+  if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    accel="kvm"
+    cpu_arg="host,kvm=on${cpu_extra}"
+  fi
+  local ssh_opts=(-i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes)
+  qemu-system-x86_64 \
+    -name "$os" -m 4096 -smp 4 \
+    -machine "pc,accel=$accel" -cpu "$cpu_arg" \
+    -netdev "user,id=net0,net=192.168.122.0/24,host=192.168.122.1,dhcpstart=192.168.122.254,ipv6=off,hostfwd=tcp:127.0.0.1:${port}-192.168.122.254:22" \
+    -device "$net_dev,netdev=net0" \
+    -drive "file=$qcow,format=qcow2,if=virtio" \
+    -display none -serial "file:$bdir/serial.log" &
+  local qpid=$!
+  cleanup_vm() {
+    if kill -0 "$qpid" 2>/dev/null; then
+      ssh "${ssh_opts[@]}" root@127.0.0.1 "poweroff || shutdown -p now" >/dev/null 2>&1 || true
+      for _ in $(seq 1 15); do
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 1
+      done
+      kill "$qpid" 2>/dev/null || true
+      wait "$qpid" 2>/dev/null || true
+    fi
+  }
+  local ready=0
+  for _ in $(seq 1 60); do
+    if ssh "${ssh_opts[@]}" root@127.0.0.1 true >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if (( ! ready )); then
+    echo "$os VM failed to become SSH-ready; serial tail:" >&2
+    tail -n 40 "$bdir/serial.log" >&2 || true
+    cleanup_vm
+    return 1
+  fi
+  local rc=0
+  if [[ ! -f "$prep_stamp" ]]; then
+    ssh "${ssh_opts[@]}" root@127.0.0.1 "$prep_cmd" && touch "$prep_stamp" || rc=$?
+  fi
+  if (( rc == 0 )); then
+    ssh "${ssh_opts[@]}" root@127.0.0.1 "rm -rf /tmp/aiwnios && mkdir -p /tmp/aiwnios"
+    tar -C "$ROOT" --exclude='.git' --exclude='build-*' --exclude='cranelift_backend/target' -cf - . \
+      | ssh "${ssh_opts[@]}" root@127.0.0.1 "tar -C /tmp/aiwnios -xf -"
+    ssh "${ssh_opts[@]}" root@127.0.0.1 \
+      "cd /tmp/aiwnios && $run_env && bash ./scripts/test-native.sh --backend MIR --talons" || rc=$?
+  fi
+  cleanup_vm
+  return "$rc"
+}
+
 for suite in "${SUITES[@]}"; do
   case "$suite" in
     x64)
@@ -281,6 +414,12 @@ for suite in "${SUITES[@]}"; do
         done
       done
       ;;
+    openbsd)
+      run_case "openbsd/clang/MIR" run_bsd_vm openbsd
+      ;;
+    netbsd)
+      run_case "netbsd/clang/MIR" run_bsd_vm netbsd
+      ;;
     wasm)
       for be in MIR CRANELIFT; do
         run_case "wasm/$be" run_wasm "$be"
@@ -300,7 +439,7 @@ for suite in "${SUITES[@]}"; do
       run_case "lint" "$ROOT/scripts/lint.sh" --all
       ;;
     *)
-      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 wasm gui browser lint)" >&2
+      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd wasm gui browser lint)" >&2
       exit 2
       ;;
   esac
@@ -310,6 +449,9 @@ printf '\n================ LOCAL CI SUMMARY ================\n'
 printf 'PASSED (%d): %s\n' "${#PASS[@]}" "${PASS[*]:-none}"
 if [[ "${#FAIL[@]}" -gt 0 ]]; then
   printf 'FAILED (%d): %s\n' "${#FAIL[@]}" "${FAIL[*]}" >&2
+  for fl in "${FAIL_LOGS[@]}"; do
+    printf '  %s\n' "$fl" >&2
+  done
   exit 1
 fi
 echo "ALL LOCAL CI SUITES PASSED"

@@ -40,7 +40,7 @@ cmake --build "$build" --target aiwnios --parallel "${AIWN_BUILD_JOBS:-4}"
 stage=$(mktemp -d "$build/rv64-test.XXXXXX")
 echo "RV64 results: $stage"
 ln -s "$root/Src" "$root/God" "$root/Doc" "$stage/"
-cp "$root/tests/rv64/"*.HC "$root/tests/t/t_mp_threads.HC" "$stage/"
+cp "$root/tests/rv64/"*.HC "$root/tests/t/t_mp_threads.HC" "$root/tests/t/t_bounds_check.HC" "$stage/"
 printf '#include "t_mp_threads.HC";\nExitAiwnios;\n' > "$stage/mp.HC"
 run() {
   local name=$1 seconds=$2
@@ -77,6 +77,10 @@ run memset 45 -dFc -t . memset.HC
 require memset '^RV_MEMSET_PASS$'
 run mp 60 -dFc -t . mp.HC
 require mp '^MP_THREADS_PASS'
+run bounds 60 -a -dFc -t . t_bounds_check.HC
+for marker in '^CLEAN_OK:5,12345678$' 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' '^BOUNDS_TEST_DONE$'; do
+  require bounds "$marker"
+done
 if ((talons)); then
   python3 -B "$root/tests/gui/talons_headless.py" --boot "$stage" --out "$stage/talons" \
     --start-timeout 60 --timeout 15 -- "${runner[@]}" "$build/aiwnios"

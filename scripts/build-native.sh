@@ -96,19 +96,24 @@ if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
   (cd "$staging" && run_with_timeout 60s "$BIN" -db) > "$BUILD_DIR/bootstrap.log" 2>&1 || status=$?
   if ((status != 0)); then
     tail -n 30 "$BUILD_DIR/bootstrap.log" >&2
-    if [[ "${AIWN_BOOTSTRAP_BACKTRACE:-0}" == 1 && "$status" == 134 ]] && command -v lldb >/dev/null; then
-      # Preserve the original failure. Rerun once in a fresh staging directory
-      # so a partial HCRT from the first attempt cannot affect the backtrace.
+    if [[ "${AIWN_BOOTSTRAP_BACKTRACE:-0}" == 1 && ("$status" == 134 || "$status" == 139 || "$status" == 132 || "$status" == 135) ]]; then
       debug_stage=$(mktemp -d "$BUILD_DIR/bootstrap-debug.XXXXXX")
       trap 'rm -rf -- "$staging" "$debug_stage"' EXIT
       cp -R "$ROOT/Src" "$debug_stage/Src"
-      (cd "$debug_stage" && run_with_timeout 90s lldb --batch \
-        -o 'settings set target.disable-aslr false' -o run \
-        -k 'thread backtrace all' \
-        -k 'frame select 5' -k 'register read' -k 'disassemble -s $pc-96 -e $pc+32' \
-        -k 'frame select 6' -k 'register read' -k 'disassemble -s $pc-236 -e $pc+32' \
-        -- "$BIN" -db) > "$BUILD_DIR/bootstrap-lldb.log" 2>&1 || true
-      tail -n 100 "$BUILD_DIR/bootstrap-lldb.log" >&2
+      if command -v lldb >/dev/null; then
+        (cd "$debug_stage" && run_with_timeout 90s lldb --batch \
+          -o 'settings set target.disable-aslr false' -o run \
+          -k 'thread backtrace all' \
+          -k 'frame select 5' -k 'register read' -k 'disassemble -s $pc-96 -e $pc+32' \
+          -k 'frame select 6' -k 'register read' -k 'disassemble -s $pc-236 -e $pc+32' \
+          -- "$BIN" -db) > "$BUILD_DIR/bootstrap-lldb.log" 2>&1 || true
+        tail -n 100 "$BUILD_DIR/bootstrap-lldb.log" >&2
+      elif command -v gdb >/dev/null; then
+        (cd "$debug_stage" && run_with_timeout 90s gdb -batch \
+          -ex 'run -db' -ex 'thread apply all bt 20' -ex 'info registers' -ex 'x/24i $pc-48' \
+          --args "$BIN") > "$BUILD_DIR/bootstrap-gdb.log" 2>&1 || true
+        tail -n 100 "$BUILD_DIR/bootstrap-gdb.log" >&2
+      fi
     fi
     exit "$status"
   fi

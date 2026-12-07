@@ -582,6 +582,61 @@ jobs:
         run: |
           printf 'Prepared FreeBSD image cache hit: %s\n' "${FREEBSD_CACHE_HIT:-unavailable}"
 
+  openbsd-x86_64:
+    name: OpenBSD x86_64 (clang / MIR)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, bootstrap & test on OpenBSD x86_64
+        id: openbsd
+        uses: vmactions/openbsd-vm@v1
+        with:
+          usesh: true
+          mem: 4096
+          copyback: false
+          cache-after-prepare: true
+          prepare: |
+            pkg_add -I cmake sdl2 bash python3
+          run: |
+            export CC=clang CXX=clang++
+            bash ./scripts/test-native.sh --backend MIR --talons
+
+      - name: Report prepared OpenBSD image cache hit
+        if: ${{ !cancelled() }}
+        env:
+          OPENBSD_CACHE_HIT: ${{ steps.openbsd.outputs.cache-after-prepare-hit }}
+        run: |
+          printf 'Prepared OpenBSD image cache hit: %s\n' "${OPENBSD_CACHE_HIT:-unavailable}"
+
+  netbsd-x86_64:
+    name: NetBSD x86_64 (clang / MIR)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build, bootstrap & test on NetBSD x86_64
+        id: netbsd
+        uses: vmactions/netbsd-vm@v1
+        with:
+          usesh: true
+          mem: 4096
+          copyback: false
+          cache-after-prepare: true
+          prepare: |
+            pkgin -y install clang lld cmake SDL2 bash python312
+            ln -sf /usr/pkg/bin/python3.12 /usr/pkg/bin/python3
+          run: |
+            export PATH="/usr/pkg/bin:$PATH" CC=clang CXX=clang++
+            bash ./scripts/test-native.sh --backend MIR --talons
+
+      - name: Report prepared NetBSD image cache hit
+        if: ${{ !cancelled() }}
+        env:
+          NETBSD_CACHE_HIT: ${{ steps.netbsd.outputs.cache-after-prepare-hit }}
+        run: |
+          printf 'Prepared NetBSD image cache hit: %s\n' "${NETBSD_CACHE_HIT:-unavailable}"
+
   wasm64:
     name: WebAssembly wasm64 (${{ matrix.backend }})
     runs-on: ubuntu-24.04

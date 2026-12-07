@@ -58,4 +58,13 @@ ExitAiwnios;
 EOF
 out=$(timeout 30s "$WINE" "$root/${build_dir}/aiwnios.exe" -c -t "$stage" run_mp.HC 2>&1 | tr -d '\r')
 grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out" || { echo "$out" >&2; exit 1; }
+
+cp "$root/tests/t/t_bounds_check.HC" "$stage/t_bounds_check.HC"
+out=$(timeout 30s "$WINE" "$root/${build_dir}/aiwnios.exe" -a -c -t "$stage" t_bounds_check.HC 2>&1 | tr -d '\r')
+grep -Eq '^CLEAN_OK:5,12345678[[:space:]]*$' <<< "$out" \
+  && grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' <<< "$out" \
+  && grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' <<< "$out" \
+  && grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$out" \
+  && grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$out" \
+  || { echo "$out" >&2; exit 1; }
 echo "WINDOWS MINGW $toolchain / $backend TESTS PASSED"

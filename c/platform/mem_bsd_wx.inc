@@ -412,6 +412,15 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
     pag = OBSD_SexyShmAlloc(&rx, &rw, b, hc);
     ret = rx;
   } else {
+    if (bc_enable) {
+      CMemBlk *bc_blk = bc_arena_alloc(pags, hc);
+      if (bc_blk) {
+        bc_blk->rw = bc_blk;
+        bc_blk->rx = bc_blk;
+        bc_blk->shm_pag = -1;
+        return bc_blk;
+      }
+    }
     ret = mmap(NULL, b, PROT_READ | PROT_WRITE,
                MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     rw = rx = ret;
@@ -465,6 +474,14 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
     GetAvail32(b, &rw, &rx);
     ret = rx;
   } else {
+    if (bc_enable) {
+      CMemBlk *bc_blk = bc_arena_alloc(pags, hc);
+      if (bc_blk) {
+        bc_blk->rw = bc_blk;
+        bc_blk->rx = bc_blk;
+        return bc_blk;
+      }
+    }
     ret = mmap(NULL, b, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     rw = rx = ret;
   }

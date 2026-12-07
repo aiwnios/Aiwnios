@@ -87,6 +87,21 @@ cat > "$smoke/run_mp.HC" <<'EOF'
 ExitAiwnios;
 EOF
 run_gate "Native multicore ($BACKEND)" 30s '^MP_THREADS_PASS([[:space:]]|$)' run_mp.HC
+
+# Run the native `-a` relocatable shadow-memory bounds-checker regression test.
+cp "$ROOT/tests/t/t_bounds_check.HC" "$smoke/t_bounds_check.HC"
+bc_status=0
+bc_out=$(run_with_timeout 30s "$BIN" -a -c -t "$smoke" t_bounds_check.HC 2>&1) || bc_status=$?
+if ((bc_status)) \
+  || ! grep -Eq '^CLEAN_OK:5,12345678[[:space:]]*$' <<< "$bc_out" \
+  || ! grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' <<< "$bc_out" \
+  || ! grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' <<< "$bc_out" \
+  || ! grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$bc_out" \
+  || ! grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$bc_out"; then
+  printf 'Native bounds check (%s) failed (exit %d):\n%s\n' "$BACKEND" "$bc_status" "$bc_out" >&2
+  exit 1
+fi
+echo "BOUNDS_CHECK_PASS ($BACKEND)"
 if ((TALONS)); then
   if [[ -n "${DISPLAY:-}" ]]; then
     PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
