@@ -26,5 +26,8 @@ run_case talons --cmd 'Sleep(2500); #include "Demo/Games/Talons.HC";' --wait 11 
 run_case varoom --cmd 'Sleep(2500); #include "Demo/Games/Varoom.HC";' --wait 7 --timeout 20
 run_case zrun --cmd 'Sleep(2500); #include "Community/blazeitfgt/zRun.HC";' --keys Space --keys Space --key-delay 6.5 --wait 3 --timeout 25
 run_case mp_threads --mount "$src/tests/t/t_mp_threads.HC:/t_mp_threads.HC" --cmd '#include "/t_mp_threads.HC";' --expect-file '/mp_test_result.txt:MP_THREADS_PASS' --wait 5 --timeout 25
+run_case aiwnios_help --cmd 'if (FileFind("AiwniosHelp/Main.DD") && FileFind("HSNotes.DD") && FileFind("DolNet/run.HC")) FileWrite("/help_ok.txt", "HELP_PASS\n", 10); Ed("AiwniosHelp/Main.DD");' --expect-file '/help_ok.txt:HELP_PASS' --wait 4 --timeout 20
+run_case xcaliber --cmd 'Sleep(1500); Cd("Apps/X-Caliber"); #include "Run.HC";' --wait 7 --timeout 25 --min-frames 10
+run_case after_egypt --cmd 'Sleep(1500); Cd("AfterEgypt"); #include "Run.HC";' --wait 7 --timeout 25 --min-frames 10
 
 printf 'ALL NODE TESTS PASSED (PNGs in %s)\n' "$out"

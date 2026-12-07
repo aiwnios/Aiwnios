@@ -17,7 +17,19 @@ import os
 import struct
 import sys
 
-DEFAULT_ENTRIES = ["Src", "Doc", "Community", "Demo", "God", "PersonalMenu.DD"]
+DEFAULT_ENTRIES = [
+    "Src",
+    "Doc",
+    "AiwniosHelp",
+    "Apps",
+    "AfterEgypt",
+    "DolNet",
+    "Community",
+    "Demo",
+    "God",
+    "PersonalMenu.DD",
+    "HSNotes.DD",
+]
 
 
 def collect_files(root, entries):
