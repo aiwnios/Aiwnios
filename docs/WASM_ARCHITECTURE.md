@@ -33,7 +33,7 @@ The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoid
 ```
   Stage 1 (Native Host Compiler, -DAIWN_WASM_HCRT=ON)
   ┌─────────────────────────────────────────────────────────────────────┐
-  │  Src/*.HC  ──►  Stage-0 C Parser + Flat CIR  ──►  MIR / Cranelift   │
+  │   Src/*.HC  ──►  Stage-0 C Parser + Flat IR  ──►  MIR / Cranelift   │
   │                                                      │              │
   │                   One consolidated wasm64 module ◄───┘              │
   │                   (~8,482 kernel fns, base 0x100000)                │
@@ -70,7 +70,7 @@ WebAssembly forbids executing data from linear memory. You cannot `mmap` an exec
        │
        ▼
   Self-hosted HolyC Compiler (Src/AIWNIOS_CodeGen.HC)
-       │  __HC_DirectHandoff(&meta)  (single FFI crossing, zero-copy CIR)
+       │  __HC_DirectHandoff(&meta)  (single FFI crossing, zero-copy IR)
        ▼
   MIR (mir-gen-wasm.c) or Cranelift (wasm_export.rs)
        │  Emits a complete, valid .wasm binary module into linear memory
@@ -123,7 +123,42 @@ WebAssembly, intended to be immutable (and mostly is within itself), is forced t
 
 ---
 
-## 4. JSPI Cooperative Task Stacks and Per-Task Frame Isolation
+## 4. Statement Batching and Module Coalescing
+
+There is a nasty surprise waiting for anyone who builds a HolyC JIT emitting `WebAssembly.Module`: in TempleOS, top-level code is not parsed into a single `main()` function. Every single top-level statement in a `#include`d file or REPL buffer goes through `LexStmt2Bin()` (`Src/CMain.HC`), which compiles that one statement into its own tiny anonymous function, executes it immediately, and moves on to the next statement.
+
+On native x86_64/AArch64/RISC-V, compiling and calling a 3-instruction assignment statement takes μsecs, if not less, and a few bytes of code-slab memory. On WebAssembly, naively instantiating one `WebAssembly.Module` + `WebAssembly.Instance` + `table64` slot + `aiwn_jit_reg` entry per top-level statement snowballs quickly, and I mean it. For example, `Community/blazeitfgt/Obj/LL.HC`, which is a 3D mesh generated from a script (if I remember correctly. I didn't make that game, [CrunkLord420](https://gitgud.io/CrunkLord420/blazeitfgt) did), contain 5,622 consecutive top-level assignment statements! Emitting 5,622 separate Wasm modules takes over 20 minutes and gigabytes of browser RSS (Resident Set Size, not the feed), and every one of those throwaway modules stays pinned in `table64` and `aiwn_jit_reg` forever.
+
+Aiwnios avoids this with two workarounds:
+
+1. **AOT kernel bundling**: At bootstrap time (`CL_AotBundleBegin` / `MIR_wasm_bundle_begin` / `EmitMode::Bundle`), all ~8,482 kernel functions are coalesced into one single `.wasm` module (`HCRT2.BIN`) instead of 8,482 separate instantiations (the first iteration before this made HCRT2.BIN nearly entirely filled with module headers and not actual code).
+2. **Runtime statement batching (`AiwnBatchSimple` in `Src/CMain.HC`)**: During JIT execution (if you're going to read the source (I know you won't): it's checked with `!CCF_AOT_COMPILE && !aot_depth`), `LexStmt2Bin()` does not tear down the IR and emits a Wasm module after every simple statement. Instead, it keeps appending consecutive plain statements into one shared IR segment and returns `INVALID_PTR` ("nothing to run yet") until a flush boundary is hit:
+
+```
+  5,622 top-level assignments (e.g. Community/blazeitfgt/Obj/LL.HC)
+  ┌─────────────────────────────────────────────────────────────────────┐
+  │  stmt 1:  x[0] = 12;   ──► AiwnBatchSimple() == TRUE  (cnt = 1)     │
+  │  stmt 2:  x[1] = 34;   ──► AiwnBatchSimple() == TRUE  (cnt = 2)     │
+  │  ...                                                                │
+  │  stmt 512: x[511] = 9; ──► cnt == 512  ──► FLUSH!                   │
+  │                                            1 IR -> 1 MIR/CLIF fn    │
+  │                                            -> 1 WebAssembly.Module  │
+  │                                            -> execute all 512 once! │
+  └─────────────────────────────────────────────────────────────────────┘
+  Result: 5,622 statements -> ~11 Wasm modules instead of 5,622!
+```
+
+`AiwnBatchSimple(cc)` walks every IR node appended since `aiwn_batch_marker` and returns `TRUE` only when every node is a plain load, store, arithmetic, bitwise, comparison, cast, increment/decrement, or assignment opcode (no calls, no jumps, no returns, and no inline asm (well, the WASM target doesn't really implement this)). The accumulated batch flushes into one Wasm module and executes immediately on any of five boundaries:
+
+- **512-statement cap**: Bounds per-module compile size and memory while slashing module count by ~500x.
+- **Any non-simple statement**: A statement with a call, branch, return, or inline asm flushes together with the pending batch so [effectful](https://en.wikipedia.org/wiki/Side_effect_%28computer_science%29) calls like `Cd()` or `FileWrite()` still execute in strict source order before later statements are parsed (oh btw, V8 reorders instructions sometimes because it likes to pretend it's LLVM or something. Beware of this when writing parallel/concurrent code).
+- **Definition statements (`prs_ret != 0`)**: Before a function, class, or global definition takes effect, any pending batch is force-flushed so earlier initializers have already run.
+- **EOF or parse error**: EOF flushes the trailing batch; a parse error (in Aiwnios, `cc->error_cnt != err0`) resets and discards it.
+- **Nested `#exe` compiles**: `LexStmt2Bin()` saves and restores the tuple `(aiwn_batch_cnt, aiwn_batch_marker, aiwn_batch_head)` across `PrsStmt()` so a nested `CCmpCtrl` compile never clobbers the outer batch. And if a runtime `throw` fires mid-batch, `exnref` unwinds out of the batched module and aborts the rest of the batch, preserving exact statement-by-statement semantics! Awesome. Now try implementing this.
+
+---
+
+## 5. JSPI Cooperative Task Stacks and Per-Task Frame Isolation
 
 On native x86_64/AArch64/RISC-V, TempleOS switches tasks by saving callee-saved registers and swapping the stack pointer (`RSP`/`SP`). WebAssembly has no accessible hardware stack pointer: its call stack is opaque and managed by the engine.
 
@@ -160,7 +195,7 @@ If WASM's stack switching proposal (which gives us call/cc in WASM) had landed i
 
 ---
 
-## 5. Exception Handling with `exnref` (`try_table`, `catch_ref`, `throw`)
+## 6. Exception Handling with `exnref` (`try_table`, `catch_ref`, `throw`)
 
 HolyC uses `try { ... } catch { ... }` and `throw('Except')` everywhere (parser errors, `BadFree`, `DivZero`, `Ctrl+Alt+C` breaks, and `setjmp`/`longjmp`). Emscripten's legacy JS-invoke exception handling wraps every call in a JS try/catch trampoline, which would make the entire rationale for WASM-native JIT, performance, meaningless, and break throws across dynamically linked modules.
 
@@ -190,7 +225,7 @@ Because WebAssembly tags are compared by object identity, `Module.aiwnExnTag` is
 
 ---
 
-## 6. Hot-Loop Break Polling Without Tanking Branch Prediction
+## 7. Hot-Loop Break Polling Without Tanking Branch Prediction
 
 In a browser tab, an infinite loop in user HolyC code (`while (1);`) locks up the main thread permanently: DOM `keydown` events cannot fire, `Ctrl+Alt+C` can never be delivered, and the tab dies.
 
@@ -223,7 +258,7 @@ Why this is so fast:
 
 ---
 
-## 7. Host Signature Recovery and Fast FFI (`aiwnWasmReader` + `aiwn_cimport_fast`)
+## 8. Host Signature Recovery and Fast FFI (`aiwnWasmReader` + `aiwn_cimport_fast`)
 
 HolyC's JIT ABI passes everything as `i64` bit patterns (`16 x i64 -> i64`), including `F64` values bitcast to `i64`. Emscripten's compiled C runtime functions, however, have real typed WebAssembly signatures (`i32`, `i64`, `f32`, `f64`), and the JS/Wasm boundary strictly requires `Number` for `i32`/`f32`/`f64` and `BigInt` for `i64`.
 
@@ -236,7 +271,7 @@ Rather than hand-maintaining a brittle table of hundreds of C function signature
 
 ---
 
-## 8. Debugging, Profiling, and Headless Node.js Verification
+## 9. Debugging, Profiling, and Headless Node.js Verification
 
 Even inside a browser sandbox, TempleOS's self-inspection tools still work:
 
@@ -247,9 +282,9 @@ Even inside a browser sandbox, TempleOS's self-inspection tools still work:
 
 ---
 
-## 9. Further Reading
+## 10. Further Reading
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) for the shared frontends, unified flat CIR, and native MIR/Cranelift backends.
+- [ARCHITECTURE.md](ARCHITECTURE.md) for the shared frontends, unified flat IR, and native MIR/Cranelift backends.
 - [WASM_PERFORMANCE.md](WASM_PERFORMANCE.md), [WASM_JIT_PERFORMANCE.md](WASM_JIT_PERFORMANCE.md), and [WASM_SIMD_PERFORMANCE.md](WASM_SIMD_PERFORMANCE.md) for measured boot, JIT, and SIMD numbers.
 - [BUILD_AND_TEST.md](BUILD_AND_TEST.md) for `./scripts/build-wasm.sh`, `./scripts/test-wasm.sh`, and `./scripts/serve-wasm.sh`.
 - Andy Wingo, [Just-in-time code generation within WebAssembly](https://wingolog.org/archives/2022/08/18/just-in-time-code-generation-within-webassembly) (2022).
