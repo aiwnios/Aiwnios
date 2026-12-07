@@ -129,7 +129,7 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   };
 
   WBuf out = {0}, type = {0}, imp = {0}, fns = {0}, tag = {0}, glob = {0};
-  WBuf expb = {0}, elem = {0}, datacnt = {0}, code = {0}, data_sec = {0};
+  WBuf expb = {0}, elem = {0}, datacnt = {0}, bhint = {0}, code = {0}, data_sec = {0};
   WBuf name_sec = {0}, mod_sub = {0}, fn_sub = {0};
 
   /* Section 1: 9 types */
@@ -345,6 +345,27 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_u32(&name_sec, (uint32_t)fn_sub.len);
   wb_write(&name_sec, fn_sub.data, fn_sub.len);
 
+  /* Optional custom "metadata.code.branch_hint" section (must appear before Code). */
+  size_t bh_funcs = 0;
+  for (size_t i = 0; i < nfuncs; i++)
+    if (funcs[i].hints && funcs[i].nhints > 0)
+      bh_funcs++;
+  if (bh_funcs > 0) {
+    wb_str(&bhint, "metadata.code.branch_hint");
+    wb_u32(&bhint, (uint32_t)bh_funcs);
+    for (size_t i = 0; i < nfuncs; i++) {
+      if (!funcs[i].hints || funcs[i].nhints == 0)
+        continue;
+      wb_u32(&bhint, (uint32_t)(5 + i));
+      wb_u32(&bhint, (uint32_t)funcs[i].nhints);
+      for (size_t j = 0; j < funcs[i].nhints; j++) {
+        wb_u32(&bhint, funcs[i].hints[j].offset);
+        wb_u32(&bhint, 1); /* reserved payload length = 1 */
+        wb_putc(&bhint, funcs[i].hints[j].taken ? 1 : 0);
+      }
+    }
+  }
+
   /* Final assembly */
   wb_write(&out, "\0asm\1\0\0\0", 8);
   wb_section(&out, 1, &type);
@@ -356,13 +377,15 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_section(&out, 9, &elem);
   if (datacnt.len > 0)
     wb_section(&out, 12, &datacnt);
+  if (bhint.len > 0)
+    wb_section(&out, 0, &bhint);
   wb_section(&out, 10, &code);
   wb_section(&out, 11, &data_sec);
   wb_section(&out, 0, &name_sec);
 
   int failed = out.failed || type.failed || imp.failed || fns.failed ||
                tag.failed || glob.failed || expb.failed || elem.failed ||
-               datacnt.failed || code.failed || data_sec.failed ||
+               datacnt.failed || bhint.failed || code.failed || data_sec.failed ||
                name_sec.failed || mod_sub.failed || fn_sub.failed;
   free(type.data);
   free(imp.data);
@@ -372,6 +395,7 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   free(expb.data);
   free(elem.data);
   free(datacnt.data);
+  free(bhint.data);
   free(code.data);
   free(data_sec.data);
   free(name_sec.data);

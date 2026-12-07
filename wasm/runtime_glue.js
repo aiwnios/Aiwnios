@@ -116,18 +116,29 @@ if (!aiwnIsWorker) {
 }
 if (!aiwnIsWorker) Module.instantiateWasm = function(imports, successCallback) {
   const path = locateFile('aiwnios.wasm');
-  const loadBytes = aiwnIsNode
+  const instantiateFromBytes = bytes => {
+    Module.aiwnHostSignatureInfo = aiwnWasmReader(new Uint8Array(bytes));
+    return WebAssembly.instantiate(bytes, imports);
+  };
+  const promise = aiwnIsNode
     ? require('fs').promises.readFile(path).then(buf =>
-        buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength))
+        instantiateFromBytes(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)))
     : fetch(path, {credentials: 'same-origin'}).then(response => {
         if (!response.ok) throw new Error('AIWN wasm fetch failed: ' + response.status);
-        return response.arrayBuffer();
+        if (typeof WebAssembly.instantiateStreaming === 'function') {
+          /* Stream-compile the original Response (enabling V8's persistent disk
+           * code cache) while scanning a clone in parallel for host signatures. */
+          const clone = response.clone();
+          const sigDone = clone.arrayBuffer().then(bytes => {
+            Module.aiwnHostSignatureInfo = aiwnWasmReader(new Uint8Array(bytes));
+          });
+          return WebAssembly.instantiateStreaming(response, imports)
+            .then(result => sigDone.then(() => result))
+            .catch(() => clone.arrayBuffer().then(instantiateFromBytes));
+        }
+        return response.arrayBuffer().then(instantiateFromBytes);
       });
-  loadBytes
-    .then(bytes => {
-      Module.aiwnHostSignatureInfo = aiwnWasmReader(new Uint8Array(bytes));
-      return WebAssembly.instantiate(bytes, imports);
-    })
+  promise
     /* Pass the compiled Module too: Emscripten posts it to pthread workers so
      * they can instantiate synchronously.  Dropping it left workers with an
      * undefined wasmModule. */
@@ -304,6 +315,7 @@ Module.aiwnWasmYield = function(self, next) {
         const wa = Number(wasmExports['AiwnWasmCoreWakeAddress']());
         const wv = new BigInt64Array(wasmMemory.buffer, wa + nextCore * 8, 1);
         Atomics.add(wv, 0, 1n);
+        Atomics.notify(wv, 0, 1);
       } catch (e) {}
       /* Throttle: the scan picks the foreign task again next Yield;
        * returning synchronously spins at full speed bumping the wake word. */
@@ -575,15 +587,35 @@ Module.aiwnSetupCoreWorker = function(cc, fs) {
   wasmExports['AiwnWasmSetFsTask'](BigInt(fs));
   resumeState.value = wasmExports['AiwnWasmBootContext']();
   /* Cross-worker wakeups travel through this shared word: MPAwake() bumps
-   * it, and this worker resolves only the JSPI stacks it actually owns. */
+   * and notifies it.  Prefer Atomics.waitAsync (zero idle polling, instant
+   * wakeup) with a 2 ms setInterval fallback on older engines. */
   const wakeAddr = Number(wasmExports['AiwnWasmCoreWakeAddress']());
-  Module.aiwnCoreWakeLast = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
-  setInterval(() => {
-    const v = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
-    if (v === Module.aiwnCoreWakeLast) return;
-    Module.aiwnCoreWakeLast = v;
-    if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
-  }, 2);
+  if (typeof Atomics !== 'undefined' && typeof Atomics.waitAsync === 'function') {
+    let last = Atomics.load(new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1), 0);
+    const armWake = () => {
+      const view = new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1);
+      const res = Atomics.waitAsync(view, 0, last);
+      const onWake = () => {
+        const cur = Atomics.load(new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1), 0);
+        if (cur !== last) {
+          last = cur;
+          if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
+        }
+        armWake();
+      };
+      if (res.async) res.value.then(onWake);
+      else queueMicrotask(onWake);
+    };
+    armWake();
+  } else {
+    Module.aiwnCoreWakeLast = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
+    setInterval(() => {
+      const v = Number(dv.getBigInt64(wakeAddr + cc * 8, true));
+      if (v === Module.aiwnCoreWakeLast) return;
+      Module.aiwnCoreWakeLast = v;
+      if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
+    }, 2);
+  }
 };
 
 const aiwnF64Bits = new DataView(new ArrayBuffer(8));

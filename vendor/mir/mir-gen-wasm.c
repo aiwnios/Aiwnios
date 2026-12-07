@@ -266,6 +266,27 @@ typedef struct {
    go through the __aiwn_jit_call import (worker link-on-demand). */
 #define AIWN_BUNDLE_BASE_CONST INT64_C(1048576)
 
+typedef struct AiwnWasmBranchHint {
+  uint32_t offset; /* byte offset of `if`/`br_if` from start of func body */
+  uint8_t taken;   /* 0 = unlikely, 1 = likely */
+} AiwnWasmBranchHint;
+
+typedef struct AiwnWasmBundleFunc {
+  const uint8_t *body;
+  size_t body_len;
+  const char *name;
+  const AiwnWasmBranchHint *hints;
+  size_t nhints;
+} AiwnWasmBundleFunc;
+
+#ifdef __cplusplus
+extern "C"
+#endif
+uint8_t *AiwnWasmAssembleBundle (const AiwnWasmBundleFunc *funcs, size_t nfuncs,
+                                 int64_t base, int shared_memory,
+                                 uint64_t data_base, const uint8_t *data,
+                                 size_t data_len, size_t *out_len);
+
 typedef struct {
   MIR_context_t ctx;
   MIR_alloc_t alloc;
@@ -290,7 +311,24 @@ typedef struct {
   uint32_t task_switch_import; /* import index of __aiwn_task_switch */
   uint32_t frame_cell_local; /* address of the task's frame-top cell */
   uint32_t scratch_local[3]; /* MIR_AIWN_ATOMIC_BIT: bit, mask, word */
+  AiwnWasmBranchHint *hints;
+  size_t nhints, cap_hints;
 } wgen_t;
+
+static void w_branch_hint (wgen_t *w, uint8_t taken) {
+  if (w->nhints == w->cap_hints) {
+    size_t nc = w->cap_hints ? w->cap_hints * 2 : 8;
+    AiwnWasmBranchHint *nh =
+        (AiwnWasmBranchHint *) realloc (w->hints, nc * sizeof *nh);
+    if (nh == NULL)
+      return;
+    w->hints = nh;
+    w->cap_hints = nc;
+  }
+  w->hints[w->nhints].offset = (uint32_t) w->body.len;
+  w->hints[w->nhints].taken = taken;
+  w->nhints++;
+}
 
 /* AIWN: AOT bundles.  An AOT image is one WebAssembly module holding every
    compiled function, instead of one module per function.  Function bodies are
@@ -301,6 +339,8 @@ typedef struct {
 typedef struct {
   MIR_item_t func;
   wasm_buf_t body;
+  AiwnWasmBranchHint *hints;
+  size_t nhints;
   int ready;
 } wbundle_entry_t;
 
@@ -341,8 +381,10 @@ extern "C" {
 #endif
 void MIR_wasm_bundle_begin (MIR_context_t ctx, uint64_t base, unsigned flags) {
   if (aiwn_bundle != NULL) {
-    for (int i = 0; i < aiwn_bundle->n; i++)
+    for (int i = 0; i < aiwn_bundle->n; i++) {
       free (aiwn_bundle->e[i].body.data);
+      free (aiwn_bundle->e[i].hints);
+    }
     free (aiwn_bundle->e);
     free (aiwn_bundle);
     aiwn_bundle = NULL;
@@ -1200,6 +1242,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_I32_CONST);
     wb_i32 (b, (int32_t) w->ninsns);
     wb_putc (b, W_I32_GE_U);
+    w_branch_hint (w, 0); /* unlikely: out-of-range computed jump trap */
     wb_putc (b, W_IF);
     wb_putc (b, 0x40);
     wb_putc (b, W_I32_CONST);
@@ -1263,6 +1306,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
       w_get (w, insn->ops[2], 0);
       wb_putc (b, W_I64_EQZ);
       wb_putc (b, W_I32_EQZ);
+      w_branch_hint (w, 1); /* likely: non-zero copy/fill length */
       wb_putc (b, W_IF);
       wb_putc (b, 0x40);
     }
@@ -1688,6 +1732,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
       wb_putc (b, W_I64_CONST);
       wb_i64 (b, (int64_t) aiwn_bundle->base);
       wb_putc (b, W_I64_GEU);
+      w_branch_hint (w, 1); /* likely: bundle/JIT callee */
       wb_putc (b, W_IF);
       wb_putc (b, W_I64); /* if (result i64) */
       if (w->bundle_end_global != UINT32_MAX)
@@ -1698,6 +1743,7 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
           wb_putc (b, W_GLOBAL_GET);
           wb_u32 (b, w->bundle_end_global);
           wb_putc (b, W_I64_LTU);
+          w_branch_hint (w, 1); /* likely: direct AOT bundle call */
           wb_putc (b, W_IF);
           wb_putc (b, W_I64);
         }
@@ -2266,6 +2312,7 @@ static void w_emit_func (wgen_t *w) {
     wb_putc (b, W_LOCAL_GET);
     wb_u32 (b, w->alloca_base_local);
     wb_putc (b, W_I64_EQZ);
+    w_branch_hint (w, 0); /* unlikely: one-time frame cell init */
     wb_putc (b, W_IF);
     wb_putc (b, 0x40);
     wb_putc (b, W_I64_CONST);
@@ -2281,6 +2328,7 @@ static void w_emit_func (wgen_t *w) {
     wb_putc (b, W_LOCAL_GET);
     wb_u32 (b, w->alloca_base_local);
     wb_putc (b, W_I64_EQZ);
+    w_branch_hint (w, 0); /* unlikely: one-time frame cell init */
     wb_putc (b, W_IF);
     wb_putc (b, 0x40);
     wb_putc (b, W_I64_CONST);
@@ -2482,11 +2530,14 @@ void *MIR_wasm_bundle_gen (MIR_context_t ctx, MIR_item_t func, size_t *out_len) 
     if (out_len)
       *out_len = 0;
     free (w.body.data);
+    free (w.hints);
     free (w.vars);
     free (w.insns);
     return NULL;
   }
   bu->e[ord].body = w.body;
+  bu->e[ord].hints = w.hints;
+  bu->e[ord].nhints = w.nhints;
   bu->e[ord].ready = 1;
   if (out_len)
     *out_len = 0; /* no standalone module bytes */
@@ -2494,20 +2545,6 @@ void *MIR_wasm_bundle_gen (MIR_context_t ctx, MIR_item_t func, size_t *out_len) 
   free (w.insns);
   return (void *) (uintptr_t) (bu->base + (uint64_t) ord);
 }
-
-typedef struct AiwnWasmBundleFunc {
-  const uint8_t *body;
-  size_t body_len;
-  const char *name;
-} AiwnWasmBundleFunc;
-
-#ifdef __cplusplus
-extern "C"
-#endif
-uint8_t *AiwnWasmAssembleBundle (const AiwnWasmBundleFunc *funcs, size_t nfuncs,
-                                 int64_t base, int shared_memory,
-                                 uint64_t data_base, const uint8_t *data,
-                                 size_t data_len, size_t *out_len);
 
 #ifdef __cplusplus
 extern "C"
@@ -2540,6 +2577,8 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
       funcs[i].body = bu->e[i].body.data;
       funcs[i].body_len = bu->e[i].body.len;
       funcs[i].name = name;
+      funcs[i].hints = bu->e[i].hints;
+      funcs[i].nhints = bu->e[i].nhints;
     }
     result = AiwnWasmAssembleBundle (funcs, (size_t) bu_nfuncs, (int64_t) bu->base,
                                      (bu->flags & MIR_WASM_EMIT_SHARED_MEMORY) != 0,
@@ -2547,8 +2586,10 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
                                      out_len);
     free (funcs);
   }
-  for (int i = 0; i < bu_nfuncs; i++)
+  for (int i = 0; i < bu_nfuncs; i++) {
     free (bu->e[i].body.data);
+    free (bu->e[i].hints);
+  }
   free (bu->e);
   free (bu);
   aiwn_bundle = NULL;
@@ -2891,6 +2932,7 @@ cleanup:
   free (glob.data);
   free (patch.data);
   free (w.body.data);
+  free (w.hints);
   free (w.vars);
   free (w.insns);
   return out.data;

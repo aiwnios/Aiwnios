@@ -9,10 +9,17 @@
 extern "C" {
 #endif
 
+typedef struct AiwnWasmBranchHint {
+  uint32_t offset; /* byte offset of `if`/`br_if` from start of func body */
+  uint8_t taken;   /* 0 = unlikely, 1 = likely */
+} AiwnWasmBranchHint;
+
 typedef struct AiwnWasmBundleFunc {
   const uint8_t *body;
   size_t body_len;
   const char *name;
+  const AiwnWasmBranchHint *hints;
+  size_t nhints;
 } AiwnWasmBundleFunc;
 
 void AiwnWasmBundleRemember(uint8_t *bytes, size_t len);
