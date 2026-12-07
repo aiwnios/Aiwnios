@@ -22,7 +22,8 @@ Central hub for human developers and AI coding agents working on Aiwnios.
 - **[WASM_SIMD_PERFORMANCE.md](WASM_SIMD_PERFORMANCE.md)** — Measured MIR memory intrinsics and indexed-frame conversion.
 - **[WASM_JIT_PERFORMANCE.md](WASM_JIT_PERFORMANCE.md)** — Runtime JIT optimization and checksum-checked execution benchmarks.
 - **[WASM_PERFORMANCE.md](WASM_PERFORMANCE.md)** — Browser boot, JIT, map creation and rendering hotspot measurements.
-- **[ARCHITECTURE.md](ARCHITECTURE.md)** — Compiler pipeline (HolyC → MIR → native/WASM), WASM runtime & FFI design, timer-driven break polling, and asset packaging.
+- **[ARCHITECTURE.md](ARCHITECTURE.md)** : Compiler pipeline (HolyC -> MIR/Cranelift -> native/WASM), MIR backend layout, and platform runtime isolation.
+- **[WASM_ARCHITECTURE.md](WASM_ARCHITECTURE.md)** : Deep dive into NATIVE wasm64 (runtime JIT inside WebAssembly, worker `table64` late-linking, JSPI task stacks, `exnref` exceptions, timer-driven break polling, and fast FFI).
 - **[TASKS.md](TASKS.md)** — Structured engineering roadmap, completed milestones, active work, and backlog with verification criteria.
 
 ## Repository Layout

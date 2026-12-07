@@ -1,9 +1,14 @@
 # Aiwnios
 
 Aiwnios is a HolyC compiler and runtime with a dual-backend code generator:
-**MIR** (default, strict C++17 with an aegraph mid-end) and **Cranelift**
-(`-DAIWN_BACKEND=CRANELIFT`), targeting native 64-bit platforms and WebAssembly
-(WASM64).
+MIR (default, strict C++17 with an aegraph mid-end) and Cranelift
+(`-DAIWN_BACKEND=CRANELIFT`), targeting native 64-bit CPUs and NATIVE wasm64
+WebAssembly.
+
+There is no CPU emulator and no bytecode interpreter anywhere in Aiwnios,
+including on the web: in WebAssembly, HolyC compiles straight to real 64-bit
+WebAssembly instructions ahead of time (`HCRT2.BIN`) and on demand via an
+in-browser runtime JIT (see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md)).
 
 <div align="center">
     <img src="img/scrot.png" alt="Aiwnios Screenshot" width="80%">
@@ -11,16 +16,16 @@ Aiwnios is a HolyC compiler and runtime with a dual-backend code generator:
 
 ## Platform Support
 
-| Architecture | Target | Backends | CI Verification |
+| Architecture | Target | Backends | Notes |
 |---|---|---|---|
-| x86_64 | Linux (GCC & Clang + mold/lld LTO) | MIR, Cranelift | Bootstrap (`-db`), JIT, multicore, `-a` bounds check, Xvfb `--talons` + `--workloads`, Rust unit tests |
-| aarch64 | Linux (GCC & Clang) | MIR, Cranelift | Native arm64 bootstrap (`-db`), JIT, multicore, `-a` bounds check, Xvfb `--talons` + `--workloads`, Rust unit tests |
-| riscv64 | Linux (RV64GC / LP64D, GCC & Clang) | MIR, Cranelift | 2× bootstrap, ABI/AOT/atomics/multicore, `-a` bounds check, `--talons` (`scripts/test-riscv64.sh`) |
-| x86_64 | Windows (MinGW-w64, GCC & Clang) | MIR, Cranelift | Cross-build + Wine bootstrap (`-db`), JIT, multicore, `-a` bounds check |
-| aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `macos-15` bootstrap (`-db`), JIT, multicore, `-a` bounds check, `--talons`, Rust unit tests |
-| x86_64 | FreeBSD | MIR, Cranelift | Native VM bootstrap (`-db`), JIT, multicore, `-a` bounds check, `--talons`, Rust unit tests |
-| x86_64 | OpenBSD, NetBSD (W^X) | MIR only (Clang) | Native VM bootstrap (`-db`), JIT, multicore, `-a` bounds check, `--talons` |
-| wasm64 | WebAssembly (Browser & Node.js) | MIR, Cranelift | 12-case headless Node.js suite + `jit-dispatch` + pixel `workloads` + Playwright Chromium & Firefox CI |
+| x86_64 | Linux (GCC & Clang + mold/lld LTO) | MIR, Cranelift | Native host & full LTO |
+| aarch64 | Linux (GCC & Clang) | MIR, Cranelift | Native arm64 (`-ffixed-x28` TLS) |
+| riscv64 | Linux (RV64GC / LP64D, GCC & Clang) | MIR, Cranelift | Native or `qemu-riscv64` |
+| x86_64 | Windows (MinGW-w64, GCC & Clang) | MIR, Cranelift | Native MSYS2 or Linux cross-build + Wine |
+| aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `arm64` (`MAP_JIT` W^X) |
+| x86_64 | FreeBSD | MIR, Cranelift | Clang recommended |
+| x86_64 | OpenBSD, NetBSD (W^X) | MIR only (Clang) | Mandatory W^X dual RX/RW mapping |
+| NATIVE wasm64 | WebAssembly (Browser & Node.js) | MIR, Cranelift | Requires Chromium 137+ or Firefox 153+ (Node.js v24+ headless); zero CPU emulation |
 
 ---
 
@@ -35,7 +40,7 @@ Prerequisites:
 - C/C++17 toolchain (`gcc`/`g++` with LTO plugin, or `clang`/`clang++` with `mold` or `lld`)
 - `cmake`, `libsdl2-dev` (or `sdl2`), `python3`
 - Optional for Cranelift (`--backend CRANELIFT`): Rust toolchain (pinned in `rust-toolchain.toml`)
-- Note on Linux **AArch64** and **RISC-V 64**: build natively with the exact same commands below — no special cross flags are needed on native arm64/rv64 hardware. On AArch64, `x28` is reserved for HolyC TLS (`-ffixed-x28` is set automatically by CMake). On RISC-V 64, RV64GC / LP64D is targeted.
+- Note on Linux AArch64 and RISC-V 64: build natively with the exact same commands below; no special cross flags are needed on native arm64/rv64 hardware. On AArch64, `x28` is reserved for HolyC TLS (`-ffixed-x28` is set automatically by CMake). On RISC-V 64, RV64GC / LP64D is targeted.
 
 Quick build + bootstrap (MIR default):
 
@@ -78,12 +83,12 @@ cmake --build build-native --target aiwnios --parallel
   pkg install -y cmake sdl2 python3 bash
   CC=clang CXX=clang++ ./scripts/test-native.sh --backend MIR
   ```
-- **OpenBSD** (W^X — **Clang + MIR only**; Cranelift is rejected at configure time):
+- OpenBSD (W^X, Clang + MIR only; Cranelift is rejected at configure time):
   ```sh
   pkg_add -I cmake sdl2 bash python%3
   CC=clang CXX=clang++ bash ./scripts/test-native.sh --backend MIR
   ```
-- **NetBSD** (W^X — **Clang + MIR only**):
+- NetBSD (W^X, Clang + MIR only):
   ```sh
   pkgin -y install clang lld cmake SDL2 bash python312
   PATH="/usr/pkg/bin:$PATH" CC=clang CXX=clang++ bash ./scripts/test-native.sh --backend MIR
@@ -92,7 +97,7 @@ cmake --build build-native --target aiwnios --parallel
 ### macOS (Apple Silicon)
 
 Install Xcode Command Line Tools and Homebrew `cmake` + `sdl2`. Do not reuse a
-Linux/AArch64 `HCRT2.BIN` — Apple Silicon enforces `MAP_JIT` W^X and keeps
+Linux/AArch64 `HCRT2.BIN`: Apple Silicon enforces `MAP_JIT` W^X and keeps
 mutable globals off JIT pages.
 
 ```sh
@@ -145,10 +150,14 @@ QEMU_LD_PREFIX=/path/to/rv64/sysroot \
 For Cranelift, install `rustup target add riscv64gc-unknown-linux-gnu` and pass
 `--backend CRANELIFT`.
 
-### WebAssembly (WASM64)
+### WebAssembly (NATIVE wasm64)
 
-Requires a native C/C++ toolchain, CMake, SDL2 headers, Python 3, Node.js v24+,
-and Emscripten 7.0.1:
+Aiwnios on WebAssembly does not emulate x86_64 or interpret bytecode: it
+compiles HolyC natively to 64-bit WebAssembly (using `memory64`, `table64`,
+JSPI, `exnref`, pthreads/atomics, `multi-memory`, `tail-call`, and `simd128`)
+and JIT-compiles games and REPL code on demand inside the browser. Requires
+Chromium 137+ or Firefox 153+ at runtime, and a native C/C++ toolchain, CMake,
+SDL2 headers, Python 3, Node.js v24+, and Emscripten 7.0.1 to build:
 
 ```sh
 ./scripts/build-wasm.sh     # emits build-wasm/site/{aiwnios.wasm,HCRT2.BIN.gz,assets.pack.gz}
@@ -157,7 +166,9 @@ and Emscripten 7.0.1:
 ```
 
 Pass `AIWN_BACKEND=CRANELIFT` to build both `HCRT2.BIN` and the in-browser JIT
-with Cranelift (`wasm64-unknown-unknown`).
+with Cranelift (`wasm64-unknown-unknown`). For a full deep dive into how the
+WASM64 JIT, JSPI task stacks, `exnref` exceptions, and multicore worker linking
+work, see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md).
 
 ---
 
@@ -247,15 +258,17 @@ Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`,
 unified flat IR (`c/cir.h` / `CLFlatNode`), then compiles through
 `OptPassFinal()` → `CL_Compile()` into either:
 
-- **MIR** (`c/backend.c`, `c/backend/*.inc`, `vendor/mir/` — strict C++17 with the Abseil aegraph mid-end), or
-- **Cranelift** (`cranelift_backend/src/lib.rs`, `wasm_export.rs`).
+- MIR (`c/backend.c`, `c/backend/*.inc`, `vendor/mir/`: strict C++17 with the Abseil aegraph mid-end), or
+- Cranelift (`cranelift_backend/src/lib.rs`, `wasm_export.rs`).
 
-See **[DEVMAN.md](DEVMAN.md)** for compiler/runtime internals and
-**[docs/INDEX.md](docs/INDEX.md)** for architecture notes, benchmarks, and the
-engineering roadmap.
+See [DEVMAN.md](DEVMAN.md) for compiler/runtime internals,
+[docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md) for the NATIVE wasm64
+JIT and runtime deep dive, and [docs/INDEX.md](docs/INDEX.md) for architecture
+notes, benchmarks, and the engineering roadmap.
 
 ## Credits
 
+- [Andy Wingo: Just-in-time code generation within WebAssembly](https://wingolog.org/archives/2022/08/18/just-in-time-code-generation-within-webassembly) (the initial spark for runtime JIT compilation inside WebAssembly)
 - [MIR](https://github.com/vnmakarov/mir)
 - [Cranelift](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift)
 - [Abseil](https://github.com/abseil/abseil-cpp)

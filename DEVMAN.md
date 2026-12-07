@@ -2,7 +2,7 @@
 
 This manual describes the current compiler and runtime architecture of Aiwnios: the unified flat IR (`CIR`), the shared `CL_*` bridge, the two selectable codegen backends (**MIR** and **Cranelift**), target capability abstractions, and the native/WebAssembly runtime layers.
 
-For build/test scripts and benchmarks, see [docs/INDEX.md](docs/INDEX.md) and [docs/BUILD_AND_TEST.md](docs/BUILD_AND_TEST.md).
+For build/test scripts and benchmarks, see [docs/INDEX.md](docs/INDEX.md) and [docs/BUILD_AND_TEST.md](docs/BUILD_AND_TEST.md). For the full NATIVE wasm64 runtime and in-browser JIT architecture, see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md).
 
 ---
 
@@ -97,7 +97,7 @@ Target capabilities are centralized rather than scattered across ad-hoc checks:
   - `x86_64`: SysV on Linux/FreeBSD/OpenBSD/NetBSD (`%gs:0xF0`/`0xF8`, or `%fs` on OpenBSD/NetBSD W^X); Microsoft x64 fastcall on Win64.
   - `aarch64`: AAPCS64 on Linux, `AppleAarch64` on Darwin; `x28` is globally reserved (`-ffixed-x28`) for HolyC `__fsgs[2]` TLS (`x18` is additionally reserved on Darwin).
   - `riscv64`: RV64IMAFDC / LP64D SysV; `Fs`/`Gs` live in native `tp`-relative `__thread` slots.
-  - `wasm64`: Memory64 + Table64 + JSPI + shared-memory pthreads + `exnref` + SIMD128; `Fs`/`Gs` are per-worker `_Thread_local` slots.
+  - `wasm64`: NATIVE wasm64 (zero CPU emulation) using `memory64`, `table64`, JSPI, shared-memory pthreads, `exnref`, `multi-memory`, `tail-call`, and `simd128`; `Fs`/`Gs` are per-worker `_Thread_local` slots (see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md) for full details).
 
 ---
 
