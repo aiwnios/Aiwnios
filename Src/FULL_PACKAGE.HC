@@ -418,7 +418,8 @@ WasmDbgInfoFix;
 public Bool AiwnWasmQueueCommand(U8 *text)
 {
   CTask *task=sys_focus_task;
-  if (!TaskValidate(task) || !Bt(&task->task_flags,TASKf_CMD_LINE_PMT))
+  if (!TaskValidate(task) || !Bt(&task->task_flags,TASKf_CMD_LINE_PMT) ||
+      !ac.hash_table || Bt(&ac.flags,ACf_INIT_IN_PROGRESS))
     return FALSE;
   I64 last=0;
   while (*text) {
