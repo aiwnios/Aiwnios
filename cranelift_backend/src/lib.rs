@@ -1633,12 +1633,10 @@ impl Backend {
         &mut self,
         b: &mut FunctionBuilder,
         isa: &dyn cranelift_codegen::isa::TargetIsa,
-        cname: *const c_char,
-        is_cimport: bool,
+        cname: Option<*const c_char>,
         args: &[Value],
         orig: &[Val],
-        flat: &Ir<'_>,
-        call_node: u32,
+        (flat, call_node): (&Ir<'_>, u32),
     ) -> Option<Value> {
         if args.len() < 3 {
             return None;
@@ -1653,8 +1651,8 @@ impl Backend {
         if CL_ClassifyBuiltinCall(
             &raw_ir,
             call_node,
-            cname,
-            is_cimport as i32,
+            cname.unwrap_or(ptr::null()),
+            cname.is_some() as i32,
             self.is_aot as i32,
             args.len() as i32,
             origins.as_ptr(),
@@ -3667,20 +3665,14 @@ unsafe fn compile_impl(
                 // Match memory builtins (both AOT C-imports and JIT thunk-address
                 // calls) through the shared C classifier.
                 if n >= 3 {
-                    let cname_ptr = if is_cimport {
-                        CL_GlobalName(fglobal)
-                    } else {
-                        ptr::null()
-                    };
+                    let cname_ptr = is_cimport.then(|| CL_GlobalName(fglobal));
                     if let Some(mem) = be.mem_intrinsic(
                         &mut b,
                         &*isa,
                         cname_ptr,
-                        is_cimport,
                         &bits_args,
                         &popped,
-                        &flat,
-                        node,
+                        (&flat, node),
                     ) {
                         stack.push(Val::rvalue(mem, nd.raw, node));
                         continue;
