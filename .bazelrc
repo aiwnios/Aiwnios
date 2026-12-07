@@ -1,6 +1,6 @@
 # ---- Common / Incremental & Caching ----
 common --enable_bzlmod
-common --lockfile_mode=update
+common --lockfile_mode=off
 
 # Persistent local action & repository caches survive `bazel clean` and branch switches.
 common --repository_cache=~/.cache/bazel-aiwnios-repo

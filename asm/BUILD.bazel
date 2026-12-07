@@ -4,6 +4,7 @@ package(default_visibility = ["//visibility:public"])
 
 cc_library(
     name = "ffi",
+    alwayslink = True,
     srcs = select({
         "//bazel:is_wasm": [],
         "//bazel:windows_x86_64": [

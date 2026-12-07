@@ -155,18 +155,16 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-x64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-linux-x64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            bazel-linux-x64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            bazel-linux-x64-v1-${{ matrix.toolchain }}-
+            bazel-linux-x64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            bazel-linux-x64-v2-${{ matrix.toolchain }}-
 
       - name: Build & test native Linux x86_64 (Bazel)
         run: |
           flags=()
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
-          else
-            flags+=(--config=gcc-lto)
           fi
           targets=(
             //tests:native_smoke_test
@@ -249,18 +247,16 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-arm64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-linux-arm64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            bazel-linux-arm64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            bazel-linux-arm64-v1-${{ matrix.toolchain }}-
+            bazel-linux-arm64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            bazel-linux-arm64-v2-${{ matrix.toolchain }}-
 
       - name: Build & test native AArch64 (Bazel)
         run: |
           flags=()
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
-          else
-            flags+=(--config=gcc-lto)
           fi
           targets=(
             //tests:native_smoke_test
@@ -326,10 +322,10 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-rv64-v1-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-linux-rv64-v2-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            bazel-linux-rv64-v1-${{ matrix.backend }}-
-            bazel-linux-rv64-v1-
+            bazel-linux-rv64-v2-${{ matrix.backend }}-
+            bazel-linux-rv64-v2-
 
       - name: Cache cross-built SDL2 for riscv64
         id: sdl2-rv64
@@ -414,10 +410,10 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-win64-v1-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-win64-v2-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            bazel-win64-v1-${{ matrix.backend }}-
-            bazel-win64-v1-
+            bazel-win64-v2-${{ matrix.backend }}-
+            bazel-win64-v2-
 
       - name: Cache MinGW SDL2
         id: sdl2-mingw
@@ -488,10 +484,10 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-macos-arm64-v1-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-macos-arm64-v2-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            bazel-macos-arm64-v1-${{ matrix.backend }}-
-            bazel-macos-arm64-v1-
+            bazel-macos-arm64-v2-${{ matrix.backend }}-
+            bazel-macos-arm64-v2-
 
       - name: Build & test Apple Silicon (Bazel)
         run: |
@@ -665,7 +661,10 @@ jobs:
 
       - name: Install host dependencies
         run: |
-          sudo apt-get update
+          for i in 1 2 3; do
+            sudo apt-get update && break
+            sleep 5
+          done
           sudo apt-get install -y --no-install-recommends \
             build-essential libsdl2-dev libnuma-dev python3
 
@@ -687,9 +686,9 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-wasm64-v1-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc', 'c/**', 'vendor/**', 'wasm/**', 'Src/**') }}
+          key: bazel-wasm64-v2-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'vendor/**', 'wasm/**', 'Src/**') }}
           restore-keys: |
-            bazel-wasm64-v1-
+            bazel-wasm64-v2-
 
       - name: Build WASM64 release site (Bazel, pinned Emscripten 7.0.1 + full LTO)
         id: wasm_build

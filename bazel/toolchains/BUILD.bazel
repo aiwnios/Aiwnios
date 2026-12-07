@@ -11,6 +11,7 @@ cross_cc_toolchain_config(
     builtin_include_dirs = [
         "/usr/x86_64-w64-mingw32",
         "/usr/lib/gcc/x86_64-w64-mingw32",
+        "/tmp/sdl2-mingw/x86_64-w64-mingw32/include",
         "/usr/include",
     ],
     compile_flags = [],
@@ -59,6 +60,7 @@ cross_cc_toolchain_config(
         "/usr/riscv64-linux-gnu",
         "/usr/lib/gcc-cross/riscv64-linux-gnu",
         "/usr/lib/gcc/riscv64-linux-gnu",
+        "/tmp/sdl2-riscv64/include",
         "/usr/include",
     ],
     compile_flags = [
