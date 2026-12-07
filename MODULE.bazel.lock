@@ -220,14 +220,15 @@
     "@@emsdk+//:emscripten_cache.bzl%emscripten_cache": {
       "general": {
         "bzlTransitiveDigest": "3DgiP8fPZPy6qdtRGjf4cPNZFohfnP8gP3DSqOJ/bTQ=",
-        "usagesDigest": "V/GMgaRsRNmXEQp2NvRjUl8FV7DmdxThYa6OhORo7Uk=",
+        "usagesDigest": "VY8P2GjZyM0eVqpuunI5Pu8G39bprB+ZS3ePcQ/AGps=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "emscripten_cache": {
             "repoRuleId": "@@emsdk+//:emscripten_cache.bzl%_emscripten_cache_repository",
             "attributes": {
               "configuration": [
-                "--wasm64"
+                "--wasm64",
+                "--lto"
               ],
               "targets": [
                 "SYSTEM",

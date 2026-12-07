@@ -31,6 +31,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 512M
@@ -124,90 +127,72 @@ jobs:
       matrix:
         toolchain: [gnu, clang]
         backend: [MIR, CRANELIFT]
-    env:
-      SCCACHE_DIR: ${{ github.workspace }}/.sccache
-      SCCACHE_CACHE_SIZE: 512M
     steps:
       - uses: actions/checkout@v4
 
       - name: Install dependencies
-        id: deps
         run: |
           sudo apt-get update
-          pkgs="build-essential cmake libsdl2-dev libnuma-dev sccache python3 xvfb xauth imagemagick"
+          pkgs="build-essential libsdl2-dev libnuma-dev python3 xvfb xauth imagemagick"
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             pkgs="$pkgs clang mold lld"
           fi
+          if [ "${{ matrix.toolchain }}" = "gnu" ] && [ "${{ matrix.backend }}" = "MIR" ]; then
+            pkgs="$pkgs cmake"
+          fi
           sudo apt-get install -y --no-install-recommends $pkgs
 
-      - name: Verify Clang can link with mold
-        if: matrix.toolchain == 'clang'
-        run: |
-          mold --version
-          printf 'int main(void) { return 0; }\n' | clang -x c - -fuse-ld=mold -o "$RUNNER_TEMP/aiwn-mold-probe"
-          readelf -p .comment "$RUNNER_TEMP/aiwn-mold-probe" | grep -i mold
-
-      - name: Setup Node.js
-        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
-        uses: actions/setup-node@v4
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.18.0
         with:
-          node-version: "26"
+          bazelisk-cache: true
 
-      - name: Restore Linux sccache
-        id: sccache_store
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: sccache-linux-x64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'c/**', 'CMakeLists.txt', 'cmake/toolchains/**', 'vendor/**', 'cranelift_backend/src/**') }}
-          restore-keys: |
-            sccache-linux-x64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            sccache-linux-x64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-
-
-      - name: Restore Linux Cargo build cache
-        id: cargo_cache
-        if: matrix.backend == 'CRANELIFT'
+      - name: Restore Bazel cache
+        id: bazel_cache
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-ci-v2-linux-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: bazel-linux-x64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            cargo-ci-v2-linux-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-ci-v2-linux-x64-${{ runner.arch }}-${{ matrix.toolchain }}-
+            bazel-linux-x64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            bazel-linux-x64-v1-${{ matrix.toolchain }}-
 
-      - name: Build, bootstrap & test native Linux x86_64
-        env:
-          CMAKE_C_COMPILER_LAUNCHER: sccache
-          CMAKE_CXX_COMPILER_LAUNCHER: sccache
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
+      - name: Build & test native Linux x86_64 (Bazel)
         run: |
+          flags=()
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            export CC=clang CXX=clang++
+            flags+=(--config=clang --config=release)
           else
-            export CC=gcc CXX=g++
+            flags+=(--config=gcc-lto)
           fi
+          targets=(
+            //tests:native_smoke_test
+            //tests:native_mp_threads_test
+            //tests:native_bounds_check_test
+            //tests:asm_sf_arg_warn_test
+          )
           if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            export RUSTC_WRAPPER=sccache
-            export CARGO_INCREMENTAL=0
+            flags+=(--config=cranelift)
+            targets+=(//cranelift_backend:cranelift_backend_test)
           fi
-          ./scripts/test-native.sh \
-            --backend "${{ matrix.backend }}" \
-            --build-dir "build-x64-${{ matrix.toolchain }}-${{ matrix.backend }}" \
-            --talons --workloads
+          bazel test "${flags[@]}" "${targets[@]}"
+          bazel build "${flags[@]}" //:aiwnios //:hcrt
 
-      - name: Run Cranelift Rust unit tests
-        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
-        working-directory: cranelift_backend
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
-        run: cargo test --lib
+          boot_dir="$RUNNER_TEMP/bazel-boot-x64-${{ matrix.toolchain }}-${{ matrix.backend }}"
+          rm -rf "$boot_dir"
+          mkdir -p "$boot_dir"
+          cp -L bazel-bin/aiwnios bazel-bin/HCRT2.BIN bazel-bin/HCRT2.DBG.Z "$boot_dir/"
+          chmod +x "$boot_dir/aiwnios"
 
-      - name: Verify Cranelift is rejected on OpenBSD/NetBSD W^X and WASM
+          PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            python3 tests/gui/talons_headless.py --video x11 --boot "$boot_dir" -- "$boot_dir/aiwnios"
+          workload_out=$(mktemp -d "$boot_dir/workloads.XXXXXX")
+          python3 -B tests/workload/run.py --boot "$boot_dir" --out "$workload_out" -- "$boot_dir/aiwnios"
+
+      - name: Verify Cranelift is rejected on OpenBSD/NetBSD W^X (CMake)
         if: matrix.toolchain == 'gnu' && matrix.backend == 'MIR'
         run: |
           for os in OPENBSD NETBSD; do
@@ -219,30 +204,15 @@ jobs:
           done
           echo "Verified CRANELIFT rejection on OpenBSD and NetBSD"
 
-      - name: Report Linux sccache statistics
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        continue-on-error: true
-        run: sccache --show-stats
-
-      - name: Save Linux sccache
-        if: ${{ !cancelled() && steps.sccache_store.outcome == 'success' && steps.sccache_store.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: ${{ steps.sccache_store.outputs.cache-primary-key }}
-
-      - name: Save Cargo build cache
-        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+      - name: Save Bazel cache
+        if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
   linux-arm64:
     needs: changes
@@ -260,85 +230,70 @@ jobs:
       - name: Install native AArch64 build dependencies
         run: |
           sudo apt-get update
-          pkgs="build-essential cmake libsdl2-dev ccache python3 xvfb xauth imagemagick"
+          pkgs="build-essential libsdl2-dev python3 xvfb xauth imagemagick"
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             pkgs="$pkgs clang mold lld"
           fi
           sudo apt-get install -y --no-install-recommends $pkgs
 
-      - name: Verify Clang can link with mold
-        if: matrix.toolchain == 'clang'
-        run: |
-          mold --version
-          printf 'int main(void) { return 0; }\n' | clang -x c - -fuse-ld=mold -o "$RUNNER_TEMP/aiwn-mold-probe"
-          readelf -p .comment "$RUNNER_TEMP/aiwn-mold-probe" | grep -i mold
-
-      - name: Restore Linux compiler cache
-        id: ccache
-        continue-on-error: true
-        uses: actions/cache/restore@v4
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.18.0
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            ccache-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            ccache-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-
+          bazelisk-cache: true
 
-      - name: Restore Linux Cargo build cache
-        id: cargo_cache
-        if: matrix.backend == 'CRANELIFT'
+      - name: Restore Bazel cache
+        id: bazel_cache
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: bazel-linux-arm64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            cargo-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-ci-v2-linux-arm64-${{ runner.arch }}-${{ matrix.toolchain }}-
+            bazel-linux-arm64-v1-${{ matrix.toolchain }}-${{ matrix.backend }}-
+            bazel-linux-arm64-v1-${{ matrix.toolchain }}-
 
-      - name: Build, bootstrap & test native AArch64
-        env:
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+      - name: Build & test native AArch64 (Bazel)
         run: |
+          flags=()
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            export CC=clang CXX=clang++
+            flags+=(--config=clang --config=release)
           else
-            export CC=gcc CXX=g++
+            flags+=(--config=gcc-lto)
           fi
-          ./scripts/test-native.sh \
-            --backend "${{ matrix.backend }}" \
-            --build-dir "build-arm64-${{ matrix.toolchain }}-${{ matrix.backend }}" \
-            --talons --workloads
+          targets=(
+            //tests:native_smoke_test
+            //tests:native_mp_threads_test
+            //tests:native_bounds_check_test
+          )
+          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+            flags+=(--config=cranelift)
+            targets+=(//cranelift_backend:cranelift_backend_test)
+          fi
+          bazel test "${flags[@]}" "${targets[@]}"
+          bazel build "${flags[@]}" //:aiwnios //:hcrt
 
-      - name: Run Cranelift Rust unit tests (native AArch64)
-        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
-        working-directory: cranelift_backend
-        run: cargo test --lib
+          boot_dir="$RUNNER_TEMP/bazel-boot-arm64-${{ matrix.toolchain }}-${{ matrix.backend }}"
+          rm -rf "$boot_dir"
+          mkdir -p "$boot_dir"
+          cp -L bazel-bin/aiwnios bazel-bin/HCRT2.BIN bazel-bin/HCRT2.DBG.Z "$boot_dir/"
+          chmod +x "$boot_dir/aiwnios"
 
-      - name: Save compiler cache
-        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+            python3 tests/gui/talons_headless.py --video x11 --boot "$boot_dir" -- "$boot_dir/aiwnios"
+          workload_out=$(mktemp -d "$boot_dir/workloads.XXXXXX")
+          python3 -B tests/workload/run.py --boot "$boot_dir" --out "$workload_out" -- "$boot_dir/aiwnios"
 
-      - name: Save Cargo build cache
-        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+      - name: Save Bazel cache
+        if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
   linux-riscv64:
     needs: changes
@@ -571,82 +526,59 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install SDL2, ccache & coreutils
-        run: brew install sdl2 ccache coreutils
+      - name: Install SDL2 & coreutils
+        run: brew install sdl2 coreutils
 
-      - name: Restore macOS compiler cache
-        id: ccache
-        continue-on-error: true
-        uses: actions/cache/restore@v4
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.18.0
         with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-ci-v2-macos-${{ runner.arch }}-${{ matrix.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            ccache-ci-v2-macos-${{ runner.arch }}-${{ matrix.backend }}-
-            ccache-ci-v2-macos-${{ runner.arch }}-
+          bazelisk-cache: true
 
-      - name: Restore macOS Cargo build cache
-        id: cargo_cache
-        if: matrix.backend == 'CRANELIFT'
+      - name: Restore Bazel cache
+        id: bazel_cache
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: bazel-macos-arm64-v1-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-ci-v2-macos-${{ runner.arch }}-
+            bazel-macos-arm64-v1-${{ matrix.backend }}-
+            bazel-macos-arm64-v1-
 
-      - name: Build, bootstrap & test Apple Silicon
-        env:
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
-          AIWN_CMAKE_ARGS: "-DCMAKE_OSX_ARCHITECTURES=arm64"
-          AIWN_BOOTSTRAP_BACKTRACE: "1"
-        run: ./scripts/test-native.sh --backend "${{ matrix.backend }}" --talons
+      - name: Build & test Apple Silicon (Bazel)
+        run: |
+          flags=(--config=lto)
+          targets=(
+            //tests:native_smoke_test
+            //tests:native_mp_threads_test
+            //tests:native_bounds_check_test
+          )
+          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+            flags+=(--config=cranelift)
+            targets+=(//cranelift_backend:cranelift_backend_test)
+          fi
+          bazel test "${flags[@]}" "${targets[@]}"
+          bazel build "${flags[@]}" //:aiwnios //:hcrt
 
-      - name: Run Cranelift Rust unit tests (macOS Apple Silicon)
-        if: matrix.backend == 'CRANELIFT'
-        working-directory: cranelift_backend
-        run: cargo test --lib
+          boot_dir="$RUNNER_TEMP/bazel-boot-macos-${{ matrix.backend }}"
+          rm -rf "$boot_dir"
+          mkdir -p "$boot_dir"
+          cp -L bazel-bin/aiwnios bazel-bin/HCRT2.BIN bazel-bin/HCRT2.DBG.Z "$boot_dir/"
+          chmod +x "$boot_dir/aiwnios"
 
-      - name: Save compiler cache
-        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/gui/talons_headless.py --boot "$boot_dir" -- "$boot_dir/aiwnios"
 
-      - name: Save Cargo build cache
-        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+      - name: Save Bazel cache
+        if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
-
-      - name: Collect macOS bootstrap diagnostics
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-bootstrap-diagnostics-${{ matrix.backend }}
-          path: |
-            build-native/bootstrap.log
-            build-native-cranelift/bootstrap.log
-            build-native/bootstrap-lldb.log
-            build-native-cranelift/bootstrap-lldb.log
-            ~/Library/Logs/DiagnosticReports/aiwnios*.ips
-          if-no-files-found: ignore
-          retention-days: 7
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
   freebsd-x86_64:
     needs: changes
@@ -780,7 +712,7 @@ jobs:
   wasm64:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
-    name: WebAssembly wasm64 (MIR)
+    name: WebAssembly wasm64 (MIR, Release via Bazel)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -789,58 +721,61 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake libsdl2-dev libnuma-dev python3
+            build-essential libsdl2-dev libnuma-dev python3
 
       - name: Setup Node.js 26
         uses: actions/setup-node@v4
         with:
           node-version: "26"
 
-      - name: Check disk headroom before Emscripten setup
-        run: |
-          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-          df -i "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
-
-      - name: Setup Emscripten 7.0.1
-        uses: mymindstorm/setup-emsdk@v14
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.18.0
         with:
-          version: "7.0.1"
-          actions-cache-folder: emsdk-cache
+          bazelisk-cache: true
 
-      - name: Set Emscripten sysroot cache directory
-        run: echo "EM_CACHE=$RUNNER_TEMP/aiwnios-em-cache" >> "$GITHUB_ENV"
-
-      - name: Restore Emscripten sysroot cache
-        id: em_sysroot
+      - name: Restore Bazel cache (WASM64)
+        id: bazel_cache
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
-          path: ${{ runner.temp }}/aiwnios-em-cache
-          key: emsysroot-v1-${{ runner.os }}-${{ runner.arch }}-7.0.1-${{ hashFiles('CMakeLists.txt', 'c/CMakeLists.txt', 'wasm/build.sh') }}
+          path: |
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: bazel-wasm64-v1-${{ hashFiles('MODULE.bazel', 'MODULE.bazel.lock', '.bazelrc', 'c/**', 'vendor/**', 'wasm/**', 'Src/**') }}
+          restore-keys: |
+            bazel-wasm64-v1-
 
-      - name: Build WASM site (MIR)
+      - name: Build WASM64 release site (Bazel, pinned Emscripten 7.0.1 + full LTO)
         id: wasm_build
-        run: ./scripts/build-wasm.sh "build-wasm-MIR"
+        run: |
+          bazel build --config=wasm //:wasm_site
+          rm -rf wasm-pages-site
+          mkdir -p wasm-pages-site
+          cp -RL bazel-bin/wasm_site/. wasm-pages-site/
+          ls -lh wasm-pages-site/ wasm-pages-site/wasm/
 
-      - name: Save Emscripten sysroot cache
-        if: ${{ !cancelled() && steps.em_sysroot.outcome == 'success' && steps.em_sysroot.outputs.cache-hit != 'true' && steps.wasm_build.outcome == 'success' }}
+      - name: Save Bazel cache (WASM64)
+        if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' && steps.wasm_build.outcome == 'success' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
-          path: ${{ runner.temp }}/aiwnios-em-cache
-          key: ${{ steps.em_sysroot.outputs.cache-primary-key }}
+          path: |
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
       - name: Run full headless Node.js WASM test suite (MIR)
         run: |
-          AIWN_WASM_SITE="$PWD/build-wasm-MIR/site" ./scripts/test-wasm.sh
-          AIWN_WASM_SITE="$PWD/build-wasm-MIR/site" ./scripts/test-wasm.sh jit-dispatch workloads
+          bazel test --config=wasm //tests:wasm_boot_test
+          AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh
+          AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh jit-dispatch workloads
 
       - name: Run real browser WASM tests (Chromium & Firefox)
         run: |
           python3 -m venv .venv-browser
           .venv-browser/bin/pip install --quiet pillow playwright
           .venv-browser/bin/playwright install --with-deps chromium firefox
-          ./scripts/serve-wasm.sh 8114 "$PWD/build-wasm-MIR/site" >/tmp/wasm-srv.log 2>&1 &
+          ./scripts/serve-wasm.sh 8114 "$PWD/wasm-pages-site" >/tmp/wasm-srv.log 2>&1 &
           SRV_PID=$!
           trap 'kill "$SRV_PID" 2>/dev/null || true' EXIT
           for _ in $(seq 1 20); do
@@ -861,7 +796,33 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: aiwnios-wasm-mir
-          path: build-wasm-MIR/site
+          path: wasm-pages-site
+
+      - name: Upload GitHub Pages artifact
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: wasm-pages-site
+
+  deploy-pages:
+    needs: wasm64
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+    name: Deploy WASM site to GitHub Pages
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
 
   static-analysis:
     needs: changes

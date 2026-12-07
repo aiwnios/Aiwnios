@@ -187,22 +187,27 @@ genrule(
         ":aiwnios_wasm",
         ":wasm_assets",
         ":wasm_hcrt",
+        "//wasm:coi-serviceworker.js",
         "//wasm:features_data.js",
         "//wasm:run.html",
     ],
     outs = [
+        "wasm_site/.nojekyll",
         "wasm_site/aiwnios.js",
         "wasm_site/aiwnios.wasm",
         "wasm_site/assets.pack.gz",
+        "wasm_site/coi-serviceworker.js",
         "wasm_site/HCRT2.BIN.gz",
         "wasm_site/HCRT2.DBG.Z",
-        "wasm_site/features_data.js",
         "wasm_site/index.html",
+        "wasm_site/wasm/features_data.js",
+        "wasm_site/wasm/run.html",
     ],
     cmd = """
     set -euo pipefail
     OUT_DIR="$$(dirname "$(location wasm_site/index.html)")"
-    mkdir -p "$$OUT_DIR"
+    mkdir -p "$$OUT_DIR/wasm"
+    : > "$$OUT_DIR/.nojekyll"
     for f in $(locations :aiwnios_wasm); do
       cp "$$f" "$$OUT_DIR/$$(basename "$$f")"
     done
@@ -213,8 +218,21 @@ genrule(
         *.DBG.Z.wasm) cp "$$f" "$$OUT_DIR/HCRT2.DBG.Z" ;;
       esac
     done
-    cp "$(location //wasm:features_data.js)" "$$OUT_DIR/features_data.js"
-    cp "$(location //wasm:run.html)" "$$OUT_DIR/index.html"
+    cp "$(location //wasm:coi-serviceworker.js)" "$$OUT_DIR/coi-serviceworker.js"
+    cp "$(location //wasm:features_data.js)" "$$OUT_DIR/wasm/features_data.js"
+    cp "$(location //wasm:run.html)" "$$OUT_DIR/wasm/run.html"
+    cat > "$$OUT_DIR/index.html" <<'EOF'
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aiwnios</title>
+<meta http-equiv="refresh" content="0; url=wasm/run.html">
+<script>location.replace('wasm/run.html' + location.search + location.hash);</script>
+</head>
+<body><a href="wasm/run.html">Launch Aiwnios</a></body>
+</html>
+EOF
     """,
 )
 

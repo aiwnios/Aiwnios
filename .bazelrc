@@ -64,6 +64,10 @@ build:wasm_hcrt --//bazel:backend=mir
 build:wasm_hcrt --//bazel:wasm_hcrt=true
 
 build:wasm --//bazel:backend=mir
+build:wasm --compilation_mode=opt
+build:wasm --copt=-O3
+build:wasm --copt=-flto=full
+build:wasm --linkopt=-flto=full
 
 # ---- Rust flags matching cranelift_backend/.cargo/config.toml ----
 build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Zthreads=8
