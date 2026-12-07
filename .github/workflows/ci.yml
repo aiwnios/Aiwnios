@@ -298,59 +298,38 @@ jobs:
   linux-riscv64:
     needs: changes
     if: needs.changes.outputs.riscv64 == 'true'
-    name: Linux RISC-V 64 (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    name: Linux RISC-V 64 (gnu / ${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        toolchain: [gnu, clang]
         backend: [MIR, CRANELIFT]
-    env:
-      SCCACHE_DIR: ${{ github.workspace }}/.sccache
-      SCCACHE_CACHE_SIZE: 512M
     steps:
       - uses: actions/checkout@v4
 
       - name: Install RISC-V cross-toolchain & qemu-user
-        id: deps
         run: |
           sudo apt-get update
-          pkgs="cmake gcc-riscv64-linux-gnu g++-riscv64-linux-gnu qemu-user sccache curl python3"
-          if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            pkgs="$pkgs clang mold lld"
-          fi
-          sudo apt-get install -y --no-install-recommends $pkgs
+          sudo apt-get install -y --no-install-recommends \
+            cmake gcc-riscv64-linux-gnu g++-riscv64-linux-gnu qemu-user curl python3
 
-      - name: Install Rust riscv64 target
-        if: matrix.backend == 'CRANELIFT'
-        run: rustup target add riscv64gc-unknown-linux-gnu
-
-      - name: Restore RISC-V sccache
-        id: sccache_store
-        continue-on-error: true
-        uses: actions/cache/restore@v4
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.18.0
         with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: sccache-linux-rv64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'c/**', 'CMakeLists.txt', 'cmake/toolchains/**', 'vendor/**', 'cranelift_backend/src/**') }}
-          restore-keys: |
-            sccache-linux-rv64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            sccache-linux-rv64-v1-${{ runner.arch }}-${{ matrix.toolchain }}-
+          bazelisk-cache: true
 
-      - name: Restore Cargo build cache
-        id: cargo_cache
-        if: matrix.backend == 'CRANELIFT'
+      - name: Restore Bazel cache (RISC-V 64)
+        id: bazel_cache
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-ci-v2-linux-rv64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: bazel-linux-rv64-v1-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            cargo-ci-v2-linux-rv64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-ci-v2-linux-rv64-${{ runner.arch }}-${{ matrix.toolchain }}-
+            bazel-linux-rv64-v1-${{ matrix.backend }}-
+            bazel-linux-rv64-v1-
 
       - name: Cache cross-built SDL2 for riscv64
         id: sdl2-rv64
@@ -374,61 +353,44 @@ jobs:
           cmake --build /tmp/sdl2-rv64-build --parallel "$(nproc)"
           cmake --install /tmp/sdl2-rv64-build
 
-      - name: Cross-build & run RISC-V 64 test suite under qemu-riscv64
+      - name: Cross-build (Bazel) & run RISC-V 64 test suite under qemu-riscv64
         env:
-          CMAKE_C_COMPILER_LAUNCHER: sccache
-          CMAKE_CXX_COMPILER_LAUNCHER: sccache
-          SDL2_DIR: /tmp/sdl2-riscv64/lib/cmake/SDL2
           QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
-          AIWN_LTO: OFF
         run: |
-          if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            export AIWN_CLANG=ON
-          fi
+          flags=(
+            --config=riscv64
+            --copt=-I/tmp/sdl2-riscv64/include
+            --copt=-I/tmp/sdl2-riscv64/include/SDL2
+            --linkopt=-L/tmp/sdl2-riscv64/lib
+          )
           if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            export RUSTC_WRAPPER=sccache
-            export CARGO_INCREMENTAL=0
+            flags+=(--config=cranelift)
           fi
-          AIWN_BUILD_JOBS="$(nproc)" \
+          bazel build "${flags[@]}" //:aiwnios
+          AIWN_PREBUILT_BIN="$PWD/bazel-bin/aiwnios" \
             ./scripts/test-riscv64.sh \
               --backend "${{ matrix.backend }}" \
-              --build-dir "build-riscv64-${{ matrix.toolchain }}-${{ matrix.backend }}" \
+              --build-dir "build-riscv64-gnu-${{ matrix.backend }}" \
               --talons
 
-      - name: Report RISC-V sccache statistics
-        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
-        continue-on-error: true
-        run: sccache --show-stats
-
-      - name: Save RISC-V sccache
-        if: ${{ !cancelled() && steps.sccache_store.outcome == 'success' && steps.sccache_store.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: ${{ steps.sccache_store.outputs.cache-primary-key }}
-
-      - name: Save Cargo build cache
-        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+      - name: Save Bazel cache (RISC-V 64)
+        if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
   windows-x86_64-mingw:
     needs: changes
     if: needs.changes.outputs.win64 == 'true'
-    name: Windows x86_64 MinGW (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    name: Windows x86_64 MinGW (gnu / ${{ matrix.backend }})
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        toolchain: [gnu, clang]
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
@@ -436,31 +398,26 @@ jobs:
       - name: Install MinGW-w64 toolchain & Wine
         run: |
           sudo apt-get update
-          pkgs="cmake gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine wine64 ccache curl"
-          if [ "${{ matrix.toolchain }}" = "clang" ]; then
-            pkgs="$pkgs clang lld"
-          fi
-          sudo apt-get install -y --no-install-recommends $pkgs
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine wine64 curl
 
-      - name: Install Rust windows-gnu target
-        if: matrix.backend == 'CRANELIFT'
-        run: rustup target add x86_64-pc-windows-gnu
+      - name: Setup Bazel
+        uses: bazel-contrib/setup-bazel@0.18.0
+        with:
+          bazelisk-cache: true
 
-      - name: Restore Windows Cargo build cache
-        id: cargo_cache
-        if: matrix.backend == 'CRANELIFT'
+      - name: Restore Bazel cache (Windows MinGW)
+        id: bazel_cache
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: bazel-win64-v1-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel.lock', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
           restore-keys: |
-            cargo-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-
+            bazel-win64-v1-${{ matrix.backend }}-
+            bazel-win64-v1-
 
       - name: Cache MinGW SDL2
         id: sdl2-mingw
@@ -476,43 +433,32 @@ jobs:
           curl -fsSL https://github.com/libsdl-org/SDL/releases/download/release-2.30.11/SDL2-devel-2.30.11-mingw.tar.gz \
             | tar -xz -C /tmp/sdl2-mingw --strip-components=1
 
-      - name: Restore Windows compiler cache
-        id: ccache
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ccache-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            ccache-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            ccache-ci-v2-mingw-x64-${{ runner.arch }}-${{ matrix.toolchain }}-
-
-      - name: Cross-build & test aiwnios.exe under Wine
+      - name: Cross-build (Bazel) & test aiwnios.exe under Wine
         env:
-          CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
           WINEDEBUG: -all
-        run: ./scripts/ci-windows.sh "${{ matrix.toolchain }}" "${{ matrix.backend }}"
+        run: |
+          flags=(
+            --config=win64
+            --copt=-I/tmp/sdl2-mingw/x86_64-w64-mingw32/include
+            --copt=-I/tmp/sdl2-mingw/x86_64-w64-mingw32/include/SDL2
+            --linkopt=-L/tmp/sdl2-mingw/x86_64-w64-mingw32/lib
+          )
+          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
+            flags+=(--config=cranelift)
+          fi
+          bazel build "${flags[@]}" //:aiwnios
+          AIWN_PREBUILT_BIN="$PWD/bazel-bin/aiwnios.exe" \
+            ./scripts/ci-windows.sh gnu "${{ matrix.backend }}"
 
-      - name: Save compiler cache
-        if: ${{ !cancelled() && steps.ccache.outcome == 'success' && steps.ccache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.ccache.outputs.cache-primary-key }}
-
-      - name: Save Cargo build cache
-        if: ${{ !cancelled() && matrix.backend == 'CRANELIFT' && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
+      - name: Save Bazel cache (Windows MinGW)
+        if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+            ~/.cache/bazel-aiwnios-repo
+            ~/.cache/bazel-aiwnios-disk
+          key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
   macos-arm64:
     needs: changes

@@ -15,16 +15,21 @@ export WINEPREFIX="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/aiwn-wine-$toolchain-$backend
 stage=$(mktemp -d)
 trap 'wineserver -k 2>/dev/null || true; rm -rf -- "$stage" "$WINEPREFIX"' EXIT
 
-extra_cmake=()
-if [ "$toolchain" = "clang" ]; then
-  extra_cmake+=(-DAIWN_CLANG=ON)
+mkdir -p "$build_dir"
+if [ -n "${AIWN_PREBUILT_BIN:-}" ]; then
+  cp -L "$AIWN_PREBUILT_BIN" "$build_dir/aiwnios.exe"
+else
+  extra_cmake=()
+  if [ "$toolchain" = "clang" ]; then
+    extra_cmake+=(-DAIWN_CLANG=ON)
+  fi
+  cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
+    -DAIWN_MINGW_SDL2_DIR=/tmp/sdl2-mingw/x86_64-w64-mingw32/lib/cmake/SDL2 \
+    -DAIWN_BACKEND="$backend" -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_LTO=OFF \
+    -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/${build_dir}" "${extra_cmake[@]}"
+  cmake --build "$build_dir" --target aiwnios --parallel "$(nproc)"
 fi
-cmake -S . -B "$build_dir" -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
-  -DAIWN_MINGW_SDL2_DIR=/tmp/sdl2-mingw/x86_64-w64-mingw32/lib/cmake/SDL2 \
-  -DAIWN_BACKEND="$backend" -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_LTO=OFF \
-  -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/${build_dir}" "${extra_cmake[@]}"
-cmake --build "$build_dir" --target aiwnios --parallel "$(nproc)"
 test -s "$build_dir/aiwnios.exe"
 
 WINE=$(command -v wine64 || command -v wine || echo /usr/lib/wine/wine64)
