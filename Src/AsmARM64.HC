@@ -145,8 +145,10 @@ U32 *AsmOpc(CArm64Opc *opc,U32 *ptr,I64 shmod,I64 *argv) {
     case 16 ... 23:
       ret=Arm64SetValue(opc,ret,ARM64_OP_IMM16,argv[0]);
       break;
-    case 26: case 1420:
+    case 26:
       ret|=argv[0]<<5&127;
+      break;
+    case 1420:
       break;
     case 36 ... 40:
       ret=Arm64SetValue(opc,ret,ARM64_OP_REG,argv[0]);
@@ -639,6 +641,7 @@ I64 PrsARMInst(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
   CAsmPatch *patch;
   MemSet(imodes,0,sizeof(CARMAddrMode)*16);
   I64 argc=0,argv[16],mod=0,type,tmp;
+  MemSet(argv,0,sizeof(argv));
   I64 ret_opc=-1;
   I64 attempt=1;
   I64 passed=0;
