@@ -264,11 +264,12 @@ def main():
             print(f"{case}{'/'+fault if fault else ''}: {row['result']} (expected {expected}, "
                   f"{row['seconds']}s)", flush=True)
             if row["result"] != expected:
-                print(f"  samples={row.get('samples')} last_state={row.get('last_state')} "
+                print(f"  exit_code={row.get('exit_code')} samples={row.get('samples')} "
+                      f"last_state={row.get('last_state')} "
                       f"stage={row.get('startup_stage')!r}", flush=True)
                 glog = args.out / f"{i+1:02d}-{case}{'-'+fault if fault else ''}" / "run.log"
                 if glog.exists():
-                    for gl in glog.read_text(errors="replace").splitlines()[-15:]:
+                    for gl in glog.read_text(errors="replace").splitlines()[-30:]:
                         print(f"  guest: {gl}", flush=True)
             failed |= row["result"] != expected
     return int(failed)

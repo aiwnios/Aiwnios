@@ -596,7 +596,7 @@ jobs:
             command -v clang cmake bash python3
           run: |
             set -e
-            export PATH="/usr/local/bin:$PATH" CC=clang CXX=clang++
+            export PATH="/usr/local/bin:$PATH" CC=clang CXX=clang++ AIWN_OBSD_FAULT=1
             bash ./scripts/test-native.sh --backend MIR --talons
 
       - name: Report prepared OpenBSD image cache hit

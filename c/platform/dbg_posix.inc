@@ -572,6 +572,7 @@ static void UnblockSignals() {
 #  endif
 }
 #  if defined(__OpenBSD__)
+#    include <dlfcn.h>
 static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   UnblockSignals();
   if (sig == SIGFPE) {
@@ -586,6 +587,49 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
      uninitialized made the HolyC handler restore a bogus RIP and fault again
      inside sigreturn. */
   struct sigcontext *sc = __ctx;
+  if (getenv("AIWN_OBSD_FAULT")) {
+    extern char *WhichFun(char *fptr);
+    uintptr_t pc = (uintptr_t)sc->sc_rip;
+    uintptr_t sp = (uintptr_t)sc->sc_rsp;
+    uintptr_t bp = (uintptr_t)sc->sc_rbp;
+    char *fn_pc = pc ? WhichFun((char *)pc) : NULL;
+    Dl_info dli_pc = {0};
+    const char *sym_pc = fn_pc;
+    if (!sym_pc && pc && dladdr((void *)pc, &dli_pc) && dli_pc.dli_sname)
+      sym_pc = dli_pc.dli_sname;
+    fprintf(stderr,
+            "AIWN_OBSD_FAULT sig=%d code=%d pc=%p (%s) addr=%p "
+            "sp=%p bp=%p rax=%llx rdi=%llx rsi=%llx rdx=%llx r15=%llx "
+            "Fs=%p Gs=%p\n",
+            sig, info ? info->si_code : 0, (void *)pc, sym_pc ? sym_pc : "?",
+            (info && (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL ||
+                      sig == SIGFPE))
+                ? info->si_addr
+                : NULL,
+            (void *)sp, (void *)bp, (unsigned long long)sc->sc_rax,
+            (unsigned long long)sc->sc_rdi, (unsigned long long)sc->sc_rsi,
+            (unsigned long long)sc->sc_rdx, (unsigned long long)sc->sc_r15,
+            (void *)Fs, GetHolyGs());
+    void **walk = (void **)bp;
+    for (int d = 0; d < 8 && walk && (((uintptr_t)walk & 7) == 0) &&
+                    IsValidPtr((char *)walk);
+         d++) {
+      void *fpc = walk[1];
+      void **next = (void **)walk[0];
+      if (!fpc)
+        break;
+      char *ffn = WhichFun((char *)fpc);
+      Dl_info fdli = {0};
+      const char *fsym = ffn;
+      if (!fsym && dladdr(fpc, &fdli) && fdli.dli_sname)
+        fsym = fdli.dli_sname;
+      fprintf(stderr, "  frame[%d] pc=%p (%s)\n", d, fpc, fsym ? fsym : "?");
+      if (next <= walk || (uintptr_t)next - (uintptr_t)walk > 0x100000)
+        break;
+      walk = next;
+    }
+    fflush(stderr);
+  }
   int64_t actx[32] = {0};
   actx[0] = sc->sc_rip;
   actx[1] = sc->sc_rsp;

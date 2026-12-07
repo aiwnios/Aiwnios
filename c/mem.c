@@ -328,28 +328,9 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   rw = blk;
   rx = blk->rx;
   QueRem(rw);
-  CMemPair *mp = GetMemPairForPtrRX(rx);
-  if (!mp)
-    return; //???
-  while (LBts(&mem_pairs_lock, 0))
-    PAUSE;
-  int64_t ptraa;
-  for (ptraa = 0; ptraa != mem_pairs_len; ptraa++) {
-    if (mp->rx == mem_pairs[ptraa + mem_pairs_len].rx &&
-        mp->rw == mem_pairs[ptraa + mem_pairs_len].rw) {
-      CMemPair *del = &mem_pairs[ptraa + mem_pairs_len];
-      del->rx = 0;
-      del->rw = 0;
-      del->len = 0;
-      break;
-    }
-  }
-
-  mp->rw = 0;
-  mp->rx = 0;
-  mp->len = 0;
-
-  LBtr(&mem_pairs_lock, 0);
+  CMemPair mp;
+  if (!RemoveMemPairByRX(rx, &mp))
+    return;
   munmap(rw, b);
   if (rx && rx != rw)
     munmap(rx, b);
@@ -1090,9 +1071,9 @@ void *BoundsCheck(void *ptr, int64_t *after) {
 
 int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len) {
 #if AIWN_OS_BSD_WX
-  CMemPair *mp = GetMemPairForPtrRX(dst);
-  if (mp) {
-    return (int64_t)memcpy(mp->rw + (dst - mp->rx), src, len);
+  CMemPair mp;
+  if (FindMemPairForPtrRX(dst, &mp)) {
+    return (int64_t)memcpy(mp.rw + (dst - mp.rx), src, len);
   }
   return (int64_t)memcpy(dst, src, len);
 #elif defined(__APPLE__)
@@ -1107,21 +1088,21 @@ int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len) {
 
 void *(MemGetWritePtr)(void *ptr) {
 #if AIWN_OS_BSD_WX
-  CMemPair *mp = GetMemPairForPtrRX(ptr);
-  if (!mp)
+  CMemPair mp;
+  if (!FindMemPairForPtrRX(ptr, &mp))
     return ptr;
-  size_t off = (char *)ptr - mp->rx;
-  return mp->rw + off;
+  size_t off = (char *)ptr - mp.rx;
+  return mp.rw + off;
 #endif
   return ptr;
 }
 void *(MemGetExecPtr)(void *ptr) {
 #if AIWN_OS_BSD_WX
-  CMemPair *mp = GetMemPairForPtrRW(ptr);
-  if (!mp)
+  CMemPair mp;
+  if (!FindMemPairForPtrRW(ptr, &mp))
     return ptr;
-  size_t off = (char *)ptr - mp->rw;
-  return mp->rx + off;
+  size_t off = (char *)ptr - mp.rw;
+  return mp.rx + off;
 #endif
   return ptr;
 }

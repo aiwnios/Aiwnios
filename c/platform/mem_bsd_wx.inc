@@ -75,73 +75,117 @@ end:
   qsort(mem_pairs + mem_pairs_len, mem_pairs_len, sizeof(CMemPair), &PtrCmp2);
   LBtr(&mem_pairs_lock, 0);
 }
-static CMemPair *GetMemPairForPtrRX(void *rx) {
+static int FindMemPairForPtrRX(void *rx, CMemPair *out) {
   int64_t ptr = 0, len;
+  int found = 0;
   while (LBts(&mem_pairs_lock, 0))
     PAUSE;
   len = mem_pairs_len;
   CMemPair *cur = mem_pairs;
-  if (mem_pair_last_idx_rx < len) {
+  if (len > 0 && mem_pair_last_idx_rx >= 0 && mem_pair_last_idx_rx < len) {
     cur = mem_pairs + mem_pair_last_idx_rx;
-    if (cur->rx <= rx) {
-      if (cur->rx + cur->len > rx) {
-        goto end;
-      }
+    if (cur->rw && cur->rx <= (char *)rx && cur->rx + cur->len > (char *)rx) {
+      if (out)
+        *out = *cur;
+      found = 1;
+      goto end;
     }
   }
   for (cur = mem_pairs; ptr != len; ptr++, cur++) {
     if (!cur->rw)
       continue;
-    if (cur->rx <= rx) {
-      if (cur->rx + cur->len > rx) {
+    if (cur->rx <= (char *)rx) {
+      if (cur->rx + cur->len > (char *)rx) {
         mem_pair_last_idx_rx = ptr;
+        if (out)
+          *out = *cur;
+        found = 1;
         goto end;
       }
-    } else if (cur->rx > rx) {
-      cur = NULL;
+    } else if (cur->rx > (char *)rx) {
       goto end;
     }
   }
-  cur = NULL;
 end:
   LBtr(&mem_pairs_lock, 0);
-  return cur;
+  return found;
 }
 
-static CMemPair *GetMemPairForPtrRW(void *rw) {
+static int FindMemPairForPtrRW(void *rw, CMemPair *out) {
   int64_t ptr, len;
+  int found = 0;
   while (LBts(&mem_pairs_lock, 0))
     PAUSE;
   len = mem_pairs_len;
-  CMemPair *cur = mem_pairs + len;
-  if (mem_pair_last_idx_rw < len) {
-    cur = mem_pairs + mem_pair_last_idx_rw;
-    if (cur->rw <= rw) {
-      if (cur->rw + cur->len > rw) {
-        goto end;
-      }
-    }
-  }
-
-  cur = mem_pairs + len;
-  for (ptr = 0; ptr != len; ptr++, cur++) {
-    if (!cur->rw)
-      continue;
-    if (cur->rw <= rw) {
-      if (cur->rw + cur->len > rw) {
-        LBtr(&mem_pairs_lock, 0);
-        mem_pair_last_idx_rw = ptr;
-        return GetMemPairForPtrRX(cur->rx);
-      }
-    } else if (cur->rw > rw) {
-      cur = NULL;
+  CMemPair *base = mem_pairs + len;
+  if (len > 0 && mem_pair_last_idx_rw >= 0 && mem_pair_last_idx_rw < len) {
+    CMemPair *cur = base + mem_pair_last_idx_rw;
+    if (cur->rw && cur->rw <= (char *)rw && cur->rw + cur->len > (char *)rw) {
+      if (out)
+        *out = *cur;
+      found = 1;
       goto end;
     }
   }
-  cur = NULL;
+  for (ptr = 0; ptr != len; ptr++) {
+    CMemPair *cur = base + ptr;
+    if (!cur->rw)
+      continue;
+    if (cur->rw <= (char *)rw) {
+      if (cur->rw + cur->len > (char *)rw) {
+        mem_pair_last_idx_rw = ptr;
+        if (out)
+          *out = *cur;
+        found = 1;
+        goto end;
+      }
+    } else if (cur->rw > (char *)rw) {
+      goto end;
+    }
+  }
 end:
   LBtr(&mem_pairs_lock, 0);
-  return cur;
+  return found;
+}
+
+static int RemoveMemPairByRX(void *rx, CMemPair *out) {
+  int64_t ptr, len;
+  int found = 0;
+  while (LBts(&mem_pairs_lock, 0))
+    PAUSE;
+  len = mem_pairs_len;
+  CMemPair *mp = NULL;
+  for (ptr = 0; ptr != len; ptr++) {
+    CMemPair *cur = mem_pairs + ptr;
+    if (!cur->rw)
+      continue;
+    if (cur->rx <= (char *)rx && cur->rx + cur->len > (char *)rx) {
+      mp = cur;
+      break;
+    } else if (cur->rx > (char *)rx) {
+      break;
+    }
+  }
+  if (mp) {
+    CMemPair copy = *mp;
+    for (ptr = 0; ptr != len; ptr++) {
+      CMemPair *del = &mem_pairs[ptr + len];
+      if (del->rx == copy.rx && del->rw == copy.rw) {
+        del->rx = 0;
+        del->rw = 0;
+        del->len = 0;
+        break;
+      }
+    }
+    mp->rw = 0;
+    mp->rx = 0;
+    mp->len = 0;
+    if (out)
+      *out = copy;
+    found = 1;
+  }
+  LBtr(&mem_pairs_lock, 0);
+  return found;
 }
 
 // W^X-safe code mapping for consumers outside the Aiwnios heap (MIR's
@@ -195,21 +239,16 @@ void *AiwnMapCodePair(size_t len, void **rw_out) {
 }
 
 void AiwnUnmapCodePair(void *exec, size_t len) {
-  CMemPair *mp = GetMemPairForPtrRX(exec);
-  if (!mp)
+  CMemPair mp;
+  if (!RemoveMemPairByRX(exec, &mp))
     return;
-  char *rw = mp->rw;
-  while (LBts(&mem_pairs_lock, 0))
-    PAUSE;
-  mp->rw = mp->rx = 0;
-  mp->len = 0;
-  LBtr(&mem_pairs_lock, 0);
-  if (rw)
-    munmap(rw, len);
+  if (mp.rw)
+    munmap(mp.rw, len);
   munmap(exec, len);
 }
 
 #if AIWN_OS_OPENBSD
+static int64_t obsd_shm_lock;
 
 static void *OBSD_SexyGetLow32(int64_t len, int fd) {
   static int64_t ps = 0;
@@ -231,7 +270,9 @@ static void *OBSD_SexyGetLow32(int64_t len, int fd) {
       low = (void *)ps;
       continue;
     }
-    return low;
+    void *chosen = low;
+    low = (char *)low + len;
+    return chosen;
   }
   return NULL;
 }
@@ -313,35 +354,23 @@ static int OBSD_SexyBuddyFree(int64_t off, int64_t pags, int64_t order,
 };
 
 static void OBSD_SexyDelShm(CHeapCtrl *hc, void *rx) {
-  CMemPair *mp = GetMemPairForPtrRX(rx);
+  CMemPair mp;
+  if (!RemoveMemPairByRX(rx, &mp))
+    return;
   CMemBlk *blk = rx;
-  if (!mp)
-    return; //???
+  while (LBts(&obsd_shm_lock, 0))
+    PAUSE;
   if (OBSD_SexyBuddyFree(blk->shm_pag, blk->pags, 31, hc->buddies)) {
     hc->buddies = calloc(1, sizeof(CBuddyPair));
     hc->buddies->offset_r = (1ul << 31) / 2;
   }
-  while (LBts(&mem_pairs_lock, 0))
-    PAUSE;
-  int64_t ptraa;
-  for (ptraa = 0; ptraa != mem_pairs_len; ptraa++) {
-    if (mp->rx == mem_pairs[ptraa + mem_pairs_len].rx &&
-        mp->rw == mem_pairs[ptraa + mem_pairs_len].rw) {
-      CMemPair *del = &mem_pairs[ptraa + mem_pairs_len];
-      del->rx = 0;
-      del->rw = 0;
-      del->len = 0;
-      break;
-    }
-  }
-  mp->rw = 0;
-  mp->rx = 0;
-  mp->len = 0;
-  LBtr(&mem_pairs_lock, 0);
+  LBtr(&obsd_shm_lock, 0);
 }
 // RETURNS pag in shm file
 static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
                                  CHeapCtrl *hc) {
+  while (LBts(&obsd_shm_lock, 0))
+    PAUSE;
   int fd = hc->code_shm_fd;
   int64_t foffset = 0;
   char the_name[0x100];
@@ -360,8 +389,9 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
   if (fd < 0) {
     if (low32_rx)
       *low32_rx = NULL;
-    if (low32_rx)
+    if (rw)
       *rw = NULL;
+    LBtr(&obsd_shm_lock, 0);
   } else {
     foffset = OBSD_SexyBuddyAlloc(0, len / ps, 31, hc->buddies) * ps;
     int64_t flen;
@@ -381,13 +411,14 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
       // Fuck,your on your own.
       p1 = mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, foffset);
     }
+    if (new)
+      shm_unlink(the_name); // OpenBSD keeps them until all fd's are closed
+    LBtr(&obsd_shm_lock, 0);
     if (low32_rx)
       *low32_rx = p1;
     if (rw)
       *rw = p2;
     AddMemPair(p2, p1, len, fd);
-    if (new)
-      shm_unlink(the_name); // OpenBSD keeps them until all fd's are closed
     // We unlink the shm file then we close later ,got it
   }
   return foffset / ps;
