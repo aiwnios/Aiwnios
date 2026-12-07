@@ -12,6 +12,7 @@
  *     --wait <sec>       Seconds to run after command is queued (default: 5)
  *     --timeout <sec>    Hard wall-clock timeout in seconds (default: 30)
  *     --png <file>       Dump final 640x480 RGBA canvas framebuffer to PNG
+ *     --text <file>      Decode final 80x60 TempleOS screen text (FontStd) to file
  *     --min-frames <n>  Fail unless the canvas receives at least n frames
  *     --rgb <file>       Dump final canvas as packed RGB8 (no image codec)
  *     --mount <h:v>      Mount host file <h> at virtual path <v> before boot
@@ -36,6 +37,7 @@ let keyDelaySec = 1.5;
 let waitSec = 5.0;
 let timeoutSec = 30.0;
 let pngPath = null;
+let textPath = null;
 let minFrames = 0;
 let rgbPath = null;
 let mounts = [];
@@ -52,6 +54,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--wait' && i + 1 < args.length) waitSec = parseFloat(args[++i]);
   else if (a === '--timeout' && i + 1 < args.length) timeoutSec = parseFloat(args[++i]);
   else if (a === '--png' && i + 1 < args.length) pngPath = path.resolve(args[++i]);
+  else if (a === '--text' && i + 1 < args.length) textPath = path.resolve(args[++i]);
   else if (a === '--min-frames' && i + 1 < args.length) minFrames = Number(args[++i]);
   else if (a === '--rgb' && i + 1 < args.length) rgbPath = path.resolve(args[++i]);
   else if (a === '--mount' && i + 1 < args.length) mounts.push(args[++i]);
@@ -356,6 +359,79 @@ if (image.byteLength < 32 || image.readUInt32LE(4) !== 0x4d534157) {
   process.exit(2);
 }
 
+// --- Exact 8x8 TempleOS FontStd screen-to-text decoder ---
+function loadFontStdMap() {
+  const map = new Map();
+  const mapNoRow7 = new Map();
+  let src = null;
+  try {
+    if (globalThis.Module && Module.FS)
+      src = Buffer.from(Module.FS.readFile('/Src/FontStd.HC')).toString('utf8');
+  } catch (_) {}
+  if (!src) {
+    const hostFont = path.resolve(__dirname, '../Src/FontStd.HC');
+    if (fs.existsSync(hostFont)) src = fs.readFileSync(hostFont, 'utf8');
+  }
+  if (!src) return { map, mapNoRow7 };
+  const hexes = src.match(/0x[0-9a-fA-F]{16}/g) || [];
+  const maskNoRow7 = 0x00ffffffffffffffn;
+  for (let ch = 32; ch < Math.min(127, hexes.length); ch++) {
+    const bits = BigInt(hexes[ch]);
+    const glyph = String.fromCharCode(ch);
+    if (bits !== 0n && !map.has(bits)) map.set(bits, glyph);
+    const trimmed = bits & maskNoRow7;
+    if (trimmed !== 0n && !mapNoRow7.has(trimmed)) mapNoRow7.set(trimmed, glyph);
+  }
+  return { map, mapNoRow7 };
+}
+
+function decodeScreenText() {
+  const { map, mapNoRow7 } = loadFontStdMap();
+  if (!map.size || canvasW < 8 || canvasH < 8) return '';
+  const cols = Math.floor(canvasW / 8);
+  const rows = Math.floor(canvasH / 8);
+  const fullMask = 0xffffffffffffffffn;
+  const maskNoRow7 = 0x00ffffffffffffffn;
+  const lines = [];
+  for (let r = 0; r < rows; r++) {
+    let line = '';
+    for (let c = 0; c < cols; c++) {
+      let c0 = -1, c1 = -1, multi = false;
+      let m1 = 0n;
+      for (let y = 0; y < 8 && !multi; y++) {
+        const py = r * 8 + y;
+        let rowBits = 0;
+        for (let x = 0; x < 8; x++) {
+          const idx = (py * canvasW + c * 8 + x) * 4;
+          const rgb = (fb[idx] << 16) | (fb[idx + 1] << 8) | fb[idx + 2];
+          if (c0 === -1) c0 = rgb;
+          else if (rgb !== c0) {
+            if (c1 === -1) c1 = rgb;
+            else if (rgb !== c1) { multi = true; break; }
+            rowBits |= (1 << x);
+          }
+        }
+        if (rowBits) m1 |= BigInt(rowBits) << BigInt(y * 8);
+      }
+      if (multi || c1 === -1) {
+        line += ' ';
+        continue;
+      }
+      const m0 = (~m1) & fullMask;
+      let ch = map.get(m1) || map.get(m0);
+      if (!ch) {
+        // Underlined DolDoc links set row 7 solid; retry ignoring row 7.
+        if ((m1 >> 56n) === 0xffn) ch = mapNoRow7.get(m1 & maskNoRow7);
+        else if ((m0 >> 56n) === 0xffn) ch = mapNoRow7.get(m0 & maskNoRow7);
+      }
+      line += ch || ' ';
+    }
+    lines.push(line.replace(/\s+$/, ''));
+  }
+  while (lines.length && !lines[lines.length - 1]) lines.pop();
+  return lines.join('\n') + (lines.length ? '\n' : '');
+}
+
 function summarizeFramebuffer() {
   const colors = new Map();
   let nonWhite = 0;
@@ -405,6 +481,15 @@ function finish(reason) {
   if (pngPath) {
     writePng(pngPath, canvasW, canvasH, fb);
     console.log(`[${ts()}] PNG written: ${pngPath}`);
+  }
+  if (textPath) {
+    const screenText = decodeScreenText();
+    fs.writeFileSync(textPath, screenText, 'utf8');
+    console.log(`[${ts()}] TEXT written: ${textPath}`);
+    const errLines = screenText.split('\n').filter(l => /ERROR:|Except:/.test(l));
+    if (errLines.length) {
+      console.log(`[${ts()}] SCREEN ERRORS:\n  ` + errLines.join('\n  '));
+    }
   }
   if (rgbPath) {
     const rgb = Buffer.alloc(canvasW * canvasH * 3);

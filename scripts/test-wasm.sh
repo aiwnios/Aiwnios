@@ -40,7 +40,7 @@ run_one() {
   local name=$1
   shift
   printf '=== %s ===\n' "$name"
-  node "$ROOT/wasm/node_harness.js" --site "$SITE" "$@" --png "$OUT/$name.png"
+  node "$ROOT/wasm/node_harness.js" --site "$SITE" "$@" --png "$OUT/$name.png" --text "$OUT/$name.txt"
 }
 
 for c in "$@"; do

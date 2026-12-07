@@ -11,7 +11,7 @@ run_case() {
   name=$1
   shift
   printf '=== %s ===\n' "$name"
-  node "$src/wasm/node_harness.js" --site "$site" "$@" --png "$out/$name.png"
+  node "$src/wasm/node_harness.js" --site "$site" "$@" --png "$out/$name.png" --text "$out/$name.txt"
 }
 
 run_case boot --wait 4 --min-frames 2
