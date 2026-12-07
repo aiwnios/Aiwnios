@@ -125,6 +125,18 @@ jobs:
 
           echo "Completed fuzzing: $fails failure(s) out of $ITERATIONS max iterations."
           if ((fails > 0)); then
+            echo "=== Capturing lldb disassembly at first SIGILL/SIGSEGV ==="
+            gtimeout 30s lldb --batch \
+              -o 'process handle SIGILL -p true -s true' \
+              -o 'process handle SIGSEGV -p true -s true' \
+              -o 'process handle SIGBUS -p true -s true' \
+              -o "run -c -t $stage run_mp.HC" \
+              -o 'thread list' \
+              -o 'thread backtrace all' \
+              -o 'register read' \
+              -o 'disassemble -s $pc-64 -e $pc+32' \
+              -o 'memory read -f x -s 4 -c 24 $pc-64' \
+              -- "$BIN" || true
             exit 1
           fi
 
