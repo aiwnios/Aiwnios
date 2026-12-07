@@ -527,7 +527,6 @@ mod tests {
         AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, Signature, UserExternalName,
         UserFuncName, types,
     };
-    use cranelift_codegen::isa::CallConv;
     use cranelift_codegen::settings::{self, Configurable};
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
@@ -607,7 +606,7 @@ mod tests {
         register_candidate(leaf_key.clone(), false, &leaf, false);
 
         // Build a non-leaf caller that calls `test_leaf_inc` via `__icall_0_<key>`.
-        let mut sig = Signature::new(CallConv::SystemV);
+        let mut sig = Signature::new(isa.default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I64));
         let mut caller = Function::with_name_signature(UserFuncName::testcase("test_caller"), sig.clone());
@@ -646,7 +645,7 @@ mod tests {
         assert!(stats[3] >= 1); // inlined
 
         // Registering a different signature under the same key marks it ambiguous.
-        let mut sig2 = Signature::new(CallConv::SystemV);
+        let mut sig2 = Signature::new(isa.default_call_conv());
         sig2.returns.push(AbiParam::new(types::I64));
         let mut bad = Function::with_name_signature(UserFuncName::testcase("test_leaf_inc"), sig2);
         {
