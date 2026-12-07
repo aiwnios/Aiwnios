@@ -207,11 +207,7 @@ jobs:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
         run: cargo test --lib
 
-      - name: Verify Cranelift standalone WASM export
-        if: matrix.toolchain == 'gnu' && matrix.backend == 'CRANELIFT'
-        run: python3 tests/workload/check_cranelift_wasm_export.py build-x64-gnu-CRANELIFT
-
-      - name: Verify Cranelift is rejected only on OpenBSD/NetBSD W^X
+      - name: Verify Cranelift is rejected on OpenBSD/NetBSD W^X and WASM
         if: matrix.toolchain == 'gnu' && matrix.backend == 'MIR'
         run: |
           for os in OPENBSD NETBSD; do

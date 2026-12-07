@@ -534,7 +534,7 @@ mod tests {
     fn make_isa() -> std::sync::Arc<dyn cranelift_codegen::isa::TargetIsa> {
         let mut fb = settings::builder();
         fb.set("opt_level", "none").unwrap();
-        cranelift_codegen::isa::lookup_by_name("x86_64")
+        cranelift_native::builder()
             .unwrap()
             .finish(settings::Flags::new(fb))
             .unwrap()
@@ -542,7 +542,7 @@ mod tests {
 
     fn build_add_one(name: &str) -> Function {
         let isa = make_isa();
-        let mut sig = Signature::new(CallConv::SystemV);
+        let mut sig = Signature::new(isa.default_call_conv());
         sig.params.push(AbiParam::new(types::I64));
         sig.returns.push(AbiParam::new(types::I64));
         let mut f = Function::with_name_signature(UserFuncName::testcase(name), sig);
