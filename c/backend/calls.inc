@@ -40,6 +40,17 @@ static const char *mem_builtin_name(uint64_t addr) {
   }
   return NULL;
 }
+#if AIWN_WASM_EMIT
+static const char *wasm_scalar_builtin_name(uint64_t addr) {
+  static const char *const names[] = {"Floor", "Ceil", "Abs", "Bsf", "Bsr"};
+  for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+    void *p = CL_SymValByName(names[i]);
+    if (p && (uint64_t)(uintptr_t)p == addr)
+      return names[i];
+  }
+  return NULL;
+}
+#endif
 
 // the host ABI types a function by its *declared* signature, not by the
 // raw type of an individual expression.  JIT compiles own their CHashFun; AOT

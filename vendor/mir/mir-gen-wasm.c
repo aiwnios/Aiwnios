@@ -187,6 +187,9 @@ enum {
   W_I64_ADD = 0x7c,
   W_I64_SUB = 0x7d,
   W_I64_MUL = 0x7e,
+  W_SELECT = 0x1b,
+  W_I64_CLZ = 0x79,
+  W_I64_CTZ = 0x7a,
   W_I64_DIVS = 0x7f,
   W_I64_DIVU = 0x80,
   W_I64_REMS = 0x81,
@@ -200,7 +203,10 @@ enum {
   W_I32_WRAP_I64 = 0xa7,
   W_I64_EXTEND_I32_S = 0xac,
   W_I64_EXTEND_I32_U = 0xad,
+  W_F64_ABS = 0x99,
   W_F64_NEG = 0x9a,
+  W_F64_CEIL = 0x9b,
+  W_F64_FLOOR = 0x9c,
   W_F64_SQRT = 0x9f,
   W_F64_ADD = 0xa0,
   W_F64_SUB = 0xa1,
@@ -1059,6 +1065,43 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_F64_SQRT);
     w_set (w, insn->ops[0].u.var, 1);
     break;
+  case MIR_AIWN_WASM_F64_UNOP:
+    w_get (w, insn->ops[1], 1);
+    wb_putc (b, (uint8_t) insn->aiwn_imm0);
+    w_set (w, insn->ops[0].u.var, 1);
+    break;
+  case MIR_AIWN_WASM_BITSCAN:
+    /* Bsf(x): x == 0 ? -1 : i64.ctz(x)
+       Bsr(x): x == 0 ? -1 : (63 - i64.clz(x)) */
+    wb_putc (b, W_I64_CONST);
+    wb_i64 (b, -1);
+    if (insn->aiwn_imm0) {
+      wb_putc (b, W_I64_CONST);
+      wb_i64 (b, 63);
+      w_get (w, insn->ops[1], 0);
+      wb_putc (b, W_I64_CLZ);
+      wb_putc (b, W_I64_SUB);
+    } else {
+      w_get (w, insn->ops[1], 0);
+      wb_putc (b, W_I64_CTZ);
+    }
+    w_get (w, insn->ops[1], 0);
+    wb_putc (b, W_I64_EQZ);
+    wb_putc (b, W_SELECT);
+    w_set (w, insn->ops[0].u.var, 0);
+    break;
+  case MIR_AIWN_WASM_SELECT:
+  case MIR_AIWN_WASM_DSELECT:
+    /* Every MIR register is an i64 bit container in wasm locals, so select
+       on raw i64 bits works for both I64 and D without reinterpret ops. */
+    w_get (w, insn->ops[2], 0);
+    w_get (w, insn->ops[3], 0);
+    w_get (w, insn->ops[1], 0);
+    wb_putc (b, W_I64_EQZ);
+    wb_putc (b, W_I32_EQZ);
+    wb_putc (b, W_SELECT);
+    w_set (w, insn->ops[0].u.var, 0);
+    break;
   case MIR_AIWN_I2D_BITS:
   case MIR_AIWN_D2I_BITS:
     /* Every MIR value is already an i64 bit container in this backend. */
@@ -1203,6 +1246,29 @@ static int w_emit_insn (wgen_t *w, MIR_insn_t insn, size_t k) {
     wb_putc (b, W_END);
     terminates = 1;
     break;
+  case MIR_AIWN_WASM_MEMORY_COPY:
+  case MIR_AIWN_WASM_MEMORY_FILL: {
+    const int fill = c == MIR_AIWN_WASM_MEMORY_FILL;
+    const int guard_zero = insn->ops[2].mode != MIR_OP_INT;
+    if (guard_zero) {
+      /* A zero-size no-op must not validate either address. */
+      w_get (w, insn->ops[2], 0);
+      wb_putc (b, W_I64_EQZ);
+      wb_putc (b, W_I32_EQZ);
+      wb_putc (b, W_IF);
+      wb_putc (b, 0x40);
+    }
+    w_get (w, insn->ops[0], 0);
+    w_get (w, insn->ops[1], 0);
+    if (fill) wb_putc (b, W_I32_WRAP_I64); /* memory.fill consumes i32, uses low byte */
+    w_get (w, insn->ops[2], 0);
+    wb_putc (b, W_MISC_PREFIX);
+    wb_u32 (b, fill ? 11 : 10); /* memory.fill / memory.copy */
+    wb_u32 (b, 0); /* destination: shared application memory64 */
+    if (!fill) wb_u32 (b, 0); /* source memory for memory.copy only */
+    if (guard_zero) wb_putc (b, W_END);
+    break;
+  }
   case MIR_AIWN_MEMCPY_SMALL: {
     size_t size = (size_t) insn->aiwn_imm0;
     if (size == 0 || size > 128) {

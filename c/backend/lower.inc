@@ -964,21 +964,33 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         }
       } else if (ty == IC_ABS) {
         if (is_f64(sr)) {
-          MIR_reg_t f = to_f64(b, v), z = dconst(b, 0);
-          MIR_reg_t c = new_i64(b);
-          bin(b, MIR_DLT, c, f, z);
-          res = new_d(b);
-          MIR_reg_t nf = new_d(b);
-          emit_insn(b, MIR_aiwn_dneg(b->ctx, rop(nf), rop(f)));
-          MIR_label_t th = nl(b, "fmod_th"), en = nl(b, "fmod_en");
-          MIR_op_t br[3] = {lop(b, th), rop(c), iop(0)};
-          emit_arr(b, MIR_BNE, 3, br);
-          emit2(b, MIR_DMOV, rop(res), rop(f));
-          emit1(b, MIR_JMP, lop(b, en));
-          ap(b, th);
-          emit2(b, MIR_DMOV, rop(res), rop(nf));
-          ap(b, en);
-          res = from_f64(b, res);
+#if AIWN_WASM_EMIT
+          if (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot)) {
+            MIR_reg_t f = to_f64(b, v), d = new_d(b);
+            MIR_insn_t insn =
+                MIR_new_insn(b->ctx, MIR_AIWN_WASM_F64_UNOP, rop(d), rop(f));
+            insn->aiwn_imm0 = 0x99; /* f64.abs */
+            emit_insn(b, insn);
+            res = from_f64(b, d);
+          } else
+#endif
+          {
+            MIR_reg_t f = to_f64(b, v), z = dconst(b, 0);
+            MIR_reg_t c = new_i64(b);
+            bin(b, MIR_DLT, c, f, z);
+            res = new_d(b);
+            MIR_reg_t nf = new_d(b);
+            emit_insn(b, MIR_aiwn_dneg(b->ctx, rop(nf), rop(f)));
+            MIR_label_t th = nl(b, "fmod_th"), en = nl(b, "fmod_en");
+            MIR_op_t br[3] = {lop(b, th), rop(c), iop(0)};
+            emit_arr(b, MIR_BNE, 3, br);
+            emit2(b, MIR_DMOV, rop(res), rop(f));
+            emit1(b, MIR_JMP, lop(b, en));
+            ap(b, th);
+            emit2(b, MIR_DMOV, rop(res), rop(nf));
+            ap(b, en);
+            res = from_f64(b, res);
+          }
         } else {
           MIR_reg_t c = new_i64(b), n = new_i64(b);
           bini(b, MIR_LT, c, v, 0);
@@ -1118,6 +1130,32 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         handled = 1;
       }
 #endif
+#if AIWN_WASM_EMIT
+      if (!handled && nargs == 1 &&
+          (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
+        const char *sname = cname;
+        if ((!sname || !*sname) && !b->is_aot && fnode->op == IC_I64)
+          sname = wasm_scalar_builtin_name(fnode->integer);
+        if (sname && (!strcmp(sname, "Floor") || !strcmp(sname, "Ceil") ||
+                      !strcmp(sname, "Abs"))) {
+          MIR_reg_t f = as_f64(b, ba[0], pv[0].raw), d = new_d(b);
+          MIR_insn_t insn =
+              MIR_new_insn(b->ctx, MIR_AIWN_WASM_F64_UNOP, rop(d), rop(f));
+          insn->aiwn_imm0 = !strcmp(sname, "Floor")  ? 0x9c /* f64.floor */
+                            : !strcmp(sname, "Ceil") ? 0x9b /* f64.ceil */
+                                                     : 0x99; /* f64.abs */
+          emit_insn(b, insn);
+          mov(b, ret, from_f64(b, d));
+          handled = 1;
+        } else if (sname && (!strcmp(sname, "Bsf") || !strcmp(sname, "Bsr"))) {
+          MIR_insn_t insn =
+              MIR_new_insn(b->ctx, MIR_AIWN_WASM_BITSCAN, rop(ret), rop(ba[0]));
+          insn->aiwn_imm0 = !strcmp(sname, "Bsr") ? 1 : 0;
+          emit_insn(b, insn);
+          handled = 1;
+        }
+      }
+#endif
       const char *memname = cname;
       int mem_builtin = 0;
       // JIT calls from the HolyC frontend use an IC_I64 callee with
@@ -1137,21 +1175,39 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         // the MIR backend inlines constant sizes up to 128 bytes with
         // YMM/XMM MOVDQU and 8/4/2/1-byte GPR tails.  Like the oracle's
         // mem_intrinsic, read constants from the ORIGINAL IR node (the Val's
-        // origin), never from the already-lowered GPR argument.  Dynamic or
-        // larger sizes keep the host libc call below.
+        // origin), never from the already-lowered GPR argument.  Wasm copies
+        // and fills with dynamic or larger sizes use memory.copy / memory.fill;
+        // other cases keep the host libc call below.
         int64_t sz = -1, ch = -1;
         if (pv[2].origin < (uint32_t)n) {
           const CLFlatNode *sn = FLAT_AT(pv[2].origin);
-          if (sn->op == IC_I64 && sn->integer >= 0 && sn->integer <= 128)
+          if (sn->op == IC_I64 && sn->integer >= 0)
             sz = sn->integer;
         }
-        if (isset && sz > 0 && pv[1].origin < (uint32_t)n) {
+        if (isset && sz != 0 && pv[1].origin < (uint32_t)n) {
           const CLFlatNode *cn = FLAT_AT(pv[1].origin);
-          if ((cn->op == IC_CHR || cn->op == IC_I64) && cn->integer >= 0 &&
-              cn->integer <= 255)
-            ch = cn->integer;
+          if (cn->op == IC_CHR || cn->op == IC_I64)
+            ch = (uint8_t)cn->integer; /* memset converts its fill to unsigned char */
         }
-        if (sz >= 0 && (!isset || sz == 0 || ch >= 0)) {
+#if AIWN_WASM_EMIT
+        if (!cmp && !isset && (sz < 0 || sz > 128) &&
+            (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
+          emit_insn(b, MIR_new_insn(b->ctx, MIR_AIWN_WASM_MEMORY_COPY,
+                                    rop(ba[0]), rop(ba[1]),
+                                    sz >= 0 ? iop(sz) : rop(ba[2])));
+          mov(b, ret, ba[0]);
+          handled = 1;
+        } else if (isset && sz != 0 && (sz < 0 || sz > 128 || ch < 0) &&
+                   (AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && b->is_aot))) {
+          emit_insn(b, MIR_new_insn(b->ctx, MIR_AIWN_WASM_MEMORY_FILL,
+                                    rop(ba[0]), ch >= 0 ? iop(ch) : rop(ba[1]),
+                                    sz >= 0 ? iop(sz) : rop(ba[2])));
+          mov(b, ret, ba[0]);
+          handled = 1;
+        }
+#endif
+        if (!handled && sz >= 0 && sz <= 128 &&
+            (!isset || sz == 0 || ch >= 0)) {
           if (sz == 0) {
             if (cmp)
               movi(b, ret, 0);
