@@ -1,0 +1,155 @@
+load("@rules_cc//cc:defs.bzl", "cc_toolchain")
+load(":cc_toolchain_config.bzl", "cross_cc_toolchain_config")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(name = "empty")
+
+# ---- Linux x86_64 -> Windows x86_64 (MinGW-w64) ----
+cross_cc_toolchain_config(
+    name = "mingw_x86_64_config",
+    builtin_include_dirs = [
+        "/usr/x86_64-w64-mingw32",
+        "/usr/lib/gcc/x86_64-w64-mingw32",
+        "/usr/include",
+    ],
+    compile_flags = [],
+    cxx_flags = [],
+    is_windows = True,
+    link_flags = ["-lstdc++"],
+    supports_pic = False,
+    target_cpu = "x64_windows",
+    target_libc = "mingw",
+    target_system_name = "x86_64-w64-mingw32",
+    tool_prefix = "x86_64-w64-mingw32-",
+    toolchain_identifier = "linux-x86_64-to-windows-x86_64-mingw",
+)
+
+cc_toolchain(
+    name = "cc_toolchain_mingw_x86_64",
+    all_files = ":empty",
+    compiler_files = ":empty",
+    dwp_files = ":empty",
+    linker_files = ":empty",
+    objcopy_files = ":empty",
+    strip_files = ":empty",
+    supports_param_files = True,
+    toolchain_config = ":mingw_x86_64_config",
+    toolchain_identifier = "linux-x86_64-to-windows-x86_64-mingw",
+)
+
+toolchain(
+    name = "linux_x86_64_to_windows_x86_64_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+    toolchain = ":cc_toolchain_mingw_x86_64",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)
+
+# ---- Linux x86_64 -> Linux RISC-V 64 (RV64IMAFDC / lp64d) ----
+cross_cc_toolchain_config(
+    name = "riscv64_linux_gnu_config",
+    builtin_include_dirs = [
+        "/usr/riscv64-linux-gnu",
+        "/usr/lib/gcc-cross/riscv64-linux-gnu",
+        "/usr/lib/gcc/riscv64-linux-gnu",
+        "/usr/include",
+    ],
+    compile_flags = [
+        "-march=rv64imafdc",
+        "-mabi=lp64d",
+    ],
+    cxx_flags = [],
+    link_flags = [
+        "-march=rv64imafdc",
+        "-mabi=lp64d",
+        "-lstdc++",
+    ],
+    target_cpu = "riscv64",
+    target_libc = "glibc",
+    target_system_name = "riscv64-linux-gnu",
+    tool_prefix = "riscv64-linux-gnu-",
+    toolchain_identifier = "linux-x86_64-to-linux-riscv64-gnu",
+)
+
+cc_toolchain(
+    name = "cc_toolchain_riscv64_linux_gnu",
+    all_files = ":empty",
+    compiler_files = ":empty",
+    dwp_files = ":empty",
+    linker_files = ":empty",
+    objcopy_files = ":empty",
+    strip_files = ":empty",
+    supports_param_files = True,
+    toolchain_config = ":riscv64_linux_gnu_config",
+    toolchain_identifier = "linux-x86_64-to-linux-riscv64-gnu",
+)
+
+toolchain(
+    name = "linux_x86_64_to_linux_riscv64_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:riscv64",
+    ],
+    toolchain = ":cc_toolchain_riscv64_linux_gnu",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)
+
+# ---- Linux x86_64 -> Linux AArch64 (ARMv8-A) ----
+cross_cc_toolchain_config(
+    name = "aarch64_linux_gnu_config",
+    builtin_include_dirs = [
+        "/usr/aarch64-linux-gnu",
+        "/usr/lib/gcc-cross/aarch64-linux-gnu",
+        "/usr/lib/gcc/aarch64-linux-gnu",
+        "/usr/include",
+    ],
+    compile_flags = ["-march=armv8-a"],
+    cxx_flags = [],
+    link_flags = [
+        "-march=armv8-a",
+        "-lstdc++",
+    ],
+    target_cpu = "aarch64",
+    target_libc = "glibc",
+    target_system_name = "aarch64-linux-gnu",
+    tool_prefix = "aarch64-linux-gnu-",
+    toolchain_identifier = "linux-x86_64-to-linux-arm64-gnu",
+)
+
+cc_toolchain(
+    name = "cc_toolchain_aarch64_linux_gnu",
+    all_files = ":empty",
+    compiler_files = ":empty",
+    dwp_files = ":empty",
+    linker_files = ":empty",
+    objcopy_files = ":empty",
+    strip_files = ":empty",
+    supports_param_files = True,
+    toolchain_config = ":aarch64_linux_gnu_config",
+    toolchain_identifier = "linux-x86_64-to-linux-arm64-gnu",
+)
+
+toolchain(
+    name = "linux_x86_64_to_linux_arm64_toolchain",
+    exec_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
+    ],
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:aarch64",
+    ],
+    toolchain = ":cc_toolchain_aarch64_linux_gnu",
+    toolchain_type = "@bazel_tools//tools/cpp:toolchain_type",
+)

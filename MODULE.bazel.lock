@@ -219,7 +219,7 @@
   "moduleExtensions": {
     "@@emsdk+//:emscripten_cache.bzl%emscripten_cache": {
       "general": {
-        "bzlTransitiveDigest": "3DgiP8fPZPy6qdtRGjf4cPNZFohfnP8gP3DSqOJ/bTQ=",
+        "bzlTransitiveDigest": "eZs3jFT6+DoBgiXBt8UJmkTHlhxF2cg6KuIVs7VZwQY=",
         "usagesDigest": "hihP7Ykmi+ftJWqfNfSyC9BHAN1WN2+0tx5aB/2sLqk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {

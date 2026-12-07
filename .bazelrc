@@ -63,11 +63,26 @@ build:clang --repo_env=CXX=clang++
 build:wasm_hcrt --//bazel:backend=mir
 build:wasm_hcrt --//bazel:wasm_hcrt=true
 
-build:wasm --//bazel:backend=mir
-build:wasm --compilation_mode=opt
-build:wasm --copt=-O3
-build:wasm --copt=-flto=full
-build:wasm --linkopt=-flto=full
+# Fast WASM64 development profile (no LTO, fast incremental links).
+build:wasm-dev --//bazel:backend=mir
+build:wasm-dev --compilation_mode=opt
+build:wasm-dev --copt=-O2
+
+# Release WASM64 profile (full LTO, used by CI/CD and GitHub Pages).
+build:wasm-release --//bazel:backend=mir
+build:wasm-release --compilation_mode=opt
+build:wasm-release --copt=-O3
+build:wasm-release --copt=-flto=full
+build:wasm-release --linkopt=-flto=full
+
+# Default `--config=wasm` aliases `--config=wasm-release`.
+build:wasm --config=wasm-release
+
+# ---- Cross-compilation (from Linux x86_64 host) ----
+# Pass SDL2 sysroot include/lib dirs via --copt=-I... --linkopt=-L... as needed.
+build:win64 --platforms=//bazel/platforms:windows_x86_64
+build:riscv64 --platforms=//bazel/platforms:linux_riscv64
+build:arm64 --platforms=//bazel/platforms:linux_arm64
 
 # ---- Rust flags matching cranelift_backend/.cargo/config.toml ----
 build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Zthreads=8

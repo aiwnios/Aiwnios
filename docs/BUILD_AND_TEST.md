@@ -126,8 +126,18 @@ bazel build --config=cranelift //:aiwnios //:hcrt
 # Clang + full LTO + LLD release build (matches CMake AIWN_LTO=ON)
 bazel build --config=clang --config=release //:aiwnios
 
-# Pinned Emscripten 7.0.1 WASM64 site (aiwnios.wasm, aiwnios.js, HCRT2.BIN.gz, HCRT2.DBG.Z, assets.pack.gz)
-bazel build --config=wasm //:wasm_site
+# Pinned Emscripten 7.0.1 WASM64 site:
+#   --config=wasm-dev     (no LTO, fast incremental development links)
+#   --config=wasm-release (full LTO, alias --config=wasm, used by CI/CD & GitHub Pages)
+bazel build --config=wasm-dev //:wasm_site
+bazel build --config=wasm-release //:wasm_site
+
+# Cross-compilation from Linux x86_64 host (C/C++/asm + pinned Rust cross-targets):
+#   Pass SDL2 sysroot include/lib paths via --copt=-I... --linkopt=-L... as needed.
+bazel build --config=win64 //:aiwnios
+bazel build --config=win64 --config=cranelift //:aiwnios
+bazel build --config=riscv64 //:aiwnios
+bazel build --config=arm64 //:aiwnios
 
 # Native + Rust unit tests (MIR or Cranelift)
 bazel test //...

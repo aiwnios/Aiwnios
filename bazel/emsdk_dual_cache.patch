@@ -1,0 +1,43 @@
+--- a/emscripten_cache.bzl
++++ b/emscripten_cache.bzl
+@@ -112,20 +112,26 @@
+             # If no targets are requested, build everything
+             targets = ["ALL"]
+         flags = ["--em-config", embuilder_config_path] + repository_ctx.attr.configuration
+-        embuilder_args = [embuilder_path] + flags + ["build"] + targets
+-
+-        # Run embuilder
+-        repository_ctx.report_progress("Building secondary cache")
+-        result = repository_ctx.execute(
+-            embuilder_args,
+-            quiet = False,
+-            environment = {
+-                "EM_IGNORE_SANITY": "1",
+-                "EM_NODE_JS": "empty",
+-            },
+-        )
+-        if result.return_code != 0:
+-            fail("Embuilder exited with a non-zero return code")
++        flag_sets = [flags]
++        if "--lto" in repository_ctx.attr.configuration:
++            # Populate both LTO and non-LTO sysroot libs so --config=wasm-dev (no LTO)
++            # and --config=wasm / --config=wasm-release (full LTO) share one cache.
++            flag_sets.append(["--em-config", embuilder_config_path] + [f for f in repository_ctx.attr.configuration if f != "--lto"])
++        for run_flags in flag_sets:
++            embuilder_args = [embuilder_path] + run_flags + ["build"] + targets
++
++            # Run embuilder
++            repository_ctx.report_progress("Building secondary cache")
++            result = repository_ctx.execute(
++                embuilder_args,
++                quiet = False,
++                environment = {
++                    "EM_IGNORE_SANITY": "1",
++                    "EM_NODE_JS": "empty",
++                },
++            )
++            if result.return_code != 0:
++                fail("Embuilder exited with a non-zero return code")
+ 
+         use_builtin_cache = False
+ 
