@@ -762,7 +762,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
             (info && (sig == SIGSEGV || sig == SIGBUS)) ? info->si_addr : NULL,
             (void *)(uintptr_t)far, esr, (esr >> 26) & 0x3fu,
             (void *)(uintptr_t)x28, (void *)sp, (void *)fpreg, (void *)Fs,
-            (void *)Gs, (unsigned long long)ctx->__ss.__x[0],
+            GetHolyGs(), (unsigned long long)ctx->__ss.__x[0],
             (unsigned long long)ctx->__ss.__x[1],
             (unsigned long long)ctx->__ss.__x[2],
             (unsigned long long)ctx->__ss.__x[3]);
