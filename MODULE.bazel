@@ -31,11 +31,24 @@ crate.from_cargo(
 use_repo(crate, "crates")
 
 # Pre-populate Bazel's hermetic Emscripten 7.0.1 cache for WASM64 + LTO + pthreads + SDL2 + mimalloc.
+# Explicit minimal target set (instead of "SYSTEM") cuts cold embuilder time from ~3.5 min to ~15s.
 emscripten_cache = use_extension("@emsdk//:emscripten_cache.bzl", "emscripten_cache")
 emscripten_cache.configuration(flags = ["--wasm64", "--lto"])
 emscripten_cache.targets(targets = [
-    "SYSTEM",
-    "sdl2-mt",
+    "crtbegin-mt",
+    "libal",
+    "libc++-mt-noexcept",
+    "libc++abi-mt-noexcept",
+    "libc-mt",
+    "libclang_rt.builtins-mt",
+    "libemcc-mt",
+    "libGL-mt-getprocaddr",
+    "libhtml5",
     "libmimalloc-mt",
+    "libnoexit",
+    "libprintf_long_double-mt",
+    "libsockets-mt",
+    "libstubs",
+    "sdl2-mt",
 ])
 use_repo(emscripten_cache, "emscripten_cache")

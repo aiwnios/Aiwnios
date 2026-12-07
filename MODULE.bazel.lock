@@ -220,7 +220,7 @@
     "@@emsdk+//:emscripten_cache.bzl%emscripten_cache": {
       "general": {
         "bzlTransitiveDigest": "3DgiP8fPZPy6qdtRGjf4cPNZFohfnP8gP3DSqOJ/bTQ=",
-        "usagesDigest": "VY8P2GjZyM0eVqpuunI5Pu8G39bprB+ZS3ePcQ/AGps=",
+        "usagesDigest": "hihP7Ykmi+ftJWqfNfSyC9BHAN1WN2+0tx5aB/2sLqk=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "emscripten_cache": {
@@ -231,9 +231,21 @@
                 "--lto"
               ],
               "targets": [
-                "SYSTEM",
-                "sdl2-mt",
-                "libmimalloc-mt"
+                "crtbegin-mt",
+                "libal",
+                "libc++-mt-noexcept",
+                "libc++abi-mt-noexcept",
+                "libc-mt",
+                "libclang_rt.builtins-mt",
+                "libemcc-mt",
+                "libGL-mt-getprocaddr",
+                "libhtml5",
+                "libmimalloc-mt",
+                "libnoexit",
+                "libprintf_long_double-mt",
+                "libsockets-mt",
+                "libstubs",
+                "sdl2-mt"
               ],
               "prebuilt_cache_url": "",
               "prebuilt_cache_sha256": "",
