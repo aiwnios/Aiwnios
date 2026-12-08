@@ -32,6 +32,7 @@ filegroup(
             "Apps/**",
             "AfterEgypt/**",
             "DolNet/**",
+            "PersonalMenu.DD",
             "HSNotes.DD",
         ],
         allow_empty = True,
@@ -190,6 +191,7 @@ genrule(
     outs = ["assets.pack.gz"],
     cmd = "python3 $(location //wasm:pack_assets.py) . $@",
     tools = ["//wasm:pack_assets.py"],
+    tags = ["no-cache"],
 )
 
 genrule(

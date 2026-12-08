@@ -25,6 +25,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=scripts/_bazel_common.sh
 source "$ROOT/scripts/_bazel_common.sh"
 
+BUILD_HOST="$(uname -s)"
+case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
 BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-MIR}
 BUILD_DIR=""
@@ -34,7 +36,7 @@ BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bazel) BUILD_SYSTEM=bazel; shift ;;
+    --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs don't have bazeilisk" >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
     --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
