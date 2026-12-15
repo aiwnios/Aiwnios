@@ -1,5 +1,10 @@
 # Aiwnios Engineering Tasks & Roadmap
 
+## Tinkwanios compatibility
+
+- [x] Add `firstsize`, `ClassCpy`, `ZeroClass` and packed bitfield members to the self-hosted HolyC compiler/runtime. Run the [compiler fixtures](../tests/compat/tinkwanios/README.md) in native CI.
+- [ ] Port missing desktop assets and APIs before running the full interactive `OSTestSuite.HC`.
+
 ## JVM verification snapshot
 
 15 December 2026, Linux x86-64, Aiwnios `9642121`, pinned AIR

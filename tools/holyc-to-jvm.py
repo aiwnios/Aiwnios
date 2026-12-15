@@ -58,18 +58,18 @@ def main():
     if args.data_import and not (args.module and args.unsafe):
         parser.error("--data-import requires --module and --unsafe")
     for names in (methods, globals_):
-        if (len(names) > 128 or len(names) != len(set(names))
+        if (len(names) > 256 or len(names) != len(set(names))
                 or any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in names)):
-            parser.error("expected a list of distinct HolyC identifiers (at most 128)")
-    if len(initializers) > 128 or any(name not in methods for name in initializers):
-        parser.error("--initialize expects at most 128 selected module method names")
+            parser.error("expected a list of distinct HolyC identifiers (at most 256)")
+    if len(initializers) > 256 or any(name not in methods for name in initializers):
+        parser.error("--initialize expects at most 256 selected module method names")
     managed = args.managed_indirect.split(",") if args.managed_indirect else []
     if managed and (not args.module or len(managed) != len(set(managed))
                     or any(name not in methods for name in managed)):
         parser.error("--managed-indirect expects distinct selected module methods")
     mapped = set()
-    if len(args.imports) + len(args.data_import) + len(args.code_address) > 128:
-        parser.error("expected at most 128 JVM import mappings")
+    if len(args.imports) + len(args.data_import) + len(args.code_address) > 256:
+        parser.error("expected at most 256 JVM import mappings")
     for entries, data in ((args.imports, 0), (args.data_import, 1), (args.code_address, 2)):
         for entry in entries:
             name, _, target = entry.partition("=")

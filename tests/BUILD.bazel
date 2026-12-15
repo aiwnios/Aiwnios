@@ -63,6 +63,42 @@ sh_test(
     timeout = "short",
 )
 
+_TINKWANIOS_CASES = {
+    "bitfield": "compat/tinkwanios/Bitfield.HC",
+    "bitfield_edges": "compat/BitfieldEdges.HC",
+    "compilerfix": "compat/tinkwanios/CompilerFix.HC",
+    "firstsize": "compat/tinkwanios/FirstSize.HC",
+    "firstsize_edge": "compat/FirstSizeEdge.HC",
+    "rmparens": "compat/tinkwanios/RmParTest.HC",
+}
+
+[
+    sh_test(
+        name = "tinkwanios_%s_test" % case,
+        size = "small",
+        srcs = ["bazel_native_test.sh"],
+        args = [
+            "tinkwanios",
+            "$(rootpath //:aiwnios)",
+            "$(rootpath //:HCRT2.BIN)",
+            "$(rootpath //:HCRT2.DBG.Z)",
+            "$(rootpath %s)" % fixture,
+        ],
+        data = _NATIVE_DATA + ["compat/run-tinkwanios.sh", fixture] + ([
+            "compat/tinkwanios/RmParens.HC",
+            "compat/tinkwanios/RmParTestCases.HC",
+            "compat/tinkwanios/RmParExpected.HC",
+        ] if case == "rmparens" else []),
+        timeout = "short",
+    )
+    for case, fixture in _TINKWANIOS_CASES.items()
+]
+
+test_suite(
+    name = "tinkwanios_tests",
+    tests = [":tinkwanios_%s_test" % case for case in _TINKWANIOS_CASES],
+)
+
 sh_test(
     name = "native_cpu_affinity_test",
     size = "small",

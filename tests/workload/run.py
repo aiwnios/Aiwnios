@@ -299,7 +299,8 @@ GLYPHS = tuple(int(h, 16) for h in re.findall(rb"0x([\da-fA-F]{16})",
 INK = (1 << 56)-1  # Reserve scanline 7 for underlining on clickable text.
 
 
-def await_shell(proc, seconds, text, *, find_row=False, stock=False, column=None, ac=False, underline=False):
+def await_shell(proc, seconds, text, *, find_row=False, stock=False, column=None, ac=False, underline=False,
+                absent=False):
     background = PALETTE[7 if ac else 15]
 
     def glyph(rgb, col, row):
@@ -325,10 +326,15 @@ def await_shell(proc, seconds, text, *, find_row=False, stock=False, column=None
             for row in (range(2, 59) if stock else range(4, 30)):
                 for col in cols:
                     if all(glyph(rgb, col+n, row) == target for n, target in enumerate(glyphs)):
+                        if absent:
+                            return None
                         return row if find_row else rgb
+            if absent:
+                return rgb
         return None
 
-    return await_value(proc, seconds, "visible shell " + text, shown)
+    condition = "dismissed popup " if absent else "visible shell "
+    return await_value(proc, seconds, condition + text, shown)
 
 
 def talons(proc, folder, seconds):
@@ -402,6 +408,9 @@ def desktop(proc, name, keys, folder, seconds, completion=False, popups=False, t
             send("Ctrl+Shift+F1")
             save_ppm(folder/"source.ppm", await_shell(proc, seconds, "DocNew(U8 *filename", stock=True, column=14))
             send("Escape")
+            # The autocomplete pane remains visible behind the source popup.
+            # Seeing F01 DocNew alone does not mean Ctrl+F1 reaches the shell.
+            await_shell(proc, seconds, "DocNew(U8 *filename", stock=True, column=14, absent=True)
             choices()
             result["source"] = "DocNew"
 
@@ -416,6 +425,7 @@ def desktop(proc, name, keys, folder, seconds, completion=False, popups=False, t
             send("Ctrl+Shift+0")
             save_ppm(folder/"definition.ppm", await_shell(proc, seconds, "One who computes.", stock=True, column=5))
             send("Escape")
+            await_shell(proc, seconds, "One who computes.", stock=True, column=5, absent=True)
             await_shell(proc, seconds, "Word:Computer", stock=True, column=51, ac=True)
             for _ in "Computer":
                 send("BackSpace")

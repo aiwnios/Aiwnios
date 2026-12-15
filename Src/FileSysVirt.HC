@@ -96,30 +96,37 @@ Bool VirtCd(U8 *name,U8 *cur_dir)
   return FALSE;
 }
 
-I64 VirtFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
-		     Bool del_dir,Bool print_msg)
+// Keep the directory entry address in a fixed-arity call. The formatted
+// print consumes the name without passing an addressable local via varargs.
+U0 VirtPrintDelete(U8 *name)
 {
-  CDirEntry buf,*ptr=&buf;
-  I64 i=0,res=0,ch,j=0,n=BLK_SIZE/CDIR_SIZE,cur_dir_clus;
+  "Del %s\n",name;
+}
+
+I64 VirtFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
+                 Bool del_dir,Bool print_msg)
+{
+  CDirEntry entry;
+  I64 i=0,res=0;
   U8 **dirs;
-  Bool unlock_break;
+  Bool unlock_break=FALSE;
   try {
     unlock_break=BreakLock;
     DrvLock(dv);
     VFsSetDrv(dv->drv_let);
     VFsSetPwd(cur_dir);
     dirs=VFsDir;
-    for(i=0;dirs[i];i++) {
-	  VirtFileFind(dv,cur_dir,dirs[i],ptr,);
-    VFsSetDrv(dv->drv_let);
-	  VFsSetPwd(cur_dir);
-	  if((del_dir||!VFsIsDir(dirs[i]))&&dirs[i][0]!='.'&&
-	    FilesFindMatch(ptr->name,files_find_mask,fuf_flags)) {
-	    if (print_msg)
-	      "Del %s\n",ptr->name;
-	    res++;
+    for (i=0;dirs[i];i++) {
+      VirtFileFind(dv,cur_dir,dirs[i],&entry,);
+      VFsSetDrv(dv->drv_let);
+      VFsSetPwd(cur_dir);
+      if ((del_dir||!VFsIsDir(dirs[i])) && dirs[i][0]!='.' &&
+          FilesFindMatch(entry.name,files_find_mask,fuf_flags)) {
+        if (print_msg)
+          VirtPrintDelete(entry.name);
+        res++;
         VFsDel(dirs[i]);
-	  }
+      }
       Free(dirs[i]);
     }
     Free(dirs);

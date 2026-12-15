@@ -69,6 +69,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_smoke_test
     //tests:native_mp_threads_test
     //tests:native_bounds_check_test
+    //tests:tinkwanios_tests
     //tests:asm_sf_arg_warn_test
   )
   (cd "$ROOT" && aiwn_bazel test "${BAZEL_FLAGS[@]}" "${TEST_TARGETS[@]}")
@@ -148,6 +149,12 @@ cat > "$smoke/run_mp.HC" <<'EOF'
 ExitAiwnios;
 EOF
 run_gate "Native multicore ($BACKEND)" 30s '^MP_THREADS_PASS([[:space:]]|$)' run_mp.HC
+
+# Reuse the same fixtures and output oracles as the Bazel CI jobs.
+for fixture in "$ROOT"/tests/compat/tinkwanios/{Bitfield,CompilerFix,FirstSize,RmParTest}.HC \
+               "$ROOT"/tests/compat/{FirstSizeEdge,BitfieldEdges}.HC; do
+  run_with_timeout 30s bash "$ROOT/tests/compat/run-tinkwanios.sh" "$BIN" "$smoke" "$fixture"
+done
 
 # Run the native `-a` relocatable shadow-memory bounds-checker regression test.
 cp "$ROOT/tests/t/t_bounds_check.HC" "$smoke/t_bounds_check.HC"

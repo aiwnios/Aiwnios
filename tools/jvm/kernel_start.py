@@ -63,7 +63,7 @@ def prepare(binary,root,out,env):
         body("KTask.HC",b"U0 TaskDerivedValsUpdate(",b"I64 ExeCmdLine("),
         body("KExcept.HC",b"Bool BreakLock(",b"\n//BreakUnlock"),
         body("KMisc.HC",b"F64 tS(",b"Bool Blink("),
-        body("KMisc.HC",b"U0 ProgressBarsRst("),
+        body("KMisc.HC",b"U0 ProgressBarsRst(",b"public U0 ZeroClass("),
         body("Win.HC",b"U0 ProgressBarsRegTf(",b"#define PROGRESS_BAR_HEIGHT"),
         body("KMisc.HC",b"Bool LBEqu(",b"U16 EndianU16("),
         body("StrA.HC",b"U64 ToUpper(",b"U8 *LstSub("),

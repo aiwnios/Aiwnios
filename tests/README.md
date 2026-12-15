@@ -1,5 +1,14 @@
 # Test suites
 
+## Tinkwanios compiler compatibility
+
+The [native checks](../scripts/test-native.sh) include the
+[Tinkwanios compiler fixtures](compat/tinkwanios/README.md).
+Run them alone with `bazel test //tests:tinkwanios_tests`. They use
+the current HCRT and a temporary drive, not a second stock checkout.
+For the Wasm demos run `scripts/test-wasm.sh tinkwanios`; for the JVM
+language probe run `scripts/test-jvm.sh tinkwanios`.
+
 ## Behaviour suite (A/B against stock)
 
 ```sh

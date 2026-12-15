@@ -135,6 +135,20 @@ public final class HolyCLexHost {
         return cc;
     }
 
+    /** Publish the real operator tables to guest code, independently of
+     * per-command compiler class records. The caller owns the selected heap. */
+    static long publishOperatorTables(Class<?> cls) throws Throwable {
+        long prior = cmpStorage;
+        var size = method(cls, "LexSize", long.class, 1);
+        cmpStorage = allocate((long) size.invokeExact(2L), null);
+        try {
+            method(cls, "CmpFillTables", void.class, 0).invokeExact();
+            return cmpStorage;
+        } finally {
+            cmpStorage = prior;
+        }
+    }
+
     /** New source frame and compiler control, sharing the live lexer tables. */
     static long nested(Class<?> cls, byte[] source) throws Throwable {
         if (heap == null || DataHeap.currentOwner() != heap)

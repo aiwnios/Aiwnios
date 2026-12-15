@@ -22,7 +22,7 @@ submodule](#air-submodule) initialized. For a first run see the
 | `scripts/test-riscv64.sh [--backend AIR\|CRANELIFT] [--talons]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons suite. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.gz`, compile slim `aiwnios.wasm`, and pack `assets.pack.gz` into `build-wasm/site/`. |
-| `scripts/test-jvm.sh [shell collision talons varoom]` | Build or reuse the desktop JAR and run selected GUI workloads. |
+| `scripts/test-jvm.sh [shell collision talons varoom tinkwanios]` | Build or reuse the desktop JAR and run prompt or GUI workloads. |
 | `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (default acceptance suite or named subsets). |
 | `scripts/serve-wasm.sh [PORT] [SITE]` | Serve `build-wasm/site/` with COOP/COEP + `Document-Policy: js-profiling` headers. |
 | `scripts/ci-local.sh` | Run local multi-target CI checks (Linux GNU/Clang, Win64, RV64, WASM, GUI/Browser). |
@@ -122,7 +122,8 @@ bazel test //tests:asm_sf_arg_warn_test //tests:native_bounds_check_test \
 [The main CI workflow](../.github/workflows/ci.yml) calls the
 [reusable JVM job](../.github/workflows/jvm.yml). It checks the AIR
 checkout and the launcher, builds the desktop JAR from source, then runs
-shell, Collision, Talons and Varoom in Xvfb. It uploads logs and
+the [Tinkwanios prompt fixtures](../tests/compat/tinkwanios/README.md)
+and the shell, Collision, Talons and Varoom in Xvfb. It uploads logs and
 screenshots, not the JAR. Use `suite=jvm` for a focused run in that
 workflow or `suite=all` for the whole matrix. The full JVM Bazel suite
 above is a separate, deeper check; the CI desktop job does not run it.
@@ -169,6 +170,7 @@ node wasm/node_harness.js --site build-wasm/site \
 ## Native Regression & Comparison Tests
 
 - **Quick native check**: `./scripts/test-native.sh`
+- **Tinkwanios compiler cases**: `bazel test //tests:tinkwanios_tests` or add `--config=cranelift`. See the [fixtures and expected outputs](../tests/compat/tinkwanios/README.md).
 - **Stock comparison suite**: `tests/run.sh` compares working-tree `aiwnios` output against a stock build across `tests/t/*.HC`.
 - **Targeted checks**: `tests/check_*.sh` verify assembler directives, relocations, debug info, register variables, and platform-specific codegen.
 

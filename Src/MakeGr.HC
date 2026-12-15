@@ -8,6 +8,7 @@
 #include "GrDC.HC"
 #include "GrInitB.HC"
 #include "GrMath.HC"
+#include "GrScreenSaver.HC"
 #include "GrScrn.HC"
 #include "GrBitMap.HC"
 #include "GrPrimatives.HC"

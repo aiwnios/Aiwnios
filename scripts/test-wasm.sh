@@ -90,6 +90,13 @@ for c in "${CASES[@]}"; do
       printf 'Workload results: %s\n' "$workload_out"
       python3 -B "$ROOT/tests/workload/run_wasm.py" --site "$SITE" --out "$workload_out"
       ;;
+    tinkwanios)
+      fixtures="$ROOT/tests/compat/tinkwanios"
+      run_one tinkwanios --mount "$fixtures/Bitfield.HC:/Bitfield.HC" \
+        --mount "$fixtures/FirstSize.HC:/FirstSize.HC" \
+        --cmd '#include "/Bitfield.HC"; #include "/FirstSize.HC"; if (bf_pass==65 && !bf_fail && b.age==0 && backup[2].age==2 && !StrCmp(backup[1].name,"Grace Hopper")) FileWrite("/TinkResult","PASS",4);' \
+        --expect-file '/TinkResult:PASS' --wait 6 --timeout 30
+      ;;
     jit-dispatch)
       run_one jit-dispatch --mount "$ROOT/tests/workload/jit_dispatch.HC:/jit_dispatch.HC" \
         --cmd '#include "/jit_dispatch.HC";' --expect-file '/JitDispatchResult:PASS' --wait 4 --timeout 20

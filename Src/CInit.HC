@@ -463,6 +463,7 @@ U0 CMiscInit() {
   CmpAddKw(cmp.asm_hash,"DU16",49);
   CmpAddKw(cmp.asm_hash,"DU32",50);
   CmpAddKw(cmp.asm_hash,"DU64",51);
+  CmpAddKw(cmp.asm_hash,"firstsize",KW_FIRSTSIZE);
   CmpAddKw(cmp.asm_hash,"IMPORT",AKW_IMPORT);
   CmpAddKw(cmp.asm_hash,"ALIGN",AKW_ALIGN);
   CmpAddKw(cmp.asm_hash,"BINFILE",AKW_BINFILE);

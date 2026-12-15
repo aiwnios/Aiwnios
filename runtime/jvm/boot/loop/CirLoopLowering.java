@@ -327,11 +327,14 @@ final class CirLoopLowering {
         // Do not turn virtual locals into escaping return values.
         // The original parser gives records a frame offset, not a scalar
         // variable id. Carry their addresses only through field/subscript
-        // arithmetic into a dereference or call. Do not return or store them.
+        // arithmetic into a dereference or call. Only a fresh local pointer
+        // can hold an alias; never let the address escape through a store or return.
         var recordBases = new java.util.HashSet<Long>();
         var memoryLocals = new HashMap<Long, Integer>();
         var recordAddresses = new java.util.HashSet<Long>();
         var localNodes = new HashMap<Long, Integer>();
+        var firstPointerUse = new long[variables.size()];
+        var borrowed = new BitSet();
         var addresses = new HashMap<Long, Integer>();
         var safeUses = new java.util.HashSet<Long>();
         var cells = new HashMap<Integer, Integer>();
@@ -357,8 +360,13 @@ final class CirLoopLowering {
             if (opcode == base) {
                 long local = (long) detail.invokeExact(cc, i, 3L);
                 int index = variables.indexOf(local);
-                if (local != 0 && index >= 0)
+                if (local != 0 && index >= 0) {
                     localNodes.put(id, index);
+                    if (borrowed.get(index))
+                        recordAddresses.add(id);
+                    if (firstPointerUse[index] == 0)
+                        firstPointerUse[index] = (long) detail.invokeExact(cc, i, 12L) == PTR ? id : -1;
+                }
                 if (local == 0) {
                     long size = (long) detail.invokeExact(cc, i, 16L);
                     if (size > 0) {
@@ -384,7 +392,17 @@ final class CirLoopLowering {
                 long operand = (long) detail.invokeExact(cc, i, 32 + j);
                 used.add(operand);
                 if (addresses.containsKey(operand) || recordAddresses.contains(operand)) {
-                    if (opcode == call || opcode == deref) {
+                    if (opcode == set && j == 0 && recordAddresses.contains(operand)) {
+                        // Allow T t,*p=&t. A previous use could observe the alias
+                        // through a loop backedge, so only accept initialization.
+                        // Track both p's future reads and the value of (p=&t).
+                        long target = (long) detail.invokeExact(cc, i, 33L);
+                        Integer index = localNodes.get(target);
+                        if (index == null || firstPointerUse[index] != target)
+                            throw new UnsupportedOperationException("A local address cannot escape its frame");
+                        borrowed.set(index);
+                        recordAddresses.add(id);
+                    } else if (opcode == call || opcode == deref) {
                         safeUses.add(operand);
                     } else if (opcode == comma) {
                         // CIR visits the RHS first. The left comma value is

@@ -2020,6 +2020,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #define BOOTSTRAP_FMT                                                          \
   "#define TARGET_%s 1\n"                                                      \
   "#define lastclass \"U8\"\n"                                                 \
+  "#define firstsize 0\n" /* stage 1 only: no inferred-size call during boot */ \
   "#define public \n"                                                          \
   "#define IMPORT_AIWNIOS_SYMS 1\n"                                            \
   "#define TEXT_MODE 1\n"                                                      \

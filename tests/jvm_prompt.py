@@ -105,7 +105,7 @@ def run(args):
     result = subprocess.run(
         [jdk / "bin/java", "-Djava.awt.headless=true",
          "--illegal-native-access=deny", "-Xverify:all", "-cp", classpath,
-         "aiwnios.runtime.PromptOracle", "--session"],
+         "aiwnios.runtime.PromptOracle", "--writable-session" if args.writable else "--session"],
         input=payload + b"\n", cwd=args.drive, capture_output=True, timeout=args.timeout)
     sys.stdout.write(normalize(result.stdout.decode("latin1")))
     if result.returncode:
@@ -126,6 +126,7 @@ def main():
     r.add_argument("--work", required=True)
     r.add_argument("--drive", required=True)
     r.add_argument("--timeout", type=float, default=60)
+    r.add_argument("--writable", action="store_true", help="allow guest writes to the test drive")
     r.add_argument("test")
     r.set_defaults(function=run)
     n = sub.add_parser("normalize")

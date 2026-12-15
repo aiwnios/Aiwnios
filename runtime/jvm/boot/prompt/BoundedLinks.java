@@ -54,6 +54,9 @@ public final class BoundedLinks {
         return air.runtime.NativeMemory.frameWordMerge(word, value, byteOffset, width);
     }
 
+    private static final Set<String> SESSION_KERNEL =
+            Set.of("PutChars", "CmpCtrlNew", "CmpCtrlDel", "Lex", "PrsKeyWord");
+
     private static byte[] projectKernel(ClassModel klass) {
         ClassTransform edit = (builder, element) -> {
             if (element instanceof ClassFileVersion) {
@@ -73,6 +76,11 @@ public final class BoundedLinks {
                     } else if (owner.equals("air/runtime/NativeMemory") || owner.equals("air/runtime/TaskContext")
                             || owner.equals("air/runtime/ModuleBlobs")) {
                         code.invokestatic(RUNTIME, name, type);
+                    } else if (owner.startsWith("HcrtKernel_") && SESSION_KERNEL.contains(name)) {
+                        // An HCRT call can use the current terminal's output and
+                        // managed lexer even if AOT linked it directly.
+                        code.invokedynamic(
+                                java.lang.constant.DynamicCallSiteDesc.of(KERNEL_BOOTSTRAP, name, type));
                     } else if (owner.equals("aiwnios/runtime/KernelHost")) {
                         // Cmp can emit a recursive call as an unresolved import.
                         // Keep the exact self-edge inside this projected method:

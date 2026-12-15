@@ -780,6 +780,8 @@ public class CHashImport:CHashSrcSym
 #define MLF_DOT_DOT_DOT		16
 #define MLF_NO_UNUSED_WARN	32
 #define MLF_STATIC		64
+#define MLF_FIRSTSIZE		128
+#define MLF_BITFIELD		256
 
 public class CArrayDim
 {
@@ -5348,6 +5350,15 @@ class CGrGlbls
   //When zoomed, this keeps the mouse centered.
   Bool	continuous_scroll,
 	hide_row,hide_col;
+
+  // Optional screen saver. Appended to keep existing graphics offsets.
+  CDC *ss;
+  U0 (*fp_draw_ss)(CDC *dc,I64 frame);
+  CTask *scrn_saver_task;
+  I64 scrn_saver_timeout,scrn_saver_cnts,ss_wait_ticks;
+  CBGR48 ss_saved_palette[COLORS_NUM];
+  Bool scrn_saver;
+
 };
 extern CGrGlbls gr;
 
@@ -5411,7 +5422,7 @@ extern U0 PrsSizeOf(CCmpCtrl *cc);
 extern U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) ;
 extern CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool add_to_prs_stk=TRUE) ;
 extern U0 PushOpers(CCmpCtrl *cc,I64 cur_prec,Bool fin=FALSE) ;
-extern I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) ;
+extern I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0,CHashClass *first_c=NULL);
 extern CCodeMisc *CodeMiscHashNew(CCmpCtrl *cc,CHash* h) ;
 extern U0 DbgPrint(U8 *fmt,...) ;
 extern CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0) ;
@@ -5764,6 +5775,7 @@ extern U0 GrUpdateTextFG();
 extern U0 DCBlotColor8(CDC *dc,CDC *img);
 extern U0 GrUpdateTextModeText();
 extern Bool GrUpdateScrn();
+extern U0 SetScreenSaverTimeout(I64 new_timeout);
 extern U0 Sprite3(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems,	Bool just_one_elem=FALSE);
 extern U0 Sprite3B(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems);
 extern U0 Sprite3Mat4x4B(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems,I64 *m);
@@ -5920,6 +5932,9 @@ extern U64 RandU64();
 extern F64 Rand();
 extern I64 Seed(I64 seed=0,CTask *task=NULL);
 extern I64 AbsI64(I64 i) ;
+extern U64 BitFieldGet(U8 *p,I64 bit_offset,I64 width);
+extern U0 BitFieldSet(U8 *p,I64 bit_offset,I64 width,U64 value);
+extern I64 AiwnBitMember(U8 *p,I64 layout,I64 store,I64 value);
 extern Bool LBEqu(U8 *ptr,I64 bit,Bool b) ;
 extern U16 EndianU16(U16 d);
 extern U32 EndianU32(U32 d);
@@ -6410,6 +6425,8 @@ extern U0 G2(U8 *ip=INVALID_PTR,CTask *task=NULL);
 extern U0 BList(CTask *task=NULL) ;
 extern I64 *TaskRegAddr(CTask *t,I64 r,I64 raw_type=RT_U64) ;
 extern Bool ClassRep2(CDoc *doc,U8 *_d,U8 *class_name=lastclass,	I64 depth,I64 max_depth,Bool dynamic,I64 types=HTT_CLASS,I64 offset=0);
+extern U0 ZeroClass(U8 *ptr,I64 s_elem=firstsize);
+extern U0 ClassCpy(U8 *dst,U8 *src,I64 n_elem=1,I64 s_elem=firstsize);
 extern U0 ClassRep(U8 *_d,U8 *class_name=lastclass,	I64 max_depth=2,Bool fun=FALSE,I64 offset=0);
 extern U0 ClassRepD(U8 *_d,U8 *class_name=lastclass,	I64 max_depth=2,Bool fun=FALSE,I64 offset=0);
 extern U0 UpdateRegVarImg(CHashFun *tmpf,U8 *_b,CTask *task);
@@ -7270,6 +7287,7 @@ extern I8 SSE_ShuffleByte(I64 a,I64 b,I64 c,I64 d);
 #define KW_HASERRCODE	45
 #define KW_ARGPOP	46
 #define KW_NOARGPOP	47
+#define KW_FIRSTSIZE	52
 
 #define AKW_ALIGN	64
 #define AKW_ORG		65

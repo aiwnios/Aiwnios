@@ -46,7 +46,7 @@ U0 PromptBindSymbol(CCmpCtrl *cc,U8 *name,I64 slot,I64 nargs,I64 floats)
     arg=MemberLstNew(REG_UNDEF);
     arg->member_class=signature[3*n+1];
     if(signature[3*n+2]) {
-      arg->flags|=MLF_DFT_AVAILABLE;
+      arg->flags|=signature[3*n+2]&(MLF_DFT_AVAILABLE|MLF_FIRSTSIZE|MLF_LASTCLASS);
       arg->dft_val=signature[3*n+3];
     }
     *fn->last_in_member_lst=arg;
@@ -93,6 +93,8 @@ I64 PromptInitValue(CCmpCtrl *cc,CHashClass *type,CArrayDim *dim,U8 *dst,I64 dep
     if(!dst || cc->token!='{') LexExcept(cc,"Expected a record initializer");
     Lex(cc);
     for(field=type->member_lst_and_root;field;field=field->next) {
+      if(field->flags&MLF_BITFIELD)
+        LexExcept(cc,"Use member assignments to initialize bitfields at ");
       if(field->offset<0 || field->size<0 || field->offset>width-field->size)
         LexExcept(cc,"Invalid record initializer layout");
       PromptInitValue(cc,field->member_class,&field->dim,dst+field->offset,depth+1);
@@ -198,7 +200,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
     if((!(RT_I8<=arg->member_class->raw_type<=RT_U64) &&
         arg->member_class!=cmp.internal_types[RT_F64-RT_I0] &&
         !arg->member_class->ptr_stars_cnt) || arg->fun_ptr ||
-       !arg->cir_local_id || arg->flags&(MLF_DOT_DOT_DOT|MLF_LASTCLASS))
+       !arg->cir_local_id || arg->flags&MLF_DOT_DOT_DOT)
       LexExcept(cc,"Only integral, float, or typed pointer parameters at the prompt");
   fn->exe_addr=slot;
   LBtr(&fn->flags,Cf_EXTERN);

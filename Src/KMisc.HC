@@ -1,3 +1,64 @@
+// Read or write up to one word of packed bits, with LSB-first numbering.
+public U64 BitFieldGet(U8 *p,I64 bit_offset,I64 width)
+{
+  U64 result=0;
+  I64 i;
+  if (bit_offset<0 || bit_offset>0x7FFFFFFFFFFFFFC0 || width<1 || width>64)
+    throw('Bounds');
+  for (i=0;i<width;i++)
+    if (p[(bit_offset+i)>>3]&(1<<((bit_offset+i)&7)))
+      result|=1(U64)<<i;
+  return result;
+}
+
+public U0 BitFieldSet(U8 *p,I64 bit_offset,I64 width,U64 value)
+{
+  I64 i,bit,mask;
+  if (bit_offset<0 || bit_offset>0x7FFFFFFFFFFFFFC0 || width<1 || width>64)
+    throw('Bounds');
+  for (i=0;i<width;i++) {
+    bit=bit_offset+i;
+    mask=1<<(bit&7);
+    if ((value>>i)&1)
+      p[bit>>3]|=mask;
+    else
+      p[bit>>3]&=~mask;
+  }
+}
+
+// Compiler-generated access uses the declared storage size, with one
+// load/store and no dependency on the layout of CMemberLst in the host.
+public I64 AiwnBitMember(U8 *p,I64 layout,I64 store,I64 value)
+{
+  I64 width=layout&255,off=(layout>>8)&255,size=layout>>24;
+  U64 word,mask=~0(U64),result,sign;
+  switch (size) {
+    case 1: word=*p; break;
+    case 2: word=*p(U16 *); break;
+    case 4: word=*p(U32 *); break;
+    case 8: word=*p(U64 *); break;
+    default: throw('Bounds');
+  }
+  if (width<64)
+    mask=(1(U64)<<width)-1;
+  if (store) {
+    result=value&mask;
+    word=(word&~(mask<<off))|(result<<off);
+    switch (size) {
+      case 1: *p=word; break;
+      case 2: *p(U16 *)=word; break;
+      case 4: *p(U32 *)=word; break;
+      case 8: *p(U64 *)=word; break;
+    }
+  } else
+    result=(word>>off)&mask;
+  if (layout&0x10000) {
+    sign=1(U64)<<(width-1);
+    result=(result^sign)-sign;
+  }
+  return result;
+}
+
 Bool LBEqu(U8 *ptr,I64 bit,Bool b) {
   if(b)
     return LBts(ptr,bit);
@@ -213,3 +274,12 @@ U0 ProgressBarsRst(U8 *path=NULL)
   MemSet(sys_progresses,0,4*sizeof(CProgress));
 }
 
+public U0 ZeroClass(U8 *ptr,I64 s_elem=firstsize)
+{
+  MemSet(ptr,0,s_elem);
+}
+
+public U0 ClassCpy(U8 *dst,U8 *src,I64 n_elem=1,I64 s_elem=firstsize)
+{
+  MemCpy(dst,src,n_elem*s_elem);
+}

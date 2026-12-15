@@ -435,7 +435,9 @@ Bool GrUpdateScrn()
     (*gr.fp_final_scrn_update)(dc);
   DCDel(dc);
 
-  if(gr.scrn_zoom==1) {
+  if (!IsCmdLineMode2 && GrScreenSaverUpdate)
+    dc=gr.ss;
+  else if(gr.scrn_zoom==1) {
     dc=gr.dc2;
   } else {
     GrZoomInScrn;

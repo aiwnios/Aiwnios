@@ -342,7 +342,14 @@ I64 KbdMsgsQue()
 }
 
 I64 KbdMsEvtTime()
-{//Timestamp of last key or mouse event.
+{//Timestamp of last key or mouse event, in jiffies.
+  // Tinkwanios Kernel/SerialDev/Keyboard.HC (bbdf1b8c): old guest
+  // scripts also write high-resolution timestamps in these public fields.
+  I64 now=cnts.jiffies;
+  if (ms_hard.timestamp>now)
+    ms_hard.timestamp=now;
+  if (kbd.timestamp>now)
+    kbd.timestamp=now;
   if (ms_hard.timestamp>kbd.timestamp)
     return ms_hard.timestamp;
   else

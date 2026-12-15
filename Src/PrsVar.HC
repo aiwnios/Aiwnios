@@ -21,6 +21,8 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
     LexPush(cc);
     Lex(cc);
     while (tmpm) {
+      if (tmpm->flags&MLF_BITFIELD)
+        LexExcept(cc,"Use member assignments to initialize bitfields at ");
       PrsVarInit2(cc,&dst,tmpm->member_class,&tmpm->dim,
 	    data_addr_rip,_base,data_heap,pass,to);
       if (cc->token==',')
@@ -473,6 +475,7 @@ U0 PrsVarLst(CCmpCtrl *cc,CHashClass *tmpc,I64 mode,I64 union_base=0)
   CMemberLstMeta *tmp_meta;
   U8 *(*machine_code)();
   Bool undef_array_size,first;
+  I64 bf_used=0,bf_size=0,bf_base=0,bf_width,bf_offset,bf_raw;
   cc->flags|=CCF_DONT_MAKE_RES;
   if (mode.u8[1]==PRS1B_CLASS)
     cc->flags|=CCF_CLASS_DOL_OFFSET;
@@ -487,6 +490,7 @@ U0 PrsVarLst(CCmpCtrl *cc,CHashClass *tmpc,I64 mode,I64 union_base=0)
     while (cc->token==';')
       Lex(cc);
     while (cc->token=='\d') {
+      bf_used=bf_size=0;
       if (Lex(cc)!='=') //skip $$
 	LexExcept(cc,"Expecting '=' at ");
       Lex(cc); //skip =
@@ -536,6 +540,7 @@ pvl_restart1:
       LexExcept(cc,"Expecting type at ");
     k=PrsKeyWord(cc);
     if (k==KW_UNION) {
+      bf_used=bf_size=0;
       Lex(cc);
       PrsVarLst(cc,tmpc,mode|PRSF_UNION,tmpc->size);
     } else {
@@ -730,6 +735,9 @@ pvl_restart3:
 	    if (PrsKeyWord(cc)==KW_LASTCLASS) {
 	      tmpm->flags|=MLF_LASTCLASS;
 	      Lex(cc);
+	    } else if (PrsKeyWord(cc)==KW_FIRSTSIZE) {
+	      tmpm->flags|=MLF_FIRSTSIZE;
+	      Lex(cc);
 	    } else {
 	      old_flags2=cc->flags;
 	      cc->flags&=~CCF_HAS_MISC_DATA;
@@ -768,6 +776,37 @@ pvl_restart3:
 	    tmpm->offset=tmpc->size;
 	    tmpc->size+=i;
 	  }
+          if (cc->token==':') {
+            bf_raw=OptClassFwd(tmpc2)->raw_type;
+            if (!(RT_I8<=bf_raw<=RT_U64) || tmpc2->ptr_stars_cnt ||
+                tmpm->dim.next || !i || tmpm->fun_ptr)
+              LexExcept(cc,"Bitfields require scalar integer members at ");
+            Lex(cc);
+            bf_width=LexExpressionI64(cc);
+            if (!(1<=bf_width<=8*i))
+              LexExcept(cc,"Bitfield width exceeds its storage at ");
+            if (mode&PRSF_UNION) {
+              if (bf_used+bf_width>8*i)
+                LexExcept(cc,"Union bitfields exceed their storage at ");
+              bf_offset=bf_used;
+              bf_used+=bf_width;
+            } else {
+              if (bf_size==i && bf_used+bf_width<=8*i) {
+                tmpm->offset=bf_base;
+                tmpc->size-=i;
+              } else {
+                bf_size=i;
+                bf_used=0;
+                bf_base=tmpm->offset;
+              }
+              bf_offset=bf_used;
+              bf_used+=bf_width;
+            }
+            // Class members do not use the argument default slot.
+            tmpm->flags|=MLF_BITFIELD;
+            tmpm->dft_val=(bf_offset<<8)|bf_width;
+          } else if (!(mode&PRSF_UNION))
+            bf_used=bf_size=0;
 	  tmpm->size=i;
 	  if (mode&PRSF_UNION)
 	    cc->class_dol_offset=union_base;

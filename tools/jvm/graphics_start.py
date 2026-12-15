@@ -36,6 +36,7 @@ extern U0 __GrPaletteColorSet(I64,CBGR48);
 extern I64 ScreenUpdateInProgress();
 extern U0 UpdateScreen(U8 *,I64,I64,I64);
 extern Bool GrUpdateScrn();
+extern Bool GrScreenSaverUpdate();
 extern U0 GrSetTextBaseSize(I64,I64);
 extern U0 GrUpdateTextModeText();
 extern U0 DrawCtrls(CTask *task);
@@ -314,6 +315,7 @@ def prepare(binary, root, out, env):
         "IsCmdLineMode2":f"{HOST}.isCmdLineMode2:()J",
         "TermSize":f"{HOST}.termSize:(JJ)V@3","GrUpdateTextModeText":f"{HOST}.textMode:()V",
         "GrSetTextBaseSize":f"{HOST}.setTerminalSize:(JJ)V",
+        "GrScreenSaverUpdate":"HcrtScreenSaver.GrScreenSaverUpdate:()J",
         "ScreenUpdateInProgress":f"{DISPLAY}.screenUpdateInProgress:()J",
         "UpdateScreen":f"{DISPLAY}.updateScreen:(JJJJ)V","__GrPaletteColorSet":f"{DISPLAY}.paletteColorSet:(JJ)V",
         "IsValidPtr":f"{HOST}.isValidPtr:(J)J","LowPass1":f"{HOST}.lowPass:(DDDD)D",
@@ -361,6 +363,30 @@ def prepare(binary, root, out, env):
                     "--import",f"Yield={imports['Yield']}",
                     binary,root,wait,"JobResGet",out/"HcrtCompiledJobWait.class"],
                    env=env,check=True,timeout=60)
+    # Keep the optional saver in its own class, sharing the live HolyC
+    # graphics state. The task import is the existing JVM scheduler boundary.
+    saver = out / "ScreenSaverKernel.HC"
+    saver.write_bytes(b"extern CGrGlbls gr;\n" +
+                      body("Keyboard.HC", b"I64 KbdMsEvtTime(", b"I64 kb_mtx=") +
+                      (ROOT / "Src/GrScreenSaver.HC").read_bytes())
+    projection = {
+        "DCNew": "HcrtCompiledGraphics.DCNew:(JJJJ)J",
+        "DCFill": "HcrtCompiledGraphics.DCFill:(JJ)V",
+        "GrPutS": "HcrtCompiledGraphics.GrPutS:(JJJJ)J",
+        "GrPaletteGet": "HcrtGameSettings.GrPaletteGet:(J)V",
+        "GrPaletteSet": "HcrtCompiledGraphics.GrPaletteSet:(J)V",
+        "PaletteSetStd": "HcrtCompiledGraphics.PaletteSetStd:()V",
+        "TaskValidate": "HcrtCompiledGraphics.TaskValidate:(J)J",
+        "RandU16": "HcrtCompiledGraphics.RandU16:()J",
+        "Kill": f"{HOST}.settingsKill:(JJJ)J",
+    }
+    opts = [word for flag, pairs in (("--import", projection), ("--data-import", {
+            name: data[name] for name in ("gr", "kbd", "ms_hard", "cnts", "target_fps", "adam_task")
+        })) for name, target in pairs.items() for word in (flag, f"{name}={target}")]
+    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe", "--module",
+                    "--managed-indirect", "GrScreenSaverUpdate", *opts, binary, root, saver,
+                    "KbdMsEvtTime,SetScreenSaverTimeout,GrScreenSaverDefault,GrScreenSaverUpdate",
+                    out/"HcrtScreenSaver.class"], env=env, check=True, timeout=60)
     from .circle_start import prepare as prepare_circle
     prepare_circle(binary,root,out,env)
     from .matrix_start import prepare as prepare_matrix

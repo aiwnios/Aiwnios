@@ -104,10 +104,10 @@ def build(work, binary, boot, jdk, bindings=None):
         math=(ROOT/'Src/KMath.HC').read_bytes()
         square=math[math.index(b'I64 SqrI64('):math.index(b'I64 DistSqrI64(')]
         ext_string = lib[lib.index(b'U8 *LexExtStr('):]
-        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+ext_string+
+        helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+ext_string+b'extern U0 LexPrepare(CCmpCtrl *,CLexFile *,U8 *,I64);\n'+
                    (HERE/'PromptTypeState.HC').read_bytes()+square)
     methods = METHODS + (('LexSkipIfBody','PrsStreamBlk','LexExpression','LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet','LexExtStr',
-                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptBorrowHash','SqrI64') if source_files else ())
+                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptReflectType','PromptBorrowHash','PromptScanNew','PromptScanDel','SqrI64') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'
@@ -145,6 +145,8 @@ def build(work, binary, boot, jdk, bindings=None):
             raise ValueError('only unavailable lexer services and diagnostic hook may be rebound')
         imports.update(bindings)
     if source_files:
+        imports['HashSingleTableFind']='HolyCLoop.HashSingleTableFind:(JJJJ)J'
+        imports['QueInit']='HolyCLoop.QueInit:(J)V'
         for name in ('LexFilePop','LexIncludeStr','HashSrcFileSet','LexExtStr',
                      'PrsStreamBlk','LexSkipIfBody','LexExpression'):
             imports.pop(name)

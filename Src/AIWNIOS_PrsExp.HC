@@ -969,10 +969,27 @@ next:;
   }
 }
 
-//start_idx is the first argument
-I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) {
+// firstsize folds the first actual argument's base class size, with
+// pointer layers removed. It does not evaluate that argument again.
+CHashClass *PushFirstSize(CCmpCtrl *cc,CHashClass *first_c,CHashClass *param) {
+  I64 n;
+  F64 value;
+  if(!first_c) LexExcept(cc,"firstsize requires a preceding first argument at ");
+  while(first_c->ptr_stars_cnt)
+    first_c=DerefType(first_c);
+  n=OptClassFwd(first_c)->size;
+  if(param->raw_type==RT_F64) {
+    value=n;
+    RPNAddNew(cc,IC_IMM_F64,value(I64),cmp.internal_types[RT_F64-RT_I0]);
+    return cmp.internal_types[RT_F64-RT_I0];
+  }
+  RPNAddNew(cc,IC_IMM_I64,n,cmp.internal_types[RT_I64-RT_I0]);
+  return cmp.internal_types[RT_I64-RT_I0];
+}
+
+//start_idx is the first argument not emitted yet.
+I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0,CHashClass *first_c=NULL) {
   I64 idx;
-  CIRNode *rpn;
   CMemberLst *lst=fun->member_lst_and_root;
   CHashClass *last_c=cc->ir->node[cc->coc.coc_ir_head->next]->ic_class;
   CCodeMisc *cm;
@@ -981,7 +998,9 @@ I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) {
       goto next;
     while(last_c->ptr_stars_cnt)
       last_c=DerefType(last_c);
-    if(lst->flags&MLF_LASTCLASS&&last_c) {
+    if(lst->flags&MLF_FIRSTSIZE) {
+      last_c=PushFirstSize(cc,first_c,lst->member_class);
+    } else if(lst->flags&MLF_LASTCLASS&&last_c) {
       cm=COCMiscNew(cc,CMT_STR_CONST);
       cc->flags|=CCF_HAS_MISC_DATA;
       cm->str=StrNew(last_c->str);
@@ -1015,6 +1034,7 @@ I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0) {
       LexExcept(cc,"Missing dft value for argument at: ");
     }
 next:
+    if(!idx && !start_idx) first_c=last_c;
     lst=lst->next;
   }
   return idx;
@@ -1097,6 +1117,52 @@ CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0) {
   return next;
 }
 
+U0 PrsBitMember(CCmpCtrl *cc,CMemberLst *m) {
+  CIRNode *addr=cc->ir->node[PrsPop3(cc->ps)],*callee,*after=ICNext(cc,addr);
+  CHashFun *fn=HashFind("AiwnBitMember",cc->htc.hash_table_lst,HTT_FUN);
+  CHashClass *word=cmp.internal_types[RT_I64-RT_I0];
+  I64 raw=OptClassFwd(m->member_class)->raw_type;
+  I64 layout=m->dft_val|((raw&1)<<16)|(m->size<<24);
+  Bool store=cc->token=='=';
+  if (!fn)
+    LexExcept(cc,"Bitfield runtime is not loaded at ");
+  switch (cc->token) {
+    case TK_ADD_EQU: case TK_SUB_EQU: case TK_MUL_EQU: case TK_DIV_EQU:
+    case TK_MOD_EQU: case TK_OR_EQU: case TK_XOR_EQU: case TK_AND_EQU:
+    case TK_SHL_EQU: case TK_SHR_EQU: case TK_PLUS_PLUS: case TK_MINUS_MINUS:
+      LexExcept(cc,"Use plain assignment to update bitfields at ");
+  }
+  if (cc->lock_cnt)
+    LexExcept(cc,"Locked bitfield access is not supported at ");
+  if (cc->ps->ptr)
+    switch (cc->ps->stk[cc->ps->ptr].u32[0]) {
+      case IC_ADDR: case IC_PP_: case IC_MM_:
+        LexExcept(cc,"Bitfields are not addressable at ");
+    }
+  if (cc->flags&CCF_AOT_COMPILE || Bt(&fn->flags,Cf_EXTERN))
+    callee=RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,fn),fn,TRUE);
+  else {
+    callee=RPNAddNew(cc,IC_IMM_I64,fn->exe_addr,fn,TRUE);
+    callee->length=0x4B43414C;
+  }
+  CirRem(cc,callee);
+  CirInsBefore(cc,after,callee);
+  PrsPush3(cc->ps,addr->idx);
+  RPNAddNew(cc,IC_IMM_I64,layout,word,TRUE);
+  RPNAddNew(cc,IC_IMM_I64,store,word,TRUE);
+  if (store) {
+    Lex(cc);
+    if (!PrsExpression(cc,NULL,PEF_NO_COMMA))
+      LexExcept(cc,"Expected a bitfield value at ");
+    CIRNode *rhs=cc->ir->node[cc->coc.coc_ir_head->next];
+    PrsPush3(cc->ps,rhs->idx);
+    if (rhs->ic_class->raw_type==RT_F64)
+      RPNAddNew(cc,IC_TO_I64,0,word,TRUE);
+  } else
+    RPNAddNew(cc,IC_IMM_I64,0,word,TRUE);
+  RPNAddNew(cc,IC_CALL_INDIRECT,5,cmp.internal_types[RT_U64-(raw&1)-RT_I0],TRUE);
+}
+
 U0 PrsMembers(CCmpCtrl *cc) {
   CIRNode *head=cc->ir->node[cc->coc.coc_ir_head->next],*added,*new;
   if(!head)
@@ -1176,6 +1242,10 @@ U0 PrsMembers(CCmpCtrl *cc) {
     added=RPNAddNew(cc,IC_ADD,off,,TRUE);
     added->length=CIR_ADDR_FIELD;
   }
+  if(mlst->flags&MLF_BITFIELD) {
+    PrsBitMember(cc,mlst);
+    return;
+  }
   if(mlst->flags&MLF_FUN) {
     //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 
     cls=mlst->fun_ptr;
@@ -1227,6 +1297,7 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
   }
   I64 last_consumes_right=1;
   CHashFun *ic_fun=NULL,*last_c=NULL;
+  CHashClass *first_c=NULL;
   CHashExport *tmpex;
   CHashClass *tmpc;
   CMemberLst *mlst;
@@ -1475,10 +1546,14 @@ typecast:
 	  }
 	  mlst=ic_fun->member_lst_and_root;
 	  arity=0;
+	  first_c=NULL;
 	  for(idx=0;idx!=ic_fun->arg_cnt;idx++) {
 	    if(mlst->flags&MLF_DOT_DOT_DOT) goto vargs;
 	    if(cc->token==',') {
-	      if(mlst->flags&MLF_LASTCLASS) {
+	      if(mlst->flags&MLF_FIRSTSIZE) {
+	        last_c=PushFirstSize(cc,first_c,mlst->member_class);
+	        arity++;
+	      } else if(mlst->flags&MLF_LASTCLASS) {
 	        while(last_c->ptr_stars_cnt)
 		  last_c=DerefType(last_c);
 	        misc=COCMiscNew(cc,CMT_STR_CONST);
@@ -1513,6 +1588,7 @@ typecast:
 	        }
 	      } else
 	        LexExcept(cc,"Missing dft argument at:");
+	      if(!idx) first_c=last_c;
 	      Lex(cc);
 	    } else if(cc->token!=')') {
 	      if(!PrsExpression(cc,,PEF_NO_COMMA))
@@ -1521,6 +1597,7 @@ typecast:
 	      arity++;
 	      rpn=cc->ir->node[cc->coc.coc_ir_head->next];
 	      last_c=rpn->ic_class;
+	      if(!idx) first_c=last_c;
 	      if(rpn->ic_class->raw_type==RT_F64&&mlst->member_class->raw_type!=RT_F64) {
 #ifdef TARGET_X86
 //const fold
@@ -1545,7 +1622,7 @@ end_call:
 	    }
 	    mlst=mlst->next;
 	  }
-	  arity=ImplicitFunCall(cc,ic_fun,arity);
+	  arity=ImplicitFunCall(cc,ic_fun,arity,first_c);
 vargs:
 	  if(Bt(&ic_fun->flags,Ff_DOT_DOT_DOT)) {
 	    arity+=2;

@@ -86,7 +86,7 @@ Bool ClassRep2(CDoc *doc,U8 *_d,U8 *class_name=lastclass,
     DocPrint(doc,"Class Not Found.\n");
     return FALSE;
   }
-  if (!IsValidPtr(_d) || !IsValidPtr(_d(U8 *)+tmpc->size)) {
+  if (!IsValidPtr(_d) || (tmpc->size && !IsValidPtr(_d(U8 *)+tmpc->size-1))) {
     DocPrint(doc,"Bad Ptr:%016X\n",_d);
     return FALSE;
   }
@@ -100,6 +100,18 @@ Bool ClassRep2(CDoc *doc,U8 *_d,U8 *class_name=lastclass,
     tmpc2=ml->member_class;
     ptr=_d(U8 *)+ml->offset;
     DocPrint(doc,"%08X ",ptr(U8 *)+offset);
+    if (ml->flags&MLF_BITFIELD) {
+      I64 raw=OptClassFwd(ml->member_class)->raw_type;
+      I64 width=ml->dft_val&255,first=ml->dft_val>>8;
+      I64 value=AiwnBitMember(ptr,ml->dft_val|((raw&1)<<16)|(ml->size<<24),0,0);
+      DocPrint(doc,"$$GREEN$$%-20ts:$$FG$$",ml->str);
+      if (raw&1)
+        DocPrint(doc,"%d",value);
+      else
+        DocPrint(doc,"0x%X",value);
+      DocPrint(doc," [bit %d, width %d]\n",first,width);
+      goto class_rep_next;
+    }
     stars=tmpc2->ptr_stars_cnt;
     tmpc2=OptClassFwd(tmpc2);
     tmpc2-=tmpc2->ptr_stars_cnt;
@@ -225,6 +237,7 @@ Bool ClassRep2(CDoc *doc,U8 *_d,U8 *class_name=lastclass,
       } else
 	DocPrint(doc,"%-20ts\n",ml->str);
     }
+class_rep_next:
     ml=ml->next;
   }
   if (unlock)

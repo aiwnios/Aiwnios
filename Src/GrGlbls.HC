@@ -40,6 +40,15 @@ public class CGrGlbls
   //When zoomed, this keeps the mouse centered.
   Bool	continuous_scroll,
 	hide_row,hide_col;
+
+  // Optional screen saver. Appended to keep existing graphics offsets.
+  CDC *ss;
+  U0 (*fp_draw_ss)(CDC *dc,I64 frame);
+  CTask *scrn_saver_task;
+  I64 scrn_saver_timeout,scrn_saver_cnts,ss_wait_ticks;
+  CBGR48 ss_saved_palette[COLORS_NUM];
+  Bool scrn_saver;
+
 } gr;
 
 //See $LK,"RLf_VGA",A="FF:::/Kernel/KStart16.HC,RLf_VGA"$

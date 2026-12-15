@@ -9,3 +9,5 @@ vendor/** linguist-vendored
 cmake/** linguist-vendored
 Community/** linguist-vendored
 Demo/** linguist-vendored
+# Keep the original Tinkwanios fixture bytes, including terminal blank lines.
+tests/compat/tinkwanios/*.HC -text whitespace=-blank-at-eof linguist-vendored

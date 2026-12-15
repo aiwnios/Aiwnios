@@ -50,12 +50,12 @@ METHODS=(
     'PushOpers','PrsPush','PrsPush2','PrsPush3','PrsPop','PrsPop2','PrsPop3',
     'PrsExpression','ExpressionSize','ExpressionTypes','ExpressionEOF',
     'ExpressionCount','ExpressionNode','ExpressionOpcode',
-    'PrsClass','PrsMembers','PrsClassNew','LoopDataType','LoopRecordBytes','LoopFrameScalarBytes','LoopPrimitive','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
+    'PrsClass','PrsBitMember','PrsMembers','PrsClassNew','LoopDataType','LoopRecordBytes','LoopFrameScalarBytes','LoopPrimitive','LoopBind','LoopExceptBuiltin','LoopExceptionLayout','LoopOpcode','LoopData','COCInit','COCMiscNew','COCGoToLabelFind','QueInit','QueIns',
     'HashStr','HashMix','HashIdx','HashFind','HashAdd','HashAddAfter','HashTableNew','CmpAddKw',
     'MemberFind','OptClassFwd','PrsKeyWord','PrsTryBlk','PrsWhile','PrsDoWhile','PrsIf','PrsFor','PrsStmtNext','PrsStmt','COCPush','COCPop','COCPopNoFree','COCAppend','PrsFunJoin','PrsFunNew','PrsType','PrsVarLst',
     'LexBackupLastChar','LexPush','LexPopRestore','LexPopNoRestore','MemberAdd','MemberLstNew',
     'MemberClassBaseFind','ManagedArrayDims','LoopFunction','LoopSignature','LoopVariable',
-    'HashSingleTableFind','ImplicitFunCall','PrsSizeOf','PrsOffsetOf',
+    'HashSingleTableFind','PushFirstSize','ImplicitFunCall','PrsSizeOf','PrsOffsetOf',
 )
 UNAVAILABLE={
     'AiwnAddrImportFinish': 'JJ:V', 'CodeMiscHashNew':'JJ',
@@ -266,7 +266,7 @@ def build(work, binary, boot, jdk, air, prompt=False):
     # Preserve the typed cast as its own node for the runtime word lowering.
     # Otherwise the original frontend folds casts into the operand class and
     # loses whether the use was a storage reinterpretation or a temporary.
-    rpn_add=chunk(source,b'U0 RPNAdd(CCmpCtrl *cc',b'//start_idx is the first argument')
+    rpn_add=chunk(source,b'U0 RPNAdd(CCmpCtrl *cc',b'CHashClass *PushFirstSize(')
     cast_start=rpn_add.index(b'    CHashClass *hcls=rpn->ic_class;')
     cast_finish=rpn_add.index(b'    rpn->imm_i64=0;',cast_start)
     rpn_add=rpn_add[:cast_start]+rpn_add[cast_finish:]
@@ -326,10 +326,10 @@ def build(work, binary, boot, jdk, air, prompt=False):
         chunk(source,b'U0 CirInsAfter(',b'extern CIRNode *DumpRPN('),
         chunk(source,b'CIRNode *ICNext(',b'static I64 aiwn_static_cnt'),
         rpn_add,
-        chunk(source,b'I64 ImplicitFunCall(',b'CCodeMisc *CodeMiscHashNew('),
+        chunk(source,b'CHashClass *PushFirstSize(',b'CCodeMisc *CodeMiscHashNew('),
         chunk(source,b'Bool LexConstFold(',b'U8 *LexExpression2BinEx('),
         b'extern U8 *MissingString(CCmpCtrl *cc);',
-        chunk(source,b'U0 PrsMembers(',b'// Free-list of CPrsStk'),
+        chunk(source,b'U0 PrsBitMember(',b'// Free-list of CPrsStk'),
         (HERE/'LoopDecl.HH').read_bytes(),
         parser,
         (HERE.parent/'fold/FoldState.HC').read_bytes(),

@@ -4,7 +4,7 @@
 #include "air/block_ir.h"
 #include <limits.h>
 
-enum { JVM_MODULE_LIMIT = 128 };
+enum { JVM_MODULE_LIMIT = 256 };
 typedef struct {
   const HcCHashFun *symbol;
   AirFunction f;
