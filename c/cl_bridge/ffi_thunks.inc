@@ -125,7 +125,9 @@ static void rv_put32(uint32_t **q, uint32_t w) {
 static void rv_movi64(uint32_t **q, unsigned rd, uint64_t v) {
   // Full 64-bit materialization; JIT/AOT code-heap addresses are far above
   // the signed 32-bit range.  t1 (x6) is caller-saved and not an argument.
-  uint32_t lo2 = (uint32_t) v, hi2 = (uint32_t) (v >> 32);
+  uint32_t lo2 = (uint32_t) v;
+  // lui+addi sign-extends lo2 on RV64; compensate hi2 when bit 31 is set.
+  uint32_t hi2 = (uint32_t) ((v - (uint64_t)(int64_t)(int32_t) lo2) >> 32);
   uint32_t hi20lo = (lo2 + 0x800u) >> 12;
   uint32_t hi20hi = (hi2 + 0x800u) >> 12;
   int32_t lo12lo = (int32_t) lo2 - ((int32_t) hi20lo << 12);

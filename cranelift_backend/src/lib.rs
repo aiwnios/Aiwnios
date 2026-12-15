@@ -1841,7 +1841,10 @@ impl Backend {
         sig: cranelift_codegen::ir::SigRef,
         stable_key: &str,
     ) -> Option<Value> {
-        if addr as u64 >= 0x8000_0000 {
+        // RISC-V Linux has no MAP_32BIT; JIT callers can land above 4GiB while
+        // HCRT targets live below 2GiB, overflowing RiscvCallPlt's signed 32-bit
+        // auipc+jalr displacement. Use full-width indirect calls on riscv64.
+        if cfg!(target_arch = "riscv64") || addr as u64 >= 0x8000_0000 {
             // Cranelift's inliner only visits direct `call`
             // instructions; a host address (C import / helper thunk) stays an
             // indirect call and therefore a call.  Such callees have no

@@ -881,7 +881,17 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #    if (defined(__riscv__) || defined(__riscv)) && defined(__linux__)
   CHashExport *exp;
   void *fp;
-  int64_t actx[64];
+  int64_t actx[64] = {0};
+  ucontext_t *uc = (ucontext_t *)_ctx;
+  if (uc) {
+    unsigned long *g = uc->uc_mcontext.__gregs;
+    actx[0] = (int64_t)g[0]; /* pc */
+    actx[1] = (int64_t)g[2]; /* sp */
+    actx[2] = (int64_t)g[8]; /* s0 */
+    actx[3] = (int64_t)g[9]; /* s1 */
+    for (int i = 0; i < 10; i++)
+      actx[4 + i] = (int64_t)g[18 + i]; /* s2..s11 */
+  }
   // AiwniosDbgCB will return 1 for singlestep
   if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
     fp = exp->val;
