@@ -10,8 +10,8 @@ import java.lang.invoke.MethodType;
 
 /** Checked call boundaries for the original AIR-emitted HolyC raster routines. */
 public final class HcrtRaster {
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
-    private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
+    private static final ValueLayout.OfInt INT = DataHeap.LE_INT;
 
     private HcrtRaster() {
     }

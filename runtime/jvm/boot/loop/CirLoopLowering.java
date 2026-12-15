@@ -719,10 +719,6 @@ final class CirLoopLowering {
                 if (operand.var() >= 0 && width(raw) > width(operand.baseRaw()))
                     throw new UnsupportedOperationException(
                             "Wider views of virtual locals require a native frame slot");
-                if (operand.var() >= 0 && width(raw) != width(operand.baseRaw())
-                        && java.nio.ByteOrder.nativeOrder() != java.nio.ByteOrder.LITTLE_ENDIAN)
-                    throw new UnsupportedOperationException(
-                            "Narrow virtual-local casts require little-endian host layout");
                 int memory = operand.memory() == 0 ? 0 : width(raw);
                 expr.push(new Operand(operand.value(), operand.var(), -1, memory, I64, raw, operand.baseRaw(),
                         operand.spill()));

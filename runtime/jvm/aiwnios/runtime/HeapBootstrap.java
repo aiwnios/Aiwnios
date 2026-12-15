@@ -30,11 +30,6 @@ public final class HeapBootstrap implements AutoCloseable {
     /** Task must be the exact base of a live task allocation in this data host. */
     public HeapBootstrap(DataHeap data, long taskAddress) {
         this.data = Objects.requireNonNull(data, "data");
-        String arch = System.getProperty("os.arch");
-        if (!System.getProperty("os.name").equals("Linux")
-                || !(arch.equals("amd64") || arch.equals("x86_64"))) {
-            throw new UnsupportedOperationException("Heap bootstrap requires the x86-64 Linux layout");
-        }
         task = data.allocation(taskAddress);
         if (task.byteSize() < TASK_BYTES_MIN) {
             throw new IllegalArgumentException("Expected a complete owned Aiwnios task allocation");
@@ -115,7 +110,7 @@ public final class HeapBootstrap implements AutoCloseable {
     }
 
     private static void pointer(MemorySegment segment, long offset, long address) {
-        segment.set(ValueLayout.JAVA_LONG, offset, address);
+        segment.set(DataHeap.LE_LONG, offset, address);
     }
 
     private static void emptyQueue(MemorySegment descriptor, long offset) {
@@ -125,8 +120,8 @@ public final class HeapBootstrap implements AutoCloseable {
     }
 
     private static void initialize(MemorySegment descriptor, long taskAddress, long kind) {
-        descriptor.set(ValueLayout.JAVA_INT, SIGNATURE, 'H');
-        descriptor.set(ValueLayout.JAVA_INT, CODE_HEAP, (int) kind);
+        descriptor.set(DataHeap.LE_INT, SIGNATURE, 'H');
+        descriptor.set(DataHeap.LE_INT, CODE_HEAP, (int) kind);
         pointer(descriptor, MEM_TASK, taskAddress);
         for (int i = 0; i < ARENA_COUNT; ++i) {
             long arena = ARENAS + i * ARENA_BYTES;

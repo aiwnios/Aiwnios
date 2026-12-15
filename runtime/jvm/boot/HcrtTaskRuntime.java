@@ -147,7 +147,7 @@ public final class HcrtTaskRuntime implements AutoCloseable {
             throw new IllegalStateException("Unlock requires the active JVM task");
         var area = scope.data.allocation(task);
         long off = scope.layout(7);
-        var type = ValueLayout.JAVA_INT_UNALIGNED;
+        var type = DataHeap.LE_INT;
         int flags = area.get(type, off);
         int lock = Math.toIntExact(scope.layout(20)), pending = Math.toIntExact(scope.layout(21));
         if ((flags & (1 << pending)) != 0)
@@ -250,7 +250,7 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         long expected = (long) guest.getMethod("ExpectedCount").invoke(null);
         same(count, expected);
         var t = data.allocation(task);
-        var l = ValueLayout.JAVA_LONG_UNALIGNED;
+        var l = DataHeap.LE_LONG;
         long stack = t.get(l, layout(8));
         long directory = t.get(l, layout(12));
         same(DataHeap.msize(stack), layout(16));

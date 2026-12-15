@@ -13,9 +13,9 @@ import java.util.function.LongUnaryOperator;
  * Java supplies mounted directories in place of hardware block devices.
  */
 public final class HcrtDisk implements AutoCloseable {
-    private static final ValueLayout.OfLong WORD = ValueLayout.JAVA_LONG_UNALIGNED;
-    private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT_UNALIGNED;
-    private static final ValueLayout.OfShort SHORT = ValueLayout.JAVA_SHORT_UNALIGNED;
+    private static final ValueLayout.OfLong WORD = DataHeap.LE_LONG;
+    private static final ValueLayout.OfInt INT = DataHeap.LE_INT;
+    private static final ValueLayout.OfShort SHORT = DataHeap.LE_SHORT;
     private static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
     private static final ThreadLocal<HcrtDisk> ACTIVE = new ThreadLocal<>();
     private final GuestHostIO io;

@@ -12,7 +12,7 @@ import java.util.Arrays;
  * private frame is usable only for the duration of the synchronous call. */
 public final class HcrtMatrix {
     private static final int WORD = Long.BYTES, MATRIX = 16 * WORD;
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
 
     private HcrtMatrix() {
     }

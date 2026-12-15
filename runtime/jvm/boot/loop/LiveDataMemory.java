@@ -391,7 +391,7 @@ public final class LiveDataMemory {
                     throw new IllegalArgumentException("Invalid guest varargs");
                 long address = beginArgv(words.length);
                 for (int i = 0; i < words.length; i++)
-                    top.data.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED, i * 8L, words[i]);
+                    top.data.bytes.set(DataHeap.LE_LONG, i * 8L, words[i]);
                 return address;
             }
 
@@ -756,13 +756,13 @@ public final class LiveDataMemory {
 
         public static long loadI16(long p) {
             var s = borrow(p, 2);
-            return s.projection == null ? s.bytes.get(ValueLayout.JAVA_SHORT_UNALIGNED, p - s.address)
+            return s.projection == null ? s.bytes.get(DataHeap.LE_SHORT, p - s.address)
                                         : s.projection.get(p, 0x12);
         }
 
         public static long loadI32(long p) {
             var s = borrow(p, 4);
-            return s.projection == null ? s.bytes.get(ValueLayout.JAVA_INT_UNALIGNED, p - s.address)
+            return s.projection == null ? s.bytes.get(DataHeap.LE_INT, p - s.address)
                                         : s.projection.get(p, 0x14);
         }
 
@@ -771,10 +771,10 @@ public final class LiveDataMemory {
             if (s.projection != null)
                 return s.projection.get(p, 8);
             if (s.shape == null)
-                return s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED, p - s.address);
+                return s.bytes.get(DataHeap.LE_LONG, p - s.address);
             var active = scope();
             synchronized (active.owner) {
-                long value = s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED, p - s.address);
+                long value = s.bytes.get(DataHeap.LE_LONG, p - s.address);
                 active.graph.follow(active.owner, s, p, value);
                 return value;
             }
@@ -799,7 +799,7 @@ public final class LiveDataMemory {
         public static double loadF64(long p) {
             var s = borrow(p, 8);
             return Double.longBitsToDouble(s.projection == null
-                            ? s.bytes.get(ValueLayout.JAVA_LONG_UNALIGNED, p - s.address)
+                            ? s.bytes.get(DataHeap.LE_LONG, p - s.address)
                             : s.projection.get(p, 8));
         }
 
@@ -824,7 +824,7 @@ public final class LiveDataMemory {
             if (s.projection != null)
                 s.projection.set(p, n, 2);
             else
-                s.bytes.set(ValueLayout.JAVA_SHORT_UNALIGNED, p - s.address, (short) n);
+                s.bytes.set(DataHeap.LE_SHORT, p - s.address, (short) n);
         }
 
         public static void store32(long p, long n) {
@@ -832,7 +832,7 @@ public final class LiveDataMemory {
             if (s.projection != null)
                 s.projection.set(p, n, 4);
             else
-                s.bytes.set(ValueLayout.JAVA_INT_UNALIGNED, p - s.address, (int) n);
+                s.bytes.set(DataHeap.LE_INT, p - s.address, (int) n);
         }
 
         public static void store64(long p, long n) {
@@ -840,7 +840,7 @@ public final class LiveDataMemory {
             if (s.projection != null)
                 s.projection.set(p, n, 8);
             else
-                s.bytes.set(ValueLayout.JAVA_LONG_UNALIGNED, p - s.address, n);
+                s.bytes.set(DataHeap.LE_LONG, p - s.address, n);
         }
 
         public static void storeF32(long p, float n) {
@@ -873,9 +873,9 @@ public final class LiveDataMemory {
         else
             for (long i = 0; i < block.byteSize(); i += stride) {
                 switch (stride) {
-                    case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED, i, (short) value);
-                    case 4 -> block.set(ValueLayout.JAVA_INT_UNALIGNED, i, (int) value);
-                    case 8 -> block.set(ValueLayout.JAVA_LONG_UNALIGNED, i, value);
+                    case 2 -> block.set(DataHeap.LE_SHORT, i, (short) value);
+                    case 4 -> block.set(DataHeap.LE_INT, i, (int) value);
+                    case 8 -> block.set(DataHeap.LE_LONG, i, value);
                     default -> throw new AssertionError("Invalid HolyC fill width");
                 }
             }

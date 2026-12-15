@@ -494,8 +494,8 @@ public final class HcrtDolDoc implements AutoCloseable {
         if (copy == 0)
             throw new OutOfMemoryError("DolDoc viewer input");
         MemorySegment.copy(MemorySegment.ofArray(content), 0, doc.heap.allocation(copy), 0, content.length);
-        size.set(ValueLayout.JAVA_LONG_UNALIGNED, 0, (long) content.length);
-        attr.set(ValueLayout.JAVA_LONG_UNALIGNED, 0, 0L);
+        size.set(DataHeap.LE_LONG, 0, (long) content.length);
+        attr.set(DataHeap.LE_LONG, 0, 0L);
         return copy;
     }
 

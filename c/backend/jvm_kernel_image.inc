@@ -257,21 +257,72 @@ static void air_jvm_image_capture_raw(AirJvmRawNode *raw, const HcCHashFun *fun,
             (unsigned)p->aux < ndata && data[p->aux].kind == DK_BYTES &&
             data[p->aux].bytes && data[p->aux].len >= 1 && data[p->aux].len <= 32) {
           static const unsigned char x64_pro[6] = {0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5};
+          static const unsigned char arm_pro[4] = {0xfd, 0x7b, 0xbf, 0xa9};
+          static const unsigned char arm_epi[8] = {0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6};
+          static const unsigned char arm_ret[4] = {0xc0, 0x03, 0x5f, 0xd6};
+          static const unsigned char arm_yield[4] = {0x3f, 0x20, 0x03, 0xd5};
+          static const unsigned char arm_nop[4] = {0x1f, 0x20, 0x03, 0xd5};
+          static const unsigned char rv_ret[4] = {0x67, 0x80, 0x00, 0x00};
+          static const unsigned char rv_pause[4] = {0x0f, 0x00, 0x00, 0x01};
+          static const unsigned char rv_nop[4] = {0x13, 0x00, 0x00, 0x00};
           const unsigned char *b = data[p->aux].bytes;
           size_t blen = data[p->aux].len, lo = 0, hi = blen;
-          int ok_wrap = 0;
+          int ok_wrap = 0, is_pause = 0;
           if (blen >= 8 && !memcmp(b, x64_pro, 6) && b[blen - 2] == 0x5d && b[blen - 1] == 0xc3) {
             lo = 6; hi = blen - 2; ok_wrap = 1;
           } else if (b[blen - 1] == 0xc3) {
             lo = 0; hi = blen - 1; ok_wrap = 1;
           }
           for (size_t k = lo; ok_wrap && k < hi; ) {
-            if (k + 2 <= hi && b[k] == 0xf3 && b[k + 1] == 0x90) k += 2;
+            if (k + 2 <= hi && b[k] == 0xf3 && b[k + 1] == 0x90) { is_pause = 1; k += 2; }
             else if (b[k] == 0x90) k += 1;
             else ok_wrap = 0;
           }
+          if (!ok_wrap && blen >= 4 && (blen & 3) == 0) {
+            int arm_ok = 0;
+            is_pause = 0;
+            if (blen >= 12 && !memcmp(b, arm_pro, 4) && !memcmp(b + blen - 8, arm_epi, 8)) {
+              lo = 4; hi = blen - 8; arm_ok = 1;
+            } else if (!memcmp(b + blen - 4, arm_ret, 4)) {
+              lo = 0; hi = blen - 4; arm_ok = 1;
+            }
+            for (size_t k = lo; arm_ok && k < hi; k += 4) {
+              if (!memcmp(b + k, arm_yield, 4)) is_pause = 1;
+              else if (memcmp(b + k, arm_nop, 4)) arm_ok = 0;
+            }
+            ok_wrap = arm_ok;
+          }
+          if (!ok_wrap && blen >= 4 && (blen & 1) == 0) {
+            int rv_ok = 0;
+            is_pause = 0;
+            if (blen >= 4 && !memcmp(b + blen - 4, rv_ret, 4)) {
+              lo = 0; hi = blen - 4; rv_ok = 1;
+            } else if (b[blen - 2] == 0x82 && b[blen - 1] == 0x80) {
+              lo = 0; hi = blen - 2; rv_ok = 1;
+            }
+            for (size_t k = lo; rv_ok && k < hi; ) {
+              if (k + 4 <= hi && !memcmp(b + k, rv_pause, 4)) { is_pause = 1; k += 4; }
+              else if (k + 4 <= hi && !memcmp(b + k, rv_nop, 4)) k += 4;
+              else if (k + 2 <= hi && b[k] == 0x01 && b[k + 1] == 0x00) k += 2;
+              else rv_ok = 0;
+            }
+            ok_wrap = rv_ok;
+          }
           if (ok_wrap) {
             if (uses[v->a]) --uses[v->a];
+            if (is_pause) {
+              if (!raw->raw_calls) {
+                raw->raw_calls = calloc(cf->nv, sizeof *raw->raw_calls);
+                if (!raw->raw_calls) goto fail;
+              }
+              call->is_short = 1;
+              call->nargs = 0;
+              call->is_vararg = 0;
+              call->has_vargc_val = 0;
+              call->vargc_imm = 0;
+              raw->raw_calls[raw->nraw_calls++] = (AirJvmRawCall){NULL, "$onSpinWait", i};
+              continue;
+            }
             v->op = AIR_NOP;
             continue;
           }
@@ -383,6 +434,11 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
         strcpy(cls, "aiwnios/runtime/GuestExceptions");
         dname = "raise";
         strcpy(desc, "(JJ)J");
+        direct_ok = 1;
+      } else if (!strcmp(dname, "$onSpinWait")) {
+        strcpy(cls, "java/lang/Thread");
+        dname = "onSpinWait";
+        strcpy(desc, "()V");
         direct_ok = 1;
       } else if (dname[0] == '$') {
         snprintf(cls, sizeof cls, "aiwnios/runtime/BoundedLinks");

@@ -40,7 +40,7 @@ public final class GuestHostIO implements AutoCloseable {
     private static final int CSTRING_LIMIT = 1 << 20;
     private static final int HANDLE_LIMIT = 256;
     private static final ThreadLocal<Task> ACTIVE = new ThreadLocal<>();
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
     private static final LinkOption NO_LINK = LinkOption.NOFOLLOW_LINKS;
 
     static final class PathDenied extends IllegalArgumentException {
@@ -259,7 +259,7 @@ public final class GuestHostIO implements AutoCloseable {
                 segment.set(LONG, 0, value);
             else
                 NativeMemory.writeFrame(frame,
-                        ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(value).array(), 8);
+                        ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putLong(value).array(), 8);
         }
     }
 

@@ -593,12 +593,12 @@ public final class BoundedLinks {
                         "blkdevSegment", MethodType.methodType(MemorySegment.class));
         var disk = (MemorySegment) accessor.invokeExact();
         long off = KernelTypes.memberOffset("CBlkDevGlbls", "tmp_filename");
-        long value = disk.get(ValueLayout.JAVA_LONG_UNALIGNED, off);
+        long value = disk.get(DataHeap.LE_LONG, off);
         if (c.cache.blkdevAddress != 0 && c.cache.blkdevTmpValue == value)
             return c.cache.blkdevAddress;
         byte[] mirror = new byte[(int) off + Long.BYTES];
         long strPtr = value == 0 ? 0 : c.owner.publishLiteral(PromptHost.desktopString(value));
-        MemorySegment.ofArray(mirror).set(ValueLayout.JAVA_LONG_UNALIGNED, off, strPtr);
+        MemorySegment.ofArray(mirror).set(DataHeap.LE_LONG, off, strPtr);
         long addr = c.owner.publishBlob(mirror, 8);
         c.cache.blkdevAddress = addr;
         c.cache.blkdevTmpValue = value;

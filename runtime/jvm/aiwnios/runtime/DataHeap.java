@@ -15,6 +15,16 @@ import java.util.TreeMap;
  * arena machinery. Heap pointers must belong to this explicit host context.
  */
 public final class DataHeap implements AutoCloseable {
+    public static final ValueLayout.OfShort LE_SHORT =
+            ValueLayout.JAVA_SHORT_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+    public static final ValueLayout.OfInt LE_INT =
+            ValueLayout.JAVA_INT_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+    public static final ValueLayout.OfLong LE_LONG =
+            ValueLayout.JAVA_LONG_UNALIGNED.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+    private static final ValueLayout.OfInt LE_INT_ALIGNED =
+            ValueLayout.JAVA_INT.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
+    private static final ValueLayout.OfLong LE_LONG_ALIGNED =
+            ValueLayout.JAVA_LONG.withOrder(java.nio.ByteOrder.LITTLE_ENDIAN);
     private static final long HEADER = 56, ALIGNED_HEADER = 64;
     private static final long SIZE = 48, HEAP = 16;
     private static final long CTRL_BYTES = 1096, CTRL_SIGNATURE = 8, CTRL_USED = 32;
@@ -155,7 +165,7 @@ public final class DataHeap implements AutoCloseable {
 
         void account(long difference) {
             used += difference;
-            control.set(ValueLayout.JAVA_LONG, CTRL_USED, used);
+            control.set(LE_LONG_ALIGNED, CTRL_USED, used);
         }
     }
 
@@ -204,11 +214,11 @@ public final class DataHeap implements AutoCloseable {
         }
 
         public long get(int offset) {
-            return scratch().get(ValueLayout.JAVA_LONG, offset);
+            return scratch().get(LE_LONG_ALIGNED, offset);
         }
 
         public void put(int offset, long value) {
-            scratch().set(ValueLayout.JAVA_LONG, offset, value);
+            scratch().set(LE_LONG_ALIGNED, offset, value);
         }
 
         MemorySegment export() {
@@ -446,7 +456,7 @@ public final class DataHeap implements AutoCloseable {
         Arena arena = arena();
         try {
             MemorySegment control = arena.allocate(CTRL_BYTES, 16);
-            control.set(ValueLayout.JAVA_INT, CTRL_SIGNATURE, 'H');
+            control.set(LE_INT_ALIGNED, CTRL_SIGNATURE, 'H');
             heaps.put(control.address(), new Heap(arena, control));
             committed += CTRL_BYTES;
             return control.address();
@@ -669,7 +679,7 @@ public final class DataHeap implements AutoCloseable {
                 long end = Math.min(count, first + 64);
                 synchronized (owner) {
                     var view = checked();
-                    var layout = ValueLayout.JAVA_INT_UNALIGNED;
+                    var layout = LE_INT;
                     for (; first < end; first++) {
                         long at = member + first * stride;
                         visitor.accept(
@@ -1377,12 +1387,12 @@ public final class DataHeap implements AutoCloseable {
     static long loadSegment(MemorySegment block, long offset, int mode) {
         return switch (mode) {
             case 1 -> Byte.toUnsignedLong(block.get(ValueLayout.JAVA_BYTE, offset));
-            case 2 -> Short.toUnsignedLong(block.get(ValueLayout.JAVA_SHORT_UNALIGNED, offset));
-            case 4 -> Integer.toUnsignedLong(block.get(ValueLayout.JAVA_INT_UNALIGNED, offset));
-            case 8 -> block.get(ValueLayout.JAVA_LONG_UNALIGNED, offset);
+            case 2 -> Short.toUnsignedLong(block.get(LE_SHORT, offset));
+            case 4 -> Integer.toUnsignedLong(block.get(LE_INT, offset));
+            case 8 -> block.get(LE_LONG, offset);
             case 0x11 -> block.get(ValueLayout.JAVA_BYTE, offset);
-            case 0x12 -> block.get(ValueLayout.JAVA_SHORT_UNALIGNED, offset);
-            case 0x14 -> block.get(ValueLayout.JAVA_INT_UNALIGNED, offset);
+            case 0x12 -> block.get(LE_SHORT, offset);
+            case 0x14 -> block.get(LE_INT, offset);
             default -> throw new IllegalArgumentException("Unsupported HolyC load width");
         };
     }
@@ -1424,9 +1434,9 @@ public final class DataHeap implements AutoCloseable {
     static void storeSegment(MemorySegment block, long offset, long bits, int width) {
         switch (width) {
             case 1 -> block.set(ValueLayout.JAVA_BYTE, offset, (byte) bits);
-            case 2 -> block.set(ValueLayout.JAVA_SHORT_UNALIGNED, offset, (short) bits);
-            case 4 -> block.set(ValueLayout.JAVA_INT_UNALIGNED, offset, (int) bits);
-            case 8 -> block.set(ValueLayout.JAVA_LONG_UNALIGNED, offset, bits);
+            case 2 -> block.set(LE_SHORT, offset, (short) bits);
+            case 4 -> block.set(LE_INT, offset, (int) bits);
+            case 8 -> block.set(LE_LONG, offset, bits);
             default -> throw new IllegalArgumentException("Unsupported HolyC store width");
         }
     }
@@ -1796,7 +1806,7 @@ public final class DataHeap implements AutoCloseable {
             if (block != null && !block.taskDetached && block.frameOwner == null && block.page == null
                     && block.accessible() && block.payload.byteSize() >= TASK_PREFIX) {
                 var guest = block.payload;
-                long handle = guest.get(ValueLayout.JAVA_LONG, TASK_DATA_HEAP);
+                long handle = guest.get(LE_LONG_ALIGNED, TASK_DATA_HEAP);
                 if (guest.get(ValueLayout.JAVA_BYTE, TASK_SIGNATURE) != 'H' && heaps.containsKey(handle))
                     binding = bindTask(task, handle);
             }
@@ -1804,7 +1814,7 @@ public final class DataHeap implements AutoCloseable {
         if (binding == null)
             throw new IllegalArgumentException("Unregistered Aiwnios data heap or task");
         if (binding.guest.get(ValueLayout.JAVA_BYTE, TASK_SIGNATURE) == 'H'
-                || binding.guest.get(ValueLayout.JAVA_LONG, TASK_DATA_HEAP) != binding.heap.control.address())
+                || binding.guest.get(LE_LONG_ALIGNED, TASK_DATA_HEAP) != binding.heap.control.address())
             throw new IllegalStateException("Guest Aiwnios task does not point to its registered data heap");
         return binding;
     }
@@ -1845,8 +1855,8 @@ public final class DataHeap implements AutoCloseable {
             // headers and payloads so CAlloc never exposes a previous owner.
             if (page != null && !fresh)
                 raw.fill((byte) 0);
-            raw.set(ValueLayout.JAVA_LONG, ALIGNED_HEADER - HEADER + HEAP, heap.control.address());
-            raw.set(ValueLayout.JAVA_LONG, ALIGNED_HEADER - HEADER + SIZE, total);
+            raw.set(LE_LONG_ALIGNED, ALIGNED_HEADER - HEADER + HEAP, heap.control.address());
+            raw.set(LE_LONG_ALIGNED, ALIGNED_HEADER - HEADER + SIZE, total);
             ptr = raw.address() + ALIGNED_HEADER;
             var block = new Block(arena, raw.asSlice(ALIGNED_HEADER, bytes), heap, total,
                     scratch != null ? Thread.currentThread() : null, page);

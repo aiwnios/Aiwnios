@@ -30,7 +30,7 @@ public final class PromptHost {
     private static final long COMPILER = 0x72656c69706d6f43L; // HolyC 'Compiler', low byte first
     private static final AtomicLong NEXT = new AtomicLong();
     private static final ThreadLocal<Session> ACTIVE = new ThreadLocal<>();
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
 
     public record Result(long returned, long answer, long type, boolean newAnswer, double seconds) {}
 

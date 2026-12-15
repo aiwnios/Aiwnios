@@ -9,7 +9,7 @@ import java.lang.invoke.MethodType;
 
 /** Checked consumption of type-tagged HolyC sprite records. */
 public final class HcrtSprite {
-    private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT_UNALIGNED;
+    private static final ValueLayout.OfInt INT = DataHeap.LE_INT;
     private static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
     private static final long MAX_BYTES = 1L << 20;
 
@@ -119,7 +119,7 @@ public final class HcrtSprite {
                 HcrtRaster.bounded(bytes.get(INT, offset + Layout.WIDTH));
                 HcrtRaster.bounded(bytes.get(INT, offset + Layout.HEIGHT));
                 HcrtRaster.angle(Double.longBitsToDouble(
-                        bytes.get(ValueLayout.JAVA_LONG_UNALIGNED, offset + Layout.ANGLE)));
+                        bytes.get(DataHeap.LE_LONG, offset + Layout.ANGLE)));
             }
         } else if (mode == 8) {
             long steps = bytes.get(INT, offset + Layout.STEPS);
@@ -320,7 +320,7 @@ public final class HcrtSprite {
                         }
                     }
                 }
-                var body = allocationTail(state.get(ValueLayout.JAVA_LONG_UNALIGNED, HcrtRaster.layout(5)))
+                var body = allocationTail(state.get(DataHeap.LE_LONG, HcrtRaster.layout(5)))
                                    .asSlice(0, 4096);
                 var sha = java.security.MessageDigest.getInstance("SHA-256");
                 return "boot-graphics-sprite "

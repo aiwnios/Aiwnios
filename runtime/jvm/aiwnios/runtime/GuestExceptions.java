@@ -70,8 +70,8 @@ public final class GuestExceptions {
             state.code = code;
             state.caught = false;
         } else {
-            task.set(ValueLayout.JAVA_LONG_UNALIGNED, Layout.GUEST.code(), code);
-            task.set(ValueLayout.JAVA_LONG_UNALIGNED, Layout.GUEST.caught(), 0L);
+            task.set(DataHeap.LE_LONG, Layout.GUEST.code(), code);
+            task.set(DataHeap.LE_LONG, Layout.GUEST.caught(), 0L);
         }
         throw new Thrown(code);
     }
@@ -81,14 +81,14 @@ public final class GuestExceptions {
         if (task == null)
             STANDALONE.get().caught = caught != 0;
         else
-            task.set(ValueLayout.JAVA_LONG_UNALIGNED, Layout.GUEST.caught(), caught != 0 ? 1L : 0L);
+            task.set(DataHeap.LE_LONG, Layout.GUEST.caught(), caught != 0 ? 1L : 0L);
         return 0;
     }
 
     public static long code() {
         var task = task();
         return task == null ? STANDALONE.get().code
-                            : task.get(ValueLayout.JAVA_LONG_UNALIGNED, Layout.GUEST.code());
+                            : task.get(DataHeap.LE_LONG, Layout.GUEST.code());
     }
 
     public static long end() {
@@ -97,8 +97,8 @@ public final class GuestExceptions {
             State state = STANDALONE.get();
             if (!state.caught)
                 throw new Thrown(state.code);
-        } else if (task.get(ValueLayout.JAVA_LONG_UNALIGNED, Layout.GUEST.caught()) == 0)
-            throw new Thrown(task.get(ValueLayout.JAVA_LONG_UNALIGNED, Layout.GUEST.code()));
+        } else if (task.get(DataHeap.LE_LONG, Layout.GUEST.caught()) == 0)
+            throw new Thrown(task.get(DataHeap.LE_LONG, Layout.GUEST.code()));
         return 0;
     }
 }

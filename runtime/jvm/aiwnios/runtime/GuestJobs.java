@@ -20,16 +20,16 @@ final class GuestJobs implements AutoCloseable {
 
     record Cell(DataHeap.View record, long kindOffset, long kind, long codeOffset, long argOffset) {
         boolean matches(long token, long arg) {
-            return record.get(ValueLayout.JAVA_LONG_UNALIGNED, kindOffset) == kind && token() == token
+            return record.get(DataHeap.LE_LONG, kindOffset) == kind && token() == token
                     && argument() == arg;
         }
 
         long token() {
-            return record.get(ValueLayout.JAVA_LONG_UNALIGNED, codeOffset);
+            return record.get(DataHeap.LE_LONG, codeOffset);
         }
 
         long argument() {
-            return record.get(ValueLayout.JAVA_LONG_UNALIGNED, argOffset);
+            return record.get(DataHeap.LE_LONG, argOffset);
         }
     }
 

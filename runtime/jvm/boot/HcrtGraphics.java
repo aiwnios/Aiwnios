@@ -20,9 +20,9 @@ import java.util.List;
 
 /** Java host for the original HolyC graphics code, not a desktop renderer. */
 public final class HcrtGraphics implements AutoCloseable {
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
-    private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT_UNALIGNED;
-    private static final ValueLayout.OfShort SHORT = ValueLayout.JAVA_SHORT_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
+    private static final ValueLayout.OfInt INT = DataHeap.LE_INT;
+    private static final ValueLayout.OfShort SHORT = DataHeap.LE_SHORT;
     private static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
     private static final int WIDTH = 640, HEIGHT = 480;
     private static final ThreadLocal<HcrtGraphics> ACTIVE = new ThreadLocal<>();

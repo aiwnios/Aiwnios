@@ -8,8 +8,8 @@ import java.util.HashMap;
 
 /** Owns caller-created CDCs; original HolyC still creates, aliases and frees them. */
 final class HcrtDevices {
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
-    private static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
+    private static final ValueLayout.OfInt INT = DataHeap.LE_INT;
     private final DataHeap heap = DataHeap.currentOwner();
     private final HashMap<Long, Device> devices = new HashMap<>();
 

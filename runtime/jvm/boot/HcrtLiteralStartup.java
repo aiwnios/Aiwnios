@@ -12,7 +12,6 @@ import java.util.Map;
 
 class HcrtLiteralStartup {
     private static final int CANARY = 0x7d, PAD = 8;
-    private static final boolean LE = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN;
 
     private record Table(int bytes, int start) {}
 
@@ -194,10 +193,8 @@ class HcrtLiteralStartup {
                 init.getMethod("run", long.class, long.class).invoke(null, cell, bits);
                 active.add(new Blob(blob, guarded, write.at()));
             }
-            for (int i = 0; i < write.width(); ++i) {
-                int shift = 8 * (LE ? i : write.width() - 1 - i);
-                expected[write.at() + i] = (byte) (bits >>> shift);
-            }
+            for (int i = 0; i < write.width(); ++i)
+                expected[write.at() + i] = (byte) (bits >>> (8 * i));
             // Verify every table byte and every intervening canary after every write.
             for (int i = 0; i < expected.length; ++i)
                 if (NativeMemory.load(storage + i, 1) != Byte.toUnsignedInt(expected[i]))

@@ -19,7 +19,7 @@ import java.util.zip.ZipInputStream;
 /** Host bindings for the stock AC worker. Indexing and ranking stay in HolyC. */
 public final class HcrtComplete {
     private static final ValueLayout.OfByte BYTE = ValueLayout.JAVA_BYTE;
-    private static final ValueLayout.OfLong LONG = ValueLayout.JAVA_LONG_UNALIGNED;
+    private static final ValueLayout.OfLong LONG = DataHeap.LE_LONG;
     private final Class<?> guest = Class.forName("HcrtAutoComplete");
     private final HcrtTaskRuntime task;
     private final MemorySegment dictionary, bitmap, key;

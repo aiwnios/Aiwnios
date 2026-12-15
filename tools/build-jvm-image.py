@@ -22,7 +22,7 @@ MODES = {
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--native", required=True, type=Path,
-                        help="native x64 Aiwnios with AIWN_JVM_HCRT_PROBE=ON")
+                        help="native Aiwnios executable with AIWN_JVM_HCRT_PROBE=ON")
     parser.add_argument("--jdk", required=True, type=Path, help="JDK home (24 or newer)")
     parser.add_argument("--output", required=True, type=Path, help="new .jar path")
     parser.add_argument("--mode", choices=MODES, default="desktop")

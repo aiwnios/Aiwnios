@@ -19,8 +19,8 @@ PREFIX = [("sys_os_version", 0), ("target_fps", 0)] + [("cnts", i * 8) for i in 
 def inventory(file, limit=len(PREFIX)+4):
     image = file.read_bytes()
     signature, _, pos, size = HDR.unpack_from(image)
-    if signature != b"X86\0" or size != len(image) or not HDR.size <= pos < size:
-        raise ValueError("This probe needs a native x64 HCRT2.BIN")
+    if signature not in (b"X86\0", b"ARM\0", b"RV64") or size != len(image) or not HDR.size <= pos < size:
+        raise ValueError(f"This probe needs a native HCRT2.BIN (got signature {signature!r})")
     end_code = pos - HDR.size
     mains, exports, relocs, last_name = [], [], [], None
     counts = Counter()
@@ -47,10 +47,10 @@ def inventory(file, limit=len(PREFIX)+4):
         nul = image.index(0, pos)
         name = image[pos:nul].decode("ascii")
         pos = nul+1
-        if 2 <= kind <= 14 or kind in (26, 27):
+        if 2 <= kind <= 14 or kind in (26, 27, 28):
             last_name = name or last_name
             if not last_name or value >= end_code:
-                raise ValueError("bad x64 HCRT symbol reference")
+                raise ValueError("bad native HCRT symbol reference")
             relocs.append((value, last_name, addend, kind))
             continue
         last_name = None
@@ -67,7 +67,7 @@ def inventory(file, limit=len(PREFIX)+4):
         elif kind in (21, 22):
             skip(4 + value*8)
         else:
-            raise ValueError(f"unknown x64 HCRT record {kind}")
+            raise ValueError(f"unknown native HCRT record {kind}")
     if len(mains) < limit:
         raise ValueError("not a full HCRT startup image")
     boundaries = sorted(set(mains) | {v for v, _ in exports} | {end_code})
@@ -76,7 +76,7 @@ def inventory(file, limit=len(PREFIX)+4):
     first = []
     for entry in mains[:limit]:
         end = boundaries[bisect_right(boundaries, entry)]
-        first.append((entry, sorted((n, o, k) for _,n,o,k in relocs[bisect_left(sites, entry):bisect_left(sites, end)])))
+        first.append((entry, sorted({(n, o, k) for _,n,o,k in relocs[bisect_left(sites, entry):bisect_left(sites, end)]})))
     return counts, len(exports), len({n for _,n,_,_ in relocs}), len(relocs), first
 
 def validate(data):
@@ -493,7 +493,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             if live:
                 sources.extend((ROOT/"examples/holyc-jvm/embedded/HolyCCompiler.java",
                                 BOOT/"HcrtLiveCompiler.java"))
-            subprocess.run([javac, "-d", out, *sources], check=True, timeout=45)
+            subprocess.run([javac, "--release", "24", "-d", out, *sources], check=True, timeout=45)
             input_command = None
             if prompt or guest_shell:
                 from .prompt_start import SMOKE_COMMAND, prepare, verify_smoke
@@ -561,9 +561,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
             else:
                 subprocess.run([java, "-Xverify:all", "-cp", out, main, *args], check=True, timeout=45)
         if mouse:
-            if ("x86_op_name",0,11) not in refs:
-                raise ValueError(f"Expected first opcode-table initializer at {next_entry:#x}: {refs!r}")
-            print(f"Stopped before record {count+1} ({next_entry:#x}): x86_op_name[0] starts x64 opcode metadata.")
+            if not refs:
+                raise ValueError(f"Expected first post-profiler initializer at {next_entry:#x}: {refs!r}")
+            print(f"Stopped before record {count+1} ({next_entry:#x}): post-profiler boundary ({refs[0][0]}).")
         elif compiler_init:
             callbacks = re.findall(rf"^hcrt-jvm: unresolved-callback {next_entry:x} (\w+) (\w+)$", log, re.M)
             service, method = ("SetMSCallback","HMSSet4") if keyboard else ("SetKBCallback","KBCb")

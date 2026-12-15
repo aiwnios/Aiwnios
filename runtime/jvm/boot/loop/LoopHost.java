@@ -382,7 +382,7 @@ public final class LoopHost {
                     types.add((-id & 15) == floatTag ? F64 : I64);
                 }
                 List<Type> arguments = types.subList(0, nargs);
-                if (data.allocation(flag).get(ValueLayout.JAVA_LONG, 0) != 0) {
+                if (data.allocation(flag).get(DataHeap.LE_LONG, 0) != 0) {
                     var handle = imports.get(symbol);
                     if (handle == null || !handle.type().equals(methodType(result, arguments)))
                         throw new IllegalArgumentException("Unbound or incompatible HolyC extern: " + symbol);
