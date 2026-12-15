@@ -124,7 +124,7 @@ cc_library(
     ] + select({
         "//bazel:is_wasm": ["@air//:air_wasm64"],
         "//bazel:is_wasm_hcrt": ["@air//:air"],
-        "//conditions:default": [],
+        "//conditions:default": ["@air//:air"],
     }),
 )
 

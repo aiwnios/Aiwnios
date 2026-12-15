@@ -1,0 +1,266 @@
+package aiwnios.runtime;
+
+import javax.swing.JFrame;
+import javax.swing.JButton;
+import javax.swing.JScrollPane;
+import javax.swing.JTextArea;
+import javax.swing.JPanel;
+import javax.swing.SwingUtilities;
+import javax.swing.Timer;
+import java.awt.BorderLayout;
+import java.awt.Dimension;
+import java.awt.Font;
+import java.awt.EventQueue;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
+import java.awt.GraphicsEnvironment;
+import java.awt.RenderingHints;
+import java.awt.event.InputEvent;
+import java.awt.event.KeyAdapter;
+import java.awt.event.KeyEvent;
+import java.awt.event.MouseAdapter;
+import java.awt.event.MouseEvent;
+import java.awt.event.MouseWheelEvent;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
+import java.awt.image.BufferedImage;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Optional Java desktop frontend. No native Aiwnios or SDL runtime is loaded. */
+public final class GuestWindow implements AutoCloseable {
+    private final GuestDisplay display;
+    private final AtomicBoolean closeRequested = new AtomicBoolean();
+    private final AtomicInteger dropped = new AtomicInteger();
+    private final JFrame window;
+    private final Screen panel;
+    private final Timer redraw;
+    private volatile long presented = -1;
+    private JButton openTerminal;
+    private JTextArea terminal;
+    private JScrollPane terminalView;
+    private int editableSince;
+
+    private final class Screen extends JPanel {
+        long frame = -1;
+        BufferedImage image;
+        Screen() { super(true); setPreferredSize(new Dimension(GuestDisplay.WIDTH,GuestDisplay.HEIGHT)); }
+        @Override public void paintComponent(Graphics context) {
+            super.paintComponent(context);
+            if (image == null || getWidth()<1 || getHeight()<1) return;
+            var view=GuestDisplay.Viewport.fit(getWidth(),getHeight());
+            var g=(Graphics2D)context.create();
+            try {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(image,view.x(),view.y(),view.width(),view.height(),null);
+                presented=frame;
+            } finally { g.dispose(); }
+        }
+    }
+
+    private GuestWindow(GuestDisplay display,String title) {
+        this.display=display;
+        panel=new Screen();
+        panel.setBackground(java.awt.Color.BLACK);
+        panel.setFocusable(true);
+        panel.setFocusTraversalKeysEnabled(false);
+        addInput();
+        window=new JFrame(title);
+        window.setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+        window.addWindowListener(new WindowAdapter() {
+            @Override public void windowClosing(WindowEvent e) { closeRequested.set(true); }
+        });
+        window.setContentPane(panel);
+        window.pack();
+        window.setMinimumSize(window.getSize());
+        window.setVisible(true);
+        panel.requestFocusInWindow();
+        redraw=new Timer(16,e -> {
+            long current=display.frameNumber();
+            if (!closeRequested.get() && current!=panel.frame) {
+                panel.image=display.image();
+                panel.frame=current;
+                panel.repaint();
+            }
+        });
+        redraw.start();
+    }
+
+    /** Create on the EDT; input only observes keys focused inside this window. */
+    public static GuestWindow open(GuestDisplay display,String title) throws Exception {
+        if (GraphicsEnvironment.isHeadless()) throw new IllegalStateException("Use GuestDisplay alone in a headless JVM");
+        if (SwingUtilities.isEventDispatchThread()) return new GuestWindow(display,title);
+        var result=new GuestWindow[1];
+        EventQueue.invokeAndWait(() -> result[0]=new GuestWindow(display,title));
+        return result[0];
+    }
+
+    /** Signal for the owner event loop to exit; close() performs the actual dispose. */
+    public boolean closeRequested() { return closeRequested.get(); }
+    public int droppedInput() { return dropped.get(); }
+    public long presentedFrame() { return presented; }
+
+    /** Add a scoped terminal surface without changing the existing framebuffer input target. */
+    public void addTerminal(Runnable open) throws Exception {
+        EventQueue.invokeAndWait(() -> {
+            if (terminal!=null) throw new IllegalStateException("Terminal already attached");
+            var layout = new JPanel(new BorderLayout());
+            openTerminal=new JButton("Terminal  ·  Ctrl+Alt+T");
+            openTerminal.setFocusable(false);
+            openTerminal.addActionListener(event -> open.run());
+            terminal=new JTextArea(7,60);
+            terminal.setEditable(false);
+            terminal.setFocusable(false);
+            terminal.setFont(new Font(Font.MONOSPACED,Font.PLAIN,14));
+            terminalView=new JScrollPane(terminal);
+            terminalView.setFocusable(false);
+            terminalView.setVisible(false);
+            window.setContentPane(layout);
+            layout.add(openTerminal,BorderLayout.NORTH);
+            layout.add(panel,BorderLayout.CENTER);
+            layout.add(terminalView,BorderLayout.SOUTH);
+            window.pack();
+            panel.requestFocusInWindow();
+        });
+    }
+
+    /** Keep the originating guest screen panel focused for actual keyboard scancodes. */
+    public void revealTerminal() {
+        EventQueue.invokeLater(() -> {
+            if (terminalView==null || closeRequested.get()) return;
+            terminalView.setVisible(true);
+            openTerminal.setEnabled(false);
+            window.pack();
+            panel.requestFocusInWindow();
+        });
+    }
+
+    public void terminalOutput(String text) {
+        EventQueue.invokeLater(() -> {
+            if (terminal==null || closeRequested.get()) return;
+            terminal.append(text);
+            editableSince=terminal.getDocument().getLength();
+            terminal.setCaretPosition(editableSince);
+        });
+    }
+
+    public void terminalEcho(int character) {
+        EventQueue.invokeLater(() -> {
+            if (terminal==null || closeRequested.get()) return;
+            int n=terminal.getDocument().getLength();
+            if (character=='\b' && n>editableSince) terminal.replaceRange("",n-1,n);
+            else if (character=='\n' || character=='\r') terminal.append("\n");
+            else if (character>=32 && character<127) terminal.append(Character.toString(character));
+            terminal.setCaretPosition(terminal.getDocument().getLength());
+        });
+    }
+
+    private void addInput() {
+        panel.addKeyListener(new KeyAdapter() {
+            @Override public void keyPressed(KeyEvent event) { send(event,true); }
+            @Override public void keyReleased(KeyEvent event) { send(event,false); }
+            private void send(KeyEvent event,boolean down) {
+                int scan=scan(event.getKeyCode());
+                if (scan!=0 && !closeRequested.get()) {
+                    int mods=event.getModifiersEx();
+                    long value=GuestDisplay.scanCode(scan,down,(mods&InputEvent.SHIFT_DOWN_MASK)!=0,
+                            (mods&InputEvent.CTRL_DOWN_MASK)!=0,
+                            (mods&(InputEvent.ALT_DOWN_MASK|InputEvent.ALT_GRAPH_DOWN_MASK))!=0,
+                            locking(KeyEvent.VK_CAPS_LOCK),locking(KeyEvent.VK_NUM_LOCK));
+                    if (!display.postKey(0,value)) dropped.incrementAndGet();
+                    event.consume();
+                }
+            }
+        });
+        var adapter = new MouseAdapter() {
+            int x,y;
+            boolean first=true;
+            void send(MouseEvent e,GuestDisplay.MouseAction action,int wheel) {
+                if (closeRequested.get() || panel.getWidth()<1 || panel.getHeight()<1) return;
+                int dx=first?0:e.getX()-x,dy=first?0:e.getY()-y;
+                first=false;
+                x=e.getX(); y=e.getY();
+                var view=GuestDisplay.Viewport.fit(panel.getWidth(),panel.getHeight());
+                var event=new GuestDisplay.MouseEvent(action,x,y,e.getButton()==MouseEvent.BUTTON1,wheel,dx,dy);
+                if (!display.postMouse(event,view)) dropped.incrementAndGet();
+            }
+            @Override public void mouseEntered(MouseEvent e) { first=true; }
+            @Override public void mouseMoved(MouseEvent e) { send(e,GuestDisplay.MouseAction.MOVE,0); }
+            @Override public void mouseDragged(MouseEvent e) { send(e,GuestDisplay.MouseAction.MOVE,0); }
+            @Override public void mousePressed(MouseEvent e) { send(e,GuestDisplay.MouseAction.DOWN,0); }
+            @Override public void mouseReleased(MouseEvent e) { send(e,GuestDisplay.MouseAction.UP,0); }
+            @Override public void mouseWheelMoved(MouseWheelEvent e) { send(e,GuestDisplay.MouseAction.WHEEL,-e.getWheelRotation()); }
+        };
+        panel.addMouseListener(adapter); panel.addMouseMotionListener(adapter); panel.addMouseWheelListener(adapter);
+    }
+
+    private static boolean locking(int key) {
+        try { return java.awt.Toolkit.getDefaultToolkit().getLockingKeyState(key); }
+        catch (UnsupportedOperationException ignored) { return false; }
+    }
+
+    private static final String PC_KEYS = "\0\0" + "1234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+    private static int scan(int key) {
+        if (key>=KeyEvent.VK_A && key<=KeyEvent.VK_Z) return PC_KEYS.indexOf('a'+key-KeyEvent.VK_A);
+        if (key>=KeyEvent.VK_0 && key<=KeyEvent.VK_9) return PC_KEYS.indexOf('0'+key-KeyEvent.VK_0);
+        if (key>=KeyEvent.VK_NUMPAD0 && key<=KeyEvent.VK_NUMPAD9) return PC_KEYS.indexOf('0'+key-KeyEvent.VK_NUMPAD0);
+        // Match the existing SDL adapter's contiguous F-key numbering.
+        if (key>=KeyEvent.VK_F1 && key<=KeyEvent.VK_F12) return 0x3b+key-KeyEvent.VK_F1;
+        return switch (key) {
+            case KeyEvent.VK_ESCAPE -> 0x01;
+            case KeyEvent.VK_MINUS,KeyEvent.VK_SUBTRACT -> 0x0c;
+            case KeyEvent.VK_EQUALS -> 0x0d;
+            case KeyEvent.VK_BACK_SPACE -> 0x0e;
+            case KeyEvent.VK_TAB -> 0x0f;
+            case KeyEvent.VK_OPEN_BRACKET -> 0x1a;
+            case KeyEvent.VK_CLOSE_BRACKET -> 0x1b;
+            case KeyEvent.VK_ENTER -> 0x1c;
+            case KeyEvent.VK_CONTROL -> 0x1d;
+            case KeyEvent.VK_SEMICOLON -> 0x27;
+            case KeyEvent.VK_QUOTE -> 0x28;
+            case KeyEvent.VK_BACK_QUOTE -> 0x29;
+            case KeyEvent.VK_SHIFT -> 0x2a;
+            case KeyEvent.VK_BACK_SLASH -> 0x2b;
+            case KeyEvent.VK_COMMA -> 0x33;
+            case KeyEvent.VK_PERIOD,KeyEvent.VK_DECIMAL -> 0x34;
+            case KeyEvent.VK_SLASH,KeyEvent.VK_DIVIDE -> 0x35;
+            case KeyEvent.VK_MULTIPLY -> 0x37;
+            case KeyEvent.VK_ALT,KeyEvent.VK_ALT_GRAPH -> 0x38;
+            case KeyEvent.VK_SPACE -> 0x39;
+            case KeyEvent.VK_CAPS_LOCK -> 0x3a;
+            case KeyEvent.VK_NUM_LOCK -> 0x45;
+            case KeyEvent.VK_SCROLL_LOCK -> 0x46;
+            case KeyEvent.VK_HOME -> 0x47;
+            case KeyEvent.VK_UP -> 0x48;
+            case KeyEvent.VK_PAGE_UP -> 0x49;
+            case KeyEvent.VK_LEFT -> 0x4b;
+            case KeyEvent.VK_RIGHT -> 0x4d;
+            case KeyEvent.VK_ADD -> 0x4e;
+            case KeyEvent.VK_END -> 0x4f;
+            case KeyEvent.VK_DOWN -> 0x50;
+            case KeyEvent.VK_PAGE_DOWN -> 0x51;
+            case KeyEvent.VK_INSERT -> 0x52;
+            case KeyEvent.VK_DELETE -> 0x53;
+            case KeyEvent.VK_PAUSE -> 0x61;
+            case KeyEvent.VK_PRINTSCREEN -> 0xaa;
+            case KeyEvent.VK_META,KeyEvent.VK_WINDOWS -> 0xdb;
+            default -> 0;
+        };
+    }
+
+    @Override public void close() {
+        closeRequested.set(true);
+        if (SwingUtilities.isEventDispatchThread()) dispose();
+        else {
+            try { EventQueue.invokeAndWait(this::dispose); }
+            catch (InterruptedException interrupted) {
+                EventQueue.invokeLater(this::dispose);
+                Thread.currentThread().interrupt();
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                throw new IllegalStateException("Desktop dispose failed",failure.getCause());
+            }
+        }
+    }
+
+    private void dispose() { redraw.stop(); window.dispose(); }
+}

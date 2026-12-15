@@ -2280,6 +2280,12 @@ class CLexHashTableContext
 #define CCF_PMT			0x002
 #define CCf_PMT			1
 #define CCF_QUESTION_HELP	0x10000000000 //moved (C CCF_AOT_COMPILE is 0x4)
+#define CCF_JVM_MODULE          0x20000000000 //root AOT module collecting JVM symbols
+#define JVM_GLOBAL_ZERO         0
+#define JVM_GLOBAL_INITIALIZER  1
+#define JVM_GLOBAL_CONSTANT     2
+#define JVM_GLOBAL_BAD_TYPE     3
+#define JVM_MODULE_TOP_LEVEL    4
 #define CCF_DONT_FREE_BUF	0x008
 #define CCF_NO_DEFINES		0x010
 #define CCF_IN_IF		0x020
@@ -4000,6 +4006,7 @@ import U0 DebuggerClientStart(CTask*,U8 **reg_dump);
 import U0 DebuggerClientEnd(CTask*,I64 single_step);
 import U0 SetVolume(F64);
 import Bool IsCmdLineMode();
+import Bool AiwnIsEmbeddedCompiler();
 import Bool IsCmdLineMode2();
 import U8 *MPSetProfilerInt(U0 (*fp)(U8 *fs),I64 c,I64);
 import U8 *BoundsCheck(U8 *ptr,I64 *oob_bytes);
@@ -4209,6 +4216,7 @@ extern U0 MPAwake(I64);
 extern U8 *CmdLineGetStr(U8 *);
 extern U0 PutS2(U8*);
 extern Bool IsCmdLineMode();
+extern Bool AiwnIsEmbeddedCompiler();
 extern U0 TermSize(I64 *c,I64 *r);
 extern Bool IsCmdLineMode2();
 extern U0 AiwniosTUIEnable();

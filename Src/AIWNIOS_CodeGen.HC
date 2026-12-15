@@ -227,6 +227,10 @@ U0 AiwniosMakeShortJmps(CCmpCtrl *cc,U8 *cc2) {
         lbl->type=CMT_SHORT_ADDR;
         // Preserve the addend, including where the inliner checks x64 calls.
         lbl->lo=misc->offset;
+        // CMT_SHORT_ADDR does not use hi for displacement. Give export
+        // capture the actual compiler symbol, not a native address or name guess.
+        if(cc->flags&CCF_JVM_MODULE)
+          lbl->hi=misc->h;
         if(!lbl->str)
           lbl->str=StrNew(misc->h->str);
         cur->type=HC_C_SHORT_ADDR;

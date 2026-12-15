@@ -1,0 +1,5 @@
+fn callInit u64 u64 %import u64 %control u64 %task i64 %kind
+    .reg .u64 %heap;
+
+    call.u64 %heap, %import, %control, %task, %kind;
+    ret %heap;

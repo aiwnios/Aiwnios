@@ -496,10 +496,13 @@ U0 CmdLine(I64) {
 }
 #include "AiwniosPack.HC";
 AiwniosPackLoad; //Does nothing if not aiwnios-packed
+I64 AiwnEmbeddedHcrtV1() { return 1; }
 if(IsCmdLineMode) {
-  fp_getstr2=&_CmdLineGetStr;
-  Spawn(&CmdLine);
-  CoreAPSethTask;
+  if(!AiwnIsEmbeddedCompiler) {
+    fp_getstr2=&_CmdLineGetStr;
+    Spawn(&CmdLine);
+    CoreAPSethTask;
+  }
 } else
   WinMax(User);
 if(!IsCmdLineMode) {
@@ -513,5 +516,6 @@ if(!IsCmdLineMode) {
   if(FileFind("~/HomeKeyPlugIns.HC"))
     ExeFile("~/HomeKeyPlugIns.HC");
 }
-CoreAPSethTask;
+if(!AiwnIsEmbeddedCompiler)
+  CoreAPSethTask;
 #endif;

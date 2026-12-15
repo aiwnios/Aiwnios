@@ -4,10 +4,14 @@
 import U8 *__HC_CmpCtrlNew();
 import U8 *__HC_CmpCtrlDel(U8 *cc);
 import U8 *__HC_CodeMiscLabelNew(U8 *cc,U8 **patch_addr=NULL);
+import I64 CL_JvmModuleScope(U8 *table,I64 op);
+import U0 CL_JvmModuleGlobal(U8 *table,CHash *symbol,I64 event,I64 bits);
 #else
 extern U8 *__HC_CmpCtrlNew();
 extern U8 *__HC_CmpCtrlDel(U8 *cc);
 extern U8 *__HC_CodeMiscLabelNew(U8 *cc,U8 **patch_addr=NULL);
+extern I64 CL_JvmModuleScope(U8 *table,I64 op);
+extern U0 CL_JvmModuleGlobal(U8 *table,CHash *symbol,I64 event,I64 bits);
 #endif
 extern U0 CInit(Bool first);
 extern I64 ExeFile(U8 *name,I64 ccf_flags=0);

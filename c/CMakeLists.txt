@@ -74,7 +74,13 @@ set(C_SOURCES
 # so cl_bridge.c is not x86-only.
 list(APPEND C_SOURCES cl_bridge.c)
 
-add_executable(aiwnios ${C_SOURCES})
+if (AIWN_JVM_EMBED)
+  add_library(aiwnios SHARED ${C_SOURCES})
+  target_compile_definitions(aiwnios PRIVATE AIWN_JVM_EMBED=1)
+  target_link_options(aiwnios PRIVATE "-Wl,-Bsymbolic")
+else ()
+  add_executable(aiwnios ${C_SOURCES})
+endif ()
 target_compile_options(aiwnios PRIVATE -Wstrict-prototypes -Werror-implicit-function-declaration -fno-exceptions)
 set(COMP_OPTS
   -Wno-parentheses
@@ -163,12 +169,18 @@ set(MIR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mir")
 # vendored MIR is compiled as C++ (the C API stays extern "C").  Its
 # VARR/HTAB containers are MIR's own compact macros again: the Absl-backed
 # experiment regressed bootstrap time by ~20% at commit e7e34b4.
+option(AIWN_JVM_HCRT_PROBE "Build the developer-only x64 HCRT/JVM startup probe" OFF)
+if (AIWN_JVM_HCRT_PROBE)
+  add_compile_definitions(AIWN_JVM_HCRT_PROBE=1)
+endif ()
 add_library(backend_c STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
   "${MIR_DIR}/mir.cc"
   "${MIR_DIR}/mir-gen.cc")
 if (AIWN_WASM OR AIWN_WASM_HCRT)
   target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
+else ()
+  target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c")
 endif ()
 target_include_directories(backend_c PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${MIR_DIR}"

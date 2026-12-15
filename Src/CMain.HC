@@ -249,8 +249,11 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
   cc->htc.fun=NULL;
 #ifndef TARGET_WASM
   Bool air_inline_root=(cc->flags&CCF_AOT_COMPILE)&&cc->aot_depth==1;
-  if(air_inline_root)
+  if(air_inline_root) {
     CL_AirInlineScope(cc->htc.glbl_hash_table(U8 *),0);
+    if(CL_JvmModuleScope(cc->htc.glbl_hash_table(U8 *),0))
+      cc->flags|=CCF_JVM_MODULE;
+  }
 #endif
   try {
     if (cmp_flags&CMPF_LEX_FIRST)
@@ -261,6 +264,8 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
       while (cc->token!=TK_EOF) {
 	buf=LexStmt2Bin(cc,NULL,cmp_flags);
   if (buf!=INVALID_PTR) {
+          if(cc->flags&CCF_JVM_MODULE)
+            CL_JvmModuleGlobal(cc->htc.glbl_hash_table(U8 *),NULL,JVM_MODULE_TOP_LEVEL,0);
 	  tmpie=CAlloc(sizeof(CAOTImportExport));
 	  tmpie->type=IET_MAIN;
 	  tmpie->rip=buf;
@@ -287,6 +292,13 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
     if(!CL_AirInlineScope(cc->htc.glbl_hash_table(U8 *),air_inline_op)) {
       PrintErr("AIR inlining: a same-module target changed binding. Retry without AIWN_BLOCK_AOT_INLINE.\n");
       okay=FALSE;
+    }
+    if(cc->flags&CCF_JVM_MODULE) {
+      cc->flags&=~CCF_JVM_MODULE;
+      I64 jvm_op=-1;
+      if(okay) jvm_op=1;
+      if(!CL_JvmModuleScope(cc->htc.glbl_hash_table(U8 *),jvm_op))
+        okay=FALSE;
     }
   }
 #endif

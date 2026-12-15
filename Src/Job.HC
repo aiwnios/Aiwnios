@@ -160,7 +160,7 @@ CJob *TaskMsg(CTask *_srv,CTask *master,
     LBtr(&srv->srv_ctrl.flags,JOBCf_LOCKED);
   }
   if(bl)
-    BreakLock;
+    BreakUnlock;
   if (msg_code<0) //Down-Up
     TaskMsg(_srv,master,-msg_code+1,arg1,arg2,flags);
   return tmpc;

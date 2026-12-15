@@ -277,6 +277,32 @@ crash traces automatically on faults.
 
 Run with `--tui` for a DolDoc environment in the terminal. Use `ExitAiwnios;` to leave.
 
+## HolyC to JVM
+
+[Export a HolyC function to a Java class](docs/HOLYC_JVM.md) using the native
+AIR-enabled compiler. This experimental route runs compatible functions
+without starting Aiwnios in the JVM.
+
+The [JVM boot image](docs/HCRT_JVM_STARTUP_PROBE.md) starts Aiwnios without
+Wasm or a native compiler at runtime. Build the image with a native x64
+Aiwnios executable configured with `AIWN_JVM_HCRT_PROBE=ON` and a JDK 24+
+(JDK 27 tested):
+
+```sh
+python3 tools/build-jvm-image.py --native /path/to/aiwnios \
+    --jdk /path/to/jdk --output build/AiwniosGraphics.jar
+java --illegal-native-access=deny -Xverify:all \
+    -jar build/AiwniosGraphics.jar --guest-desktop-complete
+```
+
+The desktop uses the original HolyC window manager and displays the bundled
+`Start.DD` with the interactive HolyC shell. The welcome document is read-only.
+The standalone shell (`--guest-desktop-shell`) and plaintext editor
+(`--guest-desktop-doldoc`) can also be started from this image. The editor's
+writes go to a temporary guest drive. For a terminal-only image, build with
+`--mode prompt` and run the JAR with `--prompt`.
+See [live compiler examples and limitations](docs/HOLYC_JVM_LIVE_COMPILER.md).
+
 ## Internals & Documentation
 
 Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`,

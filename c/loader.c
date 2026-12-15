@@ -655,6 +655,11 @@ lo_skip:
     const char *buf_end = (char *)bfh_addr + size;
     LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data,
               0, buf_end);
+    if (boot_hcrt == 2 &&
+        !HashSingleTableFind("AiwnEmbeddedHcrtV1", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+      SetWriteNP(old);
+      return NULL;
+    }
 #if defined(__APPLE__)
     // Initializers run during pass 2. Flush their instructions before the
     // loader switches the MAP_JIT region back to execute mode.
@@ -684,6 +689,10 @@ char *Load(char *fbuf, int64_t size) {
 
 char *AiwnLoadHcrt(char *fbuf, int64_t size) {
   return load_module(fbuf, size, 1);
+}
+
+char *AiwnLoadEmbeddedHcrt(char *fbuf, int64_t size) {
+  return load_module(fbuf, size, 2);
 }
 
 typedef struct ImportSymsState {

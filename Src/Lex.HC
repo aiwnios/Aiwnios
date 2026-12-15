@@ -489,12 +489,25 @@ I64 LexInStr(CCmpCtrl *cc,U8 *buf,I64 size,Bool *done)
   return i;
 }
 
+// A caller that cannot borrow addresses into its stack can provide a fresh
+// STR_LEN-byte buffer and Bool for this invocation (including recursion).
+#ifdef LEX_CALLER_SCRATCH
+#define LEX_STR_DONE (*done_slot)
+I64 LexWithScratch(CCmpCtrl *cc,U8 *buf,Bool *done_slot)
+#else
+#define LEX_STR_DONE str_done
 I64 Lex(CCmpCtrl *cc)
+#endif
 {//Fetch next token.
   I64 i,j,k,l,ch;
   CHash *tmph;
+#ifdef LEX_CALLER_SCRATCH
+  Bool in_str,neg_e;
+  U8 *fbuf,*buf2,*buf3;
+#else
   Bool str_done,in_str,neg_e;
   U8 *fbuf,*buf2,*buf3,buf[STR_LEN];
+#endif
   cc->last_line_num=cc->lex_include_stk->line_num;
   while (TRUE) {
 lex_cont:
@@ -662,7 +675,7 @@ lex_float_start:
 	buf2=NULL;
 	i=0;
 	do {
-	  j=LexInStr(cc,buf,STR_LEN,&str_done);
+	  j=LexInStr(cc,buf,STR_LEN,&LEX_STR_DONE);
 	  buf3=MAlloc(i+j);
 	  if (buf2) {
 	    MemCpy(buf3,buf2,i);
@@ -674,7 +687,7 @@ lex_float_start:
 	    MemCpy(buf2,buf,j);
 	  }
 	  i+=j;
-	} while (!str_done);
+	} while (!LEX_STR_DONE);
 	Free(cc->cur_str);
 	cc->cur_str=MAlloc(i);
 	MemCpy(cc->cur_str,buf2,i);

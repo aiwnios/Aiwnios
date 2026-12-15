@@ -29,6 +29,7 @@
 #include "c/aiwn_windows.h"
 #include "c/cl_bridge.h"
 #include "c/backend/aot_inline_bridge.h"
+#include "c/backend/jvm_bridge.h"
 #include "c/hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
@@ -59,6 +60,11 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef AIWN_JVM_EMBED
+#include <asm/prctl.h>
+#include <pthread.h>
+#include <sys/syscall.h>
+#endif
 #ifndef _WIN64
 #  include <sys/resource.h>
 #endif
@@ -95,6 +101,7 @@ typedef union {
 } dbl2u64;
 
 int64_t sdl_window_grab_enable = 0;
+static _Thread_local int embedded_compiler;
 struct arg_lit *arg_help, *arg_overwrite, *arg_new_boot_dir, *arg_asan_enable,
     *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
                                *arg_grab, *arg_fast_fail, *arg_s,
@@ -1087,6 +1094,7 @@ static int64_t STK_GetHolyGs(int64_t *stk) {
 }
 
 static void STK_SpawnCore(int64_t *stk) {
+  if (embedded_compiler) return;
   SpawnCore((void *)stk[0], (void *)stk[1], stk[2]);
 }
 
@@ -1099,6 +1107,7 @@ static void STK_MPAwake(int64_t *stk) {
 }
 
 static int64_t STK_mp_cnt(int64_t *stk) {
+  if (embedded_compiler) return 1;
   return mp_cnt();
 }
 
@@ -1540,7 +1549,13 @@ static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
   return ret;
 }
 
+static int64_t STK_AiwnIsEmbeddedCompiler(int64_t *unused) {
+  (void)unused;
+  return embedded_compiler;
+}
+
 int64_t IsCmdLineMode() {
+  if (embedded_compiler) return 1;
   return arg_bootstrap_bin->count != 0 || arg_cmd_line->count != 0;
 }
 int64_t IsCmdLineMode2() {
@@ -1608,7 +1623,7 @@ static int64_t STK_AiwniosPackBootCommand(int64_t *s) {
 }
 
 static void BootAiwnios(char *bootstrap_text) {
-  char *override = getenv("AIWN_BOOT_OVERRIDE");
+  char *override = embedded_compiler ? NULL : getenv("AIWN_BOOT_OVERRIDE");
   if (override)
     bootstrap_text = override;
   if (AiwnDumpIRCached())
@@ -1689,6 +1704,9 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
     PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
     PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
+    PrsAddSymbol("CL_JvmModuleScope", AiwnJvmModuleScope, 2);
+    PrsAddSymbol("CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4);
+    PrsAddSymbol("AiwnIsEmbeddedCompiler", STK_AiwnIsEmbeddedCompiler, 0);
     PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
     PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
     PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);
@@ -1987,7 +2005,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     hcrt = FileRead(bin, &size);
     hcrt_size = size;
   }
-  InstallDbgSignalsForThread();
+  if (!embedded_compiler) InstallDbgSignalsForThread();
   VFsMountDrive('T', t_drive);
   /*  FuzzTest1();
     FuzzTest2();
@@ -2070,8 +2088,16 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     return;
 #endif
   glbl_table = Fs->hash_table;
-  if (hcrt)
+  if (hcrt) {
+#ifdef AIWN_JVM_EMBED
+    extern char *AiwnLoadEmbeddedHcrt(char *, int64_t);
+    if (embedded_compiler) {
+      loaded_hcrt = AiwnLoadEmbeddedHcrt(hcrt, hcrt_size);
+      return;
+    }
+#endif
     loaded_hcrt = AiwnLoadHcrt(hcrt, hcrt_size);
+  }
 }
 static int64_t quit = 0, quit_code = 0;
 static void AiwniosBye() {
@@ -2096,6 +2122,7 @@ static void AiwniosBye() {
   }
 }
 static void ExitAiwnios(int64_t *stk) {
+  if (embedded_compiler) return;
   quit = 1, quit_code = stk[0];
   if (arg_cmd_line->count || arg_bootstrap_bin->count) {
     if (arg_bootstrap_bin->count && !stk[0] && AiwnJitInlineEnabled())
@@ -2115,6 +2142,59 @@ static void ExitAiwnios(int64_t *stk) {
     SDL_PushEvent(&qev);
   }
 }
+
+#ifdef AIWN_JVM_EMBED
+// Native compiler use is intentionally confined to a single host OS thread.
+// Avoid the executable's main(), signal handlers, scheduler and process exit.
+// The caller supplies a private T drive and trusted, matching HCRT2.BIN.
+__attribute__((visibility("default")))
+int AiwnCompileJvmInProcess(const char *boot, const char *methods,
+                           const char *class_name, const char *output, int unsafe_memory) {
+  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+  static pthread_t owner;
+  static int started;
+  static struct arg_file not_bootstrap;
+  static _Thread_local unsigned char holy_segment[256];
+  if (!boot || !methods || !class_name || !output || boot[0] != '/' || output[0] != '/' ||
+      (unsafe_memory != 0 && unsafe_memory != 1))
+    return -1;
+  pthread_mutex_lock(&lock);
+  int result = -2;
+  if (started && (!pthread_equal(owner, pthread_self()) || strcmp(boot, t_drive)))
+    goto done;
+  uintptr_t old_gs;
+  if (syscall(SYS_arch_prctl, ARCH_GET_GS, &old_gs) ||
+      syscall(SYS_arch_prctl, ARCH_SET_GS, holy_segment))
+    goto done;
+  embedded_compiler = 1;
+  if (!started) {
+    t_drive = strdup(boot);
+    if (!t_drive) goto restore;
+    started = 1;
+    owner = pthread_self();
+    arg_bootstrap_bin = &not_bootstrap;
+    is_fast_fail = 1;
+    Boot(NULL);
+  }
+  result = -3;
+  if (loaded_hcrt) {
+    void *cmp = CL_SymValByName("Cmp");
+    if (cmp) {
+      AiwnJvmEmbeddedRequest(methods, class_name, output, unsafe_memory);
+      result = (int)FFI_CALL_TOS_4(cmp, (intptr_t)"T:/Module.HC",
+                                 0, (intptr_t)"T:/Module.BIN", 0);
+      AiwnJvmEmbeddedRequest(NULL, NULL, NULL, 0);
+      if (!result && access(output, R_OK)) result = -4;
+    }
+  }
+restore:
+  embedded_compiler = 0;
+  if (syscall(SYS_arch_prctl, ARCH_SET_GS, old_gs)) result = -5;
+done:
+  pthread_mutex_unlock(&lock);
+  return result;
+}
+#endif
 int64_t IsAiwniosPackApp() {
 #if !defined(__EMSCRIPTEN__)
   char signature[9];

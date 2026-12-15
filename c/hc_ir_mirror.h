@@ -48,6 +48,24 @@ typedef struct __attribute__((packed)) HcCHashClass {
   struct HcCHashClass *base_class, *fwd_class;
 } HcCHashClass;
 
+// Declaration prefix used to inspect fixed parameter types. Other HolyC
+// member fields are deliberately not borrowed by the C backend.
+typedef struct __attribute__((packed)) HcCMemberLst {
+  struct HcCMemberLst *next, *left, *right, *left_class_base, *right_class_base;
+  uint8_t *str;
+  HcCHashClass *member_class, *member_class_base;
+  void *meta;
+  uint32_t use_cnt;
+  uint16_t flags;
+} HcCMemberLst;
+
+#define HC_MLF_FUN 8u
+
+_Static_assert(offsetof(HcCMemberLst, member_class) == 48,
+               "HolyC CMemberLst.member_class changed");
+_Static_assert(offsetof(HcCMemberLst, flags) == 76,
+               "HolyC CMemberLst.flags changed");
+
 typedef struct __attribute__((packed)) HcCHashFun {
   HcCHashClass base;
   HcCHashClass *return_class;
@@ -55,6 +73,17 @@ typedef struct __attribute__((packed)) HcCHashFun {
   uint8_t *exe_addr;
   void *ext_lst;
 } HcCHashFun;
+
+// Declaration prefix of HolyC's CHashGlblVar (Src/KernelA.HH).
+typedef struct __attribute__((packed)) {
+  HcCHashSrcSym base;
+  int64_t size, flags;
+} HcCHashGlblVar;
+
+#define HC_GVF_IMPORT  2u
+#define HC_GVF_EXTERN  4u
+#define HC_GVF_ALIAS   16u
+_Static_assert(offsetof(HcCHashGlblVar, flags) == 80, "HolyC CHashGlblVar.flags changed");
 
 typedef struct __attribute__((packed)) HcCHashTable {
   struct HcCHashTable *next;
@@ -84,6 +113,7 @@ typedef struct __attribute__((packed)) HcCHashTable {
 
 #define HC_HTF_IMPORT     0x04000000u
 #define HC_HTF_RESOLVE    0x20000000u
+#define HC_CF_EXTERN      1u /* bit Cf_EXTERN in CHashClass.flags */
 
 // Faithful port of HashStr/HashMix/HashFind from Src/KHashA.HC:1-49.  The
 // chain order, inst/decrement and use_cnt update are kept exactly.

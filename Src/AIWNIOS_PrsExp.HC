@@ -483,6 +483,10 @@ U0 AiwnAddrImportFinish(CCmpCtrl *cc,CIRNode *n) {
   if(hm->flags&CMF_SHORT_ADDR)
     return;
   h=hm->h;
+  // Relocation records don't use hi as a jump-table bound. Carry the
+  // bound compiler symbol for the optional module capture.
+  if(cc->flags&CCF_JVM_MODULE)
+    hm->hi=h;
   if(h->type&HTT_GLBL_VAR) {
     gv=h;
     if((gv->flags&GVF_EXTERN)||(cc->flags&CCF_AOT_COMPILE))
@@ -2162,7 +2166,7 @@ Bool LexConstFold(CCmpCtrl *cc,I64 *_val,I64 *_type)
         break;
       case IC_UNARY_MINUS:
 	if(sp<1) return FALSE;
-	if(ty[sp-1]) { af=stk[sp-1](F64); stk[sp-1]=-af(I64); }
+	if(ty[sp-1]) { af=stk[sp-1](F64); stk[sp-1]=(-af)(I64); }
 	else stk[sp-1]=-stk[sp-1];
 	break;
       case IC_COM:

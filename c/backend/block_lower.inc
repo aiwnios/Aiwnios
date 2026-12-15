@@ -388,10 +388,16 @@ static inline AirVal av_pin(int reg, int slot, int raw, uint32_t origin) {
 
 /* Spill any block-local SSA values sitting on the expression stack into AirVars
  * before closing a basic block mid-expression (e.g. short-circuit && / ||). */
-static void air_spill_stack(AirLower *al, AirVal *stack, int sp) {
+static void air_spill_stack(AirLower *al, AirVal *stack, int sp, int jvm) {
   for (int i = 0; i < sp; i++) {
     AirVal *v = &stack[i];
     if (v->kind == AVK_RVALUE) {
+      // The postfix stack can retain discarded U0 call results when a
+      // later statement opens a block. JVM void calls have no value to
+      // preserve. Keep the original SSA id: any real use still fails AIR
+      // validation (a cross-block operand) or the JVM's void-use check.
+      if (jvm && v->raw == RT_U0 && v->val < al->f.nv &&
+          al->f.v[v->val].op == AIR_CALL) continue;
       unsigned var = air_new_var(al, v->is_f64_ssa ? AIR_F64 : AIR_I64);
       air_vset(al, var, v->val);
       v->kind = AVK_VAR;
@@ -709,7 +715,7 @@ static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
 }
 
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
-                          const CLFuncInfo *info) {
+                          const CLFuncInfo *info, int jvm_return_raw) {
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
 #define FLAT_PREV(i) CL_IrNode(ir, CL_IrPrevExec(ir, (uint32_t)(i)))
   int n = ir->n_order;
@@ -731,7 +737,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     CHash *h = HashFind((char *)aot_fname, Fs->hash_table, HTT_FUN, 1);
     if (h) decl_fun = (CHashFun *)h;
   }
-  al->ret_f64 = fun_ret_f64(decl_fun);
+  al->ret_f64 = jvm_return_raw == RT_F64 || fun_ret_f64(decl_fun);
   al->f.ret_f64 = al->ret_f64;
   int vararg_p = info->is_vargs || fun_is_vargs(decl_fun);
   al->f.is_vararg = vararg_p;
@@ -1070,7 +1076,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned rbool = air_boolify(al, &rv);
       unsigned phi = sc_phi[rhs];
       air_vset(al, phi, rbool);
-      air_spill_stack(al, stack, sp);
+      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
       if (sc_kind[rhs] == IC_OR_OR) {
         unsigned rhs_end_blk = al->cur_block;
         air_seal_exit(al, AIR_JMP, 0, 0);
@@ -1094,7 +1100,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned c = air_boolify(al, &lhs);
       unsigned phi = air_new_var(al, AIR_I64);
       sc_phi[k] = phi;
-      air_spill_stack(al, stack, sp);
+      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
       if (sc_kind[k] == IC_AND_AND) {
         unsigned br_blk = al->cur_block;
         air_seal_exit(al, AIR_JNZ, c, 0); /* target = rhs_blk */
@@ -1721,6 +1727,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       AirVal v = stack[--sp];
       unsigned rv = (al->ret_f64 && is_f64(v.raw)) ? air_ensure_f64(al, &v)
                                                    : air_ensure_bits(al, &v);
+      if (jvm_return_raw == RT_F64 && !is_f64(v.raw))
+        rv = air_int_to_f64(al, rv, v.raw);
+      else if (RT_I8i <= jvm_return_raw && jvm_return_raw <= RT_U32i)
+        rv = air_emit(al, raw_unsigned(jvm_return_raw) ? AIR_ZEXT : AIR_SEXT,
+                      AIR_I64, rv, 0, 0, raw_bytes(jvm_return_raw), 0);
       air_seal_exit(al, AIR_RET, rv, 0);
       break;
     }
@@ -1993,6 +2004,14 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         ret = air_emit_call(al, callee_val, is_short, short_idx, ca,
                             (unsigned)nargs, 0, is_vargs, has_vargc_val,
                             vargc_imm, vargc_val);
+        /* Keep the native integer-return ABI intact. Materialize the CIR's
+         * declared F64 as a bitcast so that the JVM module binder can adapt
+         * this exact call/result pair after verifying its linked target. */
+        if (jvm_return_raw != RT_UNDEF && is_f64(nd->raw) &&
+            (fnode->op == IC_SHORT_ADDR || fnode->op == IC_RELOC)) {
+          ret = air_emit(al, AIR_BITCAST_I2F, AIR_F64, ret, 0, 0, 0, 0);
+          ret_is_f64 = 1;
+        }
         /* Only imported relocations are eligible, never an internal direct
          * branch or an indirect call. Bootstrap imports are resolved by the
          * same fixed host ABI when this image is loaded. */
@@ -2064,7 +2083,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
       int li = air_find_label(al, m);
       if (li < 0) { al->err = "goto_if target missing"; goto fail_stack; }
-      air_spill_stack(al, stack, sp);
+      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
       ADD_LBL_PATCH(al->cur_block, li);
       air_seal_exit(al, AIR_JNZ, cv, 0);
       air_start_block(al);
@@ -2399,7 +2418,7 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
   AirLower *al=air_get_ctx();
   if (!al) { *reason="out of memory"; return NULL; }
   air_reset_ctx(al);
-  if (!air_lower_full(al,cc,ir,info)) {
+  if (!air_lower_full(al,cc,ir,info,RT_UNDEF)) {
     *reason=al->err?al->err:"CIR lowering";
     return NULL;
   }
@@ -2503,7 +2522,7 @@ static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   AirLower *al = air_get_ctx();
   if (!al) { *reason = "out of memory"; return NULL; }
   air_reset_ctx(al);
-  if (!air_lower_full(al, cc, ir, info)) {
+  if (!air_lower_full(al, cc, ir, info, RT_UNDEF)) {
     *reason = al->err ? al->err : "CIR lowering";
     return NULL;
   }
@@ -2716,9 +2735,18 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
   return inlined;
 }
 
+#if AIWN_BLOCK_NATIVE && defined(AIWN_JVM_HCRT_PROBE)
+#include "../../tests/backend/jvm/capture_prefix.inc"
+#include "../../tests/backend/jvm/task_census.inc"
+#endif
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
                              const char **reason_out) {
+  int jvm_return_raw = RT_UNDEF;
+#if AIWN_BLOCK_NATIVE
+  const AirJvmRequest *jvm = air_jvm_request(cc, info);
+  if (jvm) jvm_return_raw = air_jvm_holyc_result(cc);
+#endif
   /* Empty function fast path (single IC_NOP) */
   {
     int nn = 0, only_nop = 1;
@@ -2774,10 +2802,17 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   // Preserve the existing validated AIR leaf inliner when its registry is active.
   al->use_known_entries = CL_KnownCallsEnabled() && !AiwnJitInlineCount();
   al->bootstrap_licm = bootstrap ? aiwn_env_snapshot().block_licm : 0;
-  if (!air_lower_full(al, cc, ir, info)) {
+  if (!air_lower_full(al, cc, ir, info, jvm_return_raw)) {
     if (reason_out) *reason_out = al->err ? al->err : "lower failed";
     return NULL;
   }
+#if AIWN_BLOCK_NATIVE
+#ifdef AIWN_JVM_HCRT_PROBE
+  hcrt_jvm_probe(cc, info, al);
+  hcrt_task_census(cc, ir, info, al);
+#endif
+  if (jvm) air_jvm_export(jvm, cc, info, &al->f, al->data, (unsigned)al->ndata);
+#endif
 #if AIWN_BLOCK_RISC
   const AirTarget target = AIWN_ARCH_RISCV64 ? AIR_TARGET_RV64 : AIR_TARGET_AARCH64;
 #else

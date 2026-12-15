@@ -22,7 +22,8 @@ U0 SysGlblsInit()
   //fp_getstr2=&SysGetStr2; TODO RESTORE
   KeyDevInit;
 
-  pow10_I64=CAlloc(sizeof(F64)*(308+308+1));
+  // Powers use i+309, leaving slot zero unused.
+  pow10_I64=CAlloc(sizeof(F64)*(308+309+1));
   for (i=-308;i<309;i++)
     pow10_I64[i+309]=Pow10(i);
 

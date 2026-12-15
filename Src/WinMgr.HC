@@ -221,6 +221,21 @@ U0 WinCalcIdles()
   }
 }
 
+I64 WinMgrRenderFrame()
+{//Present one frame and calculate its next wake tick.
+  I64 timeout_val;
+  F64 t;
+  t=tS+WINMGR_PERIOD/4;
+  while (winmgr.ideal_refresh_tS<t) {
+    winmgr.ideal_refresh_tS+=WINMGR_PERIOD;
+  }
+  timeout_val=cnts.jiffies+(winmgr.ideal_refresh_tS-tS)*JIFFY_FREQ;
+  LBts(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
+  if(GrUpdateScrn)
+    LBtr(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
+  return timeout_val;
+}
+
 I64 WinMgrSleep(Bool flush_msgs=FALSE)
 {
   I64 timeout_val,msg_code=0;
@@ -269,14 +284,7 @@ I64 WinMgrSleep(Bool flush_msgs=FALSE)
   WinMsUpdate;
 
   if (!LBtr(&sys_semas[SEMA_JUST_PUMP_MSGS],0)) {
-    t=tS+WINMGR_PERIOD/4;
-    while (winmgr.ideal_refresh_tS<t) {
-      winmgr.ideal_refresh_tS+=WINMGR_PERIOD;
-    }
-    timeout_val=cnts.jiffies+(winmgr.ideal_refresh_tS-tS)*JIFFY_FREQ;
-    LBts(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
-    if(GrUpdateScrn)
-      LBtr(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
+    timeout_val=WinMgrRenderFrame;
     if (scrncast.record  && !scrncast.just_audio) {
       cdt=scrncast.t0_now(I64)+ToI64(CDATE_FREQ*(tS-scrncast.t0_tS));
       if (!scrncast.dc) {
@@ -443,15 +451,8 @@ Bool WinKeyNavMenu()
   return FALSE;
 }
 
-U0 WinMgrTask(I64)
-{
-  CTask *task=Fs;
-  CDoc *doc;
-  CDocEntry *doc_e;
-  I64 x,y,z,msg_code,
-	my_ms_z=0,left,top;
-  Bool has_border;
-  CCtrl *c;
+U0 WinMgrStart()
+{//Initialize the original window manager's task and drawing state.
   WinHorz(0,TEXT_COLS-1);
   WinVert(0,TEXT_ROWS-1);
   LBts(&(Fs->display_flags),DISPLAYf_NO_BORDER);
@@ -461,6 +462,17 @@ U0 WinMgrTask(I64)
   GrSetUpTables;
   scrncast.dc2_alias=DCAlias(gr.dc2);
   WinZBufUpdate;
+}
+
+U0 WinMgrTaskLoop()
+{
+  CTask *task=Fs;
+  CDoc *doc;
+  CDocEntry *doc_e;
+  I64 x,y,z,msg_code,
+	my_ms_z=0,left,top;
+  Bool has_border;
+  CCtrl *c;
   while (TRUE) {
     try {
 wmt_start:
@@ -880,6 +892,12 @@ wmt_start:
       task=Fs;
     }
   }
+}
+
+U0 WinMgrTask(I64)
+{
+  WinMgrStart;
+  WinMgrTaskLoop;
 }
 
 public F64 SetFPS(F64 target) {
