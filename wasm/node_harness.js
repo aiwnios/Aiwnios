@@ -18,6 +18,8 @@
  *     --mount <h:v>      Mount host file <h> at virtual path <v> before boot
  *     --expect-file <v:s> Assert virtual file <v> contains substring <s> at end
  *     --threads <0|1>    Enable/disable pthreads (default: 1)
+ *     --cores <1..128>   Override guest core count
+ *     --finish-file <v>  Finish as soon as virtual file <v> is nonempty
  *     --quiet            Suppress non-error stdout from HolyC
  */
 
@@ -43,6 +45,8 @@ let rgbPath = null;
 let mounts = [];
 let expectFiles = [];
 let threadsEnabled = true;
+let coreOverride = null;
+let finishFile = null;
 let quiet = false;
 
 for (let i = 0; i < args.length; i++) {
@@ -60,6 +64,8 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--mount' && i + 1 < args.length) mounts.push(args[++i]);
   else if (a === '--expect-file' && i + 1 < args.length) expectFiles.push(args[++i]);
   else if (a === '--threads' && i + 1 < args.length) threadsEnabled = args[++i] !== '0';
+  else if (a === '--cores' && i + 1 < args.length) coreOverride = Number(args[++i]);
+  else if (a === '--finish-file' && i + 1 < args.length) finishFile = args[++i];
   else if (a === '--quiet') quiet = true;
   else {
     console.error('Unknown arg:', a);
@@ -71,6 +77,18 @@ if (!Number.isSafeInteger(minFrames) || minFrames < 0) {
   console.error('--min-frames must be a nonnegative integer');
   process.exit(2);
 }
+
+if (coreOverride !== null && (!Number.isSafeInteger(coreOverride) ||
+    coreOverride < 1 || coreOverride > 128 || (!threadsEnabled && coreOverride !== 1))) {
+  console.error('--cores must be an integer from 1 to 128; --threads 0 allows only 1');
+  process.exit(2);
+}
+if (finishFile && !cmd) {
+  console.error('--finish-file requires --cmd');
+  process.exit(2);
+}
+const advertisedCores = coreOverride ??
+  Math.max(1, Math.min(128, os.availableParallelism?.() ?? (os.cpus().length || 2)));
 
 const t0 = performance.now();
 const ts = () => ((performance.now() - t0) / 1000).toFixed(2).padStart(6) + 's';
@@ -253,7 +271,7 @@ const win = makeEventTarget({
   location: { href: 'http://localhost/', search: threadsEnabled ? '' : '?threads=0' },
   navigator: {
     userAgent: 'NodeHarness',
-    hardwareConcurrency: Math.max(1, Math.min(128, os.cpus().length || 2)),
+    hardwareConcurrency: advertisedCores,
     getGamepads: () => [],
     userActivation: { isActive: true, hasBeenActive: true },
   },
@@ -284,6 +302,10 @@ if (typeof globalThis.navigator === 'undefined') {
     } catch (_) {}
   }
 }
+// Emscripten uses the global navigator, not window.navigator under Node.
+Object.defineProperty(globalThis.navigator, 'hardwareConcurrency', {
+  value: advertisedCores, configurable: true,
+});
 globalThis.requestAnimationFrame = win.requestAnimationFrame;
 globalThis.cancelAnimationFrame = win.cancelAnimationFrame;
 globalThis.HTMLCanvasElement = function() {};
@@ -642,7 +664,17 @@ globalThis.Module = {
         if (ok) {
           clearInterval(timer);
           console.log(`[${ts()}] Queued cmd (${tries} tries): ${JSON.stringify(cmd)}`);
-          scheduleKeysAndFinish();
+          if (!finishFile) scheduleKeysAndFinish();
+          else {
+            const watch = setInterval(() => {
+              try {
+                if (!Module.FS.stat(finishFile).size) return;
+              } catch (_) { return; }
+              clearInterval(watch);
+              finish('finish-file');
+            }, 10);
+            watch.unref?.();
+          }
         } else if (tries > 120) {
           clearInterval(timer);
           fatalErrors.push('AiwnWasmRunText never became ready');
