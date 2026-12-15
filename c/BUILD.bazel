@@ -45,6 +45,9 @@ _SDL_COPTS = select({
 _WASM_HCRT_DEFINES = select({
     "//bazel:is_wasm_hcrt": ["AIWN_WASM_HCRT=1"],
     "//conditions:default": [],
+}) + select({
+    "//bazel:is_jvm_hcrt_probe": ["AIWN_JVM_HCRT_PROBE=1"],
+    "//conditions:default": [],
 })
 
 _COMMON_C_COPTS = AIWN_CORE_COPTS + AIWN_ARCH_COPTS + _SDL_COPTS
@@ -88,6 +91,9 @@ cc_library(
             "AIWN_MIR_WASM_NATIVE_JIT=1",
         ],
         "//conditions:default": [],
+    }) + select({
+        "//bazel:is_jvm_hcrt_probe": ["AIWN_JVM_HCRT_PROBE=1"],
+        "//conditions:default": [],
     }),
     deps = [
         ":hdrs",
@@ -114,6 +120,9 @@ cc_library(
             "AIWN_MIR_WASM_EMIT=1",
             "AIWN_MIR_WASM_NATIVE_JIT=1",
         ],
+        "//conditions:default": [],
+    }) + select({
+        "//bazel:is_jvm_hcrt_probe": ["AIWN_JVM_HCRT_PROBE=1"],
         "//conditions:default": [],
     }),
     deps = [

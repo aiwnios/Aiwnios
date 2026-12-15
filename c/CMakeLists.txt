@@ -169,7 +169,7 @@ set(MIR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mir")
 # vendored MIR is compiled as C++ (the C API stays extern "C").  Its
 # VARR/HTAB containers are MIR's own compact macros again: the Absl-backed
 # experiment regressed bootstrap time by ~20% at commit e7e34b4.
-option(AIWN_JVM_HCRT_PROBE "Build the developer-only x64 HCRT/JVM startup probe" OFF)
+option(AIWN_JVM_HCRT_PROBE "Enable the x64 HCRT capture hooks used to build JVM images" OFF)
 if (AIWN_JVM_HCRT_PROBE)
   add_compile_definitions(AIWN_JVM_HCRT_PROBE=1)
 endif ()

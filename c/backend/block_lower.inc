@@ -73,6 +73,7 @@ typedef struct {
   unsigned sub_ret_var;
   unsigned argv_var;
   int has_argv_var;
+  int jvm_image;
   const char *err;
 } AirLower;
 
@@ -120,6 +121,7 @@ static void air_reset_ctx(AirLower *al) {
   al->sealed = 0;
   al->line = 0;
   al->has_argv_var = 0;
+  al->jvm_image = 0;
   al->err = NULL;
 }
 
@@ -972,6 +974,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 } while (0)
 
   /* ---- Entry block & prologue parameter stores ---- */
+#if AIWN_BLOCK_NATIVE
+  AirCallArg argv_pair[2] = {0};
+#endif
   al->cur_block = air_new_block(al);
   al->sealed = 0;
   if (nsub > 0) {
@@ -985,6 +990,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int kind = CL_FunMemberSlot(cc, i, &off), raw = CL_FunMemberRaw(cc, i);
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
+#if AIWN_BLOCK_NATIVE
+      if (al->jvm_image && info->is_vargs && argc >= 2 && i >= argc-2)
+        argv_pair[i-(argc-2)].val = av;
+#endif
       AirVal dest;
       if (kind == 0) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1022,6 +1031,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int raw = dn->raw;
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
+#if AIWN_BLOCK_NATIVE
+      if (al->jvm_image && info->is_vargs && argc >= 2 && i >= argc-2)
+        argv_pair[i-(argc-2)].val = av;
+#endif
       AirVal dest;
       if (dn->op == IC_BASE_PTR) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1055,6 +1068,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       air_store_lvalue(al, &dest, raw, av, isf);
     }
   }
+
+#if AIWN_BLOCK_NATIVE
+  // Check the *original* pair even for a count-only callee. Do not rely on
+  // a later vector load happening to detect a stale or mismatched argument.
+  if (al->jvm_image && info->is_vargs && argc >= 2)
+    air_emit_call(al, 0, 1, JVM_REQUIRE_ARGV, argv_pair, 2, 0, 0, 0, 0, 0);
+#endif
 
   /* ---- Main CIR lowering walk ---- */
   AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
@@ -1967,9 +1987,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             vargc_imm = (int)cnt;
           } else {
             unsigned vr = ba[ai];
-            unsigned lim = air_imm(al, 256, AIR_I64);
-            unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
-            vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
+#if AIWN_BLOCK_NATIVE
+            // A checked image passes the count itself. The callee checks
+            // the complete vector lease, never silently truncating it.
+            if (al->jvm_image) vargc_val = vr;
+            else
+#endif
+            {
+              unsigned lim = air_imm(al, 256, AIR_I64);
+              unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
+              vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
+            }
             has_vargc_val = 1;
           }
         }
@@ -2015,6 +2043,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           ret = air_emit(al, AIR_BITCAST_I2F, AIR_F64, ret, 0, 0, 0, 0);
           ret_is_f64 = 1;
         }
+#if AIWN_BLOCK_NATIVE
+        if (al->jvm_image && has_vargs_node && nargs == orig_nargs)
+          air_emit_call(al, 0, 1, JVM_END_ARGV, &ca[nargs-1], 1, 0, 0, 0, 0, 0);
+#endif
         /* Only imported relocations are eligible, never an internal direct
          * branch or an indirect call. Bootstrap imports are resolved by the
          * same fixed host ABI when this image is loaded. */
@@ -2047,7 +2079,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         AirVal v = stack[--sp];
         vals[cnt - 1 - i] = air_ensure_bits(al, &v);
       }
-      unsigned slot = air_alloc_extra_frame(al, cnt * 8);
+      unsigned slot;
+#if AIWN_BLOCK_NATIVE
+      /* Only the checked JVM image needs a guest-call vector. The native
+       * path keeps its original outgoing stack layout. No private AIR
+       * frame address crosses an invocation boundary. */
+      if (al->jvm_image) {
+        AirCallArg count = {.val=air_imm(al, (uint64_t)cnt, AIR_I64)};
+        slot = air_emit_call(al, 0, 1, JVM_BEGIN_ARGV, &count, 1, 0, 0, 0, 0, 0);
+      } else
+#endif
+        slot = air_alloc_extra_frame(al, cnt * 8);
       for (int i = 0; i < cnt; i++) {
         unsigned a = i ? air_emit(al, AIR_ADD, AIR_I64, slot, air_imm(al, (uint64_t)(i * 8), AIR_I64), 0, 0, 0)
                        : slot;
@@ -2739,8 +2781,8 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
 }
 
 #if AIWN_BLOCK_NATIVE && defined(AIWN_JVM_HCRT_PROBE)
-#include "../../tests/backend/jvm/capture_prefix.inc"
-#include "../../tests/backend/jvm/task_census.inc"
+#include "jvm_capture_prefix.inc"
+#include "jvm_task_census.inc"
 #endif
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
@@ -2810,6 +2852,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (image) {
     /* The native ABI returns floating-point bits as integers. Lower the
      * very same typed CIR for the JVM ABI before using native scratch. */
+    al->jvm_image = 1;
     if (!air_lower_full(al, cc, ir, info, air_jvm_holyc_result(cc)))
       image->why = "cannot lower CIR for JVM";
     else

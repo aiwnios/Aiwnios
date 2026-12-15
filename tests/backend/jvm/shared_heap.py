@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from probe import ROOT
+ROOT = Path(__file__).resolve().parents[3]
 
 
 if __name__ == "__main__":

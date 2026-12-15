@@ -1,0 +1,61 @@
+name	disposition	reason
+BlkDevsInitAll	host-provided	HcrtDisk: initialize virtual drives; boot import
+CAlloc	host-provided	DataHeap: task-owned guest allocation, size and release
+CheckForKBData	host-provided	GuestWindow/GuestDisplay: pixel/input boundary and terminal dimensions; boot imports
+CoreAPSethTask	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+ExitAiwnios	virtual-or-out-of-scope	Native process termination; route only to explicit guest shutdown if specified, never kill host JVM from guest
+Free	host-provided	DataHeap: task-owned guest allocation, size and release
+Fs	host-provided	TaskContext: read virtual task/CPU context; no physical TLS access
+Gs	host-provided	TaskContext: read virtual task/CPU context; no physical TLS access
+InU16	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+InU32	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+InU8	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+InitCPUs	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+MAlloc	host-provided	DataHeap: task-owned guest allocation, size and release
+MPIntsInit	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+MPSetProfilerInt	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+MSize	host-provided	DataHeap: task-owned guest allocation, size and release
+MemCpy	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+MemSet	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+MemSetI64	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+MemSetU16	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+MemSetU32	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+MemSetU64	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+MsUpdate	host-provided	GuestWindow/GuestDisplay: pixel/input boundary and terminal dimensions; boot imports
+Now	host-required	GuestHostIO: wall clock transport; preserve native CDate representation
+OutU16	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+OutU32	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+OutU8	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+PutS2	host-provided	GuestTerminal/GuestHostIO: terminal write boundary; no platform output in portable formatter
+SetFs	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+SetGs	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+SndFreq	host-provided	GuestSpeaker: frequency/stop boundary; deck wrappers stay in HolyC
+SpawnCore	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+StrCmp	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrCpy	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrICmp	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrIMatch	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrLen	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrMatch	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrNCmp	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+StrNICmp	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
+TermSize	host-provided	GuestWindow/GuestDisplay: pixel/input boundary and terminal dimensions; boot imports
+VFsDel	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsDir	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsDirMk	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsExists	host-provided	GuestHostIO: mounted virtual-drive existence check; boot import
+VFsFBlkRead	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFBlkWrite	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFClose	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFOpen	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFRead	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFSeek	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFSize	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsFTrunc	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsFWrite	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
+VFsIsDir	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsSetDrv	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsSetPwd	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+Yield	host-provided	GuestScheduler: scheduler handoff
+__GetTicks	host-provided	GuestHostIO: monotonic millisecond and microsecond clocks; boot imports
+__GetTicksHP	host-provided	GuestHostIO: monotonic millisecond and microsecond clocks; boot imports

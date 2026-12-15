@@ -8,7 +8,7 @@
 #   openbsd - OpenBSD 7.8 x86_64 (clang / MIR) via QEMU+KVM VM
 #   netbsd  - NetBSD 10.1 x86_64 (clang / MIR) via QEMU+KVM VM
 #   wasm    - WebAssembly wasm64 (MIR, CRANELIFT) via Emscripten + Node.js
-#   gui     - Native Xvfb GUI tests (Talons + Varoom + workloads) on MIR & CRANELIFT
+#   gui     - Xvfb GUI tests for MIR, CRANELIFT and the JVM desktop (gui-jvm for JAR only)
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
 #   lint    - clang-tidy + cargo clippy
 #
@@ -242,6 +242,10 @@ run_wasm() {
 
 run_gui() {
   local be=$1
+  if [[ "$be" == JVM ]]; then
+    AIWN_TEST_OUT="$CI_ROOT" "$ROOT/scripts/test-jvm.sh"
+    return $?
+  fi
   local bdir="$CI_ROOT/x64-gnu-$be"
   if [[ ! -x "$bdir/aiwnios" || ! -f "$bdir/HCRT2.BIN" ]]; then
     run_x64 gnu "$be"
@@ -425,8 +429,11 @@ for suite in "${SUITES[@]}"; do
         run_case "wasm/$be" run_wasm "$be"
       done
       ;;
+    gui-jvm)
+      run_case "gui/JVM" run_gui JVM
+      ;;
     gui)
-      for be in MIR CRANELIFT; do
+      for be in MIR CRANELIFT JVM; do
         run_case "gui/$be" run_gui "$be"
       done
       ;;
@@ -439,7 +446,7 @@ for suite in "${SUITES[@]}"; do
       run_case "lint" "$ROOT/scripts/lint.sh" --all
       ;;
     *)
-      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd wasm gui browser lint)" >&2
+      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd wasm gui gui-jvm browser lint)" >&2
       exit 2
       ;;
   esac

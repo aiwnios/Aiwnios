@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from probe import ROOT
+ROOT = Path(__file__).resolve().parents[3]
 
 
 def main():

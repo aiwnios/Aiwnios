@@ -152,6 +152,16 @@ public final class GuestDisplay implements AutoCloseable {
 
     public synchronized long frameNumber() { return frames; }
 
+    /** Copy one coherent frame into private presenter storage, only if it changed.
+     * The pixels and returned frame number are captured under the same lock. */
+    synchronized long copyFrameIfNew(long previous, int[] pixels) {
+        if (previous != frames) {
+            checkOpen();
+            System.arraycopy(rgb, 0, pixels, 0, rgb.length);
+        }
+        return frames;
+    }
+
     /** New snapshot owned by the caller; GUI/PNG consumers never alias guest memory. */
     public synchronized BufferedImage image() {
         checkOpen();

@@ -103,7 +103,7 @@ a new runtime binding. Use the audit below to count actual bindings. Standalone
 tests starting with a native boot directory but no `air-image` stage repeat
 one isolated `-db` build and require a byte-identical `HCRT2.BIN`.
 
-`prompt/hcrt_environment.tsv` under `tests/backend/jvm` excludes environment
+`runtime/jvm/boot/prompt/hcrt_environment.tsv` excludes environment
 services and hardware operations. A host-provided service still requires an
 explicit compatible Java import. Scalar routines may spill into bounded
 private frames. A compatible fixed-layout data pointer uses the scoped
@@ -186,7 +186,7 @@ configured. The mounted source tree remains read-only. The launcher can
 choose an isolated profile with `-Dhcrt.registryFile=/absolute/path/registry.bin`,
 or use an in-memory registry with `-Dhcrt.registryFile=`.
 
-From the Aiwnios checkout, run the desktop JAR with `--guest-desktop-complete`
+From the Aiwnios checkout, run the desktop JAR without arguments
 and enter `#include "T:/Demo/Games/Talons.HC";` at the HolyC prompt. Talons
 loads and saves its own score through the same guest registry APIs. The
 session regression drives a physical Enter restart, exits with Escape, and

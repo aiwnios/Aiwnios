@@ -196,6 +196,33 @@ wasm_hcrt_emitter = rule(
     executable = True,
 )
 
+def _jvm_hcrt_transition_impl(settings, attr):
+    return {
+        "//bazel:backend": "mir",
+        "//bazel:jvm_hcrt_probe": True,
+    }
+
+_jvm_hcrt_transition = transition(
+    implementation = _jvm_hcrt_transition_impl,
+    inputs = [],
+    outputs = [
+        "//bazel:backend",
+        "//bazel:jvm_hcrt_probe",
+    ],
+)
+
+jvm_hcrt_emitter = rule(
+    implementation = _wasm_hcrt_emitter_impl,
+    attrs = {
+        "binary": attr.label(
+            cfg = _jvm_hcrt_transition,
+            executable = True,
+            mandatory = True,
+        ),
+    },
+    executable = True,
+)
+
 def _emsdk_sysroot_headers_impl(ctx):
     sdl2_marker = "/cache/sysroot/include/SDL2/"
     out_hdrs = []

@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""TempleOS workloads, including automated RGB checks on the presented SDL window."""
+"""TempleOS workloads, including automated RGB checks on the presented SDL or JVM window."""
 import argparse
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import subprocess as sp
 import tempfile
+import time
+import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from harness_core import ROOT, boot_task, guest, guest_command, stage_drive, wait_for
+from harness_core import ROOT, boot_task, guest, guest_command, guest_process, stage_drive, wait_for
 W, H = 640, 480
 # TempleOS standard 16-color RGB values, not sampled from the renderer.
 PALETTE = tuple(bytes.fromhex(c) for c in (
@@ -54,7 +58,7 @@ def save_ppm(path, rgb):
 
 def capture():
     # Capture the isolated 640x480 Xvfb display, not the guest backing buffer.
-    # The only window is the unscaled SDL display; no window manager or PNG.
+    # The only window is the unscaled guest display; no window manager or PNG.
     cmd = ["magick", "import"] if shutil.which("magick") else ["import"]
     result = sp.run([*cmd, "-window", "root", "-depth", "8",
                     "rgb:-"], capture_output=True, timeout=5)
@@ -125,27 +129,38 @@ def raster(proc, drive, folder, seconds):
     return {"standard": standard, "recolored": recolored}
 
 
-def collision(proc, drive, folder, seconds):
+def collision(proc, drive, folder, seconds, *, prompt_row=4, stock=False):
     def moving_circles(previous=None, previous_count=None):
         rgb = capture()
         if rgb is None:
             return None
-        ink = band(rgb, PALETTE[4], 20, 64, 620, 458)
+        # The desktop shell runs Collision inside a window, unlike WinMax.
+        windowed = drive is None and not stock
+        area = (224, 8*prompt_row, 632, 8*(prompt_row+23)) if windowed else (20, 64, 620, 458)
+        ink = band(rgb, PALETTE[4], *area)
         count = ink.count(1)
-        if not 1800 < count < 3400:
+        minimum = 1250 if stock else (1500 if windowed else 1800)
+        if not minimum < count < 3400:
+            return None
+        # Stock AutoComplete's standby text can exceed the red threshold
+        # on its own. Require ink and motion below the pane, not in its text.
+        motion = ink[len(ink)//2:] if stock else ink
+        if stock and motion.count(1) < 180:
             return None
         if previous is not None:
             if abs(count - previous_count) > previous_count * 0.2:
                 return None
-            if sum(a != b for a, b in zip(previous, ink)) < 180:
+            if sum(a != b for a, b in zip(previous, motion)) < 180:
                 return None
-        return ink, count, rgb
+        return motion, count, rgb
 
-    before, initial_red, _ = await_value(proc, seconds, "Collision red circles", moving_circles)
+    before, initial_red, first = await_value(proc, seconds, "Collision red circles", moving_circles)
+    save_ppm(folder/"collision-before.ppm", first)
     _, moved_red, rgb = await_value(proc, seconds, "Collision movement",
                                     lambda: moving_circles(before, initial_red))
     save_ppm(folder/"collision.ppm", rgb)
-    (drive/"CollisionDone").touch()
+    if drive is not None:
+        (drive/"CollisionDone").touch()
     return {"red_pixels_before": initial_red, "red_pixels_after": moved_red}
 
 
@@ -235,21 +250,27 @@ def varoom(proc, drive, folder, seconds):
         if rgb is None:
             return None
         colors = len({rgb[i:i+3] for i in range(0, len(rgb), 21)})
+        # An AutoComplete panel can exceed eight colors on the shell.
+        # Check for Varoom's road and car before testing movement.
+        if drive is None and (rgb.count(PALETTE[8]) < 30000 or rgb.count(PALETTE[11]) < 6000):
+            return None
         return (rgb, colors) if colors >= 8 else None
 
     first, colors = await_value(proc, seconds, "Varoom first frame", rendered)
     save_ppm(folder/"varoom-before.ppm", first)
 
     def animated():
-        rgb = capture()
-        if rgb is None:
+        frame = rendered()
+        if frame is None:
             return None
+        rgb, _ = frame
         diff = sum(1 for i in range(0, len(first), 21) if rgb[i:i+3] != first[i:i+3])
         return (rgb, diff) if diff >= 100 else None
 
     second, diff = await_value(proc, seconds, "Varoom animated frame", animated)
     save_ppm(folder/"varoom.ppm", second)
-    (drive/"VaroomDone").touch()
+    if drive is not None:
+        (drive/"VaroomDone").touch()
     return {**summarize(second), "unique_colors": colors, "changed_samples": diff}
 
 
@@ -259,39 +280,261 @@ EDITOR_AFTER = b"Z\x05" + EDITOR_BEFORE
 TESTS = {"raster": raster, "collision": collision, "editor": editor, "sprite": sprite, "varoom": varoom, "utilities": None}
 
 
+# The JAR boots straight into an interactive desktop. It has no native
+# HomeKeyPlugIns startup hook or FileWrite handshake. Drive the real prompt
+# via XTest and look for the stock FontStd glyphs in the presented frame.
+GLYPHS = tuple(int(h, 16) for h in re.findall(rb"0x([\da-fA-F]{16})",
+                                              (ROOT/"Src/FontStd.HC").read_bytes())[:256])
+INK = (1 << 56)-1  # Reserve scanline 7 for underlining on clickable text.
+
+
+def await_shell(proc, seconds, text, *, find_row=False, stock=False, column=None, ac=False, underline=False):
+    background = PALETTE[7 if ac else 15]
+
+    def glyph(rgb, col, row):
+        start = (8*row*W + 8*col)*3
+        return sum(1 << (y*8+x) for y in range(7 if underline or ac else 8) for x in range(8)
+                   if rgb[(i := start+(W*y+x)*3):i+3] != background)
+
+    glyphs = [GLYPHS[ord(c)] & (INK if underline or ac else -1) for c in text]
+    # The answer follows the time and hex value. The number of timer digits
+    # can vary, and a game may clear the document before returning.
+    if column is not None:
+        cols = (column,)
+    elif stock:
+        # The maximized stock terminal shows a drive prompt at the left
+        # and a compact result line below it (not the legacy test pane).
+        cols = (4,) if text.startswith(">") else range(16, 56)
+    else:
+        cols = (28,) if text == ">" else range(51, 58)
+
+    def shown():
+        rgb = capture()
+        if rgb:
+            for row in (range(2, 59) if stock else range(4, 30)):
+                for col in cols:
+                    if all(glyph(rgb, col+n, row) == target for n, target in enumerate(glyphs)):
+                        return row if find_row else rgb
+        return None
+
+    return await_value(proc, seconds, "visible shell " + text, shown)
+
+
+def talons(proc, folder, seconds):
+    def flight(previous=None):
+        rgb = capture()
+        if not rgb:
+            return None
+        # Ignore the menu, border and clock. DrawHorizon fills the sky LTCYAN.
+        scene = b"".join(rgb[(y*W+64)*3:(y*W+576)*3] for y in range(64, 400))
+        sky = sum(scene[i:i+3] == PALETTE[11] for i in range(0, len(scene), 3))
+        if scene != previous and sky > 4000:
+            return rgb, scene, sky
+        return None
+
+    first, scene, before = await_value(proc, seconds, "Talons sky", flight)
+    save_ppm(folder/"talons-before.ppm", first)
+    second, _, after = await_value(proc, seconds, "Talons movement", lambda: flight(scene))
+    save_ppm(folder/"talons.ppm", second)
+    return {"sky_before": before, "sky_after": after}
+
+
+def training_test(proc, seconds, send, folder):
+    def panel(column, label):
+        return await_shell(proc, seconds, label, column=column, ac=True, stock=True)
+
+    for name, keys, col, label in (
+        ("ctrl", ["Control_L"], 42, "Edit/Autocomplete"),
+        ("alt", ["Alt_L"], 41, "Edit/Undo"),
+        ("ctrl-alt", ["Control_L", "Alt_L"], 51, "Break"),
+        ("ctrl-shift", ["Control_L", "Shift_L"], 58, "Definition"),
+    ):
+        for key in keys:
+            send("+"+key)
+        try:
+            save_ppm(folder/("training-"+name+".ppm"), panel(col, label))
+        finally:
+            for key in reversed(keys):
+                send("-"+key)
+        panel(71, "StandBy")
+    return {"training": ["ctrl", "alt", "ctrl-alt", "ctrl-shift"]}
+
+
+def desktop(proc, name, keys, folder, seconds, completion=False, popups=False, training=False):
+    def send(action):
+        sp.run([keys, str(proc.pid), action], check=True, timeout=10)
+
+    def startup_ready():
+        if not (folder/"guest.log").exists():
+            return None
+        log = (folder/"guest.log").read_text(errors="replace")
+        if "boot-guest-startup " in log:
+            return ("stock",)
+        if "boot-doldoc-open " in log:
+            return ("legacy",)
+        return None
+
+    stock = await_value(proc, seconds, "desktop startup", startup_ready)[0] == "stock"
+    prompt_row = await_shell(proc, seconds, ">", find_row=True, stock=stock)
+    send("focus")
+    time.sleep(0.2)
+    result = {}
+    if name == "shell" and completion:
+        # Physical shortcut from Src/DocPutKey.HC. Check both the worker's
+        # suggestion and the inserted suffix on the focused terminal.
+        send("=DocNe")
+        def choices():
+            return await_shell(proc, seconds, "F01 DocNew", stock=stock, column=51, ac=True)
+
+        save_ppm(folder/"choices.ppm", choices())
+        if popups:
+            send("Ctrl+Shift+F1")
+            save_ppm(folder/"source.ppm", await_shell(proc, seconds, "DocNew(U8 *filename", stock=True, column=14))
+            send("Escape")
+            choices()
+            result["source"] = "DocNew"
+
+        send("Ctrl+F1")
+        save_ppm(folder/"completed.ppm", await_shell(proc, seconds, ">DocNew", stock=stock))
+        for _ in "DocNew":
+            send("BackSpace")
+        result["completion"] = "DocNew"
+        if popups:
+            send("=Computer")
+            await_shell(proc, seconds, "Word:Computer", stock=True, column=51, ac=True)
+            send("Ctrl+Shift+0")
+            save_ppm(folder/"definition.ppm", await_shell(proc, seconds, "One who computes.", stock=True, column=5))
+            send("Escape")
+            await_shell(proc, seconds, "Word:Computer", stock=True, column=51, ac=True)
+            for _ in "Computer":
+                send("BackSpace")
+            result["definition"] = "Computer"
+        if training:
+            result.update(training_test(proc, seconds, send, folder))
+        if popups:
+            # Open Quick Start using the actual guest cursor and link callback.
+            send("click:168,52")
+            save_ppm(folder/"quick-start.ppm", await_shell(proc, seconds, "The cmd line feeds", stock=True, column=1))
+            send("Escape")
+            time.sleep(.6)
+            result["quick_start"] = "CmdLineOverview.DD"
+            send("F1")
+            save_ppm(folder/"help.ppm", await_shell(proc, seconds, "Keyboard Ctrls",
+                     stock=True, column=4, underline=True))
+            send("Escape")
+            time.sleep(.6)
+            result["help"] = "HelpIndex.DD"
+            send("+Shift_L")
+            try:
+                send("F1")
+            finally:
+                send("-Shift_L")
+            save_ppm(folder/"about.ppm", await_shell(proc, seconds, "Websites:", stock=True, column=1))
+            send("Escape")
+            time.sleep(.6)
+            result["about"] = "AboutTempleOS.DD"
+            # Main.DD exercises stock syntax highlighting and an embedded
+            # binary sprite. Confirm large filled regions, not just its text.
+            send("click:348,52")
+            guide = await_shell(proc, seconds, "Welcome to the sexiest HolyC", stock=True, column=3)
+            save_ppm(folder/"guide.ppm", guide)
+            banner = b"".join(guide[(row*W+9)*3:(row*W+365)*3] for row in range(106, 169))
+            if any(sum(banner[i:i+3] == PALETTE[c] for i in range(0, len(banner), 3)) < 500
+                   for c in (9, 10, 13)):
+                raise AssertionError("Main.DD banner is missing filled regions")
+            send("Escape")
+            time.sleep(.6)
+            result["guide"] = "AiwniosHelp/Main.DD"
+    send(":95-10;")
+    save_ppm(folder/"boot.ppm", await_shell(proc, seconds, "=85", stock=stock))
+    if name != "shell":
+        send(f':#include "T:/Demo/Games/{GAMES[name]}";')
+        if name == "talons":
+            result = talons(proc, folder, seconds)
+            send("Right")
+            time.sleep(0.4)
+        elif name == "collision":
+            result = collision(proc, None, folder, seconds, prompt_row=prompt_row, stock=stock)
+        else:
+            result = TESTS[name](proc, None, folder, seconds)
+        send("Escape")
+        await_shell(proc, seconds, ">", stock=stock)
+        if name == "talons":
+            send(":roll!=0;")
+            await_shell(proc, seconds, "=1", stock=stock)
+    send(":21*2+9;")
+    save_ppm(folder/"shell.ppm", await_shell(proc, seconds, "=51", stock=stock))
+    send("close")
+    return result
+
+
+def verify_desktop(log, name):
+    lines = log.read_text().splitlines()
+    if "boot-doldoc-open 17 3 3F68CE431B80E93B" not in lines and not any(
+            re.fullmatch(r"boot-guest-startup \d+ 3 \d+ \d+ \d+ \d+", line) for line in lines):
+        raise RuntimeError("no formatted DolDoc proof")
+    body = next((line.split()[1] for line in lines if line.startswith("boot-guest-shell-doc ")), "")
+    text = base64.b64decode(body, validate=True).decode()
+    if "Compiler:" in text or "Except:" in text or not re.search(r">21\*2\+9;\n[^\n]*=51\n", text):
+        raise RuntimeError(f"guest did not recover its shell: {text!r}")
+    if name == "talons" and not re.search(r">roll!=0;\n[^\n]*=1\n", text):
+        raise RuntimeError(f"Right did not change Talons roll: {text!r}")
+
+
+GAMES = {"collision": "Collision.HC", "sprite": "ElephantWalk.HC",
+         "varoom": "Varoom.HC", "talons": "Talons.HC"}
+JVM_CASES = ("shell", "collision", "talons", "varoom")
+
+
 def run(args, folder, name):
-    handler = TESTS[name]
     folder.mkdir()
+    log = folder/"guest.log"
     with tempfile.TemporaryDirectory(prefix="aiwn-workload-") as temp:
         drive = Path(temp)
-        stage_drive(drive, args.boot, args.assets)
-        source = (HERE / (name + ".HC")).read_bytes()
-        game_file = {"collision": "Collision.HC", "sprite": "ElephantWalk.HC",
-                     "varoom": "Varoom.HC"}.get(name)
-        if game_file:
-            folder_path = Path("Demo/Games") / game_file
-            (drive / folder_path.parent).mkdir(parents=True)
-            shutil.copyfile(args.assets / folder_path, drive / folder_path)
-        elif name == "editor":
-            (drive/"Editor.DD").write_bytes(EDITOR_BEFORE)
-        if handler:
-            (drive/"Workload.HC").write_bytes(source)
-            boot_task(drive, "T:/Workload.HC", "Workload")
+        if name in GAMES:
+            path = Path("Demo/Games") / GAMES[name]
+            (drive / path.parent).mkdir(parents=True)
+            shutil.copyfile(args.assets / path, drive / path)
+        if args.jar:
+            options = os.getenv("JAVA_TOOL_OPTIONS", "") + " -Dhcrt.graphicsShellVerify=true"
+            command = [ROOT/"tools/jvm/bazel_jvm.sh", "run", args.jar]
+            run_guest = guest_process(command, drive, log, "x11", XDG_STATE_HOME=temp,
+                                      JAVA_TOOL_OPTIONS=options)
         else:
-            (drive/"Workload.HC").write_bytes(source+b"\nExitAiwnios(0);\n")
-        flags = [] if handler else ["-c", "Workload.HC"]
-        with guest(args.command, drive, folder/"guest.log", *flags,
-                   video=args.video_driver if handler else "dummy") as proc:
+            handler = TESTS[name]
+            stage_drive(drive, args.boot, args.assets)
+            source = (HERE / (name + ".HC")).read_bytes()
+            if name == "editor":
+                (drive/"Editor.DD").write_bytes(EDITOR_BEFORE)
+            if handler:
+                (drive/"Workload.HC").write_bytes(source)
+                boot_task(drive, "T:/Workload.HC", "Workload")
+            else:
+                (drive/"Workload.HC").write_bytes(source+b"\nExitAiwnios(0);\n")
+            flags = [] if handler else ["-c", "Workload.HC"]
+            run_guest = guest(args.command, drive, log, *flags,
+                              video=args.video_driver if handler else "dummy")
+        with run_guest as proc:
             try:
-                result = handler(proc, drive, folder, args.timeout) if handler else {}
-            except RuntimeError:
-                if handler and proc.poll() is None:
+                if args.jar:
+                    with zipfile.ZipFile(args.jar) as image:
+                        completion = "HcrtAutoComplete.class" in image.namelist()
+                        popups = "boot/ACDefs.DATA" in image.namelist()
+                        training = "aiwnios/runtime/HcrtTraining.class" in image.namelist()
+                    result = desktop(proc, name, args.keys, folder, args.timeout, completion, popups, training)
+                else:
+                    result = handler(proc, drive, folder, args.timeout) if handler else {}
+                if proc.wait(timeout=args.timeout):
+                    raise RuntimeError(f"guest exited {proc.returncode}")
+            except (RuntimeError, sp.SubprocessError):
+                if (args.jar or handler) and proc.poll() is None:
                     shot = capture()
                     if shot is not None:
                         save_ppm(folder/"last.ppm", shot)
                 raise
-            if proc.wait(timeout=args.timeout):
-                raise RuntimeError(f"guest exited {proc.returncode}")
+            if args.jar:
+                verify_desktop(log, name)
+                return {"case": name, "status": "pass", "shell_answer": 51, **result}
             marker = {"utilities": "UtilitiesPassed", "collision": "CollisionReturned",
                       "editor": "EditorReturned", "sprite": "SpriteReturned",
                       "varoom": "VaroomReturned"}.get(name)
@@ -303,32 +546,45 @@ def run(args, folder, name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--assets", type=Path, default=ROOT)
-    parser.add_argument("--boot", type=Path, required=True)
-    parser.add_argument("--case", action="append", choices=TESTS)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--boot", type=Path, help="directory with the native boot images")
+    target.add_argument("--jar", type=Path, help="run an executable Aiwnios JAR in a private Xvfb")
+    parser.add_argument("--case", action="append", choices=sorted(set(TESTS).union(JVM_CASES)))
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument("--timeout", type=float, default=30)
+    parser.add_argument("--timeout", type=float)
     parser.add_argument("--xvfb-ready", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--video-driver", choices=("x11", "windows"), default="x11")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     args.command = guest_command(args.command)
-    if not args.command:
+    if args.jar:
+        args.jar = args.jar.resolve()
+        if not args.jar.is_file() or args.command or args.video_driver != "x11":
+            parser.error("--jar needs an existing JAR, X11 and no native runner")
+    elif not args.command:
         parser.error("provide the binary or runner after --")
+    if args.timeout is None:
+        args.timeout = 90 if args.jar else 30
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     args.assets = args.assets.resolve()
-    cases = args.case or list(TESTS)
+    supported = JVM_CASES if args.jar else TESTS
+    cases = args.case or (JVM_CASES if args.jar else list(TESTS))
+    if any(c not in supported for c in cases):
+        parser.error("supported cases for this target: " + ", ".join(supported))
     if len(set(cases)) != len(cases):
         parser.error("duplicate --case")
-    if any(TESTS[c] for c in cases):
+    if args.jar or any(TESTS[c] for c in cases):
         if not (shutil.which("import") or shutil.which("magick")):
             parser.error("GUI cases require ImageMagick")
         if not args.xvfb_ready:
             if shutil.which("xvfb-run") and shutil.which("xauth"):
-                return sp.call(["xvfb-run", "-a", "-n", "120",
+                return sp.call(["xvfb-run", "-n", "120", "-a",
                                 "-s", "-screen 0 640x480x24 -noreset -extension GLX",
                                 sys.executable, "-B", str(HERE/"run.py"),
                                 "--xvfb-ready", *sys.argv[1:]])
+            if args.jar:
+                parser.error("--jar requires xvfb-run and xauth for keyboard input")
             if not os.getenv("DISPLAY"):
                 parser.error("GUI cases require Xvfb and xauth (or an active DISPLAY)")
         if not os.getenv("DISPLAY"):
@@ -336,11 +592,19 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
     if any((args.out/c).exists() for c in cases):
         parser.error("use an output directory without previous runs of these cases")
+    with tempfile.TemporaryDirectory(prefix="aiwn-gui-") as tools:
+        if args.jar:
+            args.keys = Path(tools)/"keys"
+            sp.run(["cc", HERE/"gui_input_x11.c", "-lX11", "-lXtst", "-o", args.keys], check=True)
+        return run_cases(args, cases)
+
+
+def run_cases(args, cases):
     failed = False
     for case in cases:
         try:
             result = run(args, args.out/case, case)
-        except (RuntimeError, ValueError, OSError, sp.TimeoutExpired) as err:
+        except (RuntimeError, ValueError, OSError, sp.SubprocessError) as err:
             result = {"case": case, "status": "fail", "detail": str(err)}
             failed = True
         line = json.dumps(result, sort_keys=True)

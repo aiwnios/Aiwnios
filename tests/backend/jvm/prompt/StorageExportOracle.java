@@ -1,7 +1,12 @@
 package aiwnios.runtime;
 
+import air.runtime.AirWordClass;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 
 /** Exercise the checked handles, not the unwrapped generated storage methods. */
 public final class StorageExportOracle {
@@ -48,6 +53,59 @@ public final class StorageExportOracle {
                 reject(sub,first,second,out);
                 DataHeap.free(first);
             }
+        }
+    }
+
+    // Exercise every pointer slot in the vector module. The checked
+    // target must reject hidden records before the raw method can run.
+    private static void guardedVectors(java.util.List<KernelExports.Target> targets) throws Throwable {
+        try (var heap=DataHeap.shared(1<<20); var scope=heap.enter(heap.registerHeap())) {
+            var a=new DataHeap.GuestBlocks();
+            var b=new DataHeap.GuestBlocks();
+            long local=DataHeap.enterFrame(24), stale=DataHeap.calloc(24,0);
+            try (var app=a.enter(0)) {
+                long foreign=a.allocate(24,0);
+                DataHeap.free(stale);
+                try (var other=b.enter(0)) {
+                    var vectorClass=Class.forName("HcrtVectorMath");
+                    var symbols=new java.util.HashSet<String>();
+                    for(var m:vectorClass.getDeclaredMethods())
+                        if(java.lang.reflect.Modifier.isPublic(m.getModifiers()) &&
+                           java.lang.reflect.Modifier.isStatic(m.getModifiers())) symbols.add(m.getName());
+                    for(var target:targets) {
+                        var fn=target.signature();
+                        boolean vector=symbols.remove(fn.name());
+                        if(target.checksRecords()!=vector)
+                            throw new AssertionError("Unexpected pointer policy: "+fn.name());
+                        if(!vector) continue;
+                        var args=new Object[fn.args().size()];
+                        for(int i=0;i<args.length;i++) {
+                            var arg=fn.args().get(i);
+                            if(arg.depth()!=0) args[i]=local;
+                            else if(arg.carrier()==double.class) args[i]=1.0;
+                            else args[i]=1L;
+                        }
+                        for(int i=0;i<args.length;i++) {
+                            var arg=fn.args().get(i);
+                            if(arg.depth()==0) continue;
+                            for(long bad:new long[]{0,stale,local+25-KernelTypes.recordBytes(arg.name())}) {
+                                args[i]=bad;
+                                reject(target.handle(),args);
+                            }
+                            args[i]=foreign;
+                            try {
+                                target.handle().invokeWithArguments(args);
+                                throw new AssertionError("Foreign vector accepted: "+fn.name());
+                            } catch(PromptHost.SourceFailure expected) {
+                                if(!expected.getMessage().contains("Foreign application pointer")) throw expected;
+                            }
+                            args[i]=local;
+                        }
+                    }
+                    if(!symbols.isEmpty()) throw new AssertionError("Missing vectors "+symbols);
+                }
+                if(!a.release(foreign)) throw new AssertionError("Foreign vector owner lost the record");
+            } finally {DataHeap.leaveFrame(local);}
         }
     }
 
@@ -124,6 +182,102 @@ public final class StorageExportOracle {
         }
     }
 
+    // Exercise the real AIR import path as well as the heap guard. Scalar
+    // aliases use an address argument and must never become bound readers.
+    private enum Source { RELOCATED, RAW, POINTER }
+
+    private static MethodHandle emitRead(DataHeap.GlobalReads globals,String name,long p,int mode,
+                                         boolean floating,Source source,boolean expect) throws Throwable {
+        boolean direct=source!=Source.POINTER;
+        var type=floating?AirWordClass.Type.F64:AirWordClass.Type.I64;
+        var arg=direct?AirWordClass.Op.IMM:AirWordClass.Op.ARG;
+        var load=floating?AirWordClass.Op.FLOAD:AirWordClass.Op.LOAD;
+        var code=List.of(new AirWordClass.Value(arg,0,0,direct?p:0),new AirWordClass.Value(load,0,0,mode));
+        var block=new AirWordClass.Block(code,AirWordClass.Exit.RET,1,0,0);
+        var inputs=new ArrayList<>(List.of(new AirWordClass.Function(name,1,0,List.of(block),List.of(),
+            type,List.of(AirWordClass.Type.I64),List.of())));
+        var slots=new ArrayList<Integer>();
+        var handles=new ArrayList<MethodHandle>();
+        var relocations=source==Source.RELOCATED?java.util.Set.of(code.getFirst()):java.util.Set.<AirWordClass.Value>of();
+        PromptHost.linkGlobalReads(globals,relocations,inputs,slots,handles);
+        if(slots.size()!=(expect?1:0)) throw new AssertionError("Unexpected reader for "+name);
+        var emitted=LoopHost.emit("TestRead",inputs,slots,handles,true);
+        return MethodHandles.lookup().findStatic(emitted.type(),name,
+            MethodType.methodType(floating?double.class:long.class,long.class));
+    }
+
+    private static void linkedGlobals() throws Throwable {
+        try(var heap=DataHeap.shared(1<<20); var scope=heap.enter(heap.registerHeap());
+            var arena=java.lang.foreign.Arena.ofShared(); var globals=heap.new GlobalReads()) {
+            long base=DataHeap.calloc(17,0);
+            globals.declare(base,17);
+            for(int mode:new int[]{1,2,4,8,0x11,0x12,0x14}) {
+                long p=base+17-(mode&15);
+                var read=emitRead(globals,"Sample"+mode,p,mode,false,Source.RELOCATED,true);
+                for(long value:new long[]{-123,0,51}) {
+                    heap.store(p,value,mode&15);
+                    if((long)read.invokeExact(0L)!=heap.load(p,mode)) throw new AssertionError("Wrong linked width");
+                }
+            }
+            var real=emitRead(globals,"Amplitude",base+9,8,true,Source.RELOCATED,true);
+            LiveDataMemory.storeF64(base+9,-3.25);
+            if((double)real.invokeExact(0L)!=-3.25) throw new AssertionError("Linked F64");
+            reject(emitRead(globals,"Truncated",base+10,8,false,Source.RELOCATED,false),0L);
+            emitRead(globals,"RawBits",base,8,false,Source.RAW,false);
+            var indirect=emitRead(globals,"Pointer",base,8,false,Source.POINTER,false);
+            if((long)indirect.invokeExact(base+9)!=Double.doubleToRawLongBits(-3.25))
+                throw new AssertionError("Pointer no longer follows its argument");
+            globals.declare(base+8,9);
+            emitRead(globals,"Ambiguous",base+9,8,false,Source.RELOCATED,false);
+
+            var app=new DataHeap.GuestBlocks();
+            var other=new DataHeap.GuestBlocks();
+            try(var domain=app.enter(0)) {
+                long p=app.allocate(8,0);
+                globals.declare(p,8);
+                var value=emitRead(globals,"Counter",p,8,false,Source.RELOCATED,true);
+                heap.store(p,123,8);
+                try(var nested=other.enter(0)) {reject(value,0L);}
+                if((long)value.invokeExact(0L)!=123) throw new AssertionError("Lost owner");
+                app.release(p);
+                reject(value,0L);
+            }
+            var bytes=arena.allocate(16,8);
+            DataHeap.free(base);
+            reject(real,0L);
+            long addr=bytes.address();
+            globals.declare(addr,16);
+            int[] reads={0};
+            var lease=heap.publishReadOnly(addr,16,(p,mode)->++reads[0]);
+            var tick=emitRead(globals,"Event",addr,8,false,Source.RELOCATED,true);
+            if((long)tick.invokeExact(0L)!=1 || (long)tick.invokeExact(0L)!=2)
+                throw new AssertionError("Cached mutable value");
+            try(var peer=new DataHeap(8192); var nested=peer.enter(peer.registerHeap())) {
+                try {
+                    long ignored=(long)tick.invokeExact(0L);
+                    throw new AssertionError("Foreign global binding");
+                } catch(IllegalStateException expected) {}
+            }
+            try(var overlap=heap.publishScalars(bytes)) {
+                heap.store(addr,77,8);
+                if((long)tick.invokeExact(0L)!=77 || reads[0]!=2) throw new AssertionError("Wrong mapping precedence");
+                emitRead(globals,"Overlap",addr,8,false,Source.RELOCATED,false);
+            }
+            if((long)tick.invokeExact(0L)!=3) throw new AssertionError("Reader not restored");
+            var stale=emitRead(globals,"Sample",addr,8,false,Source.RELOCATED,true);
+            lease.close();
+            reject(stale,0L);
+            try(var next=heap.publishReadOnly(addr,16,(p,mode)->88)) {
+                if((long)stale.invokeExact(0L)!=88 || reads[0]!=3) throw new AssertionError("Stale callback");
+                globals.close();
+                try {
+                    long ignored=(long)stale.invokeExact(0L);
+                    throw new AssertionError("Closed session");
+                } catch(IllegalStateException expected) {}
+            }
+        }
+    }
+
     private static void guestMemory() {
         try (var heap = DataHeap.shared(1 << 20);
              var scope = heap.enter(heap.registerHeap())) {
@@ -147,10 +301,60 @@ public final class StorageExportOracle {
         }
     }
 
+    private static void matrixBorrows() throws Throwable {
+        // Exercise the real argument filter without handing an unchecked
+        // native method a pointer when testing invalid inputs.
+        var id=HcrtMatrix.checked("Mat4x4IdentEqu",MethodHandles.identity(long.class));
+        try(var heap=DataHeap.shared(1<<20)) {
+            long task=heap.registerHeap();
+            try(var scope=heap.enter(task)) {
+                var app=new DataHeap.GuestBlocks();
+                var peer=new DataHeap.GuestBlocks();
+                try(var owner=app.enter(0)) {
+                    long p=app.allocate(129,0);
+                    if((long)id.invokeExact(p+1)!=p+1) throw new AssertionError("Interior matrix");
+                    reject(id,p+2);
+                    try(var other=peer.enter(0)) {reject(id,p);}
+                    if(!app.release(p)) throw new AssertionError("Lost owner");
+                    reject(id,p);
+                }
+                long frame=DataHeap.enterFrame(128);
+                long raw=air.runtime.NativeMemory.allocateFrame(128,0);
+                long nativeFrame=(raw+15)&~15L;
+                try {
+                    if((long)id.invokeExact(frame)!=frame || (long)id.invokeExact(nativeFrame)!=nativeFrame)
+                        throw new AssertionError("Frame matrix");
+                    reject(id,frame+1);
+                    reject(id,nativeFrame+1);
+                    var error=new java.util.concurrent.atomic.AtomicReference<Throwable>();
+                    Thread.ofVirtual().start(()->{
+                        try(var other=heap.enter(task)) {reject(id,frame); reject(id,nativeFrame);}
+                        catch(Throwable e) {error.set(e);}
+                    }).join();
+                    if(error.get()!=null) throw error.get();
+                    HcrtMatrix.set(frame,0x55,128);
+                    HcrtMatrix.copy(nativeFrame,frame,128);
+                    HcrtMatrix.set(frame,0,128);
+                    HcrtMatrix.copy(frame,nativeFrame,128);
+                    if(heap.load(frame+120,8)!=0x5555555555555555L) throw new AssertionError("Matrix copy");
+                } finally {
+                    air.runtime.NativeMemory.freeFrame(raw);
+                    DataHeap.leaveFrame(frame);
+                }
+                reject(id,frame);
+                reject(id,nativeFrame);
+            }
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
+        matrixBorrows();
+        linkedGlobals();
         var loader = StorageExportOracle.class.getClassLoader();
         var methods = new HashMap<String, MethodHandle>();
-        for (var entry : KernelExports.desktop(loader, Class.forName("HcrtGamePrimitives")))
+        var targets=KernelExports.desktop(loader, Class.forName("HcrtGamePrimitives"));
+        guardedVectors(targets);
+        for (var entry : targets)
             methods.put(entry.signature().name(), entry.handle());
         vectors(methods.get("D3Sub"));
         guestMemory();

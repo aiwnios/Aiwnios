@@ -3,13 +3,17 @@
 import argparse
 import os
 from pathlib import Path
+import sys
 import re
 import shutil
 import subprocess
 import tempfile
 
-from doldoc_start import WELCOME_HASH
-from probe import ROOT, bootstrap
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm import NATIVE
+from tools.jvm.doldoc_start import WELCOME_HASH
+from tools.jvm.bootstrap import ROOT, bootstrap
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = ROOT / "Doc/CompilerOverview.DD"
@@ -44,7 +48,7 @@ def native_reference(binary, work):
         (work / folder).symlink_to(ROOT / folder)
     bootstrap(binary, work, env)
     script = work / "LocalDolDocNative.HC"
-    source = (HERE / "DolDocWelcomeNative.HC").read_bytes()
+    source = (NATIVE / "DolDocWelcomeNative.HC").read_bytes()
     source = source.replace(b"Start.DD", FIXTURE.name.encode("ascii"))
     script.write_bytes(WELCOME_HASH.read_bytes() + source.replace(b"DocDel(welcome_doc);", RENDER))
     run = subprocess.run([binary, "-F", "-dc", script.name], cwd=work, env=env,

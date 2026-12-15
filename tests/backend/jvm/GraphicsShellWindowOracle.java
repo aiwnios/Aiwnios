@@ -10,6 +10,7 @@ import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
@@ -45,12 +46,12 @@ public final class GraphicsShellWindowOracle {
     }
 
     private static boolean contains(BufferedImage image,long... expected) {
-        return containsFrom(image,28,expected);
+        return containsFrom(image,1,expected);
     }
 
     private static boolean containsFrom(BufferedImage image,int left,long... expected) {
         if(image.getWidth()!=640||image.getHeight()!=480) return false;
-        for(int y=4;y<=26;y++) for(int x=left;x+expected.length<=79;x++) {
+        for(int y=2;y<=58;y++) for(int x=left;x+expected.length<=79;x++) {
             boolean matches=true;
             for(int i=0;i<expected.length;i++) if(glyph(image,x+i,y)!=expected[i]) {
                 matches=false;
@@ -61,12 +62,24 @@ public final class GraphicsShellWindowOracle {
         return false;
     }
 
+    private static int firstPromptRow(BufferedImage image) {
+        for(int row=0; row<image.getHeight()/8; row++)
+            if(glyph(image,4,row)==PROMPT || glyph(image,28,row)==PROMPT) return row;
+        return -1;
+    }
+
     private static boolean welcomeVisible(BufferedImage image) {
         if(image.getWidth()!=640||image.getHeight()!=480) return false;
         int glyphPixels=0;
-        for(int y=8;y<28;y++) for(int x=180;x<460;x++)
-            if(image.getRGB(x,y)!=image.getRGB(0,y)) glyphPixels++;
-        return glyphPixels>40;
+        int top=firstPromptRow(image)*8;
+        for(int y=16;y<top;y++) for(int x=180;x<400;x++)
+            if((image.getRGB(x,y)&0xffffff)==0x0000aa) glyphPixels++;
+        // The title alone still shows when the prompt obscures Start.DD.
+        // Look for red link ink above it inside the shell's horizontal span.
+        if(glyphPixels<=40) return false;
+        for(int y=16;y<top;y++) for(int x=8;x<400;x++)
+            if((image.getRGB(x,y)&0xffffff)==0xaa0000) return true;
+        return false;
     }
 
     private static BufferedImage paint(JFrame frame) throws Exception {
@@ -100,11 +113,11 @@ public final class GraphicsShellWindowOracle {
 
     private record Red(int count,long signature) {}
 
-    private static Red red(BufferedImage image) {
+    private static Red red(BufferedImage image,int top) {
         if(image.getWidth()!=640 || image.getHeight()!=480) return new Red(0,0);
         long signature=0xcbf29ce484222325L;
         int count=0;
-        for(int y=4*8;y<27*8;y++) for(int x=28*8;x<79*8;x++) {
+        for(int y=top*8;y<59*8;y++) for(int x=8;x<79*8;x++) {
             int color=image.getRGB(x,y);
             int r=color>>>16&255,g=color>>>8&255,b=color&255;
             if(r>100 && r>g*2 && r>b*2) {count++; signature=(signature^(y*640L+x))*0x100000001b3L;}
@@ -308,6 +321,68 @@ public final class GraphicsShellWindowOracle {
         if(screenshot!=null) ImageIO.write(finalFrame,"png",Path.of(screenshot).toFile());
     }
 
+    private record Road(int colors,long signature) {}
+
+    private static Road roadScene(BufferedImage image) {
+        if(image.getWidth()!=640 || image.getHeight()!=480) return new Road(0,0);
+        var colors=new HashSet<Integer>();
+        long signature=0xcbf29ce484222325L;
+        // Exclude the menu/status border and the clock text; the track and the
+        // moving cars/ bushes cover the interior.
+        for(int y=48;y<440;y+=2) for(int x=24;x<616;x+=2) {
+            int color=image.getRGB(x,y)&0xffffff;
+            colors.add(color);
+            signature=(signature^color)*0x100000001b3L;
+        }
+        return new Road(colors.size(),signature);
+    }
+
+    private static void playVaroom(JFrame frame,AtomicReference<Throwable> failure,
+                                   Robot keyboard,BufferedImage first,PrintStream output,String screenshot)
+            throws Exception {
+        int initialColors=roadScene(first).colors();
+        type(keyboard,"21*2+9;");
+        await(frame,failure,img->contains(img,EQ,FIVE,ONE),"Varoom probe: shell did not evaluate 51");
+        output.println("varoom-debug shell command works");
+        type(keyboard,"#include \"T:/Demo/Games/Varoom.HC\";");
+        output.println("varoom-debug include sent");
+        BufferedImage frameA;
+        try {
+            frameA=await(frame,failure,img->roadScene(img).colors()>initialColors+6,
+                "The original Varoom DrawIt never drew its track",
+                Integer.getInteger("hcrt.varoomStartTimeout",90));
+        } catch(AssertionError failed) {
+            var last=paint(frame);
+            output.printf("varoom-debug initial-colors=%d last-colors=%d last-signature=%016x%n",
+                initialColors,roadScene(last).colors(),roadScene(last).signature());
+            if(screenshot!=null) ImageIO.write(last,"png",Path.of(screenshot+".failed.png").toFile());
+            throw failed;
+        }
+        Road a=roadScene(frameA);
+        var frameB=await(frame,failure,img->roadScene(img).colors()>initialColors+6
+                && roadScene(img).signature()!=a.signature(),
+            "Original Varoom never drew a second distinct frame");
+        Road b=roadScene(frameB);
+        if(screenshot!=null) {
+            ImageIO.write(frameA,"png",Path.of(screenshot+"-frame-a.png").toFile());
+            ImageIO.write(frameB,"png",Path.of(screenshot+"-frame-b.png").toFile());
+        }
+        output.printf("stock-varoom colors %d -> %d, frames %016x -> %016x%n",
+            a.colors(),b.colors(),a.signature(),b.signature());
+        // Accelerate, steer, then let the menu Exit restore the shell.
+        press(keyboard,KeyEvent.VK_UP,KeyEvent.VK_UP);
+        Thread.sleep(300);
+        press(keyboard,KeyEvent.VK_RIGHT);
+        Thread.sleep(300);
+        press(keyboard,KeyEvent.VK_ESCAPE);
+        await(frame,failure,img->roadScene(img).colors()<=initialColors+1 && contains(img,PROMPT),
+            "Physical Escape did not return from Varoom to the original prompt",45);
+        type(keyboard,"21*2+9;");
+        var finalFrame=await(frame,failure,img->contains(img,EQ,FIVE,ONE),
+            "Physical post-Varoom command did not visibly return 51");
+        if(screenshot!=null) ImageIO.write(finalFrame,"png",Path.of(screenshot).toFile());
+    }
+
     private static void restartTalons(JFrame frame,AtomicReference<Throwable> failure,
                                       Robot keyboard,BufferedImage first,PrintStream output,boolean save)
             throws Exception {
@@ -362,12 +437,13 @@ public final class GraphicsShellWindowOracle {
             if(shift) keyboard.keyRelease(KeyEvent.VK_SHIFT);
         }
         press(keyboard,KeyEvent.VK_SEMICOLON,KeyEvent.VK_ENTER);
-        Red prior=red(first);
-        var ballA=await(frame,failure,img->red(img).count()>prior.count()+160,"No red balls from stock HolyC DrawIt");
-        Red a=red(ballA);
-        var ballB=await(frame,failure,img->red(img).count()>prior.count()+160 && red(img).signature()!=a.signature(),
+        int top=firstPromptRow(first);
+        Red prior=red(first,top);
+        var ballA=await(frame,failure,img->red(img,top).count()>prior.count()+160,"No red balls from stock HolyC DrawIt");
+        Red a=red(ballA,top);
+        var ballB=await(frame,failure,img->red(img,top).count()>prior.count()+160 && red(img,top).signature()!=a.signature(),
             "The presented stock balls never moved");
-        Red b=red(ballB);
+        Red b=red(ballB,top);
         output.printf("stock-collision presented red pixels %d -> %d, masks %016x -> %016x%n",
             a.count(),b.count(),a.signature(),b.signature());
         if(screenshot!=null) {
@@ -375,7 +451,7 @@ public final class GraphicsShellWindowOracle {
             ImageIO.write(ballB,"png",Path.of(screenshot+"-frame-b.png").toFile());
         }
         press(keyboard,KeyEvent.VK_ESCAPE);
-        await(frame,failure,img->red(img).count()<=prior.count()+30 && contains(img,PROMPT),
+        await(frame,failure,img->red(img,top).count()<=prior.count()+30 && contains(img,PROMPT),
             "Physical Escape did not return to the unobstructed original prompt");
         press(keyboard,KeyEvent.VK_2,KeyEvent.VK_1);
         keyboard.keyPress(KeyEvent.VK_SHIFT);
@@ -424,6 +500,7 @@ public final class GraphicsShellWindowOracle {
     public static void main(String[] args) throws Exception {
         boolean collision=args.length>0 && args[0].equals("--collision");
         boolean talons=args.length>0 && args[0].equals("--talons");
+        boolean varoom=args.length>0 && args[0].equals("--varoom");
         boolean clock=args.length>0 && args[0].equals("--talons-clock");
         boolean save=args.length>0 && args[0].equals("--talons-save");
         boolean restore=args.length>0 && args[0].equals("--talons-restore");
@@ -434,7 +511,9 @@ public final class GraphicsShellWindowOracle {
         boolean tic=args.length>0 && args[0].equals("--tictactoe");
         boolean herd=args.length>0 && args[0].equals("--rawhide");
         boolean links=args.length>0 && args[0].equals("--desktop-links");
-        boolean combined=links || herd || tic || checkBreak || clock || grPrint || audio || collision || talons || restart || restore || args.length>0 && args[0].equals("--combined");
+        boolean jobs=args.length>0 && args[0].equals("--job-queue");
+        boolean ap=jobs && Integer.getInteger("aiwnios.mpCnt",1)>1;
+        boolean combined=jobs || links || herd || tic || checkBreak || clock || grPrint || audio || collision || talons || varoom || restart || restore || args.length>0 && args[0].equals("--combined");
         String screenshot=args.length>(combined?1:0)?args[combined?1:0]:null;
         System.setProperty("hcrt.graphicsShellVerify","true");
         var failure=new AtomicReference<Throwable>();
@@ -443,7 +522,7 @@ public final class GraphicsShellWindowOracle {
         var app=Thread.ofPlatform().daemon().start(()->{
             try(var capture=new PrintStream(captured)) {
                 System.setOut(capture);
-                HcrtImageMain.main(new String[]{combined?"--guest-desktop-complete":"--guest-desktop-shell"});
+                HcrtImageMain.main(combined ? new String[0] : new String[]{"--guest-desktop-shell"});
             } catch(Throwable t) {failure.set(t);}
             finally {System.setOut(output); output.print(captured);}
         });
@@ -460,8 +539,10 @@ public final class GraphicsShellWindowOracle {
         JFrame frame=window.get();
         if(frame==null) throw new AssertionError("Verified shell window did not appear",failure.get());
         try {
+            // The window appears before the full guest desktop and AC index
+            // are ready. Keep command and game timeouts independent of boot.
             var first=await(frame,failure,img->contains(img,PROMPT) && (!combined || welcomeVisible(img)),
-                "Original CmdLinePmt glyph not drawn in the guest framebuffer");
+                "Missing CmdLinePmt glyph or obscured welcome links in the guest framebuffer",30);
             if(contains(first,EQ,EIGHT,FIVE)) throw new AssertionError("Fixture answer already visible");
             var bounds=new AtomicReference<Rectangle>();
             SwingUtilities.invokeAndWait(()->{
@@ -472,16 +553,47 @@ public final class GraphicsShellWindowOracle {
             var area=bounds.get();
             Robot keyboard=new Robot();
             keyboard.setAutoDelay(75);
+            if(combined && args[0].equals("--combined")) {
+                keyboard.mouseMove(area.x+3,area.y+3);
+                var menu=await(frame,failure,img->{
+                    int blue=0,yellow=0;
+                    for(int y=0;y<40;y++) for(int x=0;x<55;x++) {
+                        int color=img.getRGB(x,y)&0xffffff;
+                        if(color==0x0000aa) blue++;
+                        if(color==0xffff55) yellow++;
+                    }
+                    return blue>180 && yellow>20;
+                },"Guest File menu did not open on hover");
+                if(screenshot!=null) ImageIO.write(menu,"png",Path.of(screenshot+"-menu.png").toFile());
+            }
             keyboard.mouseMove(area.x+250,area.y+45);
             keyboard.mousePress(InputEvent.BUTTON1_DOWN_MASK);
             keyboard.mouseRelease(InputEvent.BUTTON1_DOWN_MASK);
-            if(links) {
+            if(jobs) {
+                keyboard.setAutoDelay(24);
+                type(keyboard,"#include \"T:/JobsCPU0.HC\";");
+                await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),"JobQue did not return 85");
+                if(ap) {
+                    type(keyboard,"#include \"T:/JobsCPU1.HC\";");
+                    await(frame,failure,img->contains(img,EQ,EIGHT,EIGHT),"AP Spawn and JobQue did not return 88");
+                    type(keyboard,"JobResGet(ap_prior);");
+                    type(keyboard,"JobResGet(ap_auto);");
+                }
+                type(keyboard,"JobResGet(job_prior);");
+                type(keyboard,"JobQue(&JobWrong,NULL,0);");
+                type(keyboard,"JobQue(&JobWork,NULL,mp_cnt);");
+                type(keyboard,"JobQue(&JobWork,1,0);");
+                type(keyboard,"JobRecover;");
+                type(keyboard,"JobBatch;");
+                await(frame,failure,img->contains(img,EQ,FIVE,ONE),"JobQue did not recover and return 51");
+            } else if(links) {
                 keyboard.setAutoDelay(24);
                 type(keyboard,"#include \"T:/DesktopLinks.HC\";");
                 await(frame,failure,img->contains(img,EQ,EIGHT,FIVE),"Desktop links did not return 85");
                 type(keyboard,"IsPixCovered0(Fs,-1,0);");
                 type(keyboard,"WinScrollNull(Fs,NULL);");
                 type(keyboard,"CDoc *owned=DocNew;");
+                type(keyboard,"DocClear(owned,FALSE);");
                 type(keyboard,"owned->head.next=NULL;");
                 type(keyboard,"DocDel(owned);");
                 type(keyboard,"owned->head.next=owned;");
@@ -500,6 +612,7 @@ public final class GraphicsShellWindowOracle {
             else if(restore) restoreTalonsScore(frame,failure,keyboard);
             else if(restart) restartTalons(frame,failure,keyboard,first,output,save);
             else if(talons) playTalons(frame,failure,keyboard,first,output,screenshot);
+            else if(varoom) playVaroom(frame,failure,keyboard,first,output,screenshot);
             else {
                 press(keyboard,KeyEvent.VK_9,KeyEvent.VK_5,KeyEvent.VK_MINUS,KeyEvent.VK_1,KeyEvent.VK_0,
                     KeyEvent.VK_9,KeyEvent.VK_BACK_SPACE,KeyEvent.VK_SEMICOLON);
@@ -522,6 +635,7 @@ public final class GraphicsShellWindowOracle {
                 if(screenshot!=null) ImageIO.write(image,"png",Path.of(screenshot).toFile());
             }
         } catch(Throwable failureOnScreen) {
+            output.print(captured.toString(StandardCharsets.UTF_8));
             if(screenshot!=null) {
                 try {ImageIO.write(paint(frame),"png",Path.of(screenshot+".failed.png").toFile());}
                 catch(Exception screenshotFailure) {failureOnScreen.addSuppressed(screenshotFailure);}
@@ -536,14 +650,35 @@ public final class GraphicsShellWindowOracle {
         String proof=captured.toString(StandardCharsets.UTF_8).lines().filter(s->s.startsWith(prefix))
             .findFirst().orElseThrow(()->new AssertionError("Guest DolDoc not verified"));
         String transcript=new String(Base64.getDecoder().decode(proof.substring(prefix.length())),StandardCharsets.UTF_8);
-        if(links) {
+        if(combined) {
+            String welcome="\n\nPublic Domain Operating System\n\nHelp & Index, Quick Start: Cmd line, Aiwnios Help Guide\n\n";
+            // Stock games may call DocClear. Only the plain startup test keeps the original document.
+            if(args[0].equals("--combined")) {
+                if(!transcript.startsWith(welcome+"T:/>"))
+                    throw new AssertionError("Welcome and prompt do not share the same DolDoc: "+transcript);
+                transcript=transcript.substring(welcome.length()).replaceAll("(?m)^T:/>",">");
+            }
+        }
+        if(jobs) {
+            output.println("QUEUE_TRACE\n"+transcript+"END_QUEUE_TRACE");
+            if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
+               (ap && !transcript.contains("=88\n")) ||
+               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=(ap?7:5) ||
+               transcript.lines().filter(line->line.startsWith("Compiler: Unknown or expired JobQue request")).count()!=(ap?3:1) ||
+               !transcript.contains("Compiler: Wrong HolyC callback signature") ||
+               !transcript.contains("Compiler: JobQue requires an active guest CPU") ||
+               !transcript.contains("Compiler: Expected a live application payload") ||
+               !transcript.contains("Compiler: Guest job callback failed"))
+                throw new AssertionError("Unexpected job queue result: "+transcript);
+        } else if(links) {
             output.println("DESKTOP_TRACE\n"+transcript+"END_DESKTOP_TRACE");
             if(!transcript.contains("=85\n") || !transcript.contains("=51\n") ||
-               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=4 ||
+               transcript.lines().filter(line->line.startsWith("Compiler:")).count()!=5 ||
+               !transcript.contains("Compiler: Application record cannot enter native host code") ||
                !transcript.contains("Compiler: Desktop PIXEL:") ||
                !transcript.contains("Compiler: Desktop SCROLL:") ||
-               !transcript.contains("Compiler: Desktop: only linked empty documents") ||
-               !transcript.contains("Compiler: Desktop DOC_DESTROY:"))
+               !transcript.contains("Compiler: Bounded guest: Address outside guest region") ||
+               !transcript.contains("Compiler: Bounded guest: Unknown guest record"))
                 throw new AssertionError("Unexpected desktop link recovery: "+transcript);
         }
         else if(tic || checkBreak) {
@@ -582,10 +717,12 @@ public final class GraphicsShellWindowOracle {
                 +">1 \\+ ;\\nCompiler: HolyC parser rejected source\\n"
                 +">99-27;\\n[0-9.]+s ans=0x00000048=72\\n>\\n"))
             throw new AssertionError("Unexpected contents in the live guest DolDoc: "+transcript);
-        if(combined && !captured.toString(StandardCharsets.UTF_8).contains("boot-doldoc-open 17 3 3F68CE431B80E93B"))
+        if(combined && !captured.toString(StandardCharsets.UTF_8).contains("boot-guest-startup 18 3 1 2 78 58"))
             throw new AssertionError("Original formatted document was not verified in the shell process");
         if(combined) output.println("guest-desktop-complete welcome pixels and shell answer in the same framebuffer");
-        if(links) output.println("Desktop AIR links verified, rejected invalid arguments, prompt returned 51");
+        if(ap) output.println("AP Spawn and 32 remote JobQue round trips returned 88; 4200 auto-free jobs and stale handles verified");
+        if(jobs) output.println("Stock JobQue on Adam returned 85; FIFO, scan, auto-free, fault and recovery returned 51");
+        else if(links) output.println("Desktop AIR links verified, rejected invalid arguments, prompt returned 51");
         else if(herd) output.println("Stock RawHide OK dialog, moving cattle, physical Escape returned to prompt; answer 51");
         else if(tic) output.println("Stock TicTacToe committed X and O via mouse; Ctrl+Alt+C returned to prompt; answer 51");
         else if(checkBreak) output.println("Focused Ctrl+Alt+C caught once in guest; answer 51");

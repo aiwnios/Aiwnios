@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 
-from probe import ROOT
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm import ROOT
 
 
 HERE = Path(__file__).resolve().parent
@@ -38,7 +40,7 @@ def original_prefix():
         cut("KHashB.HC", b"CHashTable *HashTableNew(", b"\nU0 HashDel("),
         prefix,
         b"  return task;\n}\n",
-        (HERE / "TaskPrefixChecks.HC").read_bytes(),
+        (ROOT / "runtime/jvm/boot/TaskPrefixChecks.HC").read_bytes(),
     ])
 
 

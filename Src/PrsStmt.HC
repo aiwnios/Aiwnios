@@ -460,6 +460,11 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
            !(tmpg->flags&(GVF_FUN|GVF_ARRAY)) && RT_I64<=scalar<=RT_U64) {
           kind=JVM_GLOBAL_ZERO;
           if(cc->token=='=') kind=JVM_GLOBAL_INITIALIZER;
+        } else if (!(tmpg->flags&GVF_FUN)) {
+          if (cc->token!='=') kind=JVM_GLOBAL_TYPED_ZERO;
+          else if (!(tmpg->flags&GVF_ARRAY) && !tmpc->ptr_stars_cnt &&
+                   (RT_I8<=scalar<=RT_U64 || scalar==RT_F64))
+            kind=JVM_GLOBAL_TYPED_INIT;
         }
         CL_JvmModuleGlobal(cc->htc.glbl_hash_table(U8 *),tmpg,kind,0);
       }

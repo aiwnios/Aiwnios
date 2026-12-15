@@ -151,7 +151,7 @@ After running the differential probe with `--output /tmp/holyc-classes`,
 package those classes with:
 
 ```sh
-python3 tests/backend/jvm/loop/package_cli.py --jdk "$JAVA_HOME" \
+python3 tools/jvm/package_cli.py --jdk "$JAVA_HOME" \
     --runtime /tmp/holyc-classes --output /tmp/AiwniosJvmCompiler.jar
 java -Xverify:all --illegal-native-access=deny -jar /tmp/AiwniosJvmCompiler.jar \
     --list examples/holyc-jvm/live/NumberTools.HC

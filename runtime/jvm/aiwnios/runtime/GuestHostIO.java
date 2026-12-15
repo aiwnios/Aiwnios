@@ -224,10 +224,8 @@ public final class GuestHostIO implements AutoCloseable {
     private static byte[] cString(Task task, long ptr) {
         var segment = task.heap.viewTail(ptr);
         if (segment != null) {
-            long length = Math.min(segment.byteSize(), CSTRING_LIMIT);
-            for (long i = 0; i < length; i++)
-                if (segment.get(ValueLayout.JAVA_BYTE, i)==0)
-                    return segment.asSlice(0, i).toArray(ValueLayout.JAVA_BYTE);
+            byte[] bytes = segment.cString(CSTRING_LIMIT, false);
+            if (bytes != null) return bytes;
         } else if (NativeMemory.frameBytesRemaining(ptr)>0) {
             return NativeMemory.readFrameCString(ptr,CSTRING_LIMIT);
         } else {

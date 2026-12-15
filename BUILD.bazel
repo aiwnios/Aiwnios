@@ -1,6 +1,6 @@
 load("@emsdk//emscripten_toolchain:wasm_rules.bzl", "wasm_cc_binary")
 load("@rules_cc//cc:defs.bzl", "cc_binary")
-load("//bazel:defs.bzl", "AIWN_WASM_LINKOPTS", "wasm_hcrt_emitter")
+load("//bazel:defs.bzl", "AIWN_WASM_LINKOPTS", "jvm_hcrt_emitter", "wasm_hcrt_emitter")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -156,6 +156,12 @@ wasm_hcrt_emitter(
     binary = ":aiwnios",
 )
 
+# Native host binary configured with AIWN_JVM_HCRT_PROBE=1 to emit JVM HCRT classes.
+jvm_hcrt_emitter(
+    name = "aiwnios_jvm_hcrt",
+    binary = ":aiwnios",
+)
+
 # Bootstrap WASM64 HCRT2.BIN.gz + HCRT2.DBG.Z natively and validate the bundle.
 genrule(
     name = "wasm_hcrt",
@@ -282,4 +288,20 @@ genrule(
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
     """,
     tools = [":aiwnios"],
+)
+
+# Standalone JVM image, export audit, and desktop runner (auto-detects JDK 24+).
+alias(
+    name = "aiwnios_jvm_jar",
+    actual = "//runtime/jvm:AiwniosGraphics_jar",
+)
+
+alias(
+    name = "aiwnios_jvm_audit",
+    actual = "//tests/backend/jvm:audit_exports",
+)
+
+alias(
+    name = "aiwnios_jvm_run",
+    actual = "//runtime/jvm:run_desktop",
 )

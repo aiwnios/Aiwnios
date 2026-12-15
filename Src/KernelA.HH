@@ -2286,6 +2286,9 @@ class CLexHashTableContext
 #define JVM_GLOBAL_CONSTANT     2
 #define JVM_GLOBAL_BAD_TYPE     3
 #define JVM_MODULE_TOP_LEVEL    4
+#define JVM_GLOBAL_TYPED_ZERO   5
+#define JVM_GLOBAL_TYPED_INIT   6
+#define JVM_GLOBAL_ELEMENT      16 //event = base + 16 * byte offset + byte width
 #define CCF_DONT_FREE_BUF	0x008
 #define CCF_NO_DEFINES		0x010
 #define CCF_IN_IF		0x020
@@ -4056,7 +4059,7 @@ import U8 *MemSetU16(U16 *,U16 ch,I64 sz);
 import U8 *MemSetU32(U32 *,U32 ch,I64 sz);
 import U8 *MemSetU64(U64 *,U64 ch,I64 sz);
 import U8 *MemSetI64(I64 *,I64 ch,I64 sz);
-import I64 StrLen(I64);
+import I64 StrLen(U8 *);
 import I64 StrCmp(U8*,U8*);
 import U8 *StrCpy(U8*,U8*);
 import I64 StrNCmp(U8 *a,U8 *b,I64 cnt) ;
@@ -4351,7 +4354,7 @@ extern U8 *MemSetU16(U16 *,U16 ch,I64 sz);
 extern U8 *MemSetU32(U32 *,U32 ch,I64 sz);
 extern U8 *MemSetU64(U64 *,U64 ch,I64 sz);
 extern U8 *MemSetI64(I64 *,I64 ch,I64 sz);
-extern I64 StrLen(I64);
+extern I64 StrLen(U8 *);
 extern I64 StrCmp(U8*,U8*);
 extern U64 ToUpper(U64 ch);
 extern U8 *FileRead(U8 *filename,I64 *_size=NULL,I64 *_attr=NULL);

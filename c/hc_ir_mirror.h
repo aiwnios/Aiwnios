@@ -48,8 +48,13 @@ typedef struct __attribute__((packed)) HcCHashClass {
   struct HcCHashClass *base_class, *fwd_class;
 } HcCHashClass;
 
-// Declaration prefix used to inspect fixed parameter types. Other HolyC
-// member fields are deliberately not borrowed by the C backend.
+typedef struct __attribute__((packed)) HcCArrayDim {
+  struct HcCArrayDim *next;
+  int64_t cnt, total_cnt;
+} HcCArrayDim;
+
+// Declaration prefix through the scalar default. Never serialize the
+// overlapping static_data_rip or the address of a pointer default.
 typedef struct __attribute__((packed)) HcCMemberLst {
   struct HcCMemberLst *next, *left, *right, *left_class_base, *right_class_base;
   uint8_t *str;
@@ -57,9 +62,22 @@ typedef struct __attribute__((packed)) HcCMemberLst {
   void *meta;
   uint32_t use_cnt;
   uint16_t flags;
+  int8_t reg;
+  uint8_t cir_local_id;
+  int64_t offset, size;
+  HcCArrayDim dim;
+  uint8_t *static_data;
+  int64_t dft_val;
+  HcCHashFun *fun_ptr;
 } HcCMemberLst;
 
+_Static_assert(offsetof(HcCMemberLst, fun_ptr) == 136, "HolyC CMemberLst.fun_ptr changed");
+
+_Static_assert(offsetof(HcCMemberLst, dft_val) == 128, "HolyC CMemberLst.dft_val changed");
+
 #define HC_MLF_FUN 8u
+#define HC_MLF_DOT_DOT_DOT 16u
+#define HC_F_DOT_DOT_DOT (1u << 14)
 
 _Static_assert(offsetof(HcCMemberLst, member_class) == 48,
                "HolyC CMemberLst.member_class changed");
@@ -78,7 +96,14 @@ typedef struct __attribute__((packed)) HcCHashFun {
 typedef struct __attribute__((packed)) {
   HcCHashSrcSym base;
   int64_t size, flags;
+  HcCHashClass *var_class;
+  HcCHashFun *fun_ptr;
+  HcCArrayDim dim;
 } HcCHashGlblVar;
+
+_Static_assert(offsetof(HcCHashGlblVar, dim) == 104, "HolyC CHashGlblVar.dim changed");
+#define HC_GVF_FUN     1u
+#define HC_GVF_ARRAY   32u
 
 #define HC_GVF_IMPORT  2u
 #define HC_GVF_EXTERN  4u

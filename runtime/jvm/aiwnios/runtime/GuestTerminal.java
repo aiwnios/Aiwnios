@@ -6,5 +6,6 @@ public interface GuestTerminal {
     long read(long message,long fallback,long flags) throws Throwable;
     void write(long string) throws Throwable;
     long unlock(long document) throws Throwable;
+    default boolean showDirectory() {return false;}
     default void registerStrings(GuestStrings strings) {}
 }

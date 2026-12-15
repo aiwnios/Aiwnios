@@ -1,4 +1,4 @@
-"""Shared POSIX host support for native, qemu-user and Wine guest tests."""
+"""Shared POSIX host support for native, qemu-user, Wine and JVM guest tests."""
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -39,17 +39,22 @@ def guest_command(args):
             else a for a in args]
 
 
-@contextmanager
 def guest(command, drive, log_path, *flags, video="dummy", debug=False):
+    debug_flags = [] if debug else ["-d"]
+    return guest_process([*command, *debug_flags, "-t", ".", *flags], drive, log_path, video)
+
+
+@contextmanager
+def guest_process(command, drive, log_path, video, **environment):
     """Run a guest and always reap its isolated process group on exit."""
     env = os.environ.copy()
     env.pop("WAYLAND_DISPLAY", None)
     if video == "dummy":
         env.pop("DISPLAY", None)
     env.update(SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy")
-    debug_flags = [] if debug else ["-d"]
+    env.update(environment)
     with log_path.open("wb") as log:
-        proc = sp.Popen([*command, *debug_flags, "-t", ".", *flags], cwd=drive,
+        proc = sp.Popen(command, cwd=drive,
                         env=env, stdout=log, stderr=sp.STDOUT, start_new_session=True)
         try:
             yield proc

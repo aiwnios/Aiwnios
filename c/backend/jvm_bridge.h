@@ -10,6 +10,9 @@ enum {
   JVM_GLOBAL_CONSTANT = 2,
   JVM_GLOBAL_BAD_TYPE = 3,
   JVM_MODULE_TOP_LEVEL = 4,
+  JVM_GLOBAL_TYPED_ZERO = 5,
+  JVM_GLOBAL_TYPED_INIT = 6,
+  JVM_GLOBAL_ELEMENT = 16, // event = base + 16 * byte offset + byte width
 };
 
 typedef int64_t (*AiwnJvmScopeFn)(void *table, int64_t op);

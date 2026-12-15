@@ -12,11 +12,12 @@ public final class PromptOracle {
         var answer=method(guest,"PromptAnswer",long.class,1);
         long taskBytes=(long)answer.invokeExact(0L), answerType=(long)answer.invokeExact(5L);
         long floatType=(long)answer.invokeExact(11L);
-        try(var data=new DataHeap(64L<<20); var scope=data.enter(data.registerHeap());
+        try(var data=DataHeap.shared(64L<<20); var scope=data.enter(data.registerHeap());
             var env=new GuestEnvironment(data,System.in,System.out,16)) {
             long task=DataHeap.calloc(taskBytes,0);
+            long cpu0=DataHeap.calloc(4096,0);
             env.io().mount('T',Path.of(".").toRealPath(),false);
-            try(var tls=TaskContext.enter(0xf0,task,0xf8,1);
+            try(var tls=TaskContext.enter(0xf0,task,0xf8,cpu0);
                 var io=env.enter(env.io().newTask(data,'T'))) {
                 if(args.length==1 && (args[0].equals("--session") || args[0].equals("--definitions") || args[0].equals("--capability"))) {
                     method(guest,"PromptTestQueue",void.class,0).invokeExact();

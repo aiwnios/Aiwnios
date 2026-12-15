@@ -12,12 +12,12 @@ Only the optional probe build contains the capture hook. Run it from this
 source tree with JDK 21 or later:
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios
 # Optional: run the very same emitted classes through two JDKs
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios \
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios \
     --jdk /usr/lib/jvm/java-21-openjdk --jdk /usr/lib/jvm/java-27-openjdk
 # Inspect a native x64 layout without rebuilding or invoking Java
-python3 tests/backend/jvm/probe.py --inventory /path/to/HCRT2.BIN
+python3 -m tools.jvm.bootstrap --inventory /path/to/HCRT2.BIN
 ```
 
 The driver copies the unmodified HolyC sources into a temporary boot root.
@@ -60,7 +60,7 @@ With a runtime providing AIR's managed-call registry and mutable
 `TaskContext`, test **12** ordered startup records instead:
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --managed \
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios --managed \
     --jdk /path/to/jdk-27 --air-runtime /path/to/air
 ```
 
@@ -79,10 +79,10 @@ With the Aiwnios Java `DataHeap` host, test through **14** ordered startup
 records:
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --heap \
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios --heap \
     --jdk /path/to/jdk-27
 # Build the classes and check the symbol/addend mapping without running them:
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --capture-heap
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios --capture-heap
 ```
 
 If the DataHeap development change is in a separate worktree, use
@@ -106,7 +106,7 @@ the native allocator by the DataHeap test.
 ## Optional: all consecutive date and charset table writes (JDK 22+)
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --heap --tables \
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios --heap --tables \
     --jdk /path/to/jdk-27
 ```
 
@@ -121,7 +121,7 @@ replace the compiled stores with host writes.
 ## Optional: static strings and bind Adam as the current task (JDK 22+)
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios --heap --tables --strings \
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios --heap --tables --strings \
     --jdk /path/to/jdk-27
 ```
 
@@ -174,7 +174,7 @@ invocations. This check does not execute HolyC TaskInit or extend the
 ## Ordered boot through the real TaskInit call
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios \
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios \
     --heap --tables --strings --task-init --jdk /path/to/jdk-27
 ```
 
@@ -203,7 +203,7 @@ inside the JVM, module-level indirect calls, or the real task scheduler.
 ## Spawn and schedule a second HolyC task after the ordered boot prefix
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/aiwnios \\
+python3 -m tools.jvm.bootstrap --run /path/to/aiwnios \\
     --heap --tables --strings --task-init --second-task \\
     --jdk /path/to/jdk-27
 ```
@@ -394,7 +394,7 @@ fonts, task and screen dimensions, virtual drive state, the power-table
 endpoints, and published system definitions.
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/offline/aiwnios \
+python3 -m tools.jvm.bootstrap --run /path/to/offline/aiwnios \
     --jdk /path/to/jdk \
     --heap --tables --strings --task-init --compiler-tables --compiler-init \
     --keyboard --mouse --kmain --bundle /path/to/AiwniosKMain.jar

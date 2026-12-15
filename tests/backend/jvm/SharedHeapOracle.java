@@ -3,6 +3,7 @@ package aiwnios.runtime;
 import java.lang.foreign.ValueLayout;
 import java.util.ArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 public final class SharedHeapOracle {
@@ -20,7 +21,7 @@ public final class SharedHeapOracle {
     private static void notLive(Runnable access) {
         try {
             access.run();
-            throw new AssertionError("Unexpected access to an expired or foreign frame");
+            throw new AssertionError("Unexpected access to an expired or foreign allocation or binding");
         } catch(IllegalArgumentException expected) {}
     }
 
@@ -146,6 +147,9 @@ public final class SharedHeapOracle {
                 same(first % 16, 0);
                 same(DataHeap.msize(first), 72);
                 var cell = heap.viewTail(first + 8).asSlice(0, 8);
+                var fixed = heap.viewRange(first + 8, 8);
+                if (!fixed.sameAllocation(cell) || fixed.byteSize() != 8 || fixed.address() != first + 8)
+                    throw new AssertionError("Wrong bounded interior view");
                 var neighbor = heap.viewBase(second);
                 same(neighbor.byteSize(), 24);
                 notLive(() -> heap.allocation(first));
@@ -168,6 +172,8 @@ public final class SharedHeapOracle {
                 same(heap.load(again + 8, 8), 0);
                 rejected(() -> cell.get(ValueLayout.JAVA_LONG, 0));
                 rejected(() -> cell.set(ValueLayout.JAVA_LONG, 0, 1));
+                rejected(() -> fixed.cString(8, true));
+                rejected(() -> fixed.set(ValueLayout.JAVA_BYTE, 0, (byte) 1));
                 rejected(() -> DataHeap.View.copy(neighbor, 0, cell, 0, 8));
                 rejected(() -> DataHeap.View.copy(cell, 0, neighbor, 0, 8));
                 same(heap.load(again + 8, 8), 0);
@@ -206,7 +212,274 @@ public final class SharedHeapOracle {
         }
     }
 
+    private static void privateAccess(DataHeap heap, long handle) throws Exception {
+        var ready = new CountDownLatch(1);
+        var go = new CountDownLatch(1);
+        var done = new CountDownLatch(1);
+        var failure = new AtomicReference<Throwable>();
+        var worker = Thread.ofVirtual().start(() -> {
+            try (var scope = heap.enter(handle)) {
+                long p = DataHeap.enterFrame(17);
+                ready.countDown();
+                go.await();
+                try {
+                    if (!heap.isFrame(p) || !heap.containsRange(p + 9, 8) || heap.containsRange(p + 10, 8))
+                        throw new AssertionError("Invalid private frame extent");
+                    same(heap.allocation(p).byteSize(), 17);
+                    for (int width : new int[]{1, 2, 4, 8}) {
+                        long last = p + 17 - width; // Deliberately unaligned.
+                        heap.store(last, -1, width);
+                        same(heap.load(last, width), -1L >>> (64 - width * 8));
+                        if (width != 8) same(heap.load(last, width | 16), -1);
+                        if (width == 1) continue; // One-past-end needs a shared lookup.
+                        try {
+                            heap.load(last + 1, width);
+                            throw new AssertionError("Frame load exceeded declared extent");
+                        } catch (IndexOutOfBoundsException expected) {}
+                        try {
+                            heap.store(last + 1, 1, width);
+                            throw new AssertionError("Frame store exceeded declared extent");
+                        } catch (IndexOutOfBoundsException expected) {}
+                    }
+                } finally {
+                    done.countDown();
+                    DataHeap.leaveFrame(p);
+                }
+            } catch (Throwable t) {
+                failure.set(t);
+                ready.countDown();
+                done.countDown();
+            }
+        });
+        ready.await();
+        boolean independent;
+        try (var other = heap.enter(handle)) {
+            long q = DataHeap.enterFrame(8);
+            synchronized (heap) {
+                go.countDown();
+                independent = done.await(5, TimeUnit.SECONDS);
+            }
+            DataHeap.leaveFrame(q);
+        }
+        worker.join();
+        if (failure.get() != null) throw new AssertionError(failure.get());
+        if (!independent) throw new AssertionError("Private frame access waited for the shared heap monitor");
+    }
+
+    private static void unreadable(DataHeap heap, long p, int width) {
+        try {
+            heap.load(p, width);
+            throw new AssertionError("Unexpected scalar read of " + width + " byte(s) at " + p);
+        } catch (IndexOutOfBoundsException expected) {}
+    }
+
+    // Independent unsigned predecessor model of the old allocation index.
+    private static void probe(DataHeap heap, java.util.TreeMap<Long, Integer> live, long address, int width) {
+        var entry = live.floorEntry(address);
+        boolean fits = entry != null && entry.getValue() >= width &&
+                Long.compareUnsigned(address - entry.getKey(), entry.getValue() - width) <= 0;
+        if (heap.containsRange(address, width) != fits)
+            throw new AssertionError("Wrong allocation extent at " + address);
+        if (fits) same(heap.load(address, width), 0);
+        else unreadable(heap, address, width);
+    }
+
+    private static void scalarIndex(boolean shared) throws Exception {
+        var live = new java.util.TreeMap<Long, Integer>(Long::compareUnsigned);
+        var random = new java.util.Random(0x51ab);
+        try (var heap = shared ? DataHeap.shared(32 << 20) : new DataHeap(32 << 20);
+             var scope = heap.enter(heap.registerHeap())) {
+            long child = heap.registerHeap();
+            int[] sizes = {1, 8, 9, 17, 72, 73, 176, 449, 968, 969, 4095, 4097, 16387};
+            long[] addresses = new long[512];
+            for (int i = 0; i < addresses.length; i++) {
+                int bytes = sizes[random.nextInt(sizes.length)];
+                long p = i % 3 == 0 ? DataHeap.malloc(bytes, child) : DataHeap.guestAlloc(bytes, child);
+                if (p == 0 || live.put(p, bytes) != null) throw new AssertionError("Invalid allocation");
+                addresses[i] = p;
+            }
+            long empty = DataHeap.enterFrame(0), frame = DataHeap.enterFrame(8201);
+            long top = DataHeap.enterFrame(17);
+            live.put(empty, 0);
+            live.put(frame, 8201);
+            live.put(top, 17);
+            long previousEnd = 0;
+            for (var entry : live.entrySet()) {
+                long p = entry.getKey(), end = p + entry.getValue();
+                if (Long.compareUnsigned(p, previousEnd + 64) < 0)
+                    throw new AssertionError("Payload has no independent 64-byte prefix");
+                previousEnd = end;
+                for (long edge = (p | 4095L) + 1; edge <= end; edge += 4096) {
+                    probe(heap, live, edge - 1, 2);
+                    probe(heap, live, edge, 1);
+                }
+                probe(heap, live, p, 1);
+                probe(heap, live, p - 1, 1);
+                probe(heap, live, end, 1);
+            }
+            for (int i = 0; i < 8192; i++) {
+                long p = addresses[random.nextInt(addresses.length)];
+                int width = 1 << random.nextInt(4);
+                probe(heap, live, p + random.nextInt(live.get(p) + 8) - 4, width);
+            }
+            for (long p : new long[]{0, -1, Long.MIN_VALUE, Long.MAX_VALUE, Long.MAX_VALUE - 3})
+                probe(heap, live, p, 8);
+            DataHeap.leaveFrame(empty);
+            DataHeap.leaveFrame(frame);
+            DataHeap.leaveFrame(top);
+            heap.retireHeap(child);
+            for (long p : addresses) {
+                unreadable(heap, p, 1);
+                unreadable(heap, p + live.get(p) - 1, 1);
+            }
+            try (var arena = java.lang.foreign.Arena.ofConfined()) {
+                var cell = arena.allocate(17, 8);
+                long p = cell.address();
+                try (var written = heap.publishScalars(cell)) {
+                    heap.store(p + 9, 51, 8);
+                    same(heap.load(p + 9, 8), 51);
+                    unreadable(heap, p + 10, 8);
+                }
+                unreadable(heap, p + 9, 8);
+                try (var read = heap.publishReadOnly(p, 17, (addr, mode) -> 53)) {
+                    same(heap.load(p + 9, 8), 53);
+                    unreadable(heap, p + 10, 8);
+                }
+                unreadable(heap, p, 1);
+            }
+        }
+    }
+
+    private static void applicationVisibility(DataHeap heap, long handle) {
+        try (var scope = heap.enter(handle)) {
+            var first = new DataHeap.GuestBlocks();
+            var other = new DataHeap.GuestBlocks();
+            long anchor = DataHeap.guestAlloc(24, 0);
+            long p;
+            try (var a = first.enter(0)) {
+                p = first.allocate(24, 0);
+                if (!heap.isApplicationOwned(p + 1) || heap.hiddenApplication(p + 1))
+                    throw new AssertionError("Hidden own allocation");
+                heap.store(p + 1, -1, 8);
+                for (int width : new int[]{1, 2, 4, 8}) {
+                    same(heap.load(p + 1, width), -1L >>> (64 - width * 8));
+                    if (width != 8) same(heap.load(p + 1, width | 16), -1);
+                    unreadable(heap, p + 25 - width, width);
+                }
+                var loan = first.jobPayload(p + 1);
+                var bytes = heap.viewRange(p + 1, 23);
+                heap.pinJob(loan, p + 1);
+                try (var b = other.enter(0)) {
+                    if (heap.viewRange(p, 8) != null) throw new AssertionError("Foreign bounded borrow");
+                    rejected(() -> bytes.indexOfNul(0, 23));
+                    if (!heap.hiddenApplication(p + 1) || heap.containsRange(p, 8))
+                        throw new AssertionError("Cached permission leaked between callers");
+                    unreadable(heap, p + 1, 8);
+                    try (var job = heap.enterJob(loan)) {
+                        same(heap.load(p + 1, 8), -1);
+                        same(bytes.indexOfNul(0, 23), 8);
+                        if (other.release(p)) throw new AssertionError("Loan allowed Free");
+                    }
+                    rejected(() -> bytes.cString(23, false));
+                    unreadable(heap, p + 1, 8);
+                } finally {
+                    heap.unpinJob(loan);
+                }
+                if (!first.release(p)) throw new AssertionError("Release failed");
+                unreadable(heap, p + 1, 8);
+            }
+            long fresh = DataHeap.guestAlloc(24, 0);
+            same(fresh, p);
+            same(heap.load(fresh + 1, 8), 0);
+            if (first.contains(fresh)) throw new AssertionError("Old ledger adopted the recycled slot");
+            if (heap.hiddenApplication(fresh) || heap.isApplicationOwned(fresh))
+                throw new AssertionError("Recycled slot retained previous identity");
+            DataHeap.free(fresh);
+            DataHeap.free(anchor);
+        }
+    }
+
+    private static void taskLifetime() {
+        try (var heap = DataHeap.shared(1 << 20)) {
+            long parent = heap.registerHeap(), child = heap.registerHeap();
+            try (var main = heap.enter(parent)) {
+                long task = DataHeap.calloc(64, 0);
+                heap.store(task + 40, child, 8);
+                // TaskInit can allocate before the scheduler records its binding.
+                long data = DataHeap.calloc(8, task);
+                same(heap.control(child).get(ValueLayout.JAVA_LONG, 32), 64);
+                DataHeap.free(data);
+                var initial = heap.jobTask(task);
+                initial.close();
+                notLive(() -> DataHeap.calloc(8, task));
+                notLive(() -> heap.enterTask(task));
+                same(heap.load(task + 40, 8), child);
+                try (var rebound = heap.bindTask(task, child)) {
+                    initial.close(); // Must not detach the new binding.
+                    DataHeap.free(DataHeap.calloc(8, task));
+                }
+                notLive(() -> DataHeap.calloc(8, task));
+                DataHeap.free(task);
+                long replacement = DataHeap.calloc(64, 0);
+                heap.store(replacement + 40, child, 8);
+                DataHeap.free(DataHeap.calloc(8, replacement));
+                DataHeap.free(replacement);
+            }
+            heap.retireHeap(child);
+            heap.retireHeap(parent);
+        }
+    }
+
+    private static void boundedStrings() {
+        try (var heap = DataHeap.shared(1 << 20); var scope = heap.enter(heap.registerHeap())) {
+            long p = DataHeap.guestAlloc(525, 0);
+            var bytes = heap.viewRange(p + 1, 523);
+            if (heap.viewRange(p + 2, 524) != null || heap.viewRange(p, -1) != null ||
+                    heap.viewRange(p + 525, 0) != null || heap.viewRange(p, Long.MAX_VALUE) != null)
+                throw new AssertionError("Invalid range accepted");
+            bytes.fill((byte) 0x80);
+            // Deliberately leave a zero in the byte immediately beyond this
+            // unaligned slice; include all offsets around 8- and 512-byte edges.
+            if (bytes.cString(Long.MAX_VALUE, true) != null) throw new AssertionError("Read past end");
+            for (int i = 0; i < bytes.byteSize(); i++) {
+                bytes.set(ValueLayout.JAVA_BYTE, i, (byte) 0);
+                same(bytes.indexOfNul(0, i), -1);
+                same(bytes.indexOfNul(0, i + 1), i);
+                same(bytes.indexOfNul(i + 1, 523), -1);
+                var raw = bytes.cString(523, false);
+                var complete = bytes.cString(523, true);
+                same(raw.length, i);
+                same(complete.length, i + 1);
+                same(complete[i], 0);
+                if (i > 0) same(raw[i - 1], 1);
+                bytes.set(ValueLayout.JAVA_BYTE, i, (byte) 1);
+            }
+            // The SWAR subtraction can also flag 0x01 after a zero. The
+            // earliest match must win, even with multiple NULs in a word.
+            bytes.fill((byte) 1);
+            for (int i = 522; i >= 0; i--) {
+                bytes.set(ValueLayout.JAVA_BYTE, i, (byte) 0);
+                same(bytes.indexOfNul(0, 523), i);
+                same(bytes.indexOfNul(0, i), -1);
+                if (i < 522) bytes.set(ValueLayout.JAVA_BYTE, i + 1, (byte) 1);
+                same(bytes.indexOfNul(0, 523), i);
+            }
+            DataHeap.free(p);
+            rejected(() -> bytes.indexOfNul(0, 523));
+            DataHeap.View local;
+            try (var arena = java.lang.foreign.Arena.ofConfined()) {
+                local = heap.view(arena.allocate(8));
+                same(local.indexOfNul(0, 8), 0);
+            }
+            rejected(() -> local.cString(8, true));
+        }
+    }
+
     public static void main(String[] args) throws Exception {
+        boundedStrings();
+        scalarIndex(false);
+        scalarIndex(true);
+        taskLifetime();
         frameBudget();
         guestPages();
         try (var confined = new DataHeap(8192)) {
@@ -222,6 +495,8 @@ public final class SharedHeapOracle {
         try (var shared = DataHeap.shared(1 << 20)) {
             long parent = shared.registerHeap();
             long child = shared.registerHeap();
+            privateAccess(shared, parent);
+            applicationVisibility(shared, parent);
             localFrames(shared, parent);
             triples(shared, parent);
             long task, payload;

@@ -24,6 +24,7 @@ import java.awt.event.MouseWheelEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -92,11 +93,15 @@ public final class GuestWindow implements AutoCloseable {
 
     private final class Screen extends JPanel {
         long frame = -1;
-        BufferedImage image;
+        // The Swing timer and paintComponent both run on the EDT. Neither
+        // this image nor its backing array is shared with the guest.
+        private final BufferedImage image = new BufferedImage(
+                GuestDisplay.WIDTH, GuestDisplay.HEIGHT, BufferedImage.TYPE_INT_RGB);
+        private final int[] pixels = ((DataBufferInt)image.getRaster().getDataBuffer()).getData();
         Screen() { super(true); setPreferredSize(new Dimension(GuestDisplay.WIDTH,GuestDisplay.HEIGHT)); }
         @Override public void paintComponent(Graphics context) {
             super.paintComponent(context);
-            if (image == null || getWidth()<1 || getHeight()<1) return;
+            if (frame < 0 || getWidth()<1 || getHeight()<1) return;
             var view=GuestDisplay.Viewport.fit(getWidth(),getHeight());
             var g=(Graphics2D)context.create();
             try {
@@ -127,9 +132,9 @@ public final class GuestWindow implements AutoCloseable {
         window.setVisible(true);
         panel.requestFocusInWindow();
         redraw=new Timer(16,e -> {
-            long current=display.frameNumber();
-            if (!closeRequested.get() && current!=panel.frame) {
-                panel.image=display.image();
+            if (closeRequested.get()) return;
+            long current=display.copyFrameIfNew(panel.frame,panel.pixels);
+            if (current!=panel.frame) {
                 panel.frame=current;
                 panel.repaint();
             }

@@ -1738,20 +1738,9 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("AiwniosPackRamDisk", STK_AiwniosPackRamDiskPtr, 1);
     PrsAddSymbol("AiwniosPackBootCommand", STK_AiwniosPackBootCommand, 0);
 #define X(a, b) PrsAddSymbol(#a, STK_##a, b)
-    X(MemCpy, 3);
-    X(MemSet, 3);
-    X(MemSetU16, 3);
-    X(MemSetU32, 3);
-    X(MemSetU64, 3);
-    X(MemSetI64, 3);
-    X(StrLen, 1);
-    X(StrMatch, 2);
-    X(StrIMatch, 2);
-    X(StrCmp, 2);
-    X(StrNCmp, 3);
-    X(StrCpy, 2);
-    X(StrICmp, 2);
-    X(StrNICmp, 3);
+#define AIWN_MEMORY(name, arity, ...) X(name, arity);
+#include "guest_memory.inc"
+#undef AIWN_MEMORY
 #if defined(__x86_64__) && !AIWN_OS_BSD_WX
     X(OutU8, 2);
     X(OutU16, 2);

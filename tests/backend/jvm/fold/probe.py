@@ -30,7 +30,7 @@ def build(work,binary,boot,jdk):
         header[header.index(b'class CIRChunk {'):header.index(b'//HolyC argument type analysis')],
         src[src.index(b'U0 CirInsAfter('):src.index(b'//Parse-stack helpers')],
         src[src.index(b'Bool LexConstFold('):src.index(b'U8 *LexExpression2BinEx(')],
-        (HERE/'FoldState.HC').read_bytes()]))
+        (ROOT/'runtime/jvm/boot/fold/FoldState.HC').read_bytes()]))
     bindings={
         'CAlloc': f'{HEAP}.calloc:(JJ)J', '__CAlloc': f'{HEAP}.calloc:(JJ)J',
         'MAlloc': f'{HEAP}.malloc:(JJ)J', 'Free': f'{HOST}.free:(J)V',

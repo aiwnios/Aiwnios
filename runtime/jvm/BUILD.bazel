@@ -1,0 +1,42 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["**/*.java", "boot/**/*.HC", "boot/**/*.HH", "boot/**/*.tsv"]),
+)
+
+_JVM_BUILD_INPUTS = [
+    ":srcs",
+    "//:src_hc",
+    "//:doc_files",
+    "//:god_files",
+    "//tools:jvm_build_srcs",
+    "@air//:jvm_static_data_src",
+    "@air//:jvm_foreign_calls_src",
+]
+
+# Build the standalone, self-contained AiwniosGraphics.jar (JDK 24+ auto-detected).
+genrule(
+    name = "AiwniosGraphics_jar",
+    srcs = _JVM_BUILD_INPUTS,
+    outs = ["AiwniosGraphics.jar"],
+    cmd = "$(location //tools:jvm/bazel_jvm.sh) build-jar $(location //:aiwnios_jvm_hcrt) $(location //tools:build-jvm-image.py) $@",
+    local = True,
+    tools = [
+        "//tools:jvm/bazel_jvm.sh",
+        "//:aiwnios_jvm_hcrt",
+        "//tools:build-jvm-image.py",
+    ],
+)
+
+sh_binary(
+    name = "run_desktop",
+    srcs = ["//tools:jvm/bazel_jvm.sh"],
+    args = [
+        "run",
+        "$(rootpath :AiwniosGraphics_jar)",
+    ],
+    data = [":AiwniosGraphics_jar"],
+)

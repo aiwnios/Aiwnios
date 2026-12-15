@@ -23,6 +23,8 @@ typedef struct {
 
 typedef struct {
   HcCHashTable *table;
+  // Only the -db image sink resolves global definitions automatically.
+  int (*image_address)(const HcCHash *symbol);
   char *method_list, *global_list, *import_list, *data_import_list, *code_address_list;
   const char *methods[JVM_MODULE_LIMIT], *globals[JVM_MODULE_LIMIT];
   size_t nmethods, nglobals;
@@ -323,6 +325,11 @@ static AirJvmRef air_jvm_data_ref(const AirJvmModuleCapture *m, const DataItem *
       ref.import_symbol = h;
     }
   } else if (h->type & HC_HTT_GLBL_VAR) {
+    if (m->image_address) {
+      ref.address = m->image_address(h);
+      ref.import_symbol = h;
+      return ref;
+    }
     if (!ref.addend && !(h->type & HC_HTF_IMPORT))
       ref.global = air_jvm_named(name, m->globals, m->nglobals);
     if (ref.global < 0 && imported >= 0 && m->data_import[imported] == 1 && air_jvm_data_import_decl(h)) {
@@ -335,7 +342,9 @@ static AirJvmRef air_jvm_data_ref(const AirJvmModuleCapture *m, const DataItem *
 
 static int air_jvm_record_import(AirJvmModuleCapture *m, unsigned index,
                                  const HcCHash *symbol) {
-  if (!symbol || (m->import_symbols[index] && m->import_symbols[index] != symbol)) return 0;
+  if (m->image_address && symbol && (symbol->type & HC_HTT_GLBL_VAR))
+    return m->image_address(symbol) == (int)index;
+  if (index >= m->nimports || !symbol || (m->import_symbols[index] && m->import_symbols[index] != symbol)) return 0;
   m->import_symbols[index] = symbol;
   return 1;
 }
@@ -367,8 +376,9 @@ static int air_jvm_module_bind(AirJvmCapture *c, const DataItem *data, unsigned 
   unsigned *uses = calloc(f->nv ? f->nv : 1, sizeof *uses);
   c->calls = calloc(f->nv ? f->nv : 1, sizeof *c->calls);
   c->globals = calloc(f->nv ? f->nv : 1, sizeof *c->globals);
-  if (m->data_import_list || m->code_address_list) c->addresses = calloc(f->nv ? f->nv : 1, sizeof *c->addresses);
-  if (!refs || !uses || !c->calls || !c->globals || ((m->data_import_list || m->code_address_list) && !c->addresses))
+  int needs_addresses = m->image_address || m->data_import_list || m->code_address_list;
+  if (needs_addresses) c->addresses = calloc(f->nv ? f->nv : 1, sizeof *c->addresses);
+  if (!refs || !uses || !c->calls || !c->globals || (needs_addresses && !c->addresses))
     goto failed;
   for (unsigned i = 0; i < ndata; ++i) refs[i] = air_jvm_data_ref(m, &data[i]);
   air_jvm_uses(f, uses);
@@ -514,7 +524,7 @@ static void air_jvm_module_capture(const AirJvmRequest *req, CCmpCtrl *cc,
 static void air_jvm_module_global(void *table, void *symbol, int64_t event,
                                   uint64_t bits) {
   AirJvmModuleCapture *m = &air_jvm_module;
-  if (m->table != table || m->error) return;
+  if (m->table != table || m->error || event >= JVM_GLOBAL_ELEMENT) return;
   if (event == JVM_MODULE_TOP_LEVEL) {
     m->error = "executable top-level HolyC statements are not module declarations";
     return;
@@ -701,7 +711,7 @@ static void air_jvm_install_bridge(void) {
   static _Thread_local int checked;
   if (checked) return;
   checked = 1;
-  if (getenv("AIWN_AIR_JVM_IMAGE")) AiwnJvmRegisterBridge(air_jvm_image_scope, NULL);
+  if (getenv("AIWN_AIR_JVM_IMAGE")) AiwnJvmRegisterBridge(air_jvm_image_scope, air_jvm_image_global);
   else if (air_jvm_config()->module_methods)
     AiwnJvmRegisterBridge(air_jvm_module_scope, air_jvm_module_global);
 }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare authentic JVM prompt-submitted statements to native ExePutS2."""
 import argparse
-import importlib.util
+import sys
 import os
 import re
 from pathlib import Path
@@ -882,11 +882,11 @@ def options_for_run(options):
 
 
 def run(binary,boot,jdk,air,out):
-    spec=importlib.util.spec_from_file_location('module_probe',HERE.parent/'loop/probe.py')
-    module=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    module.AIR_ROOT=air
-    module.build(out,binary,boot,jdk,prompt=True)
+    sys.path.insert(0, str(HERE.parents[3]))
+    from tools.jvm import compiler
+    compiler.build(out, binary, boot, jdk, air, prompt=True)
+    subprocess.run([jdk / 'bin/javac', '--release', '24', '-cp', out, '-d', out,
+                    HERE / 'PromptOracle.java'], check=True, timeout=60)
     native=out/'native-reference'
     native.mkdir()
     for name in ('Src','Doc','God','HCRT2.BIN','HCRT2.DBG.Z'):

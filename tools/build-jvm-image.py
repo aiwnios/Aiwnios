@@ -13,7 +13,7 @@ FLAGS = (
     "--compiler-init", "--keyboard", "--mouse", "--second-task", "--kmain",
 )
 MODES = {
-    "desktop": (("--graphics", "--doldoc", "--welcome", "--guest-shell"), "--guest-desktop-complete"),
+    "desktop": (("--graphics", "--doldoc", "--welcome", "--guest-shell"), None),
     "editor": (("--graphics", "--doldoc"), "--guest-desktop-doldoc"),
     "prompt": (("--prompt", "--terminal"), "--prompt"),
 }
@@ -37,14 +37,16 @@ def main():
         parser.error(f"refusing to overwrite {output}")
     flags, launch = MODES[args.mode]
     result = subprocess.run(
-        [sys.executable, ROOT / "tests/backend/jvm/probe.py", "--run", native,
+        [sys.executable, "-m", "tools.jvm.bootstrap", "--run", native,
          "--jdk", jdk, *FLAGS, *flags, "--bundle", output],
         cwd=ROOT, check=False,
     )
     if result.returncode:
         return result.returncode
-    print("Run:", shlex.join(map(str, (jdk / "bin/java", "--illegal-native-access=deny",
-                                       "-Xverify:all", "-jar", output, launch))))
+    command = [jdk / "bin/java", "--illegal-native-access=deny", "-Xverify:all", "-jar", output]
+    if launch:
+        command.append(launch)
+    print("Run:", shlex.join(map(str, command)))
     return 0
 
 

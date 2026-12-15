@@ -49,7 +49,201 @@ public final class SpriteDrawOracle {
         throw new Expected();
     }
 
+    private static void depthProbe(long dc, long tr) throws Throwable {
+        // After the ordinary +5 transform, the left vertex is still off screen.
+        // GR_Z_ALL is also used as an origin, not just as an exact sentinel.
+        var fill=HcrtRaster.checked("GrFillPoly3", MethodHandles.lookup().findStatic(
+            Class.forName("HcrtRasterMesh"),"GrFillPoly3",
+            MethodType.methodType(long.class,long.class,long.class,long.class)));
+        int origin=Integer.MAX_VALUE/2;
+        long width=layout(20), buffer=DataHeap.calloc(3*width,0);
+        long db=DataHeap.calloc(64*4,0);
+        var context=DataHeap.currentOwner().allocation(dc);
+        context.set(JAVA_LONG_UNALIGNED,layout(6),db);
+        try {
+            var depth=DataHeap.currentOwner().allocation(db);
+            for (int i=0;i<64;i++) depth.set(JAVA_INT_UNALIGNED,4*i,Integer.MAX_VALUE);
+            var v=DataHeap.currentOwner().allocation(buffer);
+            for (int i=0;i<3;i++) {
+                v.set(JAVA_INT_UNALIGNED,i*width,i==0?-8:1);
+                v.set(JAVA_INT_UNALIGNED,i*width+4,i==2?6:2);
+                v.set(JAVA_INT_UNALIGNED,i*width+8,origin+32*(i-1));
+            }
+            long pixels=(long)fill.invokeExact(dc,3L,buffer);
+            require(pixels>0 && pixels<=64 && v.get(JAVA_INT_UNALIGNED,8)==origin-32);
+            for (int column=0;column<3;column++) {
+                int old=v.get(JAVA_INT_UNALIGNED,4*column);
+                v.set(JAVA_INT_UNALIGNED,4*column,column==2?Integer.MAX_VALUE:origin);
+                try {pixels=(long)fill.invokeExact(dc,3L,buffer);throw new AssertionError();}
+                catch(IllegalArgumentException expected) {}
+                v.set(JAVA_INT_UNALIGNED,4*column,old);
+            }
+            v.set(JAVA_LONG_UNALIGNED,0,2L);
+            v.set(JAVA_LONG_UNALIGNED,8,3L);
+            v.set(JAVA_LONG_UNALIGNED,16,origin+123L);
+            HcrtRaster.borrowTransform(tr,dc,buffer,buffer+8,buffer+16);
+            require(v.get(JAVA_LONG_UNALIGNED,0)==7 && v.get(JAVA_LONG_UNALIGNED,16)==origin+123L);
+        } finally {
+            context.set(JAVA_LONG_UNALIGNED,layout(6),0L);
+            DataHeap.free(db);
+            DataHeap.free(buffer);
+        }
+    }
+
+    private static void reject(Runnable draw, Class<? extends RuntimeException> kind) {
+        try {
+            draw.run();
+        } catch (RuntimeException error) {
+            if (kind.isInstance(error)) return;
+            throw error;
+        }
+        throw new AssertionError("Expected " + kind.getSimpleName());
+    }
+
+    private static void meshValidationBatches() {
+        int count = 129;
+        long pointWidth = layout(20), faceWidth = layout(21), member = layout(22);
+        try (var heap = DataHeap.shared(1 << 20); var task = heap.enter(heap.registerHeap())) {
+            var app = new DataHeap.GuestBlocks();
+            var other = new DataHeap.GuestBlocks();
+            try (var domain = app.enter(0)) {
+                long p = app.allocate(count * pointWidth, 0), f = app.allocate(count * faceWidth, 0);
+                var points = heap.viewBase(p);
+                var faces = heap.viewBase(f);
+                points.fill((byte) 0);
+                faces.fill((byte) 0);
+                HcrtRaster.vertices(count, points);
+                HcrtRaster.indices(count, count, faces);
+
+                // Verify every batch, including the final one-element block.
+                for (int i : new int[]{63, 64, 128}) {
+                    long coord = i * pointWidth + 8;
+                    long index = i * faceWidth + member + 8;
+                    points.set(JAVA_INT_UNALIGNED, coord, Integer.MAX_VALUE);
+                    reject(() -> HcrtRaster.vertices(count, points), IllegalArgumentException.class);
+                    points.set(JAVA_INT_UNALIGNED, coord, 0);
+                    for (int invalid : new int[]{-1, count}) {
+                        faces.set(JAVA_INT_UNALIGNED, index, invalid);
+                        reject(() -> HcrtRaster.indices(count, count, faces), IllegalArgumentException.class);
+                    }
+                    faces.set(JAVA_INT_UNALIGNED, index, 0);
+                }
+                reject(() -> HcrtRaster.vertices(count,
+                    points.asSlice(0, (count - 1) * pointWidth)), IndexOutOfBoundsException.class);
+                try (var foreign = other.enter(0)) {
+                    reject(() -> HcrtRaster.vertices(count, points), IllegalStateException.class);
+                    reject(() -> HcrtRaster.indices(count, count, faces), IllegalStateException.class);
+                }
+                require(app.release(p) && app.release(f));
+                reject(() -> HcrtRaster.vertices(count, points), IllegalStateException.class);
+                reject(() -> HcrtRaster.indices(count, count, faces), IllegalStateException.class);
+            }
+        }
+    }
+
+    private static long unexpected(long first,long second) {
+        throw new AssertionError("Invalid sprite reached generated code");
+    }
+
+    private static void packedOperands() throws Throwable {
+        try(var heap=DataHeap.shared(4<<20); var task=heap.enter(heap.registerHeap())) {
+            // SPT_COLOR + SPT_MESH + SPT_END: neither array begins at the
+            // start of the view. A second walk must not be needed to reject
+            // a malformed later record before calling generated code.
+            long size=2+9+layout(20)+layout(21)+1;
+            long p=DataHeap.guestAlloc(size,0), q=DataHeap.guestAlloc(size,0);
+            long matrix=DataHeap.guestAlloc(128,0);
+            var data=heap.viewBase(p);
+            data.fill((byte)0);
+            data.set(JAVA_BYTE,0,(byte)1);
+            data.set(JAVA_BYTE,2,(byte)24);
+            data.set(JAVA_INT_UNALIGNED,3,1);
+            data.set(JAVA_INT_UNALIGNED,7,1);
+            require(HcrtSprite.typeMask(p)==(2L | (1L<<24)));
+            require(HcrtSprite.copy(q,p,size)==q);
+            var other=heap.viewBase(q);
+            require(data.mismatch(other)==-1);
+            reject(()->HcrtSprite.copy(q+1,p,size),IndexOutOfBoundsException.class);
+            reject(()->HcrtSprite.copy(q,p+1,size),IndexOutOfBoundsException.class);
+            require(data.mismatch(other)==-1);
+
+            var fn=MethodHandles.lookup().findStatic(SpriteDrawOracle.class,"unexpected",
+                MethodType.methodType(long.class,long.class,long.class));
+            var transform=HcrtSprite.checkedEdit("SpriteTransform",fn);
+            var interpolate=HcrtSprite.checkedEdit("SpriteInterpolate",
+                MethodHandles.dropArguments(fn,0,double.class));
+            long index=11+layout(20)+layout(22)+8;
+            other.set(JAVA_INT_UNALIGNED,index,1);
+            try {long ignored=(long)interpolate.invokeExact(0.5,p,q); throw new AssertionError();}
+            catch(IllegalArgumentException expected) {}
+            other.set(JAVA_INT_UNALIGNED,index,0);
+            other.set(JAVA_INT_UNALIGNED,11,Integer.MAX_VALUE);
+            try {long ignored=(long)transform.invokeExact(q,matrix); throw new AssertionError();}
+            catch(IllegalArgumentException expected) {}
+            other.set(JAVA_INT_UNALIGNED,11,0);
+            other.set(JAVA_BYTE,size-1,(byte)1);
+            try {long ignored=(long)interpolate.invokeExact(0.5,q,p); throw new AssertionError();}
+            catch(IllegalArgumentException expected) {}
+
+            // The final SPT_END cannot sit one byte beyond MAX_BYTES,
+            // even if the underlying allocation contains it.
+            int limit=1<<20;
+            long big=DataHeap.guestAlloc(limit+1,0);
+            var text=heap.viewBase(big);
+            text.fill((byte)'A');
+            text.set(JAVA_BYTE,0,(byte)27); // SPT_TEXT
+            text.set(JAVA_LONG_UNALIGNED,1,0);
+            text.set(JAVA_BYTE,limit-1,(byte)0);
+            text.set(JAVA_BYTE,limit,(byte)0);
+            try {long ignored=(long)transform.invokeExact(big,matrix); throw new AssertionError();}
+            catch(IllegalArgumentException expected) {}
+            text.set(JAVA_BYTE,limit-2,(byte)0);
+            require(HcrtSprite.typeMask(big)==1L<<27);
+
+            var app=new DataHeap.GuestBlocks();
+            long privatePtr;
+            try(var scope=app.enter(0)) {
+                privatePtr=app.allocate(16,0);
+                HcrtSprite.copy(privatePtr+1,p+1,15);
+            }
+            reject(()->HcrtSprite.copy(q,privatePtr,8),IllegalArgumentException.class);
+            reject(()->HcrtSprite.copy(privatePtr,p,8),IllegalArgumentException.class);
+            try(var scope=app.enter(0)) {require(app.release(privatePtr));}
+        }
+    }
+
+    private static void retiredSubrange() throws Exception {
+        try(var heap=DataHeap.shared(1<<20); var task=heap.enter(heap.registerHeap())) {
+            long p=DataHeap.guestAlloc(48,0);
+            DataHeap.guestAlloc(48,0); // Keep the page present across Free.
+            var old=heap.viewBase(p);
+            HcrtRaster.vertices(1,old,3);
+            reject(()->HcrtRaster.vertices(1,old,49-layout(20)),IndexOutOfBoundsException.class);
+            reject(()->HcrtRaster.vertices(1,old,Long.MAX_VALUE),IndexOutOfBoundsException.class);
+            var error=new AtomicReference<Throwable>();
+            var ready=new java.util.concurrent.CountDownLatch(1);
+            Thread peer;
+            synchronized(heap) {
+                peer=Thread.ofVirtual().start(()->{
+                    ready.countDown();
+                    try {reject(()->HcrtRaster.vertices(1,old,3),IllegalStateException.class);}
+                    catch(Throwable ex) {error.set(ex);}
+                });
+                ready.await();
+                DataHeap.free(p);
+                require(DataHeap.guestAlloc(48,0)==p);
+            }
+            peer.join();
+            if(error.get()!=null) throw new AssertionError(error.get());
+            reject(()->HcrtRaster.vertices(0,old,0),IllegalStateException.class);
+            HcrtRaster.vertices(1,heap.viewBase(p),3);
+        }
+    }
+
     public static void main(String[] args) throws Throwable {
+        meshValidationBatches();
+        packedOperands();
+        retiredSubrange();
         var lookup=MethodHandles.lookup();
         var fn=lookup.findStatic(Class.forName("HcrtSpriteRaster"),"Sprite3",
             MethodType.methodType(void.class,long.class,long.class,long.class,long.class,long.class,long.class));
@@ -73,6 +267,7 @@ public final class SpriteDrawOracle {
                 dc.set(JAVA_LONG_UNALIGNED,layout(10),tr.handle());
                 // In CDC, lighting immediately follows transform.
                 dc.set(JAVA_LONG_UNALIGNED,layout(10)+8,lt.handle());
+                depthProbe(address,tr.handle());
                 mesh=DataHeap.calloc(9+layout(20)+layout(21)+1,0);
                 var data=heap.allocation(mesh);
                 data.set(JAVA_BYTE,0,(byte)24); // SPT_MESH

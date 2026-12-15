@@ -65,7 +65,7 @@ def main():
 
         exporter=(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe')
         native=(a.compiler.resolve(strict=True),a.boot.resolve(strict=True))
-        run(*exporter,*native,HERE/'DiskLayout.HC','DiskLayout',tmp/'HcrtDiskLayout.class',env=env)
+        run(*exporter,*native,ROOT/'runtime/jvm/boot/DiskLayout.HC','DiskLayout',tmp/'HcrtDiskLayout.class',env=env)
         disk_imports={
             'BlkDevsInitAll':'HcrtDisk.blkDevsInitAll:()V',
             'DskChg':'HcrtDisk.dskChg:(J)V',

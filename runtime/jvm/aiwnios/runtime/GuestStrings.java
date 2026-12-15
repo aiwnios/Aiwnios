@@ -3,7 +3,6 @@ package aiwnios.runtime;
 import air.runtime.ModuleBlobs;
 
 import java.lang.foreign.MemorySegment;
-import java.lang.foreign.ValueLayout;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NavigableMap;
@@ -155,9 +154,8 @@ public final class GuestStrings implements AutoCloseable {
     }
 
     private static long nulSize(DataHeap.View tail) {
-        for (long i = 0, end = tail.byteSize(); i < end; ++i) {
-            if (tail.get(ValueLayout.JAVA_BYTE, i) == 0) return i + 1;
-        }
+        long end = tail.indexOfNul(0, tail.byteSize());
+        if (end >= 0) return end + 1;
         throw new IllegalArgumentException("Aiwnios string source has no NUL in its registered extent");
     }
 }

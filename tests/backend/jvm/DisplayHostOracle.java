@@ -75,9 +75,20 @@ public final class DisplayHostOracle {
                 display.image().setRGB(0,0,0x112233);
                 if (display.image().getRGB(0,0)==0xff112233 || (long)guest.getMethod("DisplayBusy").invoke(null)!=0)
                     throw new AssertionError("Framebuffer snapshot aliases presenter");
+                int[] rgb = new int[GuestDisplay.WIDTH*GuestDisplay.HEIGHT];
+                long frame = -1;
                 for (long i=0;i<5;i++) {
                     paint.invoke(null,pointer,i);
-                    write(display.image(),output);
+                    var snapshot = display.image();
+                    frame = display.copyFrameIfNew(frame,rgb);
+                    if (frame!=i+1) throw new AssertionError("Presenter frame number is out of sync");
+                    for (int j=0;j<rgb.length;j++)
+                        if ((snapshot.getRGB(j%GuestDisplay.WIDTH,j/GuestDisplay.WIDTH)&0xffffff)!=rgb[j])
+                            throw new AssertionError("Presenter pixels differ from the snapshot");
+                    rgb[0] = -1;
+                    if (display.copyFrameIfNew(frame,rgb)!=frame || rgb[0]!=-1)
+                        throw new AssertionError("Unchanged frame copied again");
+                    write(snapshot,output);
                 }
                 paint.invoke(null,pointer,5L);
                 if (display.frameNumber()!=5) throw new AssertionError("Invalid pitch published a frame");

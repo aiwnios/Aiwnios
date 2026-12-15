@@ -4,6 +4,21 @@ This branch keeps the original HolyC sources and adds a JVM target. At runtime,
 the desktop JAR needs a JDK and the guest files you want to open. It does not
 run a native Aiwnios subprocess, a Wasm runtime, or `javac` for HolyC commands.
 
+## Source layout
+
+- `c/backend/jvm_*.inc` captures HCRT records and emits the native seed's JVM image.
+- `tools/build-jvm-image.py` drives the build. `tools/jvm/` contains the exporters,
+  packager and native metadata and verification inputs.
+- `runtime/jvm/aiwnios/runtime/` supplies host services. `runtime/jvm/boot/`
+  contains the Java entry points, HolyC modules and prompt binding policy.
+- `tests/backend/jvm/` contains independent runners, test fixtures and oracles.
+  The optional export audit uses `PromptOracle.java`; building or running the JAR
+  does not require the test tree.
+
+Build with `bazel build //:aiwnios_jvm_jar`. The output is
+`bazel-bin/runtime/jvm/AiwniosGraphics.jar`. Run `scripts/test-jvm.sh` for the
+shared GUI workload or `bazel test //tests/backend/jvm:all_tests` for JVM regressions.
+
 ## Two points where bytecode is emitted
 
 **Image build (AOT).** The native Aiwnios executable is the offline seed
@@ -37,7 +52,7 @@ ownership/lifetime checks at the boundary. An invalid caller must not turn a
 guest fault into an arbitrary JVM process-memory access.
 
 The explicit environment list is
-[`hcrt_environment.tsv`](../tests/backend/jvm/prompt/hcrt_environment.tsv).
+[`hcrt_environment.tsv`](../runtime/jvm/boot/prompt/hcrt_environment.tsv).
 It reserves host memory, scheduler, clock, sound/terminal, mounted virtual
 drives, and operations that cannot be used as physical hardware on JVM.
 For example, the host supplies `SndFreq`, while the HolyC `Snd`, `Beep` and
@@ -46,10 +61,73 @@ dependencies; it does not pretend to implement them with no-op stubs.
 The desktop fallback linker admits known AIR-produced owner classes against
 the native typed ABI and reviewed effect families, not arbitrary name matches.
 
+## Shared AOT and JIT symbols
+
+The compiler emits typed symbol and relocation metadata in the ordinary
+`Cmp` build. The JVM image uses that metadata to bind supported HolyC
+globals and their callers. AOT address providers and the live compiler
+resolve the same cell in the current guest heap; the generated class
+contains no native process address. Registered boot cells are reused rather than allocated or initialized a
+second time. The image reuses 45 literal tables with matching typed
+layouts through read-only guest views. KMain also publishes bounded cells
+from its existing typed imports, including the live text and block device
+records. This avoids a second hard-coded layout list. Boot-only tables without a HolyC
+data declaration are not exposed to the prompt. Missing external storage
+leaves its dependent export unbound.
+
+The symbol round-trip test builds a fixture using ordinary HolyC
+declarations, with no Java mappings for its names. It checks AOT writes
+read by JIT, JIT writes read by AOT, and an additional AOT update. The
+data, pointer and variadic results must match the native prompt. It also checks that the two
+fixture functions came from the AOT image, not live compilation.
+
+The automatic path supports bounded scalar and aggregate storage whose
+initializer the compiler can describe. A supported pointer result may
+return NULL or borrow from a proven argument or global guest allocation.
+The emitter records the source in the manifest and checks the result
+against the live view before returning, including in an internal AOT
+call. A result cannot lend storage from a private frame or another
+unrelated allocation. For a fresh pointer result, the current compiler admits simple
+constructors using one approved allocation for the current task. The
+runtime adopts the returned base only after checking the exact block
+and extent. It discards the block on failure. This does not infer
+ownership through arbitrary calls, objects or interior pointers.
+
+The automatic linker does not replace the explicit imports in every
+legacy boot-module recipe. Indirect calls, variadic arguments,
+context-dependent platform services, writable projections of boot
+tables and complete self-bootstrap still have separate requirements.
+
+## Indirect calls and varargs
+
+An AOT method can invoke a synchronous callback when the compiler proves
+which typed argument holds its token. The runtime validates the active
+session, exact HolyC signature, token lifetime, and the callback's
+authorized data views. This is not a native function pointer and cannot
+be stored for a later task. The stock `QSortI64`, `Circle`, `Ellipse`,
+`Bezier2`, `Bezier3` and `RegPoly` exports use this path. One mixed floating/integer
+callback yields the expected value on JVM; the native x64 backend has
+an independent argument-passing mismatch on that fixture.
+
+A JIT caller can invoke a variadic AOT entry through checked, scoped
+`argc`/`argv` storage. Integer and floating words, default arguments,
+empty tails and synchronous callbacks through the same entry are
+covered by native differential tests. Direct AOT-to-AOT calls also
+work for compiler-built, count-known argument vectors. Those vectors
+have a checked scope with deterministic release. Indirect variadic
+calls, unproven forwarded vectors and variadic pointer results remain
+unsupported. No stock variadic function was promoted by this slice.
+
 ## Status and verification
 
-The 13 December build has **325 of 1,723 HCRT symbols callable from the
-shell**. Its AOT pass captures 1,644 named definitions; 116 ABI-compatible
+The shared-symbol checkpoint had **388 of 1,741 HCRT symbols callable from the
+shell**. Of the original 1,723 symbols, 46 additional symbols now bind
+and none stopped binding. Typed compiler metadata adds 18 names to the
+inventory; 17 bind. This count measures registration, not full behavior
+coverage.
+
+The original 13 December checkpoint had **325 of 1,723 HCRT symbols
+callable from the shell**. Its AOT pass captures 1,644 named definitions; 116 ABI-compatible
 exports survive the filter (87 earlier scalar/checked exports, 28 record-graph
 exports, and one verified pointer cursor). Existing adapters can supersede an
 automatic export, so those numbers are not additive. The 46 reserved
@@ -63,6 +141,14 @@ grant a new capability. For the one supported recursive `T**` cursor shape, AIR
 proves that the same local is updated only by the single pointer load; this is
 not general `T**` support. The original strict checked mode still permits
 only its explicit operands and frames.
+
+An AOT closure can import `Free` and `MSize` through a checked heap contract.
+The address must be null or the exact base of a live application allocation
+borrowed from a typed input or a pointer field read during this call.
+Frames, globals, interior pointers and stale leases do not grant ownership,
+even if a freed address already has a new occupant. A cursor can measure its
+current node or save the next pointer before freeing that node. The JVM
+executes the original HolyC loop, not a Java version of the list routine.
 
 Native differential cases include `LinkedLstCnt` following three separate
 allocations, `FileCnt` following file-directory links, and the FIFO backing
@@ -99,8 +185,7 @@ cmake --build build-jvm-native --target aiwnios -j4
 mkdir -p build-jvm
 python3 tools/build-jvm-image.py --native "$PWD/aiwnios" --jdk /path/to/jdk27 \
   --output "$PWD/build-jvm/AiwniosGraphics.jar"
-java -Xverify:all --illegal-native-access=deny -jar build-jvm/AiwniosGraphics.jar \
-  --guest-desktop-complete
+java -jar build-jvm/AiwniosGraphics.jar
 ```
 
 The desktop uses the current directory as read-only virtual drive `T:`.

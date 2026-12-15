@@ -9,6 +9,8 @@ import sys
 import tempfile
 import zipfile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
 from prompt.probe import persistent_cases
 
 HERE = Path(__file__).resolve().parent
@@ -107,6 +109,41 @@ MEMORY_CASES = [
     ("x[11]+40;", 51),
 ]
 
+# Cross both root imports and emitted source bodies that call them.
+CHECKED_MEMORY_CASES = [
+    ('StrLen("Hello");', 5),
+    ('StrCmp("A","z");', -57),
+    ('StrICmp("AbCd","abcD");', 0),
+    ('StrNCmp("AbCd","AbXX",2);', 0),
+    ('StrNICmp("AbCd","aBcX",3);', 0),
+    ('StrNCmp("A","B",0);', 0),
+    ('U8 *txt=StrNew("one/two");', None),
+    ('U8 *dst=CAlloc(16);', None),
+    ('StrMatch("two",txt)==txt+4;', 1),
+    ('StrIMatch("TwO",txt)==txt+4;', 1),
+    ('StrIMatch("TwOx",txt)==NULL;', 1),
+    ('StrIMatch("",txt)==txt;', 1),
+    ('StrLastRem(txt,"/",dst)==dst;', 1),
+    ('StrCmp("one",txt);', 0),
+    ('StrCmp("two",dst);', 0),
+    ('StrCpy(dst,txt)==dst;', 1),
+    ('StrCpy(dst+1,dst)==dst+1;', 1),
+    ('StrCmp(dst,"oone");', 0),
+    ('IsDotC("Test.HC.C");', 1),
+    ('IsDotZ("Test.HC.Z");', 1),
+    ('IsDotZ("Test.Z");', 0),
+    ('FileAttr("Test.HC.Z");', 1024),
+    ('HelpIndexCnt("AC;BB;BE;A;","B");', 2),
+    ('dst[0]=255;', 255),
+    ('dst[1]=0;', 0),
+    ('StrCmp(dst,"A");', 190),
+    ('StrCmp("A",dst);', -190),
+    ('StrNICmp(dst,"A",1);', 158),
+    ('StrICmp("A",dst);', -158),
+    ('StrNCmp("ABCD","ABC",-1);', 68),
+    ('51;', 51),
+]
+
 QUEUE_CASES = [
     ("CQue q,a,b,c;", None),
     ("I64 Start(){QueInit(&q);return q.next==&q && q.last==&q;}", None),
@@ -185,6 +222,257 @@ AUTOMATIC_CASES = [
     ("LowPass1(0.,2.5,19.5);", 2.5),
     ("1+;", "error"),
     ("Bcd2Bin(0x51);", 51),
+]
+
+
+# These records have callback members; none of the calls requires invoking
+# one. Exercise the generated bodies, including data links and an interior
+# result, using definitions in the live guest prompt.
+RECORD_CASES = [
+    ("I64 RecPixels(){CDC *dc=CAlloc(sizeof(CDC));I64 n;dc->width_internal=3;dc->height=2;"
+     "dc->body=CAlloc(6);dc->body[1]=7;dc->body[5]=7;n=DCColorChg(dc,7,9);DCMono(dc,9,5,3);"
+     "n=n*1000+dc->body[1]*100+dc->body[2]*10+dc->body[5];Free(dc->body);Free(dc);return n;}",None),
+    ("RecPixels;",2535),
+    ("I64 RecRect(){CCtrl *c=CAlloc(sizeof(CCtrl));I64 n;c->scrn_right=10;c->scrn_bottom=20;"
+     "n=CtrlInsideRect(c,10,20)*10+CtrlInsideRect(c,11,20);Free(c);return n;}",None),
+    ("RecRect;",10),
+    ("I64 RecClick(){CCtrl *c=CAlloc(sizeof(CCtrl));CCtrlBttnState *s=CAlloc(sizeof(CCtrlBttnState));"
+     "I64 n;c->state=s;s->num_states=3;LeftClickCtrlBttn(c,0,0,1);n=s->state;Free(s);Free(c);return n;"
+     "}",None),
+    ("RecClick;",1),
+    ("I64 RecOde(){CMathODE *o=CAlloc(sizeof(CMathODE));CMass *m=CAlloc(sizeof(CMass));I64 n;"
+     "m->next=&o->next_mass;o->next_mass=m;o->next_spring=&o->next_spring;m->flags=1;m->num=7;"
+     "ODERenum(o);ODERstInactive(o);n=m->num*10+m->flags;Free(m);Free(o);return n;}",None),
+    ("RecOde;",0),
+    ("I64 RecRegs(){CTask *t=CAlloc(sizeof(CTask));I64 n;"
+     "n=TaskRegAddr(t,10)==&t->context_save_area[4];Free(t);return n;}",None),
+    ("RecRegs;",1),
+    ("I64 RecExt(){CDC *dc=CAlloc(sizeof(CDC));I64 n;DCExtentsInit(dc);n=dc->min_x==I64_MAX;Free(dc);"
+     "return n;}",None),
+    ("RecExt;",1),
+    ("I64 RecDoc(){CDocEntry *e=CAlloc(sizeof(CDocEntry));I64 n;n=IsEditableText(e);Free(e);return n;}",None),
+    ("RecDoc;",1),
+    ("DCColorChg(NULL,1);","error"), ("51;",51),
+]
+
+
+# Native -F keeps only extern declarations of these private records. Use
+# independent packed input bytes on both sides to check the real Cmp bodies.
+# The separate JVM-only probe below exercises the recovered member names.
+FORWARD_CASES = [
+    ("I64 CmpScore(){I64 *a=CAlloc(24),*b=CAlloc(24);I64 n;*a=4;*b=19;"
+     "n=OptMVCompare(a,b);Free(a);Free(b);return n;}",None),
+    ("CmpScore;",15),
+    ("I64 CmpSprite(){I64 *h=CAlloc(88),*n=CAlloc(88);I32 *x=CAlloc(4),*y=CAlloc(4);"
+     "I64 v;*x=15;*y=9;*h=n;*n=h;n[4]=1;n[6]=x;n[7]=y;SpriteCtrlPtsMove(h,5,-2);"
+     "v=*x*100+*y;Free(y);Free(x);Free(n);Free(h);return v;}",None),
+    ("CmpSprite;",2007),
+    ("I64 CmpMesh(){U8 *e=CAlloc(368),*p=CAlloc(68),*t=CAlloc(64);I64 n;"
+     "*(e+172)(I64 *)=p;*(e+256)(I64 *)=t;*p(I64 *)=e+172;*t(I64 *)=e+256;"
+     "*(t+40)(I64 *)=p;*(t+48)(I64 *)=p;*(t+56)(I64 *)=p;"
+     "MeshVertexSelAll(e,1);MeshTriSelAll(e,1);MeshVertexIgnoreSet(e,1);MeshP0Offset(e,1,2,3);"
+     "MeshSwapAxes(e,0,4);MeshInvertAxis(e,8);MeshColorTris(e);MeshRevTris(e);"
+     "n=MeshSize(e)+100*MeshSelCnt(e)+1000*(*(p+64)(I32 *))+10000*(*(p+24)(I32 *));"
+     "Free(p);Free(t);Free(e);return n;}",None),
+    ("CmpMesh;",25236),
+    ("I64 CmpCenter(){U8 *e=CAlloc(368);CTask *t=CAlloc(sizeof(CTask));I64 n;"
+     "t->pix_width=120;t->pix_height=90;*(e+360)(I64 *)=1;MeshRecalcCxCy(t,e);"
+     "n=*(e+24)(I64 *)*100+*(e+32)(I64 *);Free(e);Free(t);return n;}",None),
+    ("CmpCenter;",6045),
+    ("I64 CmpGlobal(){MeshClipInit;return 51;}",None),
+    ("MeshSelCnt(NULL);","error"),("CmpGlobal;",51),
+]
+
+
+def verify_linked_reads(java,options):
+    """Keep provenance through the guest parser, CIR and the live AIR emitter."""
+    source = b"""I64 LimitA=7;
+I16 CountA=-4;
+F64 CoefA=1.5;
+I64 DirectReading(){return LimitA+CountA+ToI64(CoefA);}
+I64 PointerReading(I64 *p){return *p;}
+DirectReading;
+PointerReading(&LimitA);
+LimitA=51;
+CountA=-2;
+CoefA=2.;
+DirectReading;
+Uf("DirectReading");
+Uf("PointerReading");
+DirectReading;
+"""
+    run = subprocess.run([*java, "--definitions"], input=source, check=True, timeout=30,
+                         **{k: v for k, v in options.items() if k != "stdin"})
+    before, _, code = run.stdout.partition(b".DirectReading()J")
+    direct, _, pointer = code.partition(b".PointerReading(J)J")
+    if (b"=4\n" not in before or b"=7\n" not in before or
+            not pointer.endswith(b"session 9 0 51\ndefinitions 5\n") or
+            direct.count(b"MethodHandle.invokeExact:()J") != 2 or
+            direct.count(b"MethodHandle.invokeExact:()D") != 1 or
+            b"LiveDataMemory.load" in direct or b"LiveDataMemory.load:(JI)J" not in pointer):
+        raise ValueError(f"Bad direct or indirect global load: {run.stdout!r}")
+
+
+def verify_private_fields(java,options):
+    source=(b"I64 CmpTyped(){CMeshFrame *e=CAlloc(sizeof(CMeshFrame));"
+            b"CMeshEdVertex *v=CAlloc(sizeof(CMeshEdVertex));I64 n;"
+            b"e->vertex_head.next=v;e->tri_head.next=&e->tri_head;v->next=&e->vertex_head;"
+            b"MeshVertexSelAll(e,1);MeshP0Offset(e,1,2,3);n=MeshSize(e)+100*v->p.z;"
+            b"Free(v);Free(e);return n;}\nCmpTyped;\n")
+    result=subprocess.run([*java,"--definitions"],input=source,check=True,timeout=30,
+                          **{k:v for k,v in options.items() if k!="stdin"})
+    if not result.stdout.endswith(b"session 1 0 320\ndefinitions 1\n"):
+        raise ValueError(f"Unresolved Cmp field or inline queue: {result.stdout!r}")
+
+
+# These are original linked HCRT destructors, not Java implementations.
+# Error cases are JVM-only. Never pass invalid addresses to a native Free.
+HEAP_CASES = [
+    ("CFifoU8 *ownedFifo=CAlloc(sizeof(CFifoU8));",None),
+    ("U8 *child=CAlloc(24);",None),
+    ("I64 GRelease(){ownedFifo->buf=child;FifoU8Del(ownedFifo);return 51;}",None),
+    ("GRelease;",51), ("Free(child),1;","error"), ("Free(ownedFifo),1;","error"),
+    ("I64 GDrop(){CFifoI64 *a=CAlloc(sizeof(CFifoI64));a->buf=CAlloc(32);FifoI64Del(a);return 51;}",None),
+    ("GDrop;",51),
+    ("I64 GEntries(){CDirEntry *a=CAlloc(sizeof(CDirEntry)),*b=CAlloc(sizeof(CDirEntry)),"
+     "*c=CAlloc(sizeof(CDirEntry));a->full_name=CAlloc(8);b->full_name=CAlloc(3);"
+     "a->sub=b;DirTreeDel2(a);DirEntryDel2(c);return 51;}",None),
+    ("GEntries;",51),
+    ("I64 GStack(){CCmpCtrl *cc=CAlloc(sizeof(CCmpCtrl));CLexFile *a=CAlloc(sizeof(CLexFile));"
+     "cc->lex_prs_stk=a;LexPopNoRestore(cc);I64 ok=!cc->lex_prs_stk;Free(cc);return ok;}",None),
+    ("GStack;",1),
+    ("I64 GQueue(){CQueVectU8 *a=CAlloc(sizeof(CQueVectU8)),*b=CAlloc(sizeof(CQueVectU8));"
+     "a->last=a->next=b;b->last=b->next=a;QueVectU8Del(a);return 51;}",None),
+    ("GQueue;",51),
+    ("I64 GMenus(){CMenu *a=CAlloc(sizeof(CMenu));CMenuEntry *x=CAlloc(sizeof(CMenuEntry)),"
+     "*y=CAlloc(sizeof(CMenuEntry)),*z=CAlloc(sizeof(CMenuEntry));a->sub=x;x->sub=y;"
+     "MenuDel(a);MenuDelSub(z);return 51;}",None),
+    ("GMenus;",51),
+    ("I64 GSound(){CSndData *a=CAlloc(sizeof(CSndData)),*b=CAlloc(sizeof(CSndData));"
+     "a->last=a->next=b;b->last=b->next=a;b->tS=1.;SndShift(a,2.);"
+     "I64 ok=a->next==a && a->last==a;Free(a);return ok;}",None),
+    ("GSound;",1),
+    ("I64 GFM(){CFMUncollapsedLst *a=CAlloc(sizeof(CFMUncollapsedLst)),*b=CAlloc(sizeof(CFMUncollapsedLst));"
+     "a->next=b;b->name=CAlloc(8);FMDelUncollapsedLst(a);return 51;}",None),
+    ("GFM;",51),
+    ("I64 GBlob(){CAiwniosAOTBlob *a=CAlloc(sizeof(CAiwniosAOTBlob));"
+     "CQue *x=CAlloc(sizeof(CQue)),*y=CAlloc(sizeof(CQue));x->next=x;y->next=y;"
+     "a->asm_patches=x;a->to_fill=y;a->data=CAlloc(8);AiwniosAOTBlobDel(a);return 51;}",None),
+    ("GBlob;",51),
+    ("I64 GMembers(){CHashClass *c=CAlloc(sizeof(CHashClass));"
+     "CMemberLst *m=CAlloc(sizeof(CMemberLst)),*n=CAlloc(sizeof(CMemberLst));n->str=CAlloc(6);"
+     "m->str=CAlloc(13);c->member_lst_and_root=m;c->size=15;ClassMemberLstDel(c);"
+     "I64 ok=!c->size && !c->member_lst_and_root;MemberLstDel(n);Free(c);return ok;}",None),
+    ("GMembers;",1),
+    ("I64 GHash(){CHashTable *t=CAlloc(sizeof(CHashTable));"
+     "CHashSrcSym *a=CAlloc(sizeof(CHashSrcSym)),*b=CAlloc(sizeof(CHashSrcSym)),*c=CAlloc(sizeof(CHashSrcSym));"
+     "t->body=CAlloc(8);a->str=CAlloc(8);a->str[0]=65;b->str=CAlloc(8);a->next=b;t->body[0]=a;"
+     "I64 ok=HashRemDel(a,t) && t->body[0]==b;HashTableDel(t);HashDel(c);return ok;}",None),
+    ("GHash;",1),
+    ("I64 GListSize(){U8 **a=CAlloc(8),**b=CAlloc(13),**c=CAlloc(96);I64 n;*a=b;*b=c;"
+     "n=LinkedLstSize(a);LinkedLstDel(a);return n;}",None),
+    ("GListSize;",280), ("LinkedLstSize(NULL);",0), ("LinkedLstDel(NULL),51;",51),
+    # user_data is declared as I64, not a pointer. A live numeric address
+    # in this field must never create an allocation grant.
+    ("CDirEntry *opaqueDir=CAlloc(sizeof(CDirEntry));",None),
+    ("U8 *privateBlock=CAlloc(8);",None),
+    ("I64 GForeign(){opaqueDir->user_data=privateBlock;DirEntryDel2(opaqueDir);return 1;}",None),
+    ("GForeign;","error"), ("Free(privateBlock),Free(opaqueDir),51;",51),
+    ("I64 GCycle(){U8 **a=CAlloc(8);*a=a;LinkedLstDel(a);return 1;}",None),
+    ("GCycle;","error"), ("FifoU8Del(NULL),51;","error"), ("51;",51),
+]
+
+
+SEGMENT_CASES = [
+    ("CArcCtrl *ArcProbeInit(){CArcCtrl *c=CAlloc(sizeof(CArcCtrl));c->min_bits=8;"
+     "c->min_table_entry=256;c->free_idx=256;c->next_bits_in_use=9;c->free_limit=512;"
+     "c->saved_basecode=U32_MAX;c->entry_used=1;ArcEntryGet(c);c->entry_used=1;return c;}",None),
+    ("I64 ArcProbe(){CArcCtrl *a=ArcProbeInit,*b=ArcProbeInit;"
+     "U8 *src=CAlloc(16),*buf=CAlloc(32),*dst=CAlloc(16),*stack=CAlloc(32);I64 i,n;"
+     "for(i=0;i<12;i++)src[i]=65+(i%2);a->src_buf=src;a->src_size=12;a->dst_buf=buf;"
+     "a->dst_size=128;ArcCompressBuf(a);n=ArcFinishCompression(a)+a->dst_pos*100;"
+     "b->src_buf=buf;b->src_size=a->dst_pos;b->dst_buf=dst;b->dst_size=12;"
+     "b->stk_base=stack;b->stk_ptr=stack;ArcExpandBuf(b);n+=b->dst_pos;"
+     "for(i=0;i<12;i++)if(dst[i]!=src[i])n=-1;"
+     "ArcCtrlDel(a);ArcCtrlDel(b);Free(src);Free(buf);Free(dst);return n;}",None),
+    ("ArcProbe;",5413), # 54 compressed bits, 12 original bytes completely recovered
+    ("I64 ArcEdge(){CArcCtrl *a=ArcProbeInit;I64 n;a->next_bits_in_use=12;a->free_limit=4096;"
+     "a->free_idx=4094;ArcEntryGet(a);n=a->next_entry==&a->compress[4095];Free(a);return n;}",None),
+    ("ArcEdge;",1),("ArcFinishCompression(NULL);","error"),
+    ("CArcCtrl *retiredArc=CAlloc(sizeof(CArcCtrl));",None),
+    ("U8 *retiredStack=CAlloc(32);",None),
+    ("I64 ArcRelease(){retiredArc->stk_base=retiredStack;ArcCtrlDel(retiredArc);return 51;}",None),
+    ("ArcRelease;",51),("Free(retiredStack),1;","error"),("Free(retiredArc),1;","error"),
+    ("51;",51),
+]
+
+
+# Integration cases for combined heap, record, inline and memory imports.
+# Native -F has no public CMeshFrame definition; the packed input uses
+# the same queue offsets as the independent forward-record fixture.
+HEAP_RECORD_CASES = [
+    ("I64 GControl(){CCtrl *h=CAlloc(sizeof(CCtrl)),*c=CAlloc(sizeof(CCtrl));h->next=h->last=c;"
+     "c->next=c->last=h;c->state=CAlloc(16);CtrlBttnDel(c);I64 ok=h->next==h && h->last==h;Free(h);"
+     "return ok;}",None),
+    ("GControl;",1),
+    ("I64 GKey(){CKeyDevEntry *h=CAlloc(sizeof(CKeyDevEntry)),*c=CAlloc(sizeof(CKeyDevEntry));"
+     "h->next=h->last=c;c->next=c->last=h;KeyDevRem(c);I64 ok=h->next==h && h->last==h;Free(h);return ok;}",None),
+    ("GKey;",1),
+    ("I64 GCD(){CDC *dc=CAlloc(sizeof(CDC));dc->body=CAlloc(24);dc->depth_buf=CAlloc(256);"
+     "I64 n=DCSize(dc);Free(dc->body);Free(dc->depth_buf);Free(dc);return n;}",None),
+    ("GCD;",984),
+    ("I64 GOV(){CMathODE *o=CAlloc(sizeof(CMathODE));o->state=CAlloc(8);o->array_base=CAlloc(80);"
+     "I64 n=ODESize(o);Free(o->state);Free(o->array_base);Free(o);return n;}",None),
+    ("GOV;",664),
+    ("I64 GJob(){CJob *c=CAlloc(sizeof(CJob));c->aux_str=CAlloc(8);JobDel(c);return 51;}",None),
+    ("GJob;",51),
+    ("I64 GJobQ(I64 k){CJob *h=CAlloc(sizeof(CJob)),*c=CAlloc(sizeof(CJob));h->next=h->last=c;"
+     "c->next=c->last=h;c->aux_str=CAlloc(7);c->job_code=1;c->msg_code=2;c->aux1=19;if(k)JobQueDel(h);"
+     "else SysMacroStripKey(h,19,0);I64 ok=h->next==h && h->last==h;Free(h);return ok;}",None),
+    ("GJobQ(0);",1),
+    ("GJobQ(1);",1),
+    ("I64 GDocBuf(){CDoc *d=CAlloc(sizeof(CDoc));"
+     "CDocBin *h=CAlloc(sizeof(CDocBin)),*b=CAlloc(sizeof(CDocBin));h->next=h->last=b;b->next=b->last=h;"
+     "b->use_cnt=2;b->tag=CAlloc(13);b->data=CAlloc(128);DocBinDel(d,b);I64 n=b->use_cnt;DocBinDel(d,b);"
+     "n=10*n+(h->next==h && h->last==h);Free(h);Free(d);return n;}",None),
+    ("GDocBuf;",11),
+    ("I64 GDHistory(){CDoc *d=CAlloc(sizeof(CDoc));CDocUndo *u=CAlloc(sizeof(CDocUndo));"
+     "u->body=CAlloc(16);DocUndoDel(d,u);Free(d);return 51;}",None),
+    ("GDHistory;",51),
+    ("I64 GDop(I64 k){CDoc *d=CAlloc(sizeof(CDoc));CDocEntry *x=CAlloc(sizeof(CDocEntry));"
+     "d->head.next=d->head.last=x;x->last=x->next=d;x->de_flags=1;x->tag=CAlloc(17);d->cur_entry=x;"
+     "I64 n=DocEntrySize(d,x);if(k==0)DocEntryDel(d,x);if(k==1)DocDelToNum(d,1);"
+     "if(k==2)DocDelToEntry(d,x,1);if(k==3)EdLineDel(d);"
+     "n=10*n+(d->head.next==d && d->head.last==d && d->cur_entry==d);Free(d);return n;}",None),
+    ("GDop(0);",5281),
+    ("GDop(1);",5281),
+    ("GDop(2);",5281),
+    ("GDop(3);",5281),
+    ("I64 GMesh(I64 k){U8 *e=CAlloc(368),*p=CAlloc(68),*t=CAlloc(64);I64 *a=e+172,*b=e+256;*a=a[1]=p;"
+     "*b=b[1]=t;*p(I64 *)=*(p+8)(I64 *)=a;*t(I64 *)=*(t+8)(I64 *)=b;*(p+64)(I32 *)=1;*(t+36)(I32 *)=1;"
+     "*(t+40)(I64 *)=p;*(t+48)(I64 *)=p;*(t+56)(I64 *)=p;if(k==0){MeshTriDel(e,t);MeshVertexDel(e,p);"
+     "}if(k==1)MeshClipDel(e);if(k==2)MeshCleanUp(e);if(k==3)MeshVertexDel(e,p);"
+     "I64 n=(*a==a && a[1]==a && *b==b && b[1]==b);Free(e);return n;}",None),
+    ("GMesh(0);",1),
+    ("GMesh(1);",1),
+    ("GMesh(2);",1),
+    ("GMesh(3);",1),
+    ("I64 GHashed(){CHashSrcSym *h=CAlloc(sizeof(CHashSrcSym));h->str=CAlloc(11);I64 n=HashEntrySize2(h);"
+     "Free(h->str);Free(h);return n;}",None),
+    ("GHashed;",144),
+    ("I64 GTabled(){CHashTable *t=CAlloc(sizeof(CHashTable));CHashSrcSym *h=CAlloc(sizeof(CHashSrcSym));"
+     "h->str=CAlloc(11);t->body=CAlloc(8);t->body[0]=h;I64 n=HashTableSize2(t);Free(t->body);Free(h->str);"
+     "Free(h);Free(t);return n;}",None),
+    ("GTabled;",224),
+    ("I64 GLex(){CCmpCtrl *cc=CAlloc(sizeof(CCmpCtrl));"
+     "CLexFile *a=CAlloc(sizeof(CLexFile)),*b=CAlloc(sizeof(CLexFile));cc->lex_prs_stk=a;"
+     "cc->lex_include_stk=b;a->last_U16=64;LexPopRestore(cc);"
+     "I64 ok=!cc->lex_prs_stk && cc->last_U16==64 && b->last_U16==64;Free(b);Free(cc);return ok;}",None),
+    ("GLex;",1),
+    ("I64 GMems(){CHashClass *c=CAlloc(sizeof(CHashClass));CMemberLst *m=CAlloc(sizeof(CMemberLst));"
+     "c->member_lst_and_root=m;m->str=CAlloc(17);I64 n=MemberLstSize(c);Free(m->str);Free(m);Free(c);"
+     "return n;}",None),
+    ("GMems;",272),
 ]
 
 
@@ -464,8 +752,22 @@ CALLBACK_CASES = [
 ]
 
 
+OWNED_CASES = [
+    ("I64 MemberProbe(I64 r){CMemberLst *p=MemberLstNew(r);I64 v=p->reg;Free(p);return v;}", None),
+    ("MemberProbe(-12);", -12),
+    ("I64 ClassProbe(){CHashClass *p=PrsClassNew();I64 v=p[3].ptr_stars_cnt*100+p[4].size;Free(p);return v;}", None),
+    ("ClassProbe;", 308),
+    ("I64 FunProbe(){CHashFun *p=PrsFunNew();I64 v=p[2].ptr_stars_cnt*100+p[4].size;Free(p);return v;}", None),
+    ("FunProbe;", 208),
+    ("CMemberLst *owned1=MemberLstNew(47);", None),
+    ("owned1->reg;", 47),
+    ("I64 DropOwned(){Free(owned1);return 1;}", None),
+    ("DropOwned;", 1), ("DropOwned;", "error"), ("MemberProbe(51);", 51),
+]
+
+
 def verify_environment(jar):
-    from prompt.auto_hcrt import ENVIRONMENT, environment, inventory, service
+    from tools.jvm.auto_hcrt import ENVIRONMENT, environment, inventory, service, heap_service
     from dataclasses import replace
     with zipfile.ZipFile(jar) as image:
         with image.open("hcrt-functions.tsv") as entry:
@@ -487,8 +789,32 @@ def verify_environment(jar):
                 or service(symbols["__GetTicksHP"],"host-required") is not None
                 or service(symbols["Free"],"host-provided") is not None):
             raise ValueError("HCRT dependency does not respect the checked service ABI")
+        for name in ("DCColorChg","DCMono","CtrlInsideRect","LeftClickCtrlBttn","ODERenum",
+                     "ODERstInactive","TaskRegAddr","DCExtentsInit","IsEditableText",
+                     "ArcEntryGet","ArcCompressBuf","ArcFinishCompression","ArcExpandBuf","ArcCtrlDel"):
+            owner,state,detail=status[name]
+            if (state!="emitted" or not detail.removeprefix("data:").startswith("graph:") or
+                    owner+".class" not in image.namelist()):
+                raise ValueError("Unlinked typed record: "+name)
+        for name in ("Free","MSize"):
+            fn=symbols[name]
+            if (not heap_service(fn,"host-provided") or heap_service(fn,"host-required") or
+                    heap_service(replace(fn,args=("I64i:0:7:32:0:-",)),"host-provided") or
+                    heap_service(replace(fn,args=("U8i:2:2:32:0:-",)),"host-provided") or
+                    heap_service(replace(fn,result="F64:0:10"),"host-provided")):
+                raise ValueError("Invalid heap service declaration: "+name)
+        for name,service_name,helper in (("FifoI64Del","Free",b"freeOwned"),("ArcCtrlDel","Free",b"freeOwned"),
+                                         ("LinkedLstSize","MSize",b"sizeOwned")):
+            owner,state,detail=status[name]
+            if state!="emitted" or ";heap:"+service_name+";" not in detail or helper not in image.read(owner+".class"):
+                raise ValueError("Unlinked checked heap service: "+name)
+        for name in ("MemberLstNew","PrsClassNew","PrsFunNew"):
+            owner,state,detail=status[name]
+            if (state!="emitted" or ";owned:" not in detail or
+                    b"allocateResult" not in image.read(owner+".class")):
+                raise ValueError("Unlinked checked constructor: "+name)
         for name,(owner,state,detail) in status.items():
-            if state=="emitted" and detail.startswith(("checked:","graph:","cursor:")):
+            if state=="emitted" and detail.startswith(("data:","checked:","graph:","cursor:")):
                 data=image.read(owner+".class")
                 if any(c in data for c in (b"air/runtime/Native",b"air/runtime/TaskContext",b"air/runtime/ModuleBlobs")):
                     raise ValueError("Unscoped helper in checked HCRT class "+name)
@@ -518,6 +844,8 @@ def main():
     parser.add_argument("--jdk", type=Path, required=True)
     parser.add_argument("--automatic", action="store_true",
                         help="exercise automatically emitted and linked HCRT functions")
+    parser.add_argument("--boot-recovery", action="store_true",
+                        help="verify a denied write in a --mode prompt image")
     parser.add_argument("--callback", action="store_true", help="compare a live CDC callback to native")
     args = parser.parse_args()
     jdk = args.jdk.resolve() / "bin"
@@ -575,13 +903,60 @@ def main():
                 raise ValueError(f"Local escape/recovery regression: {denied.stdout!r} {denied.stderr[-800:]!r}")
             print("Escaping addresses, uninitialized locals and invalid callback tokens rejected; prompt recovered.")
             return
+        if args.boot_recovery:
+            # Boot literals have one backing store. The JVM only lends read
+            # access to them, so a denied store must leave the session usable.
+            boot = subprocess.run([*java[:3], "-jar", jar, "--prompt"],
+                input=(b"mon_start_days1[1]=42;\nmon_start_days1[1];\n"
+                       b"ScanCode2Char(16)==NORMAL_KEY_SCAN_DECODE_TABLE[16];\n"
+                       b"text.font==sys_font_std;\nsys_focus_task==Fs;\nset_bits_table[255];\n"
+                       b"rev_bits_table[1];\npow10_I64[309]==1.0;\n51;\n"),
+                timeout=60, **{k: v for k,v in options.items() if k!="stdin"})
+            states=[line.rsplit(b"=",1)[-1] for line in boot.stdout.splitlines()
+                    if line.startswith(b">") and b" ans=" in line]
+            if (boot.returncode or b"Read-only HCRT data symbol" not in boot.stdout or
+                    states!=[b"31",b"1",b"1",b"1",b"8",b"128",b"1",b"51"] or b"boot-prompt 51" not in boot.stdout):
+                raise ValueError(f"Boot symbol recovery failed: {boot.stdout[-900:]!r} {boot.stderr[-500:]!r}")
+            print("Read-only boot symbol rejected a write, preserved its value and resumed the prompt.")
+            scheduler = (HERE / "prompt/Scheduler.HC").read_bytes().replace(b"ExitAiwnios(0);", b"")
+            run = subprocess.run([*java[:3], "-jar", jar, "--prompt"], input=scheduler,
+                timeout=30, **{k: v for k,v in options.items() if k!="stdin"})
+            expected = (b"empty=0:0", b"wake=42", b"queued=1", b"scalar=42", b"alloc=42",
+                        b"taskheap=42", b"borrow=43", b"spawn=42")
+            lines = [line.lstrip(b">") for line in run.stdout.splitlines()]
+            if run.returncode or b"Compiler:" in run.stdout or not all(x in lines for x in expected):
+                raise ValueError(f"Boot scheduler failed: {run.stdout[-900:]!r} {run.stderr[-1000:]!r}")
+            print("Standalone JVM prompt: scheduler callbacks, wait flags and heap access passed.")
+            if not args.automatic:
+                return
         if args.automatic:
             verify_environment(jar)
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
             subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
-                            HERE / "prompt/CheckedExportOracle.java"], check=True, timeout=60)
+                            HERE / "prompt/CheckedExportOracle.java", HERE / "prompt/OwnedResultOracle.java",
+                            HERE / "prompt/HeapServiceOracle.java"],
+                           check=True, timeout=60)
+            subprocess.run([*java[:-1], "aiwnios.runtime.HeapServiceOracle"], cwd=isolate,
+                           env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "heap-exports", HEAP_CASES, b"session 16 5 51\ndefinitions 18")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "heap-records", HEAP_RECORD_CASES, b"session 21 0 272\ndefinitions 14")
+            subprocess.run([*java[:-1], "aiwnios.runtime.OwnedResultOracle"], cwd=isolate,
+                           env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "owned-exports", OWNED_CASES, b"session 6 1 51\ndefinitions 5")
             subprocess.run([*java[:-1], "aiwnios.runtime.CheckedExportOracle"], cwd=isolate,
                            env=options["env"], check=True, timeout=30)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "record-exports", RECORD_CASES, b"session 8 1 51\ndefinitions 7")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "forward-exports", FORWARD_CASES, b"session 5 1 51\ndefinitions 5")
+            verify_private_fields(java,options)
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "checked-memory-imports", CHECKED_MEMORY_CASES, b"session 29 0 51\ndefinitions 2")
+            persistent_cases(args.native.resolve(), native, env, java, options,
+                             "segmented-exports", SEGMENT_CASES, b"session 4 3 51\ndefinitions 6")
             persistent_cases(args.native.resolve(), native, env, java, options,
                              "graph-exports", GRAPH_CASES, b"session 5 2 51\ndefinitions 3")
             persistent_cases(args.native.resolve(), native, env, java, options,
@@ -591,6 +966,7 @@ def main():
             return
         subprocess.run([*java[:-1], "aiwnios.runtime.StorageExportOracle"], cwd=isolate,
                        env=options["env"], check=True, timeout=30)
+        verify_linked_reads(java, options)
         persistent_cases(args.native.resolve(), native, env, java, options,
                          "matrix-exports", CASES, b"session 36 1 51\ndefinitions 15")
         persistent_cases(args.native.resolve(), native, env, java, options,

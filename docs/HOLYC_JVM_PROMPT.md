@@ -3,7 +3,7 @@
 Run the optional terminal after the original HolyC `KMain`:
 
 ```sh
-python3 tests/backend/jvm/probe.py --run /path/to/offline/aiwnios \
+python3 -m tools.jvm.bootstrap --run /path/to/offline/aiwnios \
     --jdk "$JAVA_HOME" --heap --tables --strings --task-init \
     --compiler-tables --compiler-init --keyboard --mouse --kmain --prompt \
     --bundle /tmp/AiwniosJvmPrompt.jar

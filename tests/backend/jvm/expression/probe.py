@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Verify live plain-source expression parsing and CIR folding entirely on JVM."""
 import argparse
-import importlib.util
 import os
 from pathlib import Path
 import random
@@ -12,7 +11,9 @@ import sys
 import tempfile
 
 HERE=Path(__file__).resolve().parent
-ROOT=HERE.parents[3]
+sys.path.insert(0, str(HERE.parents[3]))
+from tools.jvm import BOOT, ROOT, lexer
+
 AIR_ROOT=ROOT/'vendor/air'
 HOST='aiwnios/runtime/ExpressionHost'
 LEX='aiwnios/runtime/HolyCLexHost'
@@ -46,10 +47,6 @@ def chunk(data,start,end):
 
 
 def build(work,binary,boot,jdk):
-    # Reuse the same source lexer and bitmap preparation as the lexer oracle.
-    spec=importlib.util.spec_from_file_location('lexer_probe',HERE.parent/'lexer/probe.py')
-    lexer=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lexer)
     lexer.build(work,binary,boot,jdk)
     source=(ROOT/'Src/AIWNIOS_PrsExp.HC').read_bytes()
     header=(ROOT/'Src/CompilerA.HH').read_bytes()
@@ -81,8 +78,8 @@ def build(work,binary,boot,jdk):
         chunk(source,b'Bool LexConstFold(',b'U8 *LexExpression2BinEx('),
         b'extern CHashClass *MissingType(CCmpCtrl *cc); extern U8 *MissingString(CCmpCtrl *cc);',
         parser,
-        (HERE.parent/'fold/FoldState.HC').read_bytes(),
-        (HERE/'ExpressionState.HC').read_bytes(),
+        (BOOT/'fold/FoldState.HC').read_bytes(),
+        (BOOT/'expression/ExpressionState.HC').read_bytes(),
     ]))
     init=(ROOT/'Src/CInit.HC').read_bytes()
     table=chunk(init,b'CIntermediateStruct intermediate_code_table[',b'\n};')
@@ -115,7 +112,7 @@ def build(work,binary,boot,jdk):
     run(sys.executable,ROOT/'tools/holyc-to-jvm.py','--module','--unsafe',*flags,
         binary,boot,guest,','.join(METHODS),work/'HolyCExpression.class')
     run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,stub,HERE/'ExpressionHost.java',
-        HERE/'CirWordLowering.java',AIR_ROOT/'runtime/java24/air/runtime/AirWordClass.java')
+        BOOT/'expression/CirWordLowering.java',AIR_ROOT/'runtime/java24/air/runtime/AirWordClass.java')
 
 
 def compare(work,binary,boot,jdk):

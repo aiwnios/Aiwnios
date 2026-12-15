@@ -8,7 +8,7 @@ typedef struct {
   const char *function, *class_name, *output;
   const char *module_methods, *module_globals, *module_initializers, *module_imports;
   const char *module_data_imports, *module_code_addresses, *managed_indirect;
-  int unsafe_memory, frame_only, checked_memory;
+  int unsafe_memory, frame_only, checked_memory, image;
 } AirJvmRequest;
 
 static _Thread_local AirJvmRequest air_jvm_embedded_request;
@@ -89,13 +89,16 @@ static const char *air_jvm_check_holyc(const AirJvmRequest *req,
                                       const CLFuncInfo *info, const AirFunction *f) {
   // Ff_INTERRUPT, Ff_HASERRCODE, Ff_ARGPOP, Ff_NOARGPOP, Ff_INTERNAL,
   // Ff__EXTERN, Ff_DOT_DOT_DOT (Src/KernelA.HH); Ff_RET1 is ordinary.
-  if (info->is_vargs || (fun->base.flags & 0x7f00) ||
-      info->param_count != fun->arg_cnt || (uint64_t)info->param_count != f->argc)
+  int packed = !!(fun->base.flags & HC_F_DOT_DOT_DOT);
+  if ((fun->base.flags & 0x3f00) || !!info->is_vargs != packed || !!f->is_vararg != packed ||
+      (packed && (!req->image || !req->checked_memory || fun->arg_cnt > 14)) ||
+      info->param_count != (int64_t)fun->arg_cnt + 2 * packed ||
+      (uint64_t)info->param_count != f->argc)
     return "nonstandard HolyC calling convention";
   int64_t ret = air_jvm_holyc_raw(fun->return_class);
   if (req->checked_memory && (!req->module_methods || req->unsafe_memory))
     return "checked memory requires a standalone checked module";
-  if ((!req->unsafe_memory || req->frame_only) && ret == RT_PTR)
+  if ((!req->unsafe_memory || req->frame_only) && ret == RT_PTR && !req->image)
     return "returning a native pointer requires --unsafe";
   if ((ret != RT_U0 || !req->module_methods) && (ret < RT_I8i || ret > RT_F64))
     return "HolyC result does not have a supported JVM calling convention";
@@ -107,9 +110,18 @@ static const char *air_jvm_check_holyc(const AirJvmRequest *req,
     if (!member) return "could not identify the HolyC parameters";
     int64_t raw = (member->flags & HC_MLF_FUN)
         ? RT_PTR : air_jvm_holyc_raw(member->member_class);
+    // PrsDotDotDot appends a hidden I64 argc, I64 *argv pair beyond
+    // arg_cnt. Only the image path supplies scoped checked guest storage.
+    if (i >= fun->arg_cnt) {
+      int vector = i > fun->arg_cnt;
+      const HcCHashClass *type = member->member_class;
+      if (!(member->flags & HC_MLF_DOT_DOT_DOT) || !type ||
+          type->ptr_stars_cnt != vector || air_jvm_holyc_raw(type-vector) != RT_I64i)
+        return "invalid HolyC varargs tail";
+    }
     if (req->checked_memory) {
       int64_t depth = member->member_class ? member->member_class->ptr_stars_cnt : 0;
-      if ((member->flags & HC_MLF_FUN) || (raw == RT_PTR &&
+      if (((member->flags & HC_MLF_FUN) && !req->image) || (raw == RT_PTR &&
           depth != 1 && !(depth == 2 && !strcmp(req->module_methods, "image"))))
         return "checked pointer parameters require a data indirection or an image cursor";
     }

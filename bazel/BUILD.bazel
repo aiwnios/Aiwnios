@@ -34,6 +34,11 @@ bool_flag(
 )
 
 bool_flag(
+    name = "jvm_hcrt_probe",
+    build_setting_default = False,
+)
+
+bool_flag(
     name = "no_mimalloc",
     build_setting_default = False,
 )
@@ -68,6 +73,11 @@ config_setting(
 config_setting(
     name = "is_wasm_hcrt",
     flag_values = {":wasm_hcrt": "true"},
+)
+
+config_setting(
+    name = "is_jvm_hcrt_probe",
+    flag_values = {":jvm_hcrt_probe": "true"},
 )
 
 config_setting(

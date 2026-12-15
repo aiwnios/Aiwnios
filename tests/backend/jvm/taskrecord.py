@@ -3,12 +3,15 @@
 import argparse
 import os
 from pathlib import Path
+import sys
 import re
 import shutil
 import subprocess
 import tempfile
 
-from probe import ROOT, PREFIX, bootstrap, inventory, table_literals
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from tools.jvm.bootstrap import ROOT, PREFIX, bootstrap, inventory, table_literals
 
 
 def capture_task_record(binary, root, classes, env):

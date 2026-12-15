@@ -16,19 +16,26 @@ import static aiwnios.runtime.ProgramLinker.*;
 public final class ProgramLinkerOracle {
     private static final CallType WORD=new CallType("J:J"), DOUBLE=new CallType("D:D");
     private static final DataType WRITABLE_WORD=new DataType(8,true);
-    private static final CountDownLatch ENTERED=new CountDownLatch(1);
-    private static final CountDownLatch FINISH=new CountDownLatch(1);
     private static long seen;
 
     public static long twice(long x) { return 2*x; }
     public static long thrice(long x) { return 3*x; }
     public static double half(double x) { return x/2; }
     public static void record(long x) { seen=x; }
-    public static long active(long x) throws InterruptedException {
-        ENTERED.countDown();
-        if(!FINISH.await(10,TimeUnit.SECONDS)) throw new IllegalStateException("Timed out waiting for unlink");
-        return x+9;
+    private static final class PausedCall {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch finish = new CountDownLatch(1);
+
+        long active(long x) throws InterruptedException {
+            if (x == 10) {
+                entered.countDown();
+                if (!finish.await(10, TimeUnit.SECONDS))
+                    throw new IllegalStateException("Timed out waiting for unlink");
+            }
+            return x + 9;
+        }
     }
+
     private static MethodHandle handle(String name,Class<?> result,Class<?> arg) throws Exception {
         return MethodHandles.lookup().findStatic(ProgramLinkerOracle.class,name,MethodType.methodType(result,arg));
     }
@@ -131,33 +138,62 @@ public final class ProgramLinkerOracle {
         }
     }
 
-    private static void inFlight() throws Exception {
-        try(var link=new ProgramLinker();
-            var mod=link.publish(code("inFlight","InFlight",new Code(handle("active",long.class,long.class),WORD)))) {
-            long token=mod.exportToken("InFlight");
-            var result=new AtomicReference<Long>();
-            var error=new AtomicReference<Throwable>();
-            Thread task=Thread.ofVirtual().start(()->{
-                try { result.set(link.invoke(token,WORD,10)); }
-                catch(Throwable t) { error.set(t); }
+    private static void inFlight(boolean closeNamespace) throws Exception {
+        var paused = new PausedCall();
+        var target = MethodHandles.lookup().findVirtual(PausedCall.class, "active",
+                MethodType.methodType(long.class, long.class)).bindTo(paused);
+        try (var link = new ProgramLinker()) {
+            var mod = link.publish(code("inFlight", "InFlight", new Code(target, WORD)));
+            var user = link.publish(new Definition("worker", Map.of(),
+                    Map.of("run", required("InFlight", WORD))));
+            long token = mod.exportToken("InFlight");
+            var pending = link.deferWord(token);
+            reject(IllegalArgumentException.class, () -> link.invoke(token, DOUBLE, 3));
+            reject(IllegalArgumentException.class, () -> user.invokeImport("run", 3, 4));
+            var result = new AtomicReference<Long>();
+            var error = new AtomicReference<Throwable>();
+            Thread task = Thread.ofVirtual().start(() -> {
+                try {
+                    result.set(closeNamespace ? link.invoke(token, WORD, 10) : user.invokeImport("run", 10));
+                } catch (Throwable t) {
+                    error.set(t);
+                }
             });
             try {
-                if(!ENTERED.await(10,TimeUnit.SECONDS)) throw new AssertionError("Call did not enter");
-                mod.close();
-                reject(IllegalArgumentException.class,()->link.invoke(token,WORD,10));
+                if (!paused.entered.await(10, TimeUnit.SECONDS))
+                    throw new AssertionError("Call did not enter");
+                AutoCloseable scope = closeNamespace ? link : mod;
+                scope.close();
+
+                // The first call is paused. No second caller may acquire the old
+                // token, even through the registry used by generated AIR calls.
+                reject(IllegalArgumentException.class,
+                        () -> NativeCalls.invokeManaged(token, new long[] {3}, "J:J"));
+                reject(closeNamespace ? IllegalStateException.class : InvalidCall.class,
+                        () -> link.invoke(token, WORD, 3));
+                reject(InvalidCall.class, () -> pending.applyAsLong(3));
+                reject(IllegalStateException.class, () -> user.invokeImport("run", 3));
+                if (!closeNamespace) {
+                    var next = new Code(handle("twice", long.class, long.class), WORD);
+                    link.publish(code("inFlight", "InFlight", next));
+                    same(user.invokeImport("run", 3), 6);
+                    reject(InvalidCall.class, () -> pending.applyAsLong(3));
+                }
             } finally {
-                FINISH.countDown();
+                paused.finish.countDown();
                 task.join();
             }
-            if(error.get()!=null) throw new AssertionError("Retiring broke an acquired call",error.get());
-            same(result.get(),19);
-            reject(IllegalArgumentException.class,()->NativeCalls.invokeManaged(token,new long[]{10},"J:J"));
+            if (error.get() != null)
+                throw new AssertionError("Retiring broke an acquired call", error.get());
+            same(result.get(), 19);
+            reject(IllegalArgumentException.class, () -> NativeCalls.invokeManaged(token, new long[] {3}, "J:J"));
         }
     }
 
     public static void main(String[] args) throws Exception {
         symbols();
-        inFlight();
+        inFlight(false);
+        inFlight(true);
         System.out.println("JVM program linker: transactional publish, late typed imports, shadowing, and live-call retirement passed.");
     }
 }

@@ -3,6 +3,7 @@
 #
 # Usage:
 #   gui_harness.sh <binary-dir> <include-line> <tag> [max-seconds]
+#   gui_harness.sh <AiwniosGraphics.jar> <case-or-stock-include> <tag> [timeout]
 #
 # Example:
 #   gui_harness.sh /home/user/AIWN '#include "Community/blazeitfgt/zRun.HC";' mine 60
@@ -18,6 +19,19 @@ LINE=${2:?need HolyC include line}
 TAG=${3:-gui}
 MAXSEC=${4:-60}
 OUT=/tmp/opencode/gui_${TAG}
+# Use the common workload runner for the executable JAR. Unlike the native
+# driver below, it owns its Xvfb and does not rely on a PNG file-size guess.
+if [[ "$DIR" == *.jar ]]; then
+  root=$(cd "$(dirname "$0")/../.." && pwd) || exit 1
+  stock='^#include[[:space:]]+"(T:/)?Demo/Games/([[:alpha:]]+)\.HC";?$'
+  if [[ "$LINE" =~ $stock ]]; then LINE=${BASH_REMATCH[2],,}; fi
+  mkdir -p "$OUT" || exit 1
+  out=$(mktemp -d "$OUT/jvm.XXXXXX") || exit 1
+  echo "JVM GUI results: $out"
+  exec python3 -B "$root/tests/workload/run.py" --jar "$DIR" --out "$out" \
+    --case "$LINE" --timeout "${4:-90}"
+fi
+
 mkdir -p "$OUT"
 rm -f "$OUT"/shot_*.png
 
