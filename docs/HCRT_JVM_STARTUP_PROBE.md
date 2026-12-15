@@ -421,6 +421,14 @@ printf '21*2+9;\n' |
 It accepts successive commands from stdin until EOF. Without the archive's
 `--prompt` argument, startup runs without reading stdin.
 
+The JVM prompt also imports record layout metadata from the native compiler's
+real hash table at image-build time. The archive stores names, field offsets,
+sizes, array dimensions and base-class references, never process addresses.
+Fresh JVM compiler contexts rebuild those records via the original
+`PrsClassNew` and `MemberAdd`. The differential oracle compares all visible
+named members of `CTask`, `CDC` and `CDoc` against the native source of truth.
+Native function bodies and callback prototypes are not imported by this step.
+
 ### Launching the desktop terminal
 
 Add `--terminal` alongside `--prompt` when building the archive. Run the
@@ -595,9 +603,66 @@ The JVM limits each command to 64 source reads, 4 MiB of included bytes, and
 32 nested include/macro frames. This does not load DolDoc binary attachments
 or compressed sources. The original source NUL remains the end-of-text marker.
 
-The unchanged stock `Demo/Games/Collision.HC` now reaches its first file-scope
-array declaration. The current prompt rejects it with
-`Array extent needs a local or a record member`; this is not a playable JVM game.
+The managed prompt supports persistent, zero-initialized primitive arrays with
+one fixed extent (1–256 elements), including grouped declarations and narrow
+integer/F64 element reads and writes across commands. Array initializers and
+multiple dimensions are not yet bound. The original HolyC parser supplies the
+dimension and lvalue CIR, and the managed task data heap owns the storage.
+
+The prompt also accepts `U0` functions. Bare return produces zero on the
+managed word ABI, and implicit fallthrough preserves a final integer
+expression, as on native. Floating results on `U0` fallthrough are rejected.
+
+Named record pointer arguments retain their individual class and pointer depth
+when a managed prompt function is called from a later command. The compiler
+rebuilds simple user-defined record layouts from their actual HolyC members
+and offsets instead of borrowing pointers into the previous compiler context.
+The differential test uses two record types with distinct field offsets and
+calls the first function from a second later-compiled function against the
+same backing data. User-record inheritance, function-pointer fields and
+multiple array dimensions are not yet serialized by the prompt.
+
+The unchanged stock `Demo/Games/Collision.HC` now publishes all four of its
+64-element state arrays and recognizes the `U0` return type on the first
+drawing-function declaration. It stops at the `CTask *` argument on line
+15 because live kernel record type bindings are not yet imported into the
+prompt's compiler. Collision is not yet a playable JVM game.
 The native workload oracle separately runs the original game to actual moving
-pixels and Escape. Source inclusion itself is tested against native with a
-nested file, a macro and a real compiled function called after the include.
+pixels and Escape. Source inclusion and fixed-size arrays are independently
+checked against native.
+
+### The managed graphics-call boundary
+
+The live prompt can bind registered, typed JVM routines as HolyC symbols
+without native lookup. The standalone prompt compares the original HolyC
+`SqrI64` and managed `Sqrt` against native, including calls from new HolyC
+functions. The graphical image also binds the original `GrCircle` when the
+kernel type image is present. The original HolyC `Circle` routine calls its
+managed `GrLinePlot` callback and retains the original clipping and pixel
+operations. The native/JVM oracle compares every palette byte of a 64×64
+offscreen raster with two arcs; circle brushes are explicitly unbound.
+
+
+The same prompt supports the packed subword views declared by the real
+`KernelA.HH` integer unions. A typed access such as `values[i].i32[1]`
+therefore uses the original union layout and the normal compiler memory
+operations. The native oracle compares signed/unsigned reads, cross-width
+updates to an addressable array element, and a frame-local array view.
+
+
+A statement call keeps its effect but discards a return value with no CIR
+consumer. The test verifies a side-effecting call inside a loop, and a
+nested call whose return is actually consumed as the third argument.
+
+With the kernel type image loaded, the `Fs` and `Gs` bindings return the
+current JVM carrier's actual HolyC task/CPU addresses, with the original
+`CTask *` and `CCPU *` types. The prompt does not substitute a synthetic
+task. The graphical shell's real `Fs->addr==Fs` reads back its own task
+through the managed pointer return and original record metadata.
+
+
+A mounted source file can exceed the interactive 512-token command budget.
+The compiler uses a bounded source-driven budget, capped at 32,768 tokens
+per command. The lexer stops text at the original NUL; binary tail bytes
+do not expand the limit. The statement nesting limit is 128 and budget
+violations recover to the same prompt instead of killing its guest task.

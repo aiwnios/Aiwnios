@@ -102,20 +102,19 @@ node wasm/node_harness.js --site build-wasm/site \
 
 ## AIR submodule
 
-Aiwnios builds against the headers from `vendor/air`. Published checkouts
-require `git submodule update --init --recursive` before using Bazel or CMake.
-For a local AIR repository, use the local checkout as the submodule URL:
+Aiwnios uses the single AIR checkout at `vendor/air` for both CMake and
+Bazel. Initialize it before either build:
 
 ```sh
-git submodule init vendor/air
-git config submodule.air.url /absolute/path/to/air
-git -c protocol.file.allow=always submodule update vendor/air
+git submodule update --init --recursive
 ```
 
-The recorded `../air.git` URL is for the sibling remote once AIR is published.
-Publish the pinned AIR commit before publishing the parent change. AIR's
-standalone C library and tests can be built from its repository; Aiwnios
-includes the same backend headers directly for the in-place compile path.
+If this checkout previously used a different AIR URL, run
+`git submodule sync --recursive` first. The submodule URL points to
+[aiwnios/AIR](https://github.com/aiwnios/AIR). Its
+[`feature/jvm-aot-guest` branch](https://github.com/aiwnios/AIR/tree/feature/jvm-aot-guest)
+is configured for explicit updates. A normal checkout uses the exact commit
+recorded in Aiwnios, not the latest branch tip.
 
 ## Bazel Build & Caching (Coexists with CMake)
 

@@ -40,6 +40,55 @@ public final class GuestWindow implements AutoCloseable {
     private JTextArea terminal;
     private JScrollPane terminalView;
     private int editableSince;
+    private record Dialog(String[] lines,String first,String second) {}
+    private volatile Dialog dialog;
+
+    // Present the modal inside the guest viewport. Input still goes through
+    // the guest scan-code queue, including mouse activation of a button.
+    AutoCloseable dialog(String body,String primary,String secondary) {
+        var lines=new java.util.ArrayList<String>();
+        for(String line:body.split("\n")) {
+            while(line.length()>62) {
+                int end=line.lastIndexOf(' ',62);
+                if(end<=0) end=62;
+                lines.add(line.substring(0,end));
+                line=line.substring(end).stripLeading();
+            }
+            lines.add(line);
+        }
+        var value=new Dialog(lines.stream().limit(27).toArray(String[]::new),primary,secondary);
+        if(dialog!=null) throw new IllegalStateException("Nested guest modal");
+        dialog=value;
+        panel.repaint();
+        return () -> { if(dialog==value) dialog=null; panel.repaint(); };
+    }
+
+    private static int modalTop(Dialog value) {
+        return (GuestDisplay.HEIGHT-(value.lines.length*14+60))/2;
+    }
+
+    private static void paintDialog(Graphics2D g,GuestDisplay.Viewport view,Dialog value) {
+        g.translate(view.x(),view.y());
+        g.scale((double)view.width()/GuestDisplay.WIDTH,(double)view.height()/GuestDisplay.HEIGHT);
+        int y=modalTop(value), h=value.lines.length*14+60;
+        g.setColor(java.awt.Color.BLACK);
+        g.fillRect(61,y+5,530,h);
+        g.setColor(java.awt.Color.WHITE);
+        g.fillRect(55,y,530,h);
+        g.setColor(new java.awt.Color(0x0000aa));
+        g.drawRect(57,y+2,525,h-5);
+        g.setFont(new Font(Font.MONOSPACED,Font.BOLD,13));
+        for(int i=0;i<value.lines.length;i++) g.drawString(value.lines[i],69,y+20+i*14);
+        var buttons=value.second.isEmpty()?new String[]{value.first}:new String[]{value.first,value.second};
+        for(int i=0;i<buttons.length;i++) {
+            int center=320+(2*i-buttons.length+1)*72;
+            g.setColor(new java.awt.Color(0x0000aa));
+            g.fillRect(center-62,y+h-33,124,22);
+            g.setColor(java.awt.Color.WHITE);
+            String label=(i+1)+" "+buttons[i];
+            g.drawString(label,center-g.getFontMetrics().stringWidth(label)/2,y+h-17);
+        }
+    }
 
     private final class Screen extends JPanel {
         long frame = -1;
@@ -53,6 +102,8 @@ public final class GuestWindow implements AutoCloseable {
             try {
                 g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,RenderingHints.VALUE_INTERPOLATION_BILINEAR);
                 g.drawImage(image,view.x(),view.y(),view.width(),view.height(),null);
+                Dialog value=dialog;
+                if(value!=null) paintDialog(g,view,value);
                 presented=frame;
             } finally { g.dispose(); }
         }
@@ -181,6 +232,21 @@ public final class GuestWindow implements AutoCloseable {
                 first=false;
                 x=e.getX(); y=e.getY();
                 var view=GuestDisplay.Viewport.fit(panel.getWidth(),panel.getHeight());
+                Dialog value=dialog;
+                if(value!=null && action==GuestDisplay.MouseAction.DOWN && e.getButton()==MouseEvent.BUTTON1) {
+                    int px=(x-view.x())*GuestDisplay.WIDTH/view.width();
+                    int py=(y-view.y())*GuestDisplay.HEIGHT/view.height();
+                    int top=modalTop(value)+value.lines.length*14+27;
+                    int count=value.second.isEmpty()?1:2;
+                    if(py>=top && py<top+22) for(int i=0;i<count;i++) {
+                        if(Math.abs(px-(320+(2*i-count+1)*72))<62) {
+                            for(boolean down:new boolean[]{true,false})
+                                if(!display.postKey(0,GuestDisplay.scanCode(i+2,down,false,false,false,false,false)))
+                                    dropped.incrementAndGet();
+                            return;
+                        }
+                    }
+                }
                 var event=new GuestDisplay.MouseEvent(action,x,y,e.getButton()==MouseEvent.BUTTON1,wheel,dx,dy);
                 if (!display.postMouse(event,view)) dropped.incrementAndGet();
             }

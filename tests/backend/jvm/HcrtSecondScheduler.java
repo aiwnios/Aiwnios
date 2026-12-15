@@ -111,7 +111,10 @@ public final class HcrtSecondScheduler {
                     verifyRejectedOrThrowingTurn(selected);
                     if (live != null) verifyLiveEntry(selected, output);
                     verifyYieldingGuest(adam, selected);
-                    verifyFailureUnwinds(adam, selected);
+                    verifyTimedGuest(adam, selected);
+                    verifyTaskControl(adam, selected);
+                    verifyFailureUnwinds(adam, selected, false);
+                    verifyFailureUnwinds(adam, selected, true);
                     same(TaskContext.load(0, FS), adam);
                     same(TaskContext.load(1, GS), cpu);
                     same(NativeMemory.load(output, 8), 1);
@@ -202,20 +205,104 @@ public final class HcrtSecondScheduler {
         }
     }
 
-    private static void waitForFailure(long flag) {
+    private static void firstSleeper(long trace) {
+        same(NativeMemory.load(trace,8),0);
+        NativeMemory.store(trace,1,8);
+        long start=System.nanoTime();
+        GuestScheduler.sleepMillis(30);
+        if(System.nanoTime()-start<30_000_000L)
+            throw new AssertionError("Guest woke before its monotonic deadline");
+        same(NativeMemory.load(trace,8),2);
+        NativeMemory.store(trace,3,8);
+    }
+
+    private static void secondSleeper(long trace) {
+        same(NativeMemory.load(trace,8),1);
+        NativeMemory.store(trace,2,8);
+        // Keep the second task asleep until the first already parked 30ms.
+        GuestScheduler.sleepMillis(60);
+        same(NativeMemory.load(trace,8),3);
+        NativeMemory.store(trace,4,8);
+    }
+
+    private void verifyTimedGuest(long a,long b) throws Throwable {
+        var type=MethodType.methodType(void.class,long.class);
+        var lookup=MethodHandles.lookup();
+        var first=lookup.findStatic(HcrtSecondScheduler.class,"firstSleeper",type);
+        var second=lookup.findStatic(HcrtSecondScheduler.class,"secondSleeper",type);
+        long trace=DataHeap.calloc(8,a);
+        try {
+            if(trace==0) throw new OutOfMemoryError("Scheduler test");
+            GuestScheduler.run(runtime.data(),FS,GS,cpu,List.of(
+                new GuestScheduler.Entry(a,first,trace),new GuestScheduler.Entry(b,second,trace)));
+            same(NativeMemory.load(trace,8),4);
+            System.out.println("task-sleep timed handoff and two deadline-ordered wakeups");
+        } finally {DataHeap.free(trace);}
+    }
+
+    private static void timedChild(long trace) {
+        try {
+            NativeMemory.store(trace,1,8);
+            GuestScheduler.sleepMillis(20);
+            NativeMemory.store(trace,2,8);
+            GuestScheduler.sleepMillis(300_000);
+            throw new AssertionError("A stopped guest reached its next instruction");
+        } finally {
+            NativeMemory.store(trace,3,8);
+        }
+    }
+
+    private static void controlChild(long trace) {
+        long task=NativeMemory.load(trace+8,8);
+        GuestScheduler.yieldTask();
+        same(NativeMemory.load(trace,8),1);
+        if(GuestScheduler.suspendTask(task,true) || !GuestScheduler.suspendTask(task,true))
+            throw new AssertionError("Guest suspend previous-state semantics");
+        GuestScheduler.sleepMillis(45);
+        same(NativeMemory.load(trace,8),1);
+        if(!GuestScheduler.suspendTask(task,false))
+            throw new AssertionError("Guest was not suspended");
+        GuestScheduler.yieldTask();
+        same(NativeMemory.load(trace,8),2);
+        // An explicitly stopped task unwinds its own finally but doesn't
+        // cancel the caller or wait five minutes for its expired sleep.
+        if(!GuestScheduler.stopTask(task,true) || GuestScheduler.stopTask(task,false))
+            throw new AssertionError("Stopped task remained runnable");
+        same(NativeMemory.load(trace,8),3);
+    }
+
+    private void verifyTaskControl(long a,long b) throws Throwable {
+        var type=MethodType.methodType(void.class,long.class);
+        var lookup=MethodHandles.lookup();
+        var control=lookup.findStatic(HcrtSecondScheduler.class,"controlChild",type);
+        var child=lookup.findStatic(HcrtSecondScheduler.class,"timedChild",type);
+        long trace=DataHeap.calloc(16,a);
+        try {
+            if(trace==0) throw new OutOfMemoryError("Scheduler task control test");
+            NativeMemory.store(trace+8,b,8);
+            GuestScheduler.run(runtime.data(),FS,GS,cpu,List.of(
+                new GuestScheduler.Entry(a,control,trace),new GuestScheduler.Entry(b,child,trace)));
+            same(NativeMemory.load(trace,8),3);
+            System.out.println("task-control suspended deadline, resumed, cancelled and unwound");
+        } finally {DataHeap.free(trace);}
+    }
+
+    private static void waitForFailure(boolean sleeping,long flag) {
         try {
             if (!Thread.currentThread().isVirtual()) throw new AssertionError("Not a virtual thread");
-            GuestScheduler.yieldTask();
+            if(sleeping) GuestScheduler.sleepMillis(300_000);
+            else GuestScheduler.yieldTask();
             throw new AssertionError("Cancelled worker reentered guest code");
         } finally {
             NativeMemory.store(flag, 1, 8);
         }
     }
 
-    private void verifyFailureUnwinds(long a, long b) throws Throwable {
+    private void verifyFailureUnwinds(long a, long b, boolean sleeping) throws Throwable {
         var type = MethodType.methodType(void.class, long.class);
         var lookup = MethodHandles.lookup();
-        var wait = lookup.findStatic(HcrtSecondScheduler.class, "waitForFailure", type);
+        var wait = MethodHandles.insertArguments(lookup.findStatic(HcrtSecondScheduler.class,
+            "waitForFailure", type.insertParameterTypes(0,boolean.class)),0,sleeping);
         var stop = lookup.findStatic(HcrtSecondScheduler.class, "throwInTask", type);
         long flag = DataHeap.calloc(8, a);
         try {

@@ -436,6 +436,7 @@ enum {
   ICF_NO_JUMP = 512, // Used for eliminating jumps to next instruction
   ICF_SPILLS_TMP_REGS = 1024,
   ICF_DOESNT_SPILL_TMP_REGS = 2048,
+  ICF_PUSH_CMP = 0x40000, // Src/KernelA.HH: next ungrouped equality consumes this RHS.
 };
 // The IR node type is CIRNode (see cir.h).  Extra type-analysis pointers that
 // used to live as separate CIRNode fields are kept in the node's misc2/3/4

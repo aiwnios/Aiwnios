@@ -22,7 +22,10 @@ def unit(root,work,chunk,replace_one):
     execute=replace_one(execute,b'imachine=machine_code;\n\tres=(*imachine)();',
         b'if(*result_type==RT_F64) res=PromptInvokeFloat(machine_code);'
         b' else {imachine=machine_code; res=(*imachine)();}')
-    execute=replace_one(execute,b'Free(machine_code);',b'PromptRelease(machine_code);')
+    # JVM literals own their data in a separate durable guest heap. The
+    # statement's managed code token can always be retired after execution.
+    execute=replace_one(execute,b'      if (!(cc->flags&CCF_HAS_MISC_DATA))\n\tFree(machine_code);',
+                        b'      PromptRelease(machine_code);')
     execute=replace_one(execute,b'Free(old_task_title);',b'Free(old_task_title);\n  Free(result_type);')
     # Preserve the actual statement parser and append-return logic. The only
     # compiler boundary is our managed replacement for the native COCCompile.
@@ -58,9 +61,9 @@ extern U0 PromptRelease(U8 *code);
 extern I64 PromptInvokeFloat(U8 *code);
 extern Bool PromptTry(CCmpCtrl *cc);
 extern I64 PromptFunctionSlot(U8 *name);
-extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name);
-extern I64 PromptAllocateGlobal(U8 *name,Bool f64);
-extern U0 PromptInstallGlobal(CCmpCtrl *cc,Bool initialized);
+extern U0 PromptInstallFunction(CCmpCtrl *cc,U8 *name,Bool float_tail,Bool forward);
+extern I64 PromptAllocateGlobal(U8 *name,I64 width,I64 extent,I64 raw,Bool f64);
+extern U0 PromptInstallGlobal(CCmpCtrl *cc);
 extern U0 AOTSwitchSection(CCmpCtrl *cc,I64 section);
 extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
 """
@@ -68,19 +71,23 @@ extern U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 bytes);
                        (HERE/'PromptDefinitions.HC').read_bytes()])
 
 
-METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptStart','PromptStop','PromptAnswer',
+METHODS=('LexStmt2Bin','ExeCmdLine','CmdLinePmt','PromptActive','PromptInitValue','PromptAnswer',
          'UserTaskCont','PromptTryBody','PromptCatch','PromptConfigure','PromptCompilerExcept',
-         'PromptCatchExcept','PromptTestQueue','PromptTitle','PromptTitleSource','PromptRestoreTitle',
+         'PromptCatchExcept','PromptTestQueue','PromptRestoreTitle',
          'PrsGlblVarLst','PromptBindSymbol')
 IMPORTS={
+    'StrCmp':f'{HOST}.compare:(JJ)J',
     'PromptCompile':f'{HOST}.compileStatement:(JJ)J',
     'PromptRelease':f'{HOST}.releaseStatement:(J)V',
     'PromptInvokeFloat':f'{HOST}.invokeFloatStatement:(J)J',
     'PromptTry':f'{HOST}.tryIteration:(J)J',
     'PromptFunctionSlot':f'{HOST}.functionSlot:(J)J',
-    'PromptInstallFunction':f'{HOST}.installFunction:(JJ)V',
-    'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJ)J',
-    'PromptInstallGlobal':f'{HOST}.installGlobal:(JJ)V',
+    'PromptInstallFunction':f'{HOST}.installFunction:(JJJJ)V',
+    'PromptAllocateGlobal':f'{HOST}.allocateGlobal:(JJJJJ)J',
+    'PromptArrayExtent':f'{HOST}.arrayExtent:(J)J',
+    'PromptInstallGlobal':f'{HOST}.installGlobal:(J)V',
+    'PromptInitBits':f'{HOST}.initBits:(JJ)J',
+    'PromptStatic':f'{HOST}.allocateStatic:(JJ)J',
     'CmpCtrlNew':f'{HOST}.newContext:(JJJ)J',
     'CmpCtrlDel':f'{HOST}.deleteContext:(J)V',
     'DocUnlock':f'{HOST}.rejectDocUnlock:(J)J',

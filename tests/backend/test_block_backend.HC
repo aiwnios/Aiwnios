@@ -239,6 +239,11 @@ U0 TestControlFlow() {
   CheckEq("chain_f1", 1 < v < 5, 0);
   CheckEq("chain_f2", 5 < v < 10, 0);
   CheckEq("chain_le", 5 <= v <= 5, 1);
+  CheckEq("chain_eq", 5 == v == 5, 1);
+  CheckEq("chain_eq_false", v == 0 == 0 == 0, 0);
+  CheckEq("chain_ne", 1 != v != 1, 1);
+  CheckEq("chain_grouped", (5 == v) == 1, 1);
+  CheckEq("chain_mixed", 1 < v == 5, 1);
 
   /* Switches */
   CheckEq("sw_b1", TestSwitchBounded(1), 10);

@@ -24,7 +24,7 @@ class HcrtHeapStartup {
     interface Tail { void run(long bootCell, long counts) throws Exception; }
     private static void runCAlloc(String name, String next, long cpu, long counts, boolean shared, Tail tail) throws Exception {
         expectedGs = cpu;
-        long heapLimit=Boolean.getBoolean("hcrt.graphics") ? 16L << 20 : 1L << 20;
+        long heapLimit=Boolean.getBoolean("hcrt.graphics") ? 256L << 20 : 1L << 20;
         try (var heap = shared ? DataHeap.shared(heapLimit) : new DataHeap(heapLimit)) {
             long otherHeap = heap.registerHeap();
             long bootHeap = heap.registerHeap();

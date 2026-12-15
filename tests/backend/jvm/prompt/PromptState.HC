@@ -1,5 +1,7 @@
-U0 PromptStart(CCmpCtrl *cc) { cc->flags|=CCF_CMD_LINE|CCF_PMT; }
-U0 PromptStop(CCmpCtrl *cc) { cc->flags&=~CCF_PMT; }
+U0 PromptActive(CCmpCtrl *cc,Bool active) {
+  if(active) cc->flags|=CCF_CMD_LINE|CCF_PMT;
+  else cc->flags&=~CCF_PMT;
+}
 I64 PromptAnswer(I64 field) {
   switch(field) {
   case 0: return sizeof(CTask);
@@ -14,6 +16,8 @@ I64 PromptAnswer(I64 field) {
   case 9: return Fs->except_ch;
   case 10: return RT_F64;
   case 11: return ST_F64;
+  case 12: return &Fs->task_title;
+  case 13: return Fs->title_src;
   }
   return 0;
 }
@@ -28,6 +32,4 @@ U0 PromptCompilerExcept(CCmpCtrl *cc) {
   Fs->catch_except=FALSE;
 }
 U0 PromptCatchExcept(Bool caught) { Fs->catch_except=caught; }
-U8 *PromptTitle() { return &Fs->task_title; }
-I64 PromptTitleSource() { return Fs->title_src; }
 U0 PromptRestoreTitle(I64 src) { Fs->title_src=src; }

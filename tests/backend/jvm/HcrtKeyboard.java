@@ -128,6 +128,7 @@ public final class HcrtKeyboard implements AutoCloseable {
     }
 
     public static long keyboard() { return current().keyboard.address(); }
+    static long keyboardBytes() { return current().keyboard.byteSize(); }
     public static long counts() { return current().cnts; }
     public static long cpu() { return current().cpu; }
     public static long focus() { return current().focus.address(); }
@@ -146,7 +147,7 @@ public final class HcrtKeyboard implements AutoCloseable {
     }
 
     public static long isValidPtr(long address) {
-        return DataHeap.currentOwner().allocationTail(address) != null ? 1 : 0;
+        return DataHeap.currentOwner().viewTail(address) != null ? 1 : 0;
     }
 
     public static long memSet(long dst, long data, long count) {
@@ -259,7 +260,7 @@ public final class HcrtKeyboard implements AutoCloseable {
     /** Checked non-retaining bridge to the real guest FIFO, including a stack out-parameter. */
     public static long fifoRemove(long fifo,long output) throws Throwable {
         var keyboard=current();
-        var tail=DataHeap.currentOwner().allocationTail(output);
+        var tail=DataHeap.currentOwner().viewTail(output);
         if ((tail==null ? NativeMemory.frameBytesRemaining(output) : tail.byteSize()) < Long.BYTES)
             throw new IndexOutOfBoundsException("FIFO output is not a live guest word");
         return (long)keyboard.guestFifoRemove.invokeExact(fifo,output);

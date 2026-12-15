@@ -836,7 +836,10 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
       if (sp < 2)
         FAIL("cmp underflow");
       Val right = stack[--sp], left = stack[--sp];
-      int rr = right.raw, link = chain[r] || left.chain_hi != 0;
+      int rr = right.raw;
+      // Grouped equality consumes the Boolean, not a stale chain operand.
+      int keep = chain[r] || (nd->flags & ICF_PUSH_CMP);
+      int link = keep || left.chain_hi != 0;
       // F64 comparisons consume the D value directly; only chained
       // relational compares reuse the previous I64 operand.
       int fcmp = !link && (is_f64(left.raw) || is_f64(rr));
@@ -869,7 +872,7 @@ static int lower_ir(Be *b, CCmpCtrl *cc, CHeapCtrl *heap, const LoweringFlow *fl
         c = comb;
       }
       Val x = val_r(c, nd->raw, (uint32_t)r);
-      if (link) {
+      if (keep) {
         x.chain_hi = rb;
         x.chain_hi_raw = rr;
         x.chain_bool = c;

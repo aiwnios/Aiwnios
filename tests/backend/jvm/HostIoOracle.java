@@ -86,6 +86,22 @@ public final class HostIoOracle {
 
                 long dir=text(heap,"draft");
                 same(GuestHostIO.mkdir(dir),1);
+                same(GuestHostIO.promptCd(dir,0),1);
+                var worker=GuestHostIO.forkCurrent();
+                try(var nested=host.enter(worker)) {
+                    same(GuestHostIO.exists(payload),0);
+                    same(GuestHostIO.promptCd(text(heap,".."),0),1);
+                    same(GuestHostIO.exists(payload),1);
+                    same(GuestHostIO.promptCd(text(heap,"outside-link"),1),0);
+                    same(GuestHostIO.promptCd(text(heap,"H:/missing"),1),0);
+                    same(GuestHostIO.promptCd(text(heap,"T:/draft/new"),1),1);
+                    same(GuestHostIO.promptCd(0,0),1);
+                    same(GuestHostIO.exists(payload),1);
+                }
+                same(GuestHostIO.isDir(text(heap,"new")),1);
+                same(GuestHostIO.exists(payload),0);
+                same(GuestHostIO.promptCd(text(heap,"::/"),0),1);
+                same(GuestHostIO.exists(payload),1);
                 GuestHostIO.setPwd(dir);
                 same(GuestHostIO.exists(payload),0);
                 try(var nested=host.enter(peer)) { same(GuestHostIO.exists(payload),1); }

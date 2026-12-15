@@ -108,12 +108,12 @@ public final class GuestStrings implements AutoCloseable {
         GuestStrings scope = CURRENT.get();
         if (scope == null) throw new IllegalStateException("No active Aiwnios guest strings");
         scope.checkActive();
-        MemorySegment tail = source == 0 ? null : scope.sourceTail(source);
+        var tail = source == 0 ? null : scope.sourceTail(source);
         long bytes = tail == null ? 1 : nulSize(tail);
         long result = DataHeap.calloc(bytes, taskOrHeap);
         if (result == 0 || tail == null) return result;
         try {
-            MemorySegment.copy(tail, 0, scope.heap.allocation(result), 0, bytes);
+            DataHeap.View.copy(tail, 0, scope.heap.allocation(result), 0, bytes);
             return result;
         } catch (RuntimeException | Error failure) {
             DataHeap.free(result);
@@ -134,8 +134,8 @@ public final class GuestStrings implements AutoCloseable {
             throw new IllegalStateException("Inactive or wrong-thread Aiwnios guest strings");
     }
 
-    private MemorySegment sourceTail(long pointer) {
-        MemorySegment tail = heap.allocationTail(pointer);
+    private DataHeap.View sourceTail(long pointer) {
+        var tail = heap.viewTail(pointer);
         if (tail != null) return tail;
         var entry = sources.floorEntry(pointer);
         if (entry != null) {
@@ -144,17 +144,17 @@ public final class GuestStrings implements AutoCloseable {
             if (Long.compareUnsigned(offset, segment.byteSize()) < 0) {
                 if (!segment.scope().isAlive())
                     throw new IllegalArgumentException("Aiwnios string source has expired");
-                return segment.asSlice(offset);
+                return heap.view(segment.asSlice(offset));
             }
         }
         for (Class<?> owner : modules.keySet()) {
             byte[] copy = ModuleBlobs.readCString(owner, pointer);
-            if (copy != null) return MemorySegment.ofArray(copy);
+            if (copy != null) return heap.view(MemorySegment.ofArray(copy));
         }
         throw new IllegalArgumentException("Unregistered Aiwnios string source");
     }
 
-    private static long nulSize(MemorySegment tail) {
+    private static long nulSize(DataHeap.View tail) {
         for (long i = 0, end = tail.byteSize(); i < end; ++i) {
             if (tail.get(ValueLayout.JAVA_BYTE, i) == 0) return i + 1;
         }

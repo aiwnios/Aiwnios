@@ -188,10 +188,25 @@ public final class HcrtDisk implements AutoCloseable {
     }
 
     public static long cd(long pointer,long make) {
-        HcrtDisk d=active();
+        return active().changePath(pointer,make);
+    }
+
+    // Workers enter their own GuestHostIO and TaskContext, not the
+    // bootstrap thread's disk scope. The CTask path must survive retirement
+    // of the current prompt compiler and its temporary heap.
+    long promptCd(long pointer,long make) {
+        if(closed || DataHeap.currentOwner()!=heap)
+            throw new IllegalStateException("Inactive guest disk");
+        try(var scope=heap.enterTask(TaskContext.load(0,0xf0))) {
+            return changePath(pointer,make);
+        }
+    }
+
+    private long changePath(long pointer,long make) {
         try {
-            var path=d.io.bootPath(pointer,"~",d.boot,d.home);
-            return d.change(path,make!=0)?1:0;
+            var path=io.cdPath(pointer,boot,home);
+            if(path==null) return 1;
+            return change(path,make!=0)?1:0;
         } catch (IllegalArgumentException rejected) {
             return 0;
         }

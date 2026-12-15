@@ -588,6 +588,9 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
 	}
         rpn->type=IC_CALL_INDIRECT;
         rpn->ic_data=3;
+        // This rewrite bypasses RPNAddNew. Keep the same ABI: two
+        // operands in length, plus the callee in the HolyC count.
+        rpn->length=2;
         powh=HashFind("Pow",cc->htc.hash_table_lst,HTT_FUN);
 	if(!powh)
 	  throw('Compiler');
@@ -604,6 +607,8 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
 	  b->type=IC_IMM_I64;
 	  b->ic_data=powh->exe_addr;
 	  b->ic_class=powh;
+          if(!(powh->type&HTF_IMPORT))
+            b->length=0x4B43414C; // KCAL, as for an explicit Pow(x,y)
         }
         CirInsBefore(cc,a,b);
 	rpn->ic_class=powh->return_class;
@@ -944,6 +949,12 @@ pop:
          r2=cc->ir->node[cc->coc.coc_ir_head->next];
 	if(!r2->idx) LexExcept(cc,"Can't get derefernce nothing at ");
       }
+      // Preserve the comparison boundary while there is still a parser
+      // operator stack. The postfix tree alone cannot distinguish
+      // a==b==c from (a==b)==c. A closing parenthesis pops with PREC_NULL.
+      if(!fin && cur_prec.u32[1]==PREC_CMP2 &&
+         (v.u32[1]==PREC_CMP2 || v.u32[1]==PREC_CMP))
+        rpn->ic_flags|=ICF_PUSH_CMP;
       if(rpn)
         RPNAdd(cc,rpn);
 next:;

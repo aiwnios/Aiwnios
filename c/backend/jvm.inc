@@ -8,7 +8,7 @@ typedef struct {
   const char *function, *class_name, *output;
   const char *module_methods, *module_globals, *module_initializers, *module_imports;
   const char *module_data_imports, *module_code_addresses, *managed_indirect;
-  int unsafe_memory;
+  int unsafe_memory, frame_only, checked_memory;
 } AirJvmRequest;
 
 static _Thread_local AirJvmRequest air_jvm_embedded_request;
@@ -38,7 +38,9 @@ static const AirJvmRequest *air_jvm_config(void) {
     req.module_data_imports = getenv("AIWN_AIR_JVM_MODULE_DATA_IMPORTS");
     req.module_code_addresses = getenv("AIWN_AIR_JVM_MODULE_CODE_ADDRESSES");
     req.managed_indirect = getenv("AIWN_AIR_JVM_MANAGED_INDIRECT");
-    req.unsafe_memory = aiwn_env_flag("AIWN_AIR_JVM_UNSAFE", 1);
+    req.checked_memory = aiwn_env_flag("AIWN_AIR_JVM_CHECKED", 1);
+    req.frame_only = aiwn_env_flag("AIWN_AIR_JVM_FRAME_ONLY", 1);
+    req.unsafe_memory = req.frame_only || aiwn_env_flag("AIWN_AIR_JVM_UNSAFE", 1);
   }
   return &req;
 }
@@ -91,7 +93,9 @@ static const char *air_jvm_check_holyc(const AirJvmRequest *req,
       info->param_count != fun->arg_cnt || (uint64_t)info->param_count != f->argc)
     return "nonstandard HolyC calling convention";
   int64_t ret = air_jvm_holyc_raw(fun->return_class);
-  if (!req->unsafe_memory && ret == RT_PTR)
+  if (req->checked_memory && (!req->module_methods || req->unsafe_memory))
+    return "checked memory requires a standalone checked module";
+  if ((!req->unsafe_memory || req->frame_only) && ret == RT_PTR)
     return "returning a native pointer requires --unsafe";
   if ((ret != RT_U0 || !req->module_methods) && (ret < RT_I8i || ret > RT_F64))
     return "HolyC result does not have a supported JVM calling convention";
@@ -103,7 +107,13 @@ static const char *air_jvm_check_holyc(const AirJvmRequest *req,
     if (!member) return "could not identify the HolyC parameters";
     int64_t raw = (member->flags & HC_MLF_FUN)
         ? RT_PTR : air_jvm_holyc_raw(member->member_class);
-    if (!req->unsafe_memory && raw == RT_PTR)
+    if (req->checked_memory) {
+      int64_t depth = member->member_class ? member->member_class->ptr_stars_cnt : 0;
+      if ((member->flags & HC_MLF_FUN) || (raw == RT_PTR &&
+          depth != 1 && !(depth == 2 && !strcmp(req->module_methods, "image"))))
+        return "checked pointer parameters require a data indirection or an image cursor";
+    }
+    if ((!req->unsafe_memory || req->frame_only) && !req->checked_memory && raw == RT_PTR)
       return "native pointer parameters require --unsafe";
     if (raw < RT_I8i || raw > RT_F64 || (raw == RT_F64) != !!f->param_f64[i])
       return "AIR argument type disagrees with the HolyC declaration";

@@ -1592,7 +1592,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (sp < 2) { al->err = "cmp underflow"; goto fail_stack; }
       AirVal right = stack[--sp], left = stack[--sp];
       int rr = right.raw;
-      int link = chain[r] || left.chain_hi != 0;
+      // Grouped equality consumes the Boolean, not a stale chain operand.
+      int keep = chain[r] || (nd->flags & ICF_PUSH_CMP);
+      int link = keep || left.chain_hi != 0;
       if (!link && (is_f64(left.raw) || is_f64(rr))) {
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
         AirCc cc = ty == IC_EQ_EQ ? AIR_CC_EQ : ty == IC_NE ? AIR_CC_NE
@@ -1617,7 +1619,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         c = air_emit(al, AIR_AND, AIR_I64, prev_b, c, 0, 0, 0);
       }
       AirVal x = av_r(c, nd->raw, 0, (uint32_t)r);
-      if (link) {
+      if (keep) {
         x.chain_hi = rb;
         x.chain_hi_raw = rr;
         x.chain_bool = c;
@@ -1922,6 +1924,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           if (hf && i < declared) isf[i] = isf[i] == RT_F64;
           else if (sig) isf[i] = i < 64 && ((sig->f64mask >> i) & 1);
           else if (fnode->op == IC_SHORT_ADDR ||
+                   (jvm_return_raw != RT_UNDEF && fnode->op == IC_RELOC) ||
                    (fnode->op == IC_I64 && call_addr != 0 &&
                     !CL_MemBuiltinName(call_addr) &&
                     call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Sin") &&
@@ -2802,6 +2805,18 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   // Preserve the existing validated AIR leaf inliner when its registry is active.
   al->use_known_entries = CL_KnownCallsEnabled() && !AiwnJitInlineCount();
   al->bootstrap_licm = bootstrap ? aiwn_env_snapshot().block_licm : 0;
+#if AIWN_BLOCK_NATIVE
+  AirJvmImageNode *image = air_jvm_image_begin(cc, info);
+  if (image) {
+    /* The native ABI returns floating-point bits as integers. Lower the
+     * very same typed CIR for the JVM ABI before using native scratch. */
+    if (!air_lower_full(al, cc, ir, info, air_jvm_holyc_result(cc)))
+      image->why = "cannot lower CIR for JVM";
+    else
+      air_jvm_image_capture(image, info, &al->f, al->data, (unsigned)al->ndata);
+    air_reset_ctx(al);
+  }
+#endif
   if (!air_lower_full(al, cc, ir, info, jvm_return_raw)) {
     if (reason_out) *reason_out = al->err ? al->err : "lower failed";
     return NULL;

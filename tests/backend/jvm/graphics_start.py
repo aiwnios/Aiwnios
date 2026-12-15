@@ -326,15 +326,41 @@ def prepare(binary, root, out, env):
                     "--managed-indirect","DrawCtrls,GrUpdateTaskWin,GrUpdateScrn,TaskDerivedValsUpdate,JobRunOne,CtrlInside,WinMgrTaskLoop",*opts,
                     binary,root,code,",".join(methods),out/"HcrtCompiledGraphics.class"],
                    env=env,check=True,timeout=60)
+    from circle_start import prepare as prepare_circle
+    prepare_circle(binary,root,out,env)
+    from matrix_start import prepare as prepare_matrix
+    prepare_matrix(binary,root,out,env)
+    from raster3d_start import prepare as prepare_raster
+    prepare_raster(binary,root,out,env)
+    from drawing_start import prepare as prepare_drawing
+    prepare_drawing(binary,root,out,env)
+    from mesh_start import prepare as prepare_mesh
+    prepare_mesh(binary,root,out,env)
+    from sprite_start import prepare as prepare_sprite
+    prepare_sprite(binary,root,out,env)
+    from settings_start import prepare as prepare_settings
+    prepare_settings(binary,root,out,env)
+    from game_input_start import prepare as prepare_game_input
+    prepare_game_input(binary,root,out,env)
 
 
 def reference(binary, root, env):
     import hashlib
+    from sprite_start import stock_bitmaps
+    for name,payload in stock_bitmaps().items():
+        (root / name).write_bytes(payload)
     script = root / "GraphicsOracle.HC"
     script.write_bytes(body("Job.HC",b"CJob *TaskMsg(",b"Bool JobResScan(")+body("WinMgr.HC",b"U0 WinMgrStart(",b"U0 WinMgrTaskLoop(")+
         body("WinMgr.HC",b"I64 WinMgrRenderFrame(",b"I64 WinMgrSleep(")+
         Path(__file__).with_name("GraphicsKernelChecks.HC").read_bytes().replace(
-            b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") + b'''
+            b"    JvmGraphicsInput(code,words[0],words[1]);\n",b"") +
+        Path(__file__).with_name("CircleRaster.HC").read_bytes() +
+        Path(__file__).with_name("GameRandomCheck.HC").read_bytes() +
+        Path(__file__).with_name("GameMathCheck.HC").read_bytes() +
+        Path(__file__).with_name("GameSettingsCheck.HC").read_bytes() +
+        Path(__file__).with_name("Raster3DCheck.HC").read_bytes() +
+        Path(__file__).with_name("MeshRasterCheck.HC").read_bytes() +
+        Path(__file__).with_name("DeviceCheck.HC").read_bytes() + b'''
 InitCPUs;
 GrInit1;
 GrInit2;
@@ -352,6 +378,43 @@ WinMgrRenderFrame;
 FileWrite("GraphicsFrameB.bin",gr.scrn_image->body,640*480);
 I64 i;
 "boot-graphics-jobs %d\\n", GraphicsJobsCheck;
+CDC *circle_frame=DCNew(64,64,Fs);
+DCFill(circle_frame,BLACK);
+CircleRaster(circle_frame);
+FileWrite("GraphicsCircle.bin",circle_frame->body,64*64);
+DCDel(circle_frame);
+CDC *raster_frame=DCNew(64,64,Fs);
+raster_frame->transform=&RasterTransform;
+DCDepthBufAlloc(raster_frame);
+"boot-graphics-raster3d %d\\n",Raster3DCheck(raster_frame);
+FileWrite("GraphicsRaster3D.bin",raster_frame->body,64*64);
+FileWrite("GraphicsRasterDepth.bin",raster_frame->depth_buf,4*64*64);
+DCDel(raster_frame);
+CDC *mesh_frame=DCNew(64,64,Fs);
+DCDepthBufAlloc(mesh_frame);
+"boot-graphics-mesh %d\\n",MeshRasterCheck(mesh_frame);
+FileWrite("GraphicsMesh.bin",mesh_frame->body,64*64);
+FileWrite("GraphicsMeshDepth.bin",mesh_frame->depth_buf,4*64*64);
+DCDel(mesh_frame);
+"boot-graphics-device %d\\n",DeviceCheck;
+CDC *sprite_frame=DCNew(64,64,Fs);
+U8 *claw7=FileRead("talons-bitmap-7.bin"),*claw8=FileRead("talons-bitmap-8.bin");
+DCFill(sprite_frame,BLACK);
+DCSymmetrySet(sprite_frame,29,0,29,1);
+sprite_frame->flags|=DCF_SYMMETRY;
+Sprite3B(sprite_frame,16,34,0,claw7);
+Sprite3B(sprite_frame,31,9,0,claw8);
+FileWrite("GraphicsSprite.bin",sprite_frame->body,64*64);
+Free(claw7);Free(claw8);DCDel(sprite_frame);
+"boot-graphics-settings %d\\n",GameSettingsCheck;
+"boot-graphics-random %d %d %d\\n",GameRandomCheck(1),GameRandomCheck(-37),GameRandomCheck(0x123456789abcdef0);
+"boot-graphics-math %016X %016X %016X %016X\\n",GameMathCheck(0),GameMathCheck(1),GameMathCheck(2),GameMathCheck(3);
+I64 matrix[16],mx=0x500000000,my=0x400000000,mz=-0x300000000;
+Mat4x4IdentEqu(matrix);
+Mat4x4RotX(matrix,pi/2); Mat4x4RotY(matrix,pi/4); Mat4x4RotZ(matrix,-pi/2);
+Mat4x4MulXYZ(matrix,&mx,&my,&mz);
+"boot-graphics-matrix %d %d %d %d %d %d\\n",matrix[0],matrix[5],matrix[10],mx,my,mz;
+
 for(i=0;i<9;i++) "boot-graphics %d %d\\n", i, GraphicsInspect(i);
 KBCb('f',Char2ScanCode('f')|SCF_ALT|SCF_CTRL);
 CheckForKBData;
@@ -384,5 +447,37 @@ ExitAiwnios(0);
     menu=(root / "GraphicsMenuFrame.bin").read_bytes()
     if len(menu)!=640*480 or not {1,14}.issubset(set(menu)):
         raise ValueError("Native oracle did not draw the full active pulldown")
+    circle=(root / "GraphicsCircle.bin").read_bytes()
+    if len(circle)!=64*64 or not {0,4,14}.issubset(set(circle)):
+        raise ValueError("Native circle did not draw both colored arcs")
+    random = re.findall(r"^boot-graphics-random -?\d+ -?\d+ -?\d+$",run.stdout,re.M)
+    if len(random)!=1 or len(set(random[0].split()[1:]))!=3:
+        raise ValueError(f"Native task RNG did not produce three seeded results: {random!r}")
+    math = re.findall(r"^boot-graphics-math (?:[0-9A-F]{16} ){3}[0-9A-F]{16}$",run.stdout,re.M)
+    if len(math)!=1: raise ValueError("Native HolyC math returned no binary64 checks")
+    matrix = re.findall(r"^boot-graphics-matrix (?:-?\d+ ){5}-?\d+$",run.stdout,re.M)
+    if len(matrix)!=1: raise ValueError("Native HolyC matrix oracle did not run")
+    settings = re.findall(r"^boot-graphics-settings \d+$",run.stdout,re.M)
+    if settings!=["boot-graphics-settings 31"]:
+        raise ValueError(f"Native nested HolyC settings did not restore all fields: {settings!r}")
+    raster = (root / "GraphicsRaster3D.bin").read_bytes()
+    depth = (root / "GraphicsRasterDepth.bin").read_bytes()
+    raster_result = re.findall(r"^boot-graphics-raster3d (\d+)$",run.stdout,re.M)
+    if len(raster)!=4096 or len(depth)!=16384 or len(set(raster))<6 or len(raster_result)!=1:
+        raise ValueError(f"Native raster/transform/depth checks did not render: {raster_result!r}")
+    mesh = (root / "GraphicsMesh.bin").read_bytes()
+    mesh_depth = (root / "GraphicsMeshDepth.bin").read_bytes()
+    mesh_result = re.findall(r"^boot-graphics-mesh (\d+)$",run.stdout,re.M)
+    if len(mesh)!=4096 or len(mesh_depth)!=16384 or len(set(mesh))<3 or len(mesh_result)!=1:
+        raise ValueError(f"Native mesh fixture did not draw: {mesh_result!r}")
+    mesh_proof=f"boot-graphics-mesh {mesh_result[0]} {hashlib.sha256(mesh+mesh_depth).hexdigest()}"
+    if "boot-graphics-device 9" not in run.stdout.splitlines():
+        raise ValueError("Native device allocator did not preserve aliases and depth")
+    sprite = (root / "GraphicsSprite.bin").read_bytes()
+    if len(sprite)!=4096 or len(set(sprite))<2:
+        raise ValueError("Native fixture did not render the stock Talons bitmap sprites")
+    sprite_proof=f"boot-graphics-sprite {hashlib.sha256(sprite).hexdigest()}"
+    raster_proof=f"boot-graphics-raster3d {raster_result[0]} {hashlib.sha256(raster+depth).hexdigest()}"
     return [f"boot-graphics-frame {i} {hashlib.sha256(frame).hexdigest()}"
-            for i,frame in enumerate(frames)] + values + jobs + [f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]
+            for i,frame in enumerate(frames)] + values + jobs + random + math + matrix + [raster_proof, mesh_proof, "boot-graphics-device 9", sprite_proof, f"boot-graphics-circle {hashlib.sha256(circle).hexdigest()}"] + settings + [
+                            f"boot-graphics-menu {hashlib.sha256(menu).hexdigest()}"]

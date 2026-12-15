@@ -95,13 +95,13 @@ public final class GuestDisplay implements AutoCloseable {
         return () -> { synchronized (this) { staticSources.remove(base,segment); } };
     }
 
-    private MemorySegment source(long address) {
-        var fromHeap = owner.allocationTail(address);
+    private DataHeap.View source(long address) {
+        var fromHeap = owner.viewTail(address);
         if (fromHeap != null) return fromHeap;
         for (var item : staticSources.entrySet()) {
             long offset = address-item.getKey();
             if (Long.compareUnsigned(offset,item.getValue().byteSize()) < 0)
-                return item.getValue().asSlice(offset);
+                return owner.view(item.getValue().asSlice(offset));
         }
         throw new IllegalArgumentException("Not a live guest framebuffer");
     }
@@ -129,10 +129,10 @@ public final class GuestDisplay implements AutoCloseable {
         if (pitch < w) return;
         if (w != 0 && h != 0) {
             long needed = Math.addExact(Math.multiplyExact(pitch,h-1L),w);
-            MemorySegment src = source(address);
+            var src = source(address);
             if (needed > src.byteSize()) throw new IndexOutOfBoundsException("Read would exceed the guest framebuffer");
-            if (w == WIDTH && pitch == WIDTH) MemorySegment.copy(src,0,indexSegment,0,needed);
-            else for (int y=0;y<h;y++) MemorySegment.copy(src,y*pitch,indexSegment,(long)y*WIDTH,w);
+            if (w == WIDTH && pitch == WIDTH) DataHeap.View.copy(src,0,indexSegment,0,needed);
+            else for (int y=0;y<h;y++) DataHeap.View.copy(src,y*pitch,indexSegment,(long)y*WIDTH,w);
         }
         for (int i=0;i<rgb.length;i++) rgb[i] = palette[indices[i]&255];
         frames++;

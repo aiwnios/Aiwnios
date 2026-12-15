@@ -246,6 +246,10 @@ public final class ProgramLinker implements AutoCloseable {
         return data(find(name,Objects.requireNonNull(type,"type")),type);
     }
 
+    static final class InvalidCall extends IllegalArgumentException {
+        InvalidCall() { super("No published function for the token and call signature"); }
+    }
+
     /** Invoke a token only if it is published in this namespace with this ABI. */
     public long invoke(long token,CallType type,long... rawArgs) {
         final Entry call;
@@ -253,7 +257,7 @@ public final class ProgramLinker implements AutoCloseable {
             requireOpen();
             Entry entry=tokens.get(token);
             if(entry==null || !((Code)entry.export).type().equals(type))
-                throw new IllegalArgumentException("No published function for the token and call signature");
+                throw new InvalidCall();
             call=acquire(entry);
         }
         return dispatch(call,rawArgs);

@@ -84,6 +84,7 @@ public final class HcrtDolDoc implements AutoCloseable {
                         if(style==0) throw new AssertionError("Guest styled layout failed");
                         System.out.printf("boot-doldoc-style %016X%n",style);
                     } finally {free(b); free(a);}
+                    System.out.printf("boot-doldoc-controls %d%n",doc.guest.getMethod("GameDocCheck",long.class).invoke(null,1L));
                 } finally { ACTIVE.remove(); }
             }
         } finally {
@@ -378,8 +379,8 @@ public final class HcrtDolDoc implements AutoCloseable {
     public static long readMarkup(long path,long length,long attributes) {
         var doc=requireViewerPath(path,0);
         byte[] content=doc.formatted.content();
-        var size=doc.heap.allocationTail(length);
-        var attr=doc.heap.allocationTail(attributes);
+        var size=doc.heap.viewTail(length);
+        var attr=doc.heap.viewTail(attributes);
         if (size==null || size.byteSize()<Long.BYTES || attr==null || attr.byteSize()<Long.BYTES)
             throw new IllegalStateException("Unowned DolDoc read metadata");
         long copy=DataHeap.calloc(content.length+1L,0);
@@ -476,6 +477,15 @@ public final class HcrtDolDoc implements AutoCloseable {
             host.guest.getMethod("JvmDocShellPutS",long.class,long.class).invoke(null,document,string);
         }
 
+        void writeCharacter(long chr) throws Exception {
+            long pointer=DataHeap.calloc(2,0);
+            if(pointer==0) throw new OutOfMemoryError("HolyC terminal character");
+            try {
+                host.heap.allocation(pointer).set(ValueLayout.JAVA_BYTE,0,(byte)chr);
+                write(pointer);
+            } finally {DataHeap.free(pointer);}
+        }
+
         @Override public long unlock(long doc) throws Exception {
             if(doc!=document) throw new IllegalArgumentException("Unowned prompt document");
             return (long)host.guest.getMethod("DocUnlock",long.class).invoke(null,doc);
@@ -512,7 +522,7 @@ public final class HcrtDolDoc implements AutoCloseable {
     private byte[] cString(long address) {
         byte[] source=ModuleBlobs.readCString(guest,address);
         if (source!=null) return source;
-        var ptr=heap.allocationTail(address);
+        var ptr=heap.viewTail(address);
         if (ptr!=null)
             for(long i=0;i<ptr.byteSize();i++) if(ptr.get(BYTE,i)==0)
                 return ptr.asSlice(0,i).toArray(BYTE);
@@ -533,7 +543,7 @@ public final class HcrtDolDoc implements AutoCloseable {
     public static long bitmap4() {return scope().bitmaps[4].address();}
     public static long bitmap5() {return scope().bitmaps[5].address();}
     public static long bitmap6() {return scope().bitmaps[6].address();}
-    public static long allocSize(long pointer) {return scope().heap.allocation(pointer).byteSize();}
+    public static long allocSize(long pointer) {return scope().heap.payloadSize(pointer);}
     public static long upper(long ch) {return ch>='a' && ch<='z' ? ch-'a'+'A' : ch;}
     public static double seconds() {return HcrtGraphics.seconds();}
     public static long isCmdLineMode() {return 0;}
@@ -545,30 +555,30 @@ public final class HcrtDolDoc implements AutoCloseable {
     public static long copy(long dst,long src,long size) {
         if (size==0) return dst;
         var state=scope();
-        var target=state.heap.allocationTail(dst).asSlice(0,size);
-        var source=state.heap.allocationTail(src);
-        if(source==null && state.shell!=null && src==state.shell.newline.address()) source=state.shell.newline;
-        if (source!=null) MemorySegment.copy(source,0,target,0,size);
+        var target=state.heap.viewTail(dst).asSlice(0,size);
+        var source=state.heap.viewTail(src);
+        if(source==null && state.shell!=null && src==state.shell.newline.address()) source=state.heap.view(state.shell.newline);
+        if (source!=null) DataHeap.View.copy(source,0,target,0,size);
         else {
             var bytes=ModuleBlobs.readBytes(state.guest,src,Math.toIntExact(size));
             if (bytes==null) throw new IndexOutOfBoundsException("Unowned DolDoc copy source");
-            MemorySegment.copy(MemorySegment.ofArray(bytes),0,target,0,size);
+            DataHeap.View.copy(MemorySegment.ofArray(bytes),0,target,0,size);
         }
         return dst;
     }
     public static long stringCopy(long dst,long src) {
         var state=scope();
         var content=state.cString(src);
-        var target=state.heap.allocationTail(dst).asSlice(0,content.length+1L);
-        MemorySegment.copy(MemorySegment.ofArray(content),0,target,0,content.length);
+        var target=state.heap.viewTail(dst).asSlice(0,content.length+1L);
+        DataHeap.View.copy(MemorySegment.ofArray(content),0,target,0,content.length);
         target.set(BYTE,content.length,(byte)0);
         return dst;
     }
     public static long cloneAllocation(long pointer,long task) {
-        var mem=scope().heap.allocation(pointer);
-        long result=DataHeap.malloc(mem.byteSize(),task);
+        long bytes=scope().heap.payloadSize(pointer);
+        long result=DataHeap.malloc(bytes,task);
         if (result==0) throw new OutOfMemoryError("DolDoc clone");
-        return copy(result,pointer,mem.byteSize());
+        return copy(result,pointer,bytes);
     }
     public static long occurrences(long pointer,long key) {
         long count=0;

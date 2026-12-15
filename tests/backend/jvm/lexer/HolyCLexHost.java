@@ -90,6 +90,17 @@ public final class HolyCLexHost {
         return cc;
     }
 
+    /** New source frame and compiler control, sharing the live lexer tables. */
+    static long nested(Class<?> cls, byte[] source) throws Throwable {
+        if(heap==null || DataHeap.currentOwner()!=heap)
+            throw new IllegalStateException("A nested HolyC source needs the active compiler");
+        var size=method(cls,"LexSize",long.class,1);
+        long cc=allocate((long)size.invokeExact(0L),null);
+        long file=allocate((long)size.invokeExact(1L),null);
+        method(cls,"LexPrepare",void.class,4).invokeExact(cc,file,bytes(source,1,null),0L);
+        return cc;
+    }
+
     /** Preserve a different lexer consumer while one bounded tag is parsed synchronously. */
     static AutoCloseable suspend() {
         var oldTables=Map.copyOf(tables);

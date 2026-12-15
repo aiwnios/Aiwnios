@@ -161,15 +161,19 @@ static const char *air_jvm_read_imports(AirJvmModuleCapture *m, const char *csv,
   return NULL;
 }
 
+static void air_jvm_drop_body(AirJvmCapture *c) {
+  free(c->managed_calls);
+  free(c->f.v); free(c->f.block); free(c->f.vars);
+  free(c->f.switches); free(c->f.switch_cases);
+  free(c->f.calls); free(c->f.call_args); free(c->f.param_f64);
+  free(c->calls); free(c->globals); free(c->addresses); free(c->blobs);
+}
+
 static void air_jvm_module_drop(void) {
   AirJvmModuleCapture *m = &air_jvm_module;
   for (size_t i = 0; i < m->nmethods; ++i) {
     AirJvmCapture *c = &m->body[i];
-    free(c->managed_calls);
-    free(c->f.v); free(c->f.block); free(c->f.vars);
-    free(c->f.switches); free(c->f.switch_cases);
-    free(c->f.calls); free(c->f.call_args); free(c->f.param_f64);
-    free(c->calls); free(c->globals); free(c->addresses); free(c->blobs);
+    air_jvm_drop_body(c);
   }
   for (size_t i = 0; i < m->nblobs; ++i) free((void *)m->blobs[i].bytes);
   free(m->blobs);
@@ -531,6 +535,45 @@ static void air_jvm_module_global(void *table, void *symbol, int64_t event,
   }
 }
 
+/* Automatic scalar exports may have compiler-generated local spills. The
+ * full memory mode cannot be used for them: integer arguments must not
+ * become pointers. Only loads/stores proven rooted at the private frame go
+ * through to AIR, which checks their bounds and escape constraints. */
+static const char *air_jvm_local_frame_only(const AirJvmMethod *method) {
+  const AirFunction *f = method->function;
+  if (method->nglobals || method->naddresses || method->nblobs || method->nmanaged_calls)
+    return "private-frame JVM export cannot use external data or indirect calls";
+  unsigned char *local = calloc(f->nv ? f->nv : 1, 1);
+  if (!local) return "cannot check JVM private frame operands";
+  const char *why = NULL;
+  for (unsigned i = 0; i < f->nv && !why; ++i) {
+    const AirValue *v = f->v + i;
+    switch (v->op) {
+    case AIR_FRAME_ADDR: local[i] = 1; break;
+    case AIR_COPY: local[i] = v->a < i && local[v->a]; break;
+    case AIR_ADD:
+      local[i] = v->a < i && v->b < i && (local[v->a] != local[v->b]);
+      break;
+    case AIR_SUB:
+      local[i] = v->a < i && v->b < i && local[v->a] && !local[v->b];
+      break;
+    case AIR_SELECT:
+      local[i] = v->b < i && v->c < i && local[v->b] && local[v->c];
+      break;
+    case AIR_LOAD: case AIR_STORE:
+      if (v->a >= i || !local[v->a]) why = "JVM memory access is not rooted in a private frame";
+      break;
+    case AIR_MEMCPY_SMALL: case AIR_MEMSET_SMALL: case AIR_MEMCMP_SMALL:
+    case AIR_V128_BIN_MEM: case AIR_SEG_LOAD: case AIR_BITOP:
+      why = "operation is outside the private-frame JVM subset";
+      break;
+    default: break;
+    }
+  }
+  free(local);
+  return why;
+}
+
 static int64_t air_jvm_module_scope(void *table, int64_t op) {
   AirJvmModuleCapture *m = &air_jvm_module;
   const AirJvmRequest *req = air_jvm_config();
@@ -618,7 +661,21 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
     if (!why) symbol = NULL;
     for (size_t i=0; !why && i<m->nmethods; ++i)
       why = air_jvm_link_f64(m, &m->body[i]);
-    if (!why && !air_compile_jvm_module_with_data(req->class_name, methods, m->nmethods,
+    if (!why && req->frame_only && (m->nglobals || m->nblobs))
+      why = "private-frame JVM export cannot have module data";
+    for (size_t i = 0; !why && req->frame_only && i < m->nmethods; ++i)
+      why = air_jvm_local_frame_only(&methods[i]);
+    if (!why && req->checked_memory && (m->nglobals || m->nblobs || m->ninitializers))
+      why = "checked JVM export cannot have module data or initializers";
+    for (size_t i = 0; !why && req->checked_memory && i < m->nimports; ++i)
+      if (strcmp(m->imports[i].class_name, "java/lang/Math"))
+        why = "checked JVM export requires pure scalar Math imports";
+    if (!why && req->checked_memory &&
+        !air_compile_jvm_module_checked(req->class_name, methods, m->nmethods,
+                                       m->imports, m->nimports, "aiwnios/runtime/LiveDataMemory$Checked",
+                                       &code, &diagnostic))
+      why = diagnostic.message ? diagnostic.message : "checked module classfile generation failed";
+    if (!why && !req->checked_memory && !air_compile_jvm_module_with_data(req->class_name, methods, m->nmethods,
                                                  globals, m->nglobals, m->initializers, m->ninitializers,
                                                  m->imports, m->nimports, m->blobs, m->nblobs,
                                                  req->unsafe_memory, &code, &diagnostic))
@@ -638,10 +695,13 @@ static int64_t air_jvm_module_scope(void *table, int64_t op) {
   return ok;
 }
 
+#include "backend/jvm_image.inc"
+
 static void air_jvm_install_bridge(void) {
   static _Thread_local int checked;
   if (checked) return;
   checked = 1;
-  if (air_jvm_config()->module_methods)
+  if (getenv("AIWN_AIR_JVM_IMAGE")) AiwnJvmRegisterBridge(air_jvm_image_scope, NULL);
+  else if (air_jvm_config()->module_methods)
     AiwnJvmRegisterBridge(air_jvm_module_scope, air_jvm_module_global);
 }

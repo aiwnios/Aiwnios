@@ -91,7 +91,7 @@ class HcrtStaticStartup {
                         var desktopConsole = terminal == null ? null : new HcrtTerminal.Console();
                         try (var environment = kmain ? new GuestEnvironment(runtime.data(),
                                      desktopInput == null ? System.in : desktopInput,
-                                     desktopConsole == null ? System.out : desktopConsole,4096) : null;
+                                     desktopConsole == null ? System.out : desktopConsole,4096,registryFile()) : null;
                              var legacyDisplay = keyRecord == null || kmain ? null : runtime.createDisplay();
                              var displayScope = legacyDisplay == null ? null : legacyDisplay.enter()) {
                             var display = environment == null ? legacyDisplay : environment.display();
@@ -138,6 +138,17 @@ class HcrtStaticStartup {
             // Restore the old binding before freeing the task.
             TaskContext.setFs(oldFs);
         }
+    }
+
+    private static Path registryFile() {
+        String explicit=System.getProperty("hcrt.registryFile");
+        if(explicit!=null) return explicit.isBlank()?null:Path.of(explicit);
+        if(!Boolean.getBoolean("hcrt.graphicsShell") || Boolean.getBoolean("hcrt.graphicsShellVerify"))
+            return null;
+        String state=System.getenv("XDG_STATE_HOME");
+        Path root=state==null || state.isBlank()?null:Path.of(state);
+        if(root==null || !root.isAbsolute()) root=Path.of(System.getProperty("user.home"),".local","state");
+        return root.resolve("aiwnios-jvm").resolve("registry.bin");
     }
 
     public static void main(String[] args) throws Exception {

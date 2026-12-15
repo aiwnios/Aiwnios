@@ -25,11 +25,29 @@ context. A scalar initializer runs the real parsed CIR; a failed initializer
 does not publish the new name or retain the cell. Each Java class
 imports the exact old method handles; there is no ambient native lookup.
 
-The prompt currently accepts up to 24 new functions with I64/F64 signatures
-and 256 I64/F64 globals, with optional scalar initializers.
-Redefinition, forward declaration, variadic/default arguments, and persistent
-class/type declarations are outside this profile. Definitions belong to the
-terminal session and disappear at EOF.
+A session accepts up to 24 new functions and 256 globals. Function parameters
+can be integers of all HolyC widths, `F64`, typed data pointers or scalar-backed
+records such as `CColorROPU32`. A `Bool` parameter preserves its entire word;
+`ToBool(x)` explicitly converts a number to 0 or 1, including fractional input.
+Redefinition, forward declarations and user-defined variadic or default
+arguments remain unsupported. Definitions disappear at EOF.
+
+Packed record layouts referenced by persistent declarations survive a
+compiler reset. For example, enter each line in the same terminal:
+
+```holyc
+class TinyRecord{U8 tag;I64 value;I16 flags[3];}; TinyRecord state;
+sizeof(TinyRecord);
+offset(state.value);
+I64 Bump(I64 *p){*p+=2;return *p;}
+I64 Test(I64 n){TinyRecord r;r.value=n;return Bump(&r.value);}
+Test(49);
+```
+
+The two layout queries give 15 and 1. `Test(49)` returns 51 through an
+unaligned pointer into its own managed call frame. Returning a local address
+is rejected. The compiler also supports fixed multidimensional arrays;
+brace initialization is restricted to one-dimensional scalar arrays.
 
 F64 globals preserve the stored IEEE bits, including signed zero. Loads,
 assignment and updates use typed AIR memory operations.

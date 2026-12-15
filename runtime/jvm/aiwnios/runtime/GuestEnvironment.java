@@ -1,9 +1,19 @@
 package aiwnios.runtime;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.NoSuchFileException;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -20,12 +30,150 @@ public final class GuestEnvironment implements AutoCloseable {
     private final ProgramLinker linker;
     private final ProgramLinker.Publication platform;
 
+    private final Registry registry;
+
+    /** Bounded capability for the guest registry. Guest branch names are
+     * never filesystem paths. Only the launcher selects the host store. */
+    static final class Registry {
+        private static final int CAPACITY=256, MAX_PAYLOAD=64*1024, MAX_TOTAL=4*1024*1024;
+        private static final int MAGIC=0x41495247, VERSION=1;
+        private final Path file;
+        private LinkedHashMap<String,byte[]> entries;
+
+        Registry(Path location) {
+            file=location==null?null:location.toAbsolutePath().normalize();
+            try {
+                entries=file==null?new LinkedHashMap<>():read();
+            } catch(IOException failure) {
+                throw new IllegalStateException("Cannot read the Aiwnios JVM registry: "+failure.getMessage(),failure);
+            }
+        }
+
+        private static String key(String path) {
+            if(path.isEmpty() || path.length()>255 || path.startsWith("/") || path.endsWith("/"))
+                throw new IllegalArgumentException("Invalid HolyC registry branch");
+            for(String part:path.split("/",-1)) if(part.isEmpty() || part.equals(".") || part.equals("..") ||
+                part.chars().anyMatch(Character::isISOControl))
+                    throw new IllegalArgumentException("Invalid HolyC registry branch");
+            return path;
+        }
+
+        private LinkedHashMap<String,byte[]> read() throws IOException {
+            var result=new LinkedHashMap<String,byte[]>();
+            try(var in=new DataInputStream(new java.io.BufferedInputStream(Files.newInputStream(file,LinkOption.NOFOLLOW_LINKS)))) {
+                if(in.readInt()!=MAGIC || in.readInt()!=VERSION) throw new IOException("Unknown registry file format");
+                int count=in.readInt(), total=0;
+                if(count<0 || count>CAPACITY) throw new IOException("Invalid registry entry count");
+                for(int i=0;i<count;i++) {
+                    String name;
+                    try { name=key(in.readUTF()); }
+                    catch(IllegalArgumentException invalid) { throw new IOException("Invalid stored registry branch",invalid); }
+                    int size=in.readInt();
+                    if(size<0 || size>MAX_PAYLOAD || (total+=size)>MAX_TOTAL)
+                        throw new IOException("Registry payload exceeds its bounds");
+                    var bytes=in.readNBytes(size);
+                    if(bytes.length!=size || result.putIfAbsent(name,bytes)!=null)
+                        throw new IOException("Invalid or duplicate registry entry");
+                }
+                if(in.read()!=-1) throw new IOException("Unexpected bytes after the registry");
+            } catch(NoSuchFileException missing) {
+                return result;
+            }
+            return result;
+        }
+
+        private void save(LinkedHashMap<String,byte[]> values) throws IOException {
+            var temp=Files.createTempFile(file.getParent(),".aiwnios-registry-",".tmp");
+            try {
+                try(var out=new DataOutputStream(new java.io.BufferedOutputStream(Files.newOutputStream(temp)))) {
+                    out.writeInt(MAGIC);
+                    out.writeInt(VERSION);
+                    out.writeInt(values.size());
+                    for(var item:values.entrySet()) {
+                        out.writeUTF(item.getKey());
+                        out.writeInt(item.getValue().length);
+                        out.write(item.getValue());
+                    }
+                }
+                try(var channel=FileChannel.open(temp,StandardOpenOption.WRITE)) { channel.force(true); }
+                Files.move(temp,file,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
+            } finally { Files.deleteIfExists(temp); }
+        }
+
+        private static boolean update(LinkedHashMap<String,byte[]> values,String name,byte[] data,boolean onlyDefault) {
+            boolean existed=values.keySet().stream().anyMatch(k->k.equals(name)||k.startsWith(name+"/"));
+            if(onlyDefault && existed) return false;
+            if(data.length>MAX_PAYLOAD) throw new IllegalArgumentException("HolyC registry value exceeds source budget");
+            values.keySet().removeIf(k->k.startsWith(name+"/"));
+            values.put(name,data.clone());
+            if(values.size()>CAPACITY || values.values().stream().mapToInt(b->b.length).sum()>MAX_TOTAL)
+                throw new IllegalArgumentException("HolyC registry cache capacity exceeded");
+            return true;
+        }
+
+        private synchronized boolean change(String name,byte[] data,boolean onlyDefault) {
+            key(name);
+            if(file==null) {
+                var values=new LinkedHashMap<>(entries);
+                boolean changed=update(values,name,data,onlyDefault);
+                if(changed) entries=values;
+                return changed;
+            }
+            // Refresh under a file lock so different Aiwnios processes do
+            // not erase each other's saved branches.
+            synchronized(Registry.class) {
+                try {
+                    Files.createDirectories(file.getParent());
+                    var lockFile=file.resolveSibling(file.getFileName()+".lock");
+                    try(var channel=FileChannel.open(lockFile,StandardOpenOption.CREATE,StandardOpenOption.WRITE,
+                                                     LinkOption.NOFOLLOW_LINKS);
+                        var lock=channel.lock()) {
+                        var values=read();
+                        boolean changed=update(values,name,data,onlyDefault);
+                        if(changed) save(values);
+                        entries=values;
+                        return changed;
+                    }
+                } catch(IOException failure) {
+                    throw new IllegalArgumentException("Cannot save the Aiwnios JVM registry: "+failure.getMessage(),failure);
+                }
+            }
+        }
+
+        boolean defineDefault(String path,byte[] source) {
+            return !change(path,source,true); // RegDft returns true for an existing branch.
+        }
+
+        boolean write(String path,byte[] source) {
+            return change(path,source,false);
+        }
+
+        synchronized byte[] source(String path) {
+            String name=key(path);
+            var buffer=new java.io.ByteArrayOutputStream();
+            for(var item:entries.entrySet()) if(item.getKey().equals(name)||item.getKey().startsWith(name+"/")) {
+                if(buffer.size()+item.getValue().length+1>MAX_PAYLOAD)
+                    throw new IllegalArgumentException("HolyC registry branch exceeds source budget");
+                buffer.writeBytes(item.getValue());
+                buffer.write('\n');
+            }
+            return buffer.toByteArray();
+        }
+    }
+
+    Registry registry() {return registry;}
+
     public GuestEnvironment(DataHeap memory,OutputStream console,int inputCapacity) {
         this(memory,InputStream.nullInputStream(),console,inputCapacity);
     }
 
     public GuestEnvironment(DataHeap memory,InputStream terminal,OutputStream console,int inputCapacity) {
+        this(memory,terminal,console,inputCapacity,null);
+    }
+
+    public GuestEnvironment(DataHeap memory,InputStream terminal,OutputStream console,int inputCapacity,Path registryFile) {
         Objects.requireNonNull(memory);
+        registry=new Registry(registryFile);
         io=new GuestHostIO(terminal,console);
         display=new GuestDisplay(memory,inputCapacity);
         linker=new ProgramLinker();

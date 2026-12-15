@@ -76,6 +76,11 @@ public final class GuestExceptions {
         return 0;
     }
 
+    public static long code() {
+        var task=task();
+        return task==null?STANDALONE.get().code:task.get(ValueLayout.JAVA_LONG_UNALIGNED,Layout.GUEST.code());
+    }
+
     public static long end() {
         var task=task();
         if(task==null) {

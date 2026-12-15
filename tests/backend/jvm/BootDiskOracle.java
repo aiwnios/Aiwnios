@@ -56,6 +56,11 @@ public class BootDiskOracle {
                     layout.applyAsLong(27)|layout.applyAsLong(28));
                 if (!heap.allocation(globals.get(longs,layout.applyAsLong(9))).getString(0).equals("T:/"))
                     throw new AssertionError("home mismatch");
+                long empty=DataHeap.calloc(1,0);
+                long before=taskData.get(longs,layout.applyAsLong(11));
+                same(HcrtDisk.cd(empty,1),1);
+                same(taskData.get(longs,layout.applyAsLong(11)),before);
+                DataHeap.free(empty);
                 same((long)guest.getMethod("BootDiskWalk").invoke(null),7);
                 same(taskData.get(longs,layout.applyAsLong(10)),tDrive);
                 if (!heap.allocation(taskData.get(longs,layout.applyAsLong(11))).getString(0).equals("/"))

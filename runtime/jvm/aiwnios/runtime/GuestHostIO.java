@@ -86,6 +86,9 @@ public final class GuestHostIO implements AutoCloseable {
     private final LongSupplier nanoTime;
     private final long origin;
     private long nextHandle = 3;
+    // The full kernel shares the boot drive table with worker tasks. A
+    // standalone prompt has only mounted virtual I/O, no CTask disk layout.
+    private volatile java.util.function.LongBinaryOperator bootCd;
     private volatile boolean closed;
 
     public GuestHostIO(OutputStream console) {
@@ -158,6 +161,16 @@ public final class GuestHostIO implements AutoCloseable {
         return new Task(this, Objects.requireNonNull(heap), drive);
     }
 
+    /** A spawned task inherits this view, without sharing later cwd changes. */
+    static Task forkCurrent() {
+        var parent=active();
+        synchronized(parent.host) {
+            var child=new Task(parent.host,parent.heap,parent.drive);
+            child.cwd.putAll(parent.cwd);
+            return child;
+        }
+    }
+
     public Scope enter(Task task) {
         synchronized (this) { checkOpen(); }
         Objects.requireNonNull(task);
@@ -177,16 +190,19 @@ public final class GuestHostIO implements AutoCloseable {
         return task;
     }
 
-    private record GuestBuffer(MemorySegment segment,long frame,int capacity) {
+    private record GuestBuffer(DataHeap.View segment,long frame,int capacity) {
         ByteBuffer forRead() {
             if(capacity==0) return ByteBuffer.allocate(0);
-            return segment!=null ? segment.asByteBuffer() : ByteBuffer.wrap(NativeMemory.readFrame(frame,capacity));
+            if(segment==null) return ByteBuffer.wrap(NativeMemory.readFrame(frame,capacity));
+            return segment.grouped() ? ByteBuffer.wrap(segment.toArray(ValueLayout.JAVA_BYTE)) : segment.independentBuffer();
         }
         ByteBuffer forWrite() {
-            return segment!=null ? segment.asByteBuffer() : ByteBuffer.allocate(capacity);
+            return segment==null || segment.grouped() ? ByteBuffer.allocate(capacity) : segment.independentBuffer();
         }
         void finishWrite(ByteBuffer bytes) {
-            if(segment==null && bytes.position()!=0) NativeMemory.writeFrame(frame,bytes.array(),bytes.position());
+            if(bytes.position()==0) return;
+            if(segment==null) NativeMemory.writeFrame(frame,bytes.array(),bytes.position());
+            else if(segment.grouped()) DataHeap.View.copy(MemorySegment.ofArray(bytes.array()),0,segment,0,bytes.position());
         }
         void setLong(long value) {
             if(segment!=null) segment.set(LONG,0,value);
@@ -197,7 +213,7 @@ public final class GuestHostIO implements AutoCloseable {
     private static GuestBuffer buffer(Task task,long ptr,long size) {
         if(size<0 || size>FILE_LIMIT) throw new IllegalArgumentException("Guest I/O size out of range");
         if(size==0) return new GuestBuffer(null,0,0);
-        var segment=task.heap.allocationTail(ptr);
+        var segment=task.heap.viewTail(ptr);
         if(segment!=null && segment.byteSize()>=size)
             return new GuestBuffer(segment.asSlice(0,size),0,(int)size);
         if(segment==null && NativeMemory.frameBytesRemaining(ptr)>=size)
@@ -206,7 +222,7 @@ public final class GuestHostIO implements AutoCloseable {
     }
 
     private static byte[] cString(Task task, long ptr) {
-        var segment = task.heap.allocationTail(ptr);
+        var segment = task.heap.viewTail(ptr);
         if (segment != null) {
             long length = Math.min(segment.byteSize(), CSTRING_LIMIT);
             for (long i = 0; i < length; i++)
@@ -280,9 +296,21 @@ public final class GuestHostIO implements AutoCloseable {
     }
 
     DrivePath bootPath(long pointer, String defaultPath, char boot, DrivePath home) {
+        return bootPath(pointer,defaultPath,boot,home,false);
+    }
+
+    /** Cd(NULL) goes home. Cd("") is a no-op, even when make_dirs is set;
+     * null here means no lookup, allocation, or replacement of Fs->cur_dir. */
+    DrivePath cdPath(long pointer, char boot, DrivePath home) {
+        return bootPath(pointer,"~",boot,home,true);
+    }
+
+    private DrivePath bootPath(long pointer,String defaultPath,char boot,DrivePath home,boolean cd) {
         Task task=active();
         if (task.host!=this) throw new IllegalStateException("Boot disk requires its own I/O scope");
-        String path=pointer==0 ? defaultPath : pathString(task,pointer).strip();
+        String path=pointer==0 ? defaultPath : pathString(task,pointer);
+        if(cd && path.isEmpty()) return null;
+        path=path.strip();
         char drive=task.drive;
         if (path.length()>=2 && path.charAt(1)==':') {
             drive=switch (path.charAt(0)) {
@@ -322,6 +350,57 @@ public final class GuestHostIO implements AutoCloseable {
             task.cwd.put(path.drive,result.drive.root.relativize(result.path));
             return true;
         }
+    }
+
+    synchronized AutoCloseable bindBootCd(java.util.function.LongBinaryOperator cd) {
+        if(bootCd!=null) throw new IllegalStateException("Boot drive table already bound");
+        bootCd=Objects.requireNonNull(cd);
+        return () -> {
+            synchronized(this) {
+                if(bootCd!=cd) throw new IllegalStateException("Mismatched boot drive table");
+                bootCd=null;
+            }
+        };
+    }
+
+    static long promptCd(long pointer,long make) {
+        var task=active();
+        var cd=task.host.bootCd;
+        if(cd!=null) return cd.applyAsLong(pointer,make);
+        try {
+            var path=task.host.cdPath(pointer,'T',new DrivePath('T',"/"));
+            if(path==null) return 1;
+            return task.host.bootChangeDirectory(path,make!=0)?1:0;
+        } catch(IllegalArgumentException rejected) {
+            return 0;
+        }
+    }
+
+    /** A task-owned path snapshot used by the original HolyC settings stack. */
+    public static long saveDirectory(long taskAddress,long memoryOwner) {
+        var task=active();
+        if(taskAddress!=0 && taskAddress!=air.runtime.TaskContext.load(0,0xf0))
+            throw new IllegalArgumentException("Only the active task's drive may be saved");
+        byte[] path;
+        synchronized(task.host) {
+            var relative=task.cwd.get(task.drive);
+            if(!task.host.drives.containsKey(task.drive))
+                throw new IllegalStateException("Active guest drive is not mounted");
+            path=(task.drive+":/"+(relative==null?"":relative.toString().replace(java.io.File.separatorChar,'/')))
+                .getBytes(StandardCharsets.UTF_8);
+        }
+        long address=DataHeap.calloc(path.length+1L,memoryOwner);
+        if(address==0) throw new OutOfMemoryError("HolyC current directory snapshot");
+        MemorySegment.copy(MemorySegment.ofArray(path),0,task.heap.allocation(address),0,path.length);
+        return address;
+    }
+
+    /** Restore a saved directory through the mounted guest drive. */
+    public static long restoreDirectory(long pointer,long make) {
+        var task=active();
+        if(pointer==0) return 0;
+        var path=task.host.bootPath(pointer,"/",task.drive,null);
+        return task.host.bootChangeDirectory(path,make!=0)?1:0;
     }
 
     public static long ticksMicros() {
@@ -499,6 +578,178 @@ public final class GuestHostIO implements AutoCloseable {
                                       StandardOpenOption.TRUNCATE_EXISTING,NO_LINK)) {
             return size!=0 && writeAll(file,source.forRead()) ? 1 : 0;
         } catch(IOException failure) { throw new UncheckedIOException(failure); }
+    }
+
+    record DirectoryFile(String name,String fullName,long size,long modified,boolean directory) {
+        static boolean compressed(String name) {
+            return name.endsWith(".Z") && name.indexOf('.')<name.length()-2;
+        }
+        boolean compressed() {return compressed(name);}
+        boolean contiguous() {return name.endsWith(".C") && name.indexOf('.')<name.length()-2;}
+    }
+
+    /** FileFind/FileRead search the same drive, never changing the caller's cwd.
+     * Try the original and alternate in-place before scanning parent folders. */
+    static DirectoryFile locateFile(String name,boolean files,boolean dirs,boolean toggle,boolean parents)
+            throws IOException {
+        if(name.startsWith("::/")) name="T:"+name.substring(2);
+        if(name.isEmpty() || name.length()>511 || name.indexOf('\\')>=0)
+            throw new IllegalArgumentException("Invalid guest file name");
+        Task task=active();
+        Location location;
+        char drive;
+        synchronized(task.host) {
+            task.host.checkOpen();
+            location=task.host.resolve(task,name,false);
+            drive=name.length()>=2 && name.charAt(1)==':'?letter(name.charAt(0)):task.drive;
+        }
+        Path root=location.drive.root;
+        if(location.path.equals(root)) return null;
+        Path folder=location.path.getParent();
+        if(!Files.isDirectory(folder,NO_LINK)) return null;
+        String leaf=location.path.getFileName().toString();
+        String other=DirectoryFile.compressed(leaf)?leaf.substring(0,leaf.length()-2):leaf+".Z";
+        for(int pass=0;pass<(parents?2:1);pass++) {
+            if(pass==1 && folder.equals(root)) break;
+            for(String file:toggle?List.of(leaf,other):List.of(leaf)) {
+                if(file.getBytes(StandardCharsets.UTF_8).length>37) continue;
+                Path dir=pass==0?folder:folder.getParent();
+                for(;;) {
+                    Path target=dir.resolve(file);
+                    if(Files.isSymbolicLink(target))
+                        throw new IllegalArgumentException("Guest path uses a symlink");
+                    boolean directory=Files.isDirectory(target,NO_LINK);
+                    if((directory && !files) || (!dirs && Files.isRegularFile(target,NO_LINK))) {
+                        long length;
+                        if(directory) try(var list=Files.list(target)) {length=list.count();}
+                        else length=Files.size(target);
+                        return new DirectoryFile(file,drive+":/"+root.relativize(target).toString()
+                            .replace(java.io.File.separatorChar,'/'),length,
+                            Files.getLastModifiedTime(target,NO_LINK).toInstant().getEpochSecond(),directory);
+                    }
+                    if(pass==0 || dir.equals(root)) break;
+                    dir=dir.getParent();
+                }
+            }
+        }
+        return null;
+    }
+
+    static byte[] readFile(DirectoryFile file) throws IOException {
+        Task t=active();
+        Path path=t.host.local(t,file.fullName,false);
+        if(!Files.isRegularFile(path,NO_LINK)) throw new IOException("Not a guest file");
+        try(var stream=Files.newInputStream(path,NO_LINK)) {
+            byte[] data=stream.readNBytes((int)FILE_LIMIT+1);
+            if(data.length>FILE_LIMIT) throw new IllegalArgumentException("Guest file exceeds host I/O limit");
+            return file.compressed()?expandArchive(data):data;
+        }
+    }
+
+    // CArcCompress in Src/Compress.HC. The archive is external data, not a
+    // trusted guest object: validate both byte budgets and every dictionary
+    // reference, including streams that recycle entries after reaching 12 bits.
+    private static byte[] expandArchive(byte[] raw) {
+        final int header=17, maxBits=12, capacity=1<<maxBits;
+        if(raw.length<header) throw new IllegalArgumentException("Truncated HolyC archive");
+        var fields=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN);
+        long packed=fields.getLong(),expanded=fields.getLong();
+        int type=fields.get()&255;
+        if(packed!=raw.length || expanded<0 || expanded>FILE_LIMIT || type<1 || type>3)
+            throw new IllegalArgumentException("Invalid HolyC archive header");
+        if(type==1) {
+            if(expanded!=raw.length-header) throw new IllegalArgumentException("Invalid stored archive length");
+            return java.util.Arrays.copyOfRange(raw,header,raw.length);
+        }
+        byte[] output=new byte[(int)expanded];
+        int bits=type==2?8:9, first=1<<(bits-1),slot=first,next=first+1,free=first+2;
+        int pos=header*8,written=0,previous=-1,lastByte=0;
+        var prefix=new int[capacity];
+        java.util.Arrays.fill(prefix,-1);
+        var children=new int[capacity];
+        byte[] suffix=new byte[capacity],stack=new byte[capacity];
+        while(written<output.length) {
+            if(pos+bits>raw.length*8) throw new IllegalArgumentException("Truncated HolyC archive data");
+            int word=0;
+            for(int i=0;i<3 && (pos>>3)+i<raw.length;i++) word|=(raw[(pos>>3)+i]&255)<<(8*i);
+            int code=(word>>>(pos&7))&((1<<bits)-1);
+            pos+=bits;
+            if(previous<0) {
+                if(code>=first) throw new IllegalArgumentException("Invalid initial HolyC archive symbol");
+                output[written++]=(byte)code;
+                previous=lastByte=code;
+                continue;
+            }
+            int top=0,symbol=code;
+            if(code==slot) {
+                stack[top++]=(byte)lastByte;
+                symbol=previous;
+            }
+            while(symbol>=first) {
+                if(prefix[symbol]<0 || top>=capacity-1)
+                    throw new IllegalArgumentException("Invalid HolyC archive dictionary reference");
+                stack[top++]=suffix[symbol];
+                symbol=prefix[symbol];
+            }
+            lastByte=symbol;
+            stack[top++]=(byte)symbol;
+            if(top>output.length-written) throw new IllegalArgumentException("Invalid HolyC archive expansion");
+            while(top>0) output[written++]=stack[--top];
+            prefix[slot]=previous;
+            suffix[slot]=(byte)symbol;
+            children[previous]++;
+            previous=code;
+            // ArcEntryGet reserves one slot in advance. At maximum width it
+            // cycles through leaves only, unlinking the recycled prefix edge.
+            slot=next;
+            if(bits<maxBits) {
+                next=free++;
+                if(free==(1<<bits)) bits++;
+            } else {
+                int left=capacity;
+                do {
+                    if(--left==0) throw new IllegalArgumentException("Invalid HolyC archive prefix table");
+                    if(++free==capacity) free=first;
+                } while(children[free]!=0);
+                next=free;
+                if(prefix[next]>=0) children[prefix[next]]--;
+                prefix[next]=-1;
+            }
+        }
+        return output;
+    }
+
+    /** Non-recursive virtual drive snapshot. No chdir or host path escapes
+     * the storage adapter, even when the caller uses a qualified drive. */
+    static List<DirectoryFile> snapshotDirectory(String folder) throws IOException {
+        var task=active();
+        if(folder.startsWith("::/")) folder="T:"+folder.substring(2);
+        if(folder.length()>511 || folder.indexOf('\\')>=0)
+            throw new IllegalArgumentException("Invalid guest directory");
+        Location dir;
+        char drive;
+        synchronized(task.host) {
+            dir=task.host.resolve(task,folder,false);
+            drive=folder.length()>=2 && folder.charAt(1)==':'?letter(folder.charAt(0)):task.drive;
+        }
+        if(!Files.isDirectory(dir.path,NO_LINK)) return List.of();
+        String prefix=drive+":/"+dir.drive.root.relativize(dir.path).toString().replace(java.io.File.separatorChar,'/');
+        if(!prefix.endsWith("/")) prefix+="/";
+        var entries=new ArrayList<DirectoryFile>();
+        try(var stream=Files.newDirectoryStream(dir.path)) {
+            for(var child:stream) {
+                String name=child.getFileName().toString();
+                if(name.getBytes(StandardCharsets.UTF_8).length>37 || name.indexOf(':')>=0) continue;
+                var meta=Files.readAttributes(child,java.nio.file.attribute.BasicFileAttributes.class,NO_LINK);
+                if(!meta.isRegularFile() && !meta.isDirectory()) continue;
+                if(entries.size()>=4096) throw new IllegalArgumentException("Guest directory is too large");
+                long bytes=meta.size();
+                if(meta.isDirectory()) try(var list=Files.list(child)) { bytes=list.count(); }
+                entries.add(new DirectoryFile(name,prefix+name,bytes,
+                    meta.lastModifiedTime().to(java.util.concurrent.TimeUnit.SECONDS),meta.isDirectory()));
+            }
+        }
+        return entries;
     }
 
     public static long list() {

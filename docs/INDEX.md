@@ -24,6 +24,7 @@ Central hub for human developers and AI coding agents working on Aiwnios.
 - **[WASM_PERFORMANCE.md](WASM_PERFORMANCE.md)** — Browser boot, JIT, map creation and rendering hotspot measurements.
 - **[ARCHITECTURE.md](ARCHITECTURE.md)** : Compiler pipeline (HolyC -> MIR/Cranelift -> native/WASM), MIR backend layout, and platform runtime isolation.
 - **[WASM_ARCHITECTURE.md](WASM_ARCHITECTURE.md)** : Deep dive into NATIVE wasm64 (runtime JIT inside WebAssembly, worker `table64` late-linking, JSPI task stacks, `exnref` exceptions, timer-driven break polling, and fast FFI).
+- **[JVM_PORT.md](JVM_PORT.md)** — JVM AOT and JIT architecture, compatibility status, build and private publishing.
 - **[HOLYC_JVM.md](HOLYC_JVM.md)** — Export HolyC functions, modules and native-interop fixtures to JVM classes.
 - **[HCRT_JVM_STARTUP_PROBE.md](HCRT_JVM_STARTUP_PROBE.md)** — Reproduce the verified startup prefix; not full HCRT boot.
 - **[JVM_VIDEO_HOST.md](JVM_VIDEO_HOST.md)** — JVM PAL8 framebuffer, Swing frontend, and managed keyboard/mouse callbacks.

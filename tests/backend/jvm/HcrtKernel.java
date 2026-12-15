@@ -70,7 +70,8 @@ public final class HcrtKernel implements AutoCloseable {
         var diskLayout=MethodHandles.publicLookup().findStatic(layout,"DiskLayout",MethodType.methodType(long.class,long.class));
         try (var kernel=new HcrtKernel(task.data(),globals,guest);
              var strings=task.stringScope().registerModule(guest);
-             var disk=HcrtDisk.enter(environment,HcrtTaskRuntime.blkdevSegment(),n->layout(diskLayout,n),'T')) {
+             var disk=HcrtDisk.enter(environment,HcrtTaskRuntime.blkdevSegment(),n->layout(diskLayout,n),'T');
+             var cwd=environment.io().bindBootCd(disk::promptCd)) {
             ACTIVE.set(kernel);
             environment.io().registerCode(guest);
             compiler.setKernelGuest(guest);
@@ -161,13 +162,13 @@ public final class HcrtKernel implements AutoCloseable {
     public static long CtrlAltV() { return callback("CtrlAltV"); }
     public static long CtrlAltX() { return callback("CtrlAltX"); }
 
-    private MemorySegment span(long address) {
+    private DataHeap.View span(long address) {
         for (var field : fields) {
             if (field==null) continue;
             long offset=address-field.address();
-            if (Long.compareUnsigned(offset,field.byteSize()) < 0) return field.asSlice(offset);
+            if (Long.compareUnsigned(offset,field.byteSize()) < 0) return heap.view(field.asSlice(offset));
         }
-        var span=heap.allocationTail(address);
+        var span=heap.viewTail(address);
         if (span==null) throw new IllegalArgumentException("Unowned kernel memory");
         return span;
     }
@@ -192,7 +193,7 @@ public final class HcrtKernel implements AutoCloseable {
     public static long strCpy(long dst,long source) {
         var kernel=active();
         byte[] bytes=kernel.cString(source);
-        MemorySegment.copy(MemorySegment.ofArray(bytes),0,kernel.span(dst),0,bytes.length);
+        DataHeap.View.copy(MemorySegment.ofArray(bytes),0,kernel.span(dst),0,bytes.length);
         return dst;
     }
 

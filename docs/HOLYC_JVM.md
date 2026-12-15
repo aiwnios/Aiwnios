@@ -82,6 +82,134 @@ the native library and pass `--enable-native-access=ALL-UNNAMED` for the
 classpath example. This does not resolve Aiwnios globals, execute its HCRT on
 the JVM, or turn the whole operating environment into a Java library.
 
+## Automatically populate HCRT exports
+
+The default desktop and prompt builds in `tools/build-jvm-image.py` enable
+the JVM image sink for the existing native `-db` capture pass. An ordinary
+native build has no extra output. The original HolyC `Cmp` processes
+`STAGE1.HC` in its normal include and preprocessor order. Each named function
+hands its typed CIR to the regular AIR lowerer with the JVM return ABI, then
+the native ABI. At the end of the AOT scope the sink checks the final symbol
+identity and definition offset, links resolved calls, and emits a class for
+each supported dependency closure. It never searches source text or
+recompiles snippets to discover calls. Runtime prompt compilation is a
+separate JVM-resident frontend; this is not yet a self-hosting JVM bootstrap.
+
+`hcrt-auto.tsv` covers the loaded HCRT inventory, including rejected symbols
+and platform services. Only classes matching that inventory, its parameter
+defaults and the recorded layouts enter the JAR. Existing checked host and
+HCRT adapters take precedence. An emitted class therefore does not imply
+a new runtime binding. Use the audit below to count actual bindings. Standalone
+tests starting with a native boot directory but no `air-image` stage repeat
+one isolated `-db` build and require a byte-identical `HCRT2.BIN`.
+
+`prompt/hcrt_environment.tsv` under `tests/backend/jvm` excludes environment
+services and hardware operations. A host-provided service still requires an
+explicit compatible Java import. Scalar routines may spill into bounded
+private frames. A compatible fixed-layout data pointer uses the scoped
+`LiveDataMemory.Checked` path for every access, with the same discipline
+throughout its closure. Unresolved data, indirect calls, pointer lifetimes,
+callback and variadic ABIs remain outside this automatic pass. The runtime
+does not load native addresses or need a native compiler or Wasm.
+
+To exercise the initial compile with and without the side output, including
+a macro call and an inactive branch in a temporary HCRT source tree:
+
+```sh
+python3 tests/backend/jvm/test_hcrt_image.py --native /path/to/aiwnios --jdk /path/to/jdk
+```
+
+To check the generated exports against native Aiwnios (same source and boot
+image as the export):
+
+```sh
+python3 tests/backend/jvm/test_hcrt_exports.py Aiwnios.jar \
+  --jdk /path/to/jdk --native /path/to/aiwnios --boot /path/to/boot --automatic
+python3 tools/audit-jvm-exports.py Aiwnios.jar --jdk /path/to/jdk
+```
+
+The regression also verifies that a scalar argument cast to a pointer cannot
+bypass the private-frame exporter. On this x64 checkpoint, build the native
+oracle with `AIWN_JVM_HCRT_PROBE=ON`, `AIWN_BOOT_DEBUG=ON` and `AIWN_LTO=ON`;
+the non-LTO bootstrap currently fails in native `Misc_Caller`.
+
+## Link trusted desktop modules
+
+During packaging, `DesktopLinks` joins existing desktop AIR methods to their
+native source unit, typed ABI, JVM descriptor and a reviewed set of direct
+call edges. `hcrt-links.tsv` records the resulting providers and module
+digests. An owner digest detects a stale pairing, not unsafe code. This
+path trusts the build's own desktop modules. Its effect classification
+ignores ordinary AIR frame, memory and numeric intrinsics and does not
+prove bounds or transitive effects for arbitrary bytecode. It is separate
+from the checked Cmp closure exporter above.
+
+Live callers must use the active task, in-range pixels and owned scroll
+storage. Window geometry updates require the existing task lock, while the
+higher-level task update takes that lock itself. The document constructor
+rolls back partial allocations. Document distance and deletion accept
+only tracked, unlocked, empty documents with intact list sentinels. Rich
+editing, nonempty lists and foreign documents are not supported here.
+
+This Linux test pins all 12 reviewed name/owner/descriptor/source/effect
+rows and fails on unexpected additions. It tests exclusion rules, constructor
+rollback and stale aliases, compares a native HCRT run to actual JVM desktop
+output, and verifies prompt recovery after invalid inputs. Requires Xvfb.
+
+```sh
+python3 tests/backend/jvm/test_desktop_links.py AiwniosGraphics.jar \
+  --jdk /path/to/jdk --native /path/to/aiwnios --boot /path/to/boot
+```
+
+## Desktop audio
+
+The desktop image runs the original HolyC `Snd`, `Beep`, and `Play` above
+a monophonic Java Sound speaker. HolyC owns the score, note timing, and
+`music` state; the JVM host supplies the underlying square-wave output and
+scheduler wait. It requires a working Java Sound output device for audible
+playback. It does not need LWJGL, a native Aiwnios process, or Wasm at runtime.
+
+On Linux, this checks the actual PCM written by the desktop and verifies
+that muting a score does not stop the score from advancing. It uses Xvfb
+and a private ALSA capture sink and does not play audio on your speakers:
+
+```sh
+python3 tests/backend/jvm/test_audio_output.py AiwniosGraphics.jar --jdk /path/to/jdk
+```
+
+## Desktop registry and Talons
+
+The interactive desktop shell keeps `RegDft` and `RegWrite` entries in
+`$XDG_STATE_HOME/aiwnios-jvm/registry.bin`, or
+`~/.local/state/aiwnios-jvm/registry.bin` if no absolute state directory is
+configured. The mounted source tree remains read-only. The launcher can
+choose an isolated profile with `-Dhcrt.registryFile=/absolute/path/registry.bin`,
+or use an in-memory registry with `-Dhcrt.registryFile=`.
+
+From the Aiwnios checkout, run the desktop JAR with `--guest-desktop-complete`
+and enter `#include "T:/Demo/Games/Talons.HC";` at the HolyC prompt. Talons
+loads and saves its own score through the same guest registry APIs. The
+session regression drives a physical Enter restart, exits with Escape, and
+checks the formatted score in a separate JVM:
+
+```sh
+python3 tests/backend/jvm/test_talons_session.py AiwniosGraphics.jar --jdk /path/to/jdk
+```
+
+## Formatted desktop text
+
+Live HolyC can call `GrPrint(dc,x,y,fmt,...)`. The JVM preserves the typed
+variadic arguments, formats bounded scalar fields, and draws through the
+original HolyC `GrPutS` renderer. The supported conversions are
+`%d`, `%x`, `%X`, `%o`, `%f`, `%e`, `%E`, `%g`, `%G`, `%c`, `%s`
+and `%%`, with numeric field width and precision where applicable. This is
+not the full `StrPrintJoin` format language. Other conversions produce a
+guest diagnostic instead of silently ignoring the format.
+
+The `--grprint` case in `GraphicsShellWindowOracle.java` enters literal
+and mixed string/float/integer calls through the desktop, then compares
+their PAL8 framebuffer with the native result.
+
 ## Regression test
 
 On Linux with a JDK 22+ and native C compiler:

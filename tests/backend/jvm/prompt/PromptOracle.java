@@ -1,6 +1,7 @@
 package aiwnios.runtime;
 
 import air.runtime.TaskContext;
+import air.runtime.NativeCalls;
 import java.nio.file.Path;
 
 import static aiwnios.runtime.HolyCLexHost.method;
@@ -11,13 +12,13 @@ public final class PromptOracle {
         var answer=method(guest,"PromptAnswer",long.class,1);
         long taskBytes=(long)answer.invokeExact(0L), answerType=(long)answer.invokeExact(5L);
         long floatType=(long)answer.invokeExact(11L);
-        try(var data=new DataHeap(32L<<20); var scope=data.enter(data.registerHeap());
+        try(var data=new DataHeap(64L<<20); var scope=data.enter(data.registerHeap());
             var env=new GuestEnvironment(data,System.in,System.out,16)) {
             long task=DataHeap.calloc(taskBytes,0);
             env.io().mount('T',Path.of(".").toRealPath(),false);
             try(var tls=TaskContext.enter(0xf0,task,0xf8,1);
                 var io=env.enter(env.io().newTask(data,'T'))) {
-                if(args.length==1 && (args[0].equals("--session") || args[0].equals("--definitions"))) {
+                if(args.length==1 && (args[0].equals("--session") || args[0].equals("--definitions") || args[0].equals("--capability"))) {
                     method(guest,"PromptTestQueue",void.class,0).invokeExact();
                     long queue=(long)answer.invokeExact(7L);
                     var session=PromptHost.runSession(env);
@@ -28,6 +29,16 @@ public final class PromptOracle {
                     if(session.last()!=null) verify(session.last(),answerType,floatType);
                     System.out.printf("%nsession %d %d %s%n",session.commands(),session.errors(),
                                       session.last()==null ? "-" : Long.toString(session.last().answer()));
+                    if(args[0].equals("--capability")) {
+                        if(session.last()==null || session.last().answer()==0 || session.errors()!=0)
+                            throw new AssertionError("Session did not return a real code token");
+                        try {
+                            NativeCalls.invokeManaged(session.last().answer(),new long[]{12},"J:J");
+                            throw new AssertionError("Managed token survived its defining terminal session");
+                        } catch(IllegalArgumentException dead) {
+                            System.out.println("prompt-capability expired");
+                        }
+                    }
                     if(args[0].equals("--definitions"))
                         System.out.printf("definitions %d%n",session.definitions());
                 } else {

@@ -40,11 +40,17 @@ public final class HcrtDynamicSpawn {
     private final ArrayList<Child> children = new ArrayList<>();
 
     private static final class Child {
-        final long task;
+        final long task,parent,launcher;
+        final boolean application;
         HcrtTaskRuntime.ChildBootstrap bootstrap;
         long stack;
         boolean inRunQueue, inChildQueue;
-        Child(long task) { this.task = task; }
+        Child(long task,long parent,long launcher,boolean application) {
+            this.task=task;
+            this.parent=parent;
+            this.launcher=launcher;
+            this.application=application;
+        }
     }
 
     private HcrtDynamicSpawn(HcrtTaskRuntime runtime) throws Throwable {
@@ -102,11 +108,48 @@ public final class HcrtDynamicSpawn {
         return scope.spawnTask(target, argument, name, requestedCpu, parent, stackSize, flags);
     }
 
-    private long spawnTask(long target, long argument, long name, long requestedCpu,
-                           long parent, long stackSize, long flags) throws Throwable {
-        MethodHandle entry = entries.get(target);
-        if (entry == null) throw new IllegalArgumentException("Unregistered JVM Spawn target");
-        if (requestedCpu != -1 || flags != addToQueue || stackSize < 0 ||
+    private long spawnTask(long target,long argument,long name,long requestedCpu,
+                           long parent,long stackSize,long flags) throws Throwable {
+        MethodHandle entry=entries.get(target);
+        if(entry==null) throw new IllegalArgumentException("Unregistered JVM Spawn target");
+        return spawnTask(target,entry,argument,name,requestedCpu,parent,stackSize,flags,false);
+    }
+
+    /** A private desktop session passed a linker-checked callback and hosted entry. */
+    static long spawnApplication(long target,MethodHandle entry,long argument,long name,long requestedCpu,
+                                 long parent,long stackSize,long flags) throws Throwable {
+        var host=ACTIVE.get();
+        if(host==null || host.shellTarget==0 || target==0 || !BODY.equals(entry.type()))
+            throw new IllegalArgumentException("Application Spawn needs a live JVM desktop and typed entry");
+        return host.spawnTask(target,entry,argument,name,requestedCpu,parent,stackSize,flags,true);
+    }
+
+    /** Stop and reap only this application's linked child, after JVM unwinding. */
+    static boolean stopApplication(long task,boolean wait) throws Throwable {
+        var host=ACTIVE.get();
+        if(host==null) throw new IllegalStateException("Application Kill needs a scheduled JVM desktop");
+        long caller=TaskContext.load(0,FS);
+        for(var child:List.copyOf(host.children)) {
+            if(child.task!=task || !child.application) continue;
+            if(child.parent!=caller && child.launcher!=caller && caller!=host.adam)
+                throw new IllegalArgumentException("Application Kill requires its parent task or Adam");
+            for(var descendant:host.children)
+                if(descendant.parent==task)
+                    throw new UnsupportedOperationException("Application Kill must reap its children first");
+            GuestScheduler.stopTask(task,wait);
+            if(wait) {
+                if(!host.children.remove(child))
+                    throw new IllegalStateException("Application child was already reaped");
+                host.reap(child);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private long spawnTask(long target,MethodHandle entry,long argument,long name,long requestedCpu,
+                           long parent,long stackSize,long flags,boolean application) throws Throwable {
+        if (requestedCpu < -1 || requestedCpu >= GuestScheduler.cpuCount() || flags != addToQueue || stackSize < 0 ||
             stackSize > 1L << 18)
             throw new IllegalArgumentException("JVM Spawn needs a current-CPU, runnable task and a bounded stack");
         long caller = TaskContext.load(0, FS);
@@ -117,7 +160,7 @@ public final class HcrtDynamicSpawn {
             throw new IllegalArgumentException("JVM Spawn parent must be current task or Adam");
         long task = DataHeap.calloc(taskBytes, adam);
         if (task == 0) return 0;
-        var child = new Child(task);
+        var child = new Child(task,parent,caller,application);
         boolean tracked = false;
         try {
             guest.getMethod("SchedulePrepare", long.class, long.class, long.class, long.class)
@@ -209,7 +252,7 @@ public final class HcrtDynamicSpawn {
         } catch (Throwable t) { failure = t; }
         // Keep each parent alive until all possible descendants are joined.
         // Then retire from newest descendant outwards, including failed runs.
-        int count = children.size();
+        long count = children.stream().filter(child->!child.application).count();
         while (!children.isEmpty()) {
             try { reap(children.removeLast()); }
             catch (Throwable t) { failure = combine(failure, t); }

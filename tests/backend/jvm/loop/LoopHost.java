@@ -24,7 +24,12 @@ import static aiwnios.runtime.HolyCLexHost.method;
 /** Compile and load trusted HolyC integer, floating-point, and pointer modules. */
 public final class LoopHost {
     private static DataHeap heap;
-    private static long tokens, argcTable, scratchFree, asmName, staticCount;
+    private static final long DEFAULT_TOKEN_LIMIT=512, FILE_TOKEN_LIMIT=32768;
+    private static long tokens, tokenLimit=DEFAULT_TOKEN_LIMIT, argcTable, scratchFree, asmName, staticCount;
+
+    static final class TokenBudget extends IllegalArgumentException {
+        TokenBudget() { super("HolyC source exceeds the compiler token budget"); }
+    }
 
     public static long fill(long dst,long ch,long n) {
         if(n!=0) heap.allocationTail(dst).asSlice(0,n).fill((byte)ch);
@@ -34,11 +39,14 @@ public final class LoopHost {
     public static long prs_stk_free() {return scratchFree;}
     public static long aiwn_asm_sym_name() {return asmName;}
     public static long aiwn_static_cnt() {return staticCount;}
-    static void resetTokenBudget() { tokens=0; }
+    static void resetTokenBudget() { tokens=0; tokenLimit=DEFAULT_TOKEN_LIMIT; }
+    static void mountedSourceBudget(long bytes) {
+        tokenLimit=Math.min(FILE_TOKEN_LIMIT,DEFAULT_TOKEN_LIMIT+2*bytes);
+    }
     public static long Lex(long cc) throws Throwable {
-        // The original CPrsStk has three unchecked 255-entry stacks.
-        // Bound total input tokens before entering any larger live parser depth.
-        if(++tokens>512) throw new IllegalArgumentException("HolyC function exceeds runtime token budget");
+        // A total token budget is separate from the bounded guest expression
+        // stacks, include depth, and recursive statement depth.
+        if(++tokens>tokenLimit) throw new TokenBudget();
         return HolyCLexHost.Lex(cc);
     }
     public static void LexExcept(long cc,long message) {
@@ -63,12 +71,17 @@ public final class LoopHost {
     public static void unsupportedWarning(long fmt,long[] args) {
         throw new UnsupportedOperationException("Native warning formatter");
     }
-    private static java.lang.invoke.MethodHandle memberFind, hashFind, hashAdd;
+    private static java.lang.invoke.MethodHandle memberFind, hashFind, hashAdd, prsClassNew, memberLstNew, memberAdd;
     public static long MemberFind(long a,long b) throws Throwable { return (long)memberFind.invokeExact(a,b); }
     public static long HashFind(long a,long b,long c,long d) throws Throwable {
         return (long)hashFind.invokeExact(a,b,c,d);
     }
     public static void HashAdd(long value,long table) throws Throwable { hashAdd.invokeExact(value,table); }
+    public static long PrsClassNew() throws Throwable { return (long)prsClassNew.invokeExact(); }
+    public static long MemberLstNew(long register) throws Throwable { return (long)memberLstNew.invokeExact(register); }
+    public static void MemberAdd(long cc,long mem,long cls,long mode) throws Throwable {
+        memberAdd.invokeExact(cc,mem,cls,mode);
+    }
     public static long length(long a) {
         var str=heap.allocationTail(a);
         for(long i=0;i<str.byteSize();i++) if(str.get(ValueLayout.JAVA_BYTE,i)==0) return i;
@@ -184,6 +197,9 @@ public final class LoopHost {
         memberFind=method(expr,"MemberFind",long.class,2);
         hashFind=method(expr,"HashFind",long.class,4);
         hashAdd=method(expr,"HashAdd",void.class,2);
+        prsClassNew=method(expr,"PrsClassNew",long.class,0);
+        memberLstNew=method(expr,"MemberLstNew",long.class,1);
+        memberAdd=method(expr,"MemberAdd",void.class,4);
         var size=method(expr,"ExpressionSize",long.class,1);
         var types=method(expr,"ExpressionTypes",void.class,3);
         long clsSize=(long)size.invokeExact(0L);
@@ -196,7 +212,7 @@ public final class LoopHost {
         }
         if(counts.length!=tableSize) throw new IllegalStateException("compiler operator metadata extent mismatch");
         heap=data;
-        tokens=0;
+        resetTokenBudget();
         long cc=HolyCLexHost.prepare(lexer,data,source);
         types.invokeExact(alloc(clsSize),alloc(clsSize),alloc(clsSize));
         scratchFree=alloc(8); asmName=alloc(64); staticCount=alloc(8);
@@ -209,7 +225,7 @@ public final class LoopHost {
 
     static void clearCompiler() {
         heap=null;
-        memberFind=hashFind=hashAdd=null;
+        memberFind=hashFind=hashAdd=prsClassNew=memberLstNew=memberAdd=null;
         argcTable=scratchFree=asmName=staticCount=0;
         HolyCLexHost.clear();
     }
@@ -289,7 +305,7 @@ public final class LoopHost {
         if(imports.size()!=bindings.size()) throw new IllegalArgumentException("Undeclared HolyC import binding");
         if(exports.isEmpty()) throw new IllegalArgumentException("No function definitions in HolyC module");
         String name="LiveHolyC"+NEXT_CLASS.getAndIncrement();
-        var generated=emit(name,functions,importSlots,bindings);
+        var generated=emit(name,functions,importSlots,bindings,false);
         return new CompiledModule(generated.type(),generated.bytes(),exports);
     }
 
@@ -297,7 +313,7 @@ public final class LoopHost {
 
     /** Bind Aiwnios's exception services using the generic AIR method slots. */
     static Generated emit(String name,List<AirWordClass.Function> input,
-                          List<Integer> imported,List<MethodHandle> handles) throws Throwable {
+                          List<Integer> imported,List<MethodHandle> handles,boolean hidden) throws Throwable {
         ClassDesc memory=LiveDataMemory.class.describeConstable().orElseThrow();
         var functions=new ArrayList<>(input);
         var importSlots=new ArrayList<>(imported);
@@ -313,6 +329,7 @@ public final class LoopHost {
                 int target=call.target();
                 if(target>=CirLoopLowering.ANY_BUILTIN) {
                     int builtin=target-CirLoopLowering.ANY_BUILTIN;
+                    if(builtin>=slots.length) throw new IllegalArgumentException("Invalid guest exception service");
                     if(slots[builtin]<0) {
                         slots[builtin]=functions.size();
                         importSlots.add(slots[builtin]);
@@ -328,7 +345,7 @@ public final class LoopHost {
         }
         byte[] bytes;
         Class<?> compiled;
-        if(bindings.isEmpty()) {
+        if(bindings.isEmpty() && !hidden) {
             bytes=AirWordClass.emitModule(name,functions,memory);
             compiled=new ClassLoader() {
                 Class<?> loadBytes() {return defineClass(null,bytes,0,bytes.length);}

@@ -249,7 +249,13 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         boot_opts = []
         if task_init:
             env["AIWN_HCRT_TASK_RECORD"] = "1"
-        log = bootstrap(binary, root, env)
+        # Attach the classfile sink to Cmp itself. Keep capture options out
+        # of later command compiles, or a child could reopen this scope.
+        capture_env = env.copy()
+        if prompt or guest_shell:
+            from prompt.auto_hcrt import image_env
+            capture_env.update(image_env(root/"air-image"))
+        log = bootstrap(binary, root, capture_env)
         check = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(check)
         if capture != check[-1][:len(capture)]:
@@ -445,7 +451,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/ProgramLinker.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestScheduler.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestDisplay.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/GuestSpeaker.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestWindow.java",
+                                ROOT/"runtime/jvm/aiwnios/runtime/GuestExceptions.java",
                                 ROOT/"runtime/jvm/aiwnios/runtime/GuestTerminal.java",
                                 Path(__file__).parent/"HcrtTaskRuntime.java",
                                 Path(__file__).parent/"HcrtCompilerStartup.java",
@@ -456,6 +464,10 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                                 ROOT/"runtime/jvm/aiwnios/runtime/HcrtDisk.java",
                                 Path(__file__).parent/"HcrtKernel.java",
                                 Path(__file__).parent/"HcrtGraphics.java",Path(__file__).parent/"HcrtDolDoc.java",
+                                Path(__file__).parent/"HcrtMatrix.java",
+                                Path(__file__).parent/"HcrtRaster.java",
+                                Path(__file__).parent/"HcrtDevices.java",
+                                Path(__file__).parent/"HcrtSprite.java",
                                 Path(__file__).parent/"lexer"/"HolyCLexHost.java",
                                 Path(__file__).parent/"HcrtTerminal.java",
                                 Path(__file__).parent/"HcrtSecondScheduler.java",
@@ -513,10 +525,10 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                     if kernel != native_kernel:
                         raise ValueError(f"Native/JVM KMain mismatch: {native_kernel!r} != {kernel!r}")
                 if graphics:
-                    rendered = re.findall(r"^boot-graphics(?:-frame|-jobs|-menu)? [^\r\n]+$",started.stdout,re.M)
+                    rendered = re.findall(r"^boot-graphics(?:-frame|-jobs|-menu|-circle|-random|-settings|-math|-matrix|-raster3d|-sprite|-mesh|-device)? [^\r\n]+$",started.stdout,re.M)
                     if rendered != native_frames:
                         raise ValueError(f"Native/JVM graphics mismatch:\n{native_frames!r} != {rendered!r}")
-                if doldoc and re.findall(r"^boot-doldoc-(?:write|key|style) [^\r\n]+$",started.stdout,re.M)!=native_doc:
+                if doldoc and re.findall(r"^boot-doldoc-(?:write|key|style|controls) [^\r\n]+$",started.stdout,re.M)!=native_doc:
                     raise ValueError("Native/JVM plain DolDoc write mismatch")
                 if welcome and re.findall(r"^boot-doldoc-open [^\r\n]+$",started.stdout,re.M)!=[native_welcome]:
                     raise ValueError(f"Native/JVM Start.DD mismatch: {native_welcome}")
