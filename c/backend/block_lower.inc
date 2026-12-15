@@ -1,7 +1,7 @@
 /* HolyC CIR -> AirFunction lowering, native code generation, data-blob
  * finalization, relocation patching, and runtime registration.
  * Zero dependency on vendor/mir/. */
-#if AIWN_BLOCK_WASM
+#if AIWN_BLOCK_WASM && !AIWN_BLOCK_NATIVE
 #include "air/air.h"
 #include "air/block_ir.h"
 #elif AIWN_BLOCK_RISC
@@ -29,7 +29,7 @@ int AiwnAotInlineApply(CCmpCtrl *, AirFunction *, unsigned, unsigned, const char
 typedef struct {
   AirFunction f;
   unsigned bootstrap_licm;
-#if !AIWN_BLOCK_WASM
+#if AIWN_BLOCK_NATIVE
   AirAllocation alloc;
   AirOptimizerScratch opt_scratch;
   AirOffsets off;
@@ -695,6 +695,10 @@ static void air_mark_bootstrap_read_only(AirLower *al, unsigned call,
     al->f.calls[al->f.v[call].aux].frame_read_only = 1;
 }
 
+static int al_wasm_mode(const AirLower *al) {
+  return AIWN_ARCH_WASM || (AIWN_WASM_HCRT_C && al->is_aot);
+}
+
 static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
   int aligned = (bytes + 15) & ~15;
   if (aligned < 16) aligned = 16;
@@ -707,13 +711,12 @@ static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
      So extra_base_disp - frame_base_disp = +h_neg!
      We compute offset relative to frame_base AFTER neg_span is known (which IS
      known during pre-scan before lowering starts!). */
-#if AIWN_BLOCK_WASM
-  /* Aux == 1 is a temporary tag, normalized before AIR emission. */
-  return air_emit(al, AIR_FRAME_ADDR, AIR_I64, 0, 0, 0, 1, (uint64_t)off);
-#else
+  if (al_wasm_mode(al)) {
+    /* Aux == 1 is a temporary tag, normalized before AIR emission. */
+    return air_emit(al, AIR_FRAME_ADDR, AIR_I64, 0, 0, 0, 1, (uint64_t)off);
+  }
   int h_neg = (al->f.neg_span + 16 + 15) & ~15;
   return air_emit(al, AIR_FRAME_ADDR, AIR_I64, 0, 0, 0, 0, (uint64_t)(int64_t)(h_neg + off));
-#endif
 }
 
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
@@ -1080,6 +1083,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
   if (!stack) { al->err = "oom stack"; goto fail; }
   int sp = 0;
+  int native_try_setup = 0;
 
   for (int k = 0; k < nnodes; k++) {
     if (al->err) goto fail_stack;
@@ -1087,6 +1091,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     const CLFlatNode *nd = FLAT_AT(r);
     int ty = nd->op;
     al->line = nd->line;
+    if (al->jvm_image) {
+      CCodeMisc *m = ty == IC_LABEL ? (CCodeMisc *)CL_NODE_MISC(nd) : NULL;
+      if (m && (m->hi == JVM_TRY_NATIVE_BEGIN || m->hi == JVM_TRY_END))
+        native_try_setup = 1;
+      if (m && (m->hi == JVM_TRY_BEGIN || m->hi == JVM_TRY_NATIVE_END ||
+                m->hi == JVM_TRY_RETURN))
+        native_try_setup = 0;
+      // Preserve the end label for the table; omit native exception plumbing.
+      if (native_try_setup && !(m && m->hi == JVM_TRY_END))
+        continue;
+    }
 
     /* Short-circuit merge (&& / ||) */
     if (sc_op_at[k]) {
@@ -1220,9 +1235,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
       if (al->strings_on_heap) {
         uint64_t addr = m && CL_MiscStr(m) ? (uint64_t)(uintptr_t)CL_MiscStr(m) : 0;
-#if !AIWN_BLOCK_WASM
-        CL_MiscStealStr(m);
-#endif
+        if (!al_wasm_mode(al))
+          CL_MiscStealStr(m);
         stack[sp++] = av_r(air_imm(al, addr, AIR_I64), nd->raw, 0, (uint32_t)r);
       } else {
         int idx = air_find_data(al, DK_BYTES, m);
@@ -1320,17 +1334,15 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 
     case IC_RELOC: {
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
-#if AIWN_BLOCK_WASM
+      int wasm_mode = al_wasm_mode(al);
       /* Wasm symbol slots contain the base only, unlike native AOT. */
-      int64_t addend = CL_RelocAddend(m);
-#endif
+      int64_t addend = wasm_mode ? CL_RelocAddend(m) : 0;
       if (!al->is_aot) {
         void *p = CL_RelocJitTarget(m);
         if (p) {
           uint64_t address = (uint64_t)(uintptr_t)p;
-#if AIWN_BLOCK_WASM
-          address += (uint64_t)addend;
-#endif
+          if (wasm_mode)
+            address += (uint64_t)addend;
           stack[sp++] = av_r(air_imm(al, address, AIR_I64), nd->raw, 0, (uint32_t)r);
           break;
         }
@@ -1339,11 +1351,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (idx < 0) { al->err = "reloc slot missing"; goto fail_stack; }
       unsigned slot = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
       unsigned address = air_load_mem(al, slot, RT_I64i);
-#if AIWN_BLOCK_WASM
-      if (addend)
+      if (wasm_mode && addend)
         address = air_emit(al, AIR_ADD, AIR_I64, address,
                            air_imm(al, (uint64_t)addend, AIR_I64), 0, 0, 0);
-#endif
       stack[sp++] = av_r(address, nd->raw, 0, (uint32_t)r);
       break;
     }
@@ -1358,12 +1368,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         air_data_push(al, d, NULL, 8);
         idx = al->ndata - 1;
       }
-#if AIWN_BLOCK_WASM
-      unsigned address=air_emit(al,AIR_DATA_ADDR,AIR_I64,0,0,0,idx,0);
-      unsigned v=air_load_mem(al,address,RT_I64i);
-#else
-      unsigned v = air_emit(al, AIR_SHORT_ADDR, AIR_I64, 0, 0, 0, idx, 0);
-#endif
+      unsigned v;
+      if (al_wasm_mode(al)) {
+        unsigned address = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
+        v = air_load_mem(al, address, RT_I64i);
+      } else {
+        v = air_emit(al, AIR_SHORT_ADDR, AIR_I64, 0, 0, 0, idx, 0);
+      }
       stack[sp++] = av_r(v, nd->raw, 0, (uint32_t)r);
       break;
     }
@@ -1781,6 +1792,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         cname = CL_GlobalName(fg);
 
 #if AIWN_BLOCK_WASM
+      if (al_wasm_mode(al)) {
       if (!strcmp(cname,"AIWNIOS_SetJmp") || !strcmp(cname,"AIWNIOS_LongJmp")) {
         if (nargs!=1) {
           free(pv); free(ba); al->err="Wasm continuation expects one pad"; goto fail_stack;
@@ -1816,6 +1828,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         stack[sp++]=av_r(v,nd->raw,0,(uint32_t)r);
         break;
       }
+      }
 #endif
       int orig_nargs = nargs;
       if (al->is_aot && cname && *cname) {
@@ -1845,7 +1858,28 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int ret_is_f64 = 0;
       int handled = 0;
 
-      if (is_builtin &&
+      if (nargs == 2 && cname && cname[0] == 'S' && cname[1] == 'w' &&
+          cname[2] == 'a' && cname[3] == 'p') {
+        int swap_raw = 0;
+        if (!strcmp(cname, "SwapU8") || !strcmp(cname, "SwapI8"))
+          swap_raw = RT_U8i;
+        else if (!strcmp(cname, "SwapU16") || !strcmp(cname, "SwapI16"))
+          swap_raw = RT_U16i;
+        else if (!strcmp(cname, "SwapU32") || !strcmp(cname, "SwapI32"))
+          swap_raw = RT_U32i;
+        else if (!strcmp(cname, "SwapI64") || !strcmp(cname, "SwapU64"))
+          swap_raw = RT_I64i;
+        if (swap_raw) {
+          unsigned va = air_load_mem(al, ba[0], swap_raw);
+          unsigned vb = air_load_mem(al, ba[1], swap_raw);
+          air_store_mem(al, ba[0], swap_raw, vb, 0);
+          air_store_mem(al, ba[1], swap_raw, va, 0);
+          ret = air_imm(al, 0, AIR_I64);
+          handled = 1;
+        }
+      }
+
+      if (!handled && is_builtin &&
           (bi.kind == CL_BI_MEMCPY || bi.kind == CL_BI_MEMSET || bi.kind == CL_BI_MEMCMP)) {
         int cmp = bi.kind == CL_BI_MEMCMP;
         int isset = bi.kind == CL_BI_MEMSET;
@@ -1865,12 +1899,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
           handled = 1;
         } else {
-#if AIWN_BLOCK_WASM
-          if (al->is_aot) {
+          if (al_wasm_mode(al) && al->is_aot) {
             free(pv); free(ba); al->err="requires a dynamic AOT memory helper";
             goto fail_stack;
           }
-#endif
           void *libf = isset ? (void *)&memset : cmp ? (void *)&memcmp : (void *)&memmove;
           unsigned faddr = air_imm(al, (uint64_t)(uintptr_t)libf, AIR_I64);
           AirCallArg ca[3] = {{ba[0], 0}, {ba[1], 0}, {ba[2], 0}};
@@ -1881,20 +1913,17 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       } else if (is_cimport) {
         void *orig = CL_GlobalOrigPtr(fg);
         if (!orig) { free(pv); free(ba); al->err = "cimport null ptr"; goto fail_stack; }
-#if AIWN_BLOCK_WASM
-        /* The Wasm trampoline, not this caller, packs the STK_* array.
-           Forward the original HolyC words (including floating payloads). */
-        AirCallArg *ca = (AirCallArg *)calloc((size_t)(nargs ? nargs : 1), sizeof *ca);
-        if (!ca) { free(pv); free(ba); al->err = "oom Wasm import arguments"; goto fail_stack; }
-        for (int i=0;i<nargs;i++) ca[i].val=ba[i];
-        if (al->is_aot && !*cname) {
-          free(ca); free(pv); free(ba); al->err="AOT C import has no symbol"; goto fail_stack;
-        }
-        unsigned addr=air_helper_addr(al,cc,cname,orig);
-        ret=air_emit_call(al,addr,0,0,ca,(unsigned)nargs,0,0,0,0,0);
-        free(ca);
-#else
-        if (CL_GlobalFunFlags(fg) & CLSF_CIMPORT_NAKED) {
+        if (al_wasm_mode(al)) {
+          AirCallArg *ca = (AirCallArg *)calloc((size_t)(nargs ? nargs : 1), sizeof *ca);
+          if (!ca) { free(pv); free(ba); al->err = "oom Wasm import arguments"; goto fail_stack; }
+          for (int i=0;i<nargs;i++) ca[i].val=ba[i];
+          if (al->is_aot && !*cname) {
+            free(ca); free(pv); free(ba); al->err="AOT C import has no symbol"; goto fail_stack;
+          }
+          unsigned addr=air_helper_addr(al,cc,cname,orig);
+          ret=air_emit_call(al,addr,0,0,ca,(unsigned)nargs,0,0,0,0,0);
+          free(ca);
+        } else if (CL_GlobalFunFlags(fg) & CLSF_CIMPORT_NAKED) {
           int argc_c = CL_GlobalFunArity(fg);
           AirCallArg *ca = (AirCallArg *)calloc((size_t)(argc_c > 0 ? argc_c : 1), sizeof *ca);
           for (int i = 0; i < argc_c; i++) {
@@ -1920,7 +1949,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           AirCallArg ca[1] = {{slot, 0}};
           ret = air_emit_call(al, faddr, 0, 0, ca, 1, 0, 0, 0, 0, 0);
         }
-#endif
         handled = 1;
       }
 
@@ -2001,7 +2029,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             has_vargc_val = 1;
           }
         }
-        int is_short = !AIWN_BLOCK_WASM && al->is_aot && fnode->op == IC_SHORT_ADDR;
+        int is_short = !al_wasm_mode(al) && al->is_aot && fnode->op == IC_SHORT_ADDR;
         int short_idx = 0;
         unsigned callee_val = 0;
         if (is_short) {
@@ -2213,10 +2241,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     case IC_RAW_BYTES: {
-#if AIWN_BLOCK_WASM
-      al->err = "native assembly has no AIR Wasm lowering";
-      goto fail_stack;
-#endif
+      if (al_wasm_mode(al)) {
+        al->err = "native assembly has no AIR Wasm lowering";
+        goto fail_stack;
+      }
       if (nd->integer == 0 || nd->length <= 0) { al->err = "raw asm empty"; goto fail_stack; }
       const unsigned char *body = (const unsigned char *)(uintptr_t)nd->integer;
       size_t len = (size_t)nd->length;
@@ -2457,7 +2485,7 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
   int named=name && *name;
   char anonymous[40];
   if (!named) {
-    snprintf(anonymous,sizeof anonymous,"__air_stmt_%u",(unsigned)MIR_wasm_bundle_count());
+    snprintf(anonymous,sizeof anonymous,"__air_stmt_%u",(unsigned)AiwnWasmAotBundleCount());
     name=anonymous;
   }
   AirLower *al=air_get_ctx();
@@ -2480,7 +2508,7 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
     const AirValue *callee=&al->f.v[al->f.v[i].a];
     if (callee->op==AIR_IMM && callee->imm &&
         (callee->imm<CL_AotBundleBase() ||
-         callee->imm>=CL_AotBundleBase()+(unsigned)MIR_wasm_bundle_count())) {
+         callee->imm>=CL_AotBundleBase()+(unsigned)AiwnWasmAotBundleCount())) {
       *reason="non-relocatable AOT call target";
       return NULL;
     }
@@ -2514,7 +2542,7 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
     const DataItem *d=&al->data[r->id];
     air_wasm_patch_data(&body,r,(uint64_t)(uintptr_t)(data+d->off));
   }
-  uint64_t index=MIR_wasm_bundle_append_air(aiwn_mir_ctx(),name,body.bytes,body.size);
+  uint64_t index=AiwnWasmAotBundleAppend(name,body.bytes,body.size);
   if (!index) { *reason="bundle linker rejected AIR body"; goto fail; }
   free(refs.items);
   for (int i=0;i<al->ndata;i++) {
@@ -2684,7 +2712,8 @@ fail_link:
   return NULL;
 }
 #endif /* __EMSCRIPTEN__ */
-#else
+#endif /* AIWN_BLOCK_WASM */
+#if AIWN_BLOCK_NATIVE
 static void air_location(char **dbg, int64_t slots, int64_t min, int line,
                          char *entry, unsigned off, unsigned len) {
   int64_t i = (int64_t)line - min;
@@ -2855,8 +2884,43 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     al->jvm_image = 1;
     if (!air_lower_full(al, cc, ir, info, air_jvm_holyc_result(cc)))
       image->why = "cannot lower CIR for JVM";
-    else
-      air_jvm_image_capture(image, info, &al->f, al->data, (unsigned)al->ndata);
+    else {
+      AirJvmExceptionRegion *regions = NULL;
+      size_t nr = 0;
+      for (int i = al->nlabels; i-- > 0;) {
+        if (al->labels[i].m->hi != JVM_TRY_BEGIN) continue;
+        CCodeMisc *catcher = (CCodeMisc *)(intptr_t)al->labels[i].m->lo;
+        int target = air_find_label(al, catcher), end = -1;
+        for (int j = i + 1; j < al->nlabels; j++)
+          if (al->labels[j].m->hi == JVM_TRY_END && al->labels[j].m->lo == (intptr_t)catcher) {
+            end = j;
+            break;
+          }
+        if (target < 0 || end < 0) { image->why = "incomplete JVM try region"; break; }
+        unsigned from = al->labels[i].block;
+        unsigned to = al->labels[end].block;
+        for (int j = i + 1; j <= end; ++j) {
+          if (j != end && al->labels[j].m->hi != JVM_TRY_RETURN) continue;
+          unsigned stop = al->labels[j].block;
+          if (from < stop && stop <= to) {
+            void *grown = realloc(regions, (nr + 1) * sizeof *regions);
+            if (!grown) { image->why = "cannot allocate JVM try regions"; break; }
+            regions = grown;
+            regions[nr++] = (AirJvmExceptionRegion){from, stop,
+                al->labels[target].block, "aiwnios/runtime/GuestExceptions$Thrown"};
+          }
+          if (j == end) break;
+          // The source parser has already unwound before the return expression.
+          // Its short-circuit branches all converge on the first AIR return.
+          while (stop < al->f.nb && al->f.block[stop].exit != AIR_RET) ++stop;
+          from = stop + 1;
+        }
+        if (image->why) break;
+      }
+      if (!image->why)
+        air_jvm_image_capture(image, info, &al->f, al->data, (unsigned)al->ndata, regions, nr);
+      free(regions);
+    }
     air_reset_ctx(al);
   }
 #endif

@@ -122,13 +122,12 @@ def compile_guest(work, binary, boot, root):
         "MemberFind": "HolyCLoop.MemberFind:(JJ)J",
         "StrNew": "aiwnios/runtime/GuestStrings.strNew:(JJ)J",
         "CAlloc": "aiwnios/runtime/DataHeap.calloc:(JJ)J",
+        "UnixNow": "aiwnios/runtime/GuestHostIO.unixNow:()J",
     }
     methods = ["JvmKernelDeclareType", "JvmKernelScalar", "JvmKernelAddMember",
                "JvmKernelAddDim", "JvmKernelFirstDim", "JvmKernelSetBase",
                "JvmKernelCallback", "JvmKernelCallbackArg", "JvmKernelInspectMember", "JvmKernelBindLiteral"]
-    # Match the guest's own '*'/'?' handling and date conversion rather
-    # than Java glob/host locale behavior. The Unix epoch is 1 January 1970,
-    # i.e. the native YearStartDate in the high word of CDate.
+    # Use the guest's YearStartDate in the high word of CDate for the Unix epoch.
     def body(unit, start):
         src = (boot / "Src" / unit).read_bytes()
         first = src.index(start)
@@ -137,12 +136,11 @@ def compile_guest(work, binary, boot, root):
     date = body("KDate.HC", b"CDate Unix2CDate(")
     if date.count(b'Str2Date("1/1/1970")') != 1:
         raise ValueError("Unexpected Unix2CDate epoch")
-    guest.write_bytes(body("StrA.HC", b"Bool WildMatch(")
-                      + body("DskStrA.HC", b"U8 *FileExtDot(")
-                      + body("KDate.HC", b"I64 YearStartDate(")
+    guest.write_bytes(body("KDate.HC", b"I64 YearStartDate(")
                       + date.replace(b'Str2Date("1/1/1970")', b'(YearStartDate(1970)<<32)')
+                      + body("KDate.HC", b"CDate Now(")
                       + (BOOT / "prompt/KernelTypes.HC").read_bytes())
-    methods += ["WildMatch", "FileExtDot", "YearStartDate", "Unix2CDate", "JvmDirEntry"]
+    methods += ["YearStartDate", "Unix2CDate", "Now"]
     args = [sys.executable, root / "tools/holyc-to-jvm.py", "--module", "--unsafe",
             "--data-import", "cmp=aiwnios/runtime/HolyCLexHost.cmp:()J"]
     for name, binding in imports.items():

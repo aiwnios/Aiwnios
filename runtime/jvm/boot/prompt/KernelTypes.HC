@@ -61,14 +61,14 @@ I64 JvmKernelInspectMember(CHashClass *owner,U8 *name,I64 which)
   return m->dim.total_cnt;
 }
 
-U0 JvmKernelBindLiteral(CCmpCtrl *cc,U8 *name,U8 *value)
+U0 JvmKernelBindLiteral(CHashTable *table,U8 *name,U8 *value)
 {
   CHashDefineStr *def=CAlloc(sizeof(CHashDefineStr));
   def->type=HTT_DEFINE_STR;
   def->str=StrNew(name);
   def->data=StrNew(value);
   def->cnt=-1;
-  HashAdd(def,cc->htc.define_hash_table);
+  HashAdd(def,table);
 }
 
 // Recreate the original parser's function pointer metadata, not an address.
@@ -91,20 +91,4 @@ U0 JvmKernelCallbackArg(CHashFun *prototype,CHashClass *type,I64 stars)
   prototype->last_in_member_lst=&m->next;
   prototype->member_cnt++;
   prototype->arg_cnt++;
-}
-
-// Called only with a fresh zeroed entry and a checked, NUL-terminated
-// guest full_name. Keep CDirEntry layout and attribute values guest-owned.
-U0 JvmDirEntry(CDirEntry *de,CDirEntry *next,U8 *full_name,I64 skip,
-               I64 bytes,I64 stamp,Bool dir,Bool compressed)
-{
-  U8 *name=full_name+skip;
-  I64 i;
-  de->next=next;
-  de->full_name=full_name;
-  de->size=bytes;
-  de->datetime=Unix2CDate(stamp);
-  if (dir) de->attr|=RS_ATTR_DIR;
-  if (compressed) de->attr|=RS_ATTR_COMPRESSED;
-  for (i=0;i<CDIR_FILENAME_LEN-1 && name[i];i++) de->name[i]=name[i];
 }

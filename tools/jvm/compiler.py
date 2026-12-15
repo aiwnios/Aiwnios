@@ -6,6 +6,35 @@ import sys
 from . import BOOT, ROOT, lexer, prompt_emit
 from . import kernel_types as types
 
+def annotate_aot_exceptions(root):
+    """Preserve stock native execution and carry region starts/ends to AIR capture."""
+    path = root / "Src/PrsStmt.HC"
+    text = path.read_bytes()
+    body = chunk(text, b"U0 PrsTryBlk(", b"I64 PrsStmtNext(")
+    annotated = replace_one(body, b"  //Changed by nroot\n  RPNAddNew(cc,IC_ADDR_IMPORT,tmp_a_ent",
+        b"  CCodeMisc *native_begin=COCMiscNew(cc,CMT_LABEL),*begin=COCMiscNew(cc,CMT_LABEL),"
+        b"*native_end=COCMiscNew(cc,CMT_LABEL);\n"
+        b"  native_begin->hi=1; begin->hi=2; begin->lo=lb_catch;\n"
+        b"  lb_untry->hi=3; lb_untry->lo=lb_catch; native_end->hi=4; lb_catch->hi=5;\n"
+        b"  RPNAddNew(cc,IC_LABEL,native_begin,0,FALSE);\n"
+        b"  RPNAddNew(cc,IC_ADDR_IMPORT,tmp_a_ent")
+    annotated = replace_one(annotated, b"  PrsStmt(cc,try_cnt+1);\n\n",
+        b"  RPNAddNew(cc,IC_LABEL,begin,0,FALSE);\n  PrsStmt(cc,try_cnt+1);\n\n")
+    annotated = replace_one(annotated, b"  RPNAddNew(cc,IC_JMP,lb_done,0,FALSE);",
+        b"  RPNAddNew(cc,IC_LABEL,native_end,0,FALSE);\n  RPNAddNew(cc,IC_JMP,lb_done,0,FALSE);")
+    text = replace_one(text, body, annotated)
+    ret = chunk(text, b"\t\t  if (try_cnt) {", b"\t\t  if (Lex(cc)!=';')")
+    before = (b"\t\t  if (try_cnt) {\n"
+              b"\t\t    g_lb=COCMiscNew(cc,CMT_LABEL); g_lb->hi=1;\n"
+              b"\t\t    RPNAddNew(cc,IC_LABEL,g_lb,0,FALSE);")
+    after = (b"\t\t    g_lb=COCMiscNew(cc,CMT_LABEL); g_lb->hi=6;\n"
+             b"\t\t    RPNAddNew(cc,IC_LABEL,g_lb,0,FALSE);\n"
+             b"\t\t  }\n")
+    ret_marked = replace_one(ret, b"\t\t  if (try_cnt) {", before)
+    if not ret_marked.endswith(b"\t\t  }\n"):
+        raise ValueError("HolyC return unwinding changed")
+    path.write_bytes(replace_one(text, ret, ret_marked[:-len(b"\t\t  }\n")] + after))
+
 HERE = BOOT / "loop"
 HOST='aiwnios/runtime/LoopHost'
 LEX='aiwnios/runtime/HolyCLexHost'
@@ -88,7 +117,7 @@ def build(work, binary, boot, jdk, air, prompt=False):
         lexer_bindings['CmdLinePmt']=f'{extension.HOST}.nextPrompt:()J'
         lexer_bindings['LexExcept']=f'{extension.HOST}.parserError:(JJ)V'
         lexer_bindings['StrCmp']=f'{extension.HOST}.compare:(JJ)J'
-        lexer_bindings['HashAdd']=f'{HOST}.HashAdd:(JJ)V'
+        lexer_bindings['HashAdd']=f'{extension.HOST}.lexHashAdd:(JJ)V'
         lexer_bindings['PrsClassNew']=f'{HOST}.PrsClassNew:()J'
         lexer_bindings['MemberAdd']=f'{HOST}.MemberAdd:(JJJJ)V'
         lexer_bindings['MemberLstNew']=f'{HOST}.MemberLstNew:(J)J'
@@ -391,4 +420,4 @@ def build(work, binary, boot, jdk, air, prompt=False):
         types.export(work,binary,boot)
         types.compile_guest(work,binary,boot,ROOT)
         run(jdk/'bin/javac','--release','24','-cp',work,'-d',work,p/'PromptHost.java',p/'GuestSymbols.java',work/'HcrtSymbols.java',p/'KernelTypes.java',p/'KernelExports.java',p/'DesktopLinks.java',p/'BoundedLinks.java',p/'KernelHost.java',
-            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal','JvmDisassembler','GuestNet','GuestMultiCore')))
+            *(runtime/(n+'.java') for n in ('GuestEnvironment','GuestHostIO','GuestDisplay','GuestWindow','GuestTerminal','JvmDisassembler','GuestNet','GuestMultiCore','HcrtDisk')))

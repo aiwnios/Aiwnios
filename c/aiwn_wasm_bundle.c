@@ -409,3 +409,104 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
     *out_len = out.len;
   return out.data;
 }
+
+typedef struct AiwnWasmBundleEntry {
+  char *name;
+  uint8_t *body;
+  size_t len;
+} AiwnWasmBundleEntry;
+
+typedef struct AiwnWasmBundleState {
+  uint64_t base;
+  int shared_memory;
+  AiwnWasmBundleEntry *entries;
+  int n, cap;
+} AiwnWasmBundleState;
+
+static AiwnWasmBundleState *aiwn_wasm_bundle_state;
+
+static void aiwn_wasm_bundle_free(AiwnWasmBundleState *bu) {
+  if (!bu)
+    return;
+  for (int i = 0; i < bu->n; i++) {
+    free(bu->entries[i].name);
+    free(bu->entries[i].body);
+  }
+  free(bu->entries);
+  free(bu);
+}
+
+void AiwnWasmAotBundleBegin(uint64_t base, int shared_memory) {
+  aiwn_wasm_bundle_free(aiwn_wasm_bundle_state);
+  aiwn_wasm_bundle_state = NULL;
+  AiwnWasmBundleState *bu = (AiwnWasmBundleState *)calloc(1, sizeof *bu);
+  if (!bu)
+    return;
+  bu->base = base;
+  bu->shared_memory = shared_memory != 0;
+  aiwn_wasm_bundle_state = bu;
+}
+
+uint64_t AiwnWasmAotBundleAppend(const char *name, uint8_t *body, size_t len) {
+  AiwnWasmBundleState *bu = aiwn_wasm_bundle_state;
+  if (!bu || !body || !len || !name || !*name)
+    return 0;
+  char *copy = strdup(name);
+  if (!copy)
+    return 0;
+  if (bu->n == bu->cap) {
+    int nc = bu->cap ? bu->cap * 2 : 64;
+    AiwnWasmBundleEntry *ne =
+        (AiwnWasmBundleEntry *)realloc(bu->entries, (size_t)nc * sizeof *ne);
+    if (!ne) {
+      free(copy);
+      return 0;
+    }
+    bu->entries = ne;
+    bu->cap = nc;
+  }
+  int i = bu->n++;
+  bu->entries[i].name = copy;
+  bu->entries[i].body = body;
+  bu->entries[i].len = len;
+  return bu->base + (uint64_t)i;
+}
+
+int AiwnWasmAotBundleActive(void) { return aiwn_wasm_bundle_state != NULL; }
+int AiwnWasmAotBundleCount(void) {
+  return aiwn_wasm_bundle_state ? aiwn_wasm_bundle_state->n : 0;
+}
+
+uint8_t *AiwnWasmAotBundleFinish(uint64_t data_base, const void *data,
+                              size_t data_len, size_t *out_len,
+                              int *out_nfuncs) {
+  AiwnWasmBundleState *bu = aiwn_wasm_bundle_state;
+  if (out_len)
+    *out_len = 0;
+  if (!bu)
+    return NULL;
+  int nfuncs = bu->n;
+  AiwnWasmBundleFunc *funcs = (AiwnWasmBundleFunc *)calloc(
+      (size_t)(nfuncs ? nfuncs : 1), sizeof *funcs);
+  uint8_t *result = NULL;
+  if (funcs) {
+    static const char aot_prefix[] = "aiwn$aot$";
+    for (int i = 0; i < nfuncs; i++) {
+      const char *name = bu->entries[i].name;
+      if (strncmp(name, aot_prefix, sizeof aot_prefix - 1) == 0)
+        name += sizeof aot_prefix - 1;
+      funcs[i].body = bu->entries[i].body;
+      funcs[i].body_len = bu->entries[i].len;
+      funcs[i].name = name;
+    }
+    result = AiwnWasmAssembleBundle(funcs, (size_t)nfuncs, (int64_t)bu->base,
+                                    bu->shared_memory, data_base,
+                                    (const uint8_t *)data, data_len, out_len);
+    free(funcs);
+  }
+  aiwn_wasm_bundle_free(bu);
+  aiwn_wasm_bundle_state = NULL;
+  if (result && out_nfuncs)
+    *out_nfuncs = nfuncs;
+  return result;
+}

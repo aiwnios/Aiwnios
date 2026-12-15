@@ -1,13 +1,42 @@
-# Welcome to Aiwnios
+# Aiwnios
 
-Aiwnios (αιώνιος; Greek for "eternal") is a HolyC compiler and runtime with a dual-backend code generator:
-MIR (default) and Cranelift (`-DAIWN_BACKEND=CRANELIFT`), targeting native
-64-bit CPUs and native (yep) wasm64 WebAssembly.
+Aiwnios compiles and runs HolyC programs on native CPUs, WebAssembly
+and the JVM. It builds the HolyC runtime (HCRT) from source, then
+compiles new code as you enter commands or include files. For example,
+opening `Collision.HC` in the JVM desktop compiles the game inside the
+running JVM. No x86 emulator or Java rewrite of the game is involved.
 
-There is no CPU emulator and no bytecode interpreter anywhere in Aiwnios,
-including on the web: in WebAssembly, HolyC compiles straight to real 64-bit
-WebAssembly instructions ahead of time (`HCRT2.BIN`) and on demand via an
-in-browser runtime JIT (see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md)).
+[Compiler architecture](docs/ARCHITECTURE.md) · [JVM walkthrough](docs/JVM_PORT.md) · [Build and test](docs/BUILD_AND_TEST.md) · [All guides](docs/INDEX.md)
+
+## HolyC to JVM
+
+On Linux x86-64, install the [native build prerequisites](#native-linux-x86_64-aarch64-risc-v-64)
+and a JDK 24 or newer. From the repository root:
+
+```sh
+git submodule update --init --recursive
+bazel build //:aiwnios_jvm_jar
+jar=bazel-bin/runtime/jvm/AiwniosGraphics.jar
+java -Xverify:all --illegal-native-access=deny -jar "$jar" --self-test
+java -jar "$jar"
+```
+
+The self-test checks ordered startup without opening a window. The last
+command opens the desktop with `Start.DD` and an interactive HolyC shell.
+Enter one line at a time:
+
+```text
+SqrI64(7)+2;
+#include "T:/Demo/Games/Collision.HC";
+```
+
+The first answer is `51`. The second line reads the game from the current
+directory, mounted read-only as `T:`. Press Escape to return. Run only
+trusted guest code. The JAR runs in the same process as the guest.
+
+If Bazel rejects `-Xverify:none`, use [separate JDKs for Bazel and the image](docs/BUILD_AND_TEST.md#jvm-desktop).
+See [how the prompt compiles a call](docs/JVM_PORT.md), [verified scope](docs/TASKS.md#jvm-verification-snapshot)
+or [export one function](docs/HOLYC_JVM.md) without the desktop.
 
 <div align="center">
     <img src="img/scrot.png" alt="Aiwnios Screenshot" width="80%">
@@ -15,16 +44,21 @@ in-browser runtime JIT (see [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.m
 
 ## Platform Support
 
+AIR is the default backend. Cranelift is an optional native backend.
+Initialize the AIR submodule before any build, even if you skip the JVM
+example above: `git submodule update --init --recursive`.
+
 | Architecture | Target | Backends | Notes |
 |---|---|---|---|
-| x86_64 | Linux (GCC & Clang + mold/lld LTO) | MIR, Cranelift | Native host & full LTO |
-| aarch64 | Linux (GCC & Clang) | MIR, Cranelift | Native arm64 (`-ffixed-x28` TLS) |
-| riscv64 | Linux (RV64GC / LP64D, GCC & Clang) | MIR, Cranelift | Native or `qemu-riscv64` |
-| x86_64 | Windows (MinGW-w64, GCC & Clang) | MIR, Cranelift | Native MSYS2 or Linux cross-build + Wine |
-| aarch64 | macOS (Apple Silicon) | MIR, Cranelift | Native `arm64` (`MAP_JIT` W^X) |
-| x86_64 | FreeBSD | MIR, Cranelift | Clang recommended |
-| x86_64 | OpenBSD, NetBSD (W^X) | MIR only (Clang) | Mandatory W^X dual RX/RW mapping |
-| wasm64 | WebAssembly (Browser & Node.js) | MIR only | Requires Chromium 137+ or Firefox 153+ (Node.js v24+ headless); zero CPU emulation |
+| x86_64 | Linux (GCC & Clang + mold/lld LTO) | AIR, Cranelift | Native host & full LTO |
+| aarch64 | Linux (GCC & Clang) | AIR, Cranelift | Native arm64 (`-ffixed-x28` TLS) |
+| riscv64 | Linux (RV64GC / LP64D, GCC & Clang) | AIR, Cranelift | Native or `qemu-riscv64` |
+| x86_64 | Windows (MinGW-w64, GCC & Clang) | AIR, Cranelift | Native MSYS2 or Linux cross-build + Wine |
+| aarch64 | macOS (Apple Silicon) | AIR, Cranelift | Native `arm64` (`MAP_JIT` W^X) |
+| x86_64 | FreeBSD | AIR, Cranelift | Clang recommended |
+| x86_64 | OpenBSD, NetBSD (W^X) | AIR only (Clang) | Mandatory W^X dual RX/RW mapping |
+| JVM | Desktop JAR (Linux x86-64 build) | AIR | JDK 24+ for class generation and execution |
+| wasm64 | WebAssembly (Browser & Node.js) | AIR only | Requires Chromium 137+ or Firefox 153+ (Node.js v24+ headless); zero CPU emulation |
 
 ---
 
@@ -50,7 +84,7 @@ Prerequisites:
 - **CMake fallback (`--cmake`)**: `cmake`, C/C++17 toolchain, `libsdl2-dev`, `python3`, plus Rust (`rust-toolchain.toml`) for Cranelift or Emscripten `7.0.1` for WASM64.
 - Note on Linux AArch64 and RISC-V 64: build natively with the exact same commands below; no special cross flags are needed on native arm64/rv64 hardware. On AArch64, `x28` is reserved for HolyC TLS (`-ffixed-x28` is set automatically). On RISC-V 64, RV64GC / LP64D is targeted.
 
-Quick build + bootstrap (Bazel + MIR default):
+Quick build + bootstrap (Bazel + AIR default):
 
 ```sh
 # Build build-native/aiwnios and bootstrap build-native/HCRT2.BIN via Bazel (default)
@@ -59,7 +93,7 @@ Quick build + bootstrap (Bazel + MIR default):
 # Run native test suite via Bazel (default)
 ./scripts/test-native.sh
 
-# Run from a working directory containing HCRT2.BIN (or pass -t .)
+# Launch the native desktop
 ./build-native/aiwnios -t .
 
 # Use CMake instead of Bazel
@@ -88,7 +122,7 @@ Manual CMake equivalent:
 
 ```sh
 cmake -S . -B build-native -DCMAKE_BUILD_TYPE=Release \
-  -DAIWN_BACKEND=MIR -DAIWN_SKIP_BOOTSTRAP=ON \
+  -DAIWN_BACKEND=AIR -DAIWN_SKIP_BOOTSTRAP=ON \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-native"
 cmake --build build-native --target aiwnios --parallel
 ./build-native/aiwnios -db      # emits HCRT2.BIN + HCRT2.DBG.Z in current dir
@@ -97,20 +131,20 @@ cmake --build build-native --target aiwnios --parallel
 
 ### FreeBSD, OpenBSD, and NetBSD
 
-- **FreeBSD** (MIR or Cranelift, Clang recommended):
+- **FreeBSD** (AIR or Cranelift, Clang recommended):
   ```sh
   pkg install -y cmake sdl2 python3 bash
-  CC=clang CXX=clang++ ./scripts/test-native.sh --backend MIR
+  CC=clang CXX=clang++ ./scripts/test-native.sh --backend AIR
   ```
-- OpenBSD (W^X, Clang + MIR only; Cranelift is rejected at configure time):
+- OpenBSD (W^X, Clang + AIR only; Cranelift is rejected at configure time):
   ```sh
   pkg_add -I cmake sdl2 bash python%3
-  CC=clang CXX=clang++ bash ./scripts/test-native.sh --backend MIR
+  CC=clang CXX=clang++ bash ./scripts/test-native.sh --backend AIR
   ```
-- NetBSD (W^X, Clang + MIR only):
+- NetBSD (W^X, Clang + AIR only):
   ```sh
   pkgin -y install clang lld cmake SDL2 bash python312
-  PATH="/usr/pkg/bin:$PATH" CC=clang CXX=clang++ bash ./scripts/test-native.sh --backend MIR
+  PATH="/usr/pkg/bin:$PATH" CC=clang CXX=clang++ bash ./scripts/test-native.sh --backend AIR
   ```
 
 ### macOS (Apple Silicon)
@@ -122,7 +156,7 @@ mutable globals off JIT pages.
 ```sh
 brew install cmake sdl2
 AIWN_CMAKE_ARGS="-DCMAKE_OSX_ARCHITECTURES=arm64" \
-  ./scripts/test-native.sh --backend MIR --talons
+  ./scripts/test-native.sh --backend AIR --talons
 # Or --backend CRANELIFT
 ```
 
@@ -133,7 +167,7 @@ AIWN_CMAKE_ARGS="-DCMAKE_OSX_ARCHITECTURES=arm64" \
 3. Build out-of-tree:
    ```sh
    cmake -S . -B build-win -G Ninja -DCMAKE_BUILD_TYPE=Release \
-     -DAIWN_BACKEND=MIR -DAIWN_SKIP_BOOTSTRAP=ON \
+     -DAIWN_BACKEND=AIR -DAIWN_SKIP_BOOTSTRAP=ON \
      -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-win"
    cmake --build build-win --target aiwnios
    ./build-win/aiwnios.exe -db
@@ -149,7 +183,7 @@ page, extract it, and point `AIWN_MINGW_SDL2_DIR` at its CMake config:
 cmake -S . -B build-win \
   -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x86_64.cmake \
   -DAIWN_MINGW_SDL2_DIR=/path/to/SDL2-2.x.x/x86_64-w64-mingw32/lib/cmake/SDL2 \
-  -DAIWN_BACKEND=MIR -DAIWN_SKIP_BOOTSTRAP=ON \
+  -DAIWN_BACKEND=AIR -DAIWN_SKIP_BOOTSTRAP=ON \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-win"
 cmake --build build-win --target aiwnios --parallel
 cp /path/to/SDL2-2.x.x/x86_64-w64-mingw32/bin/SDL2.dll build-win/
@@ -163,16 +197,15 @@ With a `riscv64-linux-gnu` toolchain, `qemu-riscv64`, and RV64 SDL2:
 ```sh
 SDL2_DIR=/path/to/rv64/lib/cmake/SDL2 \
 QEMU_LD_PREFIX=/path/to/rv64/sysroot \
-  ./scripts/test-riscv64.sh --backend MIR --talons
+  ./scripts/test-riscv64.sh --backend AIR --talons
 ```
 
 For Cranelift, install `rustup target add riscv64gc-unknown-linux-gnu` and pass
 `--backend CRANELIFT`.
 
-### WebAssembly (true native wasm64)
+### WebAssembly (wasm64)
 
-Aiwnios on WebAssembly does not emulate x86_64 or interpret bytecode: it
-compiles HolyC natively to 64-bit WebAssembly (using `memory64`, `table64`,
+AIR compiles HolyC to 64-bit WebAssembly (using `memory64`, `table64`,
 JSPI, `exnref`, pthreads/atomics, `multi-memory`, `tail-call`, and `simd128`)
 and JIT-compiles games and REPL code on demand inside the browser. Requires
 Chromium 137+ or Firefox 153+ at runtime, and Node.js v24+ for headless tests
@@ -202,7 +235,7 @@ exceptions, statement batching, and multicore worker linking work, see
 
 | Option | Default | Description |
 |---|---|---|
-| `-DAIWN_BACKEND=MIR\|CRANELIFT` | `MIR` | Selects the code generator. `CRANELIFT` is native-only (rejected on OpenBSD/NetBSD W^X and WebAssembly). |
+| `-DAIWN_BACKEND=AIR\|CRANELIFT` | `AIR` | Selects the code generator. `CRANELIFT` is native-only (rejected on OpenBSD/NetBSD W^X and WebAssembly). |
 | `-DAIWN_LTO=ON\|OFF` | `ON` | Enables link-time optimization (GCC LTO plugin or Clang full LTO with `mold`/`lld`). Set `OFF` for faster incremental builds. |
 | `-DAIWN_SKIP_BOOTSTRAP=ON\|OFF` | `OFF` | Skips running `aiwnios -b` as a post-build CMake target (recommended when building via `scripts/`). |
 | `-DAIWN_RUNTIME_OUTPUT_DIRECTORY=DIR` | build root | Places the compiled `aiwnios` binary in `DIR` instead of polluting the repo root. |
@@ -254,10 +287,10 @@ AIWN_BC_ABORT=1 ./build-native/aiwnios -a -dFc -t /path/to/stage mytest.HC
 ## Testing & Local CI
 
 ```sh
-./scripts/test-native.sh                    # Native MIR bootstrap, JIT smoke, multicore, -a bounds check
+./scripts/test-native.sh                    # Native AIR bootstrap, JIT smoke, multicore, -a bounds check
 ./scripts/test-native.sh --talons           # + headless Talons gameplay regression
 ./scripts/test-native.sh --workloads        # + exact 640x480 pixel & stock app workloads
-./scripts/bench-native.sh 3                 # perf stat on native MIR -db bootstrap
+./scripts/bench-native.sh 3                 # perf stat on native AIR -db bootstrap
 ./scripts/test-wasm.sh                      # 12-case headless Node.js WASM suite
 ./scripts/ci-local.sh x64 arm64 riscv64 win64 openbsd netbsd
 ```
@@ -276,81 +309,6 @@ crash traces automatically on faults.
 </div>
 
 Run with `--tui` for a DolDoc environment in the terminal. Use `ExitAiwnios;` to leave.
-
-## HolyC to JVM
-
-[Export a HolyC function to a Java class](docs/HOLYC_JVM.md) using the native
-AIR-enabled compiler. This experimental route runs compatible functions
-without starting Aiwnios in the JVM.
-
-The [JVM boot image](docs/HCRT_JVM_STARTUP_PROBE.md) starts Aiwnios without
-Wasm or a native compiler at runtime. Build the image with a native x64
-Aiwnios executable configured with `AIWN_JVM_HCRT_PROBE=ON` and a JDK 24+
-(JDK 27 tested):
-
-```sh
-python3 tools/build-jvm-image.py --native /path/to/aiwnios \
-    --jdk /path/to/jdk --output build/AiwniosGraphics.jar
-java -jar build/AiwniosGraphics.jar
-```
-
-The full desktop image opens the interactive HolyC shell and the bundled,
-read-only `Start.DD` by default. Use `--self-test` to verify the boot image
-without opening a window. The explicit `--guest-desktop-complete` flag still works.
-The standalone shell (`--guest-desktop-shell`) and plaintext editor
-(`--guest-desktop-doldoc`) can also be started from this image. The editor's
-writes go to a temporary guest drive. For a terminal-only image, build with
-`--mode prompt` and run the JAR with `--prompt`.
-See [live compiler examples and limitations](docs/HOLYC_JVM_LIVE_COMPILER.md).
-
-`scripts/test-jvm.sh` builds and tests the desktop JAR through the shared
-Xvfb workload harness (shell, Collision, Talons and Varoom). Set
-`AIWN_JVM_JAR` to test an existing JAR. The fork checks the build wiring
-without AIR credentials; run **AIR JVM** in the private AIR repository with
-the current fork branch SHA to build, test and archive the complete JAR.
-
-### Run an original game
-
-Launch the image from the Aiwnios checkout root so the read-only guest `T:`
-drive includes the stock game sources. In the HolyC shell, enter one of:
-
-```text
-#include "T:/Demo/Games/Collision.HC";
-#include "T:/Demo/Games/Talons.HC";
-```
-
-Both games compile their original HolyC source inside the JVM. Allow
-`Talons` time to generate its terrain, then use the arrow keys to steer.
-Escape returns to the shell. The GUI regressions check changing frames,
-send real keys and verify that the same prompt can still evaluate a command:
-
-```sh
-mkdir -p build/jvm-oracle
-javac -cp build/AiwniosGraphics.jar -d build/jvm-oracle tests/backend/jvm/GraphicsShellWindowOracle.java
-xvfb-run -a java --illegal-native-access=deny -Xverify:all \
-    -cp build/jvm-oracle:build/AiwniosGraphics.jar GraphicsShellWindowOracle --collision
-xvfb-run -a java --illegal-native-access=deny -Xverify:all \
-    -cp build/jvm-oracle:build/AiwniosGraphics.jar GraphicsShellWindowOracle --talons
-```
-
-The Talons check also verifies that pressing Right changes `roll`. Both
-checks exercise short sessions, not full playthroughs. Registry changes
-are session-local; they do not overwrite host files.
-
-## Internals & Documentation
-
-Aiwnios lowers HolyC from both the stage-0 C frontend (`c/parser.c`,
-`c/optpass.c`) and the self-hosted compiler (`Src/AIWNIOS_CodeGen.HC`) into a
-unified flat IR (`c/cir.h` / `CLFlatNode`), then compiles through
-`OptPassFinal()` → `CL_Compile()` into either:
-
-- MIR (`c/backend.c`, `c/backend/*.inc`, `vendor/mir/`: strict C++17 with the Abseil aegraph mid-end), or
-- Cranelift (`cranelift_backend/src/lib.rs`, native x86_64/AArch64/RISC-V).
-
-See [DEVMAN.md](DEVMAN.md) for compiler/runtime internals,
-[docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md) for the Herculean wasm64 JIT and runtime engineering design akin
-to the Augean Stables, and [docs/INDEX.md](docs/INDEX.md) for architecture
-notes, benchmarks, and the engineering roadmap.
 
 ## Credits
 

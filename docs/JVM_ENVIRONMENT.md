@@ -28,12 +28,67 @@ buffer access, named display imports, a framebuffer snapshot, and
 managed keyboard dispatch. The existing ordered boot, display and
 live-compiler probes remain independent cross-checks.
 
-The [JVM boot image](HCRT_JVM_STARTUP_PROBE.md) invokes the original
-`KMain` and can launch a focused HolyC terminal task from its Java window.
-The [interactive profile](HOLYC_JVM_PROMPT.md) handles successive signed-word
-commands and recovers from parser errors. It is not the original full
-graphical environment; the [live module compiler](HOLYC_JVM_LIVE_COMPILER.md)
-has a separate set of supported types and imports.
+## Bind a host service
+
+The [environment manifest](../runtime/jvm/boot/prompt/hcrt_environment.tsv)
+classifies each reserved symbol as provided by the host, required from the
+host, or outside this JVM profile. All three dispositions exclude the
+native HolyC body from JVM image emission. A row is not a binding:
+[the packager](../tools/jvm/auto_hcrt.py) checks the manifest against the
+captured symbols and rejects any reserved name in the projected
+`hcrt-kernel.tsv` index.
+
+A projected body such as `Noise` can still call `Spawn`. The image
+records the call as a host import. [BoundedLinks](../runtime/jvm/boot/prompt/BoundedLinks.java)
+turns the import into a dynamic JVM call site. The call resolves against
+the running session's typed bindings in
+[PromptHost](../runtime/jvm/boot/prompt/PromptHost.java), the same
+bindings available to live HolyC code. Calls between ordinary emitted
+methods can stay direct. Reserving `Spawn`, `Sleep`, `SleepUntil` and
+`Exit` keeps those decisions with the JVM scheduler even when the caller
+was compiled at build time.
+
+## Run and retire a task
+
+When an in-game collision calls [`Noise`](../Src/ASnd.HC), its HolyC
+body allocates a sound envelope and calls `Spawn` with
+`SoundEffectTask` and the envelope pointer. The desktop does not run
+native context-switching code. A direct call to native-style HolyC
+`Spawn` could link a `CTask` without registering a worker. That left
+Varoom's `Noise` task in the guest lists after shutdown. The managed
+path tracks both the `CTask` and its worker:
+
+1. **Check the entry.** `Spawn` accepts a live HolyC `U0` entry with one
+   word argument, including a supported pointer. The projected entry has
+   a typed token in the current session. A pointer payload must name live
+   storage of sufficient size. A worker can make a nested projected
+   `Spawn` only while running a job owned by that session.
+2. **Link and run.** [HcrtDynamicSpawn](../runtime/jvm/boot/HcrtDynamicSpawn.java)
+   initializes and links the `CTask` using guest helpers, then registers
+   its Java worker with [GuestScheduler](../runtime/jvm/aiwnios/runtime/GuestScheduler.java).
+   The worker enters with its own `Fs`, CPU context and inherited drive
+   state. A child can request a supported CPU lane; `Sleep` and
+   `SleepUntil` park the worker rather than the whole desktop.
+3. **Finish and reap.** On completion or managed cancellation,
+   [the host](../runtime/jvm/boot/HcrtGraphics.java) clears and invokes
+   `Fs->task_end_cb` while the worker's context is still active, then
+   releases its speaker claim. The stock sound hook frees the envelope
+   and lowers `music.mute`. Waiting teardown stops the parent worker
+   before walking descendants, then unlinks the tasks and releases their
+   heap resources. Session close retires application tasks before
+   revoking their code and literals.
+
+The desktop's `Kill` can stop tracked application children from their
+parent, launcher or Adam. Native break-only mode is unsupported.
+The desktop's settings route for `Suspend` updates guest task state
+and the managed scheduler; it does not establish parity for arbitrary
+projected callers. A zero-argument task entry such as
+[`CurSongTask`](../Src/ASnd.HC#L306) is not covered by the one-word
+`Spawn` route. A no-argument *end hook* is a separate call.
+
+[The shell sound probe](TASKS.md#jvm-verification-snapshot) exercises a
+finite `Noise`, a cancelled `Sweep` and a parent/child teardown. It
+does not exercise the whole native scheduler or music player.
 
 ## Virtual boot disk
 

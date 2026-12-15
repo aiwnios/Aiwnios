@@ -15,17 +15,17 @@ import java.util.Objects;
 public final class TaskDispatch {
     private static final MethodType ENTRY = MethodType.methodType(void.class, long.class);
 
-    private TaskDispatch() {}
+    private TaskDispatch() {
+    }
 
     public static void run(DataHeap owner, long fsOffset, long task, long gsOffset, long cpu,
-                           MethodHandle entry, long argument) throws Throwable {
+            MethodHandle entry, long argument) throws Throwable {
         if (!ENTRY.equals(Objects.requireNonNull(entry, "entry").type()))
             throw new IllegalArgumentException("Expected a (long)void guest task entry");
         if (DataHeap.currentOwner() != owner)
             throw new IllegalStateException("Guest task must share the active owner's data heap");
         // Validate that task is live and initialized before publishing it as Fs.
-        try (var heap = owner.enterTask(task);
-             var tls = TaskContext.enter(fsOffset, task, gsOffset, cpu)) {
+        try (var heap = owner.enterTask(task); var tls = TaskContext.enter(fsOffset, task, gsOffset, cpu)) {
             entry.invokeExact(argument);
         }
     }

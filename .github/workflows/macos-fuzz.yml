@@ -10,7 +10,7 @@ on:
         type: choice
         options:
           - CRANELIFT
-          - MIR
+          - AIR
       iterations:
         description: Number of t_mp_threads.HC iterations to run
         required: true
@@ -81,7 +81,7 @@ jobs:
           ITERATIONS: ${{ inputs.iterations }}
         run: |
           set -euo pipefail
-          if [[ "$BACKEND" == "MIR" ]]; then
+          if [[ "$BACKEND" == "AIR" ]]; then
             BUILD_DIR="$PWD/build-native"
           else
             BUILD_DIR="$PWD/build-native-cranelift"
@@ -147,7 +147,7 @@ jobs:
         env:
           BACKEND: ${{ inputs.backend }}
         run: |
-          if [[ "$BACKEND" == "MIR" ]]; then
+          if [[ "$BACKEND" == "AIR" ]]; then
             BUILD_DIR="$PWD/build-native"
           else
             BUILD_DIR="$PWD/build-native-cranelift"

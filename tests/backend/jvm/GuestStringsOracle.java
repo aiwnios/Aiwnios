@@ -16,7 +16,8 @@ class GuestStringsOracle {
         try {
             run.run();
         } catch (RuntimeException e) {
-            if (kind.isInstance(e)) return;
+            if (kind.isInstance(e))
+                return;
             throw e;
         }
         throw new AssertionError("Expected " + kind.getSimpleName());
@@ -39,15 +40,17 @@ class GuestStringsOracle {
         }
     }
 
-    private static boolean checkModule(GuestStrings strings, DataHeap heap, long task,
-                                       Path path, MethodHandle generated) throws Throwable {
-        if (!Files.isRegularFile(path)) return false;
+    private static boolean checkModule(GuestStrings strings, DataHeap heap, long task, Path path,
+            MethodHandle generated) throws Throwable {
+        if (!Files.isRegularFile(path))
+            return false;
         byte[] image = Files.readAllBytes(path);
         Class<?> a = new IsolatedModule().loadBlobClass(image);
         Class<?> b = new IsolatedModule().loadBlobClass(image);
         long head = (long) a.getMethod("base").invoke(null);
         long otherHead = (long) b.getMethod("base").invoke(null);
-        if (head == otherHead) throw new AssertionError("Module instances share storage");
+        if (head == otherHead)
+            throw new AssertionError("Module instances share storage");
         invalid(() -> GuestStrings.strNew(head, task), IllegalArgumentException.class);
         try (var source = strings.registerModule(a)) {
             long copy = (long) generated.invokeExact(head + 1, task);
@@ -62,22 +65,21 @@ class GuestStringsOracle {
     }
 
     public static void main(String[] args) throws Throwable {
-        var copy = MethodHandles.publicLookup().findStatic(Class.forName("StrCopy"),
-            "CopyGuestCString", MethodType.methodType(long.class, long.class, long.class));
+        var copy = MethodHandles.publicLookup().findStatic(Class.forName("StrCopy"), "CopyGuestCString",
+                MethodType.methodType(long.class, long.class, long.class));
         List<List<Integer>> nativeRows = new ArrayList<>();
         for (String line : Files.readAllLines(Path.of(args[0]))) {
             var fields = line.split(" ");
             int bytes = Integer.parseInt(fields[1]) + 1;
             var expected = new ArrayList<Integer>();
-            for (int i = 0; i < bytes; ++i) expected.add(Integer.parseInt(fields[i + 2]));
+            for (int i = 0; i < bytes; ++i)
+                expected.add(Integer.parseInt(fields[i + 2]));
             nativeRows.add(expected);
         }
 
         invalid(() -> GuestStrings.strNew(0, 0), IllegalStateException.class);
-        try (var heap = new DataHeap(1 << 20);
-             var scope = heap.enter(heap.registerHeap());
-             var strings = GuestStrings.enter(heap);
-             var globals = Arena.ofConfined()) {
+        try (var heap = new DataHeap(1 << 20); var scope = heap.enter(heap.registerHeap());
+                var strings = GuestStrings.enter(heap); var globals = Arena.ofConfined()) {
             long task = DataHeap.calloc(3126, 0);
             long taskHeap = heap.registerHeap();
             var ownedTask = heap.allocation(task);
@@ -109,7 +111,8 @@ class GuestStringsOracle {
                             throw new AssertionError("StrNew routed to the wrong destination heap");
                         if (i == 2) {
                             payload.set(ValueLayout.JAVA_BYTE, 1, (byte) 1);
-                            if (!show(out).equals(expected)) throw new AssertionError("Copy still aliases source");
+                            if (!show(out).equals(expected))
+                                throw new AssertionError("Copy still aliases source");
                         }
                         DataHeap.free(result);
                         if (used(heap, taskHeap) != before)
@@ -134,8 +137,10 @@ class GuestStringsOracle {
                 DataHeap.free(buf);
                 invalid(() -> GuestStrings.strNew(buf, task), IllegalArgumentException.class);
 
-                if (checkModule(strings, heap, task, Path.of(args[0]).resolveSibling("ModuleData.class"), copy))
-                    System.out.println("AIR module CString copied; sibling class and expired registrations rejected");
+                if (checkModule(
+                            strings, heap, task, Path.of(args[0]).resolveSibling("ModuleData.class"), copy))
+                    System.out.println(
+                            "AIR module CString copied; sibling class and expired registrations rejected");
 
                 GuestStrings.Source expired;
                 long gone;
@@ -150,12 +155,13 @@ class GuestStringsOracle {
             }
             DataHeap.free(task);
         }
-        try (var heap = new DataHeap(1096);
-             var scope = heap.enter(heap.registerHeap());
-             var strings = GuestStrings.enter(heap)) {
+        try (var heap = new DataHeap(1096); var scope = heap.enter(heap.registerHeap());
+                var strings = GuestStrings.enter(heap)) {
             long result = (long) copy.invokeExact(0L, 0L);
-            if (result != 0) throw new AssertionError("StrNew did not respect heap budget");
+            if (result != 0)
+                throw new AssertionError("StrNew did not respect heap budget");
         }
-        System.out.println("4 native HolyC StrNew results matched emitted JVM import; ownership, bounds and budget checked");
+        System.out.println(
+                "4 native HolyC StrNew results matched emitted JVM import; ownership, bounds and budget checked");
     }
 }

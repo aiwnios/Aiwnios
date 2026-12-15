@@ -70,7 +70,7 @@ if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
     "SHELL:-mreference-types" "SHELL:-mbulk-memory"
     "SHELL:-mnontrapping-fptoint" "SHELL:-msign-ext"
     "SHELL:-mextended-const" "SHELL:-mtail-call" "SHELL:-mmultimemory")
-  set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
+  set(AIWN_BACKEND "AIR" CACHE STRING "Code generator: AIR or CRANELIFT")
   set(BUILD_HCRT OFF CACHE BOOL "No native bootstrap under Emscripten" FORCE)
 else()
   set(AIWN_WASM 0)
@@ -179,8 +179,8 @@ target_architecture(ARCH)
 option(AIWN_JVM_EMBED "Build the experimental in-process JVM compiler library" OFF)
 if (AIWN_JVM_EMBED)
   if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT ARCH STREQUAL "x86_64"
-      OR AIWN_WASM_HCRT OR (DEFINED AIWN_BACKEND AND NOT AIWN_BACKEND STREQUAL "MIR"))
-    message(FATAL_ERROR "AIWN_JVM_EMBED requires native Linux x86_64 and the AIR-capable MIR build")
+      OR AIWN_WASM_HCRT OR (DEFINED AIWN_BACKEND AND NOT AIWN_BACKEND STREQUAL "AIR"))
+    message(FATAL_ERROR "AIWN_JVM_EMBED requires native Linux x86_64 and the AIR build")
   endif ()
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
   set(AIWN_SKIP_BOOTSTRAP ON)
@@ -256,16 +256,16 @@ endif ()
 # writing and executing).  MIR is the only backend on those targets.  Declare
 # the option here so the error is emitted at configure time, before any cargo
 # rules, backend source or link artifact is created.
-set(AIWN_BACKEND "MIR" CACHE STRING "Code generator: MIR or CRANELIFT")
-set_property(CACHE AIWN_BACKEND PROPERTY STRINGS MIR CRANELIFT)
+set(AIWN_BACKEND "AIR" CACHE STRING "Code generator: AIR or CRANELIFT")
+set_property(CACHE AIWN_BACKEND PROPERTY STRINGS AIR CRANELIFT)
 string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
 if ((AIWN_WASM OR AIWN_WASM_HCRT) AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR
     "AIWN_BACKEND=CRANELIFT is not supported on WebAssembly (WASM64): "
-    "reconfigure with -DAIWN_BACKEND=MIR (the default).")
+    "reconfigure with -DAIWN_BACKEND=AIR (the default).")
 endif ()
-if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "MIR")
-  message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=MIR")
+if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
+  message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=AIR")
 endif ()
 if (ARCH STREQUAL "riscv64" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "RV64 is currently supported on Linux only.")
@@ -274,8 +274,8 @@ if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR
     "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
     "OpenBSD/NetBSD enforce W^X and the runtime's dual RX/RW mapping is "
-    "available only to the MIR backend. Reconfigure with "
-    "-DAIWN_BACKEND=MIR (the default on these targets).")
+    "available only to the AIR backend. Reconfigure with "
+    "-DAIWN_BACKEND=AIR (the default on these targets).")
 endif ()
 
 # no C++ exceptions or RTTI anywhere in aiwnios, MIR, or vendored Abseil.

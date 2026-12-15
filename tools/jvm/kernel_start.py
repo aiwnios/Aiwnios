@@ -39,6 +39,12 @@ def owner_queries(names):
         yield f"I64 {method}(I64 i) {{ switch(i) {{ {cases}default: return 0; }} }}\n".encode("ascii")
 
 
+def export_disk_layout(binary, root, out, env):
+    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe", "--module",
+                    binary, root, BOOT/"DiskLayout.HC", "DiskLayout",
+                    out/"HcrtDiskLayout.class"], env=env, check=True, timeout=60)
+
+
 def prepare(binary,root,out,env):
     code=out/"KernelMain.HC"
     data={name:f"{HOST}.{method}:()J" for name,method in CORE_GLOBALS}
@@ -97,9 +103,7 @@ def prepare(binary,root,out,env):
                     "--managed-indirect","TaskDerivedValsUpdate,KernelCallbackExercise",
                     *opts,binary,root,code,",".join(methods),out/"HcrtCompiledKernel.class"],
                    env=env,check=True,timeout=60)
-    subprocess.run([sys.executable, ROOT/"tools/holyc-to-jvm.py", "--unsafe","--module",
-                    binary,root,(BOOT / "DiskLayout.HC"),"DiskLayout",
-                    out/"HcrtDiskLayout.class"],env=env,check=True,timeout=60)
+    export_disk_layout(binary, root, out, env)
     native=root/"KernelOracle.HC"
     native.write_bytes(DECLS+checks+b'''
 KMain;

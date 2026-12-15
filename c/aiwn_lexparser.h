@@ -158,6 +158,13 @@ typedef struct {
   CSwitchRange ranges[];
 } CSwitchRangeTable;
 
+/* JVM capture annotations on CMT_LABEL.hi. Native keeps its normal
+ * setjmp path. lo connects a protected-range start to its catch label. */
+enum {
+  JVM_TRY_NATIVE_BEGIN = 1, JVM_TRY_BEGIN, JVM_TRY_END, JVM_TRY_NATIVE_END,
+  JVM_TRY_HANDLER, JVM_TRY_RETURN
+};
+
 typedef struct CCodeMisc {
   CQue base;
 #define CMT_LABEL       1

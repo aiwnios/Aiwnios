@@ -260,11 +260,7 @@ const char *CL_AotSlotName(int32_t k);
 
 void *CL_AotSlotAddress(int32_t k);
 
-extern int32_t AiwnWasmLateLink(void);
-
 extern int64_t AiwnWasmPollFlagAddr(void);
-
-uint8_t *MIR_wasm_pending(uintptr_t *len);
 
 uint8_t *AiwnWasmLastModuleBytes(void);
 

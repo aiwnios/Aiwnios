@@ -50,9 +50,9 @@ public final class GuestMultiCore implements AutoCloseable {
     private final CopyOnWriteArrayList<Thread> spawnedThreads = new CopyOnWriteArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    public GuestMultiCore(DataHeap heap, long durableHeap, int ncores,
-                          long cpuStride, long cpuNumOffset, long cpuAddrOffset, long cpuSethTaskOffset,
-                          long taskSize, long taskAddrOffset, long taskHeapOffset, long taskSigOffset, long taskSigValue) {
+    public GuestMultiCore(DataHeap heap, long durableHeap, int ncores, long cpuStride, long cpuNumOffset,
+            long cpuAddrOffset, long cpuSethTaskOffset, long taskSize, long taskAddrOffset,
+            long taskHeapOffset, long taskSigOffset, long taskSigValue) {
         this.heap = heap;
         this.durableHeap = durableHeap;
         this.ncores = Math.max(1, Math.min(ncores, 8));
@@ -77,30 +77,42 @@ public final class GuestMultiCore implements AutoCloseable {
             var q = new LinkedBlockingQueue<PendingJob>();
             queues.add(q);
             final int coreId = c;
-            Thread t = Thread.ofPlatform().daemon().name("Aiwnios-Core-" + coreId).start(() -> coreLoop(coreId, q));
+            Thread t = Thread.ofPlatform()
+                               .daemon()
+                               .name("Aiwnios-Core-" + coreId)
+                               .start(() -> coreLoop(coreId, q));
             coreThreads.add(t);
         }
     }
 
-    public int cpuCount() { return ncores; }
-    public long cpuAddress(int core) { return cpuArrayAddr + Math.floorMod(core, ncores) * cpuStride; }
-    public long coreTask(int core) { return coreTasks[Math.floorMod(core, ncores)]; }
+    public int cpuCount() {
+        return ncores;
+    }
+
+    public long cpuAddress(int core) {
+        return cpuArrayAddr + Math.floorMod(core, ncores) * cpuStride;
+    }
+
+    public long coreTask(int core) {
+        return coreTasks[Math.floorMod(core, ncores)];
+    }
 
     private void coreLoop(int coreId, LinkedBlockingQueue<PendingJob> q) {
         long fs = coreTasks[coreId];
         long gs = cpuAddress(coreId);
-        try (var heapScope = heap.enter(durableHeap);
-             var binding = heap.bindTask(fs, durableHeap);
-             var ctxScope = TaskContext.enter(FS_OFFSET, fs, GS_OFFSET, gs)) {
+        try (var heapScope = heap.enter(durableHeap); var binding = heap.bindTask(fs, durableHeap);
+                var ctxScope = TaskContext.enter(FS_OFFSET, fs, GS_OFFSET, gs)) {
             while (!closed.get()) {
                 PendingJob job;
                 try {
                     job = q.poll(25, TimeUnit.MILLISECONDS);
                 } catch (InterruptedException e) {
-                    if (closed.get()) break;
+                    if (closed.get())
+                        break;
                     continue;
                 }
-                if (job == null) continue;
+                if (job == null)
+                    continue;
                 try {
                     long res = job.action.run();
                     job.future.complete(res);
@@ -112,19 +124,22 @@ public final class GuestMultiCore implements AutoCloseable {
     }
 
     public long submitJob(int targetCpu, JobAction action, boolean autoFree) {
-        if (closed.get()) throw new IllegalStateException("GuestMultiCore is closed");
+        if (closed.get())
+            throw new IllegalStateException("GuestMultiCore is closed");
         int core = (targetCpu < 0) ? 0 : Math.floorMod(targetCpu, ncores);
         PendingJob job = new PendingJob(action);
         // JobQue reports successful submission even when no result is retained.
         long handle = NEXT_JOB.getAndIncrement();
-        if (!autoFree) pendingJobs.put(handle, job);
+        if (!autoFree)
+            pendingJobs.put(handle, job);
         queues.get(core).offer(job);
         return handle;
     }
 
     public long awaitJob(long handle) throws Throwable {
         PendingJob job = pendingJobs.remove(handle);
-        if (job == null) throw new IllegalArgumentException("Unknown or expired JobQue request");
+        if (job == null)
+            throw new IllegalArgumentException("Unknown or expired JobQue request");
         try {
             return job.future.get(30, TimeUnit.SECONDS);
         } catch (ExecutionException ex) {
@@ -135,20 +150,24 @@ public final class GuestMultiCore implements AutoCloseable {
     public long pollJob(long handle, long resOutPtr) throws Throwable {
         PendingJob job = pendingJobs.get(handle);
         if (job == null || !job.future.isDone() || !pendingJobs.remove(handle, job)) {
-            if (resOutPtr != 0) heap.store(resOutPtr, 0, 8);
+            if (resOutPtr != 0)
+                heap.store(resOutPtr, 0, 8);
             return 0L;
         }
         try {
             long val = job.future.get();
-            if (resOutPtr != 0) heap.store(resOutPtr, val, 8);
+            if (resOutPtr != 0)
+                heap.store(resOutPtr, val, 8);
             return 1L;
         } catch (ExecutionException ex) {
             throw ex.getCause() != null ? ex.getCause() : ex;
         }
     }
 
-    public long spawnTask(int targetCpu, TaskAction action, long taskAddrOffset, long taskSigOffset, long taskSigValue) {
-        if (closed.get()) throw new IllegalStateException("GuestMultiCore is closed");
+    public long spawnTask(
+            int targetCpu, TaskAction action, long taskAddrOffset, long taskSigOffset, long taskSigValue) {
+        if (closed.get())
+            throw new IllegalStateException("GuestMultiCore is closed");
         int core = (targetCpu < 0) ? 0 : Math.floorMod(targetCpu, ncores);
         long taskAddr = DataHeap.calloc(taskSize, durableHeap);
         heap.store(taskAddr + taskAddrOffset, taskAddr, 8);
@@ -156,9 +175,8 @@ public final class GuestMultiCore implements AutoCloseable {
         heap.store(taskAddr + taskHeapOffset, durableHeap, 8);
         long gs = cpuAddress(core);
         Thread t = Thread.ofPlatform().daemon().name("Aiwnios-Spawn-" + core).start(() -> {
-            try (var heapScope = heap.enter(durableHeap);
-                 var binding = heap.bindTask(taskAddr, durableHeap);
-                 var ctxScope = TaskContext.enter(FS_OFFSET, taskAddr, GS_OFFSET, gs)) {
+            try (var heapScope = heap.enter(durableHeap); var binding = heap.bindTask(taskAddr, durableHeap);
+                    var ctxScope = TaskContext.enter(FS_OFFSET, taskAddr, GS_OFFSET, gs)) {
                 action.run();
             } catch (Throwable ignored) {
             }
@@ -169,13 +187,23 @@ public final class GuestMultiCore implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) return;
-        for (Thread t : coreThreads) t.interrupt();
+        if (!closed.compareAndSet(false, true))
+            return;
+        for (Thread t : coreThreads)
+            t.interrupt();
         for (Thread t : spawnedThreads) {
-            try { t.join(500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            try {
+                t.join(500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
         for (Thread t : coreThreads) {
-            try { t.join(500); } catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            try {
+                t.join(500);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
         }
         pendingJobs.clear();
     }

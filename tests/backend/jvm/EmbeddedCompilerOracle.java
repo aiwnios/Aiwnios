@@ -3,7 +3,7 @@ import air.runtime.TaskContext;
 
 class EmbeddedCompilerOracle {
     private static long invoke(Class<?> cls, String method, long n) throws Exception {
-        return (long)cls.getMethod(method, long.class).invoke(null, n);
+        return (long) cls.getMethod(method, long.class).invoke(null, n);
     }
 
     public static void main(String[] args) throws Throwable {
@@ -21,9 +21,9 @@ class EmbeddedCompilerOracle {
             Class<?> other = compiler.compile(two, "Twice,TwicePlus", "RunTime");
             if (other == sum || other.getClassLoader() == sum.getClassLoader())
                 throw new AssertionError("equally named classes must stay isolated");
-            for (long i=0; i<=1024; i++) {
-                if (invoke(sum, "Sum", i)!=i*(i+1)/2 || invoke(other, "TwicePlus", i)!=2*i+9)
-                    throw new AssertionError("incorrect runtime-compiled result: "+i);
+            for (long i = 0; i <= 1024; i++) {
+                if (invoke(sum, "Sum", i) != i * (i + 1) / 2 || invoke(other, "TwicePlus", i) != 2 * i + 9)
+                    throw new AssertionError("incorrect runtime-compiled result: " + i);
             }
             try {
                 compiler.compile("I64 Broken(I64 n){return n+;}", "Broken", "Invalid");
@@ -32,7 +32,8 @@ class EmbeddedCompilerOracle {
                 System.out.println("Recovered from HolyC syntax error");
             }
             Class<?> three = compiler.compile("I64 Sum(I64 n){return 9*n;}", "Sum", "RunTime");
-            if (invoke(three,"Sum",10)!=90 || invoke(sum,"Sum",10)!=55 || ProcessHandle.current().pid()!=pid)
+            if (invoke(three, "Sum", 10) != 90 || invoke(sum, "Sum", 10) != 55
+                    || ProcessHandle.current().pid() != pid)
                 throw new AssertionError("incorrect persistent compiler or original class changed");
             String fs = "I64 CurrentTask() { return Fs(); }";
             try {
@@ -43,7 +44,7 @@ class EmbeddedCompilerOracle {
             }
             Class<?> task = compiler.compile(fs, "CurrentTask", "WithContext", true);
             try (var scope = TaskContext.enter(0xf0, 0x12345678, 0xf8, 0x24680135)) {
-                if ((long)task.getMethod("CurrentTask").invoke(null)!=0x12345678)
+                if ((long) task.getMethod("CurrentTask").invoke(null) != 0x12345678)
                     throw new AssertionError("generated method did not read Java task context");
             }
             System.out.println("END EMBEDDED COMPILER PID " + pid + "; 2052 checked results");

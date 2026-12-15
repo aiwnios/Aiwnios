@@ -7,21 +7,27 @@ import java.util.Arrays;
  * actual HolyC initialization bytecode, with the cell owned by this JVM. */
 class HcrtStartupPrefix {
     static final long POISON = 0x7575757575757575L;
-    static final long[] EXPECTED = {
-        Double.doubleToRawLongBits(5.030), Double.doubleToRawLongBits(30.0),
-        1, 0, 2676302000L, 2676302L, 2676302000L, 0, 0, 0, 0
-    };
-    interface Tail { void run(long counts) throws Exception; }
-    public static void main(String[] args) throws Exception { run(args, counts -> {}); }
+    static final long[] EXPECTED = {Double.doubleToRawLongBits(5.030), Double.doubleToRawLongBits(30.0), 1, 0,
+            2676302000L, 2676302L, 2676302000L, 0, 0, 0, 0};
+    interface Tail {
+        void run(long counts) throws Exception;
+    }
+
+    public static void main(String[] args) throws Exception {
+        run(args, counts -> {});
+    }
+
     static void run(String[] args, Tail tail) throws Exception {
-        if (args.length != EXPECTED.length) throw new IllegalArgumentException("Need 11 classes");
+        if (args.length != EXPECTED.length)
+            throw new IllegalArgumentException("Need 11 classes");
         final long[] model = new long[EXPECTED.length + 2];
         Arrays.fill(model, POISON); // left/right canaries, and detect stores of zero
         long data = NativeMemory.allocate(8 * model.length);
         try {
             long cell = NativeMemory.allocate(8);
             try {
-                for (int i = 0; i < model.length; ++i) NativeMemory.store(data + i * 8L, POISON, 8);
+                for (int i = 0; i < model.length; ++i)
+                    NativeMemory.store(data + i * 8L, POISON, 8);
                 for (int i = 0; i < args.length; ++i) {
                     String[] binding = args[i].split(":");
                     long base = switch (binding[1]) {
@@ -37,17 +43,21 @@ class HcrtStartupPrefix {
                     NativeMemory.store(cell, target, 8);
                     Method run = Class.forName(binding[0]).getMethod("run", long.class);
                     run.invoke(null, cell);
-                    model[i+1] = EXPECTED[i];
+                    model[i + 1] = EXPECTED[i];
                     for (int w = 0; w < model.length; ++w) {
                         long got = NativeMemory.load(data + w * 8L, 8);
-                        if (got != model[w]) throw new AssertionError(
-                                args[i] + " word " + w + " got=0x" + Long.toHexString(got)
-                                + " expected=0x" + Long.toHexString(model[w]));
+                        if (got != model[w])
+                            throw new AssertionError(args[i] + " word " + w + " got=0x"
+                                    + Long.toHexString(got) + " expected=0x" + Long.toHexString(model[w]));
                     }
                 }
                 tail.run(data + 24); // subsequent records still see live bootstrap storage
-            } finally { NativeMemory.free(cell); }
-        } finally { NativeMemory.free(data); }
+            } finally {
+                NativeMemory.free(cell);
+            }
+        } finally {
+            NativeMemory.free(data);
+        }
         System.out.println("JVM HCRT initializers: 11/11; globals, CCntsGlbls offsets and canaries OK");
     }
 }

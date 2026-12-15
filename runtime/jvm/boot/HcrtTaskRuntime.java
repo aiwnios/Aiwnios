@@ -34,8 +34,8 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         this.counts = counts;
         this.guest = guest;
         data = DataHeap.currentOwner();
-        body = MethodHandles.publicLookup().findStatic(guest, "TaskInit",
-                MethodType.methodType(long.class, long.class, long.class));
+        body = MethodHandles.publicLookup().findStatic(
+                guest, "TaskInit", MethodType.methodType(long.class, long.class, long.class));
         long textBytes = layout(1), blkdevBytes = layout(2);
         // KGlbls declares these as zeroed storage. No earlier IET_MAIN initializes them.
         text = globals.allocate(textBytes, 16);
@@ -46,7 +46,8 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     }
 
     public static HcrtTaskRuntime enter(long task, long counts, Class<?> guest) throws Exception {
-        if (active.get() != null) throw new IllegalStateException("Nested HCRT task binding");
+        if (active.get() != null)
+            throw new IllegalStateException("Nested HCRT task binding");
         try {
             var next = new HcrtTaskRuntime(task, counts, guest);
             active.set(next);
@@ -66,25 +67,42 @@ public final class HcrtTaskRuntime implements AutoCloseable {
 
     private static HcrtTaskRuntime current() {
         var scope = active.get();
-        if (scope == null) throw new IllegalStateException("No HCRT task runtime");
+        if (scope == null)
+            throw new IllegalStateException("No HCRT task runtime");
         return scope;
     }
 
-    public static long text() { return current().text.address(); }
-    public static MemorySegment blkdevSegment() { return current().blkdev; }
+    public static long text() {
+        return current().text.address();
+    }
 
-    public static long blkdev() { return current().blkdev.address(); }
-    public static long counts() { return current().counts; }
+    public static MemorySegment blkdevSegment() {
+        return current().blkdev;
+    }
+
+    public static long blkdev() {
+        return current().blkdev.address();
+    }
+
+    public static long counts() {
+        return current().counts;
+    }
 
     /** TaskInit queries the current boot drive's border color. */
     public static long driveTextAttr(long letter) throws Exception {
         var s = current();
-        if (letter != ':') throw new IllegalArgumentException("Expected the boot drive");
-        int drive=Byte.toUnsignedInt(s.blkdev.get(ValueLayout.JAVA_BYTE, s.layout(5)));
-        if (drive == 0) return 15; // Native DrvTextAttrGet: BLACK on WHITE before drive setup.
+        if (letter != ':')
+            throw new IllegalArgumentException("Expected the boot drive");
+        int drive = Byte.toUnsignedInt(s.blkdev.get(ValueLayout.JAVA_BYTE, s.layout(5)));
+        if (drive == 0)
+            return 15; // Native DrvTextAttrGet: BLACK on WHITE before drive setup.
         if (drive >= 'C' && drive <= 'L' || drive >= 'T' && drive <= 'Z') {
             // Src/DskDrv.HC: BDT_VIRT uses GREEN and the letter selects BLACK/BLUE/RED.
-            return 0x20 | switch (drive % 3) { case 0 -> 0; case 1 -> 1; default -> 4; };
+            return 0x20 | switch (drive % 3) {
+                case 0 -> 0;
+                case 1 -> 1;
+                default -> 4;
+            };
         }
         throw new IllegalStateException("Only virtual boot drives are implemented");
     }
@@ -123,8 +141,10 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     public static long breakUnlock(long task) throws Exception {
         var scope = current();
         long self = TaskContext.load(0, 0xf0);
-        if (task == 0) task = self;
-        if (task != self) throw new IllegalStateException("Unlock requires the active JVM task");
+        if (task == 0)
+            task = self;
+        if (task != self)
+            throw new IllegalStateException("Unlock requires the active JVM task");
         var area = scope.data.allocation(task);
         long off = scope.layout(7);
         var type = ValueLayout.JAVA_INT_UNALIGNED;
@@ -136,7 +156,9 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         return (flags >>> lock) & 1;
     }
 
-    public static void free(long pointer) { DataHeap.free(pointer); }
+    public static void free(long pointer) {
+        DataHeap.free(pointer);
+    }
 
     static final class ChildBootstrap implements AutoCloseable {
         private final DataHeap owner;
@@ -149,10 +171,13 @@ public final class HcrtTaskRuntime implements AutoCloseable {
             heaps = new HeapBootstrap(owner, address);
         }
 
-        @Override public void close() {
+        @Override
+        public void close() {
             try {
-                if (binding != null) binding.close();
-                if (dataHandle != 0) owner.retireHeap(dataHandle);
+                if (binding != null)
+                    binding.close();
+                if (dataHandle != 0)
+                    owner.retireHeap(dataHandle);
             } finally {
                 heaps.close();
             }
@@ -160,19 +185,22 @@ public final class HcrtTaskRuntime implements AutoCloseable {
     }
 
     ChildBootstrap initializeChild(long child, long stack) throws Throwable {
-        if (current() != this || calls != 1 || binding == null || initializingChild != null ||
-            child == task || TaskContext.load(0, 0xf0) == 0 || DataHeap.currentOwner() != data)
+        if (current() != this || calls != 1 || binding == null || initializingChild != null || child == task
+                || TaskContext.load(0, 0xf0) == 0 || DataHeap.currentOwner() != data)
             throw new IllegalStateException("Initialize children from the active guest task");
         ChildBootstrap state = new ChildBootstrap(data, child);
         initializingChild = state;
         try {
-            same((long)body.invokeExact(child, stack), child);
-            if (state.binding == null) throw new AssertionError("Missing second task data heap");
+            same((long) body.invokeExact(child, stack), child);
+            if (state.binding == null)
+                throw new AssertionError("Missing second task data heap");
             return state;
         } catch (Throwable t) {
             state.close();
             throw t;
-        } finally { initializingChild = null; }
+        } finally {
+            initializingChild = null;
+        }
     }
 
     void runOnWorker(MethodHandle entry, long argument) throws Throwable {
@@ -180,22 +208,39 @@ public final class HcrtTaskRuntime implements AutoCloseable {
             throw new IllegalStateException("Guest worker needs its own active task scope");
         active.set(this);
         try (var workerStrings = GuestStrings.enter(data);
-             var workerModule = workerStrings.registerModule(guest)) {
+                var workerModule = workerStrings.registerModule(guest)) {
             entry.invokeExact(argument);
-        } finally { active.remove(); }
+        } finally {
+            active.remove();
+        }
     }
 
-    public GuestDisplay createDisplay() { return new GuestDisplay(data,4096); }
+    public GuestDisplay createDisplay() {
+        return new GuestDisplay(data, 4096);
+    }
 
-    public DataHeap.Scope enterAdamHeap() { return data.enter(adamData); }
+    public DataHeap.Scope enterAdamHeap() {
+        return data.enter(adamData);
+    }
 
-    public GuestStrings stringScope() { return strings; }
+    public GuestStrings stringScope() {
+        return strings;
+    }
 
-    Class<?> guest() { return guest; }
-    long bootTask() { return task; }
-    public DataHeap data() { return data; }
+    Class<?> guest() {
+        return guest;
+    }
+
+    long bootTask() {
+        return task;
+    }
+
+    public DataHeap data() {
+        return data;
+    }
+
     long runnableFlag() throws ReflectiveOperationException {
-        return (long)guest.getMethod("Layout",long.class).invoke(null,22L);
+        return (long) guest.getMethod("Layout", long.class).invoke(null, 22L);
     }
 
     public void verify() throws Exception {
@@ -215,18 +260,23 @@ public final class HcrtTaskRuntime implements AutoCloseable {
         same(t.get(l, layout(6)), NativeMemory.load(counts + layout(19), 8));
         if (!data.allocation(directory).getString(0).equals("/Home"))
             throw new AssertionError("Boot task has wrong working directory");
-        System.out.printf("TaskInit initialized the original boot task: %d state checks, %d stack bytes, /Home%n",
-                          count, DataHeap.msize(stack));
+        System.out.printf(
+                "TaskInit initialized the original boot task: %d state checks, %d stack bytes, /Home%n",
+                count, DataHeap.msize(stack));
     }
 
     private static void same(long actual, long expected) {
-        if (actual != expected) throw new AssertionError(actual + " != " + expected);
+        if (actual != expected)
+            throw new AssertionError(actual + " != " + expected);
     }
 
-    @Override public void close() {
-        if (current() != this) throw new IllegalStateException("Wrong HCRT task scope");
+    @Override
+    public void close() {
+        if (current() != this)
+            throw new IllegalStateException("Wrong HCRT task scope");
         try {
-            if (binding != null) binding.close();
+            if (binding != null)
+                binding.close();
             module.close();
             strings.close();
             heaps.close();

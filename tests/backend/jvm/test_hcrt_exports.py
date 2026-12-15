@@ -307,8 +307,9 @@ DirectReading;
     direct, _, pointer = code.partition(b".PointerReading(J)J")
     if (b"=4\n" not in before or b"=7\n" not in before or
             not pointer.endswith(b"session 9 0 51\ndefinitions 5\n") or
-            direct.count(b"MethodHandle.invokeExact:()J") != 2 or
-            direct.count(b"MethodHandle.invokeExact:()D") != 1 or
+            direct.count(b"DataHeap$GlobalReads$Reader.readWord:()J") != 2 or
+            direct.count(b"DataHeap$GlobalReads$Reader.readDouble:()D") != 1 or
+            b"MethodHandle.invokeExact:()J" in direct or b"MethodHandle.invokeExact:()D" in direct or
             b"LiveDataMemory.load" in direct or b"LiveDataMemory.load:(JI)J" not in pointer):
         raise ValueError(f"Bad direct or indirect global load: {run.stdout!r}")
 
@@ -588,6 +589,9 @@ def prompt_directives(binary, native, env, java, options):
         (folder / "Two.DD").write_bytes(b"xx")
         (folder / "One.DD").write_bytes(b"x")
         (folder / "Other.TXT").write_bytes(b"xx")
+        # At least four hits ensure QSortI64 recurses regardless of VFS order.
+        for size, name in enumerate(("Code.HC", "Input.IN", "Build.PRJ", "Image.GR"), 3):
+            (folder / name).write_bytes(b"x" * size)
     persistent_cases(binary, native, env, java, options, "directory-records", [
         ('class WideRecord {I64 n[11];};', None), ('WideRecord rowsWide[4];', None),
         ('I64 Stride88(){WideRecord *p=rowsWide; p++; p->n[1]=7; (++p)->n[1]=9; p--; '
@@ -604,6 +608,17 @@ def prompt_directives(binary, native, env, java, options):
         ('WildMatch("Sprite.HC","Spri?e.*");', 1), ('Unix2CDate(0);', 3090344665154992),
         ('I64 FreeTitle(){Free(title);return 51;}', None), ('FreeTitle;', 51),
     ], b"session 14 0 51\ndefinitions 7")
+    persistent_cases(binary, native, env, java, options, "directory-filters", [
+        ('I64 SelectFiles(I64 flags){CDirEntry *d=FilesFind("Chapter/*",flags),*e=d;I64 n=0;'
+         'while(e){n=n*10+e->size;e=e->next;}DirTreeDel(d);return n;}', None),
+        ('SelectFiles(FUF_JUST_DD);', 12345), ('SelectFiles(FUF_JUST_TXT);', 123452),
+        ('SelectFiles(FUF_JUST_SRC);', 345), ('SelectFiles(FUF_JUST_JIT);', 3),
+        ('SelectFiles(FUF_JUST_AOT);', 35), ('SelectFiles(FUF_JUST_GR);', 6),
+        ('SelectFiles(FUF_JUST_GR|FUF_JUST_JIT);', 0),
+        ('CDirEntry *dirOwned=FilesFind("Chapter/*.DD*;!Two.*");', None),
+        ('dirOwned->name[0];', ord("O")),
+        ('I64 DropDir(){DirTreeDel(dirOwned);return 51;}', None), ('DropDir;', 51),
+    ], b"session 9 0 51\ndefinitions 3")
     persistent_cases(binary, native, env, java, options, "format-in-place", [
         ('GR_SCALE;', 1 << 32),
         ('I64 RenderTest(){U8 buf[64]; if(StrPrint(buf,"Unique.%s-%02d","Hi",7)!=buf)return 0;'
@@ -611,13 +626,27 @@ def prompt_directives(binary, native, env, java, options):
         ('RenderTest;', 48055),
         ('I64 AllocTest(){U8 *value=StrPrint(NULL,"%d",51);I64 code=value[0]*1000+value[1];'
          ' Free(value);return code;}', None), ('AllocTest;',53049),
-    ], b"session 3 0 53049\ndefinitions 2")
+        ('I64 MixedFmt(){U8 buf[64]; if(StrPrint(buf,"%s:%X:%b:%*.*f","Hi",31,5,7,3,7.25)!=buf)'
+         'return 0;return StrCmp(buf,"Hi:1F:101:  7.250")==0;}', None), ('MixedFmt;', 1),
+        # Cross both STR_LEN and the rounded MSize capacity used by SPutChar.
+        ('I64 GrowFmt(){U8 *s=StrPrint(NULL,"%h300c",65);I64 len=StrLen(s);Free(s);return len;}', None),
+        ('GrowFmt;', 300),
+    ], b"session 5 0 300\ndefinitions 4")
+    # Caller-owned allocations keep their requested size, even if MSize is larger.
     proc = subprocess.run([*java, "--definitions"], capture_output=True, timeout=30,
                           cwd=options["cwd"], env=options["env"],
-                          input=b'U8 buf[2];\nStrPrint(buf,"ABCDE");\nbuf[0]+51;\n')
-    if proc.returncode or b"StrPrint: destination is too small" not in proc.stdout or \
-            b"session 1 1 51" not in proc.stdout:
-        raise ValueError(f"StrPrint destination overrun: {proc.stdout!r} {proc.stderr!r}")
+                          input=(b'U8 buf[2];\nStrPrint(buf,"ABCDE");\n'
+                                 b'U8 *small=MAlloc(3);\nsmall[0]=65;\nsmall[1]=65;\nsmall[2]=65;\n'
+                                 b'StrPrint(small,"XYZ");\n"%s",small;\nStrPrint(NULL,"%d");\n'
+                                 b'"binary %b then %*.*f\\n",5,7,3,7.25;\n'
+                                 b'RegWrite("Game/Fmt","I64 outValue=%b;",5);\nRegExe("Game/Fmt");\n'
+                                 b'outValue;\nbuf[0]+small[0]+small[2];\n'))
+    if (proc.returncode or proc.stdout.count(b"StrPrint: destination is too small") != 2 or
+            b"Unterminated guest string" not in proc.stdout or
+            b"HolyC throw (0x746e697250727453)" not in proc.stdout or
+            b"binary 101 then   7.250\n" not in proc.stdout or b"=101\n" not in proc.stdout or
+            b"session 8 4 130" not in proc.stdout):
+        raise ValueError(f"Stock formatter bounds/recovery: {proc.stdout!r} {proc.stderr!r}")
     # Generate two real compressed archives with the reference implementation.
     # Both cross code-width boundaries and recycle dictionary entries. Compare
     # every byte, not just sizes or a magic prefix.
@@ -764,6 +793,90 @@ OWNED_CASES = [
     ("I64 DropOwned(){Free(owned1);return 1;}", None),
     ("DropOwned;", 1), ("DropOwned;", "error"), ("MemberProbe(51);", 51),
 ]
+
+
+def verify_stock_bindings(java, options):
+    """Check selected bodies, not just HCRT class presence in the JAR."""
+    projected = {"QueInit", "QueIns", "QueInsRev", "QueRem", "QueCnt", "QueSize", "QueDel"}
+    projected |= {"Print", "StrPrint", "StrPrintJoin", "GrPrint"}
+    projected |= {"FileRead", "FileFind", "FilesFind", "VirtFileRead", "VirtFileFind", "VirtFilesFind"}
+    automatic = {"FileExtDot", "FileExtRem", "WildMatch", "DirTreeDel", "DirEntryDel"}
+    routes = {(b"hcrt-kernel", name.encode()) for name in projected}
+    routes |= {(b"hcrt-automatic", name.encode()) for name in automatic}
+    directory = Path(options["cwd"]) / "StockDirectory"
+    directory.mkdir()
+    (directory / "One.DD").write_bytes(b"one")
+    (directory / "Two.DD").write_bytes(b"two")
+    run = subprocess.run(
+        [java[0], "-Dhcrt.verifyExports=true", *java[1:], "--session"],
+        input=(
+            b'U8 *title=StrNew("Three.HC"),*ext=StrNew("xxxxxxxx");\n'
+            b'FileExtDot(title)==title+5;\n'
+            b'FileExtRem(title,ext)==ext && !StrCmp("HC",ext) && !StrCmp("Three",title);\n'
+            b'WildMatch("Sprite.HC","Spri?e.*");\n'
+            b'I64 Q(){CQue h;CQue *a=CAlloc(sizeof(CQue)),*b=CAlloc(sizeof(CQue));'
+            b'QueInit(&h);QueIns(a,&h);QueInsRev(b,&h);'
+            b'I64 n=QueCnt(&h), ok=QueSize(&h)==MSize(a)+MSize(b);'
+            b'QueRem(b);Free(b);QueDel(&h,TRUE);return 100*n+10*ok+QueCnt(&h);}\n'
+            b'Q;\n'
+            b'CDirEntry *d=CAlloc(sizeof(CDirEntry)),*e=CAlloc(sizeof(CDirEntry));\n'
+            b'U0 D(){d->sub=e;d->full_name=StrNew("parent");e->full_name=StrNew("child");'
+            b'DirTreeDel(d);DirEntryDel(NULL);}\n'
+            b'D;\n'
+            b'Free(e);\n'
+            b'I64 Files(){CDirEntry *d=FilesFind("StockDirectory/*.DD");'
+            b'I64 ok=d && d->next && !d->next->next;DirTreeDel(d);return ok;}\n'
+            b'Files;\n'
+            b'Unix2CDate(UnixNow-2)<=Now && Now<=Unix2CDate(UnixNow+2);\n'
+            b'51;\n'
+        ),
+        timeout=40, **{k: v for k, v in options.items() if k != "stdin"},
+    )
+    selected = {
+        tuple(line.split()[:2]) for line in run.stderr.splitlines()
+        if line.startswith((b"hcrt-automatic ", b"hcrt-kernel "))
+    }
+    answers = [
+        line.rsplit(b"=", 1)[-1] for line in run.stdout.splitlines()
+        if b" ans=" in line
+    ]
+    if (
+        run.returncode or routes - selected or answers != [b"1", b"1", b"1", b"210", b"0", b"1", b"1", b"51"]
+        or b"Free requires a live ordinary guest allocation" not in run.stdout
+    ):
+        raise ValueError(f"Stock HCRT bindings: missing {sorted(routes - selected)}, output {run.stdout!r}")
+    print(f"{len(routes)} formerly shadowed functions now select their generated HolyC bodies.")
+
+
+def verify_define_bindings(java, options):
+    """The compiler and the guest must observe the same definitions after a reset."""
+    (Path(options["cwd"]) / "DefineTest.HC").write_text(
+        '#define FROM_FILE 72\n*Define("FROM_FILE")==\'7\';\n')
+    run = subprocess.run(
+        [java[0], "-Dhcrt.verifyExports=true", *java[1:], "--definitions"],
+        input=(
+            b'I64 InstallList(){U8 *x=CAlloc(8);x[0]=65;x[2]=66;'
+            b'DefineLstLoad("PAIR_TMP",x);Free(x);return 1;}\n'
+            b'InstallList;\n*DefineSub(1,"PAIR_TMP")==66;\n'
+            b'*Define("TEXT_ROWS")!=0;\n'
+            b'DefineLoad("DYN_ONE","4+5")->src_link!=NULL;\nDYN_ONE;\n'
+            b'DefineLoad("DYN_ONE","3*7")!=NULL;\nDYN_ONE;\n'
+            b'I64 NewMacro(){DefinePrint("HALF_FLAG","%12.9f",7.25);return 17;}\n'
+            b'NewMacro;\nToI64(4*HALF_FLAG);\nFs->hash_table==NULL;\n1+;\n'
+            b'DYN_ONE+ToI64(4*HALF_FLAG)+DefineCnt("PAIR_TMP");\n'
+            b'DefineMatch("B","PAIR_TMP")==1;\n'
+            b'#include "T:/DefineTest.HC";\nFROM_FILE;\n'
+        ),
+        timeout=40, **{k: v for k, v in options.items() if k != "stdin"},
+    )
+    wanted = {b"Define", b"DefineSub", b"DefineCnt", b"DefineMatch",
+              b"DefineLoad", b"DefineLstLoad", b"DefinePrint"}
+    seen = {line.split()[1] for line in run.stderr.splitlines() if line.startswith(b"hcrt-kernel ")}
+    answers = [int(line.rsplit(b"=", 1)[-1]) for line in run.stdout.splitlines() if b" ans=" in line]
+    if (run.returncode or wanted - seen or b"session 14 1 72" not in run.stdout
+            or answers != [1, 1, 1, 1, 9, 1, 21, 17, 29, 1, 52, 1, 1, 72]):
+        raise ValueError(f"Stock defines: missing {sorted(wanted - seen)}, output {run.stdout!r}")
+    print("Stock KDefine bindings, directive visibility, list lifetime and compiler recovery passed.")
 
 
 def verify_environment(jar):
@@ -927,10 +1040,26 @@ def main():
             if run.returncode or b"Compiler:" in run.stdout or not all(x in lines for x in expected):
                 raise ValueError(f"Boot scheduler failed: {run.stdout[-900:]!r} {run.stderr[-1000:]!r}")
             print("Standalone JVM prompt: scheduler callbacks, wait flags and heap access passed.")
+            # Stock VFS restores a CTask directory. It must remain valid
+            # after retiring the command heap and initializing the next task.
+            (isolate / "VfsProbe.TXT").write_bytes(b"JVM")
+            run = subprocess.run([*java[:3], "-jar", jar, "--prompt"],
+                input=(b'I64 VfsProbe(){I64 n;U8 *p=FileRead("T:/VfsProbe.TXT",&n);'
+                       b'I64 ok=p && n==3 && *p==74;Free(p);'
+                       b'CDirEntry *d=FilesFind("T:/VfsProbe*.TXT");'
+                       b'ok=ok && d && !d->next && FileFind("T:/VfsProbe.TXT");'
+                       b'DirTreeDel(d);return 139*ok;}\nVfsProbe;\n'),
+                timeout=30, **{k: v for k,v in options.items() if k != "stdin"})
+            if run.returncode or b"=139\n" not in run.stdout or b"Second HolyC task ran exactly once" not in run.stdout:
+                raise ValueError(f"Boot VFS/task lifetime failed: {run.stdout[-900:]!r} {run.stderr[-1000:]!r}")
+            print("Standalone JVM prompt: stock VFS survived prompt retirement and the next HolyC task.")
+
             if not args.automatic:
                 return
         if args.automatic:
             verify_environment(jar)
+            verify_define_bindings(java, options)
+            verify_stock_bindings(java, options)
             verify_frame_guard(args.native.resolve(), args.boot.resolve(), work)
             subprocess.run([jdk / "javac", "--release", "24", "-cp", jar, "-d", isolate,
                             HERE / "prompt/CheckedExportOracle.java", HERE / "prompt/OwnedResultOracle.java",

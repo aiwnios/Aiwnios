@@ -132,9 +132,9 @@ cc_binary(
         "//vendor/argtable3",
         "//vendor/isocline",
     ] + select({
-        "//bazel:is_wasm": ["//c:backend_mir"],
+        "//bazel:is_wasm": ["//c:backend_air"],
         "//bazel:backend_cranelift": ["//cranelift_backend"],
-        "//conditions:default": ["//c:backend_mir"],
+        "//conditions:default": ["//c:backend_air"],
     }),
 )
 

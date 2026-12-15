@@ -1,0 +1,15 @@
+Language: Java
+BasedOnStyle: Google
+IndentWidth: 4
+ContinuationIndentWidth: 8
+ColumnLimit: 110
+SeparateDefinitionBlocks: Always
+MaxEmptyLinesToKeep: 1
+ReflowComments: Never
+SortIncludes: Never
+AllowShortBlocksOnASingleLine: Never
+AllowShortFunctionsOnASingleLine: None
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+BreakStringLiterals: false

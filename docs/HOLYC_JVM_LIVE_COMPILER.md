@@ -40,10 +40,10 @@ from fresh source, too. It mutates an indexed word, sums a caller-owned array
 and updates a byte. Pointer arithmetic/element scaling comes from the original
 HolyC frontend. To invoke pointer-taking functions, enter the caller's
 `DataHeap` scope and pass a live allocated payload address or interior
-pointer. Each generated memory access checks its full width; null,
-out-of-allocation, and overrun addresses are rejected. The compiler does not
-reinterpret a Java number as arbitrary process memory. Scalar-only functions
-still need no heap during execution.
+pointer. Keep that storage alive for the call. This example assumes
+trusted input. The [desktop runtime](JVM_PORT.md#4-cross-the-host-boundary)
+does not apply the same checks to every memory path. Scalar-only
+functions still need no heap during execution.
 
 [RecordTools.HC](../examples/holyc-jvm/live/RecordTools.HC) declares a
 packed nine-byte `class` (an unsigned byte and an unaligned word) and a

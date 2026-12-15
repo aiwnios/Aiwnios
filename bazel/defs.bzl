@@ -164,7 +164,7 @@ AIWN_WASM_LINKOPTS = [
 
 def _wasm_hcrt_transition_impl(settings, attr):
     return {
-        "//bazel:backend": "mir",
+        "//bazel:backend": "air",
         "//bazel:wasm_hcrt": True,
     }
 
@@ -198,7 +198,7 @@ wasm_hcrt_emitter = rule(
 
 def _jvm_hcrt_transition_impl(settings, attr):
     return {
-        "//bazel:backend": "mir",
+        "//bazel:backend": "air",
         "//bazel:jvm_hcrt_probe": True,
     }
 

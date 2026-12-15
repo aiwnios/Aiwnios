@@ -9,7 +9,6 @@
 #include <string.h>
 #include <time.h>
 
-extern uint8_t *MIR_wasm_pending(size_t *len);
 extern void *CL_SymValByName(const char *name);
 extern int64_t FFI_CALL_TOS_0(void *fptr);
 extern int64_t FFI_CALL_TOS_1(void *fptr, int64_t a0);
@@ -135,23 +134,8 @@ EM_JS(int64_t, AiwnWasmGetClipboard, (char *dst, int64_t cap), {
   return BigInt(maxCopy);
 });
 
-EMSCRIPTEN_KEEPALIVE void *AiwnWasmPendingAddress(void) {
-  size_t len;
-  return MIR_wasm_pending(&len);
-}
-
-EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmPendingSize(void) {
-  size_t len;
-  (void)MIR_wasm_pending(&len);
-  return (int64_t)len;
-}
-
-EM_JS(int, AiwnWasmLateLink, (void), {
-  return Module.aiwnLateLink(Module._AiwnWasmPendingAddress(), Module._AiwnWasmPendingSize(), -1);
-});
-
 EM_JS(int, AiwnWasmAirJitEnabled, (void), {
-  return Module.aiwnAirJitStrict === true ? 2 : Module.aiwnAirJit === true ? 1 : 0;
+  return 2;
 });
 
 EM_JS(int, AiwnWasmAirLateLink, (const void *ptr, size_t len), {
@@ -278,7 +262,7 @@ uint8_t *AiwnWasmUfIndex(int64_t index) {
 }
 
 static void *resolve_generated(void *fptr) {
-  return fptr == (void *)(uintptr_t)1 ? (void *)(uintptr_t)AiwnWasmLateLink() : fptr;
+  return fptr;
 }
 
 /* Unresolved extern slots stay 0 until the definition arrives.  Native turns

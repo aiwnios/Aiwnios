@@ -31,8 +31,8 @@ public final class HeapBootstrap implements AutoCloseable {
     public HeapBootstrap(DataHeap data, long taskAddress) {
         this.data = Objects.requireNonNull(data, "data");
         String arch = System.getProperty("os.arch");
-        if (!System.getProperty("os.name").equals("Linux") ||
-            !(arch.equals("amd64") || arch.equals("x86_64"))) {
+        if (!System.getProperty("os.name").equals("Linux")
+                || !(arch.equals("amd64") || arch.equals("x86_64"))) {
             throw new UnsupportedOperationException("Heap bootstrap requires the x86-64 Linux layout");
         }
         task = data.allocation(taskAddress);
@@ -54,23 +54,29 @@ public final class HeapBootstrap implements AutoCloseable {
 
         MemorySegment descriptor;
         if (kind == 0) {
-            if (dataControl != null) throw new IllegalStateException("Data heap already initialized");
+            if (dataControl != null)
+                throw new IllegalStateException("Data heap already initialized");
             descriptor = data.control(data.registerHeap());
         } else {
-            if (codeControl != null) throw new IllegalStateException("Code descriptor already initialized");
+            if (codeControl != null)
+                throw new IllegalStateException("Code descriptor already initialized");
             descriptor = codeArena.allocate(CTRL_BYTES, Long.BYTES);
         }
         initialize(descriptor, taskAddress, kind);
-        if (kind == 0) dataControl = descriptor;
-        else codeControl = descriptor;
+        if (kind == 0)
+            dataControl = descriptor;
+        else
+            codeControl = descriptor;
         return descriptor.address();
     }
 
     /** Read-only view for this host's descriptor; lifetime belongs to its owning arena. */
     public synchronized MemorySegment descriptor(long address) {
         checkOpen();
-        if (dataControl != null && address == dataControl.address()) return dataControl.asReadOnly();
-        if (codeControl != null && address == codeControl.address()) return codeControl.asReadOnly();
+        if (dataControl != null && address == dataControl.address())
+            return dataControl.asReadOnly();
+        if (codeControl != null && address == codeControl.address())
+            return codeControl.asReadOnly();
         throw new IllegalArgumentException("Unknown heap descriptor");
     }
 
@@ -81,7 +87,8 @@ public final class HeapBootstrap implements AutoCloseable {
 
     private void checkOpen() {
         checkOwner();
-        if (!task.scope().isAlive()) throw new IllegalStateException("Aiwnios task has been released");
+        if (!task.scope().isAlive())
+            throw new IllegalStateException("Aiwnios task has been released");
     }
 
     /**
@@ -89,14 +96,17 @@ public final class HeapBootstrap implements AutoCloseable {
      * DataHeap this may be the scheduler coordinator, not the spawning worker.
      * The data host separately owns its data heap.
      */
-    @Override public synchronized void close() {
+    @Override
+    public synchronized void close() {
         if (closed || (!data.allowsSharedTasks() && Thread.currentThread() != owner))
             throw new IllegalStateException("Inactive or wrong-thread Aiwnios heap bootstrap");
         codeArena.close();
         closed = true;
     }
 
-    static MemorySegment sentinel() { return NIL.asReadOnly(); }
+    static MemorySegment sentinel() {
+        return NIL.asReadOnly();
+    }
 
     private static MemorySegment newSentinel() {
         MemorySegment sentinel = Arena.ofAuto().allocate(ValueLayout.JAVA_LONG);

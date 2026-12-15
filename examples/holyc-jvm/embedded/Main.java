@@ -7,8 +7,7 @@ class Main {
             System.out.printf("JVM PID %d ready for HolyC source%n", ProcessHandle.current().pid());
             String source = new String(System.in.readAllBytes(), StandardCharsets.UTF_8);
             var code = compiler.compile(source, args[2], "RuntimeHolyC");
-            System.out.println(code.getMethod(args[2], long.class)
-                .invoke(null, Long.parseLong(args[3])));
+            System.out.println(code.getMethod(args[2], long.class).invoke(null, Long.parseLong(args[3])));
         }
     }
 }

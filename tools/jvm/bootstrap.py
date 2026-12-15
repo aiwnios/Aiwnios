@@ -232,6 +232,18 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         if mouse:
             baseline_limit += 5
             env["AIWN_HCRT_MOUSE_RECORD"] = "1"
+        if prompt or guest_shell:
+            # The projected methods need exception metadata. Keep it out of
+            # the native boot-record oracle and the shipped HCRT storage image.
+            from .auto_hcrt import image_env
+            from .compiler import annotate_aot_exceptions
+            stmt = root/"Src/PrsStmt.HC"
+            original = stmt.read_bytes()
+            try:
+                annotate_aot_exceptions(root)
+                bootstrap(binary, root, dict(env, **image_env(root/"air-image")))
+            finally:
+                stmt.write_bytes(original)
         bootstrap(binary, root, env)
         initial = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(initial)
@@ -250,13 +262,7 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
         boot_opts = []
         if task_init:
             env["AIWN_HCRT_TASK_RECORD"] = "1"
-        # Attach the classfile sink to Cmp itself. Keep capture options out
-        # of later command compiles, or a child could reopen this scope.
-        capture_env = env.copy()
-        if prompt or guest_shell:
-            from .auto_hcrt import image_env
-            capture_env.update(image_env(root/"air-image"))
-        log = bootstrap(binary, root, capture_env)
+        log = bootstrap(binary, root, env)
         check = inventory(root/"HCRT2.BIN", baseline_limit)
         validate(check)
         if capture != check[-1][:len(capture)]:
@@ -382,6 +388,9 @@ def run(binary, jdks, managed, air, heap_source, capture_only, tables, strings, 
                 from .kernel_start import prepare
                 native_kernel = prepare(binary, root, out, module_env)
                 boot_opts.append("-Dhcrt.kmain=true")
+            elif prompt:
+                from .kernel_start import export_disk_layout
+                export_disk_layout(binary, root, out, module_env)
             if graphics:
                 from .graphics_start import prepare, reference
                 prepare(binary,root,out,module_env)

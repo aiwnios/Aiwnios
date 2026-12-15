@@ -40,9 +40,9 @@ public final class GuestStrings implements AutoCloseable {
      */
     public Source registerSource(MemorySegment segment) {
         checkActive();
-        if (!segment.isNative() || !segment.scope().isAlive() ||
-            !segment.isAccessibleBy(Thread.currentThread()) ||
-            segment.address() == 0 || segment.byteSize() == 0) {
+        if (!segment.isNative() || !segment.scope().isAlive()
+                || !segment.isAccessibleBy(Thread.currentThread()) || segment.address() == 0
+                || segment.byteSize() == 0) {
             throw new IllegalArgumentException("Expected a live, bounded native source");
         }
         long first = segment.address();
@@ -51,9 +51,9 @@ public final class GuestStrings implements AutoCloseable {
             throw new IllegalArgumentException("Native source wraps address space");
         var lower = sources.floorEntry(first);
         var higher = sources.ceilingEntry(first);
-        if ((lower != null &&
-             Long.compareUnsigned(first - lower.getKey(), lower.getValue().segment.byteSize()) < 0) ||
-            (higher != null && Long.compareUnsigned(higher.getKey(), last) <= 0))
+        if ((lower != null
+                    && Long.compareUnsigned(first - lower.getKey(), lower.getValue().segment.byteSize()) < 0)
+                || (higher != null && Long.compareUnsigned(higher.getKey(), last) <= 0))
             throw new IllegalArgumentException("Overlapping native sources");
         var source = new Source(this, segment);
         sources.put(first, source);
@@ -78,7 +78,8 @@ public final class GuestStrings implements AutoCloseable {
         }
 
         /** Revoke the class registration and its strong reference in this scope. */
-        @Override public void close() {
+        @Override
+        public void close() {
             scope.checkActive();
             scope.modules.values().remove(this);
         }
@@ -96,7 +97,8 @@ public final class GuestStrings implements AutoCloseable {
         }
 
         /** Revoke the source registration; the original owner manages its lifetime. */
-        @Override public void close() {
+        @Override
+        public void close() {
             owner.checkActive();
             owner.sources.remove(address, this);
         }
@@ -105,12 +107,14 @@ public final class GuestStrings implements AutoCloseable {
     /** HolyC StrNew carrier (JJ)J. NULL is copied as an allocated empty string. */
     public static long strNew(long source, long taskOrHeap) {
         GuestStrings scope = CURRENT.get();
-        if (scope == null) throw new IllegalStateException("No active Aiwnios guest strings");
+        if (scope == null)
+            throw new IllegalStateException("No active Aiwnios guest strings");
         scope.checkActive();
         var tail = source == 0 ? null : scope.sourceTail(source);
         long bytes = tail == null ? 1 : nulSize(tail);
         long result = DataHeap.calloc(bytes, taskOrHeap);
-        if (result == 0 || tail == null) return result;
+        if (result == 0 || tail == null)
+            return result;
         try {
             DataHeap.View.copy(tail, 0, scope.heap.allocation(result), 0, bytes);
             return result;
@@ -120,12 +124,15 @@ public final class GuestStrings implements AutoCloseable {
         }
     }
 
-    @Override public void close() {
+    @Override
+    public void close() {
         checkActive();
         sources.clear();
         modules.clear();
-        if (previous == null) CURRENT.remove();
-        else CURRENT.set(previous);
+        if (previous == null)
+            CURRENT.remove();
+        else
+            CURRENT.set(previous);
     }
 
     private void checkActive() {
@@ -134,8 +141,9 @@ public final class GuestStrings implements AutoCloseable {
     }
 
     private DataHeap.View sourceTail(long pointer) {
-        var tail = heap.viewTail(pointer);
-        if (tail != null) return tail;
+        var tail = heap.inputTail(pointer);
+        if (tail != null)
+            return tail;
         var entry = sources.floorEntry(pointer);
         if (entry != null) {
             MemorySegment segment = entry.getValue().segment;
@@ -148,14 +156,16 @@ public final class GuestStrings implements AutoCloseable {
         }
         for (Class<?> owner : modules.keySet()) {
             byte[] copy = ModuleBlobs.readCString(owner, pointer);
-            if (copy != null) return heap.view(MemorySegment.ofArray(copy));
+            if (copy != null)
+                return heap.view(MemorySegment.ofArray(copy));
         }
         throw new IllegalArgumentException("Unregistered Aiwnios string source");
     }
 
     private static long nulSize(DataHeap.View tail) {
         long end = tail.indexOfNul(0, tail.byteSize());
-        if (end >= 0) return end + 1;
+        if (end >= 0)
+            return end + 1;
         throw new IllegalArgumentException("Aiwnios string source has no NUL in its registered extent");
     }
 }

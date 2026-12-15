@@ -10,14 +10,16 @@ import java.nio.file.Path;
 
 class HeapBootstrapOracle {
     private static void same(long got, long want) {
-        if (got != want) throw new AssertionError(Long.toHexString(got) + " vs " + Long.toHexString(want));
+        if (got != want)
+            throw new AssertionError(Long.toHexString(got) + " vs " + Long.toHexString(want));
     }
 
     private static void invalid(Runnable run, Class<? extends RuntimeException> kind) {
         try {
             run.run();
         } catch (RuntimeException e) {
-            if (kind.isInstance(e)) return;
+            if (kind.isInstance(e))
+                return;
             throw e;
         }
         throw new AssertionError("Expected " + kind.getSimpleName());
@@ -33,16 +35,14 @@ class HeapBootstrapOracle {
 
     public static void main(String[] args) throws Throwable {
         // Java package code cannot name classes from the default package.
-        var generated = MethodHandles.publicLookup().findStatic(Class.forName("HeapInit"),
-            "callInit", MethodType.methodType(long.class, long.class, long.class,
-                                              long.class, long.class));
+        var generated = MethodHandles.publicLookup().findStatic(Class.forName("HeapInit"), "callInit",
+                MethodType.methodType(long.class, long.class, long.class, long.class, long.class));
         var host = MethodHandles.lookup().findVirtual(HeapBootstrap.class, "heapCtrlInit",
-            MethodType.methodType(long.class, long.class, long.class, long.class));
+                MethodType.methodType(long.class, long.class, long.class, long.class));
         var spec = Files.readAllLines(Path.of(args[0]));
         int checks = 0;
         MemorySegment dataView;
-        try (var data = new DataHeap(1 << 20);
-             var scope = data.enter(data.registerHeap())) {
+        try (var data = new DataHeap(1 << 20); var scope = data.enter(data.registerHeap())) {
             long task = DataHeap.calloc(3126, 0);
             long foreign = task + 16;
             long tiny = DataHeap.calloc(16, 0);
@@ -53,13 +53,14 @@ class HeapBootstrapOracle {
             ownedTask.fill((byte) 0x5a);
             MemorySegment codeView;
             try (var shim = new HeapBootstrap(data, task);
-                 var reg = NativeCalls.registerManaged(host.bindTo(shim), "JJJ:J")) {
+                    var reg = NativeCalls.registerManaged(host.bindTo(shim), "JJJ:J")) {
                 invalid(() -> shim.heapCtrlInit(1, task, 0), IllegalArgumentException.class);
                 invalid(() -> shim.heapCtrlInit(0, foreign, 0), IllegalArgumentException.class);
                 invalid(() -> shim.heapCtrlInit(0, task, 2), IllegalArgumentException.class);
                 long dataHandle = (long) generated.invokeExact(reg.handle(), 0L, task, 0L);
                 long codeHandle = (long) generated.invokeExact(reg.handle(), 0L, task, 1L);
-                if (dataHandle == codeHandle) throw new AssertionError("Heap aliases");
+                if (dataHandle == codeHandle)
+                    throw new AssertionError("Heap aliases");
                 invalid(() -> shim.heapCtrlInit(0, task, 0), IllegalStateException.class);
                 invalid(() -> shim.heapCtrlInit(0, task, 1), IllegalStateException.class);
                 dataView = shim.descriptor(dataHandle);
@@ -72,7 +73,8 @@ class HeapBootstrapOracle {
                 for (String line : spec) {
                     var fields = line.split(" ");
                     if (fields[0].equals("heap")) {
-                        if (h != null) same(end, h.byteSize());
+                        if (h != null)
+                            same(end, h.byteSize());
                         h = fields[1].equals("0") ? dataView : codeView;
                         same(h.byteSize(), Long.parseLong(fields[2]));
                         if (ownedTask.byteSize() < Long.parseLong(fields[3]))
@@ -99,7 +101,8 @@ class HeapBootstrapOracle {
                 for (long i = 0; i < ownedTask.byteSize(); ++i)
                     same(ownedTask.get(ValueLayout.JAVA_BYTE, i), 0x5a);
                 long value = DataHeap.calloc(8, dataHandle);
-                if (value == 0) throw new AssertionError("New data heap unusable");
+                if (value == 0)
+                    throw new AssertionError("New data heap unusable");
                 DataHeap.free(value);
                 invalid(() -> DataHeap.calloc(8, codeHandle), IllegalArgumentException.class);
                 DataHeap.free(task);
@@ -109,6 +112,7 @@ class HeapBootstrapOracle {
             same(read(dataView, 8, 4), 'H'); // Owned by DataHeap, not the bootstrap.
         }
         invalid(() -> read(dataView, 8, 4), IllegalStateException.class);
-        System.out.println(checks + " native descriptor fields matched via emitted JVM calls; lifetimes checked");
+        System.out.println(
+                checks + " native descriptor fields matched via emitted JVM calls; lifetimes checked");
     }
 }

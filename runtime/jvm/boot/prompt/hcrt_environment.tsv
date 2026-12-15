@@ -3,6 +3,7 @@ BlkDevsInitAll	host-provided	HcrtDisk: initialize virtual drives; boot import
 CAlloc	host-provided	DataHeap: task-owned guest allocation, size and release
 CheckForKBData	host-provided	GuestWindow/GuestDisplay: pixel/input boundary and terminal dimensions; boot imports
 CoreAPSethTask	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
+Exit	host-provided	GuestScheduler: exit the active JVM task without entering native task teardown
 ExitAiwnios	virtual-or-out-of-scope	Native process termination; route only to explicit guest shutdown if specified, never kill host JVM from guest
 Free	host-provided	DataHeap: task-owned guest allocation, size and release
 Fs	host-provided	TaskContext: read virtual task/CPU context; no physical TLS access
@@ -22,7 +23,7 @@ MemSetU16	host-provided	LiveDataMemory: native C runtime operation confined to b
 MemSetU32	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
 MemSetU64	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
 MsUpdate	host-provided	GuestWindow/GuestDisplay: pixel/input boundary and terminal dimensions; boot imports
-Now	host-required	GuestHostIO: wall clock transport; preserve native CDate representation
+Now	host-required	Compiled KDate bridge: stock Now and Unix2CDate; UnixNow is the host wall clock
 OutU16	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 OutU32	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 OutU8	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
@@ -30,6 +31,9 @@ PutS2	host-provided	GuestTerminal/GuestHostIO: terminal write boundary; no platf
 SetFs	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 SetGs	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 SndFreq	host-provided	GuestSpeaker: frequency/stop boundary; deck wrappers stay in HolyC
+Sleep	host-provided	GuestScheduler: park the current task for a relative delay
+SleepUntil	host-provided	GuestScheduler: park the current task until a monotonic guest deadline
+Spawn	host-provided	GuestScheduler: start a typed JVM task; keep native context creation out of projected calls
 SpawnCore	virtual-or-out-of-scope	Privileged CPU, interrupt, raw I/O or native thread controls; do not emit native hardware semantics into JVM
 StrCmp	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans
 StrCpy	host-provided	LiveDataMemory: native C runtime operation confined to borrowed guest spans

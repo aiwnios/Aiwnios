@@ -107,7 +107,7 @@ def build(work, binary, boot, jdk, bindings=None):
         helpers = (b'extern U8 *JvmLexSourceLink(U8 *,I64);\n'+stack+backup+push+metadata+ext_string+
                    (HERE/'PromptTypeState.HC').read_bytes()+square)
     methods = METHODS + (('LexSkipIfBody','PrsStreamBlk','LexExpression','LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet','LexExtStr',
-                           'PromptMakeDefine','PromptAttachDefine','PromptQueryDefine','PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptBorrowHash','SqrI64') if source_files else ())
+                           'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptBorrowHash','SqrI64') if source_files else ())
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'

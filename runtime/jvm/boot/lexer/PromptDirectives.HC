@@ -48,33 +48,3 @@ U0 PrsStreamBlk(CCmpCtrl *cc)
   Free(saved);
   Lex(cc);
 }
-
-// DefineLoad/DefineLstLoad publish in the task lifetime, not in the temporary
-// compiler heap. Only the hash links belong to each fresh prompt context.
-CHashDefineStr *PromptMakeDefine(U8 *name,U8 *data,U8 **idx,I64 cnt)
-{
-  CHashDefineStr *entry=CAlloc(sizeof(CHashDefineStr));
-  entry->type=HTT_DEFINE_STR;
-  entry->str=name;
-  entry->data=data;
-  entry->sub_idx=idx;
-  entry->cnt=cnt;
-  return entry;
-}
-
-U0 PromptAttachDefine(CCmpCtrl *cc,CHashDefineStr *entry)
-{
-  CHashDefineStr *link=CAlloc(sizeof(CHashDefineStr));
-  MemCpy(link,entry,sizeof(CHashDefineStr));
-  HashAdd(link,cc->htc.define_hash_table);
-}
-
-I64 PromptQueryDefine(CCmpCtrl *cc,U8 *name,I64 op,I64 sub)
-{
-  CHashDefineStr *entry=HashFind(name,cc->htc.define_hash_table,HTT_DEFINE_STR);
-  if (!entry) LexExcept(cc,"Undefined Define");
-  if (!op) return entry->data;
-  if (op==1) return entry->cnt;
-  if (sub>=0 && sub<entry->cnt) return entry->sub_idx[sub];
-  return NULL;
-}

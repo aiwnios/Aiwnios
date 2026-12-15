@@ -1,14 +1,8 @@
-// Private data shared by the lowering and code-generation passes.
+// Private data shared by the AIR lowering and code-generation passes.
 
-// ---------------------------------------------------------------------------
-// Constants (mirrors ir_constants.rs, generated from the same C headers)
-// ---------------------------------------------------------------------------
 #define AIWN_PINNED_R15  (-1001)
 #define AIWN_REGVAR_BASE (-2000)
 
-// host ABI is selected at COMPILE TIME, never at runtime.  MIR's x86-64
-// generator already uses _WIN32 for RCX/RDX/R8/R9 + XMM0-3 + shadow space;
-// these constants describe the same split for the backend's F64 lowering.
 #if AIWN_ARCH_WASM
 #  define AIWN_WIN64 0
 #elif defined(_WIN32) || defined(_WIN64)
@@ -29,42 +23,11 @@
 #define AIWN_IET_ASM_IMM32 13
 #define AIWN_IET_ASM_IMM64 14
 
-// every code patch is made through the RW alias of the Aiwnios code
-// heap.  Instruction-cache maintenance (where the target needs it) must name
-// the EXEC alias: OpenBSD/NetBSD map the same pages twice under W^X.
 static void aiwn_flush_code(void *rw_site, size_t len) {
   void *exec = aiwn_publish_code_ptr(rw_site);
   AIWN_CLEAR_CACHE((char *)exec, (char *)exec + len);
 }
 
-typedef enum { VK_RVALUE, VK_LVALUE, VK_REG, VK_PINNED } ValKind;
-typedef struct {
-  ValKind kind;
-  MIR_reg_t bits, addr, var, shadow;
-  int pin_idx;
-  int raw;
-  uint32_t origin;
-  MIR_reg_t chain_hi;
-  int chain_hi_raw;
-  MIR_reg_t chain_bool;
-  int64_t known_addr; // absolute call target from the symbol table, 0 if unknown
-  int vargs_n;    // for a __IC_VARGS result, the extras count (-1 else)
-  /* 1-based index of a forwarded F64-parameter frame slot, or 0.  The
-     slot is materialized on demand when its address escapes, so the incoming
-     XMM register can be consumed directly. */
-  int fparam;
-  uint8_t is_frame;
-} Val;
-
-typedef struct {
-  MIR_reg_t *v;
-  int64_t *ids;
-  int cap, n;
-} RegMap;
-
-/* DK_SHORT is a placeholder data item whose blob-ref disp32 is a short
-   reference (patched by FillInShortCalls with a *relative* displacement), not
-   a blob-internal absolute address like the other kinds. */
 typedef enum { DK_BYTES, DK_RELOC, DK_JMPTAB, DK_SHORT, DK_JIT_ENTRY } DataKind;
 typedef struct {
   DataKind kind;
@@ -73,8 +36,6 @@ typedef struct {
   CCodeMisc *misc;
 } DataItem;
 
-/* Rust-owned copy of one CAsmReloc (the flat array the HolyC assembler
-   publishes on IC_RAW_BYTES). */
 typedef struct {
   uint32_t off;
   uint8_t width, kind, flags;
@@ -82,103 +43,144 @@ typedef struct {
   char name[AIWN_ASM_RELOC_NAME_MAX];
 } AsmReloc;
 
-typedef struct {
-  MIR_context_t ctx;
-  MIR_module_t mod;
-  MIR_item_t func;
-  MIR_func_t mf;
-  /* stable enclosing-function name of an AOT statement compile, supplied
-     by CL_AotSetFunName.  Empty for non-function AOT compiles (global inits,
-     asm blocks) and for JIT compiles. */
-  const char *aot_fun_name;
-  const CLIrArray *ir;
-  int n, is_aot, strings_on_heap, line, nregs;
-  MIR_item_t bc_fail_proto;
-  DataItem *data;
-  int ndata, datacap;
-  size_t data_total;
-  /* blob-data references (see data_addr).  Each call site gets a token;
-     after generation the token maps to (item, extra) for the disp32 fixup. */
-  struct {
-    int idx;
-    int64_t extra;
-  } *blob_refs;
-  int nblob_refs, blob_ref_cap;
-  size_t statics_idx;
-  struct {
-    CCodeMisc *m;
-    char *name;
-    void *addr;
-    MIR_item_t item;
-  } *imports;
-  int nimports, importcap;
-  struct {
-    uint64_t addr;
-    char *name;
-  } *call_targets;
-  int ncall_targets, callcap;
-  struct {
-    CCodeMisc *m;
-    char *name;
-  } *shorts;
-  int nshorts, shortcap;
-  struct {
-    CCodeMisc *m;
-    MIR_label_t label;
-    int last;
-  } *labels;
-  int nlabels, labelcap;
-  /* open-addressing index over labels[] for functions with many labels.
-     Slots hold index+1 (0 means empty); built once in the label pre-scan. */
-  int *label_map, label_map_cap;
-  int *
-      sub_ids; // IC_SUB_CALL continuation ordinals, precomputed in the pre-scan
-  /* computed-jump table for no-default `switch [x]` lives in a stack
-     slot filled with MIR_LADDR values (resolved by MIR at generation). */
-  MIR_reg_t jtab_slot;
-  /* inline-asm relocations of blob-wrapped asm blocks (JIT blob-relative
-     relocs and every AOT block), applied once the blob has been placed. */
-  struct {
-    int data_idx;
-    AsmReloc r;
-  } *asm_relocs;
-  int nasm_relocs, asm_reloc_cap;
-  MIR_reg_t sub_ret;
-  MIR_reg_t argv_reg;
-  /* an F64-returning function returns the double in XMM0 (SysV) and
-     also writes the i64 bit pattern to RAX (TempleOS last-expression rule). */
-  int ret_f64;
-  MIR_reg_t frame_alloc, frame_base;
-  int frame_size, regvar_base;
-  /* F64 parameters arrive in XMM registers.  Until a slot's address
-     escapes (or varargs needs the raw argument words), keep the value in the
-     incoming register instead of spilling it to the HolyC frame.  Integer
-     parameters still use their slots: the frontend relies on the slot store's
-     declared width to truncate narrow (I8/I16/I32) arguments. */
-  struct {
-    int64_t off;
-    MIR_reg_t reg;
-    int live;
-  } *fparams;
-  int nfparams, fparamcap;
-  struct {
-    MIR_reg_t reg, shadow;
-    int idx;
-  } *pins;
-  int npins, pincap;
-  RegMap ireg, freg;
-  /* scratch buffers for IC_CALL / __IC_VARGS.  A node's values are
-     consumed before the next node, so one buffer per kind serves every node
-     in the function instead of malloc/free per call site. */
-  Val *call_vals;
-  int call_val_cap;
-  MIR_reg_t *call_regs;
-  int call_reg_cap;
-  int *call_flags; /* per-argument MIR_T_D flags for the next call */
-  int call_flag_cap;
-  MIR_op_t *ops;
-  int opcap;
-  unsigned char *base;
-  void *exec;
-  size_t code_len, total;
-} Be;
+static int is_f64(int raw) { return raw == RT_F64; }
+
+static int64_t f64_byte_offset(uint64_t bits, int *ok) {
+  double d;
+  memcpy(&d, &bits, sizeof d);
+  *ok = isfinite(d) && d == floor(d) && d >= (double)INT64_MIN &&
+        d < 9223372036854775808.0;
+  return *ok ? (int64_t)d : 0;
+}
+
+static int raw_unsigned(int raw) {
+  return raw == RT_U8i || raw == RT_U16i || raw == RT_U32i || raw == RT_U64i ||
+         raw == RT_PTR;
+}
+
+static int raw_bytes(int raw) {
+  switch (raw) {
+  case RT_U0:
+    return 0;
+  case RT_I8i:
+  case RT_U8i:
+    return 1;
+  case RT_I16i:
+  case RT_U16i:
+    return 2;
+  case RT_I32i:
+  case RT_U32i:
+    return 4;
+  default:
+    return 8;
+  }
+}
+
+static int atomic_width(int raw) {
+  switch (raw) {
+  case RT_I8i:
+  case RT_U8i:
+    return 1;
+  case RT_I16i:
+  case RT_U16i:
+    return 2;
+  case RT_I32i:
+  case RT_U32i:
+    return 4;
+  default:
+    return 8;
+  }
+}
+
+static size_t align_up(size_t v, size_t a) {
+  return (v + a - 1) & ~(a - 1);
+}
+
+static int is_relcmp(int ty) {
+  return ty == IC_LT || ty == IC_GT || ty == IC_LE || ty == IC_GE;
+}
+
+static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
+  *push = *pop = 0;
+  switch (ty) {
+  case IC_I64:
+  case IC_F64:
+  case IC_STR:
+  case IC_CHR:
+  case IC_STATIC:
+  case IC_BASE_PTR:
+  case IC_IREG:
+  case IC_FREG:
+  case IC_GLOBAL:
+  case IC_RELOC:
+  case IC_SHORT_ADDR:
+    *push = 1;
+    return;
+  case IC_NOP:
+  case __IC_SET_FRAME_SIZE:
+  case IC_SUB_PROLOG:
+  case __IC_SET_STATIC_DATA:
+  case __IC_STATICS_SIZE:
+  case IC_LABEL:
+  case IC_GOTO:
+  case IC_SUB_CALL:
+  case IC_SUB_RET:
+  case IC_LOCK:
+  case IC_RAW_BYTES:
+    return;
+  case IC_RET:
+  case IC_GOTO_IF:
+  case __IC_ARG:
+  case IC_GET_VARGS_PTR:
+  case IC_BOUNDED_SWITCH:
+  case IC_UNBOUNDED_SWITCH:
+    *pop = 1;
+    return;
+  case IC_CALL:
+  case __IC_CALL:
+    *pop = (int)(len > 0 ? len : 0) + 1;
+    *push = 1;
+    return;
+  case __IC_VARGS:
+    *pop = (int)(len > 0 ? len : 0);
+    *push = 1;
+    return;
+  case IC_STORE:
+    *pop = 2;
+    return;
+  case IC_NEG:
+  case IC_POS:
+  case IC_LNOT:
+  case IC_BNOT:
+  case IC_TO_I64:
+  case IC_TO_F64:
+  case IC_TO_BOOL:
+  case IC_TYPECAST:
+  case IC_SQRT:
+  case IC_SQR:
+  case IC_SQR_I64:
+  case IC_SQR_U64:
+  case IC_ABS:
+  case IC_SIGN_I64:
+  case IC_SIN:
+  case IC_COS:
+  case IC_TAN:
+  case IC_ATAN:
+  case IC_DEREF:
+  case IC_ADDR_OF:
+  case IC_POST_INC:
+  case IC_POST_DEC:
+  case IC_PRE_INC:
+  case IC_PRE_DEC:
+  case IC_LOAD:
+  case IC_FS:
+  case IC_GS:
+    *pop = 1;
+    *push = 1;
+    return;
+  default:
+    *pop = 2;
+    *push = 1;
+    return;
+  }
+}

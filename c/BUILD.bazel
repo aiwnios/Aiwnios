@@ -67,59 +67,15 @@ cc_library(
 )
 
 cc_library(
-    name = "mir_cc",
-    srcs = [
-        "//vendor/mir:mir-gen.cc",
-        "//vendor/mir:mir.cc",
-    ],
-    hdrs = ["//vendor/mir:mir_hdrs"],
-    copts = [
-        "-fno-exceptions",
-        "-fno-rtti",
-        "-fno-stack-protector",
-        "-Wno-unused-parameter",
-        "-Wno-narrowing",
-    ] + AIWN_GLOBAL_ARCH_COPTS,
-    includes = ["../vendor/mir"],
-    local_defines = select({
-        "//bazel:macos_aarch64": ["AIWN_MIR_APPLE_JIT=1"],
-        "//conditions:default": [],
-    }) + select({
-        "//bazel:is_wasm_hcrt": [
-            "AIWN_WASM_HCRT=1",
-            "AIWN_MIR_WASM_EMIT=1",
-            "AIWN_MIR_WASM_NATIVE_JIT=1",
-        ],
-        "//conditions:default": [],
-    }) + select({
-        "//bazel:is_jvm_hcrt_probe": ["AIWN_JVM_HCRT_PROBE=1"],
-        "//conditions:default": [],
-    }),
-    deps = [
-        ":hdrs",
-        "//vendor/abseil",
-    ],
-)
-
-cc_library(
     name = "backend_c",
     srcs = ["backend.c"],
-    hdrs = ["//vendor/mir:mir_hdrs"],
     copts = [
         "-fno-exceptions",
         "-fno-stack-protector",
         "-Wno-unused-parameter",
     ] + AIWN_GLOBAL_ARCH_COPTS,
-    includes = ["../vendor/mir"],
     local_defines = select({
-        "//bazel:macos_aarch64": ["AIWN_MIR_APPLE_JIT=1"],
-        "//conditions:default": [],
-    }) + select({
-        "//bazel:is_wasm_hcrt": [
-            "AIWN_WASM_HCRT=1",
-            "AIWN_MIR_WASM_EMIT=1",
-            "AIWN_MIR_WASM_NATIVE_JIT=1",
-        ],
+        "//bazel:is_wasm_hcrt": ["AIWN_WASM_HCRT=1"],
         "//conditions:default": [],
     }) + select({
         "//bazel:is_jvm_hcrt_probe": ["AIWN_JVM_HCRT_PROBE=1"],
@@ -128,7 +84,6 @@ cc_library(
     deps = [
         ":hdrs",
         "@air//:headers",
-        ":mir_cc",
         "//vendor/abseil",
     ] + select({
         "//bazel:is_wasm": ["@air//:air_wasm64"],
@@ -151,11 +106,10 @@ cc_library(
 )
 
 cc_library(
-    name = "backend_mir",
+    name = "backend_air",
     deps = [
         ":backend_c",
         ":backend_cxx",
-        ":mir_cc",
     ] + select({
         "//bazel:skip_mimalloc": [],
         "//conditions:default": ["//vendor/mimalloc:mimalloc_override"],

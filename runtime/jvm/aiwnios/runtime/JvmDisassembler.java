@@ -8,7 +8,8 @@ import java.util.*;
 
 /** Human-readable JVM bytecode disassembler for HolyC Uf() using the JDK 24 ClassFile API. */
 public final class JvmDisassembler {
-    private JvmDisassembler() {}
+    private JvmDisassembler() {
+    }
 
     public static String disassemble(byte[] classBytes, String methodName) {
         if (classBytes == null || classBytes.length == 0) {
@@ -16,13 +17,15 @@ public final class JvmDisassembler {
         }
         ClassModel cm = ClassFile.of().parse(classBytes);
         for (MethodModel mm : cm.methods()) {
-            if (!mm.methodName().stringValue().equals(methodName)) continue;
+            if (!mm.methodName().stringValue().equals(methodName))
+                continue;
             return formatMethod(cm.thisClass().asInternalName(), mm);
         }
         return "; jvm: method '" + methodName + "' not found in " + cm.thisClass().asInternalName() + "\n";
     }
 
-    public static String disassembleResource(ClassLoader loader, String internalClassName, String methodName) {
+    public static String disassembleResource(
+            ClassLoader loader, String internalClassName, String methodName) {
         String resource = internalClassName.replace('.', '/') + ".class";
         try (var stream = loader.getResourceAsStream(resource)) {
             if (stream == null) {
@@ -40,15 +43,20 @@ public final class JvmDisassembler {
         String desc = mm.methodType().stringValue();
         var codeOpt = mm.code();
         if (codeOpt.isEmpty()) {
-            sb.append("; jvm: ").append(owner).append('.').append(name).append(desc).append(" (no Code attribute)\n");
+            sb.append("; jvm: ").append(owner).append('.').append(name).append(desc).append(
+                    " (no Code attribute)\n");
             return sb.toString();
         }
         CodeModel code = codeOpt.get();
         sb.append("; jvm: ").append(owner).append('.').append(name).append(desc);
         if (code instanceof CodeAttribute ca) {
-            sb.append(" (max_stack=").append(ca.maxStack())
-              .append(", max_locals=").append(ca.maxLocals())
-              .append(", code=").append(ca.codeLength()).append(" bytes)");
+            sb.append(" (max_stack=")
+                    .append(ca.maxStack())
+                    .append(", max_locals=")
+                    .append(ca.maxLocals())
+                    .append(", code=")
+                    .append(ca.codeLength())
+                    .append(" bytes)");
         }
         sb.append('\n');
 
@@ -63,13 +71,16 @@ public final class JvmDisassembler {
         for (CodeElement el : code) {
             if (el instanceof LabelTarget lt) {
                 String lbl = labels.get(lt.label());
-                if (lbl != null) sb.append(lbl).append(":\n");
+                if (lbl != null)
+                    sb.append(lbl).append(":\n");
                 continue;
             }
-            if (!(el instanceof Instruction insn)) continue;
+            if (!(el instanceof Instruction insn))
+                continue;
             sb.append(String.format("  %04x: %-18s", pc, insn.opcode().name().toLowerCase(Locale.ROOT)));
             String operand = formatOperand(insn, labels);
-            if (!operand.isEmpty()) sb.append(' ').append(operand);
+            if (!operand.isEmpty())
+                sb.append(' ').append(operand);
             sb.append('\n');
             pc += insn.sizeInBytes();
         }
@@ -78,10 +89,15 @@ public final class JvmDisassembler {
             sb.append("  ; exception table:\n");
             for (var h : handlers) {
                 String catchType = h.catchType().map(c -> c.asInternalName()).orElse("any");
-                sb.append("  ;   try ").append(labelName(labels, h.tryStart()))
-                  .append("..").append(labelName(labels, h.tryEnd()))
-                  .append(" -> ").append(labelName(labels, h.handler()))
-                  .append(" (").append(catchType).append(")\n");
+                sb.append("  ;   try ")
+                        .append(labelName(labels, h.tryStart()))
+                        .append("..")
+                        .append(labelName(labels, h.tryEnd()))
+                        .append(" -> ")
+                        .append(labelName(labels, h.handler()))
+                        .append(" (")
+                        .append(catchType)
+                        .append(")\n");
             }
         }
         return sb.toString();
@@ -95,12 +111,15 @@ public final class JvmDisassembler {
         return switch (insn) {
             case BranchInstruction br -> labelName(labels, br.target());
             case InvokeInstruction inv ->
-                inv.owner().asInternalName() + "." + inv.name().stringValue() + ":" + inv.type().stringValue();
+                inv.owner().asInternalName() + "." + inv.name().stringValue() + ":"
+                        + inv.type().stringValue();
             case InvokeDynamicInstruction indy ->
-                indy.name().stringValue() + ":" + indy.type().stringValue() + " [" +
-                indy.bootstrapMethod().owner().displayName() + "." + indy.bootstrapMethod().methodName() + "]";
+                indy.name().stringValue() + ":" + indy.type().stringValue() + " ["
+                        + indy.bootstrapMethod().owner().displayName() + "."
+                        + indy.bootstrapMethod().methodName() + "]";
             case FieldInstruction fld ->
-                fld.owner().asInternalName() + "." + fld.name().stringValue() + ":" + fld.type().stringValue();
+                fld.owner().asInternalName() + "." + fld.name().stringValue() + ":"
+                        + fld.type().stringValue();
             case LoadInstruction ld -> "#" + ld.slot();
             case StoreInstruction st -> "#" + st.slot();
             case IncrementInstruction inc -> "#" + inc.slot() + ", " + inc.constant();
@@ -113,8 +132,11 @@ public final class JvmDisassembler {
             case TypeCheckInstruction tc -> tc.type().asInternalName();
             case TableSwitchInstruction ts -> {
                 StringBuilder s = new StringBuilder();
-                s.append(ts.lowValue()).append("..").append(ts.highValue())
-                 .append(" default=").append(labelName(labels, ts.defaultTarget()));
+                s.append(ts.lowValue())
+                        .append("..")
+                        .append(ts.highValue())
+                        .append(" default=")
+                        .append(labelName(labels, ts.defaultTarget()));
                 for (var c : ts.cases()) {
                     s.append(", ").append(c.caseValue()).append("->").append(labelName(labels, c.target()));
                 }
@@ -133,9 +155,12 @@ public final class JvmDisassembler {
     }
 
     private static String formatConstant(Object value) {
-        if (value instanceof String s) return "\"" + s.replace("\\", "\\\\").replace("\n", "\\n") + "\"";
-        if (value instanceof Long l) return l + "L (0x" + Long.toHexString(l) + ")";
-        if (value instanceof Integer i) return i + " (0x" + Integer.toHexString(i) + ")";
+        if (value instanceof String s)
+            return "\"" + s.replace("\\", "\\\\").replace("\n", "\\n") + "\"";
+        if (value instanceof Long l)
+            return l + "L (0x" + Long.toHexString(l) + ")";
+        if (value instanceof Integer i)
+            return i + " (0x" + Integer.toHexString(i) + ")";
         return String.valueOf(value);
     }
 }

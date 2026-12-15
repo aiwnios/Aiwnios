@@ -10,7 +10,7 @@ cd "$ROOT" || exit 1
 CC=${CC:-gcc}
 CXX=${CXX:-g++}
 BASE="-std=gnu11 -D_GNU_SOURCE=1 -I. -Ic -Ibuild/c \
-      -Ivendor/argtable3/src -Ivendor/isocline/include -Ivendor/mir \
+      -Ivendor/argtable3/src -Ivendor/isocline/include -Ivendor/air/include \
       -I/usr/include/SDL2 -Wall -Wno-unused-parameter -Wno-int-conversion \
       -Wno-pointer-sign -Wno-incompatible-pointer-types -Wno-format"
 pass=0; fail=0
@@ -31,10 +31,10 @@ for os in openbsd netbsd; do
       head -20 /tmp/bsd_emu_err | sed 's/^/    /'
     fi
   done
-  for src in c/hash.cc vendor/mir/mir.cc vendor/mir/mir-gen.cc; do
+  for src in c/hash.cc; do
     if $CXX -std=gnu++17 -fpermissive -fno-exceptions -fno-rtti \
          -D_GNU_SOURCE=1 -D__${UPPER}__=1 \
-         -I. -Ic -Ibuild/c -Ivendor/mir -Ivendor/abseil \
+         -I. -Ic -Ibuild/c -Ivendor/abseil \
          -Itests/bsd_emu/common -Itests/bsd_emu/$os \
          -include tests/bsd_emu/$os.h -fsyntax-only "$src" \
          2>/tmp/bsd_emu_err; then

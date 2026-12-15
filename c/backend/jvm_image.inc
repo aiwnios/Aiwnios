@@ -1075,9 +1075,12 @@ static int air_jvm_image_owned(AirJvmCapture *c, const int *ids) {
 #include "backend/jvm_kernel_image.inc"
 
 static void air_jvm_image_capture(AirJvmImageNode *node, const CLFuncInfo *info,
-                                  const AirFunction *f, const DataItem *data, unsigned ndata) {
+                                  const AirFunction *f, const DataItem *data, unsigned ndata,
+                                  const AirJvmExceptionRegion *regions, size_t nr) {
   air_jvm_image_capture_raw(air_jvm_image.raw + (node - air_jvm_image.nodes),
-                            node->fun, info, f, data, ndata);
+                            node->fun, info, f, data, ndata, regions, nr);
+  // Checked graph validation has no exception edges. Use projected HCRT.
+  if (nr) { node->why = "requires JVM exception table"; return; }
   AirJvmModuleCapture *m = &air_jvm_module;
   AirJvmCapture *c = &node->body;
   AirJvmRequest req = {.module_methods="image", .checked_memory=1, .image=1};

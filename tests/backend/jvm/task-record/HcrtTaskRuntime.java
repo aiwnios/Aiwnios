@@ -2,7 +2,9 @@ package aiwnios.runtime;
 
 /** Test-only external call recorder. It does not initialize a task. */
 public final class HcrtTaskRuntime {
-    private HcrtTaskRuntime() {}
+    private HcrtTaskRuntime() {
+    }
+
     public static long task;
     public static long stackSize;
     public static int calls;

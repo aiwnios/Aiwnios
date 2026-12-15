@@ -99,15 +99,15 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              wasm/*|scripts/*wasm*|vendor/mir/mir-gen-wasm.c|c/wasm_*|c/aiwn_wasm*|c/backend/wasm.inc|c/platform/*_wasm.inc|tests/workload/run_browser.py|tests/workload/run_wasm.py)
+              wasm/*|scripts/*wasm*|vendor/air/src/wasm.c|c/wasm_*|c/aiwn_wasm*|c/backend/wasm.inc|c/platform/*_wasm.inc|tests/workload/run_browser.py|tests/workload/run_wasm.py)
                 wasm=true ;;
               c/platform/mem_bsd_wx.inc|tests/bsd_emu/*)
                 bsd=true; linux=true ;;
               c/platform/*_win32.inc|scripts/ci-windows.sh|cmake/toolchains/mingw*|asm/swapctxWIN.s)
                 win64=true ;;
-              scripts/test-riscv64.sh|vendor/mir/mir-gen-riscv64.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
+              scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
                 riscv64=true ;;
-              vendor/mir/mir-gen-aarch64.c|asm/swapctxAARCH64.s|asm/miscAARCH64.s)
+              asm/swapctxAARCH64.s|asm/miscAARCH64.s)
                 arm64=true; macos=true ;;
               scripts/lint.sh)
                 lint=true ;;
@@ -126,7 +126,7 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: [gnu, clang]
-        backend: [MIR, CRANELIFT]
+        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -139,7 +139,7 @@ jobs:
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             pkgs="$pkgs clang"
           fi
-          if [ "${{ matrix.toolchain }}" = "gnu" ] && [ "${{ matrix.backend }}" = "MIR" ]; then
+          if [ "${{ matrix.toolchain }}" = "gnu" ] && [ "${{ matrix.backend }}" = "AIR" ]; then
             pkgs="$pkgs cmake"
           fi
           sudo apt-get install -y --no-install-recommends $pkgs
@@ -196,7 +196,7 @@ jobs:
           python3 -B tests/workload/run.py --boot "$boot_dir" --out "$workload_out" -- "$boot_dir/aiwnios"
 
       - name: Verify Cranelift is rejected on OpenBSD/NetBSD W^X (CMake)
-        if: matrix.toolchain == 'gnu' && matrix.backend == 'MIR'
+        if: matrix.toolchain == 'gnu' && matrix.backend == 'AIR'
         run: |
           for os in OPENBSD NETBSD; do
             if cmake -S . -B "build-check-$os" -DAIWN_OS="$os" -DAIWN_BACKEND=CRANELIFT >/dev/null 2>&1; then
@@ -226,7 +226,7 @@ jobs:
       fail-fast: false
       matrix:
         toolchain: [gnu, clang]
-        backend: [MIR, CRANELIFT]
+        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -309,7 +309,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [MIR, CRANELIFT]
+        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -399,7 +399,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [MIR, CRANELIFT]
+        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -478,7 +478,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [MIR, CRANELIFT]
+        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -546,7 +546,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [MIR, CRANELIFT]
+        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -584,7 +584,7 @@ jobs:
   openbsd-x86_64:
     needs: changes
     if: needs.changes.outputs.bsd == 'true'
-    name: OpenBSD x86_64 (clang / MIR)
+    name: OpenBSD x86_64 (clang / AIR)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -611,7 +611,7 @@ jobs:
           run: |
             set -e
             export PATH="/usr/local/bin:$PATH" CC=clang CXX=clang++ AIWN_OBSD_FAULT=1
-            bash ./scripts/test-native.sh --backend MIR --talons
+            bash ./scripts/test-native.sh --backend AIR --talons
 
       - name: Report prepared OpenBSD image cache hit
         if: ${{ !cancelled() }}
@@ -623,7 +623,7 @@ jobs:
   netbsd-x86_64:
     needs: changes
     if: needs.changes.outputs.bsd == 'true'
-    name: NetBSD x86_64 (clang / MIR)
+    name: NetBSD x86_64 (clang / AIR)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -664,7 +664,7 @@ jobs:
           run: |
             set -e
             export PATH="/usr/pkg/bin:/usr/pkg/sbin:$PATH" CC=clang CXX=clang++
-            bash ./scripts/test-native.sh --backend MIR --talons
+            bash ./scripts/test-native.sh --backend AIR --talons
 
       - name: Report prepared NetBSD image cache hit
         if: ${{ !cancelled() }}
@@ -676,7 +676,7 @@ jobs:
   wasm64:
     needs: changes
     if: needs.changes.outputs.wasm == 'true'
-    name: WebAssembly wasm64 (MIR, Release via Bazel)
+    name: WebAssembly wasm64 (AIR, Release via Bazel)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -733,7 +733,7 @@ jobs:
             ~/.cache/bazel-aiwnios-disk
           key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
 
-      - name: Run full headless Node.js WASM test suite (MIR)
+      - name: Run full headless Node.js WASM test suite (AIR)
         run: |
           bazel test --config=wasm --test_env=PATH //tests:wasm_boot_test
           AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh
@@ -764,7 +764,7 @@ jobs:
         if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
         uses: actions/upload-artifact@v4
         with:
-          name: aiwnios-wasm-mir
+          name: aiwnios-wasm-air
           path: wasm-pages-site
 
       - name: Upload GitHub Pages artifact

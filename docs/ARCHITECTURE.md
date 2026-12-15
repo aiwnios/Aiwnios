@@ -1,48 +1,68 @@
-# Aiwnios Architecture Overview
+# How Aiwnios runs HolyC
 
-## Compiler Pipeline
+Aiwnios compiles its runtime and its applications from HolyC. The
+difference is **when** it compiles them. The build prepares a runtime
+image. At the prompt, the running system compiles new definitions and
+statements against that image.
 
-Aiwnios compiles HolyC from both the stage-0 C frontend and the self-hosted
-HolyC compiler through a unified flat IR (`c/cir.h` / `CLFlatNode`) into either
-MIR (default) or Cranelift (`-DAIWN_BACKEND=CRANELIFT`):
+## Where the compilers meet
 
+```mermaid
+flowchart TD
+    C["C seed parser"] --> IR["Typed HolyC IR: CIR"]
+    H["HolyC compiler"] --> IR
+    IR --> A["CIR to AIR"]
+    IR --> CL["Cranelift bridge"]
+    A --> N["Native machine code"]
+    CL --> N
+    A --> W["Wasm64 module"]
+    A --> J["JVM classes for the boot image"]
+    P["Live HolyC in the JAR"] --> L["CIR to Java AIR records"]
+    L --> B["JVM classes in memory"]
 ```
-HolyC Source (.HC)
-  └─► Parser & Flat CIR (c/parser.c, c/optpass.c, Src/AIWNIOS_CodeGen.HC)
-        └─► OptPassFinal() -> CL_Compile()
-              ├─► MIR (c/backend.c, vendor/mir/: C++17 + Abseil aegraph)
-              │     ├─► Native x86_64 / AArch64 / RISC-V (mir-gen-*.c)
-              │     └─► WebAssembly wasm64 (mir-gen-wasm.c)
-              └─► Cranelift (c/cl_bridge.c, cranelift_backend/)
-                    └─► Native x86_64 / AArch64 / RISC-V
-```
 
-- AOT Bootstrap (`-b` / `-db`): Compiles `Src/` into `HCRT2.BIN` + `HCRT2.DBG.Z`.
-  - When built with `-DAIWN_WASM_HCRT=ON`, the native compiler emits a single bundled WebAssembly module (`HCRT2.BIN`, magic `WASM`) containing all ~8,482 kernel functions starting at table base `0x100000`.
-- JIT Compilation: At runtime (both native and WASM), HolyC code is compiled on demand via MIR or Cranelift. There is no CPU emulator or bytecode interpreter on any target.
+The initial [C parser](../c/parser.c) gets the compiler running. The
+[HolyC code generator](../Src/AIWNIOS_CodeGen.HC) can then hand its
+own typed nodes to C through [one call](../c/direct_handoff.c). Both
+use the same [CIR layout](../c/cir.h). The frontend knows a class's
+field offsets, the size of a pointed-to element and which declaration a
+name refers to. A backend need not parse HolyC to recover them.
 
-### MIR Backend Layout
+For example, if `p` points to an `I64`, `p[i]` reads eight bytes at
+`p + 8*i`. CIR retains the information needed to scale the index. The
+[AIR lowering](../c/backend/block_lower.inc) expresses the calculation
+and load as typed operations in a basic block. The target chooses how
+to encode the address and the read. The [live JVM lowering](../runtime/jvm/boot/loop/CirLoopLowering.java)
+does the corresponding work inside the JAR.
 
-`c/backend.c` owns `CL_Compile` and includes the private implementation
-under `c/backend/` as one translation unit. This keeps state and helper symbols
-private and preserves the compiler's ability to inline hot builders without LTO.
+## What each target loads
 
-| Files | Responsibility |
-|---|---|
-| `options.inc`, `state.inc`, `context.inc` | Compiler options, private types, error handling, and per-thread MIR context |
-| `mir_builder.inc`, `values.inc` | Instruction construction, scratch space, value representation, registers and arithmetic |
-| `data.inc`, `calls.inc`, `wasm.inc` | Inline assembly and data relocation, ABI and call metadata, WASM bundles and backedge polling |
-| `compile.inc`, `lower.inc`, `codegen.inc` | Compile lifecycle and frame preparation, RPN lowering, then generation and publication |
+[The compiler bridge](../c/cl_bridge/runtime.inc) calls `CL_Compile`.
+With the default AIR build, [the dispatcher](../c/backend/compile.inc)
+takes a view of CIR in execution order and selects an output path.
+The [AIR submodule](../vendor/air) implements the target encoders.
+Cranelift is an alternative consumer of CIR, not a pass after AIR.
 
-### Platform Runtime Isolation
+| Target | Prepared ahead of time | On a new definition |
+| --- | --- | --- |
+| Native | The seed compiles [STAGE1.HC](../Src/STAGE1.HC) and its includes to a target-specific `HCRT2.BIN`. | AIR or [Cranelift](../cranelift_backend/src/lib.rs) emits machine code. The runtime publishes a callable entry. |
+| WebAssembly | A native build emits a Wasm64 `HCRT2.BIN`. The site also contains the Emscripten runtime and compressed assets. | AIR emits a module. [JavaScript glue](../wasm/runtime_glue.js) instantiates code and connects function table entries. |
+| JVM | The native compiler emits JVM classes alongside its normal build. The packager combines these with the compiler and Java host in a JAR. | The resident compiler emits a class from AIR records and links the new method into the session. |
 
-Platform-specific concurrency, memory, and debugger backends are isolated under `c/platform/`:
-- `c/platform/multic_wasm.inc`, `multic_posix.inc`, `multic_win32.inc`
-- `c/platform/mem_wasm.inc`, `mem_bsd_wx.inc`, `mem_win32.inc`, `mem_posix.inc`
-- `c/platform/dbg_wasm.inc`, `dbg_posix.inc`, `dbg_win32.inc`
+A boot image contains code and data prepared for its target. A native
+`HCRT2.BIN` cannot stand in for the Wasm bundle, and the JAR does not
+execute the native binary. The same HolyC source can use different
+calling conventions on each target.
 
-## WebAssembly Architecture (NATIVE wasm64)
+## Where to make a change
 
-The full NATIVE wasm64 runtime design (on-demand runtime JIT via `WebAssembly.Module` + `table64`, worker late-linking from the shared `aiwn_jit_reg` linear-memory registry, passive data rewriting for worker AOT instantiation, JSPI cooperative task stacks and per-task frame-top isolation, `exnref` `try_table`/`catch_ref` exception unwinding, timer-driven hot-loop break polling, host signature recovery via `aiwnWasmReader`, and slim 1.7 MB packaging) has its own dedicated document:
-
-See **[WASM_ARCHITECTURE.md](WASM_ARCHITECTURE.md)**.
+- **An expression means the wrong thing everywhere:** compare
+  [parser and type handling](../c/optpass.c) with the HolyC frontend.
+  For node layout and the direct handoff, see the [developer manual](../DEVMAN.md).
+- **Only one output differs:** compare the CIR operation with its
+  [lowering](../c/backend/) and the target's ABI. On the JVM, distinguish
+  [image generation from live compilation](JVM_PORT.md) first.
+- **The calculation is right but input, scheduling or files differ:**
+  follow the operation into the [native platform layer](../c/platform/),
+  [Wasm host](WASM_ARCHITECTURE.md) or [Java runtime](../runtime/jvm/aiwnios/runtime/).
+  Compare the same program in the [test harnesses](BUILD_AND_TEST.md).

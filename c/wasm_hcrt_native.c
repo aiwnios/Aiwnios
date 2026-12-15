@@ -68,10 +68,6 @@ uint8_t *AiwnWasmUfIndex(int64_t index) {
 }
 
 void AiwnWasmPause(void) { __atomic_thread_fence(__ATOMIC_SEQ_CST); }
-int AiwnWasmLateLink(void) {
-  fprintf(stderr, "AIWN FATAL: AiwnWasmLateLink called in native HCRT emitter\n");
-  abort();
-}
 
 /* HolyC-visible names used by the bootstrap compiler text.  AOT bodies never
  * execute in this process, so these only need to keep the self-hosted

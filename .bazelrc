@@ -24,11 +24,11 @@ build --host_copt=-fno-exceptions
 build --host_cxxopt=-fno-rtti
 
 # ---- Backends ----
-build:mir --//bazel:backend=mir
+build:air --//bazel:backend=air
 build:cranelift --//bazel:backend=cranelift
 
 # Use AIR with the build-time passes for native //:hcrt only.
-build:air-bootstrap --config=mir
+build:air-bootstrap --config=air
 build:air-bootstrap --//bazel:air_bootstrap=true
 
 # ---- Build Modes ----
@@ -67,16 +67,16 @@ build:clang --repo_env=CC=clang
 build:clang --repo_env=CXX=clang++
 
 # ---- WASM64 (Emscripten 7.0.1 pinned via emsdk) ----
-build:wasm_hcrt --//bazel:backend=mir
+build:wasm_hcrt --//bazel:backend=air
 build:wasm_hcrt --//bazel:wasm_hcrt=true
 
 # Fast WASM64 development profile (no LTO, fast incremental links).
-build:wasm-dev --//bazel:backend=mir
+build:wasm-dev --//bazel:backend=air
 build:wasm-dev --compilation_mode=opt
 build:wasm-dev --copt=-O2
 
 # Release WASM64 profile (full LTO, used by CI/CD and GitHub Pages).
-build:wasm-release --//bazel:backend=mir
+build:wasm-release --//bazel:backend=air
 build:wasm-release --compilation_mode=opt
 build:wasm-release --copt=-O3
 build:wasm-release --copt=-flto=full

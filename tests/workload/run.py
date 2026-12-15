@@ -445,6 +445,20 @@ def desktop(proc, name, keys, folder, seconds, completion=False, popups=False, t
             send("Escape")
             time.sleep(.6)
             result["guide"] = "AiwniosHelp/Main.DD"
+    if name == "shell":
+        # Enter the device bindings through live HolyC, not from the GUI event bridge.
+        send(":I64 ProbeDevices(){MsUpdate(64,72,137,0,0);CheckForKBData;SndFreq(0);return ms.presnap.z;}")
+        send(":ProbeDevices;")
+        await_shell(proc, seconds, "=137", stock=stock)
+        result["device_probe"] = 137
+        send(':#include "T:/VfsProbe.HC";')
+        send(":ProbeVfs;")
+        await_shell(proc, seconds, "=139", stock=stock)
+        result["vfs_probe"] = 139
+        send(':#include "T:/JvmSound.HC";')
+        send(":ProbeSound;")
+        await_shell(proc, seconds, "=143", stock=stock)
+        result["sound_probe"] = 143
     send(":95-10;")
     save_ppm(folder/"boot.ppm", await_shell(proc, seconds, "=85", stock=stock))
     if name != "shell":
@@ -496,6 +510,15 @@ def run(args, folder, name):
             (drive / path.parent).mkdir(parents=True)
             shutil.copyfile(args.assets / path, drive / path)
         if args.jar:
+            if name == "shell":
+                shutil.copyfile(HERE/"JvmSound.HC", drive/"JvmSound.HC")
+                (drive/"VfsProbe.TXT").write_bytes(b"JVM")
+                (drive/"VfsProbe.HC").write_text(
+                    'I64 ProbeVfs(){I64 n;U8 *p=FileRead("T:/VfsProbe.TXT",&n);'
+                    'I64 ok=p && n==3 && *p==74;Free(p);'
+                    'CDirEntry *d=FilesFind("T:/VfsProbe*.TXT");'
+                    'ok=ok && d && !d->next && FileFind("T:/VfsProbe.TXT");DirTreeDel(d);return 139*ok;}\n'
+                )
             options = os.getenv("JAVA_TOOL_OPTIONS", "") + " -Dhcrt.graphicsShellVerify=true"
             command = [ROOT/"tools/jvm/bazel_jvm.sh", "run", args.jar]
             run_guest = guest_process(command, drive, log, "x11", XDG_STATE_HOME=temp,

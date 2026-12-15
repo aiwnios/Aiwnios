@@ -9,8 +9,8 @@ public final class HcrtLiveCompiler {
         try (var compiler = new HolyCCompiler(Path.of(lib), Path.of(boot))) {
             String source = "I64 LiveChild(I64 n) { I64 self=Fs(); return self^n^" + nonce + "; }";
             Class<?> type = compiler.compile(source, "LiveChild", "LiveChild", true);
-            return MethodHandles.publicLookup().findStatic(type, "LiveChild",
-                    MethodType.methodType(long.class, long.class));
+            return MethodHandles.publicLookup().findStatic(
+                    type, "LiveChild", MethodType.methodType(long.class, long.class));
         }
     }
 }

@@ -1,4 +1,4 @@
-# HolyC exceptions in live JVM modules
+# HolyC exceptions on JVM
 
 The real HolyC `PrsTryBlk` and `PrsStmt` still parse the source. Their
 JVM profile replaces the native setjmp/longjmp setup with protected CIR
@@ -23,7 +23,16 @@ fresh source after readiness and runs without a native compiler. The
 additional Java oracle verifies the uncaught code, non-guest exceptions
 and independent task state.
 
-This is the live compiler's JVM profile, not whole-HCRT exception
-coverage. It does not generate native caller-pointer backtraces or the
-native `PutExcept` formatting. The existing offline HCRT class emitter
-and post-KMain command recovery use their separate paths.
+## Offline HCRT image
+
+The offline capture annotates the real `PrsTryBlk` when it builds the
+bootstrap compiler. AIR's JVM lowering uses the protected, return and
+handler block boundaries carried in CIR instead of the native
+`SysTry` / `AIWNIOS_SetJmp` / `SysUntry` calls. It resolves those
+boundaries after branch compaction; inner guest handlers precede outer
+handlers and both precede private-frame cleanup.
+
+The supported contract is HolyC's structured `try/catch` and `throw`.
+Code which calls native `AIWNIOS_SetJmp` or `AIWNIOS_LongJmp` directly
+cannot save or resume a JVM frame as a raw address. The JVM does not
+generate native caller-pointer backtraces.

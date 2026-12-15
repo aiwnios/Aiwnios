@@ -28,12 +28,12 @@ WebAssembly 1.0 was designed for single-threaded, 32-bit, non-suspending, non-JI
 
 ## 2. Two-Stage Build and Slim Runtime Packaging
 
-The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoids embedding a giant filesystem or precompiled games into the main Wasm binary. MIR (`vendor/mir/mir-gen-wasm.c`) compiles both the AOT kernel bundle and the in-browser JIT against the same runtime contract:
+The WASM build (`./scripts/build-wasm.sh` -> `wasm/build.sh`) deliberately avoids embedding a giant filesystem or precompiled games into the main Wasm binary. [AIR](../vendor/air) compiles both the AOT kernel bundle and the in-browser JIT against the same runtime contract:
 
 ```
   Stage 1 (Native Host Compiler, -DAIWN_WASM_HCRT=ON)
   ┌─────────────────────────────────────────────────────────────────────┐
-  │   Src/*.HC  ──►  Stage-0 C Parser + Flat IR  ──►  MIR (mir-gen-wasm)│
+  │   Src/*.HC  ──►  Stage-0 C Parser + Flat IR  ──►  AIR (src/wasm.c)  │
   │                                                      │              │
   │                   One consolidated wasm64 module ◄───┘              │
   │                   (~8,482 kernel fns, base 0x100000)                │
@@ -72,7 +72,7 @@ WebAssembly forbids executing data from linear memory. You cannot `mmap` an exec
   Self-hosted HolyC Compiler (Src/AIWNIOS_CodeGen.HC)
        │  __HC_DirectHandoff(&meta)  (single FFI crossing, zero-copy IR)
        ▼
-  MIR (vendor/mir/mir-gen-wasm.c)
+  AIR (vendor/air/src/wasm.c)
        │  Emits a complete, valid .wasm binary module into linear memory
        ▼
   Module.aiwnLateLink(ptr, len, wantIndex)  [wasm/runtime_glue.js]
@@ -131,7 +131,7 @@ On native x86_64/AArch64/RISC-V, compiling and calling a 3-instruction assignmen
 
 Aiwnios avoids this with two workarounds:
 
-1. **AOT kernel bundling**: At bootstrap time (`CL_AotBundleBegin` / `MIR_wasm_bundle_begin`), all ~8,482 kernel functions are coalesced into one single `.wasm` module (`HCRT2.BIN`) instead of 8,482 separate instantiations (the first iteration before this made HCRT2.BIN nearly entirely filled with module headers and not actual code).
+1. **AOT kernel bundling**: At bootstrap time (`CL_AotBundleBegin` / `AiwnWasmAotBundleBegin`), all ~8,482 kernel functions are coalesced into one single `.wasm` module (`HCRT2.BIN`) instead of 8,482 separate instantiations (the first iteration before this made HCRT2.BIN nearly entirely filled with module headers and not actual code).
 2. **Runtime statement batching (`AiwnBatchSimple` in `Src/CMain.HC`)**: During JIT execution (if you're going to read the source (I know you won't): it's checked with `!CCF_AOT_COMPILE && !aot_depth`), `LexStmt2Bin()` does not tear down the IR and emits a Wasm module after every simple statement. Instead, it keeps appending consecutive plain statements into one shared IR segment and returns `INVALID_PTR` ("nothing to run yet") until a flush boundary is hit:
 
 ```
@@ -141,7 +141,7 @@ Aiwnios avoids this with two workarounds:
   │  stmt 2:  x[1] = 34;   ──► AiwnBatchSimple() == TRUE  (cnt = 2)     │
   │  ...                                                                │
   │  stmt 512: x[511] = 9; ──► cnt == 512  ──► FLUSH!                   │
-  │                                            1 IR -> 1 MIR fn         │
+  │                                            1 IR -> 1 AIR fn         │
   │                                            -> 1 WebAssembly.Module  │
   │                                            -> execute all 512 once! │
   └─────────────────────────────────────────────────────────────────────┘
@@ -241,7 +241,7 @@ A classic naive fix is inserting a countdown counter into every loop backedge (d
   └────────────────────┬─────────────────────┘                    │
                        └──────────────────┬───────────────────────┘
                                           ▼
-  Every backward branch (MIR_JMPI / loop backedge) in JITted HolyC:
+  Every backward branch (loop backedge) in JITted HolyC:
   ┌──────────────────────────────────────────────────────────────────────┐
   │  tmp = *(uint8_t *)aiwn_wasm_poll_flag   ;; 1 byte load (L1 cached!) │
   │  if (tmp == 0) goto $done                ;; 99.9999% predicted taken │
@@ -284,7 +284,7 @@ Even inside a browser sandbox, TempleOS's self-inspection tools still work:
 
 ## 10. Further Reading
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) for the shared frontends, unified flat IR, and native MIR/Cranelift backends.
+- [ARCHITECTURE.md](ARCHITECTURE.md) for the shared frontends, unified flat IR, and native AIR/Cranelift backends.
 - [WASM_PERFORMANCE.md](WASM_PERFORMANCE.md), [WASM_JIT_PERFORMANCE.md](WASM_JIT_PERFORMANCE.md), and [WASM_SIMD_PERFORMANCE.md](WASM_SIMD_PERFORMANCE.md) for measured boot, JIT, and SIMD numbers.
 - [BUILD_AND_TEST.md](BUILD_AND_TEST.md) for `./scripts/build-wasm.sh`, `./scripts/test-wasm.sh`, and `./scripts/serve-wasm.sh`.
 - Andy Wingo, [Just-in-time code generation within WebAssembly](https://wingolog.org/archives/2022/08/18/just-in-time-code-generation-within-webassembly) (2022).

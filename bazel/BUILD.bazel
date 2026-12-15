@@ -8,9 +8,9 @@ package(default_visibility = ["//visibility:public"])
 
 string_flag(
     name = "backend",
-    build_setting_default = "mir",
+    build_setting_default = "air",
     values = [
-        "mir",
+        "air",
         "cranelift",
     ],
 )
@@ -24,7 +24,7 @@ config_setting(
     name = "air_bootstrap_enabled",
     flag_values = {
         ":air_bootstrap": "true",
-        ":backend": "mir",
+        ":backend": "air",
     },
 )
 
@@ -61,8 +61,8 @@ string_flag(
 # ---- Backend config_settings ----
 
 config_setting(
-    name = "backend_mir",
-    flag_values = {":backend": "mir"},
+    name = "backend_air",
+    flag_values = {":backend": "air"},
 )
 
 config_setting(

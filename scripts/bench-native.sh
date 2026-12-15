@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Benchmark native MIR bootstrap (`-db`) with perf stat (or wall-clock fallback).
+# Benchmark native AIR bootstrap (`-db`) with perf stat (or wall-clock fallback).
 #
 # Usage:
 #   scripts/bench-native.sh [--bazel|--cmake] [REPEATS]

@@ -13,8 +13,7 @@ _JVM_BUILD_INPUTS = [
     "//:doc_files",
     "//:god_files",
     "//tools:jvm_build_srcs",
-    "@air//:jvm_static_data_src",
-    "@air//:jvm_foreign_calls_src",
+    "@air//:jvm_guest_runtime_src",
 ]
 
 # Build the standalone, self-contained AiwniosGraphics.jar (JDK 24+ auto-detected).

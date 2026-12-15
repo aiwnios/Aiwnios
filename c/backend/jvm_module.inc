@@ -12,6 +12,8 @@ typedef struct {
   size_t ncalls, nglobals, naddresses, nblobs;
   unsigned *managed_calls;
   size_t nmanaged_calls;
+  AirJvmExceptionRegion *exceptions;
+  size_t nexceptions;
 } AirJvmCapture;
 
 typedef struct {
@@ -164,6 +166,7 @@ static const char *air_jvm_read_imports(AirJvmModuleCapture *m, const char *csv,
 }
 
 static void air_jvm_drop_body(AirJvmCapture *c) {
+  free(c->exceptions);
   free(c->managed_calls);
   free(c->f.v); free(c->f.block); free(c->f.vars);
   free(c->f.switches); free(c->f.switch_cases);

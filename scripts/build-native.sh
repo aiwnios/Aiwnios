@@ -2,18 +2,18 @@
 # Build the native Aiwnios binary using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/build-native.sh [--bazel|--cmake] [--backend MIR|CRANELIFT] [--bootstrap] [--build-dir DIR]
+#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR|CRANELIFT] [--bootstrap] [--build-dir DIR]
 #
 # Options:
 #   --bazel           Use Bazel (default, pinned in .bazelversion).
 #   --cmake           Use CMake out-of-tree in build-native/.
-#   --backend NAME    Code generator backend: MIR (default) or CRANELIFT.
+#   --backend NAME    Code generator backend: AIR (default) or CRANELIFT.
 #   --bootstrap       Also bootstrap HCRT2.BIN and HCRT2.DBG.Z into <build-dir>.
 #   --build-dir DIR   Override the output/build directory (default: build-native).
 #
 # Environment:
 #   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
-#   AIWN_BACKEND      Default backend when --backend is not passed (default: MIR).
+#   AIWN_BACKEND      Default backend when --backend is not passed (default: AIR).
 #   AIWN_BUILD_JOBS   Parallel build jobs (CMake; default: nproc).
 #   AIWN_BUILD_TYPE   CMake build type (default: Release).
 #   AIWN_CMAKE_ARGS   Extra arguments forwarded to cmake configure.
@@ -28,7 +28,7 @@ source "$ROOT/scripts/_bazel_common.sh"
 BUILD_HOST="$(uname -s)"
 case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
 BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
-BACKEND=${AIWN_BACKEND:-MIR}
+BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
 DO_BOOTSTRAP=0
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
@@ -38,7 +38,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs don't have bazeilisk" >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
     --cmake) BUILD_SYSTEM=cmake; shift ;;
-    --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
+    --backend) BACKEND="${2:?--backend requires AIR or CRANELIFT}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
@@ -54,12 +54,12 @@ done
 
 BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
-if [[ "$BACKEND" != "MIR" && "$BACKEND" != "CRANELIFT" ]]; then
-  echo "Invalid backend: $BACKEND (expected MIR or CRANELIFT)" >&2
+if [[ "$BACKEND" != "AIR" && "$BACKEND" != "CRANELIFT" ]]; then
+  echo "Invalid backend: $BACKEND (expected AIR or CRANELIFT)" >&2
   exit 1
 fi
 if [[ -z "$BUILD_DIR" ]]; then
-  if [[ "$BACKEND" == "MIR" ]]; then
+  if [[ "$BACKEND" == "AIR" ]]; then
     BUILD_DIR="$ROOT/build-native"
   else
     BUILD_DIR="$ROOT/build-native-cranelift"

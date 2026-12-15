@@ -95,7 +95,8 @@ static void air_jvm_drop_raw_id(int id) {
 
 static void air_jvm_image_capture_raw(AirJvmRawNode *raw, const HcCHashFun *fun,
                                       const CLFuncInfo *info, const AirFunction *f,
-                                      const DataItem *data, unsigned ndata) {
+                                      const DataItem *data, unsigned ndata,
+                                      const AirJvmExceptionRegion *regions, size_t nr) {
   AirJvmModuleCapture *m = &air_jvm_module;
   const char *saved_why = NULL;
   air_jvm_drop_raw(raw);
@@ -134,6 +135,16 @@ static void air_jvm_image_capture_raw(AirJvmRawNode *raw, const HcCHashFun *fun,
   AirJvmCapture *c = &raw->body;
   if (!air_jvm_clone_function(&c->f, f)) { raw->drop_why = "clone_fail"; return; }
   c->f.is_vararg = 0;
+  if (nr) {
+    c->exceptions = malloc(nr * sizeof *regions);
+    if (!c->exceptions) {
+      air_jvm_drop_body(c);
+      raw->drop_why = "cannot allocate JVM exception table";
+      return;
+    }
+    memcpy(c->exceptions, regions, nr * sizeof *regions);
+    c->nexceptions = nr;
+  }
 
   typedef struct {
     const HcCHashFun *call_fun;
@@ -368,7 +379,12 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
       char cls[64], desc[80];
       uint64_t j_mask = 0;
       int direct_ok = 0;
-      if (dname[0] == '$') {
+      if (!strcmp(dname, "throw") && site->nargs == 2) {
+        strcpy(cls, "aiwnios/runtime/GuestExceptions");
+        dname = "raise";
+        strcpy(desc, "(JJ)J");
+        direct_ok = 1;
+      } else if (dname[0] == '$') {
         snprintf(cls, sizeof cls, "aiwnios/runtime/BoundedLinks");
         dname = dname + 1;
         if (!strcmp(dname, "beginArgv")) { strcpy(desc, "(J)J"); j_mask = 0; }
@@ -377,7 +393,8 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
         else if (!strcmp(dname, "freeFrame")) { strcpy(desc, "(J)V"); j_mask = 0; }
         else { strcpy(desc, "(JJ)V"); j_mask = 2; }
         direct_ok = 1;
-      } else if (tid >= 0 && img->raw[tid].batch >= 0 && dest && air_jvm_kernel_descriptor(dest, desc, sizeof desc)) {
+      } else if (strcmp(dname, "ExpandBuf") && tid >= 0 && img->raw[tid].batch >= 0 && dest &&
+                 air_jvm_kernel_descriptor(dest, desc, sizeof desc)) {
         unsigned target_argc = dest->arg_cnt + 2 * !!(dest->base.flags & HC_F_DOT_DOT_DOT);
         int target_void = air_jvm_holyc_raw(dest->return_class) == RT_U0;
         int target_f64 = air_jvm_holyc_raw(dest->return_class) == RT_F64;
@@ -494,6 +511,7 @@ static int air_jvm_kernel_compile_batch(const char *owner, int batch_id,
         .nblobs = c->nblobs,
         .managed_calls = c->managed_calls,
         .nmanaged_calls = c->nmanaged_calls,
+        .exceptions = c->exceptions, .nexceptions = c->nexceptions,
         .returns_void = air_jvm_holyc_raw(c->symbol->return_class) == RT_U0};
   }
 
@@ -685,7 +703,7 @@ static void air_jvm_image_emit_kernel(void) {
     if (air_jvm_kernel_compile_batch("HcrtKernelProbe", -2, &id, 1, &probe, &diag)) {
       eligible[kept++] = id;
     } else if (diag.message && !strcmp(diag.message, "unsupported JVM frame address use or escape") &&
-               air_jvm_lower_heap_frame(&img->raw[id])) {
+               !img->raw[id].body.nexceptions && air_jvm_lower_heap_frame(&img->raw[id])) {
       free(probe.bytes);
       probe = (AirMachineCode){0};
       diag = (AirCompileError){0};

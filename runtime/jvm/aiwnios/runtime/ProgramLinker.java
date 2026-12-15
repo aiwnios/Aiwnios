@@ -25,11 +25,13 @@ public final class ProgramLinker implements AutoCloseable {
     public enum Collisions { REJECT, SHADOW }
 
     public sealed interface Requirement permits CallType, DataType {}
+
     public record CallType(String signature) implements Requirement {
         public CallType {
             parse(signature);
         }
     }
+
     public record DataType(long minimumBytes, boolean writable) implements Requirement {
         public DataType {
             if (minimumBytes < 1)
@@ -38,6 +40,7 @@ public final class ProgramLinker implements AutoCloseable {
     }
 
     public sealed interface Export permits Code, Data {}
+
     public record Code(MethodHandle target, CallType type) implements Export {
         public Code {
             Objects.requireNonNull(type, "type");
@@ -45,6 +48,7 @@ public final class ProgramLinker implements AutoCloseable {
                 throw new IllegalArgumentException(
                         "Method handle does not match the declared AIR call signature");
         }
+
         public Code(MethodHandle target, String signature) {
             this(target, new CallType(signature));
         }
@@ -57,17 +61,20 @@ public final class ProgramLinker implements AutoCloseable {
                     signature);
         }
     }
+
     public record Data(MemorySegment segment) implements Export {
         public Data {
             verifyData(segment);
         }
     }
+
     public record Import(String name, Requirement type, boolean deferred) {
         public Import {
             verifyName(name);
             Objects.requireNonNull(type, "type");
         }
     }
+
     public record Definition(String name, Map<String, Export> exports, Map<String, Import> imports) {
         public Definition {
             verifyName(name);
@@ -97,6 +104,7 @@ public final class ProgramLinker implements AutoCloseable {
             registration = target == null ? null : target.register();
         }
     }
+
     private static final class Slot {
         final Import request;
         Entry bound;
@@ -289,6 +297,7 @@ public final class ProgramLinker implements AutoCloseable {
         Entry entry = find(name, Objects.requireNonNull(type, "type"));
         return entry == null ? OptionalLong.empty() : OptionalLong.of(entry.registration.handle());
     }
+
     public synchronized Optional<MemorySegment> lookupData(String name, DataType type) {
         requireOpen();
         verifyName(name);
@@ -342,6 +351,7 @@ public final class ProgramLinker implements AutoCloseable {
         if (publication.retired)
             throw new IllegalStateException("Module is retired: " + publication.name);
     }
+
     private Slot slot(Publication publication, String alias) {
         live(publication);
         Slot slot = publication.imports.get(alias);
@@ -349,6 +359,7 @@ public final class ProgramLinker implements AutoCloseable {
             throw new IllegalArgumentException("Import alias not declared: " + alias);
         return slot;
     }
+
     private Entry find(String name, Requirement type) {
         List<Entry> candidates = names.get(name);
         if (candidates != null)
@@ -357,6 +368,7 @@ public final class ProgramLinker implements AutoCloseable {
                     return candidates.get(i);
         return null;
     }
+
     private static boolean matches(Export export, Requirement want) {
         if (export instanceof Code code)
             return code.type().equals(want);
@@ -366,6 +378,7 @@ public final class ProgramLinker implements AutoCloseable {
         return data.scope().isAlive() && data.byteSize() >= type.minimumBytes()
                 && (!type.writable() || !data.isReadOnly());
     }
+
     private static Optional<MemorySegment> data(Entry entry, DataType type) {
         if (entry == null)
             return Optional.empty();
@@ -404,11 +417,13 @@ public final class ProgramLinker implements AutoCloseable {
         if (entry.registration != null)
             tokens.remove(entry.registration.handle(), entry);
     }
+
     private static void retire(Entry entry) {
         entry.retired = true;
         if (entry.registration != null)
             entry.registration.close();
     }
+
     private void unpublish(Publication module) {
         module.retired = true;
         modules.remove(module.name, module);
@@ -420,6 +435,7 @@ public final class ProgramLinker implements AutoCloseable {
         for (String symbol : module.exports.keySet())
             resolvePending(symbol);
     }
+
     @Override
     public synchronized void close() {
         if (closed)
@@ -446,11 +462,13 @@ public final class ProgramLinker implements AutoCloseable {
                 || segment.byteSize() < 1)
             throw new IllegalArgumentException("Data export needs a live, non-empty native guest segment");
     }
+
     private static void verifyName(String name) {
         Objects.requireNonNull(name, "name");
         if (name.isEmpty() || name.length() > 255 || name.chars().anyMatch(Character::isISOControl))
             throw new IllegalArgumentException("Invalid guest symbol/module name");
     }
+
     private static <T> Map<String, T> ordered(Map<String, T> map) {
         var copy = new LinkedHashMap<String, T>();
         for (var item : map.entrySet()) {
@@ -459,6 +477,7 @@ public final class ProgramLinker implements AutoCloseable {
         }
         return java.util.Collections.unmodifiableMap(copy);
     }
+
     private static MethodType parse(String sig) {
         Objects.requireNonNull(sig, "signature");
         int args = sig.length() - 2;
@@ -469,6 +488,7 @@ public final class ProgramLinker implements AutoCloseable {
             params[i] = carrier(sig.charAt(i));
         return MethodType.methodType(carrier(sig.charAt(args + 1)), params);
     }
+
     private static Class<?> carrier(char c) {
         return switch (c) {
             case 'J' -> long.class;

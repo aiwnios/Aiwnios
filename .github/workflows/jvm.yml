@@ -1,0 +1,26 @@
+name: JVM integration checks
+
+on:
+  push:
+    branches: [main, master, feature/jvm-aot-guest]
+  pull_request:
+    branches: [main, master, feature/jvm-aot-guest]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Validate JVM build wiring
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the launcher and the pinned AIR submodule
+        run: |
+          bash -n scripts/test-jvm.sh
+          bash -n tools/jvm/bazel_jvm.sh
+          git ls-tree HEAD vendor/air | grep -Eq '^160000 commit [0-9a-f]{40}[[:space:]]+vendor/air$'
+          echo 'The full JVM build and GUI tests run in the private AIR JVM workflow.'

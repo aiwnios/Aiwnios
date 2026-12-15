@@ -155,53 +155,41 @@ target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
 # CMakeLists so the BSD restriction can be checked before any target exists;
 # this just validates the value and reports it.  MIR is the default; CRANELIFT
 # is supported on every platform except OpenBSD/NetBSD W^X.
-if (NOT AIWN_BACKEND_UPPER STREQUAL "MIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
-  message(FATAL_ERROR "AIWN_BACKEND must be MIR or CRANELIFT, got '${AIWN_BACKEND}'")
+if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
+  message(FATAL_ERROR "AIWN_BACKEND must be AIR or CRANELIFT, got '${AIWN_BACKEND}'")
 endif ()
 message(STATUS "AIWN backend: ${AIWN_BACKEND_UPPER}")
 
-if (AIWN_BACKEND_UPPER STREQUAL "MIR")
-# MIR backend.  MIR is a small C JIT library vendored under vendor/mir.
-# On wasm32 its generator is mir-gen-wasm.c (WebAssembly module emitter).
-# c/backend.c implements the CL_* contract used by c/cl_bridge.c; c/hash.cc is
-# a C++ wrapper over Abseil's flat_hash_map (FxHash + arena-owned keys).
-set(MIR_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/mir")
-# vendored MIR is compiled as C++ (the C API stays extern "C").  Its
-# VARR/HTAB containers are MIR's own compact macros again: the Absl-backed
-# experiment regressed bootstrap time by ~20% at commit e7e34b4.
+if (AIWN_BACKEND_UPPER STREQUAL "AIR")
 option(AIWN_JVM_HCRT_PROBE "Enable the x64 HCRT capture hooks used to build JVM images" OFF)
 if (AIWN_JVM_HCRT_PROBE)
   add_compile_definitions(AIWN_JVM_HCRT_PROBE=1)
 endif ()
 add_library(backend_c STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
-  "${MIR_DIR}/mir.cc"
-  "${MIR_DIR}/mir-gen.cc")
+  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/air.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/text.c")
 if (AIWN_WASM OR AIWN_WASM_HCRT)
   target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
 else ()
-  target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c")
+  target_sources(backend_c PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_sysv.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_win64.c")
 endif ()
 target_include_directories(backend_c PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${MIR_DIR}"
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
   "${AIWN_AIR_INCLUDE_DIR}")
 # IPO is inherited from the global AIWN_LTO policy in the top-level CMakeLists.
 set_target_properties(backend_c PROPERTIES
-  C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
-  CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS ON)
-if (APPLE AND ARCH STREQUAL "arm64")
-  target_compile_definitions(backend_c PRIVATE AIWN_MIR_APPLE_JIT=1)
-endif ()
+  C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
 if (AIWN_WASM_HCRT)
-  target_compile_definitions(backend_c PRIVATE AIWN_WASM_HCRT=1
-    AIWN_MIR_WASM_EMIT=1 AIWN_MIR_WASM_NATIVE_JIT=1)
+  target_compile_definitions(backend_c PRIVATE AIWN_WASM_HCRT=1)
 endif ()
 target_compile_options(backend_c PRIVATE
   -fno-exceptions -fno-stack-protector -Wno-unused-parameter
-  $<$<C_COMPILER_ID:GNU>:-Wno-psabi>
-  $<$<CXX_COMPILER_ID:GNU>:-Wno-psabi>
-  $<$<COMPILE_LANGUAGE:CXX>:-Wno-narrowing>
-  $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+  $<$<C_COMPILER_ID:GNU>:-Wno-psabi>)
 
 # Abseil headers/link closure for the direct flat_hash containers used
 # by the MIR egraph and opt-pass tables (VARR/HTAB-native MIR stays compact).

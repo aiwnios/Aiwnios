@@ -1,6 +1,39 @@
 # Aiwnios Engineering Tasks & Roadmap
 
-Structured task tracker replacing the legacy flat `task.md`. Every item lists concrete acceptance criteria and verification commands.
+## JVM verification snapshot
+
+15 December 2026, Linux x86-64, Aiwnios `9642121`, pinned AIR
+`962e4e18`, Bazel 9.3.3 on JDK 21, desktop on JDK 27.0.1.1.
+[Build and run the checks](BUILD_AND_TEST.md#verify-each-layer).
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Desktop JAR and `--self-test` | 3,943/3,943 startup records | The supported prefix completes before x64 opcode metadata. The JVM does not rebuild the image. |
+| Export audit | 416/416 public; 1,696/1,745 total | Of 49 unbound entries, 45 lack an emitted method, 3 need a binding and 1 needs a callback ABI. Registration does not exercise each function. |
+| Serial JVM GUI harness | 4/4 with one guest CPU | Collision, Talons and Varoom return to the shell. The shell reports 137 (devices), 139 (VFS), 143 (sound/task lifecycle) and 51 (expression). |
+| Extended stock Varoom | Clean exit with one and two guest CPUs | Each run warmed up for 4 s and played for 12 s, returned to the shell with 51, then exited with code 0. No modifications to the game. |
+| Selected native tests | 4/4 | `asm_sf_arg_warn_test`, `native_bounds_check_test`, `native_mp_threads_test` and `native_smoke_test`. |
+
+The sound case also passed with two guest CPUs. Other GUI attempts hit
+launch or first-frame timeouts. The successful serial run and extended
+Varoom runs do not establish repeatability for the full multicore suite
+or completion of every game.
+
+- [x] **Mixed live/AOT frames** (`dec697a`): projected
+  [`FileRead`](JVM_HOST_IO.md#pass-a-live-local-to-projected-fileread)
+  can write the size to a live local. On `9ca2ee7` this case stopped
+  after 137 instead of reaching 139.
+- [x] **Managed task lifecycle** (`9642121`): calls from projected
+  `Noise` and `Sweep` go through the [desktop scheduler](JVM_ENVIRONMENT.md#run-and-retire-a-task).
+  The sound fixture checks completion, cancel and nested teardown.
+- [ ] **Full JVM suite:** on `9ca2ee7`, 3/8 Bazel targets passed
+  (one cached). The HolyC suite matched 30/31 cases; `Scheduler.HC` failed.
+  The other failing targets were `desktop_links_test`, `hcrt_exports_test`,
+  `symbol_callbacks_test` and `job_queue_test`. This is a historical
+  baseline, not a result for `9642121`.
+
+The milestones below record earlier checkpoints. Their counts, limitations
+and retired backend names reflect those builds.
 
 ## Completed Milestones
 

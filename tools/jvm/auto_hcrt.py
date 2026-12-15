@@ -674,6 +674,13 @@ def package(image,out):
         "".join("\t".join(r)+"\n" for r in report),encoding="ascii")
     kernel_manifest=image/"kernel.tsv"
     if kernel_manifest.is_file():
+        header,*rows=kernel_manifest.read_text("ascii").splitlines()
+        if header!="AIWNIOS-AIR-KERNEL-1":
+            raise ValueError("Invalid projected HCRT manifest")
+        leaked=policy.keys() & {row.split("\t",1)[0] for row in rows}
+        if leaked:
+            raise ValueError("A platform service was compiled into a projected HCRT module: "+
+                             ", ".join(sorted(leaked)))
         shutil.copyfile(kernel_manifest,out/"hcrt-kernel.tsv")
         for cls in sorted(image.glob("HcrtKernel_*.class")):
             shutil.copyfile(cls,out/cls.name)

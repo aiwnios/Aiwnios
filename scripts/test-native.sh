@@ -2,7 +2,7 @@
 # Verify native bootstrap, arithmetic JIT and multicore behavior using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/test-native.sh [--bazel|--cmake] [--backend MIR|CRANELIFT] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
+#   scripts/test-native.sh [--bazel|--cmake] [--backend AIR|CRANELIFT] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
 # --talons adds a dummy-driver game regression; --workloads adds Xvfb pixel checks.
 set -euo pipefail
 
@@ -13,7 +13,7 @@ source "$ROOT/scripts/_bazel_common.sh"
 BUILD_HOST="$(uname -s)"
 case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
 BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
-BACKEND=${AIWN_BACKEND:-MIR}
+BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
 TALONS=0
 TALONS_ARGS=()
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs don't have bazeilisk" >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
     --cmake) BUILD_SYSTEM=cmake; shift ;;
-    --backend) BACKEND="${2:?--backend requires MIR or CRANELIFT}"; shift 2 ;;
+    --backend) BACKEND="${2:?--backend requires AIR or CRANELIFT}"; shift 2 ;;
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;
     --talons) TALONS=1; shift ;;
     --talons-self-test) TALONS=1; TALONS_ARGS=(--self-test); shift ;;
@@ -42,7 +42,7 @@ done
 BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
 if [[ -z "$BUILD_DIR" ]]; then
-  if [[ "$BACKEND" == "MIR" ]]; then
+  if [[ "$BACKEND" == "AIR" ]]; then
     BUILD_DIR="$ROOT/build-native"
   else
     BUILD_DIR="$ROOT/build-native-cranelift"

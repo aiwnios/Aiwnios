@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Run all locally testable CI targets on an x86_64 Linux host.
 # Covers:
-#   x64     - Linux x86_64 (gnu, clang+mold) x (MIR, CRANELIFT)
-#   arm64   - Linux AArch64 (gnu, clang+mold) x (MIR, CRANELIFT) via qemu-aarch64
-#   riscv64 - Linux RISC-V 64 (gnu, clang+mold) x (MIR, CRANELIFT) via qemu-riscv64
-#   win64   - Windows x86_64 MinGW (gnu, clang+lld) x (MIR, CRANELIFT) via Wine
-#   openbsd - OpenBSD 7.8 x86_64 (clang / MIR) via QEMU+KVM VM
-#   netbsd  - NetBSD 10.1 x86_64 (clang / MIR) via QEMU+KVM VM
-#   wasm    - WebAssembly wasm64 (MIR, CRANELIFT) via Emscripten + Node.js
-#   gui     - Xvfb GUI tests for MIR, CRANELIFT and the JVM desktop (gui-jvm for JAR only)
+#   x64     - Linux x86_64 (gnu, clang+mold) x (AIR, CRANELIFT)
+#   arm64   - Linux AArch64 (gnu, clang+mold) x (AIR, CRANELIFT) via qemu-aarch64
+#   riscv64 - Linux RISC-V 64 (gnu, clang+mold) x (AIR, CRANELIFT) via qemu-riscv64
+#   win64   - Windows x86_64 MinGW (gnu, clang+lld) x (AIR, CRANELIFT) via Wine
+#   openbsd - OpenBSD 7.8 x86_64 (clang / AIR) via QEMU+KVM VM
+#   netbsd  - NetBSD 10.1 x86_64 (clang / AIR) via QEMU+KVM VM
+#   wasm    - WebAssembly wasm64 (AIR, CRANELIFT) via Emscripten + Node.js
+#   gui     - Xvfb GUI tests for AIR, CRANELIFT and the JVM desktop (gui-jvm for JAR only)
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
 #   lint    - clang-tidy + cargo clippy
 #
@@ -266,13 +266,13 @@ run_gui() {
 
 run_browser() {
   local browser=$1
-  local site="${AIWN_WASM_SITE:-$CI_ROOT/wasm-MIR/site}"
+  local site="${AIWN_WASM_SITE:-$CI_ROOT/wasm-AIR/site}"
   if [[ ! -f "$site/aiwnios.wasm" && -f "$ROOT/build-wasm/site/aiwnios.wasm" ]]; then
     site="$ROOT/build-wasm/site"
   fi
   if [[ ! -f "$site/aiwnios.wasm" ]]; then
-    run_wasm MIR
-    site="$CI_ROOT/wasm-MIR/site"
+    run_wasm AIR
+    site="$CI_ROOT/wasm-AIR/site"
   fi
   local port=8118
   local out="$CI_ROOT/browser-$browser"
@@ -299,7 +299,7 @@ run_browser() {
 run_bsd_vm() {
   local os=$1
   local img_dir="$CI_ROOT/bsd-images"
-  local bdir="$CI_ROOT/$os-clang-MIR"
+  local bdir="$CI_ROOT/$os-clang-AIR"
   mkdir -p "$img_dir" "$bdir"
   local base_url img_name key_name port net_dev cpu_extra prep_cmd run_env
   if [[ "$os" == "openbsd" ]]; then
@@ -382,7 +382,7 @@ run_bsd_vm() {
     tar -C "$ROOT" --exclude='./.git' --exclude='./build-*' --exclude='./cranelift_backend/target' -cf - . \
       | ssh "${ssh_opts[@]}" root@127.0.0.1 "tar -C /tmp/aiwnios -xf -"
     ssh "${ssh_opts[@]}" root@127.0.0.1 \
-      "cd /tmp/aiwnios && $run_env && bash ./scripts/test-native.sh --backend MIR --talons" || rc=$?
+      "cd /tmp/aiwnios && $run_env && bash ./scripts/test-native.sh --backend AIR --talons" || rc=$?
   fi
   cleanup_vm
   return "$rc"
@@ -392,40 +392,40 @@ for suite in "${SUITES[@]}"; do
   case "$suite" in
     x64)
       for tc in gnu clang; do
-        for be in MIR CRANELIFT; do
+        for be in AIR CRANELIFT; do
           run_case "x64/$tc/$be" run_x64 "$tc" "$be"
         done
       done
       ;;
     arm64)
       for tc in gnu clang; do
-        for be in MIR CRANELIFT; do
+        for be in AIR CRANELIFT; do
           run_case "arm64/$tc/$be" run_arm64 "$tc" "$be"
         done
       done
       ;;
     riscv64)
       for tc in gnu clang; do
-        for be in MIR CRANELIFT; do
+        for be in AIR CRANELIFT; do
           run_case "riscv64/$tc/$be" run_riscv64 "$tc" "$be"
         done
       done
       ;;
     win64)
       for tc in gnu clang; do
-        for be in MIR CRANELIFT; do
+        for be in AIR CRANELIFT; do
           run_case "win64/$tc/$be" run_win64 "$tc" "$be"
         done
       done
       ;;
     openbsd)
-      run_case "openbsd/clang/MIR" run_bsd_vm openbsd
+      run_case "openbsd/clang/AIR" run_bsd_vm openbsd
       ;;
     netbsd)
-      run_case "netbsd/clang/MIR" run_bsd_vm netbsd
+      run_case "netbsd/clang/AIR" run_bsd_vm netbsd
       ;;
     wasm)
-      for be in MIR CRANELIFT; do
+      for be in AIR CRANELIFT; do
         run_case "wasm/$be" run_wasm "$be"
       done
       ;;
@@ -433,7 +433,7 @@ for suite in "${SUITES[@]}"; do
       run_case "gui/JVM" run_gui JVM
       ;;
     gui)
-      for be in MIR CRANELIFT JVM; do
+      for be in AIR CRANELIFT JVM; do
         run_case "gui/$be" run_gui "$be"
       done
       ;;

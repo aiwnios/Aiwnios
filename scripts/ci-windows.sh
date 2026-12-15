@@ -3,9 +3,9 @@
 set -euo pipefail
 
 toolchain=${1:?expected gnu or clang}
-backend=${2:?expected MIR or CRANELIFT}
+backend=${2:?expected AIR or CRANELIFT}
 case "$toolchain/$backend" in
-  gnu/MIR|gnu/CRANELIFT|clang/MIR|clang/CRANELIFT) ;;
+  gnu/AIR|gnu/CRANELIFT|clang/AIR|clang/CRANELIFT) ;;
   *) echo "Unsupported configuration: $toolchain/$backend" >&2; exit 2 ;;
 esac
 root=$(cd "$(dirname "$0")/.." && pwd)

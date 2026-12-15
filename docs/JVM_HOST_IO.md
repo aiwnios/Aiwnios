@@ -24,6 +24,28 @@ code; this is not an untrusted-program sandbox. The console writes the
 original bytes. Monotonic time is relative to host creation in microseconds
 or milliseconds, and wall time is Unix seconds.
 
+## Pass a live local to projected FileRead
+
+The desktop uses the stock [`FileRead`](../Src/DskFile.HC#L1) body. It
+calls the Java drive adapter for host I/O, then writes the byte count
+through the output pointer. A live command can pass `&n`, where `n` is
+a local in an AIR frame rather than a DataHeap allocation:
+
+```c
+I64 n;
+U8 *p = FileRead("T:/VfsProbe.TXT", &n);
+```
+
+[BoundedLinks](../runtime/jvm/boot/prompt/BoundedLinks.java) handles that
+synchronous read or write if the addressed bytes fit a live frame on
+the current thread and the active prompt owns the same heap. Otherwise
+it uses the existing checked heap path. Transactional projections
+remain heap-only. The address is valid only until the live caller returns. The [GUI shell test](BUILD_AND_TEST.md#verify-each-layer)
+creates the fixture and checks the length along with file lookup and
+directory-tree cleanup.
+
+## Test host imports in isolation
+
 Run a real HolyC fixture through the JVM emitter. The offline exporter uses
 the existing native bootstrap; the produced class is exercised with an
 empty PATH and no native access:
@@ -35,6 +57,6 @@ python3 tests/backend/jvm/host_io.py /path/to/aiwnios /path/to/boot \
 
 This tests real guest import calls, bounded buffers, the separate task
 working directories, negative and EOF cases, symlink rejection, and
-persistence across two host instances. The prototype currently admits
-heap allocations, registered module strings and bounded live
-emitted stack frames on the guest’s current thread. The full HCRT startup has not yet been wired to this host.
+persistence across two host instances. This fixture exercises the host
+imports in isolation. Use the GUI shell case above to verify the
+projected HCRT and a live caller together.
