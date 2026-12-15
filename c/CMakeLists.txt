@@ -143,7 +143,7 @@ if (AIWN_WASM_HCRT)
   target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_WASM_HCRT=1)
 endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
-target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${AIWN_AIR_INCLUDE_DIR}")
 
 # selectable code generator.  The cache option is declared in the root
 # CMakeLists so the BSD restriction can be checked before any target exists;
@@ -167,8 +167,12 @@ add_library(backend_c STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
   "${MIR_DIR}/mir.cc"
   "${MIR_DIR}/mir-gen.cc")
+if (AIWN_WASM OR AIWN_WASM_HCRT)
+  target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
+endif ()
 target_include_directories(backend_c PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${MIR_DIR}")
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${MIR_DIR}"
+  "${AIWN_AIR_INCLUDE_DIR}")
 # IPO is inherited from the global AIWN_LTO policy in the top-level CMakeLists.
 set_target_properties(backend_c PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES

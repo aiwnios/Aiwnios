@@ -9,7 +9,7 @@ import subprocess as sp
 from run import HERE, ROOT, compare, expected, save_ppm, summarize
 
 
-def run_case(site, out, case, timeout):
+def run_case(site, out, case, timeout, air_jit_strict=False):
     utility = case == "utilities"
     fixture = "utilities" if utility else "raster"
     mount = f"{HERE / (fixture + '.HC')}:/Workload.HC"
@@ -24,6 +24,8 @@ def run_case(site, out, case, timeout):
     args = ["node", str(ROOT/"wasm/node_harness.js"), "--site", str(site),
             "--mount", mount, "--cmd", command, "--timeout", str(timeout),
             "--wait", "5"]
+    if air_jit_strict:
+        args += ["--air-jit-strict"]
     for marker in markers:
         args += ["--expect-file", marker]
     if not utility:
@@ -50,6 +52,8 @@ def main():
     parser.add_argument("--site", type=Path, default=ROOT/"build-wasm/site")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--timeout", type=float, default=40)
+    parser.add_argument("--air-jit-strict", action="store_true",
+                        help="fail if AIR cannot emit any JIT function")
     args = parser.parse_args()
     if args.timeout <= 5 or not shutil.which("node"):
         parser.error("requires Node and a timeout above the five-second render window")
@@ -60,7 +64,7 @@ def main():
     with (args.out/"results.jsonl").open("w") as results:
         for case in ("standard", "recolored", "utilities"):
             try:
-                row = {"case": case, "status": "pass", **run_case(args.site, args.out, case, args.timeout)}
+                row = {"case": case, "status": "pass", **run_case(args.site, args.out, case, args.timeout, args.air_jit_strict)}
             except (OSError, RuntimeError, sp.TimeoutExpired) as err:
                 row = {"case": case, "status": "fail", "detail": str(err)}
                 failed = True

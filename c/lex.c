@@ -248,6 +248,12 @@ static int64_t LexInt(CLexer *lex, int64_t base) {
   }
   return (int64_t)ret;
 }
+/* The current dot belongs to an ellipsis, not a decimal fraction. */
+static bool LexEndsAtEllipsis(const CLexer *lex) {
+  return lex->file && lex->file->text[lex->file->pos] == '.' &&
+         lex->file->text[lex->file->pos + 1] == '.';
+}
+
 int64_t Lex(CLexer *lex) {
 re_enter:;
   int64_t chr1 = LexAdvChr(lex), chr2;
@@ -345,6 +351,11 @@ re_enter:;
         return lex->cur_tok = TK_F64;
         break;
       case '.':
+        if (LexEndsAtEllipsis(lex)) {
+          lex->flags |= LEXF_USE_LAST_CHAR;
+          lex->integer = integer;
+          return lex->cur_tok = TK_I64;
+        }
       decimal_chk:
         switch (chr1 = LexAdvChr(lex)) {
           break;
@@ -383,7 +394,7 @@ re_enter:;
     if (integer == ERR && (lex->flags & LEXF_ERROR))
       return lex->cur_tok = ERR;
     lex->integer = integer;
-    if (lex->cur_char == '.') {
+    if (lex->cur_char == '.' && !LexEndsAtEllipsis(lex)) {
       lex->flags &= ~LEXF_USE_LAST_CHAR;
       goto decimal_chk;
     }

@@ -48,6 +48,14 @@ typedef struct __attribute__((packed)) HcCHashClass {
   struct HcCHashClass *base_class, *fwd_class;
 } HcCHashClass;
 
+typedef struct __attribute__((packed)) HcCHashFun {
+  HcCHashClass base;
+  HcCHashClass *return_class;
+  uint32_t arg_cnt, pad, used_reg_mask, clobbered_reg_mask;
+  uint8_t *exe_addr;
+  void *ext_lst;
+} HcCHashFun;
+
 typedef struct __attribute__((packed)) HcCHashTable {
   struct HcCHashTable *next;
   int64_t mask, locked_flags;
@@ -73,6 +81,9 @@ typedef struct __attribute__((packed)) HcCHashTable {
 #define HC_HTT_MODULE         0x4000ULL
 #define HC_HTT_HELP_FILE      0x8000ULL
 #define HC_HTT_FRAME_PTR      0x10000ULL
+
+#define HC_HTF_IMPORT     0x04000000u
+#define HC_HTF_RESOLVE    0x20000000u
 
 // Faithful port of HashStr/HashMix/HashFind from Src/KHashA.HC:1-49.  The
 // chain order, inst/decrement and use_cnt update are kept exactly.
@@ -122,6 +133,8 @@ _Static_assert(offsetof(HcCHashClass, flags) == 101,
                "HolyC CHashClass.flags changed");
 _Static_assert(sizeof(HcCHashClass) == 143,
                "HolyC CHashClass star-variant stride changed");
+_Static_assert(offsetof(HcCHashFun, exe_addr) == 167,
+               "HolyC CHashFun executable offset changed");
 _Static_assert(sizeof(HcCHashTable) == 32, "HolyC CHashTable layout changed");
 _Static_assert(offsetof(HcCHashTable, body) == 24,
                "HolyC CHashTable.body changed");

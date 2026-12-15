@@ -75,6 +75,10 @@ int64_t AiwnWasmProfStop(int64_t dst, int64_t cap, int64_t min_hits)
 void AiwnWasmStartMainLoop(void) AIWN_WASM_IMPORT(AiwnWasmStartMainLoop);
 int64_t AiwnWasmTaskContextGetFP(void);
 int AiwnWasmLateLink(void) AIWN_WASM_IMPORT(AiwnWasmLateLink);
+#if defined(__EMSCRIPTEN__)
+int AiwnWasmAirJitEnabled(void) AIWN_WASM_IMPORT(AiwnWasmAirJitEnabled);
+int AiwnWasmAirLateLink(const void *p, size_t n) AIWN_WASM_IMPORT(AiwnWasmAirLateLink);
+#endif
 /* Late-link one serialised module at the table index it had when the image
    was built (padding the table when earlier build-time entries were JIT
    modules).  want < 0 appends at the current length. */

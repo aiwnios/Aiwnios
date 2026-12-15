@@ -671,6 +671,7 @@ mul:
 	    rpn3=RpnAlloc(cc);
 	    if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
 	    rpn3->type=IC_MUL;
+	    rpn3->length=CIR_ADDR_SCALE;
 	    rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
 	    rpn3->arg2=rpn2->idx;
 	    CirSetArg1Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
@@ -762,6 +763,7 @@ mul2:
 	  rpn3=RpnAlloc(cc);
 	  if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
 	  rpn3->type=IC_MUL;
+	  rpn3->length=CIR_ADDR_SCALE;
 	  rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
 	  rpn3->arg2=rpn2->idx;
 	  CirSetArg1Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
@@ -1124,7 +1126,8 @@ U0 PrsMembers(CCmpCtrl *cc) {
           //Prevent from expading ptr airth.
           cc->ir->node[cc->coc.coc_ir_head->next]->ic_class=cmp.internal_types[RT_I64-RT_I0];
           RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
-          RPNAddNew(cc,IC_ADD,,,TRUE);
+          added=RPNAddNew(cc,IC_ADD,,,TRUE);
+          added->length=CIR_ADDR_FIELD;
         }
         RPNAddNew(cc,IC_DEREF,off,cmp.internal_types[RT_I64-RT_I0],TRUE);
       }
@@ -1155,7 +1158,8 @@ U0 PrsMembers(CCmpCtrl *cc) {
     //Prevent from expading ptr airth.
     cc->ir->node[cc->coc.coc_ir_head->next]->ic_class=cmp.internal_types[RT_I64-RT_I0];
     RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
-    RPNAddNew(cc,IC_ADD,off,,TRUE);
+    added=RPNAddNew(cc,IC_ADD,off,,TRUE);
+    added->length=CIR_ADDR_FIELD;
   }
   if(mlst->flags&MLF_FUN) {
     //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 
@@ -1832,6 +1836,11 @@ ins_label:
 		    cc->local_var_entry->member_class
 		    );
 	    }
+	    if(rpn->type==HC_C_BASE_PTR && cc->local_var_entry->cir_local_id) {
+              I64 tr=OptClassFwd(cc->local_var_entry->member_class)->raw_type;
+              if(cc->local_var_entry->member_class->ptr_stars_cnt) tr=RT_PTR;
+              rpn->local_id=-((cc->local_var_entry->cir_local_id<<4)|tr);
+            }
 	    if(cc->local_var_entry->flags&MLF_FUN) {
 //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 
 	      rpn->ic_class=cc->local_var_entry->fun_ptr;
@@ -1900,13 +1909,18 @@ ins_label:
 		      cc->hash_entry,
 		      );
 		}
-	      } else
+	      } else {
 	        rpn=RPNAddNew(
 		      cc,
 		      IC_IMM_I64,
 		      cc->hash_entry(CHashFun*)->exe_addr,
 		      cc->hash_entry,
 		      );
+                // This expression captured the executable entry, not a mutable
+                // extern slot. No CHashFun lifetime extends beyond the parse.
+                if(!(ic_fun->type&HTF_IMPORT))
+                  rpn->length=0x4B43414C; // KCAL, IC_IMM_I64 payload only
+              }
 	      Lex(cc);
 	      next=rpn;
 	      if(cc->ps->ptr&&cc->ps->stk[cc->ps->ptr].u32[0]==IC_ADDR) {

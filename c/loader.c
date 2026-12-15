@@ -606,7 +606,9 @@ static void RewriteSegments(CBinFile *bin) {
 #endif
 
 // Load a .BIN  module from RAM into memory.
-char *Load(char *fbuf, int64_t size) {
+void AiwnJitInlineBindHcrt(const void *, size_t, const void *, size_t);
+
+static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   // bfh_addr==INVALID_PTR means don't care what load addr.
   char *module_base, *absname;
   int64_t module_align, misalignment;
@@ -630,7 +632,12 @@ char *Load(char *fbuf, int64_t size) {
   }
   CHeapCtrl *hc = HeapCtrlInit(NULL, Fs, 1);
   int old = SetWriteNP(0);
-  bfh = A_MALLOC(size, hc);
+  /* Align bfh->data (module_base, rip==0) to a 4 KiB page boundary so
+   * page-separated AOT code and writable globals never share a host page. */
+  char *raw_buf = A_MALLOC(size + 4096, hc);
+  uintptr_t data_off = offsetof(CBinFile, data);
+  uintptr_t aligned_data = (((uintptr_t)raw_buf + data_off) + 4095u) & ~(uintptr_t)4095u;
+  bfh = (CBinFile *)(aligned_data - data_off);
   memcpy(MemGetWritePtr(bfh), fbuf, size); // MemGetWritePtr(obfh) for
 
 #if defined(__x86_64__) && AIWN_OS_BSD_WX
@@ -653,6 +660,11 @@ lo_skip:
     // loader switches the MAP_JIT region back to execute mode.
     AIWN_CLEAR_CACHE((char *)bfh_addr, (char *)bfh_addr + size);
 #endif
+    /* The boot image's initializer starts the command loop, so LoadPass2
+     * need not return before ordinary JIT compilation begins. */
+    if (boot_hcrt)
+      AiwnJitInlineBindHcrt(fbuf, size, bfh_addr->data,
+                            (size_t)bfh_addr->patch_table_offset - sizeof *bfh_addr);
     LoadPass2((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data,
               buf_end);
     LoadPass3();
@@ -664,6 +676,14 @@ lo_skip:
 #endif
   SetWriteNP(old);
   return bfh_addr;
+}
+
+char *Load(char *fbuf, int64_t size) {
+  return load_module(fbuf, size, 0);
+}
+
+char *AiwnLoadHcrt(char *fbuf, int64_t size) {
+  return load_module(fbuf, size, 1);
 }
 
 typedef struct ImportSymsState {

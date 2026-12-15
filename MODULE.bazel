@@ -3,6 +3,9 @@ module(
     version = "0.1.0",
 )
 
+bazel_dep(name = "air", version = "0.1.0")
+local_path_override(module_name = "air", path = "vendor/air")
+
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.29")

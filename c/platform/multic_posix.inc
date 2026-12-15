@@ -139,11 +139,44 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   pthread_create(&c->pt, 0, threadrt, ptr);
 }
 
+static pthread_once_t cpu_count_once = PTHREAD_ONCE_INIT;
+static int64_t guest_cpu_count;
+
+static void InitGuestCpuCount(void) {
+  long count = 0;
+#    if defined(__linux__)
+  // Query this thread's allowed CPUs, not the machine's online count.
+  // SpawnCore's pthreads inherit this mask; core IDs in HolyC are logical.
+  cpu_set_t mask;
+  if (sched_getaffinity(0, sizeof mask, &mask) == 0) {
+    count = CPU_COUNT(&mask);
+  } else if (errno == EINVAL) {
+    // The kernel's mask can be larger than cpu_set_t, even with few CPUs set.
+    for (int n = CPU_SETSIZE * 2; n > 0;) {
+      cpu_set_t *large = CPU_ALLOC(n);
+      if (!large)
+        break;
+      size_t size = CPU_ALLOC_SIZE(n);
+      int rc = sched_getaffinity(0, size, large);
+      int err = errno;
+      if (rc == 0)
+        count = CPU_COUNT_S(size, large);
+      CPU_FREE(large);
+      if (rc == 0 || err != EINVAL || n > INT_MAX / 2)
+        break;
+      n *= 2;
+    }
+  }
+#    endif
+  if (count <= 0)
+    count = sysconf(_SC_NPROCESSORS_ONLN);
+  guest_cpu_count = BoundGuestCpuCount(count);
+}
+
 int64_t mp_cnt() {
-  static int64_t ret = 0;
-  if (!ret)
-    ret = sysconf(_SC_NPROCESSORS_ONLN);
-  return ret;
+  // InitCPUs allocates workers once. Keep the guest topology fixed thereafter.
+  pthread_once(&cpu_count_once, InitGuestCpuCount);
+  return guest_cpu_count;
 }
 
 #    include <errno.h>

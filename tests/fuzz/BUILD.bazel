@@ -139,3 +139,14 @@ cc_binary(
     ],
     deps = _RUNTIME_DEPS,
 )
+
+cc_binary(
+    name = "fuzz_block_backend",
+    srcs = ["@air//:tests/fuzz_block_backend.c"],
+    linkopts = _FUZZ_LINKOPTS,
+    tags = [
+        "fuzz",
+        "manual",
+    ],
+    deps = ["@air//:headers"],
+)

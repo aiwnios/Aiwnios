@@ -27,6 +27,10 @@ build --host_cxxopt=-fno-rtti
 build:mir --//bazel:backend=mir
 build:cranelift --//bazel:backend=cranelift
 
+# Use AIR with the build-time passes for native //:hcrt only.
+build:air-bootstrap --config=mir
+build:air-bootstrap --//bazel:air_bootstrap=true
+
 # ---- Build Modes ----
 # Default (`bazel build //:aiwnios`) matches CMake's Release optimization level (-O3,
 # Rust opt-level=3) without LTO so incremental C/Rust links stay sub-second.

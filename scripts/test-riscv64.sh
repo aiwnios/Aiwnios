@@ -72,10 +72,15 @@ run args 45 -dFc -t . args.HC
 for marker in '^RV_INTEGER:285$' '^RV_FLOAT:287\.25$' '^RV_ASM:77$'; do require abi "$marker"; done
 for marker in '^RV_ARGS:3:\[mix 7 2\.5 ok\]$' '^RV_ARGS:0:\[empty\]$'; do require args "$marker"; done
 run aot 60 -dFc -t . load.HC
-for marker in '^RV_AOT_LOCAL:88$' '^RV_AOT_IMPORT:77$' '^RV_AOT_GLOBAL_OK$' '^RV_AOT_RETURNED$'; do
+for marker in '^RV_AOT_LOCAL:88$' '^RV_AOT_IMPORT:77$' '^RV_AOT_GLOBAL_OK$' '^RV_AOT_ADDENDS:13:first,29:second$' '^RV_AOT_RETURNED$'; do
   require aot "$marker"
 done
 ! grep -aq 'Unresolved Reference:' "$stage/aot.log" || { cat "$stage/aot.log" >&2; exit 1; }
+if [[ ${AIWN_BLOCK_STRICT:-0} == 1 ]]; then
+  cp "$root/tests/backend/test_risc64_block.HC" "$stage/"
+  run block 45 -dFc -t . test_risc64_block.HC
+  require block '^RISC_BLOCK failures=0$'
+fi
 run atomic 45 -dFc -t . atomic.HC
 require atomic '^RV_NARROW:41,0,43,91,15,1200$'
 run memset 45 -dFc -t . memset.HC

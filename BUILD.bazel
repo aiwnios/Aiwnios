@@ -173,8 +173,17 @@ genrule(
     OUT_GZ="$$PWD/$(location HCRT2.BIN.gz)"
     OUT_DBG="$$PWD/$(location HCRT2.DBG.Z.wasm)"
     cp -RL Src "$$STAGE/Src"
-    (cd "$$STAGE" && "$$BIN" -db)
-    python3 "$$CHECKER" --check-hcrt "$$STAGE/HCRT2.BIN"
+    if [[ "$${AIWN_AIR_WASM_AOT_STRICT-0}" != 0 ]]; then
+        (cd "$$STAGE" && AIWN_AIR_WASM_AOT_TRACE=1 "$$BIN" -db) > "$$STAGE/ownership.log" 2>&1 || {
+            tail -n 25 "$$STAGE/ownership.log" >&2
+            exit 1
+        }
+        grep '^Errs:0 ' "$$STAGE/ownership.log"
+        python3 "$$CHECKER" --check-hcrt --require-air-log "$$STAGE/ownership.log" "$$STAGE/HCRT2.BIN"
+    else
+        (cd "$$STAGE" && "$$BIN" -db)
+        python3 "$$CHECKER" --check-hcrt "$$STAGE/HCRT2.BIN"
+    fi
     gzip -6 -c "$$STAGE/HCRT2.BIN" > "$$OUT_GZ"
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
     """,
@@ -265,7 +274,10 @@ genrule(
     OUT_BIN="$$PWD/$(location HCRT2.BIN)"
     OUT_DBG="$$PWD/$(location HCRT2.DBG.Z)"
     cp -RL Src "$$STAGE/Src"
-    (cd "$$STAGE" && "$$BIN" -db)
+    (cd "$$STAGE" && env """ + select({
+        "//bazel:air_bootstrap_enabled": "AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_LICM=3 AIWN_BLOCK_AOT_INLINE=1",
+        "//conditions:default": "",
+    }) + """ "$$BIN" -db)
     cp "$$STAGE/HCRT2.BIN" "$$OUT_BIN"
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
     """,

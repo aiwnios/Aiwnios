@@ -3,7 +3,7 @@
 /* Headless Node.js test harness for the Aiwnios WebAssembly runtime.
  * Runs build-wasm/site/aiwnios.js + aiwnios.wasm + HCRT2.BIN directly in Node
  * (v26+ with memory64, multi-memory, threads, exnref, SIMD, tail-call, JSPI)
- * with a minimal Canvas/DOM/SDL2 shim and zero browser overhead.
+ * with a minimal Canvas/DOM shim and zero browser overhead.
  *
  * Usage:
  *   node wasm/node_harness.js [options]
@@ -48,6 +48,11 @@ let threadsEnabled = true;
 let coreOverride = null;
 let finishFile = null;
 let quiet = false;
+let airJit = false;
+let airJitStrict = process.env.AIWN_WASM_TEST_AIR_STRICT === "1";
+let airJitProof = null;
+let airJitProofAll = false;
+const airJitOwned = new Set();
 
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
@@ -67,6 +72,13 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--cores' && i + 1 < args.length) coreOverride = Number(args[++i]);
   else if (a === '--finish-file' && i + 1 < args.length) finishFile = args[++i];
   else if (a === '--quiet') quiet = true;
+  else if (a === '--air-jit') airJit = true;
+  else if (a === '--air-jit-strict') airJitStrict = true;
+  else if (a === '--expect-air-jit' && i + 1 < args.length) airJitProof = args[++i];
+  else if (a === '--expect-all-air-jit' && i + 1 < args.length) {
+    airJitProof = args[++i];
+    airJitProofAll = true;
+  }
   else {
     console.error('Unknown arg:', a);
     process.exit(2);
@@ -132,7 +144,7 @@ function writePng(filePath, width, height, rgba) {
   ]));
 }
 
-// --- Minimal DOM / Canvas / SDL2 shim ---
+// --- Minimal DOM / Canvas shim ---
 const listeners = new Map();
 function makeEventTarget(extra = {}) {
   const map = new Map();
@@ -231,7 +243,7 @@ const canvas = makeEventTarget({
   },
   getContext(kind) {
     if (kind === '2d') return make2DContext(canvas);
-    return null; // force SDL2 software/2D fallback
+    return null; // the WebGPU glue falls back to 2D when navigator.gpu is absent
   },
   focus() {},
 });
@@ -477,6 +489,20 @@ let finished = false;
 function finish(reason) {
   if (finished) return;
   finished = true;
+  if (airJitProof) {
+    try {
+      const entries = Buffer.from(Module.FS.readFile(airJitProof)).toString().trim().split(/\s+/);
+      const air = airJitProofAll ? entries : entries.slice(0, -1);
+      const mir = airJitProofAll ? null : entries.at(-1);
+      if (!air.length || new Set(entries).size !== entries.length ||
+          entries.some(x => !/^[1-9]\d*$/.test(x)) ||
+          air.some(x => !airJitOwned.has(x)) || (mir && airJitOwned.has(mir)))
+        throw new Error('unexpected backend for one or more table entries: ' + entries);
+      console.log(`[${ts()}] VERIFIED AIR table entries ${air.join(', ')}${mir ? '; MIR ' + mir : ''}`);
+    } catch (e) {
+      fatalErrors.push(`AIR ownership check failed: ${e.message}`);
+    }
+  }
   for (const spec of expectFiles) {
     const sep = spec.indexOf(':');
     const vpath = sep >= 0 ? spec.slice(0, sep) : spec;
@@ -497,6 +523,8 @@ function finish(reason) {
     fatalErrors.push('Hard timeout expired');
   if (stats.frames < minFrames)
     fatalErrors.push(`Expected at least ${minFrames} rendered frames; got ${stats.frames}`);
+  if (airJitStrict && !airJitOwned.size)
+    fatalErrors.push('strict AIR JIT emitted no functions');
   if (fatalErrors.length)
     console.error(`[${ts()}] FATALS:\n  ` + fatalErrors.join('\n  '));
   console.log(`[${ts()}] DONE (${reason}) frames=${stats.frames} colors=${stats.uniqueColors} nonWhite=${stats.nonWhitePixels}/${stats.totalPixels} fatals=${fatalErrors.length}`);
@@ -615,6 +643,8 @@ function scheduleKeysAndFinish() {
 setTimeout(() => finish('timeout'), timeoutSec * 1000).unref();
 
 globalThis.Module = {
+  aiwnAirJit: airJit,
+  aiwnAirJitStrict: airJitStrict,
   arguments: [],
   canvas,
   locateFile: (p) => path.join(siteDir, p),
@@ -625,6 +655,10 @@ globalThis.Module = {
   },
   printErr: (...a) => {
     const s = a.join(' ');
+    const owned = /^air-wasm-jit owned entry=(\d+) /m.exec(s);
+    if (owned) airJitOwned.add(owned[1]);
+    if (airJitStrict && /^air-wasm-jit (?:rejected|fallback) /m.test(s))
+      fatalErrors.push(s);
     checkFatal(s);
     origConsoleError(`[${ts()}] STDERR:`, s);
   },

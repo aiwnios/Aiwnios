@@ -129,6 +129,8 @@ jobs:
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install dependencies
         run: |
@@ -227,6 +229,8 @@ jobs:
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install native AArch64 build dependencies
         run: |
@@ -308,6 +312,8 @@ jobs:
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install RISC-V cross-toolchain & qemu-user
         run: |
@@ -396,6 +402,8 @@ jobs:
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install MinGW-w64 toolchain & Wine
         run: |
@@ -473,6 +481,8 @@ jobs:
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install SDL2 & coreutils
         run: brew install sdl2 coreutils
@@ -539,6 +549,8 @@ jobs:
         backend: [MIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Build, bootstrap & test on FreeBSD x86_64
         id: freebsd
@@ -576,6 +588,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Build, bootstrap & test on OpenBSD x86_64
         id: openbsd
@@ -613,6 +627,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Build, bootstrap & test on NetBSD x86_64
         id: netbsd
@@ -664,6 +680,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install host dependencies
         run: |
@@ -783,6 +801,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install dependencies
         run: |

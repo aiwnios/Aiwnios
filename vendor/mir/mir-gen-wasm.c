@@ -338,6 +338,7 @@ static void w_branch_hint (wgen_t *w, uint8_t taken) {
    direct wasm calls. */
 typedef struct {
   MIR_item_t func;
+  char *external_name;
   wasm_buf_t body;
   AiwnWasmBranchHint *hints;
   size_t nhints;
@@ -355,13 +356,7 @@ typedef struct {
 
 static wbundle_t *aiwn_bundle;
 
-static int wbundle_ordinal (MIR_item_t func) {
-  wbundle_t *bu = aiwn_bundle;
-  if (bu == NULL || func == NULL)
-    return -1;
-  for (int i = 0; i < bu->n; i++)
-    if (bu->e[i].func == func)
-      return i;
+static int wbundle_add (wbundle_t *bu, MIR_item_t func) {
   if (bu->n == bu->cap) {
     int nc = bu->cap ? bu->cap * 2 : 64;
     wbundle_entry_t *ne = (wbundle_entry_t *) realloc (bu->e, (size_t) nc * sizeof *ne);
@@ -376,12 +371,23 @@ static int wbundle_ordinal (MIR_item_t func) {
   return bu->n++;
 }
 
+static int wbundle_ordinal (MIR_item_t func) {
+  wbundle_t *bu = aiwn_bundle;
+  if (bu == NULL || func == NULL)
+    return -1;
+  for (int i = 0; i < bu->n; i++)
+    if (bu->e[i].func == func)
+      return i;
+  return wbundle_add (bu, func);
+}
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 void MIR_wasm_bundle_begin (MIR_context_t ctx, uint64_t base, unsigned flags) {
   if (aiwn_bundle != NULL) {
     for (int i = 0; i < aiwn_bundle->n; i++) {
+      free (aiwn_bundle->e[i].external_name);
       free (aiwn_bundle->e[i].body.data);
       free (aiwn_bundle->e[i].hints);
     }
@@ -398,6 +404,26 @@ void MIR_wasm_bundle_begin (MIR_context_t ctx, uint64_t base, unsigned flags) {
   bu->table64 = (flags & MIR_WASM_EMIT_TABLE64) != 0;
   bu->runtime_stack = (flags & MIR_WASM_EMIT_RUNTIME_STACK) != 0;
   aiwn_bundle = bu;
+}
+
+/* AIR hands over an already encoded fixed-ABI leaf body. A slot in
+   this common container preserves every subsequent MIR/AIR table index. */
+uint64_t MIR_wasm_bundle_append_air (MIR_context_t ctx, const char *name,
+                                     uint8_t *body, size_t len) {
+  wbundle_t *bu = aiwn_bundle;
+  if (!bu || bu->ctx != ctx || !bu->table64 || !bu->runtime_stack ||
+      !body || !len || !name || !*name)
+    return 0;
+  char *copy = strdup (name);
+  if (!copy)
+    return 0;
+  int i = wbundle_add (bu, NULL);
+  if (i < 0) { free (copy); return 0; }
+  bu->e[i].external_name = copy;
+  bu->e[i].body.data = body;
+  bu->e[i].body.len = len;
+  bu->e[i].ready = 1;
+  return bu->base + (uint64_t) i;
 }
 
 int MIR_wasm_bundle_active (void) { return aiwn_bundle != NULL; }
@@ -2571,7 +2597,8 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
   if (funcs != NULL) {
     static const char aot_prefix[] = "aiwn$aot$";
     for (int i = 0; i < bu_nfuncs; i++) {
-      const char *name = MIR_item_name (ctx, bu->e[i].func);
+      const char *name = bu->e[i].external_name;
+      if (!name) name = MIR_item_name (ctx, bu->e[i].func);
       if (strncmp (name, aot_prefix, sizeof aot_prefix - 1) == 0)
         name += sizeof aot_prefix - 1;
       funcs[i].body = bu->e[i].body.data;
@@ -2587,6 +2614,7 @@ uint8_t *MIR_wasm_bundle_finish (MIR_context_t ctx, uint64_t data_base,
     free (funcs);
   }
   for (int i = 0; i < bu_nfuncs; i++) {
+    free (bu->e[i].external_name);
     free (bu->e[i].body.data);
     free (bu->e[i].hints);
   }

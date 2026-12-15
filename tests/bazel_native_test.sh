@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|bounds_check|sf_arg_warn> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -37,6 +37,29 @@ EOF
     printf '%s\n' "$out"
     grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out"
     ;;
+  cpu_affinity)
+    cat > "$STAGE/cpu_affinity.HC" <<'EOF'
+I64 n = mp_cnt;
+if (n < 1 || n > 64 || cpu_structs[n-1].num != n-1)
+  ExitAiwnios(1);
+"CPU_AFFINITY_OK:%d\n", n;
+ExitAiwnios(0);
+EOF
+    allowed=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status)
+    first=${allowed%%[,-]*}
+    last=${allowed##*[,-]}
+    check_affinity() {
+      local cpus=$1 expected=$2 out
+      out=$(taskset -c "$cpus" "$BIN" -dc -t "$STAGE" cpu_affinity.HC 2>&1) ||
+        { printf '%s\n' "$out"; return 1; }
+      printf '%s\n' "$out"
+      grep -Fxq "CPU_AFFINITY_OK:$expected" <<< "$out"
+    }
+    check_affinity "$first" 1
+    if [[ "$first" != "$last" ]]; then
+      check_affinity "$first,$last" 2
+    fi
+    ;;
   bounds_check)
     cp "$PWD/$EXTRA" "$STAGE/t_bounds_check.HC"
     out=$("$BIN" -a -c -t "$STAGE" t_bounds_check.HC 2>&1)
@@ -46,6 +69,102 @@ EOF
     grep -Eq 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' <<< "$out"
     grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$out"
     grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$out"
+    ;;
+  shared_optimizer)
+    cp "$PWD/$EXTRA" "$STAGE/test_shared_optimizer.HC"
+    out=$("$BIN" -dc -t "$STAGE" test_shared_optimizer.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -qx '^SHARED_OPT failures=0$' <<< "$out"
+    ;;
+  air_ssa)
+    cp "$PWD/$EXTRA" "$STAGE/test_air_ssa.HC"
+    out=$(AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_TRACE=1 \
+      "$BIN" -dc -t "$STAGE" test_air_ssa.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -qx '^SSA failures=0$' <<< "$out"
+    if grep -q '^block-ssa ' <<< "$out"; then exit 1; fi
+    ;;
+  air_aot_inline)
+    cp "$PWD/$EXTRA" "$STAGE/AotModule.HC"
+    cat > "$STAGE/AotBuild.HC" <<'EOF'
+Cmp("AotModule.HC",NULL,NULL);
+ExitAiwnios(0);
+EOF
+    cat > "$STAGE/AotRun.HC" <<'EOF'
+U0 InlineTestLoad() {
+  I64 n;
+  U8 *buf=FileRead("AotModule.BIN.Z",&n);
+  if(!buf || n<8) ExitAiwnios(5);
+  if(buf[4]=='X' && buf[5]=='8' && buf[6]=='6') {
+    buf[4]='T'; buf[5]='O'; buf[6]='S'; buf[7]='B';
+    FileWrite("AotModule.BIN.Z",buf,n);
+  }
+  Free(buf);
+  if(!Load("AotModule.BIN.Z")) ExitAiwnios(6);
+}
+InlineTestLoad;
+ExitAiwnios(0);
+EOF
+    build_aot() {
+      AIWN_BLOCK_STRICT=1 AIWN_BLOCK_TRACE=1 AIWN_BLOCK_AOT_INLINE="$1" \
+        "$BIN" -dc -t "$STAGE" AotBuild.HC 2>&1
+    }
+    out=$(build_aot 1)
+    printf '%s\n' "$out"
+    if grep -q '^block-inline ' <<< "$out"; then exit 1; fi
+    out=$(AIWN_BLOCK_STRICT=1 "$BIN" -dc -t "$STAGE" AotRun.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -qx '^INLINE_AOT failures=0$' <<< "$out"
+    ;;
+  air_licm)
+    cp "$PWD/$EXTRA" "$STAGE/test_air_licm.HC"
+    out=$(AIWN_BLOCK_STRICT=1 AIWN_BLOCK_LICM="${AIWN_BLOCK_LICM:-1}" AIWN_BLOCK_TRACE=1 \
+      "$BIN" -c -t "$STAGE" test_air_licm.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -qx '^LICM failures=0$' <<< "$out"
+    if grep -q '^block-licm ' <<< "$out"; then exit 1; fi
+    ;;
+  air_bootstrap)
+    # Inject into a scratch copy of the real -b startup. Exercise both the
+    # C compiler's first pass and the self-hosted compiler's AOT pass.
+    rm "$STAGE/Src" "$STAGE/HCRT2.BIN" "$STAGE/HCRT2.DBG.Z"
+    cp -RL "$PWD/Src" "$STAGE/Src"
+    sed '/^ExitAiwnios;$/d' "$PWD/tests/backend/test_air_ssa.HC" > "$STAGE/Src/BootSsa.HC"
+    sed '/^ExitAiwnios;$/d' "$PWD/tests/backend/test_air_licm.HC" > "$STAGE/Src/BootLicm.HC"
+    cp "$PWD/tests/backend/test_air_aot_inline.HC" "$STAGE/AotModule.HC"
+    sed -i '/^Cd("Src");$/i #include "BootSsa.HC"\n#include "BootLicm.HC"' "$STAGE/Src/FULL_PACKAGE.HC"
+    sed -i '/FileWrite("STAGE1.HC",body,StrLen(body));/a \	Cd(".."); Cmp("AotModule.HC",NULL,NULL); Cd("Src");' "$STAGE/Src/FULL_PACKAGE.HC"
+
+    boot_air() {
+      (cd "$STAGE" && AIWN_BLOCK_STRICT=1 AIWN_BLOCK_TRACE=1 AIWN_BLOCK_SSA=1 \
+        AIWN_BLOCK_LICM=3 AIWN_BLOCK_AOT_INLINE="$1" "$BIN" -db)
+    }
+    out=$(boot_air 2 2>&1) || { printf '%s\n' "$out"; exit 1; }
+    printf '%s\n' "$out"
+    grep -qx 'SSA failures=0' <<< "$out"
+    grep -qx 'LICM failures=0' <<< "$out"
+    grep -Eq "^block-ssa fun='SsaSame' .*phis=[1-9][0-9]* .*folds=[1-9]" <<< "$out"
+    grep -Eq "^block-licm fun='AirLicmTwoLoops' hoists=[2-4] " <<< "$out"
+    grep -Fxq "block-inline caller='InlineSealedCaller' callee='InlineSealedLeaf'" <<< "$out"
+    grep -Fxq "block-inline caller='InlineSealedLoop' callee='InlineSealedLeaf'" <<< "$out"
+    test "$(grep -c "^block-inline caller='InlineTinyMulti' " <<< "$out")" -eq 4
+    grep -Fxq "block-inline caller='InlineLateDivisor' callee='InlineTinyBias'" <<< "$out"
+    if grep -Eq "^block-inline caller='(InlineIndirect|InlineForward|InlineImportControl)'" <<< "$out"; then exit 1; fi
+    test -s "$STAGE/HCRT2.BIN"
+    test -s "$STAGE/AotModule.BIN.Z"
+
+    # Validate that the final binding check still rejects stale inlines.
+    rm "$STAGE/AotModule.BIN.Z" "$STAGE/HCRT2.BIN" "$STAGE/HCRT2.DBG.Z"
+    cat > "$STAGE/AotModule.HC" <<'EOF'
+#include "Src/KernelA.HH"
+U64 InlineSealedLeaf(U64 x) { return x*7+5; }
+U64 InlineSealedCaller(U64 x) { return InlineSealedLeaf(x)+2; }
+U64 InlineSealedLeaf(U64 x) { return x*11+19; }
+EOF
+    out=$(boot_air 2 2>&1 || true)
+    printf '%s\n' "$out"
+    grep -Fq 'AIR inlining: a same-module target changed binding' <<< "$out"
+    test ! -e "$STAGE/AotModule.BIN.Z"
     ;;
   sf_arg_warn)
     exec bash "$PWD/$EXTRA" "$BIN" "$STAGE"

@@ -283,6 +283,10 @@ endif ()
 # flat_hash_set/flat_hash_map closure (mir-gen.cc, c/hash.cc).  Keep it.
 add_subdirectory(vendor/abseil)
 
+set(AIWN_AIR_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/air/include")
+if(NOT EXISTS "${AIWN_AIR_INCLUDE_DIR}/air/ir.h")
+  message(FATAL_ERROR "Missing AIR submodule. Run: git submodule update --init vendor/air")
+endif()
 add_subdirectory(c)
 if (NOT DEFINED EMSCRIPTEN)
   add_subdirectory(asm)

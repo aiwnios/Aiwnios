@@ -1,3 +1,7 @@
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#  define _GNU_SOURCE
+#endif
+
 #include "c/aiwn_arch.h"
 #include "c/aiwn_asm.h"
 #include "c/aiwn_except.h"
@@ -308,6 +312,9 @@ typedef struct {
 } CorePair;
 #  ifdef __linux__
 #    include <linux/futex.h>
+#    include <errno.h>
+#    include <limits.h>
+#    include <sched.h>
 #  elif defined(__FreeBSD__)
 #    include <pthread_np.h>
 #    include <sys/types.h>
@@ -373,6 +380,17 @@ static int64_t nproc;
 //
 static _Thread_local size_t core_num = 0;
 static CCPU cores[128];
+// Src/FULL_PACKAGE.HC has 64 cpu_structs, and HolyC uses 64-bit core masks.
+enum { GUEST_CPU_LIMIT = 64 };
+_Static_assert(GUEST_CPU_LIMIT <= sizeof cores / sizeof *cores,
+               "guest CPU limit exceeds host core storage");
+
+static int64_t BoundGuestCpuCount(int64_t count) {
+  if (count < 1)
+    return 1;
+  return count > GUEST_CPU_LIMIT ? GUEST_CPU_LIMIT : count;
+}
+
 CHashTable *glbl_table;
 
 #  ifdef __APPLE__

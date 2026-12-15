@@ -4228,9 +4228,14 @@ typedef struct CSubSwitch {
 } CSubSwitch;
 typedef struct CSwitchCase {
   struct CSwitchCase *next;
-  int64_t val;
-  CCodeMisc *label;
+  CSwitchRange range;
 } CSwitchCase;
+
+static int switch_range_cmp(const void *av, const void *bv) {
+  const CSwitchRange *a = av, *b = bv;
+  return (a->lo > b->lo) - (a->lo < b->lo);
+}
+
 int64_t PrsSwitch(CCmpCtrl *cctrl) {
   if (!PrsKw(cctrl, TK_KW_SWITCH))
     return 0;
@@ -4240,7 +4245,8 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
   CSubSwitch subs, *tmpss;
   CCodeMisc *lb_dft = CodeMiscNew(cctrl, CMT_LABEL),
             *lb_exit = CodeMiscNew(cctrl, CMT_LABEL), *old_break_to, *jmp_tab;
-  int64_t k_low = INT_MAX, k_hi = INT_MIN, last, lo, hi, idx;
+  int64_t last = 0, count = 0;
+  int exhausted = 0;
   old_break_to = cctrl->code_ctrl->break_to;
   cctrl->code_ctrl->break_to = lb_exit;
   //
@@ -4254,7 +4260,6 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
   //
   //
   int64_t in_start_code = 0;
-  last = k_low;
   QueInit(&subs);
   if (cctrl->lex->cur_tok == '[') {
     Lex(cctrl->lex);
@@ -4332,50 +4337,27 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
                                  });
         CirInsTail(cctrl->code_ctrl, tmpir);
       }
-      tmps = A_CALLOC(sizeof(CSwitchCase), NULL);
-#define INS_TMPSS                                                              \
-  {                                                                            \
-    tmps->next = header;                                                       \
-    header = tmps;                                                             \
-  }
-      tmps->label = label->misc;
+      int64_t lo, hi;
       if (cctrl->lex->cur_tok == ':') {
-        if (k_low == INT_MIN)
-          tmps->val = k_low = 0;
-        else
-          tmps->val = last++;
+        if (exhausted) ParseErr(cctrl, "Implicit switch case overflows I64.");
+        lo = hi = last;
       } else {
-        lo = last = tmps->val = PrsI64(cctrl);
-        if (lo < k_low)
-          k_low = lo;
-        if (lo > k_hi)
-          k_hi = lo;
+        lo = hi = PrsI64(cctrl);
         if (cctrl->lex->cur_tok == TK_DOT_DOT_DOT) {
           Lex(cctrl->lex);
           hi = PrsI64(cctrl);
-          if (hi < k_low)
-            k_low = hi;
-          if (hi > k_hi)
-            k_hi = hi;
-          INS_TMPSS;
-          for (lo = lo + 1; lo <= hi; lo++) {
-            tmps = A_CALLOC(sizeof(CSwitchCase), NULL);
-            last = tmps->val = lo;
-            tmps->label = label->misc;
-            INS_TMPSS;
-          }
-          last++;
-        } else {
-          hi = lo;
-          INS_TMPSS;
-        }
-        if (cctrl->lex->cur_tok == ':') {
-          Lex(cctrl->lex);
-        } else {
-          ParseErr(cctrl, "Expected a ':'.");
-          return 0;
+          if (hi < lo) { int64_t t = lo; lo = hi; hi = t; }
         }
       }
+      if (cctrl->lex->cur_tok != ':') ParseErr(cctrl, "Expected a ':'.");
+      Lex(cctrl->lex);
+      exhausted = hi == INT64_MAX;
+      if (!exhausted) last = hi + 1;
+      tmps = A_CALLOC(sizeof(CSwitchCase), NULL);
+      tmps->range = (CSwitchRange){lo, hi, (uintptr_t)label->misc};
+      tmps->next = header;
+      header = tmps;
+      count++;
       goto add_stmt;
     } else if (PrsKw(cctrl, TK_KW_DEFUALT)) {
       if (lb_dft->flags & CMF_DEFINED) {
@@ -4473,26 +4455,23 @@ ret:
 
   Lex(cctrl->lex);
   cctrl->code_ctrl->break_to = old_break_to;
-  if (header) {
-  gen_tab:
-    jmp_tab = CodeMiscNew(cctrl, CMT_JMP_TAB);
-    jmp_tab->jmp_tab = A_CALLOC((k_hi - k_low + 1) * sizeof(CCodeMisc *), NULL);
-    while (header) {
-      tmps = header->next;
-      jmp_tab->jmp_tab[header->val - k_low] = header->label;
-      A_FREE(header);
-      header = tmps;
-    }
-    jmp_tab->dft_lab = lb_dft;
-    jmp_tab->lo = k_low;
-    jmp_tab->hi = k_hi;
-    // Fill in the NULL's with default
-    for (idx = k_low; idx <= k_hi; idx++) {
-      if (!jmp_tab->jmp_tab[idx - k_low])
-        jmp_tab->jmp_tab[idx - k_low] = lb_dft;
-    }
-    switch_ir->misc = jmp_tab;
+  jmp_tab = CodeMiscNew(cctrl, CMT_JMP_TAB);
+  jmp_tab->flags |= CMF_SWITCH_RANGES;
+  jmp_tab->dft_lab = lb_dft;
+  CSwitchRangeTable *table = A_CALLOC(sizeof(*table) + (size_t)count * sizeof(CSwitchRange), NULL);
+  jmp_tab->jmp_tab = (void *)table;
+  table->count = count;
+  for (int64_t i = 0; header; i++) {
+    tmps = header->next;
+    table->ranges[i] = header->range;
+    A_FREE(header);
+    header = tmps;
   }
+  qsort(table->ranges, (size_t)count, sizeof(CSwitchRange), switch_range_cmp);
+  for (int64_t i = 1; i < count; i++)
+    if (table->ranges[i - 1].hi >= table->ranges[i].lo)
+      ParseErr(cctrl, "Overlapping switch cases.");
+  switch_ir->misc = jmp_tab;
   cctrl->flags = old_flags;
   return 1;
 }

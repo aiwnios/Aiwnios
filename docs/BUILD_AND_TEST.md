@@ -100,6 +100,23 @@ node wasm/node_harness.js --site build-wasm/site \
 
 ---
 
+## AIR submodule
+
+Aiwnios builds against the headers from `vendor/air`. Published checkouts
+require `git submodule update --init --recursive` before using Bazel or CMake.
+For a local AIR repository, use the local checkout as the submodule URL:
+
+```sh
+git submodule init vendor/air
+git config submodule.air.url /absolute/path/to/air
+git -c protocol.file.allow=always submodule update vendor/air
+```
+
+The recorded `../air.git` URL is for the sibling remote once AIR is published.
+Publish the pinned AIR commit before publishing the parent change. AIR's
+standalone C library and tests can be built from its repository; Aiwnios
+includes the same backend headers directly for the in-place compile path.
+
 ## Bazel Build & Caching (Coexists with CMake)
 
 The repository supports **Bazel 9 (Bzlmod)** alongside CMake, with pinned toolchains and persistent incremental caching configured in `.bazelrc` and `MODULE.bazel`:
@@ -114,11 +131,25 @@ The repository supports **Bazel 9 (Bzlmod)** alongside CMake, with pinned toolch
   - Default mode matches CMake's `-O3` / `opt-level=3` without LTO for sub-second incremental relinks; use `--config=release` for Clang full LTO + LLD (`--config=gcc-lto` for GCC LTO) or `--config=dev` for unoptimized `fastbuild`.
   - Put host-specific overrides (e.g. `startup --server_javabase=/usr/lib/jvm/java-21-openjdk` if your system defaults to JDK 27) in `.bazelrc.local` (gitignored).
 
+The opt-in `air-bootstrap` profile runs the native `//:hcrt` action with strict
+AIR, bounded CFG/loop analysis, slot SSA, LICM, and same-module AOT inlining.
+The initial compiler built by `-b` uses LICM level 2; the HCRT AOT pass can
+also use level 3. The settings apply only to that build action. The prepared
+HCRT retains its optimized machine code, but runtime JIT and later `Cmp()`
+calls do not run the added passes, even if the corresponding environment
+variables are present. The existing fast AIR passes remain available when AIR
+is selected for runtime. Plain MIR, Cranelift and Wasm build profiles are
+unchanged.
+
 ### Common Bazel Commands
 
 ```sh
 # Native MIR build + HCRT bootstrap
 bazel build //:aiwnios //:hcrt
+
+# Native optimized AIR bootstrap image; no extra optimization passes in runtime JIT
+bazel build --config=air-bootstrap //:aiwnios //:hcrt
+bazel test --config=air-bootstrap //tests:native_air_bootstrap_test
 
 # Native Cranelift build (Bazel-native Rust) + HCRT bootstrap
 bazel build --config=cranelift //:aiwnios //:hcrt

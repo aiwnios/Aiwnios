@@ -186,6 +186,7 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
   cc->lb_leave=saved_leave_label;
   cc->htc.fun->size&=~7;
   if (cc->flags&CCF_AOT_COMPILE) {
+    AOTSwitchSection(cc,1);
 //ARM likes 4byte align for instrcutions
     while(cc->aotc->rip%4)
       AOTStoreCodeU8(cc,0);
@@ -391,6 +392,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
 //	      if (tmpex && tmpex->type & HTT_GLBL_VAR) //TODO!! extern
 //		LexExcept(cc,"Feature not implemented ");
 	    } else {
+	      AOTSwitchSection(cc,2);
 	      tmpg=CAlloc(sizeof(CHashGlblVar));
 	      if (cc->token=='=')
 		tmpg->data_addr=CAlloc(j);
@@ -628,18 +630,55 @@ class CSubSwitch {
 class CSwitchCase {
   CSwitchCase *next;
   CCodeMisc *label;
-  I64 val;
-  CSubSwitch *ss;
+  I64 lo,hi;
 };
+
+class CSwitchRange {
+  I64 lo,hi;
+  CCodeMisc *label;
+};
+
+CSwitchCase *PrsSwitchSort(CSwitchCase *head,I64 count)
+{
+  CSwitchCase *left,*right,*tail,anchor;
+  I64 n=count>>1,i;
+  if (count<2)
+    return head;
+  tail=head;
+  for (i=1;i<n;i++)
+    tail=tail->next;
+  right=tail->next;
+  tail->next=NULL;
+  left=PrsSwitchSort(head,n);
+  right=PrsSwitchSort(right,count-n);
+  tail=&anchor;
+  while (left && right) {
+    if (left->lo<=right->lo) {
+      tail->next=left;
+      left=left->next;
+    } else {
+      tail->next=right;
+      right=right->next;
+    }
+    tail=tail->next;
+  }
+  if (left)
+    tail->next=left;
+  else
+    tail->next=right;
+  return anchor.next;
+}
 
 U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
 {
   CSwitchCase *header=NULL,*tmps,*tmps1;	//Leaks on except
   CSubSwitch head,*tmpss;			//Leaks on except
-  CCodeMisc *lb_dft,*lb_fwd_case,*mc_jt,*lb_entry,**jmp_table;
-  CIRNode *tmpi_sub,*tmpi_cmp,*tmpi_jmp,*tmpi_start;
-  Bool dft_found=FALSE,nobound;
-  I64 i,k_start=I64_MIN,k_end,lo=I64_MAX,hi=I64_MIN,range;
+  CCodeMisc *lb_dft,*lb_fwd_case,*mc_jt,*lb_entry;
+  CIRNode *tmpi_cmp,*tmpi_jmp,*tmpi_start;
+  CSwitchRange *ranges;
+  I64 *table;
+  Bool dft_found=FALSE,nobound,exhausted=FALSE;
+  I64 i,k_start,k_end,next_key=0,count=0;
 
   if (cc->token=='(')
     nobound=FALSE;
@@ -659,8 +698,6 @@ U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
   mc_jt->begin->use_cnt++;
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  tmpi_sub=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
-  RPNAddNew(cc,IC_SUB,,cmp.internal_types[RT_I64-RT_I0],FALSE);
   if (nobound) {
     RPNAddNew(cc,IC_NOBOUND_SWITCH,mc_jt,,FALSE);
     if (cc->token!=']')
@@ -736,42 +773,31 @@ sw_cont:
 	    RPNAddNew(cc,IC_LABEL,lb_fwd_case,0,FALSE);
 	  }
 	  if (cc->token==':') {
-	    if (k_start==I64_MIN)
-	      k_start=0;
-	    else
-	      k_start++;
-	  } else
-	    k_start=LexExpressionI64(cc);
-	  if (k_start<lo) lo=k_start;
-	  if (k_start>hi) hi=k_start;
-	  if (cc->token==':') {
-	    Lex(cc);
-	    tmps=MAlloc(sizeof(CSwitchCase));
-	    tmps->label=lb_entry;
-	    tmps->val=k_start;
-	    tmps->next=header;
-	    header=tmps;
-	  } else if (cc->token==TK_ELLIPSIS) {
-	    Lex(cc);
-	    k_end=LexExpressionI64(cc);
-	    if (cc->token==':') {
+	    if (exhausted)
+	      LexExcept(cc,"Implicit switch case overflows I64 at ");
+	    k_start=k_end=next_key;
+	  } else {
+	    k_start=k_end=LexExpressionI64(cc);
+	    if (cc->token==TK_ELLIPSIS) {
 	      Lex(cc);
-	      if (k_end<lo) lo=k_end;
-	      if (k_end>hi) hi=k_end;
+	      k_end=LexExpressionI64(cc);
 	      if (k_start>k_end)
 		SwapI64(&k_start,&k_end);
-	      for (i=k_start;i<=k_end;i++) {
-		tmps=MAlloc(sizeof(CSwitchCase));
-		tmps->label=lb_entry;
-		tmps->val=i;
-		tmps->next=header;
-		header=tmps;
-	      }
-	      k_start=k_end;
-	    } else
-	      LexExcept(cc,"Expecting ':' at ");
-	  } else
+	    }
+	  }
+	  if (cc->token!=':')
 	    LexExcept(cc,"Expecting ':' at ");
+	  Lex(cc);
+	  exhausted=k_end==I64_MAX;
+	  if (!exhausted)
+	    next_key=k_end+1;
+	  tmps=MAlloc(sizeof(CSwitchCase));
+	  tmps->label=lb_entry;
+	  tmps->lo=k_start;
+	  tmps->hi=k_end;
+	  tmps->next=header;
+	  header=tmps;
+	  count++;
 	  break;
 	case KW_DFT:
 	  if (head.next!=&head) {
@@ -821,32 +847,29 @@ sw_sub_end:
   if (!dft_found)
     RPNAddNew(cc,IC_LABEL,lb_dft,0,FALSE);
 
-  if (0<lo<=16)
-    lo=0;
-  range=hi-lo+1;
-  if (lo>hi || !(0<range<=0xFFFF))
-    LexExcept(cc,"switch range error at ");
-  jmp_table=MAlloc((sizeof(CCodeMisc *)*range+0x1FF)&~0x1FF);
-  for(i=0;i!=range;i++)
-    jmp_table[i]=lb_dft;
-  tmpi_sub->ic_data=lo;
-  tmps=header;
-  while (tmps) {
-    tmps1=tmps->next;
-    if (jmp_table[tmps->val-lo]!=lb_dft)
-      LexExcept(cc,"Duplicate case at ");
-    else
-      jmp_table[tmps->val-lo]=tmps->label;
-    Free(tmps);
-    tmps=tmps1;
+  // Byte layout shared with CSwitchRangeTable in the C backend.
+  table=MAlloc(sizeof(I64)+count*sizeof(CSwitchRange));
+  *table=count;
+  ranges=table+1;
+  header=PrsSwitchSort(header,count);
+  i=0;
+  while (header) {
+    tmps1=header->next;
+    ranges[i].lo=header->lo;
+    ranges[i].hi=header->hi;
+    ranges[i++].label=header->label;
+    Free(header);
+    header=tmps1;
   }
+  for (i=1;i<count;i++)
+    if (ranges[i-1].hi>=ranges[i].lo) {
+      Free(table);
+      LexExcept(cc,"Overlapping switch cases at ");
+    }
   mc_jt->dft=lb_dft;
-  mc_jt->jmp_table=jmp_table;
-  mc_jt->range=range;
-  // C's CL_MiscJmpCount reads lo/hi; finalization writes addr2.
-  mc_jt->lo=0;
-  mc_jt->hi=range-1;
-  mc_jt->patch_addr=&mc_jt->addr2;
+  mc_jt->flags|=CMF_SWITCH_RANGES;
+  mc_jt->jmp_table=table;
+
 }
 
 U0 PrsNoWarn(CCmpCtrl *cc)

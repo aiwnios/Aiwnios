@@ -67,6 +67,7 @@ class Lower:
         self.callargs=[]
         self.calls=[]
         self.asm=[]
+        self.switchmaps=[]
         self.nedge=0
         self.keys={b:f"llvm{k}" for k,b in enumerate(self.blocks)}
         self.ret=fn.global_value_type.get_function_return()
@@ -74,7 +75,10 @@ class Lower:
                                                for a in fn.arguments):
             fail("unmodeled FP function-entry ABI")
         if str(self.ret)!="void": width(self.ret)
-        decl=str(fn).splitlines()[0]
+        fn_text=str(fn)
+        decl=fn_text.splitlines()[0]
+        self.cas_defs=({i for i in self.where if i.opcode=="cmpxchg"}
+                       if hasattr(m,"target_layout") or "cmpxchg" in fn_text else set())
         self.variadic=fn.global_value_type.is_function_vararg
         self.va_input=object()
         if self.variadic and (
@@ -116,7 +120,7 @@ class Lower:
     def f80_slots(self,x):
         return self.slot((x,0)),self.slot((x,1))
     def reserve_slots(self,x):
-        return self.f80_slots(x) if is_f80(x) else (self.slot(x),)
+        return self.f80_slots(x) if x in self.cas_defs or is_f80(x) else (self.slot(x),)
     def f80_value(self,x):
         if x in self.local:return self.local[x]
         k=x.value_kind.name
@@ -273,6 +277,27 @@ class Lower:
         v=self.value
         w=lambda x:width(x.type)
         text=str(i)
+        if op=="cmpxchg":
+            n=w(o[1])
+            if (n not in (8,16,32,64) or str(o[0].type)!="ptr" or
+                str(o[1].type) not in {"ptr",f"i{n}"} or
+                re.search(r'\b(?:volatile|syncscope)\b',text)):
+                fail("unsupported LLVM compare-exchange type or scope")
+            align=re.search(r",\s*align\s+(\d+)",text)
+            if align and int(align[1])<n//8:
+                fail("unaligned LLVM compare-exchange")
+            # A strong system/seq_cst CAS is a valid implementation of a
+            # weak or more relaxed LLVM CAS. Compare the truncated old value.
+            expected=self.norm(v(o[1]),n)
+            old=self.emit("atomic_cas",v(o[0]),expected,v(o[2]),aux=n//8)
+            return old,self.emit("icmp",old,expected,aux=0)
+        if op=="extractvalue" and o[0] in self.cas_defs:
+            index=re.search(r",\s*([01])(?:\s*,\s*!|\s*$)",text)
+            if not index:
+                fail("unsupported compare-exchange result extraction")
+            field=int(index[1])
+            if o[0] in self.local:return self.local[o[0]][field]
+            return self.slot_get(self.f80_slots(o[0])[field])
         fp=self.fp.instruction(i,v,self.f80_value)
         if fp is not UNHANDLED:return fp
         if op in {"add","sub","mul","and","or","xor","shl","lshr","ashr","udiv","sdiv","urem","srem"}:
@@ -443,20 +468,25 @@ class Lower:
             # constant keys (GetSwitchCases has a distinct representation).
             keys=re.findall(r"(?m)^\s+i\d+ (-?\d+|true|false), label ",str(i))
             if len(keys)!=len(o)-2: fail("unrecognized LLVM switch case spelling")
-            hits=[]
-            for key,dest in zip(keys,o[2:]):
-                number=1 if key=="true" else 0 if key=="false" else int(key)
-                number &= (1<<width(o[0].type))-1
-                equal=self.emit("icmp",self.value(o[0]),self.imm(number),aux=0)
-                hit=f"edge{self.nedge}t"; miss=f"edge{self.nedge}f"; self.nedge+=1
-                self.term("jnz",equal,hit)
-                hits.append((hit,dest))
-                self.block(miss)
-            self.transfer(b,o[1])
-            # AIR JNZ falls through to the next physical block when false.
-            # Keep the miss chain contiguous and put taken edges after it.
-            for hit,dest in hits:
-                self.block(hit); self.transfer(b,dest)
+            # Keep the switch intact so AIR can pick the dispatch strategy.
+            # Outgoing edges still run LLVM's parallel phi copies.
+            edges = {}
+            for dest in o[1:]:
+                if dest not in edges: edges[dest] = f"edge{self.nedge}s{len(edges)}"
+            self.nedge += 1
+            bits = width(o[0].type)
+            cases = []
+            for key, dest in zip(keys, o[2:]):
+                number = 1 if key=="true" else 0 if key=="false" else int(key)
+                number &= (1 << bits) - 1
+                if dest != o[1]: cases.append((number,edges[dest]))
+            cases.sort(key=lambda c: c[0] ^ (1 << 63))
+            sw = len(self.switchmaps)
+            self.switchmaps.append((cases,edges[o[1]]))
+            self.term("switch",self.norm(self.value(o[0]),bits),sw)
+            for dest, edge in edges.items():
+                self.block(edge)
+                self.transfer(b,dest)
         else:fail("LLVM terminator "+i.opcode)
 
     def vector_memory_group(self,group):
@@ -491,13 +521,11 @@ class Lower:
 
     def finish(self):
         # Only export SSA values actually referenced from another AIR block.
-        # Extra split blocks for switch cases read the selector via a slot.
         for b in self.blocks:
             for i in b.instructions:
                 for o in i.operands:
                     if o.value_kind.name=="instruction" and (self.where[o]!=b or i.opcode=="phi"):
                         self.reserve_slots(o)
-                    if i.opcode=="switch" and o.value_kind.name=="instruction":self.reserve_slots(o)
         self.block("args")
         for a in self.fn.arguments:
             n=width(a.type);self.args.append(a)
@@ -527,7 +555,7 @@ class Lower:
                 idx=self.instruction(i)
                 if idx is not None:
                     self.local[i]=idx
-                    if is_f80(i) and (i,0) in self.slots:
+                    if (i in self.cas_defs or is_f80(i)) and (i,0) in self.slots:
                         for slot,half in zip(self.f80_slots(i),idx):
                             self.slot_put(slot,half)
                     elif i in self.slots:self.slot_put(self.slots[i],idx)
@@ -543,9 +571,15 @@ class Lower:
                *["slot u64" for _ in self.slots if not self.spill_slots]]
         lines.extend(f"callarg {i} 0" for i in self.callargs)
         lines.extend(f"call {i} {n} 0 {va} 0 0 0 -1 0 0" for i,n,va in self.calls)
+        first = 0
+        for cases, default in self.switchmaps:
+            lines.extend(f"switchcase {key} {blocks[label]}" for key, label in cases)
+            lines.append(f"switchmap {first} {len(cases)} {blocks[default]}")
+            first += len(cases)
         for k,(_,vs,(op,v,label)) in enumerate(self.ir):
             lines.append(f"block {k}");lines.extend(vs)
-            lines.append(op+(f" {v}" if v is not None else "")+(f" {blocks[label]}" if label else ""))
+            tail = f" {label}" if op == "switch" else f" {blocks[label]}" if label else ""
+            lines.append(op+(f" {v}" if v is not None else "")+tail)
         return "\n".join(lines)+"\n",dict((i,s) for s,i in self.ids.items())
 
 def variadic_entry(name,nargs):

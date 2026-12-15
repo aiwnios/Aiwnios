@@ -1,5 +1,94 @@
 // Zero-copy IR view, function metadata, CCodeMisc, globals, and reloc names.
 
+// Only a directly observed entry qualifies. Never dereference a raw immediate
+// or look up a body by name. AOT, by-reference imports, computed expressions
+// and unresolved symbols must retain their ordinary relocation/call semantics.
+int32_t CL_KnownCallsEnabled(void) {
+  static _Thread_local int enabled;
+  if (!enabled) {
+    const char *v=getenv("AIWN_CIR_KNOWN_CALLS");
+    enabled=v && !strcmp(v,"1") ? 1 : -1;
+  }
+  return enabled > 0;
+}
+
+int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
+  if (!addr || addr == UINTPTR_MAX ||
+      addr == (uintptr_t)CL_DoNothingAddr()) return 0;
+  if (nd->op == IC_I64)
+    return nd->length == 0x4B43414C && nd->integer == addr;
+  if (nd->op == IC_GLOBAL && CL_NODE_MISC(nd)) {
+    CHashGlblVar *g=(CHashGlblVar *)CL_NODE_MISC(nd);
+    return CL_GlobalKind(g)==1 && !(((CHash *)g)->type & HTF_IMPORT) &&
+           !(CL_GlobalFunFlags(g) & (CLSF_CIMPORT|CLSF_FUNPTR)) &&
+           (uintptr_t)CL_GlobalPtr(g)==addr;
+  }
+  return 0;
+}
+
+// Assign no registers here. Both backends consume the same declaration identity
+// and declared type. FRAME remains a correct fallback for old consumers.
+// Keep the prototype bounded and fail closed for frame observation / aliases.
+static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
+  static _Thread_local int enabled, trace;
+  if (!enabled) {
+    const char *v=getenv("AIWN_CIR_TYPED_LOCALS");
+    enabled = v && !strcmp(v,"1") ? 1 : -1;
+    trace = getenv("AIWN_CIR_TYPED_TRACE")!=NULL;
+  }
+  if (enabled < 0 || !CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE)) ||
+      a->n_order > 4096) return;
+  int any = 0;
+  for (int e=1; e<a->n_order; ++e) {
+    CIRNode *n=CIR_AT(a,a->order[e]);
+    if (n->op==IC_RAW_BYTES || n->op==IC_ADDR_OF || n->op==IC_LOCK ||
+        (n->op>=IC_BT && n->op<=IC_LBTR) || n->op==IC_TYPECAST || n->op==IC_SUB_CALL || n->op==IC_SUB_RET ||
+        n->op==IC_SUB_PROLOG || n->op==IC_GET_VARGS_PTR ||
+        (n->flags&ICF_LOCK_EXPR)) return;
+    if (n->op==IC_BASE_PTR && n->local_id<0) any=1;
+  }
+  if (!any) return;
+  // Byte ownership by declaration prevents an untagged/overlapping view of a
+  // local from disagreeing with its SSA value. No unbounded frame allocation.
+  unsigned char bytes[4097]={0}, bad[128]={0};
+  int ends[128]={0}, types[128]={0};
+  for (int e=1; e<a->n_order; ++e) {
+    CIRNode *n=CIR_AT(a,a->order[e]);
+    if (n->op!=IC_BASE_PTR) continue;
+    int64_t off=n->integer;
+    int tag=n->local_id < 0 && n->local_id >= -2047 ? -n->local_id : 0;
+    int id=tag>>4, raw=tag&15;
+    if (!id && off<=0) continue; // caller arguments cannot overlap private slots
+    if(off<=0 || off>4096) return;
+    if(id) {
+      if(raw!=n->raw || raw<RT_I64i || raw>RT_PTR ||
+         off<8 || (ends[id] && (ends[id]!=off || types[id]!=raw))) bad[id]=1;
+      ends[id]=off; types[id]=raw;
+    }
+    int w=8; // conservatively treat unknown views as eight bytes
+    if (n->raw==RT_I8i || n->raw==RT_U8i) w=1;
+    if (n->raw==RT_I16i || n->raw==RT_U16i) w=2;
+    if (n->raw==RT_I32i || n->raw==RT_U32i) w=4;
+    for(int k=0;k<w && off-k>0;++k) {
+      int old=bytes[off-k], owner=id?id:255;
+      if(old && old!=owner) {
+        if(id) bad[id]=1;
+        if(old<128) bad[old]=1;
+        bytes[off-k]=255;
+      } else bytes[off-k]=owner;
+    }
+  }
+  int uses=0;
+  for (int e=1; e<a->n_order; ++e) {
+    CIRNode *n=CIR_AT(a,a->order[e]);
+    if(n->op==IC_BASE_PTR && n->local_id<0 && n->local_id>=-2047) {
+      int id=(-n->local_id)>>4;
+      if(id && !bad[id]) {n->local_id=0x544c0000|id; ++uses;}
+    }
+  }
+  if(trace && uses) fprintf(stderr,"typed-cir: %s %d uses\n",CL_CurFuncName(cc),uses);
+}
+
 // ---- zero-copy IR view ------------------------------------------------------
 // No snapshot, no translation, no second graph: hand the backend the borrowed
 // CIRArray's chunk table and execution-order list.  CL_IrNode()/CL_IrLink()
@@ -11,6 +100,7 @@ CLIrArray CL_IrArrayBuild(CCmpCtrl *cc) {
   CIRArray *a = cc->code_ctrl->ir;
   if (!a || !a->chunk || !a->order)
     return (CLIrArray){NULL, NULL, 0, 0}; // let the backend report it loudly
+  finish_typed_locals(cc, a);
   return (CLIrArray){(const CLFlatNode *const *)a->chunk, a->order, a->n,
                      a->n_order};
 }
@@ -55,6 +145,137 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
       }
     }
   }
+}
+
+// An incoming argument's virtual slot is defined by the backend's ABI ARG,
+// never by an IR guess at a machine register. The proven mask is per-compile;
+// no frame offsets or declaration tags are rewritten by this check.
+static int value_arg_width(int raw) {
+  switch (raw) {
+  case RT_I8i: case RT_U8i: return 1;
+  case RT_I16i: case RT_U16i: return 2;
+  case RT_I32i: case RT_U32i: return 4;
+  default: return 8;
+  }
+}
+
+uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
+  static _Thread_local int enabled, trace;
+  if (!enabled) {
+    const char *v = getenv("AIWN_CIR_VALUE_ARGS");
+    enabled = v && !strcmp(v, "1") ? 1 : -1;
+    trace = getenv("AIWN_CIR_VALUE_ARGS_TRACE") != NULL;
+  }
+  if (enabled < 0 || info->is_vargs || info->param_count <= 0 ||
+      info->param_count > CIR_VALUE_ARG_LIMIT ||
+      !CL_BackendOwnsOptimizations(info->is_aot))
+    return 0;
+
+  CIRArray *a = cc->code_ctrl->ir;
+  if (!a || a->n_order > 4096) return 0;
+  struct ArgHome {
+    int64_t end;
+    int32_t raw, tag;
+    int has_frame;
+    const CIRNode *prologue_dest;
+  } home[CIR_VALUE_ARG_LIMIT] = {{0}};
+  const int count = (int)info->param_count;
+  int i = 0;
+  if (cc->cur_fun) {
+    // During C bootstrap a definition is transiently HTF_EXTERN for self-relocs.
+    if ((cc->cur_fun->base.flags & (CLSF_VARGS | CLSF_FUNPTR | CLSF_CIMPORT |
+                                    CLSF_CIMPORT_NAKED)) ||
+        (cc->cur_fun->base.base.type & HTF_IMPORT))
+      return 0;
+    for (CMemberLst *m = cc->cur_fun->base.members_lst; m && i < count;
+         m = m->next, ++i) {
+      home[i] = (struct ArgHome){
+          .end = m->off, .raw = m->member_class->raw_type,
+          .tag = (int32_t)m->opt_idx, .has_frame = m->reg == REG_NONE
+      };
+    }
+  } else {
+    CIRNode *prev = NULL;
+    for (int e = 1; e < a->n_order && i < count; ++e) {
+      if (!a->order[e]) continue;
+      CIRNode *n = CIR_AT(a, a->order[e]);
+      if (n->op == __IC_ARG) {
+        if (!prev || n->integer != i) return 0;
+        home[i++] = (struct ArgHome){
+            .end = prev->integer, .raw = prev->raw, .tag = prev->local_id,
+            .has_frame = prev->op == IC_BASE_PTR, .prologue_dest = prev
+        };
+      }
+      prev = n;
+    }
+  }
+  if (i != count) return 0;
+
+  uint64_t ok = 0;
+  for (i = 0; i < count; ++i) {
+    const struct ArgHome *h = &home[i];
+    if (!h->has_frame) continue;
+    if (h->end < -4096 || h->end > 4096) return 0;
+    const int decl_raw = -(int64_t)h->tag & 15;
+    if (h->raw >= RT_I64i && h->raw <= RT_PTR &&
+        decl_raw >= RT_I64i && decl_raw <= RT_PTR &&
+        CIR_ValueArgIndex(h->tag) == i &&
+        (h->prologue_dest || h->raw == decl_raw))
+      ok |= UINT64_C(1) << i;
+  }
+  if (!ok) return 0;
+  // The C bootstrap holds its prologue homes in the member list rather
+  // than the CIR, so also check those accesses, even for an unused arg.
+  for (i = 0; cc->cur_fun && i < count; ++i) {
+    if (!home[i].has_frame) continue;
+    for (uint64_t r = ok & ~(UINT64_C(1) << i); r; r &= r - 1) {
+      int id = __builtin_ctzll(r);
+      if (home[i].end - value_arg_width(home[i].raw) < home[id].end &&
+          home[id].end - 8 < home[i].end)
+        ok &= ~(UINT64_C(1) << id);
+    }
+  }
+
+  for (int e = 1; ok && e < a->n_order; ++e) {
+    if (!a->order[e]) continue;
+    const CIRNode *n = CIR_AT(a, a->order[e]);
+    // No implicit frame observers: skip asm/pins, all address-of (including
+    // stack/parameter escapes), alternate views, fences and subroutines.
+    if (n->op == IC_RAW_BYTES || n->op == IC_IREG || n->op == IC_FREG ||
+        n->op == IC_ADDR_OF || n->op == IC_TYPECAST || n->op == IC_LOCK ||
+        n->op == IC_STORE || n->op == IC_SUB_CALL || n->op == IC_SUB_RET ||
+        n->op == IC_SUB_PROLOG || n->op == IC_GET_VARGS_PTR ||
+        (n->op >= IC_BT && n->op <= IC_LBTR) || (n->flags & ICF_LOCK_EXPR))
+      return 0;
+    if (n->op != IC_BASE_PTR) continue;
+    const int64_t end = n->integer;
+    if (end < -4096 || end > 4096) return 0;
+    const int width = value_arg_width(n->raw);
+    const int source = CIR_ValueArgIndex(n->local_id);
+    for (uint64_t r = ok; r; r &= r - 1) {
+      const int id = __builtin_ctzll(r);
+      const struct ArgHome *h = &home[id];
+      if (n->local_id == h->tag) {
+        // The self-hosted prologue's old storage/ABI raw is retained.
+        // All ordinary uses must match the declared source raw exactly.
+        if (end == h->end &&
+            (n == h->prologue_dest || n->raw == (-(int64_t)h->tag & 15)))
+          continue;
+      } else if (source != id &&
+                 (end - width >= h->end || h->end - 8 >= end)) {
+        continue;
+      }
+      // Either a different view overlaps the home, or this declaration
+      // name arrived with a different extent/type. Keep the original home.
+      ok &= ~(UINT64_C(1) << id);
+    }
+  }
+  if (trace && ok) {
+    const char *name = cc->cur_fun ? CL_CurFuncName(cc) : CL_AotFunName(cc);
+    fprintf(stderr, "value-cir: %s %016llx\n", name && *name ? name : "<jit>",
+            (unsigned long long)ok);
+  }
+  return ok;
 }
 
 static CMemberLst *MemberAt(CCmpCtrl *cc, int64_t i) {
@@ -128,13 +349,26 @@ char *CL_MiscStr(CCodeMisc *m) {
 CCodeMisc *CL_MiscDft(CCodeMisc *m) {
   return m->dft_lab;
 }
+/* Negative count denotes a legacy dense table (e.g. assembler clients).
+ * New parsers store sorted intervals, including a zero-count default-only switch. */
+int64_t CL_MiscRangeCount(CCodeMisc *m) {
+  if (!m || !(m->flags & CMF_SWITCH_RANGES) || !m->jmp_tab) return -1;
+  return ((const CSwitchRangeTable *)(const void *)m->jmp_tab)->count;
+}
+CCodeMisc *CL_MiscRangeAt(CCodeMisc *m, int64_t i, int64_t *lo, int64_t *hi) {
+  if (i < 0 || i >= CL_MiscRangeCount(m)) return NULL;
+  const CSwitchRangeTable *t = (const void *)m->jmp_tab;
+  *lo = t->ranges[i].lo;
+  *hi = t->ranges[i].hi;
+  return (CCodeMisc *)(uintptr_t)t->ranges[i].label;
+}
 int64_t CL_MiscJmpCount(CCodeMisc *m) {
-  if (!m || !m->jmp_tab)
+  if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES))
     return 0;
   return m->hi - m->lo + 1;
 }
 CCodeMisc *CL_MiscJmpAt(CCodeMisc *m, int64_t i) {
-  if (!m || !m->jmp_tab)
+  if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES))
     return NULL;
   return m->jmp_tab[i];
 }
@@ -206,6 +440,14 @@ CCodeMisc *CL_GlobalRelocMisc(CCmpCtrl *cc, CHashGlblVar *g) {
 }
 const char *CL_RelocName(CCodeMisc *m) {
   return m && m->str ? m->str : "";
+}
+void *CL_RelocJitTarget(CCodeMisc *m) {
+  // .STATIC_N is scoped to the creating compile/module. Its generated load
+  // must use the slot the frontend patches, even if the loaded HCRT has a
+  // globally visible symbol with the same spelling.
+  if (!m || (m->flags & CMF_STATIC) || !m->str || !*m->str)
+    return NULL;
+  return CL_SymValByName(m->str);
 }
 /* HolyC-only tail of class CCodeMisc (KernelA.HH:1807): the self-hosted
    compiler's array-element initializers store the element byte offset in

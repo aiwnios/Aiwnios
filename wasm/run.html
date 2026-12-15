@@ -285,12 +285,19 @@ async function start() {
   if (image.byteLength < 32 || new DataView(image.buffer, image.byteOffset, image.byteLength).getUint32(4, true) !== 0x4d534157)
     throw new Error('HCRT2.BIN is not a WebAssembly HCRT image');
   setLoadingStage('Initializing WebAssembly runtime…', 70);
+  const jitMode = new URLSearchParams(location.search).get('jit');
   Module = {
+    aiwnAirJit: jitMode === 'air',
+    aiwnAirJitStrict: jitMode === 'air-strict',
     arguments: [],
     canvas: document.getElementById('canvas'),
     onAiwnStage: setLoadingStage,
     print: (...args) => { output.textContent += '\n' + args.join(' '); },
-    printErr: (...args) => reportError(args.join(' ')),
+    printErr: (...args) => {
+      const message = args.join(' ');
+      if (/^air-wasm-jit owned /m.test(message)) console.debug(message);
+      else reportError(message);
+    },
     preRun: [function() {
       setLoadingStage('Mounting TempleOS filesystem…', 75);
       if (assetsRaw) unpackAssets(Module.FS, assetsRaw);

@@ -28,6 +28,15 @@ Both reads are retained before the write, including for overlapping buffers.
 Other vector data flow and vector parameters are still unsupported. This
 recognizes vector IR already emitted by Clang; it does not vectorize loops.
 
+## Compare-exchange
+
+Naturally aligned LLVM `cmpxchg` on 8-, 16-, 32- or 64-bit integers or
+64-bit pointers lowers to AIR's `atomic_cas`. LLVM's `extractvalue` uses
+the old value or the success bit, including across basic blocks. Weak CAS
+is implemented with strong CAS and supported memory orders are strengthened
+to sequential consistency. Volatile CAS, explicit sync scopes and other
+atomic operations are not lowered by this bridge.
+
 ## Whole TinyCC
 
 Point `TINYCC_SOURCE` to an unmodified TinyCC Git checkout at the pinned revision.

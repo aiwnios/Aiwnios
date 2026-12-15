@@ -216,6 +216,7 @@ unsafe extern "C" {
         out: *mut CLBuiltinInfo,
     ) -> i32;
     fn CL_GetFuncInfo(cc: *mut CCmpCtrl, out: *mut FuncInfo);
+    fn CL_PrepareValueArgs(cc: *mut CCmpCtrl, info: *const FuncInfo) -> u64;
     fn CL_FunMemberCount(cc: *mut CCmpCtrl) -> i64;
     fn CL_FunMemberSlot(cc: *mut CCmpCtrl, i: i64, out: *mut i64) -> i32;
     fn CL_FunMemberRaw(cc: *mut CCmpCtrl, i: i64) -> i32;
@@ -232,12 +233,16 @@ unsafe extern "C" {
     fn CL_MiscStrLen(m: *mut CCodeMisc) -> i64;
     fn CL_MiscStr(m: *mut CCodeMisc) -> *mut c_char;
     fn CL_MiscDft(m: *mut CCodeMisc) -> *mut CCodeMisc;
+    fn CL_MiscRangeCount(m: *mut CCodeMisc) -> i64;
+    fn CL_MiscRangeAt(m: *mut CCodeMisc, i: i64, lo: *mut i64, hi: *mut i64) -> *mut CCodeMisc;
     fn CL_MiscJmpCount(m: *mut CCodeMisc) -> i64;
     fn CL_MiscJmpAt(m: *mut CCodeMisc, i: i64) -> *mut CCodeMisc;
     fn CL_MiscStealStr(m: *mut CCodeMisc);
 
     // Global/function accessors now take the pointer cached in CLFlatNode,
     // not an opaque node pointer (no per-node traversal in the backend).
+    fn CL_KnownCallsEnabled() -> i32;
+    fn CL_IsKnownCallEntry(nd: *const ClFlatNode, addr: usize) -> i32;
     fn CL_GlobalKind(g: *mut CHashGlblVar) -> i32;
     fn CL_GlobalPtr(g: *mut CHashGlblVar) -> *mut c_void;
     fn CL_GlobalOrigPtr(g: *mut CHashGlblVar) -> *mut c_void;
@@ -250,6 +255,7 @@ unsafe extern "C" {
     fn CL_RelocMiscForName(cc: *mut CCmpCtrl, name: *const c_char) -> *mut CCodeMisc;
     fn CL_GlobalRelocMisc(cc: *mut CCmpCtrl, g: *mut CHashGlblVar) -> *mut CCodeMisc;
     fn CL_RelocName(m: *mut CCodeMisc) -> *const c_char;
+    fn CL_RelocJitTarget(m: *mut CCodeMisc) -> *mut c_void;
     fn CL_FunArityByName(name: *const c_char) -> i32;
     fn CL_FunVargsByName(name: *const c_char) -> i32;
     // declared signature by stable symbol name.  F64 parameters and
@@ -503,6 +509,9 @@ struct ScActive {
 
 // Env flags are read tens of thousands of times per bootstrap; `std::env::var`
 // takes a lock and scans the environment every call.  Cache at first use.
+const CIR_ADDR_SCALE: i32 = 0x415301;
+const CIR_ADDR_FIELD: i32 = 0x415302;
+static STRUCT_ADDRESS: OnceLock<bool> = OnceLock::new();
 static CL_DEBUG_CACHE: OnceLock<bool> = OnceLock::new();
 static CL_DUMP_CACHE: OnceLock<bool> = OnceLock::new();
 static CL_DUMP_FAIL_CACHE: OnceLock<bool> = OnceLock::new();
@@ -2021,12 +2030,34 @@ fn rpn_arity(ty: i32, len: i64) -> (usize, usize) {
     }
 }
 
+// Match CIR_VALUE_ARG_BIAS/LIMIT in c/cir.h. Argument identities are
+// disjoint from ordinary private locals (1..127) and pinned registers.
+const VALUE_ARG_BIAS: i64 = 129;
+const VALUE_ARG_LIMIT: i64 = 64;
+
+fn value_arg_key(i: i64) -> i64 {
+    i64::MIN + VALUE_ARG_BIAS + i
+}
+
+fn uses_value_arg(mask: u64, i: i64) -> bool {
+    (0..VALUE_ARG_LIMIT).contains(&i) && mask & (1u64 << i) != 0
+}
+
+fn cir_value_arg_index(tag: i32) -> i64 {
+    (-(i64::from(tag)) >> 4) - VALUE_ARG_BIAS
+}
+
 unsafe fn compile_impl(
     cc: *mut CCmpCtrl,
     res_sz: *mut i64,
     dbg_info: *mut *mut c_char,
     heap: *mut CHeapCtrl,
 ) -> Result<*mut c_void, String> {
+    let struct_address = *STRUCT_ADDRESS.get_or_init(|| {
+        std::env::var("AIWN_CIR_STRUCT_ADDR").as_deref() == Ok("1")
+            && !std::env::var("AIWN_CIR_LEGACY_OPT").is_ok_and(|v| !v.is_empty() && v != "0")
+    });
+
     let mut info = FuncInfo {
         frame_size: 0,
         param_count: 0,
@@ -2045,6 +2076,7 @@ unsafe fn compile_impl(
         return Err("IR view empty".into());
     }
     let flat = Ir::from_arr(&flat_arr);
+    let value_args = CL_PrepareValueArgs(cc, &info);
     // statement/expression compiles have no `cur_fun` and no AOT
     // function name.  Give their debug lines a stable `__stmt_<line>` label;
     // this is display-only and never enters the inliner or the generated code.
@@ -2346,6 +2378,7 @@ unsafe fn compile_impl(
     let sub_ret = b.declare_var(types::I64);
     let zero = b.ins().iconst(types::I64, 0);
     b.def_var(sub_ret, zero);
+    let use_known_calls = info.is_aot == 0 && CL_KnownCallsEnabled() != 0;
     let mut be = Backend {
         cc,
         strings_on_heap: info.strings_on_heap != 0,
@@ -2425,6 +2458,10 @@ unsafe fn compile_impl(
             let nd = &flat[i];
             let id = nd.integer as i64;
             match nd.op {
+                IC_BASE_PTR if (nd.length & !127) == 0x544c0000 => {
+                    let local = i64::MIN + i64::from(nd.length & 127);
+                    if !ids_i.contains(&local) { ids_i.push(local); }
+                }
                 IC_IREG if !ids_i.contains(&id) => ids_i.push(id),
                 IC_FREG if !ids_f.contains(&id) => ids_f.push(id),
                 _ => {}
@@ -2435,6 +2472,12 @@ unsafe fn compile_impl(
             let v = b.declare_var(types::I64);
             b.def_var(v, zero);
             be.ireg_vars.insert(id, v);
+        }
+        for i in 0..info.param_count {
+            if uses_value_arg(value_args, i) {
+                let v = b.declare_var(types::I64);
+                be.ireg_vars.insert(value_arg_key(i), v);
+            }
         }
         for id in ids_f {
             let v = b.declare_var(types::I64);
@@ -2450,6 +2493,9 @@ unsafe fn compile_impl(
             let kind = CL_FunMemberSlot(cc, i, &mut off);
             let raw = CL_FunMemberRaw(cc, i);
             let dest = match kind {
+                0 if uses_value_arg(value_args, i) => {
+                    Val::reg(be.ireg_vars[&value_arg_key(i)], raw, 0)
+                }
                 0 => Val::lvalue(be.frame_addr(&mut b, off), raw, 0),
                 1 => be.ireg_lvalue(&mut b, off, raw, 0),
                 2 => be.freg_lvalue(&mut b, off, raw, 0),
@@ -2509,6 +2555,9 @@ unsafe fn compile_impl(
             let dt = dn.op;
             let raw = dn.raw;
             let dest = match dt {
+                IC_BASE_PTR if uses_value_arg(value_args, i) => {
+                    Val::reg(be.ireg_vars[&value_arg_key(i)], raw, 0)
+                }
                 IC_BASE_PTR => Val::lvalue(be.frame_addr(&mut b, dn.integer as i64), raw, 0),
                 IC_IREG => be.ireg_lvalue(&mut b, dn.integer as i64, raw, 0),
                 IC_FREG => be.freg_lvalue(&mut b, dn.integer as i64, raw, 0),
@@ -2865,10 +2914,19 @@ unsafe fn compile_impl(
                     stack.push(Val::rvalue(addr, raw, node));
                 }
             }
+            IC_BASE_PTR if (nd.length & !127) == 0x544c0000 => {
+                let key = i64::MIN + i64::from(nd.length & 127);
+                stack.push(Val::reg(be.ireg_vars[&key], nd.raw, node));
+            }
             IC_BASE_PTR => {
-                let off = nd.integer as i64;
-                let addr = be.frame_addr(&mut b, off);
-                stack.push(Val::frame_lvalue(addr, nd.raw, node, off));
+                let arg = cir_value_arg_index(nd.length);
+                if uses_value_arg(value_args, arg) {
+                    stack.push(Val::reg(be.ireg_vars[&value_arg_key(arg)], nd.raw, node));
+                } else {
+                    let off = nd.integer as i64;
+                    let addr = be.frame_addr(&mut b, off);
+                    stack.push(Val::frame_lvalue(addr, nd.raw, node, off));
+                }
             }
             IC_IREG => {
                 stack.push(be.ireg_lvalue(&mut b, nd.integer as i64, nd.raw, node));
@@ -2961,26 +3019,15 @@ unsafe fn compile_impl(
                     // already defined gets its absolute address embedded
                     // directly; only undefined symbols (forward refs) use
                     // the patchable slot + CHashImport mechanism.
-                    let raw = cstr_bytes(CL_RelocName(nd.misc() as *mut CCodeMisc));
+                    let p = CL_RelocJitTarget(m);
                     if cl_debug() {
-                        let nm = cp437_to_utf8(raw);
-                        let p0 = if raw.is_empty() {
-                            None
-                        } else {
-                            let cs0 = std::ffi::CString::new(raw).unwrap();
-                            Some(unsafe { CL_SymValByName(cs0.as_ptr()) })
-                        };
-                        eprintln!("RELOC-JIT name={:?} symval={:?}", nm, p0);
+                        let nm = cp437_to_utf8(cstr_bytes(CL_RelocName(m)));
+                        eprintln!("RELOC-JIT name={:?} symval={:p}", nm, p);
                     }
-                    if !raw.is_empty() {
-                        let cs = std::ffi::CString::new(raw).unwrap();
-                        let p = unsafe { CL_SymValByName(cs.as_ptr()) };
-                        if !p.is_null() {
-                            let v = b.ins().iconst(types::I64, p as i64);
-                            let val = Val::rvalue(v, nd.raw, node);
-                            stack.push(val);
-                            continue;
-                        }
+                    if !p.is_null() {
+                        let v = b.ins().iconst(types::I64, p as i64);
+                        stack.push(Val::rvalue(v, nd.raw, node));
+                        continue;
                     }
                 }
                 let name = be.reloc_symbol(m)?;
@@ -3365,6 +3412,20 @@ unsafe fn compile_impl(
                         be.f64_to_bits(&mut b, r)
                     } else {
                         match ty {
+                            IC_ADD if struct_address
+                                && nd.length == CIR_ADDR_FIELD
+                                && flat.get(right.origin as usize).is_some_and(|v| v.op == IC_I64) =>
+                            {
+                                b.ins().iadd_imm_s(lb, flat[right.origin as usize].integer as i64)
+                            }
+                            IC_MUL if struct_address
+                                && nd.length == CIR_ADDR_SCALE
+                                && flat.get(right.origin as usize).is_some_and(|v|
+                                    v.op == IC_I64 && matches!(v.integer, 2 | 4 | 8)) =>
+                            {
+                                let stride = flat[right.origin as usize].integer;
+                                b.ins().ishl_imm_s(lb, i64::from(stride.trailing_zeros()))
+                            }
                             IC_ADD => b.ins().iadd(lb, rb),
                             IC_SUB => b.ins().isub(lb, rb),
                             IC_MUL => b.ins().imul(lb, rb),
@@ -3871,7 +3932,12 @@ unsafe fn compile_impl(
                             &stable_key,
                         )
                     } else {
+                        // An exact JIT entry is already an identity. Do not
+                        // replace a mutable body by a same-named CLIF template.
                         match callee.known_addr {
+                            Some(addr) if use_known_calls && callee.origin == funnode &&
+                                CL_IsKnownCallEntry(fnode, addr) != 0 =>
+                                be.call_known(&mut b, addr, &pass, sig, ""),
                             Some(addr) => be.call_known(&mut b, addr, &pass, sig, &stable_key),
                             None => be.call_addr(&mut b, callee_bits, &pass, sig),
                         }
@@ -3952,7 +4018,66 @@ unsafe fn compile_impl(
                 } else {
                     be.label_block(&mut b, dft)
                 };
-                if (8..=4096).contains(&cnt) {
+                let nranges = CL_MiscRangeCount(m);
+                if nranges >= 0 {
+                    let mut cases = Vec::with_capacity(nranges as usize);
+                    for i in 0..nranges {
+                        let (mut lo, mut hi) = (0, 0);
+                        let target = CL_MiscRangeAt(m, i, &mut lo, &mut hi);
+                        if target.is_null() {
+                            return Err("unresolved switch range".into());
+                        }
+                        cases.push((lo, hi, be.label_block(&mut b, target)));
+                    }
+                    // Dense, reasonably occupied switches still get a table.
+                    // Otherwise the cost is proportional to the source case count.
+                    let dense = cases.first().zip(cases.last()).and_then(|(first, last)| {
+                        let span = i128::from(last.1) - i128::from(first.0) + 1;
+                        if cases.len() < 5 || !(8..=4096).contains(&span) {
+                            return None;
+                        }
+                        let occupied: i128 = cases.iter().map(|&(lo, hi, _)|
+                            i128::from(hi) - i128::from(lo) + 1).sum();
+                        (2 * occupied >= span).then_some((first.0, span as usize))
+                    });
+                    if let Some((lo, span)) = dense {
+                        let idx = b.ins().iadd_imm_s(bits, lo.wrapping_neg());
+                        let inside = b.create_block();
+                        let miss = b.ins().icmp_imm_s(
+                            IntCC::UnsignedGreaterThanOrEqual, idx, span as i64,
+                        );
+                        b.ins().brif(miss, dftblk, &[], inside, &[]);
+                        b.switch_to_block(inside);
+                        let mut blocks = vec![dftblk; span];
+                        for (first, last, target) in cases {
+                            let from = first.wrapping_sub(lo) as usize;
+                            let to = last.wrapping_sub(lo) as usize;
+                            blocks[from..=to].fill(target);
+                        }
+                        // Each BlockCall owns its value-list handle. Reusing
+                        // a BlockCall here aliases operands that passes mutate.
+                        let targets: Vec<_> = blocks.into_iter()
+                            .map(|block| b.func.dfg.block_call(block, &[]))
+                            .collect();
+                        let def = b.func.dfg.block_call(dftblk, &[]);
+                        let table = b.create_jump_table(JumpTableData::new(def, &targets));
+                        let idx = b.ins().ireduce(types::I32, idx);
+                        b.ins().br_table(idx, table);
+                    } else {
+                        for (lo, hi, target) in cases {
+                            let c = if lo == hi {
+                                b.ins().icmp_imm_s(IntCC::Equal, bits, lo)
+                            } else {
+                                let delta = b.ins().iadd_imm_s(bits, lo.wrapping_neg());
+                                b.ins().icmp_imm_s(IntCC::UnsignedLessThanOrEqual, delta, hi.wrapping_sub(lo))
+                            };
+                            let nxt = b.create_block();
+                            b.ins().brif(c, target, &[], nxt, &[]);
+                            b.switch_to_block(nxt);
+                        }
+                        b.ins().jump(dftblk, &[]);
+                    }
+                } else if (8..=4096).contains(&cnt) {
                     // The frontend has already materialized the contiguous
                     // range [lo, hi], including default entries for holes.
                     // Subtract in i64 and guard the full-width unsigned
@@ -4919,6 +5044,14 @@ pub unsafe extern "C" fn CL_OptLevelFromName(name: *const c_char) -> i32 {
 // ---------------------------------------------------------------------------
 // C entry point
 // ---------------------------------------------------------------------------
+#[unsafe(no_mangle)]
+pub extern "C" fn CL_BackendOwnsOptimizations(_is_aot: i64) -> i64 {
+    unsafe extern "C" {
+        fn AiwnCirLegacyOpt() -> i64;
+    }
+    i64::from(unsafe { AiwnCirLegacyOpt() } == 0)
+}
+
 /// Compile a HolyC IR function owned by `cctrl` and return its executable entry.
 ///
 /// # Safety
@@ -5083,6 +5216,8 @@ mod tests {
             });
         }
         #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_PrepareValueArgs(_cc: *mut CCmpCtrl, _info: *const FuncInfo) -> u64 { 0 }
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_FunMemberCount(_cc: *mut CCmpCtrl) -> i64 { 0 }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_FunMemberSlot(_cc: *mut CCmpCtrl, _i: i64, _out: *mut i64) -> i32 { 0 }
@@ -5111,11 +5246,19 @@ mod tests {
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscDft(_m: *mut CCodeMisc) -> *mut CCodeMisc { ptr::null_mut() }
         #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscRangeCount(_m: *mut CCodeMisc) -> i64 { -1 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_MiscRangeAt(_m: *mut CCodeMisc, _i: i64, _lo: *mut i64, _hi: *mut i64) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscJmpCount(_m: *mut CCodeMisc) -> i64 { 0 }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscJmpAt(_m: *mut CCodeMisc, _i: i64) -> *mut CCodeMisc { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_MiscStealStr(_m: *mut CCodeMisc) {}
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_KnownCallsEnabled() -> i32 { 0 }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_IsKnownCallEntry(_nd: *const ClFlatNode, _addr: usize) -> i32 { 0 }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_GlobalKind(_g: *mut CHashGlblVar) -> i32 { 0 }
         #[unsafe(no_mangle)]
@@ -5138,6 +5281,8 @@ mod tests {
         pub unsafe extern "C" fn CL_RelocMiscForName(_cc: *mut CCmpCtrl, _name: *const c_char) -> *mut CCodeMisc { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_GlobalRelocMisc(_cc: *mut CCmpCtrl, _g: *mut CHashGlblVar) -> *mut CCodeMisc { ptr::null_mut() }
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn CL_RelocJitTarget(_m: *mut CCodeMisc) -> *mut c_void { ptr::null_mut() }
         #[unsafe(no_mangle)]
         pub unsafe extern "C" fn CL_RelocName(_m: *mut CCodeMisc) -> *const c_char { c"".as_ptr() }
         #[unsafe(no_mangle)]

@@ -3,6 +3,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import struct
 
 
@@ -166,16 +167,39 @@ def add_hot_export(bundle, index):
     return out
 
 
+def check_air_ownership(path, base, count):
+    owned = set()
+    for line in path.read_bytes().splitlines():
+        if line.startswith(b'air-wasm-aot fallback '):
+            raise ValueError(f'AOT fallback in {path}: {line.decode(errors="replace")}')
+        if not line.startswith(b'air-wasm-aot owned '):
+            continue
+        match = re.search(rb' index=(\d+) bytes=\d+$', line)
+        if not match:
+            raise ValueError(f'invalid AOT ownership record in {path}')
+        index = int(match[1])
+        if index in owned or not base <= index < base + count:
+            raise ValueError(f'duplicate or out-of-range AIR entry {index}')
+        owned.add(index)
+    if len(owned) != count:
+        raise ValueError(f'AIR emitted {len(owned)} of {count} HCRT entries')
+
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path, nargs='?')
     parser.add_argument('hot_ordinal', type=int, nargs='?', default=-1)
     parser.add_argument('--check-hcrt', action='store_true')
+    parser.add_argument('--require-air-log', type=Path,
+                        help='require AIR ownership of every bundled function')
     args = parser.parse_args()
     try:
         bundle, base, count, data_base, data_len = read_image(args.image.read_bytes(), args.check_hcrt)
         first_function = check_bundle(bundle, base, count, data_base, data_len)
+        if args.require_air_log:
+            check_air_ownership(args.require_air_log, base, count)
         if args.hot_ordinal >= 0:
             if args.hot_ordinal >= count:
                 raise ValueError('hot function ordinal is outside the WASM bundle')

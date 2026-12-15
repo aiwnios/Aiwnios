@@ -176,10 +176,12 @@ U8 *LexStmt2Bin(CCmpCtrl *cc,I64 *_type,I64 cmp_flags=0)
 	  RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
 	  RPNAddNew(cc,IC_RET,0,cmp.internal_types[RT_I64-RT_I0],FALSE);
       }
-      if(cc->flags&CCF_AOT_COMPILE)
+      if(cc->flags&CCF_AOT_COMPILE) {
+        AOTSwitchSection(cc,1);
 //ARM likes 4byte align for instrcutions
         while(cc->aotc->rip%4)
 	  AOTStoreCodeU8(cc,0);
+      }
         res=COCCompile(cc,&size,NULL,_type);
       if (res) {
         if (cc->flags&CCF_AOT_COMPILE) {
@@ -245,6 +247,11 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
   cc->htc.local_hash_table->next=cc->htc.glbl_hash_table;
   cc->htc.local_var_lst=cc->htc.fun; //HolyC local vars
   cc->htc.fun=NULL;
+#ifndef TARGET_WASM
+  Bool air_inline_root=(cc->flags&CCF_AOT_COMPILE)&&cc->aot_depth==1;
+  if(air_inline_root)
+    CL_AirInlineScope(cc->htc.glbl_hash_table(U8 *),0);
+#endif
   try {
     if (cmp_flags&CMPF_LEX_FIRST)
       Lex(cc);
@@ -273,6 +280,16 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
     }
     okay=FALSE;
   }
+#ifndef TARGET_WASM
+  if(air_inline_root) {
+    I64 air_inline_op=-1;
+    if(okay) air_inline_op=1;
+    if(!CL_AirInlineScope(cc->htc.glbl_hash_table(U8 *),air_inline_op)) {
+      PrintErr("AIR inlining: a same-module target changed binding. Retry without AIWN_BLOCK_AOT_INLINE.\n");
+      okay=FALSE;
+    }
+  }
+#endif
   if (!okay) {
     if (cc->error_cnt<1)
       cc->error_cnt=1;

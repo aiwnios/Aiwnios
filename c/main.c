@@ -28,6 +28,7 @@
 #endif
 #include "c/aiwn_windows.h"
 #include "c/cl_bridge.h"
+#include "c/backend/aot_inline_bridge.h"
 #include "c/hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
@@ -978,6 +979,38 @@ static int64_t STK_StrIMatch(int64_t *stk) {
   return 0;
 #endif
 }
+/* Bootstrap can rely on the runtime's fixed host string-import ABI, but
+ * not on arbitrary HolyC functions with the same spelling. Match the actual
+ * registered implementation, rejecting shadowing or missing bindings. */
+static int bootstrap_read_only_import(const char *name) {
+  if (!name || !Fs || !Fs->hash_table) return 0;
+  static const struct { const char *name; void *fn; } map[] = {
+    {"StrLen", (void *)STK_StrLen}, {"StrMatch", (void *)STK_StrMatch},
+    {"StrIMatch", (void *)STK_StrIMatch}, {"StrCmp", (void *)STK_StrCmp},
+    {"StrNCmp", (void *)STK_StrNCmp}, {"StrICmp", (void *)STK_StrICmp},
+    {"StrNICmp", (void *)STK_StrNICmp},
+    {"CL_Sin", (void *)CL_Sin}, {"CL_Cos", (void *)CL_Cos},
+    {"CL_Tan", (void *)CL_Tan}, {"CL_Atan", (void *)CL_Atan},
+    {"CL_Pow", (void *)CL_Pow},
+    {"__GetTicksHP", (void *)STK___GetTicksHP},
+  };
+  for (size_t i = 0; i < sizeof map / sizeof *map; i++) {
+    if (strcmp(name, map[i].name)) continue;
+    CHash *sym = HashFind((char *)name, Fs->hash_table,
+                         HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
+    void *expected = map[i].fn;
+    if (!sym) return 0;
+    if (sym->type & HTT_EXPORT_SYS_SYM)
+      return ((CHashExport *)sym)->oval == expected;
+    if (sym->type & HTT_FUN) {
+      CHashFun *fun = (CHashFun *)sym;
+      return (fun->base.flags & CLSF_CIMPORT) && fun->orig_fun_ptr == expected;
+    }
+    return 0;
+  }
+  return 0;
+}
+
 
 MATHFUNDEF(log10);
 MATHFUNDEF(log2);
@@ -1285,6 +1318,9 @@ static int64_t STK___HC_CodeMiscLabelNew(int64_t *stk) {
 }
 static int64_t STK___HC_CmpCtrlNew(int64_t *stk) {
   return (int64_t)__HC_CmpCtrlNew();
+}
+static int64_t STK_CL_BackendOwnsOptimizations(int64_t *stk) {
+  return CL_BackendOwnsOptimizations(stk[0]);
 }
 static int64_t STK___HC_CodeCtrlPush(int64_t *stk) {
   return (int64_t)__HC_CodeCtrlPush((CCodeCtrl *)stk[0]);
@@ -1652,6 +1688,7 @@ static void BootAiwnios(char *bootstrap_text) {
 #endif
     PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
     PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
+    PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
     PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
     PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
     PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);
@@ -1798,6 +1835,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3);
     PrsAddSymbol("__HC_CodeMiscLabelNew", STK___HC_CodeMiscLabelNew, 2);
     PrsAddSymbol("__HC_CmpCtrlNew", STK___HC_CmpCtrlNew, 0);
+    PrsAddSymbol("CL_BackendOwnsOptimizations",STK_CL_BackendOwnsOptimizations,1);
     PrsAddSymbol("__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1);
     PrsAddSymbol("__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1);
     PrsAddSymbol("__HC_Compile", STK___HC_Compile, 4);
@@ -2020,7 +2058,9 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #else
 #  error "Arch not supported"
 #endif
+    AiwnSetBootstrapCompiler(bootstrap_read_only_import);
     BootAiwnios(buf);
+    AiwnSetBootstrapCompiler(NULL);
   } else
     BootAiwnios(NULL);
 #if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
@@ -2031,7 +2071,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #endif
   glbl_table = Fs->hash_table;
   if (hcrt)
-    loaded_hcrt = Load(hcrt, hcrt_size);
+    loaded_hcrt = AiwnLoadHcrt(hcrt, hcrt_size);
 }
 static int64_t quit = 0, quit_code = 0;
 static void AiwniosBye() {
@@ -2058,6 +2098,8 @@ static void AiwniosBye() {
 static void ExitAiwnios(int64_t *stk) {
   quit = 1, quit_code = stk[0];
   if (arg_cmd_line->count || arg_bootstrap_bin->count) {
+    if (arg_bootstrap_bin->count && !stk[0] && AiwnJitInlineEnabled())
+      AiwnJitInlineSaveHcrt(t_drive);
     AiwniosBye();
 #if defined(__EMSCRIPTEN__)
     /* -b compiles twice and writes HCRT2.BIN; it must NOT continue into the

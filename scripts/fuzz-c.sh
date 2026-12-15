@@ -39,6 +39,7 @@ ALL_TARGETS=(
   fuzz_fs_vfs
   fuzz_lex_parse
   fuzz_loader
+  fuzz_block_backend
 )
 
 if [[ $# -gt 0 ]]; then

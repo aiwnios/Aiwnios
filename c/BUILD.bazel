@@ -56,7 +56,7 @@ cc_library(
         "**/*.inc",
     ]) + [":generated.h"],
     includes = ["."],
-    deps = select({
+    deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],
         "//bazel:os_macos": ["@macos_sdl2//:headers"],
         "//conditions:default": [],
@@ -118,9 +118,14 @@ cc_library(
     }),
     deps = [
         ":hdrs",
+        "@air//:headers",
         ":mir_cc",
         "//vendor/abseil",
-    ],
+    ] + select({
+        "//bazel:is_wasm": ["@air//:air_wasm64"],
+        "//bazel:is_wasm_hcrt": ["@air//:air"],
+        "//conditions:default": [],
+    }),
 )
 
 cc_library(

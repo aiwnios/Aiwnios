@@ -65,7 +65,7 @@ typedef struct {
 /* DK_SHORT is a placeholder data item whose blob-ref disp32 is a short
    reference (patched by FillInShortCalls with a *relative* displacement), not
    a blob-internal absolute address like the other kinds. */
-typedef enum { DK_BYTES, DK_RELOC, DK_JMPTAB, DK_SHORT } DataKind;
+typedef enum { DK_BYTES, DK_RELOC, DK_JMPTAB, DK_SHORT, DK_JIT_ENTRY } DataKind;
 typedef struct {
   DataKind kind;
   unsigned char *bytes;

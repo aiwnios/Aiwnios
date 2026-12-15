@@ -168,7 +168,7 @@ void OptPassFixFunArgs(CCmpCtrl *cctrl) {
   }
 }
 
-// Opcodes whose pointer arithmetic OptPassExpandPtrs rewrites.  Shared by the
+// Opcodes whose pointer arithmetic NormalizePointerOperations rewrites. Shared by the
 // counting and collecting walks so the two cannot drift apart.
 static inline int IsPtrExpandOp(int64_t op) {
   switch (op) {
@@ -193,7 +193,7 @@ static inline int IsPtrExpandOp(int64_t op) {
 //
 // THIS WILL ALSO REMOVE "derefencing function pointers"
 //
-void OptPassExpandPtrs(CCmpCtrl *cctrl) {
+static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
   CIRNode *rpn, *new, *lit, *new2, *new3, *a, *b, **list;
   CArrayDim *dim;
   int64_t cnt = 0, cnt2, total_off, raw_type;
@@ -242,6 +242,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
         } else {
           new = CirNew(cctrl->code_ctrl);
           new->op = IC_MUL;
+          new->length = CIR_ADDR_SCALE;
           CirInsBefore(cctrl->code_ctrl, new, b);
           lit = CirNew(cctrl->code_ctrl);
           lit->op = IC_I64;
@@ -260,6 +261,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       if (CIR_ClassStars(cctrl->code_ctrl, a) || CIR_Dim(a)) {
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         CirInsBefore(cctrl->code_ctrl, new, b);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -270,6 +272,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
                  rpn->op != IC_ADD_EQ) {
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         CirInsBefore(cctrl->code_ctrl, new, a);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -289,6 +292,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       if (dim->next) {
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         new->raw = RT_I64i;
         CIR_SetClass(new, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
         CirInsAfter(cctrl->code_ctrl, new, rpn);
@@ -308,6 +312,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
         CirInsAfter(cctrl->code_ctrl, new2, rpn);
         new = CirNew(cctrl->code_ctrl);
         new->op = IC_MUL;
+        new->length = CIR_ADDR_SCALE;
         CirInsAfter(cctrl->code_ctrl, new, new2);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -371,7 +376,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       raw_type = rpn->raw;
       a = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
       total_off = rpn->local_mem->off;
-      for (; a->op == IC_DOT; a = b) {
+      for (; legacy_opt && a->op == IC_DOT; a = b) {
         b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (a)->idx)->next);
         raw_type = a->raw;
         total_off += a->local_mem->off;
@@ -383,6 +388,7 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       CirInsBefore(cctrl->code_ctrl, new, a);
       new2 = CirNew(cctrl->code_ctrl);
       new2->op = IC_ADD;
+      new2->length = CIR_ADDR_FIELD;
       new2->raw = RT_PTR;
       CirInsAfter(cctrl->code_ctrl, new2, rpn);
       new3 = CirNew(cctrl->code_ctrl);
@@ -406,11 +412,12 @@ void OptPassExpandPtrs(CCmpCtrl *cctrl) {
       CirInsAfter(cctrl->code_ctrl, new2, rpn);
       CirInsBefore(cctrl->code_ctrl, new, rpn);
       rpn->op = IC_ADD;
+      rpn->length = CIR_ADDR_FIELD;
       rpn->raw = RT_PTR;
     }
   }
-  // Remove addresses of dereferences
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
+  // Only a legacy canonicalization: AIR already represents lvalues as addresses.
+  if (legacy_opt) for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
        rpn != CIR_HEAD_NODE(cctrl->code_ctrl);) {
     a = rpn;
     b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
@@ -1103,7 +1110,37 @@ static int OptMemberVarSortSz(const COptMemberVar *a, const COptMemberVar *b) {
   return (asz > bsz) - (asz < bsz);
 }
 
-void OptPassRegAlloc(CCmpCtrl *cctrl) {
+static int64_t place_frame_slot(CMemberLst *m, int64_t off) {
+  if (m->reg != REG_NONE || (m->flags & MLF_STATIC))
+    return off;
+  int64_t align;
+  switch (m->member_class->raw_type) {
+  case RT_U0: case RT_U8i: case RT_I8i: align = 1; break;
+  case RT_I16i: case RT_U16i: align = 2; break;
+  case RT_I32i: case RT_U32i: align = 4; break;
+  default: align = 8; break;
+  }
+  off += (align - off % align) % align;
+  int64_t sz = m->member_class->sz * m->dim.total_cnt;
+  m->off = off;
+#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) || \
+    defined(__riscv__) || defined(__wasm__) || defined(__EMSCRIPTEN__)
+  // The MIR backend's frame model is the same on every target:
+  // `frame_base = frame_alloc + frame_size` and FRAME(off) resolves to
+  // `frame_base - off`.  Offsets therefore have to name the *end* of
+  // each slot (off += slot size), or the first local lands one past the
+  // frame and consecutive slots overlap: on aarch64 the unshifted
+  // offsets 0/8/16 made a 12-byte MemSet at FRAME(16) overwrite the
+  // pointer at FRAME(8), which is why Str2Date passed a truncated
+  // address to StrNCmp.  This used to be guarded as x86/RISC-V only;
+  // that was an x86 frame-layout assumption, not an ABI difference.
+  m->off += sz;
+#endif
+  off += sz;
+  return off;
+}
+
+static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
   /*
    * Heres the deal. AIWNIOS will not do fancy register allocation
    * shenanigins. We will get a score for REG_MAYBE|REG_ALLOC(bigger
@@ -1111,69 +1148,99 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
    * If we dereference a variable with IC_ADDR,it will be turned into
    * REG_NONE(can't get pointer of register)
    */
-  COptMemberVar *mv;
-  CMemberLst *tmpm;
+  COptMemberVar *mv = NULL;
   CIRNode *rpn, *next;
-  int64_t i, cnt, ireg, freg, off, align, sz;
+  int64_t i, cnt, ireg, freg, off;
   if (!cctrl->cur_fun)
     return;
   cnt = cctrl->cur_fun->base.member_cnt;
-  mv = A_CALLOC(sizeof(COptMemberVar) * cnt, NULL);
-  i = 0;
-  for (tmpm = cctrl->cur_fun->base.members_lst; tmpm; tmpm = tmpm->next) {
-    mv[i].m = tmpm;
-    tmpm->opt_idx = i;
-    if (tmpm->flags & MLF_STATIC)
-      mv[i].m->reg = REG_NONE;
-    mv[i++].score = 1;
-  }
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
-       rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
-    // Only IC_LOCAL (use count) and IC_ADDR_OF (address-taken => no register)
-    // affect allocation.  Every other opcode was a no-op `continue` in the
-    // old 60-case switch; two comparisons replace the jump table.
-    if (rpn->op == IC_PAREN || rpn->op == IC_NAME)
-      abort();
-    if (rpn->op == IC_LOCAL) {
-      i = rpn->local_mem ? rpn->local_mem->opt_idx : -1;
-      if (i >= 0 && i < cnt && mv[i].m == rpn->local_mem)
-        mv[i].score++;
-    } else if (rpn->op == IC_ADDR_OF) {
-      next = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      if (next->op == IC_LOCAL) {
-        i = next->local_mem ? next->local_mem->opt_idx : -1;
-        if (i >= 0 && i < cnt && mv[i].m == next->local_mem) {
-          mv[i].score = 0;
+  if (!legacy_opt) {
+    // Ordinary locals get declaration-order slots. Explicit bindings alone
+    // keep a register id, subject to the existing addressability rule.
+    int has_explicit_register = 0;
+    int ordinal = 0;
+    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
+      ++ordinal;
+      int raw = m->member_class->ptr_star_cnt ? RT_PTR : m->member_class->raw_type;
+      int id = ordinal > cctrl->cur_fun->argc && ordinal <= 127 ? ordinal : 0;
+      if (ordinal <= cctrl->cur_fun->argc && ordinal <= CIR_VALUE_ARG_LIMIT &&
+          !(m->flags & MLF_DFT_AVAILABLE))
+        id = CIR_VALUE_ARG_BIAS + ordinal - 1;
+      m->opt_idx = id && (m->reg == REG_MAYBE || m->reg == REG_ALLOC) &&
+          !m->dim.next && !m->fun_ptr && !(m->flags & MLF_STATIC) &&
+          raw >= RT_I64i && raw <= RT_PTR &&
+          (raw == RT_PTR || (!m->member_class->members_lst && m->member_class->sz == 8)) ?
+          -((id << 4) | raw) : 0;
+      if (m->reg == REG_MAYBE || m->reg == REG_ALLOC || (m->flags & MLF_STATIC))
+        m->reg = REG_NONE;
+      has_explicit_register |= m->reg != REG_NONE;
+    }
+    if (has_explicit_register) {
+      for (rpn = CIR_First(cctrl->code_ctrl); rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
+           rpn = CIR_AT(cctrl->code_ctrl->ir, rpn->next)) {
+        if (rpn->op != IC_ADDR_OF)
+          continue;
+        next = CIR_AT(cctrl->code_ctrl->ir, rpn->next);
+        if (next->op == IC_LOCAL && next->local_mem)
+          next->local_mem->reg = REG_NONE;
+      }
+    }
+  } else {
+    mv = A_CALLOC(sizeof(COptMemberVar) * cnt, NULL);
+    i = 0;
+    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
+      m->opt_idx = i;
+      if (m->flags & MLF_STATIC) m->reg = REG_NONE;
+      mv[i++] = (COptMemberVar){.score = 1, .m = m};
+    }
+    for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
+         rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
+         rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
+      // Only IC_LOCAL (use count) and IC_ADDR_OF (address-taken => no register)
+      // affect allocation.  Every other opcode was a no-op `continue` in the
+      // old 60-case switch; two comparisons replace the jump table.
+      if (rpn->op == IC_PAREN || rpn->op == IC_NAME)
+        abort();
+      if (rpn->op == IC_LOCAL) {
+        i = rpn->local_mem ? rpn->local_mem->opt_idx : -1;
+        if (i >= 0 && i < cnt && mv[i].m == rpn->local_mem)
+          mv[i].score++;
+      } else if (rpn->op == IC_ADDR_OF) {
+        next = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
+        if (next->op == IC_LOCAL) {
+          i = next->local_mem ? next->local_mem->opt_idx : -1;
+          if (i >= 0 && i < cnt && mv[i].m == next->local_mem) {
+            mv[i].score = 0;
+            mv[i].m->reg = REG_NONE;
+          }
+        }
+      }
+    }
+    qsort(mv, cnt = cctrl->cur_fun->base.member_cnt, sizeof(COptMemberVar),
+          OptMemberVarSort);
+    // Virtual register ids are abstract names only: Cranelift's SSA allocator
+    // decides where each value lives (register or stack spill).  The old code
+    // assigned hardware register numbers and then immediately forced REG_NONE,
+    // so no IREG/FREG node ever reached the backend.  Keep the frontend's job
+    // to naming variables; leave all allocation to Cranelift.
+    ireg = 0;
+    freg = 0;
+    for (i = cnt - 1; i >= 0; i--) {
+      if (mv[i].m->reg == REG_MAYBE || mv[i].m->reg == REG_ALLOC) {
+        if (mv[i].m->member_class->raw_type == RT_F64) {
+          mv[i].m->reg = (int8_t)freg++;
+        } else if (RT_I8i <= mv[i].m->member_class->raw_type &&
+                   mv[i].m->member_class->raw_type <= RT_PTR &&
+                   !mv[i].m->dim.next) {
+          mv[i].m->reg = (int8_t)ireg++;
+        } else {
           mv[i].m->reg = REG_NONE;
         }
       }
     }
+    // Time to assign the rest of the function members to the base pointer
+    qsort(mv, cnt, sizeof(COptMemberVar), OptMemberVarSortSz);
   }
-  qsort(mv, cnt = cctrl->cur_fun->base.member_cnt, sizeof(COptMemberVar),
-        OptMemberVarSort);
-  // Virtual register ids are abstract names only: Cranelift's SSA allocator
-  // decides where each value lives (register or stack spill).  The old code
-  // assigned hardware register numbers and then immediately forced REG_NONE,
-  // so no IREG/FREG node ever reached the backend.  Keep the frontend's job
-  // to naming variables; leave all allocation to Cranelift.
-  ireg = 0;
-  freg = 0;
-  for (i = cnt - 1; i >= 0; i--) {
-    if (mv[i].m->reg == REG_MAYBE || mv[i].m->reg == REG_ALLOC) {
-      if (mv[i].m->member_class->raw_type == RT_F64) {
-        mv[i].m->reg = (int8_t)freg++;
-      } else if (RT_I8i <= mv[i].m->member_class->raw_type &&
-                 mv[i].m->member_class->raw_type <= RT_PTR &&
-                 !mv[i].m->dim.next) {
-        mv[i].m->reg = (int8_t)ireg++;
-      } else {
-        mv[i].m->reg = REG_NONE;
-      }
-    }
-  }
-  // Time to assign the rest of the function members to the base pointer
-  qsort(mv, cnt, sizeof(COptMemberVar), OptMemberVarSortSz);
 #if defined(__riscv__) || defined(__riscv)
   // In RiscV
   //  s0    -> TOP
@@ -1183,53 +1250,12 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
 #else
   off = 0;
 #endif
-  for (i = 0; i != cnt; i++) {
-    if (mv[i].m->reg == REG_NONE && !(mv[i].m->flags & MLF_STATIC)) {
-      switch (mv[i].m->member_class->raw_type) {
-        break;
-      case RT_U0:
-        align = 1;
-        break;
-      case RT_U8i:
-        align = 1;
-        break;
-      case RT_I8i:
-        align = 1;
-        break;
-      case RT_I16i:
-        align = 2;
-        break;
-      case RT_U16i:
-        align = 2;
-        break;
-      case RT_I32i:
-        align = 4;
-        break;
-      case RT_U32i:
-        align = 4;
-        break;
-      default:
-        align = 8;
-      }
-      off += (align - off % align) % align;
-      sz = mv[i].m->member_class->sz;
-      sz *= mv[i].m->dim.total_cnt;
-      mv[i].m->off = off;
-#if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) ||         \
-    defined(__riscv__) || defined(__wasm__) || defined(__EMSCRIPTEN__)
-      // The MIR backend's frame model is the same on every target:
-      // `frame_base = frame_alloc + frame_size` and FRAME(off) resolves to
-      // `frame_base - off`.  Offsets therefore have to name the *end* of
-      // each slot (off += slot size), or the first local lands one past the
-      // frame and consecutive slots overlap: on aarch64 the unshifted
-      // offsets 0/8/16 made a 12-byte MemSet at FRAME(16) overwrite the
-      // pointer at FRAME(8), which is why Str2Date passed a truncated
-      // address to StrNCmp.  This used to be guarded as x86/RISC-V only;
-      // that was an x86 frame-layout assumption, not an ABI difference.
-      mv[i].m->off += mv[i].m->member_class->sz * mv[i].m->dim.total_cnt;
-#endif
-      off += sz;
-    }
+  if (legacy_opt) {
+    for (i = 0; i != cnt; ++i)
+      off = place_frame_slot(mv[i].m, off);
+  } else {
+    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next)
+      off = place_frame_slot(m, off);
   }
   if (cctrl->cur_fun)
     cctrl->cur_fun->base.sz = off; // Stack size
@@ -1249,6 +1275,7 @@ void OptPassRegAlloc(CCmpCtrl *cctrl) {
           rpn->op = IC_IREG;
         rpn->integer = i;
       } else {
+        if (!legacy_opt) rpn->local_id = rpn->local_mem->opt_idx;
         i = rpn->local_mem->off;
         rpn->op = IC_BASE_PTR;
         rpn->integer = i;
@@ -1373,7 +1400,7 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
 // frame_size and FRAME(off) resolves to frame_base - off.  An array element
 // at index i therefore lives at FRAME(base - i*size), not FRAME(base + ...).
 // The aarch64 port used += here (copied from the "stack grows up" fallback)
-// while the frame-offset shift in OptPassRegAlloc already treats aarch64 like
+// while the frame-offset shift in PlaceLocals already treats aarch64 like
 // x86/RISC-V; the two halves have to agree or local arrays are reversed:
 // `U8 drv[3]; drv[0]='T'; drv[1]=':'; drv[2]=0;` produced "T\xea/" instead of
 // "T:/" in DirNameAbs, which in turn broke Cd("T:/Src") in the bootstrap.
@@ -1411,22 +1438,27 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
   }
 }
 
-// The shared optimization pipeline for both JIT/AOT (Compile) and bytecode
-// (CompileBC) code generation.  Kept in one place so the two cannot drift.
-static void RunOptPasses(CCmpCtrl *cctrl) {
+// Required legalization only: type resolution, argument ABI expansion,
+// pointer/array/member address arithmetic, and local storage placement.
+// PrsTryConstEval remains separate: the language needs compile-time values
+// for array sizes, static initializers, defaults, and similar constructs.
+static void PrepareCIR(CCmpCtrl *cctrl, int backend_owns_optimization) {
   for (CIRNode *r = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
        r != CIR_HEAD_NODE(cctrl->code_ctrl);
        r = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (r)->idx)->next))
     AssignRawTypeToNode(cctrl, r);
   OptPassFixFunArgs(cctrl);
-  OptPassExpandPtrs(cctrl);
-  OptPassConstFold(cctrl);
-  OptPassMergeCommunitives(cctrl);
-  // OptPassDeadCodeElim(cctrl);
-  OptPassRegAlloc(cctrl);
-  OptPassRemoveUselessArith(cctrl);
-  OptPassRemoveUselessTypecasts(cctrl);
-  OptPassMergeAddressOffsets(cctrl);
+  NormalizePointerOperations(cctrl, !backend_owns_optimization);
+  if (!backend_owns_optimization) {
+    OptPassConstFold(cctrl);
+    OptPassMergeCommunitives(cctrl);
+  }
+  PlaceLocals(cctrl, !backend_owns_optimization);
+  if (!backend_owns_optimization) {
+    OptPassRemoveUselessArith(cctrl);
+    OptPassRemoveUselessTypecasts(cctrl);
+    OptPassMergeAddressOffsets(cctrl);
+  }
 }
 
 char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
@@ -1440,7 +1472,7 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
     cctrl->code_ctrl = cctrl->code_ctrl;
 #endif
   int64_t old_flags = cctrl->flags;
-  RunOptPasses(cctrl);
+  PrepareCIR(cctrl, CL_BackendOwnsOptimizations(!!(cctrl->flags & CCF_AOT_COMPILE)));
   // Populate only the index links the Rust backend actually reads:
   //  - `callee` for CALL nodes (function name/arity lookup);
   //  - `arg1` of a relational operator and `fwd` of its physical successor,

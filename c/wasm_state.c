@@ -150,6 +150,19 @@ EM_JS(int, AiwnWasmLateLink, (void), {
   return Module.aiwnLateLink(Module._AiwnWasmPendingAddress(), Module._AiwnWasmPendingSize(), -1);
 });
 
+EM_JS(int, AiwnWasmAirJitEnabled, (void), {
+  return Module.aiwnAirJitStrict === true ? 2 : Module.aiwnAirJit === true ? 1 : 0;
+});
+
+EM_JS(int, AiwnWasmAirLateLink, (const void *ptr, size_t len), {
+  try {
+    return Module.aiwnLateLink(ptr, len, -1);
+  } catch (e) {
+    console.error("AIR Wasm module link rejected:", String(e));
+    return -1;
+  }
+});
+
 EM_JS(int, AiwnWasmIsCodePtr, (void *ptr), {
   return Module.aiwnIsCodePtr(ptr);
 });
@@ -393,23 +406,18 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmSetFsTask(int64_t task) {
   return (int64_t)(uintptr_t)state_for_task(task);
 }
 
-/* Per-task frame allocation cell (bundle generated code).  The last qword of
- * the task's 2048-byte context area holds this task's frame-top bump pointer.
- * It is disjoint per task, so concurrent JSPI stacks never hand out the same
- * frame addresses (the shared Emscripten __stack_pointer made armed SETJMP
- * pads collide across tasks, re-entering the wrong frame on a longjmp). */
+/* Keep the existing frame-top cell ABI for MIR and shipped HCRT. The
+ * preceding reserved word records the allocated arena's lower bound for AIR. */
 #define AIWN_TASK_FRAME_CELL_OFF 2040
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFrameCell(void) {
   int64_t *cell =
       (int64_t *)((char *)state_for_task(GetHolyFs()) + AIWN_TASK_FRAME_CELL_OFF);
   if (!*cell) {
-    /* 1 MiB of frame scratch per task, taken from the AIWNIOS heap so the
-     * linear memory is already mapped (a raw address above the heap faults
-     * during the bootstrap, whose memory is smaller than RUN's). */
     char *arena = A_MALLOC(0x100000, NULL);
     if (!arena)
       return 0;
     memset(arena + 0x100000 - 8, 0, 8);
+    cell[-1] = (int64_t)(uintptr_t)arena;
     *cell = (int64_t)(uintptr_t)arena + 0x100000;
   }
   return (int64_t)(uintptr_t)cell;

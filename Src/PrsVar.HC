@@ -88,6 +88,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	    throw('Compiler');
 	  if(to) {RPNAddNew(cc,IC_ASSIGN,,tmpc,FALSE);
 	  RPNAddNew(cc,IC_RET,0,tmpc,FALSE);
+	  AOTSwitchSection(cc,1);
 	  while(cc->aotc->rip&3)
 	    AOTStoreCodeU8(cc,0);
 
@@ -255,6 +256,7 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
   if (cc->flags&CCF_AOT_COMPILE && pass==2) {
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
       RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
+      AOTSwitchSection(cc,1);
 //ARM likes 4byte align for instrcutions
       while(cc->aotc->rip%4)
         AOTStoreCodeU8(cc,0);
@@ -572,6 +574,21 @@ pvl_restart3:
       else
 	MemberAdd(cc,tmpm,tmpc,PRS1B_NULL);
       tmpc->member_cnt++;
+      // Source identity only; no allocation, sorting or register scoring.
+      if(mode.u8[1]==PRS1B_LOCAL_VAR && !(mode&PRSF_UNION) &&
+         tmpc->member_cnt<=127 && tmpm->reg!=REG_NONE &&
+         !(0<=tmpm->reg<REG_NONE) && !tmpm->dim.next && !tmpm->fun_ptr &&
+         !Bt(&cc->opts,OPTf_NO_REG_VAR) &&
+         (tmpm->member_class->ptr_stars_cnt ||
+          (tmpm->member_class->size==8 && RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64)))
+        tmpm->cir_local_id=tmpc->member_cnt;
+      if(mode.u8[1]==PRS1B_FUN_ARG && !(mode&PRSF_UNION) &&
+         tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT && cc->token!='=' &&
+         tmpm->reg!=REG_NONE && !(0<=tmpm->reg<REG_NONE) &&
+         !tmpm->dim.next && !tmpm->fun_ptr && !Bt(&cc->opts,OPTf_NO_REG_VAR) &&
+         (tmpm->member_class->ptr_stars_cnt ||
+          (tmpm->member_class->size==8 && RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64)))
+        tmpm->cir_local_id=CIR_VALUE_ARG_BIAS+tmpc->member_cnt-1;
       if (mode.u8[1]==PRS1B_STATIC_LOCAL_VAR) {
 	// The statics census happens at declaration time so the IR emitter can
 	// bake the member's slot offset into its ADD immediate.  Walk the
@@ -610,6 +627,7 @@ pvl_restart3:
 	  else
 	    tmpm->static_data=MAlloc(k /*,Fs->code_heap*/);
 	  if (cc->flags&CCF_AOT_COMPILE)	{ //TODO gutted by nroot
+	    AOTSwitchSection(cc,2);
 	    tmpm->static_data_rip=cc->aotc->rip;
 	    k>>=3;
 	    while (k--)

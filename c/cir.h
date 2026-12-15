@@ -18,6 +18,22 @@
 #define CIR_CHUNK_SZ   (1u << CIR_CHUNK_BITS)
 #define CIR_CHUNK_MASK (CIR_CHUNK_SZ - 1u)
 
+// The private-scalar tag namespace is 1..127. Incoming arguments use
+// declaration IDs 129..192 and retain the original FRAME displacement.
+#define CIR_VALUE_ARG_BIAS 129
+#define CIR_VALUE_ARG_LIMIT 64
+
+static inline int CIR_ValueArgIndex(int32_t tag) {
+  if (tag > -(CIR_VALUE_ARG_BIAS * 16) ||
+      tag <= -((CIR_VALUE_ARG_BIAS + CIR_VALUE_ARG_LIMIT) * 16))
+    return -1;
+  return ((-tag) >> 4) - CIR_VALUE_ARG_BIAS;
+}
+
+static inline int CIR_UsesValueArg(uint64_t mask, unsigned i) {
+  return i < CIR_VALUE_ARG_LIMIT && (mask & (UINT64_C(1) << i));
+}
+
 struct CCmpCtrl;
 struct CCodeCtrl;
 typedef struct CIRNode CIRNode;
@@ -35,7 +51,7 @@ struct CIRNode {
   int32_t arg2;   // second operand root
   int32_t callee; // CALL callee node (was ICArgN(r,length))
   // ---- payload (the old CRPN scalar fields) ----
-  int32_t length; // operand count / arg count / byte count
+  union { int32_t length, local_id; }; // leaves have fixed arity: BASE_PTR carries declaration metadata
   int32_t raw;    // RT_* raw type
   int32_t flags;  // ICF_* flags
   int32_t line;   // source line
@@ -53,6 +69,8 @@ struct CIRNode {
   };
   void *misc2, *misc3, *misc4;
 };
+
+enum { CIR_ADDR_SCALE = 0x415301, CIR_ADDR_FIELD = 0x415302 };
 
 typedef struct CIRChunk {
   CIRNode node[CIR_CHUNK_SZ];

@@ -117,6 +117,7 @@ class Snapshot {
       case Instruction::Call: case Instruction::ICmp: case Instruction::FCmp:
       case Instruction::GetElementPtr: case Instruction::Alloca:
       case Instruction::Load: case Instruction::Store: case Instruction::Switch:
+      case Instruction::AtomicCmpXchg: case Instruction::ExtractValue:
         R["text"] = printValue(V);
         break;
       }

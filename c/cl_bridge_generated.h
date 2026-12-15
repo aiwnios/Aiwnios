@@ -87,11 +87,19 @@ extern char *CL_MiscStr(struct CCodeMisc *m);
 
 extern struct CCodeMisc *CL_MiscDft(struct CCodeMisc *m);
 
+extern int64_t CL_MiscRangeCount(struct CCodeMisc *m);
+
+extern struct CCodeMisc *CL_MiscRangeAt(struct CCodeMisc *m, int64_t i, int64_t *lo, int64_t *hi);
+
 extern int64_t CL_MiscJmpCount(struct CCodeMisc *m);
 
 extern struct CCodeMisc *CL_MiscJmpAt(struct CCodeMisc *m, int64_t i);
 
 extern void CL_MiscStealStr(struct CCodeMisc *m);
+
+extern int32_t CL_KnownCallsEnabled(void);
+
+extern int32_t CL_IsKnownCallEntry(const struct CLFlatNode *nd, uintptr_t addr);
 
 extern int32_t CL_GlobalKind(struct CHashGlblVar *g);
 
@@ -116,6 +124,7 @@ extern struct CCodeMisc *CL_RelocMiscForName(struct CCmpCtrl *cc, const char *na
 extern struct CCodeMisc *CL_GlobalRelocMisc(struct CCmpCtrl *cc, struct CHashGlblVar *g);
 
 extern const char *CL_RelocName(struct CCodeMisc *m);
+extern void *CL_RelocJitTarget(struct CCodeMisc *m);
 
 extern int32_t CL_FunArityByName(const char *name);
 

@@ -7,6 +7,69 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   CLIrArray arr = CL_IrArrayBuild(cc);
   if (!arr.order || !arr.chunks || arr.n_order <= 0)
     FAIL("IR view empty");
+#if AIWN_BLOCK_WASM
+  if (info.is_aot && CL_AotBundleActive()) {
+    static _Thread_local int air_aot_mode;
+    if (!air_aot_mode)
+      air_aot_mode=aiwn_env_flag("AIWN_AIR_WASM_AOT_STRICT",1)?2:
+                   aiwn_env_flag("AIWN_AIR_WASM_AOT",1)?1:-1;
+    if (air_aot_mode>0) {
+      const char *why=NULL;
+      char *entry=air_try_wasm_aot(cc,&arr,&info,res_sz,dbg_info,&why);
+      if (entry) return entry;
+      if (getenv("AIWN_AIR_WASM_AOT_TRACE")) {
+        const char *name=CL_AotFunName(cc);
+        fprintf(stderr,"air-wasm-aot fallback %s reason=%s\n",
+                name && *name?name:"<anon>",why?why:"unknown");
+      }
+      if (air_aot_mode==2) {
+        const char *name=CL_AotFunName(cc);
+        FAIL("AIR Wasm AOT strict mode: %s: %s",
+             name && *name?name:"<anon>",why?why:"unknown");
+      }
+    }
+  }
+#if defined(__EMSCRIPTEN__)
+  static _Thread_local int air_wasm_mode;
+  if (!info.is_aot && !air_wasm_mode) {
+    air_wasm_mode=AiwnWasmAirJitEnabled();
+    if (!air_wasm_mode) air_wasm_mode=-1;
+  }
+  if (!info.is_aot && air_wasm_mode>0) {
+    const char *why=NULL;
+    char *result=air_try_wasm(cc,&arr,&info,res_sz,dbg_info,&why);
+    const char *name=aiwn_compile_dbg_name(CL_CurFuncName(cc),&arr,(uint32_t)arr.n_order);
+    fprintf(stderr,"air-wasm-jit %s entry=%llu fun='%s'%s%s\n",result?"owned":air_wasm_mode==2?"rejected":"fallback",
+            (unsigned long long)(uintptr_t)result,name,why?" reason=":"",why?why:"");
+    if (result) return result;
+    if (air_wasm_mode==2) FAIL("AIR Wasm JIT strict mode: %s: %s",name,why?why:"unknown");
+  }
+#endif /* __EMSCRIPTEN__ */
+#elif AIWN_BLOCK_NATIVE
+  if (aiwn_env_snapshot().block_backend) {
+    const char *block_reason = NULL;
+    char *entry = air_try_compile(cc, &arr, &info, res_sz, dbg_info, heap,
+                                  &block_reason);
+    if (aiwn_env_snapshot().block_trace) {
+      const char *fn = info.is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+      fprintf(stderr, "block-backend %s fun='%s' entry=%p nodes=%d bytes=%lld%s%s\n",
+              entry ? "owned" : "fallback", fn && *fn ? fn : "<anon>",
+              (void *)entry, arr.n_order - 1,
+              (long long)(entry && res_sz ? *res_sz : 0),
+              block_reason ? " reason=" : "", block_reason ? block_reason : "");
+    }
+    if (entry) return entry;
+    if (aiwn_env_snapshot().block_strict) {
+      const char *fn = info.is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+      FAIL("block-backend strict mode: fallback on '%s' (aot=%d nodes=%d): %s",
+           fn && *fn ? fn : "<anon>", info.is_aot, arr.n_order - 1,
+           block_reason ? block_reason : "unknown");
+    }
+  }
+#elif (AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64) && !AIWN_WASM_EMIT
+  if (aiwn_env_snapshot().block_strict)
+    FAIL("block-backend strict mode: unsupported target ABI");
+#endif
 #define FLAT_AT(i) CL_IrNode(&arr, (uint32_t)(i))
 #define FLAT_PREV(i) CL_IrNode(&arr, CL_IrPrevExec(&arr, (uint32_t)(i)))
   int n = arr.n_order;

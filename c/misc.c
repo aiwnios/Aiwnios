@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct WhichFunState {
   char *fptr;
@@ -56,6 +57,15 @@ int64_t AiwnClDebugCached(void) {
     g_cl_debug = !!getenv("AIWN_CL_DEBUG");
   return g_cl_debug;
 }
+int64_t AiwnCirLegacyOpt(void) {
+  static _Thread_local int cached;
+  if (!cached) {
+    const char *v = getenv("AIWN_CIR_LEGACY_OPT");
+    cached = v && *v && strcmp(v, "0") ? 1 : -1;
+  }
+  return cached > 0;
+}
+
 int64_t AiwnDumpIRCached(void) {
   if (g_dump_ir < 0)
     g_dump_ir = !!getenv("AIWN_DUMP_IR");

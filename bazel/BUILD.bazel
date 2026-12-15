@@ -16,6 +16,19 @@ string_flag(
 )
 
 bool_flag(
+    name = "air_bootstrap",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "air_bootstrap_enabled",
+    flag_values = {
+        ":air_bootstrap": "true",
+        ":backend": "mir",
+    },
+)
+
+bool_flag(
     name = "wasm_hcrt",
     build_setting_default = False,
 )

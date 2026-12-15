@@ -206,3 +206,20 @@ U0 AOTStoreCodeBuf(CCmpCtrl *cc,U8 *src,I64 cnt)
   if (aotc->rip>aotc->num_bin_U8s)
     aotc->num_bin_U8s=aotc->rip;
 }
+
+// Keep AOT executable code (kind=1) and writable globals/statics (kind=2) on
+// disjoint 4 KiB pages so stores to globals never invalidate code pages (both
+// host I-cache snoops and QEMU SMC TB invalidations).
+U0 AOTSwitchSection(CCmpCtrl *cc,I64 kind)
+{
+#ifndef TARGET_WASM
+  CAOTCtrl *aotc=cc->aotc;
+  if (aotc->section_kind && aotc->section_kind!=kind) {
+    while (aotc->rip&7)
+      AOTStoreCodeU8(cc,0);
+    while (aotc->rip&4095)
+      AOTStoreCodeU64(cc,0);
+  }
+  aotc->section_kind=kind;
+#endif
+}

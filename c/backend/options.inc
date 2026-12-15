@@ -17,6 +17,7 @@
 // the backend.  The 0.999 probability keeps the one-time initialization in a
 // cold block so the hot path is a single cached load + predictable branch.
 typedef struct AiwnEnv {
+  int block_backend, block_trace, block_strict, block_licm, block_ssa;
   int cl_debug, cl_dump, cl_dump_fail, verify, no_avx, flatdump, scdbg,
       blobdbg;
   const char *cl_dump_fn, *gendump;
@@ -37,6 +38,15 @@ static AiwnEnv aiwn_env_snapshot(void) {
     env.cl_dump_fail = aiwn_env_flag("AIWN_CL_DUMP_FAIL", 0);
     env.verify = aiwn_env_flag("AIWN_VERIFY_CODE", 1);
     env.no_avx = aiwn_env_flag("AIWN_NO_AVX", 1);
+    env.block_backend = aiwn_env_flag("AIWN_BLOCK_BACKEND", 1);
+    env.block_trace = aiwn_env_flag("AIWN_BLOCK_TRACE", 1);
+    env.block_strict = aiwn_env_flag("AIWN_BLOCK_STRICT", 1);
+    env.block_ssa = aiwn_env_flag("AIWN_BLOCK_SSA", 1);
+    const char *licm = getenv("AIWN_BLOCK_LICM");
+    if (licm && strcmp(licm, "0"))
+      env.block_licm = !strcmp(licm, "3") ? 3 : !strcmp(licm, "2") ? 2 : 1;
+    if (env.block_strict)
+      env.block_backend = 1;
     env.flatdump = aiwn_env_flag("AIWN_FLATDUMP", 0);
     env.scdbg = aiwn_env_flag("AIWN_SCDBG", 0);
     env.gendump = getenv("AIWN_GENDUMP");

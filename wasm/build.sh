@@ -21,6 +21,13 @@ cmake -S "$src" -B "$build/hcrt" -DCMAKE_BUILD_TYPE=Release \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$build/hcrt"
 cmake --build "$build/hcrt" --target aiwnios --parallel "$jobs"
 
+# Strict builds preserve a per-entry ownership proof, not just an error count.
+set --
+if [ "${AIWN_AIR_WASM_AOT_STRICT-0}" != 0 ]; then
+  export AIWN_AIR_WASM_AOT_TRACE=1
+  set -- --require-air-log "$build/bootstrap.log"
+fi
+
 staging=$(mktemp -d "$build/bootstrap.XXXXXX")
 trap 'rm -rf -- "$staging"' EXIT
 cp -R "$src/Src" "$staging/Src"
@@ -30,7 +37,7 @@ cp -R "$src/Src" "$staging/Src"
 }
 grep '^Errs:0 ' "$build/bootstrap.log"
 test -s "$staging/HCRT2.BIN" && test -s "$staging/HCRT2.DBG.Z"
-python3 "$src/wasm/extract_bundle.py" --check-hcrt "$staging/HCRT2.BIN"
+python3 "$src/wasm/extract_bundle.py" --check-hcrt "$@" "$staging/HCRT2.BIN"
 
 emcmake cmake -S "$src" -B "$build/runtime" -DCMAKE_BUILD_TYPE=Release \
   -DAIWN_BACKEND=MIR -DAIWN_LTO=ON \

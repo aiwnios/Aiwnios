@@ -33,6 +33,10 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
 #endif
     return; // the HCRT module loader fills this slot in
   }
+  // JIT static locals are patched by their own frontend context, not by
+  // global import resolution. A later same-named symbol must not rebind them.
+  if (m->flags & CMF_STATIC)
+    return;
   imp = A_CALLOC(sizeof(CHashImport), NULL);
   // m->addr / the IET patch table carry the EXEC address; SysSymImportsResolve
   // writes through ->address, which must be the RW alias on OpenBSD/NetBSD.

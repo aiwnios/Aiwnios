@@ -8,11 +8,12 @@ import io
 import json
 from pathlib import Path
 import os
+import re
 import struct
 import subprocess
 import sys
 import time
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse
 
 from PIL import Image
 from playwright.sync_api import Error, sync_playwright
@@ -27,7 +28,7 @@ READ_GUEST = """path => {
     catch (_) { return ''; }
 }"""
 DEFAULT_CASES = ("boot", "standard", "recolored", "talons", "varoom", "disk")
-CASES = (*DEFAULT_CASES, "clipboard")
+CASES = (*DEFAULT_CASES, "clipboard", "air-jit", "disk-io")
 
 TRACK_WEBGL = """() => {
     window.aiwnWebGLDraws = 0;
@@ -61,15 +62,18 @@ def read(page, path):
 
 
 def queue(page, source, timeout):
-    page.wait_for_function(
-        """src => {
-            if (document.querySelector('#btn-export-disk').disabled) return 0;
-            if (typeof Module?.ccall !== 'function') return 0;
-            try { return Module.ccall('AiwnWasmRunText', 'number', ['string'], [src]); }
-            catch (_) { return 0; }
-        }""",
-        arg=source, timeout=timeout, polling=100,
-    )
+    try:
+        page.wait_for_function(
+            """src => {
+                if (document.querySelector('#btn-export-disk').disabled) return 0;
+                if (typeof Module?.ccall !== 'function') return 0;
+                try { return Module.ccall('AiwnWasmRunText', 'number', ['string'], [src]); }
+                catch (_) { return 0; }
+            }""",
+            arg=source, timeout=timeout, polling=100,
+        )
+    except Error as err:
+        raise RuntimeError(f"could not queue HolyC command {source[:96]!r}: {err}") from err
 
 
 def mount(page, name, data):
@@ -205,10 +209,13 @@ def parse_disk(data):
     return entries
 
 
-def disk(page, folder, timeout):
+def disk(page, folder, timeout, guest=True):
     def ready(name):
-        queue(page, f'FileWrite("{name}","ok",2);', timeout)
-        until(page, timeout, lambda: read(page, "/" + name) == "ok", "fresh guest")
+        if guest:
+            queue(page, f'FileWrite("{name}","ok",2);', timeout)
+            until(page, timeout, lambda: read(page, "/" + name) == "ok", "fresh guest")
+        else:
+            until(page, timeout, lambda: page.locator("#btn-export-disk").is_enabled(), "disk controls")
 
     def upload(path, expected):
         with page.expect_file_chooser(timeout=timeout) as chooser:
@@ -216,8 +223,12 @@ def disk(page, folder, timeout):
         chooser.value.set_files(path)
         until(page, timeout, lambda: expected in page.locator("#out").inner_text(), expected)
 
-    queue(page, 'FileWrite("IoGuest.TXT","guest-value",11);', timeout)
-    until(page, timeout, lambda: read(page, "/IoGuest.TXT") == "guest-value", "guest disk write")
+    if guest:
+        queue(page, 'FileWrite("IoGuest.TXT","guest-value",11);', timeout)
+        until(page, timeout, lambda: read(page, "/IoGuest.TXT") == "guest-value", "guest disk write")
+    else:
+        ready("IoReady")
+        mount(page, "/IoGuest.TXT", b"guest-value")
     page.evaluate("Module.FS.mkdir('/IoProbe')")
     mount(page, "/IoProbe/bytes.bin", bytes(range(256)))
     mount(page, "/IoProbe/empty", b"")
@@ -245,9 +256,12 @@ def disk(page, folder, timeout):
             return bytes.length === 256 && bytes.every((b, i) => b === i) &&
                    Module.FS.stat('/IoProbe/empty').size === 0;
         }"""), "import lost binary or empty files")
-        queue(page, 'I64 IoSize;U8 *io=FileRead("IoGuest.TXT",&IoSize);'
-              'if(io && IoSize==11 && !StrCmp(io,"guest-value")) FileWrite("IoReadBack","ok",2);', timeout)
-        until(page, timeout, lambda: read(page, "/IoReadBack") == "ok", "HolyC imported file read")
+        if guest:
+            queue(page, 'I64 IoSize;U8 *io=FileRead("IoGuest.TXT",&IoSize);'
+                  'if(io && IoSize==11 && !StrCmp(io,"guest-value")) FileWrite("IoReadBack","ok",2);', timeout)
+            until(page, timeout, lambda: read(page, "/IoReadBack") == "ok", "HolyC imported file read")
+        else:
+            check(read(page, "/IoGuest.TXT") == "guest-value", "import lost file text")
 
     def entry(name, content):
         path = name.encode()
@@ -258,7 +272,8 @@ def disk(page, folder, timeout):
                           entry("/IoGuest.TXT", b"wrong") + entry("/IoProbe/another", b"missing")[:-1])
     upload(truncated, "Truncated APAK disk image")
     check(read(page, "/IoGuest.TXT") == "guest-value", "rejected import modified guest disk")
-    return {"exported_entries": len(entries), "imported": ["gzip", "raw"], "truncation_rejected": True}
+    return {"exported_entries": len(entries), "imported": ["gzip", "raw"],
+            "truncation_rejected": True, "holy_c_file_io": guest}
 
 
 @contextmanager
@@ -338,8 +353,16 @@ def run_case(browser, args, case, folder):
     page = context.new_page()
     errors = []
     console = []
+    owned = set()
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.on("console", lambda m: console.append([m.type, m.text]) if m.type in ("warning", "error") else None)
+    def on_console(message):
+        match = re.search(r"^air-wasm-jit owned entry=(\d+) ", message.text, re.M)
+        if match:
+            owned.add(int(match[1]))
+        if message.type in ("warning", "error"):
+            console.append([message.type, message.text])
+
+    page.on("console", on_console)
     try:
         response = page.goto(args.url, timeout=args.timeout)
         features = page.evaluate("() => ({missing: missingFeatures(), isolated: crossOriginIsolated, cores: navigator.hardwareConcurrency})")
@@ -347,12 +370,20 @@ def run_case(browser, args, case, folder):
             return {"status": "unsupported", **features}
         if not response or not response.ok:
             raise RuntimeError("Could not load the Aiwnios page")
-        queue(page, 'FileWrite("BrowserReady","ok",2);', args.timeout)
-        until(page, args.timeout, lambda: read(page, "/BrowserReady") == "ok", "HolyC ready marker")
+        if case != "disk-io":
+            queue(page, 'FileWrite("BrowserReady","ok",2);', args.timeout)
+            until(page, args.timeout, lambda: read(page, "/BrowserReady") == "ok", "HolyC ready marker")
         if case in ("standard", "recolored"):
             result = raster(page, folder, case == "recolored", args.timeout, args.browser)
-        elif case == "disk":
-            result = disk(page, folder, args.timeout)
+        elif case == "air-jit":
+            mount(page, "/AirWasmJit.HC", (HERE / "air_wasm_jit.HC").read_bytes())
+            queue(page, '#include "/AirWasmJit.HC";', args.timeout)
+            until(page, args.timeout, lambda: read(page, "/AirWasmResult") == "PASS", "AIR ABI fixture")
+            entries = {int(word) for word in read(page, "/AirWasmEntries").split()}
+            check(len(entries) == 13 and entries <= owned, "AIR did not emit all 13 ABI fixture functions")
+            result = {"verified_air_entries": len(entries)}
+        elif case in ("disk", "disk-io"):
+            result = disk(page, folder, args.timeout, guest=case == "disk")
         elif case == "clipboard":
             result = clipboard(page, args.clipboard_helper, args.timeout)
         elif case == "talons":
@@ -372,14 +403,26 @@ def run_case(browser, args, case, folder):
             result = {"keyboard": True, **summarize(rgb)}
         fatal = errors + [msg for level, msg in console if level == "error" and
                           any(t in msg for t in ("RuntimeError", "AIWN main loop", "out of bounds", "AIWN FATAL", "AIWN task stack failed", "abort("))]
+        if args.air_jit_strict:
+            fatal.extend(msg for _, msg in console if re.search(r"^air-wasm-jit (rejected|fallback) ", msg, re.M))
+            if not owned:
+                fatal.append("strict AIR JIT emitted no functions")
         if fatal:
             raise RuntimeError(fatal[0][:400])
         draws = page.evaluate("window.aiwnWebGLDraws")
         if args.require_webgl and not draws:
             raise RuntimeError("no WebGL draw calls on the app canvas")
-        return {"status": "pass", "webgl_draws": draws, **features, **result}
+        return {"status": "pass", "webgl_draws": draws, "air_jit_entries": len(owned), **features, **result}
+    except (Error, RuntimeError):
+        try:
+            page.locator("#canvas").screenshot(path=folder / "failure.png", timeout=2500)
+        except Error:
+            pass
+        raise
     finally:
-        (folder / "console.json").write_text(json.dumps({"page_errors": errors, "console": console}, indent=2))
+        (folder / "console.json").write_text(json.dumps({
+            "page_errors": errors, "console": console, "air_jit_entries": len(owned),
+        }, indent=2))
         try:
             page.goto("about:blank", timeout=5000)
         except Error:
@@ -401,7 +444,19 @@ def main():
     parser.add_argument("--timeout", type=int, default=30000)
     parser.add_argument("--require-webgl", action="store_true",
                         help="fail if the app presents through the software canvas renderer")
+    parser.add_argument("--air-jit-strict", action="store_true", help="require AIR for all guest JIT code")
+    parser.add_argument("--firefox-enable-jspi", action="store_true",
+                        help="enable experimental JSPI in the Firefox test profile")
     args = parser.parse_args()
+    if args.firefox_enable_jspi and args.browser != "firefox":
+        parser.error("--firefox-enable-jspi requires Firefox")
+    if args.air_jit_strict:
+        url = urlparse(args.url)
+        query = dict(parse_qsl(url.query))
+        query["jit"] = "air-strict"
+        args.url = url._replace(query=urlencode(query)).geturl()
+    if "air-jit" in (args.case or []) and not args.air_jit_strict:
+        parser.error("air-jit case requires --air-jit-strict")
     if urlparse(args.url).hostname not in ("localhost", "127.0.0.1", "::1"):
         parser.error("this test only runs against a local test server")
     if args.cold_boots < 1 or args.timeout < 1:
@@ -412,8 +467,13 @@ def main():
     args.out.mkdir(parents=True)
     with sync_playwright() as pw:
         try:
-            browser = getattr(pw, args.browser).launch(
-                executable_path=args.executable, headless=not args.headed)
+            launch = {"executable_path": args.executable, "headless": not args.headed}
+            if args.browser == "chromium" and args.headed:
+                # The host X11 DPI can make 640 CSS pixels span 641 screenshot pixels.
+                launch["args"] = ["--force-device-scale-factor=1"]
+            if args.firefox_enable_jspi:
+                launch["firefox_user_prefs"] = {"javascript.options.wasm_js_promise_integration": True}
+            browser = getattr(pw, args.browser).launch(**launch)
         except Error as err:
             print(f"{args.browser} could not start: {err}", file=sys.stderr)
             return 77

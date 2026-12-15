@@ -155,7 +155,7 @@ int64_t mp_cnt() {
   if (!init) {
     SYSTEM_INFO info;
     GetSystemInfo(&info);
-    n = info.dwNumberOfProcessors;
+    n = BoundGuestCpuCount(info.dwNumberOfProcessors);
     init = true;
   }
   return n;
