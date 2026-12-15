@@ -1,5 +1,9 @@
 # WASM SIMD and memory fast paths
 
+> Historical MIR results. See [Wasm architecture](WASM_ARCHITECTURE.md)
+> for the current AIR pipeline. These numbers do not characterize AIR.
+
+
 These are changes to the MIR **WASM** emitter and WASM SDL presentation.
 They do not change Cranelift, the native renderer, game sources, or demos.
 

@@ -20,17 +20,23 @@ Varoom runs do not establish repeatability for the full multicore suite
 or completion of every game.
 
 - [x] **Mixed live/AOT frames** (`dec697a`): projected
-  [`FileRead`](JVM_HOST_IO.md#pass-a-live-local-to-projected-fileread)
+  [`FileRead`](JVM_PORT.md#pass-a-live-local-to-projected-fileread)
   can write the size to a live local. On `9ca2ee7` this case stopped
   after 137 instead of reaching 139.
 - [x] **Managed task lifecycle** (`9642121`): calls from projected
-  `Noise` and `Sweep` go through the [desktop scheduler](JVM_ENVIRONMENT.md#run-and-retire-a-task).
+  `Noise` and `Sweep` go through the [desktop scheduler](JVM_PORT.md#run-and-retire-a-task).
   The sound fixture checks completion, cancel and nested teardown.
 - [ ] **Full JVM suite:** on `9ca2ee7`, 3/8 Bazel targets passed
   (one cached). The HolyC suite matched 30/31 cases; `Scheduler.HC` failed.
   The other failing targets were `desktop_links_test`, `hcrt_exports_test`,
   `symbol_callbacks_test` and `job_queue_test`. This is a historical
   baseline, not a result for `9642121`.
+
+A later [unified CI run](https://github.com/sneedcat/Aiwnios/actions/runs/49558900706)
+at `cac8ce6` with AIR `f0690c0` passed the JVM desktop job (four Xvfb
+workloads) and the Wasm64 job (including zRun, the F64 array regression
+and browser tests). This is not a result for the full JVM Bazel suite
+or the remaining native platform lanes.
 
 The milestones below record earlier checkpoints. Their counts, limitations
 and retired backend names reflect those builds.
@@ -52,16 +58,16 @@ and retired backend names reflect those builds.
 - [ ] **Self-host the JVM image:** Rebuild the startup image from sources with the JVM-resident compiler, using the same semantic checks. The current initial compiler pass uses native Aiwnios offline only.
 - [x] **Live JVM directory changes and terminal branches:** Check `Cd`, `DirCur`, `__DIR__` in nested includes, and prune unreachable CIR before JVM emission. Native/JVM control-flow and directory regression probes run through the prompt export suite. Stock launchers can reach their next unsupported symbols; `#exe`, other missing HCRT symbols and full game completion remain open.
 - [x] **Bounded pages for guest allocations:** Live guest allocations can share backing pages; exported host views keep independent lifetimes or validate their original allocation at use. Verify concurrent ownership, stale views, storage and sprite oracles, and Talons native replay before changing lifetime policy.
-- [x] [Open a standalone formatted DolDoc on the JVM](HCRT_JVM_STARTUP_PROBE.md#open-a-formatted-doldoc-in-the-live-jvm-window): original guest parsing, layout and RGB rendering checked against native; exact-file read-only mapping with inert links. Rich media and full graphical editing remain open.
-- [x] [Java video and input platform host](JVM_VIDEO_HOST.md): the generated guest presenter matches the shared Wasm/SDL surface pixel-for-pixel, and the original keyboard and mouse callbacks run through its managed event queue. Full guest desktop startup remains separate.
-- [x] Run the [ordered HCRT font and compiler-table initializers](HCRT_JVM_STARTUP_PROBE.md#font-and-compiler-tables-on-the-live-boot-task) on Adam’s live task, with native second-task parity. The [first compiler calls](HCRT_JVM_STARTUP_PROBE.md#execute-the-first-compiler-initialization-calls) now populate 15 definitions and four operator maps on Adam; The original CMiscInit now builds the live type/keyword hash table and startup reaches 3,936 records. The original keyboard hook and next mutex now run through record 3,938; the Wasm SDL mouse rules and original callback are verified through record 3,943.
-- [x] **Bounded JVM data-heap host prototype**: Preserve the ordinary 64-bit CMemUnused layout, MSize rounding and CAlloc zero-fill for explicitly registered heap handles. Compare self-hosted HolyC JVM output against the native allocator using [the focused oracle](JVM_DATA_HEAP.md). The [registered guest-task route](JVM_DATA_HEAP.md) also matches native allocator results for valid CTask arguments. Full HCRT boot and native CTask objects remain separate.
-- [x] **JVM task heap descriptors**: Match native x86-64 Linux `HeapCtrlInit(NULL, task, 0/1)` in generated JVM calls with [a native layout oracle](JVM_DATA_HEAP.md#empty-task-heap-controls). The code descriptor is non-executable; complete TaskInit and code allocation remain open.
-- [x] **Managed JVM StrNew**: Copy only bounded live guest strings, match native HolyC byte results, and allocate on the registered destination task heap. See [StrNew verification](JVM_DATA_HEAP.md#managed-strnew).
-- [x] [JVM HCRT startup probe](HCRT_JVM_STARTUP_PROBE.md): verify 614 ordered x64 HCRT startup statements on the JVM, including the boot-task allocation, static-data relocations, shared table state, and SetGs/SetFs bindings. TaskInit and full boot remain open.
+- [x] [Open a standalone formatted DolDoc on the JVM](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HCRT_JVM_STARTUP_PROBE.md#open-a-formatted-doldoc-in-the-live-jvm-window): original guest parsing, layout and RGB rendering checked against native; exact-file read-only mapping with inert links. Rich media and full graphical editing remain open.
+- [x] [Java video and input platform host](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/JVM_VIDEO_HOST.md): the generated guest presenter matches the shared Wasm/SDL surface pixel-for-pixel, and the original keyboard and mouse callbacks run through its managed event queue. Full guest desktop startup remains separate.
+- [x] Run the [ordered HCRT font and compiler-table initializers](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HCRT_JVM_STARTUP_PROBE.md#font-and-compiler-tables-on-the-live-boot-task) on Adam’s live task, with native second-task parity. The [first compiler calls](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HCRT_JVM_STARTUP_PROBE.md#execute-the-first-compiler-initialization-calls) now populate 15 definitions and four operator maps on Adam; The original CMiscInit now builds the live type/keyword hash table and startup reaches 3,936 records. The original keyboard hook and next mutex now run through record 3,938; the Wasm SDL mouse rules and original callback are verified through record 3,943.
+- [x] **Bounded JVM data-heap host prototype**: Preserve the ordinary 64-bit CMemUnused layout, MSize rounding and CAlloc zero-fill for explicitly registered heap handles. Compare self-hosted HolyC JVM output against the native allocator using [the focused oracle](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/JVM_DATA_HEAP.md). The [registered guest-task route](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/JVM_DATA_HEAP.md) also matches native allocator results for valid CTask arguments. Full HCRT boot and native CTask objects remain separate.
+- [x] **JVM task heap descriptors**: Match native x86-64 Linux `HeapCtrlInit(NULL, task, 0/1)` in generated JVM calls with [a native layout oracle](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/JVM_DATA_HEAP.md#empty-task-heap-controls). The code descriptor is non-executable; complete TaskInit and code allocation remain open.
+- [x] **Managed JVM StrNew**: Copy only bounded live guest strings, match native HolyC byte results, and allocate on the registered destination task heap. See [StrNew verification](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/JVM_DATA_HEAP.md#managed-strnew).
+- [x] [JVM HCRT startup probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HCRT_JVM_STARTUP_PROBE.md): verify 614 ordered x64 HCRT startup statements on the JVM, including the boot-task allocation, static-data relocations, shared table state, and SetGs/SetFs bindings. TaskInit and full boot remain open.
 - [x] **Second HolyC task on JVM**: schedule one real child after ordered HCRT TaskInit using unchanged HolyC queue methods and scoped Java-host dispatch; compare against native Spawn/Yield. Native context switching and full boot remain open.
-- [x] [TaskInit dependency census and queue differential](HCRT_JVM_TASKINIT.md): validate its four original HolyC queue prerequisites on JVM and identify the first unbound heap import without stubbing TaskInit.
-- [x] **HCRT TaskInit dispatch linkage**: capture the real record 615 thunk; verify its direct JVM import and live relocation loads in the [linkage-only oracle](HCRT_JVM_STARTUP_PROBE.md#linkage-only-check-of-record-615). This test does not run the TaskInit body.
+- [x] [TaskInit dependency census and queue differential](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HCRT_JVM_TASKINIT.md): validate its four original HolyC queue prerequisites on JVM and identify the first unbound heap import without stubbing TaskInit.
+- [x] **HCRT TaskInit dispatch linkage**: capture the real record 615 thunk; verify its direct JVM import and live relocation loads in the [linkage-only oracle](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HCRT_JVM_STARTUP_PROBE.md#linkage-only-check-of-record-615). This test does not run the TaskInit body.
 
 ### WebAssembly Core & Correctness
 - [x] **Browser-safe WebGL presentation**: Use Emscripten's fixed-length JS views of shared WASM memory for WebGL uploads. The heap can still grow, and Emscripten refreshes its views after growth. SDL keeps its normal renderer selection; native builds are unchanged.
@@ -168,15 +174,15 @@ and retired backend names reflect those builds.
 - [x] Run the unchanged TaskInit method under a Java test host and compare three native directory scenarios.
 - [x] Run actual HCRT record 615 on the JVM against the same boot task and counters created by earlier records.
 
-- [x] Differentially tokenize live plain HolyC source with the original lexer on a JVM; see [HOLYC_JVM_LEXER.md](HOLYC_JVM_LEXER.md).
+- [x] Differentially tokenize live plain HolyC source with the original lexer on a JVM; see [historical probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HOLYC_JVM_LEXER.md).
 
-- [x] Differentially run original HolyC CIR arena and constant folder on JVM; see [HOLYC_JVM_CIR_FOLD.md](HOLYC_JVM_CIR_FOLD.md).
+- [x] Differentially run original HolyC CIR arena and constant folder on JVM; see [historical probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HOLYC_JVM_CIR_FOLD.md).
 
-- [x] Differentially parse and fold fresh plain HolyC expressions in a JVM-only runtime; see [HOLYC_JVM_EXPRESSIONS.md](HOLYC_JVM_EXPRESSIONS.md).
+- [x] Differentially parse and fold fresh plain HolyC expressions in a JVM-only runtime; see [historical probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HOLYC_JVM_EXPRESSIONS.md).
 
-- [x] Compile and late-link fresh multi-function HolyC word modules with locals and loops entirely in a running JVM in the bounded probe; see [HOLYC_JVM_LIVE_COMPILER.md](HOLYC_JVM_LIVE_COMPILER.md).
+- [x] Compile and late-link fresh multi-function HolyC word modules with locals and loops entirely in a running JVM in the bounded probe; see [historical probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HOLYC_JVM_LIVE_COMPILER.md).
 
-- [x] Publish typed live JVM program symbols, resolve deferred imports, and retire handles; see [JVM_PROGRAM_LINKER.md](JVM_PROGRAM_LINKER.md).
+- [x] Publish typed live JVM program symbols, resolve deferred imports, and retire handles; see [historical probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/JVM_PROGRAM_LINKER.md).
 
 - JVM virtual boot disk: the AIR-emitted host I/O oracle exercises real guest drive records and mounted directories through `BlkDevsInitAll`, `DskChg`, `HomeSet` and `Cd`. Full `KMain` and shell verification remain separate.
 
@@ -188,7 +194,7 @@ and retired backend names reflect those builds.
   now use the original HolyC member parser and pass a native oracle including
   unaligned fields, record-array indexing and union overlap. By-value
   aggregates and array members remain open.
-- [x] Run the original JVM HolyC terminal session with compiler-error recovery after KMain; see [HOLYC_JVM_PROMPT.md](HOLYC_JVM_PROMPT.md).
+- [x] Run the original JVM HolyC terminal session with compiler-error recovery after KMain; see [historical probe](https://github.com/sneedcat/Aiwnios/blob/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs/HOLYC_JVM_PROMPT.md).
 * Live JVM compiler: explicitly bound word-ABI extern functions can call
   separately compiled HolyC modules or embedder methods. Verified independent
   bindings of identical source, signature mismatch, unload and rebinding;

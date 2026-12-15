@@ -1,5 +1,9 @@
 # WASM JIT execution
 
+> Historical MIR results. See [Wasm architecture](WASM_ARCHITECTURE.md)
+> for the current AIR pipeline. These numbers do not characterize AIR.
+
+
 These changes are in the runtime and emitter. No demos, games, or stock
 HolyC source files were changed.
 

@@ -8,7 +8,7 @@ submodule](#air-submodule) initialized. For a first run see the
 
 - **Native build**: C/C++ compiler (GCC or Clang), `cmake`, `SDL2` dev headers, `python3`.
 - **WebAssembly build**: Emscripten 7.0.1 (`emcmake`/`emcc` on `PATH` — `scripts/build-wasm.sh` auto-sources `/etc/profile.d/emscripten.sh` on Arch Linux).
-- **Headless WASM tests**: Node.js v24+ (tested on v26.14.0; no browser required).
+- **Headless WASM tests**: Node.js 26 (the CI runtime; no browser required).
 - **Browser play**: Chromium/Chrome or Firefox supporting `memory64`, `multi_memory`, `threads`, `exnref`, `simd128`, `relaxed_simd`, `tail_call`, and `JSPI`.
 
 ---
@@ -23,7 +23,7 @@ submodule](#air-submodule) initialized. For a first run see the
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.gz`, compile slim `aiwnios.wasm`, and pack `assets.pack.gz` into `build-wasm/site/`. |
 | `scripts/test-jvm.sh [shell collision talons varoom]` | Build or reuse the desktop JAR and run selected GUI workloads. |
-| `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (all 12 cases or named subsets). |
+| `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (default acceptance suite or named subsets). |
 | `scripts/serve-wasm.sh [PORT] [SITE]` | Serve `build-wasm/site/` with COOP/COEP + `Document-Policy: js-profiling` headers. |
 | `scripts/ci-local.sh` | Run local multi-target CI checks (Linux GNU/Clang, Win64, RV64, WASM, GUI/Browser). |
 | `scripts/clean.sh` | Remove `build-wasm/`, `build-native/`, `tests/new/`, `tests/stk/`, and any stray root binaries. |
@@ -119,15 +119,20 @@ bazel test //tests:asm_sf_arg_warn_test //tests:native_bounds_check_test \
   //tests:native_mp_threads_test //tests:native_smoke_test
 ```
 
-[The JVM workflow](../.github/workflows/jvm.yml) checks shell syntax and
-the AIR gitlink. A passing preflight does not certify the image or GUI.
+[The main CI workflow](../.github/workflows/ci.yml) calls the
+[reusable JVM job](../.github/workflows/jvm.yml). It checks the AIR
+checkout and the launcher, builds the desktop JAR from source, then runs
+shell, Collision, Talons and Varoom in Xvfb. It uploads logs and
+screenshots, not the JAR. Use `suite=jvm` for a focused run in that
+workflow or `suite=all` for the whole matrix. The full JVM Bazel suite
+above is a separate, deeper check; the CI desktop job does not run it.
 
 ## WebAssembly Build Pipeline
 
 `scripts/build-wasm.sh` (wrapping `wasm/build.sh`) performs four stages:
 
 1. **Native HCRT emitter** (`build-wasm/hcrt/`): Builds native `aiwnios` with `-DAIWN_BACKEND=AIR -DAIWN_WASM_HCRT=ON`.
-2. **Bootstrap HCRT** (temp staging dir): Runs `aiwnios -db` against `Src/` to emit a single-module WebAssembly `HCRT2.BIN` (~8,482 functions at `0x100000`), validates `Errs:0`, and checks bundle integrity via `wasm/extract_bundle.py --check-hcrt`.
+2. **Bootstrap HCRT** (temp staging dir): Runs `aiwnios -db` against `Src/` to emit a single-module WebAssembly `HCRT2.BIN` (guest table base `0x100000`), validates `Errs:0`, and checks bundle integrity via `wasm/extract_bundle.py --check-hcrt`.
 3. **Slim Emscripten runtime** (`build-wasm/runtime/` -> `build-wasm/site/`): Compiles the C/C++ runtime with `-DAIWN_BACKEND=AIR` and `--profiling-funcs` (no `--embed-file` bloat).
 4. **Asset packaging**: Compresses `HCRT2.BIN` → `HCRT2.BIN.gz` (gzip -6) and packs `Src/`, `Doc/`, `Community/`, `Demo/`, and `PersonalMenu.DD` via `wasm/pack_assets.py` → `assets.pack.gz`.
 
@@ -144,7 +149,7 @@ Instead of launching headless Chromium/Playwright for routine tests, `wasm/node_
 ### Running the Suite
 
 ```sh
-# All 12 acceptance cases (~60 seconds total):
+# Default acceptance suite:
 ./scripts/test-wasm.sh
 
 # Single case or subset:

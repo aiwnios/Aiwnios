@@ -1660,7 +1660,10 @@ found_end_square:
 	  LexExcept(cc,"Expected not empty '[]' at ");
         if(next->ic_class->raw_type==RT_F64)
 	  RPNAddNew(cc,IC_TO_I64);
-        RPNAddNew(cc,IC_ADD);
+        // The intermediate sum is a byte address even for an F64 array.
+        // Keep the element class and dimensions for IC_DEREF, but tell
+        // the backend not to lower the address calculation as a float.
+        RPNAddNew(cc,IC_ADD)->length=CIR_ADDR_INDEX;
         RPNAddNew(cc,IC_DEREF);
         last_consumes_right=0;
         next=cc->ir->node[cc->coc.coc_ir_head->next];

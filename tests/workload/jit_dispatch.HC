@@ -47,11 +47,22 @@ I64 JitDispatchSwitch(I64 i)
   return v;
 }
 
+Bool JitDispatchFloatArray(I64 row,I64 col)
+{
+  F64 matrix[2][3];
+  matrix[0][0]=1.25;
+  matrix[row][col]=-3.5;
+  matrix[1][2]=7.75;
+  return matrix[0][0]==1.25 && matrix[row][col]==-3.5 &&
+         matrix[1][2]==7.75;
+}
+
 U0 JitDispatchCheck()
 {
   I64 v=JitDispatchFlow;
   if (v==3788 && JitDispatchSwitch(0)==9 && JitDispatchSwitch(1)==-7 &&
-      JitDispatchSwitch(2)==20 && JitDispatchSwitch(3)==17)
+      JitDispatchSwitch(2)==20 && JitDispatchSwitch(3)==17 &&
+      JitDispatchFloatArray(1,1))
     FileWrite("JitDispatchResult","PASS",4);
   else
     FileWrite("JitDispatchResult","FAIL",4);

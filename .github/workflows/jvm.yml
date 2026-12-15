@@ -1,26 +1,70 @@
 name: JVM integration checks
 
 on:
-  push:
-    branches: [main, master, feature/jvm-aot-guest]
-  pull_request:
-    branches: [main, master, feature/jvm-aot-guest]
-  workflow_dispatch:
+  # The top-level CI calls this job.
+  workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  preflight:
-    name: Validate JVM build wiring
+  desktop:
+    name: Build JVM desktop and test under Xvfb (JDK 25)
     runs-on: ubuntu-24.04
+    timeout-minutes: 35
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          submodules: recursive
           persist-credentials: false
-      - name: Validate the launcher and the pinned AIR submodule
+
+      - name: Verify the launcher and pinned AIR checkout
         run: |
           bash -n scripts/test-jvm.sh
           bash -n tools/jvm/bazel_jvm.sh
-          git ls-tree HEAD vendor/air | grep -Eq '^160000 commit [0-9a-f]{40}[[:space:]]+vendor/air$'
-          echo 'The full JVM build and GUI tests run in the private AIR JVM workflow.'
+          python3 tests/workload/test_collision_oracle.py
+          expected=$(git rev-parse HEAD:vendor/air)
+          actual=$(git -C vendor/air rev-parse --verify HEAD)
+          test "$actual" = "$expected"
+          echo "AIR revision: $actual"
+
+      - name: Install Linux GUI and build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential libsdl2-dev libnuma-dev libx11-dev libxtst-dev \
+            python3 xvfb xauth imagemagick fonts-dejavu-core
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        id: bazel-java
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        id: guest-java
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: bazel-contrib/setup-bazel@77a1d3d18379c7cb0a7e3b9fcaaa4d94f1029763 # 0.18.0
+        with:
+          bazelisk-cache: true
+
+      - name: Build the desktop JAR
+        env:
+          JAVA_HOME: ${{ steps.bazel-java.outputs.path }}
+          AIWN_JDK: ${{ steps.guest-java.outputs.path }}
+        run: bazel build --action_env=AIWN_JDK //:aiwnios_jvm_jar
+
+      - name: Test stock startup and games in Xvfb
+        env:
+          AIWN_JDK: ${{ steps.guest-java.outputs.path }}
+          AIWN_JVM_JAR: ${{ github.workspace }}/bazel-bin/runtime/jvm/AiwniosGraphics.jar
+          AIWN_TEST_OUT: ${{ runner.temp }}/jvm-workloads
+        run: bash scripts/test-jvm.sh
+
+      - name: Upload workload logs and screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aiwnios-jvm-workloads
+          path: ${{ runner.temp }}/jvm-workloads

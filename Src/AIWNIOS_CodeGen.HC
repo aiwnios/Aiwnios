@@ -702,6 +702,10 @@ found_offset:;;
     cur=arr->node[arr->order[oi]];
     if(cur->ic_class)
       cur->ic_class=OptClassFwd(cur->ic_class);
+    if(cur->type==IC_ADD&&cur->length==CIR_ADDR_INDEX) {
+      cur->raw=RT_PTR;
+      goto next_raw;
+    }
     if(cur->type==HC_C_BASE_PTR) {
       // Finalize the frame-slot raw type here, where the execution successor
       // is known: address-of and pointer slots are generic pointers.

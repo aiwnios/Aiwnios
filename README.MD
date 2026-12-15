@@ -36,7 +36,7 @@ trusted guest code. The JAR runs in the same process as the guest.
 
 If Bazel rejects `-Xverify:none`, use [separate JDKs for Bazel and the image](docs/BUILD_AND_TEST.md#jvm-desktop).
 See [how the prompt compiles a call](docs/JVM_PORT.md), [verified scope](docs/TASKS.md#jvm-verification-snapshot)
-or [export one function](docs/HOLYC_JVM.md) without the desktop.
+or [export one function](docs/JVM_PORT.md#export-a-class-without-the-desktop) without the desktop.
 
 <div align="center">
     <img src="img/scrot.png" alt="Aiwnios Screenshot" width="80%">
@@ -58,7 +58,7 @@ example above: `git submodule update --init --recursive`.
 | x86_64 | FreeBSD | AIR, Cranelift | Clang recommended |
 | x86_64 | OpenBSD, NetBSD (W^X) | AIR only (Clang) | Mandatory W^X dual RX/RW mapping |
 | JVM | Desktop JAR (Linux x86-64 build) | AIR | JDK 24+ for class generation and execution |
-| wasm64 | WebAssembly (Browser & Node.js) | AIR only | Requires Chromium 137+ or Firefox 153+ (Node.js v24+ headless); zero CPU emulation |
+| wasm64 | WebAssembly (Browser & Node.js) | AIR only | Requires [Wasm feature support](wasm/run.html); Node.js 26 in CI; no CPU emulation |
 
 ---
 
@@ -207,8 +207,8 @@ For Cranelift, install `rustup target add riscv64gc-unknown-linux-gnu` and pass
 
 AIR compiles HolyC to 64-bit WebAssembly (using `memory64`, `table64`,
 JSPI, `exnref`, pthreads/atomics, `multi-memory`, `tail-call`, and `simd128`)
-and JIT-compiles games and REPL code on demand inside the browser. Requires
-Chromium 137+ or Firefox 153+ at runtime, and Node.js v24+ for headless tests
+and JIT-compiles games and REPL code on demand inside the browser. Use a browser passing the [runtime feature checks](wasm/run.html),
+and use Node.js 26 for headless CI parity
 (Bazel fetches Emscripten `7.0.1` automatically; `--cmake` uses your system
 Emscripten `7.0.1`):
 

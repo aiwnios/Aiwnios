@@ -1,5 +1,9 @@
 # WASM profile after splitting the MIR backend
 
+> Historical MIR results. See [Wasm architecture](WASM_ARCHITECTURE.md)
+> for the current AIR pipeline. These numbers do not characterize AIR.
+
+
 Measured on Linux (Ryzen 7 7745HX), Chrome for Testing 158.0.8127.107,
 headless WebGL using SwiftShader, with four reported guest cores. The
 before/after runs used the same previously built HCRT and assets, fresh

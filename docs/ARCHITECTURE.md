@@ -45,7 +45,7 @@ Cranelift is an alternative consumer of CIR, not a pass after AIR.
 
 | Target | Prepared ahead of time | On a new definition |
 | --- | --- | --- |
-| Native | The seed compiles [STAGE1.HC](../Src/STAGE1.HC) and its includes to a target-specific `HCRT2.BIN`. | AIR or [Cranelift](../cranelift_backend/src/lib.rs) emits machine code. The runtime publishes a callable entry. |
+| Native | The seed compiles the generated `STAGE1.HC` and its includes to a target-specific `HCRT2.BIN`. | AIR or [Cranelift](../cranelift_backend/src/lib.rs) emits machine code. The runtime publishes a callable entry. |
 | WebAssembly | A native build emits a Wasm64 `HCRT2.BIN`. The site also contains the Emscripten runtime and compressed assets. | AIR emits a module. [JavaScript glue](../wasm/runtime_glue.js) instantiates code and connects function table entries. |
 | JVM | The native compiler emits JVM classes alongside its normal build. The packager combines these with the compiler and Java host in a JAR. | The resident compiler emits a class from AIR records and links the new method into the session. |
 

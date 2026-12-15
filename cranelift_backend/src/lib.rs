@@ -80,6 +80,17 @@ use cranelift_codegen::settings::{self, Configurable};
 use cranelift_control::ControlPlane;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 
+/// Use ld scratch, off(tp) for a signed I-immediate, otherwise read
+/// the thread pointer with addi scratch, tp, 0 and let CLIF add the full offset.
+fn rv64_tls_instruction(scratch: u8, off: i64) -> (u32, Option<i64>) {
+    let regs = (4u32 << 15) | (u32::from(scratch) << 7);
+    if (-2048..2048).contains(&off) {
+        (regs | ((off as u32) << 20) | (3 << 12) | 0x03, None)
+    } else {
+        (regs | 0x13, Some(off))
+    }
+}
+
 // Reuse Cranelift's scratch objects across the 27k+ compiles a bootstrap does.
 // `Context::new()`/`FunctionBuilderContext::new()`/ ISA construction reallocate
 // a lot of machinery on every call; Cranelift documents that these are meant
@@ -1756,19 +1767,21 @@ impl Backend {
             // RISC-V SysV reserves tp (x4) for native TLS.  GetHoly{Fs,Gs}Ptr
             // return the byte offset of their __thread pointer slots from tp.
             // Load through reserved t4 (x29), then expose it as an SSA value.
-            assert!((-2048..2048).contains(&off), "RV64 TLS offset out of range");
-            let insn = ((off as u32) << 20)
-                | (4u32 << 15)
-                | (3u32 << 12)
-                | ((TLS_SCRATCH_REG as u32) << 7)
-                | 0x03;
+            let (insn, far) = rv64_tls_instruction(TLS_SCRATCH_REG, off);
             let c = b
                 .func
                 .dfg
                 .constants
                 .insert(cranelift_codegen::ir::ConstantData::from(insn.to_le_bytes().as_slice()));
             b.ins().asm_bytes(c);
-            return b.ins().get_pinned_reg_n(types::I64, TLS_SCRATCH_REG as i64);
+            let value = b.ins().get_pinned_reg_n(types::I64, TLS_SCRATCH_REG as i64);
+            return if let Some(offset) = far {
+                let offset = b.ins().iconst(types::I64, offset);
+                let addr = b.ins().iadd(value, offset);
+                b.ins().load(types::I64, MemFlagsData::new(), addr, 0)
+            } else {
+                value
+            };
         }
         if cfg!(target_arch = "aarch64") {
             // Stock AArch64 semantics (stock-aiwnios/c/arm_backend.c:4472-4505):
@@ -5084,6 +5097,22 @@ pub unsafe extern "C" fn CL_Compile(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn rv64_tls_offsets_preserve_tp_register_and_full_displacement() {
+        for off in [-2048, -1, 0, 2047] {
+            let (insn, remainder) = rv64_tls_instruction(29, off);
+            assert_eq!(insn & 0xfffff, (4 << 15) | (29 << 7) | (3 << 12) | 0x03);
+            assert_eq!((insn as i32 >> 20) as i64, off);
+            assert_eq!(remainder, None);
+        }
+        for off in [i64::MIN, -4097, -2049, 2048, 4095, 4096, i64::MAX] {
+            assert_eq!(
+                rv64_tls_instruction(29, off),
+                ((4 << 15) | (29 << 7) | 0x13, Some(off))
+            );
+        }
+    }
 
     fn make_node(idx: i32, op: i32, raw: i32) -> ClFlatNode {
         ClFlatNode {

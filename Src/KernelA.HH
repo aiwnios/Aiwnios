@@ -1681,6 +1681,7 @@ extern class CIRArray; //Flat, index-based IR (see AIWNIOS_PrsExp.HC); defined
 // three misc slots but four HolyC type pointers).
 #define CIR_ADDR_SCALE 0x415301
 #define CIR_ADDR_FIELD 0x415302
+#define CIR_ADDR_INDEX 0x415303
 class CIRNode {
   I32 idx;             //index in the chunk arena
   I32 order_pos;       //position in ir->order (-1 until emitted)

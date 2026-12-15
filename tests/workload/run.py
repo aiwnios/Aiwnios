@@ -130,7 +130,7 @@ def raster(proc, drive, folder, seconds):
 
 
 def collision(proc, drive, folder, seconds, *, prompt_row=4, stock=False):
-    def moving_circles(previous=None, previous_count=None):
+    def circles():
         rgb = capture()
         if rgb is None:
             return None
@@ -147,17 +147,28 @@ def collision(proc, drive, folder, seconds, *, prompt_row=4, stock=False):
         motion = ink[len(ink)//2:] if stock else ink
         if stock and motion.count(1) < 180:
             return None
-        if previous is not None:
-            if abs(count - previous_count) > previous_count * 0.2:
-                return None
-            if sum(a != b for a, b in zip(previous, motion)) < 180:
-                return None
         return motion, count, rgb
 
-    before, initial_red, first = await_value(proc, seconds, "Collision red circles", moving_circles)
+    before, initial_red, first = await_value(proc, seconds, "Collision red circles", circles)
     save_ppm(folder/"collision-before.ppm", first)
-    _, moved_red, rgb = await_value(proc, seconds, "Collision movement",
-                                    lambda: moving_circles(before, initial_red))
+
+    def moving_circles():
+        nonlocal before, initial_red
+        sample = circles()
+        if sample is None:
+            return None
+        motion, count, rgb = sample
+        if abs(count - initial_red) > initial_red * 0.2:
+            # A partially drawn opening frame can pass the ink floor.
+            # Compare motion only after two similarly populated frames.
+            before, initial_red = motion, count
+            save_ppm(folder/"collision-before.ppm", rgb)
+            return None
+        if sum(a != b for a, b in zip(before, motion)) < 180:
+            return None
+        return sample
+
+    _, moved_red, rgb = await_value(proc, seconds, "Collision movement", moving_circles)
     save_ppm(folder/"collision.ppm", rgb)
     if drive is not None:
         (drive/"CollisionDone").touch()

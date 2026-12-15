@@ -2,12 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [master, main]
+    branches: [master, main, feature/jvm-aot-guest]
     paths-ignore:
       - 'docs/**'
       - 'img/**'
       - '*.md'
       - '*.MD'
+  pull_request:
+    branches: [main, master, feature/jvm-aot-guest]
   workflow_dispatch:
     inputs:
       suite:
@@ -26,6 +28,7 @@ on:
           - macos
           - bsd
           - lint
+          - jvm
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -52,6 +55,7 @@ jobs:
       bsd: ${{ steps.filter.outputs.bsd }}
       wasm: ${{ steps.filter.outputs.wasm }}
       lint: ${{ steps.filter.outputs.lint }}
+      jvm: ${{ steps.filter.outputs.jvm }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,25 +63,33 @@ jobs:
 
       - name: Classify changed files
         id: filter
+        env:
+          CI_EVENT: ${{ github.event_name }}
+          CI_SUITE: ${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'auto' }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          suite="${{ github.event_name == 'workflow_dispatch' && inputs.suite || 'auto' }}"
           emit() {
-            for k in linux arm64 riscv64 win64 macos bsd wasm lint; do
-              eval "echo \"$k=\${$k}\"" >> "$GITHUB_OUTPUT"
+            for k in linux arm64 riscv64 win64 macos bsd wasm lint jvm; do
+              printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false win64=false macos=false bsd=false wasm=false lint=false
-          if [ "$suite" = "all" ]; then
-            linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true
-            emit; exit 0
-          elif [ "$suite" != "auto" ]; then
-            eval "$suite=true"
-            emit; exit 0
-          fi
+          linux=false arm64=false riscv64=false win64=false macos=false bsd=false wasm=false lint=false jvm=false
+          case "$CI_SUITE" in
+            all)
+              linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
+              emit; exit 0 ;;
+            linux|arm64|riscv64|win64|macos|bsd|wasm|lint|jvm)
+              printf -v "$CI_SUITE" '%s' true
+              emit; exit 0 ;;
+            auto) ;;
+            *) echo "Unsupported CI suite: $CI_SUITE" >&2; exit 1 ;;
+          esac
 
-          # Compute changed files for push (fallback to full matrix on shallow/initial push).
-          before="${{ github.event.before }}"
+          # Compare the PR merge result against its base, or a push against
+          # its previous head. Preserve automatic JVM checks on pull requests.
+          if [ "$CI_EVENT" = "pull_request" ]; then jvm=true; fi
+          before="$BASE_SHA"
           if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
             files=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
           else
@@ -88,10 +100,13 @@ jobs:
 
           # Ignore doc/workflow-only metadata when other code files are present so
           # a WASM-only change bundled with a ci.yml tweak still runs only wasm64.
-          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.github/workflows/ci\.yml$)' || true)
+          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.github/workflows/(ci|jvm)\.yml$)' || true)
+          if printf '%s\n' "$files" | grep -qx '\.github/workflows/jvm\.yml'; then
+            jvm=true
+          fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true
+              linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
             fi
             emit; exit 0
           fi
@@ -109,13 +124,20 @@ jobs:
                 riscv64=true ;;
               asm/swapctxAARCH64.s|asm/miscAARCH64.s)
                 arm64=true; macos=true ;;
+              runtime/jvm/*|tools/jvm/*|tests/backend/jvm/*|scripts/test-jvm.sh)
+                jvm=true ;;
               scripts/lint.sh)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true ;;
+                linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true jvm=true ;;
             esac
           done <<< "$non_meta"
           emit
+
+  jvm:
+    needs: changes
+    if: needs.changes.outputs.jvm == 'true'
+    uses: ./.github/workflows/jvm.yml
 
   linux-x86_64:
     needs: changes
