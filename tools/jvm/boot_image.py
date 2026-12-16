@@ -64,6 +64,18 @@ def emit(java, output, classes, args, startup_flags, checked):
             if properties.get("hcrt.graphics") == "true":
                 jar.write(classes / "hcrt-music.bin", "hcrt-music.bin")
                 jar.write(classes / "sprite-curves.bin", "sprite-curves.bin")
+            if os.environ.get("AIWN_JVM_BUNDLE_ASSETS") == "1":
+                drive_zip = d / "drive-t.zip"
+                with ZipFile(drive_zip, "w", ZIP_DEFLATED) as dz:
+                    for top in ("Src", "Doc", "God", "Demo", "Apps", "AiwniosHelp", "Community", "PersonalMenu.DD", "AfterEgypt", "HSNotes.DD"):
+                        src = ROOT / top
+                        if src.is_file():
+                            dz.write(src, top)
+                        elif src.is_dir():
+                            for item in sorted(src.rglob("*")):
+                                if item.is_file() and not item.name.endswith(".swp"):
+                                    dz.write(item, str(item.relative_to(ROOT)))
+                jar.write(drive_zip, "boot/drive-t.zip")
             for path in sorted(classes.glob("talons-bitmap-*.bin")):
                 jar.write(path,path.name)
             for cls in sorted(classes.rglob("*.class")):

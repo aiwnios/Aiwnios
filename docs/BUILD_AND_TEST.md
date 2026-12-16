@@ -55,13 +55,27 @@ JAVA_HOME=/usr/lib/jvm/java-21-openjdk bazel build //:aiwnios_jvm_jar
 # bazel build --action_env=AIWN_JDK=/path/to/jdk27 //:aiwnios_jvm_jar
 ```
 
-The desktop uses the current directory as read-only drive `T:`.
+The JAR accepts the same core CLI flags as native `aiwnios`:
+`-t <dir>` selects drive `T:` (default: current working directory),
+`-c` starts the command-line HolyC prompt, `-h` / `--help` prints usage,
+a positional `.DD` file opens it in the DolDoc viewer, and parity flags
+(`-d`, `-F`, `-6`, `-s`, `-g`, `-V`) are accepted without error.
 The registry normally lives under `$XDG_STATE_HOME/aiwnios-jvm/`
 (default: `~/.local/state/aiwnios-jvm/`). To disable persistence,
 pass `-Dhcrt.registryFile=` before `-jar`.
-The default image also offers `--guest-desktop-shell` and
-`--guest-desktop-doldoc`. For a terminal-only image, add `--mode prompt`
-to the Python packaging command below and launch it with `--prompt`.
+
+By default, `AiwniosGraphics.jar` does not pack `Src/`, `Doc/`, `God/`,
+`Demo/`, `Apps/`, or `Community/` (matching native `aiwnios`). To build a
+single portable JAR that bundles all `T:` runtime assets (and auto-mounts
+them when launched outside a checkout without `-t`), pass `--config=jvm-bundled`:
+
+```sh
+bazel build --config=jvm-bundled //:aiwnios_jvm_jar
+# Or equivalently: bazel build --//bazel:jvm_bundle_assets=true //:aiwnios_jvm_jar
+```
+
+The produced JAR targets JDK 24+ bytecode and runs on any architecture or
+endianness (including little-endian x86-64/ARM64/RISC-V and big-endian s390x).
 
 ### CMake seed and manual packaging
 

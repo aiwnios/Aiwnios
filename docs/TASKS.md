@@ -36,6 +36,11 @@ or completion of every game.
   The other failing targets were `desktop_links_test`, `hcrt_exports_test`,
   `symbol_callbacks_test` and `job_queue_test`. This is a historical
   baseline, not a result for `9642121`.
+- [ ] **Long-term JVM `AIWNIOS_SetJmp` / `AIWNIOS_LongJmp` support:**
+  structured HolyC `try`/`catch` already works via JVM exception regions,
+  but raw `AIWNIOS_SetJmp`/`AIWNIOS_LongJmp` (non-local jumps / coroutine
+  context capture across arbitrary JVM frames) needs a long-term design
+  (e.g. continuation/exception-unwinding or state-machine lowering).
 
 A later [unified CI run](https://github.com/sneedcat/Aiwnios/actions/runs/49558900706)
 at `cac8ce6` with AIR `f0690c0` passed the JVM desktop job (four Xvfb

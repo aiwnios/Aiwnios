@@ -14,27 +14,117 @@ public final class HcrtImageMain {
         }
     }
 
+    private static void printHelp() {
+        System.out.println("""
+                Usage: aiwnios [options] [file.DD]
+                  -h, --help             Show this help message
+                  -t <dir>               Specify the T: boot drive (default: current directory, or bundled drive if present)
+                  -c                     Run in command line mode (HolyC prompt)
+                  -d, --user-debugger    Accepted for CLI parity with native aiwnios
+                  -F, --fast-fail        Accepted for CLI parity with native aiwnios
+                  -6, --60fps            Accepted for CLI parity with native aiwnios
+                  -s, --sound            Accepted for CLI parity with native aiwnios
+                  -g, --grab-focus       Accepted for CLI parity with native aiwnios
+                  -V, --verify-code      Accepted for CLI parity with native aiwnios""");
+    }
+
     public static void main(String[] args) throws Exception {
-        // The build probe also emits partial images. Only a packaged shell
-        // has an interactive default; headless verification stays explicit.
-        if (args.length == 0 && HcrtImageMain.class.getResource("/boot/guest-shell") != null)
-            args = new String[] {HcrtImageMain.class.getResource("/boot/Start.DD") == null
-                            ? "--guest-desktop-shell"
-                            : "--guest-desktop-complete"};
-        boolean selfTest = args.length == 0 || args.length == 1 && args[0].equals("--self-test");
-        boolean prompt = args.length == 1 && args[0].equals("--prompt");
-        boolean desktop = args.length == 1 && args[0].equals("--desktop");
-        boolean terminalTest = args.length == 1 && args[0].equals("--terminal-test");
-        boolean editor = args.length == 1 && args[0].equals("--guest-desktop-doldoc");
-        boolean combined = args.length == 1 && args[0].equals("--guest-desktop-complete");
-        boolean welcome = combined || args.length == 1 && args[0].equals("--guest-desktop-start");
-        boolean shell = combined || args.length == 1 && args[0].equals("--guest-desktop-shell");
-        boolean localFile = args.length == 2 && args[0].equals("--guest-desktop-open");
-        boolean graphicsWindow = localFile || welcome || shell || editor
-                || args.length == 1 && args[0].equals("--guest-desktop");
-        if (!selfTest && !prompt && !desktop && !terminalTest && !graphicsWindow)
-            throw new IllegalArgumentException(
-                    "Expected --self-test, --prompt, --desktop, --terminal-test, --guest-desktop, --guest-desktop-doldoc, --guest-desktop-start, --guest-desktop-shell, --guest-desktop-complete, or --guest-desktop-open PATH.DD");
+        boolean selfTest = false;
+        boolean prompt = false;
+        boolean desktop = false;
+        boolean terminalTest = false;
+        boolean editor = false;
+        boolean combined = false;
+        boolean welcome = false;
+        boolean shell = false;
+        boolean localFile = false;
+        boolean graphicsOnly = false;
+        Path bootDir = null;
+        Path openPath = null;
+
+        for (int i = 0; i < args.length; i++) {
+            String a = args[i];
+            if (a.equals("-h") || a.equals("--help")) {
+                printHelp();
+                return;
+            } else if (a.equals("-t")) {
+                if (i + 1 >= args.length)
+                    throw new IllegalArgumentException("-t requires a directory argument");
+                bootDir = Path.of(args[++i]);
+            } else if (a.startsWith("-t") && a.length() > 2) {
+                bootDir = Path.of(a.substring(2));
+            } else if (a.equals("--user-debugger") || a.equals("--fast-fail") || a.equals("--60fps")
+                    || a.equals("--sound") || a.equals("--grab-focus") || a.equals("--verify-code")) {
+                // Native CLI parity no-ops on JVM.
+            } else if (a.equals("--self-test")) {
+                selfTest = true;
+            } else if (a.equals("--prompt")) {
+                prompt = true;
+            } else if (a.equals("--desktop")) {
+                desktop = true;
+            } else if (a.equals("--terminal-test")) {
+                terminalTest = true;
+            } else if (a.equals("--guest-desktop")) {
+                graphicsOnly = true;
+            } else if (a.equals("--guest-desktop-doldoc")) {
+                editor = true;
+            } else if (a.equals("--guest-desktop-start")) {
+                welcome = true;
+            } else if (a.equals("--guest-desktop-shell")) {
+                shell = true;
+            } else if (a.equals("--guest-desktop-complete")) {
+                combined = true;
+            } else if (a.equals("--guest-desktop-open")) {
+                if (i + 1 >= args.length)
+                    throw new IllegalArgumentException("--guest-desktop-open requires a .DD path");
+                localFile = true;
+                openPath = Path.of(args[++i]);
+            } else if (a.startsWith("-") && !a.startsWith("--") && a.length() > 1) {
+                for (int j = 1; j < a.length(); j++) {
+                    char ch = a.charAt(j);
+                    switch (ch) {
+                        case 'h' -> {
+                            printHelp();
+                            return;
+                        }
+                        case 'c' -> prompt = true;
+                        case 't' -> {
+                            if (j + 1 < a.length()) {
+                                bootDir = Path.of(a.substring(j + 1));
+                                j = a.length();
+                            } else if (i + 1 < args.length) {
+                                bootDir = Path.of(args[++i]);
+                            } else {
+                                throw new IllegalArgumentException("-t requires a directory argument");
+                            }
+                        }
+                        case 'd', 'F', '6', 's', 'g', 'V' -> {}
+                        default -> throw new IllegalArgumentException("Unknown option: -" + ch + " (use -h for help)");
+                    }
+                }
+            } else if (!a.startsWith("-") && openPath == null) {
+                localFile = true;
+                openPath = Path.of(a);
+            } else {
+                throw new IllegalArgumentException("Unknown argument: " + a + " (use -h for help)");
+            }
+        }
+
+        boolean explicitMode = selfTest || prompt || desktop || terminalTest || editor
+                || combined || welcome || shell || localFile || graphicsOnly;
+        if (!explicitMode) {
+            if (HcrtImageMain.class.getResource("/boot/guest-shell") != null) {
+                if (HcrtImageMain.class.getResource("/boot/Start.DD") == null)
+                    shell = true;
+                else
+                    combined = true;
+            } else {
+                selfTest = true;
+            }
+        }
+        welcome = welcome || combined;
+        shell = shell || combined;
+        boolean graphicsWindow = localFile || welcome || shell || editor || graphicsOnly;
         if (graphicsWindow && HcrtImageMain.class.getResource("/boot/graphics") == null)
             throw new IllegalArgumentException("This image has no compiled HolyC graphics");
         if (shell && HcrtImageMain.class.getResource("/boot/guest-shell") == null)
@@ -86,7 +176,11 @@ public final class HcrtImageMain {
         System.setProperty("hcrt.doldoc",
                 Boolean.toString(selfTest && HcrtImageMain.class.getResource("/boot/doldoc") != null));
         Path manifest = Files.createTempFile("aiwnios-jvm-image-", ".txt");
-        try (var viewer = localFile ? HcrtDolDoc.openLocalFile(Path.of(args[1])) : null) {
+        try (var viewer = localFile ? HcrtDolDoc.openLocalFile(openPath) : null;
+                var explicitRoot = bootDir != null ? HcrtDolDoc.withBootDriveRoot(bootDir) : null;
+                var bundledRoot = (bootDir == null && !localFile && !selfTest)
+                        ? HcrtDolDoc.openBundledDriveIfPresent()
+                        : null) {
             Files.write(manifest, read("tables.txt"));
             entry[14] = manifest.toString();
             HcrtStaticStartup.main(entry);

@@ -16,8 +16,11 @@ import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HexFormat;
 import java.util.Locale;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 
 /** Bounded DolDoc over the live Java task and virtual drive environment. */
 public final class HcrtDolDoc implements AutoCloseable {
@@ -171,9 +174,74 @@ public final class HcrtDolDoc implements AutoCloseable {
             throw new IllegalArgumentException("Unterminated DolDoc command");
     }
 
+    private static final ThreadLocal<Path> BOOT_ROOT = new ThreadLocal<>();
+
+    public static AutoCloseable withBootDriveRoot(Path root) {
+        Path abs = root.toAbsolutePath().normalize();
+        if (!Files.isDirectory(abs))
+            throw new IllegalArgumentException("Boot drive directory does not exist: " + root);
+        Path prev = BOOT_ROOT.get();
+        BOOT_ROOT.set(abs);
+        return () -> {
+            if (prev == null)
+                BOOT_ROOT.remove();
+            else
+                BOOT_ROOT.set(prev);
+        };
+    }
+
+    public static AutoCloseable openBundledDriveIfPresent() throws IOException {
+        if (BOOT_ROOT.get() != null || LOCAL_FILE.get() != null || Files.isDirectory(Path.of("Src")))
+            return () -> {};
+        try (var raw = HcrtDolDoc.class.getResourceAsStream("/boot/drive-t.zip")) {
+            if (raw == null)
+                return () -> {};
+            Path tmp = Files.createTempDirectory("aiwn-jvm-drive-");
+            try (var zis = new ZipInputStream(raw)) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    Path dest = tmp.resolve(entry.getName()).normalize();
+                    if (!dest.startsWith(tmp))
+                        throw new IOException("Invalid bundled drive entry: " + entry.getName());
+                    if (entry.isDirectory()) {
+                        Files.createDirectories(dest);
+                    } else {
+                        Files.createDirectories(dest.getParent());
+                        Files.copy(zis, dest);
+                    }
+                    zis.closeEntry();
+                }
+            } catch (Exception | Error failure) {
+                deleteTree(tmp);
+                throw failure;
+            }
+            Path prev = BOOT_ROOT.get();
+            BOOT_ROOT.set(tmp);
+            return () -> {
+                if (prev == null)
+                    BOOT_ROOT.remove();
+                else
+                    BOOT_ROOT.set(prev);
+                deleteTree(tmp);
+            };
+        }
+    }
+
+    private static void deleteTree(Path root) throws IOException {
+        if (!Files.exists(root))
+            return;
+        try (var walk = Files.walk(root)) {
+            for (Path p : walk.sorted(Comparator.reverseOrder()).toList())
+                Files.deleteIfExists(p);
+        }
+    }
+
     public static Path bootDriveRoot() {
         var file = LOCAL_FILE.get();
-        return file == null ? Path.of(".") : file.bootRoot();
+        if (file != null)
+            return file.bootRoot();
+        Path explicit = BOOT_ROOT.get();
+        return explicit != null ? explicit : Path.of(".");
     }
 
     static FormattedSource localSource() {

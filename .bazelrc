@@ -31,6 +31,9 @@ build:cranelift --//bazel:backend=cranelift
 build:air-bootstrap --config=air
 build:air-bootstrap --//bazel:air_bootstrap=true
 
+# Bundle T: runtime assets (Src, Doc, God, Demo, Apps, Community, AiwniosHelp) inside AiwniosGraphics.jar.
+build:jvm-bundled --//bazel:jvm_bundle_assets=true
+
 # ---- Build Modes ----
 # Default (`bazel build //:aiwnios`) matches CMake's Release optimization level (-O3,
 # Rust opt-level=3) without LTO so incremental C/Rust links stay sub-second.
