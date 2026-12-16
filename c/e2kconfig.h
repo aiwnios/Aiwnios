@@ -75,7 +75,7 @@
 #define AIWN_E2K_DEFAULT_SCHED_LEVEL 2 /* 0=legacy, 1=resource-aware, 2=multi-pass */
 #endif
 #ifndef AIWN_E2K_DEFAULT_IFCONV
-#define AIWN_E2K_DEFAULT_IFCONV 0
+#define AIWN_E2K_DEFAULT_IFCONV 1
 #endif
 #ifndef AIWN_E2K_DEFAULT_IPD_POLICY
 #define AIWN_E2K_DEFAULT_IPD_POLICY 0

@@ -17,6 +17,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | + D2: `GREG_SPILL` (`%g18..%g31` + hot `AirVar`s) | 426,771 | 466,241 | 18.21% | 121,077 / 214,650 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 | + D3: `V5_PIPES` (6-wide FP, `fmin`/`fmax`, `,sm`) | 426,771 | 466,241 | 18.21% | 121,077 / 214,652 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 | + D4: `SCHED_LEVEL=2` (3-pass VLIW + `REGION=512`) | 426,686 | 466,241 | 18.21% | 121,047 / 214,542 / 41,078 | 3,832 / 3,146 | 120,552 / 60,521 | 6,365,864 |
+| + D5: `IFCONV` (predicated diamonds + `,sm` + pred RR) | 425,396 | 466,241 | 18.27% | 120,185 / 213,805 / 41,164 | 3,832 / 3,146 | 120,552 / 60,521 | 6,355,520 |
 
 ---
 
@@ -67,3 +68,15 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
   * `air_e2k_schedule_ex()` builds the dependency DAG once and runs 3 passes (`SCHED_L2`, `n >= 6`): (0) critical-path height, (1) latency/memory-first with 2× cluster affinity, (2) zero-literal/compact-first, selecting the strictly lowest `(cycles, packets, bytes)` schedule.
   * Widens `LOOKAHEAD` to `64` and `REGION` to `512`, prefers `ALC0`/`ALC3` for loads so `ALC2`/`ALC5` stay open for stores, and models `ldqp` at 11 cycles on `iset=5`.
 * **E8C2 Verification**: 12/12 AIR E2K tests pass (including 512 differential cases and multi-pass monotonicity test), `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes (`283,912 → 283,812` named HCRT packets, −384 B, +0.67s bootstrap compile time).
+
+---
+
+## Deliverable 5: Predicated If-Conversion, Safe `,sm` Speculation & Predicate Rotation (`AIWN_E2K_DEFAULT_IFCONV`)
+
+* **Switch**: `AIWN_E2K_DEFAULT_IFCONV` in `c/e2kconfig.h` (default `1`), env `AIWN_E2K_IFCONV`, AIR flag `AIR_E2K_OPT_IFCONV`.
+* **Rationale**: Short `if (c) { body }` and `if (c) { A } else { B }` diamonds previously emitted `ibranch` (+6-cycle taken penalty on E8C2) and broke VLIW scheduling regions into tiny 2–3 instruction blocks; meanwhile all comparisons hardcoded `%pred0`, serializing independent compares.
+* **Implementation**:
+  * **Rotating predicate allocation**: `pick_pred()` rotates comparison results across `%pred6..%pred21` (disjoint from `%pred0..%pred5` and `%pred31` reseed) so up to 4 independent compares co-issue in one packet.
+  * **Single-arm & 2-arm diamond if-conversion**: Folds pure/memory-bounded single-entry arms (≤10 live ops, no calls/divisions/atomics/escaping labels) into the predecessor's VLIW scheduling region.
+  * **Safe speculative execution (`,sm`)**: Inside an if-converted arm, pure integer ALU writing block-local temporaries runs unpredicated with `,sm` (overlapping with the branch compare and saving `CDS` predicate slots), while stores, loads, FP ops, and `AirVar` writes remain strictly hardware-predicated (`? %predN` / `? ~%predN`).
+* **E8C2 Verification**: 12/12 AIR E2K tests pass, `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes: **−552 branches** (`21,841 → 21,289` local targets), **−1,290 packets**, **−10,336 code bytes**, **−2,496 padding bytes**, slot utilization **18.27%**.
