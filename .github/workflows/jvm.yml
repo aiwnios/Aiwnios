@@ -62,6 +62,25 @@ jobs:
           AIWN_TEST_OUT: ${{ runner.temp }}/jvm-workloads
         run: bash scripts/test-jvm.sh
 
+      - name: Build the bundled desktop JAR
+        env:
+          JAVA_HOME: ${{ steps.bazel-java.outputs.path }}
+          AIWN_JDK: ${{ steps.guest-java.outputs.path }}
+        run: bazel build --action_env=AIWN_JDK --config=jvm-bundled //:aiwnios_jvm_jar
+
+      - name: Test bundled JAR from an empty directory in Xvfb
+        env:
+          AIWN_JDK: ${{ steps.guest-java.outputs.path }}
+          BUNDLED_JAR: ${{ github.workspace }}/bazel-bin/runtime/jvm/AiwniosGraphics.jar
+          AIWN_TEST_OUT: ${{ runner.temp }}/jvm-workloads/bundled
+        run: |
+          set -euo pipefail
+          empty_dir=$(mktemp -d)
+          trap 'rm -rf "$empty_dir"' EXIT
+          (cd "$empty_dir" && bash "$GITHUB_WORKSPACE/tools/jvm/bazel_jvm.sh" run "$BUNDLED_JAR" -h | grep -Fq -- "-t <dir>")
+          (cd "$empty_dir" && bash "$GITHUB_WORKSPACE/tools/jvm/bazel_jvm.sh" run "$BUNDLED_JAR" --self-test)
+          python3 -B tests/workload/run.py --jar "$BUNDLED_JAR" --bundled --case collision --out "$AIWN_TEST_OUT"
+
       - name: Upload workload logs and screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

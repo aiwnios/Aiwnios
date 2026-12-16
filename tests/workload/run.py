@@ -3,6 +3,7 @@
 import argparse
 import base64
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -526,7 +527,7 @@ def run(args, folder, name):
     log = folder/"guest.log"
     with tempfile.TemporaryDirectory(prefix="aiwn-workload-") as temp:
         drive = Path(temp)
-        if name in GAMES:
+        if name in GAMES and not args.bundled:
             path = Path("Demo/Games") / GAMES[name]
             (drive / path.parent).mkdir(parents=True)
             shutil.copyfile(args.assets / path, drive / path)
@@ -594,6 +595,8 @@ def main():
     target.add_argument("--boot", type=Path, help="directory with the native boot images")
     target.add_argument("--jar", type=Path, help="run an executable Aiwnios JAR in a private Xvfb")
     parser.add_argument("--case", action="append", choices=sorted(set(TESTS).union(JVM_CASES)))
+    parser.add_argument("--bundled", action="store_true",
+                        help="verify boot/drive-t.zip in --jar and run game cases from an empty directory")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--timeout", type=float)
     parser.add_argument("--xvfb-ready", action="store_true", help=argparse.SUPPRESS)
@@ -605,6 +608,19 @@ def main():
         args.jar = args.jar.resolve()
         if not args.jar.is_file() or args.command or args.video_driver != "x11":
             parser.error("--jar needs an existing JAR, X11 and no native runner")
+        if args.bundled:
+            with zipfile.ZipFile(args.jar) as image:
+                if "boot/drive-t.zip" not in image.namelist():
+                    parser.error("--bundled JAR is missing boot/drive-t.zip")
+                with zipfile.ZipFile(io.BytesIO(image.read("boot/drive-t.zip"))) as drive_zip:
+                    entries = set(drive_zip.namelist())
+            required = ("Src/KMain.HC", "Doc/HelpIndex.DD", "God/Vocab.DD",
+                        "Demo/Games/Collision.HC", "Demo/Games/Talons.HC")
+            missing = [p for p in required if p not in entries]
+            if missing:
+                parser.error("--bundled boot/drive-t.zip is missing: " + ", ".join(missing))
+    elif args.bundled:
+        parser.error("--bundled requires --jar")
     elif not args.command:
         parser.error("provide the binary or runner after --")
     if args.timeout is None:
