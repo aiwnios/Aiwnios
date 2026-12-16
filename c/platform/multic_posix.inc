@@ -147,6 +147,12 @@ static int64_t guest_cpu_count;
 
 static void InitGuestCpuCount(void) {
   long count = 0;
+#    if defined(__linux__) && AIWN_ARCH_E2K
+  if (e2k_numa.count) {
+    guest_cpu_count = e2k_numa.count;
+    return;
+  }
+#    endif
 #    if defined(__linux__)
   // Query this thread's allowed CPUs, not the machine's online count.
   // SpawnCore's pthreads inherit this mask; core IDs in HolyC are logical.

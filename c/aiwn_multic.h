@@ -14,6 +14,12 @@ int64_t mp_cnt();
 void SpawnCore(void *fp, void *gs, int64_t core);
 #if AIWN_ARCH_E2K
 void AiwnE2kBoot(void (*boot)(int64_t *), int background);
+#  if defined(__linux__)
+/* Startup-verified CPU node/logical owner. Neither implies page residency.
+ * Return -1 outside assigned guest threads or when NUMA placement is off. */
+int AiwnE2kCurrentNumaNode(void);
+int AiwnE2kCurrentCore(void);
+#  endif
 #endif
 void MPSleepHP(int64_t ns);
 void MPAwake(int64_t core);

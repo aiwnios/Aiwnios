@@ -4,6 +4,10 @@
  * observes them on a native return, with the software PC/SP/FP published.
  * No polling thread exists unless the guest explicitly enables profiling. */
 
+#ifdef __linux__
+#include "e2k_numa.inc"
+#endif
+
 static pthread_mutex_t e2k_cores_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t e2k_timer_changed = PTHREAD_COND_INITIALIZER;
 static int e2k_timer_running;
@@ -38,6 +42,9 @@ static void *e2k_start(void *data) {
   CorePair args = *(CorePair *)data;
   free(data);
   core_num = args.num;
+#ifdef __linux__
+  e2k_numa_enter(args.num, args.numa_bound);
+#endif
   __bootstrap_tls();
   VFsThrdInit();
   AirE2kThread *t = air_e2k_thread();
@@ -81,12 +88,24 @@ static void e2k_launch(CorePair args, int background) {
     abort();
   *p = args;
   if (!background) {
+#ifdef __linux__
+    cpu_set_t *restore = e2k_numa_bind_here(p);
+#endif
     e2k_start(p);
+#ifdef __linux__
+    e2k_numa_restore_here(restore);
+#endif
     return;
   }
   CCPU *c = &cores[args.num];
   pthread_mutex_lock(&e2k_cores_lock);
-  if (c->joinable || c->guest || pthread_create(&c->pt, NULL, e2k_start, p)) {
+  if (c->joinable || c->guest ||
+#ifdef __linux__
+      e2k_numa_create(&c->pt, e2k_start, p)
+#else
+      pthread_create(&c->pt, NULL, e2k_start, p)
+#endif
+     ) {
     fputs("Aiwnios: cannot start e2k guest core\n", stderr);
     abort();
   }
@@ -95,6 +114,11 @@ static void e2k_launch(CorePair args, int background) {
 }
 
 void AiwnE2kBoot(void (*boot)(int64_t *), int background) {
+#ifdef __linux__
+  // Snapshot before pinning core zero narrows the launcher's inherited set.
+  static pthread_once_t numa_once = PTHREAD_ONCE_INIT;
+  pthread_once(&numa_once, e2k_numa_prepare);
+#endif
   e2k_launch((CorePair){.boot = boot, .num = 0}, background);
 }
 

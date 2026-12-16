@@ -344,6 +344,9 @@ typedef struct {
   CHashTable *parent_table;
 #  if AIWN_ARCH_E2K
   void (*boot)(int64_t *);
+#    ifdef __linux__
+  int numa_bound;
+#    endif
 #  endif
   char name[16];
 } CorePair;
