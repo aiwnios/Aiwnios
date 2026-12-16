@@ -26,3 +26,22 @@ CC=lcc /path/to/Aiwnios/tests/backend/e2k/test_aot_text.sh HCRT2.BIN
 The oracle runs 8,192 BCD, 8,192 clamp, and 8,192 abs comparisons,
 with expected digest `6EFB5E488CC9F285`. Prior E8C2 pilot in the AIR
 doc establishes a small leaf-loop improvement, not a GUI speedup.
+
+
+## Exact-primary AOT check
+
+The separate frame-only commits build directly from Aiwnios 83a7d7f
+and AIR 45e72c9d. With the capability compiled out, the emitter's LCC
+text matches that baseline byte-for-byte (SHA-256 1e91a84ce1818bd8…).
+One capability-on ELF regenerated both images on the v5 correctness
+runner. Disabled HCRT/DBG were byte-identical to stock
+(HCRT c865fbd6d708db89…); the enabled HCRT hash was bae6b3ed46fa934a…
+and the two files happened to carry the same total byte length.
+Both bootstraps reported zero errors and the independent decoder
+validated all 1,642 functions and 166 source labels.
+
+The pass selected 24 AOT compilation instances. Bcd2Bin emitted 328 →
+224 bytes, 22 → 16 packets and a 64-byte → zero frame. Both independent
+fresh-image reloads matched all 24,576 oracle checks. Those are emulator
+correctness results. The exact standalone build also passed physical
+E8C2 validation; native app timing and regression gates are separate.
