@@ -54,8 +54,13 @@ public U0 SndWaveAddBuf(CSndWaveCtrl *swc,U8 *buf,I64 num_samples,
 //num_samples is multiplied by channels to get buf_len.
   //left,right range from 0.0-1.0
   //Supports 16,24 and 32 bits
+#ifndef TARGET_E2K
   I64 reg i,reg j,reg k;
   F64 a,f,amp,reg phase;
+#else
+  I64 i,j,k;
+  F64 a,f,amp,phase;
+#endif
   if (!swc) return;
   _freq*=swc->freq_multiplier;
   _amp*=swc->amp_multiplier;

@@ -79,15 +79,18 @@ Bool TinkCompatArrays() {
 }
 
 Bool TinkCompatClock() {
-  I64 before=GetTSC, begin_jiffies=cnts.jiffies, hi, elapsed, jiffies;
   I64 saved_mouse=ms_hard.timestamp, saved_key=kbd.timestamp, wake;
+  // Yield publishes cnts.jiffies. It can still describe a previous test
+  // at entry, so compare two live clocks and check scheduler progress
+  // separately instead of charging prior computation to this Sleep.
+  I64 begin_jiffies=cnts.jiffies, begin_ms=__GetTicks, before=GetTSC;
+  I64 hi,elapsed,millis;
   Sleep(30);
   hi=GetTSC;
+  millis=__GetTicks-begin_ms;
   elapsed=hi-before;
-  jiffies=cnts.jiffies-begin_jiffies;
-  // Check microseconds against the existing millisecond clock without
-  // depending on sub-millisecond offsets or a precise host wake time.
-  if (jiffies<=0 || elapsed<jiffies*900 || elapsed>jiffies*1100)
+  if (cnts.jiffies<=begin_jiffies || millis<=0 ||
+      elapsed<millis*900 || elapsed>millis*1100)
     return FALSE;
   ms_hard.timestamp=hi;
   kbd.timestamp=hi;

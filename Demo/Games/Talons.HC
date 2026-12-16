@@ -578,7 +578,11 @@ U0 MPDrawIt(CTask *task,CDC *dc)
   I64 j,update=winmgr.updates&65535,strip_width,*s2w,x1,y1,z1,xx,yy,
 	xh,yh,zh,yh2,xh2,x1h,y1h,x1wa,y1wa,x1wb,y1wb,x3,y3,z3,dd,dd_old,
 	cx=task->pix_width>>1,cy=task->pix_height>>1,r[16],*elems1,*elems_hard;
+#ifndef TARGET_E2K
   Panel reg *tmpp;
+#else
+  Panel *tmpp;
+#endif
   Bird	*tmpb;
   Obj	*tmpo;
   Bool	w_on_map,h_on_map;
