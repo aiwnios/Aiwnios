@@ -26,7 +26,9 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
 
   while (etype=*src++) {
 #ifdef TARGET_E2K
-    if (etype==IET_E2K_MODULE64 || (etype==IET_E2K_LITERAL64 && !first)) {
+    // Only unnamed ordinary imports continue an existing symbol group.
+    // ABS_ADDR, DATA_HEAP and MODULE64 also have empty names.
+    if (!first && (etype<IET_REL_I0 || etype>IET_REL_RISCV)) {
       *_src=src-1;
       return;
     }
@@ -189,13 +191,16 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
   CHashExport *tmpex=NULL;
   aot_deref_cnt=0;
 #ifdef TARGET_E2K
-  I64 image_bytes=src-module_base,off;
+  CBinFile *header=module_base-sizeof(CBinFile);
+  U8 *src_end=header(U8 *)+header->file_size;
+  I64 image_bytes=src-module_base,off,nbytes;
+  U64 value;
 #endif
   while (etype=*src++) {
     i=*src(U32 *)++;
 #ifdef TARGET_E2K
     if (etype==IET_E2K_LITERAL64 || etype==IET_E2K_MODULE64) {
-      if ((i&3) || i+8>image_bytes)
+      if (src_end-src<5 || (i&3) || i+8>image_bytes)
         throw('BinModul');
       if (etype==IET_E2K_MODULE64) {
         off=*src(I32 *)++;
@@ -249,6 +254,62 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	src=st_ptr-5;
 	LoadOneImport(&src,module_base,ld_flags);
 	break;
+#ifdef TARGET_E2K
+      case IET_ABS_ADDR:
+        // CMain.HC writes U32 sites even for 64-bit target values.
+        if (i>(src_end-src)/4)
+          throw('BinModul');
+        if (ld_flags&LDF_NO_ABSS)
+          src+=i*4;
+        else
+          for (j=0;j<i;j++) {
+            off=*src(U32 *)++;
+            if (off+8>image_bytes)
+              throw('BinModul');
+            ptr2=module_base+off;
+            value=*ptr2(U64 *)+module_base;
+            WriteProtectMemCpy(ptr2,&value,8);
+          }
+        break;
+      case IET_CODE_HEAP ... IET_ZEROED_DATA_HEAP:
+        // The Aiwnios format is [size, initial data for DATA_HEAP,
+        // i pairs of U32 site and I32 addend], not TempleOS site-only.
+        if (etype<=IET_ZEROED_CODE_HEAP) {
+          if (src_end-src<4)
+            throw('BinModul');
+          nbytes=*src(I32 *)++;
+          if (nbytes<0 || nbytes>0x4000000)
+            throw('BinModul');
+          ptr3=CAlloc(nbytes,Fs->code_heap);
+        } else {
+          if (src_end-src<8)
+            throw('BinModul');
+          nbytes=*src(I64 *)++;
+          if (nbytes<0 || nbytes>src_end-src)
+            throw('BinModul');
+          ptr3=MAlloc(nbytes);
+          if (nbytes)
+            MemCpy(ptr3,src,nbytes);
+          src+=nbytes;
+        }
+        if (*st_ptr) {
+          tmpex=CAlloc(sizeof(CHashExport));
+          tmpex->str=StrNew(st_ptr);
+          tmpex->type=HTT_EXPORT_SYS_SYM|HTF_IMM;
+          tmpex->val=ptr3;
+          HashAdd(tmpex,Fs->hash_table);
+        }
+        if (i>(src_end-src)/8)
+          throw('BinModul');
+        for (j=0;j<i;j++) {
+          off=*src(U32 *)++;
+          if (off+8>image_bytes)
+            throw('BinModul');
+          value=ptr3+*src(I32 *)++;
+          WriteProtectMemCpy(module_base+off,&value,8);
+        }
+        break;
+#else
       case IET_ABS_ADDR:
 	if (ld_flags & LDF_NO_ABSS)
 	  src+=i*sizeof(U64);
@@ -304,9 +365,12 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	  *ptr2(I64 *)+=ptr3;
 	}
 	break;
+#endif
     }
 #ifdef TARGET_E2K
 lp1_next:;
+    if (src>=src_end)
+      throw('BinModul');
 #endif
   }
 }
@@ -330,6 +394,9 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
 {
   U8 *st_ptr;
   I64 i,etype;
+#ifdef TARGET_E2K
+  I64 off,image_bytes=src-module_base;
+#endif
   U0 (*code)();
   while (etype=*src++) {
     i=*src(U32 *)++;
@@ -345,12 +412,30 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
     src+=StrLen(st_ptr)+1;
     switch (etype) {
       case IET_MAIN:
+#ifdef TARGET_E2K
+        off=i&4095;
+        if (i>=image_bytes || (i&7) || (off>=0xDC0 && off<0xE00) || off>=0xEE0)
+          throw('BinModul');
+#endif
         code=i+module_base;
 	(*code)();
 	//Apply deferred global-VALUE asm immediates now that init thunks ran;
 	//must happen before the thunk that uses the asm block.
 	LoadPass3();
         break;
+#ifdef TARGET_E2K
+      case IET_ABS_ADDR:
+        src+=4*i;
+        break;
+      case IET_CODE_HEAP:
+      case IET_ZEROED_CODE_HEAP:
+        src+=4+8*i;
+        break;
+      case IET_DATA_HEAP:
+      case IET_ZEROED_DATA_HEAP:
+        src+=8+*src(I64 *)+8*i;
+        break;
+#else
       case IET_ABS_ADDR:
         src+=sizeof(U64)*i;
         break;
@@ -362,6 +447,7 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
       case IET_ZEROED_DATA_HEAP:
         src+=8+sizeof(U32)*i;
         break;
+#endif
     }
   }
 }
@@ -380,6 +466,15 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
     return NULL;
   }
 
+#ifdef TARGET_E2K
+  if (size<sizeof(CBinFile) || bfh->module_align_bits!=12 ||
+      bfh->file_size!=size ||
+      bfh->patch_table_offset<sizeof(CBinFile) || bfh->patch_table_offset>=size) {
+    Free(bfh);
+    Free(fbuf);
+    throw('BinModul');
+  }
+#endif
   as_code=MAllocIdent(bfh,Fs->code_heap);
   Free(bfh);
   bfh=as_code;

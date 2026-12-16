@@ -1,4 +1,7 @@
 #include "aiwn_arch.h"
+#if AIWN_ARCH_E2K
+#  include "../vendor/air/src/e2k_encode.h"
+#endif
 #include "aiwn_code_ptr.h"
 #include "aiwn_asm.h"
 #include "aiwn_lexparser.h"
@@ -62,13 +65,17 @@ static int aot_deref_cnt;
 #define IET_WASM_FUNC        33
 
 #if AIWN_ARCH_E2K
-static void PatchE2kLiteral(char *site, uint64_t value) {
+static void PatchE2kLiteral(char *site, uint64_t value, int publish_now) {
   // LTS syllables run backwards within the packet; the bytes in each
   // syllable remain little endian. Sites need only 4-byte alignment.
   uint32_t words[2] = {(uint32_t)(value >> 32), (uint32_t)value};
   memcpy(MemGetWritePtr(site), words, sizeof words);
-  char *exec = MemGetExecPtr(site);
-  AIWN_CLEAR_CACHE(exec, exec + sizeof words);
+  // Initial relocations are published once for the whole module just
+  // before LoadPass2. Only deferred symbol rebinding patches live code.
+  if (publish_now) {
+    char *exec = MemGetExecPtr(site);
+    AIWN_CLEAR_CACHE(exec, exec + sizeof words);
+  }
 }
 #endif
 
@@ -106,9 +113,9 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
   while ((!buf_end || src < buf_end) && (etype = (unsigned char)*src++)) {
     char *entry_start = src - 1;
 #if AIWN_ARCH_E2K
-    // An empty MODULE name is not a continuation of this symbol group.
-    if (etype == AIWN_IET_E2K_MODULE64 ||
-        (etype == AIWN_IET_E2K_LITERAL64 && !first)) {
+    // Only unnamed ordinary imports continue an existing symbol group.
+    // ABS_ADDR, DATA_HEAP and MODULE64 also have empty names.
+    if (!first && (etype < IET_REL_I0 || etype > IET_REL_RISCV)) {
       *_src = entry_start;
       return;
     }
@@ -272,7 +279,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
         break;
 #if AIWN_ARCH_E2K
       case AIWN_IET_E2K_LITERAL64:
-        PatchE2kLiteral(ptr2, (uint64_t)i);
+        PatchE2kLiteral(ptr2, (uint64_t)i, buf_end == NULL);
         break;
 #endif
       case 13:
@@ -393,7 +400,7 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
         int32_t off = READ_NUM(src, int32_t);
         if (src[4] || off < 0 || off >= image_bytes)
           throw(READ_NUM("BINM", int32_t));
-        PatchE2kLiteral(module_base + i, (uintptr_t)module_base + (uint32_t)off);
+        PatchE2kLiteral(module_base + i, (uintptr_t)module_base + (uint32_t)off, 0);
         src += 5;
         continue;
       }
@@ -522,6 +529,9 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
 static void LoadPass2(char *src, char *module_base, const char *buf_end) {
   char *st_ptr;
   int64_t i, etype, cnt2;
+#if AIWN_ARCH_E2K
+  const int64_t image_bytes = src - module_base;
+#endif
   void (*fptr)();
   while (src < buf_end && (etype = (unsigned char)*src++)) {
     if (buf_end - src < 4)
@@ -546,8 +556,14 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     src = nul + 1;
     switch (etype) {
     case IET_MAIN:
+#if AIWN_ARCH_E2K
+      if (i < 0 || i >= image_bytes || (i & 7) ||
+          air_e2k_target_padding((uintptr_t)(module_base + i)))
+        throw(READ_NUM("BINM", int32_t));
+#else
       if (i < 0 || i >= buf_end - module_base)
         return;
+#endif
       fptr = (void (*)())(module_base + i);
       SetWriteNP(1);
       FFI_CALL_TOS_0(fptr);
@@ -559,12 +575,16 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
       src += sizeof(int32_t) * (uint64_t)i;
       break;
     case IET_CODE_HEAP:
-    case IET_ZEROED_CODE_HEAP:
+    case IET_ZEROED_CODE_HEAP: {
+      // The e2k loader consumes the same (site, addend) pairs as
+      // LoadPass1 for both heap kinds. Legacy modules use a site list.
+      const size_t stride = AIWN_ARCH_E2K ? 8 : sizeof(int32_t);
       if (i < 0 || buf_end - src < 4 ||
-          (uint64_t)i > (uint64_t)(buf_end - src - 4) / sizeof(int32_t))
+          (uint64_t)i > (uint64_t)(buf_end - src - 4) / stride)
         return;
-      src += 4 + sizeof(int32_t) * (uint64_t)i;
+      src += 4 + stride * (uint64_t)i;
       break;
+    }
     case IET_DATA_HEAP:
     case IET_ZEROED_DATA_HEAP:
       if (buf_end - src < 8)
@@ -684,7 +704,8 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
     CBinFile hdr;
     memcpy(&hdr, fbuf, sizeof(hdr));
 #if AIWN_ARCH_E2K
-    if (hdr.module_align_bits != 12 || memcmp(hdr.abi, "E2K", sizeof hdr.abi))
+    if (hdr.module_align_bits != 12 || hdr.file_size != size ||
+        memcmp(hdr.abi, "E2K", sizeof hdr.abi))
       throw(READ_NUM("BINM", int32_t));
 #else
     if (!memcmp(hdr.abi, "E2K", sizeof hdr.abi))
