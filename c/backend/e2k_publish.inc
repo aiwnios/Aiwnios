@@ -1,0 +1,189 @@
+/* AIR e2k byte publication. The backend emits guest ABI entries, never
+ * directly callable native C functions. Complete validation before adding
+ * AOT fixups so a rejected compile cannot leak partial relocation state. */
+#include "air/e2k.h"
+
+static int air_e2k_stats_enabled(void) {
+  static _Thread_local int enabled;
+  if (!enabled) {
+    const char *opt = getenv("AIWN_E2K_STATS");
+    enabled = opt && !strcmp(opt, "1") ? 1 : -1;
+  }
+  return enabled == 1;
+}
+
+static void air_e2k_report_stats(CCmpCtrl *cc, int aot, const AirE2kStats *s) {
+  const char *name = aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+  fprintf(stderr,
+          "air-e2k-static mode=%s fn=%s bytes=%u packets=%u slots=%u pad=%u "
+          "leaf=%u calls=%u returns=%u frame=%u gprs=%u window=%u "
+          "spills=%u/%u live_calls=%u/%u return_pc=%u/%u caller_fp=%u/%u "
+          "memory=%u/%u occupancy=%u,%u,%u,%u,%u,%u,%u\n",
+          aot ? "aot" : "jit", name && *name ? name : "<anon>",
+          s->code_bytes, s->packet_count, s->alu_slots, s->padding_bytes,
+          s->is_leaf, s->call_sites, s->return_sites, s->frame_bytes,
+          s->gpr_high_water, s->window_gprs, s->spills.loads, s->spills.stores,
+          s->caller_saves.loads, s->caller_saves.stores,
+          s->return_pc.loads, s->return_pc.stores, s->caller_fp.loads, s->caller_fp.stores,
+          s->memory.loads, s->memory.stores,
+          s->occupancy[0], s->occupancy[1], s->occupancy[2], s->occupancy[3],
+          s->occupancy[4], s->occupancy[5], s->occupancy[6]);
+}
+
+static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
+                         int64_t *size, char **dbg, CHeapCtrl *heap,
+                         const char **reason_out) {
+  enum { CODE_PAGE = 4096, LITERAL_BYTES = 8, DATA_ALIGN = 16 };
+  const char *why = "e2k code publication failed";
+  AirCompileError detail = {0};
+  AirMachineCode code = {0};
+  AirRelocs relocs = {0};
+  AirE2kStats stats = {0};
+  const int report_stats = air_e2k_stats_enabled();
+  AirLower *al = air_get_ctx();
+  void *allocation = NULL;
+  const uint64_t image_off = info->is_aot ? (uint64_t)cc->backend_user_data3 : 0;
+  if (!al) { why = "e2k lowering context allocation failed"; goto fail; }
+  if (image_off > INT32_MAX || (image_off & 7)) {
+    why = "e2k AOT entry offset is unsupported";
+    goto fail;
+  }
+
+  air_reset_ctx(al);
+  al->e2k_heap = heap;
+  if (!air_lower_full(al, cc, ir, info, RT_UNDEF)) {
+    why = al->err ? al->err : "e2k CIR lowering failed";
+    goto fail;
+  }
+  al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
+  al->f.use_cfg_analysis = info->is_aot;
+  al->f.e2k_stats = report_stats ? &stats : NULL;
+  if (!air_compile_detailed(AIR_TARGET_E2K, &al->f, &code, &relocs, &detail)) {
+    why = detail.message ? detail.message : "e2k emission failed";
+    goto fail;
+  }
+  if (!code.size || code.size > INT32_MAX - DATA_ALIGN) {
+    why = "e2k emitted code size is unsupported";
+    goto fail;
+  }
+
+  size_t end = code.size;
+  if (al->ndata)
+    end += (-(end + (size_t)image_off)) & (DATA_ALIGN - 1);
+  for (int i = 0; i < al->ndata; ++i) {
+    DataItem *d = &al->data[i];
+    if (!d->align || d->align > DATA_ALIGN || (d->align & (d->align - 1)) ||
+        d->kind == DK_JMPTAB || d->kind == DK_JIT_ENTRY) {
+      why = "unsupported e2k data item layout";
+      goto fail;
+    }
+    end += (-(end + (size_t)image_off)) & (d->align - 1);
+    if (end > INT32_MAX || d->len > INT32_MAX - end) {
+      why = "e2k data layout overflow";
+      goto fail;
+    }
+    d->off = end;
+    end += d->len;
+  }
+
+  for (size_t i = 0; i < relocs.count; ++i) {
+    const AirReloc *r = &relocs.items[i];
+    if (r->kind != AIR_RELOC_E2K_LITERAL64 || r->count != LITERAL_BYTES ||
+        r->id >= (unsigned)al->ndata || (r->site & 3) ||
+        r->site > code.size || code.size - r->site < LITERAL_BYTES) {
+      why = "invalid e2k literal relocation";
+      goto fail;
+    }
+    const DataItem *d = &al->data[r->id];
+    int64_t offset;
+    if (d->kind == DK_SHORT) {
+      if (!info->is_aot || !d->misc || !CL_RelocName(d->misc) ||
+          !*CL_RelocName(d->misc) ||
+          __builtin_add_overflow(CL_MiscLo(d->misc), r->addend, &offset) ||
+          offset < INT32_MIN || offset > INT32_MAX) {
+        why = "invalid e2k symbol relocation";
+        goto fail;
+      }
+    } else {
+      if (__builtin_add_overflow((int64_t)d->off, r->addend, &offset) ||
+          offset < 0 || (uint64_t)offset > end ||
+          (info->is_aot && image_off + (uint64_t)offset > INT32_MAX)) {
+        why = "invalid e2k module data relocation";
+        goto fail;
+      }
+    }
+  }
+
+  /* Keep the same RX residue assumed during packet layout. The allocator's
+   * negative-offset marker is only needed when the returned address moved.
+   * Raw RW and RX aliases get the same padding, even if not the same VMA. */
+  allocation = CL_CodeAlloc(heap, (int64_t)(end + CODE_PAGE + sizeof(int64_t)));
+  if (!allocation) { why = "e2k code heap allocation failed"; goto fail; }
+  unsigned char *rw = CL_CodeWritePtr(allocation);
+  size_t pad = ((size_t)al->f.e2k_code_page_offset - (uintptr_t)allocation)
+               & (CODE_PAGE - 1);
+  if (pad && pad < sizeof(int64_t)) pad += CODE_PAGE;
+  unsigned char *base = rw + pad;
+  char *entry = aiwn_publish_code_ptr(base);
+  if (((uintptr_t)entry & (CODE_PAGE - 1)) != al->f.e2k_code_page_offset) {
+    why = "e2k RX placement does not match the emitter layout";
+    goto fail;
+  }
+  if (pad) {
+    int64_t marker = -(int64_t)pad;
+    memcpy(base - sizeof marker, &marker, sizeof marker);
+  }
+  memcpy(base, code.bytes, code.size);
+  memset(base + code.size, 0, end - code.size);
+  for (int i = 0; i < al->ndata; ++i) {
+    DataItem *d = &al->data[i];
+    if (d->len && d->bytes) memcpy(base + d->off, d->bytes, d->len);
+    if (d->kind == DK_RELOC && d->misc) {
+      if (!info->is_aot) {
+        uint64_t fallback = (uintptr_t)CL_DoNothingAddr();
+        memcpy(base + d->off, &fallback, sizeof fallback);
+      }
+      CL_FinalizeRelocEx(d->misc, base + d->off, info->is_aot);
+    }
+  }
+  for (size_t i = 0; i < relocs.count; ++i) {
+    const AirReloc *r = &relocs.items[i];
+    DataItem *d = &al->data[r->id];
+    unsigned char *site = base + r->site;
+    if (d->kind == DK_SHORT) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), CL_RelocName(d->misc),
+                        CL_MiscLo(d->misc) + r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
+    } else if (info->is_aot) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), "",
+                        (int64_t)image_off + (int64_t)d->off + r->addend,
+                        AIWN_IET_E2K_MODULE64, LITERAL_BYTES);
+    } else {
+      const uint64_t absolute = (uintptr_t)entry + (int64_t)d->off + r->addend;
+      asm_write_patch(site, 4, absolute >> 32);
+      asm_write_patch(site + 4, 4, (uint32_t)absolute);
+    }
+  }
+  aiwn_flush_code(base, end);
+
+  uint64_t f64mask = 0;
+  for (unsigned i = 0; i < al->f.argc && i < 64; ++i)
+    if (al->f.param_f64[i]) f64mask |= UINT64_C(1) << i;
+  fnsig_add((uintptr_t)entry, al->f.argc, f64mask, al->f.is_vararg);
+  if (size) *size = (int64_t)end;
+  if (report_stats) air_e2k_report_stats(cc, info->is_aot, &stats);
+  al->f.e2k_stats = NULL;
+  if (dbg) dbg[0] = entry; /* Exact per-CIR-line offsets need an AIR line table. */
+  free((void *)(uintptr_t)cc->backend_user_data0);
+  cc->backend_user_data0 = 0;
+  air_machine_code_dispose(&code);
+  air_relocs_dispose(&relocs);
+  return entry;
+
+fail:
+  if (al) al->f.e2k_stats = NULL;
+  if (allocation) A_FREE(allocation);
+  air_machine_code_dispose(&code);
+  air_relocs_dispose(&relocs);
+  if (reason_out) *reason_out = why;
+  return NULL;
+}

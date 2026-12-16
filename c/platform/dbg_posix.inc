@@ -174,7 +174,12 @@ static int64_t MsgPoll() {
   return 0;
 }
 static void GrabDebugger(int64_t code) {
-#    if defined(__APPLE__)
+#    if AIWN_ARCH_E2K
+  (void)code;
+  int64_t unavailable = 0;
+  memcpy(&unavailable, "NoDbg", 5);
+  throw(unavailable);
+#    elif defined(__APPLE__)
 // Tee hee
 #    else
   raise(code);
@@ -228,7 +233,7 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
       // addr(only 1 is used my homie)
       ptrace(PTRACE_GETREGS, pid, &fu->regs, &fu->regs);
       ptrace(PTRACE_GETFPREGS, pid, &fu->fp, &fu->fp);
-#    elif defined(PTRACE_GETREGSET)
+#    elif defined(PTRACE_GETREGSET) && !AIWN_ARCH_E2K
       struct iovec poop;
       poop.iov_len = sizeof(fu->regs);
       poop.iov_base = &fu->regs;
@@ -260,6 +265,12 @@ static void PTWriteAPtr(int64_t tid, void *to, uint64_t v) {
 #  endif
 }
 void DebuggerBegin() {
+#  if AIWN_ARCH_E2K
+  // Host register sets do not describe the jump-only guest frame chain.
+  // Leave native faults to the OS rather than resuming an invented context.
+  fputs("Aiwnios: e2k host debugger unavailable; use an external debugger.\n", stderr);
+  return;
+#  endif
   pid_t tid = 0;
 #  if AIWN_OS_BSD_WX
   // OpenBSD/NetBSD ptrace is poopy
@@ -512,7 +523,7 @@ void DebuggerBegin() {
               // in addr(only 1 is used my homie)
               ptrace(PTRACE_SETREGS, tid, &fu->regs, &fu->regs);
               ptrace(PTRACE_SETFPREGS, tid, &fu->fp, &fu->fp);
-#    elif defined(__linux__)
+#    elif defined(__linux__) && !AIWN_ARCH_E2K
               poop.iov_len = sizeof(fu->regs);
               poop.iov_base = &fu->regs;
               ptrace(PTRACE_SETREGSET, tid, NT_PRSTATUS, &poop);
@@ -906,6 +917,11 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 }
 #  endif
 void InstallDbgSignalsForThread() {
+#  if AIWN_ARCH_E2K
+  // Preserve the host's default disposition / external debugger. Returning
+  // from an unhandled fault would retry the same packet forever.
+  return;
+#  endif
   struct sigaction sa = {
       .sa_flags = SA_SIGINFO,
       .sa_sigaction = SigHandler,

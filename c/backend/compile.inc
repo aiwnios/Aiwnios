@@ -29,7 +29,17 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
   }
 #  endif
 #endif
-#if AIWN_BLOCK_NATIVE
+#if AIWN_BLOCK_E2K
+  {
+    const char *why = NULL;
+    char *entry = air_try_e2k(cc, &arr, &info, res_sz, dbg_info, heap, &why);
+    if (entry) return entry;
+    const char *fn = info.is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    FAIL("AIR e2k failed on '%s' (aot=%d nodes=%d): %s",
+         fn && *fn ? fn : "<anon>", info.is_aot, arr.n_order - 1,
+         why ? why : "unknown");
+  }
+#elif AIWN_BLOCK_NATIVE
   {
     const char *block_reason = NULL;
     char *entry = air_try_compile(cc, &arr, &info, res_sz, dbg_info, heap,

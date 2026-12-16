@@ -2,6 +2,13 @@
 #ifdef TARGET_WASM
 #define TARGET_SAVED_CONTEXT 1
 #endif
+#ifdef TARGET_E2K
+#define TARGET_SAVED_CONTEXT 1
+// The bridge saves PC, SP and FP at the head of the software context.
+// Guest frames hold [older FP, return PC]; do not walk the Linux chain stack.
+I64 TaskContextGetRIP(I64 *ctx) {return ctx[0];}
+I64 TaskContextGetRBP(I64 *ctx) {return ctx[2];}
+#endif
 
 //Added by nroot,used for Bounds checker
 U8 *WhineOOB(U8 *ptr) {
@@ -130,7 +137,11 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
   #ifdef TARGET_SAVED_CONTEXT
   if (!x29) {
     if (task==Fs)
+#ifdef TARGET_E2K
+      x29=GetRBP;
+#else
       x29=TaskContextGetRBP(task);
+#endif
     else
       x29=TaskContextGetRBP(task->context_save_area);
   }
@@ -314,6 +325,10 @@ CBpt *BptFind(U8 *needle_addr,CTask *haystack_task=NULL,Bool rem=FALSE)
 
 Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
 {//Set breakpoint.
+#ifdef TARGET_E2K
+  // A byte or word trap would corrupt an e2k wide instruction.
+  throw('NoBpt');
+#else
   CBpt *tmpb;
   Bool res=TRUE,bl;
   if (!task) task=GetDebuggedProcess;
@@ -344,6 +359,7 @@ Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
   if(bl)
     BreakUnlock;
   return res;
+#endif
 }
 
 Bool BptR(U8 *addr,CTask *task=NULL,Bool live=TRUE,Bool rem=TRUE)
@@ -404,7 +420,7 @@ I64 B2(CTask *task=NULL,Bool live=TRUE)
 U0 G(U8 *ip=INVALID_PTR,CTask *task=NULL)
 {//Go
   if (!task) task=GetDebuggedProcess;
-#ifdef TARGET_WASM
+#ifdef TARGET_SAVED_CONTEXT
   if (ip!=INVALID_PTR) TaskContextSetRIP(task->context_save_area,ip);
   if (BptFind(TaskContextGetRIP(task->context_save_area),task))
 #else
@@ -563,6 +579,10 @@ U0 Dr(CTask *task=NULL)
   I64 i;
   U64 *ptr;
   if (!task) task=GetDebuggedProcess;
+#ifdef TARGET_E2K
+  "SP:%016X\nFP:%016X\n",task->context_save_area[1],
+      TaskContextGetRBP(task->context_save_area);
+#else
 #ifdef TARGET_X86
   for (i=0;i<16;i++)
 #endif
@@ -575,6 +595,7 @@ U0 Dr(CTask *task=NULL)
     if(ptr=TaskRegAddr(task,i)){
       "%3Z:%016X\n",i,"ST_U64_REGS",*ptr;
     }
+#endif
 #ifdef TARGET_AARCH64
   "RIP:%016X\n",task->context_save_area[22];
 #else

@@ -3,6 +3,7 @@
 #include "hc_ir_mirror.h"
 #include "cir.h"
 #include "aiwn_lexparser.h"
+#include "aiwn_arch.h"
 #include "backend/aot_inline_bridge.h"
 #include "backend/jvm_bridge.h"
 #include "air/block_inline.h"
@@ -328,8 +329,9 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   // optional native AOT inlining registry isn't active.
   acc->backend_user_data4 = m->is_aot ? (intptr_t)m->fun : 0;
   acc->backend_user_data5 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
-#ifdef AIWN_JVM_HCRT_PROBE
-  // Only for the optional test: match anonymous statements to IET_MAIN records.
+#if AIWN_ARCH_E2K || defined(AIWN_JVM_HCRT_PROBE)
+  // e2k packet placement needs the published entry residue even with AOT
+  // inlining disabled. JVM capture uses the same offset for IET_MAIN.
   acc->backend_user_data3 = m->is_aot ? m->aot_rip : 0;
 #endif
   if (air_aot_modules) {

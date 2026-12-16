@@ -6,7 +6,9 @@
 # "There are many more known variants/revisions that we do not handle/detect."
 
 set(archdetect_c_code "
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__e2k__) || defined(__e2k)
+    #error cmake_ARCH e2k
+#elif defined(__aarch64__) || defined(_M_ARM64)
     #error cmake_ARCH arm64
 #elif defined(__i386) || defined(__i386__) || defined(_M_IX86)
     #error cmake_ARCH i386

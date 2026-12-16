@@ -341,6 +341,28 @@ public U0 FunRep(U8 *st,U8 *rbp=NULL,I64 max_depth=2,CTask *task=NULL)
 }
 
 #help_index "Debugging/Unassemble"
+#ifdef TARGET_E2K
+// HS encodes the packet length in 8-byte units minus one (bits 4:6)
+// and the six occupied arithmetic channels (bits 26:31). Show the raw
+// syllables without claiming a mnemonic for an unknown operation.
+U0 E2kDumpBundles(CDoc *doc,U8 *ptr,U8 *end)
+{
+  U32 hs;
+  I64 n,i;
+  while (ptr+8<=end) {
+    hs=*ptr(U32 *);
+    n=8*(((hs>>4)&7)+1);
+    if (ptr+n>end) break;
+    DocPrint(doc,"%08X: HS=%08X ALS=%02X",ptr,hs,hs>>26);
+    for (i=4;i<n;i+=4)
+      DocPrint(doc," %08X",ptr[i](U32));
+    DocPrint(doc,"\n");
+    ptr+=n;
+  }
+  if (ptr<end)
+    DocPrint(doc,"%08X: %d trailing bytes\n",ptr,end-ptr);
+}
+#endif
 public U0 Uf(U8 *st)
 {//Unassembles a named fun
 #ifdef TARGET_WASM
@@ -373,6 +395,10 @@ public U0 Uf(U8 *st)
     if (dbg_info=tmpf->dbg_info) {
       i=dbg_info->body[dbg_info->max_line+1-dbg_info->min_line];
       ptr=dbg_info->body[0];
+#ifdef TARGET_E2K
+      if (IsCmdLineMode) DocMax;
+      E2kDumpBundles(DocPut,ptr,i);
+#else
 //Cranelift pads code chunks with zeros.  The last source line's extent can
 //include that padding, so trim it: otherwise Uf() prints bogus instructions
 //(typically ADD U8 0[rax]) after the final RET.
@@ -398,6 +424,7 @@ public U0 Uf(U8 *st)
 	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
 #endif
       }
+#endif
       "Code Size:%04X\n",i-dbg_info->body[0](U8*);
     } else
       ;//U(HashVal(tmpf));
@@ -406,7 +433,11 @@ public U0 Uf(U8 *st)
 }
 public U0 Un(U8 *st,I64 len,U64 seg=64) {
   U8 *en=st+len;
+#ifdef TARGET_E2K
+  E2kDumpBundles(DocPut,st,en);
+#else
   while(st<en)  {
     st=DisasOpc(DocPut,st);
   }
+#endif
 }

@@ -45,6 +45,12 @@
 #  define AIWN_BLOCK_RISC 0
 #endif
 #define AIWN_BLOCK_NATIVE ((AIWN_ARCH_X86_64 || AIWN_BLOCK_RISC) && !AIWN_ARCH_WASM)
+#if AIWN_ARCH_E2K && defined(AIR_ENABLE_E2K_BACKEND) && AIR_ENABLE_E2K_BACKEND
+#  define AIWN_BLOCK_E2K 1
+#  include "e2k_runtime.h"
+#else
+#  define AIWN_BLOCK_E2K 0
+#endif
 #if AIWN_WASM_EMIT
 #  define AIWN_BLOCK_WASM 1
 #else
@@ -60,8 +66,11 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 #if AIWN_BLOCK_NATIVE
 #  include "backend/jvm.inc"
 #endif
-#if AIWN_BLOCK_NATIVE || AIWN_BLOCK_WASM
+#if AIWN_BLOCK_NATIVE || AIWN_BLOCK_WASM || AIWN_BLOCK_E2K
 #  include "backend/block_lower.inc"
+#endif
+#if AIWN_BLOCK_E2K
+#  include "backend/e2k_publish.inc"
 #endif
 #include "backend/compile.inc"
 

@@ -20,7 +20,7 @@ genrule(
     name = "generated_h",
     srcs = ["generated.h.in"],
     outs = ["generated.h"],
-    cmd = "sed " + select({
+    cmd = "sed -e 's|@AIWN_ARCH_E2K@|0|g' " + select({
         "//bazel:os_freebsd": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr/local|g' ",
         "//conditions:default": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr|g' ",
     }) + select({

@@ -134,6 +134,12 @@ ret:
 #    include <numaif.h>
 #  endif
 int64_t IsValidPtr(char *chk) {
+#  if AIWN_ARCH_E2K
+  // TaskValidate and stack walks are hot; reserve msync for non-slab
+  // addresses (including large allocations that took the mmap fallback).
+  if (slab_contains(chk))
+    return 1;
+#  endif
 #  if AIWN_OS_BSD_WX || !defined(__linux__) || !AIWN_ARCH_X86_64
   static int64_t ps;
   int64_t mptr = chk;

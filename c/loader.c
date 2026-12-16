@@ -61,6 +61,17 @@ static int aot_deref_cnt;
 #define IET_WASM_SYM         32
 #define IET_WASM_FUNC        33
 
+#if AIWN_ARCH_E2K
+static void PatchE2kLiteral(char *site, uint64_t value) {
+  // LTS syllables run backwards within the packet; the bytes in each
+  // syllable remain little endian. Sites need only 4-byte alignment.
+  uint32_t words[2] = {(uint32_t)(value >> 32), (uint32_t)value};
+  memcpy(MemGetWritePtr(site), words, sizeof words);
+  char *exec = MemGetExecPtr(site);
+  AIWN_CLEAR_CACHE(exec, exec + sizeof words);
+}
+#endif
+
 static int64_t Is12Bit(int64_t i) {
   return i >= -(1 << 11) && i <= (1 << 11) - 1;
 }
@@ -94,6 +105,14 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
   })
   while ((!buf_end || src < buf_end) && (etype = (unsigned char)*src++)) {
     char *entry_start = src - 1;
+#if AIWN_ARCH_E2K
+    // An empty MODULE name is not a continuation of this symbol group.
+    if (etype == AIWN_IET_E2K_MODULE64 ||
+        (etype == AIWN_IET_E2K_LITERAL64 && !first)) {
+      *_src = entry_start;
+      return;
+    }
+#endif
     if (buf_end && buf_end - src < 4) {
       *_src = (char *)buf_end;
       return;
@@ -102,6 +121,9 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
     src += 4;
     switch (etype) {
     case IET_REL_I0 ... IET_REL_RISCV:
+#if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_LITERAL64:
+#endif
     case IET_REL_AARCH64_CALL:
       if (buf_end && buf_end - src < 4) {
         *_src = (char *)buf_end;
@@ -196,6 +218,9 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
         break;
       case IET_REL_I64:
       case IET_IMM_I64:
+#if AIWN_ARCH_E2K
+      case AIWN_IET_E2K_LITERAL64:
+#endif
       case 14:
       case IET_ASM_IMM_DEREF64:
       case IET_REL_RISCV:
@@ -245,6 +270,11 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
       case IET_IMM_I64:
         IMM(int64_t);
         break;
+#if AIWN_ARCH_E2K
+      case AIWN_IET_E2K_LITERAL64:
+        PatchE2kLiteral(ptr2, (uint64_t)i);
+        break;
+#endif
       case 13:
       case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
         if (etype == 13) {
@@ -311,6 +341,13 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
 #undef REL
 #undef IMM
     }
+#if AIWN_ARCH_E2K
+    // The writer uses one explicitly named record per LTS pair.
+    if (etype == AIWN_IET_E2K_LITERAL64) {
+      *_src = src;
+      return;
+    }
+#endif
   }
   if (buf_end && src >= buf_end)
     *_src = (char *)buf_end;
@@ -338,12 +375,34 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
   int64_t i, j, cnt, etype;
   CHashExport *tmpex = NULL;
   aot_deref_cnt = 0;
+#if AIWN_ARCH_E2K
+  const int64_t image_bytes = src - module_base;
+#endif
   while (src < buf_end && (etype = (unsigned char)*src++)) {
     if (buf_end - src < 4)
       return;
     i = READ_NUM(src, int32_t);
     src += 4;
     switch (etype) {
+#if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_MODULE64:
+    case AIWN_IET_E2K_LITERAL64:
+      if (buf_end - src < 5 || i < 0 || (i & 3) || i > image_bytes - 8)
+        throw(READ_NUM("BINM", int32_t));
+      if (etype == AIWN_IET_E2K_MODULE64) {
+        int32_t off = READ_NUM(src, int32_t);
+        if (src[4] || off < 0 || off >= image_bytes)
+          throw(READ_NUM("BINM", int32_t));
+        PatchE2kLiteral(module_base + i, (uintptr_t)module_base + (uint32_t)off);
+        src += 5;
+        continue;
+      }
+      if (!src[4] || !memchr(src + 4, 0, (size_t)(buf_end - src - 4)))
+        throw(READ_NUM("BINM", int32_t));
+      src -= 5; // hand the complete named record to the import resolver
+      LoadOneImport(&src, module_base, ld_flags, buf_end);
+      continue;
+#endif
     case IET_REL_I0 ... IET_REL_RISCV:
       if (buf_end - src < 4)
         return;
@@ -470,6 +529,10 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     i = READ_NUM(src, int32_t);
     src += 4;
     switch (etype) {
+#if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_MODULE64:
+    case AIWN_IET_E2K_LITERAL64:
+#endif
     case IET_REL_I0 ... IET_REL_RISCV:
       // Special has form [BINOFF,OFFSET]
       if (buf_end - src < 4)
@@ -549,7 +612,7 @@ Generation",A="FF:::/Compiler/CMain.HC,IET_ABS_ADDR"$ file_size;
 typedef struct __attribute__((packed)) CBinFile {
   uint16_t jmp;
   int8_t module_align_bits, reserved;
-  // This is OX86,OARM,ARM\0,X86\0,RV64, used to be bin_signature (TOSB)
+  // This is OX86,OARM,ARM\0,X86\0,RV64,E2K\0, used to be bin_signature (TOSB)
   // This is because OpenBSD uses FS instread of GS for HolyFs/HolyGs and needs
   // to be rewritten, if it's none of the above, it's a previous version of the
   // binary
@@ -620,6 +683,13 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   {
     CBinFile hdr;
     memcpy(&hdr, fbuf, sizeof(hdr));
+#if AIWN_ARCH_E2K
+    if (hdr.module_align_bits != 12 || memcmp(hdr.abi, "E2K", sizeof hdr.abi))
+      throw(READ_NUM("BINM", int32_t));
+#else
+    if (!memcmp(hdr.abi, "E2K", sizeof hdr.abi))
+      throw(READ_NUM("BINM", int32_t));
+#endif
     if (hdr.module_align_bits < 0 || hdr.module_align_bits > 30 ||
         hdr.patch_table_offset < (int64_t)sizeof(CBinFile) ||
         hdr.patch_table_offset >= size) {
@@ -660,9 +730,9 @@ lo_skip:
       SetWriteNP(old);
       return NULL;
     }
-#if defined(__APPLE__)
-    // Initializers run during pass 2. Flush their instructions before the
-    // loader switches the MAP_JIT region back to execute mode.
+#if defined(__APPLE__) || AIWN_ARCH_E2K
+    // Pass 2 executes initializers. Publish the entire relocated image
+    // (not just individual fixups) before the first guest instruction.
     AIWN_CLEAR_CACHE((char *)bfh_addr, (char *)bfh_addr + size);
 #endif
     /* The boot image's initializer starts the command loop, so LoadPass2

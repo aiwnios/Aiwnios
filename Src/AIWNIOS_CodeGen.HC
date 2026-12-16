@@ -87,6 +87,14 @@ I64 VarFRegToReg(I64 r) {return r+AIWNIOS_FREG_START;}
 
 
 
+#ifdef TARGET_E2K
+// No exposed physical registers: AIR places every value in the guest window.
+#define AIWNIOS_IREG_START 0
+#define AIWNIOS_IREG_CNT 0
+#define AIWNIOS_FREG_START 0
+#define AIWNIOS_FREG_CNT 0
+#endif
+
 #ifdef TARGET_WASM
 // WASM owns MIR pseudos directly; there are no physical HolyC register banks.
 #define AIWNIOS_IREG_START 0
@@ -444,6 +452,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
   //Code contexts share one CIRArray per CCmpCtrl: restrict order[] to the
   //active context before any of the walks below use it.
   CirOrderRebuild(cc,head);
+#ifndef TARGET_E2K
   // Collect only the inline-asm blobs present in this compile's IR.  The
   // emission site attached each blob to its IC_LABEL node's HolyC-only misc4.
   for(oi=arr->n_order-1;oi>=1;oi--) {
@@ -451,6 +460,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
     if(cur->type==IC_LABEL&&cur->ic_dim)
       AiwnAsmBlobAdd(cur->ic_dim(CAiwniosAOTBlob *));
   }
+#endif
   // Preserve the legacy literal rewrite only for backends that need it.
   // AIR and Cranelift lower typed integer-to-float conversion themselves.
   if(!backend_owns_opt)
@@ -631,6 +641,13 @@ skip_convert:;
       align=8;
       if(mlst->reg==REG_NONE) {
         #ifdef TARGET_AARCH64
+        #define AIWN_FRAME_ARG_HOMES 1
+        #endif
+        #ifdef TARGET_E2K
+        // The guest passes initial words in registers, not at [FP+16].
+        #define AIWN_FRAME_ARG_HOMES 1
+        #endif
+        #ifdef AIWN_FRAME_ARG_HOMES
         //reserve the slot before naming it (same order as x86).  Arrays
         //grow toward the frame base, so naming the slot first made tmp_buf[256]
         //overlap _dst and formatted bytes overwrote the pointer.
@@ -825,6 +842,9 @@ next_raw:;
     hm.fun_size=16;
     #endif
     #ifdef TARGET_RISCV
+    hm.fun_size=16;
+    #endif
+    #ifdef TARGET_E2K
     hm.fun_size=16;
     #endif
   }
@@ -1091,6 +1111,7 @@ next_raw:;
   }
   
   //
+#ifndef TARGET_E2K
   // For CAiwniosAOTBlob,Fill in the relocations
   //
   for(oi=0;oi<aiwn_asm_blobs_n;oi++) {
@@ -1104,6 +1125,7 @@ next_raw:;
     AiwniosAOTBlobDel(blob);
   }
   aiwn_asm_blobs_n=0;
+#endif
   __HC_CodeCtrlPop(acc); // borrowed array stays owned by HolyC
   COCDel(cc,&cc->coc);
   return machine_code;

@@ -1029,13 +1029,13 @@ public I64 GrBlot3(CDC *dc=0,I64 x1,I64 y1,I64 z1,CDC *img)
 {//3D. Clipping and transformation.
   if(!dc) dc=gr.dc;
   CColorROPU32 old_color=dc->color;
-  I64  color,reg i,j,w=img->width,h=img->height,
+  I64  color,AIWN_REG_HINT i,j,w=img->width,h=img->height,
 	d1,dx1,dy1,dz1,
-	reg d2,dx2,dy2,dz2,
+	AIWN_REG_HINT d2,dx2,dy2,dz2,
 	adx1,ady1,adz1,
 	adx2,ady2,adz2,
 	x2,y2,z2,x3,y3,z3,
-	dw,reg dh,x,y,_x1,_y1,_z1,_x2,_y2,_z2,_x3,_y3,_z3,
+	dw,AIWN_REG_HINT dh,x,y,_x1,_y1,_z1,_x2,_y2,_z2,_x3,_y3,_z3,
 	last_x,last_y,res=0;
   Bool first;
   CDC *old_brush=dc->brush;

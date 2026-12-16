@@ -22,7 +22,15 @@
 #include <stddef.h>
 #include <stdlib.h>
 
-#ifdef __x86_64__
+#if AIWN_ARCH_E2K
+#  include "vendor/air/src/e2k_bridge.h"
+#  include <stdio.h>
+#  include <string.h>
+// The entry/exit gate mirrors these slots in %g16 and %g17 while HolyC
+// runs. Host C code must never repurpose %g13 (Linux thread pointer).
+_Static_assert(offsetof(AirE2kThread, fs) == AIWN_TLS_FS_OFF, "e2k Fs offset");
+_Static_assert(offsetof(AirE2kThread, gs) == AIWN_TLS_GS_OFF, "e2k Gs offset");
+#elif defined(__x86_64__)
 #  include <errno.h>
 #  include <string.h>
 #  ifndef _WIN32
@@ -150,6 +158,26 @@ static _Thread_local void *__fsgs[2];
 #  define ThreadGs __fsgs[1]
 #endif
 
+#if AIWN_ARCH_E2K
+void *GetHolyGsPtr(void) {
+  return (void *)(uintptr_t)AIWN_TLS_GS_OFF;
+}
+void *GetHolyFsPtr(void) {
+  return (void *)(uintptr_t)AIWN_TLS_FS_OFF;
+}
+void SetHolyFs(void *new) {
+  air_e2k_thread()->fs = (uintptr_t)new;
+}
+void SetHolyGs(void *new) {
+  air_e2k_thread()->gs = (uintptr_t)new;
+}
+void *GetHolyFs(void) {
+  return (void *)(uintptr_t)air_e2k_thread()->fs;
+}
+void *GetHolyGs(void) {
+  return (void *)(uintptr_t)air_e2k_thread()->gs;
+}
+#else
 #if defined(__riscv) || defined(__riscv__)
 static _Thread_local void *ThreadFs;
 static _Thread_local void *ThreadGs;
@@ -195,12 +223,18 @@ void *GetHolyFs() {
 void *GetHolyGs() {
   return ThreadGs;
 }
+#endif
 
 #ifdef __EMSCRIPTEN__
 #  include "platform/multic_wasm.inc"
 #else
 
-#  ifdef __aarch64__
+#  if AIWN_ARCH_E2K
+void __bootstrap_tls(void) {
+  // Initialise the shadow state before an interrupt can reach this thread.
+  (void)air_e2k_thread();
+}
+#  elif defined(__aarch64__)
 void __bootstrap_tls(void) {
   asm("mov\tx28,%0" : : "r"(__fsgs));
 }
@@ -308,6 +342,9 @@ typedef struct {
   int64_t arg;
   void *profiler_int;
   CHashTable *parent_table;
+#  if AIWN_ARCH_E2K
+  void (*boot)(int64_t *);
+#  endif
   char name[16];
 } CorePair;
 #  ifdef __linux__
@@ -336,6 +373,12 @@ typedef struct {
 typedef struct {
   pthread_t pt;
   int wake_futex, no_sleep;
+#    if AIWN_ARCH_E2K
+  AirE2kThread *guest;
+  uint64_t queued;
+  int joinable, joining;
+  int64_t next_sample;
+#    endif
   void (*profiler_int)(void *fs);
   int64_t profiler_freq;
   struct itimerval profile_timer;
@@ -350,10 +393,12 @@ typedef struct {
 #    endif
 } CCPU;
 
+#    if !AIWN_ARCH_E2K
 static void ProfRt(int sig, siginfo_t *info, void *__ctx);
 static void InteruptRt(int sig, siginfo_t *info, void *__ctx);
 static void Div0Rt(int sig);
 static void ExitCoreRt(int sig);
+#    endif
 #  else
 #    include <windows.h>
 #    include <winnt.h>
@@ -398,6 +443,9 @@ CHashTable *glbl_table;
 #  elif defined(__NetBSD__)
 #    define pthread_setname_np(a, b) pthread_setname_np(a, b, 0)
 #  endif
+#  if AIWN_ARCH_E2K
+#    include "platform/multic_e2k.inc"
+#  else
 static void *threadrt(void *_pair) {
   CorePair *pair = _pair;
   core_num = pair->num;
@@ -445,6 +493,7 @@ static void *threadrt(void *_pair) {
   FFI_CALL_TOS_0(fp);
   __builtin_trap();
 }
+#  endif
 #  ifndef _WIN32
 #    include "platform/multic_posix.inc"
 #  else

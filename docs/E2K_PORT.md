@@ -16,11 +16,33 @@ The same probe can use `CC=cc AIWN_PROBE_ALLOW_NON_E2K=1` for script smoke
 only. Record the native ISA revision, CPU model, LCC version, kernel, cache
 values, and SDL2/Xvfb availability before picking a performance baseline.
 
-As of 2026-12-16 on the development machine: MCST binutils 2.41.0-29.023
-(`b4bebd9`) assembled e2k v3/v5/v6 reference bundles, and MCST QEMU user
-11.0.1 (`82620f4f`) built successfully. Native MCST hardware access is
-unverified; do not infer CPU model, measured throughput, GUI parity, or
-kernel I/O features from local x86 tests, MCST GAS, or the emulator.
+## Verified hardware and current gates
+
+The native MCST development container is on E8C2 model 9, revision 3,
+1.5 GHz; Linux 6.1.0-1.13-e8c2; `__iset__ == 5`; LCC 1.29.16
+(GCC 11.3.0-compatible). Reported lines: L1 data 32 B, L1 instruction
+256 B, L2 64 B. The native preflight passed the C call ABI and RW-to-RX
+cache-clear test. `io_uring_setup` succeeded (SQ 8, CQ 16, features
+0x1fff); the separate ring harness passed genuine ring and POSIX modes.
+
+The native LCC 1.29.16 build passed the freestanding gateway plus seven AIR
+executables: encoder, allocation, scheduling, bridge, thunk, backend and
+arithmetic. The backend ran 24 emitted images / 49 guest calls; arithmetic
+ran 217 functions / 116,555 vectors with reference hash `fb63e6cadcd3c1f3`.
+These are component gates, not a clean HCRT boot, desktop pass,
+no-syscall audit, or native performance proof.
+
+MCST binutils 2.41.0-29.023 (`b4bebd9`) assembled reference bundles for
+v3/v5/v6. The development setup also cross-builds with MCST LCC 1.31.05
+and runs MCST QEMU user 11.0.1 (`82620f4f`). Explicitly point the e2k guest
+loader at its SDK libraries, not host `/usr/lib64`. Keep QEMU and hardware
+results separate, especially for ring support and CPU errata.
+
+In a single untraced native I/O microbenchmark, the genuine ring improved
+combined lookup and batched scan over the original baseline but was slower
+than the consolidated POSIX path, and slowed scalar write/size/read loops
+relative to both. Keep the requested ring path and improve amortization;
+do not infer speed from syscall counts alone.
 
 ## Guest ABI and layout
 
@@ -28,7 +50,11 @@ kernel I/O features from local x86 tests, MCST GAS, or the emulator.
   native bridge; guest return PCs, guest frame pointers and guest SP are
   explicit, independent of the hardware chain stack. Native call/return
   follows LCC. Don't jump over pending native callback frames or modify the
-  chain stack to implement a HolyC exception.
+  chain stack to implement a HolyC exception. No `getcontext`, `setcontext`,
+  `makecontext`, `swapcontext`, native `setjmp`/`longjmp`, or kernel
+  backtrace/stack operations in these paths, whether via libc or a raw/fast
+  syscall. A guest context is software-owned; an opaque C frame must return
+  normally before an older guest activation can resume.
 - Candidate guest register convention: r0–r7 argument/result words,
   r8 return PC, r9 overflow arguments, r10 native gateway anchor,
   r11/r12 guest FP/SP, r13–r15 scratch, allocator from r16 upward.
@@ -74,7 +100,9 @@ kernel I/O features from local x86 tests, MCST GAS, or the emulator.
 4. Report hardware model and compare syscall counts, bytes/bundle, issued
    packets, spills and branch preparation stalls on matched inputs against
    a named baseline. Don't call codegen faster until repeated real runs
-   support it.
+   support it. `AIWN_E2K_STATS=1` emits `air-e2k-static` per compiled
+   function (packet occupancy, frame and GPR sizes, call/linkage memory,
+   spills); these are emitted instructions, not runtime event counts.
 
 ## References
 

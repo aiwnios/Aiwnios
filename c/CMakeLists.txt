@@ -2,30 +2,21 @@
 #─────────────────────────────────────────────────────────────────────┘
 # single C-side arch view, mirrored by c/aiwn_arch.h.  DetectArch
 # names aarch64 "arm64"; keep that spelling out of the C sources.
+set(AIWN_ARCH_AARCH64 0)
+set(AIWN_ARCH_X86_64 0)
+set(AIWN_ARCH_WASM 0)
+set(AIWN_ARCH_RISCV64 0)
+set(AIWN_ARCH_E2K 0)
 if (ARCH STREQUAL "arm64")
   set(AIWN_ARCH_AARCH64 1)
-  set(AIWN_ARCH_X86_64 0)
-  set(AIWN_ARCH_WASM 0)
-  set(AIWN_ARCH_RISCV64 0)
 elseif (ARCH STREQUAL "x86_64")
-  set(AIWN_ARCH_AARCH64 0)
   set(AIWN_ARCH_X86_64 1)
-  set(AIWN_ARCH_WASM 0)
-  set(AIWN_ARCH_RISCV64 0)
 elseif (ARCH STREQUAL "riscv64")
-  set(AIWN_ARCH_AARCH64 0)
-  set(AIWN_ARCH_X86_64 0)
-  set(AIWN_ARCH_WASM 0)
   set(AIWN_ARCH_RISCV64 1)
+elseif (ARCH STREQUAL "e2k")
+  set(AIWN_ARCH_E2K 1)
 elseif (ARCH STREQUAL "wasm32")
-  # WebAssembly is a Harvard-architecture target: code and data live in
-  # separate address spaces, function pointers are table indices and there are
-  # no physical registers, segment offsets or dual code mappings.  All of
-  # those capabilities are switched off for wasm32.
-  set(AIWN_ARCH_AARCH64 0)
-  set(AIWN_ARCH_X86_64 0)
   set(AIWN_ARCH_WASM 1)
-  set(AIWN_ARCH_RISCV64 0)
 else ()
   message(FATAL_ERROR "Unsupported AIWN architecture: ${ARCH}")
 endif ()
@@ -153,8 +144,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}"
 
 # selectable code generator.  The cache option is declared in the root
 # CMakeLists so the BSD restriction can be checked before any target exists;
-# this just validates the value and reports it.  MIR is the default; CRANELIFT
-# is supported on every platform except OpenBSD/NetBSD W^X.
+# this just validates the value and reports it. AIR is the default.
 if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
   message(FATAL_ERROR "AIWN_BACKEND must be AIR or CRANELIFT, got '${AIWN_BACKEND}'")
 endif ()
@@ -177,6 +167,20 @@ else ()
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_sysv.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_win64.c")
+endif ()
+if (AIWN_ARCH_E2K)
+  set(_air_root "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air")
+  include("${_air_root}/cmake/E2kBackend.cmake")
+  air_attach_e2k_backend(backend_c)
+  target_compile_definitions(backend_c PRIVATE AIR_E2K_ONLY=1)
+  # Only the native host needs the Linux entry gate. Keep it separate
+  # from C-only warning/ABI flags and from cross-host AIR code emission.
+  add_library(aiwn_e2k_gateway OBJECT "${_air_root}/src/e2k_gateway.S")
+  target_sources(aiwnios PRIVATE
+    e2k_runtime.c
+    "${_air_root}/src/e2k_bridge.c"
+    "${_air_root}/src/e2k_thunk.c"
+    $<TARGET_OBJECTS:aiwn_e2k_gateway>)
 endif ()
 target_include_directories(backend_c PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"

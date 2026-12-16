@@ -2302,6 +2302,22 @@ static int64_t PeekKw(CCmpCtrl *ccmp, int64_t kwt) {
   return 0;
 }
 
+#if AIWN_ARCH_E2K
+// Test grammar positions, not token spelling in Lex(): CMemberLst.reg and
+// other class members named after a keyword remain valid on e2k.
+static void CheckE2kKeyword(CCmpCtrl *ccmp) {
+  if (ccmp->lex->cur_tok != TK_NAME)
+    return;
+  CHashKeyword *kw = HashFind(ccmp->lex->string, Fs->hash_table, HTT_KEYWORD, 1);
+  if (!kw)
+    return;
+  if (kw->tk == TK_KW_ASM)
+    ParseErr(ccmp, "Inline assembly is unavailable on e2k.");
+  if (kw->tk == TK_KW_REG || kw->tk == TK_KW_NOREG)
+    ParseErr(ccmp, "Explicit reg/noreg variables are unavailable on e2k.");
+}
+#endif
+
 int64_t PrsGoto(CCmpCtrl *ccmp) {
   CIRNode *rpn;
   CCodeMisc *misc;
@@ -2386,6 +2402,9 @@ not_label:
     }
     return 1;
   }
+#if AIWN_ARCH_E2K
+  CheckE2kKeyword(ccmp);
+#endif
   // `lock EXPRESSION;` / `lock { ... }` â the prefix applies to every
   // read-modify-write expression in the following statement.  ParseExpr()
   // stamps ICF_LOCK_EXPR on the nodes it creates while is_lock_expr is set;
@@ -2827,6 +2846,9 @@ int64_t PrsFunArgs(CCmpCtrl *ccmp, CHashFun *fun) {
     Lex(ccmp->lex);
   idx = 0;
   while (ccmp->lex->cur_tok != ')') {
+#if AIWN_ARCH_E2K
+    CheckE2kKeyword(ccmp);
+#endif
     if (ccmp->lex->cur_tok == TK_NAME) {
       if (!(cls = HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1))) {
         ParseErr(ccmp, "Expected a type name.");
@@ -3023,6 +3045,9 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
   char *name;
   double tmpf;
   if (!(flags & PRSF_CLASS)) {
+#if AIWN_ARCH_E2K
+    CheckE2kKeyword(ccmp);
+#else
     if (PrsKw(ccmp, TK_KW_NOREG))
       reg = REG_NONE;
     else if (PrsKw(ccmp, TK_KW_REG)) {
@@ -3032,6 +3057,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
         Lex(ccmp->lex);
       }
     }
+#endif
   }
   cls = PrsType(ccmp, base, &name, &fun, &dim);
   lst = A_CALLOC(sizeof(CMemberLst), NULL);
@@ -4848,8 +4874,13 @@ int64_t __HC_CodeMiscIsUsed(CCodeMisc *cm) {
 
 
 void __HC_NoteBadNode(void *p, int64_t ty) {
-  fprintf(stderr, "BADNODE:%p type=%lld from %p\n", p, (long long)ty,
-          __builtin_return_address(1));
+#if AIWN_ARCH_E2K
+  // lcc does not support __builtin_return_address at a nonzero depth.
+  void *caller = Misc_Caller(0);
+#else
+  void *caller = __builtin_return_address(1);
+#endif
+  fprintf(stderr, "BADNODE:%p type=%lld from %p\n", p, (long long)ty, caller);
 }
 void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc) {
   if (AiwnClDebugCached())

@@ -21,7 +21,11 @@ target_compile_options(c_opts
 # Nrootconauto here,RISCV doesnt have these. I dont want to polute things too much so I will comment them out
 #    -mno-shstk
 #    -mno-red-zone
-    -fcf-protection=none)
+  )
+# -fcf-protection is an x86 CET option and MCST LCC rejects it on e2k.
+if (NOT ARCH STREQUAL "e2k")
+  target_compile_options(c_opts INTERFACE -fcf-protection=none)
+endif ()
 
 if (ARCH STREQUAL x86_64)
   list(APPEND c_opts -mno-plt -mno-red-zone)

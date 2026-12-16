@@ -3,7 +3,49 @@
 #ifdef _WIN32
 extern void Misc_ForceYield();
 #endif
-#if !defined(__x86_64__)
+#if defined(__e2k__) || defined(__e2k)
+// HolyC indexes a bit string, not a single machine word. Byte operations
+// also cover packed, unaligned fields and the last byte of a mapped page.
+// lcc performs an arithmetic right shift, including for negative indices.
+static inline int64_t Bt(const void *p, int64_t bit) {
+  const uint8_t *at = (const uint8_t *)p + (bit >> 3);
+  return (__atomic_load_n(at, __ATOMIC_RELAXED) >> (bit & 7)) & 1;
+}
+static inline int64_t LBt(const void *p, int64_t bit) {
+  const uint8_t *at = (const uint8_t *)p + (bit >> 3);
+  return (__atomic_load_n(at, __ATOMIC_SEQ_CST) >> (bit & 7)) & 1;
+}
+static inline int64_t Btc(void *p, int64_t bit) {
+  uint8_t *at = (uint8_t *)p + (bit >> 3), mask = 1u << (bit & 7);
+  uint8_t old = *at;
+  *at = old ^ mask;
+  return !!(old & mask);
+}
+static inline int64_t Btr(void *p, int64_t bit) {
+  uint8_t *at = (uint8_t *)p + (bit >> 3), mask = 1u << (bit & 7);
+  uint8_t old = *at;
+  *at = old & ~mask;
+  return !!(old & mask);
+}
+static inline int64_t Bts(void *p, int64_t bit) {
+  uint8_t *at = (uint8_t *)p + (bit >> 3), mask = 1u << (bit & 7);
+  uint8_t old = *at;
+  *at = old | mask;
+  return !!(old & mask);
+}
+static inline int64_t LBtc(void *p, int64_t bit) {
+  uint8_t *at = (uint8_t *)p + (bit >> 3), mask = 1u << (bit & 7);
+  return !!(__atomic_fetch_xor(at, mask, __ATOMIC_SEQ_CST) & mask);
+}
+static inline int64_t LBtr(void *p, int64_t bit) {
+  uint8_t *at = (uint8_t *)p + (bit >> 3), mask = 1u << (bit & 7);
+  return !!(__atomic_fetch_and(at, (uint8_t)~mask, __ATOMIC_SEQ_CST) & mask);
+}
+static inline int64_t LBts(void *p, int64_t bit) {
+  uint8_t *at = (uint8_t *)p + (bit >> 3), mask = 1u << (bit & 7);
+  return !!(__atomic_fetch_or(at, mask, __ATOMIC_SEQ_CST) & mask);
+}
+#elif !defined(__x86_64__)
 extern int64_t Bt(void *ptr, int64_t);
 extern int64_t Btc(void *ptr, int64_t);
 extern int64_t Btr(void *ptr, int64_t);
@@ -72,6 +114,10 @@ extern int64_t TempleOS_CallVaArgs(void (*fptr)(void), int64_t argc,
 int64_t FFI_CALL_TOS_0_FEW_INSTS(void *fptr, int64_t iterations);
 void AiwnWasmPause(void);
 #  define PAUSE AiwnWasmPause()
+#elif defined(__e2k__) || defined(__e2k)
+// No RV64 instruction bytes in an e2k spin loop. Keep the compiler barrier
+// without entering the kernel; synchronization comes from the lock atomics.
+#  define PAUSE __atomic_signal_fence(__ATOMIC_ACQ_REL)
 #elif defined(_M_ARM64) || defined(__aarch64__)
 #  define PAUSE asm("yield ");
 #elif defined(__x86_64__)

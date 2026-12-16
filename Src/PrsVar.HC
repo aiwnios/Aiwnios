@@ -513,6 +513,10 @@ U0 PrsVarLst(CCmpCtrl *cc,CHashClass *tmpc,I64 mode,I64 union_base=0)
 pvl_restart1:
     switch (PrsKeyWord(cc)) {
       case KW_REG:
+#ifdef TARGET_E2K
+      case KW_NOREG:
+	LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
+#else
 	_reg=REG_ALLOC;
 	if (Lex(cc)==TK_IDENT) {
 	  k=DefineMatch(cc->cur_str,"ST_U64_REGS");
@@ -526,6 +530,7 @@ pvl_restart1:
 	_reg=REG_NONE;
 	Lex(cc);
 	goto pvl_restart1;
+#endif
     }
 
     if (cc->token==TK_ELLIPSIS && mode.u8[1]==PRS1B_FUN_ARG) {
@@ -561,6 +566,10 @@ pvl_restart2:
 pvl_restart3:
 	switch (PrsKeyWord(cc)) {
 	  case KW_REG:
+#ifdef TARGET_E2K
+	  case KW_NOREG:
+	    LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
+#else
 	    tmpm->reg=REG_ALLOC;
 	    LexPopNoRestore(cc);
 	    LexPush(cc);
@@ -580,6 +589,7 @@ pvl_restart3:
 	    LexPush(cc);
 	    Lex(cc);
 	    goto pvl_restart3;
+#endif
 	}
       }
       tmpm->member_class=PrsType(cc,&tmpc1,&mode,tmpm,&tmpm->str,

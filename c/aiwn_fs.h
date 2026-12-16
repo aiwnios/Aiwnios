@@ -1,6 +1,18 @@
 #pragma once
+#include "aiwn_io_uring.h"
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
+
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+// File size (directory entry count for directories), Unix mtime, is_dir.
+int64_t VFsFileInfo(char *name, int64_t meta[3]);
+// One metadata triple per returned name; it lives until the list is freed.
+// A negative is_dir marks an entry that disappeared during enumeration.
+char **VFsDirInfo(int64_t **meta);
+// hint is the last observed size, never a trusted read bound.
+int64_t VFsFileReadSized(char *name, int64_t *len, int64_t hint);
+#endif
 
 char *FileRead(char *fn, int64_t *sz);
 void VFsThrdInit();
@@ -23,7 +35,6 @@ int64_t VFsDirMk(char *f);
 char **VFsDir(void);
 int64_t VFsIsDir(char *name);
 
-#include "generated.h" //AIWNIOS_INSTALL_DIRAIWNIOS_getcontext,
 #if defined(_WIN32) || defined(WIN32)
 #  define AIWNIOS_OSTREAM      stdout
 #  define AIWNIOS_TEMPLATE_DIR "TODO"

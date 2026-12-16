@@ -1,7 +1,7 @@
 /* HolyC CIR -> AirFunction lowering, native code generation, data-blob
  * finalization, relocation patching, and runtime registration.
  * Zero dependency on vendor/mir/. */
-#if AIWN_BLOCK_WASM && !AIWN_BLOCK_NATIVE
+#if AIWN_BLOCK_E2K || (AIWN_BLOCK_WASM && !AIWN_BLOCK_NATIVE)
 #include "air/air.h"
 #include "air/block_ir.h"
 #elif AIWN_BLOCK_RISC
@@ -29,6 +29,9 @@ int AiwnAotInlineApply(CCmpCtrl *, AirFunction *, unsigned, unsigned, const char
 typedef struct {
   AirFunction f;
   unsigned bootstrap_licm;
+#if AIWN_BLOCK_E2K
+  CHeapCtrl *e2k_heap;
+#endif
 #if AIWN_BLOCK_NATIVE
   AirAllocation alloc;
   AirOptimizerScratch opt_scratch;
@@ -109,6 +112,8 @@ static void air_reset_ctx(AirLower *al) {
   al->f.ret_f64 = 0;
   al->f.is_vararg = 0;
   al->f.is_aot = 0;
+  al->f.e2k_code_page_offset = 0;
+  al->f.e2k_stats = NULL;
   al->f.frame_size = 0;
   al->f.neg_span = 0;
   al->f.extra_frame = 0;
@@ -631,9 +636,20 @@ static unsigned air_compound(AirLower *al, int ty, unsigned old, int lr,
   }
 }
 
-static unsigned air_helper_addr(AirLower *al, CCmpCtrl *cc, const char *name, void *host) {
-  if (!al->is_aot)
+static unsigned air_helper_addr(AirLower *al, CCmpCtrl *cc, const char *name,
+                                void *host, unsigned arity) {
+  if (!al->is_aot) {
+#if AIWN_BLOCK_E2K
+    void *guest = CL_SymValByName(name);
+    if (!guest || guest == host)
+      guest = AiwnE2kNativeThunk(al->e2k_heap, host, arity);
+    if (!guest) { al->err = "e2k native helper has no valid guest thunk"; return 0; }
+    host = guest;
+#else
+    (void)arity;
+#endif
     return air_imm(al, (uint64_t)(uintptr_t)host, AIR_I64);
+  }
   CCodeMisc *m = CL_RelocMiscForName(cc, name);
   if (!m) { al->err = "helper reloc misc missing"; return 0; }
   int idx = air_find_data(al, DK_RELOC, m);
@@ -831,7 +847,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
       }
     }
-    if (al->is_aot &&
+    // e2k's AIR_SWITCH emitter owns its branches; it does not consume the
+    // old host-format jump-table side allocation from CCodeMisc.
+    if (!AIWN_BLOCK_E2K && al->is_aot &&
         (nd->op == IC_BOUNDED_SWITCH || nd->op == IC_UNBOUNDED_SWITCH) &&
         CL_NODE_MISC(nd)) {
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
@@ -1555,7 +1573,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         stack[sp++] = av_r(res, nd->raw, 0, (uint32_t)r);
       } else if (ty == IC_POW) {
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
-        unsigned fn = air_helper_addr(al, cc, "CL_Pow", (void *)&CL_Pow);
+        unsigned fn = air_helper_addr(al, cc, "CL_Pow", (void *)&CL_Pow, 2);
         AirCallArg ca[2] = {{a, 1}, {c, 1}};
         unsigned d = air_emit_call(al, fn, 0, 0, ca, 2, 1, 0, 0, 0, 0);
         air_mark_bootstrap_read_only(al, d, "CL_Pow");
@@ -1746,7 +1764,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         void *ad = ty == IC_SIN ? (void *)&CL_Sin : ty == IC_COS ? (void *)&CL_Cos
                  : ty == IC_TAN ? (void *)&CL_Tan : (void *)&CL_Atan;
         unsigned f = air_ensure_f64(al, &src);
-        unsigned fn = air_helper_addr(al, cc, nm, ad);
+        unsigned fn = air_helper_addr(al, cc, nm, ad, 1);
         AirCallArg ca[1] = {{f, 1}};
         unsigned d = air_emit_call(al, fn, 0, 0, ca, 1, 1, 0, 0, 0, 0);
         air_mark_bootstrap_read_only(al, d, nm);
@@ -1904,7 +1922,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             goto fail_stack;
           }
           void *libf = isset ? (void *)&memset : cmp ? (void *)&memcmp : (void *)&memmove;
+#if AIWN_BLOCK_E2K
+          const char *helper = isset ? "__air_e2k_memset"
+                               : cmp ? "__air_e2k_memcmp" : "__air_e2k_memmove";
+          unsigned faddr = air_helper_addr(al, cc, helper, libf, 3);
+#else
           unsigned faddr = air_imm(al, (uint64_t)(uintptr_t)libf, AIR_I64);
+#endif
           AirCallArg ca[3] = {{ba[0], 0}, {ba[1], 0}, {ba[2], 0}};
           unsigned rr = air_emit_call(al, faddr, 0, 0, ca, 3, 0, 0, 0, 0, 0);
           ret = cmp ? air_emit(al, AIR_SEXT, AIR_I64, rr, 0, 0, 4, 0) : ba[0];
@@ -1920,10 +1944,46 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           if (al->is_aot && !*cname) {
             free(ca); free(pv); free(ba); al->err="AOT C import has no symbol"; goto fail_stack;
           }
-          unsigned addr=air_helper_addr(al,cc,cname,orig);
+          unsigned addr=air_helper_addr(al,cc,cname,orig,(unsigned)nargs);
           ret=air_emit_call(al,addr,0,0,ca,(unsigned)nargs,0,0,0,0,0);
           free(ca);
-        } else if (CL_GlobalFunFlags(fg) & CLSF_CIMPORT_NAKED) {
+        }
+#if AIWN_BLOCK_E2K
+        else {
+          const int naked = (CL_GlobalFunFlags(fg) & CLSF_CIMPORT_NAKED) != 0;
+          const unsigned argc_c = (unsigned)nargs;
+          AirCallArg *ca = calloc(argc_c ? argc_c : 1, sizeof *ca);
+          if (!ca) { free(pv); free(ba); al->err = "oom e2k import arguments"; goto fail_stack; }
+          for (unsigned i = 0; i < argc_c; ++i) {
+            ca[i].is_f64 = naked && CL_GlobalFunArgRaw(fg, i) == RT_F64;
+            ca[i].val = ca[i].is_f64 ? air_emit(al, AIR_BITCAST_I2F, AIR_F64, ba[i], 0, 0, 0, 0) : ba[i];
+          }
+          unsigned faddr;
+          if (al->is_aot) {
+            if (!*cname) {
+              free(ca); free(pv); free(ba); al->err = "e2k C import has no AOT symbol";
+              goto fail_stack;
+            }
+            faddr = air_helper_addr(al, cc, cname, orig, argc_c);
+          } else {
+            /* The bound entry already crosses from the guest convention
+             * into the real LCC ABI. Never CT straight into the C address. */
+            void *guest = CL_GlobalPtr(fg);
+            if (!guest || guest == orig)
+              guest = naked ? AiwnE2kNativeThunk(al->e2k_heap, orig, argc_c)
+                            : AiwnE2kStackThunk(al->e2k_heap, orig, argc_c);
+            if (!guest) {
+              free(ca); free(pv); free(ba); al->err = "e2k C import has no valid guest thunk";
+              goto fail_stack;
+            }
+            faddr = air_imm(al, (uint64_t)(uintptr_t)guest, AIR_I64);
+          }
+          ret_is_f64 = naked && CL_GlobalFunRetRaw(fg) == RT_F64;
+          ret = air_emit_call(al, faddr, 0, 0, ca, argc_c, ret_is_f64, 0, 0, 0, 0);
+          free(ca);
+        }
+#else
+        else if (CL_GlobalFunFlags(fg) & CLSF_CIMPORT_NAKED) {
           int argc_c = CL_GlobalFunArity(fg);
           AirCallArg *ca = (AirCallArg *)calloc((size_t)(argc_c > 0 ? argc_c : 1), sizeof *ca);
           for (int i = 0; i < argc_c; i++) {
@@ -1949,6 +2009,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           AirCallArg ca[1] = {{slot, 0}};
           ret = air_emit_call(al, faddr, 0, 0, ca, 1, 0, 0, 0, 0, 0);
         }
+#endif
         handled = 1;
       }
 
@@ -2040,7 +2101,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             air_data_push(al, d, NULL, 8);
             short_idx = al->ndata - 1;
           }
-#if !AIWN_BLOCK_RISC && !AIWN_BLOCK_WASM
+#if !AIWN_BLOCK_RISC && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
         } else if (al->use_known_entries && !al->is_aot && callee.origin == fn_idx &&
                    callee.known_addr && CL_IsKnownCallEntry(fnode,(uintptr_t)callee.known_addr)) {
           // No data slot for a near call: the x64 short-call emitter leaves
@@ -2241,6 +2302,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     case IC_RAW_BYTES: {
+      if (AIWN_BLOCK_E2K) {
+        al->err = "native assembly has no AIR e2k lowering";
+        goto fail_stack;
+      }
       if (al_wasm_mode(al)) {
         al->err = "native assembly has no AIR Wasm lowering";
         goto fail_stack;

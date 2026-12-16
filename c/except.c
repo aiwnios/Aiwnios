@@ -4,10 +4,16 @@
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
 #include "aiwn_que.h"
+#if !AIWN_ARCH_E2K
 #include <setjmp.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !AIWN_ARCH_E2K
+// Host-only historical exception helpers. These have no e2k users;
+// the guest's SysTry pads go through air_e2k_guest_setjmp instead.
+// Do not pull libc setjmp or a chain-stack unwinder into this target.
 // See AIWNIOS_enter_try t in except_*.s
 jmp_buf *__enter_try() {
   CExcept *ex = A_MALLOC(sizeof(CExcept), Fs);
@@ -39,6 +45,7 @@ void AIWNIOS_ExitCatch() {
 int64_t AIWNIOS_enter_try() {
   return !setjmp(*__enter_try());
 }
+#endif
 
 void AIWNIOS_throw(uint64_t c) {
   static _Thread_local CHashExport *exp;

@@ -73,11 +73,11 @@ public I64 GrBlot(CDC *dc=0,I64 x,I64 y,CDC *img)
   I64 i,j,k,k1,kk,kk1,w1,h1,w2,h2,dist,
 	leading_pixels,leading_pixel_mask,whole_I64s,
 	trailing_pixels,trailing_pixel_mask,
-	reg bit_shift,win_z_buf_line_inc,win_z_buf_line_dec,win_z_num,
+	AIWN_REG_HINT bit_shift,win_z_buf_line_inc,win_z_buf_line_dec,win_z_num,
 	color_mask;
-  U8 reg *dst,*src;
+  U8 AIWN_REG_HINT *dst,*src;
   I32 *db;
-  U16 reg *win_z_buf_ptr;
+  U16 AIWN_REG_HINT *win_z_buf_ptr;
   CColorROPU32 color,c,old_color;
   CTask *win_task;
 
@@ -694,9 +694,9 @@ df_done:
 public I64 GrPutChar(CDC *dc=0,I64 x,I64 y,U8 ch)
 {//2D. Clipping but not transformation.
   if(!dc) dc=gr.dc;
-  U8 reg *src,reg *dst,*font_ptr;
+  U8 AIWN_REG_HINT *src,AIWN_REG_HINT *dst,*font_ptr;
   I64 i,m,leading_pixels,trailing_pixels,leading_pixel_mask,trailing_pixel_mask,
-	j,k1,kk1,w1,h1,w2,h2,reg bit_shift,reg color_mask,dist;
+	j,k1,kk1,w1,h1,w2,h2,AIWN_REG_HINT bit_shift,AIWN_REG_HINT color_mask,dist;
   CColorROPU32 color,c;
   CTask *win_task;
 
@@ -1019,8 +1019,8 @@ public I64 GrRect(CDC *dc=0,I64 x,I64 y,I64 w,I64 h)
 	leading_pixels,original_leading_pixels,whole_I64s,
 	trailing_pixels,leading_pixel_mask,trailing_pixel_mask,
 	win_z_buf_line_inc,win_z_buf_line_dec,win_z_num,color_mask;
-  U8 reg *dst;
-  U16 reg *win_z_buf_ptr;
+  U8 AIWN_REG_HINT *dst;
+  U16 AIWN_REG_HINT *win_z_buf_ptr;
   CColorROPU32 color,c,dither_colors;
   Bool dither,probability_dither;
   CTask *win_task;

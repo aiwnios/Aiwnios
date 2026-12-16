@@ -1,3 +1,4 @@
+#include "aiwn_arch.h"
 #include "aiwn_asm.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
@@ -58,12 +59,18 @@ int64_t AiwnClDebugCached(void) {
   return g_cl_debug;
 }
 int64_t AiwnCirLegacyOpt(void) {
+#if AIWN_ARCH_E2K
+  // The legacy pass fabricates explicit register assignments. AIR alone
+  // chooses guest registers on e2k, even under AIWN_CIR_LEGACY_OPT=1.
+  return 0;
+#else
   static _Thread_local int cached;
   if (!cached) {
     const char *v = getenv("AIWN_CIR_LEGACY_OPT");
     cached = v && *v && strcmp(v, "0") ? 1 : -1;
   }
   return cached > 0;
+#endif
 }
 
 int64_t AiwnDumpIRCached(void) {

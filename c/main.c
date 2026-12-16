@@ -12,6 +12,9 @@
 #  include "c/aiwn_wasm_bundle.h"
 #endif
 #include "c/aiwn_arch.h"
+#if AIWN_ARCH_E2K
+#  include "c/e2k_runtime.h"
+#endif
 #include "c/aiwn_asm.h"
 #include "c/aiwn_except.h"
 #include "c/aiwn_fs.h"
@@ -156,6 +159,10 @@ static int64_t STK_DolDocDumpIR(int64_t *stk) {
 }
 static void ExitAiwnios(int64_t *);
 static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity, int64_t ret_void) {
+#if AIWN_ARCH_E2K
+  // The binding creates the thunk, so its result kind must be known first.
+  AiwnE2kRegisterCImport(ptr, ret_void);
+#endif
   PrsBindCSymbol(name, (int64_t (*)(int64_t *))ptr, arity);
 #if defined(__EMSCRIPTEN__)
   AiwnWasmRegisterCImport(ptr, name, arity, 0, ret_void);
@@ -1404,6 +1411,17 @@ static void STK_UpdateScreen(int64_t *stk) {
 static int64_t STK_VFsFSize(int64_t *stk) {
   return VFsFSize(stk[0]);
 }
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+static int64_t STK_VFsFileInfo(int64_t *stk) {
+  return VFsFileInfo((char *)stk[0], (int64_t *)stk[1]);
+}
+static int64_t STK_VFsDirInfo(int64_t *stk) {
+  return (int64_t)VFsDirInfo((int64_t **)stk[0]);
+}
+static int64_t STK_VFsFReadSized(int64_t *stk) {
+  return VFsFileReadSized((char *)stk[0], (int64_t *)stk[1], stk[2]);
+}
+#endif
 static int64_t STK_UnixNow(int64_t *stk) {
   return UnixNow();
 }
@@ -1774,6 +1792,12 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbolNaked("CL_Tan", (void *)CL_Tan, 1);
     PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
     PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
+#if AIWN_ARCH_E2K
+    // AIR emits symbolic references to these libc operations in AOT code.
+    PrsAddSymbolNaked("__air_e2k_memmove", (void *)memmove, 3);
+    PrsAddSymbolNaked("__air_e2k_memset", (void *)memset, 3);
+    PrsAddSymbolNaked("__air_e2k_memcmp", (void *)memcmp, 3);
+#endif
     PrsAddSymbol("MemCmp", STK_memcmp, 3);
     PrsAddSymbol("Bt", STK_Bt, 2);
     PrsAddSymbol("LBtc", STK_LBtc, 2);
@@ -1855,6 +1879,11 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("VFsExists", STK_VFsFileExists, 1);
     PrsAddSymbol("VFsIsDir", STK_VFsIsDir, 1);
     PrsAddSymbol("VFsFSize", STK_VFsFSize, 1);
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+    PrsAddSymbol("VFsFileInfo", STK_VFsFileInfo, 2);
+    PrsAddSymbol("VFsDirInfo", STK_VFsDirInfo, 1);
+    PrsAddSymbol("VFsFReadSized", STK_VFsFReadSized, 3);
+#endif
     PrsAddSymbol("VFsFRead", STK_VFsFileRead, 2);
     PrsAddSymbol("VFsFWrite", STK_VFsFileWrite, 3);
     PrsAddSymbol("VFsDel", STK_VFsDel, 1);
@@ -2006,7 +2035,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     // compiler emits fs (not gs) segment loads on the W^X BSD targets.
     extra = "#define __OpenBSD__";
 #endif
-#if !AIWN_OS_BSD_WX && defined(__linux__) && defined(__x86_64__) &&            \
+#if !AIWN_OS_BSD_WX && defined(__linux__) && AIWN_ARCH_X86_64 &&              \
     !(defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
     // The C runtime backs allocations with never-unmapped slabs on this
     // target; expose that to HolyC so TaskValidate can skip the validity
@@ -2029,7 +2058,12 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \
   "#include \"Src/FULL_PACKAGE.HC\";;\n"
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if AIWN_ARCH_E2K
+    host_abi = "E2K";
+    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "E2K", ";", host_abi, extra);
+    char buf[len + 1];
+    sprintf(buf, BOOTSTRAP_FMT, "E2K", ";", host_abi, extra);
+#elif defined(__aarch64__) || defined(_M_ARM64)
 #  if defined(__APPLE__)
     host_abi = "Apple";
     // Apple Silicon needs globals on the data heap (W^X); Linux aarch64 has
@@ -2486,13 +2520,21 @@ int main(int argc, char **argv) {
     return 0;
 #else
     // This is ok,ask nroot why if you care to know
+#  if AIWN_ARCH_E2K
+    AiwnE2kBoot(Boot, 1);
+#  else
     SpawnCore(&Boot, argv[0], 0);
+#  endif
     InputLoop(&quit);
 #endif
   } else {
     if (arg_s->count)
       InitSound();
+#if AIWN_ARCH_E2K
+    AiwnE2kBoot(Boot, 0);
+#else
     Boot(argv[0]);
+#endif
   }
   AiwniosBye(); // My RISCV(and presumably others) dont like atexit with
                 // SDL_QUIT

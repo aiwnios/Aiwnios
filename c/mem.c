@@ -2,6 +2,9 @@
 #include "aiwn_asm.h"
 #include "aiwn_except.h"
 #include "aiwn_mem.h"
+#if AIWN_ARCH_E2K
+#  include "../vendor/air/src/e2k_encode.h"
+#endif
 #if defined(__EMSCRIPTEN__)
 #  include "aiwn_wasm.h"
 #endif
@@ -241,7 +244,11 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
     extern char *WhichFun(char *fptr);
     const char *kind =
         (bad_shadow == BC_POISON_FREED) ? "heap-use-after-free" : "heap-buffer-overflow";
+#if AIWN_ARCH_E2K
+    void *ra = Misc_Caller(0);
+#else
     void *ra = __builtin_return_address(0);
+#endif
     char *caller = WhichFun((char *)ra);
     fprintf(stderr,
             "AIWN BOUNDS: %s at %p (width=%lld, bad_off=+%lld, shadow=0x%02x) in %s (%p)\n",
@@ -287,13 +294,15 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
 #    define AIWN_MEM_WIN32 1
 int SetWriteNP(int st) { return st; }
 #  else
+#    if AIWN_ARCH_E2K
+static int slab_contains(const void *p);
+#    endif
 #    include "platform/mem_posix.inc"
 #  endif
 #  if AIWN_OS_BSD_WX
 #    include "platform/mem_bsd_wx.inc"
 #  endif
-#  if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
-     defined(__x86_64__)
+#  if AIWN_CAP_SLAB
 static void slab_release(CMemBlk *blk);
 #  endif
 static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
@@ -339,8 +348,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 #  endif
   QueRem(blk);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
-#  if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
-     defined(__x86_64__)
+#  if AIWN_CAP_SLAB
   if (blk->slab) {
     slab_release(blk);
     return;
@@ -362,17 +370,17 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 
 
 #  if !AIWN_OS_BSD_WX
-#    if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&            \
-         defined(__x86_64__)
+#    if AIWN_CAP_SLAB
 /* ---- two-slab backing allocator ----
- * Two large slabs are reserved lazily on first use: an RWX low-32 slab for
- * code (rel32 calls require addresses below 2GiB) and a plain RW slab for
+ * Two large slabs are reserved lazily on first use: an RWX slab for
+ * code (low 32 bits only on x86-64) and a plain RW slab for
  * data.  Chunks are page-aligned powers of two handed out by a bump cursor;
  * freed chunks are recycled through per-order free lists and coalesced with
  * their buddy.  Slab storage is never unmapped, so every pointer into it
  * stays stable for the life of the process.  If no slab can be reserved the
  * caller falls through to the original per-allocation mmap/VirtualAlloc path.
- * Linux uses MAP_32BIT; Win64 uses NewVirtualChunk(low32=true) for code.
+ * Linux/x86 uses MAP_32BIT; Win64 uses NewVirtualChunk(low32=true) for code.
+ * e2k uses ordinary 64-bit mappings; the same slabs amortise mmap/munmap.
  *
  * On Win64 the slabs are reserved AND committed up front when the machine
  * has at least 8GiB total and 4GiB available RAM (win_mem_init()); on
@@ -391,6 +399,21 @@ struct CSlab {
 static CSlab *slab_code, *slab_data;
 static int64_t slab_init_lock;
 
+#      if AIWN_ARCH_E2K
+// Slabs are never unmapped. A published address range proves only that
+// the page is mapped (as msync would), not that an allocation is live.
+static int slab_contains(const void *p) {
+  uintptr_t a = (uintptr_t)p;
+  for (int code = 0; code < 2; code++) {
+    CSlab **head = code ? &slab_code : &slab_data;
+    for (CSlab *s = __atomic_load_n(head, __ATOMIC_ACQUIRE); s; s = s->next)
+      if (a >= (uintptr_t)s->base && a < (uintptr_t)s->end)
+        return 1;
+  }
+  return 0;
+}
+#      endif
+
 static CSlab *slab_reserve(int is_code) {
   int64_t want = is_code ? (128ll << 20) : (512ll << 20), i;
   void *p = NULL;
@@ -405,9 +428,13 @@ static CSlab *slab_reserve(int is_code) {
     if (p)
       break;
 #      else
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+#        if AIWN_ARCH_X86_64
+    if (is_code)
+      flags |= MAP_32BIT;
+#        endif
     p = mmap(NULL, (size_t)want,
-             PROT_READ | PROT_WRITE | (is_code ? PROT_EXEC : 0),
-             MAP_PRIVATE | MAP_ANONYMOUS | (is_code ? MAP_32BIT : 0), -1, 0);
+             PROT_READ | PROT_WRITE | (is_code ? PROT_EXEC : 0), flags, -1, 0);
     if (p != MAP_FAILED)
       break;
     p = NULL;
@@ -432,8 +459,8 @@ static CSlab *slab_reserve(int is_code) {
   while (LBts(&slab_init_lock, 0))
     PAUSE;
   CSlab **head = is_code ? &slab_code : &slab_data;
-  s->next = *head;
-  *head = s;
+  s->next = __atomic_load_n(head, __ATOMIC_RELAXED);
+  __atomic_store_n(head, s, __ATOMIC_RELEASE);
   LBtr(&slab_init_lock, 0);
   return s;
 }
@@ -459,9 +486,10 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
   CMemBlk *r = NULL;
   for (int attempt = 0; attempt < 2 && !r; attempt++) {
     CSlab **head = is_code ? &slab_code : &slab_data;
-    if (!*head)
-      slab_reserve(is_code);
-    for (CSlab *s = *head; s && !r; s = s->next) {
+    CSlab *first = __atomic_load_n(head, __ATOMIC_ACQUIRE);
+    if (!first)
+      first = slab_reserve(is_code);
+    for (CSlab *s = first; s && !r; s = s->next) {
       while (LBts(&s->lock, 0))
         PAUSE;
       // Recycle the smallest free chunk that can hold this order, splitting
@@ -568,8 +596,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
     if (bc_blk)
       return bc_blk;
   }
-#    if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&            \
-         defined(__x86_64__)
+#    if AIWN_CAP_SLAB
   {
     CSlab *s = NULL;
     CMemBlk *p = slab_carve(hc->is_code_heap, pags, &s);
@@ -759,6 +786,22 @@ again:;
   //
 chip_off:;
   ret = arena->malloc_free_lst;
+#if AIWN_ARCH_E2K
+  // E2K CODE_PLACEMENT applies even to the first bundle of a tiny FFI
+  // thunk. Skip forbidden page offsets once, when carving a slot: a
+  // free-list retry would just hand back the same unusable entry.
+  if (hc->is_code_heap) {
+    const int64_t pad = air_e2k_target_padding((uintptr_t)(ret + 1));
+    if (pad) {
+      const int64_t remaining = ret->sz - pad;
+      if (remaining < cnt)
+        goto new_lunk;
+      ret = (CMemUnused *)((char *)ret + pad);
+      ret->sz = remaining;
+      arena->malloc_free_lst = ret;
+    }
+  }
+#endif
   if (ret->sz >= cnt) {
     CMemUnused *new = (char *)arena->malloc_free_lst + cnt;
     new->sz = ret->sz - cnt;
@@ -848,7 +891,11 @@ void __AIWNIOS_Free(void *ptr) {
     static int bf_n;
     if (bf_n++ < 12) {
       extern char *WhichFun(char *fptr);
+#if AIWN_ARCH_E2K
+      void *ret_addr = Misc_Caller(0);
+#else
       void *ret_addr = __builtin_return_address(0);
+#endif
       char *caller = WhichFun((char *)ret_addr);
       fprintf(stderr, "BADFREE ptr=%p hdr=%p sz=%lld hc=%p Fs=%p ra=%p (%s)\n",
               ptr, (void *)un, (long long)un->sz, (void *)un->hc,
@@ -982,8 +1029,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
       continue;
     }
 #endif
-#if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&              \
-    defined(__x86_64__)
+#if AIWN_CAP_SLAB
     if (m->slab) {
       // Slab storage outlives individual heaps: recycle the chunk instead of
       // unmapping it so pointers handed to other heaps stay valid.

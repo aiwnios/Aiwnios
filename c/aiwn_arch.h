@@ -19,12 +19,18 @@
 #  define AIWN_OS_NETBSD 1
 #endif
 #define AIWN_OS_BSD_WX        (AIWN_OS_OPENBSD || AIWN_OS_NETBSD)
-#define AIWN_OS_HAS_PORT_IO   (!AIWN_OS_BSD_WX)
+#define AIWN_OS_HAS_PORT_IO   (!AIWN_OS_BSD_WX && !AIWN_ARCH_E2K)
 // The two BSD targets forbid W^X violations with a dual RX/RW mapping of the
 // same pages: all code writes go through MemGetWritePtr() and every address
 // handed to the loader/HolyC through MemGetExecPtr().
 #define AIWN_CAP_TLS_FS_SEGMENT AIWN_OS_BSD_WX // 0x64 fs, else 0x65 gs
 #define AIWN_CAP_DUAL_CODE_MAP  AIWN_OS_BSD_WX
+#if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&             \
+    (AIWN_ARCH_X86_64 || AIWN_ARCH_E2K)
+#  define AIWN_CAP_SLAB 1
+#else
+#  define AIWN_CAP_SLAB 0
+#endif
 
 #if AIWN_ARCH_X86_64
 #  if !defined(__x86_64__) && !defined(_M_X64)
@@ -58,6 +64,22 @@
 #  define AIWN_MAX_FP_REG_ARGS  8
 #  define AIWN_VARARG_SYSV_AH   0
 #  define AIWN_VARARG_AAPCS64   1
+#  define AIWN_TLS_FS_OFF       0
+#  define AIWN_TLS_GS_OFF       8
+#elif AIWN_ARCH_E2K
+#  if !defined(__e2k__) && !defined(__e2k)
+#    error "generated.h says e2k but the compiler targets another arch"
+#  endif
+#  define AIWN_ARCH_NAME "e2k"
+// AIR owns the entire guest register window. The first eight scalar words
+// share one argument bank, not eight integer plus eight float registers.
+// Fs/Gs offsets below refer to the host shadow pair, not Linux's TLS base.
+#  define AIWN_PINNED_GPR      0
+#  define AIWN_MAX_REG_VAR     0
+#  define AIWN_MAX_INT_REG_ARGS 8
+#  define AIWN_MAX_FP_REG_ARGS  8
+#  define AIWN_VARARG_SYSV_AH   0
+#  define AIWN_VARARG_AAPCS64   0
 #  define AIWN_TLS_FS_OFF       0
 #  define AIWN_TLS_GS_OFF       8
 #elif AIWN_ARCH_WASM
@@ -112,6 +134,7 @@
 // The backend tests these instead of spelling out an architecture, so adding
 // a target means defining capabilities here (and the Rust/MIR mirrors), not
 // editing a dozen #if sites.
+#define AIWN_CAP_PHYSICAL_REG_VARS  (!AIWN_ARCH_WASM && !AIWN_ARCH_E2K)
 #define AIWN_CAP_BITSTRING_LLSC     (AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64) // byte-index LL/SC bit ops
 #define AIWN_CAP_BLOB_REF_ADR       AIWN_ARCH_AARCH64  // PC-relative ADR+ADD refs
 #define AIWN_CAP_BLOB_REF_AUIPC     AIWN_ARCH_RISCV64  // PC-relative AUIPC+ADDI refs
@@ -138,8 +161,9 @@
 // on aarch64: writing it would move the TLS pointer into a compiler-visible
 // register and corrupt every subsequent Fs/Gs access.
 static inline int aiwn_regvar_valid(int n) {
-#if AIWN_ARCH_WASM
-  return 0; // no physical registers in WebAssembly
+#if !AIWN_CAP_PHYSICAL_REG_VARS
+  (void)n;
+  return 0;
 #else
   return n >= 0 && n <= AIWN_MAX_REG_VAR
 #  if AIWN_ARCH_AARCH64
@@ -162,8 +186,8 @@ static const char *const aiwn_hard_ireg_names[16] = {
 static const char *const aiwn_hard_freg_names[16] = {
     "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
     "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"};
-#elif AIWN_ARCH_WASM
-// Placeholders only: the WASM emitter rejects every use of a physical reg.
+#elif !AIWN_CAP_PHYSICAL_REG_VARS
+// There are no physical register names exposed to HolyC on these targets.
 static const char *const aiwn_hard_ireg_names[1] = {NULL};
 static const char *const aiwn_hard_freg_names[1] = {NULL};
 #elif AIWN_ARCH_AARCH64

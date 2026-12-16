@@ -1,0 +1,211 @@
+/* Native e2k64 entry and import publication. The guest stack is not USD
+ * (the C data stack), and a C callback must never reuse a suspended guest
+ * stack. Cache a guarded mapping per native nesting depth, per thread. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include "e2k_runtime.h"
+#include "aiwn_asm.h"
+#include "aiwn_code_ptr.h"
+#include "aiwn_mem.h"
+#include "cl_bridge.h"
+#include "vendor/air/src/e2k_bridge.h"
+#include "vendor/air/src/e2k_encode.h"
+#include "vendor/air/src/e2k_thunk.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+typedef struct GuestStack {
+  struct GuestStack *next;
+  void *mapping;
+  size_t size;
+  uintptr_t top;
+} GuestStack;
+
+static pthread_key_t stack_key;
+static pthread_once_t stack_once = PTHREAD_ONCE_INIT;
+static _Thread_local GuestStack *stacks, *active_stack;
+
+static void bridge_error(const char *reason) {
+  fprintf(stderr, "Aiwnios: e2k bridge: %s\n", reason);
+  abort();
+}
+
+static void free_stacks(void *ptr) {
+  GuestStack *s = ptr;
+  while (s) {
+    GuestStack *next = s->next;
+    munmap(s->mapping, s->size);
+    free(s);
+    s = next;
+  }
+}
+
+static void init_stack_key(void) {
+  if (pthread_key_create(&stack_key, free_stacks))
+    bridge_error("cannot register thread stack cleanup");
+}
+
+static GuestStack *entry_stack(void) {
+  GuestStack **p = active_stack ? &active_stack->next : &stacks;
+  if (!*p) {
+    long page = sysconf(_SC_PAGESIZE);
+    const size_t usable = 8u << 20;
+    if (page <= 0 || usable % (size_t)page)
+      bridge_error("unexpected native page size");
+    size_t size = usable + 2 * (size_t)page;
+    char *mapping = mmap(NULL, size, PROT_NONE,
+                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (mapping == MAP_FAILED ||
+        mprotect(mapping + page, usable, PROT_READ | PROT_WRITE))
+      bridge_error("cannot reserve guest stack");
+    GuestStack *s = malloc(sizeof(*s));
+    if (!s)
+      bridge_error("cannot allocate guest stack descriptor");
+    *s = (GuestStack){NULL, mapping, size, (uintptr_t)(mapping + page + usable)};
+    *p = s;
+    if (p == &stacks) {
+      pthread_once(&stack_once, init_stack_key);
+      if (pthread_setspecific(stack_key, stacks))
+        bridge_error("cannot attach guest stack to thread");
+    }
+  }
+  return *p;
+}
+
+static int64_t enter_guest(void *pc, uint64_t fp, size_t n, const int64_t *args) {
+  AirE2kThread *t = air_e2k_thread();
+  /* A previous callback requested an unwind through this native call.
+   * Finish returning to the owning gateway before doing any more work. */
+  if (t->pending.pc || t->stop)
+    return 0;
+  AirE2kEntry e;
+  GuestStack *parent = active_stack;
+  active_stack = entry_stack();
+  if (!air_e2k_entry_begin(&e, t, (uintptr_t)pc, active_stack->top, fp,
+                           (uintptr_t)air_e2k_guest_leave, n, args))
+    bridge_error("invalid entry point, argument vector or frame");
+  int64_t result = air_e2k_gateway(&e);
+  int status = air_e2k_entry_end(&e);
+  active_stack = parent;
+  if (status == AIR_E2K_ENTRY_INVALID)
+    bridge_error("restore target outside the active native call chain");
+  return status == AIR_E2K_ENTRY_DONE ? result : 0;
+}
+
+int64_t FFI_CALL_TOS_0(void *pc) {
+  return enter_guest(pc, 0, 0, NULL);
+}
+int64_t FFI_CALL_TOS_1(void *pc, int64_t a) {
+  return enter_guest(pc, 0, 1, &a);
+}
+int64_t FFI_CALL_TOS_2(void *pc, int64_t a, int64_t b) {
+  return enter_guest(pc, 0, 2, (int64_t[]){a, b});
+}
+int64_t FFI_CALL_TOS_3(void *pc, int64_t a, int64_t b, int64_t c) {
+  return enter_guest(pc, 0, 3, (int64_t[]){a, b, c});
+}
+int64_t FFI_CALL_TOS_4(void *pc, int64_t a, int64_t b, int64_t c, int64_t d) {
+  return enter_guest(pc, 0, 4, (int64_t[]){a, b, c, d});
+}
+int64_t FFI_CALL_TOS_CUSTOM_BP(uint64_t bp, void *pc, uint64_t ip) {
+  int64_t word = (int64_t)ip;
+  return enter_guest(pc, bp, 1, &word);
+}
+
+int64_t TempleOS_Call(void (*pc)(void)) {
+  return FFI_CALL_TOS_0((void *)pc);
+}
+int64_t TempleOS_CallN(void (*pc)(void), int64_t argc, int64_t *argv) {
+  if (argc < 0)
+    bridge_error("negative argument count");
+  return enter_guest((void *)pc, 0, (size_t)argc, argv);
+}
+int64_t TempleOS_CallVaArgs(void (*pc)(void), int64_t argc, int64_t *argv) {
+  /* HolyC passes the explicit (argc, argv) pair, not native C varargs. */
+  return FFI_CALL_TOS_2((void *)pc, argc, (intptr_t)argv);
+}
+
+void *Misc_BP(void) {
+  AirE2kEntry *e = air_e2k_thread()->active;
+  return e ? (void *)(uintptr_t)e->fp : NULL;
+}
+void *Misc_Caller(int64_t depth) {
+  AirE2kEntry *e = air_e2k_thread()->active;
+  if (!e || depth < 0)
+    return NULL;
+  return (void *)(uintptr_t)air_e2k_caller(e, (size_t)depth, e->sp, e->stack_hi);
+}
+
+int64_t AIWNIOS_makecontext(void *dest, void *pc, void *stack) {
+  air_e2k_make_context(dest, (uintptr_t)pc, (uintptr_t)stack);
+  return (intptr_t)dest;
+}
+
+/* C helpers capture/request a transfer at the guest's last FFI boundary.
+ * The HolyC naked imports use guest labels instead, never these C bodies. */
+int64_t AIWNIOS_getcontext(void *dest) {
+  AirE2kEntry *e = air_e2k_thread()->active;
+  if (!e)
+    bridge_error("no active guest context to save");
+  AirE2kContext ctx = {e->pc, e->sp, e->fp, e->scope, e->stack_hi};
+  memcpy(dest, &ctx, sizeof(ctx));
+  return 0;
+}
+void AIWNIOS_setcontext(void *src) {
+  AirE2kThread *t = air_e2k_thread();
+  if (!t->active || t->pending.pc)
+    bridge_error("cannot request a second or host-only guest transfer");
+  memcpy(&t->pending, src, sizeof(t->pending));
+  if (!t->pending.pc || !t->pending.sp)
+    bridge_error("invalid saved guest context");
+  if (!t->pending.scope)
+    t->pending.scope = t->active->scope;
+}
+
+/* PrsAddSymbolImpl synchronously registers the return shape before binding
+ * this symbol's declarations and export. No per-call map lookup or dynamic
+ * dispatch is needed, and other threads have their own binding state. */
+static _Thread_local void *void_import;
+void AiwnE2kRegisterCImport(void *ptr, int64_t ret_void) {
+  void_import = ret_void ? ptr : NULL;
+}
+
+static void *make_thunk(CHeapCtrl *heap, void *ptr, int64_t arity,
+                        unsigned flags) {
+  if (!ptr)
+    return NULL;
+  if (arity < 0 || arity > AIR_E2K_ARG_WORDS)
+    bridge_error("native imports support zero through eight scalar words");
+  uint8_t bytes[AIR_E2K_THUNK_MAX];
+  size_t n = air_e2k_thunk(bytes, sizeof(bytes),
+                           (uintptr_t)air_e2k_native_thunk,
+                           (uintptr_t)aiwn_publish_code_ptr(ptr),
+                           (unsigned)arity, flags);
+  if (!n)
+    bridge_error("cannot encode native import thunk");
+  /* The code heap skips forbidden end-of-page addresses when carving
+   * slots. Keep the allocation base intact: A_FREE expects its header
+   * immediately below it. Never retry by recycling the same bad slot. */
+  void *exec = CL_CodeAlloc(heap, (int64_t)n);
+  if (!exec || ((uintptr_t)exec & 7) || air_e2k_target_padding((uintptr_t)exec))
+    bridge_error("cannot allocate a safe thunk entry");
+  memcpy(CL_CodeWritePtr(exec), bytes, n);
+  AIWN_CLEAR_CACHE((char *)exec, (char *)exec + n);
+  return exec;
+}
+
+void *AiwnE2kNativeThunk(CHeapCtrl *heap, void *ptr, int64_t arity) {
+  return make_thunk(heap, ptr, arity, 0);
+}
+void *AiwnE2kStackThunk(CHeapCtrl *heap, void *ptr, int64_t arity) {
+  unsigned flags = AIR_E2K_THUNK_STK;
+  if (ptr == void_import)
+    flags |= AIR_E2K_THUNK_VOID;
+  return make_thunk(heap, ptr, arity, flags);
+}

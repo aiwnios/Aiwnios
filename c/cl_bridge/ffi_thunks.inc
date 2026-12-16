@@ -1,4 +1,8 @@
 // FFI dispatch and target-specific C-import call thunks.
+#if AIWN_ARCH_E2K
+#  include "c/e2k_runtime.h"
+#  include "vendor/air/src/e2k_bridge.h"
+#endif
 
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args) {
   (void)nargs;
@@ -11,7 +15,11 @@ void *CL_Addr_FFIDispatch(void) {
   return (void *)&CL_FFI_Dispatch;
 }
 void *CL_DoNothingAddr(void) {
+#if AIWN_ARCH_E2K
+  return (void *)air_e2k_guest_zero;
+#else
   return (void *)&DoNothing;
+#endif
 }
 
 // ---- C-import thunk: hand-emitted x86-64 stub -------------------------------
@@ -37,7 +45,11 @@ void *CL_DoNothingAddr(void) {
 
 #define CL_FFI_BODY_OFF 32
 
-#if AIWN_ARCH_AARCH64
+#if AIWN_ARCH_E2K
+void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  return AiwnE2kStackThunk(heap, fptr, arity);
+}
+#elif AIWN_ARCH_AARCH64
 // ---- AAPCS64 C-import thunk -------------------------------------------------
 //
 // AOT code produced by the self-hosted HolyC compiler calls a C import with

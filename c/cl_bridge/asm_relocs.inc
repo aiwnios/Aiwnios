@@ -75,13 +75,27 @@ void CL_AotAsmRelocClear(void) {
 }
 void CL_AotAsmRelocAdd(void *site, const char *name, int64_t offset,
                        int64_t type, int64_t width) {
-  if (!name || !*name)
+  int module_literal = type == AIWN_IET_E2K_MODULE64;
+  int e2k_literal = module_literal || type == AIWN_IET_E2K_LITERAL64;
+  if (e2k_literal &&
+      (!site || !name || width != 8 || offset > INT32_MAX ||
+       (module_literal ? *name || offset < 0 : !*name || offset < INT32_MIN))) {
+    fprintf(stderr, "Invalid e2k AOT literal relocation (type %lld, offset %lld)\n",
+            (long long)type, (long long)offset);
+    abort();
+  }
+  if (!name || (!*name && !module_literal))
     return;
   CL_AotAsmReloc *p = calloc(1, sizeof *p);
-  if (!p)
+  if (!p) {
+    if (e2k_literal)
+      abort(); // Never publish an e2k image with a missing relocation.
     return;
+  }
   p->site = site;
   p->name = strdup(name);
+  if (e2k_literal && !p->name)
+    abort();
   p->offset = offset;
   p->type = type;
   p->width = width;

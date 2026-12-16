@@ -419,6 +419,10 @@ class CPatchTableAbsAddr
 //WASM AOT named function: `rip` is its stable table address (bundle base +
 //ordinal); the loader registers it in the runtime symbol table.
 #define IET_WASM_FUNC		33
+// Both have [U32 site,I32 addend,U8 name[]]. The module form has no
+// symbol and its nonnegative addend is relative to the loaded code base.
+#define IET_E2K_LITERAL64	34
+#define IET_E2K_MODULE64	35
 #define IET_ASM_IMM_DEREF64	27
 #define IEF_IMM_NOT_REL		1
 //reserved
@@ -1916,6 +1920,14 @@ POP R8 POP RDI POP RSI POP RBP POP RBX POP RDX POP RCX POP RAX
 #define REG_NONE	32	//noreg flag sets it to this
 #define REG_ALLOC	33	//reg flag sets it to this
 #define REG_UNDEF	I8_MIN
+
+// Keep the stock graphics hints on native targets with explicit reg vars.
+// Never redefine reg itself: it is also a member of CMemberLst.
+#ifdef TARGET_E2K
+#define AIWN_REG_HINT
+#else
+#define AIWN_REG_HINT reg
+#endif
 // IREG id for `reg R15` locals; must match PINNED_R15_ID in the Rust backend.
 #define AIWN_PINNED_R15_ID (-1001)
 //Base id for `reg Rn` vars on other GPRs: -2000-n.  The value lives in a
@@ -3244,6 +3256,10 @@ class CBpt
   //On RISCV all the insts are 32bit unless compressed ISA 8|
   U32	*addr,val;
 #endif
+#ifdef TARGET_E2K
+  // Address and saved data for the debugger, not an instruction width.
+  U8	*addr,val;
+#endif
 #ifdef TARGET_WASM
   // WASM code cannot be patched, but KDbg.HC's saved-context path still
   // references bp->addr/bp->val, so the members must exist for it to compile.
@@ -4109,6 +4125,10 @@ import U8 *__Gs();
 import U8 *__Fs();
 import U8 *__Gs();
 #endif
+#ifdef TARGET_E2K
+import U8 *__Fs();
+import U8 *__Gs();
+#endif
 
 import CCPU *Gs();
 import CTask *Fs();
@@ -4170,6 +4190,11 @@ import U0 VFsSetDrv(U8i);
 import Bool VFsExists(U8i*);
 import Bool VFsIsDir(U8i*);
 import I64i VFsFSize(U8i*);
+#ifdef TARGET_E2K
+import Bool VFsFileInfo(U8i*,I64i*);
+import U8i **VFsDirInfo(I64i**);
+import U8i *VFsFReadSized(U8i*,I64i*,I64i);
+#endif
 import U8i *VFsFRead(U8i*,I64i*);
 import U8i *VFsDirMk(U8i*);
 import U8i *VFsFWrite(U8i*,U8i*,I64i);
@@ -4343,6 +4368,11 @@ extern U0 VFsSetDrv(U8i);
 extern Bool VFsExists(U8i*);
 extern Bool VFsIsDir(U8i*);
 extern I64i VFsFSize(U8i*);
+#ifdef TARGET_E2K
+extern Bool VFsFileInfo(U8i*,I64i*);
+extern U8i **VFsDirInfo(I64i**);
+extern U8i *VFsFReadSized(U8i*,I64i*,I64i);
+#endif
 extern U8i *VFsFRead(U8i*,I64i*);
 extern U8i *VFsDirMk(U8i*);
 extern U8i *VFsFWrite(U8i*,U8i*,I64i);
@@ -7116,9 +7146,13 @@ _intern IC_MAX_U64 U64 MaxU64(U64,U64);
 _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #endif
 #ifdef TARGET_RISCV
-//the bit intrinsics are lowered directly as LL/SC opcodes in MIR and
-//Cranelift on every target.  Declare them here so the self-hosted compiler
-//parses Bt/Bts/Btc/Btr/LBts/LBtc/LBtr calls as IC_* nodes, not plain imports.
+#define AIWN_NATIVE_BIT_INTRINSICS 1
+#endif
+#ifdef TARGET_E2K
+#define AIWN_NATIVE_BIT_INTRINSICS 1
+#endif
+#ifdef AIWN_NATIVE_BIT_INTRINSICS
+// Keep bit operations, TLS and min/max as IC_* nodes, not FFI calls.
 _intern IC_BT Bool Bt(U8*,I64);
 _intern IC_BTS Bool Bts(U8*,I64);
 _intern IC_BTC Bool Btc(U8*,I64);
@@ -7531,4 +7565,7 @@ public extern U0 S2T(U8 *files_find_mask,U8 *fu_flags=NULL);
 // tests/check_asm_directives.sh) and `;` only for the bytecode build.
 #ifdef TARGET_WASM
 #define PAUSE AiwnWasmPause;
+#endif
+#ifdef TARGET_E2K
+#define PAUSE ;
 #endif

@@ -227,7 +227,11 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
   cc->aot_depth++;
 
   aotc->bin=CAlloc(sizeof(CAOTBinBlk));
+#ifdef TARGET_E2K
+  aotc->max_align_bits=12;
+#else
   aotc->max_align_bits=0;
+#endif
   aotc->org=INVALID_PTR;
 
   MemCpy(htc,&cc->htc,sizeof(CLexHashTableContext));
@@ -591,8 +595,22 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
       *ptr++=tmpie->type;
       if (tmpie->aot)
 	tmpie->rip+=tmpie->aot->rip2;
+#ifdef TARGET_E2K
+      if (tmpie->type==IET_E2K_LITERAL64 || tmpie->type==IET_E2K_MODULE64) {
+        if (tmpie->rip<0 || tmpie->rip>I32_MAX || tmpie->rip+8>aot_U8s ||
+            tmpie->offset<I32_MIN || tmpie->offset>I32_MAX)
+          throw('BinModul');
+        if (tmpie->type==IET_E2K_MODULE64 &&
+            (tmpie->offset<0 || tmpie->offset>=aot_U8s))
+          throw('BinModul');
+      }
+#endif
       *ptr(U32 *)++=tmpie->rip;
       switch(tmpie->type) {
+#ifdef TARGET_E2K
+      case IET_E2K_LITERAL64:
+      case IET_E2K_MODULE64:
+#endif
       case IET_REL_I0 ... IET_REL_RISCV:
 		*ptr(I32 *)++=tmpie->offset;
 		break;
@@ -635,6 +653,9 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 #endif
 #ifdef TARGET_RISCV
     bfh->bin_signature='RV64';
+#endif
+#ifdef TARGET_E2K
+    bfh->bin_signature='E2K';
 #endif
 #ifdef TARGET_WASM
     bfh->bin_signature='WASM';

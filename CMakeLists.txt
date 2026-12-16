@@ -100,6 +100,14 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
+include (DetectArch)
+target_architecture(ARCH)
+# MCST lcc's GCC compatibility level does not imply a GCC linker plugin.
+# Explicit AIWN_LTO=ON still goes through the toolchain's IPO check.
+set(_aiwn_lto_default ON)
+if (ARCH STREQUAL "e2k")
+  set(_aiwn_lto_default OFF)
+endif ()
 # one global LTO policy.  CMAKE_INTERPROCEDURAL_OPTIMIZATION is set here,
 # before any target is created, so *every* target inherits it: aiwnios,
 # backend_c, backend_cxx, mimalloc_override, the FFI assembly lib (where the
@@ -107,7 +115,7 @@ set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 # are deliberately no per-target IPO overrides -- enabling LTO on only a few
 # targets is half-LTO: the linker still cannot see/strip the other objects and
 # there is no cross-target optimisation, which is the whole point of LTO here.
-option(AIWN_LTO "Link-time-optimise every compiled target" ON)
+option(AIWN_LTO "Link-time-optimise every compiled target" ${_aiwn_lto_default})
 if (AIWN_LTO AND CMAKE_SYSTEM_NAME STREQUAL "OpenBSD" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   find_program(_aiwn_llvm_ar NAMES llvm-ar)
   if (NOT _aiwn_llvm_ar)
@@ -174,8 +182,6 @@ elseif (CMAKE_C_COMPILER_ID MATCHES "Clang" AND NOT APPLE AND NOT WIN32 AND NOT 
   endif ()
 endif ()
 
-include (DetectArch)
-target_architecture(ARCH)
 option(AIWN_JVM_EMBED "Build the experimental in-process JVM compiler library" OFF)
 if (AIWN_JVM_EMBED)
   if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT ARCH STREQUAL "x86_64"
@@ -267,6 +273,17 @@ endif ()
 if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
   message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=AIR")
 endif ()
+if (ARCH STREQUAL "e2k")
+  if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
+    message(FATAL_ERROR "e2k requires -DAIWN_BACKEND=AIR; Cranelift has no e2k backend.")
+  endif ()
+  if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR AIWN_OS_BSD_WX OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "e2k requires the 64-bit Linux ABI.")
+  endif ()
+  if (AIWN_WASM_HCRT)
+    message(FATAL_ERROR "The e2k build emits native AIR code, not a WASM HCRT.")
+  endif ()
+endif ()
 if (ARCH STREQUAL "riscv64" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "RV64 is currently supported on Linux only.")
 endif ()
@@ -298,7 +315,8 @@ if(NOT EXISTS "${AIWN_AIR_INCLUDE_DIR}/air/ir.h")
   message(FATAL_ERROR "Missing AIR submodule. Run: git submodule update --init vendor/air")
 endif()
 add_subdirectory(c)
-if (NOT DEFINED EMSCRIPTEN)
+# The e2k bridge belongs to AIR, not to the per-ISA assembly libraries.
+if (NOT DEFINED EMSCRIPTEN AND NOT ARCH STREQUAL "e2k")
   add_subdirectory(asm)
 endif()
 
@@ -396,7 +414,7 @@ else ()
       "${SDL2_FRAMEWORK_PARENT_PATH}")
   endif ()
 
-  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64 OR ARCH STREQUAL riscv64)
+  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64 OR ARCH STREQUAL riscv64 OR ARCH STREQUAL e2k)
     if (NOT WIN32)
       if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
         target_link_directories(aiwnios PUBLIC /usr/local/lib)
@@ -410,7 +428,7 @@ else ()
       target_link_options(aiwnios PRIVATE "-Wl,--stack,16777216")
     endif ()
   else ()
-    message(FATAL_ERROR "kys")
+    message(FATAL_ERROR "No native SDL2 target for ${ARCH}")
   endif ()
 endif ()
 

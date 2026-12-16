@@ -261,7 +261,7 @@ public Bool DocRecalc(CDoc *doc,I64 recalc_flags=RECALCt_NORMAL)
 	num_entries=0,i_jif,cur_u8_attr,tmp_u32_attr,
 	cursor_y=I64_MIN,left_margin,right_margin,y_plot_top,y_plot_bottom,
 	top,left,bottom,right,width,height,scroll_x,scroll_y,pix_top,pix_left;
-  CDocEntry reg *doc_e,reg *doc_e2,*best_doc_e,*next_clear_found=NULL,
+  CDocEntry AIWN_REG_HINT *doc_e,AIWN_REG_HINT *doc_e2,*best_doc_e,*next_clear_found=NULL,
 	*added_cursor=NULL;
   CDocBin *tmpb;
   CDocSettings *s;

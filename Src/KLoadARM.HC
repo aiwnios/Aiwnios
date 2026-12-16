@@ -6,6 +6,16 @@ U8 *aot_deref_slot[AOT_DEREF_MAX];
 I64 aot_deref_width[AOT_DEREF_MAX];
 I64 aot_deref_cnt;
 
+#ifdef TARGET_E2K
+U0 E2kPatchLiteral(U8 *site,U64 value)
+{//A packet stores the high 32-bit LTS syllable before the low one.
+  U32 words[2];
+  words[0]=value>>32;
+  words[1]=value;
+  WriteProtectMemCpy(site,words,8);
+}
+#endif
+
 U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
 {
   U8 *src=*_src,*ptr2,*st_ptr;
@@ -15,12 +25,26 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
   Bool first=TRUE;
 
   while (etype=*src++) {
+#ifdef TARGET_E2K
+    if (etype==IET_E2K_MODULE64 || (etype==IET_E2K_LITERAL64 && !first)) {
+      *_src=src-1;
+      return;
+    }
+#endif
     i=*src(U32 *)++;
     off=0;
     width=4;
     switch (etype) {
+#ifdef TARGET_E2K
+      case IET_E2K_LITERAL64:
+#endif
       case IET_REL_I0 ... IET_REL_RISCV:
+#ifdef TARGET_E2K
+        // CMain.HC stores an I32 signed addend before the import name.
+        off=*src(I32*)++;
+#else
         off=*src(U32*)++;
+#endif
         width=8;
     }
     st_ptr=src;
@@ -82,6 +106,11 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
         case IET_IMM_I64:
 	  WriteProtectMemCpy(ptr2,&i,8);
 	  break;
+#ifdef TARGET_E2K
+        case IET_E2K_LITERAL64:
+          E2kPatchLiteral(ptr2,i);
+          break;
+#endif
         case IET_ASM_IMM32:
         case IET_ASM_IMM64:
 	  //AOT asm absolute immediate: write the resolved symbol value.
@@ -123,6 +152,12 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
       }
     }
     }
+#ifdef TARGET_E2K
+    if (etype==IET_E2K_LITERAL64) {
+      *_src=src;
+      return;
+    }
+#endif
   }
   *_src=src-1;
 }
@@ -141,15 +176,42 @@ U0 SysSymImportsResolve(U8 *st_ptr,I64 ld_flags)
   }
 }
 
+#ifdef TARGET_RISCV
+#define AIWN_AOT_IMPORT_ADDENDS 1
+#endif
+#ifdef TARGET_E2K
+#define AIWN_AOT_IMPORT_ADDENDS 1
+#endif
 U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 {
   U8 *ptr2,*ptr3,*st_ptr;
   I64 i,j,cnt,etype;
   CHashExport *tmpex=NULL;
   aot_deref_cnt=0;
+#ifdef TARGET_E2K
+  I64 image_bytes=src-module_base,off;
+#endif
   while (etype=*src++) {
     i=*src(U32 *)++;
-#ifdef TARGET_RISCV
+#ifdef TARGET_E2K
+    if (etype==IET_E2K_LITERAL64 || etype==IET_E2K_MODULE64) {
+      if ((i&3) || i+8>image_bytes)
+        throw('BinModul');
+      if (etype==IET_E2K_MODULE64) {
+        off=*src(I32 *)++;
+        if (*src++ || off<0 || off>=image_bytes)
+          throw('BinModul');
+        E2kPatchLiteral(module_base+i,module_base+off);
+      } else {
+        if (!src[4])
+          throw('BinModul');
+        src-=5;
+        LoadOneImport(&src,module_base,ld_flags);
+      }
+      goto lp1_next;
+    }
+#endif
+#ifdef AIWN_AOT_IMPORT_ADDENDS
     //Use an if, not another range case: adding this range to this switch
     //miscompiles the C frontend's bounded-switch lowering during bootstrap.
     if (etype>=IET_REL_I0 && etype<=IET_REL_RISCV)
@@ -172,7 +234,7 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	HashAdd(tmpex,Fs->hash_table);
 	SysSymImportsResolve(st_ptr,ld_flags);
 	break;
-#ifdef TARGET_RISCV
+#ifdef AIWN_AOT_IMPORT_ADDENDS
       case IET_REL_I0...IET_REL_RISCV:
 	src=st_ptr-9;
 	LoadOneImport(&src,module_base,ld_flags);
@@ -243,6 +305,9 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	}
 	break;
     }
+#ifdef TARGET_E2K
+lp1_next:;
+#endif
   }
 }
 
@@ -269,6 +334,10 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
   while (etype=*src++) {
     i=*src(U32 *)++;
     switch(etype) {
+#ifdef TARGET_E2K
+      case IET_E2K_LITERAL64:
+      case IET_E2K_MODULE64:
+#endif
       case IET_REL_I0 ... IET_REL_RISCV:
         src+=4; //Nroot,in Aiwnios AOT,i do [binoff,offset]
     }
@@ -317,11 +386,16 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
 
   //See $$LK,"Patch Table Generation",A="FF:::/Compiler/CMain.HC,IET_ABS_ADDR"$$
   module_align=1<<bfh->module_align_bits;
+#ifdef TARGET_E2K
+  // Match the AOT scheduler's address modulo 4096 for every entry.
+  if (module_align<4096 || bfh->bin_signature!='E2K') {
+#else
 #ifdef TARGET_RISCV
   // Cmp() emits an RV64 module, not a legacy TempleOS binary.
   if (!module_align || bfh->bin_signature!='RV64') {
 #else
   if (!module_align || bfh->bin_signature!=BIN_SIGNATURE_VAL) {
+#endif
 #endif
     Free(bfh);
     Free(fbuf);
@@ -346,7 +420,17 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
     } else
       bfh_addr=bfh->org;
   }
+#ifdef TARGET_E2K
+  if ((bfh_addr(U8 *)+sizeof(CBinFile))(I64)&4095) {
+    Free(bfh);
+    Free(fbuf);
+    throw('BinModul');
+  }
+  // The host helper publishes the copied instructions to the I-cache.
+  WriteProtectMemCpy(bfh_addr,bfh,size);
+#else
   MemCpy(bfh_addr,bfh,size);
+#endif
   Free(bfh);
 
   lo_skip:

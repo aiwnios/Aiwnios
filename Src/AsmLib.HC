@@ -220,6 +220,24 @@ U0 AOTSwitchSection(CCmpCtrl *cc,I64 kind)
     while (aotc->rip&4095)
       AOTStoreCodeU64(cc,0);
   }
+#ifdef TARGET_E2K
+  // Each function and IET_MAIN thunk starts here. The loader page-aligns
+  // the image; AIR uses the resulting RIP modulo 4096 for internal labels
+  // and return PCs. Avoid the non-AAU CODE_PLACEMENT ranges (MCST 146897,
+  // Linux arch/e2k/net/bpf_jit_comp_lib.h) without padding every entry to 4K.
+  if (kind==1) {
+    I64 off;
+    while (aotc->rip&7)
+      AOTStoreCodeU8(cc,0);
+    off=aotc->rip&4095;
+    if (off>=0xDC0 && off<0xE00)
+      while ((aotc->rip&4095)<0xE00)
+        AOTStoreCodeU64(cc,0);
+    if (off>=0xEE0)
+      while (aotc->rip&4095)
+        AOTStoreCodeU64(cc,0);
+  }
+#endif
   aotc->section_kind=kind;
 #endif
 }

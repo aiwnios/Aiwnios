@@ -11,6 +11,20 @@ U0 VirtInit(CDrv *dv)
       DrvUnlock(dv);
 }
 
+#ifdef TARGET_E2K
+// Host metadata triples contain size (or child count), Unix mtime, is_dir.
+U0 VirtFillEntry(CDirEntry *de,U8 *name,I64 *info)
+{
+  StrCpy(de->name,name);
+  if(info[2])
+    de->attr|=RS_ATTR_DIR;
+  if(IsDotZ(name))
+    de->attr|=RS_ATTR_COMPRESSED;
+  de->size=info[0];
+  de->datetime=Unix2CDate(info[1]);
+}
+#endif
+
 Bool VirtFileFind(CDrv *dv,U8 *cur_dir,U8 *name,
 	CDirEntry *_res,I64 fuf_flags=0)
 {//$LK,"FUF_JUST_DIRS",A="MN:FUF_JUST_DIRS"$, $LK,"FUF_JUST_FILES",A="MN:FUF_JUST_FILES"$
@@ -19,6 +33,9 @@ Bool VirtFileFind(CDrv *dv,U8 *cur_dir,U8 *name,
   I64 ch;
   Bool res=FALSE,unlock;
   U8 *vfs_pwd,*at;
+#ifdef TARGET_E2K
+  I64 host_info[3];
+#endif
   if (fuf_flags&~FUG_FILE_FIND)
     throw('FUF');
   MemSet(_res,0,sizeof(CDirEntry));
@@ -33,6 +50,16 @@ Bool VirtFileFind(CDrv *dv,U8 *cur_dir,U8 *name,
       VFsSetDrv(dv->drv_let);
       VFsSetPwd(cur_dir);
       at=name;
+#ifdef TARGET_E2K
+      if(VFsFileInfo(at,host_info)) {
+        VirtFillEntry(_res,name,host_info);
+        res=TRUE;
+        if(fuf_flags&FUF_JUST_DIRS&&!host_info[2])
+          res=FALSE;
+        if(fuf_flags&FUF_JUST_FILES&&host_info[2])
+          res=FALSE;
+      }
+#else
       if(VFsExists(at)) {
         StrCpy(_res->name,name);
         res=TRUE;
@@ -47,6 +74,7 @@ Bool VirtFileFind(CDrv *dv,U8 *cur_dir,U8 *name,
         _res->size=VFsFSize(at);
         _res->datetime=Unix2CDate(FUnixTime(at));
       }
+#endif
       if (unlock)
 	DrvUnlock(dv);
     } catch
@@ -73,8 +101,13 @@ U8 *VirtFileRead(CDrv *dv,U8 *cur_dir,U8 *filename,I64 *_size,I64 *_attr)
 	blk_cnt=(de.size+BLK_SIZE-1)>>BLK_SIZE_BITS;
         VFsSetDrv(dv->drv_let);
 	VFsSetPwd(cur_dir);
+#ifdef TARGET_E2K
+        // The host checks the size hint and returns a terminated buffer.
+        buf=VFsFReadSized(de.name,&de.size,de.size);
+#else
 	buf=VFsFRead(de.name,&de.size);
 	buf[de.size]=0; //Terminate
+#endif
 	*_size=de.size;
 	*_attr=FileAttr(de.name,de.attr);
       }
@@ -108,6 +141,9 @@ I64 VirtFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
 {
   CDirEntry entry;
   I64 i=0,res=0;
+#ifdef TARGET_E2K
+  I64 host_info[3];
+#endif
   U8 **dirs;
   Bool unlock_break=FALSE;
   try {
@@ -117,11 +153,19 @@ I64 VirtFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
     VFsSetPwd(cur_dir);
     dirs=VFsDir;
     for (i=0;dirs[i];i++) {
+#ifdef TARGET_E2K
+      // Every overwrite scans the directory. Test the mask before asking
+      // the host for metadata, and check type only on current matches.
+      if (dirs[i][0]!='.' && CFileNameTo(entry.name,dirs[i]) &&
+          FilesFindMatch(entry.name,files_find_mask,fuf_flags) &&
+          VFsFileInfo(dirs[i],host_info) && (del_dir||!host_info[2])) {
+#else
       VirtFileFind(dv,cur_dir,dirs[i],&entry,);
       VFsSetDrv(dv->drv_let);
       VFsSetPwd(cur_dir);
       if ((del_dir||!VFsIsDir(dirs[i])) && dirs[i][0]!='.' &&
           FilesFindMatch(entry.name,files_find_mask,fuf_flags)) {
+#endif
         if (print_msg)
           VirtPrintDelete(entry.name);
         res++;
@@ -168,16 +212,30 @@ CDirEntry *VirtFilesFind(U8 *files_find_mask,I64 fuf_flags,
   CDirEntry *buf,*buf2,*ptr,*res=NULL,*tmpde;
   I64 i;
   U8 **dirs;
+#ifdef TARGET_E2K
+  I64 *host_info; // Part of the dirs allocation, valid across recursion.
+#endif
   if (fuf_flags&~FUG_FILES_FIND)
     throw('FUF');
   try {
     DrvLock(dv);
     VFsSetDrv(dv->drv_let);
     VFsSetPwd(Fs->cur_dir);
+#ifdef TARGET_E2K
+    dirs=VFsDirInfo(&host_info);
+#else
     dirs=VFsDir;
+#endif
     for (i=0;dirs[i];i++) {
+#ifdef TARGET_E2K
+      if(host_info[3*i+2]<0||!FileNameChk(dirs[i]))
+        goto skip_entry;
+      tmpde=CAlloc(sizeof(CDirEntry));
+      VirtFillEntry(tmpde,dirs[i],&host_info[3*i]);
+#else
       tmpde=CAlloc(sizeof(CDirEntry));
       VirtFileFind(Fs->cur_dv,Fs->cur_dir,dirs[i],tmpde,0);
+#endif
       tmpde->parent=parent;
       if (Bt(&fuf_flags,FUf_RECURSE) && tmpde->attr&RS_ATTR_DIR &&
 	    tmpde->name[0]!='.') {
@@ -202,6 +260,9 @@ CDirEntry *VirtFilesFind(U8 *files_find_mask,I64 fuf_flags,
         } else
 	  DirEntryDel(tmpde);
       }
+#ifdef TARGET_E2K
+skip_entry:
+#endif
       Free(dirs[i]);
     }
     Free(dirs);

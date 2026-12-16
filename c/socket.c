@@ -1,3 +1,4 @@
+#include "aiwn_io_uring.h"
 #include "aiwn_mem.h"
 #include "aiwn_sock.h"
 #include <stdio.h>
@@ -13,6 +14,36 @@
 #  include <sys/socket.h>
 #  include <sys/types.h>
 #  include <unistd.h>
+#  if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+#    include <errno.h>
+#    include <linux/io_uring.h>
+#    include <sys/uio.h>
+
+static int AiwnSocketNew(int family, int type, int protocol) {
+#    ifdef IORING_SETUP_SINGLE_ISSUER // Headers with IORING_OP_SOCKET.
+  struct io_uring_sqe op = {.opcode = IORING_OP_SOCKET,
+                            .fd = family, .off = type, .len = protocol};
+  int result;
+  if (AiwnRingOne(&op, &result))
+    return result;
+#    endif
+  return socket(family, type, protocol);
+}
+
+static int64_t AiwnStreamIO(int fd, char *data, int64_t len, bool sending) {
+  // Unlike file blocks, a stream returns the first short result. Waiting
+  // for the entire requested length could deadlock a request/response pair.
+  struct io_uring_sqe op = {.opcode = sending ? IORING_OP_SEND : IORING_OP_RECV,
+                            .fd = fd, .addr = (uintptr_t)data,
+                            .len = len > INT32_MAX ? INT32_MAX : (unsigned)len,
+                            .msg_flags = sending ? MSG_NOSIGNAL : 0};
+  int result;
+  if (len && AiwnRingOne(&op, &result))
+    return result;
+  return sending ? write(fd, data, len) : read(fd, data, len);
+}
+#  endif
+
 static void InitSock() {
   // These are not my freind -- but installing the handler once is enough.
   static int done;
@@ -67,7 +98,13 @@ int64_t NetSocketNew(int64_t ipv) {
     fam = AF_INET;
   else
     fam = AF_INET6;
+#if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  int64_t s = AiwnSocketNew(fam, SOCK_STREAM, IPPROTO_TCP);
+  if (s < 0)
+    return -1;
+#else
   int64_t s = socket(fam, SOCK_STREAM, IPPROTO_TCP);
+#endif
 #if defined(__FreeBSD__) || defined(__linux__) || defined(__APPLE__)
   int yes = 1;
   // On FreeBSD the port will stay in use for awhile after death,so reuse the
@@ -120,6 +157,14 @@ void NetAddrDel(CNetAddr *addr) {
 void NetConnect(int64_t socket, CNetAddr *address) {
   if (!address || !address->ai)
     return;
+#if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  struct io_uring_sqe op = {.opcode = IORING_OP_CONNECT, .fd = socket,
+                            .addr = (uintptr_t)address->ai->ai_addr,
+                            .off = address->ai->ai_addrlen};
+  int result;
+  if (AiwnRingOne(&op, &result))
+    return;
+#endif
   connect(socket, address->ai->ai_addr, address->ai->ai_addrlen);
 }
 
@@ -132,9 +177,16 @@ void NetListen(int64_t socket, int64_t max) {
   listen(socket, max);
 }
 int64_t NetAccept(int64_t socket, CNetAddr **addr) {
+#if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  struct io_uring_sqe op = {.opcode = IORING_OP_ACCEPT, .fd = socket};
+  int con;
+  if (!AiwnRingOne(&op, &con))
+    con = accept(socket, NULL, NULL);
+#else
   struct sockaddr sa;
   socklen_t ul = sizeof(sa);
   int64_t con = accept(socket, &sa, &ul);
+#endif
   if (addr)
     *addr = NULL;
   /*	if(addr) {
@@ -144,7 +196,23 @@ int64_t NetAccept(int64_t socket, CNetAddr **addr) {
   return con;
 }
 void NetClose(int64_t s) {
-#if !(defined(_WIN32) || defined(WIN32))
+#if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+#  ifdef IORING_FEAT_EXT_ARG // Headers with IORING_OP_SHUTDOWN.
+  // Even ENOTCONN on a listening or unconnected socket must not leak the fd.
+  struct io_uring_sqe ops[2] = {
+      {.opcode = IORING_OP_SHUTDOWN, .fd = s, .len = SHUT_RDWR,
+       .flags = IOSQE_IO_HARDLINK},
+      {.opcode = IORING_OP_CLOSE, .fd = s}};
+  int result[2];
+  if (AiwnRingRun(ops, 2, result)) {
+    if (result[1] == -ECANCELED)
+      close(s);
+    return;
+  }
+#  endif
+  shutdown(s, SHUT_RDWR);
+  close(s);
+#elif !(defined(_WIN32) || defined(WIN32))
   // https://stackoverflow.com/questions/48208236/tcp-close-vs-shutdown-in-linux-os
   shutdown(s, SHUT_WR);
   shutdown(s, SHUT_RD);
@@ -158,6 +226,8 @@ int64_t NetWrite(int64_t s, char *data, int64_t len) {
     return -1;
 #if defined(_WIN32) || defined(WIN32)
   return send(s, data, len, 0);
+#elif AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  return AiwnStreamIO(s, data, len, true);
 #else
   return write(s, data, len);
 #endif
@@ -167,6 +237,8 @@ int64_t NetRead(int64_t s, char *data, int64_t len) {
     return -1;
 #if defined(_WIN32) || defined(WIN32)
   return recv(s, data, len, 0);
+#elif AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  return AiwnStreamIO(s, data, len, false);
 #else
   return read(s, data, len);
 #endif
@@ -183,6 +255,7 @@ static int64_t _PollFor(int64_t _for, int64_t argc, int64_t *argv) {
   }
   WSAPoll(poll_for, argc, 0);
 #else
+  // This is a snapshot, not a blocking IORING_OP_POLL_ADD subscription.
   struct pollfd poll_for[argc];
   for (idx = 0; idx != argc; idx++) {
     poll_for[idx].fd = argv[idx];
@@ -231,7 +304,13 @@ int64_t NetUDPSocketNew(int64_t ipv) {
     fam = AF_INET6;
   else
     return -1;
+#if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  int64_t s = AiwnSocketNew(fam, SOCK_DGRAM, 0);
+  if (s < 0)
+    return -1;
+#else
   int64_t s = socket(fam, SOCK_DGRAM, 0);
+#endif
 #if defined(_WIN32) || defined(WIN32)
   // https://stackoverflow.com/questions/17227092/how-to-make-send-non-blocking-in-winsock
   u_long mode = 1; // 1 to enable non-blocking socket
@@ -258,8 +337,10 @@ int64_t NetUDPRecvFrom(int64_t s, char *buf, int64_t len, CInAddr **from) {
     *from = NULL;
   CInAddr tmp;
   memset(&tmp, 0, sizeof tmp);
-  int alen = sizeof(tmp.sa);
-  int64_t r = recvfrom(s, buf, len, 0, &tmp.sa, &alen);
+  socklen_t alen = sizeof(tmp.sa);
+  // Preserve the configured 3 ms SO_RCVTIMEO. A queued RECVMSG can wait
+  // indefinitely for readiness instead of respecting this socket timeout.
+  int64_t r = recvfrom(s, buf, len, 0, (struct sockaddr *)&tmp.sa, &alen);
   // SO_RCVTIMEO makes timeout the normal path -- never format an address
   // from an uninitialized struct on error/timeout.
   if (r < 0)
@@ -310,7 +391,17 @@ CInAddr *NetUDPAddrNew(char *host, int64_t port, int64_t ipv) {
 int64_t NetUDPSendTo(int64_t s, char *buf, int64_t len, CInAddr *to) {
   if (len < 0 || !buf || !to)
     return -1;
-  return sendto(s, buf, len, 0, &to->sa, sizeof(to->sa));
+#if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  struct iovec vec = {.iov_base = buf, .iov_len = (size_t)len};
+  struct msghdr msg = {.msg_name = &to->sa, .msg_namelen = sizeof(to->sa),
+                       .msg_iov = &vec, .msg_iovlen = 1};
+  struct io_uring_sqe op = {.opcode = IORING_OP_SENDMSG, .fd = s,
+                            .addr = (uintptr_t)&msg, .len = 1};
+  int result;
+  if (AiwnRingOne(&op, &result))
+    return result;
+#endif
+  return sendto(s, buf, len, 0, (struct sockaddr *)&to->sa, sizeof(to->sa));
 }
 
 void NetUDPAddrDel(CInAddr *a) {

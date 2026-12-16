@@ -2308,12 +2308,18 @@ Bool LexConstFold(CCmpCtrl *cc,I64 *_val,I64 *_type)
   return TRUE;
 }
 
+#ifdef TARGET_WASM
+#define AIWN_JIT_LEX_EXPR 1
+#endif
+#ifdef TARGET_E2K
+#define AIWN_JIT_LEX_EXPR 1
+#endif
 U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL)
 {//Compile cc expression. You call the code.
   U8 *res=NULL;
   I64 size;
   CHashFun *old_fun;
-#ifdef TARGET_WASM
+#ifdef AIWN_JIT_LEX_EXPR
   I64 old_flags;
 #endif
   Bool old_trace=LBtr(&cc->flags,CCf_PASS_TRACE_PRESENT);
@@ -2328,16 +2334,16 @@ U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL)
     }
     old_fun=cc->htc.fun; //Changed by nroot
     cc->htc.fun=NULL;
-#ifdef TARGET_WASM
-    /* The caller runs this expression in the build process (default argument
-       values, assembler immediates, LexExpression).  An AOT compile would
-       append it to the image bundle and return a bundle index that is not
-       callable here; compile it as JIT so the result is a live table index. */
+#ifdef AIWN_JIT_LEX_EXPR
+    /* Default arguments and LexExpression are executed by the compiler,
+       never appended to the AOT image. WASM needs a live table index.
+       E2K needs the actual JIT page residue, not the current AOT cursor,
+       and must not append relocations for this transient expression. */
     old_flags=cc->flags;
     cc->flags&=~CCF_AOT_COMPILE;
 #endif
     res=AiwniosCompile(cc);
-#ifdef TARGET_WASM
+#ifdef AIWN_JIT_LEX_EXPR
     cc->flags=old_flags;
 #endif
     cc->htc.fun=old_fun;

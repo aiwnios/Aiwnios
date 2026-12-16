@@ -339,6 +339,9 @@ U0 InitSymbols() {
 #ifdef TARGET_RISCV
   ExePrint("#define TARGET_RISCV\n;");
 #endif
+#ifdef TARGET_E2K
+  ExePrint("#define TARGET_E2K\n;");
+#endif
 #ifdef STAGE1
   ExePutS(KernelAHH,"/Src/KernelA.HH");
   ImportSymbolsToHolyC(&ImportSymbolsCB);
@@ -377,6 +380,9 @@ U8 *body=
 	#endif
 	#ifdef TARGET_RISCV
 	"#define TARGET_RISCV 1\n"
+	#endif
+	#ifdef TARGET_E2K
+	"#define TARGET_E2K 1\n"
 	#endif
 	"#define HOST_ABI '%c'\n"
 	"#define STAGE1 1\n"

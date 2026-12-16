@@ -1192,7 +1192,16 @@ CmpFixUpJITAsm(cc,tmpaot);
 	        default: //A keyword that is not valid here is just a symbol.
 		  goto sm_not_keyword_afterall;
 	        start:
+#ifdef TARGET_E2K
+		  case KW_REG:
+		  case KW_NOREG:
+		    LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
+		    break;
+#endif
 		  case KW_ASM:
+#ifdef TARGET_E2K
+		    LexExcept(cc,"Inline assembly is unavailable on e2k at ");
+#endif
 //TODO gutted by nrootconauto in favor of his own assembler,I will do some investigation here
 #ifdef TARGET_RISCV
 #define PRS_ASM_BLK 1
@@ -1473,12 +1482,16 @@ sm_not_keyword_afterall:
 	        }
 	      } else {
 	        if (tmpex->type & (HTT_OPCODE|HTT_ASM_KEYWORD)) {
+#ifdef TARGET_E2K
+		  LexExcept(cc,"Inline assembly is unavailable on e2k at ");
+#else
 		  if (cc->htc.fun) {
 		    if (tmpaot=PrsAsmBlk(cc,CMPF_ONE_ASM_INS))
 		      RPNAddNew(cc,IC_ASM,tmpaot,0,FALSE);
 		  } else
 		    LexExcept(cc,"Use Asm Blk at ");
 		  if (cc->token!=',') goto sm_done;
+#endif
 	        } else
 		  goto sm_prs_exp;
 	      }

@@ -12,6 +12,9 @@ void SetHolyGs(void *);
 
 int64_t mp_cnt();
 void SpawnCore(void *fp, void *gs, int64_t core);
+#if AIWN_ARCH_E2K
+void AiwnE2kBoot(void (*boot)(int64_t *), int background);
+#endif
 void MPSleepHP(int64_t ns);
 void MPAwake(int64_t core);
 void InteruptCore(int64_t core);

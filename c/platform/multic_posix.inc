@@ -1,4 +1,5 @@
 
+#    if !AIWN_ARCH_E2K
 #    ifdef __OpenBSD__
 static _Atomic(pid_t) which_interupt;
 #    endif
@@ -89,7 +90,7 @@ static void ExitCoreRt(int sig) {
 static void ProfRt(int sig, siginfo_t *info, void *__ctx) {
   (void)sig, (void)info;
   ucontext_t *_ctx = __ctx;
-#    ifndef __OpenBSD__
+#    if !defined(__OpenBSD__)
   mcontext_t *ctx = &_ctx->uc_mcontext;
 #    endif
   int64_t c = core_num;
@@ -139,6 +140,8 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   pthread_create(&c->pt, 0, threadrt, ptr);
 }
 
+#    endif // !AIWN_ARCH_E2K
+
 static pthread_once_t cpu_count_once = PTHREAD_ONCE_INIT;
 static int64_t guest_cpu_count;
 
@@ -179,6 +182,7 @@ int64_t mp_cnt() {
   return guest_cpu_count;
 }
 
+#    if !AIWN_ARCH_E2K
 #    include <errno.h>
 #    if defined(__APPLE__)
 /* The old weak ulock fallback signalled with a different mutex from the
@@ -307,3 +311,4 @@ void MPSetProfilerInt(void *fp, int c, int64_t f) {
     setitimer(ITIMER_PROF, &cores[c].profile_timer, NULL);
   }
 }
+#    endif // !AIWN_ARCH_E2K
