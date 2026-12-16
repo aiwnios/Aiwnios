@@ -123,6 +123,14 @@ disjoint live save/reload. This is a static size example, not a timing
 result. Count eligible sites *after* normal inlining before investing in
 a production resolver.
 
+Two separate correctness tests ran on E8C2 hardware. The
+[leaf fixture](../vendor/air/tools/e2k_retbench/leaf.c) exercised 1,568
+public and 1,344 private returns and declined seven unsigned division
+cases. The [task fixture](../vendor/air/tests/test_e2k_task.c) used 200
+native root entries to check 100 detached stack resumes, each with a
+two-frame guest backtrace from a native callback. Neither run measures
+throughput.
+
 ## Packet correctness before speed
 
 * [MCST #123567][bug] applies to E8C2 including rev 3. Between an intersecting

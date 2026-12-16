@@ -55,6 +55,13 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     why = al->err ? al->err : "e2k CIR lowering failed";
     goto fail;
   }
+  if (al->f.bc_fail_fn) {
+    // The JIT jumps to a guest entry, not the native AiwnBoundsFail address.
+    // Share one void-returning STK gate across instrumented functions.
+    void *reporter = CL_SymValByName("__air_e2k_bounds_fail");
+    if (!reporter) { why = "missing e2k bounds reporter"; goto fail; }
+    al->f.bc_fail_fn = (uintptr_t)reporter;
+  }
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
   al->f.use_cfg_analysis = info->is_aot;
   al->f.e2k_stats = report_stats ? &stats : NULL;

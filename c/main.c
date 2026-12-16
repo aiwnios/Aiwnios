@@ -1452,6 +1452,12 @@ static int64_t STK___HC_CodeMiscJmpTableNew(int64_t *stk) {
   return (int64_t)__HC_CodeMiscJmpTableNew(stk[0], stk[1], stk[2], stk[3]);
 }
 
+#if AIWN_ARCH_E2K
+static void STK_E2kBoundsFail(int64_t *stk) {
+  AiwnBoundsFail((void *)(uintptr_t)stk[0], stk[1]);
+}
+#endif
+
 static int64_t STK_BoundsCheck(int64_t *stk) {
   return BoundsCheck((void *)stk[0], (int64_t *)stk[1]);
 }
@@ -1654,6 +1660,11 @@ static void BootAiwnios(char *bootstrap_text) {
   ccmp->flags |= CCF_STRINGS_ON_HEAP; // We free the code data,so dont put code
                                       // data with string data
   CodeCtrlPush(ccmp);
+#if AIWN_ARCH_E2K
+  // The initial bootstrap statement is JIT-compiled before other imports.
+  if (aiwn_bc_base)
+    PrsAddSymbol("__air_e2k_bounds_fail", STK_E2kBoundsFail, 2);
+#endif
   Lex(lex);
   while (PrsStmt(ccmp)) {
     // Declarations and preprocessor statements emit no IR at all.  Compiling
