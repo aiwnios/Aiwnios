@@ -425,6 +425,8 @@ class CPatchTableAbsAddr
 #define IET_E2K_MODULE64	35
 // [U32 entry,U32 text_bytes,U8 name[]]. Excludes pools and alignment.
 #define IET_E2K_TEXT_EXPORT	36
+// Same prefix, followed by [U32 bytes, {U32 code_offset,U8 name[]}...].
+#define IET_E2K_LABELLED_EXPORT 37
 #define IET_ASM_IMM_DEREF64	27
 #define IEF_IMM_NOT_REL		1
 //reserved
@@ -727,6 +729,10 @@ public class CHashTable
 class CDbgInfo
 {
   U32	min_line,max_line;
+#ifdef TARGET_E2K
+  U8 *e2k_labels; // Inline JIT records, or borrowed from a loaded image.
+  I64 e2k_label_bytes;
+#endif
   U8  *body[1];
 };
 
@@ -1793,7 +1799,7 @@ class CPrsStk
 #define CMT_HASH_ENTRY		6
 #define CMT_STATIC_DATA		7
 #define CMT_SHORT_ADDR		8
-// HolyC-only misc kinds (never reach the backend).
+// Named HolyC labels. E2K can publish final packet offsets for goto labels.
 #define CMT_ASM_LABEL		9
 #define CMT_GOTO_LABEL		10
 
@@ -4048,6 +4054,7 @@ import I64 AiwnE2kTaskSave(U8 *ctx);
 import I64 AiwnE2kDecode(U8 *pc,I64 available,I64 *out);
 import U8 *AiwnE2kNativeName(U8 *address,I64 *len);
 import U8 *AiwnE2kSlotName(U8 *address);
+import I64 AiwnE2kTextInfo(U8 *name,U8 *entry,U8 **labels,I64 *len);
 import U0 AiwnE2kTaskRestore(U8 *ctx,U8 *lo,U8 *hi);
 #endif
 import U8 *AiwniosGetClipboard();
@@ -4273,6 +4280,7 @@ extern I64 AiwnE2kTaskSave(U8 *ctx);
 extern I64 AiwnE2kDecode(U8 *pc,I64 available,I64 *out);
 extern U8 *AiwnE2kNativeName(U8 *address,I64 *len);
 extern U8 *AiwnE2kSlotName(U8 *address);
+extern I64 AiwnE2kTextInfo(U8 *name,U8 *entry,U8 **labels,I64 *len);
 extern U0 AiwnE2kTaskRestore(U8 *ctx,U8 *lo,U8 *hi);
 #endif
 extern F64 Ln(F64);

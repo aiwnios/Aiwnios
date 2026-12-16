@@ -46,7 +46,7 @@ class CE2kPacket {
 class CE2kRef {
   CE2kRef *next;
   U8 *addr,*name;
-  Bool slot;
+  Bool slot,local;
 };
 
 class CE2kListing {
@@ -164,12 +164,40 @@ Bool E2kLabel(CE2kListing *ls,U8 *addr)
         ls->marks[off>>3]==(E2KM_PACKET|E2KM_LABEL);
 }
 
+// Local names are per function. Even a well-formed record cannot turn
+// an aligned literal inside a wide instruction into a branch target.
+U0 E2kSourceLabels(CE2kListing *ls,U8 *labels,I64 len)
+{
+  U8 *name,*addr;
+  CE2kRef *r;
+  I64 i=0,off;
+  while (labels && i+6<=len) {
+    off=labels[i](U32);
+    i+=4;
+    name=labels+i;
+    while (i<len && labels[i])
+      i++;
+    if (i>=len || !*name)
+      return;
+    i++;
+    if (!(off&7) && off<ls->end-ls->start && (ls->marks[off>>3]&E2KM_PACKET)) {
+      addr=ls->start+off;
+      ls->marks[off>>3]|=E2KM_LABEL;
+      r=E2kRefFind(ls,addr,TRUE);
+      r->local=TRUE;
+      r->name=name;
+    }
+  }
+}
+
 U0 E2kAddress(CE2kListing *ls,U8 *addr)
 {
   CE2kRef *r;
   if (E2kLabel(ls,addr)) {
     DocPrint(ls->doc,".L%04X",addr-ls->base);
-    if (ls->name)
+    if ((r=E2kRefFind(ls,addr)) && r->local)
+      DocPrint(ls->doc," <%s::%s>",ls->name,r->name);
+    else if (ls->name)
       DocPrint(ls->doc," <%s+0x%X>",ls->name,addr-ls->base);
   } else {
     DocPrint(ls->doc,"0x%X",addr);
@@ -304,8 +332,12 @@ U0 E2kPrintPacket(CE2kListing *ls,CE2kPacket *p,U8 *pc,I64 n)
 {
   CDoc *doc=ls->doc;
   I64 ch,f=p->flags;
-  if (E2kLabel(ls,pc))
+  CE2kRef *r;
+  if (E2kLabel(ls,pc)) {
+    if ((r=E2kRefFind(ls,pc)) && r->local)
+      DocPrint(doc,"%s:\n",r->name);
     DocPrint(doc,".L%04X:\n",pc-ls->base);
+  }
   DocPrint(doc,"  +0x%04X 0x%X { ; %d bytes HS=%08X ALS=%02X",
            pc-ls->base,pc,n,p->hs,p->channels);
   if (p->hs&0x400)
@@ -378,7 +410,8 @@ U0 E2kPrintPacket(CE2kListing *ls,CE2kPacket *p,U8 *pc,I64 n)
   DocPrint(doc,"  }\n");
 }
 
-U0 E2kDumpBundles(CDoc *doc,U8 *start,U8 *end,U8 *name=NULL,U8 *base=NULL)
+U0 E2kDumpBundles(CDoc *doc,U8 *start,U8 *end,U8 *name=NULL,U8 *base=NULL,
+                   U8 *labels=NULL,I64 label_bytes=0)
 {
   CE2kPacket p;
   CE2kListing ls;
@@ -420,6 +453,8 @@ U0 E2kDumpBundles(CDoc *doc,U8 *start,U8 *end,U8 *name=NULL,U8 *base=NULL)
       }
   }
   limit=pc;
+  if (name && label_bytes)
+    E2kSourceLabels(&ls,labels,label_bytes);
   E2kResolve(&ls);
   if (name)
     DocPrint(doc,"%s:\n",name);
@@ -462,8 +497,8 @@ U0 E2kUf(U8 *name)
 {
   CHashSrcSym *sym=HashFind(name,Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM);
   CDbgInfo *dbg;
-  U8 *ptr=NULL,*native=NULL;
-  I64 n=0;
+  U8 *ptr=NULL,*native=NULL,*labels=NULL;
+  I64 n=0,label_bytes=0,image_text;
   if (sym && !(sym->type&HTF_UNRESOLVED)) {
     if (sym->type&HTT_FUN) {
       if (!Bt(&sym(CHashFun *)->flags,Ff_INTERNAL)) {
@@ -473,8 +508,15 @@ U0 E2kUf(U8 *name)
     } else
       ptr=sym(CHashExport *)->val;
     if (ptr && (dbg=sym->dbg_info) && dbg->body[0]==ptr &&
-        dbg->max_line>=dbg->min_line)
+        dbg->max_line>=dbg->min_line) {
       n=dbg->body[dbg->max_line+1-dbg->min_line]-ptr;
+      labels=dbg->e2k_labels;
+      label_bytes=dbg->e2k_label_bytes;
+    }
+    // HCRT exports are loaded on the C side, even without HCRT2.DBG.Z.
+    if (ptr && !labels &&
+        (image_text=AiwnE2kTextInfo(name,ptr,&labels,&label_bytes)))
+      n=image_text;
     if (ptr && n<=0)
       native=AiwnE2kNativeName(ptr,&n);
   }
@@ -483,7 +525,7 @@ U0 E2kUf(U8 *name)
   if (ptr && n>0 && ptr+n>ptr) {
     if (IsCmdLineMode)
       DocMax;
-    E2kDumpBundles(DocPut,ptr,ptr+n,name,ptr);
+    E2kDumpBundles(DocPut,ptr,ptr+n,name,ptr,labels,label_bytes);
     DocPrint(DocPut,"Code Size:%04X\n",n);
   } else if (!native)
     DocPrint(DocPut,"; e2k: no text extent for '%s'\n",name);

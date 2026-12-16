@@ -92,7 +92,17 @@ U0 AOTGlblsResolve(CCmpCtrl *cc,CAOT *tmpaot)
 	  }
 	}
 	if (tmpex->type & HTF_EXPORT) {
-	  tmpie=CAlloc(sizeof(CAOTImportExport));
+#ifdef TARGET_E2K
+          // The compile-time symbol table dies before Cmp serializes the
+          // patch stream. Own this small payload with the export record.
+          dbg=tmpex->dbg_info;
+          if (tmpex->type&HTT_FUN && dbg && dbg->e2k_label_bytes) {
+            tmpie=CAlloc(sizeof(CAOTImportExport)+4+dbg->e2k_label_bytes);
+            (tmpie+1)(U32 *)[0]=dbg->e2k_label_bytes;
+            MemCpy((tmpie+1)(U8 *)+4,dbg->e2k_labels,dbg->e2k_label_bytes);
+          } else
+#endif
+	    tmpie=CAlloc(sizeof(CAOTImportExport));
 	  tmpie->type=IET_REL32_EXPORT;
 	  if (tmpex->type & HTT_FUN)
 	    tmpie->rip=tmpf->exe_addr;
@@ -106,11 +116,14 @@ U0 AOTGlblsResolve(CCmpCtrl *cc,CAOT *tmpaot)
 #ifdef TARGET_E2K
           // The code buffer is gone by now. Only subtract its two saved
           // addresses; the distance to the next export also includes data.
-          if (tmpex->type&HTT_FUN && tmpie->type==IET_REL32_EXPORT &&
-              (dbg=tmpex->dbg_info)) {
+          if (tmpex->type&HTT_FUN && tmpie->type==IET_REL32_EXPORT && dbg) {
             tmpie->offset=dbg->body[dbg->max_line+1-dbg->min_line]-dbg->body[0];
-            if (tmpie->offset>0)
-              tmpie->type=IET_E2K_TEXT_EXPORT;
+            if (tmpie->offset>0) {
+              if (dbg->e2k_label_bytes)
+                tmpie->type=IET_E2K_LABELLED_EXPORT;
+              else
+                tmpie->type=IET_E2K_TEXT_EXPORT;
+            }
           }
 #endif
 	  tmpie->str=StrNew(tmpex->str);

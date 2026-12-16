@@ -72,12 +72,53 @@ static const char *Slot(const void *p) {
   return (const char *)(intptr_t)STK_AiwnE2kSlotName(args);
 }
 
+static void CheckTextInfo(void) {
+  // Payload: 6 bytes, label "L" at +8 of a 16-byte body.
+  char record[] = {6, 0, 0, 0, 8, 0, 0, 0, 'L', 0};
+  char *end = record + sizeof(record);
+  assert(E2kLabelBytes(record, end, 16) == 6);
+  for (char *p = record; p < end; ++p)
+    assert(!E2kLabelBytes(record, p, 16));
+  assert(!E2kLabelBytes(record, end, 8));
+  record[4] = 7;
+  assert(!E2kLabelBytes(record, end, 16));
+  record[4] = 8;
+  record[8] = 0;
+  assert(!E2kLabelBytes(record, end, 16));
+  record[8] = 'L';
+  record[9] = 'M';
+  assert(!E2kLabelBytes(record, end, 16));
+  record[9] = 0;
+
+  const char *names = NULL;
+  int64_t bytes = 0;
+  target.guest_text_bytes = 16;
+  target.guest_label_bytes = 6;
+  target.guest_labels = record + 4;
+  int64_t args[] = {(intptr_t)"BeyondImage", (intptr_t)target.val,
+                    (intptr_t)&names, (intptr_t)&bytes};
+  assert(!STK_AiwnE2kTextInfo(args)); // no name
+  args[0] = (intptr_t)"Found";
+  args[1] += 8;
+  assert(!STK_AiwnE2kTextInfo(args)); // same name, different entry
+  args[1] -= 8;
+  target.oval = target.val;
+  assert(!STK_AiwnE2kTextInfo(args)); // native symbol
+  assert(!names && !bytes);
+  target.oval = NULL;
+  assert(STK_AiwnE2kTextInfo(args) == 16);
+  assert(names == record + 4 && bytes == 6);
+  target.guest_labels = NULL;
+  target.guest_label_bytes = target.guest_text_bytes = 0;
+}
+
 int main(void) {
   enum { IMAGE_BYTES = 2048, NAMES = 96 };
   static _Alignas(8) char image[8192], original[8192];
   CTask task = {0};
   Fs = &task;
   target.val = image + 1000;
+  CheckTextInfo();
   char *patch = image + IMAGE_BYTES;
   E2kSlotBuild truncated = {0}, build = {0};
 
@@ -135,5 +176,5 @@ int main(void) {
   E2kSlotsPublish(&replacement);
   free(replacement.slots);
   assert(!strcmp(Slot(image), "ZeroOffset"));
-  puts("PASS: E2K exact boot import slot names, bounds and lifetime");
+  puts("PASS: E2K boot labels, exact import slot names, bounds and lifetime");
 }

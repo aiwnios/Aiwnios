@@ -13,6 +13,7 @@ I64 UfBranchLoop(I64 x) {
   }
   return s;
 }
+#include "uf_labels.HH"
 I64 uf_global=77;
 I64 UfExternal(I64 x) { return __GetTicksHP()+x+uf_global; }
 U8 *UfPooledText() { return "do not decode data"; }
@@ -35,6 +36,12 @@ Uf("tS");
 Uf("__GetTicksHP");
 "BEGIN:Handwritten\n";
 Uf("AIWNIOS_SetJmp");
+"BEGIN:UfNamedGoto\n";
+Uf("UfNamedGoto");
+"BEGIN:UfSumDo\n";
+Uf("UfSumDo");
+"BEGIN:HashFind\n";
+Uf("HashFind");
 "BEGIN:Missing\n";
 Uf("MissingFunctionOfE2k");
 "PASS: JIT e2k Uf\n";

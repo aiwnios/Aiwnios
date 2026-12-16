@@ -193,14 +193,17 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 #ifdef TARGET_E2K
   CBinFile *header=module_base-sizeof(CBinFile);
   U8 *src_end=header(U8 *)+header->file_size;
-  I64 image_bytes=src-module_base,off,nbytes,text_len;
+  I64 image_bytes=src-module_base,off,nbytes,text_len,label_bytes;
+  U8 *labels;
   U64 value;
 #endif
   while (etype=*src++) {
     i=*src(U32 *)++;
 #ifdef TARGET_E2K
     text_len=0;
-    if (etype==IET_E2K_TEXT_EXPORT) {
+    label_bytes=0;
+    labels=NULL;
+    if (etype==IET_E2K_TEXT_EXPORT || etype==IET_E2K_LABELLED_EXPORT) {
       if (src_end-src<6 || !src[4])
         throw('BinModul');
       text_len=*src(U32 *)++;
@@ -209,6 +212,28 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
       for (j=0;src+j<src_end && src[j];j++);
       if (src+j==src_end)
         throw('BinModul');
+      if (etype==IET_E2K_LABELLED_EXPORT) {
+        labels=src+j+1;
+        if (src_end-labels<4)
+          throw('BinModul');
+        label_bytes=*labels(U32 *)++;
+        if (!label_bytes || label_bytes>src_end-labels)
+          throw('BinModul');
+        j=0;
+        while (j<label_bytes) {
+          if (label_bytes-j<6 || !labels[j+4])
+            throw('BinModul');
+          off=labels[j](U32);
+          if ((off&7) || off>=text_len)
+            throw('BinModul');
+          j+=4;
+          while (j<label_bytes && labels[j])
+            j++;
+          if (j>=label_bytes)
+            throw('BinModul');
+          j++;
+        }
+      }
       etype=IET_REL32_EXPORT;
     }
     if (etype==IET_E2K_LITERAL64 || etype==IET_E2K_MODULE64) {
@@ -253,6 +278,10 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
           tmpex->dbg_info=CAlloc(sizeof(CDbgInfo)+sizeof(U8 *));
           tmpex->dbg_info->body[0]=module_base+i;
           tmpex->dbg_info->body[1]=module_base+i+text_len;
+          tmpex->dbg_info->e2k_labels=labels;
+          tmpex->dbg_info->e2k_label_bytes=label_bytes;
+          if (label_bytes)
+            src=labels+label_bytes;
         }
 #endif
 	HashAdd(tmpex,Fs->hash_table);
@@ -425,7 +454,8 @@ I64 E2kNextPatch(U8 **cursor,U8 *end,I64 *site,U8 **name)
     return -1;
   count=*src(U32 *)++;
   *site=count;
-  if (kind==IET_E2K_TEXT_EXPORT || kind==IET_E2K_LITERAL64 ||
+  if (kind==IET_E2K_TEXT_EXPORT || kind==IET_E2K_LABELLED_EXPORT ||
+      kind==IET_E2K_LITERAL64 ||
       kind==IET_E2K_MODULE64 || (kind>=IET_REL_I0 && kind<=IET_REL_RISCV)) {
     if (end-src<4)
       return -1;
@@ -438,6 +468,14 @@ I64 E2kNextPatch(U8 **cursor,U8 *end,I64 *site,U8 **name)
     return -1;
   src++;
   switch (kind) {
+    case IET_E2K_LABELLED_EXPORT:
+      if (end-src<4)
+        return -1;
+      n=*src(U32 *)++;
+      if (!n || n>end-src)
+        return -1;
+      src+=n;
+      break;
     case IET_ABS_ADDR:
       if (count>(end-src)/4)
         return -1;

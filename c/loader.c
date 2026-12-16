@@ -168,6 +168,42 @@ int64_t STK_AiwnE2kSlotName(int64_t *words) {
   return 0;
 }
 
+// Exact-name AND exact-address check: a task may have shadowed a boot
+// symbol. In particular, never attach the old body's labels to its replacement.
+int64_t STK_AiwnE2kTextInfo(int64_t *words) {
+  char *name = (void *)(uintptr_t)words[0], *pc = (void *)(uintptr_t)words[1];
+  const char **labels = (void *)(uintptr_t)words[2];
+  int64_t *bytes = (void *)(uintptr_t)words[3];
+  if (!name || !pc || !labels || !bytes || !Fs) return 0;
+  CHashExport *e = (CHashExport *)HashFind(name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
+  if (!e || e->val != pc || e->oval || !e->guest_text_bytes) return 0;
+  *labels = e->guest_labels;
+  *bytes = e->guest_label_bytes;
+  return e->guest_text_bytes;
+}
+
+// A labelled export adds [U32 byte_count, {U32 code_offset, namez}...].
+// Check the entire chunk before retaining a pointer or following the next
+// patch. Packet membership is checked separately by the disassembler.
+static uint32_t E2kLabelBytes(const char *p, const char *end, uint32_t code) {
+  if (end - p < 4) return 0;
+  uint32_t size;
+  memcpy(&size, p, sizeof size);
+  p += 4;
+  if (!size || size > (size_t)(end - p)) return 0;
+  end = p + size;
+  while (p < end) {
+    if (end - p < 6 || !p[4]) return 0;
+    uint32_t offset;
+    memcpy(&offset, p, sizeof offset);
+    if ((offset & 7) || offset >= code) return 0;
+    p = memchr(p + 4, 0, (size_t)(end - p - 4));
+    if (!p) return 0;
+    ++p;
+  }
+  return size;
+}
+
 static void PatchE2kLiteral(char *site, uint64_t value, int publish_now) {
   // LTS syllables run backwards within the packet; the bytes in each
   // syllable remain little endian. Sites need only 4-byte alignment.
@@ -507,6 +543,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
     src += 4;
     switch (etype) {
 #if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_LABELLED_EXPORT:
     case AIWN_IET_E2K_TEXT_EXPORT: {
       if (buf_end - src < 6 || !src[4])
         throw(READ_NUM("BINM", int32_t));
@@ -515,10 +552,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
           i + (int64_t)bytes > image_bytes ||
           !memchr(src + 4, 0, (size_t)(buf_end - src - 4)))
         throw(READ_NUM("BINM", int32_t));
-      // The C loader installs plain exports. The HC loader retains the
-      // exact text extent for Uf without touching any inline data.
       src += 4;
-      etype = IET_REL32_EXPORT;
       break;
     }
     case AIWN_IET_E2K_MODULE64:
@@ -551,6 +585,10 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
       return false;
     src = nul + 1;
     switch (etype) {
+#if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_LABELLED_EXPORT:
+    case AIWN_IET_E2K_TEXT_EXPORT:
+#endif
     case IET_REL32_EXPORT:
     case IET_IMM32_EXPORT:
     case IET_REL64_EXPORT:
@@ -565,6 +603,17 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
               },
           .val = (char *)(intptr_t)i,
       };
+#if AIWN_ARCH_E2K
+      if (etype == AIWN_IET_E2K_TEXT_EXPORT || etype == AIWN_IET_E2K_LABELLED_EXPORT)
+        tmpex->guest_text_bytes = READ_NUM(st_ptr - 4, uint32_t);
+      if (etype == AIWN_IET_E2K_LABELLED_EXPORT) {
+        uint32_t n = E2kLabelBytes(src, buf_end, tmpex->guest_text_bytes);
+        if (!n) throw(READ_NUM("BINM", int32_t));
+        tmpex->guest_labels = src + 4;
+        tmpex->guest_label_bytes = n;
+        src += 4 + (size_t)n;
+      }
+#endif
       HashAdd(tmpex, Fs->hash_table);
       SysSymImportsResolve2(st_ptr, ld_flags);
       break;
@@ -681,6 +730,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     src += 4;
     switch (etype) {
 #if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_LABELLED_EXPORT:
     case AIWN_IET_E2K_TEXT_EXPORT:
     case AIWN_IET_E2K_MODULE64:
     case AIWN_IET_E2K_LITERAL64:
@@ -697,6 +747,14 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
       return;
     src = nul + 1;
     switch (etype) {
+#if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_LABELLED_EXPORT: {
+      uint32_t n = E2kLabelBytes(src, buf_end, READ_NUM(st_ptr - 4, uint32_t));
+      if (!n) throw(READ_NUM("BINM", int32_t));
+      src += 4 + (size_t)n;
+      break;
+    }
+#endif
     case IET_MAIN:
 #if AIWN_ARCH_E2K
       if (i < 0 || i >= image_bytes || (i & 7) ||

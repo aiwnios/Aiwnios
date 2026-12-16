@@ -8,10 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HEADER = 32, LITERAL64 = 34, MODULE64 = 35, TEXT_EXPORT = 36 };
+enum { HEADER = 32, LITERAL64 = 34, MODULE64 = 35, TEXT_EXPORT = 36,
+       LABELLED_EXPORT = 37 };
 enum { PACKET = 1, TARGET = 2 };
 static const char *context = "module";
-static size_t offset, functions, packets, slots, targets;
+static size_t offset, functions, packets, slots, targets, labelled, labels;
 #define CHECK(test) do { if (!(test)) { \
   fprintf(stderr, "e2k AOT %s+0x%zx: %s\n", context, offset, #test); \
   exit(1); } } while (0)
@@ -24,7 +25,61 @@ static uint64_t number(const uint8_t *p, unsigned bytes) {
   return n;
 }
 
-static void text(const uint8_t *base, size_t entry, size_t length) {
+/* A source label can be reached by fallthrough or an indirect jump. It
+ * need not be a direct branch target, but it must name the first syllable
+ * of a packet in this function. Do not rely on label order, and do not let
+ * a missing name terminator consume the beginning of the next patch. */
+static size_t label_chunk(const uint8_t *p, size_t avail, size_t entry,
+                          size_t length, const uint8_t *marks, size_t *names) {
+  if (avail < 4) return 0;
+  size_t bytes = (size_t)number(p, 4), count = 0;
+  if (!bytes || bytes > avail - 4) return 0;
+  p += 4;
+  const uint8_t *end = p + bytes;
+  while (p < end) {
+    if (end - p < 6 || !p[4]) return 0;
+    size_t pc = (size_t)number(p, 4);
+    if (pc >= length || (pc & 7) || !(marks[pc / 8] & PACKET) ||
+        air_e2k_target_padding(entry + pc)) return 0;
+    const uint8_t *nul = memchr(p + 4, 0, (size_t)(end - p - 4));
+    if (!nul) return 0;
+    p = nul + 1;
+    ++count;
+  }
+  *names = count;
+  return bytes + 4;
+}
+
+static void check_label_format(void) {
+  /* Byte 8 is not a packet start. The final zero belongs to another
+   * patch, so it must not rescue a truncated final name. */
+  const uint8_t marks[] = {PACKET, 0, PACKET | TARGET, PACKET};
+  uint8_t chunk[] = {13,0,0,0, 16,0,0,0,'X',0, 0,0,0,0,'Y','Z',0, 0};
+  size_t n = 0;
+  context = "label format";
+  CHECK(label_chunk(chunk, sizeof chunk, 0, 32, marks, &n) == sizeof chunk - 1 && n == 2);
+  CHECK(!label_chunk(chunk, sizeof chunk, 0xdb0, 32, marks, &n));
+  for (size_t i = 0; i < sizeof chunk - 1; ++i)
+    CHECK(!label_chunk(chunk, i, 0, 32, marks, &n));
+  const uint8_t bad[] = {1, 8, 32, 255};
+  for (size_t i = 0; i < sizeof bad; ++i) {
+    chunk[4] = bad[i];
+    CHECK(!label_chunk(chunk, sizeof chunk, 0, 32, marks, &n));
+  }
+  chunk[4] = 16;
+  chunk[16] = 'Z';
+  CHECK(!label_chunk(chunk, sizeof chunk, 0, 32, marks, &n));
+  chunk[16] = 0;
+  chunk[8] = 0;
+  CHECK(!label_chunk(chunk, sizeof chunk, 0, 32, marks, &n));
+  chunk[8] = 'X';
+  chunk[0] = 0;
+  CHECK(!label_chunk(chunk, sizeof chunk, 0, 32, marks, &n));
+  context = "module";
+}
+
+static size_t text(const uint8_t *base, size_t entry, size_t length,
+                   const uint8_t *chunk, size_t avail) {
   CHECK(length >= 8 && !(length & 7) && !(entry & 7));
   CHECK(!air_e2k_target_padding(entry));
   uint8_t *marks = calloc(length / 8, 1);
@@ -63,8 +118,17 @@ static void text(const uint8_t *base, size_t entry, size_t length) {
    * not just an aligned address that could point into an LTS word. */
   for (offset = 0; offset < length; offset += 8)
     CHECK(marks[offset / 8] != TARGET);
+  size_t consumed = 0;
+  if (chunk) {
+    size_t names = 0;
+    consumed = label_chunk(chunk, avail, entry, length, marks, &names);
+    CHECK(consumed && names);
+    labels += names;
+    ++labelled;
+  }
   free(marks);
   ++functions;
+  return consumed;
 }
 
 static void scan(const uint8_t *b, size_t size) {
@@ -84,7 +148,7 @@ static void scan(const uint8_t *b, size_t size) {
     uint64_t site = number(b + i, 4), extra = 0;
     i += 4;
     if ((type >= 2 && type <= 12) || type == LITERAL64 ||
-        type == MODULE64 || type == TEXT_EXPORT) {
+        type == MODULE64 || type == TEXT_EXPORT || type == LABELLED_EXPORT) {
       CHECK(size - i >= 4);
       extra = number(b + i, 4);
       i += 4;
@@ -93,11 +157,12 @@ static void scan(const uint8_t *b, size_t size) {
     const uint8_t *nul = memchr(b + i, 0, size - i);
     CHECK(nul);
     i = (size_t)(nul - b) + 1;
-    if (type == TEXT_EXPORT) {
+    if (type == TEXT_EXPORT || type == LABELLED_EXPORT) {
       CHECK(*name && site <= end && extra <= end - site);
       context = name;
       offset = 0;
-      text(b + HEADER, (size_t)site, (size_t)extra);
+      i += text(b + HEADER, (size_t)site, (size_t)extra,
+                type == LABELLED_EXPORT ? b + i : NULL, size - i);
       saw_uf |= !strcmp(name, "Uf");
       saw_formatter |= !strcmp(name, "E2kDumpBundles");
       continue;
@@ -127,6 +192,7 @@ static void scan(const uint8_t *b, size_t size) {
 }
 
 int main(int argc, char **argv) {
+  check_label_format();
   CHECK(argc == 2);
   FILE *fp = fopen(argv[1], "rb");
   CHECK(fp && !fseek(fp, 0, SEEK_END));
@@ -138,6 +204,7 @@ int main(int argc, char **argv) {
   scan(b, size);
   free(b);
   printf("PASS: HCRT e2k text: %zu named functions, %zu packets, "
-         "%zu occupied slots, %zu local targets\n", functions, packets, slots, targets);
+         "%zu occupied slots, %zu local targets, %zu source labels in %zu functions\n",
+         functions, packets, slots, targets, labels, labelled);
   return 0;
 }

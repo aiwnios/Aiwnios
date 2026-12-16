@@ -423,6 +423,36 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
   CirOrderRebuild(cc,head);
 }
 
+#ifdef TARGET_E2K
+// Copy only labels that survived optimization, before the compiler frees
+// its misc queue. Keep the payload in the debug allocation, never in text.
+U0 E2kSaveLabels(CCmpCtrl *cc,CDbgInfo **info,U8 *start,U8 *end,I64 bytes)
+{
+  CCodeMisc *m;
+  CDbgInfo *dbg=*info,*larger;
+  I64 old_size,n;
+  U8 *p;
+  if (bytes>I32_MAX)
+    LexExcept(cc,"E2K label table too large");
+  old_size=sizeof(CDbgInfo)+8*(dbg->max_line-dbg->min_line+1);
+  larger=MAlloc(old_size+bytes);
+  MemCpy(larger,dbg,old_size);
+  Free(dbg);
+  *info=larger;
+  p=larger(U8 *)+old_size;
+  larger->e2k_labels=p;
+  larger->e2k_label_bytes=bytes;
+  for (m=cc->coc.coc_next_misc;m!=&cc->coc.coc_next_misc;m=m->next)
+    if (m->type==CMT_GOTO_LABEL && m->str && *m->str &&
+        m->addr>=start && m->addr<end) {
+      *p(U32 *)++=m->addr-start;
+      n=StrLen(m->str)+1;
+      MemCpy(p,m->str,n);
+      p+=n;
+    }
+}
+#endif
+
 U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_code=FALSE) {
   CIRNode *head=cc->coc.coc_ir_head,*cur,*newn;
   CIRArray *arr=cc->ir;
@@ -873,6 +903,7 @@ next_raw:;
   // The backend writes one exclusive text-end pointer, even for a
   // function with no line records. idx still includes any data pool.
   U8 *e2k_text_end=NULL;
+  I64 e2k_label_bytes=0;
   aiwnios_dbg_info=&e2k_text_end;
 #else
   if(reported_min_ln!=I16_MAX) {
@@ -1108,6 +1139,13 @@ next_raw:;
           HashAdd(h,Fs->hash_table);
         }
       }
+#ifdef TARGET_E2K
+    } else if (misc->type==CMT_GOTO_LABEL && info && misc->str && *misc->str &&
+               misc->addr>=machine_code && misc->addr<e2k_text_end) {
+      // Count during relocation processing. Avoid an extra walk of every
+      // function when this compile has no source labels to preserve.
+      e2k_label_bytes+=5+StrLen(misc->str);
+#endif
     } else if(misc->addr!=INVALID_PTR&&misc->type==CMT_LABEL&&misc->str&&!StrNCmp("0x",misc->str,2)) {
 #ifndef TARGET_WASM
       tmpabs=CAlloc(sizeof(CAOTAbsAddr));
@@ -1134,8 +1172,10 @@ next_raw:;
     }
   }
   
-  //
-#ifndef TARGET_E2K
+#ifdef TARGET_E2K
+  if (e2k_label_bytes)
+    E2kSaveLabels(cc,info,machine_code,e2k_text_end,e2k_label_bytes);
+#else
   // For CAiwniosAOTBlob,Fill in the relocations
   //
   for(oi=0;oi<aiwn_asm_blobs_n;oi++) {

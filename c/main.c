@@ -1463,6 +1463,7 @@ static int64_t STK_E2kDecode(int64_t *stk) {
 }
 
 extern int64_t STK_AiwnE2kSlotName(int64_t *stk);
+extern int64_t STK_AiwnE2kTextInfo(int64_t *stk);
 
 static void STK_E2kBoundsFail(int64_t *stk) {
   AiwnBoundsFail((void *)(uintptr_t)stk[0], stk[1]);
@@ -1828,6 +1829,7 @@ static void BootAiwnios(char *bootstrap_text) {
 #endif
 #if AIWN_ARCH_E2K
     PrsAddSymbol("AiwnE2kSlotName", STK_AiwnE2kSlotName, 1);
+    PrsAddSymbol("AiwnE2kTextInfo", STK_AiwnE2kTextInfo, 4);
 #endif
     PrsAddSymbol("MemCmp", STK_memcmp, 3);
     PrsAddSymbol("Bt", STK_Bt, 2);

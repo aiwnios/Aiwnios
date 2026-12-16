@@ -107,6 +107,9 @@ typedef struct CHashExport {
 #if defined(__e2k__) || defined(__e2k)
   // C-only: emitted thunk bytes, never the size class of its allocation.
   uint32_t ffi_text_bytes;
+  // Guest exports borrow validated label records from the loaded image.
+  uint32_t guest_text_bytes, guest_label_bytes;
+  const char *guest_labels;
 #endif
 } CHashExport;
 

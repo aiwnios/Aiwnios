@@ -39,6 +39,7 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   AirMachineCode code = {0};
   AirRelocs relocs = {0};
   AirE2kStats stats = {0};
+  AirE2kBlockMap blocks = {0};
   const int report_stats = air_e2k_stats_enabled();
   AirLower *al = air_get_ctx();
   void *allocation = NULL;
@@ -65,6 +66,18 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
   al->f.use_cfg_analysis = info->is_aot;
   al->f.e2k_stats = report_stats ? &stats : NULL;
+  al->f.e2k_blocks = NULL;
+  // Anonymous compiler labels need no side table. Request original block
+  // offsets only when the HolyC source declared a label that can be shown.
+  for (int i = 0; dbg && i < al->nlabels; ++i) {
+    CCodeMisc *m = al->labels[i].m;
+    if (m->type != CMT_GOTO_LABEL || !m->str || !*m->str) continue;
+    blocks.capacity = al->f.nb;
+    blocks.offsets = malloc(sizeof(*blocks.offsets) * blocks.capacity);
+    if (!blocks.offsets) { why = "e2k debug label allocation failed"; goto fail; }
+    al->f.e2k_blocks = &blocks;
+    break;
+  }
   if (!air_compile_detailed(AIR_TARGET_E2K, &al->f, &code, &relocs, &detail)) {
     why = detail.message ? detail.message : "e2k emission failed";
     goto fail;
@@ -179,6 +192,18 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   if (size) *size = (int64_t)end;
   if (report_stats) air_e2k_report_stats(cc, info->is_aot, &stats);
   al->f.e2k_stats = NULL;
+  al->f.e2k_blocks = NULL;
+  if (blocks.offsets) {
+    for (int i = 0; i < al->nlabels; ++i) {
+      CCodeMisc *m = al->labels[i].m;
+      unsigned k = al->labels[i].block;
+      // Do not resurrect dead blocks or use the nearest surviving label.
+      if (m->type == CMT_GOTO_LABEL && m->str && *m->str && k < blocks.capacity &&
+          blocks.offsets[k] < code.size && !(blocks.offsets[k] & 7))
+        CL_FinalizeJmpTab(m, entry + blocks.offsets[k]);
+    }
+    free(blocks.offsets);
+  }
   /* Keep the returned allocation size inclusive of data for the loader.
    * The e2k HolyC handoff uses its first debug word for the exclusive
    * end of text. Arbitrary static data can look like valid packets. */
@@ -190,7 +215,11 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   return entry;
 
 fail:
-  if (al) al->f.e2k_stats = NULL;
+  if (al) {
+    al->f.e2k_stats = NULL;
+    al->f.e2k_blocks = NULL;
+  }
+  free(blocks.offsets);
   if (allocation) A_FREE(allocation);
   air_machine_code_dispose(&code);
   air_relocs_dispose(&relocs);

@@ -76,7 +76,48 @@ def listing(text, name=None, oracle=None):
     return pos
 
 
-def check_jit(out):
+def source_names(out, hcrt, module=None):
+    """Only materialized source labels belong on actual public packet entries."""
+    for name, live in (("UfNamedGoto", {"Again", "Advance", "OddValue", "TooSmall"}),
+                       ("UfSumDo", {"RepeatSum", "Done"}), ("HashFind", {"pass"})):
+        text = part(out, name)
+        offsets = {}
+        image = hcrt if name == "HashFind" else module
+        code = None
+        if image is not None:
+            patch = struct.unpack_from("<Q", image, 16)[0]
+            key = name.encode() + b"\0"
+            header = image.index(key, patch)
+            kind, start, size = struct.unpack_from("<BII", image, header - 9)
+            check(kind == 37 and start + size <= patch - 32,
+                  f"invalid labelled export for {name}")
+            code = image[32 + start:32 + start + size]
+            cur = header + len(key)
+            limit = cur + 4 + struct.unpack_from("<I", image, cur)[0]
+            check(cur + 4 < limit <= len(image), f"invalid label table for {name}")
+            cur += 4
+            while cur < limit:
+                offset = struct.unpack_from("<I", image, cur)[0]
+                end = image.index(b"\0", cur + 4, limit)
+                label = image[cur + 4:end].decode()
+                check(label and label not in offsets and offset < size and not offset % 8,
+                      f"invalid {name} label {label!r}")
+                offsets[label] = offset
+                cur = end + 1
+            check(offsets.keys() == live, f"wrong source labels in {name}: {offsets}")
+        listing(text, name, code)
+        matches = re.findall(r"^(\w+):\n\.L([0-9A-F]+):\n", text, re.M)
+        shown = {label: int(off, 16) for label, off in matches if label != name}
+        check(shown.keys() == live and (not offsets or offsets == shown) and
+              "Gone" not in text and "DeadAfterReturn" not in text,
+              f"wrong surviving labels for {name}: {shown}, packed={offsets}", text)
+        for label, offset in shown.items():
+            require(text, f".L{offset:04X} <{name}::{label}>")
+        for off, label in re.findall(r"\.L([0-9A-F]+) <" + name + r"::(\w+)>", text):
+            check(shown.get(label) == int(off, 16), f"misdirected {name}::{label}", text)
+
+
+def check_jit(out, hcrt):
     require(out, "UF_PROBE=30", "PASS: JIT e2k Uf")
     names = ("UfProbe", "UfBranchLoop", "UfExternal", "UfPooledText",
              "SqrI64", "tS", "__GetTicksHP")
@@ -94,10 +135,11 @@ def check_jit(out):
     require(part(out, "Missing"), "no text extent for 'MissingFunctionOfE2k'")
     check(" bytes HS=" not in part(out, "Handwritten") + part(out, "Missing"),
           "guest bytes guessed from an unknown extent", out)
-    print("PASS: named JIT blocks, HCRT imports, globals and native thunks", flush=True)
+    source_names(out, hcrt)
+    print("PASS: JIT source labels, HCRT imports, globals and native thunks", flush=True)
 
 
-def check_aot(out, image):
+def check_aot(out, image, hcrt):
     require(out, "UF_AOT_PROBE=30", "PASS: AOT e2k Uf")
     patch = struct.unpack_from("<Q", image, 16)[0]
     for name in ("UfAotProbe", "UfAotImport", "UfAotPool"):
@@ -110,7 +152,8 @@ def check_aot(out, image):
         listing(text, name, image[32 + start:32 + start + size])
     require(part(out, "UfAotProbe"), "<UfAotCallee@slot>", "<UfAotProbe+0x")
     require(part(out, "UfAotImport"), "<__GetTicksHP@slot>")
-    print("PASS: fresh AOT image, bounded text and named indirect slots", flush=True)
+    source_names(out, hcrt, image)
+    print("PASS: fresh AOT labels, named slots, HCRT with no debug file", flush=True)
 
 
 def check_oracle(out, data):
@@ -175,11 +218,15 @@ def main():
             return result.stdout
 
         require(run("native_names.HC"), "E2K_NATIVE_NAMES_PASS")
-        check_jit(run("uf.HC"))
+        boot = hcrt.read_bytes()
+        shutil.copyfile(HERE / "uf_labels.HH", where / "uf_labels.HH")
+        check_jit(run("uf.HC"), boot)
         shutil.copyfile(HERE / "uf_module.HC", where / "Module.HC")
         require(run("Build.HC", 'if (Cmp("Module.HC",NULL,"Module.BIN")) '
                     'ExitAiwnios(83);\nExitAiwnios(0);\n'), "Errs:0")
-        check_aot(run("uf_load.HC"), (where / "Module.BIN").read_bytes())
+        # A labelled boot export must not depend on a separate line map.
+        (where / "HCRT2.DBG.Z").unlink()
+        check_aot(run("uf_load.HC"), (where / "Module.BIN").read_bytes(), boot)
         words = [int(w, 16) for line in (HERE / "uf_packets.hex").read_text().splitlines()
                  for w in line.partition("#")[0].split()]
         data = struct.pack(f"<{len(words)}I", *words)

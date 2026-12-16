@@ -494,7 +494,16 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
       ptr+=fl+1;
     }
 #else
+#ifdef TARGET_E2K
+    // Keep the normal patch budget independent of optional debug records.
+    I64 patch_size=0x800000;
+    for (tmpie=tmpaot->next_ie;tmpie!=&tmpaot->next_ie;tmpie=tmpie->next)
+      if (tmpie->type==IET_E2K_LABELLED_EXPORT)
+        patch_size+=4+(tmpie+1)(U32 *)[0];
+    patch_table=MAlloc(patch_size);
+#else
     patch_table=MAlloc(0x800000);
+#endif
     ptr=patch_table;
 #endif
     cnt=0;
@@ -571,14 +580,14 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
       //it without its offset word.
       if (!tmpie->type ||
 #ifdef TARGET_E2K
-          tmpie->type==IET_E2K_TEXT_EXPORT ||
+          tmpie->type==IET_E2K_TEXT_EXPORT || tmpie->type==IET_E2K_LABELLED_EXPORT ||
 #endif
 	(IET_REL32_EXPORT<=tmpie->type && tmpie->type<=IET_IMM64_EXPORT)) {
 	QueRem(tmpie);
 	*ptr++=tmpie->type;
 	*ptr(U32 *)++=tmpie->rip;
 #ifdef TARGET_E2K
-        if (tmpie->type==IET_E2K_TEXT_EXPORT) {
+        if (tmpie->type==IET_E2K_TEXT_EXPORT || tmpie->type==IET_E2K_LABELLED_EXPORT) {
           if (tmpie->rip<0 || tmpie->rip>I32_MAX || (tmpie->rip&7) ||
               tmpie->offset<8 || (tmpie->offset&7) ||
               tmpie->offset>aot_U8s-tmpie->rip)
@@ -593,6 +602,13 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 	  ptr+=i+1;
 	} else
 	  *ptr++=0;
+#ifdef TARGET_E2K
+        if (tmpie->type==IET_E2K_LABELLED_EXPORT) {
+          i=4+(tmpie+1)(U32 *)[0];
+          MemCpy(ptr,tmpie+1,i);
+          ptr+=i;
+        }
+#endif
 	Free(tmpie->src_link);
 	Free(tmpie);
       }

@@ -6,7 +6,7 @@
 // uint64_t slot. Keep these record types in sync with Src/KernelA.HH.
 enum {
   AIWN_IET_E2K_LITERAL64 = 34, AIWN_IET_E2K_MODULE64 = 35,
-  AIWN_IET_E2K_TEXT_EXPORT = 36
+  AIWN_IET_E2K_TEXT_EXPORT = 36, AIWN_IET_E2K_LABELLED_EXPORT = 37
 };
 
 // Cached env lookups: getenv() is called per compile / per symbol resolve.
@@ -175,6 +175,7 @@ enum {
 typedef struct CCodeMisc {
   CQue base;
 #define CMT_LABEL       1
+#define CMT_GOTO_LABEL  10 // named HolyC label; see Src/KernelA.HH
 #define CMT_JMP_TAB     2
 #define CMT_STRING      3
 #define CMT_FLOAT_CONST 4
