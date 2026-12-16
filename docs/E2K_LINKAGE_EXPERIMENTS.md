@@ -230,8 +230,33 @@ and fresh absolute installation prefixes. For a dummy-only build use
 libX11 1.8.14 and libXext 1.3.7 in that order under `$X`, with target
 libraries in `$X/lib` and host xcb-proto 1.17.0 for code generation.
 
+Configure libX11 itself with `--disable-loadable-xcursor` and
+`--disable-loadable-i18n`. The latter is already off by default. Keep
+**`SDL_X11_SHARED=OFF`** so SDL takes direct references to libX11 and
+libXext. This does not require static glibc. A static SDL archive alone
+does not guarantee direct X11 linkage.
+
+The [SDL-only control](../tests/backend/e2k/test_x11_context.c) isolates
+the two loader paths. Counts below are guest `e2k_longjmp2` entries
+under MCST QEMU user with the matched E8C2 SDK and a host Xvfb, not timings.
+All eight runs presented and exited successfully.
+
+| SDL symbol resolution | Xlib cursor plugin | Keep cursor | Hide cursor |
+|---|---|---:|---:|
+| Dynamic | Enabled but absent | 34 | 43 |
+| Dynamic | Disabled | 34 | 34 |
+| Direct | Enabled but absent | 0 | 9 |
+| Direct | Disabled | 0 | 0 |
+
+[SDL's X11 lookup][sdldyn] tries 17 Xext-only symbols against libX11
+first, [twice each][sdllookup]. The other nine unwinds originate in
+`src/CrGlCur.c` in [libX11][xlib] as it tries three plugin names.
+Check the **runtime** Xlib path and follow the [native trace
+recipe](E2K_BRIDGE.md#a-passing-picture-is-not-a-clean-trace) after
+relinking. Do not count resumed trace lines as fresh syscalls.
+
 ```bash
-video=(-DSDL_X11=ON -DSDL_X11_SHARED=ON -DCMAKE_PREFIX_PATH="$X"
+video=(-DSDL_X11=ON -DSDL_X11_SHARED=OFF -DCMAKE_PREFIX_PATH="$X"
        -DX_INCLUDEDIR="$X/include" -DX11_LIB="$X/lib/libX11.so"
        -DXEXT_LIB="$X/lib/libXext.so" -DCMAKE_EXE_LINKER_FLAGS="-Wl,-rpath-link,$X/lib"
        -DSDL_X11_{XCURSOR,XFIXES,XINPUT,XRANDR,XSCRNSAVER}=OFF)
@@ -285,3 +310,6 @@ not vendor specifications or timings of Aiwnios.
 [sha]: https://dev.mcst.ru/downloads/2026-03-13/cross-sp-public-osl-1.29.16.e2k-v5.8c2.linux-6.1_64.tgz.sha512
 [sdl]: https://github.com/libsdl-org/SDL/releases/tag/release-2.32.10
 [xorg]: https://xorg.freedesktop.org/archive/individual/
+[sdldyn]: https://github.com/libsdl-org/SDL/blob/release-2.32.10/src/video/x11/SDL_x11dyn.c#L64-L98
+[sdllookup]: https://github.com/libsdl-org/SDL/blob/release-2.32.10/src/loadso/dlopen/SDL_sysloadso.c#L57-L76
+[xlib]: https://xorg.freedesktop.org/archive/individual/lib/libX11-1.8.14.tar.xz

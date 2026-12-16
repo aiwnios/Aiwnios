@@ -157,12 +157,21 @@ def check_strace(lines):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("elf")
+    parser.add_argument("elf", nargs="?")
+    parser.add_argument("--trace-only", action="store_true",
+                        help="audit a dependency-only control such as test_x11_context.c")
     parser.add_argument("--prefix", default="", help="e.g. /opt/bin/e2k-linux-")
     parser.add_argument("--strace", help="native e2k strace -f -n -o output")
     parser.add_argument("--plugin", help="stderr from MCST QEMU with context_plugin.c")
     args = parser.parse_args()
-    check_binary(args.elf, args.prefix)
+    if args.trace_only:
+        if args.elf or not (args.strace or args.plugin):
+            parser.error("--trace-only requires a trace and no ELF")
+        print("Dependency trace only: no main ELF checked")
+    elif not args.elf:
+        parser.error("provide a matching unstripped ELF or specify --trace-only")
+    else:
+        check_binary(args.elf, args.prefix)
     for path, check in ((args.plugin, check_plugin), (args.strace, check_strace)):
         if path:
             with open(path, encoding="utf-8", errors="replace") as log:

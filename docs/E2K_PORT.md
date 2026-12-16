@@ -20,7 +20,12 @@ values, and SDL2/Xvfb availability before picking a performance baseline.
 
 On e2k, the build and test scripts default to CMake, `lcc` and `l++`.
 Provide SDL2 built for the target system's LCC/glibc; a newer cross-SDK's
-static SDL may require symbols that the host libc does not provide.
+static SDL may require symbols that the host libc does not provide. For
+X11, build SDL2 with `SDL_X11_SHARED=OFF` and libX11 with
+`--disable-loadable-xcursor --disable-loadable-i18n`. The usual dynamic
+symbol/cursor probes trigger MCST loader context calls, even when the
+HolyC gateway never uses them. The e2k build rejects SDL2's dynamic X11
+configuration. See [the dependency control](E2K_BRIDGE.md) for reproduction.
 
 ```sh
 AIWN_CMAKE_ARGS="-DSDL2_DIR=/path/to/SDL2/lib/cmake/SDL2" \
@@ -29,8 +34,10 @@ AIWN_CMAKE_ARGS="-DSDL2_DIR=/path/to/SDL2/lib/cmake/SDL2" \
 
 With a matching X11 SDL build and an isolated X display, run
 `scripts/test-native.sh --build-dir build-e2k --talons --workloads`.
-For a headless check without X11, omit `--workloads`. A successful dummy
-driver run does not validate X11 presentation or host keyboard input.
+The workload run repeats raster under native `strace -f -n` and rejects
+context and protected-stack syscall IDs. For a headless check without X11,
+omit `--workloads`. A successful dummy driver run does not validate X11
+presentation or host keyboard input.
 
 ## Verified hardware and current gates
 
