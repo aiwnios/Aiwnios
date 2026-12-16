@@ -26,7 +26,13 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 source "$ROOT/scripts/_bazel_common.sh"
 
 BUILD_HOST="$(uname -s)"
+BUILD_ARCH="$(uname -m)"
 case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
+case "$BUILD_ARCH" in
+  e2k*|elbrus*)
+    AIWN_BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-cmake}
+    ;;
+esac
 BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
@@ -53,6 +59,15 @@ while [[ $# -gt 0 ]]; do
 done
 
 BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
+case "$BUILD_ARCH" in
+  e2k*|elbrus*)
+    if [[ "$BUILD_SYSTEM" != cmake ]]; then
+      echo "Native Elbrus uses the CMake AIR build; Bazel is not supported on e2k." >&2
+      exit 1
+    fi
+    export CC=${CC:-lcc} CXX=${CXX:-l++}
+    ;;
+esac
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
 if [[ "$BACKEND" != "AIR" && "$BACKEND" != "CRANELIFT" ]]; then
   echo "Invalid backend: $BACKEND (expected AIR or CRANELIFT)" >&2

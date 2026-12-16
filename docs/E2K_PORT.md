@@ -16,6 +16,22 @@ The same probe can use `CC=cc AIWN_PROBE_ALLOW_NON_E2K=1` for script smoke
 only. Record the native ISA revision, CPU model, LCC version, kernel, cache
 values, and SDL2/Xvfb availability before picking a performance baseline.
 
+## Build and run the native gates
+
+On e2k, the build and test scripts default to CMake, `lcc` and `l++`.
+Provide SDL2 built for the target system's LCC/glibc; a newer cross-SDK's
+static SDL may require symbols that the host libc does not provide.
+
+```sh
+AIWN_CMAKE_ARGS="-DSDL2_DIR=/path/to/SDL2/lib/cmake/SDL2" \
+  scripts/build-native.sh --bootstrap --build-dir build-e2k
+```
+
+With a matching X11 SDL build and an isolated X display, run
+`scripts/test-native.sh --build-dir build-e2k --talons --workloads`.
+For a headless check without X11, omit `--workloads`. A successful dummy
+driver run does not validate X11 presentation or host keyboard input.
+
 ## Verified hardware and current gates
 
 The native MCST development container is on E8C2 model 9, revision 3,
