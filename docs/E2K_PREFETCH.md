@@ -94,6 +94,34 @@ requires an intervening emitted packet, not extra HS.nop cycles.
 See [MCST's speculative-mode guide][spec], the [validated recovery
 encoding][recovery], and the [linkage experiment notes](E2K_LINKAGE_EXPERIMENTS.md).
 
+## Native game hotspots
+
+Measured on E8C2 v5 at 640×480 in software Xvfb, target 60, seed 12345,
+with a two-second warm-up and an eight-second sample. Hardware
+`cycles:u` samples were mapped to exact guest text ranges, including
+HCRT and JIT code. 7,317 of 7,554 Varoom and 39,905 of 41,254 Talons
+samples fell into guest code. The percentages below use all process
+samples as the denominator; sampled instruction pointers can skid and
+do not by themselves identify load latency.
+
+* Varoom: `GrHLine` (43.75%) and `GrVLine` (11.16%) dominate.
+  Both update depth and pixels. Treating either as a read-only stream
+  would be unsound. A traversal hint in `MPUpdateWin` targets a much
+  smaller exclusive share.
+* Talons: `MPDrawIt` accounts for 38.42%. The bounded panel-pointer
+  load and its address/null-check neighborhood account for 3.75% of
+  process samples. Coordinate checks account for 12.66%; the affine
+  loop tail with FP spill traffic accounts for 8.77%. The mutable
+  panel update-tag check is separate from the read-only pointer grid.
+
+The Talons source-only test replaced two signed bounds checks on the
+fixed 1024×1024 grid by a high-bit mask test. Sprite data and the
+runtime binary were unchanged. In a reversed-order pair (A/B, B/A),
+stock yielded 31.999/32.624 and the mask 32.249/32.374 SDL presents/s.
+All four runs rendered a changing scene; terrain draws/s averaged
+18.250 versus 18.266. This did not justify taking the change, and is
+not a measurement of a data-prefetch hint.
+
 [disp]: https://dev.mcst.ru/book/chapter10.html#disp
 [pref]: https://dev.mcst.ru/book/chapter10.html#pref
 [data]: https://dev.mcst.ru/book/chapter6.html#reference-prefetch
