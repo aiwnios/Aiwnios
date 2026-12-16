@@ -156,7 +156,7 @@ def check_aot(out, image, hcrt):
     print("PASS: fresh AOT labels, named slots, HCRT with no debug file", flush=True)
 
 
-def check_oracle(out, data):
+def check_oracle(out, data, packed=False):
     text = part(out, "oracle")
     listing(text, oracle=data)
     require(text, "setwd wsz=50, nfx=0, dbl=1", "setbn rbs=32, rsz=17, rcur=0",
@@ -174,6 +174,9 @@ def check_oracle(out, data):
             "stqp,5 %qpr4, [%dr2 + 0x0], mas=0x20",
             "qppackdl,0 %dr0, %dr1, %qpr2", "qpswitchd,4 %qpr3, %qpr4",
             "pref %ipr7, disp=0x11, ipd=1", "pref %ipr1, disp=0xFFFFFF, ipd=0")
+    if packed:
+        require(text, "qpaddb,0 %qpr16, %qpr18, %qpr20",
+                "qpaddh,3 %qpr17, %qpr19, %qpr21")
     require(part(out, "short"), "malformed or truncated packet (15 bytes left)")
     require(part(out, "unknown"), ".word 0x7FC0C080 ; ALS0", "    nop\n")
     require(part(out, "interior"), "disp %ctpr1, 0x")
@@ -186,6 +189,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--hcrt", type=Path, required=True)
+    parser.add_argument("--packed-oracle", action="store_true",
+                        help="include v5 QP arithmetic from the experimental packed build")
     args = parser.parse_args()
     command = [*shlex.split(os.environ.get("AIWN_TEST_RUNNER", "")),
                str(args.binary.resolve(strict=True)), "-dFc"]
@@ -229,9 +234,13 @@ def main():
         check_aot(run("uf_load.HC"), (where / "Module.BIN").read_bytes(), boot)
         words = [int(w, 16) for line in (HERE / "uf_packets.hex").read_text().splitlines()
                  for w in line.partition("#")[0].split()]
+        if args.packed_oracle:
+            # One independent MCST gas dual-issue packet. Check both clusters
+            # and all three QP operand widths in HolyC's textual decoder.
+            words.extend((0x24900012, 0x48909294, 0x49919395, 0x02C002C0))
         data = struct.pack(f"<{len(words)}I", *words)
         (where / "Oracle.raw").write_bytes(data)
-        check_oracle(run("uf_oracle.HC"), data)
+        check_oracle(run("uf_oracle.HC"), data, args.packed_oracle)
 
 
 if __name__ == "__main__":

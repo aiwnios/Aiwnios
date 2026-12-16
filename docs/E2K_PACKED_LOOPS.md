@@ -35,3 +35,17 @@ LCC -O3 with the experiments compiled out produced byte-identical AIR
 entry and text parser. This does not imply a whole-image match across
 revisions: Uf's printed QP operand formatting is a separate change.
 See the [AIR controls, native results and reproduction](../vendor/air/docs/e2k-packed-loops.md).
+
+GrHLine and GrVLine are not simple modular-add loops. They read and write
+drawing/depth buffers reached through the caller's CDC, conditionally
+update collision counts, and can call the pixel-coverage and random
+routines during iteration. These are genuine dependency and observability
+constraints. A targeted follow-up would need a separately proved
+ordinary raster span with a scalar fallback for these modes, plus held-out
+GUI measurements; turning up a hard unroll factor cannot supply that proof.
+
+For the opt-in v5 build, add --packed-oracle to
+tests/backend/e2k/check_uf.py to check HolyC's textual decoder against a
+read-only dual-issue MCST gas QP arithmetic packet. The oracle checks all
+three %qpr operands on both arithmetic channels; it does not execute
+the SDK packet.
