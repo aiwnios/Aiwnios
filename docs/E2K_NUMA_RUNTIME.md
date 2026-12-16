@@ -84,12 +84,37 @@ cross-owner allocation traffic, true active GUI frames and SDL
 presents; keep Linux CPU/memory policy matched. The placement alone
 does not establish an application speedup.
 
-## Local result
+## Verified builds
 
-Linux host unit tests passed (including ASan/UBSan), and an E2K LCC
-1.29.16 build passed the same tests under MCST v5 QEMU. The actual
-Aiwnios HCRT startup under a two-CPU taskset reported exactly two
-logical cores in all three modes; off inherited and both enabled
-policies verified the two selected CPUs. The local mask spans one
-node; cross-node order was checked with synthetic sparse topology.
-No physical FPS or tail-latency claim follows from these checks.
+The Linux host unit passed with ASan/UBSan and with
+one- and two-CPU tasksets. The E2K unit and the actual HCRT placement
+test passed with LCC 1.29.16 and v5 QEMU. The actual runtime reported
+one and two logical cores in all three modes without collapsing the
+plan to core zero's singleton. The fresh HCRT from the stock baseline
+and the fresh HCRT with NUMA unset were byte-identical, including
+`HCRT2.DBG.Z`. The E2K compiler, gateway, and allocator object code
+was unchanged.
+
+The exact same candidate then passed the placement audit on a
+physical four-node E8C2. Restricted to `0,1,8,9,16,17,24,25` and
+with the full allowed `0-31` mask, off, compact, and spread each logged
+exactly one startup row per logical guest worker. Off kept all 40
+combined workers inherited. Both policies verified all 80 combined
+requested singleton affinities across the four nodes. Spread started
+on CPUs 0, 8, 16, 24 before repeating any node. The same run passed
+the native fallback unit: injected affinity errors inherited the
+original mask, and an injected resource failure did not retry.
+
+Exact receipt (Aiwnios baseline `83a7d7f`, AIR `45e72c9d`):
+
+```text
+source          2f1600df898c189c120a65226aec4e2d1c8dca3d
+test            a3042d991ab0a5b1af78ee5a620773a294b6cf5b
+ELF SHA-256     9907de189b2b3ab7765eff3e26e7a56fb9af026ff00fff1da104479371afa4a8
+HCRT SHA-256    c865fbd6d708db898ef8f354a26f396bca8c993ae3e6f676e77abb850da09bbe
+HCRT DBG SHA-256 d45cc32c308a0e0aaa86bf1185bbea8b01cb3cd6916d2df3ccd75143f9f665b1
+```
+
+These are placement and correctness tests. The failure injection is
+not a change to the live system's cgroup, and exact CPU affinity does
+not verify where guest pages actually reside. No performance measurements were taken in these runs.
