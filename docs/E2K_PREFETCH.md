@@ -111,7 +111,7 @@ do not by themselves identify load latency.
 * Talons: `MPDrawIt` accounts for 38.42%. The bounded panel-pointer
   load and its address/null-check neighborhood account for 3.75% of
   process samples. Coordinate checks account for 12.66%; the affine
-  loop tail with FP spill traffic accounts for 8.77%. The mutable
+  loop tail with stack spill traffic accounts for 8.77%. The mutable
   panel update-tag check is separate from the read-only pointer grid.
 
 The Talons source-only test replaced two signed bounds checks on the
@@ -121,6 +121,24 @@ stock yielded 31.999/32.624 and the mask 32.249/32.374 SDL presents/s.
 All four runs rendered a changing scene; terrain draws/s averaged
 18.250 versus 18.266. This did not justify taking the change, and is
 not a measurement of a data-prefetch hint.
+
+A separate Talons scratch build issued advisory loads for a checked grid
+slot four iterations ahead, once per four iterations. The address-only
+policy retained the same packet layout. Each enabled run had exactly one
+emitted advice site; stock had none. All eight real E8C2 runs passed scene
+motion checks. Results in the order A/B/C/D, then D/C/B/A:
+
+| Policy | Terrain draws/s, run 1 / 2 | Mean SDL presents/s |
+| --- | ---: | ---: |
+| Stock | 18.106 / 18.125 | 32.187 |
+| Address only, same layout | 17.928 / 17.964 | 32.499 |
+| Speculative MAS 0x03 | 17.924 / 18.486 | 32.499 |
+| Speculative MAS 0x23 | 18.086 / 18.500 | 32.187 |
+
+MAS 0x23 recovered some overhead relative to the address-only control,
+but its paired deltas versus stock were −0.11% and +2.07% in terrain
+draws, with no change in mean SDL presents. Do not enable this policy
+by default on that evidence.
 
 [disp]: https://dev.mcst.ru/book/chapter10.html#disp
 [pref]: https://dev.mcst.ru/book/chapter10.html#pref
