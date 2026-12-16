@@ -101,9 +101,17 @@ python3 -B tests/backend/e2k/check_uf.py build-e2k/aiwnios --hcrt build-e2k/HCRT
 ```
 
 On real E8C2 all three Uf checks passed: named JIT/HCRT/thunk targets,
-a compiled then loaded AOT module, and real per-packet v5 fixtures. The
-HCRT sweep validated 1,640 named functions and 21,731 local control
-targets in that build.
+a compiled then loaded AOT module, and real per-packet v5 fixtures. A
+surviving source label is printed with its scoped name, for example
+`ibranch .L0098 <UfNamedGoto::Again>`. Labels target public packet
+entries, never the private body of a prepared loop. Folded-away labels
+are not manufactured. HCRT labels are available even without its
+`.DBG.Z` companion.
+
+The labelled HCRT sweep validated 1,642 functions, 287,120 packets,
+21,841 local control targets, and 166 source labels in 93 functions.
+Native X11 raster also stayed pixel-exact with that build. Its trace
+counted 12,506 ordinary syscalls, zero forbidden.
 
 ## Native rendering baseline
 
