@@ -24,15 +24,36 @@ static uint8_t air_e2k_ssa_flags(int aot) {
 }
 #endif
 
-#if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
-static int air_e2k_packed_enabled(void) {
-  static _Thread_local int enabled;
-  if (!enabled) {
-    const char *opt = getenv("AIWN_E2K_PACKED");
-    enabled = opt && !strcmp(opt, "1") ? 1 : -1;
-  }
-  return enabled == 1;
+#if AIR_EXPERIMENTAL_E2K_PACKED
+static unsigned air_e2k_hard_factor(const char *opt) {
+  if (!opt) return 0;
+  if (!strcmp(opt,"hard2")) return 2;
+  if (!strcmp(opt,"hard4")) return 4;
+  if (!strcmp(opt,"hard8")) return 8;
+  if (!strcmp(opt,"hard16")) return 16;
+  if (!strcmp(opt,"hard32")) return 32;
+  return 0;
 }
+#if defined(__iset__) && __iset__ >= 5
+static unsigned air_e2k_packed_policy(void) {
+  static _Thread_local int policy;
+  if (!policy) {
+    const char *opt=getenv("AIWN_E2K_PACKED");
+    unsigned hard=air_e2k_hard_factor(opt);
+    policy=hard?(int)hard:opt && !strcmp(opt,"1")?1:-1;
+  }
+  return policy<0?0u:(unsigned)policy;
+}
+static unsigned air_e2k_packed_banks(void) {
+  static _Thread_local int policy;
+  if (!policy) {
+    const char *opt=getenv("AIWN_E2K_PACKED_BANKS");
+    policy=opt && !strcmp(opt,"1")?1:opt && !strcmp(opt,"2")?2:
+           opt && !strcmp(opt,"4")?4:-1;
+  }
+  return policy<0?0u:(unsigned)policy;
+}
+#endif
 #endif
 
 #if AIR_EXPERIMENTAL_E2K_UNROLL
@@ -43,18 +64,21 @@ static unsigned air_e2k_unroll_factor(int aot) {
     policy = opt && !strcmp(opt, "exact2") ? AIR_E2K_UNROLL_EXACT2 :
              opt && !strcmp(opt, "exact4") ? AIR_E2K_UNROLL_EXACT4 : -1;
 #if AIR_EXPERIMENTAL_E2K_PACKED
-    if (opt && policy < 0) {
-      if (!strcmp(opt,"hard2")) policy = AIR_E2K_UNROLL_HARD | 2;
-      else if (!strcmp(opt,"hard4")) policy = AIR_E2K_UNROLL_HARD | 4;
-      else if (!strcmp(opt,"hard8")) policy = AIR_E2K_UNROLL_HARD | 8;
-      else if (!strcmp(opt,"hard16")) policy = AIR_E2K_UNROLL_HARD | 16;
-      else if (!strcmp(opt,"hard32")) policy = AIR_E2K_UNROLL_HARD | 32;
+    if (policy < 0) {
+      unsigned hard=air_e2k_hard_factor(opt);
+      if (hard) policy=(int)(AIR_E2K_UNROLL_HARD|hard);
     }
 #endif
   }
 #if AIR_EXPERIMENTAL_E2K_PACKED
-  if (!aot && policy > 0 && policy != AIR_E2K_UNROLL_EXACT2 &&
-      policy != AIR_E2K_UNROLL_EXACT4) return 0;
+  if (!aot && (policy<0 || (policy&AIR_E2K_UNROLL_HARD))) {
+    static _Thread_local int jit_small;
+    if (!jit_small) {
+      const char *opt=getenv("AIWN_E2K_JIT_UNROLL");
+      jit_small=opt && !strcmp(opt,"1")?1:-1;
+    }
+    return jit_small>0?AIR_E2K_UNROLL_JIT_SMALL:0u;
+  }
 #else
   (void)aot;
 #endif
@@ -121,8 +145,12 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
 #if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
   /* Do not search cold interactive/JIT functions for source vectorization.
    * Auto packing still requires a private frame-span proof in AIR. */
-  if (info->is_aot && air_e2k_packed_enabled())
-    al->f.target_features |= AIR_FEATURE_E2K_QP;
+  unsigned bulk=info->is_aot?air_e2k_packed_policy():0;
+  al->f.e2k_packed_bulk=(uint8_t)bulk;
+  al->f.e2k_packed_banks=(uint8_t)(bulk?air_e2k_packed_banks():0);
+  al->f.e2k_packed_private=0;
+  al->f.target_features&=~(unsigned)AIR_FEATURE_E2K_QP;
+  if (bulk) al->f.target_features|=AIR_FEATURE_E2K_QP;
 #endif
 #if AIR_EXPERIMENTAL_E2K_UNROLL
   al->f.e2k_unroll_factor = (uint8_t)air_e2k_unroll_factor(info->is_aot);
@@ -148,10 +176,12 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   if (report_stats && stats.packed_alu) {
     const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
     fprintf(stderr, "air-e2k-packed mode=%s fn=%s ops=%u quad_loads=%u "
-            "quad_stores=%u banks=%u window=%u spills=%u code=%u\n",
+            "quad_stores=%u banks=%u window=%u spills=%u code=%u "
+            "bulk=%u dual=%u peak_loads=%u peak_stores=%u\n",
             info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>",
             stats.packed_alu, stats.packed_quad_loads, stats.packed_quad_stores,
-            stats.packed_banks, stats.window_gprs, stats.spill_slots, stats.code_bytes);
+            stats.packed_banks, stats.window_gprs, stats.spill_slots, stats.code_bytes,
+            stats.packed_bulk, stats.packed_dual, stats.packed_peak_loads, stats.packed_peak_stores);
   }
 #endif
 #if AIR_EXPERIMENTAL_E2K_UNROLL

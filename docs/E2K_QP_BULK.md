@@ -1,0 +1,33 @@
+# Elbrus-8SV packed loop controls
+
+These are local opt-in experiments. Build with
+-DAIR_EXPERIMENTAL_E2K_PACKED=ON and -DAIR_EXPERIMENTAL_E2K_UNROLL=ON.
+AIWN_E2K_PACKED=hard2/4/8/16/32 selects independent 128-bit bulk groups
+for proven aligned AOT array spans. AIWN_E2K_UNROLL=hard2/4/8/16/32
+retains separate ordinary AOT loop unrolling. AIWN_E2K_JIT_UNROLL=1 is
+a bounded exactly-two pure loop policy, not the AOT selector and not
+a JIT vectorization policy. AIWN_E2K_PACKED_BANKS=1/2/4 separately
+chooses the scratch-bank trial; proved bursts default to two. Leave
+the selectors unset for stock.
+
+On physical 8SV/E8C2, the isolated 32-way/four-bank aligned calibration
+went from 41,187 to 9,757 ticks at 2,048 vectors vs its equal-factor
+ordered control (−76.31%). There are sixteen two-ALC packets, not one
+256-bit SIMD operation. Short and residue cases favor smaller factors;
+raw maxima regressed in some cells and physical compile cost differs
+across factors. The exact candidate proof, restrictions, native controls
+and reproduction are in [AIR's QP cluster report](../vendor/air/docs/e2k-qp-clusters.md).
+No full-game FPS, compile-time or p100 improvement is inferred.
+
+
+Run the source-path smoke with the matching v5 packed-build HCRT:
+
+~~~sh
+python3 tests/backend/e2k/check_qp_source.py ./aiwnios --hcrt ./HCRT2.BIN
+~~~
+
+It compiles and loads the same ordinary HolyC source with stock and
+hard4: aligned private arrays, an addressable induction word, the
+thin-CIR Boolean wrapper of the loop test, and a 65th scalar element.
+It requires the full result in both arms plus a nonvacuous four-op
+burst, dual QP issue and four-load/two-store packets in the latter.
