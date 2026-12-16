@@ -8,6 +8,7 @@ Start with the [build and first command](../README.MD#holyc-to-jvm) or
 - [Builds and tests](BUILD_AND_TEST.md): Bazel, CMake, native, Wasm and JVM.
 - [Developer manual](../DEVMAN.md): CIR layout, calling conventions and adding an opcode.
 - [WebAssembly](WASM_ARCHITECTURE.md): runtime linking, workers and task stacks.
+- [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates.
 - [Roadmap and verification snapshots](TASKS.md): known gaps and historical results.
 
 ## JVM
