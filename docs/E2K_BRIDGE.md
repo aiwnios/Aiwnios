@@ -156,15 +156,19 @@ python3 tests/backend/e2k/audit_context.py --prefix "$E2K_PREFIX" \
 dash where applicable. These are three different checks:
 
 1. The [static audit](../tests/backend/e2k/audit_context.py) examines the
-   unstripped dynamic main ELF. It rejects native context, jump and unwind
+   unstripped e2k64 dynamic main ELF. It rejects native context, jump and unwind
    APIs, explicit `sdisp`, direct chain/procedure-register access and
    unexpected gateway call/return sites. It does not inspect all DSOs or
    the contents of future JIT buffers.
 2. Native strace covers the observed kernel path. MCST Linux e2k64
    `asm/unistd.h` assigns ordinary IDs 226/227/230 to jump helpers,
    252–254 to backtrace and hardware-stack operations and 369–372 to the
-   context family. For `e2k_syswork` (228) the audit permits only instruction
-   cache flush (8). It rejects missing IDs and incomplete logs.
+   context family. The audit also rejects `el_binary` (260) and permits only
+   instruction cache flush (8) for `e2k_syswork` (228). Run the program under
+   `strace -f -n -o` from its start. The checker pairs unfinished and resumed
+   calls by TID, number and name, then reconciles successful thread/process
+   creation with the observed TIDs and their exit markers. One thread's
+   clean exit cannot certify a truncated trace of another.
    The native E8C2 gateway fixture at Aiwnios `aaed962` / AIR `4b552548`
    had 150 ordinary syscalls, 34 distinct, zero forbidden; the matching
    1,136-byte gateway had two native call sites and three return sites.

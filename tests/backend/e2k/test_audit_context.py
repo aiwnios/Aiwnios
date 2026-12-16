@@ -52,12 +52,65 @@ class ContextAuditTests(unittest.TestCase):
                 check_strace([f"12  [{nr}] syscall_0x{nr:x}(...) = -1"] + finish)
         for bad in ("12 [228] e2k_syswork(57, ...) = -1",
                     "12 [  4] fast_sys_getcontext(0) = -1",
-                    "12 [231] exit_group(0) = ?", "12 setcontext(0) = -1",
+                    "12 [231] exit_group(0) = ?", "12 [1] write(...) = 1",
+                    "12 setcontext(0) = -1", "13 [4] --- SIGCHLD {} ---",
                     "12 [  6] +++ killed by SIGSEGV +++"):
             with self.assertRaises(ValueError):
                 check_strace([bad] + finish)
         with self.assertRaises(ValueError):
             check_strace(finish[:1])
+
+    def test_trace_interleaving(self):
+        # A child can finish before clone returns. Another may be waiting in
+        # futex at group exit, without ever issuing its own exit syscall.
+        trace = [
+            "12 [120] clone(... <unfinished ...>",
+            "[pid 13] [228] e2k_syswork(8, ... <unfinished ...>",
+            "[pid 13] [228] <... e2k_syswork resumed>) = 0",
+            "13 [  1] exit(0) = ?",
+            "13 [  1] +++ exited with 0 +++",
+            "12 [120] <... clone resumed>) = 13",
+            "12 [120] clone(...) = 14",
+            "14 [248] futex(... <unfinished ...>",
+            "12 [300] exit_group(0) = ?",
+            "14 [248] <... futex resumed>) = ?",
+            "14 [248] +++ exited with 0 +++",
+            "12 [300] +++ exited with 0 +++",
+        ]
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            check_strace(trace)
+        self.assertIn("total=6, unique=5, cache flushes=1", output.getvalue())
+        # Deleting any one record must invalidate the lifecycle, including
+        # the worker's exit even when the main TID's clean exit remains.
+        for i in range(len(trace)):
+            with self.subTest(missing=i), self.assertRaises(ValueError):
+                check_strace(trace[:i] + trace[i + 1:])
+        check_strace(["[120] clone(...) = -1 ENOSYS", "[1] exit(0) = ?",
+                      "[1] +++ exited with 0 +++"])
+        check_strace(["[4] write(1, ...) = 1", "[4] --- SIGCHLD {} ---",
+                      "[1] exit(0) = ?", "[1] +++ exited with 0 +++"])
+
+    def test_trace_corrupt_lifecycle(self):
+        start = ["12 [120] clone(...) = 13"]
+        end = ["13 [4] +++ exited with 0 +++", "12 [300] exit_group(0) = ?",
+               "12 [300] +++ exited with 0 +++"]
+        pending = "13 [4] write(1, ... <unfinished ...>"
+        resume = "13 [4] <... write resumed>) = 1"
+        check_strace(start + [pending, resume] + end)
+        for bad in ([resume], [pending], [pending, pending, resume],
+                    [pending, "13 [4] write(1, ...) = 1", resume],
+                    [pending, "12 [4] <... write resumed>) = 1"],
+                    [pending, "13 [5] <... write resumed>) = 1"],
+                    [pending, "13 [4] <... open resumed>) = 1"],
+                    [pending, "13 [4] <... write resumed>"],
+                    ["13 [4] write(1, ..."], ["13 [4] write(...) = 1", end[0]],
+                    ["12 [120] fork() = 13", pending, resume]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                check_strace(start + bad + end)
+        with self.assertRaises(ValueError):
+            check_strace(start + end[1:])  # entire child missing
+        with self.assertRaises(ValueError):
+            check_strace(start + [pending, resume] + end + ["13 [4] write(...) = 1"])
 
     def test_plugin(self):
         end = ["air-e2k-audit nr 300 1", "air-e2k-audit end 2 0"]
