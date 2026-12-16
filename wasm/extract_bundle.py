@@ -4,7 +4,10 @@
 import argparse
 from pathlib import Path
 import re
+import shutil
 import struct
+import subprocess
+import tempfile
 
 
 BIN_HEADER = struct.Struct('<4x4sqqq')
@@ -186,16 +189,95 @@ def check_air_ownership(path, base, count):
 
 
 
+WASM_OPT_FEATURES = (
+    '--enable-sign-ext', '--enable-threads', '--enable-mutable-globals',
+    '--enable-nontrapping-float-to-int', '--enable-simd', '--enable-bulk-memory',
+    '--enable-bulk-memory-opt', '--enable-exception-handling', '--enable-tail-call',
+    '--enable-reference-types', '--enable-multivalue', '--enable-memory64',
+    '--enable-relaxed-simd', '--enable-extended-const', '--enable-multimemory',
+)
+# Intra-function passes only: preserve exact function numbering, element table
+# order, passive data segment, and custom name section (-g) for CallerRep/Prof.
+WASM_OPT_SAFE_PASSES = (
+    '-g',
+    '--dce', '--remove-unused-names', '--merge-blocks', '--local-cse',
+    '--const-hoisting', '--vacuum', '--reorder-locals', '--precompute',
+    '--optimize-casts', '--optimize-instructions', '--simplify-locals',
+    '--coalesce-locals', '--rse', '--pick-load-signs', '--code-folding',
+    '--vacuum',
+)
+
+
+def find_bundle_span(image):
+    signature, _, pos, file_size = BIN_HEADER.unpack_from(image)
+    if signature != b'WASM' or not BIN_HEADER.size <= pos < file_size == len(image):
+        raise ValueError('invalid WASM image header')
+    while image[pos]:
+        kind, value = struct.unpack_from('<BI', image, pos)
+        pos += 5
+        if 2 <= kind <= 12:
+            pos += 4
+        pos = image.index(0, pos) + 1
+        if kind == 31:
+            hdr_pos = pos
+            base, count, data_len, data_base, module_len = BUNDLE_HEADER.unpack_from(image, pos)
+            data_pos = pos + BUNDLE_HEADER.size
+            return hdr_pos, data_pos, data_pos + module_len, base, count, data_len, data_base
+        if kind in (23, 24):
+            data_size, = struct.unpack_from('<Q', image, pos)
+            pos += 8 + data_size + 8 * value
+        elif kind in (21, 22):
+            pos += 4 + 4 * value
+        elif kind == 20:
+            pos += 4 * value
+    raise ValueError('image has no WASM bundle')
+
+
+def optimize_hcrt(image_path, check_hcrt):
+    wasm_opt = shutil.which('wasm-opt')
+    if not wasm_opt:
+        return None
+    raw_image = image_path.read_bytes()
+    hdr_pos, start, end, base, count, data_len, data_base = find_bundle_span(raw_image)
+    raw_bundle = raw_image[start:end]
+    with tempfile.TemporaryDirectory(prefix='aiwn-wasm-opt-') as tmp:
+        inp = Path(tmp) / 'in.wasm'
+        out = Path(tmp) / 'out.wasm'
+        inp.write_bytes(raw_bundle)
+        subprocess.run(
+            [wasm_opt, *WASM_OPT_FEATURES, *WASM_OPT_SAFE_PASSES, str(inp), '-o', str(out)],
+            check=True,
+        )
+        opt_bundle = out.read_bytes()
+    check_bundle(opt_bundle, base, count, data_base, data_len)
+    patched = (
+        bytearray(raw_image[:hdr_pos])
+        + BUNDLE_HEADER.pack(base, count, data_len, data_base, len(opt_bundle))
+        + opt_bundle
+        + raw_image[end:]
+    )
+    struct.pack_into('<q', patched, 24, len(patched))
+    image_path.write_bytes(patched)
+    return len(raw_bundle), len(opt_bundle)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('image', type=Path)
     parser.add_argument('output', type=Path, nargs='?')
     parser.add_argument('hot_ordinal', type=int, nargs='?', default=-1)
     parser.add_argument('--check-hcrt', action='store_true')
+    parser.add_argument('--optimize-hcrt', action='store_true',
+                        help='run verified intra-function wasm-opt passes on the bundled module in-place')
     parser.add_argument('--require-air-log', type=Path,
                         help='require AIR ownership of every bundled function')
     args = parser.parse_args()
     try:
+        if args.optimize_hcrt:
+            res = optimize_hcrt(args.image, args.check_hcrt)
+            if res is not None:
+                before, after = res
+                print(f'{args.image}: wasm-opt bundle {before:,} -> {after:,} bytes ({(1 - after / before) * 100:.1f}% smaller)')
         bundle, base, count, data_base, data_len = read_image(args.image.read_bytes(), args.check_hcrt)
         first_function = check_bundle(bundle, base, count, data_base, data_len)
         if args.require_air_log:
@@ -206,7 +288,7 @@ def main():
             bundle = add_hot_export(bundle, first_function + args.hot_ordinal)
         if args.output:
             args.output.write_bytes(bundle)
-    except (IndexError, KeyError, OSError, ValueError, struct.error) as error:
+    except (IndexError, KeyError, OSError, ValueError, struct.error, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{args.image}: {error}\n')
     print(f'{args.image}: one WASM bundle, {len(bundle):,} bytes, {count:,} functions at {base:#x}')
 

@@ -185,10 +185,10 @@ genrule(
             exit 1
         }
         grep '^Errs:0 ' "$$STAGE/ownership.log"
-        python3 "$$CHECKER" --check-hcrt --require-air-log "$$STAGE/ownership.log" "$$STAGE/HCRT2.BIN"
+        python3 "$$CHECKER" --check-hcrt --optimize-hcrt --require-air-log "$$STAGE/ownership.log" "$$STAGE/HCRT2.BIN"
     else
         (cd "$$STAGE" && "$$BIN" -db)
-        python3 "$$CHECKER" --check-hcrt "$$STAGE/HCRT2.BIN"
+        python3 "$$CHECKER" --check-hcrt --optimize-hcrt "$$STAGE/HCRT2.BIN"
     fi
     gzip -6 -c "$$STAGE/HCRT2.BIN" > "$$OUT_GZ"
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"

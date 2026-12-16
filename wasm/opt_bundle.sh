@@ -15,8 +15,10 @@ shift || true
 # A pass set verified in a headed Chromium RUN session: the GUI still renders
 # and no JS traps appear.  -O2 and several individual passes break the image
 # (see WASM_STATUS.md).
-SAFE_PASSES='--dce --remove-unused-names --merge-blocks --local-cse
---const-hoisting --vacuum --reorder-locals --precompute --optimize-casts'
+SAFE_PASSES='-g --dce --remove-unused-names --merge-blocks --local-cse
+--const-hoisting --vacuum --reorder-locals --precompute --optimize-casts
+--optimize-instructions --simplify-locals --coalesce-locals --rse
+--pick-load-signs --code-folding --vacuum'
 if [ "${1:-}" = "--safe" ]; then
   EXTRA=$SAFE_PASSES
 else
