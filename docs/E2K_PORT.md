@@ -206,6 +206,9 @@ should not be interpreted as game-frame speedups.
    function (packet occupancy, frame and GPR sizes, call/linkage memory,
    spills); these are emitted instructions, not runtime event counts.
 
+See [the selective register-window experiment](E2K_REGISTER_WINDOWS.md)
+for native call-chain measurements and the immutable-callee requirement.
+
 ## References
 
 - [MCST's official Elbrus programming guide, release 1.2](https://dev.mcst.ru/book/),
