@@ -31,3 +31,29 @@ hard4: aligned private arrays, an addressable induction word, the
 thin-CIR Boolean wrapper of the loop test, and a 65th scalar element.
 It requires the full result in both arms plus a nonvacuous four-op
 burst, dual QP issue and four-load/two-store packets in the latter.
+
+## Combined policy defaults
+
+The clean integration follows NUMA placement and narrow AOT frame SSA.
+It does not depend on a LICM, PGO, register-window, jump-edge or alternate
+guest ABI branch. Stock defaults live in c/e2kconfig.h and leave every
+experiment independently off. Select -DAIWN_E2K_CONFIG_PROFILE=aligned-aot-trial
+together with the two AIR build flags to make only hard32/four-bank AOT
+packing the configured default. This is the long aligned experiment, not
+a recommendation for short loops. NUMA, SSA, ordinary unroll, small JIT
+unroll, and tracing retain their own defaults and environment selectors.
+
+The AIWN_E2K_DEFAULT_* header values are compile definitions that can be
+overridden individually. The corresponding process environment values
+take precedence; in particular AIWN_E2K_PACKED=0 turns off packing even
+in the aligned trial build. Ordinary AOT unroll choices remain 2/4
+(original bounded group), exact2/exact4 (known-trip), and hard2/4/8/16/32.
+No hard choice supplies an interactive JIT default. Run
+tests/backend/e2k/test_config_defaults.sh to verify the profile constants.
+
+A successful real-source differential compiled and loaded the 65-element
+fixture with sum 344 in both arms. Positive hard4/four banks: 4 QP ops,
+2 two-ALC packets, 8 quad loads and 4 quad stores, four-load/two-store
+peaks and zero spills. The routine grew from 664 to 952 bytes, 51 to
+66 packets, with WD20 to WD38; do not infer product runtime from the
+standalone calibration.

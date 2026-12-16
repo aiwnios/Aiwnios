@@ -2,12 +2,16 @@
  * directly callable native C functions. Complete validation before adding
  * AOT fixups so a rejected compile cannot leak partial relocation state. */
 #include "air/e2k.h"
+#include "../e2kconfig.h"
 
 static int air_e2k_stats_enabled(void) {
   static _Thread_local int enabled;
   if (!enabled) {
     const char *opt = getenv("AIWN_E2K_STATS");
     enabled = opt && !strcmp(opt, "1") ? 1 : -1;
+#if AIWN_E2K_DEFAULT_TRACE
+    if (!opt) enabled=1;
+#endif
   }
   return enabled == 1;
 }
@@ -19,6 +23,9 @@ static uint8_t air_e2k_ssa_flags(int aot) {
   if (!enabled) {
     const char *opt = getenv("AIWN_E2K_SSA");
     enabled = opt && opt[0] == '1' && !opt[1] ? 1 : -1;
+#if AIWN_E2K_DEFAULT_AOT_SSA
+    if (!opt) enabled=1;
+#endif
   }
   return enabled == 1 ? AIR_E2K_SSA_FRAME : 0;
 }
@@ -41,6 +48,9 @@ static unsigned air_e2k_packed_policy(void) {
     const char *opt=getenv("AIWN_E2K_PACKED");
     unsigned hard=air_e2k_hard_factor(opt);
     policy=hard?(int)hard:opt && !strcmp(opt,"1")?1:-1;
+#if AIWN_E2K_DEFAULT_PACKED
+    if (!opt) policy=AIWN_E2K_DEFAULT_PACKED;
+#endif
   }
   return policy<0?0u:(unsigned)policy;
 }
@@ -50,6 +60,9 @@ static unsigned air_e2k_packed_banks(void) {
     const char *opt=getenv("AIWN_E2K_PACKED_BANKS");
     policy=opt && !strcmp(opt,"1")?1:opt && !strcmp(opt,"2")?2:
            opt && !strcmp(opt,"4")?4:-1;
+#if AIWN_E2K_DEFAULT_PACKED_BANKS
+    if (!opt) policy=AIWN_E2K_DEFAULT_PACKED_BANKS;
+#endif
   }
   return policy<0?0u:(unsigned)policy;
 }
@@ -62,25 +75,35 @@ static unsigned air_e2k_unroll_factor(int aot) {
   if (!policy) {
     const char *opt = getenv("AIWN_E2K_UNROLL");
     policy = opt && !strcmp(opt, "exact2") ? AIR_E2K_UNROLL_EXACT2 :
-             opt && !strcmp(opt, "exact4") ? AIR_E2K_UNROLL_EXACT4 : -1;
+             opt && !strcmp(opt, "exact4") ? AIR_E2K_UNROLL_EXACT4 :
+             opt && !strcmp(opt, "2") ? 2 : opt && !strcmp(opt, "4") ? 4 : -1;
 #if AIR_EXPERIMENTAL_E2K_PACKED
     if (policy < 0) {
       unsigned hard=air_e2k_hard_factor(opt);
       if (hard) policy=(int)(AIR_E2K_UNROLL_HARD|hard);
     }
 #endif
+#if AIWN_E2K_DEFAULT_AOT_UNROLL
+    if (!opt) policy=-2; /* Not an explicit request to keep it off. */
+#endif
   }
+#if AIWN_E2K_DEFAULT_AOT_UNROLL
+  if (aot && policy==-2) return AIWN_E2K_DEFAULT_AOT_UNROLL;
+#endif
 #if AIR_EXPERIMENTAL_E2K_PACKED
-  if (!aot && (policy<0 || (policy&AIR_E2K_UNROLL_HARD))) {
+  if (!aot && (policy<0 || policy==2 || policy==4 || (policy&AIR_E2K_UNROLL_HARD))) {
     static _Thread_local int jit_small;
     if (!jit_small) {
       const char *opt=getenv("AIWN_E2K_JIT_UNROLL");
       jit_small=opt && !strcmp(opt,"1")?1:-1;
+#if AIWN_E2K_DEFAULT_JIT_UNROLL
+      if (!opt) jit_small=1;
+#endif
     }
     return jit_small>0?AIR_E2K_UNROLL_JIT_SMALL:0u;
   }
 #else
-  (void)aot;
+  if (!aot && (policy==2 || policy==4)) return 0;
 #endif
   return policy < 0 ? 0u : (unsigned)policy;
 }

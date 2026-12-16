@@ -1,6 +1,7 @@
 /* Included by multic_e2k.inc on Linux. All OS topology and affinity calls
  * are in startup/launch/retirement, never in the guest scheduler or FFI. */
 #include "e2k_numa_plan.h"
+#include "../e2kconfig.h"
 
 static struct {
   enum AiwnNumaPolicy policy;
@@ -57,6 +58,12 @@ static void e2k_numa_prepare(void) {
   const char *trace = getenv("AIWN_E2K_NUMA_TRACE");
   e2k_numa.trace = trace && !strcmp(trace, "1");
   e2k_numa.policy = aiwn_numa_policy(option);
+#if AIWN_E2K_DEFAULT_NUMA_TRACE
+  if (!trace) e2k_numa.trace=1;
+#endif
+#if AIWN_E2K_DEFAULT_NUMA
+  if (!option) e2k_numa.policy=(enum AiwnNumaPolicy)AIWN_E2K_DEFAULT_NUMA;
+#endif
   if (!e2k_numa.policy) return;
   cpu_set_t *initial = e2k_numa_snapshot(&e2k_numa.size);
   if (initial) {
