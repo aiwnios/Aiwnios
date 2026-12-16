@@ -1,6 +1,9 @@
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_mem.h"
+#if AIWN_ARCH_E2K
+#  include "e2k_runtime.h"
+#endif
 #if !defined(__EMSCRIPTEN__) && !defined(AIWN_VFS_STANDALONE_TEST)
 #  include <SDL_messagebox.h>
 #endif
@@ -84,7 +87,7 @@ static char *__VFsFileNameAbs(char *name) {
   return strdup(ret);
 }
 
-static int __FExists(char *path) {
+static int __FExists(const char *path) {
 #ifdef _WIN64
   return PathFileExistsA(path);
 #elif AIWN_USE_IO_URING
@@ -222,7 +225,11 @@ void VFsFClose(int fd) {
 
 int64_t VFsDel(char *p) {
 #if AIWN_USE_IO_URING
-  if (!p || !*p || !strcmp(p, ".") || !strcmp(p, ".."))
+  // The target must name an entry, never the listing itself. A trailing
+  // slash would also change unlinkat/openat symlink semantics.
+  const char *leaf = p ? strrchr(p, '/') : NULL;
+  leaf = leaf ? leaf + 1 : p;
+  if (!leaf || !*leaf || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
     return 0;
   char *path = __VFsFileNameAbs(p);
   int ok = path && !AiwnIoRemoveAt(AT_FDCWD, path);
@@ -438,6 +445,7 @@ static void VFsCollectInfo(int fd, char **names, int64_t count, int64_t *meta,
     AiwnIoStatBatch(batch, fd, names, n, info);
     for (unsigned i = 0; i < n; ++i, meta += 3) {
       if (!info[i].mode) {
+        meta[0] = meta[1] = 0;
         meta[2] = -1; // Gone or inaccessible; never use its size or time.
         continue;
       }
@@ -460,8 +468,10 @@ static void VFsCollectInfo(int fd, char **names, int64_t count, int64_t *meta,
   (void)fd;
   (void)children;
   for (int64_t i = 0; i < count; ++i, meta += 3)
-    if (!VFsFileInfo(names[i], meta))
+    if (!VFsFileInfo(names[i], meta)) {
+      meta[0] = meta[1] = 0;
       meta[2] = -1;
+    }
 #  endif
 }
 
@@ -517,6 +527,19 @@ int64_t VFsFSize(char *name) {
 }
 #endif
 
+static int64_t VFsOpenFailed(void) {
+  uint64_t code;
+  memcpy(&code, "OpenFile", sizeof(code));
+#if AIWN_ARCH_E2K
+  // The pending guest transfer is applied at the outer import gateway.
+  // The path has been released; return straight to the gateway.
+  if (AiwnE2kTryThrow(code))
+    return 0;
+#endif
+  throw(code);
+  return 0;
+}
+
 int64_t VFsFileWrite(char *name, char *data, int64_t len) {
   if (!name)
     return 0;
@@ -536,11 +559,9 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
 #  endif
   int fd = AiwnIoOpen(name, O_CREAT | O_WRONLY, 0644);
   free(name);
-  if (fd < 0) {
-    throw(*(uint64_t *)"OpenFile");
-    return 0;
-  }
-  ssize_t written = AiwnIoTransfer(fd, data, (size_t)len, true, true);
+  if (fd < 0)
+    return VFsOpenFailed();
+  ssize_t written = AiwnIoTransfer(fd, data, (size_t)len, true, AIWN_IO_FILE_CLOSE);
   return written == len && written > 0;
 #else
   int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
@@ -549,7 +570,7 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
     res = write(fd, data, len);
     close(fd);
   } else
-    throw(*(uint64_t *)"OpenFile");
+    return VFsOpenFailed();
   return !!res;
 #endif
 }
@@ -620,7 +641,7 @@ int VFsMountDrive(char let, char *path) {
 int64_t VFsFBlkRead(void *d, int64_t sz, int f) {
 #if AIWN_USE_IO_URING
   return sz >= 0 && (d || !sz) &&
-         sz == AiwnIoTransfer(f, d, (size_t)sz, false, false);
+         sz == AiwnIoTransfer(f, d, (size_t)sz, false, AIWN_IO_BLOCK);
 #else
   return sz == read(f, d, sz);
 #endif
@@ -629,7 +650,7 @@ int64_t VFsFBlkRead(void *d, int64_t sz, int f) {
 int64_t VFsFBlkWrite(void *d, int64_t sz, int f) {
 #if AIWN_USE_IO_URING
   return sz >= 0 && (d || !sz) &&
-         sz == AiwnIoTransfer(f, d, (size_t)sz, true, false);
+         sz == AiwnIoTransfer(f, d, (size_t)sz, true, AIWN_IO_BLOCK);
 #else
   return sz == write(f, d, sz);
 #endif
@@ -767,7 +788,7 @@ int64_t IsCmdLineMode();
       }                                                                        \
     } while (0)
 #endif
-int CreateTemplateBootDrv(char *to, char *template) {
+int CreateTemplateBootDrv(char *to, const char *template) {
   char buffer[1024], drvl[16], buffer2[1024];
   if (!__FExists(template)) {
     DUMB_MESSAGE(

@@ -10,6 +10,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <time.h>
 #define AIWN_VFS_STANDALONE_TEST 1
@@ -38,6 +39,14 @@ void AIWNIOS_throw(uint64_t code) {
   abort();
 }
 
+#if AIWN_ARCH_E2K
+static uint64_t pending;
+int AiwnE2kTryThrow(uint64_t code) {
+  pending = code;
+  return 1;
+}
+#endif
+
 static char root[] = "/tmp/aiwn-vfs-XXXXXX";
 static const char payload[] = "abc\0\3770123456789";
 static int want_ring;
@@ -54,7 +63,7 @@ static int FDCount(void) {
 static void CheckMode(void) {
 #if AIWN_USE_IO_URING
   assert((aiwn_ring.status == 1) == want_ring);
-  assert(!aiwn_ring.busy);
+  assert(!aiwn_ring.busy && !aiwn_ring.slot_busy);
   if (want_ring) {
     assert(*aiwn_ring.sq_head == *aiwn_ring.sq_tail);
     assert(*aiwn_ring.cq_head == *aiwn_ring.cq_tail);
@@ -134,13 +143,13 @@ static void CheckShortAndInterrupted(void) {
   char out[8] = {0};
   // Two short reads and EOF: a cancelled linked CLOSE must neither leak
   // nor close a recycled descriptor, and a signal must not replay a read.
-  ssize_t n = AiwnIoTransfer(fds[0], out, sizeof(out), false, true);
+  ssize_t n = AiwnIoTransfer(fds[0], out, sizeof(out), false, AIWN_IO_STREAM_CLOSE);
   assert(!pthread_join(writer, NULL));
   assert(delivered && n == 5 && !memcmp(out, "abcde", 5));
   assert(fcntl(fds[0], F_GETFD) == -1 && errno == EBADF);
   int fd = AiwnIoOpen("/dev/full", O_WRONLY, 0);
   assert(fd >= 0);
-  assert(AiwnIoTransfer(fd, out, sizeof(out), true, true) < 0);
+  assert(AiwnIoTransfer(fd, out, sizeof(out), true, AIWN_IO_FILE_CLOSE) < 0);
   assert(errno == ENOSPC);
   assert(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
   assert(!VFsFBlkWrite(out, -1, fd));
@@ -159,14 +168,120 @@ static void FreeNames(char **names) {
 }
 
 #if AIWN_USE_IO_URING
+static void CheckSlotVacant(void) {
+#  ifdef IORING_FEAT_CQE_SKIP
+  if (want_ring && aiwn_ring.direct) {
+    // Closing a currently empty direct slot must fail, not close a leftover
+    // file after a short transfer or a cancelled link.
+    struct io_uring_sqe close_slot = {.opcode = IORING_OP_CLOSE, .file_index = 1};
+    int result;
+    assert(AiwnRingOne(&close_slot, &result));
+    assert(result == -1 && errno == EBADF);
+  }
+#  endif
+}
+
+static void CheckDirectErrors(void) {
+#  ifdef IORING_FEAT_CQE_SKIP
+  bool direct = want_ring && aiwn_ring.direct;
+  if (direct) {
+    ssize_t n;
+    assert(AiwnIoDirect("/dev/full", "abc", 3, true, &n));
+    assert(n == -1 && errno == ENOSPC);
+    CheckSlotVacant();
+  }
+  // Force a short write followed by EFBIG. The committed prefix must be
+  // intact and the fixed slot reusable, even when both close links cancel.
+  struct rlimit saved;
+  assert(!getrlimit(RLIMIT_FSIZE, &saved));
+  struct rlimit cap = saved;
+  cap.rlim_cur = 5;
+  void (*prev)(int) = signal(SIGXFSZ, SIG_IGN);
+  assert(prev != SIG_ERR && !setrlimit(RLIMIT_FSIZE, &cap));
+  int ok = VFsFileWrite("partial", "abcdefghij", 10);
+  int err = errno;
+  int fd = VFsFOpen("block-short", true);
+  assert(fd >= 0);
+  int block_ok = VFsFBlkWrite("abcdefghij", 10, fd);
+  VFsFClose(fd);
+  assert(!setrlimit(RLIMIT_FSIZE, &saved));
+  assert(signal(SIGXFSZ, prev) != SIG_ERR);
+  assert(!ok && err == EFBIG);
+  CheckSlotVacant();
+  int64_t len;
+  char *data = (char *)VFsFileReadSized("partial", &len, 5);
+  assert(data && len == 5 && !memcmp(data, "abcde", 5));
+  free(data);
+  assert(VFsDel("partial"));
+  assert(!block_ok);
+  data = (char *)VFsFileRead("block-short", &len);
+  assert(data && len == 5 && !memcmp(data, "abcde", 5));
+  free(data);
+  assert(VFsDel("block-short"));
+  assert(aiwn_ring.direct == direct);
+#  endif
+}
+
+static void *ReplaceFile(void *unused) {
+  (void)unused;
+  VFsThrdInit();
+  char data[4096], next[128], current[128];
+  snprintf(next, sizeof(next), "%s/next", root);
+  snprintf(current, sizeof(current), "%s/current", root);
+  for (int i = 0; i < 128; ++i) {
+    memset(data, (i & 1) ? 'a' : 'b', sizeof(data));
+    assert(VFsFileWrite("next", data, (i & 1) ? 64 : 4096));
+    assert(!rename(next, current));
+  }
+  CheckMode();
+  return NULL;
+}
+
+static void CheckSizedReads(void) {
+  int64_t size;
+  assert(!VFsFileReadSized("gone", &size, 10) && !size);
+  assert(!VFsFileReadSized(".", &size, 1) && !size);
+  CheckSlotVacant();
+  assert(VFsFileWrite("current", (char *)payload, sizeof(payload)));
+  const int64_t hints[] = {1, sizeof(payload), 256, 0, -1, INT64_MAX};
+  for (size_t i = 0; i < sizeof(hints) / sizeof(*hints); ++i) {
+    char *data = (char *)VFsFileReadSized("current", &size, hints[i]);
+    assert(data && size == sizeof(payload) && !data[size]);
+    assert(!memcmp(data, payload, size));
+    free(data);
+    CheckSlotVacant();
+  }
+  char first[64];
+  memset(first, 'a', sizeof(first));
+  assert(VFsFileWrite("current", first, sizeof(first)));
+  pthread_t t;
+  assert(!pthread_create(&t, NULL, ReplaceFile, NULL));
+  // A successful result must be one full generation, never a mixture.
+  for (int i = 0; i < 128; ++i) {
+    char *data = (char *)VFsFileReadSized("current", &size, (i & 1) ? 64 : 4096);
+    assert(data && (size == 64 || size == 4096) && !data[size]);
+    for (int64_t j = 0; j < size; ++j)
+      assert(data[j] == (size == 64 ? 'a' : 'b'));
+    free(data);
+  }
+  assert(!pthread_join(t, NULL));
+  assert(VFsDel("current"));
+  CheckSlotVacant();
+}
+
 static void CheckBatch(void) {
+  assert(VFsDirMk("outside"));
+  assert(VFsFileWrite("outside/keep", "x", 1));
   assert(VFsDirMk("scan"));
   VFsSetPwd("/scan");
-  char bytes[40] = {0}, name[64], path[128];
-  for (int i = 1; i <= 35; ++i) {
+  char bytes[96] = {0}, name[64], path[128];
+  for (int i = 1; i <= 79; ++i) {
     snprintf(name, sizeof(name), "file-%d", i);
     assert(VFsFileWrite(name, bytes, i));
   }
+  assert(VFsFileWrite("a-name-that-is-too-long-for-a-CDirEntry", "x", 1));
+  snprintf(path, sizeof(path), "%s/scan/dirlink", root);
+  assert(!symlink("../outside", path));
   snprintf(path, sizeof(path), "%s/scan/link", root);
   assert(!symlink("file-35", path));
   snprintf(path, sizeof(path), "%s/scan/gone", root);
@@ -179,6 +294,7 @@ static void CheckBatch(void) {
     int64_t scalar[3];
     if (!VFsFileInfo(names[i], scalar)) {
       assert(!strcmp(names[i], "gone") && meta[3 * i + 2] == -1);
+      assert(!meta[3 * i] && !meta[3 * i + 1]);
       ++missing;
     } else {
       assert(!memcmp(scalar, &meta[3 * i], sizeof(scalar)));
@@ -188,7 +304,7 @@ static void CheckBatch(void) {
         ++files;
     }
   }
-  assert(files == 36 && dirs == 3 && missing == 1);
+  assert(files == 80 && dirs == 4 && missing == 1);
   // A nested scan has its own output storage; releasing it cannot invalidate
   // the parent's snapshot. This also covers a partial final ring batch.
   VFsSetPwd("/scan/sub");
@@ -199,7 +315,11 @@ static void CheckBatch(void) {
   assert(names[0] && meta[1] > 0);
   FreeNames(names);
   VFsSetPwd("/");
+  assert(!VFsDel("scan/.") && !VFsDel("scan/dirlink/"));
+  assert(VFsFileExists("scan/file-1"));
   assert(VFsDel("scan"));
+  assert(VFsFileExists("outside/keep"));
+  assert(VFsDel("outside"));
   CheckMode();
 }
 #endif
@@ -265,6 +385,12 @@ static void Verify(void) {
   int64_t n;
   int count = FDCount();
   assert(!VFsFileExists("not-here"));
+#if AIWN_ARCH_E2K
+  // The guest gateway consumes a pending exception only after the C import
+  // returns. Falling through to the fatal throw hook aborts this test.
+  assert(!VFsFileWrite("not-here/child", "x", 1));
+  assert(!memcmp(&pending, "OpenFile", 8));
+#endif
   assert(!VFsFileRead("not-here", &n) && !n);
   assert(!VFsFileRead(NULL, &n) && !n);
 #if AIWN_USE_IO_URING
@@ -282,6 +408,8 @@ static void Verify(void) {
   assert(missing && !n && !memcmp(missing, "\0\0\0\0\0\0\0", 8));
   free(missing);
   assert(VFsFOpen("not-here", false) == -1);
+  assert(!VFsFBlkRead(NULL, 0, -1) && errno == EBADF);
+  assert(!VFsFBlkWrite(NULL, 0, -1) && errno == EBADF);
   assert(VFsFSize("not-here") == -1);
   assert(VFsUnixTime("not-here") == 0);
   assert(VFsDirMk("child"));
@@ -309,12 +437,17 @@ static void Verify(void) {
   free(buf);
   int fd = VFsFOpen("blob", true);
   assert(fd >= 0);
-  assert(VFsFBlkWrite((void *)payload, sizeof(payload), fd));
+  assert(VFsFBlkWrite(NULL, 0, fd) && VFsFBlkRead(NULL, 0, fd));
+  assert(VFsFBlkWrite((void *)payload, 5, fd));
+  assert(VFsFBlkWrite((void *)(payload + 5), sizeof(payload) - 5, fd));
+  assert(lseek(fd, 0, SEEK_CUR) == sizeof(payload));
   assert(VFsFSeek(2, fd));
   char bytes[128] = {0};
   assert(VFsFBlkRead(bytes, 5, fd));
   assert(!memcmp(bytes, payload + 2, 5));
+  assert(lseek(fd, 0, SEEK_CUR) == 7);
   assert(!VFsFBlkRead(bytes, sizeof(bytes), fd));
+  assert(!memcmp(bytes, payload + 7, sizeof(payload) - 7));
   assert(VFsFSeek(-1, fd));
   assert(VFsFBlkWrite("!", 1, fd));
   VFsFClose(fd);
@@ -329,6 +462,8 @@ static void Verify(void) {
 #if AIWN_USE_IO_URING
   CheckShortAndInterrupted();
   CheckFork();
+  CheckDirectErrors();
+  CheckSizedReads();
   CheckBatch();
 #endif
 #if AIWN_USE_RING_SOCKETS

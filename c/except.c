@@ -6,6 +6,9 @@
 #include "aiwn_que.h"
 #if !AIWN_ARCH_E2K
 #include <setjmp.h>
+#else
+#include "e2k_runtime.h"
+#include "vendor/air/src/e2k_bridge.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,6 +47,27 @@ void AIWNIOS_ExitCatch() {
 
 int64_t AIWNIOS_enter_try() {
   return !setjmp(*__enter_try());
+}
+#endif
+
+#if AIWN_ARCH_E2K
+int AiwnE2kTryThrow(uint64_t code) {
+  AirE2kThread *t = air_e2k_thread();
+  if (!t->active || !Fs || !Fs->hash_table)
+    return 0;
+  if (t->pending.pc || t->stop)
+    return 1;
+  CHashExport *handler = HashFind("throw", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
+  if (!handler || !handler->val)
+    return 0;
+  /* HolyC throw(ch, no_log) copies its pad before it frees the handler.
+   * The inner gateway retires first; the outer C import must now return
+   * immediately, so that its own gateway can resume the saved guest PC. */
+  FFI_CALL_TOS_2(handler->val, code, 0);
+  if (t->pending.pc || t->stop)
+    return 1;
+  fprintf(stderr, "Aiwnios: e2k guest throw returned without an exception pad\n");
+  abort();
 }
 #endif
 

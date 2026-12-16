@@ -11,7 +11,7 @@
 #ifndef AIWN_RING_DEPTH
 #  define AIWN_RING_DEPTH 64
 #endif
-_Static_assert(AIWN_RING_DEPTH >= 3 && AIWN_RING_DEPTH <= 64,
+_Static_assert(AIWN_RING_DEPTH >= 4 && AIWN_RING_DEPTH <= 64,
                "ring depth must hold a linked chain and bound scan scratch");
 
 #ifdef AIWN_IO_URING_METRICS
@@ -410,8 +410,20 @@ static void AiwnIoStatBatch(AiwnStatBatch *batch, int fd, char **names,
   }
 }
 
+typedef enum {
+  AIWN_IO_BLOCK,        // caller owns the fd and its seek position
+  AIWN_IO_STREAM_CLOSE, // non-seekable descriptor
+  AIWN_IO_FILE_CLOSE    // fresh, private whole-file descriptor
+} AiwnIoPolicy;
+
 static ssize_t AiwnIoTransfer(int fd, void *data, size_t len, bool writing,
-                              bool finish) {
+                              AiwnIoPolicy policy) {
+  bool finish = policy != AIWN_IO_BLOCK;
+  const bool positioned = policy == AIWN_IO_FILE_CLOSE;
+  // A zero-size block still validates the descriptor and access mode.
+  // Leave this unusual no-payload call to POSIX, as with seek/truncate.
+  if (!len && !finish)
+    return writing ? write(fd, data, 0) : read(fd, data, 0);
   size_t done = 0;
   int err = 0;
   // Bound requests below Linux MAX_RW_COUNT (also on 64 KiB page kernels).
@@ -423,7 +435,7 @@ static ssize_t AiwnIoTransfer(int fd, void *data, size_t len, bool writing,
     char *ptr = (char *)data + done;
     struct io_uring_sqe ops[2] = {
         {.opcode = writing ? IORING_OP_WRITE : IORING_OP_READ, .fd = fd,
-         .addr = (uintptr_t)ptr, .len = n, .off = UINT64_MAX,
+         .addr = (uintptr_t)ptr, .len = n, .off = positioned ? done : UINT64_MAX,
          .flags = link ? IOSQE_IO_LINK : 0},
         {.opcode = IORING_OP_CLOSE, .fd = fd}};
     int result[2];
@@ -437,6 +449,8 @@ static ssize_t AiwnIoTransfer(int fd, void *data, size_t len, bool writing,
       rc = result[0];
       if (rc < 0)
         errno = -rc;
+    } else if (positioned && done) {
+      rc = writing ? pwrite(fd, ptr, n, done) : pread(fd, ptr, n, done);
     } else {
       rc = writing ? write(fd, ptr, n) : read(fd, ptr, n);
     }
@@ -452,6 +466,11 @@ static ssize_t AiwnIoTransfer(int fd, void *data, size_t len, bool writing,
       break;
     }
     done += rc;
+    // The guest block API reports a short transfer as false. Retrying a
+    // short current-position write can overwrite the prefix when the
+    // kernel leaves f_pos unchanged, including under RLIMIT_FSIZE.
+    if (policy == AIWN_IO_BLOCK && rc < n)
+      break;
     // A soft link cancels CLOSE on a short transfer. Resume only if the
     // descriptor is still owned, including on kernels with older semantics.
     if (link && !finish)
@@ -490,18 +509,24 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
     return false;
   r->slot_busy = 1;
   // OPENAT/CLOSE encode the slot as one-based; READ/WRITE are zero-based.
-  // A short write keeps its file open for the remainder. For a hinted
-  // read we intentionally request one byte past EOF, so CLOSE is hard-linked.
-  struct io_uring_sqe ops[3] = {
+  // A short write keeps its file open for the remainder. Hinted reads
+  // check EOF separately on the same descriptor: a short read is not proof
+  // of EOF. Hard-link CLOSE after the zero-byte probe so it always runs.
+  const unsigned close_index = writing ? 2 : 3;
+  struct io_uring_sqe ops[4] = {
       {.opcode = IORING_OP_OPENAT, .fd = AT_FDCWD, .addr = (uintptr_t)path,
        .open_flags = writing ? O_CREAT | O_WRONLY : O_RDONLY,
        .len = writing ? 0644 : 0, .file_index = 1, .flags = IOSQE_IO_LINK},
       {.opcode = writing ? IORING_OP_WRITE : IORING_OP_READ, .fd = 0,
-       .addr = (uintptr_t)data, .len = len, .off = UINT64_MAX,
-       .flags = IOSQE_FIXED_FILE | (writing ? IOSQE_IO_LINK : IOSQE_IO_HARDLINK)},
+       .addr = (uintptr_t)data, .len = len, .off = 0,
+       .flags = IOSQE_FIXED_FILE | IOSQE_IO_LINK},
+      {.opcode = IORING_OP_READ, .fd = 0, .addr = (uintptr_t)data + len,
+       .len = 1, .off = len, .flags = IOSQE_FIXED_FILE | IOSQE_IO_HARDLINK},
       {.opcode = IORING_OP_CLOSE, .file_index = 1}};
-  int rc[3];
-  if (!AiwnRingRun(ops, 3, rc) || rc[0] < 0) {
+  if (writing)
+    ops[2] = ops[3];
+  int rc[4];
+  if (!AiwnRingRun(ops, close_index + 1, rc) || rc[0] < 0) {
     r->slot_busy = 0;
     return false;
   }
@@ -510,15 +535,18 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
   for (;;) {
     if (rc[1] > 0)
       done += rc[1];
-    if (rc[2] != -ECANCELED) {
-      if (rc[2] < 0) {
-        err = -rc[2];
+    if (rc[close_index] != -ECANCELED) {
+      if (rc[close_index] < 0) {
+        err = -rc[close_index];
         AiwnIoRetireSlot(r);
       } else if (rc[1] < 0)
         err = -rc[1];
       break;
     }
     if (writing && done < len && (rc[1] > 0 || rc[1] == -EINTR)) {
+      // A linked asynchronous short write need not have advanced f_pos
+      // (observed under RLIMIT_FSIZE). Never overwrite the completed prefix.
+      ops[1].off = done;
       ops[1].addr = (uintptr_t)(data + done);
       ops[1].len = len - done;
       if (AiwnRingRun(ops + 1, 2, rc + 1))
@@ -529,7 +557,7 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
     // An error, short transfer or a partial submission cancelled the close.
     // The slot must be empty before a signal or a later access can reuse it.
     int closed;
-    if (!AiwnRingOne(ops + 2, &closed) || closed < 0) {
+    if (!AiwnRingOne(ops + close_index, &closed) || closed < 0) {
       AiwnIoRetireSlot(r);
       if (!err)
         err = EIO;
@@ -539,6 +567,8 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
   r->slot_busy = 0;
   if (writing && done != len && !err)
     err = EIO;
+  if (!writing && !err && rc[2] != 0)
+    err = rc[2] < 0 ? -rc[2] : ESTALE;
   if (err)
     errno = err;
   *result = err ? -1 : (ssize_t)done;
@@ -561,7 +591,7 @@ static char *AiwnIoReadFile(const char *path, int64_t *size, bool guest,
     char *buf = A_MALLOC(hint + 1, NULL);
     if (buf) {
       ssize_t n;
-      if (AiwnIoDirect(path, buf, (unsigned)hint + 1, false, &n) && n == hint) {
+      if (AiwnIoDirect(path, buf, (unsigned)hint, false, &n) && n == hint) {
         buf[n] = 0;
         if (size)
           *size = n;
@@ -598,7 +628,8 @@ static char *AiwnIoReadFile(const char *path, int64_t *size, bool guest,
     AiwnIoClose(fd);
     return A_CALLOC(8, NULL);
   }
-  ssize_t n = AiwnIoTransfer(fd, ret, (size_t)info.size, false, true);
+  ssize_t n = AiwnIoTransfer(fd, ret, (size_t)info.size, false,
+      S_ISREG(info.mode) ? AIWN_IO_FILE_CLOSE : AIWN_IO_STREAM_CLOSE);
   if (n < 0)
     n = 0;
   ret[n] = 0;
