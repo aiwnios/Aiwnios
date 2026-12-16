@@ -72,7 +72,7 @@
 #endif
 #endif
 #ifndef AIWN_E2K_DEFAULT_SCHED_LEVEL
-#define AIWN_E2K_DEFAULT_SCHED_LEVEL 0 /* 0=legacy, 1=resource-aware, 2=multi-pass */
+#define AIWN_E2K_DEFAULT_SCHED_LEVEL 2 /* 0=legacy, 1=resource-aware, 2=multi-pass */
 #endif
 #ifndef AIWN_E2K_DEFAULT_IFCONV
 #define AIWN_E2K_DEFAULT_IFCONV 0

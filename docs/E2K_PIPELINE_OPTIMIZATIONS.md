@@ -16,6 +16,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | + D1: `ALLOC_RR` (RR GPR + 192 pool) | 430,325 | 461,696 | 17.88% | 122,757 / 217,408 / 39,016 | 3,832 / 3,146 | 118,733 / 58,834 | 6,372,024 |
 | + D2: `GREG_SPILL` (`%g18..%g31` + hot `AirVar`s) | 426,771 | 466,241 | 18.21% | 121,077 / 214,650 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 | + D3: `V5_PIPES` (6-wide FP, `fmin`/`fmax`, `,sm`) | 426,771 | 466,241 | 18.21% | 121,077 / 214,652 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
+| + D4: `SCHED_LEVEL=2` (3-pass VLIW + `REGION=512`) | 426,686 | 466,241 | 18.21% | 121,047 / 214,542 / 41,078 | 3,832 / 3,146 | 120,552 / 60,521 | 6,365,864 |
 
 ---
 
@@ -55,3 +56,14 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
   * Added `AIR_E2K_FMINS/FMIND/FMAXS/FMAXD` (2-cycle latency in `e2k_sched.c`), `air_e2k_speculative(b, ch)` (`,sm`), and `AirE2kInsn.ipd` support for explicit `SS.ipd`.
   * Byte-verified every new encoding against `as -mcpu=elbrus-8c2 -mptr64` in `test_e2k_encode.c` (39 MCST `gas` golden bundles) and 6-wide FP single-cycle packing in `test_e2k_sched.c`.
 * **E8C2 Verification**: 12/12 AIR E2K tests pass, `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes with zero regressions.
+
+---
+
+## Deliverable 4: Multi-Pass Resource-Aware VLIW Scheduler (`AIWN_E2K_DEFAULT_SCHED_LEVEL`)
+
+* **Switch**: `AIWN_E2K_DEFAULT_SCHED_LEVEL` in `c/e2kconfig.h` (default `2`), env `AIWN_E2K_SCHED_LEVEL` (`0`/`1`/`2`), AIR flags `AIR_E2K_OPT_SCHED_L1` / `AIR_E2K_OPT_SCHED_L2`.
+* **Rationale**: The baseline single-pass scheduler used `LOOKAHEAD=32`, `REGION=192`, and ignored producer cluster affinity, load/store cross-channel pairing (`ALC2 store <-> ALC3 load`, `ALC5 store <-> ALC0 load`), and v5 `ldqp` L2 latency (11 cycles).
+* **Implementation**:
+  * `air_e2k_schedule_ex()` builds the dependency DAG once and runs 3 passes (`SCHED_L2`, `n >= 6`): (0) critical-path height, (1) latency/memory-first with 2× cluster affinity, (2) zero-literal/compact-first, selecting the strictly lowest `(cycles, packets, bytes)` schedule.
+  * Widens `LOOKAHEAD` to `64` and `REGION` to `512`, prefers `ALC0`/`ALC3` for loads so `ALC2`/`ALC5` stay open for stores, and models `ldqp` at 11 cycles on `iset=5`.
+* **E8C2 Verification**: 12/12 AIR E2K tests pass (including 512 differential cases and multi-pass monotonicity test), `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes (`283,912 → 283,812` named HCRT packets, −384 B, +0.67s bootstrap compile time).
