@@ -18,6 +18,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | + D3: `V5_PIPES` (6-wide FP, `fmin`/`fmax`, `,sm`) | 426,771 | 466,241 | 18.21% | 121,077 / 214,652 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 | + D4: `SCHED_LEVEL=2` (3-pass VLIW + `REGION=512`) | 426,686 | 466,241 | 18.21% | 121,047 / 214,542 / 41,078 | 3,832 / 3,146 | 120,552 / 60,521 | 6,365,864 |
 | + D5: `IFCONV` (predicated diamonds + `,sm` + pred RR) | 425,396 | 466,241 | 18.27% | 120,185 / 213,805 / 41,164 | 3,832 / 3,146 | 120,552 / 60,521 | 6,355,520 |
+| + D6: `IPD_POLICY` (cycle-lead `DISP` + `ipd` + fallthrough) | 424,848 | 466,241 | 18.29% | 119,654 / 213,788 / 41,177 | 3,832 / 3,146 | 120,552 / 60,521 | 6,374,496 |
 
 ---
 
@@ -80,3 +81,30 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
   * **Single-arm & 2-arm diamond if-conversion**: Folds pure/memory-bounded single-entry arms (≤10 live ops, no calls/divisions/atomics/escaping labels) into the predecessor's VLIW scheduling region.
   * **Safe speculative execution (`,sm`)**: Inside an if-converted arm, pure integer ALU writing block-local temporaries runs unpredicated with `,sm` (overlapping with the branch compare and saving `CDS` predicate slots), while stores, loads, FP ops, and `AirVar` writes remain strictly hardware-predicated (`? %predN` / `? ~%predN`).
 * **E8C2 Verification**: 12/12 AIR E2K tests pass, `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes: **−552 branches** (`21,841 → 21,289` local targets), **−1,290 packets**, **−10,336 code bytes**, **−2,496 padding bytes**, slot utilization **18.27%**.
+
+---
+
+## Deliverable 6: Cycle-Lead Branch Prep & Smart `SS.ipd` Prefetch Control (`AIWN_E2K_DEFAULT_IPD_POLICY`)
+
+* **Switch**: `AIWN_E2K_DEFAULT_IPD_POLICY` in `c/e2kconfig.h` (default `1`), env `AIWN_E2K_IPD_POLICY`, AIR flag `AIR_E2K_OPT_IPD_POLICY`.
+* **Rationale**: Per `docs/E2K_PREFETCH.md` and `relcc2/spec/isa/control-transfer.md`, omitting `SS.ipd` on E8C2 behaves like `ipd=3` (fetching 3×256 B = 768 B from L1I/L2), polluting L1I on cold/unlikely branches and short loops. Meanwhile, choosing `DISP+CT` purely on `e->n >= 5` emits 5-cycle prepares on 1-cycle wide VLIW regions, inserting idle `nop` stalls, and flushing on single-predecessor `AIR_NEXT` fallthroughs injects avoidable end-of-region #123567 padding packets.
+* **Implementation**:
+  * `estimate_region_cycles()` gates `DISP+CT` on ≥5 estimated issue cycles rather than raw IR op count, falling back to `IBRANCH` (zero speculative I-fetch, zero prepare wait) on short regions.
+  * Sets `ipd=0` on cold bounds-check failure prepares (`AIR_BOUNDS_CHECK`) and `ipd=1` (1×256 B line) on conditional `DISP` branches and short `self_loop` preludes.
+  * Avoids flushing/splitting VLIW scheduling regions across single-predecessor `AIR_NEXT` fallthrough blocks (`in_deg[k + 1] == 0`).
+* **E8C2 Verification**: 12/12 AIR E2K tests pass, `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes (`283,020 → 282,671` named HCRT packets; **−548** total packets, **−531** 0-slot packets, **−5,656** padding bytes, **18.29%** slot utilization).
+
+---
+
+## Summary of `c/e2kconfig.h` Switches
+
+All six optimizations are enabled by default in `c/e2kconfig.h` and can be toggled individually at compile time (`-DAIWN_E2K_DEFAULT_*=0`) or runtime (`AIWN_E2K_*=0`):
+
+| Compile-time Switch (`c/e2kconfig.h`) | Runtime Override | Default | AIR Flag |
+|---|---|---:|---|
+| `AIWN_E2K_DEFAULT_ALLOC_RR` | `AIWN_E2K_ALLOC_RR` | `1` | `AIR_E2K_OPT_ALLOC_RR` |
+| `AIWN_E2K_DEFAULT_GREG_SPILL` | `AIWN_E2K_GREG_SPILL` | `1` | `AIR_E2K_OPT_GREG_SPILL` |
+| `AIWN_E2K_DEFAULT_V5_PIPES` | `AIWN_E2K_V5_PIPES` | `1` (on `__iset__ >= 5`) | `AIR_E2K_OPT_V5_PIPES` |
+| `AIWN_E2K_DEFAULT_SCHED_LEVEL` | `AIWN_E2K_SCHED_LEVEL` | `2` | `AIR_E2K_OPT_SCHED_L1\|L2` |
+| `AIWN_E2K_DEFAULT_IFCONV` | `AIWN_E2K_IFCONV` | `1` | `AIR_E2K_OPT_IFCONV` |
+| `AIWN_E2K_DEFAULT_IPD_POLICY` | `AIWN_E2K_IPD_POLICY` | `1` | `AIR_E2K_OPT_IPD_POLICY` |

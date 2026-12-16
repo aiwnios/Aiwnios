@@ -207,7 +207,11 @@ should not be interpreted as game-frame speedups.
    spills); these are emitted instructions, not runtime event counts.
 
 See [the selective register-window experiment](E2K_REGISTER_WINDOWS.md)
-for native call-chain measurements and the immutable-callee requirement.
+for native call-chain measurements and the immutable-callee requirement,
+and [the E8C2 v5 pipeline optimization log](E2K_PIPELINE_OPTIMIZATIONS.md)
+for the default-on `c/e2kconfig.h` switches (RR allocation, `%g18..%g31`
+scratch/spill tier, 6-wide v5 FP, multi-pass scheduling, predicated
+if-conversion, and `SS.ipd` prefetch control).
 
 ## References
 

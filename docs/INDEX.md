@@ -9,6 +9,7 @@ Start with the [build and first command](../README.MD#holyc-to-jvm) or
 - [Developer manual](../DEVMAN.md): CIR layout, calling conventions and adding an opcode.
 - [WebAssembly](WASM_ARCHITECTURE.md): runtime linking, workers and task stacks.
 - [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates.
+- [Elbrus E8C2 v5 pipeline optimizations](E2K_PIPELINE_OPTIMIZATIONS.md): RR allocation, `%g18..%g31` spill tier, 6-wide FP, multi-pass VLIW scheduler, if-conversion and `SS.ipd` control.
 - [Roadmap and verification snapshots](TASKS.md): known gaps and historical results.
 
 ## JVM
