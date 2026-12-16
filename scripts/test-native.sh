@@ -196,6 +196,11 @@ if ((bc_status)) \
 fi
 echo "BOUNDS_CHECK_PASS ($BACKEND)"
 if ((IS_E2K)); then
+  CC=${CC:-lcc} "$ROOT/tests/backend/e2k/test_host.sh" "$BUILD_DIR"
+  python3 -B "$ROOT/tests/backend/e2k/check_frontend.py" "$BIN" \
+    --hcrt "$BUILD_DIR/HCRT2.BIN"
+  python3 -B "$ROOT/tests/compat/tinkwanios/desktop/run.py" \
+    --binary "$BIN" --boot "$BUILD_DIR"
   CC=${CC:-lcc} AIWN_TEST_BINARY="$BIN" AIWN_TEST_BOOT="$BUILD_DIR" \
     "$ROOT/tests/backend/e2k/test_uring.sh" --require
 fi
@@ -204,7 +209,11 @@ if ((TALONS)); then
     PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
       --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
   elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
-    PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
+    talons_screen="-screen 0 1280x1024x24"
+    if ((IS_E2K)); then
+      talons_screen="-screen 0 640x480x24 -noreset -extension GLX"
+    fi
+    PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "$talons_screen" \
       python3 "$ROOT/tests/gui/talons_headless.py" \
       --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
   else
