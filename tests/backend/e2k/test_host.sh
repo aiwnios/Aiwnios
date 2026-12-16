@@ -29,3 +29,8 @@ run ./test_host
   "$air/src/e2k_bridge.c" "$air/src/e2k_encode.c" "$air/src/e2k_thunk.c" \
   -o test_threads
 run ./test_threads
+"$CC" -std=gnu11 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  -Werror=implicit-function-declaration -Wno-incompatible-pointer-types \
+  -I"$build/c" -I"$root/c" -I"$root" -I"$air/include" \
+  "$root/tests/backend/e2k/test_slots.c" -o test_slots
+run ./test_slots

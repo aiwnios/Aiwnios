@@ -1,6 +1,5 @@
 // The reverse lookup may neither turn an interior address into a symbol
 // nor confuse the allocation size class with the emitted text extent.
-extern U8 *AiwnE2kNativeName(U8 *address,I64 *len);
 
 I64 bytes=-1,offset=0,packet;
 U8 *pc=&__GetTicks,*name=AiwnE2kNativeName(pc,&bytes);

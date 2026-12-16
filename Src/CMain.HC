@@ -570,10 +570,22 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
       //(16<=type)<=19, which also matched IET_REL_AARCH64_CALL (28), writing
       //it without its offset word.
       if (!tmpie->type ||
+#ifdef TARGET_E2K
+          tmpie->type==IET_E2K_TEXT_EXPORT ||
+#endif
 	(IET_REL32_EXPORT<=tmpie->type && tmpie->type<=IET_IMM64_EXPORT)) {
 	QueRem(tmpie);
 	*ptr++=tmpie->type;
 	*ptr(U32 *)++=tmpie->rip;
+#ifdef TARGET_E2K
+        if (tmpie->type==IET_E2K_TEXT_EXPORT) {
+          if (tmpie->rip<0 || tmpie->rip>I32_MAX || (tmpie->rip&7) ||
+              tmpie->offset<8 || (tmpie->offset&7) ||
+              tmpie->offset>aot_U8s-tmpie->rip)
+            throw('BinModul');
+          *ptr(U32 *)++=tmpie->offset;
+        }
+#endif
 	if (tmpie->str) {
 	  i=StrLen(tmpie->str);
 	  MemCpy(ptr,tmpie->str,i+1);

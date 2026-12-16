@@ -423,6 +423,8 @@ class CPatchTableAbsAddr
 // symbol and its nonnegative addend is relative to the loaded code base.
 #define IET_E2K_LITERAL64	34
 #define IET_E2K_MODULE64	35
+// [U32 entry,U32 text_bytes,U8 name[]]. Excludes pools and alignment.
+#define IET_E2K_TEXT_EXPORT	36
 #define IET_ASM_IMM_DEREF64	27
 #define IEF_IMM_NOT_REL		1
 //reserved
@@ -4043,6 +4045,9 @@ import U0 TaskContextSetRIP(U8 *,U8 *);
 import U0 MakeContext(U8 *,U8 *rip,U8*rsp);
 #ifdef TARGET_E2K
 import I64 AiwnE2kTaskSave(U8 *ctx);
+import I64 AiwnE2kDecode(U8 *pc,I64 available,I64 *out);
+import U8 *AiwnE2kNativeName(U8 *address,I64 *len);
+import U8 *AiwnE2kSlotName(U8 *address);
 import U0 AiwnE2kTaskRestore(U8 *ctx,U8 *lo,U8 *hi);
 #endif
 import U8 *AiwniosGetClipboard();
@@ -4265,6 +4270,9 @@ extern U0 MPIntsInit();
 extern U0 MakeContext(U8 *,U8 *rip,U8*rsp);
 #ifdef TARGET_E2K
 extern I64 AiwnE2kTaskSave(U8 *ctx);
+extern I64 AiwnE2kDecode(U8 *pc,I64 available,I64 *out);
+extern U8 *AiwnE2kNativeName(U8 *address,I64 *len);
+extern U8 *AiwnE2kSlotName(U8 *address);
 extern U0 AiwnE2kTaskRestore(U8 *ctx,U8 *lo,U8 *hi);
 #endif
 extern F64 Ln(F64);

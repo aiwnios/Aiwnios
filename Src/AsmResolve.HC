@@ -2,6 +2,9 @@ U0 AOTGlblsResolve(CCmpCtrl *cc,CAOT *tmpaot)
 {
   CAOTCtrl *aotc=cc->aotc;
   CHashFun *tmpf;
+#ifdef TARGET_E2K
+  CDbgInfo *dbg;
+#endif
   CAsmUnresolvedRef *tmpu=aotc->glbl_unresolved,*tmpu1;
   I64 i,j;
   CAOTImportExport *tmpie,*tmpie1;
@@ -100,6 +103,16 @@ U0 AOTGlblsResolve(CCmpCtrl *cc,CAOT *tmpaot)
 	  tmpie->aot=cc->aot;
 	  if (tmpex->type & HTF_IMM)
 	    tmpie->type++;
+#ifdef TARGET_E2K
+          // The code buffer is gone by now. Only subtract its two saved
+          // addresses; the distance to the next export also includes data.
+          if (tmpex->type&HTT_FUN && tmpie->type==IET_REL32_EXPORT &&
+              (dbg=tmpex->dbg_info)) {
+            tmpie->offset=dbg->body[dbg->max_line+1-dbg->min_line]-dbg->body[0];
+            if (tmpie->offset>0)
+              tmpie->type=IET_E2K_TEXT_EXPORT;
+          }
+#endif
 	  tmpie->str=StrNew(tmpex->str);
 	  tmpie->src_link=StrNew(tmpex->src_link);
 	  QueIns(tmpie,tmpaot->last_ie);

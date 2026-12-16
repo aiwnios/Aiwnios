@@ -14,6 +14,7 @@
 #include "c/aiwn_arch.h"
 #if AIWN_ARCH_E2K
 #  include "c/e2k_runtime.h"
+#  include "vendor/air/src/e2k_decode.h"
 #endif
 #include "c/aiwn_asm.h"
 #include "c/aiwn_except.h"
@@ -1453,6 +1454,16 @@ static int64_t STK___HC_CodeMiscJmpTableNew(int64_t *stk) {
 }
 
 #if AIWN_ARCH_E2K
+// One FFI crossing per wide instruction. The byte limit comes from the
+// function's text extent, never from an instruction's untrusted length.
+static int64_t STK_E2kDecode(int64_t *stk) {
+  if (stk[1] < 8) return 0;
+  return (int64_t)air_e2k_decode((const uint8_t *)(uintptr_t)stk[0],
+                                (size_t)stk[1], (uint64_t *)(uintptr_t)stk[2]);
+}
+
+extern int64_t STK_AiwnE2kSlotName(int64_t *stk);
+
 static void STK_E2kBoundsFail(int64_t *stk) {
   AiwnBoundsFail((void *)(uintptr_t)stk[0], stk[1]);
 }
@@ -1809,10 +1820,14 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
     PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
 #if AIWN_ARCH_E2K
+    PrsAddSymbol("AiwnE2kDecode", STK_E2kDecode, 3);
     // AIR emits symbolic references to these libc operations in AOT code.
     PrsAddSymbolNaked("__air_e2k_memmove", (void *)memmove, 3);
     PrsAddSymbolNaked("__air_e2k_memset", (void *)memset, 3);
     PrsAddSymbolNaked("__air_e2k_memcmp", (void *)memcmp, 3);
+#endif
+#if AIWN_ARCH_E2K
+    PrsAddSymbol("AiwnE2kSlotName", STK_AiwnE2kSlotName, 1);
 #endif
     PrsAddSymbol("MemCmp", STK_memcmp, 3);
     PrsAddSymbol("Bt", STK_Bt, 2);

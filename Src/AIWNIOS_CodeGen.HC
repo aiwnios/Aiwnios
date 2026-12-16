@@ -580,7 +580,12 @@ skip_convert:;
     __HC_CmpCtrl_ClearAOT(acc);
   if(info) {
     idx=cc->max_line-cc->min_line;
+#ifdef TARGET_E2K
+    // No invented source lines between the entry and the end of text.
+    *info=CAlloc((idx+2)*8+sizeof(CDbgInfo));
+#else
     *info=MAlloc((idx+2)*8+sizeof(CDbgInfo));
+#endif
     info[0]->min_line=cc->min_line;
     info[0]->max_line=cc->max_line;
   }
@@ -864,10 +869,17 @@ next_raw:;
     LexExcept(cc,"Undefined label reference");
   } else if(handoff_res==1)
     throw("Compiler");
+#ifdef TARGET_E2K
+  // The backend writes one exclusive text-end pointer, even for a
+  // function with no line records. idx still includes any data pool.
+  U8 *e2k_text_end=NULL;
+  aiwnios_dbg_info=&e2k_text_end;
+#else
   if(reported_min_ln!=I16_MAX) {
     aiwnios_dbg_info=CAlloc(8*(reported_max_ln-reported_min_ln+2));
   } else 
 	aiwnios_dbg_info=NULL;
+#endif
   // AOT statement compiles use a fresh CCmpCtrl (no cur_fun).  Hand the
   // enclosing function's stable name to the backend before compiling so the
   // finished body can be registered as an AOT inline candidate.  Non-function
@@ -957,6 +969,17 @@ next_raw:;
 
 
   if(res_sz) *res_sz=idx;
+#ifdef TARGET_E2K
+  if(info) {
+    // A stale native backend returns the entry here. Never substitute
+    // idx: even a multiple of eight can include strings and jump data.
+    if(e2k_text_end<=machine_code || e2k_text_end>machine_code+idx ||
+       ((e2k_text_end-machine_code)&7))
+      LexExcept(cc,"Missing e2k text extent; rebuild the native backend");
+    info[0]->body[0]=machine_code;
+    info[0]->body[cc->max_line-cc->min_line+1]=e2k_text_end;
+  }
+#else
   if(info&&aiwnios_dbg_info) {
     if(reported_min_ln!=I16_MAX&&reported_min_ln>=cc->min_line) {
       foff=reported_min_ln-cc->min_line+1;
@@ -966,6 +989,7 @@ next_raw:;
     info[0]->body[cc->max_line-cc->min_line+1]=idx+machine_code;
   }
   Free(aiwnios_dbg_info);
+#endif
   
   //
   //Turn the CMT_HASH_ENTRY to CMT_LABEL to avoid freeing the CHash.

@@ -196,8 +196,11 @@ if ((bc_status)) \
 fi
 echo "BOUNDS_CHECK_PASS ($BACKEND)"
 if ((IS_E2K)); then
+  CC=${CC:-lcc} "$ROOT/tests/backend/e2k/test_aot_text.sh" "$BUILD_DIR/HCRT2.BIN"
   CC=${CC:-lcc} "$ROOT/tests/backend/e2k/test_host.sh" "$BUILD_DIR"
   python3 -B "$ROOT/tests/backend/e2k/check_frontend.py" "$BIN" \
+    --hcrt "$BUILD_DIR/HCRT2.BIN"
+  python3 -B "$ROOT/tests/backend/e2k/check_uf.py" "$BIN" \
     --hcrt "$BUILD_DIR/HCRT2.BIN"
   python3 -B "$ROOT/tests/compat/tinkwanios/desktop/run.py" \
     --binary "$BIN" --boot "$BUILD_DIR"

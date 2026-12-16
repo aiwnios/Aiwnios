@@ -179,7 +179,10 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   if (size) *size = (int64_t)end;
   if (report_stats) air_e2k_report_stats(cc, info->is_aot, &stats);
   al->f.e2k_stats = NULL;
-  if (dbg) dbg[0] = entry; /* Exact per-CIR-line offsets need an AIR line table. */
+  /* Keep the returned allocation size inclusive of data for the loader.
+   * The e2k HolyC handoff uses its first debug word for the exclusive
+   * end of text. Arbitrary static data can look like valid packets. */
+  if (dbg) dbg[0] = entry + code.size;
   free((void *)(uintptr_t)cc->backend_user_data0);
   cc->backend_user_data0 = 0;
   air_machine_code_dispose(&code);

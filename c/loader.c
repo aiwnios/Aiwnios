@@ -65,6 +65,109 @@ static int aot_deref_cnt;
 #define IET_WASM_FUNC        33
 
 #if AIWN_ARCH_E2K
+typedef struct {
+  uintptr_t site;
+  const char *name;
+} E2kSlot;
+
+typedef struct {
+  E2kSlot *slots;
+  size_t count, capacity;
+  int failed;
+} E2kSlotBuild;
+
+typedef struct {
+  size_t count;
+  E2kSlot slots[];
+} E2kSlotMap;
+
+/* The HCRT is process-lifetime, unlike a compiler heap. Publish one
+ * immutable index before running guest initializers (which can enter the
+ * command loop). Names don't borrow from the input BIN or mutable code. */
+static E2kSlotMap *e2k_boot_slots;
+
+static void E2kSlotAdd(E2kSlotBuild *b, uintptr_t site, const char *name) {
+  if (b->failed)
+    return;
+  if (b->count == b->capacity) {
+    if (b->capacity > SIZE_MAX / 2 / sizeof(E2kSlot)) {
+      b->failed = 1;
+      return;
+    }
+    size_t cap = b->capacity ? b->capacity * 2 : 64;
+    E2kSlot *slots = realloc(b->slots, cap * sizeof(*slots));
+    if (!slots) {
+      b->failed = 1;
+      return;
+    }
+    b->slots = slots;
+    b->capacity = cap;
+  }
+  b->slots[b->count++] = (E2kSlot){site, name};
+}
+
+static int E2kSlotCompare(const void *a, const void *b) {
+  uintptr_t x = ((const E2kSlot *)a)->site, y = ((const E2kSlot *)b)->site;
+  return (x > y) - (x < y);
+}
+
+static void E2kSlotsPublish(E2kSlotBuild *b) {
+  if (b->failed || !b->count ||
+      __atomic_load_n(&e2k_boot_slots, __ATOMIC_ACQUIRE))
+    return;
+  qsort(b->slots, b->count, sizeof(*b->slots), E2kSlotCompare);
+  size_t count = 0, name_bytes = 0;
+  for (size_t i = 0; i < b->count;) {
+    const E2kSlot first = b->slots[i++];
+    int ambiguous = 0;
+    while (i < b->count && b->slots[i].site == first.site)
+      ambiguous |= strcmp(first.name, b->slots[i++].name) != 0;
+    if (ambiguous)
+      continue; // Conflicting records don't establish an exact name.
+    size_t bytes = strlen(first.name) + 1;
+    if (bytes > SIZE_MAX - name_bytes)
+      return;
+    name_bytes += bytes;
+    b->slots[count++] = first;
+  }
+  if (!count || name_bytes > SIZE_MAX - sizeof(E2kSlotMap) ||
+      count > (SIZE_MAX - sizeof(E2kSlotMap) - name_bytes) / sizeof(E2kSlot))
+    return;
+  E2kSlotMap *map = malloc(sizeof(*map) + count * sizeof(E2kSlot) + name_bytes);
+  if (!map)
+    return;
+  map->count = count;
+  char *names = (char *)(map->slots + count);
+  for (size_t i = 0; i < count; ++i) {
+    size_t bytes = strlen(b->slots[i].name) + 1;
+    memcpy(names, b->slots[i].name, bytes);
+    map->slots[i] = (E2kSlot){b->slots[i].site, names};
+    names += bytes;
+  }
+  E2kSlotMap *none = NULL;
+  if (!__atomic_compare_exchange_n(&e2k_boot_slots, &none, map, 0,
+                                  __ATOMIC_RELEASE, __ATOMIC_RELAXED))
+    free(map);
+}
+
+int64_t STK_AiwnE2kSlotName(int64_t *words) {
+  const uintptr_t site = (uintptr_t)words[0];
+  const E2kSlotMap *map = __atomic_load_n(&e2k_boot_slots, __ATOMIC_ACQUIRE);
+  if (!map || !site || (site & 7))
+    return 0;
+  size_t lo = 0, hi = map->count;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (site == map->slots[mid].site)
+      return (intptr_t)map->slots[mid].name;
+    if (site < map->slots[mid].site)
+      hi = mid;
+    else
+      lo = mid + 1;
+  }
+  return 0;
+}
+
 static void PatchE2kLiteral(char *site, uint64_t value, int publish_now) {
   // LTS syllables run backwards within the packet; the bytes in each
   // syllable remain little endian. Sites need only 4-byte alignment.
@@ -99,7 +202,7 @@ static void PatchAArch64Branch(char *site, int64_t target) {
 static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
                           const char *buf_end) {
   char *src = *_src, *ptr2, *st_ptr;
-  int64_t i, etype, offset;
+  int64_t i, etype = -1, offset;
   CHashExport *tmpex = NULL;
   int64_t first = 1;
   // GNU extension, copied from TINE(https://github.com/eb-lan/TINE)
@@ -356,6 +459,14 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
     }
 #endif
   }
+#if AIWN_ARCH_E2K
+  // Leave the actual end record for LoadPass1 even when it is the very
+  // last byte in the file. Reaching buf_end *without* one is truncated.
+  if (etype == IET_END) {
+    *_src = src - 1;
+    return;
+  }
+#endif
   if (buf_end && src >= buf_end)
     *_src = (char *)buf_end;
   else
@@ -376,10 +487,14 @@ static void SysSymImportsResolve2(char *st_ptr, int64_t ld_flags) {
   SetWriteNP(old);
 }
 
-static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
-                      const char *buf_end) {
+static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
+                      const char *buf_end
+#if AIWN_ARCH_E2K
+                      , E2kSlotBuild *slots, const char *original_data
+#endif
+                      ) {
   char *ptr2, *ptr3, *st_ptr;
-  int64_t i, j, cnt, etype;
+  int64_t i, j, cnt, etype = -1;
   CHashExport *tmpex = NULL;
   aot_deref_cnt = 0;
 #if AIWN_ARCH_E2K
@@ -387,11 +502,25 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
 #endif
   while (src < buf_end && (etype = (unsigned char)*src++)) {
     if (buf_end - src < 4)
-      return;
+      return false;
     i = READ_NUM(src, int32_t);
     src += 4;
     switch (etype) {
 #if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_TEXT_EXPORT: {
+      if (buf_end - src < 6 || !src[4])
+        throw(READ_NUM("BINM", int32_t));
+      uint32_t bytes = READ_NUM(src, uint32_t);
+      if (i < 0 || (i & 7) || bytes < 8 || (bytes & 7) ||
+          i + (int64_t)bytes > image_bytes ||
+          !memchr(src + 4, 0, (size_t)(buf_end - src - 4)))
+        throw(READ_NUM("BINM", int32_t));
+      // The C loader installs plain exports. The HC loader retains the
+      // exact text extent for Uf without touching any inline data.
+      src += 4;
+      etype = IET_REL32_EXPORT;
+      break;
+    }
     case AIWN_IET_E2K_MODULE64:
     case AIWN_IET_E2K_LITERAL64:
       if (buf_end - src < 5 || i < 0 || (i & 3) || i > image_bytes - 8)
@@ -412,14 +541,14 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
 #endif
     case IET_REL_I0 ... IET_REL_RISCV:
       if (buf_end - src < 4)
-        return;
+        return false;
       src += 4;
       break;
     }
     st_ptr = src;
     char *nul = memchr(st_ptr, 0, (size_t)(buf_end - st_ptr));
     if (!nul)
-      return;
+      return false;
     src = nul + 1;
     switch (etype) {
     case IET_REL32_EXPORT:
@@ -444,20 +573,31 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
     case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
     case IET_ASM_IMM_DEREF32:
     case IET_ASM_IMM_DEREF64:
+#if AIWN_ARCH_E2K
+      if (slots && etype == IET_IMM_I64 && *st_ptr &&
+          i >= 0 && !(i & 7) && i <= image_bytes - 8) {
+        // Names come from the original validated patch stream, not from
+        // the relocated slot contents or a nearest-address search.
+        const char *entry = st_ptr - 9;
+        const char *original = original_data + (entry - module_base);
+        if (!memcmp(original, entry, (size_t)(nul - entry) + 1))
+          E2kSlotAdd(slots, (uintptr_t)(module_base + i), original + 9);
+      }
+#endif
       src = (etype >= 13) ? (st_ptr - 5) : (st_ptr - 9);
       LoadOneImport(&src, module_base, ld_flags, buf_end);
       if (src > buf_end)
-        return;
+        return false;
       break;
     case IET_ABS_ADDR:
       cnt = i;
       if (cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 4)
-        return;
+        return false;
       for (j = 0; j < cnt; j++) {
         int32_t rel = READ_NUM(src, int32_t);
         src += 4;
         if (rel < 0 || (size_t)rel + sizeof(int64_t) > (size_t)(buf_end - module_base))
-          return;
+          return false;
         ptr2 = module_base + rel;
         // Changed to 64bit by nroot
         uint64_t off = 0;
@@ -471,14 +611,14 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
     case IET_CODE_HEAP:
     case IET_ZEROED_CODE_HEAP:
       if (buf_end - src < 4)
-        return;
+        return false;
       {
         int32_t hsz = READ_NUM(src, int32_t);
         src += 4;
         if (hsz < 0 || hsz > (64 * 1024 * 1024))
-          return;
+          return false;
         if (i < 0 || (uint64_t)i > (uint64_t)(buf_end - src) / 8)
-          return;
+          return false;
         ptr3 = hsz ? A_CALLOC(hsz, NULL) : NULL;
       }
     end:
@@ -495,14 +635,14 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
       }
       cnt = i;
       if (cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 8)
-        return;
+        return false;
       for (j = 0; j < cnt; j++) {
         int32_t rel = READ_NUM(src, int32_t);
         src += 4;
         int64_t off = READ_NUM(src, int32_t);
         src += 4;
         if (rel < 0 || (size_t)rel + sizeof(int64_t) > (size_t)(buf_end - module_base))
-          return;
+          return false;
         ptr2 = module_base + rel;
         uint64_t val = (uint64_t)off + (uintptr_t)ptr3;
         memcpy(MemGetWritePtr(ptr2), &val,
@@ -512,11 +652,11 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
     case IET_DATA_HEAP:
     case IET_ZEROED_DATA_HEAP:
       if (buf_end - src < 8)
-        return;
+        return false;
       cnt = READ_NUM(src, int64_t);
       src += 8;
       if (cnt < 0 || cnt > buf_end - src)
-        return;
+        return false;
       ptr3 = (cnt > 0) ? A_CALLOC(cnt, NULL) : NULL;
       if (cnt > 0 && ptr3)
         memcpy(MemGetWritePtr(ptr3), src, cnt); // MemGetWritePtr For openBSD
@@ -524,6 +664,7 @@ static void LoadPass1(char *src, char *module_base, int64_t ld_flags,
       goto end;
     }
   }
+  return etype == IET_END;
 }
 
 static void LoadPass2(char *src, char *module_base, const char *buf_end) {
@@ -540,6 +681,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     src += 4;
     switch (etype) {
 #if AIWN_ARCH_E2K
+    case AIWN_IET_E2K_TEXT_EXPORT:
     case AIWN_IET_E2K_MODULE64:
     case AIWN_IET_E2K_LITERAL64:
 #endif
@@ -744,13 +886,28 @@ lo_skip:
 #if !defined(__EMSCRIPTEN__)
   {
     const char *buf_end = (char *)bfh_addr + size;
+#if AIWN_ARCH_E2K
+    E2kSlotBuild slots = {0};
+    bool valid = LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset,
+                           bfh_addr->data, 0, buf_end,
+                           boot_hcrt ? &slots : NULL, fbuf + data_off);
+#else
     LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data,
               0, buf_end);
+#endif
     if (boot_hcrt == 2 &&
         !HashSingleTableFind("AiwnEmbeddedHcrtV1", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+#if AIWN_ARCH_E2K
+      free(slots.slots);
+#endif
       SetWriteNP(old);
       return NULL;
     }
+#if AIWN_ARCH_E2K
+    if (valid)
+      E2kSlotsPublish(&slots);
+    free(slots.slots);
+#endif
 #if defined(__APPLE__) || AIWN_ARCH_E2K
     // Pass 2 executes initializers. Publish the entire relocated image
     // (not just individual fixups) before the first guest instruction.

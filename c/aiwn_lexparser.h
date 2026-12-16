@@ -4,7 +4,10 @@
 
 // AOT literals use an e2k LTS pair (high word before low), not an ordinary
 // uint64_t slot. Keep these record types in sync with Src/KernelA.HH.
-enum { AIWN_IET_E2K_LITERAL64 = 34, AIWN_IET_E2K_MODULE64 = 35 };
+enum {
+  AIWN_IET_E2K_LITERAL64 = 34, AIWN_IET_E2K_MODULE64 = 35,
+  AIWN_IET_E2K_TEXT_EXPORT = 36
+};
 
 // Cached env lookups: getenv() is called per compile / per symbol resolve.
 int64_t AiwnClDebugCached(void);
