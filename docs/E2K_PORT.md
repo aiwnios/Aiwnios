@@ -80,6 +80,31 @@ than the consolidated POSIX path, and slowed scalar write/size/read loops
 relative to both. Keep the requested ring path and improve amortization;
 do not infer speed from syscall counts alone.
 
+## Inspect native HolyC code
+
+`Uf("Name")` uses [the HolyC e2k disassembler](../Src/UAsmE2K.HC).
+It consumes the actual wide instructions, not a reconstruction from AIR.
+It displays channel syllables, predicate and speculation flags, MAS and
+ALES, window/control and prefetch fields, block targets, and names for
+known function, global, thunk and import-slot addresses. A named import
+slot is marked `@slot`; it is not the final call target. Anonymous block
+labels are relative to the function, so they are usable across runs.
+
+JIT debug metadata bounds the scan at the last instruction, before the
+literal pool. New e2k AOT modules carry exact exported text lengths.
+Older modules can still load, but an export with no known text extent
+cannot be disassembled safely.
+
+```sh
+CC=lcc tests/backend/e2k/test_aot_text.sh build-e2k/HCRT2.BIN
+python3 -B tests/backend/e2k/check_uf.py build-e2k/aiwnios --hcrt build-e2k/HCRT2.BIN
+```
+
+On real E8C2 all three Uf checks passed: named JIT/HCRT/thunk targets,
+a compiled then loaded AOT module, and real per-packet v5 fixtures. The
+HCRT sweep validated 1,640 named functions and 21,731 local control
+targets in that build.
+
 ## Native rendering baseline
 
 Measured on E8C2 with Aiwnios `80623bb`, AIR `848cc7c6`, native LCC
