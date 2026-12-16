@@ -4041,6 +4041,10 @@ import U0 ExitAiwnios(I32 ec=0);
 import U0 MPIntsInit();
 import U0 TaskContextSetRIP(U8 *,U8 *);
 import U0 MakeContext(U8 *,U8 *rip,U8*rsp);
+#ifdef TARGET_E2K
+import I64 AiwnE2kTaskSave(U8 *ctx);
+import U0 AiwnE2kTaskRestore(U8 *ctx,U8 *lo,U8 *hi);
+#endif
 import U8 *AiwniosGetClipboard();
 import U0 AiwniosSetClipboard(U8 *);
 import U0 InteruptCore(I64);
@@ -4259,6 +4263,10 @@ extern I64 CallVaArgs(U8 *,I64 argc1,I64 *argv1,...);
 extern U0 ExitAiwnios(I32 ec=0);
 extern U0 MPIntsInit();
 extern U0 MakeContext(U8 *,U8 *rip,U8*rsp);
+#ifdef TARGET_E2K
+extern I64 AiwnE2kTaskSave(U8 *ctx);
+extern U0 AiwnE2kTaskRestore(U8 *ctx,U8 *lo,U8 *hi);
+#endif
 extern F64 Ln(F64);
 extern U8 *AiwniosGetClipboard();
 extern U0 AiwniosSetClipboard(U8 *);

@@ -73,11 +73,16 @@ U0 TaskFocusNext()
 #define TaskContextSave 0
 extern U0 AiwnWasmYield(I64 park_task,I64 next_task);
 #else
+#ifdef TARGET_E2K
+// Scheduler contexts have a guest task owner, unlike an exception pad.
+#define TaskContextSave AiwnE2kTaskSave(Fs->context_save_area)
+#else
 #define TaskContextSave AIWNIOS_SetJmp(Fs->context_save_area)
+#define AIWN_TASK_PATCH_BPTS 1
+#endif
 #endif
 extern I64 TaskEnd();
 U0 TaskContextRestore(CTask *task) {
-  CBpt *bp;
 #ifdef TARGET_WASM
   CTask *self=Fs;
   if (task!=self)
@@ -102,7 +107,8 @@ U0 TaskContextRestore(CTask *task) {
   return;
 #endif
   //TODO increase Gs->swap_center;
-#ifndef TARGET_WASM
+#ifdef AIWN_TASK_PATCH_BPTS
+  CBpt *bp;
   if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
     for(bp=task->bpt_lst;bp;bp=bp->next) {
       //https://github.com/scottt/debugbreak 
@@ -114,7 +120,16 @@ U0 TaskContextRestore(CTask *task) {
     Gs->swap_cnter++;
   task->swap_cnter++;
   SetFs(task);
+#ifdef TARGET_E2K
+  // Spawned tasks own their software stacks across separate IET_MAIN
+  // entries. The gateway must still reject a retired native activation.
+  U8 *hi=NULL;
+  if (task->stk)
+    hi=(task->stk+MSize(task->stk))&-16;
+  AiwnE2kTaskRestore(task->context_save_area,task->stk,hi);
+#else
   AIWNIOS_LongJmp(task->context_save_area);
+#endif
 }
 U0 Yield() {
   CTask *task=Fs;
@@ -125,10 +140,10 @@ U0 Yield() {
    * time would park this stack under the killed task's key and lose it. */
   CTask *self_task=Fs;
 #endif
-  CBpt *bp;
   I64 now=__GetTicks; // one clock read per yield, not one per skipped task
   Gs->last_yield=cnts.jiffies=now;
-#ifndef TARGET_WASM
+#ifdef AIWN_TASK_PATCH_BPTS
+  CBpt *bp;
   if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
     for(bp=task->bpt_lst;bp;bp=bp->next) {
       *bp->addr=bp->val;

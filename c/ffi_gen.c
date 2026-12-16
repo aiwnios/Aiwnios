@@ -13,6 +13,8 @@ void *GenFFIBinding(CHeapCtrl *heap, void *fptr, int64_t arity) {
 void *GenFFIBindingNaked(CHeapCtrl *heap, void *fptr, int64_t arity) {
   /* These functions manipulate the caller's guest frame. Inserting a
    * native call or another gateway here would save the wrong continuation. */
+  if (fptr == (void *)AiwnE2kTaskSave)
+    return (void *)air_e2k_guest_task_save;
   if (fptr == (void *)AIWNIOS_getcontext)
     return (void *)air_e2k_guest_setjmp;
   if (fptr == (void *)AIWNIOS_setcontext)

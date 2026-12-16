@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Check an unstripped dynamic e2k executable and optional runtime evidence.
+
+Static checks cover the main ELF, not its DSOs or runtime-generated code.
+Dynamic checks cover observed *ordinary* Linux syscalls, not fast traps.
+Use strace -f -n -o trace on an e2k machine or the MCST QEMU plugin. Never
+feed x86 host strace output for an emulated run to this target-ABI checker.
+"""
+import argparse
+from collections import Counter
+import os
+import re
+import subprocess
+import sys
+
+# MCST Linux UAPI asm/unistd.h, asm/e2k_syswork.h (e2k64 trap 3).
+FORBIDDEN = {
+    226: "e2k_sigsetjmp", 227: "e2k_longjmp", 230: "e2k_longjmp2",
+    252: "set_backtrace", 253: "get_backtrace", 254: "access_hw_stacks",
+    369: "setcontext", 370: "makecontext", 371: "swapcontext", 372: "freecontext",
+}
+# syswork(FLUSH_CMD_CACHES) is permitted; unknown kinds require review.
+CACHE_FLUSH = 8
+API = re.compile(
+    r"_*(?:libc_)?(?:(?:sig)?(?:set|long)jmp(?:2|_chk)?|"
+    r"(?:get|set|make|swap|free)context(?:_e2k)?|(?:get|set)_backtrace|"
+    r"backtrace(?:_symbols(?:_fd)?)?|access_hw_stacks|"
+    r"(?:fast_sys_)?(?:getcontext|set_return)|pthread_(?:exit|cancel)|"
+    r"Unwind_\w+|e2k_(?:sigsetjmp|longjmp2?))$"
+)
+CHAIN = re.compile(r"%(?:pcs(?:p|htp)|ps(?:p|htp)|cr[01])(?:[._]|\b)", re.I)
+CALL = re.compile(r"call\s+%ctpr([1-3]),\s*wbs\s*=\s*(0x[0-9a-f]+|[0-9]+)$")
+# strace -n or -f -n -o. Require numeric syscall IDs even if the kernel or
+# strace version renders unsupported entries as syscall_0x... .
+STRACE = re.compile(r"^\s*(?:(?:\d+|\[pid\s+\d+\])\s+)?\[\s*(\d+)\]\s+(\w+)\((.*)")
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def check_binary(elf, prefix):
+    env = dict(os.environ, LC_ALL="C")
+    symbols = subprocess.check_output([prefix + "nm", "-S", elf], text=True, env=env)
+    start = end = None
+    blocked = set()
+    for line in symbols.splitlines():
+        fields = line.split()
+        if len(fields) < 2:
+            continue
+        name = fields[-1].split("@")[0]
+        if API.fullmatch(name):
+            blocked.add(name)
+        if name == "air_e2k_gateway" and len(fields) == 4:
+            start = int(fields[0], 16)
+            end = start + int(fields[1], 16)
+    require(start is not None and end > start, "need unstripped air_e2k_gateway with size")
+    function = ""
+    addr = -1
+    gates = []
+    returns = 0
+    target_ok = False
+    require(start % 4096 == 0 and end - start <= 0xdc0, "unsafe gateway placement")
+    with subprocess.Popen([prefix + "objdump", "-d", elf], text=True, env=env,
+                          stdout=subprocess.PIPE) as process:
+        for line in process.stdout:
+            op = line.strip()
+            if not op:
+                continue
+            if not target_ok and "file format elf64-e2k" in op:
+                target_ok = True
+            if op.endswith(">:"):
+                function = op.split("<", 1)[-1][:-2]
+                continue
+            if op.endswith(":") and re.fullmatch(r"[a-f\d]+:", op):
+                addr = int(op[:-1], 16)
+                continue
+            # Explicit trap instructions anywhere in a dynamically linked
+            # program need review. The syscall() wrapper lives in libc.
+            if (("%p" in op or "%cr" in op) and CHAIN.search(op)) or op.startswith("sdisp "):
+                blocked.add(f"{function}: {op}")
+            if not start <= addr < end:
+                continue
+            if re.match(r"call\b", op):
+                match = CALL.fullmatch(op)
+                if not match or function != "air_e2k_native_thunk":
+                    blocked.add(f"unexpected call in {function}: {op}")
+                else:
+                    gates.append((int(match[1]), int(match[2], 0)))
+            if re.match(r"return\b", op):
+                returns += 1
+                if op != "return %ctpr3" or function not in (
+                        "air_e2k_guest_leave", "air_e2k_native_thunk", "air_e2k_guest_longjmp"):
+                    blocked.add(f"unexpected return in {function}: {op}")
+        require(not process.wait(), "objdump failed")
+    require(target_ok, "not an e2k64 ELF or unsupported objdump format")
+    require(not blocked, "forbidden or unreviewed host path: " + "; ".join(sorted(blocked)))
+    require(gates in ([(1, 8), (2, 8)], [(2, 12), (1, 8), (2, 8)]) and returns == 3,
+            f"gateway shape changed: CTPRs={gates}, native returns={returns}")
+    print(f"PASS main ELF: {end-start} gateway bytes, native call sites={len(gates)}, "
+          f"native return sites={returns}, no direct context APIs, SDISP or chain access")
+
+
+def check_records(calls, work):
+    for nr, name in FORBIDDEN.items():
+        require(not calls[nr], f"forbidden {name} (e2k syscall {nr}) x{calls[nr]}")
+    require(calls[228] == sum(work.values()), "missing syswork operation IDs")
+    for op in work:
+        require(op == CACHE_FLUSH, f"unreviewed e2k_syswork({op})")
+    require(calls[1] or calls[300], "missing e2k exit or exit_group; wrong ABI or partial log")
+    print(f"PASS ordinary e2k syscalls: total={sum(calls.values())}, "
+          f"unique={len(+calls)}, cache flushes={calls[228]}, forbidden=0")
+
+
+def check_plugin(lines):
+    calls, work = Counter(), Counter()
+    end = False
+    for line in lines:
+        if "air-e2k-audit " not in line:
+            continue
+        match = re.fullmatch(r"air-e2k-audit (nr|syswork|end) (\d+) (\d+)", line.strip())
+        require(match and not end, "malformed or concatenated plugin report")
+        kind, key, value = match[1], int(match[2]), int(match[3])
+        if kind == "end":
+            require(key == sum(calls.values()) and not value, "partial or unknown plugin records")
+            end = True
+        else:
+            (calls if kind == "nr" else work)[key] += value
+    require(end, "incomplete plugin log")
+    check_records(calls, work)
+
+
+def check_strace(lines):
+    calls, work = Counter(), Counter()
+    complete = False
+    for i, line in enumerate(lines, 1):
+        m = STRACE.match(line)
+        if not m:
+            if "+++ exited with " in line:
+                complete = True
+                continue
+            if re.search(r"<\.\.\. \w+ resumed>|--- SIG", line):
+                continue
+            raise ValueError(f"unrecognised trace line {i}; use native strace -f -n -o")
+        nr, name, args = int(m[1]), m[2], m[3]
+        require(not API.fullmatch(name), f"forbidden traced API: {name}")
+        if name in ("exit", "exit_group"):
+            require(nr == {"exit": 1, "exit_group": 300}[name], "not an e2k syscall trace")
+        calls[nr] += 1
+        if nr == 228:
+            op = args.split(",", 1)[0].strip()
+            work[CACHE_FLUSH if op == "FLUSH_CMD_CACHES" else int(op, 0)] += 1
+    require(complete, "incomplete native strace log")
+    check_records(calls, work)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("elf")
+    parser.add_argument("--prefix", default="", help="e.g. /opt/bin/e2k-linux-")
+    parser.add_argument("--strace", help="native e2k strace -f -n -o output")
+    parser.add_argument("--plugin", help="stderr from MCST QEMU with context_plugin.c")
+    args = parser.parse_args()
+    check_binary(args.elf, args.prefix)
+    for path, check in ((args.plugin, check_plugin), (args.strace, check_strace)):
+        if path:
+            with open(path, encoding="utf-8", errors="replace") as log:
+                check(log)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"FAIL: {error}")

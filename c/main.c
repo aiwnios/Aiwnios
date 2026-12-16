@@ -1718,6 +1718,10 @@ static void BootAiwnios(char *bootstrap_text) {
 #else
     PrsAddSymbol("TaskContextSetRIP", STK_TaskContextSetRIP, 2);
     PrsAddSymbol("MakeContext", STK_AIWNIOS_makecontext, 3);
+#  if AIWN_ARCH_E2K
+    PrsAddSymbolNaked("AiwnE2kTaskSave", AiwnE2kTaskSave, 1);
+    PrsAddSymbol("AiwnE2kTaskRestore", AiwnE2kTaskRestore, 3);
+#  endif
 #endif
     PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
     PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
@@ -2128,6 +2132,9 @@ static void AiwniosBye() {
   static int64_t done = 0;
   if (!done) {
     done = 1;
+#if AIWN_ARCH_E2K && AIR_E2K_PROFILE
+    AiwnE2kReportProfile(); // _Exit skips atexit and TLS destructors.
+#endif
     AiwniosTUIDisable();
     DeinitVideo();
     DeinitSound();

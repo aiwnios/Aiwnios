@@ -80,6 +80,7 @@ int main(void) {
   assert(!pthread_join(thread, NULL));
   void *jmp = GenFFIBindingNaked(NULL, jump_from_c, 0);
   assert(FFI_CALL_TOS_0(jmp) == 1);
+  assert(GenFFIBindingNaked(NULL, AiwnE2kTaskSave, 1) == air_e2k_guest_task_save);
   assert(GenFFIBindingNaked(NULL, AIWNIOS_getcontext, 1) == air_e2k_guest_setjmp);
   assert(GenFFIBindingNaked(NULL, AIWNIOS_setcontext, 1) == air_e2k_guest_longjmp);
   assert(!FFI_CALL_TOS_0(CL_DoNothingAddr()));

@@ -13,6 +13,7 @@
 #include "vendor/air/src/e2k_encode.h"
 #include "vendor/air/src/e2k_thunk.h"
 
+#include <inttypes.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,7 +25,7 @@ typedef struct GuestStack {
   struct GuestStack *next;
   void *mapping;
   size_t size;
-  uintptr_t top;
+  uintptr_t top, lo;
 } GuestStack;
 
 static pthread_key_t stack_key;
@@ -36,7 +37,44 @@ static void bridge_error(const char *reason) {
   abort();
 }
 
+#if AIR_E2K_PROFILE
+/* The process may exit directly from a C import; that path bypasses both
+ * entry_end and the main thread's pthread-key destructors. Report *this*
+ * thread only, without looking through another thread's live frames. */
+void AiwnE2kReportProfile(void) {
+  static _Thread_local uint64_t reported;
+  AirE2kThread *t = air_e2k_thread();
+  const AirE2kProfile *p = &t->stats;
+  if (reported == p->entries)
+    return;
+  reported = p->entries;
+  flockfile(stderr);
+  fprintf(stderr, "e2k-bridge owner=%" PRIu64 " entries=%" PRIu64
+          " callbacks=%" PRIu64 " active_peak=%" PRIu64 " ffi=%" PRIu64
+          " ffi_depth_max=%" PRIu64 " ffi_stack_max=%" PRIu64
+          " incomplete=%" PRIu64 " saves=%" PRIu64 " task_saves=%" PRIu64
+          " jumps=%" PRIu64 " transfers=%" PRIu64 " polls=%" PRIu64
+          " stops=%" PRIu64 " switches=%" PRIu64 " fresh=%" PRIu64
+          " rebinds=%" PRIu64 " rejected=%" PRIu64 " propagated=%" PRIu64
+          " stale=%" PRIu64 " ffi_depth=",
+          t->owner, p->entries, p->callbacks, p->active_peak, p->ffi,
+          p->ffi_max_depth, p->ffi_max_stack, p->incomplete_walks, p->saves,
+          p->task_saves, p->jumps, p->transfers, p->polls, p->stops,
+          p->switches, p->fresh, p->rebinds, p->rejected, p->propagated, p->stale);
+  int comma = 0;
+  for (unsigned i = 0; i <= AIR_E2K_DEPTH_LAST; ++i)
+    if (p->depth[i])
+      fprintf(stderr, "%s%u%s:%" PRIu64, comma++ ? "," : "", i,
+              i == AIR_E2K_DEPTH_LAST ? "+" : "", p->depth[i]);
+  fputc('\n', stderr);
+  funlockfile(stderr);
+}
+#endif
+
 static void free_stacks(void *ptr) {
+#if AIR_E2K_PROFILE
+  AiwnE2kReportProfile();
+#endif
   GuestStack *s = ptr;
   while (s) {
     GuestStack *next = s->next;
@@ -47,6 +85,10 @@ static void free_stacks(void *ptr) {
 }
 
 static void init_stack_key(void) {
+#if AIR_E2K_PROFILE
+  if (atexit(AiwnE2kReportProfile))
+    bridge_error("cannot register bridge profile output");
+#endif
   if (pthread_key_create(&stack_key, free_stacks))
     bridge_error("cannot register thread stack cleanup");
 }
@@ -67,7 +109,8 @@ static GuestStack *entry_stack(void) {
     GuestStack *s = malloc(sizeof(*s));
     if (!s)
       bridge_error("cannot allocate guest stack descriptor");
-    *s = (GuestStack){NULL, mapping, size, (uintptr_t)(mapping + page + usable)};
+    *s = (GuestStack){NULL, mapping, size, (uintptr_t)(mapping + page + usable),
+                      (uintptr_t)(mapping + page)};
     *p = s;
     if (p == &stacks) {
       pthread_once(&stack_once, init_stack_key);
@@ -90,6 +133,7 @@ static int64_t enter_guest(void *pc, uint64_t fp, size_t n, const int64_t *args)
   if (!air_e2k_entry_begin(&e, t, (uintptr_t)pc, active_stack->top, fp,
                            (uintptr_t)air_e2k_guest_leave, n, args))
     bridge_error("invalid entry point, argument vector or frame");
+  e.native_lo = active_stack->lo;
   int64_t result = air_e2k_gateway(&e);
   int status = air_e2k_entry_end(&e);
   active_stack = parent;
@@ -140,6 +184,24 @@ void *Misc_Caller(int64_t depth) {
   if (!e || depth < 0)
     return NULL;
   return (void *)(uintptr_t)air_e2k_caller(e, (size_t)depth, e->sp, e->stack_hi);
+}
+
+/* Give this naked import a real C identity distinct from its guest entry.
+ * The CIR bridge treats an unbound C address as requiring a native thunk. */
+int64_t AiwnE2kTaskSave(void *dest) {
+  AirE2kThread *t = air_e2k_thread();
+  AirE2kTaskContext pad;
+  AIWNIOS_getcontext(&pad.guest);
+  pad.owner = t->owner;
+  pad.task = t->fs;
+  memcpy(dest, &pad, sizeof(pad));
+  return 0;
+}
+
+void AiwnE2kTaskRestore(int64_t *words) {
+  if (!air_e2k_task_restore(air_e2k_thread()->active, (void *)(uintptr_t)words[0],
+                            (uint64_t)words[1], (uint64_t)words[2]))
+    bridge_error("task restore: wrong owner, native activation or guest stack");
 }
 
 int64_t AIWNIOS_makecontext(void *dest, void *pc, void *stack) {
