@@ -161,7 +161,7 @@ add_library(backend_c STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/text.c")
 if (AIWN_WASM OR AIWN_WASM_HCRT)
   target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
-else ()
+elseif (NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"
@@ -176,6 +176,8 @@ if (AIWN_ARCH_E2K)
   # Only the native host needs the Linux entry gate. Keep it separate
   # from C-only warning/ABI flags and from cross-host AIR code emission.
   add_library(aiwn_e2k_gateway OBJECT "${_air_root}/src/e2k_gateway.S")
+  air_apply_e2k_options(aiwnios)
+  air_apply_e2k_options(aiwn_e2k_gateway)
   target_sources(aiwnios PRIVATE
     e2k_runtime.c
     "${_air_root}/src/e2k_bridge.c"

@@ -29,8 +29,16 @@ The native LCC 1.29.16 build passed the freestanding gateway plus seven AIR
 executables: encoder, allocation, scheduling, bridge, thunk, backend and
 arithmetic. The backend ran 24 emitted images / 49 guest calls; arithmetic
 ran 217 functions / 116,555 vectors with reference hash `fb63e6cadcd3c1f3`.
-These are component gates, not a clean HCRT boot, desktop pass,
-no-syscall audit, or native performance proof.
+Separately, the Aiwnios baseline `f36e996` / AIR `fb3e613f` produced a
+6,404,082-byte HCRT on E8C2 with the LCC 1.29.16 SDL dummy build. Loading it
+and JIT-compiling a HolyC function returned `51` for `7*7+2`. The same
+baseline compiled a 457-byte AOT module with zero errors and loaded it
+successfully. For the JIT run, native `strace -f -n` recorded 1,611 ordinary
+syscalls (41 distinct), none from
+the forbidden context/protected-stack list. This sample covers headless
+startup and a JIT call, not fast traps, all shared-library paths, or GUI.
+See [linkage experiments](E2K_LINKAGE_EXPERIMENTS.md) for controlled native
+return benchmarks and instrumentation.
 
 MCST binutils 2.41.0-29.023 (`b4bebd9`) assembled reference bundles for
 v3/v5/v6. The development setup also cross-builds with MCST LCC 1.31.05
