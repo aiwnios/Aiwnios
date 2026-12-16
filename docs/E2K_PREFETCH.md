@@ -140,6 +140,19 @@ but its paired deltas versus stock were −0.11% and +2.07% in terrain
 draws, with no change in mean SDL presents. Do not enable this policy
 by default on that evidence.
 
+A second pass looked sixteen iterations ahead and halved advice frequency
+to once per eight iterations. MAS 0x23 showed +1.92% and +0.89% terrain
+draws versus stock, but −1.23% and +3.03% versus the layout-matched control.
+Mean SDL presents/s went from 32.499 to 32.124. This did not isolate a
+repeatable benefit from the hint and was not integrated.
+
+For Varoom, a separate source-only change reused the signed high word
+of the depth accumulator in `GrHLine` and `GrVLine`. Fresh paired HCRT
+images passed 140 depth comparison/update cases and 3,072 exact color
+and depth entries each. The four physical motion runs gave stock
+12.001/11.847 and candidate 11.750/12.000 guest frames/s. The deltas
+changed sign on order reversal, so the source rewrite was not integrated.
+
 [disp]: https://dev.mcst.ru/book/chapter10.html#disp
 [pref]: https://dev.mcst.ru/book/chapter10.html#pref
 [data]: https://dev.mcst.ru/book/chapter6.html#reference-prefetch
