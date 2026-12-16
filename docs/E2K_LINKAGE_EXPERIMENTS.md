@@ -9,7 +9,8 @@ This is a calibration protocol, not a second ABI. See [the port notes](E2K_PORT.
 for bring-up status. The measured target was E8C2 model 9 revision 3, 1.5 GHz,
 ISET 5, Linux 6.1.0-1.13-e8c2, LCC 1.29.16. Reported line sizes are **32 B
 L1D, 256 B L1I, 64 B L2**. A 256-byte alignment policy does not make a
-256-byte data line.
+256-byte data line. Separate native [prefetch and speculation
+experiments](E2K_PREFETCH.md) isolate those effects from linkage.
 
 ## What was measured
 
