@@ -15,6 +15,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | Baseline (`e18942a` / AIR `00e117da`) | 430,910 | 460,761 | 17.82% | 123,075 / 215,832 / 37,223 | 3,832 / 3,146 | 118,733 / 58,834 | 6,355,688 |
 | + D1: `ALLOC_RR` (RR GPR + 192 pool) | 430,325 | 461,696 | 17.88% | 122,757 / 217,408 / 39,016 | 3,832 / 3,146 | 118,733 / 58,834 | 6,372,024 |
 | + D2: `GREG_SPILL` (`%g18..%g31` + hot `AirVar`s) | 426,771 | 466,241 | 18.21% | 121,077 / 214,650 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
+| + D3: `V5_PIPES` (6-wide FP, `fmin`/`fmax`, `,sm`) | 426,771 | 466,241 | 18.21% | 121,077 / 214,652 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 
 ---
 
@@ -42,3 +43,15 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
   * **Loop-aware non-leaf `AirVar` promotion**: Identifies backward-edge loops, weights `AirVar` accesses 6× inside loops, and promotes up to 16 hot `AirVar`s (`weight > 2 * call_sites`) to GPRs (zero-initialized in prologue, saved/reloaded around `guest_call()`).
   * **Zero-copy `AIR_VGET` aliasing**: Aliases stable `AIR_VGET` values directly to their `var_reg` without emitting a redundant `addd 0, var, dst`.
 * **E8C2 Verification**: 12/12 AIR E2K tests pass; native E8C2 signal-interruption stress test (`200,000` guest calls under 500 µs `SIGALRM`, `51` interrupts handled) passed with `0` corruptions; `ssa_oracle.HC` digest `6EFB5E488CC9F285`; 1,642-function HCRT text/label audit passes. HCRT packets dropped by **−3,554** (`430,325 → 426,771`), code shrank by **−5,776 B**, slot utilization rose `17.88% → 18.21%`, and full 6-slot packets increased **+31.6%** (`1,859 → 2,447`).
+
+---
+
+## Deliverable 3: E8C2 (ISA v5) 6-Wide FP Pipelines & Speculative Primitives (`AIWN_E2K_DEFAULT_V5_PIPES`)
+
+* **Switch**: `AIWN_E2K_DEFAULT_V5_PIPES` in `c/e2kconfig.h` (default `1` on `__iset__ >= 5`), env `AIWN_E2K_V5_PIPES`, AIR flag `AIR_E2K_OPT_V5_PIPES`.
+* **Rationale**: Previously `e2k.c` defaulted to `iset = 3`, capping scalar FP (`fadd*`/`fsub*`/`fmul*`) to 4 channels (`0x1b`). Per MCST's v5 manual and `relcc2/spec/isa/timing.md`, E8C2 (v5) supports **6 FP ops/cycle** (`0x3f`) via explicit `0x02c0` ALES2/5 syllables on ALC2/5, 2-cycle `fmin*`/`fmax*`, and ALS bit 31 speculative mode (`,sm`).
+* **Implementation**:
+  * Generalized `ales_02c0` in `e2k_encode.c`/`e2k_decode.inc` and added `air_e2k_channels_iset(op, iset)` returning `0x3f` for `FADDS..FMULD` on `iset >= 4`.
+  * Added `AIR_E2K_FMINS/FMIND/FMAXS/FMAXD` (2-cycle latency in `e2k_sched.c`), `air_e2k_speculative(b, ch)` (`,sm`), and `AirE2kInsn.ipd` support for explicit `SS.ipd`.
+  * Byte-verified every new encoding against `as -mcpu=elbrus-8c2 -mptr64` in `test_e2k_encode.c` (39 MCST `gas` golden bundles) and 6-wide FP single-cycle packing in `test_e2k_sched.c`.
+* **E8C2 Verification**: 12/12 AIR E2K tests pass, `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT audit passes with zero regressions.

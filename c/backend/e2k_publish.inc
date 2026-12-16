@@ -21,6 +21,23 @@ static uint32_t air_e2k_opt_flags(void) {
       f |= AIR_E2K_OPT_ALLOC_RR;
     if (air_e2k_env_bool("AIWN_E2K_GREG_SPILL", AIWN_E2K_DEFAULT_GREG_SPILL))
       f |= AIR_E2K_OPT_GREG_SPILL;
+    if (air_e2k_env_bool("AIWN_E2K_V5_PIPES", AIWN_E2K_DEFAULT_V5_PIPES))
+      f |= AIR_E2K_OPT_V5_PIPES;
+    {
+      const char *opt = getenv("AIWN_E2K_SCHED_LEVEL");
+      int lvl = AIWN_E2K_DEFAULT_SCHED_LEVEL;
+      if (opt && *opt) {
+        if (!strcmp(opt, "0") || !strcmp(opt, "off")) lvl = 0;
+        else if (!strcmp(opt, "1")) lvl = 1;
+        else if (!strcmp(opt, "2")) lvl = 2;
+      }
+      if (lvl >= 1) f |= AIR_E2K_OPT_SCHED_L1;
+      if (lvl >= 2) f |= AIR_E2K_OPT_SCHED_L2;
+    }
+    if (air_e2k_env_bool("AIWN_E2K_IFCONV", AIWN_E2K_DEFAULT_IFCONV))
+      f |= AIR_E2K_OPT_IFCONV;
+    if (air_e2k_env_bool("AIWN_E2K_IPD_POLICY", AIWN_E2K_DEFAULT_IPD_POLICY))
+      f |= AIR_E2K_OPT_IPD_POLICY;
     flags = f;
     cached = 1;
   }
