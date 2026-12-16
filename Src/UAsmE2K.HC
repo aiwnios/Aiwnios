@@ -40,6 +40,7 @@ class CE2kPacket {
 #define E2KA_SRC2_D   0x80000
 #define E2KA_DST_D    0x100000
 #define E2KA_SRC2_QP  0x200000
+#define E2KA_SRC1_QP  0x400000
 
 // Only intern addresses actually present in this listing. Never dereference
 // a literal, or label an integer after the nearest *unrelated* export.
@@ -213,7 +214,7 @@ U0 E2kAddress(CE2kListing *ls,U8 *addr)
 U0 E2kReg(CDoc *doc,I64 r,I64 width)
 {
   U8 *prefix="";
-  if (width&(E2KA_DST_QP|E2KA_SRC2_QP))
+  if (width&(E2KA_DST_QP|E2KA_SRC2_QP|E2KA_SRC1_QP))
     prefix="qp";
   else if (width)
     prefix="d";
@@ -299,7 +300,7 @@ U0 E2kAlPrint(CE2kListing *ls,I64 ch,CE2kAl *a)
         if (a->src1>=0xC0 && a->src1<0xE0)
           DocPrint(doc,"0x%X",a->src1-0xC0);
         else
-          E2kReg(doc,a->src1,f&E2KA_SRC1_D);
+          E2kReg(doc,a->src1,f&(E2KA_SRC1_D|E2KA_SRC1_QP));
         if (f&(E2KA_LOAD|E2KA_STORE))
           DocPrint(doc," + ");
         else

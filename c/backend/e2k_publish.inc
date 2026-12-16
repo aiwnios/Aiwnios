@@ -24,6 +24,44 @@ static uint8_t air_e2k_ssa_flags(int aot) {
 }
 #endif
 
+#if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
+static int air_e2k_packed_enabled(void) {
+  static _Thread_local int enabled;
+  if (!enabled) {
+    const char *opt = getenv("AIWN_E2K_PACKED");
+    enabled = opt && !strcmp(opt, "1") ? 1 : -1;
+  }
+  return enabled == 1;
+}
+#endif
+
+#if AIR_EXPERIMENTAL_E2K_UNROLL
+static unsigned air_e2k_unroll_factor(int aot) {
+  static _Thread_local int policy;
+  if (!policy) {
+    const char *opt = getenv("AIWN_E2K_UNROLL");
+    policy = opt && !strcmp(opt, "exact2") ? AIR_E2K_UNROLL_EXACT2 :
+             opt && !strcmp(opt, "exact4") ? AIR_E2K_UNROLL_EXACT4 : -1;
+#if AIR_EXPERIMENTAL_E2K_PACKED
+    if (opt && policy < 0) {
+      if (!strcmp(opt,"hard2")) policy = AIR_E2K_UNROLL_HARD | 2;
+      else if (!strcmp(opt,"hard4")) policy = AIR_E2K_UNROLL_HARD | 4;
+      else if (!strcmp(opt,"hard8")) policy = AIR_E2K_UNROLL_HARD | 8;
+      else if (!strcmp(opt,"hard16")) policy = AIR_E2K_UNROLL_HARD | 16;
+      else if (!strcmp(opt,"hard32")) policy = AIR_E2K_UNROLL_HARD | 32;
+    }
+#endif
+  }
+#if AIR_EXPERIMENTAL_E2K_PACKED
+  if (!aot && policy > 0 && policy != AIR_E2K_UNROLL_EXACT2 &&
+      policy != AIR_E2K_UNROLL_EXACT4) return 0;
+#else
+  (void)aot;
+#endif
+  return policy < 0 ? 0u : (unsigned)policy;
+}
+#endif
+
 static void air_e2k_report_stats(CCmpCtrl *cc, int aot, const AirE2kStats *s) {
   const char *name = aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
   fprintf(stderr,
@@ -80,6 +118,15 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
 #if AIR_EXPERIMENTAL_E2K_SSA
   al->f.e2k_ssa_flags = air_e2k_ssa_flags(info->is_aot);
 #endif
+#if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
+  /* Do not search cold interactive/JIT functions for source vectorization.
+   * Auto packing still requires a private frame-span proof in AIR. */
+  if (info->is_aot && air_e2k_packed_enabled())
+    al->f.target_features |= AIR_FEATURE_E2K_QP;
+#endif
+#if AIR_EXPERIMENTAL_E2K_UNROLL
+  al->f.e2k_unroll_factor = (uint8_t)air_e2k_unroll_factor(info->is_aot);
+#endif
   al->f.e2k_stats = report_stats ? &stats : NULL;
   al->f.e2k_blocks = NULL;
   // Anonymous compiler labels need no side table. Request original block
@@ -97,6 +144,27 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     why = detail.message ? detail.message : "e2k emission failed";
     goto fail;
   }
+#if AIR_EXPERIMENTAL_E2K_PACKED
+  if (report_stats && stats.packed_alu) {
+    const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    fprintf(stderr, "air-e2k-packed mode=%s fn=%s ops=%u quad_loads=%u "
+            "quad_stores=%u banks=%u window=%u spills=%u code=%u\n",
+            info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>",
+            stats.packed_alu, stats.packed_quad_loads, stats.packed_quad_stores,
+            stats.packed_banks, stats.window_gprs, stats.spill_slots, stats.code_bytes);
+  }
+#endif
+#if AIR_EXPERIMENTAL_E2K_UNROLL
+  if (report_stats && stats.unroll_factor) {
+    const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    fprintf(stderr, "air-e2k-unroll mode=%s fn=%s nodes=%d factor=%u exact=%u "
+            "body_packets=%u body_slots=%u body_nops=%u bytes=%u window=%u spills=%u\n",
+            info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>", ir->n_order,
+            stats.unroll_factor, stats.unroll_exact_iterations, stats.unroll_body_packets,
+            stats.unroll_body_alu_slots, stats.unroll_body_nop_cycles, stats.code_bytes,
+            stats.window_gprs, stats.spill_slots);
+  }
+#endif
   if (!code.size || code.size > INT32_MAX - DATA_ALIGN) {
     why = "e2k emitted code size is unsupported";
     goto fail;
