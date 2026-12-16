@@ -80,6 +80,28 @@ than the consolidated POSIX path, and slowed scalar write/size/read loops
 relative to both. Keep the requested ring path and improve amortization;
 do not infer speed from syscall counts alone.
 
+## Native rendering baseline
+
+Measured on E8C2 with Aiwnios `80623bb`, AIR `848cc7c6`, native LCC
+1.29.16, the default (non-mirrored) linkage, direct SDL2/X11 and an
+isolated 640×480 Xvfb screen with the SDL software renderer.
+
+| Game | SDL presents/s at 30 target | SDL presents/s at 60 target | Guest frames/s at 30 / 60 target |
+|---|---:|---:|---:|
+| Collision | 29.1 | 54.6 | 29.0 / 54.4 |
+| Varoom | 9.9 | 12.0 | 9.9 / 12.0 |
+| Talons | 26.5 | 32.1 | 14.9 / 18.2 |
+
+One 8-second sample per condition, after 2 seconds of warm-up. The 60 target
+was selected with `-6`. Each scene used seed 12345; the test moved the car
+and pulled the airplane up before sampling. The host counted completed
+`SDL_RenderPresent` calls through a benchmark-only link wrapper and a shared
+counter, without strace, per-frame logging, or readback inside the window.
+The guest counted completed draw iterations, or active terrain iterations
+for Talons. The before/after captures confirmed motion in all six samples.
+These are not scanout measurements. In particular, counting only SDL
+presents overstates the rate of new terrain frames in Talons.
+
 ## Guest ABI and layout
 
 - Keep guest calls jump-only. The runner enters/exits through a real
