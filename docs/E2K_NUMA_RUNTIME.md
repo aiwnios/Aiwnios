@@ -47,7 +47,11 @@ thread. They do not monitor operator retuning after startup.
 ## Validate placement before timing
 
 An ordinary Linux native control exercises the parser, ordering,
-startup attribute and later operator override:
+startup attribute and later operator override. It injects rejection
+of the affinity-bearing attribute when calling `pthread_create`
+(`EINVAL`, `EPERM` and `ENOSYS`), then verifies the retry inherits
+the actual launcher mask. `EAGAIN` must not retry. This is coverage
+of the failure path, not a change to the host cgroup:
 
 ```sh
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -pthread -I. \

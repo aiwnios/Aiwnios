@@ -10,11 +10,32 @@ typedef struct {
   int numa_bound;
 } CorePair;
 static _Thread_local size_t core_num;
+
+static int test_pthread_create(pthread_t *, const pthread_attr_t *,
+                               void *(*)(void *), void *);
+#define pthread_create test_pthread_create
 #include "c/platform/e2k_numa.inc"
+#undef pthread_create
 
 #define CHECK(expr) do { if (!(expr)) { \
   fprintf(stderr,"%s:%d: %s\n", __FILE__, __LINE__, #expr); exit(1); \
 } } while (0)
+
+// Only the affinity-bearing attempt fails. The real fallback worker must
+// have inherited the launcher's effective mask, not just emitted that label.
+static int create_errno, requested_creates, inherited_creates;
+static const cpu_set_t *inherited_mask;
+
+static int test_pthread_create(pthread_t *thread, const pthread_attr_t *attr,
+                               void *(*start)(void *), void *data) {
+  if (attr) {
+    ++requested_creates;
+    if (create_errno) return create_errno;
+  } else {
+    ++inherited_creates;
+  }
+  return pthread_create(thread, attr, start, data);
+}
 
 static void check_policies(void) {
   const size_t size = CPU_ALLOC_SIZE(2048), bits = size * CHAR_BIT;
@@ -66,8 +87,40 @@ static void *worker(void *data) {
   } else {
     CHECK(AiwnE2kCurrentNumaNode() == -1);
     CHECK(AiwnE2kCurrentCore() == -1);
+    if (inherited_mask) {
+      cpu_set_t *got = e2k_numa_mask();
+      CHECK(got && e2k_numa_allowed(got));
+      CHECK(CPU_EQUAL_S(e2k_numa.size, got, inherited_mask));
+      CPU_FREE(got);
+    }
   }
   return NULL;
+}
+
+static void check_rejected_place(int64_t core) {
+  cpu_set_t *mask = e2k_numa_mask();
+  CHECK(mask && e2k_numa_allowed(mask));
+  inherited_mask = mask;
+  const int errors[] = {EINVAL, EPERM, ENOSYS, EAGAIN};
+  for (size_t j = 0; j < sizeof errors / sizeof *errors; ++j) {
+    pthread_t t;
+    CorePair p = {.num = core};
+    create_errno = errors[j];
+    requested_creates = inherited_creates = 0;
+    int err = e2k_numa_create(&t, worker, &p);
+    CHECK(requested_creates == 1);
+    if (errors[j] == EAGAIN) {
+      // A regular pthread resource failure must not spawn a second worker.
+      CHECK(err == EAGAIN && inherited_creates == 0);
+    } else {
+      CHECK(!err && inherited_creates == 1 && !p.numa_bound);
+      CHECK(!pthread_join(t,NULL));
+    }
+  }
+  create_errno = 0;
+  inherited_mask = NULL;
+  CPU_FREE(mask);
+  puts("PASS E2K NUMA rejected placement inherits exact mask; EAGAIN not retried");
 }
 
 static void check_launch(void) {
@@ -91,6 +144,9 @@ static void check_launch(void) {
   CHECK(AiwnE2kCurrentCore() == 0);
   CHECK(AiwnE2kCurrentNumaNode() == e2k_numa.cpus[0].node);
   CHECK(sched_getcpu() == e2k_numa.cpus[0].cpu);
+  // Model cpuset rejection after plan/readback with a deterministic
+  // pthread_create result. No cgroup writes or changes to the host policy.
+  check_rejected_place(e2k_numa.count > 1 ? 1 : 0);
   if (e2k_numa.count > 1) {
     CorePair peer = {.num = 1};
     CHECK(e2k_numa.cpus[0].cpu != e2k_numa.cpus[1].cpu);
