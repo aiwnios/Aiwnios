@@ -12,6 +12,18 @@ static int air_e2k_stats_enabled(void) {
   return enabled == 1;
 }
 
+#if AIR_EXPERIMENTAL_E2K_SSA
+static uint8_t air_e2k_ssa_flags(int aot) {
+  static _Thread_local int enabled;
+  if (!aot) return 0;
+  if (!enabled) {
+    const char *opt = getenv("AIWN_E2K_SSA");
+    enabled = opt && opt[0] == '1' && !opt[1] ? 1 : -1;
+  }
+  return enabled == 1 ? AIR_E2K_SSA_FRAME : 0;
+}
+#endif
+
 static void air_e2k_report_stats(CCmpCtrl *cc, int aot, const AirE2kStats *s) {
   const char *name = aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
   fprintf(stderr,
@@ -65,6 +77,9 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   }
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
   al->f.use_cfg_analysis = info->is_aot;
+#if AIR_EXPERIMENTAL_E2K_SSA
+  al->f.e2k_ssa_flags = air_e2k_ssa_flags(info->is_aot);
+#endif
   al->f.e2k_stats = report_stats ? &stats : NULL;
   al->f.e2k_blocks = NULL;
   // Anonymous compiler labels need no side table. Request original block
@@ -191,6 +206,17 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   fnsig_add((uintptr_t)entry, al->f.argc, f64mask, al->f.is_vararg);
   if (size) *size = (int64_t)end;
   if (report_stats) air_e2k_report_stats(cc, info->is_aot, &stats);
+#if AIR_EXPERIMENTAL_E2K_SSA
+  if (report_stats && stats.ssa_slots) {
+    const char *name = CL_AotFunName(cc);
+    fprintf(stderr, "air-e2k-ssa mode=aot fn=%s homes=%u merges=%u loads=%u "
+            "stores=%u dead_stores=%u bytes=%u packets=%u frame=%u window=%u spills=%u\n",
+            name && *name ? name : "<anon>", stats.ssa_slots, stats.ssa_merge_live_ins,
+            stats.ssa_loads, stats.ssa_stores, stats.ssa_dead_stores,
+            stats.code_bytes, stats.packet_count, stats.frame_bytes, stats.window_gprs,
+            stats.spill_slots);
+  }
+#endif
   al->f.e2k_stats = NULL;
   al->f.e2k_blocks = NULL;
   if (blocks.offsets) {
