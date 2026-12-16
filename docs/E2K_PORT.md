@@ -4,6 +4,11 @@ Status: bring-up, **not an Aiwnios release target yet**. The first native
 baseline is Linux, little-endian e2k with 64-bit pointers and LCC. Aiwnios
 uses AIR and Thin CIR on this target; guest inline assembly and explicit
 `reg`/`noreg` directives are not supported. Cranelift is not a fallback.
+Run only native e2k code on the target: no RTC/Lintel, no x86 JIT payloads,
+no x86-assist instructions, and no binary-translation service. The audit
+checks the executable's e2k64 ELF type and rejects `el_binary` (e2k syscall
+260). [MCST's QEMU e2k](https://www.mcst.ru/2025-12-25_qemu-e2k) is only a
+test runner on other hosts, executing *e2k* images, never a deployment path.
 
 ## Probe the actual target first
 

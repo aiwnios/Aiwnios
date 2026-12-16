@@ -1,9 +1,11 @@
 """Synthetic negative controls for audit_context.py. No target calls executed."""
 import contextlib
 import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from audit_context import API, CHAIN, FORBIDDEN, check_plugin, check_strace
+from audit_context import API, CHAIN, FORBIDDEN, check_native_elf, check_plugin, check_strace
 
 
 class ContextAuditTests(unittest.TestCase):
@@ -16,7 +18,7 @@ class ContextAuditTests(unittest.TestCase):
         for name in ("_setjmp", "__sigsetjmp", "__longjmp_chk", "getcontext",
                      "setcontext_e2k", "e2k_longjmp2", "__backtrace",
                      "pthread_cancel", "pthread_exit", "_Unwind_ForcedUnwind",
-                     "fast_sys_getcontext", "fast_sys_set_return"):
+                     "fast_sys_getcontext", "fast_sys_set_return", "el_binary", "_sys_el_binary"):
             self.assertRegex(name, API)
         for name in ("air_e2k_guest_longjmp", "AIWNIOS_getcontext", "syscall"):
             self.assertIsNone(API.fullmatch(name))
@@ -26,6 +28,20 @@ class ContextAuditTests(unittest.TestCase):
             self.assertRegex(name, CHAIN)
         for name in ("%ip", "%pred1", "%ctpr3", "%lsr"):
             self.assertNotRegex(name, CHAIN)
+
+    def test_native_elf(self):
+        with TemporaryDirectory() as work:
+            f = Path(work) / "probe.elf"
+            ident = bytearray(64)
+            ident[:7] = b"\x7fELF\x02\x01\x01"
+            ident[18:20] = (175).to_bytes(2, "little")
+            f.write_bytes(ident)
+            check_native_elf(f)
+            for x86 in (3, 62):
+                ident[18:20] = x86.to_bytes(2, "little")
+                f.write_bytes(ident)
+                with self.assertRaisesRegex(ValueError, "no x86 translation"):
+                    check_native_elf(f)
 
     def test_trace(self):
         finish = ["12  [ 300] exit_group(0) = ?", "12  [ 300] +++ exited with 0 +++"]

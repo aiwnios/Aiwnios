@@ -17,6 +17,8 @@ import sys
 FORBIDDEN = {
     226: "e2k_sigsetjmp", 227: "e2k_longjmp", 230: "e2k_longjmp2",
     252: "set_backtrace", 253: "get_backtrace", 254: "access_hw_stacks",
+    # The e2k port must not enter the platform's binary translation services.
+    260: "el_binary",
     369: "setcontext", 370: "makecontext", 371: "swapcontext", 372: "freecontext",
 }
 # syswork(FLUSH_CMD_CACHES) is permitted; unknown kinds require review.
@@ -24,7 +26,7 @@ CACHE_FLUSH = 8
 API = re.compile(
     r"_*(?:libc_)?(?:(?:sig)?(?:set|long)jmp(?:2|_chk)?|"
     r"(?:get|set|make|swap|free)context(?:_e2k)?|(?:get|set)_backtrace|"
-    r"backtrace(?:_symbols(?:_fd)?)?|access_hw_stacks|"
+    r"backtrace(?:_symbols(?:_fd)?)?|access_hw_stacks|(?:sys_)?el_binary|"
     r"(?:fast_sys_)?(?:getcontext|set_return)|pthread_(?:exit|cancel)|"
     r"Unwind_\w+|e2k_(?:sigsetjmp|longjmp2?))$"
 )
@@ -40,7 +42,16 @@ def require(ok, message):
         raise ValueError(message)
 
 
+def check_native_elf(elf):
+    with open(elf, "rb") as f:
+        ident = f.read(64)
+    require(len(ident) == 64 and ident[:7] == b"\x7fELF\x02\x01\x01"
+            and int.from_bytes(ident[18:20], "little") == 175,
+            "expected native little-endian e2k64 ELF (no x86 translation)")
+
+
 def check_binary(elf, prefix):
+    check_native_elf(elf)
     env = dict(os.environ, LC_ALL="C")
     symbols = subprocess.check_output([prefix + "nm", "-S", elf], text=True, env=env)
     start = end = None
