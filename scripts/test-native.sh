@@ -12,9 +12,11 @@ source "$ROOT/scripts/_bazel_common.sh"
 
 BUILD_HOST="$(uname -s)"
 BUILD_ARCH="$(uname -m)"
+IS_E2K=0
 case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
 case "$BUILD_ARCH" in
   e2k*|elbrus*)
+    IS_E2K=1
     AIWN_BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-cmake}
     ;;
 esac
@@ -193,6 +195,10 @@ if ((bc_status)) \
   exit 1
 fi
 echo "BOUNDS_CHECK_PASS ($BACKEND)"
+if ((IS_E2K)); then
+  CC=${CC:-lcc} AIWN_TEST_BINARY="$BIN" AIWN_TEST_BOOT="$BUILD_DIR" \
+    "$ROOT/tests/backend/e2k/test_uring.sh" --require
+fi
 if ((TALONS)); then
   if [[ -n "${DISPLAY:-}" ]]; then
     PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
@@ -211,5 +217,18 @@ if ((WORKLOADS)); then
   echo "Workload results: $workload_out"
   python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
     --out "$workload_out" -- "$BIN"
+  if ((IS_E2K)); then
+    trace_bin=$(command -v strace) || {
+      echo "e2k X11 validation requires native strace with syscall IDs (-n)." >&2
+      exit 1
+    }
+    # Put the second raster run in its own folder so it cannot overwrite
+    # the untraced pixels or result.
+    python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
+      --out "$workload_out/traced" --case raster -- \
+      "$trace_bin" -f -n -o "$workload_out/raster.strace" "$BIN"
+    python3 -B "$ROOT/tests/backend/e2k/audit_context.py" \
+      --strace "$workload_out/raster.strace" "$BIN"
+  fi
 fi
 echo "NATIVE TESTS PASSED via CMake ($BACKEND)"

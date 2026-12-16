@@ -5,6 +5,10 @@
 # --counts instruments only ring activity in the measured loop, without strace.
 # Cross runner: CC=lcc AIWN_TEST_ARCH=e2k AIWN_TEST_RUNNER=qemu-e2k ./test_uring.sh
 # AIWN_TEST_SOCKETS=1 adds local-only TCP, UDP and socketpair probes.
+# AIWN_TEST_BINARY and AIWN_TEST_BOOT (directory containing HCRT2.BIN)
+# additionally run the HolyC probes on a private drive. Guest mode requires
+# a live ring, except explicit AIWN_TEST_ALLOW_ENOSYS=1 with a runner and
+# no command-line option. --require and every measurement remain strict.
 set -eu
 sockets=${AIWN_TEST_SOCKETS:-0}
 case ${1:-} in
@@ -12,6 +16,20 @@ case ${1:-} in
   --require|--trace|--bench|"") ;;
   *) echo "Usage: $0 [--require|--trace|--bench|--counts]" >&2; exit 2 ;;
 esac
+binary=${AIWN_TEST_BINARY:-}
+boot=${AIWN_TEST_BOOT:-}
+if [ -n "$binary$boot" ]; then
+  if [ ! -x "$binary" ] || [ -z "$boot" ] || [ ! -s "$boot/HCRT2.BIN" ]; then
+    echo "Set AIWN_TEST_BINARY to an executable and AIWN_TEST_BOOT to its matching boot directory" >&2
+    exit 2
+  fi
+  binary=$(realpath "$binary")
+  boot=$(realpath "$boot")
+  case ${AIWN_TEST_RUNNER:-} in
+    /*) ;;
+    */*) AIWN_TEST_RUNNER=$(realpath "$AIWN_TEST_RUNNER") ;;
+  esac
+fi
 cd "$(dirname "$0")/../../.."
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -43,10 +61,56 @@ for mode in 0 1; do
 done
 run "$tmp/io-0" baseline
 AIWN_IO_URING=off run "$tmp/io-1" fallback
+# A marker alone can survive startup errors. Require a clean run *and*
+# the same I/O backend as the standalone probe, never a silent fallback.
+guest_probe() {
+  status=0
+  run "$binary" -dFc "$1.HC" >"$1.log" 2>&1 || status=$?
+  if [ "$status" -ne 0 ] || ! grep -Fxq "$2" "$1.log" ||
+     ! grep -Fq "$expected" "$1.log" || grep -Fq "$unexpected" "$1.log" ||
+     grep -Eq 'ERROR:|ERR:|Unresolved Reference:|AIR backend:|URING_.*_FAIL' "$1.log"; then
+    echo "$1: guest failed (exit $status, expected $2 and $expected)" >&2
+    cat "$1.log" >&2
+    exit 1
+  fi
+  printf '%s (%s)\n' "$2" "$backend"
+}
+guest_suite() (
+  # Neither HCRT nor fixture output should land on the user's actual T:.
+  mkdir "$tmp/guest"
+  cp "$boot/HCRT2.BIN" "$tmp/guest/"
+  cp -R Src Doc God "$tmp/guest/"
+  cp tests/backend/e2k/uring_*.HC "$tmp/guest/"
+  cd "$tmp/guest"
+  unset AIWN_BOOT_OVERRIDE AIWN_DUMP_IR AIWN_DUMP_IR_FN
+  export LC_ALL=C SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+  export AIWN_BLOCK_STRICT=1 AIWN_IO_URING=trace
+  guest_probe uring_vfs URING_VFS_PASS
+  guest_probe uring_stale URING_STALE_PASS
+  guest_probe uring_throw URING_THROW_PASS
+)
 rc=0
-AIWN_IO_URING=trace run "$tmp/io-1" ring || rc=$?
-if [ "$rc" -eq 77 ] && [ "$#" -eq 0 ]; then exit 0; fi
-if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+if [ -n "$binary" ]; then
+  LC_ALL=C AIWN_IO_URING=trace run "$tmp/io-1" ring >"$tmp/probe.log" 2>&1 || rc=$?
+  cat "$tmp/probe.log"
+  backend=ring
+  expected="Aiwnios: io_uring ready ("
+  unexpected="Aiwnios: io_uring unavailable"
+  enosys="Aiwnios: io_uring unavailable (Function not implemented); using POSIX I/O"
+  if [ "$rc" -eq 77 ] && [ "$#" -eq 0 ] && [ -n "${AIWN_TEST_RUNNER:-}" ] &&
+     [ "${AIWN_TEST_ALLOW_ENOSYS:-0}" = 1 ] && grep -Fxq "$enosys" "$tmp/probe.log"; then
+    backend=ENOSYS-fallback
+    unexpected=$expected
+    expected=$enosys
+  elif [ "$rc" -ne 0 ]; then
+    exit "$rc"
+  fi
+  guest_suite
+else
+  AIWN_IO_URING=trace run "$tmp/io-1" ring || rc=$?
+  if [ "$rc" -eq 77 ] && [ "$#" -eq 0 ]; then exit 0; fi
+  if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+fi
 if [ "${1:-}" = --trace ]; then
   if [ -n "${AIWN_TEST_RUNNER:-}" ]; then
     echo "Use a native binary for syscall counts" >&2

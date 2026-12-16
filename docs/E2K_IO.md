@@ -58,11 +58,21 @@ CC=lcc tests/backend/e2k/test_uring.sh --bench    # no strace overhead
 ```
 
 Set `AIWN_TEST_SOCKETS=1` for TCP/UDP loopback and Unix socketpair tests.
-Run [uring_vfs.HC](../tests/backend/e2k/uring_vfs.HC),
+For [uring_vfs.HC](../tests/backend/e2k/uring_vfs.HC),
 [uring_stale.HC](../tests/backend/e2k/uring_stale.HC) and
-[uring_throw.HC](../tests/backend/e2k/uring_throw.HC) with `aiwnios -dFc`
-in a disposable matching boot drive. Use `AIWN_IO_URING=trace` to confirm
-which path ran or `AIWN_IO_URING=off` to force POSIX.
+[uring_throw.HC](../tests/backend/e2k/uring_throw.HC), give the harness a
+matching executable and boot directory. It copies `HCRT2.BIN` to a private
+drive and checks the guest's exit code, diagnostics, backend and marker.
+
+```sh
+CC=lcc AIWN_TEST_BINARY="$BIN" AIWN_TEST_BOOT="$BOOT" \
+  tests/backend/e2k/test_uring.sh --require
+```
+
+With a cross compiler, set `AIWN_TEST_ARCH=e2k` and `AIWN_TEST_RUNNER` to
+the QEMU wrapper. Only an unflagged run with `AIWN_TEST_ALLOW_ENOSYS=1`
+accepts the emulator's ENOSYS fallback for guest tests. For manual checks,
+`AIWN_IO_URING=trace` reports the backend; `AIWN_IO_URING=off` forces POSIX.
 
 On E8C2 the default ring passed `URING_STALE_PASS`: missing file, 10 bytes
 truncated to 3, growth back to 10, empty file, then deletion. Both ring
