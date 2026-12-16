@@ -107,6 +107,9 @@ int main(void) {
   AiwnE2kBoot(boot, 1);
   wait_for(&boot_count, 2);
   __ShutdownCore(0);
+  // An interrupt on a retired slot must not leave the next owner's
+  // sleep pre-woken before that owner receives its own interrupt.
+  InteruptCore(1);
   SpawnCore(pc, (void *)1, 1);
   wait_for(&started, 1);
   InteruptCore(1);

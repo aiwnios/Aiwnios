@@ -110,12 +110,16 @@ void InteruptCore(int64_t core) {
     return;
   CCPU *c = &cores[core];
   pthread_mutex_lock(&e2k_cores_lock);
-  if (c->guest)
-    air_e2k_request(c->guest, AIR_E2K_EVENT_INTERRUPT);
-  else if (c->joinable)
-    c->queued |= AIR_E2K_EVENT_INTERRUPT;
+  if (!c->joining && (c->guest || c->joinable)) {
+    if (c->guest)
+      air_e2k_request(c->guest, AIR_E2K_EVENT_INTERRUPT);
+    else
+      c->queued |= AIR_E2K_EVENT_INTERRUPT;
+    // Keep the wake paired with this owner: after unlock a peer could
+    // retire it and assign the slot to an unrelated guest thread.
+    MPAwake(core);
+  }
   pthread_mutex_unlock(&e2k_cores_lock);
-  MPAwake(core);
 }
 
 void __ShutdownCore(int core) {
@@ -139,7 +143,8 @@ void __ShutdownCore(int core) {
     if (pthread_join(c->pt, NULL))
       abort();
     pthread_mutex_lock(&e2k_cores_lock);
-    c->joining = c->joinable = c->wake_futex = 0;
+    c->joining = c->joinable = 0;
+    __atomic_store_n(&c->wake_futex, 0, __ATOMIC_RELEASE);
     c->queued = 0;
     pthread_mutex_unlock(&e2k_cores_lock);
   }
