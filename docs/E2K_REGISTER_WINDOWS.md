@@ -77,6 +77,17 @@ and resume phase p50/p95/p99 (778 and 1,030 ticks respectively, 2,048
 samples per phase and order). This does not measure application-level
 Yield latency.
 
+## Candidate coverage in HCRT
+
+Instrumenting the allocator during a fresh HCRT compile counted 18,012
+static call sites. Of these, 551 had a nonempty GPR-save set and just
+six had at least six live GPRs. Five of those six were AOT sites whose
+targets were not literals at compile time. The only JIT literal site
+at that threshold had seven live GPRs and was not proven immutable.
+These are static compiler counts from the v5 emulator, not execution
+frequencies or timing. They explain why the microbenchmark gain does
+not justify adding publisher complexity or claiming a desktop win.
+
 ## Integration boundary
 
 Leave production unchanged. The application publisher still accepts
