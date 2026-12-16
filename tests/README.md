@@ -27,9 +27,12 @@ source tree.  The AOT asm checks additionally copy `Src/KernelA.HH` into
 `File not found: T:/Src` and spurious AOT check failures.  The stock tree
 defaults to `/home/user/devel/stock-aiwnios`; override it with `STOCKDIR=...`.
 
-Baseline: **pass=30 fail=1** (the known `t02_f64.HC` `Caller()` backchain-depth
-difference from the slim FFI shim). **[STALE]** Older logs quote pass=28
-fail=1; the suite has since gained two passing F64 cases.
+The 31 portable `t[0-9]*.HC` cases had byte-identical stdout on E8C2
+AIR and x86-64 AIR, with successful exit and no compile errors. The former
+`t02_f64.HC` mismatch was a backtrace for an undefined `Main2` at its call
+site. The call now follows its definition; both targets reach
+`t02: global_mul= 5.000000`. This comparison excludes architecture-specific
+`reg`/assembly and separately instrumented bounds and multicore cases.
 
 ## AArch64-only checks (cross binary under qemu-user)
 

@@ -12,6 +12,6 @@ U0 Main() {
   "t02: global_read=%9.6f\n",f;
 }
 Main;
-Main2;
 U0 Main2() { F64 b=f*2.; "t02: global_mul=%9.6f\n",b; }
+Main2;
 ExitAiwnios(0);
