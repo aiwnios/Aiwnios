@@ -18,7 +18,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | + D3: `V5_PIPES` (6-wide FP, `fmin`/`fmax`, `,sm`) | 426,771 | 466,241 | 18.21% | 121,077 / 214,652 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 | + D4: `SCHED_LEVEL=2` (3-pass VLIW + `REGION=512`) | 426,686 | 466,241 | 18.21% | 121,047 / 214,542 / 41,078 | 3,832 / 3,146 | 120,552 / 60,521 | 6,365,864 |
 | + D5: `IFCONV` (predicated diamonds + `,sm` + pred RR) | 425,396 | 466,241 | 18.27% | 120,185 / 213,805 / 41,164 | 3,832 / 3,146 | 120,552 / 60,521 | 6,355,520 |
-| + D6: `IPD_POLICY` (cycle-lead `DISP` + `ipd` + fallthrough) | 424,848 | 466,241 | 18.29% | 119,654 / 213,788 / 41,177 | 3,832 / 3,146 | 120,552 / 60,521 | 6,374,496 |
+| + D6: `IPD_POLICY` + copy coalescing (final defaults) | 424,106 | 465,306 | 18.29% | 119,637 / 213,215 / 41,131 | 3,832 / 3,146 | 120,552 / 60,521 | 6,368,232 |
 
 ---
 
@@ -28,6 +28,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 * **Rationale**: The legacy allocator in `vendor/air/src/e2k_alloc.c` greedily picked the lowest free GPR (`r16`, `r17`, …) on every definition. On E2K's 6-wide in-order VLIW pipeline, immediate register reuse injects artificial WAW/WAR anti-dependencies that serialize independent instruction chains. Additionally, `GPR_LIMIT` capped allocation at 100 GPRs, leaving `%b[36..127]` (92 hardware registers) unused.
 * **Implementation**:
   * `air_e2k_allocate_ex()` tracks the death point of each register's previous owner and selects the least-recently-freed register in round-robin order.
+  * Explicitly coalesces dying `AIR_COPY` / `AIR_BITCAST_F2I` / `AIR_BITCAST_I2F` source operands back into their source GPR so `move()` elides the copy instead of emitting a redundant `addd 0, src, dst` (fixing +935 redundant copy slots and a +103 ms regression caught during native E8C2 runtime profiling).
   * Within a small anti-dependency cushion (`+24` GPRs in leaves, `+16` in non-leaves — free in our single-window jump ABI while active windows fit the 224-GPR file, per `relcc2/spec/abi/registers.md`), fresh lanes are preferred over lanes that died fewer than 6 IR ops ago.
   * Widens the allocation ceiling from 100 to 192 GPRs (`%r0..%r63` + `%b[0..127]`, `rbs=32`).
 * **E8C2 Verification**: 12/12 AIR E2K tests pass (including `round_robin()` and 400 randomized multiblock functions), `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT text/label audit passes, −585 HCRT packets, +1,793 wide (3..6-slot) packets.
@@ -108,3 +109,11 @@ All six optimizations are enabled by default in `c/e2kconfig.h` and can be toggl
 | `AIWN_E2K_DEFAULT_SCHED_LEVEL` | `AIWN_E2K_SCHED_LEVEL` | `2` | `AIR_E2K_OPT_SCHED_L1\|L2` |
 | `AIWN_E2K_DEFAULT_IFCONV` | `AIWN_E2K_IFCONV` | `1` | `AIR_E2K_OPT_IFCONV` |
 | `AIWN_E2K_DEFAULT_IPD_POLICY` | `AIWN_E2K_IPD_POLICY` | `1` | `AIR_E2K_OPT_IPD_POLICY` |
+
+## Paired Native E8C2 Runtime Verification (All-Off Stock vs All-On Defaults)
+
+Measured on E8C2 rev 3, pinned to CPU 31 (`taskset -c 31`), alternating `stock → opt → opt → stock` on a 20M-iteration HolyC JIT kernel combining integer/FP arithmetic, 2-arm diamonds, and guarded skips (identical checksum `-8322723406298869787`):
+
+* **Stock (all 6 switches `0`)**: `2,202 ms`, `2,205 ms` (mean `2,203.5 ms`)
+* **Default (all 6 switches enabled)**: `2,152 ms`, `2,150 ms` (mean `2,151.0 ms`, **−52.5 ms** wall / ~−3.3% kernel runtime)
+* **Correctness gates**: 12/12 AIR E2K tests, 39 MCST `gas` golden bundles, 200,000-call `SIGALRM` signal-safety stress test (0 corruptions), `test_config_defaults.sh`, `ssa_oracle.HC` (`6EFB5E488CC9F285`), 1,642-function `test_aot_text.sh`, and `check_uf.py` (note: `UfProbe`'s `if/else` branch is eliminated by `IFCONV=1`, cleanly decoded with predicated loads/stores and `,sm` ops; `AIWN_E2K_IFCONV=0` passes `check_uf.py`'s branch-label check verbatim).
