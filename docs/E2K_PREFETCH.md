@@ -152,6 +152,11 @@ images passed 140 depth comparison/update cases and 3,072 exact color
 and depth entries each. The four physical motion runs gave stock
 12.001/11.847 and candidate 11.750/12.000 guest frames/s. The deltas
 changed sign on order reversal, so the source rewrite was not integrated.
+The emitted HCRT bodies did contain the new signed shift, but the result
+was spilled immediately. Both stack frames grew by 32 bytes and each
+function gained three stack loads and two stack stores with unchanged
+text size. Keep the high word in an allocated register before retesting
+this idea.
 
 [disp]: https://dev.mcst.ru/book/chapter10.html#disp
 [pref]: https://dev.mcst.ru/book/chapter10.html#pref
