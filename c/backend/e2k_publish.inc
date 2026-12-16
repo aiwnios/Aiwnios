@@ -4,6 +4,27 @@
 #include "air/e2k.h"
 #include "../e2kconfig.h"
 
+static int air_e2k_env_bool(const char *name, int defval) {
+  const char *opt = getenv(name);
+  if (!opt || !*opt) return defval;
+  if (!strcmp(opt, "0") || !strcmp(opt, "off") || !strcmp(opt, "false")) return 0;
+  if (!strcmp(opt, "1") || !strcmp(opt, "on") || !strcmp(opt, "true")) return 1;
+  return defval;
+}
+
+static uint32_t air_e2k_opt_flags(void) {
+  static _Thread_local int cached;
+  static _Thread_local uint32_t flags;
+  if (!cached) {
+    uint32_t f = 0;
+    if (air_e2k_env_bool("AIWN_E2K_ALLOC_RR", AIWN_E2K_DEFAULT_ALLOC_RR))
+      f |= AIR_E2K_OPT_ALLOC_RR;
+    flags = f;
+    cached = 1;
+  }
+  return flags;
+}
+
 static int air_e2k_stats_enabled(void) {
   static _Thread_local int enabled;
   if (!enabled) {
@@ -161,6 +182,7 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     al->f.bc_fail_fn = (uintptr_t)reporter;
   }
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
+  al->f.e2k_opt_flags = air_e2k_opt_flags();
   al->f.use_cfg_analysis = info->is_aot;
 #if AIR_EXPERIMENTAL_E2K_SSA
   al->f.e2k_ssa_flags = air_e2k_ssa_flags(info->is_aot);

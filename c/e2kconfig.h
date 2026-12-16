@@ -55,6 +55,13 @@
 #define AIWN_E2K_DEFAULT_NUMA_TRACE 0
 #endif
 
+/* E2K VLIW pipeline & ABI optimization switches. Enabled by default once
+ * native E8C2 parity and performance gates pass; retained gated here and
+ * overridable at runtime via AIWN_E2K_* environment variables ("0"/"off"). */
+#ifndef AIWN_E2K_DEFAULT_ALLOC_RR
+#define AIWN_E2K_DEFAULT_ALLOC_RR 1
+#endif
+
 #if AIWN_E2K_DEFAULT_PACKED != 0 && AIWN_E2K_DEFAULT_PACKED != 1 && \
     AIWN_E2K_DEFAULT_PACKED != 2 && AIWN_E2K_DEFAULT_PACKED != 4 && \
     AIWN_E2K_DEFAULT_PACKED != 8 && AIWN_E2K_DEFAULT_PACKED != 16 && \
@@ -74,6 +81,9 @@
 #endif
 #if AIWN_E2K_DEFAULT_NUMA < 0 || AIWN_E2K_DEFAULT_NUMA > 2
 #error "invalid E2K NUMA default"
+#endif
+#if AIWN_E2K_DEFAULT_ALLOC_RR != 0 && AIWN_E2K_DEFAULT_ALLOC_RR != 1
+#error "AIWN_E2K_DEFAULT_ALLOC_RR must be 0 or 1"
 #endif
 
 #endif
