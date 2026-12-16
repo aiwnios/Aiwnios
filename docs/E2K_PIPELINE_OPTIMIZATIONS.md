@@ -14,6 +14,7 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 |---|---:|---:|---:|---|---:|---:|---:|
 | Baseline (`e18942a` / AIR `00e117da`) | 430,910 | 460,761 | 17.82% | 123,075 / 215,832 / 37,223 | 3,832 / 3,146 | 118,733 / 58,834 | 6,355,688 |
 | + D1: `ALLOC_RR` (RR GPR + 192 pool) | 430,325 | 461,696 | 17.88% | 122,757 / 217,408 / 39,016 | 3,832 / 3,146 | 118,733 / 58,834 | 6,372,024 |
+| + D2: `GREG_SPILL` (`%g18..%g31` + hot `AirVar`s) | 426,771 | 466,241 | 18.21% | 121,077 / 214,650 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 
 ---
 
@@ -26,3 +27,18 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
   * Within a small anti-dependency cushion (`+24` GPRs in leaves, `+16` in non-leaves — free in our single-window jump ABI while active windows fit the 224-GPR file, per `relcc2/spec/abi/registers.md`), fresh lanes are preferred over lanes that died fewer than 6 IR ops ago.
   * Widens the allocation ceiling from 100 to 192 GPRs (`%r0..%r63` + `%b[0..127]`, `rbs=32`).
 * **E8C2 Verification**: 12/12 AIR E2K tests pass (including `round_robin()` and 400 randomized multiblock functions), `ssa_oracle.HC` digest `6EFB5E488CC9F285`, 1,642-function HCRT text/label audit passes, −585 HCRT packets, +1,793 wide (3..6-slot) packets.
+
+---
+
+## Deliverable 2: Local-Global Scratch/Spill Bank & Hot `AirVar` Promotion (`AIWN_E2K_DEFAULT_GREG_SPILL`)
+
+* **Switch**: `AIWN_E2K_DEFAULT_GREG_SPILL` in `c/e2kconfig.h` (default `1`), env `AIWN_E2K_GREG_SPILL`, AIR flag `AIR_E2K_OPT_GREG_SPILL`.
+* **Rationale**:
+  * On MCST Linux 6.1 (`relcc2/spec/abi/registers.md`), the kernel saves and restores `%g16..%g31` around user signal handlers (`sig_save_local_gregs`), and guest code never invokes syscalls directly. Previously `%g18..%g31` (14 64-bit registers) sat completely unused while all scratch temporaries collided on `r13..r15`.
+  * Previously `e2k.c` spilled every `AirVar` in any non-leaf function to stack memory and emitted a register copy on every `AIR_VGET`.
+* **Implementation**:
+  * **Rotating global scratch ring (`%g18..%g25`)**: `pick_tmp()` rotates intra-region scratch across 8 signal-safe global registers so consecutive reloads/immediates/address calculations do not false-serialize on `r13..r15`.
+  * **Zero-DRAM call-free SSA spill bank (`%g26..%g31`)**: Up to 6 spill slots whose live intervals never cross a call are kept in `%g26..%g31` instead of stack memory, costing zero `setwd` pairs and zero L1D/DRAM traffic.
+  * **Loop-aware non-leaf `AirVar` promotion**: Identifies backward-edge loops, weights `AirVar` accesses 6× inside loops, and promotes up to 16 hot `AirVar`s (`weight > 2 * call_sites`) to GPRs (zero-initialized in prologue, saved/reloaded around `guest_call()`).
+  * **Zero-copy `AIR_VGET` aliasing**: Aliases stable `AIR_VGET` values directly to their `var_reg` without emitting a redundant `addd 0, var, dst`.
+* **E8C2 Verification**: 12/12 AIR E2K tests pass; native E8C2 signal-interruption stress test (`200,000` guest calls under 500 µs `SIGALRM`, `51` interrupts handled) passed with `0` corruptions; `ssa_oracle.HC` digest `6EFB5E488CC9F285`; 1,642-function HCRT text/label audit passes. HCRT packets dropped by **−3,554** (`430,325 → 426,771`), code shrank by **−5,776 B**, slot utilization rose `17.88% → 18.21%`, and full 6-slot packets increased **+31.6%** (`1,859 → 2,447`).

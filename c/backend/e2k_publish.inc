@@ -19,6 +19,8 @@ static uint32_t air_e2k_opt_flags(void) {
     uint32_t f = 0;
     if (air_e2k_env_bool("AIWN_E2K_ALLOC_RR", AIWN_E2K_DEFAULT_ALLOC_RR))
       f |= AIR_E2K_OPT_ALLOC_RR;
+    if (air_e2k_env_bool("AIWN_E2K_GREG_SPILL", AIWN_E2K_DEFAULT_GREG_SPILL))
+      f |= AIR_E2K_OPT_GREG_SPILL;
     flags = f;
     cached = 1;
   }
