@@ -127,6 +127,17 @@ for Talons. The before/after captures confirmed motion in all six samples.
 These are not scanout measurements. In particular, counting only SDL
 presents overstates the rate of new terrain frames in Talons.
 
+A later paired run compared that binary with `090cb81` / AIR
+`1ec3111b` (native return-PC coissue and the prepared loop backedge
+included). With the 60 FPS target, two 8-second runs per build in
+baseline→optimized→optimized→baseline order averaged 54.75→54.56
+SDL presents/s for Collision, 12.00→11.75 for Varoom, and
+32.25→32.37 for Talons. All motion checks passed. These short runs
+did not show an application FPS gain; Varoom presented two fewer
+frames in each eight-second optimized sample. The isolated cycle
+wins in [the AIR scheduling tests](../vendor/air/tools/e2k_retbench/SCHEDULING.md)
+should not be interpreted as game-frame speedups.
+
 ## Guest ABI and layout
 
 - Keep guest calls jump-only. The runner enters/exits through a real
