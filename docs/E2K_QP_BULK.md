@@ -57,3 +57,35 @@ fixture with sum 344 in both arms. Positive hard4/four banks: 4 QP ops,
 peaks and zero spills. The routine grew from 664 to 952 bytes, 51 to
 66 packets, with WD20 to WD38; do not infer product runtime from the
 standalone calibration.
+
+## Matched integration verification
+
+The clean stack starts at Aiwnios 049c786 / AIR 240bb839 (NUMA and the
+narrow frame SSA only). Native E8C2 parity, with the final integrated
+emitter: 54 SSA, 818 packed, 447 unroll and 360 QP scheduling images,
+41,678 guest/oracle comparisons in total. The five affected LCC AIR
+.text sections are byte-identical with unroll/packing compiled out,
+both when SSA is compiled in and when it is compiled out.
+
+Stock and all-selected HCRT both bootstrap and pass the independent
+1,642-function, 166-label audit. The 24,576 BCD/clamp/abs comparisons
+per image agree at digest 6EFB5E488CC9F285. The combined image actually
+selects 24 SSA instances and only Bcd2Bin and RedSeaISO9660 for hard32;
+no full HCRT QP or JIT-exact2 selection was witnessed. Test compilation
+of one aligned HolyC array fixture exercises the previously missed
+private frame induction word and the thin-CIR Boolean wrapper.
+
+Matched LCC v5 builds of approved base and integrated source, used with
+the **same pre-integration HolyC source** and every selector off, produce
+identical HCRT and debug SHA-256 prefixes c865fbd6/d45cc32c. The same
+integrated binary with the new source produces 8a398b38/d167eac1. The
+only tracked Src change is the three added/adjusted QP operand formatting
+lines in UAsmE2K.HC. Use the same pre-integration HCRT for a stock ELF
+A/B when isolating behavior from source and image layout.
+
+The separately named aligned-aot-trial profile generated 32 QP ops,
+16 dual packets and zero spills from the real-source fixture with the
+selector unset. AIWN_E2K_PACKED=0 on the identical ELF returned the
+ordinary 664-byte function. Both paths returned the exact result; this
+does not qualify application throughput or justify enabling that profile
+by default.
