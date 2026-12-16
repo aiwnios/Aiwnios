@@ -238,12 +238,17 @@ void AiwnE2kRegisterCImport(void *ptr, int64_t ret_void) {
   void_import = ret_void ? ptr : NULL;
 }
 
-static void *make_thunk(CHeapCtrl *heap, void *ptr, int64_t arity,
-                        unsigned flags) {
+void *AiwnE2kMakeThunk(CHeapCtrl *heap, void *ptr, int64_t arity,
+                       int native, uint32_t *text_bytes) {
+  if (text_bytes)
+    *text_bytes = 0;
   if (!ptr)
     return NULL;
   if (arity < 0 || arity > AIR_E2K_ARG_WORDS)
     bridge_error("native imports support zero through eight scalar words");
+  unsigned flags = native ? 0 : AIR_E2K_THUNK_STK;
+  if (!native && ptr == void_import)
+    flags |= AIR_E2K_THUNK_VOID;
   uint8_t bytes[AIR_E2K_THUNK_MAX];
   size_t n = air_e2k_thunk(bytes, sizeof(bytes),
                            (uintptr_t)air_e2k_native_thunk,
@@ -259,15 +264,14 @@ static void *make_thunk(CHeapCtrl *heap, void *ptr, int64_t arity,
     bridge_error("cannot allocate a safe thunk entry");
   memcpy(CL_CodeWritePtr(exec), bytes, n);
   AIWN_CLEAR_CACHE((char *)exec, (char *)exec + n);
+  if (text_bytes)
+    *text_bytes = (uint32_t)n; // bounded by AIR_E2K_THUNK_MAX
   return exec;
 }
 
 void *AiwnE2kNativeThunk(CHeapCtrl *heap, void *ptr, int64_t arity) {
-  return make_thunk(heap, ptr, arity, 0);
+  return AiwnE2kMakeThunk(heap, ptr, arity, 1, NULL);
 }
 void *AiwnE2kStackThunk(CHeapCtrl *heap, void *ptr, int64_t arity) {
-  unsigned flags = AIR_E2K_THUNK_STK;
-  if (ptr == void_import)
-    flags |= AIR_E2K_THUNK_VOID;
-  return make_thunk(heap, ptr, arity, flags);
+  return AiwnE2kMakeThunk(heap, ptr, arity, 0, NULL);
 }

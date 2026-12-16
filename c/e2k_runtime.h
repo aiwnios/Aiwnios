@@ -14,6 +14,15 @@ int AiwnE2kTryThrow(uint64_t code);
  * visible. Both the function and export table may request a binding. */
 void AiwnE2kRegisterCImport(void *ptr, int64_t ret_void);
 
+/* Disassembly uses the encoded extent captured when a C binding was
+ * published. Native C functions and hand-written gateways are named, but
+ * have no generated-thunk extent. The name is borrowed from the live table. */
+void *AiwnE2kBindImport(struct CHeapCtrl *heap, void *ptr, int64_t arity,
+                        int naked, uint32_t *text_bytes);
+int64_t STK_AiwnE2kNativeName(int64_t *words);
+void *AiwnE2kMakeThunk(struct CHeapCtrl *heap, void *ptr, int64_t arity,
+                       int native, uint32_t *text_bytes);
+
 /* Fixed-arity native scalars only: int64, double and pointers share ABI
  * slots, with their original bit patterns. Narrow integer results still
  * require the appropriate AIR extension. No native variadics/aggregates.

@@ -14,6 +14,9 @@ extern int64_t DoNothing();
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
+#if AIWN_ARCH_E2K
+#include "e2k_runtime.h"
+#endif
 #include <assert.h>
 #include <limits.h>
 #include <stdarg.h>
@@ -4524,10 +4527,15 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
         // Boot-time bindings (`PrsAddSymbol` runs before any CCmpCtrl exists),
         // so there is no heap to hand down: NULL means Fs->code_heap.
         //
+#if AIWN_ARCH_E2K
+        fun->fun_ptr = AiwnE2kBindImport(NULL, ptr, arity, naked,
+                                         &fun->ffi_text_bytes);
+#else
         if (naked)
           fun->fun_ptr = GenFFIBindingNaked(NULL, ptr, arity);
         else
           fun->fun_ptr = GenFFIBinding(NULL, ptr, arity);
+#endif
       }
     }
     SysSymImportsResolve(name, 0);
@@ -4540,10 +4548,15 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
                               .str = A_STRDUP(name, NULL),
                               .type = HTT_EXPORT_SYS_SYM,
                           },
+#if !AIWN_ARCH_E2K
                       .val = naked ? GenFFIBindingNaked(NULL, ptr, arity)
                                    : GenFFIBinding(NULL, ptr, arity),
+#endif
                       .oval = ptr};
-    HashAdd(exp, Fs->hash_table);
+#if AIWN_ARCH_E2K
+    exp->val = AiwnE2kBindImport(NULL, ptr, arity, naked, &exp->ffi_text_bytes);
+#endif
+    HashAdd(&exp->base, Fs->hash_table);
   }
 }
 

@@ -1732,6 +1732,7 @@ static void BootAiwnios(char *bootstrap_text) {
 #  if AIWN_ARCH_E2K
     PrsAddSymbolNaked("AiwnE2kTaskSave", AiwnE2kTaskSave, 1);
     PrsAddSymbol("AiwnE2kTaskRestore", AiwnE2kTaskRestore, 3);
+    PrsAddSymbol("AiwnE2kNativeName", STK_AiwnE2kNativeName, 2);
 #  endif
 #endif
     PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);

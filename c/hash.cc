@@ -284,6 +284,10 @@ CHash *HashFind(char *str, CHashTable *table, int64_t type, int64_t inst) {
   return nullptr;
 }
 
+CHashTable *HashTableParent(CHashTable *table) {
+  return table ? table->parent : nullptr;
+}
+
 CHash *HashSingleTableFind(char *str, CHashTable *table, int64_t type,
                            int64_t inst) {
   if (!table)

@@ -104,6 +104,10 @@ typedef struct CHashExport {
   CHash base;
   char *val;
   char *oval;
+#if defined(__e2k__) || defined(__e2k)
+  // C-only: emitted thunk bytes, never the size class of its allocation.
+  uint32_t ffi_text_bytes;
+#endif
 } CHashExport;
 
 typedef struct CHashFun {
@@ -113,6 +117,9 @@ typedef struct CHashFun {
   int64_t argc;
   void *fun_ptr;
   void *orig_fun_ptr;
+#if defined(__e2k__) || defined(__e2k)
+  uint32_t ffi_text_bytes;
+#endif
 } CHashFun;
 typedef struct CHashGlblVar {
   CHash base;
@@ -131,6 +138,7 @@ void HashRemove(CHash *h, CHashTable *table);
 void HashTableForEach(CHashTable *table, void (*cb)(CHash *, void *),
                       void *user_data);
 void HashTableChain(CHashTable *child, CHashTable *parent);
+CHashTable *HashTableParent(CHashTable *table);
 CHash *HashSingleTableFind(char *str, CHashTable *table, int64_t type,
                            int64_t inst);
 CHash *HashFind(char *str, CHashTable *table, int64_t type, int64_t inst);
