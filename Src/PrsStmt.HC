@@ -1198,12 +1198,6 @@ CmpFixUpJITAsm(cc,tmpaot);
 		    LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
 		    break;
 #endif
-#ifdef TARGET_WASM
-		  case KW_REG:
-		  case KW_NOREG:
-		    LexExcept(cc,"Explicit reg/noreg variables are unavailable on wasm at ");
-		    break;
-#endif
 		  case KW_ASM:
 #ifdef TARGET_E2K
 		    LexExcept(cc,"Inline assembly is unavailable on e2k at ");

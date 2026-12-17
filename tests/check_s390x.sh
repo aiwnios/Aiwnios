@@ -204,7 +204,7 @@ assert "Inline assembly is unavailable on e2k" in prs_stmt
 assert "Inline assembly is unavailable on wasm" in prs_stmt
 prs_var = read("Src/PrsVar.HC")
 assert "Explicit reg/noreg variables are unavailable on e2k" in prs_var
-assert "Explicit reg/noreg variables are unavailable on wasm" in prs_var
+assert "Explicit physical register variables are unavailable on wasm" in prs_var
 blk_lower = read("c/backend/block_lower.inc")
 assert "explicit reg/noreg variables are unavailable on this target" in blk_lower
 
