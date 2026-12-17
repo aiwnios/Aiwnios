@@ -146,6 +146,31 @@ All six optimizations are enabled by default in `c/e2kconfig.h` and can be toggl
   * `IsValidPtr()` on E2K Linux uses `slab_contains()` fast path followed by raw `syscall(SYS_get_mempolicy, MPOL_F_ADDR=2)` instead of `msync()`.
 * **E8C2 Final Verification Gates**: 11/11 AIR E2K unit tests, `test_config_defaults.sh`, `test_numa.c` (32 cores), `ssa_oracle.HC` (`6EFB5E488CC9F285`), 1,642-fn `test_aot_text.sh` (`237,891` named pkts vs `279,413` stock, `-14.9%`, `HCRT2.BIN` `-329 KB`), and paired CPU 31 kernels (`BENCH_MAT4X4` `0.131s`, `BENCH_RASTER` `4.100s`, `BENCH_DIAMOND` `0.351s`, `BENCH_CALLS` `0.257s`) all PASS.
 
+---
+
+## Wave 6–7: `lperf`-Driven Fixed-Point Push (`D17–D21`)
+
+Hardware PMU profiling (`lperf --count TICKS,EXEC,BUB_B_NOP,IB_NO_COMMAND,BUB_E2_MEM,BUB_E2_OPND`) on `run_kernels.HC` showed `34.5% BUB_B_NOP` (2.69B stall cycles) and `13.2% IB_NO_COMMAND` (1.03B branch bubbles) vs only `1.3% BUB_E2_MEM`. Disassembling `Mat4x4MulXYZ`, `BenchDiamondLoop`, `GrHLine`, `ArrSum`, and `DotFP` led to five targeted fixes:
+
+* **Cross-Block Anti-Dep RR Allocator (`e2k_alloc.c`)**: Kept `high` and `cursor` persistent across blocks under `AIR_E2K_OPT_ALLOC_RR` (`cushion=64/40`, `dead_dist=128/48`) so both arms of an if-converted diamond and merged fallthrough blocks receive disjoint physical GPRs instead of serializing on shared temps.
+* **`[base + idx]` Register+Register Address Folding (`e2k.c`)**: Extended `e2k_fold_addr()` to fold 64-bit `AIR_ADD(base, idx)` directly into `ldd`/`std [base + idx]`, eliminating `addd` + 1 cycle on every array access.
+* **Predicate Inversion & `cmpandedb` Fusion (`e2k.c`)**:
+  * Fused `AIR_ZERO(pred)` and `AIR_ICMP(pred, 0, EQ/NE)` directly into `invert_cond(pred)` / `pred` with zero instructions (eliminating double-negation `merged` + `cmpedb 0` chains after `landp`).
+  * Fused single-use 64-bit `(a & b) == 0` / `!= 0` into E2K `cmpandedb` (`AIR_E2K_CMPANDEDB`).
+  * Widened `AIR_VSET` coalescing across intervening dead/non-conflicting ops.
+* **Hyperblock `%lsr1` Counted Loops (`e2k.c`)**: Extended `match_hw_loop_2blk()` to lower multi-block single-entry/single-exit if-convertible counted `for` loops (including HolyC's rotated constant-bound loops like `BenchDiamondLoop`) into single-region E2K-v5 `%lsr`/`%lsr1` hardware loops.
+* **Unconditional `DISP + CT` Dominance (`e2k.c`)**: For 100%-taken `AIR_JMP`, `DISP + CT` (`max(R, 5)` cycles, `ipd=1` on short blocks) strictly beats `ibranch` (`R + 6` cycles) for all `R >= 1`. Slashed `lperf` `IB_NO_COMMAND` by **-58%** (`1.07B -> 448M` ticks).
+* **Evaluated & Declined**:
+  * `fmul_addd`: verified on E8C2 (`timing-e8c2.yaml` + MCST LCC) to be an 8-cycle 2-pipe combined op rather than a 4-cycle FMA (LCC emits `fmuld` 4c + `faddd` 4c).
+  * Speculative guard-compare hoisting across `AIR_JNZ`: tested and reverted (neutral `3.682s` runtime, `+186` static ALU slots).
+* **Final Fixed-Point E8C2 Results (CPU 31, LCC `-fwhole`)**:
+  * `BENCH_MAT4X4`: **`0.1257s`** (**4.01x** vs pre-D7 baseline `0.504s`)
+  * `BENCH_RASTER`: **`3.682s`** (**1.66x** vs `6.115s`, `lperf` `TICKS` `7.81B -> 6.88B`, `IB_NO_COMMAND` `-58%`)
+  * `BENCH_DIAMOND`: **`0.1604s`** (**6.25x** vs `1.003s`; `16.0 c/it` vs `12c` irreducible FP critical path = 75% of theoretical silicon limit)
+  * `BENCH_CALLS`: **`0.2573s`** (**2.48x** vs `0.639s`)
+  * Counted loops (`%lsr1` + 4x INT+FP unroll): `HW_SUM` **`4.00x`**, `HW_ARR` **`3.62x`**, `HW_DOT` (FP64) **`2.85x`**
+  * Named HCRT (1,642 fns): `289,275` ALU slots (down from `307,168` stock), all gates PASS.
+
 ## Deliverables 7–11: VLIW Memory/FP Folding, Wide RR, Per-Variable Typed Locals, `%g26..%g31` Callee-Saved Bank, JIT TCO & Host Flags
 
 * **D7 (`AIWN_E2K_DEFAULT_ADDR_FOLD`)**: Folds `[base +/- imm]` address expressions directly into E2K `ldd`/`std` displacements (`src2`), eliminating separate `addd` instructions and critical-path hops, and tags non-escaping 8-byte aligned frame slots with disjoint scheduler `.memory` buckets so independent stack accesses co-issue without false `#123567` serialization.
