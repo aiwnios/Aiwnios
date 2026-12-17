@@ -9,6 +9,8 @@
 #define AIR_RV64_SSA_REGS AIWN_AIR_RV_SSA_REGS
 #endif
 #include "air/risc64_layout.h"
+#elif AIWN_BLOCK_S390X
+#include "air/s390x_layout.h"
 #else
 #define AIR_X64_WIN64 AIWN_WIN64
 #define AIR_X64_TLS_FS_SEGMENT AIWN_CAP_TLS_FS_SEGMENT
@@ -19,6 +21,8 @@
 #include "air/block_inline.h"
 #include "air/block_licm.h"
 #include "air/block_ssa.h"
+#include "air/block_sched.h"
+#include "air/text.h"
 #include "aot_inline_bridge.h"
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
@@ -37,12 +41,17 @@ typedef struct {
   AirOptimizerScratch opt_scratch;
 #endif
 #if AIWN_BLOCK_NATIVE
+#if AIWN_BLOCK_S390X
+  AirS390xOffsets off;
+  AirS390xCode code;
+#else
   AirOffsets off;
 #if AIWN_BLOCK_RISC
   AirRiscCode code;
 #else
   X64Stream code;
   X64ArgScratch x64_args;
+#endif
 #endif
 #endif
   /* Per-compile lowering tables */
@@ -71,6 +80,7 @@ typedef struct {
   unsigned cur_block;
   int sealed;
   int line;
+  int dbg_min, dbg_max;
   int is_aot;
   int use_known_entries;
   int strings_on_heap;
@@ -128,6 +138,8 @@ static void air_reset_ctx(AirLower *al) {
   al->cur_block = 0;
   al->sealed = 0;
   al->line = 0;
+  al->dbg_min = 0;
+  al->dbg_max = 0;
   al->has_argv_var = 0;
   al->jvm_image = 0;
   al->err = NULL;
@@ -691,7 +703,7 @@ static unsigned air_emit_call(AirLower *al, unsigned callee, int is_short,
   c->nargs = nargs;
   c->ret_f64 = (uint8_t)(ret_f64 != 0);
   c->is_vararg = (uint8_t)(is_vararg != 0);
-  c->is_short = (uint8_t)(is_short != 0);
+  c->is_short = (uint8_t)is_short;
   c->has_vargc_val = (uint8_t)(has_vargc_val != 0);
   c->frame_read_only = 0;
   c->short_data_idx = short_data_idx;
@@ -781,15 +793,22 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   int nnodes = 0;
   int has_pinned = 0, regvar_regs[AIWN_MAX_REG_VAR + 1] = {0}, label_nodes = 0;
   int64_t statics_size = 0, min_off = 0;
+  int dbg_min = 0, dbg_max = 0;
   for (uint32_t w = 1; w < (uint32_t)n; w++) {
     if (!ir->order[w]) continue;
     nodes[nnodes++] = (int)w;
     const CLFlatNode *nd = FLAT_AT(w);
+    if (nd->line > 0) {
+      if (!dbg_min || nd->line < dbg_min) dbg_min = nd->line;
+      if (nd->line > dbg_max) dbg_max = nd->line;
+    }
     if (nd->op == IC_LABEL && CL_NODE_MISC(nd)) label_nodes++;
     if ((nd->op == IC_IREG || nd->op == IC_FREG) &&
         nd->integer == (uint64_t)AIWN_PINNED_R15) {
 #if AIWN_BLOCK_RISC
       regvar_regs[15] = 1;
+#elif AIWN_BLOCK_S390X
+      /* s390x ELF reserves r15 for SP; ignore legacy R15 pinning requests. */
 #else
       has_pinned = 1;
 #endif
@@ -810,10 +829,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       min_off = (int64_t)nd->integer;
   }
   al->f.neg_span = (int)(-min_off);
+  al->dbg_min = dbg_min;
+  al->dbg_max = dbg_max;
 
   for (int r = 0; r <= AIWN_MAX_REG_VAR; r++) {
     if (!aiwn_regvar_valid(r)) continue;
-    if (!regvar_regs[r] && !(has_pinned && AIWN_PINNED_GPR && r == AIWN_PINNED_GPR)) continue;
+    if (!regvar_regs[r] && !(has_pinned && (AIWN_PINNED_GPR != 0) && r == AIWN_PINNED_GPR)) continue;
     al->f.pin_regs[al->f.npins++] = r;
   }
 
@@ -972,7 +993,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   int nlbl_patches = 0, lbl_patch_cap = 0;
   /* Patch list for AIR_LADDR (value idx -> label_idx) */
   struct { unsigned val_id; int label_idx; } *laddr_patches = NULL;
-  int nladdr_patches = 0, laddr_patch_cap = 0;
+  int nladdr_patches = 0;
   /* Patch list for IC_SUB_RET branches (blk -> sub_k) */
   struct { unsigned blk; int sub_k; } *sub_patches = NULL;
   int nsub_patches = 0, sub_patch_cap = 0;
@@ -1699,6 +1720,27 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int sr = src.raw, tr = nd->raw;
       if (ty == IC_POS || ty == IC_TYPECAST) {
         if (src.kind == AVK_LVALUE) {
+#if AIWN_BIG_ENDIAN
+          /* Narrowing an integer lvalue in-place (e.g. x(U8) or x(U32) on
+           * a wider integer slot) must shift the lvalue address by +(W - E)
+           * to address the least-significant bytes on big-endian. Skip F64
+           * bitcasts so IEEE-754 storage is reinterpreted in place. */
+          if (ty == IC_TYPECAST && !is_f64(sr) && !is_f64(tr)) {
+            int sw = raw_bytes(sr), tw = raw_bytes(tr);
+            if (sw > tw && tw > 0) {
+              int delta = sw - tw;
+              if (src.is_frame) {
+                src.frame_off += delta;
+              } else {
+                unsigned base = air_lval_addr(al, &src);
+                src.val = air_emit(al, AIR_ADD, AIR_I64, base,
+                                   air_imm(al, (uint64_t)delta, AIR_I64),
+                                   0, 0, 0);
+                src.addr_in_var = 0;
+              }
+            }
+          }
+#endif
           src.raw = tr;
           src.origin = (uint32_t)r;
           stack[sp++] = src;
@@ -2104,11 +2146,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             air_data_push(al, d, NULL, 8);
             short_idx = al->ndata - 1;
           }
-#if !AIWN_BLOCK_RISC && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
         } else if (al->use_known_entries && !al->is_aot && callee.origin == fn_idx &&
-                   callee.known_addr && CL_IsKnownCallEntry(fnode,(uintptr_t)callee.known_addr)) {
-          // No data slot for a near call: the x64 short-call emitter leaves
-          // only its rel32 site to fix when we know the executable address.
+                   callee.known_addr &&
+                   (uintptr_t)callee.known_addr < UINT64_C(0x80000000) &&
+                   CL_IsKnownCallEntry(fnode,(uintptr_t)callee.known_addr)) {
+          // Direct PC-relative JIT call (E8 rel32 on x86-64, BL imm26 on AArch64)
+          // for <2 GiB code-heap targets; RV64 stays gated off for 64-bit reach.
           CCodeMisc *key=(CCodeMisc *)(uintptr_t)callee.known_addr;
           short_idx=air_find_data(al,DK_JIT_ENTRY,key);
           if(short_idx < 0) {
@@ -2117,7 +2161,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             }
             short_idx=al->ndata-1;
           }
-          is_short=1;
+          is_short=2;
 #endif
         } else if (callee.known_addr) {
           callee_val = air_imm(al, (uint64_t)callee.known_addr, AIR_I64);
@@ -2147,7 +2191,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           const AirValue *target = &al->f.v[callee_val];
           if (target->op == AIR_LOAD) {
             const AirValue *slot = &al->f.v[target->a];
-            if (slot->op == AIR_DATA_ADDR && (unsigned)slot->aux < al->ndata &&
+            if (slot->op == AIR_DATA_ADDR && (int)slot->aux >= 0 && (int)slot->aux < al->ndata &&
                 al->data[slot->aux].kind == DK_RELOC &&
                 al->data[slot->aux].misc == (CCodeMisc *)CL_NODE_MISC(fnode) &&
                 AiwnBootstrapReadOnlyImport(cname))
@@ -2369,6 +2413,20 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           0xfd, 0x7b, 0xc1, 0xa8, 0xc0, 0x03, 0x5f, 0xd6
         };
         size_t body_len = len >= 4 && !memcmp(body + len - 4, epilogue + 4, 4) ? len - 4 : len;
+#elif AIWN_ARCH_S390X
+        /* Save r6..r15, establish 160B s390x frame, and install frame base from r2 in r11. */
+        static const unsigned char prologue[] = {
+          0xeb, 0x6f, 0xf0, 0x30, 0x00, 0x24,
+          0xb9, 0x04, 0x00, 0x0f,
+          0xa7, 0xfb, 0xff, 0x60,
+          0xe3, 0x00, 0xf0, 0x00, 0x00, 0x24,
+          0xb9, 0x04, 0x00, 0xb2
+        };
+        static const unsigned char epilogue[] = {
+          0xeb, 0x6f, 0xf0, 0xd0, 0x00, 0x04,
+          0x07, 0xfe
+        };
+        size_t body_len = len >= 2 && !memcmp(body + len - 2, epilogue + 6, 2) ? len - 2 : len;
 #else
         static const unsigned char prologue[6] = {0x55, 0x66, 0x48, 0x0f, 0x7e, 0xc5};
         size_t body_len = body[len - 1] == 0xc3 ? len - 1 : len;
@@ -2394,7 +2452,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned addr = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
         unsigned fb = air_emit(al, AIR_FRAME_ADDR, AIR_I64, 0, 0, 0, 0, 0);
         AirCallArg ca[1] = {{fb, 0}};
-        if (!AIWN_ARCH_RISCV64) {
+        if (!AIWN_ARCH_RISCV64 && !AIWN_ARCH_S390X) {
           ca[0].val = air_emit(al, AIR_BITCAST_I2F, AIR_F64, fb, 0, 0, 0, 0);
           ca[0].is_f64 = 1;
         }
@@ -2842,7 +2900,7 @@ static int air_aot_inline_at(AirLower *al, CCmpCtrl *cc, unsigned k,
   const AirValue *v = &al->f.v[i];
   if (v->op != AIR_CALL) return 0;
   const AirCall *call = &al->f.calls[v->aux];
-  if (!call->is_short || (unsigned)call->short_data_idx >= al->ndata) return 0;
+  if (!call->is_short || (int)call->short_data_idx < 0 || (int)call->short_data_idx >= al->ndata) return 0;
   const DataItem *d = &al->data[call->short_data_idx];
   if (d->kind != DK_SHORT || !d->misc || CL_MiscLo(d->misc)) return 0;
   const char *name = CL_RelocName(d->misc);
@@ -2906,6 +2964,47 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
 #include "jvm_capture_prefix.inc"
 #include "jvm_task_census.inc"
 #endif
+#if AIWN_BLOCK_NATIVE
+static void air_dump_failure(const AirLower *al, CCmpCtrl *cc,
+                             const CLFuncInfo *info, const char *stage,
+                             const char *reason) {
+  static _Thread_local int cached = -1;
+  if (cached < 0) cached = aiwn_env_flag("AIWN_AIR_DUMP_FAIL", 1);
+  if (!cached) return;
+  const char *fn = info && info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+  unsigned lmin = al->dbg_min > 0 ? (unsigned)al->dbg_min : UINT32_MAX;
+  unsigned lmax = al->dbg_max > 0 ? (unsigned)al->dbg_max : 0;
+#ifdef _WIN32
+  _lock_file(stderr);
+#else
+  flockfile(stderr);
+#endif
+  fprintf(stderr, "AIR %s failed in '%s' lines=%u..%u blocks=%u values=%u: %s\n",
+          stage, (fn && *fn) ? fn : "<anon>", lmin, lmax,
+          al->f.nb, al->f.nv, reason ? reason : "unknown");
+  const AirFunction *f = &al->f;
+  for (unsigned k = 0; k < f->nb; k++) {
+    const AirBlock *b = &f->block[k];
+    fprintf(stderr, "  block %u [%u..%u) line=%d:\n", k, b->start, b->end, b->line);
+    for (unsigned i = b->start; i < b->end && i < f->nv; i++) {
+      const AirValue *v = &f->v[i];
+      fprintf(stderr, "    %%%u = %s ty=%u a=%u b=%u c=%u aux=%d imm=%llu line=%d\n",
+              i, air_opcode_name(v->op), (unsigned)v->type, v->a, v->b, v->c,
+              v->aux, (unsigned long long)v->imm, v->line);
+    }
+    fprintf(stderr, "    %s res=%u target=%u\n",
+            air_exit_name(b->exit), b->result, b->target);
+  }
+#ifdef _WIN32
+  _unlock_file(stderr);
+#else
+  funlockfile(stderr);
+#endif
+}
+#endif
+
+#include "tier.inc"
+
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
                              const char **reason_out) {
@@ -2927,6 +3026,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       static const unsigned char nop_bytes[] = {0x13,0x05,0x00,0x00, 0x67,0x80,0x00,0x00};
 #elif AIWN_ARCH_AARCH64
       static const unsigned char nop_bytes[] = {0x00,0x00,0x80,0x52, 0xc0,0x03,0x5f,0xd6};
+#elif AIWN_ARCH_S390X
+      static const unsigned char nop_bytes[] = {0xa7,0x29,0x00,0x00, 0x07,0xfe};
 #else
       static const unsigned char nop_bytes[3] = {0x31, 0xc0, 0xc3};
 #endif
@@ -2934,7 +3035,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       if (!exec) { if (reason_out) *reason_out = "code alloc failed"; return NULL; }
       unsigned char *p = (unsigned char *)CL_CodeWritePtr(exec);
       memcpy(p, nop_bytes, sizeof nop_bytes);
-#if AIWN_BLOCK_RISC
+#if AIWN_BLOCK_RISC || AIWN_BLOCK_S390X
       aiwn_flush_code(p, sizeof nop_bytes);
 #endif
       char *entry = (char *)aiwn_publish_code_ptr(p);
@@ -3018,7 +3119,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
 #endif
   if (!air_lower_full(al, cc, ir, info, jvm_return_raw)) {
-    if (reason_out) *reason_out = al->err ? al->err : "lower failed";
+    const char *why = al->err ? al->err : "lower failed";
+    air_dump_failure(al, cc, info, "lower", why);
+    if (reason_out) *reason_out = why;
     return NULL;
   }
 #if AIWN_BLOCK_NATIVE
@@ -3030,37 +3133,91 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
 #endif
 #if AIWN_BLOCK_RISC
   const AirTarget target = AIWN_ARCH_RISCV64 ? AIR_TARGET_RV64 : AIR_TARGET_AARCH64;
+#elif AIWN_BLOCK_S390X
+  const AirTarget target = AIR_TARGET_S390X;
 #else
   const AirTarget target = AIWN_WIN64 ? AIR_TARGET_X64_WIN64 : AIR_TARGET_X64_SYSV;
 #endif
   if (!air_lower_integers_owned(target, &al->f)) {
+    air_dump_failure(al, cc, info, "integer-lower", "AIR integer lowering failed");
     if (reason_out) *reason_out = "AIR integer lowering failed";
     return NULL;
   }
-  if (!bootstrap && !al->is_aot && al->f.ncalls) {
+  /* CL_GetOptLevel(0) = AOT, CL_GetOptLevel(1) = JIT:
+   * 0 = fast interactive (Tier 0: skip SSA/LICM/inlining/frame-reload/sched),
+   * 1 = tiered runtime JIT (Tier 0 baseline -> hot Tier 1 optimizing+scheduled),
+   * 2 = eager Tier 1 (full inlining/LICM/SSA/bidirectional scheduling).
+   * HCRT2.BIN AOT always compiles at Tier 2. */
+  int opt_level = CL_GetOptLevel(al->is_aot ? 0 : 1);
+  if (opt_level < 0)
+    opt_level = al->is_aot ? 2 : 1;
+  AiwnEnv tier_env = aiwn_env_snapshot();
+  int eff_opt = opt_level;
+#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
+  AiwnTierEntry *tier_entry = NULL;
+  int tier_has_loop = 0;
+  if (!al->is_aot && !bootstrap && opt_level == 1 && tier_env.tier_enable) {
+    const char *jit_fn = CL_CurFuncName(cc);
+    int is_reusable_fn = (jit_fn && *jit_fn) || (dbg != NULL) || (al->f.argc > 0);
+    tier_has_loop = air_has_backedge(&al->f);
+    if (!is_reusable_fn) {
+      /* One-shot anonymous statements: compile straight-line code at Tier 0
+       * for minimal JIT latency, while loopy statements promote eagerly. */
+      eff_opt = tier_has_loop ? 2 : 0;
+    } else if (air_tier_eligible(al, bootstrap, dbg, jit_fn)) {
+      const char *tname = (jit_fn && *jit_fn) ? jit_fn : "<jit_fn>";
+      tier_entry = air_tier_snapshot(al, heap, tname, tier_has_loop);
+      if (tier_entry) eff_opt = 0;
+    }
+  }
+#else
+  if (!al->is_aot && !bootstrap && opt_level == 1 && tier_env.tier_enable) {
+    const char *jit_fn = CL_CurFuncName(cc);
+    int has_loop = 0;
+    for (unsigned k = 0; k < al->f.nb; k++) {
+      const AirBlock *b = &al->f.block[k];
+      if ((b->exit == AIR_JMP || b->exit == AIR_JNZ) && b->target <= k) {
+        has_loop = 1;
+        break;
+      }
+    }
+    if ((!jit_fn || !*jit_fn) && !has_loop) eff_opt = 0;
+  }
+#endif
+  if (eff_opt == 0)
+    __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
+  else
+    __atomic_fetch_add(&aiwn_stat_tier1_compiles, 1, __ATOMIC_RELAXED);
+  if (eff_opt >= 1 && !bootstrap && !al->is_aot && al->f.ncalls) {
     unsigned inlined = air_jit_inline_leaves(&al->f, AiwnJitInlineCount());
     if (inlined && aiwn_env_snapshot().block_trace)
       fprintf(stderr, "block-jit-inline fun='%s' count=%u\n",
               CL_CurFuncName(cc), inlined);
   }
-  al->f.use_cfg_analysis = bootstrap;
-  if (!air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch)) {
+  al->f.use_cfg_analysis = (uint8_t)(eff_opt >= 2 || (eff_opt >= 1 && bootstrap));
+  if (!air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch)) {
+    air_dump_failure(al, cc, info, "optimize", "optimize failed");
     if (reason_out) *reason_out = "optimize failed";
     return NULL;
   }
-  int inline_mode = bootstrap && al->is_aot ? AiwnAotInlineEnabled() : 0;
+  int inline_mode = (eff_opt >= 1 && bootstrap && al->is_aot) ? AiwnAotInlineEnabled() : 0;
+  if (eff_opt == 1 && inline_mode > 1)
+    inline_mode = 1;
   if (inline_mode && !al->f.nasms && !al->f.npins && !al->f.bc_fail_fn &&
       al->f.nv <= AIR_INLINE_CALLER_VALUES && al->f.ncalls) {
     unsigned inlined = air_aot_inline_tiny_calls(al, cc, inline_mode);
     if (inlined && ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
+      air_dump_failure(al, cc, info, "aot-inline", "AOT inline optimize failed");
       if (reason_out) *reason_out = "AOT inline optimize failed";
       return NULL;
     }
   }
-  if (bootstrap && aiwn_env_snapshot().block_ssa) {
+  int run_ssa = eff_opt >= 2 ? 1 : (eff_opt == 1 && bootstrap && aiwn_env_snapshot().block_ssa);
+  if (run_ssa) {
     AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
     if ((ssa.folds || ssa.dead) &&
         ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
+      air_dump_failure(al, cc, info, "ssa", "global SSA optimize failed");
       if (reason_out) *reason_out = "global SSA optimize failed";
       return NULL;
     }
@@ -3070,7 +3227,11 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
               fn && *fn ? fn : "<anon>", ssa.slots, ssa.phis, ssa.folds, ssa.dead);
     }
   }
-  unsigned licm_level = al->bootstrap_licm;
+  unsigned licm_level = 0;
+  if (eff_opt == 1)
+    licm_level = al->bootstrap_licm;
+  else if (eff_opt >= 2)
+    licm_level = al->bootstrap_licm ? al->bootstrap_licm : (al->is_aot && bootstrap ? 3u : 2u);
   if (licm_level == 3 && !al->is_aot)
     licm_level = 2;
   if (licm_level) {
@@ -3080,6 +3241,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       hoisted++;
       across_calls += changed == 2;
       if ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch)) {
+        air_dump_failure(al, cc, info, "licm", "LICM optimize failed");
         if (reason_out) *reason_out = "LICM optimize failed";
         return NULL;
       }
@@ -3096,25 +3258,63 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     int rewritten;
     if (!air_lower_integers_owned_report(target, &al->f, &rewritten) ||
         (rewritten && !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
+      air_dump_failure(al, cc, info, "late-opt", "late AOT integer optimization failed");
       if (reason_out) *reason_out = "late AOT integer optimization failed";
       return NULL;
+    }
+  }
+  /* E-graph + Apter-64 pre-RA instruction scheduling:
+   *   - AOT is ALWAYS maximally optimized (AIR_SCHED_MODE_EGRAPH).
+   *   - Tier 0 (eff_opt == 0) bypasses scheduling (AIR_SCHED_MODE_OFF).
+   *   - Tier 1 (eff_opt == 1) uses fast Apter-64 list scheduling.
+   *   - Tier 2 (eff_opt >= 2) uses full e-graph saturation + bidirectional sched.
+   * Always bypassed whenever !air_can_schedule(&al->f). */
+  {
+    AirSchedMode sm = tier_env.sched_mode >= 0
+                        ? (AirSchedMode)tier_env.sched_mode
+                        : (al->is_aot || eff_opt >= 2 ? AIR_SCHED_MODE_EGRAPH
+                           : (eff_opt == 1 ? AIR_SCHED_MODE_FAST : AIR_SCHED_MODE_OFF));
+    if (sm != AIR_SCHED_MODE_OFF) {
+      AirSchedStats sched_st = {0};
+      if (!air_schedule(&al->f, &al->alloc, target, sm, &sched_st)) {
+        air_dump_failure(al, cc, info, "schedule", "instruction scheduling failed");
+        if (reason_out) *reason_out = "instruction scheduling failed";
+        return NULL;
+      }
+      if (sched_st.blocks_reordered)
+        __atomic_fetch_add(&aiwn_stat_sched_reordered, sched_st.blocks_reordered, __ATOMIC_RELAXED);
+      if (sched_st.egraph_rewrites)
+        __atomic_fetch_add(&aiwn_stat_egraph_rewrites, sched_st.egraph_rewrites, __ATOMIC_RELAXED);
+      if (sched_st.apter64_regions)
+        __atomic_fetch_add(&aiwn_stat_apter64_regions, sched_st.apter64_regions, __ATOMIC_RELAXED);
+      if (sched_st.csr_regions)
+        __atomic_fetch_add(&aiwn_stat_csr_regions, sched_st.csr_regions, __ATOMIC_RELAXED);
     }
   }
 #if AIWN_BLOCK_RISC
   al->code.rv = AIWN_ARCH_RISCV64;
   const char *target_reason = "target code generation failed";
   if (!risc_generate(&al->f, &al->alloc, &al->off, &al->code, &target_reason)) {
+    air_dump_failure(al, cc, info, "codegen", target_reason);
+    if (reason_out) *reason_out = target_reason;
+    return NULL;
+  }
+#elif AIWN_BLOCK_S390X
+  const char *target_reason = "s390x code generation failed";
+  if (!s390x_generate(&al->f, &al->alloc, &al->off, &al->code, &target_reason)) {
     if (reason_out) *reason_out = target_reason;
     return NULL;
   }
 #else
   X64Layout layout;
   if (!x64_allocate_with_args(&al->f,&al->alloc,&layout,&al->x64_args)) {
+    air_dump_failure(al, cc, info, "allocate", "allocate failed");
     if (reason_out) *reason_out = "allocate failed";
     return NULL;
   }
   int gen_ok = x64_generate(&al->f, &al->alloc, &layout, &al->off, &al->code);
   if (!gen_ok) {
+    air_dump_failure(al, cc, info, "codegen", "codegen failed");
     if (reason_out) *reason_out = "codegen failed";
     return NULL;
   }
@@ -3129,29 +3329,54 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     cur += al->data[i].len;
   }
   size_t data_total = align_up(cur, 16);
+  size_t code_off = 0;
+#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
+  unsigned char tier_slow_buf[320];
+  size_t tier_slow_off = 0, tier_slow_len = 0;
+  if (tier_entry) {
+    code_off = AIWN_TIER_CODE_OFF;
+    tier_slow_off = align_up(code_off + al->code.len, 16);
+    tier_slow_len = air_tier_emit_slowpath(tier_slow_buf, tier_entry, aiwn_tier1_up_c);
+  }
+  size_t data_off = tier_entry ? align_up(tier_slow_off + tier_slow_len, 16)
+                               : align_up(al->code.len, 16);
+#else
   size_t data_off = align_up(al->code.len, 16);
+#endif
   size_t total = data_off + data_total;
 #if AIWN_BLOCK_RISC
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
     const AirRiscBlobRef *br = &al->off.blob_refs[i];
     const DataItem *d = &al->data[br->data_idx];
+    if (d->kind == DK_JIT_ENTRY) continue;
     int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
     if (!risc_patch_relative(al->code.bytes + br->site, al->code.rv, target - br->site)) {
+      air_dump_failure(al, cc, info, "reloc", "target data displacement overflow");
       if (reason_out) *reason_out = "target data displacement overflow";
       return NULL;
     }
   }
+#elif AIWN_BLOCK_S390X
+  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
+    const AirS390xBlobRef *br = &al->off.blob_refs[i];
+    const DataItem *d = &al->data[br->data_idx];
+    int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
+    if (!s390x_patch_relative(al->code.bytes + br->site, target - (int64_t)br->site)) {
+      if (reason_out) *reason_out = "s390x data displacement overflow";
+      return NULL;
+    }
+  }
 #endif
-#if !AIWN_BLOCK_RISC
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
   const size_t plain_total=total;
   size_t max_veneer=0;
   for (int i=0;i<al->ndata;++i)
     if(al->data[i].kind==DK_JIT_ENTRY) {
       al->data[i].off=data_off+max_veneer;
-      max_veneer+=14;
+      max_veneer+=AIWN_ARCH_AARCH64 ? 16 : 14;
     }
   /* Most native heaps are close together. Only reserve tail veneers if a
-   * signed rel32 actually misses in this allocation. If relocated on retry,
+   * PC-relative call actually misses in this allocation. If relocated on retry,
    * room for every distinct entry still guarantees a valid destination. */
 retry_placement:;
 #endif
@@ -3162,17 +3387,22 @@ retry_placement:;
   if (pad && pad < sizeof(int64_t)) pad += 16;
   unsigned char *base = raw_rw + pad;
   char *entry = (char *)aiwn_publish_code_ptr(base);
-#if !AIWN_BLOCK_RISC
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
   if(max_veneer && total==plain_total) {
     for(unsigned i=0;i<al->off.nblob_refs;++i) {
-      const X64BlobRef *br=&al->off.blob_refs[i];
-      const DataItem *d=&al->data[br->data_idx];
+      const DataItem *d=&al->data[al->off.blob_refs[i].data_idx];
       if(d->kind!=DK_JIT_ENTRY) continue;
-      int64_t disp=(int64_t)(uintptr_t)d->misc - (int64_t)(uintptr_t)(entry+br->site+4);
-      if(disp<INT32_MIN || disp>INT32_MAX) {
+#if AIWN_ARCH_AARCH64
+      int64_t disp=(int64_t)(uintptr_t)d->misc - (int64_t)(uintptr_t)(entry+al->off.blob_refs[i].site);
+      int out_of_range = (disp & 3) || disp < -(1 << 27) || disp >= (1 << 27);
+#else
+      int64_t disp=(int64_t)(uintptr_t)d->misc - (int64_t)(uintptr_t)(entry+code_off+al->off.blob_refs[i].site+4);
+      int out_of_range = disp<INT32_MIN || disp>INT32_MAX;
+#endif
+      if(out_of_range) {
         A_FREE(raw_exec);
         // Veneers precede data (which can be large). AIR limits code to
-        // 4 MiB and values/calls to 1M, so every veneer is rel32-reachable.
+        // 4 MiB and values/calls to 1M, so every veneer is reachable.
         data_off=align_up(data_off+max_veneer,16);
         total=data_off+data_total;
         goto retry_placement;
@@ -3182,8 +3412,27 @@ retry_placement:;
 #endif
   if (pad) ((int64_t *)base)[-1] = -(int64_t)pad;
 
+  if (total > 0) memset(base, 0, total);
+#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
+  if (tier_entry) {
+    tier_entry->tier0_code = entry + code_off;
+    tier_entry->target = entry + AIWN_TIER_STUB_BYTES;
+    int t0 = tier_env.tier_threshold;
+    int t0_lim = tier_has_loop ? (t0 >= 8 ? t0 / 4 : 2) : t0;
+    int t1_lim = tier_has_loop ? t0 * 2 : t0 * 8;
+    tier_entry->counter = t0_lim;
+    tier_entry->t1_counter = t1_lim;
+    tier_entry->t0_calls = t0_lim;
+    tier_entry->t1_calls = t1_lim;
+    air_tier_emit_entry_and_prefix(base, tier_entry, tier_slow_off);
+    memcpy(base + code_off, al->code.bytes, al->code.len);
+    memcpy(base + tier_slow_off, tier_slow_buf, tier_slow_len);
+  } else {
+    memcpy(base, al->code.bytes, al->code.len);
+  }
+#else
   memcpy(base, al->code.bytes, al->code.len);
-  if (total > al->code.len) memset(base + al->code.len, 0, total - al->code.len);
+#endif
 
   unsigned char *data_blob = base + data_off;
   for (int i = 0; i < al->ndata; i++) {
@@ -3208,29 +3457,48 @@ retry_placement:;
       air_asm_resolve_reloc(al->is_aot, rr, data_blob + d->off + rr->off, blob_exec_base);
   }
 
-#if !AIWN_BLOCK_RISC
+#if AIWN_ARCH_AARCH64
+  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
+    const AirRiscBlobRef *br = &al->off.blob_refs[i];
+    DataItem *d = &al->data[br->data_idx];
+    if (d->kind != DK_JIT_ENTRY) continue;
+    const uint64_t target = (uintptr_t)d->misc;
+    int64_t disp = (int64_t)target - (int64_t)(uintptr_t)(entry + br->site);
+    if ((disp & 3) || disp < -(1 << 27) || disp >= (1 << 27)) {
+      /* 16-byte veneer: ldr x17, #8; br x17; .quad target */
+      uint32_t v_insns[2] = {0x58000051u, 0xd61f0220u};
+      memcpy(base + d->off, v_insns, 8);
+      memcpy(base + d->off + 8, &target, 8);
+      disp = (int64_t)d->off - (int64_t)br->site;
+    }
+    uint32_t bl = 0x94000000u | ((uint32_t)(disp >> 2) & 0x3ffffffu);
+    memcpy(base + br->site, &bl, 4);
+  }
+#elif !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
   /* ---- Finalize RIP-relative data blob refs & AOT short refs ---- */
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
     const X64BlobRef *br = &al->off.blob_refs[i];
     DataItem *d = &al->data[br->data_idx];
+    size_t site = code_off + br->site;
     if (br->is_short && d->kind==DK_JIT_ENTRY) {
       const uint64_t target=(uintptr_t)d->misc;
-      int64_t disp=(int64_t)target - (int64_t)(uintptr_t)(entry+br->site+4);
+      int64_t disp=(int64_t)target - (int64_t)(uintptr_t)(entry+site+4);
       if(disp<INT32_MIN || disp>INT32_MAX) {
         // jmp [rip+0]; dq entry. Preserves all argument and return registers.
-        memcpy(base+d->off,"\xff\x25\0\0\0\0",6);
+        static const uint8_t jmp_rip0[6] = {0xff, 0x25, 0, 0, 0, 0};
+        memcpy(base + d->off, jmp_rip0, sizeof jmp_rip0);
         memcpy(base+d->off+6,&target,8);
-        disp=(int64_t)d->off-(int64_t)br->site-4;
+        disp=(int64_t)d->off-(int64_t)site-4;
       }
       int32_t d32=(int32_t)disp;
-      memcpy(base+br->site,&d32,sizeof d32);
+      memcpy(base+site,&d32,sizeof d32);
     } else if (br->is_short) {
-      if (d->misc) CL_AddShortRef(d->misc, (void *)(uintptr_t)(base + br->site));
+      if (d->misc) CL_AddShortRef(d->misc, (void *)(uintptr_t)(base + site));
     } else {
       int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
-      int64_t disp = target - ((int64_t)br->site + 4);
+      int64_t disp = target - ((int64_t)site + 4);
       int32_t d32 = (int32_t)disp;
-      memcpy(base + br->site, &d32, 4);
+      memcpy(base + site, &d32, 4);
     }
   }
 
@@ -3239,7 +3507,7 @@ retry_placement:;
   /* ---- Finalize DK_RELOC & DK_JMPTAB slots ---- */
   for (int i = 0; i < al->ndata; i++) {
     DataItem *d = &al->data[i];
-#if AIWN_BLOCK_RISC
+#if AIWN_BLOCK_RISC || AIWN_BLOCK_S390X
     if (d->kind == DK_SHORT && d->misc) {
       /* A short symbol can name an array element or member. The loader
          writes symbol + addend to the literal used by loads and calls. */
@@ -3273,8 +3541,8 @@ retry_placement:;
       const AirBlock *b = &al->f.block[k];
       for (unsigned i = b->start; i < b->end; i++)
         if (al->alloc.last[i])
-          air_location(dbg, slots, min, al->f.v[i].line, entry, al->off.value[i], al->code.len);
-      air_location(dbg, slots, min, b->line, entry, al->off.end[k], al->code.len);
+          air_location(dbg, slots, min, al->f.v[i].line, entry, (unsigned)(code_off + al->off.value[i]), (unsigned)(code_off + al->code.len));
+      air_location(dbg, slots, min, b->line, entry, (unsigned)(code_off + al->off.end[k]), (unsigned)(code_off + al->code.len));
     }
     dbg[0] = entry;
   }

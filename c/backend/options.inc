@@ -10,6 +10,7 @@
 typedef struct AiwnEnv {
   int block_backend, block_trace, block_strict, block_licm, block_ssa;
   int verify, no_avx;
+  int tier_enable, tier_threshold, tier_trace, sched_mode;
 } AiwnEnv;
 
 static int aiwn_env_flag(const char *name, int zero_is_false) {
@@ -30,9 +31,42 @@ static AiwnEnv aiwn_env_snapshot(void) {
     const char *licm = getenv("AIWN_BLOCK_LICM");
     if (licm && strcmp(licm, "0"))
       env.block_licm = !strcmp(licm, "3") ? 3 : !strcmp(licm, "2") ? 2 : 1;
+    /* Tiered JIT (Tier-0 fast baseline -> Tier-1 optimizing + scheduled) is
+     * enabled by default for runtime JIT; AIWN_TIERED_JIT=0 disables it. */
+    const char *tier = getenv("AIWN_TIERED_JIT");
+    env.tier_enable = (!tier || strcmp(tier, "0") != 0) ? 1 : 0;
+    const char *thresh = getenv("AIWN_TIER_THRESHOLD");
+    int tval = thresh ? atoi(thresh) : 16;
+    env.tier_threshold = tval > 0 ? tval : 16;
+    env.tier_trace = aiwn_env_flag("AIWN_TIER_TRACE", 1);
+    const char *sched = getenv("AIWN_AIR_SCHED");
+    env.sched_mode = sched ? atoi(sched) : -1;
     inited = 1;
   }
   return env;
+}
+
+static int64_t aiwn_stat_tier0_compiles;
+static int64_t aiwn_stat_tier1_compiles;
+static int64_t aiwn_stat_tier0_to_1_ups;
+static int64_t aiwn_stat_tier1_to_2_ups;
+static int64_t aiwn_stat_sched_reordered;
+static int64_t aiwn_stat_egraph_rewrites;
+static int64_t aiwn_stat_apter64_regions;
+static int64_t aiwn_stat_csr_regions;
+
+int64_t CL_TierGetStats(int64_t which) {
+  switch (which) {
+  case 0: return __atomic_load_n(&aiwn_stat_tier0_compiles, __ATOMIC_RELAXED);
+  case 1: return __atomic_load_n(&aiwn_stat_tier1_compiles, __ATOMIC_RELAXED);
+  case 2: return __atomic_load_n(&aiwn_stat_tier0_to_1_ups, __ATOMIC_RELAXED);
+  case 3: return __atomic_load_n(&aiwn_stat_tier1_to_2_ups, __ATOMIC_RELAXED);
+  case 4: return __atomic_load_n(&aiwn_stat_sched_reordered, __ATOMIC_RELAXED);
+  case 5: return __atomic_load_n(&aiwn_stat_egraph_rewrites, __ATOMIC_RELAXED);
+  case 6: return __atomic_load_n(&aiwn_stat_apter64_regions, __ATOMIC_RELAXED);
+  case 7: return __atomic_load_n(&aiwn_stat_csr_regions, __ATOMIC_RELAXED);
+  default: return 0;
+  }
 }
 
 #define AIWN_ENV_FLAG_FN(fn, field)                                            \

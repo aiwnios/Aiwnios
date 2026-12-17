@@ -7,8 +7,8 @@ uint8_t *AiwnWasmLastModuleBytes(void) { return aiwn_wasm_last_module; }
 size_t AiwnWasmLastModuleLen(void) { return aiwn_wasm_last_module_len; }
 #endif
 
-static int aiwn_aot_bundle;
 #if AIWN_WASM_EMIT
+static int aiwn_aot_bundle;
 #define AIWN_WASM_BUNDLE_BASE UINT64_C(1048576)
 
 typedef struct { char *name; uint64_t index; } AiwnWasmFun;

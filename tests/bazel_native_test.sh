@@ -37,6 +37,16 @@ EOF
     printf '%s\n' "$out"
     grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out"
     ;;
+  tier_sched)
+    cp "$PWD/$EXTRA" "$STAGE/t_tier_sched.HC"
+    cat > "$STAGE/run_ts.HC" <<'EOF'
+#include "t_tier_sched.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -c -t "$STAGE" run_ts.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^TIER_SCHED_PASS([[:space:]]|$)' <<< "$out"
+    ;;
   tinkwanios)
     exec bash tests/compat/run-tinkwanios.sh "$BIN" "$STAGE" "${EXTRA:?missing fixture}"
     ;;
@@ -168,6 +178,14 @@ EOF
     printf '%s\n' "$out"
     grep -Fq 'AIR inlining: a same-module target changed binding' <<< "$out"
     test ! -e "$STAGE/AotModule.BIN.Z"
+    ;;
+  air_matrix)
+    cp "$PWD/$EXTRA" "$STAGE/t_air_matrix.HC"
+    for lvl in none speed speed_and_size; do
+      out=$(AIWN_BLOCK_STRICT=1 "$BIN" --jit-opt-level "$lvl" -c -t "$STAGE" t_air_matrix.HC 2>&1)
+      printf '[opt=%s]\n%s\n' "$lvl" "$out"
+      grep -Eq '^AIR_MATRIX checks=[1-9][0-9]* failures=0[[:space:]]*$' <<< "$out"
+    done
     ;;
   sf_arg_warn)
     exec bash "$PWD/$EXTRA" "$BIN" "$STAGE"

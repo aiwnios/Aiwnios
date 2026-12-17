@@ -2,7 +2,7 @@
 # Verify native bootstrap, arithmetic JIT and multicore behavior using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/test-native.sh [--bazel|--cmake] [--backend AIR|CRANELIFT] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
+#   scripts/test-native.sh [--bazel|--cmake] [--backend AIR] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
 # --talons adds a dummy-driver game regression; --workloads adds Xvfb pixel checks.
 set -euo pipefail
 
@@ -29,9 +29,9 @@ WORKLOADS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs don't have bazeilisk" >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
+    --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs do not support Bazel; use --cmake." >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
     --cmake) BUILD_SYSTEM=cmake; shift ;;
-    --backend) BACKEND="${2:?--backend requires AIR or CRANELIFT}"; shift 2 ;;
+    --backend) BACKEND="${2:?--backend requires AIR}"; shift 2 ;;
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;
     --talons) TALONS=1; shift ;;
     --talons-self-test) TALONS=1; TALONS_ARGS=(--self-test); shift ;;
@@ -57,24 +57,18 @@ case "$BUILD_ARCH" in
     ;;
 esac
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
+if [[ "$BACKEND" != "AIR" ]]; then
+  echo "Invalid backend: $BACKEND (expected AIR)" >&2
+  exit 1
+fi
 if [[ -z "$BUILD_DIR" ]]; then
-  if [[ "$BACKEND" == "AIR" ]]; then
-    BUILD_DIR="$ROOT/build-native"
-  else
-    BUILD_DIR="$ROOT/build-native-cranelift"
-  fi
+  BUILD_DIR="$ROOT/build-native"
 fi
 
 if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   BAZEL_FLAGS=(--compilation_mode=opt)
-  if [[ "$BACKEND" == "CRANELIFT" ]]; then
-    BAZEL_FLAGS+=(--//bazel:backend=cranelift)
-  fi
   if [[ "${CC:-}" == *clang* ]]; then
     BAZEL_FLAGS=(--config=clang --config=release)
-    if [[ "$BACKEND" == "CRANELIFT" ]]; then
-      BAZEL_FLAGS+=(--//bazel:backend=cranelift)
-    fi
   fi
   if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
     # shellcheck disable=SC2206
@@ -85,6 +79,8 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_smoke_test
     //tests:native_mp_threads_test
     //tests:native_bounds_check_test
+    //tests:native_air_matrix_test
+    //tests:native_tier_sched_test
     //tests:tinkwanios_tests
     //tests:asm_sf_arg_warn_test
   )
