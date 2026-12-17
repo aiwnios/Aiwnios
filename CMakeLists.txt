@@ -455,7 +455,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH STREQUAL "x86_64" AND NOT AIWN_W
 endif ()
 
 if (WIN32)
-  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 pthread)
+  target_link_libraries(aiwnios PRIVATE shlwapi ws2_32 ntdll bcrypt advapi32 pthread)
   if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
     target_link_libraries(aiwnios PRIVATE gcc_eh)
   endif ()

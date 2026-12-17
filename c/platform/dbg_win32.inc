@@ -117,7 +117,8 @@ typedef struct CFuckup {
 #  endif
 CFuckup *GetFuckupByTask(CQue *head, void *t) {
   CFuckup *fu;
-  for (fu = head->next; fu != head; fu = fu->base.next) {
+  for (fu = (CFuckup *)head->next; &fu->base != head;
+       fu = (CFuckup *)fu->base.next) {
     if (fu->task == t)
       return fu;
   }
@@ -125,7 +126,8 @@ CFuckup *GetFuckupByTask(CQue *head, void *t) {
 }
 CFuckup *GetFuckupByPid(CQue *head, int64_t pid) {
   CFuckup *fu;
-  for (fu = head->next; fu != head; fu = fu->base.next) {
+  for (fu = (CFuckup *)head->next; &fu->base != head;
+       fu = (CFuckup *)fu->base.next) {
     if (fu->pid == pid)
       return fu;
   }
@@ -134,7 +136,7 @@ CFuckup *GetFuckupByPid(CQue *head, int64_t pid) {
 // Im making fuckups global on windows because debugging is not event driven on
 // windows
 static CQue fuckups;
-static int64_t gettid() {
+static int64_t gettid(void) {
   return GetCurrentThreadId();
 }
 // Windows aint unix so I will push P with  message Que
@@ -154,12 +156,12 @@ static void WriteMsg(char const *fmt, ...) {
   va_list l;
   va_start(l, fmt);
   _CDbgMsgQue *msg = malloc(sizeof(_CDbgMsgQue));
-  QueIns(msg, debugger_msgs.last);
+  QueIns(&msg->base, debugger_msgs.last);
   vsnprintf(msg->msg, 0x100, fmt, l);
   va_end(l);
   ReleaseMutex(debugger_mtx);
 }
-static int64_t MsgPoll() {
+static int64_t MsgPoll(void) {
   WaitForSingleObject(debugger_mtx, 5);
   int64_t r = QueCnt(&debugger_msgs) != 0;
   ReleaseMutex(debugger_mtx);
@@ -169,9 +171,9 @@ static void ReadMsg(char *buf, size_t cap) {
   while (!MsgPoll())
     ;
   WaitForSingleObject(debugger_mtx, INFINITE);
-  _CDbgMsgQue *msg = debugger_msgs.last;
+  _CDbgMsgQue *msg = (_CDbgMsgQue *)debugger_msgs.last;
   snprintf(buf, cap, "%s", msg->msg);
-  QueRem(msg);
+  QueRem(&msg->base);
   free(msg);
   ReleaseMutex(debugger_mtx);
 }
@@ -251,7 +253,13 @@ static void PTWriteAPtr(int64_t tid, void *to, uint64_t v) {
     ptrace(PT_WRITE_D, tid, to + s * 4, (v >> (s * 32ul)) & 0xffffFFFFul);
 #  endif
 }
-void DebuggerBegin() {
+void DebuggerBegin(void);
+static DWORD WINAPI DebuggerThreadEntry(LPVOID unused) {
+  (void)unused;
+  DebuggerBegin();
+  return 0;
+}
+void DebuggerBegin(void) {
   pid_t tid = 0;
 #  if AIWN_OS_BSD_WX
   // OpenBSD/NetBSD ptrace is poopy
@@ -272,7 +280,7 @@ void DebuggerBegin() {
   char buf[4048], *ptr;
   pid_t child = tid;
   if (!tid) {
-    CreateThread(NULL, 0, &DebuggerBegin, NULL, 0, NULL);
+    CreateThread(NULL, 0, DebuggerThreadEntry, NULL, 0, NULL);
     WriteMsg(DBG_MSG_OK);
     return;
   } else {
@@ -531,11 +539,11 @@ void DebuggerBegin() {
 #  elif defined(__linux__)
                 ptrace(PTRACE_SINGLESTEP, tid, 0, 0);
 #  endif
-                QueRem(fu);
+                QueRem(&fu->base);
                 free(fu);
               } else {
                 AllowNext(tid);
-                QueRem(fu);
+                QueRem(&fu->base);
                 free(fu);
               }
             } else
@@ -781,7 +789,7 @@ static LONG WINAPI VectorHandler(EXCEPTION_POINTERS *einfo) {
   CONTEXT *ctx = einfo->ContextRecord;
   CFuckup *fu = calloc(1, sizeof *fu);
   int64_t sig = 0;
-  QueIns(fu, &fuckups);
+  QueIns(&fu->base, &fuckups);
   fu->pid = GetCurrentThreadId();
   fu->_regs = ctx;
   int64_t actx[23];
@@ -789,19 +797,20 @@ static LONG WINAPI VectorHandler(EXCEPTION_POINTERS *einfo) {
   actx[1] = ctx->Rsp;
   actx[2] = ctx->Rbp;
   CHashExport *exp;
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
     switch (einfo->ExceptionRecord->ExceptionCode) {
     case E(SINGLE_STEP):
     case E(BREAKPOINT):
       sig = 5;
     }
-    FFI_CALL_TOS_2(exp->val, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
+    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1)))
     FFI_CALL_TOS_0(exp->val);
   else {
     abort();
   }
-fin:
   return EXCEPTION_CONTINUE_EXECUTION;
 }
 
@@ -811,7 +820,7 @@ static LONG WINAPI Div0Handler(EXCEPTION_POINTERS *info) {
   case E(FLT_DIVIDE_BY_ZERO):
   case E(INT_DIVIDE_BY_ZERO):
     // throw wants a context from holyc
-    ctx->Rip = throw;
+    ctx->Rip = (DWORD64)(uintptr_t)throw;
     ctx->Rcx = *(uint64_t *)"DivZero";
     RtlRestoreContext(ctx, 0);
   default:

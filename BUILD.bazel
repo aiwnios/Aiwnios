@@ -63,7 +63,6 @@ _NATIVE_LINKOPTS = select({
         "-lversion",
         "-luuid",
         "-lshlwapi",
-        "-lwinmm",
         "-lws2_32",
         "-lntdll",
         "-lbcrypt",

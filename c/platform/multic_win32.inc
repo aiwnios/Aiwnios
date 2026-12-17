@@ -2,62 +2,161 @@ typedef LONG AIWN_NTSTATUS;
 #ifndef STATUS_SUCCESS
 #  define STATUS_SUCCESS ((AIWN_NTSTATUS)0x00000000L)
 #endif
-#ifndef STATUS_TIMEOUT
-#  define STATUS_TIMEOUT ((AIWN_NTSTATUS)0x00000102L)
+
+/* NtCreateTimer2 (Windows 8+/10+ ntdll.dll) with AIWN_TIMER_HIGH_RESOLUTION
+ * (Windows 10 1803+) provides sub-millisecond timer granularity without
+ * mutating the global system timer tick via NtSetTimerResolution or winmm.
+ * Falls back to CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
+ * when NtCreateTimer2 is unavailable. */
+#ifndef AIWN_TIMER_HIGH_RESOLUTION
+#  define AIWN_TIMER_HIGH_RESOLUTION 0x20000000u
 #endif
-#define AIWN_KEYEDEVENT_WAIT       0x0001u
-#define AIWN_KEYEDEVENT_WAKE       0x0002u
-#define AIWN_KEYEDEVENT_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | AIWN_KEYEDEVENT_WAIT | AIWN_KEYEDEVENT_WAKE)
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#  define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
+#endif
+#ifndef TIMER_ALL_ACCESS
+#  define TIMER_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x0003u)
+#endif
+
+/* NT Timer2 parameter blocks (Windows 8+/10+ ntdll.dll):
+ * - AIWN_T2_SET_PARAMETERS (Version == 0): NoWakeTolerance == 0 disables
+ *   timer coalescing in 100ns units so sleeps and profiler ticks fire promptly.
+ * - NtSetTimer2 DueTime: negative 64-bit integer specifies a relative delay
+ *   in 100-nanosecond units (e.g. -10 * us); positive specifies an absolute
+ *   FILETIME-epoch timestamp. Period is positive 100ns units (or NULL). */
+typedef struct _AIWN_T2_SET_PARAMETERS {
+  ULONG Version;
+  ULONG Reserved;
+  LONGLONG NoWakeTolerance;
+} AIWN_T2_SET_PARAMETERS;
+
+typedef struct _AIWN_T2_CANCEL_PARAMETERS {
+  ULONG Version;
+  ULONG Reserved;
+} AIWN_T2_CANCEL_PARAMETERS;
 
 extern AIWN_NTSTATUS NTAPI NtDelayExecution(BOOLEAN, PLARGE_INTEGER);
-extern AIWN_NTSTATUS NTAPI NtSetTimerResolution(ULONG, BOOLEAN, PULONG);
 
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtCreateKeyedEvent)(PHANDLE, ACCESS_MASK, void *, ULONG);
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtWaitForKeyedEvent)(HANDLE, const void *, BOOLEAN, PLARGE_INTEGER);
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtReleaseKeyedEvent)(HANDLE, const void *, BOOLEAN, PLARGE_INTEGER);
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtCreateTimer2)(
+    PHANDLE TimerHandle, PVOID Reserved1, PVOID ObjectAttributes,
+    ULONG Attributes, ACCESS_MASK DesiredAccess);
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtSetTimer2)(
+    HANDLE TimerHandle, PLARGE_INTEGER DueTime, PLARGE_INTEGER Period,
+    AIWN_T2_SET_PARAMETERS *Parameters);
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtCancelTimer2)(
+    HANDLE TimerHandle, AIWN_T2_CANCEL_PARAMETERS *Parameters);
+typedef AIWN_NTSTATUS(NTAPI *PFN_NtWaitForSingleObject)(
+    HANDLE Handle, BOOLEAN Alertable, PLARGE_INTEGER Timeout);
 
-static HANDLE win_keyed_event;
-static PFN_NtWaitForKeyedEvent pNtWaitForKeyedEvent;
-static PFN_NtReleaseKeyedEvent pNtReleaseKeyedEvent;
+static PFN_NtCreateTimer2 pNtCreateTimer2;
+static PFN_NtSetTimer2 pNtSetTimer2;
+static PFN_NtCancelTimer2 pNtCancelTimer2;
+static PFN_NtWaitForSingleObject pNtWaitForSingleObject;
 
 __attribute__((constructor)) static void init(void) {
-  HMODULE ntdll = GetModuleHandleA("ntdll.dll");
-  NtSetTimerResolution(
-      (ntdll && GetProcAddress(ntdll, "wine_get_version")) ? 10000 : 5000,
-      1, &(ULONG){0});
+  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
   if (ntdll) {
-    PFN_NtCreateKeyedEvent pCreate =
-        (PFN_NtCreateKeyedEvent)(void *)GetProcAddress(ntdll, "NtCreateKeyedEvent");
-    pNtWaitForKeyedEvent =
-        (PFN_NtWaitForKeyedEvent)(void *)GetProcAddress(ntdll, "NtWaitForKeyedEvent");
-    pNtReleaseKeyedEvent =
-        (PFN_NtReleaseKeyedEvent)(void *)GetProcAddress(ntdll, "NtReleaseKeyedEvent");
-    if (pCreate && pNtWaitForKeyedEvent && pNtReleaseKeyedEvent) {
-      HANDLE h = NULL;
-      if (pCreate(&h, AIWN_KEYEDEVENT_ALL_ACCESS, NULL, 0) == STATUS_SUCCESS)
-        win_keyed_event = h;
-    }
+    pNtCreateTimer2 =
+        (PFN_NtCreateTimer2)(void *)GetProcAddress(ntdll, "NtCreateTimer2");
+    pNtSetTimer2 =
+        (PFN_NtSetTimer2)(void *)GetProcAddress(ntdll, "NtSetTimer2");
+    pNtCancelTimer2 =
+        (PFN_NtCancelTimer2)(void *)GetProcAddress(ntdll, "NtCancelTimer2");
+    pNtWaitForSingleObject = (PFN_NtWaitForSingleObject)(void *)GetProcAddress(
+        ntdll, "NtWaitForSingleObject");
   }
 }
-static int64_t inc = 1;
-static int64_t pf_prof_active;
-static MMRESULT pf_prof_timer;
 
-static void initinc(void) {
-  static bool init;
-  if (init)
+typedef struct {
+  HANDLE handle;
+  bool is_timer2;
+} WinTimer;
+
+static void WinBoostThreadPriority(HANDLE thread) {
+  if (!thread)
     return;
-  TIMECAPS tc;
-  timeGetDevCaps(&tc, sizeof tc);
-  inc = tc.wPeriodMin;
-  init = true;
+  if (!SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST))
+    SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
 }
+
+static bool WinTimerCreate(WinTimer *t) {
+  if (pNtCreateTimer2 && pNtSetTimer2 && pNtCancelTimer2) {
+    HANDLE h = NULL;
+    AIWN_NTSTATUS st = pNtCreateTimer2(
+        &h, NULL, NULL, AIWN_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (st != STATUS_SUCCESS) {
+      /* Windows 8/10 builds older than 1803 lack TIMER_HIGH_RESOLUTION on
+       * NtCreateTimer2; retry with default Timer2 attributes. */
+      st = pNtCreateTimer2(&h, NULL, NULL, 0, TIMER_ALL_ACCESS);
+    }
+    if (st == STATUS_SUCCESS && h) {
+      t->handle = h;
+      t->is_timer2 = true;
+      return true;
+    }
+  }
+  HANDLE h = CreateWaitableTimerExW(
+      NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+  if (!h)
+    h = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+  if (h) {
+    t->handle = h;
+    t->is_timer2 = false;
+    return true;
+  }
+  t->handle = NULL;
+  t->is_timer2 = false;
+  return false;
+}
+
+static bool WinTimerSet(const WinTimer *t, int64_t due_100ns,
+                        int64_t period_100ns) {
+  if (!t->handle)
+    return false;
+  LARGE_INTEGER due = {.QuadPart = due_100ns};
+  if (t->is_timer2) {
+    LARGE_INTEGER period = {.QuadPart = period_100ns};
+    AIWN_T2_SET_PARAMETERS params = {0};
+    return pNtSetTimer2(t->handle, &due, period_100ns > 0 ? &period : NULL,
+                        &params) == STATUS_SUCCESS;
+  }
+  LONG period_ms = 0;
+  if (period_100ns > 0) {
+    int64_t ms = (period_100ns + 9999) / 10000;
+    period_ms = ms > INT32_MAX ? INT32_MAX : (LONG)ms;
+  }
+  return SetWaitableTimer(t->handle, &due, period_ms, NULL, NULL, FALSE) != 0;
+}
+
+static void WinTimerCancel(const WinTimer *t) {
+  if (!t->handle)
+    return;
+  if (t->is_timer2) {
+    AIWN_T2_CANCEL_PARAMETERS params = {0};
+    pNtCancelTimer2(t->handle, &params);
+  } else {
+    CancelWaitableTimer(t->handle);
+  }
+}
+
+static DWORD WinWaitSingle(HANDLE h) {
+  if (pNtWaitForSingleObject) {
+    AIWN_NTSTATUS st = pNtWaitForSingleObject(h, FALSE, NULL);
+    return st == STATUS_SUCCESS ? WAIT_OBJECT_0 : WAIT_FAILED;
+  }
+  return WaitForSingleObject(h, INFINITE);
+}
+
+static int64_t pf_prof_active;
+static WinTimer pf_prof_timer;
+static HANDLE pf_prof_thread;
+static int pf_prof_run;
+static SRWLOCK pf_prof_lock = SRWLOCK_INIT;
 
 int64_t GetTicksHP() {
   static int64_t init;
   static LARGE_INTEGER freq, start;
   if (!init) {
-    initinc();
     QueryPerformanceFrequency(&freq);
     QueryPerformanceCounter(&start);
     init = 1;
@@ -66,6 +165,7 @@ int64_t GetTicksHP() {
   QueryPerformanceCounter(&t);
   return (t.QuadPart - start.QuadPart) * 1e6 / freq.QuadPart;
 }
+
 void SpawnCore(void *fp, void *gs, int64_t core) {
   if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
     return;
@@ -75,35 +175,54 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   CorePair *ptr = calloc(1, sizeof *ptr);
   ptr->fp = fp, ptr->gs = gs, ptr->num = core, ptr->parent_table = parent_table;
   AiwnMemEnableMultithreaded();
-  cores[core].thread = CreateThread(0, 0, (void *)threadrt, ptr, 0, 0);
   cores[core].alt_stack = VirtualAlloc(
       0, 65536, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-  SetThreadPriority(cores[core].thread, THREAD_PRIORITY_HIGHEST);
+  cores[core].thread = CreateThread(0, 0, (void *)threadrt, ptr, 0, 0);
+  WinBoostThreadPriority(cores[core].thread);
   nproc++;
 }
-/* Keyed-event sleep/wake state machine on cores[c].sleep:
+
+/* Event/timer sleep-wake state machine on cores[c].sleep:
  *   0 = IDLE    (running)
- *   1 = WAITING (entering or blocked in NtWaitForKeyedEvent)
- *   2 = WOKEN   (a single waker claimed 1->2 and will call NtReleaseKeyedEvent)
+ *   1 = WAITING (entering or blocked in WaitForMultipleObjects)
+ *   2 = WOKEN   (a single waker claimed 1->2 and will call SetEvent)
  *
- * Every 1->2 CAS pairs 1-to-1 with a single NtWaitForKeyedEvent call on
- * key=&cores[c] (guaranteed even/aligned), so NtReleaseKeyedEvent never blocks
- * waiting for a missing waiter and MPAwake never loses a wakeup. */
+ * Every 1->2 CAS pairs 1-to-1 with a single SetEvent(wake_event) and a
+ * matching consumption (either WaitForMultipleObjects returning WAIT_OBJECT_0
+ * or WinWaitSingle(wake_event)), so wake_event never leaks into a later
+ * sleep and MPAwake never loses a wakeup. */
 enum {
   WIN_SLEEP_IDLE = 0,
   WIN_SLEEP_WAITING = 1,
   WIN_SLEEP_WOKEN = 2,
 };
 
+static bool EnsureCoreSleepHandles(CCPU *c) {
+  if (!c->wake_event) {
+    HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!ev)
+      return false;
+    c->wake_event = ev;
+  }
+  if (!c->sleep_timer) {
+    WinTimer t;
+    if (WinTimerCreate(&t)) {
+      c->sleep_timer = t.handle;
+      c->sleep_timer_is_t2 = t.is_timer2;
+    }
+  }
+  return true;
+}
+
 void MPSleepHP(int64_t us) {
   CCPU *c = &cores[core_num];
   if (LBtr(&c->no_sleep, 0))
     return;
-  if (!win_keyed_event) {
-    LBts(&c->sleep, 0);
+  if (us <= 0)
+    return;
+  if (!EnsureCoreSleepHandles(c)) {
     LARGE_INTEGER delay = {.QuadPart = -us * 10};
-    NtDelayExecution(TRUE, &delay);
-    LBtr(&c->sleep, 0);
+    NtDelayExecution(FALSE, &delay);
     return;
   }
   __atomic_store_n(&c->sleep, WIN_SLEEP_WAITING, __ATOMIC_SEQ_CST);
@@ -112,30 +231,42 @@ void MPSleepHP(int64_t us) {
     if (__atomic_compare_exchange_n(&c->sleep, &expected, WIN_SLEEP_IDLE, 0,
                                     __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
       return;
-    /* A waker already transitioned 1->2 and is releasing our key; pair with it. */
-    pNtWaitForKeyedEvent(win_keyed_event, c, FALSE, NULL);
+    /* A waker already transitioned 1->2 and is signaling wake_event; drain it. */
+    WinWaitSingle(c->wake_event);
     __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
     return;
   }
-  LARGE_INTEGER delay = {.QuadPart = -us * 10};
-  AIWN_NTSTATUS st = pNtWaitForKeyedEvent(win_keyed_event, c, FALSE, &delay);
-  if (st == STATUS_SUCCESS) {
-    /* Paired with a waker's NtReleaseKeyedEvent. */
-    __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
-    return;
+  WinTimer t = {.handle = c->sleep_timer, .is_timer2 = c->sleep_timer_is_t2};
+  int64_t due_100ns = (us > INT64_MAX / 10) ? -INT64_MAX : (-us * 10);
+  if (WinTimerSet(&t, due_100ns, 0)) {
+    HANDLE handles[2] = {c->wake_event, t.handle};
+    DWORD w = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    if (w == WAIT_OBJECT_0) {
+      WinTimerCancel(&t);
+      __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
+      return;
+    }
+  } else {
+    DWORD ms = (DWORD)((us + 999) / 1000);
+    if (WaitForSingleObject(c->wake_event, ms ? ms : 1) == WAIT_OBJECT_0) {
+      __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
+      return;
+    }
   }
-  /* Timed out (or other status): try to transition 1->0.  If a waker beat us
-   * and transitioned 1->2, consume its paired NtReleaseKeyedEvent. */
+  /* Timer expired (or wait failed): try 1->0. If a waker beat us and set
+   * 1->2, drain its paired SetEvent so the next sleep starts clean. */
   int64_t expected = WIN_SLEEP_WAITING;
   if (!__atomic_compare_exchange_n(&c->sleep, &expected, WIN_SLEEP_IDLE, 0,
                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-    pNtWaitForKeyedEvent(win_keyed_event, c, FALSE, NULL);
+    WinWaitSingle(c->wake_event);
     __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
   }
 }
+
 // Dont make this static,used for miscWIN.s
 void ForceYield0() {
-  CHashExport *y = HashFind("Yield", glbl_table, HTT_EXPORT_SYS_SYM, 1);
+  CHashExport *y =
+      (CHashExport *)HashFind("Yield", glbl_table, HTT_EXPORT_SYS_SYM, 1);
   if (y)
     FFI_CALL_TOS_0(y->val);
 }
@@ -145,7 +276,7 @@ void InteruptCore(int64_t core) {
   SuspendThread(cores[core].thread);
   GetThreadContext(cores[core].thread, &ctx);
   *(uint64_t *)(ctx.Rsp -= 8) = ctx.Rip;
-  ctx.Rip = &Misc_ForceYield; // THIS ONE SAVES ALL THE REGISTERS
+  ctx.Rip = (DWORD64)(uintptr_t)&Misc_ForceYield; // THIS ONE SAVES ALL THE REGISTERS
   SetThreadContext(cores[core].thread, &ctx);
   ResumeThread(cores[core].thread);
 }
@@ -162,29 +293,21 @@ int64_t mp_cnt() {
   return n;
 }
 
-static void nopf(uint64_t i) {
-  (void)i;
-}
-
 void MPAwake(int64_t c) {
   if (c < 0 || c >= (int64_t)(sizeof cores / sizeof *cores))
     return;
   CCPU *core = &cores[c];
   LBts(&core->no_sleep, 0);
-  if (!win_keyed_event) {
-    if (!LBtr(&core->sleep, 0))
-      return;
-    QueueUserAPC(nopf, core->thread, 0);
-    return;
-  }
   int64_t expected = WIN_SLEEP_WAITING;
   if (!__atomic_compare_exchange_n(&core->sleep, &expected, WIN_SLEEP_WOKEN, 0,
                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
     return;
-  pNtReleaseKeyedEvent(win_keyed_event, core, FALSE, NULL);
+  SetEvent(core->wake_event);
 }
 
 void __ShutdownCore(int core) {
+  if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
+    return;
   TerminateThread(cores[core].thread, 0);
 }
 
@@ -195,16 +318,14 @@ static void WinProfTramp() {
   __builtin_trap();
 }
 
-typedef unsigned _4b;
-typedef uint64_t _8b;
-static void WinProf(_4b _0, _4b _1, _8b _2, _8b _3, _8b _4) {
-  (void)_0, (void)_1, (void)_2, (void)_3, (void)_4;
-  uint64_t *rip;
+static void WinProfSampleAll(void) {
   for (int i = 0; i < nproc; ++i) {
     if (!Bt(&pf_prof_active, i))
       continue;
     CCPU *c = cores + i;
-    if (GetTicksHP() / 1e3 < c->next_prof_int || !c->profiler_int)
+    if (!c->thread || !c->alt_stack || !c->profiler_int)
+      continue;
+    if (GetTicksHP() < c->next_prof_int)
       continue;
     CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
     SuspendThread(c->thread);
@@ -214,46 +335,70 @@ static void WinProf(_4b _0, _4b _1, _8b _2, _8b _3, _8b _4) {
     c->ctx = ctx;
     ctx.Rsp = (uint64_t)c->alt_stack + 65536;
     *(uint64_t *)(ctx.Rsp -= 8) = ctx.Rip;
-    ctx.Rip = WinProfTramp;
+    ctx.Rip = (DWORD64)(uintptr_t)WinProfTramp;
     SetThreadContext(c->thread, &ctx);
   secular:
     ResumeThread(c->thread);
-    c->next_prof_int = c->profiler_freq + GetTicksHP() / 1e3;
+    c->next_prof_int = c->profiler_freq + GetTicksHP();
   }
 }
 
-// here's the thing about using winmm:
-// amongst the win32 APIs, the highest
-// precision timer's a MSDOS subsystem
-// from 1989 written in 16bit assembly
-// for lowend boxes that need accurate
-// timer precision for multimedia play
-//
-// microsoft now wants to deprecate it
-// for the sake of it; winmm is barely
-// high precision in modern times, but
-// its ms precisions still the highest
-// in windows and there arent any alts
-// to it, NtDelayExecution() loops get
-// close but it's dumb compared to the
-// stuff POSIX has: sigaction(SIGPROF)
-//
-// thank god ms never removes anything
+static DWORD WINAPI WinProfThread(LPVOID arg) {
+  (void)arg;
+  WinBoostThreadPriority(GetCurrentThread());
+  while (__atomic_load_n(&pf_prof_run, __ATOMIC_ACQUIRE)) {
+    if (WinWaitSingle(pf_prof_timer.handle) != WAIT_OBJECT_0)
+      break;
+    if (!__atomic_load_n(&pf_prof_run, __ATOMIC_ACQUIRE))
+      break;
+    WinProfSampleAll();
+  }
+  return 0;
+}
 
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
+  if (c < 0 || c >= GUEST_CPU_LIMIT)
+    return;
   CCPU *core = cores + c;
+  AcquireSRWLockExclusive(&pf_prof_lock);
   if (fp) {
-    core->profiler_freq = f / 1e3;
+    core->profiler_freq = f;
     core->profiler_int = fp;
     core->next_prof_int = 0;
-    if (!pf_prof_active && !pf_prof_timer)
-      pf_prof_timer = timeSetEvent(inc, inc, WinProf, 0, TIME_PERIODIC);
     LBts(&pf_prof_active, c);
+    if (!pf_prof_thread && WinTimerCreate(&pf_prof_timer)) {
+      int64_t tick_us = (f > 0 && f < 1000) ? f : 1000;
+      int64_t tick_100ns = tick_us * 10;
+      if (WinTimerSet(&pf_prof_timer, -tick_100ns, tick_100ns)) {
+        __atomic_store_n(&pf_prof_run, 1, __ATOMIC_RELEASE);
+        pf_prof_thread = CreateThread(NULL, 0, WinProfThread, NULL, 0, NULL);
+        if (pf_prof_thread) {
+          WinBoostThreadPriority(pf_prof_thread);
+        } else {
+          __atomic_store_n(&pf_prof_run, 0, __ATOMIC_RELEASE);
+          WinTimerCancel(&pf_prof_timer);
+          CloseHandle(pf_prof_timer.handle);
+          pf_prof_timer.handle = NULL;
+        }
+      } else {
+        CloseHandle(pf_prof_timer.handle);
+        pf_prof_timer.handle = NULL;
+      }
+    }
   } else {
     LBtr(&pf_prof_active, c);
-    if (!pf_prof_active && pf_prof_timer) {
-      timeKillEvent(pf_prof_timer);
-      pf_prof_timer = 0;
+    core->profiler_int = NULL;
+    if (!pf_prof_active && pf_prof_thread) {
+      __atomic_store_n(&pf_prof_run, 0, __ATOMIC_RELEASE);
+      /* Trigger an immediate expiration to unblock WinWaitSingle cleanly. */
+      WinTimerSet(&pf_prof_timer, -1, 0);
+      WaitForSingleObject(pf_prof_thread, INFINITE);
+      CloseHandle(pf_prof_thread);
+      pf_prof_thread = NULL;
+      WinTimerCancel(&pf_prof_timer);
+      CloseHandle(pf_prof_timer.handle);
+      pf_prof_timer.handle = NULL;
     }
   }
+  ReleaseSRWLockExclusive(&pf_prof_lock);
 }
