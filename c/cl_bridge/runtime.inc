@@ -24,7 +24,7 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
   if (m->patch_addr)
     *m->patch_addr = e;
   if (is_aot) {
-#if AIWN_ARCH_RISCV64
+#if AIWN_ARCH_RISCV64 || AIWN_ARCH_S390X
     // register the slot with the AOT writer directly.  The HolyC misc
     // ref walk does not see every reloc misc (some live in nested compile
     // contexts), which left GOT slots holding stale compile-time addresses.
@@ -45,7 +45,7 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
                .str = A_STRDUP(m->str ? m->str : "", NULL)},
       .address = (char **)MemGetWritePtr(e),
   };
-  HashAdd(imp, Fs->hash_table);
+  HashAdd(&imp->base, Fs->hash_table);
 }
 
 void CL_FinalizeRelocEx(CCodeMisc *m, void *exec_slot, int32_t is_aot) {
@@ -92,9 +92,7 @@ double CL_Pow(double x, double y) {
 }
 
 //
-// The only code generator.  `OptPassFinal` is what `Compile()` calls; the
-// custom x86 emitter used to live here was removed (ABI-incompatible with the
-// unified int64 ABI the Cranelift backend implements).
+// The sole code-generation entrypoint called by Compile().
 //
 char *OptPassFinal(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                    CHeapCtrl *heap) {

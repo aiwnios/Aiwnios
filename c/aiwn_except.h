@@ -33,7 +33,7 @@ typedef struct CExcept {
 AIWN_NORETURN void AIWNIOS_throw(uint64_t code);
 #define throw AIWNIOS_throw
 
-void AIWNIOS_ExitCatch();
+void AIWNIOS_ExitCatch(void);
 jmp_buf *__throw(uint64_t code);
-int64_t AIWNIOS_enter_try();
-jmp_buf *__enter_try();
+int64_t AIWNIOS_enter_try(void);
+jmp_buf *__enter_try(void);

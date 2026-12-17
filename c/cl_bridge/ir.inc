@@ -422,7 +422,7 @@ int64_t CL_MiscJmpCount(CCodeMisc *m) {
 CCodeMisc *CL_MiscJmpAt(CCodeMisc *m, int64_t i) {
   if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES))
     return NULL;
-  return m->jmp_tab[i];
+  return (CCodeMisc *)(uintptr_t)m->jmp_tab[i];
 }
 void CL_MiscStealStr(CCodeMisc *m) {
   m->str = NULL;
@@ -516,7 +516,7 @@ int64_t CL_RelocAddend(CCodeMisc *m) {
   return m ? *(int64_t *)((char *)m + HC_MISC_OFFSET_BYTE) : 0;
 }
 
-/* ---- Shared builtin/intrinsic classifier (MIR + Cranelift) -------------- */
+/* ---- Shared builtin/intrinsic classifier ------------------------------- */
 const char *CL_MemBuiltinName(uint64_t addr) {
   static const char *const names[] = {"MemCpy", "MemMove", "MemSet", "MemCmp"};
   if (!addr)

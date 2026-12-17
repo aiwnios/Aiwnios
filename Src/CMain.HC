@@ -688,6 +688,9 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 #ifdef TARGET_WASM
     bfh->bin_signature='WASM';
 #endif
+#ifdef TARGET_S390X
+    bfh->bin_signature=0x53333930;
+#endif
     MemCpy(bfh(U8 *)+sizeof(CBinFile),tmpaot->buf,aot_U8s);
 #ifndef TARGET_WASM
     MemCpy(bfh(U8 *)+sizeof(CBinFile)+aot_U8s,patch_table,

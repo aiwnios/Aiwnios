@@ -27,9 +27,8 @@ void *CL_DoNothingAddr(void) {
 // PrsAddSymbol binds each C import to a callable address using the HolyC
 // register ABI: up to six i64 args in rdi,rsi,rdx,rcx,r8,r9 and an i64 result
 // in rax.  The stub stores those registers into an int64_t[] and calls
-// CL_FFI_Dispatch(fptr, nargs, args), which invokes the STK_* wrapper.  This
-// used to be a full Cranelift compile per import (532 per bootstrap); now it
-// is ~90 bytes of machine code emitted here in C.
+// CL_FFI_Dispatch(fptr, nargs, args), which invokes the STK_* wrapper.  Emitted
+// directly as ~90 bytes of machine code in C so per-import thunks stay cheap.
 //
 // The two-frame rbp chain is deliberate: Caller()/__CallerBP() in Src/KDbg.HC
 // walk it, and AOT import slots are patched with this address, so the ABI must
@@ -200,6 +199,83 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   __builtin___clear_cache(base, base + total);
   return exec;
 }
+#elif AIWN_ARCH_S390X
+// ---- Linux s390x ELF C-import thunk ----------------------------------------
+//
+// Packs incoming HolyC integer/register arguments (r2..r6 and caller stack
+// slots 160(%r15)..) into an int64_t[] buffer on stack, invokes
+// CL_FFI_Dispatch(fptr, nargs, args), dual-publishes r2 into f0 via ldgr, and
+// preserves the s390x ELF r11/r15 backchain for Misc_Caller().
+static void s390_put16(uint8_t **pp, uint16_t v) {
+  uint8_t *p = *pp;
+  p[0] = (uint8_t)(v >> 8);
+  p[1] = (uint8_t)v;
+  *pp = p + 2;
+}
+static void s390_put32(uint8_t **pp, uint32_t v) {
+  uint8_t *p = *pp;
+  p[0] = (uint8_t)(v >> 24);
+  p[1] = (uint8_t)(v >> 16);
+  p[2] = (uint8_t)(v >> 8);
+  p[3] = (uint8_t)v;
+  *pp = p + 4;
+}
+static void s390_rxy(uint8_t **pp, uint8_t op1, uint8_t op2, unsigned r1,
+                     unsigned r3_or_x2, unsigned b2, int32_t disp20) {
+  uint32_t d = (uint32_t)disp20 & 0xfffffu;
+  uint8_t *p = *pp;
+  p[0] = op1;
+  p[1] = (uint8_t)((r1 << 4) | (r3_or_x2 & 0xfu));
+  p[2] = (uint8_t)((b2 << 4) | ((d >> 8) & 0xfu));
+  p[3] = (uint8_t)(d & 0xffu);
+  p[4] = (uint8_t)((d >> 12) & 0xffu);
+  p[5] = op2;
+  *pp = p + 6;
+}
+static void s390_movi64(uint8_t **pp, unsigned reg, uint64_t v) {
+  *(*pp)++ = 0xc0u;
+  *(*pp)++ = (uint8_t)((reg << 4) | 0x8u); /* iihf */
+  s390_put32(pp, (uint32_t)(v >> 32));
+  *(*pp)++ = 0xc0u;
+  *(*pp)++ = (uint8_t)((reg << 4) | 0x9u); /* iilf */
+  s390_put32(pp, (uint32_t)v);
+}
+void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  fptr = aiwn_publish_code_ptr(fptr);
+  int n = (int)arity;
+  if (n < 0) n = 0;
+  if (n > 12) n = 12;
+  int frame = 160 + ((8 * n + 15) & ~15);
+  size_t total = 256;
+  void *exec = CL_CodeAlloc(heap, (int64_t)total);
+  if (!exec) return NULL;
+  uint8_t *base = (uint8_t *)CL_CodeWritePtr(exec);
+  memset(base, 0, total);
+  uint8_t *p = base;
+  s390_rxy(&p, 0xebu, 0x24u, 6, 15, 15, 48);      /* stmg r6,r15,48(r15) */
+  s390_put32(&p, 0xb904000fu);                    /* lgr r0, r15 */
+  s390_put16(&p, 0xa7fbu);
+  s390_put16(&p, (uint16_t)(int16_t)(-frame));    /* aghi r15, -frame */
+  s390_rxy(&p, 0xe3u, 0x24u, 0, 0, 15, 0);        /* stg r0, 0(r15) */
+  s390_put32(&p, 0xb90400bfu);                    /* lgr r11, r15 */
+  for (int i = 0; i < n && i < 5; i++)
+    s390_rxy(&p, 0xe3u, 0x24u, (unsigned)(2 + i), 0, 15, 160 + 8 * i);
+  for (int i = 5; i < n; i++) {
+    s390_rxy(&p, 0xe3u, 0x04u, 1, 0, 15, frame + 160 + 8 * (i - 5));
+    s390_rxy(&p, 0xe3u, 0x24u, 1, 0, 15, 160 + 8 * i);
+  }
+  s390_movi64(&p, 2, (uint64_t)(uintptr_t)fptr);  /* r2 = fptr */
+  s390_put16(&p, 0xa739u);
+  s390_put16(&p, (uint16_t)n);                    /* lghi r3, n */
+  s390_rxy(&p, 0xe3u, 0x71u, 4, 0, 15, 160);      /* lay r4, 160(r15) */
+  s390_movi64(&p, 1, (uint64_t)(uintptr_t)&CL_FFI_Dispatch);
+  s390_put16(&p, 0x0de1u);                        /* basr r14, r1 */
+  s390_put32(&p, 0xb3c10002u);                    /* ldgr f0, r2 */
+  s390_rxy(&p, 0xebu, 0x04u, 6, 15, 11, frame + 48); /* lmg r6,r15,off(r11) */
+  s390_put16(&p, 0x07feu);                        /* br r14 */
+  __builtin___clear_cache(base, base + total);
+  return exec;
+}
 #else
 
 static void cl_emit8(uint8_t **pp, uint8_t v) {
@@ -217,7 +293,7 @@ static void cl_emit64(uint8_t **pp, uint64_t v) {
 #if defined(_WIN32) || defined(WIN32)
 // ---- Win64 (Microsoft x64 ABI) thunk ----------------------------------------
 //
-// Cranelift emits native-ABI calls, so on x86_64 Windows the generated caller
+// AIR emits native-ABI calls, so on x86_64 Windows the generated caller
 // passes args 1-4 in rcx,rdx,r8,r9 and args 5-6 on the stack.  With the
 // caller's `push rbp; mov rbp,rsp` frame those stack args live at
 // [rbp+0x30]/[rbp+0x38] (32-byte home space + 8-byte return address).  The

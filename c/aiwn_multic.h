@@ -1,16 +1,16 @@
 #pragma once
 #include <stdint.h>
 extern _Thread_local struct CTask *Fs;
-void InstallDbgSignalsForThread();
+void InstallDbgSignalsForThread(void);
 
-void *GetHolyFs();
-void *GetHolyGs();
-void *GetHolyFsPtr();
-void *GetHolyGsPtr();
+void *GetHolyFs(void);
+void *GetHolyGs(void);
+void *GetHolyFsPtr(void);
+void *GetHolyGsPtr(void);
 void SetHolyFs(void *);
 void SetHolyGs(void *);
 
-int64_t mp_cnt();
+int64_t mp_cnt(void);
 void SpawnCore(void *fp, void *gs, int64_t core);
 #if AIWN_ARCH_E2K
 void AiwnE2kBoot(void (*boot)(int64_t *), int background);
@@ -31,7 +31,7 @@ void __ShutdownCore(int core);
 void DebuggerClientStart(void *, void **);
 void DebuggerClientSetGreg(void *, int64_t, int64_t);
 void DebuggerClientEnd(void *, int64_t);
-void DebuggerClientWatchThisTID();
+void DebuggerClientWatchThisTID(void);
 void TaskInit(struct CTask *, void *, int64_t);
 
 void __bootstrap_tls(void);

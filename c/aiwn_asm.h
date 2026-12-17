@@ -1,9 +1,9 @@
 #pragma once
 #include <stdint.h>
 #ifdef _WIN32
-extern void Misc_ForceYield();
+extern void Misc_ForceYield(void);
 #endif
-#if defined(__e2k__) || defined(__e2k)
+#if defined(__e2k__) || defined(__e2k) || defined(__s390x__)
 // HolyC indexes a bit string, not a single machine word. Byte operations
 // also cover packed, unaligned fields and the last byte of a mapped page.
 // lcc performs an arithmetic right shift, including for negative indices.
@@ -94,7 +94,7 @@ extern int64_t LBts(void *ptr, int64_t);
     __x ? __builtin_ctzll(__x) : -1;                                           \
   })
 
-extern void *Misc_BP();
+extern void *Misc_BP(void);
 extern void *Misc_Caller(int64_t c);
 extern void AIWNIOS_setcontext(void *);
 extern int64_t AIWNIOS_getcontext(void *);
@@ -105,7 +105,7 @@ extern int64_t FFI_CALL_TOS_2(void *fptr, int64_t, int64_t);
 extern int64_t FFI_CALL_TOS_3(void *fptr, int64_t, int64_t, int64_t);
 extern int64_t FFI_CALL_TOS_4(void *fptr, int64_t, int64_t, int64_t, int64_t);
 extern int64_t FFI_CALL_TOS_CUSTOM_BP(uint64_t bp, void *fp, uint64_t ip);
-extern int64_t TempleOS_CallN(void (*fptr)(), int64_t argc, int64_t *argv);
+extern int64_t TempleOS_CallN(void (*fptr)(void), int64_t argc, int64_t *argv);
 extern int64_t TempleOS_Call(void (*fptr)(void));
 extern int64_t TempleOS_CallVaArgs(void (*fptr)(void), int64_t argc,
                                    int64_t *argv);
@@ -122,6 +122,8 @@ void AiwnWasmPause(void);
 #  define PAUSE asm("yield ");
 #elif defined(__x86_64__)
 #  define PAUSE asm("pause ");
+#elif defined(__s390x__)
+#  define PAUSE __atomic_signal_fence(__ATOMIC_ACQ_REL)
 #else
 #  define PAUSE asm(".4byte 0x100000f");
 #endif

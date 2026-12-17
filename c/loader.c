@@ -299,9 +299,9 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
         return;
       } else {
         first = 0;
-        if (!(tmpex =
-                  HashFind(st_ptr, Fs->hash_table,
-                           HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1))) {
+        if (!(tmpex = (CHashExport *)HashFind(
+                  st_ptr, Fs->hash_table,
+                  HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1))) {
           printf("Unresolved Reference:%s\n", st_ptr);
           _CHashImport *tmpiss;
           *(tmpiss = A_MALLOC(sizeof(_CHashImport), NULL)) = (_CHashImport){
@@ -313,7 +313,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
               .module_header_entry = entry_start,
               .module_base = module_base,
           };
-          HashAdd(tmpiss, Fs->hash_table);
+          HashAdd(&tmpiss->base, Fs->hash_table);
         }
       }
     }
@@ -388,7 +388,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
       if (tmpex->base.type & HTT_FUN)
         i = (int64_t)(uintptr_t)aiwn_publish_code_ptr(((CHashFun *)tmpex)->fun_ptr);
       else if (tmpex->base.type & HTT_GLBL_VAR)
-        i = ((CHashGlblVar *)tmpex)->data_addr;
+        i = (int64_t)(uintptr_t)((CHashGlblVar *)tmpex)->data_addr;
       else
         i = (int64_t)(uintptr_t)aiwn_publish_code_ptr(tmpex->val);
       i += offset;
@@ -514,8 +514,8 @@ static void SysSymImportsResolve2(char *st_ptr, int64_t ld_flags) {
   _CHashImport *tmpiss;
   char *ptr;
   int old = SetWriteNP(0);
-  while (tmpiss = HashSingleTableFind(st_ptr, Fs->hash_table,
-                                      HTT_IMPORT_SYS_SYM2, 1)) {
+  while ((tmpiss = (_CHashImport *)HashSingleTableFind(
+              st_ptr, Fs->hash_table, HTT_IMPORT_SYS_SYM2, 1)) != NULL) {
     ptr = tmpiss->module_header_entry;
     LoadOneImport(&ptr, tmpiss->module_base, ld_flags, NULL);
     HashRemove(&tmpiss->base, Fs->hash_table);
@@ -615,7 +615,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
         src += 4 + (size_t)n;
       }
 #endif
-      HashAdd(tmpex, Fs->hash_table);
+      HashAdd(&tmpex->base, Fs->hash_table);
       SysSymImportsResolve2(st_ptr, ld_flags);
       break;
     case IET_REL_I0 ... IET_REL_RISCV:
@@ -681,7 +681,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
                 },
             .val = ptr3,
         };
-        HashAdd(tmpex, Fs->hash_table);
+        HashAdd(&tmpex->base, Fs->hash_table);
       }
       cnt = i;
       if (cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 8)
@@ -723,7 +723,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
 #if AIWN_ARCH_E2K
   const int64_t image_bytes = src - module_base;
 #endif
-  void (*fptr)();
+  void (*fptr)(void);
   while (src < buf_end && (etype = (unsigned char)*src++)) {
     if (buf_end - src < 4)
       return;
@@ -765,7 +765,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
       if (i < 0 || i >= buf_end - module_base)
         return;
 #endif
-      fptr = (void (*)())(module_base + i);
+      fptr = (void (*)(void))(module_base + i);
       SetWriteNP(1);
       FFI_CALL_TOS_0(fptr);
       SetWriteNP(0);
@@ -894,8 +894,7 @@ void AiwnJitInlineBindHcrt(const void *, size_t, const void *, size_t);
 
 static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   // bfh_addr==INVALID_PTR means don't care what load addr.
-  char *module_base, *absname;
-  int64_t module_align, misalignment;
+  int64_t module_align;
   CBinFile *bfh;
   CBinFile *bfh_addr;
   if (size < (int64_t)sizeof(CBinFile)) {
@@ -908,8 +907,12 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
     if (hdr.module_align_bits != 12 || hdr.file_size != size ||
         memcmp(hdr.abi, "E2K", sizeof hdr.abi))
       throw(READ_NUM("BINM", int32_t));
+#elif AIWN_BIG_ENDIAN
+    if (hdr.file_size != size || memcmp(hdr.abi, "S390", sizeof hdr.abi))
+      throw(READ_NUM("BINM", int32_t));
 #else
-    if (!memcmp(hdr.abi, "E2K", sizeof hdr.abi))
+    if (!memcmp(hdr.abi, "E2K", sizeof hdr.abi) ||
+        !memcmp(hdr.abi, "S390", sizeof hdr.abi))
       throw(READ_NUM("BINM", int32_t));
 #endif
     if (hdr.module_align_bits < 0 || hdr.module_align_bits > 30 ||
@@ -941,7 +944,6 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   // See $LK,"Patch Table Generation",A="FF:::/Compiler/CMain.HC,IET_ABS_ADDR"$
   bfh_addr = bfh;
 
-lo_skip:
 #if !defined(__EMSCRIPTEN__)
   {
     const char *buf_end = (char *)bfh_addr + size;
@@ -987,7 +989,7 @@ lo_skip:
   (void)0;
 #endif
   SetWriteNP(old);
-  return bfh_addr;
+  return (char *)bfh_addr;
 }
 
 char *Load(char *fbuf, int64_t size) {
@@ -1009,9 +1011,11 @@ typedef struct ImportSymsState {
 static void import_syms_cb(CHash *h, void *ud) {
   ImportSymsState *st = ud;
   if (h->type & HTT_EXPORT_SYS_SYM) {
-    FFI_CALL_TOS_2(st->cb, h->str, ((CHashExport *)h)->val);
+    FFI_CALL_TOS_2(st->cb, (int64_t)(uintptr_t)h->str,
+                   (int64_t)(uintptr_t)((CHashExport *)h)->val);
   } else if (h->type & HTT_FUN) {
-    FFI_CALL_TOS_2(st->cb, h->str, ((CHashFun *)h)->fun_ptr);
+    FFI_CALL_TOS_2(st->cb, (int64_t)(uintptr_t)h->str,
+                   (int64_t)(uintptr_t)((CHashFun *)h)->fun_ptr);
   }
 }
 
@@ -1114,7 +1118,7 @@ static void wasm_slot_register(char *name, void *slot) {
   imp->base.str = A_STRDUP(name, NULL);
   imp->base.type = HTT_IMPORT_SYS_SYM;
   imp->address = (char **)slot;
-  HashAdd(imp, Fs->hash_table);
+  HashAdd(&imp->base, Fs->hash_table);
 }
 
 /* An image function: its stable address is bundle_base + ordinal. */
@@ -1122,10 +1126,11 @@ static void wasm_export_add(char *name, int64_t val) {
   CHashExport *e = A_CALLOC(sizeof *e, NULL);
   e->base.str = A_STRDUP(name, NULL);
   e->base.type = HTT_EXPORT_SYS_SYM;
-  e->val = val;
-  HashAdd(e, Fs->hash_table);
+  e->val = (char *)(uintptr_t)val;
+  HashAdd(&e->base, Fs->hash_table);
   CHashImport *imp;
-  while (imp = HashSingleTableFind(name, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) {
+  while ((imp = (CHashImport *)HashSingleTableFind(name, Fs->hash_table,
+                                                   HTT_IMPORT_SYS_SYM, 1))) {
     *(void **)imp->address = (void *)(uintptr_t)val;
     HashRemove(&imp->base, Fs->hash_table);
     imp->base.type = HTT_INVALID;
@@ -1135,7 +1140,7 @@ static void wasm_export_add(char *name, int64_t val) {
 char *LoadMainsWasm(char *src, char *module_base) {
   char *st_ptr, *table;
   int64_t i, etype, cnt2;
-  void (*fptr)();
+  void (*fptr)(void);
   int64_t image_code_size = ((CBinFile *)module_base)->patch_table_offset -
                             (int64_t)sizeof(CBinFile);
   if (!src)

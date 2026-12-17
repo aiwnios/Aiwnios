@@ -867,12 +867,22 @@ mul2:
       if(hcls&&hcls->raw_type==RT_F64)
         cf=TRUE;
       if(pf==cf) {
+#ifdef TARGET_BIG_ENDIAN
+        // On big-endian, keep narrowing integer lvalue typecasts intact so the
+        // backend shifts the lvalue address by +(W - E) to the LSB lane.
+        if (!pf && prev->type==IC_DEREF && prev->ic_class && hcls &&
+            !prev->ic_class->ptr_stars_cnt && !hcls->ptr_stars_cnt &&
+            prev->ic_class->size>hcls->size && hcls->size>0) {
+          goto keep_be_lval_cast;
+        }
+#endif
         prev->raw=rpn->raw;
         prev->ic_class=hcls;
         rpn->type=HC_C_NOP;
         goto cast_done;
       }
     }
+keep_be_lval_cast:;
     rpn->ic_class=cmp.internal_types[rt-RT_I0]+ptrs;
     rpn->imm_i64=0;
     rpn->raw=RT_I64;
@@ -1156,13 +1166,39 @@ U0 PrsBitMember(CCmpCtrl *cc,CMemberLst *m) {
   RPNAddNew(cc,IC_CALL_INDIRECT,5,cmp.internal_types[RT_U64-(raw&1)-RT_I0],TRUE);
 }
 
-U0 PrsMembers(CCmpCtrl *cc) {
+#ifdef TARGET_BIG_ENDIAN
+I64 BeSubwordElemCount(CHashClass *parent,CMemberLst *mlst) {
+  if(!parent||!mlst||!mlst->member_class)
+    return 0;
+  if(!mlst->dim.next||mlst->dim.next->next||mlst->member_class->ptr_stars_cnt)
+    return 0;
+  I64 w=parent->size;
+  I64 e=mlst->member_class->size;
+  if((w!=2&&w!=4&&w!=8)||(e!=1&&e!=2&&e!=4)||e>=w)
+    return 0;
+  if(mlst->dim.total_cnt!=w/e)
+    return 0;
+  CHashClass *c=parent;
+  while(c&&c->size==w) {
+    U8 *n=c->base.str;
+    if(n&&(!StrCmp(n,"U16")||!StrCmp(n,"I16")||!StrCmp(n,"U16i")||
+           !StrCmp(n,"I16i")||!StrCmp(n,"U32")||!StrCmp(n,"I32")||
+           !StrCmp(n,"U32i")||!StrCmp(n,"I32i")||!StrCmp(n,"U64")||
+           !StrCmp(n,"I64")||!StrCmp(n,"U64i")||!StrCmp(n,"I64i")))
+      return w/e;
+    c=c->base_class;
+  }
+  return 0;
+}
+#endif
+
+I64 PrsMembers(CCmpCtrl *cc) {
   CIRNode *head=cc->ir->node[cc->coc.coc_ir_head->next],*added,*new;
   if(!head)
     LexExcept(cc,"Expected to get the member of something!");
-  CHashClass *cls=head->ic_class;
+  CHashClass *cls=head->ic_class,*parent_cls=NULL;
   CArrayDim *ic_dim=head->ic_dim;
-  CMemberLst *mlst;
+  CMemberLst *mlst=NULL;
   CCodeMisc *cm;
   I64 off=0;
   Bool needs_addr=!(cls->ptr_stars_cnt||ic_dim);
@@ -1185,6 +1221,7 @@ U0 PrsMembers(CCmpCtrl *cc) {
         cls=added->ic_class;
       }
       Lex(cc);
+      parent_cls=cls;
       mlst=MemberFind(cc->cur_str,cls);
       if(!mlst||ic_dim) {
         LexExcept(cc,"Invalid member at");
@@ -1213,9 +1250,11 @@ U0 PrsMembers(CCmpCtrl *cc) {
       if(ic_dim) {
         ic_dim=ic_dim->next;
         RPNAddNew(cc,IC_DEREF,,,TRUE);
+        parent_cls=cls;
         mlst=MemberFind(cc->cur_str,cls);
       } else if(DerefType(cls)) {
-        mlst=MemberFind(cc->cur_str,DerefType(cls));
+        parent_cls=DerefType(cls);
+        mlst=MemberFind(cc->cur_str,parent_cls);
       } else {
         LexExcept(cc,"Use '.' at");
       }
@@ -1237,30 +1276,35 @@ U0 PrsMembers(CCmpCtrl *cc) {
   }
   if(mlst->flags&MLF_BITFIELD) {
     PrsBitMember(cc,mlst);
-    return;
+    return 0;
   }
   if(mlst->flags&MLF_FUN) {
     //TempleOS stores Function class in ->fun_ptr for some reason(when MLF_FUN is set) 
     cls=mlst->fun_ptr;
   }
             
-  if(!ic_dim)
+  if(!ic_dim) {
     new=RPNAddNew(cc,IC_DEREF,off,cls,TRUE);
-  else {
-    added=cc->ir->node[cc->coc.coc_ir_head->next];
-    //Here's the deal
-    // IC_DEREF's act on their ic_class,so if our last item is a IC_DEFEF
-    //  Derefernece as usual,THEN use our dim
-    //  a->some_class->array_u8 
-    // a->some_class must derefnce to a pointer(8 bytes),then we switch the result type to
-    // array of u8[0]. I do this by adding 0 to the result
-    if(added->type==IC_DEREF) {
-      RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],TRUE);
-      added=RPNAddNew(cc,IC_ADD,0,cls,TRUE);
-    }
-    added->ic_dim=ic_dim;
-    added->ic_class=cls;
+    return 0;
   }
+  added=cc->ir->node[cc->coc.coc_ir_head->next];
+  //Here's the deal
+  // IC_DEREF's act on their ic_class,so if our last item is a IC_DEFEF
+  //  Derefernece as usual,THEN use our dim
+  //  a->some_class->array_u8 
+  // a->some_class must derefnce to a pointer(8 bytes),then we switch the result type to
+  // array of u8[0]. I do this by adding 0 to the result
+  if(added->type==IC_DEREF) {
+    RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],TRUE);
+    added=RPNAddNew(cc,IC_ADD,0,cls,TRUE);
+  }
+  added->ic_dim=ic_dim;
+  added->ic_class=cls;
+#ifdef TARGET_BIG_ENDIAN
+  return BeSubwordElemCount(parent_cls,mlst);
+#else
+  return 0;
+#endif
 }
 
 // Free-list of CPrsStk scratch stacks: stk[0] holds the next pointer while
@@ -1298,6 +1342,8 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
 //u32[0] is type
   //u32[1] is prec
   CIRNode *rpn,*rpn2;
+  I64 pending_subword_cnt=0;
+  CIRNode *pending_subword_node=NULL;
   while(!finish) {
     rpn=NULL;
     cur_prec=-1;
@@ -1486,8 +1532,12 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
         flags&=~PEF_FUN_BEFORE;
         break;case TK_DEREFERENCE: //->,not *
       case '.':
-        PrsMembers(cc);
+        pending_subword_cnt=PrsMembers(cc);
         next=cc->ir->node[cc->coc.coc_ir_head->next];
+        if(pending_subword_cnt>1)
+          pending_subword_node=next;
+        else
+          pending_subword_node=NULL;
         if(next->ic_class->type&HTT_FUN) {
 	  flags|=PEF_FUN_BEFORE;
         } else
@@ -1706,9 +1756,15 @@ paren_unexp:;
 	  finish=TRUE;
 	  break;
         }
+        I64 sw_cnt=0;
+        if(pending_subword_cnt>1&&
+           cc->ir->node[cc->coc.coc_ir_head->next]==pending_subword_node)
+          sw_cnt=pending_subword_cnt;
+        pending_subword_cnt=0;
+        pending_subword_node=NULL;
         Lex(cc);
         PrsPush(cc->ps,(PREC_NULL<<32)|'[]');
-        PrsPush2(cc->ps,NULL);
+        PrsPush2(cc->ps,sw_cnt);
         last_consumes_right=1;
         break;case ']':
 //PrsPush starts at 1,and top is ->ptr
@@ -1723,13 +1779,25 @@ found_end_square:
 //[] doesnt pop the (PREC_NULL<<32)|'[]'
         PushOpers(cc,PREC_NULL);
         PrsPop(cc->ps);
-        PrsPop2(cc->ps);
+        I64 pop_sw_cnt=PrsPop2(cc->ps);
         Lex(cc);
         next=cc->ir->node[cc->coc.coc_ir_head->next];
         if(!next->idx)
 	  LexExcept(cc,"Expected not empty '[]' at ");
         if(next->ic_class->raw_type==RT_F64)
 	  RPNAddNew(cc,IC_TO_I64);
+#ifdef TARGET_BIG_ENDIAN
+        if(pop_sw_cnt>1) {
+          next=cc->ir->node[cc->coc.coc_ir_head->next];
+          if(next->type==IC_IMM_I64) {
+            next->imm_i64=(pop_sw_cnt-1)-next->imm_i64;
+          } else {
+            RPNAddNew(cc,IC_UNARY_MINUS);
+            RPNAddNew(cc,IC_IMM_I64,pop_sw_cnt-1,cmp.internal_types[RT_I64-RT_I0],TRUE);
+            RPNAddNew(cc,IC_ADD);
+          }
+        }
+#endif
         // The intermediate sum is a byte address even for an F64 array.
         // Keep the element class and dimensions for IC_DEREF, but tell
         // the backend not to lower the address calculation as a float.

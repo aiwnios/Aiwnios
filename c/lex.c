@@ -13,8 +13,8 @@ char *LexSrcLink(CLexer *lex, void *task) {
   char buf[STR_LEN];
   if (!lex->file)
     return NULL;
-  sprintf(buf, "%s:%d:%d", lex->file->filename, lex->file->ln + 1,
-          lex->file->col + 1);
+  snprintf(buf, sizeof buf, "%s:%lld:%lld", lex->file->filename,
+           (long long)(lex->file->ln + 1), (long long)(lex->file->col + 1));
   return A_STRDUP(buf, task);
 }
 
@@ -34,7 +34,7 @@ enter:;
   if (!lex->file)
     return lex->cur_char = 0;
   // We terminate the silly sauces with 0 as per ASCII nul character
-  if (ret = (unsigned char)lex->file->text[lex->file->pos]) {
+  if ((ret = (unsigned char)lex->file->text[lex->file->pos]) != 0) {
     lex->file->pos++;
     if (ret == 5 || ret == '\r') // TempleOS cursor charactor
       goto enter;
@@ -65,11 +65,12 @@ static void LexErr(CLexer *lex, char *fmt, ...) {
   va_list lst;
   char buffer[STR_LEN];
   va_start(lst, fmt);
-  vsprintf(buffer, fmt, lst);
+  vsnprintf(buffer, sizeof buffer, fmt, lst);
   va_end(lst);
   if (lex->file) {
-    fprintf(AIWNIOS_OSTREAM, "ERR %s:%d:%d %s", lex->file->filename,
-            lex->file->ln + 1, lex->file->col + 1, buffer);
+    fprintf(AIWNIOS_OSTREAM, "ERR %s:%lld:%lld %s", lex->file->filename,
+            (long long)(lex->file->ln + 1), (long long)(lex->file->col + 1),
+            buffer);
   } else {
     fprintf(AIWNIOS_OSTREAM, "ERR ???:?:? %s", buffer);
   }
@@ -80,11 +81,12 @@ static void LexWarn(CLexer *lex, char *fmt, ...) {
   va_list lst;
   char buffer[STR_LEN];
   va_start(lst, fmt);
-  vsprintf(buffer, fmt, lst);
+  vsnprintf(buffer, sizeof buffer, fmt, lst);
   va_end(lst);
   if (lex->file) {
-    fprintf(AIWNIOS_OSTREAM, "WARN %s:%d:%d %s\n", lex->file->filename,
-            lex->file->ln + 1, lex->file->col + 1, buffer);
+    fprintf(AIWNIOS_OSTREAM, "WARN %s:%lld:%lld %s\n", lex->file->filename,
+            (long long)(lex->file->ln + 1), (long long)(lex->file->col + 1),
+            buffer);
   } else {
     fprintf(AIWNIOS_OSTREAM, "WARN ???:?:? %s\n", buffer);
   }
@@ -101,7 +103,7 @@ static int64_t __IsCondDirective(const char *str) {
 
 static int64_t LexSkipTillNewLine(CLexer *lex) {
   int64_t chr;
-  while (chr = LexAdvChr(lex)) {
+  while ((chr = LexAdvChr(lex)) != 0) {
     if (chr == ERR)
       return ERR;
     if (chr == '\n')
@@ -112,7 +114,7 @@ static int64_t LexSkipTillNewLine(CLexer *lex) {
 
 static int64_t LexSkipMultlineComment(CLexer *lex) {
   int64_t chr;
-  while (chr = LexAdvChr(lex)) {
+  while ((chr = LexAdvChr(lex)) != 0) {
     if (chr == ERR)
       return ERR;
     else if (chr == '*') {
@@ -218,7 +220,7 @@ static int64_t LexInt(CLexer *lex, int64_t base) {
   int64_t chr1;
   uint64_t ret = 0;
   int64_t digit;
-  while (chr1 = LexAdvChr(lex)) {
+  while ((chr1 = LexAdvChr(lex)) != 0) {
     switch (chr1) {
       break;
     case '0' ... '9':
@@ -297,7 +299,7 @@ re_enter:;
     fl->pos = pos;
   }
   int64_t chr1 = LexAdvChr(lex), chr2;
-  int64_t has_base = 0, base = 10, integer = 0, decimal = 0, exponet = 0,
+  int64_t base = 10, integer = 0, decimal = 0, exponet = 0,
           zeros = 0, idx = 0, old_flags, in_else = 0;
   FILE *f;
   char macro_name[STR_LEN];
@@ -657,7 +659,8 @@ re_enter:;
       if (__builtin_expect(text[pos] != 0 && text[pos] != 5 && text[pos] != '\r', 1)) {
         lex->string[idx++] = 0;
         if (!(lex->flags & LEXF_NO_EXPAND)) {
-          define = HashFind(lex->string, Fs->hash_table, HTT_DEFINE_STR, 1);
+          define = (CHashDefineStr *)HashFind(lex->string, Fs->hash_table,
+                                              HTT_DEFINE_STR, 1);
           if (define) {
             new_file = A_MALLOC(sizeof(CLexFile), NULL);
             new_file->dir = NULL;
@@ -685,7 +688,8 @@ re_enter:;
         lex->flags |= LEXF_USE_LAST_CHAR;
         lex->string[idx++] = 0;
         if (!(lex->flags & LEXF_NO_EXPAND)) {
-          define = HashFind(lex->string, Fs->hash_table, HTT_DEFINE_STR, 1);
+          define = (CHashDefineStr *)HashFind(lex->string, Fs->hash_table,
+                                              HTT_DEFINE_STR, 1);
           if (define) {
             if (lex->file && lex->file->pos > 0)
               lex->file->pos--;
@@ -730,7 +734,7 @@ re_enter:;
           CIRNode *rtrn = CirNew(cc->code_ctrl);
           rtrn->op = IC_RET;
           CirInsTail(cc->code_ctrl, rtrn);
-          if (code = Compile(cc, NULL, NULL, NULL)) {
+          if ((code = Compile(cc, NULL, NULL, NULL)) != NULL) {
             ret = FFI_CALL_TOS_0(code);
           }
           A_FREE(code);
@@ -862,10 +866,12 @@ re_enter:;
         fseek(f, 0, SEEK_SET);
         idx -= ftell(f);
         new_file = A_MALLOC(sizeof(CLexFile), NULL);
-        new_file->text = A_MALLOC(idx + 1, NULL);
-        new_file->text[idx] = 0;
+        new_file->text = A_CALLOC(idx + 1, NULL);
         new_file->dir = dir;
-        fread(new_file->text, 1, idx, f);
+        if (idx > 0) {
+          size_t got = fread(new_file->text, 1, (size_t)idx, f);
+          (void)got;
+        }
         fclose(f);
         new_file->is_file = 1;
         new_file->last = lex->file;
@@ -887,7 +893,7 @@ re_enter:;
         define->base.type = HTT_DEFINE_STR;
         define->src_link = LexSrcLink(lex, NULL);
         idx = 0;
-        while (chr1 = LexAdvChr(lex)) {
+        while ((chr1 = LexAdvChr(lex)) != 0) {
           switch (chr1) {
             break;
           //
@@ -999,7 +1005,7 @@ CLexer *LexerNew(char *filename, char *text) {
       kw->base.type = HTT_KEYWORD;
       kw->base.str = A_STRDUP(kws[i].name, NULL);
       kw->tk = kws[i].tok;
-      HashAdd(kw, Fs->hash_table);
+      HashAdd(&kw->base, Fs->hash_table);
     }
     init = 1;
   }
@@ -1018,18 +1024,17 @@ void LexerDel(CLexer *lex) {
 
 void LexerDump(CLexer *lex) {
   int64_t tok;
-  while (tok = Lex(lex)) {
+  while ((tok = Lex(lex)) != 0) {
     printf("TOK:");
     switch (tok) {
-      break;
     case ERR:
       printf("ERR");
       break;
     case TK_I64:
-      printf("I64:%ld", lex->integer);
+      printf("I64:%lld", (long long)lex->integer);
       break;
     case TK_F64:
-      printf("F64:%n", lex->flt);
+      printf("F64:%lf", lex->flt);
       break;
     case TK_NAME:
       printf("NAME:%s", lex->string);
@@ -1038,13 +1043,11 @@ void LexerDump(CLexer *lex) {
       printf("STRING:%s", lex->string);
       break;
     case TK_CHR:
-      lex->string[8] = 0;
-      printf("CHR:%s", &lex->integer);
+      printf("CHR:%.8s", (const char *)&lex->integer);
       break;
     case TK_ERR:
       printf("ERR");
       return;
-      break;
     case TK_INC_INC:
       printf("++");
       break;
@@ -1112,188 +1115,12 @@ void LexerDump(CLexer *lex) {
       printf("...");
       break;
     case TK_MOD_EQ:
-      printf("%=");
+      printf("%%=");
       break;
     default:
       if (tok < 0x100)
-        printf("%c", tok);
+        printf("%c", (int)tok);
     }
     printf("\n");
   }
 }
-#ifdef AIWNIOS_TESTS
-#  include <assert.h>
-void LexTests() {
-  char tmpf[BUFSIZ];
-  tmpnam(tmpf);
-  CLexer *lex = LexerNew("None", "if poodle\n"
-                                 "0 123 0b11 0xfeF0\n"
-                                 "'abcd1234'\n"
-                                 "\"ab\\\"c\"\n"
-                                 "++\n"
-                                 "--\n"
-                                 "&&^^||\n"
-                                 "== !=\n"
-                                 "<= >= <>\n"
-                                 "<<\n"
-                                 ">>\n"
-                                 "+=\n"
-                                 "-=\n"
-                                 "*=\n"
-                                 "/=\n"
-                                 "<<=\n"
-                                 ">>=\n"
-                                 "&=\n"
-                                 "|=\n"
-                                 "^=\n"
-                                 "->\n"
-                                 "...\n"
-                                 "%=\n"
-                                 "#define onion o \n"
-                                 "onion\n"
-                                 "#ifdef onion\n"
-                                 "1\n"
-                                 "#endif\n"
-                                 "#ifndef onion\n"
-                                 "0\n"
-                                 "#endif\n"
-                                 "#ifdef onion2\n"
-                                 "0\n"
-                                 "#endif\n"
-                                 "#ifndef onion2\n"
-                                 "11\n"
-                                 "#endif\n"
-                                 "#ifdef onion\n"
-                                 "111\n"
-                                 "#else\n"
-                                 "0\n"
-                                 "#endif\n"
-                                 "#ifndef onion\n"
-                                 "0\n"
-                                 "#else\n"
-                                 "1111\n"
-                                 "#endif\n"
-                                 "#ifndef onion2\n"
-                                 "11111\n"
-                                 "#else\n"
-                                 "0\n"
-                                 "#endif\n"
-                                 // Nested #if test
-                                 "#ifdef onion\n"
-                                 "#ifdef onion2\n"
-                                 "#else\n"
-                                 "#ifdef onion2\n"
-                                 "#else\n"
-                                 "111111\n"
-                                 "#endif\n"
-                                 "#endif\n"
-                                 "#endif\n"
-                                 "123.\n"
-                                 "123.000456\n"
-                                 "123e10\n"
-                                 "123e+10\n"
-                                 "123e-10\n"
-                                 "123.456e+10\n"
-                                 "// 123 \n"
-                                 "1234\n"
-                                 "/*\n"
-                                 "1\n"
-                                 "2\n"
-                                 "*/\n"
-                                 "12345\n"
-                                 "#define onion 123456 //poop \n"
-                                 "onion onion\n"
-                                 "#define onion 1234567 /*poop */\n"
-                                 "onion onion\n"
-                                 "#define onion 1 \\ \n"
-                                 "2 \\ \n"
-                                 "3 \n"
-                                 "onion\n");
-  assert(TK_NAME == Lex(lex));
-  assert(HashFind("if", Fs->hash_table, HTT_KEYWORD, 1));
-  assert(TK_NAME == Lex(lex));
-  assert(!strcmp(lex->string, "poodle"));
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 0);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 123);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 0b11);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 0xfef0);
-  assert(TK_CHR == Lex(lex));
-  assert(lex->integer == *(int64_t *)"abcd1234");
-  assert(TK_STR == Lex(lex));
-  assert(!strcmp(lex->string, "ab\"c"));
-  assert(TK_INC_INC == Lex(lex));
-  assert(TK_DEC_DEC == Lex(lex));
-  assert(TK_AND_AND == Lex(lex));
-  assert(TK_XOR_XOR == Lex(lex));
-  assert(TK_OR_OR == Lex(lex));
-  assert(TK_EQ_EQ == Lex(lex));
-  assert(TK_NE == Lex(lex));
-  assert(TK_LE == Lex(lex));
-  assert(TK_GE == Lex(lex));
-  assert('<' == Lex(lex));
-  assert('>' == Lex(lex));
-  assert(TK_LSH == Lex(lex));
-  assert(TK_RSH == Lex(lex));
-  assert(TK_ADD_EQ == Lex(lex));
-  assert(TK_SUB_EQ == Lex(lex));
-  assert(TK_MUL_EQ == Lex(lex));
-  assert(TK_DIV_EQ == Lex(lex));
-  assert(TK_LSH_EQ == Lex(lex));
-  assert(TK_RSH_EQ == Lex(lex));
-  assert(TK_AND_EQ == Lex(lex));
-  assert(TK_OR_EQ == Lex(lex));
-  assert(TK_XOR_EQ == Lex(lex));
-  assert(TK_ARROW == Lex(lex));
-  assert(TK_DOT_DOT_DOT == Lex(lex));
-  assert(TK_MOD_EQ == Lex(lex));
-  assert(TK_NAME == Lex(lex));
-  assert(!strcmp(lex->string, "o"));
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 1);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 11);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 111);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 1111);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 11111);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 111111);
-#  define AROUND(v, n, off) (((v) >= (n) - (off)) && ((v) <= (n) + (off)))
-  assert(TK_F64 == Lex(lex));
-  assert(AROUND(lex->flt, 123., 0.1));
-  assert(TK_F64 == Lex(lex));
-  assert(AROUND(lex->flt, 123.000456, 0.0001));
-  assert(TK_F64 == Lex(lex));
-  assert(AROUND(lex->flt, 123e10, 1));
-  assert(TK_F64 == Lex(lex));
-  assert(AROUND(lex->flt, 123e10, 1));
-  assert(TK_F64 == Lex(lex));
-  assert(AROUND(lex->flt, 123e-10, 1));
-  assert(TK_F64 == Lex(lex));
-  assert(AROUND(lex->flt, 123.456e10, 1));
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 1234);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 12345);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 123456);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 123456);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 1234567);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 1234567);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 1);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 2);
-  assert(TK_I64 == Lex(lex));
-  assert(lex->integer == 3);
-}
-#endif

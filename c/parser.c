@@ -4,7 +4,7 @@
 #  include <libkern/OSCacheControl.h>
 #endif
 #include <stdint.h>
-extern int64_t DoNothing();
+extern int64_t DoNothing(void);
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
 #include "aiwn_code_ptr.h"
@@ -129,22 +129,18 @@ static void HashFunDel(CHashFun *fun) {
 }
 void CodeCtrlDel(CCodeCtrl *ctrl) {
   CCodeMisc *misc;
-  for (misc = ctrl->code_misc->next; misc != ctrl->code_misc;
-       misc = misc->base.next) {
+  for (misc = (CCodeMisc *)ctrl->code_misc->next;
+       &misc->base != ctrl->code_misc; misc = (CCodeMisc *)misc->base.next) {
     switch (misc->type) {
-      break;
     case CMT_STRING:
-      A_FREE(misc->str);
-      break;
     case CMT_RELOC_U64:
     case CMT_LABEL:
+    case CMT_STATIC_DATA:
       A_FREE(misc->str);
       break;
     case CMT_JMP_TAB:
       A_FREE(misc->jmp_tab);
       break;
-    case CMT_STATIC_DATA:
-      A_FREE(misc->str);
     }
   }
   CIR_Del(ctrl);
@@ -155,7 +151,7 @@ void CodeCtrlDel(CCodeCtrl *ctrl) {
 CCodeMisc *CodeMiscNew(CCmpCtrl *ccmp, int64_t type) {
   CCodeMisc *misc = A_CALLOC(sizeof(CCodeMisc), ccmp->hc);
   misc->type = type;
-  QueIns(misc, ccmp->code_ctrl->code_misc->last);
+  QueIns(&misc->base, ccmp->code_ctrl->code_misc->last);
   return misc;
 }
 
@@ -205,7 +201,7 @@ static void AddRawTypeClass(char *name, int64_t rt, int64_t sz) {
     cls[i].ptr_star_cnt = i;
     cls[i].use_cnt++;
   }
-  HashAdd(cls, Fs->hash_table);
+  HashAdd(&cls->base, Fs->hash_table);
 }
 
 CCmpCtrl *CmpCtrlNew(CLexer *lex) {
@@ -375,7 +371,7 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
                  indent + 1);
     goto ret;
   case IC_RAW_BYTES:
-    printf("RAW_BYTES:%ld\n", rpn->length);
+    printf("RAW_BYTES:%lld\n", (long long)rpn->length);
     goto ret;
   case __IC_STATICS_SIZE:
     printf("STATICS_SZ:%ld\n", rpn->integer);
@@ -418,15 +414,13 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
     goto unop;
     break;
   case __IC_SET_FRAME_SIZE:
-    printf("SET_FRAME_SIZE: %p\n", rpn->integer);
+    printf("SET_FRAME_SIZE: %p\n", (void *)(uintptr_t)rpn->integer);
     return CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-    break;
   case __IC_ARG:
-    printf("ARG %p\n", rpn->integer);
+    printf("ARG %p\n", (void *)(uintptr_t)rpn->integer);
     goto unop;
-    break;
   case IC_STATIC:
-    printf("STATIC %p ", rpn->integer);
+    printf("STATIC %p ", (void *)(uintptr_t)rpn->integer);
     DumpRPNType(cc, rpn);
     printf("\n");
     goto ret;
@@ -468,10 +462,10 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
     goto swit;
     break;
   case IC_GS:
-    printf("GS:%p\n", rpn->integer);
+    printf("GS:%p\n", (void *)(uintptr_t)rpn->integer);
     goto unop;
   case IC_FS:
-    printf("FS:%p\n", rpn->integer);
+    printf("FS:%p\n", (void *)(uintptr_t)rpn->integer);
     goto unop;
   case __IC_CALL:
   case IC_CALL:
@@ -739,16 +733,16 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
     printf("->%s", rpn->local_mem->str);
     goto member;
   case IC_MOD_EQ:
-    printf("%=");
+    printf("%%=");
     goto binop;
   case IC_I64:
-    printf("I64:%ld\n", rpn->integer);
+    printf("I64:%lld\n", (long long)rpn->integer);
     goto ret;
   case IC_STR:
     printf("STR:%s\n", rpn->misc->str);
     goto ret;
   case IC_CHR:
-    printf("CHR:%s\n", &rpn->integer);
+    printf("CHR:%.8s\n", (const char *)&rpn->integer);
     goto ret;
   case IC_F64:
     printf("F64:%lf\n", rpn->flt);
@@ -781,7 +775,7 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
                  indent + 1);
     goto ret;
   default:
-    printf("%ld\n", rpn->op);
+    printf("%lld\n", (long long)rpn->op);
     abort();
   }
   //???
@@ -817,7 +811,7 @@ static int64_t DolDocDumpType(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn
       len = AddBytes(to, len, "*");
   }
   if (CIR_Dim(rpn))
-    len = DolDocDumpDim(len, to, CIR_Dim(rpn));
+    len = DolDocDumpDim(to, len, CIR_Dim(rpn));
   switch (rpn->raw) {
     break;
   case RT_UNDEF:
@@ -1300,7 +1294,7 @@ int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
     len = AddBytes(to, len, "$ID,-2$");
     goto ret;
   default:
-    printf("%ld\n", rpn->op);
+    printf("%lld\n", (long long)rpn->op);
     abort();
   }
   //???
@@ -1350,6 +1344,36 @@ CMemberLst *MemberFind(char *needle, CHashClass *cls) {
     return MemberFind(needle, cls->fwd_class);
   return NULL;
 }
+
+#if AIWN_BIG_ENDIAN
+// Built-in sub-word unions (I16/U16/I32/U32/I64/U64) expose .u8[k], .i16[k],
+// .u32[k] in little-endian lane order across HolyC.  Return element count W/E
+// when indexing one of those union array members so big-endian lowers k to
+// (W/E - 1) - k transparently without modifying class or hash layouts.
+static int64_t BeSubwordElemCount(CHashClass *parent, CMemberLst *mem) {
+  if (!parent || !mem || !mem->member_class)
+    return 0;
+  if (!mem->dim.next || mem->dim.next->next || mem->member_class->ptr_star_cnt)
+    return 0;
+  int64_t w = (int64_t)parent->sz;
+  int64_t e = (int64_t)mem->member_class->sz;
+  if ((w != 2 && w != 4 && w != 8) || (e != 1 && e != 2 && e != 4) || e >= w)
+    return 0;
+  if (mem->dim.total_cnt != w / e)
+    return 0;
+  CHashClass *c = parent;
+  while (c && (int64_t)c->sz == w) {
+    const char *n = c->base.str;
+    if (n && (!strcmp(n, "U16") || !strcmp(n, "I16") || !strcmp(n, "U16i") ||
+              !strcmp(n, "I16i") || !strcmp(n, "U32") || !strcmp(n, "I32") ||
+              !strcmp(n, "U32i") || !strcmp(n, "I32i") || !strcmp(n, "U64") ||
+              !strcmp(n, "I64") || !strcmp(n, "U64i") || !strcmp(n, "I64i")))
+      return w / e;
+    c = c->base_class;
+  }
+  return 0;
+}
+#endif
 //
 // This does not mirror TempleOS's exactly,what I do
 // just fill in the ->address with the needed ptr
@@ -1357,7 +1381,7 @@ CMemberLst *MemberFind(char *needle, CHashClass *cls) {
 void SysSymImportsResolve(char *sym, int64_t flags) {
   CHashImport *imp;
   CHash *thing = HashFind(sym, Fs->hash_table, HTT_FUN | HTT_GLBL_VAR, 1);
-  void *with;
+  void *with = NULL;
   if (thing->type & HTT_FUN) {
     with = aiwn_publish_code_ptr(((CHashFun *)thing)->fun_ptr);
   } else if (thing->type & HTT_GLBL_VAR) {
@@ -1366,8 +1390,8 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
     throw(*(int64_t *)"Resolve");
   if (!with)
     return;
-  while (imp =
-             HashSingleTableFind(sym, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) {
+  while ((imp = (CHashImport *)HashSingleTableFind(
+              sym, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) != NULL) {
     if (AiwnClDebugCached())
       fprintf(stderr, "resolve %s -> %p at %p\n", sym, with, imp->address);
     // CL_FinalizeRelocEx publishes the EXEC address in the hash entry
@@ -1431,10 +1455,9 @@ int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags) {
   CHashGlblVar *global_var;
   CCodeMisc *misc;
   CHashClass *tc_class;
-  CHashFun *tc_fun;
   CArrayDim dummy_dim;
 next:
-  while (tok = ccmp->lex->cur_tok) {
+  while ((tok = ccmp->lex->cur_tok) != 0) {
     switch (tok) {
     case '\n':
       goto fin;
@@ -1446,7 +1469,8 @@ next:
       Lex(ccmp->lex);
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a 'typename'.");
-      tc_class = HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1);
+      tc_class =
+          (CHashClass *)HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1);
       if (!tc_class)
         ParseErr(ccmp, "Expected a 'typename'.");
       Lex(ccmp->lex);
@@ -1478,8 +1502,8 @@ next:
         Lex(ccmp->lex);
         if (ccmp->lex->cur_tok != TK_NAME)
           ParseErr(ccmp, "Expected a typename.");
-        if (!(tc_class =
-                  HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1)))
+        if (!(tc_class = (CHashClass *)HashFind(ccmp->lex->string,
+                                                Fs->hash_table, HTT_CLASS, 1)))
           ParseErr(ccmp, "Expected a typename.");
         Lex(ccmp->lex);
         tc_class = PrsType(ccmp, tc_class, NULL, NULL, &dummy_dim);
@@ -1495,8 +1519,8 @@ next:
         binop_before = 0;
         goto next;
       } else if (ccmp->lex->cur_tok == TK_NAME) {
-        if (!(tc_class =
-                  HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1)))
+        if (!(tc_class = (CHashClass *)HashFind(ccmp->lex->string,
+                                                Fs->hash_table, HTT_CLASS, 1)))
           ParseErr(ccmp, "Expected a typename.");
         arg = tc_class->sz;
         Lex(ccmp->lex);
@@ -1627,8 +1651,9 @@ next:
       // call
       if (!binop_before) {
         if (ccmp->lex->cur_tok == TK_NAME) {
-          if (tc_class =
-                  HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1)) {
+          if ((tc_class = (CHashClass *)HashFind(ccmp->lex->string,
+                                                 Fs->hash_table, HTT_CLASS,
+                                                 1)) != NULL) {
             //
             // If our previous item is an uncalled function (we assumed we call
             // functions when a '(' comes after), we will now call it. IT makes
@@ -1671,14 +1696,8 @@ next:
               ParseErr(ccmp, "Expected a ')'.");
             Lex(ccmp->lex);
             POST_XXX_CHECK;
-            //  ________       ______
-            // /        \     | READ \
-            // | (*)_(*)|     |  ME  |
-            // |  \___/ | <===_______/
-            // |        |
-            // \/\/\/\/\/
-            // if we have function,make an implicit function call and typecast
-            // the result
+            /* If the operand is a function symbol (not taken with `&`),
+             * invoke it implicitly before applying the postfix typecast. */
             if (ic2->op == IC_GLOBAL) {
               // If IC_ADDR_OF comes before,dont do an implicit call
               if (stk_ptr > 0 && ic_stk[stk_ptr - 1] == IC_ADDR_OF) {
@@ -1763,6 +1782,55 @@ next:
             if (ic->op == IC_PRE_DEC || ic->op == IC_PRE_INC)
               SetIncAmt(ccmp, ic);
           }
+#if AIWN_BIG_ENDIAN
+          {
+            CIRNode *idx_node = CIR_AT(ccmp->code_ctrl->ir,
+                                       CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+            CIRNode *base_node = ICFwd(ccmp->code_ctrl, idx_node);
+            if (base_node &&
+                (base_node->op == IC_DOT || base_node->op == IC_ARROW) &&
+                base_node->local_mem) {
+              AssignRawTypeToNode(ccmp, base_node);
+              CIRNode *obj_node = CIR_AT(
+                  ccmp->code_ctrl->ir,
+                  CIR_AT(ccmp->code_ctrl->ir, base_node->idx)->next);
+              CHashClass *parent =
+                  base_node->op == IC_DOT
+                      ? CIR_Class(obj_node)
+                      : (CIR_Class(obj_node) &&
+                                 CIR_ClassStars(ccmp->code_ctrl, obj_node)
+                             ? CIR_Class(obj_node) - 1
+                             : NULL);
+              int64_t sw_cnt = BeSubwordElemCount(parent, base_node->local_mem);
+              if (sw_cnt > 1) {
+                if (idx_node->op == IC_I64) {
+                  idx_node->integer = (sw_cnt - 1) - idx_node->integer;
+                } else {
+                  AssignRawTypeToNode(ccmp, idx_node);
+                  if (idx_node->raw == RT_F64) {
+                    CIRNode *toi = CirNew(ccmp->code_ctrl);
+                    toi->op = IC_TO_I64;
+                    CirInsTail(ccmp->code_ctrl, toi);
+                    AssignRawTypeToNode(ccmp, toi);
+                  }
+                  CIRNode *neg = CirNew(ccmp->code_ctrl);
+                  neg->op = IC_NEG;
+                  CirInsTail(ccmp->code_ctrl, neg);
+                  AssignRawTypeToNode(ccmp, neg);
+                  CIRNode *bias = CirNew(ccmp->code_ctrl);
+                  bias->op = IC_I64;
+                  bias->integer = sw_cnt - 1;
+                  CirInsTail(ccmp->code_ctrl, bias);
+                  AssignRawTypeToNode(ccmp, bias);
+                  CIRNode *add = CirNew(ccmp->code_ctrl);
+                  add->op = IC_ADD;
+                  CirInsTail(ccmp->code_ctrl, add);
+                  AssignRawTypeToNode(ccmp, add);
+                }
+              }
+            }
+          }
+#endif
           (ic = CirNew(ccmp->code_ctrl))->op = IC_ARRAY_ACC;
           CirInsTail(ccmp->code_ctrl, ic);
           AssignRawTypeToNode(ccmp, ic);
@@ -1798,14 +1866,15 @@ next:
       binop_before = 0;
       ic = CirNew(ccmp->code_ctrl);
       if (ccmp->cur_fun) {
-        if (local = MemberFind(ccmp->lex->string, ccmp->cur_fun)) {
+        if ((local = MemberFind(ccmp->lex->string, &ccmp->cur_fun->base)) != NULL) {
           ic->op = IC_LOCAL;
           ic->local_mem = local;
           goto name_pass;
         }
       }
-      if (global_var = HashFind(ccmp->lex->string, Fs->hash_table,
-                                HTT_GLBL_VAR | HTT_FUN, 1)) {
+      if ((global_var = (CHashGlblVar *)HashFind(ccmp->lex->string,
+                                                 Fs->hash_table,
+                                                 HTT_GLBL_VAR | HTT_FUN, 1)) != NULL) {
         if (global_var->base.type & HTT_GLBL_VAR) {
           ic->op = IC_GLOBAL;
           ic->global = global_var;
@@ -1854,8 +1923,9 @@ next:
       string = PrsString(ccmp, &str_len);
       ic = CirNew(ccmp->code_ctrl);
       ic->op = IC_STR;
-      for (misc = ccmp->code_ctrl->code_misc->next;
-           ccmp->code_ctrl->code_misc != misc; misc = misc->base.next) {
+      for (misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
+           ccmp->code_ctrl->code_misc != &misc->base;
+           misc = (CCodeMisc *)misc->base.next) {
         if (misc->type == CMT_STRING)
           if (misc->str_len == ccmp->lex->str_len)
             if (0 == memcmp(misc->str, string, str_len)) {
@@ -2156,7 +2226,8 @@ static inline int32_t LexCurKw(CLexer *lex) {
   if (lex->cur_tok != TK_NAME)
     return -1;
   if (!lex->cur_kw_valid) {
-    CHashKeyword *kw = HashFind(lex->string, Fs->hash_table, HTT_KEYWORD, 1);
+    CHashKeyword *kw =
+        (CHashKeyword *)HashFind(lex->string, Fs->hash_table, HTT_KEYWORD, 1);
     lex->cur_kw = kw ? (int32_t)kw->tk : -1;
     lex->cur_kw_valid = 1;
   }
@@ -2198,8 +2269,9 @@ int64_t PrsGoto(CCmpCtrl *ccmp) {
     }
     rpn = CirNew(ccmp->code_ctrl);
     rpn->op = IC_GOTO;
-    for (misc = ccmp->code_ctrl->code_misc->next;
-         misc != ccmp->code_ctrl->code_misc; misc = misc->base.next) {
+    for (misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
+         &misc->base != ccmp->code_ctrl->code_misc;
+         misc = (CCodeMisc *)misc->base.next) {
       if (misc->type == CMT_LABEL)
         if (misc->str)
           if (!strcmp(misc->str, ccmp->lex->string)) {
@@ -2227,14 +2299,13 @@ int64_t _PrsStmt(CCmpCtrl *ccmp) {
   CIRNode *rpn;
   CCodeMisc *misc;
   int64_t is_func = 0, flags = 0;
-  int64_t found_label = 0, assign_cnt = 0;
+  int64_t found_label = 0;
   char *import_name = NULL, *string;
   int64_t str_len, argc;
-label_loop:
   // Check for label if not a function,global or local
   if (ccmp->lex->cur_tok == TK_NAME) {
     if (ccmp->cur_fun)
-      if (MemberFind(ccmp->lex->string, ccmp->cur_fun))
+      if (MemberFind(ccmp->lex->string, &ccmp->cur_fun->base))
         goto not_label;
     if (HashFind(
             ccmp->lex->string, Fs->hash_table,
@@ -2243,8 +2314,9 @@ label_loop:
     rpn = CirNew(ccmp->code_ctrl);
     rpn->op = IC_LABEL;
     found_label = 1;
-    for (misc = ccmp->code_ctrl->code_misc->next;
-         misc != ccmp->code_ctrl->code_misc; misc = misc->base.next) {
+    for (misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
+         &misc->base != ccmp->code_ctrl->code_misc;
+         misc = (CCodeMisc *)misc->base.next) {
       if (misc->type == CMT_LABEL && misc->str)
         if (!strcmp(misc->str, ccmp->lex->string)) {
           rpn->misc = misc;
@@ -2331,7 +2403,8 @@ not_label:
   prs_global:
     if (ccmp->lex->cur_tok != TK_NAME)
       ParseErr(ccmp, "Expected a type name.");
-    if (cls = HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1)) {
+    if ((cls = (CHashClass *)HashFind(ccmp->lex->string, Fs->hash_table,
+                                      HTT_CLASS, 1)) != NULL) {
       Lex(ccmp->lex);
     } else if (!(cls = PrsClass(ccmp, flags)))
       ParseErr(ccmp, "Expected a type name.");
@@ -2376,9 +2449,10 @@ not_label:
     flags |= PRSF_STATIC;
   }
   if (ccmp->lex->cur_tok == TK_NAME) {
-    if (cls = PrsClass(ccmp, flags))
+    if ((cls = PrsClass(ccmp, flags)) != NULL)
       goto mloop;
-    if (cls = HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1)) {
+    if ((cls = (CHashClass *)HashFind(ccmp->lex->string, Fs->hash_table,
+                                      HTT_CLASS, 1)) != NULL) {
       Lex(ccmp->lex);
       // Here's the deal,TempleOS lets you put a fallback type a class/union
       // Time to rock like kanYe West
@@ -2395,11 +2469,7 @@ not_label:
       }
     mloop:
       if (ccmp->cur_fun) {
-        // IF we added a RPN,we assigned(?)
-        rpn = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
-        PrsDecl(ccmp, cls, ccmp->cur_fun, NULL, flags, NULL);
-        if (CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next) != rpn)
-          assign_cnt++;
+        PrsDecl(ccmp, cls, &ccmp->cur_fun->base, NULL, flags, NULL);
       } else
         goto prs_global_loop;
       if (is_func)
@@ -2421,14 +2491,16 @@ not_label:
     CirSet(rpn = CirNew(ccmp->code_ctrl),
            (CIRNode){
                .op = IC_GLOBAL,
-               .global = HashFind("Print", Fs->hash_table, HTT_FUN, 1),
+               .global = (CHashGlblVar *)HashFind("Print", Fs->hash_table,
+                                                  HTT_FUN, 1),
            });
     if (!rpn->global)
       ParseErr(ccmp, "'Print' function doesnt exist yet.");
     CirInsTail(ccmp->code_ctrl, rpn);
     (rpn = CirNew(ccmp->code_ctrl))->op = IC_STR;
-    for (misc = ccmp->code_ctrl->code_misc->next;
-         ccmp->code_ctrl->code_misc != misc; misc = misc->base.next) {
+    for (misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
+         ccmp->code_ctrl->code_misc != &misc->base;
+         misc = (CCodeMisc *)misc->base.next) {
       if (misc->type == CMT_STRING)
         if (misc->str_len == ccmp->lex->str_len)
           if (0 == memcmp(misc->str, string, str_len)) {
@@ -2492,8 +2564,7 @@ not_label:
 int64_t PrsStmt(CCmpCtrl *ccmp) {
   if (!ccmp || !ccmp->code_ctrl)
     return 0;
-  CIRNode *old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next), *cur,
-          *new;
+  CIRNode *old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next), *cur;
   // Nested statements (if/while bodies, blocks) must not supply the
   // function's implicit return value: only a top-level expression statement
   // may leave its value in RAX.
@@ -2511,10 +2582,7 @@ int64_t PrsStmt(CCmpCtrl *ccmp) {
   return ret;
 }
 int64_t PrsScope(CCmpCtrl *ccmp) { // YES
-  CIRNode *ic, *old, *cur;
-  int64_t old_cnt;
   if (ccmp->lex->cur_tok == '{') {
-    old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
     Lex(ccmp->lex);
     while (ccmp->lex->cur_tok != '}') {
       if (!PrsStmt(ccmp)) {
@@ -2583,8 +2651,7 @@ static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
 
 int64_t PrsI64(CCmpCtrl *ccmp) {
   int64_t res;
-  int64_t (*bin)();
-  double (*binf)();
+  int64_t (*bin)(void);
   union {
     int64_t i;
     double f;
@@ -2607,16 +2674,15 @@ int64_t PrsI64(CCmpCtrl *ccmp) {
       return isf ? (int64_t)cf : ci;
     }
   }
-  bin = Compile(ccmp, NULL, NULL, ccmp->final_hc);
-  binf = (void *)bin;
+  bin = (int64_t (*)(void))Compile(ccmp, NULL, NULL, ccmp->final_hc);
   int old = SetWriteNP(1);
   if (AssignRawTypeToNode(
           ccmp, CIR_AT(ccmp->code_ctrl->ir,
                        CIR_AT(ccmp->code_ctrl->ir, (CIR_HEAD_NODE(ccmp->code_ctrl))->idx)
                            ->next)) != RT_F64) {
-    res = FFI_CALL_TOS_0(binf);
+    res = FFI_CALL_TOS_0(bin);
   } else {
-    _if.i = FFI_CALL_TOS_0(binf);
+    _if.i = FFI_CALL_TOS_0(bin);
     res = _if.f;
   }
   SetWriteNP(old);
@@ -2627,8 +2693,7 @@ int64_t PrsI64(CCmpCtrl *ccmp) {
 
 double PrsF64(CCmpCtrl *ccmp) {
   double res;
-  int64_t (*bin)();
-  double (*binf)();
+  int64_t (*bin)(void);
   union {
     int64_t i;
     double f;
@@ -2651,8 +2716,7 @@ double PrsF64(CCmpCtrl *ccmp) {
       return isf ? cf : (double)ci;
     }
   }
-  bin = Compile(ccmp, NULL, NULL, ccmp->final_hc);
-  binf = (void *)bin;
+  bin = (int64_t (*)(void))Compile(ccmp, NULL, NULL, ccmp->final_hc);
   int old = SetWriteNP(1);
   if (AssignRawTypeToNode(
           ccmp, CIR_AT(ccmp->code_ctrl->ir,
@@ -2708,24 +2772,23 @@ static void MemberAdd(CCmpCtrl *ccmp, CMemberLst *lst, CHashClass *cls) {
 int64_t PrsFunArgs(CCmpCtrl *ccmp, CHashFun *fun) {
   CMemberLst *bungis;
   CHashClass *cls;
-  int64_t idx = 0;
   if (ccmp->lex->cur_tok != '(') {
     ParseErr(ccmp, "Expected a '('.");
     return 0;
   } else
     Lex(ccmp->lex);
-  idx = 0;
   while (ccmp->lex->cur_tok != ')') {
 #if AIWN_ARCH_E2K
     CheckE2kKeyword(ccmp);
 #endif
     if (ccmp->lex->cur_tok == TK_NAME) {
-      if (!(cls = HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1))) {
+      if (!(cls = (CHashClass *)HashFind(ccmp->lex->string, Fs->hash_table,
+                                         HTT_CLASS, 1))) {
         ParseErr(ccmp, "Expected a type name.");
         return 0;
       }
       Lex(ccmp->lex);
-      PrsDecl(ccmp, cls, fun, NULL, PRSF_FUN_ARGS, NULL);
+      PrsDecl(ccmp, cls, &fun->base, NULL, PRSF_FUN_ARGS, NULL);
       fun->argc++;
       if (ccmp->lex->cur_tok == ',') {
         Lex(ccmp->lex);
@@ -2737,22 +2800,22 @@ int64_t PrsFunArgs(CCmpCtrl *ccmp, CHashFun *fun) {
     } else if (ccmp->lex->cur_tok == TK_DOT_DOT_DOT) {
       fun->base.flags |= CLSF_VARGS;
       bungis = A_CALLOC(sizeof(CMemberLst), NULL);
-      bungis->dim.total_cnt =
-          1; // MUST HAVE A DIM OF 1 TO NOT BE ZERO(Nroot was here)
+      bungis->dim.total_cnt = 1;
       bungis->reg = REG_MAYBE;
-      bungis->member_class = HashFind("I64i", Fs->hash_table, HTT_CLASS, 1);
+      bungis->member_class =
+          (CHashClass *)HashFind("I64i", Fs->hash_table, HTT_CLASS, 1);
       assert(bungis->member_class);
       bungis->str = A_STRDUP("argc", NULL);
-      MemberAdd(ccmp, bungis, fun);
+      MemberAdd(ccmp, bungis, &fun->base);
       bungis = A_CALLOC(sizeof(CMemberLst), NULL);
       bungis->reg = REG_MAYBE;
-      bungis->member_class = HashFind("I64i", Fs->hash_table, HTT_CLASS, 1);
+      bungis->member_class =
+          (CHashClass *)HashFind("I64i", Fs->hash_table, HTT_CLASS, 1);
       assert(bungis->member_class);
       bungis->member_class++;
       bungis->str = A_STRDUP("argv", NULL);
-      MemberAdd(ccmp, bungis, fun);
-      bungis->dim.total_cnt =
-          1; // MUST HAVE A DIM OF 1 TO NOT BE ZERO(Nroot was here)
+      MemberAdd(ccmp, bungis, &fun->base);
+      bungis->dim.total_cnt = 1;
       Lex(ccmp->lex);
       fun->argc += 2;
       if (ccmp->lex->cur_tok == ')') {
@@ -2812,7 +2875,7 @@ CHashClass *PrsType(CCmpCtrl *ccmp, CHashClass *base, char **name,
     fun[0]->base.sz = sizeof(void *);
     fun[0]->base.ptr_star_cnt = star_cnt2;
     PrsFunArgs(ccmp, *fun);
-    return *fun;
+    return &(*fun)->base;
   }
   return base + star_cnt;
 }
@@ -2908,7 +2971,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
   int64_t reg = REG_MAYBE, is_fun = 0, used = 0, tmpi;
   CArrayDim dim;
   CHashClass *cls;
-  CMemberLst *lst, *bungis;
+  CMemberLst *lst;
   CHashFun *fun, *extern_fun;
   CHashGlblVar *glbl_var, *import_var, *extern_glbl;
   CIRNode *rpn;
@@ -2955,13 +3018,12 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
                        },
                    .fun_ptr = DoNothing,
                    .return_class = cls};
-    HashAdd(fun, Fs->hash_table);
+    HashAdd(&fun->base.base, Fs->hash_table);
     if (flags & (PRSF_EXTERN | PRSF__EXTERN)) {
       fun->base.base.type |= HTF_EXTERN;
     } else if (flags & (PRSF_IMPORT | PRSF__IMPORT)) {
       fun->base.base.type |= HTF_IMPORT;
     }
-  found_fun:
     if (flags & (PRSF__EXTERN | PRSF__IMPORT)) {
       fun->import_name = A_STRDUP(import_name, NULL);
     }
@@ -3007,8 +3069,8 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
     ccmp->cur_fun->base.base.type |= HTF_EXTERN;
     ccmp->cur_fun->fun_ptr = Compile(ccmp, NULL, NULL, ccmp->final_hc);
     ccmp->cur_fun->base.base.type &= ~HTF_EXTERN;
-    if (extern_fun = HashFind(name, Fs->hash_table, HTT_FUN,
-                              2)) { // Pick 2nd EXTERN(?) function
+    if ((extern_fun = (CHashFun *)HashFind(name, Fs->hash_table, HTT_FUN,
+                                           2)) != NULL) { // Pick 2nd EXTERN(?) function
       extern_fun->fun_ptr = ccmp->cur_fun->fun_ptr;
     }
     if (ccmp->cur_fun->base.base.str)
@@ -3102,8 +3164,8 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
       glbl_var->base.type |= HTF_IMPORT;
     set_import_name:
       // Ensure the import exists
-      if (import_var = HashFind(import_name, Fs->hash_table,
-                                HTT_FUN | HTT_GLBL_VAR, 1)) {
+      if ((import_var = (CHashGlblVar *)HashFind(
+               import_name, Fs->hash_table, HTT_FUN | HTT_GLBL_VAR, 1)) != NULL) {
       } else {
         ParseErr(ccmp, "Can't import;missing symbol '%s'.", import_name);
         return 0;
@@ -3124,11 +3186,10 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
         ((CHashFun *)glbl_var)->import_name = A_STRDUP(import_name, NULL);
       }
     }
-    HashAdd(glbl_var, Fs->hash_table);
-  found_glbl:
+    HashAdd(&glbl_var->base, Fs->hash_table);
     if (!(flags & PRSF_EXTERN)) {
-      if (extern_glbl = HashFind(glbl_var->base.str, Fs->hash_table,
-                                 HTT_GLBL_VAR, 2)) { // Pick 2nd EXTERN(?) Var
+      if ((extern_glbl = (CHashGlblVar *)HashFind(
+               glbl_var->base.str, Fs->hash_table, HTT_GLBL_VAR, 2)) != NULL) { // Pick 2nd EXTERN(?) Var
         extern_glbl->data_addr = glbl_var->data_addr;
       }
     }
@@ -3247,10 +3308,9 @@ int64_t PrsDo(CCmpCtrl *ccmp) {
 }
 
 int64_t PrsFor(CCmpCtrl *ccmp) { // YES
-  CIRNode *ic, *nop;
-  CCodeMisc *break_to, *old_break_to, *enter_label, *exit_label;
+  CIRNode *ic;
+  CCodeMisc *break_to, *old_break_to, *enter_label;
   CCodeCtrl *cctrl = NULL;
-  int64_t idx;
   if (PrsKw(ccmp, TK_KW_FOR)) {
     old_break_to = ccmp->code_ctrl->break_to; //.Restored
     break_to = CodeMiscNew(ccmp, CMT_LABEL);
@@ -3374,10 +3434,10 @@ static inline PrsPrimCache *PrsGetPrimCache(void) {
   CHashTable *ht = Fs->hash_table;
   if (__builtin_expect(prs_prim_cache.ht != ht || !prs_prim_cache.i64i, 0)) {
     prs_prim_cache.ht = ht;
-    prs_prim_cache.i64i = HashFind("I64i", ht, HTT_CLASS, 1);
-    prs_prim_cache.u64i = HashFind("U64i", ht, HTT_CLASS, 1);
-    prs_prim_cache.f64  = HashFind("F64",  ht, HTT_CLASS, 1);
-    prs_prim_cache.u8i  = HashFind("U8i",  ht, HTT_CLASS, 1);
+    prs_prim_cache.i64i = (CHashClass *)HashFind("I64i", ht, HTT_CLASS, 1);
+    prs_prim_cache.u64i = (CHashClass *)HashFind("U64i", ht, HTT_CLASS, 1);
+    prs_prim_cache.f64  = (CHashClass *)HashFind("F64",  ht, HTT_CLASS, 1);
+    prs_prim_cache.u8i  = (CHashClass *)HashFind("U8i",  ht, HTT_CLASS, 1);
   }
   return &prs_prim_cache;
 }
@@ -3491,7 +3551,6 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     }
     orig_rpn->callee = (rpn)->idx;
     fun = CIR_Fun(rpn);
-  got_fun:
     if (!fun)
       ParseErr(ccmp, "Invalid type to call."); // TODO add type name
     if (arg > fun->argc && !(fun->base.flags & CLSF_VARGS)) {
@@ -3545,7 +3604,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
       CIR_SetFun(rpn, rpn->global->fun_ptr);
       return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     } else if (rpn->global->base.type & HTT_FUN) {
-      fun = rpn->global;
+      fun = (CHashFun *)rpn->global;
       CIR_SetClass(rpn, &fun->base);
       CIR_SetDim(rpn, NULL);
       CIR_SetFun(rpn, fun);
@@ -3715,7 +3774,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
   case IC_SQR:
     AssignRawTypeToNode(
         ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
-    CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->f64);
     return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     break;
   case IC_DOT:
@@ -3755,7 +3814,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
                    CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
                                     CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
       if (CIR_ClassRaw(ccmp->code_ctrl, rpn) == RT_FUNC)
-        CIR_SetClass(rpn, HashFind("U8i", Fs->hash_table, HTT_CLASS, 1));
+        CIR_SetClass(rpn, pc->u8i);
       CIR_SetClass(rpn, CIR_Class(rpn) + 1);
     }
     CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
@@ -3923,7 +3982,7 @@ ret:
   default:
     return 0;
   }
-  CIR_SetClass(rpn, HashFind(name, Fs->hash_table, HTT_CLASS, 1));
+  CIR_SetClass(rpn, (CHashClass *)HashFind(name, Fs->hash_table, HTT_CLASS, 1));
   if (rpn->raw == RT_PTR)
     CIR_SetClass(rpn, CIR_Class(rpn) + 1);
   return rpn->raw;
@@ -3934,7 +3993,7 @@ int64_t AssignRawTypeToNode(CCmpCtrl *ccmp, CIRNode *rpn) {
   return AssignRawTypeToNodeDepth(ccmp, rpn, 0);
 }
 
-CHashClass *PrsClassNew() {
+CHashClass *PrsClassNew(void) {
   int64_t idx2 = 0;
   CHashClass *cls = A_CALLOC((STAR_CNT + 1) * sizeof(CHashClass), NULL);
   for (idx2 = 0; idx2 != STAR_CNT; idx2++) {
@@ -3951,7 +4010,8 @@ CHashClass *PrsClassNew() {
 static void PrsMembers(CCmpCtrl *cctrl, CHashClass *bungis, int64_t flags,
                        int64_t *off) {
   int64_t is_func, union_end;
-  CMemberLst *last_m, *base_class;
+  CMemberLst *last_m;
+  CHashClass *base_class;
   union_end = *off;
   if (cctrl->lex->cur_tok == '{') {
     Lex(cctrl->lex);
@@ -3963,7 +4023,8 @@ static void PrsMembers(CCmpCtrl *cctrl, CHashClass *bungis, int64_t flags,
           PrsMembers(cctrl, bungis, flags | PRSF_UNION, off);
         }
       } else if (cctrl->lex->cur_tok == TK_NAME) {
-        base_class = HashFind(cctrl->lex->string, Fs->hash_table, HTT_CLASS, 1);
+        base_class = (CHashClass *)HashFind(cctrl->lex->string, Fs->hash_table,
+                                            HTT_CLASS, 1);
         if (!base_class)
           goto exp_member;
         //
@@ -4035,7 +4096,7 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
   CHashClass *bungis, *base_class;
   CMemberLst *last_m;
   int64_t flags = PRSF_CLASS;
-  int64_t is_func, off = 0, sz, add = 0;
+  int64_t off = 0, add = 0;
   if (!PrsKw(cctrl, TK_KW_CLASS)) {
     if (PrsKw(cctrl, TK_KW_UNION))
       flags |= PRSF_UNION;
@@ -4043,8 +4104,8 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
       return NULL;
   }
   if (cctrl->lex->cur_tok == TK_NAME) {
-    if (bungis = HashSingleTableFind(cctrl->lex->string, Fs->hash_table,
-                                     HTT_CLASS, 1)) {
+    if ((bungis = (CHashClass *)HashSingleTableFind(
+             cctrl->lex->string, Fs->hash_table, HTT_CLASS, 1)) != NULL) {
       if (bungis->base.type & HTF_EXTERN) {
         // We can fill in the extern class
       } else {
@@ -4071,8 +4132,8 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
     want_inher:
       ParseErr(cctrl, "Expected a class to inherit from.");
       return NULL;
-    } else if (!(base_class = HashFind(cctrl->lex->string, Fs->hash_table,
-                                       HTT_CLASS, 1)))
+    } else if (!(base_class = (CHashClass *)HashFind(
+                     cctrl->lex->string, Fs->hash_table, HTT_CLASS, 1)))
       goto want_inher;
     bungis->base_class = base_class;
     off = bungis->sz += base_class->sz;
@@ -4083,7 +4144,7 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
   // CIR_AT(cctrl->code_ctrl->ir, (bungis)->idx)->next)` test (the hash table no longer
   // keeps a `next` chain in CHash).
   if (bungis && add && bungis->base.str)
-    HashAdd(bungis, Fs->hash_table);
+    HashAdd(&bungis->base, Fs->hash_table);
   PrsMembers(cctrl, bungis, flags, &off); // This consumes '{'
   // Compute size
   for (last_m = bungis->members_lst; last_m; last_m = last_m->next) {
@@ -4176,8 +4237,7 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
   // hitting the first case)
   //
   //
-  int64_t in_start_code = 0;
-  QueInit(&subs);
+  QueInit(&subs.base);
   if (cctrl->lex->cur_tok == '[') {
     Lex(cctrl->lex);
     //
@@ -4247,7 +4307,7 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       CirInsTail(cctrl->code_ctrl, label);
       // There is a subswitch if the last item in the CQue doesnt point to
       // itself
-      if (&subs != (tmpss = subs.base.last)) {
+      if (&subs.base != (CQue *)(tmpss = (CSubSwitch *)subs.base.last)) {
         CirSet(tmpir = CirNew(cctrl->code_ctrl), (CIRNode){
                                      .op = IC_SUB_CALL,
                                      .misc = tmpss->lb_start,
@@ -4307,7 +4367,7 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
           .prev_break_to = cctrl->code_ctrl->break_to,
           .lb_exit = CodeMiscNew(cctrl, CMT_LABEL),
       };
-      QueIns(tmpss, subs.base.last);
+      QueIns(&tmpss->base, subs.base.last);
       // Make a start label(IC_LABEL consumed the next ir)
       (label = CirNew(cctrl->code_ctrl))->op = IC_LABEL;
       tmpss->lb_start = label->misc = CodeMiscNew(cctrl, CMT_LABEL);
@@ -4316,17 +4376,16 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       cctrl->code_ctrl->break_to = tmpss->lb_exit;
       (tmpir = CirNew(cctrl->code_ctrl))->op = IC_SUB_PROLOG;
       CirInsTail(cctrl->code_ctrl, tmpir);
-      // look here
-      in_start_code = 1;
     add_stmt:
       switch_ir->length++;
       continue;
     } else if (PrsKw(cctrl, TK_KW_END)) {
-      if (subs.base.last == &subs) {
+      if (subs.base.last == &subs.base) {
         ParseErr(cctrl, "Unexpected 'end' statement.");
         return 0;
       }
-      QueRem(tmpss = subs.base.last);
+      tmpss = (CSubSwitch *)subs.base.last;
+      QueRem(&tmpss->base);
       // We provide a IC_NOP as label's consume a statemnet
       (tmpir = CirNew(cctrl->code_ctrl))->op = IC_NOP;
       CirInsTail(cctrl->code_ctrl, tmpir);
@@ -4351,7 +4410,6 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       return 0;
     }
   }
-ret:
   if (!(lb_dft->flags & CMF_DEFINED)) {
     // Make a end label
     CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
@@ -4401,7 +4459,10 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
 #if AIWN_ARCH_E2K
   int64_t bound_thunk_bytes = 0;
 #endif
-  if (fun = glbl = HashFind(name, Fs->hash_table, HTT_FUN | HTT_GLBL_VAR, 1)) {
+  CHash *found = HashFind(name, Fs->hash_table, HTT_FUN | HTT_GLBL_VAR, 1);
+  if (found) {
+    glbl = (CHashGlblVar *)found;
+    fun = (CHashFun *)found;
     if (glbl->base.type & HTT_GLBL_VAR) {
       glbl->base.type &= ~HTF_EXTERN;
       glbl->data_addr = ptr;
@@ -4484,13 +4545,15 @@ int64_t PrsTry(CCmpCtrl *cctrl) {
   CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
-             .global = HashFind("AIWNIOS_SetJmp", Fs->hash_table, HTT_FUN, 1),
+             .global = (CHashGlblVar *)HashFind("AIWNIOS_SetJmp",
+                                                Fs->hash_table, HTT_FUN, 1),
          });
   CirInsTail(cctrl->code_ctrl, rpn);
   CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
-             .global = HashFind("SysTry", Fs->hash_table, HTT_FUN, 1),
+             .global = (CHashGlblVar *)HashFind("SysTry", Fs->hash_table,
+                                                HTT_FUN, 1),
          });
   CirInsTail(cctrl->code_ctrl, rpn);
   (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
@@ -4511,7 +4574,8 @@ int64_t PrsTry(CCmpCtrl *cctrl) {
   CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
-             .global = HashFind("SysUntry", Fs->hash_table, HTT_FUN, 1),
+             .global = (CHashGlblVar *)HashFind("SysUntry", Fs->hash_table,
+                                                HTT_FUN, 1),
          });
   CirInsTail(cctrl->code_ctrl, rpn);
   (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
@@ -4536,7 +4600,8 @@ int64_t PrsTry(CCmpCtrl *cctrl) {
   CirSet(rpn = CirNew(cctrl->code_ctrl),
          (CIRNode){
              .op = IC_GLOBAL,
-             .global = HashFind("EndCatch", Fs->hash_table, HTT_FUN, 1),
+             .global = (CHashGlblVar *)HashFind("EndCatch", Fs->hash_table,
+                                                HTT_FUN, 1),
          });
   CirInsTail(cctrl->code_ctrl, rpn);
   (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
@@ -4549,106 +4614,13 @@ int64_t PrsTry(CCmpCtrl *cctrl) {
   CirInsTail(cctrl->code_ctrl, rpn);
   return 1;
 }
-#ifdef AIWNIOS_TESTS
-void PrsTests() {
-  // TODO write test to validate
-  CLexer *lex = LexerNew("None", "I64i Foo(I64i a) {return a+10;}\n"
-                                 "{\n"
-                                 "  I64i a;\n"
-                                 "  do {\n"
-                                 "	 a--;\n"
-                                 "    break;\n"
-                                 "  } while(a);\n"
-                                 "  while(0<=a<3) {\n"
-                                 "    a+=1;\n"
-                                 "    break;\n"
-                                 "  }\n"
-                                 ""
-                                 "  for(a=0;a!=10;a++) {\n"
-                                 "    if(a) {\n"
-                                 "      break;\n"
-                                 "    }\n"
-                                 "    if(a) {\n"
-                                 "      break;\n"
-                                 "    } else {"
-                                 "      goto next;\n"
-                                 "    }\n"
-                                 "    next:;\n"
-                                 "  }\n"
-                                 "  a*(a+1)+a*(a+2);\n"
-                                 "  switch(a) {\n"
-                                 "  case 0: Foo(0);\n"
-                                 "  case 1: Foo(1);\n"
-                                 "  case 2: Foo(2);\n"
-                                 "  default: break;"
-                                 "  }\n"
-                                 "  switch(a) {\n"
-                                 "  case 0: Foo(0);\n"
-                                 "  case 1: Foo(1);\n"
-                                 "  case 2: Foo(2);\n"
-                                 "  }\n"
-                                 "  switch(a) {\n"
-                                 "  start:\n"
-                                 "  Foo(-1);\n"
-                                 "  if(a) break;\n"
-                                 "  case 0: Foo(0);break;\n"
-                                 "  case 1: Foo(1);break;\n"
-                                 "  end:\n"
-                                 "  case 2: Foo(2);break;\n"
-                                 "  }\n"
-                                 "}\n"
-                                 "class CCls {\n"
-                                 "	I64i a,*b,c[20][30];"
-                                 "  union {I32i o1;U16i o2;};"
-                                 "  U8i fin;"
-                                 "};\n"
-                                 "class CUn {\n"
-                                 "	U8i u8[8];\n"
-                                 "	I8i i8[8];\n"
-                                 "	U16i u16[4];\n"
-                                 "	I16i i16[4];\n"
-                                 "	U16i u32[2];\n"
-                                 "	I16i i32[2];\n"
-                                 "};\n");
-  CCmpCtrl *ccmp = CmpCtrlNew(lex);
-  CodeCtrlPush(ccmp);
-  Lex(ccmp->lex);
-  PrsStmt(ccmp); // Function
-  PrsStmt(ccmp); // Scope with loads of stuff
-  PrsStmt(ccmp); // class
-  PrsStmt(ccmp); // union
-  CHashClass *cls = HashFind("CCls", Fs->hash_table, HTT_CLASS, 1);
-  CMemberLst *mlst;
-  assert(cls);
-  assert(cls->member_cnt == 6);
-  mlst = cls->members_lst;
-  assert(mlst->off == 0);
-  assert(mlst->member_class == HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
-  mlst = mlst->next;
-  assert(mlst->off == 8);
-  assert(mlst->member_class - 1 ==
-         HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
-  mlst = mlst->next;
-  assert(mlst->off == 16);
-  assert(mlst->member_class == HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
-  assert(mlst->dim.total_cnt == 20 * 30);
-  assert(mlst->dim.next->total_cnt == 30);
-  mlst = mlst->next;
-  assert(mlst->off == 16 + 20 * 30 * 8);
-  mlst = mlst->next;
-  assert(mlst->off == 16 + 20 * 30 * 8);
-  mlst = mlst->next;
-  assert(mlst->off == 16 + 20 * 30 * 8 + 4);
-  assert(cls->sz == 16 + 20 * 30 * 8 + 4 + 1);
-}
-#endif
 //
 
 
 
 
 
-CCmpCtrl *__HC_CmpCtrlNew() {
+CCmpCtrl *__HC_CmpCtrlNew(void) {
   return CmpCtrlNew(NULL);
 }
 CCodeCtrl *__HC_CodeCtrlPush(CCmpCtrl *ccmp) {
@@ -4756,14 +4728,15 @@ CAsmRelocArray *asm_reloc_take(char *bytes) {
 
 
 CCodeMisc *AddRelocMisc(CCmpCtrl *cctrl, char *name) {
-  CCodeMisc *reloc, *head = cctrl->code_ctrl->code_misc;
-  for (reloc = head->base.next; reloc != head; reloc = reloc->base.next) {
+  CQue *head = cctrl->code_ctrl->code_misc;
+  for (CCodeMisc *reloc = (CCodeMisc *)head->next; &reloc->base != head;
+       reloc = (CCodeMisc *)reloc->base.next) {
     if (reloc->type == CMT_RELOC_U64) {
       if (!strcmp(reloc->str, name))
         return reloc;
     }
   }
-  reloc = CodeMiscNew(cctrl, CMT_RELOC_U64);
+  CCodeMisc *reloc = CodeMiscNew(cctrl, CMT_RELOC_U64);
   reloc->str = A_STRDUP(name, cctrl->hc);
   return reloc;
 }
@@ -4789,12 +4762,7 @@ int64_t __HC_CodeMiscIsUsed(CCodeMisc *cm) {
 
 
 void __HC_NoteBadNode(void *p, int64_t ty) {
-#if AIWN_ARCH_E2K
-  // lcc does not support __builtin_return_address at a nonzero depth.
   void *caller = Misc_Caller(0);
-#else
-  void *caller = __builtin_return_address(1);
-#endif
   fprintf(stderr, "BADNODE:%p type=%lld from %p\n", p, (long long)ty, caller);
 }
 void __HC_CmpCtrl_SetAOT(CCmpCtrl *cc) {
@@ -4834,7 +4802,9 @@ void __HC_CodeMiscInterateThroughRefs(CCodeMisc *cm,
   CCodeMiscRef *refs = cm->refs;
   int old = SetWriteNP(1);
   while (refs) {
-    FFI_CALL_TOS_2(fptr, aiwn_publish_code_ptr(refs->add_to), user_data);
+    FFI_CALL_TOS_2(fptr,
+                   (int64_t)(uintptr_t)aiwn_publish_code_ptr(refs->add_to),
+                   (int64_t)(uintptr_t)user_data);
     refs = refs->next;
   }
   SetWriteNP(old);

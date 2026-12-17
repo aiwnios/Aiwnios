@@ -1,10 +1,12 @@
+#ifndef _DEFAULT_SOURCE
+#  define _DEFAULT_SOURCE
+#endif
 #include "aiwn_io_uring.h"
 #include "aiwn_mem.h"
 #include "aiwn_sock.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#define _BSD_SOURCE
 #ifndef _WIN64
 #  include <arpa/inet.h>
 #  include <netdb.h>
@@ -44,8 +46,8 @@ static int64_t AiwnStreamIO(int fd, char *data, int64_t len, bool sending) {
 }
 #  endif
 
-static void InitSock() {
-  // These are not my freind -- but installing the handler once is enough.
+static void InitSock(void) {
+  // Ignore SIGPIPE once so closed peer sockets return EPIPE instead of killing the process.
   static int done;
   if (!done) {
     signal(SIGPIPE, SIG_IGN);
@@ -63,7 +65,7 @@ static void InitSock() {
 static int64_t was_init = 0;
 WSADATA ws_data;
 
-static void InitWS2() {
+static void InitWS2(void) {
   WSAStartup(MAKEWORD(2, 2), &ws_data);
   was_init = 1;
 }

@@ -2,10 +2,14 @@
 #include "generated.h"
 #include <stdbool.h>
 
-// Enabled by default on Elbrus. Other Linux hosts can opt in to exercise
-// the same backend without changing the guest architecture.
+// Enabled by default on all native Linux targets (runtime falls back to
+// standard POSIX syscalls if the host kernel disables io_uring).
 #ifndef AIWN_USE_IO_URING
-#  define AIWN_USE_IO_URING AIWN_ARCH_E2K
+#  if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#    define AIWN_USE_IO_URING 1
+#  else
+#    define AIWN_USE_IO_URING 0
+#  endif
 #endif
 
 #ifndef AIWN_USE_RING_SOCKETS

@@ -34,10 +34,6 @@
 #  endif
 #  include <unistd.h>
 #endif
-//
-// Dec 8, I volenterreed today
-// Jun 29,Im staying up all night
-//
 
 // Bounds checker (native 64-bit targets, enabled via `-a`):
 // Reserves a single contiguous relocatable virtual arena [aiwn_bc_base, +span)
@@ -67,10 +63,9 @@ static int64_t bc_arena_lock = 0;
 static int64_t bc_error_count = 0;
 static int bc_abort_on_error = 0;
 
-static int64_t NextPower2(uint64_t v) {
-  return 1ull << ((sizeof(v) << 3) - __builtin_clzll(v) - !(v & (v - 1)));
-}
-static void **new_nul = &new_nul;
+/* Self-referential sentinel terminating per-arena free lists so fast-path
+ * pop checks can test `node == (CMemUnused *)&new_nul` without a NULL check. */
+static void *new_nul = &new_nul;
 
 static inline int bc_in_arena(const void *ptr) {
   return aiwn_bc_base != 0 &&
@@ -116,7 +111,7 @@ static void bc_mark_freed(void *ptr, int64_t total_usable) {
   memset(aiwn_bc_shadow + s_off, BC_POISON_FREED, granules);
 }
 
-void InitBoundsChecker() {
+void InitBoundsChecker(void) {
 #if defined(__EMSCRIPTEN__)
   fprintf(stderr, "AIWN: -a bounds checker is not supported on WebAssembly; ignoring.\n");
   return;
@@ -205,7 +200,7 @@ static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
 
 static void bc_arena_free(CMemBlk *blk, CHeapCtrl *hc) {
   size_t bytes = (size_t)blk->pags * MEM_PAG_SIZE;
-  QueRem(blk);
+  QueRem(&blk->base);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
   /* Poison the released block as freed (never unmapped so shadow stays valid). */
   bc_mark_freed(blk, (int64_t)bytes);
@@ -283,6 +278,16 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
         break;
       fp = next_fp;
     }
+#elif AIWN_ARCH_E2K || defined(__e2k__) || defined(__e2k)
+    // E2K guest frames live on the software stack rather than the Linux chain
+    // stack; walk up to 8 return PCs via Misc_Caller(0..7).
+    for (int d = 0; d < 8; d++) {
+      void *pc = Misc_Caller(d);
+      if (!pc)
+        break;
+      char *fn = WhichFun((char *)pc);
+      fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
+    }
 #endif
   }
   if (bc_abort_on_error)
@@ -349,7 +354,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 
   return;
 #  endif
-  QueRem(blk);
+  QueRem(&blk->base);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
 #  if AIWN_CAP_SLAB
   if (blk->slab) {
@@ -723,8 +728,6 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if (ret == MAP_FAILED)
     return NULL;
 #    endif
-  int64_t threshold = MEM_HEAP_HASH_SIZE >> 4, cnt, something_happened;
-  CMemUnused *unm, *tmp, *tmp2, *got;
   QueIns(&ret->base, hc->mem_blks.last);
   ret->pags = pags;
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
@@ -996,9 +999,11 @@ big:
   ret = (CMemUnused *)((char *)ret + sizeof(CMemBlk));
   ret->sz = cnt;
 almost_done:
-  mem_que_ins((CQue *)&ret->next, (CQue *)&arena->used_next);
+  mem_que_ins((CQue *)(void *)ret, (CQue *)&arena->used_next);
   ret->which_bucket = arena_idx;
-  hc->used_u8s += cnt;
+  /* Multiple arenas within the same heap share this counter without a common
+   * arena lock, so update it atomically to prevent lost byte accounting. */
+  __atomic_fetch_add(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
   ret->hc = hc;
   ret++;
   if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
@@ -1084,7 +1089,8 @@ void __AIWNIOS_Free(void *ptr) {
     throw(*(int64_t *)"BadFree");
   }
   cnt = un->sz;
-  hc->used_u8s -= cnt;
+  /* Concurrent frees on different arenas share this heap-wide byte counter. */
+  __atomic_fetch_sub(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
   which_bucket = un->which_bucket;
 #if AIWN_OS_BSD_WX
   if (hc->is_code_heap) {
@@ -1105,7 +1111,7 @@ void __AIWNIOS_Free(void *ptr) {
   if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
     bc_mark_freed(ptr, cnt - (int64_t)sizeof(CMemUnused));
   un->hc = NULL;
-  mem_que_rem((CQue *)&un->next);
+  mem_que_rem((CQue *)(void *)un);
   if (__builtin_expect(cnt > 0 && cnt <= MEM_HEAP_HASH_SIZE, 1)) {
     which_bucket2 = mem_size_class[(uint64_t)(cnt - 1) >> 6].bucket;
     CHeapCtrlArena *arena = &hc->arenas[which_bucket];
@@ -1171,9 +1177,9 @@ CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t is_code_heap) {
   int64_t a, b;
   for (a = 0; a != 16; a++) {
     for (b = 0; b < 5; b++)
-      ct->arenas[a].heap_hash[b] = &new_nul;
-    ct->arenas[a].malloc_free_lst = &new_nul;
-    QueInit(&ct->arenas[a].used_next);
+      ct->arenas[a].heap_hash[b] = (CMemUnused *)&new_nul;
+    ct->arenas[a].malloc_free_lst = (CMemUnused *)&new_nul;
+    QueInit((CQue *)&ct->arenas[a].used_next);
   }
 #if AIWN_OS_OPENBSD
   ct->buddies = calloc(1, sizeof(CBuddyPair));
@@ -1187,8 +1193,8 @@ void HeapCtrlDel(CHeapCtrl *ct) {
   int old = SetWriteNP(0);
   while (Bt(&ct->locked_flags, 1))
     PAUSE;
-  for (m = ct->mem_blks.next; m != &ct->mem_blks; m = next) {
-    next = m->base.next;
+  for (m = (CMemBlk *)ct->mem_blks.next; &m->base != &ct->mem_blks; m = next) {
+    next = (CMemBlk *)m->base.next;
 #if !defined(__EMSCRIPTEN__)
     if (bc_in_arena(m)) {
       /* Never munmap/VirtualFree individual blocks carved from bc_arena:
@@ -1259,7 +1265,7 @@ char *__AIWNIOS_StrDup(char *str, void *t) {
 // Returns INVALID_PTR if bounds checking is disabled.
 void *BoundsCheck(void *ptr, int64_t *after) {
   if (!bc_enable)
-    return INVALID_PTR;
+    return (void *)(uintptr_t)INVALID_PTR;
   if (after)
     *after = 0;
   if (!bc_in_arena(ptr))

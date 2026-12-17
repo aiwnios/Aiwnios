@@ -39,6 +39,6 @@ void InteruptCore(int64_t core);
 
 void CmpCtrlCacheArgTrees(CCmpCtrl *cctrl);
 
-extern void Misc_ForceYield();
+extern void Misc_ForceYield(void);
 
-int64_t DoNothing();
+int64_t DoNothing(void);

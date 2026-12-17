@@ -51,23 +51,17 @@ static char *StPCpy(char *a, const char *b) {
 #  define lseek(a...) _lseeki64(a)
 
 static void MakePathSane(char *ptr) {
-  char *ptr2 = ptr;
-enter:
+  char *dst = ptr;
   while (*ptr) {
     if (*ptr == '/' && ptr[1] == '/') {
-      *ptr2++ = *ptr++;
+      *dst++ = *ptr++;
       while (*ptr == '/')
         ptr++;
-      goto enter;
+      continue;
     }
-    if (ptr != ptr2)
-      *ptr2++ = *ptr;
-    else
-      ptr2++;
-    if (*ptr)
-      ptr++;
+    *dst++ = *ptr++;
   }
-  *ptr2 = 0;
+  *dst = '\0';
 }
 #endif
 
@@ -75,14 +69,49 @@ static char mount_points['z' - 'a' + 1][0x200];
 _Thread_local char thrd_pwd[0x200];
 _Thread_local char thrd_drv;
 
+/* Bounded stpcpy-style cursor helpers: advance within [p, end), always
+ * NUL-terminate when p < end, and return end on overflow so callers can check
+ * `p == end` after chaining without printf format-parsing overhead. */
+static char *buf_append(char *p, char *end, const char *s) {
+  if (!s || p >= end)
+    return p;
+  size_t len = strlen(s);
+  size_t avail = (size_t)(end - p);
+  if (len >= avail) {
+    if (avail > 1)
+      memcpy(p, s, avail - 1);
+    end[-1] = '\0';
+    return end;
+  }
+  memcpy(p, s, len + 1);
+  return p + len;
+}
+
+static char *buf_append_ch(char *p, char *end, char ch) {
+  if (p >= end)
+    return p;
+  if (p + 1 >= end) {
+    end[-1] = '\0';
+    return end;
+  }
+  *p++ = ch;
+  *p = '\0';
+  return p;
+}
+
 static char *__VFsFileNameAbs(char *name) {
   int di = toupper((unsigned char)thrd_drv) - 'A';
   if (di < 0 || di > 'z' - 'a')
     di = 0;
   char ret[0x200];
-  int n = snprintf(ret, sizeof ret, "%s%s%s%s", mount_points[di], thrd_pwd,
-                   name ? "/" : "", name ? name : "");
-  if (n < 0 || n >= (int)sizeof ret)
+  char *end = ret + sizeof ret;
+  char *p = buf_append(ret, end, mount_points[di]);
+  p = buf_append(p, end, thrd_pwd);
+  if (name) {
+    p = buf_append_ch(p, end, '/');
+    p = buf_append(p, end, name);
+  }
+  if (p == end)
     return NULL; // path does not fit; never overflow the fixed buffer
   return strdup(ret);
 }
@@ -153,7 +182,7 @@ char *FileRead(char *fn, int64_t *sz) {
 #endif
 }
 
-void VFsThrdInit() {
+void VFsThrdInit(void) {
   strcpy(thrd_pwd, "/");
   thrd_drv = 'T';
 }
@@ -186,7 +215,7 @@ static void DelDir(char *p) {
     return;
   struct dirent *d2;
   char od[0x200];
-  while (d2 = readdir(d)) {
+  while ((d2 = readdir(d)) != NULL) {
     if (!strcmp(".", d2->d_name) || !strcmp("..", d2->d_name))
       continue;
     char *dst = StPCpy(od, p);
@@ -273,7 +302,7 @@ int64_t VFsUnixTime(char *name) {
 int64_t VFsFSize(char *name) {
   char *fn = __VFsFileNameAbs(name), *delim;
   int64_t s64;
-  int32_t h32;
+  DWORD h32;
   if (!fn)
     return 0;
   if (!__FExists(fn)) {
@@ -634,8 +663,11 @@ int VFsMountDrive(char let, char *path) {
   int idx = toupper((unsigned char)let) - 'A';
   if (idx < 0 || idx > 'z' - 'a')
     return 0;
-  int n = snprintf(mount_points[idx], sizeof mount_points[idx], "%s/", path);
-  return n >= 0 && n < (int)sizeof mount_points[idx];
+  char *dst = mount_points[idx];
+  char *end = dst + sizeof mount_points[idx];
+  char *p = buf_append(dst, end, path);
+  p = buf_append_ch(p, end, '/');
+  return p != end;
 }
 
 int64_t VFsFBlkRead(void *d, int64_t sz, int f) {
@@ -674,7 +706,7 @@ int64_t VFsTrunc(char *fn, int64_t sz) {
 void VFsSetPwd(char *pwd) {
   if (!pwd)
     pwd = "/";
-  snprintf(thrd_pwd, sizeof thrd_pwd, "%s", pwd);
+  buf_append(thrd_pwd, thrd_pwd + sizeof thrd_pwd, pwd);
 }
 
 int64_t VFsDirMk(char *f) {
@@ -697,8 +729,8 @@ static void CopyDir(char *dst, char *src) {
 #endif
   if (!__FExists(dst))
     mkdir(dst, 0700);
-  char buf[1024], sbuf[1024], *s, buffer[0x10000];
-  int64_t root, sz, sroot, r;
+  char buf[1024], sbuf[1024], buffer[0x10000];
+  int64_t root, sroot, r;
   strcpy(buf, dst);
   buf[root = strlen(buf)] = delim;
   buf[++root] = 0;
@@ -711,7 +743,7 @@ static void CopyDir(char *dst, char *src) {
   if (!d)
     return;
   struct dirent *ent;
-  while (ent = readdir(d)) {
+  while ((ent = readdir(d)) != NULL) {
     if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
       continue;
     buf[root] = 0;
@@ -764,22 +796,22 @@ static int __FIsNewer(char const *fn, char const *fn2) {
 #endif
 }
 
-int64_t IsCmdLineMode();
+int64_t IsCmdLineMode(void);
 
 #if defined(__EMSCRIPTEN__) || defined(AIWN_VFS_STANDALONE_TEST)
 #  define DUMB_MESSAGE(FMT, ...)                                               \
     do {                                                                       \
-      int64_t l = snprintf(NULL, 0, FMT, __VA_ARGS__);                         \
+      int64_t l = snprintf(NULL, 0, FMT, __VA_ARGS__) + 1;                     \
       char buffer3[l];                                                         \
-      snprintf(buffer3, l, FMT, __VA_ARGS__);                                  \
+      snprintf(buffer3, (size_t)l, FMT, __VA_ARGS__);                          \
       fprintf(AIWNIOS_OSTREAM, "%s", buffer3);                                 \
-    } while (0);
+    } while (0)
 #else
 #  define DUMB_MESSAGE(FMT, ...)                                               \
     do {                                                                       \
-      int64_t l = snprintf(NULL, 0, FMT, __VA_ARGS__);                         \
+      int64_t l = snprintf(NULL, 0, FMT, __VA_ARGS__) + 1;                     \
       char buffer3[l];                                                         \
-      snprintf(buffer3, l, FMT, __VA_ARGS__);                                  \
+      snprintf(buffer3, (size_t)l, FMT, __VA_ARGS__);                          \
       if (!IsCmdLineMode()) {                                                  \
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, "Aiwnios",        \
                                  buffer3, NULL);                               \
@@ -789,7 +821,7 @@ int64_t IsCmdLineMode();
     } while (0)
 #endif
 int CreateTemplateBootDrv(char *to, const char *template) {
-  char buffer[1024], drvl[16], buffer2[1024];
+  char buffer[1024], buffer2[1024];
   if (!__FExists(template)) {
     DUMB_MESSAGE(
         "Template directory %s doesn't exist. You probably didnt install "
@@ -836,7 +868,7 @@ int CreateTemplateBootDrv(char *to, const char *template) {
 #else
     const char fdelim = '/';
 #endif
-    while (next = strchr(old, fdelim)) {
+    while ((next = strchr(old, fdelim)) != NULL) {
       delim = *next;
       *next = 0;
       mkdir(buffer, 0700);
@@ -868,7 +900,6 @@ const char *ResolveBootDir(char *use, int make_new_dir,
   new :;
   // CreateTemplateBootDrv will return existing boot dir if missing
   if (!CreateTemplateBootDrv(use, template_dir)) {
-  fail:
     fprintf(AIWNIOS_OSTREAM, "I don't know where the HCRT2.BIN is!!!\n");
     fprintf(AIWNIOS_OSTREAM, "Use \"aiwnios -b\" in the root of the source "
                              "directory to build a boot binary.\n");

@@ -295,7 +295,8 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
         new->op = IC_MUL;
         new->length = CIR_ADDR_SCALE;
         new->raw = RT_I64i;
-        CIR_SetClass(new, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
+        CIR_SetClass(new, (CHashClass *)HashFind("I64i", Fs->hash_table,
+                                                 HTT_CLASS, 1));
         CirInsAfter(cctrl->code_ctrl, new, rpn);
         lit = CirNew(cctrl->code_ctrl);
         lit->op = IC_I64;
@@ -590,7 +591,6 @@ loop:
         goto next1;
       break;
     case IC_GOTO:
-    skip:
       rpn = ICFwd(cctrl->code_ctrl, rpn);
       break;
     case IC_LABEL:
@@ -1099,13 +1099,15 @@ typedef struct {
   int64_t score;
   CMemberLst *m;
 } COptMemberVar;
-static int OptMemberVarSort(const COptMemberVar *a, const COptMemberVar *b) {
-  /* qsort's callback returns int.  Besides avoiding overflow, the exact type
-     matters for WASM's checked call_indirect signatures. */
+static int OptMemberVarSort(const void *pa, const void *pb) {
+  const COptMemberVar *a = pa, *b = pb;
+  /* qsort's callback takes const void * and returns int; the exact prototype
+     matters for strict C11 and checked indirect calls on WebAssembly. */
   return (a->score > b->score) - (a->score < b->score);
 }
 
-static int OptMemberVarSortSz(const COptMemberVar *a, const COptMemberVar *b) {
+static int OptMemberVarSortSz(const void *pa, const void *pb) {
+  const COptMemberVar *a = pa, *b = pb;
   int64_t asz = a->m->member_class->sz * a->m->dim.total_cnt;
   int64_t bsz = b->m->member_class->sz * b->m->dim.total_cnt;
   return (asz > bsz) - (asz < bsz);
@@ -1219,11 +1221,8 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     }
     qsort(mv, cnt = cctrl->cur_fun->base.member_cnt, sizeof(COptMemberVar),
           OptMemberVarSort);
-    // Virtual register ids are abstract names only: Cranelift's SSA allocator
-    // decides where each value lives (register or stack spill).  The old code
-    // assigned hardware register numbers and then immediately forced REG_NONE,
-    // so no IREG/FREG node ever reached the backend.  Keep the frontend's job
-    // to naming variables; leave all allocation to Cranelift.
+    // Virtual register ids are abstract names only; the backend's SSA
+    // allocator decides where each value lives (register or stack spill).
     ireg = 0;
     freg = 0;
     for (i = cnt - 1; i >= 0; i--) {
@@ -1267,7 +1266,7 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     if (rpn->op == IC_LOCAL) {
       if (rpn->local_mem->flags & MLF_STATIC) {
         rpn->op = IC_STATIC;
-        rpn->integer = rpn->local_mem->static_bytes;
+        rpn->integer = (int64_t)(uintptr_t)rpn->local_mem->static_bytes;
       } else if (rpn->local_mem->reg != REG_NONE) {
         i = rpn->local_mem->reg;
         if (rpn->local_mem->member_class->raw_type == RT_F64) {

@@ -9,8 +9,7 @@
 #include "c/aiwn_hash.h"
 #include "c/aiwn_mem.h"
 #include "c/aiwn_multic.h"
-#if !defined(__EMSCRIPTEN__)
-#else
+#if defined(__EMSCRIPTEN__)
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #  include <emscripten/threading.h>
@@ -182,21 +181,35 @@ void *GetHolyGs(void) {
 static _Thread_local void *ThreadFs;
 static _Thread_local void *ThreadGs;
 
-void *GetHolyGsPtr() {
-  char *gs = &ThreadGs, *tls;
+void *GetHolyGsPtr(void) {
+  char *gs = (char *)&ThreadGs, *tls;
   asm volatile("mv\t%0,tp" : "=r"(tls));
-  return gs - tls;
+  return (void *)(uintptr_t)(gs - tls);
+}
+void *GetHolyFsPtr(void) {
+  char *fs = (char *)&ThreadFs, *tls;
+  asm volatile("mv\t%0,tp" : "=r"(tls));
+  return (void *)(uintptr_t)(fs - tls);
+}
+#elif defined(__s390x__)
+static _Thread_local void *ThreadFs;
+static _Thread_local void *ThreadGs;
+
+void *GetHolyGsPtr() {
+  char *gs = (char *)&ThreadGs;
+  char *tls = (char *)__builtin_thread_pointer();
+  return (void *)(gs - tls);
 }
 void *GetHolyFsPtr() {
-  char *fs = &ThreadFs, *tls;
-  asm volatile("mv\t%0,tp" : "=r"(tls));
-  return fs - tls;
+  char *fs = (char *)&ThreadFs;
+  char *tls = (char *)__builtin_thread_pointer();
+  return (void *)(fs - tls);
 }
 #elif defined(__x86_64__) || defined(__aarch64__)
-void *GetHolyGsPtr() {
+void *GetHolyGsPtr(void) {
   return (void *)GS_OFF;
 }
-void *GetHolyFsPtr() {
+void *GetHolyFsPtr(void) {
   return (void *)FS_OFF;
 }
 #elif defined(__EMSCRIPTEN__)
@@ -217,10 +230,10 @@ void SetHolyFs(void *new) {
 void SetHolyGs(void *new) {
   ThreadGs = new;
 }
-void *GetHolyFs() {
+void *GetHolyFs(void) {
   return ThreadFs;
 }
-void *GetHolyGs() {
+void *GetHolyGs(void) {
   return ThreadGs;
 }
 #endif
@@ -237,6 +250,11 @@ void __bootstrap_tls(void) {
 #  elif defined(__aarch64__)
 void __bootstrap_tls(void) {
   asm("mov\tx28,%0" : : "r"(__fsgs));
+}
+#  elif defined(__s390x__)
+void __bootstrap_tls(void) {
+  /* s390x ELF reserves access registers a0:a1 for the TLS thread pointer,
+   * initialized by libc/pthread before thread entry. */
 }
 #  elif defined(__x86_64__) && !defined(_WIN64)
 static int __setgs(void *gs);
@@ -367,6 +385,13 @@ typedef struct {
 #  endif
 
 #  ifndef _WIN64
+#    include <errno.h>
+#    ifdef __APPLE__
+#      include <pthread/qos.h>
+#    elif !defined(__EMSCRIPTEN__)
+#      include <sched.h>
+#      include <sys/resource.h>
+#    endif
 #    include <pthread.h>
 #    include <sys/mman.h>
 #    include <sys/syscall.h>
@@ -413,6 +438,8 @@ static void ExitCoreRt(int sig);
 #    include <time.h>
 typedef struct {
   HANDLE thread, tid;
+  HANDLE wake_event, sleep_timer;
+  bool sleep_timer_is_t2;
   CONTEXT ctx;
   int64_t sleep, no_sleep;
   void *profiler_int;
@@ -449,10 +476,46 @@ CHashTable *glbl_table;
 #  if AIWN_ARCH_E2K
 #    include "platform/multic_e2k.inc"
 #  else
+/* Best-effort thread priority boost for guest worker cores. Unprivileged
+ * POSIX callers ignore EPERM/EACCES silently without affecting errno. */
+static void aiwn_raise_thread_priority(int urgent) {
+#    ifdef _WIN32
+  if (!SetThreadPriority(GetCurrentThread(),
+                         urgent ? THREAD_PRIORITY_HIGHEST
+                                : THREAD_PRIORITY_ABOVE_NORMAL)) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+  }
+#    elif defined(__APPLE__)
+  pthread_set_qos_class_self_np(
+      urgent ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
+#    elif !defined(__EMSCRIPTEN__)
+  int saved_errno = errno;
+  if (setpriority(PRIO_PROCESS, 0, urgent ? -5 : -2) != 0) {
+    /* Unprivileged processes cannot lower nice below 0; ignore silently. */
+  }
+  int policy = 0;
+  struct sched_param sp = {0};
+  if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0) {
+    int pmin = sched_get_priority_min(policy);
+    int pmax = sched_get_priority_max(policy);
+    if (pmax > pmin) {
+      sp.sched_priority = urgent ? pmax : (pmin + pmax) / 2;
+      if (pthread_setschedparam(pthread_self(), policy, &sp) != 0) {
+        /* Ignore permission limits silently. */
+      }
+    }
+  }
+  errno = saved_errno;
+#    else
+  (void)urgent;
+#    endif
+}
+
 static void *threadrt(void *_pair) {
   CorePair *pair = _pair;
   core_num = pair->num;
   __bootstrap_tls();
+  aiwn_raise_thread_priority(1);
 #  ifndef _WIN64
 #    ifndef __OpenBSD__
   pthread_setname_np(pthread_self(), pair->name);
@@ -478,7 +541,7 @@ static void *threadrt(void *_pair) {
       {SIGUSR1, {.sa_sigaction = InteruptRt, .sa_flags = SA_SIGINFO}},
       {SIGUSR2, {.sa_handler = ExitCoreRt}},
       {SIGPROF, {.sa_sigaction = ProfRt, .sa_flags = SA_ONSTACK | SA_SIGINFO}},
-      {-1},
+      {.sig = -1},
   };
   for (struct Sig *sg = sigs; sg->sig != -1; sg++)
     sigaction(sg->sig, &sg->sa, 0);
@@ -490,8 +553,7 @@ static void *threadrt(void *_pair) {
   TaskInit(Fs, NULL, 0);
   HashTableChain(Fs->hash_table, pair->parent_table);
   SetHolyGs(pair->gs);
-  void (*fp)();
-  fp = pair->fp;
+  void *fp = pair->fp;
   free(pair);
   FFI_CALL_TOS_0(fp);
   __builtin_trap();

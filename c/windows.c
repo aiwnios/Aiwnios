@@ -28,7 +28,6 @@
 #endif
 #include <stdio.h>
 #include <string.h>
-static SDL_Palette *sdl_p;
 static SDL_Surface *screen;
 static SDL_Surface *window_icon;
 static SDL_Window *window;
@@ -37,7 +36,7 @@ static SDL_Renderer *renderer;
 static SDL_Texture *screen_texture; // persistent; recreated only on init
 static SDL_Thread *sdl_main_thread;
 int64_t user_ev_num;
-static SDL_mutex *screen_mutex, *screen_mutex2;
+static SDL_mutex *screen_mutex;
 static int64_t screen_ready = 0, screen_update_in_progress = 0;
 // Set before tearing SDL down.  The worker core can still be inside
 // UpdateScreen()/SDL_PushEvent() when the main thread stops draining SDL
@@ -46,7 +45,13 @@ static int64_t screen_ready = 0, screen_update_in_progress = 0;
 static _Atomic int video_shutting_down;
 #define USER_CODE_DRAW_WIN_NEW 1
 #define USER_CODE_UPDATE       2
-void DeinitVideo() {
+
+static void SdlDie(const char *msg) {
+  SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS", msg, NULL);
+  exit(EXIT_FAILURE);
+}
+
+void DeinitVideo(void) {
   atomic_store_explicit(&video_shutting_down, 1, memory_order_relaxed);
   // Do NOT take screen_mutex here: the worker may be blocked in
   // SDL_PushEvent() with it held (the event queue is no longer drained after
@@ -69,18 +74,27 @@ void DeinitVideo() {
   }
   screen_ready = 0;
 }
-static void _DrawWindowNew() {
+static void _DrawWindowNew(void) {
 #ifndef __EMSCRIPTEN__
   int64_t row;
   uint8_t logo[0x10000];
   lzw_decompress(aiwnios_logo.compressed_pixel_data,        //
                  sizeof aiwnios_logo.compressed_pixel_data, //
                  logo, sizeof logo);
+  // SDL_PIXELFORMAT_RGBA32 resolves to host-endian R,G,B,A byte order in memory
+  // (ABGR8888 on little-endian, RGBA8888 on big-endian) so byte-packed RGBA
+  // logo and palette texels upload identically on s390x and x86_64.
   SDL_Surface *window_icon_proto = SDL_CreateRGBSurfaceWithFormat(
       0, aiwnios_logo.width, aiwnios_logo.height,
-      aiwnios_logo.bytes_per_pixel * 8, SDL_PIXELFORMAT_ABGR8888);
+      aiwnios_logo.bytes_per_pixel * 8,
+#if AIWN_BIG_ENDIAN
+      SDL_PIXELFORMAT_RGBA32
+#else
+      SDL_PIXELFORMAT_ABGR8888
+#endif
+  );
   if (!window_icon_proto)
-    goto err_wincon;
+    SdlDie("Failed to make window icon.");
   SDL_LockSurface(window_icon_proto);
   for (row = 0; row != window_icon_proto->h; row++) {
     memcpy((char *)window_icon_proto->pixels + row * window_icon_proto->pitch,
@@ -89,16 +103,11 @@ static void _DrawWindowNew() {
   SDL_UnlockSurface(window_icon_proto);
   window_icon =
       SDL_ConvertSurfaceFormat(window_icon_proto, SDL_PIXELFORMAT_RGB888, 0);
-  if (!window_icon) {
-  err_wincon:
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
-                             "Failed to make window icon.", NULL);
-    exit(EXIT_FAILURE);
-  }
+  if (!window_icon)
+    SdlDie("Failed to make window icon.");
   SDL_FreeSurface(window_icon_proto);
 #endif
   screen_mutex = SDL_CreateMutex();
-  screen_mutex2 = SDL_CreateMutex();
   SDL_LockMutex(screen_mutex);
 
   SDL_SetHintWithPriority(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0",
@@ -107,39 +116,29 @@ static void _DrawWindowNew() {
                           SDL_HINT_OVERRIDE);
   SDL_SetHintWithPriority(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED, "1",
                           SDL_HINT_OVERRIDE);
-  SDL_RendererInfo info;
   window = SDL_CreateWindow("AIWNIOS", SDL_WINDOWPOS_UNDEFINED,
                             SDL_WINDOWPOS_UNDEFINED, 640, 480,
                             SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
-  if (!window) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
-                             "Failed to create window.", NULL);
-    exit(EXIT_FAILURE);
-  }
+  if (!window)
+    SdlDie("Failed to create window.");
 #ifndef __EMSCRIPTEN__
   SDL_SetWindowIcon(window, window_icon);
 #endif
   SDL_SetWindowKeyboardGrab(window,
                             sdl_window_grab_enable ? SDL_TRUE : SDL_FALSE);
   screen = SDL_CreateRGBSurface(0, 640, 480, 8, 0, 0, 0, 0);
-  if (!screen) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
-                             "Failed to create surface.", NULL);
-    exit(EXIT_FAILURE);
-  }
+  if (!screen)
+    SdlDie("Failed to create surface.");
   SDL_SetWindowMinimumSize(window, 640, 480);
   SDL_ShowCursor(SDL_DISABLE);
   renderer = SDL_CreateRenderer(window, -1, 0);
-  if (!renderer) {
-    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
-                             "Failed to create renderer.", NULL);
-    exit(EXIT_FAILURE);
-  }
+  if (!renderer)
+    SdlDie("Failed to create renderer.");
   SDL_UnlockMutex(screen_mutex);
   LBts(&screen_ready, 0);
 }
 
-static void UpdateViewPort() {
+static void UpdateViewPort(void) {
   int w, h, margin_x = 0, margin_y = 0, w2, h2;
   SDL_GetWindowSize(window, &w, &h);
   float ratio = 640. / 480;
@@ -158,7 +157,7 @@ static void UpdateViewPort() {
   view_port.h = h2;
 }
 
-void DrawWindowNew() {
+void DrawWindowNew(void) {
 #ifdef __EMSCRIPTEN__
   _DrawWindowNew();
 #else
@@ -188,7 +187,7 @@ void UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   memset(&event, 0, sizeof event);
   event.user.code = USER_CODE_UPDATE;
   event.user.data1 = px;
-  event.user.data2 = w_internal;
+  event.user.data2 = (void *)(intptr_t)w_internal;
   event.type = user_ev_num;
   SDL_LockMutex(screen_mutex);
   SDL_PushEvent(&event);
@@ -225,7 +224,12 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   // texture's ABGR pixels.
   if (!screen_texture) {
     screen_texture =
-        SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888,
+        SDL_CreateTexture(renderer,
+#if AIWN_BIG_ENDIAN
+                          SDL_PIXELFORMAT_RGBA32,
+#else
+                          SDL_PIXELFORMAT_ABGR8888,
+#endif
                           SDL_TEXTUREACCESS_STREAMING, screen->w, screen->h);
     if (!screen_texture) {
       SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS",
@@ -236,15 +240,21 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   void *texels;
   int pitch;
   if (!SDL_LockTexture(screen_texture, NULL, &texels, &pitch)) {
-    // Convert the 8-bit indexed surface into ABGR texels.  Pack the 256
+    // Convert the 8-bit indexed surface into texels.  Pack the 256
     // palette entries once (256 ops) instead of re-loading the SDL_Color
     // struct and redoing the shifts for every one of the 307200 pixels.
     const SDL_Color *colors = screen->format->palette->colors;
     uint32_t packed[256];
     for (int c = 0; c != 256; c++)
+#if AIWN_BIG_ENDIAN
+      packed[c] = ((uint32_t)colors[c].r << 24) |
+                  ((uint32_t)colors[c].g << 16) | ((uint32_t)colors[c].b << 8) |
+                  (uint32_t)colors[c].a;
+#else
       packed[c] = ((uint32_t)colors[c].a << 24) |
                   ((uint32_t)colors[c].b << 16) | ((uint32_t)colors[c].g << 8) |
                   (uint32_t)colors[c].r;
+#endif
     const uint8_t *src = screen->pixels;
 #if defined(__EMSCRIPTEN__)
     if (!aiwn_wasm_expand_palette(src, screen->pitch, texels, pitch,
@@ -270,6 +280,13 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
 void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
   if (!screen || i < 0 || i > 15)
     return;
+#if AIWN_BIG_ENDIAN
+  uint16_t ub = (uint16_t)(bgr48 & 0xffffu);
+  uint16_t ug = (uint16_t)((bgr48 >> 16) & 0xffffu);
+  uint16_t ur = (uint16_t)((bgr48 >> 32) & 0xffffu);
+  uint8_t b = ub / (double)0xffff * 0xff, g = ug / (double)0xffff * 0xff,
+          r = ur / (double)0xffff * 0xff;
+#else
   union {
     uint64_t i;
     struct {
@@ -278,6 +295,7 @@ void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
   } u = {.i = bgr48};
   uint8_t b = u.b / (double)0xffff * 0xff, g = u.g / (double)0xffff * 0xff,
           r = u.r / (double)0xffff * 0xff;
+#endif
   SDL_Color c = {r, g, b, 0};
   SDL_LockSurface(screen);
   // I will repeat the color to simulate ignoring the upper 4 bits
@@ -641,7 +659,6 @@ static int32_t __ScanKey(int64_t *ch, int64_t *sc, SDL_Event *_e) {
   return -1;
 }
 static void (*kb_cb)(int64_t, int64_t);
-static void *kb_cb_data;
 static int SDLCALL KBCallback(void *d, SDL_Event *e) {
   int64_t c, s;
   if (kb_cb && (-1 != __ScanKey(&c, &s, e))) {
@@ -757,7 +774,7 @@ void InputLoop(void *ul) {
       case SDL_USEREVENT:
         switch (e.user.code) {
         case USER_CODE_UPDATE:
-          _UpdateScreen(e.user.data1, 640, 480, e.user.data2);
+          _UpdateScreen(e.user.data1, 640, 480, (int64_t)(intptr_t)e.user.data2);
           break;
         case USER_CODE_DRAW_WIN_NEW:
           _DrawWindowNew();
@@ -781,7 +798,7 @@ void EMInputLoopRun(void *ul) {
     case SDL_USEREVENT:
       switch (e.user.code) {
       case USER_CODE_UPDATE:
-        _UpdateScreen(e.user.data1, 640, 480, e.user.data2);
+        _UpdateScreen(e.user.data1, 640, 480, (int64_t)(intptr_t)e.user.data2);
         break;
       case USER_CODE_DRAW_WIN_NEW:
         _DrawWindowNew();
@@ -791,7 +808,7 @@ void EMInputLoopRun(void *ul) {
   }
 }
 #endif
-void WaitForSDLQuit() {
+void WaitForSDLQuit(void) {
   SDL_WaitThread(sdl_main_thread, NULL);
 }
 // Your own your own(used for FPS games)

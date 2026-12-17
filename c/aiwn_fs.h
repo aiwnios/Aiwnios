@@ -15,7 +15,7 @@ int64_t VFsFileReadSized(char *name, int64_t *len, int64_t hint);
 #endif
 
 char *FileRead(char *fn, int64_t *sz);
-void VFsThrdInit();
+void VFsThrdInit(void);
 void VFsSetDrv(char d);
 int64_t VFsDel(char *p);
 int64_t VFsUnixTime(char *name);

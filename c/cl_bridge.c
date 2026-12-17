@@ -1,4 +1,4 @@
-// C <-> Rust bridge for the Cranelift backend. See cl_bridge.h.
+// C <-> AIR backend bridge implementation. See cl_bridge.h.
 #include "cl_bridge.h"
 #include "aiwn_code_ptr.h"
 #include "aiwn_hash.h"
@@ -12,10 +12,10 @@
 #include <string.h>
 
 #define CL_IS_SET(p) ((p) && (void *)(p) != INVALID_PTR)
-extern int64_t DoNothing();
+extern int64_t DoNothing(void);
 
-// The C and Rust PODs must stay byte-identical: CL_AsmRelocAt copies between
-// them field-by-field, but the backend relies on the sizes being equal.
+// CAsmReloc and AsmRelocOut must stay byte-identical: CL_AsmRelocAt copies
+// between them field-by-field, and the backend relies on the sizes matching.
 _Static_assert(sizeof(CAsmReloc) == sizeof(AsmRelocOut),
                "CAsmReloc size changed");
 _Static_assert(__builtin_offsetof(CAsmReloc, addend) ==

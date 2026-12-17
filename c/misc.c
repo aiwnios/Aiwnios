@@ -98,6 +98,6 @@ int64_t AiwnNoImportCached(void) {
   return cached;
 }
 
-int64_t DoNothing() {
+int64_t DoNothing(void) {
   return 0;
 }

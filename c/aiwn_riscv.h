@@ -42,7 +42,7 @@ int64_t RISCV_SLLI(int64_t d, int64_t s, int64_t imm);
 int64_t RISCV_SD(int64_t s1, int64_t s2, int64_t imm);
 int64_t RISCV_LD(int64_t d, int64_t s, int64_t imm);
 int64_t RISCV_LWU(int64_t d, int64_t s, int64_t imm);
-int64_t RISCV_ECALL();
+int64_t RISCV_ECALL(void);
 int64_t RISCV_AND(int64_t d, int64_t a, int64_t b);
 int64_t RISCV_OR(int64_t d, int64_t a, int64_t b);
 int64_t RISCV_SRA(int64_t d, int64_t a, int64_t b);

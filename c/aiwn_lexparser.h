@@ -16,7 +16,7 @@ const char *AiwnDumpIRFnCached(void);
 int64_t AiwnNoImportCached(void);
 int64_t CL_BackendOwnsOptimizations(int64_t is_aot);
 int64_t AiwnCirLegacyOpt(void);
-#define ERR         (-1ull)
+#define ERR         (-1ll)
 #define INVALID_PTR ((void *)ERR)
 typedef struct CHeapCtrl CHeapCtrl;
 #include "aiwn_asm.h"
@@ -632,7 +632,7 @@ static inline CHashFun **CIR_FunAddr(CIRNode *n) {
 extern char *Compile(struct CCmpCtrl *cctrl, int64_t *sz, char **dbg_info,
                      struct CHeapCtrl *);
 void ICFree(CCodeCtrl *cc, CIRNode *ic);
-CHashClass *PrsClassNew();
+CHashClass *PrsClassNew(void);
 char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
                char *write_to);
 int64_t PrsFunArgs(CCmpCtrl *ccmp, CHashFun *fun);
@@ -668,12 +668,11 @@ int64_t PrsKw(CCmpCtrl *ccmp, int64_t kwt);
 CCodeMisc *CodeMiscNew(CCmpCtrl *ccmp, int64_t type);
 CHashClass *PrsType(CCmpCtrl *ccmp, CHashClass *base, char **name,
                     CHashFun **fun, CArrayDim *dim);
-void PrsTests();
 
 void TaskInit(struct CTask *task, void *addr, int64_t stk_sz);
 struct CHeapCtrl *HeapCtrlInit(struct CHeapCtrl *ct, struct CTask *task,
                                int64_t is_code_heap);
-void TaskExit();
+void TaskExit(void);
 
 extern _Thread_local struct CTask *HolyFs;
 extern _Thread_local struct CTask *Fs;
@@ -681,7 +680,6 @@ extern _Thread_local struct CTask *Fs;
 char *OptPassFinal(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                    struct CHeapCtrl *heap);
 
-void LexTests();
 void LexerDump(CLexer *lex);
 CLexer *LexerNew(char *filename, char *text);
 void LexerDel(CLexer *lex);
@@ -786,11 +784,9 @@ CCodeCtrl *CodeCtrlPop(CCmpCtrl *ccmp);
 void CodeCtrlDel(CCodeCtrl *ctrl);
 
 // ---- Inline-asm relocations carried on an IC_RAW_BYTES node ----------------
-// The HolyC assembler (Src/AsmX64.HC) serializes its CAsmPatch/CToFill lists
-// into this flat POD array; it is stored on the IR node's `misc4` field and
-// consumed by the Cranelift backend after the blob has been placed in the
-// code heap.  Keep the layout byte-for-byte identical to the HolyC-side
-// writer and to AsmRelocOut in cranelift_backend/src/lib.rs.
+// Serialized as a flat POD array on the IR node's `misc4` field and patched
+// once the raw code blob is placed in the code heap.  Layout is shared with
+// the HolyC assembler writer, so field sizes and offsets are ABI-fixed.
 #define AIWN_ASM_RELOC_NAME_MAX 64
 typedef struct CAsmReloc {
   uint32_t off;  // byte offset of the patch site inside the blob
@@ -818,13 +814,13 @@ CCodeMisc *__HC_CodeMiscJmpTableNew(CCmpCtrl *ccmp, CCodeMisc *labels,
                                     void **table_address, int64_t hi);
 CCodeMisc *__HC_CodeMiscStrNew(CCmpCtrl *ccmp, char *str, int64_t sz);
 CCodeMisc *__HC_CodeMiscLabelNew(CCmpCtrl *ccmp, void **);
-CCmpCtrl *__HC_CmpCtrlNew();
+CCmpCtrl *__HC_CmpCtrlNew(void);
 CCodeCtrl *__HC_CodeCtrlPush(CCmpCtrl *ccmp);
 CCodeCtrl *__HC_CodeCtrlPop(CCmpCtrl *ccmp);
 char *__HC_Compile(CCmpCtrl *ccmp, int64_t *sz, char **dbg_info,
                    struct CHeapCtrl *heap);
-int64_t IsCmdLineMode();
-int64_t IsCmdLineMode2();
+int64_t IsCmdLineMode(void);
+int64_t IsCmdLineMode2(void);
 CCodeMisc *AddRelocMisc(CCmpCtrl *cctrl, char *name);
 void __HC_ICSetLine(CIRNode *r, int64_t ln);
 char *Load(char *fbuf, int64_t size);

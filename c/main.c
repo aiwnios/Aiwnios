@@ -45,9 +45,6 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #    define _IMMINTRIN_H_INCLUDED
 #  endif
 #  include <SDL2/SDL.h>
-/*#  include <SDL2/SDL_clipboard.h>
-#  include <SDL2/SDL_events.h>
-#  include <SDL2/SDL_messagebox.h>*/
 #else
 #  include <SDL2/SDL.h>
 #  include <emscripten.h>
@@ -96,7 +93,6 @@ extern int64_t user_ev_num;
 #endif
 // clang-format on
 #ifdef _WIN64
-#  include <windows.h>
 #  include <processthreadsapi.h>
 #endif
 typedef union {
@@ -109,9 +105,9 @@ static _Thread_local int embedded_compiler;
 struct arg_lit *arg_help, *arg_overwrite, *arg_new_boot_dir, *arg_asan_enable,
     *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
                                *arg_grab, *arg_fast_fail, *arg_s,
-                               *arg_verify_code;
+                               *arg_verify_code, *arg_bootstrap_bin;
 struct arg_str *arg_boot_opt_level, *arg_jit_opt_level;
-struct arg_file *arg_t_dir, *arg_bootstrap_bin, *arg_boot_files, *arg_pidfile;
+struct arg_file *arg_t_dir, *arg_boot_files, *arg_pidfile;
 static struct arg_end *_arg_end;
 
 #ifdef AIWNIOS_TESTS
@@ -123,19 +119,12 @@ static void PrintI(char *str, int64_t i) {
 static void PrintF(char *str, double f) {
   printf("%s:%lf\n", str, f);
 }
-static void PrintPtr(char *str, void *f) {
-  printf("%s:%p\n", str, f);
-}
 static void STK_PrintI(int64_t *stk) {
   PrintI((char *)stk[0], stk[1]);
 }
-
 static int64_t STK_PrintF(int64_t *stk) {
   PrintF(((char **)stk)[0], ((double *)stk)[1]);
   return 0;
-}
-static void STK_PrintPtr(int64_t *stk) {
-  PrintPtr((char *)(stk[0]), (void *)stk[1]);
 }
 
 static int64_t STK_DolDocDumpIR(int64_t *stk) {
@@ -186,238 +175,6 @@ static void PrsAddSymbolNaked(char *name, void *ptr, int64_t arity) {
 #endif
 }
 
-static void FuzzTest1() {
-  int64_t i, i2, o;
-  char tf[BUFSIZ];
-  strcpy(tf, "FUZZ1.HC");
-  char buf[BUFSIZ + 64];
-  FILE *f = fopen(tf, "w");
-  if (!f)
-    return;
-  fprintf(f, "extern U0 PrintI(U8i *,I64i);\n");
-  // Do complicated expr to dirty some temp registers
-  fprintf(
-      f,
-      "I64i Fa() {I64i a,b,c;a=50,b=2,c=1; return c+(10*b)+(a*(1+!!c))+b;}\n");
-  fprintf(f, "I64i Fb() {return Fa-123+6;}\n");
-  fprintf(f, "U0 Fuzz() {\n");
-  fprintf(f, "    I64i ra,rb,na,nb,*pna,*pnb;\n");
-  fprintf(f, "    pna=&na,pnb=&nb;\n");
-  fprintf(f, "    ra=na=123;\n");
-  fprintf(f, "    rb=nb=6;\n");
-  char *operandsA[] = {
-      "ra", "na", "*pna(I32i*)", "Fa", "123",
-  };
-  char *operandsB[] = {
-      "rb", "nb", "*pnb(I32i*)", "Fb", "6",
-  };
-  char *bopers[] = {
-      "+", "-",  "*",  "%", "/", "==", "!=", ">",
-      "<", ">=", "<=", "&", "^", "|",  "<<", ">>",
-  };
-  char *assignOps[] = {
-      "=", "+=", "-=", "*=", "%=", "/=", "<<=", ">>=", "&=", "|=", "^="};
-  char *assignUOps[] = {"++", "--"};
-  for (o = 0; o != sizeof(bopers) / sizeof(char *); o++) {
-    for (i = 0; i != sizeof(operandsA) / sizeof(char *); i++)
-      for (i2 = 0; i2 != sizeof(operandsB) / sizeof(char *); i2++) {
-        fprintf(f, "PrintI(\"%s(123) %s %s(6) ==\", %s %s %s);\n", operandsA[i],
-                bopers[o], operandsB[i2], operandsA[i], bopers[o],
-                operandsB[i2]);
-      }
-  }
-  for (o = 0; o != sizeof(assignOps) / sizeof(char *); o++) {
-    // Last 2 of operandsA/B are immuatable,so dont change them
-    for (i = 0; i != sizeof(operandsA) / sizeof(char *) - 2; i++)
-      for (i2 = 0; i2 != sizeof(operandsB) / sizeof(char *); i2++) {
-        fprintf(f, "%s = 123;\n", operandsA[i]);
-        fprintf(f, "%s %s %s;\nPrintI(\"%s(123) %s %s(6) ==\", %s);\n",
-                operandsA[i], assignOps[o], operandsB[i2], operandsA[i],
-                assignOps[o], operandsB[i2], operandsA[i]);
-      }
-  }
-  for (o = 0; o != sizeof(assignUOps) / sizeof(char *); o++) {
-    // Last 2 of operandsA/B are immuatable,so dont change them
-    for (i = 0; i != sizeof(operandsA) / sizeof(char *) - 2; i++) {
-      fprintf(f, "%s = 123;\n", operandsA[i]);
-      fprintf(f, "PrintI(\"(%s) %s\",(%s) %s);", operandsA[i], assignUOps[o],
-              operandsA[i], assignUOps[o]);
-      fprintf(f, "PrintI(\"%s\",%s);\n", operandsA[i], operandsA[i]);
-      fprintf(f, "%s = 123;\n", operandsA[i]);
-      fprintf(f, "PrintI(\"%s (%s)\",%s (%s));\n", assignUOps[o], operandsA[i],
-              assignUOps[o], operandsA[i]);
-      fprintf(f, "PrintI(\"%s\",%s);\n", operandsA[i], operandsA[i]);
-    }
-  }
-  fprintf(f, "}\n");
-  fclose(f);
-  sprintf(buf, "#include \"%s\";\n", tf);
-  CLexer *lex = LexerNew("None", buf);
-  CCmpCtrl *ccmp = CmpCtrlNew(lex);
-  CodeCtrlPush(ccmp);
-  Lex(lex);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsAddSymbol("PrintI", STK_PrintI, 2);
-  ccmp->cur_fun = HashFind("Fuzz", Fs->hash_table, HTT_FUN, 1);
-  int64_t (*poop5)() = ccmp->cur_fun->fun_ptr;
-  SetWriteNP(0);
-  FFI_CALL_TOS_0(poop5);
-  SetWriteNP(1);
-}
-static void FuzzTest2() {
-  int64_t i, i2, o;
-  char tf[BUFSIZ];
-  strcpy(tf, "FUZZ2.HC");
-  char buf[BUFSIZ + 64];
-  FILE *f = fopen(tf, "w");
-  if (!f)
-    return;
-  fprintf(f, "extern U0 PrintF(U8i *,F64);\n");
-  // Do complicated expr to dirty some temp registers
-  fprintf(f, "F64 Fa() {F64 a=50,b=2,c=1; return c+(10*b)+(a*(1+!!c))+b;}\n");
-  fprintf(f, "F64 Fb() {return Fa-123. +6.;}\n");
-  char *operandsA[] = {
-      "ra", "na", "*pna", "Fa", "123.",
-  };
-  char *operandsB[] = {
-      "rb", "nb", "*pnb", "Fb", "6.",
-  };
-  char *bopers[] = {"+", "-", "*", "%", "/", "==", "!=", ">", "<", ">=", "<="};
-  char *assignOps[] = {"=", "+=", "-=", "*=", "%=", "/="};
-  char *assignUOps[] = {"++", "--"};
-  fprintf(f, "U0 Fuzz() {\n");
-  fprintf(f, "    F64 ra,rb,na,nb,*pna,*pnb;\n");
-  fprintf(f, "    pna=&na,pnb=&nb;\n");
-  fprintf(f, "    ra=na=123.;\n");
-  fprintf(f, "    rb=nb=6.;\n");
-  for (o = 0; o != sizeof(bopers) / sizeof(*bopers); o++)
-    for (i = 0; i != sizeof(operandsA) / sizeof(*operandsA); i++)
-      for (i2 = 0; i2 != sizeof(operandsA) / sizeof(*operandsA); i2++) {
-        fprintf(f, "PrintF(\"%s %s %s ==\", %s %s %s);\n", operandsA[i],
-                bopers[o], operandsB[i2], operandsA[i], bopers[o],
-                operandsB[i2]);
-      }
-  for (o = 0; o != sizeof(assignOps) / sizeof(*assignOps); o++)
-    for (i = 0; i != sizeof(operandsA) / sizeof(*operandsA) - 2; i++)
-      for (i2 = 0; i2 != sizeof(operandsB) / sizeof(*operandsB); i2++) {
-        fprintf(f, "%s=123.;\n", operandsA[i]);
-        fprintf(f, "PrintF(\"%s %s %s ==\", %s %s %s);\n", operandsA[i],
-                assignOps[o], operandsB[i2], operandsA[i], assignOps[o],
-                operandsB[i2]);
-      }
-  for (o = 0; o != sizeof(assignUOps) / sizeof(char *); o++) {
-    // Last 2 of operandsA/B are immuatable,so dont change them
-    for (i = 0; i != sizeof(operandsA) / sizeof(char *) - 2; i++) {
-      fprintf(f, "%s=123;\n", operandsA[i]);
-      fprintf(f, "PrintF(\"(%s)%s\",(%s)%s);", operandsA[i], assignUOps[o],
-              operandsA[i], assignUOps[o]);
-      fprintf(f, "PrintF(\"%s\",%s);\n", operandsA[i], operandsA[i]);
-      fprintf(f, "%s=123;\n", operandsA[i]);
-      fprintf(f, "PrintF(\"%s(%s)\",%s(%s));\n", assignUOps[o], operandsA[i],
-              assignUOps[o], operandsA[i]);
-      fprintf(f, "PrintF(\"%s\",%s);\n", operandsA[i], operandsA[i]);
-    }
-  }
-  fprintf(f, "}\n");
-  fclose(f);
-  sprintf(buf, "#include \"%s\";\n", tf);
-  CLexer *lex = LexerNew("None", buf);
-  CCmpCtrl *ccmp = CmpCtrlNew(lex);
-  CodeCtrlPush(ccmp);
-  Lex(lex);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsAddSymbol("PrintF", &STK_PrintF, 2);
-  ccmp->cur_fun = HashFind("Fuzz", Fs->hash_table, HTT_FUN, 1);
-  int64_t (*poopf)() = ccmp->cur_fun->fun_ptr;
-  FFI_CALL_TOS_0(poopf);
-}
-static void FuzzTest3() {
-  int64_t i, i2, o;
-  char tf[BUFSIZ];
-  strcpy(tf, "FUZZ3.HC");
-  char buf[BUFSIZ + 64];
-  FILE *f = fopen(tf, "w");
-  if (!f)
-    return;
-  fprintf(f, "extern U0 PrintPtr(U8i *,I64i);\n");
-  // Do complicated expr to dirty some temp registers
-  fprintf(f, "I64i Fa() {I64i a=50,b=2,c=1; return "
-             "(c+(10*b)+(a*(1+!!c))+b-23)/100*0x100;}\n");
-  fprintf(f, "I64i Fb() {return Fa-0x100 +2;}\n");
-  char *operandsA[] = {
-      "ra", "na", "*pna", "Fa(I32i*)", "0x100(I32i*)",
-  };
-  char *operandsB[] = {
-      "rb", "nb", "*pnb", "Fb", "2",
-  };
-  char *bopers[] = {"+", "-"};
-  char *assignOps[] = {"=", "+=", "-="};
-  char *assignUOps[] = {"++", "--"};
-  fprintf(f, "U0 Fuzz() {\n");
-  fprintf(f, "    I32i *ra,*na,**pna;\n");
-  fprintf(f, "    I64i rb,nb,*pnb;\n");
-  fprintf(f, "    pna=&na,pnb=&nb;\n");
-  fprintf(f, "    ra=na=0x100;\n");
-  fprintf(f, "    rb=nb=2;\n");
-  for (o = 0; o != sizeof(bopers) / sizeof(*bopers); o++)
-    for (i = 0; i != sizeof(operandsA) / sizeof(*operandsA); i++)
-      for (i2 = 0; i2 != sizeof(operandsA) / sizeof(*operandsA); i2++) {
-        fprintf(f, "PrintPtr(\"%s %s %s ==\", %s %s %s);\n", operandsA[i],
-                bopers[o], operandsB[i2], operandsA[i], bopers[o],
-                operandsB[i2]);
-      }
-
-  // Test subtraction between ptr and ptr
-  for (i = 0; i != sizeof(operandsA) / sizeof(char *) - 2; i++) {
-    fprintf(f, "PrintPtr(\"%s-0x10(I32i*)\",%s-0x10(I32i*));\n", operandsA[i],
-            operandsA[i]);
-  }
-  for (o = 0; o != sizeof(assignOps) / sizeof(*assignOps); o++)
-    for (i = 0; i != sizeof(operandsA) / sizeof(*operandsA) - 2; i++)
-      for (i2 = 0; i2 != sizeof(operandsB) / sizeof(*operandsB); i2++) {
-        fprintf(f, "%s=0x100;\n", operandsA[i]);
-        fprintf(f, "PrintPtr(\"%s %s %s ==\", %s %s %s);\n", operandsA[i],
-                assignOps[o], operandsB[i2], operandsA[i], assignOps[o],
-                operandsB[i2]);
-      }
-  for (o = 0; o != sizeof(assignUOps) / sizeof(char *); o++) {
-    // Last 2 of operandsA/B are immuatable,so dont change them
-    for (i = 0; i != sizeof(operandsA) / sizeof(char *) - 2; i++) {
-      fprintf(f, "%s=0x100;\n", operandsA[i]);
-      fprintf(f, "PrintPtr(\"(%s)%s\",(%s)%s);", operandsA[i], assignUOps[o],
-              operandsA[i], assignUOps[o]);
-      fprintf(f, "PrintPtr(\"%s\",%s);\n", operandsA[i], operandsA[i]);
-      fprintf(f, "%s=0x100;\n", operandsA[i]);
-      fprintf(f, "PrintPtr(\"%s(%s)\",%s(%s));\n", assignUOps[o], operandsA[i],
-              assignUOps[o], operandsA[i]);
-      fprintf(f, "PrintPtr(\"%s\",%s);\n", operandsA[i], operandsA[i]);
-    }
-  }
-  fprintf(f, "}\n");
-  fclose(f);
-  sprintf(buf, "#include \"%s\";\n", tf);
-  CLexer *lex = LexerNew("None", buf);
-  CCmpCtrl *ccmp = CmpCtrlNew(lex);
-  CodeCtrlPush(ccmp);
-  Lex(lex);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsStmt(ccmp);
-  PrsAddSymbol("PrintPtr", &STK_PrintPtr, 2);
-  ccmp->cur_fun = HashFind("Fuzz", Fs->hash_table, HTT_FUN, 1);
-  int64_t (*poop_ptr)() = ccmp->cur_fun->fun_ptr;
-  FFI_CALL_TOS_0(poop_ptr);
-}
 #endif
 
 static double Pow10(double d) {
@@ -449,10 +206,6 @@ static void *MemSetU64(int64_t *dst, int64_t with, int64_t cnt) {
     dst[cnt] = with;
   }
   return dst;
-}
-static void PutS(char *s) {
-  fprintf(stdout, "%s", s);
-  fflush(stdout);
 }
 static int64_t STK_60fps(int64_t *stk) {
   return sixty_fps->count != 0;
@@ -577,11 +330,12 @@ static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
     return;
   }
 #    ifdef __linux__
-  if (port != __iofd_cur_port) {
+  if ((int64_t)port != __iofd_cur_port) {
     if (lseek(__iofd, port, SEEK_SET) != -1)
-      __iofd_cur_port = port;
+      __iofd_cur_port = (int)port;
   }
-  write(__iofd, &wut, sz);
+  ssize_t ignored = write(__iofd, &wut, sz);
+  (void)ignored;
 #    elif defined(__FreeBSD__)
   ioctl(__iofd, IODEV_PIO,
         &(struct iodev_pio_req){
@@ -603,11 +357,12 @@ static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
   }
 #    ifdef __linux__
   uint64_t res = 0;
-  if (port != __iofd_cur_port) {
+  if ((int64_t)port != __iofd_cur_port) {
     if (lseek(__iofd, port, SEEK_SET) != -1)
-      __iofd_cur_port = port;
+      __iofd_cur_port = (int)port;
   }
-  read(__iofd, &res, sz);
+  ssize_t ignored = read(__iofd, &res, sz);
+  (void)ignored;
   return res;
 #    elif defined(__FreeBSD__)
   // IODEV_PIO_READ
@@ -670,14 +425,14 @@ static uint64_t STK_InU32(uint64_t *stk) {
 #    define RepIn(n)                                                           \
       static void STK_RepInU##n(uint64_t *stk) {                               \
         uint64_t port = stk[2], cnt = stk[1];                                  \
-        uint##n##_t *buf = stk[0];                                             \
+        uint##n##_t *buf = (uint##n##_t *)(uintptr_t)stk[0];                   \
         for (uint64_t i = 0; i < cnt; i++)                                     \
           buf[i] = __aiwn_in(port, n / 8) & ((1ull << n) - 1);                 \
       }
 #    define RepOut(n)                                                          \
       static void STK_RepOutU##n(uint64_t *stk) {                              \
         uint64_t port = stk[2], cnt = stk[1];                                  \
-        uint##n##_t *buf = stk[0];                                             \
+        uint##n##_t *buf = (uint##n##_t *)(uintptr_t)stk[0];                   \
         for (uint64_t i = 0; i < cnt; i++)                                     \
           __aiwn_out(buf[i] & ((1ull << n) - 1), port, n / 8);                 \
       }
@@ -697,7 +452,9 @@ RepOut(32);
 #ifdef _WIN32
 #  define Initrand(h) h = 0
 #  define Getrand(h, b, i)                                                     \
-    BCRYPT_SUCCESS(BCryptGenRandom(h, b, i, BCRYPT_USE_SYSTEM_PREFERRED_RNG))
+    ((void)(h), BCRYPT_SUCCESS(BCryptGenRandom(                                \
+                    NULL, (PUCHAR)(b), (ULONG)(i),                             \
+                    BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
 #else
 #  define Initrand(h)      h = open("/dev/urandom", O_RDONLY)
 #  define Getrand(h, b, i) (i == read(h, b, i))
@@ -756,16 +513,13 @@ static int64_t STK_CSPRNG(int64_t *stk) {
   return Getrand(fd, buf, sz);
 #endif
 }
-static int64_t MemCmp(char *a, char *b, int64_t s) {
-  return memcmp(a, b, s);
-}
-int64_t UnixNow() {
+int64_t UnixNow(void) {
   return (int64_t)time(NULL);
 }
 static double Arg(double x, double y) {
   return atan2(y, x);
 }
-static char *AiwniosGetClipboard() {
+static char *AiwniosGetClipboard(void) {
   char *has, *ret;
 #if defined(__EMSCRIPTEN__)
   int64_t len = AiwnWasmGetClipboard(NULL, 0);
@@ -805,10 +559,6 @@ static void TaskContextSetRIP(int64_t *ctx, void *p) {
 
 static void STK_TaskContextSetRIP(int64_t *stk) {
   TaskContextSetRIP((int64_t *)(stk[0]), (void *)stk[1]);
-}
-
-static void STK_GenerateFFIForFun(int64_t *stk) {
-  TaskContextSetRIP((void *)stk[0], (void *)stk[1]);
 }
 
 static int64_t STK_AIWNIOS_makecontext(int64_t *stk) {
@@ -898,7 +648,7 @@ static int64_t STK___AIWNIOS_CAlloc(int64_t *stk) {
 }
 
 static void STK___HC_ICSetLock(int64_t *stk) {
-  __HC_ICSetLock(stk[0]);
+  __HC_ICSetLock((CIRNode *)(uintptr_t)stk[0]);
 }
 
 static int64_t STK___HC_DirectHandoff(int64_t *stk) {
@@ -926,7 +676,9 @@ static int64_t STK___AIWNIOS_StrDup(int64_t *stk) {
 }
 
 static int64_t STK_MemCpy(int64_t *stk) {
-  return (int64_t)memmove(stk[0], stk[1], (size_t)stk[2]);
+  return (int64_t)(uintptr_t)memmove((void *)(uintptr_t)stk[0],
+                                     (const void *)(uintptr_t)stk[1],
+                                     (size_t)stk[2]);
 }
 
 static int64_t STK_MemSet(int64_t *stk) {
@@ -981,7 +733,7 @@ static int64_t STK_StrMatch(int64_t *stk) {
 
 static int64_t STK_StrIMatch(int64_t *stk) {
 #ifndef _WIN64
-  return strcasestr((char *)stk[1], (char *)stk[0]);
+  return (int64_t)(uintptr_t)strcasestr((char *)stk[1], (char *)stk[0]);
 #else
   // SDL forces UTF8,so roll our own
   char *heystack = (char *)stk[1], *needle = (char *)stk[0];
@@ -990,7 +742,7 @@ static int64_t STK_StrIMatch(int64_t *stk) {
     return 0;
   for (i = 0; i <= len2 - len; i++)
     if (!__builtin_strncasecmp(needle, heystack + i, len))
-      return heystack + i;
+      return (int64_t)(uintptr_t)(heystack + i);
   return 0;
 #endif
 }
@@ -1066,19 +818,15 @@ static int64_t STK_Bsr(int64_t *stk) {
 }
 
 static int64_t STK_DebuggerClientStart(int64_t *s) {
-  DebuggerClientStart(*s, s[1]);
+  DebuggerClientStart((void *)(uintptr_t)s[0], (void **)(uintptr_t)s[1]);
   return 0;
 }
 
 static int64_t STK_DebuggerClientEnd(int64_t *s) {
-  DebuggerClientEnd(s[0], s[1]);
+  DebuggerClientEnd((void *)(uintptr_t)s[0], s[1]);
   return 0;
 }
 
-static void STK_DbgPutS(int64_t *stk) {
-  fprintf(stdout, "%s", (char *)stk[0]);
-  fflush(stdout);
-}
 static void STK_PutS(int64_t *stk) {
   fprintf(stdout, "%s", (char *)stk[0]);
   fflush(stdout);
@@ -1246,13 +994,6 @@ static void STK_ImportSymbolsToHolyC(int64_t *stk) {
 static void STK_ImportSymbolsToHolyCDirect(int64_t *stk) {
   ImportSymbolsToHolyCDirect((void *)stk[0], (void *)stk[1]);
 }
-static int64_t STK_AIWNIOS_getcontext(int64_t *stk) {
-  return AIWNIOS_getcontext((void *)stk[0]);
-}
-
-static void STK_AIWNIOS_setcontext(int64_t *stk) {
-  AIWNIOS_setcontext((void *)stk[0]);
-}
 
 static int64_t STK_IsValidPtr(int64_t *stk) {
 #ifdef __EMSCRIPTEN__
@@ -1343,53 +1084,55 @@ static int64_t STK_CL_BackendOwnsOptimizations(int64_t *stk) {
   return CL_BackendOwnsOptimizations(stk[0]);
 }
 static int64_t STK___HC_CodeCtrlPush(int64_t *stk) {
-  return (int64_t)__HC_CodeCtrlPush((CCodeCtrl *)stk[0]);
+  return (int64_t)(uintptr_t)__HC_CodeCtrlPush((CCmpCtrl *)(uintptr_t)stk[0]);
 }
 static int64_t STK___HC_CodeCtrlPop(int64_t *stk) {
-  return __HC_CodeCtrlPop((CCodeCtrl *)stk[0]);
+  return (int64_t)(uintptr_t)__HC_CodeCtrlPop((CCmpCtrl *)(uintptr_t)stk[0]);
 }
 static int64_t STK___HC_Compile(int64_t *stk) {
-  return (int64_t)__HC_Compile((CCmpCtrl *)stk[0], (int64_t *)stk[1],
-                               (char **)stk[2], (char **)stk[3]);
+  return (int64_t)(uintptr_t)__HC_Compile(
+      (CCmpCtrl *)(uintptr_t)stk[0], (int64_t *)(uintptr_t)stk[1],
+      (char **)(uintptr_t)stk[2], (CHeapCtrl *)(uintptr_t)stk[3]);
 }
 
 static void STK___HC_ICSetLine(int64_t *stk) {
-  __HC_ICSetLine(stk[0], stk[1]);
+  __HC_ICSetLine((CIRNode *)(uintptr_t)stk[0], stk[1]);
 }
-
 
 static int64_t STK_Misc_Caller(int64_t *stk) {
-  return (int64_t)Misc_Caller(stk[0]);
+  return (int64_t)(uintptr_t)Misc_Caller(stk[0]);
 }
 static void STK_VFsSetPwd(int64_t *stk) {
-  VFsSetPwd(stk[0]);
+  VFsSetPwd((char *)(uintptr_t)stk[0]);
 }
 static int64_t STK_VFsFileExists(int64_t *stk) {
-  return VFsFileExists(stk[0]);
+  return VFsFileExists((char *)(uintptr_t)stk[0]);
 }
 static int64_t STK_VFsIsDir(int64_t *stk) {
-  return VFsIsDir(stk[0]);
+  return VFsIsDir((char *)(uintptr_t)stk[0]);
 }
 static int64_t STK_VFsFileRead(int64_t *stk) {
-  return (int64_t)VFsFileRead(stk[0], stk[1]);
+  return (int64_t)(uintptr_t)VFsFileRead((char *)(uintptr_t)stk[0],
+                                         (int64_t *)(uintptr_t)stk[1]);
 }
 static int64_t STK_VFsFileWrite(int64_t *stk) {
-  return VFsFileWrite(stk[0], stk[1], stk[2]);
+  return VFsFileWrite((char *)(uintptr_t)stk[0], (char *)(uintptr_t)stk[1],
+                      stk[2]);
 }
 static int64_t STK_VFsDel(int64_t *stk) {
-  return VFsDel(stk[0]);
+  return VFsDel((char *)(uintptr_t)stk[0]);
 }
 static int64_t STK_VFsDirMk(int64_t *stk) {
-  return VFsDirMk(stk[0]);
+  return VFsDirMk((char *)(uintptr_t)stk[0]);
 }
 static int64_t STK_VFsBlkRead(int64_t *stk) {
-  return VFsFBlkRead(stk[0], stk[1] * stk[2], stk[3]);
+  return VFsFBlkRead((void *)(uintptr_t)stk[0], stk[1] * stk[2], stk[3]);
 }
 static int64_t STK_VFsBlkWrite(int64_t *stk) {
-  return VFsFBlkWrite(stk[0], stk[1] * stk[2], stk[3]);
+  return VFsFBlkWrite((void *)(uintptr_t)stk[0], stk[1] * stk[2], stk[3]);
 }
 static int64_t STK_VFsFOpen(int64_t *stk) {
-  return VFsFOpen(stk[0], stk[1]);
+  return VFsFOpen((char *)(uintptr_t)stk[0], stk[1]);
 }
 static void STK_VFsFClose(int64_t *stk) {
   VFsFClose(stk[0]);
@@ -1401,19 +1144,19 @@ static void STK_VFsSetDrv(int64_t *stk) {
   VFsSetDrv(stk[0]);
 }
 static int64_t STK_VFsUnixTime(int64_t *stk) {
-  return VFsUnixTime(stk[0]);
+  return VFsUnixTime((char *)(uintptr_t)stk[0]);
 }
 static int64_t STK_VFsTrunc(int64_t *stk) {
-  return VFsTrunc(stk[0], stk[1]);
+  return VFsTrunc((char *)(uintptr_t)stk[0], stk[1]);
 }
 static void STK_UpdateScreen(int64_t *stk) {
-  UpdateScreen(stk[0], stk[1], stk[2], stk[3]);
+  UpdateScreen((char *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
 #ifdef __EMSCRIPTEN__
   AiwnWasmAwake();
 #endif
 }
 static int64_t STK_VFsFSize(int64_t *stk) {
-  return VFsFSize(stk[0]);
+  return VFsFSize((char *)(uintptr_t)stk[0]);
 }
 #if AIWN_ARCH_E2K || AIWN_USE_IO_URING
 static int64_t STK_VFsFileInfo(int64_t *stk) {
@@ -1438,22 +1181,27 @@ static void STK_DrawWindowNew(int64_t *stk) {
 #endif
 }
 static void STK_SetKBCallback(int64_t *stk) {
-  SetKBCallback(stk[0]);
+  SetKBCallback((void *)(uintptr_t)stk[0]);
 }
 static void STK_SndFreq(int64_t *stk) {
   SndFreq(stk[0]);
 }
 static void STK_SetMSCallback(int64_t *stk) {
-  SetMSCallback(stk[0]);
+  SetMSCallback((void *)(uintptr_t)stk[0]);
 }
 static void STK_InteruptCore(int64_t *stk) {
   InteruptCore(stk[0]);
 }
 static void STK___HC_CodeMiscInterateThroughRefs(int64_t *stk) {
-  __HC_CodeMiscInterateThroughRefs(stk[0], stk[1], stk[2]);
+  __HC_CodeMiscInterateThroughRefs(
+      (CCodeMisc *)(uintptr_t)stk[0],
+      (void (*)(void *, void *))(uintptr_t)stk[1],
+      (void *)(uintptr_t)stk[2]);
 }
 static int64_t STK___HC_CodeMiscJmpTableNew(int64_t *stk) {
-  return (int64_t)__HC_CodeMiscJmpTableNew(stk[0], stk[1], stk[2], stk[3]);
+  return (int64_t)(uintptr_t)__HC_CodeMiscJmpTableNew(
+      (CCmpCtrl *)(uintptr_t)stk[0], (CCodeMisc *)(uintptr_t)stk[1],
+      (void **)(uintptr_t)stk[2], stk[3]);
 }
 
 #if AIWN_ARCH_E2K
@@ -1474,7 +1222,8 @@ static void STK_E2kBoundsFail(int64_t *stk) {
 #endif
 
 static int64_t STK_BoundsCheck(int64_t *stk) {
-  return BoundsCheck((void *)stk[0], (int64_t *)stk[1]);
+  return (int64_t)(uintptr_t)BoundsCheck((void *)(uintptr_t)stk[0],
+                                         (int64_t *)(uintptr_t)stk[1]);
 }
 
 // HolyC FFI: CL_SetOptLevel(which, level).  which 0=bootstrap/AOT, 1=runtime
@@ -1487,29 +1236,32 @@ static int64_t STK_CLSetOptLevel(int64_t *stk) {
 static int64_t STK_CLGetOptLevel(int64_t *stk) {
   return CL_GetOptLevel((int)stk[0]);
 }
+static int64_t STK_CLTierGetStats(int64_t *stk) {
+  return CL_TierGetStats(stk[0]);
+}
 
 static int64_t STK_NetPollForHangup(int64_t *stk) {
-  return NetPollForHangup(stk[0], stk[1]);
+  return NetPollForHangup(stk[0], (int64_t *)(uintptr_t)stk[1]);
 }
 
 static int64_t STK_NetIP4ByHost(int64_t *stk) {
-  return NetIP4ByHost(stk[0]);
+  return NetIP4ByHost((char *)(uintptr_t)stk[0]);
 }
 
 static int64_t STK_NetPollForWrite(int64_t *stk) {
-  return NetPollForWrite(stk[0], stk[1]);
+  return NetPollForWrite(stk[0], (int64_t *)(uintptr_t)stk[1]);
 }
 
 static int64_t STK_NetPollForRead(int64_t *stk) {
-  return NetPollForRead(stk[0], stk[1]);
+  return NetPollForRead(stk[0], (int64_t *)(uintptr_t)stk[1]);
 }
 
 static int64_t STK_NetWrite(int64_t *stk) {
-  return NetWrite(stk[0], stk[1], stk[2]);
+  return NetWrite(stk[0], (char *)(uintptr_t)stk[1], stk[2]);
 }
 
 static int64_t STK_NetRead(int64_t *stk) {
-  return NetRead(stk[0], stk[1], stk[2]);
+  return NetRead(stk[0], (char *)(uintptr_t)stk[1], stk[2]);
 }
 
 static void STK_NetClose(int64_t *stk) {
@@ -1517,7 +1269,7 @@ static void STK_NetClose(int64_t *stk) {
 }
 
 static int64_t STK_NetAccept(int64_t *stk) {
-  return NetAccept(stk[0], stk[1]);
+  return NetAccept(stk[0], (struct CNetAddr **)(uintptr_t)stk[1]);
 }
 
 static void STK_NetListen(int64_t *stk) {
@@ -1525,11 +1277,11 @@ static void STK_NetListen(int64_t *stk) {
 }
 
 static void STK_NetBindIn(int64_t *stk) {
-  NetBindIn(stk[0], stk[1]);
+  NetBindIn(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
 }
 
 static int64_t STK_DebuggerClientSetGreg(int64_t *stk) {
-  DebuggerClientSetGreg(stk[0], stk[1], stk[2]);
+  DebuggerClientSetGreg((void *)(uintptr_t)stk[0], stk[1], stk[2]);
   return 0;
 }
 
@@ -1541,7 +1293,8 @@ static int64_t STK_NetUDPSocketNew(int64_t *stk) {
 }
 
 static int64_t STK_NetAddrNew(int64_t *stk) {
-  return NetAddrNew(stk[0], stk[1], stk[2]);
+  return (int64_t)(uintptr_t)NetAddrNew((char *)(uintptr_t)stk[0], stk[1],
+                                        stk[2]);
 }
 
 static int64_t STK_AiwniosTUIEnable(int64_t *dummy __attribute__((unused))) {
@@ -1549,28 +1302,31 @@ static int64_t STK_AiwniosTUIEnable(int64_t *dummy __attribute__((unused))) {
   return 0;
 }
 static int64_t STK_NetUDPAddrNew(int64_t *stk) {
-  return NetUDPAddrNew(stk[0], stk[1], stk[2]);
+  return (int64_t)(uintptr_t)NetUDPAddrNew((char *)(uintptr_t)stk[0], stk[1],
+                                           stk[2]);
 }
 
 static void STK_NetAddrDel(int64_t *stk) {
-  NetAddrDel(stk[0]);
+  NetAddrDel((struct CNetAddr *)(uintptr_t)stk[0]);
 }
 static void STK_NetConnect(int64_t *stk) {
-  NetConnect(stk[0], stk[1]);
+  NetConnect(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
 }
 static void STK_MPSetProfilerInt(int64_t *stk) {
-  MPSetProfilerInt((void *)stk[0], stk[1], stk[2]);
+  MPSetProfilerInt((void *)(uintptr_t)stk[0], stk[1], stk[2]);
 }
 
 static int64_t STK_NetUDPRecvFrom(int64_t *stk) {
-  return NetUDPRecvFrom(stk[0], stk[1], stk[2], stk[3]);
+  return NetUDPRecvFrom(stk[0], (char *)(uintptr_t)stk[1], stk[2],
+                        (struct CInAddr **)(uintptr_t)stk[3]);
 }
 
 static int64_t STK_NetUDPSendTo(int64_t *stk) {
-  return NetUDPSendTo(stk[0], stk[1], stk[2], stk[3]);
+  return NetUDPSendTo(stk[0], (char *)(uintptr_t)stk[1], stk[2],
+                      (struct CInAddr *)(uintptr_t)stk[3]);
 }
 static void STK_NetUDPAddrDel(int64_t *stk) {
-  NetUDPAddrDel(stk[0]);
+  NetUDPAddrDel((struct CInAddr *)(uintptr_t)stk[0]);
 }
 
 static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
@@ -1583,9 +1339,9 @@ static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
   ++cnt;
   ret = A_CALLOC(8 * cnt, NULL);
   for (cnt = 0; ass[cnt]; ++cnt)
-    ret[cnt] = (int64_t)ass[cnt];
+    ret[cnt] = (int64_t)(uintptr_t)ass[cnt];
   A_FREE(ass);
-  return ret;
+  return (int64_t)(uintptr_t)ret;
 }
 
 static int64_t STK_AiwnIsEmbeddedCompiler(int64_t *unused) {
@@ -1593,11 +1349,11 @@ static int64_t STK_AiwnIsEmbeddedCompiler(int64_t *unused) {
   return embedded_compiler;
 }
 
-int64_t IsCmdLineMode() {
+int64_t IsCmdLineMode(void) {
   if (embedded_compiler) return 1;
   return arg_bootstrap_bin->count != 0 || arg_cmd_line->count != 0;
 }
-int64_t IsCmdLineMode2() {
+int64_t IsCmdLineMode2(void) {
   if (arg_cmd_line2 == NULL)
     return 0;
   return arg_cmd_line2->count != 0;
@@ -1619,15 +1375,16 @@ static void _freestr(void *p) {
 }
 
 static int64_t CmdLineGetStr(int64_t *stk) {
-  char __attribute__((cleanup(_freestr))) *s = ic_readline(*stk);
-  return A_STRDUP(s ?: "", 0);
+  char __attribute__((cleanup(_freestr))) *s =
+      ic_readline((const char *)(uintptr_t)*stk);
+  return (int64_t)(uintptr_t)A_STRDUP(s ?: "", 0);
 }
 
 int64_t CmdLineBootFiles(int64_t *dummy __attribute__((unused))) {
 #ifdef __EMSCRIPTEN__
-  return NULL;
+  return 0;
 #endif
-  return arg_boot_files->filename;
+  return (int64_t)(uintptr_t)arg_boot_files->filename;
 }
 int64_t CmdLineBootFileCnt(int64_t *dummy __attribute__((unused))) {
 #if defined(__EMSCRIPTEN__)
@@ -1646,19 +1403,11 @@ static int64_t STK_WriteProtectMemCpy(int64_t *stk) {
   return r;
 }
 static int64_t is_fast_fail = 0;
-int64_t IsFastFail() {
+int64_t IsFastFail(void) {
   return is_fast_fail;
 }
 int64_t STK_IsFastFail(int64_t *dummy __attribute__((unused))) {
   return IsFastFail();
-}
-static int64_t AiwniosPackRamDiskPtr(int64_t *);
-static int64_t AiwniosPackBootCommand(int64_t *);
-static int64_t STK_AiwniosPackRamDiskPtr(int64_t *s) {
-  return AiwniosPackRamDiskPtr(s);
-}
-static int64_t STK_AiwniosPackBootCommand(int64_t *s) {
-  return AiwniosPackBootCommand(s);
 }
 
 static void BootAiwnios(char *bootstrap_text) {
@@ -1670,7 +1419,7 @@ static void BootAiwnios(char *bootstrap_text) {
   // Run a dummy expression to link the functions into the hash table
   CLexer *lex = LexerNew("None", !bootstrap_text ? "1+1;" : bootstrap_text);
   CCmpCtrl *ccmp = CmpCtrlNew(lex);
-  void (*to_run)();
+  void *to_run;
   int old;
   ccmp->flags |= CCF_STRINGS_ON_HEAP; // We free the code data,so dont put code
                                       // data with string data
@@ -1682,9 +1431,7 @@ static void BootAiwnios(char *bootstrap_text) {
 #endif
   Lex(lex);
   while (PrsStmt(ccmp)) {
-    // Declarations and preprocessor statements emit no IR at all.  Compiling
-    // and running a function that just returns 0 for each of them is pure
-    // waste (Cranelift setup dominates the whole bootstrap).
+    // Declarations and preprocessor statements emit no IR; skip compiling empty units.
     if (CIR_First(ccmp->code_ctrl) != CIR_HEAD_NODE(ccmp->code_ctrl)) {
       to_run = Compile(ccmp, NULL, NULL, ccmp->final_hc);
 
@@ -1707,6 +1454,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("BoundsCheck", STK_BoundsCheck, 2);
     PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
     PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
+    PrsAddSymbol("CL_TierGetStats", STK_CLTierGetStats, 1);
 #if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
     PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
     PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);
@@ -1784,8 +1532,6 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__SleepHP", STK___SleepHP, 1);
     PrsAddSymbol("__GetTicksHP", STK___GetTicksHP, 0);
     PrsAddSymbol("__StrNew", STK___AIWNIOS_StrDup, 2);
-    PrsAddSymbol("AiwniosPackRamDisk", STK_AiwniosPackRamDiskPtr, 1);
-    PrsAddSymbol("AiwniosPackBootCommand", STK_AiwniosPackBootCommand, 0);
 #define X(a, b) PrsAddSymbol(#a, STK_##a, b)
 #define AIWN_MEMORY(name, arity, ...) X(name, arity);
 #include "guest_memory.inc"
@@ -1975,35 +1721,13 @@ static void BootAiwnios(char *bootstrap_text) {
   LexerDel(lex);
 }
 static const char *t_drive;
-static const char *exe_name = NULL;
-static char *ramdisk_ptr = NULL;
-static int64_t ramdisk_size = 0;
-static char *boot_command = NULL;
-// See Src/AiwniosPack
-static int64_t AiwniosPackRamDiskPtr(int64_t *stk) {
-  int64_t *sz = stk[0];
-  if (sz)
-    *sz = ramdisk_size;
-  return ramdisk_ptr;
-}
-// See Src/AiwniosPack
-static int64_t AiwniosPackBootCommand(int64_t *stk) {
-  return boot_command;
-}
-
-typedef struct CAiwniosPack {
-  // Non-absolute paths are relative to home directory
-  int64_t ramdisk_size;
-  int64_t hcrt_size;
-  int64_t hcrt_offset;
-  int64_t ramdisk_offset;
-  char boot_command[144];
-  char save_directory[144];
-} CAiwniosPack;
-static char *loaded_hcrt, *loaded_hcrt_ptr = NULL;
+static char *loaded_hcrt;
+#if defined(__EMSCRIPTEN__)
+static char *loaded_hcrt_ptr = NULL;
+#endif
 static void Boot(int64_t *dummy __attribute__((unused))) {
   int64_t len, size, hcrt_size;
-  char *fbuf, *hcrt;
+  char *hcrt;
 #if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   /* The HolyC CTask class is larger than the C mirror and the scheduler
      (c/wasm_state.c) addresses fields up to ~3 KiB; give the boot task room. */
@@ -2013,47 +1737,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #endif
   TaskInit(Fs, NULL, 0);
   char *host_abi;
-  if (exe_name) {
-    uint64_t offset;
-    // See AiwniosPack/Embed.HC
-    if (!(fbuf = FileRead(exe_name, &size))) {
-      goto normal;
-    }
-    if (size < 16) {
-      abort();
-    }
-    if (strncmp(fbuf + size - 16, "AiwnPack", 8)) {
-      A_FREE(fbuf);
-      goto normal;
-    }
-    offset = *(int64_t *)(fbuf + size - 8);
-    if (!(offset > 0 && offset + (int64_t)sizeof(CAiwniosPack) <= size)) {
-      A_FREE(fbuf);
-      goto normal;
-    }
-    CAiwniosPack *cpack = fbuf + offset;
-    // Every sub-offset/size comes from the file: bound it against the buffer.
-    if (cpack->hcrt_offset < 0 || cpack->hcrt_size < 0 ||
-        cpack->hcrt_offset > size ||
-        cpack->hcrt_size > size - cpack->hcrt_offset ||
-        cpack->ramdisk_offset < 0 || cpack->ramdisk_size < 0 ||
-        cpack->ramdisk_offset > size ||
-        cpack->ramdisk_size > size - cpack->ramdisk_offset) {
-      A_FREE(fbuf);
-      goto normal;
-    }
-    hcrt = fbuf + cpack->hcrt_offset;
-    hcrt_size = cpack->hcrt_size;
-    ramdisk_ptr = fbuf + cpack->ramdisk_offset;
-    ramdisk_size = cpack->ramdisk_size;
-    boot_command = cpack->boot_command;
-    printf("PACK_HCRT:%lld,%lld\n", (long long)cpack->hcrt_offset,
-           (long long)cpack->hcrt_size);
-    printf("PACK_RAMDISK:%lld,%lld\n", (long long)cpack->ramdisk_offset,
-           (long long)cpack->ramdisk_size);
-    printf("PACK_BOOTCOMD:%s\n", cpack->boot_command);
-  } else {
-  normal:;
+  {
     char bin[strlen("HCRT2.BIN") + strlen(t_drive) + 1 + 1];
     strcpy(bin, t_drive);
     strcat(bin, "/HCRT2.BIN");
@@ -2061,10 +1745,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     hcrt_size = size;
   }
   if (!embedded_compiler) InstallDbgSignalsForThread();
-  VFsMountDrive('T', t_drive);
-  /*  FuzzTest1();
-    FuzzTest2();
-    FuzzTest3();*/
+  VFsMountDrive('T', (char *)t_drive);
   if (arg_bootstrap_bin->count) {
     char const *extra = "";
 #if AIWN_OS_BSD_WX
@@ -2134,6 +1815,12 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     len = snprintf(NULL, 0, BOOTSTRAP_FMT, "RISCV", ";", host_abi, extra);
     char buf[len + 1];
     sprintf(buf, BOOTSTRAP_FMT, "RISCV", ";", host_abi, extra);
+#elif defined(__s390x__)
+    host_abi = "SysV";
+    extra = "#define TARGET_BIG_ENDIAN 1\n";
+    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "S390X", ";", host_abi, extra);
+    char buf[len + 1];
+    sprintf(buf, BOOTSTRAP_FMT, "S390X", ";", host_abi, extra);
 #else
 #  error "Arch not supported"
 #endif
@@ -2158,10 +1845,11 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     }
 #endif
     loaded_hcrt = AiwnLoadHcrt(hcrt, hcrt_size);
+    (void)loaded_hcrt;
   }
 }
 static int64_t quit = 0, quit_code = 0;
-static void AiwniosBye() {
+static void AiwniosBye(void) {
   static int64_t done = 0;
   if (!done) {
     done = 1;
@@ -2200,9 +1888,9 @@ static void ExitAiwnios(int64_t *stk) {
 #endif
     exit(stk[0]);
   } else {
-    SDL_QuitEvent qev;
+    SDL_Event qev = {0};
     qev.type = SDL_QUIT;
-    qev.timestamp = SDL_GetTicks();
+    qev.quit.timestamp = SDL_GetTicks();
     SDL_PushEvent(&qev);
   }
 }
@@ -2217,7 +1905,7 @@ int AiwnCompileJvmInProcess(const char *boot, const char *methods,
   static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
   static pthread_t owner;
   static int started;
-  static struct arg_file not_bootstrap;
+  static struct arg_lit not_bootstrap;
   static _Thread_local unsigned char holy_segment[256];
   if (!boot || !methods || !class_name || !output || boot[0] != '/' || output[0] != '/' ||
       (unsafe_memory != 0 && unsafe_memory != 1))
@@ -2259,26 +1947,6 @@ done:
   return result;
 }
 #endif
-int64_t IsAiwniosPackApp() {
-#if !defined(__EMSCRIPTEN__)
-  char signature[9];
-  signature[8] = 0;
-  if (exe_name) {
-    FILE *f = fopen(exe_name, "rb");
-    if (f) {
-      if (!fseek(f, -16, SEEK_END) || fread(signature, 1, 8, f) == 8)
-        signature[8] = 0;
-      else
-        signature[0] = 0;
-      fclose(f);
-    } else
-      signature[0] = 0;
-    if (!strcmp(signature, "AiwnPack"))
-      return 1;
-  }
-#endif
-  return 0;
-}
 #if defined(__EMSCRIPTEN__)
 extern void EMInputLoopRun(void *);
 extern char *LoadMainsWasm(char *, char *);
@@ -2311,9 +1979,6 @@ int main(int argc, char **argv) {
 #if defined(__EMSCRIPTEN__)
   /* Match the clock worker's naming convention on the UI thread. */
   EM_ASM({ self.name = 'aiwn-main'; });
-#endif
-#if !defined(__EMSCRIPTEN__)
-  exe_name = argv[0];
 #endif
   setlocale(LC_ALL, "C");
   atexit(&AiwniosBye);
@@ -2351,15 +2016,14 @@ int main(int argc, char **argv) {
           "Grab the keyboard(Windows/Logo key will be handled by aiwnios)"),
       arg_verify_code = arg_lit0(
           "V", "verify-code",
-          "Run the Cranelift verifier on every compiled function(off by "
-          "default)."),
+          "Run the AIR verifier on every compiled function (off by default)."),
       arg_boot_opt_level =
           arg_str0(NULL, "boot-opt-level", "<level>",
-                   "Cranelift opt level for the bootstrap compiler: none, "
+                   "AIR opt level for the bootstrap compiler: none, "
                    "speed, speed_and_size (default speed_and_size)."),
       arg_jit_opt_level =
           arg_str0(NULL, "jit-opt-level", "<level>",
-                   "Cranelift opt level for runtime JIT: none, speed, "
+                   "AIR opt level for runtime JIT: none, speed, "
                    "speed_and_size (default speed)."),
       arg_no_debug = arg_lit0(
           "d", "user-debugger",
@@ -2377,7 +2041,7 @@ int main(int argc, char **argv) {
                    "Instantly fail on signals(like segmentation faults)."),
       _arg_end = arg_end(22),
   };
-  int64_t errors, idx;
+  int64_t errors;
   errors = arg_parse(argc, argv, argtable);
   if (errors || arg_help->count) {
     if (errors)
@@ -2447,10 +2111,14 @@ int main(int argc, char **argv) {
       int fd = open(arg_pidfile->filename[0], O_RDWR | O_CREAT, 0666);
       if (-1 == fd)
         goto nowrite;
-      ftruncate(fd, 0);
-      char buf[0x20];
-      int written = snprintf(buf, sizeof buf, "%jd", getpid());
-      write(fd, buf, written);
+      if (ftruncate(fd, 0) == 0) {
+        char buf[0x20];
+        int written = snprintf(buf, sizeof buf, "%jd", (intmax_t)getpid());
+        if (written > 0) {
+          ssize_t ignored = write(fd, buf, (size_t)written);
+          (void)ignored;
+        }
+      }
       close(fd);
     }
   nowrite:
@@ -2464,9 +2132,7 @@ int main(int argc, char **argv) {
     t_drive = arg_t_dir->filename[0];
   else if (arg_bootstrap_bin->count)
     t_drive = "."; // Bootstrap in current directory
-  if (IsAiwniosPackApp() && !arg_t_dir->count) {
-    t_drive = ResolveBootDir(".", 0, NULL);
-  } else {
+  {
 #if defined(__EMSCRIPTEN__)
     if (!t_drive)
       t_drive = ".";
@@ -2482,7 +2148,7 @@ int main(int argc, char **argv) {
     if ((!arg_t_dir->count || arg_overwrite->count ||
          arg_new_boot_dir->count) &&
         !arg_bootstrap_bin->count)
-      t_drive = ResolveBootDir(!t_drive ? template_dir : t_drive,
+      t_drive = ResolveBootDir(!t_drive ? template_dir : (char *)t_drive,
                                arg_new_boot_dir->count, AIWNIOS_TEMPLATE_DIR);
 #else
     int64_t has_installed = 0;
@@ -2533,7 +2199,7 @@ int main(int argc, char **argv) {
   if (!(arg_cmd_line->count || arg_bootstrap_bin->count)) {
     InitSound();
     if (0 > SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
-      char *p = SDL_GetError();
+      const char *p = SDL_GetError();
       if (!p)
         p = "???";
       int64_t l = snprintf(NULL, 0, "Failed to init SDL(%s)", p);
@@ -2573,7 +2239,7 @@ int main(int argc, char **argv) {
 #if AIWN_ARCH_E2K
     AiwnE2kBoot(Boot, 0);
 #else
-    Boot(argv[0]);
+    Boot((int64_t *)argv[0]);
 #endif
   }
   AiwniosBye(); // My RISCV(and presumably others) dont like atexit with

@@ -102,7 +102,7 @@ int SetWriteNP(int);
 // Returns INVALID_PTR on error
 extern void *BoundsCheck(void *ptr, int64_t *after);
 int64_t IsValidPtr(char *chk);
-void InitBoundsChecker();
+void InitBoundsChecker(void);
 // Native relocatable shadow-memory bounds checker (0 when disabled / WASM).
 // Shadow byte per 8-byte arena granule:
 //   0      = unallocated / redzone (heap-buffer-overflow)

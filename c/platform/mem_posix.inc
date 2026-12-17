@@ -96,9 +96,9 @@ static void *GetAvailRegion32(int64_t len) {
   static int64_t ps;
   if (!ps)
     ps = sysconf(_SC_PAGESIZE);
-  void *last_gap_end = 0x10000;
+  void *last_gap_end = (void *)(uintptr_t)0x10000;
   void *start;
-  void *retv = NULL, *ptr;
+  void *retv = NULL;
   int fd = open("/proc/self/maps", O_RDONLY);
   if (fd == -1)
     return NULL;
@@ -122,7 +122,7 @@ static void *GetAvailRegion32(int64_t len) {
   }
 ret:
   close(fd);
-  return ((int64_t)retv + ps - 1) & ~(ps - 1);
+  return (void *)(((uintptr_t)retv + (uintptr_t)ps - 1) & ~((uintptr_t)ps - 1));
 }
 
 #  endif // Linux
@@ -149,13 +149,13 @@ int64_t IsValidPtr(char *chk) {
 #    endif
 #  endif
 #  if AIWN_OS_BSD_WX || !defined(__linux__) || !AIWN_ARCH_X86_64
-  static int64_t ps;
-  int64_t mptr = chk;
+  static uintptr_t ps;
+  uintptr_t mptr = (uintptr_t)chk;
   if (!ps)
-    ps = sysconf(_SC_PAGESIZE);
+    ps = (uintptr_t)sysconf(_SC_PAGESIZE);
   mptr &= ~(ps - 1);
   // https://renatocunha.com/2015/12/msync-pointer-validity/
-  return -1 != msync(mptr, ps, MS_ASYNC);
+  return -1 != msync((void *)mptr, ps, MS_ASYNC);
 #  else
   // 10%p faster
   return !get_mempolicy(0, 0, 0, chk, MPOL_F_ADDR);

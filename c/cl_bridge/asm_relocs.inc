@@ -1,8 +1,8 @@
 // Inline-asm relocation accessors and AOT asm relocation side-table.
 
 // ---- inline-asm relocation accessors ---------------------------------------
-// Rust never reads C's CAsmReloc layout directly: it copies each record into
-// the cbindgen-generated AsmRelocOut POD through this accessor.
+// Copy each relocation record into the flat AsmRelocOut POD so the backend
+// stays insulated from CAsmReloc layout details.
 int32_t CL_AsmRelocCount(void *relocs) {
   CAsmRelocArray *a = (CAsmRelocArray *)relocs;
   return a ? a->n : 0;
@@ -36,9 +36,9 @@ void CL_AsmAddExport(const char *name, uint64_t val, int32_t is_export) {
   HashAdd(&e->base, Fs->hash_table);
 }
 
-// AOT asm relocation side-table. Rust leaves AOT symbol patch sites zeroed and
-// records (site exec addr, name, IET type) here; the HolyC AOT writer drains it
-// into CAOTImportExport entries. Scalar-only API keeps the struct boundary.
+// AOT asm relocation side-table. The backend leaves AOT symbol patch sites
+// zeroed and records (site exec addr, name, IET type) here; the HolyC AOT writer
+// drains it into CAOTImportExport entries. Scalar-only API keeps the boundary clean.
 typedef struct CL_AotAsmReloc {
   struct CL_AotAsmReloc *next;
   void *site;
@@ -51,9 +51,9 @@ static _Thread_local CL_AotAsmReloc *aot_ar_head, *aot_ar_tail;
 static _Thread_local int64_t aot_ar_count;
 static _Thread_local CL_AotAsmReloc *aot_ar_cursor;
 static _Thread_local int64_t aot_ar_next_idx;
-// enclosing-function name of an AOT statement compile.  The HolyC code
+// Enclosing-function name of an AOT statement compile.  The HolyC code
 // generator sets it through CL_AotSetFunName (bound as a C symbol in main.c);
-// the Rust inliner uses it as the stable identity of a candidate body.
+// the AOT inliner uses it as the stable identity of a candidate body.
 const char *CL_AotFunName(CCmpCtrl *cc) {
   if (!cc || !cc->backend_user_data0)
     return NULL;

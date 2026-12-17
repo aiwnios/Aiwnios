@@ -28,10 +28,10 @@ void AiwniosSetVolume(double v) {
     v = 100.;
   atomic_store_explicit(&vol, v / 100., memory_order_relaxed);
 }
-double AiwniosGetVolume() {
+double AiwniosGetVolume(void) {
   return atomic_load_explicit(&vol, memory_order_relaxed) * 100;
 }
-static int8_t *WriteSample(int8_t *out, int8_t v) {
+static uint8_t *WriteSample(uint8_t *out, int8_t v) {
   int64_t big = v;
   double volume = atomic_load_explicit(&vol, memory_order_relaxed);
   size_t bitsz = (size_t)SDL_AUDIO_BITSIZE(have.format) >> 3;
@@ -81,7 +81,7 @@ static int8_t *WriteSample(int8_t *out, int8_t v) {
   out += bitsz;
   return out;
 }
-static void AudioCB(void *ul, int8_t *out, int len) {
+static void AudioCB(void *ul, Uint8 *out, int len) {
   unsigned int i, i2;
   int bits = SDL_AUDIO_BITSIZE(have.format);
   if (!have.channels || !have.freq || !bits)
@@ -106,7 +106,7 @@ void SndFreq(int64_t f) {
     SDL_PauseAudioDevice(output, 0);
 }
 static int audio_init = 0;
-void InitSound() {
+void InitSound(void) {
   SDL_AudioSpec want;
   if (0 > SDL_Init(SDL_INIT_AUDIO))
     return;
@@ -126,7 +126,7 @@ void InitSound() {
   SDL_PauseAudioDevice(output, 0);
 }
 
-void DeinitSound() {
+void DeinitSound(void) {
   if (!audio_init)
     return;
   SDL_PauseAudioDevice(output, 1);

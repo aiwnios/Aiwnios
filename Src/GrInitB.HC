@@ -9,7 +9,11 @@ U0 GrSetUpTables()
   k=0;
   for (i=0;i<256;i++)
     for (j=0;j<8;j++)
+#ifdef TARGET_BIG_ENDIAN
+      if (i&(1<<j))
+#else
       if (Bt(&i,j))
+#endif
 	gr.to_8_bits(U8 *)[k++]=0xFF;
       else
 	gr.to_8_bits(U8 *)[k++]=0x00;
