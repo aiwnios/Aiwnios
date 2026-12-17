@@ -155,7 +155,12 @@ option(AIWN_JVM_HCRT_PROBE "Enable the x64 HCRT capture hooks used to build JVM 
 if (AIWN_JVM_HCRT_PROBE)
   add_compile_definitions(AIWN_JVM_HCRT_PROBE=1)
 endif ()
-add_library(backend_c STATIC
+if (AIWN_LTO AND AIWN_ARCH_E2K)
+  set(_aiwn_backend_lib_type OBJECT)
+else ()
+  set(_aiwn_backend_lib_type STATIC)
+endif ()
+add_library(backend_c ${_aiwn_backend_lib_type}
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/air.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/text.c")
@@ -200,7 +205,7 @@ target_compile_options(backend_c PRIVATE
 # Abseil headers/link closure for the direct flat_hash containers used
 # by the MIR egraph and opt-pass tables (VARR/HTAB-native MIR stays compact).
 target_link_libraries(backend_c PUBLIC absl::inlined_vector absl::raw_hash_set)
-add_library(backend_cxx STATIC "${CMAKE_CURRENT_SOURCE_DIR}/hash.cc")
+add_library(backend_cxx ${_aiwn_backend_lib_type} "${CMAKE_CURRENT_SOURCE_DIR}/hash.cc")
 target_include_directories(backend_cxx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 set_target_properties(backend_cxx PROPERTIES
   CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS ON)
@@ -252,7 +257,14 @@ if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM AND NOT APPLE)
   target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:mimalloc_override>)
 endif ()
 
-target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
+if (AIWN_LTO AND AIWN_ARCH_E2K)
+  target_compile_options(backend_c PRIVATE $<$<NOT:$<CONFIG:Debug>>:-fwhole>)
+  target_compile_options(backend_cxx PRIVATE $<$<NOT:$<CONFIG:Debug>>:-fwhole>)
+  target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:backend_c> $<TARGET_OBJECTS:backend_cxx>)
+  target_link_libraries(aiwnios PRIVATE absl::raw_hash_set absl::inlined_vector m)
+else ()
+  target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
+endif ()
 if (WIN32)
   # Ubuntu's MinGW-w64 uses winpthreads for Abseil's thread_identity.cc.
   # Attaching pthread to absl_base guarantees -lpthread appears after

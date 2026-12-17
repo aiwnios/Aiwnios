@@ -114,10 +114,37 @@ All six optimizations are enabled by default in `c/e2kconfig.h` and can be toggl
 | `AIWN_E2K_DEFAULT_FP_OPT` | `AIWN_E2K_FP_OPT` | `1` | `AIR_E2K_OPT_FP_OPT` |
 | `AIWN_E2K_DEFAULT_CALLEE_SAVED` | `AIWN_E2K_CALLEE_SAVED` | `1` | `AIR_E2K_OPT_CALLEE_SAVED` |
 | `AIWN_E2K_DEFAULT_TCO` | `AIWN_E2K_TCO` | `1` | `AIR_E2K_OPT_TCO` |
+| `AIWN_E2K_DEFAULT_PLS_PRED` | `AIWN_E2K_PLS_PRED` | `1` | `AIR_E2K_OPT_PLS_PRED` |
+| `AIWN_E2K_DEFAULT_HW_LOOP` | `AIWN_E2K_HW_LOOP` | `1` (on `__iset__ >= 5`) | `AIR_E2K_OPT_HW_LOOP` |
+| `AIWN_E2K_DEFAULT_NUMA_MEM` | `AIWN_E2K_NUMA_MEM` | `1` | `MPOL_PREFERRED` local-node binding |
 | `AIWN_E2K_DEFAULT_TYPED_LOCALS` | `AIWN_CIR_TYPED_LOCALS` | `1` | CIR typed locals (+`F64`, per-var escape) |
 | `AIWN_E2K_DEFAULT_VALUE_ARGS` | `AIWN_CIR_VALUE_ARGS` | `1` | CIR value args (+`F64`) |
 | `AIWN_E2K_DEFAULT_AOT_INLINE` | `AIWN_BLOCK_AOT_INLINE` | `2` | Multi-site AOT leaf inlining |
 | `AIWN_E2K_DEFAULT_JIT_INLINE` | `AIWN_BLOCK_JIT_INLINE` | `1` | JIT HCRT leaf inlining |
+
+---
+
+## Wave 5: E2K-v5 Hardware Exploitation & Host Build (`D12–D16`)
+
+* **MCST LCC Enforcement & Whole-Program EIR LTO (`CMakeLists.txt`, `c/CMakeLists.txt`)**:
+  * Disallowed Clang on `e2k` (requires MCST `lcc`/`l++`).
+  * Enabled MCST LCC `-fwhole` LTO by default (`AIWN_LTO=ON`) in non-Debug builds (`backend_c` and `backend_cxx` built as `OBJECT` libraries so all of `c/` and `vendor/air/` optimize together in `ecf_opt64`; `-g3` omitted under `-fwhole`). Shaves bootstrap wall time (`7319 -> 7213 ms`) and shrinks host `.text` by `112 KB`.
+  * Enabled `AIR_EXPERIMENTAL_E2K_UNROLL=ON` by default on E2K so 4x INT+FP counted-loop unrolling (`AIWN_E2K_UNROLL=4`) is always compiled in.
+* **`PLS0` (`landp`) Zero-ALU Predicate Fusion (`AIWN_E2K_DEFAULT_PLS_PRED`, `AIR_E2K_OPT_PLS_PRED`)**:
+  * Added `PLS0` (`air_e2k_landp`) encoding/decoding (`AIR_E2K_D_PLS`), a dedicated 0-ALU `PLS_CHANNEL` in `e2k_sched.c`, `Uf()` disassembly in `Src/UAsmE2K.HC`, and `AIR_AND`/`AIR_OR` (De Morgan) compare-fusion in `e2k.c`.
+  * Collapses compound checks like `0 <= z <= *db` in `GrHLine` from 6 serialized packets (2 compares + 2 `merged` + `andd` + `cmpedb 0`) to 2 compares + 1 zero-ALU `landp`, dropping `BENCH_RASTER` from `4.314s -> 4.134s` and eliminating 245 ALU slots across named HCRT functions.
+* **E2K-v5 `%lsr`/`%lsr1` Hardware Counted Loops (`AIWN_E2K_DEFAULT_HW_LOOP`, `AIR_E2K_OPT_HW_LOOP`) & 4x INT+FP Unrolling (`e2k_unroll.h`)**:
+  * Added `rwd %lsr`/`%lsr1` (`AIR_E2K_RWD`) and `ct %ctpr2 ? %NOT_LOOP_END; alc alcf=0, alct=1` (`air_e2k_ct_loop`, `AIR_E2K_CT_LOOP`) with MCST `gas` golden bundle tests in `test_e2k_encode.c`.
+  * Matches both 1-block self-loops and HolyC's canonical 2-block `for` loops (`test` + `body -> JMP test`), eliminating per-iteration compare, `ibranch`, and `disp` from the loop kernel.
+  * Extended `e2k_unroll.h` to allow floating-point ops and FP `AIR_LOAD`/`AIR_STORE` (`aux & 32`) and enabled `AIWN_E2K_UNROLL=4` for JIT.
+  * E8C2 CPU 31 counted-loop results: `HW_SUM` `0.802s -> 0.535s` (`%lsr1`, **1.50x**) `-> 0.201s` (`+ UNROLL=4`, **4.00x**); `HW_ARR` `0.548s -> 0.329s` (**1.67x**) `-> 0.165s` (**3.32x**); `HW_DOT` (FP64) `1.099s -> 0.879s` (**1.25x**) `-> 0.414s` (**2.66x**).
+* **Control-Speculative Loads (`ldd,sm`), 256B L1I Loop Alignment & Trampoline Threading**:
+  * Inside `ifconv_emit_arm`, scalar loads writing block-local SSA temps now execute unpredicated with `,sm` (hoisting in parallel with the branch compare; diagnostic tags on untaken faults are ignored by predicated consumers without trapping, verified on E8C2 and matching MCST LCC). Drops `BENCH_RASTER` further to `4.100s` (**1.49x** vs pre-D7 baseline) and cuts 384 named HCRT packets.
+  * Aligns loop headers landing in the last 64 B of a 256 B E8C2 L1I line, threads empty `AIR_JMP`/`AIR_NEXT` trampolines, keeps backward loop edges on `DISP+CT` (`ipd=1`), and raises loop `AirVar` promotion weight (`12x`, budget `32`).
+* **NUMA-Aware Memory Policy & `IsValidPtr` (`AIWN_E2K_DEFAULT_NUMA_MEM`)**:
+  * `e2k_numa_enter()` binds pinned worker threads to local DRAM via raw `syscall(SYS_set_mempolicy, MPOL_PREFERRED=1, ...)` (zero `libnuma` dep).
+  * `IsValidPtr()` on E2K Linux uses `slab_contains()` fast path followed by raw `syscall(SYS_get_mempolicy, MPOL_F_ADDR=2)` instead of `msync()`.
+* **E8C2 Final Verification Gates**: 11/11 AIR E2K unit tests, `test_config_defaults.sh`, `test_numa.c` (32 cores), `ssa_oracle.HC` (`6EFB5E488CC9F285`), 1,642-fn `test_aot_text.sh` (`237,891` named pkts vs `279,413` stock, `-14.9%`, `HCRT2.BIN` `-329 KB`), and paired CPU 31 kernels (`BENCH_MAT4X4` `0.131s`, `BENCH_RASTER` `4.100s`, `BENCH_DIAMOND` `0.351s`, `BENCH_CALLS` `0.257s`) all PASS.
 
 ## Deliverables 7–11: VLIW Memory/FP Folding, Wide RR, Per-Variable Typed Locals, `%g26..%g31` Callee-Saved Bank, JIT TCO & Host Flags
 

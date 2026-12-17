@@ -106,17 +106,21 @@ target_architecture(ARCH)
 # Explicit AIWN_LTO=ON still goes through the toolchain's IPO check.
 set(_aiwn_lto_default ON)
 if (ARCH STREQUAL "e2k")
-  set(_aiwn_lto_default OFF)
+  if (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR
+      "Aiwnios does not support Clang on e2k. Reconfigure with MCST LCC "
+      "(e.g. -DCMAKE_C_COMPILER=lcc -DCMAKE_CXX_COMPILER=l++).")
+  endif ()
+  # MCST LCC's LTO is whole-program EIR optimization (-fwhole), not GCC -flto.
+  # Apply -fwhole to the aiwnios executable (all of c/ + vendor/air) below so
+  # static .a vendor archives remain ordinary ELF objects.
+  set(_aiwn_lto_default ON)
   # Target Elbrus-8SV (E8C2, ISA v5) explicitly and enable aggressive LCC loop
   # unrolling for the host compiler & AIR backend on E2K.
-  if (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER MATCHES "lcc")
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-march=elbrus-v5>
-                        $<$<COMPILE_LANGUAGE:C,CXX>:-mtune=elbrus-8c2>
-                        $<$<COMPILE_LANGUAGE:C,CXX>:-funroll-scale=2.0>)
-  elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
-    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcpu=elbrus-8c2>
-                        $<$<COMPILE_LANGUAGE:C,CXX>:-funroll-loops>)
-  endif ()
+  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-march=elbrus-v5>
+                      $<$<COMPILE_LANGUAGE:C,CXX>:-mtune=elbrus-8c2>
+                      $<$<COMPILE_LANGUAGE:C,CXX>:-funroll-scale=2.0>)
+  set(AIR_EXPERIMENTAL_E2K_UNROLL ON CACHE BOOL "Compile the opt-in counted-loop unroller")
   set(AIWN_E2K_CONFIG_PROFILE "stock" CACHE STRING "E2K policy defaults (see c/e2kconfig.h)")
   set_property(CACHE AIWN_E2K_CONFIG_PROFILE PROPERTY STRINGS stock aligned-aot-trial)
   if (AIWN_E2K_CONFIG_PROFILE STREQUAL "aligned-aot-trial")
@@ -143,7 +147,11 @@ if (AIWN_LTO AND CMAKE_SYSTEM_NAME STREQUAL "OpenBSD" AND CMAKE_C_COMPILER_ID MA
     set(AIWN_LTO OFF)
   endif ()
 endif ()
-set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${AIWN_LTO})
+if (ARCH STREQUAL "e2k")
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
+else ()
+  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${AIWN_LTO})
+endif ()
 if (NOT CMAKE_CXX_COMPILER_ID STREQUAL CMAKE_C_COMPILER_ID)
   if (AIWN_LTO)
     message(FATAL_ERROR
@@ -156,7 +164,9 @@ if (NOT CMAKE_CXX_COMPILER_ID STREQUAL CMAKE_C_COMPILER_ID)
   endif ()
 endif ()
 if (AIWN_LTO)
-  if (APPLE AND CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
+  if (ARCH STREQUAL "e2k")
+    message(STATUS "AIWN LTO: MCST LCC -fwhole (whole-program EIR on aiwnios)")
+  elseif (APPLE AND CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
     # AppleClang's native ld understands LTO; ELF linkers are not suitable.
     include(CheckIPOSupported)
     check_ipo_supported(RESULT _aiwn_ipo_ok OUTPUT _aiwn_ipo_err LANGUAGES C CXX)
@@ -469,9 +479,17 @@ endif ()
 
 add_subdirectory(vendor)
 
-target_compile_options(aiwnios PRIVATE -g3 )#-Dnullptr=NULL -D_Thread_local=__thread --save-temps --useComputedGoto)
-
-# LTO is configured globally above; no per-target IPO flags here.
+# MCST LCC -fwhole forbids debug info (-g3) in Release LTO builds.
+if (AIWN_LTO AND ARCH STREQUAL "e2k")
+  target_compile_options(aiwnios PRIVATE
+    $<$<CONFIG:Debug>:-g3>
+    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-fwhole>)
+  target_link_options(aiwnios PRIVATE
+    $<$<NOT:$<CONFIG:Debug>>:-O3>
+    $<$<NOT:$<CONFIG:Debug>>:-fwhole>)
+else ()
+  target_compile_options(aiwnios PRIVATE -g3)
+endif ()
 
 if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
   target_link_libraries(aiwnios PRIVATE procstat)

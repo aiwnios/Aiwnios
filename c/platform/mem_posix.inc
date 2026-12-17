@@ -132,13 +132,21 @@ ret:
 #  if defined(__linux__) && AIWN_ARCH_X86_64
 #    include <numa.h>
 #    include <numaif.h>
+#  elif defined(__linux__) && AIWN_ARCH_E2K
+#    include <sys/syscall.h>
 #  endif
 int64_t IsValidPtr(char *chk) {
 #  if AIWN_ARCH_E2K
-  // TaskValidate and stack walks are hot; reserve msync for non-slab
+  // TaskValidate and stack walks are hot; reserve syscalls for non-slab
   // addresses (including large allocations that took the mmap fallback).
   if (slab_contains(chk))
     return 1;
+#    if defined(__linux__) && defined(SYS_get_mempolicy)
+  // NUMA-aware VMA validity probe via raw get_mempolicy(MPOL_F_ADDR=2),
+  // matching the x86_64 fast path without a libnuma link dependency.
+  int mode = 0;
+  return syscall(SYS_get_mempolicy, &mode, NULL, 0UL, (unsigned long)chk, 2UL) == 0;
+#    endif
 #  endif
 #  if AIWN_OS_BSD_WX || !defined(__linux__) || !AIWN_ARCH_X86_64
   static int64_t ps;

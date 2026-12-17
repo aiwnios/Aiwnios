@@ -46,6 +46,10 @@ static uint32_t air_e2k_opt_flags(void) {
       f |= AIR_E2K_OPT_CALLEE_SAVED;
     if (air_e2k_env_bool("AIWN_E2K_TCO", AIWN_E2K_DEFAULT_TCO))
       f |= AIR_E2K_OPT_TCO;
+    if (air_e2k_env_bool("AIWN_E2K_PLS_PRED", AIWN_E2K_DEFAULT_PLS_PRED))
+      f |= AIR_E2K_OPT_PLS_PRED;
+    if (air_e2k_env_bool("AIWN_E2K_HW_LOOP", AIWN_E2K_DEFAULT_HW_LOOP))
+      f |= AIR_E2K_OPT_HW_LOOP;
     flags = f;
     cached = 1;
   }
@@ -151,7 +155,7 @@ static unsigned air_e2k_unroll_factor(int aot) {
     return jit_small>0?AIR_E2K_UNROLL_JIT_SMALL:0u;
   }
 #else
-  if (!aot && (policy==2 || policy==4)) return 0;
+  /* Allow explicit AIWN_E2K_UNROLL=2/4 in both AOT and JIT modes. */
 #endif
   return policy < 0 ? 0u : (unsigned)policy;
 }

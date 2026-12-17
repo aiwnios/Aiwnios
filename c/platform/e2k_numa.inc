@@ -1,7 +1,26 @@
 /* Included by multic_e2k.inc on Linux. All OS topology and affinity calls
  * are in startup/launch/retirement, never in the guest scheduler or FFI. */
+#include <unistd.h>
+#include <sys/syscall.h>
 #include "e2k_numa_plan.h"
 #include "../e2kconfig.h"
+
+/* Bind a pinned worker thread's future anonymous mmap / MAlloc / NewVirtualChunk
+ * first-touches to its local NUMA node via Linux MPOL_PREFERRED (gracefully
+ * falls back to remote nodes if local DRAM is full; zero libnuma dependency). */
+static void e2k_numa_bind_mempolicy(int node) {
+  if (node < 0 || node >= 64) return;
+  const char *opt = getenv("AIWN_E2K_NUMA_MEM");
+  int on = AIWN_E2K_DEFAULT_NUMA_MEM;
+  if (opt && *opt)
+    on = (!strcmp(opt, "0") || !strcmp(opt, "off")) ? 0 : 1;
+  if (!on) return;
+#ifdef SYS_set_mempolicy
+  unsigned long mask = 1UL << (unsigned)node;
+  /* MPOL_PREFERRED == 1 on Linux across all architectures including e2k. */
+  (void)syscall(SYS_set_mempolicy, 1, &mask, (unsigned long)(node + 2));
+#endif
+}
 
 static struct {
   enum AiwnNumaPolicy policy;
@@ -105,6 +124,7 @@ static void e2k_numa_enter(int64_t core, int requested) {
     if (mask && e2k_numa_allowed(mask) && e2k_numa_exact(mask, place->cpu)) {
       e2k_numa_cpu = place->cpu;
       e2k_numa_node = place->node;
+      e2k_numa_bind_mempolicy(e2k_numa_node);
     }
     CPU_FREE(mask);
   }

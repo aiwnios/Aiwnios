@@ -25,6 +25,7 @@ class CE2kPacket {
 #define E2KD_PREF     4096
 #define E2KD_LDISP    8192
 #define E2KD_WAIT     16384
+#define E2KD_PLS      32768
 
 #define E2KA_LOAD     1
 #define E2KA_STORE    2
@@ -227,6 +228,7 @@ U0 E2kReg(CDoc *doc,I64 r,I64 width)
   else {
     // These are destinations. The same bytes denote immediate sources.
     switch (r) {
+      case 0xC3: DocPrint(doc,"%%lsr1"); break;
       case 0xCD: DocPrint(doc,"%%tst"); break;
       case 0xCE: DocPrint(doc,"%%tc"); break;
       case 0xCF: DocPrint(doc,"%%tcd"); break;
@@ -249,6 +251,10 @@ U0 E2kCondition(CDoc *doc,I64 cond,Bool merge=FALSE)
     DocPrint(doc,"%%pred%d",cond&31);
   else if (cond>=0x60 && cond<0x80)
     DocPrint(doc,"~%%pred%d",cond&31);
+  else if (cond==0x80)
+    DocPrint(doc,"%%LOOP_END");
+  else if (cond==0xA0)
+    DocPrint(doc,"%%NOT_LOOP_END");
   else if (cond==0x100)
     DocPrint(doc,"%%MLOCK");
   else
@@ -360,8 +366,11 @@ U0 E2kPrintPacket(CE2kListing *ls,CE2kPacket *p,U8 *pc,I64 n)
     DocPrint(doc,"    nop %d\n",p->nops);
   else if (!(p->hs&~0x70))
     DocPrint(doc,"    nop\n");
-  if (f&E2KD_SS)
+  if (f&E2KD_SS) {
     DocPrint(doc,"    ipd %d\n",p->ipd);
+    if (p->ss&0x30000)
+      DocPrint(doc,"    alc alcf=%d, alct=%d\n",(p->ss>>17)&1,(p->ss>>16)&1);
+  }
   if (f&E2KD_WD)
     DocPrint(doc,"    setwd wsz=%d, nfx=%d, dbl=%d\n",
              (p->wd>>5)&127,(p->wd>>4)&1,(p->wd>>3)&1);
@@ -391,6 +400,21 @@ U0 E2kPrintPacket(CE2kListing *ls,CE2kPacket *p,U8 *pc,I64 n)
   for (ch=0;ch<6;ch++)
     if (p->channels&(1<<ch))
       E2kAlPrint(ls,ch,&p->al[ch]);
+  if (f&E2KD_PLS) {
+    I64 cds=(p->hs>>16)&3;
+    U32 pls0=pc[n-4*(cds+1)](U32);
+    I64 p0=(pls0>>24)&31,p1=(pls0>>16)&31,pd=pls0&31;
+    I64 n0=(pls0>>13)&1,n1=(pls0>>9)&1;
+    U8 *op="andp",*s0="",*s1="";
+    if (((pls0>>14)&3)==1)
+      op="landp";
+    if (n0)
+      s0="~";
+    if (n1)
+      s1="~";
+    DocPrint(doc,"    %s %s%%pred%d, %s%%pred%d, %%pred%d\n",
+             op,s0,p0,s1,p1,pd);
+  }
   if (f&(E2KD_IBRANCH|E2KD_CT|E2KD_CALL)) {
     if (f&E2KD_IBRANCH) {
       DocPrint(doc,"    ibranch ");

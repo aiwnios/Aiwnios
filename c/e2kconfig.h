@@ -48,6 +48,9 @@
 #ifndef AIWN_E2K_DEFAULT_NUMA
 #define AIWN_E2K_DEFAULT_NUMA 0 /* off=0, compact=1, spread=2 */
 #endif
+#ifndef AIWN_E2K_DEFAULT_NUMA_MEM
+#define AIWN_E2K_DEFAULT_NUMA_MEM 1 /* MPOL_PREFERRED local-node binding when NUMA pinned */
+#endif
 #ifndef AIWN_E2K_DEFAULT_TRACE
 #define AIWN_E2K_DEFAULT_TRACE 0
 #endif
@@ -98,6 +101,16 @@
 #ifndef AIWN_E2K_DEFAULT_TCO
 #define AIWN_E2K_DEFAULT_TCO 1
 #endif
+#ifndef AIWN_E2K_DEFAULT_PLS_PRED
+#define AIWN_E2K_DEFAULT_PLS_PRED 1
+#endif
+#ifndef AIWN_E2K_DEFAULT_HW_LOOP
+#if defined(__iset__) && __iset__ >= 5
+#define AIWN_E2K_DEFAULT_HW_LOOP 1
+#else
+#define AIWN_E2K_DEFAULT_HW_LOOP 0
+#endif
+#endif
 #ifndef AIWN_E2K_DEFAULT_AOT_INLINE
 #define AIWN_E2K_DEFAULT_AOT_INLINE 2 /* 0=off, 1=single-site, 2=multi-site */
 #endif
@@ -124,6 +137,9 @@
 #endif
 #if AIWN_E2K_DEFAULT_NUMA < 0 || AIWN_E2K_DEFAULT_NUMA > 2
 #error "invalid E2K NUMA default"
+#endif
+#if AIWN_E2K_DEFAULT_NUMA_MEM != 0 && AIWN_E2K_DEFAULT_NUMA_MEM != 1
+#error "AIWN_E2K_DEFAULT_NUMA_MEM must be 0 or 1"
 #endif
 #if AIWN_E2K_DEFAULT_ALLOC_RR != 0 && AIWN_E2K_DEFAULT_ALLOC_RR != 1
 #error "AIWN_E2K_DEFAULT_ALLOC_RR must be 0 or 1"
