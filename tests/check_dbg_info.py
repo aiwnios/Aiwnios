@@ -392,8 +392,12 @@ U0 DbgProbeInner() {
   "=== CALLERREP_END ===\n";
 }
 
+I64 dbg_outer_done = 0;
+
 U0 DbgProbeOuter() {
   DbgProbeInner;
+  // Non-tail side effect so sibling TCO keeps DbgProbeOuter's frame live for CallerRep.
+  dbg_outer_done++;
 }
 
 CheckFun("GrHLine", "GrBitMap.HC");

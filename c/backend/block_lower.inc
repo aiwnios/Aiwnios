@@ -22,6 +22,7 @@
 #include "air/block_licm.h"
 #include "air/block_ssa.h"
 #include "air/block_sched.h"
+#include "air/block_tco.h"
 #include "air/text.h"
 #include "aot_inline_bridge.h"
 #include "aiwn_pgo.h"
@@ -713,6 +714,8 @@ static unsigned air_emit_call(AirLower *al, unsigned callee, int is_short,
   c->is_short = (uint8_t)is_short;
   c->has_vargc_val = (uint8_t)(has_vargc_val != 0);
   c->frame_read_only = 0;
+  c->is_self_tail = 0;
+  c->is_sibling_tail = 0;
   c->short_data_idx = short_data_idx;
   c->vargc_imm = vargc_imm;
   c->vargc_val = vargc_val;
@@ -780,6 +783,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     CHash *h = HashFind((char *)aot_fname, Fs->hash_table, HTT_FUN, 1);
     if (h) decl_fun = (CHashFun *)h;
   }
+  const char *self_name = al->is_aot ? aot_fname : CL_CurFuncName(cc);
+  int is_void_ret = decl_fun && decl_fun->return_class &&
+                    decl_fun->return_class->raw_type == RT_U0;
+  int has_setjmp = 0;
   al->ret_f64 = jvm_return_raw == RT_F64 || fun_ret_f64(decl_fun);
   al->f.ret_f64 = al->ret_f64;
   int vararg_p = info->is_vargs || fun_is_vargs(decl_fun);
@@ -1866,6 +1873,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         cname = CL_RelocName((CCodeMisc *)CL_NODE_MISC(fnode));
       else if (fnode->op == IC_GLOBAL && fg)
         cname = CL_GlobalName(fg);
+      if (cname && (!strcmp(cname, "AIWNIOS_SetJmp") || !strcmp(cname, "setjmp") ||
+                    !strcmp(cname, "_setjmp") || !strcmp(cname, "sigsetjmp")))
+        has_setjmp = 1;
 
 #if AIWN_BLOCK_WASM
       if (al_wasm_mode(al)) {
@@ -2184,6 +2194,28 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         ret = air_emit_call(al, callee_val, is_short, short_idx, ca,
                             (unsigned)nargs, 0, is_vargs, has_vargc_val,
                             vargc_imm, vargc_val);
+        if (!al->err && !is_vargs && !al->f.is_vararg && (unsigned)nargs == al->f.argc) {
+          int is_self_call = 0;
+          if (al->is_aot) {
+            /* In AOT, direct self-calls use local IC_SHORT_ADDR; external
+             * IC_RELOC imports may share a name with an AOT wrapper. */
+            if (fnode->op == IC_SHORT_ADDR && self_name && *self_name &&
+                cname && *cname && !strcmp(cname, self_name)) {
+              is_self_call = 1;
+            }
+          } else {
+            /* In JIT, match the active function declaration directly so a
+             * wrapper calling a shadowed/imported symbol is never self-TCO'd. */
+            if (hf && decl_fun) {
+              is_self_call = (hf == decl_fun);
+            } else if (fnode->op == IC_RELOC && self_name && *self_name &&
+                       cname && *cname && !strcmp(cname, self_name)) {
+              is_self_call = 1;
+            }
+          }
+          if (is_self_call)
+            al->f.calls[al->f.v[ret].aux].is_self_tail = 1;
+        }
         /* Keep the native integer-return ABI intact. Materialize the CIR's
          * declared F64 as a bitcast so that the JVM module binder can adapt
          * this exact call/result pair after verifying its linked target. */
@@ -2518,6 +2550,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     if (blk >= al->f.nb) { al->err = "unresolved sub_ret"; goto fail_stack; }
     al->f.block[sub_patches[i].blk].target = blk;
   }
+
+  /* Universal IR-level self-tail-recursion -> loop TCO. Runs unconditionally
+   * across all tiers and backends (native, WASM, JVM) so deep tail recursion
+   * is guaranteed O(1) stack space on the very first invocation. */
+  if (!has_setjmp && al->f.ncalls)
+    (void)air_optimize_tail_recursion_ex(&al->f, 0, is_void_ret);
 
   free(stack);
   free(lbl_patches);
@@ -3477,6 +3515,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
   if (al->is_aot && bootstrap && AiwnPgoInstrumentEnabled())
     air_pgo_instrument_fn(al, CL_AotFunName(cc));
+  /* Mark eligible non-self tail calls for native tail-jump emission (jmp/br/jalr)
+   * after scheduling and PGO instrumentation so nothing reorders past the call. */
+  if (al->f.ncalls)
+    (void)air_mark_sibling_tail_calls(&al->f);
 #if AIWN_BLOCK_RISC
   al->code.rv = AIWN_ARCH_RISCV64;
   const char *target_reason = "target code generation failed";

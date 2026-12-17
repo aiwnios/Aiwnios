@@ -93,6 +93,24 @@ sh_test(
     timeout = "short",
 )
 
+sh_test(
+    name = "native_tco_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "tco",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_tco.HC)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:demo_files",
+        "t/t_tco.HC",
+    ],
+    timeout = "short",
+)
+
 _TINKWANIOS_CASES = {
     "bitfield": "compat/tinkwanios/Bitfield.HC",
     "bitfield_edges": "compat/BitfieldEdges.HC",

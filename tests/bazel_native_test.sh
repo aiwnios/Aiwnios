@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|dbg_info|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|dbg_info|tco|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -15,6 +15,7 @@ cp "$HCRT_DBG" "$STAGE/HCRT2.DBG.Z"
 ln -s "$PWD/Src" "$STAGE/Src"
 ln -s "$PWD/God" "$STAGE/God"
 ln -s "$PWD/Doc" "$STAGE/Doc"
+if [[ -d "$PWD/Demo" ]]; then ln -s "$PWD/Demo" "$STAGE/Demo"; fi
 
 case "$MODE" in
   smoke)
@@ -50,6 +51,16 @@ EOF
   dbg_info)
     python3 -B "$PWD/${EXTRA:?missing check_dbg_info.py}" \
       --dbg "$HCRT_DBG" --bin "$HCRT_BIN" --exe "$BIN" --root "$PWD"
+    ;;
+  tco)
+    cp "$PWD/$EXTRA" "$STAGE/t_tco.HC"
+    cat > "$STAGE/run_tco.HC" <<'EOF'
+#include "t_tco.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -c -t "$STAGE" run_tco.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^TCO_PASS([[:space:]]|$)' <<< "$out"
     ;;
   tinkwanios)
     exec bash tests/compat/run-tinkwanios.sh "$BIN" "$STAGE" "${EXTRA:?missing fixture}"

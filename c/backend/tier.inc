@@ -343,6 +343,7 @@ static void *aiwn_tier2_up_c(AiwnTierEntry *te) {
         __atomic_fetch_add(&aiwn_stat_csr_regions, sched_st.csr_regions, __ATOMIC_RELAXED);
     }
   }
+  if (ok && f->ncalls) (void)air_mark_sibling_tail_calls(f);
   if (ok) ok = x64_allocate(f, &alloc, &layout);
   if (ok) ok = x64_generate(f, &alloc, &layout, &off, &code);
 
@@ -417,6 +418,7 @@ static void *aiwn_tier1_up_c(AiwnTierEntry *te) {
         __atomic_fetch_add(&aiwn_stat_csr_regions, sched_st.csr_regions, __ATOMIC_RELAXED);
     }
   }
+  if (ok && f.ncalls) (void)air_mark_sibling_tail_calls(&f);
   if (ok) ok = x64_allocate(&f, &alloc, &layout);
   if (ok) ok = x64_generate(&f, &alloc, &layout, &off, &code);
 

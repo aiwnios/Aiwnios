@@ -203,6 +203,7 @@ jobs:
             //tests:native_mp_threads_test
             //tests:native_bounds_check_test
             //tests:native_dbg_info_test
+            //tests:native_tco_test
             //tests:tinkwanios_tests
             //tests:asm_sf_arg_warn_test
           )
@@ -284,6 +285,7 @@ jobs:
             //tests:native_mp_threads_test
             //tests:native_bounds_check_test
             //tests:native_dbg_info_test
+            //tests:native_tco_test
             //tests:tinkwanios_tests
           )
           bazel test "${flags[@]}" "${targets[@]}"
@@ -501,6 +503,7 @@ jobs:
             //tests:native_mp_threads_test
             //tests:native_bounds_check_test
             //tests:native_dbg_info_test
+            //tests:native_tco_test
             //tests:tinkwanios_tests
           )
           bazel test "${flags[@]}" "${targets[@]}"

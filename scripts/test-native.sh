@@ -82,6 +82,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_dbg_info_test
     //tests:native_air_matrix_test
     //tests:native_tier_sched_test
+    //tests:native_tco_test
     //tests:tinkwanios_tests
     //tests:asm_sf_arg_warn_test
   )

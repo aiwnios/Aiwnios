@@ -7248,6 +7248,7 @@ extern CCmpGlbls cmp;
 extern U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL);
 extern U0 Uf(U8 *st); 
 extern I64 CallExtStr(U8 *str,...);
+extern I64 CallStkGrow(I64 stk_size_threshold,I64 stk_size,I64 (*fp_addr)(...),...);
 extern U8 *PrsAsmBlk(CCmpCtrl *cc,I64 flags=0);
 extern U8 *AsmBuf(U8 *text,I64 *len);
 extern U0 DisasmBuf(CDoc *doc,U8 *bytes,I64 len);
