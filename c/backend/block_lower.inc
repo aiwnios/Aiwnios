@@ -32,9 +32,11 @@ typedef struct {
 #if AIWN_BLOCK_E2K
   CHeapCtrl *e2k_heap;
 #endif
-#if AIWN_BLOCK_NATIVE
+#if AIWN_BLOCK_NATIVE || AIWN_BLOCK_WASM
   AirAllocation alloc;
   AirOptimizerScratch opt_scratch;
+#endif
+#if AIWN_BLOCK_NATIVE
   AirOffsets off;
 #if AIWN_BLOCK_RISC
   AirRiscCode code;
@@ -2570,6 +2572,14 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
     *reason="AIR integer lowering failed";
     return NULL;
   }
+  /* Run CFG + global slot SSA on AOT WASM functions so promoted/frame slots
+   * become pure SSA values -> Wasm locals before V8 sees the bytecode. */
+  al->f.use_cfg_analysis=1;
+  if (air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch)) {
+    AirSsaStats ssa=air_global_ssa(&al->f,&al->alloc);
+    if (ssa.folds || ssa.dead)
+      air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch);
+  }
   for (unsigned i=0;i<al->f.nv;i++) if (al->f.v[i].op==AIR_CALL) {
     const AirValue *callee=&al->f.v[al->f.v[i].a];
     if (callee->op==AIR_IMM && callee->imm &&
@@ -2690,6 +2700,14 @@ static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   if (!air_lower_integers_owned(AIR_TARGET_WASM64_AUX,&al->f)) {
     *reason="AIR integer lowering failed";
     return NULL;
+  }
+  /* Run CFG + global slot SSA on AOT WASM functions so promoted/frame slots
+   * become pure SSA values -> Wasm locals before V8 sees the bytecode. */
+  al->f.use_cfg_analysis=1;
+  if (air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch)) {
+    AirSsaStats ssa=air_global_ssa(&al->f,&al->alloc);
+    if (ssa.folds || ssa.dead)
+      air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch);
   }
   if (!air_wasm_options.yield) {
     air_wasm_options=(AirWasmJitOptions){

@@ -198,12 +198,15 @@ WASM_OPT_FEATURES = (
 )
 # Intra-function passes only: preserve exact function numbering, element table
 # order, passive data segment, and custom name section (-g) for CallerRep/Prof.
+# Note V8 Liftoff's kMaxTrackedLoopLocals (29): --coalesce-locals-learning +
+# --reorder-locals pack hot locals into indices < 29 so loop pinning fires.
 WASM_OPT_SAFE_PASSES = (
     '-g',
     '--dce', '--remove-unused-names', '--merge-blocks', '--local-cse',
-    '--const-hoisting', '--vacuum', '--reorder-locals', '--precompute',
-    '--optimize-casts', '--optimize-instructions', '--simplify-locals',
-    '--coalesce-locals', '--rse', '--pick-load-signs', '--code-folding',
+    '--const-hoisting', '--licm', '--precompute-propagate',
+    '--optimize-casts',
+    '--optimize-instructions', '--simplify-locals', '--coalesce-locals-learning',
+    '--rse', '--pick-load-signs', '--code-folding', '--reorder-locals',
     '--vacuum',
 )
 

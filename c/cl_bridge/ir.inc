@@ -36,7 +36,11 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
   static _Thread_local int enabled, trace;
   if (!enabled) {
     const char *v=getenv("AIWN_CIR_TYPED_LOCALS");
-#if defined(__e2k__) && AIWN_E2K_DEFAULT_TYPED_LOCALS
+    /* Enabled on both E2K and WASM64: keeping non-escaping locals in WASM
+     * locals instead of linear-memory frame slots avoids explicit memory64
+     * bounds checks, dynamic MemSize checks on stores, and alias reloads,
+     * mapping directly into Turboshaft's ssa_env_. */
+#if (defined(__e2k__) && AIWN_E2K_DEFAULT_TYPED_LOCALS) || AIWN_BLOCK_WASM
     enabled = (!v || !*v) ? 1 : (!strcmp(v,"1") || !strcmp(v,"on")) ? 1 : -1;
 #else
     enabled = v && !strcmp(v,"1") ? 1 : -1;
@@ -205,7 +209,9 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
   static _Thread_local int enabled, trace;
   if (!enabled) {
     const char *v = getenv("AIWN_CIR_VALUE_ARGS");
-#if defined(__e2k__) && AIWN_E2K_DEFAULT_VALUE_ARGS
+    /* Keep incoming arguments in WASM param locals rather than spilling to
+     * the linear-memory frame on entry. */
+#if (defined(__e2k__) && AIWN_E2K_DEFAULT_VALUE_ARGS) || AIWN_BLOCK_WASM
     enabled = (!v || !*v) ? 1 : (!strcmp(v, "1") || !strcmp(v, "on")) ? 1 : -1;
 #else
     enabled = v && !strcmp(v, "1") ? 1 : -1;

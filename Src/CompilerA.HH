@@ -126,6 +126,9 @@ CIRArray *CirInit(CCmpCtrl *cc) {
 }
 
 //Grow the dense execution-order array so it can hold `need` entries.
+//Copy the full previous allocation (`order_cap`, not `n_order`) so callers
+//such as CirOrderRebuild that append before updating `a->n_order` never
+//discard newly written entries when capacity doubles (e.g. 64 -> 128 -> 256).
 U0 CirOrderEnsure(CCmpCtrl *cc,I64 need) {
   CIRArray *a=cc->ir;
   I64 cap;
@@ -136,7 +139,8 @@ U0 CirOrderEnsure(CCmpCtrl *cc,I64 need) {
   while(cap<need)
     cap=cap*2;
   o=MAlloc(cap*sizeof(I32));
-  MemCpy(o,a->order,a->n_order*sizeof(I32));
+  if(a->order&&a->order_cap>0)
+    MemCpy(o,a->order,a->order_cap*sizeof(I32));
   Free(a->order);
   a->order=o;
   a->order_cap=cap;
@@ -213,10 +217,17 @@ U0 CirOrderRebuild(CCmpCtrl *cc,CIRNode *head) {
   I64 pos=1,tag;
   if(!a||!head)
     return;
+  // Reserve full capacity upfront rather than relying on stale `a->n_order`
+  // mid-loop; keep defensive growth with synchronized `n_order` inside.
+  CirOrderEnsure(cc,a->n+2);
+  a->order[0]=0;
   tag=head->idx;
   for(cur=a->node[head->prev];cur!=head;cur=a->node[cur->prev]) {
     if(cur->pad==tag) {
-      CirOrderEnsure(cc,pos+1);
+      if(pos+1>a->order_cap) {
+        a->n_order=pos;
+        CirOrderEnsure(cc,pos+1);
+      }
       a->order[pos]=cur->idx;
       cur->order_pos=pos;
       pos=pos+1;

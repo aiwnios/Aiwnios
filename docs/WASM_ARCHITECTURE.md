@@ -114,6 +114,21 @@ normal return or Wasm exception unwind. Engine traps are not equivalent
 to these guest exceptions. Native Wasm exceptions do not suspend or resume
 tasks, and JSPI does not replace exceptional frame cleanup.
 
+## V8-targeted codegen and Binaryen optimization
+
+By inspection of V8's `src/wasm/` compilers (`baseline/liftoff-compiler.cc` and `turboshaft-graph-interface.cc`), WebAssembly code generation avoids pathological tier-up stalls and deoptimizing patterns:
+
+- **Liftoff init speed**: `SpillLocalsInitially` spills all non-parameter locals on entry once `num_locals - num_params > 5` on x64, and `kMaxTrackedLoopLocals = 29` caps loop register pinning (`wasm-module.h`). Keeping local counts small and sorted lets hot loops stay in registers without penalizing Ignition/Liftoff startup.
+- **No outer `br_table` loop flattening**: Liftoff lowers `br_table` (`GenerateBrTable`) as a binary search tree of branches, while Turboshaft's `AnalyzeLoopAssignment` creates loop-carried `PendingLoopPhi`s for every local assigned inside a loop and suppresses inner-loop LICM and memory64 bounds-check hoisting across a flattened dispatcher. Supporting `AIR_SWITCH` directly inside `structured_loops()` (`vendor/air/src/wasm.c`) keeps functions such as `GrHLine` and `GrVLine` as clean nested WASM `loop`s.
+- **Memory64 bounds checks and `memarg.offset` folding**: On `memory64`, non-constant loads emit explicit bounds checks (`cmpq`/`jae` against `kMaxMemory64Size - end_offset`) and stores emit dynamic `MemSize` checks. `AIR_LOAD`/`AIR_STORE` fold constant field offsets directly into `memarg.offset` (yielding `[mem_start + index + disp32]` and shared bounds checks in Turboshaft) and elide single-use `AIR_ADD` values (guarded against `AIR_STORE(a=i, b=i)` self-stores). To prevent signed 64-bit wraparound vs unbounded WASM `index + offset` traps, folding is restricted to `AIR_FRAME_ADDR` bases (`<= INT32_MAX`) or small displacements `< 1024` (inside Emscripten's `[0, 1024)` NULL guard page).
+- **Direct AOT calls, fused branches, and IR promotion**: Intra-bundle AOT `AIR_CALL`s emit direct `call (5 + (addr - guest_base))` instead of `table.get`/`ref.is_null`/`call_indirect` so Turboshaft can inline across HCRT calls. Single-use `AIR_ICMP`/`AIR_FCMP`/`AIR_ZERO` feeding `AIR_JNZ` fuse into raw `i32` comparisons (`wasm_match_cmp_branch`). In the frontend/middle-end (`c/cl_bridge/ir.inc`, `c/backend/block_lower.inc`), `TYPED_LOCALS`, `VALUE_ARGS`, and `air_global_ssa` promote non-escaping locals/args into WASM locals instead of linear-memory frame slots.
+- **Safe intra-function `wasm-opt` pass pipeline**: `wasm/extract_bundle.py --optimize-hcrt`, wired into `wasm/build.sh` and `wasm/opt_bundle.sh` (matching `BUILD.bazel`), runs verified intra-function Binaryen passes (`--licm`, `--precompute-propagate`, `--coalesce-locals-learning`, `--reorder-locals`, etc.) on the HCRT bundle while preserving exact function indices, element table order, passive data segments, and `--profiling-funcs` names.
+
+Measured impact on the Bazel WASM dev build:
+- **WASM bundle**: `15.1 MB` -> `5.93 MB` (raw AIR) -> **`4.44 MB`** (`4,442,106` bytes, **-70.6% total**; Binaryen `-25.0%`), **`8,501`** functions.
+- **`HCRT2.BIN` / `HCRT2.BIN.gz`**: `16.2 MB` -> **`5.52 MB`** uncompressed; `4.03 MB` -> **`789 KiB`** gzipped (**5.0x smaller**).
+- **`$GrHLine` / `$GrVLine` codegen**: `80+` `i64` locals + outer `br_table` dispatcher -> **`0` extra `i64` locals** (16 params + 1 `exnref`), **`0.039s`** `BenchRaster(100)` (`GrRect`+`GrHLine`+`GrVLine`), **`0.025s`** `BenchHV(25)` (12,750 `GrHLine`/`GrVLine` calls, checksum `3150`).
+
 ## Diagnostics
 
 - A timer-driven flag in shared memory allows selected compiled

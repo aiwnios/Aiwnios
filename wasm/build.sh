@@ -37,7 +37,7 @@ cp -R "$src/Src" "$staging/Src"
 }
 grep '^Errs:0 ' "$build/bootstrap.log"
 test -s "$staging/HCRT2.BIN" && test -s "$staging/HCRT2.DBG.Z"
-python3 "$src/wasm/extract_bundle.py" --check-hcrt "$@" "$staging/HCRT2.BIN"
+python3 "$src/wasm/extract_bundle.py" --check-hcrt --optimize-hcrt "$@" "$staging/HCRT2.BIN"
 
 emcmake cmake -S "$src" -B "$build/runtime" -DCMAKE_BUILD_TYPE=Release \
   -DAIWN_BACKEND=AIR -DAIWN_LTO=ON \
