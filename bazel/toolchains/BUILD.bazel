@@ -19,7 +19,7 @@ cross_cc_toolchain_config(
     compile_flags = [],
     cxx_flags = [],
     is_windows = True,
-    link_flags = ["-lstdc++"],
+    link_flags = [],
     supports_pic = False,
     target_cpu = "x64_windows",
     target_libc = "mingw",
@@ -73,7 +73,6 @@ cross_cc_toolchain_config(
     link_flags = [
         "-march=rv64imafdc",
         "-mabi=lp64d",
-        "-lstdc++",
     ],
     target_cpu = "riscv64",
     target_libc = "glibc",
@@ -122,7 +121,6 @@ cross_cc_toolchain_config(
     cxx_flags = [],
     link_flags = [
         "-march=armv8-a",
-        "-lstdc++",
     ],
     target_cpu = "aarch64",
     target_libc = "glibc",

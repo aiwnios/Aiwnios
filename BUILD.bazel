@@ -136,8 +136,8 @@ cc_binary(
     linkopts = _NATIVE_LINKOPTS,
     deps = [
         "//asm:ffi",
-        "//c:backend_air",
         "//c:main_lib",
+        "//c:backend_air",
         "//vendor/argtable3",
         "//vendor/isocline",
     ],

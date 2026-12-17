@@ -59,6 +59,7 @@ cc_library(
         "//bazel:is_wasm": ["@air//:air_wasm64"],
         "//conditions:default": ["@air//:air"],
     }),
+    alwayslink = True,
 )
 
 cc_library(

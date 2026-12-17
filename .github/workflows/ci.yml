@@ -330,7 +330,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake gcc-riscv64-linux-gnu qemu-user curl python3
+            cmake gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user curl python3
 
       - name: Setup Bazel
         uses: bazel-contrib/setup-bazel@0.18.0
@@ -843,7 +843,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake clang lld qemu-user python3
+            build-essential cmake clang lld libc6-dev-s390x-cross qemu-user python3
 
       - name: Run s390x AIR, swapctxS390X, and HolyC asm/disasm/gating checks
         run: ./scripts/ci-local.sh s390x
