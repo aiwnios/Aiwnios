@@ -1,6 +1,5 @@
 // C <-> AIR backend bridge implementation. See cl_bridge.h.
 #include "cl_bridge.h"
-#include "aiwn_code_ptr.h"
 #include "aiwn_hash.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"

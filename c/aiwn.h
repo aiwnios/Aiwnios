@@ -1,5 +1,5 @@
 #pragma once
-#include "generated.h" //See CMakeLists.txt
+#include "aiwn_arch.h"
 #include <SDL2/SDL.h>
 
 #if AIWN_ARCH_E2K && defined(SDL_VIDEO_DRIVER_X11_DYNAMIC)

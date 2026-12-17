@@ -42,21 +42,10 @@ run() {
     "$@"
   fi
 }
-case ${AIWN_TEST_ARCH:-$(uname -m)} in
-  x86_64) x=1 ;;
-  aarch64) a=1 ;;
-  riscv64) r=1 ;;
-  e2k*) e=1 ;;
-  *) echo "Unsupported test host" >&2; exit 77 ;;
-esac
-sed -e "s/@AIWN_ARCH_X86_64@/$x/g" -e "s/@AIWN_ARCH_AARCH64@/$a/g" \
-    -e "s/@AIWN_ARCH_RISCV64@/$r/g" -e "s/@AIWN_ARCH_E2K@/$e/g" \
-    -e 's/@AIWN_ARCH_WASM@/0/g; s/@AIWN_OS_OPENBSD@/0/g; s/@AIWN_OS_NETBSD@/0/g' \
-    -e 's|@CMAKE_INSTALL_PREFIX@|/usr|g' c/generated.h.in >"$tmp/generated.h"
 for mode in 0 1; do
   "$cc" -std=gnu11 -O2 -D_GNU_SOURCE -DAIWN_USE_IO_URING=$mode \
     -pthread -ffunction-sections -fdata-sections -Wl,--gc-sections \
-    -I"$tmp" -Ic -DAIWN_USE_RING_SOCKETS="$sockets" ${CFLAGS:-} \
+    -Ic -DAIWN_USE_RING_SOCKETS="$sockets" ${CFLAGS:-} \
     tests/backend/e2k/test_uring.c -o "$tmp/io-$mode"
 done
 run "$tmp/io-0" baseline

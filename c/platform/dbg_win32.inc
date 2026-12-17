@@ -5,12 +5,12 @@
 #  if !defined(__FreeBSD__) && !defined(_XOPEN_SOURCE)
 #    define _XOPEN_SOURCE 800
 #  endif
-#  include "c/aiwn_asm.h"
-#  include "c/aiwn_except.h"
-#  include "c/aiwn_hash.h"
-#  include "c/aiwn_mem.h"
-#  include "c/aiwn_multic.h"
-#  include "c/aiwn_que.h"
+#  include "aiwn_asm.h"
+#  include "aiwn_except.h"
+#  include "aiwn_hash.h"
+#  include "aiwn_mem.h"
+#  include "aiwn_multic.h"
+#  include "aiwn_que.h"
 #  include <signal.h>
 #  include <stdarg.h>
 #  include <stdint.h>

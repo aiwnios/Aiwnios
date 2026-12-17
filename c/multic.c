@@ -2,13 +2,13 @@
 #  define _GNU_SOURCE
 #endif
 
-#include "c/aiwn_arch.h"
-#include "c/aiwn_asm.h"
-#include "c/aiwn_except.h"
-#include "c/aiwn_fs.h"
-#include "c/aiwn_hash.h"
-#include "c/aiwn_mem.h"
-#include "c/aiwn_multic.h"
+#include "aiwn_arch.h"
+#include "aiwn_asm.h"
+#include "aiwn_except.h"
+#include "aiwn_fs.h"
+#include "aiwn_hash.h"
+#include "aiwn_mem.h"
+#include "aiwn_multic.h"
 #if defined(__EMSCRIPTEN__)
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"

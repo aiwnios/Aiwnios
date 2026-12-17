@@ -118,14 +118,24 @@ void *MemGetWritePtr(void *ptr);
 void *MemGetExecPtr(void *ptr);
 #if AIWN_OS_BSD_WX
 // W^X-safe mapping for code that is not allocated from an Aiwnios code
-// heap (MIR's thunks/wrappers).  Returns the exec alias; *rw receives the
+// heap (e.g. FFI thunks/wrappers).  Returns the exec alias; *rw receives the
 // writable alias.  AiwnUnmapCodePair() takes the exec alias.
 void *AiwnMapCodePair(size_t len, void **rw);
 void AiwnUnmapCodePair(void *exec, size_t len);
 #endif
 #if !AIWN_CAP_DUAL_CODE_MAP
-// with no dual mapping (Linux/Win64/macOS/aarch64) the write and exec
-// aliases are the same pointer; the helpers collapse to identity.
+/* With no dual mapping (Linux/Win64/macOS/aarch64), the write and exec aliases
+ * are identical; these helpers collapse to identity. */
 #  define MemGetWritePtr(x) (x)
 #  define MemGetExecPtr(x)  (x)
 #endif
+
+/* Convert an internal code pointer into the address safe to publish to
+ * generated code, hash entries, import slots, and AOT records. */
+static inline void *aiwn_publish_code_ptr(void *ptr) {
+#if AIWN_CAP_DUAL_CODE_MAP
+  return MemGetExecPtr(ptr);
+#else
+  return ptr;
+#endif
+}

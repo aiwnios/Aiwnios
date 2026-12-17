@@ -20,7 +20,7 @@ for os in openbsd netbsd; do
   echo "=== $UPPER compile-emulation ==="
   for src in c/*.c; do
     case "$src" in
-      c/wasm_misc.c) continue ;;
+      c/wasm_state.c) continue ;;
     esac
     if $CC $BASE $DEF $SHIM -fsyntax-only "$src" 2>/tmp/bsd_emu_err; then
       pass=$((pass+1))

@@ -1,7 +1,7 @@
 #-*- vi: set et ft=cmake ts=2 sts=2 sw=2 fenc=utf-8            :vi -*-┐
 #─────────────────────────────────────────────────────────────────────┘
-# single C-side arch view, mirrored by c/aiwn_arch.h.  DetectArch
-# names aarch64 "arm64"; keep that spelling out of the C sources.
+# Target architecture and OS predicates live in c/aiwn_arch.h via compiler
+# predefined macros (zero generated config headers).
 set(AIWN_ARCH_AARCH64 0)
 set(AIWN_ARCH_X86_64 0)
 set(AIWN_ARCH_WASM 0)
@@ -23,35 +23,30 @@ elseif (ARCH STREQUAL "wasm32")
 else ()
   message(FATAL_ERROR "Unsupported AIWN architecture: ${ARCH}")
 endif ()
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/generated.h.in"
-               "${CMAKE_CURRENT_BINARY_DIR}/generated.h" @ONLY)
 
 set(CMAKE_C_FLAGS_RELEASE "-O3")
 set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/aiwn.h"
-  "${CMAKE_CURRENT_SOURCE_DIR}/bungis.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/cir.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/cque.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/dbg.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/except.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/direct_handoff.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ffi_gen.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/fs.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/hash.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/direct_handoff.c" # Stage 3 direct IR handoff
-  "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/lex.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/logo.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/loader.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/logo.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/lzw.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/mem.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/misc.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/multic.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/optpass.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/parser.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/runtime.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/socket.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/ulock.h"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
 # the CL_* contract is consumed by the AIR backend across all architectures.
 list(APPEND C_SOURCES cl_bridge.c)
@@ -76,7 +71,9 @@ set(COMP_OPTS
   -fno-strict-aliasing
   -Wnull-dereference
 )
-target_compile_definitions(aiwnios PRIVATE _GNU_SOURCE=1)
+target_compile_definitions(aiwnios PRIVATE
+  _GNU_SOURCE=1
+  AIWNIOS_INSTALL_DIR="${CMAKE_INSTALL_PREFIX}")
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
   list(APPEND COMP_OPTS
     -fno-signaling-nans
@@ -120,7 +117,7 @@ endif()
 
 target_sources(${PROJECT_NAME} PRIVATE ${C_SOURCES})
 if (AIWN_WASM)
-  target_sources(${PROJECT_NAME} PRIVATE wasm_state.c wasm_misc.c
+  target_sources(${PROJECT_NAME} PRIVATE wasm_state.c
                  aiwn_wasm_bundle.c wasm_disasm.c)
 endif ()
 if (AIWN_WASM_HCRT)
@@ -128,7 +125,8 @@ if (AIWN_WASM_HCRT)
   target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_WASM_HCRT=1)
 endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
-target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${AIWN_AIR_INCLUDE_DIR}")
+target_include_directories(${PROJECT_NAME} PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${AIWN_AIR_INCLUDE_DIR}")
 
 # AIR is the sole code generator backend.
 if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")

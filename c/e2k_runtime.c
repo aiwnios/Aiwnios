@@ -6,7 +6,6 @@
 #endif
 #include "e2k_runtime.h"
 #include "aiwn_asm.h"
-#include "aiwn_code_ptr.h"
 #include "aiwn_mem.h"
 #include "cl_bridge.h"
 #include "vendor/air/src/e2k_bridge.h"

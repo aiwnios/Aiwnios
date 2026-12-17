@@ -785,7 +785,7 @@ static int RemoveMemPairByRX(void *rx, CMemPair *out) {
   return 1;
 }
 
-// W^X-safe code mapping for consumers outside the Aiwnios heap (MIR's
+// W^X-safe code mapping for consumers outside the Aiwnios heap (FFI thunks/
 // default code allocator allocates thunks and wrappers this way).  Map two
 // aliases of the same pages, register them like the heap's own pairs, and
 // hand out the executable alias.  Writes go through MemGetWritePtr(rx).

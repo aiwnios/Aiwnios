@@ -9,10 +9,6 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/aiwn-e2k-gateway.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 : "${CC:=lcc}"
-sed -e 's/@AIWN_ARCH_X86_64@/0/g; s/@AIWN_ARCH_AARCH64@/0/g' \
-    -e 's/@AIWN_ARCH_RISCV64@/0/g; s/@AIWN_ARCH_E2K@/1/g' \
-    -e 's/@AIWN_ARCH_WASM@/0/g; s/@AIWN_OS_OPENBSD@/0/g; s/@AIWN_OS_NETBSD@/0/g' \
-    -e 's|@CMAKE_INSTALL_PREFIX@|/usr|g' "$root/c/generated.h.in" >generated.h
 "$CC" -std=gnu11 -O2 -pthread -ffunction-sections -fdata-sections \
   -DAIR_E2K_PROFILE="${AIR_E2K_PROFILE:-0}" \
   -DAIR_E2K_LINK_BYPASS="${AIR_E2K_LINK_BYPASS:-0}" \

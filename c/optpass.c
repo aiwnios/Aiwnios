@@ -1396,7 +1396,7 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
           goto fin;
           break;
         case IC_BASE_PTR:
-// MIR's frame model is target-independent: frame_base = frame_alloc +
+// The AIR backend's frame model is target-independent: frame_base = frame_alloc +
 // frame_size and FRAME(off) resolves to frame_base - off.  An array element
 // at index i therefore lives at FRAME(base - i*size), not FRAME(base + ...).
 // The aarch64 port used += here (copied from the "stack grows up" fallback)

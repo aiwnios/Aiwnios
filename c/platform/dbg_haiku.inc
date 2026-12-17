@@ -1,12 +1,12 @@
 // Signal-based debugger and fault handler for Haiku OS x86-64.
 // Haiku does not provide POSIX ptrace(2); synchronous faults and SIGTRAP are
 // handled directly via SA_SIGINFO and forwarded to HolyC's AiwniosDbgCB.
-#include "c/aiwn_asm.h"
-#include "c/aiwn_except.h"
-#include "c/aiwn_hash.h"
-#include "c/aiwn_mem.h"
-#include "c/aiwn_multic.h"
-#include "c/aiwn_que.h"
+#include "aiwn_asm.h"
+#include "aiwn_except.h"
+#include "aiwn_hash.h"
+#include "aiwn_mem.h"
+#include "aiwn_multic.h"
+#include "aiwn_que.h"
 #include <dlfcn.h>
 #include <signal.h>
 #include <stdint.h>

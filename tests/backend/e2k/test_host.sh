@@ -3,7 +3,6 @@
 set -eu
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 build=$(cd "${1:?pass an e2k CMake build directory}" && pwd)
-test -f "$build/c/generated.h"
 air=$root/vendor/air
 work=$(mktemp -d "${TMPDIR:-/tmp}/aiwn-e2k-host.XXXXXX")
 trap 'rm -rf "$work"' EXIT

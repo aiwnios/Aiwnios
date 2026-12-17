@@ -2,7 +2,7 @@
  *
  * Text-mode (TUI) terminal input/output backend for POSIX and Windows.
  */
-#include "c/aiwn_tui.h"
+#include "aiwn_ui.h"
 #if defined(__EMSCRIPTEN__)
 void TermSetKbCb(void *fptr, void *data) {
   (void)fptr;
@@ -23,8 +23,8 @@ void TUIInputLoop(int64_t *ul) {
   (void)ul;
 }
 #else
-#  include "c/aiwn_asm.h"
-#  include "c/aiwn_mem.h"
+#  include "aiwn_asm.h"
+#  include "aiwn_mem.h"
 #  include <ctype.h>
 #  include <stdio.h>
 #  include <stdlib.h>

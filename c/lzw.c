@@ -1,5 +1,5 @@
 // https://github.com/eloj/lzw-eddy/blob/master/lzw.h
-#include "c/lzw.h"
+#include "lzw.h"
 
 #include <stdbool.h>
 #include <stddef.h>

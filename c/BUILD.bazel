@@ -11,30 +11,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "aiwn_hash.h",
     "aiwn_lexparser.h",
-    "generated.h.in",
 ])
-
-# Generate c/generated.h from c/generated.h.in matching CMake's configure_file().
-genrule(
-    name = "generated_h",
-    srcs = ["generated.h.in"],
-    outs = ["generated.h"],
-    cmd = "sed -e 's|@AIWN_ARCH_E2K@|0|g' " + select({
-        "//bazel:os_freebsd": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr/local|g' ",
-        "//conditions:default": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr|g' ",
-    }) + select({
-        "//bazel:is_wasm": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|1|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
-        "//bazel:cpu_x86_64": "-e 's|@AIWN_ARCH_X86_64@|1|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
-        "//bazel:cpu_aarch64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|1|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
-        "//bazel:cpu_riscv64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|1|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
-        "//bazel:cpu_s390x": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|1|g' ",
-        "//conditions:default": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
-    }) + select({
-        "//bazel:os_openbsd": "-e 's|@AIWN_OS_OPENBSD@|1|g' -e 's|@AIWN_OS_NETBSD@|0|g' ",
-        "//bazel:os_netbsd": "-e 's|@AIWN_OS_OPENBSD@|0|g' -e 's|@AIWN_OS_NETBSD@|1|g' ",
-        "//conditions:default": "-e 's|@AIWN_OS_OPENBSD@|0|g' -e 's|@AIWN_OS_NETBSD@|0|g' ",
-    }) + "$< > $@",
-)
 
 _SDL_COPTS = select({
     "//bazel:os_linux": ["-isystem", "/usr/include/SDL2"],
@@ -57,7 +34,7 @@ cc_library(
     hdrs = glob([
         "**/*.h",
         "**/*.inc",
-    ]) + [":generated.h"],
+    ]),
     includes = ["."],
     deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],
@@ -127,10 +104,8 @@ cc_library(
 cc_library(
     name = "runtime_core",
     srcs = [
-        "bungis.c",
         "cque.c",
         "dbg.c",
-        "except.c",
         "ffi_gen.c",
         "fs.c",
         "hash.c",
@@ -138,8 +113,8 @@ cc_library(
         "logo.c",
         "lzw.c",
         "mem.c",
-        "misc.c",
         "multic.c",
+        "runtime.c",
         "socket.c",
         "sound.c",
         "tui.c",
@@ -148,7 +123,6 @@ cc_library(
         "//bazel:is_wasm": [
             "aiwn_wasm_bundle.c",
             "wasm_disasm.c",
-            "wasm_misc.c",
             "wasm_state.c",
         ],
         "//bazel:is_wasm_hcrt": [

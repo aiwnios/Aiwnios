@@ -7,7 +7,6 @@
 extern int64_t DoNothing(void);
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
-#include "aiwn_code_ptr.h"
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
@@ -2632,7 +2631,7 @@ static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
     return true;
   }
   // With strings on the heap the Rust backend lowers IC_STR to iconst(m->str)
-  // directly (see cranelift_backend/src/lib.rs).  Return that address here so
+  // directly in the backend.  Return that address here so
   // string tables like x86_op_name[] skip a full JIT compile per element.
   // Without the flag IC_STR is a symbol/reloc, so it must not be folded.
   if (only->op == IC_STR && (ccmp->flags & CCF_STRINGS_ON_HEAP) && only->misc) {
@@ -4496,7 +4495,7 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
     SysSymImportsResolve(name, 0);
   }
   if (!HashFind(name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    // Here's the deal,for Load(in arm_loader.c),we can use HTT_EXPORT_SYS_SYM.
+    // Exported symbols are resolved by the AOT loader via HTT_EXPORT_SYS_SYM.
     // Reuse the FFI thunk just generated for fun->fun_ptr instead of emitting
     // an identical duplicate thunk per C symbol.
     *(exp = A_CALLOC(sizeof(CHashExport), NULL)) =

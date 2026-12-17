@@ -1,7 +1,6 @@
 // HolyC-to-AIR backend. The private implementation fragments below form one
 // translation unit: helpers and state stay private, and hot lowering calls
 // remain eligible for inlining on every target.
-#include "aiwn_code_ptr.h"
 #include "cl_bridge.h"
 
 #include "aiwn_hash.h"
@@ -36,7 +35,41 @@
 
 #include "backend/options.inc"
 #include "backend/state.inc"
-#include "backend/data.inc"
+
+/* ---- Inline assembly relocation helpers --------------------------------- */
+static int collect_asm_relocs(const CLFlatNode *nd, AsmReloc **out) {
+  void *ptr = nd->misc4;
+  int n = CL_AsmRelocCount(ptr);
+  *out = NULL;
+  if (n <= 0)
+    return 0;
+  AsmReloc *r = calloc((size_t)n, sizeof *r);
+  if (!r)
+    FAIL("out of memory");
+  for (int i = 0; i < n; i++) {
+    AsmRelocOut o;
+    memset(&o, 0, sizeof o);
+    CL_AsmRelocAt(ptr, i, &o);
+    r[i].off = o.off;
+    r[i].width = o.width;
+    r[i].kind = o.kind;
+    r[i].flags = o.flags;
+    r[i].addend = o.addend;
+    memcpy(r[i].name, o.name, sizeof r[i].name);
+    r[i].name[sizeof r[i].name - 1] = 0;
+  }
+  *out = r;
+  return n;
+aiwn_fail:
+  return 0;
+}
+
+static void asm_write_patch(unsigned char *site, int width, int64_t value) {
+  uint64_t u = (uint64_t)value;
+  for (int i = 0; i < width; i++)
+    site[i] = (unsigned char)(u >> (8 * i));
+}
+
 #include "backend/calls.inc"
 #include "backend/wasm.inc"
 #if AIWN_ARCH_RISCV64 || AIWN_ARCH_AARCH64
@@ -78,7 +111,77 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 #if AIWN_BLOCK_E2K
 #  include "backend/e2k_publish.inc"
 #endif
-#include "backend/compile.inc"
+
+/* ---- Compile orchestration (AIR is the sole backend) -------------------- */
+static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
+                          CHeapCtrl *heap) {
+  CLFuncInfo info;
+  CL_GetFuncInfo(cc, &info);
+  CLIrArray arr = CL_IrArrayBuild(cc);
+  if (!arr.order || !arr.chunks || arr.n_order <= 0)
+    FAIL("IR view empty");
+#if AIWN_BLOCK_WASM
+  if (info.is_aot && CL_AotBundleActive()) {
+    const char *why = NULL;
+    char *entry = air_try_wasm_aot(cc, &arr, &info, res_sz, dbg_info, &why);
+    if (entry)
+      return entry;
+    const char *name = CL_AotFunName(cc);
+    FAIL("AIR Wasm AOT failed on '%s': %s", name && *name ? name : "<anon>",
+         why ? why : "unknown");
+  }
+#  if defined(__EMSCRIPTEN__)
+  if (!info.is_aot) {
+    const char *why = NULL;
+    char *result = air_try_wasm(cc, &arr, &info, res_sz, dbg_info, &why);
+    if (result)
+      return result;
+    const char *name =
+        aiwn_compile_dbg_name(CL_CurFuncName(cc), &arr, (uint32_t)arr.n_order);
+    FAIL("AIR Wasm JIT failed on '%s': %s", name, why ? why : "unknown");
+  }
+#  endif
+#endif
+#if AIWN_BLOCK_E2K
+  {
+    const char *why = NULL;
+    char *entry = air_try_e2k(cc, &arr, &info, res_sz, dbg_info, heap, &why);
+    if (entry)
+      return entry;
+    const char *fn = info.is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    FAIL("AIR e2k failed on '%s' (aot=%d nodes=%d): %s",
+         fn && *fn ? fn : "<anon>", info.is_aot, arr.n_order - 1,
+         why ? why : "unknown");
+  }
+#elif AIWN_BLOCK_NATIVE
+  {
+    const char *block_reason = NULL;
+    char *entry = air_try_compile(cc, &arr, &info, res_sz, dbg_info, heap,
+                                  &block_reason);
+    if (aiwn_env_snapshot().block_trace) {
+      const char *fn = info.is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+      fprintf(stderr, "air-backend %s fun='%s' entry=%p nodes=%d bytes=%lld%s%s\n",
+              entry ? "owned" : "failed", fn && *fn ? fn : "<anon>",
+              (void *)entry, arr.n_order - 1,
+              (long long)(entry && res_sz ? *res_sz : 0),
+              block_reason ? " reason=" : "", block_reason ? block_reason : "");
+    }
+    if (entry)
+      return entry;
+    const char *fn = info.is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    FAIL("AIR backend failed on '%s' (aot=%d nodes=%d): %s",
+         fn && *fn ? fn : "<anon>", info.is_aot, arr.n_order - 1,
+         block_reason ? block_reason : "unknown");
+  }
+#else
+  (void)res_sz;
+  (void)dbg_info;
+  (void)heap;
+  FAIL("Unsupported target architecture for AIR backend");
+#endif
+aiwn_fail:
+  return NULL;
+}
 
 // ---------------------------------------------------------------------------
 // C entry point

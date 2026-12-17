@@ -1,10 +1,7 @@
-#include "c/aiwn_asm.h"
-#include "c/aiwn_logo.h"
-#include "c/aiwn_mem.h"
-#include "c/aiwn_snd.h"
-#include "c/aiwn_tui.h"
-#include "c/aiwn_windows.h"
-#include "c/lzw.h"
+#include "aiwn_asm.h"
+#include "aiwn_ui.h"
+#include "aiwn_mem.h"
+#include "lzw.h"
 #include <stdatomic.h>
 #if !defined(__EMSCRIPTEN__)
 // mingw's SDL headers pull in x86intrin.h, which needs the AVX types that

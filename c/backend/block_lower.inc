@@ -1,6 +1,6 @@
 /* HolyC CIR -> AirFunction lowering, native code generation, data-blob
  * finalization, relocation patching, and runtime registration.
- * Zero dependency on vendor/mir/. */
+ * Lowers HolyC CIR directly into AIR SSA IR across all targets. */
 #if AIWN_BLOCK_E2K || (AIWN_BLOCK_WASM && !AIWN_BLOCK_NATIVE)
 #include "air/air.h"
 #include "air/block_ir.h"
@@ -2399,7 +2399,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         air_emit(al, AIR_RAW_ASM, AIR_I64, 0, 0, 0, (int)aid, 0);
       } else {
 #if AIWN_ARCH_RISCV64
-        /* Install the caller's HolyC frame base from a0, matching MIR's
+        /* Install the caller's HolyC frame base from a0, matching the AOT
            wrapper contract in lower.inc. */
         static const unsigned char prologue[] = {
           0x41, 0x11, 0x22, 0xe0, 0x06, 0xe4, 0x2a, 0x84

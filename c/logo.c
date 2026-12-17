@@ -1,4 +1,4 @@
-#include "c/aiwn_logo.h"
+#include "aiwn_ui.h"
 
 const struct CLogo aiwnios_logo = {
     128,

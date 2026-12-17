@@ -1,8 +1,28 @@
 #pragma once
-#include "aiwn_io_uring.h"
+#include "aiwn_arch.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+
+/* io_uring is enabled by default on all native Linux targets; runtime falls
+ * back transparently to POSIX syscalls if the host kernel disables it. */
+#ifndef AIWN_USE_IO_URING
+#  if AIWN_OS_LINUX
+#    define AIWN_USE_IO_URING 1
+#  else
+#    define AIWN_USE_IO_URING 0
+#  endif
+#endif
+
+#ifndef AIWN_USE_RING_SOCKETS
+#  define AIWN_USE_RING_SOCKETS 0
+#endif
+
+#if AIWN_USE_IO_URING
+struct io_uring_sqe;
+bool AiwnRingRun(const struct io_uring_sqe *ops, unsigned count, int *results);
+bool AiwnRingOne(const struct io_uring_sqe *op, int *result);
+#endif
 
 #if AIWN_ARCH_E2K || AIWN_USE_IO_URING
 // File size (directory entry count for directories), Unix mtime, is_dir.

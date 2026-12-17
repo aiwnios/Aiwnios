@@ -8,33 +8,31 @@
 
 #include "argtable3.h"
 #if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !defined(__EMSCRIPTEN__)
-#  include "c/aiwn_wasm.h"
-#  include "c/aiwn_wasm_bundle.h"
+#  include "aiwn_wasm.h"
+#  include "aiwn_wasm_bundle.h"
 #endif
-#include "c/aiwn_arch.h"
+#include "aiwn_arch.h"
 #if AIWN_ARCH_E2K
-#  include "c/e2k_runtime.h"
+#  include "e2k_runtime.h"
 #  include "vendor/air/src/e2k_decode.h"
 #endif
-#include "c/aiwn_asm.h"
-#include "c/aiwn_except.h"
-#include "c/aiwn_fs.h"
-#include "c/aiwn_lexparser.h"
-#include "c/aiwn_mem.h"
-#include "c/aiwn_multic.h"
-#include "c/aiwn_que.h"
-#include "c/aiwn_snd.h"
-#include "c/aiwn_sock.h"
-#include "c/aiwn_tui.h"
+#include "aiwn_asm.h"
+#include "aiwn_except.h"
+#include "aiwn_fs.h"
+#include "aiwn_lexparser.h"
+#include "aiwn_mem.h"
+#include "aiwn_multic.h"
+#include "aiwn_que.h"
+#include "aiwn_ui.h"
+#include "aiwn_sock.h"
 #if defined(__EMSCRIPTEN__)
-#  include "c/aiwn_wasm.h"
-#  include "c/aiwn_wasm_bundle.h"
+#  include "aiwn_wasm.h"
+#  include "aiwn_wasm_bundle.h"
 #endif
-#include "c/aiwn_windows.h"
-#include "c/cl_bridge.h"
-#include "c/backend/aot_inline_bridge.h"
-#include "c/backend/jvm_bridge.h"
-#include "c/hc_ir_mirror.h" // Stage 0 IR handoff descriptor
+#include "cl_bridge.h"
+#include "backend/aot_inline_bridge.h"
+#include "backend/jvm_bridge.h"
+#include "hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
 #if !defined(__EMSCRIPTEN__)

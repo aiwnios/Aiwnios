@@ -37,13 +37,13 @@ typedef struct CMemberLst {
 #define HTF_EXTERN          0x40
 #define HTT_IMPORT_SYS_SYM  0x80
 #define HTT_EXPORT_SYS_SYM  0x100
-#define HTT_IMPORT_SYS_SYM2 0x200 // See arm_loader.c
+#define HTT_IMPORT_SYS_SYM2 0x200 /* Deferred AOT import entry (see loader.c). */
 
 typedef struct CHash {
   char *str;
   int32_t type, use_cnt;
 } CHash;
-// `CHashTable` is an opaque Rust handle (`cranelift_backend/src/hash.rs`): a
+// `CHashTable` is an opaque C11 hash table handle (implemented in c/hash.c): a
 // plain hashbrown `name -> entries` map plus an insertion-order list.  C only
 // passes the handle back to the functions declared at the bottom of this
 // header, so there is no bucket array, type chain or per-task arena to touch.

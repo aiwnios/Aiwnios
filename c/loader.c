@@ -2,7 +2,6 @@
 #if AIWN_ARCH_E2K
 #  include "../vendor/air/src/e2k_encode.h"
 #endif
-#include "aiwn_code_ptr.h"
 #include "aiwn_asm.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_except.h"

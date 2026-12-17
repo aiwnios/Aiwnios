@@ -48,10 +48,10 @@ if [ "$STAGED" -eq 1 ]; then
     esac
   done < <(git diff --cached --name-only --diff-filter=ACM)
 else
-  for f in c/backend.c c/bungis.c c/cir.c c/cl_bridge.c c/cque.c c/dbg.c \
-           c/direct_handoff.c c/except.c c/ffi_gen.c c/fs.c c/hash.c c/lex.c \
-           c/loader.c c/lzw.c c/main.c c/mem.c c/misc.c c/multic.c \
-           c/optpass.c c/parser.c c/socket.c c/sound.c c/tui.c c/windows.c; do
+  for f in c/backend.c c/cir.c c/cl_bridge.c c/cque.c c/dbg.c c/direct_handoff.c \
+           c/ffi_gen.c c/fs.c c/hash.c c/lex.c c/loader.c c/lzw.c c/main.c \
+           c/mem.c c/multic.c c/optpass.c c/parser.c c/runtime.c c/socket.c \
+           c/sound.c c/tui.c c/windows.c; do
     [ -f "$f" ] && C_FILES+=("$f")
   done
 fi
@@ -77,7 +77,9 @@ emit_gh_warnings() {
 # --- 1. C clang-tidy ---
 if [ "${#C_FILES[@]}" -gt 0 ]; then
   if command -v clang-tidy >/dev/null 2>&1; then
-    if [ ! -f "$BUILD_DIR/compile_commands.json" ]; then
+    if [ ! -f "$BUILD_DIR/compile_commands.json" ] || \
+       [ "$ROOT/CMakeLists.txt" -nt "$BUILD_DIR/compile_commands.json" ] || \
+       [ "$ROOT/c/CMakeLists.txt" -nt "$BUILD_DIR/compile_commands.json" ]; then
       cmake -S "$ROOT" -B "$BUILD_DIR" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
         -DAIWN_SKIP_BOOTSTRAP=ON >/dev/null 2>&1 || true
     fi

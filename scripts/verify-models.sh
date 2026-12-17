@@ -53,24 +53,6 @@ resolve_air_dir() {
   printf '%s\n' "$air_dir"
 }
 
-write_generated_h() {
-  local out_dir=$1
-  mkdir -p "$out_dir"
-  cat >"$out_dir/generated.h" <<'EOF'
-#pragma once
-#define AIWNIOS_INSTALL_DIR ""
-#define AIWN_ARCH_X86_64 1
-#define AIWN_ARCH_AARCH64 0
-#define AIWN_ARCH_WASM 0
-#define AIWN_ARCH_RISCV64 0
-#define AIWN_ARCH_E2K 0
-#define AIWN_ARCH_S390X 0
-#define AIWN_OS_OPENBSD 0
-#define AIWN_OS_NETBSD 0
-#define AIWN_OS_HAIKU 0
-EOF
-}
-
 run_real_code_mc() {
   local build_dir air_dir
   build_dir="$(mktemp -d "${TMPDIR:-/tmp}/aiwn-real-mc.XXXXXX")"
@@ -85,7 +67,6 @@ run_real_code_mc() {
 
   echo "--- 3.2 Real c/ Verification (hash.c, cir.c, mem.c, multic_posix.inc, wasm_state.c) ---"
   mkdir -p "$build_dir/gen/emscripten"
-  write_generated_h "$build_dir/gen"
   cat >"$build_dir/gen/emscripten.h" <<'EOF'
 #pragma once
 #define EMSCRIPTEN_KEEPALIVE
@@ -204,13 +185,12 @@ if (( ! REAL_ONLY )); then
   "$TOOLS_DIR/mc_c_invariants"
 
   echo "--- Compiling & running tests/mc/mc_c_invariants.c + real c/cir.c + real c/hash.c ---"
-  write_generated_h "$TOOLS_DIR/gen"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -I"$ROOT_DIR/c" -I"$TOOLS_DIR/gen" -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
+    -I"$ROOT_DIR/c" -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -I"$ROOT_DIR/c" -I"$TOOLS_DIR/gen" -c "$ROOT_DIR/c/hash.c" -o "$TOOLS_DIR/hash.o"
+    -I"$ROOT_DIR/c" -c "$ROOT_DIR/c/hash.c" -o "$TOOLS_DIR/hash.o"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -DMC_LINK_REAL_CIR -DMC_LINK_REAL_HASH -I"$ROOT_DIR/c" -I"$TOOLS_DIR/gen" \
+    -DMC_LINK_REAL_CIR -DMC_LINK_REAL_HASH -I"$ROOT_DIR/c" \
     "$ROOT_DIR/tests/mc/mc_c_invariants.c" "$TOOLS_DIR/cir.o" "$TOOLS_DIR/hash.o" -o "$TOOLS_DIR/mc_c_real"
   "$TOOLS_DIR/mc_c_real"
 

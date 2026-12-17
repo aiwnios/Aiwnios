@@ -1,6 +1,6 @@
 // FFI dispatch and target-specific C-import call thunks.
 #if AIWN_ARCH_E2K
-#  include "c/e2k_runtime.h"
+#  include "e2k_runtime.h"
 #  include "vendor/air/src/e2k_bridge.h"
 #endif
 
