@@ -1169,7 +1169,7 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
         id = CIR_VALUE_ARG_BIAS + ordinal - 1;
       m->opt_idx = id && (m->reg == REG_MAYBE || m->reg == REG_ALLOC) &&
           !m->dim.next && !m->fun_ptr && !(m->flags & MLF_STATIC) &&
-          raw >= RT_I64i && raw <= RT_PTR &&
+          raw >= RT_I64i && raw <= RT_F64 &&
           (raw == RT_PTR || (!m->member_class->members_lst && m->member_class->sz == 8)) ?
           -((id << 4) | raw) : 0;
       if (m->reg == REG_MAYBE || m->reg == REG_ALLOC || (m->flags & MLF_STATIC))

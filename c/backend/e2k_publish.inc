@@ -38,6 +38,14 @@ static uint32_t air_e2k_opt_flags(void) {
       f |= AIR_E2K_OPT_IFCONV;
     if (air_e2k_env_bool("AIWN_E2K_IPD_POLICY", AIWN_E2K_DEFAULT_IPD_POLICY))
       f |= AIR_E2K_OPT_IPD_POLICY;
+    if (air_e2k_env_bool("AIWN_E2K_ADDR_FOLD", AIWN_E2K_DEFAULT_ADDR_FOLD))
+      f |= AIR_E2K_OPT_ADDR_FOLD;
+    if (air_e2k_env_bool("AIWN_E2K_FP_OPT", AIWN_E2K_DEFAULT_FP_OPT))
+      f |= AIR_E2K_OPT_FP_OPT;
+    if (air_e2k_env_bool("AIWN_E2K_CALLEE_SAVED", AIWN_E2K_DEFAULT_CALLEE_SAVED))
+      f |= AIR_E2K_OPT_CALLEE_SAVED;
+    if (air_e2k_env_bool("AIWN_E2K_TCO", AIWN_E2K_DEFAULT_TCO))
+      f |= AIR_E2K_OPT_TCO;
     flags = f;
     cached = 1;
   }

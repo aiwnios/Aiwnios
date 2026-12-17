@@ -215,7 +215,8 @@ int64_t AIWNIOS_getcontext(void *dest) {
   AirE2kEntry *e = air_e2k_thread()->active;
   if (!e)
     bridge_error("no active guest context to save");
-  AirE2kContext ctx = {e->pc, e->sp, e->fp, e->scope, e->stack_hi};
+  AirE2kContext ctx = {e->pc, e->sp, e->fp, e->scope, e->stack_hi, {0}};
+  memcpy(ctx.g, e->saved_g, sizeof(ctx.g));
   memcpy(dest, &ctx, sizeof(ctx));
   return 0;
 }

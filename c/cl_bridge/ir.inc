@@ -1,4 +1,7 @@
 // Zero-copy IR view, function metadata, CCodeMisc, globals, and reloc names.
+#ifdef __e2k__
+#include "../e2kconfig.h"
+#endif
 
 // Only a directly observed entry qualifies. Never dereference a raw immediate
 // or look up a body by name. AOT, by-reference imports, computed expressions
@@ -33,25 +36,51 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
   static _Thread_local int enabled, trace;
   if (!enabled) {
     const char *v=getenv("AIWN_CIR_TYPED_LOCALS");
+#if defined(__e2k__) && AIWN_E2K_DEFAULT_TYPED_LOCALS
+    enabled = (!v || !*v) ? 1 : (!strcmp(v,"1") || !strcmp(v,"on")) ? 1 : -1;
+#else
     enabled = v && !strcmp(v,"1") ? 1 : -1;
+#endif
     trace = getenv("AIWN_CIR_TYPED_TRACE")!=NULL;
   }
   if (enabled < 0 || !CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE)) ||
       a->n_order > 4096) return;
   int any = 0;
+  unsigned char bytes[4097]={0}, bad[128]={0};
+  int ends[128]={0}, types[128]={0};
   for (int e=1; e<a->n_order; ++e) {
     CIRNode *n=CIR_AT(a,a->order[e]);
-    if (n->op==IC_RAW_BYTES || n->op==IC_ADDR_OF || n->op==IC_LOCK ||
-        (n->op>=IC_BT && n->op<=IC_LBTR) || n->op==IC_TYPECAST || n->op==IC_SUB_CALL || n->op==IC_SUB_RET ||
+    if (n->op==IC_RAW_BYTES || n->op==IC_LOCK ||
+        n->op==IC_SUB_CALL || n->op==IC_SUB_RET ||
         n->op==IC_SUB_PROLOG || n->op==IC_GET_VARGS_PTR ||
         (n->flags&ICF_LOCK_EXPR)) return;
+    if (n->op==IC_ADDR_OF) {
+      CIRNode *prev = e > 1 ? CIR_AT(a, a->order[e - 1]) : NULL;
+      if (prev && prev->op == IC_BASE_PTR) {
+        if (prev->local_id < 0 && prev->local_id >= -2047)
+          bad[(-prev->local_id) >> 4] = 1;
+      } else if (prev && prev->op == IC_DEREF) {
+        /* &ptr->field or &arr[i]: dereferenced address, not a scalar local slot. */
+      } else if (prev && prev->op == IC_TYPECAST && e > 2) {
+        CIRNode *p2 = CIR_AT(a, a->order[e - 2]);
+        if (p2->op == IC_BASE_PTR) {
+          if (p2->local_id < 0 && p2->local_id >= -2047)
+            bad[(-p2->local_id) >> 4] = 1;
+        } else return;
+      } else {
+        return;
+      }
+    } else if (n->op==IC_TYPECAST) {
+      CIRNode *prev = e > 1 ? CIR_AT(a, a->order[e - 1]) : NULL;
+      if (prev && prev->op == IC_BASE_PTR &&
+          prev->local_id < 0 && prev->local_id >= -2047)
+        bad[(-prev->local_id) >> 4] = 1;
+    }
     if (n->op==IC_BASE_PTR && n->local_id<0) any=1;
   }
   if (!any) return;
   // Byte ownership by declaration prevents an untagged/overlapping view of a
   // local from disagreeing with its SSA value. No unbounded frame allocation.
-  unsigned char bytes[4097]={0}, bad[128]={0};
-  int ends[128]={0}, types[128]={0};
   for (int e=1; e<a->n_order; ++e) {
     CIRNode *n=CIR_AT(a,a->order[e]);
     if (n->op!=IC_BASE_PTR) continue;
@@ -61,7 +90,7 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
     if (!id && off<=0) continue; // caller arguments cannot overlap private slots
     if(off<=0 || off>4096) return;
     if(id) {
-      if(raw!=n->raw || raw<RT_I64i || raw>RT_PTR ||
+      if(raw!=n->raw || raw<RT_I64i || raw>RT_F64 ||
          off<8 || (ends[id] && (ends[id]!=off || types[id]!=raw))) bad[id]=1;
       ends[id]=off; types[id]=raw;
     }
@@ -163,7 +192,11 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
   static _Thread_local int enabled, trace;
   if (!enabled) {
     const char *v = getenv("AIWN_CIR_VALUE_ARGS");
+#if defined(__e2k__) && AIWN_E2K_DEFAULT_VALUE_ARGS
+    enabled = (!v || !*v) ? 1 : (!strcmp(v, "1") || !strcmp(v, "on")) ? 1 : -1;
+#else
     enabled = v && !strcmp(v, "1") ? 1 : -1;
+#endif
     trace = getenv("AIWN_CIR_VALUE_ARGS_TRACE") != NULL;
   }
   if (enabled < 0 || info->is_vargs || info->param_count <= 0 ||
@@ -217,8 +250,8 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
     if (!h->has_frame) continue;
     if (h->end < -4096 || h->end > 4096) return 0;
     const int decl_raw = -(int64_t)h->tag & 15;
-    if (h->raw >= RT_I64i && h->raw <= RT_PTR &&
-        decl_raw >= RT_I64i && decl_raw <= RT_PTR &&
+    if (h->raw >= RT_I64i && h->raw <= RT_F64 &&
+        decl_raw >= RT_I64i && decl_raw <= RT_F64 &&
         CIR_ValueArgIndex(h->tag) == i &&
         (h->prologue_dest || h->raw == decl_raw))
       ok |= UINT64_C(1) << i;

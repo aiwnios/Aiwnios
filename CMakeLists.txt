@@ -107,6 +107,16 @@ target_architecture(ARCH)
 set(_aiwn_lto_default ON)
 if (ARCH STREQUAL "e2k")
   set(_aiwn_lto_default OFF)
+  # Target Elbrus-8SV (E8C2, ISA v5) explicitly and enable aggressive LCC loop
+  # unrolling for the host compiler & AIR backend on E2K.
+  if (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_C_COMPILER MATCHES "lcc")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-march=elbrus-v5>
+                        $<$<COMPILE_LANGUAGE:C,CXX>:-mtune=elbrus-8c2>
+                        $<$<COMPILE_LANGUAGE:C,CXX>:-funroll-scale=2.0>)
+  elseif (CMAKE_C_COMPILER_ID MATCHES "Clang")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-mcpu=elbrus-8c2>
+                        $<$<COMPILE_LANGUAGE:C,CXX>:-funroll-loops>)
+  endif ()
   set(AIWN_E2K_CONFIG_PROFILE "stock" CACHE STRING "E2K policy defaults (see c/e2kconfig.h)")
   set_property(CACHE AIWN_E2K_CONFIG_PROFILE PROPERTY STRINGS stock aligned-aot-trial)
   if (AIWN_E2K_CONFIG_PROFILE STREQUAL "aligned-aot-trial")

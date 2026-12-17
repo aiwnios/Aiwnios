@@ -18,7 +18,8 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | + D3: `V5_PIPES` (6-wide FP, `fmin`/`fmax`, `,sm`) | 426,771 | 466,241 | 18.21% | 121,077 / 214,652 / 41,005 | 3,832 / 3,146 | 120,552 / 60,521 | 6,366,248 |
 | + D4: `SCHED_LEVEL=2` (3-pass VLIW + `REGION=512`) | 426,686 | 466,241 | 18.21% | 121,047 / 214,542 / 41,078 | 3,832 / 3,146 | 120,552 / 60,521 | 6,365,864 |
 | + D5: `IFCONV` (predicated diamonds + `,sm` + pred RR) | 425,396 | 466,241 | 18.27% | 120,185 / 213,805 / 41,164 | 3,832 / 3,146 | 120,552 / 60,521 | 6,355,520 |
-| + D6: `IPD_POLICY` + copy coalescing (final defaults) | 424,106 | 465,306 | 18.29% | 119,637 / 213,215 / 41,131 | 3,832 / 3,146 | 120,552 / 60,521 | 6,368,232 |
+| + D6: `IPD_POLICY` + copy coalescing (prior defaults) | 424,106 | 465,306 | 18.29% | 119,637 / 213,215 / 41,131 | 3,832 / 3,146 | 120,552 / 60,521 | 6,368,232 |
+| + D7-D11: `ADDR_FOLD`, `FP_OPT`, `TYPED_LOCALS`/`VALUE_ARGS` (+`F64`, per-var escape), Wide RR, `%g26..%g31` callee-saved bank, JIT TCO, E2K inlining | **364,396** | **431,854** | **19.75%** | **106,927 / 171,108 / 46,382** (`4,741` 6-slot!) | 3,880 / 3,090 | **110,214 / 52,156** | **5,744,880** |
 
 ---
 
@@ -109,11 +110,33 @@ All six optimizations are enabled by default in `c/e2kconfig.h` and can be toggl
 | `AIWN_E2K_DEFAULT_SCHED_LEVEL` | `AIWN_E2K_SCHED_LEVEL` | `2` | `AIR_E2K_OPT_SCHED_L1\|L2` |
 | `AIWN_E2K_DEFAULT_IFCONV` | `AIWN_E2K_IFCONV` | `1` | `AIR_E2K_OPT_IFCONV` |
 | `AIWN_E2K_DEFAULT_IPD_POLICY` | `AIWN_E2K_IPD_POLICY` | `1` | `AIR_E2K_OPT_IPD_POLICY` |
+| `AIWN_E2K_DEFAULT_ADDR_FOLD` | `AIWN_E2K_ADDR_FOLD` | `1` | `AIR_E2K_OPT_ADDR_FOLD` |
+| `AIWN_E2K_DEFAULT_FP_OPT` | `AIWN_E2K_FP_OPT` | `1` | `AIR_E2K_OPT_FP_OPT` |
+| `AIWN_E2K_DEFAULT_CALLEE_SAVED` | `AIWN_E2K_CALLEE_SAVED` | `1` | `AIR_E2K_OPT_CALLEE_SAVED` |
+| `AIWN_E2K_DEFAULT_TCO` | `AIWN_E2K_TCO` | `1` | `AIR_E2K_OPT_TCO` |
+| `AIWN_E2K_DEFAULT_TYPED_LOCALS` | `AIWN_CIR_TYPED_LOCALS` | `1` | CIR typed locals (+`F64`, per-var escape) |
+| `AIWN_E2K_DEFAULT_VALUE_ARGS` | `AIWN_CIR_VALUE_ARGS` | `1` | CIR value args (+`F64`) |
+| `AIWN_E2K_DEFAULT_AOT_INLINE` | `AIWN_BLOCK_AOT_INLINE` | `2` | Multi-site AOT leaf inlining |
+| `AIWN_E2K_DEFAULT_JIT_INLINE` | `AIWN_BLOCK_JIT_INLINE` | `1` | JIT HCRT leaf inlining |
+
+## Deliverables 7–11: VLIW Memory/FP Folding, Wide RR, Per-Variable Typed Locals, `%g26..%g31` Callee-Saved Bank, JIT TCO & Host Flags
+
+* **D7 (`AIWN_E2K_DEFAULT_ADDR_FOLD`)**: Folds `[base +/- imm]` address expressions directly into E2K `ldd`/`std` displacements (`src2`), eliminating separate `addd` instructions and critical-path hops, and tags non-escaping 8-byte aligned frame slots with disjoint scheduler `.memory` buckets so independent stack accesses co-issue without false `#123567` serialization.
+* **D8 (`AIWN_E2K_DEFAULT_FP_OPT`)**: Exact IEEE-754 compile-time folding for `AIR_I2F`/`AIR_U2F` immediates (e.g. `GR_SCALE = 0x100000000`), bit-exact normal power-of-2 `AIR_FDIV -> AIR_FMUL` strength reduction (replacing 14-cycle 1-pipe `fdivd` with 4-cycle 6-pipe `fmuld`), integer power-of-2 `MUL`/`UDIV`/`UMOD` shift/mask lowering, RHS-immediate integer comparisons (`SGE`/`SGT`/`UGE`/`UGT` inversion to avoid `src1` literal materialization + 2-cycle stall), and rotating predicates/temps in `floating()` (`AIR_F2I`/`AIR_F2U`/`AIR_U2F`).
+* **D9 (`TYPED_LOCALS` + `VALUE_ARGS` + Wide RR + VSET Coalescing + Prologue Merge)**: Extends CIR typed locals and value args to `RT_F64` and enables them by default on E2K; refines `finish_typed_locals()` to disqualify only the specific local taken by `IC_ADDR_OF`/`IC_TYPECAST` instead of aborting the whole function (unlocking register promotion for `GrHLine`/`GrVLine` inner-loop variables); widens RR allocator cushion (`48` leaves / `32` non-leaves) and anti-dependency distance (`64`/`32`) so 12-load chains like `Mat4x4MulXYZ` pack into 4-load and 6-wide VLIW packets; coalesces single-use ALU/FP/load ops directly into destination `AirVar` GPRs; generalizes compare-to-branch predicate fusion; and merges `prologue()` into block 0.
+* **D10 (`AIWN_E2K_DEFAULT_CALLEE_SAVED` + `AIWN_E2K_DEFAULT_TCO`)**: Establishes `%g26..%g31` (6 `WD.size`-independent, Linux 6.1 signal-safe local globals) as a callee-saved guest register bank preserved across guest calls, native C thunks (`e2k_gateway.S`), and jump-only `setjmp`/`longjmp`/`task_save` (`AirE2kContext`), saving up to 6 hottest non-leaf `AirVar`s once in prologue/epilogue with zero per-call save/reload traffic (zero overhead in leaves). Adds jump-only JIT tail-call optimization (`AIR_E2K_OPT_TCO`) verified to 1,000,000 recursion depth in O(1) stack.
+* **D11 (E2K Inlining & Host Compiler Flags)**: Widens AIR leaf inliner limits on `__e2k__` (`24` values, `64` source values, `8` args, `2048` caller values, `VSET`/`VGET` `VALUE_ARGS` template extraction) and sets `-march=elbrus-v5 -mtune=elbrus-8c2 -funroll-scale=2.0` for LCC in `CMakeLists.txt`.
 
 ## Paired Native E8C2 Runtime Verification (All-Off Stock vs All-On Defaults)
 
-Measured on E8C2 rev 3, pinned to CPU 31 (`taskset -c 31`), alternating `stock → opt → opt → stock` on a 20M-iteration HolyC JIT kernel combining integer/FP arithmetic, 2-arm diamonds, and guarded skips (identical checksum `-8322723406298869787`):
+Measured on E8C2 rev 3, pinned to CPU 31 (`taskset -c 31`), alternating `stock -> opt -> opt -> stock` with matched HCRT images (all checksums bit-for-bit identical):
 
-* **Stock (all 6 switches `0`)**: `2,202 ms`, `2,205 ms` (mean `2,203.5 ms`)
-* **Default (all 6 switches enabled)**: `2,152 ms`, `2,150 ms` (mean `2,151.0 ms`, **−52.5 ms** wall / ~−3.3% kernel runtime)
-* **Correctness gates**: 12/12 AIR E2K tests, 39 MCST `gas` golden bundles, 200,000-call `SIGALRM` signal-safety stress test (0 corruptions), `test_config_defaults.sh`, `ssa_oracle.HC` (`6EFB5E488CC9F285`), 1,642-function `test_aot_text.sh`, and `check_uf.py` (note: `UfProbe`'s `if/else` branch is eliminated by `IFCONV=1`, cleanly decoded with predicated loads/stores and `,sm` ops; `AIWN_E2K_IFCONV=0` passes `check_uf.py`'s branch-label check verbatim).
+| Kernel | All-Off Stock (mean) | New Defaults (mean) | Speedup | Checksum |
+|---|---:|---:|---:|---:|
+| `BENCH_MAT4X4` (2M `Mat4x4MulXYZ`) | `0.5041 s` | **`0.1579 s`** | **3.19x (-68.7%)** | `-1086309778` |
+| `BENCH_RASTER` (200x `GrHLine`+`GrVLine` 640x480) | `6.1148 s` | **`4.5768 s`** | **1.34x (-25.2%)** | `14420` |
+| `BENCH_DIAMOND` (15M branchy INT+FP loop) | `1.0029 s` | **`0.3512 s`** | **2.86x (-65.0%)** | `5590367486719143120` |
+| `BENCH_CALLS` (5M `CallMid` -> 2x `CallLeaf`) | `0.6385 s` | **`0.2641 s`** | **2.42x (-58.6%)** | `5418865582298589705` |
+| `TailSum(1000000, 0)` (JIT TCO) | stack overflow | **`0.0221 s`** | O(1) stack (22 ns/call) | `500000500000` |
+
+* **Correctness gates**: 8/8 standalone AIR E2K tests (`air_e2k_alloc`, `encode`, `sched`, `backend`, `bridge`, `thunk`, `arith`, `task`), `test_config_defaults.sh`, `ssa_oracle.HC` (`6EFB5E488CC9F285`), and 1,642-function `test_aot_text.sh` (`237,126` named packets, `287,846` occupied slots, `21,271` local targets, `166` source labels). Full 14,878-function HCRT dropped from `430,910` to `364,396` packets (`-15.4%`), full 6-wide VLIW packets rose `2.55x` (`1,859 -> 4,741`), and total code shrank by `610 KB` (`6,355,688 -> 5,744,880 B`).

@@ -82,12 +82,19 @@ static uintptr_t jit_base;
 static size_t jit_size;
 static atomic_uint jit_load_n;
 
+#ifdef __e2k__
+#include "e2kconfig.h"
+#endif
+
 int AiwnJitInlineEnabled(void) {
 #if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   return 0;
 #else
   /* Boot and CLI may toggle this without changing an old HCRT image. */
   const char *opt = getenv("AIWN_BLOCK_JIT_INLINE");
+#if defined(__e2k__) && AIWN_E2K_DEFAULT_JIT_INLINE
+  if (!opt || !*opt) return 1;
+#endif
   return opt && !strcmp(opt, "1");
 #endif
 }
@@ -169,6 +176,10 @@ int AiwnAotInlineEnabled(void) {
   static _Thread_local int enabled = -1;
   if (enabled < 0) {
     const char *opt = getenv("AIWN_BLOCK_AOT_INLINE");
+#if defined(__e2k__) && AIWN_E2K_DEFAULT_AOT_INLINE
+    if (!opt || !*opt) enabled = AIWN_E2K_DEFAULT_AOT_INLINE;
+    else
+#endif
     enabled = !opt || !*opt || !strcmp(opt, "0") ? 0 : !strcmp(opt, "2") ? 2 : 1;
   }
   return enabled;

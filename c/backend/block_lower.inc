@@ -1018,7 +1018,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       AirVal dest;
       if (kind == 0) {
         dest = CIR_UsesValueArg(value_args, i)
-                   ? av_var(air_reg_var(al, 0, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
+                   ? av_var(air_reg_var(al, raw == RT_F64, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
                    : av_frame(-off, raw, 0);
       } else if (kind == 1) {
         int pslot = -1;
@@ -1059,7 +1059,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       AirVal dest;
       if (dn->op == IC_BASE_PTR) {
         dest = CIR_UsesValueArg(value_args, i)
-                   ? av_var(air_reg_var(al, 0, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
+                   ? av_var(air_reg_var(al, raw == RT_F64, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
                    : av_frame(-(int64_t)dn->integer, raw, 0);
       } else if (dn->op == IC_IREG) {
         int64_t id = (int64_t)dn->integer;
@@ -1268,10 +1268,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     case IC_BASE_PTR: {
       int arg = value_args ? CIR_ValueArgIndex(nd->length) : -1;
       if (CIR_UsesValueArg(value_args, (unsigned)arg)) {
-        unsigned v = air_reg_var(al, 0, INT64_MIN + CIR_VALUE_ARG_BIAS + arg);
+        unsigned v = air_reg_var(al, nd->raw == RT_F64, INT64_MIN + CIR_VALUE_ARG_BIAS + arg);
         stack[sp++] = av_var(v, nd->raw, (uint32_t)r);
       } else if ((nd->length & ~127) == 0x544c0000) {
-        unsigned v=air_reg_var(al,0,INT64_MIN + (nd->length & 127));
+        unsigned v=air_reg_var(al, nd->raw == RT_F64, INT64_MIN + (nd->length & 127));
         stack[sp++] = av_var(v,nd->raw,(uint32_t)r);
       } else stack[sp++] = av_frame(-(int64_t)nd->integer, nd->raw, (uint32_t)r);
       break;
@@ -2840,7 +2840,11 @@ static unsigned air_aot_inline_tiny_calls(AirLower *al, CCmpCtrl *cc, int mode) 
   }
   /* A small, pure leaf contains no calls. Walk original sites backwards so
    * insertion cannot renumber the unvisited sites or trigger recursion. */
+#ifdef __e2k__
+  enum { MAX_SITES = 32, MAX_GROWTH = 192 };
+#else
   enum { MAX_SITES = 16, MAX_GROWTH = 48 };
+#endif
   const unsigned initial = al->f.nv;
   unsigned inlined = 0;
   for (unsigned k = al->f.nb; k--;) {
@@ -2867,8 +2871,13 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
       const AirValue *v = &f->v[i];
       if (v->op != AIR_CALL || f->calls[v->aux].is_short ||
           f->v[v->a].op != AIR_IMM) continue;
+#ifdef __e2k__
+      if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
+          ++inlined == 16) return inlined;
+#else
       if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
           ++inlined == 4) return inlined;
+#endif
     }
   }
   return inlined;

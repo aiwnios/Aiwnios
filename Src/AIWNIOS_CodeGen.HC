@@ -396,7 +396,7 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
         if(mlst->member_class->ptr_stars_cnt) ar=RT_PTR;
         // A scalar union wrapper can use RT_PTR in the old prologue.
         // Keep that ABI/storage raw intact; the tag records the source view.
-        if(RT_I64<=ar<=RT_PTR && RT_I64<=dest->raw<=RT_PTR)
+        if(RT_I64<=ar<=RT_F64 && RT_I64<=dest->raw<=RT_F64)
           dest->local_id=-((mlst->cir_local_id<<4)|ar);
       }
     } else {
