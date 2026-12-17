@@ -178,9 +178,10 @@ def build(work, binary, boot, jdk, air, prompt=False):
         raise ValueError("HolyC register hint lookahead changed")
     var=var.replace(register_match,b'(-1)')
     # In this target AIR virtual slots carry the actual JVM value type;
-    # claiming a typed F64 slot does not imply a native integer register.
-    scalar=(b'tmpm->member_class->size==8 && '
-            b'RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64')
+    # claiming a typed F64/narrow slot does not imply a native integer register.
+    scalar=(b'tmpm->member_class->size==8 &&\n'
+            b'           (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||\n'
+            b'            OptClassFwd(tmpm->member_class)->raw_type==RT_F64)')
     if var.count(scalar)!=2:
         raise ValueError('HolyC local/argument slot classification changed')
     var=var.replace(scalar,b'(RT_I8<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 || '
