@@ -7,7 +7,10 @@ Start with the [README](../README.MD) or
 
 - [Builds and tests](BUILD_AND_TEST.md): Bazel, CMake, native, Wasm and JVM.
 - [Developer manual](../DEVMAN.md): CIR layout, calling conventions and adding an opcode.
-- [WebAssembly](WASM_ARCHITECTURE.md): runtime linking, workers and task stacks.
+- [WebAssembly](WASM_ARCHITECTURE.md): native Wasm64 JIT/AOT, JSPI, `exnref`, V8 codegen, and Binaryen optimization.
+- [Model checking and formal verification](MODEL_CHECKING.md): TLA+ specs, C11 state-space verifiers, and [verification report](MODEL_CHECKING_REPORT.md).
+- [Haiku OS port](HAIKU_PORT.md): native `<OS.h>` areas, W^X cloning, and optional `low2g_driver`.
+- [Linux-on-Z (`s390x`) port](S390X_PORT.md): big-endian ELF ABI, transparent sub-word windows, and `qemu-s390x` testing.
 - [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates.
 - [Elbrus E8C2 v5 pipeline optimizations](E2K_PIPELINE_OPTIMIZATIONS.md): RR allocation, `%g18..%g31` spill tier, 6-wide FP, multi-pass VLIW scheduler, if-conversion and `SS.ipd` control.
 - [Roadmap and verification snapshots](TASKS.md): known gaps and historical results.
@@ -21,7 +24,7 @@ read the [dated verification results](TASKS.md#jvm-verification-snapshot).
 
 ## Performance notes
 
-[Cranelift](CRANELIFT_PERFORMANCE.md), [Wasm SIMD](WASM_SIMD_PERFORMANCE.md),
+[Wasm SIMD](WASM_SIMD_PERFORMANCE.md),
 [Wasm JIT](WASM_JIT_PERFORMANCE.md) and [browser workloads](WASM_PERFORMANCE.md)
 record measurements for the builds named there. Results for the retired
 MIR backend are not measurements of AIR.

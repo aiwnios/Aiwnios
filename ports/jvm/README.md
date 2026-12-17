@@ -289,6 +289,6 @@ not a statement that every function or host primitive works. Use the
 [verification snapshot](../../docs/TASKS.md#jvm-verification-snapshot) for dated
 results.
 
-The previous [focused documentation set](https://github.com/sneedcat/Aiwnios/tree/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs)
+The previous [focused documentation set](https://github.com/aiwnios/Aiwnios/tree/cac8ce6802809736b43fb5324d4828f665ec6ff1/docs)
 preserves commands and observations for intermediate bootstrap probes.
 Do not take those checkpoints as the current port's limits.
