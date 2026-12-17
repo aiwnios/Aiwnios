@@ -391,21 +391,25 @@ public U0 Uf(U8 *st)
 //PutS2, so no CDoc entries are allocated at all.  DocMax stops the output
 //document from trimming earlier lines as the disassembly grows.
         DocMax;
-	while(ptr<i)
+	while(ptr<i) {
 #ifdef TARGET_RISCV
 // the RISC-V disassembler only takes (doc, data) and walks U32 words;
 // the x86 version adds symbol-name/base arguments for label formatting.
-	  rv_ptr=ptr; ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
+	  rv_ptr=ptr;
+	  ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
 #else
 	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
 #endif
+	}
       } else {
-	while(ptr<i)
+	while(ptr<i) {
 #ifdef TARGET_RISCV
-	  rv_ptr=ptr; ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
+	  rv_ptr=ptr;
+	  ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
 #else
 	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
 #endif
+	}
       }
       "Code Size:%04X\n",i-dbg_info->body[0](U8*);
     } else

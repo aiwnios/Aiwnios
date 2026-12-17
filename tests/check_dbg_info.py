@@ -468,13 +468,14 @@ def run_live_verification(
         probe = stage / "dbg_probe.HC"
         probe.write_text(LIVE_PROBE_HC, encoding="utf-8")
 
-        cmd = [*runner, str(exe), "-c", "-t", str(stage), "dbg_probe.HC"]
+        cmd = [*runner, str(exe), "-d", "-F", "-c", "-t", str(stage), "dbg_probe.HC"]
         env = os.environ.copy()
         env.setdefault("SDL_VIDEODRIVER", "dummy")
         proc = subprocess.run(
             cmd,
             cwd=stage,
             env=env,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             timeout=timeout_s,
@@ -534,7 +535,12 @@ def main() -> int:
         default=Path(__file__).resolve().parent.parent,
         help="Repo root containing Src/, God/, Doc/",
     )
-    ap.add_argument("--runner", nargs="*", default=[], help="Optional emulator prefix (e.g. qemu-riscv64 -L ...)")
+    ap.add_argument(
+        "--runner",
+        nargs=argparse.REMAINDER,
+        default=[],
+        help="Optional emulator prefix (must be last; e.g. --runner qemu-riscv64 -L ...)",
+    )
     ap.add_argument("--timeout", type=int, default=45, help="Live probe timeout in seconds")
     args = ap.parse_args()
 
