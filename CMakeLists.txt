@@ -299,27 +299,6 @@ if (NOT DEFINED EMSCRIPTEN AND NOT ARCH STREQUAL "e2k")
   add_subdirectory(asm)
 endif()
 
-# Phase 0 scaffold target.  Built by default in the WASM configuration
-# so `emcmake cmake` + `emmake make aiwn_wasm_hello` proves the toolchain and
-# the wasm32 arch/OS switches work before the full runtime is ported.
-if (AIWN_WASM)
-  add_executable(aiwn_wasm_hello "${CMAKE_CURRENT_SOURCE_DIR}/wasm/experiments/hello.c")
-  set_target_properties(aiwn_wasm_hello PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-    SUFFIX ".html")
-  target_link_options(aiwn_wasm_hello PRIVATE
-    "SHELL:-sWASM=1"
-    "SHELL:-sUSE_SDL=2"
-    "SHELL:-sALLOW_MEMORY_GROWTH=1"
-    "SHELL:-sGROWABLE_ARRAYBUFFERS=2"
-    "SHELL:-sMEMORY_GROWTH_GEOMETRIC_STEP=1"
-    "SHELL:-lidbfs.js"
-    "SHELL:-Wl,--export-table"
-    "SHELL:-Wl,--growable-table"
-    "SHELL:-sEXPORTED_RUNTIME_METHODS=['FS','IDBFS','ccall','cwrap','HEAPU8','wasmTable']")
-  target_compile_options(aiwn_wasm_hello PRIVATE "--use-port=sdl2")
-endif()
-
 set_target_properties(aiwnios
   PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${AIWN_RUNTIME_OUTPUT_DIRECTORY}"

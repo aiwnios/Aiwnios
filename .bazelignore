@@ -2,3 +2,4 @@ build-native
 build-wasm
 tests/new
 tests/stk
+vendor/air

@@ -118,7 +118,7 @@ Every design choice in `vendor/air/src/wasm.c` was informed by reading V8's actu
 
 ## Safe Intra-Function Binaryen `wasm-opt` Pipeline
 
-`wasm/extract_bundle.py --optimize-hcrt` (wired into `BUILD.bazel`, `wasm/build.sh`, and `wasm/opt_bundle.sh`) runs a curated intra-function Binaryen `wasm-opt` pass pipeline (`--licm`, `--precompute-propagate`, `--coalesce-locals-learning`, `--reorder-locals`, and related local optimizations) over the AOT `HCRT2.BIN` bundle while strictly preserving exact function indices, element table layout, passive data segments, and `--profiling-funcs` symbol names.
+`wasm/extract_bundle.py --optimize-hcrt` (wired into `BUILD.bazel` and `wasm/build.sh`) runs a curated intra-function Binaryen `wasm-opt` pass pipeline (`--licm`, `--precompute-propagate`, `--coalesce-locals-learning`, `--reorder-locals`, and related local optimizations) over the AOT `HCRT2.BIN` bundle while strictly preserving exact function indices, element table layout, passive data segments, and `--profiling-funcs` symbol names.
 
 Measured impact on the Bazel WASM dev build (`8,501` functions):
 

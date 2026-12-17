@@ -66,9 +66,13 @@ seed_corpus() {
   fi
   case "$target" in
     fuzz_wasm_disasm)
-      for f in "$ROOT"/wasm/features/*.wasm; do
-        [[ -f "$f" ]] && cp "$f" "$cdir/"
-      done
+      python3 - "$ROOT/wasm/features_data.js" "$cdir" <<'PY'
+import base64, pathlib, re, sys
+text = pathlib.Path(sys.argv[1]).read_text()
+out = pathlib.Path(sys.argv[2])
+for name, b64 in re.findall(r'([A-Za-z0-9_]+):\s*"([A-Za-z0-9+/=]+)"', text):
+    (out / f"{name}.wasm").write_bytes(base64.b64decode(b64))
+PY
       ;;
     fuzz_lzw)
       local n=0

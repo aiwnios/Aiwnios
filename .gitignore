@@ -32,11 +32,9 @@ CTestTestfile.cmake
 /aiwnios.html
 /aiwnios.wasm
 /aiwn-opt.wasm
-/aiwn_wasm_hello.*
 
 # WebAssembly & HCRT runtime artifacts
 *.wasm
-!wasm/features/*.wasm
 *.pack
 *.pack.gz
 HCRT2.BIN

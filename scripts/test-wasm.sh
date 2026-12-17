@@ -46,15 +46,6 @@ done
 BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
 OUT=${AIWN_TEST_OUT:-/tmp/aiwn-node-test}
 
-if [[ "$BUILD_SYSTEM" == "bazel" && ${#CASES[@]} -eq 0 && -z "${AIWN_WASM_SITE:-}" ]]; then
-  BAZEL_FLAGS=("--config=${WASM_PROFILE}" "--test_env=PATH")
-  if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
-    # shellcheck disable=SC2206
-    BAZEL_FLAGS+=(${AIWN_BAZEL_ARGS})
-  fi
-  exec env -C "$ROOT" bash -c 'source "$1/scripts/_bazel_common.sh" && shift && aiwn_bazel test "$@"' _ "$ROOT" "${BAZEL_FLAGS[@]}" //wasm:wasm_node_test
-fi
-
 if [[ -n "${AIWN_WASM_SITE:-}" ]]; then
   SITE="$AIWN_WASM_SITE"
 elif [[ "$BUILD_SYSTEM" == "bazel" ]]; then
@@ -71,8 +62,15 @@ if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
   exit 1
 fi
 
+DEFAULT_CASES=(
+  boot ed_personal man_uf uf_uf callerrep
+  ctrl_alt_c ctrl_alt_x ctrl_m
+  talons varoom zrun mp_threads aiwnios_help xcaliber after_egypt
+)
+RUN_ALL=0
 if [[ ${#CASES[@]} -eq 0 ]]; then
-  exec "$ROOT/wasm/test_node.sh" "$SITE" "$OUT"
+  CASES=("${DEFAULT_CASES[@]}")
+  RUN_ALL=1
 fi
 
 mkdir -p "$OUT"
@@ -140,4 +138,8 @@ for c in "${CASES[@]}"; do
       ;;
   esac
 done
-printf 'SELECTED NODE TESTS PASSED (artifacts in %s)\n' "$OUT"
+if ((RUN_ALL)); then
+  printf 'ALL NODE TESTS PASSED (artifacts in %s)\n' "$OUT"
+else
+  printf 'SELECTED NODE TESTS PASSED (artifacts in %s)\n' "$OUT"
+fi
