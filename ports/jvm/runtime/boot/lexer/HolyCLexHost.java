@@ -17,7 +17,7 @@ public final class HolyCLexHost {
     private static DataHeap heap;
     private static MethodHandle lex;
     private static long scratchBytes;
-    private static long cmpStorage, zeroStorage;
+    private static long cmpStorage, zeroStorage, lexCtStorage;
 
     static MethodHandle method(Class<?> cls, String name, Class<?> ret, int arity)
             throws ReflectiveOperationException {
@@ -32,6 +32,10 @@ public final class HolyCLexHost {
 
     public static long lex_zeros() {
         return zeroStorage;
+    }
+
+    public static long lex_ct() {
+        return lexCtStorage;
     }
 
     public static long char_bmp_hex_numeric() {
@@ -125,6 +129,14 @@ public final class HolyCLexHost {
                 tables.put(name, bytes(bits, 0, owned));
             }
         }
+        try (var in = cls.getResourceAsStream("/lex-tables/lex_ct.bin")) {
+            if (in == null)
+                throw new IllegalStateException("missing lex_ct table");
+            byte[] ct = in.readAllBytes();
+            if (ct.length != 256)
+                throw new IllegalArgumentException("bad lex_ct table");
+            lexCtStorage = bytes(ct, 0, owned);
+        }
         long cc = allocate((long) size.invokeExact(0L), owned);
         long file = allocate((long) size.invokeExact(1L), owned);
         cmpStorage = allocate((long) size.invokeExact(2L), owned);
@@ -165,7 +177,7 @@ public final class HolyCLexHost {
         var oldTables = Map.copyOf(tables);
         var oldHeap = heap;
         var oldLex = lex;
-        long oldScratch = scratchBytes, oldCmp = cmpStorage, oldZero = zeroStorage;
+        long oldScratch = scratchBytes, oldCmp = cmpStorage, oldZero = zeroStorage, oldLexCt = lexCtStorage;
         clear();
         return () -> {
             clear();
@@ -175,6 +187,7 @@ public final class HolyCLexHost {
             scratchBytes = oldScratch;
             cmpStorage = oldCmp;
             zeroStorage = oldZero;
+            lexCtStorage = oldLexCt;
         };
     }
 
@@ -182,7 +195,7 @@ public final class HolyCLexHost {
         heap = null;
         lex = null;
         tables.clear();
-        scratchBytes = cmpStorage = zeroStorage = 0;
+        scratchBytes = cmpStorage = zeroStorage = lexCtStorage = 0;
     }
 
     public static void main(String[] args) throws Throwable {

@@ -108,7 +108,9 @@ def build(work, binary, boot, jdk, bindings=None):
                    (HERE/'PromptTypeState.HC').read_bytes()+square)
     methods = METHODS + (('LexSkipIfBody','PrsStreamBlk','LexExpression','LexFilePush','LexFilePop','LexBackupLastChar','LexIncludeStr','HashSrcFileSet','LexExtStr',
                            'PromptTypeResolve','PromptTypeInfo','PromptRecordNew','PromptRecordMember','PromptReflectType','PromptBorrowHash','PromptScanNew','PromptScanDel','SqrI64') if source_files else ())
+    ct_defs = lex[lex.index(b'#define LEX_CT_ALNUM'):lex.index(b'U8 lex_ct[256];')]
     source.write_bytes(b'#define LEX_CALLER_SCRATCH 1\n#define TEXT_MODE 0\nextern U32 lex_zeros;\n'
+        +ct_defs+b'extern U8 lex_ct[256];\n'
         b'extern U8 *LexIncludeFileName(CCmpCtrl *cc,U8 *fbuf);\n'
         b'extern Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else);\n'
         +front+helpers
@@ -120,10 +122,25 @@ def build(work, binary, boot, jdk, bindings=None):
     # Use the exact packed HCRT static data rather than Java character predicates.
     assets=work/'lex-tables'
     assets.mkdir()
-    for name in TABLES:
+    bitmaps={}
+    for name in (*TABLES, 'alpha_numeric_no_at'):
         m=re.search(rb'\bchar_bmp_'+name.encode()+rb'\[16\]\s*=\s*\{([^}]+)\}', chars)
         words=[int(s.strip(),0) for s in m[1].split(b',')]
-        (assets/f'{name}.bin').write_bytes(struct.pack('<16I',*words))
+        bitmaps[name]=words
+        if name in TABLES:
+            (assets/f'{name}.bin').write_bytes(struct.pack('<16I',*words))
+    # Precompute the 256-byte lex_ct classification table matching LexCtInit() in Src/Lex.HC.
+    ct_specs=(('alpha_numeric',1),('alpha_numeric_no_at',2),('dec_numeric',4),
+              ('hex_numeric',8),('non_eol',16),('non_eol_white_space',32))
+    lex_ct=bytearray(256)
+    for c in range(256):
+        mask=0
+        w_idx,bit=c>>5,1<<(c&31)
+        for name,flag in ct_specs:
+            if bitmaps[name][w_idx]&bit:
+                mask|=flag
+        lex_ct[c]=mask
+    (assets/'lex_ct.bin').write_bytes(bytes(lex_ct))
     imports={'Lex': f'{HOST}.Lex:(J)J', 'Free':f'{HOST}.free:(J)V',
         'MAlloc':f'{HEAP}.malloc:(JJ)J', 'CAlloc':f'{HEAP}.calloc:(JJ)J',
         'Pow10I64':f'{HOST}.pow10:(J)D', 'MemCpy':f'{HOST}.copy:(JJJ)J',
@@ -154,7 +171,7 @@ def build(work, binary, boot, jdk, bindings=None):
                          ('LexExpressionI64','J'),('ExeCmdLine','J')):
             imports[name]=f'HolyCLoop.{name}:(J){sig}'
     flags=[x for n,t in imports.items() for x in ('--import',f'{n}={t}')]
-    for name in ('lex_zeros','cmp',*('char_bmp_'+n for n in TABLES)):
+    for name in ('lex_zeros','cmp','lex_ct',*('char_bmp_'+n for n in TABLES)):
         flags+=['--data-import',f'{name}={HOST}.{name}:()J']
     run(sys.executable, ROOT/'ports/jvm/tools/holyc-to-jvm.py','--module','--unsafe',*flags,
         binary,boot,source,','.join(methods),work/'HolyCLex.class')
