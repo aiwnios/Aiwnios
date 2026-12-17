@@ -11,7 +11,7 @@ import tempfile
 
 args = argparse.ArgumentParser(description=__doc__)
 args.add_argument("binary", type=Path)
-args.add_argument("--backend", choices=("air", "cranelift"), required=True)
+args.add_argument("--backend", choices=("air",), default="air")
 a = args.parse_args()
 binary = a.binary.resolve(strict=True)
 here = Path(__file__).resolve().parent

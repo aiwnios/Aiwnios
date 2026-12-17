@@ -32,7 +32,7 @@ endif ()
 set(CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 project(aiwnios
-  LANGUAGES C CXX ASM
+  LANGUAGES C ASM
   DESCRIPTION "HolyC compiler")
 
 # emit the browser WASM HCRT2.BIN from a NATIVE build, so `-b` takes
@@ -42,7 +42,7 @@ option(AIWN_WASM_HCRT "Emit the browser WASM HCRT2.BIN from a native build" OFF)
 set(AIWN_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH
     "Output directory for the aiwnios executable and its runtime files")
 
-# the WASM-only path uses the MIR or Cranelift wasm emitter.
+# the WASM-only path uses the AIR wasm emitter.
 # AIWN_WASM is only a target/config marker; wasm32 is a first-class arch/OS
 # switch below.  W^X stays scoped to the BSD targets.  Must run after
 # project(), before add_subdirectory(c).
@@ -56,21 +56,18 @@ if (DEFINED EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "Emscripten")
   # MEMORY64 gives i64 pointers and keeps the layout mirrors valid.
   add_compile_options("--target=wasm64")
   add_link_options("SHELL:--target=wasm64")
-  # Enable every WebAssembly proposal the runtime and the MIR emitter rely on,
-  # so clang itself emits the best available instruction selection (the aux
-  # modules produced by vendor/mir/mir-gen-wasm.c already use SIMD128, bulk
-  # memory, reference types, multimemory and exnref directly).
+  # Enable every WebAssembly proposal the runtime and the AIR wasm emitter
+  # rely on so clang emits the best available instruction selection.
   add_compile_options(
     "-O3" "-msimd128" "-mrelaxed-simd" "-mmultivalue" "-mreference-types"
     "-mbulk-memory" "-mnontrapping-fptoint" "-msign-ext" "-mextended-const"
-    "-mtail-call" "-mmultimemory"
-    "-matomics" "-mbulk-memory" "-pthread")
+    "-mtail-call" "-mmultimemory" "-matomics" "-pthread")
   add_link_options(
     "SHELL:-pthread" "SHELL:-msimd128" "SHELL:-mrelaxed-simd" "SHELL:-mmultivalue"
     "SHELL:-mreference-types" "SHELL:-mbulk-memory"
     "SHELL:-mnontrapping-fptoint" "SHELL:-msign-ext"
     "SHELL:-mextended-const" "SHELL:-mtail-call" "SHELL:-mmultimemory")
-  set(AIWN_BACKEND "AIR" CACHE STRING "Code generator: AIR or CRANELIFT")
+  set(AIWN_BACKEND "AIR" CACHE STRING "Code generator backend (AIR)")
   set(BUILD_HCRT OFF CACHE BOOL "No native bootstrap under Emscripten" FORCE)
 else()
   set(AIWN_WASM 0)
@@ -80,46 +77,36 @@ endif()
 # not match the x86-64 backend/runtime contract (and it cannot compile the
 # inline-asm paths).  Use clang-cl, which is ABI-compatible with the rest of
 # the tree, instead.
-if (MSVC OR CMAKE_C_COMPILER_ID STREQUAL "MSVC" OR CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+if (MSVC OR CMAKE_C_COMPILER_ID STREQUAL "MSVC")
   message(FATAL_ERROR
     "Aiwnios does not support MSVC.  Reconfigure with clang-cl "
-    "(e.g. cmake -S . -B build -DCMAKE_C_COMPILER=clang-cl "
-    "-DCMAKE_CXX_COMPILER=clang-cl).")
+    "(e.g. cmake -S . -B build -DCMAKE_C_COMPILER=clang-cl).")
 endif ()
-if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND
-    (CMAKE_C_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "GNU"))
+if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
   message(FATAL_ERROR
     "Aiwnios does not support GCC on FreeBSD.  Reconfigure with Clang "
-    "(e.g. -DCMAKE_C_COMPILER=cc -DCMAKE_CXX_COMPILER=c++).")
+    "(e.g. -DCMAKE_C_COMPILER=cc).")
 endif ()
 
-# the C++ hash table (c/hash.cc) uses Abseil's flat_hash_map.  Keep the
-# C++ side on the same compiler family as C: an LTO link cannot mix gcc and
-# clang objects.
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS ON)
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -DNDEBUG")
 include (DetectArch)
 target_architecture(ARCH)
 # MCST lcc's GCC compatibility level does not imply a GCC linker plugin.
 # Explicit AIWN_LTO=ON still goes through the toolchain's IPO check.
 set(_aiwn_lto_default ON)
 if (ARCH STREQUAL "e2k")
-  if (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  if (CMAKE_C_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR
       "Aiwnios does not support Clang on e2k. Reconfigure with MCST LCC "
-      "(e.g. -DCMAKE_C_COMPILER=lcc -DCMAKE_CXX_COMPILER=l++).")
+      "(e.g. -DCMAKE_C_COMPILER=lcc).")
   endif ()
   # MCST LCC's LTO is whole-program EIR optimization (-fwhole), not GCC -flto.
   # Apply -fwhole to the aiwnios executable (all of c/ + vendor/air) below so
   # static .a vendor archives remain ordinary ELF objects.
-  set(_aiwn_lto_default ON)
   # Target Elbrus-8SV (E8C2, ISA v5) explicitly and enable aggressive LCC loop
   # unrolling for the host compiler & AIR backend on E2K.
-  add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-march=elbrus-v5>
-                      $<$<COMPILE_LANGUAGE:C,CXX>:-mtune=elbrus-8c2>
-                      $<$<COMPILE_LANGUAGE:C,CXX>:-funroll-scale=2.0>)
+  add_compile_options($<$<COMPILE_LANGUAGE:C>:-march=elbrus-v5>
+                      $<$<COMPILE_LANGUAGE:C>:-mtune=elbrus-8c2>
+                      $<$<COMPILE_LANGUAGE:C>:-funroll-scale=2.0>)
   set(AIR_EXPERIMENTAL_E2K_UNROLL ON CACHE BOOL "Compile the opt-in counted-loop unroller")
   set(AIWN_E2K_CONFIG_PROFILE "stock" CACHE STRING "E2K policy defaults (see c/e2kconfig.h)")
   set_property(CACHE AIWN_E2K_CONFIG_PROFILE PROPERTY STRINGS stock aligned-aot-trial)
@@ -134,11 +121,11 @@ if (ARCH STREQUAL "e2k")
 endif ()
 # one global LTO policy.  CMAKE_INTERPROCEDURAL_OPTIMIZATION is set here,
 # before any target is created, so *every* target inherits it: aiwnios,
-# backend_c, backend_cxx, mimalloc_override, the FFI assembly lib (where the
-# property is a no-op), Abseil and the argtable3/isocline vendor libs.  There
-# are deliberately no per-target IPO overrides -- enabling LTO on only a few
-# targets is half-LTO: the linker still cannot see/strip the other objects and
-# there is no cross-target optimisation, which is the whole point of LTO here.
+# backend_c, mimalloc_override, the FFI assembly lib (where the property is a
+# no-op), and the argtable3/isocline vendor libs.  There are deliberately no
+# per-target IPO overrides -- enabling LTO on only a few targets is half-LTO:
+# the linker still cannot see/strip the other objects and there is no
+# cross-target optimisation, which is the whole point of LTO here.
 option(AIWN_LTO "Link-time-optimise every compiled target" ${_aiwn_lto_default})
 if (AIWN_LTO AND CMAKE_SYSTEM_NAME STREQUAL "OpenBSD" AND CMAKE_C_COMPILER_ID MATCHES "Clang")
   find_program(_aiwn_llvm_ar NAMES llvm-ar)
@@ -152,24 +139,13 @@ if (ARCH STREQUAL "e2k")
 else ()
   set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ${AIWN_LTO})
 endif ()
-if (NOT CMAKE_CXX_COMPILER_ID STREQUAL CMAKE_C_COMPILER_ID)
-  if (AIWN_LTO)
-    message(FATAL_ERROR
-      "C and C++ compilers differ (${CMAKE_C_COMPILER_ID} / ${CMAKE_CXX_COMPILER_ID}); "
-      "LTO cannot link objects from different compiler families. "
-      "Configure with matching C/C++ compilers, or -DAIWN_LTO=OFF.")
-  else ()
-    message(WARNING
-      "C and C++ compilers differ (${CMAKE_C_COMPILER_ID} / ${CMAKE_CXX_COMPILER_ID})")
-  endif ()
-endif ()
 if (AIWN_LTO)
   if (ARCH STREQUAL "e2k")
     message(STATUS "AIWN LTO: MCST LCC -fwhole (whole-program EIR on aiwnios)")
   elseif (APPLE AND CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
     # AppleClang's native ld understands LTO; ELF linkers are not suitable.
     include(CheckIPOSupported)
-    check_ipo_supported(RESULT _aiwn_ipo_ok OUTPUT _aiwn_ipo_err LANGUAGES C CXX)
+    check_ipo_supported(RESULT _aiwn_ipo_ok OUTPUT _aiwn_ipo_err LANGUAGES C)
     if (NOT _aiwn_ipo_ok)
       message(FATAL_ERROR "AIWN_LTO=ON but AppleClang IPO is unavailable: ${_aiwn_ipo_err}")
     endif ()
@@ -198,7 +174,7 @@ if (AIWN_LTO)
     # exists instead of assuming it; a missing plugin produces slim LTO
     # objects that the linker cannot consume.
     include(CheckIPOSupported)
-    check_ipo_supported(RESULT _aiwn_ipo_ok OUTPUT _aiwn_ipo_err LANGUAGES C CXX)
+    check_ipo_supported(RESULT _aiwn_ipo_ok OUTPUT _aiwn_ipo_err LANGUAGES C)
     if (NOT _aiwn_ipo_ok)
       message(FATAL_ERROR "AIWN_LTO=ON but IPO is unavailable: ${_aiwn_ipo_err}")
     endif ()
@@ -264,8 +240,8 @@ endif ()
 message(STATUS "AIWN target OS: ${AIWN_OS_UPPER} (W^X dual mapping: ${AIWN_OS_BSD_WX})")
 
 # one global arch switch.  DetectArch reports aarch64 as "arm64".
-# -ffixed-x28 must be visible to *every* C/C++ target (aiwnios, MIR, Abseil,
-# mimalloc, vendor libs): x28 holds the HolyC __fsgs[2] TLS pair, so no
+# -ffixed-x28 must be visible to *every* C target (aiwnios, AIR, mimalloc,
+# vendor libs): x28 holds the HolyC __fsgs[2] TLS pair, so no
 # compiler-generated code may allocate it.  Assembler sources are consumed by
 # the C compiler driver but do not accept the flag, hence the language filter.
 if (ARCH STREQUAL "riscv64")
@@ -276,7 +252,7 @@ if (ARCH STREQUAL "riscv64")
 endif ()
 
 if (ARCH STREQUAL "arm64")
-  add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:-ffixed-x28>")
+  add_compile_options("$<$<COMPILE_LANGUAGE:C>:-ffixed-x28>")
   # LTO re-optimizes at link time using the linker command's options, which
   # do not inherit add_compile_options().  Without this, GCC allocates x28
   # as an ordinary callee-saved register in link-time-generated code (seen
@@ -287,26 +263,13 @@ if (ARCH STREQUAL "arm64")
   add_link_options(-ffixed-x28)
 endif ()
 
-# the original Rust/Cranelift backend cannot honour OpenBSD/NetBSD's
-# mandatory W^X dual mapping (its code sink assumes one RWX address for both
-# writing and executing).  MIR is the only backend on those targets.  Declare
-# the option here so the error is emitted at configure time, before any cargo
-# rules, backend source or link artifact is created.
-set(AIWN_BACKEND "AIR" CACHE STRING "Code generator: AIR or CRANELIFT")
-set_property(CACHE AIWN_BACKEND PROPERTY STRINGS AIR CRANELIFT)
+set(AIWN_BACKEND "AIR" CACHE STRING "Code generator backend (AIR)")
+set_property(CACHE AIWN_BACKEND PROPERTY STRINGS AIR)
 string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
-if ((AIWN_WASM OR AIWN_WASM_HCRT) AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
-  message(FATAL_ERROR
-    "AIWN_BACKEND=CRANELIFT is not supported on WebAssembly (WASM64): "
-    "reconfigure with -DAIWN_BACKEND=AIR (the default).")
-endif ()
-if (AIWN_WASM_HCRT AND NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
-  message(FATAL_ERROR "AIWN_WASM_HCRT requires -DAIWN_BACKEND=AIR")
+if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
+  message(FATAL_ERROR "AIR is the only supported code generator backend (got '${AIWN_BACKEND}')")
 endif ()
 if (ARCH STREQUAL "e2k")
-  if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
-    message(FATAL_ERROR "e2k requires -DAIWN_BACKEND=AIR; Cranelift has no e2k backend.")
-  endif ()
   if (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR AIWN_OS_BSD_WX OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "e2k requires the 64-bit Linux ABI.")
   endif ()
@@ -317,28 +280,14 @@ endif ()
 if (ARCH STREQUAL "riscv64" AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
   message(FATAL_ERROR "RV64 is currently supported on Linux only.")
 endif ()
-if (AIWN_OS_BSD_WX AND AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
-  message(FATAL_ERROR
-    "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
-    "OpenBSD/NetBSD enforce W^X and the runtime's dual RX/RW mapping is "
-    "available only to the AIR backend. Reconfigure with "
-    "-DAIWN_BACKEND=AIR (the default on these targets).")
-endif ()
 
-# no C++ exceptions or RTTI anywhere in aiwnios, MIR, or vendored Abseil.
 # Passing -fno-exceptions globally (and to the linker when LTO is enabled) keeps
 # GCC LTO + -static on MSYS2/MinGW-w64 from synthesizing _Unwind_SjLj_Resume /
 # _Unwind_Resume references during lto1 after libgcc_eh has been scanned.
-add_compile_options(
-  "$<$<COMPILE_LANGUAGE:C,CXX>:-fno-exceptions>"
-  "$<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>")
+add_compile_options("$<$<COMPILE_LANGUAGE:C>:-fno-exceptions>")
 if (AIWN_LTO)
   add_link_options(-fno-exceptions)
 endif ()
-
-# WASM uses vendored MIR, which depends on the trimmed Abseil
-# flat_hash_set/flat_hash_map closure (mir-gen.cc, c/hash.cc).  Keep it.
-add_subdirectory(vendor/abseil)
 
 set(AIWN_AIR_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/air/include")
 if(NOT EXISTS "${AIWN_AIR_INCLUDE_DIR}/air/ir.h")
@@ -454,7 +403,7 @@ else ()
       #please dont change this
       target_link_libraries(aiwnios PRIVATE SDL2::SDL2-static)
       # Windows PE defaults to a 1 MiB stack (vs 8 MiB on Linux/macOS); deep
-      # HolyC bootstrap / MIR egraph recursion overflows 1 MiB under Clang.
+      # HolyC bootstrap recursion overflows 1 MiB under Clang.
       target_link_options(aiwnios PRIVATE "-Wl,--stack,16777216")
     endif ()
   else ()
@@ -483,7 +432,7 @@ add_subdirectory(vendor)
 if (AIWN_LTO AND ARCH STREQUAL "e2k")
   target_compile_options(aiwnios PRIVATE
     $<$<CONFIG:Debug>:-g3>
-    $<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-fwhole>)
+    $<$<AND:$<COMPILE_LANGUAGE:C>,$<NOT:$<CONFIG:Debug>>>:-fwhole>)
   target_link_options(aiwnios PRIVATE
     $<$<NOT:$<CONFIG:Debug>>:-O3>
     $<$<NOT:$<CONFIG:Debug>>:-fwhole>)
@@ -506,13 +455,8 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH STREQUAL "x86_64" AND NOT AIWN_W
 endif ()
 
 if (WIN32)
-  # Rust's windows-gnu std additionally pulls in the registry/user-profile
-  # APIs, on top of the system libs the C side already needs.
-  # `synchronization` provides WaitOnAddress/WakeByAddress* used by Rust std.
-  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 userenv synchronization pthread)
+  target_link_libraries(aiwnios PRIVATE shlwapi winmm ws2_32 ntdll bcrypt advapi32 pthread)
   if (CMAKE_C_COMPILER_ID STREQUAL "GNU")
-    # GCC LTO + -static on MSYS2/MinGW-w64 can emit _Unwind_SjLj_Resume /
-    # _Unwind_Resume references from libstdc++.a after libgcc_eh is scanned.
     target_link_libraries(aiwnios PRIVATE gcc_eh)
   endif ()
   target_link_options(aiwnios PRIVATE -static)

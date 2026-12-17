@@ -7,15 +7,7 @@ load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 AIWN_CORE_COPTS = [
     "-Wstrict-prototypes",
     "-Werror-implicit-function-declaration",
-    "-Wno-parentheses",
-    "-Wno-strict-prototypes",
     "-Wno-pointer-sign",
-    "-Wno-int-conversion",
-    "-Wno-format",
-    "-Wno-compare-distinct-pointer-types",
-    "-Wno-incompatible-pointer-types",
-    "-Wno-pointer-integer-compare",
-    "-Wno-address-of-packed-member",
     "-fno-math-errno",
     "-fno-trapping-math",
     "-fno-exceptions",
@@ -65,6 +57,9 @@ AIWN_ARCH_COPTS = select({
         "-fno-plt",
     ],
     "//bazel:cpu_riscv64": [
+        "-fno-plt",
+    ],
+    "//bazel:cpu_s390x": [
         "-fno-plt",
     ],
     "//conditions:default": [],

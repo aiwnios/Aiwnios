@@ -68,8 +68,6 @@ _NATIVE_LINKOPTS = select({
         "-lntdll",
         "-lbcrypt",
         "-ladvapi32",
-        "-luserenv",
-        "-lsynchronization",
         "-lpthread",
     ],
     "//bazel:macos_aarch64": [
@@ -128,14 +126,11 @@ cc_binary(
     linkopts = _NATIVE_LINKOPTS,
     deps = [
         "//asm:ffi",
+        "//c:backend_air",
         "//c:main_lib",
         "//vendor/argtable3",
         "//vendor/isocline",
-    ] + select({
-        "//bazel:is_wasm": ["//c:backend_air"],
-        "//bazel:backend_cranelift": ["//cranelift_backend"],
-        "//conditions:default": ["//c:backend_air"],
-    }),
+    ],
 )
 
 # Emscripten WASM64 browser runtime (pinned emsdk 7.0.1).

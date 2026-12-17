@@ -22,18 +22,6 @@ else ()
 endif ()
 configure_file("${CMAKE_CURRENT_SOURCE_DIR}/generated.h.in"
                "${CMAKE_CURRENT_BINARY_DIR}/generated.h" @ONLY)
-# fail early on a BSD target even if c/ is configured as a standalone
-# subdirectory; the root CMakeLists emits the same error before any target is
-# created.  MIR is the only backend that uses MemGetWritePtr/MemGetExecPtr for
-# every JIT write and relocation patch.
-if (AIWN_OS_BSD_WX)
-  string(TOUPPER "${AIWN_BACKEND}" AIWN_BACKEND_UPPER)
-  if (AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
-    message(FATAL_ERROR
-      "AIWN_BACKEND=CRANELIFT is not supported on ${AIWN_OS_UPPER}: "
-      "OpenBSD/NetBSD W^X requires the MIR backend's dual RX/RW mapping.")
-  endif ()
-endif ()
 
 set(CMAKE_C_FLAGS_RELEASE "-O3")
 set(C_SOURCES
@@ -45,6 +33,7 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/except.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ffi_gen.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/fs.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/hash.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/direct_handoff.c" # Stage 3 direct IR handoff
   "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/lex.c"
@@ -61,8 +50,7 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ulock.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
-# the CL_* contract is consumed by both the MIR and Cranelift backends,
-# so cl_bridge.c is not x86-only.
+# the CL_* contract is consumed by the AIR backend across all architectures.
 list(APPEND C_SOURCES cl_bridge.c)
 
 if (AIWN_JVM_EMBED)
@@ -74,15 +62,7 @@ else ()
 endif ()
 target_compile_options(aiwnios PRIVATE -Wstrict-prototypes -Werror-implicit-function-declaration -fno-exceptions)
 set(COMP_OPTS
-  -Wno-parentheses
-  -Wno-strict-prototypes
   -Wno-pointer-sign
-  -Wno-int-conversion
-  -Wno-format
-  -Wno-compare-distinct-pointer-types
-  -Wno-incompatible-pointer-types 
-  -Wno-pointer-integer-compare
-  -Wno-address-of-packed-member
   -fno-math-errno
   -fno-trapping-math
   -fno-exceptions
@@ -125,7 +105,7 @@ elseif (ARCH STREQUAL "arm64")
 elseif (ARCH STREQUAL "riscv64")
   # RISC-V SysV: tp is the thread pointer, reserved by the toolchain for
   # __thread.  Fs/Gs are TLS-relative slots (c/multic.c), so no extra fixed
-  # register is needed.  The MIR generator emits RV64IMAFDC; -fno-plt keeps
+  # register is needed.  The AIR backend emits RV64IMAFDC; -fno-plt keeps
   # PLT stubs out of the code heap's direct-call paths.
   list(APPEND COMP_OPTS -fno-plt)
 endif()
@@ -142,15 +122,12 @@ endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
 target_include_directories(${PROJECT_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" "${AIWN_AIR_INCLUDE_DIR}")
 
-# selectable code generator.  The cache option is declared in the root
-# CMakeLists so the BSD restriction can be checked before any target exists;
-# this just validates the value and reports it. AIR is the default.
-if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR" AND NOT AIWN_BACKEND_UPPER STREQUAL "CRANELIFT")
-  message(FATAL_ERROR "AIWN_BACKEND must be AIR or CRANELIFT, got '${AIWN_BACKEND}'")
+# AIR is the sole code generator backend.
+if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
+  message(FATAL_ERROR "AIWN_BACKEND must be AIR, got '${AIWN_BACKEND}'")
 endif ()
 message(STATUS "AIWN backend: ${AIWN_BACKEND_UPPER}")
 
-if (AIWN_BACKEND_UPPER STREQUAL "AIR")
 option(AIWN_JVM_HCRT_PROBE "Enable the x64 HCRT capture hooks used to build JVM images" OFF)
 if (AIWN_JVM_HCRT_PROBE)
   add_compile_definitions(AIWN_JVM_HCRT_PROBE=1)
@@ -202,20 +179,6 @@ target_compile_options(backend_c PRIVATE
   -fno-exceptions -fno-stack-protector -Wno-unused-parameter
   $<$<C_COMPILER_ID:GNU>:-Wno-psabi>)
 
-# Abseil headers/link closure for the direct flat_hash containers used
-# by the MIR egraph and opt-pass tables (VARR/HTAB-native MIR stays compact).
-target_link_libraries(backend_c PUBLIC absl::inlined_vector absl::raw_hash_set)
-add_library(backend_cxx ${_aiwn_backend_lib_type} "${CMAKE_CURRENT_SOURCE_DIR}/hash.cc")
-target_include_directories(backend_cxx PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-set_target_properties(backend_cxx PROPERTIES
-  CXX_STANDARD 17 CXX_STANDARD_REQUIRED YES CXX_EXTENSIONS ON)
-target_compile_options(backend_cxx PRIVATE -fno-exceptions -fno-rtti)
-# flat_hash_map is header-only; link the pruned Abseil closure directly (see
-# vendor/abseil/CMakeLists.txt).  This keeps the dependency graph honest:
-# backend_cxx's link interface names only absl::raw_hash_set, whose pruned
-# interface carries the few .cc-bearing libraries actually needed.
-target_link_libraries(backend_cxx PUBLIC absl::raw_hash_set absl::inlined_vector)
-
 # vendored mimalloc v3.7.1.  Build the single-file static library and put
 # its object straight into the executable so mimalloc's malloc/calloc/realloc/
 # free definitions interpose our own C/C++ code *and* dynamically linked
@@ -259,90 +222,13 @@ endif ()
 
 if (AIWN_LTO AND AIWN_ARCH_E2K)
   target_compile_options(backend_c PRIVATE $<$<NOT:$<CONFIG:Debug>>:-fwhole>)
-  target_compile_options(backend_cxx PRIVATE $<$<NOT:$<CONFIG:Debug>>:-fwhole>)
-  target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:backend_c> $<TARGET_OBJECTS:backend_cxx>)
-  target_link_libraries(aiwnios PRIVATE absl::raw_hash_set absl::inlined_vector m)
+  target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:backend_c>)
+  target_link_libraries(aiwnios PRIVATE m)
 else ()
-  target_link_libraries(aiwnios PRIVATE backend_c backend_cxx m)
+  target_link_libraries(aiwnios PRIVATE backend_c m)
 endif ()
 if (WIN32)
-  # Ubuntu's MinGW-w64 uses winpthreads for Abseil's thread_identity.cc.
-  # Attaching pthread to absl_base guarantees -lpthread appears after
-  # libabsl_base.a in CMake's transitive static archive link order.
-  if (TARGET absl_base)
-    target_link_libraries(absl_base PUBLIC pthread)
-  else ()
-    target_link_libraries(aiwnios PRIVATE pthread)
-  endif ()
-endif ()
-
-else ()
-# Cranelift backend (native x86_64/arm64/riscv64).
-find_program(CARGO_EXECUTABLE cargo REQUIRED)
-set(CRANELIFT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../cranelift_backend")
-if (NOT AIWN_RUST_TARGET)
-  set(AIWN_RUST_TARGET "")
-endif ()
-set(CRANELIFT_TARGET_DIR "${CRANELIFT_DIR}/target")
-if (AIWN_RUST_TARGET)
-  set(CRANELIFT_LIB "${CRANELIFT_TARGET_DIR}/${AIWN_RUST_TARGET}/release/libcranelift_backend.a")
-else ()
-  set(CRANELIFT_LIB "${CRANELIFT_TARGET_DIR}/release/libcranelift_backend.a")
-endif ()
-set(CRANELIFT_CFLAGS "-fno-exceptions -fno-omit-frame-pointer -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables")
-if (ARCH STREQUAL "x86_64")
-  string(APPEND CRANELIFT_CFLAGS " -mno-red-zone")
-elseif (ARCH STREQUAL "arm64")
-  # Any C compiled by cc inside the crate must keep x28 free for HolyC TLS.
-  string(APPEND CRANELIFT_CFLAGS " -ffixed-x28")
-endif ()
-if (CMAKE_C_COMPILER_TARGET)
-  string(APPEND CRANELIFT_CFLAGS " --target=${CMAKE_C_COMPILER_TARGET}")
-endif ()
-set(CRANELIFT_CARGO_ENV "CC=${CMAKE_C_COMPILER}" "CFLAGS=${CRANELIFT_CFLAGS}")
-if (ARCH STREQUAL "arm64" OR (ARCH STREQUAL "riscv64" AND CMAKE_CROSSCOMPILING))
-  # this nightly's rustc SIGSEGVs on the host-targeted `-C
-  # target-cpu=native` / fat-LTO / incremental combination when cross-building
-  # the aarch64 staticlib (see cranelift_backend/.cargo/config.toml).  Disable
-  # those for the cross target only; native builds keep the original profile.
-  list(APPEND CRANELIFT_CARGO_ENV
-    "CARGO_INCREMENTAL=0"
-    "CARGO_PROFILE_RELEASE_LTO=off"
-    "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1")
-endif ()
-if (AIWN_RUST_TARGET)
-  string(REPLACE "-" "_" _rust_target_uc "${AIWN_RUST_TARGET}")
-  string(TOUPPER "${_rust_target_uc}" _rust_target_uc)
-  list(APPEND CRANELIFT_CARGO_ENV
-    "CARGO_TARGET_${_rust_target_uc}_LINKER=${CMAKE_C_COMPILER}"
-    "CC_${_rust_target_uc}=${CMAKE_C_COMPILER}")
-endif ()
-set(CRANELIFT_CARGO_ARGS build --release)
-if (AIWN_RUST_TARGET)
-  list(APPEND CRANELIFT_CARGO_ARGS --target ${AIWN_RUST_TARGET})
-endif ()
-file(GLOB_RECURSE CRANELIFT_VENDOR_SOURCES CONFIGURE_DEPENDS
-  "${CRANELIFT_DIR}/vendor/cranelift-codegen/src/*.rs"
-  "${CRANELIFT_DIR}/vendor/cranelift-codegen/src/*.isle"
-  "${CRANELIFT_DIR}/vendor/cranelift-codegen-meta/src/*.rs")
-add_custom_command(
-  OUTPUT "${CRANELIFT_LIB}"
-  COMMAND "${CMAKE_COMMAND}" -E env ${CRANELIFT_CARGO_ENV} "${CARGO_EXECUTABLE}" ${CRANELIFT_CARGO_ARGS}
-  WORKING_DIRECTORY "${CRANELIFT_DIR}"
-  DEPENDS "${CRANELIFT_DIR}/Cargo.toml"
-          "${CRANELIFT_DIR}/Cargo.lock"
-          "${CRANELIFT_DIR}/build.rs"
-          "${CRANELIFT_DIR}/cbindgen.toml"
-          "${CMAKE_CURRENT_SOURCE_DIR}/../rust-toolchain.toml"
-          "${CRANELIFT_DIR}/src/lib.rs"
-          "${CRANELIFT_DIR}/src/arch.rs"
-          "${CRANELIFT_DIR}/src/hash.rs"
-          "${CRANELIFT_DIR}/src/inline.rs"
-          ${CRANELIFT_VENDOR_SOURCES}
-  COMMENT "Building Cranelift backend")
-add_custom_target(cranelift_backend DEPENDS "${CRANELIFT_LIB}")
-add_dependencies(aiwnios cranelift_backend)
-target_link_libraries(aiwnios PRIVATE "${CRANELIFT_LIB}" m)
+  target_link_libraries(aiwnios PRIVATE pthread)
 endif ()
 
 if (AIWN_WASM)

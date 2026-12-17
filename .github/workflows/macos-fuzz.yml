@@ -3,14 +3,6 @@ name: macOS Apple Silicon Multicore Fuzz
 on:
   workflow_dispatch:
     inputs:
-      backend:
-        description: Compiler backend to stress-test
-        required: true
-        default: CRANELIFT
-        type: choice
-        options:
-          - CRANELIFT
-          - AIR
       iterations:
         description: Number of t_mp_threads.HC iterations to run
         required: true
@@ -25,11 +17,10 @@ on:
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 512M
-  CARGO_TERM_COLOR: always
 
 jobs:
   macos-arm64-fuzz:
-    name: macOS Apple Silicon Fuzz (${{ inputs.backend }})
+    name: macOS Apple Silicon Fuzz (AIR)
     runs-on: macos-15
     timeout-minutes: 30
     steps:
@@ -46,46 +37,24 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ccache-ci-v2-macos-${{ runner.arch }}-${{ inputs.backend }}-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
+          key: ccache-ci-v3-macos-${{ runner.arch }}-AIR-${{ hashFiles('c/**', 'vendor/**', '**/CMakeLists.txt', 'cmake/toolchains/**', '.github/workflows/ci.yml') }}
           restore-keys: |
-            ccache-ci-v2-macos-${{ runner.arch }}-${{ inputs.backend }}-
-            ccache-ci-v2-macos-${{ runner.arch }}-
-
-      - name: Restore macOS Cargo build cache
-        id: cargo_cache
-        if: inputs.backend == 'CRANELIFT'
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**', 'c/CMakeLists.txt', '.github/workflows/ci.yml') }}
-          restore-keys: |
-            cargo-ci-v2-macos-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-ci-v2-macos-${{ runner.arch }}-
+            ccache-ci-v3-macos-${{ runner.arch }}-AIR-
+            ccache-ci-v3-macos-${{ runner.arch }}-
 
       - name: Build & bootstrap Apple Silicon
         env:
           CMAKE_C_COMPILER_LAUNCHER: ccache
-          CMAKE_CXX_COMPILER_LAUNCHER: ccache
           AIWN_CMAKE_ARGS: "-DCMAKE_OSX_ARCHITECTURES=arm64"
           AIWN_BOOTSTRAP_BACKTRACE: "1"
-        run: ./scripts/build-native.sh --backend "${{ inputs.backend }}" --bootstrap
+        run: ./scripts/build-native.sh --bootstrap
 
       - name: Fuzz t_mp_threads.HC with AIWN_A64_FAULT=1
         env:
-          BACKEND: ${{ inputs.backend }}
           ITERATIONS: ${{ inputs.iterations }}
         run: |
           set -euo pipefail
-          if [[ "$BACKEND" == "AIR" ]]; then
-            BUILD_DIR="$PWD/build-native"
-          else
-            BUILD_DIR="$PWD/build-native-cranelift"
-          fi
+          BUILD_DIR="$PWD/build-native"
           BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
           if [[ ! -x "$BIN" ]]; then
             BIN="$BUILD_DIR/aiwnios"
@@ -144,14 +113,8 @@ jobs:
 
       - name: Optional Talons headless stress loop
         if: inputs.run_talons
-        env:
-          BACKEND: ${{ inputs.backend }}
         run: |
-          if [[ "$BACKEND" == "AIR" ]]; then
-            BUILD_DIR="$PWD/build-native"
-          else
-            BUILD_DIR="$PWD/build-native-cranelift"
-          fi
+          BUILD_DIR="$PWD/build-native"
           BIN="$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios"
           [[ -x "$BIN" ]] || BIN="$BUILD_DIR/aiwnios"
           AIWN_A64_FAULT=1 PYTHONDONTWRITEBYTECODE=1 python3 tests/gui/talons_headless.py \
@@ -161,10 +124,9 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: macos-fuzz-diagnostics-${{ inputs.backend }}
+          name: macos-fuzz-diagnostics-AIR
           path: |
             build-native/fuzz-logs/**
-            build-native-cranelift/fuzz-logs/**
             ~/Library/Logs/DiagnosticReports/aiwnios*.ips
           if-no-files-found: ignore
           retention-days: 7

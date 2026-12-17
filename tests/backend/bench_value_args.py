@@ -16,7 +16,7 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("image", type=Path)
-parser.add_argument("--backend", choices=["air", "cranelift"], required=True)
+parser.add_argument("--backend", choices=["air"], default="air")
 parser.add_argument("--pairs", type=int, default=9)
 parser.add_argument("--json", type=Path)
 a = parser.parse_args()

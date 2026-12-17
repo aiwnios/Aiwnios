@@ -9,9 +9,8 @@
 #
 # The compiler must be a clang that knows the OpenBSD target.  Headers come
 # from AIWN_BSD_SYSROOT (an OpenBSD amd64 base+comp sysroot); without one the
-# configure will still work but compiling system headers will not.  MIR is the
-# only backend on this target: -DAIWN_BACKEND=CRANELIFT is a configure error
-# (see the root CMakeLists.txt).
+# configure will still work but compiling system headers will not.  AIR is the
+# sole backend.
 set(CMAKE_SYSTEM_NAME OpenBSD)
 set(CMAKE_SYSTEM_PROCESSOR amd64)
 
@@ -19,11 +18,9 @@ if (NOT DEFINED AIWN_BSD_CLANG)
   set(AIWN_BSD_CLANG clang)
 endif ()
 set(CMAKE_C_COMPILER   "${AIWN_BSD_CLANG}")
-set(CMAKE_CXX_COMPILER "${AIWN_BSD_CLANG}++")
 set(CMAKE_ASM_COMPILER "${AIWN_BSD_CLANG}")
 
 set(CMAKE_C_COMPILER_TARGET   x86_64-unknown-openbsd)
-set(CMAKE_CXX_COMPILER_TARGET x86_64-unknown-openbsd)
 set(CMAKE_ASM_COMPILER_TARGET x86_64-unknown-openbsd)
 
 if (AIWN_BSD_SYSROOT)

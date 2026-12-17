@@ -9,7 +9,7 @@ import tempfile
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("binary", type=Path)
-p.add_argument("--backend", choices=["air", "cranelift"], required=True)
+p.add_argument("--backend", choices=["air"], default="air")
 p.add_argument("--out", type=Path, help="retain boot images and native code dumps here")
 a = p.parse_args()
 binary = a.binary.resolve(strict=True)

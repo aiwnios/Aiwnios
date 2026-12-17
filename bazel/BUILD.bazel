@@ -11,7 +11,6 @@ string_flag(
     build_setting_default = "air",
     values = [
         "air",
-        "cranelift",
     ],
 )
 
@@ -68,11 +67,6 @@ string_flag(
 config_setting(
     name = "backend_air",
     flag_values = {":backend": "air"},
-)
-
-config_setting(
-    name = "backend_cranelift",
-    flag_values = {":backend": "cranelift"},
 )
 
 config_setting(

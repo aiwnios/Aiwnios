@@ -2,7 +2,6 @@
 build/
 build-*/
 _deps/
-cranelift_backend/target/
 bazel-*
 .bazelrc.local
 MODULE.bazel.lock

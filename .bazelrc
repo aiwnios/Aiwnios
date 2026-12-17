@@ -7,25 +7,16 @@ common --repository_cache=~/.cache/bazel-aiwnios-repo
 build --disk_cache=~/.cache/bazel-aiwnios-disk
 build --remote_cache_compression
 
-# Rust incremental/pipelined compilation (emits rmeta early so downstream crates start immediately).
-build --@rules_rust//rust/settings:pipelined_compilation=True
-build --@rules_rust//rust/toolchain/channel=nightly
-
-# Keep C++17 and C11 standards matching CMakeLists.txt.
-build --cxxopt=-std=gnu++17
+# Keep C11 standard matching CMakeLists.txt.
 build --conlyopt=-std=gnu11
-build --host_cxxopt=-std=gnu++17
 build --host_conlyopt=-std=gnu11
 
-# Preserve debug info (-g3) and disable C++ exceptions/RTTI globally, matching CMakeLists.txt.
+# Preserve debug info (-g3) and disable exceptions globally, matching CMakeLists.txt.
 build --copt=-fno-exceptions
-build --cxxopt=-fno-rtti
 build --host_copt=-fno-exceptions
-build --host_cxxopt=-fno-rtti
 
 # ---- Backends ----
 build:air --//bazel:backend=air
-build:cranelift --//bazel:backend=cranelift
 
 # Use AIR with the build-time passes for native //:hcrt only.
 build:air-bootstrap --config=air
@@ -35,9 +26,9 @@ build:air-bootstrap --//bazel:air_bootstrap=true
 build:jvm-bundled --//bazel:jvm_bundle_assets=true
 
 # ---- Build Modes ----
-# Default (`bazel build //:aiwnios`) matches CMake's Release optimization level (-O3,
-# Rust opt-level=3) without LTO so incremental C/Rust links stay sub-second.
-# Use `--config=release` for full LTO + LLD (matching CMake's AIWN_LTO=ON).
+# Default (`bazel build //:aiwnios`) matches CMake's Release optimization level (-O3)
+# without LTO so incremental C links stay sub-second.
+# Use `--config=release` for full LTO + mold (matching CMake's AIWN_LTO=ON).
 # Use `--config=dev` for unoptimized fastbuild.
 build --compilation_mode=opt
 build --copt=-O3
@@ -114,10 +105,6 @@ build:fuzz-tsan --copt=-g
 build:fuzz-tsan --copt=-fno-omit-frame-pointer
 build:fuzz-tsan --copt=-fsanitize=fuzzer-no-link,thread
 build:fuzz-tsan --linkopt=-fsanitize=thread
-
-# ---- Rust flags matching cranelift_backend/.cargo/config.toml ----
-build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Zthreads=8
-build:cranelift --@rules_rust//rust/settings:extra_rustc_flags=-Cforce-frame-pointers=yes
 
 # ---- Test output ----
 test --test_output=errors

@@ -11,7 +11,6 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "aiwn_hash.h",
     "aiwn_lexparser.h",
-    "cl_bridge_generated.h",
     "generated.h.in",
 ])
 
@@ -74,42 +73,20 @@ cc_library(
         "-fno-stack-protector",
         "-Wno-unused-parameter",
     ] + AIWN_GLOBAL_ARCH_COPTS,
-    local_defines = select({
-        "//bazel:is_wasm_hcrt": ["AIWN_WASM_HCRT=1"],
-        "//conditions:default": [],
-    }) + select({
-        "//bazel:is_jvm_hcrt_probe": ["AIWN_JVM_HCRT_PROBE=1"],
-        "//conditions:default": [],
-    }),
+    local_defines = _WASM_HCRT_DEFINES,
     deps = [
         ":hdrs",
         "@air//:headers",
-        "//vendor/abseil",
     ] + select({
         "//bazel:is_wasm": ["@air//:air_wasm64"],
-        "//bazel:is_wasm_hcrt": ["@air//:air"],
         "//conditions:default": ["@air//:air"],
     }),
-)
-
-cc_library(
-    name = "backend_cxx",
-    srcs = ["hash.cc"],
-    copts = [
-        "-fno-exceptions",
-        "-fno-rtti",
-    ] + AIWN_GLOBAL_ARCH_COPTS,
-    deps = [
-        ":hdrs",
-        "//vendor/abseil",
-    ],
 )
 
 cc_library(
     name = "backend_air",
     deps = [
         ":backend_c",
-        ":backend_cxx",
     ] + select({
         "//bazel:skip_mimalloc": [],
         "//conditions:default": ["//vendor/mimalloc:mimalloc_override"],
@@ -155,6 +132,7 @@ cc_library(
         "except.c",
         "ffi_gen.c",
         "fs.c",
+        "hash.c",
         "loader.c",
         "logo.c",
         "lzw.c",

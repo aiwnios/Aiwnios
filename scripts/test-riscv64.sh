@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build the CURRENT tree for RV64, bootstrap twice, then exercise JIT/AOT.
-# Usage: scripts/test-riscv64.sh [--backend AIR|CRANELIFT] [--build-dir DIR] [--talons] [--workloads]
+# Usage: scripts/test-riscv64.sh [--backend AIR] [--build-dir DIR] [--talons] [--workloads]
 # Env: SDL2_DIR, QEMU_LD_PREFIX, RV64_GUEST_LIBS, AIWN_BUILD_JOBS.
 set -euo pipefail
 
@@ -11,7 +11,7 @@ talons=0
 workloads=0
 while (($#)); do
   case "$1" in
-    --backend) backend="${2:?--backend requires AIR or CRANELIFT}"; shift 2 ;;
+    --backend) backend="${2:?--backend requires AIR}"; shift 2 ;;
     --build-dir) build="${2:?--build-dir requires a directory}"; shift 2 ;;
     --talons) talons=1; shift ;;
     --workloads) workloads=1; shift ;;
@@ -20,7 +20,7 @@ while (($#)); do
   esac
 done
 backend=${backend^^}
-[[ "$backend" == AIR || "$backend" == CRANELIFT ]] || { echo "Invalid backend: $backend" >&2; exit 2; }
+[[ "$backend" == AIR ]] || { echo "Invalid backend: $backend (expected AIR)" >&2; exit 2; }
 build=${build:-"$root/build-riscv64-${backend,,}"}
 mkdir -p "$build"
 build=$(cd "$build" && pwd)

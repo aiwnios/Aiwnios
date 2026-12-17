@@ -17,7 +17,6 @@ fi
 rm -rf \
   "$ROOT/build-wasm" \
   "$ROOT/build-native" \
-  "$ROOT/build-native-cranelift" \
   "$ROOT/build" \
   "$ROOT/tests/new" \
   "$ROOT/tests/stk" \

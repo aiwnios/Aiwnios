@@ -8,7 +8,7 @@ ROOT=$(cd "$HERE/.." && pwd)
 
 BUILD_DIR="${AIWN_BUILD_DIR:-}"
 if [[ -z "$BUILD_DIR" ]]; then
-  for d in "$ROOT/build-native-cranelift" "$ROOT/build-native" "$ROOT"; do
+  for d in "$ROOT/build-native" "$ROOT"; do
     if [[ -x "$d/aiwnios" && -f "$d/HCRT2.BIN" ]]; then
       BUILD_DIR="$d"
       break

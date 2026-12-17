@@ -8,7 +8,7 @@ import tempfile
 
 p = argparse.ArgumentParser(description=__doc__)
 p.add_argument("binary", type=Path)
-p.add_argument("--backend", choices=["air", "cranelift", "mir"], default="air")
+p.add_argument("--backend", choices=["air", "mir"], default="air")
 args = p.parse_args()
 binary = args.binary.resolve(strict=True)
 fixture = Path(__file__).with_name("thin_cir_bootstrap.HC").read_text()

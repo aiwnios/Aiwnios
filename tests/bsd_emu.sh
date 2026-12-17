@@ -1,6 +1,6 @@
 #!/bin/bash
 # host-emulation compile check for the BSD/amd64 runtime.
-# No BSD cross toolchain is installed in this environment, so every C/C++
+# No BSD cross toolchain is installed in this environment, so every C
 # translation unit is compiled with -fsyntax-only under the target's predefined
 # OS macro, a small shim tree for the BSD-only libc bits, and the CMake-
 # generated AIWN_OS_* switches.  This checks the source, not the link/runtime.
@@ -8,7 +8,6 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 cd "$ROOT" || exit 1
 CC=${CC:-gcc}
-CXX=${CXX:-g++}
 BASE="-std=gnu11 -D_GNU_SOURCE=1 -I. -Ic -Ibuild/c \
       -Ivendor/argtable3/src -Ivendor/isocline/include -Ivendor/air/include \
       -I/usr/include/SDL2 -Wall -Wno-unused-parameter -Wno-int-conversion \
@@ -21,23 +20,9 @@ for os in openbsd netbsd; do
   echo "=== $UPPER compile-emulation ==="
   for src in c/*.c; do
     case "$src" in
-      c/hash.cc|c/wasm_misc.c) continue ;;
+      c/wasm_misc.c) continue ;;
     esac
     if $CC $BASE $DEF $SHIM -fsyntax-only "$src" 2>/tmp/bsd_emu_err; then
-      pass=$((pass+1))
-    else
-      fail=$((fail+1))
-      echo "FAIL $src"
-      head -20 /tmp/bsd_emu_err | sed 's/^/    /'
-    fi
-  done
-  for src in c/hash.cc; do
-    if $CXX -std=gnu++17 -fpermissive -fno-exceptions -fno-rtti \
-         -D_GNU_SOURCE=1 -D__${UPPER}__=1 \
-         -I. -Ic -Ibuild/c -Ivendor/abseil \
-         -Itests/bsd_emu/common -Itests/bsd_emu/$os \
-         -include tests/bsd_emu/$os.h -fsyntax-only "$src" \
-         2>/tmp/bsd_emu_err; then
       pass=$((pass+1))
     else
       fail=$((fail+1))

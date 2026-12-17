@@ -9,7 +9,6 @@ local_path_override(module_name = "air", path = "vendor/air")
 bazel_dep(name = "bazel_skylib", version = "1.9.2")
 bazel_dep(name = "platforms", version = "1.1.0")
 bazel_dep(name = "rules_cc", version = "0.2.29")
-bazel_dep(name = "rules_rust", version = "0.75.0")
 bazel_dep(name = "rules_shell", version = "0.6.1")
 bazel_dep(name = "emsdk", version = "7.0.1")
 
@@ -20,46 +19,12 @@ single_version_override(
     version = "7.0.1",
 )
 
-# Pin rustc to match rust-toolchain.toml (nightly-2026-11-06, edition 2024),
-# including cross-compilation target stdlibs for Win64, RV64, and Linux ARM64.
-rust = use_extension("@rules_rust//rust:extensions.bzl", "rust")
-rust.toolchain(
-    edition = "2024",
-    extra_target_triples = [
-        "aarch64-unknown-linux-gnu",
-        "riscv64gc-unknown-linux-gnu",
-        "x86_64-pc-windows-gnu",
-    ],
-    versions = ["nightly/2026-11-06"],
-)
-use_repo(rust, "rust_toolchains")
-register_toolchains("@rust_toolchains//:all")
-
-# Cross-compilation C/C++ toolchains (Linux x86_64 -> Win64 MinGW, RV64, ARM64).
+# Cross-compilation C toolchains (Linux x86_64 -> Win64 MinGW, RV64, ARM64).
 register_toolchains("//bazel/toolchains:all")
 
 # Expose Homebrew SDL2 headers inside Bazel's sandbox on macOS.
 macos_sdl2 = use_extension("//bazel:macos_sdl2.bzl", "macos_sdl2")
 use_repo(macos_sdl2, "macos_sdl2")
-
-# Resolve cranelift_backend Cargo.lock into Bazel-native rust_library targets.
-crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
-crate.from_cargo(
-    name = "crates",
-    cargo_lockfile = "//cranelift_backend:Cargo.lock",
-    manifests = [
-        "//cranelift_backend:Cargo.toml",
-    ],
-    supported_platform_triples = [
-        "aarch64-apple-darwin",
-        "aarch64-unknown-linux-gnu",
-        "riscv64gc-unknown-linux-gnu",
-        "x86_64-apple-darwin",
-        "x86_64-pc-windows-msvc",
-        "x86_64-unknown-linux-gnu",
-    ],
-)
-use_repo(crate, "crates")
 
 # Pre-populate Bazel's hermetic Emscripten 7.0.1 cache for WASM64 + LTO + pthreads + SDL2 + mimalloc.
 # Explicit minimal target set (instead of "SYSTEM") cuts cold embuilder time from ~3.5 min to ~15s.

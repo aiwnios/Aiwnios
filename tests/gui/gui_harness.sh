@@ -89,4 +89,4 @@ done
 
 echo "best=$BEST png=$BESTPNG" | tee -a "$OUT/summary.txt"
 echo "--- errors in run.log ---" | tee -a "$OUT/summary.txt"
-grep -aE 'ERROR|error|Verifier|cranelift backend|Unknown symbol|SIGSEGV|Fault' "$OUT/run.log" | head -30 | tee -a "$OUT/summary.txt" || true
+grep -aE 'ERROR|error|Verifier|Unknown symbol|SIGSEGV|Fault' "$OUT/run.log" | head -30 | tee -a "$OUT/summary.txt" || true

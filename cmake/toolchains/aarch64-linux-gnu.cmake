@@ -2,7 +2,7 @@
 #
 #   cmake -S . -B build-a64 \
 #     -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/aarch64-linux-gnu.cmake \
-#     -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_RUST_TARGET=aarch64-unknown-linux-gnu
+#     -DAIWN_SKIP_BOOTSTRAP=ON
 #   cmake --build build-a64 --target aiwnios
 #
 # SDL2 is not packaged for aarch64 in the Arch repos: cross-build it from
@@ -13,14 +13,12 @@ set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR aarch64)
 
 set(CMAKE_C_COMPILER   aarch64-linux-gnu-gcc)
-set(CMAKE_CXX_COMPILER aarch64-linux-gnu-g++)
 set(CMAKE_ASM_COMPILER aarch64-linux-gnu-gcc)
 
 # ARMv8-A is the minimum target.  Nothing in the emitted code may rely
 # on LSE atomics (ARMv8.1), CRC/crypto extensions or later SIMD features.
 # Host runs on a newer CPU must still execute the ARMv8-A baseline binary.
 set(CMAKE_C_FLAGS_INIT   "-march=armv8-a")
-set(CMAKE_CXX_FLAGS_INIT "-march=armv8-a")
 set(CMAKE_ASM_FLAGS_INIT "-march=armv8-a")
 
 # Probe without running: cross-built test programs cannot execute on the host.
@@ -34,6 +32,3 @@ set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY BOTH)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE BOTH)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE BOTH)
-
-# Rust must build the staticlib for the same target as the C sources.
-set(AIWN_RUST_TARGET aarch64-unknown-linux-gnu)
