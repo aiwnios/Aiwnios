@@ -945,8 +945,12 @@ static void check_linked_real_hash(void) {
       "another_symbol_name", "z"};
   static const int64_t types[3] = {HTT_FUN, HTT_GLBL_VAR, HTT_CLASS};
 
-  CHashTable *parent = HashTableNew();
-  CHashTable *child = HashTableNew();
+  /* CHashTable has process lifetime (no HashTableDel); keep handles static so
+   * LeakSanitizer still checks every other allocation in the harness. */
+  static CHashTable *parent;
+  static CHashTable *child;
+  parent = HashTableNew();
+  child = HashTableNew();
   HashTableChain(child, parent);
   assert(HashTableParent(child) == parent);
 

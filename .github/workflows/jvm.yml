@@ -22,6 +22,7 @@ jobs:
         run: |
           bash -n scripts/test-jvm.sh
           bash -n ports/jvm/tools/bazel_jvm.sh
+          bash -n ports/jvm/tests/jvm_games.sh
           python3 tests/workload/test_collision_oracle.py
           expected=$(git rev-parse HEAD:vendor/air)
           actual=$(git -C vendor/air rev-parse --verify HEAD)
@@ -59,6 +60,7 @@ jobs:
         env:
           AIWN_JDK: ${{ steps.guest-java.outputs.path }}
           AIWN_JVM_JAR: ${{ github.workspace }}/bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar
+          AIWN_REQUIRE_JDK: "1"
           AIWN_TEST_OUT: ${{ runner.temp }}/jvm-workloads
         run: bash scripts/test-jvm.sh
 

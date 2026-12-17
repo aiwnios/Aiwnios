@@ -28,13 +28,13 @@ trap 'rm -rf -- "$WORK"' EXIT
   "$ROOT/ports/jvm/tests/GuestRegistryOracle.java"
 CP="$WORK:$JAR"
 
-SHOTS=${JVM_GUI_SHOTS:-/tmp/opencode}
+SHOTS=${JVM_GUI_SHOTS:-${TMPDIR:-/tmp}/aiwn-jvm-gui}
 mkdir -p "$SHOTS"
 for mode in "${MODES[@]}"; do
   echo "================ jvm-gui $mode ================"
   # A guest that stops yielding must not wedge the harness forever.
   timeout --signal=TERM --kill-after=10 "${JVM_GAME_TIMEOUT:-240}" \
-    xvfb-run -a -s "-screen 0 1280x1024x24 -extension GLX -nolisten tcp -noreset" \
+    xvfb-run -n 99 -a -s "-screen 0 1280x1024x24 -extension GLX -nolisten tcp -noreset" \
       env PATH= "$JDK/bin/java" --illegal-native-access=deny -Xverify:all \
         -cp "$CP" GraphicsShellWindowOracle "--$mode" "$SHOTS/jvm-gui-$mode"
 done

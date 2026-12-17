@@ -13,6 +13,7 @@
 #   wasm    - WebAssembly wasm64 (AIR) via Emscripten + Node.js
 #   gui     - Xvfb GUI tests for AIR and the JVM desktop (gui-jvm for JAR only)
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
+#   mc      - Model checking (TLA+ TLC + C11 concurrency + real-code AIR/c/HolyC MC)
 #   lint    - clang-tidy static analysis
 #
 # Usage:
@@ -27,7 +28,7 @@ JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 mkdir -p "$CI_ROOT/logs"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -35,7 +36,7 @@ SUITES=("$@")
 if [[ "${#SUITES[@]}" -eq 0 ]]; then
   case "$(uname -m)" in
     e2k*|elbrus*) SUITES=(e2k) ;;
-    *) SUITES=(x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui browser lint) ;;
+    *) SUITES=(x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui browser mc lint) ;;
   esac
 fi
 
@@ -572,11 +573,24 @@ for suite in "${SUITES[@]}"; do
         run_case "browser/$br" run_browser "$br"
       done
       ;;
+    mc)
+      run_mc() {
+        local jar="${TLA2TOOLS_JAR:-$CI_ROOT/tla2tools.jar}"
+        mkdir -p "$(dirname "$jar")" "$CI_ROOT/mc-tools"
+        if [[ ! -f "$jar" ]]; then
+          echo "[ci-local/mc] Downloading tla2tools.jar to $jar ..."
+          curl -fsSL https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar -o "$jar"
+        fi
+        AIWN_MC_SKIP_TLC=1 TLA2TOOLS_JAR="$jar" AIWN_MC_CACHE="$CI_ROOT/mc-tools" "$ROOT/scripts/test-mc.sh"
+        TLA2TOOLS_JAR="$jar" AIWN_MC_CACHE="$CI_ROOT/mc-tools" "$ROOT/scripts/verify-models.sh"
+      }
+      run_case "mc" run_mc
+      ;;
     lint)
       run_case "lint" "$ROOT/scripts/lint.sh" --all
       ;;
     *)
-      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui gui-jvm browser lint)" >&2
+      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui gui-jvm browser mc lint)" >&2
       exit 2
       ;;
   esac

@@ -29,6 +29,7 @@ on:
           - macos
           - bsd
           - haiku
+          - mc
           - lint
           - jvm
 
@@ -57,6 +58,7 @@ jobs:
       bsd: ${{ steps.filter.outputs.bsd }}
       haiku: ${{ steps.filter.outputs.haiku }}
       wasm: ${{ steps.filter.outputs.wasm }}
+      mc: ${{ steps.filter.outputs.mc }}
       lint: ${{ steps.filter.outputs.lint }}
       jvm: ${{ steps.filter.outputs.jvm }}
     steps:
@@ -73,16 +75,16 @@ jobs:
         run: |
           set -euo pipefail
           emit() {
-            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm lint jvm; do
+            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc lint jvm; do
               printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false lint=false jvm=false
+          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false lint=false jvm=false
           case "$CI_SUITE" in
             all)
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true
               emit; exit 0 ;;
-            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|lint|jvm)
+            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|mc|lint|jvm)
               printf -v "$CI_SUITE" '%s' true
               emit; exit 0 ;;
             auto) ;;
@@ -109,7 +111,7 @@ jobs:
           fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true
             fi
             emit; exit 0
           fi
@@ -133,10 +135,12 @@ jobs:
                 arm64=true; macos=true ;;
               ports/jvm/*|scripts/test-jvm.sh)
                 jvm=true ;;
+              specs/*|tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh)
+                mc=true ;;
               scripts/lint.sh)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true lint=true jvm=true ;;
+                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true ;;
             esac
           done <<< "$non_meta"
           emit
@@ -833,3 +837,44 @@ jobs:
 
       - name: Run s390x AIR, swapctxS390X, and HolyC asm/disasm/gating checks
         run: ./scripts/ci-local.sh s390x
+
+  model-check:
+    needs: changes
+    if: needs.changes.outputs.mc == 'true'
+    name: Model Checking (TLA+ TLC + Real-Code ASan/UBSan)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang libnuma-dev python3 curl
+
+      - name: Cache tla2tools.jar and MC build artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/aiwn-mc
+          key: aiwn-mc-v1-${{ runner.os }}-${{ hashFiles('specs/*.tla', 'specs/*.cfg', 'tests/mc/**') }}
+          restore-keys: |
+            aiwn-mc-v1-${{ runner.os }}-
+
+      - name: Run model-checking & real-code verification suite
+        run: |
+          export AIWN_MC_CACHE="$HOME/.cache/aiwn-mc"
+          export TLA2TOOLS_JAR="$AIWN_MC_CACHE/tla2tools.jar"
+          mkdir -p "$AIWN_MC_CACHE"
+          if [ ! -f "$TLA2TOOLS_JAR" ]; then
+            curl -fsSL https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar -o "$TLA2TOOLS_JAR"
+          fi
+          AIWN_MC_SKIP_TLC=1 ./scripts/test-mc.sh
+          ./scripts/verify-models.sh

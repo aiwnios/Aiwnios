@@ -33,7 +33,9 @@ else
   echo "  genmc not installed; skipping GenMC stateless check (install genmc to run)."
 fi
 
-if command -v tlc >/dev/null 2>&1; then
+if [[ "${AIWN_MC_SKIP_TLC:-0}" == "1" ]]; then
+  echo "  AIWN_MC_SKIP_TLC=1; skipping TLC here (covered by verify-models.sh)."
+elif command -v tlc >/dev/null 2>&1; then
   echo "  Running TLC on specs/AiwnSchedWasm.tla..."
   tlc -workers auto -metadir "$TMP_DIR/tlc" -config "$ROOT/specs/AiwnSchedWasm.cfg" \
     "$ROOT/specs/AiwnSchedWasm.tla"
