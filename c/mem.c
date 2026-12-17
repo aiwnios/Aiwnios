@@ -338,7 +338,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
   rw = blk;
   rx = blk->rx;
-  QueRem(rw);
+  QueRem(&rw->base);
   OBSD_SexyDelShm(hc, rx);
   munmap(rw, b);
   if (rx && rx != rw)
@@ -350,7 +350,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
   rw = blk;
   rx = blk->rx;
-  QueRem(rw);
+  QueRem(&rw->base);
   CMemPair mp;
   if (!RemoveMemPairByRX(rx, &mp))
     return;
@@ -1060,15 +1060,15 @@ almost_done:
     if (!ps)
       ps = sysconf(_SC_PAGE_SIZE);
 
-    CMemBlk *mm = hc->mem_blks.next;
-    while (mm != &hc->mem_blks) {
+    CMemBlk *mm = (CMemBlk *)hc->mem_blks.next;
+    while (&mm->base != &hc->mem_blks) {
       if ((char *)mm->rw <= (char *)ret)
         if ((char *)mm->rw + mm->pags * ps > (char *)ret) {
           int64_t off = (char *)ret - (char *)mm->rw;
-          ret = (char *)mm->rx + off;
+          ret = (CMemUnused *)((char *)mm->rx + off);
           break;
         }
-      mm = mm->base.next;
+      mm = (CMemBlk *)mm->base.next;
     }
     LBtr(&hc->locked_flags, 1);
   }

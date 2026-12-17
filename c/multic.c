@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #if defined(__FreeBSD__)
 #  include <pthread_np.h>
+#  include <sys/param.h>
 #  include <sys/cpuset.h>
 #elif defined(__linux__) || (defined(__NetBSD__) && !defined(__linux__))
 #  include <sched.h>

@@ -394,7 +394,7 @@ void DebuggerBegin(void) {
                 break;
                 // DONT RELY ON CHANGING GPs
               }
-              ptrace(PT_CONTINUE, tid, 1, 0);
+              ptrace(PT_CONTINUE, tid, (caddr_t)1, 0);
 #  endif
 #  if defined(__linux__) && defined(__s390x__)
               switch (which) {

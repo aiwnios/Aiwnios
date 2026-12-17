@@ -10,6 +10,8 @@ Usage:
       --exe path/to/aiwnios [--root /path/to/repo] [--runner qemu-riscv64 ...]
 """
 
+from __future__ import annotations
+
 import argparse
 import os
 import re

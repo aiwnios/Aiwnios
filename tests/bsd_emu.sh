@@ -10,8 +10,8 @@ cd "$ROOT" || exit 1
 CC=${CC:-gcc}
 BASE="-std=gnu11 -D_GNU_SOURCE=1 -I. -Ic -Ibuild/c \
       -Ivendor/argtable3/src -Ivendor/isocline/include -Ivendor/air/include \
-      -I/usr/include/SDL2 -Wall -Wno-unused-parameter -Wno-int-conversion \
-      -Wno-pointer-sign -Wno-incompatible-pointer-types -Wno-format"
+      -I/usr/include/SDL2 -Wall -Wno-unused-parameter \
+      -Wno-pointer-sign -Wno-format"
 pass=0; fail=0
 for os in openbsd netbsd; do
   UPPER=$(printf '%s' "$os" | tr '[:lower:]' '[:upper:]')
