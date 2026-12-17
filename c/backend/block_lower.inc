@@ -127,6 +127,7 @@ static void air_reset_ctx(AirLower *al) {
   al->f.argc = 0;
   al->f.ret_f64 = 0;
   al->f.is_vararg = 0;
+  al->f.has_setjmp = 0;
   al->f.is_aot = 0;
   al->f.skip_verify = !CL_GetVerifyCode();
   al->f.e2k_code_page_offset = 0;
@@ -786,7 +787,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   const char *self_name = al->is_aot ? aot_fname : CL_CurFuncName(cc);
   int is_void_ret = decl_fun && decl_fun->return_class &&
                     decl_fun->return_class->raw_type == RT_U0;
-  int has_setjmp = 0;
+  al->f.has_setjmp = 0;
   al->ret_f64 = jvm_return_raw == RT_F64 || fun_ret_f64(decl_fun);
   al->f.ret_f64 = al->ret_f64;
   int vararg_p = info->is_vargs || fun_is_vargs(decl_fun);
@@ -1873,9 +1874,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         cname = CL_RelocName((CCodeMisc *)CL_NODE_MISC(fnode));
       else if (fnode->op == IC_GLOBAL && fg)
         cname = CL_GlobalName(fg);
-      if (cname && (!strcmp(cname, "AIWNIOS_SetJmp") || !strcmp(cname, "setjmp") ||
-                    !strcmp(cname, "_setjmp") || !strcmp(cname, "sigsetjmp")))
-        has_setjmp = 1;
+      if (cname && (!strcmp(cname, "AIWNIOS_SetJmp") ||
+                    !strcmp(cname, "AiwnE2kTaskSave") ||
+                    !strcmp(cname, "AIWNIOS_getcontext") ||
+                    !strcmp(cname, "SysTry") ||
+                    !strcmp(cname, "setjmp") || !strcmp(cname, "_setjmp") ||
+                    !strcmp(cname, "sigsetjmp")))
+        al->f.has_setjmp = 1;
 
 #if AIWN_BLOCK_WASM
       if (al_wasm_mode(al)) {
@@ -2554,7 +2559,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   /* Universal IR-level self-tail-recursion -> loop TCO. Runs unconditionally
    * across all tiers and backends (native, WASM, JVM) so deep tail recursion
    * is guaranteed O(1) stack space on the very first invocation. */
-  if (!has_setjmp && al->f.ncalls)
+  if (!al->f.has_setjmp && al->f.ncalls)
     (void)air_optimize_tail_recursion_ex(&al->f, 0, is_void_ret);
 
   free(stack);
