@@ -849,7 +849,7 @@ public final class GraphicsShellWindowOracle {
             if (transcript.contains("Compiler:") || !transcript.contains("=51\n")
                     || transcript.lines().filter(line -> line.equals("Except: 0x6b61657242")).count() != 1)
                 throw new AssertionError("Unexpected Ctrl+Alt+C transcript: " + transcript);
-        } else if (collision || herd) {
+        } else if (collision || herd || varoom) {
             if (transcript.contains("Compiler:") || transcript.contains("Except:")
                     || !transcript.contains("=51"))
                 throw new AssertionError(
@@ -917,6 +917,8 @@ public final class GraphicsShellWindowOracle {
             output.println("stock-talons restart passed");
         else if (talons)
             output.println("stock-talons physical Right updated roll; Escape restored shell; answer 51");
+        else if (varoom)
+            output.println("stock-varoom physical Escape restored shell; answer 51");
         else
             output.println(
                     "guest-shell-window physical 95-10; -> original HolyC answer 85, diagnostic, then answer 72 in visible guest pixels");
