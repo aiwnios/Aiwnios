@@ -467,7 +467,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
   CAOTHeapGlblRef *tmpghr;
   CAddShortRelocData fill_user_data;
   I64 idx,argc,member_cnt=0,ir=AIWNIOS_IREG_START,fr=AIWNIOS_FREG_START,foff,*foff_lookup=NULL,align,idx2,tmpimm;
-  I64 reported_min_ln=I16_MAX,reported_max_ln=I16_MIN;
+  I64 reported_min_ln=I64_MAX,reported_max_ln=I64_MIN;
   U8 **aiwnios_dbg_info=NULL;
   U8 *acc=cc->aiwn_acc,*machine_code,*stat_nam,*dumb_crap_apple;
   I64 *table_ptr;
@@ -609,12 +609,9 @@ skip_convert:;
     __HC_CmpCtrl_ClearAOT(acc);
   if(info) {
     idx=cc->max_line-cc->min_line;
-#ifdef TARGET_E2K
-    // No invented source lines between the entry and the end of text.
+    if(idx<0) idx=0;
+    // Zero-initialize all line slots so untouched lines never carry heap garbage.
     *info=CAlloc((idx+2)*8+sizeof(CDbgInfo));
-#else
-    *info=MAlloc((idx+2)*8+sizeof(CDbgInfo));
-#endif
     info[0]->min_line=cc->min_line;
     info[0]->max_line=cc->max_line;
   }
@@ -892,7 +889,7 @@ next_raw:;
   I64 e2k_label_bytes=0;
   aiwnios_dbg_info=&e2k_text_end;
 #else
-  if(reported_min_ln!=I16_MAX) {
+  if(reported_min_ln!=I64_MAX&&reported_max_ln>=reported_min_ln) {
     aiwnios_dbg_info=CAlloc(8*(reported_max_ln-reported_min_ln+2));
   } else 
 	aiwnios_dbg_info=NULL;
@@ -997,10 +994,14 @@ next_raw:;
     info[0]->body[cc->max_line-cc->min_line+1]=e2k_text_end;
   }
 #else
-  if(info&&aiwnios_dbg_info) {
-    if(reported_min_ln!=I16_MAX&&reported_min_ln>=cc->min_line) {
-      foff=reported_min_ln-cc->min_line+1;
-      MemCpy(info[0]->body+foff,aiwnios_dbg_info,8*ClampI64(reported_max_ln-reported_min_ln-foff+1,0,MaxI64(cc->max_line-cc->min_line-foff-1,0)));
+  if(info) {
+    if(aiwnios_dbg_info&&reported_min_ln!=I64_MAX&&reported_min_ln>=cc->min_line) {
+      foff=reported_min_ln-cc->min_line;
+      I64 dbg_src_cnt=reported_max_ln-reported_min_ln+1;
+      I64 dbg_dst_avail=(cc->max_line-cc->min_line+1)-foff;
+      I64 dbg_copy_cnt=ClampI64(dbg_src_cnt,0,MaxI64(dbg_dst_avail,0));
+      if(dbg_copy_cnt>0)
+        MemCpy(info[0]->body+foff,aiwnios_dbg_info,8*dbg_copy_cnt);
     }
     info[0]->body[0]=machine_code;
     info[0]->body[cc->max_line-cc->min_line+1]=idx+machine_code;
@@ -1221,7 +1222,8 @@ I64 __DbgInfoWrite(CHashTable *h,U8 *to) {
   CHashClass *tmpc;
   CMemberLst *fun_mem;
   CDbgInfo *dbg_info;
-  U32 start_ptr,cnt;
+  U8 *start_ptr;
+  U32 cnt;
   U8 *src_link,buffer[1024],*bptr=&buffer;
   for (i=0;i<=h->mask;i++) {
     for(tmph=h->body[i];tmph;tmph=tmph->next) {
@@ -1259,7 +1261,7 @@ wrote_help_idx:
 	  min-=min;
 	  start_ptr=dbg_info->body[0];
 	  for(ln=0;ln<=max+1;ln++) {
-      if(dbg_info->body[ln]) {
+      if(dbg_info->body[ln]&&dbg_info->body[ln]>=start_ptr) {
 	      if(to) (to+size)(U32*)[0]=dbg_info->body[ln]-start_ptr;
 	  } else {
 	      if(to) (to+size)(U32*)[0]=0;
@@ -1322,6 +1324,7 @@ U0 DbgInfoRead(U8 *file) {
   CDbgInfo *dbg_info;
   CHashClass *tmpc;
   U8 *body=FileRead(file,&len),*ptr=body,*fn,*idx;
+  if(!body) return;
   while(ptr<body+len) {
     type=ptr(I64*)[0];
     ptr+=8;
@@ -1335,10 +1338,12 @@ U0 DbgInfoRead(U8 *file) {
       min=ptr(U32*)[0];
       max=ptr(U32*)[1];
       ptr+=2*sizeof(U32);
+      if(max<min) break;
       if(tmph&&tmph->type&HTT_FUN) {
         tmph->type|=type; //type may include HTF_PUBLIC
         Free(tmph->src_link);
         Free(tmph->idx);
+        Free(tmph->dbg_info);
         if(StrLen(idx))
 	  tmph->idx=StrNew(idx);
         else
@@ -1406,4 +1411,5 @@ U0 DbgInfoRead(U8 *file) {
       HashAdd(tmph,Fs->hash_table);
     }
   }
+  Free(body);
 }

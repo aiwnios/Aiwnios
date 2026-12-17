@@ -202,6 +202,7 @@ jobs:
             //tests:native_smoke_test
             //tests:native_mp_threads_test
             //tests:native_bounds_check_test
+            //tests:native_dbg_info_test
             //tests:tinkwanios_tests
             //tests:asm_sf_arg_warn_test
           )
@@ -282,6 +283,7 @@ jobs:
             //tests:native_smoke_test
             //tests:native_mp_threads_test
             //tests:native_bounds_check_test
+            //tests:native_dbg_info_test
             //tests:tinkwanios_tests
           )
           bazel test "${flags[@]}" "${targets[@]}"
@@ -498,6 +500,7 @@ jobs:
             //tests:native_smoke_test
             //tests:native_mp_threads_test
             //tests:native_bounds_check_test
+            //tests:native_dbg_info_test
             //tests:tinkwanios_tests
           )
           bazel test "${flags[@]}" "${targets[@]}"
@@ -741,6 +744,7 @@ jobs:
 
       - name: Run full headless Node.js WASM test suite (AIR)
         run: |
+          python3 -B tests/check_dbg_info.py --mode wasm --dbg wasm-pages-site/HCRT2.DBG.Z
           bazel test --config=wasm --test_env=PATH //tests:wasm_boot_test
           AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh
           AIWN_WASM_SITE="$PWD/wasm-pages-site" ./scripts/test-wasm.sh jit-dispatch tinkwanios workloads

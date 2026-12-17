@@ -288,9 +288,9 @@ U8 *SrcFileName(U8 *addr,I64 cnt=1,CTask *mem_task=NULL)
       for (i=0;i<j;i++) {
 	if (0<body[i]<=addr<body[i]+cnt) {
 	  ii=i+1;
-	  while (!body[ii])
+	  while (ii<j && !body[ii])
 	    ii++;
-	  if (addr<body[ii]) {
+	  if (body[ii] && addr<body[ii]) {
 	    d=addr-body[i];
 	    if (d<best_d) {
 	      best_d=d;

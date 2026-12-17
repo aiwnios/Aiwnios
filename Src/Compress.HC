@@ -3,7 +3,14 @@ U0 BFieldOrU32(U8 *data,I64 bit,U64 t) {
   I64 shift=0;
   bit&=7;
   if(!bit) {
+#ifdef TARGET_BIG_ENDIAN
+    data[idx]|=t;
+    data[idx+1]|=t>>8;
+    data[idx+2]|=t>>16;
+    data[idx+3]|=t>>24;
+#else
     *((data+idx)(U32*))|=t;
+#endif
     return;
   }
   
@@ -19,7 +26,11 @@ U32 BFieldExtU32(U8 *data,I64 bit,U32 width) {
   U64 t=0;
   bit&=7;
   if(!bit) {
+#ifdef TARGET_BIG_ENDIAN
+    t=data[idx]|(data[idx+1]<<8)|(data[idx+2]<<16)|(data[idx+3]<<24);
+#else
     t=*((data+idx)(U32*));
+#endif
     goto fin;
   }
   t|=data[idx]>>bit;

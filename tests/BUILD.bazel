@@ -78,6 +78,21 @@ sh_test(
     timeout = "short",
 )
 
+sh_test(
+    name = "native_dbg_info_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "dbg_info",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath check_dbg_info.py)",
+    ],
+    data = _NATIVE_DATA + ["check_dbg_info.py"],
+    timeout = "short",
+)
+
 _TINKWANIOS_CASES = {
     "bitfield": "compat/tinkwanios/Bitfield.HC",
     "bitfield_edges": "compat/BitfieldEdges.HC",

@@ -72,4 +72,8 @@ grep -Eq '^CLEAN_OK:5,12345678[[:space:]]*$' <<< "$out" \
   && grep -Eq 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' <<< "$out" \
   && grep -Eq '^BOUNDS_TEST_DONE[[:space:]]*$' <<< "$out" \
   || { echo "$out" >&2; exit 1; }
+python3 -B "$root/tests/check_dbg_info.py" \
+  --dbg "$stage/HCRT2.DBG.Z" --bin "$stage/HCRT2.BIN" \
+  --exe "$root/${build_dir}/aiwnios.exe" --root "$root" --timeout 60 \
+  --runner "$WINE"
 echo "WINDOWS MINGW $toolchain / $backend TESTS PASSED"

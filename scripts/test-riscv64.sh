@@ -91,6 +91,10 @@ run bounds 60 -a -dFc -t . t_bounds_check.HC
 for marker in '^CLEAN_OK:5,12345678$' 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' '^BOUNDS_TEST_DONE$'; do
   require bounds "$marker"
 done
+python3 -B "$root/tests/check_dbg_info.py" \
+  --dbg "$stage/HCRT2.DBG.Z" --bin "$stage/HCRT2.BIN" \
+  --exe "$build/aiwnios" --root "$root" --timeout 90 \
+  --runner "${runner[@]}"
 if ((talons)); then
   python3 -B "$root/tests/gui/talons_headless.py" --boot "$stage" --out "$stage/talons" \
     --start-timeout 60 --timeout 15 -- "${runner[@]}" "$build/aiwnios"

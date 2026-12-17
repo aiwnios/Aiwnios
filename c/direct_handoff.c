@@ -334,6 +334,7 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   cc2->ir = (CIRArray *)m->arr;
   CIR_BorrowAdd(cc2->ir);
   cc2->ir_head_idx = m->head ? ((CIRNode *)m->head)->idx : CIR_HEAD;
+  cc2->min_ln = m->dbg_min_line;
   CIR_AT(cc2->ir, CIR_HEAD)->op = IC_NOP;
   CCmpCtrl *acc = m->acc;
   // The JVM side export also needs the borrowed HolyC signature when the

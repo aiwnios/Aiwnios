@@ -126,10 +126,23 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
     return;
   }
 #endif
+  #ifdef TARGET_S390X
+  if (!x29 && task==Fs) {
+    I64 s390_i;
+    U8 *s390_ra;
+    "CallerRep:\n";
+    for (s390_i=1;s390_i<64;s390_i++) {
+      s390_ra=Caller(s390_i);
+      if (!s390_ra) break;
+      "%02d:%016X:%P\n",s390_i,s390_ra,s390_ra;
+    }
+    return;
+  }
+  #endif
   #ifdef TARGET_X86
   if (!x29) {
     if (task==Fs)
-      x29=Fs->context_save_area[2];
+      x29=GetRBP;
     else
       x29=task->context_save_area[2];
   }
@@ -149,7 +162,7 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
   #ifdef TARGET_AARCH64
   if (!x29) {
     if (task==Fs)
-      x29=Fs->context_save_area[11];
+      x29=GetRBP;
     else
       x29=task->context_save_area[11];
   }
@@ -157,7 +170,7 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
   #ifdef TARGET_RISCV
   if (!x29) {
     if (task==Fs)
-      x29=Fs->context_save_area[2];
+      x29=GetRBP;
     else
       x29=task->context_save_area[2];
   }

@@ -35,7 +35,7 @@ U0 WasmDbgInfoFix() {
       }
       tmpf=HashFind(name,Fs->hash_table,HTT_EXPORT_SYS_SYM);
       if(tmpf && !tmpf->src_link && link[0]) {
-	tmpf->src_link=StrNew(link);
+	tmpf->src_link=MStrPrint("FL:%s,%d",link,min);
 	if(ident[0]) tmpf->idx=StrNew(ident);
 	tmpf->type|=HTF_PUBLIC;
       }

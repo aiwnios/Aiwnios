@@ -2865,7 +2865,7 @@ fail_link:
 static void air_location(char **dbg, int64_t slots, int64_t min, int line,
                          char *entry, unsigned off, unsigned len) {
   int64_t i = (int64_t)line - min;
-  if (line && i > 0 && i < slots && !dbg[i] && off < len) dbg[i] = entry + off;
+  if (line && i >= 0 && i < slots && !dbg[i] && off < len) dbg[i] = entry + off;
 }
 
 static void air_asm_resolve_reloc(int is_aot, const AsmReloc *r,
@@ -3538,10 +3538,11 @@ retry_placement:;
   /* ---- Debug line map ---- */
   if (dbg) {
     int64_t min = INT64_MAX, slots = CL_DbgInfoSlots(dbg);
+    int64_t min_floor = cc && cc->code_ctrl ? cc->code_ctrl->min_ln : 0;
     for (int i = 1; i < ir->n_order; i++) {
       if (!ir->order[i]) continue;
       int line = CL_IrNode(ir, (uint32_t)i)->line;
-      if (line && min > line) min = line;
+      if (line && line >= min_floor && min > line) min = line;
     }
     for (unsigned k = 0; k < al->f.nb; k++) {
       const AirBlock *b = &al->f.block[k];
@@ -3550,7 +3551,7 @@ retry_placement:;
           air_location(dbg, slots, min, al->f.v[i].line, entry, (unsigned)(code_off + al->off.value[i]), (unsigned)(code_off + al->code.len));
       air_location(dbg, slots, min, b->line, entry, (unsigned)(code_off + al->off.end[k]), (unsigned)(code_off + al->code.len));
     }
-    dbg[0] = entry;
+    if (slots > 0 && !dbg[0]) dbg[0] = entry;
   }
 
   /* ---- Publish function signature & return ---- */
