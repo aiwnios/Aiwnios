@@ -14,6 +14,8 @@
 #  include "platform/dbg_wasm.inc"
 #elif defined(_WIN32) || defined(WIN32) || defined(_WIN64)
 #  include "platform/dbg_win32.inc"
+#elif defined(__HAIKU__)
+#  include "platform/dbg_haiku.inc"
 #else
 #  include "platform/dbg_posix.inc"
 #endif

@@ -18,13 +18,19 @@
 #  undef AIWN_OS_NETBSD
 #  define AIWN_OS_NETBSD 1
 #endif
+#if defined(__HAIKU__)
+#  undef AIWN_OS_HAIKU
+#  define AIWN_OS_HAIKU 1
+#elif !defined(AIWN_OS_HAIKU)
+#  define AIWN_OS_HAIKU 0
+#endif
 #define AIWN_OS_BSD_WX        (AIWN_OS_OPENBSD || AIWN_OS_NETBSD)
 #define AIWN_OS_HAS_PORT_IO   (!AIWN_OS_BSD_WX && !AIWN_ARCH_E2K && !AIWN_ARCH_S390X)
 // The two BSD targets forbid W^X violations with a dual RX/RW mapping of the
 // same pages: all code writes go through MemGetWritePtr() and every address
 // handed to the loader/HolyC through MemGetExecPtr().
-#define AIWN_CAP_TLS_FS_SEGMENT AIWN_OS_BSD_WX // 0x64 fs, else 0x65 gs
-#define AIWN_CAP_DUAL_CODE_MAP  AIWN_OS_BSD_WX
+#define AIWN_CAP_TLS_FS_SEGMENT (AIWN_OS_BSD_WX || AIWN_OS_HAIKU) // 0x64 fs, else 0x65 gs
+#define AIWN_CAP_DUAL_CODE_MAP  (AIWN_OS_BSD_WX || AIWN_OS_HAIKU)
 #if !AIWN_OS_BSD_WX && (defined(__linux__) || defined(_WIN64)) &&             \
     (AIWN_ARCH_X86_64 || AIWN_ARCH_E2K)
 #  define AIWN_CAP_SLAB 1

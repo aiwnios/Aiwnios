@@ -15,7 +15,7 @@ extern "C" {
 void *MemGetExecPtr(void *ptr);
 
 static inline void *aiwn_publish_code_ptr(void *ptr) {
-#if AIWN_OS_BSD_WX
+#if AIWN_CAP_DUAL_CODE_MAP
   return MemGetExecPtr(ptr);
 #else
   return ptr;

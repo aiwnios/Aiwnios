@@ -226,7 +226,7 @@ option(AIWN_NO_MIMALLOC "Do not interpose mimalloc over malloc (debug/ASan build
 # dlmalloc chunk through mimalloc (or vice versa) corrupts the heap.  Use the
 # platform allocator there.
 # Darwin's allocator is shared with the Cocoa/SDL frameworks.
-if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM AND NOT APPLE)
+if (NOT AIWN_OS_BSD_WX AND NOT AIWN_NO_MIMALLOC AND NOT AIWN_WASM AND NOT APPLE AND NOT HAIKU)
   target_sources(aiwnios PRIVATE $<TARGET_OBJECTS:mimalloc_override>)
 endif ()
 
@@ -250,7 +250,10 @@ if (NOT WIN32)
   # OpenBSD/NetBSD (dlopen(3) lives in libc there); winpthreads is already
   # pulled in by the mingw toolchain itself. Darwin supplies both through
   # libSystem, so do not pass ELF library names to the Mach-O linker.
-  if (NOT APPLE)
+  if (CMAKE_SYSTEM_NAME STREQUAL "Haiku" OR HAIKU)
+    # Haiku includes pthreads and dlopen in libroot and sockets in libnetwork.
+    target_link_libraries(aiwnios PRIVATE root be network)
+  elseif (NOT APPLE)
     if (NOT AIWN_OS_BSD_WX)
       target_link_libraries(aiwnios PRIVATE dl)
     endif ()

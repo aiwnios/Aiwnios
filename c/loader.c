@@ -845,7 +845,7 @@ typedef struct __attribute__((packed)) CBinFile {
   char data[];
 } CBinFile;
 
-#if defined(__x86_64__) && AIWN_OS_BSD_WX
+#if defined(__x86_64__) && AIWN_CAP_TLS_FS_SEGMENT
 typedef char xmm __attribute__((vector_size(16), aligned(1)));
 _Static_assert('e' == 0x65);
 
@@ -935,7 +935,7 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   bfh = (CBinFile *)(aligned_data - data_off);
   memcpy(MemGetWritePtr(bfh), fbuf, size); // MemGetWritePtr(obfh) for
 
-#if defined(__x86_64__) && AIWN_OS_BSD_WX
+#if defined(__x86_64__) && AIWN_CAP_TLS_FS_SEGMENT
   // OX86, gcc multicharacter literals are big endian
   if (bfh->bin_signature != '68XO')
     RewriteSegments(MemGetWritePtr(bfh));

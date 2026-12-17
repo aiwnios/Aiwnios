@@ -13,7 +13,7 @@ source "$ROOT/scripts/_bazel_common.sh"
 BUILD_HOST="$(uname -s)"
 BUILD_ARCH="$(uname -m)"
 IS_E2K=0
-case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
+case "${BUILD_HOST}" in *BSD*|Haiku*) AIWN_BUILD_SYSTEM=cmake;; esac
 case "$BUILD_ARCH" in
   e2k*|elbrus*)
     IS_E2K=1
@@ -29,7 +29,7 @@ WORKLOADS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs do not support Bazel; use --cmake." >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
+    --bazel) case "${BUILD_HOST}" in *BSD*|Haiku*) echo "${BUILD_HOST} does not support Bazel; use --cmake." >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
     --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires AIR}"; shift 2 ;;
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;

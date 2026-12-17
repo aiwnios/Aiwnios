@@ -34,7 +34,9 @@ _Static_assert(offsetof(AirE2kThread, gs) == AIWN_TLS_GS_OFF, "e2k Gs offset");
 #  include <string.h>
 #  ifndef _WIN32
 #    include <setjmp.h>
-#    include <sys/syscall.h>
+#    if !defined(__HAIKU__)
+#      include <sys/syscall.h>
+#    endif
 #    if defined(__OpenBSD__)
 #      include <tib.h>
 #      define POOP_TLS
@@ -46,6 +48,8 @@ _Static_assert(offsetof(AirE2kThread, gs) == AIWN_TLS_GS_OFF, "e2k Gs offset");
 #      include <link.h>
 #      include <sys/param.h>
 #      include <sys/tls.h>
+#    elif defined(__HAIKU__)
+/* Haiku declares ucontext_t / mcontext_t in <signal.h>. */
 #    else
 #      ifndef __USE_GNU
 #        define __USE_GNU
@@ -299,6 +303,13 @@ void __bootstrap_tls(void) {
   new = (struct tls_tcb *)((char *)new + sz);
   new->tcb_self = new;
   _lwp_setprivate(new); // netbsd resets sysarch after a signal handler
+#    elif defined(__HAIKU__)
+  /* Haiku x86-64 already maps a 64-slot (0x000..0x1F8) per-thread TLS array
+     at %fs:0 for every thread; slots 30 (0xF0) and 31 (0xF8) hold HolyFs/Gs
+     without needing wrgsbase or arch_prctl. */
+  (void)__setgs;
+  (void)__sigillhndlr;
+  (void)jmpb;
 #    else
   static bool init, fsgsbase;
   if (!init) {
@@ -388,13 +399,15 @@ typedef struct {
 #    include <errno.h>
 #    ifdef __APPLE__
 #      include <pthread/qos.h>
-#    elif !defined(__EMSCRIPTEN__)
+#    elif !defined(__EMSCRIPTEN__) && !defined(__HAIKU__)
 #      include <sched.h>
 #      include <sys/resource.h>
 #    endif
 #    include <pthread.h>
 #    include <sys/mman.h>
-#    include <sys/syscall.h>
+#    if !defined(__HAIKU__)
+#      include <sys/syscall.h>
+#    endif
 #    include <sys/time.h>
 #    include <time.h>
 #    include <unistd.h>
@@ -488,7 +501,7 @@ static void aiwn_raise_thread_priority(int urgent) {
 #    elif defined(__APPLE__)
   pthread_set_qos_class_self_np(
       urgent ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
-#    elif !defined(__EMSCRIPTEN__)
+#    elif !defined(__EMSCRIPTEN__) && !defined(__HAIKU__)
   int saved_errno = errno;
   if (setpriority(PRIO_PROCESS, 0, urgent ? -5 : -2) != 0) {
     /* Unprivileged processes cannot lower nice below 0; ignore silently. */
@@ -517,7 +530,7 @@ static void *threadrt(void *_pair) {
   __bootstrap_tls();
   aiwn_raise_thread_priority(1);
 #  ifndef _WIN64
-#    ifndef __OpenBSD__
+#    if !defined(__OpenBSD__) && !defined(__HAIKU__)
   pthread_setname_np(pthread_self(), pair->name);
 #    elif defined(POOP_TLS) && defined(__OpenBSD__)
   cores[core_num].otib = TCB_TO_TIB(__get_tcb());
@@ -559,7 +572,9 @@ static void *threadrt(void *_pair) {
   __builtin_trap();
 }
 #  endif
-#  ifndef _WIN32
+#  if AIWN_OS_HAIKU
+#    include "platform/multic_haiku.inc"
+#  elif !defined(_WIN32)
 #    include "platform/multic_posix.inc"
 #  else
 #    include "platform/multic_win32.inc"

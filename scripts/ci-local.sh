@@ -7,6 +7,7 @@
 #   win64   - Windows x86_64 MinGW (gnu, clang+lld) via Wine
 #   openbsd - OpenBSD 7.8 x86_64 (clang) via QEMU+KVM VM
 #   netbsd  - NetBSD 10.1 x86_64 (clang) via QEMU+KVM VM
+#   haiku   - Haiku R1/beta6 x86_64 (gcc) via QEMU+KVM VM
 #   e2k     - Elbrus e2k AIR backend tests (plus native build/bootstrap on e2k)
 #   s390x   - Linux-on-Z (s390x) AIR tests, swapctxS390X.s live under qemu-s390x, and clang s390x compile
 #   wasm    - WebAssembly wasm64 (AIR) via Emscripten + Node.js
@@ -34,7 +35,7 @@ SUITES=("$@")
 if [[ "${#SUITES[@]}" -eq 0 ]]; then
   case "$(uname -m)" in
     e2k*|elbrus*) SUITES=(e2k) ;;
-    *) SUITES=(x64 arm64 riscv64 win64 openbsd netbsd e2k s390x wasm gui browser lint) ;;
+    *) SUITES=(x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui browser lint) ;;
   esac
 fi
 
@@ -437,6 +438,86 @@ run_bsd_vm() {
   return "$rc"
 }
 
+run_haiku_vm() {
+  local img_dir="$CI_ROOT/haiku-images"
+  local bdir="$CI_ROOT/haiku-gcc-AIR"
+  mkdir -p "$img_dir" "$bdir"
+  local base_url="https://github.com/anyvm-org/haiku-builder/releases/download/v2.0.3"
+  local img_name="haiku-r1beta6"
+  local key_name="haiku-r1beta6-host.id_rsa"
+  local port=2226
+  local qcow="$img_dir/$img_name.qcow2"
+  local key="$img_dir/$key_name"
+  local prep_stamp="$img_dir/$img_name.prepared"
+  if [[ ! -f "$qcow" ]]; then
+    echo "Downloading $img_name.qcow2.zst ..."
+    curl -fsSL "$base_url/$img_name.qcow2.zst" -o "$qcow.zst"
+    zstd -d --rm "$qcow.zst" -o "$qcow"
+  fi
+  if [[ ! -f "$key" ]]; then
+    curl -fsSL "$base_url/$key_name" -o "$key"
+    chmod 600 "$key"
+  fi
+  local accel="tcg"
+  local cpu_arg="max"
+  local extra_qemu=()
+  if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+    accel="kvm"
+    cpu_arg="host,kvm=on,l3-cache=on,+hypervisor,migratable=no,+invtsc,pmu=off"
+    extra_qemu+=(-global kvm-pit.lost_tick_policy=delay)
+  fi
+  local ssh_opts=(-i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes)
+  qemu-system-x86_64 \
+    -name haiku -m 4096 -smp 4 \
+    -rtc base=utc,clock=host,driftfix=slew \
+    -machine "pc,accel=$accel,hpet=off,smm=off,graphics=on,vmport=off,usb=on" \
+    -cpu "$cpu_arg" "${extra_qemu[@]}" \
+    -object rng-builtin,id=rng0 -device virtio-rng-pci,rng=rng0,max-bytes=1024,period=1000 \
+    -netdev "user,id=net0,net=192.168.122.0/24,host=192.168.122.1,dhcpstart=192.168.122.254,ipv6=off,hostfwd=tcp:127.0.0.1:${port}-192.168.122.254:22" \
+    -device e1000,netdev=net0 \
+    -drive "file=$qcow,format=qcow2,if=ide,discard=unmap,detect-zeroes=unmap" \
+    -vga std -display none -serial "file:$bdir/serial.log" &
+  local qpid=$!
+  cleanup_haiku_vm() {
+    if kill -0 "$qpid" 2>/dev/null; then
+      ssh "${ssh_opts[@]}" user@127.0.0.1 "shutdown -q" >/dev/null 2>&1 || true
+      for _ in $(seq 1 20); do
+        kill -0 "$qpid" 2>/dev/null || break
+        sleep 1
+      done
+      kill "$qpid" 2>/dev/null || true
+      wait "$qpid" 2>/dev/null || true
+    fi
+  }
+  local ready=0
+  for _ in $(seq 1 90); do
+    if ssh "${ssh_opts[@]}" user@127.0.0.1 true >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 2
+  done
+  if (( ! ready )); then
+    echo "haiku VM failed to become SSH-ready; serial tail:" >&2
+    tail -n 40 "$bdir/serial.log" >&2 || true
+    cleanup_haiku_vm
+    return 1
+  fi
+  local rc=0
+  local prep_cmd="pkgman install -y cmd:cmake cmd:make cmd:gcc cmd:python3 libsdl2_devel"
+  if [[ ! -f "$prep_stamp" ]]; then
+    ssh "${ssh_opts[@]}" user@127.0.0.1 "$prep_cmd" && touch "$prep_stamp" || rc=$?
+  fi
+  if (( rc == 0 )); then
+    ssh "${ssh_opts[@]}" user@127.0.0.1 "rm -rf /boot/home/aiwnios && mkdir -p /boot/home/aiwnios"
+    tar -C "$ROOT" --exclude='./.git' --exclude='./build-*' --exclude='./bazel-*' -cf - . \
+      | ssh "${ssh_opts[@]}" user@127.0.0.1 "tar -m -C /boot/home/aiwnios -xf -"
+    ssh "${ssh_opts[@]}" user@127.0.0.1 \
+      "cd /boot/home/aiwnios && CC=gcc AIWN_CMAKE_ARGS='-DAIWN_LTO=OFF' bash ./scripts/test-native.sh --cmake --talons" || rc=$?
+  fi
+  cleanup_haiku_vm
+  return "$rc"
+}
 
 for suite in "${SUITES[@]}"; do
   case "$suite" in
@@ -466,6 +547,9 @@ for suite in "${SUITES[@]}"; do
     netbsd)
       run_case "netbsd/clang/AIR" run_bsd_vm netbsd
       ;;
+    haiku)
+      run_case "haiku/gcc/AIR" run_haiku_vm
+      ;;
     e2k)
       run_case "e2k/AIR" run_e2k
       ;;
@@ -492,7 +576,7 @@ for suite in "${SUITES[@]}"; do
       run_case "lint" "$ROOT/scripts/lint.sh" --all
       ;;
     *)
-      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd e2k s390x wasm gui gui-jvm browser lint)" >&2
+      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui gui-jvm browser lint)" >&2
       exit 2
       ;;
   esac

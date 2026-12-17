@@ -28,6 +28,7 @@ on:
           - win64
           - macos
           - bsd
+          - haiku
           - lint
           - jvm
 
@@ -54,6 +55,7 @@ jobs:
       win64: ${{ steps.filter.outputs.win64 }}
       macos: ${{ steps.filter.outputs.macos }}
       bsd: ${{ steps.filter.outputs.bsd }}
+      haiku: ${{ steps.filter.outputs.haiku }}
       wasm: ${{ steps.filter.outputs.wasm }}
       lint: ${{ steps.filter.outputs.lint }}
       jvm: ${{ steps.filter.outputs.jvm }}
@@ -71,16 +73,16 @@ jobs:
         run: |
           set -euo pipefail
           emit() {
-            for k in linux arm64 riscv64 s390x win64 macos bsd wasm lint jvm; do
+            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm lint jvm; do
               printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false wasm=false lint=false jvm=false
+          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false lint=false jvm=false
           case "$CI_SUITE" in
             all)
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true lint=true jvm=true
               emit; exit 0 ;;
-            linux|arm64|riscv64|s390x|win64|macos|bsd|wasm|lint|jvm)
+            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|lint|jvm)
               printf -v "$CI_SUITE" '%s' true
               emit; exit 0 ;;
             auto) ;;
@@ -107,7 +109,7 @@ jobs:
           fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true lint=true jvm=true
             fi
             emit; exit 0
           fi
@@ -119,6 +121,8 @@ jobs:
                 wasm=true ;;
               c/platform/mem_bsd_wx.inc|tests/bsd_emu/*)
                 bsd=true; linux=true ;;
+              c/platform/*_haiku.inc|ports/haiku/*)
+                haiku=true ;;
               c/platform/*_win32.inc|scripts/ci-windows.sh|cmake/toolchains/mingw*|asm/swapctxWIN.s)
                 win64=true ;;
               scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
@@ -132,7 +136,7 @@ jobs:
               scripts/lint.sh)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true wasm=true lint=true jvm=true ;;
+                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true lint=true jvm=true ;;
             esac
           done <<< "$non_meta"
           emit
@@ -635,6 +639,41 @@ jobs:
           NETBSD_CACHE_HIT: ${{ steps.netbsd.outputs.cache-after-prepare-hit }}
         run: |
           printf 'Prepared NetBSD image cache hit: %s\n' "${NETBSD_CACHE_HIT:-unavailable}"
+
+  haiku-x86_64:
+    needs: changes
+    if: needs.changes.outputs.haiku == 'true'
+    name: Haiku R1/beta6 x86_64 (gcc / AIR)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build, bootstrap & test on Haiku x86_64
+        id: haiku
+        uses: vmactions/haiku-vm@v1
+        with:
+          release: r1beta6
+          mem: 4096
+          cpu: 4
+          copyback: false
+          cache-after-prepare: true
+          prepare: |
+            set -e
+            pkgman install -y cmd:cmake cmd:make cmd:gcc cmd:python3 libsdl2_devel
+            command -v gcc cmake bash python3
+          run: |
+            set -e
+            export CC=gcc AIWN_CMAKE_ARGS="-DAIWN_LTO=OFF"
+            bash ./scripts/test-native.sh --cmake --talons
+
+      - name: Report prepared Haiku image cache hit
+        if: ${{ !cancelled() }}
+        env:
+          HAIKU_CACHE_HIT: ${{ steps.haiku.outputs.cache-after-prepare-hit }}
+        run: |
+          printf 'Prepared Haiku image cache hit: %s\n' "${HAIKU_CACHE_HIT:-unavailable}"
 
   wasm64:
     needs: changes

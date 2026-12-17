@@ -132,7 +132,7 @@ static int64_t K2SC(unsigned char ch) {
 }
 
 #  if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) ||      \
-      defined(__OpenBSD__) || defined(__NetBSD__)
+      defined(__OpenBSD__) || defined(__NetBSD__) || defined(__HAIKU__)
 #    include <sys/ioctl.h>
 #    include <termios.h>
 #    include <unistd.h>

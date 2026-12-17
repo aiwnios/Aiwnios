@@ -379,17 +379,22 @@ static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
   return req.val;
 #    endif
 }
-#  elif defined(_WIN32)
+#  else
 static void __aiwn_out(uint64_t ul1, uint64_t ul2, uint64_t ul3) {
+  (void)ul1;
+  (void)ul2;
+  (void)ul3;
   if (__iofd_warned)
     return;
-  fprintf(stderr, "In/Out not supported on Windows\n");
+  fprintf(stderr, "In/Out not supported on this OS\n");
   __iofd_warned = 1;
 }
 static uint64_t __aiwn_in(uint64_t ul1, uint64_t ul2) {
+  (void)ul1;
+  (void)ul2;
   if (__iofd_warned)
     return -1ull;
-  fprintf(stderr, "In/Out not supported on Windows\n");
+  fprintf(stderr, "In/Out not supported on this OS\n");
   __iofd_warned = 1;
   return -1ull;
 }
@@ -1748,9 +1753,10 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   VFsMountDrive('T', (char *)t_drive);
   if (arg_bootstrap_bin->count) {
     char const *extra = "";
-#if AIWN_OS_BSD_WX
-    // HolyC's TLS relocation rewrite checks this define; the self-hosted
-    // compiler emits fs (not gs) segment loads on the W^X BSD targets.
+#if AIWN_CAP_TLS_FS_SEGMENT
+    // HolyC's TLS relocation rewrite and OPTf_GLBLS_ON_DATA_HEAP check this
+    // define so W^X / %fs-TLS targets keep globals on the RW data heap and
+    // emit %fs (0x64) segment loads.
     extra = "#define __OpenBSD__";
 #endif
 #if !AIWN_OS_BSD_WX && defined(__linux__) && AIWN_ARCH_X86_64 &&              \
@@ -1802,7 +1808,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #elif defined(__x86_64__)
 #  ifdef _WIN32
     host_abi = "Win";
-#  elif AIWN_OS_BSD_WX
+#  elif AIWN_CAP_TLS_FS_SEGMENT
     host_abi = "OpenBSD";
 #  else
     host_abi = "SysV";

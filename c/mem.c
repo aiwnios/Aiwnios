@@ -194,6 +194,10 @@ static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
   CMemBlk *blk = (CMemBlk *)p;
   QueIns(&blk->base, hc->mem_blks.last);
   blk->pags = pags;
+#  if AIWN_CAP_DUAL_CODE_MAP
+  blk->rx = blk;
+  blk->rw = blk;
+#  endif
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return blk;
 }
@@ -301,6 +305,8 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
 #    include "platform/mem_win32.inc"
 #    define AIWN_MEM_WIN32 1
 int SetWriteNP(int st) { return st; }
+#  elif AIWN_OS_HAIKU
+#    include "platform/mem_haiku.inc"
 #  else
 #    if AIWN_ARCH_E2K
 static int slab_contains(const void *p);
@@ -353,6 +359,15 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
     munmap(rx, b);
 
   return;
+#  elif AIWN_OS_HAIKU
+  if (hc->is_code_heap) {
+    CMemBlk *rw = blk->rw ? (CMemBlk *)blk->rw : blk;
+    CMemBlk *rx = blk->rx ? (CMemBlk *)blk->rx : rw;
+    QueRem(&rw->base);
+    hc->alloced_u8s -= rw->pags * MEM_PAG_SIZE;
+    AiwnHaikuUnmapCodePair(rx, (size_t)b);
+    return;
+  }
 #  endif
   QueRem(&blk->base);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
@@ -371,6 +386,8 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 #  endif
 #  ifdef _WIN64
   VirtualFree(blk, 0, MEM_RELEASE);
+#  elif AIWN_OS_HAIKU
+  AiwnHaikuFreeArea(blk, (size_t)b);
 #  else
   munmap(blk, b);
 #  endif
@@ -683,10 +700,11 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!ret)
     return NULL;
 #    else
-#      ifdef __x86_64__
+#      if defined(__x86_64__) && defined(MAP_32BIT)
   int64_t add_flags = hc->is_code_heap ? MAP_32BIT : 0;
 #      else
   int64_t add_flags = 0;
+  (void)add_flags;
 #      endif
   static int64_t ps;
   int64_t b;
@@ -702,6 +720,22 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
       mmap(at, b, PROT_READ | PROT_WRITE | (hc->is_code_heap ? PROT_EXEC : 0),
            MAP_PRIVATE | MAP_ANONYMOUS | (hc->is_code_heap ? MAP_JIT : 0),
            -1, 0);
+#      elif AIWN_OS_HAIKU
+  void *haiku_rw = NULL;
+  void *haiku_rx = NULL;
+  CMemBlk *ret = NULL;
+  if (hc->is_code_heap) {
+    haiku_rx = AiwnHaikuMapCodePair((size_t)b, &haiku_rw);
+    if (!haiku_rx)
+      return NULL;
+    ret = (CMemBlk *)haiku_rw;
+  } else {
+    ret = (CMemBlk *)AiwnHaikuAllocDataArea((size_t)b);
+    if (!ret)
+      return NULL;
+    haiku_rx = ret;
+    haiku_rw = ret;
+  }
 #      else
   // anonymous mmap is already zero-filled lazily by the kernel;
   // calloc(b,1) forced the pages to be touched up front.  Free() uses
@@ -711,7 +745,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
                                        : PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS | add_flags, -1, 0);
 #      endif
-#      if defined(__x86_64__)
+#      if defined(__x86_64__) && !AIWN_OS_HAIKU
   if (ret == MAP_FAILED && (add_flags & MAP_32BIT))
     ret = mmap(GetAvailRegion32(b), b,
                (hc->is_code_heap ? PROT_EXEC : 0) | PROT_READ | PROT_WRITE,
@@ -730,6 +764,10 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #    endif
   QueIns(&ret->base, hc->mem_blks.last);
   ret->pags = pags;
+#    if AIWN_OS_HAIKU
+  ret->rx = haiku_rx;
+  ret->rw = haiku_rw;
+#    endif
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return ret;
 }
@@ -748,7 +786,7 @@ void AiwnMemEnableMultithreaded(void) {
   __atomic_store_n(&aiwn_mem_multithreaded, 1, __ATOMIC_RELEASE);
 }
 
-#if defined(__APPLE__)
+#if defined(__APPLE__) || AIWN_OS_HAIKU
 static inline int mem_set_wnp(int st) {
   return SetWriteNP(st);
 }
@@ -913,8 +951,9 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
     // cut both VMA churn and kernel zeroing substantially.
     ret = (CMemUnused *)MemPagTaskAlloc(
         (pags = ((cnt + 256 * MEM_PAG_SIZE - 1) >> MEM_PAG_BITS)) + 1, hc);
-#if AIWN_OS_BSD_WX
-    ret = ((CMemBlk *)ret)->rw;
+#if AIWN_CAP_DUAL_CODE_MAP
+    if (ret)
+      ret = ((CMemBlk *)ret)->rw;
 #endif
     if (!ret) {
 #if defined(__EMSCRIPTEN__)
@@ -977,8 +1016,9 @@ big:
       PAUSE;
   }
   ret = (CMemUnused *)MemPagTaskAlloc(1 + ((cnt + sizeof(CMemBlk)) >> MEM_PAG_BITS), hc);
-#if AIWN_OS_BSD_WX
-  ret = ((CMemBlk *)ret)->rw;
+#if AIWN_CAP_DUAL_CODE_MAP
+  if (ret)
+    ret = ((CMemBlk *)ret)->rw;
 #endif
   if (mt)
     LBtr(&hc->locked_flags, 1);
@@ -1032,6 +1072,9 @@ almost_done:
     }
     LBtr(&hc->locked_flags, 1);
   }
+#elif AIWN_OS_HAIKU
+  if (hc->is_code_heap)
+    ret = MemGetExecPtr(ret);
 #endif
   return ret;
 }
@@ -1092,17 +1135,10 @@ void __AIWNIOS_Free(void *ptr) {
   /* Concurrent frees on different arenas share this heap-wide byte counter. */
   __atomic_fetch_sub(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
   which_bucket = un->which_bucket;
-#if AIWN_OS_BSD_WX
+#if AIWN_CAP_DUAL_CODE_MAP
   if (hc->is_code_heap) {
-    // Translate back to rx if code_heap
-    while (LBts(&hc->locked_flags, 1))
-      PAUSE;
-    static int64_t ps = 0;
-    if (!ps)
-      ps = sysconf(_SC_PAGE_SIZE);
-
+    // Translate back to rw before mutating CMemUnused metadata
     un = (CMemUnused *)MemGetWritePtr(un);
-    LBtr(&hc->locked_flags, 1);
   }
 #endif
   const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
@@ -1156,7 +1192,7 @@ void *__AIWNIOS_CAlloc(int64_t cnt, void *t) {
   if (!ret)
     return NULL;
   int oldwnp = mem_set_wnp(0);
-#if AIWN_OS_BSD_WX
+#if AIWN_CAP_DUAL_CODE_MAP
   memset(MemGetWritePtr(ret), 0, cnt);
 #else
   memset(ret, 0, cnt);
@@ -1227,6 +1263,18 @@ void HeapCtrlDel(CHeapCtrl *ct) {
 #endif
 #if (defined(_WIN32) || defined(WIN32))
     VirtualFree(m, 0, MEM_RELEASE);
+#elif AIWN_OS_HAIKU
+    static int64_t ps;
+    int64_t b;
+    if (!ps)
+      ps = sysconf(_SC_PAGE_SIZE);
+    b = (m->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+    if (m->base2.next)
+      QueRem(&m->base2);
+    if (ct->is_code_heap)
+      AiwnHaikuUnmapCodePair(m->rx ? m->rx : m, (size_t)b);
+    else
+      AiwnHaikuFreeArea(m, (size_t)b);
 #elif !(defined(_WIN32) || defined(WIN32))
     static int64_t ps;
     int64_t b;
@@ -1303,6 +1351,11 @@ int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len) {
   int64_t r = (int64_t)memcpy(dst, src, len);
   SetWriteNP(old);
   return r;
+#elif AIWN_OS_HAIKU
+  int old = SetWriteNP(0);
+  int64_t r = (int64_t)memcpy(AiwnHaikuGetWritePtr(dst), src, len);
+  SetWriteNP(old);
+  return r;
 #else
   return (int64_t)memcpy(dst, src, len);
 #endif
@@ -1315,6 +1368,8 @@ void *(MemGetWritePtr)(void *ptr) {
     return ptr;
   size_t off = (char *)ptr - mp.rx;
   return mp.rw + off;
+#elif AIWN_OS_HAIKU
+  return AiwnHaikuGetWritePtr(ptr);
 #endif
   return ptr;
 }
@@ -1325,6 +1380,8 @@ void *(MemGetExecPtr)(void *ptr) {
     return ptr;
   size_t off = (char *)ptr - mp.rw;
   return mp.rx + off;
+#elif AIWN_OS_HAIKU
+  return AiwnHaikuGetExecPtr(ptr);
 #endif
   return ptr;
 }

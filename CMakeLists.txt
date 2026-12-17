@@ -460,6 +460,10 @@ if (WIN32)
     target_link_libraries(aiwnios PRIVATE gcc_eh)
   endif ()
   target_link_options(aiwnios PRIVATE -static)
+elseif (HAIKU)
+  # Haiku folds pthreads, dlopen, and POSIX clocks into libroot and puts BSD
+  # sockets in libnetwork; standalone -lpthread and -lrt libraries do not exist.
+  target_link_libraries(aiwnios PRIVATE root be network)
 elseif(NOT AIWN_WASM AND NOT APPLE)
   target_link_libraries(aiwnios PRIVATE pthread)
 endif()

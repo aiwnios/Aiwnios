@@ -1,0 +1,7 @@
+SubDir HAIKU_TOP src add-ons kernel drivers misc aiwn_low2g ;
+
+UsePrivateKernelHeaders ;
+
+KernelAddon aiwn_low2g :
+	low2g_driver.c
+;

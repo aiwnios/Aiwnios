@@ -2,18 +2,18 @@
 # Build the native Aiwnios binary using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR|CRANELIFT] [--bootstrap] [--build-dir DIR]
+#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--build-dir DIR]
 #
 # Options:
 #   --bazel           Use Bazel (default, pinned in .bazelversion).
 #   --cmake           Use CMake out-of-tree in build-native/.
-#   --backend NAME    Code generator backend: AIR (default) or CRANELIFT.
+#   --backend NAME    Code generator backend (AIR only).
 #   --bootstrap       Also bootstrap HCRT2.BIN and HCRT2.DBG.Z into <build-dir>.
 #   --build-dir DIR   Override the output/build directory (default: build-native).
 #
 # Environment:
 #   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
-#   AIWN_BACKEND      Default backend when --backend is not passed (default: AIR).
+#   AIWN_BACKEND      Default backend when --backend is not passed (AIR).
 #   AIWN_BUILD_JOBS   Parallel build jobs (CMake; default: nproc).
 #   AIWN_BUILD_TYPE   CMake build type (default: Release).
 #   AIWN_CMAKE_ARGS   Extra arguments forwarded to cmake configure.
@@ -27,7 +27,7 @@ source "$ROOT/scripts/_bazel_common.sh"
 
 BUILD_HOST="$(uname -s)"
 BUILD_ARCH="$(uname -m)"
-case "${BUILD_HOST}" in *BSD*) AIWN_BUILD_SYSTEM=cmake;; esac
+case "${BUILD_HOST}" in *BSD*|Haiku*) AIWN_BUILD_SYSTEM=cmake;; esac
 case "$BUILD_ARCH" in
   e2k*|elbrus*)
     AIWN_BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-cmake}
@@ -42,9 +42,9 @@ BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bazel) case "${BUILD_HOST}" in *BSD*) echo "BSDs don't have bazeilisk" >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
+    --bazel) case "${BUILD_HOST}" in *BSD*|Haiku*) echo "${BUILD_HOST} does not support Bazel; use --cmake." >&2; exit 1;; *) BUILD_SYSTEM=bazel;; esac; shift ;;
     --cmake) BUILD_SYSTEM=cmake; shift ;;
-    --backend) BACKEND="${2:?--backend requires AIR or CRANELIFT}"; shift 2 ;;
+    --backend) BACKEND="${2:?--backend requires AIR}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
@@ -65,20 +65,16 @@ case "$BUILD_ARCH" in
       echo "Native Elbrus uses the CMake AIR build; Bazel is not supported on e2k." >&2
       exit 1
     fi
-    export CC=${CC:-lcc} CXX=${CXX:-l++}
+    export CC=${CC:-lcc}
     ;;
 esac
 BACKEND=$(printf '%s' "$BACKEND" | tr '[:lower:]' '[:upper:]')
-if [[ "$BACKEND" != "AIR" && "$BACKEND" != "CRANELIFT" ]]; then
-  echo "Invalid backend: $BACKEND (expected AIR or CRANELIFT)" >&2
+if [[ "$BACKEND" != "AIR" ]]; then
+  echo "Invalid backend: $BACKEND (expected AIR)" >&2
   exit 1
 fi
 if [[ -z "$BUILD_DIR" ]]; then
-  if [[ "$BACKEND" == "AIR" ]]; then
-    BUILD_DIR="$ROOT/build-native"
-  else
-    BUILD_DIR="$ROOT/build-native-cranelift"
-  fi
+  BUILD_DIR="$ROOT/build-native"
 fi
 
 mkdir -p "$BUILD_DIR"
@@ -86,14 +82,8 @@ BUILD_DIR=$(cd "$BUILD_DIR" && pwd)
 
 if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   BAZEL_FLAGS=(--compilation_mode=opt)
-  if [[ "$BACKEND" == "CRANELIFT" ]]; then
-    BAZEL_FLAGS+=(--//bazel:backend=cranelift)
-  fi
   if [[ "${CC:-}" == *clang* ]]; then
     BAZEL_FLAGS=(--config=clang --config=release)
-    if [[ "$BACKEND" == "CRANELIFT" ]]; then
-      BAZEL_FLAGS+=(--//bazel:backend=cranelift)
-    fi
   fi
   if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
     # shellcheck disable=SC2206
