@@ -1,0 +1,12 @@
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "audit-jvm-exports.py",
+    "bazel_jvm.sh",
+    "build-jvm-image.py",
+])
+
+filegroup(
+    name = "jvm_build_srcs",
+    srcs = glob(["*.py", "native/*.HC"]),
+)

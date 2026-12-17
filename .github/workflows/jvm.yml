@@ -21,7 +21,7 @@ jobs:
       - name: Verify the launcher and pinned AIR checkout
         run: |
           bash -n scripts/test-jvm.sh
-          bash -n tools/jvm/bazel_jvm.sh
+          bash -n ports/jvm/tools/bazel_jvm.sh
           python3 tests/workload/test_collision_oracle.py
           expected=$(git rev-parse HEAD:vendor/air)
           actual=$(git -C vendor/air rev-parse --verify HEAD)
@@ -58,7 +58,7 @@ jobs:
       - name: Test stock startup and games in Xvfb
         env:
           AIWN_JDK: ${{ steps.guest-java.outputs.path }}
-          AIWN_JVM_JAR: ${{ github.workspace }}/bazel-bin/runtime/jvm/AiwniosGraphics.jar
+          AIWN_JVM_JAR: ${{ github.workspace }}/bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar
           AIWN_TEST_OUT: ${{ runner.temp }}/jvm-workloads
         run: bash scripts/test-jvm.sh
 
@@ -71,14 +71,14 @@ jobs:
       - name: Test bundled JAR from an empty directory in Xvfb
         env:
           AIWN_JDK: ${{ steps.guest-java.outputs.path }}
-          BUNDLED_JAR: ${{ github.workspace }}/bazel-bin/runtime/jvm/AiwniosGraphics.jar
+          BUNDLED_JAR: ${{ github.workspace }}/bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar
           AIWN_TEST_OUT: ${{ runner.temp }}/jvm-workloads/bundled
         run: |
           set -euo pipefail
           empty_dir=$(mktemp -d)
           trap 'rm -rf "$empty_dir"' EXIT
-          (cd "$empty_dir" && bash "$GITHUB_WORKSPACE/tools/jvm/bazel_jvm.sh" run "$BUNDLED_JAR" -h | grep -Fq -- "-t <dir>")
-          (cd "$empty_dir" && bash "$GITHUB_WORKSPACE/tools/jvm/bazel_jvm.sh" run "$BUNDLED_JAR" --self-test)
+          (cd "$empty_dir" && bash "$GITHUB_WORKSPACE/ports/jvm/tools/bazel_jvm.sh" run "$BUNDLED_JAR" -h | grep -Fq -- "-t <dir>")
+          (cd "$empty_dir" && bash "$GITHUB_WORKSPACE/ports/jvm/tools/bazel_jvm.sh" run "$BUNDLED_JAR" --self-test)
           python3 -B tests/workload/run.py --jar "$BUNDLED_JAR" --bundled --case collision --out "$AIWN_TEST_OUT"
 
       - name: Upload workload logs and screenshots

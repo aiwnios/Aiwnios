@@ -293,15 +293,15 @@ genrule(
 # Standalone JVM image, export audit, and desktop runner (auto-detects JDK 24+).
 alias(
     name = "aiwnios_jvm_jar",
-    actual = "//runtime/jvm:AiwniosGraphics_jar",
+    actual = "//ports/jvm/runtime:AiwniosGraphics_jar",
 )
 
 alias(
     name = "aiwnios_jvm_audit",
-    actual = "//tests/backend/jvm:audit_exports",
+    actual = "//ports/jvm/tests:audit_exports",
 )
 
 alias(
     name = "aiwnios_jvm_run",
-    actual = "//runtime/jvm:run_desktop",
+    actual = "//ports/jvm/runtime:run_desktop",
 )

@@ -21,7 +21,7 @@ def main():
     keyboard = out / "keys"
     sp.run(["cc", ROOT / "tests/workload/gui_input_x11.c", "-lX11", "-lXtst", "-o", keyboard],
            check=True)
-    command = [ROOT / "tools/jvm/bazel_jvm.sh", "run", args.jar]
+    command = [ROOT / "ports/jvm/tools/bazel_jvm.sh", "run", args.jar]
     with guest_process(command, out, out / "guest.log", "x11", XDG_STATE_HOME=str(out)) as proc:
         def send(action):
             sp.run([keyboard, str(proc.pid), action], check=True, timeout=10)

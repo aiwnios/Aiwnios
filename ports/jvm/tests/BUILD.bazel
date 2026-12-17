@@ -1,0 +1,201 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "**/*.py",
+            "**/*.java",
+            "**/*.HC",
+            "**/*.HH",
+            "**/*.DD",
+            "**/*.tsv",
+        ],
+        allow_empty = True,
+        exclude = ["**/__pycache__/**"],
+    ),
+)
+
+sh_binary(
+    name = "audit_exports",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "audit",
+        "$(rootpath //ports/jvm/runtime:AiwniosGraphics_jar)",
+        "$(rootpath //ports/jvm/tools:audit-jvm-exports.py)",
+    ],
+    data = [
+        "//ports/jvm/runtime:AiwniosGraphics_jar",
+        "//ports/jvm/tools:audit-jvm-exports.py",
+        "prompt/PromptOracle.java",
+    ],
+)
+
+_COMMON_TEST_DATA = [
+    ":srcs",
+    "//:aiwnios_jvm_hcrt",
+    "//:src_hc",
+    "//:doc_files",
+    "//:god_files",
+    "//ports/jvm/runtime:srcs",
+    "//ports/jvm/tools:jvm_build_srcs",
+    "@air//:jvm_static_data_src",
+    "@air//:jvm_foreign_calls_src",
+]
+
+sh_test(
+    name = "symbol_metadata_test",
+    size = "small",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_symbol_metadata.py)",
+        "metadata",
+    ],
+    data = [":srcs", "//ports/jvm/tools:jvm_build_srcs", "test_symbol_metadata.py"],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "hcrt_image_test",
+    size = "medium",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_hcrt_image.py)",
+        "native",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+    ],
+    data = _COMMON_TEST_DATA + ["test_hcrt_image.py"],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "desktop_links_test",
+    size = "medium",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_desktop_links.py)",
+        "jar-boot",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+        "$(rootpath //ports/jvm/runtime:AiwniosGraphics_jar)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+    ],
+    data = _COMMON_TEST_DATA + [
+        "test_desktop_links.py",
+        "//ports/jvm/runtime:AiwniosGraphics_jar",
+        "//:HCRT2.BIN",
+        "//:HCRT2.DBG.Z",
+    ],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "job_queue_test",
+    size = "medium",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_job_queue.py)",
+        "jar",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+        "$(rootpath //ports/jvm/runtime:AiwniosGraphics_jar)",
+    ],
+    data = _COMMON_TEST_DATA + [
+        "test_job_queue.py",
+        "//ports/jvm/runtime:AiwniosGraphics_jar",
+    ],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "hcrt_exports_test",
+    size = "large",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_hcrt_exports.py)",
+        "jar-boot",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+        "$(rootpath //ports/jvm/runtime:AiwniosGraphics_jar)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "--automatic",
+    ],
+    data = _COMMON_TEST_DATA + [
+        "test_hcrt_exports.py",
+        "//ports/jvm/runtime:AiwniosGraphics_jar",
+        "//:HCRT2.BIN",
+        "//:HCRT2.DBG.Z",
+    ],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "symbol_roundtrip_test",
+    size = "medium",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_symbol_roundtrip.py)",
+        "native",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+    ],
+    data = _COMMON_TEST_DATA + ["test_symbol_roundtrip.py"],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "symbol_callbacks_test",
+    size = "medium",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_symbol_callbacks.py)",
+        "native",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+    ],
+    data = _COMMON_TEST_DATA + ["test_symbol_callbacks.py"],
+    tags = ["local"],
+)
+
+sh_test(
+    name = "holyc_suite_test",
+    size = "large",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "test",
+        "$(rootpath test_holyc_suite.py)",
+        "jar-boot",
+        "$(rootpath //:aiwnios_jvm_hcrt)",
+        "$(rootpath //ports/jvm/runtime:AiwniosGraphics_jar)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+    ],
+    data = _COMMON_TEST_DATA + [
+        "test_holyc_suite.py",
+        "//ports/jvm/runtime:AiwniosGraphics_jar",
+        "//:HCRT2.BIN",
+        "//:HCRT2.DBG.Z",
+    ],
+    tags = ["local"],
+)
+
+test_suite(
+    name = "all_tests",
+    tests = [
+        ":desktop_links_test",
+        ":hcrt_exports_test",
+        ":hcrt_image_test",
+        ":holyc_suite_test",
+        ":job_queue_test",
+        ":symbol_callbacks_test",
+        ":symbol_metadata_test",
+        ":symbol_roundtrip_test",
+    ],
+)

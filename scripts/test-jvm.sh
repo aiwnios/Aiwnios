@@ -25,7 +25,7 @@ if [[ -z "$JAR" ]]; then
   # shellcheck source=scripts/_bazel_common.sh
   source "$ROOT/scripts/_bazel_common.sh"
   (cd "$ROOT" && aiwn_bazel build //:aiwnios_jvm_jar)
-  JAR="$ROOT/bazel-bin/runtime/jvm/AiwniosGraphics.jar"
+  JAR="$ROOT/bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar"
 fi
 if [[ ! -f "$JAR" ]]; then
   printf 'Missing JVM JAR: %s\n' "$JAR" >&2
@@ -36,13 +36,13 @@ mkdir -p "$OUT_BASE"
 OUT=$(mktemp -d "$OUT_BASE/gui-workloads-JVM.XXXXXX")
 if [[ "$PROMPT" == true ]]; then
   if [[ "$JAR" != /* ]]; then JAR="$PWD/$JAR"; fi
-  python3 "$ROOT/tests/jvm_prompt.py" prepare --jar "$JAR" --work "$OUT/prompt"
+  python3 "$ROOT/ports/jvm/tests/jvm_prompt.py" prepare --jar "$JAR" --work "$OUT/prompt"
   cp "$ROOT"/tests/compat/tinkwanios/{FirstSize,Bitfield,CompilerFix,RmParens,RmParTest,RmParTestCases,RmParExpected}.HC \
     "$OUT/prompt/"
   run_prompt() {
     local fixture=$1
     shift
-    python3 "$ROOT/tests/jvm_prompt.py" run "$@" --work "$OUT/prompt" --drive "$OUT/prompt" \
+    python3 "$ROOT/ports/jvm/tests/jvm_prompt.py" run "$@" --work "$OUT/prompt" --drive "$OUT/prompt" \
       "$ROOT/tests/compat/$fixture.HC" | tee "$OUT/$fixture.log"
     printf '\n'
   }

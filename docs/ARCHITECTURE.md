@@ -32,7 +32,7 @@ For example, if `p` points to an `I64`, `p[i]` reads eight bytes at
 `p + 8*i`. CIR retains the information needed to scale the index. The
 [AIR lowering](../c/backend/block_lower.inc) expresses the calculation
 and load as typed operations in a basic block. The target chooses how
-to encode the address and the read. The [live JVM lowering](../runtime/jvm/boot/loop/CirLoopLowering.java)
+to encode the address and the read. The [live JVM lowering](../ports/jvm/runtime/boot/loop/CirLoopLowering.java)
 does the corresponding work inside the JAR.
 
 ## What each target loads
@@ -61,8 +61,8 @@ calling conventions on each target.
   For node layout and the direct handoff, see the [developer manual](../DEVMAN.md).
 - **Only one output differs:** compare the CIR operation with its
   [lowering](../c/backend/) and the target's ABI. On the JVM, distinguish
-  [image generation from live compilation](JVM_PORT.md) first.
+  [image generation from live compilation](../ports/jvm/README.md) first.
 - **The calculation is right but input, scheduling or files differ:**
   follow the operation into the [native platform layer](../c/platform/),
-  [Wasm host](WASM_ARCHITECTURE.md) or [Java runtime](../runtime/jvm/aiwnios/runtime/).
+  [Wasm host](WASM_ARCHITECTURE.md) or [Java runtime](../ports/jvm/runtime/aiwnios/runtime/).
   Compare the same program in the [test harnesses](BUILD_AND_TEST.md).

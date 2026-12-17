@@ -1,0 +1,48 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+filegroup(
+    name = "srcs",
+    srcs = glob(["**/*.java", "boot/**/*.HC", "boot/**/*.HH", "boot/**/*.tsv"]),
+)
+
+_JVM_BUILD_INPUTS = [
+    ":srcs",
+    "//:src_hc",
+    "//:doc_files",
+    "//:god_files",
+    "//ports/jvm/tools:jvm_build_srcs",
+    "@air//:jvm_guest_runtime_src",
+]
+
+# Build the standalone, self-contained AiwniosGraphics.jar (JDK 24+ auto-detected).
+# Pass --config=jvm-bundled (or --//bazel:jvm_bundle_assets=true) to also pack T: drive assets.
+genrule(
+    name = "AiwniosGraphics_jar",
+    srcs = _JVM_BUILD_INPUTS + select({
+        "//bazel:is_jvm_bundle_assets": ["//:runtime_assets_inputs"],
+        "//conditions:default": [],
+    }),
+    outs = ["AiwniosGraphics.jar"],
+    cmd = select({
+        "//bazel:is_jvm_bundle_assets": "AIWN_JVM_BUNDLE_ASSETS=1 ",
+        "//conditions:default": "",
+    }) + "$(location //ports/jvm/tools:bazel_jvm.sh) build-jar $(location //:aiwnios_jvm_hcrt) $(location //ports/jvm/tools:build-jvm-image.py) $@",
+    local = True,
+    tools = [
+        "//ports/jvm/tools:bazel_jvm.sh",
+        "//:aiwnios_jvm_hcrt",
+        "//ports/jvm/tools:build-jvm-image.py",
+    ],
+)
+
+sh_binary(
+    name = "run_desktop",
+    srcs = ["//ports/jvm/tools:bazel_jvm.sh"],
+    args = [
+        "run",
+        "$(rootpath :AiwniosGraphics_jar)",
+    ],
+    data = [":AiwniosGraphics_jar"],
+)

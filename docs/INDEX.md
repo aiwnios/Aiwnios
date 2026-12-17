@@ -1,6 +1,6 @@
 # Aiwnios documentation
 
-Start with the [build and first command](../README.MD#holyc-to-jvm) or
+Start with the [README](../README.MD) or
 [follow HolyC through the compiler](ARCHITECTURE.md).
 
 ## Build, run and change the compiler
@@ -14,7 +14,7 @@ Start with the [build and first command](../README.MD#holyc-to-jvm) or
 
 ## JVM
 
-[HolyC on the JVM](JVM_PORT.md) is the consolidated guide: offline image,
+[HolyC on the JVM](../ports/jvm/README.md) is the consolidated guide: offline image,
 live compilation, symbols, exceptions, host services and standalone
 export. [Build and test the desktop](BUILD_AND_TEST.md#jvm-desktop) or
 read the [dated verification results](TASKS.md#jvm-verification-snapshot).

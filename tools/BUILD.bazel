@@ -1,12 +1,1 @@
 package(default_visibility = ["//visibility:public"])
-
-exports_files([
-    "build-jvm-image.py",
-    "jvm/bazel_jvm.sh",
-    "audit-jvm-exports.py",
-])
-
-filegroup(
-    name = "jvm_build_srcs",
-    srcs = glob(["jvm/*.py", "jvm/native/*.HC"]) + ["holyc-to-jvm.py"],
-)

@@ -542,7 +542,7 @@ def run(args, folder, name):
                     'ok=ok && d && !d->next && FileFind("T:/VfsProbe.TXT");DirTreeDel(d);return 139*ok;}\n'
                 )
             options = os.getenv("JAVA_TOOL_OPTIONS", "") + " -Dhcrt.graphicsShellVerify=true"
-            command = [ROOT/"tools/jvm/bazel_jvm.sh", "run", args.jar]
+            command = [ROOT/"ports/jvm/tools/bazel_jvm.sh", "run", args.jar]
             run_guest = guest_process(command, drive, log, "x11", XDG_STATE_HOME=temp,
                                       JAVA_TOOL_OPTIONS=options)
         else:

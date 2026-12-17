@@ -7,6 +7,7 @@ submodule](#air-submodule) initialized. For a first run see the
 ## Prerequisites
 
 - **Native build**: C/C++ compiler (GCC or Clang), `cmake`, `SDL2` dev headers, `python3`.
+- **Windows build**: Uses `NtCreateTimer2` (`TIMER_HIGH_RESOLUTION` on Windows 8+/10+) for sub-millisecond timing and profiling and no longer links `winmm`.
 - **WebAssembly build**: Emscripten 7.0.1 (`emcmake`/`emcc` on `PATH` — `scripts/build-wasm.sh` auto-sources `/etc/profile.d/emscripten.sh` on Arch Linux).
 - **Headless WASM tests**: Node.js 26 (the CI runtime; no browser required).
 - **Browser play**: Chromium/Chrome or Firefox supporting `memory64`, `multi_memory`, `threads`, `exnref`, `simd128`, `relaxed_simd`, `tail_call`, and `JSPI`.
@@ -35,18 +36,18 @@ submodule](#air-submodule) initialized. For a first run see the
 On Linux x86-64, use a C/C++ toolchain, SDL2 and NUMA development
 headers, Python 3, Bazel 9.3.3 and a JDK 24+ with `java`, `javac` and
 `javap` on `PATH`. Use the same JDK to run the image as to build it.
-See [how it boots](JVM_PORT.md) for what the native compiler contributes.
+See [how it boots](../ports/jvm/README.md) for what the native compiler contributes.
 
 ```sh
 bazel build //:aiwnios_jvm_jar
-jar=bazel-bin/runtime/jvm/AiwniosGraphics.jar
+jar=bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar
 java -Xverify:all --illegal-native-access=deny -jar "$jar" --self-test
 java -jar "$jar"
 ```
 
 Bazel's own server can run on a different JDK. If it rejects
 `-Xverify:none`, use JDK 21 for the server and keep a newer JDK on
-`PATH` for the desktop. [The build wrapper](../tools/jvm/bazel_jvm.sh)
+`PATH` for the desktop. [The build wrapper](../ports/jvm/tools/bazel_jvm.sh)
 looks for JDK 24+ in standard locations. For example, with JDK 21 and a second JDK 24+ installed:
 
 ```sh
@@ -119,7 +120,7 @@ To run just the mixed-frame VFS and task lifecycle checks, select
 JVM threads to physical cores.
 
 ```sh
-jar=$(realpath bazel-bin/runtime/jvm/AiwniosGraphics.jar)
+jar=$(realpath bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar)
 JAVA_TOOL_OPTIONS=-Daiwnios.mpCnt=1 AIWN_JVM_JAR="$jar" ./scripts/test-jvm.sh shell
 JAVA_TOOL_OPTIONS=-Daiwnios.mpCnt=2 AIWN_JVM_JAR="$jar" ./scripts/test-jvm.sh shell
 ```
@@ -227,7 +228,7 @@ git -C vendor/air rev-parse HEAD
 The hashes should match. For example, Aiwnios `9ca2ee7` records AIR
 `962e4e18`. Standalone AIR `c90714c` is a different snapshot: it lacks
 the `jvm_guest_runtime_src` target required by
-[the image build](../runtime/jvm/BUILD.bazel). Use the pin rather than
+[the image build](../ports/jvm/runtime/BUILD.bazel). Use the pin rather than
 substituting a sibling checkout.
 
 ## Bazel Build & Caching (Coexists with CMake)

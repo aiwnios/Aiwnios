@@ -5,7 +5,7 @@
 [The architecture guide](docs/ARCHITECTURE.md) traces a program from
 the C seed or HolyC compiler to a native entry, Wasm module or JVM
 class. This manual covers the shared data structures and the extension
-points. See [the JVM guide](docs/JVM_PORT.md) for the separate live
+points. See [the JVM guide](ports/jvm/README.md) for the separate live
 lowering inside the JAR.
 
 ## 2. Unified Flat IR (`c/cir.h` & `c/cl_bridge.h`)
@@ -84,7 +84,7 @@ Because `__HC_ICAdd_*` builders no longer exist and both frontends emit `CIRNode
    - Map `IC_SQR` to a multiplication in `c/backend/block_lower.inc`.
      Use the same operand twice so an expression with side effects runs once.
    - If the live JVM accepts this node, mirror its semantics in
-     `runtime/jvm/boot/loop/CirLoopLowering.java`.
+     `ports/jvm/runtime/boot/loop/CirLoopLowering.java`.
 3. **Lower in Cranelift**:
    - `cranelift_backend/build.rs` automatically imports `IC_SQR` from `c/aiwn_lexparser.h`.
    - Handle `IC_SQR` in `cranelift_backend/src/lib.rs`.

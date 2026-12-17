@@ -41,7 +41,7 @@ JVMWORK=
 if [ "$JVM" = 1 ]; then
   JVMWORK=$(mktemp -d)
   trap 'rm -rf -- "$JVMWORK"' EXIT
-  python3 "$HERE/jvm_prompt.py" prepare --work "$JVMWORK" || exit 1
+  python3 "$HERE/../ports/jvm/tests/jvm_prompt.py" prepare --work "$JVMWORK" || exit 1
 fi
 filter='WARNING: Fun|ERROR: File not found|Fun header args'
 pass=0; fail=0; skip=0
@@ -49,11 +49,11 @@ for t in "${tests[@]}"; do
   t=$(basename "$t")
   a=$(timeout 4 $NEWBIN -c -t "$HERE/new" "$t" 2>&1 | grep -Ev "$filter")
   if [ "$JVM" = 1 ]; then
-    j=$(python3 "$HERE/jvm_prompt.py" run --work "$JVMWORK" --drive "$HERE/new" "t/$t")
+    j=$(python3 "$HERE/../ports/jvm/tests/jvm_prompt.py" run --work "$JVMWORK" --drive "$HERE/new" "t/$t")
     case "$j" in
       "SKIP "*) echo "$j"; skip=$((skip+1)); continue ;;
     esac
-    want=$(printf '%s\n' "$a" | python3 "$HERE/jvm_prompt.py" normalize --native)
+    want=$(printf '%s\n' "$a" | python3 "$HERE/../ports/jvm/tests/jvm_prompt.py" normalize --native)
     if [ "$j" == "$want" ]; then
       echo "PASS $t"; pass=$((pass+1))
     else
