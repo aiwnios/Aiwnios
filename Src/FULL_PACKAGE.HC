@@ -206,8 +206,8 @@ TaskInit(adam_task,0);
 #include "UAsmARM64.HC"
 #include "AsmARM64.HC"
 #endif
-#ifdef TARGET_WASM
-#include "UAsmWasm.HC"
+#ifdef TARGET_S390X
+#include "AsmS390X.HC"
 #endif
 
 U0 SCRoutine() {
@@ -347,6 +347,12 @@ U0 InitSymbols() {
 #ifdef TARGET_E2K
   ExePrint("#define TARGET_E2K\n;");
 #endif
+#ifdef TARGET_S390X
+  ExePrint("#define TARGET_S390X\n;");
+#endif
+#ifdef TARGET_BIG_ENDIAN
+  ExePrint("#define TARGET_BIG_ENDIAN\n;");
+#endif
 #ifdef STAGE1
   ExePutS(KernelAHH,"/Src/KernelA.HH");
 #else
@@ -391,6 +397,12 @@ U8 *body=
 	#endif
 	#ifdef TARGET_E2K
 	"#define TARGET_E2K 1\n"
+	#endif
+	#ifdef TARGET_S390X
+	"#define TARGET_S390X 1\n"
+	#endif
+	#ifdef TARGET_BIG_ENDIAN
+	"#define TARGET_BIG_ENDIAN 1\n"
 	#endif
 	"#define HOST_ABI '%c'\n"
 	"#define STAGE1 1\n"
@@ -508,8 +520,6 @@ U0 CmdLine(I64) {
 //
   Spawn(&UserCmdLine)->task_end_cb=&Exit0;
 }
-#include "AiwniosPack.HC";
-AiwniosPackLoad; //Does nothing if not aiwnios-packed
 I64 AiwnEmbeddedHcrtV1() { return 1; }
 if(IsCmdLineMode) {
   if(!AiwnIsEmbeddedCompiler) {

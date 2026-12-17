@@ -23,11 +23,12 @@ genrule(
         "//bazel:os_freebsd": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr/local|g' ",
         "//conditions:default": "-e 's|@CMAKE_INSTALL_PREFIX@|/usr|g' ",
     }) + select({
-        "//bazel:is_wasm": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|1|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
-        "//bazel:cpu_x86_64": "-e 's|@AIWN_ARCH_X86_64@|1|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
-        "//bazel:cpu_aarch64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|1|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
-        "//bazel:cpu_riscv64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|1|g' ",
-        "//conditions:default": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' ",
+        "//bazel:is_wasm": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|1|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
+        "//bazel:cpu_x86_64": "-e 's|@AIWN_ARCH_X86_64@|1|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
+        "//bazel:cpu_aarch64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|1|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
+        "//bazel:cpu_riscv64": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|1|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
+        "//bazel:cpu_s390x": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|1|g' ",
+        "//conditions:default": "-e 's|@AIWN_ARCH_X86_64@|0|g' -e 's|@AIWN_ARCH_AARCH64@|0|g' -e 's|@AIWN_ARCH_WASM@|0|g' -e 's|@AIWN_ARCH_RISCV64@|0|g' -e 's|@AIWN_ARCH_S390X@|0|g' ",
     }) + select({
         "//bazel:os_openbsd": "-e 's|@AIWN_OS_OPENBSD@|1|g' -e 's|@AIWN_OS_NETBSD@|0|g' ",
         "//bazel:os_netbsd": "-e 's|@AIWN_OS_OPENBSD@|0|g' -e 's|@AIWN_OS_NETBSD@|1|g' ",

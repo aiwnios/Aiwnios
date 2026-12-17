@@ -18,6 +18,8 @@ set(archdetect_c_code "
     #error cmake_ARCH wasm32
 #elif defined(__riscv__) || defined(__riscv)
     #error cmake_ARCH riscv64
+#elif defined(__s390x__)
+    #error cmake_ARCH s390x
 #elif defined(__ia64) || defined(__ia64__) || defined(_M_IA64)
     #error cmake_ARCH ia64
 #elif defined(__ppc__) || defined(__ppc) || defined(__powerpc__) \\

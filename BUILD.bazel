@@ -97,6 +97,12 @@ _NATIVE_LINKOPTS = select({
         "-ldl",
         "-lpthread",
     ],
+    "//bazel:linux_s390x": [
+        "-lSDL2",
+        "-lm",
+        "-ldl",
+        "-lpthread",
+    ],
     "//bazel:os_freebsd": [
         "-L/usr/local/lib",
         "-lSDL2",

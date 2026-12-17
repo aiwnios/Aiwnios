@@ -30,6 +30,9 @@ cc_library(
             "miscRISCV.s",
             "swapctxRISCV.s",
         ],
+        "//bazel:cpu_s390x": [
+            "swapctxS390X.s",
+        ],
         "//conditions:default": [],
     }),
     copts = [

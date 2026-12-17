@@ -344,6 +344,9 @@ public U0 FunRep(U8 *st,U8 *rbp=NULL,I64 max_depth=2,CTask *task=NULL)
 #ifdef TARGET_E2K
 #include "UAsmE2K.HC"
 #endif
+#ifdef TARGET_S390X
+#include "UAsmS390X.HC"
+#endif
 public U0 Uf(U8 *st)
 {//Unassembles a named fun
 #ifdef TARGET_E2K

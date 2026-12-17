@@ -1,6 +1,6 @@
-/* remember the AOT bundle module bytes so the in-image debugger can
-   disassemble HolyC functions (Src/UAsmWasm.HC), and assemble the shared
-   WASM64 HCRT bundle container for both the MIR and Cranelift backends. */
+/* remember the AOT bundle module bytes so the C-side debugger
+   (AiwnWasmUfIndex) can disassemble HolyC functions, and assemble the shared
+   WASM64 HCRT bundle container for the AIR backend. */
 #include "aiwn_wasm_bundle.h"
 #include <stdlib.h>
 #include <string.h>

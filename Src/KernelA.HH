@@ -1934,7 +1934,11 @@ POP R8 POP RDI POP RSI POP RBP POP RBX POP RDX POP RCX POP RAX
 #ifdef TARGET_E2K
 #define AIWN_REG_HINT
 #else
+#ifdef TARGET_WASM
+#define AIWN_REG_HINT
+#else
 #define AIWN_REG_HINT reg
+#endif
 #endif
 // IREG id for `reg R15` locals; must match PINNED_R15_ID in the Rust backend.
 #define AIWN_PINNED_R15_ID (-1001)
@@ -3082,22 +3086,38 @@ public class CDevGlbls
 
 public U16 class CColorROPU16 //Don't use this, use CColorROPU32
 {
+#ifdef TARGET_BIG_ENDIAN
+  U8	rop,color;
+#else
   U8	color,rop;
+#endif
 };
 public U32 class CColorROPU32
 {
+#ifdef TARGET_BIG_ENDIAN
+  CColorROPU16 c1,c0;
+#else
   CColorROPU16 c0,c1;
+#endif
 };
 #define COLORROP_COLORS_MASK	0x00FF00FF
 #define COLORROP_NO_ROP0_MASK	0xFFFF00FF
 #define COLORROP_BITS		16
 public U32 class CBGR24
 {
+#ifdef TARGET_BIG_ENDIAN
+  U8	pad,r,g,b;
+#else
   U8	b,g,r,pad;
+#endif
 };
 public I64 class CBGR48
 {
+#ifdef TARGET_BIG_ENDIAN
+  U16	pad,r,g,b;
+#else
   U16	b,g,r,pad;
+#endif
 };
 
 #define KBD_PORT	0x60
@@ -3267,6 +3287,10 @@ class CBpt
 #ifdef TARGET_E2K
   // Address and saved data for the debugger, not an instruction width.
   U8	*addr,val;
+#endif
+#ifdef TARGET_S390X
+  // s390x breakpoints patch a 2-byte 0x0001 illegal/trap opcode.
+  U16	*addr,val;
 #endif
 #ifdef TARGET_WASM
   // WASM code cannot be patched, but KDbg.HC's saved-context path still
@@ -4026,8 +4050,6 @@ class CProgress
 #ifdef IMPORT_AIWNIOS_SYMS
 //From AIWNIOS
 import U8 *DolDocDumpIR(U8 *to,I64 len,U8 *c_rpn);
-import U8 *AiwniosPackBootCommand();
-import U8 *AiwniosPackRamDisk(I64 *len=NULL);
 import Bool IsFastFail();
 import U0 AIWNIOS_SetCaptureMouse(I64);
 import U0 DebuggerClientSetGreg(CTask*,I64,I64);
@@ -4042,6 +4064,7 @@ import U8 *MPSetProfilerInt(U0 (*fp)(U8 *fs),I64 c,I64);
 import U8 *BoundsCheck(U8 *ptr,I64 *oob_bytes);
 import I64 CL_SetOptLevel(I64 which,I64 level);
 import I64 CL_GetOptLevel(I64 which);
+import I64 CL_TierGetStats(I64 which);
 import I64 Call(U8 *);
 import I64 CallArgs(U8 *,I64 argc,I64 *argv);
 import I64 CallVaArgs(U8 *,I64 argc1,I64 *argv1,...);
@@ -4142,6 +4165,10 @@ import U8 *__Fs();
 import U8 *__Gs();
 #endif
 #ifdef TARGET_E2K
+import U8 *__Fs();
+import U8 *__Gs();
+#endif
+#ifdef TARGET_S390X
 import U8 *__Fs();
 import U8 *__Gs();
 #endif
@@ -4250,8 +4277,6 @@ extern I64 AiwnWasmSymVal(U8 *name);
 extern U8 *AiwnWasmUfIndex(I64 index);
 #endif
 extern U8 *DolDocDumpIR(U8 *to,I64 len,U8 *c_rpn);
-extern U8 *AiwniosPackBootCommand();
-extern U8 *AiwniosPackRamDisk(I64 *len=NULL);
 extern U8 *HeapCtrlInit(U8 *DO_NOT_USE=NULL,CTask *,I64 is_code);
 extern U0 AIWNIOS_SetCaptureMouse(I64);
 extern I64 GetRBP();
@@ -4298,6 +4323,7 @@ extern U0 SetGs(CCPU *);
 extern U8 *BoundsCheck(U8 *ptr,I64 *oob_bytes);
 extern I64 CL_SetOptLevel(I64 which,I64 level);
 extern I64 CL_GetOptLevel(I64 which);
+extern I64 CL_TierGetStats(I64 which);
 extern F64 Pow(F64,F64);
 extern U0 SndFreq(I64);
 extern U0 __SleepHP(I64);
@@ -7175,6 +7201,9 @@ _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #ifdef TARGET_E2K
 #define AIWN_NATIVE_BIT_INTRINSICS 1
 #endif
+#ifdef TARGET_S390X
+#define AIWN_NATIVE_BIT_INTRINSICS 1
+#endif
 #ifdef AIWN_NATIVE_BIT_INTRINSICS
 // Keep bit operations, TLS and min/max as IC_* nodes, not FFI calls.
 _intern IC_BT Bool Bt(U8*,I64);
@@ -7521,9 +7550,6 @@ extern U0 HeapWho();
 extern U0 ExeEmbedFile(U8 *fn);
 extern U0 CmdLineRunFiles();
 extern U0 Dr(CTask *task=NULL);
-//See Src/AiwniosPack.HC
-extern U0 AiwniosPack(U8 *result_name,U8 *boot_command=NULL,U8 *root,U8 *hcrt_bin="/HCRT2.BIN");
-extern U0 AiwniosPackLoad();
 public extern U0 Un(U8 *st,I64 len,U64 seg=64);
 
 #define SE_NOISE	0

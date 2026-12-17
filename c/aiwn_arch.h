@@ -19,7 +19,7 @@
 #  define AIWN_OS_NETBSD 1
 #endif
 #define AIWN_OS_BSD_WX        (AIWN_OS_OPENBSD || AIWN_OS_NETBSD)
-#define AIWN_OS_HAS_PORT_IO   (!AIWN_OS_BSD_WX && !AIWN_ARCH_E2K)
+#define AIWN_OS_HAS_PORT_IO   (!AIWN_OS_BSD_WX && !AIWN_ARCH_E2K && !AIWN_ARCH_S390X)
 // The two BSD targets forbid W^X violations with a dual RX/RW mapping of the
 // same pages: all code writes go through MemGetWritePtr() and every address
 // handed to the loader/HolyC through MemGetExecPtr().
@@ -126,8 +126,36 @@
 // that only need a nonzero marker).
 #  define AIWN_TLS_FS_OFF       (-16)
 #  define AIWN_TLS_GS_OFF       (-8)
+#elif AIWN_ARCH_S390X
+#  if !defined(__s390x__)
+#    error "generated.h says s390x but the compiler targets another arch"
+#  endif
+#  define AIWN_ARCH_NAME "s390x"
+#  define AIWN_BIG_ENDIAN         1
+#  define AIWN_BIG_ENDIAN_RUNTIME 1
+#  define TARGET_S390X            1
+// Linux s390x ELF reserves r15 (SP), r14 (LR), r11 (FP), and AIR reserves
+// r0/r1/r12/r13 as scratch/even-odd pairs.  Explicit `reg Rn` variables are
+// rejected on those fixed registers by aiwn_regvar_valid().
+#  define AIWN_PINNED_GPR       0
+#  define AIWN_MAX_REG_VAR      15
+#  define AIWN_MAX_INT_REG_ARGS 5
+#  define AIWN_MAX_FP_REG_ARGS  4
+#  define AIWN_VARARG_SYSV_AH   0
+#  define AIWN_VARARG_AAPCS64   0
+// TLS base resides in access registers a0:a1; Fs/Gs slots live at negative
+// offsets in the per-thread TLS block (filled at runtime by multic.c).
+#  define AIWN_TLS_FS_OFF       (-16)
+#  define AIWN_TLS_GS_OFF       (-8)
 #else
 #  error "unsupported AIWN architecture"
+#endif
+
+#ifndef AIWN_BIG_ENDIAN
+#  define AIWN_BIG_ENDIAN 0
+#endif
+#ifndef AIWN_BIG_ENDIAN_RUNTIME
+#  define AIWN_BIG_ENDIAN_RUNTIME AIWN_BIG_ENDIAN
 #endif
 
 // named capabilities for the few backend code-generation switches.
@@ -144,7 +172,8 @@
 #define AIWN_CAP_DEREF_VIA_LOAD     AIWN_ARCH_AARCH64  // GLOBAL value needs ldr
 #define AIWN_CAP_RAW_NOP_AARCH64    AIWN_ARCH_AARCH64  // mov w0,#0; ret stub
 #define AIWN_CAP_RAW_NOP_RISCV64    AIWN_ARCH_RISCV64  // li a0,0; ret stub
-#define AIWN_CAP_SEG_LOAD_TP        AIWN_ARCH_RISCV64  // Fs/Gs are TLS-relative
+#define AIWN_CAP_RAW_NOP_S390X      AIWN_ARCH_S390X    // lghi r2,0; br r14 stub
+#define AIWN_CAP_SEG_LOAD_TP        (AIWN_ARCH_RISCV64 || AIWN_ARCH_S390X) // Fs/Gs are TLS-relative
 
 // WebAssembly modules are compiled/instantiated by the engine; there is no
 // host instruction cache to flush and Clang rejects llvm.clear_cache on wasm.
@@ -157,9 +186,10 @@
 #define AIWN_PINNED_R15_ID (-1001)
 #define AIWN_REGVAR_BASE   (-2000)
 
-// Explicit reg vars are encoded as -2000-n (legacy R15: -1001).  Reject x28
-// on aarch64: writing it would move the TLS pointer into a compiler-visible
-// register and corrupt every subsequent Fs/Gs access.
+// Explicit reg vars are encoded as -2000-n (legacy R15: -1001).  On AArch64
+// exclude x18 (platform register), x28 (TLS base), x29 (FP), and x30 (LR).
+// On RV64 exclude x0 (zero), x1 (ra/link), x2 (sp), x3 (gp), x4 (tp/TLS),
+// x8 (fp), and x7/x28-x31 (generator scratch), matching risc64_layout.h.
 static inline int aiwn_regvar_valid(int n) {
 #if !AIWN_CAP_PHYSICAL_REG_VARS
   (void)n;
@@ -167,10 +197,12 @@ static inline int aiwn_regvar_valid(int n) {
 #else
   return n >= 0 && n <= AIWN_MAX_REG_VAR
 #  if AIWN_ARCH_AARCH64
-         && n != 28
+         && n != 18 && n != 28 && n != 29 && n != 30
 #  elif AIWN_ARCH_RISCV64
-         /* x0 zero, x2 sp, x3 gp, x4 tp (TLS), x8 fp and x7/x28-x31 MIR temps. */
-         && n != 0 && n != 2 && n != 3 && n != 4 && n != 7 && n != 8 && n < 28
+         && n != 0 && n != 1 && n != 2 && n != 3 && n != 4 && n != 7 && n != 8 && n < 28
+#  elif AIWN_ARCH_S390X
+         /* r0/r1/r12/r13 scratch, r11 fp, r14 lr, r15 sp. */
+         && n != 0 && n != 1 && n != 11 && n != 12 && n != 13 && n != 14 && n != 15
 #  endif
       ;
 #endif
@@ -212,4 +244,11 @@ static const char *const aiwn_hard_freg_names[32] = {
     "f8",  "f9",  "f10", "f11", "f12", "f13", "f14", "f15",
     "f16", "f17", "f18", "f19", "f20", "f21", "f22", "f23",
     "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31"};
+#elif AIWN_ARCH_S390X
+static const char *const aiwn_hard_ireg_names[16] = {
+    "r0", "r1", "r2",  "r3",  "r4",  "r5",  "r6",  "r7",
+    "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"};
+static const char *const aiwn_hard_freg_names[16] = {
+    "f0", "f1", "f2",  "f3",  "f4",  "f5",  "f6",  "f7",
+    "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15"};
 #endif

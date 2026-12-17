@@ -393,7 +393,7 @@ else ()
       "${SDL2_FRAMEWORK_PARENT_PATH}")
   endif ()
 
-  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64 OR ARCH STREQUAL riscv64 OR ARCH STREQUAL e2k)
+  if (ARCH STREQUAL x86_64 OR ARCH STREQUAL arm64 OR ARCH STREQUAL riscv64 OR ARCH STREQUAL e2k OR ARCH STREQUAL s390x)
     if (NOT WIN32)
       if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
         target_link_directories(aiwnios PUBLIC /usr/local/lib)

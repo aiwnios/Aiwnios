@@ -1,19 +1,21 @@
 #!/usr/bin/env bash
-# Run all locally testable CI targets on an x86_64 Linux host.
+# Run locally testable CI targets (AIR backend only).
 # Covers:
-#   x64     - Linux x86_64 (gnu, clang+mold) x (AIR, CRANELIFT)
-#   arm64   - Linux AArch64 (gnu, clang+mold) x (AIR, CRANELIFT) via qemu-aarch64
-#   riscv64 - Linux RISC-V 64 (gnu, clang+mold) x (AIR, CRANELIFT) via qemu-riscv64
-#   win64   - Windows x86_64 MinGW (gnu, clang+lld) x (AIR, CRANELIFT) via Wine
-#   openbsd - OpenBSD 7.8 x86_64 (clang / AIR) via QEMU+KVM VM
-#   netbsd  - NetBSD 10.1 x86_64 (clang / AIR) via QEMU+KVM VM
-#   wasm    - WebAssembly wasm64 (AIR, CRANELIFT) via Emscripten + Node.js
-#   gui     - Xvfb GUI tests for AIR, CRANELIFT and the JVM desktop (gui-jvm for JAR only)
+#   x64     - Linux x86_64 (gnu, clang+mold)
+#   arm64   - Linux AArch64 (gnu, clang+mold) via qemu-aarch64
+#   riscv64 - Linux RISC-V 64 (gnu, clang+mold) via qemu-riscv64
+#   win64   - Windows x86_64 MinGW (gnu, clang+lld) via Wine
+#   openbsd - OpenBSD 7.8 x86_64 (clang) via QEMU+KVM VM
+#   netbsd  - NetBSD 10.1 x86_64 (clang) via QEMU+KVM VM
+#   e2k     - Elbrus e2k AIR backend tests (plus native build/bootstrap on e2k)
+#   s390x   - Linux-on-Z (s390x) AIR tests, swapctxS390X.s live under qemu-s390x, and clang s390x compile
+#   wasm    - WebAssembly wasm64 (AIR) via Emscripten + Node.js
+#   gui     - Xvfb GUI tests for AIR and the JVM desktop (gui-jvm for JAR only)
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
-#   lint    - clang-tidy + cargo clippy
+#   lint    - clang-tidy static analysis
 #
 # Usage:
-#   scripts/ci-local.sh                    # Run all suites
+#   scripts/ci-local.sh                    # Run default suites for host arch
 #   scripts/ci-local.sh x64 win64          # Run selected suites
 #   AIWN_CI_ROOT=/tmp/aiwn-ci scripts/ci-local.sh
 set -euo pipefail
@@ -24,13 +26,16 @@ JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 mkdir -p "$CI_ROOT/logs"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
 SUITES=("$@")
 if [[ "${#SUITES[@]}" -eq 0 ]]; then
-  SUITES=(x64 arm64 riscv64 win64 openbsd netbsd wasm gui browser lint)
+  case "$(uname -m)" in
+    e2k*|elbrus*) SUITES=(e2k) ;;
+    *) SUITES=(x64 arm64 riscv64 win64 openbsd netbsd e2k s390x wasm gui browser lint) ;;
+  esac
 fi
 
 PASS=()
@@ -95,34 +100,33 @@ EOF
 }
 
 run_x64() {
-  local tc=$1 be=$2
-  local bdir="$CI_ROOT/x64-$tc-$be"
+  local tc=$1
+  local bdir="$CI_ROOT/x64-$tc-AIR"
   if [[ "$tc" == "clang" ]]; then
-    CC=clang CXX=clang++ AIWN_BUILD_JOBS="$JOBS" AIWN_BOOTSTRAP_BACKTRACE=1 \
-      "$ROOT/scripts/test-native.sh" --backend "$be" --build-dir "$bdir"
+    CC=clang AIWN_BUILD_JOBS="$JOBS" AIWN_BOOTSTRAP_BACKTRACE=1 \
+      "$ROOT/scripts/test-native.sh" --build-dir "$bdir"
   else
-    CC=gcc CXX=g++ AIWN_BUILD_JOBS="$JOBS" AIWN_BOOTSTRAP_BACKTRACE=1 \
-      "$ROOT/scripts/test-native.sh" --backend "$be" --build-dir "$bdir"
+    CC=gcc AIWN_BUILD_JOBS="$JOBS" AIWN_BOOTSTRAP_BACKTRACE=1 \
+      "$ROOT/scripts/test-native.sh" --build-dir "$bdir"
   fi
 }
 
 run_arm64() {
-  local tc=$1 be=$2
-  local bdir="$CI_ROOT/arm64-$tc-$be"
+  local tc=$1
+  local bdir="$CI_ROOT/arm64-$tc-AIR"
   ensure_sdl2_stub aarch64 aarch64-linux-gnu-gcc
   local extra=()
   if [[ "$tc" == "clang" ]]; then
     extra+=(
-      -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_ASM_COMPILER=clang
+      -DCMAKE_C_COMPILER=clang -DCMAKE_ASM_COMPILER=clang
       -DCMAKE_C_COMPILER_TARGET=aarch64-linux-gnu
-      -DCMAKE_CXX_COMPILER_TARGET=aarch64-linux-gnu
       -DCMAKE_ASM_COMPILER_TARGET=aarch64-linux-gnu
     )
   fi
   cmake -S "$ROOT" -B "$bdir" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/aarch64-linux-gnu.cmake" \
     -DCMAKE_PREFIX_PATH="$CI_ROOT/sdl2-stub-aarch64" \
-    -DAIWN_BACKEND="$be" -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_LTO=OFF \
+    -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_LTO=OFF \
     -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$bdir" "${extra[@]}"
   cmake --build "$bdir" --target aiwnios --parallel "$JOBS"
 
@@ -163,8 +167,8 @@ EOF
 }
 
 run_riscv64() {
-  local tc=$1 be=$2
-  local bdir="$CI_ROOT/riscv64-$tc-$be"
+  local tc=$1
+  local bdir="$CI_ROOT/riscv64-$tc-AIR"
   ensure_sdl2_stub riscv64 riscv64-linux-gnu-gcc
   local clang_flag=""
   [[ "$tc" == "clang" ]] && clang_flag="ON"
@@ -172,12 +176,12 @@ run_riscv64() {
   QEMU_LD_PREFIX=/usr/riscv64-linux-gnu \
   RV64_GUEST_LIBS="$CI_ROOT/sdl2-stub-riscv64/lib:/usr/riscv64-linux-gnu/lib" \
   AIWN_LTO=OFF AIWN_CLANG="$clang_flag" AIWN_BUILD_JOBS="$JOBS" \
-    "$ROOT/scripts/test-riscv64.sh" --backend "$be" --build-dir "$bdir"
+    "$ROOT/scripts/test-riscv64.sh" --build-dir "$bdir"
 }
 
 run_win64() {
-  local tc=$1 be=$2
-  local bdir="$CI_ROOT/win64-$tc-$be"
+  local tc=$1
+  local bdir="$CI_ROOT/win64-$tc-AIR"
   local sdl_dir=${AIWN_MINGW_SDL2_DIR:-/tmp/sdl2-mingw/x86_64-w64-mingw32/lib/cmake/SDL2}
   if [[ ! -d "$sdl_dir" ]]; then
     mkdir -p /tmp/sdl2-mingw
@@ -189,7 +193,7 @@ run_win64() {
   cmake -S "$ROOT" -B "$bdir" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_TOOLCHAIN_FILE="$ROOT/cmake/toolchains/mingw-w64-x86_64.cmake" \
     -DAIWN_MINGW_SDL2_DIR="$sdl_dir" \
-    -DAIWN_BACKEND="$be" -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_LTO=OFF \
+    -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_LTO=OFF \
     -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$bdir" "${extra[@]}"
   cmake --build "$bdir" --target aiwnios --parallel "$JOBS"
   local dll="/tmp/sdl2-mingw/x86_64-w64-mingw32/bin/SDL2.dll"
@@ -233,22 +237,67 @@ EOF
 }
 
 run_wasm() {
-  local be=$1
-  local bdir="$CI_ROOT/wasm-$be"
-  AIWN_BACKEND="$be" "$ROOT/scripts/build-wasm.sh" "$bdir"
+  local bdir="$CI_ROOT/wasm-AIR"
+  "$ROOT/scripts/build-wasm.sh" "$bdir"
   AIWN_WASM_SITE="$bdir/site" "$ROOT/scripts/test-wasm.sh"
   AIWN_WASM_SITE="$bdir/site" "$ROOT/scripts/test-wasm.sh" jit-dispatch
 }
 
+run_e2k() {
+  # Configure the standalone AIR test tree with the E2K emitter enabled so
+  # non-E2K hosts still validate E2K packet encoding, register allocation,
+  # scheduling, bridge logic, and codegen; native E2K hosts also compile and
+  # run the gateway/thunk/arithmetic/task executables and full kernel bootstrap.
+  local host_arch
+  host_arch=$(uname -m)
+  local air_bdir="$CI_ROOT/e2k-air"
+  local cmake_args=(
+    -S "$ROOT/vendor/air"
+    -B "$air_bdir"
+    -DCMAKE_BUILD_TYPE=Release
+    -DAIR_BUILD_TESTS=ON
+    -DAIR_ENABLE_E2K_BACKEND=ON
+  )
+  local is_native_e2k=0
+  case "$host_arch" in
+    e2k*|elbrus*)
+      is_native_e2k=1
+      cmake_args+=(-DCMAKE_C_COMPILER="${CC:-lcc}")
+      ;;
+  esac
+  if [[ -n "${AIWN_E2K_AIR_CMAKE_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    cmake_args+=(${AIWN_E2K_AIR_CMAKE_ARGS})
+  fi
+  cmake "${cmake_args[@]}"
+  cmake --build "$air_bdir" --parallel "$JOBS"
+  ctest --test-dir "$air_bdir" --output-on-failure -R 'e2k'
+
+  if ((is_native_e2k)); then
+    # Native E2K runs the full CMake runtime build, -db kernel bootstrap, and
+    # target kernel/ABI verification gates via test-native.sh.
+    CC=${CC:-lcc} AIWN_BUILD_SYSTEM=cmake AIWN_BUILD_JOBS="$JOBS" \
+      "$ROOT/scripts/test-native.sh" --cmake --build-dir "$CI_ROOT/e2k-native"
+  fi
+}
+
+run_s390x() {
+  AIWN_BUILD_JOBS="$JOBS" AIWN_S390X_BUILD_DIR="$CI_ROOT/s390x" \
+    "$ROOT/tests/check_s390x.sh"
+}
+
 run_gui() {
-  local be=$1
-  if [[ "$be" == JVM ]]; then
+  local mode=$1
+  if [[ "$mode" == JVM ]]; then
     AIWN_TEST_OUT="$CI_ROOT" "$ROOT/scripts/test-jvm.sh"
     return $?
   fi
-  local bdir="$CI_ROOT/x64-gnu-$be"
+  local bdir="$CI_ROOT/x64-gnu-AIR"
   if [[ ! -x "$bdir/aiwnios" || ! -f "$bdir/HCRT2.BIN" ]]; then
-    run_x64 gnu "$be"
+    run_x64 gnu
+  fi
+  if [[ ! -x "$bdir/aiwnios" || ! -f "$bdir/HCRT2.BIN" ]]; then
+    "$ROOT/scripts/build-native.sh" --bazel --bootstrap --build-dir "$bdir"
   fi
   local disp="${DISPLAY:-:99}"
   if [[ -n "${DISPLAY:-}" ]]; then
@@ -259,7 +308,7 @@ run_gui() {
       python3 "$ROOT/tests/gui/talons_headless.py" \
       --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
   fi
-  local wl_out="$CI_ROOT/gui-workloads-$be"
+  local wl_out="$CI_ROOT/gui-workloads-AIR"
   rm -rf "$wl_out"
   python3 -B "$ROOT/tests/workload/run.py" --boot "$bdir" --out "$wl_out" -- "$bdir/aiwnios"
 }
@@ -271,7 +320,7 @@ run_browser() {
     site="$ROOT/build-wasm/site"
   fi
   if [[ ! -f "$site/aiwnios.wasm" ]]; then
-    run_wasm AIR
+    run_wasm
     site="$CI_ROOT/wasm-AIR/site"
   fi
   local port=8118
@@ -310,7 +359,7 @@ run_bsd_vm() {
     net_dev="virtio-net-pci"
     cpu_extra=""
     prep_cmd="export PATH=/usr/local/bin:\$PATH && pkg_add -I cmake sdl2 bash python%3 && (command -v python3 >/dev/null 2>&1 || { py=\$(ls /usr/local/bin/python3.[0-9]* 2>/dev/null | grep -E '/python3\\.[0-9]+\$' | head -n 1); [ -n \"\$py\" ] && ln -sf \"\$py\" /usr/local/bin/python3; })"
-    run_env="export PATH=/usr/local/bin:\$PATH CC=clang CXX=clang++"
+    run_env="export PATH=/usr/local/bin:\$PATH CC=clang"
   else
     base_url="https://github.com/anyvm-org/netbsd-builder/releases/download/v2.2.9"
     img_name="netbsd-10.1"
@@ -319,7 +368,7 @@ run_bsd_vm() {
     net_dev="e1000"
     cpu_extra=",-avx512f,-avx512dq,-avx512ifma,-avx512cd,-avx512bw,-avx512vl,-avx512vbmi,-avx512vbmi2,-avx512vnni,-avx512bitalg,-avx512-vpopcntdq,-avx512-bf16,-avx512-fp16,-avx512-vp2intersect"
     prep_cmd="export PATH=/usr/pkg/bin:/usr/pkg/sbin:\$PATH && (test -f /usr/X11R7/lib/libX11.so.7 || (ftp -o /tmp/xbase.tar.xz https://archive.netbsd.org/pub/NetBSD-archive/NetBSD-10.1/amd64/binary/sets/xbase.tar.xz && tar -C / -xJpf /tmp/xbase.tar.xz && rm -f /tmp/xbase.tar.xz)) && (command -v pkgin >/dev/null || PKG_PATH=https://cdn.netbsd.org/pub/pkgsrc/packages/NetBSD/x86_64/10.1/All pkg_add pkgin) && pkgin -y install clang lld cmake SDL2 bash python312 && ln -sf /usr/pkg/bin/python3.12 /usr/pkg/bin/python3"
-    run_env="export PATH=/usr/pkg/bin:/usr/pkg/sbin:\$PATH CC=clang CXX=clang++"
+    run_env="export PATH=/usr/pkg/bin:/usr/pkg/sbin:\$PATH CC=clang"
   fi
   local qcow="$img_dir/$img_name.qcow2"
   local key="$img_dir/$key_name"
@@ -379,43 +428,36 @@ run_bsd_vm() {
   fi
   if (( rc == 0 )); then
     ssh "${ssh_opts[@]}" root@127.0.0.1 "rm -rf /tmp/aiwnios && mkdir -p /tmp/aiwnios"
-    tar -C "$ROOT" --exclude='./.git' --exclude='./build-*' --exclude='./cranelift_backend/target' -cf - . \
+    tar -C "$ROOT" --exclude='./.git' --exclude='./build-*' -cf - . \
       | ssh "${ssh_opts[@]}" root@127.0.0.1 "tar -C /tmp/aiwnios -xf -"
     ssh "${ssh_opts[@]}" root@127.0.0.1 \
-      "cd /tmp/aiwnios && $run_env && bash ./scripts/test-native.sh --backend AIR --talons" || rc=$?
+      "cd /tmp/aiwnios && $run_env && bash ./scripts/test-native.sh --talons" || rc=$?
   fi
   cleanup_vm
   return "$rc"
 }
 
+
 for suite in "${SUITES[@]}"; do
   case "$suite" in
     x64)
       for tc in gnu clang; do
-        for be in AIR CRANELIFT; do
-          run_case "x64/$tc/$be" run_x64 "$tc" "$be"
-        done
+        run_case "x64/$tc/AIR" run_x64 "$tc"
       done
       ;;
     arm64)
       for tc in gnu clang; do
-        for be in AIR CRANELIFT; do
-          run_case "arm64/$tc/$be" run_arm64 "$tc" "$be"
-        done
+        run_case "arm64/$tc/AIR" run_arm64 "$tc"
       done
       ;;
     riscv64)
       for tc in gnu clang; do
-        for be in AIR CRANELIFT; do
-          run_case "riscv64/$tc/$be" run_riscv64 "$tc" "$be"
-        done
+        run_case "riscv64/$tc/AIR" run_riscv64 "$tc"
       done
       ;;
     win64)
       for tc in gnu clang; do
-        for be in AIR CRANELIFT; do
-          run_case "win64/$tc/$be" run_win64 "$tc" "$be"
-        done
+        run_case "win64/$tc/AIR" run_win64 "$tc"
       done
       ;;
     openbsd)
@@ -424,17 +466,21 @@ for suite in "${SUITES[@]}"; do
     netbsd)
       run_case "netbsd/clang/AIR" run_bsd_vm netbsd
       ;;
+    e2k)
+      run_case "e2k/AIR" run_e2k
+      ;;
+    s390x)
+      run_case "s390x/AIR" run_s390x
+      ;;
     wasm)
-      for be in AIR CRANELIFT; do
-        run_case "wasm/$be" run_wasm "$be"
-      done
+      run_case "wasm/AIR" run_wasm
       ;;
     gui-jvm)
       run_case "gui/JVM" run_gui JVM
       ;;
     gui)
-      for be in AIR CRANELIFT JVM; do
-        run_case "gui/$be" run_gui "$be"
+      for mode in AIR JVM; do
+        run_case "gui/$mode" run_gui "$mode"
       done
       ;;
     browser)
@@ -446,7 +492,7 @@ for suite in "${SUITES[@]}"; do
       run_case "lint" "$ROOT/scripts/lint.sh" --all
       ;;
     *)
-      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd wasm gui gui-jvm browser lint)" >&2
+      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd e2k s390x wasm gui gui-jvm browser lint)" >&2
       exit 2
       ;;
   esac

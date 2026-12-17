@@ -25,6 +25,9 @@ elseif (ARCH STREQUAL "x86_64")
     set (ASM_SOURCES "${ASM_SOURCES}"  "${CMAKE_CURRENT_SOURCE_DIR}/ffi_call_tos.s")
   endif()
   endif ()
+elseif (ARCH STREQUAL "s390x")
+  set(ASM_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/swapctxS390X.s")
 elseif (ARCH STREQUAL "arm64")
   set(ASM_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/miscAARCH64.s"

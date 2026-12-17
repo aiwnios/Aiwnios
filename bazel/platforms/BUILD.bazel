@@ -25,6 +25,14 @@ platform(
 )
 
 platform(
+    name = "linux_s390x",
+    constraint_values = [
+        "@platforms//os:linux",
+        "@platforms//cpu:s390x",
+    ],
+)
+
+platform(
     name = "windows_x86_64",
     constraint_values = [
         "@platforms//os:windows",

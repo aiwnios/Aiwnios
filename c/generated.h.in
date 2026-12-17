@@ -8,6 +8,7 @@
 #define AIWN_ARCH_WASM    @AIWN_ARCH_WASM@
 #define AIWN_ARCH_RISCV64 @AIWN_ARCH_RISCV64@
 #define AIWN_ARCH_E2K     @AIWN_ARCH_E2K@
+#define AIWN_ARCH_S390X   @AIWN_ARCH_S390X@
 
 /* target OS, configured once by CMake.  The #ifndef guards let the
    BSD compile-emulation harness (tests/bsd_emu.sh) predefine these from the

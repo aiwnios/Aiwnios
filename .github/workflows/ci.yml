@@ -24,6 +24,7 @@ on:
           - linux
           - arm64
           - riscv64
+          - s390x
           - win64
           - macos
           - bsd
@@ -40,7 +41,6 @@ permissions:
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 512M
-  CARGO_TERM_COLOR: always
 
 jobs:
   changes:
@@ -50,6 +50,7 @@ jobs:
       linux: ${{ steps.filter.outputs.linux }}
       arm64: ${{ steps.filter.outputs.arm64 }}
       riscv64: ${{ steps.filter.outputs.riscv64 }}
+      s390x: ${{ steps.filter.outputs.s390x }}
       win64: ${{ steps.filter.outputs.win64 }}
       macos: ${{ steps.filter.outputs.macos }}
       bsd: ${{ steps.filter.outputs.bsd }}
@@ -70,16 +71,16 @@ jobs:
         run: |
           set -euo pipefail
           emit() {
-            for k in linux arm64 riscv64 win64 macos bsd wasm lint jvm; do
+            for k in linux arm64 riscv64 s390x win64 macos bsd wasm lint jvm; do
               printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false win64=false macos=false bsd=false wasm=false lint=false jvm=false
+          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false wasm=false lint=false jvm=false
           case "$CI_SUITE" in
             all)
-              linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
               emit; exit 0 ;;
-            linux|arm64|riscv64|win64|macos|bsd|wasm|lint|jvm)
+            linux|arm64|riscv64|s390x|win64|macos|bsd|wasm|lint|jvm)
               printf -v "$CI_SUITE" '%s' true
               emit; exit 0 ;;
             auto) ;;
@@ -106,7 +107,7 @@ jobs:
           fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true wasm=true lint=true jvm=true
             fi
             emit; exit 0
           fi
@@ -122,14 +123,16 @@ jobs:
                 win64=true ;;
               scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
                 riscv64=true ;;
+              vendor/air/src/s390x.c|vendor/air/include/air/s390x_layout.h|vendor/air/tests/test_s390x.c|asm/swapctxS390X.s|Src/AsmS390X.HC|Src/UAsmS390X.HC|tests/check_s390x.sh)
+                s390x=true ;;
               asm/swapctxAARCH64.s|asm/miscAARCH64.s)
                 arm64=true; macos=true ;;
-              runtime/jvm/*|tools/jvm/*|tests/backend/jvm/*|scripts/test-jvm.sh)
+              ports/jvm/*|scripts/test-jvm.sh)
                 jvm=true ;;
               scripts/lint.sh)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true win64=true macos=true bsd=true wasm=true lint=true jvm=true ;;
+                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true wasm=true lint=true jvm=true ;;
             esac
           done <<< "$non_meta"
           emit
@@ -142,13 +145,12 @@ jobs:
   linux-x86_64:
     needs: changes
     if: needs.changes.outputs.linux == 'true'
-    name: Linux x86_64 (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    name: Linux x86_64 (${{ matrix.toolchain }} / AIR)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         toolchain: [gnu, clang]
-        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -160,9 +162,6 @@ jobs:
           pkgs="build-essential libsdl2-dev libnuma-dev mold python3 xvfb xauth imagemagick"
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             pkgs="$pkgs clang"
-          fi
-          if [ "${{ matrix.toolchain }}" = "gnu" ] && [ "${{ matrix.backend }}" = "AIR" ]; then
-            pkgs="$pkgs cmake"
           fi
           sudo apt-get install -y --no-install-recommends $pkgs
 
@@ -179,10 +178,9 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-x64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-linux-x64-v3-${{ matrix.toolchain }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**') }}
           restore-keys: |
-            bazel-linux-x64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            bazel-linux-x64-v2-${{ matrix.toolchain }}-
+            bazel-linux-x64-v3-${{ matrix.toolchain }}-
 
       - name: Build & test native Linux x86_64 (Bazel)
         run: |
@@ -199,15 +197,11 @@ jobs:
             //tests:tinkwanios_tests
             //tests:asm_sf_arg_warn_test
           )
-          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            flags+=(--config=cranelift)
-            targets+=(//cranelift_backend:cranelift_backend_test)
-          fi
           bazel test "${flags[@]}" "${targets[@]}"
           bazel build "${flags[@]}" //:aiwnios //:hcrt
           readelf -p .comment bazel-bin/aiwnios | grep -i mold
 
-          boot_dir="$RUNNER_TEMP/bazel-boot-x64-${{ matrix.toolchain }}-${{ matrix.backend }}"
+          boot_dir="$RUNNER_TEMP/bazel-boot-x64-${{ matrix.toolchain }}-AIR"
           rm -rf "$boot_dir"
           mkdir -p "$boot_dir"
           cp -L bazel-bin/aiwnios bazel-bin/HCRT2.BIN bazel-bin/HCRT2.DBG.Z "$boot_dir/"
@@ -217,18 +211,6 @@ jobs:
             python3 tests/gui/talons_headless.py --video x11 --boot "$boot_dir" -- "$boot_dir/aiwnios"
           workload_out=$(mktemp -d "$boot_dir/workloads.XXXXXX")
           python3 -B tests/workload/run.py --boot "$boot_dir" --out "$workload_out" -- "$boot_dir/aiwnios"
-
-      - name: Verify Cranelift is rejected on OpenBSD/NetBSD W^X (CMake)
-        if: matrix.toolchain == 'gnu' && matrix.backend == 'AIR'
-        run: |
-          for os in OPENBSD NETBSD; do
-            if cmake -S . -B "build-check-$os" -DAIWN_OS="$os" -DAIWN_BACKEND=CRANELIFT >/dev/null 2>&1; then
-              echo "ERROR: CMake unexpectedly allowed CRANELIFT on $os" >&2
-              exit 1
-            fi
-            rm -rf "build-check-$os"
-          done
-          echo "Verified CRANELIFT rejection on OpenBSD and NetBSD"
 
       - name: Save Bazel cache
         if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
@@ -243,13 +225,12 @@ jobs:
   linux-arm64:
     needs: changes
     if: needs.changes.outputs.arm64 == 'true'
-    name: Linux AArch64 native (${{ matrix.toolchain }} / ${{ matrix.backend }})
+    name: Linux AArch64 native (${{ matrix.toolchain }} / AIR)
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
         toolchain: [gnu, clang]
-        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -277,10 +258,9 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-arm64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-linux-arm64-v3-${{ matrix.toolchain }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**') }}
           restore-keys: |
-            bazel-linux-arm64-v2-${{ matrix.toolchain }}-${{ matrix.backend }}-
-            bazel-linux-arm64-v2-${{ matrix.toolchain }}-
+            bazel-linux-arm64-v3-${{ matrix.toolchain }}-
 
       - name: Build & test native AArch64 (Bazel)
         run: |
@@ -296,15 +276,11 @@ jobs:
             //tests:native_bounds_check_test
             //tests:tinkwanios_tests
           )
-          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            flags+=(--config=cranelift)
-            targets+=(//cranelift_backend:cranelift_backend_test)
-          fi
           bazel test "${flags[@]}" "${targets[@]}"
           bazel build "${flags[@]}" //:aiwnios //:hcrt
           readelf -p .comment bazel-bin/aiwnios | grep -i mold
 
-          boot_dir="$RUNNER_TEMP/bazel-boot-arm64-${{ matrix.toolchain }}-${{ matrix.backend }}"
+          boot_dir="$RUNNER_TEMP/bazel-boot-arm64-${{ matrix.toolchain }}-AIR"
           rm -rf "$boot_dir"
           mkdir -p "$boot_dir"
           cp -L bazel-bin/aiwnios bazel-bin/HCRT2.BIN bazel-bin/HCRT2.DBG.Z "$boot_dir/"
@@ -328,12 +304,8 @@ jobs:
   linux-riscv64:
     needs: changes
     if: needs.changes.outputs.riscv64 == 'true'
-    name: Linux RISC-V 64 (gnu / ${{ matrix.backend }})
+    name: Linux RISC-V 64 (gnu / AIR)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -343,7 +315,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake gcc-riscv64-linux-gnu g++-riscv64-linux-gnu qemu-user curl python3
+            cmake gcc-riscv64-linux-gnu qemu-user curl python3
 
       - name: Setup Bazel
         uses: bazel-contrib/setup-bazel@0.18.0
@@ -358,10 +330,9 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-rv64-v2-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-linux-rv64-v3-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**') }}
           restore-keys: |
-            bazel-linux-rv64-v2-${{ matrix.backend }}-
-            bazel-linux-rv64-v2-
+            bazel-linux-rv64-v3-
 
       - name: Cache cross-built SDL2 for riscv64
         id: sdl2-rv64
@@ -395,14 +366,10 @@ jobs:
             --copt=-I/tmp/sdl2-riscv64/include/SDL2
             --linkopt=-L/tmp/sdl2-riscv64/lib
           )
-          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            flags+=(--config=cranelift)
-          fi
           bazel build "${flags[@]}" //:aiwnios
           AIWN_PREBUILT_BIN="$PWD/bazel-bin/aiwnios" \
             ./scripts/test-riscv64.sh \
-              --backend "${{ matrix.backend }}" \
-              --build-dir "build-riscv64-gnu-${{ matrix.backend }}" \
+              --build-dir "build-riscv64-gnu-AIR" \
               --talons
 
       - name: Save Bazel cache (RISC-V 64)
@@ -418,12 +385,8 @@ jobs:
   windows-x86_64-mingw:
     needs: changes
     if: needs.changes.outputs.win64 == 'true'
-    name: Windows x86_64 MinGW (gnu / ${{ matrix.backend }})
+    name: Windows x86_64 MinGW (gnu / AIR)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -433,7 +396,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 wine wine64 curl
+            gcc-mingw-w64-x86-64 wine wine64 curl
 
       - name: Setup Bazel
         uses: bazel-contrib/setup-bazel@0.18.0
@@ -448,10 +411,9 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-win64-v2-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-win64-v3-${{ hashFiles('MODULE.bazel', '.bazelrc', 'bazel/**', 'c/**', 'asm/**', 'vendor/**') }}
           restore-keys: |
-            bazel-win64-v2-${{ matrix.backend }}-
-            bazel-win64-v2-
+            bazel-win64-v3-
 
       - name: Cache MinGW SDL2
         id: sdl2-mingw
@@ -477,12 +439,9 @@ jobs:
             --copt=-I/tmp/sdl2-mingw/x86_64-w64-mingw32/include/SDL2
             --linkopt=-L/tmp/sdl2-mingw/x86_64-w64-mingw32/lib
           )
-          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            flags+=(--config=cranelift)
-          fi
           bazel build "${flags[@]}" //:aiwnios
           AIWN_PREBUILT_BIN="$PWD/bazel-bin/aiwnios.exe" \
-            ./scripts/ci-windows.sh gnu "${{ matrix.backend }}"
+            ./scripts/ci-windows.sh gnu AIR
 
       - name: Save Bazel cache (Windows MinGW)
         if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
@@ -497,12 +456,8 @@ jobs:
   macos-arm64:
     needs: changes
     if: needs.changes.outputs.macos == 'true'
-    name: macOS Apple Silicon (${{ matrix.backend }})
+    name: macOS Apple Silicon (AIR)
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -524,10 +479,9 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-macos-arm64-v2-${{ matrix.backend }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**', 'cranelift_backend/src/**', 'cranelift_backend/Cargo.lock') }}
+          key: bazel-macos-arm64-v3-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**') }}
           restore-keys: |
-            bazel-macos-arm64-v2-${{ matrix.backend }}-
-            bazel-macos-arm64-v2-
+            bazel-macos-arm64-v3-
 
       - name: Build & test Apple Silicon (Bazel)
         run: |
@@ -538,14 +492,10 @@ jobs:
             //tests:native_bounds_check_test
             //tests:tinkwanios_tests
           )
-          if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-            flags+=(--config=cranelift)
-            targets+=(//cranelift_backend:cranelift_backend_test)
-          fi
           bazel test "${flags[@]}" "${targets[@]}"
           bazel build "${flags[@]}" //:aiwnios //:hcrt
 
-          boot_dir="$RUNNER_TEMP/bazel-boot-macos-${{ matrix.backend }}"
+          boot_dir="$RUNNER_TEMP/bazel-boot-macos-AIR"
           rm -rf "$boot_dir"
           mkdir -p "$boot_dir"
           cp -L bazel-bin/aiwnios bazel-bin/HCRT2.BIN bazel-bin/HCRT2.DBG.Z "$boot_dir/"
@@ -566,12 +516,8 @@ jobs:
   freebsd-x86_64:
     needs: changes
     if: needs.changes.outputs.bsd == 'true'
-    name: FreeBSD x86_64 (${{ matrix.backend }})
+    name: FreeBSD x86_64 (AIR)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        backend: [AIR, CRANELIFT]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -588,16 +534,8 @@ jobs:
           prepare: |
             pkg install -y cmake sdl2 python3 bash curl && pkg clean -ay
           run: |
-            export PATH="$HOME/.cargo/bin:$PATH" CC=clang CXX=clang++
-            if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-              pkg install -y rustup-init
-              rustup-init -y --default-toolchain none
-              rustup show
-            fi
-            bash ./scripts/test-native.sh --backend "${{ matrix.backend }}" --talons
-            if [ "${{ matrix.backend }}" = "CRANELIFT" ]; then
-              (cd cranelift_backend && cargo test --lib)
-            fi
+            export CC=clang
+            bash ./scripts/test-native.sh --talons
 
       - name: Report prepared FreeBSD image cache hit
         if: ${{ !cancelled() }}
@@ -821,7 +759,7 @@ jobs:
   static-analysis:
     needs: changes
     if: needs.changes.outputs.lint == 'true'
-    name: Static Analysis (clang-tidy, Clippy, Miri)
+    name: Static Analysis (clang-tidy)
     runs-on: ubuntu-24.04
     continue-on-error: true
     steps:
@@ -835,37 +773,24 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake libsdl2-dev libnuma-dev clang-tidy
 
-      - name: Install clippy & miri components
-        run: rustup component add clippy miri rust-src
-
-      - name: Restore Cargo registry & Miri sysroot
-        id: cargo_cache
-        continue-on-error: true
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: cargo-lint-v2-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-${{ hashFiles('cranelift_backend/src/**') }}
-          restore-keys: |
-            cargo-lint-v2-${{ hashFiles('rust-toolchain.toml', 'cranelift_backend/Cargo.lock', 'cranelift_backend/Cargo.toml') }}-
-            cargo-lint-v2-
-
       - name: Run bug-finding static analyzers (non-blocking)
-        env:
-          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C target-cpu=x86-64-v2"
-        run: ./scripts/lint.sh --all --miri --github
+        run: ./scripts/lint.sh --all --github
 
-      - name: Save Cargo registry & Miri sysroot
-        if: ${{ !cancelled() && steps.cargo_cache.outcome == 'success' && steps.cargo_cache.outputs.cache-hit != 'true' }}
-        continue-on-error: true
-        uses: actions/cache/save@v4
+  linux-s390x:
+    needs: changes
+    if: needs.changes.outputs.s390x == 'true'
+    name: Linux s390x (AIR + swapctxS390X / qemu-s390x)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            cranelift_backend/target/
-          key: ${{ steps.cargo_cache.outputs.cache-primary-key }}
+          submodules: recursive
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake clang lld qemu-user python3
+
+      - name: Run s390x AIR, swapctxS390X, and HolyC asm/disasm/gating checks
+        run: ./scripts/ci-local.sh s390x

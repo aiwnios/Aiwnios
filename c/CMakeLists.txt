@@ -7,6 +7,7 @@ set(AIWN_ARCH_X86_64 0)
 set(AIWN_ARCH_WASM 0)
 set(AIWN_ARCH_RISCV64 0)
 set(AIWN_ARCH_E2K 0)
+set(AIWN_ARCH_S390X 0)
 if (ARCH STREQUAL "arm64")
   set(AIWN_ARCH_AARCH64 1)
 elseif (ARCH STREQUAL "x86_64")
@@ -15,6 +16,8 @@ elseif (ARCH STREQUAL "riscv64")
   set(AIWN_ARCH_RISCV64 1)
 elseif (ARCH STREQUAL "e2k")
   set(AIWN_ARCH_E2K 1)
+elseif (ARCH STREQUAL "s390x")
+  set(AIWN_ARCH_S390X 1)
 elseif (ARCH STREQUAL "wasm32")
   set(AIWN_ARCH_WASM 1)
 else ()
@@ -108,6 +111,11 @@ elseif (ARCH STREQUAL "riscv64")
   # register is needed.  The AIR backend emits RV64IMAFDC; -fno-plt keeps
   # PLT stubs out of the code heap's direct-call paths.
   list(APPEND COMP_OPTS -fno-plt)
+elseif (ARCH STREQUAL "s390x")
+  # Linux s390x ELF: access registers a0:a1 hold the TLS thread pointer, so
+  # Fs/Gs are TLS-relative slots (c/multic.c).  -fno-plt keeps PLT stubs out
+  # of direct JIT/AOT call paths.
+  list(APPEND COMP_OPTS -fno-plt)
 endif()
 
 target_sources(${PROJECT_NAME} PRIVATE ${C_SOURCES})
@@ -148,6 +156,7 @@ elseif (NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/s390x.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_sysv.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_win64.c")
 endif ()

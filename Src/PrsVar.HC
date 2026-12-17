@@ -517,6 +517,10 @@ pvl_restart1:
       case KW_NOREG:
 	LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
 #else
+#ifdef TARGET_WASM
+      case KW_NOREG:
+	LexExcept(cc,"Explicit reg/noreg variables are unavailable on wasm at ");
+#else
 	_reg=REG_ALLOC;
 	if (Lex(cc)==TK_IDENT) {
 	  k=DefineMatch(cc->cur_str,"ST_U64_REGS");
@@ -530,6 +534,7 @@ pvl_restart1:
 	_reg=REG_NONE;
 	Lex(cc);
 	goto pvl_restart1;
+#endif
 #endif
     }
 
@@ -570,6 +575,10 @@ pvl_restart3:
 	  case KW_NOREG:
 	    LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
 #else
+#ifdef TARGET_WASM
+	  case KW_NOREG:
+	    LexExcept(cc,"Explicit reg/noreg variables are unavailable on wasm at ");
+#else
 	    tmpm->reg=REG_ALLOC;
 	    LexPopNoRestore(cc);
 	    LexPush(cc);
@@ -589,6 +598,7 @@ pvl_restart3:
 	    LexPush(cc);
 	    Lex(cc);
 	    goto pvl_restart3;
+#endif
 #endif
 	}
       }

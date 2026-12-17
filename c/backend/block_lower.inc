@@ -817,6 +817,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     if (nd->op == IC_IREG || nd->op == IC_FREG) {
       int64_t id = (int64_t)nd->integer;
       if (id < AIWN_REGVAR_BASE) {
+        if (AIWN_BLOCK_E2K || al_wasm_mode(al)) {
+          al->err = "explicit reg/noreg variables are unavailable on this target";
+          return 0;
+        }
         int64_t k = AIWN_REGVAR_BASE - id;
         if (k >= 0 && k <= AIWN_MAX_REG_VAR && aiwn_regvar_valid((int)k) &&
             (!AIWN_ARCH_X86_64 || (k != 4 && k != 5)))
@@ -832,10 +836,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   al->dbg_min = dbg_min;
   al->dbg_max = dbg_max;
 
-  for (int r = 0; r <= AIWN_MAX_REG_VAR; r++) {
-    if (!aiwn_regvar_valid(r)) continue;
-    if (!regvar_regs[r] && !(has_pinned && (AIWN_PINNED_GPR != 0) && r == AIWN_PINNED_GPR)) continue;
-    al->f.pin_regs[al->f.npins++] = r;
+  if (!AIWN_BLOCK_E2K && !al_wasm_mode(al)) {
+    for (int r = 0; r <= AIWN_MAX_REG_VAR; r++) {
+      if (!aiwn_regvar_valid(r)) continue;
+      if (!regvar_regs[r] && !(has_pinned && (AIWN_PINNED_GPR != 0) && r == AIWN_PINNED_GPR)) continue;
+      al->f.pin_regs[al->f.npins++] = r;
+    }
   }
 
   /* ---- Data pre-scan (statics, strings, relocs, globals, AOT jmptabs) ---- */
