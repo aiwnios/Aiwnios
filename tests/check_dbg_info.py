@@ -458,7 +458,11 @@ def run_live_verification(
         for d in ("Src", "God", "Doc"):
             src = repo_root / d
             if src.exists():
-                os.symlink(src, stage / d)
+                dst = stage / d
+                try:
+                    os.symlink(src, dst)
+                except OSError:
+                    shutil.copytree(src, dst)
         probe = stage / "dbg_probe.HC"
         probe.write_text(LIVE_PROBE_HC, encoding="utf-8")
 

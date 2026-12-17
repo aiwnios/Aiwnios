@@ -557,7 +557,7 @@ void DebuggerBegin(void) {
     }
   }
 }
-static void UnblockSignals() {
+static void UnblockSignals(void) {
 #  if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) ||      \
       defined(__OpenBSD__) || defined(__NetBSD__)
   sigset_t set;
