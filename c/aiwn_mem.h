@@ -95,6 +95,7 @@ char *__AIWNIOS_StrDup(char *str, void *t);
 void HeapCtrlDel(CHeapCtrl *ct);
 CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t code_heap);
 int64_t MSize(void *ptr);
+void AiwnMemEnableMultithreaded(void);
 
 int SetWriteNP(int);
 // Returns good region if good,else NULL and after is set how many bytes OOB

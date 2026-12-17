@@ -192,3 +192,27 @@ Measured on E8C2 rev 3, pinned to CPU 31 (`taskset -c 31`), alternating `stock -
 | `TailSum(1000000, 0)` (JIT TCO) | stack overflow | **`0.0221 s`** | O(1) stack (22 ns/call) | `500000500000` |
 
 * **Correctness gates**: 8/8 standalone AIR E2K tests (`air_e2k_alloc`, `encode`, `sched`, `backend`, `bridge`, `thunk`, `arith`, `task`), `test_config_defaults.sh`, `ssa_oracle.HC` (`6EFB5E488CC9F285`), and 1,642-function `test_aot_text.sh` (`237,126` named packets, `287,846` occupied slots, `21,271` local targets, `166` source labels). Full 14,878-function HCRT dropped from `430,910` to `364,396` packets (`-15.4%`), full 6-wide VLIW packets rose `2.55x` (`1,859 -> 4,741`), and total code shrank by `610 KB` (`6,355,688 -> 5,744,880 B`).
+
+---
+
+## Wave 8 (Waves A–H): Parser/CIR Locality, C Hash Table, Direct Symbol Import, NUMA/mimalloc Heap & E2K Prologue/Epilogue Coalescing
+
+`lperf --prof TICKS` of `-db` bootstrap on E8C2 CPU 31 revealed ~70% of bootstrap time in frontend lexing/parsing, `c/hash.cc`, `CIR`, allocator lock/queue churn, and E2K encoder/scheduler overhead. Iterative optimization across Waves A–H reduced `-db` bootstrap from **`7,500 ms` -> `5,842 ms`** (`-fwhole` LTO, **`-22.1%` / 1.28x faster**; `5,879 ms` non-LTO) and HCRT warm startup (`-f exit.HC`) to **`20 ms`** (`153 ms` cold vs `389 ms` prior):
+
+* **Contiguous Apter-Tree CIR & L2-Tuned Chunk Slabs (`c/cir.h`, `c/cir.c`, `Src/CompilerA.HH`, `cranelift_backend/src/lib.rs`)**:
+  * Tuned `CIR_CHUNK_BITS = 8` (256 nodes = 22.5 KiB — keeping 4+ nested `CodeCtrlPush`es inside E8C2's 512 KiB L2 cache while preserving a contiguous `a->nchunk == 1` fast path), synced across C, HolyC, and Rust.
+  * Added per-thread `CIRChunk` + `CIRArray` recycling pools with 88 B per-node zeroing, eliminated O(N^2) `CIR_OrderInsert`/`CodeCtrlAppend` shifts with O(N) `CIR_RebuildOrder()`, added flat 256-entry `cir_arity_lut`, single-walk chained comparison lowering in `c/optpass.c`, and disabled legacy Full CIR on E2K (`#if AIWN_BLOCK_E2K return 1;`).
+  * Eliminated `CirOrderInsert`/`CirOrderRemove` churn and C-gateway `Bt()` calls in `Src/Lex.HC`, `Src/AIWNIOS_PrsExp.HC`, `Src/AIWNIOS_CodeGen.HC`, `Src/PrsStmt.HC`, and `Src/PrsVar.HC` (`Lex.HC` uses a 256-byte `lex_ct[256]` lookup table + inline bit tests while leaving `char_bmp_*` and `{L,}Bt{s,c,r}` intact; `Lex` Stage-2 ticks dropped `3,970 -> 2,324`, `STK_LBtr` `925 -> 0`, `STK_Bt` `-75%`).
+* **Custom L1d-Aligned C Hash Table, Lazy Keyword Cache & Direct `HcCHashTable` Import (`c/hash.cc`, `c/lex.c`, `c/parser.c`, `c/hc_ir_mirror.h`, `c/loader.c`)**:
+  * Replaced `absl::flat_hash_map` with 32-byte L1d-cache-line `Slot` open addressing, single-pass 8-byte SWAR `hash_cstr` + `eq_inline`, per-table `type_mask`, and a 2048-bit `define_bloom[32]` filter for `HTT_DEFINE_STR` (`HashFind` `-45%`, `memcmp` `-85%`, `.plt` `-51%`).
+  * Added `CLexer.cur_kw`/`cur_kw_valid` lazy per-token keyword caching (`Lex` ticks `34 -> 17`), merged `HTT_GLBL_VAR | HTT_FUN` lookups, cached `PrsPrimCache` primitive classes (`I64i`/`U64i`/`F64`/`U8i`), and deduplicated FFI thunks across `CHashFun` and `CHashExport` in `__PrsBindCSymbol` (`HCRT2.BIN` `-4 KiB`).
+  * Eliminated FFI callbacks during startup symbol export via direct C-side `HcCHashTable` insertion (`ImportSymbolsToHolyCDirect` in `c/hc_ir_mirror.h`, fixing signed arithmetic shift parity in `HcHashMix`).
+* **NUMA-Aware + mimalloc-Inspired Allocator & Gated `air_valid` (`c/mem.c`, `c/backend/block_lower.inc`, `vendor/air/`)**:
+  * Strictly preserving `CMemUnused`/`CHeapCtrl`/`HeapWho()` compatibility: added `slab_data_node[16]` with Linux `SYS_getcpu` + `SYS_mbind(MPOL_PREFERRED)` so remote NUMA sockets allocate/recycle local DRAM cleanly, NUMA-partitioned `mem_arena_hint`, 64-bit `ACQUIRE`/`RELEASE` arena bit-locks, single-thread lock bypass before `SpawnCore()`, inline queue ops, a 16-entry `mem_size_class[(cnt - 1) >> 6]` direct LUT, and `AIWN_VERIFY_CODE` gating for `air_valid()` (`air_valid` `1.96% -> 0%`, `QueRem` `0%`, `__AIWNIOS_MAlloc` `-50%`).
+* **E2K Encoder Fast-Accept, Scheduler Scratch Reuse, Packet-0 Prologue Fusion & Epilogue Hoisting (`vendor/air/src/e2k_encode.c`, `e2k_sched.c`, `e2k.c`)**:
+  * Added fast upper-bound `accept()` before full `layout()`/`pack_literals()` (`pack_literals` `-54%`), `_Thread_local SchedScratch` + early-exit critical-path heuristic + lazy `schedule_bytes()` (`air_e2k_schedule_ex` `8.5% -> 5.54%`), Packet-0 `subd SP`/`subd FP`/`std FP`/`std LINK` prologue fusion + label-safe `keep_pro_open`, and hoisting `ldd LINK` + `movtd %ctpr3` to the top of non-call `AIR_RET` blocks so return prep overlaps the 9-cycle `movtd -> ct` shadow and callee-save restores.
+* **E8C2 Final Verification Gates (CPU 31, LCC 1.29.16 `-fwhole` LTO)**:
+  * **27/27 AIR tests PASS** (`ctest` 100%) and **10/10 native Bazel AIR tests PASS** (including `AIWN_VERIFY_CODE=1` checks).
+  * **1,643-fn `test_aot_text.sh` PASS**: `236,528` packets, `289,374` ALU slots, `21,335` local targets, `167` source labels in 93 functions (`HCRT2.BIN = 5,975,731 B`).
+  * **`ssa_oracle.HC` PASS**: `digest=6EFB5E488CC9F285`.
+  * **Kernels**: `BENCH_MAT4X4` **`0.12579s`** (`-1086309778`), `BENCH_RASTER` **`3.68225s`** (`14420`), `BENCH_DIAMOND` **`0.16041s`** (`5590367486719143120`), `BENCH_CALLS` **`0.27071s`** (`5418865582298589705`).

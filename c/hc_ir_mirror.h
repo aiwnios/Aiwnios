@@ -99,9 +99,17 @@ typedef struct __attribute__((packed)) {
   HcCHashClass *var_class;
   HcCHashFun *fun_ptr;
   HcCArrayDim dim;
+  uint8_t *data_addr;
 } HcCHashGlblVar;
 
+typedef struct __attribute__((packed)) {
+  HcCHashSrcSym base;
+  int64_t val;
+} HcCHashExport;
+
 _Static_assert(offsetof(HcCHashGlblVar, dim) == 104, "HolyC CHashGlblVar.dim changed");
+_Static_assert(offsetof(HcCHashGlblVar, data_addr) == 128, "HolyC CHashGlblVar.data_addr changed");
+_Static_assert(offsetof(HcCHashExport, val) == 72, "HolyC CHashExport.val changed");
 #define HC_GVF_FUN     1u
 #define HC_GVF_ARRAY   32u
 
@@ -138,19 +146,22 @@ typedef struct __attribute__((packed)) HcCHashTable {
 
 #define HC_HTF_IMPORT     0x04000000u
 #define HC_HTF_RESOLVE    0x20000000u
-#define HC_CF_EXTERN      1u /* bit Cf_EXTERN in CHashClass.flags */
+#define HC_CF_EXTERN      1u       /* bit Cf_EXTERN (0) in CHashClass.flags */
+#define HC_FF_INTERNAL    (1u << 12) /* bit Ff_INTERNAL (12) in CHashFun.flags */
 
 // Faithful port of HashStr/HashMix/HashFind from Src/KHashA.HC:1-49.  The
 // chain order, inst/decrement and use_cnt update are kept exactly.
-static inline uint64_t HcHashStr(const uint8_t *s) {
-  uint64_t h = 5381;
+// NOTE: HolyC I64 right-shift is ARITHMETIC (signed int64_t >>), so HcHashMix
+// MUST shift signed int64_t to land in the exact same bucket as Src/KHashA.HC!
+static inline int64_t HcHashStr(const uint8_t *s) {
+  int64_t h = 5381;
   while (*s)
-    h += (h << 5) + h + *s++;
+    h += (h << 5) + h + (int64_t)(uint8_t)*s++;
   return h;
 }
-static inline uint64_t HcHashMix(uint64_t h) {
+static inline int64_t HcHashMix(int64_t h) {
   h ^= h >> 16;
-  h *= 0x9E3779B97F4A7C15ULL;
+  h = (int64_t)((uint64_t)h * 0x9E3779B97F4A7C15ULL);
   h ^= h >> 15;
   return h;
 }
@@ -171,6 +182,12 @@ static inline HcCHash *HcHashFind(const uint8_t *needle, HcCHashTable *table,
     table = table->next;
   }
   return NULL;
+}
+
+static inline void HcHashAdd(HcCHash *h, HcCHashTable *table) {
+  uint64_t idx = HcHashMix(HcHashStr(h->str)) & (uint64_t)table->mask;
+  h->next = table->body[idx];
+  table->body[idx] = h;
 }
 
 _Static_assert(sizeof(HcCHash) == 24, "HolyC CHash layout changed");

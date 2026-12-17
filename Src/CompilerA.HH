@@ -31,11 +31,11 @@ extern CIRNode *CirNewHead(CCmpCtrl *cc);
 // of CIRArray are the C c/cir.h prefix; `node` and the arg-class arrays are
 // HolyC-only tail fields.
 class CIRChunk {
-  CIRNode node[32];
+  CIRNode node[256];
 };
-#define CIR_CHUNK_N     32
-#define CIR_CHUNK_BITS  5
-#define CIR_CHUNK_MASK  31
+#define CIR_CHUNK_N     256
+#define CIR_CHUNK_BITS  8
+#define CIR_CHUNK_MASK  255
 
 // The active IR array is per CCmpCtrl.  Nested compiles push their array and
 // pop it on free, so a helper that only has a CIRNode still resolves the right

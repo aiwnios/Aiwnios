@@ -29,6 +29,9 @@
 #else
 #  include <fcntl.h>
 #  include <sys/mman.h>
+#  ifdef __linux__
+#    include <sys/syscall.h>
+#  endif
 #  include <unistd.h>
 #endif
 //
@@ -396,7 +399,49 @@ struct CSlab {
   int64_t lock;
   CQue free[20];
 };
-static CSlab *slab_code, *slab_data;
+/* Partition data slabs by NUMA node so worker threads on remote sockets
+ * carve and recycle local-node pages without polluting Node 0 or contending
+ * on one shared global slab lock. Code stays in a shared slab (bounded size,
+ * shared read-only instruction fetch). */
+#    if defined(__linux__)
+#      define AIWN_MAX_NUMA_NODES 16
+static _Thread_local int mem_numa_node = -1;
+static _Thread_local uint32_t mem_numa_cpu = 0;
+
+static inline int mem_current_numa_node(void) {
+  if (__builtin_expect(mem_numa_node >= 0, 1))
+    return mem_numa_node;
+  int node = 0;
+  unsigned cpu = 0;
+#      if AIWN_ARCH_E2K
+  int e2k_node = AiwnE2kCurrentNumaNode();
+  int e2k_core = AiwnE2kCurrentCore();
+  if (e2k_node >= 0) {
+    node = e2k_node;
+    cpu = e2k_core >= 0 ? (unsigned)e2k_core : 0u;
+  } else
+#      endif
+  {
+#      ifdef SYS_getcpu
+    unsigned g_node = 0;
+    if (syscall(SYS_getcpu, &cpu, &g_node, NULL) == 0)
+      node = (int)g_node;
+#      endif
+  }
+  if (node < 0)
+    node = 0;
+  else if (node >= AIWN_MAX_NUMA_NODES)
+    node %= AIWN_MAX_NUMA_NODES;
+  mem_numa_cpu = cpu;
+  mem_numa_node = node;
+  return node;
+}
+#    else
+#      define AIWN_MAX_NUMA_NODES 1
+static inline int mem_current_numa_node(void) { return 0; }
+#    endif
+
+static CSlab *slab_code, *slab_data_node[AIWN_MAX_NUMA_NODES];
 static int64_t slab_init_lock;
 
 #      if AIWN_ARCH_E2K
@@ -404,9 +449,12 @@ static int64_t slab_init_lock;
 // the page is mapped (as msync would), not that an allocation is live.
 static int slab_contains(const void *p) {
   uintptr_t a = (uintptr_t)p;
-  for (int code = 0; code < 2; code++) {
-    CSlab **head = code ? &slab_code : &slab_data;
-    for (CSlab *s = __atomic_load_n(head, __ATOMIC_ACQUIRE); s; s = s->next)
+  for (CSlab *s = __atomic_load_n(&slab_code, __ATOMIC_ACQUIRE); s; s = s->next)
+    if (a >= (uintptr_t)s->base && a < (uintptr_t)s->end)
+      return 1;
+  for (int n = 0; n < AIWN_MAX_NUMA_NODES; n++) {
+    for (CSlab *s = __atomic_load_n(&slab_data_node[n], __ATOMIC_ACQUIRE); s;
+         s = s->next)
       if (a >= (uintptr_t)s->base && a < (uintptr_t)s->end)
         return 1;
   }
@@ -414,7 +462,7 @@ static int slab_contains(const void *p) {
 }
 #      endif
 
-static CSlab *slab_reserve(int is_code) {
+static CSlab *slab_reserve(int is_code, int node) {
   int64_t want = is_code ? (128ll << 20) : (512ll << 20), i;
   void *p = NULL;
   // Bisect on failure: 128->64->32->16->8->4MiB (code),
@@ -442,6 +490,16 @@ static CSlab *slab_reserve(int is_code) {
   }
   if (!p)
     return NULL;
+#      if defined(__linux__) && defined(SYS_mbind)
+  /* Best-effort MPOL_PREFERRED (1) binding before any page is faulted so the
+   * demand-paged anonymous slab backs onto the caller's NUMA node even under
+   * shared arenas/containers where thread mempolicy might not yet be set. */
+  if (!is_code && node >= 0 && node < 64) {
+    unsigned long mask = 1UL << (unsigned)node;
+    (void)syscall(SYS_mbind, p, (unsigned long)want, 1, &mask,
+                  (unsigned long)(node + 2), 0UL);
+  }
+#      endif
   CSlab *s = calloc(1, sizeof(CSlab));
   if (!s) {
 #      if defined(_WIN64)
@@ -458,7 +516,7 @@ static CSlab *slab_reserve(int is_code) {
     QueInit(&s->free[i]);
   while (LBts(&slab_init_lock, 0))
     PAUSE;
-  CSlab **head = is_code ? &slab_code : &slab_data;
+  CSlab **head = is_code ? &slab_code : &slab_data_node[node];
   s->next = __atomic_load_n(head, __ATOMIC_RELAXED);
   __atomic_store_n(head, s, __ATOMIC_RELEASE);
   LBtr(&slab_init_lock, 0);
@@ -483,12 +541,13 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
   if (bc_enable && !is_code)
     return NULL;
 
+  int node = is_code ? 0 : mem_current_numa_node();
   CMemBlk *r = NULL;
   for (int attempt = 0; attempt < 2 && !r; attempt++) {
-    CSlab **head = is_code ? &slab_code : &slab_data;
+    CSlab **head = is_code ? &slab_code : &slab_data_node[node];
     CSlab *first = __atomic_load_n(head, __ATOMIC_ACQUIRE);
     if (!first)
-      first = slab_reserve(is_code);
+      first = slab_reserve(is_code, node);
     for (CSlab *s = first; s && !r; s = s->next) {
       while (LBts(&s->lock, 0))
         PAUSE;
@@ -546,7 +605,7 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
       LBtr(&s->lock, 0);
     }
     if (!r && attempt == 0)
-      slab_reserve(is_code); // Nothing fit: try one more fresh slab.
+      slab_reserve(is_code, node); // Nothing fit: try one more fresh slab.
   }
   if (r)
     *out_s = r->slab;
@@ -674,27 +733,122 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 
 #  endif
 #endif
-static CHeapCtrlArena *PickArena(CHeapCtrl *hc) {
-  int64_t a;
-again:
-  for (a = 0; a != 16; a++) {
-    if (!LBts(&hc->arena_lock, a))
-      return &hc->arenas[a];
+/* Single-thread fast path: Aiwnios boots single-threaded (including all
+ * HCRT AOT compilation) until SpawnCore() flips aiwn_mem_multithreaded=1.
+ * While single-threaded, skip all per-alloc/free atomic arena_lock and
+ * locked_flags bus ops; when multithreaded, partition threads across the 16
+ * CHeapCtrl arenas by NUMA node + CPU id to minimize lock contention and keep
+ * arena_lock held over used_next so HeapWho() stays race-free. */
+static int aiwn_mem_multithreaded = 0;
+
+void AiwnMemEnableMultithreaded(void) {
+  __atomic_store_n(&aiwn_mem_multithreaded, 1, __ATOMIC_RELEASE);
+}
+
+#if defined(__APPLE__)
+static inline int mem_set_wnp(int st) {
+  return SetWriteNP(st);
+}
+#else
+static inline int mem_set_wnp(int st) {
+  (void)st;
+  return 0;
+}
+#endif
+
+__attribute__((always_inline)) static inline void mem_que_ins(CQue *a, CQue *to) {
+  CQue *next = to->next;
+  a->next = next;
+  a->last = to;
+  to->next = a;
+  next->last = a;
+}
+
+__attribute__((always_inline)) static inline void mem_que_rem(CQue *a) {
+  CQue *next = a->next;
+  CQue *last = a->last;
+  next->last = last;
+  last->next = next;
+}
+
+static _Thread_local uint32_t mem_arena_hint = 0;
+static _Thread_local uint8_t mem_arena_hint_inited = 0;
+
+static inline uint32_t mem_init_arena_hint(void) {
+#if AIWN_CAP_SLAB && defined(__linux__)
+  int node = mem_current_numa_node();
+  mem_arena_hint = ((uint32_t)node * 4u + (mem_numa_cpu & 3u)) & 15u;
+#else
+  mem_arena_hint = 0;
+#endif
+  mem_arena_hint_inited = 1;
+  return mem_arena_hint;
+}
+
+/* Acquire one of the 16 per-heap arenas using a 64-bit acquire bit-lock on
+ * hc->arena_lock (avoiding byte-width SEQ_CST CAS loops on E2K/RISC targets
+ * and partitioning initial hints by NUMA node to avoid cross-socket ping-pong). */
+__attribute__((always_inline)) static inline CHeapCtrlArena *
+PickArenaMT(CHeapCtrl *hc, int64_t *out_idx) {
+  uint32_t h = (__builtin_expect(mem_arena_hint_inited, 1)
+                    ? mem_arena_hint
+                    : mem_init_arena_hint()) &
+               15u;
+  uint64_t bit = 1ull << h;
+  if (!(__atomic_fetch_or((uint64_t *)&hc->arena_lock, bit, __ATOMIC_ACQUIRE) & bit)) {
+    *out_idx = (int64_t)h;
+    return &hc->arenas[h];
   }
-  PAUSE;
-  goto again;
+  for (;;) {
+    for (uint32_t i = 1; i < 16; i++) {
+      uint32_t a = (h + i) & 15u;
+      uint64_t m = 1ull << a;
+      if (!(__atomic_fetch_or((uint64_t *)&hc->arena_lock, m, __ATOMIC_ACQUIRE) & m)) {
+        mem_arena_hint = a;
+        *out_idx = (int64_t)a;
+        return &hc->arenas[a];
+      }
+    }
+    PAUSE;
+    if (!(__atomic_fetch_or((uint64_t *)&hc->arena_lock, bit, __ATOMIC_ACQUIRE) & bit)) {
+      *out_idx = (int64_t)h;
+      return &hc->arenas[h];
+    }
+  }
 }
-// Every caller passes a power of two in [64,1024] (MAlloc rounds up with
-// NextPower2, Free re-rounds the stored size).  log2(cnt)-6 is the bucket, so
-// one ctz replaces a five-case jump table on the hot allocation path.
-__attribute__((always_inline)) static inline int64_t WhichBucket(int64_t cnt) {
-  int64_t bucket = __builtin_ctzll((uint64_t)cnt) - 6;
-  return bucket < 0 ? 0 : (bucket > 4 ? 4 : bucket);
+
+__attribute__((always_inline)) static inline void
+mem_arena_lock(CHeapCtrl *hc, int64_t idx) {
+  uint64_t mask = 1ull << (unsigned)idx;
+  while (__atomic_fetch_or((uint64_t *)&hc->arena_lock, mask, __ATOMIC_ACQUIRE) & mask)
+    PAUSE;
 }
+
+__attribute__((always_inline)) static inline void
+mem_arena_unlock(CHeapCtrl *hc, int64_t idx) {
+  uint64_t mask = 1ull << (unsigned)idx;
+  __atomic_fetch_and((uint64_t *)&hc->arena_lock, ~mask, __ATOMIC_RELEASE);
+}
+
+/* mimalloc-style direct size-class LUT: maps raw block size (including header,
+ * in [1..1024], indexed by (cnt - 1) >> 6) to {rounded_power2_sz, bucket}
+ * in one L1d lookup, eliminating NextPower2() clz + WhichBucket() ctz + clamp
+ * on both __AIWNIOS_MAlloc and __AIWNIOS_Free. */
+typedef struct {
+  uint16_t sz;
+  uint8_t bucket;
+} MemSizeClass;
+
+static const MemSizeClass mem_size_class[16] = {
+    {64, 0},   {128, 1},  {256, 2},  {256, 2},  {512, 3},  {512, 3},
+    {512, 3},  {512, 3},  {1024, 4}, {1024, 4}, {1024, 4}, {1024, 4},
+    {1024, 4}, {1024, 4}, {1024, 4}, {1024, 4},
+};
+
 void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   if (!cnt)
     return NULL;
-  int old_wnp = SetWriteNP(0);
+  int old_wnp = mem_set_wnp(0);
 #if defined(__EMSCRIPTEN__)
   /* wasm64: valid linear-memory addresses are far below 4 GiB in this port.
      A pointer with bit 32+ set is a stale build-process value; treat it like
@@ -713,22 +867,18 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   CHeapCtrl *hc = t;
   int64_t pags;
   int64_t which_bucket = 0;
-  CMemUnused *ret, *got;
+  CMemUnused *ret;
   if (hc->hc_signature != 'H')
     hc = ((CTask *)hc)->heap;
-  if (hc->hc_signature != 'H')
+  if (__builtin_expect(hc->hc_signature != 'H', 0))
     throw(*(int64_t *)"BadMAll");
-  if (bc_enable && !hc->is_code_heap)
+  if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
     cnt += 16;
-  CHeapCtrlArena *arena = PickArena(hc);
-  // PickArena() acquired arena_lock[arena_idx]; every exit path must release
-  // it, including both OOM returns below (otherwise all future allocations
-  // spin forever once the 16 lock bits are exhausted).
-  int64_t arena_idx = arena - (CHeapCtrlArena *)&hc->arenas;
-  // During MemPagTaskAlloc,i splt up the malloc_free_lst into power of 2
-  // things,so use power of two to use them
-  if (cnt <= MEM_HEAP_HASH_SIZE)
-    cnt = NextPower2(cnt);
+  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
+  int64_t arena_idx = 0;
+  CHeapCtrlArena *arena = mt ? PickArenaMT(hc, &arena_idx) : &hc->arenas[0];
+  // When mt != 0, PickArenaMT() acquired arena_lock[arena_idx]; every exit
+  // path must release it, including both OOM returns below.
   // XXX TODO arm64 OpenBSD optpassfinal
 #if AIWN_OS_OPENBSD && !defined(__x86_64__)
   if (hc->is_code_heap)
@@ -736,24 +886,29 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
 #endif
   if (cnt > MEM_HEAP_HASH_SIZE)
     goto big;
-  which_bucket = WhichBucket(cnt);
-again:;
+  {
+    MemSizeClass sc = mem_size_class[(uint64_t)(cnt - 1) >> 6];
+    cnt = sc.sz;
+    which_bucket = sc.bucket;
+  }
   ret = arena->heap_hash[which_bucket];
-  if (ret != &new_nul) {
+  if (__builtin_expect(ret != (CMemUnused *)&new_nul, 1)) {
     arena->heap_hash[which_bucket] = ret->next;
     goto almost_done;
   } else {
     ret = arena->malloc_free_lst;
   }
-  if (ret == &new_nul) {
+  if (ret == (CMemUnused *)&new_nul) {
   new_lunk:
-    while (LBts(&hc->locked_flags, 1))
-      PAUSE;
+    if (mt) {
+      while (LBts(&hc->locked_flags, 1))
+        PAUSE;
+    }
     // One backing region for 256 pages (~1MB) instead of 17 (~68KB): the
     // bump region is carved into size-class buckets, and each fresh region
     // costs an mmap plus 17 demand-zero page faults.  Fewer, larger regions
     // cut both VMA churn and kernel zeroing substantially.
-    ret = MemPagTaskAlloc(
+    ret = (CMemUnused *)MemPagTaskAlloc(
         (pags = ((cnt + 256 * MEM_PAG_SIZE - 1) >> MEM_PAG_BITS)) + 1, hc);
 #if AIWN_OS_BSD_WX
     ret = ((CMemBlk *)ret)->rw;
@@ -770,21 +925,23 @@ again:;
 #endif
       // Fix: bit 1 was locked above, not bit 2 -- unlocking the wrong bit
       // left every later allocation spinning forever on OOM.
-      LBtr(&hc->locked_flags, 1);
-      LBtr(&hc->arena_lock, arena_idx);
-      SetWriteNP(old_wnp);
+      if (mt) {
+        LBtr(&hc->locked_flags, 1);
+        mem_arena_unlock(hc, arena_idx);
+      }
+      mem_set_wnp(old_wnp);
       return NULL;
     }
-    ret = (char *)ret + sizeof(CMemBlk);
+    ret = (CMemUnused *)((char *)ret + sizeof(CMemBlk));
     ret->sz = (pags << MEM_PAG_BITS) - sizeof(CMemBlk);
     arena->malloc_free_lst = ret;
-    LBtr(&hc->locked_flags, 1);
+    if (mt)
+      LBtr(&hc->locked_flags, 1);
   }
   // Chip off
   //
   // We must make sure there is room for another CMemUnused
   //
-chip_off:;
   ret = arena->malloc_free_lst;
 #if AIWN_ARCH_E2K
   // E2K CODE_PLACEMENT applies even to the first bundle of a tiny FFI
@@ -802,23 +959,26 @@ chip_off:;
     }
   }
 #endif
-  if (ret->sz >= cnt) {
-    CMemUnused *new = (char *)arena->malloc_free_lst + cnt;
-    new->sz = ret->sz - cnt;
+  if (__builtin_expect(ret->sz >= cnt, 1)) {
+    CMemUnused *new_head = (CMemUnused *)((char *)ret + cnt);
+    new_head->sz = ret->sz - cnt;
     ret->sz = cnt;
-    arena->malloc_free_lst = new;
+    arena->malloc_free_lst = new_head;
     goto almost_done;
   } else {
     goto new_lunk;
   }
 big:
-  while (LBts(&hc->locked_flags, 1))
-    PAUSE;
-  ret = MemPagTaskAlloc(1 + ((cnt + sizeof(CMemBlk)) >> MEM_PAG_BITS), hc);
+  if (mt) {
+    while (LBts(&hc->locked_flags, 1))
+      PAUSE;
+  }
+  ret = (CMemUnused *)MemPagTaskAlloc(1 + ((cnt + sizeof(CMemBlk)) >> MEM_PAG_BITS), hc);
 #if AIWN_OS_BSD_WX
   ret = ((CMemBlk *)ret)->rw;
 #endif
-  LBtr(&hc->locked_flags, 1);
+  if (mt)
+    LBtr(&hc->locked_flags, 1);
   if (!ret) {
 #if defined(__EMSCRIPTEN__)
     {
@@ -828,23 +988,24 @@ big:
                 (long long)orig, (size_t)__builtin_wasm_memory_size(0));
     }
 #endif
-    LBtr(&hc->arena_lock, arena_idx);
-    SetWriteNP(old_wnp);
+    if (mt)
+      mem_arena_unlock(hc, arena_idx);
+    mem_set_wnp(old_wnp);
     return NULL;
   }
-  ret = (char *)ret + sizeof(CMemBlk);
+  ret = (CMemUnused *)((char *)ret + sizeof(CMemBlk));
   ret->sz = cnt;
-  goto almost_done;
 almost_done:
-  QueIns(&ret->next, &arena->used_next);
-  ret->which_bucket = arena - (CHeapCtrlArena *)&hc->arenas;
+  mem_que_ins((CQue *)&ret->next, (CQue *)&arena->used_next);
+  ret->which_bucket = arena_idx;
   hc->used_u8s += cnt;
   ret->hc = hc;
   ret++;
-  if (bc_enable && !hc->is_code_heap)
+  if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
     bc_mark_alloc(ret, orig, cnt - (int64_t)sizeof(CMemUnused));
-  LBtr(&hc->arena_lock, arena_idx);
-  SetWriteNP(old_wnp);
+  if (mt)
+    mem_arena_unlock(hc, arena_idx);
+  mem_set_wnp(old_wnp);
 #if AIWN_OS_BSD_WX
   if (hc->is_code_heap) {
     // Translate back to rx if code_heap
@@ -871,7 +1032,7 @@ almost_done:
 }
 
 void __AIWNIOS_Free(void *ptr) {
-  CMemUnused *un = ptr, *hash;
+  CMemUnused *un = ptr;
   CHeapCtrl *hc;
   int64_t cnt, which_bucket, which_bucket2;
   if (!ptr)
@@ -883,11 +1044,12 @@ void __AIWNIOS_Free(void *ptr) {
   if (AiwnWasmIsCodePtr(ptr))
     return;
 #endif
-  int oldwnp = SetWriteNP(0);
+  int oldwnp = mem_set_wnp(0);
   un--;           // Area before ptr is CMemUnused*
   if (un->sz < 0) // Aligned chunks are negative and point to start
-    un = un->sz + (char *)un;
-  if (!un->hc || un->hc->hc_signature != 'H') {
+    un = (CMemUnused *)(un->sz + (char *)un);
+  hc = un->hc;
+  if (__builtin_expect(!hc || hc->hc_signature != 'H', 0)) {
     static int bf_n;
     if (bf_n++ < 12) {
       extern char *WhichFun(char *fptr);
@@ -921,8 +1083,8 @@ void __AIWNIOS_Free(void *ptr) {
     }
     throw(*(int64_t *)"BadFree");
   }
-  hc = un->hc;
-  hc->used_u8s -= un->sz;
+  cnt = un->sz;
+  hc->used_u8s -= cnt;
   which_bucket = un->which_bucket;
 #if AIWN_OS_BSD_WX
   if (hc->is_code_heap) {
@@ -937,29 +1099,33 @@ void __AIWNIOS_Free(void *ptr) {
     LBtr(&hc->locked_flags, 1);
   }
 #endif
-  while (LBts(&hc->arena_lock, which_bucket))
-    PAUSE;
-  if (bc_enable && !hc->is_code_heap)
-    bc_mark_freed(ptr, un->sz - (int64_t)sizeof(CMemUnused));
+  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
+  if (mt)
+    mem_arena_lock(hc, which_bucket);
+  if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
+    bc_mark_freed(ptr, cnt - (int64_t)sizeof(CMemUnused));
   un->hc = NULL;
-  QueRem(&un->next);
-  if (un->sz <= MEM_HEAP_HASH_SIZE) {
-    cnt = un->sz;
-    which_bucket2 = WhichBucket(NextPower2(cnt));
-    un->next = hc->arenas[which_bucket].heap_hash[which_bucket2];
-    hc->arenas[which_bucket].heap_hash[which_bucket2] = un;
+  mem_que_rem((CQue *)&un->next);
+  if (__builtin_expect(cnt > 0 && cnt <= MEM_HEAP_HASH_SIZE, 1)) {
+    which_bucket2 = mem_size_class[(uint64_t)(cnt - 1) >> 6].bucket;
+    CHeapCtrlArena *arena = &hc->arenas[which_bucket];
+    un->next = arena->heap_hash[which_bucket2];
+    arena->heap_hash[which_bucket2] = un;
   } else {
     // CMemUnused
     // CMemBlk
     // page start
-    while (LBts(&hc->locked_flags, 1))
-      PAUSE;
-    MemPagTaskFree((char *)(un) - sizeof(CMemBlk), hc);
-    LBtr(&hc->locked_flags, 1);
+    if (mt) {
+      while (LBts(&hc->locked_flags, 1))
+        PAUSE;
+    }
+    MemPagTaskFree((CMemBlk *)((char *)(un) - sizeof(CMemBlk)), hc);
+    if (mt)
+      LBtr(&hc->locked_flags, 1);
   }
-  LBtr(&hc->arena_lock, which_bucket);
-fin:
-  SetWriteNP(oldwnp);
+  if (mt)
+    mem_arena_unlock(hc, which_bucket);
+  mem_set_wnp(oldwnp);
 }
 
 int64_t MSize(void *ptr) {
@@ -967,15 +1133,15 @@ int64_t MSize(void *ptr) {
   int64_t cnt;
   if (!ptr)
     return 0;
-  int oldwnp = SetWriteNP(0);
+  int oldwnp = mem_set_wnp(0);
   un--;
   if (un->sz < 0) // Aligned chunks are negative and point to start
-    un = un->sz + (char *)un;
+    un = (CMemUnused *)(un->sz + (char *)un);
   // Do not dereference un->hc: stock's MSize() only reads the size field, so a
   // non-heap pointer (e.g. &Function, whose "header" is just code bytes)
   // yields a garbage size instead of faulting.
   cnt = un->sz - sizeof(CMemUnused);
-  SetWriteNP(oldwnp);
+  mem_set_wnp(oldwnp);
   return cnt;
 }
 
@@ -983,9 +1149,13 @@ void *__AIWNIOS_CAlloc(int64_t cnt, void *t) {
   void *ret = __AIWNIOS_MAlloc(cnt, t);
   if (!ret)
     return NULL;
-  int oldwnp = SetWriteNP(0);
+  int oldwnp = mem_set_wnp(0);
+#if AIWN_OS_BSD_WX
   memset(MemGetWritePtr(ret), 0, cnt);
-  SetWriteNP(oldwnp);
+#else
+  memset(ret, 0, cnt);
+#endif
+  mem_set_wnp(oldwnp);
   return ret;
 }
 

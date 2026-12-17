@@ -57,10 +57,15 @@
 #  define AIWN_BLOCK_WASM 0
 #endif
 
-/* Keep source semantics in CIR, and let AIR own performance optimization. */
+/* Keep source semantics in CIR, and let AIR own performance optimization.
+ * Full CIR legacy optimizer is retained for non-e2k targets and disabled on e2k. */
 int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
   (void)is_aot;
+#if AIWN_BLOCK_E2K
+  return 1;
+#else
   return !AiwnCirLegacyOpt();
+#endif
 }
 
 #if AIWN_BLOCK_NATIVE

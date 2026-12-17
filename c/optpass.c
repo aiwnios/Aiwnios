@@ -1479,16 +1479,18 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   //  - `arg1` of a relational operator and `fwd` of its physical successor,
   //    used together to detect C-style chained comparisons.
   // Computing every link for every node cost ~20% of bootstrap time.
-  for (r = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       r != CIR_HEAD_NODE(cctrl->code_ctrl);
-       r = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (r)->idx)->next)) {
+  CIRArray *ir = cctrl->code_ctrl->ir;
+  CIRNode *head = CIR_HEAD_NODE(cctrl->code_ctrl);
+  for (r = cir_node(ir, head->next); r != head; r = cir_node(ir, r->next)) {
     if ((r->op == IC_CALL || r->op == __IC_CALL) && !r->callee)
       r->callee = (ICArgN(cctrl->code_ctrl, r, r->length))->idx;
-    if (r->op == IC_LT || r->op == IC_GT || r->op == IC_LE || r->op == IC_GE) {
-      CIRNode *q = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (r)->idx)->next);
-      r->arg1 = (ICArgN(cctrl->code_ctrl, r, 1))->idx;
-      if (q && q != CIR_HEAD_NODE(cctrl->code_ctrl))
-        q->fwd = (ICFwd(cctrl->code_ctrl, q))->idx;
+    else if (r->op == IC_LT || r->op == IC_GT || r->op == IC_LE || r->op == IC_GE) {
+      CIRNode *q = cir_node(ir, r->next);
+      if (q && q != head) {
+        int32_t f_idx = (ICFwd(cctrl->code_ctrl, q))->idx;
+        q->fwd = f_idx;
+        r->arg1 = f_idx;
+      }
     }
   }
   cctrl->flags = old_flags;

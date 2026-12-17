@@ -45,16 +45,19 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
   }
   if (enabled < 0 || !CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE)) ||
       a->n_order > 4096) return;
-  int any = 0;
-  unsigned char bytes[4097]={0}, bad[128]={0};
-  int ends[128]={0}, types[128]={0};
+  int any = 0, nbp = 0, max_off = 0;
+  int32_t bp_idx[512];
+  unsigned char bad[128] = {0};
+  int ends[128] = {0}, types[128] = {0};
   for (int e=1; e<a->n_order; ++e) {
-    CIRNode *n=CIR_AT(a,a->order[e]);
-    if (n->op==IC_RAW_BYTES || n->op==IC_LOCK ||
-        n->op==IC_SUB_CALL || n->op==IC_SUB_RET ||
-        n->op==IC_SUB_PROLOG || n->op==IC_GET_VARGS_PTR ||
+    int32_t idx = a->order[e];
+    CIRNode *n = CIR_AT(a, idx);
+    int32_t op = n->op;
+    if (op==IC_RAW_BYTES || op==IC_LOCK ||
+        op==IC_SUB_CALL || op==IC_SUB_RET ||
+        op==IC_SUB_PROLOG || op==IC_GET_VARGS_PTR ||
         (n->flags&ICF_LOCK_EXPR)) return;
-    if (n->op==IC_ADDR_OF) {
+    if (op==IC_ADDR_OF) {
       CIRNode *prev = e > 1 ? CIR_AT(a, a->order[e - 1]) : NULL;
       if (prev && prev->op == IC_BASE_PTR) {
         if (prev->local_id < 0 && prev->local_id >= -2047)
@@ -70,20 +73,30 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
       } else {
         return;
       }
-    } else if (n->op==IC_TYPECAST) {
+    } else if (op==IC_TYPECAST) {
       CIRNode *prev = e > 1 ? CIR_AT(a, a->order[e - 1]) : NULL;
       if (prev && prev->op == IC_BASE_PTR &&
           prev->local_id < 0 && prev->local_id >= -2047)
         bad[(-prev->local_id) >> 4] = 1;
+    } else if (op==IC_BASE_PTR) {
+      if (n->local_id < 0) any = 1;
+      int64_t off = n->integer;
+      if (off > max_off && off <= 4096) max_off = (int)off;
+      if (nbp < 512) bp_idx[nbp++] = idx;
+      else nbp = 513; // overflow sentinel: fall back to full scan
     }
-    if (n->op==IC_BASE_PTR && n->local_id<0) any=1;
   }
   if (!any) return;
+  // Zero only the actually-used frame byte span [0..max_off] instead of 4 KiB.
+  unsigned char bytes[4097];
+  memset(bytes, 0, (size_t)max_off + 1);
   // Byte ownership by declaration prevents an untagged/overlapping view of a
   // local from disagreeing with its SSA value. No unbounded frame allocation.
-  for (int e=1; e<a->n_order; ++e) {
-    CIRNode *n=CIR_AT(a,a->order[e]);
-    if (n->op!=IC_BASE_PTR) continue;
+  int use_compact = (nbp <= 512);
+  int count = use_compact ? nbp : a->n_order - 1;
+  for (int i = 0; i < count; ++i) {
+    CIRNode *n = CIR_AT(a, use_compact ? bp_idx[i] : a->order[i + 1]);
+    if (!use_compact && n->op != IC_BASE_PTR) continue;
     int64_t off=n->integer;
     int tag=n->local_id < 0 && n->local_id >= -2047 ? -n->local_id : 0;
     int id=tag>>4, raw=tag&15;
@@ -108,8 +121,8 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
     }
   }
   int uses=0;
-  for (int e=1; e<a->n_order; ++e) {
-    CIRNode *n=CIR_AT(a,a->order[e]);
+  for (int i = 0; i < count; ++i) {
+    CIRNode *n = CIR_AT(a, use_compact ? bp_idx[i] : a->order[i + 1]);
     if(n->op==IC_BASE_PTR && n->local_id<0 && n->local_id>=-2047) {
       int id=(-n->local_id)>>4;
       if(id && !bad[id]) {n->local_id=0x544c0000|id; ++uses;}

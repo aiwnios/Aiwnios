@@ -112,6 +112,7 @@ static void air_reset_ctx(AirLower *al) {
   al->f.ret_f64 = 0;
   al->f.is_vararg = 0;
   al->f.is_aot = 0;
+  al->f.skip_verify = !CL_GetVerifyCode();
   al->f.e2k_code_page_offset = 0;
   al->f.e2k_stats = NULL;
   al->f.frame_size = 0;
@@ -2459,7 +2460,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   free(chain);
   free(praw);
   free(nodes);
-  if (!air_valid(&al->f)) { al->err = "air_valid failed"; return 0; }
+  if (!al->f.skip_verify && !air_valid(&al->f)) { al->err = "air_valid failed"; return 0; }
   unsigned narrowed=air_narrow_store_values(&al->f);
   if (narrowed && aiwn_env_snapshot().block_trace) {
     const char *fn=info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
@@ -3033,7 +3034,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (inline_mode && !al->f.nasms && !al->f.npins && !al->f.bc_fail_fn &&
       al->f.nv <= AIR_INLINE_CALLER_VALUES && al->f.ncalls) {
     unsigned inlined = air_aot_inline_tiny_calls(al, cc, inline_mode);
-    if (inlined && (!air_valid(&al->f) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
+    if (inlined && ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
       if (reason_out) *reason_out = "AOT inline optimize failed";
       return NULL;
     }
@@ -3041,7 +3042,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (bootstrap && aiwn_env_snapshot().block_ssa) {
     AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
     if ((ssa.folds || ssa.dead) &&
-        (!air_valid(&al->f) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
+        ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
       if (reason_out) *reason_out = "global SSA optimize failed";
       return NULL;
     }
@@ -3060,7 +3061,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     while (hoisted < cap && (changed = air_licm(&al->f, &al->alloc, licm_level))) {
       hoisted++;
       across_calls += changed == 2;
-      if (!air_valid(&al->f) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch)) {
+      if ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch)) {
         if (reason_out) *reason_out = "LICM optimize failed";
         return NULL;
       }

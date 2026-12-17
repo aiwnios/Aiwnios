@@ -1,5 +1,30 @@
 extern U0 RpnArenaFreeAll(CCmpCtrl *cc); //Defined in AIWNIOS_PrsExp.HC
 
+#define LEX_CT_ALNUM       1
+#define LEX_CT_ALNUM_NO_AT 2
+#define LEX_CT_DEC         4
+#define LEX_CT_HEX         8
+#define LEX_CT_NON_EOL     16
+#define LEX_CT_NON_EOL_WS  32
+U8 lex_ct[256];
+Bool lex_ct_inited=FALSE;
+U0 LexCtInit() {
+  I64 c;
+  U8 m;
+  if (lex_ct_inited) return;
+  for (c=0;c<256;c++) {
+    m=0;
+    if (Bt(char_bmp_alpha_numeric,c)) m|=LEX_CT_ALNUM;
+    if (Bt(char_bmp_alpha_numeric_no_at,c)) m|=LEX_CT_ALNUM_NO_AT;
+    if (Bt(char_bmp_dec_numeric,c)) m|=LEX_CT_DEC;
+    if (Bt(char_bmp_hex_numeric,c)) m|=LEX_CT_HEX;
+    if (Bt(char_bmp_non_eol,c)) m|=LEX_CT_NON_EOL;
+    if (Bt(char_bmp_non_eol_white_space,c)) m|=LEX_CT_NON_EOL_WS;
+    lex_ct[c]=m;
+  }
+  lex_ct_inited=TRUE;
+}
+
 CLexFile *LexFilePush(CCmpCtrl *cc)
 {//#include file push.
   CLexFile *res=CAlloc(sizeof(CLexFile));
@@ -40,6 +65,7 @@ CCmpCtrl *CmpCtrlNew(U8 *buf=NULL,I64 flags=0,U8 *filename=NULL)
   cc->htc.hash_mask=HTG_TYPE_MASK-HTT_IMPORT_SYS_SYM;
   cc->htc.define_hash_table=cc->htc.hash_table_lst=
 	cc->htc.glbl_hash_table=cc->htc.local_hash_table=Fs->hash_table;
+  if (!lex_ct_inited) LexCtInit;
   if (flags&CCF_KEEP_AT_SIGN)
     cc->char_bmp_alpha_numeric=char_bmp_alpha_numeric_no_at;
   else
@@ -124,7 +150,11 @@ I64 LexGetChar(CCmpCtrl *cc)
   // handling on every call.  Keep the slow path for NUL, put-back, echo,
   // newline (increments line_num), CH_CURSOR (skipped by the slow path)
   // and the CH_SHIFT_SPACE rewrite so behaviour is unchanged.
-  I64 use_last=LBtr(&cc->flags,CCf_USE_LAST_U16);
+  I64 use_last=0;
+  if (cc->flags&CCF_USE_LAST_U16) {
+    cc->flags&=~CCF_USE_LAST_U16;
+    use_last=1;
+  }
   if (!use_last && !(cc->opts&OPTF_ECHO)) {
     U8 *p=cc->cur_buf_ptr;
     if (p && p[0] && p[0]!=CH_SHIFT_SPACE && p[0]!='\n' && p[0]!=CH_CURSOR) {
@@ -288,7 +318,7 @@ U0 LexSkipEol(CCmpCtrl *cc)
 {//$LK,"LexGetChar",A="MN:LexGetChar"$ to NULL until end-of-line.
   I64 ch;
   do ch=LexGetChar(cc);
-  while (Bt(char_bmp_non_eol,ch));
+  while (ch<256 && (lex_ct[ch]&LEX_CT_NON_EOL));
 }
 
 U8 *LexFirstRem(CCmpCtrl *cc,U8 *marker,I64 *_len=NULL)
@@ -458,7 +488,7 @@ I64 LexInStr(CCmpCtrl *cc,U8 *buf,I64 size,Bool *done)
 	  j=0;
 	  for (k=0;k<2;k++) {
 	    ch=ToUpper(LexGetChar(cc));
-	    if (Bt(char_bmp_hex_numeric,ch)) {
+	    if (ch<256 && (lex_ct[ch]&LEX_CT_HEX)) {
 	      if (ch<='9')
 		j=j<<4+ch-'0';
 	      else
@@ -536,24 +566,50 @@ lex_cont:
 lex_ident:
 	i=0;
 	buf[i++]=ch;
-	while (TRUE) {
-	  if (i>=STR_LEN)
-	    LexExcept(cc,"Ident limited to STR_LEN chars at ");
-	  else if (!(ch=LexGetChar(cc)))
-	    break;
-	  else if (Bt(cc->char_bmp_alpha_numeric,ch))
-	    buf[i++]=ch;
-	  else if (ch==TK_SUPERSCRIPT)
-	    buf[i++]='>';
-	  else if (ch==TK_SUBSCRIPT)
-	    buf[i++]='<';
-	  else if (ch==TK_NORMALSCRIPT)
-	    buf[i++]='=';
-	  else {
-	    cc->flags|=CCF_USE_LAST_U16;
-	    break;
+	{
+	  U8 alnum_mask=LEX_CT_ALNUM;
+	  if (cc->flags&CCF_KEEP_AT_SIGN)
+	    alnum_mask=LEX_CT_ALNUM_NO_AT;
+	  if (!(cc->opts&OPTF_ECHO) && !(cc->flags&CCF_USE_LAST_U16) && cc->cur_buf_ptr) {
+	    U8 *ip=cc->cur_buf_ptr;
+	    U8 ic;
+	    while (i<STR_LEN) {
+	      ic=*ip;
+	      if (!ic || ic==CH_SHIFT_SPACE || ic=='\n' || ic==CH_CURSOR)
+	        break;
+	      if (lex_ct[ic]&alnum_mask) {
+	        buf[i++]=ic;
+	        ip++;
+	      } else
+	        break;
+	    }
+	    cc->cur_buf_ptr=ip;
+	    if (i<STR_LEN && *ip && *ip!=CH_SHIFT_SPACE && *ip!='\n' && *ip!=CH_CURSOR &&
+	        *ip!=TK_SUPERSCRIPT && *ip!=TK_SUBSCRIPT && *ip!=TK_NORMALSCRIPT) {
+	      cc->last_U16=buf[i-1];
+	      goto lex_ident_done;
+	    }
+	  }
+	  while (TRUE) {
+	    if (i>=STR_LEN)
+	      LexExcept(cc,"Ident limited to STR_LEN chars at ");
+	    else if (!(ch=LexGetChar(cc)))
+	      break;
+	    else if (ch<256 && (lex_ct[ch]&alnum_mask))
+	      buf[i++]=ch;
+	    else if (ch==TK_SUPERSCRIPT)
+	      buf[i++]='>';
+	    else if (ch==TK_SUBSCRIPT)
+	      buf[i++]='<';
+	    else if (ch==TK_NORMALSCRIPT)
+	      buf[i++]='=';
+	    else {
+	      cc->flags|=CCF_USE_LAST_U16;
+	      break;
+	    }
 	  }
 	}
+lex_ident_done:
 	buf[i++]=0;
 	tmph=NULL;
 	if (cc->htc.local_var_lst)
@@ -585,7 +641,7 @@ lex_ident:
 	if (ch=='X') {
 	  while (TRUE) {
 	    ch=ToUpper(LexGetChar(cc));
-	    if (Bt(char_bmp_hex_numeric,ch)) {
+	    if (ch<256 && (lex_ct[ch]&LEX_CT_HEX)) {
 	      if (ch<='9')
 		i=i<<4+ch-'0';
 	      else
@@ -613,7 +669,7 @@ lex_ident:
 	  }
 	}
 	while (TRUE) {
-	  if (Bt(char_bmp_dec_numeric,ch))
+	  if (ch<256 && (lex_ct[ch]&LEX_CT_DEC))
 	    i=i*10+ch-'0';
 	  else {
 	    if (ch=='.' || ch=='e' || ch=='E') break;
@@ -635,7 +691,7 @@ lex_is_int:
 lex_float_start:
 	k=0;
 	while (TRUE) {
-	  if (Bt(char_bmp_dec_numeric,ch)) {
+	  if (ch<256 && (lex_ct[ch]&LEX_CT_DEC)) {
 	    i=i*10+ch-'0';
 	    k++;
 	  } else {
@@ -656,7 +712,7 @@ lex_float_start:
 	}
 	j=0;
 	while (TRUE) {
-	  if (Bt(char_bmp_dec_numeric,ch))
+	  if (ch<256 && (lex_ct[ch]&LEX_CT_DEC))
 	    j=j*10+ch-'0';
 	  else {
 	    if (neg_e)
@@ -782,7 +838,7 @@ lex_float_start:
 	      HashSrcFileSet(cc,tmph);
 
 	      do ch=LexGetChar(cc); //skip space between define name and start
-	      while (Bt(char_bmp_non_eol_white_space,ch));
+	      while (ch<256 && (lex_ct[ch]&LEX_CT_NON_EOL_WS));
 
 	      i=j=0;
 	      buf2=NULL;
@@ -828,7 +884,7 @@ lex_float_start:
 			  break;
 			}
 		      }
-		    } else if (Bt(char_bmp_non_eol,ch)) {
+		    } else if (ch<256 && (lex_ct[ch]&LEX_CT_NON_EOL)) {
 		      if (ch=='\"')
 			in_str=!in_str;
 		      buf[j++]=ch;

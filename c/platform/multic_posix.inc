@@ -136,6 +136,7 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     return;
   }
   snprintf(ptr->name, sizeof ptr->name, "Seth(Core%" PRIu64 ")", core);
+  AiwnMemEnableMultithreaded();
   CCPU *c = &cores[core];
   pthread_create(&c->pt, 0, threadrt, ptr);
 }

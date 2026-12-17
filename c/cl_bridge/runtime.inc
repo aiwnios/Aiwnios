@@ -100,6 +100,10 @@ char *OptPassFinal(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                    CHeapCtrl *heap) {
   int64_t local_sz = 0;
   int64_t *sz_ptr = res_sz ? res_sz : &local_sz;
+  if (cctrl && cctrl->code_ctrl && cctrl->code_ctrl->ir &&
+      !CIR_IsBorrowed(cctrl->code_ctrl->ir) &&
+      cctrl->code_ctrl->ir->n_order <= 1 && cctrl->code_ctrl->ir->n > 0)
+    CIR_RebuildOrder(cctrl->code_ctrl);
 #if defined(__APPLE__) && AIWN_ARCH_AARCH64
   int old = SetWriteNP(0);
 #endif

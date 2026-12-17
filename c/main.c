@@ -1243,6 +1243,9 @@ static int64_t STK_CL_AotSlotAddress(int64_t *stk) {
 static void STK_ImportSymbolsToHolyC(int64_t *stk) {
   ImportSymbolsToHolyC((void *)stk[0]);
 }
+static void STK_ImportSymbolsToHolyCDirect(int64_t *stk) {
+  ImportSymbolsToHolyCDirect((void *)stk[0], (void *)stk[1]);
+}
 static int64_t STK_AIWNIOS_getcontext(int64_t *stk) {
   return AIWNIOS_getcontext((void *)stk[0]);
 }
@@ -1875,6 +1878,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("__GetTicks", STK___GetTicks, 0);
     PrsAddSymbol("__Sleep", STK___Sleep, 1);
     PrsAddSymbol("ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1);
+    PrsAddSymbol("ImportSymbolsToHolyCDirect", STK_ImportSymbolsToHolyCDirect, 2);
     // These dudes will expected to return to a location on the stack,SO DONT
     // MUDDY THE STACK WITH ABI "translations"
 #if defined(__EMSCRIPTEN__)

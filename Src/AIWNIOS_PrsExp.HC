@@ -7,15 +7,8 @@ U0 CirInsAfter(CCmpCtrl *cc,CIRNode *after,CIRNode *node) {
   a->node[ni]->next=nx;
   a->node[ai]->next=ni;
   a->node[nx]->prev=ni;
-  //Physically after `after` == executes before `after`, so the node goes at
-  //`after`'s execution position.  A code-context head is never emitted
-  //(order_pos<0): inserting after it is the normal tail emission.
-  if(node->order_pos>=0)
-    return;
-  if(after->order_pos<0)
-    CirEmit(a->cc,node);
-  else
-    CirOrderInsert(a->cc,after->order_pos,node);
+  // order[] is rebuilt in one O(N) pass by CirOrderRebuild before Compile(),
+  // avoiding O(N^2) CirOrderInsert shifts during parsing.
 }
 
 U0 CirInsBefore(CCmpCtrl *cc,CIRNode *succ,CIRNode *node) {
@@ -29,7 +22,7 @@ U0 CirRem(CCmpCtrl *cc,CIRNode *node) {
   I64 i=node->idx,p=a->node[i]->prev,nx=a->node[i]->next;
   a->node[p]->next=nx;
   a->node[nx]->prev=p;
-  CirOrderRemove(a->cc,node);
+  node->order_pos=-1;
 }
 
 U0 CirFreeAll(CCmpCtrl *cc) {
@@ -594,7 +587,7 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
         powh=HashFind("Pow",cc->htc.hash_table_lst,HTT_FUN);
 	if(!powh)
 	  throw('Compiler');
-        if(cc->flags&CCF_AOT_COMPILE||Bt(&powh->flags,Cf_EXTERN)) {
+        if(cc->flags&CCF_AOT_COMPILE||(powh->flags&(1<<Cf_EXTERN))) {
 	  b=RpnAlloc(cc);
 	  if(cc->lock_cnt) b->ic_flags|=ICF_LOCK;
 	  b->type=IC_ADDR_IMPORT;
@@ -1139,7 +1132,7 @@ U0 PrsBitMember(CCmpCtrl *cc,CMemberLst *m) {
       case IC_ADDR: case IC_PP_: case IC_MM_:
         LexExcept(cc,"Bitfields are not addressable at ");
     }
-  if (cc->flags&CCF_AOT_COMPILE || Bt(&fn->flags,Cf_EXTERN))
+  if (cc->flags&CCF_AOT_COMPILE || (fn->flags&(1<<Cf_EXTERN)))
     callee=RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,fn),fn,TRUE);
   else {
     callee=RPNAddNew(cc,IC_IMM_I64,fn->exe_addr,fn,TRUE);
@@ -1601,7 +1594,7 @@ typecast:
 	      if(rpn->ic_class->raw_type==RT_F64&&mlst->member_class->raw_type!=RT_F64) {
 #ifdef TARGET_X86
 //const fold
-		if(!(Bt(&ic_fun->flags,Ff_INTERNAL)&&ic_fun->exe_addr==IC_TO_BOOL))
+		if(!((ic_fun->flags&(1<<Ff_INTERNAL))&&ic_fun->exe_addr==IC_TO_BOOL))
 		  RPNAddNew(cc,IC_TO_I64,,cmp.internal_types[RT_I64-RT_I0],TRUE);
 #else
                  RPNAddNew(cc,IC_TO_I64,,cmp.internal_types[RT_I64-RT_I0],TRUE);
@@ -1624,7 +1617,7 @@ end_call:
 	  }
 	  arity=ImplicitFunCall(cc,ic_fun,arity,first_c);
 vargs:
-	  if(Bt(&ic_fun->flags,Ff_DOT_DOT_DOT)) {
+	  if(ic_fun->flags&(1<<Ff_DOT_DOT_DOT)) {
 	    arity+=2;
 	    argc=RPNAddNew(cc,IC_IMM_I64,0);
 	    idx=0;
@@ -1962,14 +1955,14 @@ ins_label:
 	    }
 	    if(cc->hash_entry->type&HTT_FUN) {
 	      ic_fun=cc->hash_entry;
-	      if(Bt(&ic_fun->flags,Ff_INTERNAL)) {
+	      if(ic_fun->flags&(1<<Ff_INTERNAL)) {
 	        rpn=RPNAddNew(
 		      cc,
 		      IC_IMM_I64,
 		      cc->hash_entry(CHashFun*)->exe_addr,
 		      cc->hash_entry,
 		      );
-	      } else if(Bt(&cc->hash_entry(CHashFun*)->flags,Cf_EXTERN)||cc->flags&CCF_AOT_COMPILE) {
+	      } else if((cc->hash_entry(CHashFun*)->flags&(1<<Cf_EXTERN))||cc->flags&CCF_AOT_COMPILE) {
 		if(cc->flags&CCF_AOT_COMPILE) {
 		  if(cc->flags&CCF_ASM_EXPRESSIONS)
 		    rpn=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0]);
@@ -2058,7 +2051,7 @@ ins_label:
 #endif
 	        }
 	        arity++;//Include function
-	        if(Bt(&ic_fun->flags,Ff_INTERNAL)) {
+	        if(ic_fun->flags&(1<<Ff_INTERNAL)) {
 		  goto use_intern;
 	        } else
 		  RPNAddNew(

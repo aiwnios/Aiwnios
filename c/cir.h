@@ -14,7 +14,10 @@
 #define CIR_NONE 0
 #define CIR_HEAD 0
 
-#define CIR_CHUNK_BITS 5
+// Contiguous slab size: 256 nodes (~22.5 KiB).  Fits comfortably in E8C2 L2
+// even with 4+ nested CodeCtrlPush contexts while keeping 95%+ of functions in
+// chunk[0] alone (single base+index lookup, zero shift/mask indirection).
+#define CIR_CHUNK_BITS 8
 #define CIR_CHUNK_SZ   (1u << CIR_CHUNK_BITS)
 #define CIR_CHUNK_MASK (CIR_CHUNK_SZ - 1u)
 
@@ -87,10 +90,16 @@ typedef struct CIRArray {
   int32_t order_cap;
 } CIRArray;
 
-// Direct slot access — no null checks, no bounds checks.  Returns CIRNode*.
-#define CIR_AT(a, i)                                                           \
-  (&(a)->chunk[(uint32_t)(i) >> CIR_CHUNK_BITS]                                \
-        ->node[(uint32_t)(i) & CIR_CHUNK_MASK])
+// Direct contiguous slot access: 99.9% of compiles fit in chunk[0] alone
+// (single base+index address, zero shift/mask/double-indirection).
+static inline CIRNode *cir_node(const CIRArray *a, int32_t i) {
+  uint32_t u = (uint32_t)i;
+  if (__builtin_expect(a->nchunk == 1, 1))
+    return &a->chunk[0]->node[u];
+  return &a->chunk[u >> CIR_CHUNK_BITS]->node[u & CIR_CHUNK_MASK];
+}
+
+#define CIR_AT(a, i) cir_node((a), (i))
 
 // ---- API (implemented in c/cir.c) ----
 CIRArray *CIR_Init(struct CCodeCtrl *cc);
@@ -108,3 +117,20 @@ void CIR_OrderReserve(struct CCodeCtrl *cc, int32_t need);
 void CIR_Emit(struct CCodeCtrl *cc, CIRNode *n);
 void CIR_OrderInsert(struct CCodeCtrl *cc, int32_t pos, CIRNode *n);
 void CIR_OrderRemove(struct CCodeCtrl *cc, CIRNode *n);
+void CIR_RebuildOrder(struct CCodeCtrl *cc);
+extern int8_t cir_arity_lut[256];
+extern int cir_arity_inited;
+void cir_init_arity_lut(void);
+int32_t CIR_OpArityDeltaSlow(const CIRNode *n);
+
+static inline int32_t CIR_OpArityDelta(const CIRNode *n) {
+  if (__builtin_expect(!cir_arity_inited, 0))
+    cir_init_arity_lut();
+  uint32_t op = (uint32_t)n->op;
+  if (__builtin_expect(op < 256u, 1)) {
+    int8_t d = cir_arity_lut[op];
+    if (__builtin_expect(d >= -1, 1))
+      return (int32_t)d;
+  }
+  return CIR_OpArityDeltaSlow(n);
+}

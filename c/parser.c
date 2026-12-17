@@ -69,18 +69,10 @@ void CodeCtrlAppend(CCmpCtrl *ccmp, CCodeCtrl *ct) {
       if (n->callee)
         n->callee += base;
       n->idx = base + i;
-      n->order_pos = -1; // re-emitted below into the parent's order[]
+      if (n->order_pos >= 0)
+        n->order_pos = 1; // keep emitted marker for CIR_RebuildOrder
     }
     pa->n += ca->n;
-    // Append the child's execution order to the parent's.  The physical chain
-    // splice below puts these nodes at the front, i.e. last in execution.
-    CIR_OrderReserve(parent, pa->n_order + ca->n_order + 1);
-    for (i = 1; i < ca->n_order; i++) {
-      CIRNode *n = CIR_AT(pa, ca->order[i] + base);
-      pa->order[pa->n_order] = n->idx;
-      n->order_pos = pa->n_order;
-      pa->n_order++;
-    }
     // splice the moved chain in right after the parent sentinel
     int32_t first = CIR_AT(ca, 0)->next ? CIR_AT(ca, 0)->next + base : 0;
     int32_t last = CIR_AT(ca, 0)->prev ? CIR_AT(ca, 0)->prev + base : 0;
@@ -243,144 +235,16 @@ CCmpCtrl *CmpCtrlNew(CLexer *lex) {
   }
   return ccmp;
 }
-// Forward the RPN cursor past a node's operands.  The opcodes fall into four
-// behavioral groups; listing them together removes ~70 one-line bodies that
-// did nothing but `goto` a shared label (with a dead `break` after each).
+// Forward the RPN cursor past a node's operands using the flat arity LUT.
 CIRNode *ICFwd(CCodeCtrl *cc, CIRNode *rpn) {
-  // Number of expression roots still to consume, including `rpn`.  The
-  // recursive version replaced one node by its operand roots and walked one
-  // root at a time; `pending` tracks that same work list iteratively so a
-  // deeply nested expression cannot overflow the native stack.
-  uint64_t pending = 1;
+  CIRArray *a = cc->ir;
   CIRNode *head = CIR_HEAD_NODE(cc);
+  int64_t pending = 1;
   while (pending != 0) {
     if (!rpn || rpn == head)
       return head;
-    switch (rpn->op) {
-    // Variable-length packed operand lists replace this node with `length`
-    // argument expressions.
-    case __IC_VARGS:
-      pending = pending - 1 + (uint64_t)rpn->length;
-      break;
-    // A call replaces this node with its arguments plus the callee expression.
-    case __IC_CALL:
-    case IC_CALL:
-      pending += (uint64_t)rpn->length;
-      break;
-    case IC_PAREN:
-      abort();
-    // Unary: replace this node with one child; pending is unchanged.
-    case IC_GS:
-    case IC_FS:
-    case IC_GET_VARGS_PTR:
-    case IC_TO_F64:
-    case IC_TO_I64:
-    case IC_TO_BOOL:
-    case IC_GOTO_IF:
-    case IC_TYPECAST:
-    case IC_NEG:
-    case IC_SQRT:
-    case IC_SQR:
-    case IC_POS:
-    case __IC_ARG:
-    case IC_DEREF:
-    case IC_ADDR_OF:
-    case IC_LNOT:
-    case IC_BNOT:
-    case IC_POST_INC:
-    case IC_POST_DEC:
-    case IC_PRE_INC:
-    case IC_PRE_DEC:
-    case IC_ARROW:
-    case IC_DOT:
-    case IC_RET:
-    case IC_BOUNDED_SWITCH:
-    case IC_UNBOUNDED_SWITCH:
-      break;
-    // Binary: replace this node with two children; pending increases by one.
-    case IC_COMMA:
-    case IC_MAX_F64:
-    case IC_MAX_U64:
-    case IC_MAX_I64:
-    case IC_MIN_F64:
-    case IC_MIN_U64:
-    case IC_MIN_I64:
-    case IC_LOAD:
-    case IC_STORE:
-    case IC_POW:
-    case IC_ADD:
-    case IC_BT:
-    case IC_BTR:
-    case IC_BTS:
-    case IC_BTC:
-    case IC_LBTR:
-    case IC_LBTS:
-    case IC_LBTC:
-    case IC_EQ:
-    case IC_SUB:
-    case IC_DIV:
-    case IC_MUL:
-    case IC_AND:
-    case IC_XOR:
-    case IC_MOD:
-    case IC_OR:
-    case IC_LT:
-    case IC_GT:
-    case IC_AND_AND:
-    case IC_OR_OR:
-    case IC_XOR_XOR:
-    case IC_EQ_EQ:
-    case IC_NE:
-    case IC_LE:
-    case IC_GE:
-    case IC_LSH:
-    case IC_RSH:
-    case IC_ADD_EQ:
-    case IC_SUB_EQ:
-    case IC_MUL_EQ:
-    case IC_DIV_EQ:
-    case IC_LSH_EQ:
-    case IC_RSH_EQ:
-    case IC_AND_EQ:
-    case IC_OR_EQ:
-    case IC_XOR_EQ:
-    case IC_MOD_EQ:
-    case IC_ARRAY_ACC:
-      ++pending;
-      break;
-    // Leaves: consume this node with no children.
-    case IC_LOCK:
-    case IC_RAW_BYTES:
-    case __IC_STATICS_SIZE:
-    case __IC_SET_STATIC_DATA:
-    case __IC_STATIC_REF:
-    case IC_SHORT_ADDR:
-    case IC_RELOC:
-    case IC_STATIC:
-    case IC_BASE_PTR:
-    case IC_IREG:
-    case IC_FREG:
-    case IC_LABEL:
-    case IC_GOTO:
-    case IC_GLOBAL:
-    case IC_LOCAL:
-    case IC_NOP:
-    case IC_SUB_CALL:
-    case IC_SUB_PROLOG:
-    case IC_SUB_RET:
-    case IC_NAME:
-    case IC_STR:
-    case IC_CHR:
-    case IC_I64:
-    case __IC_SET_FRAME_SIZE:
-    case IC_F64:
-      --pending;
-      break;
-    default:
-      __builtin_trap();
-    }
-    rpn = CIR_AT(cc->ir,
-                 CIR_AT(cc->ir, (rpn)->idx)->next);
+    pending += CIR_OpArityDelta(rpn);
+    rpn = cir_node(a, rpn->next);
   }
   return rpn;
 }
@@ -1940,13 +1804,13 @@ next:
           goto name_pass;
         }
       }
-      if (global_var =
-              HashFind(ccmp->lex->string, Fs->hash_table, HTT_GLBL_VAR, 1)) {
-        ic->op = IC_GLOBAL;
-        ic->global = global_var;
-        goto name_pass;
-      } else if (global_var =
-                     HashFind(ccmp->lex->string, Fs->hash_table, HTT_FUN, 1)) {
+      if (global_var = HashFind(ccmp->lex->string, Fs->hash_table,
+                                HTT_GLBL_VAR | HTT_FUN, 1)) {
+        if (global_var->base.type & HTT_GLBL_VAR) {
+          ic->op = IC_GLOBAL;
+          ic->global = global_var;
+          goto name_pass;
+        }
         if (CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next)->op ==
             IC_ADDR_OF) {
           ic->op = IC_GLOBAL;
@@ -2285,38 +2149,41 @@ int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...) {
   __builtin_trap();
 }
 
+/* Resolve the current TK_NAME token's keyword ID at most once per token.
+ * Statement/declaration parsing probes 10-15 keywords sequentially on the
+ * same identifier; caching on CLexer eliminates repeat HTT_KEYWORD probes. */
+static inline int32_t LexCurKw(CLexer *lex) {
+  if (lex->cur_tok != TK_NAME)
+    return -1;
+  if (!lex->cur_kw_valid) {
+    CHashKeyword *kw = HashFind(lex->string, Fs->hash_table, HTT_KEYWORD, 1);
+    lex->cur_kw = kw ? (int32_t)kw->tk : -1;
+    lex->cur_kw_valid = 1;
+  }
+  return lex->cur_kw;
+}
+
 int64_t PrsKw(CCmpCtrl *ccmp, int64_t kwt) {
-  CHashKeyword *kw;
-  if (ccmp->lex->cur_tok == TK_NAME)
-    if (kw = HashFind(ccmp->lex->string, Fs->hash_table, HTT_KEYWORD, 1))
-      if (kw->tk == kwt) {
-        Lex(ccmp->lex);
-        return 1;
-      }
+  if (LexCurKw(ccmp->lex) == (int32_t)kwt) {
+    Lex(ccmp->lex);
+    return 1;
+  }
   return 0;
 }
 static int64_t PeekKw(CCmpCtrl *ccmp, int64_t kwt) {
-  CHashKeyword *kw;
-  if (ccmp->lex->cur_tok == TK_NAME)
-    if (kw = HashFind(ccmp->lex->string, Fs->hash_table, HTT_KEYWORD, 1))
-      if (kw->tk == kwt) {
-        return 1;
-      }
-  return 0;
+  return LexCurKw(ccmp->lex) == (int32_t)kwt;
 }
 
 #if AIWN_ARCH_E2K
 // Test grammar positions, not token spelling in Lex(): CMemberLst.reg and
 // other class members named after a keyword remain valid on e2k.
 static void CheckE2kKeyword(CCmpCtrl *ccmp) {
-  if (ccmp->lex->cur_tok != TK_NAME)
+  int32_t kw = LexCurKw(ccmp->lex);
+  if (kw < 0)
     return;
-  CHashKeyword *kw = HashFind(ccmp->lex->string, Fs->hash_table, HTT_KEYWORD, 1);
-  if (!kw)
-    return;
-  if (kw->tk == TK_KW_ASM)
+  if (kw == TK_KW_ASM)
     ParseErr(ccmp, "Inline assembly is unavailable on e2k.");
-  if (kw->tk == TK_KW_REG || kw->tk == TK_KW_NOREG)
+  if (kw == TK_KW_REG || kw == TK_KW_NOREG)
     ParseErr(ccmp, "Explicit reg/noreg variables are unavailable on e2k.");
 }
 #endif
@@ -3494,6 +3361,27 @@ int64_t PrsIf(CCmpCtrl *ccmp) {
 }
 
 #define BETWEEN(a, min, max) ((a) >= min) && ((a) <= max)
+/* Per-thread cache of built-in primitive CHashClass pointers so
+ * AssignRawTypeToNodeDepth avoids repeated HashFind("I64i"/"F64"/...)
+ * probes on every CIR expression node. Keyed by Fs->hash_table. */
+typedef struct {
+  CHashTable *ht;
+  CHashClass *i64i, *u64i, *f64, *u8i;
+} PrsPrimCache;
+static _Thread_local PrsPrimCache prs_prim_cache;
+
+static inline PrsPrimCache *PrsGetPrimCache(void) {
+  CHashTable *ht = Fs->hash_table;
+  if (__builtin_expect(prs_prim_cache.ht != ht || !prs_prim_cache.i64i, 0)) {
+    prs_prim_cache.ht = ht;
+    prs_prim_cache.i64i = HashFind("I64i", ht, HTT_CLASS, 1);
+    prs_prim_cache.u64i = HashFind("U64i", ht, HTT_CLASS, 1);
+    prs_prim_cache.f64  = HashFind("F64",  ht, HTT_CLASS, 1);
+    prs_prim_cache.u8i  = HashFind("U8i",  ht, HTT_CLASS, 1);
+  }
+  return &prs_prim_cache;
+}
+
 static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
                                         int depth) {
   int64_t a, b, arg;
@@ -3507,37 +3395,38 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     ParseErr(ccmp, "Expression too deeply nested.");
   if (rpn->raw)
     return rpn->raw;
+  PrsPrimCache *pc = PrsGetPrimCache();
 #define AssignRawTypeToNode(c, r) AssignRawTypeToNodeDepth((c), (r), depth + 1)
   switch (rpn->op) {
   case IC_SQRT:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
-    CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->f64);
     return rpn->raw = RT_F64;
     break;
   case IC_MAX_I64:
   case IC_MIN_I64:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
-    CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->i64i);
     return rpn->raw = RT_I64i;
     break;
   case IC_MIN_U64:
   case IC_MAX_U64:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
-    CIR_SetClass(rpn, HashFind("U64i", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->u64i);
     return rpn->raw = RT_U64i;
     break;
   case IC_MIN_F64:
   case IC_MAX_F64:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
-    CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->f64);
     return rpn->raw = RT_F64;
     break;
   case IC_FS:
   case IC_GS:
-    CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->i64i);
     return rpn->raw = RT_I64i;
     break;
   case IC_LOCK: // Lock means "lock *ptr++;",it operates on expressions as a
@@ -3554,28 +3443,27 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
   case IC_LBTC:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
-    CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->i64i);
     return rpn->raw = RT_I64i;
     break;
   case IC_SHORT_ADDR:
   case IC_RELOC:
-    CIR_SetClass(rpn, HashFind("U8i", Fs->hash_table, HTT_CLASS, 1));
-    CIR_SetClass(rpn, CIR_Class(rpn) + 1);
+    CIR_SetClass(rpn, pc->u8i + 1);
     return rpn->raw = RT_PTR;
     break;
   case __IC_VARGS:
-    CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->i64i);
     return rpn->raw = RT_I64i;
     break;
   case IC_TO_BOOL:
     AssignRawTypeToNode(
         ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
   case IC_TO_I64:
-    CIR_SetClass(rpn, HashFind("I64i", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->i64i);
     return rpn->raw = RT_I64i;
     break;
   case IC_TO_F64:
-    CIR_SetClass(rpn, HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
+    CIR_SetClass(rpn, pc->f64);
     return rpn->raw = RT_F64;
     break;
   case IC_TYPECAST:
@@ -4509,6 +4397,10 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
   CHashFun *fun;
   CHashGlblVar *glbl;
   CHashExport *exp;
+  void *bound_thunk = NULL;
+#if AIWN_ARCH_E2K
+  int64_t bound_thunk_bytes = 0;
+#endif
   if (fun = glbl = HashFind(name, Fs->hash_table, HTT_FUN | HTT_GLBL_VAR, 1)) {
     if (glbl->base.type & HTT_GLBL_VAR) {
       glbl->base.type &= ~HTF_EXTERN;
@@ -4530,18 +4422,22 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
 #if AIWN_ARCH_E2K
         fun->fun_ptr = AiwnE2kBindImport(NULL, ptr, arity, naked,
                                          &fun->ffi_text_bytes);
+        bound_thunk_bytes = fun->ffi_text_bytes;
 #else
         if (naked)
           fun->fun_ptr = GenFFIBindingNaked(NULL, ptr, arity);
         else
           fun->fun_ptr = GenFFIBinding(NULL, ptr, arity);
 #endif
+        bound_thunk = fun->fun_ptr;
       }
     }
     SysSymImportsResolve(name, 0);
   }
   if (!HashFind(name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    // Here's the deal,for Load(in arm_loader.c),we can use HTT_EXPORT_SYS_SYM
+    // Here's the deal,for Load(in arm_loader.c),we can use HTT_EXPORT_SYS_SYM.
+    // Reuse the FFI thunk just generated for fun->fun_ptr instead of emitting
+    // an identical duplicate thunk per C symbol.
     *(exp = A_CALLOC(sizeof(CHashExport), NULL)) =
         (CHashExport){.base =
                           {
@@ -4549,12 +4445,18 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
                               .type = HTT_EXPORT_SYS_SYM,
                           },
 #if !AIWN_ARCH_E2K
-                      .val = naked ? GenFFIBindingNaked(NULL, ptr, arity)
-                                   : GenFFIBinding(NULL, ptr, arity),
+                      .val = bound_thunk ? bound_thunk
+                                         : (naked ? GenFFIBindingNaked(NULL, ptr, arity)
+                                                  : GenFFIBinding(NULL, ptr, arity)),
 #endif
                       .oval = ptr};
 #if AIWN_ARCH_E2K
-    exp->val = AiwnE2kBindImport(NULL, ptr, arity, naked, &exp->ffi_text_bytes);
+    if (bound_thunk) {
+      exp->val = bound_thunk;
+      exp->ffi_text_bytes = bound_thunk_bytes;
+    } else {
+      exp->val = AiwnE2kBindImport(NULL, ptr, arity, naked, &exp->ffi_text_bytes);
+    }
 #endif
     HashAdd(&exp->base, Fs->hash_table);
   }

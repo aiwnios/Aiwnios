@@ -74,6 +74,7 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     parent_table = Fs->hash_table;
   CorePair *ptr = calloc(1, sizeof *ptr);
   ptr->fp = fp, ptr->gs = gs, ptr->num = core, ptr->parent_table = parent_table;
+  AiwnMemEnableMultithreaded();
   cores[core].thread = CreateThread(0, 0, (void *)threadrt, ptr, 0, 0);
   cores[core].alt_stack = VirtualAlloc(
       0, 65536, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);

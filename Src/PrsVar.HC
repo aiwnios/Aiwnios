@@ -246,8 +246,8 @@ U0 PrsGlblInit(CCmpCtrl *cc,CHashGlblVar *tmpg,I64 pass)
   U8 *dst=tmpg->data_addr;
   PrsVarInit2(cc,&dst,tmpg->var_class,&tmpg->dim,
 	tmpg->data_addr_rip,&tmpg->data_addr,
-	Bt(&cc->opts,OPTf_GLBLS_ON_DATA_HEAP)||
-	Bt(&cc->flags,CCf_AOT_COMPILE),pass,tmpg);
+	(cc->opts&(1<<OPTf_GLBLS_ON_DATA_HEAP))!=0||
+	(cc->flags&CCF_AOT_COMPILE)!=0,pass,tmpg);
 }
 
 U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
@@ -266,7 +266,7 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
     COCInit(cc);
   }
   PrsVarInit2(cc,&dst,tmpc,&tmpm->dim,tmpm->static_data_rip,
-        &tmpm->static_data,Bt(&cc->flags,CCf_AOT_COMPILE),pass,NULL);
+        &tmpm->static_data,(cc->flags&CCF_AOT_COMPILE)!=0,pass,NULL);
   if (cc->flags&CCF_AOT_COMPILE && pass==2) {
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
       RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
@@ -605,7 +605,7 @@ pvl_restart3:
       if(mode.u8[1]==PRS1B_LOCAL_VAR && !(mode&PRSF_UNION) &&
          tmpc->member_cnt<=127 && tmpm->reg!=REG_NONE &&
          !(0<=tmpm->reg<REG_NONE) && !tmpm->dim.next && !tmpm->fun_ptr &&
-         !Bt(&cc->opts,OPTf_NO_REG_VAR) &&
+         !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
          (tmpm->member_class->ptr_stars_cnt ||
           (tmpm->member_class->size==8 &&
            (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||
@@ -614,7 +614,7 @@ pvl_restart3:
       if(mode.u8[1]==PRS1B_FUN_ARG && !(mode&PRSF_UNION) &&
          tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT && cc->token!='=' &&
          tmpm->reg!=REG_NONE && !(0<=tmpm->reg<REG_NONE) &&
-         !tmpm->dim.next && !tmpm->fun_ptr && !Bt(&cc->opts,OPTf_NO_REG_VAR) &&
+         !tmpm->dim.next && !tmpm->fun_ptr && !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
          (tmpm->member_class->ptr_stars_cnt ||
           (tmpm->member_class->size==8 &&
            (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||

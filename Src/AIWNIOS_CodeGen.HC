@@ -547,6 +547,7 @@ skip_convert:;
   //the parser instead let that pass rewrite the offset of an Fs/Gs load
   //nested in a floating-point expression into an F64 literal, which the
   //backend correctly rejects.  Build it here in the compile's context.
+  Bool order_dirty=FALSE;
   for(oi=arr->n_order-1;oi>=1;oi--) {
     CIRNode *ci;
     CHash *fsh;
@@ -564,18 +565,14 @@ skip_convert:;
       ci->ic_class=cmp.internal_types[RT_I64-RT_I0];
       ci->raw=RT_I64;
       CirInsAfter(cc,cur,ci);
+      order_dirty=TRUE;
     }
   }
   if(!cg_whine_oob)
     cg_whine_oob=HashFind("WhineOOB",cc->htc.glbl_hash_table,HTT_FUN);
   if(GetOption(OPTf_BOUNDS_CHECK)&&cg_whine_oob) {
-    //Snapshot reverse-execution order: CirInsBefore/After below grow order[].
-    I64 snap_n=arr->n_order,oi2;
-    CIRNode **snap=MAlloc(snap_n*sizeof(CIRNode *));
-    for(oi2=0;oi2<snap_n;oi2++)
-      snap[oi2]=arr->node[arr->order[oi2]];
-    for(oi=snap_n-1;oi>=1;oi--) {
-      cur=snap[oi];
+    for(oi=arr->n_order-1;oi>=1;oi--) {
+      cur=arr->node[arr->order[oi]];
       if(cur->type==IC_DEREF) {
         newn=RpnAlloc(cc);
         newn->type=IC_ADDR_IMPORT;
@@ -588,10 +585,12 @@ skip_convert:;
         newn->ic_data=2;
         newn->ic_class=cmp.internal_types[RT_I64-RT_I0];
         CirInsAfter(cc,cur,newn);
+        order_dirty=TRUE;
       }
     }
-    Free(snap);
   }
+  if(order_dirty)
+    CirOrderRebuild(cc,head);
   #ifdef TARGET_X86
   #define AIWN_AOT_SHORT_JMPS 1
   #endif
@@ -735,23 +734,16 @@ found_offset:;;
     cc->htc.fun->size=foff+16;
   }
 
-  //Replace the old frame address with the new one 
+  // Fused single pass over arr->order[]: remap frame addresses, resolve
+  // forwarded types + C-contract RT_*, and compute source-line span.
   for(oi=1;oi<arr->n_order;oi++) {
     cur=arr->node[arr->order[oi]];
-    if(cur->type==HC_C_BASE_PTR)
-      for(idx=0;idx!=member_cnt;idx++) {
-        foff=foff_lookup[idx].i32[0];
-        if(foff==cur->ic_data) {
-          cur->ic_data=foff_lookup[idx].i32[1];
-          break;
-        }
-      }
-  }
-  Free(foff_lookup);
-
-  // Resolve forwarded types and copy the C-contract RT_* in one walk.
-  for(oi=1;oi<arr->n_order;oi++) {
-    cur=arr->node[arr->order[oi]];
+    if(cur->ic_line&&cur->ic_line>=cc->min_line) {
+      if(cur->ic_line>reported_max_ln)
+        reported_max_ln=cur->ic_line;
+      if(cur->ic_line<reported_min_ln)
+        reported_min_ln=cur->ic_line;
+    }
     if(cur->ic_class)
       cur->ic_class=OptClassFwd(cur->ic_class);
     if(cur->type==IC_ADD&&cur->length==CIR_ADDR_INDEX) {
@@ -759,6 +751,13 @@ found_offset:;;
       goto next_raw;
     }
     if(cur->type==HC_C_BASE_PTR) {
+      for(idx=0;idx!=member_cnt;idx++) {
+        foff=foff_lookup[idx].i32[0];
+        if(foff==cur->ic_data) {
+          cur->ic_data=foff_lookup[idx].i32[1];
+          break;
+        }
+      }
       // Finalize the frame-slot raw type here, where the execution successor
       // is known: address-of and pointer slots are generic pointers.
       CIRNode *aft=NULL;
@@ -797,6 +796,7 @@ found_offset:;;
       cur->raw=RT_PTR;
 next_raw:;
   }
+  Free(foff_lookup);
   //
   // The old C-side handoff assigned static locals their offsets in a separate
   // statics census (after the frame-offset remap above).  Keep that here: the
@@ -815,20 +815,6 @@ next_raw:;
     }
     if(statics_sz&7)
       statics_sz+=8-(statics_sz&7);
-  }
-  // The old C handoff also reported the source-line span of every emitted
-  // node to AiwniosCompile.  In the direct-adoption path the nodes are already
-  // in C shape, but that census still has to run: without it aiwnios_dbg_info
-  // stays NULL and the function's debug body[] never gets its end address
-  // (Uf() then reads a stale NULL and prints a garbage "Code Size").
-  for(oi=1;oi<arr->n_order;oi++) {
-    cur=arr->node[arr->order[oi]];
-    if(cur->ic_line&&cur->ic_line>=cc->min_line) {
-      if(cur->ic_line>reported_max_ln)
-        reported_max_ln=cur->ic_line;
-      if(cur->ic_line<reported_min_ln)
-        reported_min_ln=cur->ic_line;
-    }
   }
   // Reinterpret the few HolyC-specific opcodes in place; no C IR graph is
   // built and no per-node FFI call is made.

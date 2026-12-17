@@ -362,7 +362,7 @@ fn libcalls() -> &'static [(&'static str, usize); 4] {
 // list; nodes are read in place and never copied or translated.
 // Public so cbindgen emits the C #define too -- one source of truth.
 pub const CL_NODE_NONE: u32 = 0xFFFF_FFFF;
-const CIR_CHUNK_BITS: u32 = 5;
+const CIR_CHUNK_BITS: u32 = 8;
 const CIR_CHUNK_MASK: u32 = (1u32 << CIR_CHUNK_BITS) - 1;
 #[repr(C)]
 #[derive(Clone, Copy)]

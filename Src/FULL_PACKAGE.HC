@@ -323,6 +323,11 @@ U0 ImportSymbolsCB(U8 *name,U8 *addr) {
 #ifdef GEN_HEADERS
 CDoc *unfound=DocNew("unfound.DD");
 #endif
+#ifdef IMPORT_AIWNIOS_SYMS
+import U0 ImportSymbolsToHolyCDirect(U8 *ht,U8 *hc);
+#else
+extern U0 ImportSymbolsToHolyCDirect(U8 *ht,U8 *hc);
+#endif
 U0 InitSymbols() {
 #ifdef TARGET_WASM
   ExePrint("#define TARGET_WASM\n;");
@@ -344,11 +349,14 @@ U0 InitSymbols() {
 #endif
 #ifdef STAGE1
   ExePutS(KernelAHH,"/Src/KernelA.HH");
-  ImportSymbolsToHolyC(&ImportSymbolsCB);
 #else
 //BOOTSTRAP is defined
   ExeFile("T:/Src/KernelA.HH");
+#endif
+#ifdef GEN_HEADERS
   ImportSymbolsToHolyC(&ImportSymbolsCB);
+#else
+  ImportSymbolsToHolyCDirect(Fs->hash_table,NULL);
 #endif
   // Load the line/address map in command-line sessions too.  Without it
   // Uf(), Man(), SrcLineNum() and %%P call-stack formatting have no symbol

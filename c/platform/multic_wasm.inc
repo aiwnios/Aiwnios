@@ -86,6 +86,7 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   /* The seth task will set this too, but publishing it here keeps any
    * caller that waits on CCPU.ready from spinning while the worker starts. */
   aiwn_wasm_cpu_ready(gs);
+  AiwnMemEnableMultithreaded();
   if (pthread_create(&tid, NULL, aiwn_core_thread, pair) != 0) {
     free(pair);
     return;

@@ -56,6 +56,11 @@ typedef struct CLexer {
 #define LEXF_UNTIL_NEWLINE 8
   int64_t flags, cur_char;
   int64_t cur_tok;
+  /* Per-token lazy keyword cache: populated on first LexCurKw() check for
+   * TK_NAME and invalidated on every Lex() advance, eliminating 10-15 repeat
+   * HTT_KEYWORD HashFind probes per statement/declaration. */
+  int32_t cur_kw;
+  uint8_t cur_kw_valid;
   struct CHeapCtrl *hc;
 } CLexer;
 typedef enum {
@@ -825,6 +830,7 @@ void __HC_ICSetLine(CIRNode *r, int64_t ln);
 char *Load(char *fbuf, int64_t size);
 
 void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr));
+void ImportSymbolsToHolyCDirect(void *hc_ht, void *adam_data_heap);
 CCmpCtrl *CmpCtrlDel(CCmpCtrl *d);
 
 void __HC_SetAOTRelocBeforeRIP(CIRNode *r, int64_t off);

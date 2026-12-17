@@ -9,6 +9,7 @@
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
+#include "hc_ir_mirror.h"
 #include "aiwn_que.h"
 #include "aiwn_wasm.h"
 #include "aiwn_wasm_bundle.h"
@@ -1019,6 +1020,51 @@ void ImportSymbolsToHolyC(void (*cb)(char *name, void *addr)) {
     return;
   ImportSymsState st = {cb};
   HashTableForEach(Fs->hash_table, import_syms_cb, &st);
+}
+
+typedef struct ImportSymsDirectState {
+  HcCHashTable *hc_ht;
+  CHeapCtrl *hc;
+} ImportSymsDirectState;
+
+static void import_syms_direct_one(ImportSymsDirectState *st, const char *name,
+                                   void *addr) {
+  if (!name)
+    return;
+  HcCHash *find = HcHashFind((const uint8_t *)name, st->hc_ht, UINT64_MAX, 1);
+  if (find && (find->type & HC_HTT_GLBL_VAR)) {
+    ((HcCHashGlblVar *)find)->data_addr = (uint8_t *)addr;
+  } else if (find && (find->type & HC_HTT_FUN)) {
+    HcCHashFun *fn = (HcCHashFun *)find;
+    if (!(fn->base.flags & HC_FF_INTERNAL)) {
+      fn->exe_addr = (uint8_t *)addr;
+      fn->base.flags &= ~(uint16_t)HC_CF_EXTERN;
+    }
+  } else {
+    HcCHashExport *ex = (HcCHashExport *)A_CALLOC(sizeof(HcCHashExport), st->hc);
+    ex->base.base.str = (uint8_t *)A_STRDUP((char *)name, st->hc);
+    ex->base.base.type = (uint32_t)HC_HTT_EXPORT_SYS_SYM;
+    ex->val = (int64_t)(uintptr_t)addr;
+    HcHashAdd(&ex->base.base, st->hc_ht);
+  }
+}
+
+static void import_syms_direct_cb(CHash *h, void *ud) {
+  ImportSymsDirectState *st = ud;
+  if (h->type & HTT_EXPORT_SYS_SYM) {
+    import_syms_direct_one(st, h->str, ((CHashExport *)h)->val);
+  } else if (h->type & HTT_FUN) {
+    import_syms_direct_one(st, h->str, ((CHashFun *)h)->fun_ptr);
+  }
+}
+
+// Direct C->HcCHashTable symbol import: avoids ~3,000 FFI_CALL_TOS_2 crossings
+// into ImportSymbolsCB during bootstrap and every HCRT startup.
+void ImportSymbolsToHolyCDirect(void *hc_ht, void *adam_data_heap) {
+  if (AiwnNoImportCached() || !hc_ht)
+    return;
+  ImportSymsDirectState st = {(HcCHashTable *)hc_ht, (CHeapCtrl *)adam_data_heap};
+  HashTableForEach(Fs->hash_table, import_syms_direct_cb, &st);
 }
 #if defined(__EMSCRIPTEN__)
 int AiwnWasmLinkBundle(void *ptr, int64_t len, int64_t data_base,

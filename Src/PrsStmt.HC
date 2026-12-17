@@ -17,7 +17,7 @@ CHashClass *PrsClass(CCmpCtrl *cc,I64 keyword,I64 fsp_flags,Bool is_extern)
     else
       tmpc=HashSingleTableFind(cc->cur_str,cc->htc.glbl_hash_table,HTT_CLASS);
     if (tmpc) {
-      if (!Bt(&tmpc->flags,Cf_EXTERN))
+      if (!(tmpc->flags&(1<<Cf_EXTERN)))
 	tmpc=NULL;
       else if (tmpc->use_cnt<3)
 	UnusedExternWarning(cc,tmpc);
@@ -74,7 +74,7 @@ CHashFun *PrsFunJoin(CCmpCtrl *cc,CHashClass *tmp_return,
 	tmpf=NULL;
     } else
       if ((tmpf=HashSingleTableFind(name,cc->htc.glbl_hash_table,HTT_FUN)) &&
-	    !Bt(&tmpf->flags,Cf_EXTERN))
+	    !(tmpf->flags&(1<<Cf_EXTERN)))
 	tmpf=NULL;
     if (tmpf && tmpf->use_cnt<3)
       UnusedExternWarning(cc,tmpf);
@@ -122,7 +122,7 @@ CHashFun *PrsFunJoin(CCmpCtrl *cc,CHashClass *tmp_return,
   HashSrcFileSet(cc,tmpf);
   PrsVarLst(cc,tmpf,PRS0_NULL|PRS1_FUN_ARG);
   tmpf->arg_cnt=tmpf->member_cnt;
-  if (0<tmpf->arg_cnt<<3<=I16_MAX && !Bt(&tmpf->flags,Ff_DOT_DOT_DOT))
+  if (0<tmpf->arg_cnt<<3<=I16_MAX && !(tmpf->flags&(1<<Ff_DOT_DOT_DOT)))
     LBts(&tmpf->flags,Ff_RET1);
   tmpm=tmpf->member_lst_and_root;
   while (tmpm) {
@@ -377,7 +377,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
 	  break;
 	default:
 	  if (cc->flags&CCF_AOT_COMPILE) {
-	    if (Bt(&cc->opts,OPTf_GLBLS_ON_DATA_HEAP)) {
+	    if (cc->opts&(1<<OPTf_GLBLS_ON_DATA_HEAP)) {
 //	      if (cc->token=='=')
 //		LexExcept(cc,"Can't init glbl var on data heap in AOT module ");
 	      tmpg=CAlloc(sizeof(CHashGlblVar));
@@ -414,7 +414,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
 		AOTStoreCodeU8(cc,0); //Init AOT glbl to zero.
 	    }
 	  } else {
-	    if (Bt(&cc->opts,OPTf_GLBLS_ON_DATA_HEAP)) {
+	    if (cc->opts&(1<<OPTf_GLBLS_ON_DATA_HEAP)) {
 	      tmpg=CAlloc(sizeof(CHashGlblVar),Fs);
 	      tmpg->data_addr=MAlloc(j);
 	      tmpg->flags=GVF_DATA_HEAP;
@@ -492,7 +492,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
 	Lex(cc);
 	PrsGlblInit(cc,tmpg,2);
 	if (cc->flags&CCF_AOT_COMPILE) {
-	  if (!Bt(&cc->opts,OPTf_GLBLS_ON_DATA_HEAP)) {
+	  if (!(cc->opts&(1<<OPTf_GLBLS_ON_DATA_HEAP))) {
 	  } else
 //Nroot is modifing Load to include the ->data_addr in the IET_DATA_HEAP and in loader.c
 	    tmpg->heap_glbl->data=MAllocIdent(tmpg->data_addr);
@@ -1278,7 +1278,7 @@ fsp_flags=FSF_ASM;
 		    LexExcept(cc,"Not allowed in fun");
 		  Lex(cc);
 		  case KW__EXTERN:
-		    if (Bt(&cc->opts,OPTf_EXTERNS_TO_IMPORTS))
+		    if (cc->opts&(1<<OPTf_EXTERNS_TO_IMPORTS))
 		      goto sm_underscore_import;
 		    if (cc->token!=TK_IDENT || !(tmpex=cc->hash_entry) ||
 			  !(tmpex->type & HTT_EXPORT_SYS_SYM))
@@ -1323,7 +1323,7 @@ sm_underscore_import:
 		    if (!tmpex ||
 			  !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
 		      LexExcept(cc,"Expecting type at ");
-		    if (Bt(&cc->opts,OPTf_EXTERNS_TO_IMPORTS))
+		    if (cc->opts&(1<<OPTf_EXTERNS_TO_IMPORTS))
 		      goto sm_import;
 		    Lex(cc);
 		    PrsGlblVarLst(cc,PRS0_EXTERN|PRS1_NULL,tmpex,0,fsp_flags);
@@ -1377,7 +1377,7 @@ sm_import:
 		    tmp_untry=HashFind("SysUntry",
 			  cc->htc.hash_table_lst,HTT_FUN);
 		    for (i=0;i<try_cnt;i++) {
-		      if (Bt(&tmp_untry->flags,Cf_EXTERN)) {
+		      if (tmp_untry->flags&(1<<Cf_EXTERN)) {
 		        cc->abs_cnts.externs++;
 		        if (cc->flags&CCF_AOT_COMPILE) {
 			  RPNAddNew(cc,IC_ADDR_IMPORT,

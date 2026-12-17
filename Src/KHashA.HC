@@ -26,15 +26,21 @@ I64 HashIdx(U8 *str,I64 mask)
 
 CHash *HashFind(U8 *needle,CHashTable *table,I64 mask,I64 inst=1)
 {
-  // Hash the identifier once; the old recursion rehashed it at every level
-  // of the table chain.  Keep the original goto/ret shape otherwise.
-  I64 h=HashMix(HashStr(needle)),idx;
+  // Inline HashStr + HashMix and first-byte check to avoid 2-3 calls per lookup.
+  I64 h=5381,idx;
+  U8 *s=needle;
+  U8 c0=*s;
+  while (*s)
+    h+=(h<<5)+h+*s++;
+  h^=h>>16;
+  h*=0x9E3779B97F4A7C15;
+  h^=h>>15;
   CHash *ret;
   while(table) {
     idx=h&table->mask; // hash once for the whole table chain
     for(ret=table->body[idx];ret;ret=ret->next) {
       if(ret->type&mask)
-        if(!StrCmp(ret->str,needle)) {
+        if(*ret->str==c0 && !StrCmp(ret->str,needle)) {
           if(!--inst) {
             ret->use_cnt++;
             goto pass;
@@ -50,11 +56,19 @@ pass:
 
 CHash *HashSingleTableFind(U8 *needle,CHashTable *table,I64 mask,I64 inst=1)
 {
-  I64 idx=HashIdx(needle,table->mask);
+  I64 h=5381,idx;
+  U8 *s=needle;
+  U8 c0=*s;
+  while (*s)
+    h+=(h<<5)+h+*s++;
+  h^=h>>16;
+  h*=0x9E3779B97F4A7C15;
+  h^=h>>15;
+  idx=h&table->mask;
   CHash *ret;
   for(ret=table->body[idx];ret;ret=ret->next) {
     if(ret->type&mask)
-      if(!StrCmp(ret->str,needle))
+      if(*ret->str==c0 && !StrCmp(ret->str,needle))
         if(!--inst) {
           ret->use_cnt++;
           goto pass;

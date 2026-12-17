@@ -254,8 +254,48 @@ static bool LexEndsAtEllipsis(const CLexer *lex) {
          lex->file->text[lex->file->pos + 1] == '.';
 }
 
+static const uint8_t lex_ident_cont[256] = {
+    // 0..31
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+    // 32..63 ('0'..'9' at 48..57)
+    0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,0,
+    // 64..95 ('@' at 64, 'A'..'Z' at 65..90, '_' at 95)
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,1,
+    // 96..127 ('a'..'z' at 97..122)
+    0,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,0,0,0,0,0,
+    // 128..255 (CP437 high bytes)
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+    1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,
+};
+
 int64_t Lex(CLexer *lex) {
 re_enter:;
+  lex->cur_kw_valid = 0;
+  // Fast inline skip for spaces/tabs/newlines when no put-back char is pending.
+  if (__builtin_expect(!(lex->flags & (LEXF_USE_LAST_CHAR | LEXF_UNTIL_NEWLINE)) && lex->file, 1)) {
+    CLexFile *fl = lex->file;
+    const unsigned char *text = (const unsigned char *)fl->text;
+    int64_t pos = fl->pos;
+    unsigned char c;
+    for (;;) {
+      c = text[pos];
+      if (c == ' ' || c == '\t' || c == 0x1f) {
+        pos++;
+        fl->col++;
+      } else if (c == '\n') {
+        pos++;
+        fl->ln++;
+        fl->col = 0;
+      } else if (c == 5 || c == '\r') {
+        pos++;
+      } else {
+        break;
+      }
+    }
+    fl->pos = pos;
+  }
   int64_t chr1 = LexAdvChr(lex), chr2;
   int64_t has_base = 0, base = 10, integer = 0, decimal = 0, exponet = 0,
           zeros = 0, idx = 0, old_flags, in_else = 0;
@@ -592,39 +632,64 @@ re_enter:;
   case 'a' ... 'z':
   case 'A' ... 'Z':
   case 0x80 ... 0xff:
-    lex->flags |= LEXF_USE_LAST_CHAR;
+    lex->string[idx++] = (char)chr1;
+    // Fast direct-buffer identifier scan when inside an active file buffer.
+    if (__builtin_expect(!(lex->flags & LEXF_USE_LAST_CHAR) && lex->file, 1)) {
+      CLexFile *fl = lex->file;
+      const unsigned char *text = (const unsigned char *)fl->text;
+      int64_t pos = fl->pos;
+      int64_t start_pos = pos;
+      for (;;) {
+        unsigned char c = text[pos];
+        if (!lex_ident_cont[c])
+          break;
+        if (__builtin_expect(idx + 1 >= STR_LEN, 0)) {
+          fl->col += pos - start_pos;
+          fl->pos = pos;
+          LexErr(lex, "Name is too long.");
+          return lex->cur_tok = ERR;
+        }
+        lex->string[idx++] = (char)c;
+        pos++;
+      }
+      fl->col += pos - start_pos;
+      fl->pos = pos;
+      if (__builtin_expect(text[pos] != 0 && text[pos] != 5 && text[pos] != '\r', 1)) {
+        lex->string[idx++] = 0;
+        if (!(lex->flags & LEXF_NO_EXPAND)) {
+          define = HashFind(lex->string, Fs->hash_table, HTT_DEFINE_STR, 1);
+          if (define) {
+            new_file = A_MALLOC(sizeof(CLexFile), NULL);
+            new_file->dir = NULL;
+            new_file->last = lex->file;
+            new_file->filename = A_STRDUP(define->base.str, NULL);
+            new_file->pos = new_file->col = new_file->ln = 0;
+            new_file->text = A_STRDUP(define->data, NULL);
+            lex->file = new_file;
+            goto re_enter;
+          }
+        }
+        lex->str_len = idx;
+        return lex->cur_tok = TK_NAME;
+      }
+    }
     for (;;) {
-      switch (chr1 = LexAdvChr(lex)) {
-      case '_':
-      case '@':
-      case 'a' ... 'z':
-      case 'A' ... 'Z':
-      case '0' ... '9':
-      case 0x80 ... 0xff:
+      chr1 = LexAdvChr(lex);
+      if (chr1 >= 0 && chr1 < 256 && lex_ident_cont[chr1]) {
         if (idx + 1 >= STR_LEN) {
           LexErr(lex, "Name is too long.");
           return lex->cur_tok = ERR;
         }
         lex->string[idx++] = chr1;
-        break;
-      default:
+      } else {
         lex->flags |= LEXF_USE_LAST_CHAR;
         lex->string[idx++] = 0;
         if (!(lex->flags & LEXF_NO_EXPAND)) {
           define = HashFind(lex->string, Fs->hash_table, HTT_DEFINE_STR, 1);
           if (define) {
-            //
-            // Move the of cursor backwards as we moved forwards when getting
-            // the name NULL+
-            // ---->Cur
-            //   to
-            // --->(at plus)
-            //
             if (lex->file && lex->file->pos > 0)
               lex->file->pos--;
-            // We dont want to use the last charactor now that we are in a macro
             lex->flags &= ~LEXF_USE_LAST_CHAR;
-            //
             new_file = A_MALLOC(sizeof(CLexFile), NULL);
             new_file->dir = NULL;
             new_file->last = lex->file;

@@ -97,6 +97,7 @@ static void e2k_launch(CorePair args, int background) {
 #endif
     return;
   }
+  AiwnMemEnableMultithreaded();
   CCPU *c = &cores[args.num];
   pthread_mutex_lock(&e2k_cores_lock);
   if (c->joinable || c->guest ||

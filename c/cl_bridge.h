@@ -70,6 +70,8 @@ _Static_assert(__builtin_offsetof(CLFlatNode, misc4) ==
 
 static inline const CLFlatNode *CL_IrNode(const CLIrArray *a, uint32_t exec) {
   uint32_t phys = (uint32_t)a->order[exec];
+  if (__builtin_expect(phys < CIR_CHUNK_SZ, 1))
+    return (const CLFlatNode *)a->chunks[0] + phys;
   return (const CLFlatNode *)a->chunks[phys >> CL_IR_CHUNK_BITS] +
          (phys & CL_IR_CHUNK_MASK);
 }
@@ -80,9 +82,11 @@ static inline const CLFlatNode *CL_IrNode(const CLIrArray *a, uint32_t exec) {
 static inline uint32_t CL_IrLink(const CLIrArray *a, int32_t phys) {
   if (phys <= 0)
     return CL_NODE_NONE;
-  const CLFlatNode *nd =
-      (const CLFlatNode *)a->chunks[(uint32_t)phys >> CL_IR_CHUNK_BITS] +
-      ((uint32_t)phys & CL_IR_CHUNK_MASK);
+  uint32_t u = (uint32_t)phys;
+  const CLFlatNode *nd = __builtin_expect(u < CIR_CHUNK_SZ, 1)
+                             ? (const CLFlatNode *)a->chunks[0] + u
+                             : (const CLFlatNode *)a->chunks[u >> CL_IR_CHUNK_BITS] +
+                                   (u & CL_IR_CHUNK_MASK);
   int32_t pos = nd->order_pos;
   if (pos > 0 && pos < a->n_order && a->order[pos] == phys)
     return (uint32_t)pos;

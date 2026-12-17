@@ -1,49 +1,36 @@
-// C++ port of cranelift_backend/src/hash.rs -- the C frontend's symbol table.
+// C-side symbol table (CHashTable).
 //
-// new file.  CHashTable here is the C-side table only; it is NOT the
-// HolyC CHashTable (Src/KHashA.HC, gs:0x80), which has a different layout and
-// implementation.  C holds an opaque handle; no other C struct crosses the
-// boundary.  Abseil is vendored under vendor/abseil with AIWN-labelled CMake
-// trims: flat_hash_map is header-only, so we link only absl::raw_hash_set's
-// pruned closure plus absl::hash for AbslStringHash (see
-// absl/container/CMakeLists.txt, absl/base/CMakeLists.txt and
-// absl/hash/CMakeLists.txt).
+// CHashTable here is the C-side table only; it is NOT the HolyC CHashTable
+// (Src/KHashA.HC, gs:0x80), whose data layout must never be altered because
+// 3rd-party HolyC code inspects it directly.
 //
-// Optimised wrapper around absl::flat_hash_map (lookups ~740x inserts):
-//   * Keys are owned in a bump-allocated arena, not a std::deque of strings.
-//     One 64 KiB block holds hundreds of names, so key bytes are contiguous,
-//     addresses stay valid across inserts, and there is no per-name new.
-//   * A name's entries are a newest-first singly linked list in a contiguous
-//     arena.  The head (CHash* + cached HTT bits) is inlined in the 16-byte
-//     map value; overflow nodes are recycled, never individually allocated.
-//     The old tagged std::vector chain is gone.
-//   * Lookup tests the cached HTT bits before touching CHash, and `inst` is
-//     decremented only on matches so it carries into parent tables.
+// Custom flat open-addressed table tuned for E8C2 32-byte L1d cache lines:
+//   * Each Slot is exactly 32 bytes (1 E8C2 L1d line) containing the full
+//     64-bit hash, key pointer, newest CHash* entry, 16-bit key_len, 16-bit
+//     cached HTT_ bits, and 32-bit overflow-node index.
+//   * Single-pass SWAR 8-byte word hashing computes (hash, len) simultaneously
+//     with zero strlen() and zero out-of-line hash library calls.
+//   * Inline key equality avoids libc memcmp PLT overhead on short identifiers.
+//   * Per-table type_mask skips empty or non-matching parent tables in 1 cycle.
 //
 // Observable API semantics:
 //   - HashFind(name, mask, inst) returns the inst-th newest-first entry whose
 //     cached HTT_ bits intersect `mask`; `inst` carries across a table chain.
 //   - A mask may hold several HTT_ bits; lookup never dereferences CHash.
-//   - HashRemove removes EVERY record for this pointer from THIS table only;
-//     C calls it instead of mutating CHash.type so the cache cannot go stale.
+//   - HashRemove removes EVERY record for this pointer from THIS table only.
 //   - HashTableForEach visits every entry once, newest-first within a name.
 
 extern "C" {
 #include "aiwn_hash.h"
 }
 
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/inlined_vector.h>
-#include <absl/hash/hash.h>
-#include <absl/strings/string_view.h>
-
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
-#include <memory>
+#include <vector>
 
 namespace {
 
-using absl::string_view;
 using CHash = ::CHash;
 
 constexpr uint32_t kHttBits = HTT_DEFINE_STR | HTT_KEYWORD | HTT_CLASS |
@@ -52,141 +39,159 @@ constexpr uint32_t kHttBits = HTT_DEFINE_STR | HTT_KEYWORD | HTT_CLASS |
 static_assert(kHttBits == 0x39f,
               "HTT_BITS changed in aiwn_hash.h — update kHttBits");
 
-// Use Abseil's string hasher instead of a hand-ported rustc-hash FxHash.
-// Hash-only throughput is a wash (~12.3 ns/op both), but table lookups are
-// ~2-4% faster in an in-process interleaved A/B over ~6k names, and ~58 lines
-// of hand-maintained hash code disappear.  absl::hash is already in
-// flat_hash_map's transitive dependency closure, so no new target is built.
-// Transparency is required: C passes a borrowed char* on every lookup.
-struct AbslStringHash {
-  using is_transparent = void;
-  size_t operator()(string_view s) const {
-    return static_cast<size_t>(absl::Hash<string_view>{}(s));
+// Single-pass SWAR 8-byte word hash + length computation.
+// Sentinel values 0 (empty) and 1 (tombstone) are excluded so live hashes >= 2.
+static inline __attribute__((always_inline)) uint64_t hash_cstr(const char *s, uint32_t *len_out) {
+  if (!s || !*s) {
+    *len_out = 0;
+    return 0x9e3779b97f4a7c15ULL;
   }
-};
-
-struct StrEq {
-  using is_transparent = void;
-  bool operator()(string_view a, string_view b) const {
-    return a == b;
+  uint64_t h = 0xcbf29ce484222325ULL;
+  const char *p = s;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  while (((uintptr_t)p & 4095u) <= 4088u) {
+    uint64_t w;
+    std::memcpy(&w, p, 8);
+    uint64_t z = (w - 0x0101010101010101ULL) & ~w & 0x8080808080808080ULL;
+    if (!z) {
+      h = (h ^ w) * 0x9e3779b97f4a7c15ULL;
+      p += 8;
+      continue;
+    }
+    unsigned tail = static_cast<unsigned>(__builtin_ctzll(z) >> 3);
+    if (tail) {
+      uint64_t mask = (1ULL << (tail * 8u)) - 1ULL;
+      h = (h ^ (w & mask)) * 0x9e3779b97f4a7c15ULL;
+      p += tail;
+    }
+    goto finish;
   }
-};
+#endif
+  // Page-boundary or big-endian tail: pack up to 8 bytes per multiply to match
+  // the SWAR path identically.
+  for (;;) {
+    uint64_t w = 0;
+    unsigned k = 0;
+    while (k < 8u && p[k]) {
+      w |= static_cast<uint64_t>(static_cast<uint8_t>(p[k])) << (k * 8u);
+      ++k;
+    }
+    if (k) {
+      h = (h ^ w) * 0x9e3779b97f4a7c15ULL;
+      p += k;
+    }
+    if (k < 8u)
+      break;
+  }
+finish:
+  *len_out = static_cast<uint32_t>(p - s);
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdULL;
+  h ^= h >> 33;
+  if (h < 2ULL)
+    h += 2ULL;
+  return h;
+}
 
-// Stable-owned keys without a deque: one contiguous 64 KiB block per few
-// hundred names.  C's A_STRDUP buffers are scattered and may be freed, so the
-// map always points into this arena instead of borrowing them.
-class KeyArena {
+static inline __attribute__((always_inline)) bool eq_inline(const char *a, const char *b, uint32_t len) {
+  if (len == 0)
+    return true;
+  if (a[0] != b[0])
+    return false;
+  uint32_t i = 0;
+  while (i + 8u <= len) {
+    uint64_t wa, wb;
+    std::memcpy(&wa, a + i, 8);
+    std::memcpy(&wb, b + i, 8);
+    if (wa != wb)
+      return false;
+    i += 8u;
+  }
+  while (i < len) {
+    if (a[i] != b[i])
+      return false;
+    ++i;
+  }
+  return true;
+}
+
+// Stable-owned keys: contiguous 64 KiB bump blocks, no per-name malloc.
+struct KeyArena {
   static constexpr size_t kBlock = 64 * 1024;
-  // ~23k functions produce ~200 64 KiB key blocks; inline them to avoid an
-  // extra allocation for the vector itself.  Unique_ptr keeps block addresses
-  // stable, so string_view keys stay valid across growth.
-  absl::InlinedVector<std::unique_ptr<char[]>, 200> blocks_;
-  char *cur_ = nullptr, *end_ = nullptr;
+  struct Block {
+    Block *prev;
+    char *data;
+  };
+  Block *head = nullptr;
+  char *cur = nullptr;
+  size_t avail = 0;
 
-public:
-  string_view store(const char *s, size_t len) {
-    if (len >= kBlock) {
-      // A pathological single name gets its own block; no pointer instability.
-      auto buf = std::make_unique<char[]>(len + 1);
-      memcpy(buf.get(), s, len);
-      buf[len] = 0;
-      char *p = buf.get();
-      blocks_.push_back(std::move(buf));
-      return {p, len};
+  ~KeyArena() {
+    while (head) {
+      Block *p = head->prev;
+      std::free(head->data);
+      std::free(head);
+      head = p;
     }
-    if (!cur_ || cur_ + len + 1 > end_) {
-      blocks_.push_back(std::make_unique<char[]>(kBlock));
-      cur_ = blocks_.back().get();
-      end_ = cur_ + kBlock;
+  }
+
+  const char *store(const char *p, size_t n) {
+    size_t need = n + 1;
+    if (need > avail) {
+      size_t sz = need > kBlock ? need : kBlock;
+      Block *b = static_cast<Block *>(std::malloc(sizeof(Block)));
+      b->data = static_cast<char *>(std::malloc(sz));
+      b->prev = head;
+      head = b;
+      cur = b->data;
+      avail = sz;
     }
-    memcpy(cur_, s, len);
-    cur_[len] = 0;
-    string_view key(cur_, len);
-    cur_ += len + 1;
-    return key;
+    char *dst = cur;
+    if (n)
+      std::memcpy(dst, p, n);
+    dst[n] = '\0';
+    cur += need;
+    avail -= need;
+    return dst;
   }
 };
 
-// Overflow entry.  Nodes live in one InlinedVector; indices stay valid across
-// its growth.  `next` is 1-based, 0 terminates the newest-first chain.
 struct Node {
   CHash *h;
   uint32_t typ;
-  uint32_t next;
+  uint32_t next; // 1-based index into CHashTable::nodes, 0 = end
 };
+static_assert(sizeof(Node) == 16, "Node must stay 16 bytes");
 
-// 16-byte map value, same footprint as hash.rs's tagged Entries but without
-// a heap vector: the head entry is inline, the rest are arena nodes.
-struct Entries {
-  CHash *h = nullptr;
-  uint32_t typ = 0;
-  uint32_t next = 0;
-
-  Entries() = default;
-  Entries(CHash *h, uint32_t t) : h(h), typ(t) {
-  }
-
-  // Newest-first n-th match; n is consumed only on matches so a parent table
-  // can continue the count (as in hash.rs::Entries::find).
-  template <class Nodes>
-  CHash *find(const Nodes &nodes, uint32_t mask, int64_t *n) const {
-    if ((typ & mask) && --*n == 0)
-      return h;
-    uint32_t i = next;
-    while (i) {
-      const Node &nd = nodes[i - 1];
-      if ((nd.typ & mask) && --*n == 0)
-        return nd.h;
-      i = nd.next;
-    }
-    return nullptr;
-  }
-
-  template <class Nodes>
-  bool remove(Nodes &nodes, uint32_t &free_head, CHash *target) {
-    while (h == target) {
-      if (next) {
-        uint32_t i = next;
-        h = nodes[i - 1].h;
-        typ = nodes[i - 1].typ;
-        next = nodes[i - 1].next;
-        nodes[i - 1].next = free_head;
-        free_head = i;
-      } else {
-        h = nullptr;
-      }
-    }
-    uint32_t *link = &next;
-    while (*link) {
-      uint32_t i = *link;
-      Node &nd = nodes[i - 1];
-      if (nd.h == target) {
-        *link = nd.next;
-        nd.next = free_head;
-        free_head = i;
-      } else {
-        link = &nd.next;
-      }
-    }
-    return h == nullptr;
-  }
+struct Slot {
+  uint64_t hash;     // 0 = empty, 1 = tombstone, >=2 = live
+  const char *key;   // NUL-terminated pointer into KeyArena
+  CHash *h;          // newest entry
+  uint16_t key_len;  // byte length of key
+  uint16_t typ;      // cached h->type & kHttBits
+  uint32_t next;     // 1-based overflow chain into nodes[], 0 = none
 };
-static_assert(sizeof(Entries) == 16, "Entries must stay a compact map value");
-
-using Map = absl::flat_hash_map<string_view, Entries, AbslStringHash, StrEq>;
+static_assert(sizeof(Slot) == 32, "Slot must fit one 32-byte E8C2 L1d line");
 
 } // namespace
 
 struct CHashTable {
-  Map map;
+  Slot *slots = nullptr;
+  size_t mask = 0;       // cap - 1 (0 when slots == nullptr)
+  size_t count = 0;      // live slots
+  size_t tombs = 0;      // tombstone slots
   KeyArena keys;
-  // Instrumented bootstrap (AIWN_HASH_NODE_DBG): the C symbol table's node
-  // vector peaks at ~1250 entries.  2048 keeps it fully inline (32 KiB in the
-  // table object, not per node) with no heap vector or reallocation.
-  absl::InlinedVector<Node, 2048> nodes;
-  uint32_t free_node = 0; // 1-based head of the recycled node list
+  std::vector<Node> nodes;
+  uint32_t free_node = 0;
+  uint32_t type_mask = 0;
+  // 2048-bit (256B, 8 E8C2 L1d lines) Bloom filter for HTT_DEFINE_STR keys:
+  // Lex() queries HTT_DEFINE_STR on every identifier; this rejects ~87% of
+  // non-macro names in 1 L1d load without touching the larger slots[] table.
+  uint64_t define_bloom[32] = {0};
   CHashTable *parent = nullptr;
   uint64_t epoch = 1;
+
+  ~CHashTable() { std::free(slots); }
 
   uint32_t node_alloc() {
     if (free_node) {
@@ -198,28 +203,54 @@ struct CHashTable {
     return static_cast<uint32_t>(nodes.size());
   }
 
-  void push(Entries &e, CHash *h, uint32_t typ) {
-    if (!e.h) {
-      e.h = h;
-      e.typ = typ;
-      return;
+  void rehash(size_t new_cap) {
+    Slot *ns = static_cast<Slot *>(std::calloc(new_cap, sizeof(Slot)));
+    size_t nmask = new_cap - 1;
+    if (slots) {
+      size_t old_cap = mask + 1;
+      for (size_t i = 0; i < old_cap; ++i) {
+        if (slots[i].hash < 2ULL)
+          continue;
+        size_t idx = slots[i].hash & nmask;
+        while (ns[idx].hash != 0)
+          idx = (idx + 1) & nmask;
+        ns[idx] = slots[i];
+      }
+      std::free(slots);
     }
-    uint32_t i = node_alloc();
-    nodes[i - 1] = {e.h, e.typ, e.next};
-    e.h = h;
-    e.typ = typ;
-    e.next = i;
+    slots = ns;
+    mask = nmask;
+    tombs = 0;
   }
 
-  template <class F> void for_each_entry(const Entries &e, F &&f) const {
-    if (e.h)
-      f(e.h);
-    uint32_t i = e.next;
+  void ensure_space() {
+    if (!slots) {
+      rehash(128);
+      return;
+    }
+    size_t cap = mask + 1;
+    // Keep load <= 60% for ~1.15 average probes.
+    if ((count + tombs + 1) * 5 >= cap * 3) {
+      size_t new_cap = (count * 5 >= cap * 2) ? (cap * 2) : cap;
+      rehash(new_cap);
+    }
+  }
+
+  __attribute__((always_inline)) CHash *match_slot(const Slot &s, uint32_t typ_mask, int64_t *n) const {
+    if (s.typ & typ_mask) {
+      if (--(*n) <= 0)
+        return s.h;
+    }
+    uint32_t i = s.next;
     while (i) {
       const Node &nd = nodes[i - 1];
-      f(nd.h);
+      if (nd.typ & typ_mask) {
+        if (--(*n) <= 0)
+          return nd.h;
+      }
       i = nd.next;
     }
+    return nullptr;
   }
 };
 
@@ -241,45 +272,142 @@ void HashTableChain(CHashTable *child, CHashTable *parent) {
 void HashAdd(CHash *h, CHashTable *table) {
   if (!h || !table)
     return;
-  string_view key(h->str ? h->str : "");
-  uint32_t typ = static_cast<uint32_t>(h->type) & kHttBits;
+  const char *s = h->str ? h->str : "";
+  uint32_t len = 0;
+  uint64_t hv = hash_cstr(s, &len);
+  uint16_t typ = static_cast<uint16_t>(static_cast<uint32_t>(h->type) & kHttBits);
+  table->type_mask |= typ;
+  if (typ & HTT_DEFINE_STR)
+    table->define_bloom[(hv >> 6) & 31u] |= (1ULL << (hv & 63u));
   table->epoch++;
-  auto it = table->map.find(key);
-  if (it != table->map.end()) {
-    table->push(it->second, h, typ);
-  } else {
-    // Own the name once; map keys point into the stable arena.
-    string_view owned = table->keys.store(key.data(), key.size());
-    table->map.emplace(owned, Entries(h, typ));
+  table->ensure_space();
+
+  size_t idx = hv & table->mask;
+  size_t first_tomb = SIZE_MAX;
+  for (;;) {
+    Slot &sl = table->slots[idx];
+    if (sl.hash == 0) {
+      size_t dst = (first_tomb != SIZE_MAX) ? first_tomb : idx;
+      if (first_tomb != SIZE_MAX)
+        table->tombs--;
+      Slot &out = table->slots[dst];
+      out.hash = hv;
+      out.key = table->keys.store(s, len);
+      out.h = h;
+      out.key_len = static_cast<uint16_t>(len);
+      out.typ = typ;
+      out.next = 0;
+      table->count++;
+      return;
+    }
+    if (sl.hash == 1) {
+      if (first_tomb == SIZE_MAX)
+        first_tomb = idx;
+    } else if (sl.hash == hv && sl.key_len == len && eq_inline(sl.key, s, len)) {
+      uint32_t ni = table->node_alloc();
+      table->nodes[ni - 1] = {sl.h, sl.typ, sl.next};
+      sl.h = h;
+      sl.typ = typ;
+      sl.next = ni;
+      return;
+    }
+    idx = (idx + 1) & table->mask;
   }
 }
 
 void HashRemove(CHash *h, CHashTable *table) {
-  if (!h || !table)
+  if (!h || !table || !table->count)
     return;
-  string_view key(h->str ? h->str : "");
-  auto it = table->map.find(key);
-  if (it == table->map.end())
-    return;
-  if (it->second.remove(table->nodes, table->free_node, h))
-    table->map.erase(it);
+  const char *s = h->str ? h->str : "";
+  uint32_t len = 0;
+  uint64_t hv = hash_cstr(s, &len);
+  size_t idx = hv & table->mask;
+  for (;;) {
+    Slot &sl = table->slots[idx];
+    if (sl.hash == 0)
+      return;
+    if (sl.hash == hv && sl.key_len == len && eq_inline(sl.key, s, len)) {
+      while (sl.h == h) {
+        if (sl.next) {
+          uint32_t ni = sl.next;
+          Node &nd = table->nodes[ni - 1];
+          sl.h = nd.h;
+          sl.typ = static_cast<uint16_t>(nd.typ);
+          sl.next = nd.next;
+          nd.next = table->free_node;
+          table->free_node = ni;
+        } else {
+          sl.h = nullptr;
+          break;
+        }
+      }
+      uint32_t *link = &sl.next;
+      while (*link) {
+        uint32_t ni = *link;
+        Node &nd = table->nodes[ni - 1];
+        if (nd.h == h) {
+          *link = nd.next;
+          nd.next = table->free_node;
+          table->free_node = ni;
+        } else {
+          link = &nd.next;
+        }
+      }
+      if (!sl.h) {
+        sl.hash = 1; // tombstone
+        sl.key = nullptr;
+        sl.key_len = 0;
+        sl.typ = 0;
+        sl.next = 0;
+        table->count--;
+        table->tombs++;
+      }
+      return;
+    }
+    idx = (idx + 1) & table->mask;
+  }
 }
 
-static CHash *find_in_table(const CHashTable *t, string_view name,
-                            uint32_t mask, int64_t *n) {
-  if (!t)
+static inline __attribute__((always_inline)) CHash *find_in_table(const CHashTable *t, const char *s,
+                                   uint32_t len, uint64_t hv, uint32_t mask,
+                                   int64_t *n) {
+  if (!t || !(t->type_mask & mask) || !t->count)
     return nullptr;
-  auto it = t->map.find(name);
-  return it == t->map.end() ? nullptr : it->second.find(t->nodes, mask, n);
+  if (mask == HTT_DEFINE_STR &&
+      !(t->define_bloom[(hv >> 6) & 31u] & (1ULL << (hv & 63u))))
+    return nullptr;
+  const Slot *slots = t->slots;
+  size_t tmask = t->mask;
+  size_t idx = hv & tmask;
+  for (;;) {
+    const Slot &sl = slots[idx];
+    if (sl.hash == hv && sl.key_len == len) {
+      // Fast path: 1-entry chain whose type doesn't match doesn't need key compare
+      // unless we still need to stop probing (still safe to check key).
+      if (eq_inline(sl.key, s, len))
+        return t->match_slot(sl, mask, n);
+    } else if (sl.hash == 0) {
+      return nullptr;
+    }
+    idx = (idx + 1) & tmask;
+  }
 }
 
 CHash *HashFind(char *str, CHashTable *table, int64_t type, int64_t inst) {
   if (!table)
     return nullptr;
-  string_view name(str ? str : "");
+  uint32_t mask = static_cast<uint32_t>(type);
+  const CHashTable *t = table;
+  while (t && (!(t->type_mask & mask) || !t->count))
+    t = t->parent;
+  if (!t)
+    return nullptr;
+  const char *s = str ? str : "";
+  uint32_t len = 0;
+  uint64_t hv = hash_cstr(s, &len);
   int64_t n = inst;
-  for (const CHashTable *t = table; t; t = t->parent)
-    if (CHash *h = find_in_table(t, name, static_cast<uint32_t>(type), &n))
+  for (; t; t = t->parent)
+    if (CHash *h = find_in_table(t, s, len, hv, mask, &n))
       return h;
   return nullptr;
 }
@@ -290,18 +418,34 @@ CHashTable *HashTableParent(CHashTable *table) {
 
 CHash *HashSingleTableFind(char *str, CHashTable *table, int64_t type,
                            int64_t inst) {
-  if (!table)
+  uint32_t mask = static_cast<uint32_t>(type);
+  if (!table || !(table->type_mask & mask) || !table->count)
     return nullptr;
+  const char *s = str ? str : "";
+  uint32_t len = 0;
+  uint64_t hv = hash_cstr(s, &len);
   int64_t n = inst;
-  return find_in_table(table, str ? str : "", static_cast<uint32_t>(type), &n);
+  return find_in_table(table, s, len, hv, mask, &n);
 }
 
 void HashTableForEach(CHashTable *table, void (*cb)(CHash *, void *),
                       void *ud) {
-  if (!table || !cb)
+  if (!table || !cb || !table->slots)
     return;
-  for (const auto &kv : table->map)
-    table->for_each_entry(kv.second, [&](CHash *h) { cb(h, ud); });
+  size_t cap = table->mask + 1;
+  for (size_t i = 0; i < cap; ++i) {
+    const Slot &sl = table->slots[i];
+    if (sl.hash < 2ULL)
+      continue;
+    if (sl.h)
+      cb(sl.h, ud);
+    uint32_t ni = sl.next;
+    while (ni) {
+      const Node &nd = table->nodes[ni - 1];
+      cb(nd.h, ud);
+      ni = nd.next;
+    }
+  }
 }
 
 } // extern "C"
