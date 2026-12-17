@@ -400,10 +400,14 @@ public final class GraphicsShellWindowOracle {
             return new Road(0, 0);
         var colors = new HashSet<Integer>();
         long signature = 0xcbf29ce484222325L;
-        // Exclude the menu/status border and the clock text; the track and the
-        // moving cars/ bushes cover the interior.
+        // Exclude the menu/status border, clock text, and the right-hand
+        // AutoComplete StandBy popup (x>=392, y=88..272), which may finish
+        // rendering after `first` is captured; the Varoom track, cars, and
+        // bushes cover the rest of the interior.
         for (int y = 48; y < 440; y += 2)
             for (int x = 24; x < 616; x += 2) {
+                if (x >= 392 && y >= 88 && y < 272)
+                    continue;
                 int color = image.getRGB(x, y) & 0xffffff;
                 colors.add(color);
                 signature = (signature ^ color) * 0x100000001b3L;
