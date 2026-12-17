@@ -17,7 +17,10 @@ U0 ExpressionTypes(CHashClass *i,CHashClass *f,CHashClass *u0) {
   cmp.internal_types[RT_U0-RT_I0]=u0;
 }
 Bool ExpressionEOF(CCmpCtrl *cc) { return cc->token==TK_EOF; }
-I64 ExpressionCount(CCmpCtrl *cc) { return cc->ir->n_order-1; }
+I64 ExpressionCount(CCmpCtrl *cc) {
+  CirOrderRebuild(cc,cc->coc.coc_ir_head);
+  return cc->ir->n_order-1;
+}
 I64 ExpressionNode(CCmpCtrl *cc,I64 i,Bool want_bits) {
   CIRNode *node=cc->ir->node[cc->ir->order[i]];
   if(want_bits) return node->imm_i64;

@@ -25,6 +25,9 @@ Bool FoldArenaOK(CCmpCtrl *cc,I64 count) {
   CIRArray *a=cc->ir;
   I64 i;
   CIRNode *head=cc->coc.coc_ir_head,*node=head;
+  if(!a || !head)
+    return FALSE;
+  CirOrderRebuild(cc,head);
   if(a->n_order!=count+1 || head->pad!=head->idx)
     return FALSE;
   for(i=1;i<=count;i++) {
