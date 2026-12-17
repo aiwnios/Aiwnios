@@ -24,6 +24,7 @@
 #include "air/block_sched.h"
 #include "air/text.h"
 #include "aot_inline_bridge.h"
+#include "aiwn_pgo.h"
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
 int AiwnJitInlineApply(AirFunction *, unsigned, unsigned, uintptr_t, unsigned);
@@ -33,6 +34,8 @@ int AiwnAotInlineApply(CCmpCtrl *, AirFunction *, unsigned, unsigned, const char
 typedef struct {
   AirFunction f;
   unsigned bootstrap_licm;
+  uint64_t pgo_cfg_hash;
+  int pgo_has_hash;
 #if AIWN_BLOCK_E2K
   CHeapCtrl *e2k_heap;
 #endif
@@ -127,6 +130,10 @@ static void air_reset_ctx(AirLower *al) {
   al->f.skip_verify = !CL_GetVerifyCode();
   al->f.e2k_code_page_offset = 0;
   al->f.e2k_stats = NULL;
+  al->f.block_counts = NULL;
+  al->f.branch_prob = NULL;
+  al->pgo_cfg_hash = 0;
+  al->pgo_has_hash = 0;
   al->f.frame_size = 0;
   al->f.neg_span = 0;
   al->f.extra_frame = 0;
@@ -3011,6 +3018,169 @@ static void air_dump_failure(const AirLower *al, CCmpCtrl *cc,
 
 #include "tier.inc"
 
+static void air_pgo_build_edges(const AirFunction *f, AiwnPgoBlockEdge *edges,
+                                uint64_t *cfg_hash_out) {
+  for (unsigned k = 0; k < f->nb; k++) {
+    const AirBlock *b = &f->block[k];
+    edges[k].pad[0] = edges[k].pad[1] = edges[k].pad[2] = 0;
+    if (b->exit == AIR_JMP) {
+      edges[k].exit = AIWN_PGO_EXIT_JMP;
+      edges[k].target = b->target;
+      edges[k].fall = 0;
+    } else if (b->exit == AIR_JNZ) {
+      edges[k].exit = AIWN_PGO_EXIT_JNZ;
+      edges[k].target = b->target;
+      edges[k].fall = (k + 1u < f->nb) ? (k + 1u) : 0u;
+    } else {
+      edges[k].exit = AIWN_PGO_EXIT_OTHER;
+      edges[k].target = 0;
+      edges[k].fall = 0;
+    }
+  }
+  *cfg_hash_out = AiwnPgoCfgHash(f->nb, edges);
+}
+
+static void air_pgo_attach_use(AirFunction *f, const char *fn_name,
+                               uint64_t cfg_hash) {
+  if (!AiwnPgoUseEnabled() || !fn_name || !*fn_name || !f->nb) return;
+  AiwnPgoFnData data;
+  if (AiwnPgoLookup(fn_name, f->nb, cfg_hash, &data)) {
+    f->block_counts = data.block_counts;
+    f->branch_prob = data.branch_prob;
+  }
+}
+
+static uint64_t air_pgo_compute_cfg_hash(const AirFunction *f) {
+  if (!f->nb) return 0;
+  AiwnPgoBlockEdge stack_edges[64];
+  AiwnPgoBlockEdge *edges =
+      f->nb <= 64u ? stack_edges
+                   : (AiwnPgoBlockEdge *)malloc((size_t)f->nb * sizeof *edges);
+  if (!edges) return 0;
+  uint64_t cfg_hash = 0;
+  air_pgo_build_edges(f, edges, &cfg_hash);
+  if (edges != stack_edges) free(edges);
+  return cfg_hash;
+}
+
+#if AIWN_BLOCK_NATIVE
+static void air_pgo_instrument_fn(AirLower *al, const char *fn_name) {
+  if (!AiwnPgoInstrumentEnabled() || !al->is_aot || !fn_name || !*fn_name)
+    return;
+  AirFunction *f = &al->f;
+  if (!f->nb || f->nb > 4096u || f->nasms || f->npins) return;
+  if (f->nv + f->nb * 8u > AIR_MAX_VALUES) return;
+
+  AiwnPgoBlockEdge *edges =
+      (AiwnPgoBlockEdge *)malloc((size_t)f->nb * sizeof *edges);
+  if (!edges) return;
+  uint64_t post_hash = 0;
+  air_pgo_build_edges(f, edges, &post_hash);
+  uint64_t cfg_hash = al->pgo_has_hash ? al->pgo_cfg_hash : post_hash;
+
+  uint32_t base_idx = 0;
+  if (!AiwnPgoAllocCounters(fn_name, f->nb, cfg_hash, edges, &base_idx)) {
+    free(edges);
+    return;
+  }
+  free(edges);
+
+  DataItem *d = air_data_add(al, DK_PGO_PTR, 8, NULL);
+  if (!d || !air_data_push(al, d, NULL, 8)) return;
+  d->pgo_byte_off = (uint64_t)base_idx * sizeof(uint64_t);
+  int pgo_data_idx = al->ndata - 1;
+
+  unsigned new_cap = f->nv + f->nb * 8u;
+  AirValue *new_v = (AirValue *)malloc((size_t)new_cap * sizeof *new_v);
+  unsigned *remap =
+      (unsigned *)malloc((size_t)(f->nv ? f->nv : 1u) * sizeof *remap);
+  if (!new_v || !remap) {
+    free(new_v);
+    free(remap);
+    return;
+  }
+
+  unsigned out_nv = 0;
+  for (unsigned k = 0; k < f->nb; k++) {
+    AirBlock *b = &f->block[k];
+    unsigned old_start = b->start, old_end = b->end;
+    unsigned new_start = out_nv;
+    unsigned i = old_start;
+    while (i < old_end && f->v[i].op == AIR_ARG) {
+      remap[i] = out_nv;
+      new_v[out_nv++] = f->v[i++];
+    }
+    unsigned v_slot = out_nv;
+    new_v[out_nv++] = (AirValue){.op = AIR_DATA_ADDR,
+                                 .type = AIR_I64,
+                                 .aux = pgo_data_idx,
+                                 .line = b->line};
+    unsigned v_base = out_nv;
+    new_v[out_nv++] = (AirValue){
+        .op = AIR_LOAD, .type = AIR_I64, .a = v_slot, .aux = 8, .line = b->line};
+    unsigned v_addr = v_base;
+    if (k > 0) {
+      unsigned v_off = out_nv;
+      new_v[out_nv++] = (AirValue){.op = AIR_IMM,
+                                   .type = AIR_I64,
+                                   .imm = (uint64_t)k * 8u,
+                                   .line = b->line};
+      v_addr = out_nv;
+      new_v[out_nv++] = (AirValue){.op = AIR_ADD,
+                                   .type = AIR_I64,
+                                   .a = v_base,
+                                   .b = v_off,
+                                   .line = b->line};
+    }
+    unsigned v_cnt = out_nv;
+    new_v[out_nv++] = (AirValue){
+        .op = AIR_LOAD, .type = AIR_I64, .a = v_addr, .aux = 8, .line = b->line};
+    unsigned v_one = out_nv;
+    new_v[out_nv++] =
+        (AirValue){.op = AIR_IMM, .type = AIR_I64, .imm = 1u, .line = b->line};
+    unsigned v_inc = out_nv;
+    new_v[out_nv++] = (AirValue){.op = AIR_ADD,
+                                 .type = AIR_I64,
+                                 .a = v_cnt,
+                                 .b = v_one,
+                                 .line = b->line};
+    new_v[out_nv++] = (AirValue){.op = AIR_STORE,
+                                 .type = AIR_I64,
+                                 .a = v_addr,
+                                 .b = v_inc,
+                                 .aux = 8,
+                                 .line = b->line};
+    for (; i < old_end; i++) {
+      AirValue v = f->v[i];
+      int ar = air_arity(v.op);
+      if (ar >= 1) v.a = remap[v.a];
+      if (ar >= 2) v.b = remap[v.b];
+      if (ar == 3) v.c = remap[v.c];
+      if (v.op == AIR_CALL && !f->calls[v.aux].is_short) v.a = remap[v.a];
+      remap[i] = out_nv;
+      new_v[out_nv++] = v;
+    }
+    b->start = new_start;
+    b->end = out_nv;
+    if (air_exit_has_value(b->exit)) b->result = remap[b->result];
+  }
+  for (unsigned j = 0; j < f->ncall_args; j++)
+    f->call_args[j].val = remap[f->call_args[j].val];
+  for (unsigned j = 0; j < f->ncalls; j++)
+    if (f->calls[j].has_vargc_val)
+      f->calls[j].vargc_val = remap[f->calls[j].vargc_val];
+
+  free(f->v);
+  f->v = new_v;
+  f->nv = out_nv;
+  f->vcap = new_cap;
+  free(remap);
+
+  /* Recompute liveness (al->alloc.last[]) after splicing counter increments. */
+  (void)air_optimize_target_scratch(f, &al->alloc, 0, &al->opt_scratch);
+}
+#endif
+
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
                              const char **reason_out) {
@@ -3206,6 +3376,14 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     if (reason_out) *reason_out = "optimize failed";
     return NULL;
   }
+  if (al->is_aot && bootstrap &&
+      (AiwnPgoUseEnabled() || AiwnPgoInstrumentEnabled())) {
+    const char *pgo_fn = CL_AotFunName(cc);
+    al->pgo_cfg_hash = air_pgo_compute_cfg_hash(&al->f);
+    al->pgo_has_hash = 1;
+    if (AiwnPgoUseEnabled())
+      air_pgo_attach_use(&al->f, pgo_fn, al->pgo_cfg_hash);
+  }
   int inline_mode = (eff_opt >= 1 && bootstrap && al->is_aot) ? AiwnAotInlineEnabled() : 0;
   if (eff_opt == 1 && inline_mode > 1)
     inline_mode = 1;
@@ -3297,6 +3475,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
         __atomic_fetch_add(&aiwn_stat_csr_regions, sched_st.csr_regions, __ATOMIC_RELAXED);
     }
   }
+  if (al->is_aot && bootstrap && AiwnPgoInstrumentEnabled())
+    air_pgo_instrument_fn(al, CL_AotFunName(cc));
 #if AIWN_BLOCK_RISC
   al->code.rv = AIWN_ARCH_RISCV64;
   const char *target_reason = "target code generation failed";
@@ -3326,6 +3506,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
 
 #endif
+  al->f.block_counts = NULL;
+  al->f.branch_prob = NULL;
+  al->pgo_cfg_hash = 0;
+  al->pgo_has_hash = 0;
 
   /* ---- Lay out data blob & allocate 16-byte-aligned code+data buffer ---- */
   size_t cur = 0;
@@ -3522,6 +3706,11 @@ retry_placement:;
                        11 /* IET_IMM_I64 */, 8);
     }
 #endif
+    if (d->kind == DK_PGO_PTR) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(data_blob + d->off),
+                        "__aiwn_pgo_counters", (int64_t)d->pgo_byte_off,
+                        11 /* IET_IMM_I64 */, 8);
+    }
     if (d->kind == DK_RELOC && d->misc) {
       if (!al->is_aot) {
         uint64_t dn = (uint64_t)(uintptr_t)CL_DoNothingAddr();

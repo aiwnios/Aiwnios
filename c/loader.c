@@ -888,6 +888,7 @@ static void RewriteSegments(CBinFile *bin) {
 }
 #endif
 
+#include "aiwn_pgo.h"
 // Load a .BIN  module from RAM into memory.
 void AiwnJitInlineBindHcrt(const void *, size_t, const void *, size_t);
 
@@ -975,9 +976,11 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
 #endif
     /* The boot image's initializer starts the command loop, so LoadPass2
      * need not return before ordinary JIT compilation begins. */
-    if (boot_hcrt)
+    if (boot_hcrt) {
       AiwnJitInlineBindHcrt(fbuf, size, bfh_addr->data,
                             (size_t)bfh_addr->patch_table_offset - sizeof *bfh_addr);
+      AiwnPgoBindHcrt(fbuf, (size_t)size);
+    }
     LoadPass2((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data,
               buf_end);
     LoadPass3();

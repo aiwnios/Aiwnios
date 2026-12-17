@@ -244,10 +244,16 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     al->f.e2k_blocks = &blocks;
     break;
   }
+  if (info->is_aot && AiwnIsBootstrapBuild() && AiwnPgoUseEnabled())
+    air_pgo_attach_use(&al->f, CL_AotFunName(cc), air_pgo_compute_cfg_hash(&al->f));
   if (!air_compile_detailed(AIR_TARGET_E2K, &al->f, &code, &relocs, &detail)) {
+    al->f.block_counts = NULL;
+    al->f.branch_prob = NULL;
     why = detail.message ? detail.message : "e2k emission failed";
     goto fail;
   }
+  al->f.block_counts = NULL;
+  al->f.branch_prob = NULL;
 #if AIR_EXPERIMENTAL_E2K_PACKED
   if (report_stats && stats.packed_alu) {
     const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);

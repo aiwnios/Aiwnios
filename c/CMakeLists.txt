@@ -43,6 +43,7 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/multic.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/optpass.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/parser.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/pgo.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/socket.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"

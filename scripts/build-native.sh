@@ -2,18 +2,22 @@
 # Build the native Aiwnios binary using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--build-dir DIR]
+#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--pgo] [--build-dir DIR]
 #
 # Options:
 #   --bazel           Use Bazel (default, pinned in .bazelversion).
 #   --cmake           Use CMake out-of-tree in build-native/.
 #   --backend NAME    Code generator backend (AIR only).
 #   --bootstrap       Also bootstrap HCRT2.BIN and HCRT2.DBG.Z into <build-dir>.
+#   --pgo             Run 3-phase Profile-Guided Optimization (instrument -> train -> rebuild HCRT2.BIN).
 #   --build-dir DIR   Override the output/build directory (default: build-native).
 #
 # Environment:
 #   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
 #   AIWN_BACKEND      Default backend when --backend is not passed (AIR).
+#   AIWN_PGO          Set to 1 to enable 3-phase PGO HCRT2.BIN generation (same as --pgo).
+#   AIWN_PGO_PROFILE  Path for the merged PGO profile (default: <build-dir>/hcrt.pgo).
+#   AIWN_PGO_GUI      Set to 0 to skip Xvfb GUI/game training workloads (default: 1).
 #   AIWN_BUILD_JOBS   Parallel build jobs (CMake; default: nproc).
 #   AIWN_BUILD_TYPE   CMake build type (default: Release).
 #   AIWN_CMAKE_ARGS   Extra arguments forwarded to cmake configure.
@@ -37,6 +41,7 @@ BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
 DO_BOOTSTRAP=0
+DO_PGO=${AIWN_PGO:-0}
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
@@ -46,9 +51,10 @@ while [[ $# -gt 0 ]]; do
     --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires AIR}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
+    --pgo) DO_PGO=1; DO_BOOTSTRAP=1; shift ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -73,12 +79,140 @@ if [[ "$BACKEND" != "AIR" ]]; then
   echo "Invalid backend: $BACKEND (expected AIR)" >&2
   exit 1
 fi
+if [[ "$DO_PGO" == "1" ]]; then
+  DO_BOOTSTRAP=1
+fi
 if [[ -z "$BUILD_DIR" ]]; then
   BUILD_DIR="$ROOT/build-native"
 fi
 
 mkdir -p "$BUILD_DIR"
 BUILD_DIR=$(cd "$BUILD_DIR" && pwd)
+
+TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
+run_with_timeout() {
+  local secs=$1
+  shift
+  if [[ -n "$TIMEOUT_BIN" ]]; then
+    "$TIMEOUT_BIN" "$secs" "$@"
+  else
+    "$@"
+  fi
+}
+
+run_pgo_pipeline() {
+  local bin="$1"
+  local profile="${AIWN_PGO_PROFILE:-$BUILD_DIR/hcrt.pgo}"
+  local pgo_gui="${AIWN_PGO_GUI:-1}"
+  local pgo_stage
+  pgo_stage=$(mktemp -d "$BUILD_DIR/pgo.XXXXXX")
+  trap 'rm -rf -- "$pgo_stage"' RETURN
+
+  rm -f "$profile"
+  mkdir -p "$pgo_stage/inst" "$pgo_stage/final"
+  cp -R "$ROOT/Src" "$pgo_stage/inst/Src"
+  cp -R "$ROOT/Src" "$pgo_stage/final/Src"
+  for d in God Doc Demo Community; do
+    if [[ -d "$ROOT/$d" ]]; then
+      ln -s "$ROOT/$d" "$pgo_stage/inst/$d"
+    fi
+  done
+
+  echo "[AIWN_PGO] Phase 1/3: Building instrumented HCRT2.BIN..."
+  (cd "$pgo_stage/inst" && AIWN_PGO_INSTRUMENT=1 AIWN_PGO_TRACE=1 \
+    run_with_timeout 90s "$bin" -db) > "$BUILD_DIR/pgo-phase1.log" 2>&1
+  grep '^Errs:0 ' "$BUILD_DIR/pgo-phase1.log"
+  grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-phase1.log" || true
+
+  echo "[AIWN_PGO] Phase 2/3: Collecting profile across compiler, kernels & Xvfb GUI..."
+  cat > "$pgo_stage/inst/pgo_train.HC" <<'HCEOF'
+U0 PgoTrainKernels()
+{
+  I64 i, x = 12345, y = 67890, z = -4321;
+  I64 mat[16];
+  MemSet(mat, 0, sizeof(mat));
+  mat[0] = 65536; mat[1] = 1024; mat[2] = -512;  mat[3] = 256;
+  mat[4] = -1024; mat[5] = 65536; mat[6] = 2048; mat[7] = -128;
+  mat[8] = 512;   mat[9] = -2048; mat[10] = 65536; mat[11] = 512;
+  mat[15] = 65536;
+  for (i = 0; i < 200000; i++) {
+    Mat4x4MulXYZ(mat, &x, &y, &z);
+    x = (x & 0xFFFF) - 32768;
+    y = (y & 0xFFFF) - 32768;
+    z = (z & 0xFFFF) - 32768;
+  }
+
+  CDC *dc = DCNew(320, 240);
+  DCFill(dc, BLACK);
+  for (i = 0; i < 40; i++) {
+    I64 r;
+    for (r = 0; r < 120; r++) {
+      dc->color = (i + r) & 15;
+      GrHLine(dc, r, 319 - r, r);
+      GrVLine(dc, r, r, 239 - r);
+    }
+    dc->color = (i & 15) + 1;
+    GrRect(dc, 10 + (i & 31), 10 + (i & 15), 80, 60);
+    GrLine(dc, 0, 0, 319, 239);
+    GrLine(dc, 319, 0, 0, 239);
+  }
+  DCDel(dc);
+
+  CDoc *doc = DocNew;
+  for (i = 0; i < 2000; i++)
+    DocPrint(doc, "PGO_LINE_%d %X %s\n", i, i * 2654435761, "aiwnios");
+  U8 *saved = DocSave(doc);
+  Free(saved);
+  DocDel(doc);
+
+  for (i = 0; i < 20000; i++) {
+    HashFind("Mat4x4MulXYZ", Fs->hash_table, HTT_FUN);
+    HashFind("GrHLine", Fs->hash_table, HTT_FUN);
+    HashFind("HashFind", Fs->hash_table, HTT_FUN);
+  }
+}
+PgoTrainKernels;
+// Exercise self-hosted HolyC compiler front-end + optimizer inside HCRT2.BIN.
+Cmp("Src/GrDC.HC", NULL, "pgo_tmp_grdc.BIN");
+Del("pgo_tmp_grdc.BIN");
+ExitAiwnios(0);
+HCEOF
+  AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 \
+    run_with_timeout 90s "$bin" -c -t "$pgo_stage/inst" pgo_train.HC \
+    > "$BUILD_DIR/pgo-train-cli.log" 2>&1
+  grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-cli.log" || true
+
+  if [[ "$pgo_gui" == "1" ]] && command -v python3 >/dev/null 2>&1; then
+    local run_gui_prefix=()
+    if [[ -z "${DISPLAY:-}" ]] && command -v xvfb-run >/dev/null 2>&1; then
+      run_gui_prefix=(xvfb-run -n 99 -a -s "-screen 0 1280x1024x24")
+    fi
+    if [[ -n "${DISPLAY:-}" || ${#run_gui_prefix[@]} -gt 0 ]]; then
+      echo "[AIWN_PGO]   Training headless Xvfb GUI: Talons..."
+      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+        "${run_gui_prefix[@]}" python3 "$ROOT/tests/gui/talons_headless.py" \
+        --video x11 --boot "$pgo_stage/inst" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
+      grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
+
+      echo "[AIWN_PGO]   Training headless Xvfb GUI: raster/sprite/editor/varoom/collision/utilities..."
+      mkdir -p "$pgo_stage/workloads_out"
+      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+        "${run_gui_prefix[@]}" python3 -B "$ROOT/tests/workload/run.py" \
+        --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-workloads.log" 2>&1 || true
+      grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-workloads.log" || true
+    fi
+  fi
+
+  echo "[AIWN_PGO] Phase 3/3: Regenerating PGO-optimized HCRT2.BIN from $profile..."
+  (cd "$pgo_stage/final" && AIWN_PGO_USE="$profile" AIWN_PGO_TRACE=1 \
+    run_with_timeout 90s "$bin" -db) > "$BUILD_DIR/pgo-phase3.log" 2>&1
+  grep '^Errs:0 ' "$BUILD_DIR/pgo-phase3.log"
+  grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-phase3.log" || true
+  cp -f "$pgo_stage/final/HCRT2.BIN" "$pgo_stage/final/HCRT2.DBG.Z" "$BUILD_DIR/"
+  ls -lh "$bin" "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z" "$profile"
+}
 
 if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   BAZEL_FLAGS=(--compilation_mode=opt)
@@ -91,7 +225,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   fi
 
   TARGETS=(//:aiwnios)
-  if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
+  if [[ "$DO_BOOTSTRAP" -eq 1 && "$DO_PGO" != "1" ]]; then
     TARGETS+=(//:hcrt)
   fi
 
@@ -99,7 +233,9 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   cp -fL "$ROOT/bazel-bin/aiwnios" "$BUILD_DIR/aiwnios"
   chmod +x "$BUILD_DIR/aiwnios"
   echo "Built native binary via Bazel ($BACKEND): $BUILD_DIR/aiwnios"
-  if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
+  if [[ "$DO_PGO" == "1" ]]; then
+    run_pgo_pipeline "$BUILD_DIR/aiwnios"
+  elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     cp -fL "$ROOT/bazel-bin/HCRT2.BIN" "$ROOT/bazel-bin/HCRT2.DBG.Z" "$BUILD_DIR/"
     ls -lh "$BUILD_DIR/aiwnios" "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z"
   fi
@@ -127,18 +263,9 @@ if [[ -x "$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios" ]]; then
 fi
 echo "Built native binary via CMake ($BACKEND): $BIN"
 
-TIMEOUT_BIN=$(command -v timeout || command -v gtimeout || true)
-run_with_timeout() {
-  local secs=$1
-  shift
-  if [[ -n "$TIMEOUT_BIN" ]]; then
-    "$TIMEOUT_BIN" "$secs" "$@"
-  else
-    "$@"
-  fi
-}
-
-if [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
+if [[ "$DO_PGO" == "1" ]]; then
+  run_pgo_pipeline "$BIN"
+elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
   staging=$(mktemp -d "$BUILD_DIR/bootstrap.XXXXXX")
   trap 'rm -rf -- "$staging"' EXIT
   cp -R "$ROOT/Src" "$staging/Src"

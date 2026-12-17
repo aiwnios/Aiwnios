@@ -22,6 +22,7 @@
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
+#include "aiwn_pgo.h"
 #include "aiwn_que.h"
 #include "aiwn_ui.h"
 #include "aiwn_sock.h"
@@ -1717,6 +1718,13 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbol("TermSize", STK_TermSize, 2);
     PrsAddSymbol("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1);
     PrsAddSymbol("CSPRNG", STK_CSPRNG, 2);
+    {
+      CHashGlblVar *pgo_sym = A_CALLOC(sizeof(CHashGlblVar), NULL);
+      pgo_sym->base.str = A_STRDUP("__aiwn_pgo_counters", NULL);
+      pgo_sym->base.type = HTT_GLBL_VAR;
+      pgo_sym->data_addr = AiwnPgoCounterArray();
+      HashAdd(&pgo_sym->base, Fs->hash_table);
+    }
   }
   CmpCtrlDel(ccmp);
   LexerDel(lex);
@@ -1858,6 +1866,7 @@ static void AiwniosBye(void) {
 #if AIWN_ARCH_E2K && AIR_E2K_PROFILE
     AiwnE2kReportProfile(); // _Exit skips atexit and TLS destructors.
 #endif
+    AiwnPgoFlushProfile(); // Flush/merge AIWN_PGO_GEN counts before _Exit().
     AiwniosTUIDisable();
     DeinitVideo();
     DeinitSound();
@@ -1879,8 +1888,14 @@ static void ExitAiwnios(int64_t *stk) {
   if (embedded_compiler) return;
   quit = 1, quit_code = stk[0];
   if (arg_cmd_line->count || arg_bootstrap_bin->count) {
-    if (arg_bootstrap_bin->count && !stk[0] && AiwnJitInlineEnabled())
-      AiwnJitInlineSaveHcrt(t_drive);
+    if (arg_bootstrap_bin->count && !stk[0]) {
+      if (AiwnJitInlineEnabled())
+        AiwnJitInlineSaveHcrt(t_drive);
+      if (AiwnPgoInstrumentEnabled())
+        AiwnPgoSaveMap(t_drive);
+      if (AiwnPgoUseEnabled())
+        AiwnPgoReportUseStats();
+    }
     AiwniosBye();
 #if defined(__EMSCRIPTEN__)
     /* -b compiles twice and writes HCRT2.BIN; it must NOT continue into the

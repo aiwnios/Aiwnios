@@ -124,3 +124,14 @@ Aiwnios verifies its trickiest concurrency and compiler invariants formally via 
 - **Wrong expression semantics on every target**: inspect `c/parser.c`, `c/optpass.c`, and `Src/AIWNIOS_CodeGen.HC`. See [DEVMAN.md](../DEVMAN.md) for CIR layout and direct handoff rules.
 - **Target-specific codegen bug or optimization**: inspect `c/backend/block_lower.inc` and [AIR](../vendor/air/docs/ARCHITECTURE.md).
 - **Platform I/O, threading, W^X memory, or graphics**: inspect `c/platform/`, [Wasm64 Architecture](WASM_ARCHITECTURE.md), or `ports/jvm/runtime/aiwnios/runtime/`.
+
+## Profile-Guided Optimization (`AIWN_PGO`)
+
+Aiwnios implements a portable three-phase Profile-Guided Optimization pipeline (`c/aiwn_pgo.h`, `c/pgo.c`, `c/backend/block_lower.inc`, `c/backend/e2k_publish.inc`) that feeds exact runtime basic-block counts and Q16 branch probabilities directly into AIR's AOT inliner, instruction scheduler, and register allocator.
+
+Because bootstrap (`-db`) and CLI runs complete in fractions of a second, a 1 kHz timer sampler misses most active blocks. Instead, `AIWN_PGO_INSTRUMENT=1` splices an 8-value AIR IR counter increment into each basic block of eligible AOT functions (targeting a 2 MiB BSS `__aiwn_pgo_counters` array via `IET_IMM_I64` relocations) and appends a self-identifying `AIRPGO01` block-map trailer only to the temporary instrumented `HCRT2.BIN`. Production `AIWN_PGO_USE` images have zero instrumentation and zero trailer bytes.
+
+Run `AIWN_PGO=1 ./scripts/build-native.sh` (or `--pgo`):
+1. **Phase 1 (`AIWN_PGO_INSTRUMENT=1`)**: Instruments eligible AOT functions (~1,404 functions, ~28,071 basic blocks) and appends `AIRPGO01`.
+2. **Phase 2 (`AIWN_PGO_GEN=<path>`)**: Trains across compiler, math/raster kernels, and headless Xvfb (`xvfb-run -n 99 -a`) GUI/game workloads (`Talons` + `tests/workload/run.py`), merging exact `uint64_t` counts losslessly into a deterministic `AIPGO001` profile on exit (`AiwnPgoFlushProfile`).
+3. **Phase 3 (`AIWN_PGO_USE=<path>`)**: Matches functions by `(name, nb, cfg_hash)` and populates `AirFunction.block_counts` and `AirFunction.branch_prob` (Q16) before AOT inlining, scheduling, and register allocation.

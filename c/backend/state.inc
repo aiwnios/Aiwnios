@@ -28,12 +28,13 @@ static void aiwn_flush_code(void *rw_site, size_t len) {
   AIWN_CLEAR_CACHE((char *)exec, (char *)exec + len);
 }
 
-typedef enum { DK_BYTES, DK_RELOC, DK_JMPTAB, DK_SHORT, DK_JIT_ENTRY } DataKind;
+typedef enum { DK_BYTES, DK_RELOC, DK_JMPTAB, DK_SHORT, DK_JIT_ENTRY, DK_PGO_PTR } DataKind;
 typedef struct {
   DataKind kind;
   unsigned char *bytes;
   size_t len, cap, align, off;
   CCodeMisc *misc;
+  uint64_t pgo_byte_off;
 } DataItem;
 
 typedef struct {

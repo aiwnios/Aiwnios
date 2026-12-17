@@ -114,6 +114,7 @@ cc_library(
         "lzw.c",
         "mem.c",
         "multic.c",
+        "pgo.c",
         "runtime.c",
         "socket.c",
         "sound.c",
