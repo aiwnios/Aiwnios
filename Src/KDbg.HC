@@ -211,14 +211,16 @@ U0 DumbStackTrace(U8 **rbp,U8 *rip) {
   I64 cnt=1;
   DbgPrint("[0]::%P\n",rip);
 #ifdef TARGET_RISCV
-  while(ChkOnStk(rbp,Fs)) {
+  while(ChkOnStk(rbp,Fs) && cnt<64) {
     DbgPrint("[%d]::%P\n",cnt++,rbp[1]);
+    if(rbp>=*rbp) break;
     rbp=*rbp;
   }
 
 #else
-  while(ChkOnStk(rbp,Fs)) {
+  while(ChkOnStk(rbp,Fs) && cnt<64) {
     DbgPrint("[%d]::%P\n",cnt++,rbp[1]);
+    if(rbp>=*rbp) break;
     rbp=*rbp;
   }
 #endif
@@ -326,7 +328,11 @@ CBpt *BptFind(U8 *needle_addr,CTask *haystack_task=NULL,Bool rem=FALSE)
 Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
 {//Set breakpoint.
 #ifdef TARGET_E2K
-  // A byte or word trap would corrupt an e2k wide instruction.
+  // E2K executes variable-width 8..64-byte VLIW bundles whose HS header encodes
+  // packet length and slot masks; hot-patching 1-byte int3 or a 4-byte trap
+  // word in-place corrupts the bundle and adjacent syllables.
+  DbgPrint("BptS: E2K VLIW bundles cannot be hot-patched in-place (%P); "
+           "use external gdb-e2k under -d.\n",addr);
   throw('NoBpt');
 #else
   CBpt *tmpb;
@@ -582,6 +588,21 @@ U0 Dr(CTask *task=NULL)
 #ifdef TARGET_E2K
   "SP:%016X\nFP:%016X\n",task->context_save_area[1],
       TaskContextGetRBP(task->context_save_area);
+  if (task->context_save_area[20]==0x45324B53) {
+    "CR0_LO:%016X CR0_HI:%016X\n",task->context_save_area[3],
+        task->context_save_area[4];
+    "CR1_LO:%016X CR1_HI:%016X\n",task->context_save_area[5],
+        task->context_save_area[6];
+    "SBR:%016X\n",task->context_save_area[7];
+    "USD_LO:%016X USD_HI:%016X\n",task->context_save_area[8],
+        task->context_save_area[9];
+    "PSP_LO:%016X PSP_HI:%016X\n",task->context_save_area[10],
+        task->context_save_area[11];
+    "PCSP_LO:%016X PCSP_HI:%016X\n",task->context_save_area[12],
+        task->context_save_area[13];
+    for (i=0;i<6;i++)
+      "G%d:%016X\n",26+i,task->context_save_area[14+i];
+  }
 #else
 #ifdef TARGET_X86
   for (i=0;i<16;i++)

@@ -202,6 +202,8 @@ if ((IS_E2K)); then
     --hcrt "$BUILD_DIR/HCRT2.BIN"
   python3 -B "$ROOT/tests/backend/e2k/check_uf.py" "$BIN" \
     --hcrt "$BUILD_DIR/HCRT2.BIN"
+  python3 -B "$ROOT/tests/backend/e2k/check_bounds.py" "$BIN" \
+    --hcrt "$BUILD_DIR/HCRT2.BIN"
   python3 -B "$ROOT/tests/compat/tinkwanios/desktop/run.py" \
     --binary "$BIN" --boot "$BUILD_DIR"
   CC=${CC:-lcc} AIWN_TEST_BINARY="$BIN" AIWN_TEST_BOOT="$BUILD_DIR" \

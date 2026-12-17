@@ -50,7 +50,9 @@
 #    if defined(__linux__)
 #      include <linux/elf.h> //Why do I need this for NT_PRSTATUS
 #      include <sys/uio.h>
-#      include <sys/user.h>
+#      if !defined(__e2k__) && !defined(__e2k)
+#        include <sys/user.h>
+#      endif
 #    endif
 #  elif defined(WIN32) || defined(_WIN32) || defined(_WIN64) || defined(WIN64)
 #    include <windows.h>
@@ -87,8 +89,12 @@ typedef struct CFuckup {
 #    define gettid           getpid
 #  endif
 #  if defined(__linux__)
-#    include <asm/ptrace.h>
-#    include <sys/user.h>
+#    if !defined(__e2k__) && !defined(__e2k)
+#      include <asm/ptrace.h>
+#      include <sys/user.h>
+#    else
+#      include "vendor/air/src/e2k_bridge.h"
+#    endif
 typedef struct CFuckup {
   struct CQue base;
   int64_t signal;
@@ -103,6 +109,29 @@ typedef struct CFuckup {
 #    elif defined(__riscv__) || defined(__riscv)
   struct user_regs_struct regs;
   union __riscv_fp_state fp;
+#    elif defined(__e2k__) || defined(__e2k)
+  // Linux E2K exposes hardware procedure/chain/stack descriptors in
+  // ucontext_t::uc_mcontext (struct sigcontext) instead of x86-style
+  // user_regs_struct. Keep both the raw mcontext_t and unpacked 64-bit fields
+  // so signal-based fault capture stays self-contained without ptrace GETREGS.
+  mcontext_t regs;
+  uint64_t ip;
+  uint64_t sp;
+  uint64_t fp;
+  uint64_t cr0_lo;
+  uint64_t cr0_hi;
+  uint64_t cr1_lo;
+  uint64_t cr1_hi;
+  uint64_t sbr;
+  uint64_t usd_lo;
+  uint64_t usd_hi;
+  uint64_t psp_lo;
+  uint64_t psp_hi;
+  uint64_t pcsp_lo;
+  uint64_t pcsp_hi;
+#    elif defined(__s390x__)
+  s390_regs regs;
+  s390_fp_regs fp;
 #    endif
 } CFuckup;
 #  elif defined(_WIN64)
@@ -119,16 +148,16 @@ typedef struct CFuckup {
 #    endif
 #  endif
 CFuckup *GetFuckupByTask(CQue *head, void *t) {
-  CFuckup *fu;
-  for (fu = head->next; fu != head; fu = fu->base.next) {
+  for (CFuckup *fu = (CFuckup *)head->next; &fu->base != head;
+       fu = (CFuckup *)fu->base.next) {
     if (fu->task == t)
       return fu;
   }
   return NULL;
 }
 CFuckup *GetFuckupByPid(CQue *head, int64_t pid) {
-  CFuckup *fu;
-  for (fu = head->next; fu != head; fu = fu->base.next) {
+  for (CFuckup *fu = (CFuckup *)head->next; &fu->base != head;
+       fu = (CFuckup *)fu->base.next) {
     if (fu->pid == pid)
       return fu;
   }
@@ -158,13 +187,14 @@ static void WriteMsg(char const *fmt, ...) {
   va_start(l, fmt);
   vdprintf(debugger_pipe[1], fmt, l);
   va_end(l);
-  write(debugger_pipe[1], "", 1);
+  ssize_t ignored = write(debugger_pipe[1], "", 1);
+  (void)ignored;
 }
 #    if AIWN_OS_BSD_WX
 #      include <poll.h>
 #      define POLL_IN POLLIN
 #    endif
-static int64_t MsgPoll() {
+static int64_t MsgPoll(void) {
   struct pollfd poll_for;
   memset(&poll_for, 0, sizeof(struct pollfd));
   poll_for.fd = debugger_pipe[0];
@@ -174,11 +204,15 @@ static int64_t MsgPoll() {
   return 0;
 }
 static void GrabDebugger(int64_t code) {
-#    if AIWN_ARCH_E2K
-  (void)code;
-  int64_t unavailable = 0;
-  memcpy(&unavailable, "NoDbg", 5);
-  throw(unavailable);
+#    if AIWN_ARCH_E2K || defined(__e2k__) || defined(__e2k)
+  // E2K has no in-process ptrace daemon: DebuggerClient* calls
+  // GrabDebugger(SIGCONT) inside AiwniosDbgCB, which must be a no-op when no
+  // ptrace pipe exists so the callback does not re-enter itself. Explicit
+  // debugger breaks raise SIGTRAP to enter SigHandler -> AiwniosDbgCB or an
+  // external gdb-e2k attached under -d.
+  if (code == SIGCONT && !debugger_pipe[1])
+    return;
+  raise(code ? (int)code : SIGTRAP);
 #    elif defined(__APPLE__)
 // Tee hee
 #    else
@@ -186,7 +220,7 @@ static void GrabDebugger(int64_t code) {
 #    endif
 }
 
-void DebuggerClientWatchThisTID() {
+void DebuggerClientWatchThisTID(void) {
   int64_t tid = gettid();
   WriteMsg(DBG_MSG_WATCH_TID, tid);
 }
@@ -215,11 +249,11 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
       sig = SIGCONT;
     else
       abort();
-    if (fu = GetFuckupByPid(head, pid))
+    if ((fu = GetFuckupByPid(head, pid)) != NULL)
       fu->signal = sig;
     else {
       fu = calloc(sizeof(CFuckup), 1);
-      QueIns(fu, head);
+      QueIns(&fu->base, head);
       fu->pid = pid;
     }
     switch (sig) {
@@ -228,11 +262,14 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
       break;
     default:
 #    if defined(__x86_64__)
-      // IF you are blessed you are running on a platform that has these
-      // Here's the deal Linux takes it in data/freebsd takes it in
-      // addr(only 1 is used my homie)
-      ptrace(PTRACE_GETREGS, pid, &fu->regs, &fu->regs);
-      ptrace(PTRACE_GETFPREGS, pid, &fu->fp, &fu->fp);
+      // Linux takes the register buffer in data (arg 4); BSD takes it in addr (arg 3).
+#      if defined(__linux__)
+      ptrace(PTRACE_GETREGS, pid, 0, &fu->regs);
+      ptrace(PTRACE_GETFPREGS, pid, 0, &fu->fp);
+#      else
+      ptrace(PTRACE_GETREGS, pid, (caddr_t)&fu->regs, 0);
+      ptrace(PTRACE_GETFPREGS, pid, (caddr_t)&fu->fp, 0);
+#      endif
 #    elif defined(PTRACE_GETREGSET) && !AIWN_ARCH_E2K
       struct iovec poop;
       poop.iov_len = sizeof(fu->regs);
@@ -251,24 +288,32 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
   __builtin_trap();
 }
 static void PTWriteAPtr(int64_t tid, void *to, uint64_t v) {
-  int64_t s;
 #  if defined(__linux__)
 #    if defined(_M_ARM64) || defined(__aarch64__) || defined(__x86_64__) ||    \
-        defined(__riscv) || defined(__riscv__)
+        defined(__riscv) || defined(__riscv__) || defined(__s390x__)
   // PTRACE_POKETEXT writes a whole machine word.  The old 2-byte-offset loop
   // clobbered neighbouring slots and faults on non-x86 unaligned addresses.
   ptrace(PTRACE_POKETEXT, tid, to, v);
+#    elif defined(__e2k__) || defined(__e2k)
+  // E2K executes variable-width 8..64-byte VLIW bundles whose HS header encodes
+  // packet length and slot masks; hot-patching 1-byte int3 or raw words in-place
+  // would corrupt packet headers and adjacent syllables.
+  (void)tid;
+  (void)to;
+  (void)v;
 #    endif
 #  elif defined(__FreeBSD__)
-  for (s = 0; s != 8 / 4; s++)
-    ptrace(PT_WRITE_D, tid, to + s * 4, (v >> (s * 32ul)) & 0xffffFFFFul);
+  for (int64_t s = 0; s != 8 / 4; s++)
+    ptrace(PT_WRITE_D, tid, (char *)to + s * 4,
+           (v >> (s * 32ul)) & 0xffffFFFFul);
 #  endif
 }
-void DebuggerBegin() {
+void DebuggerBegin(void) {
 #  if AIWN_ARCH_E2K
-  // Host register sets do not describe the jump-only guest frame chain.
-  // Leave native faults to the OS rather than resuming an invented context.
-  fputs("Aiwnios: e2k host debugger unavailable; use an external debugger.\n", stderr);
+  // E2K does not fork an x86-style ptrace daemon because host ptrace register
+  // sets do not describe the software guest frame chain and 64-byte VLIW
+  // bundles cannot be hot-patched in-place. Faults and traps are handled via
+  // InstallDbgSignalsForThread() -> AiwniosDbgCB, or external gdb-e2k under -d.
   return;
 #  endif
   pid_t tid = 0;
@@ -277,20 +322,19 @@ void DebuggerBegin() {
   return;
 #  endif
 
-  pipe(debugger_pipe);
+  if (pipe(debugger_pipe) != 0)
+    return;
   tid = fork();
-  int code, sig;
   void *task;
-  char buf[4048], *ptr;
-  pid_t child = tid;
+  char buf[4048];
   if (!tid) {
-    ptrace(PTRACE_TRACEME, tid, NULL, NULL);
+    ptrace(PTRACE_TRACEME, tid, NULL, 0);
     raise(SIGSTOP);
     WriteMsg(DBG_MSG_OK);
     return;
   } else {
     waitpid(tid, NULL, 0);
-    ptrace(PT_CONTINUE, tid, 1, NULL);
+    ptrace(PT_CONTINUE, tid, (void *)1, 0);
     while (1) {
       ReadMsg(buf, sizeof buf);
       if (strcmp(buf, DBG_MSG_OK))
@@ -299,10 +343,10 @@ void DebuggerBegin() {
         break;
     }
 
-#  if defined(__linux__)
+#  if defined(__linux__) && !defined(__x86_64__) && !AIWN_ARCH_E2K
     struct iovec poop;
 #  endif
-    CFuckup *fu, *last;
+    CFuckup *fu;
     char *ptr, *name;
     int64_t which, value, sig, *write_regs_to;
     QueInit(&fuckups);
@@ -321,13 +365,15 @@ void DebuggerBegin() {
           } else if (*ptr == ',') {
             name = ptr + 1;
             if (!strncmp(name, "SGREG", strlen("SGREG"))) {
-              void *task;
+              void *task, *which_p = NULL, *value_p = NULL;
               int gott;
-              sscanf(buf, DBG_MSG_SET_GREG, &task, &gott, &which, &value);
+              sscanf(buf, DBG_MSG_SET_GREG, &task, &gott, &which_p, &value_p);
+              which = (int64_t)(uintptr_t)which_p;
+              value = (int64_t)(uintptr_t)value_p;
 
               while (1) {
                 DebuggerWait(&fuckups, NULL);
-                if (fu = GetFuckupByPid(&fuckups, tid)) {
+                if ((fu = GetFuckupByPid(&fuckups, tid)) != NULL) {
                   if (fu->signal == SIGCONT) {
                     fu->signal = 0;
                     break;
@@ -349,6 +395,30 @@ void DebuggerBegin() {
                 // DONT RELY ON CHANGING GPs
               }
               ptrace(PT_CONTINUE, tid, 1, 0);
+#  endif
+#  if defined(__linux__) && defined(__s390x__)
+              switch (which) {
+              case 0:
+                fu->regs.psw.addr = (unsigned long)value;
+                break;
+              case 1:
+                fu->regs.gprs[15] = (unsigned long)value;
+                break;
+              case 2:
+                fu->regs.gprs[11] = (unsigned long)value;
+                break;
+              case 3: case 4: case 5: case 6: case 7:
+                fu->regs.gprs[6 + (which - 3)] = (unsigned long)value;
+                break;
+              case 8:
+                fu->regs.gprs[12] = (unsigned long)value;
+                break;
+              case 9:
+                fu->regs.gprs[13] = (unsigned long)value;
+                break;
+              }
+              ptrace(PTRACE_SETREGS, tid, 0, &fu->regs);
+              ptrace(PTRACE_CONT, tid, 0, 0);
 #  endif
 #  if defined(__linux__) && defined(__x86_64__)
               switch (which) {
@@ -429,7 +499,6 @@ void DebuggerBegin() {
 #  endif
               break;
             } else if (!strncmp(name, "WATCHTID", strlen("WATCHTID"))) {
-              int64_t tr;
               ptr = name + strlen("WATCHTID");
               if (*ptr != ',')
                 abort();
@@ -445,7 +514,7 @@ void DebuggerBegin() {
               sscanf(buf, DBG_MSG_START, &task, &gott, &write_regs_to);
               while (1) {
                 DebuggerWait(&fuckups, NULL);
-                if (fu = GetFuckupByPid(&fuckups, tid)) {
+                if ((fu = GetFuckupByPid(&fuckups, tid)) != NULL) {
                   if (fu->signal == SIGCONT) {
                     fu->signal = 0;
                     fu->task = task;
@@ -495,17 +564,27 @@ void DebuggerBegin() {
                 PTWriteAPtr(tid, &write_regs_to[12], fu->regs.s10);
                 PTWriteAPtr(tid, &write_regs_to[13], fu->regs.s11);
 #  endif
+#  if defined(__s390x__) && defined(__linux__)
+                PTWriteAPtr(tid, &write_regs_to[0], fu->regs.psw.addr);
+                PTWriteAPtr(tid, &write_regs_to[1], fu->regs.gprs[15]);
+                PTWriteAPtr(tid, &write_regs_to[2], fu->regs.gprs[11]);
+                for (int r = 0; r < 5; r++)
+                  PTWriteAPtr(tid, &write_regs_to[3 + r], fu->regs.gprs[6 + r]);
+                PTWriteAPtr(tid, &write_regs_to[8], fu->regs.gprs[12]);
+                PTWriteAPtr(tid, &write_regs_to[9], fu->regs.gprs[13]);
+#  endif
               }
-              ptrace(PT_CONTINUE, tid, 1, 0);
+              ptrace(PT_CONTINUE, tid, (void *)1, 0);
               break;
             } else if (!strncmp(name, "RESUME", strlen("RESUME"))) {
-              void *task;
+              void *task, *ss_p = NULL;
               int gott;
               int64_t ss;
-              sscanf(buf, DBG_MSG_RESUME, &task, &gott, &ss);
+              sscanf(buf, DBG_MSG_RESUME, &task, &gott, &ss_p);
+              ss = (int64_t)(uintptr_t)ss_p;
               while (1) {
                 DebuggerWait(&fuckups, NULL);
-                if (fu = GetFuckupByPid(&fuckups, tid)) {
+                if ((fu = GetFuckupByPid(&fuckups, tid)) != NULL) {
                   if (fu->signal == SIGCONT) {
                     fu->signal = 0;
                     break;
@@ -514,15 +593,18 @@ void DebuggerBegin() {
               }
               fu = GetFuckupByTask(&fuckups, task);
               if (!fu) {
-                ptrace(PT_CONTINUE, tid, 1, 0);
+                ptrace(PT_CONTINUE, tid, (void *)1, 0);
                 break;
               }
 #    if defined(__x86_64__)
-              // IF you are blessed you are running on a platform that has
-              // these Here's the deal Linux takes it in data/freebsd takes it
-              // in addr(only 1 is used my homie)
-              ptrace(PTRACE_SETREGS, tid, &fu->regs, &fu->regs);
-              ptrace(PTRACE_SETFPREGS, tid, &fu->fp, &fu->fp);
+              // Linux takes the register buffer in data (arg 4); BSD takes it in addr (arg 3).
+#      if defined(__linux__)
+              ptrace(PTRACE_SETREGS, tid, 0, &fu->regs);
+              ptrace(PTRACE_SETFPREGS, tid, 0, &fu->fp);
+#      else
+              ptrace(PTRACE_SETREGS, tid, (caddr_t)&fu->regs, 0);
+              ptrace(PTRACE_SETFPREGS, tid, (caddr_t)&fu->fp, 0);
+#      endif
 #    elif defined(__linux__) && !AIWN_ARCH_E2K
               poop.iov_len = sizeof(fu->regs);
               poop.iov_base = &fu->regs;
@@ -533,22 +615,22 @@ void DebuggerBegin() {
 #    endif
               if (ss) {
 #  if defined(__FreeBSD__)
-                ptrace(PT_STEP, tid, 1, 0);
+                ptrace(PT_STEP, tid, (void *)1, 0);
 #  elif defined(_WIN32) || defined(WIN32)
                 fu->_regs->EFlags |= 1 << 8; // Trap flag
                 AllowNext(tid);
 #  elif defined(__linux__)
                 ptrace(PTRACE_SINGLESTEP, tid, 0, 0);
 #  endif
-                QueRem(fu);
+                QueRem(&fu->base);
                 free(fu);
               } else {
 #    if defined(__x86_64__)
-                ptrace(PT_CONTINUE, tid, 1, 0);
+                ptrace(PT_CONTINUE, tid, (void *)1, 0);
 #    else
                 ptrace(PT_CONTINUE, tid, 0, 0);
 #    endif
-                QueRem(fu);
+                QueRem(&fu->base);
                 free(fu);
               }
             } else
@@ -557,19 +639,19 @@ void DebuggerBegin() {
           }
           ptr++;
         }
-      } else if (sig = DebuggerWait(&fuckups, &tid)) {
+      } else if ((sig = DebuggerWait(&fuckups, &tid)) != 0) {
         if (sig == SIGCONT)
           ;
         else if (sig == SIGSTOP ||
                  sig == SIGWINCH) // This is used for ptrace events
-          ptrace(PT_CONTINUE, tid, 1, 0);
+          ptrace(PT_CONTINUE, tid, (void *)1, 0);
         else
-          ptrace(PT_CONTINUE, tid, 1, sig);
+          ptrace(PT_CONTINUE, tid, (void *)1, (int)sig);
       }
     }
   }
 }
-static void UnblockSignals() {
+static void UnblockSignals(void) {
 #  if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) ||      \
       defined(__OpenBSD__) || defined(__NetBSD__)
   sigset_t set;
@@ -676,9 +758,11 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   if (sig == SIGWINCH) {
     return;
   } else if (sig == SIGFPE) {
+#    if !AIWN_ARCH_E2K && !defined(__e2k__) && !defined(__e2k)
     int64_t c;
     memcpy(&c, "DivZero", 8);
     throw(c);
+#    endif
   }
 #    if defined(__x86_64__)
 #      if defined(__linux__)
@@ -715,9 +799,11 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = ctx->gregs[REG_R14];
   actx[9] = ctx->gregs[REG_R15];
   CHashExport *exp;
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    FFI_CALL_TOS_2(exp->val, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1)) != NULL) {
+    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     // gregs[0] is REG_R8 on Linux; redirect RIP or the fault repeats forever.
     ctx->gregs[REG_RIP] = (unsigned long)(uintptr_t)exp->val;
   } else
@@ -737,10 +823,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = ctx->__gregs[_REG_R14];
   actx[9] = ctx->__gregs[_REG_R15];
   CHashExport *exp;
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    FFI_CALL_TOS_2(exp->val, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    ctx->__gregs[_REG_RIP] = exp->val;
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1)) != NULL) {
+    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1)) != NULL) {
+    ctx->__gregs[_REG_RIP] = (__greg_t)(uintptr_t)exp->val;
   } else
     abort();
   return;
@@ -758,10 +846,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = ctx->mc_r14;
   actx[9] = ctx->mc_r15;
   CHashExport *exp;
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    FFI_CALL_TOS_2(exp->val, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-    ctx->mc_rip = exp->val;
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1)) != NULL) {
+    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1)) != NULL) {
+    ctx->mc_rip = (__register_t)(uintptr_t)exp->val;
   } else
     abort();
   return;
@@ -844,7 +934,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   SetWriteNP(1);
 #      endif
   // Match the saved-register layout in swapctxAARCH64.s.
-  int64_t (*fp)(int64_t sig, int64_t *ctx), (*fp2)();
+  void *fp;
   int64_t actx[(30 - 18 + 1) + (15 - 8 + 1) + 2] = {0};
   for (int i = 18; i <= 29; i++) {
 #      if defined(__linux__)
@@ -869,13 +959,14 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[22] = arm_thread_state64_get_pc(ctx->__ss);
 #      endif
   // AiwniosDbgCB will return 1 for singlestep
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
-    FFI_CALL_TOS_2(fp, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-  call_exit:
-    fp2 = exp->val;
-    FFI_CALL_TOS_0(fp2);
+    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1))) {
+    fp = exp->val;
+    FFI_CALL_TOS_0(fp);
   } else {
     extern char *WhichFun(char *fptr);
     void *pc = (void *)(uintptr_t)actx[22];
@@ -904,11 +995,107 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
       actx[4 + i] = (int64_t)g[18 + i]; /* s2..s11 */
   }
   // AiwniosDbgCB will return 1 for singlestep
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
-    FFI_CALL_TOS_2(fp, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-  call_exit:
+    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1))) {
+    fp = exp->val;
+    FFI_CALL_TOS_0(fp);
+  } else
+    abort();
+#    endif
+#    if (defined(__e2k__) || defined(__e2k)) && defined(__linux__)
+  ucontext_t *uc = _ctx;
+  AirE2kThread *eth = air_e2k_thread();
+  AirE2kEntry *ent = eth ? eth->active : NULL;
+  uint64_t cr0_lo = uc ? (uint64_t)uc->uc_mcontext.cr0_lo : 0;
+  uint64_t cr0_hi = uc ? (uint64_t)uc->uc_mcontext.cr0_hi : 0;
+  uint64_t cr1_lo = uc ? (uint64_t)uc->uc_mcontext.cr1_lo : 0;
+  uint64_t cr1_hi = uc ? (uint64_t)uc->uc_mcontext.cr1_hi : 0;
+  uint64_t sbr = uc ? (uint64_t)uc->uc_mcontext.sbr : 0;
+  uint64_t usd_lo = uc ? (uint64_t)uc->uc_mcontext.usd_lo : 0;
+  uint64_t usd_hi = uc ? (uint64_t)uc->uc_mcontext.usd_hi : 0;
+  uint64_t psp_lo = uc ? (uint64_t)uc->uc_mcontext.psp_lo : 0;
+  uint64_t psp_hi = uc ? (uint64_t)uc->uc_mcontext.psp_hi : 0;
+  uint64_t pcsp_lo = uc ? (uint64_t)uc->uc_mcontext.pcsp_lo : 0;
+  uint64_t pcsp_hi = uc ? (uint64_t)uc->uc_mcontext.pcsp_hi : 0;
+  // cr0_hi carries the 8-byte aligned faulting/trapping VLIW bundle IP.
+  // When inside an AIR guest activation, ent->sp and ent->fp point into the
+  // guest software stack on Fs->stk; fall back to usd_lo for host-only faults.
+  uint64_t ip = cr0_hi & ~(uint64_t)7;
+  if (!ip && ent)
+    ip = ent->pc;
+  uint64_t sp = ent ? ent->sp : usd_lo;
+  uint64_t fp = ent ? ent->fp : 0;
+  // Slot layout [0..22] copied by AiwniosDbgCB into Fs->context_save_area:
+  // [0..2] = (ip, sp, fp) matching AirE2kContext / TaskContextGet*,
+  // [3..13] = Linux E2K sigcontext descriptors, [14..19] = saved %g26..%g31,
+  // [20] = 'E2KS' tag so Dr() distinguishes signal snapshots from TaskSave.
+  int64_t actx[33] = {0};
+  actx[0] = (int64_t)ip;
+  actx[1] = (int64_t)sp;
+  actx[2] = (int64_t)fp;
+  actx[3] = (int64_t)cr0_lo;
+  actx[4] = (int64_t)cr0_hi;
+  actx[5] = (int64_t)cr1_lo;
+  actx[6] = (int64_t)cr1_hi;
+  actx[7] = (int64_t)sbr;
+  actx[8] = (int64_t)usd_lo;
+  actx[9] = (int64_t)usd_hi;
+  actx[10] = (int64_t)psp_lo;
+  actx[11] = (int64_t)psp_hi;
+  actx[12] = (int64_t)pcsp_lo;
+  actx[13] = (int64_t)pcsp_hi;
+  if (ent) {
+    for (int i = 0; i < 6; i++)
+      actx[14 + i] = (int64_t)ent->saved_g[i];
+  }
+  actx[20] = 0x45324B53LL;
+  CHashExport *exp = NULL;
+  if (Fs && Fs->hash_table &&
+      (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))) {
+    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
+    if (sig == SIGTRAP)
+      return;
+  }
+  extern char *WhichFun(char *fptr);
+  char *fn = ip ? WhichFun((char *)(uintptr_t)ip) : NULL;
+  fprintf(stderr,
+          "AIWN FATAL SIGNAL sig=%d ip=%p (%s) addr=%p sp=%p fp=%p "
+          "cr0_hi=%llx cr1_lo=%llx usd_lo=%llx pcsp_lo=%llx\n",
+          sig, (void *)(uintptr_t)ip, fn ? fn : "?",
+          (info && (sig == SIGSEGV || sig == SIGBUS || sig == SIGILL ||
+                    sig == SIGFPE))
+              ? info->si_addr
+              : NULL,
+          (void *)(uintptr_t)sp, (void *)(uintptr_t)fp,
+          (unsigned long long)cr0_hi, (unsigned long long)cr1_lo,
+          (unsigned long long)usd_lo, (unsigned long long)pcsp_lo);
+  fflush(stderr);
+  abort();
+#    endif
+#    if defined(__s390x__) && defined(__linux__)
+  CHashExport *exp;
+  void *fp;
+  int64_t actx[64] = {0};
+  ucontext_t *uc = (ucontext_t *)_ctx;
+  if (uc) {
+    actx[0] = (int64_t)uc->uc_mcontext.psw.addr;
+    actx[1] = (int64_t)uc->uc_mcontext.gregs[15];
+    actx[2] = (int64_t)uc->uc_mcontext.gregs[11];
+    for (int i = 0; i < 5; i++)
+      actx[3 + i] = (int64_t)uc->uc_mcontext.gregs[6 + i];
+    actx[8] = (int64_t)uc->uc_mcontext.gregs[12];
+    actx[9] = (int64_t)uc->uc_mcontext.gregs[13];
+  }
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
+    fp = exp->val;
+    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_0(fp);
   } else
@@ -916,17 +1103,19 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #    endif
 }
 #  endif
-void InstallDbgSignalsForThread() {
-#  if AIWN_ARCH_E2K
-  // Preserve the host's default disposition / external debugger. Returning
-  // from an unhandled fault would retry the same packet forever.
-  return;
-#  endif
+void InstallDbgSignalsForThread(void) {
   struct sigaction sa = {
       .sa_flags = SA_SIGINFO,
       .sa_sigaction = SigHandler,
   };
+#  if AIWN_ARCH_E2K || defined(__e2k__) || defined(__e2k)
+  // Forward synchronous faults and SIGTRAP to SigHandler -> AiwniosDbgCB.
+  // E2K has no separate Div0Rt SIGFPE handler, so include SIGFPE here as well.
+  // Under -d, an attached external gdb-e2k intercepts signals first.
+  int sigs[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL, SIGFPE, -1};
+#  else
   int sigs[] = {SIGSEGV, SIGBUS, SIGTRAP, SIGILL, -1};
+#  endif
   for (int *sigp = sigs; *sigp != -1; sigp++)
     sigaction(*sigp, &sa, 0);
 }
