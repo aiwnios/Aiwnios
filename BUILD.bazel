@@ -68,6 +68,7 @@ _NATIVE_LINKOPTS = select({
         "-lversion",
         "-luuid",
         "-lshlwapi",
+        "-lwinmm",  # required by static libSDL2.a audio backend
         "-lws2_32",
         "-lntdll",
         "-lbcrypt",

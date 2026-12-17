@@ -52,8 +52,9 @@ typedef struct CRange {
   uint64_t s;
   uint64_t e;
 } CRange;
-static int RangeSort(const CRange *a, const CRange *b) {
-  /* Keep the exact qsort callback signature for WASM indirect calls. */
+static int RangeSort(const void *pa, const void *pb) {
+  const CRange *a = (const CRange *)pa;
+  const CRange *b = (const CRange *)pb;
   return (a->s > b->s) - (a->s < b->s);
 }
 static void *GetAvailRegion32(int64_t len) {

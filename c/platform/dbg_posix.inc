@@ -735,11 +735,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = sc->sc_r14;
   actx[9] = sc->sc_r15;
   // AiwniosDbgCB will return 1 for singlestep
-  if (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
+  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
-    FFI_CALL_TOS_2(fp, sig, actx);
-  } else if (exp = HashFind("Exit", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
-  call_exit:
+    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
+  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                            HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_0(fp);
   } else
@@ -1055,7 +1056,8 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[20] = 0x45324B53LL;
   CHashExport *exp = NULL;
   if (Fs && Fs->hash_table &&
-      (exp = HashFind("AiwniosDbgCB", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))) {
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
     FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
     if (sig == SIGTRAP)
       return;

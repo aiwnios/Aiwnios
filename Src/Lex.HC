@@ -7,7 +7,7 @@ extern U0 RpnArenaFreeAll(CCmpCtrl *cc); //Defined in AIWNIOS_PrsExp.HC
 #define LEX_CT_NON_EOL     16
 #define LEX_CT_NON_EOL_WS  32
 U8 lex_ct[256];
-Bool lex_ct_inited=FALSE;
+Bool lex_ct_inited;
 U0 LexCtInit() {
   I64 c;
   U8 m;
