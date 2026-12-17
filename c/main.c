@@ -421,11 +421,9 @@ static uint64_t STK_InU32(uint64_t *stk) {
 #  endif
 #  ifdef _WIN32
 #    define RepIn(n)                                                           \
-      static void STK_RepInU##n(uint64_t *) __attribute__((alias("STK_"        \
-                                                                 "InU32")))
+      static void STK_RepInU##n(uint64_t *stk) { (void)STK_InU32(stk); }
 #    define RepOut(n)                                                          \
-      static void STK_RepOutU##n(uint64_t *) __attribute__((alias("STK_"       \
-                                                                  "InU32")))
+      static void STK_RepOutU##n(uint64_t *stk) { (void)STK_InU32(stk); }
 #  elif !AIWN_OS_BSD_WX
 #    define RepIn(n)                                                           \
       static void STK_RepInU##n(uint64_t *stk) {                               \

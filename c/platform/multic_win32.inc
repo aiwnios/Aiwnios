@@ -3,13 +3,13 @@ typedef LONG AIWN_NTSTATUS;
 #  define STATUS_SUCCESS ((AIWN_NTSTATUS)0x00000000L)
 #endif
 
-/* NtCreateTimer2 (Windows 8+/10+ ntdll.dll) with AIWN_TIMER_HIGH_RESOLUTION
- * (Windows 10 1803+) provides sub-millisecond timer granularity without
+/* NtCreateTimer2 (Windows 8+/10+ ntdll.dll) with EX_TIMER_HIGH_RESOLUTION
+ * (0x4, Windows 10 1803+) provides sub-millisecond timer granularity without
  * mutating the global system timer tick via NtSetTimerResolution or winmm.
  * Falls back to CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
  * when NtCreateTimer2 is unavailable. */
 #ifndef AIWN_TIMER_HIGH_RESOLUTION
-#  define AIWN_TIMER_HIGH_RESOLUTION 0x20000000u
+#  define AIWN_TIMER_HIGH_RESOLUTION 0x00000004u /* EX_TIMER_HIGH_RESOLUTION */
 #endif
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #  define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
@@ -153,7 +153,7 @@ static HANDLE pf_prof_thread;
 static int pf_prof_run;
 static SRWLOCK pf_prof_lock = SRWLOCK_INIT;
 
-int64_t GetTicksHP() {
+int64_t GetTicksHP(void) {
   static int64_t init;
   static LARGE_INTEGER freq, start;
   if (!init) {
@@ -264,7 +264,7 @@ void MPSleepHP(int64_t us) {
 }
 
 // Dont make this static,used for miscWIN.s
-void ForceYield0() {
+void ForceYield0(void) {
   CHashExport *y =
       (CHashExport *)HashFind("Yield", glbl_table, HTT_EXPORT_SYS_SYM, 1);
   if (y)
@@ -281,7 +281,7 @@ void InteruptCore(int64_t core) {
   ResumeThread(cores[core].thread);
 }
 
-int64_t mp_cnt() {
+int64_t mp_cnt(void) {
   static bool init;
   static int64_t n;
   if (!init) {
@@ -311,7 +311,7 @@ void __ShutdownCore(int core) {
   TerminateThread(cores[core].thread, 0);
 }
 
-static void WinProfTramp() {
+static void WinProfTramp(void) {
   CCPU *c = cores + core_num;
   FFI_CALL_TOS_CUSTOM_BP(c->ctx.Rbp, c->profiler_int, c->ctx.Rip);
   RtlRestoreContext(&c->ctx, 0);
