@@ -16,10 +16,10 @@ U0 CoreAPSethTask()
       do PAUSE
       while (LBts(&ctrl->flags,JOBCf_LOCKED));
     } while (ctrl->next_waiting!=ctrl && JobRunOne(0,ctrl));
-    if(bl)
-      BreakUnlock;
     LBts(&(Fs->task_flags),TASKf_AWAITING_MSG);
     LBtr(&(ctrl->flags),JOBCf_LOCKED);
+    if(bl)
+      BreakUnlock;
     LBts(&(Fs->task_flags),TASKf_IDLE);
     mS=0.1*JIFFY_FREQ,t=__GetTicks;
     task1=Fs;

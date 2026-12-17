@@ -6,6 +6,7 @@ U64 SYS_CTRL_ALT_FLAGS=0; //In KGlbls?
  * scheduler wake word. */
 #define TASKf_WASM_WAKE_BREAK 15
 #define TASKf_WASM_WAKE_KILL  16
+#define TASKf_WASM_PARKED     17
 #endif
 
 //Sched.
@@ -87,10 +88,12 @@ U0 TaskContextRestore(CTask *task) {
   CTask *self=Fs;
   if (task!=self)
     Gs->swap_cnter++;
+  LBts(&self->task_flags,TASKf_WASM_PARKED);
   AiwnWasmYield(self,task);
   /* The waking stack may have left Fs pointing at another task; re-assert
    * our own identity, as native does after its context switch. */
   SetFs(self);
+  LBtr(&self->task_flags,TASKf_WASM_PARKED);
   if(LBtr(&self->task_flags,TASKf_WASM_WAKE_KILL)) {
     LBtr(&self->task_flags,TASKf_WASM_WAKE_BREAK);
     /* Native: TaskEnd() is called on the focused task from Yield, then the
@@ -229,7 +232,7 @@ next:
      * TaskEnd on the dying task's resumed stack instead.  A task with a
      * cb provably started (cb is its first act), so a parked segment
      * exists to deliver to; self-kill stays inline. */
-    if(task!=self_task && task->task_end_cb) {
+    if(task!=self_task && (task->task_end_cb || Bt(&task->task_flags,TASKf_WASM_PARKED))) {
       task->wake_jiffy=0;
       LBts(&task->task_flags,TASKf_WASM_WAKE_KILL);
       goto restore;
@@ -302,5 +305,5 @@ U0 TaskQueInsChild(CTask *task)
   task->last_sibling_task=last;
   task->next_sibling_task=pred;
   if(bl)
-    BreakLock;
+    BreakUnlock;
 }

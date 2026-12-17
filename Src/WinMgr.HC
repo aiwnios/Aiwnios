@@ -7,10 +7,14 @@ public U0 Refresh(I64 cnt=1,Bool force=FALSE)
   //1 Cnt Wait and Pump Msgs.
   //2 Cnt Make Sure to do a Full Refresh
   //and Set Cur Pos.
-  Bool	old_full_refresh,
-	old_idle=LBts(&(Fs->task_flags),TASKf_IDLE);
-  CDoc *old_doc=DocPut;
+  Bool	old_full_refresh=FALSE,
+	old_idle;
+  CDoc *old_doc;
   I64 update_cnt;
+  if (Fs==sys_winmgr_task)
+    return;
+  old_idle=LBts(&(Fs->task_flags),TASKf_IDLE);
+  old_doc=DocPut;
   if (!cnt&&force)
     LBts(&sys_semas[SEMA_JUST_PUMP_MSGS],0);
   while (Bt(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0)) {
@@ -26,7 +30,7 @@ public U0 Refresh(I64 cnt=1,Bool force=FALSE)
       sys_winmgr_task->wake_jiffy=__GetTicks;
     Sleep(1);
   }
-  if (old_doc)
+  if (cnt>1 && old_doc)
     LBEqu(&old_doc->flags,DOCf_DO_FULL_REFRESH,old_full_refresh);
   LBEqu(&(Fs->task_flags),TASKf_IDLE,old_idle);
 }
@@ -231,8 +235,8 @@ I64 WinMgrRenderFrame()
   }
   timeout_val=cnts.jiffies+(winmgr.ideal_refresh_tS-tS)*JIFFY_FREQ;
   LBts(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
-  if(GrUpdateScrn)
-    LBtr(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
+  GrUpdateScrn;
+  LBtr(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
   return timeout_val;
 }
 

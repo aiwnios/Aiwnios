@@ -38,10 +38,10 @@ static void InteruptRt(int sig, siginfo_t *info, void *__ctx) {
     abort();
   }
 #    endif
-  CHashExport *y = HashFind("InteruptRt", glbl_table, HTT_EXPORT_SYS_SYM, 1);
-  void (*fp)();
+  CHashExport *y = (CHashExport *)HashFind("InteruptRt", glbl_table,
+                                           HTT_EXPORT_SYS_SYM, 1);
   if (y) {
-    fp = y->val;
+    void *fp = y->val;
 #    ifdef __x86_64__
 #      if defined(__OpenBSD__)
     FFI_CALL_TOS_2(fp, _ctx->sc_rip, _ctx->sc_rbp);
@@ -54,20 +54,24 @@ static void InteruptRt(int sig, siginfo_t *info, void *__ctx) {
 #      endif
 #    elif defined(__aarch64__)
 #      ifdef __FreeBSD__
-    FFI_CALL_TOS_2(fp, NULL, ctx->mc_gpregs.gp_x[29]);
+    FFI_CALL_TOS_2(fp, 0, (int64_t)ctx->mc_gpregs.gp_x[29]);
 #      elif defined(__linux__)
-    FFI_CALL_TOS_2(fp, NULL, ctx->regs[29]);
+    FFI_CALL_TOS_2(fp, 0, (int64_t)ctx->regs[29]);
 #      elif defined(__OpenBSD__)
-    FFI_CALL_TOS_2(fp, NULL, NULL);
+    FFI_CALL_TOS_2(fp, 0, 0);
 #      elif defined(__APPLE__)
     int old = SetWriteNP(1);
-    FFI_CALL_TOS_2(fp, arm_thread_state64_get_pc(ctx->__ss),
-                   arm_thread_state64_get_fp(ctx->__ss));
+    FFI_CALL_TOS_2(fp, (int64_t)arm_thread_state64_get_pc(ctx->__ss),
+                   (int64_t)arm_thread_state64_get_fp(ctx->__ss));
     SetWriteNP(old);
 #      endif
 #    elif defined(__riscv)
 #      ifdef __linux__
-    FFI_CALL_TOS_2(fp, NULL, ctx->__gregs[8]);
+    FFI_CALL_TOS_2(fp, 0, (int64_t)ctx->__gregs[8]);
+#      endif
+#    elif defined(__s390x__)
+#      ifdef __linux__
+    FFI_CALL_TOS_2(fp, (int64_t)ctx->psw.addr, (int64_t)ctx->gregs[11]);
 #      endif
 #    endif
   }
@@ -116,6 +120,11 @@ static void ProfRt(int sig, siginfo_t *info, void *__ctx) {
 #      ifdef __linux__
     FFI_CALL_TOS_CUSTOM_BP(ctx->__gregs[8], cores[c].profiler_int,
                            ctx->__gregs[1]);
+#      endif
+#    elif defined(__s390x__)
+#      ifdef __linux__
+    FFI_CALL_TOS_CUSTOM_BP(ctx->gregs[11], cores[c].profiler_int,
+                           ctx->psw.addr);
 #      endif
 #    endif
     // TODO ARM
@@ -183,7 +192,7 @@ static void InitGuestCpuCount(void) {
   guest_cpu_count = BoundGuestCpuCount(count);
 }
 
-int64_t mp_cnt() {
+int64_t mp_cnt(void) {
   // InitCPUs allocates workers once. Keep the guest topology fixed thereafter.
   pthread_once(&cpu_count_once, InitGuestCpuCount);
   return guest_cpu_count;
@@ -249,42 +258,61 @@ void MPAwake(int64_t core) {
   pthread_sigmask(SIG_SETMASK, &old, NULL);
 }
 #    else
+/* Single-word 3-state sleep/wake protocol (0 = idle/running, 1 = waiting in
+ * futex, 2 = pending wake).  Replacing the two-flag dance eliminates the
+ * lost-wakeup window where a waker saw no waiter right before the sleeper
+ * armed the futex and blocked.  Resetting to 0 with ACQ_REL synchronizes any
+ * work published alongside a late wake before the caller re-polls its queue. */
+static inline void mp_futex_wait(int *state, int expected,
+                                 const struct timespec *ts) {
+#      if defined(__OpenBSD__)
+  futex((volatile uint32_t *)state, FUTEX_WAIT, expected, ts, NULL);
+#      elif defined(__linux__)
+  syscall(SYS_futex, state, FUTEX_WAIT_PRIVATE, expected, ts, NULL, 0);
+#      elif defined(__NetBSD__)
+  syscall(SYS___futex, state, FUTEX_WAIT, expected, ts, NULL, 0, 0);
+#      elif defined(__FreeBSD__)
+  _umtx_op(state, UMTX_OP_WAIT, (unsigned long)expected, NULL, (void *)ts);
+#      else
+  (void)state;
+  (void)expected;
+  nanosleep(ts, NULL);
+#      endif
+}
+
+static inline void mp_futex_wake(int *state) {
+#      if defined(__OpenBSD__)
+  futex((volatile uint32_t *)state, FUTEX_WAKE, 1, NULL, NULL);
+#      elif defined(__linux__)
+  syscall(SYS_futex, state, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
+#      elif defined(__NetBSD__)
+  syscall(SYS___futex, state, FUTEX_WAKE, 1, NULL, NULL, 0, 0);
+#      elif defined(__FreeBSD__)
+  _umtx_op(state, UMTX_OP_WAKE, 1, NULL, NULL);
+#      else
+  (void)state;
+#      endif
+}
+
 void MPSleepHP(int64_t ns) {
-  if (LBtr(&cores[core_num].no_sleep, 0))
+  if (ns <= 0)
     return;
-  struct timespec ts = {0};
-  ts.tv_nsec = (ns % 1000000) * 1000U;
-  ts.tv_sec = ns / 1000000;
-  LBts(&cores[core_num].wake_futex, 0);
-#    if defined(__OpenBSD__)
-  futex(&cores[core_num].wake_futex, FUTEX_WAIT, 1, &ts, NULL);
-#    elif defined(__linux__)
-  syscall(SYS_futex, &cores[core_num].wake_futex, FUTEX_WAIT, 1, &ts, NULL, 0);
-#    elif defined(__NetBSD__)
-  syscall(SYS___futex, &cores[core_num].wake_futex, FUTEX_WAIT, 1, &ts, NULL, 0,
-          0);
-#    elif defined(__FreeBSD__)
-  _umtx_op(&cores[core_num].wake_futex, UMTX_OP_WAIT, 1, NULL, &ts);
-#    endif
-  LBtr(&cores[core_num].wake_futex, 0);
+  int *state = &cores[core_num].wake_futex;
+  if (__atomic_exchange_n(state, 1, __ATOMIC_ACQ_REL) != 2) {
+    struct timespec ts = {0};
+    ts.tv_nsec = (ns % 1000000) * 1000U;
+    ts.tv_sec = ns / 1000000;
+    mp_futex_wait(state, 1, &ts);
+  }
+  __atomic_exchange_n(state, 0, __ATOMIC_ACQ_REL);
 }
 
 void MPAwake(int64_t core) {
   if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
     return;
-  LBts(&cores[core].no_sleep, 0);
-  if (Bt(&cores[core].wake_futex, 0)) {
-#    if defined(__OpenBSD__)
-    futex(&cores[core].wake_futex, FUTEX_WAKE, 1, NULL, NULL);
-#    elif defined(__linux__)
-    syscall(SYS_futex, &cores[core].wake_futex, FUTEX_WAKE, 1, NULL, NULL, 0);
-#    elif defined(__NetBSD__)
-    syscall(SYS___futex, &cores[core].wake_futex, FUTEX_WAKE, 1, NULL, NULL, 0,
-            0);
-#    elif defined(__FreeBSD__)
-    _umtx_op(&cores[core].wake_futex, UMTX_OP_WAKE, 1, NULL, NULL);
-#    endif
-  }
+  int *state = &cores[core].wake_futex;
+  if (__atomic_exchange_n(state, 2, __ATOMIC_ACQ_REL) == 1)
+    mp_futex_wake(state);
 }
 #    endif
 void __ShutdownCore(int core) {

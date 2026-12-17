@@ -1,13 +1,14 @@
 #include "aiwn_asm.h"
-static int *b(char *ptr, int64_t *_b) {
+static int *b(void *_ptr, int64_t *_b) {
+  char *ptr = (char *)_ptr;
   int64_t b = *_b;
-  int64_t align = -((uint64_t)ptr % sizeof(int));
+  int64_t align = -((uint64_t)(uintptr_t)ptr % sizeof(int));
   ptr += align;
   b -= 8 * align;
-  ptr = (int *)ptr + b / (8 * sizeof(int));
+  int *ip = (int *)ptr + b / (8 * (int64_t)sizeof(int));
   if (_b)
-    *_b = b % (8 * sizeof(int));
-  return (int *)ptr;
+    *_b = b % (8 * (int64_t)sizeof(int));
+  return ip;
 }
 int64_t Bt(void *_ptr, int64_t bit) {
   int *ptr = _ptr;

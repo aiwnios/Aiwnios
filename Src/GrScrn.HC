@@ -19,7 +19,14 @@ U0 GrUpdateTaskWin(CTask *task)
 { //Draw a win.  Only Core0 tasks have a win.
   CDC *dc;
   CD3I64 saved_scroll;
+  while (LBts(&task->task_flags,TASKf_TASK_LOCK))
+    PAUSE
+  if (!TaskValidate(task)) {
+    LBtr(&task->task_flags,TASKf_TASK_LOCK);
+    return;
+  }
   sys_task_being_scrn_updated=task;
+  LBtr(&task->task_flags,TASKf_TASK_LOCK);
   try {
     if (!Bt(&task->display_flags,DISPLAYf_NO_BORDER)) {
       TextBorder(Fs,task->win_left,task->win_right,task->win_top,

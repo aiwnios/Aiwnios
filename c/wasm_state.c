@@ -25,6 +25,19 @@ typedef struct {
 } AiwnTaskOwner;
 #define AIWN_TASK_OWNER_SLOTS 4096
 static AiwnTaskOwner aiwn_task_owners[AIWN_TASK_OWNER_SLOTS];
+/* Multiple worker threads insert and query owner slots concurrently; guard the
+ * linear-probed table with an acquire/release spinlock so readers never see a
+ * partially populated (task without core) slot. */
+static int aiwn_task_owners_lock;
+static inline void aiwn_owner_lock(void) {
+  while (__atomic_exchange_n(&aiwn_task_owners_lock, 1, __ATOMIC_ACQUIRE)) {
+    while (__atomic_load_n(&aiwn_task_owners_lock, __ATOMIC_RELAXED))
+      __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  }
+}
+static inline void aiwn_owner_unlock(void) {
+  __atomic_store_n(&aiwn_task_owners_lock, 0, __ATOMIC_RELEASE);
+}
 static uint64_t aiwn_owner_hash(int64_t k) {
   uint64_t x = (uint64_t)k;
   x ^= x >> 30;
@@ -35,25 +48,32 @@ static uint64_t aiwn_owner_hash(int64_t k) {
 }
 static void aiwn_owner_put(int64_t task, int64_t core) {
   uint64_t i = aiwn_owner_hash(task);
+  aiwn_owner_lock();
   for (uint64_t k = 0; k < AIWN_TASK_OWNER_SLOTS; k++) {
     AiwnTaskOwner *o = &aiwn_task_owners[(i + k) & (AIWN_TASK_OWNER_SLOTS - 1)];
     if (!o->task || o->task == task) {
       o->task = task;
       o->core = core;
-      return;
+      break;
     }
   }
+  aiwn_owner_unlock();
 }
 static int64_t aiwn_owner_get2(int64_t task) {
   uint64_t i = aiwn_owner_hash(task);
+  int64_t core = -1;
+  aiwn_owner_lock();
   for (uint64_t k = 0; k < AIWN_TASK_OWNER_SLOTS; k++) {
     AiwnTaskOwner *o = &aiwn_task_owners[(i + k) & (AIWN_TASK_OWNER_SLOTS - 1)];
     if (!o->task)
-      return -1; /* no entry */
-    if (o->task == task)
-      return o->core;
+      break; /* no entry */
+    if (o->task == task) {
+      core = o->core;
+      break;
+    }
   }
-  return -1;
+  aiwn_owner_unlock();
+  return core;
 }
 static int64_t aiwn_owner_get(int64_t task) {
   int64_t c = aiwn_owner_get2(task);
@@ -361,7 +381,7 @@ void AiwnWasmPause(void) {
  * Writing it here keeps task switching entirely inside wasm: no JS promise,
  * no microtask, no WebAssembly.Global shim. */
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmTaskSwitch(int64_t next) {
-  int64_t *st = state_for_task(next);
+  int64_t *st = state_for_task((void *)(uintptr_t)next);
   int64_t fn = st[AIWN_WASM_STATE_FUNC / 8];
   if (!fn)
     /* A setjmp-armed continuation has no function stamp: native longjmp
@@ -387,7 +407,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmCurrentTask(void) {
 
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmSetFsTask(int64_t task) {
   SetHolyFs((void *)(uintptr_t)task);
-  return (int64_t)(uintptr_t)state_for_task(task);
+  return (int64_t)(uintptr_t)state_for_task((void *)(uintptr_t)task);
 }
 
 /* Keep the existing frame-top cell ABI for MIR and shipped HCRT. The

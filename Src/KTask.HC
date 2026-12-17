@@ -466,6 +466,12 @@ I64 TaskEnd()
   
   while (LBts(&task->task_flags,TASKf_TASK_LOCK))
     PAUSE
+  if (task==sys_task_being_scrn_updated) {
+    LBtr(&task->task_flags,TASKf_TASK_LOCK);
+    LBts(&task->task_flags,TASKf_KILL_TASK);
+    Yield;
+    return task->next_task;
+  }
   while (LBts(&task->srv_ctrl.flags,JOBCf_LOCKED))
     PAUSE
   JobQueDel(&task->srv_ctrl.next_waiting);

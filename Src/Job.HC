@@ -106,6 +106,7 @@ CJob *TaskText(CTask *srv,CTask *master,U8 *data,I64 flags)
   while (LBts(&task->srv_ctrl.flags,JOBCf_LOCKED))
     PAUSE
   if (!TaskValidate(task)) {
+    LBtr(&task->srv_ctrl.flags,JOBCf_LOCKED);
     JobDel(res);
     res=NULL;
   } else {
@@ -151,6 +152,7 @@ CJob *TaskMsg(CTask *_srv,CTask *master,
   while (LBts(&srv->srv_ctrl.flags,JOBCf_LOCKED))
     PAUSE
   if (!TaskValidate(srv)) {
+    LBtr(&srv->srv_ctrl.flags,JOBCf_LOCKED);
     JobDel(tmpc);
     tmpc=NULL;
   } else {
@@ -240,7 +242,7 @@ U0 TaskWait(CTask *task=NULL,Bool cmd_line_pmt=FALSE)
 	break;
       Yield;
     }
-    if(bl) BreakLock;
+    if(bl) BreakUnlock;
   }
 }
 
