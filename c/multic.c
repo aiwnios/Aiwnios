@@ -20,6 +20,12 @@
 #include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
+#if defined(__FreeBSD__)
+#  include <pthread_np.h>
+#  include <sys/cpuset.h>
+#elif defined(__linux__) || (defined(__NetBSD__) && !defined(__linux__))
+#  include <sched.h>
+#endif
 
 #if AIWN_ARCH_E2K
 #  include "vendor/air/src/e2k_bridge.h"
@@ -524,11 +530,100 @@ static void aiwn_raise_thread_priority(int urgent) {
 #    endif
 }
 
+/* Best-effort CPU affinity pinning for guest worker cores so each HolyC core
+ * stays warm in its local L1/L2 cache instead of bouncing across sockets.
+ * Disabled when AIWN_NO_AFFINITY is set to a non-zero value. */
+static void aiwn_pin_thread_affinity(int core) {
+  if (core < 0)
+    return;
+  const char *no_aff = getenv("AIWN_NO_AFFINITY");
+  if (no_aff && no_aff[0] != '\0' && no_aff[0] != '0')
+    return;
+#    if AIWN_OS_WINDOWS
+  DWORD total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+  if (total == 0)
+    return;
+  DWORD target = (DWORD)core % total;
+  if (target < 64) {
+    SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);
+  } else {
+    WORD groups = GetActiveProcessorGroupCount();
+    DWORD idx = target;
+    for (WORD g = 0; g < groups; g++) {
+      DWORD cnt = GetActiveProcessorCount(g);
+      if (idx < cnt) {
+        GROUP_AFFINITY ga = {0};
+        ga.Group = g;
+        ga.Mask = ((KAFFINITY)1) << idx;
+        SetThreadGroupAffinity(GetCurrentThread(), &ga, NULL);
+        break;
+      }
+      idx -= cnt;
+    }
+  }
+#    elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+  cpu_set_t allowed;
+  int target = -1;
+  if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) {
+    int n_allowed = CPU_COUNT(&allowed);
+    if (n_allowed > 0) {
+      int nth = core % n_allowed;
+      for (int cpu = 0, seen = 0; cpu < CPU_SETSIZE; cpu++) {
+        if (CPU_ISSET(cpu, &allowed)) {
+          if (seen++ == nth) {
+            target = cpu;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (target < 0) {
+    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpus <= 0)
+      return;
+    target = core % (int)ncpus;
+  }
+  if (target >= 0 && target < CPU_SETSIZE) {
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(target, &set);
+    (void)pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+  }
+#    elif defined(__FreeBSD__)
+  long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+  if (ncpus <= 0)
+    return;
+  int target = core % (int)ncpus;
+  if (target < CPU_SETSIZE) {
+    cpuset_t set;
+    CPU_ZERO(&set);
+    CPU_SET(target, &set);
+    (void)pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+  }
+#    elif defined(__NetBSD__) && !defined(__linux__)
+  long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
+  if (ncpus <= 0)
+    return;
+  cpuset_t *set = cpuset_create();
+  if (set) {
+    cpuset_zero(set);
+    cpuset_set((cpuid_t)(core % (int)ncpus), set);
+    (void)pthread_setaffinity_np(pthread_self(), cpuset_size(set), set);
+    cpuset_destroy(set);
+  }
+#    else
+  /* macOS, OpenBSD, Haiku, and WebAssembly do not expose per-CPU pinning. */
+  (void)core;
+#    endif
+}
+
 static void *threadrt(void *_pair) {
   CorePair *pair = _pair;
   core_num = pair->num;
   __bootstrap_tls();
   aiwn_raise_thread_priority(1);
+  aiwn_pin_thread_affinity((int)core_num);
 #  ifndef _WIN64
 #    if !defined(__OpenBSD__) && !defined(__HAIKU__)
   pthread_setname_np(pthread_self(), pair->name);
