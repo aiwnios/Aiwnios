@@ -64,7 +64,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          # Fetch commit graph without blobs so multi-commit pushes always have
+          # github.event.before locally and never fall back to diffing only HEAD.
+          fetch-depth: 0
+          filter: blob:none
 
       - name: Classify changed files
         id: filter
