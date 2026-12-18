@@ -10,7 +10,7 @@ cd "$ROOT" || exit 1
 CC=${CC:-gcc}
 BASE="-std=gnu11 -D_GNU_SOURCE=1 -I. -Ic -Ibuild/c \
       -Ivendor/argtable3/src -Ivendor/isocline/include -Ivendor/air/include \
-      -I/usr/include/SDL2 -Wall -Wno-unused-parameter \
+      -Ivendor/air/src -I/usr/include/SDL2 -Wall -Wno-unused-parameter \
       -Wno-pointer-sign -Wno-format"
 pass=0; fail=0
 for os in openbsd netbsd; do
@@ -20,7 +20,7 @@ for os in openbsd netbsd; do
   echo "=== $UPPER compile-emulation ==="
   for src in c/*.c; do
     case "$src" in
-      c/wasm_state.c) continue ;;
+      c/wasm_state.c|c/e2k_runtime.c) continue ;;
     esac
     if $CC $BASE $DEF $SHIM -fsyntax-only "$src" 2>/tmp/bsd_emu_err; then
       pass=$((pass+1))

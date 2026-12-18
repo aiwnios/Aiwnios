@@ -29,7 +29,7 @@ static void e2k_poll(AirE2kEntry *e) {
   }
   if ((events & AIR_E2K_EVENT_INTERRUPT) && glbl_table && !t->pending.pc) {
     CHashExport *handler =
-        HashFind("InteruptRt", glbl_table, HTT_EXPORT_SYS_SYM, 1);
+        (CHashExport *)HashFind("InteruptRt", glbl_table, HTT_EXPORT_SYS_SYM, 1);
     if (handler && handler->val)
       FFI_CALL_TOS_2(handler->val, e->pc, e->fp);
   }

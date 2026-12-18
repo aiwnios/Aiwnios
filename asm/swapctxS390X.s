@@ -155,17 +155,24 @@ Misc_Caller:
   br    %r14
 
 TempleOS_Call:
-  lgr   %r1, %r2
+  ltgr  %r1, %r2
+  jz    .Lcall_null
   br    %r1
+.Lcall_null:
+  lghi  %r2, 0
+  br    %r14
 
 TempleOS_CallVaArgs:
-  lgr   %r1, %r2
+  ltgr  %r1, %r2
+  jz    .Lcall_null
   lgr   %r2, %r3
   lgr   %r3, %r4
   br    %r1
 
 /* int64_t TempleOS_CallN(void (*fptr)(), int64_t argc, int64_t *argv) */
 TempleOS_CallN:
+  ltgr  %r1, %r2
+  jz    .Lcall_null
   stmg  %r6, %r15, 48(%r15)
   lgr   %r0, %r15
   lgr   %r7, %r2

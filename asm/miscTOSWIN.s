@@ -25,6 +25,7 @@ TempleOS_Call:
   push rbp
   mov rbp, rsp
   sub rsp, 0x20            # 32-byte shadow space, keeps RSP 16-byte aligned
+  xor eax, eax
   test rcx, rcx
   jz 1f
   call rcx                 # fptr expects its args in the current registers
@@ -42,6 +43,9 @@ TempleOS_Call:
 TempleOS_CallN:
   push rbp
   mov rbp, rsp
+  xor eax, eax
+  test rcx, rcx
+  jz 1b
   mov r10, rcx             # r10 = fptr (RCX is reused for argv[0])
   mov r11, rdx             # r11 = argc
   mov rax, r8              # rax = argv

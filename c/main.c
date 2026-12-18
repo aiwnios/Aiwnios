@@ -1354,6 +1354,26 @@ static void _freestr(void *p) {
 }
 
 static int64_t CmdLineGetStr(int64_t *stk) {
+#if defined(_WIN32) || defined(WIN32)
+  /* On Windows, redirecting stdin from NUL (< /dev/null under MSYS2) yields a
+   * FILE_TYPE_CHAR handle for which _isatty(0) is nonzero even though it is
+   * not a real console; isocline would spin retrying GetNumberOfConsoleInputEvents.
+   * Only invoke ic_readline when stdin is a genuine console handle. */
+  DWORD con_mode = 0;
+  HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
+  if (h_in == INVALID_HANDLE_VALUE || !GetConsoleMode(h_in, &con_mode)) {
+    char buf[4096];
+    if (!fgets(buf, (int)sizeof(buf), stdin)) {
+      int64_t rc = 0;
+      ExitAiwnios(&rc);
+      return 0;
+    }
+    size_t len = strlen(buf);
+    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+      buf[--len] = '\0';
+    return (int64_t)(uintptr_t)A_STRDUP(buf, 0);
+  }
+#endif
   char __attribute__((cleanup(_freestr))) *s =
       ic_readline((const char *)(uintptr_t)*stk);
   if (!s) {
