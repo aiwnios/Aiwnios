@@ -738,9 +738,12 @@ public I64 UnusedStk(CTask *task=NULL)
   }
   if (sp && ChkOnStk(sp,task))
     return sp-task->stk;
-  // JobQue workers run on an OS thread stack rather than CTask.stk; return a
-  // conservative budget so recursion depth guards (e.g. Chess) do not falsely
-  // trip StkOverflow on worker cores.
+  // Distinguish a genuine downward stack overflow just past task->stk (<1 MiB
+  // below the stack base) from a JobQue worker running on the host OS thread
+  // stack (far outside task->stk): report 0 on real overflow, conservative
+  // budget on an OS thread stack so recursion guards (e.g. Chess) do not trip.
+  if (sp && sp<task->stk && task->stk-sp<0x100000)
+    return 0;
   if (task==Fs)
     return MEM_DFT_STK/2;
   return 0;

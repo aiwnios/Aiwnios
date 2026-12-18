@@ -77,11 +77,14 @@ public U0 md5buf(U8 *bytes,I64 len,U8 **res=NULL)
   I64 i,msg_len;
   U64 bit_len;
   U32 a,b,c,d;
+  if (res) *res=NULL;
+  if (len<0) return;
   msg_len=56-len%64;
   if (msg_len<1)
     msg_len+=64;
   msg_len+=len+8;
   msg=CAlloc(msg_len);
+  if (!msg) return;
   if (bytes && len>0)
     MemCpy(msg,bytes,len);
   msg[len]=0x80;
@@ -128,6 +131,7 @@ class CHeapLogAddrEntry
   U8 *caller[HL_CALLER_DEPTH];
 };
 
+CTask *heaplog_task_watched;
 CHeapCtrl *heaplog_hc_watched;
 
 public Bool HeapLog(Bool val=ON,CTask *task=NULL)
@@ -138,10 +142,13 @@ public Bool HeapLog(Bool val=ON,CTask *task=NULL)
       return TRUE;
     }
     if (!task) task=Fs;
-    if (TaskValidate(task))
+    if (TaskValidate(task)) {
+      heaplog_task_watched=task;
       heaplog_hc_watched=task->data_heap;
-    else
+    } else {
+      heaplog_task_watched=NULL;
       heaplog_hc_watched=task;
+    }
     LBts(&sys_semas[SEMA_HEAPLOG_ACTIVE],0);
     return FALSE;
   }
@@ -149,8 +156,22 @@ public Bool HeapLog(Bool val=ON,CTask *task=NULL)
     "HeapLog Not Active\n";
     return FALSE;
   }
+  heaplog_task_watched=NULL;
   heaplog_hc_watched=NULL;
   return TRUE;
+}
+
+CHeapCtrl *HeapLogGetWatched()
+{//Validate watched task before dereferencing its CHeapCtrl to prevent UAF after exit.
+  if (!Bt(&sys_semas[SEMA_HEAPLOG_ACTIVE],0) || !heaplog_hc_watched)
+    return NULL;
+  if (heaplog_task_watched &&
+        (!TaskValidate(heaplog_task_watched) ||
+         heaplog_task_watched->data_heap!=heaplog_hc_watched)) {
+    HeapLog(OFF);
+    return NULL;
+  }
+  return heaplog_hc_watched;
 }
 
 CHeapLogEntry *HeapLogCollect(CHeapCtrl *hc,CHeapCtrl *scratch,I64 *_total)
@@ -159,8 +180,8 @@ CHeapLogEntry *HeapLogCollect(CHeapCtrl *hc,CHeapCtrl *scratch,I64 *_total)
   CMemUsed *used,*head;
   CHeapLogEntry *lst=NULL,*e;
   I64 a,total=0;
-  Bool found;
-  for (a=0;a<16;a++) {
+  Bool found,oom=FALSE;
+  for (a=0;a<16 && !oom;a++) {
     // Match c/mem.c PickArenaMT(): hold bit a of hc->arena_lock while walking used_mem.
     while (LBts(&hc->arena_lock,a))
       PAUSE
@@ -181,6 +202,10 @@ CHeapLogEntry *HeapLogCollect(CHeapCtrl *hc,CHeapCtrl *scratch,I64 *_total)
       }
       if (!found) {
 	e=MAlloc(sizeof(CHeapLogEntry),scratch);
+	if (!e) {
+	  oom=TRUE;
+	  break;
+	}
 	e->size=used->size;
 	e->cnt=1;
 	e->caller[0]=used->caller1;
@@ -198,16 +223,17 @@ CHeapLogEntry *HeapLogCollect(CHeapCtrl *hc,CHeapCtrl *scratch,I64 *_total)
 
 public U0 HeapLogSizeRep(Bool leave_it=OFF)
 {//Report live allocations on the watched heap grouped by size and callers.
-  CHeapCtrl *hc=heaplog_hc_watched,*scratch,*old;
+  CHeapCtrl *hc=HeapLogGetWatched,*scratch,*old;
   CHeapLogEntry *lst,*e;
   CDoc *doc;
   I64 i,total=0;
-  if (!Bt(&sys_semas[SEMA_HEAPLOG_ACTIVE],0) || !hc) {
+  if (!hc) {
     "HeapLog Not Active\n";
     return;
   }
   old=Fs->data_heap;
   scratch=HeapCtrlInit(NULL,Fs,0);
+  if (!scratch) return;
   doc=DocNew;
   Fs->data_heap=scratch;
   lst=HeapLogCollect(hc,scratch,&total);
@@ -234,22 +260,24 @@ public U0 HeapLogSizeRep(Bool leave_it=OFF)
 
 public U0 HeapLogAddrRep(Bool leave_it=OFF)
 {//Report live allocations on the watched heap by address.
-  CHeapCtrl *hc=heaplog_hc_watched,*scratch,*old;
+  CHeapCtrl *hc=HeapLogGetWatched,*scratch,*old;
   CHeapCtrlArena *arena;
   CMemUsed *used,*head;
   CHeapLogAddrEntry *lst=NULL,*e;
   CDoc *doc;
   I64 a,total=0;
-  if (!Bt(&sys_semas[SEMA_HEAPLOG_ACTIVE],0) || !hc) {
+  Bool oom=FALSE;
+  if (!hc) {
     "HeapLog Not Active\n";
     return;
   }
   old=Fs->data_heap;
   scratch=HeapCtrlInit(NULL,Fs,0);
+  if (!scratch) return;
   // Snapshot into scratch while holding arena_lock so DocPrint/%P never runs
   // with an arena lock held.
   Fs->data_heap=scratch;
-  for (a=0;a<16;a++) {
+  for (a=0;a<16 && !oom;a++) {
     while (LBts(&hc->arena_lock,a))
       PAUSE
     arena=&hc->arenas[a];
@@ -257,6 +285,10 @@ public U0 HeapLogAddrRep(Bool leave_it=OFF)
     used=head->next;
     while (used!=head) {
       e=MAlloc(sizeof(CHeapLogAddrEntry),scratch);
+      if (!e) {
+	oom=TRUE;
+	break;
+      }
       e->addr=(used+1)(U8 *);
       e->size=used->size;
       e->caller[0]=used->caller1;

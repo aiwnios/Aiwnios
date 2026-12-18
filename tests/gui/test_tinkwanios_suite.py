@@ -143,9 +143,9 @@ def emit_holyc_driver(cases, run_suite_phase, with_x11):
   XTalkWait(suite_task,"DoMD5;DoDocComment;DoSndWave;DoDC2Png;\n");
   XTalkWait(suite_task,"DoCompilerFixCheck;\n");
   XTalkWait(suite_task,"TSFile(\"::/Demo/Compiler/RmParTest\",100);\n");
-  XTalkWait(suite_task,"I64 ssz=0;U8 *sbuf=DocSave(DocPut,&ssz);if (sbuf) {FileWrite(\"T:/SuiteOutput.DD\",sbuf,ssz);Free(sbuf);}\n");
   XTalkWait(suite_task,"HeapLog(ON);U8 *ht=MAlloc(64);HeapLogSizeRep;Free(ht);\n");
   XTalkWait(suite_task,"MemRep;CPURep(TRUE);SysRepLite;\n");
+  XTalkWait(suite_task,"I64 ssz=0;U8 *sbuf=DocSave(DocPut,&ssz);if (sbuf) {FileWrite(\"T:/SuiteOutput.DD\",sbuf,ssz);Free(sbuf);}\n");
   XTalkWait(suite_task,"FileWrite(\"T:/SuiteInnerDone\",\"OK\",2);\n");
   while (!FileFind("T:/SuiteInnerDone")) Sleep(20);
   DeathWait(&suite_task,TRUE);
@@ -251,91 +251,97 @@ def run_suite(args):
     with_x11 = args.video == "x11"
 
     out = args.out
-    if out is None:
+    owns_out = out is None
+    if owns_out:
         out = Path(tempfile.mkdtemp(prefix="tinkwanios-suite-"))
     else:
         out.mkdir(parents=True, exist_ok=True)
 
-    drive = out / "drive"
-    stage_suite_drive(drive, args.boot, args.assets)
-    if run_suite_phase:
-        build_suite_defs(drive, args.assets)
-    (drive / "HomeKeyPlugIns.HC").write_text(
-        emit_holyc_driver(cases, run_suite_phase, with_x11), encoding="ascii")
-
-    log = out / "guest.log"
-    t0 = time.monotonic()
-    results = []
-    with guest(args.command, drive, log, video=args.video) as proc:
-        boot_ok = await_marker(args.timeout, lambda: (drive / "BootReady").exists(), proc)
-        if not boot_ok:
-            raise RuntimeError(f"guest did not reach BootReady (rc={proc.poll()}); see {log}")
-
-        baseline = capture_x11() if with_x11 else None
-
+    try:
+        drive = out / "drive"
+        stage_suite_drive(drive, args.boot, args.assets)
         if run_suite_phase:
-            if not await_marker(args.timeout, lambda: (drive / "SuitePhaseDone").read_text() == "PASS"
-                                if (drive / "SuitePhaseDone").exists() else False, proc):
-                raise RuntimeError(f"OSTestSuite phase timed out or failed (rc={proc.poll()}); see {log}")
-            suite_out = (drive / "SuiteOutput.DD").read_text(encoding="latin1", errors="replace")
-            for must in ("MD5: ok", "DocComment: ok", "SndWave: ok", "DC2Png: ok"):
-                if must not in suite_out:
-                    raise RuntimeError(f"OSTestSuite output missing {must!r}; got:\n{suite_out[-1200:]}")
-            for bad in ("FAIL", "skipped --"):
-                if bad in suite_out:
-                    raise RuntimeError(f"OSTestSuite output reported {bad!r}; got:\n{suite_out[-1200:]}")
-            row = {"case": "ostestsuite_core", "status": "pass",
-                   "compiled": (drive / "SuiteCompiled").exists()}
-            results.append(row)
-            print(json.dumps(row), flush=True)
+            build_suite_defs(drive, args.assets)
+        (drive / "HomeKeyPlugIns.HC").write_text(
+            emit_holyc_driver(cases, run_suite_phase, with_x11), encoding="ascii")
 
-        for idx, case in enumerate(cases):
-            if with_x11:
-                if not await_marker(args.timeout, lambda i=idx: (drive / f"Ready_{i}").exists(), proc):
-                    shot = capture_x11()
-                    if shot is not None:
-                        save_ppm(out / f"{case.name}-start-timeout.ppm", shot)
-                    raise RuntimeError(f"{case.name} failed to start (rc={proc.poll()}); see {log}")
-                rgb = capture_x11()
-                if rgb is None:
-                    raise RuntimeError(f"{case.name}: X11 capture failed")
-                colors, non_white = frame_stats(rgb)
-                if args.save_frames:
-                    save_ppm(out / f"{case.name}.ppm", rgb)
-                if colors < 3 or non_white < 500 or (baseline is not None and rgb == baseline):
-                    save_ppm(out / f"{case.name}-blank.ppm", rgb)
-                    raise RuntimeError(
-                        f"{case.name}: blank or stale frame (colors={colors}, non_white={non_white})")
-                (drive / f"Ack_{idx}").write_text("1")
-            if not await_marker(args.timeout, lambda i=idx: (drive / f"Done_{i}").exists(), proc):
+        log = out / "guest.log"
+        t0 = time.monotonic()
+        results = []
+        with guest(args.command, drive, log, video=args.video) as proc:
+            boot_ok = await_marker(args.timeout, lambda: (drive / "BootReady").exists(), proc)
+            if not boot_ok:
+                raise RuntimeError(f"guest did not reach BootReady (rc={proc.poll()}); see {log}")
+
+            baseline = capture_x11() if with_x11 else None
+
+            if run_suite_phase:
+                if not await_marker(args.timeout, lambda: (drive / "SuitePhaseDone").read_text() == "PASS"
+                                    if (drive / "SuitePhaseDone").exists() else False, proc):
+                    raise RuntimeError(f"OSTestSuite phase timed out or failed (rc={proc.poll()}); see {log}")
+                suite_out = (drive / "SuiteOutput.DD").read_text(encoding="latin1", errors="replace")
+                for must in ("MD5: ok", "DocComment: ok", "SndWave: ok", "DC2Png: ok"):
+                    if must not in suite_out:
+                        raise RuntimeError(f"OSTestSuite output missing {must!r}; got:\n{suite_out[-1200:]}")
+                for bad in ("FAIL", "skipped --"):
+                    if bad in suite_out:
+                        raise RuntimeError(f"OSTestSuite output reported {bad!r}; got:\n{suite_out[-1200:]}")
+                row = {"case": "ostestsuite_core", "status": "pass",
+                       "compiled": (drive / "SuiteCompiled").exists()}
+                results.append(row)
+                print(json.dumps(row), flush=True)
+
+            for idx, case in enumerate(cases):
                 if with_x11:
-                    shot = capture_x11()
-                    if shot is not None:
-                        save_ppm(out / f"{case.name}-hung.ppm", shot)
-                raise RuntimeError(f"{case.name} did not exit cleanly (rc={proc.poll()}); see {log}")
-            row = {"case": case.name, "status": "pass"}
-            if with_x11:
-                row["colors"] = colors
-                row["non_white_samples"] = non_white
-            results.append(row)
-            print(json.dumps(row), flush=True)
+                    if not await_marker(args.timeout, lambda i=idx: (drive / f"Ready_{i}").exists(), proc):
+                        shot = capture_x11()
+                        if shot is not None:
+                            save_ppm(out / f"{case.name}-start-timeout.ppm", shot)
+                        raise RuntimeError(f"{case.name} failed to start (rc={proc.poll()}); see {log}")
+                    rgb = capture_x11()
+                    if rgb is None:
+                        raise RuntimeError(f"{case.name}: X11 capture failed")
+                    colors, non_white = frame_stats(rgb)
+                    if args.save_frames:
+                        save_ppm(out / f"{case.name}.ppm", rgb)
+                    if colors < 3 or non_white < 500 or (baseline is not None and rgb == baseline):
+                        save_ppm(out / f"{case.name}-blank.ppm", rgb)
+                        raise RuntimeError(
+                            f"{case.name}: blank or stale frame (colors={colors}, non_white={non_white})")
+                    (drive / f"Ack_{idx}").write_text("1")
+                if not await_marker(args.timeout, lambda i=idx: (drive / f"Done_{i}").exists(), proc):
+                    if with_x11:
+                        shot = capture_x11()
+                        if shot is not None:
+                            save_ppm(out / f"{case.name}-hung.ppm", shot)
+                    raise RuntimeError(f"{case.name} did not exit cleanly (rc={proc.poll()}); see {log}")
+                row = {"case": case.name, "status": "pass"}
+                if with_x11:
+                    row["colors"] = colors
+                    row["non_white_samples"] = non_white
+                results.append(row)
+                print(json.dumps(row), flush=True)
 
-        if not await_marker(args.timeout, lambda: (drive / "SuiteAllDone").exists(), proc):
-            raise RuntimeError(f"shell recovery did not finish (rc={proc.poll()}); see {log}")
-        code = proc.wait(timeout=10)
-        if code != 0:
-            raise RuntimeError(f"guest exited with status {code}; see {log}")
+            if not await_marker(args.timeout, lambda: (drive / "SuiteAllDone").exists(), proc):
+                raise RuntimeError(f"shell recovery did not finish (rc={proc.poll()}); see {log}")
+            code = proc.wait(timeout=10)
+            if code != 0:
+                raise RuntimeError(f"guest exited with status {code}; see {log}")
 
-    log_text = log.read_text(encoding="latin1", errors="replace")
-    for bad in ("ERROR:", "Except:", "SIGSEGV", "AIWNIOS_throw"):
-        if bad in log_text:
-            raise RuntimeError(f"guest log contains {bad}; see {log}")
+        log_text = log.read_text(encoding="latin1", errors="replace")
+        for bad in ("ERROR:", "Except:", "SIGSEGV", "AIWNIOS_throw"):
+            if bad in log_text:
+                raise RuntimeError(f"guest log contains {bad}; see {log}")
 
-    summary = {"status": "pass", "cases": len(results),
-               "seconds": round(time.monotonic() - t0, 2), "out": str(out)}
-    (out / "results.json").write_text(json.dumps({"summary": summary, "results": results}, indent=2))
-    print(json.dumps(summary), flush=True)
-    return 0
+        summary = {"status": "pass", "cases": len(results),
+                   "seconds": round(time.monotonic() - t0, 2), "out": str(out)}
+        if not owns_out:
+            (out / "results.json").write_text(json.dumps({"summary": summary, "results": results}, indent=2))
+        print(json.dumps(summary), flush=True)
+        return 0
+    finally:
+        if owns_out:
+            shutil.rmtree(out, ignore_errors=True)
 
 
 def main():
