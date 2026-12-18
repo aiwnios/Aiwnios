@@ -863,14 +863,12 @@ static void *OBSD_SexyGetLow32(int64_t len, int fd) {
     low = (void *)ps;
   }
   for (attempt = 0; attempt != 2; attempt++) {
-    while (MAP_FAILED == mquery(low, len, PROT_READ | PROT_WRITE,
+    while ((uintptr_t)low + (uintptr_t)len <= (1ull << 31) &&
+           MAP_FAILED == mquery(low, len, PROT_READ | PROT_WRITE,
                                 MAP_SHARED | MAP_FIXED, fd, 0)) {
-      if ((uintptr_t)low > (1ull << 31)) {
-        break;
-      }
       low = (char *)low + ps;
     }
-    if ((uintptr_t)low > (1ull << 31)) {
+    if ((uintptr_t)low + (uintptr_t)len > (1ull << 31)) {
       low = (void *)ps;
       continue;
     }
@@ -1028,7 +1026,57 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
   return foffset / ps;
 }
 
-static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
+/* Allocate a permanent low-2 GiB W^X twin-alias slab (RX < 2 GiB, RW anywhere)
+   registered once in the pair tree.  Returns RX on success, NULL on failure. */
+__attribute__((unused)) static void *AiwnBsdMapCodeSlab(size_t len,
+                                                          void **rw_out) {
+  if (!len || !rw_out)
+    return NULL;
+  size_t ps = (size_t)sysconf(_SC_PAGESIZE);
+  if (!ps || len > SIZE_MAX - ps + 1)
+    return NULL;
+  len = (len + ps - 1) & ~(ps - 1);
+
+  char name[] = "/tmp/AiwnSlabXXXXXX";
+  int fd = shm_mkstemp(name);
+  if (fd < 0)
+    return NULL;
+  shm_unlink(name);
+  if (ftruncate(fd, (off_t)len) < 0) {
+    close(fd);
+    return NULL;
+  }
+
+  while (LBts(&obsd_shm_lock, 0))
+    PAUSE;
+  void *the_addy = OBSD_SexyGetLow32((int64_t)len, fd);
+  void *rx = MAP_FAILED;
+  if (the_addy)
+    rx = mmap(the_addy, len, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED, fd,
+              0);
+  if (rx == MAP_FAILED)
+    rx = mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
+  void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  LBtr(&obsd_shm_lock, 0);
+  close(fd);
+
+  if (rx == MAP_FAILED || rw == MAP_FAILED) {
+    if (rx != MAP_FAILED)
+      munmap(rx, len);
+    if (rw != MAP_FAILED)
+      munmap(rw, len);
+    return NULL;
+  }
+  if (!wx_pair_insert_checked(rw, rx, (int64_t)len, -1)) {
+    munmap(rw, len);
+    munmap(rx, len);
+    return NULL;
+  }
+  *rw_out = rw;
+  return rx;
+}
+
+static CMemBlk *BsdWxLegacyAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!hc)
     hc = Fs->heap;
   int64_t b;
@@ -1056,6 +1104,8 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
                MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     rw = rx = ret;
   }
+  if (rw == MAP_FAILED || !rw)
+    return NULL;
   QueIns(&rw->base, hc->mem_blks.last);
   rw->pags = pags;
   rw->rw = rw;
@@ -1064,10 +1114,77 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return ret;
 }
+
+#ifndef AIWN_IN_MEM_C
+static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
+  return BsdWxLegacyAlloc(pags, hc);
+}
+#endif
 #  elif AIWN_OS_NETBSD
+
+static int nbsd_wx_alloc_lock = 0;
+
+/* Non-aborting low-2 GiB W^X twin-alias slab mapper for NetBSD; returns RX
+   on success, NULL on failure so slab_reserve() can bisect safely. */
+__attribute__((unused)) static void *AiwnBsdMapCodeSlab(size_t len,
+                                                          void **rw_out) {
+  if (!len || !rw_out)
+    return NULL;
+  static uintptr_t cur = 0, ps = 0;
+  /* Use C11/GCC atomic spinlock instead of LBts/LBtr so standalone test
+     harnesses that don't shim LBts/LBtr for NetBSD link cleanly. */
+  while (__atomic_exchange_n(&nbsd_wx_alloc_lock, 1, __ATOMIC_ACQUIRE) != 0)
+    PAUSE;
+  if (!ps)
+    ps = (uintptr_t)sysconf(_SC_PAGESIZE);
+  len = (len + ps - 1) & ~(ps - 1);
+  if (!cur)
+    cur = ps;
+
+  void *rx = MAP_FAILED;
+  for (int attempt = 0; attempt < 2; attempt++) {
+    while (cur + len <= (1ull << 31)) {
+      void *p = mmap((void *)cur, len,
+                     PROT_MPROTECT(PROT_EXEC | PROT_READ | PROT_WRITE),
+                     MAP_TRYFIXED | MAP_PRIVATE | MAP_ANON, -1, 0);
+      if (p != MAP_FAILED) {
+        if ((uintptr_t)p + len <= (1ull << 31)) {
+          rx = p;
+          cur = (uintptr_t)p + len;
+          break;
+        }
+        munmap(p, len);
+      }
+      cur += ps * 16;
+    }
+    if (rx != MAP_FAILED)
+      break;
+    cur = ps;
+  }
+  __atomic_store_n(&nbsd_wx_alloc_lock, 0, __ATOMIC_RELEASE);
+  if (rx == MAP_FAILED)
+    return NULL;
+
+  void *rw = mremap(rx, len, 0, len, MAP_REMAPDUP);
+  if (rw == MAP_FAILED) {
+    munmap(rx, len);
+    return NULL;
+  }
+  if (mprotect(rw, len, PROT_READ | PROT_WRITE) < 0 ||
+      mprotect(rx, len, PROT_READ | PROT_EXEC) < 0 ||
+      !wx_pair_insert_checked(rw, rx, (int64_t)len, -1)) {
+    munmap(rw, len);
+    munmap(rx, len);
+    return NULL;
+  }
+  *rw_out = rw;
+  return rx;
+}
 
 static void GetAvail32(int64_t sz, void **_rw, void **_rx) {
   static uintptr_t cur, ps;
+  while (__atomic_exchange_n(&nbsd_wx_alloc_lock, 1, __ATOMIC_ACQUIRE) != 0)
+    PAUSE;
   if (!cur)
     ps = cur = sysconf(_SC_PAGESIZE);
   void *p, *rx, *rw;
@@ -1077,6 +1194,7 @@ static void GetAvail32(int64_t sz, void **_rw, void **_rx) {
                    MAP_TRYFIXED | MAP_PRIVATE | MAP_ANON, -1, 0)))
     cur += ps;
   cur = (uintptr_t)p + sz;
+  __atomic_store_n(&nbsd_wx_alloc_lock, 0, __ATOMIC_RELEASE);
   if ((uintptr_t)p > 1ull << 31)
     abort();
   rx = p;
@@ -1090,7 +1208,7 @@ static void GetAvail32(int64_t sz, void **_rw, void **_rx) {
   *_rx = rx;
 }
 
-static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
+static CMemBlk *BsdWxLegacyAlloc(int64_t pags, CHeapCtrl *hc) {
   if (!hc)
     hc = Fs->heap;
   int64_t b;
@@ -1115,6 +1233,8 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
     ret = mmap(NULL, b, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     rw = rx = ret;
   }
+  if (rw == MAP_FAILED || !rw)
+    return NULL;
   QueIns(&rw->base, hc->mem_blks.last);
   rw->pags = pags;
   rw->rw = rw;
@@ -1122,4 +1242,10 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return ret;
 }
+
+#ifndef AIWN_IN_MEM_C
+static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
+  return BsdWxLegacyAlloc(pags, hc);
+}
+#endif
 #endif

@@ -314,60 +314,23 @@ static int slab_contains(const void *p);
 #    include "platform/mem_posix.inc"
 #  endif
 #  if AIWN_OS_BSD_WX
+#    define AIWN_IN_MEM_C 1
 #    include "platform/mem_bsd_wx.inc"
 #  endif
 #  if AIWN_CAP_SLAB
 static void slab_release(CMemBlk *blk);
 #  endif
+_Static_assert((sizeof(CMemBlk) + sizeof(CMemUnused)) % 16 == 0,
+               "CMemBlk + CMemUnused must stay 16-byte aligned");
 static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   if (bc_in_arena(blk)) {
     bc_arena_free(blk, hc);
     return;
   }
-#  ifndef _WIN64
-  static int64_t ps;
-  int64_t b;
-  if (!ps)
-    ps = sysconf(_SC_PAGE_SIZE);
-  b = (blk->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
-
-#  endif
-#  if AIWN_OS_OPENBSD
-  CMemBlk *rw, *rx;
-  blk = blk->rw;
-  hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
-  rw = blk;
-  rx = blk->rx;
-  QueRem(&rw->base);
-  OBSD_SexyDelShm(hc, rx);
-  munmap(rw, b);
-  if (rx && rx != rw)
-    munmap(rx, b);
-  return;
-#  elif AIWN_OS_NETBSD
-  CMemBlk *rw, *rx;
-  blk = blk->rw;
-  hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
-  rw = blk;
-  rx = blk->rx;
-  QueRem(&rw->base);
-  CMemPair mp;
-  if (!RemoveMemPairByRX(rx, &mp))
-    return;
-  munmap(rw, b);
-  if (rx && rx != rw)
-    munmap(rx, b);
-
-  return;
-#  elif AIWN_OS_HAIKU
-  if (hc->is_code_heap) {
-    CMemBlk *rw = blk->rw ? (CMemBlk *)blk->rw : blk;
-    CMemBlk *rx = blk->rx ? (CMemBlk *)blk->rx : rw;
-    QueRem(&rw->base);
-    hc->alloced_u8s -= rw->pags * MEM_PAG_SIZE;
-    AiwnHaikuUnmapCodePair(rx, (size_t)b);
-    return;
-  }
+#  if AIWN_CAP_DUAL_CODE_MAP
+  /* Dual-mapped blocks store their RW alias in blk->rw; normalize before
+   * mutating queue links or slab headers so W^X never writes to RX memory. */
+  blk = blk->rw ? (CMemBlk *)blk->rw : blk;
 #  endif
   QueRem(&blk->base);
   hc->alloced_u8s -= blk->pags * MEM_PAG_SIZE;
@@ -377,35 +340,62 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
     return;
   }
 #  endif
-#  if AIWN_ARCH_AARCH64
+#  ifndef _WIN64
+  static int64_t ps;
+  int64_t b;
+  if (!ps)
+    ps = sysconf(_SC_PAGE_SIZE);
+  b = (blk->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+#  endif
+#  if AIWN_OS_OPENBSD
+  CMemBlk *rw = blk, *rx = blk->rx;
+  if (hc->is_code_heap && rx)
+    OBSD_SexyDelShm(hc, rx);
+  munmap(rw, b);
+  if (rx && rx != rw)
+    munmap(rx, b);
+#  elif AIWN_OS_NETBSD
+  CMemBlk *rw = blk, *rx = blk->rx;
+  if (hc->is_code_heap && rx) {
+    CMemPair mp;
+    if (!RemoveMemPairByRX(rx, &mp))
+      return;
+  }
+  munmap(rw, b);
+  if (rx && rx != rw)
+    munmap(rx, b);
+#  elif AIWN_OS_HAIKU
+  if (hc->is_code_heap) {
+    CMemBlk *rx = blk->rx ? (CMemBlk *)blk->rx : blk;
+    AiwnHaikuUnmapCodePair(rx, (size_t)b);
+  } else {
+    AiwnHaikuFreeArea(blk, (size_t)b);
+  }
+#  elif AIWN_ARCH_AARCH64
   // JIT code and its import slots stay referenced after the compile
   // context is gone.  With no slab allocator on aarch64, keep the RWX page
   // mapped instead of unmapping it (x86 takes the slab_release path above).
   if (hc->is_code_heap)
     return;
-#  endif
-#  ifdef _WIN64
+  munmap(blk, b);
+#  elif defined(_WIN64)
   VirtualFree(blk, 0, MEM_RELEASE);
-#  elif AIWN_OS_HAIKU
-  AiwnHaikuFreeArea(blk, (size_t)b);
 #  else
   munmap(blk, b);
 #  endif
 }
 
-
-#  if !AIWN_OS_BSD_WX
-#    if AIWN_CAP_SLAB
+#  if AIWN_CAP_SLAB
 /* ---- two-slab backing allocator ----
- * Two large slabs are reserved lazily on first use: an RWX slab for
- * code (low 32 bits only on x86-64) and a plain RW slab for
- * data.  Chunks are page-aligned powers of two handed out by a bump cursor;
- * freed chunks are recycled through per-order free lists and coalesced with
- * their buddy.  Slab storage is never unmapped, so every pointer into it
- * stays stable for the life of the process.  If no slab can be reserved the
- * caller falls through to the original per-allocation mmap/VirtualAlloc path.
- * Linux/x86 uses MAP_32BIT; Win64 uses NewVirtualChunk(low32=true) for code.
- * e2k uses ordinary 64-bit mappings; the same slabs amortise mmap/munmap.
+ * Two large slabs are reserved lazily on first use: a code slab
+ * (low 32 bits only on x86-64; twin RW+RX aliases on W^X hosts) and a plain
+ * RW slab for data.  Chunks are page-aligned powers of two handed out by a
+ * bump cursor; freed chunks are recycled through per-order free lists and
+ * coalesced with their buddy.  Slab storage is never unmapped, so every
+ * pointer into it stays stable for the life of the process and W^X hosts
+ * register only one pair-tree entry per multi-MiB slab instead of one per
+ * function.  If no slab can be reserved the caller falls through to the
+ * original per-allocation mmap/VirtualAlloc/area path.
  *
  * On Win64 the slabs are reserved AND committed up front when the machine
  * has at least 8GiB total and 4GiB available RAM (win_mem_init()); on
@@ -417,6 +407,9 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
 struct CSlab {
   CSlab *next;
   char *base, *bump, *end;
+#    if AIWN_CAP_DUAL_CODE_MAP
+  char *rx_base; // RX alias for base (equal to base on data slabs)
+#    endif
   int64_t is_code;
   int64_t lock;
   CQue free[20];
@@ -485,11 +478,19 @@ static int slab_contains(const void *p) {
 #      endif
 
 static CSlab *slab_reserve(int is_code, int node) {
+#    if AIWN_CAP_DUAL_CODE_MAP
+  /* Keep W^X backing regions compact so OpenBSD shm/low-2G and Haiku
+   * area limits comfortably fit HCRT2 + JIT in 1-2 slabs (bisecting down to
+   * 1 MiB code / 4 MiB data). */
+  int64_t want = is_code ? (8ll << 20) : (32ll << 20), i;
+  int max_tries = 4;
+  void *rx = NULL;
+#    else
   int64_t want = is_code ? (128ll << 20) : (512ll << 20), i;
+  int max_tries = 6;
+#    endif
   void *p = NULL;
-  // Bisect on failure: 128->64->32->16->8->4MiB (code),
-  // 512->256->128->64->32->16MiB (data).
-  for (i = 0; i < 6; i++, want >>= 1) {
+  for (i = 0; i < max_tries; i++, want >>= 1) {
 #      if defined(_WIN64)
     // NewVirtualChunk(low32, exec) mirrors the Linux MAP_32BIT|PROT_EXEC code
     // slab: RWX below 2GiB for rel32 code, plain RW anywhere for data.
@@ -497,6 +498,45 @@ static CSlab *slab_reserve(int is_code, int node) {
     p = NewVirtualChunk((uint64_t)want, is_code, is_code);
     if (p)
       break;
+#      elif AIWN_OS_BSD_WX
+    if (is_code) {
+      void *rw = NULL;
+      rx = AiwnBsdMapCodeSlab((size_t)want, &rw);
+      if (rx && rw) {
+        p = rw;
+        break;
+      }
+      rx = NULL;
+      p = NULL;
+    } else {
+      int dflags = MAP_PRIVATE | MAP_ANONYMOUS;
+#        if AIWN_OS_OPENBSD
+      dflags |= MAP_STACK;
+#        endif
+      p = mmap(NULL, (size_t)want, PROT_READ | PROT_WRITE, dflags, -1, 0);
+      if (p != MAP_FAILED) {
+        rx = p;
+        break;
+      }
+      p = NULL;
+    }
+#      elif AIWN_OS_HAIKU
+    if (is_code) {
+      void *rw = NULL;
+      rx = AiwnHaikuMapCodePair((size_t)want, &rw);
+      if (rx && rw) {
+        p = rw;
+        break;
+      }
+      rx = NULL;
+      p = NULL;
+    } else {
+      p = AiwnHaikuAllocDataArea((size_t)want);
+      if (p) {
+        rx = p;
+        break;
+      }
+    }
 #      else
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #        if AIWN_ARCH_X86_64
@@ -526,6 +566,16 @@ static CSlab *slab_reserve(int is_code, int node) {
   if (!s) {
 #      if defined(_WIN64)
     VirtualFree(p, 0, MEM_RELEASE);
+#      elif AIWN_CAP_DUAL_CODE_MAP
+    if (is_code)
+      AiwnUnmapCodePair(rx, (size_t)want);
+#        if AIWN_OS_HAIKU
+    else
+      AiwnHaikuFreeArea(p, (size_t)want);
+#        else
+    else
+      munmap(p, (size_t)want);
+#        endif
 #      else
     munmap(p, (size_t)want);
 #      endif
@@ -533,6 +583,9 @@ static CSlab *slab_reserve(int is_code, int node) {
   }
   s->base = s->bump = (char *)p;
   s->end = (char *)p + want;
+#      if AIWN_CAP_DUAL_CODE_MAP
+  s->rx_base = (char *)rx;
+#      endif
   s->is_code = is_code;
   for (i = 0; i < 20; i++)
     QueInit(&s->free[i]);
@@ -685,11 +738,21 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
       QueIns(&p->base, hc->mem_blks.last);
       p->pags = pags;
       p->slab = s;
+#      if AIWN_CAP_DUAL_CODE_MAP
+      p->rw = p;
+      p->rx = (hc->is_code_heap && s->rx_base)
+                  ? (void *)((char *)s->rx_base + ((char *)p - s->base))
+                  : p;
+      p->shm_pag = -1;
+#      endif
       hc->alloced_u8s += pags * MEM_PAG_SIZE;
       return p;
     }
   }
 #    endif
+#    if AIWN_OS_BSD_WX
+  return BsdWxLegacyAlloc(pags, hc);
+#    else
   void *at = NULL;
 #    ifdef _WIN64
   int64_t b = (pags * MEM_PAG_SIZE) / win_ag * win_ag, _try, addr;
@@ -770,10 +833,9 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #    endif
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
   return ret;
+#    endif /* !AIWN_OS_BSD_WX */
 }
-
-#  endif
-#endif
+#endif /* !defined(__EMSCRIPTEN__) */
 /* Single-thread fast path: Aiwnios boots single-threaded (including all
  * HCRT AOT compilation) until SpawnCore() flips aiwn_mem_multithreaded=1.
  * While single-threaded, skip all per-alloc/free atomic arena_lock and
@@ -1051,28 +1113,7 @@ almost_done:
   if (mt)
     mem_arena_unlock(hc, arena_idx);
   mem_set_wnp(old_wnp);
-#if AIWN_OS_BSD_WX
-  if (hc->is_code_heap) {
-    // Translate back to rx if code_heap
-    while (LBts(&hc->locked_flags, 1))
-      PAUSE;
-    static int64_t ps = 0;
-    if (!ps)
-      ps = sysconf(_SC_PAGE_SIZE);
-
-    CMemBlk *mm = (CMemBlk *)hc->mem_blks.next;
-    while (&mm->base != &hc->mem_blks) {
-      if ((char *)mm->rw <= (char *)ret)
-        if ((char *)mm->rw + mm->pags * ps > (char *)ret) {
-          int64_t off = (char *)ret - (char *)mm->rw;
-          ret = (CMemUnused *)((char *)mm->rx + off);
-          break;
-        }
-      mm = (CMemBlk *)mm->base.next;
-    }
-    LBtr(&hc->locked_flags, 1);
-  }
-#elif AIWN_OS_HAIKU
+#if AIWN_CAP_DUAL_CODE_MAP
   if (hc->is_code_heap)
     ret = MemGetExecPtr(ret);
 #endif
@@ -1275,6 +1316,27 @@ void HeapCtrlDel(CHeapCtrl *ct) {
       AiwnHaikuUnmapCodePair(m->rx ? m->rx : m, (size_t)b);
     else
       AiwnHaikuFreeArea(m, (size_t)b);
+#elif AIWN_OS_OPENBSD || AIWN_OS_NETBSD
+    static int64_t ps;
+    int64_t b;
+    if (!ps)
+      ps = sysconf(_SC_PAGE_SIZE);
+    b = (m->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+    CMemBlk *rw = m->rw ? (CMemBlk *)m->rw : m;
+    CMemBlk *rx = m->rx ? (CMemBlk *)m->rx : rw;
+    if (rw->base2.next)
+      QueRem(&rw->base2);
+    if (ct->is_code_heap && rx) {
+#  if AIWN_OS_OPENBSD
+      OBSD_SexyDelShm(ct, rx);
+#  else
+      CMemPair mp;
+      (void)RemoveMemPairByRX(rx, &mp);
+#  endif
+    }
+    munmap(rw, b);
+    if (rx && rx != rw)
+      munmap(rx, b);
 #elif !(defined(_WIN32) || defined(WIN32))
     static int64_t ps;
     int64_t b;

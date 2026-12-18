@@ -118,7 +118,8 @@
  * MemGetExecPtr().  These hosts also place HolyC Fs/Gs in %fs instead of %gs. */
 #define AIWN_CAP_TLS_FS_SEGMENT (AIWN_OS_BSD_WX || AIWN_OS_HAIKU)
 #define AIWN_CAP_DUAL_CODE_MAP  (AIWN_OS_BSD_WX || AIWN_OS_HAIKU)
-#define AIWN_CAP_SLAB           (!AIWN_OS_BSD_WX && (AIWN_OS_LINUX || AIWN_OS_WINDOWS) && \
+#define AIWN_CAP_SLAB           ((AIWN_OS_LINUX || AIWN_OS_WINDOWS || \
+                                  AIWN_OS_BSD_WX || AIWN_OS_HAIKU) && \
                                  (AIWN_ARCH_X86_64 || AIWN_ARCH_E2K))
 
 /* ---- Per-architecture ABI & TLS parameters ------------------------------ */

@@ -59,18 +59,16 @@ typedef struct CMemBlk {
   void *rx;
   void *rw;
   int64_t shm_pag;
-  // the dual-map fields add 24 bytes to the C-only header.  Padding to
-  // 72 keeps sizeof(CMemBlk)+sizeof(CMemUnused) a multiple of 16, so every
-  // allocation (in particular a JIT code blob) is 16-byte aligned and
-  // CL_Compile can return the allocation base to A_FREE.  Without this the
-  // MIR code sink's alignment pad shifted the returned code pointer past its
-  // CMemUnused header and the bootstrap died with BadFree.
-  int64_t _align_pad;
-#else
-#  if AIWN_CAP_SLAB
-  void *slab;    // Backing CSlab (NULL means legacy mmap/VirtualAlloc block)
+#endif
+#if AIWN_CAP_SLAB
+  void *slab;    // Backing CSlab (NULL means legacy mmap/VirtualAlloc/area block)
   int64_t order; // Buddy order; free chunks store pags = -(order+1)
-#  endif
+#endif
+#if AIWN_CAP_DUAL_CODE_MAP
+  // Keep sizeof(CMemBlk) + sizeof(CMemUnused) a multiple of 16 so every
+  // allocation (in particular a JIT code blob) is 16-byte aligned and
+  // CL_Compile can return the allocation base to A_FREE.
+  int64_t _align_pad;
 #endif
 } CMemBlk;
 typedef struct __attribute__((packed)) CMemUnused {
