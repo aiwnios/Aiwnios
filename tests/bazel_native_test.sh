@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios|tinkwanios_gui> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|call_args|cmp_load|qsort|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios|tinkwanios_gui> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -71,6 +71,36 @@ EOF
     out=$("$BIN" -c -t "$STAGE" run_tco.HC 2>&1)
     printf '%s\n' "$out"
     grep -Eq '^TCO_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  call_args)
+    cp "$PWD/$EXTRA" "$STAGE/t_call_args.HC"
+    cat > "$STAGE/run_call_args.HC" <<'EOF'
+#include "t_call_args.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -dc -t "$STAGE" run_call_args.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^CALL_ARGS_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  cmp_load)
+    cp "$PWD/$EXTRA" "$STAGE/t_cmp_load.HC"
+    cat > "$STAGE/run_cmp_load.HC" <<'EOF'
+#include "t_cmp_load.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -dc -t "$STAGE" run_cmp_load.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^CMP_LOAD_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  qsort)
+    cp "$PWD/$EXTRA" "$STAGE/t_qsort.HC"
+    cat > "$STAGE/run_qsort.HC" <<'EOF'
+#include "t_qsort.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -dc -t "$STAGE" run_qsort.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^QSORT_PASS([[:space:]]|$)' <<< "$out"
     ;;
   tinkwanios)
     exec bash tests/compat/run-tinkwanios.sh "$BIN" "$STAGE" "${EXTRA:?missing fixture}"

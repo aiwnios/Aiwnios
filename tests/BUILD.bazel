@@ -126,6 +126,51 @@ sh_test(
     timeout = "short",
 )
 
+sh_test(
+    name = "native_call_args_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "call_args",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_call_args.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_call_args.HC"],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_cmp_load_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "cmp_load",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_cmp_load.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_cmp_load.HC"],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_qsort_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "qsort",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_qsort.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_qsort.HC"],
+    timeout = "short",
+)
+
 _TINKWANIOS_CASES = {
     "bitfield": "compat/tinkwanios/Bitfield.HC",
     "bitfield_edges": "compat/BitfieldEdges.HC",
