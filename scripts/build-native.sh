@@ -18,6 +18,7 @@
 #   AIWN_PGO          Set to 1 to enable 3-phase PGO HCRT2.BIN generation (same as --pgo).
 #   AIWN_PGO_PROFILE  Path for the merged PGO profile (default: <build-dir>/hcrt.pgo).
 #   AIWN_PGO_GUI      Set to 0 to skip Xvfb GUI/game training workloads (default: 1).
+#   AIWN_HEADED       Set to 1 to allow GUI training on an existing DISPLAY (default: 0, always Xvfb).
 #   AIWN_BUILD_JOBS   Parallel build jobs (CMake; default: nproc).
 #   AIWN_BUILD_TYPE   CMake build type (default: Release).
 #   AIWN_CMAKE_ARGS   Extra arguments forwarded to cmake configure.
@@ -183,14 +184,30 @@ HCEOF
   grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-cli.log" || true
 
   if [[ "$pgo_gui" == "1" ]] && command -v python3 >/dev/null 2>&1; then
-    local run_gui_prefix=()
-    if [[ -z "${DISPLAY:-}" ]] && command -v xvfb-run >/dev/null 2>&1; then
-      run_gui_prefix=(xvfb-run -n 99 -a -s "-screen 0 1280x1024x24")
-    fi
-    if [[ -n "${DISPLAY:-}" || ${#run_gui_prefix[@]} -gt 0 ]]; then
+    if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
+      echo "[AIWN_PGO]   Training headed GUI (AIWN_HEADED=1): Talons..."
+      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+        SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+        python3 "$ROOT/tests/gui/talons_headless.py" \
+        --video x11 --boot "$pgo_stage/inst" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
+      grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
+
+      echo "[AIWN_PGO]   Training headed GUI (AIWN_HEADED=1): workloads..."
+      mkdir -p "$pgo_stage/workloads_out"
+      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+        SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+        python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
+        --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-workloads.log" 2>&1 || true
+      grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-workloads.log" || true
+    elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
       echo "[AIWN_PGO]   Training headless Xvfb GUI: Talons..."
       AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "${run_gui_prefix[@]}" python3 "$ROOT/tests/gui/talons_headless.py" \
+        env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+        SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+        xvfb-run -n 99 -a -s "-screen 0 1280x1024x24" \
+        python3 "$ROOT/tests/gui/talons_headless.py" \
         --video x11 --boot "$pgo_stage/inst" -- "$bin" \
         > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
@@ -198,10 +215,22 @@ HCEOF
       echo "[AIWN_PGO]   Training headless Xvfb GUI: raster/sprite/editor/varoom/collision/utilities..."
       mkdir -p "$pgo_stage/workloads_out"
       AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
-        "${run_gui_prefix[@]}" python3 -B "$ROOT/tests/workload/run.py" \
+        env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+        SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+        xvfb-run -n 120 -a -s "-screen 0 640x480x24 -noreset -extension GLX" \
+        python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
         --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
         > "$BUILD_DIR/pgo-train-workloads.log" 2>&1 || true
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-workloads.log" || true
+    else
+      echo "[AIWN_PGO]   Training dummy-driver GUI (no xvfb-run): Talons..."
+      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+        env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+        SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+        python3 "$ROOT/tests/gui/talons_headless.py" \
+        --video dummy --boot "$pgo_stage/inst" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
+      grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
     fi
   fi
 

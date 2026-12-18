@@ -65,6 +65,48 @@ if [[ -z "$BUILD_DIR" ]]; then
   BUILD_DIR="$ROOT/build-native"
 fi
 
+run_isolated_talons() {
+  local boot_dir=$1 bin=$2 screen="-screen 0 1280x1024x24"
+  if ((IS_E2K)); then
+    screen="-screen 0 640x480x24 -noreset -extension GLX"
+  fi
+  if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
+    PYTHONDONTWRITEBYTECODE=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
+  elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+    PYTHONDONTWRITEBYTECODE=1 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      xvfb-run -a -s "$screen" \
+      python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
+  else
+    PYTHONDONTWRITEBYTECODE=1 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+      python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video dummy --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
+  fi
+}
+
+run_isolated_workloads() {
+  local boot_dir=$1 out_dir=$2
+  shift 2
+  if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
+    SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready --boot "$boot_dir" \
+      --out "$out_dir" "$@"
+  elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      xvfb-run -a -s "-screen 0 640x480x24 -noreset -extension GLX" \
+      python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready --boot "$boot_dir" \
+      --out "$out_dir" "$@"
+  else
+    echo "GUI workloads require xvfb-run and xauth (or AIWN_HEADED=1 with DISPLAY)." >&2
+    return 1
+  fi
+}
+
 if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   BAZEL_FLAGS=(--compilation_mode=opt)
   if [[ "${CC:-}" == *clang* ]]; then
@@ -78,6 +120,8 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   TEST_TARGETS=(
     //tests:native_smoke_test
     //tests:native_mp_threads_test
+    //tests:native_math_f64_test
+    //tests:native_cpu_affinity_test
     //tests:native_bounds_check_test
     //tests:native_dbg_info_test
     //tests:native_air_matrix_test
@@ -92,23 +136,12 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     "$ROOT/scripts/build-native.sh" --bazel --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
     BIN="$BUILD_DIR/aiwnios"
     if ((TALONS)); then
-      if [[ -n "${DISPLAY:-}" ]]; then
-        PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
-          --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
-      elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
-        PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
-          python3 "$ROOT/tests/gui/talons_headless.py" \
-          --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
-      else
-        PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
-          --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
-      fi
+      run_isolated_talons "$BUILD_DIR" "$BIN"
     fi
     if ((WORKLOADS)); then
       workload_out=$(mktemp -d "$BUILD_DIR/workloads.XXXXXX")
       echo "Workload results: $workload_out"
-      python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
-        --out "$workload_out" -- "$BIN"
+      run_isolated_workloads "$BUILD_DIR" "$workload_out" -- "$BIN"
     fi
   fi
   echo "NATIVE TESTS PASSED via Bazel ($BACKEND)"
@@ -164,6 +197,14 @@ ExitAiwnios;
 EOF
 run_gate "Native multicore ($BACKEND)" 30s '^MP_THREADS_PASS([[:space:]]|$)' run_mp.HC
 
+# Run the F64 C-import, indirect-call, and AOT/JIT math regression test.
+cp "$ROOT/tests/t/t_math_f64.HC" "$smoke/t_math_f64.HC"
+cat > "$smoke/run_math_f64.HC" <<'EOF'
+#include "t_math_f64.HC";
+ExitAiwnios;
+EOF
+run_gate "Native math F64 ($BACKEND)" 30s '^MATH_F64_PASS([[:space:]]|$)' run_math_f64.HC
+
 # Reuse the same fixtures and output oracles as the Bazel CI jobs.
 for fixture in "$ROOT"/tests/compat/tinkwanios/{Bitfield,CompilerFix,FirstSize,RmParTest}.HC \
                "$ROOT"/tests/compat/{FirstSizeEdge,BitfieldEdges}.HC; do
@@ -211,27 +252,12 @@ if ((IS_E2K)); then
     "$ROOT/tests/backend/e2k/test_uring.sh" --require
 fi
 if ((TALONS)); then
-  if [[ -n "${DISPLAY:-}" ]]; then
-    PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
-  elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
-    talons_screen="-screen 0 1280x1024x24"
-    if ((IS_E2K)); then
-      talons_screen="-screen 0 640x480x24 -noreset -extension GLX"
-    fi
-    PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "$talons_screen" \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
-  else
-    PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
-      --boot "$BUILD_DIR" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$BIN"
-  fi
+  run_isolated_talons "$BUILD_DIR" "$BIN"
 fi
 if ((WORKLOADS)); then
   workload_out=$(mktemp -d "$BUILD_DIR/workloads.XXXXXX")
   echo "Workload results: $workload_out"
-  python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
-    --out "$workload_out" -- "$BIN"
+  run_isolated_workloads "$BUILD_DIR" "$workload_out" -- "$BIN"
   if ((IS_E2K)); then
     trace_bin=$(command -v strace) || {
       echo "e2k X11 validation requires native strace with syscall IDs (-n)." >&2
@@ -239,8 +265,7 @@ if ((WORKLOADS)); then
     }
     # Put the second raster run in its own folder so it cannot overwrite
     # the untraced pixels or result.
-    python3 -B "$ROOT/tests/workload/run.py" --boot "$BUILD_DIR" \
-      --out "$workload_out/traced" --case raster -- \
+    run_isolated_workloads "$BUILD_DIR" "$workload_out/traced" --case raster -- \
       "$trace_bin" -f -n -o "$workload_out/raster.strace" "$BIN"
     python3 -B "$ROOT/tests/backend/e2k/audit_context.py" \
       --strace "$workload_out/raster.strace" "$BIN"

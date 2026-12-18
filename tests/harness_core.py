@@ -49,6 +49,7 @@ def guest_process(command, drive, log_path, video, **environment):
     """Run a guest and always reap its isolated process group on exit."""
     env = os.environ.copy()
     env.pop("WAYLAND_DISPLAY", None)
+    env.pop("WAYLAND_SOCKET", None)
     if video == "dummy":
         env.pop("DISPLAY", None)
     env.update(SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy")

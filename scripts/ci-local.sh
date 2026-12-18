@@ -301,18 +301,27 @@ run_gui() {
   if [[ ! -x "$bdir/aiwnios" || ! -f "$bdir/HCRT2.BIN" ]]; then
     "$ROOT/scripts/build-native.sh" --bazel --bootstrap --build-dir "$bdir"
   fi
-  local disp="${DISPLAY:-:99}"
-  if [[ -n "${DISPLAY:-}" ]]; then
-    DISPLAY="$disp" PYTHONDONTWRITEBYTECODE=1 python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
-  else
-    PYTHONDONTWRITEBYTECODE=1 xvfb-run -a -s "-screen 0 1280x1024x24" \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
-  fi
   local wl_out="$CI_ROOT/gui-workloads-AIR"
   rm -rf "$wl_out"
-  python3 -B "$ROOT/tests/workload/run.py" --boot "$bdir" --out "$wl_out" -- "$bdir/aiwnios"
+  if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
+    PYTHONDONTWRITEBYTECODE=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
+    SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
+      --boot "$bdir" --out "$wl_out" -- "$bdir/aiwnios"
+  else
+    PYTHONDONTWRITEBYTECODE=1 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      xvfb-run -a -s "-screen 0 1280x1024x24" \
+      python3 "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      xvfb-run -a -s "-screen 0 640x480x24 -noreset -extension GLX" \
+      python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
+      --boot "$bdir" --out "$wl_out" -- "$bdir/aiwnios"
+  fi
 }
 
 run_browser() {

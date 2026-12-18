@@ -257,33 +257,88 @@ def editor(proc, drive, folder, seconds):
 
 
 def varoom(proc, drive, folder, seconds):
+    def scene_ok(rgb):
+        # Lower viewport excluding bottom-right minimap and right popup area.
+        lower = b"".join(rgb[(y*W)*3:(y*W+480)*3] for y in range(140, H))
+        road_dkgray = lower.count(PALETTE[8])
+        shoulder_red = lower.count(PALETTE[4])
+        shoulder_white = lower.count(PALETTE[15])
+        sky_ltcyan = rgb.count(PALETTE[11])
+        ground_yellow = rgb.count(PALETTE[14])
+        blank_white = rgb.count(PALETTE[15])
+        return (
+            blank_white < W * H * 0.4
+            and road_dkgray >= 30000
+            and shoulder_red >= 40
+            and shoulder_white >= 40
+            and sky_ltcyan >= 6000
+            and ground_yellow >= 15000
+        ), {
+            "road_dkgray": road_dkgray,
+            "shoulder_red": shoulder_red,
+            "shoulder_white": shoulder_white,
+            "sky_ltcyan": sky_ltcyan,
+            "ground_yellow": ground_yellow,
+            "blank_white": blank_white,
+        }
+
     def rendered():
         rgb = capture()
         if rgb is None:
             return None
         colors = len({rgb[i:i+3] for i in range(0, len(rgb), 21)})
-        # An AutoComplete panel can exceed eight colors on the shell.
-        # Check for Varoom's road and car before testing movement.
-        if drive is None and (rgb.count(PALETTE[8]) < 30000 or rgb.count(PALETTE[11]) < 6000):
+        ok, _ = scene_ok(rgb)
+        if not ok or colors < 8:
             return None
-        return (rgb, colors) if colors >= 8 else None
+        return (rgb, colors)
 
     first, colors = await_value(proc, seconds, "Varoom first frame", rendered)
     save_ppm(folder/"varoom-before.ppm", first)
 
-    def animated():
-        frame = rendered()
-        if frame is None:
-            return None
-        rgb, _ = frame
+    # Verify multi-frame stability across 15 consecutive frames: zero blank/white
+    # flicker frames, persistent 3D road and red/white shoulders, and live motion.
+    frames = [first]
+    max_diff = 0
+    for idx in range(15):
+        time.sleep(0.08)
+        rgb = capture()
+        if rgb is None:
+            raise RuntimeError(f"Varoom frame {idx} capture failed")
+        ok, metrics = scene_ok(rgb)
+        if not ok:
+            save_ppm(folder/f"varoom-flicker-{idx}.ppm", rgb)
+            raise RuntimeError(f"Varoom flicker/missing road at frame {idx}: {metrics}")
         diff = sum(1 for i in range(0, len(first), 21) if rgb[i:i+3] != first[i:i+3])
-        return (rgb, diff) if diff >= 100 else None
+        if diff > max_diff:
+            max_diff = diff
+        frames.append(rgb)
 
-    second, diff = await_value(proc, seconds, "Varoom animated frame", animated)
+    if max_diff < 100:
+        def animated():
+            frame = rendered()
+            if frame is None:
+                return None
+            rgb, _ = frame
+            diff = sum(1 for i in range(0, len(first), 21) if rgb[i:i+3] != first[i:i+3])
+            return (rgb, diff) if diff >= 100 else None
+
+        second, max_diff = await_value(proc, seconds, "Varoom animated frame", animated)
+    else:
+        second = frames[-1]
+
     save_ppm(folder/"varoom.ppm", second)
+    extra = {}
     if drive is not None:
+        mp_file = drive/"VaroomMpCnt"
+        mp_raw = await_value(proc, seconds, "Varoom mp_cnt", lambda: mp_file.read_text().strip() if mp_file.is_file() else None)
+        guest_mp_cnt = int(mp_raw)
+        host_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+        if host_cpus > 1 and guest_mp_cnt <= 1:
+            raise RuntimeError(f"GUI boot reported mp_cnt={guest_mp_cnt} with {host_cpus} host CPUs")
+        extra["guest_mp_cnt"] = guest_mp_cnt
+        extra["host_cpus"] = host_cpus
         (drive/"VaroomDone").touch()
-    return {**summarize(second), "unique_colors": colors, "changed_samples": diff}
+    return {**summarize(second), "unique_colors": colors, "changed_samples": max_diff, "stable_frames": len(frames), **extra}
 
 
 EDITOR_BEFORE = b"First line of the editor fixture\nSecond line has different text\nThird line survives saving\n"
@@ -638,15 +693,23 @@ def main():
         if not (shutil.which("import") or shutil.which("magick")):
             parser.error("GUI cases require ImageMagick")
         if not args.xvfb_ready:
-            if shutil.which("xvfb-run") and shutil.which("xauth"):
+            if os.getenv("AIWN_HEADED") == "1" and os.getenv("DISPLAY"):
+                pass
+            elif shutil.which("xvfb-run") and shutil.which("xauth"):
+                xvfb_env = os.environ.copy()
+                for var in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
+                    xvfb_env.pop(var, None)
+                xvfb_env["SDL_VIDEODRIVER"] = "x11"
+                xvfb_env["SDL_AUDIODRIVER"] = "dummy"
                 return sp.call(["xvfb-run", "-n", "120", "-a",
                                 "-s", "-screen 0 640x480x24 -noreset -extension GLX",
                                 sys.executable, "-B", str(HERE/"run.py"),
-                                "--xvfb-ready", *sys.argv[1:]])
-            if args.jar:
-                parser.error("--jar requires xvfb-run and xauth for keyboard input")
-            if not os.getenv("DISPLAY"):
-                parser.error("GUI cases require Xvfb and xauth (or an active DISPLAY)")
+                                "--xvfb-ready", *sys.argv[1:]], env=xvfb_env)
+            else:
+                if args.jar:
+                    parser.error("--jar requires xvfb-run and xauth for keyboard input")
+                if not os.getenv("DISPLAY"):
+                    parser.error("GUI cases require Xvfb and xauth (or AIWN_HEADED=1 with an active DISPLAY)")
         if not os.getenv("DISPLAY"):
             parser.error("missing Xvfb DISPLAY")
     args.out.mkdir(parents=True, exist_ok=True)

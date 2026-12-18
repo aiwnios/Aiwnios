@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|dbg_info|tco|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -37,6 +37,16 @@ EOF
     out=$("$BIN" -c -t "$STAGE" run_mp.HC 2>&1)
     printf '%s\n' "$out"
     grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  math_f64)
+    cp "$PWD/$EXTRA" "$STAGE/t_math_f64.HC"
+    cat > "$STAGE/run_math_f64.HC" <<'EOF'
+#include "t_math_f64.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -dc -t "$STAGE" run_math_f64.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^MATH_F64_PASS([[:space:]]|$)' <<< "$out"
     ;;
   tier_sched)
     cp "$PWD/$EXTRA" "$STAGE/t_tier_sched.HC"
