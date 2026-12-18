@@ -10,7 +10,7 @@
 typedef struct AiwnEnv {
   int block_backend, block_trace, block_strict, block_licm, block_ssa;
   int verify, no_avx;
-  int tier_enable, tier_threshold, tier_trace, sched_mode;
+  int tier_enable, tier_threshold, tier_trace, tier_live_pgo, sched_mode;
 } AiwnEnv;
 
 static int aiwn_env_flag(const char *name, int zero_is_false) {
@@ -39,6 +39,8 @@ static AiwnEnv aiwn_env_snapshot(void) {
     int tval = thresh ? atoi(thresh) : 16;
     env.tier_threshold = tval > 0 ? tval : 16;
     env.tier_trace = aiwn_env_flag("AIWN_TIER_TRACE", 1);
+    const char *live_pgo = getenv("AIWN_TIER_LIVE_PGO");
+    env.tier_live_pgo = (!live_pgo || strcmp(live_pgo, "0") != 0) ? 1 : 0;
     const char *sched = getenv("AIWN_AIR_SCHED");
     env.sched_mode = sched ? atoi(sched) : -1;
     inited = 1;

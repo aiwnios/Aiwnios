@@ -106,17 +106,18 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
   *extra_veneer_bytes = 0;
   *need_retry_out = 0;
 #if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
-  size_t needed = 0;
+  size_t needed = 0, max_veneer = 0;
+  for (size_t i = 0; i < nblobs; i++)
+    if (blobs[i].kind == DK_JIT_ENTRY) max_veneer += 16u;
   for (size_t i = 0; i < nrelocs; i++) {
     const AirReloc *r = &relocs[i];
-    if (r->kind == AIR_RELOC_X64_DATA || r->kind == AIR_RELOC_AARCH64_REL ||
-        r->kind == AIR_RELOC_RV64_REL || r->kind == AIR_RELOC_S390X_REL) {
-      if (r->id >= nblobs) return 0;
+    if (r->id >= nblobs) return 0;
+    if (r->kind == AIR_RELOC_X64_DATA || r->kind == AIR_RELOC_AARCH64_REL) {
       if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
-    } else if (r->kind != AIR_RELOC_X64_SHORT_CALL) {
+    } else if (r->kind != AIR_RELOC_X64_SHORT_CALL ||
+               blobs[r->id].kind != DK_JIT_ENTRY) {
       return 0;
     }
-    if (r->id >= nblobs || blobs[r->id].kind != DK_JIT_ENTRY) return 0;
     if (!air_jit_entry_in_range(exec, code_off + r->site,
                                 (uintptr_t)blobs[r->id].user) &&
         !blobs[r->id].off) {
@@ -127,14 +128,17 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
   for (size_t i = 0; i < nblobs; i++)
     if (blobs[i].kind == DK_JIT_ENTRY) blobs[i].off = 0;
   if (needed > data_off - veneer_off) {
-    *extra_veneer_bytes = needed;
+    /* Reserve worst-case 16B per DK_JIT_ENTRY blob so retrying at a shifted
+     * heap address cannot fail if additional borderline callees fall out of
+     * PC-relative range. */
+    *extra_veneer_bytes = max_veneer;
     *need_retry_out = 1;
     return 0;
   }
   size_t vcur = veneer_off;
   for (size_t i = 0; i < nrelocs; i++) {
     const AirReloc *r = &relocs[i];
-    if (r->id >= nblobs || blobs[r->id].kind != DK_JIT_ENTRY) continue;
+    if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
     if (!air_patch_jit_entry_reloc(base_rw, exec, code_off + r->site,
                                    (uintptr_t)blobs[r->id].user,
                                    &blobs[r->id].off, &vcur, data_off))
@@ -154,6 +158,14 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
 static unsigned aiwn_tier_inline(void *ctx, AirFunction *f) {
   (void)ctx;
   return air_jit_inline_leaves(f, AiwnJitInlineCount());
+}
+
+static const char *aiwn_tier_pgo_name(uint8_t src) {
+  switch (src) {
+  case AIR_TIER_PGO_LIVE: return "live";
+  case AIR_TIER_PGO_PROFILE: return "profile";
+  default: return "static";
+  }
 }
 
 static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
@@ -176,8 +188,9 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
   }
   if (aiwn_env_snapshot().tier_trace) {
     fprintf(stderr,
-            "[tier] T%u->T%u '%s' -> %p (eg_rw=%u reordered=%u apter=%u gpr %u->%u)\n",
+            "[tier] T%u->T%u '%s' -> %p (pgo=%s eg_rw=%u reordered=%u apter=%u gpr %u->%u)\n",
             (unsigned)from_tier, (unsigned)to_tier, name ? name : "", exec,
+            stats ? aiwn_tier_pgo_name(stats->pgo_source) : "static",
             stats ? stats->sched.egraph_rewrites : 0u,
             stats ? stats->sched.blocks_reordered : 0u,
             stats ? stats->sched.apter64_regions : 0u,
@@ -209,6 +222,8 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
       .t1_sched_mode = sched,
       .t2_sched_mode = sched,
       .name = fn_name,
+      .enable_live_pgo = env.tier_live_pgo ? 0 : -1,
+      .pgo_profile = AiwnPgoUseProfile(),
   };
   AirTierHost host = {
       .ctx = heap,
