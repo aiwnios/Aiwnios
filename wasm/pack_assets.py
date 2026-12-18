@@ -27,6 +27,7 @@ DEFAULT_ENTRIES = [
     "Community",
     "Demo",
     "God",
+    "misc/OSTestSuite.HC",
     "PersonalMenu.DD",
     "HSNotes.DD",
 ]

@@ -25,6 +25,21 @@ filegroup(
 )
 
 filegroup(
+    name = "apps_files",
+    srcs = glob(["Apps/**"]),
+)
+
+filegroup(
+    name = "afteregypt_files",
+    srcs = glob(["AfterEgypt/**"]),
+)
+
+filegroup(
+    name = "misc_suite_files",
+    srcs = ["misc/OSTestSuite.HC"],
+)
+
+filegroup(
     name = "runtime_assets_inputs",
     srcs = glob(
         [
@@ -37,6 +52,7 @@ filegroup(
             "Apps/**",
             "AfterEgypt/**",
             "DolNet/**",
+            "misc/OSTestSuite.HC",
             "PersonalMenu.DD",
             "HSNotes.DD",
         ],
