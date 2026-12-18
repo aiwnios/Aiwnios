@@ -1320,6 +1320,7 @@ I64 PrsMembers(CCmpCtrl *cc) {
   if(added->type==IC_DEREF) {
     RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],TRUE);
     added=RPNAddNew(cc,IC_ADD,0,cls,TRUE);
+    added->length=CIR_ADDR_INDEX;
   }
   added->ic_dim=ic_dim;
   added->ic_class=cls;
@@ -1980,6 +1981,7 @@ ins_label:
 	      addnode->arg1=rpn->idx;
 	      addnode->arg2=offnode->idx;
 	      addnode->ic_class=rpn->ic_class;
+	      addnode->length=CIR_ADDR_INDEX;
 	      addnode->raw=RT_PTR;
 	      CirInsBefore(cc,offnode,addnode);
 	      dn=CirNew(cc);

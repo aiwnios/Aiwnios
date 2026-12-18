@@ -44,9 +44,10 @@ else
 fi
 stage=$(mktemp -d "$build/rv64-test.XXXXXX")
 echo "RV64 results: $stage"
-ln -s "$root/Src" "$root/God" "$root/Doc" "$stage/"
-cp "$root/tests/rv64/"*.HC "$root/tests/t/t_mp_threads.HC" "$root/tests/t/t_bounds_check.HC" "$stage/"
+ln -s "$root/Src" "$root/God" "$root/Doc" "$root/Demo" "$stage/"
+cp "$root/tests/rv64/"*.HC "$root/tests/t/t_mp_threads.HC" "$root/tests/t/t_bounds_check.HC" "$root/tests/type_storage_matrix.HC" "$stage/"
 printf '#include "t_mp_threads.HC";\nExitAiwnios;\n' > "$stage/mp.HC"
+printf '#include "Demo/StkGrow.HC";\nExitAiwnios;\n' > "$stage/stkgrow.HC"
 run() {
   local name=$1 seconds=$2
   shift 2
@@ -92,13 +93,78 @@ run bounds 60 -a -dFc -t . t_bounds_check.HC
 for marker in '^CLEAN_OK:5,12345678$' 'AIWN BOUNDS: heap-buffer-overflow.*width=1.*shadow=0x05' 'AIWN BOUNDS: heap-buffer-overflow.*width=4, bad_off=\+2' 'AIWN BOUNDS: heap-use-after-free.*shadow=0xfd' '^BOUNDS_TEST_DONE$'; do
   require bounds "$marker"
 done
+run stkgrow 45 -dFc -t . stkgrow.HC
+require stkgrow '^StkGrow\(1000000\) = 500000500000$'
+for lvl in none speed speed_and_size; do
+  AIWN_BLOCK_STRICT=1 run "type-matrix-$lvl" 60 --jit-opt-level "$lvl" -dFc -t . type_storage_matrix.HC
+  require "type-matrix-$lvl" '^TYPE_STORAGE_MATRIX checks=[1-9][0-9]* failures=0$'
+done
 python3 -B "$root/tests/check_dbg_info.py" \
   --dbg "$stage/HCRT2.DBG.Z" --bin "$stage/HCRT2.BIN" \
   --exe "$build/aiwnios" --root "$root" --timeout 90 \
   --runner "${runner[@]}"
+run_talons_qemu() {
+  local -a video_args=(--video dummy)
+  local -a env_prefix=(env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy)
+  if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
+    video_args=(--video x11)
+    env_prefix=(env SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy)
+  fi
+  local max_attempts=3 attempt=1
+  local -a case_args=()
+  while ((attempt <= max_attempts)); do
+    local out_dir="$stage/talons"
+    if ((attempt > 1)); then
+      out_dir="$stage/talons-retry-$((attempt - 1))"
+    fi
+    if "${env_prefix[@]}" python3 -B "$root/tests/gui/talons_headless.py" \
+         --boot "$stage" --out "$out_dir" --start-timeout 60 --timeout 15 \
+         "${video_args[@]}" ${case_args[@]+"${case_args[@]}"} -- "${runner[@]}" "$build/aiwnios"; then
+      return 0
+    fi
+    # Only retry if EVERY failed trial crashed strictly due to QEMU's own internal
+    # host TCG SIGSEGV ("qemu-riscv64: QEMU internal SIGSEGV"); never mask guest bugs.
+    local retry_list=""
+    if ! retry_list=$(python3 - "$out_dir" <<'PY'
+import json, pathlib, sys
+out_dir = pathlib.Path(sys.argv[1])
+res_file = out_dir / "results.jsonl"
+if not res_file.exists():
+    sys.exit(1)
+rows = [json.loads(line) for line in res_file.read_text().splitlines() if line.strip()]
+failed = [(i + 1, r) for i, r in enumerate(rows) if r.get("result") != r.get("expected")]
+if not failed:
+    sys.exit(1)
+cases = []
+for idx, r in failed:
+    if r.get("result") != "process-failed" or r.get("exit_code") != -11:
+        sys.exit(1)
+    run_log = out_dir / f"{idx:02d}-{r['case']}" / "run.log"
+    if not run_log.exists():
+        sys.exit(1)
+    if "qemu-riscv64: QEMU internal SIGSEGV" not in run_log.read_text(errors="replace"):
+        sys.exit(1)
+    if r["case"] not in cases:
+        cases.append(r["case"])
+print("\n".join(cases))
+PY
+    ); then
+      return 1
+    fi
+    if ((attempt == max_attempts)); then
+      echo "RV64 Talons hit QEMU internal SIGSEGV on all $max_attempts attempts" >&2
+      return 1
+    fi
+    echo "Warning: retrying RV64 Talons after QEMU internal SIGSEGV (attempt $attempt/$max_attempts): $retry_list" >&2
+    case_args=()
+    while IFS= read -r c; do
+      [[ -n "$c" ]] && case_args+=(--case "$c")
+    done <<< "$retry_list"
+    attempt=$((attempt + 1))
+  done
+}
 if ((talons)); then
-  python3 -B "$root/tests/gui/talons_headless.py" --boot "$stage" --out "$stage/talons" \
-    --start-timeout 60 --timeout 15 -- "${runner[@]}" "$build/aiwnios"
+  run_talons_qemu
 fi
 if ((workloads)); then
   python3 -B "$root/tests/workload/run.py" --boot "$stage" --out "$stage/workloads" \

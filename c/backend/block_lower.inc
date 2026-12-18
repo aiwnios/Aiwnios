@@ -569,6 +569,13 @@ static unsigned air_box_float(AirLower *al, unsigned fval, int dest_raw) {
              : air_f64_to_int(al, fval, dest_raw);
 }
 
+static unsigned air_narrow_int(AirLower *al, unsigned val, int raw) {
+  int w = raw_bytes(raw);
+  if ((w != 1 && w != 2 && w != 4) || is_f64(raw)) return val;
+  return air_emit(al, raw_unsigned(raw) ? AIR_ZEXT : AIR_SEXT,
+                  AIR_I64, val, 0, 0, w, 0);
+}
+
 static void air_store_lvalue(AirLower *al, const AirVal *v, int raw,
                              unsigned val, int val_is_f64) {
   if (v->kind == AVK_VAR) {
@@ -1592,7 +1599,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                                  w | (rmw << 4) | (sgn << 8), 0);
         AirOp bop = ty == IC_ADD_EQ ? AIR_ADD : ty == IC_SUB_EQ ? AIR_SUB
                   : ty == IC_AND_EQ ? AIR_AND : ty == IC_OR_EQ ? AIR_OR : AIR_XOR;
-        rb = air_emit(al, bop, AIR_I64, prev, rb, 0, 0, 0);
+        rb = air_narrow_int(al, air_emit(al, bop, AIR_I64, prev, rb, 0, 0, 0), lr);
         stack[sp++] = av_r(rb, lr, 0, (uint32_t)r);
         done = 1;
       } else if (ty != IC_EQ) {
@@ -1605,6 +1612,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           old = air_ensure_bits(al, &lhs);
         }
         rb = air_compound(al, ty, old, lr, rb, right.raw);
+        if (!is_f64(lr)) rb = air_narrow_int(al, rb, lr);
+      } else if (!is_f64(lr)) {
+        rb = air_narrow_int(al, rb, lr);
       }
       if (!done) {
         if (lhs.kind != AVK_RVALUE)
@@ -1627,7 +1637,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         int w = atomic_width(raw), sgn = !raw_unsigned(raw);
         unsigned prev = air_emit(al, AIR_ATOMIC_RMW, AIR_I64, addr, wide, 0,
                                  w | ((inc ? 0 : 1) << 4) | (sgn << 8), 0);
-        unsigned rv = post ? prev : air_emit(al, inc ? AIR_ADD : AIR_SUB, AIR_I64, prev, wide, 0, 0, 0);
+        unsigned rv = post ? prev
+                           : air_narrow_int(al, air_emit(al, inc ? AIR_ADD : AIR_SUB, AIR_I64, prev, wide, 0, 0, 0), raw);
         stack[sp++] = av_r(rv, raw, 0, (uint32_t)r);
         break;
       }
@@ -1651,6 +1662,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       } else {
         nv = air_emit(al, inc ? AIR_ADD : AIR_SUB, AIR_I64, old,
                       air_imm(al, (uint64_t)amt, AIR_I64), 0, 0, 0);
+        nv = air_narrow_int(al, nv, raw);
       }
       if (lhs.kind != AVK_RVALUE) air_store_lvalue(al, &lhs, raw, nv, 0);
       stack[sp++] = av_r(post ? old : nv, raw, 0, (uint32_t)r);

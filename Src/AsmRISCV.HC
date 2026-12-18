@@ -1041,13 +1041,19 @@ duxx:
         } else {
 	  tmp_mode=CAlloc(sizeof CAddrMode);
 	  PrsAsmImm(cc,tmp_mode);
-	  patch=CAlloc(sizeof CAsmPatch);
-	  patch->imm=tmp_mode;
-	  patch->addr=ret_blob->len;
-	  patch->sz=sz;
-	  QueIns(patch,asm_patches);
-	  tmp=0;
-	  AddBytesToBuf(&ret_blob->data,&ret_blob->len,sz,&tmp);
+	  if(tmp_mode->resolved) {
+	    tmp=tmp_mode->value;
+	    AddBytesToBuf(&ret_blob->data,&ret_blob->len,sz,&tmp);
+	    AddrModeDel(tmp_mode);
+	  } else {
+	    patch=CAlloc(sizeof CAsmPatch);
+	    patch->imm=tmp_mode;
+	    patch->addr=ret_blob->len;
+	    patch->sz=sz;
+	    QueIns(patch,asm_patches);
+	    tmp=0;
+	    AddBytesToBuf(&ret_blob->data,&ret_blob->len,sz,&tmp);
+	  }
         }
         if(cc->token==',') {
 	  Lex(cc);

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|call_args|cmp_load|qsort|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios|tinkwanios_gui> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|call_args|cmp_load|qsort|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|air_matrix|type_storage_matrix|sf_arg_warn|tinkwanios|tinkwanios_gui> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -247,6 +247,14 @@ EOF
       out=$(AIWN_BLOCK_STRICT=1 "$BIN" --jit-opt-level "$lvl" -c -t "$STAGE" t_air_matrix.HC 2>&1)
       printf '[opt=%s]\n%s\n' "$lvl" "$out"
       grep -Eq '^AIR_MATRIX checks=[1-9][0-9]* failures=0[[:space:]]*$' <<< "$out"
+    done
+    ;;
+  type_storage_matrix)
+    cp "$PWD/$EXTRA" "$STAGE/type_storage_matrix.HC"
+    for lvl in none speed speed_and_size; do
+      out=$(AIWN_BLOCK_STRICT=1 "$BIN" --jit-opt-level "$lvl" -c -t "$STAGE" type_storage_matrix.HC 2>&1)
+      printf '[opt=%s]\n%s\n' "$lvl" "$out"
+      grep -Eq '^TYPE_STORAGE_MATRIX checks=[1-9][0-9]* failures=0[[:space:]]*$' <<< "$out"
     done
     ;;
   sf_arg_warn)
