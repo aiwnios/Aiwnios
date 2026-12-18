@@ -101,7 +101,9 @@ final class DesktopLinks {
             var name = call.name().stringValue();
             if (klass.equals("air/runtime/NativeMemory")
                     && Set.of("allocateFrame", "freeFrame", "load64", "loadU16", "loadU32", "loadI32",
-                                  "loadF64", "store32", "store64", "bitOp", "loadAligned64", "storeAligned64")
+                                  "loadF64", "store32", "store64", "bitOp", "loadAligned64", "storeAligned64",
+                                  "copySmall", "setSmall", "compareSmall", "vectorBits", "nonNullAddress",
+                                  "copyFrameArgs")
                             .contains(name))
                 continue;
             if (klass.equals("java/lang/Double")

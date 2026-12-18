@@ -139,7 +139,13 @@ public final class BoundedLinks {
                     "air/runtime/NativeMemory.store64:(JJ)V", "air/runtime/NativeMemory.store32:(JJ)V",
                     "air/runtime/NativeMemory.store16:(JJ)V", "air/runtime/NativeMemory.store8:(JJ)V",
                     "air/runtime/NativeMemory.storeF64:(JD)V", "air/runtime/NativeMemory.bitOp:(JJI)J",
-                    "air/runtime/NativeMemory.bitOpFrame:(JJIJJ)J" ->
+                    "air/runtime/NativeMemory.bitOpFrame:(JJIJJ)J",
+                    "air/runtime/NativeMemory.copySmall:(JJI)V",
+                    "air/runtime/NativeMemory.setSmall:(JII)V",
+                    "air/runtime/NativeMemory.compareSmall:(JJI)J",
+                    "air/runtime/NativeMemory.vectorBits:(JJJI)J",
+                    "air/runtime/NativeMemory.nonNullAddress:(J)J",
+                    "air/runtime/NativeMemory.copyFrameArgs:(JJJJ)[J" ->
                 Route.RUNTIME;
             case "aiwnios/runtime/HcrtTaskRuntime.breakUnlock:(J)J", "HcrtCompiledGraphics.Blink:(D)J",
                     "aiwnios/runtime/HcrtDolDoc.leftClick:()J", "aiwnios/runtime/HcrtDolDoc.seconds:()D",
@@ -803,6 +809,80 @@ public final class BoundedLinks {
 
     public static long compareMemory(long a, long b, long n) {
         return LiveDataMemory.MemCmp(a, b, n);
+    }
+
+    // Small bounded memory helpers emitted by AIR for fixed-size aggregate
+    // copies/fills/compares and 16-byte vector bit ops; route every byte
+    // through checked loads/stores so both DataHeap blocks and live frames stay
+    // bounds-checked.
+    private static void smallSize(int n) {
+        if (n < 1 || n > 128)
+            throw new IllegalArgumentException("Expected 1..128 bytes");
+    }
+
+    public static void copySmall(long dst, long src, int n) {
+        smallSize(n);
+        if (dst == 0 || src == 0)
+            throw new IllegalArgumentException("Null guest-memory address");
+        if (Long.compareUnsigned(dst, src) > 0) {
+            for (int i = n - 1; i >= 0; --i)
+                store8(dst + i, loadU8(src + i));
+        } else {
+            for (int i = 0; i < n; ++i)
+                store8(dst + i, loadU8(src + i));
+        }
+    }
+
+    public static void setSmall(long dst, int value, int n) {
+        smallSize(n);
+        if ((value & ~255) != 0)
+            throw new IllegalArgumentException("Expected an unsigned byte");
+        if (dst == 0)
+            throw new IllegalArgumentException("Null guest-memory address");
+        for (int i = 0; i < n; ++i)
+            store8(dst + i, value);
+    }
+
+    public static long compareSmall(long lhs, long rhs, int n) {
+        smallSize(n);
+        if (lhs == 0 || rhs == 0)
+            throw new IllegalArgumentException("Null guest-memory address");
+        long diff = 0;
+        for (int i = 0; i < n; ++i)
+            diff |= loadU8(lhs + i) ^ loadU8(rhs + i);
+        return diff == 0 ? 0L : 1L;
+    }
+
+    public static long vectorBits(long dst, long lhs, long rhs, int op) {
+        if (dst == 0 || lhs == 0 || rhs == 0)
+            throw new IllegalArgumentException("Null guest-memory address");
+        long a = load64(lhs), b = load64(lhs + 8);
+        long c = load64(rhs), d = load64(rhs + 8);
+        switch (op) {
+            case 0 -> { a &= c; b &= d; }
+            case 1 -> { a |= c; b |= d; }
+            case 2 -> { a ^= c; b ^= d; }
+            default -> throw new IllegalArgumentException("Invalid AIR vector bit operation");
+        }
+        store64(dst, a);
+        store64(dst + 8, b);
+        return dst;
+    }
+
+    public static long nonNullAddress(long addr) {
+        if (addr == 0)
+            throw new IllegalArgumentException("Null guest-memory address");
+        return addr;
+    }
+
+    public static long[] copyFrameArgs(long count, long argv, long base, long size) {
+        if (count < 0 || count > 256 || size < 0 || count * 8 > size
+                || Long.compareUnsigned(argv - base, size - count * 8) > 0)
+            throw new IndexOutOfBoundsException("Packed JVM arguments exceed the private frame");
+        long[] words = new long[(int) count];
+        for (int i = 0; i < words.length; i++)
+            words[i] = load64(argv + i * 8L);
+        return words;
     }
 
     public static long bitOpFrame(long p, long bit, int mode, long frame, long n) {
