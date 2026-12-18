@@ -63,7 +63,7 @@ if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
 fi
 
 DEFAULT_CASES=(
-  boot ed_personal man_uf uf_uf callerrep isfile-debug
+  boot ed_personal man_uf uf_uf callerrep isfile-debug depth-lines
   ctrl_alt_c ctrl_alt_x ctrl_m
   talons varoom zrun mp_threads aiwnios_help xcaliber after_egypt
 )
@@ -116,6 +116,11 @@ for c in "${CASES[@]}"; do
       done
       printf '%s cold boots passed: %s\n' "$trials" "$logs"
       ;;
+    depth-lines)
+      run_one depth-lines --mount "$ROOT/tests/workload/depth_lines.HC:/DepthLineCheck.HC" \
+        --cmd '#include "/DepthLineCheck.HC";' --cores 1 --finish-file /DepthLineCheck \
+        --expect-file /DepthLineCheck:PASS --timeout 20
+      ;;
     isfile-debug)
       run_one isfile-debug --mount "$ROOT/Src/DskDirB.HC:/IsFileProbe" \
         --cmd 'if (IsFile("/IsFileProbe") && !IsFile("/MissingIsFileProbe")) FileWrite("/IsFileResult","PASS",4); Uf("IsFile");' \
@@ -138,7 +143,7 @@ for c in "${CASES[@]}"; do
     after_egypt) run_one after_egypt --cmd 'Sleep(1500); Cd("AfterEgypt");; #include "Run.HC";' --wait 9 --timeout 25 --min-frames 10 ;;
     *)
       echo "Unknown test case: $c" >&2
-      echo "Valid cases: workloads jit-dispatch boot-stress boot ed_personal man_uf uf_uf callerrep ctrl_alt_c ctrl_alt_x ctrl_m talons varoom zrun mp_threads aiwnios_help xcaliber after_egypt" >&2
+      echo "Valid cases: workloads jit-dispatch boot-stress boot ed_personal man_uf uf_uf callerrep isfile-debug depth-lines ctrl_alt_c ctrl_alt_x ctrl_m talons varoom zrun mp_threads aiwnios_help xcaliber after_egypt" >&2
       exit 1
       ;;
   esac

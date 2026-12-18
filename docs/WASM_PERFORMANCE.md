@@ -91,6 +91,39 @@ continues before exiting with Escape. Main-thread samples do not measure
 the GPU or worker CPU. Raw runs from this comparison are in
 `build-wasm/backend-audit/profiles/` on the test machine.
 
+## WASM solid offscreen depth spans
+
+On Aiwnios `9a3c42a` with AIR `e16f96a`, Node 26.15 V8 compiled both
+`GrHLine` and `GrVLine` with TurboFan. They still accounted for 456 ms and
+589 ms of self time in a focused H/V CPU profile. The generic loops retain
+coverage, dither, ROP and surface-state work for every span. The WASM hot
+path instead sends clipped, non-aliased offscreen replace-color spans to a
+small depth-tested loop. It retains the signed Z comparison and both
+memory stores; the shared screen, alias, dither, collision and XOR paths
+are unchanged. Native targets still use the original path.
+
+On the same machine and Node version, 8 base and 8 final optimized cold
+processes in four alternating ABBA blocks measured the median of six warm
+samples per process. Each sample accepted 12.28M H and 12.29M V pixels.
+All draws produced the same full pixel/depth hash, `D07123882C0C3867`.
+
+| Focused span workload | Base median | Optimized median | Change |
+| --- | ---: | ---: | ---: |
+| `GrHLine` | 59.00 ms | 33.50 ms | -43% |
+| `GrVLine` | 76.00 ms | 37.25 ms | -51% |
+
+Both improved in every ABBA block. These are offscreen span times, not
+whole-game frame rates. Run the forced-fallback comparison with
+`scripts/test-wasm.sh depth-lines`. To reproduce the timing against a
+release site:
+
+```sh
+node wasm/node_harness.js --site /path/to/wasm_site --cores 1 \
+  --mount "$PWD/tests/workload/depth_line_bench.HC:/DepthLineBench.HC" \
+  --cmd '#include "/DepthLineBench.HC";' --finish-file /DepthLineMetrics \
+  --expect-file /DepthLineMetrics:PASS --timeout 22
+```
+
 ## Rejected experiments
 
 ### Typed function-reference table (`table.get` + `call_ref`) for intra-bundle indirect calls
