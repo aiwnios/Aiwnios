@@ -111,29 +111,40 @@ run_talons_qemu() {
     env_prefix=(env SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy)
   fi
   local max_attempts=3 attempt=1
+  local -a expected_cases=(roll pitch banked)
   local -a case_args=()
   while ((attempt <= max_attempts)); do
     local out_dir="$stage/talons"
     if ((attempt > 1)); then
       out_dir="$stage/talons-retry-$((attempt - 1))"
     fi
-    if "${env_prefix[@]}" python3 -B "$root/tests/gui/talons_headless.py" \
+    local run_rc=0
+    "${env_prefix[@]}" python3 -B "$root/tests/gui/talons_headless.py" \
          --boot "$stage" --out "$out_dir" --start-timeout 60 --timeout 15 \
-         "${video_args[@]}" ${case_args[@]+"${case_args[@]}"} -- "${runner[@]}" "$build/aiwnios"; then
-      return 0
-    fi
+         "${video_args[@]}" ${case_args[@]+"${case_args[@]}"} -- "${runner[@]}" "$build/aiwnios" || run_rc=$?
+    # Fail closed unless results.jsonl contains the exact complete expected_cases set.
     # Only retry if EVERY failed trial crashed strictly due to QEMU's own internal
     # host TCG SIGSEGV ("qemu-riscv64: QEMU internal SIGSEGV"); never mask guest bugs.
     local retry_list=""
-    if ! retry_list=$(python3 - "$out_dir" <<'PY'
+    if ! retry_list=$(python3 - "$out_dir" "$run_rc" "${expected_cases[@]}" <<'PY'
 import json, pathlib, sys
 out_dir = pathlib.Path(sys.argv[1])
+run_rc = int(sys.argv[2])
+expected_cases = sys.argv[3:]
 res_file = out_dir / "results.jsonl"
-if not res_file.exists():
+if not res_file.exists() or not expected_cases:
     sys.exit(1)
-rows = [json.loads(line) for line in res_file.read_text().splitlines() if line.strip()]
+try:
+    rows = [json.loads(line) for line in res_file.read_text().splitlines() if line.strip()]
+except json.JSONDecodeError:
+    sys.exit(1)
+seen_cases = [r.get("case") for r in rows]
+if sorted(seen_cases) != sorted(expected_cases):
+    sys.exit(1)
 failed = [(i + 1, r) for i, r in enumerate(rows) if r.get("result") != r.get("expected")]
 if not failed:
+    sys.exit(0 if run_rc == 0 else 1)
+if run_rc == 0:
     sys.exit(1)
 cases = []
 for idx, r in failed:
@@ -151,14 +162,21 @@ PY
     ); then
       return 1
     fi
+    if [[ -z "$retry_list" ]]; then
+      return 0
+    fi
     if ((attempt == max_attempts)); then
       echo "RV64 Talons hit QEMU internal SIGSEGV on all $max_attempts attempts" >&2
       return 1
     fi
     echo "Warning: retrying RV64 Talons after QEMU internal SIGSEGV (attempt $attempt/$max_attempts): $retry_list" >&2
+    expected_cases=()
     case_args=()
     while IFS= read -r c; do
-      [[ -n "$c" ]] && case_args+=(--case "$c")
+      if [[ -n "$c" ]]; then
+        expected_cases+=("$c")
+        case_args+=(--case "$c")
+      fi
     done <<< "$retry_list"
     attempt=$((attempt + 1))
   done
