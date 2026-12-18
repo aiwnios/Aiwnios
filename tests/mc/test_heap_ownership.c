@@ -313,6 +313,82 @@ static void concurrent_owners(void) {
          WORKERS * THREAD_ROUNDS * THREAD_SLOTS, WORKERS * THREAD_SLOTS);
 }
 
+/* Finite API-boundary scheduler, not a proof of all instruction interleavings.
+ * Two real worker threads each make two allocations and then free them. The
+ * scheduler enumerates all 70 legal shuffles of the two four-call programs
+ * for each workload. The uncontrolled stress above covers inside-call overlap.
+ */
+static pthread_mutex_t turn_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t turn_cv = PTHREAD_COND_INITIALIZER;
+static int turn = -1;
+static unsigned call_no, profile, split;
+static const size_t bounded_sizes[4][2] = {
+    {7, 9}, {968, 969}, {257, 4097}, {4097, 5111},
+};
+
+static void *scheduled_worker(void *arg) {
+  const int actor = *(const int *)arg;
+  for (;;) {
+    CHECK(pthread_mutex_lock(&turn_mu) == 0);
+    while (turn != actor && turn != -2)
+      CHECK(pthread_cond_wait(&turn_cv, &turn_mu) == 0);
+    if (turn == -2) {
+      CHECK(pthread_mutex_unlock(&turn_mu) == 0);
+      return NULL;
+    }
+    const unsigned op = call_no;
+    const size_t slot = 2 * (size_t)actor + (op & 1);
+    CHeapCtrl *const heap = heaps[split ? actor : 0];
+    const size_t n = bounded_sizes[profile][op & 1];
+    CHECK(pthread_mutex_unlock(&turn_mu) == 0);
+    if (op < 2) {
+      slots[slot] = alloc(heap, n, op != 0);
+      validate_all();
+    } else {
+      recycle(slot);  /* Includes a complete independent live-ledger check. */
+    }
+    CHECK(pthread_mutex_lock(&turn_mu) == 0);
+    turn = -1;
+    CHECK(pthread_cond_broadcast(&turn_cv) == 0);
+    CHECK(pthread_mutex_unlock(&turn_mu) == 0);
+  }
+}
+
+static void bounded_schedules(void) {
+  int ids[] = {0, 1};
+  pthread_t workers[2];
+  unsigned traces = 0;
+  for (int i = 0; i < 2; ++i)
+    CHECK(pthread_create(&workers[i], NULL, scheduled_worker, &ids[i]) == 0);
+  for (unsigned layout = 0; layout < 2; ++layout)
+    for (unsigned p = 0; p < 4; ++p)
+      for (unsigned mask = 0; mask < 256; ++mask) {
+        if (__builtin_popcount(mask) != 4) continue;
+        unsigned position[] = {0, 0};
+        for (unsigned step = 0; step < 8; ++step) {
+          const int actor = (int)((mask >> step) & 1u);
+          CHECK(pthread_mutex_lock(&turn_mu) == 0);
+          split = layout;
+          profile = p;
+          call_no = position[actor]++;
+          turn = actor;
+          CHECK(pthread_cond_broadcast(&turn_cv) == 0);
+          while (turn != -1)
+            CHECK(pthread_cond_wait(&turn_cv, &turn_mu) == 0);
+          CHECK(pthread_mutex_unlock(&turn_mu) == 0);
+        }
+        CHECK(heaps[0]->used_u8s == 0 && heaps[1]->used_u8s == 0);
+        ++traces;
+      }
+  CHECK(pthread_mutex_lock(&turn_mu) == 0);
+  turn = -2;
+  CHECK(pthread_cond_broadcast(&turn_cv) == 0);
+  CHECK(pthread_mutex_unlock(&turn_mu) == 0);
+  for (int i = 0; i < 2; ++i) CHECK(pthread_join(workers[i], NULL) == 0);
+  CHECK(traces == 560);
+  printf("bounded real heap: %u traces, %u checked API transitions\n", traces, 8 * traces);
+}
+
 int main(void) {
   for (size_t h = 0; h < HEAPS; ++h) {
     heaps[h] = HeapCtrlInit(NULL, NULL, 0);
@@ -325,10 +401,11 @@ int main(void) {
   joined_handoff();
   CHECK(allocated == released && reused == 32 && handed_off == LIVE);
   concurrent_owners();
-  for (size_t h = 0; h < HEAPS; ++h)
-    HeapCtrlDel(heaps[h]);
   printf("heap ownership: %u allocs/%u frees, %u exact reuse, "
          "%u joined handoffs, %u ledger checkpoints\n",
          allocated, released, reused, handed_off, checkpoints);
+  bounded_schedules();
+  for (size_t h = 0; h < HEAPS; ++h)
+    HeapCtrlDel(heaps[h]);
   return 0;
 }
