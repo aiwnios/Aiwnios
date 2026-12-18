@@ -348,7 +348,8 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
       SDL_UpdateTexture(screen_texture, &dirty, &cached_rgba[min_y][0],
                         640 * (int)sizeof(uint32_t));
     }
-    prev_frame_valid = 1;
+    if (w > 0 && h > 0)
+      prev_frame_valid = 1;
   } else {
     SDL_LockSurface(screen);
     char *dst = screen->pixels;

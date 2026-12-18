@@ -1054,9 +1054,11 @@ __attribute__((unused)) static void *AiwnBsdMapCodeSlab(size_t len,
   if (the_addy)
     rx = mmap(the_addy, len, PROT_READ | PROT_EXEC, MAP_SHARED | MAP_FIXED, fd,
               0);
-  if (rx == MAP_FAILED)
-    rx = mmap(NULL, len, PROT_READ | PROT_EXEC, MAP_SHARED, fd, 0);
-  void *rw = mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+  /* Fail cleanly when <2 GiB placement fails so slab_reserve() bisects to a
+   * smaller low-2 GiB chunk instead of mapping an out-of-range >=2 GiB slab. */
+  void *rw = (rx != MAP_FAILED)
+                 ? mmap(NULL, len, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
+                 : MAP_FAILED;
   LBtr(&obsd_shm_lock, 0);
   close(fd);
 
@@ -1108,6 +1110,8 @@ static CMemBlk *BsdWxLegacyAlloc(int64_t pags, CHeapCtrl *hc) {
     return NULL;
   QueIns(&rw->base, hc->mem_blks.last);
   rw->pags = pags;
+  rw->slab = NULL;
+  rw->order = 0;
   rw->rw = rw;
   rw->rx = rx;
   rw->shm_pag = pag;
@@ -1237,6 +1241,8 @@ static CMemBlk *BsdWxLegacyAlloc(int64_t pags, CHeapCtrl *hc) {
     return NULL;
   QueIns(&rw->base, hc->mem_blks.last);
   rw->pags = pags;
+  rw->slab = NULL;
+  rw->order = 0;
   rw->rw = rw;
   rw->rx = rx;
   hc->alloced_u8s += pags * MEM_PAG_SIZE;

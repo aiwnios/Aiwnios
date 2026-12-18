@@ -713,12 +713,17 @@ static int64_t win_nt_count_dir_entries(const char *fn) {
     }
     if (st == AIWN_STATUS_NO_MORE_FILES || st < 0 || iosb.Information == 0)
       break;
+    size_t hdr_sz = offsetof(AIWN_FILE_DIRECTORY_INFORMATION, FileName);
     size_t off = 0;
     for (;;) {
+      if (off + hdr_sz > iosb.Information)
+        break;
       const AIWN_FILE_DIRECTORY_INFORMATION *e =
           (const AIWN_FILE_DIRECTORY_INFORMATION *)(buf + off);
+      if (e->FileNameLength > iosb.Information - off - hdr_sz)
+        break;
       count++;
-      if (!e->NextEntryOffset)
+      if (!e->NextEntryOffset || e->NextEntryOffset > iosb.Information - off)
         break;
       off += e->NextEntryOffset;
     }
@@ -797,6 +802,8 @@ char **VFsDir(void) {
     }
     ret = A_CALLOC((cap + 2) * sizeof(char *), NULL);
     BOOLEAN first = TRUE;
+    int seen_dot = 0;
+    const size_t hdr_sz = offsetof(AIWN_FILE_DIRECTORY_INFORMATION, FileName);
     for (;;) {
       AIWN_IO_STATUS_BLOCK iosb;
       memset(&iosb, 0, sizeof(iosb));
@@ -812,8 +819,12 @@ char **VFsDir(void) {
         break;
       size_t off = 0;
       for (;;) {
+        if (off + hdr_sz > iosb.Information)
+          break;
         const AIWN_FILE_DIRECTORY_INFORMATION *e =
             (const AIWN_FILE_DIRECTORY_INFORMATION *)(buf + off);
+        if (e->FileNameLength > iosb.Information - off - hdr_sz)
+          break;
         int wchars = (int)(e->FileNameLength / sizeof(WCHAR));
         /* CDIR_FILENAME_LEN is 38 (max 37 UTF-8 bytes + NUL). */
         if (wchars > 0 && wchars <= 37) {
@@ -823,6 +834,8 @@ char **VFsDir(void) {
                                           NULL);
           if (u8len > 0 && u8len <= 37) {
             name8[u8len] = '\0';
+            if (strcmp(name8, ".") == 0)
+              seen_dot = 1;
             if (s64 >= cap) {
               int64_t ncap = cap * 2;
               char **nret = A_CALLOC((ncap + 2) * sizeof(char *), NULL);
@@ -834,14 +847,15 @@ char **VFsDir(void) {
             ret[s64++] = A_STRDUP(name8, NULL);
           }
         }
-        if (!e->NextEntryOffset)
+        if (!e->NextEntryOffset || e->NextEntryOffset > iosb.Information - off)
           break;
         off += e->NextEntryOffset;
       }
     }
     free(buf);
     win_nt_fs.close_handle(dh);
-    ret[s64++] = A_STRDUP(".", NULL);
+    if (!seen_dot)
+      ret[s64++] = A_STRDUP(".", NULL);
     ret[s64] = NULL;
     free(fn);
     return ret;
@@ -1136,7 +1150,7 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
       written += (int64_t)iosb.Information;
     }
     win_nt_fs.close_handle(fh);
-    return written > 0;
+    return written == len && written > 0;
   }
   int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
   free(name);

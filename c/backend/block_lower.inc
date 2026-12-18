@@ -2089,7 +2089,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           ret = cmp ? air_emit(al, AIR_SEXT, AIR_I64, rr, 0, 0, 4, 0) : ba[0];
           handled = 1;
         }
-      } else if (is_cimport) {
+      }
+      if (!handled && is_cimport) {
         void *orig = CL_GlobalOrigPtr(fg);
         if (!orig) { free(pv); free(ba); al->err = "cimport null ptr"; goto fail_stack; }
         if (al_wasm_mode(al)) {
