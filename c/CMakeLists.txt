@@ -145,11 +145,13 @@ endif ()
 add_library(backend_c ${_aiwn_backend_lib_type}
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/air.c"
+  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/pgo.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/sched.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/text.c")
 if (AIWN_WASM OR AIWN_WASM_HCRT)
   target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
-elseif (NOT AIWN_ARCH_E2K)
+endif ()
+if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"

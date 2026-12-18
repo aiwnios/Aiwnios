@@ -8,21 +8,21 @@ class. This manual covers the shared data structures and the extension
 points. See [the JVM guide](ports/jvm/README.md) for the separate live
 lowering inside the JAR.
 
-## 2. Unified Flat IR (`c/cir.h` & `c/cl_bridge.h`)
+## 2. Unified Flat IR (`c/cir.h` & `c/aiwn_backend.h`)
 
 The legacy per-architecture `*_backend.c` emitters and RPN register-spilling passes (`SpillsTmpRegs`, `PushTmpDepthFirst`, `SetKeepTmps`) have been removed.
 
 1. **Chunked arena layout (`c/cir.h`, `c/cir.c`)**:
    - IR nodes live in chunked contiguous arrays (`CIRArray`, `CIR_CHUNK_SZ = 32` nodes per chunk) of `CIRNode` structs. Chunks never move, so `CIRNode *` stays valid across appends; deleted nodes are tombstoned rather than freed.
    - Physical links (`next`, `prev`) are reverse execution order; `order[]` stores the dense **execution-order** list of live arena indices (`order[0] = 0` sentinel), and tree links (`fwd`, `arg1`, `arg2`, `callee`) are physical arena indices resolved via `CL_IrLink()`.
-2. **Zero-copy backend view (`c/cl_bridge.h`)**:
+2. **Zero-copy backend view (`c/aiwn_backend.h`)**:
    - `CLFlatNode` is a byte-identical mirror of `CIRNode` enforced by `_Static_assert`s on `sizeof` and field offsets (`op`, `integer`, `misc3`, `misc4`).
    - `CL_IrNode(a, exec)` and `CL_IrPrevExec(a, exec)` walk the live execution order directly without copying node data.
 3. **Stage 3 direct IR handoff (`c/direct_handoff.c`, `c/hc_ir_mirror.h`)**:
    - The old per-node `__HC_ICAdd_*` FFI builders are **completely gone**.
    - HolyC's self-hosted compiler (`Src/AIWNIOS_CodeGen.HC:AiwniosCompile()`) builds the exact same `CIRArray` / `CIRNode` layout directly in HolyC (layout-checked against `c/hc_ir_mirror.h`), fills a `CHandoffMeta` (`HcHandoffMeta`), and crosses into C **once** via `__HC_DirectHandoff(&meta)`.
    - `__HC_DirectHandoff()` adopts the HolyC `CIRArray` as `cc2->ir` (registered via `CIR_BorrowAdd()` so `CIR_Del()` never frees HolyC-owned chunks), attaches inline-asm relocations (`asm_reloc_take()`) to `IC_RAW_BYTES` nodes, and hands straight off to `__HC_Compile()` → `OptPassFinal()`.
-4. **Single `OptPassFinal` boundary (`c/cl_bridge/runtime.inc`)**:
+4. **Single `OptPassFinal` boundary (`c/backend/runtime.inc`)**:
    - `OptPassFinal()` wraps `CL_Compile()` with macOS Apple Silicon `MAP_JIT` write-protection (`SetWriteNP(0)` / `SetWriteNP(old)`) and hardware instruction-cache invalidation (`AIWN_CLEAR_CACHE`) for all native targets.
 
 ---

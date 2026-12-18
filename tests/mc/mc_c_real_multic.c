@@ -43,12 +43,22 @@ typedef struct {
   char name[32];
 } CorePair;
 
+enum { GUEST_CPU_LIMIT = 64 };
+#if !defined(__EMSCRIPTEN__) && !AIWN_OS_HAIKU
+static int startup_allowed_cpus[GUEST_CPU_LIMIT];
+static int startup_allowed_cpu_count = 0;
+#endif
+
 static CCPU cores[8];
 static _Thread_local int64_t core_num = 0;
 extern _Thread_local CTask *Fs;
 static CHashTable *glbl_table = NULL;
 
-static int64_t BoundGuestCpuCount(long n) { return n > 0 ? (int64_t)n : 1; }
+static int64_t BoundGuestCpuCount(long n) {
+  if (n < 1)
+    return 1;
+  return n > GUEST_CPU_LIMIT ? GUEST_CPU_LIMIT : n;
+}
 static void *threadrt(void *p) { return p; }
 static void throw(uint64_t code) { (void)code; abort(); }
 static void FFI_CALL_TOS_2(void *fp, ...) { (void)fp; }
