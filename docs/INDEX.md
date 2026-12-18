@@ -9,6 +9,7 @@ Start with the [README](../README.MD) or
 - [Developer manual](../DEVMAN.md): CIR layout, calling conventions and adding an opcode.
 - [WebAssembly](WASM_ARCHITECTURE.md): native Wasm64 JIT/AOT, JSPI, `exnref`, V8 codegen, and Binaryen optimization.
 - [Model checking and formal verification](MODEL_CHECKING.md): TLA+ specs, C11 state-space verifiers, and [verification report](MODEL_CHECKING_REPORT.md).
+- [Formal verification handoff](FORMAL_COVERAGE_HANDOFF.md): scope, verified evidence, and [bounded heap ownership](AIWN_HEAP_OWNERSHIP.md).
 - [Haiku OS port](HAIKU_PORT.md): native `<OS.h>` areas, W^X cloning, and optional `low2g_driver`.
 - [Linux-on-Z (`s390x`) port](S390X_PORT.md): big-endian ELF ABI, transparent sub-word windows, and `qemu-s390x` testing.
 - [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates.

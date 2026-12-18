@@ -10,7 +10,11 @@ int32_t CL_KnownCallsEnabled(void) {
   static _Thread_local int enabled;
   if (!enabled) {
     const char *v=getenv("AIWN_CIR_KNOWN_CALLS");
+#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+    enabled=(!v || strcmp(v,"0")) ? 1 : -1;
+#else
     enabled=v && !strcmp(v,"1") ? 1 : -1;
+#endif
   }
   return enabled > 0;
 }

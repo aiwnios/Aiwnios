@@ -28,6 +28,7 @@
 #include "aiwn_pgo.h"
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
+static void *aiwn_tier_resolve_t2(const void *addr);
 int AiwnJitInlineApply(AirFunction *, unsigned, unsigned, uintptr_t, unsigned);
 int AiwnAotInlineApply(CCmpCtrl *, AirFunction *, unsigned, unsigned, const char *, int);
 
@@ -2518,6 +2519,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         int is_short = !al_wasm_mode(al) && al->is_aot && fnode->op == IC_SHORT_ADDR;
         int short_idx = 0;
         unsigned callee_val = 0;
+        uint64_t known_target = callee.known_addr;
+        if (known_target && !al->is_aot) {
+          void *t2 = aiwn_tier_resolve_t2((const void *)(uintptr_t)known_target);
+          if (t2) known_target = (uint64_t)(uintptr_t)t2;
+        }
         if (is_short) {
           CCodeMisc *sm = (CCodeMisc *)CL_NODE_MISC(fnode);
           short_idx = air_find_data(al, DK_SHORT, sm);
@@ -2526,14 +2532,14 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             air_data_push(al, d, NULL, 8);
             short_idx = al->ndata - 1;
           }
-#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K && !AIWN_WIN64
         } else if (al->use_known_entries && !al->is_aot && callee.origin == fn_idx &&
-                   callee.known_addr &&
-                   (uintptr_t)callee.known_addr < UINT64_C(0x80000000) &&
+                   known_target &&
+                   (uintptr_t)known_target < UINT64_C(0x80000000) &&
                    CL_IsKnownCallEntry(fnode,(uintptr_t)callee.known_addr)) {
           // Direct PC-relative JIT call (E8 rel32 on x86-64, BL imm26 on AArch64)
           // for <2 GiB code-heap targets; RV64 stays gated off for 64-bit reach.
-          CCodeMisc *key=(CCodeMisc *)(uintptr_t)callee.known_addr;
+          CCodeMisc *key=(CCodeMisc *)(uintptr_t)known_target;
           short_idx=air_find_data(al,DK_JIT_ENTRY,key);
           if(short_idx < 0) {
             if(!air_data_add(al,DK_JIT_ENTRY,1,key)) {
@@ -2543,8 +2549,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
           is_short=2;
 #endif
-        } else if (callee.known_addr) {
-          callee_val = air_imm(al, (uint64_t)callee.known_addr, AIR_I64);
+        } else if (known_target) {
+          callee_val = air_imm(al, known_target, AIR_I64);
         } else {
           callee_val = air_ensure_bits(al, &callee);
         }

@@ -26,6 +26,7 @@ static _Thread_local int aiwn_tier_in_heap_del;
  * PGO buffer cleanly when HeapCtrlDel(task->code_heap) tears down a task. */
 typedef struct AiwnTierNode {
   struct AiwnTierNode *next;
+  struct AiwnTierNode *addr_next;
   CHeapCtrl *heap;
   AirTierEntry *te;
   void *entry_addr;
@@ -36,15 +37,23 @@ typedef struct AiwnTierNode {
   uint8_t is_tiered;
 } AiwnTierNode;
 
-enum { AIWN_TIER_BUCKETS = 64 };
+enum { AIWN_TIER_BUCKETS = 64, AIWN_TIER_ADDR_BUCKETS = 256 };
 static atomic_flag aiwn_tier_table_lock = ATOMIC_FLAG_INIT;
 static AiwnTierNode *aiwn_tier_buckets[AIWN_TIER_BUCKETS];
+static AiwnTierNode *aiwn_tier_addr_buckets[AIWN_TIER_ADDR_BUCKETS];
 
 static inline size_t aiwn_tier_bucket(const CHeapCtrl *heap) {
   uintptr_t h = (uintptr_t)heap;
   h ^= h >> 12;
   h ^= h >> 24;
   return (size_t)(h & (AIWN_TIER_BUCKETS - 1u));
+}
+
+static inline size_t aiwn_tier_addr_bucket(const void *addr) {
+  uintptr_t h = (uintptr_t)addr;
+  h ^= h >> 7;
+  h ^= h >> 15;
+  return (size_t)(h & (AIWN_TIER_ADDR_BUCKETS - 1u));
 }
 
 static void aiwn_tier_release_heap(CHeapCtrl *heap) {
@@ -59,6 +68,15 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
   while (*pp) {
     AiwnTierNode *cur = *pp;
     if (cur->heap == heap) {
+      size_t ab = aiwn_tier_addr_bucket(cur->entry_addr);
+      AiwnTierNode **ap = &aiwn_tier_addr_buckets[ab];
+      while (*ap) {
+        if (*ap == cur) {
+          *ap = cur->addr_next;
+          break;
+        }
+        ap = &(*ap)->addr_next;
+      }
       *pp = cur->next;
       cur->next = owned;
       owned = cur;
@@ -96,8 +114,11 @@ static void aiwn_tier_insert_node(CHeapCtrl *heap, AiwnTierNode *node) {
   while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
                                            memory_order_acquire))
     PAUSE;
+  size_t ab = aiwn_tier_addr_bucket(node->entry_addr);
   node->next = aiwn_tier_buckets[b];
   aiwn_tier_buckets[b] = node;
+  node->addr_next = aiwn_tier_addr_buckets[ab];
+  aiwn_tier_addr_buckets[ab] = node;
   atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
 }
 
@@ -173,6 +194,45 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   if (tier >= 0) return tier;
   if (AiwnIsHcrtAddr(addr)) return 3;
   return -1;
+}
+
+static void *aiwn_tier_resolve_t2(const void *addr) {
+  if (!addr) return NULL;
+  void *res = NULL;
+  size_t ab = aiwn_tier_addr_bucket(addr);
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                           memory_order_acquire))
+    PAUSE;
+  for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
+    if (n->entry_addr == addr && n->is_tiered && n->te &&
+        air_tier_entry_level(n->te) == 2) {
+      res = n->active_code ? n->active_code : air_tier_entry_code(n->te);
+      break;
+    }
+  }
+  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  return res;
+}
+
+static void aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
+#if AIWN_ARCH_X86_64
+  if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return;
+  int64_t disp = (int64_t)((uintptr_t)exec - ((uintptr_t)stub + 5u));
+  if (disp < INT32_MIN || disp > INT32_MAX) return;
+  uint8_t patch[8] = {0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u};
+  int32_t d32 = (int32_t)disp;
+  memcpy(patch + 1, &d32, sizeof d32);
+  uint64_t word64;
+  memcpy(&word64, patch, sizeof word64);
+  int old = SetWriteNP(0);
+  uint8_t *rw_stub = (uint8_t *)CL_CodeWritePtr(stub);
+  __atomic_store_n((uint64_t *)rw_stub, word64, __ATOMIC_RELEASE);
+  aiwn_flush_code(rw_stub, sizeof word64);
+  SetWriteNP(old);
+#else
+  (void)stub;
+  (void)exec;
+#endif
 }
 
 static int air_has_backedge(const AirFunction *f) {
@@ -268,6 +328,12 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
   *extra_veneer_bytes = 0;
   *need_retry_out = 0;
 #if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
+  for (size_t i = 0; i < nblobs; i++) {
+    if (blobs[i].kind == DK_JIT_ENTRY && blobs[i].user) {
+      void *t2 = aiwn_tier_resolve_t2(blobs[i].user);
+      if (t2) blobs[i].user = t2;
+    }
+  }
   size_t needed = 0, max_veneer = 0;
   for (size_t i = 0; i < nblobs; i++)
     if (blobs[i].kind == DK_JIT_ENTRY) max_veneer += 16u;
@@ -334,6 +400,7 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
                                  uint8_t to_tier, void *exec,
                                  const AirTierPromoteStats *stats) {
   if (ctx && exec) {
+    void *patch_stub = NULL;
     size_t b = aiwn_tier_bucket((const CHeapCtrl *)ctx);
     size_t pfx = aiwn_tier_prefix_bytes(to_tier);
     while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
@@ -345,10 +412,14 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
         n->active_code = (void *)((uint8_t *)exec + pfx);
         n->active_size = stats ? stats->code_bytes : 0;
         n->pgo_source = stats ? stats->pgo_source : 0;
+        if (to_tier == 2)
+          patch_stub = air_tier_entry_stub(n->te);
         break;
       }
     }
     atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+    if (patch_stub)
+      aiwn_tier_patch_stub_to_t2(patch_stub, exec);
   }
   if (to_tier == 1)
     __atomic_fetch_add(&aiwn_stat_tier0_to_1_ups, 1, __ATOMIC_RELAXED);
@@ -400,6 +471,7 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
       .t1_sched_mode = sched,
       .t2_sched_mode = sched,
       .name = fn_name,
+      .direct_patch = 1,
       .enable_live_pgo = env.tier_live_pgo ? 0 : -1,
       .pgo_profile = AiwnPgoUseProfile(),
   };
