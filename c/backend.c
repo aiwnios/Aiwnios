@@ -113,6 +113,25 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 #if AIWN_BLOCK_E2K
 #  include "backend/e2k_publish.inc"
 #endif
+#if !AIWN_BLOCK_NATIVE
+int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
+                      int64_t *pgo_out) {
+  if (code_out) *code_out = NULL;
+  if (size_out) *size_out = 0;
+  if (pgo_out) *pgo_out = -1;
+  if (!addr) return -1;
+#  if defined(__EMSCRIPTEN__)
+  uint64_t idx = (uint64_t)(uintptr_t)addr;
+  int64_t base = AiwnWasmBundleBase();
+  int64_t count = AiwnWasmBundleCount();
+  if (count > 0 && base >= 0 &&
+      idx >= (uint64_t)base && idx < (uint64_t)base + (uint64_t)count)
+    return 3;
+#  endif
+  if (AiwnIsHcrtAddr(addr)) return 3;
+  return -1;
+}
+#endif
 
 /* ---- Compile orchestration (AIR is the sole backend) -------------------- */
 static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
