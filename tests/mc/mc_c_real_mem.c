@@ -16,6 +16,7 @@ char *WhichFun(char *ptr) {
   return "<mc>";
 }
 
+#if AIWN_CAP_SLAB
 static uint64_t mem_rng(uint64_t *s) {
   uint64_t x = *s;
   x ^= x << 13;
@@ -98,6 +99,8 @@ static void verify_real_buddy_slab(void) {
          allocs, frees, (long long)free_bytes);
 }
 
+#endif /* AIWN_CAP_SLAB */
+
 /* 2. Drive REAL bc_mark_alloc() & bc_mark_freed() from c/mem.c across all
  *    allocation sizes 0..64 and access widths {1,2,4,8}. */
 static void verify_real_shadow_bounds(void) {
@@ -174,6 +177,10 @@ static void verify_real_shadow_bounds(void) {
 }
 
 void mc_test_real_mem(void) {
+#if AIWN_CAP_SLAB
   verify_real_buddy_slab();
+#else
+  puts("[C-REAL] c/mem.c buddy slab: not enabled on this platform.");
+#endif
   verify_real_shadow_bounds();
 }
