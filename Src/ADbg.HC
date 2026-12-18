@@ -391,6 +391,31 @@ public U0 FunRep(U8 *st,U8 *rbp=NULL,I64 max_depth=2,CTask *task=NULL)
 }
 
 #help_index "Debugging/Unassemble"
+U0 PrintTierTag(I64 tier,I64 pgo_src)
+{
+  if (tier<0)
+    return;
+  "Tier: ";
+  if (tier==3) {
+    "[AOT]\n";
+    return;
+  }
+  if (tier==0)
+    "[T0/baseline]";
+  else if (tier==1)
+    "[T1/opt]";
+  else
+    "[T2/full]";
+  if (tier==2 && pgo_src==1)
+    " (pgo=live)";
+  else if (tier==2 && pgo_src==2)
+    " (pgo=profile)";
+  else if (tier==2 && pgo_src==0)
+    " (pgo=static)";
+  else if (pgo_src==3)
+    " (tiered)";
+  "\n";
+}
 #ifdef TARGET_E2K
 #include "UAsmE2K.HC"
 #endif
@@ -422,16 +447,34 @@ public U0 Uf(U8 *st)
   } else
     DocPrint(DocPut,"; wasm: no disassembly for '%s'\n",st);
 #else
-  U8 *ptr,*i;
+  U8 *ptr=NULL,*i=NULL,*start=NULL,*active_code=NULL,*sym_addr=NULL;
   U32 *rv_ptr;
+  I64 tier=-1,active_sz=0,pgo_src=-1;
   CHashSrcSym *tmpf;
   CDbgInfo *dbg_info;
   if (tmpf=HashFind(st,Fs->hash_table,HTT_FUN|HTT_EXPORT_SYS_SYM)) {
-    if (tmpf->type&HTT_FUN)
+    if (tmpf->type&HTT_FUN) {
       FunRep(st);
-    if (dbg_info=tmpf->dbg_info) {
+      sym_addr=tmpf(CHashFun*)->exe_addr;
+    } else
+      sym_addr=tmpf(CHashExport*)->val;
+    dbg_info=tmpf->dbg_info;
+    if (!sym_addr && dbg_info)
+      sym_addr=dbg_info->body[0];
+    if (sym_addr) {
+      tier=CL_TierLookup(sym_addr,&active_code,&active_sz,&pgo_src);
+      PrintTierTag(tier,pgo_src);
+    }
+    if (active_code && active_sz>0) {
+      start=active_code;
+      ptr=active_code;
+      i=active_code+active_sz;
+    } else if (dbg_info) {
+      start=dbg_info->body[0];
+      ptr=start;
       i=dbg_info->body[dbg_info->max_line+1-dbg_info->min_line];
-      ptr=dbg_info->body[0];
+    }
+    if (ptr && i>ptr) {
 //Cranelift pads code chunks with zeros.  The last source line's extent can
 //include that padding, so trim it: otherwise Uf() prints bogus instructions
 //(typically ADD U8 0[rax]) after the final RET.
@@ -448,7 +491,7 @@ public U0 Uf(U8 *st)
 	  rv_ptr=ptr;
 	  ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
 #else
-	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
+	  ptr=DisasOpc(DocPut,ptr,st,start);
 #endif
 	}
       } else {
@@ -457,11 +500,11 @@ public U0 Uf(U8 *st)
 	  rv_ptr=ptr;
 	  ptr=(U8 *)DisasOpc(DocPut,rv_ptr);
 #else
-	  ptr=DisasOpc(DocPut,ptr,st,dbg_info->body[0]);
+	  ptr=DisasOpc(DocPut,ptr,st,start);
 #endif
 	}
       }
-      "Code Size:%04X\n",i-dbg_info->body[0](U8*);
+      "Code Size:%04X\n",i-start;
     } else
       ;//U(HashVal(tmpf));
   }

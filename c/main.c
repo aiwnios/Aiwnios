@@ -1218,6 +1218,16 @@ static int64_t STK_CLGetOptLevel(int64_t *stk) {
 static int64_t STK_CLTierGetStats(int64_t *stk) {
   return CL_TierGetStats(stk[0]);
 }
+static int64_t STK_CLTierLookup(int64_t *stk) {
+  void *code = NULL;
+  int64_t size = 0;
+  int64_t pgo = -1;
+  int64_t tier = CL_TierLookup((const void *)(uintptr_t)stk[0], &code, &size, &pgo);
+  if (stk[1]) *(void **)(uintptr_t)stk[1] = code;
+  if (stk[2]) *(int64_t *)(uintptr_t)stk[2] = size;
+  if (stk[3]) *(int64_t *)(uintptr_t)stk[3] = pgo;
+  return tier;
+}
 
 static int64_t STK_NetPollForHangup(int64_t *stk) {
   return NetPollForHangup(stk[0], (int64_t *)(uintptr_t)stk[1]);
@@ -1430,6 +1440,7 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
   PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
   PrsAddSymbol("CL_TierGetStats", STK_CLTierGetStats, 1);
+  PrsAddSymbol("CL_TierLookup", STK_CLTierLookup, 4);
 #if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
   PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);

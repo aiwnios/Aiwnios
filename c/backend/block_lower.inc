@@ -3556,6 +3556,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       aiwn_flush_code(p, sizeof nop_bytes);
 #endif
       char *entry = (char *)aiwn_publish_code_ptr(p);
+      if (!info->is_aot)
+        aiwn_tier_track_direct(heap, entry, 0);
       if (size) *size = (int64_t)sizeof nop_bytes;
       if (dbg) dbg[0] = entry;
       free((void *)(uintptr_t)cc->backend_user_data0);
@@ -4050,6 +4052,8 @@ retry_placement:;
     if (al->f.param_f64[i]) f64mask |= 1ULL << i;
   fnsig_add((uint64_t)(uintptr_t)entry, (int)al->f.argc, f64mask, al->f.is_vararg);
 
+  if (!al->is_aot)
+    aiwn_tier_track_direct(heap, entry, (uint8_t)(eff_opt >= 2 ? 2 : eff_opt));
   if (bootstrap && al->is_aot && (AiwnAotInlineEnabled() || AiwnJitInlineEnabled()))
     AiwnAotInlineRemember(cc, &al->f, al->code.bytes, al->code.len);
   if (size) *size = (int64_t)total;

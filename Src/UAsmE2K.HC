@@ -545,6 +545,11 @@ U0 E2kUf(U8 *name)
     if (ptr && n<=0)
       native=AiwnE2kNativeName(ptr,&n);
   }
+  if (ptr) {
+    U8 *tcode=NULL;
+    I64 tsz=0,tpgo=-1;
+    PrintTierTag(CL_TierLookup(ptr,&tcode,&tsz,&tpgo),tpgo);
+  }
   if (native)
     DocPrint(DocPut,"; native %s at 0x%X\n",native,ptr);
   if (ptr && n>0 && ptr+n>ptr) {

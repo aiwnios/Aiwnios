@@ -896,6 +896,16 @@ static void RewriteSegments(CBinFile *bin) {
 // Load a .BIN  module from RAM into memory.
 void AiwnJitInlineBindHcrt(const void *, size_t, const void *, size_t);
 
+static uintptr_t aiwn_hcrt_start;
+static uintptr_t aiwn_hcrt_end;
+
+int AiwnIsHcrtAddr(const void *addr) {
+  uintptr_t p = (uintptr_t)addr;
+  uintptr_t s = __atomic_load_n(&aiwn_hcrt_start, __ATOMIC_ACQUIRE);
+  uintptr_t e = __atomic_load_n(&aiwn_hcrt_end, __ATOMIC_ACQUIRE);
+  return s && p >= s && p < e;
+}
+
 static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   // bfh_addr==INVALID_PTR means don't care what load addr.
   int64_t module_align;
@@ -947,6 +957,10 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
 
   // See $LK,"Patch Table Generation",A="FF:::/Compiler/CMain.HC,IET_ABS_ADDR"$
   bfh_addr = bfh;
+  if (boot_hcrt) {
+    __atomic_store_n(&aiwn_hcrt_start, (uintptr_t)bfh_addr->data, __ATOMIC_RELEASE);
+    __atomic_store_n(&aiwn_hcrt_end, (uintptr_t)bfh_addr + (size_t)size, __ATOMIC_RELEASE);
+  }
 
 #if !defined(__EMSCRIPTEN__)
   {

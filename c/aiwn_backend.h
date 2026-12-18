@@ -161,6 +161,9 @@ void CL_SetOptLevel(int32_t which, int32_t level);
 int32_t CL_GetOptLevel(int32_t which);
 int32_t CL_OptLevelFromName(const char *name);
 int64_t CL_TierGetStats(int64_t which);
+int AiwnIsHcrtAddr(const void *addr);
+int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
+                      int64_t *pgo_out);
 char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                  CHeapCtrl *heap);
 
