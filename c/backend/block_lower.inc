@@ -1909,9 +1909,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       AirVal v = stack[--sp];
       int ret_as_f64 = al->ret_f64 && is_f64(v.raw);
       /* In AOT mode, module-local F64 functions are not yet in Fs->hash_table
-       * so decl_fun is NULL; infer F64 return from the returned IR value so
-       * AIR dual-returns in both FPR (xmm0/d0/fa0/f0) and GPR. */
-      if (!ret_as_f64 && !decl_fun && !al_wasm_mode(al) &&
+       * so decl_fun is NULL; infer F64 return from the returned IR value only
+       * for actual functions (info->has_cur_fun), never top-level IET_MAIN
+       * thunks like `sys_os_version=5.03;`, so AIR dual-returns in both FPR
+       * (xmm0/d0/fa0/f0) and GPR. */
+      if (!ret_as_f64 && (info->has_cur_fun || cc->backend_user_data4) &&
+          !decl_fun && !al_wasm_mode(al) &&
           jvm_return_raw == RT_UNDEF && is_f64(v.raw)) {
         ret_as_f64 = 1;
         al->ret_f64 = 1;

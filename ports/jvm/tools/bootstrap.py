@@ -101,7 +101,12 @@ def describe(data):
         print(f"  {i+1:2d} {entry:#08x}: " + ", ".join(f"{n}+{off}" for n,off,_ in refs), flush=True)
 
 def source(name):
-    return re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", (ROOT/"Src"/name).read_text(encoding="utf-8", errors="surrogateescape"))
+    text = re.sub(r"//[^\n]*|/\*[\s\S]*?\*/", "", (ROOT/"Src"/name).read_text(encoding="utf-8", errors="surrogateescape"))
+    # JVM guest memory is little-endian; strip big-endian-only preprocessor
+    # branches (preserving any #else body) so the source oracle matches AIR.
+    text = re.sub(r"(?m)^\s*#ifdef\s+TARGET_BIG_ENDIAN\b[\s\S]*?^\s*#else\b([\s\S]*?)^\s*#endif\b", r"\1", text)
+    text = re.sub(r"(?m)^\s*#ifdef\s+TARGET_BIG_ENDIAN\b[\s\S]*?^\s*#endif\b", "", text)
+    return text
 
 
 def integer(token):

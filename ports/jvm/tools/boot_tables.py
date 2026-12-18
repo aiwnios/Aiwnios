@@ -48,7 +48,7 @@ def literals(source, array_pattern, array_literals):
                 rows.append((name, offset, width, bits, size))
                 offset += width
 
-    lex = re.sub(r"#ifdef\s+TARGET_BIG_ENDIAN\b.*?#else\b", "", source("Lex.HC"), flags=re.S)
+    lex = source("Lex.HC")
     if not re.search(r"\bU32\s+lex_zeros\s*=\s*0;", lex):
         raise ValueError("lex_zeros changed")
     rows.append(("lex_zeros", 0, 4, 0, 4))
