@@ -35,6 +35,11 @@ static SDL_Thread *sdl_main_thread;
 int64_t user_ev_num;
 static SDL_mutex *screen_mutex;
 static int64_t screen_ready = 0, screen_update_in_progress = 0;
+static uint32_t packed_palette[256];
+static _Atomic int palette_dirty = 1;
+static uint8_t prev_indexed[480][640];
+static uint32_t cached_rgba[480][640];
+static int prev_frame_valid = 0;
 // Set before tearing SDL down.  The worker core can still be inside
 // UpdateScreen()/SDL_PushEvent() when the main thread stops draining SDL
 // events on window close; without this flag it can block forever holding
@@ -57,10 +62,16 @@ void DeinitVideo(void) {
     SDL_DestroyTexture(screen_texture);
     screen_texture = NULL;
   }
-  if (renderer)
+  if (renderer) {
     SDL_DestroyRenderer(renderer);
-  if (window)
+    renderer = NULL;
+  }
+  if (window) {
     SDL_DestroyWindow(window);
+    window = NULL;
+  }
+  prev_frame_valid = 0;
+  atomic_store_explicit(&palette_dirty, 1, memory_order_relaxed);
   if (screen) {
     SDL_FreeSurface(screen);
     screen = NULL;
@@ -128,7 +139,15 @@ static void _DrawWindowNew(void) {
     SdlDie("Failed to create surface.");
   SDL_SetWindowMinimumSize(window, 640, 480);
   SDL_ShowCursor(SDL_DISABLE);
-  renderer = SDL_CreateRenderer(window, -1, 0);
+  /* Under SDL_VIDEODRIVER=dummy (e.g. headless Windows CI), requesting the
+   * default renderer probes D3D11 and can trigger driver SEH exceptions on a
+   * dummy HWND; use the software renderer directly when dummy is active and
+   * fall back to software if hardware renderer creation fails. */
+  const char *vdrv = SDL_GetCurrentVideoDriver();
+  Uint32 rflags = (vdrv && !strcmp(vdrv, "dummy")) ? SDL_RENDERER_SOFTWARE : 0;
+  renderer = SDL_CreateRenderer(window, -1, rflags);
+  if (!renderer && !rflags)
+    renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
   if (!renderer)
     SdlDie("Failed to create renderer.");
   SDL_UnlockMutex(screen_mutex);
@@ -197,24 +216,20 @@ int64_t ScreenUpdateInProgress(int64_t *_ __attribute__((unused))) {
 }
 static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   int64_t idx;
-  if (!screen)
+  if (!screen || !renderer) {
+    LBtr(&screen_update_in_progress, 0);
     return;
+  }
   // The exported entry point accepts arbitrary w/h; never overrun the
   // fixed 640x480 surface (the standard caller always passes 640,480).
   if (w < 0 || w > screen->pitch)
     w = screen->pitch;
   if (h < 0 || h > screen->h)
     h = screen->h;
-  if (!px || w_internal < w)
+  if (!px || w_internal < w) {
+    LBtr(&screen_update_in_progress, 0);
     return;
-  SDL_LockSurface(screen);
-  char *dst = screen->pixels;
-  for (idx = 0; idx != h; idx++) {
-    memcpy(dst, px, w);
-    px += w_internal;
-    dst += screen->pitch;
   }
-  SDL_UnlockSurface(screen);
   // Reuse one texture across frames.  The old code created and destroyed an
   // SDL_Texture every frame (plus its 1.2 MB upload).  screen is an 8-bit
   // indexed surface, so expand through its palette into the streaming
@@ -233,40 +248,141 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
                                "Failed to create texture.", NULL);
       exit(EXIT_FAILURE);
     }
+    prev_frame_valid = 0;
   }
-  void *texels;
-  int pitch;
-  if (!SDL_LockTexture(screen_texture, NULL, &texels, &pitch)) {
-    // Convert the 8-bit indexed surface into texels.  Pack the 256
-    // palette entries once (256 ops) instead of re-loading the SDL_Color
-    // struct and redoing the shifts for every one of the 307200 pixels.
+  int pal_dirty = atomic_exchange_explicit(&palette_dirty, 0, memory_order_acq_rel);
+  if (pal_dirty || !prev_frame_valid) {
     const SDL_Color *colors = screen->format->palette->colors;
-    uint32_t packed[256];
     for (int c = 0; c != 256; c++)
 #if AIWN_BIG_ENDIAN
-      packed[c] = ((uint32_t)colors[c].r << 24) |
-                  ((uint32_t)colors[c].g << 16) | ((uint32_t)colors[c].b << 8) |
-                  (uint32_t)colors[c].a;
+      packed_palette[c] = ((uint32_t)colors[c].r << 24) |
+                          ((uint32_t)colors[c].g << 16) |
+                          ((uint32_t)colors[c].b << 8) | (uint32_t)colors[c].a;
 #else
-      packed[c] = ((uint32_t)colors[c].a << 24) |
-                  ((uint32_t)colors[c].b << 16) | ((uint32_t)colors[c].g << 8) |
-                  (uint32_t)colors[c].r;
+      packed_palette[c] = ((uint32_t)colors[c].a << 24) |
+                          ((uint32_t)colors[c].b << 16) |
+                          ((uint32_t)colors[c].g << 8) | (uint32_t)colors[c].r;
 #endif
-    const uint8_t *src = screen->pixels;
+  }
 #if defined(__EMSCRIPTEN__)
-    if (!aiwn_wasm_expand_palette(src, screen->pitch, texels, pitch,
-                                  screen->w, screen->h, packed))
-#endif
-    {
-      for (int64_t y = 0; y != screen->h; y++) {
-        uint32_t *dst = (uint32_t *)((char *)texels + y * pitch);
-        for (int64_t x = 0; x != screen->w; x++)
-          dst[x] = packed[src[x]];
-        src += screen->pitch;
+  int any_dirty = !prev_frame_valid || pal_dirty;
+  if (!any_dirty && w <= 640 && h <= 480) {
+    for (idx = 0; idx != h; idx++) {
+      if (memcmp(prev_indexed[idx], px + idx * w_internal, (size_t)w) != 0) {
+        any_dirty = 1;
+        break;
       }
     }
-    SDL_UnlockTexture(screen_texture);
+  } else {
+    any_dirty = 1;
   }
+  if (any_dirty) {
+    SDL_LockSurface(screen);
+    char *dst = screen->pixels;
+    for (idx = 0; idx != h; idx++) {
+      const char *srow = px + idx * w_internal;
+      memcpy(dst, srow, (size_t)w);
+      if (w <= 640 && h <= 480)
+        memcpy(prev_indexed[idx], srow, (size_t)w);
+      dst += screen->pitch;
+    }
+    SDL_UnlockSurface(screen);
+    void *texels;
+    int pitch;
+    if (!SDL_LockTexture(screen_texture, NULL, &texels, &pitch)) {
+      const uint8_t *src = screen->pixels;
+      if (!aiwn_wasm_expand_palette(src, screen->pitch, texels, pitch,
+                                    screen->w, screen->h, packed_palette)) {
+        for (int64_t y = 0; y != screen->h; y++) {
+          uint32_t *tdst = (uint32_t *)((char *)texels + y * pitch);
+          for (int64_t x = 0; x != screen->w; x++)
+            tdst[x] = packed_palette[src[x]];
+          src += screen->pitch;
+        }
+      }
+      SDL_UnlockTexture(screen_texture);
+    }
+    prev_frame_valid = (w <= 640 && h <= 480);
+  }
+#else
+  if (screen->w == 640 && screen->h == 480 && w <= 640 && h <= 480) {
+    /* Track dirty scanlines against the last uploaded frame so unchanged frames
+     * skip both palette expansion and texture upload, and partial updates only
+     * expand & upload the changed row span [min_y..max_y]. */
+    int64_t min_y = h;
+    int64_t max_y = -1;
+    int surface_locked = 0;
+    for (int64_t y = 0; y < h; y++) {
+      const uint8_t *srow = (const uint8_t *)px + y * w_internal;
+      if (prev_frame_valid && !pal_dirty &&
+          memcmp(prev_indexed[y], srow, (size_t)w) == 0)
+        continue;
+      if (!surface_locked) {
+        SDL_LockSurface(screen);
+        surface_locked = 1;
+      }
+      memcpy(prev_indexed[y], srow, (size_t)w);
+      memcpy((uint8_t *)screen->pixels + y * screen->pitch, srow, (size_t)w);
+      uint32_t *drow = cached_rgba[y];
+      int64_t x = 0;
+      for (; x + 8 <= w; x += 8) {
+        drow[x + 0] = packed_palette[srow[x + 0]];
+        drow[x + 1] = packed_palette[srow[x + 1]];
+        drow[x + 2] = packed_palette[srow[x + 2]];
+        drow[x + 3] = packed_palette[srow[x + 3]];
+        drow[x + 4] = packed_palette[srow[x + 4]];
+        drow[x + 5] = packed_palette[srow[x + 5]];
+        drow[x + 6] = packed_palette[srow[x + 6]];
+        drow[x + 7] = packed_palette[srow[x + 7]];
+      }
+      for (; x < w; x++)
+        drow[x] = packed_palette[srow[x]];
+      if (y < min_y)
+        min_y = y;
+      max_y = y;
+    }
+    if (surface_locked)
+      SDL_UnlockSurface(screen);
+    if (min_y <= max_y && w > 0) {
+      SDL_Rect dirty = {0, (int)min_y, (int)w, (int)(max_y - min_y + 1)};
+      SDL_UpdateTexture(screen_texture, &dirty, &cached_rgba[min_y][0],
+                        640 * (int)sizeof(uint32_t));
+    }
+    prev_frame_valid = 1;
+  } else {
+    SDL_LockSurface(screen);
+    char *dst = screen->pixels;
+    for (idx = 0; idx != h; idx++) {
+      memcpy(dst, px, (size_t)w);
+      px += w_internal;
+      dst += screen->pitch;
+    }
+    SDL_UnlockSurface(screen);
+    void *texels;
+    int pitch;
+    if (!SDL_LockTexture(screen_texture, NULL, &texels, &pitch)) {
+      const uint8_t *src = screen->pixels;
+      for (int64_t y = 0; y != screen->h; y++) {
+        uint32_t *tdst = (uint32_t *)((char *)texels + y * pitch);
+        int64_t x = 0;
+        for (; x + 8 <= screen->w; x += 8) {
+          tdst[x + 0] = packed_palette[src[x + 0]];
+          tdst[x + 1] = packed_palette[src[x + 1]];
+          tdst[x + 2] = packed_palette[src[x + 2]];
+          tdst[x + 3] = packed_palette[src[x + 3]];
+          tdst[x + 4] = packed_palette[src[x + 4]];
+          tdst[x + 5] = packed_palette[src[x + 5]];
+          tdst[x + 6] = packed_palette[src[x + 6]];
+          tdst[x + 7] = packed_palette[src[x + 7]];
+        }
+        for (; x < screen->w; x++)
+          tdst[x] = packed_palette[src[x]];
+        src += screen->pitch;
+      }
+      SDL_UnlockTexture(screen_texture);
+    }
+  }
+#endif
   SDL_RenderClear(renderer);
   UpdateViewPort();
   SDL_RenderCopy(renderer, screen_texture, NULL, &view_port);
@@ -300,6 +416,7 @@ void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
     SDL_SetPaletteColors(screen->format->palette, &c, i2 * 16 + i, 1);
   }
   SDL_UnlockSurface(screen);
+  atomic_store_explicit(&palette_dirty, 1, memory_order_release);
 }
 
 #define CH_CTRLA       0x01

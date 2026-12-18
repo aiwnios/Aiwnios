@@ -181,15 +181,13 @@ static double Pow10(double d) {
 }
 
 static void *MemSetU16(int16_t *dst, int16_t with, int64_t cnt) {
-  while (--cnt >= 0) {
-    dst[cnt] = with;
-  }
+  for (int64_t i = 0; i < cnt; i++)
+    dst[i] = with;
   return dst;
 }
 static void *MemSetU32(int32_t *dst, int32_t with, int64_t cnt) {
-  while (--cnt >= 0) {
-    dst[cnt] = with;
-  }
+  for (int64_t i = 0; i < cnt; i++)
+    dst[i] = with;
   return dst;
 }
 static void STK_AiwniosSetVolume(int64_t *stk) {
@@ -201,9 +199,8 @@ static int64_t STK_AiwniosGetVolume(int64_t *stk) {
   return un.i;
 }
 static void *MemSetU64(int64_t *dst, int64_t with, int64_t cnt) {
-  while (--cnt >= 0) {
-    dst[cnt] = with;
-  }
+  for (int64_t i = 0; i < cnt; i++)
+    dst[i] = with;
   return dst;
 }
 static int64_t STK_60fps(int64_t *stk) {

@@ -42,7 +42,6 @@ static char *StPCpy(char *a, const char *b) {
 #  include <io.h>
 #  include <libloaderapi.h>
 #  include <processthreadsapi.h>
-#  include <shlwapi.h>
 #  include <synchapi.h>
 #  define open(a...)  _open(a)
 #  define close(a...) _close(a)
@@ -62,6 +61,265 @@ static void MakePathSane(char *ptr) {
     *dst++ = *ptr++;
   }
   *dst = '\0';
+}
+
+/* Native NT file/directory APIs (resolved once from ntdll.dll): bypass
+ * Win32 FindFirstFile/CreateFile/GetFileAttributesEx thunking, repeated
+ * DOS->NT conversions, and small FindNextFile buffers during -db bootstrap.
+ * Private AIWN_* structs avoid version-specific <winternl.h> collisions. */
+#  define AIWN_OBJ_CASE_INSENSITIVE          0x00000040UL
+#  define AIWN_FILE_DIRECTORY_FILE           0x00000001UL
+#  define AIWN_FILE_SEQUENTIAL_ONLY          0x00000004UL
+#  define AIWN_FILE_SYNCHRONOUS_IO_NONALERT  0x00000020UL
+#  define AIWN_FILE_NON_DIRECTORY_FILE       0x00000040UL
+#  define AIWN_FILE_OPEN                     0x00000001UL
+#  define AIWN_FILE_OPEN_IF                  0x00000003UL
+#  define AIWN_FILE_LIST_DIRECTORY           0x00000001UL
+#  define AIWN_FILE_SHARE_ALL                                                  \
+    (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+#  define AIWN_STATUS_PENDING                ((LONG)0x00000103L)
+#  define AIWN_STATUS_NO_MORE_FILES          ((LONG)0x80000006L)
+#  define AIWN_STATUS_END_OF_FILE            ((LONG)0xC0000011L)
+#  define AIWN_FILE_DIRECTORY_INFO_CLASS     1UL
+#  define AIWN_FILE_STANDARD_INFO_CLASS      5UL
+#  define AIWN_NT_EPOCH_DIFF_100NS           116444736000000000ULL
+
+typedef struct {
+  USHORT Length;
+  USHORT MaximumLength;
+  PWSTR Buffer;
+} AIWN_UNICODE_STRING;
+
+typedef struct {
+  ULONG Length;
+  HANDLE RootDirectory;
+  AIWN_UNICODE_STRING *ObjectName;
+  ULONG Attributes;
+  PVOID SecurityDescriptor;
+  PVOID SecurityQualityOfService;
+} AIWN_OBJECT_ATTRIBUTES;
+
+typedef struct {
+  union {
+    LONG Status;
+    PVOID Pointer;
+  };
+  ULONG_PTR Information;
+} AIWN_IO_STATUS_BLOCK;
+
+typedef struct {
+  LARGE_INTEGER CreationTime;
+  LARGE_INTEGER LastAccessTime;
+  LARGE_INTEGER LastWriteTime;
+  LARGE_INTEGER ChangeTime;
+  ULONG FileAttributes;
+} AIWN_FILE_BASIC_INFORMATION;
+
+typedef struct {
+  LARGE_INTEGER CreationTime;
+  LARGE_INTEGER LastAccessTime;
+  LARGE_INTEGER LastWriteTime;
+  LARGE_INTEGER ChangeTime;
+  LARGE_INTEGER AllocationSize;
+  LARGE_INTEGER EndOfFile;
+  ULONG FileAttributes;
+} AIWN_FILE_NETWORK_OPEN_INFORMATION;
+
+typedef struct {
+  LARGE_INTEGER AllocationSize;
+  LARGE_INTEGER EndOfFile;
+  ULONG NumberOfLinks;
+  BOOLEAN DeletePending;
+  BOOLEAN Directory;
+} AIWN_FILE_STANDARD_INFORMATION;
+
+typedef struct {
+  ULONG NextEntryOffset;
+  ULONG FileIndex;
+  LARGE_INTEGER CreationTime;
+  LARGE_INTEGER LastAccessTime;
+  LARGE_INTEGER LastWriteTime;
+  LARGE_INTEGER ChangeTime;
+  LARGE_INTEGER EndOfFile;
+  LARGE_INTEGER AllocationSize;
+  ULONG FileAttributes;
+  ULONG FileNameLength;
+  WCHAR FileName[1];
+} AIWN_FILE_DIRECTORY_INFORMATION;
+
+typedef LONG(WINAPI *AiwnNtQueryAttributesFileFn)(
+    AIWN_OBJECT_ATTRIBUTES *, AIWN_FILE_BASIC_INFORMATION *);
+typedef LONG(WINAPI *AiwnNtQueryFullAttributesFileFn)(
+    AIWN_OBJECT_ATTRIBUTES *, AIWN_FILE_NETWORK_OPEN_INFORMATION *);
+typedef LONG(WINAPI *AiwnNtOpenFileFn)(HANDLE *, ACCESS_MASK,
+                                       AIWN_OBJECT_ATTRIBUTES *,
+                                       AIWN_IO_STATUS_BLOCK *, ULONG, ULONG);
+typedef LONG(WINAPI *AiwnNtCreateFileFn)(HANDLE *, ACCESS_MASK,
+                                         AIWN_OBJECT_ATTRIBUTES *,
+                                         AIWN_IO_STATUS_BLOCK *,
+                                         PLARGE_INTEGER, ULONG, ULONG, ULONG,
+                                         ULONG, PVOID, ULONG);
+typedef LONG(WINAPI *AiwnNtQueryDirectoryFileFn)(HANDLE, HANDLE, PVOID, PVOID,
+                                                 AIWN_IO_STATUS_BLOCK *, PVOID,
+                                                 ULONG, ULONG, BOOLEAN,
+                                                 AIWN_UNICODE_STRING *,
+                                                 BOOLEAN);
+typedef LONG(WINAPI *AiwnNtQueryInformationFileFn)(HANDLE,
+                                                   AIWN_IO_STATUS_BLOCK *,
+                                                   PVOID, ULONG, ULONG);
+typedef LONG(WINAPI *AiwnNtReadFileFn)(HANDLE, HANDLE, PVOID, PVOID,
+                                       AIWN_IO_STATUS_BLOCK *, PVOID, ULONG,
+                                       PLARGE_INTEGER, PULONG);
+typedef LONG(WINAPI *AiwnNtWriteFileFn)(HANDLE, HANDLE, PVOID, PVOID,
+                                        AIWN_IO_STATUS_BLOCK *, PVOID, ULONG,
+                                        PLARGE_INTEGER, PULONG);
+typedef LONG(WINAPI *AiwnNtCloseFn)(HANDLE);
+typedef LONG(WINAPI *AiwnRtlDosPathToNtPathFn)(PCWSTR, AIWN_UNICODE_STRING *,
+                                               PCWSTR *, PVOID);
+typedef VOID(WINAPI *AiwnRtlFreeUnicodeStringFn)(AIWN_UNICODE_STRING *);
+
+static struct {
+  int state; /* 0 = uninit, 1 = ready, -1 = unavailable */
+  AiwnNtQueryAttributesFileFn query_attrs;
+  AiwnNtQueryFullAttributesFileFn query_full_attrs;
+  AiwnNtOpenFileFn open_file;
+  AiwnNtCreateFileFn create_file;
+  AiwnNtQueryDirectoryFileFn query_dir;
+  AiwnNtQueryInformationFileFn query_info;
+  AiwnNtReadFileFn read_file;
+  AiwnNtWriteFileFn write_file;
+  AiwnNtCloseFn close_handle;
+  AiwnRtlDosPathToNtPathFn dos_to_nt;
+  AiwnRtlFreeUnicodeStringFn free_ustr;
+} win_nt_fs;
+
+static int win_nt_fs_init(void) {
+  int st = __atomic_load_n(&win_nt_fs.state, __ATOMIC_ACQUIRE);
+  if (st != 0)
+    return st > 0;
+  static LONG init_lock = 0;
+  while (InterlockedExchange(&init_lock, 1) != 0)
+    YieldProcessor();
+  st = win_nt_fs.state;
+  if (st == 0) {
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll) {
+      win_nt_fs.query_attrs = (AiwnNtQueryAttributesFileFn)(void *)GetProcAddress(
+          ntdll, "NtQueryAttributesFile");
+      win_nt_fs.query_full_attrs =
+          (AiwnNtQueryFullAttributesFileFn)(void *)GetProcAddress(
+              ntdll, "NtQueryFullAttributesFile");
+      win_nt_fs.open_file =
+          (AiwnNtOpenFileFn)(void *)GetProcAddress(ntdll, "NtOpenFile");
+      win_nt_fs.create_file =
+          (AiwnNtCreateFileFn)(void *)GetProcAddress(ntdll, "NtCreateFile");
+      win_nt_fs.query_dir = (AiwnNtQueryDirectoryFileFn)(void *)GetProcAddress(
+          ntdll, "NtQueryDirectoryFile");
+      win_nt_fs.query_info = (AiwnNtQueryInformationFileFn)(void *)GetProcAddress(
+          ntdll, "NtQueryInformationFile");
+      win_nt_fs.read_file =
+          (AiwnNtReadFileFn)(void *)GetProcAddress(ntdll, "NtReadFile");
+      win_nt_fs.write_file =
+          (AiwnNtWriteFileFn)(void *)GetProcAddress(ntdll, "NtWriteFile");
+      win_nt_fs.close_handle =
+          (AiwnNtCloseFn)(void *)GetProcAddress(ntdll, "NtClose");
+      win_nt_fs.dos_to_nt = (AiwnRtlDosPathToNtPathFn)(void *)GetProcAddress(
+          ntdll, "RtlDosPathNameToNtPathName_U_WithStatus");
+      win_nt_fs.free_ustr = (AiwnRtlFreeUnicodeStringFn)(void *)GetProcAddress(
+          ntdll, "RtlFreeUnicodeString");
+    }
+    int ok = win_nt_fs.query_attrs && win_nt_fs.query_full_attrs &&
+             win_nt_fs.open_file && win_nt_fs.create_file &&
+             win_nt_fs.query_dir && win_nt_fs.query_info &&
+             win_nt_fs.read_file && win_nt_fs.write_file &&
+             win_nt_fs.close_handle && win_nt_fs.dos_to_nt &&
+             win_nt_fs.free_ustr;
+    st = ok ? 1 : -1;
+    __atomic_store_n(&win_nt_fs.state, st, __ATOMIC_RELEASE);
+  }
+  InterlockedExchange(&init_lock, 0);
+  return st > 0;
+}
+
+/* Convert a UTF-8/ASCII DOS path into an NT OBJECT_ATTRIBUTES name via stack
+ * UTF-16 buffer for typical paths (0 heap allocs on our side), falling back to
+ * malloc only for very long paths. Caller releases nt_name via free_ustr(). */
+static int win_nt_init_oa(const char *path, AIWN_UNICODE_STRING *nt_name,
+                          AIWN_OBJECT_ATTRIBUTES *oa) {
+  if (!path || !*path || !win_nt_fs_init())
+    return 0;
+  WCHAR wstack[512];
+  WCHAR *wbuf = wstack;
+  int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, wstack,
+                              (int)(sizeof(wstack) / sizeof(wstack[0])));
+  if (n <= 0) {
+    int need = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (need <= 0)
+      return 0;
+    wbuf = (WCHAR *)malloc((size_t)need * sizeof(WCHAR));
+    if (!wbuf)
+      return 0;
+    if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wbuf, need) <= 0) {
+      free(wbuf);
+      return 0;
+    }
+  }
+  for (WCHAR *p = wbuf; *p; p++) {
+    if (*p == L'/')
+      *p = L'\\';
+  }
+  nt_name->Length = 0;
+  nt_name->MaximumLength = 0;
+  nt_name->Buffer = NULL;
+  LONG st = win_nt_fs.dos_to_nt(wbuf, nt_name, NULL, NULL);
+  if (wbuf != wstack)
+    free(wbuf);
+  if (st < 0 || !nt_name->Buffer)
+    return 0;
+  oa->Length = sizeof(*oa);
+  oa->RootDirectory = NULL;
+  oa->ObjectName = nt_name;
+  oa->Attributes = AIWN_OBJ_CASE_INSENSITIVE;
+  oa->SecurityDescriptor = NULL;
+  oa->SecurityQualityOfService = NULL;
+  return 1;
+}
+
+static int win_nt_query_basic(const char *path,
+                              AIWN_FILE_BASIC_INFORMATION *out) {
+  AIWN_UNICODE_STRING nt_name;
+  AIWN_OBJECT_ATTRIBUTES oa;
+  if (!win_nt_init_oa(path, &nt_name, &oa))
+    return 0;
+  LONG st = win_nt_fs.query_attrs(&oa, out);
+  win_nt_fs.free_ustr(&nt_name);
+  return st >= 0;
+}
+
+static int win_nt_query_full(const char *path,
+                             AIWN_FILE_NETWORK_OPEN_INFORMATION *out) {
+  AIWN_UNICODE_STRING nt_name;
+  AIWN_OBJECT_ATTRIBUTES oa;
+  if (!win_nt_init_oa(path, &nt_name, &oa))
+    return 0;
+  LONG st = win_nt_fs.query_full_attrs(&oa, out);
+  win_nt_fs.free_ustr(&nt_name);
+  return st >= 0;
+}
+
+static int win_nt_open_dir(const char *path, HANDLE *out_h) {
+  AIWN_UNICODE_STRING nt_name;
+  AIWN_OBJECT_ATTRIBUTES oa;
+  if (!win_nt_init_oa(path, &nt_name, &oa))
+    return 0;
+  AIWN_IO_STATUS_BLOCK iosb;
+  memset(&iosb, 0, sizeof(iosb));
+  LONG st = win_nt_fs.open_file(
+      out_h, AIWN_FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &iosb,
+      AIWN_FILE_SHARE_ALL,
+      AIWN_FILE_DIRECTORY_FILE | AIWN_FILE_SYNCHRONOUS_IO_NONALERT);
+  win_nt_fs.free_ustr(&nt_name);
+  return st >= 0;
 }
 #endif
 
@@ -118,7 +376,12 @@ static char *__VFsFileNameAbs(char *name) {
 
 static int __FExists(const char *path) {
 #ifdef _WIN64
-  return PathFileExistsA(path);
+  if (!path)
+    return 0;
+  AIWN_FILE_BASIC_INFORMATION info;
+  if (win_nt_fs_init())
+    return win_nt_query_basic(path, &info);
+  return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
 #elif AIWN_USE_IO_URING
   AiwnIoInfo info;
   return path && !AiwnIoStat(AT_FDCWD, path, &info);
@@ -129,7 +392,14 @@ static int __FExists(const char *path) {
 
 static int __FIsDir(char *path) {
 #ifdef _WIN64
-  return PathIsDirectoryA(path);
+  if (!path)
+    return 0;
+  AIWN_FILE_BASIC_INFORMATION info;
+  if (win_nt_fs_init())
+    return win_nt_query_basic(path, &info) &&
+           (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  DWORD attr = GetFileAttributesA(path);
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
 #elif AIWN_USE_IO_URING
   AiwnIoInfo info;
   return path && !AiwnIoStat(AT_FDCWD, path, &info) && S_ISDIR(info.mode);
@@ -141,8 +411,111 @@ static int __FIsDir(char *path) {
 #endif
 }
 
+#ifdef _WIN64
+/* Single-handle read preferring direct ntdll NtOpenFile + NtQueryInformationFile
+ * + NtReadFile (skipping Win32 CreateFileA/ByHandle wrappers), with Win32
+ * fallback if ntdll syscalls cannot be resolved. */
+static char *win_read_file_raw(const char *fn, int64_t *sz, int null_on_fail) {
+  if (sz)
+    *sz = 0;
+  if (!fn)
+    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  if (win_nt_fs_init()) {
+    AIWN_UNICODE_STRING nt_name;
+    AIWN_OBJECT_ATTRIBUTES oa;
+    if (!win_nt_init_oa(fn, &nt_name, &oa))
+      return null_on_fail ? NULL : A_CALLOC(8, 0);
+    AIWN_IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    HANDLE fh = NULL;
+    LONG st = win_nt_fs.open_file(
+        &fh, FILE_READ_DATA | SYNCHRONIZE, &oa, &iosb, AIWN_FILE_SHARE_ALL,
+        AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE |
+            AIWN_FILE_SEQUENTIAL_ONLY);
+    win_nt_fs.free_ustr(&nt_name);
+    if (st < 0 || !fh)
+      return null_on_fail ? NULL : A_CALLOC(8, 0);
+    AIWN_FILE_STANDARD_INFORMATION std_info;
+    memset(&std_info, 0, sizeof(std_info));
+    st = win_nt_fs.query_info(fh, &iosb, &std_info, sizeof(std_info),
+                              AIWN_FILE_STANDARD_INFO_CLASS);
+    if (st < 0 || std_info.Directory || std_info.EndOfFile.QuadPart < 0 ||
+        (uint64_t)std_info.EndOfFile.QuadPart > (1ULL << 32)) {
+      win_nt_fs.close_handle(fh);
+      return null_on_fail ? NULL : A_CALLOC(8, 0);
+    }
+    int64_t total = (int64_t)std_info.EndOfFile.QuadPart;
+    char *ret = A_MALLOC(total + 1, NULL);
+    if (!ret) {
+      win_nt_fs.close_handle(fh);
+      return null_on_fail ? NULL : A_CALLOC(8, 0);
+    }
+    int64_t got = 0;
+    while (got < total) {
+      int64_t rem = total - got;
+      ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
+      iosb.Status = 0;
+      iosb.Information = 0;
+      st = win_nt_fs.read_file(fh, NULL, NULL, NULL, &iosb, ret + got, chunk,
+                               NULL, NULL);
+      if (st == AIWN_STATUS_PENDING) {
+        WaitForSingleObject(fh, INFINITE);
+        st = iosb.Status;
+      }
+      if (st == AIWN_STATUS_END_OF_FILE || st < 0 || iosb.Information == 0)
+        break;
+      got += (int64_t)iosb.Information;
+    }
+    win_nt_fs.close_handle(fh);
+    ret[got] = 0;
+    if (sz)
+      *sz = got;
+    return ret;
+  }
+  HANDLE fh = CreateFileA(
+      fn, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+      NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
+      NULL);
+  if (fh == INVALID_HANDLE_VALUE)
+    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  BY_HANDLE_FILE_INFORMATION bhfi;
+  if (!GetFileInformationByHandle(fh, &bhfi) ||
+      (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    CloseHandle(fh);
+    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  }
+  uint64_t fsz = ((uint64_t)bhfi.nFileSizeHigh << 32) | bhfi.nFileSizeLow;
+  if (fsz > (1ULL << 32)) {
+    CloseHandle(fh);
+    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  }
+  int64_t total = (int64_t)fsz;
+  char *ret = A_MALLOC(total + 1, NULL);
+  if (!ret) {
+    CloseHandle(fh);
+    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  }
+  int64_t got = 0;
+  while (got < total) {
+    int64_t rem = total - got;
+    DWORD chunk = rem > 0x40000000LL ? 0x40000000U : (DWORD)rem;
+    DWORD nread = 0;
+    if (!ReadFile(fh, ret + got, chunk, &nread, NULL) || nread == 0)
+      break;
+    got += (int64_t)nread;
+  }
+  CloseHandle(fh);
+  ret[got] = 0;
+  if (sz)
+    *sz = got;
+  return ret;
+}
+#endif
+
 char *FileRead(char *fn, int64_t *sz) {
-#if AIWN_USE_IO_URING
+#ifdef _WIN64
+  return win_read_file_raw(fn, sz, 0);
+#elif AIWN_USE_IO_URING
   return AiwnIoReadFile(fn, sz, false, 0);
 #else
   int fd = open(fn, O_BINARY | O_RDONLY);
@@ -288,6 +661,20 @@ int64_t VFsUnixTime(char *name) {
   int64_t mtime = fn && !AiwnIoStat(AT_FDCWD, fn, &info) ? info.mtime : 0;
   free(fn);
   return mtime;
+#elif defined(_WIN64)
+  AIWN_FILE_NETWORK_OPEN_INFORMATION info;
+  if (fn && win_nt_fs_init() && win_nt_query_full(fn, &info)) {
+    free(fn);
+    uint64_t t = (uint64_t)info.LastWriteTime.QuadPart;
+    return t >= AIWN_NT_EPOCH_DIFF_100NS
+               ? (int64_t)((t - AIWN_NT_EPOCH_DIFF_100NS) / 10000000ULL)
+               : 0;
+  }
+  struct stat s;
+  if (!fn || stat(fn, &s))
+    s.st_mtime = 0;
+  free(fn);
+  return s.st_mtime;
 #else
   struct stat s;
   if (!fn || stat(fn, &s))
@@ -299,42 +686,94 @@ int64_t VFsUnixTime(char *name) {
 
 #ifdef _WIN64
 
+/* Batch-enumerate directory entries via NtQueryDirectoryFile using a single
+ * 64 KiB buffer per scan instead of per-entry Win32 FindNextFileA round-trips. */
+static int64_t win_nt_count_dir_entries(const char *fn) {
+  HANDLE dh = NULL;
+  if (!win_nt_open_dir(fn, &dh))
+    return -1;
+  enum { NT_DIR_BUF_SZ = 65536 };
+  char *buf = (char *)malloc(NT_DIR_BUF_SZ);
+  if (!buf) {
+    win_nt_fs.close_handle(dh);
+    return -1;
+  }
+  int64_t count = 0;
+  BOOLEAN first = TRUE;
+  for (;;) {
+    AIWN_IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    LONG st = win_nt_fs.query_dir(dh, NULL, NULL, NULL, &iosb, buf,
+                                  NT_DIR_BUF_SZ, AIWN_FILE_DIRECTORY_INFO_CLASS,
+                                  FALSE, NULL, first);
+    first = FALSE;
+    if (st == AIWN_STATUS_PENDING) {
+      WaitForSingleObject(dh, INFINITE);
+      st = iosb.Status;
+    }
+    if (st == AIWN_STATUS_NO_MORE_FILES || st < 0 || iosb.Information == 0)
+      break;
+    size_t off = 0;
+    for (;;) {
+      const AIWN_FILE_DIRECTORY_INFORMATION *e =
+          (const AIWN_FILE_DIRECTORY_INFORMATION *)(buf + off);
+      count++;
+      if (!e->NextEntryOffset)
+        break;
+      off += e->NextEntryOffset;
+    }
+  }
+  free(buf);
+  win_nt_fs.close_handle(dh);
+  return count;
+}
+
 int64_t VFsFSize(char *name) {
   char *fn = __VFsFileNameAbs(name), *delim;
   int64_t s64;
-  DWORD h32;
   if (!fn)
     return 0;
-  if (!__FExists(fn)) {
+  AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
+  if (win_nt_fs_init()) {
+    if (!win_nt_query_full(fn, &nfo)) {
+      free(fn);
+      return 0;
+    }
+    if (nfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+      s64 = win_nt_count_dir_entries(fn);
+      free(fn);
+      return s64 < 0 ? 0 : s64;
+    }
+    free(fn);
+    return (int64_t)nfo.EndOfFile.QuadPart;
+  }
+  WIN32_FILE_ATTRIBUTE_DATA fad;
+  if (!GetFileAttributesExA(fn, GetFileExInfoStandard, &fad)) {
     free(fn);
     return 0;
   }
-  if (__FIsDir(fn)) {
+  if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
     WIN32_FIND_DATAA data;
     HANDLE dh;
     char buffer[strlen(fn) + 4];
     strcpy(buffer, fn);
     strcat(buffer, "/*");
     MakePathSane(buffer);
-    while (delim = strchr(buffer, '/'))
+    while ((delim = strchr(buffer, '/')) != NULL)
       *delim = '\\';
     s64 = 0;
     dh = FindFirstFileA(buffer, &data);
-    do
-      s64++;
-    while (FindNextFileA(dh, &data));
-    free(fn);
-    // https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-findfirstfilea
-    if (dh != INVALID_HANDLE_VALUE)
+    if (dh != INVALID_HANDLE_VALUE) {
+      do
+        s64++;
+      while (FindNextFileA(dh, &data));
       FindClose(dh);
+    }
+    free(fn);
     return s64;
   }
-  HANDLE fh = CreateFileA(fn, GENERIC_READ, 0, NULL, OPEN_EXISTING,
-                          FILE_FLAG_BACKUP_SEMANTICS, NULL);
-  s64 = GetFileSize(fh, &h32);
-  s64 |= (int64_t)h32 << 32;
   free(fn);
-  CloseHandle(fh);
+  s64 = ((int64_t)fad.nFileSizeHigh << 32) | (int64_t)fad.nFileSizeLow;
   return s64;
 }
 
@@ -342,11 +781,75 @@ char **VFsDir(void) {
   char *fn = __VFsFileNameAbs(""), **ret = NULL, *delim;
   if (!fn)
     return A_CALLOC(8, NULL); // Just an empty array
+  int64_t cap = 16, s64 = 0;
+  if (win_nt_fs_init()) {
+    HANDLE dh = NULL;
+    if (!win_nt_open_dir(fn, &dh)) {
+      free(fn);
+      return A_CALLOC(8, NULL);
+    }
+    enum { NT_DIR_BUF_SZ = 65536 };
+    char *buf = (char *)malloc(NT_DIR_BUF_SZ);
+    if (!buf) {
+      win_nt_fs.close_handle(dh);
+      free(fn);
+      return A_CALLOC(8, NULL);
+    }
+    ret = A_CALLOC((cap + 2) * sizeof(char *), NULL);
+    BOOLEAN first = TRUE;
+    for (;;) {
+      AIWN_IO_STATUS_BLOCK iosb;
+      memset(&iosb, 0, sizeof(iosb));
+      LONG st = win_nt_fs.query_dir(
+          dh, NULL, NULL, NULL, &iosb, buf, NT_DIR_BUF_SZ,
+          AIWN_FILE_DIRECTORY_INFO_CLASS, FALSE, NULL, first);
+      first = FALSE;
+      if (st == AIWN_STATUS_PENDING) {
+        WaitForSingleObject(dh, INFINITE);
+        st = iosb.Status;
+      }
+      if (st == AIWN_STATUS_NO_MORE_FILES || st < 0 || iosb.Information == 0)
+        break;
+      size_t off = 0;
+      for (;;) {
+        const AIWN_FILE_DIRECTORY_INFORMATION *e =
+            (const AIWN_FILE_DIRECTORY_INFORMATION *)(buf + off);
+        int wchars = (int)(e->FileNameLength / sizeof(WCHAR));
+        /* CDIR_FILENAME_LEN is 38 (max 37 UTF-8 bytes + NUL). */
+        if (wchars > 0 && wchars <= 37) {
+          char name8[160];
+          int u8len = WideCharToMultiByte(CP_UTF8, 0, e->FileName, wchars,
+                                          name8, (int)(sizeof(name8) - 1), NULL,
+                                          NULL);
+          if (u8len > 0 && u8len <= 37) {
+            name8[u8len] = '\0';
+            if (s64 >= cap) {
+              int64_t ncap = cap * 2;
+              char **nret = A_CALLOC((ncap + 2) * sizeof(char *), NULL);
+              memcpy(nret, ret, (size_t)s64 * sizeof(char *));
+              A_FREE(ret);
+              ret = nret;
+              cap = ncap;
+            }
+            ret[s64++] = A_STRDUP(name8, NULL);
+          }
+        }
+        if (!e->NextEntryOffset)
+          break;
+        off += e->NextEntryOffset;
+      }
+    }
+    free(buf);
+    win_nt_fs.close_handle(dh);
+    ret[s64++] = A_STRDUP(".", NULL);
+    ret[s64] = NULL;
+    free(fn);
+    return ret;
+  }
   if (!__FExists(fn) || !__FIsDir(fn)) {
     free(fn);
     return A_CALLOC(8, NULL); // Just an empty array
   }
-  int64_t cap = 16, s64 = 0;
   ret = A_CALLOC((cap + 2) * sizeof(char *), NULL);
   WIN32_FIND_DATAA data;
   HANDLE dh;
@@ -354,7 +857,7 @@ char **VFsDir(void) {
   strcpy(buffer, fn);
   strcat(buffer, "/*");
   MakePathSane(buffer);
-  while (delim = strchr(buffer, '/'))
+  while ((delim = strchr(buffer, '/')) != NULL)
     *delim = '\\';
   dh = FindFirstFileA(buffer, &data);
   if (dh != INVALID_HANDLE_VALUE) {
@@ -592,6 +1095,57 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
     return VFsOpenFailed();
   ssize_t written = AiwnIoTransfer(fd, data, (size_t)len, true, AIWN_IO_FILE_CLOSE);
   return written == len && written > 0;
+#elif defined(_WIN64)
+  if (!name || len < 0 || (len && !data)) {
+    free(name);
+    return 0;
+  }
+  if (win_nt_fs_init()) {
+    AIWN_UNICODE_STRING nt_name;
+    AIWN_OBJECT_ATTRIBUTES oa;
+    if (!win_nt_init_oa(name, &nt_name, &oa)) {
+      free(name);
+      return VFsOpenFailed();
+    }
+    AIWN_IO_STATUS_BLOCK iosb;
+    memset(&iosb, 0, sizeof(iosb));
+    HANDLE fh = NULL;
+    LONG st = win_nt_fs.create_file(
+        &fh, FILE_WRITE_DATA | SYNCHRONIZE, &oa, &iosb, NULL,
+        FILE_ATTRIBUTE_NORMAL, AIWN_FILE_SHARE_ALL, AIWN_FILE_OPEN_IF,
+        AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE, NULL,
+        0);
+    win_nt_fs.free_ustr(&nt_name);
+    free(name);
+    if (st < 0 || !fh)
+      return VFsOpenFailed();
+    int64_t written = 0;
+    while (written < len) {
+      int64_t rem = len - written;
+      ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
+      iosb.Status = 0;
+      iosb.Information = 0;
+      st = win_nt_fs.write_file(fh, NULL, NULL, NULL, &iosb, data + written,
+                                chunk, NULL, NULL);
+      if (st == AIWN_STATUS_PENDING) {
+        WaitForSingleObject(fh, INFINITE);
+        st = iosb.Status;
+      }
+      if (st < 0 || iosb.Information == 0)
+        break;
+      written += (int64_t)iosb.Information;
+    }
+    win_nt_fs.close_handle(fh);
+    return written > 0;
+  }
+  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
+  free(name);
+  if (-1 != fd) {
+    res = write(fd, data, len);
+    close(fd);
+  } else
+    return VFsOpenFailed();
+  return !!res;
 #else
   int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
   free(name);
@@ -631,6 +1185,16 @@ int64_t VFsFileReadSized(char *name, int64_t *len, int64_t hint) {
 int64_t VFsFileRead(char *name, int64_t *len) {
 #if AIWN_USE_IO_URING
   return VFsFileReadSized(name, len, 0);
+#elif defined(_WIN64)
+  if (!name) {
+    if (len)
+      *len = 0;
+    return 0;
+  }
+  name = __VFsFileNameAbs(name);
+  int64_t res = (int64_t)(uintptr_t)win_read_file_raw(name, len, 1);
+  free(name);
+  return res;
 #else
   if (!name) {
     if (len)
@@ -781,17 +1345,32 @@ static int __FIsNewer(char const *fn, char const *fn2) {
           r2 = mktime(localtime(&s2.st_ctime));
   return r > r2;
 #else
-  uint64_t s64, s64_2;
+  AIWN_FILE_NETWORK_OPEN_INFORMATION info1, info2;
+  if (win_nt_fs_init()) {
+    uint64_t s64 = win_nt_query_full(fn, &info1)
+                       ? (uint64_t)info1.LastWriteTime.QuadPart
+                       : 0;
+    uint64_t s64_2 = win_nt_query_full(fn2, &info2)
+                         ? (uint64_t)info2.LastWriteTime.QuadPart
+                         : 0;
+    return s64 > s64_2;
+  }
+  uint64_t s64 = 0, s64_2 = 0;
   FILETIME t;
   HANDLE fh = CreateFileA(fn, GENERIC_READ, FILE_SHARE_READ, NULL,
                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL),
          fh2 = CreateFileA(fn2, GENERIC_READ, FILE_SHARE_READ, NULL,
                            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
-  GetFileTime(fh, NULL, NULL, &t);
-  s64 = (uint64_t)t.dwLowDateTime | ((uint64_t)t.dwHighDateTime << 32);
-  GetFileTime(fh2, NULL, NULL, &t);
-  s64_2 = (uint64_t)t.dwLowDateTime | ((uint64_t)t.dwHighDateTime << 32);
-  CloseHandle(fh), CloseHandle(fh2);
+  if (fh != INVALID_HANDLE_VALUE) {
+    if (GetFileTime(fh, NULL, NULL, &t))
+      s64 = (uint64_t)t.dwLowDateTime | ((uint64_t)t.dwHighDateTime << 32);
+    CloseHandle(fh);
+  }
+  if (fh2 != INVALID_HANDLE_VALUE) {
+    if (GetFileTime(fh2, NULL, NULL, &t))
+      s64_2 = (uint64_t)t.dwLowDateTime | ((uint64_t)t.dwHighDateTime << 32);
+    CloseHandle(fh2);
+  }
   return s64 > s64_2;
 #endif
 }
@@ -832,7 +1411,7 @@ int CreateTemplateBootDrv(char *to, const char *template) {
   if (__FExists(to)) {
     int64_t _try;
     for (_try = 0; _try != 0x10000; _try++) {
-      sprintf(buffer, "%s_BAKCUP.%ld", to, _try);
+      sprintf(buffer, "%s_BAKCUP.%lld", to, (long long)_try);
       if (!__FExists(buffer)) {
         DUMB_MESSAGE(
             "Newer Template drive found,backing up old drive to \"%s\".\n",

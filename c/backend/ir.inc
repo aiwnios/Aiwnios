@@ -567,7 +567,12 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
           : NULL;
 
   const char *name = (cname && *cname) ? cname : NULL;
-  int resolved_mem = is_cimport && cl_is_mem_name(name);
+  /* Enable small-memory lowering for AOT reloc calls (e.g. HCRT2.BIN) too so
+   * fixed-size <=128B MemCpy/MemSet/MemCmp lower to inline ops / WASM
+   * memory.copy / memory.fill instead of FFI trampolines. */
+  int is_aot_reloc = is_aot && fnode &&
+                     (fnode->op == IC_RELOC || fnode->op == IC_SHORT_ADDR);
+  int resolved_mem = (is_cimport || is_aot_reloc) && cl_is_mem_name(name);
   if (!resolved_mem && !is_cimport && !is_aot && fnode && fnode->op == IC_I64 &&
       nargs >= 3) {
     const char *mn = CL_MemBuiltinName((uint64_t)fnode->integer);

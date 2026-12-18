@@ -1994,6 +1994,65 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
       }
 
+      if (!handled && nargs == 3 && cname && !strcmp(cname, "MemSetU32") &&
+          (is_cimport || (al->is_aot && (fnode->op == IC_RELOC ||
+                                        fnode->op == IC_SHORT_ADDR)))) {
+        /* Inline small constant-count MemSetU32 calls (<=32 dwords) into
+         * AIR_MEMSET_SMALL / paired U64/U32 stores to bypass FFI trampolines. */
+        uint32_t c_orig = orig_arr[2], v_orig = orig_arr[1];
+        const CLFlatNode *cn =
+            (c_orig != CL_NODE_NONE && c_orig < (uint32_t)n) ? FLAT_AT(c_orig)
+                                                             : NULL;
+        if (cn && cn->op == IC_I64 && cn->integer >= 0 && cn->integer <= 32) {
+          int64_t cnt = cn->integer;
+          const CLFlatNode *vn =
+              (v_orig != CL_NODE_NONE && v_orig < (uint32_t)n) ? FLAT_AT(v_orig)
+                                                               : NULL;
+          int has_cv = vn && (vn->op == IC_I64 || vn->op == IC_CHR);
+          uint32_t v32 = has_cv ? (uint32_t)vn->integer : 0;
+          uint8_t b0 = (uint8_t)(v32 & 0xffu);
+          if (cnt == 0) {
+            ret = ba[0];
+            handled = 1;
+          } else if (has_cv && v32 == (uint32_t)b0 * 0x01010101U) {
+            air_emit(al, AIR_MEMSET_SMALL, AIR_I64, ba[0], 0, 0, (int)b0,
+                     (uint64_t)cnt * 4u);
+            ret = ba[0];
+            handled = 1;
+          } else if (has_cv && cnt <= 8) {
+            uint64_t v64 = ((uint64_t)v32 << 32) | (uint64_t)v32;
+            unsigned v64v = air_imm(al, v64, AIR_I64);
+            int64_t pairs = cnt >> 1;
+            for (int64_t k = 0; k < pairs; k++) {
+              unsigned ptr = k ? air_emit(al, AIR_ADD, AIR_I64, ba[0],
+                                          air_imm(al, (uint64_t)(k * 8), AIR_I64),
+                                          0, 0, 0)
+                               : ba[0];
+              air_store_mem(al, ptr, RT_U64i, v64v, 0);
+            }
+            if (cnt & 1) {
+              unsigned ptr = pairs ? air_emit(al, AIR_ADD, AIR_I64, ba[0],
+                                              air_imm(al, (uint64_t)(pairs * 8), AIR_I64),
+                                              0, 0, 0)
+                                   : ba[0];
+              air_store_mem(al, ptr, RT_U32i, air_imm(al, v32, AIR_I64), 0);
+            }
+            ret = ba[0];
+            handled = 1;
+          } else if (cnt <= 4) {
+            for (int64_t k = 0; k < cnt; k++) {
+              unsigned ptr = k ? air_emit(al, AIR_ADD, AIR_I64, ba[0],
+                                          air_imm(al, (uint64_t)(k * 4), AIR_I64),
+                                          0, 0, 0)
+                               : ba[0];
+              air_store_mem(al, ptr, RT_U32i, ba[1], 0);
+            }
+            ret = ba[0];
+            handled = 1;
+          }
+        }
+      }
+
       if (!handled && is_builtin &&
           (bi.kind == CL_BI_MEMCPY || bi.kind == CL_BI_MEMSET || bi.kind == CL_BI_MEMCMP)) {
         int cmp = bi.kind == CL_BI_MEMCMP;
@@ -2013,11 +2072,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             ret = ba[0];
           }
           handled = 1;
-        } else {
-          if (al_wasm_mode(al) && al->is_aot) {
-            free(pv); free(ba); al->err="requires a dynamic AOT memory helper";
-            goto fail_stack;
-          }
+        } else if (!al->is_aot && !al_wasm_mode(al)) {
+          /* AOT and WASM calls with dynamic/large sizes fall through with
+           * handled=0 so they emit a normal symbol/FFI call rather than baking
+           * a bootstrap C pointer immediate or aborting compilation. */
           void *libf = isset ? (void *)&memset : cmp ? (void *)&memcmp : (void *)&memmove;
 #if AIWN_BLOCK_E2K
           const char *helper = isset ? "__air_e2k_memset"

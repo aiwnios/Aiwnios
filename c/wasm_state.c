@@ -8,6 +8,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __EMSCRIPTEN__
+#  include <stdatomic.h>
+extern _Atomic int64_t aiwn_wasm_clock_us;
+#endif
 
 extern void *CL_SymValByName(const char *name);
 extern int64_t FFI_CALL_TOS_0(void *fptr);
@@ -688,11 +692,13 @@ static int aiwn_cimport_get(int64_t key, int32_t *arity, int32_t *naked,
 }
 
 /* Fast direct-indexed dispatch table for host C imports (Emscripten function
- * table indices are small, < 4096).  Packed byte:
- *   bit 0: found
- *   bit 1: ret_void (for STK_* wrappers)
- *   bits 2..4: naked signature tag (0=STK, 1=f64(f64), 2=f64(f64,f64),
- *              3=i64(void), 4=i64(void*), 5=i64(void*,i64,i64*), 7=JS fallback) */
+ * table indices are small, < 4096).  Packed uint16_t:
+ *   bit 0:      found
+ *   bit 1:      ret_void (for STK_* wrappers)
+ *   bits 2..4:  naked signature tag (0=STK, 1=f64(f64), 2=f64(f64,f64),
+ *               3=i64(void), 4=i64(void*), 5=i64(void*,i64,i64*), 7=JS fallback)
+ *   bits 5..9:  fast_op (inline hot STK_* dispatch bypassing stk[16] + call_indirect)
+ *   bits 10..14: clamped_arity (0..16, only populate needed stk[] slots) */
 enum {
   AIWN_NAKED_STK = 0,
   AIWN_NAKED_F64_1 = 1,
@@ -702,8 +708,70 @@ enum {
   AIWN_NAKED_I64_3 = 5,
   AIWN_NAKED_JS = 7
 };
+enum {
+  AIWN_FAST_NONE = 0,
+  AIWN_FAST_FS,
+  AIWN_FAST_GS,
+  AIWN_FAST_SET_FS,
+  AIWN_FAST_PAUSE,
+  AIWN_FAST_MP_AWAKE,
+  AIWN_FAST_GET_TICKS,
+  AIWN_FAST_GET_TICKS_HP,
+  AIWN_FAST_MALLOC,
+  AIWN_FAST_CALLOC,
+  AIWN_FAST_FREE,
+  AIWN_FAST_MSIZE,
+  AIWN_FAST_STRNEW,
+  AIWN_FAST_MEMCPY,
+  AIWN_FAST_MEMSET,
+  AIWN_FAST_MEMSET_U32,
+  AIWN_FAST_STRLEN,
+  AIWN_FAST_STRCMP
+};
 #define AIWN_CIMPORT_FAST_CAP 4096
-static uint8_t aiwn_cimport_fast[AIWN_CIMPORT_FAST_CAP];
+static uint16_t aiwn_cimport_fast[AIWN_CIMPORT_FAST_CAP];
+
+static uint8_t aiwn_classify_stk_op(const char *name) {
+  if (!name)
+    return AIWN_FAST_NONE;
+  if (!strcmp(name, "Fs"))
+    return AIWN_FAST_FS;
+  if (!strcmp(name, "Gs"))
+    return AIWN_FAST_GS;
+  if (!strcmp(name, "SetFs"))
+    return AIWN_FAST_SET_FS;
+  if (!strcmp(name, "AiwnWasmPause"))
+    return AIWN_FAST_PAUSE;
+#ifdef __EMSCRIPTEN__
+  if (!strcmp(name, "MPAwake"))
+    return AIWN_FAST_MP_AWAKE;
+  if (!strcmp(name, "__GetTicks"))
+    return AIWN_FAST_GET_TICKS;
+  if (!strcmp(name, "__GetTicksHP"))
+    return AIWN_FAST_GET_TICKS_HP;
+  if (!strcmp(name, "__MAlloc"))
+    return AIWN_FAST_MALLOC;
+  if (!strcmp(name, "__CAlloc"))
+    return AIWN_FAST_CALLOC;
+  if (!strcmp(name, "Free"))
+    return AIWN_FAST_FREE;
+  if (!strcmp(name, "MSize"))
+    return AIWN_FAST_MSIZE;
+  if (!strcmp(name, "__StrNew"))
+    return AIWN_FAST_STRNEW;
+  if (!strcmp(name, "MemCpy"))
+    return AIWN_FAST_MEMCPY;
+  if (!strcmp(name, "MemSet"))
+    return AIWN_FAST_MEMSET;
+  if (!strcmp(name, "MemSetU32"))
+    return AIWN_FAST_MEMSET_U32;
+  if (!strcmp(name, "StrLen"))
+    return AIWN_FAST_STRLEN;
+  if (!strcmp(name, "StrCmp"))
+    return AIWN_FAST_STRCMP;
+#endif
+  return AIWN_FAST_NONE;
+}
 
 static uint8_t aiwn_classify_naked(const char *name) {
   if (!name)
@@ -732,8 +800,11 @@ void AiwnWasmRegisterCImport(void *fun_ptr, const char *name, int64_t arity,
                      (int32_t)ret_void);
     if (idx < AIWN_CIMPORT_FAST_CAP) {
       uint8_t nsig = naked ? aiwn_classify_naked(name) : AIWN_NAKED_STK;
+      uint8_t fop = (!naked) ? aiwn_classify_stk_op(name) : AIWN_FAST_NONE;
+      uint16_t carity = (arity >= 0 && arity <= 16) ? (uint16_t)arity : 16u;
       aiwn_cimport_fast[idx] =
-          (uint8_t)(1u | (ret_void ? 2u : 0u) | ((nsig & 7u) << 2));
+          (uint16_t)(1u | (ret_void ? 2u : 0u) | ((uint16_t)(nsig & 7u) << 2) |
+                     ((uint16_t)(fop & 31u) << 5) | ((carity & 31u) << 10));
     }
   }
   AiwnWasmRegisterCImportJs(fun_ptr, name, arity, naked);
@@ -775,12 +846,93 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
   }
   /* Fast path 2: direct-indexed table lookup for registered C imports. */
   if (ucallee < AIWN_CIMPORT_FAST_CAP) {
-    uint8_t tag = aiwn_cimport_fast[ucallee];
+    uint16_t tag = aiwn_cimport_fast[ucallee];
     if (tag & 1u) {
-      uint8_t nsig = (tag >> 2) & 7u;
+      uint8_t nsig = (uint8_t)((tag >> 2) & 7u);
       if (nsig == AIWN_NAKED_STK) {
-        int64_t stk[16] = {a0, a1, a2, a3, a4, a5, a6, a7,
-                           a8, a9, a10, a11, a12, a13, a14, a15};
+        uint8_t fop = (uint8_t)((tag >> 5) & 31u);
+        switch (fop) {
+        case AIWN_FAST_FS:
+          return (int64_t)(uintptr_t)GetHolyFs();
+        case AIWN_FAST_GS:
+          return (int64_t)(uintptr_t)GetHolyGs();
+        case AIWN_FAST_SET_FS:
+          SetHolyFs((void *)(uintptr_t)a0);
+          return 0;
+        case AIWN_FAST_PAUSE:
+          AiwnWasmPause();
+          return 0;
+#ifdef __EMSCRIPTEN__
+        case AIWN_FAST_MP_AWAKE:
+          MPAwake(a0);
+          return 0;
+        case AIWN_FAST_GET_TICKS:
+          return atomic_load_explicit(&aiwn_wasm_clock_us,
+                                      memory_order_relaxed) /
+                 1000;
+        case AIWN_FAST_GET_TICKS_HP:
+          return atomic_load_explicit(&aiwn_wasm_clock_us,
+                                      memory_order_relaxed);
+        case AIWN_FAST_MALLOC:
+          return (int64_t)(uintptr_t)__AIWNIOS_MAlloc(a0,
+                                                      (void *)(uintptr_t)a1);
+        case AIWN_FAST_CALLOC:
+          return (int64_t)(uintptr_t)__AIWNIOS_CAlloc(a0,
+                                                      (void *)(uintptr_t)a1);
+        case AIWN_FAST_FREE:
+          __AIWNIOS_Free((void *)(uintptr_t)a0);
+          return 0;
+        case AIWN_FAST_MSIZE:
+          return MSize((void *)(uintptr_t)a0);
+        case AIWN_FAST_STRNEW:
+          return (int64_t)(uintptr_t)__AIWNIOS_StrDup(
+              (char *)(uintptr_t)a0, (void *)(uintptr_t)a1);
+        case AIWN_FAST_MEMCPY:
+          return (int64_t)(uintptr_t)memmove((void *)(uintptr_t)a0,
+                                             (const void *)(uintptr_t)a1,
+                                             (size_t)a2);
+        case AIWN_FAST_MEMSET:
+          return (int64_t)(uintptr_t)memset((void *)(uintptr_t)a0, (int)a1,
+                                            (size_t)a2);
+        case AIWN_FAST_MEMSET_U32: {
+          int32_t *dst = (int32_t *)(uintptr_t)a0;
+          int32_t val = (int32_t)a1;
+          for (int64_t i = 0; i < a2; i++)
+            dst[i] = val;
+          return a0;
+        }
+        case AIWN_FAST_STRLEN:
+          return (int64_t)strlen((const char *)(uintptr_t)a0);
+        case AIWN_FAST_STRCMP:
+          return (int64_t)strcmp((const char *)(uintptr_t)a0,
+                                 (const char *)(uintptr_t)a1);
+#endif
+        default:
+          break;
+        }
+        /* Only materialize the declared arity slots onto the shadow stack
+         * (e.g. 4 words for UpdateScreen instead of all 16 words). */
+        int64_t stk[16];
+        uint8_t n = (uint8_t)((tag >> 10) & 31u);
+        switch (n) {
+        case 16: stk[15] = a15; /* fall through */
+        case 15: stk[14] = a14; /* fall through */
+        case 14: stk[13] = a13; /* fall through */
+        case 13: stk[12] = a12; /* fall through */
+        case 12: stk[11] = a11; /* fall through */
+        case 11: stk[10] = a10; /* fall through */
+        case 10: stk[9] = a9;   /* fall through */
+        case 9: stk[8] = a8;    /* fall through */
+        case 8: stk[7] = a7;    /* fall through */
+        case 7: stk[6] = a6;    /* fall through */
+        case 6: stk[5] = a5;    /* fall through */
+        case 5: stk[4] = a4;    /* fall through */
+        case 4: stk[3] = a3;    /* fall through */
+        case 3: stk[2] = a2;    /* fall through */
+        case 2: stk[1] = a1;    /* fall through */
+        case 1: stk[0] = a0;    /* fall through */
+        case 0: break;
+        }
         int64_t p = (int64_t)(uintptr_t)stk;
         if (tag & 2u) {
           ((void (*)(int64_t))(uintptr_t)ucallee)(p);
