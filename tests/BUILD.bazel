@@ -194,6 +194,21 @@ sh_test(
     timeout = "short",
 )
 
+sh_test(
+    name = "native_vfs_model_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "vfs_model",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_vfs_model.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_vfs_model.HC"],
+    timeout = "short",
+)
+
 _TINKWANIOS_CASES = {
     "bitfield": "compat/tinkwanios/Bitfield.HC",
     "bitfield_edges": "compat/BitfieldEdges.HC",

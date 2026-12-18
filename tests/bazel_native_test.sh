@@ -102,6 +102,13 @@ EOF
     printf '%s\n' "$out"
     grep -Eq '^QSORT_PASS([[:space:]]|$)' <<< "$out"
     ;;
+  vfs_model)
+    cp "$PWD/$EXTRA" "$STAGE/model.HC"
+    printf '#include "model.HC";\nExitAiwnios;\n' > "$STAGE/run_model.HC"
+    out=$("$BIN" -dc -t "$STAGE" run_model.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^VFS_MODEL_PASS traces=216 transitions=648 file_checks=1296[[:space:]]*$' <<< "$out"
+    ;;
   tinkwanios)
     exec bash tests/compat/run-tinkwanios.sh "$BIN" "$STAGE" "${EXTRA:?missing fixture}"
     ;;
