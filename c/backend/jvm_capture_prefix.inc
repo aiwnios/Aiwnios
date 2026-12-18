@@ -258,7 +258,16 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
           if (t->a < 2 || t->a >= i) return;
           if (t->op == AIR_NEG && t->type == AIR_I64) bits[i] = 0-bits[t->a];
           else if (t->op == AIR_BITCAST_F2I && t->type == AIR_I64) bits[i] = bits[t->a];
-          else {
+          else if ((t->op == AIR_ZEXT || t->op == AIR_SEXT) && t->type == AIR_I64 && !t->b) {
+            uint64_t x = bits[t->a];
+            if (t->aux == 1)
+              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint8_t)x : (uint64_t)(int64_t)(int8_t)x;
+            else if (t->aux == 2)
+              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint16_t)x : (uint64_t)(int64_t)(int16_t)x;
+            else if (t->aux == 4)
+              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint32_t)x : (uint64_t)(int64_t)(int32_t)x;
+            else return;
+          } else {
             if (t->b < 2 || t->b >= i || t->type != AIR_I64) return;
             if (t->op == AIR_ADD) bits[i] = bits[t->a]+bits[t->b];
             else if (t->op == AIR_OR) bits[i] = bits[t->a]|bits[t->b];
