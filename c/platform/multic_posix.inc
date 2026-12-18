@@ -145,6 +145,10 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     return;
   }
   snprintf(ptr->name, sizeof ptr->name, "Seth(Core%" PRIu64 ")", core);
+  /* Capture the initial process-wide CPU affinity mask on the spawning thread
+   * before any guest core calls aiwn_pin_thread_affinity() and narrows its
+   * thread mask (which child threads would otherwise inherit). */
+  (void)mp_cnt();
   AiwnMemEnableMultithreaded();
   CCPU *c = &cores[core];
   pthread_create(&c->pt, 0, threadrt, ptr);
@@ -164,11 +168,18 @@ static void InitGuestCpuCount(void) {
   }
 #    endif
 #    if defined(__linux__)
-  // Query this thread's allowed CPUs, not the machine's online count.
-  // SpawnCore's pthreads inherit this mask; core IDs in HolyC are logical.
+  // Snapshot both the count and exact allowed CPU IDs once at startup.
+  // Querying sched_getaffinity(0, ...) after Core 0 pins itself would return 1
+  // and cause worker threads spawned from Core 0 to inherit Core 0's 1-CPU mask.
   cpu_set_t mask;
   if (sched_getaffinity(0, sizeof mask, &mask) == 0) {
     count = CPU_COUNT(&mask);
+    for (int cpu = 0;
+         cpu < CPU_SETSIZE && startup_allowed_cpu_count < GUEST_CPU_LIMIT;
+         cpu++) {
+      if (CPU_ISSET(cpu, &mask))
+        startup_allowed_cpus[startup_allowed_cpu_count++] = cpu;
+    }
   } else if (errno == EINVAL) {
     // The kernel's mask can be larger than cpu_set_t, even with few CPUs set.
     for (int n = CPU_SETSIZE * 2; n > 0;) {
@@ -178,17 +189,59 @@ static void InitGuestCpuCount(void) {
       size_t size = CPU_ALLOC_SIZE(n);
       int rc = sched_getaffinity(0, size, large);
       int err = errno;
-      if (rc == 0)
+      if (rc == 0) {
         count = CPU_COUNT_S(size, large);
+        for (int cpu = 0;
+             cpu < n && startup_allowed_cpu_count < GUEST_CPU_LIMIT; cpu++) {
+          if (CPU_ISSET_S(cpu, size, large))
+            startup_allowed_cpus[startup_allowed_cpu_count++] = cpu;
+        }
+      }
       CPU_FREE(large);
       if (rc == 0 || err != EINVAL || n > INT_MAX / 2)
         break;
       n *= 2;
     }
   }
+#    elif defined(__FreeBSD__)
+  cpuset_t mask;
+  if (pthread_getaffinity_np(pthread_self(), sizeof mask, &mask) == 0) {
+    for (int cpu = 0; cpu < CPU_SETSIZE; cpu++) {
+      if (CPU_ISSET(cpu, &mask)) {
+        if (startup_allowed_cpu_count < GUEST_CPU_LIMIT)
+          startup_allowed_cpus[startup_allowed_cpu_count++] = cpu;
+        count++;
+      }
+    }
+  }
+#    elif defined(__NetBSD__) && !defined(__linux__)
+  long onln = sysconf(_SC_NPROCESSORS_ONLN);
+  cpuset_t *mask = cpuset_create();
+  if (mask) {
+    if (onln > 0 &&
+        pthread_getaffinity_np(pthread_self(), cpuset_size(mask), mask) == 0) {
+      size_t limit = cpuset_size(mask) * 8;
+      if ((size_t)onln < limit)
+        limit = (size_t)onln;
+      for (size_t cpu = 0; cpu < limit; cpu++) {
+        if (cpuset_isset((cpuid_t)cpu, mask) > 0) {
+          if (startup_allowed_cpu_count < GUEST_CPU_LIMIT)
+            startup_allowed_cpus[startup_allowed_cpu_count++] = (int)cpu;
+          count++;
+        }
+      }
+    }
+    cpuset_destroy(mask);
+  }
 #    endif
-  if (count <= 0)
+  if (count <= 0) {
     count = sysconf(_SC_NPROCESSORS_ONLN);
+    startup_allowed_cpu_count = 0;
+    for (int cpu = 0; cpu < count && startup_allowed_cpu_count < GUEST_CPU_LIMIT;
+         cpu++) {
+      startup_allowed_cpus[startup_allowed_cpu_count++] = cpu;
+    }
+  }
   guest_cpu_count = BoundGuestCpuCount(count);
 }
 

@@ -119,6 +119,7 @@ void AiwnE2kBoot(void (*boot)(int64_t *), int background) {
   // Snapshot before pinning core zero narrows the launcher's inherited set.
   static pthread_once_t numa_once = PTHREAD_ONCE_INIT;
   pthread_once(&numa_once, e2k_numa_prepare);
+  (void)mp_cnt();
 #endif
   e2k_launch((CorePair){.boot = boot, .num = 0}, background);
 }

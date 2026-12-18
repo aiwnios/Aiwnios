@@ -531,6 +531,22 @@ static void aiwn_raise_thread_priority(int urgent) {
 #    endif
 }
 
+/* Startup CPU topology snapshot, captured once before any guest thread pins
+ * itself.  Core 0's threadrt() calls aiwn_pin_thread_affinity(0) before
+ * Boot() reaches mp_cnt(), and worker pthreads spawned by Core 0 inherit
+ * Core 0's 1-CPU affinity mask.  Both mp_cnt() and aiwn_pin_thread_affinity()
+ * therefore read from this immutable startup snapshot rather than re-querying
+ * sched_getaffinity(0, ...) after pinning has narrowed the calling mask. */
+#  if AIWN_OS_WINDOWS
+static INIT_ONCE win_cpu_count_once = INIT_ONCE_STATIC_INIT;
+static int64_t win_guest_cpu_count = 1;
+static int win_allowed_cpus[GUEST_CPU_LIMIT];
+static int win_allowed_cpu_count = 0;
+#  elif !defined(__EMSCRIPTEN__) && !AIWN_OS_HAIKU
+static int startup_allowed_cpus[GUEST_CPU_LIMIT];
+static int startup_allowed_cpu_count = 0;
+#  endif
+
 /* Best-effort CPU affinity pinning for guest worker cores so each HolyC core
  * stays warm in its local L1/L2 cache instead of bouncing across sockets.
  * Disabled when AIWN_NO_AFFINITY is set to a non-zero value. */
@@ -540,7 +556,16 @@ static void aiwn_pin_thread_affinity(int core) {
   const char *no_aff = getenv("AIWN_NO_AFFINITY");
   if (no_aff && no_aff[0] != '\0' && no_aff[0] != '0')
     return;
+  /* Ensure the startup topology snapshot is populated before pinning.
+   * Because main() and SpawnCore() invoke mp_cnt() before launching Core 0,
+   * the snapshot already reflects the unpinned process-wide mask. */
+  int64_t guest_cpus = mp_cnt();
 #    if AIWN_OS_WINDOWS
+  if (win_allowed_cpu_count > 0) {
+    DWORD target = (DWORD)win_allowed_cpus[core % win_allowed_cpu_count];
+    SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);
+    return;
+  }
   DWORD total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
   if (total == 0)
     return;
@@ -563,59 +588,60 @@ static void aiwn_pin_thread_affinity(int core) {
     }
   }
 #    elif defined(__linux__) && !defined(__EMSCRIPTEN__)
-  cpu_set_t allowed;
   int target = -1;
-  if (sched_getaffinity(0, sizeof allowed, &allowed) == 0) {
-    int n_allowed = CPU_COUNT(&allowed);
-    if (n_allowed > 0) {
-      int nth = core % n_allowed;
-      for (int cpu = 0, seen = 0; cpu < CPU_SETSIZE; cpu++) {
-        if (CPU_ISSET(cpu, &allowed)) {
-          if (seen++ == nth) {
-            target = cpu;
-            break;
-          }
-        }
-      }
-    }
-  }
-  if (target < 0) {
-    long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
-    if (ncpus <= 0)
-      return;
-    target = core % (int)ncpus;
+  if (startup_allowed_cpu_count > 0) {
+    target = startup_allowed_cpus[core % startup_allowed_cpu_count];
+  } else if (guest_cpus > 0) {
+    target = core % (int)guest_cpus;
   }
   if (target >= 0 && target < CPU_SETSIZE) {
     cpu_set_t set;
     CPU_ZERO(&set);
     CPU_SET(target, &set);
     (void)pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+  } else if (target >= CPU_SETSIZE) {
+    cpu_set_t *set = CPU_ALLOC(target + 1);
+    if (set) {
+      size_t size = CPU_ALLOC_SIZE(target + 1);
+      CPU_ZERO_S(size, set);
+      CPU_SET_S(target, size, set);
+      (void)pthread_setaffinity_np(pthread_self(), size, set);
+      CPU_FREE(set);
+    }
   }
 #    elif defined(__FreeBSD__)
-  long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
-  if (ncpus <= 0)
-    return;
-  int target = core % (int)ncpus;
-  if (target < CPU_SETSIZE) {
+  int target = -1;
+  if (startup_allowed_cpu_count > 0) {
+    target = startup_allowed_cpus[core % startup_allowed_cpu_count];
+  } else if (guest_cpus > 0) {
+    target = core % (int)guest_cpus;
+  }
+  if (target >= 0 && target < CPU_SETSIZE) {
     cpuset_t set;
     CPU_ZERO(&set);
     CPU_SET(target, &set);
     (void)pthread_setaffinity_np(pthread_self(), sizeof set, &set);
   }
 #    elif defined(__NetBSD__) && !defined(__linux__)
-  long ncpus = sysconf(_SC_NPROCESSORS_ONLN);
-  if (ncpus <= 0)
-    return;
-  cpuset_t *set = cpuset_create();
-  if (set) {
-    cpuset_zero(set);
-    cpuset_set((cpuid_t)(core % (int)ncpus), set);
-    (void)pthread_setaffinity_np(pthread_self(), cpuset_size(set), set);
-    cpuset_destroy(set);
+  int target = -1;
+  if (startup_allowed_cpu_count > 0) {
+    target = startup_allowed_cpus[core % startup_allowed_cpu_count];
+  } else if (guest_cpus > 0) {
+    target = core % (int)guest_cpus;
+  }
+  if (target >= 0) {
+    cpuset_t *set = cpuset_create();
+    if (set) {
+      cpuset_zero(set);
+      cpuset_set((cpuid_t)target, set);
+      (void)pthread_setaffinity_np(pthread_self(), cpuset_size(set), set);
+      cpuset_destroy(set);
+    }
   }
 #    else
   /* macOS, OpenBSD, Haiku, and WebAssembly do not expose per-CPU pinning. */
   (void)core;
+  (void)guest_cpus;
 #    endif
 }
 

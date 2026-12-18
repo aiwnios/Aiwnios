@@ -174,6 +174,9 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     parent_table = Fs->hash_table;
   CorePair *ptr = calloc(1, sizeof *ptr);
   ptr->fp = fp, ptr->gs = gs, ptr->num = core, ptr->parent_table = parent_table;
+  /* Capture the initial process-wide CPU affinity mask before any guest core
+   * pins itself in threadrt(). */
+  (void)mp_cnt();
   AiwnMemEnableMultithreaded();
   cores[core].alt_stack = VirtualAlloc(
       0, 65536, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -281,16 +284,41 @@ void InteruptCore(int64_t core) {
   ResumeThread(cores[core].thread);
 }
 
-int64_t mp_cnt(void) {
-  static bool init;
-  static int64_t n;
-  if (!init) {
+static BOOL CALLBACK WinInitGuestCpuCount(PINIT_ONCE once, PVOID param,
+                                            PVOID *ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  /* Snapshot the initial process affinity mask once before any guest thread
+   * pins itself via SetThreadAffinityMask. */
+  int64_t count = 0;
+  DWORD total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+  DWORD_PTR proc_mask = 0, sys_mask = 0;
+  if (total <= 64 &&
+      GetProcessAffinityMask(GetCurrentProcess(), &proc_mask, &sys_mask) &&
+      proc_mask != 0) {
+    for (int cpu = 0; cpu < (int)(sizeof(DWORD_PTR) * 8); cpu++) {
+      if (proc_mask & (((DWORD_PTR)1) << cpu)) {
+        if (win_allowed_cpu_count < GUEST_CPU_LIMIT)
+          win_allowed_cpus[win_allowed_cpu_count++] = cpu;
+        count++;
+      }
+    }
+  }
+  if (count <= 0)
+    count = (int64_t)total;
+  if (count <= 0) {
     SYSTEM_INFO info;
     GetSystemInfo(&info);
-    n = BoundGuestCpuCount(info.dwNumberOfProcessors);
-    init = true;
+    count = (int64_t)info.dwNumberOfProcessors;
   }
-  return n;
+  win_guest_cpu_count = BoundGuestCpuCount(count);
+  return TRUE;
+}
+
+int64_t mp_cnt(void) {
+  InitOnceExecuteOnce(&win_cpu_count_once, WinInitGuestCpuCount, NULL, NULL);
+  return win_guest_cpu_count;
 }
 
 void MPAwake(int64_t c) {

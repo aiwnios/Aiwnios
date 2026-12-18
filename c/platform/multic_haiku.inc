@@ -175,6 +175,7 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   snprintf(ptr->name, sizeof ptr->name, "Seth(Core%" PRIu64 ")",
            (uint64_t)core);
   (void)HaikuEnsureCoreSem(core);
+  (void)mp_cnt();
   AiwnMemEnableMultithreaded();
   CCPU *c = &cores[core];
   pthread_create(&c->pt, NULL, HaikuCoreTrampoline, ptr);

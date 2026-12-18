@@ -2246,6 +2246,10 @@ int main(int argc, char **argv) {
 #  if AIWN_ARCH_E2K
     AiwnE2kBoot(Boot, 1);
 #  else
+    /* Snapshot the process's initial allowed CPU mask before Core 0's thread
+     * pins itself in threadrt(); otherwise Boot() would observe mp_cnt == 1
+     * and spawned worker cores would inherit Core 0's 1-CPU mask. */
+    (void)mp_cnt();
     SpawnCore(&Boot, argv[0], 0);
 #  endif
     InputLoop(&quit);
