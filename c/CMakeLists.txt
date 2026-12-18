@@ -154,6 +154,7 @@ elseif (NOT AIWN_ARCH_E2K)
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/s390x.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/tier.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_sysv.c"
     "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_win64.c")
 endif ()

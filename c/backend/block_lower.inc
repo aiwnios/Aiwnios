@@ -3251,6 +3251,61 @@ static void air_dump_failure(const AirLower *al, CCmpCtrl *cc,
 }
 #endif
 
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
+static int air_jit_entry_in_range(const void *exec, size_t site, uint64_t target) {
+#if AIWN_ARCH_AARCH64
+  int64_t disp = (int64_t)target - (int64_t)(uintptr_t)((const uint8_t *)exec + site);
+  return !(disp & 3) && disp >= -(1 << 27) && disp < (1 << 27);
+#else
+  int64_t disp = (int64_t)target - (int64_t)(uintptr_t)((const uint8_t *)exec + site + 4);
+  return disp >= INT32_MIN && disp <= INT32_MAX;
+#endif
+}
+
+/* Patch one direct-JIT-call relocation, emitting a 16-byte long-branch
+ * veneer at *vcur (< data_off) if the target exceeds PC-relative range. */
+static int air_patch_jit_entry_reloc(uint8_t *base_rw, const void *exec,
+                                     size_t site, uint64_t target,
+                                     size_t *veneer_slot, size_t *vcur,
+                                     size_t data_off) {
+#if AIWN_ARCH_AARCH64
+  int64_t disp = (int64_t)target - (int64_t)(uintptr_t)((const uint8_t *)exec + site);
+  if ((disp & 3) || disp < -(1 << 27) || disp >= (1 << 27)) {
+    if (!*veneer_slot) {
+      if (*vcur + 16 > data_off) return 0;
+      /* 16-byte veneer: ldr x17, #8; br x17; .quad target */
+      static const uint32_t v_insns[2] = {0x58000051u, 0xd61f0220u};
+      memcpy(base_rw + *vcur, v_insns, 8);
+      memcpy(base_rw + *vcur + 8, &target, 8);
+      *veneer_slot = *vcur;
+      *vcur += 16;
+    }
+    disp = (int64_t)*veneer_slot - (int64_t)site;
+  }
+  uint32_t bl = 0x94000000u | ((uint32_t)(disp >> 2) & 0x3ffffffu);
+  memcpy(base_rw + site, &bl, 4);
+  return 1;
+#else
+  int64_t disp = (int64_t)target - (int64_t)(uintptr_t)((const uint8_t *)exec + site + 4);
+  if (disp < INT32_MIN || disp > INT32_MAX) {
+    if (!*veneer_slot) {
+      if (*vcur + 16 > data_off) return 0;
+      /* jmp [rip+0]; dq entry. Preserves all argument and return registers. */
+      static const uint8_t jmp_rip0[6] = {0xff, 0x25, 0, 0, 0, 0};
+      memcpy(base_rw + *vcur, jmp_rip0, sizeof jmp_rip0);
+      memcpy(base_rw + *vcur + 6, &target, 8);
+      *veneer_slot = *vcur;
+      *vcur += 16;
+    }
+    disp = (int64_t)*veneer_slot - (int64_t)site - 4;
+  }
+  int32_t d32 = (int32_t)disp;
+  memcpy(base_rw + site, &d32, sizeof d32);
+  return 1;
+#endif
+}
+#endif
+
 #include "tier.inc"
 
 #if AIWN_BLOCK_NATIVE
@@ -3519,37 +3574,36 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     opt_level = al->is_aot ? 2 : 1;
   AiwnEnv tier_env = aiwn_env_snapshot();
   int eff_opt = opt_level;
-#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
-  AiwnTierEntry *tier_entry = NULL;
-  int tier_has_loop = 0;
   if (!al->is_aot && !bootstrap && opt_level == 1 && tier_env.tier_enable) {
     const char *jit_fn = CL_CurFuncName(cc);
     int is_reusable_fn = (jit_fn && *jit_fn) || (dbg != NULL) || (al->f.argc > 0);
-    tier_has_loop = air_has_backedge(&al->f);
+    int tier_has_loop = air_has_backedge(&al->f);
     if (!is_reusable_fn) {
       /* One-shot anonymous statements: compile straight-line code at Tier 0
        * for minimal JIT latency, while loopy statements promote eagerly. */
       eff_opt = tier_has_loop ? 2 : 0;
-    } else if (air_tier_eligible(al, bootstrap, dbg, jit_fn)) {
+    } else if (air_tier_eligible(target, al, bootstrap, dbg, jit_fn)) {
+      /* AIR runs air_mark_sibling_tail_calls in T1/T2 but not T0; mark once
+       * before snapshotting so mutual/indirect tail recursion stays O(1) stack
+       * even during Tier-0 warmup. */
+      if (al->f.ncalls) (void)air_mark_sibling_tail_calls(&al->f);
       const char *tname = (jit_fn && *jit_fn) ? jit_fn : "<jit_fn>";
-      tier_entry = air_tier_snapshot(al, heap, tname, tier_has_loop);
-      if (tier_entry) eff_opt = 0;
-    }
-  }
-#else
-  if (!al->is_aot && !bootstrap && opt_level == 1 && tier_env.tier_enable) {
-    const char *jit_fn = CL_CurFuncName(cc);
-    int has_loop = 0;
-    for (unsigned k = 0; k < al->f.nb; k++) {
-      const AirBlock *b = &al->f.block[k];
-      if ((b->exit == AIR_JMP || b->exit == AIR_JNZ) && b->target <= k) {
-        has_loop = 1;
-        break;
+      size_t tier_total = 0;
+      char *entry = (char *)aiwn_tier_compile_entry(target, al, heap, tname,
+                                                    tier_has_loop, &tier_total);
+      if (entry) {
+        if (dbg && CL_DbgInfoSlots(dbg) > 0 && !dbg[0]) dbg[0] = entry;
+        uint64_t f64mask = 0;
+        for (unsigned i = 0; i < al->f.argc && i < 64; i++)
+          if (al->f.param_f64[i]) f64mask |= 1ULL << i;
+        fnsig_add((uint64_t)(uintptr_t)entry, (int)al->f.argc, f64mask, al->f.is_vararg);
+        if (size) *size = (int64_t)tier_total;
+        free((void *)(uintptr_t)cc->backend_user_data0);
+        cc->backend_user_data0 = 0;
+        return entry;
       }
     }
-    if ((!jit_fn || !*jit_fn) && !has_loop) eff_opt = 0;
   }
-#endif
   if (eff_opt == 0)
     __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
   else
@@ -3713,20 +3767,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     cur += al->data[i].len;
   }
   size_t data_total = align_up(cur, 16);
-  size_t code_off = 0;
-#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
-  unsigned char tier_slow_buf[320];
-  size_t tier_slow_off = 0, tier_slow_len = 0;
-  if (tier_entry) {
-    code_off = AIWN_TIER_CODE_OFF;
-    tier_slow_off = align_up(code_off + al->code.len, 16);
-    tier_slow_len = air_tier_emit_slowpath(tier_slow_buf, tier_entry, aiwn_tier1_up_c);
-  }
-  size_t data_off = tier_entry ? align_up(tier_slow_off + tier_slow_len, 16)
-                               : align_up(al->code.len, 16);
-#else
   size_t data_off = align_up(al->code.len, 16);
-#endif
   size_t total = data_off + data_total;
 #if AIWN_BLOCK_RISC
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
@@ -3752,12 +3793,13 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
 #endif
 #if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
-  const size_t plain_total=total;
-  size_t max_veneer=0;
-  for (int i=0;i<al->ndata;++i)
-    if(al->data[i].kind==DK_JIT_ENTRY) {
-      al->data[i].off=data_off+max_veneer;
-      max_veneer+=AIWN_ARCH_AARCH64 ? 16 : 14;
+  const size_t plain_total = total;
+  const size_t veneer_base = data_off;
+  size_t max_veneer = 0;
+  for (int i = 0; i < al->ndata; ++i)
+    if (al->data[i].kind == DK_JIT_ENTRY) {
+      al->data[i].off = 0;
+      max_veneer += 16;
     }
   /* Most native heaps are close together. Only reserve tail veneers if a
    * PC-relative call actually misses in this allocation. If relocated on retry,
@@ -3772,23 +3814,17 @@ retry_placement:;
   unsigned char *base = raw_rw + pad;
   char *entry = (char *)aiwn_publish_code_ptr(base);
 #if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
-  if(max_veneer && total==plain_total) {
-    for(unsigned i=0;i<al->off.nblob_refs;++i) {
-      const DataItem *d=&al->data[al->off.blob_refs[i].data_idx];
-      if(d->kind!=DK_JIT_ENTRY) continue;
-#if AIWN_ARCH_AARCH64
-      int64_t disp=(int64_t)(uintptr_t)d->misc - (int64_t)(uintptr_t)(entry+al->off.blob_refs[i].site);
-      int out_of_range = (disp & 3) || disp < -(1 << 27) || disp >= (1 << 27);
-#else
-      int64_t disp=(int64_t)(uintptr_t)d->misc - (int64_t)(uintptr_t)(entry+code_off+al->off.blob_refs[i].site+4);
-      int out_of_range = disp<INT32_MIN || disp>INT32_MAX;
-#endif
-      if(out_of_range) {
+  if (max_veneer && total == plain_total) {
+    for (unsigned i = 0; i < al->off.nblob_refs; ++i) {
+      const DataItem *d = &al->data[al->off.blob_refs[i].data_idx];
+      if (d->kind != DK_JIT_ENTRY) continue;
+      if (!air_jit_entry_in_range(entry, al->off.blob_refs[i].site,
+                                  (uintptr_t)d->misc)) {
         A_FREE(raw_exec);
         // Veneers precede data (which can be large). AIR limits code to
         // 4 MiB and values/calls to 1M, so every veneer is reachable.
-        data_off=align_up(data_off+max_veneer,16);
-        total=data_off+data_total;
+        data_off = align_up(data_off + max_veneer, 16);
+        total = data_off + data_total;
         goto retry_placement;
       }
     }
@@ -3797,26 +3833,7 @@ retry_placement:;
   if (pad) ((int64_t *)base)[-1] = -(int64_t)pad;
 
   if (total > 0) memset(base, 0, total);
-#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
-  if (tier_entry) {
-    tier_entry->tier0_code = entry + code_off;
-    tier_entry->target = entry + AIWN_TIER_STUB_BYTES;
-    int t0 = tier_env.tier_threshold;
-    int t0_lim = tier_has_loop ? (t0 >= 8 ? t0 / 4 : 2) : t0;
-    int t1_lim = tier_has_loop ? t0 * 2 : t0 * 8;
-    tier_entry->counter = t0_lim;
-    tier_entry->t1_counter = t1_lim;
-    tier_entry->t0_calls = t0_lim;
-    tier_entry->t1_calls = t1_lim;
-    air_tier_emit_entry_and_prefix(base, tier_entry, tier_slow_off);
-    memcpy(base + code_off, al->code.bytes, al->code.len);
-    memcpy(base + tier_slow_off, tier_slow_buf, tier_slow_len);
-  } else {
-    memcpy(base, al->code.bytes, al->code.len);
-  }
-#else
   memcpy(base, al->code.bytes, al->code.len);
-#endif
 
   unsigned char *data_blob = base + data_off;
   for (int i = 0; i < al->ndata; i++) {
@@ -3842,40 +3859,24 @@ retry_placement:;
   }
 
 #if AIWN_ARCH_AARCH64
+  size_t vcur = veneer_base;
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
     const AirRiscBlobRef *br = &al->off.blob_refs[i];
     DataItem *d = &al->data[br->data_idx];
     if (d->kind != DK_JIT_ENTRY) continue;
-    const uint64_t target = (uintptr_t)d->misc;
-    int64_t disp = (int64_t)target - (int64_t)(uintptr_t)(entry + br->site);
-    if ((disp & 3) || disp < -(1 << 27) || disp >= (1 << 27)) {
-      /* 16-byte veneer: ldr x17, #8; br x17; .quad target */
-      uint32_t v_insns[2] = {0x58000051u, 0xd61f0220u};
-      memcpy(base + d->off, v_insns, 8);
-      memcpy(base + d->off + 8, &target, 8);
-      disp = (int64_t)d->off - (int64_t)br->site;
-    }
-    uint32_t bl = 0x94000000u | ((uint32_t)(disp >> 2) & 0x3ffffffu);
-    memcpy(base + br->site, &bl, 4);
+    (void)air_patch_jit_entry_reloc(base, entry, br->site, (uintptr_t)d->misc,
+                                    &d->off, &vcur, data_off);
   }
 #elif !AIWN_BLOCK_RISC && !AIWN_BLOCK_S390X
   /* ---- Finalize RIP-relative data blob refs & AOT short refs ---- */
+  size_t vcur = veneer_base;
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
     const X64BlobRef *br = &al->off.blob_refs[i];
     DataItem *d = &al->data[br->data_idx];
-    size_t site = code_off + br->site;
-    if (br->is_short && d->kind==DK_JIT_ENTRY) {
-      const uint64_t target=(uintptr_t)d->misc;
-      int64_t disp=(int64_t)target - (int64_t)(uintptr_t)(entry+site+4);
-      if(disp<INT32_MIN || disp>INT32_MAX) {
-        // jmp [rip+0]; dq entry. Preserves all argument and return registers.
-        static const uint8_t jmp_rip0[6] = {0xff, 0x25, 0, 0, 0, 0};
-        memcpy(base + d->off, jmp_rip0, sizeof jmp_rip0);
-        memcpy(base+d->off+6,&target,8);
-        disp=(int64_t)d->off-(int64_t)site-4;
-      }
-      int32_t d32=(int32_t)disp;
-      memcpy(base+site,&d32,sizeof d32);
+    size_t site = br->site;
+    if (br->is_short && d->kind == DK_JIT_ENTRY) {
+      (void)air_patch_jit_entry_reloc(base, entry, site, (uintptr_t)d->misc,
+                                      &d->off, &vcur, data_off);
     } else if (br->is_short) {
       if (d->misc) CL_AddShortRef(d->misc, (void *)(uintptr_t)(base + site));
     } else {
@@ -3885,7 +3886,6 @@ retry_placement:;
       memcpy(base + site, &d32, 4);
     }
   }
-
 #endif
 
   /* ---- Finalize DK_RELOC & DK_JMPTAB slots ---- */
@@ -3935,8 +3935,8 @@ retry_placement:;
       const AirBlock *b = &al->f.block[k];
       for (unsigned i = b->start; i < b->end; i++)
         if (al->alloc.last[i])
-          air_location(dbg, slots, min, al->f.v[i].line, entry, (unsigned)(code_off + al->off.value[i]), (unsigned)(code_off + al->code.len));
-      air_location(dbg, slots, min, b->line, entry, (unsigned)(code_off + al->off.end[k]), (unsigned)(code_off + al->code.len));
+          air_location(dbg, slots, min, al->f.v[i].line, entry, (unsigned)al->off.value[i], (unsigned)al->code.len);
+      air_location(dbg, slots, min, b->line, entry, (unsigned)al->off.end[k], (unsigned)al->code.len);
     }
     if (slots > 0 && !dbg[0]) dbg[0] = entry;
   }
