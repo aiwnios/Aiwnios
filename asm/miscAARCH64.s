@@ -22,7 +22,8 @@ PROC(Bt):
   mov x2,1
   lslv x1,x2,x1
   add x0,x3,x0
-  ldxrb w3,[x0]
+  // Plain ldrb: read-only bit test must not arm the local exclusive monitor.
+  ldrb w3,[x0]
   tst w3,w1
   cset x0, ne
   ret
@@ -115,13 +116,25 @@ PROC(LBtr):
   mov x0,x5
   ret
 PROC(Misc_Caller):
+  // Reject negative depth, return 0 if frame chain terminates early, and
+  // enforce strictly increasing frame pointers (frames grow downward).
+  cmp x0,0
+  blt .L_Caller_fail
   add x1,x0,1
   mov x2,x29
 .L_Caller_0:
-  cbz x2,.L_Caller_fin
-  ldr x0,[x2,8]
-  ldr x2,[x2]
+  cbz x2,.L_Caller_fail
+  ldr x4,[x2,8]
   sub x1,x1,1
-  cbnz x1,.L_Caller_0
-.L_Caller_fin:
+  cbz x1,.L_Caller_ok
+  ldr x3,[x2]
+  cmp x3,x2
+  bls .L_Caller_fail
+  mov x2,x3
+  b .L_Caller_0
+.L_Caller_ok:
+  mov x0,x4
+  ret
+.L_Caller_fail:
+  mov x0,0
   ret

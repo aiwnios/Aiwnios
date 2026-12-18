@@ -55,6 +55,8 @@ Misc_Caller:
   push rbp
   mov rbp,rsp
   mov rcx,rdi
+  test rcx,rcx
+  js .L_fail
   mov rax,rbp
 .L_loop: # .L means local label
   test rcx,rcx

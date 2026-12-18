@@ -24,6 +24,7 @@ FFI_CALL_TOS_0:
 _FFI_CALL_TOS_1:
 FFI_CALL_TOS_1:
   stp x29,x30,[sp,-16]!
+  mov x8,0
   stp x8,x8,[sp,-16]!
   mov x29,sp
   mov x8,x0

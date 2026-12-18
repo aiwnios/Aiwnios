@@ -6,6 +6,8 @@
 Misc_Caller:
   push rbp
   mov rbp,rsp
+  test rcx,rcx
+  js .L_fail
   mov rax,rbp
 .L_loop:
   test rcx,rcx
@@ -25,7 +27,11 @@ Misc_Caller:
   mov rax,0
   leave
   ret
+# Entered asynchronously via SetThreadContext: preserve RFLAGS, all GPRs,
+# Win64 volatile XMM0..XMM5, 16-byte align RSP, and reserve the mandatory
+# 32-byte Win64 shadow space before calling ForceYield0.
 Misc_ForceYield:
+  PUSHFQ
   PUSH RAX
   PUSH RBX
   PUSH RCX
@@ -41,21 +47,23 @@ Misc_ForceYield:
   PUSH R13
   PUSH R14
   PUSH R15
-  SUB RSP,0x30
-  MOVSD QWORD PTR [RSP+0x28],XMM5
-  MOVSD QWORD PTR [RSP+0x20],XMM4
-  MOVSD QWORD PTR [RSP+0x18],XMM3
-  MOVSD QWORD PTR [RSP+0x10],XMM2
-  MOVSD QWORD PTR [RSP+0x8],XMM1
-  MOVSD QWORD PTR [RSP],XMM0
+  MOV RBP,RSP
+  AND RSP,-16
+  SUB RSP,0x50
+  MOVSD QWORD PTR [RSP+0x48],XMM5
+  MOVSD QWORD PTR [RSP+0x40],XMM4
+  MOVSD QWORD PTR [RSP+0x38],XMM3
+  MOVSD QWORD PTR [RSP+0x30],XMM2
+  MOVSD QWORD PTR [RSP+0x28],XMM1
+  MOVSD QWORD PTR [RSP+0x20],XMM0
   CALL ForceYield0
-  MOVSD XMM5,QWORD PTR [RSP+0x28]
-  MOVSD XMM4,QWORD PTR [RSP+0x20]
-  MOVSD XMM3,QWORD PTR [RSP+0x18]
-  MOVSD XMM2,QWORD PTR [RSP+0x10]
-  MOVSD XMM1,QWORD PTR [RSP+0x8]
-  MOVSD XMM0,QWORD PTR [RSP]
-  ADD RSP,0x30
+  MOVSD XMM5,QWORD PTR [RSP+0x48]
+  MOVSD XMM4,QWORD PTR [RSP+0x40]
+  MOVSD XMM3,QWORD PTR [RSP+0x38]
+  MOVSD XMM2,QWORD PTR [RSP+0x30]
+  MOVSD XMM1,QWORD PTR [RSP+0x28]
+  MOVSD XMM0,QWORD PTR [RSP+0x20]
+  MOV RSP,RBP
   POP R15
   POP R14
   POP R13
@@ -71,7 +79,8 @@ Misc_ForceYield:
   POP RCX
   POP RBX
   POP RAX
-  ret 
+  POPFQ
+  ret
 Misc_BP:
   mov rax,rbp
   ret

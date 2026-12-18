@@ -4,133 +4,122 @@
 .global TempleOS_CallVaArgs
 .global _TempleOS_CallVaArgs
 .global _TempleOS_Call
+.global _TempleOS_CallN
+
+# AAPCS64 naked HolyC builtins:
+#   TempleOS_Call       (fptr)                             -> x0
+#   TempleOS_CallN      (fptr, argc, argv)                 -> x0, x1, x2
+#   TempleOS_CallVaArgs (fptr, argc1, argv1, argc, argv)   -> x0..x4
+#
+# All argv loads are strictly bounded by argc (zero OOB reads), sp stays
+# 16-byte aligned at every call, and mov sp, x29 restores exact stack space
+# regardless of argc.
+
 _TempleOS_Call:
 TempleOS_Call:
-  stp x29,x30,[sp,-16]!
-  
-  mov x29,sp
-  blr x0
-  mov sp,x29
-  ldp x29,x30,[sp],16
+  stp x29, x30, [sp, -16]!
+  mov x29, sp
+  cbz x0, .Lcall_done
+  mov x9, x0
+  mov x0, 0
+  blr x9
+.Lcall_done:
+  mov sp, x29
+  ldp x29, x30, [sp], 16
   ret
 
-#For MacOS
-.global _TempleOS_CallN
 _TempleOS_CallN:
 TempleOS_CallN:
-  stp x29,x30,[sp,-16]!
-  mov x29,sp
-  mov x8,x1
-  mov x9,x0
-  and x3,x1,1  /* %2*/
-  add x1,x1,x3 /* If remainder of x1 is 1,add 1 to align to 2(we multiply by 8 to align to 16) */
-  lsl x5,x1,3 /* times 8 */
-  sub sp,sp,x5
-  cbz x1,.L_bye
-.L_loop:
-  sub x1,x1,1
-  ldr x5,[x2,x1,LSL 3]
-  str x5,[sp,x1,LSL 3]
-  cbnz x1,.L_loop
-.L_bye:
-  
-  ldr x7,[sp,7*8]
-  ldr x6,[sp,6*8]
-  ldr x5,[sp,5*8]
-  ldr x4,[sp,4*8]
-  ldr x3,[sp,3*8]
-  ldr x2,[sp,2*8]	
-  ldr x1,[sp,1*8]
-  ldr x0,[sp,0*8]
-  cmp x8,8
-  bls .L_no_sub
-  sub sp,sp,8*8
-.L_no_sub:
+  stp x29, x30, [sp, -16]!
+  mov x29, sp
+  cbz x0, .Lcalln_null
+  mov x9, x0            // x9 = fptr
+  mov x10, x1           // x10 = argc
+  mov x11, x2           // x11 = argv
+  cmp x10, 8
+  ble .Lcalln_regs
+  // Copy stack arguments argv[8..argc-1] onto 16B-aligned [sp + (i-8)*8].
+  sub x12, x10, 8       // x12 = nstack (> 0)
+  add x13, x12, 1
+  and x13, x13, #-2     // round up to even slot count for 16B alignment
+  sub sp, sp, x13, lsl #3
+  add x14, x11, #64     // &argv[8]
+  mov x15, 0
+.Lcalln_stk_loop:
+  ldr x16, [x14, x15, lsl #3]
+  str x16, [sp, x15, lsl #3]
+  add x15, x15, 1
+  cmp x15, x12
+  blt .Lcalln_stk_loop
+.Lcalln_regs:
+  // Load up to 8 register args strictly bounded by argc.
+  mov x0, 0
+  cmp x10, 1
+  blt .Lcalln_go
+  ldr x0, [x11, 0*8]
+  cmp x10, 2
+  blt .Lcalln_go
+  ldr x1, [x11, 1*8]
+  cmp x10, 3
+  blt .Lcalln_go
+  ldr x2, [x11, 2*8]
+  cmp x10, 4
+  blt .Lcalln_go
+  ldr x3, [x11, 3*8]
+  cmp x10, 5
+  blt .Lcalln_go
+  ldr x4, [x11, 4*8]
+  cmp x10, 6
+  blt .Lcalln_go
+  ldr x5, [x11, 5*8]
+  cmp x10, 7
+  blt .Lcalln_go
+  ldr x6, [x11, 6*8]
+  cmp x10, 8
+  blt .Lcalln_go
+  ldr x7, [x11, 7*8]
+.Lcalln_go:
   blr x9
-  mov sp,x29
-  ldp x29,x30,[sp],16
+  mov sp, x29
+  ldp x29, x30, [sp], 16
   ret
-
-__MemCpy:
-  mov x12,0
-.Lms:
-  cmp x11,x12
-  bne .Lms2
+.Lcalln_null:
+  mov x0, 0
+  mov sp, x29
+  ldp x29, x30, [sp], 16
   ret
-.Lms2:
-  ldr x13,[x10,x12,LSL 3]
-  str x13,[x9,x12,LSL 3]
-  add x12,x12,1
-  b .Lms
 
 TempleOS_CallVaArgs:
 _TempleOS_CallVaArgs:
-  stp x29,x30,[sp,-16]!
-  mov x29,sp
- 
-  mov x6,x3
-  mov x7,x4
-
-  sub sp,sp,128
-
-  add x4,x1,x6/*argc1+argc*/
-  add x4,x4,2 //Arm passes argv like a normal vairable,may change in future,so +1 for argc,+1 for argc
-  and x5,x4,1  /* %1*/
-  add x4,x4,x5
-  lsl x5,x4,3
-  sub sp,sp,x5
-
-  mov x9,sp
-  mov x10,x7
-  mov x11,x6
-  bl __MemCpy
-
-  // write into argc
-  str x1,[sp,x6,LSL 3]
-  //write into argv
-  add x6,x6,1
-  lsl x13,x6,3
-  add x13,sp,x13
-  add x13,x13,8
-  str x13,[sp,x6,LSL 3]
-  //make "room"
-  mov x9,x13
-  mov x10,x2
-  mov x11,x1
-  bl __MemCpy
-
-
-  mov x8,x0
-
-  cmp x6,8 
-  add x6,x6,2 /*argc,argv*/
-  cmp x6,8
-  bge .L_stk
-    
-  ldr x7,[sp,7*8]
-  ldr x6,[sp,6*8]
-  ldr x5,[sp,5*8]
-  ldr x4,[sp,4*8]
-  ldr x3,[sp,3*8]
-  ldr x2,[sp,2*8]	
-  ldr x1,[sp,1*8]
-  ldr x0,[sp,0*8]
-
-  blr x8
-  b .L_fin
-
-.L_stk:
-  ldr x7,[sp,7*8]
-  ldr x6,[sp,6*8]
-  ldr x5,[sp,5*8]
-  ldr x4,[sp,4*8]
-  ldr x3,[sp,3*8]
-  ldr x2,[sp,2*8]
-  ldr x1,[sp,1*8]
-  ldr x0,[sp,0*8]
-  blr x8
-  add sp,sp,8*8  
-.L_fin:
-  mov sp,x29
-  ldp x29,x30,[sp],16
+  stp x29, x30, [sp, -16]!
+  mov x29, sp
+  cbz x0, .Lva_null
+  cmp x3, 0
+  csel x3, xzr, x3, lt  // clamp negative argc to 0
+  add x9, x3, 2         // total = argc + 2
+  add x10, x9, 1
+  and x10, x10, #-2     // 16B alignment
+  sub sp, sp, x10, lsl #3
+  mov x11, 0
+.Lva_copy:
+  cmp x11, x3
+  bge .Lva_tail
+  ldr x12, [x4, x11, lsl #3]
+  str x12, [sp, x11, lsl #3]
+  add x11, x11, 1
+  b .Lva_copy
+.Lva_tail:
+  str x1, [sp, x3, lsl #3]
+  add x12, x3, 1
+  str x2, [sp, x12, lsl #3]
+  mov x1, x9
+  mov x2, sp
+  bl TempleOS_CallN
+  mov sp, x29
+  ldp x29, x30, [sp], 16
+  ret
+.Lva_null:
+  mov x0, 0
+  mov sp, x29
+  ldp x29, x30, [sp], 16
   ret
