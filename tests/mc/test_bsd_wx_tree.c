@@ -65,6 +65,8 @@ typedef struct CMemBlk {
   void *rx;
   void *rw;
   int64_t shm_pag;
+  void *slab;
+  int64_t order;
 } CMemBlk;
 
 typedef struct TestTask {

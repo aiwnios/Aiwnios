@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Run TLA+ model checking, exhaustive C11 state-space verifiers, real-code
-# model checking (AIR + c/ + Src/*.HC), and optional Frama-C WP proofs.
+# Run constants verification, TLA+ model checking (TLC2), exhaustive C11
+# state-space verifiers, real-code model checking (AIR + c/ + Src/*.HC + s390x
+# BE bitops + BSD W^X B-tree) under BOTH ASan+UBSan AND TSan, and AIR's own
+# decoupled verification suite (vendor/air/scripts/verify-models.sh).
 #
 # Usage:
 #   scripts/verify-models.sh [--real-only] [--frama-c]
 #
 # Options:
-#   --real-only   Run only section 3 (real-code AIR/c/HolyC model checking).
+#   --real-only   Run only constant checks, real-code verifiers (ASan+UBSan +
+#                 TSan), and AIR's --real-only suite (skipping TLC2).
 #   --frama-c     Also run Frama-C WP proofs on vendor/air/tests/proof.c.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOLS_DIR="${AIWN_MC_CACHE:-/tmp/mc-tools}"
 TLC_JAR="${TLA2TOOLS_JAR:-$TOOLS_DIR/tla2tools.jar}"
+TLA2TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
+TLA2TOOLS_SHA256="b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
 CC="${CC:-clang}"
 BASE_CFLAGS=(-O1 -Wall -Wextra -Werror -fsanitize=address,undefined)
+TSAN_CFLAGS=(-O1 -Wall -Wextra -Werror -fsanitize=thread)
 
 REAL_ONLY=0
 RUN_FRAMA_C=0
@@ -23,7 +29,7 @@ for arg in "$@"; do
     --real-only) REAL_ONLY=1 ;;
     --frama-c) RUN_FRAMA_C=1 ;;
     -h|--help)
-      sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -33,8 +39,41 @@ for arg in "$@"; do
   esac
 done
 
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print $1}'
+  else
+    python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$1"
+  fi
+}
+
+ensure_tlc_jar() {
+  mkdir -p "$TOOLS_DIR" "$(dirname "$TLC_JAR")"
+  if [[ -f "$TLC_JAR" ]]; then
+    local got
+    got="$(sha256_file "$TLC_JAR")"
+    if [[ -z "${TLA2TOOLS_JAR:-}" && "$got" != "$TLA2TOOLS_SHA256" ]]; then
+      echo "[verify-models] Cached $TLC_JAR SHA-256 mismatch ($got != $TLA2TOOLS_SHA256); re-downloading..." >&2
+      rm -f "$TLC_JAR"
+    fi
+  fi
+  if [[ ! -f "$TLC_JAR" ]]; then
+    echo "[verify-models] Downloading pinned tla2tools.jar (v1.8.0) -> $TLC_JAR ..."
+    curl -fsSL "$TLA2TOOLS_URL" -o "$TLC_JAR"
+    local got
+    got="$(sha256_file "$TLC_JAR")"
+    if [[ "$got" != "$TLA2TOOLS_SHA256" ]]; then
+      echo "[ERROR] tla2tools.jar SHA-256 mismatch: got $got, expected $TLA2TOOLS_SHA256" >&2
+      rm -f "$TLC_JAR"
+      exit 1
+    fi
+  fi
+}
+
 resolve_air_dir() {
-  local air_dir="$ROOT_DIR/vendor/air"
+  local air_dir="${AIWN_AIR_DIR:-$ROOT_DIR/vendor/air}"
   if [[ ! -f "$air_dir/src/wasm.c" ]]; then
     local common_dir
     common_dir="$(git -C "$ROOT_DIR" rev-parse --git-common-dir 2>/dev/null || true)"
@@ -47,10 +86,58 @@ resolve_air_dir() {
     fi
   fi
   if [[ ! -f "$air_dir/src/wasm.c" ]]; then
-    echo "[ERROR] vendor/air/src/wasm.c not found (run git submodule update --init vendor/air)" >&2
+    echo "[ERROR] vendor/air/src/wasm.c not found (run git submodule update --init vendor/air or set AIWN_AIR_DIR)" >&2
     return 1
   fi
   printf '%s\n' "$air_dir"
+}
+
+run_c_real_suite() {
+  local mode="$1"
+  local san_flag="$2"
+  local build_dir="$3"
+  local out_dir="$build_dir/$mode"
+  mkdir -p "$out_dir"
+
+  local c_cflags=(-std=gnu11 -D_GNU_SOURCE -O1 -Wall -Wextra -Werror "$san_flag" -pthread -I"$ROOT_DIR/c" -I"$build_dir/gen")
+  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/hash.c" -o "$out_dir/hash.o"
+  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cir.c" -o "$out_dir/cir.o"
+  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cque.c" -o "$out_dir/cque.o"
+  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real_mem.c" -o "$out_dir/mem.o"
+  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real_multic.c" -o "$out_dir/multic.o"
+  "$CC" "${c_cflags[@]}" -Wno-unused-parameter -Wno-unused-function \
+    -c "$ROOT_DIR/tests/mc/mc_c_real_wasm_owner.c" -o "$out_dir/wasm_owner.o"
+  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real.c" -o "$out_dir/mc_c_real.o"
+
+  local numa_libs=()
+  if printf 'int main(void){return 0;}\n' | "$CC" -x c - -lnuma -o "$out_dir/numa_probe" 2>/dev/null; then
+    numa_libs=(-lnuma)
+    rm -f "$out_dir/numa_probe"
+  fi
+
+  "$CC" "$san_flag" -pthread \
+    "$out_dir/hash.o" "$out_dir/cir.o" "$out_dir/cque.o" \
+    "$out_dir/mem.o" "$out_dir/multic.o" "$out_dir/wasm_owner.o" \
+    "$out_dir/mc_c_real.o" "${numa_libs[@]}" -o "$out_dir/mc_c_real"
+  "$out_dir/mc_c_real"
+}
+
+run_bsd_wx_suite() {
+  local mode="$1"
+  local san_flag="$2"
+  local build_dir="$3"
+  local out_dir="$build_dir/$mode"
+  mkdir -p "$out_dir"
+
+  "$CC" -std=c11 -O1 -Wall -Wextra -Werror "$san_flag" -pthread \
+    -DAIWN_OS_OPENBSD=1 -DAIWN_OS_NETBSD=0 \
+    "$ROOT_DIR/tests/mc/test_bsd_wx_tree.c" -o "$out_dir/test_bsd_wx_openbsd"
+  "$out_dir/test_bsd_wx_openbsd"
+
+  "$CC" -std=c11 -O1 -Wall -Wextra -Werror "$san_flag" -pthread \
+    -DAIWN_OS_OPENBSD=0 -DAIWN_OS_NETBSD=1 \
+    "$ROOT_DIR/tests/mc/test_bsd_wx_tree.c" -o "$out_dir/test_bsd_wx_netbsd"
+  "$out_dir/test_bsd_wx_netbsd"
 }
 
 run_real_code_mc() {
@@ -59,7 +146,7 @@ run_real_code_mc() {
   trap 'rm -rf -- "$build_dir"' RETURN
   air_dir="$(resolve_air_dir)"
 
-  echo "--- 3.1 Real AIR Verification (vendor/air/src/wasm.c) ---"
+  echo "--- 3.1 Real AIR Verification (vendor/air/src/wasm.c, ASan+UBSan) ---"
   "$CC" -std=c11 "${BASE_CFLAGS[@]}" \
     -I"$air_dir/src" -I"$air_dir/include" \
     "$ROOT_DIR/tests/mc/mc_air_real.c" -o "$build_dir/mc_air_real"
@@ -87,29 +174,26 @@ EOF
 #define AIWN_WASM_BUNDLE_COUNT 0
 EOF
 
-  local c_cflags=(-std=gnu11 -D_GNU_SOURCE "${BASE_CFLAGS[@]}" -pthread -I"$ROOT_DIR/c" -I"$build_dir/gen")
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/hash.c" -o "$build_dir/hash.o"
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cir.c" -o "$build_dir/cir.o"
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cque.c" -o "$build_dir/cque.o"
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real_mem.c" -o "$build_dir/mem.o"
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real_multic.c" -o "$build_dir/multic.o"
-  "$CC" "${c_cflags[@]}" -Wno-unused-parameter -Wno-unused-function \
-    -c "$ROOT_DIR/tests/mc/mc_c_real_wasm_owner.c" -o "$build_dir/wasm_owner.o"
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real.c" -o "$build_dir/mc_c_real.o"
+  echo "  [3.2a] ASan + UBSan"
+  run_c_real_suite asan -fsanitize=address,undefined "$build_dir"
+  echo "  [3.2b] TSan (-fsanitize=thread)"
+  run_c_real_suite tsan -fsanitize=thread "$build_dir"
 
-  local numa_libs=()
-  if printf 'int main(void){return 0;}\n' | "$CC" -x c - -lnuma -o "$build_dir/numa_probe" 2>/dev/null; then
-    numa_libs=(-lnuma)
-    rm -f "$build_dir/numa_probe"
-  fi
+  echo "--- 3.3 Real BSD W^X Twin-Alias B-Tree + Seqlock Verification (OpenBSD + NetBSD) ---"
+  echo "  [3.3a] ASan + UBSan"
+  run_bsd_wx_suite asan -fsanitize=address,undefined "$build_dir"
+  echo "  [3.3b] TSan (-fsanitize=thread)"
+  run_bsd_wx_suite tsan -fsanitize=thread "$build_dir"
 
-  "$CC" -fsanitize=address,undefined -pthread \
-    "$build_dir/hash.o" "$build_dir/cir.o" "$build_dir/cque.o" \
-    "$build_dir/mem.o" "$build_dir/multic.o" "$build_dir/wasm_owner.o" \
-    "$build_dir/mc_c_real.o" "${numa_libs[@]}" -o "$build_dir/mc_c_real"
-  "$build_dir/mc_c_real"
+  echo "--- 3.4 s390x Big-Endian Bitop Equivalence & Concurrency Verification ---"
+  "$CC" -std=c11 "${BASE_CFLAGS[@]}" -pthread \
+    "$ROOT_DIR/tests/mc/mc_s390x_bitops.c" -o "$build_dir/mc_s390x_bitops_asan"
+  "$build_dir/mc_s390x_bitops_asan"
+  "$CC" -std=c11 "${TSAN_CFLAGS[@]}" -pthread \
+    "$ROOT_DIR/tests/mc/mc_s390x_bitops.c" -o "$build_dir/mc_s390x_bitops_tsan"
+  "$build_dir/mc_s390x_bitops_tsan"
 
-  echo "--- 3.3 Real Src/*.HC On-the-Fly HolyC->C Verification ---"
+  echo "--- 3.5 Real Src/*.HC On-the-Fly HolyC->C Verification (ASan+UBSan) ---"
   python3 "$ROOT_DIR/tests/mc/hc_to_c.py" --root "$ROOT_DIR" --out "$build_dir/hc_translated.h"
   "$CC" -std=c11 "${BASE_CFLAGS[@]}" -I"$build_dir" \
     "$ROOT_DIR/tests/mc/mc_holyc_real.c" -o "$build_dir/mc_holyc_real"
@@ -118,14 +202,15 @@ EOF
 
 overall_fail=0
 
+echo "================================================================"
+echo " 0. Cross-Checking Constants (Src/ + c/ + specs/*.tla + tests/mc/)"
+echo "================================================================"
+python3 "$ROOT_DIR/specs/check_constants.py"
+
 if (( ! REAL_ONLY )); then
-  mkdir -p "$TOOLS_DIR" "$(dirname "$TLC_JAR")"
+  ensure_tlc_jar
 
-  if [[ ! -f "$TLC_JAR" ]]; then
-    echo "[verify-models] Staging tla2tools.jar in $TLC_JAR ..."
-    curl -fsSL https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar -o "$TLC_JAR"
-  fi
-
+  echo ""
   echo "================================================================"
   echo " 1. TLA+ Model Checking (Real TLC)"
   echo "================================================================"
@@ -193,30 +278,29 @@ if (( ! REAL_ONLY )); then
     -DMC_LINK_REAL_CIR -DMC_LINK_REAL_HASH -I"$ROOT_DIR/c" \
     "$ROOT_DIR/tests/mc/mc_c_invariants.c" "$TOOLS_DIR/cir.o" "$TOOLS_DIR/hash.o" -o "$TOOLS_DIR/mc_c_real"
   "$TOOLS_DIR/mc_c_real"
-
-  echo "--- Compiling & running tests/mc/test_bsd_wx_tree.c (OpenBSD + NetBSD) ---"
-  "$CC" -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
-    -DAIWN_OS_OPENBSD=1 -DAIWN_OS_NETBSD=0 \
-    "$ROOT_DIR/tests/mc/test_bsd_wx_tree.c" -o "$TOOLS_DIR/test_bsd_wx_openbsd"
-  "$TOOLS_DIR/test_bsd_wx_openbsd"
-  "$CC" -std=c11 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
-    -DAIWN_OS_OPENBSD=0 -DAIWN_OS_NETBSD=1 \
-    "$ROOT_DIR/tests/mc/test_bsd_wx_tree.c" -o "$TOOLS_DIR/test_bsd_wx_netbsd"
-  "$TOOLS_DIR/test_bsd_wx_netbsd"
 fi
 
 echo ""
 echo "================================================================"
-echo " 3. Real-Code Model Checking (AIR + c/ + On-the-Fly Src/*.HC)"
+echo " 3. Real-Code Model Checking (AIR + c/ + BSD W^X + s390x + Src/*.HC)"
 echo "================================================================"
 run_real_code_mc
 
-if (( RUN_FRAMA_C )); then
+air_dir="$(resolve_air_dir)"
+if [[ -x "$air_dir/scripts/verify-models.sh" ]]; then
+  echo ""
+  echo "================================================================"
+  echo " 4. Decoupled AIR Verification ($air_dir/scripts/verify-models.sh)"
+  echo "================================================================"
+  air_args=()
+  if (( REAL_ONLY )); then air_args+=(--real-only); fi
+  if (( RUN_FRAMA_C )); then air_args+=(--frama-c); fi
+  "$air_dir/scripts/verify-models.sh" "${air_args[@]}"
+elif (( RUN_FRAMA_C )); then
   echo ""
   echo "================================================================"
   echo " 4. Frama-C WP Proofs (vendor/air/tests/proof.c)"
   echo "================================================================"
-  air_dir="$(resolve_air_dir)"
   frama-c -cpp-extra-args="-I$air_dir/include" -wp -wp-rte -wp-prover qed,z3 -wp-timeout 15 \
     -wp-fct air_operand,air_arity,air_has_side_effect,air_fold_un,air_fold_bin,air_fold_icmp,air_is_pow2,air_is_identity_rhs,air_is_zero_rhs,x64_put,x64_rex_w,x64_modrm,x64_cc_from_air,x64_fixup,x64_patch_rel32 \
     "$air_dir/tests/proof.c"

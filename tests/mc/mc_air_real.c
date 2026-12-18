@@ -248,10 +248,12 @@ static void enumerate_cfgs(CfgScratch *sc, unsigned k, unsigned sw_used,
     }
   }
 
-  /* AIR_SWITCH: 1 case + 1 default across all distinct pairs (t1 != t2)
-   * covering both raw case targets and default_block forwarding. */
+  /* AIR_SWITCH: 1 case + 1 default across all distinct ordered pairs (t1 != t2)
+   * covering both case < default and backward default < case topologies. */
   for (unsigned t1 = 0; t1 < f->nb; t1++) {
-    for (unsigned t2 = t1 + 1; t2 < f->nb; t2++) {
+    for (unsigned t2 = 0; t2 < f->nb; t2++) {
+      if (t2 == t1)
+        continue;
       sc->switches[sw_used] = (AirSwitch){
           .start = case_used, .count = 1, .default_block = t2};
       sc->cases[case_used] = (AirSwitchCase){.key = 0, .span = 0, .block = t1};

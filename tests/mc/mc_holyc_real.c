@@ -29,18 +29,19 @@ typedef int64_t Bool;
 /* Real bit indices matching Src/KernelA.HH */
 enum {
   JOBCf_LOCKED = 0,
-  JOBf_HIGHEST_PRIORITY = 0,
-  JOBf_DONT_FILTER = 2,
-  JOBT_TEXT_INPUT = 2,
-  JOBT_MSG = 3,
-  TASKf_AWAITING_MSG = 2,
-  TASKf_SUSPENDED = 3,
-  TASKf_IDLE = 4,
-  TASKf_CMD_LINE_PMT = 5,
+  JOBf_DONT_FILTER = 3,
+  JOBf_HIGHEST_PRIORITY = 4,
+  JOBT_TEXT_INPUT = 0,
+  JOBT_MSG = 1,
+  TASKf_SUSPENDED = 2,
+  TASKf_IDLE = 3,
+  TASKf_CMD_LINE_PMT = 4,
   TASKf_FILTER_INPUT = 6,
-  DOCf_DO_FULL_REFRESH = 1,
-  SEMA_REFRESH_IN_PROGRESS = 0,
-  SEMA_JUST_PUMP_MSGS = 1,
+  TASKf_AWAITING_MSG = 9,
+  DOCf_DO_FULL_REFRESH = 21,
+  SEMA_REFRESH_IN_PROGRESS = 8,
+  SEMA_JUST_PUMP_MSGS = 18,
+  SEMA_SEMAS_NUM = 21,
 };
 
 /* ---- Minimal struct layouts matching HolyC field names ---- */
@@ -129,7 +130,7 @@ static CCPU g_cpu;
 static CCPU *Gs = &g_cpu;
 static CTask *adam_task = NULL;
 static CTask *sys_winmgr_task = NULL;
-static I64 sys_semas[8];
+static I64 sys_semas[SEMA_SEMAS_NUM];
 static CWinMgrGlbls winmgr;
 static CCntsGlbls cnts;
 static CDoc *g_cur_doc = NULL;
