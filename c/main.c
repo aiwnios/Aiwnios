@@ -1571,6 +1571,7 @@ static void BootAiwnios(char *bootstrap_text) {
     PrsAddSymbolNaked("CL_Tan", (void *)CL_Tan, 1);
     PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
     PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
+    PrsAddSymbolNaked("CL_IsFFIThunk", (void *)CL_IsFFIThunk, 1);
 #if AIWN_ARCH_E2K
     PrsAddSymbol("AiwnE2kDecode", STK_E2kDecode, 3);
     // AIR emits symbolic references to these libc operations in AOT code.

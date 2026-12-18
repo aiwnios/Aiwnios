@@ -368,6 +368,9 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     if (d->kind == DK_SHORT) {
       CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), CL_RelocName(d->misc),
                         CL_MiscLo(d->misc) + r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
+    } else if (d->kind == DK_AOT_SYM && d->sym_name) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), d->sym_name,
+                        r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
     } else if (info->is_aot) {
       CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), "",
                         (int64_t)image_off + (int64_t)d->off + r->addend,

@@ -24,10 +24,15 @@ void *CL_SymValByName(const char *name) {
     return NULL;
   if (h->type & HTT_FUN) {
     CHashFun *fun = (CHashFun *)h;
-    if (!fun->fun_ptr || fun->fun_ptr == &DoNothing ||
-        fun->fun_ptr == INVALID_PTR)
+    if (!(fun->base.flags & HC_FF_INTERNAL) && fun->fun_ptr &&
+        fun->fun_ptr != &DoNothing && fun->fun_ptr != INVALID_PTR)
+      return fun->fun_ptr;
+    // _intern / unresolved extern HTT_FUN entries must not mask the C FFI
+    // export entry (e.g. Sqrt -> STK_sqrt thunk rather than opcode 0x6E).
+    CHash *exp_h = HashFind((char *)name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
+    if (!exp_h)
       return NULL;
-    return fun->fun_ptr;
+    h = exp_h;
   }
   if (h->type & HTT_GLBL_VAR) {
     CHashGlblVar *glbl = (CHashGlblVar *)h;
@@ -80,7 +85,8 @@ int32_t CL_FunArgRawByName(const char *name, int64_t i) {
 // migrated to direct host-ABI calls.
 int32_t CL_FunCImportKindByName(const char *name) {
   CHashFun *f = FunByName(name);
-  if (f) {
+  if (f && !(f->base.flags & HC_FF_INTERNAL) && f->fun_ptr &&
+      f->fun_ptr != &DoNothing && f->fun_ptr != INVALID_PTR) {
     if (f->base.flags & CLSF_CIMPORT_NAKED)
       return 2;
     return (f->base.flags & CLSF_CIMPORT) != 0 ? 1 : 0;

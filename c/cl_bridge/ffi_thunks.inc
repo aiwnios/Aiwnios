@@ -54,7 +54,7 @@ void CL_RegisterFFIThunk(void *addr) {
     cl_ffi_thunk_grow(512);
   else if (cl_ffi_thunk_used * 2 >= cl_ffi_thunk_cap)
     cl_ffi_thunk_grow(cl_ffi_thunk_cap * 2);
-  if (cl_ffi_thunk_addrs) {
+  if (cl_ffi_thunk_addrs && cl_ffi_thunk_used + 1 < cl_ffi_thunk_cap) {
     size_t mask = cl_ffi_thunk_cap - 1;
     size_t idx = cl_ffi_thunk_hash(a) & mask;
     while (cl_ffi_thunk_addrs[idx] && cl_ffi_thunk_addrs[idx] != a)
@@ -69,10 +69,10 @@ void CL_RegisterFFIThunk(void *addr) {
   atomic_flag_clear_explicit(&cl_ffi_thunk_lock, memory_order_release);
 }
 
-int32_t CL_IsFFIThunk(uint64_t addr) {
+int64_t CL_IsFFIThunk(uint64_t addr) {
   if (!addr || atomic_load_explicit(&cl_ffi_thunk_count, memory_order_acquire) == 0)
     return 0;
-  int32_t found = 0;
+  int64_t found = 0;
   while (atomic_flag_test_and_set_explicit(&cl_ffi_thunk_lock,
                                            memory_order_acquire)) {
   }

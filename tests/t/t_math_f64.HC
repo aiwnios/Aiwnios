@@ -46,6 +46,16 @@ F64 JitDipe(I64 x, I64 z, F64 e) {
   return ASin((y_front - y_back) / TEST_CAR_LEN);
 }
 
+// HolyC F64 helpers for testing indirect function-pointer calls across
+// mixed HolyC-ABI (XMM/FPR) and C-import FFI-thunk (GPR) targets.
+F64 MyScale(F64 a, F64 b) {
+  return a * 10.0 + b;
+}
+
+F64 MyUnaryMix(F64 x) {
+  return x * 3.0 + 1.25;
+}
+
 // Non-constant function-pointer table so calls cannot be constant-folded.
 U8 *g_unary_fns[14];
 U8 *g_binary_fns[2];
@@ -141,6 +151,24 @@ U0 TestJitMathF64() {
   MathCheck("ind local ATan", (*fp_atan)(vy), 0.7853981633974483);
   MathCheck("ind local Arg",  (*fp_arg)(v3, v4), 0.9272952180016122);
   MathCheck("ind local Pow",  (*fp_pow)(v2, v5), 32.0);
+
+  // Indirect typed function pointers calling HolyC F64 functions AND
+  // dynamically swapping between HolyC functions and C-import FFI thunks.
+  F64 (*fp_holyc2)(F64 a, F64 b);
+  fp_holyc2 = &MyScale;
+  sink += PoisonGpr2(0xCAFE0001DEAD0002, 0xBEEF0003FEED0004);
+  MathCheck("ind HolyC MyScale", (*fp_holyc2)(1.5, 2.25), 17.25);
+  fp_holyc2 = &Pow;
+  sink += PoisonGpr2(0x0101010101010101, 0x0202020202020202);
+  MathCheck("ind swap Pow", (*fp_holyc2)(v2, v5), 32.0);
+  fp_holyc2 = &MyScale;
+  MathCheck("ind swap MyScale", (*fp_holyc2)(3.25, 0.5), 33.0);
+
+  F64 (*fp_holyc1)(F64 x);
+  fp_holyc1 = &MyUnaryMix;
+  MathCheck("ind HolyC MyUnaryMix", (*fp_holyc1)(2.5), 8.75);
+  fp_holyc1 = &ASin;
+  MathCheck("ind swap ASin", (*fp_holyc1)(vx), 0.5235987755982989);
 
   g_unary_fns[0] = &Sin;
   g_unary_fns[1] = &Cos;
@@ -244,6 +272,11 @@ U0 TestAotMathF64() {
       "  MathCheck(\"AOT Floor\", Floor(-2.1), -3.0);\n"
       "  MathCheck(\"AOT Ceil\",  Ceil(-2.9), -2.0);\n"
       "  MathCheck(\"AOT Helper\", AotHelperAdd(1.25, 2.75), 4.0);\n"
+      "  F64 (*afp)(F64 a, F64 b);\n"
+      "  afp = &AotHelperAdd;\n"
+      "  MathCheck(\"AOT ind Helper\", (*afp)(1.25, 2.75), 4.0);\n"
+      "  afp = &Pow;\n"
+      "  MathCheck(\"AOT ind Pow\", (*afp)(2.0, 5.0), 32.0);\n"
       "  MathCheck(\"AOT Sinh\",  Sinh(1.0), 1.1752011936438014);\n"
       "  MathCheck(\"AOT Clamp\", Clamp(5.5, 1.0, 4.0), 4.0);\n"
       "  return 1;\n"

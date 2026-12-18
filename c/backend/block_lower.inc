@@ -674,6 +674,29 @@ static unsigned air_helper_addr(AirLower *al, CCmpCtrl *cc, const char *name,
 #endif
     return air_imm(al, (uint64_t)(uintptr_t)host, AIR_I64);
   }
+  if (al->is_aot && cc && cc->backend_user_data5 && name && *name) {
+    /* HolyC direct-handoff AOT compiles drain CL_AotAsmRelocCount(), not the C
+     * backend's code_misc queue.  Record an IET_IMM_I64 slot directly. */
+    int idx = -1;
+    for (int i = 0; i < al->ndata; i++) {
+      if (al->data[i].kind == DK_AOT_SYM && al->data[i].sym_name &&
+          !strcmp(al->data[i].sym_name, name)) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0) {
+      DataItem *d = air_data_add(al, DK_AOT_SYM, 8, NULL);
+      if (!d || !air_data_push(al, d, NULL, 8)) {
+        al->err = "helper aot slot oom";
+        return 0;
+      }
+      d->sym_name = name;
+      idx = al->ndata - 1;
+    }
+    unsigned slot = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
+    return air_load_mem(al, slot, RT_I64i);
+  }
   CCodeMisc *m = CL_RelocMiscForName(cc, name);
   if (!m) { al->err = "helper reloc misc missing"; return 0; }
   int idx = air_find_data(al, DK_RELOC, m);
@@ -2116,6 +2139,121 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         int cap = nargs > 0 ? nargs : 1;
         int *isf = (int *)calloc((size_t)cap, sizeof *isf);
         int declared = hf ? fun_arg_raws(hf, isf, cap) : 0;
+        int is_unknown_indirect =
+            !is_ffi_thunk && !sig &&
+            (!hf || (CL_FunNodeFlags(hf) & CLSF_FUNPTR)) &&
+            fnode->op != IC_SHORT_ADDR &&
+            !(fnode->op == IC_RELOC && (!al_wasm_mode(al) && cname && *cname)) &&
+            !(fnode->op == IC_I64 && call_addr != 0) &&
+            jvm_return_raw == RT_UNDEF && !al_wasm_mode(al);
+        int has_dyn_f64 = 0;
+        if (is_unknown_indirect) {
+          for (int i = 0; i < nargs; i++) {
+            int f = (hf && i < declared) ? (isf[i] == RT_F64)
+                                         : (i < orig_nargs && is_f64(pv[i].raw));
+            isf[i] = f;
+            if (f)
+              has_dyn_f64 = 1;
+          }
+        }
+        if (is_unknown_indirect && has_dyn_f64) {
+          /* Unknown indirect callee with F64 args may point to either a
+           * HolyC/naked function (FPR args) or a CL_MakeFFIThunk wrapper (GPR
+           * args).  Dispatch on CL_IsFFIThunk(callee) so both work. */
+          int has_vargs_node = orig_nargs >= 2 &&
+                               pv[orig_nargs - 1].origin < (uint32_t)n &&
+                               FLAT_AT(pv[orig_nargs - 1].origin)->op == __IC_VARGS;
+          int is_vargs = fun_is_vargs(hf) || has_vargs_node;
+          int has_vargc_val = 0, vargc_imm = 0;
+          unsigned vargc_val = 0;
+          if (is_vargs && orig_nargs >= 2) {
+            int ai = orig_nargs - 2;
+            if (ai < orig_nargs && pv[ai].origin < (uint32_t)n &&
+                (FLAT_AT(pv[ai].origin)->op == IC_I64 ||
+                 FLAT_AT(pv[ai].origin)->op == IC_F64)) {
+              int64_t cnt = (int64_t)FLAT_AT(pv[ai].origin)->integer;
+              if (cnt < 0) cnt = 0;
+              if (cnt > 256) cnt = 256;
+              vargc_imm = (int)cnt;
+            } else {
+              unsigned vr = ba[ai];
+              unsigned lim = air_imm(al, 256, AIR_I64);
+              unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
+              vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
+              has_vargc_val = 1;
+            }
+          }
+          unsigned callee_val = callee.known_addr
+              ? air_imm(al, (uint64_t)callee.known_addr, AIR_I64)
+              : air_ensure_bits(al, &callee);
+          unsigned callee_var = air_new_var(al, AIR_I64);
+          air_vset(al, callee_var, callee_val);
+          unsigned *ba_vars = (unsigned *)calloc((size_t)cap, sizeof *ba_vars);
+          unsigned *f64_vars = (unsigned *)calloc((size_t)cap, sizeof *f64_vars);
+          for (int i = 0; i < nargs; i++) {
+            ba_vars[i] = air_new_var(al, AIR_I64);
+            air_vset(al, ba_vars[i], ba[i]);
+            if (isf[i]) {
+              unsigned fv = (i < orig_nargs)
+                  ? air_ensure_f64(al, &pv[i])
+                  : air_emit(al, AIR_BITCAST_I2F, AIR_F64, ba[i], 0, 0, 0, 0);
+              f64_vars[i] = air_new_var(al, AIR_F64);
+              air_vset(al, f64_vars[i], fv);
+            }
+          }
+          unsigned vargc_var = 0;
+          if (has_vargc_val) {
+            vargc_var = air_new_var(al, AIR_I64);
+            air_vset(al, vargc_var, vargc_val);
+          }
+          unsigned chk_fn = air_helper_addr(al, cc, "CL_IsFFIThunk",
+                                            (void *)&CL_IsFFIThunk, 1);
+          AirCallArg chk_arg[1] = {{callee_val, 0}};
+          unsigned is_thunk = air_emit_call(al, chk_fn, 0, 0, chk_arg, 1, 0,
+                                            0, 0, 0, 0);
+          unsigned ret_var = air_new_var(al, AIR_I64);
+          air_spill_stack(al, stack, sp, 0);
+          unsigned br_blk = al->cur_block;
+          air_seal_exit(al, AIR_JNZ, is_thunk, 0);
+
+          /* Target is not an FFI thunk: pass F64 arguments in FPRs. */
+          air_start_block(al);
+          AirCallArg *ca_fpr = (AirCallArg *)calloc((size_t)cap, sizeof *ca_fpr);
+          for (int i = 0; i < nargs; i++) {
+            ca_fpr[i].is_f64 = (uint8_t)(isf[i] != 0);
+            ca_fpr[i].val = air_vget(al, isf[i] ? f64_vars[i] : ba_vars[i]);
+          }
+          unsigned fpr_vargc = has_vargc_val ? air_vget(al, vargc_var) : 0;
+          unsigned ret_fpr = air_emit_call(al, air_vget(al, callee_var), 0, 0,
+                                           ca_fpr, (unsigned)nargs, 0, is_vargs,
+                                           has_vargc_val, vargc_imm, fpr_vargc);
+          free(ca_fpr);
+          air_vset(al, ret_var, ret_fpr);
+          unsigned fpr_end_blk = al->cur_block;
+          air_seal_exit(al, AIR_JMP, 0, 0);
+
+          /* Target is a CL_MakeFFIThunk wrapper: pass all arguments in GPRs. */
+          unsigned thunk_blk = air_start_block(al);
+          al->f.block[br_blk].target = thunk_blk;
+          AirCallArg *ca_gpr = (AirCallArg *)calloc((size_t)cap, sizeof *ca_gpr);
+          for (int i = 0; i < nargs; i++) {
+            ca_gpr[i].is_f64 = 0;
+            ca_gpr[i].val = air_vget(al, ba_vars[i]);
+          }
+          unsigned gpr_vargc = has_vargc_val ? air_vget(al, vargc_var) : 0;
+          unsigned ret_gpr = air_emit_call(al, air_vget(al, callee_var), 0, 0,
+                                           ca_gpr, (unsigned)nargs, 0, is_vargs,
+                                           has_vargc_val, vargc_imm, gpr_vargc);
+          free(ca_gpr);
+          air_vset(al, ret_var, ret_gpr);
+
+          unsigned join_blk = air_start_block(al);
+          al->f.block[fpr_end_blk].target = join_blk;
+          ret = air_vget(al, ret_var);
+          free(ba_vars);
+          free(f64_vars);
+          free(isf);
+        } else {
         for (int i = 0; i < nargs; i++) {
           if (is_ffi_thunk)
             isf[i] = 0;
@@ -2261,6 +2399,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
         free(isf);
         free(ca);
+        }
       }
       free(pv);
       free(ba);
@@ -3768,6 +3907,10 @@ retry_placement:;
       CL_AotAsmRelocAdd(aiwn_publish_code_ptr(data_blob + d->off),
                         "__aiwn_pgo_counters", (int64_t)d->pgo_byte_off,
                         11 /* IET_IMM_I64 */, 8);
+    }
+    if (d->kind == DK_AOT_SYM && d->sym_name) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(data_blob + d->off),
+                        d->sym_name, 0, 11 /* IET_IMM_I64 */, 8);
     }
     if (d->kind == DK_RELOC && d->misc) {
       if (!al->is_aot) {

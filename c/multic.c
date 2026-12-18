@@ -486,6 +486,22 @@ static int64_t BoundGuestCpuCount(int64_t count) {
   return count > GUEST_CPU_LIMIT ? GUEST_CPU_LIMIT : count;
 }
 
+/* Startup CPU topology snapshot, captured once before any guest thread pins
+ * itself.  Core 0's threadrt() calls aiwn_pin_thread_affinity(0) before
+ * Boot() reaches mp_cnt(), and worker pthreads spawned by Core 0 inherit
+ * Core 0's 1-CPU affinity mask.  Both mp_cnt() and aiwn_pin_thread_affinity()
+ * therefore read from this immutable startup snapshot rather than re-querying
+ * sched_getaffinity(0, ...) after pinning has narrowed the calling mask. */
+#  if AIWN_OS_WINDOWS
+static INIT_ONCE win_cpu_count_once = INIT_ONCE_STATIC_INIT;
+static int64_t win_guest_cpu_count = 1;
+static int win_allowed_cpus[GUEST_CPU_LIMIT];
+static int win_allowed_cpu_count = 0;
+#  elif !defined(__EMSCRIPTEN__) && !AIWN_OS_HAIKU
+static int startup_allowed_cpus[GUEST_CPU_LIMIT];
+static int startup_allowed_cpu_count = 0;
+#  endif
+
 CHashTable *glbl_table;
 
 #  ifdef __APPLE__
@@ -531,22 +547,6 @@ static void aiwn_raise_thread_priority(int urgent) {
 #    endif
 }
 
-/* Startup CPU topology snapshot, captured once before any guest thread pins
- * itself.  Core 0's threadrt() calls aiwn_pin_thread_affinity(0) before
- * Boot() reaches mp_cnt(), and worker pthreads spawned by Core 0 inherit
- * Core 0's 1-CPU affinity mask.  Both mp_cnt() and aiwn_pin_thread_affinity()
- * therefore read from this immutable startup snapshot rather than re-querying
- * sched_getaffinity(0, ...) after pinning has narrowed the calling mask. */
-#  if AIWN_OS_WINDOWS
-static INIT_ONCE win_cpu_count_once = INIT_ONCE_STATIC_INIT;
-static int64_t win_guest_cpu_count = 1;
-static int win_allowed_cpus[GUEST_CPU_LIMIT];
-static int win_allowed_cpu_count = 0;
-#  elif !defined(__EMSCRIPTEN__) && !AIWN_OS_HAIKU
-static int startup_allowed_cpus[GUEST_CPU_LIMIT];
-static int startup_allowed_cpu_count = 0;
-#  endif
-
 /* Best-effort CPU affinity pinning for guest worker cores so each HolyC core
  * stays warm in its local L1/L2 cache instead of bouncing across sockets.
  * Disabled when AIWN_NO_AFFINITY is set to a non-zero value. */
@@ -560,6 +560,7 @@ static void aiwn_pin_thread_affinity(int core) {
    * Because main() and SpawnCore() invoke mp_cnt() before launching Core 0,
    * the snapshot already reflects the unpinned process-wide mask. */
   int64_t guest_cpus = mp_cnt();
+  (void)guest_cpus;
 #    if AIWN_OS_WINDOWS
   if (win_allowed_cpu_count > 0) {
     DWORD target = (DWORD)win_allowed_cpus[core % win_allowed_cpu_count];
