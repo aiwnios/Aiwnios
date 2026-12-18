@@ -35,6 +35,43 @@
 #  include <unistd.h>
 #endif
 
+/* These allocator locks use fixed low bits in aligned int64_t words.
+ * Match the target's bit-op storage width: locked_flags is also shared
+ * with HolyC. Keep x86's compiler-visible sequentially consistent RMW,
+ * use acquire/release on ARM64's byte and RV64's low 32-bit word, and
+ * retain the existing locked bit operations on the other targets. */
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
+#  if AIWN_ARCH_X86_64
+typedef int64_t MemLockUnit;
+#  elif AIWN_ARCH_AARCH64
+typedef uint8_t MemLockUnit;
+#  else
+typedef uint32_t MemLockUnit __attribute__((__may_alias__));
+#  endif
+_Static_assert(__atomic_always_lock_free(sizeof(MemLockUnit), 0),
+               "native allocator lock must be lock-free");
+static inline int mem_lock_test_set(int64_t *word, unsigned bit) {
+  const MemLockUnit mask = (MemLockUnit)(UINT64_C(1) << bit);
+  return !!(__atomic_fetch_or((MemLockUnit *)word, mask,
+                           AIWN_ARCH_X86_64 ? __ATOMIC_SEQ_CST : __ATOMIC_ACQUIRE)
+            & mask);
+}
+static inline void mem_lock_clear(int64_t *word, unsigned bit) {
+  const MemLockUnit mask = (MemLockUnit)(UINT64_C(1) << bit);
+  (void)__atomic_fetch_and((MemLockUnit *)word, (MemLockUnit)~mask,
+                          AIWN_ARCH_X86_64 ? __ATOMIC_SEQ_CST : __ATOMIC_RELEASE);
+}
+static inline int mem_lock_held(int64_t *word, unsigned bit) {
+  const MemLockUnit mask = (MemLockUnit)(UINT64_C(1) << bit);
+  return !!(__atomic_load_n((MemLockUnit *)word, __ATOMIC_ACQUIRE) & mask);
+}
+#else
+#  define mem_lock_test_set(word, bit) LBts((word), (bit))
+#  define mem_lock_clear(word, bit) LBtr((word), (bit))
+/* Existing E2K, s390x and WASM LBt performs a sequentially consistent read. */
+#  define mem_lock_held(word, bit) LBt((word), (bit))
+#endif
+
 // Bounds checker (native 64-bit targets, enabled via `-a`):
 // Reserves a single contiguous relocatable virtual arena [aiwn_bc_base, +span)
 // for data-heap allocations plus a 1-byte-per-8-byte shadow map `aiwn_bc_shadow`.
@@ -174,15 +211,15 @@ static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
 #  endif
   /* Round up to the OS page size (16 KiB on Apple Silicon, 4 KiB elsewhere). */
   size_t stride = (bytes + ps - 1u) & ~(ps - 1u);
-  while (LBts(&bc_arena_lock, 0))
+  while (mem_lock_test_set(&bc_arena_lock, 0))
     PAUSE;
   char *p = bc_arena_bump;
   if ((uintptr_t)(p - (char *)aiwn_bc_base) + stride > aiwn_bc_span) {
-    LBtr(&bc_arena_lock, 0);
+    mem_lock_clear(&bc_arena_lock, 0);
     return NULL;
   }
   bc_arena_bump = p + stride;
-  LBtr(&bc_arena_lock, 0);
+  mem_lock_clear(&bc_arena_lock, 0);
 #  if defined(_WIN64) || defined(_WIN32)
   if (!VirtualAlloc(p, stride, MEM_COMMIT, PAGE_READWRITE))
     return NULL;
@@ -589,12 +626,12 @@ static CSlab *slab_reserve(int is_code, int node) {
   s->is_code = is_code;
   for (i = 0; i < 20; i++)
     QueInit(&s->free[i]);
-  while (LBts(&slab_init_lock, 0))
+  while (mem_lock_test_set(&slab_init_lock, 0))
     PAUSE;
   CSlab **head = is_code ? &slab_code : &slab_data_node[node];
   s->next = __atomic_load_n(head, __ATOMIC_RELAXED);
   __atomic_store_n(head, s, __ATOMIC_RELEASE);
-  LBtr(&slab_init_lock, 0);
+  mem_lock_clear(&slab_init_lock, 0);
   return s;
 }
 
@@ -624,7 +661,7 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
     if (!first)
       first = slab_reserve(is_code, node);
     for (CSlab *s = first; s && !r; s = s->next) {
-      while (LBts(&s->lock, 0))
+      while (mem_lock_test_set(&s->lock, 0))
         PAUSE;
       // Recycle the smallest free chunk that can hold this order, splitting
       // it down and parking the upper halves on the smaller free lists.
@@ -677,7 +714,7 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
           r->pags = pags;
         }
       }
-      LBtr(&s->lock, 0);
+      mem_lock_clear(&s->lock, 0);
     }
     if (!r && attempt == 0)
       slab_reserve(is_code, node); // Nothing fit: try one more fresh slab.
@@ -692,7 +729,7 @@ static void slab_release(CMemBlk *blk) {
   int64_t k = blk->order, off = (char *)blk - s->base;
   if (k < 0 || k >= 20)
     return;
-  while (LBts(&s->lock, 0))
+  while (mem_lock_test_set(&s->lock, 0))
     PAUSE;
   int64_t bumped = s->bump - s->base;
   for (;;) {
@@ -715,7 +752,7 @@ static void slab_release(CMemBlk *blk) {
   m->order = k;
   m->slab = s;
   QueIns(&m->base, &s->free[k]);
-  LBtr(&s->lock, 0);
+  mem_lock_clear(&s->lock, 0);
 }
 #    endif
 
@@ -736,8 +773,9 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
     CMemBlk *p = slab_carve(hc->is_code_heap, pags, &s);
     if (p) {
       QueIns(&p->base, hc->mem_blks.last);
-      p->pags = pags;
-      p->slab = s;
+      /* slab_carve already initialized these fields under the slab lock.
+       * Other heaps sharing this slab inspect buddy metadata during release;
+       * the per-heap lock does not protect redundant rewrites here. */
 #      if AIWN_CAP_DUAL_CODE_MAP
       p->rw = p;
       p->rx = (hc->is_code_heap && s->rx_base)
@@ -977,7 +1015,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
     throw(*(int64_t *)"BadMAll");
   if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
     cnt += 16;
-  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
+  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_ACQUIRE);
   int64_t arena_idx = 0;
   CHeapCtrlArena *arena = mt ? PickArenaMT(hc, &arena_idx) : &hc->arenas[0];
   // When mt != 0, PickArenaMT() acquired arena_lock[arena_idx]; every exit
@@ -1004,7 +1042,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   if (ret == (CMemUnused *)&new_nul) {
   new_lunk:
     if (mt) {
-      while (LBts(&hc->locked_flags, 1))
+      while (mem_lock_test_set(&hc->locked_flags, 1))
         PAUSE;
     }
     // One backing region for 256 pages (~1MB) instead of 17 (~68KB): the
@@ -1030,7 +1068,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
       // Fix: bit 1 was locked above, not bit 2 -- unlocking the wrong bit
       // left every later allocation spinning forever on OOM.
       if (mt) {
-        LBtr(&hc->locked_flags, 1);
+        mem_lock_clear(&hc->locked_flags, 1);
         mem_arena_unlock(hc, arena_idx);
       }
       mem_set_wnp(old_wnp);
@@ -1040,7 +1078,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
     ret->sz = (pags << MEM_PAG_BITS) - sizeof(CMemBlk);
     arena->malloc_free_lst = ret;
     if (mt)
-      LBtr(&hc->locked_flags, 1);
+      mem_lock_clear(&hc->locked_flags, 1);
   }
   // Chip off
   //
@@ -1074,7 +1112,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   }
 big:
   if (mt) {
-    while (LBts(&hc->locked_flags, 1))
+    while (mem_lock_test_set(&hc->locked_flags, 1))
       PAUSE;
   }
   ret = (CMemUnused *)MemPagTaskAlloc(1 + ((cnt + sizeof(CMemBlk)) >> MEM_PAG_BITS), hc);
@@ -1083,7 +1121,7 @@ big:
     ret = ((CMemBlk *)ret)->rw;
 #endif
   if (mt)
-    LBtr(&hc->locked_flags, 1);
+    mem_lock_clear(&hc->locked_flags, 1);
   if (!ret) {
 #if defined(__EMSCRIPTEN__)
     {
@@ -1176,7 +1214,7 @@ void __AIWNIOS_Free(void *ptr) {
     throw(*(int64_t *)"BadFree");
   }
   cnt = un->sz;
-  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
+  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_ACQUIRE);
   /* Concurrent frees on different arenas share this heap-wide byte counter. */
   if (mt)
     __atomic_fetch_sub(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
@@ -1205,12 +1243,12 @@ void __AIWNIOS_Free(void *ptr) {
     // CMemBlk
     // page start
     if (mt) {
-      while (LBts(&hc->locked_flags, 1))
+      while (mem_lock_test_set(&hc->locked_flags, 1))
         PAUSE;
     }
     MemPagTaskFree((CMemBlk *)((char *)(un) - sizeof(CMemBlk)), hc);
     if (mt)
-      LBtr(&hc->locked_flags, 1);
+      mem_lock_clear(&hc->locked_flags, 1);
   }
   if (mt)
     mem_arena_unlock(hc, which_bucket);
@@ -1284,7 +1322,9 @@ void HeapCtrlDel(CHeapCtrl *ct) {
       hook(ct);
   }
   int old = SetWriteNP(0);
-  while (Bt(&ct->locked_flags, 1))
+  /* The caller must prevent new heap users before destruction. This
+     acquire pairs with release of an already-held backing-list lock. */
+  while (mem_lock_held(&ct->locked_flags, 1))
     PAUSE;
   for (m = (CMemBlk *)ct->mem_blks.next; &m->base != &ct->mem_blks; m = next) {
     next = (CMemBlk *)m->base.next;
