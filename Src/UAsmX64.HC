@@ -850,6 +850,11 @@ bad:
       if(cur->flags&X86_OPCF_REXW)
         if(!(rex&0b1000))
           goto next;
+      // Per Intel SDM, 0x90 without REX.B is always NOP (never XCHG eax, eax);
+      // REX.B=1 (0x41 0x90 / 0x49 0x90) encodes XCHG r8d/r8, eax/rax.
+      if(cur->po==0x90&&cur->_0f==-1&&(cur->flags&X86_OPCF_ADD_REG)&&
+         cur->addi_reg==0&&!(rex&1))
+        goto next;
     }
     if(cur->flags&X86_OPCF_MODRM) {
       DecodeSib(data,rex,&ext,NULL,NULL,NULL,NULL,&len);
@@ -994,9 +999,13 @@ next:
 	    X86LinePrint(&line,"U64 %s ",RegIdx2Str(cur->operands[cnt].u8[1],8));
 	    break;
 	  case X86_OPERAND_RMx:
-	    if(_66) 
+	    // In 64-bit mode, near indirect CALL (FF /2) and JMP (FF /4) are
+	    // f64 (always 64-bit), and PUSH (FF /6) is d64 (64-bit unless 0x66).
+	    if(cur->_0f==-1&&cur->po==0xff&&((ext&7)==2||(ext&7)==4))
+	      PrintRMMode(&line,seg_prefix,rex,data,8,_67);
+	    else if(_66) 
 	      PrintRMMode(&line,seg_prefix,rex,data,2,_67);
-	    else if(!(rex&0b1000))
+	    else if(!(rex&0b1000)&&!(cur->_0f==-1&&cur->po==0xff&&(ext&7)==6))
 	      PrintRMMode(&line,seg_prefix,rex,data,4,_67);
 	    else
 	      PrintRMMode(&line,seg_prefix,rex,data,8,_67);

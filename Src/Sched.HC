@@ -80,7 +80,7 @@ extern U0 AiwnWasmYield(I64 park_task,I64 next_task);
 #else
 #define TaskContextSave AIWNIOS_SetJmp(Fs->context_save_area)
 #ifndef TARGET_S390X
-// Breakpoint patching writes a raw AArch64 BRK opcode (0xd4200000); skip on s390x.
+// Per-target software breakpoint patching via WriteProtectMemCpy; skip on s390x.
 #define AIWN_TASK_PATCH_BPTS 1
 #endif
 #endif
@@ -115,10 +115,26 @@ U0 TaskContextRestore(CTask *task) {
   //TODO increase Gs->swap_center;
 #ifdef AIWN_TASK_PATCH_BPTS
   CBpt *bp;
+#ifdef TARGET_X86
+  U8 bpt_op=OC_BPT;
+#endif
+#ifdef TARGET_AARCH64
+  U32 bpt_op=0xd4200000;
+#endif
+#ifdef TARGET_RISCV
+  U32 bpt_op=0x00100073;
+#endif
   if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
     for(bp=task->bpt_lst;bp;bp=bp->next) {
-      //https://github.com/scottt/debugbreak 
-      *bp->addr=0xd4200000;
+#ifdef TARGET_X86
+      WriteProtectMemCpy(bp->addr,&bpt_op,1);
+#endif
+#ifdef TARGET_AARCH64
+      WriteProtectMemCpy(bp->addr,&bpt_op,4);
+#endif
+#ifdef TARGET_RISCV
+      WriteProtectMemCpy(bp->addr,&bpt_op,4);
+#endif
     }
   }
 #endif
@@ -152,7 +168,15 @@ U0 Yield() {
   CBpt *bp;
   if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
     for(bp=task->bpt_lst;bp;bp=bp->next) {
-      *bp->addr=bp->val;
+#ifdef TARGET_X86
+      WriteProtectMemCpy(bp->addr,&bp->val,1);
+#endif
+#ifdef TARGET_AARCH64
+      WriteProtectMemCpy(bp->addr,&bp->val,4);
+#endif
+#ifdef TARGET_RISCV
+      WriteProtectMemCpy(bp->addr,&bp->val,4);
+#endif
     }
   }
 #endif

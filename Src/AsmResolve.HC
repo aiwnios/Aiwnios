@@ -105,7 +105,7 @@ U0 AOTGlblsResolve(CCmpCtrl *cc,CAOT *tmpaot)
 	    tmpie=CAlloc(sizeof(CAOTImportExport));
 	  tmpie->type=IET_REL32_EXPORT;
 	  if (tmpex->type & HTT_FUN)
-	    tmpie->rip=tmpf->exe_addr;
+	    tmpie->rip=tmpex(CHashFun *)->exe_addr;
 	  else if (tmpex->type & HTT_GLBL_VAR)
 	    tmpie->rip=tmpex(CHashGlblVar *)->data_addr_rip;
 	  else

@@ -116,7 +116,8 @@ public U0 ProfRep(I64 filter_cnt=1,Bool leave_it=OFF)
   I64 i,hits,rip,last_rip=0,routine_total=0;
   F64 total_time;
   U8 buf[256],buf2[256],last_buf[256];
-  if (!LBtr(&pf_prof_active,0))
+  Bool was_active=LBtr(&pf_prof_active,0);
+  if (!was_active)
     "Profiler Not Active\n";
   if (!pf_buf_in_ptr)
     "No Profiler Statistic\n";
@@ -150,11 +151,12 @@ public U0 ProfRep(I64 filter_cnt=1,Bool leave_it=OFF)
       "$$GREEN$$%6.2f%08X:%s\n$$FG$$",100*routine_total/total_time,
 	    routine_total,last_buf;
     "Total Time:%0.6fs\n",total_time/JIFFY_FREQ;
-    if (leave_it) {
-      //MPSetProfilerInt(&ProfTimerInt,pf_cpu,10000);
-      LBts(&pf_prof_active,0);
-    } else
-      MPSetProfilerInt(NULL,pf_cpu,0);
   }
+  // Always stop the profiler timer interrupt unless actively kept running,
+  // even when zero samples were recorded (pf_buf_in_ptr == 0).
+  if (was_active && leave_it) {
+    LBts(&pf_prof_active,0);
+  } else
+    MPSetProfilerInt(NULL,pf_cpu,0);
 #endif
 }

@@ -28,14 +28,14 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
   Bool first=TRUE;
 
   while (etype=*src++) {
-#ifdef TARGET_E2K
-    // Only unnamed ordinary imports continue an existing symbol group.
-    // ABS_ADDR, DATA_HEAP and MODULE64 also have empty names.
-    if (!first && (etype<IET_REL_I0 || etype>IET_REL_RISCV)) {
+    // Only unnamed import records continue an existing symbol group.
+    // ABS_ADDR, DATA_HEAP, MAIN, and MODULE64 also carry empty names.
+    if (!first && !((etype>=IET_REL_I0 && etype<=IET_REL_RISCV) ||
+        etype==IET_ASM_IMM32 || etype==IET_ASM_IMM64 ||
+        etype==IET_ASM_IMM_DEREF32 || etype==IET_ASM_IMM_DEREF64)) {
       *_src=src-1;
       return;
     }
-#endif
     i=*src(U32 *)++;
     off=0;
     width=4;
@@ -44,12 +44,8 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
       case IET_E2K_LITERAL64:
 #endif
       case IET_REL_I0 ... IET_REL_RISCV:
-#ifdef TARGET_E2K
-        // CMain.HC stores an I32 signed addend before the import name.
-        off=*src(I32*)++;
-#else
-        off=*src(U32*)++;
-#endif
+        // CMain.HC stores an I32 signed addend before the import name on all targets.
+        off=*src(I32 *)++;
         width=8;
     }
     st_ptr=src;
@@ -187,29 +183,20 @@ U0 SysSymImportsResolve(U8 *st_ptr,I64 ld_flags)
   }
 }
 
-#ifdef TARGET_RISCV
-#define AIWN_AOT_IMPORT_ADDENDS 1
-#endif
-#ifdef TARGET_E2K
-#define AIWN_AOT_IMPORT_ADDENDS 1
-#endif
 U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 {
   U8 *ptr2,*ptr3,*st_ptr;
-  I64 i,j,cnt,etype;
+  I64 i,j,etype,off,nbytes;
   CHashExport *tmpex=NULL;
-#ifndef TARGET_E2K
-  I64 val;
-  I32 val32;
-#endif
-  aot_deref_cnt=0;
-#ifdef TARGET_E2K
   CBinFile *header=module_base-sizeof(CBinFile);
   U8 *src_end=header(U8 *)+header->file_size;
-  I64 image_bytes=src-module_base,off,nbytes,text_len,label_bytes;
-  U8 *labels;
+  I64 image_bytes=src-module_base;
   U64 value;
+#ifdef TARGET_E2K
+  I64 text_len,label_bytes;
+  U8 *labels;
 #endif
+  aot_deref_cnt=0;
   while (etype=*src++) {
     i=*src(U32 *)++;
 #ifdef TARGET_E2K
@@ -266,12 +253,11 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
       goto lp1_next;
     }
 #endif
-#ifdef AIWN_AOT_IMPORT_ADDENDS
-    //Use an if, not another range case: adding this range to this switch
-    //miscompiles the C frontend's bounded-switch lowering during bootstrap.
+    // Use an if, not another range case: adding this range to the switch
+    // miscompiles the C frontend's bounded-switch lowering during bootstrap.
+    // CMain.HC emits [U32 rip, I32 addend] for IET_REL_I0..IET_REL_RISCV on all targets.
     if (etype>=IET_REL_I0 && etype<=IET_REL_RISCV)
-      src+=4; // [bin offset, target addend]
-#endif
+      src+=4;
     st_ptr=src;
     src+=StrLen(st_ptr)+1;
     switch (etype) {
@@ -300,14 +286,10 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	HashAdd(tmpex,Fs->hash_table);
 	SysSymImportsResolve(st_ptr,ld_flags);
 	break;
-#ifdef AIWN_AOT_IMPORT_ADDENDS
       case IET_REL_I0...IET_REL_RISCV:
 	src=st_ptr-9;
 	LoadOneImport(&src,module_base,ld_flags);
 	break;
-#else
-      case IET_REL_I0...IET_IMM_I64:
-#endif
       case IET_ASM_IMM32:
       case IET_ASM_IMM64:
       case IET_ASM_IMM_DEREF32:
@@ -315,9 +297,8 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	src=st_ptr-5;
 	LoadOneImport(&src,module_base,ld_flags);
 	break;
-#ifdef TARGET_E2K
       case IET_ABS_ADDR:
-        // CMain.HC writes U32 sites even for 64-bit target values.
+        // CMain.HC writes U32 patch sites even for 64-bit target addresses on all targets.
         if (i>(src_end-src)/4)
           throw('BinModul');
         if (ld_flags&LDF_NO_ABSS)
@@ -333,8 +314,9 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
           }
         break;
       case IET_CODE_HEAP ... IET_ZEROED_DATA_HEAP:
-        // The Aiwnios format is [size, initial data for DATA_HEAP,
-        // i pairs of U32 site and I32 addend], not TempleOS site-only.
+        // Unified Aiwnios wire format emitted by CMain.HC on all targets:
+        // [size (I32 for code heap, I64 for data heap), initial data bytes for
+        //  DATA_HEAP, then i pairs of (U32 site, I32 addend)].
         if (etype<=IET_ZEROED_CODE_HEAP) {
           if (src_end-src<4)
             throw('BinModul');
@@ -370,72 +352,12 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
           WriteProtectMemCpy(module_base+off,&value,8);
         }
         break;
-#else
-      case IET_ABS_ADDR:
-	if (ld_flags & LDF_NO_ABSS)
-	  src+=i*sizeof(U64);
-	else {
-	  cnt=i;
-	  for (j=0;j<cnt;j++) {
-	    ptr2=module_base+*src(U64 *)++;
-	    val=*ptr2(U64 *)+module_base;
-	    WriteProtectMemCpy(ptr2,&val,8);
-	  }
-	}
-	break;
-
-      start:
-	case IET_CODE_HEAP:
-	  ptr3=MAlloc(*src(I32 *)++,Fs->code_heap);
-	  break;
-	case IET_ZEROED_CODE_HEAP:
-	  ptr3=CAlloc(*src(I32 *)++,Fs->code_heap);
-	  break;
-      end:
-	if (*st_ptr) {
-	  tmpex=CAlloc(sizeof(CHashExport));
-	  tmpex->str=StrNew(st_ptr);
-	  tmpex->type=HTT_EXPORT_SYS_SYM|HTF_IMM;
-	  tmpex->val=ptr3;
-	  HashAdd(tmpex,Fs->hash_table);
-	}
-	cnt=i;
-	for (j=0;j<cnt;j++) {
-	  ptr2=module_base+*src(U32 *)++;
-	  val32=*ptr2(I32 *)+ptr3;
-	  WriteProtectMemCpy(ptr2,&val32,4);
-	}
-	break;
-
-      start:
-	case IET_DATA_HEAP:
-	  ptr3=MAlloc(*src(I64 *)++);
-	  break;
-	case IET_ZEROED_DATA_HEAP:
-	  ptr3=CAlloc(*src(I64 *)++);
-	  break;
-      end:
-	if (*st_ptr) {
-	  tmpex=CAlloc(sizeof(CHashExport));
-	  tmpex->str=StrNew(st_ptr);
-	  tmpex->type=HTT_EXPORT_SYS_SYM|HTF_IMM;
-	  tmpex->val=ptr3;
-	  HashAdd(tmpex,Fs->hash_table);
-	}
-	cnt=i;
-	for (j=0;j<cnt;j++) {
-	  ptr2=module_base+*src(U32 *)++;
-	  val=*ptr2(I64 *)+ptr3;
-	  WriteProtectMemCpy(ptr2,&val,8);
-	}
-	break;
-#endif
     }
 #ifdef TARGET_E2K
 lp1_next:;
+#endif
     if (src>=src_end)
       throw('BinModul');
-#endif
   }
 }
 
@@ -540,12 +462,11 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
     }
   }
 #else
+  I64 nbytes;
   while (etype=*src++) {
     i=*src(U32 *)++;
-    switch(etype) {
-      case IET_REL_I0 ... IET_REL_RISCV:
-        src+=4; //Nroot,in Aiwnios AOT,i do [binoff,offset]
-    }
+    if (etype>=IET_REL_I0 && etype<=IET_REL_RISCV)
+      src+=4; // CMain.HC emits [U32 rip, I32 addend] on all targets.
     st_ptr=src;
     src+=StrLen(st_ptr)+1;
     switch (etype) {
@@ -557,15 +478,16 @@ U0 LoadPass2(U8 *src,U8 *module_base,I64)
 	LoadPass3();
         break;
       case IET_ABS_ADDR:
-        src+=sizeof(U64)*i;
+        src+=sizeof(U32)*i;
         break;
       case IET_CODE_HEAP:
       case IET_ZEROED_CODE_HEAP:
-        src+=4+sizeof(U32)*i;
+        src+=4+8*i;
         break;
       case IET_DATA_HEAP:
       case IET_ZEROED_DATA_HEAP:
-        src+=8+sizeof(U32)*i;
+        nbytes=*src(I64 *)++;
+        src+=nbytes+8*i;
         break;
     }
   }
@@ -612,7 +534,18 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
 #ifdef TARGET_S390X
   if (!module_align || bfh->bin_signature!=0x53333930) {
 #else
+#ifdef TARGET_X86
+  // Cmp() emits 'X86' (or 'OX86' on OpenBSD); accept legacy 'TOSB' too.
+  if (!module_align || (bfh->bin_signature!='X86' &&
+      bfh->bin_signature!='OX86' && bfh->bin_signature!=BIN_SIGNATURE_VAL)) {
+#else
+#ifdef TARGET_AARCH64
+  if (!module_align || (bfh->bin_signature!='ARM' &&
+      bfh->bin_signature!=BIN_SIGNATURE_VAL)) {
+#else
   if (!module_align || bfh->bin_signature!=BIN_SIGNATURE_VAL) {
+#endif
+#endif
 #endif
 #endif
 #endif

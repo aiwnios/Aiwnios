@@ -49,29 +49,65 @@ U0 WasmDbgInfoFix() {
 #endif
 I64 *TaskRegAddr(CTask *t,I64 r,I64 raw_type=RT_U64) {
 #ifdef TARGET_AARCH64
-  //See swapctxAARCH64.s
-  if(raw_type!=RT_F64) {
-    if(8<=r<=15) {
+  //See swapctxAARCH64.s: [0..12]=x18..x30, [13..20]=d8..d15, [21]=sp
+  if(raw_type==RT_F64) {
+    if(8<=r<=15)
       return &t->context_save_area[13+r-8];
-    } else if(18<=r<=30)
+  } else {
+    if(18<=r<=30)
       return &t->context_save_area[r-18];
   }
 #endif
 #ifdef TARGET_X86
+  //See swapctxX86.s / swapctxWIN.s:
+  //  0 rip, 1 rsp, 2 rbp, 3 r11, 4..7 r12..r15, 8 rbx,
+  //  9..17 xmm6..xmm14, 19 xmm15 (Win64 callee-saved), 20 r10, 21 rdi, 22 rsi
   if(raw_type==RT_F64) {
-    if(6<=r<=15) {
-      return &t->context_save_area[9+r-6];
+    if(HOST_ABI=='Win') {
+      if(6<=r<=14)
+        return &t->context_save_area[9+r-6];
+      if(r==15)
+        return &t->context_save_area[19];
     }
   } else {
     switch(r) {
-      case REG_RBX: return &t->context_save_area[3];
-      case 10...15: return &t->context_save_area[4+r-10];
-
+      case REG_RSP: return &t->context_save_area[1];
+      case REG_RBP: return &t->context_save_area[2];
+      case REG_RBX: return &t->context_save_area[8];
+      case REG_RSI: return &t->context_save_area[22];
+      case REG_RDI: return &t->context_save_area[21];
+      case 10: return &t->context_save_area[20];
+      case 11: return &t->context_save_area[3];
+      case 12...15: return &t->context_save_area[4+r-12];
     }
   }
 #endif
+#ifdef TARGET_RISCV
+  //See swapctxRISCV.s: [0]=ra(x1), [1]=sp(x2), [2]=fp(x8), [3]=s1(x9),
+  //  [4..13]=s2..s11(x18..x27), [14..15]=fs0..fs1(f8..f9), [16..25]=fs2..fs11(f18..f27)
+  if(raw_type==RT_F64) {
+    if(r==8||r==9)
+      return &t->context_save_area[14+r-8];
+    if(18<=r<=27)
+      return &t->context_save_area[16+r-18];
+  } else {
+    if(r==1)
+      return &t->context_save_area[0];
+    if(r==2)
+      return &t->context_save_area[1];
+    if(r==8)
+      return &t->context_save_area[2];
+    if(r==9)
+      return &t->context_save_area[3];
+    if(18<=r<=27)
+      return &t->context_save_area[4+r-18];
+  }
+#endif
 #ifdef TARGET_S390X
-  if(raw_type!=RT_F64) {
+  if(raw_type==RT_F64) {
+    if(8<=r<=15)
+      return &t->context_save_area[10+r-8];
+  } else {
     if(6<=r<=10)
       return &t->context_save_area[3+r-6];
     if(r==11)

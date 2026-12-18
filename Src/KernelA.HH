@@ -3314,7 +3314,9 @@ class CBpt
 class CExcept
 {
   CExcept *next,*last;
-  I64 AARCH64_except_pad[2048];
+  // 512 B covers every target context (max RV64 = 208 B, x86/Win64 = 184 B,
+  // AArch64 = 176 B, s390x = 144 B, E2K = 88 B, WASM = 16 B) with >2x headroom.
+  I64 AARCH64_except_pad[64];
 };
 
 class CFPU

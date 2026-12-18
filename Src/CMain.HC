@@ -449,6 +449,11 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 #endif
 
   fbuf=ExtDft(filename,"PRJ.Z");
+  if (!FileFind(fbuf)) {
+    PrintErr("File not found: \"%s\".\n",fbuf);
+    Free(fbuf);
+    return 1;
+  }
   fbuf2=MStrPrint("#include \"%s\"",fbuf);
   if (map_name)
     fbuf3=ExtDft(map_name,"MAP.Z");

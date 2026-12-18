@@ -408,24 +408,26 @@ Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
     res=FALSE;
     tmpb->next=task->bpt_lst;
     task->bpt_lst=tmpb;
-    if (task==GetDebuggedProcess && live)
+    if (task==GetDebuggedProcess && live) {
 #ifdef TARGET_X86
-      addr(U8*)[0]=OC_BPT;
+      U8 bpt_op=OC_BPT;
+      WriteProtectMemCpy(addr,&bpt_op,1);
 #endif
 #ifdef TARGET_AARCH64
-      //https://github.com/scottt/debugbreak
-      *addr=0xd4200000;
+      U32 bpt_op=0xd4200000;
+      WriteProtectMemCpy(addr,&bpt_op,4);
 #endif
 #ifdef TARGET_RISCV
-	  ;//*addr=0x00100073; TODO TODO
+      U32 bpt_op=0x00100073;
+      WriteProtectMemCpy(addr,&bpt_op,4);
 #endif
 #ifdef TARGET_S390X
-	  ;
+      ;
 #endif
-
 #ifdef TARGET_WASM
       ;//wasm code bytes are not patchable; breakpoints must use WasmState
 #endif
+    }
   }
   if(bl)
     BreakUnlock;
@@ -440,8 +442,17 @@ Bool BptR(U8 *addr,CTask *task=NULL,Bool live=TRUE,Bool rem=TRUE)
   if (!task) task=GetDebuggedProcess;
   bl=BreakLock;
   if (tmpb=BptFind(addr,task,rem)) {
-    if (task==GetDebuggedProcess && live)
-      *tmpb->addr=tmpb->val;
+    if (task==GetDebuggedProcess && live) {
+#ifdef TARGET_X86
+      WriteProtectMemCpy(tmpb->addr,&tmpb->val,1);
+#endif
+#ifdef TARGET_AARCH64
+      WriteProtectMemCpy(tmpb->addr,&tmpb->val,4);
+#endif
+#ifdef TARGET_RISCV
+      WriteProtectMemCpy(tmpb->addr,&tmpb->val,4);
+#endif
+    }
     res=TRUE;
     if (rem)
       Free(tmpb);
@@ -477,8 +488,17 @@ I64 B2(CTask *task=NULL,Bool live=TRUE)
   task->bpt_lst=NULL;
   while (tmpb) {
     tmpb1=tmpb->next;
-    if (task==GetDebuggedProcess && live)
-      *tmpb->addr=tmpb->val;
+    if (task==GetDebuggedProcess && live) {
+#ifdef TARGET_X86
+      WriteProtectMemCpy(tmpb->addr,&tmpb->val,1);
+#endif
+#ifdef TARGET_AARCH64
+      WriteProtectMemCpy(tmpb->addr,&tmpb->val,4);
+#endif
+#ifdef TARGET_RISCV
+      WriteProtectMemCpy(tmpb->addr,&tmpb->val,4);
+#endif
+    }
     Free(tmpb);
     tmpb=tmpb1;
     res++;
