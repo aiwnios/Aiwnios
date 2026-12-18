@@ -108,15 +108,27 @@ static int c_word_lbtr_be(uint64_t *be_word, int bit) {
   return (from_be64(old) >> bit) & 1;
 }
 
-static void *worker_c_byte_flipped(void *arg) {
+#if defined(__SANITIZE_THREAD__)
+#define AIWN_UNDER_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define AIWN_UNDER_TSAN 1
+#else
+#define AIWN_UNDER_TSAN 0
+#endif
+#else
+#define AIWN_UNDER_TSAN 0
+#endif
+
+static void *worker_c_word_be(void *arg) {
   BeLockState *st = (BeLockState *)arg;
   for (int i = 0; i < st->iters; i++) {
     int a = i & 15;
-    while (be_byte_lbts(&st->arena_lock_be, a, 8))
+    while (c_word_lbts_be(&st->arena_lock_be, a))
       sched_yield();
     /* Only lock bit 0 protects shared_sum (other bits test multi-bit independence). */
     if (a == 0) st->shared_sum += 1;
-    assert(be_byte_lbtr(&st->arena_lock_be, a, 8) == 1);
+    assert(c_word_lbtr_be(&st->arena_lock_be, a) == 1);
   }
   return NULL;
 }
@@ -133,8 +145,22 @@ static void *worker_holyc_be_byte(void *arg) {
   return NULL;
 }
 
+static void run_two_thread_mutex(void *(*fn0)(void *), void *(*fn1)(void *),
+                                 const char *label) {
+  BeLockState st = {.arena_lock_be = 0, .shared_sum = 0, .iters = 16000};
+  pthread_t t0, t1;
+  assert(pthread_create(&t0, NULL, fn0, &st) == 0);
+  assert(pthread_create(&t1, NULL, fn1, &st) == 0);
+  assert(pthread_join(t0, NULL) == 0);
+  assert(pthread_join(t1, NULL) == 0);
+  assert(st.arena_lock_be == 0);
+  assert(st.shared_sum == 2000); /* 16000 / 16 * 2 threads */
+  printf("[S390X-BITOPS-MC] Concurrent BE %s mutex (32000 ops): PASS.\n", label);
+}
+
 static void verify_concurrent_be_lock_mutex(void) {
-  /* Also verify canonical 64-bit word bit mask equals BE byte-flipped bit mask. */
+  /* Verify canonical 64-bit BE word bit mask equals BE byte-flipped bit mask
+   * across every bit 0..63. */
   for (int bit = 0; bit < 64; bit++) {
     uint64_t w_be = 0;
     assert(c_word_lbts_be(&w_be, bit) == 0);
@@ -143,15 +169,20 @@ static void verify_concurrent_be_lock_mutex(void) {
     assert(w_be == 0);
   }
 
-  BeLockState st = {.arena_lock_be = 0, .shared_sum = 0, .iters = 16000};
-  pthread_t t0, t1;
-  assert(pthread_create(&t0, NULL, worker_c_byte_flipped, &st) == 0);
-  assert(pthread_create(&t1, NULL, worker_holyc_be_byte, &st) == 0);
-  assert(pthread_join(t0, NULL) == 0);
-  assert(pthread_join(t1, NULL) == 0);
-  assert(st.arena_lock_be == 0);
-  assert(st.shared_sum == 2000); /* 16000 / 16 * 2 threads */
-  printf("[S390X-BITOPS-MC] Concurrent BE C-vs-HolyC arena_lock mutex (32000 ops): PASS.\n");
+  /* Same-width C11 atomic mutual exclusion (fully happens-before tracked by
+   * ThreadSanitizer): both 64-bit BE word atomics and 8-bit BE byte-flipped
+   * atomics must exclude cleanly across all 16 arena lock bits. */
+  run_two_thread_mutex(worker_c_word_be, worker_c_word_be, "64-bit C-word");
+  run_two_thread_mutex(worker_holyc_be_byte, worker_holyc_be_byte, "8-bit byte-flipped");
+
+  /* Mixed-width (64-bit word at base+0 vs 8-bit byte at base+7) hardware
+   * coherence check. TSan hashes synchronization objects by exact byte address,
+   * so it cannot infer a happens-before edge between distinct sub-object
+   * addresses of the same 64-bit word; run this under ASan+UBSan where actual
+   * hardware atomic coherence and lost-update absence are verified directly. */
+#if !AIWN_UNDER_TSAN
+  run_two_thread_mutex(worker_c_word_be, worker_holyc_be_byte, "mixed C-word vs BE-byte");
+#endif
 }
 
 int main(void) {

@@ -1003,23 +1003,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang libnuma-dev python3 curl
+            build-essential clang libnuma-dev python3 python3-z3 curl
 
       - name: Cache tla2tools.jar and MC build artifacts
         uses: actions/cache@v4
         with:
           path: ~/.cache/aiwn-mc
-          key: aiwn-mc-v1-${{ runner.os }}-${{ hashFiles('specs/*.tla', 'specs/*.cfg', 'tests/mc/**') }}
+          key: aiwn-mc-v2-${{ runner.os }}-${{ hashFiles('specs/*.tla', 'specs/*.cfg', 'tests/mc/**', 'vendor/air/specs/**', 'vendor/air/tests/mc/**') }}
           restore-keys: |
-            aiwn-mc-v1-${{ runner.os }}-
+            aiwn-mc-v2-${{ runner.os }}-
 
       - name: Run model-checking & real-code verification suite
         run: |
           export AIWN_MC_CACHE="$HOME/.cache/aiwn-mc"
           export TLA2TOOLS_JAR="$AIWN_MC_CACHE/tla2tools.jar"
+          export AIR_REQUIRE_Z3=1
           mkdir -p "$AIWN_MC_CACHE"
-          if [ ! -f "$TLA2TOOLS_JAR" ]; then
-            curl -fsSL https://github.com/tlaplus/tlaplus/releases/latest/download/tla2tools.jar -o "$TLA2TOOLS_JAR"
-          fi
           AIWN_MC_SKIP_TLC=1 ./scripts/test-mc.sh
           ./scripts/verify-models.sh

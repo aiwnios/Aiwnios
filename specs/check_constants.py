@@ -18,7 +18,7 @@ SPECS_DIR = ROOT / "specs"
 MC_HOLYC_REAL = ROOT / "tests" / "mc" / "mc_holyc_real.c"
 
 C_DEFINE_RE = re.compile(
-    r"^\s*#\s*define\s+([A-Za-z0-9_]+)\s+\(?\s*([0-9]+|0x[0-9A-Fa-f]+)\s*\)?\b"
+    r"^\s*#\s*define\s+([A-Za-z0-9_]+)\s+\(?\s*(0x[0-9A-Fa-f]+|[0-9]+)[uUlL]*\s*\)?(?:\s|/\*|//|$)"
 )
 TLA_CONST_RE = re.compile(r"^\s*([A-Za-z0-9_]+)\s*==\s*([0-9]+)\s*$")
 C_ENUM_BLOCK_RE = re.compile(r"\benum\s*\{([^}]*)\}\s*;?", re.DOTALL)
@@ -160,8 +160,13 @@ def main() -> int:
             )
         else:
             checked += 1
-    # Check SHADOW_VALS includes 0..8 and freed poison 253 (0xFD in c/mem.c)
-    freed_poison = mem_c_defs.get("BC_POISON_FREED", 0xFD)
+    # Check SHADOW_VALS includes 0..8 and freed poison parsed directly from c/mem.c
+    if "BC_POISON_FREED" not in mem_c_defs:
+        errors.append("c/mem.c: failed to parse BC_POISON_FREED")
+        freed_poison = -1
+    else:
+        freed_poison = mem_c_defs["BC_POISON_FREED"]
+        checked += 1
     shadow_m = re.search(r"SHADOW_VALS\s*==\s*\{([^}]+)\}", air_inv_text)
     if not shadow_m:
         errors.append("AirInvariants.tla: SHADOW_VALS set missing")

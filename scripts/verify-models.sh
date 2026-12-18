@@ -51,11 +51,11 @@ sha256_file() {
 
 ensure_tlc_jar() {
   mkdir -p "$TOOLS_DIR" "$(dirname "$TLC_JAR")"
-  if [[ -f "$TLC_JAR" ]]; then
+  if [[ -f "$TLC_JAR" && "${TLA2TOOLS_SKIP_SHA256:-0}" != "1" ]]; then
     local got
     got="$(sha256_file "$TLC_JAR")"
-    if [[ -z "${TLA2TOOLS_JAR:-}" && "$got" != "$TLA2TOOLS_SHA256" ]]; then
-      echo "[verify-models] Cached $TLC_JAR SHA-256 mismatch ($got != $TLA2TOOLS_SHA256); re-downloading..." >&2
+    if [[ "$got" != "$TLA2TOOLS_SHA256" ]]; then
+      echo "[verify-models] Cached $TLC_JAR SHA-256 mismatch ($got != $TLA2TOOLS_SHA256); re-downloading pinned v1.8.0..." >&2
       rm -f "$TLC_JAR"
     fi
   fi
