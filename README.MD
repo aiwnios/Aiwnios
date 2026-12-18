@@ -201,7 +201,12 @@ AIWN_BC_ABORT=1 ./build-native/aiwnios -a -dFc -t . mytest.HC
 ./scripts/ci-local.sh x64 arm64      # Local multi-target CI runner
 ```
 
-Key CLI flags: `-t <dir>` sets the `T:` boot drive, `-c` runs headless, `--tui` opens the terminal DolDoc UI, `-a` enables 1-byte-per-8-byte shadow-memory bounds checking, and `-dF` disables the internal debugger and fails fast on signals.
+Key CLI flags:
+- `-t <dir>` sets the `T:` boot drive root directory (does **not** enable terminal UI — use `--tui` for that).
+- `--tui` launches the interactive terminal DolDoc UI (`ExitAiwnios;` to quit).
+- `-c` runs headless in command-line mode; positional script paths passed with `-c` are resolved relative to the mounted `T:` drive (for example, with `-t .`, `mytest.HC` maps to `T:/mytest.HC` inside the current directory).
+- `-a` enables 1-byte-per-8-byte shadow-memory bounds checking (`AIWN_BC_ABORT=1` to abort on first fault).
+- `-dF` disables the internal debugger (`-d`) and fails fast on fatal signals (`-F`).
 
 ## TUI Mode
 

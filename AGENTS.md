@@ -9,8 +9,8 @@ Read **[docs/INDEX.md](docs/INDEX.md)** first for the repository map, build/test
 | Build WebAssembly (slim 1.7 MB runtime + gzipped assets) | `./scripts/build-wasm.sh` |
 | Run 12-case headless Node.js WASM test suite (no browser) | `./scripts/test-wasm.sh` |
 | Run single WASM test case | `./scripts/test-wasm.sh varoom` |
-| Build & verify native MIR (`-db` bootstrap + JIT smoke) | `./scripts/test-native.sh` |
-| Benchmark native MIR bootstrap (`perf stat`) | `./scripts/bench-native.sh` |
+| Build & verify native AIR (`-db` bootstrap + JIT smoke) | `./scripts/test-native.sh` |
+| Benchmark native AIR bootstrap (`perf stat`) | `./scripts/bench-native.sh` |
 | Serve WASM locally (COOP/COEP + `js-profiling`) | `./scripts/serve-wasm.sh` |
 | Clean build & test artifacts | `./scripts/clean.sh` |
 

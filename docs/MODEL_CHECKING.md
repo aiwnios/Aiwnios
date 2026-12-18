@@ -1,43 +1,53 @@
-# Model Checking & Concurrency Verification
+# Model Checking & Formal Verification
 
-This directory documents the formal specifications, C11 concurrency harnesses, and deterministic explicit-state schedule explorer used to verify Aiwnios's multicore scheduler, POSIX futex sleep/wake protocol, shared heap accounting, and WebAssembly JSPI worker ownership.
+Aiwnios verifies its multicore scheduler, POSIX/WASM sleep-wake protocols, shared heap and CIR arenas, BSD W^X twin-alias B-trees, big-endian `s390x` bitop consistency, AIR compiler invariants, 3-tier JIT/PGO concurrency, and custom sorting algorithms out-of-tree under `/tmp`, leaving zero build artifacts in the repository.
 
 ## Quick Start
 
-Run the full model-checking suite (out-of-tree under `/tmp`, leaving zero build artifacts in the repository):
-
 ```bash
-./scripts/test-mc.sh
+# Full suite: constants check, all 4 Aiwnios TLA+ TLC2 specs, exhaustive C11
+# state-space verifiers, real-code ASan+UBSan & TSan suites, and AIR's own
+# decoupled verification suite (AirTierPgo.tla + sort proofs + Tier/PGO MC)
+./scripts/verify-models.sh
+
+# Fast inner loop (constants check + real-code ASan+UBSan & TSan harnesses, skipping TLC2)
+./scripts/verify-models.sh --real-only
+
+# Include Frama-C WP proofs (when Frama-C + Z3 are installed)
+./scripts/verify-models.sh --frama-c
+
+# Run AIR's standalone decoupled verification suite directly
+./vendor/air/scripts/verify-models.sh
 ```
 
-This runs:
-1. `python3 specs/check_constants.py` — verifies that bit numbers in `specs/AiwnSchedWasm.tla` match `Src/KernelA.HH` and `Src/Sched.HC`, and that WASM task flags do not collide with kernel flags.
-2. `tests/mc/sched_sim.c` (compiled with `clang -std=c11 -O1 -fsanitize=address,undefined`) — exhaustive explicit-state DFS + reverse-reachability (`AG EF goal`) explorer over three models and three negative controls.
-3. `tests/mc/genmc_*.c` (compiled natively with `-fsanitize=address,undefined -pthread`, and optionally executed under `genmc` if installed).
-4. Optional `tlc` / `TLA2TOOLS_JAR` verification of `specs/AiwnSchedWasm.tla` against `specs/AiwnSchedWasm.cfg`.
+Both `scripts/verify-models.sh` and `vendor/air/scripts/verify-models.sh` verify the pinned `tla2tools.jar` (`v1.8.0`) SHA-256 checksum (`b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`) on both cached and downloaded copies.
 
-## Artifacts
+## What `scripts/verify-models.sh` Runs
 
-| File | Purpose |
-|---|---|
-| `specs/AiwnSchedWasm.tla` | TLA+ specification of multicore `JobQue`/`CoreAPSethTask`, 3-state futex sleep/wake, `BreakLock`/`BreakUnlock`, and WASM JSPI per-worker ownership + `WAKE_KILL`. |
-| `specs/AiwnSchedWasm.cfg` | TLC model configuration (`MaxJobs = 2`, 2 cores, 4 tasks) checking `SingleWorkerOwnership`, `NoParkedDeadTask`, `NoOrphanedBreakLock`, `NoLostFutexWakeup`, and `AllJobsProgress`. |
-| `specs/check_constants.py` | Cross-checks bit constants in `AiwnSchedWasm.tla` against `Src/KernelA.HH` and `Src/Sched.HC`. |
-| `tests/mc/sched_sim.c` | Zero-dependency C11 explicit-state schedule explorer with state deduplication, counterexample trace printing, `AG EF` progress verification, and negative-control bug checks. |
-| `tests/mc/mc_shims.h` | Shared C11 / GenMC atomic bit-op and simulated futex shims. |
-| `tests/mc/genmc_multic_posix.c` | GenMC / C11 harness for `c/platform/multic_posix.inc` (`MPSleepHP` / `MPAwake` 3-state futex protocol). |
-| `tests/mc/genmc_mem_arenas.c` | GenMC / C11 harness for `c/mem.c` per-arena locking and atomic `hc->used_u8s` accounting. |
-| `tests/mc/genmc_wasm_owners.c` | GenMC / C11 harness for `c/wasm_state.c` spinlock-protected `aiwn_task_owners` hash table and cross-core `coreWake`. |
+0. **`python3 specs/check_constants.py`**:
+   Cross-checks bit-index, layout, and shadow-poison constants across `Src/KernelA.HH`, `Src/Sched.HC`, `c/cir.h`, `c/aiwn_mem.h`, `c/mem.c`, ALL 4 TLA+ specs (`AiwnSchedWasm.tla`, `AiwnSrcFull.tla`, `AiwnMemCir.tla`, `AirInvariants.tla`), and `tests/mc/mc_holyc_real.c` (plus checks for `TASKf_*` bit collisions), failing loudly on any drift.
+1. **TLA+ Model Checking (TLC2)**:
+   Runs TLC2 on all 4 `.tla`/`.cfg` pairs in `specs/`:
+   - `specs/AiwnSchedWasm.tla` — Multicore `JobQue`/`CoreAPSethTask`, 3-state futex sleep/wake, `BreakLock`/`BreakUnlock`, and WASM JSPI worker ownership + `WAKE_KILL`.
+   - `specs/AiwnSrcFull.tla` — Full `Src/WinMgr.HC`, `Src/GrScrn.HC`, `Src/Job.HC`, `Src/MultiProc.HC`, `Src/KTask.HC`, `Src/Sched.HC` interaction invariants (`Inv_NoLeakedJobLock`, `Inv_RefreshSemaConsistent`, `Inv_ScrnUpdatedValid`, `Inv_NoZombieParkedStack`, and liveness properties).
+   - `specs/AiwnMemCir.tla` — Buddy slab coalescing, 32-byte SWAR `CHashTable` linear-probe/rehash/tombstones, and `CIRArray` chunk/order invariants.
+   - `specs/AirInvariants.tla` — AIR `structured_loops()` CFG/WASM-stack soundness and `wasm_match_mem_offset` + `-a` shadow bounds soundness.
+2. **Exhaustive C11 State-Space Verifiers (ASan + UBSan)**:
+   - `tests/mc/mc_air_exhaustive.c` — Exhaustive CFG/WASM-stack & 64-bit memory-offset state explorer.
+   - `tests/mc/mc_c_invariants.c` — Standalone and real-linked (`c/cir.c` + `c/hash.c`) state-space invariant checker.
+3. **Real-Code Model Checking (ASan + UBSan AND TSan `-fsanitize=thread`)**:
+   - `tests/mc/mc_air_real.c` (ASan+UBSan) — Directly `#include`s `vendor/air/src/wasm.c`; exhaustively tests `structured_loops()` across all `N=1..5` CFGs (including all ordered `AIR_SWITCH` pairs `t1 != t2`, covering both `case < default` and backward `default < case` topologies) and `33.66M` `wasm_match_mem_offset` pairs.
+   - `tests/mc/mc_c_real.c` + `mc_c_real_mem.c` + `mc_c_real_multic.c` + `mc_c_real_wasm_owner.c` (**ASan+UBSan AND TSan**) — Directly links/includes real `c/hash.c`, `c/cir.c`, `c/cque.c`, `c/mem.c`, `c/platform/multic_posix.inc`, and `c/wasm_state.c`, verifying against oracle models and concurrent thread stress.
+   - `tests/mc/test_bsd_wx_tree.c` (**ASan+UBSan AND TSan**) — Directly `#include`s real `c/platform/mem_bsd_wx.inc` for both OpenBSD (`mquery` + `shm_mkstemp`) and NetBSD (`PROT_MPROTECT` + `MAP_REMAPDUP`), verifying seqlock L1 cache, order-8 B-trees, and 4-reader/2-mutator concurrency.
+   - `tests/mc/mc_s390x_bitops.c` (**ASan+UBSan AND TSan**) — Exhaustively checks `1/2/4/8`-byte big-endian `bit ^= (sbytes - 1) << 3` equivalence with canonical 64-bit word bit masks and concurrent `arena_lock` mutual exclusion.
+   - `tests/mc/mc_holyc_real.c` (ASan+UBSan) — Uses `tests/mc/hc_to_c.py` to translate actual functions from `Src/MultiProc.HC`, `Src/WinMgr.HC`, `Src/Job.HC`, `Src/Sched.HC`, and `Src/CompilerA.HH` on the fly and exhaustively injects interleavings across `CoreAPSethTask`, `TaskMsg`/`TaskText`/`TaskWait`, `WinMgrRenderFrame`/`Refresh`, `TaskQueInsChild`, and `CirOrderEnsure`/`CirOrderRebuild`.
+4. **Decoupled AIR Formal Verification (`vendor/air/scripts/verify-models.sh`)**:
+   - `vendor/air/specs/AirTierPgo.tla` (TLC2) — Wait-free CAS state machine (`T0 -> COMPILING_T1 -> T1 -> COMPILING_T2 -> T2`), OOM fallbacks, `pgo_counters` lifetime, and `AirPgoProfile` locking invariants.
+   - `vendor/air/tests/mc/verify_sort.c` (ASan+UBSan) & `vendor/air/tests/mc/verify_sort_z3.py` (Z3 SMT) — Formal proofs and exhaustive verification of `air/sort.h` (Powersort `node_power()`, `N <= 5` branchless sorting networks, `med3()`, branchless Fluxsort partition, forward/backward stable merge, all `N=1..8` permutations, `N=1..16` 0-1 principle, and OOM `inplace_merge`).
+   - `vendor/air/tests/mc/mc_air_tier_pgo.c` (**ASan+UBSan AND TSan**) — Links `vendor/air/src/{air,tier,pgo,sched,text,x64_sysv,x64_win64,risc,s390x,wasm,jvm}.c` directly, hammering multi-arch `air_tier_compile`, live multi-thread `T0->T1->T2` promotion with live PGO counters, concurrent `AirPgoProfile` `add_ex`/`load`/`merge_save`, and `air_tier_entry_free` teardown.
+   - Optional `--frama-c`: runs Frama-C WP (`qed,z3`, `-wp-rte`) on `vendor/air/tests/proof.c`.
 
-## Verified Protocols & Fixed Bugs
+## Legacy Shims & Verified Protocols
 
-1. **POSIX `MPSleepHP` / `MPAwake` lost wakeup (`c/platform/multic_posix.inc`)**:
-   Replaced the racy two-flag (`no_sleep` + `wake_futex`) protocol with a single-word 3-state (`0 = idle`, `1 = waiting`, `2 = pending wake`) `__atomic_exchange_n(..., __ATOMIC_ACQ_REL)` state machine matching `c/platform/multic_e2k.inc`. Verified by `sched_sim` Model 1 and `genmc_multic_posix.c`.
-2. **Shared heap `used_u8s` data race (`c/mem.c`)**:
-   Changed non-atomic `hc->used_u8s += cnt` and `hc->used_u8s -= cnt` in `__AIWNIOS_MAlloc` / `__AIWNIOS_Free` to `__atomic_fetch_add` / `__atomic_fetch_sub` (`__ATOMIC_RELAXED`) so concurrent arenas on a shared `CHeapCtrl` never lose byte updates. Verified by `genmc_mem_arenas.c`.
-3. **WASM `aiwn_task_owners` hash table race (`c/wasm_state.c`)**:
-   Guarded `aiwn_owner_put` and `aiwn_owner_get2` with an acquire/release spinlock so workers never observe partially populated `(task, core)` slots or clobber concurrent linear probes. Verified by `genmc_wasm_owners.c`.
-4. **Orphaned `BreakLock` (`Src/Job.HC:TaskWait`, `Src/Sched.HC:TaskQueInsChild`)**:
-   Fixed `if (bl) BreakLock;` -> `if (bl) BreakUnlock;` so `TASKf_BREAK_LOCKED` is released and any `TASKf_PENDING_BREAK` is delivered on critical-section exit. Verified by `sched_sim` Model 2 and `AiwnSchedWasm.tla`.
-5. **WASM JSPI worker ownership & `WAKE_KILL` (`Sched.HC`, `KTask.HC`, `wasm_state.c`)**:
-   Verified `SingleWorkerOwnership`, `NoParkedDeadTask`, `NoOrphanedBreakLock`, and `AG EF` progress across cross-core `coreWake` handoffs and deferred `TaskEnd()` on dying tasks with `task_end_cb`. Verified by `sched_sim` Model 3 and `AiwnSchedWasm.tla`.
+- `tests/mc/sched_sim.c`, `tests/mc/mc_shims.h`, and `tests/mc/genmc_*.c` provide standalone C11/GenMC protocol harnesses for `multic_posix.inc`, `mem.c` arena accounting, `wasm_state.c` worker ownership, and `BreakLock`/`BreakUnlock` discipline (`scripts/test-mc.sh`).
+- See [docs/MODEL_CHECKING_REPORT.md](MODEL_CHECKING_REPORT.md) for the historical bug catalog caught and resolved by these specs and harnesses.
