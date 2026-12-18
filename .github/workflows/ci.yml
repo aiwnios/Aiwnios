@@ -334,11 +334,53 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install RISC-V cross-toolchain & qemu-user
+      - name: Cache built qemu-riscv64 binary
+        id: qemu_rv64_cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/qemu-riscv64
+          key: qemu-riscv64-${{ runner.os }}-10.0.2-v1
+
+      - name: Install RISC-V cross-toolchain & dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            cmake gcc-riscv64-linux-gnu libc6-dev-riscv64-cross qemu-user curl python3
+          pkgs="cmake gcc-riscv64-linux-gnu libc6-dev-riscv64-cross libglib2.0-0 curl python3"
+          if [ "${{ steps.qemu_rv64_cache.outputs.cache-hit }}" != "true" ]; then
+            pkgs="$pkgs build-essential ninja-build pkg-config libglib2.0-dev zlib1g-dev python3-pip python3-venv xz-utils"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Build upstream qemu-riscv64 (10.0.2)
+        if: steps.qemu_rv64_cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL --retry 3 --retry-delay 2 https://download.qemu.org/qemu-10.0.2.tar.xz -o /tmp/qemu-10.0.2.tar.xz
+          tar -xJf /tmp/qemu-10.0.2.tar.xz -C /tmp
+          mkdir -p /tmp/qemu-rv64-build /tmp/qemu-riscv64
+          (
+            cd /tmp/qemu-rv64-build
+            /tmp/qemu-10.0.2/configure \
+              --target-list=riscv64-linux-user \
+              --disable-docs \
+              --disable-werror \
+              --disable-system \
+              --enable-linux-user \
+              --disable-tools \
+              --disable-guest-agent \
+              --disable-capstone \
+              --disable-libdw \
+              --disable-fuse \
+              --disable-bpf
+          )
+          ninja -C /tmp/qemu-rv64-build -j"$(nproc)" qemu-riscv64
+          cp /tmp/qemu-rv64-build/qemu-riscv64 /tmp/qemu-riscv64/qemu-riscv64
+          strip /tmp/qemu-riscv64/qemu-riscv64
+          chmod 0755 /tmp/qemu-riscv64/qemu-riscv64
+          rm -rf /tmp/qemu-10.0.2.tar.xz /tmp/qemu-10.0.2 /tmp/qemu-rv64-build
+
+      - name: Prepend cached qemu-riscv64 to PATH
+        run: |
+          echo "/tmp/qemu-riscv64" >> "$GITHUB_PATH"
+          /tmp/qemu-riscv64/qemu-riscv64 --version
 
       - name: Setup Bazel
         uses: bazel-contrib/setup-bazel@0.18.0
@@ -383,6 +425,8 @@ jobs:
         env:
           QEMU_LD_PREFIX: /usr/riscv64-linux-gnu
         run: |
+          [ "$(command -v qemu-riscv64)" = "/tmp/qemu-riscv64/qemu-riscv64" ]
+          qemu-riscv64 --version
           flags=(
             --config=riscv64
             --copt=-I/tmp/sdl2-riscv64/include
