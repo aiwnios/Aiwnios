@@ -4,6 +4,7 @@
 #include "cir.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_arch.h"
+#include "aiwn_sort.h"
 #include "backend/aot_inline_bridge.h"
 #include "backend/jvm_bridge.h"
 #include "air/block_inline.h"
@@ -120,6 +121,9 @@ static uint64_t air_jit_fingerprint(const void *code, unsigned n) {
   return h;
 }
 
+#define AIR_JIT_LEAF_LESS(a, b) ((a).rip < (b).rip)
+AIWN_DEFINE_SORT(air_jit_leaf_sort, AirJitLeaf, AIR_JIT_LEAF_LESS)
+
 static int air_jit_leaf_cmp(const void *a, const void *b) {
   const AirJitLeaf *x = a, *y = b;
   return (x->rip > y->rip) - (x->rip < y->rip);
@@ -149,7 +153,7 @@ void AiwnJitInlineBindHcrt(const void *image, size_t size, const void *base,
         e->fingerprint) continue;
     jit_load[n++] = *e;
   }
-  qsort(jit_load, n, sizeof *jit_load, air_jit_leaf_cmp);
+  air_jit_leaf_sort(jit_load, n);
   for (unsigned i = 1; i < n; i++)
     if (jit_load[i-1].rip == jit_load[i].rip) return;
   jit_base = (uintptr_t)base;

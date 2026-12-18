@@ -1,4 +1,16 @@
+load("@rules_cc//cc:defs.bzl", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+cc_test(
+    name = "test_aiwn_sort",
+    size = "small",
+    srcs = ["test_aiwn_sort.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = ["//c:hdrs"],
+)
 
 test_suite(
     name = "air_cfg_test",

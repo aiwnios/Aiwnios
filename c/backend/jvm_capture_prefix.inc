@@ -86,6 +86,11 @@ static void hcrt_jvm_emit_boot_call(const char *path, unsigned long long rip,
   free(code.bytes);
 }
 
+#include "../aiwn_sort.h"
+
+#define HCRT_RIP_LESS(a, b) ((a) < (b))
+AIWN_DEFINE_SORT(hcrt_rip_sort, uint64_t, HCRT_RIP_LESS)
+
 static int hcrt_rip_compare(const void *a, const void *b) {
   uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
   return (x > y) - (x < y);
@@ -110,7 +115,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       while (count < sizeof offsets / sizeof offsets[0] && fscanf(in, "%llx", &rip) == 1)
         offsets[count++] = rip;
       fclose(in);
-      qsort(offsets, count, sizeof *offsets, hcrt_rip_compare);
+      hcrt_rip_sort(offsets, count);
     }
   }
   if (!count) return;

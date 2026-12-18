@@ -66,17 +66,16 @@ static inline int aiwn_numa_cpulist(const char *s, int node,
   return !*s;
 }
 
-static inline int aiwn_numa_node_cpu_order(const void *a, const void *b) {
-  const AiwnNumaCpu *x = a, *y = b;
-  if (x->node != y->node) return x->node < y->node ? -1 : 1;
-  return (x->cpu > y->cpu) - (x->cpu < y->cpu);
-}
+#include "../aiwn_sort.h"
 
-static inline int aiwn_numa_spread_order(const void *a, const void *b) {
-  const AiwnNumaCpu *x = a, *y = b;
-  if (x->rank != y->rank) return x->rank < y->rank ? -1 : 1;
-  return aiwn_numa_node_cpu_order(a, b);
-}
+#define AIWN_NUMA_NODE_CPU_LESS(a, b)                                          \
+  ((a).node != (b).node ? ((a).node < (b).node) : ((a).cpu < (b).cpu))
+AIWN_DEFINE_SORT(aiwn_numa_sort_node_cpu, AiwnNumaCpu, AIWN_NUMA_NODE_CPU_LESS)
+
+#define AIWN_NUMA_SPREAD_LESS(a, b)                                            \
+  ((a).rank != (b).rank ? ((a).rank < (b).rank)                                \
+                        : AIWN_NUMA_NODE_CPU_LESS(a, b))
+AIWN_DEFINE_SORT(aiwn_numa_sort_spread, AiwnNumaCpu, AIWN_NUMA_SPREAD_LESS)
 
 static inline int aiwn_numa_order(enum AiwnNumaPolicy policy,
                                  const cpu_set_t *allowed, size_t size,
@@ -101,12 +100,12 @@ static inline int aiwn_numa_order(enum AiwnNumaPolicy policy,
     free(cpus);
     return 0;
   }
-  qsort(cpus, n, sizeof(*cpus), aiwn_numa_node_cpu_order);
+  aiwn_numa_sort_node_cpu(cpus, n);
   if (policy == AIWN_NUMA_SPREAD) {
     for (unsigned j = 1; j < n; ++j)
       if (cpus[j].node == cpus[j - 1].node)
         cpus[j].rank = cpus[j - 1].rank + 1;
-    qsort(cpus, n, sizeof(*cpus), aiwn_numa_spread_order);
+    aiwn_numa_sort_spread(cpus, n);
   }
   if (n > cap) n = cap;
   memcpy(out, cpus, n * sizeof(*out));
