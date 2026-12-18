@@ -1375,7 +1375,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
   SetWriteNP(old);
 }
 
-char *__AIWNIOS_StrDup(char *str, void *t) {
+char *__AIWNIOS_StrDup(const char *str, void *t) {
   if (!str)
     return NULL;
   int64_t cnt = strlen(str);

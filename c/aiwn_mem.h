@@ -88,7 +88,7 @@ typedef struct __attribute__((packed)) CMemUnused {
 void *__AIWNIOS_CAlloc(int64_t cnt, void *t);
 void *__AIWNIOS_MAlloc(int64_t cnt, void *t);
 void __AIWNIOS_Free(void *ptr);
-char *__AIWNIOS_StrDup(char *str, void *t);
+char *__AIWNIOS_StrDup(const char *str, void *t);
 
 void HeapCtrlDel(CHeapCtrl *ct);
 extern void (*aiwn_tier_release_heap_hook)(CHeapCtrl *ct);

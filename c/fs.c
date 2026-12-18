@@ -685,6 +685,22 @@ static int64_t win_nt_filetime_to_unix(LARGE_INTEGER ft) {
              ? (int64_t)((t - AIWN_NT_EPOCH_DIFF_100NS) / 10000000ULL)
              : 0;
 }
+
+static int64_t win32_filetime_to_unix(FILETIME ft) {
+  LARGE_INTEGER li = {.LowPart = ft.dwLowDateTime,
+                      .HighPart = (LONG)ft.dwHighDateTime};
+  return win_nt_filetime_to_unix(li);
+}
+
+static int64_t win32_query_mtime(const char *fn) {
+  WIN32_FILE_ATTRIBUTE_DATA fad;
+  if (GetFileAttributesExA(fn, GetFileExInfoStandard, &fad))
+    return win32_filetime_to_unix(fad.ftLastWriteTime);
+  struct stat s;
+  if (!stat(fn, &s))
+    return s.st_mtime;
+  return 0;
+}
 #endif
 
 int64_t VFsUnixTime(char *name) {
@@ -698,10 +714,7 @@ int64_t VFsUnixTime(char *name) {
   AIWN_FILE_NETWORK_OPEN_INFORMATION info;
   if (win_nt_fs_init() && win_nt_query_full(fn, &info))
     return win_nt_filetime_to_unix(info.LastWriteTime);
-  struct stat s;
-  if (stat(fn, &s))
-    return 0;
-  return s.st_mtime;
+  return win32_query_mtime(fn);
 #else
   struct stat s;
   if (stat(fn, &s))
@@ -887,9 +900,7 @@ int64_t VFsFileInfo(char *name, int64_t meta[3]) {
     meta[0] =
         ((int64_t)fad.nFileSizeHigh << 32) | (int64_t)fad.nFileSizeLow;
   }
-  LARGE_INTEGER ft = {.LowPart = fad.ftLastWriteTime.dwLowDateTime,
-                      .HighPart = (LONG)fad.ftLastWriteTime.dwHighDateTime};
-  meta[1] = win_nt_filetime_to_unix(ft);
+  meta[1] = win32_filetime_to_unix(fad.ftLastWriteTime);
   return 1;
 }
 
@@ -1052,10 +1063,8 @@ char **VFsDirInfo(int64_t **meta) {
         if (is_dot)
           dot_idx = s64;
         int64_t is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        LARGE_INTEGER ft = {
-            .LowPart = data.ftLastWriteTime.dwLowDateTime,
-            .HighPart = (LONG)data.ftLastWriteTime.dwHighDateTime};
-        int64_t mtime = meta ? win_nt_filetime_to_unix(ft) : 0;
+        int64_t mtime =
+            meta ? win32_filetime_to_unix(data.ftLastWriteTime) : 0;
         int64_t size = 0;
         if (meta) {
           if (!is_dir)
@@ -1076,9 +1085,11 @@ char **VFsDirInfo(int64_t **meta) {
   if (dot_idx >= 0) {
     if (meta)
       m_buf[3 * dot_idx + 0] = children;
-  } else if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children, 0,
-                           1, meta != NULL)) {
-    return win_dir_cleanup_fail(ret, s64, m_buf);
+  } else {
+    int64_t root_mtime = meta ? win32_query_mtime(fn) : 0;
+    if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children,
+                      root_mtime, 1, meta != NULL))
+      return win_dir_cleanup_fail(ret, s64, m_buf);
   }
   ret[s64] = NULL;
   if (meta) {
