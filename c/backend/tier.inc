@@ -18,6 +18,86 @@
 static _Thread_local int aiwn_tier_wnp_active;
 static _Thread_local int aiwn_tier_saved_wnp;
 static _Thread_local size_t aiwn_tier_last_flush_bytes;
+static _Thread_local int aiwn_tier_in_heap_del;
+
+/* Per-CHeapCtrl ownership table for AirTierEntry objects.
+ * Keeps CHeapCtrl's ABI identical to Src/KernelA.HH (adam_hc is embedded by
+ * value in HolyC) while freeing every AirTierEntry, cloned IR snapshot, and
+ * PGO buffer cleanly when HeapCtrlDel(task->code_heap) tears down a task. */
+typedef struct AiwnTierNode {
+  struct AiwnTierNode *next;
+  CHeapCtrl *heap;
+  AirTierEntry *te;
+} AiwnTierNode;
+
+enum { AIWN_TIER_BUCKETS = 64 };
+static atomic_flag aiwn_tier_table_lock = ATOMIC_FLAG_INIT;
+static AiwnTierNode *aiwn_tier_buckets[AIWN_TIER_BUCKETS];
+
+static inline size_t aiwn_tier_bucket(const CHeapCtrl *heap) {
+  uintptr_t h = (uintptr_t)heap;
+  h ^= h >> 12;
+  h ^= h >> 24;
+  return (size_t)(h & (AIWN_TIER_BUCKETS - 1u));
+}
+
+static void aiwn_tier_release_heap(CHeapCtrl *heap) {
+  if (!heap) return;
+  size_t b = aiwn_tier_bucket(heap);
+  AiwnTierNode *owned = NULL;
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                           memory_order_acquire))
+    PAUSE;
+  AiwnTierNode **pp = &aiwn_tier_buckets[b];
+  while (*pp) {
+    AiwnTierNode *cur = *pp;
+    if (cur->heap == heap) {
+      *pp = cur->next;
+      cur->next = owned;
+      owned = cur;
+    } else {
+      pp = &cur->next;
+    }
+  }
+  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  if (!owned) return;
+  /* HeapCtrlDel is already reclaiming every CMemBlk in this code heap; skip
+   * per-handle A_FREE inside air_tier_entry_free to avoid double-freeing a
+   * stub that HolyC HashDel() already freed. */
+  aiwn_tier_in_heap_del = 1;
+  while (owned) {
+    AiwnTierNode *next = owned->next;
+    if (owned->te) {
+      uint8_t st = air_tier_entry_state(owned->te);
+      while (st == AIR_TIER_STATE_COMPILING_T1 ||
+             st == AIR_TIER_STATE_COMPILING_T2) {
+        PAUSE;
+        st = air_tier_entry_state(owned->te);
+      }
+      air_tier_entry_free(owned->te);
+    }
+    free(owned);
+    owned = next;
+  }
+  aiwn_tier_in_heap_del = 0;
+}
+
+static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te) {
+  if (!heap || !te) return;
+  __atomic_store_n(&aiwn_tier_release_heap_hook, aiwn_tier_release_heap,
+                   __ATOMIC_RELEASE);
+  AiwnTierNode *node = (AiwnTierNode *)malloc(sizeof(*node));
+  if (!node) return;
+  node->heap = heap;
+  node->te = te;
+  size_t b = aiwn_tier_bucket(heap);
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                           memory_order_acquire))
+    PAUSE;
+  node->next = aiwn_tier_buckets[b];
+  aiwn_tier_buckets[b] = node;
+  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+}
 
 static int air_has_backedge(const AirFunction *f) {
   for (unsigned k = 0; k < f->nb; k++) {
@@ -89,7 +169,8 @@ static void *aiwn_tier_alloc_code(void *ctx, size_t size, size_t align,
 static void aiwn_tier_free_code(void *ctx, void *handle) {
   (void)ctx;
   aiwn_tier_restore_wnp();
-  A_FREE(handle);
+  if (!aiwn_tier_in_heap_del)
+    A_FREE(handle);
 }
 
 static void aiwn_tier_flush_code(void *ctx, uint8_t *rw, void *exec,
@@ -243,6 +324,7 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   AirTierEntry *te = air_tier_compile(target, &al->f, blobs, (size_t)al->ndata,
                                       &cfg, &host, NULL);
   if (!te) return NULL;
+  aiwn_tier_track_entry(heap, te);
   __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
   if (total_bytes_out) *total_bytes_out = aiwn_tier_last_flush_bytes;
   return air_tier_entry_code(te);

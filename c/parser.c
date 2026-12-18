@@ -13,6 +13,7 @@ extern int64_t DoNothing(void);
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
+#include "aiwn_sort.h"
 #if AIWN_ARCH_E2K
 #include "e2k_runtime.h"
 #endif
@@ -132,6 +133,9 @@ void CodeCtrlDel(CCodeCtrl *ctrl) {
        &misc->base != ctrl->code_misc; misc = (CCodeMisc *)misc->base.next) {
     switch (misc->type) {
     case CMT_STRING:
+      if (!(misc->flags & CMF_STR_STOLEN))
+        A_FREE(misc->str);
+      break;
     case CMT_RELOC_U64:
     case CMT_LABEL:
     case CMT_STATIC_DATA:
@@ -1482,7 +1486,8 @@ next:
       Lex(ccmp->lex);
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a 'member'.");
-      if (!MemberFind(ccmp->lex->string, tc_class))
+      CMemberLst *off_mem = MemberFind(ccmp->lex->string, tc_class);
+      if (!off_mem)
         ParseErr(ccmp, "Class '%s' is missing member '%s'.", tc_class->base.str,
                  ccmp->lex->string);
       Lex(ccmp->lex);
@@ -1492,7 +1497,7 @@ next:
       CirSet(ic = CirNew(ccmp->code_ctrl),
              (CIRNode){
                  .op = IC_I64,
-                 .integer = MemberFind(ccmp->lex->string, tc_class)->off,
+                 .integer = off_mem->off,
              });
       CirInsTail(ccmp->code_ctrl, ic);
       binop_before = 0;
@@ -1930,9 +1935,10 @@ next:
            ccmp->code_ctrl->code_misc != &misc->base;
            misc = (CCodeMisc *)misc->base.next) {
         if (misc->type == CMT_STRING)
-          if (misc->str_len == ccmp->lex->str_len)
-            if (0 == memcmp(misc->str, string, str_len)) {
+          if (misc->str_len == str_len)
+            if (0 == memcmp(misc->str, string, (size_t)str_len)) {
               ic->misc = misc;
+              A_FREE(string);
               goto found_str;
             }
       }
@@ -2505,8 +2511,9 @@ not_label:
          ccmp->code_ctrl->code_misc != &misc->base;
          misc = (CCodeMisc *)misc->base.next) {
       if (misc->type == CMT_STRING)
-        if (misc->str_len == ccmp->lex->str_len)
-          if (0 == memcmp(misc->str, string, str_len)) {
+        if (misc->str_len == str_len)
+          if (0 == memcmp(misc->str, string, (size_t)str_len)) {
+            A_FREE(string);
             goto found_str;
           }
     }
@@ -2641,11 +2648,12 @@ static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
   if (only->op == IC_STR && (ccmp->flags & CCF_STRINGS_ON_HEAP) && only->misc) {
     CCodeMisc *m = (CCodeMisc *)only->misc;
     if (!m->str)
-      return false; // already stolen by another IC_STR sharing this misc
+      return false;
     *out_i = (int64_t)m->str;
-    // The normal IC_STR lowering steals the string so CodeCtrlDel() does not
-    // free it; do the same here or the stored pointer dangles.
-    m->str = NULL;
+    // The normal IC_STR lowering marks the string stolen so CodeCtrlDel() does
+    // not free it; do the same here while preserving m->str for any
+    // deduplicated IC_STR sharing this misc.
+    m->flags |= CMF_STR_STOLEN;
     *is_f64 = false;
     return true;
   }
@@ -2856,7 +2864,7 @@ CHashClass *PrsType(CCmpCtrl *ccmp, CHashClass *base, char **name,
     star_cnt2 = 0;
     while (ccmp->lex->cur_tok == '*')
       Lex(ccmp->lex), star_cnt2++;
-    if (star_cnt >= STAR_CNT)
+    if (star_cnt2 >= STAR_CNT)
       ParseErr(ccmp, "Too many pointer stars!");
   }
   if (ccmp->lex->cur_tok == TK_NAME) {
@@ -2900,11 +2908,11 @@ char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
       if (base->raw_type == RT_U8i && ccmp->lex->cur_tok == TK_STR) {
         cap = dim->cnt;
         string = PrsString(ccmp, &i);
-        if (i + 1 > cap) {
+        if (i > cap) {
           ParseWarn(ccmp, "String excedes array dim.");
-          memcpy(write_to, string, cap);
+          memcpy(write_to, string, (size_t)cap);
         } else {
-          memcpy(write_to, string, i + 1);
+          memcpy(write_to, string, (size_t)i);
         }
         i = cap;
         A_FREE(string);
@@ -2912,23 +2920,32 @@ char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
       }
       ParseErr(ccmp, "Expected a value for array.");
     }
-    if (base->raw_type == RT_F64)
-      *(double *)write_to = PrsF64(ccmp);
-    else {
+    if (base->raw_type == RT_F64) {
+      double d = PrsF64(ccmp);
+      memcpy(write_to, &d, sizeof(d));
+    } else {
       i = PrsI64(ccmp);
       switch (ptr_width) {
+      case 1: {
+        int8_t v = (int8_t)i;
+        memcpy(write_to, &v, sizeof(v));
         break;
-      case 1:
-        *(int8_t *)write_to = i;
+      }
+      case 2: {
+        int16_t v = (int16_t)i;
+        memcpy(write_to, &v, sizeof(v));
         break;
-      case 2:
-        *(int16_t *)write_to = i;
+      }
+      case 4: {
+        int32_t v = (int32_t)i;
+        memcpy(write_to, &v, sizeof(v));
         break;
-      case 4:
-        *(int32_t *)write_to = i;
+      }
+      case 8: {
+        int64_t v = i;
+        memcpy(write_to, &v, sizeof(v));
         break;
-      case 8:
-        *(int64_t *)write_to = i;
+      }
       }
     }
     return write_to + ptr_width;
@@ -3038,6 +3055,24 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
       if (ccmp->lex->cur_tok == '{') {
         ParseErr(ccmp, "Function body on a extern/import.");
         return 0;
+      }
+      if (fun->base.base.str) {
+        CHashExport *exp = (CHashExport *)HashFind(
+            fun->base.base.str, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
+        if (exp && exp->oval) {
+          if (fun->argc != exp->cimport_arity)
+            abort();
+          fun->base.base.type &= ~HTF_EXTERN;
+          fun->orig_fun_ptr = exp->oval;
+          fun->fun_ptr = exp->val;
+          fun->base.flags |= exp->cimport_naked
+                                 ? (CLSF_CIMPORT | CLSF_CIMPORT_NAKED)
+                                 : CLSF_CIMPORT;
+#if AIWN_ARCH_E2K
+          fun->ffi_text_bytes = exp->ffi_text_bytes;
+#endif
+          SysSymImportsResolve(fun->base.base.str, 0);
+        }
       }
       if (is_func_decl)
         *is_func_decl = 1;
@@ -3195,7 +3230,14 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
       }
     }
     HashAdd(&glbl_var->base, Fs->hash_table);
-    if (!(flags & PRSF_EXTERN)) {
+    if (flags & PRSF_EXTERN) {
+      CHashGlblVar *prev_glbl = (CHashGlblVar *)HashFind(
+          glbl_var->base.str, Fs->hash_table, HTT_GLBL_VAR, 2);
+      if (prev_glbl && prev_glbl->data_addr) {
+        glbl_var->data_addr = prev_glbl->data_addr;
+        glbl_var->base.type &= ~HTF_EXTERN;
+      }
+    } else {
       if ((extern_glbl = (CHashGlblVar *)HashFind(
                glbl_var->base.str, Fs->hash_table, HTT_GLBL_VAR, 2)) != NULL) { // Pick 2nd EXTERN(?) Var
         extern_glbl->data_addr = glbl_var->data_addr;
@@ -3428,7 +3470,11 @@ int64_t PrsIf(CCmpCtrl *ccmp) {
   return 0;
 }
 
-#define BETWEEN(a, min, max) ((a) >= min) && ((a) <= max)
+#define BETWEEN(a, min, max)                                                   \
+  ({                                                                           \
+    __typeof__(a) _aiwn_bv = (a);                                              \
+    (_aiwn_bv >= (min)) && (_aiwn_bv <= (max));                                \
+  })
 /* Per-thread cache of built-in primitive CHashClass pointers so
  * AssignRawTypeToNodeDepth avoids repeated HashFind("I64i"/"F64"/...)
  * probes on every CIR expression node. Keyed by Fs->hash_table. */
@@ -3545,7 +3591,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
       rpn = ICFwd(ccmp->code_ctrl, rpn);
     }
     orig_rpn->callee = (rpn)->idx;
-    return rpn->raw = (int32_t)(uintptr_t)CIR_Class(rpn);
+    return orig_rpn->raw = (int32_t)(uintptr_t)CIR_Class(orig_rpn);
   case IC_CALL:
     rpn = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (orig_rpn)->idx)->next);
     for (arg = 0; arg != orig_rpn->length; arg++) {
@@ -3696,7 +3742,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
       }
       return rpn->raw;
-    } else if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(a, RT_I8i, RT_U32i)) {
+    } else if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(b, RT_I8i, RT_U32i)) {
       // Promote to I64i
       a = RT_I64i;
     }
@@ -3725,7 +3771,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
           rpn, CIR_Fun(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
                                     CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
       return rpn->raw;
-    } else if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(a, RT_I8i, RT_U32i)) {
+    } else if (BETWEEN(a, RT_I8i, RT_U32i) && BETWEEN(b, RT_I8i, RT_U32i)) {
       // Promote to I64i
       a = RT_I64i;
     }
@@ -4233,10 +4279,8 @@ typedef struct CSwitchCase {
   CSwitchRange range;
 } CSwitchCase;
 
-static int switch_range_cmp(const void *av, const void *bv) {
-  const CSwitchRange *a = av, *b = bv;
-  return (a->lo > b->lo) - (a->lo < b->lo);
-}
+#define SWITCH_RANGE_LESS(a, b) ((a).lo < (b).lo)
+AIWN_DEFINE_SORT(SortSwitchRanges, CSwitchRange, SWITCH_RANGE_LESS)
 
 int64_t PrsSwitch(CCmpCtrl *cctrl) {
   if (!PrsKw(cctrl, TK_KW_SWITCH))
@@ -4466,7 +4510,7 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
     A_FREE(header);
     header = tmps;
   }
-  qsort(table->ranges, (size_t)count, sizeof(CSwitchRange), switch_range_cmp);
+  SortSwitchRanges(table->ranges, (size_t)count);
   for (int64_t i = 1; i < count; i++)
     if (table->ranges[i - 1].hi >= table->ranges[i].lo)
       ParseErr(cctrl, "Overlapping switch cases.");
@@ -4534,7 +4578,9 @@ static void __PrsBindCSymbol(char *name, void *ptr, int64_t naked,
                                          : (naked ? GenFFIBindingNaked(NULL, ptr, arity)
                                                   : GenFFIBinding(NULL, ptr, arity)),
 #endif
-                      .oval = ptr};
+                      .oval = ptr,
+                      .cimport_arity = arity,
+                      .cimport_naked = (uint8_t)(naked != 0)};
 #if AIWN_ARCH_E2K
     if (bound_thunk) {
       exp->val = bound_thunk;
@@ -4739,8 +4785,9 @@ CAsmRelocArray *asm_reloc_take(char *bytes) {
   for (int i = 0; i < asm_reloc_reg_n; i++) {
     if (asm_reloc_reg[i].key == bytes) {
       CAsmRelocArray *a = asm_reloc_reg[i].array;
-      asm_reloc_reg[i].key = NULL;
-      asm_reloc_reg[i].array = NULL;
+      asm_reloc_reg[i] = asm_reloc_reg[--asm_reloc_reg_n];
+      asm_reloc_reg[asm_reloc_reg_n].key = NULL;
+      asm_reloc_reg[asm_reloc_reg_n].array = NULL;
       return a;
     }
   }

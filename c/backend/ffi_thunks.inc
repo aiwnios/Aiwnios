@@ -10,11 +10,16 @@
  * wrappers, whereas AIR passes F64 arguments to HolyC/naked functions in FPRs
  * (XMM/d/fa/f).  Tracking thunk addresses directly replaces any brittle
  * symbol-name allowlist across both JIT and AOT calls. */
+typedef struct CLFfiThunkTable {
+  struct CLFfiThunkTable *retired_next;
+  size_t mask;
+  uint64_t addrs[];
+} CLFfiThunkTable;
+
 static atomic_flag cl_ffi_thunk_lock = ATOMIC_FLAG_INIT;
-static uint64_t *cl_ffi_thunk_addrs = NULL;
-static size_t cl_ffi_thunk_cap = 0;
+static _Atomic(CLFfiThunkTable *) cl_ffi_thunk_table = NULL;
+static CLFfiThunkTable *cl_ffi_thunk_retired = NULL;
 static size_t cl_ffi_thunk_used = 0;
-static _Atomic size_t cl_ffi_thunk_count = 0;
 
 static inline size_t cl_ffi_thunk_hash(uint64_t addr) {
   addr ^= addr >> 33;
@@ -24,23 +29,35 @@ static inline size_t cl_ffi_thunk_hash(uint64_t addr) {
   return (size_t)(addr ^ (addr >> 33));
 }
 
-static void cl_ffi_thunk_grow(size_t new_cap) {
-  uint64_t *ns = (uint64_t *)calloc(new_cap, sizeof(uint64_t));
-  if (!ns)
+static CLFfiThunkTable *cl_ffi_thunk_alloc_table(size_t cap) {
+  CLFfiThunkTable *t = (CLFfiThunkTable *)calloc(
+      1, sizeof(CLFfiThunkTable) + cap * sizeof(uint64_t));
+  if (t)
+    t->mask = cap - 1;
+  return t;
+}
+
+static void cl_ffi_thunk_grow_locked(CLFfiThunkTable *old, size_t new_cap) {
+  CLFfiThunkTable *nt = cl_ffi_thunk_alloc_table(new_cap);
+  if (!nt)
     return;
-  size_t mask = new_cap - 1;
-  for (size_t i = 0; i < cl_ffi_thunk_cap; i++) {
-    uint64_t a = cl_ffi_thunk_addrs[i];
-    if (!a)
-      continue;
-    size_t idx = cl_ffi_thunk_hash(a) & mask;
-    while (ns[idx])
-      idx = (idx + 1) & mask;
-    ns[idx] = a;
+  size_t mask = nt->mask;
+  if (old) {
+    size_t old_cap = old->mask + 1;
+    for (size_t i = 0; i < old_cap; i++) {
+      uint64_t a = old->addrs[i];
+      if (!a)
+        continue;
+      size_t idx = cl_ffi_thunk_hash(a) & mask;
+      while (nt->addrs[idx])
+        idx = (idx + 1) & mask;
+      nt->addrs[idx] = a;
+    }
+    /* Keep retired snapshots reachable (no reader UAF, LSan-clean). */
+    old->retired_next = cl_ffi_thunk_retired;
+    cl_ffi_thunk_retired = old;
   }
-  free(cl_ffi_thunk_addrs);
-  cl_ffi_thunk_addrs = ns;
-  cl_ffi_thunk_cap = new_cap;
+  atomic_store_explicit(&cl_ffi_thunk_table, nt, memory_order_release);
 }
 
 void CL_RegisterFFIThunk(void *addr) {
@@ -49,46 +66,47 @@ void CL_RegisterFFIThunk(void *addr) {
     return;
   while (atomic_flag_test_and_set_explicit(&cl_ffi_thunk_lock,
                                            memory_order_acquire)) {
+    PAUSE;
   }
-  if (!cl_ffi_thunk_addrs)
-    cl_ffi_thunk_grow(512);
-  else if (cl_ffi_thunk_used * 2 >= cl_ffi_thunk_cap)
-    cl_ffi_thunk_grow(cl_ffi_thunk_cap * 2);
-  if (cl_ffi_thunk_addrs && cl_ffi_thunk_used + 1 < cl_ffi_thunk_cap) {
-    size_t mask = cl_ffi_thunk_cap - 1;
+  CLFfiThunkTable *tbl =
+      atomic_load_explicit(&cl_ffi_thunk_table, memory_order_relaxed);
+  if (!tbl) {
+    cl_ffi_thunk_grow_locked(NULL, 512);
+    tbl = atomic_load_explicit(&cl_ffi_thunk_table, memory_order_relaxed);
+  } else if (cl_ffi_thunk_used * 2 >= tbl->mask + 1) {
+    cl_ffi_thunk_grow_locked(tbl, (tbl->mask + 1) * 2);
+    tbl = atomic_load_explicit(&cl_ffi_thunk_table, memory_order_relaxed);
+  }
+  if (tbl && cl_ffi_thunk_used + 1 < tbl->mask + 1) {
+    size_t mask = tbl->mask;
     size_t idx = cl_ffi_thunk_hash(a) & mask;
-    while (cl_ffi_thunk_addrs[idx] && cl_ffi_thunk_addrs[idx] != a)
+    while (tbl->addrs[idx] && tbl->addrs[idx] != a)
       idx = (idx + 1) & mask;
-    if (!cl_ffi_thunk_addrs[idx]) {
-      cl_ffi_thunk_addrs[idx] = a;
+    if (!tbl->addrs[idx]) {
+      __atomic_store_n(&tbl->addrs[idx], a, __ATOMIC_RELEASE);
       cl_ffi_thunk_used++;
-      atomic_store_explicit(&cl_ffi_thunk_count, cl_ffi_thunk_used,
-                            memory_order_release);
     }
   }
   atomic_flag_clear_explicit(&cl_ffi_thunk_lock, memory_order_release);
 }
 
 int64_t CL_IsFFIThunk(uint64_t addr) {
-  if (!addr || atomic_load_explicit(&cl_ffi_thunk_count, memory_order_acquire) == 0)
+  if (!addr)
     return 0;
-  int64_t found = 0;
-  while (atomic_flag_test_and_set_explicit(&cl_ffi_thunk_lock,
-                                           memory_order_acquire)) {
+  const CLFfiThunkTable *tbl =
+      atomic_load_explicit(&cl_ffi_thunk_table, memory_order_acquire);
+  if (!tbl)
+    return 0;
+  size_t mask = tbl->mask;
+  size_t idx = cl_ffi_thunk_hash(addr) & mask;
+  for (;;) {
+    uint64_t v = __atomic_load_n(&tbl->addrs[idx], __ATOMIC_ACQUIRE);
+    if (v == addr)
+      return 1;
+    if (!v)
+      return 0;
+    idx = (idx + 1) & mask;
   }
-  if (cl_ffi_thunk_addrs && cl_ffi_thunk_cap) {
-    size_t mask = cl_ffi_thunk_cap - 1;
-    size_t idx = cl_ffi_thunk_hash(addr) & mask;
-    while (cl_ffi_thunk_addrs[idx]) {
-      if (cl_ffi_thunk_addrs[idx] == addr) {
-        found = 1;
-        break;
-      }
-      idx = (idx + 1) & mask;
-    }
-  }
-  atomic_flag_clear_explicit(&cl_ffi_thunk_lock, memory_order_release);
-  return found;
 }
 
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args) {
@@ -241,6 +259,7 @@ static void rv_movi64(uint32_t **q, unsigned rd, uint64_t v) {
   rv_put32(q, (6u << 20) | (rd << 15) | (rd << 7) | 0x33);     /* add rd,rd,t1 */
 }
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
+  fptr = aiwn_publish_code_ptr(fptr); /* W^X-safe callee */
   int n = (int) arity;
   if (n < 0)
     n = 0;
@@ -286,7 +305,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   rv_put32(&q, 0x00008067u); // ret
   while ((uint8_t *)q - base < (ptrdiff_t)total)
     rv_put32(&q, 0x00000013u); // nop padding
-  __builtin___clear_cache(base, base + total);
+  AIWN_CLEAR_CACHE(exec, (char *)exec + total);
   CL_RegisterFFIThunk(exec);
   return exec;
 }
@@ -364,7 +383,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   s390_put32(&p, 0xb3c10002u);                    /* ldgr f0, r2 */
   s390_rxy(&p, 0xebu, 0x04u, 6, 15, 11, frame + 48); /* lmg r6,r15,off(r11) */
   s390_put16(&p, 0x07feu);                        /* br r14 */
-  __builtin___clear_cache(base, base + total);
+  AIWN_CLEAR_CACHE(exec, (char *)exec + total);
   CL_RegisterFFIThunk(exec);
   return exec;
 }
@@ -428,9 +447,9 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   // args[] at [rsp+0x20] plus the 32-byte home space for CL_FFI_Dispatch.
   int frame = (8 * n + 32 + 15) & ~15;
   // body: prologue 8, register stores 5*nreg, stack stores 9*nstack,
-  //       dispatch setup 10+5+5+10+2, epilogue 5.
+  //       dispatch setup 10+5+5+10+2, movq xmm0,rax (5), epilogue 5.
   size_t body_len =
-      (size_t)(8 + 5 * nreg + 9 * nstack + 10 + 5 + 5 + 10 + 2 + 5);
+      (size_t)(8 + 5 * nreg + 9 * nstack + 10 + 5 + 5 + 10 + 2 + 5 + 5);
   size_t total = (CL_FFI_BODY_OFF + body_len + 15) & ~(size_t)15;
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
   if (!exec)
@@ -518,6 +537,11 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit64(&p, (uint64_t)(uintptr_t)&CL_FFI_Dispatch); // movabs rax,dispatch
   cl_emit8(&p, 0xff);
   cl_emit8(&p, 0xd0); // call rax
+  cl_emit8(&p, 0x66);
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x0f);
+  cl_emit8(&p, 0x6e);
+  cl_emit8(&p, 0xc0); // movq xmm0,rax (dual-return for F64 callers)
   cl_emit8(&p, 0x48);
   cl_emit8(&p, 0x89);
   cl_emit8(&p, 0xec); // mov rsp,rbp
@@ -536,9 +560,9 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
     n = 6; // all STK_* imports use at most six register arguments
   int frame = (8 * n + 15) & ~15;
   // body: prologue 1+3+7, arg stores 4*n, rdi 10, rsi 5, rdx 4, dispatch 10+2,
-  //       epilogue 3+1+1
+  //       movq xmm0,rax (5), epilogue 3+1+1
   size_t body_len =
-      (size_t)(1 + 3 + 7 + 4 * n + 10 + 5 + 4 + 10 + 2 + 3 + 1 + 1);
+      (size_t)(1 + 3 + 7 + 4 * n + 10 + 5 + 4 + 10 + 2 + 5 + 3 + 1 + 1);
   size_t total = (CL_FFI_BODY_OFF + body_len + 15) & ~(size_t)15;
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
   if (!exec)
@@ -598,6 +622,11 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit64(&p, (uint64_t)(uintptr_t)&CL_FFI_Dispatch); // movabs rax,dispatch
   cl_emit8(&p, 0xff);
   cl_emit8(&p, 0xd0); // call rax
+  cl_emit8(&p, 0x66);
+  cl_emit8(&p, 0x48);
+  cl_emit8(&p, 0x0f);
+  cl_emit8(&p, 0x6e);
+  cl_emit8(&p, 0xc0); // movq xmm0,rax (dual-return for F64 callers)
   cl_emit8(&p, 0x48);
   cl_emit8(&p, 0x89);
   cl_emit8(&p, 0xec); // mov rsp,rbp
@@ -608,4 +637,59 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
 }
 #endif // _WIN32
 #endif // AIWN_ARCH_AARCH64
+
+void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
+  if (!target)
+    return NULL;
+#if AIWN_ARCH_X86_64 && !defined(__EMSCRIPTEN__)
+  /* HolyC AOT on x86_64 emits 32-bit PC-relative calls (IET_REL_I32) for
+   * extern functions, so host targets in shared libraries (e.g. libm.so.6 at
+   * 0x7f...) or high PIE mappings cannot be reached directly from the low-2GiB
+   * code heap.  Emit a 14-byte PLT-style `jmp qword ptr [rip+0]` stub in the
+   * code heap: zero stack traffic, zero register clobbers, native ABI
+   * preserved verbatim, and NOT registered as an STK FFI thunk. */
+  if ((uintptr_t)target < 0x70000000ULL)
+    return target;
+  typedef struct {
+    void *target;
+    void *stub;
+  } CLNearStubEnt;
+  static CLNearStubEnt stub_cache[64];
+  static size_t stub_cnt = 0;
+  static int stub_lock = 0;
+  while (__atomic_test_and_set(&stub_lock, __ATOMIC_ACQUIRE))
+    ;
+  for (size_t i = 0; i < stub_cnt; i++) {
+    if (stub_cache[i].target == target) {
+      void *found = stub_cache[i].stub;
+      __atomic_clear(&stub_lock, __ATOMIC_RELEASE);
+      return found;
+    }
+  }
+  uint8_t *exec = __AIWNIOS_MAlloc(16, heap);
+  if (!exec) {
+    __atomic_clear(&stub_lock, __ATOMIC_RELEASE);
+    return target;
+  }
+  uint8_t *p = MemGetWritePtr(exec);
+  p[0] = 0xff;
+  p[1] = 0x25;
+  p[2] = 0x00;
+  p[3] = 0x00;
+  p[4] = 0x00;
+  p[5] = 0x00; /* jmp qword ptr [rip + 0] */
+  uint64_t addr = (uint64_t)(uintptr_t)target;
+  memcpy(p + 6, &addr, 8);
+  p[14] = 0xcc;
+  p[15] = 0xcc;
+  AIWN_CLEAR_CACHE(exec, exec + 16);
+  if (stub_cnt < sizeof(stub_cache) / sizeof(stub_cache[0]))
+    stub_cache[stub_cnt++] = (CLNearStubEnt){target, exec};
+  __atomic_clear(&stub_lock, __ATOMIC_RELEASE);
+  return exec;
+#else
+  (void)heap;
+  return target;
+#endif
+}
 

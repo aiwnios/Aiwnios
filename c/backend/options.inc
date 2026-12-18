@@ -20,30 +20,40 @@ static int aiwn_env_flag(const char *name, int zero_is_false) {
 
 static AiwnEnv aiwn_env_snapshot(void) {
   static AiwnEnv env;
-  static int inited;
-  if (AIWN_ENV_FIRST(inited)) {
-    env.verify = aiwn_env_flag("AIWN_VERIFY_CODE", 1);
-    env.no_avx = aiwn_env_flag("AIWN_NO_AVX", 1);
-    env.block_backend = 1;
-    env.block_strict = 1;
-    env.block_trace = aiwn_env_flag("AIWN_BLOCK_TRACE", 1);
-    env.block_ssa = aiwn_env_flag("AIWN_BLOCK_SSA", 1);
-    const char *licm = getenv("AIWN_BLOCK_LICM");
-    if (licm && strcmp(licm, "0"))
-      env.block_licm = !strcmp(licm, "3") ? 3 : !strcmp(licm, "2") ? 2 : 1;
-    /* Tiered JIT (Tier-0 fast baseline -> Tier-1 optimizing + scheduled) is
-     * enabled by default for runtime JIT; AIWN_TIERED_JIT=0 disables it. */
-    const char *tier = getenv("AIWN_TIERED_JIT");
-    env.tier_enable = (!tier || strcmp(tier, "0") != 0) ? 1 : 0;
-    const char *thresh = getenv("AIWN_TIER_THRESHOLD");
-    int tval = thresh ? atoi(thresh) : 16;
-    env.tier_threshold = tval > 0 ? tval : 16;
-    env.tier_trace = aiwn_env_flag("AIWN_TIER_TRACE", 1);
-    const char *live_pgo = getenv("AIWN_TIER_LIVE_PGO");
-    env.tier_live_pgo = (!live_pgo || strcmp(live_pgo, "0") != 0) ? 1 : 0;
-    const char *sched = getenv("AIWN_AIR_SCHED");
-    env.sched_mode = sched ? atoi(sched) : -1;
-    inited = 1;
+  static int inited; /* 0 = uninit, 1 = initializing, 2 = ready */
+  int st = __atomic_load_n(&inited, __ATOMIC_ACQUIRE);
+  if (AIWN_ENV_FIRST(st == 2)) {
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&inited, &expected, 1, 0, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
+      AiwnEnv tmp = {0};
+      tmp.verify = aiwn_env_flag("AIWN_VERIFY_CODE", 1);
+      tmp.no_avx = aiwn_env_flag("AIWN_NO_AVX", 1);
+      tmp.block_backend = 1;
+      tmp.block_strict = 1;
+      tmp.block_trace = aiwn_env_flag("AIWN_BLOCK_TRACE", 1);
+      tmp.block_ssa = aiwn_env_flag("AIWN_BLOCK_SSA", 1);
+      const char *licm = getenv("AIWN_BLOCK_LICM");
+      if (licm && strcmp(licm, "0"))
+        tmp.block_licm = !strcmp(licm, "3") ? 3 : !strcmp(licm, "2") ? 2 : 1;
+      /* Tiered JIT (Tier-0 fast baseline -> Tier-1 optimizing + scheduled) is
+       * enabled by default for runtime JIT; AIWN_TIERED_JIT=0 disables it. */
+      const char *tier = getenv("AIWN_TIERED_JIT");
+      tmp.tier_enable = (!tier || strcmp(tier, "0") != 0) ? 1 : 0;
+      const char *thresh = getenv("AIWN_TIER_THRESHOLD");
+      int tval = thresh ? atoi(thresh) : 16;
+      tmp.tier_threshold = tval > 0 ? tval : 16;
+      tmp.tier_trace = aiwn_env_flag("AIWN_TIER_TRACE", 1);
+      const char *live_pgo = getenv("AIWN_TIER_LIVE_PGO");
+      tmp.tier_live_pgo = (!live_pgo || strcmp(live_pgo, "0") != 0) ? 1 : 0;
+      const char *sched = getenv("AIWN_AIR_SCHED");
+      tmp.sched_mode = sched ? atoi(sched) : -1;
+      env = tmp;
+      __atomic_store_n(&inited, 2, __ATOMIC_RELEASE);
+    } else {
+      while (__atomic_load_n(&inited, __ATOMIC_ACQUIRE) != 2)
+        PAUSE;
+    }
   }
   return env;
 }

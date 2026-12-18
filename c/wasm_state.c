@@ -79,6 +79,36 @@ static int64_t aiwn_owner_get2(int64_t task) {
   aiwn_owner_unlock();
   return core;
 }
+static void aiwn_owner_del(int64_t task) {
+  if (!task)
+    return;
+  uint64_t mask = AIWN_TASK_OWNER_SLOTS - 1;
+  uint64_t i = aiwn_owner_hash(task);
+  aiwn_owner_lock();
+  for (uint64_t k = 0; k < AIWN_TASK_OWNER_SLOTS; k++) {
+    uint64_t pos = (i + k) & mask;
+    if (!aiwn_task_owners[pos].task)
+      break;
+    if (aiwn_task_owners[pos].task == task) {
+      /* Backward-shift deletion keeps linear-probe chains intact with zero
+       * tombstones, preventing table exhaustion across >4096 task spawns. */
+      uint64_t hole = pos;
+      uint64_t cur = (hole + 1) & mask;
+      while (aiwn_task_owners[cur].task) {
+        uint64_t home = aiwn_owner_hash(aiwn_task_owners[cur].task);
+        if (((cur - home) & mask) >= ((cur - hole) & mask)) {
+          aiwn_task_owners[hole] = aiwn_task_owners[cur];
+          hole = cur;
+        }
+        cur = (cur + 1) & mask;
+      }
+      aiwn_task_owners[hole].task = 0;
+      aiwn_task_owners[hole].core = 0;
+      break;
+    }
+  }
+  aiwn_owner_unlock();
+}
 static int64_t aiwn_owner_get(int64_t task) {
   int64_t c = aiwn_owner_get2(task);
   return c < 0 ? 0 : c; /* tasks made before multi-core init belong to core 0 */
@@ -104,13 +134,29 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmTaskCore(int64_t task) {
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmTaskCore2(int64_t task) {
   return aiwn_owner_get2(task);
 }
+EMSCRIPTEN_KEEPALIVE void AiwnWasmTaskDel(int64_t task) {
+  aiwn_owner_del(task);
+}
 /* JIT module registry in shared wasm memory (visible to pthread workers,
  * unlike a per-context JS SharedArrayBuffer): [head][pad...][records].
- * Word 0 is the append head offset; records are [base][len][n][bytes]. */
+ * Word 0 is the append head offset; records are [base][len][n][bytes].
+ * Allocated lazily on first use instead of reserving 64 MiB of static BSS. */
 #define AIWN_JIT_REG_SIZE (64 * 1024 * 1024)
-static _Alignas(8) uint8_t aiwn_jit_reg[AIWN_JIT_REG_SIZE];
+static uint8_t *aiwn_jit_reg_ptr = NULL;
+static int aiwn_jit_reg_init_lock = 0;
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmJitRegAddress(void) {
-  return (int64_t)(uintptr_t)aiwn_jit_reg;
+  uint8_t *p = __atomic_load_n(&aiwn_jit_reg_ptr, __ATOMIC_ACQUIRE);
+  if (p)
+    return (int64_t)(uintptr_t)p;
+  while (__atomic_exchange_n(&aiwn_jit_reg_init_lock, 1, __ATOMIC_ACQUIRE))
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+  p = __atomic_load_n(&aiwn_jit_reg_ptr, __ATOMIC_RELAXED);
+  if (!p) {
+    p = (uint8_t *)calloc(1, AIWN_JIT_REG_SIZE);
+    __atomic_store_n(&aiwn_jit_reg_ptr, p, __ATOMIC_RELEASE);
+  }
+  __atomic_store_n(&aiwn_jit_reg_init_lock, 0, __ATOMIC_RELEASE);
+  return (int64_t)(uintptr_t)p;
 }
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmJitRegSize(void) {
   return AIWN_JIT_REG_SIZE;
@@ -777,9 +823,15 @@ static uint8_t aiwn_classify_naked(const char *name) {
   if (!name)
     return AIWN_NAKED_JS;
   if (!strcmp(name, "CL_Sin") || !strcmp(name, "CL_Cos") ||
-      !strcmp(name, "CL_Tan") || !strcmp(name, "CL_Atan"))
+      !strcmp(name, "CL_Tan") || !strcmp(name, "CL_Atan") ||
+      !strcmp(name, "Sin") || !strcmp(name, "Cos") || !strcmp(name, "Tan") ||
+      !strcmp(name, "ASin") || !strcmp(name, "ACos") || !strcmp(name, "ATan") ||
+      !strcmp(name, "Exp") || !strcmp(name, "Ln") || !strcmp(name, "Log2") ||
+      !strcmp(name, "Log10") || !strcmp(name, "Pow10") ||
+      !strcmp(name, "Sqrt") || !strcmp(name, "Round") ||
+      !strcmp(name, "Floor") || !strcmp(name, "Ceil"))
     return AIWN_NAKED_F64_1;
-  if (!strcmp(name, "CL_Pow"))
+  if (!strcmp(name, "CL_Pow") || !strcmp(name, "Pow") || !strcmp(name, "Arg"))
     return AIWN_NAKED_F64_2;
   if (!strcmp(name, "GetRBP"))
     return AIWN_NAKED_I64_0;
@@ -1125,58 +1177,59 @@ EM_JS(void, AiwnWasmCoreSetup, (void *fp, int64_t core, void *fs), {
 });
 
 /* ---- WebAssembly bit-string operations (Bt/Btc/Btr/Bts & atomic LB*) ---- */
-static int *wasm_bit_word(void *_ptr, int64_t *_b) {
-  char *ptr = (char *)_ptr;
-  int64_t b = *_b;
-  int64_t align = -((uint64_t)(uintptr_t)ptr % sizeof(int));
-  ptr += align;
-  b -= 8 * align;
-  int *ip = (int *)ptr + b / (8 * (int64_t)sizeof(int));
-  *_b = b % (8 * (int64_t)sizeof(int));
-  return ip;
+static inline uint32_t *wasm_bit_addr(void *_ptr, int64_t bit,
+                                      uint32_t *mask_out) {
+  uintptr_t addr = (uintptr_t)_ptr;
+  uintptr_t aligned = addr & ~(uintptr_t)3u;
+  int64_t b = bit + (int64_t)((addr - aligned) * 8u);
+  int64_t word_off = b >> 5;
+  *mask_out = 1u << (uint32_t)(b & 31);
+  return (uint32_t *)aligned + word_off;
 }
 
 int64_t Bt(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  return !!(__atomic_load_n(ptr, __ATOMIC_SEQ_CST) & (1 << bit));
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
+  return !!(__atomic_load_n(ptr, __ATOMIC_SEQ_CST) & mask);
 }
 int64_t Btc(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  int mask = 1 << bit;
-  int ret = !!(*ptr & mask);
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
+  int64_t ret = !!(*ptr & mask);
   *ptr ^= mask;
   return ret;
 }
 int64_t Btr(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  int mask = 1 << bit;
-  int ret = !!(*ptr & mask);
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
+  int64_t ret = !!(*ptr & mask);
   *ptr &= ~mask;
   return ret;
 }
 int64_t Bts(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  int mask = 1 << bit;
-  int ret = !!(*ptr & mask);
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
+  int64_t ret = !!(*ptr & mask);
   *ptr |= mask;
   return ret;
 }
 int64_t LBt(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  return !!(__atomic_load_n(ptr, __ATOMIC_SEQ_CST) & (1 << bit));
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
+  return !!(__atomic_load_n(ptr, __ATOMIC_SEQ_CST) & mask);
 }
 int64_t LBtc(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  int mask = 1 << bit;
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
   return !!(__atomic_fetch_xor(ptr, mask, __ATOMIC_SEQ_CST) & mask);
 }
 int64_t LBtr(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  int mask = 1 << bit;
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
   return !!(__atomic_fetch_and(ptr, ~mask, __ATOMIC_SEQ_CST) & mask);
 }
 int64_t LBts(void *_ptr, int64_t bit) {
-  int *ptr = wasm_bit_word(_ptr, &bit);
-  int mask = 1 << bit;
+  uint32_t mask;
+  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
   return !!(__atomic_fetch_or(ptr, mask, __ATOMIC_SEQ_CST) & mask);
 }

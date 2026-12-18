@@ -142,6 +142,7 @@ void *CL_DoNothingAddr(void);
 void __HC_NoteBadNode(void *p, int64_t ty);
 
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity);
+void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target);
 void CL_RegisterFFIThunk(void *addr);
 int64_t CL_IsFFIThunk(uint64_t addr);
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args);

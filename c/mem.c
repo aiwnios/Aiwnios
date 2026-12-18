@@ -949,7 +949,7 @@ static const MemSizeClass mem_size_class[16] = {
 };
 
 void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
-  if (!cnt)
+  if (cnt <= 0 || cnt > INT64_MAX - (int64_t)sizeof(CMemUnused) - 64)
     return NULL;
   int old_wnp = mem_set_wnp(0);
 #if defined(__EMSCRIPTEN__)
@@ -1229,14 +1229,16 @@ int64_t MSize(void *ptr) {
 }
 
 void *__AIWNIOS_CAlloc(int64_t cnt, void *t) {
+  if (cnt <= 0)
+    return NULL;
   void *ret = __AIWNIOS_MAlloc(cnt, t);
   if (!ret)
     return NULL;
   int oldwnp = mem_set_wnp(0);
 #if AIWN_CAP_DUAL_CODE_MAP
-  memset(MemGetWritePtr(ret), 0, cnt);
+  memset(MemGetWritePtr(ret), 0, (size_t)cnt);
 #else
-  memset(ret, 0, cnt);
+  memset(ret, 0, (size_t)cnt);
 #endif
   mem_set_wnp(oldwnp);
   return ret;
@@ -1265,8 +1267,16 @@ CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t is_code_heap) {
   return ct;
 }
 
+void (*aiwn_tier_release_heap_hook)(CHeapCtrl *ct) = NULL;
+
 void HeapCtrlDel(CHeapCtrl *ct) {
   CMemBlk *next, *m;
+  if (ct->is_code_heap) {
+    void (*hook)(CHeapCtrl *) =
+        __atomic_load_n(&aiwn_tier_release_heap_hook, __ATOMIC_ACQUIRE);
+    if (hook)
+      hook(ct);
+  }
   int old = SetWriteNP(0);
   while (Bt(&ct->locked_flags, 1))
     PAUSE;

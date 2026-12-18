@@ -104,6 +104,8 @@ typedef struct CHashExport {
   CHash base;
   char *val;
   char *oval;
+  int64_t cimport_arity;
+  uint8_t cimport_naked;
 #if defined(__e2k__) || defined(__e2k)
   // C-only: emitted thunk bytes, never the size class of its allocation.
   uint32_t ffi_text_bytes;

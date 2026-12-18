@@ -168,6 +168,10 @@ static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity, int64_t ret_v
                     __builtin_types_compatible_p(__typeof__(ptr),            \
                                                  void (*)(int64_t *))))
 static void PrsAddSymbolNaked(char *name, void *ptr, int64_t arity) {
+#if !defined(__EMSCRIPTEN__)
+  if (ptr)
+    ptr = CL_MakeNearJumpStub(Fs->code_heap, ptr);
+#endif
   PrsBindCSymbolNaked(name, ptr, arity);
 #if defined(__EMSCRIPTEN__)
   AiwnWasmRegisterCImport(ptr, name, arity, 1, 0);
@@ -587,26 +591,6 @@ static int64_t STK_CmpCtrlDel(int64_t *stk) {
 }
 
 _Static_assert(sizeof(double) == sizeof(uint64_t), "wut");
-#define MATHFUNDEF(x)                                                          \
-  static int64_t STK_##x(int64_t *_stk) {                                      \
-    double *stk = (double *)_stk;                                              \
-    return ((dbl2u64)x(stk[0])).i;                                             \
-  }
-#define MATHFUNDEF2(x)                                                         \
-  static int64_t STK_##x(int64_t *_stk) {                                      \
-    double *stk = (double *)_stk;                                              \
-    return ((dbl2u64)x(stk[0], stk[1])).i;                                     \
-  }
-
-MATHFUNDEF(cos);
-MATHFUNDEF(sin);
-MATHFUNDEF(tan);
-MATHFUNDEF(acos);
-MATHFUNDEF(atan);
-MATHFUNDEF(asin);
-
-MATHFUNDEF2(pow);
-MATHFUNDEF2(Arg);
 
 static int64_t STK_Btc(int64_t *stk) {
   return Btc((void *)stk[0], stk[1]);
@@ -675,13 +659,18 @@ static int64_t STK___AIWNIOS_StrDup(int64_t *stk) {
 }
 
 static int64_t STK_MemCpy(int64_t *stk) {
+  if (stk[2] <= 0)
+    return stk[0];
   return (int64_t)(uintptr_t)memmove((void *)(uintptr_t)stk[0],
                                      (const void *)(uintptr_t)stk[1],
                                      (size_t)stk[2]);
 }
 
 static int64_t STK_MemSet(int64_t *stk) {
-  return (int64_t)memset((void *)stk[0], stk[1], stk[2]);
+  if (stk[2] <= 0)
+    return stk[0];
+  return (int64_t)(uintptr_t)memset((void *)(uintptr_t)stk[0], (int)stk[1],
+                                    (size_t)stk[2]);
 }
 
 static int64_t STK_MemSetU16(int64_t *stk) {
@@ -778,15 +767,6 @@ static int bootstrap_read_only_import(const char *name) {
 }
 
 
-MATHFUNDEF(log10);
-MATHFUNDEF(log2);
-MATHFUNDEF(Pow10);
-MATHFUNDEF(sqrt);
-MATHFUNDEF(exp);
-MATHFUNDEF(round);
-MATHFUNDEF(log);
-MATHFUNDEF(floor);
-MATHFUNDEF(ceil);
 #ifdef __EMSCRIPTEN__
 char *getstkptr() {
   char *ret;
@@ -1376,7 +1356,15 @@ static void _freestr(void *p) {
 static int64_t CmdLineGetStr(int64_t *stk) {
   char __attribute__((cleanup(_freestr))) *s =
       ic_readline((const char *)(uintptr_t)*stk);
-  return (int64_t)(uintptr_t)A_STRDUP(s ?: "", 0);
+  if (!s) {
+    /* On EOF (closed stdin pipe / Ctrl-D), exit cleanly rather than returning
+     * "" (which spins the HolyC REPL at 100% CPU) or NULL (which HolyC's
+     * GetStr() dereferences unconditionally via `!*st`). */
+    int64_t rc = 0;
+    ExitAiwnios(&rc);
+    return 0;
+  }
+  return (int64_t)(uintptr_t)A_STRDUP(s, 0);
 }
 
 int64_t CmdLineBootFiles(int64_t *dummy __attribute__((unused))) {
@@ -1409,12 +1397,293 @@ int64_t STK_IsFastFail(int64_t *dummy __attribute__((unused))) {
   return IsFastFail();
 }
 
+static void RegisterBootSymbolsOnce(void) {
+  PrsAddSymbol("DolDocDumpIR", STK_DolDocDumpIR, 3);
+  PrsAddSymbol("ScreenUpdateInProgress", ScreenUpdateInProgress, 0);
+  PrsAddSymbol("SetVolume", STK_AiwniosSetVolume, 1);
+  PrsAddSymbol("GetVolume", STK_AiwniosGetVolume, 0);
+  PrsAddSymbol("CmdLineBootFiles", CmdLineBootFiles, 0);
+  PrsAddSymbol("CmdLineBootFileCnt", CmdLineBootFileCnt, 0);
+  PrsAddSymbol("CmdLineGetStr", CmdLineGetStr, 1);
+  PrsAddSymbol("MPSetProfilerInt", STK_MPSetProfilerInt, 3);
+  PrsAddSymbol("BoundsCheck", STK_BoundsCheck, 2);
+  PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
+  PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
+  PrsAddSymbol("CL_TierGetStats", STK_CLTierGetStats, 1);
+#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+  PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
+  PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);
+  PrsAddSymbol("TaskContextGetRBP", AiwnWasmTaskContextGetRBP, 1);
+  PrsAddSymbol("MakeContext", STK_AiwnWasmMakeContext, 3);
+  PrsAddSymbol("AiwnWasmYield", STK_AiwnWasmYield, 2);
+  PrsAddSymbol("AiwnWasmPause", STK_AiwnWasmPause, 0);
+  PrsAddSymbol("AiwnWasmLastModuleBytes", STK_AiwnWasmLastModuleBytes, 0);
+  PrsAddSymbol("AiwnWasmBundleBytes", STK_AiwnWasmBundleBytes, 1);
+  PrsAddSymbol("AiwnWasmDataAlloc", STK_AiwnWasmDataAlloc, 1);
+  PrsAddSymbol("AiwnWasmDataBase", STK_AiwnWasmDataBase, 0);
+  PrsAddSymbol("AiwnWasmDataUsed", STK_AiwnWasmDataUsed, 0);
+  PrsAddSymbol("AiwnWasmDataMark", STK_AiwnWasmDataMark, 0);
+  PrsAddSymbol("AiwnWasmDataStart", STK_AiwnWasmDataStart, 0);
+#ifdef __EMSCRIPTEN__
+  /* JS self-profiling: EM_ASYNC_JS wrappers exist only in the browser
+     build; the native HCRT builder must not bind these symbols. */
+  PrsAddSymbol("AiwnWasmProfStart", STK_AiwnWasmProfStart, 2);
+  PrsAddSymbol("AiwnWasmProfStop", STK_AiwnWasmProfStop, 3);
+  PrsAddSymbol("AiwnWasmCallStack", STK_AiwnWasmCallStack, 2);
+  PrsAddSymbol("AiwnWasmBreakCheck", STK_AiwnWasmBreakCheck, 0);
+  PrsAddSymbol("AiwnWasmSymVal", STK_AiwnWasmSymVal, 1);
+  PrsAddSymbol("AiwnWasmUfIndex", STK_AiwnWasmUfIndex, 1);
+#endif
+  PrsAddSymbol("CL_AotBundleBegin", STK_CL_AotBundleBegin, 0);
+  PrsAddSymbol("CL_AotBundleFinish", STK_CL_AotBundleFinish, 2);
+  PrsAddSymbol("CL_AotBundleBase", STK_CL_AotBundleBase, 0);
+  PrsAddSymbol("CL_AotFuncCount", STK_CL_AotFuncCount, 0);
+  PrsAddSymbol("CL_AotFuncName", STK_CL_AotFuncName, 1);
+  PrsAddSymbol("CL_AotFuncIndex", STK_CL_AotFuncIndex, 1);
+  PrsAddSymbol("CL_AotSlotReset", STK_CL_AotSlotReset, 0);
+  PrsAddSymbol("CL_AotSlotCount", STK_CL_AotSlotCount, 0);
+  PrsAddSymbol("CL_AotSlotName", STK_CL_AotSlotName, 1);
+  PrsAddSymbol("CL_AotSlotAddress", STK_CL_AotSlotAddress, 1);
+#else
+  PrsAddSymbol("TaskContextSetRIP", STK_TaskContextSetRIP, 2);
+  PrsAddSymbol("MakeContext", STK_AIWNIOS_makecontext, 3);
+#  if AIWN_ARCH_E2K
+  PrsAddSymbolNaked("AiwnE2kTaskSave", AiwnE2kTaskSave, 1);
+  PrsAddSymbol("AiwnE2kTaskRestore", AiwnE2kTaskRestore, 3);
+  PrsAddSymbol("AiwnE2kNativeName", STK_AiwnE2kNativeName, 2);
+#  endif
+#endif
+  PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
+  PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
+  PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
+  PrsAddSymbol("CL_JvmModuleScope", AiwnJvmModuleScope, 2);
+  PrsAddSymbol("CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4);
+  PrsAddSymbol("AiwnIsEmbeddedCompiler", STK_AiwnIsEmbeddedCompiler, 0);
+  PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
+  PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
+  PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);
+  PrsAddSymbol("__HC_CodeMiscIsUsed", STK___HC_CodeMiscIsUsed, 1);
+  PrsAddSymbol("AiwniosSetClipboard", STK_AiwniosSetClipboard, 1);
+  PrsAddSymbol("AiwniosGetClipboard", STK_AiwniosGetClipboard, 0);
+  PrsAddSymbol("__HC_CmpCtrlDel", STK_CmpCtrlDel, 1);
+  // Direct native C ABI registration for all 17 F64 math imports: zero STK_*
+  // wrapper or CL_MakeFFIThunk trampoline overhead on direct or indirect calls.
+  PrsAddSymbolNaked("Cos", (void *)(double (*)(double))cos, 1);
+  PrsAddSymbolNaked("Sin", (void *)(double (*)(double))sin, 1);
+  PrsAddSymbolNaked("Tan", (void *)(double (*)(double))tan, 1);
+  PrsAddSymbolNaked("Arg", (void *)(double (*)(double, double))Arg, 2);
+  PrsAddSymbolNaked("ACos", (void *)(double (*)(double))acos, 1);
+  PrsAddSymbol("IsFastFail", STK_IsFastFail, 0);
+  PrsAddSymbolNaked("ASin", (void *)(double (*)(double))asin, 1);
+  PrsAddSymbolNaked("ATan", (void *)(double (*)(double))atan, 1);
+  PrsAddSymbolNaked("Exp", (void *)(double (*)(double))exp, 1);
+  PrsAddSymbol("Btc", STK_Btc, 2);
+  PrsAddSymbol("HeapCtrlInit", STK_HeapCtrlInit, 3);
+  PrsAddSymbol("HeapCtrlDel", STK_HeapCtrlDel, 1);
+  PrsAddSymbol("__MAlloc", STK___AIWNIOS_MAlloc, 2);
+  PrsAddSymbol("__CAlloc", STK___AIWNIOS_CAlloc, 2);
+  PrsAddSymbol("Free", STK___AIWNIOS_Free, 1);
+  PrsAddSymbol("__HC_ICSetLock", STK___HC_ICSetLock, 1);
+  PrsAddSymbol("__HC_DirectHandoff", STK___HC_DirectHandoff, 1);
+  PrsAddSymbol("MSize", STK_MSize, 1);
+  PrsAddSymbol("__SleepHP", STK___SleepHP, 1);
+  PrsAddSymbol("__GetTicksHP", STK___GetTicksHP, 0);
+  PrsAddSymbol("__StrNew", STK___AIWNIOS_StrDup, 2);
+#define X(a, b) PrsAddSymbol(#a, STK_##a, b)
+#define AIWN_MEMORY(name, arity, ...) X(name, arity);
+#include "guest_memory.inc"
+#undef AIWN_MEMORY
+#if defined(__x86_64__) && !AIWN_OS_BSD_WX
+  X(OutU8, 2);
+  X(OutU16, 2);
+  X(OutU32, 2);
+  X(RepOutU8, 3);
+  X(RepOutU16, 3);
+  X(RepOutU32, 3);
+  X(InU8, 1);
+  X(InU16, 1);
+  X(InU32, 1);
+  X(RepInU8, 3);
+  X(RepInU16, 3);
+  X(RepInU32, 3);
+#endif
+#undef X
+  PrsAddSymbolNaked("Log10", (void *)(double (*)(double))log10, 1);
+  PrsAddSymbolNaked("Log2", (void *)(double (*)(double))log2, 1);
+  PrsAddSymbolNaked("Pow10", (void *)(double (*)(double))Pow10, 1);
+  PrsAddSymbolNaked("Pow", (void *)(double (*)(double, double))pow, 2);
+  PrsAddSymbol("PrintI", STK_PrintI, 2);
+  PrsAddSymbol("PrintF", STK_PrintF, 2);
+  PrsAddSymbolNaked("Round", (void *)(double (*)(double))round, 1);
+  PrsAddSymbolNaked("Ln", (void *)(double (*)(double))log, 1);
+  PrsAddSymbolNaked("Floor", (void *)(double (*)(double))floor, 1);
+  PrsAddSymbolNaked("Ceil", (void *)(double (*)(double))ceil, 1);
+  PrsAddSymbolNaked("Sqrt", (void *)(double (*)(double))sqrt, 1);
+  // Raw SysV helpers used by AIR-generated AOT code. These are named
+  // explicitly so the HCRT module loader can relocate them.
+  PrsAddSymbolNaked("CL_Sin", (void *)CL_Sin, 1);
+  PrsAddSymbolNaked("CL_Cos", (void *)CL_Cos, 1);
+  PrsAddSymbolNaked("CL_Tan", (void *)CL_Tan, 1);
+  PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
+  PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
+  PrsAddSymbolNaked("CL_IsFFIThunk", (void *)CL_IsFFIThunk, 1);
+#if AIWN_ARCH_E2K
+  PrsAddSymbol("AiwnE2kDecode", STK_E2kDecode, 3);
+  // AIR emits symbolic references to these libc operations in AOT code.
+  PrsAddSymbolNaked("__air_e2k_memmove", (void *)memmove, 3);
+  PrsAddSymbolNaked("__air_e2k_memset", (void *)memset, 3);
+  PrsAddSymbolNaked("__air_e2k_memcmp", (void *)memcmp, 3);
+#endif
+#if AIWN_ARCH_E2K
+  PrsAddSymbol("AiwnE2kSlotName", STK_AiwnE2kSlotName, 1);
+  PrsAddSymbol("AiwnE2kTextInfo", STK_AiwnE2kTextInfo, 4);
+#endif
+  PrsAddSymbol("MemCmp", STK_memcmp, 3);
+  PrsAddSymbol("Bt", STK_Bt, 2);
+  PrsAddSymbol("LBtc", STK_LBtc, 2);
+  PrsAddSymbol("LBts", STK_LBts, 2);
+  PrsAddSymbol("LBtr", STK_LBtr, 2);
+  PrsAddSymbol("Bts", STK_Bts, 2);
+  PrsAddSymbol("Btr", STK_Btr, 2);
+  PrsAddSymbol("Bsf", STK_Bsf, 1);
+  PrsAddSymbol("Bsr", STK_Bsr, 1);
+  PrsAddSymbol("DbgPutS", STK_PutS, 1);
+  PrsAddSymbol("PutS", STK_PutS, 1);
+  PrsAddSymbol("PutS2", STK_PutS2, 1);
+  PrsAddSymbol("SetFs", STK_SetHolyFs, 1);
+  PrsAddSymbol("Fs", STK_GetHolyFs, 0);
+  PrsAddSymbol("WriteProtectMemCpy", STK_WriteProtectMemCpy, 3);
+#if defined(__EMSCRIPTEN__)
+  PrsAddSymbolNaked("GetRBP", &AiwnWasmTaskContextGetFP, 0);
+#else
+  PrsAddSymbolNaked("GetRBP", &Misc_BP, 0);
+#endif
+  // __Fs and __Gs are special: store the address of the TLS slot directly.
+  PrsAddSymbolNaked("__Fs", NULL, 0);
+#if !defined(__EMSCRIPTEN__)
+  ((CHashExport *)HashFind("__Fs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
+      ->val = GetHolyFsPtr();
+  PrsAddSymbolNaked("__Gs", NULL, 0);
+  ((CHashExport *)HashFind("__Gs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
+      ->val = GetHolyGsPtr();
+#endif
+  PrsAddSymbol("DebuggerClientSetGreg", STK_DebuggerClientSetGreg, 3);
+  PrsAddSymbol("DebuggerClientStart", STK_DebuggerClientStart, 2);
+  PrsAddSymbol("DebuggerClientEnd", STK_DebuggerClientEnd, 2);
+  PrsAddSymbol("SpawnCore", STK_SpawnCore, 3);
+  PrsAddSymbol("MPSleepHP", STK_MPSleepHP, 1);
+  PrsAddSymbol("MPAwake", STK_MPAwake, 1);
+  PrsAddSymbol("mp_cnt", STK_mp_cnt, 0);
+  PrsAddSymbol("Gs", STK_GetHolyGs, 0);
+  PrsAddSymbol("SetGs", STK_SetHolyGs, 1);
+  PrsAddSymbol("__GetTicks", STK___GetTicks, 0);
+  PrsAddSymbol("__Sleep", STK___Sleep, 1);
+  PrsAddSymbol("ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1);
+  PrsAddSymbol("ImportSymbolsToHolyCDirect", STK_ImportSymbolsToHolyCDirect, 2);
+#if defined(__EMSCRIPTEN__)
+  PrsAddSymbolNaked("AIWNIOS_SetJmp", NULL, 1);
+  PrsAddSymbolNaked("AIWNIOS_LongJmp", NULL, 1);
+  PrsAddSymbolNaked("Call", AiwnWasmCall, 1);
+  PrsAddSymbolNaked("CallArgs", AiwnWasmCallArgs, 3);
+#else
+  PrsAddSymbolNaked("AIWNIOS_SetJmp", AIWNIOS_getcontext, 1);
+  PrsAddSymbolNaked("AIWNIOS_LongJmp", AIWNIOS_setcontext, 1);
+  PrsAddSymbolNaked("Call", TempleOS_Call, 1);
+  PrsAddSymbolNaked("CallArgs", TempleOS_CallN, 3);
+#endif
+  PrsAddSymbol("IsValidPtr", STK_IsValidPtr, 1);
+  PrsAddSymbol("__HC_CmpCtrl_SetAOT", STK___HC_CmpCtrl_SetAOT, 1);
+  PrsAddSymbol("__HC_CmpCtrl_ClearAOT", STK___HC_CmpCtrl_ClearAOT, 1);
+  PrsAddSymbol("__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3);
+  PrsAddSymbol("__HC_CodeMiscLabelNew", STK___HC_CodeMiscLabelNew, 2);
+  PrsAddSymbol("__HC_CmpCtrlNew", STK___HC_CmpCtrlNew, 0);
+  PrsAddSymbol("CL_BackendOwnsOptimizations", STK_CL_BackendOwnsOptimizations, 1);
+  PrsAddSymbol("__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1);
+  PrsAddSymbol("__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1);
+  PrsAddSymbol("__HC_Compile", STK___HC_Compile, 4);
+  PrsAddSymbol("__HC_CodeMiscJmpTableNew", STK___HC_CodeMiscJmpTableNew, 4);
+  PrsAddSymbol("__HC_ICSetLine", STK___HC_ICSetLine, 2);
+  PrsAddSymbol("__HC_CodeMiscInterateThroughRefs",
+               STK___HC_CodeMiscInterateThroughRefs, 3);
+  PrsAddSymbol("Caller", STK_Misc_Caller, 1);
+  PrsAddSymbol("VFsSetPwd", STK_VFsSetPwd, 1);
+  PrsAddSymbol("VFsExists", STK_VFsFileExists, 1);
+  PrsAddSymbol("VFsIsDir", STK_VFsIsDir, 1);
+  PrsAddSymbol("VFsFSize", STK_VFsFSize, 1);
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+  PrsAddSymbol("VFsFileInfo", STK_VFsFileInfo, 2);
+  PrsAddSymbol("VFsDirInfo", STK_VFsDirInfo, 1);
+  PrsAddSymbol("VFsFReadSized", STK_VFsFReadSized, 3);
+#endif
+  PrsAddSymbol("VFsFRead", STK_VFsFileRead, 2);
+  PrsAddSymbol("VFsFWrite", STK_VFsFileWrite, 3);
+  PrsAddSymbol("VFsDel", STK_VFsDel, 1);
+  PrsAddSymbol("VFsDir", STK_VFsDir, 0);
+  PrsAddSymbol("VFsDirMk", STK_VFsDirMk, 1);
+  PrsAddSymbol("VFsFBlkRead", STK_VFsBlkRead, 4);
+  PrsAddSymbol("VFsFBlkWrite", STK_VFsBlkWrite, 4);
+  PrsAddSymbol("VFsFOpen", STK_VFsFOpen, 2);
+  PrsAddSymbol("VFsFClose", STK_VFsFClose, 1);
+  PrsAddSymbol("VFsFSeek", STK_VFsFSeek, 2);
+  PrsAddSymbol("VFsSetDrv", STK_VFsSetDrv, 1);
+  PrsAddSymbol("FUnixTime", STK_VFsUnixTime, 1);
+  PrsAddSymbol("FSize", STK_VFsFSize, 1);
+  PrsAddSymbol("VFsFTrunc", STK_VFsTrunc, 2);
+  PrsAddSymbol("UnixNow", STK_UnixNow, 0);
+  PrsAddSymbol("__GrPaletteColorSet", STK_GrPaletteColorSet, 2);
+  PrsAddSymbol("DrawWindowNew", STK_DrawWindowNew, 0);
+  PrsAddSymbol("UpdateScreen", STK_UpdateScreen, 4);
+  PrsAddSymbol("SetKBCallback", STK_SetKBCallback, 1);
+  PrsAddSymbol("SndFreq", STK_SndFreq, 1);
+  PrsAddSymbol("SetMSCallback", STK_SetMSCallback, 1);
+  PrsAddSymbol("InteruptCore", STK_InteruptCore, 1);
+  PrsAddSymbol("ExitAiwnios", ExitAiwnios, 1);
+  PrsAddSymbol("NetSocketNew", STK_NetSocketNew, 1);
+  PrsAddSymbol("NetUDPAddrNew", STK_NetUDPAddrNew, 3);
+  PrsAddSymbol("NetUDPSocketNew", STK_NetUDPSocketNew, 1);
+  PrsAddSymbol("NetUDPRecvFrom", STK_NetUDPRecvFrom, 4);
+  PrsAddSymbol("NetUDPSendTo", STK_NetUDPSendTo, 4);
+  PrsAddSymbol("NetUDPAddrDel", STK_NetUDPAddrDel, 1);
+  PrsAddSymbol("NetIP4ByHost", STK_NetIP4ByHost, 1);
+  PrsAddSymbol("NetBindIn", STK_NetBindIn, 2);
+  PrsAddSymbol("NetListen", STK_NetListen, 2);
+  PrsAddSymbol("NetAccept", STK_NetAccept, 2);
+  PrsAddSymbol("NetClose", STK_NetClose, 1);
+  PrsAddSymbol("NetRead", STK_NetRead, 3);
+  PrsAddSymbol("NetWrite", STK_NetWrite, 3);
+  PrsAddSymbol("NetPollForHangup", STK_NetPollForHangup, 2);
+  PrsAddSymbol("NetPollForRead", STK_NetPollForRead, 2);
+  PrsAddSymbol("NetPollForWrite", STK_NetPollForWrite, 2);
+  PrsAddSymbol("NetAddrDel", STK_NetAddrDel, 1);
+  PrsAddSymbol("NetAddrNew", STK_NetAddrNew, 3);
+  PrsAddSymbol("NetConnect", STK_NetConnect, 2);
+  PrsAddSymbol("_SixtyFPS", STK_60fps, 0);
+  PrsAddSymbol("IsCmdLineMode", STK_IsCmdLineMode, 0);
+  PrsAddSymbol("AiwniosTUIEnable", STK_AiwniosTUIEnable, 0);
+  PrsAddSymbol("IsCmdLineMode2", STK_IsCmdLineMode2, 0);
+  PrsAddSymbol("TermSize", STK_TermSize, 2);
+  PrsAddSymbol("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1);
+  PrsAddSymbol("CSPRNG", STK_CSPRNG, 2);
+  {
+    CHashGlblVar *pgo_sym = A_CALLOC(sizeof(CHashGlblVar), NULL);
+    pgo_sym->base.str = A_STRDUP("__aiwn_pgo_counters", NULL);
+    pgo_sym->base.type = HTT_GLBL_VAR;
+    pgo_sym->data_addr = AiwnPgoCounterArray();
+    HashAdd(&pgo_sym->base, Fs->hash_table);
+  }
+}
+
 static void BootAiwnios(char *bootstrap_text) {
   char *override = embedded_compiler ? NULL : getenv("AIWN_BOOT_OVERRIDE");
   if (override)
     bootstrap_text = override;
   if (AiwnDumpIRCached())
     setvbuf(stdout, NULL, _IONBF, 0);
+  // Register runtime C symbols once per active Fs->hash_table (initial boot
+  // table, plus once if FULL_PACKAGE.HC switches Fs to adam_task) rather than
+  // re-registering ~180 symbols on every top-level statement.
+  CHashTable *registered_ht = Fs->hash_table;
+  RegisterBootSymbolsOnce();
   // Run a dummy expression to link the functions into the hash table
   CLexer *lex = LexerNew("None", !bootstrap_text ? "1+1;" : bootstrap_text);
   CCmpCtrl *ccmp = CmpCtrlNew(lex);
@@ -1441,292 +1710,15 @@ static void BootAiwnios(char *bootstrap_text) {
     }
     CodeCtrlPop(ccmp);
     CodeCtrlPush(ccmp);
-    // TODO make a better way of doing this
-    PrsAddSymbol("DolDocDumpIR", STK_DolDocDumpIR, 3);
-    PrsAddSymbol("ScreenUpdateInProgress", ScreenUpdateInProgress, 0);
-    PrsAddSymbol("SetVolume", STK_AiwniosSetVolume, 1);
-    PrsAddSymbol("GetVolume", STK_AiwniosGetVolume, 0);
-    PrsAddSymbol("CmdLineBootFiles", CmdLineBootFiles, 0);
-    PrsAddSymbol("CmdLineBootFileCnt", CmdLineBootFileCnt, 0);
-    PrsAddSymbol("CmdLineGetStr", CmdLineGetStr, 1);
-    PrsAddSymbol("MPSetProfilerInt", STK_MPSetProfilerInt, 3);
-    PrsAddSymbol("BoundsCheck", STK_BoundsCheck, 2);
-    PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
-    PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
-    PrsAddSymbol("CL_TierGetStats", STK_CLTierGetStats, 1);
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
-    PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
-    PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);
-    PrsAddSymbol("TaskContextGetRBP", AiwnWasmTaskContextGetRBP, 1);
-    PrsAddSymbol("MakeContext", STK_AiwnWasmMakeContext, 3);
-    PrsAddSymbol("AiwnWasmYield", STK_AiwnWasmYield, 2);
-    PrsAddSymbol("AiwnWasmPause", STK_AiwnWasmPause, 0);
-    PrsAddSymbol("AiwnWasmLastModuleBytes", STK_AiwnWasmLastModuleBytes, 0);
-    PrsAddSymbol("AiwnWasmBundleBytes", STK_AiwnWasmBundleBytes, 1);
-    PrsAddSymbol("AiwnWasmDataAlloc", STK_AiwnWasmDataAlloc, 1);
-    PrsAddSymbol("AiwnWasmDataBase", STK_AiwnWasmDataBase, 0);
-    PrsAddSymbol("AiwnWasmDataUsed", STK_AiwnWasmDataUsed, 0);
-    PrsAddSymbol("AiwnWasmDataMark", STK_AiwnWasmDataMark, 0);
-    PrsAddSymbol("AiwnWasmDataStart", STK_AiwnWasmDataStart, 0);
-#ifdef __EMSCRIPTEN__
-    /* JS self-profiling: EM_ASYNC_JS wrappers exist only in the browser
-       build; the native HCRT builder must not bind these symbols. */
-    PrsAddSymbol("AiwnWasmProfStart", STK_AiwnWasmProfStart, 2);
-    PrsAddSymbol("AiwnWasmProfStop", STK_AiwnWasmProfStop, 3);
-    PrsAddSymbol("AiwnWasmCallStack", STK_AiwnWasmCallStack, 2);
-    PrsAddSymbol("AiwnWasmBreakCheck", STK_AiwnWasmBreakCheck, 0);
-    PrsAddSymbol("AiwnWasmSymVal", STK_AiwnWasmSymVal, 1);
-    PrsAddSymbol("AiwnWasmUfIndex", STK_AiwnWasmUfIndex, 1);
-#endif
-    PrsAddSymbol("CL_AotBundleBegin", STK_CL_AotBundleBegin, 0);
-    PrsAddSymbol("CL_AotBundleFinish", STK_CL_AotBundleFinish, 2);
-    PrsAddSymbol("CL_AotBundleBase", STK_CL_AotBundleBase, 0);
-    PrsAddSymbol("CL_AotFuncCount", STK_CL_AotFuncCount, 0);
-    PrsAddSymbol("CL_AotFuncName", STK_CL_AotFuncName, 1);
-    PrsAddSymbol("CL_AotFuncIndex", STK_CL_AotFuncIndex, 1);
-    PrsAddSymbol("CL_AotSlotReset", STK_CL_AotSlotReset, 0);
-    PrsAddSymbol("CL_AotSlotCount", STK_CL_AotSlotCount, 0);
-    PrsAddSymbol("CL_AotSlotName", STK_CL_AotSlotName, 1);
-    PrsAddSymbol("CL_AotSlotAddress", STK_CL_AotSlotAddress, 1);
-#else
-    PrsAddSymbol("TaskContextSetRIP", STK_TaskContextSetRIP, 2);
-    PrsAddSymbol("MakeContext", STK_AIWNIOS_makecontext, 3);
-#  if AIWN_ARCH_E2K
-    PrsAddSymbolNaked("AiwnE2kTaskSave", AiwnE2kTaskSave, 1);
-    PrsAddSymbol("AiwnE2kTaskRestore", AiwnE2kTaskRestore, 3);
-    PrsAddSymbol("AiwnE2kNativeName", STK_AiwnE2kNativeName, 2);
-#  endif
-#endif
-    PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
-    PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
-    PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
-    PrsAddSymbol("CL_JvmModuleScope", AiwnJvmModuleScope, 2);
-    PrsAddSymbol("CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4);
-    PrsAddSymbol("AiwnIsEmbeddedCompiler", STK_AiwnIsEmbeddedCompiler, 0);
-    PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
-    PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
-    PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);
-    PrsAddSymbol("__HC_CodeMiscIsUsed", STK___HC_CodeMiscIsUsed, 1);
-    PrsAddSymbol("AiwniosSetClipboard", STK_AiwniosSetClipboard, 1);
-    PrsAddSymbol("AiwniosGetClipboard", STK_AiwniosGetClipboard, 0);
-    PrsAddSymbol("__HC_CmpCtrlDel", STK_CmpCtrlDel, 1);
-    PrsAddSymbol("Cos", STK_cos, 1);
-    PrsAddSymbol("Sin", STK_sin, 1);
-    PrsAddSymbol("Tan", STK_tan, 1);
-    PrsAddSymbol("Arg", STK_Arg, 2);
-    PrsAddSymbol("ACos", STK_acos, 1);
-    PrsAddSymbol("IsFastFail", STK_IsFastFail, 0);
-    PrsAddSymbol("ASin", STK_asin, 1);
-    PrsAddSymbol("ATan", STK_atan, 1);
-    PrsAddSymbol("Exp", STK_exp, 1);
-    PrsAddSymbol("Btc", STK_Btc, 2);
-    PrsAddSymbol("HeapCtrlInit", STK_HeapCtrlInit, 3);
-    PrsAddSymbol("HeapCtrlDel", STK_HeapCtrlDel, 1);
-    PrsAddSymbol("__MAlloc", STK___AIWNIOS_MAlloc, 2);
-    PrsAddSymbol("__CAlloc", STK___AIWNIOS_CAlloc, 2);
-    PrsAddSymbol("Free", STK___AIWNIOS_Free, 1);
-    PrsAddSymbol("__HC_ICSetLock", STK___HC_ICSetLock, 1);
-    PrsAddSymbol("__HC_DirectHandoff", STK___HC_DirectHandoff, 1);
-    PrsAddSymbol("MSize", STK_MSize, 1);
-    PrsAddSymbol("__SleepHP", STK___SleepHP, 1);
-    PrsAddSymbol("__GetTicksHP", STK___GetTicksHP, 0);
-    PrsAddSymbol("__StrNew", STK___AIWNIOS_StrDup, 2);
-#define X(a, b) PrsAddSymbol(#a, STK_##a, b)
-#define AIWN_MEMORY(name, arity, ...) X(name, arity);
-#include "guest_memory.inc"
-#undef AIWN_MEMORY
-#if defined(__x86_64__) && !AIWN_OS_BSD_WX
-    X(OutU8, 2);
-    X(OutU16, 2);
-    X(OutU32, 2);
-    X(RepOutU8, 3);
-    X(RepOutU16, 3);
-    X(RepOutU32, 3);
-    X(InU8, 1);
-    X(InU16, 1);
-    X(InU32, 1);
-    X(RepInU8, 3);
-    X(RepInU16, 3);
-    X(RepInU32, 3);
-#endif
-#undef X
-    PrsAddSymbol("Log10", STK_log10, 1);
-    PrsAddSymbol("Log2", STK_log2, 1);
-    PrsAddSymbol("Pow10", STK_Pow10, 1);
-    PrsAddSymbol("Pow", STK_pow, 2);
-    PrsAddSymbol("PrintI", STK_PrintI, 2);
-    PrsAddSymbol("PrintF", STK_PrintF, 2);
-    PrsAddSymbol("Round", STK_round, 1);
-    PrsAddSymbol("Ln", STK_log, 1);
-    PrsAddSymbol("Floor", STK_floor, 1);
-    PrsAddSymbol("Ceil", STK_ceil, 1);
-    PrsAddSymbol("Sqrt", STK_sqrt, 1);
-    // Raw SysV helpers used by Cranelift-generated AOT code. These are named
-    // explicitly so the HCRT module loader can relocate them.
-    PrsAddSymbolNaked("CL_Sin", (void *)CL_Sin, 1);
-    PrsAddSymbolNaked("CL_Cos", (void *)CL_Cos, 1);
-    PrsAddSymbolNaked("CL_Tan", (void *)CL_Tan, 1);
-    PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
-    PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
-    PrsAddSymbolNaked("CL_IsFFIThunk", (void *)CL_IsFFIThunk, 1);
-#if AIWN_ARCH_E2K
-    PrsAddSymbol("AiwnE2kDecode", STK_E2kDecode, 3);
-    // AIR emits symbolic references to these libc operations in AOT code.
-    PrsAddSymbolNaked("__air_e2k_memmove", (void *)memmove, 3);
-    PrsAddSymbolNaked("__air_e2k_memset", (void *)memset, 3);
-    PrsAddSymbolNaked("__air_e2k_memcmp", (void *)memcmp, 3);
-#endif
-#if AIWN_ARCH_E2K
-    PrsAddSymbol("AiwnE2kSlotName", STK_AiwnE2kSlotName, 1);
-    PrsAddSymbol("AiwnE2kTextInfo", STK_AiwnE2kTextInfo, 4);
-#endif
-    PrsAddSymbol("MemCmp", STK_memcmp, 3);
-    PrsAddSymbol("Bt", STK_Bt, 2);
-    PrsAddSymbol("LBtc", STK_LBtc, 2);
-    PrsAddSymbol("LBts", STK_LBts, 2);
-    PrsAddSymbol("LBtr", STK_LBtr, 2);
-    PrsAddSymbol("Bts", STK_Bts, 2);
-    PrsAddSymbol("Btr", STK_Btr, 2);
-    PrsAddSymbol("Bsf", STK_Bsf, 1);
-    PrsAddSymbol("Bsr", STK_Bsr, 1);
-    PrsAddSymbol("DbgPutS", STK_PutS, 1);
-    PrsAddSymbol("PutS", STK_PutS, 1);
-    PrsAddSymbol("PutS2", STK_PutS2, 1);
-    PrsAddSymbol("SetFs", STK_SetHolyFs, 1);
-    PrsAddSymbol("Fs", STK_GetHolyFs, 0);
-    PrsAddSymbol("WriteProtectMemCpy", STK_WriteProtectMemCpy, 3);
-#if defined(__EMSCRIPTEN__)
-    PrsAddSymbolNaked("GetRBP", &AiwnWasmTaskContextGetFP, 0);
-#else
-    PrsAddSymbolNaked("GetRBP", &Misc_BP, 0);
-#endif
-    //__Fs is special
-    //__Gs is special then so add the RESULT OF THE function
-    PrsAddSymbolNaked("__Fs", NULL, 0);
-#if !defined(__EMSCRIPTEN__)
-    ((CHashExport *)HashFind("__Fs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
-        ->val = GetHolyFsPtr();
-    PrsAddSymbolNaked("__Gs", NULL, 0);
-    ((CHashExport *)HashFind("__Gs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
-        ->val = GetHolyGsPtr();
-#endif
-    PrsAddSymbol("DebuggerClientSetGreg", STK_DebuggerClientSetGreg, 3);
-    PrsAddSymbol("DebuggerClientStart", STK_DebuggerClientStart, 2);
-    PrsAddSymbol("DebuggerClientEnd", STK_DebuggerClientEnd, 2);
-    PrsAddSymbol("SpawnCore", STK_SpawnCore, 3);
-    PrsAddSymbol("MPSleepHP", STK_MPSleepHP, 1);
-    PrsAddSymbol("MPAwake", STK_MPAwake, 1);
-    PrsAddSymbol("mp_cnt", STK_mp_cnt, 0);
-    PrsAddSymbol("Gs", STK_GetHolyGs,
-                 0); // Gs just calls Thread local storage on
-                     // linux(not mutations in saved registers)
-    PrsAddSymbol("SetGs", STK_SetHolyGs, 1);
-    PrsAddSymbol("__GetTicks", STK___GetTicks, 0);
-    PrsAddSymbol("__Sleep", STK___Sleep, 1);
-    PrsAddSymbol("ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1);
-    PrsAddSymbol("ImportSymbolsToHolyCDirect", STK_ImportSymbolsToHolyCDirect, 2);
-    // These dudes will expected to return to a location on the stack,SO DONT
-    // MUDDY THE STACK WITH ABI "translations"
-#if defined(__EMSCRIPTEN__)
-    /* These two symbols are MIR context opcodes, not host C functions. */
-    PrsAddSymbolNaked("AIWNIOS_SetJmp", NULL, 1);
-    PrsAddSymbolNaked("AIWNIOS_LongJmp", NULL, 1);
-    PrsAddSymbolNaked("Call", AiwnWasmCall, 1);
-    PrsAddSymbolNaked("CallArgs", AiwnWasmCallArgs, 3);
-#else
-    PrsAddSymbolNaked("AIWNIOS_SetJmp", AIWNIOS_getcontext, 1);
-    PrsAddSymbolNaked("AIWNIOS_LongJmp", AIWNIOS_setcontext, 1);
-    PrsAddSymbolNaked("Call", TempleOS_Call, 1);
-    PrsAddSymbolNaked("CallArgs", TempleOS_CallN, 3);
-#endif
-    /*PrsAddSymbolNaked("CallVaArgs", TempleOS_CallVaArgs,
-                      5); // fptr,argc1,argv1,argc,argv but argpop so ignored
-                          //(this is for parser.c checks)
-    */
-    PrsAddSymbol("IsValidPtr", STK_IsValidPtr, 1);
-    PrsAddSymbol("__HC_CmpCtrl_SetAOT", STK___HC_CmpCtrl_SetAOT, 1);
-    PrsAddSymbol("__HC_CmpCtrl_ClearAOT", STK___HC_CmpCtrl_ClearAOT, 1);
-    PrsAddSymbol("__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3);
-    PrsAddSymbol("__HC_CodeMiscLabelNew", STK___HC_CodeMiscLabelNew, 2);
-    PrsAddSymbol("__HC_CmpCtrlNew", STK___HC_CmpCtrlNew, 0);
-    PrsAddSymbol("CL_BackendOwnsOptimizations",STK_CL_BackendOwnsOptimizations,1);
-    PrsAddSymbol("__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1);
-    PrsAddSymbol("__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1);
-    PrsAddSymbol("__HC_Compile", STK___HC_Compile, 4);
-    PrsAddSymbol("__HC_CodeMiscJmpTableNew", STK___HC_CodeMiscJmpTableNew, 4);
-    PrsAddSymbol("__HC_ICSetLine", STK___HC_ICSetLine, 2);
-    PrsAddSymbol("__HC_CodeMiscInterateThroughRefs",
-                 STK___HC_CodeMiscInterateThroughRefs, 3);
-    PrsAddSymbol("Caller", STK_Misc_Caller, 1);
-    PrsAddSymbol("VFsSetPwd", STK_VFsSetPwd, 1);
-    PrsAddSymbol("VFsExists", STK_VFsFileExists, 1);
-    PrsAddSymbol("VFsIsDir", STK_VFsIsDir, 1);
-    PrsAddSymbol("VFsFSize", STK_VFsFSize, 1);
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
-    PrsAddSymbol("VFsFileInfo", STK_VFsFileInfo, 2);
-    PrsAddSymbol("VFsDirInfo", STK_VFsDirInfo, 1);
-    PrsAddSymbol("VFsFReadSized", STK_VFsFReadSized, 3);
-#endif
-    PrsAddSymbol("VFsFRead", STK_VFsFileRead, 2);
-    PrsAddSymbol("VFsFWrite", STK_VFsFileWrite, 3);
-    PrsAddSymbol("VFsDel", STK_VFsDel, 1);
-    PrsAddSymbol("VFsDir", STK_VFsDir, 0);
-    PrsAddSymbol("VFsDirMk", STK_VFsDirMk, 1);
-    PrsAddSymbol("VFsFBlkRead", STK_VFsBlkRead, 4);
-    PrsAddSymbol("VFsFBlkWrite", STK_VFsBlkWrite, 4);
-    PrsAddSymbol("VFsFOpen", STK_VFsFOpen, 2);
-    PrsAddSymbol("VFsFClose", STK_VFsFClose, 1);
-    PrsAddSymbol("VFsFSeek", STK_VFsFSeek, 2);
-    PrsAddSymbol("VFsSetDrv", STK_VFsSetDrv, 1);
-    PrsAddSymbol("FUnixTime", STK_VFsUnixTime, 1);
-    PrsAddSymbol("FSize", STK_VFsFSize, 1);
-    PrsAddSymbol("VFsFTrunc", STK_VFsTrunc, 2);
-    PrsAddSymbol("UnixNow", STK_UnixNow, 0);
-    PrsAddSymbol("__GrPaletteColorSet", STK_GrPaletteColorSet, 2);
-    PrsAddSymbol("DrawWindowNew", STK_DrawWindowNew, 0);
-    PrsAddSymbol("UpdateScreen", STK_UpdateScreen, 4);
-    PrsAddSymbol("SetKBCallback", STK_SetKBCallback, 1);
-    PrsAddSymbol("SndFreq", STK_SndFreq, 1);
-    PrsAddSymbol("SetMSCallback", STK_SetMSCallback, 1);
-    PrsAddSymbol("InteruptCore", STK_InteruptCore, 1);
-    PrsAddSymbol("ExitAiwnios", ExitAiwnios, 1);
-    PrsAddSymbol("NetSocketNew", STK_NetSocketNew, 1);
-    PrsAddSymbol("NetUDPAddrNew", STK_NetUDPAddrNew, 3);
-    PrsAddSymbol("NetUDPSocketNew", STK_NetUDPSocketNew, 1);
-    PrsAddSymbol("NetUDPRecvFrom", STK_NetUDPRecvFrom, 4);
-    PrsAddSymbol("NetUDPSendTo", STK_NetUDPSendTo, 4);
-    PrsAddSymbol("NetUDPAddrDel", STK_NetUDPAddrDel, 1);
-    PrsAddSymbol("NetIP4ByHost", STK_NetIP4ByHost, 1);
-    PrsAddSymbol("NetBindIn", STK_NetBindIn, 2);
-    PrsAddSymbol("NetListen", STK_NetListen, 2);
-    PrsAddSymbol("NetAccept", STK_NetAccept, 2);
-    PrsAddSymbol("NetClose", STK_NetClose, 1);
-    PrsAddSymbol("NetRead", STK_NetRead, 3);
-    PrsAddSymbol("NetWrite", STK_NetWrite, 3);
-    PrsAddSymbol("NetPollForHangup", STK_NetPollForHangup, 2);
-    PrsAddSymbol("NetPollForRead", STK_NetPollForRead, 2);
-    PrsAddSymbol("NetPollForWrite", STK_NetPollForWrite, 2);
-    PrsAddSymbol("NetAddrDel", STK_NetAddrDel, 1);
-    PrsAddSymbol("NetAddrNew", STK_NetAddrNew, 3);
-    PrsAddSymbol("NetConnect", STK_NetConnect, 2);
-    PrsAddSymbol("_SixtyFPS", STK_60fps, 0);
-    PrsAddSymbol("IsCmdLineMode", STK_IsCmdLineMode, 0);
-    PrsAddSymbol("AiwniosTUIEnable", STK_AiwniosTUIEnable, 0);
-    PrsAddSymbol("IsCmdLineMode2", STK_IsCmdLineMode2, 0); // Sexy text mode
-    PrsAddSymbol("TermSize", STK_TermSize, 2);
-    PrsAddSymbol("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1);
-    PrsAddSymbol("CSPRNG", STK_CSPRNG, 2);
-    {
-      CHashGlblVar *pgo_sym = A_CALLOC(sizeof(CHashGlblVar), NULL);
-      pgo_sym->base.str = A_STRDUP("__aiwn_pgo_counters", NULL);
-      pgo_sym->base.type = HTT_GLBL_VAR;
-      pgo_sym->data_addr = AiwnPgoCounterArray();
-      HashAdd(&pgo_sym->base, Fs->hash_table);
+    if (Fs->hash_table != registered_ht) {
+      RegisterBootSymbolsOnce();
+      registered_ht = Fs->hash_table;
     }
   }
   CmpCtrlDel(ccmp);
   LexerDel(lex);
 }
+static int64_t quit = 0, quit_code = 0;
 static const char *t_drive;
 static char *loaded_hcrt;
 #if defined(__EMSCRIPTEN__)
@@ -1750,6 +1742,13 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     strcat(bin, "/HCRT2.BIN");
     hcrt = FileRead(bin, &size);
     hcrt_size = size;
+  }
+  if (!arg_bootstrap_bin->count && (!hcrt || hcrt_size <= 0)) {
+    fprintf(stderr,
+            "aiwnios: missing HCRT2.BIN in '%s' (run with -b to bootstrap or -t <dir>).\n",
+            t_drive ? t_drive : ".");
+    quit_code = 1;
+    exit(1);
   }
   if (!embedded_compiler) InstallDbgSignalsForThread();
   VFsMountDrive('T', (char *)t_drive);
@@ -1856,7 +1855,6 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     (void)loaded_hcrt;
   }
 }
-static int64_t quit = 0, quit_code = 0;
 static void AiwniosBye(void) {
   static int64_t done = 0;
   if (!done) {
@@ -1996,7 +1994,6 @@ int main(int argc, char **argv) {
   EM_ASM({ self.name = 'aiwn-main'; });
 #endif
   setlocale(LC_ALL, "C");
-  atexit(&AiwniosBye);
 #ifndef _WIN64
   struct rlimit rl;
   if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
@@ -2059,11 +2056,17 @@ int main(int argc, char **argv) {
   int64_t errors;
   errors = arg_parse(argc, argv, argtable);
   if (errors || arg_help->count) {
-    if (errors)
-      arg_print_errors(stdout, _arg_end, "aiwnios");
+    if (errors) {
+      arg_print_errors(stderr, _arg_end, "aiwnios");
+      fprintf(stderr, "Usage: aiwnios\n");
+      arg_print_glossary(stderr, argtable, "  %-25s %s\n");
+      quit_code = 2;
+      exit(2);
+    }
     printf("Usage: aiwnios\n");
     arg_print_glossary(stdout, argtable, "  %-25s %s\n");
-    exit(1);
+    quit_code = 0;
+    exit(0);
   }
   if (arg_fast_fail->count)
     is_fast_fail = 1;
@@ -2077,19 +2080,23 @@ int main(int argc, char **argv) {
   if (arg_boot_opt_level->count) {
     int64_t lvl = CL_OptLevelFromName(arg_boot_opt_level->sval[0]);
     if (lvl < 0) {
-      printf("Unknown bootstrap opt level '%s' (use none, speed, "
-             "speed_and_size).\n",
-             arg_boot_opt_level->sval[0]);
-      exit(1);
+      fprintf(stderr,
+              "Unknown bootstrap opt level '%s' (use none, speed, "
+              "speed_and_size).\n",
+              arg_boot_opt_level->sval[0]);
+      quit_code = 2;
+      exit(2);
     }
     CL_SetOptLevel(0, lvl);
   }
   if (arg_jit_opt_level->count) {
     int64_t lvl = CL_OptLevelFromName(arg_jit_opt_level->sval[0]);
     if (lvl < 0) {
-      printf("Unknown JIT opt level '%s' (use none, speed, speed_and_size).\n",
-             arg_jit_opt_level->sval[0]);
-      exit(1);
+      fprintf(stderr,
+              "Unknown JIT opt level '%s' (use none, speed, speed_and_size).\n",
+              arg_jit_opt_level->sval[0]);
+      quit_code = 2;
+      exit(2);
     }
     CL_SetOptLevel(1, lvl);
   }
@@ -2109,6 +2116,7 @@ int main(int argc, char **argv) {
   if (!arg_no_debug->count)
     DebuggerBegin();
 #endif
+  atexit(&AiwniosBye);
 #ifndef _WIN32
   if (arg_fork->count) {
     pid_t pid = fork();
@@ -2225,6 +2233,7 @@ int main(int argc, char **argv) {
 #else
       SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS", buf, NULL);
 #endif
+      quit_code = EXIT_FAILURE;
       exit(EXIT_FAILURE);
     }
     user_ev_num = SDL_RegisterEvents(1);

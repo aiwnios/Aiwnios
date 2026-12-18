@@ -191,6 +191,7 @@ typedef struct CCodeMisc {
 #define CMT_SHORT_ADDR 8
 #define CMF_STATIC      0x80 // Placeholder for the HolyC function-local statics base
 #define CMF_SWITCH_RANGES 0x200 // jmp_tab owns a CSwitchRangeTable
+#define CMF_STR_STOLEN  0x400 // CMT_STRING ownership transferred to JIT code; keep str intact for deduped refs
 #define CMF_DEFINED    1 // Used with Labels to tell if already defined
 #define CMF_JMP_TABLE_TAINTED                                                  \
   2 // Used with jump tables to tell if we tained the floating point registers

@@ -1907,8 +1907,18 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     case IC_RET: {
       if (sp < 1) { al->err = "ret underflow"; goto fail_stack; }
       AirVal v = stack[--sp];
-      unsigned rv = (al->ret_f64 && is_f64(v.raw)) ? air_ensure_f64(al, &v)
-                                                   : air_ensure_bits(al, &v);
+      int ret_as_f64 = al->ret_f64 && is_f64(v.raw);
+      /* In AOT mode, module-local F64 functions are not yet in Fs->hash_table
+       * so decl_fun is NULL; infer F64 return from the returned IR value so
+       * AIR dual-returns in both FPR (xmm0/d0/fa0/f0) and GPR. */
+      if (!ret_as_f64 && !decl_fun && !al_wasm_mode(al) &&
+          jvm_return_raw == RT_UNDEF && is_f64(v.raw)) {
+        ret_as_f64 = 1;
+        al->ret_f64 = 1;
+        al->f.ret_f64 = 1;
+      }
+      unsigned rv = ret_as_f64 ? air_ensure_f64(al, &v)
+                               : air_ensure_bits(al, &v);
       if (jvm_return_raw == RT_F64 && !is_f64(v.raw))
         rv = air_int_to_f64(al, rv, v.raw);
       else if (RT_I8i <= jvm_return_raw && jvm_return_raw <= RT_U32i)
@@ -2305,6 +2315,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
               has_dyn_f64 = 1;
           }
         }
+        int want_f64_ret =
+            !al_wasm_mode(al) && jvm_return_raw == RT_UNDEF && is_f64(nd->raw);
         if (is_unknown_indirect && has_dyn_f64) {
           /* Unknown indirect callee with F64 args may point to either a
            * HolyC/naked function (FPR args) or a CL_MakeFFIThunk wrapper (GPR
@@ -2360,7 +2372,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           AirCallArg chk_arg[1] = {{callee_val, 0}};
           unsigned is_thunk = air_emit_call(al, chk_fn, 0, 0, chk_arg, 1, 0,
                                             0, 0, 0, 0);
-          unsigned ret_var = air_new_var(al, AIR_I64);
+          unsigned ret_var = air_new_var(al, want_f64_ret ? AIR_F64 : AIR_I64);
           air_spill_stack(al, stack, sp, 0);
           unsigned br_blk = al->cur_block;
           air_seal_exit(al, AIR_JNZ, is_thunk, 0);
@@ -2374,8 +2386,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
           unsigned fpr_vargc = has_vargc_val ? air_vget(al, vargc_var) : 0;
           unsigned ret_fpr = air_emit_call(al, air_vget(al, callee_var), 0, 0,
-                                           ca_fpr, (unsigned)nargs, 0, is_vargs,
-                                           has_vargc_val, vargc_imm, fpr_vargc);
+                                           ca_fpr, (unsigned)nargs, want_f64_ret,
+                                           is_vargs, has_vargc_val, vargc_imm,
+                                           fpr_vargc);
           free(ca_fpr);
           air_vset(al, ret_var, ret_fpr);
           unsigned fpr_end_blk = al->cur_block;
@@ -2391,14 +2404,16 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
           unsigned gpr_vargc = has_vargc_val ? air_vget(al, vargc_var) : 0;
           unsigned ret_gpr = air_emit_call(al, air_vget(al, callee_var), 0, 0,
-                                           ca_gpr, (unsigned)nargs, 0, is_vargs,
-                                           has_vargc_val, vargc_imm, gpr_vargc);
+                                           ca_gpr, (unsigned)nargs, want_f64_ret,
+                                           is_vargs, has_vargc_val, vargc_imm,
+                                           gpr_vargc);
           free(ca_gpr);
           air_vset(al, ret_var, ret_gpr);
 
           unsigned join_blk = air_start_block(al);
           al->f.block[fpr_end_blk].target = join_blk;
           ret = air_vget(al, ret_var);
+          if (want_f64_ret) ret_is_f64 = 1;
           free(ba_vars);
           free(f64_vars);
           free(isf);
@@ -2495,8 +2510,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           callee_val = air_ensure_bits(al, &callee);
         }
         ret = air_emit_call(al, callee_val, is_short, short_idx, ca,
-                            (unsigned)nargs, 0, is_vargs, has_vargc_val,
-                            vargc_imm, vargc_val);
+                            (unsigned)nargs, want_f64_ret, is_vargs,
+                            has_vargc_val, vargc_imm, vargc_val);
+        if (want_f64_ret) ret_is_f64 = 1;
         if (!al->err && !is_vargs && !al->f.is_vararg && (unsigned)nargs == al->f.argc) {
           int is_self_call = 0;
           if (al->is_aot) {

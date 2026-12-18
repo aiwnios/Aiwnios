@@ -425,7 +425,11 @@ CCodeMisc *CL_MiscJmpAt(CCodeMisc *m, int64_t i) {
   return (CCodeMisc *)(uintptr_t)m->jmp_tab[i];
 }
 void CL_MiscStealStr(CCodeMisc *m) {
-  m->str = NULL;
+  /* Mark ownership transferred to JIT code without clearing m->str so that
+   * deduplicated IC_STR nodes sharing the same CCodeMisc still read the same
+   * heap string address during lowering. CodeCtrlDel honors CMF_STR_STOLEN. */
+  if (m)
+    m->flags |= CMF_STR_STOLEN;
 }
 int32_t CL_GlobalKind(CHashGlblVar *g) {
   if (!g)
