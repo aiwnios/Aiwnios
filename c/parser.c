@@ -740,9 +740,13 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
   case IC_STR:
     printf("STR:%s\n", rpn->misc->str);
     goto ret;
-  case IC_CHR:
-    printf("CHR:%.8s\n", (const char *)&rpn->integer);
+  case IC_CHR: {
+    char chs[8];
+    for (int i = 0; i < 8; i++)
+      chs[i] = (char)(((uint64_t)rpn->integer >> (i * 8)) & 0xffu);
+    printf("CHR:%.8s\n", chs);
     goto ret;
+  }
   case IC_F64:
     printf("F64:%lf\n", rpn->flt);
     goto ret;
@@ -3109,7 +3113,12 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
           tmpi = lst->dft_val = PrsI64(ccmp);
           if (flags & PRSF_STATIC) {
             lst->static_bytes = A_CALLOC(8, NULL);
-            *(int64_t *)lst->static_bytes = tmpi;
+            switch (lst->member_class->sz) {
+            case 1: *(int8_t *)lst->static_bytes = (int8_t)tmpi; break;
+            case 2: *(int16_t *)lst->static_bytes = (int16_t)tmpi; break;
+            case 4: *(int32_t *)lst->static_bytes = (int32_t)tmpi; break;
+            default: *(int64_t *)lst->static_bytes = tmpi; break;
+            }
           }
           break;
         case RT_F64:
@@ -4019,7 +4028,23 @@ static void PrsMembers(CCmpCtrl *cctrl, CHashClass *bungis, int64_t flags,
         Lex(cctrl->lex);
       } else if (PrsKw(cctrl, TK_KW_UNION)) {
         if (cctrl->lex->cur_tok == '{') {
-          PrsMembers(cctrl, bungis, flags | PRSF_UNION, off);
+          int64_t sub_off = *off;
+          PrsMembers(cctrl, bungis, flags | PRSF_UNION, &sub_off);
+          if (!(flags & PRSF_UNION))
+            *off = sub_off;
+          else if (union_end < sub_off)
+            union_end = sub_off;
+        }
+      } else if (PrsKw(cctrl, TK_KW_CLASS)) {
+        /* Anonymous nested class inside a union (e.g., big-endian sub-byte
+         * padding so CDocEntryBase.type_u8 aliases the LSB of U32 type). */
+        if (cctrl->lex->cur_tok == '{') {
+          int64_t sub_off = *off;
+          PrsMembers(cctrl, bungis, flags & ~PRSF_UNION, &sub_off);
+          if (!(flags & PRSF_UNION))
+            *off = sub_off;
+          else if (union_end < sub_off)
+            union_end = sub_off;
         }
       } else if (cctrl->lex->cur_tok == TK_NAME) {
         base_class = (CHashClass *)HashFind(cctrl->lex->string, Fs->hash_table,

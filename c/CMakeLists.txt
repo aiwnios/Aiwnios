@@ -144,26 +144,26 @@ else ()
 endif ()
 add_library(backend_c ${_aiwn_backend_lib_type}
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/air.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/pgo.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/sched.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/text.c")
+  "${AIWN_AIR_DIR}/src/air.c"
+  "${AIWN_AIR_DIR}/src/pgo.c"
+  "${AIWN_AIR_DIR}/src/sched.c"
+  "${AIWN_AIR_DIR}/src/text.c")
 # air.c dispatches to all non-E2K backends unless AIR_E2K_ONLY=1, so non-LTO
-# builds (OpenBSD, NetBSD, Haiku, Debug) need wasm.c linked whenever non-E2K.
+# builds (OpenBSD, NetBSD, Haiku, s390x, Debug) need wasm.c linked whenever non-E2K.
 if (AIWN_WASM OR AIWN_WASM_HCRT OR NOT AIWN_ARCH_E2K)
-  target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
+  target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/wasm.c")
 endif ()
 if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/jvm.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/risc.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/s390x.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/tier.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_sysv.c"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/x64_win64.c")
+    "${AIWN_AIR_DIR}/src/jvm.c"
+    "${AIWN_AIR_DIR}/src/risc.c"
+    "${AIWN_AIR_DIR}/src/s390x.c"
+    "${AIWN_AIR_DIR}/src/tier.c"
+    "${AIWN_AIR_DIR}/src/x64_sysv.c"
+    "${AIWN_AIR_DIR}/src/x64_win64.c")
 endif ()
 if (AIWN_ARCH_E2K)
-  set(_air_root "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air")
+  set(_air_root "${AIWN_AIR_DIR}")
   include("${_air_root}/cmake/E2kBackend.cmake")
   air_attach_e2k_backend(backend_c)
   target_compile_definitions(backend_c PRIVATE AIR_E2K_ONLY=1)

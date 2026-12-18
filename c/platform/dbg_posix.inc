@@ -33,7 +33,7 @@
 #    include <sys/types.h>
 #    include <sys/wait.h>
 #    include <unistd.h>
-#    if defined(__APPLE__)
+#    if defined(__APPLE__) || (defined(__linux__) && defined(__s390x__))
 #      include <dlfcn.h>
 #    endif
 #    ifdef __OpenBSD__
@@ -262,7 +262,7 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
     case SIGCONT:
     case SIGSTOP:
       break;
-    default:
+    default: {
 #    if defined(__x86_64__)
       // Linux takes the register buffer in data (arg 4); BSD takes it in addr (arg 3).
 #      if defined(__linux__)
@@ -282,6 +282,7 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
       ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &poop);
 #    endif
       break;
+    }
     }
     if (got)
       *got = pid;
@@ -419,7 +420,9 @@ void DebuggerBegin(void) {
                 fu->regs.gprs[13] = (unsigned long)value;
                 break;
               }
-              ptrace(PTRACE_SETREGS, tid, 0, &fu->regs);
+              poop.iov_len = sizeof(fu->regs);
+              poop.iov_base = &fu->regs;
+              ptrace(PTRACE_SETREGSET, tid, NT_PRSTATUS, &poop);
               ptrace(PTRACE_CONT, tid, 0, 0);
 #  endif
 #  if defined(__linux__) && defined(__x86_64__)
@@ -737,11 +740,13 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = sc->sc_r14;
   actx[9] = sc->sc_r15;
   // AiwniosDbgCB will return 1 for singlestep
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_0(fp);
@@ -998,11 +1003,13 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
       actx[4 + i] = (int64_t)g[18 + i]; /* s2..s11 */
   }
   // AiwniosDbgCB will return 1 for singlestep
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_0(fp);
@@ -1094,16 +1101,66 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     actx[8] = (int64_t)uc->uc_mcontext.gregs[12];
     actx[9] = (int64_t)uc->uc_mcontext.gregs[13];
   }
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_0(fp);
-  } else
+  } else {
+    extern char *WhichFun(char *fptr);
+    uintptr_t ip = (uintptr_t)actx[0];
+    Dl_info dli = {0};
+    const char *sym = ip ? WhichFun((char *)ip) : NULL;
+    uintptr_t base = 0;
+    if (!sym && ip && dladdr((void *)ip, &dli)) {
+      sym = dli.dli_sname ? dli.dli_sname : dli.dli_fname;
+      base = (uintptr_t)dli.dli_fbase;
+    }
+    fprintf(stderr,
+            "AIWN FATAL SIGNAL (s390x) sig=%d ip=%p (off=0x%llx %s) addr=%p sp=%p fp=%p r14=%p\n",
+            sig, (void *)ip, (unsigned long long)(base ? ip - base : 0),
+            sym ? sym : "?", info ? info->si_addr : NULL,
+            (void *)(uintptr_t)actx[1], (void *)(uintptr_t)actx[2],
+            uc ? (void *)(uintptr_t)uc->uc_mcontext.gregs[14] : NULL);
+    if (uc) {
+      for (int r = 0; r < 16; r += 4)
+        fprintf(stderr, "  r%02d=%016llx r%02d=%016llx r%02d=%016llx r%02d=%016llx\n",
+                r, (unsigned long long)uc->uc_mcontext.gregs[r],
+                r + 1, (unsigned long long)uc->uc_mcontext.gregs[r + 1],
+                r + 2, (unsigned long long)uc->uc_mcontext.gregs[r + 2],
+                r + 3, (unsigned long long)uc->uc_mcontext.gregs[r + 3]);
+    }
+    if (ip > 32 && IsValidPtr((char *)(ip - 32)) && IsValidPtr((char *)(ip + 31))) {
+      fprintf(stderr, "  code[ip-32..ip+32]:");
+      for (int o = -32; o < 32; o++)
+        fprintf(stderr, " %02x", ((const unsigned char *)ip)[o]);
+      fprintf(stderr, "\n");
+    }
+    uintptr_t sp = (uintptr_t)actx[1];
+    for (int d = 0; d < 16 && sp && !(sp & 7) && IsValidPtr((char *)sp); d++) {
+      uintptr_t next_sp = *(uintptr_t *)sp;
+      if (next_sp <= sp || next_sp - sp > 0x100000 || !IsValidPtr((char *)next_sp))
+        break;
+      uintptr_t ret = *(uintptr_t *)(next_sp + 112);
+      Dl_info fdli = {0};
+      const char *fsym = ret ? WhichFun((char *)ret) : NULL;
+      uintptr_t fbase = 0;
+      if (!fsym && ret && dladdr((void *)ret, &fdli)) {
+        fsym = fdli.dli_sname ? fdli.dli_sname : fdli.dli_fname;
+        fbase = (uintptr_t)fdli.dli_fbase;
+      }
+      fprintf(stderr, "  frame[%d] pc=%p (off=0x%llx %s)\n", d, (void *)ret,
+              (unsigned long long)(fbase ? ret - fbase : 0), fsym ? fsym : "?");
+      sp = next_sp;
+    }
+    fflush(stderr);
     abort();
+  }
 #    endif
 }
 #  endif

@@ -626,7 +626,12 @@ re_enter:;
       LexErr(lex, "String constant too long!");
       return ERR;
     }
-    lex->integer = *(uint64_t *)lex->string;
+    {
+      uint64_t ch_val = 0;
+      for (int i = 0; i < 8; i++)
+        ch_val |= (uint64_t)(unsigned char)lex->string[i] << (i * 8);
+      lex->integer = (int64_t)ch_val;
+    }
     return lex->cur_tok = TK_CHR;
     break;
   case '_':
@@ -1042,9 +1047,13 @@ void LexerDump(CLexer *lex) {
     case TK_STR:
       printf("STRING:%s", lex->string);
       break;
-    case TK_CHR:
-      printf("CHR:%.8s", (const char *)&lex->integer);
+    case TK_CHR: {
+      char chs[8];
+      for (int i = 0; i < 8; i++)
+        chs[i] = (char)(((uint64_t)lex->integer >> (i * 8)) & 0xffu);
+      printf("CHR:%.8s", chs);
       break;
+    }
     case TK_ERR:
       printf("ERR");
       return;

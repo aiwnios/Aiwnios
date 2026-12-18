@@ -206,12 +206,12 @@ void *GetHolyFsPtr(void) {
 static _Thread_local void *ThreadFs;
 static _Thread_local void *ThreadGs;
 
-void *GetHolyGsPtr() {
+void *GetHolyGsPtr(void) {
   char *gs = (char *)&ThreadGs;
   char *tls = (char *)__builtin_thread_pointer();
   return (void *)(gs - tls);
 }
-void *GetHolyFsPtr() {
+void *GetHolyFsPtr(void) {
   char *fs = (char *)&ThreadFs;
   char *tls = (char *)__builtin_thread_pointer();
   return (void *)(fs - tls);

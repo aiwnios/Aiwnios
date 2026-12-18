@@ -372,6 +372,7 @@ typedef struct {
   int pin_reg;         /* physical GPR index if PINNED */
   int pin_slot;        /* index in f->pin_regs[] if PINNED */
   int raw;
+  uint8_t scalar_addr_bytes;
   uint32_t origin;
   int64_t known_addr;
   int vargs_n;
@@ -627,6 +628,34 @@ static unsigned air_emit_cmp(AirLower *al, int ty, unsigned lb, int lr,
            : ty == IC_LE    ? (uns ? AIR_CC_ULE : AIR_CC_SLE)
                             : (uns ? AIR_CC_UGE : AIR_CC_SGE);
   return air_emit(al, AIR_ICMP, AIR_I64, lb, rb, 0, cc, 0);
+}
+
+/* On big-endian targets, HolyC's Bt/Bts/Btr/Btc(&scalar, bit) expects bit 0 to
+ * address the scalar's LSB, whereas byte-addressed AIR_BITOP addresses byte 0
+ * first (the MSB of a big-endian multi-byte scalar). When the address comes
+ * directly from taking the address of a 2/4/8-byte scalar (recorded via
+ * scalar_addr_bytes in Stage 0 or ic_flags[22:21] in Stage 1), flip the byte
+ * index within the scalar via bit ^= (sbytes - 1) << 3. */
+static unsigned air_emit_bitop(AirLower *al, const CLIrArray *ir, uint32_t n,
+                               int op, int lock, const AirVal *addr_v,
+                               unsigned addr, unsigned bit) {
+#if AIWN_BIG_ENDIAN
+  uint8_t sbytes = addr_v->scalar_addr_bytes;
+  if (!sbytes && addr_v->origin < n) {
+    uint32_t tag = ((uint32_t)CL_IrNode(ir, addr_v->origin)->flags >> 21) & 3u;
+    if (tag == 1u) sbytes = 2;
+    else if (tag == 2u) sbytes = 4;
+    else if (tag == 3u) sbytes = 8;
+  }
+  if (sbytes > 1) {
+    uint64_t flip = (uint64_t)(sbytes - 1) << 3;
+    bit = air_emit(al, AIR_XOR, AIR_I64, bit,
+                   air_imm(al, flip, AIR_I64), 0, 0, 0);
+  }
+#else
+  (void)ir; (void)n; (void)addr_v;
+#endif
+  return air_emit(al, AIR_BITOP, AIR_I64, addr, bit, 0, (op << 1) | lock, 0);
 }
 
 static unsigned air_compound(AirLower *al, int ty, unsigned old, int lr,
@@ -1504,7 +1533,19 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       else if (src.kind == AVK_PINNED) a = air_emit(al, AIR_PIN_ADDR, AIR_I64, 0, 0, 0, src.pin_slot, 0);
       else if (src.kind == AVK_RVALUE) a = air_ensure_bits(al, &src);
       else { al->err = "addr_of non-addressable"; goto fail_stack; }
-      stack[sp++] = av_r(a, RT_PTR, 0, (uint32_t)r);
+      AirVal out = av_r(a, RT_PTR, 0, (uint32_t)r);
+#if AIWN_BIG_ENDIAN
+      if (src.kind == AVK_LVALUE && src.origin < (uint32_t)n) {
+        const CLFlatNode *sn = FLAT_AT(src.origin);
+        if (!sn->misc4 && src.raw >= RT_I16i && src.raw <= RT_U64i &&
+            (src.is_frame || sn->op == IC_DEREF || sn->op == IC_GLOBAL)) {
+          int w = raw_bytes(src.raw);
+          if (w == 2 || w == 4 || w == 8)
+            out.scalar_addr_bytes = (uint8_t)w;
+        }
+      }
+#endif
+      stack[sp++] = out;
       break;
     }
 
@@ -1638,7 +1679,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                : (ty == IC_BTR || ty == IC_LBTR) ? 2
                : (ty == IC_BTC || ty == IC_LBTC) ? 3 : 0;
         int lock = ty == IC_LBTC || ty == IC_LBTS || ty == IC_LBTR;
-        unsigned res = air_emit(al, AIR_BITOP, AIR_I64, addr, bit, 0, (op << 1) | lock, 0);
+        unsigned res = air_emit_bitop(al, ir, (uint32_t)n, op, lock, &left, addr, bit);
         stack[sp++] = av_r(res, nd->raw, 0, (uint32_t)r);
       } else if (ty == IC_POW) {
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
@@ -2052,6 +2093,54 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
         }
       }
+#if AIWN_BIG_ENDIAN
+      if (!handled && nargs == 2 && cname) {
+        int bitop_op = -1, bitop_lock = 0;
+        if (!strcmp(cname, "Bt")) { bitop_op = 0; }
+        else if (!strcmp(cname, "Bts")) { bitop_op = 1; }
+        else if (!strcmp(cname, "Btr")) { bitop_op = 2; }
+        else if (!strcmp(cname, "Btc")) { bitop_op = 3; }
+        else if (!strcmp(cname, "LBt")) { bitop_op = 0; bitop_lock = 1; }
+        else if (!strcmp(cname, "LBts")) { bitop_op = 1; bitop_lock = 1; }
+        else if (!strcmp(cname, "LBtr")) { bitop_op = 2; bitop_lock = 1; }
+        else if (!strcmp(cname, "LBtc")) { bitop_op = 3; bitop_lock = 1; }
+        if (bitop_op >= 0) {
+          ret = air_emit_bitop(al, ir, (uint32_t)n, bitop_op, bitop_lock,
+                               &pv[0], ba[0], ba[1]);
+          handled = 1;
+        }
+      }
+      if (!handled && nargs == 3 && cname && !strcmp(cname, "LBEqu")) {
+        unsigned v_addr = air_new_var(al, AIR_I64);
+        unsigned v_bit = air_new_var(al, AIR_I64);
+        air_vset(al, v_addr, ba[0]);
+        air_vset(al, v_bit, ba[1]);
+        unsigned cond = air_emit(al, AIR_ICMP, AIR_I64, ba[2],
+                                 air_imm(al, 0, AIR_I64), 0, AIR_CC_NE, 0);
+        unsigned ret_var = air_new_var(al, AIR_I64);
+        air_spill_stack(al, stack, sp, 0);
+        unsigned br_blk = al->cur_block;
+        air_seal_exit(al, AIR_JNZ, cond, 0);
+
+        air_start_block(al);
+        unsigned r0 = air_emit_bitop(al, ir, (uint32_t)n, 2, 1, &pv[0],
+                                     air_vget(al, v_addr), air_vget(al, v_bit));
+        air_vset(al, ret_var, r0);
+        unsigned end0 = al->cur_block;
+        air_seal_exit(al, AIR_JMP, 0, 0);
+
+        unsigned blk1 = air_start_block(al);
+        al->f.block[br_blk].target = blk1;
+        unsigned r1 = air_emit_bitop(al, ir, (uint32_t)n, 1, 1, &pv[0],
+                                     air_vget(al, v_addr), air_vget(al, v_bit));
+        air_vset(al, ret_var, r1);
+
+        unsigned join = air_start_block(al);
+        al->f.block[end0].target = join;
+        ret = air_vget(al, ret_var);
+        handled = 1;
+      }
+#endif
 
       if (!handled && is_builtin &&
           (bi.kind == CL_BI_MEMCPY || bi.kind == CL_BI_MEMSET || bi.kind == CL_BI_MEMCMP)) {
@@ -3685,6 +3774,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
 #elif AIWN_BLOCK_S390X
   const char *target_reason = "s390x code generation failed";
   if (!s390x_generate(&al->f, &al->alloc, &al->off, &al->code, &target_reason)) {
+    air_dump_failure(al, cc, info, "codegen", target_reason);
     if (reason_out) *reason_out = target_reason;
     return NULL;
   }
@@ -3712,7 +3802,12 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   /* ---- Lay out data blob & allocate 16-byte-aligned code+data buffer ---- */
   size_t cur = 0;
   for (int i = 0; i < al->ndata; i++) {
-    cur = align_up(cur, al->data[i].align);
+    size_t dalign = al->data[i].align;
+#if AIWN_BLOCK_S390X
+    /* LARL encodes halfword-aligned PC-relative offsets, so every blob item must be at least 2-byte aligned. */
+    if (dalign < 2) dalign = 2;
+#endif
+    cur = align_up(cur, dalign);
     al->data[i].off = cur;
     cur += al->data[i].len;
   }
