@@ -57,8 +57,14 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
         return;
       } else {
         first=FALSE;
-        if (!(tmpex=HashFind(st_ptr,
-	      Fs->hash_table,HTG_ALL-HTT_IMPORT_SYS_SYM))) {
+        tmpex=HashFind(st_ptr,
+	      Fs->hash_table,HTG_ALL-HTT_IMPORT_SYS_SYM);
+        // _intern HTT_FUN entries hold an IR opcode number in exe_addr, not a
+        // callable machine-code pointer; resolve against exported C/HCRT symbols.
+        if (tmpex && (tmpex->type & HTT_FUN) &&
+            (tmpex(CHashFun *)->flags & (1<<Ff_INTERNAL)))
+          tmpex=HashFind(st_ptr,Fs->hash_table,HTT_EXPORT_SYS_SYM);
+        if (!tmpex) {
 	  if (!(ld_flags & LDF_SILENT))
 	    "Unresolved Reference:%s\n",st_ptr;
 	  tmpiss=CAlloc(sizeof(CHashImport));

@@ -4,6 +4,93 @@
 #  include "vendor/air/src/e2k_bridge.h"
 #endif
 
+/* Process-global O(1) registry of all non-naked FFI thunk addresses emitted by
+ * CL_MakeFFIThunk() / AiwnE2kBindImport().  FFI thunks read ALL incoming
+ * arguments from integer GPRs and pack them into int64_t args[] for STK_*
+ * wrappers, whereas AIR passes F64 arguments to HolyC/naked functions in FPRs
+ * (XMM/d/fa/f).  Tracking thunk addresses directly replaces any brittle
+ * symbol-name allowlist across both JIT and AOT calls. */
+static atomic_flag cl_ffi_thunk_lock = ATOMIC_FLAG_INIT;
+static uint64_t *cl_ffi_thunk_addrs = NULL;
+static size_t cl_ffi_thunk_cap = 0;
+static size_t cl_ffi_thunk_used = 0;
+static _Atomic size_t cl_ffi_thunk_count = 0;
+
+static inline size_t cl_ffi_thunk_hash(uint64_t addr) {
+  addr ^= addr >> 33;
+  addr *= 0xff51afd7ed558ccdULL;
+  addr ^= addr >> 33;
+  addr *= 0xc4ceb9fe1a85ec53ULL;
+  return (size_t)(addr ^ (addr >> 33));
+}
+
+static void cl_ffi_thunk_grow(size_t new_cap) {
+  uint64_t *ns = (uint64_t *)calloc(new_cap, sizeof(uint64_t));
+  if (!ns)
+    return;
+  size_t mask = new_cap - 1;
+  for (size_t i = 0; i < cl_ffi_thunk_cap; i++) {
+    uint64_t a = cl_ffi_thunk_addrs[i];
+    if (!a)
+      continue;
+    size_t idx = cl_ffi_thunk_hash(a) & mask;
+    while (ns[idx])
+      idx = (idx + 1) & mask;
+    ns[idx] = a;
+  }
+  free(cl_ffi_thunk_addrs);
+  cl_ffi_thunk_addrs = ns;
+  cl_ffi_thunk_cap = new_cap;
+}
+
+void CL_RegisterFFIThunk(void *addr) {
+  uint64_t a = (uint64_t)(uintptr_t)addr;
+  if (!a)
+    return;
+  while (atomic_flag_test_and_set_explicit(&cl_ffi_thunk_lock,
+                                           memory_order_acquire)) {
+  }
+  if (!cl_ffi_thunk_addrs)
+    cl_ffi_thunk_grow(512);
+  else if (cl_ffi_thunk_used * 2 >= cl_ffi_thunk_cap)
+    cl_ffi_thunk_grow(cl_ffi_thunk_cap * 2);
+  if (cl_ffi_thunk_addrs) {
+    size_t mask = cl_ffi_thunk_cap - 1;
+    size_t idx = cl_ffi_thunk_hash(a) & mask;
+    while (cl_ffi_thunk_addrs[idx] && cl_ffi_thunk_addrs[idx] != a)
+      idx = (idx + 1) & mask;
+    if (!cl_ffi_thunk_addrs[idx]) {
+      cl_ffi_thunk_addrs[idx] = a;
+      cl_ffi_thunk_used++;
+      atomic_store_explicit(&cl_ffi_thunk_count, cl_ffi_thunk_used,
+                            memory_order_release);
+    }
+  }
+  atomic_flag_clear_explicit(&cl_ffi_thunk_lock, memory_order_release);
+}
+
+int32_t CL_IsFFIThunk(uint64_t addr) {
+  if (!addr || atomic_load_explicit(&cl_ffi_thunk_count, memory_order_acquire) == 0)
+    return 0;
+  int32_t found = 0;
+  while (atomic_flag_test_and_set_explicit(&cl_ffi_thunk_lock,
+                                           memory_order_acquire)) {
+  }
+  if (cl_ffi_thunk_addrs && cl_ffi_thunk_cap) {
+    size_t mask = cl_ffi_thunk_cap - 1;
+    size_t idx = cl_ffi_thunk_hash(addr) & mask;
+    while (cl_ffi_thunk_addrs[idx]) {
+      if (cl_ffi_thunk_addrs[idx] == addr) {
+        found = 1;
+        break;
+      }
+      idx = (idx + 1) & mask;
+    }
+  }
+  atomic_flag_clear_explicit(&cl_ffi_thunk_lock, memory_order_release);
+  return found;
+}
+
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args) {
   (void)nargs;
   if (!fptr)
@@ -46,7 +133,9 @@ void *CL_DoNothingAddr(void) {
 
 #if AIWN_ARCH_E2K
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
-  return AiwnE2kStackThunk(heap, fptr, arity);
+  void *exec = AiwnE2kStackThunk(heap, fptr, arity);
+  CL_RegisterFFIThunk(exec);
+  return exec;
 }
 #elif AIWN_ARCH_AARCH64
 // ---- AAPCS64 C-import thunk -------------------------------------------------
@@ -119,6 +208,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
 #endif
   if (getenv("AIWN_A64_FAULT"))
     fprintf(stderr, "AIWN_FFI_THUNK fptr=%p arity=%d at=%p\n", fptr, n, exec);
+  CL_RegisterFFIThunk(exec);
   return exec;
 }
 #elif AIWN_ARCH_RISCV64
@@ -197,6 +287,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   while ((uint8_t *)q - base < (ptrdiff_t)total)
     rv_put32(&q, 0x00000013u); // nop padding
   __builtin___clear_cache(base, base + total);
+  CL_RegisterFFIThunk(exec);
   return exec;
 }
 #elif AIWN_ARCH_S390X
@@ -274,6 +365,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   s390_rxy(&p, 0xebu, 0x04u, 6, 15, 11, frame + 48); /* lmg r6,r15,off(r11) */
   s390_put16(&p, 0x07feu);                        /* br r14 */
   __builtin___clear_cache(base, base + total);
+  CL_RegisterFFIThunk(exec);
   return exec;
 }
 #else
@@ -431,6 +523,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit8(&p, 0xec); // mov rsp,rbp
   cl_emit8(&p, 0x5d); // pop rbp
   cl_emit8(&p, 0xc3); // ret
+  CL_RegisterFFIThunk(exec);
   return exec;
 }
 #else
@@ -510,6 +603,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit8(&p, 0xec); // mov rsp,rbp
   cl_emit8(&p, 0x5d); // pop rbp
   cl_emit8(&p, 0xc3); // ret
+  CL_RegisterFFIThunk(exec);
   return exec;
 }
 #endif // _WIN32

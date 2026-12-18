@@ -2090,7 +2090,21 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         CHashFun *hf = (CHashFun *)fnode->misc3;
         uint64_t call_addr = fnode->op == IC_I64 ? (uint64_t)fnode->integer
                              : callee.known_addr ? (uint64_t)callee.known_addr : 0;
-        const FnSig *sig = hf ? NULL : fnsig_find(call_addr);
+        /* Non-naked FFI thunks created by CL_MakeFFIThunk() read ALL incoming
+         * arguments from GPRs, never FPRs (XMM/d/fa/f).  Check thunk identity
+         * before both `hf` and `IC_I64`/`IC_RELOC` so every F64 C-import
+         * (Sin, ASin, ACos, ATan, Exp, Ln, Log2, Log10, Round, Floor, Ceil,
+         * ...) receives its raw IEEE-754 bits in GPRs on every ABI. */
+        int is_ffi_thunk =
+            jvm_return_raw == RT_UNDEF &&
+            ((call_addr != 0 && CL_IsFFIThunk(call_addr)) ||
+             (hf && (CL_FunNodeFlags(hf) & CLSF_CIMPORT) &&
+                    !(CL_FunNodeFlags(hf) & CLSF_CIMPORT_NAKED)) ||
+             ((fnode->op == IC_RELOC || fnode->op == IC_SHORT_ADDR) &&
+              cname && *cname &&
+              (CL_FunCImportKindByName(cname) == 1 ||
+               CL_IsFFIThunk((uint64_t)(uintptr_t)CL_SymValByName(cname)))));
+        const FnSig *sig = (hf || is_ffi_thunk) ? NULL : fnsig_find(call_addr);
         int argc_c = hf ? CL_FunNodeArity(hf) : sig ? (int)sig->nargs : -1;
         if (argc_c > 0 && argc_c != nargs) {
           if (argc_c > nargs) {
@@ -2103,21 +2117,18 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         int *isf = (int *)calloc((size_t)cap, sizeof *isf);
         int declared = hf ? fun_arg_raws(hf, isf, cap) : 0;
         for (int i = 0; i < nargs; i++) {
-          if (hf && i < declared) isf[i] = isf[i] == RT_F64;
-          else if (sig) isf[i] = i < 64 && ((sig->f64mask >> i) & 1);
+          if (is_ffi_thunk)
+            isf[i] = 0;
+          else if (hf && i < declared)
+            isf[i] = isf[i] == RT_F64;
+          else if (sig)
+            isf[i] = i < 64 && ((sig->f64mask >> i) & 1);
           else if (fnode->op == IC_SHORT_ADDR ||
-                   (jvm_return_raw != RT_UNDEF && fnode->op == IC_RELOC) ||
+                   ((jvm_return_raw != RT_UNDEF ||
+                     (!al_wasm_mode(al) && cname && *cname)) &&
+                    fnode->op == IC_RELOC) ||
                    (fnode->op == IC_I64 && call_addr != 0 &&
-                    !CL_MemBuiltinName(call_addr) &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Sin") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Cos") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Tan") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Atan") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Pow") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Pow10") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Sqrt") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Arg") &&
-                    call_addr != (uint64_t)(uintptr_t)CL_SymValByName("Atan2")))
+                    !CL_MemBuiltinName(call_addr)))
             isf[i] = i < orig_nargs && is_f64(pv[i].raw);
           else
             isf[i] = 0;

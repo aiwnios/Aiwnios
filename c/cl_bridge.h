@@ -125,6 +125,7 @@ int64_t CL_AotAsmRelocCount(void);
 void CL_AotAsmRelocAt(int64_t i, void **site, char **name, int64_t *offset,
                       int64_t *type);
 int32_t CL_FunNodeArity(CHashFun *fun);
+int32_t CL_FunNodeFlags(CHashFun *fun);
 
 void *CL_CodeAlloc(CHeapCtrl *heap, int64_t sz);
 void *CL_CodeWritePtr(void *exec);
@@ -141,6 +142,8 @@ void *CL_DoNothingAddr(void);
 void __HC_NoteBadNode(void *p, int64_t ty);
 
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity);
+void CL_RegisterFFIThunk(void *addr);
+int32_t CL_IsFFIThunk(uint64_t addr);
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args);
 void *CL_Addr_FFIDispatch(void);
 

@@ -12,8 +12,11 @@ void *AiwnE2kBindImport(CHeapCtrl *heap, void *fptr, int64_t arity,
                         int naked, uint32_t *text_bytes) {
   if (text_bytes)
     *text_bytes = 0;
-  if (!naked)
-    return AiwnE2kMakeThunk(heap, fptr, arity, 0, text_bytes);
+  if (!naked) {
+    void *exec = AiwnE2kMakeThunk(heap, fptr, arity, 0, text_bytes);
+    CL_RegisterFFIThunk(exec);
+    return exec;
+  }
   /* These functions manipulate the caller's guest frame. Inserting a
    * native call or another gateway here would save the wrong continuation. */
   if (fptr == (void *)AiwnE2kTaskSave)

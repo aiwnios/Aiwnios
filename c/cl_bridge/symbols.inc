@@ -80,8 +80,11 @@ int32_t CL_FunArgRawByName(const char *name, int64_t i) {
 // migrated to direct host-ABI calls.
 int32_t CL_FunCImportKindByName(const char *name) {
   CHashFun *f = FunByName(name);
-  if (f)
+  if (f) {
+    if (f->base.flags & CLSF_CIMPORT_NAKED)
+      return 2;
     return (f->base.flags & CLSF_CIMPORT) != 0 ? 1 : 0;
+  }
   if (!name || !*name || !Fs || !Fs->hash_table)
     return 0;
   CHash *h = HashFind((char *)name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
@@ -262,6 +265,8 @@ int32_t CL_FunCImportKindByAddr(void *addr) {
     return 0;
   if (h->type & HTT_FUN) {
     CHashFun *f = (CHashFun *)h;
+    if (f->base.flags & CLSF_CIMPORT_NAKED)
+      return 2;
     return (f->base.flags & CLSF_CIMPORT) != 0 ? 1 : 0;
   }
   if (h->type & HTT_EXPORT_SYS_SYM) {
@@ -314,6 +319,9 @@ int32_t CL_FunNodeArity(CHashFun *fun) {
   if (!fun)
     return -1;
   return (int32_t)fun->argc;
+}
+int32_t CL_FunNodeFlags(CHashFun *fun) {
+  return fun ? (int32_t)fun->base.flags : 0;
 }
 //
 // Allocate the executable blob from the caller's heap.  Callers that know

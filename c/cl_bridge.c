@@ -6,6 +6,7 @@
 #include "aiwn_multic.h"
 #include "aiwn_arch.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

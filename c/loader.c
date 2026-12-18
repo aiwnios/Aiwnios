@@ -1045,6 +1045,27 @@ static void import_syms_direct_one(ImportSymsDirectState *st, const char *name,
     if (!(fn->base.flags & HC_FF_INTERNAL)) {
       fn->exe_addr = (uint8_t *)addr;
       fn->base.flags &= ~(uint16_t)HC_CF_EXTERN;
+    } else if (!HcHashFind((const uint8_t *)name, st->hc_ht,
+                           HC_HTT_EXPORT_SYS_SYM, 1)) {
+      // _intern HTT_FUN stores an IR opcode in exe_addr rather than a code
+      // address; preserve the C fallback symbol (e.g. STK_sqrt for Sqrt) as an
+      // export entry so AOT LoadOneImport never jumps to an opcode integer.
+      // Insert strictly AFTER `find` in the bucket chain so normal HTG_* lookups
+      // still hit the _intern HTT_FUN first (preserving Fs->..., etc.).
+      uint64_t idx =
+          HcHashMix(HcHashStr((const uint8_t *)name)) & (uint64_t)st->hc_ht->mask;
+      for (HcCHash *cur = st->hc_ht->body[idx]; cur; cur = cur->next) {
+        if (cur == find) {
+          HcCHashExport *ex =
+              (HcCHashExport *)A_CALLOC(sizeof(HcCHashExport), st->hc);
+          ex->base.base.str = (uint8_t *)A_STRDUP((char *)name, st->hc);
+          ex->base.base.type = (uint32_t)HC_HTT_EXPORT_SYS_SYM;
+          ex->val = (int64_t)(uintptr_t)addr;
+          ex->base.base.next = find->next;
+          find->next = &ex->base.base;
+          break;
+        }
+      }
     }
   } else {
     HcCHashExport *ex = (HcCHashExport *)A_CALLOC(sizeof(HcCHashExport), st->hc);
