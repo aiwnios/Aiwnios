@@ -11,8 +11,9 @@ U0 VirtInit(CDrv *dv)
       DrvUnlock(dv);
 }
 
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
 // Host metadata triples contain size (or child count), Unix mtime, is_dir.
+// Batching avoids 5 per-entry NT/POSIX path syscalls during directory walks.
 U0 VirtFillEntry(CDirEntry *de,U8 *name,I64 *info)
 {
   StrCpy(de->name,name);
@@ -33,7 +34,7 @@ Bool VirtFileFind(CDrv *dv,U8 *cur_dir,U8 *name,
   I64 ch;
   Bool res=FALSE,unlock;
   U8 *vfs_pwd,*at;
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
   I64 host_info[3];
 #endif
   if (fuf_flags&~FUG_FILE_FIND)
@@ -50,7 +51,7 @@ Bool VirtFileFind(CDrv *dv,U8 *cur_dir,U8 *name,
       VFsSetDrv(dv->drv_let);
       VFsSetPwd(cur_dir);
       at=name;
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
       if(VFsFileInfo(at,host_info)) {
         VirtFillEntry(_res,name,host_info);
         res=TRUE;
@@ -101,7 +102,7 @@ U8 *VirtFileRead(CDrv *dv,U8 *cur_dir,U8 *filename,I64 *_size,I64 *_attr)
 	blk_cnt=(de.size+BLK_SIZE-1)>>BLK_SIZE_BITS;
         VFsSetDrv(dv->drv_let);
 	VFsSetPwd(cur_dir);
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
         // The host checks the size hint and returns a terminated buffer.
         buf=VFsFReadSized(de.name,&de.size,de.size);
 #else
@@ -141,7 +142,7 @@ I64 VirtFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
 {
   CDirEntry entry;
   I64 i=0,res=0;
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
   I64 host_info[3];
 #endif
   U8 **dirs;
@@ -153,7 +154,7 @@ I64 VirtFilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
     VFsSetPwd(cur_dir);
     dirs=VFsDir;
     for (i=0;dirs[i];i++) {
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
       // Every overwrite scans the directory. Test the mask before asking
       // the host for metadata, and check type only on current matches.
       if (dirs[i][0]!='.' && CFileNameTo(entry.name,dirs[i]) &&
@@ -212,7 +213,7 @@ CDirEntry *VirtFilesFind(U8 *files_find_mask,I64 fuf_flags,
   CDirEntry *buf,*buf2,*ptr,*res=NULL,*tmpde;
   I64 i;
   U8 **dirs;
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
   I64 *host_info; // Part of the dirs allocation, valid across recursion.
 #endif
   if (fuf_flags&~FUG_FILES_FIND)
@@ -221,13 +222,13 @@ CDirEntry *VirtFilesFind(U8 *files_find_mask,I64 fuf_flags,
     DrvLock(dv);
     VFsSetDrv(dv->drv_let);
     VFsSetPwd(Fs->cur_dir);
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
     dirs=VFsDirInfo(&host_info);
 #else
     dirs=VFsDir;
 #endif
     for (i=0;dirs[i];i++) {
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
       if(host_info[3*i+2]<0||!FileNameChk(dirs[i]))
         goto skip_entry;
       tmpde=CAlloc(sizeof(CDirEntry));
@@ -260,7 +261,7 @@ CDirEntry *VirtFilesFind(U8 *files_find_mask,I64 fuf_flags,
         } else
 	  DirEntryDel(tmpde);
       }
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
 skip_entry:
 #endif
       Free(dirs[i]);

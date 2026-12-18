@@ -678,6 +678,15 @@ int64_t VFsDel(char *p) {
 #endif
 }
 
+#ifdef _WIN64
+static int64_t win_nt_filetime_to_unix(LARGE_INTEGER ft) {
+  uint64_t t = (uint64_t)ft.QuadPart;
+  return t >= AIWN_NT_EPOCH_DIFF_100NS
+             ? (int64_t)((t - AIWN_NT_EPOCH_DIFF_100NS) / 10000000ULL)
+             : 0;
+}
+#endif
+
 int64_t VFsUnixTime(char *name) {
   char fn[0x200];
   if (!vfs_build_abs_path(fn, sizeof fn, name))
@@ -687,12 +696,8 @@ int64_t VFsUnixTime(char *name) {
   return !AiwnIoStat(AT_FDCWD, fn, &info) ? info.mtime : 0;
 #elif defined(_WIN64)
   AIWN_FILE_NETWORK_OPEN_INFORMATION info;
-  if (win_nt_fs_init() && win_nt_query_full(fn, &info)) {
-    uint64_t t = (uint64_t)info.LastWriteTime.QuadPart;
-    return t >= AIWN_NT_EPOCH_DIFF_100NS
-               ? (int64_t)((t - AIWN_NT_EPOCH_DIFF_100NS) / 10000000ULL)
-               : 0;
-  }
+  if (win_nt_fs_init() && win_nt_query_full(fn, &info))
+    return win_nt_filetime_to_unix(info.LastWriteTime);
   struct stat s;
   if (stat(fn, &s))
     return 0;
@@ -706,6 +711,16 @@ int64_t VFsUnixTime(char *name) {
 }
 
 #ifdef _WIN64
+
+static int win_nt_is_dot_or_dotdot(const WCHAR *name, int wchars) {
+  return (wchars == 1 && name[0] == L'.') ||
+         (wchars == 2 && name[0] == L'.' && name[1] == L'.');
+}
+
+static int win32_is_dot_or_dotdot(const char *name) {
+  return name[0] == '.' &&
+         (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'));
+}
 
 /* Batch-enumerate directory entries via NtQueryDirectoryFile using a single
  * 64 KiB buffer per scan instead of per-entry Win32 FindNextFileA round-trips. */
@@ -743,7 +758,10 @@ static int64_t win_nt_count_dir_entries(const char *fn) {
           (const AIWN_FILE_DIRECTORY_INFORMATION *)(buf + off);
       if (e->FileNameLength > iosb.Information - off - hdr_sz)
         break;
-      count++;
+      int wchars = (int)(e->FileNameLength / sizeof(WCHAR));
+      /* Skip "." and ".." so Windows directory size matches POSIX VFsDirSize. */
+      if (!win_nt_is_dot_or_dotdot(e->FileName, wchars))
+        count++;
       if (!e->NextEntryOffset || e->NextEntryOffset > iosb.Information - off)
         break;
       off += e->NextEntryOffset;
@@ -754,68 +772,170 @@ static int64_t win_nt_count_dir_entries(const char *fn) {
   return count;
 }
 
-int64_t VFsFSize(char *name) {
-  char fn[0x200], *delim;
-  int64_t s64;
+static int64_t win32_count_dir_entries(const char *fn) {
+  WIN32_FIND_DATAA data;
+  HANDLE dh;
+  char *delim;
+  char buffer[0x200 + 4];
+  char *bend = buffer + sizeof buffer;
+  char *bp = aiwn_stpcpy(buffer, bend, fn);
+  bp = aiwn_stpcpy(bp, bend, "/*");
+  if (bp == bend)
+    return 0;
+  MakePathSane(buffer);
+  while ((delim = strchr(buffer, '/')) != NULL)
+    *delim = '\\';
+  int64_t count = 0;
+  dh = FindFirstFileA(buffer, &data);
+  if (dh != INVALID_HANDLE_VALUE) {
+    do {
+      if (!win32_is_dot_or_dotdot(data.cFileName))
+        count++;
+    } while (FindNextFileA(dh, &data));
+    FindClose(dh);
+  }
+  return count;
+}
+
+static int64_t win_dir_child_count(const char *dir, const char *name,
+                                   int use_nt) {
+  char sub[0x400];
+  char *send = sub + sizeof sub;
+  char *sp = aiwn_stpcpy(sub, send, dir);
+  sp = aiwn_stpcpy_ch(sp, send, '/');
+  sp = aiwn_stpcpy(sp, send, name);
+  if (sp == send)
+    return 0;
+  if (use_nt) {
+    int64_t cnt = win_nt_count_dir_entries(sub);
+    return cnt < 0 ? 0 : cnt;
+  }
+  return win32_count_dir_entries(sub);
+}
+
+static int win_dir_push(char ***ret_p, int64_t **mbuf_p, int64_t *cap_p,
+                        int64_t *s64_p, size_t stride, const char *name8,
+                        int64_t size, int64_t mtime, int64_t is_dir,
+                        int with_meta) {
+  int64_t s64 = *s64_p;
+  if (s64 >= *cap_p) {
+    int64_t ncap = (*cap_p) * 2;
+    char **nret = A_CALLOC((size_t)(ncap + 2) * stride, NULL);
+    if (!nret)
+      return 0;
+    memcpy(nret, *ret_p, (size_t)s64 * sizeof(char *));
+    A_FREE(*ret_p);
+    *ret_p = nret;
+    if (with_meta) {
+      int64_t *nmbuf = (int64_t *)realloc(
+          *mbuf_p, (size_t)(ncap + 2) * 3 * sizeof(int64_t));
+      if (!nmbuf)
+        return 0;
+      *mbuf_p = nmbuf;
+    }
+    *cap_p = ncap;
+  }
+  (*ret_p)[s64] = A_STRDUP(name8, NULL);
+  if (with_meta) {
+    (*mbuf_p)[3 * s64 + 0] = size;
+    (*mbuf_p)[3 * s64 + 1] = mtime;
+    (*mbuf_p)[3 * s64 + 2] = is_dir;
+  }
+  *s64_p = s64 + 1;
+  return 1;
+}
+
+static char **win_dir_cleanup_fail(char **ret, int64_t s64, int64_t *m_buf) {
+  if (ret) {
+    for (int64_t k = 0; k < s64; k++)
+      A_FREE(ret[k]);
+    A_FREE(ret);
+  }
+  free(m_buf);
+  return A_CALLOC(8, NULL);
+}
+
+int64_t VFsFileInfo(char *name, int64_t meta[3]) {
+  if (!name || !meta)
+    return 0;
+  char fn[0x200];
   if (!vfs_build_abs_path(fn, sizeof fn, name))
     return 0;
-  AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
   if (win_nt_fs_init()) {
+    AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
     if (!win_nt_query_full(fn, &nfo))
       return 0;
-    if (nfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-      s64 = win_nt_count_dir_entries(fn);
-      return s64 < 0 ? 0 : s64;
+    int64_t is_dir = (nfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    meta[2] = is_dir;
+    if (is_dir) {
+      int64_t cnt = win_nt_count_dir_entries(fn);
+      meta[0] = cnt < 0 ? 0 : cnt;
+    } else {
+      meta[0] = (int64_t)nfo.EndOfFile.QuadPart;
     }
-    return (int64_t)nfo.EndOfFile.QuadPart;
+    meta[1] = win_nt_filetime_to_unix(nfo.LastWriteTime);
+    return 1;
   }
   WIN32_FILE_ATTRIBUTE_DATA fad;
   if (!GetFileAttributesExA(fn, GetFileExInfoStandard, &fad))
     return 0;
-  if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-    WIN32_FIND_DATAA data;
-    HANDLE dh;
-    char buffer[sizeof fn + 4];
-    char *bend = buffer + sizeof buffer;
-    char *bp = aiwn_stpcpy(buffer, bend, fn);
-    bp = aiwn_stpcpy(bp, bend, "/*");
-    if (bp == bend)
-      return 0;
-    MakePathSane(buffer);
-    while ((delim = strchr(buffer, '/')) != NULL)
-      *delim = '\\';
-    s64 = 0;
-    dh = FindFirstFileA(buffer, &data);
-    if (dh != INVALID_HANDLE_VALUE) {
-      do
-        s64++;
-      while (FindNextFileA(dh, &data));
-      FindClose(dh);
-    }
-    return s64;
+  int64_t is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+  meta[2] = is_dir;
+  if (is_dir) {
+    meta[0] = win32_count_dir_entries(fn);
+  } else {
+    meta[0] =
+        ((int64_t)fad.nFileSizeHigh << 32) | (int64_t)fad.nFileSizeLow;
   }
-  s64 = ((int64_t)fad.nFileSizeHigh << 32) | (int64_t)fad.nFileSizeLow;
-  return s64;
+  LARGE_INTEGER ft = {.LowPart = fad.ftLastWriteTime.dwLowDateTime,
+                      .HighPart = (LONG)fad.ftLastWriteTime.dwHighDateTime};
+  meta[1] = win_nt_filetime_to_unix(ft);
+  return 1;
 }
 
-char **VFsDir(void) {
+int64_t VFsFSize(char *name) {
+  int64_t meta[3];
+  return VFsFileInfo(name, meta) ? meta[0] : 0;
+}
+
+/* Enumerate directory names and, when meta != NULL, pack [size, mtime, is_dir]
+ * triples directly after the NULL-terminated pointer array in the same heap
+ * block. Reading size/mtime/attrs straight from FILE_DIRECTORY_INFORMATION
+ * eliminates 5 per-entry NT path syscalls during VirtFilesFind. */
+char **VFsDirInfo(int64_t **meta) {
+  if (meta)
+    *meta = NULL;
   char fn[0x200], **ret = NULL, *delim;
   if (!vfs_build_abs_path(fn, sizeof fn, ""))
     return A_CALLOC(8, NULL); // Just an empty array
+  const size_t stride = sizeof(char *) + (meta ? 3 * sizeof(int64_t) : 0);
   int64_t cap = 16, s64 = 0;
+  int64_t *m_buf =
+      meta ? (int64_t *)malloc((size_t)(cap + 2) * 3 * sizeof(int64_t)) : NULL;
+  if (meta && !m_buf)
+    return A_CALLOC(8, NULL);
   if (win_nt_fs_init()) {
     HANDLE dh = NULL;
-    if (!win_nt_open_dir(fn, &dh))
+    if (!win_nt_open_dir(fn, &dh)) {
+      free(m_buf);
       return A_CALLOC(8, NULL);
+    }
     enum { NT_DIR_BUF_SZ = 65536 };
     char *buf = (char *)malloc(NT_DIR_BUF_SZ);
     if (!buf) {
+      free(m_buf);
       win_nt_fs.close_handle(dh);
       return A_CALLOC(8, NULL);
     }
-    ret = A_CALLOC((cap + 2) * sizeof(char *), NULL);
+    ret = A_CALLOC((size_t)(cap + 2) * stride, NULL);
+    if (!ret) {
+      free(buf);
+      free(m_buf);
+      win_nt_fs.close_handle(dh);
+      return A_CALLOC(8, NULL);
+    }
     BOOLEAN first = TRUE;
-    int seen_dot = 0;
+    int64_t dot_idx = -1, children = 0;
     const size_t hdr_sz = offsetof(AIWN_FILE_DIRECTORY_INFORMATION, FileName);
     for (;;) {
       AIWN_IO_STATUS_BLOCK iosb;
@@ -839,6 +959,8 @@ char **VFsDir(void) {
         if (e->FileNameLength > iosb.Information - off - hdr_sz)
           break;
         int wchars = (int)(e->FileNameLength / sizeof(WCHAR));
+        if (!win_nt_is_dot_or_dotdot(e->FileName, wchars))
+          children++;
         /* CDIR_FILENAME_LEN is 38 (max 37 UTF-8 bytes + NUL). */
         if (wchars > 0 && wchars <= 37) {
           char name8[160];
@@ -847,17 +969,26 @@ char **VFsDir(void) {
                                           NULL);
           if (u8len > 0 && u8len <= 37) {
             name8[u8len] = '\0';
-            if (strcmp(name8, ".") == 0)
-              seen_dot = 1;
-            if (s64 >= cap) {
-              int64_t ncap = cap * 2;
-              char **nret = A_CALLOC((ncap + 2) * sizeof(char *), NULL);
-              memcpy(nret, ret, (size_t)s64 * sizeof(char *));
-              A_FREE(ret);
-              ret = nret;
-              cap = ncap;
+            int is_dot = (strcmp(name8, ".") == 0);
+            if (is_dot)
+              dot_idx = s64;
+            int64_t is_dir =
+                (e->FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            int64_t mtime =
+                meta ? win_nt_filetime_to_unix(e->LastWriteTime) : 0;
+            int64_t size = 0;
+            if (meta) {
+              if (!is_dir)
+                size = (int64_t)e->EndOfFile.QuadPart;
+              else if (!is_dot)
+                size = win_dir_child_count(fn, name8, 1);
             }
-            ret[s64++] = A_STRDUP(name8, NULL);
+            if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, name8, size,
+                              mtime, is_dir, meta != NULL)) {
+              free(buf);
+              win_nt_fs.close_handle(dh);
+              return win_dir_cleanup_fail(ret, s64, m_buf);
+            }
           }
         }
         if (!e->NextEntryOffset || e->NextEntryOffset > iosb.Information - off)
@@ -867,48 +998,100 @@ char **VFsDir(void) {
     }
     free(buf);
     win_nt_fs.close_handle(dh);
-    if (!seen_dot)
-      ret[s64++] = A_STRDUP(".", NULL);
+    if (dot_idx >= 0) {
+      if (meta)
+        m_buf[3 * dot_idx + 0] = children;
+    } else {
+      int64_t root_mtime = 0;
+      if (meta) {
+        AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
+        if (win_nt_query_full(fn, &nfo))
+          root_mtime = win_nt_filetime_to_unix(nfo.LastWriteTime);
+      }
+      if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children,
+                        root_mtime, 1, meta != NULL))
+        return win_dir_cleanup_fail(ret, s64, m_buf);
+    }
     ret[s64] = NULL;
+    if (meta) {
+      int64_t *dst_meta = (int64_t *)(ret + s64 + 1);
+      memcpy(dst_meta, m_buf, (size_t)s64 * 3 * sizeof(int64_t));
+      free(m_buf);
+      *meta = dst_meta;
+    }
     return ret;
   }
-  if (!__FExists(fn) || !__FIsDir(fn))
+  if (!__FExists(fn) || !__FIsDir(fn)) {
+    free(m_buf);
     return A_CALLOC(8, NULL); // Just an empty array
-  ret = A_CALLOC((cap + 2) * sizeof(char *), NULL);
+  }
+  ret = A_CALLOC((size_t)(cap + 2) * stride, NULL);
   WIN32_FIND_DATAA data;
   HANDLE dh;
   char buffer[sizeof fn + 4];
   char *bend = buffer + sizeof buffer;
   char *bp = aiwn_stpcpy(buffer, bend, fn);
   bp = aiwn_stpcpy(bp, bend, "/*");
-  if (bp == bend) {
+  if (!ret || bp == bend) {
     A_FREE(ret);
+    free(m_buf);
     return A_CALLOC(8, NULL);
   }
   MakePathSane(buffer);
   while ((delim = strchr(buffer, '/')) != NULL)
     *delim = '\\';
+  int64_t dot_idx = -1, children = 0;
   dh = FindFirstFileA(buffer, &data);
   if (dh != INVALID_HANDLE_VALUE) {
-    while (FindNextFileA(dh, &data)) {
+    do {
+      if (!win32_is_dot_or_dotdot(data.cFileName))
+        children++;
       // CDIR_FILENAME_LEN  is 38(includes nul terminator)
       if (strlen(data.cFileName) <= 37) {
-        if (s64 >= cap) {
-          int64_t ncap = cap * 2;
-          char **nret = A_CALLOC((ncap + 2) * sizeof(char *), NULL);
-          memcpy(nret, ret, (size_t)s64 * sizeof(char *));
-          A_FREE(ret);
-          ret = nret;
-          cap = ncap;
+        int is_dot = (strcmp(data.cFileName, ".") == 0);
+        if (is_dot)
+          dot_idx = s64;
+        int64_t is_dir = (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        LARGE_INTEGER ft = {
+            .LowPart = data.ftLastWriteTime.dwLowDateTime,
+            .HighPart = (LONG)data.ftLastWriteTime.dwHighDateTime};
+        int64_t mtime = meta ? win_nt_filetime_to_unix(ft) : 0;
+        int64_t size = 0;
+        if (meta) {
+          if (!is_dir)
+            size = ((int64_t)data.nFileSizeHigh << 32) |
+                   (int64_t)data.nFileSizeLow;
+          else if (!is_dot)
+            size = win_dir_child_count(fn, data.cFileName, 0);
         }
-        ret[s64++] = A_STRDUP(data.cFileName, NULL);
+        if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, data.cFileName,
+                          size, mtime, is_dir, meta != NULL)) {
+          FindClose(dh);
+          return win_dir_cleanup_fail(ret, s64, m_buf);
+        }
       }
-    }
+    } while (FindNextFileA(dh, &data));
     FindClose(dh);
   }
-  ret[s64++] = A_STRDUP(".", NULL);
+  if (dot_idx >= 0) {
+    if (meta)
+      m_buf[3 * dot_idx + 0] = children;
+  } else if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children, 0,
+                           1, meta != NULL)) {
+    return win_dir_cleanup_fail(ret, s64, m_buf);
+  }
   ret[s64] = NULL;
+  if (meta) {
+    int64_t *dst_meta = (int64_t *)(ret + s64 + 1);
+    memcpy(dst_meta, m_buf, (size_t)s64 * 3 * sizeof(int64_t));
+    free(m_buf);
+    *meta = dst_meta;
+  }
   return ret;
+}
+
+char **VFsDir(void) {
+  return VFsDirInfo(NULL);
 }
 
 #else
@@ -1196,7 +1379,7 @@ int64_t VFsIsDir(char *name) {
   return __FIsDir(path);
 }
 
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
 int64_t VFsFileReadSized(char *name, int64_t *len, int64_t hint) {
 #  if AIWN_USE_IO_URING
   char path[0x200];

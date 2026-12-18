@@ -153,17 +153,25 @@ static HANDLE pf_prof_thread;
 static int pf_prof_run;
 static SRWLOCK pf_prof_lock = SRWLOCK_INIT;
 
+static INIT_ONCE win_qpc_once = INIT_ONCE_STATIC_INIT;
+static LARGE_INTEGER win_qpc_freq, win_qpc_start;
+
+static BOOL CALLBACK WinInitQpc(PINIT_ONCE once, PVOID param, PVOID *ctx) {
+  (void)once;
+  (void)param;
+  (void)ctx;
+  QueryPerformanceFrequency(&win_qpc_freq);
+  QueryPerformanceCounter(&win_qpc_start);
+  return TRUE;
+}
+
 int64_t GetTicksHP(void) {
-  static int64_t init;
-  static LARGE_INTEGER freq, start;
-  if (!init) {
-    QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&start);
-    init = 1;
-  }
+  /* InitOnceExecuteOnce prevents concurrent threads from observing a partial
+   * start/freq snapshot on cold start without taking a lock per sample. */
+  InitOnceExecuteOnce(&win_qpc_once, WinInitQpc, NULL, NULL);
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
-  return (t.QuadPart - start.QuadPart) * 1e6 / freq.QuadPart;
+  return (t.QuadPart - win_qpc_start.QuadPart) * 1e6 / win_qpc_freq.QuadPart;
 }
 
 void SpawnCore(void *fp, void *gs, int64_t core) {

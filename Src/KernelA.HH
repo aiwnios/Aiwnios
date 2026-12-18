@@ -4262,7 +4262,7 @@ import U0 VFsSetDrv(U8i);
 import Bool VFsExists(U8i*);
 import Bool VFsIsDir(U8i*);
 import I64i VFsFSize(U8i*);
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
 import Bool VFsFileInfo(U8i*,I64i*);
 import U8i **VFsDirInfo(I64i**);
 import U8i *VFsFReadSized(U8i*,I64i*,I64i);
@@ -4447,7 +4447,7 @@ extern U0 VFsSetDrv(U8i);
 extern Bool VFsExists(U8i*);
 extern Bool VFsIsDir(U8i*);
 extern I64i VFsFSize(U8i*);
-#ifdef TARGET_E2K
+#ifdef AIWN_VFS_BATCH
 extern Bool VFsFileInfo(U8i*,I64i*);
 extern U8i **VFsDirInfo(I64i**);
 extern U8i *VFsFReadSized(U8i*,I64i*,I64i);

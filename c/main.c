@@ -1137,7 +1137,7 @@ static void STK_UpdateScreen(int64_t *stk) {
 static int64_t STK_VFsFSize(int64_t *stk) {
   return VFsFSize((char *)(uintptr_t)stk[0]);
 }
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
 static int64_t STK_VFsFileInfo(int64_t *stk) {
   return VFsFileInfo((char *)stk[0], (int64_t *)stk[1]);
 }
@@ -1630,7 +1630,7 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("VFsExists", STK_VFsFileExists, 1);
   PrsAddSymbol("VFsIsDir", STK_VFsIsDir, 1);
   PrsAddSymbol("VFsFSize", STK_VFsFSize, 1);
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
   PrsAddSymbol("VFsFileInfo", STK_VFsFileInfo, 2);
   PrsAddSymbol("VFsDirInfo", STK_VFsDirInfo, 1);
   PrsAddSymbol("VFsFReadSized", STK_VFsFReadSized, 3);
@@ -1791,6 +1791,13 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #else
 #  define AIWN_SLAB_BOOTSTRAP_LINE ""
 #endif
+#if AIWN_ARCH_E2K || defined(_WIN64)
+/* Expose batched VFS directory/file metadata (VFsDirInfo/VFsFileInfo) to
+ * HolyC so VirtFilesFind avoids 5 per-entry NT path syscalls. */
+#  define AIWN_VFS_BATCH_LINE "#define AIWN_VFS_BATCH 1\n"
+#else
+#  define AIWN_VFS_BATCH_LINE ""
+#endif
 #define BOOTSTRAP_FMT                                                          \
   "#define TARGET_%s 1\n"                                                      \
   "#define lastclass \"U8\"\n"                                                 \
@@ -1798,7 +1805,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define public \n"                                                          \
   "#define IMPORT_AIWNIOS_SYMS 1\n"                                            \
   "#define TEXT_MODE 1\n"                                                      \
-  "#define BOOTSTRAP 1\n" AIWN_SLAB_BOOTSTRAP_LINE                             \
+  "#define BOOTSTRAP 1\n" AIWN_SLAB_BOOTSTRAP_LINE AIWN_VFS_BATCH_LINE         \
   "#define PAUSE %s\n" /*bootstrap has no asm; wasm calls the runtime hint*/  \
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \

@@ -24,7 +24,7 @@ bool AiwnRingRun(const struct io_uring_sqe *ops, unsigned count, int *results);
 bool AiwnRingOne(const struct io_uring_sqe *op, int *result);
 #endif
 
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
 // File size (directory entry count for directories), Unix mtime, is_dir.
 int64_t VFsFileInfo(char *name, int64_t meta[3]);
 // One metadata triple per returned name; it lives until the list is freed.

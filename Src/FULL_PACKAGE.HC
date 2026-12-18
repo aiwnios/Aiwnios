@@ -371,6 +371,9 @@ U0 InitSymbols() {
 #ifdef TARGET_E2K
   ExePrint("#define TARGET_E2K\n;");
 #endif
+#ifdef AIWN_VFS_BATCH
+  ExePrint("#define AIWN_VFS_BATCH\n;");
+#endif
 #ifdef TARGET_S390X
   ExePrint("#define TARGET_S390X\n;");
 #endif
@@ -421,6 +424,9 @@ U8 *body=
 	#endif
 	#ifdef TARGET_E2K
 	"#define TARGET_E2K 1\n"
+	#endif
+	#ifdef AIWN_VFS_BATCH
+	"#define AIWN_VFS_BATCH 1\n"
 	#endif
 	#ifdef TARGET_S390X
 	"#define TARGET_S390X 1\n"
