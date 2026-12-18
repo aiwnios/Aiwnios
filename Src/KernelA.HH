@@ -6001,9 +6001,14 @@ extern I64 CeilI64(I64 num,I64 to);
 extern F64 ToF64(I64 i) ;
 extern I64 ToI64(F64 i) ;
 extern I64 ClampI64(I64 i,I64 lo,I64 hi) ;
+#ifdef BOOTSTRAP
+extern I64 MinI64(I64 a,I64 b) ;
+extern I64 MaxI64(I64 a,I64 b) ;
+#else
 #ifndef TARGET_WASM
 extern I64 MinI64(I64 a,I64 b) ;
 extern I64 MaxI64(I64 a,I64 b) ;
+#endif
 #endif
 extern I64 SqrI64(I64 i) ;
 extern I64 DistSqrI64(I64 x1,I64 y1,I64 x2,I64 y2);

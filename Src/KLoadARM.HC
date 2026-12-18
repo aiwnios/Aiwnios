@@ -195,6 +195,10 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
   U8 *ptr2,*ptr3,*st_ptr;
   I64 i,j,cnt,etype;
   CHashExport *tmpex=NULL;
+#ifndef TARGET_E2K
+  I64 val;
+  I32 val32;
+#endif
   aot_deref_cnt=0;
 #ifdef TARGET_E2K
   CBinFile *header=module_base-sizeof(CBinFile);
@@ -371,7 +375,8 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	  cnt=i;
 	  for (j=0;j<cnt;j++) {
 	    ptr2=module_base+*src(U64 *)++;
-	    *ptr2(U64 *)+=module_base;
+	    val=*ptr2(U64 *)+module_base;
+	    WriteProtectMemCpy(ptr2,&val,8);
 	  }
 	}
 	break;
@@ -394,7 +399,8 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	cnt=i;
 	for (j=0;j<cnt;j++) {
 	  ptr2=module_base+*src(U32 *)++;
-	  *ptr2(I32 *)+=ptr3;
+	  val32=*ptr2(I32 *)+ptr3;
+	  WriteProtectMemCpy(ptr2,&val32,4);
 	}
 	break;
 
@@ -416,7 +422,8 @@ U0 LoadPass1(U8 *src,U8 *module_base,I64 ld_flags)
 	cnt=i;
 	for (j=0;j<cnt;j++) {
 	  ptr2=module_base+*src(U32 *)++;
-	  *ptr2(I64 *)+=ptr3;
+	  val=*ptr2(I64 *)+ptr3;
+	  WriteProtectMemCpy(ptr2,&val,8);
 	}
 	break;
 #endif
@@ -631,11 +638,9 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
     Free(fbuf);
     throw('BinModul');
   }
-  // The host helper publishes the copied instructions to the I-cache.
-  WriteProtectMemCpy(bfh_addr,bfh,size);
-#else
-  MemCpy(bfh_addr,bfh,size);
 #endif
+  // Code heap allocations on W^X hosts are RX; copy through the RW alias.
+  WriteProtectMemCpy(bfh_addr,bfh,size);
   Free(bfh);
 
   lo_skip:

@@ -846,7 +846,7 @@ typedef struct __attribute__((packed)) CBinFile {
 
 #if defined(__x86_64__) && AIWN_CAP_TLS_FS_SEGMENT
 typedef char xmm __attribute__((vector_size(16), aligned(1)));
-_Static_assert('e' == 0x65);
+_Static_assert('e' == 0x65, "ASCII 'e' encoding required");
 
 // this takes less time than you think it does
 static void RewriteSegments(CBinFile *bin) {

@@ -192,7 +192,9 @@ static void WriteMsg(char const *fmt, ...) {
 }
 #    if AIWN_OS_BSD_WX
 #      include <poll.h>
-#      define POLL_IN POLLIN
+#      ifndef POLL_IN
+#        define POLL_IN POLLIN
+#      endif
 #    endif
 static int64_t MsgPoll(void) {
   struct pollfd poll_for;

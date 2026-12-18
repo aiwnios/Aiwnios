@@ -51,8 +51,14 @@ U8 *MAlloc(I64 cnt,CTask *task=NULL) {
 do_it:
   m=__MAlloc(cnt,hc);
   if(m) {
-    m[-1].caller1=Caller(2);
-    m[-1].caller2=Caller(3);
+    I64 c1=Caller(2),c2=Caller(3);
+    if(hc(CHeapCtrl *)->is_code_heap) {
+      WriteProtectMemCpy(&m[-1].caller1,&c1,8);
+      WriteProtectMemCpy(&m[-1].caller2,&c2,8);
+    } else {
+      m[-1].caller1=c1;
+      m[-1].caller2=c2;
+    }
   }
   return m;
 }
@@ -77,8 +83,14 @@ U8 *CAlloc(I64 cnt,CTask *task=NULL) {
 do_it:
   m=__CAlloc(cnt,hc);
   if(m) {
-    m[-1].caller1=Caller(2);
-    m[-1].caller2=Caller(3);
+    I64 c1=Caller(2),c2=Caller(3);
+    if(hc(CHeapCtrl *)->is_code_heap) {
+      WriteProtectMemCpy(&m[-1].caller1,&c1,8);
+      WriteProtectMemCpy(&m[-1].caller2,&c2,8);
+    } else {
+      m[-1].caller1=c1;
+      m[-1].caller2=c2;
+    }
   }
   return m;
 }
@@ -106,10 +118,18 @@ U8 *MAllocIdent(U8 *ptr,CTask *task=NULL) {
     hc=Fs->data_heap;
 do_it:
   ret=__MAlloc(cnt,hc);
-  MemCpy(ret,ptr,cnt);
   if(ret) {
-    ret[-1].caller1=Caller(2);
-    ret[-1].caller2=Caller(3);
+    I64 c1=Caller(2),c2=Caller(3);
+    if(hc(CHeapCtrl *)->is_code_heap) {
+      // Code heaps on W^X dual-mapped hosts return RX pointers; patch via RW.
+      WriteProtectMemCpy(ret,ptr,cnt);
+      WriteProtectMemCpy(&ret[-1].caller1,&c1,8);
+      WriteProtectMemCpy(&ret[-1].caller2,&c2,8);
+    } else {
+      MemCpy(ret,ptr,cnt);
+      ret[-1].caller1=c1;
+      ret[-1].caller2=c2;
+    }
   }
   return ret;
 }
@@ -121,10 +141,14 @@ U8 *AMAllocIdent(U8 *ptr) {
 U8 *MAllocAligned(I64 size,I64 alignment,
        CTask *mem_task=NULL,I64 misalignment=0)
 {//Only powers of two alignment. This is awful.
-  I64 mask=alignment-1;
+  I64 mask=alignment-1,diff;
   U8 *ptr=MAlloc(size+mask+sizeof(I64)+misalignment,mem_task),
        *res=(ptr+sizeof(I64)+mask)&~mask+misalignment;
-  res(I64 *)[-1]=ptr-res;
+  diff=ptr-res;
+  if(ptr && ptr(CMemUnused *)[-1].hc && ptr(CMemUnused *)[-1].hc->is_code_heap)
+    WriteProtectMemCpy(&res(I64 *)[-1],&diff,8);
+  else
+    res(I64 *)[-1]=diff;
   return res;
 }
 

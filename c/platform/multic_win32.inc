@@ -341,7 +341,13 @@ void __ShutdownCore(int core) {
 
 static void WinProfTramp(void) {
   CCPU *c = cores + core_num;
-  FFI_CALL_TOS_CUSTOM_BP(c->ctx.Rbp, c->profiler_int, c->ctx.Rip);
+  uint64_t bp = c->ctx.Rbp;
+  /* Guard against frameless Windows DLLs (e.g., ntdll.dll) where RBP is a
+   * scratch register rather than a HolyC frame chain for Misc_Caller(). */
+  if (bp < 0x10000ULL || bp >= 0x0000800000000000ULL || (bp & 7u) ||
+      !IsValidPtr((char *)(uintptr_t)bp))
+    bp = 0;
+  FFI_CALL_TOS_CUSTOM_BP(bp, c->profiler_int, c->ctx.Rip);
   RtlRestoreContext(&c->ctx, 0);
   __builtin_trap();
 }
@@ -355,10 +361,18 @@ static void WinProfSampleAll(void) {
       continue;
     if (GetTicksHP() < c->next_prof_int)
       continue;
+    if (SuspendThread(c->thread) == (DWORD)-1)
+      continue;
     CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
-    SuspendThread(c->thread);
-    GetThreadContext(c->thread, &ctx);
-    if (ctx.Rip > INT32_MAX)
+    if (!GetThreadContext(c->thread, &ctx))
+      goto secular;
+    /* Win11 ASLR places executables and fallback heaps above 2 GiB
+     * (INT32_MAX); accept all canonical Win64 user-mode addresses and skip
+     * only null/kernel/re-entrant trampoline samples. */
+    if (!ctx.Rip || ctx.Rip >= 0x0000800000000000ULL)
+      goto secular;
+    if (ctx.Rsp >= (uint64_t)(uintptr_t)c->alt_stack &&
+        ctx.Rsp < (uint64_t)(uintptr_t)c->alt_stack + 65536ULL)
       goto secular;
     c->ctx = ctx;
     ctx.Rsp = (uint64_t)c->alt_stack + 65536;
@@ -390,6 +404,22 @@ void MPSetProfilerInt(void *fp, int c, int64_t f) {
   CCPU *core = cores + c;
   AcquireSRWLockExclusive(&pf_prof_lock);
   if (fp) {
+    /* CLI mode (-c) runs Core 0 directly on the main thread without calling
+     * SpawnCore(..., 0); lazily capture a real thread handle and alt_stack so
+     * WinProfSampleAll() works in both CLI and GUI modes. */
+    if (!core->thread && c == (int)core_num) {
+      HANDLE real_thread = NULL;
+      if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
+                          GetCurrentProcess(), &real_thread, 0, FALSE,
+                          DUPLICATE_SAME_ACCESS))
+        core->thread = real_thread;
+    }
+    if (!core->alt_stack) {
+      core->alt_stack = VirtualAlloc(
+          0, 65536, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    }
+    if (nproc <= c)
+      nproc = c + 1;
     core->profiler_freq = f;
     core->profiler_int = fp;
     core->next_prof_int = 0;

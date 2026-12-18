@@ -148,7 +148,9 @@ add_library(backend_c ${_aiwn_backend_lib_type}
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/pgo.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/sched.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/text.c")
-if (AIWN_WASM OR AIWN_WASM_HCRT)
+# air.c dispatches to all non-E2K backends unless AIR_E2K_ONLY=1, so non-LTO
+# builds (OpenBSD, NetBSD, Haiku, Debug) need wasm.c linked whenever non-E2K.
+if (AIWN_WASM OR AIWN_WASM_HCRT OR NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../vendor/air/src/wasm.c")
 endif ()
 if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)

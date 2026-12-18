@@ -786,6 +786,25 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #  endif
 #    define E(code) EXCEPTION_##code
 static LONG WINAPI VectorHandler(EXCEPTION_POINTERS *einfo) {
+  DWORD code = einfo->ExceptionRecord->ExceptionCode;
+  /* First-chance VEH sees every RaiseException() in the process, including
+   * benign Win32/COM/D3D11/driver SEH exceptions on non-guest threads (e.g.
+   * SDL dummy video creating D3D11). Only intercept genuine CPU faults/traps
+   * on initialized HolyC guest threads. */
+  switch (code) {
+  case E(ACCESS_VIOLATION):
+  case E(IN_PAGE_ERROR):
+  case E(ILLEGAL_INSTRUCTION):
+  case E(PRIV_INSTRUCTION):
+  case E(STACK_OVERFLOW):
+  case E(SINGLE_STEP):
+  case E(BREAKPOINT):
+    break;
+  default:
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+  if (!Fs || !Fs->hash_table)
+    return EXCEPTION_CONTINUE_SEARCH;
   CONTEXT *ctx = einfo->ContextRecord;
   CFuckup *fu = calloc(1, sizeof *fu);
   int64_t sig = 0;
@@ -799,7 +818,7 @@ static LONG WINAPI VectorHandler(EXCEPTION_POINTERS *einfo) {
   CHashExport *exp;
   if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1))) {
-    switch (einfo->ExceptionRecord->ExceptionCode) {
+    switch (code) {
     case E(SINGLE_STEP):
     case E(BREAKPOINT):
       sig = 5;
