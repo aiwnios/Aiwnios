@@ -283,13 +283,22 @@ void ForceYield0(void) {
 }
 
 void InteruptCore(int64_t core) {
+  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
+    return;
+  HANDLE thread = cores[core].thread;
+  if (!thread || SuspendThread(thread) == (DWORD)-1)
+    return;
+
   CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
-  SuspendThread(cores[core].thread);
-  GetThreadContext(cores[core].thread, &ctx);
-  *(uint64_t *)(ctx.Rsp -= 8) = ctx.Rip;
-  ctx.Rip = (DWORD64)(uintptr_t)&Misc_ForceYield; // THIS ONE SAVES ALL THE REGISTERS
-  SetThreadContext(cores[core].thread, &ctx);
-  ResumeThread(cores[core].thread);
+  /* The saved stack and instruction pointers are valid only after retrieval
+   * succeeds; otherwise leave the suspended thread's execution unchanged. */
+  if (GetThreadContext(thread, &ctx)) {
+    *(uint64_t *)(ctx.Rsp -= 8) = ctx.Rip;
+    ctx.Rip = (DWORD64)(uintptr_t)&Misc_ForceYield; // Saves all registers.
+    SetThreadContext(thread, &ctx);
+  }
+  /* A successful suspension must be balanced even if context retrieval fails. */
+  ResumeThread(thread);
 }
 
 static BOOL CALLBACK WinInitGuestCpuCount(PINIT_ONCE once, PVOID param,
