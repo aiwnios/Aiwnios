@@ -572,6 +572,23 @@ static unsigned air_box_float(AirLower *al, unsigned fval, int dest_raw) {
 static unsigned air_narrow_int(AirLower *al, unsigned val, int raw) {
   int w = raw_bytes(raw);
   if ((w != 1 && w != 2 && w != 4) || is_f64(raw)) return val;
+  /* Fold compile-time integer immediates directly so narrow static/table
+   * initializers remain plain AIR_IMM constants (preserving JVM boot-table
+   * literal matching and avoiding redundant runtime ZEXT/SEXT ops). */
+  if (val < al->f.nv && al->f.v[val].op == AIR_IMM) {
+    uint64_t imm = al->f.v[val].imm;
+    uint64_t folded;
+    if (raw_unsigned(raw)) {
+      folded = w == 1 ? (uint64_t)(uint8_t)imm
+             : w == 2 ? (uint64_t)(uint16_t)imm
+                      : (uint64_t)(uint32_t)imm;
+    } else {
+      folded = w == 1 ? (uint64_t)(int64_t)(int8_t)imm
+             : w == 2 ? (uint64_t)(int64_t)(int16_t)imm
+                      : (uint64_t)(int64_t)(int32_t)imm;
+    }
+    return folded == imm ? val : air_imm(al, folded, AIR_I64);
+  }
   return air_emit(al, raw_unsigned(raw) ? AIR_ZEXT : AIR_SEXT,
                   AIR_I64, val, 0, 0, w, 0);
 }
