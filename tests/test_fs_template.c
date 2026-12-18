@@ -35,7 +35,7 @@ void *__AIWNIOS_CAlloc(int64_t n, void *task) {
   (void)task;
   return calloc(1, (size_t)n);
 }
-char *__AIWNIOS_StrDup(char *s, void *task) {
+char *__AIWNIOS_StrDup(const char *s, void *task) {
   (void)task;
   return strdup(s);
 }

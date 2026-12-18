@@ -47,7 +47,7 @@ void *__AIWNIOS_CAlloc(int64_t size, void *owner) {
   (void)owner;
   return calloc(1, size);
 }
-char *__AIWNIOS_StrDup(char *str, void *owner) {
+char *__AIWNIOS_StrDup(const char *str, void *owner) {
   (void)owner;
   return strdup(str);
 }
