@@ -29,7 +29,7 @@
 #endif
 
 #if AIWN_ARCH_E2K
-#  include "vendor/air/src/e2k_bridge.h"
+#  include "e2k_bridge.h"
 #  include <stdio.h>
 #  include <string.h>
 // The entry/exit gate mirrors these slots in %g16 and %g17 while HolyC

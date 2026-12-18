@@ -1159,6 +1159,56 @@ static void run_v5_opt_suite(const char *qemu_bin, const char *work_dir) {
     image_add_call(&img, tail_va, 1, (uint64_t[]){5}, 5 * (5 + 3) + 9, "v5 tco");
   }
 
+  /* 5. If-conversion over promoted %g26 frame-slot register with nvars==0 */
+  {
+    AirValue cv[] = {ARG(0), IMM(1), BIN(ADD, 0, 1)};
+    AirBlock cb[] = {RET(0, 3, 2)};
+    AirFunction cf = FN(cv, cb, 1);
+    cf.e2k_opt_flags = all_v5_opts;
+    uint64_t helper_va = image_compile_fn(&img, &cf, NULL, 0, "v5 ifconv helper");
+
+    AirValue v[] = {
+      ARG(0), IMM(helper_va), {.op = AIR_CALL, .a = 1},
+      {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_STORE, .a = 3, .b = 2, .aux = 8},
+      ARG(1), IMM(1), BIN(AND, 5, 6),
+      IMM(0), {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_STORE, .a = 9, .b = 8, .aux = 8},
+      ARG(1), IMM(2), BIN(AND, 11, 12),
+      {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_LOAD, .a = 14, .aux = 8},
+      IMM(100), BIN(ADD, 15, 16),
+      {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_STORE, .a = 18, .b = 17, .aux = 8},
+      {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_LOAD, .a = 20, .aux = 8},
+      IMM(200), BIN(ADD, 21, 22),
+      {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_STORE, .a = 24, .b = 23, .aux = 8},
+      {.op = AIR_FRAME_ADDR, .imm = (uint64_t)-8}, {.op = AIR_LOAD, .a = 26, .aux = 8},
+      IMM(helper_va), {.op = AIR_CALL, .a = 28, .aux = 1},
+    };
+    AirBlock b[] = {
+      {.start = 0, .end = 8, .exit = AIR_JNZ, .result = 7, .target = 2},
+      {.start = 8, .end = 11, .exit = AIR_NEXT},
+      {.start = 11, .end = 14, .exit = AIR_JNZ, .result = 13, .target = 4},
+      {.start = 14, .end = 20, .exit = AIR_JMP, .target = 5},
+      {.start = 20, .end = 26, .exit = AIR_NEXT},
+      {.start = 26, .end = 30, .exit = AIR_RET, .result = 29},
+    };
+    AirCall calls[] = {
+      {.arg_start = 0, .nargs = 1},
+      {.arg_start = 1, .nargs = 1},
+    };
+    AirCallArg cargs[] = {{.val = 0}, {.val = 27}};
+    AirFunction f = FN(v, b, 2);
+    f.frame_size = 16;
+    f.calls = calls;
+    f.ncalls = COUNT(calls);
+    f.call_args = cargs;
+    f.ncall_args = COUNT(cargs);
+    f.e2k_opt_flags = all_v5_opts;
+    uint64_t fn_va = image_compile_fn(&img, &f, NULL, 0, "v5 ifconv frame reg");
+    image_add_call(&img, fn_va, 2, (uint64_t[]){40, 0}, 101, "v5 ifconv frame (40,0)");
+    image_add_call(&img, fn_va, 2, (uint64_t[]){40, 1}, 142, "v5 ifconv frame (40,1)");
+    image_add_call(&img, fn_va, 2, (uint64_t[]){40, 2}, 201, "v5 ifconv frame (40,2)");
+    image_add_call(&img, fn_va, 2, (uint64_t[]){40, 3}, 242, "v5 ifconv frame (40,3)");
+  }
+
   char elf_path[512];
   snprintf(elf_path, sizeof(elf_path), "%s/e2k_v5_opt_suite.elf", work_dir);
   finalize_and_write_elf(&img, elf_path);

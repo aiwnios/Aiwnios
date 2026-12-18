@@ -9,7 +9,7 @@
 #include "aiwn_que.h"
 #if AIWN_ARCH_E2K
 #  include "e2k_runtime.h"
-#  include "vendor/air/src/e2k_bridge.h"
+#  include "e2k_bridge.h"
 #else
 #  include <setjmp.h>
 #endif

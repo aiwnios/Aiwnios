@@ -6,7 +6,7 @@
 #include "aiwn_asm.h"
 #include "aiwn_hash.h"
 #include "e2k_runtime.h"
-#include "vendor/air/src/e2k_bridge.h"
+#include "e2k_bridge.h"
 
 void *AiwnE2kBindImport(CHeapCtrl *heap, void *fptr, int64_t arity,
                         int naked, uint32_t *text_bytes) {

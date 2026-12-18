@@ -172,6 +172,11 @@ if (AIWN_ARCH_E2K)
   add_library(aiwn_e2k_gateway OBJECT "${_air_root}/src/e2k_gateway.S")
   air_apply_e2k_options(aiwnios)
   air_apply_e2k_options(aiwn_e2k_gateway)
+  # Expose AIR's private E2K headers (e2k_bridge.h, e2k_encode.h, e2k_thunk.h)
+  # from AIWN_AIR_DIR so both default vendor/air and custom -DAIWN_AIR_DIR builds
+  # resolve headers without extra -DCMAKE_C_FLAGS.
+  target_include_directories(aiwnios PRIVATE "${_air_root}/src")
+  target_include_directories(backend_c PRIVATE "${_air_root}/src")
   target_sources(aiwnios PRIVATE
     e2k_runtime.c
     "${_air_root}/src/e2k_bridge.c"

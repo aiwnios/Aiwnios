@@ -93,7 +93,7 @@ typedef struct CFuckup {
 #      include <asm/ptrace.h>
 #      include <sys/user.h>
 #    else
-#      include "vendor/air/src/e2k_bridge.h"
+#      include "e2k_bridge.h"
 #    endif
 typedef struct CFuckup {
   struct CQue base;

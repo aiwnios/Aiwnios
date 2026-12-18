@@ -1,7 +1,7 @@
 // FFI dispatch and target-specific C-import call thunks.
 #if AIWN_ARCH_E2K
 #  include "e2k_runtime.h"
-#  include "vendor/air/src/e2k_bridge.h"
+#  include "e2k_bridge.h"
 #endif
 
 /* Process-global O(1) registry of all non-naked FFI thunk addresses emitted by

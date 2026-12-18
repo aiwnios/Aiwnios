@@ -355,6 +355,20 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   for (int i = 0; i < al->ndata; ++i) {
     DataItem *d = &al->data[i];
     if (d->len && d->bytes) memcpy(base + d->off, d->bytes, d->len);
+    if (info->is_aot && d->kind == DK_PGO_PTR) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(base + d->off),
+                        "__aiwn_pgo_counters", (int64_t)d->pgo_byte_off,
+                        11 /* IET_IMM_I64 */, 8);
+    }
+    if (info->is_aot && d->kind == DK_AOT_SYM && d->sym_name) {
+      /* air_helper_addr() emits AIR_DATA_ADDR(slot) followed by a 64-bit load
+       * from that slot. Patch the 8-byte data slot with IET_IMM_I64 so the
+       * code literal below resolves to the slot's module address via
+       * AIWN_IET_E2K_MODULE64 (patching the literal directly would dereference
+       * the callee's first instruction word as a code pointer). */
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(base + d->off), d->sym_name,
+                        0, 11 /* IET_IMM_I64 */, 8);
+    }
     if (d->kind == DK_RELOC && d->misc) {
       if (!info->is_aot) {
         uint64_t fallback = (uintptr_t)CL_DoNothingAddr();
@@ -370,9 +384,6 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     if (d->kind == DK_SHORT) {
       CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), CL_RelocName(d->misc),
                         CL_MiscLo(d->misc) + r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
-    } else if (d->kind == DK_AOT_SYM && d->sym_name) {
-      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), d->sym_name,
-                        r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
     } else if (info->is_aot) {
       CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), "",
                         (int64_t)image_off + (int64_t)d->off + r->addend,
