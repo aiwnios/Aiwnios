@@ -287,7 +287,7 @@ run_s390x() {
 
   # 1. Preferred: real linux/s390x Debian Bookworm container build + -db bootstrap + tests.
   if command -v docker >/dev/null 2>&1 &&
-     docker run --rm --platform linux/s390x debian:bookworm-slim uname -m 2>/dev/null | grep -qx 's390x'; then
+     docker run --rm --platform linux/s390x s390x/debian:bookworm-slim uname -m 2>/dev/null | grep -qx 's390x'; then
     echo "==> [s390x] Running native linux/s390x container build, -db bootstrap & tests"
     local apt_cache="$CI_ROOT/s390x-apt" ccache_dir="$CI_ROOT/s390x-ccache"
     mkdir -p "$apt_cache" "$ccache_dir"
@@ -296,7 +296,7 @@ run_s390x() {
       -v "$apt_cache:/var/cache/apt/archives" \
       -v "$ccache_dir:/ccache" \
       -w /work \
-      debian:bookworm-slim bash -euo pipefail -c '
+      s390x/debian:bookworm-slim bash -euo pipefail -c '
         export DEBIAN_FRONTEND=noninteractive
         rm -f /etc/apt/apt.conf.d/docker-clean
         apt-get update

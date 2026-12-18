@@ -909,7 +909,7 @@ jobs:
             -v "$HOME/.cache/s390x-apt:/var/cache/apt/archives" \
             -v "$HOME/.cache/s390x-ccache:/ccache" \
             -w /work \
-            debian:bookworm-slim bash -euo pipefail -c '
+            s390x/debian:bookworm-slim bash -euo pipefail -c '
               export DEBIAN_FRONTEND=noninteractive
               rm -f /etc/apt/apt.conf.d/docker-clean
               apt-get update
