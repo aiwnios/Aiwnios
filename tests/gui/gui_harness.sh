@@ -35,7 +35,19 @@ fi
 mkdir -p "$OUT"
 rm -f "$OUT"/shot_*.png
 
-export DISPLAY=:99 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+if [[ "${AIWN_XVFB_READY:-0}" != "1" && "${DISPLAY:-}" != ":99" ]]; then
+  if [[ -S /tmp/.X11-unix/X99 ]]; then
+    export DISPLAY=:99
+  elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+    exec env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      AIWN_XVFB_READY=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      xvfb-run -a -s "-screen 0 1280x1024x24" "$0" "$@"
+  else
+    export DISPLAY=:99
+  fi
+fi
+export SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy
 
 pids=()
 cleanup() {
@@ -80,7 +92,7 @@ BESTPNG=""
 for i in $(seq 1 $((MAXSEC / 3))); do
   sleep 3
   PNG="$OUT/shot_$(printf '%02d' "$i").png"
-  DISPLAY=:99 import -window root "$PNG" 2>/dev/null
+  import -window root "$PNG" 2>/dev/null
   SZ=$(stat -c %s "$PNG" 2>/dev/null || echo 0)
   echo "t=$((i*3))s size=$SZ" | tee -a "$OUT/summary.txt"
   if [ "$SZ" -gt "$BEST" ]; then BEST=$SZ; BESTPNG=$PNG; fi

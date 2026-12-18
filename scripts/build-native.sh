@@ -120,8 +120,11 @@ run_pgo_pipeline() {
   done
 
   echo "[AIWN_PGO] Phase 1/3: Building instrumented HCRT2.BIN..."
-  (cd "$pgo_stage/inst" && AIWN_PGO_INSTRUMENT=1 AIWN_PGO_TRACE=1 \
-    run_with_timeout 90s "$bin" -db) > "$BUILD_DIR/pgo-phase1.log" 2>&1
+  (cd "$pgo_stage/inst" && run_with_timeout 90s \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    AIWN_PGO_INSTRUMENT=1 AIWN_PGO_TRACE=1 \
+    "$bin" -db) > "$BUILD_DIR/pgo-phase1.log" 2>&1
   grep '^Errs:0 ' "$BUILD_DIR/pgo-phase1.log"
   grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-phase1.log" || true
 
@@ -178,8 +181,10 @@ Cmp("Src/GrDC.HC", NULL, "pgo_tmp_grdc.BIN");
 Del("pgo_tmp_grdc.BIN");
 ExitAiwnios(0);
 HCEOF
-  AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 \
-    run_with_timeout 90s "$bin" -c -t "$pgo_stage/inst" pgo_train.HC \
+  run_with_timeout 90s env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 \
+    "$bin" -c -t "$pgo_stage/inst" pgo_train.HC \
     > "$BUILD_DIR/pgo-train-cli.log" 2>&1
   grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-cli.log" || true
 
@@ -188,9 +193,9 @@ HCEOF
       echo "[AIWN_PGO]   Training headed GUI (AIWN_HEADED=1): Talons..."
       AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
         SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
-        python3 "$ROOT/tests/gui/talons_headless.py" \
-        --video x11 --boot "$pgo_stage/inst" -- "$bin" \
-        > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
+        python3 -B "$ROOT/tests/gui/talons_headless.py" \
+        --video x11 --xvfb-ready --boot "$pgo_stage/inst" --out "$pgo_stage/talons_out" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-talons.log" 2>&1
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
 
       echo "[AIWN_PGO]   Training headed GUI (AIWN_HEADED=1): workloads..."
@@ -199,7 +204,7 @@ HCEOF
         SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
         python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
         --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
-        > "$BUILD_DIR/pgo-train-workloads.log" 2>&1 || true
+        > "$BUILD_DIR/pgo-train-workloads.log" 2>&1
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-workloads.log" || true
     elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
       echo "[AIWN_PGO]   Training headless Xvfb GUI: Talons..."
@@ -207,36 +212,58 @@ HCEOF
         env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
         SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
         xvfb-run -n 99 -a -s "-screen 0 1280x1024x24" \
-        python3 "$ROOT/tests/gui/talons_headless.py" \
-        --video x11 --boot "$pgo_stage/inst" -- "$bin" \
-        > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
+        python3 -B "$ROOT/tests/gui/talons_headless.py" \
+        --video x11 --xvfb-ready --boot "$pgo_stage/inst" --out "$pgo_stage/talons_out" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-talons.log" 2>&1
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
 
-      echo "[AIWN_PGO]   Training headless Xvfb GUI: raster/sprite/editor/varoom/collision/utilities..."
       mkdir -p "$pgo_stage/workloads_out"
-      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
-        env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
-        SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
-        xvfb-run -n 120 -a -s "-screen 0 640x480x24 -noreset -extension GLX" \
-        python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
-        --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
-        > "$BUILD_DIR/pgo-train-workloads.log" 2>&1 || true
+      if command -v import >/dev/null 2>&1 || command -v magick >/dev/null 2>&1; then
+        echo "[AIWN_PGO]   Training headless Xvfb GUI: raster/sprite/editor/varoom/collision/utilities..."
+        AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+          env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+          SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+          xvfb-run -n 120 -a -s "-screen 0 640x480x24 -noreset -extension GLX" \
+          python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
+          --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
+          > "$BUILD_DIR/pgo-train-workloads.log" 2>&1
+      else
+        echo "[AIWN_PGO]   Training headless dummy workloads (ImageMagick absent): utilities..."
+        AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+          env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+          python3 -B "$ROOT/tests/workload/run.py" --case utilities \
+          --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
+          > "$BUILD_DIR/pgo-train-workloads.log" 2>&1
+      fi
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-workloads.log" || true
     else
-      echo "[AIWN_PGO]   Training dummy-driver GUI (no xvfb-run): Talons..."
+      echo "[AIWN_PGO]   Training dummy-driver GUI (no xvfb-run): Talons + utilities..."
       AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
         env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
         SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-        python3 "$ROOT/tests/gui/talons_headless.py" \
-        --video dummy --boot "$pgo_stage/inst" -- "$bin" \
-        > "$BUILD_DIR/pgo-train-talons.log" 2>&1 || true
+        python3 -B "$ROOT/tests/gui/talons_headless.py" \
+        --video dummy --boot "$pgo_stage/inst" --out "$pgo_stage/talons_out" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-talons.log" 2>&1
       grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-talons.log" || true
+
+      mkdir -p "$pgo_stage/workloads_out"
+      AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 PYTHONDONTWRITEBYTECODE=1 \
+        env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+        SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+        python3 -B "$ROOT/tests/workload/run.py" --case utilities \
+        --boot "$pgo_stage/inst" --out "$pgo_stage/workloads_out" -- "$bin" \
+        > "$BUILD_DIR/pgo-train-workloads.log" 2>&1
+      grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-workloads.log" || true
     fi
   fi
 
   echo "[AIWN_PGO] Phase 3/3: Regenerating PGO-optimized HCRT2.BIN from $profile..."
-  (cd "$pgo_stage/final" && AIWN_PGO_USE="$profile" AIWN_PGO_TRACE=1 \
-    run_with_timeout 90s "$bin" -db) > "$BUILD_DIR/pgo-phase3.log" 2>&1
+  (cd "$pgo_stage/final" && run_with_timeout 90s \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    AIWN_PGO_USE="$profile" AIWN_PGO_TRACE=1 \
+    "$bin" -db) > "$BUILD_DIR/pgo-phase3.log" 2>&1
   grep '^Errs:0 ' "$BUILD_DIR/pgo-phase3.log"
   grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-phase3.log" || true
   cp -f "$pgo_stage/final/HCRT2.BIN" "$pgo_stage/final/HCRT2.DBG.Z" "$BUILD_DIR/"
@@ -298,7 +325,10 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
   trap 'rm -rf -- "$staging"' EXIT
   cp -R "$ROOT/Src" "$staging/Src"
   status=0
-  (cd "$staging" && run_with_timeout 60s "$BIN" -db) > "$BUILD_DIR/bootstrap.log" 2>&1 || status=$?
+  (cd "$staging" && run_with_timeout 60s \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+    SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    "$BIN" -db) > "$BUILD_DIR/bootstrap.log" 2>&1 || status=$?
   if ((status != 0)); then
     tail -n 30 "$BUILD_DIR/bootstrap.log" >&2
     if [[ "${AIWN_BOOTSTRAP_BACKTRACE:-0}" == 1 && ("$status" == 134 || "$status" == 139 || "$status" == 132 || "$status" == 135) ]]; then

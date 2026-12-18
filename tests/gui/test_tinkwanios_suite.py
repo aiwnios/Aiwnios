@@ -28,7 +28,15 @@ import time
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tests"))
-from harness_core import guest, guest_command, read_text, wait_for
+from harness_core import (
+    check_guest_mp_cnt,
+    ensure_xvfb_isolation,
+    guest,
+    guest_command,
+    read_text,
+    verify_clean_log,
+    wait_for,
+)
 
 W, H = 640, 480
 
@@ -217,6 +225,9 @@ U0 TinkSuiteDriver(I64)
   I64 p_num;
   // Wait briefly for desktop shell initialization before taking baseline frame.
   Sleep(200);
+  U8 *mp_s=MStrPrint("%d\\n",mp_cnt);
+  FileWrite("T:/SuiteMpCnt",mp_s,StrLen(mp_s));
+  Free(mp_s);
   FileWrite("T:/BootReady","1",1);
 {suite_block}
 {"".join(game_blocks)}
@@ -272,6 +283,10 @@ def run_suite(args):
             boot_ok = await_marker(args.timeout, lambda: (drive / "BootReady").exists(), proc)
             if not boot_ok:
                 raise RuntimeError(f"guest did not reach BootReady (rc={proc.poll()}); see {log}")
+            mp_raw = read_text(drive / "SuiteMpCnt")
+            if not mp_raw:
+                raise RuntimeError("guest did not report T:/SuiteMpCnt")
+            mp_info = check_guest_mp_cnt(int(mp_raw), args.command)
 
             baseline = capture_x11() if with_x11 else None
 
@@ -328,13 +343,10 @@ def run_suite(args):
             if code != 0:
                 raise RuntimeError(f"guest exited with status {code}; see {log}")
 
-        log_text = log.read_text(encoding="latin1", errors="replace")
-        for bad in ("ERROR:", "Except:", "SIGSEGV", "AIWNIOS_throw"):
-            if bad in log_text:
-                raise RuntimeError(f"guest log contains {bad}; see {log}")
+        verify_clean_log(log)
 
         summary = {"status": "pass", "cases": len(results),
-                   "seconds": round(time.monotonic() - t0, 2), "out": str(out)}
+                   "seconds": round(time.monotonic() - t0, 2), "out": str(out), **mp_info}
         if not owns_out:
             (out / "results.json").write_text(json.dumps({"summary": summary, "results": results}, indent=2))
         print(json.dumps(summary), flush=True)
@@ -368,26 +380,16 @@ def main():
     if args.video == "x11":
         if not (shutil.which("import") or shutil.which("magick")):
             p.error("X11 mode requires ImageMagick (import or magick)")
-        if not args.xvfb_ready:
-            # Always spawn a fresh headless Xvfb with DISPLAY/WAYLAND stripped
-            # so this suite never pops up a visible window on a developer desktop.
-            if not (shutil.which("xvfb-run") and shutil.which("xauth")):
-                p.error("X11 mode requires xvfb-run and xauth for headless isolation")
-            env = os.environ.copy()
-            env.pop("DISPLAY", None)
-            env.pop("WAYLAND_DISPLAY", None)
-            env.pop("WAYLAND_SOCKET", None)
-            env["SDL_VIDEODRIVER"] = "x11"
-            env["SDL_AUDIODRIVER"] = "dummy"
-            return sp.call([
-                "xvfb-run", "-a", "-s", "-screen 0 640x480x24 -noreset -extension GLX",
-                sys.executable, "-B", str(HERE / "test_tinkwanios_suite.py"),
-                "--xvfb-ready", *sys.argv[1:],
-            ], env=env)
-        if not os.getenv("DISPLAY"):
-            p.error("missing X11 DISPLAY inside Xvfb")
-        os.environ["SDL_VIDEODRIVER"] = "x11"
-        os.environ["SDL_AUDIODRIVER"] = "dummy"
+        rc = ensure_xvfb_isolation(
+            HERE / "test_tinkwanios_suite.py",
+            sys.argv[1:],
+            "-screen 0 640x480x24 -noreset -extension GLX",
+            xvfb_ready=args.xvfb_ready,
+            allow_headed=False,
+            error_fn=p.error,
+        )
+        if rc is not None:
+            return rc
 
     return run_suite(args)
 

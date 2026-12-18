@@ -23,7 +23,7 @@ CASES = {
 }
 KEYS = ("Left", "Right", "Up", "Down")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness_core import ROOT, guest, guest_command, stage_drive, wait_for
+from harness_core import ROOT, ensure_xvfb_isolation, guest, guest_command, stage_drive, wait_for
 
 
 def instrument(data):
@@ -223,11 +223,22 @@ def main():
     p.add_argument("--start-timeout", default=60, type=float)
     p.add_argument("--shell-wait", default=2, type=float)
     p.add_argument("--stall-seconds", default=12, type=float)
+    p.add_argument("--xvfb-ready", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- RUNNER [ARGS] EXECUTABLE")
     args = p.parse_args()
     args.command = guest_command(args.command)
     if not args.command or min(args.trials, args.phases, args.presses, args.delay) < 1 or args.hold < 0:
         p.error("provide a command and positive test counts/delay")
+    if os.environ.get("SDL_VIDEODRIVER", "x11") == "x11":
+        rc = ensure_xvfb_isolation(
+            Path(__file__).resolve(),
+            sys.argv[1:],
+            "-screen 0 640x480x24 -noreset -extension GLX",
+            xvfb_ready=args.xvfb_ready,
+            error_fn=p.error,
+        )
+        if rc is not None:
+            return rc
     args.assets, args.boot = args.assets.resolve(), args.boot.resolve()
     args.out.mkdir(parents=True)
     failures = 0

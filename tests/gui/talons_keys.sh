@@ -12,7 +12,19 @@ PROBE=${7:-ctrl+alt+x}
 OUT=/home/user/aiwn-work/gui_${TAG}
 mkdir -p "$OUT"
 rm -f "$OUT"/*.png "$OUT"/run.log "$OUT"/summary.txt
-export DISPLAY=:99 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy
+unset WAYLAND_DISPLAY WAYLAND_SOCKET
+if [[ "${AIWN_XVFB_READY:-0}" != "1" && "${DISPLAY:-}" != ":99" ]]; then
+  if [[ -S /tmp/.X11-unix/X99 ]]; then
+    export DISPLAY=:99
+  elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
+    exec env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      AIWN_XVFB_READY=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
+      xvfb-run -a -s "-screen 0 1280x1024x24" "$0" "$@"
+  else
+    export DISPLAY=:99
+  fi
+fi
+export SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy
 cd "$DIR" || exit 1
 : > "$OUT/summary.txt"
 
@@ -47,7 +59,7 @@ while [ "$attempt" -lt 6 ]; do
   ok=0; SZ=0
   for i in $(seq 1 25); do
     sleep 1
-    DISPLAY=:99 import -window root "$OUT/start.png" 2>/dev/null
+    import -window root "$OUT/start.png" 2>/dev/null
     SZ=$(stat -c %s "$OUT/start.png" 2>/dev/null || echo 0)
     [ "$SZ" -gt 12000 ] && { ok=1; break; }
   done
@@ -63,18 +75,18 @@ for i in $(seq 1 "$N"); do
   xdotool key --window "$W" "$KEY"
   sleep "$(awk "BEGIN{printf \"%.3f\",$DELAY/1000}")"
   if [ $((i % 10)) -eq 0 ]; then
-    DISPLAY=:99 import -window root "$OUT/k_${i}.png" 2>/dev/null
+    import -window root "$OUT/k_${i}.png" 2>/dev/null
     echo "after ${i}x$KEY size=$(stat -c %s "$OUT/k_${i}.png" 2>/dev/null || echo 0)" >> "$OUT/summary.txt"
   fi
 done
 sleep 1
-DISPLAY=:99 import -window root "$OUT/after.png" 2>/dev/null
+import -window root "$OUT/after.png" 2>/dev/null
 echo "after=$(stat -c %s "$OUT/after.png" 2>/dev/null || echo 0)" >> "$OUT/summary.txt"
 # Freeze check: two frames 2 s apart, no input in between.
 sleep 2
-DISPLAY=:99 import -window root "$OUT/check1.png" 2>/dev/null
+import -window root "$OUT/check1.png" 2>/dev/null
 sleep 2
-DISPLAY=:99 import -window root "$OUT/check2.png" 2>/dev/null
+import -window root "$OUT/check2.png" 2>/dev/null
 if cmp -s "$OUT/check1.png" "$OUT/check2.png"; then
   echo "FREEZECHECK=FROZEN" >> "$OUT/summary.txt"
 else
@@ -83,7 +95,7 @@ fi
 xdotool key --window "$W" $PROBE
 for i in $(seq 1 8); do
   sleep 1
-  DISPLAY=:99 import -window root "$OUT/x_${i}.png" 2>/dev/null
+  import -window root "$OUT/x_${i}.png" 2>/dev/null
   echo "probe+${i}s size=$(stat -c %s "$OUT/x_${i}.png" 2>/dev/null || echo 0)" >> "$OUT/summary.txt"
 done
 echo '--- log errors ---' >> "$OUT/summary.txt"

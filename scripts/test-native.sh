@@ -74,18 +74,18 @@ run_isolated_talons() {
   fi
   if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
     PYTHONDONTWRITEBYTECODE=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
+      python3 -B "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --xvfb-ready --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
   elif command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1; then
     PYTHONDONTWRITEBYTECODE=1 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
       SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
       xvfb-run -a -s "$screen" \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
+      python3 -B "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --xvfb-ready --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
   else
     PYTHONDONTWRITEBYTECODE=1 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
       SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
+      python3 -B "$ROOT/tests/gui/talons_headless.py" \
       --video dummy --boot "$boot_dir" ${TALONS_ARGS[@]+"${TALONS_ARGS[@]}"} -- "$bin"
   fi
 }
@@ -129,9 +129,15 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_air_matrix_test
     //tests:native_tier_sched_test
     //tests:native_tco_test
+    //tests:native_talons_dummy_test
     //tests:tinkwanios_tests
     //tests:asm_sf_arg_warn_test
   )
+  if [[ "${AIWN_SKIP_XVFB:-0}" != "1" ]] \
+    && command -v xvfb-run >/dev/null 2>&1 && command -v xauth >/dev/null 2>&1 \
+    && (command -v import >/dev/null 2>&1 || command -v magick >/dev/null 2>&1); then
+    TEST_TARGETS+=(//tests:native_gui_game_xvfb_test)
+  fi
   (cd "$ROOT" && aiwn_bazel test "${BAZEL_FLAGS[@]}" "${TEST_TARGETS[@]}")
 
   if ((TALONS || WORKLOADS || TINKWANIOS)); then
@@ -148,7 +154,8 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     if ((WORKLOADS || TINKWANIOS)); then
       tink_out=$(mktemp -d "$BUILD_DIR/tinkwanios-suite.XXXXXX")
       echo "Tinkwanios UI suite results: $tink_out"
-      python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$BUILD_DIR" \
+      env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+        python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$BUILD_DIR" \
         --suite ci --out "$tink_out" -- "$BIN"
     fi
   fi
@@ -282,7 +289,8 @@ fi
 if ((WORKLOADS || TINKWANIOS)); then
   tink_out=$(mktemp -d "$BUILD_DIR/tinkwanios-suite.XXXXXX")
   echo "Tinkwanios UI suite results: $tink_out"
-  python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$BUILD_DIR" \
+  env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+    python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$BUILD_DIR" \
     --suite ci --out "$tink_out" -- "$BIN"
 fi
 echo "NATIVE TESTS PASSED via CMake ($BACKEND)"

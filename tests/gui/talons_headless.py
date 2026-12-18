@@ -3,13 +3,26 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
+import shutil
+import subprocess as sp
 import sys
 import tempfile
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from harness_core import ROOT, boot_task, guest, guest_command, read_text as read, stage_drive
+from harness_core import (
+    ROOT,
+    boot_task,
+    check_guest_mp_cnt,
+    ensure_xvfb_isolation,
+    guest,
+    guest_command,
+    read_text as read,
+    stage_drive,
+    verify_clean_log,
+)
 from talons_stress import KEYS, instrument, state
 
 # Expected signed attitude bounds in radians; retain controls' own wrapping.
@@ -23,22 +36,29 @@ CASES = {
 }
 
 FRAME_PROBE = r"""
-I64 th_hash,th_terrain,th_x,th_y,th_z;
+I64 th_hash,th_terrain,th_x,th_y,th_z,th_blank_frames;
 F64 th_roll,th_pitch;
 Bool th_game_over;
 U0 THProbeFrame()
 {
   // Fingerprint the finished raster before Refresh yields to the input task.
   // Exclude HUD rows; no golden image, since map decoration is not identical.
-  I64 px,py,h=0,terrain=0,c;
+  I64 px,py,h=0,terrain=0,c,first_c=-1;
+  Bool uniform=TRUE;
   @FAULT@
   for (py=40;py<main_dc->height;py+=7)
     for (px=3;px<main_dc->width;px+=11) {
       c=main_dc->body[py*main_dc->width_internal+px];
+      if (first_c<0)
+        first_c=c;
+      else if (c!=first_c)
+        uniform=FALSE;
       h=(h*131+c)&0x7FFFFFFF;
       if (c==BLUE || c==LTGREEN || c==GREEN || c==DKGRAY)
         terrain++;
     }
+  if (uniform)
+    th_blank_frames++;
   th_hash=h;
   th_terrain=terrain;
   th_roll=roll;
@@ -61,10 +81,10 @@ U0 THCheckpoint()
 {
   U8 *name,*s;
   name=MStrPrint("T:/TalonsProbe%d",th_probe++);
-  s=MStrPrint("%d %d %d %d %d %1.6f %1.6f %d %d %d %d %d %d %d\n",
+  s=MStrPrint("%d %d %d %d %d %1.6f %1.6f %d %d %d %d %d %d %d %d\n",
     ts_frames,ts_keys[0],ts_keys[1],ts_keys[2],ts_keys[3],
     th_roll,th_pitch,th_game_over,ts_flying,th_hash,th_terrain,
-    th_x,th_y,th_z);
+    th_x,th_y,th_z,th_blank_frames);
   THWrite(name,s);
   Free(s);
   Free(name);
@@ -106,6 +126,11 @@ U0 THFeed(CTask *game)
   PostMsg(game,MSG_KEY_DOWN,CH_ESC,0,1<<JOBf_DONT_FILTER);
 }
 Seed(@SEED@);
+{
+  U8 *mp_s=MStrPrint("%d\n",mp_cnt);
+  THWrite("T:/TalonsMpCnt",mp_s);
+  Free(mp_s);
+}
 THWrite("T:/TalonsProgress","first-frame");
 Spawn(&THFeed,Fs,"Talons headless input",,Fs);
 Talons;
@@ -143,7 +168,7 @@ def checkpoints(drive, count):
     rows = []
     for i in range(count):
         fields = read(drive / f"TalonsProbe{i}").split()
-        if len(fields) != 14:
+        if len(fields) != 15:
             break
         try:
             rows.append(tuple(map(int, fields[:5])) + tuple(map(float, fields[5:7]))
@@ -153,6 +178,23 @@ def checkpoints(drive, count):
     return rows
 
 
+def capture_x11_stats():
+    """Capture the X11 root PPM and check color diversity / non-blank pixels."""
+    cmd = ["magick", "import"] if shutil.which("magick") else ["import"]
+    res = sp.run([*cmd, "-window", "root", "-depth", "8", "ppm:-"],
+                 capture_output=True, timeout=5)
+    if res.returncode != 0 or not res.stdout.startswith(b"P6\n"):
+        return None
+    parts = res.stdout.split(b"\n", 3)
+    if len(parts) < 4:
+        return None
+    rgb = parts[3]
+    samples = [rgb[i:i + 3] for i in range(0, len(rgb), 39)]
+    colors = len(set(samples))
+    non_white = sum(1 for px in samples if px != b"\xff\xff\xff")
+    return colors, non_white
+
+
 def verify(case, samples):
     if len(samples) != len(CASES[case]) + 2:
         return "missing-checkpoints"
@@ -160,6 +202,8 @@ def verify(case, samples):
         return "invalid-initial-state"
     if not any(s[10] > 30 for s in samples[:-1]):
         return "no-changing-terrain"
+    if any(s[14] > 0 for s in samples):
+        return "blank-raster-flicker"
     for plan, before, after in zip(CASES[case], samples, samples[1:]):
         key, count, axis, direction = plan
         expected = [0] * len(KEYS)
@@ -199,12 +243,17 @@ def run(args, folder, case, seed, fault=None):
     boot_task(drive, "T:/Demo/Games/Talons.HC", "Talons headless game")
     phase, last, last_move = "boot", None, 0
     start = phase_start = time.monotonic()
-    with guest(args.command, drive, folder / "run.log", video=args.video) as proc:
+    x11_stats = None
+    has_capture = args.video == "x11" and fault is None and bool(shutil.which("import") or shutil.which("magick"))
+    log_path = folder / "run.log"
+    with guest(args.command, drive, log_path, video=args.video) as proc:
         while proc.poll() is None:
             now = time.monotonic()
             stage = read(drive / "TalonsProgress")
             if stage and stage != phase:
                 phase, phase_start = stage, now
+            if has_capture and x11_stats is None and (drive / "TalonsProbe0").exists():
+                x11_stats = capture_x11_stats()
             current = state(drive / "TalonsState")
             if current is not None and (last is None or current[0] != last[0]):
                 last, last_move = current, now
@@ -220,10 +269,23 @@ def run(args, folder, case, seed, fault=None):
             result = ("exited-before-return" if proc.returncode == 0 else "process-failed")
             if proc.returncode == 0 and read(drive / "TalonsReturned") == "ok":
                 result = verify(case, checkpoints(drive, len(CASES[case]) + 2))
+    mp_info = {}
+    if fault is None and result == "pass":
+        try:
+            verify_clean_log(log_path)
+            mp_raw = read(drive / "TalonsMpCnt")
+            if not mp_raw:
+                raise RuntimeError("missing T:/TalonsMpCnt")
+            mp_info = check_guest_mp_cnt(int(mp_raw), args.command)
+            if x11_stats is not None and (x11_stats[0] < 4 or x11_stats[1] < 500):
+                raise RuntimeError(f"X11 Talons capture blank/monochrome: {x11_stats}")
+        except (RuntimeError, ValueError) as exc:
+            result = f"verify-failed: {exc}"
     return dict(case=case, seed=seed, fault=fault, result=result, phase=phase,
                 exit_code=proc.returncode, seconds=round(time.monotonic() - start, 2),
                 samples=checkpoints(drive, len(CASES[case]) + 2), last_state=last,
-                startup_stage=read(drive / "TalonsStage"))
+                startup_stage=read(drive / "TalonsStage"),
+                x11_stats=x11_stats, **mp_info)
 
 
 def main():
@@ -235,14 +297,26 @@ def main():
     p.add_argument("--trials", type=int, default=1)
     p.add_argument("--start-timeout", type=float, default=40, help="boot and restart timeout in seconds")
     p.add_argument("--timeout", type=float, default=15, help="input phase and exit watchdog in seconds")
-    p.add_argument("--video", default="x11" if "DISPLAY" in __import__("os").environ else "dummy",
-                   help="SDL video driver (default: x11 when DISPLAY is set, else dummy)")
+    p.add_argument("--video", choices=("dummy", "x11"), default="dummy",
+                   help="SDL video driver (default: dummy; x11 auto-isolates under xvfb-run)")
+    p.add_argument("--xvfb-ready", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--self-test", action="store_true", help="also prove the watchdog detects injected faults")
     p.add_argument("command", nargs=argparse.REMAINDER, help="-- RUNNER [ARGS] EXECUTABLE")
     args = p.parse_args()
     args.command = guest_command(args.command)
     if not args.command or min(args.trials, args.timeout, args.start_timeout) <= 0:
         p.error("provide a command and positive test limits")
+    if args.video == "x11":
+        rc = ensure_xvfb_isolation(
+            Path(__file__).resolve(),
+            sys.argv[1:],
+            "-screen 0 1280x1024x24",
+            xvfb_ready=args.xvfb_ready,
+            display_num=99,
+            error_fn=p.error,
+        )
+        if rc is not None:
+            return rc
     args.assets, args.boot = args.assets.resolve(), args.boot.resolve()
     if args.out:
         args.out.mkdir(parents=True)

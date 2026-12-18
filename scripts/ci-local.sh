@@ -423,8 +423,8 @@ run_gui() {
   rm -rf "$wl_out"
   if [[ "${AIWN_HEADED:-0}" == "1" && -n "${DISPLAY:-}" ]]; then
     PYTHONDONTWRITEBYTECODE=1 SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
+      python3 -B "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --xvfb-ready --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
     SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
       python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
       --boot "$bdir" --out "$wl_out" -- "$bdir/aiwnios"
@@ -432,8 +432,8 @@ run_gui() {
     PYTHONDONTWRITEBYTECODE=1 env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
       SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
       xvfb-run -a -s "-screen 0 1280x1024x24" \
-      python3 "$ROOT/tests/gui/talons_headless.py" \
-      --video x11 --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
+      python3 -B "$ROOT/tests/gui/talons_headless.py" \
+      --video x11 --xvfb-ready --boot "$bdir" --assets "$ROOT" -- "$bdir/aiwnios"
     env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
       SDL_VIDEODRIVER=x11 SDL_AUDIODRIVER=dummy \
       xvfb-run -a -s "-screen 0 640x480x24 -noreset -extension GLX" \
@@ -442,7 +442,8 @@ run_gui() {
   fi
   local tink_out="$CI_ROOT/gui-tinkwanios-AIR"
   rm -rf "$tink_out"
-  python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$bdir" \
+  env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+    python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$bdir" \
     --suite ci --out "$tink_out" -- "$bdir/aiwnios"
 }
 

@@ -17,7 +17,18 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from harness_core import ROOT, boot_task, guest, guest_command, guest_process, stage_drive, wait_for
+from harness_core import (
+    ROOT,
+    boot_task,
+    check_guest_mp_cnt,
+    ensure_xvfb_isolation,
+    guest,
+    guest_command,
+    guest_process,
+    stage_drive,
+    verify_clean_log,
+    wait_for,
+)
 W, H = 640, 480
 # TempleOS standard 16-color RGB values, not sampled from the renderer.
 PALETTE = tuple(bytes.fromhex(c) for c in (
@@ -256,7 +267,7 @@ def editor(proc, drive, folder, seconds):
     return {"saved_bytes": len(EDITOR_AFTER), "first_line_repainted": True}
 
 
-def varoom(proc, drive, folder, seconds):
+def varoom(proc, drive, folder, seconds, command=()):
     def scene_ok(rgb):
         # Lower viewport excluding bottom-right minimap and right popup area.
         lower = b"".join(rgb[(y*W)*3:(y*W+480)*3] for y in range(140, H))
@@ -266,14 +277,17 @@ def varoom(proc, drive, folder, seconds):
         sky_ltcyan = rgb.count(PALETTE[11])
         ground_yellow = rgb.count(PALETTE[14])
         blank_white = rgb.count(PALETTE[15])
+        colors = len({rgb[i:i+3] for i in range(0, len(rgb), 21)})
         return (
-            blank_white < W * H * 0.4
+            colors >= 8
+            and blank_white < W * H * 0.4
             and road_dkgray >= 30000
             and shoulder_red >= 40
             and shoulder_white >= 40
             and sky_ltcyan >= 6000
             and ground_yellow >= 15000
         ), {
+            "colors": colors,
             "road_dkgray": road_dkgray,
             "shoulder_red": shoulder_red,
             "shoulder_white": shoulder_white,
@@ -286,11 +300,10 @@ def varoom(proc, drive, folder, seconds):
         rgb = capture()
         if rgb is None:
             return None
-        colors = len({rgb[i:i+3] for i in range(0, len(rgb), 21)})
-        ok, _ = scene_ok(rgb)
-        if not ok or colors < 8:
+        ok, metrics = scene_ok(rgb)
+        if not ok:
             return None
-        return (rgb, colors)
+        return (rgb, metrics["colors"])
 
     first, colors = await_value(proc, seconds, "Varoom first frame", rendered)
     save_ppm(folder/"varoom-before.ppm", first)
@@ -331,12 +344,7 @@ def varoom(proc, drive, folder, seconds):
     if drive is not None:
         mp_file = drive/"VaroomMpCnt"
         mp_raw = await_value(proc, seconds, "Varoom mp_cnt", lambda: mp_file.read_text().strip() if mp_file.is_file() else None)
-        guest_mp_cnt = int(mp_raw)
-        host_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
-        if host_cpus > 1 and guest_mp_cnt <= 1:
-            raise RuntimeError(f"GUI boot reported mp_cnt={guest_mp_cnt} with {host_cpus} host CPUs")
-        extra["guest_mp_cnt"] = guest_mp_cnt
-        extra["host_cpus"] = host_cpus
+        extra.update(check_guest_mp_cnt(int(mp_raw), command))
         (drive/"VaroomDone").touch()
     return {**summarize(second), "unique_colors": colors, "changed_samples": max_diff, "stable_frames": len(frames), **extra}
 
@@ -623,7 +631,10 @@ def run(args, folder, name):
                         training = "aiwnios/runtime/HcrtTraining.class" in image.namelist()
                     result = desktop(proc, name, args.keys, folder, args.timeout, completion, popups, training)
                 else:
-                    result = handler(proc, drive, folder, args.timeout) if handler else {}
+                    if name == "varoom":
+                        result = varoom(proc, drive, folder, args.timeout, command=args.command)
+                    else:
+                        result = handler(proc, drive, folder, args.timeout) if handler else {}
                 if proc.wait(timeout=args.timeout):
                     raise RuntimeError(f"guest exited {proc.returncode}")
             except (RuntimeError, sp.SubprocessError):
@@ -635,6 +646,7 @@ def run(args, folder, name):
             if args.jar:
                 verify_desktop(log, name)
                 return {"case": name, "status": "pass", "shell_answer": 51, **result}
+            verify_clean_log(log)
             marker = {"utilities": "UtilitiesPassed", "collision": "CollisionReturned",
                       "editor": "EditorReturned", "sprite": "SpriteReturned",
                       "varoom": "VaroomReturned"}.get(name)
@@ -692,26 +704,16 @@ def main():
     if args.jar or any(TESTS[c] for c in cases):
         if not (shutil.which("import") or shutil.which("magick")):
             parser.error("GUI cases require ImageMagick")
-        if not args.xvfb_ready:
-            if os.getenv("AIWN_HEADED") == "1" and os.getenv("DISPLAY"):
-                pass
-            elif shutil.which("xvfb-run") and shutil.which("xauth"):
-                xvfb_env = os.environ.copy()
-                for var in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET"):
-                    xvfb_env.pop(var, None)
-                xvfb_env["SDL_VIDEODRIVER"] = "x11"
-                xvfb_env["SDL_AUDIODRIVER"] = "dummy"
-                return sp.call(["xvfb-run", "-n", "120", "-a",
-                                "-s", "-screen 0 640x480x24 -noreset -extension GLX",
-                                sys.executable, "-B", str(HERE/"run.py"),
-                                "--xvfb-ready", *sys.argv[1:]], env=xvfb_env)
-            else:
-                if args.jar:
-                    parser.error("--jar requires xvfb-run and xauth for keyboard input")
-                if not os.getenv("DISPLAY"):
-                    parser.error("GUI cases require Xvfb and xauth (or AIWN_HEADED=1 with an active DISPLAY)")
-        if not os.getenv("DISPLAY"):
-            parser.error("missing Xvfb DISPLAY")
+        rc = ensure_xvfb_isolation(
+            HERE / "run.py",
+            sys.argv[1:],
+            "-screen 0 640x480x24 -noreset -extension GLX",
+            xvfb_ready=args.xvfb_ready,
+            display_num=120,
+            error_fn=parser.error,
+        )
+        if rc is not None:
+            return rc
     args.out.mkdir(parents=True, exist_ok=True)
     if any((args.out/c).exists() for c in cases):
         parser.error("use an output directory without previous runs of these cases")

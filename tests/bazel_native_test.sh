@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|call_args|cmp_load|qsort|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|air_matrix|type_storage_matrix|sf_arg_warn|tinkwanios|tinkwanios_gui> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|call_args|cmp_load|qsort|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|air_matrix|type_storage_matrix|sf_arg_warn|tinkwanios|tinkwanios_gui|talons_dummy|gui_game_xvfb> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -108,9 +108,32 @@ EOF
   tinkwanios_gui)
     out_dir="${TEST_TMPDIR:-$(mktemp -d)}/tinkwanios_gui_${EXTRA:-ci}"
     rm -rf "$out_dir"
-    exec python3 -B "$PWD/tests/gui/test_tinkwanios_suite.py" \
+    exec env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      python3 -B "$PWD/tests/gui/test_tinkwanios_suite.py" \
       --assets "$PWD" --boot "$STAGE" --suite "${EXTRA:-ci}" \
       --out "$out_dir" -- "$BIN"
+    ;;
+  talons_dummy)
+    out_dir="${TEST_TMPDIR:-$(mktemp -d)}/talons_dummy"
+    rm -rf "$out_dir"
+    exec env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+      python3 -B "$PWD/tests/gui/talons_headless.py" \
+      --video dummy --assets "$PWD" --boot "$STAGE" \
+      --out "$out_dir" -- "$BIN"
+    ;;
+  gui_game_xvfb)
+    talons_out="${TEST_TMPDIR:-$(mktemp -d)}/gui_talons_xvfb"
+    wl_out="${TEST_TMPDIR:-$(mktemp -d)}/gui_workloads_xvfb"
+    rm -rf "$talons_out" "$wl_out"
+    env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      python3 -B "$PWD/tests/gui/talons_headless.py" \
+      --video x11 --case roll --assets "$PWD" --boot "$STAGE" \
+      --out "$talons_out" -- "$BIN"
+    exec env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+      python3 -B "$PWD/tests/workload/run.py" \
+      --assets "$PWD" --boot "$STAGE" --out "$wl_out" \
+      --case varoom --case raster --case editor --case utilities -- "$BIN"
     ;;
   cpu_affinity)
     cat > "$STAGE/cpu_affinity.HC" <<'EOF'

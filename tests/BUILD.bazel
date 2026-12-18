@@ -266,6 +266,51 @@ sh_test(
 )
 
 sh_test(
+    name = "native_talons_dummy_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "talons_dummy",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:demo_files",
+        "gui/talons_headless.py",
+        "gui/talons_stress.py",
+        "harness_core.py",
+    ],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_gui_game_xvfb_test",
+    size = "medium",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "gui_game_xvfb",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:demo_files",
+        "gui/talons_headless.py",
+        "gui/talons_stress.py",
+        "harness_core.py",
+        "workload/editor.HC",
+        "workload/raster.HC",
+        "workload/run.py",
+        "workload/utilities.HC",
+        "workload/varoom.HC",
+    ],
+    tags = ["local"],
+    target_compatible_with = ["@platforms//os:linux"],
+    timeout = "moderate",
+)
+
+sh_test(
     name = "native_cpu_affinity_test",
     size = "small",
     srcs = ["bazel_native_test.sh"],

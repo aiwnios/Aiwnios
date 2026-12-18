@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[3]
 sys.path.insert(0, str(ROOT / "tests"))
-from harness_core import guest, read_text, wait_for
+from harness_core import ensure_xvfb_isolation, guest, read_text, verify_clean_log, wait_for
 from png_check import check_png
 
 PIN = "bbdf1b8c97066ffe209e8e0a47f75a27dbf5f9a1"
@@ -40,10 +40,21 @@ def main():
     parser.add_argument("--timeout", type=int, help="seconds (default: 900 for exact desktop, 30 otherwise)")
     parser.add_argument("--compile-probe", action="store_true",
                         help="old command-line diagnostic, without starting the window manager")
+    parser.add_argument("--xvfb-ready", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     args.timeout = args.timeout if args.timeout is not None else (900 if args.upstream and not args.compile_probe else 30)
     if args.timeout <= 0 or args.compile_probe and not args.upstream:
         parser.error("--timeout must be positive and --compile-probe needs --upstream")
+    if args.video == "x11":
+        rc = ensure_xvfb_isolation(
+            HERE / "run.py",
+            sys.argv[1:],
+            "-screen 0 640x480x24 -noreset -extension GLX",
+            xvfb_ready=args.xvfb_ready,
+            error_fn=parser.error,
+        )
+        if rc is not None:
+            return rc
     if args.upstream:
         verify_upstream(args.upstream)
     out = Path(tempfile.mkdtemp(prefix="tinkwanios-desktop.", dir=args.out))
@@ -98,6 +109,10 @@ def main():
     (drive / "RunTinkwanios.HC").write_text(load + body + "ExitAiwnios(0);\n")
     env = dict(os.environ, SDL_VIDEODRIVER=args.video, SDL_RENDER_DRIVER="software",
                SDL_AUDIODRIVER="dummy", LC_ALL="C")
+    env.pop("WAYLAND_DISPLAY", None)
+    env.pop("WAYLAND_SOCKET", None)
+    if args.video == "dummy":
+        env.pop("DISPLAY", None)
     log = out / "run.log"
     print(f"Tinkwanios drive and log: {out}", flush=True)
     try:
@@ -110,7 +125,12 @@ def main():
         return 1
     data = log.read_bytes()
     print(data.decode("latin1"), end="")
-    if result.returncode or b"ERROR:" in data or expected not in data.splitlines():
+    if result.returncode or expected not in data.splitlines():
+        return 1
+    try:
+        verify_clean_log(log)
+    except RuntimeError as err:
+        print(err, file=sys.stderr)
         return 1
     if not args.upstream:
         try:
@@ -142,9 +162,12 @@ def run_desktop(args, out, drive):
             print(f"Exact suite did not complete (guest status: {proc.poll()}); see {log}")
             return 1
         code = proc.wait(timeout=10)
-        with log.open("rb") as stream:
-            errors = any(b"ERROR:" in line for line in stream)
-        return int(code != 0 or errors)
+        try:
+            verify_clean_log(log)
+        except RuntimeError as err:
+            print(err, file=sys.stderr)
+            return 1
+        return int(code != 0)
 
 
 if __name__ == "__main__":
