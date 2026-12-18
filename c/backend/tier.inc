@@ -42,6 +42,11 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
   if (!air_can_schedule(&al->f)) return 0;
   if (al->f.is_vararg || al->f.bc_fail_fn || al->nasm_relocs) return 0;
   if (al->f.nv < 4 || al->f.nv > 4096 || al->ndata > 128) return 0;
+  /* Tiny loop-free, call-free leaves compile directly to stub-free optimized
+   * code instead of a Tier-0 stub + indirect dispatch trampoline, which
+   * otherwise adds per-call MOVZ/MOVK/LDR/BR overhead forever. */
+  if (al->f.nv <= 32 && !air_has_backedge(&al->f) && al->f.ncalls == 0)
+    return 0;
   for (int i = 0; i < al->ndata; i++) {
     int k = al->data[i].kind;
     if (k != DK_BYTES && k != DK_JIT_ENTRY)
