@@ -322,6 +322,10 @@ run_gui() {
       python3 -B "$ROOT/tests/workload/run.py" --xvfb-ready \
       --boot "$bdir" --out "$wl_out" -- "$bdir/aiwnios"
   fi
+  local tink_out="$CI_ROOT/gui-tinkwanios-AIR"
+  rm -rf "$tink_out"
+  python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$bdir" \
+    --suite ci --out "$tink_out" -- "$bdir/aiwnios"
 }
 
 run_browser() {

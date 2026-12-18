@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
+MODE="${1:?usage: bazel_native_test.sh <smoke|mp_threads|math_f64|dbg_info|tco|cpu_affinity|bounds_check|shared_optimizer|air_ssa|air_aot_inline|air_licm|air_bootstrap|sf_arg_warn|tinkwanios|tinkwanios_gui> <aiwnios> <HCRT2.BIN> <HCRT2.DBG.Z> [extra]}"
 BIN="$PWD/${2:?missing aiwnios binary}"
 HCRT_BIN="$PWD/${3:?missing HCRT2.BIN}"
 HCRT_DBG="$PWD/${4:?missing HCRT2.DBG.Z}"
@@ -74,6 +74,13 @@ EOF
     ;;
   tinkwanios)
     exec bash tests/compat/run-tinkwanios.sh "$BIN" "$STAGE" "${EXTRA:?missing fixture}"
+    ;;
+  tinkwanios_gui)
+    out_dir="${TEST_TMPDIR:-$(mktemp -d)}/tinkwanios_gui_${EXTRA:-ci}"
+    rm -rf "$out_dir"
+    exec python3 -B "$PWD/tests/gui/test_tinkwanios_suite.py" \
+      --assets "$PWD" --boot "$STAGE" --suite "${EXTRA:-ci}" \
+      --out "$out_dir" -- "$BIN"
     ;;
   cpu_affinity)
     cat > "$STAGE/cpu_affinity.HC" <<'EOF'

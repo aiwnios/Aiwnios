@@ -2,8 +2,8 @@
 # Verify native bootstrap, arithmetic JIT and multicore behavior using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/test-native.sh [--bazel|--cmake] [--backend AIR] [--build-dir DIR] [--talons | --talons-self-test] [--workloads]
-# --talons adds a dummy-driver game regression; --workloads adds Xvfb pixel checks.
+#   scripts/test-native.sh [--bazel|--cmake] [--backend AIR] [--build-dir DIR] [--talons | --talons-self-test] [--workloads] [--tinkwanios]
+# --talons adds a dummy-driver game regression; --workloads adds Xvfb pixel checks; --tinkwanios runs the Xvfb Tinkwanios UI & game suite.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -26,6 +26,7 @@ BUILD_DIR=""
 TALONS=0
 TALONS_ARGS=()
 WORKLOADS=0
+TINKWANIOS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,6 +37,7 @@ while [[ $# -gt 0 ]]; do
     --talons) TALONS=1; shift ;;
     --talons-self-test) TALONS=1; TALONS_ARGS=(--self-test); shift ;;
     --workloads) WORKLOADS=1; shift ;;
+    --tinkwanios) TINKWANIOS=1; shift ;;
     -h|--help)
       sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
@@ -132,7 +134,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   )
   (cd "$ROOT" && aiwn_bazel test "${BAZEL_FLAGS[@]}" "${TEST_TARGETS[@]}")
 
-  if ((TALONS || WORKLOADS)); then
+  if ((TALONS || WORKLOADS || TINKWANIOS)); then
     "$ROOT/scripts/build-native.sh" --bazel --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
     BIN="$BUILD_DIR/aiwnios"
     if ((TALONS)); then
@@ -142,6 +144,12 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
       workload_out=$(mktemp -d "$BUILD_DIR/workloads.XXXXXX")
       echo "Workload results: $workload_out"
       run_isolated_workloads "$BUILD_DIR" "$workload_out" -- "$BIN"
+    fi
+    if ((WORKLOADS || TINKWANIOS)); then
+      tink_out=$(mktemp -d "$BUILD_DIR/tinkwanios-suite.XXXXXX")
+      echo "Tinkwanios UI suite results: $tink_out"
+      python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$BUILD_DIR" \
+        --suite ci --out "$tink_out" -- "$BIN"
     fi
   fi
   echo "NATIVE TESTS PASSED via Bazel ($BACKEND)"
@@ -270,5 +278,11 @@ if ((WORKLOADS)); then
     python3 -B "$ROOT/tests/backend/e2k/audit_context.py" \
       --strace "$workload_out/raster.strace" "$BIN"
   fi
+fi
+if ((WORKLOADS || TINKWANIOS)); then
+  tink_out=$(mktemp -d "$BUILD_DIR/tinkwanios-suite.XXXXXX")
+  echo "Tinkwanios UI suite results: $tink_out"
+  python3 -B "$ROOT/tests/gui/test_tinkwanios_suite.py" --boot "$BUILD_DIR" \
+    --suite ci --out "$tink_out" -- "$BIN"
 fi
 echo "NATIVE TESTS PASSED via CMake ($BACKEND)"

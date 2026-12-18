@@ -162,6 +162,52 @@ test_suite(
     tests = [":tinkwanios_%s_test" % case for case in _TINKWANIOS_CASES],
 )
 
+_TINKWANIOS_GUI_DATA = _NATIVE_DATA + [
+    "//:apps_files",
+    "//:afteregypt_files",
+    "//:demo_files",
+    "//:misc_suite_files",
+    "gui/test_tinkwanios_suite.py",
+    "harness_core.py",
+]
+
+sh_test(
+    name = "tinkwanios_gui_ci_test",
+    size = "medium",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "tinkwanios_gui",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "ci",
+    ],
+    data = _TINKWANIOS_GUI_DATA,
+    tags = ["local"],
+    target_compatible_with = ["@platforms//os:linux"],
+    timeout = "moderate",
+)
+
+sh_test(
+    name = "tinkwanios_gui_full_test",
+    size = "medium",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "tinkwanios_gui",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "all",
+    ],
+    data = _TINKWANIOS_GUI_DATA,
+    tags = [
+        "local",
+        "manual",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    timeout = "moderate",
+)
+
 sh_test(
     name = "native_cpu_affinity_test",
     size = "small",

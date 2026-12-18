@@ -224,6 +224,8 @@ jobs:
             python3 tests/gui/talons_headless.py --video x11 --boot "$boot_dir" -- "$boot_dir/aiwnios"
           workload_out=$(mktemp -d "$boot_dir/workloads.XXXXXX")
           python3 -B tests/workload/run.py --boot "$boot_dir" --out "$workload_out" -- "$boot_dir/aiwnios"
+          tink_out=$(mktemp -d "$boot_dir/tinkwanios-suite.XXXXXX")
+          python3 -B tests/gui/test_tinkwanios_suite.py --boot "$boot_dir" --suite ci --out "$tink_out" -- "$boot_dir/aiwnios"
 
       - name: Save Bazel cache
         if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
@@ -305,6 +307,8 @@ jobs:
             python3 tests/gui/talons_headless.py --video x11 --boot "$boot_dir" -- "$boot_dir/aiwnios"
           workload_out=$(mktemp -d "$boot_dir/workloads.XXXXXX")
           python3 -B tests/workload/run.py --boot "$boot_dir" --out "$workload_out" -- "$boot_dir/aiwnios"
+          tink_out=$(mktemp -d "$boot_dir/tinkwanios-suite.XXXXXX")
+          python3 -B tests/gui/test_tinkwanios_suite.py --boot "$boot_dir" --suite ci --out "$tink_out" -- "$boot_dir/aiwnios"
 
       - name: Save Bazel cache
         if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
