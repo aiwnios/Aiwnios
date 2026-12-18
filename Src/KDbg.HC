@@ -81,18 +81,21 @@ U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE)
   }
 #endif
 #ifdef TARGET_S390X
+  // On s390x ELF, each callee saves r14 at offset +112 ([14]) of its *caller's*
+  // frame before chaining [sp+0] = caller_sp, so walk the backchain first.
   x29=task->context_save_area[2];
   if (num) {
     while (x29) {
       if(!ChkOnStk(x29,task))
         break;
-      ptr=x29+14;
-      if(!ptr) break;
-      if (! --num)
-	return *ptr;
       if (x29>=*x29)
 	break;
       x29=*x29;
+      if(!ChkOnStk(x29,task))
+        break;
+      ptr=x29+14;
+      if (! --num)
+	return *ptr;
     }
     return NULL;
   } else {
@@ -161,11 +164,13 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
     x29=task->context_save_area[2];
   "CallerRep:\n";
   while (ChkOnStk(x29,task)) {
-    ptr=x29+14;
-    "%08X:%08tX:%P\n",ptr,*ptr,*ptr;
     if (x29>=*x29)
       break;
     x29=*x29;
+    if (!ChkOnStk(x29,task))
+      break;
+    ptr=x29+14;
+    "%08X:%08tX:%P\n",ptr,*ptr,*ptr;
   }
   return;
   #endif
@@ -544,12 +549,14 @@ public Bool ViewFrameVars(I64 frame=0,I64 depth=2) {
 #endif
   while(frame>0) {
 #ifdef TARGET_S390X
+    rbp=*rbp;
+    if(!ChkOnStk(rbp,t)) return FALSE;
     rip=rbp[14];
 #else
     rip=rbp[1];
-#endif
     rbp=*rbp;
     if(!ChkOnStk(rbp,t)) return FALSE;
+#endif
     frame--;
   }
   fun=FunSegFind(rip,&dummy);

@@ -1144,7 +1144,8 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     uintptr_t sp = (uintptr_t)actx[1];
     for (int d = 0; d < 16 && sp && !(sp & 7) && IsValidPtr((char *)sp); d++) {
       uintptr_t next_sp = *(uintptr_t *)sp;
-      if (next_sp <= sp || next_sp - sp > 0x100000 || !IsValidPtr((char *)next_sp))
+      if (next_sp <= sp || next_sp - sp > 0x100000 ||
+          !IsValidPtr((char *)next_sp) || !IsValidPtr((char *)(next_sp + 112)))
         break;
       uintptr_t ret = *(uintptr_t *)(next_sp + 112);
       Dl_info fdli = {0};
