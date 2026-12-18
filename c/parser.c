@@ -1424,12 +1424,13 @@ static int64_t SetIncAmt(CCmpCtrl *ccmp, CIRNode *target) {
   AssignRawTypeToNode(
       ccmp,
       next = CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (target)->idx)->next));
-  if (CIR_Dim(next) || CIR_ClassStars(ccmp->code_ctrl, next)) {
+  CHashClass *cls = CIR_Class(next);
+  if (cls && (CIR_Dim(next) || CIR_ClassStars(ccmp->code_ctrl, next))) {
     if (CIR_Dim(next)) {
       a *= CIR_Dim(next)->total_cnt;
-      a *= CIR_Class(next)->sz;
+      a *= cls->sz;
     } else
-      a = CIR_Class(next)[-1].sz;
+      a = cls[-1].sz;
   }
   target->integer = a;
   return 0;
@@ -3795,33 +3796,30 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
   case IC_MUL:
     goto binop;
     break;
-  case IC_DEREF:
-    AssignRawTypeToNode(
-        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
-    if (!CIR_Class(
-             CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))
-             ->ptr_star_cnt) {
+  case IC_DEREF: {
+    CIRNode *operand =
+        CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next);
+    AssignRawTypeToNode(ccmp, operand);
+    CHashClass *cls = CIR_Class(operand);
+    /* Untyped/empty operands (e.g., IC_NOP from malformed syntax) lack a
+     * CHashClass; reject before reading ptr_star_cnt or stepping cls - 1. */
+    if (!cls || !cls->ptr_star_cnt) {
       ParseErr(ccmp, "Can't derefernce a non-pointer/array.");
       return 0;
     }
-    CIR_SetDim(rpn, CIR_Dim(CIR_AT(ccmp->code_ctrl->ir,
-                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
-    CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
-                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    CIR_SetDim(rpn, CIR_Dim(operand));
+    CIR_SetFun(rpn, CIR_Fun(operand));
     if (!CIR_Dim(rpn))
       goto no_dim;
     if (!CIR_Dim(rpn)->next) {
     no_dim:
-      CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
-                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)) -
-                       1);
+      CIR_SetClass(rpn, cls - 1);
     } else {
       CIR_SetDim(rpn, CIR_Dim(rpn)->next);
     }
     rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     return rpn->raw;
-    break;
+  } break;
   case IC_AND:
     goto binop;
     break;
@@ -3831,14 +3829,12 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     CIR_SetClass(rpn, pc->f64);
     return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
     break;
-  case IC_DOT:
-    AssignRawTypeToNode(
-        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
-    if (CIR_Class(
-            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))
-            ->ptr_star_cnt ||
-        CIR_Dim(
-            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))) {
+  case IC_DOT: {
+    CIRNode *operand =
+        CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next);
+    AssignRawTypeToNode(ccmp, operand);
+    CHashClass *cls = CIR_Class(operand);
+    if (!cls || cls->ptr_star_cnt || CIR_Dim(operand)) {
       ParseErr(ccmp, "Must not be a pointer to use a '.' operator.");
       return 0;
     }
@@ -3846,35 +3842,35 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     CIR_SetDim(rpn, rpn->local_mem->dim.next);
     CIR_SetFun(rpn, rpn->local_mem->fun_ptr);
     return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
-    break;
-  case IC_ADDR_OF:
-    AssignRawTypeToNode(
-        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
-    if (CIR_Class(
-            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))
-            ->ptr_star_cnt >= STAR_CNT) {
+  } break;
+  case IC_ADDR_OF: {
+    CIRNode *operand =
+        CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next);
+    AssignRawTypeToNode(ccmp, operand);
+    CHashClass *cls = CIR_Class(operand);
+    /* Malformed/empty operands (e.g., an IC_NOP left by a stray ';') carry no
+     * CHashClass; bail out instead of dereferencing or offsetting NULL. */
+    if (!cls) {
+      ParseErr(ccmp, "Can't take address of untyped expression.");
+      return 0;
+    }
+    if (cls->ptr_star_cnt >= STAR_CNT) {
       ParseErr(ccmp, "Too many pointer stars.");
       return 0;
     }
-    if (CIR_Dim(
-            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))) {
-      CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
-                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
-      CIR_SetDim(rpn, CIR_Dim(CIR_AT(ccmp->code_ctrl->ir,
-                                     CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    if (CIR_Dim(operand)) {
+      CIR_SetClass(rpn, cls);
+      CIR_SetDim(rpn, CIR_Dim(operand));
     } else {
-      CIR_SetClass(rpn,
-                   CIR_Class(CIR_AT(ccmp->code_ctrl->ir,
-                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+      CIR_SetClass(rpn, cls);
       if (CIR_ClassRaw(ccmp->code_ctrl, rpn) == RT_FUNC)
         CIR_SetClass(rpn, pc->u8i);
-      CIR_SetClass(rpn, CIR_Class(rpn) + 1);
+      if (CIR_Class(rpn))
+        CIR_SetClass(rpn, CIR_Class(rpn) + 1);
     }
-    CIR_SetFun(rpn, CIR_Fun(CIR_AT(ccmp->code_ctrl->ir,
-                                   CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
+    CIR_SetFun(rpn, CIR_Fun(operand));
     return rpn->raw = RT_PTR;
-    break;
+  } break;
   // Binary arithmetic/logical ops share binop's two-operand promotion.
   case IC_XOR:
   case IC_MOD:
@@ -3961,38 +3957,25 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     rpn->raw = RT_F64;
     goto ret;
     break;
-  case IC_ARRAY_ACC:
-    b = AssignRawTypeToNode(
-        ccmp, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next));
-    a = AssignRawTypeToNode(
-        ccmp,
-        ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)));
-    if (CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
-                               CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))
-                ->ptr_star_cnt == 0 &&
-        !CIR_Dim(ICFwd(ccmp->code_ctrl, 
-            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))) {
+  case IC_ARRAY_ACC: {
+    CIRNode *idx_node =
+        CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next);
+    b = AssignRawTypeToNode(ccmp, idx_node);
+    CIRNode *base = ICFwd(ccmp->code_ctrl, idx_node);
+    a = AssignRawTypeToNode(ccmp, base);
+    CHashClass *cls = CIR_Class(base);
+    if (!cls || (cls->ptr_star_cnt == 0 && !CIR_Dim(base))) {
       ParseErr(ccmp, "Expected a pointer or array type for array access.");
       return 0;
     }
-    if (CIR_Dim(ICFwd(ccmp->code_ctrl, 
-            CIR_AT(ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))) {
-      CIR_SetClass(
-          rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(
-                   ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
-      CIR_SetDim(rpn,
-                 CIR_Dim(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
-                                      CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next)))
-                     ->next);
+    if (CIR_Dim(base)) {
+      CIR_SetClass(rpn, cls);
+      CIR_SetDim(rpn, CIR_Dim(base)->next);
     } else
-      CIR_SetClass(
-          rpn, CIR_Class(ICFwd(ccmp->code_ctrl, CIR_AT(
-                   ccmp->code_ctrl->ir, CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))) -
-                   1);
-    CIR_SetFun(rpn,
-               CIR_Fun(ICFwd(ccmp->code_ctrl, CIR_AT(ccmp->code_ctrl->ir,
-                                    CIR_AT(ccmp->code_ctrl->ir, (rpn)->idx)->next))));
+      CIR_SetClass(rpn, cls - 1);
+    CIR_SetFun(rpn, CIR_Fun(base));
     return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
+  }
   }
 ret:
   switch (rpn->raw) {
@@ -4037,7 +4020,7 @@ ret:
     return 0;
   }
   CIR_SetClass(rpn, (CHashClass *)HashFind(name, Fs->hash_table, HTT_CLASS, 1));
-  if (rpn->raw == RT_PTR)
+  if (rpn->raw == RT_PTR && CIR_Class(rpn))
     CIR_SetClass(rpn, CIR_Class(rpn) + 1);
   return rpn->raw;
 #undef AssignRawTypeToNode
