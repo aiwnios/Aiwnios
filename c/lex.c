@@ -138,6 +138,9 @@ static int64_t LexString(CLexer *lex, int64_t till) {
   int64_t idx, chr1, hex;
   for (idx = 0;;) {
     switch (chr1 = LexAdvChr(lex)) {
+    case 0:
+      LexErr(lex, "Unterminated string literal.");
+      return ERR;
     case '\\':
       switch (chr1 = LexAdvChr(lex)) {
         break;
@@ -180,10 +183,13 @@ static int64_t LexString(CLexer *lex, int64_t till) {
           switch (chr1) {
           case '0' ... '9':
             hex += chr1 - '0';
+            break;
           case 'A' ... 'F':
             hex += chr1 - 'A' + 10;
+            break;
           case 'a' ... 'f':
             hex += chr1 - 'a' + 10;
+            break;
           }
         }
         lex->flags |= LEXF_USE_LAST_CHAR;
@@ -920,6 +926,10 @@ re_enter:;
             } else {
               // Is just a '/',but we didnt use the last character so re-use it
               lex->flags |= LEXF_USE_LAST_CHAR;
+              if (idx + 1 >= (int64_t)sizeof(lex->string)) {
+                LexErr(lex, "#define body exceeds buffer size.");
+                return lex->cur_tok = ERR;
+              }
               lex->string[idx++] = '/';
             }
             break;
@@ -927,13 +937,22 @@ re_enter:;
             LexSkipTillNewLine(lex);
             break;
           case '\n':
+            if (idx + 1 >= (int64_t)sizeof(lex->string)) {
+              LexErr(lex, "#define body exceeds buffer size.");
+              return lex->cur_tok = ERR;
+            }
             lex->string[idx++] = '\n';
             goto add_macro;
             break;
           default:
+            if (idx + 1 >= (int64_t)sizeof(lex->string)) {
+              LexErr(lex, "#define body exceeds buffer size.");
+              return lex->cur_tok = ERR;
+            }
             lex->string[idx++] = chr1;
           }
         }
+        goto add_macro;
       }
     } else {
       LexErr(lex, "Stray '#' in program.");

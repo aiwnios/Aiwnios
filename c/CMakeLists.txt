@@ -125,7 +125,8 @@ if (AIWN_WASM_HCRT)
 endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})
 target_include_directories(${PROJECT_NAME} PRIVATE
-  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}" "${AIWN_AIR_INCLUDE_DIR}")
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+  "${CMAKE_SOURCE_DIR}" "${AIWN_AIR_INCLUDE_DIR}" "${AIWN_AIR_DIR}/src")
 
 # AIR is the sole code generator backend.
 if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
@@ -185,7 +186,7 @@ if (AIWN_ARCH_E2K)
 endif ()
 target_include_directories(backend_c PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
-  "${AIWN_AIR_INCLUDE_DIR}")
+  "${CMAKE_SOURCE_DIR}" "${AIWN_AIR_INCLUDE_DIR}" "${AIWN_AIR_DIR}/src")
 # IPO is inherited from the global AIWN_LTO policy in the top-level CMakeLists.
 set_target_properties(backend_c PROPERTIES
   C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
@@ -228,6 +229,14 @@ target_compile_options(mimalloc_override PRIVATE -fno-exceptions -Wno-unused-par
 # into itself and faults.  No in-tree code needs mimalloc, so skip the global
 # override on W^X BSD targets and use the system allocator there.
 option(AIWN_NO_MIMALLOC "Do not interpose mimalloc over malloc (debug/ASan builds)" OFF)
+# Auto-disable mimalloc interposition whenever AddressSanitizer is active so
+# ASan's allocator intercepts malloc/free without symbol conflicts.
+string(TOUPPER "${CMAKE_BUILD_TYPE}" _aiwn_bt_upper)
+set(_aiwn_all_cflags "${CMAKE_C_FLAGS} ${CMAKE_C_FLAGS_${_aiwn_bt_upper}} ${CMAKE_EXE_LINKER_FLAGS}")
+if (_aiwn_all_cflags MATCHES "-fsanitize=[^ ]*address")
+  set(AIWN_NO_MIMALLOC ON)
+  message(STATUS "AIWN mimalloc: auto-disabled because AddressSanitizer is enabled")
+endif ()
 # on WASM, Emscripten internals allocate through emscripten_builtin_*
 # (dlmalloc) while an interposed malloc/free would route to mimalloc; freeing a
 # dlmalloc chunk through mimalloc (or vice versa) corrupts the heap.  Use the

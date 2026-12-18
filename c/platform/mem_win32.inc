@@ -97,7 +97,8 @@ int64_t IsValidPtr(char *chk) {
 #  define ALIGNNUM(x, to) ((x + to - 1) & ~(to - 1))
 // Reserve and commit in one step.
 static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec) {
-  static bool running, init, topdown;
+  static int64_t running = 0;
+  static bool init, topdown;
   static uint64_t ag, cur = 0x10000, max = (1ull << 31) - 1;
   if (!init) {
     SYSTEM_INFO si;
@@ -129,10 +130,12 @@ static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec) {
            VirtualQuery((LPCVOID)(uintptr_t)region, &mbi, sizeof mbi)) {
       region = (uint64_t)mbi.BaseAddress + mbi.RegionSize;
       uint64_t addr = ALIGNNUM((uint64_t)mbi.BaseAddress, ag);
-      if ((mbi.State & MEM_FREE) && sz <= region - addr) {
+      if ((mbi.State & MEM_FREE) && addr < region && sz <= region - addr) {
         ret = VALLOC(addr, sz, flags, prot);
-        cur = (uint64_t)ret + sz;
-        goto ret;
+        if (ret) {
+          cur = (uint64_t)(uintptr_t)ret + sz;
+          goto ret;
+        }
       }
     }
   }

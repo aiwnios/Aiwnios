@@ -17,6 +17,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
       fprintf(stderr, "AIWN PAG-OOM bytes=%lld pags=%lld mempages=%zu\n",
               (long long)b, (long long)pags,
               (size_t)__builtin_wasm_memory_size(0));
+    return NULL;
   }
   memset(ret, 0, sizeof(CMemBlk));
   QueIns(&ret->base, hc->mem_blks.last);

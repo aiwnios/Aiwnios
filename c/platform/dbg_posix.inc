@@ -238,8 +238,10 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
     close(debugger_pipe[1]);
     ptrace(PT_DETACH, pid, 0, 0);
     if (WIFEXITED(code))
-      exit(WEXITSTATUS(code));
-    exit(WSTOPSIG(code));
+      _exit(WEXITSTATUS(code));
+    if (WIFSIGNALED(code))
+      _exit(128 + WTERMSIG(code));
+    _exit(1);
     return 0;
   } else if (WIFSIGNALED(code) || WIFSTOPPED(code) || WIFCONTINUED(code)) {
     if (WIFSIGNALED(code)) {
@@ -728,7 +730,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     }
     fflush(stderr);
   }
-  int64_t actx[32] = {0};
+  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
   actx[0] = sc->sc_rip;
   actx[1] = sc->sc_rsp;
   actx[2] = sc->sc_rbp;
@@ -795,7 +797,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     REG_RIP,
   };
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[32] = {0};
+  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
   actx[0] = ctx->gregs[REG_RIP];
   actx[1] = ctx->gregs[REG_RSP];
   actx[2] = ctx->gregs[REG_RBP];
@@ -819,7 +821,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   return; // returning calls setcontext
 #      elif defined(__NetBSD__)
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[32];
+  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
   actx[0] = ctx->__gregs[_REG_RIP];
   actx[1] = ctx->__gregs[_REG_RSP];
   actx[2] = ctx->__gregs[_REG_RBP];
@@ -842,7 +844,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   return;
 #      elif defined(__FreeBSD__)
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[32];
+  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
   actx[0] = ctx->mc_rip;
   actx[1] = ctx->mc_rsp;
   actx[2] = ctx->mc_rbp;
@@ -943,7 +945,8 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #      endif
   // Match the saved-register layout in swapctxAARCH64.s.
   void *fp;
-  int64_t actx[(30 - 18 + 1) + (15 - 8 + 1) + 2] = {0};
+  /* AiwniosDbgCB copies 33 * 8 bytes; keep >=33 slots on every arch. */
+  int64_t actx[33] = {0};
   for (int i = 18; i <= 29; i++) {
 #      if defined(__linux__)
     actx[i - 18] = ctx->regs[i];

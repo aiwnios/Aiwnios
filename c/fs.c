@@ -9,6 +9,7 @@
 #endif
 #include <ctype.h>
 #include <dirent.h>
+#include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -74,6 +75,7 @@ static void MakePathSane(char *ptr) {
 #  define AIWN_FILE_NON_DIRECTORY_FILE       0x00000040UL
 #  define AIWN_FILE_OPEN                     0x00000001UL
 #  define AIWN_FILE_OPEN_IF                  0x00000003UL
+#  define AIWN_FILE_OVERWRITE_IF             0x00000005UL
 #  define AIWN_FILE_LIST_DIRECTORY           0x00000001UL
 #  define AIWN_FILE_SHARE_ALL                                                  \
     (FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
@@ -588,13 +590,26 @@ static void DelDir(char *p) {
     return;
   struct dirent *d2;
   char od[0x200];
+  size_t plen = strlen(p);
   while ((d2 = readdir(d)) != NULL) {
     if (!strcmp(".", d2->d_name) || !strcmp("..", d2->d_name))
       continue;
-    char *dst = StPCpy(od, p);
-    *dst++ = '/';
-    strcpy(dst, d2->d_name);
-    if (__FIsDir(od)) {
+    size_t nlen = strlen(d2->d_name);
+    if (plen + 1 + nlen >= sizeof(od))
+      continue;
+    memcpy(od, p, plen);
+    od[plen] = '/';
+    memcpy(od + plen + 1, d2->d_name, nlen + 1);
+#ifdef _WIN64
+    DWORD attr = GetFileAttributesA(od);
+    int is_dir = (attr != INVALID_FILE_ATTRIBUTES) &&
+                 (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+                 (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+    struct stat st;
+    int is_dir = (lstat(od, &st) == 0) && S_ISDIR(st.st_mode);
+#endif
+    if (is_dir) {
       DelDir(od);
     } else {
       remove(od);
@@ -1103,12 +1118,16 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
     return direct == len;
   }
 #  endif
-  int fd = AiwnIoOpen(name, O_CREAT | O_WRONLY, 0644);
+  int fd = AiwnIoOpen(name, O_CREAT | O_WRONLY | O_TRUNC, 0644);
   free(name);
   if (fd < 0)
     return VFsOpenFailed();
+  if (len == 0) {
+    close(fd);
+    return 1;
+  }
   ssize_t written = AiwnIoTransfer(fd, data, (size_t)len, true, AIWN_IO_FILE_CLOSE);
-  return written == len && written > 0;
+  return written == len;
 #elif defined(_WIN64)
   if (!name || len < 0 || (len && !data)) {
     free(name);
@@ -1126,7 +1145,7 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
     HANDLE fh = NULL;
     LONG st = win_nt_fs.create_file(
         &fh, FILE_WRITE_DATA | SYNCHRONIZE, &oa, &iosb, NULL,
-        FILE_ATTRIBUTE_NORMAL, AIWN_FILE_SHARE_ALL, AIWN_FILE_OPEN_IF,
+        FILE_ATTRIBUTE_NORMAL, AIWN_FILE_SHARE_ALL, AIWN_FILE_OVERWRITE_IF,
         AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE, NULL,
         0);
     win_nt_fs.free_ustr(&nt_name);
@@ -1150,25 +1169,46 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
       written += (int64_t)iosb.Information;
     }
     win_nt_fs.close_handle(fh);
-    return written == len && written > 0;
+    return written == len;
   }
-  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
+  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY | O_TRUNC, 0644);
   free(name);
-  if (-1 != fd) {
-    res = write(fd, data, len);
-    close(fd);
-  } else
+  if (-1 == fd)
     return VFsOpenFailed();
-  return !!res;
+  int64_t written = 0;
+  while (written < len) {
+    int64_t rem = len - written;
+    unsigned int chunk = rem > 0x40000000LL ? 0x40000000U : (unsigned int)rem;
+    int r = write(fd, data + written, chunk);
+    if (r <= 0)
+      break;
+    written += r;
+  }
+  close(fd);
+  return written == len;
 #else
-  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY, 0644), res = 0;
+  if (!name || len < 0 || (len && !data)) {
+    free(name);
+    return 0;
+  }
+  int fd = open(name, O_BINARY | O_CREAT | O_WRONLY | O_TRUNC, 0644);
   free(name);
-  if (-1 != fd) {
-    res = write(fd, data, len);
-    close(fd);
-  } else
+  if (-1 == fd)
     return VFsOpenFailed();
-  return !!res;
+  int64_t written = 0;
+  while (written < len) {
+    ssize_t r = write(fd, data + written, (size_t)(len - written));
+    if (r < 0) {
+      if (errno == EINTR)
+        continue;
+      break;
+    }
+    if (r == 0)
+      break;
+    written += r;
+  }
+  close(fd);
+  return written == len;
 #endif
 }
 

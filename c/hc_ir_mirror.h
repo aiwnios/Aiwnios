@@ -154,10 +154,10 @@ typedef struct __attribute__((packed)) HcCHashTable {
 // NOTE: HolyC I64 right-shift is ARITHMETIC (signed int64_t >>), so HcHashMix
 // MUST shift signed int64_t to land in the exact same bucket as Src/KHashA.HC!
 static inline int64_t HcHashStr(const uint8_t *s) {
-  int64_t h = 5381;
+  uint64_t h = 5381;
   while (*s)
-    h += (h << 5) + h + (int64_t)(uint8_t)*s++;
-  return h;
+    h += (h << 5) + h + (uint64_t)(uint8_t)*s++;
+  return (int64_t)h;
 }
 static inline int64_t HcHashMix(int64_t h) {
   h ^= h >> 16;

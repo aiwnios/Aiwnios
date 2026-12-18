@@ -8,8 +8,16 @@
 #include <string.h>
 
 // Per-thread ownership registry: arrays handed over by HolyC stay owned by
-// their CCmpCtrl and are released by CirFreeAll(), not by CIR_Del().  A small
-// open-addressed pointer set keeps the lookup O(1) across ~27k compiles.
+// their CCmpCtrl and are released by CirFreeAll(), not by CIR_Del().
+// CIRArray has 0 bytes of padding in its 40-byte HolyC prefix (Src/KernelA.HH
+// puts CCmpCtrl *cc at offset 40), so we track borrowed pointers here with:
+//   1. An 8-slot inline TLS fast array (zero heap allocs for normal nesting).
+//   2. An open-addressed heap spill table for >8 simultaneous borrows.
+//   3. Exact backward-shift removal in CIR_Del() + automatic free when empty,
+//      eliminating both unbounded growth and pointer-reuse ABA leaks.
+enum { CIR_BORROW_FAST_MAX = 8 };
+static _Thread_local CIRArray *borrowed_fast[CIR_BORROW_FAST_MAX];
+static _Thread_local size_t borrowed_fast_n;
 static _Thread_local CIRArray **borrowed_set;
 static _Thread_local size_t borrowed_count, borrowed_cap; // cap: 0 or 2^n
 
@@ -22,10 +30,10 @@ static size_t borrowed_slot(CIRArray *a, size_t cap) {
 }
 
 static void borrowed_grow(void) {
-  size_t cap = borrowed_cap ? borrowed_cap * 2 : 256;
+  size_t cap = borrowed_cap ? borrowed_cap * 2 : 64;
   CIRArray **p = calloc(cap, sizeof *p);
   if (!p)
-    return; // CIR_Del() will free the array; safe, just not optimal
+    return;
   for (size_t i = 0; i < borrowed_cap; i++) {
     CIRArray *a = borrowed_set[i];
     if (!a)
@@ -41,8 +49,12 @@ static void borrowed_grow(void) {
 }
 
 void CIR_BorrowAdd(CIRArray *a) {
-  if (CIR_IsBorrowed(a))
+  if (!a || CIR_IsBorrowed(a))
     return;
+  if (borrowed_fast_n < CIR_BORROW_FAST_MAX) {
+    borrowed_fast[borrowed_fast_n++] = a;
+    return;
+  }
   if (borrowed_count * 10 >= borrowed_cap * 7)
     borrowed_grow();
   if (!borrowed_cap)
@@ -55,7 +67,12 @@ void CIR_BorrowAdd(CIRArray *a) {
 }
 
 int CIR_IsBorrowed(CIRArray *a) {
-  if (!borrowed_cap || !a)
+  if (!a)
+    return 0;
+  for (size_t i = 0; i < borrowed_fast_n; i++)
+    if (borrowed_fast[i] == a)
+      return 1;
+  if (!borrowed_cap)
     return 0;
   size_t k = borrowed_slot(a, borrowed_cap);
   while (borrowed_set[k]) {
@@ -64,6 +81,49 @@ int CIR_IsBorrowed(CIRArray *a) {
     k = (k + 1) & (borrowed_cap - 1);
   }
   return 0;
+}
+
+/* Remove a borrowed CIRArray when CIR_Del() detaches it so freed addresses
+ * never linger (eliminating ABA pointer-reuse leaks and table bloat). */
+static void CIR_BorrowRemove(CIRArray *a) {
+  if (!a)
+    return;
+  for (size_t i = 0; i < borrowed_fast_n; i++) {
+    if (borrowed_fast[i] == a) {
+      borrowed_fast[i] = borrowed_fast[--borrowed_fast_n];
+      borrowed_fast[borrowed_fast_n] = NULL;
+      return;
+    }
+  }
+  if (!borrowed_cap)
+    return;
+  size_t mask = borrowed_cap - 1;
+  size_t k = borrowed_slot(a, borrowed_cap);
+  while (borrowed_set[k]) {
+    if (borrowed_set[k] == a) {
+      /* Backward-shift deletion preserves open-addressing probe chains with
+       * zero tombstones. */
+      size_t hole = k;
+      size_t cur = (hole + 1) & mask;
+      while (borrowed_set[cur]) {
+        size_t home = borrowed_slot(borrowed_set[cur], borrowed_cap);
+        if (((cur - home) & mask) >= ((cur - hole) & mask)) {
+          borrowed_set[hole] = borrowed_set[cur];
+          hole = cur;
+        }
+        cur = (cur + 1) & mask;
+      }
+      borrowed_set[hole] = NULL;
+      borrowed_count--;
+      if (borrowed_count == 0) {
+        free(borrowed_set);
+        borrowed_set = NULL;
+        borrowed_cap = 0;
+      }
+      return;
+    }
+    k = (k + 1) & mask;
+  }
 }
 
 // Per-thread CIRChunk & CIRArray recycling pools: eliminates ~15k A_CALLOC/A_FREE
@@ -319,9 +379,12 @@ void CIR_Del(CCodeCtrl *cc) {
     return;
   // Direct handoff: HolyC still owns this array; C only borrows it for the
   // duration of Compile().  CirFreeAll() releases it when the HolyC compiler
-  // context dies, after the caller has read the result types.
-  if (CIR_IsBorrowed(a))
+  // context dies, after the caller has read the result types.  Unregister on
+  // detach so freed addresses cannot cause ABA collisions later.
+  if (CIR_IsBorrowed(a)) {
+    CIR_BorrowRemove(a);
     goto done;
+  }
   for (int32_t i = 0; i < a->nchunk; i++)
     cir_chunk_put(a->chunk[i]);
   a->nchunk = 0;

@@ -2,6 +2,7 @@
 #include "aiwn_hash.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
+#include "aiwn_sort.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -647,7 +648,7 @@ loop:
           changed = 1;
         } else {
           rpn->op = next->op;
-          rpn->integer = -next->integer;
+          rpn->integer = (int64_t)(0ULL - (uint64_t)next->integer);
           ICFree(cctrl->code_ctrl, next);
           changed = 1;
         }
@@ -702,7 +703,7 @@ loop:
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
-          rpn->integer = a2 + b2;
+          rpn->integer = (int64_t)((uint64_t)a2 + (uint64_t)b2);
         }
       } else
         goto next1;
@@ -720,7 +721,7 @@ loop:
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
-          rpn->integer = a2 - b2;
+          rpn->integer = (int64_t)((uint64_t)a2 - (uint64_t)b2);
         }
       } else
         goto next1;
@@ -736,13 +737,10 @@ loop:
           rpn->flt = a / b;
         } else {
           SET_A2B2;
-#ifdef __x86_64__
-          // DivZero is runtime, bubble it up
-          // also avoids host UB for INT64_MIN/-1 which faults at runtime too
-          // just uglier
+          // DivZero / INT64_MIN / -1 are runtime faults on every target;
+          // never invoke host signed-division UB during constant folding.
           if (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1))
             goto next1;
-#endif
           rpn->op = IC_I64;
           rpn->integer = a2 / b2;
         }
@@ -759,7 +757,7 @@ loop:
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
-          rpn->integer = a2 * b2;
+          rpn->integer = (int64_t)((uint64_t)a2 * (uint64_t)b2);
         }
       } else
         goto next1;
@@ -812,11 +810,9 @@ loop:
           rpn->flt = fmod(a, b);
         } else {
           SET_A2B2;
-#ifdef __x86_64__
-          // same as IC_DIV
+          // Same all-arch guard as IC_DIV.
           if (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1))
             goto next1;
-#endif
           rpn->op = IC_I64;
           rpn->integer = a2 % b2;
         }
@@ -1017,13 +1013,14 @@ loop:
       if (BOTH_CONST) {
         if (rpn->raw == RT_F64) {
           SET_AB;
+          uint64_t ua = (uint64_t)F642I64(a);
+          uint64_t ub = (uint64_t)F642I64(b);
           rpn->op = IC_F64;
-          rpn->integer = ((int64_t *)&a)[0]
-                         << ((int64_t *)&b)[0]; // Type punning
+          rpn->integer = (int64_t)(ua << (ub & 63u)); // Type punning
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
-          rpn->integer = a2 << b2;
+          rpn->integer = (int64_t)((uint64_t)a2 << ((uint64_t)b2 & 63u));
         }
       } else
         goto next1;
@@ -1033,13 +1030,14 @@ loop:
       if (BOTH_CONST) {
         if (rpn->raw == RT_F64) {
           SET_AB;
+          int64_t sa = F642I64(a);
+          uint64_t ub = (uint64_t)F642I64(b);
           rpn->op = IC_F64;
-          rpn->integer =
-              ((int64_t *)&a)[0] >> ((int64_t *)&b)[0]; // Type punning
+          rpn->integer = sa >> (ub & 63u); // Type punning
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
-          rpn->integer = a2 >> b2; // TODO arithmetic or logical
+          rpn->integer = a2 >> ((uint64_t)b2 & 63u);
         }
       } else
         goto next1;
@@ -1099,19 +1097,14 @@ typedef struct {
   int64_t score;
   CMemberLst *m;
 } COptMemberVar;
-static int OptMemberVarSort(const void *pa, const void *pb) {
-  const COptMemberVar *a = pa, *b = pb;
-  /* qsort's callback takes const void * and returns int; the exact prototype
-     matters for strict C11 and checked indirect calls on WebAssembly. */
-  return (a->score > b->score) - (a->score < b->score);
-}
 
-static int OptMemberVarSortSz(const void *pa, const void *pb) {
-  const COptMemberVar *a = pa, *b = pb;
-  int64_t asz = a->m->member_class->sz * a->m->dim.total_cnt;
-  int64_t bsz = b->m->member_class->sz * b->m->dim.total_cnt;
-  return (asz > bsz) - (asz < bsz);
-}
+#define OPT_MV_SCORE_LESS(a, b) ((a).score < (b).score)
+AIWN_DEFINE_SORT(OptMemberVarSortScore, COptMemberVar, OPT_MV_SCORE_LESS)
+
+#define OPT_MV_SZ_LESS(a, b)                                                   \
+  (((a).m->member_class->sz * (a).m->dim.total_cnt) <                          \
+   ((b).m->member_class->sz * (b).m->dim.total_cnt))
+AIWN_DEFINE_SORT(OptMemberVarSortSize, COptMemberVar, OPT_MV_SZ_LESS)
 
 static int64_t place_frame_slot(CMemberLst *m, int64_t off) {
   if (m->reg != REG_NONE || (m->flags & MLF_STATIC))
@@ -1220,8 +1213,8 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
         }
       }
     }
-    qsort(mv, cnt = cctrl->cur_fun->base.member_cnt, sizeof(COptMemberVar),
-          OptMemberVarSort);
+    cnt = cctrl->cur_fun->base.member_cnt;
+    OptMemberVarSortScore(mv, (size_t)cnt);
     // Virtual register ids are abstract names only; the backend's SSA
     // allocator decides where each value lives (register or stack spill).
     ireg = 0;
@@ -1240,7 +1233,7 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
       }
     }
     // Time to assign the rest of the function members to the base pointer
-    qsort(mv, cnt, sizeof(COptMemberVar), OptMemberVarSortSz);
+    OptMemberVarSortSize(mv, (size_t)cnt);
   }
 #if defined(__riscv__) || defined(__riscv)
   // In RiscV

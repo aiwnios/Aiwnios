@@ -249,8 +249,8 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     BAZEL_FLAGS=(--config=clang --config=release)
   fi
   if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
-    # shellcheck disable=SC2206
-    BAZEL_FLAGS+=(${AIWN_BAZEL_ARGS})
+    read -r -a _aiwn_bazel_extra <<< "${AIWN_BAZEL_ARGS}"
+    BAZEL_FLAGS+=("${_aiwn_bazel_extra[@]}")
   fi
 
   TARGETS=(//:aiwnios)
@@ -274,8 +274,7 @@ fi
 # ---- CMake path (--cmake) ----
 EXTRA_ARGS=()
 if [[ -n "${AIWN_CMAKE_ARGS:-}" ]]; then
-  # shellcheck disable=SC2206
-  EXTRA_ARGS=(${AIWN_CMAKE_ARGS})
+  read -r -a EXTRA_ARGS <<< "${AIWN_CMAKE_ARGS}"
 fi
 
 cmake -S "$ROOT" -B "$BUILD_DIR" \

@@ -33,7 +33,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     throw(c);
   }
   ucontext_t *uc = (ucontext_t *)__ctx;
-  int64_t actx[32] = {0};
+  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
 #if defined(__x86_64__)
   if (uc) {
     mcontext_t *mc = &uc->uc_mcontext;

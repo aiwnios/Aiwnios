@@ -20,19 +20,19 @@ int SetWriteNP(int st) {
 #  endif
 
 static void *Str2Ptr(char *ptr, char **end) {
-  int64_t v = 0;
-  char c;
-  while (isxdigit(*ptr)) {
-    v <<= 4;
-    switch (c = toupper(*ptr)) {
-    case '0' ... '9':
-      v += c - '0';
+  uintptr_t v = 0;
+  for (;; ptr++) {
+    unsigned char c = (unsigned char)*ptr;
+    unsigned digit;
+    if (c >= '0' && c <= '9')
+      digit = (unsigned)(c - '0');
+    else if (c >= 'a' && c <= 'f')
+      digit = (unsigned)(c - 'a' + 10);
+    else if (c >= 'A' && c <= 'F')
+      digit = (unsigned)(c - 'A' + 10);
+    else
       break;
-    case 'A' ... 'F':
-      v += c - 'A' + 10;
-      break;
-    }
-    ptr++;
+    v = (v << 4) | digit;
   }
   if (end)
     *end = ptr;
@@ -52,11 +52,9 @@ typedef struct CRange {
   uint64_t s;
   uint64_t e;
 } CRange;
-static int RangeSort(const void *pa, const void *pb) {
-  const CRange *a = (const CRange *)pa;
-  const CRange *b = (const CRange *)pb;
-  return (a->s > b->s) - (a->s < b->s);
-}
+#include "../aiwn_sort.h"
+#define AIWN_CRANGE_LESS(a, b) ((a).s < (b).s)
+AIWN_DEFINE_SORT(RangeSort, CRange, AIWN_CRANGE_LESS)
 static void *GetAvailRegion32(int64_t len) {
   int64_t poop_ant;
   // https://forums.freebsd.org/threads/how-to-get-virtual-memory-size-of-current-process-in-c-c.87022/
@@ -78,7 +76,7 @@ static void *GetAvailRegion32(int64_t len) {
   ranges[vm_cnt].e = 0x10000;
   ranges[vm_cnt + 1].s = 0x100000000ull / 2; // 32bits(31 forward,31 backwards)
   ranges[vm_cnt + 1].e = 0x100000000ull / 2;
-  qsort(ranges, vm_cnt + 2, sizeof(CRange), &RangeSort);
+  RangeSort(ranges, (size_t)vm_cnt + 2);
   for (poop_ant = 0; poop_ant != vm_cnt + 1; poop_ant++) {
     if (ranges[poop_ant + 1].s > ranges[poop_ant].e &&
         ranges[poop_ant + 1].s - ranges[poop_ant].e >= (uint64_t)len &&
@@ -97,33 +95,44 @@ static void *GetAvailRegion32(int64_t len) {
   static int64_t ps;
   if (!ps)
     ps = sysconf(_SC_PAGESIZE);
-  void *last_gap_end = (void *)(uintptr_t)0x10000;
-  void *start;
-  void *retv = NULL;
-  int fd = open("/proc/self/maps", O_RDONLY);
-  if (fd == -1)
+  if (len <= 0)
     return NULL;
-  char buf[BUFSIZ];
-  ssize_t n;
-  while ((n = read(fd, buf, BUFSIZ)) > 0) {
-    ssize_t pos = 0;
-    while (pos < n) {
-      char *ptr = buf + pos;
-      start = Str2Ptr(ptr, &ptr);
-      if (last_gap_end && start - last_gap_end >= len) {
-        retv = last_gap_end;
-        goto ret;
-      }
+  uintptr_t last_gap_end = 0x10000;
+  uintptr_t retv = 0;
+  FILE *fp = fopen("/proc/self/maps", "r");
+  if (!fp)
+    return NULL;
+  char line[1024];
+  int eof = 0;
+  while (!eof && fgets(line, (int)sizeof(line), fp)) {
+    int has_nl = (strchr(line, '\n') != NULL);
+    char *ptr = line;
+    uintptr_t start = (uintptr_t)Str2Ptr(ptr, &ptr);
+    if (*ptr == '-') {
       ++ptr;
-      last_gap_end = Str2Ptr(ptr, &ptr);
-      while (pos < n && buf[pos] != '\n')
-        ++pos;
-      ++pos;
+      uintptr_t end = (uintptr_t)Str2Ptr(ptr, &ptr);
+      if (last_gap_end && start > last_gap_end &&
+          start - last_gap_end >= (uintptr_t)len &&
+          last_gap_end < 0x80000000ull) {
+        retv = last_gap_end;
+        break;
+      }
+      if (end > last_gap_end)
+        last_gap_end = end;
+    }
+    /* Drain remainder of long pathname lines so next fgets starts at column 0. */
+    while (!has_nl) {
+      if (!fgets(line, (int)sizeof(line), fp)) {
+        eof = 1;
+        break;
+      }
+      has_nl = (strchr(line, '\n') != NULL);
     }
   }
-ret:
-  close(fd);
-  return (void *)(((uintptr_t)retv + (uintptr_t)ps - 1) & ~((uintptr_t)ps - 1));
+  fclose(fp);
+  if (!retv)
+    return NULL;
+  return (void *)((retv + (uintptr_t)ps - 1) & ~((uintptr_t)ps - 1));
 }
 
 #  endif // Linux

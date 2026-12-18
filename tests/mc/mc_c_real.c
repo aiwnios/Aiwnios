@@ -234,13 +234,14 @@ static void verify_real_cir(void) {
   CIR_Del(&cc);
   assert(cc.ir == NULL);
 
-  /* Phase B: Pool recycling (CIR_Del -> CIR_Init) + CIR_BorrowAdd growth > 256. */
+  /* Phase B: Pool recycling (CIR_Del -> CIR_Init) + CIR_BorrowAdd growth > 256
+   * + leak/ABA-free unregister on CIR_Del. */
   enum { NBORROW = 320 };
   CIRArray *borrowed[NBORROW];
+  CCodeCtrl bccs[NBORROW];
   for (int i = 0; i < NBORROW; i++) {
-    CCodeCtrl bcc;
-    memset(&bcc, 0, sizeof bcc);
-    borrowed[i] = CIR_Init(&bcc);
+    memset(&bccs[i], 0, sizeof bccs[i]);
+    borrowed[i] = CIR_Init(&bccs[i]);
     assert(borrowed[i] != NULL);
     assert(!CIR_IsBorrowed(borrowed[i]));
     CIR_BorrowAdd(borrowed[i]);
@@ -248,12 +249,17 @@ static void verify_real_cir(void) {
     /* Duplicate BorrowAdd must be idempotent. */
     CIR_BorrowAdd(borrowed[i]);
     assert(CIR_IsBorrowed(borrowed[i]));
-    /* CIR_Del on borrowed arrays MUST NOT free the array! */
-    CIR_Del(&bcc);
-    assert(bcc.ir == NULL);
   }
+  /* All 320 arrays simultaneously borrowed (exercises heap table growth > 256). */
   for (int i = 0; i < NBORROW; i++) {
     assert(CIR_IsBorrowed(borrowed[i]));
+  }
+  /* CIR_Del on borrowed arrays MUST NOT free the array, AND must unregister it
+   * so freed addresses cannot trigger ABA collisions later. */
+  for (int i = 0; i < NBORROW; i++) {
+    CIR_Del(&bccs[i]);
+    assert(bccs[i].ir == NULL);
+    assert(!CIR_IsBorrowed(borrowed[i]));
   }
   /* Clean up borrowed arrays manually so ASan leak detector is 100% happy. */
   for (int i = 0; i < NBORROW; i++) {

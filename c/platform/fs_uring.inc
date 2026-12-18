@@ -515,7 +515,7 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
   const unsigned close_index = writing ? 2 : 3;
   struct io_uring_sqe ops[4] = {
       {.opcode = IORING_OP_OPENAT, .fd = AT_FDCWD, .addr = (uintptr_t)path,
-       .open_flags = writing ? O_CREAT | O_WRONLY : O_RDONLY,
+       .open_flags = writing ? (O_CREAT | O_WRONLY | O_TRUNC) : O_RDONLY,
        .len = writing ? 0644 : 0, .file_index = 1, .flags = IOSQE_IO_LINK},
       {.opcode = writing ? IORING_OP_WRITE : IORING_OP_READ, .fd = 0,
        .addr = (uintptr_t)data, .len = len, .off = 0,

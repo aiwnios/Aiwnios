@@ -8,6 +8,7 @@
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
+#include "aiwn_sort.h"
 #include "hc_ir_mirror.h"
 #include "aiwn_que.h"
 #include "aiwn_wasm.h"
@@ -106,16 +107,14 @@ static void E2kSlotAdd(E2kSlotBuild *b, uintptr_t site, const char *name) {
   b->slots[b->count++] = (E2kSlot){site, name};
 }
 
-static int E2kSlotCompare(const void *a, const void *b) {
-  uintptr_t x = ((const E2kSlot *)a)->site, y = ((const E2kSlot *)b)->site;
-  return (x > y) - (x < y);
-}
+#define E2K_SLOT_LESS(a, b) ((a).site < (b).site)
+AIWN_DEFINE_SORT(E2kSlotSort, E2kSlot, E2K_SLOT_LESS)
 
 static void E2kSlotsPublish(E2kSlotBuild *b) {
   if (b->failed || !b->count ||
       __atomic_load_n(&e2k_boot_slots, __ATOMIC_ACQUIRE))
     return;
-  qsort(b->slots, b->count, sizeof(*b->slots), E2kSlotCompare);
+  E2kSlotSort(b->slots, b->count);
   size_t count = 0, name_bytes = 0;
   for (size_t i = 0; i < b->count;) {
     const E2kSlot first = b->slots[i++];
@@ -574,6 +573,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
       continue;
 #endif
     case IET_REL_I0 ... IET_REL_RISCV:
+    case IET_REL_AARCH64_CALL:
       if (buf_end - src < 4)
         return false;
       src += 4;
@@ -593,7 +593,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
     case IET_IMM32_EXPORT:
     case IET_REL64_EXPORT:
     case IET_IMM64_EXPORT:
-      if (etype != IET_IMM32_EXPORT || etype != IET_IMM64_EXPORT)
+      if (etype != IET_IMM32_EXPORT && etype != IET_IMM64_EXPORT)
         i = (int64_t)((uint64_t)i + (uintptr_t)module_base);
       *(tmpex = A_MALLOC(sizeof(CHashExport), NULL)) = (CHashExport){
           .base =
@@ -618,6 +618,7 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
       SysSymImportsResolve2(st_ptr, ld_flags);
       break;
     case IET_REL_I0 ... IET_REL_RISCV:
+    case IET_REL_AARCH64_CALL:
     case 13:
     case 14: // IET_ASM_IMM32 / IET_ASM_IMM64
     case IET_ASM_IMM_DEREF32:
@@ -633,7 +634,9 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
           E2kSlotAdd(slots, (uintptr_t)(module_base + i), original + 9);
       }
 #endif
-      src = (etype >= 13) ? (st_ptr - 5) : (st_ptr - 9);
+      src = (etype == IET_REL_AARCH64_CALL || etype <= IET_REL_RISCV)
+                ? (st_ptr - 9)
+                : (st_ptr - 5);
       LoadOneImport(&src, module_base, ld_flags, buf_end);
       if (src > buf_end)
         return false;
@@ -736,6 +739,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     case AIWN_IET_E2K_LITERAL64:
 #endif
     case IET_REL_I0 ... IET_REL_RISCV:
+    case IET_REL_AARCH64_CALL:
       // Special has form [BINOFF,OFFSET]
       if (buf_end - src < 4)
         return;
