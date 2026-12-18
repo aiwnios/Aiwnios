@@ -8,13 +8,21 @@ I64 PrsDocFlagSingle(CCmpCtrl *cc,I64 *_de_flags,U32 *_type,Bool turn_on)
 	(tmph=HashFind(cc->cur_str,doldoc.hash,DHT_DOC_FLAG))) {
     res=tmph->user_data0;
     if (res<64) {
+#ifdef TARGET_BIG_ENDIAN
+      LBEqu(_de_flags,res^56,turn_on);
+#else
       LBEqu(_de_flags,res,turn_on);
+#endif
       switch (res) {
 	case DOCEf_BLINK:
 	case DOCEf_INVERT:
 	case DOCEf_UNDERLINE:
 	case DOCEf_SEL:
+#ifdef TARGET_BIG_ENDIAN
+	  LBEqu(_type,res^24,turn_on);
+#else
 	  LBEqu(_type,res,turn_on);
+#endif
 	  break;
       }
     }

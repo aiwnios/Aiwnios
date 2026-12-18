@@ -1,28 +1,42 @@
 // Read or write up to one word of packed bits, with LSB-first numbering.
+// On big-endian targets, flip byte lanes within each 64-bit word (^7) so bit 0
+// addresses the LSB of an I64/U64 bitfield storage word, matching little-endian.
 public U64 BitFieldGet(U8 *p,I64 bit_offset,I64 width)
 {
   U64 result=0;
-  I64 i;
+  I64 i,bit,byte_idx;
   if (bit_offset<0 || bit_offset>0x7FFFFFFFFFFFFFC0 || width<1 || width>64)
     throw('Bounds');
-  for (i=0;i<width;i++)
-    if (p[(bit_offset+i)>>3]&(1<<((bit_offset+i)&7)))
+  for (i=0;i<width;i++) {
+    bit=bit_offset+i;
+#ifdef TARGET_BIG_ENDIAN
+    byte_idx=(bit>>3)^7;
+#else
+    byte_idx=bit>>3;
+#endif
+    if (p[byte_idx]&(1<<(bit&7)))
       result|=1(U64)<<i;
+  }
   return result;
 }
 
 public U0 BitFieldSet(U8 *p,I64 bit_offset,I64 width,U64 value)
 {
-  I64 i,bit,mask;
+  I64 i,bit,byte_idx,mask;
   if (bit_offset<0 || bit_offset>0x7FFFFFFFFFFFFFC0 || width<1 || width>64)
     throw('Bounds');
   for (i=0;i<width;i++) {
     bit=bit_offset+i;
+#ifdef TARGET_BIG_ENDIAN
+    byte_idx=(bit>>3)^7;
+#else
+    byte_idx=bit>>3;
+#endif
     mask=1<<(bit&7);
     if ((value>>i)&1)
-      p[bit>>3]|=mask;
+      p[byte_idx]|=mask;
     else
-      p[bit>>3]&=~mask;
+      p[byte_idx]&=~mask;
   }
 }
 

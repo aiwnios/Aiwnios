@@ -400,8 +400,14 @@ CDoc *LexDocRead(U8 *abs_filename,I64 flags)
   return doc;
 }
 
+#ifdef TARGET_BIG_ENDIAN
+I64 cmp_type_flags_src_code[(DOCT_TYPES_NUM+63)/64]={
+  1<<(DOCT_TEXT^56)|1<<(DOCT_TAB^56)|
+  1<<(DOCT_INS_BIN^56)|1<<(DOCT_INS_BIN_SIZE^56)};
+#else
 I64 cmp_type_flags_src_code[(DOCT_TYPES_NUM+63)/64]={
   1<<DOCT_TEXT|1<<DOCT_TAB|1<<DOCT_INS_BIN|1<<DOCT_INS_BIN_SIZE};
+#endif
 
 U0 LexAttachDoc(CCmpCtrl *cc,CLexFile *tmpf=NULL,
 	CDoc *doc=NULL,U8 *abs_filename=NULL,CDocEntry *doc_e=NULL,I64 col=0)

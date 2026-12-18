@@ -395,13 +395,17 @@ to avoid this.
 	  case 'c':
 	    if (cur_arg>=argc)
 	      throw('StrPrint');
-	    tmp_buf[0](I64)=argv[cur_arg++];
+	    m=argv[cur_arg++];
+	    for (i=0;i<8;i++)
+	      tmp_buf[i]=m>>(i*8);
 	    tmp_buf[8]=0;
 	    break;
 	  case 'C':
 	    if (cur_arg>=argc)
 	      throw('StrPrint');
-	    tmp_buf[0](I64)=argv[cur_arg++];
+	    m=argv[cur_arg++];
+	    for (i=0;i<8;i++)
+	      tmp_buf[i]=m>>(i*8);
 	    tmp_buf[8]=0;
 	    ptr=tmp_buf;
 	    while (*ptr) {

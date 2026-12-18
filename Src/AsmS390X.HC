@@ -19,6 +19,7 @@
 #define S390X_FMT_RIL_R 14   // op8 r1, op2_4, rel32/2
 #define S390X_FMT_BRCL  15   // op8 m1, op2_4, rel32/2
 #define S390X_FMT_JREL  16   // op8 (m1=fixed), op2_4, rel32/2
+#define S390X_FMT_NOP   17   // op8 (m1=0), r2=0 (zero-operand NOPR 0 / PAUSE)
 
 class CS390XOpc:CHashOpcode {
   U32 op1,op2,fmt,mask;
@@ -149,6 +150,9 @@ U64 S390XEncInst(CS390XOpc *o,I64 r1,I64 r2,I64 r3,I64 imm) {
     case S390X_FMT_NOPR:
       w=((o->op1&0xFF)<<8)|(r2&15);
       break;
+    case S390X_FMT_NOP:
+      w=(o->op1&0xFF)<<8;
+      break;
     case S390X_FMT_BCR:
       w=((o->op1&0xFF)<<8)|((r1&15)<<4)|(r2&15);
       break;
@@ -193,6 +197,7 @@ I64 S390XOpcLen(CS390XOpc *o) {
     case S390X_FMT_RR:
     case S390X_FMT_BR:
     case S390X_FMT_NOPR:
+    case S390X_FMT_NOP:
     case S390X_FMT_BCR:
     case S390X_FMT_SVC:
       return 2;
@@ -385,6 +390,8 @@ I64 S390XAsmOpcode(CCmpCtrl *cc,CAiwniosAOTBlob *blob) {
         r2=S390XPrsReg(cc,FALSE);
       else
         r2=0;
+      break;
+    case S390X_FMT_NOP:
       break;
     case S390X_FMT_BCR:
       am=CAlloc(sizeof(CS390XAddrMode));
@@ -752,6 +759,7 @@ U0 S390XAsmInit() {
   S390XRegOpc("BR",    0x07,0,S390X_FMT_BR,15);
   S390XRegOpc("BCR",   0x07,0,S390X_FMT_BCR);
   S390XRegOpc("NOPR",  0x07,0,S390X_FMT_NOPR,0);
+  S390XRegOpc("PAUSE", 0x07,0,S390X_FMT_NOP,0);
   S390XRegOpc("LR",    0x18,0,S390X_FMT_RR);
   S390XRegOpc("BASR",  0x0D,0,S390X_FMT_RR);
   S390XRegOpc("SVC",   0x0A,0,S390X_FMT_SVC);

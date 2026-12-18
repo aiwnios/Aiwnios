@@ -1,3 +1,79 @@
+#ifdef TARGET_BIG_ENDIAN
+// Character bitmaps are indexed byte-wise by Bt(bmp, ch); store big-endian
+// U32 words byte-swapped so each byte holds the little-endian 8-bit lane.
+U32
+  char_bmp_alpha[16]=
+  {0,0,0xFFFFFF87,0xFEFFFF07,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_alpha_numeric[16]=
+  {0,0x0000FF03,0xFFFFFF87,0xFEFFFF07,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_alpha_numeric_no_at[16]=
+  {0,0x0000FF03,0xFEFFFF87,0xFEFFFF07,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_word[16]=
+  {0,0x8000FF03,0xFEFFFF87,0xFEFFFF07,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_filename[16]=
+  {0,0xFB73FF03,0xFFFFFFEF,0xFFFFFF6F,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_dec_numeric[16]=
+  {0,0x0000FF03,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_hex_numeric[16]=
+  {0,0x0000FF03,0x7E000000,0x7E000000,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_white_space[16]=
+  {0x00260080,0x01000000,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_non_eol_white_space[16]=
+  {0x00020080,0x01000000,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_zero_cr_nl_cursor[16]=
+  {0x21240000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_zero_tab_cr_nl_cursor[16]=
+  {0x21260000,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_zero_tab_cr_nl_cursor_dollar[16]=
+  {0x21260000,0x10000000,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+
+  char_bmp_macro[16]=
+  {0x00260080,0xDFFFFFFF,0xFFFFFFFF,0xFFFFFF7F,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_printable[16]=
+  {0x00260080,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFF7F,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_displayable[16]=
+  {0x00000080,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFF7F,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},
+
+  char_bmp_safe_dollar[16]=
+  {0x00000080,0xEFFFFFFF,0xFFFFFFFF,0xFFFFFF7F,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0,0,0,0,0,0,0,0},//same but no dollar sign
+
+  char_bmp_non_eol[16]=
+  {0xFEDBFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
+  0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF};
+#else
 U32
   char_bmp_alpha[16]=
   {0x0000000,0x00000000,0x87FFFFFF,0x07FFFFFE,
@@ -70,6 +146,7 @@ U32
   0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
   0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,
   0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF,0xFFFFFFFF};
+#endif
 
 U8 *StrPrintHex(U8 *dst,I64 num,I64 width)
 {

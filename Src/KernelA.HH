@@ -1186,7 +1186,14 @@ public class CDocEntryBase
   CDocEntryBase *next,*last;
   U8	*tag;
   union {
+#ifdef TARGET_BIG_ENDIAN
+    class {
+      U8	_type_pad_be[3];
+      U8	type_u8; //this stores the code (LSB of U32 type)
+    };
+#else
     U8	type_u8; //this stores the code
+#endif
     U32 type; //these store attr flags
   };
   I32	page_line_num;

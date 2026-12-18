@@ -9,7 +9,11 @@ I64 LinkChkDoc(CDoc *doc,I64 *_fuf_flags)
   I64 res=0;
   while (doc_e!=doc) {
     if (ScanKey) {
+#ifdef TARGET_BIG_ENDIAN
+      LBts(_fuf_flags,FUf_CANCEL^56);
+#else
       LBts(_fuf_flags,FUf_CANCEL);
+#endif
       break;
     }
     if (st=DocEntryLink(doc,doc_e)) {

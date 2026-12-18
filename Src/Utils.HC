@@ -20,22 +20,22 @@ I64 PopUpFindMenu()
 I64 FindFile(U8 *needle_str,U8 *haystack_filename,
 	I64 *_fuf_flags,U8 *replace_text)
 {//Have you confused with $LK,"FileFind",A="MN:FileFind"$()?
-  Bool first_on_line,write_this_file=FALSE,cont=!Bt(_fuf_flags,FUf_CANCEL);
+  Bool first_on_line,write_this_file=FALSE,cont=!(*_fuf_flags&FUF_CANCEL);
   U8 *src,*dst,*dst2,*name_buf=NULL;
   I64 i,j,plen,rlen,dlen,cnt=0,old_flags,ss_flags;
   CDoc *cur_l,*doc=DocRead(haystack_filename,
 	DOCF_PLAIN_TEXT_TABS|DOCF_NO_CURSOR);
   CDocEntry *doc_e;
 
-  if (Bt(_fuf_flags,FUf_IGNORE))
+  if (*_fuf_flags&FUF_IGNORE)
     ss_flags=SFF_IGNORE_CASE;
   else
     ss_flags=0;
-  if (Bt(_fuf_flags,FUf_WHOLE_LABELS))
+  if (*_fuf_flags&FUF_WHOLE_LABELS)
     ss_flags|=SFG_WHOLE_LABELS;
-  if (Bt(_fuf_flags,FUf_WHOLE_LABELS_BEFORE))
+  if (*_fuf_flags&FUF_WHOLE_LABELS_BEFORE)
     ss_flags|=SFF_WHOLE_LABELS_BEFORE;
-  if (Bt(_fuf_flags,FUf_WHOLE_LABELS_AFTER))
+  if (*_fuf_flags&FUF_WHOLE_LABELS_AFTER)
     ss_flags|=SFF_WHOLE_LABELS_AFTER;
 
   plen=StrLen(needle_str);
@@ -49,7 +49,7 @@ I64 FindFile(U8 *needle_str,U8 *haystack_filename,
       while (src && cont) {
 	if (src=StrFind(needle_str,src,ss_flags)) {
 	  cnt++;
-	  if (first_on_line || Bt(_fuf_flags,FUf_REPLACE)) {
+	  if (first_on_line || (*_fuf_flags&FUF_REPLACE)) {
 	    first_on_line=FALSE;
 	    PutFileLink(haystack_filename,,doc_e->y+1,TRUE);
 	    name_buf=MStrPrint("%s,%d",haystack_filename,doc_e->y+1);
@@ -61,17 +61,25 @@ I64 FindFile(U8 *needle_str,U8 *haystack_filename,
 	    if (cur_l)
 	      cur_l->flags= cur_l->flags&~DOCF_PLAIN_TEXT |old_flags;
 	  }
-	  if (Bt(_fuf_flags,FUf_REPLACE)) {
-	    if (Bt(_fuf_flags,FUf_ALL))
+	  if (*_fuf_flags&FUF_REPLACE) {
+	    if (*_fuf_flags&FUF_ALL)
 	      i=FND_ALL;
 	    else {
 	      i=PopUpFindMenu;
 	      if (i<0) {
+#ifdef TARGET_BIG_ENDIAN
+		LBts(_fuf_flags,FUf_CANCEL^56);
+#else
 		LBts(_fuf_flags,FUf_CANCEL);
+#endif
 		cont=FALSE;
 		write_this_file=FALSE;
 	      } else if (i==FND_ALL)
+#ifdef TARGET_BIG_ENDIAN
+		LBts(_fuf_flags,FUf_ALL^56);
+#else
 		LBts(_fuf_flags,FUf_ALL);
+#endif
 	      else if (i==FND_ABORT_FILE) {
 		cont=FALSE;
 		write_this_file=FALSE;

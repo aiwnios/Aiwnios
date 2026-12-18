@@ -551,7 +551,23 @@ pvl_restart1:
     if (k==KW_UNION) {
       bf_used=bf_size=0;
       Lex(cc);
-      PrsVarLst(cc,tmpc,mode|PRSF_UNION,tmpc->size);
+      if (mode&PRSF_UNION)
+        PrsVarLst(cc,tmpc,mode|PRSF_UNION,union_base);
+      else
+        PrsVarLst(cc,tmpc,mode|PRSF_UNION,tmpc->size);
+    } else if (k==KW_CLASS && mode.u8[1]==PRS1B_CLASS) {
+      // Anonymous nested class inside a union/class (e.g., big-endian padding
+      // so CDocEntryBase.type_u8 aliases the LSB of U32 type).
+      bf_used=bf_size=0;
+      Lex(cc);
+      if (mode&PRSF_UNION) {
+        i=tmpc->size;
+        tmpc->size=union_base;
+        PrsVarLst(cc,tmpc,mode&~PRSF_UNION,union_base);
+        if (tmpc->size<i)
+          tmpc->size=i;
+      } else
+        PrsVarLst(cc,tmpc,mode&~PRSF_UNION,tmpc->size);
     } else {
       if (!(tmph->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
 	LexExcept(cc,"Expecting type at ");

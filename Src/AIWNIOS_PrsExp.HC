@@ -527,6 +527,21 @@ mk_reloc:
 //
 // add_to_prs_stk will also not assign the tree args
 //
+#ifdef TARGET_BIG_ENDIAN
+U0 BeTagScalarAddr(CIRNode *dst,CHashClass *cls) {
+  if(cls&&!cls->ptr_stars_cnt) {
+    I64 rt=OptClassFwd(cls)->raw_type;
+    if(RT_I16<=rt<=RT_U64) {
+      I64 tag=0;
+      if(cls->size==2) tag=1;
+      else if(cls->size==4) tag=2;
+      else if(cls->size==8) tag=3;
+      if(tag)
+        dst->ic_flags=(dst->ic_flags&~0x00600000)|(tag<<21);
+    }
+  }
+}
+#endif
 U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
   CIRNode *rpn2,*a,*b,*rpn3;
   I64 width;
@@ -652,6 +667,9 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
 	    a->ic_class=b->ic_class;
 	    a->ic_dim=b->ic_dim;
 	  } else {
+#ifdef TARGET_BIG_ENDIAN
+	    BeTagScalarAddr(a,b->ic_class);
+#endif
 	    a->ic_dim=NULL;
 	    a->ic_class=AddrOfType(b->ic_class);
 	  }
@@ -806,8 +824,13 @@ mul2:
   // address.  Drop the DEREF emitted above and turn IC_ADDR into a NOP.
   if(rpn->type==IC_ADDR&&rpn->arg1) {
     CIRNode *sder=cc->ir->node[rpn->arg1],*sadd,*srel;
-    if(sder&&sder->type==HC_C_BASE_PTR)
+    if(sder&&sder->type==HC_C_BASE_PTR) {
+#ifdef TARGET_BIG_ENDIAN
+      if(!sder->ic_dim)
+        BeTagScalarAddr(rpn,sder->ic_class);
+#endif
       sder->raw=RT_PTR; // C contract: address-of a frame slot is a pointer
+    }
     if(sder&&sder->type==IC_DEREF) {
       sadd=cc->ir->node[sder->arg1];
       if(sadd&&sadd->type==IC_ADD) {
@@ -1180,7 +1203,7 @@ I64 BeSubwordElemCount(CHashClass *parent,CMemberLst *mlst) {
     return 0;
   CHashClass *c=parent;
   while(c&&c->size==w) {
-    U8 *n=c->base.str;
+    U8 *n=c->str;
     if(n&&(!StrCmp(n,"U16")||!StrCmp(n,"I16")||!StrCmp(n,"U16i")||
            !StrCmp(n,"I16i")||!StrCmp(n,"U32")||!StrCmp(n,"I32")||
            !StrCmp(n,"U32i")||!StrCmp(n,"I32i")||!StrCmp(n,"U64")||

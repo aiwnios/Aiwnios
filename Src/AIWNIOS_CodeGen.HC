@@ -176,6 +176,15 @@ I64 VarIRegToReg(I64 r)  {
 #endif
 
 
+#ifdef TARGET_S390X
+#define AIWNIOS_IREG_START 0
+#define AIWNIOS_IREG_CNT 5
+#define AIWNIOS_FREG_START 8
+#define AIWNIOS_FREG_CNT 8
+I64 VarIRegToReg(I64 r) {return 6+r;}
+I64 VarFRegToReg(I64 r) {return AIWNIOS_FREG_START+r;}
+#endif
+
 #ifdef TARGET_X86
 #define	REG_RAX 0
 #define	REG_RCX 1
@@ -270,6 +279,7 @@ U0 BitSetRem(CBitSet *bs,I64 b) {
     return;
   Btr(bs->body,b);
 }
+
 #ifdef TARGET_X86
 I64 VarIRegToReg(I64 r)  {
   switch(r) {
@@ -362,7 +372,7 @@ CHash *cg_whine_oob,*cg_fs_load,*cg_gs_load,*cg_fs_sym,*cg_gs_sym;
 U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
   CIRNode *n,*dest,*head=cc->coc.coc_ir_head;
   CMemberLst **args;
-  I64 idx;
+  I64 idx,mraw;
   // CirInsBefore(head,...) appends to the physical tail, which is the FIRST
   // node in execution order after CirOrderRebuild().  Emit the prologue in
   // reverse parameter order (ARG then dest per parameter, frame size last)
@@ -382,32 +392,32 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
       n->ic_data=idx;
     }
     CirInsBefore(cc,head,n);
+    // Forward scalar union classes (I64/U64/I32/U32/I16/U16) so dest->raw
+    // matches the slot width read in the body (critical on big-endian).
+    mraw=OptClassFwd(mlst->member_class)->raw_type;
+    if(mlst->member_class->ptr_stars_cnt) mraw=RT_PTR;
     if(mlst->reg==REG_NONE) {
       dest=CirNew(cc); dest->type=HC_C_BASE_PTR; dest->ic_data=mlst->offset;
-      dest->ic_class=cmp.internal_types[mlst->member_class->raw_type-RT_I0];
-      dest->raw=mlst->member_class->raw_type;
+      dest->ic_class=cmp.internal_types[mraw-RT_I0];
+      dest->raw=mraw;
       // Preserve eligibility only for the ordinary fixed-argument ABI.
       // The C bridge cross-checks these prologue declarations against uses.
       if(mlst->cir_local_id==CIR_VALUE_ARG_BIAS+idx &&
          !(mlst->flags&(MLF_DFT_AVAILABLE|MLF_LASTCLASS|MLF_STR_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_FUN)) &&
          !(cc->htc.fun->flags&((1<<Ff_INTERRUPT)|(1<<Ff_HASERRCODE)|(1<<Ff_ARGPOP)|
                             (1<<Ff_NOARGPOP)|(1<<Ff_INTERNAL)|(1<<Ff__EXTERN)|(1<<Ff_DOT_DOT_DOT)))) {
-        I64 ar=OptClassFwd(mlst->member_class)->raw_type;
-        if(mlst->member_class->ptr_stars_cnt) ar=RT_PTR;
-        // A scalar union wrapper can use RT_PTR in the old prologue.
-        // Keep that ABI/storage raw intact; the tag records the source view.
-        if(RT_I64<=ar<=RT_F64 && RT_I64<=dest->raw<=RT_F64)
-          dest->local_id=-((mlst->cir_local_id<<4)|ar);
+        if(RT_I64<=mraw<=RT_F64 && RT_I64<=dest->raw<=RT_F64)
+          dest->local_id=-((mlst->cir_local_id<<4)|mraw);
       }
     } else {
       I64 rid=mlst->reg;
       if(rid==15) rid=-1001;
       else if(0<rid&&rid<REG_NONE&&rid!=4&&rid!=5) rid=-2000-rid;
       dest=CirNew(cc); dest->integer=rid;
-      if(mlst->member_class->raw_type!=RT_F64) {
+      if(mraw!=RT_F64) {
         dest->type=HC_C_IREG;
-        dest->ic_class=cmp.internal_types[mlst->member_class->raw_type-RT_I0];
-        dest->raw=mlst->member_class->raw_type;
+        dest->ic_class=cmp.internal_types[mraw-RT_I0];
+        dest->raw=mraw;
       } else {
         dest->type=HC_C_FREG;
         dest->ic_class=cmp.internal_types[RT_F64-RT_I0];
@@ -678,6 +688,10 @@ skip_convert:;
         // The guest passes initial words in registers, not at [FP+16].
         #define AIWN_FRAME_ARG_HOMES 1
         #endif
+        #ifdef TARGET_S390X
+        // s390x passes initial args in r2..r6 / f0..f6; AIR homes all args in the frame.
+        #define AIWN_FRAME_ARG_HOMES 1
+        #endif
         #ifdef AIWN_FRAME_ARG_HOMES
         //reserve the slot before naming it (same order as x86).  Arrays
         //grow toward the frame base, so naming the slot first made tmp_buf[256]
@@ -863,6 +877,9 @@ next_raw:;
     hm.fun_size=16;
     #endif
     #ifdef TARGET_E2K
+    hm.fun_size=16;
+    #endif
+    #ifdef TARGET_S390X
     hm.fun_size=16;
     #endif
   }

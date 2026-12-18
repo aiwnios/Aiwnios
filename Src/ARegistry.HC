@@ -85,6 +85,9 @@ public Bool OneTimePopUp(U8 *_flags,I64 flag_num,U8 *msg)
   Bool res=FALSE;
   CDoc *doc=DocNew;
   CDocEntry *doc_e;
+#ifdef TARGET_BIG_ENDIAN
+  if (flag_num<64) flag_num^=56;
+#endif
   if (!Bt(_flags,flag_num)) {
     if (msg) DocPrint(doc,"%s",msg);
     doc_e=DocPrint(doc,"\n$$CB,\"Do not show this msg again.\",LE=1$$");

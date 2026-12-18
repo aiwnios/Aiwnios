@@ -70,6 +70,20 @@ I64 *TaskRegAddr(CTask *t,I64 r,I64 raw_type=RT_U64) {
     }
   }
 #endif
+#ifdef TARGET_S390X
+  if(raw_type!=RT_F64) {
+    if(6<=r<=10)
+      return &t->context_save_area[3+r-6];
+    if(r==11)
+      return &t->context_save_area[2];
+    if(r==12||r==13)
+      return &t->context_save_area[8+r-12];
+    if(r==14)
+      return &t->context_save_area[0];
+    if(r==15)
+      return &t->context_save_area[1];
+  }
+#endif
   return NULL;
 }
 

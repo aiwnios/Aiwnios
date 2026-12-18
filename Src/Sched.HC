@@ -79,7 +79,10 @@ extern U0 AiwnWasmYield(I64 park_task,I64 next_task);
 #define TaskContextSave AiwnE2kTaskSave(Fs->context_save_area)
 #else
 #define TaskContextSave AIWNIOS_SetJmp(Fs->context_save_area)
+#ifndef TARGET_S390X
+// Breakpoint patching writes a raw AArch64 BRK opcode (0xd4200000); skip on s390x.
 #define AIWN_TASK_PATCH_BPTS 1
+#endif
 #endif
 #endif
 extern I64 TaskEnd();

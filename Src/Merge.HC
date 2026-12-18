@@ -24,7 +24,7 @@ U0 Merge2(CDirEntry *tmpde1,CDirEntry *tmpde2,I64 *_fuf_flags,I64 *_df_flags)
 	if (AbsI64(tmpde1->datetime-tmpde->datetime)>CDATE_FREQ*2) {//slop
 	  "%s",tmpde1->full_name;
 	  '\n';
-	  if (Bt(_fuf_flags,FUf_DIFF)) {
+	  if (*_fuf_flags&FUF_DIFF) {
 	    if (FilesFindMatch(tmpde1->full_name,FILEMASK_TXT))
 	      Diff(tmpde->full_name,tmpde1->full_name,_df_flags);
 	  }

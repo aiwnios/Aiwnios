@@ -22,7 +22,7 @@ U0 BFieldOrU32(U8 *data,I64 bit,U64 t) {
 }
 
 U32 BFieldExtU32(U8 *data,I64 bit,U32 width) {
-  I64 idx=bit/8,obit=bit;
+  I64 idx=bit/8;
   U64 t=0;
   bit&=7;
   if(!bit) {

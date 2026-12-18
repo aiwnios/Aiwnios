@@ -20,6 +20,9 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
 {
   U8 *src=*_src,*ptr2,*st_ptr;
   I64 i,etype,off,width,low12,write;
+  U8 v8;
+  U16 v16;
+  U32 v32;
   CHashExport *tmpex=NULL;
   CHashImport *tmpiss;
   Bool first=TRUE;
@@ -88,24 +91,24 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
       switch (etype) {
         case IET_REL_I8:
 	  i=i - ptr2 - 1;
-	  WriteProtectMemCpy(ptr2,&i,1);
+	  v8=i; WriteProtectMemCpy(ptr2,&v8,1);
 	  break;
         case IET_IMM_U8:
-	  WriteProtectMemCpy(ptr2,&i,1);
+	  v8=i; WriteProtectMemCpy(ptr2,&v8,1);
 	  break;
         case IET_REL_I16:
 	  i=i - ptr2 - 4;
-	  WriteProtectMemCpy(ptr2,&i,2);
+	  v16=i; WriteProtectMemCpy(ptr2,&v16,2);
 	  break;
         case IET_IMM_U16:
-	  WriteProtectMemCpy(ptr2,&i,2);
+	  v16=i; WriteProtectMemCpy(ptr2,&v16,2);
 	  break;
         case IET_REL_I32:
 	  i=i - ptr2 - 4;
-	  WriteProtectMemCpy(ptr2,&i,4);
+	  v32=i; WriteProtectMemCpy(ptr2,&v32,4);
 	  break;
         case IET_IMM_U32:
-	  WriteProtectMemCpy(ptr2,&i,4);
+	  v32=i; WriteProtectMemCpy(ptr2,&v32,4);
 	  break;
         case IET_REL_I64:
 	  i=i - ptr2 - 8;
@@ -606,7 +609,11 @@ CBinFile *Load(U8 *filename,I64 ld_flags=0,CBinFile *bfh_addr=INVALID_PTR)
   // Cmp() emits an RV64 module, not a legacy TempleOS binary.
   if (!module_align || bfh->bin_signature!='RV64') {
 #else
+#ifdef TARGET_S390X
+  if (!module_align || bfh->bin_signature!=0x53333930) {
+#else
   if (!module_align || bfh->bin_signature!=BIN_SIGNATURE_VAL) {
+#endif
 #endif
 #endif
     Free(bfh);

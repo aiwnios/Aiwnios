@@ -142,9 +142,12 @@ ScanFlags(&flags,"R\0L\0Dump\0Scan\0","+Dump-R"); //Sets Bit#2, Clears Bit#0.
 	    *ptr++=*src++;
 	  *ptr=0;
 	  i=LstMatch(buf,lst);
-	  if (i>=0)
+	  if (i>=0) {
+#ifdef TARGET_BIG_ENDIAN
+	    if (i<64) i^=56;
+#endif
 	    LBts(_dst_flags,i);
-	  else {
+	  } else {
 	    Free(buf);
 	    throw('ScanFlag');
 	  }
@@ -158,9 +161,12 @@ ScanFlags(&flags,"R\0L\0Dump\0Scan\0","+Dump-R"); //Sets Bit#2, Clears Bit#0.
 	    *ptr++=*src++;
 	  *ptr=0;
 	  i=LstMatch(buf,lst);
-	  if (i>=0)
+	  if (i>=0) {
+#ifdef TARGET_BIG_ENDIAN
+	    if (i<64) i^=56;
+#endif
 	    LBtr(_dst_flags,i);
-	  else {
+	  } else {
 	    Free(buf);
 	    throw('ScanFlag');
 	  }

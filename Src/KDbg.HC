@@ -80,6 +80,25 @@ U8 *TaskCaller(CTask *task=NULL,I64 num=0,Bool saved_context=FALSE)
   return task->context_save_area[0];
   }
 #endif
+#ifdef TARGET_S390X
+  x29=task->context_save_area[2];
+  if (num) {
+    while (x29) {
+      if(!ChkOnStk(x29,task))
+        break;
+      ptr=x29+14;
+      if(!ptr) break;
+      if (! --num)
+	return *ptr;
+      if (x29>=*x29)
+	break;
+      x29=*x29;
+    }
+    return NULL;
+  } else {
+    return task->context_save_area[0];
+  }
+#endif
   if (num) {
     while (x29) {
       if(!ChkOnStk(x29,task))
@@ -138,6 +157,17 @@ U0 CallerRep(U8 **x29=NULL,CTask *task=NULL)
     }
     return;
   }
+  if (!x29)
+    x29=task->context_save_area[2];
+  "CallerRep:\n";
+  while (ChkOnStk(x29,task)) {
+    ptr=x29+14;
+    "%08X:%08tX:%P\n",ptr,*ptr,*ptr;
+    if (x29>=*x29)
+      break;
+    x29=*x29;
+  }
+  return;
   #endif
   #ifdef TARGET_X86
   if (!x29) {
@@ -206,6 +236,9 @@ U0 DebuggerSpawn(CTask *debugee) {
   #ifdef TARGET_RISCV
   "Oh,and welcome to %P(%s)\n",debugee->context_save_area[0],src_link=SrcEdLink(debugee->context_save_area[0]);
   #endif
+  #ifdef TARGET_S390X
+  "Oh,and welcome to %P(%s)\n",debugee->context_save_area[0],src_link=SrcEdLink(debugee->context_save_area[0]);
+  #endif
   #ifdef TARGET_AARCH64
   "Oh,and welcome to %P(%s)\n",debugee->context_save_area[22],src_link=SrcEdLink(debugee->context_save_area[22]);
   #endif
@@ -229,13 +262,21 @@ U0 DumbStackTrace(U8 **rbp,U8 *rip) {
     if(rbp>=*rbp) break;
     rbp=*rbp;
   }
-
+#else
+#ifdef TARGET_S390X
+  while(ChkOnStk(rbp,Fs) && cnt<64) {
+    if(rbp>=*rbp) break;
+    rbp=*rbp;
+    if(!ChkOnStk(rbp,Fs)) break;
+    DbgPrint("[%d]::%P\n",cnt++,rbp[14]);
+  }
 #else
   while(ChkOnStk(rbp,Fs) && cnt<64) {
     DbgPrint("[%d]::%P\n",cnt++,rbp[1]);
     if(rbp>=*rbp) break;
     rbp=*rbp;
   }
+#endif
 #endif
 }
 U0 AiwniosDbgCB(I64 sig,I64 *_gps) {
@@ -264,6 +305,9 @@ U0 AiwniosDbgCB(I64 sig,I64 *_gps) {
   #endif
   #ifdef TARGET_RISCV
   I64 oip=gps[0],rbp=gps[2]; 
+  #endif
+  #ifdef TARGET_S390X
+  I64 oip=gps[0],rbp=gps[2];
   #endif
   #ifdef TARGET_RISCV
   I64 trap=4;
@@ -369,6 +413,9 @@ Bool BptS(U32 *addr,CTask *task=NULL,Bool live=TRUE)
 #endif
 #ifdef TARGET_RISCV
 	  ;//*addr=0x00100073; TODO TODO
+#endif
+#ifdef TARGET_S390X
+	  ;
 #endif
 
 #ifdef TARGET_WASM
@@ -487,12 +534,20 @@ public Bool ViewFrameVars(I64 frame=0,I64 depth=2) {
   rbp=t->context_save_area[11];
   rip=t->context_save_area[22];
 #endif
+#ifdef TARGET_S390X
+  rbp=t->context_save_area[2];
+  rip=t->context_save_area[0];
+#endif
 #ifdef TARGET_SAVED_CONTEXT
   rbp=TaskContextGetRBP(t->context_save_area);
   rip=TaskContextGetRIP(t->context_save_area);
 #endif
   while(frame>0) {
+#ifdef TARGET_S390X
+    rip=rbp[14];
+#else
     rip=rbp[1];
+#endif
     rbp=*rbp;
     if(!ChkOnStk(rbp,t)) return FALSE;
     frame--;
@@ -625,6 +680,9 @@ U0 Dr(CTask *task=NULL)
 #endif
 #ifdef TARGET_RISCV
   for (i=0;i<32;i++)
+#endif
+#ifdef TARGET_S390X
+  for (i=0;i<16;i++)
 #endif
     if(ptr=TaskRegAddr(task,i)){
       "%3Z:%016X\n",i,"ST_U64_REGS",*ptr;

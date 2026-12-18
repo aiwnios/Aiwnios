@@ -83,7 +83,7 @@ I64 Size1(CDirEntry *tmpde,I64 *_fuf_flags,I64 round_to)
   I64 res=0,i;
   CDrv *dv;
   while (tmpde) {
-    if ((i=tmpde->size) && Bt(_fuf_flags,FUf_EXPAND) &&
+    if ((i=tmpde->size) && (*_fuf_flags&FUF_EXPAND) &&
 	  !(tmpde->attr&RS_ATTR_DIR) &&
 	  FileAttr(tmpde->name)&RS_ATTR_COMPRESSED) {
       dv=Let2Drv(*tmpde->full_name);
