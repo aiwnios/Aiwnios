@@ -77,7 +77,7 @@ static int64_t air_jvm_holyc_raw(const HcCHashClass *type) {
   }
 }
 
-static int air_jvm_holyc_result(CCmpCtrl *cc) {
+static int air_holyc_result(CCmpCtrl *cc) {
   const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
   return (int)air_jvm_holyc_raw(fun->return_class);
 }

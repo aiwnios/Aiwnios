@@ -341,9 +341,9 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   cc2->min_ln = m->dbg_min_line;
   CIR_AT(cc2->ir, CIR_HEAD)->op = IC_NOP;
   CCmpCtrl *acc = m->acc;
-  // The JVM side export also needs the borrowed HolyC signature when the
-  // optional native AOT inlining registry isn't active.
-  acc->backend_user_data4 = m->is_aot ? (intptr_t)m->fun : 0;
+  // Borrow the declared signature for both JIT return ABI selection and
+  // JVM AOT export. Top-level thunks have no function signature.
+  acc->backend_user_data4 = (intptr_t)m->fun;
   acc->backend_user_data5 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
 #if AIWN_ARCH_E2K || defined(AIWN_JVM_HCRT_PROBE)
   // e2k packet placement needs the published entry residue even with AOT

@@ -5,6 +5,18 @@
 - [x] Add `firstsize`, `ClassCpy`, `ZeroClass` and packed bitfield members to the self-hosted HolyC compiler/runtime. Run the [compiler fixtures](../tests/compat/tinkwanios/README.md) in native CI.
 - [ ] Port missing desktop assets and APIs before running the full interactive `OSTestSuite.HC`.
 
+## RV64 floating-point JIT ABI
+
+On Aiwnios `221e17f` with AIR `e16f96a`, the GNU RV64/QEMU ABI
+fixture returned `1.00` from `WeightF` instead of `287.25`. The caller
+already used the floating-point ABI; the borrowed HolyC JIT body had no
+C `cur_fun`, and the handoff only supplied a declared return type for AOT.
+Retaining the JIT signature selects the floating-point return register
+without changing the ABI of top-level expression thunks. The fixture
+checks zero, nine, and seventeen F64 arguments (including GPR fallback
+and a stack argument). It uses the boot image's resolved symbols rather
+than re-including `KernelA.HH` and shadowing `ExitAiwnios`.
+
 ## JVM verification snapshot
 
 15 December 2026, Linux x86-64, Aiwnios `9642121`, pinned AIR

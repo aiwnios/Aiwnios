@@ -842,6 +842,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                     decl_fun->return_class->raw_type == RT_U0;
   al->f.has_setjmp = 0;
   al->ret_f64 = jvm_return_raw == RT_F64 || fun_ret_f64(decl_fun);
+#if AIWN_BLOCK_NATIVE
+  /* The borrowed HolyC JIT body has prologue IR but no C cur_fun.
+   * Classify returns from its declared type, not the last expression;
+   * an executable top-level thunk still uses the integer result ABI. */
+  if (!al->is_aot && cc->backend_user_data4)
+    al->ret_f64 = air_holyc_result(cc) == RT_F64;
+#endif
   al->f.ret_f64 = al->ret_f64;
   int vararg_p = info->is_vargs || fun_is_vargs(decl_fun);
   al->f.is_vararg = vararg_p;
@@ -1913,7 +1920,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
        * for actual functions (info->has_cur_fun), never top-level IET_MAIN
        * thunks like `sys_os_version=5.03;`, so AIR dual-returns in both FPR
        * (xmm0/d0/fa0/f0) and GPR. */
-      if (!ret_as_f64 && (info->has_cur_fun || cc->backend_user_data4) &&
+      if (!ret_as_f64 && al->is_aot && (info->has_cur_fun || cc->backend_user_data4) &&
           !decl_fun && !al_wasm_mode(al) &&
           jvm_return_raw == RT_UNDEF && is_f64(v.raw)) {
         ret_as_f64 = 1;
@@ -3492,7 +3499,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   int jvm_return_raw = RT_UNDEF;
 #if AIWN_BLOCK_NATIVE
   const AirJvmRequest *jvm = air_jvm_request(cc, info);
-  if (jvm) jvm_return_raw = air_jvm_holyc_result(cc);
+  if (jvm) jvm_return_raw = air_holyc_result(cc);
 #endif
   /* Empty function fast path (single IC_NOP) */
   {
@@ -3557,7 +3564,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     /* The native ABI returns floating-point bits as integers. Lower the
      * very same typed CIR for the JVM ABI before using native scratch. */
     al->jvm_image = 1;
-    if (!air_lower_full(al, cc, ir, info, air_jvm_holyc_result(cc)))
+    if (!air_lower_full(al, cc, ir, info, air_holyc_result(cc)))
       image->why = "cannot lower CIR for JVM";
     else {
       AirJvmExceptionRegion *regions = NULL;

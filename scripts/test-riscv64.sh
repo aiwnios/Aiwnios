@@ -69,7 +69,8 @@ for i in 1 2; do
 done
 run abi 45 -dFc -t . abi.HC
 run args 45 -dFc -t . args.HC
-for marker in '^RV_INTEGER:285$' '^RV_FLOAT:287\.25$' '^RV_ASM:77$'; do require abi "$marker"; done
+for marker in '^RV_INTEGER:285$' '^RV_FLOAT:287\.25$' '^RV_FCONST:9\.25$' '^RV_FSTACK:153\.25$' '^RV_ASM:77$'; do require abi "$marker"; done
+! grep -aq 'ERROR: Undefined Extern' "$stage/abi.log" || { cat "$stage/abi.log" >&2; exit 1; }
 for marker in '^RV_ARGS:3:\[mix 7 2\.5 ok\]$' '^RV_ARGS:0:\[empty\]$'; do require args "$marker"; done
 run aot 60 -dFc -t . load.HC
 for marker in '^RV_AOT_LOCAL:88$' '^RV_AOT_IMPORT:77$' '^RV_AOT_GLOBAL_OK$' '^RV_AOT_ADDENDS:13:first,29:second$' '^RV_AOT_RETURNED$'; do
