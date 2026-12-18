@@ -63,7 +63,7 @@ if [[ ! -f "$SITE/aiwnios.wasm" ]]; then
 fi
 
 DEFAULT_CASES=(
-  boot ed_personal man_uf uf_uf callerrep
+  boot ed_personal man_uf uf_uf callerrep isfile-debug
   ctrl_alt_c ctrl_alt_x ctrl_m
   talons varoom zrun mp_threads aiwnios_help xcaliber after_egypt
 )
@@ -115,6 +115,11 @@ for c in "${CASES[@]}"; do
         fi
       done
       printf '%s cold boots passed: %s\n' "$trials" "$logs"
+      ;;
+    isfile-debug)
+      run_one isfile-debug --mount "$ROOT/Src/DskDirB.HC:/IsFileProbe" \
+        --cmd 'if (IsFile("/IsFileProbe") && !IsFile("/MissingIsFileProbe")) FileWrite("/IsFileResult","PASS",4); Uf("IsFile");' \
+        --expect-file '/IsFileResult:PASS' --wait 4 --timeout 20
       ;;
     boot)        run_one boot --wait 4 --min-frames 2 ;;
     ed_personal) run_one ed_personal --cmd 'Ed("PersonalMenu.DD");' --wait 4 ;;

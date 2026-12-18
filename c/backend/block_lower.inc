@@ -2931,7 +2931,10 @@ static int air_wasm_frame(AirLower *al,const char **reason) {
    * the task's current top. The AIR emitter verifies direct accesses do not
    * escape or exceed that reserved size. */
   int framed=0;
-  for (unsigned i=0;i<al->f.nv;i++) framed |= al->f.v[i].op==AIR_FRAME_ADDR;
+  /* The emitter also needs a frame for the Wasm exception cookie even
+   * when optimizable locals never produce a CIR frame address. */
+  for (unsigned i=0;i<al->f.nv;i++)
+    framed |= al->f.v[i].op==AIR_FRAME_ADDR || al->f.v[i].op==AIR_WASM_TRY;
   if (framed) {
     if (al->f.frame_size<0 || al->f.neg_span<0 || al->f.extra_frame<0 ||
         (uint64_t)al->f.frame_size+(uint64_t)al->f.neg_span+
