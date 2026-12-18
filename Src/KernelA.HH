@@ -3159,6 +3159,11 @@ public class CMsHardStateGlbls
 	installed,	//Private
 	install_in_progress, //Private
 	irqs_working;	//Private
+  // Raw mouse delta tracking for Tinkwanios/TempleOS MsRaw() consumers (e.g. CF2).
+  Bool	raw_mode,
+	raw_bttns[5];
+  CD3I64 raw_data,
+	raw_last;
 };
 
 public class CMsStateGlbls
@@ -3946,6 +3951,21 @@ class CSndData
   F64	tS;
   I8	ona;
 };
+
+// Tinkwanios waveform generator control struct and waveform kinds (Adam/Snd/SndWave.HC).
+class CSndWaveCtrl
+{
+  I64 sample_rate,sample_bits,channels;
+  F64 freq_multiplier,amp_multiplier;
+  F64 phase,last_y,last_dydt,next_y;
+};
+#define WF_NULL			0
+#define WF_SQUARE		1
+#define WF_SINE			2
+#define WF_TRI			3
+#define WF_SAWTOOTH		4
+#define WF_NOISE		5
+#define WF_WAVEFORMS_NUM	6
 
 public class CScrnCastGlbls
 {
@@ -7547,6 +7567,7 @@ public extern CCntsGlbls cnts;
 public extern CBGR48 gr_palette_gray[COLORS_NUM];
 public extern CBGR48 gr_palette_std[COLORS_NUM];
 extern U0 HeapWho();
+extern I64 UnusedStk(CTask *task=NULL);
 //For bootsrapping
 extern U0 ExeEmbedFile(U8 *fn);
 extern U0 CmdLineRunFiles();
@@ -7609,6 +7630,49 @@ public extern I64 LongLines(U8 *files_find_mask="*",I64 cols=80,U8 *fu_flags=NUL
 public extern U0 SU(U8 *files_find_mask,I64 suf_flags,U8 *fu_flags=NULL,F64 indent_scale_factor=0);
 public extern U0 S2T(U8 *files_find_mask,U8 *fu_flags=NULL);
 
+
+// Tinkwanios compatibility aliases & public API prototypes.
+#define MemSetU8 MemSet
+#define sys_heap_init_flag FALSE
+extern I64 GetTSC();
+extern U0 CPURep(Bool full=FALSE);
+extern U0 ArrayZero(U8 *ptr,I64 n_elem,I64 s_elem=firstsize);
+extern Bool ArrayMAlloc(U8 **ptr,I64 n_elem,I64 s_elem=firstsize);
+extern Bool ArrayCAlloc(U8 **ptr,I64 n_elem,I64 s_elem=firstsize);
+extern U8 *ReAlloc(U8 *ptr,I64 size=firstsize);
+extern Bool ArrayReAlloc(U8 **ptr,I64 n_elem,I64 s_elem=firstsize);
+extern I64 ArraySize(U8 *ptr,I64 s_elem=firstsize);
+extern Bool IsFile(U8 *filename);
+extern Bool IsFileZorNotZ(U8 *filename);
+extern Bool Cdd(U8 *dirname=NULL,Bool make_dirs=FALSE);
+extern U0 MsRawRst();
+extern Bool MsRaw(Bool val,CTask *task=NULL);
+extern CTask *FindTaskCore(I64 core,U8 *title,Bool inc_self=FALSE);
+extern CTask *FindTaskByTitle(U8 *title,Bool inc_self=FALSE);
+extern I64 RandRange(I64 min=0,I64 max);
+extern I64 DocComment(CDoc *haystack_doc,U8 *needle,U8 *comment);
+extern I64 DocUnComment(CDoc *haystack_doc,U8 *needle,U8 *comment);
+extern CSndWaveCtrl *SndWaveCtrlNew(I64 sample_rate=8000,I64 sample_bits=24,I64 channels=2,CTask *mem_task=NULL);
+extern U0 SndWaveCtrlDel(CSndWaveCtrl *swc);
+extern U0 SndWaveAddBuf(CSndWaveCtrl *swc,U8 *buf,I64 num_samples,F64 _freq,I64 _waveform=WF_SQUARE,F64 _amp=1.0,F64 _left=1.0,F64 _right=1.0);
+extern U0 GrFancyPutS(CDC *dc=0,I64 x,I64 y,U8 *s,I64 fg=YELLOW,I64 inner_border=DKGRAY,I64 outer_border=BLACK,F64 scale=1.0);
+extern U0 GrFancyPrint(CDC *dc=0,I64 x,I64 y,I64 fg=YELLOW,I64 inner_border=DKGRAY,I64 outer_border=BLACK,U8 *fmt,...);
+extern Bool DC2Png(CDC *dc,U8 *filename);
+extern U0 md5buf(U8 *bytes,I64 len,U8 **res=NULL);
+extern Bool HeapLog(Bool val=ON,CTask *task=NULL);
+extern U0 HeapLogSizeRep(Bool leave_it=OFF);
+extern U0 HeapLogAddrRep(Bool leave_it=OFF);
+extern U0 MemRep();
+extern U0 SysRepLite();
+extern U0 BIOSRep();
+extern U0 PCIRep();
+extern U0 MemBIOSRep();
+extern U0 MemPageRep();
+extern I64 DskChk(U8 drv_let=0,Bool fix=FALSE,Bool confirm=TRUE);
+extern U0 DskView(U8 drv_let=0);
+extern U0 DrvView(U8 drv_let=0);
+extern I64 ATARep(Bool pmt=TRUE,Bool just_ide=FALSE,CATARep **_head=NULL);
+extern I64 DrvUnused(U8 drv_let=0);
 
 // WASM's spin loops should actually pause; every other target keeps stock's
 // behaviour, where PAUSE is assembler text inside `asm { }` (a macro here would

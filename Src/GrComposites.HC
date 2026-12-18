@@ -351,3 +351,185 @@ public I64 GRScrnCaptureWrite(U8 *filename,Bool include_zoom=TRUE)
   DCDel(dc);
   return size;
 }
+
+// Tinkwanios Adam/Gr/GrComposites.HC & Adam/Opt/Gfx/Png.HC at bbdf1b8c; see LICENSE.Tinkwanios.
+// Appended at the end so JVM mesh_start/sprite_start/drawing_start slices stay untouched.
+#define GRFANCY_DEFAULT_SCALE 1.0
+
+U0 GrFancyPutSBitwise(CDC *dc,I64 x,I64 y,U8 *s,I64 color,I64 cell)
+{
+  I64 ch,row,col,cx=x,cy=y;
+  U64 bits;
+  dc->color=color;
+  while (ch=*s++) {
+    if (ch=='\n') {
+      cx=x;
+      cy+=FONT_HEIGHT*cell;
+      goto next_ch;
+    }
+    bits=text.font[ch];
+    for (row=0;row<FONT_HEIGHT;row++)
+      for (col=0;col<FONT_WIDTH;col++)
+	if (Bt(&bits,row*FONT_WIDTH+col))
+	  GrRect(dc,cx+col*cell,cy+row*cell,cell,cell);
+    cx+=FONT_WIDTH*cell;
+next_ch:
+  }
+}
+
+public U0 GrFancyPutS(CDC *dc=0,I64 x,I64 y,U8 *s,
+    I64 fg=YELLOW,I64 inner_border=DKGRAY,I64 outer_border=BLACK,
+    F64 scale=GRFANCY_DEFAULT_SCALE)
+{//Draw str with the standard font, bordered to look pseudo-3D.
+  I64 dx,dy,cell,outer_r,inner_r;
+  F64 ratio;
+  if (!dc) dc=gr.dc;
+  if (scale==1) {
+    for (dy=-2;dy<=2;dy++)
+      for (dx=-2;dx<=2;dx++)
+	if (dx==-2 || dx==2 || dy==-2 || dy==2) {
+	  dc->color=outer_border;
+	  GrPrint(dc,x+dx,y+dy,"%s",s);
+	}
+    for (dy=-1;dy<=1;dy++)
+      for (dx=-1;dx<=1;dx++)
+	if (dx || dy) {
+	  dc->color=inner_border;
+	  GrPrint(dc,x+dx,y+dy,"%s",s);
+	}
+    dc->color=fg;
+    GrPrint(dc,x,y,"%s",s);
+    return;
+  }
+  cell=Max(1,ToI64(2*scale+0.5));
+  ratio=scale/GRFANCY_DEFAULT_SCALE;
+  outer_r=Max(1,ToI64(2*ratio+0.5));
+  inner_r=Max(1,ToI64(1*ratio+0.5));
+  for (dy=-outer_r;dy<=outer_r;dy++)
+    for (dx=-outer_r;dx<=outer_r;dx++)
+      if (Max(Abs(dx),Abs(dy))==outer_r)
+	GrFancyPutSBitwise(dc,x+dx,y+dy,s,outer_border,cell);
+  for (dy=-inner_r;dy<=inner_r;dy++)
+    for (dx=-inner_r;dx<=inner_r;dx++)
+      if (dx || dy)
+	GrFancyPutSBitwise(dc,x+dx,y+dy,s,inner_border,cell);
+  GrFancyPutSBitwise(dc,x,y,s,fg,cell);
+}
+
+public U0 GrFancyPrint(CDC *dc=0,I64 x,I64 y,
+    I64 fg=YELLOW,I64 inner_border=DKGRAY,I64 outer_border=BLACK,
+    U8 *fmt,...)
+{//Formatted version of GrFancyPutS().
+  U8 *buf=StrPrintJoin(NULL,fmt,argc,argv);
+  if (!dc) dc=gr.dc;
+  GrFancyPutS(dc,x,y,buf,fg,inner_border,outer_border);
+  Free(buf);
+}
+
+U32 tink_png_crc[256];
+Bool tink_png_crc_inited;
+
+U0 TinkPngInit()
+{
+  U32 c;
+  I64 n,k;
+  for (n=0;n<256;n++) {
+    c=n;
+    for (k=0;k<8;k++)
+      if (c&1)
+	c=0xEDB88320^(c>>1);
+      else
+	c>>=1;
+    tink_png_crc[n]=c;
+  }
+  tink_png_crc_inited=TRUE;
+}
+
+U0 TinkPngPut32(U8 *p,U32 n)
+{
+  p[0]=n>>24;
+  p[1]=n>>16;
+  p[2]=n>>8;
+  p[3]=n;
+}
+
+U8 *TinkPngChunk(U8 *p,U8 *kind,U8 *data,I64 n)
+{
+  I64 i;
+  U32 crc=0xFFFFFFFF;
+  TinkPngPut32(p,n);
+  MemCpy(p+4,kind,4);
+  if (data && data!=p+8)
+    MemCpy(p+8,data,n);
+  for (i=4;i<8+n;i++)
+    crc=tink_png_crc[(crc^p[i])&255]^(crc>>8);
+  TinkPngPut32(p+8+n,crc^0xFFFFFFFF);
+  return p+12+n;
+}
+
+public Bool DC2Png(CDC *dc,U8 *filename)
+{//Write visible indexed image as uncompressed-deflate PNG, masking ROP bits.
+  I64 i,x,width,height,pitch,len,blocks,zlen,n,raw,x1=0,y1=0;
+  U32 a=1,b=0;
+  U8 ihdr[13],pal[COLORS_NUM*3],sig[8],*out,*p,*z;
+  CBGR48 color;
+  Bool okay;
+  if (!tink_png_crc_inited) TinkPngInit;
+  if (!dc || !dc->body || !filename) return FALSE;
+  width=dc->width;
+  height=dc->height;
+  pitch=dc->width_internal;
+  if (width<1 || height<1 || width>4096 || height>4096 ||
+      pitch<width || pitch>4096)
+    return FALSE;
+  len=(width+1)*height;
+  blocks=(len+65534)/65535;
+  zlen=2+5*blocks+len+4;
+  out=MAlloc(8+25+(12+sizeof(pal))+(12+zlen)+12);
+  if (!out) return FALSE;
+  sig[0]=137; sig[1]='P'; sig[2]='N'; sig[3]='G';
+  sig[4]=13; sig[5]=10; sig[6]=26; sig[7]=10;
+  MemCpy(out,sig,8);
+  TinkPngPut32(ihdr,width);
+  TinkPngPut32(ihdr+4,height);
+  ihdr[8]=8;
+  ihdr[9]=3;
+  ihdr[10]=0; ihdr[11]=0; ihdr[12]=0;
+  for (i=0;i<COLORS_NUM;i++) {
+    color=GrPaletteColorGet(i);
+    pal[3*i]=color.r/257;
+    pal[3*i+1]=color.g/257;
+    pal[3*i+2]=color.b/257;
+  }
+  p=TinkPngChunk(out+8,"IHDR",ihdr,13);
+  p=TinkPngChunk(p,"PLTE",pal,sizeof(pal));
+  z=p+8;
+  *z++=0x78; *z++=0x01;
+  for (raw=len;raw;) {
+    n=MinI64(raw,65535);
+    *z++=(n==raw);
+    *z++=n; *z++=n>>8;
+    *z++=~n; *z++=(~n)>>8;
+    raw-=n;
+    for (i=0;i<n;i++) {
+      if (!x1)
+	x=0;
+      else
+	x=dc->body[y1*pitch+x1-1]&15;
+      *z++=x;
+      a=(a+x)%65521;
+      b=(b+a)%65521;
+      x1++;
+      if (x1>width) {
+	x1=0;
+	y1++;
+      }
+    }
+  }
+  TinkPngPut32(z,(b<<16)|a);
+  p=TinkPngChunk(p,"IDAT",p+8,zlen);
+  p=TinkPngChunk(p,"IEND",NULL,0);
+  okay=FileWrite(filename,out,p-out)!=0;
+  Free(out);
+  return okay;
+}

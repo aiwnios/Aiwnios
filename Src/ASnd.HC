@@ -379,3 +379,134 @@ public CTask *Sweep(I64 mS,F64 ona1,F64 ona2)
   } else
     return NULL;
 }
+
+// Tinkwanios Adam/Snd/SndWave.HC at bbdf1b8c; see LICENSE.Tinkwanios.
+// Uses `pi` rather than raw CP437 0xE3 so ASnd.HC remains plain ASCII.
+F64 SinPhaseCont(F64 last_y,F64 last_dydt,F64 current_amp,F64 phase_offset)
+{//Next sample of sin waveform.
+  F64 phase=last_y/current_amp;
+  if (phase>1.0) phase=1.0;
+  if (phase<-1.0) phase=-1.0;
+  if (last_dydt<0)
+    phase=pi-ASin(phase);
+  else
+    phase=ASin(phase);
+  return phase-phase_offset;
+}
+
+public CSndWaveCtrl *SndWaveCtrlNew(I64 sample_rate=8000,I64 sample_bits=24,
+    I64 channels=2,CTask *mem_task=NULL)
+{//MAlloc ctrl struct for generating waveforms.
+  CSndWaveCtrl *swc=CAlloc(sizeof(CSndWaveCtrl),mem_task);
+  swc->freq_multiplier=1.0;
+  swc->amp_multiplier=1.0;
+  swc->sample_rate=sample_rate;
+  swc->sample_bits=sample_bits;
+  swc->channels=channels;
+  swc->last_dydt=1.0;
+  return swc;
+}
+
+public U0 SndWaveCtrlDel(CSndWaveCtrl *swc)
+{//Free waveform ctrl.
+  Free(swc);
+}
+
+public U0 SndWaveAddBuf(CSndWaveCtrl *swc,U8 *buf,I64 num_samples,
+    F64 _freq,I64 _waveform=WF_SQUARE,F64 _amp=1.0,F64 _left=1.0,F64 _right=1.0)
+{//Add waveform to PCM buffer (supports 16, 24, and 32 bits).
+#ifndef TARGET_E2K
+  I64 reg i,reg j,reg k;
+  F64 a,f,amp,reg phase;
+#else
+  I64 i,j,k;
+  F64 a,f,amp,phase;
+#endif
+  if (!swc) return;
+  _freq*=swc->freq_multiplier;
+  _amp*=swc->amp_multiplier;
+  if (!_freq||!_amp) {
+    swc->last_y=swc->phase=0;
+    swc->last_dydt=1.0;
+    return;
+  }
+  phase=swc->phase;
+  i=0;
+  amp=Min(I32_MAX,I32_MAX*_amp);
+  f=2*pi/swc->sample_rate*_freq;
+  switch (_waveform) {
+    case WF_NOISE:
+      a=2.0/pi*amp;
+      break;
+    case WF_SAWTOOTH:
+      a=amp/pi;
+      break;
+    case WF_SINE:
+      phase=SinPhaseCont(swc->last_y,swc->last_dydt,amp,0.0);
+      break;
+  }
+  while (phase<0) phase+=2*pi;
+  while (phase>=2*pi) phase-=2*pi;
+  num_samples*=swc->channels;
+  while (i<num_samples) {
+    switch (_waveform) {
+      case WF_SQUARE:
+	if (phase>=pi) j=-amp; else j=amp;
+	break;
+      case WF_SINE:
+	j=amp*Sin(phase);
+	break;
+      case WF_TRI:
+	if (phase>=pi) {
+	  swc->last_y=swc->next_y;
+	  swc->next_y=-amp*Sign(swc->last_y)+.00001;
+	  phase-=pi;
+	}
+	j=(swc->last_y*(pi-phase)+swc->next_y*phase)/pi;
+	break;
+      case WF_SAWTOOTH:
+	j=a*(phase-pi);
+	break;
+      case WF_NOISE:
+	if (phase<pi) {
+	  if (phase<f) {
+	    swc->last_y=swc->next_y;
+	    swc->next_y=a*RandI16/U16_MAX;
+	  }
+	  j=swc->last_y*(pi-phase)+swc->next_y*phase;
+	} else {
+	  if (phase-pi<f) {
+	    swc->last_y=swc->next_y;
+	    swc->next_y=a*RandI16/U16_MAX;
+	  }
+	  j=swc->last_y*(2.0*pi-phase)+swc->next_y*(phase-pi);
+	}
+	break;
+    }
+    k=j*_left;
+    if (swc->sample_bits==16) {
+      k>>=16;
+      buf(I16 *)[i++]+=k;
+    } else {
+      if (swc->sample_bits==24) k&=0xFFFFFF00;
+      buf(I32 *)[i++]+=k;
+    }
+    if (swc->channels==2) {
+      k=j*_right;
+      if (swc->sample_bits==16) {
+	k>>=16;
+	buf(I16 *)[i++]+=k;
+      } else {
+	if (swc->sample_bits==24) k&=0xFFFFFF00;
+	buf(I32 *)[i++]+=k;
+      }
+    }
+    phase+=f;
+    while (phase>=2*pi) phase-=2*pi;
+  }
+  if (_waveform==WF_SINE) {
+    swc->last_y=amp*Sin(phase);
+    swc->last_dydt=Cos(phase);
+  }
+  swc->phase=phase;
+}

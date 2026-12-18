@@ -706,3 +706,42 @@ U0 HeapWho() {
   DocInsDoc(DocPut(Fs),poop);
   HeapCtrlDel(dummy);
 }
+
+public I64 UnusedStk(CTask *task=NULL)
+{//Approximate unused bytes remaining on task's stack.
+  U8 *sp=NULL;
+  if (!task) task=Fs;
+  if (!task->stk) return 0;
+  if (task==Fs) {
+#ifdef TARGET_WASM
+    // WASM linear stack lives outside CTask.stk; return a conservative budget.
+    return MEM_DFT_STK/2;
+#else
+    sp=GetRBP;
+#endif
+  } else {
+#ifdef TARGET_X86
+    sp=task->context_save_area[2];
+#endif
+#ifdef TARGET_AARCH64
+    sp=task->context_save_area[11];
+#endif
+#ifdef TARGET_RISCV
+    sp=task->context_save_area[2];
+#endif
+#ifdef TARGET_S390X
+    sp=task->context_save_area[2];
+#endif
+#ifdef TARGET_SAVED_CONTEXT
+    sp=TaskContextGetRBP(task->context_save_area);
+#endif
+  }
+  if (sp && ChkOnStk(sp,task))
+    return sp-task->stk;
+  // JobQue workers run on an OS thread stack rather than CTask.stk; return a
+  // conservative budget so recursion depth guards (e.g. Chess) do not falsely
+  // trip StkOverflow on worker cores.
+  if (task==Fs)
+    return MEM_DFT_STK/2;
+  return 0;
+}

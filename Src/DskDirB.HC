@@ -260,3 +260,36 @@ Bool DirMk(U8 *filename,I64 entry_cnt=0)
   }
   return res;
 }
+
+// Tinkwanios Kernel/BlkDev/DskDirC.HC at bbdf1b8c; see LICENSE.Tinkwanios.
+public Bool IsFile(U8 *filename)
+{//Test if file exists; spells out args because stage-1 C ignores implicit defaults.
+  I64 old_silent=Silent(ON),res;
+  try {
+    res=Dir(filename,FALSE);
+  } catch {
+    res=0;
+    Fs->catch_except=TRUE;
+  }
+  Silent(old_silent);
+  return res>0;
+}
+
+public Bool IsFileZorNotZ(U8 *filename)
+{//Test if file exists, trying filename with .Z toggled if not found as-is.
+  U8 *altname;
+  Bool res=IsFile(filename);
+  if (!res) {
+    altname=ToggleZorNotZ(filename);
+    res=IsFile(altname);
+    Free(altname);
+  }
+  return res;
+}
+
+public Bool Cdd(U8 *dirname=NULL,Bool make_dirs=FALSE)
+{//Change directory and list contents.
+  if (Cd(dirname,make_dirs))
+    return Dir(".",FALSE)>0;
+  return FALSE;
+}

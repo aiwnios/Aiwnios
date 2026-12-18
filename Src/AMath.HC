@@ -77,3 +77,10 @@ public Complex *CPoly(Complex *dst,I64 n,Complex *zeros,Complex *x)
     CEqu(dst,1.0,0.0);
   return dst;
 }
+
+#help_index "Math/Random"
+public I64 RandRange(I64 min=0,I64 max)
+{//Return a random integer in [min, max] (Tinkwanios Adam/AMath.HC).
+  if (max<min) return min;
+  return (RandU32()(U64)*(max-min+1))>>32+min;
+}

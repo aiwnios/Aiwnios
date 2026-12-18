@@ -1,6 +1,7 @@
 // Tinkwanios Adam/Snd/SndWave.HC and the waveform ABI in Kernel/KernelA.HH at bbdf1b8c97066ffe209e8e0a47f75a27dbf5f9a1.
 // The Tinkerer; license in ../LICENSE.
 
+#ifndef WF_WAVEFORMS_NUM
 class CSndWaveCtrl
 {
   I64 sample_rate,sample_bits,channels;
@@ -14,6 +15,7 @@ class CSndWaveCtrl
 #define WF_SAWTOOTH		4
 #define WF_NOISE		5
 #define WF_WAVEFORMS_NUM	6
+#endif
 
 
 F64 SinPhaseCont(F64 last_y,F64 last_dydt,

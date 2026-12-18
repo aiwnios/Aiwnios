@@ -178,6 +178,17 @@ U0 MsHardSet(I64 x,I64 y,I64 z,I64 l,I64 r)
   ms_hard.prescale.z=z/ms_hard.scale.z/ms_grid.z_speed;
   ms_hard.bttns[0]=l;
   ms_hard.bttns[1]=r;
+  // Accumulate relative deltas when raw mouse mode is active (e.g. CF2).
+  if (ms_hard.raw_mode) {
+    ms_hard.raw_data.x+=x-ms_hard.raw_last.x;
+    ms_hard.raw_data.y+=y-ms_hard.raw_last.y;
+    ms_hard.raw_data.z+=z-ms_hard.raw_last.z;
+    if (l) ms_hard.raw_bttns[0]=TRUE;
+    if (r) ms_hard.raw_bttns[1]=TRUE;
+  }
+  ms_hard.raw_last.x=x;
+  ms_hard.raw_last.y=y;
+  ms_hard.raw_last.z=z;
   MsHardSetPost;
 }
 
@@ -217,3 +228,27 @@ U0 HMSSet4(I64 x,I64 y,I64 z,I64 lr) {
   LBtr(&ms_mtx,0);
 }
 SetMSCallback(&HMSSet4);
+
+// Placed after SetMSCallback so JVM mouse_start.py body() slices remain intact.
+public U0 MsRawRst()
+{//Clear accumulated raw mouse deltas and latched raw buttons.
+  ms_hard.raw_data.x=0;
+  ms_hard.raw_data.y=0;
+  ms_hard.raw_data.z=0;
+  ms_hard.raw_bttns[0]=FALSE;
+  ms_hard.raw_bttns[1]=FALSE;
+  ms_hard.raw_bttns[2]=FALSE;
+  ms_hard.raw_bttns[3]=FALSE;
+  ms_hard.raw_bttns[4]=FALSE;
+}
+
+public Bool MsRaw(Bool val,CTask *task=NULL)
+{//Enable or disable raw mouse delta tracking (used by Apps/CF2).
+  Bool old_val=ms_hard.raw_mode;
+  task;
+  ms_hard.raw_mode=val;
+  ms.show=!val;
+  if (val)
+    MsRawRst;
+  return old_val;
+}

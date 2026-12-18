@@ -186,6 +186,8 @@ U0 CallPooPoo() {
   Exit;
 }
 
+I64 spawn_task_num_mtx;
+
 CTask *Spawn(U0 (*fp_start_addr)(U8 *data),U8 *data=NULL,U8 *task_name=NULL,
 	I64 target_cpu=-1,	//-1 for current CPU. See $LK,"multi-core",A="FI:::/Demo/MultiCore/LoadTest.HC"$.
 	CTask *parent=NULL,	//NULL means adam
@@ -206,6 +208,13 @@ CTask *Spawn(U0 (*fp_start_addr)(U8 *data),U8 *data=NULL,U8 *task_name=NULL,
   task->parent_task=parent;
   task->gs=parent->gs;
   TaskInit(task,stk_size);
+  // Assign monotonic task_num in Spawn() (not TaskInit()) so BirthWait(&t, prev)
+  // distinguishes consecutive popups without adding a sys_num_spawned_tasks
+  // data import to JVM's TaskInit slice or an IET_MAIN record before TaskInit.
+  while (LBts(&spawn_task_num_mtx,0))
+    PAUSE
+  task->task_num=++sys_num_spawned_tasks;
+  LBtr(&spawn_task_num_mtx,0);
   // AIWNIOS_makecontext reserves the 8 bytes a real `call` would push, so a
   // fresh task enters CallPooPoo with rsp%16==8 like any other callee.  Don't
   // subtract 8 here too -- the FFI thunk no longer realigns misaligned callers.

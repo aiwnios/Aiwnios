@@ -471,6 +471,7 @@ public Bool AiwnWasmQueueCommand(U8 *text)
 #include "LineRep.HC"
 #include "LinkChk.HC"
 #include "StrUtils.HC"
+#include "TinkCompat.HC"
 if(!IsCmdLineMode&&!IsCmdLineMode2)
   DrawWindowNew;
 #ifdef GEN_HEADERS

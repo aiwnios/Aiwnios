@@ -283,3 +283,78 @@ public U0 ClassCpy(U8 *dst,U8 *src,I64 n_elem=1,I64 s_elem=firstsize)
 {
   MemCpy(dst,src,n_elem*s_elem);
 }
+
+// Tinkwanios compatibility helpers (Kernel/KMisc.HC at bbdf1b8c; see LICENSE.Tinkwanios).
+// Appended after ClassCpy so JVM boot slices on earlier KMisc.HC functions stay intact.
+I64 TinkArrayBytes(I64 count,I64 width)
+{
+  if (count<=0 || width<=0 || count>I64_MAX/width)
+    return 0;
+  return count*width;
+}
+
+public U0 ArrayZero(U8 *ptr,I64 n_elem,I64 s_elem=firstsize)
+{//Zero n_elem elements of size s_elem (defaults to firstsize).
+  I64 n=TinkArrayBytes(n_elem,s_elem);
+  if (ptr && n) MemSet(ptr,0,n);
+}
+
+public Bool ArrayMAlloc(U8 **ptr,I64 n_elem,I64 s_elem=firstsize)
+{//Allocate uninitialized array for n_elem elements of size s_elem.
+  I64 n=TinkArrayBytes(n_elem,s_elem);
+  U8 *array;
+  if (!ptr || !n || !(array=MAlloc(n))) return FALSE;
+  *ptr=array;
+  return TRUE;
+}
+
+public Bool ArrayCAlloc(U8 **ptr,I64 n_elem,I64 s_elem=firstsize)
+{//Allocate zeroed array for n_elem elements of size s_elem.
+  I64 n=TinkArrayBytes(n_elem,s_elem);
+  U8 *array;
+  if (!ptr || !n || !(array=CAlloc(n))) return FALSE;
+  *ptr=array;
+  return TRUE;
+}
+
+public U8 *ReAlloc(U8 *ptr,I64 size=firstsize)
+{//Resize allocation while preserving old readable extent on failure or growth.
+  U8 *array;
+  if (size<0) return NULL;
+  if (!size) {
+    Free(ptr);
+    return NULL;
+  }
+  if (!(array=MAlloc(size))) return NULL;
+  if (ptr) {
+    MemCpy(array,ptr,MinI64(MSize(ptr),size));
+    Free(ptr);
+  }
+  return array;
+}
+
+public Bool ArrayReAlloc(U8 **ptr,I64 n_elem,I64 s_elem=firstsize)
+{//Resize array in-place via ReAlloc; leaves *ptr intact if resize fails.
+  I64 n=TinkArrayBytes(n_elem,s_elem);
+  U8 *array;
+  if (!ptr || !n || !(array=ReAlloc(*ptr,n))) return FALSE;
+  *ptr=array;
+  return TRUE;
+}
+
+public I64 ArraySize(U8 *ptr,I64 s_elem=firstsize)
+{//Return element capacity of allocated array.
+  if (!ptr || s_elem<=0) return 0;
+  return MSize(ptr)/s_elem;
+}
+
+public U0 CPURep(Bool full=FALSE)
+{//Report number of cores and the tick frequency.
+  full;
+  "%03X Cores %6h?nHz\n",mp_cnt,ToF64(cnts.time_stamp_freq);
+}
+
+public I64 GetTSC()
+{//Hosted high-precision clock in microseconds; KbdMsEvtTime clamps against jiffies.
+  return __GetTicksHP;
+}
