@@ -1,6 +1,6 @@
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
-#include "cl_bridge.h"
+#include "aiwn_backend.h"
 #include <string.h>
 #if AIWN_ARCH_E2K
 #include "aiwn_asm.h"

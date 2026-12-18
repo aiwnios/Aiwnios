@@ -49,8 +49,6 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
-# the CL_* contract is consumed by the AIR backend across all architectures.
-list(APPEND C_SOURCES cl_bridge.c)
 
 if (AIWN_JVM_EMBED)
   add_library(aiwnios SHARED ${C_SOURCES})

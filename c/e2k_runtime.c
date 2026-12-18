@@ -7,7 +7,7 @@
 #include "e2k_runtime.h"
 #include "aiwn_asm.h"
 #include "aiwn_mem.h"
-#include "cl_bridge.h"
+#include "aiwn_backend.h"
 #include "vendor/air/src/e2k_bridge.h"
 #include "vendor/air/src/e2k_encode.h"
 #include "vendor/air/src/e2k_thunk.h"

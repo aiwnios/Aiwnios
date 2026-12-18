@@ -46,12 +46,8 @@ cc_library(
 cc_library(
     name = "backend_c",
     srcs = ["backend.c"],
-    copts = [
-        "-fno-exceptions",
-        "-fno-stack-protector",
-        "-Wno-unused-parameter",
-    ] + AIWN_GLOBAL_ARCH_COPTS,
-    local_defines = _WASM_HCRT_DEFINES,
+    copts = _COMMON_C_COPTS + ["-Wno-unused-parameter"],
+    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
     deps = [
         ":hdrs",
         "@air//:headers",
@@ -70,18 +66,6 @@ cc_library(
         "//bazel:skip_mimalloc": [],
         "//conditions:default": ["//vendor/mimalloc:mimalloc_override"],
     }),
-)
-
-cc_library(
-    name = "cl_bridge",
-    srcs = ["cl_bridge.c"],
-    copts = _COMMON_C_COPTS,
-    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
-    deps = [
-        ":hdrs",
-        "//vendor/argtable3",
-        "//vendor/isocline",
-    ],
 )
 
 cc_library(
@@ -172,7 +156,7 @@ cc_library(
     copts = _COMMON_C_COPTS,
     local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
     deps = [
-        ":cl_bridge",
+        ":backend_c",
         ":compiler_frontend",
         ":hdrs",
         ":runtime_core",

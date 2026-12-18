@@ -30,7 +30,7 @@
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #endif
-#include "cl_bridge.h"
+#include "aiwn_backend.h"
 #include "backend/aot_inline_bridge.h"
 #include "backend/jvm_bridge.h"
 #include "hc_ir_mirror.h" // Stage 0 IR handoff descriptor

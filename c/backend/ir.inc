@@ -138,7 +138,7 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
 // ---- zero-copy IR view ------------------------------------------------------
 // No snapshot, no translation, no second graph: hand the backend the borrowed
 // CIRArray's chunk table and execution-order list.  CL_IrNode()/CL_IrLink()
-// in cl_bridge.h resolve nodes in place; the arena stays owned by HolyC (or by
+// in aiwn_backend.h resolve nodes in place; the arena stays owned by HolyC (or by
 // the C code context) for the whole compile.  There is no per-thread scratch
 // buffer and no generation map to clear, so the cost is independent of the
 // arena's lifetime size (it reaches ~500k slots over a bootstrap).

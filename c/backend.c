@@ -1,11 +1,12 @@
-// HolyC-to-AIR backend. The private implementation fragments below form one
-// translation unit: helpers and state stay private, and hot lowering calls
-// remain eligible for inlining on every target.
-#include "cl_bridge.h"
+// HolyC-to-AIR backend and C <-> AIR bridge. The private implementation
+// fragments below form one translation unit: helpers and state stay private, and
+// hot lowering calls remain eligible for inlining on every target.
+#include "aiwn_backend.h"
 
 #include "aiwn_hash.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
+#include "aiwn_multic.h"
 
 #include "aiwn_arch.h"
 #if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
@@ -28,6 +29,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,3 +213,26 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
     fprintf(stderr, "AIR backend: %s\n", aiwn_err_msg);
   return result;
 }
+
+// ---------------------------------------------------------------------------
+// C <-> AIR bridge subsections (merged into backend TU)
+// ---------------------------------------------------------------------------
+#define CL_IS_SET(p) ((p) && (void *)(p) != INVALID_PTR)
+extern int64_t DoNothing(void);
+
+// CAsmReloc and AsmRelocOut must stay byte-identical: CL_AsmRelocAt copies
+// between them field-by-field, and the backend relies on the sizes matching.
+_Static_assert(sizeof(CAsmReloc) == sizeof(AsmRelocOut),
+               "CAsmReloc size changed");
+_Static_assert(__builtin_offsetof(CAsmReloc, addend) ==
+                   __builtin_offsetof(AsmRelocOut, addend),
+               "CAsmReloc addend offset changed");
+_Static_assert(__builtin_offsetof(CAsmReloc, name) ==
+                   __builtin_offsetof(AsmRelocOut, name),
+               "CAsmReloc name offset changed");
+
+#include "backend/ir.inc"
+#include "backend/symbols.inc"
+#include "backend/asm_relocs.inc"
+#include "backend/runtime.inc"
+#include "backend/ffi_thunks.inc"

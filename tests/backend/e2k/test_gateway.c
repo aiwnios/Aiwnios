@@ -4,7 +4,7 @@
 #include "c/aiwn_asm.h"
 #include "c/aiwn_lexparser.h"
 #include "c/aiwn_mem.h"
-#include "c/cl_bridge.h"
+#include "c/aiwn_backend.h"
 #include "c/e2k_runtime.h"
 #include "vendor/air/src/e2k_bridge.h"
 #include "vendor/air/src/e2k_encode.h"

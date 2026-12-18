@@ -23,7 +23,7 @@ run ./test_host
   -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-pointer-sign \
   -I"$build/c" -I"$root/c" -I"$root" -I"$air/include" \
   "$root/tests/backend/e2k/test_threads.c" \
-  "$root/c/e2k_runtime.c" "$root/c/ffi_gen.c" "$root/c/multic.c" "$root/c/cl_bridge.c" \
+  "$root/c/e2k_runtime.c" "$root/c/ffi_gen.c" "$root/c/multic.c" "$root/c/backend.c" \
   "$root/c/cque.c" "$root/c/mem.c" "$air/src/e2k_gateway.S" \
   "$air/src/e2k_bridge.c" "$air/src/e2k_encode.c" "$air/src/e2k_thunk.c" \
   -o test_threads

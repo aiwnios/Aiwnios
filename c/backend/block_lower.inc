@@ -116,34 +116,28 @@ static void air_reset_ctx(AirLower *al) {
     memset(al->label_map, 0, (size_t)al->label_map_cap * sizeof *al->label_map);
   al->niregs = 0;
   al->nfregs = 0;
-  al->f.nv = 0;
-  al->f.nb = 0;
-  al->f.nswitches = 0;
-  al->f.nswitch_cases = 0;
-  al->f.nvars = 0;
-  al->f.ncalls = 0;
-  al->f.ncall_args = 0;
-  al->f.nasms = 0;
-  al->f.argc = 0;
-  al->f.ret_f64 = 0;
-  al->f.is_vararg = 0;
-  al->f.has_setjmp = 0;
-  al->f.is_aot = 0;
+  AirValue *v_buf = al->f.v; unsigned vcap = al->f.vcap;
+  AirBlock *b_buf = al->f.block; unsigned bcap = al->f.bcap;
+  AirSwitch *sw_buf = al->f.switches; unsigned swcap = al->f.switchcap;
+  AirSwitchCase *swc_buf = al->f.switch_cases; unsigned swccap = al->f.switch_casecap;
+  AirVar *var_buf = al->f.vars; unsigned varcap = al->f.varcap;
+  AirCall *call_buf = al->f.calls; unsigned callcap = al->f.callcap;
+  AirCallArg *ca_buf = al->f.call_args; unsigned cacap = al->f.call_argcap;
+  AirRawAsm *asm_buf = al->f.asms; unsigned asmcap = al->f.asmcap;
+  uint8_t *pf64_buf = al->f.param_f64; unsigned pcap = al->f.param_cap;
+  memset(&al->f, 0, sizeof al->f);
+  al->f.v = v_buf; al->f.vcap = vcap;
+  al->f.block = b_buf; al->f.bcap = bcap;
+  al->f.switches = sw_buf; al->f.switchcap = swcap;
+  al->f.switch_cases = swc_buf; al->f.switch_casecap = swccap;
+  al->f.vars = var_buf; al->f.varcap = varcap;
+  al->f.calls = call_buf; al->f.callcap = callcap;
+  al->f.call_args = ca_buf; al->f.call_argcap = cacap;
+  al->f.asms = asm_buf; al->f.asmcap = asmcap;
+  al->f.param_f64 = pf64_buf; al->f.param_cap = pcap;
   al->f.skip_verify = !CL_GetVerifyCode();
-  al->f.e2k_code_page_offset = 0;
-  al->f.e2k_stats = NULL;
-  al->f.block_counts = NULL;
-  al->f.branch_prob = NULL;
   al->pgo_cfg_hash = 0;
   al->pgo_has_hash = 0;
-  al->f.frame_size = 0;
-  al->f.neg_span = 0;
-  al->f.extra_frame = 0;
-  al->f.npins = 0;
-  al->f.bc_base = 0;
-  al->f.bc_span = 0;
-  al->f.bc_shadow = 0;
-  al->f.bc_fail_fn = 0;
   al->cur_block = 0;
   al->sealed = 0;
   al->line = 0;
@@ -208,14 +202,16 @@ static unsigned air_emit(AirLower *al, AirOp op, AirType ty,
   }
   unsigned id = f->nv++;
   AirValue *v = &f->v[id];
-  v->op = op;
-  v->type = ty;
-  v->a = a;
-  v->b = b;
-  v->c = c;
-  v->aux = aux;
-  v->imm = imm;
-  v->line = al->line;
+  *v = (AirValue){
+      .op = op,
+      .type = ty,
+      .a = a,
+      .b = b,
+      .c = c,
+      .aux = aux,
+      .imm = imm,
+      .line = al->line,
+  };
   f->block[al->cur_block].end = f->nv;
   return id;
 }
@@ -731,18 +727,17 @@ static unsigned air_emit_call(AirLower *al, unsigned callee, int is_short,
   }
   unsigned cid = f->ncalls++;
   AirCall *c = &f->calls[cid];
-  c->arg_start = f->ncall_args;
-  c->nargs = nargs;
-  c->ret_f64 = (uint8_t)(ret_f64 != 0);
-  c->is_vararg = (uint8_t)(is_vararg != 0);
-  c->is_short = (uint8_t)is_short;
-  c->has_vargc_val = (uint8_t)(has_vargc_val != 0);
-  c->frame_read_only = 0;
-  c->is_self_tail = 0;
-  c->is_sibling_tail = 0;
-  c->short_data_idx = short_data_idx;
-  c->vargc_imm = vargc_imm;
-  c->vargc_val = vargc_val;
+  *c = (AirCall){
+      .arg_start = f->ncall_args,
+      .nargs = nargs,
+      .ret_f64 = (uint8_t)(ret_f64 != 0),
+      .is_vararg = (uint8_t)(is_vararg != 0),
+      .is_short = (uint8_t)is_short,
+      .has_vargc_val = (uint8_t)(has_vargc_val != 0),
+      .short_data_idx = short_data_idx,
+      .vargc_imm = vargc_imm,
+      .vargc_val = vargc_val,
+  };
   if (nargs) {
     memcpy(&f->call_args[f->ncall_args], args, nargs * sizeof *args);
     f->ncall_args += nargs;
@@ -3061,6 +3056,53 @@ fail_link:
 }
 #endif /* __EMSCRIPTEN__ */
 #endif /* AIWN_BLOCK_WASM */
+#if AIWN_BLOCK_NATIVE || AIWN_BLOCK_E2K
+static void air_pgo_build_edges(const AirFunction *f, AiwnPgoBlockEdge *edges,
+                                uint64_t *cfg_hash_out) {
+  for (unsigned k = 0; k < f->nb; k++) {
+    const AirBlock *b = &f->block[k];
+    edges[k].pad[0] = edges[k].pad[1] = edges[k].pad[2] = 0;
+    if (b->exit == AIR_JMP) {
+      edges[k].exit = AIWN_PGO_EXIT_JMP;
+      edges[k].target = b->target;
+      edges[k].fall = 0;
+    } else if (b->exit == AIR_JNZ) {
+      edges[k].exit = AIWN_PGO_EXIT_JNZ;
+      edges[k].target = b->target;
+      edges[k].fall = (k + 1u < f->nb) ? (k + 1u) : 0u;
+    } else {
+      edges[k].exit = AIWN_PGO_EXIT_OTHER;
+      edges[k].target = 0;
+      edges[k].fall = 0;
+    }
+  }
+  *cfg_hash_out = AiwnPgoCfgHash(f->nb, edges);
+}
+
+static void air_pgo_attach_use(AirFunction *f, const char *fn_name,
+                               uint64_t cfg_hash) {
+  if (!AiwnPgoUseEnabled() || !fn_name || !*fn_name || !f->nb) return;
+  AiwnPgoFnData data;
+  if (AiwnPgoLookup(fn_name, f->nb, cfg_hash, &data)) {
+    f->block_counts = data.block_counts;
+    f->branch_prob = data.branch_prob;
+  }
+}
+
+static uint64_t air_pgo_compute_cfg_hash(const AirFunction *f) {
+  if (!f->nb) return 0;
+  AiwnPgoBlockEdge stack_edges[64];
+  AiwnPgoBlockEdge *edges =
+      f->nb <= 64u ? stack_edges
+                   : (AiwnPgoBlockEdge *)malloc((size_t)f->nb * sizeof *edges);
+  if (!edges) return 0;
+  uint64_t cfg_hash = 0;
+  air_pgo_build_edges(f, edges, &cfg_hash);
+  if (edges != stack_edges) free(edges);
+  return cfg_hash;
+}
+#endif
+
 #if AIWN_BLOCK_NATIVE
 static void air_location(char **dbg, int64_t slots, int64_t min, int line,
                          char *entry, unsigned off, unsigned len) {
@@ -3210,51 +3252,6 @@ static void air_dump_failure(const AirLower *al, CCmpCtrl *cc,
 #endif
 
 #include "tier.inc"
-
-static void air_pgo_build_edges(const AirFunction *f, AiwnPgoBlockEdge *edges,
-                                uint64_t *cfg_hash_out) {
-  for (unsigned k = 0; k < f->nb; k++) {
-    const AirBlock *b = &f->block[k];
-    edges[k].pad[0] = edges[k].pad[1] = edges[k].pad[2] = 0;
-    if (b->exit == AIR_JMP) {
-      edges[k].exit = AIWN_PGO_EXIT_JMP;
-      edges[k].target = b->target;
-      edges[k].fall = 0;
-    } else if (b->exit == AIR_JNZ) {
-      edges[k].exit = AIWN_PGO_EXIT_JNZ;
-      edges[k].target = b->target;
-      edges[k].fall = (k + 1u < f->nb) ? (k + 1u) : 0u;
-    } else {
-      edges[k].exit = AIWN_PGO_EXIT_OTHER;
-      edges[k].target = 0;
-      edges[k].fall = 0;
-    }
-  }
-  *cfg_hash_out = AiwnPgoCfgHash(f->nb, edges);
-}
-
-static void air_pgo_attach_use(AirFunction *f, const char *fn_name,
-                               uint64_t cfg_hash) {
-  if (!AiwnPgoUseEnabled() || !fn_name || !*fn_name || !f->nb) return;
-  AiwnPgoFnData data;
-  if (AiwnPgoLookup(fn_name, f->nb, cfg_hash, &data)) {
-    f->block_counts = data.block_counts;
-    f->branch_prob = data.branch_prob;
-  }
-}
-
-static uint64_t air_pgo_compute_cfg_hash(const AirFunction *f) {
-  if (!f->nb) return 0;
-  AiwnPgoBlockEdge stack_edges[64];
-  AiwnPgoBlockEdge *edges =
-      f->nb <= 64u ? stack_edges
-                   : (AiwnPgoBlockEdge *)malloc((size_t)f->nb * sizeof *edges);
-  if (!edges) return 0;
-  uint64_t cfg_hash = 0;
-  air_pgo_build_edges(f, edges, &cfg_hash);
-  if (edges != stack_edges) free(edges);
-  return cfg_hash;
-}
 
 #if AIWN_BLOCK_NATIVE
 static void air_pgo_instrument_fn(AirLower *al, const char *fn_name) {

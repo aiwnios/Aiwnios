@@ -16,7 +16,6 @@ _RUNTIME_LINKOPTS = [
 _RUNTIME_DEPS = [
     "//asm:ffi",
     "//c:backend_air",
-    "//c:cl_bridge",
     "//c:compiler_frontend",
     "//c:hdrs",
     "//c:runtime_core",
