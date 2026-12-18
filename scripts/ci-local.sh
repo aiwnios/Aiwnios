@@ -281,8 +281,129 @@ run_e2k() {
 }
 
 run_s390x() {
+  # Always run the fast host s390x AIR / swapctx / HolyC asm+disasm checks first.
   AIWN_BUILD_JOBS="$JOBS" AIWN_S390X_BUILD_DIR="$CI_ROOT/s390x" \
     "$ROOT/tests/check_s390x.sh"
+
+  # 1. Preferred: real linux/s390x Debian Bookworm container build + -db bootstrap + tests.
+  if command -v docker >/dev/null 2>&1 &&
+     docker run --rm --platform linux/s390x debian:bookworm-slim uname -m 2>/dev/null | grep -qx 's390x'; then
+    echo "==> [s390x] Running native linux/s390x container build, -db bootstrap & tests"
+    local apt_cache="$CI_ROOT/s390x-apt" ccache_dir="$CI_ROOT/s390x-ccache"
+    mkdir -p "$apt_cache" "$ccache_dir"
+    docker run --rm --platform linux/s390x \
+      -v "$ROOT:/work" \
+      -v "$apt_cache:/var/cache/apt/archives" \
+      -v "$ccache_dir:/ccache" \
+      -w /work \
+      debian:bookworm-slim bash -euo pipefail -c '
+        export DEBIAN_FRONTEND=noninteractive
+        rm -f /etc/apt/apt.conf.d/docker-clean
+        apt-get update
+        apt-get install -y --no-install-recommends \
+          build-essential ccache cmake ninja-build libsdl2-dev libnuma-dev python3 ca-certificates
+        export CCACHE_DIR=/ccache SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+        cmake -S /work -B /tmp/build-s390x -G Ninja \
+          -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+          -DAIWN_LTO=OFF -DBUILD_HCRT=ON -DAIWN_RUNTIME_OUTPUT_DIRECTORY=/tmp/build-s390x
+        cmake --build /tmp/build-s390x --parallel "$(nproc)"
+        stage=/tmp/s390x-stage
+        rm -rf "$stage" && mkdir -p "$stage/Tmp"
+        ln -s /work/Src /work/Doc /work/God /work/Demo "$stage/"
+        mv /work/HCRT2.BIN /work/HCRT2.DBG.Z "$stage/"
+        rm -f /work/Registry.HC.Z /work/Src/STAGE1.HC
+        printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d\\n\", Add(20, 22);\nExitAiwnios;\n" > "$stage/smoke.HC"
+        out=$(cd "$stage" && timeout 60s /tmp/build-s390x/aiwnios -dFc -t "$stage" smoke.HC 2>&1)
+        grep -Eq "^SMOKE_OK:42[[:space:]]*$" <<< "$out" || { printf "%s\n" "$out" >&2; exit 1; }
+        cp /work/tests/t/t_math_f64.HC /work/tests/t/t_tco.HC /work/tests/t/t_mp_threads.HC "$stage/"
+        printf "#include \"t_mp_threads.HC\";\nExitAiwnios;\n" > "$stage/run_mp.HC"
+        out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" t_math_f64.HC 2>&1)
+        grep -Eq "^MATH_F64_PASS[[:space:]]*$" <<< "$out" || { printf "%s\n" "$out" >&2; exit 1; }
+        out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" t_tco.HC 2>&1)
+        grep -Eq "^TCO_PASS " <<< "$out" || { printf "%s\n" "$out" >&2; exit 1; }
+        out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" run_mp.HC 2>&1)
+        grep -Eq "^MP_THREADS_PASS([[:space:]]|$)" <<< "$out" || { printf "%s\n" "$out" >&2; exit 1; }
+        python3 /work/tests/check_dbg_info.py --dbg "$stage/HCRT2.DBG.Z" --bin "$stage/HCRT2.BIN" \
+          --exe /tmp/build-s390x/aiwnios --root "$stage"
+        for fix in \
+          /work/tests/compat/tinkwanios/Bitfield.HC \
+          /work/tests/compat/BitfieldEdges.HC \
+          /work/tests/compat/tinkwanios/FirstSize.HC \
+          /work/tests/compat/FirstSizeEdge.HC \
+          /work/tests/compat/tinkwanios/CompilerFix.HC \
+          /work/tests/compat/tinkwanios/RmParTest.HC; do
+          bash /work/tests/compat/run-tinkwanios.sh /tmp/build-s390x/aiwnios "$stage" "$fix"
+        done
+      '
+    return $?
+  fi
+
+  # 2. Fallback: local /tmp/s390x-rootfs + /tmp/s390x-sdl2 cross-compile + qemu-s390x -db flow.
+  local sysroot=${AIWN_S390X_SYSROOT:-/tmp/s390x-rootfs}
+  local sdl_dir=${AIWN_S390X_SDL2_DIR:-/tmp/s390x-sdl2/lib/cmake/SDL2}
+  local qemu_bin=""
+  if [[ -x /usr/sbin/qemu-s390x ]]; then qemu_bin=/usr/sbin/qemu-s390x
+  elif command -v qemu-s390x >/dev/null 2>&1; then qemu_bin=$(command -v qemu-s390x)
+  fi
+  if [[ -d "$sysroot/lib" && -d "$sdl_dir" && -n "$qemu_bin" ]] &&
+     command -v clang >/dev/null 2>&1 && command -v ld.lld >/dev/null 2>&1; then
+    echo "==> [s390x] Docker/binfmt unavailable; running local sysroot cross-build + qemu-s390x -db"
+    local bdir="$CI_ROOT/s390x-cross"
+    local stage="$bdir/stage"
+    local air_opt=()
+    [[ -n "${AIWN_AIR_DIR:-}" ]] && air_opt+=(-DAIWN_AIR_DIR="$AIWN_AIR_DIR")
+    cmake -S "$ROOT" -B "$bdir" -G Ninja \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DCMAKE_SYSTEM_NAME=Linux -DCMAKE_SYSTEM_PROCESSOR=s390x \
+      -DCMAKE_C_COMPILER=clang -DCMAKE_C_COMPILER_TARGET=s390x-linux-gnu \
+      -DCMAKE_ASM_COMPILER=clang -DCMAKE_ASM_COMPILER_TARGET=s390x-linux-gnu \
+      -DCMAKE_SYSROOT="$sysroot" \
+      -DCMAKE_C_FLAGS="-march=z10" \
+      -DCMAKE_ASM_FLAGS="-march=z10" \
+      -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld" \
+      -DSDL2_DIR="$sdl_dir" \
+      -DAIWN_LTO=OFF -DAIWN_SKIP_BOOTSTRAP=ON \
+      -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$bdir" \
+      "${air_opt[@]}"
+    cmake --build "$bdir" --target aiwnios --parallel "$JOBS"
+    rm -rf "$stage" && mkdir -p "$stage/Tmp"
+    ln -s "$ROOT/Src" "$ROOT/Doc" "$ROOT/God" "$ROOT/Demo" "$stage/"
+    (cd "$stage" && timeout 120s "$qemu_bin" -L "$sysroot" "$bdir/aiwnios" -db -t "$stage") > "$bdir/bootstrap.log" 2>&1 || {
+      tail -n 30 "$bdir/bootstrap.log" >&2; return 1
+    }
+    grep -Eq '^Errs:0 ' "$bdir/bootstrap.log"
+    printf 'I64 Add(I64 a, I64 b) { return a + b; }\n"SMOKE_OK:%%d\\n", Add(20, 22);\nExitAiwnios;\n' > "$stage/smoke.HC"
+    local out
+    out=$(cd "$stage" && timeout 60s "$qemu_bin" -L "$sysroot" "$bdir/aiwnios" -dFc -t "$stage" smoke.HC 2>&1)
+    grep -Eq '^SMOKE_OK:42[[:space:]]*$' <<< "$out" || { printf '%s\n' "$out" >&2; return 1; }
+    cp "$ROOT/tests/t/t_math_f64.HC" "$ROOT/tests/t/t_tco.HC" "$ROOT/tests/t/t_mp_threads.HC" "$stage/"
+    printf '#include "t_mp_threads.HC";\nExitAiwnios;\n' > "$stage/run_mp.HC"
+    out=$(cd "$stage" && timeout 90s "$qemu_bin" -L "$sysroot" "$bdir/aiwnios" -dFc -t "$stage" t_math_f64.HC 2>&1)
+    grep -Eq '^MATH_F64_PASS[[:space:]]*$' <<< "$out" || { printf '%s\n' "$out" >&2; return 1; }
+    out=$(cd "$stage" && timeout 90s "$qemu_bin" -L "$sysroot" "$bdir/aiwnios" -dFc -t "$stage" t_tco.HC 2>&1)
+    grep -Eq '^TCO_PASS ' <<< "$out" || { printf '%s\n' "$out" >&2; return 1; }
+    out=$(cd "$stage" && timeout 120s "$qemu_bin" -L "$sysroot" "$bdir/aiwnios" -dFc -t "$stage" run_mp.HC 2>&1)
+    grep -Eq '^MP_THREADS_PASS([[:space:]]|$)' <<< "$out" || { printf '%s\n' "$out" >&2; return 1; }
+    python3 "$ROOT/tests/check_dbg_info.py" --dbg "$stage/HCRT2.DBG.Z" --bin "$stage/HCRT2.BIN" \
+      --exe "$bdir/aiwnios" --root "$stage" --runner "$qemu_bin" -L "$sysroot"
+    cat > "$stage/aiwnios-qemu.sh" <<WRAP
+#!/usr/bin/env bash
+exec "$qemu_bin" -L "$sysroot" "$bdir/aiwnios" "\$@"
+WRAP
+    chmod +x "$stage/aiwnios-qemu.sh"
+    for fix in \
+      "$ROOT/tests/compat/tinkwanios/Bitfield.HC" \
+      "$ROOT/tests/compat/BitfieldEdges.HC" \
+      "$ROOT/tests/compat/tinkwanios/FirstSize.HC" \
+      "$ROOT/tests/compat/FirstSizeEdge.HC" \
+      "$ROOT/tests/compat/tinkwanios/CompilerFix.HC" \
+      "$ROOT/tests/compat/tinkwanios/RmParTest.HC"; do
+      bash "$ROOT/tests/compat/run-tinkwanios.sh" "$stage/aiwnios-qemu.sh" "$stage" "$fix"
+    done
+    return 0
+  fi
+
+  echo "==> [s390x] Note: neither docker linux/s390x nor $sysroot found; host checks passed."
 }
 
 run_gui() {

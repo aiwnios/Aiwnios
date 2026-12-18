@@ -9,6 +9,7 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 BUILD_BASE=${AIWN_S390X_BUILD_DIR:-/tmp/aiwn-s390x-ci}
+AIR_DIR=${AIWN_AIR_DIR:-$ROOT/vendor/air}
 mkdir -p "$BUILD_BASE"
 
 QEMU=""
@@ -25,7 +26,7 @@ command -v ld.lld >/dev/null 2>&1 || { echo "FAIL: ld.lld not found" >&2; exit 1
 
 echo "==> [s390x 1/4] Build & run vendor/air air_s390x live under $QEMU"
 AIR_BDIR="$BUILD_BASE/air"
-cmake -S "$ROOT/vendor/air" -B "$AIR_BDIR" -DCMAKE_BUILD_TYPE=Release -DAIR_BUILD_TESTS=ON
+cmake -S "$AIR_DIR" -B "$AIR_BDIR" -DCMAKE_BUILD_TYPE=Release -DAIR_BUILD_TESTS=ON
 cmake --build "$AIR_BDIR" --target test_s390x --parallel "$JOBS"
 ctest --test-dir "$AIR_BDIR" --output-on-failure -V -R '^air_s390x$'
 
@@ -149,8 +150,8 @@ EOF
   S390X_CC_FLAGS+=(-isystem "$TMPD/sysinc")
 fi
 clang "${S390X_CC_FLAGS[@]}" \
-  -I"$ROOT/vendor/air/include" -I"$ROOT/vendor/air/src" \
-  -c "$ROOT/vendor/air/src/s390x.c" -o "$TMPD/s390x.o"
+  -I"$AIR_DIR/include" -I"$AIR_DIR/src" \
+  -c "$AIR_DIR/src/s390x.c" -o "$TMPD/s390x.o"
 file "$TMPD/s390x.o" | grep -q 'IBM S/390'
 echo "PASS: vendor/air/src/s390x.c compiled cleanly for s390x-linux-gnu"
 

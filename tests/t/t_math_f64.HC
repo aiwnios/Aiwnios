@@ -292,8 +292,16 @@ U0 TestAotMathF64() {
     "MATH_F64_FAIL [AOT compile failed]\n";
     return;
   }
+#ifndef TARGET_RISCV
+#ifndef TARGET_E2K
+#ifndef TARGET_S390X
+  // On x86/AArch64, Cmp() writes 'X86'/'ARM' while Load() expects 'TOSB'.
+  // RISC-V, E2K, and s390x Load() validate Cmp()'s native ABI signature directly.
   buf[4] = 'T'; buf[5] = 'O'; buf[6] = 'S'; buf[7] = 'B';
   FileWrite("AotMath.BIN.Z", buf, n);
+#endif
+#endif
+#endif
   Free(buf);
   if (!Load("AotMath.BIN.Z")) {
     lock math_fail_cnt++;

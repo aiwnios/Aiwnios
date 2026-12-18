@@ -869,21 +869,119 @@ jobs:
   linux-s390x:
     needs: changes
     if: needs.changes.outputs.s390x == 'true'
-    name: Linux s390x (AIR + swapctxS390X / qemu-s390x)
+    name: Linux s390x (Container Build + -db Bootstrap + Tests / qemu-s390x)
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Install dependencies
+      - name: Set up QEMU (s390x binfmt)
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: s390x
+
+      - name: Install host s390x unit-check dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake clang lld libc6-dev-s390x-cross qemu-user python3
 
+      - name: Cache s390x container apt & ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/s390x-apt
+            ~/.cache/s390x-ccache
+          key: s390x-bookworm-v1-${{ hashFiles('CMakeLists.txt', 'c/**', 'asm/**', 'vendor/air/**') }}
+          restore-keys: |
+            s390x-bookworm-v1-
+
       - name: Run s390x AIR, swapctxS390X, and HolyC asm/disasm/gating checks
-        run: ./scripts/ci-local.sh s390x
+        run: ./tests/check_s390x.sh
+
+      - name: Build, -db bootstrap, and test inside real linux/s390x Debian Bookworm container
+        run: |
+          mkdir -p "$HOME/.cache/s390x-apt" "$HOME/.cache/s390x-ccache"
+          docker run --rm --platform linux/s390x \
+            -v "$PWD:/work" \
+            -v "$HOME/.cache/s390x-apt:/var/cache/apt/archives" \
+            -v "$HOME/.cache/s390x-ccache:/ccache" \
+            -w /work \
+            debian:bookworm-slim bash -euo pipefail -c '
+              export DEBIAN_FRONTEND=noninteractive
+              rm -f /etc/apt/apt.conf.d/docker-clean
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential ccache cmake ninja-build libsdl2-dev libnuma-dev python3 ca-certificates
+              export CCACHE_DIR=/ccache
+              export CCACHE_MAXSIZE=512M
+              export SDL_VIDEODRIVER=dummy
+              export SDL_AUDIODRIVER=dummy
+
+              # Build aiwnios natively as s390x ELF and run live -db bootstrap (BUILD_HCRT=ON)
+              cmake -S /work -B /tmp/build-s390x -G Ninja \
+                -DCMAKE_BUILD_TYPE=Release \
+                -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+                -DAIWN_LTO=OFF \
+                -DBUILD_HCRT=ON \
+                -DAIWN_RUNTIME_OUTPUT_DIRECTORY=/tmp/build-s390x
+              cmake --build /tmp/build-s390x --parallel "$(nproc)"
+              test -x /tmp/build-s390x/aiwnios
+              test -s /work/HCRT2.BIN
+              test -s /work/HCRT2.DBG.Z
+
+              # Stage T: drive with freshly bootstrapped HCRT2.BIN & HCRT2.DBG.Z
+              stage=/tmp/s390x-stage
+              rm -rf "$stage" && mkdir -p "$stage/Tmp"
+              ln -s /work/Src /work/Doc /work/God /work/Demo "$stage/"
+              mv /work/HCRT2.BIN /work/HCRT2.DBG.Z "$stage/"
+              rm -f /work/Registry.HC.Z /work/Src/STAGE1.HC
+
+              # 1. Smoke test
+              printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d\\n\", Add(20, 22);\nExitAiwnios;\n" > "$stage/smoke.HC"
+              out=$(cd "$stage" && timeout 60s /tmp/build-s390x/aiwnios -dFc -t "$stage" smoke.HC 2>&1)
+              printf "%s\n" "$out"
+              grep -Eq "^SMOKE_OK:42[[:space:]]*$" <<< "$out"
+
+              # 2. F64 math (JIT + AOT)
+              cp /work/tests/t/t_math_f64.HC "$stage/"
+              out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" t_math_f64.HC 2>&1)
+              printf "%s\n" "$out"
+              grep -Eq "^MATH_F64_PASS[[:space:]]*$" <<< "$out"
+
+              # 3. Tail-call optimization
+              cp /work/tests/t/t_tco.HC "$stage/"
+              out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" t_tco.HC 2>&1)
+              printf "%s\n" "$out"
+              grep -Eq "^TCO_PASS " <<< "$out"
+
+              # 4. Multicore threading
+              cp /work/tests/t/t_mp_threads.HC "$stage/"
+              printf "#include \"t_mp_threads.HC\";\nExitAiwnios;\n" > "$stage/run_mp.HC"
+              out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" run_mp.HC 2>&1)
+              printf "%s\n" "$out"
+              grep -Eq "^MP_THREADS_PASS([[:space:]]|$)" <<< "$out"
+
+              # 5. Debug info (static + live Uf/Man/CallerRep/SrcLineNum/PutExcept)
+              python3 /work/tests/check_dbg_info.py \
+                --dbg "$stage/HCRT2.DBG.Z" \
+                --bin "$stage/HCRT2.BIN" \
+                --exe /tmp/build-s390x/aiwnios \
+                --root "$stage"
+
+              # 6. Tinkwanios compatibility suite
+              for fix in \
+                /work/tests/compat/tinkwanios/Bitfield.HC \
+                /work/tests/compat/BitfieldEdges.HC \
+                /work/tests/compat/tinkwanios/FirstSize.HC \
+                /work/tests/compat/FirstSizeEdge.HC \
+                /work/tests/compat/tinkwanios/CompilerFix.HC \
+                /work/tests/compat/tinkwanios/RmParTest.HC; do
+                bash /work/tests/compat/run-tinkwanios.sh /tmp/build-s390x/aiwnios "$stage" "$fix"
+              done
+            '
 
   model-check:
     needs: changes
