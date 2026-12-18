@@ -121,9 +121,10 @@ U0 LoadOneImport(U8 **_src,U8 *module_base,I64 ld_flags)
         case IET_ASM_IMM32:
         case IET_ASM_IMM64:
 	  //AOT asm absolute immediate: write the resolved symbol value.
-	  if(etype==IET_ASM_IMM32)
-	    WriteProtectMemCpy(ptr2,&i,4);
-	  else
+	  if(etype==IET_ASM_IMM32) {
+	    v32=i;
+	    WriteProtectMemCpy(ptr2,&v32,4);
+	  } else
 	    WriteProtectMemCpy(ptr2,&i,8);
 	  break;
         case IET_ASM_IMM_DEREF32:

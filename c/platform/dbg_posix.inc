@@ -809,10 +809,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = ctx->gregs[REG_R14];
   actx[9] = ctx->gregs[REG_R15];
   CHashExport *exp;
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     // gregs[0] is REG_R8 on Linux; redirect RIP or the fault repeats forever.
     ctx->gregs[REG_RIP] = (unsigned long)(uintptr_t)exp->val;
@@ -833,10 +835,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = ctx->__gregs[_REG_R14];
   actx[9] = ctx->__gregs[_REG_R15];
   CHashExport *exp;
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     ctx->__gregs[_REG_RIP] = (__greg_t)(uintptr_t)exp->val;
   } else
@@ -856,10 +860,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[8] = ctx->mc_r14;
   actx[9] = ctx->mc_r15;
   CHashExport *exp;
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1)) != NULL) {
     ctx->mc_rip = (__register_t)(uintptr_t)exp->val;
   } else
@@ -970,11 +976,13 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[22] = arm_thread_state64_get_pc(ctx->__ss);
 #      endif
   // AiwniosDbgCB will return 1 for singlestep
-  if ((exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
                                      HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if ((exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+  } else if (Fs && Fs->hash_table &&
+             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
                                             HTT_EXPORT_SYS_SYM, 1))) {
     fp = exp->val;
     FFI_CALL_TOS_0(fp);

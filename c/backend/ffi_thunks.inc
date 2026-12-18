@@ -547,6 +547,8 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit8(&p, 0xec); // mov rsp,rbp
   cl_emit8(&p, 0x5d); // pop rbp
   cl_emit8(&p, 0xc3); // ret
+  if ((size_t)(p - base) > total)
+    abort();
   CL_RegisterFFIThunk(exec);
   return exec;
 }
@@ -559,10 +561,11 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   if (n > 6)
     n = 6; // all STK_* imports use at most six register arguments
   int frame = (8 * n + 15) & ~15;
-  // body: prologue 1+3+7, arg stores 4*n, rdi 10, rsi 5, rdx 4, dispatch 10+2,
+  // body: prologue 1+3+7, arg stores 5*n (4-byte rex+op+modrm+sib + disp8),
+  //       rdi 10, rsi 5, rdx 5 (48 8d 54 24 00), dispatch 10+2,
   //       movq xmm0,rax (5), epilogue 3+1+1
   size_t body_len =
-      (size_t)(1 + 3 + 7 + 4 * n + 10 + 5 + 4 + 10 + 2 + 5 + 3 + 1 + 1);
+      (size_t)(1 + 3 + 7 + 5 * n + 10 + 5 + 5 + 10 + 2 + 5 + 3 + 1 + 1);
   size_t total = (CL_FFI_BODY_OFF + body_len + 15) & ~(size_t)15;
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
   if (!exec)
@@ -632,16 +635,42 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   cl_emit8(&p, 0xec); // mov rsp,rbp
   cl_emit8(&p, 0x5d); // pop rbp
   cl_emit8(&p, 0xc3); // ret
+  if ((size_t)(p - base) > total)
+    abort();
   CL_RegisterFFIThunk(exec);
   return exec;
 }
 #endif // _WIN32
 #endif // AIWN_ARCH_AARCH64
 
-void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
-  if (!target)
-    return NULL;
 #if AIWN_ARCH_X86_64 && !defined(__EMSCRIPTEN__)
+typedef struct {
+  CHeapCtrl *heap;
+  void *target;
+  void *stub;
+} CLNearStubEnt;
+
+static CLNearStubEnt cl_near_stub_cache[64];
+static size_t cl_near_stub_cnt = 0;
+static int cl_near_stub_lock = 0;
+
+void CL_InvalidateNearJumpStubs(CHeapCtrl *heap) {
+  if (!heap)
+    return;
+  while (__atomic_test_and_set(&cl_near_stub_lock, __ATOMIC_ACQUIRE))
+    PAUSE;
+  size_t out = 0;
+  for (size_t i = 0; i < cl_near_stub_cnt; i++) {
+    if (cl_near_stub_cache[i].heap != heap)
+      cl_near_stub_cache[out++] = cl_near_stub_cache[i];
+  }
+  cl_near_stub_cnt = out;
+  __atomic_clear(&cl_near_stub_lock, __ATOMIC_RELEASE);
+}
+
+void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
+  if (!target || !heap)
+    return target;
   /* HolyC AOT on x86_64 emits 32-bit PC-relative calls (IET_REL_I32) for
    * extern functions, so host targets in shared libraries (e.g. libm.so.6 at
    * 0x7f...) or high PIE mappings cannot be reached directly from the low-2GiB
@@ -650,46 +679,55 @@ void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
    * preserved verbatim, and NOT registered as an STK FFI thunk. */
   if ((uintptr_t)target < 0x70000000ULL)
     return target;
-  typedef struct {
-    void *target;
-    void *stub;
-  } CLNearStubEnt;
-  static CLNearStubEnt stub_cache[64];
-  static size_t stub_cnt = 0;
-  static int stub_lock = 0;
-  while (__atomic_test_and_set(&stub_lock, __ATOMIC_ACQUIRE))
-    ;
-  for (size_t i = 0; i < stub_cnt; i++) {
-    if (stub_cache[i].target == target) {
-      void *found = stub_cache[i].stub;
-      __atomic_clear(&stub_lock, __ATOMIC_RELEASE);
+#  if !AIWN_ARCH_WASM && !AIWN_ARCH_E2K && !AIWN_ARCH_JVM
+  __atomic_store_n(&aiwn_tier_release_heap_hook, aiwn_tier_release_heap,
+                   __ATOMIC_RELEASE);
+#  endif
+  while (__atomic_test_and_set(&cl_near_stub_lock, __ATOMIC_ACQUIRE))
+    PAUSE;
+  for (size_t i = 0; i < cl_near_stub_cnt; i++) {
+    if (cl_near_stub_cache[i].heap == heap &&
+        cl_near_stub_cache[i].target == target) {
+      void *found = cl_near_stub_cache[i].stub;
+      __atomic_clear(&cl_near_stub_lock, __ATOMIC_RELEASE);
       return found;
     }
   }
-  uint8_t *exec = __AIWNIOS_MAlloc(16, heap);
+  uint8_t *exec = (uint8_t *)CL_CodeAlloc(heap, 16);
   if (!exec) {
-    __atomic_clear(&stub_lock, __ATOMIC_RELEASE);
+    __atomic_clear(&cl_near_stub_lock, __ATOMIC_RELEASE);
     return target;
   }
-  uint8_t *p = MemGetWritePtr(exec);
-  p[0] = 0xff;
-  p[1] = 0x25;
-  p[2] = 0x00;
-  p[3] = 0x00;
-  p[4] = 0x00;
-  p[5] = 0x00; /* jmp qword ptr [rip + 0] */
+  uint8_t code[16];
+  code[0] = 0xff;
+  code[1] = 0x25;
+  code[2] = 0x00;
+  code[3] = 0x00;
+  code[4] = 0x00;
+  code[5] = 0x00; /* jmp qword ptr [rip + 0] */
   uint64_t addr = (uint64_t)(uintptr_t)target;
-  memcpy(p + 6, &addr, 8);
-  p[14] = 0xcc;
-  p[15] = 0xcc;
+  memcpy(code + 6, &addr, 8);
+  code[14] = 0xcc;
+  code[15] = 0xcc;
+  /* Use WriteProtectMemCpy so single-mapping W^X regimes (e.g. Haiku
+   * single_wx fallback) temporarily toggle protection instead of faulting on
+   * direct writes to the RX alias. */
+  WriteProtectMemCpy((char *)exec, (char *)code, 16);
   AIWN_CLEAR_CACHE(exec, exec + 16);
-  if (stub_cnt < sizeof(stub_cache) / sizeof(stub_cache[0]))
-    stub_cache[stub_cnt++] = (CLNearStubEnt){target, exec};
-  __atomic_clear(&stub_lock, __ATOMIC_RELEASE);
+  if (cl_near_stub_cnt <
+      sizeof(cl_near_stub_cache) / sizeof(cl_near_stub_cache[0]))
+    cl_near_stub_cache[cl_near_stub_cnt++] = (CLNearStubEnt){heap, target, exec};
+  __atomic_clear(&cl_near_stub_lock, __ATOMIC_RELEASE);
   return exec;
+}
 #else
+void CL_InvalidateNearJumpStubs(CHeapCtrl *heap) {
+  (void)heap;
+}
+
+void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
   (void)heap;
   return target;
-#endif
 }
+#endif
 

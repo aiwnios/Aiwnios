@@ -55,11 +55,19 @@ static inline int64_t aiwn_lbts_raw(void *p, int64_t bit) {
 #    define AIWN_BE_BIT_FLIP(p)                                                \
       _Generic((p),                                                            \
           int16_t *: 8, uint16_t *: 8, const int16_t *: 8,                     \
-          const uint16_t *: 8, int32_t *: 24, uint32_t *: 24,                  \
-          const int32_t *: 24, const uint32_t *: 24, int64_t *: 56,            \
-          uint64_t *: 56, const int64_t *: 56, const uint64_t *: 56,           \
-          long long *: 56, unsigned long long *: 56,                           \
-          const long long *: 56, const unsigned long long *: 56, default: 0)
+          const uint16_t *: 8, volatile int16_t *: 8, volatile uint16_t *: 8,  \
+          const volatile int16_t *: 8, const volatile uint16_t *: 8,           \
+          int32_t *: 24, uint32_t *: 24, const int32_t *: 24,                  \
+          const uint32_t *: 24, volatile int32_t *: 24,                        \
+          volatile uint32_t *: 24, const volatile int32_t *: 24,               \
+          const volatile uint32_t *: 24, int64_t *: 56, uint64_t *: 56,        \
+          const int64_t *: 56, const uint64_t *: 56, volatile int64_t *: 56,   \
+          volatile uint64_t *: 56, const volatile int64_t *: 56,               \
+          const volatile uint64_t *: 56, long long *: 56,                      \
+          unsigned long long *: 56, const long long *: 56,                     \
+          const unsigned long long *: 56, volatile long long *: 56,            \
+          volatile unsigned long long *: 56, const volatile long long *: 56,   \
+          const volatile unsigned long long *: 56, default: 0)
 #    define Bt(p, b)   aiwn_bt_raw((p), (int64_t)(b) ^ AIWN_BE_BIT_FLIP(p))
 #    define LBt(p, b)  aiwn_lbt_raw((p), (int64_t)(b) ^ AIWN_BE_BIT_FLIP(p))
 #    define Btc(p, b)  aiwn_btc_raw((p), (int64_t)(b) ^ AIWN_BE_BIT_FLIP(p))

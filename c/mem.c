@@ -3,7 +3,7 @@
 #include "aiwn_except.h"
 #include "aiwn_mem.h"
 #if AIWN_ARCH_E2K
-#  include "../vendor/air/src/e2k_encode.h"
+#  include "e2k_encode.h"
 #endif
 #if defined(__EMSCRIPTEN__)
 #  include "aiwn_wasm.h"

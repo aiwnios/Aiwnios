@@ -134,7 +134,7 @@ static void GrabDebugger(int64_t code) {
    * SuspendThread/ResumeThread ordering deadlock). */
   while (LBts(&something_happened, tr))
     YieldProcessor();
-  fault_codes[tr] = code;
+  __atomic_store_n(&fault_codes[tr], code, __ATOMIC_RELEASE);
   SetEvent(debugger_msg_ev);
   WaitForSingleObject(thread_resume_ev[tr], INFINITE);
 }

@@ -244,7 +244,8 @@ U0 COCDel(CCmpCtrl *cc,CCodeCtrl *coc)
 //	HashDel(cm->h);
 	break;
     }
-    Free(cm->str);
+    if (!(cm->flags&0x400)) // CMF_STR_STOLEN: ownership transferred to JIT code
+      Free(cm->str);
     Free(cm);
     cm=cm1;
   }

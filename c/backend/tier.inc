@@ -43,6 +43,7 @@ static inline size_t aiwn_tier_bucket(const CHeapCtrl *heap) {
 
 static void aiwn_tier_release_heap(CHeapCtrl *heap) {
   if (!heap) return;
+  CL_InvalidateNearJumpStubs(heap);
   size_t b = aiwn_tier_bucket(heap);
   AiwnTierNode *owned = NULL;
   while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,

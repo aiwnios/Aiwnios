@@ -169,7 +169,7 @@ static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity, int64_t ret_v
                                                  void (*)(int64_t *))))
 static void PrsAddSymbolNaked(char *name, void *ptr, int64_t arity) {
 #if !defined(__EMSCRIPTEN__)
-  if (ptr)
+  if (ptr && Fs && Fs->code_heap)
     ptr = CL_MakeNearJumpStub(Fs->code_heap, ptr);
 #endif
   PrsBindCSymbolNaked(name, ptr, arity);

@@ -227,7 +227,8 @@ typedef struct CCmpCtrl {
 // See PrsSwitch,this will make break statements turn into IC_SUB_RET
 //
 #define CCF_IN_SUBSWITCH_START_BLOCK 0x1
-#define CCF_STRINGS_ON_HEAP          0x2
+/* Must not collide with HolyC Src/KernelA.HH CCF_PMT (0x002). */
+#define CCF_STRINGS_ON_HEAP          0x40000000000LL
 #define CCF_AOT_COMPILE              0x4
 #define CCF_ICMOV_NO_USE_RAX         0x8
   int64_t flags;
