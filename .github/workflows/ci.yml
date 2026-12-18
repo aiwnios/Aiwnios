@@ -32,6 +32,7 @@ on:
           - mc
           - lint
           - jvm
+          - e2k
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -61,6 +62,7 @@ jobs:
       mc: ${{ steps.filter.outputs.mc }}
       lint: ${{ steps.filter.outputs.lint }}
       jvm: ${{ steps.filter.outputs.jvm }}
+      e2k: ${{ steps.filter.outputs.e2k }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,16 +80,16 @@ jobs:
         run: |
           set -euo pipefail
           emit() {
-            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc lint jvm; do
+            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc lint jvm e2k; do
               printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false lint=false jvm=false
+          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false lint=false jvm=false e2k=false
           case "$CI_SUITE" in
             all)
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true e2k=true
               emit; exit 0 ;;
-            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|mc|lint|jvm)
+            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|mc|lint|jvm|e2k)
               printf -v "$CI_SUITE" '%s' true
               emit; exit 0 ;;
             auto) ;;
@@ -114,7 +116,7 @@ jobs:
           fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true e2k=true
             fi
             emit; exit 0
           fi
@@ -132,6 +134,8 @@ jobs:
                 win64=true ;;
               scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
                 riscv64=true ;;
+              scripts/test-qemu-e2k.sh|vendor/air/src/e2k*|vendor/air/include/air/e2k*|vendor/air/tests/test_e2k*|tests/backend/e2k/*|c/e2k*)
+                e2k=true ;;
               vendor/air/src/s390x.c|vendor/air/include/air/s390x_layout.h|vendor/air/tests/test_s390x.c|asm/swapctxS390X.s|Src/AsmS390X.HC|Src/UAsmS390X.HC|tests/check_s390x.sh)
                 s390x=true ;;
               asm/swapctxAARCH64.s|asm/miscAARCH64.s)
@@ -143,7 +147,7 @@ jobs:
               scripts/lint.sh)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true ;;
+                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true e2k=true ;;
             esac
           done <<< "$non_meta"
           emit
@@ -400,6 +404,35 @@ jobs:
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
           key: ${{ steps.bazel_cache.outputs.cache-primary-key }}
+
+  linux-e2k-qemu:
+    needs: changes
+    if: needs.changes.outputs.e2k == 'true'
+    name: Linux E2K (AIR + qemu-e2k)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Cache built qemu-e2k binary
+        id: qemu_e2k_cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/aiwn-local-ci/qemu-e2k
+          key: qemu-e2k-${{ runner.os }}-ebc4bbdbe5d74bbf5a59784f697a6df64a9aa299-v1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          pkgs="build-essential cmake libglib2.0-0 python3"
+          if [ "${{ steps.qemu_e2k_cache.outputs.cache-hit }}" != "true" ]; then
+            pkgs="$pkgs git ninja-build pkg-config libglib2.0-dev python3-pip python3-venv"
+          fi
+          sudo apt-get install -y --no-install-recommends $pkgs
+
+      - name: Run AIR E2K backend & live qemu-e2k execution tests
+        run: ./scripts/ci-local.sh e2k
 
   windows-x86_64-mingw:
     needs: changes

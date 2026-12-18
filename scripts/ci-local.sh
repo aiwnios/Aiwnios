@@ -8,7 +8,7 @@
 #   openbsd - OpenBSD 7.8 x86_64 (clang) via QEMU+KVM VM
 #   netbsd  - NetBSD 10.1 x86_64 (clang) via QEMU+KVM VM
 #   haiku   - Haiku R1/beta6 x86_64 (gcc) via QEMU+KVM VM
-#   e2k     - Elbrus e2k AIR backend tests (plus native build/bootstrap on e2k)
+#   e2k     - Elbrus e2k AIR backend + live qemu-e2k ELF tests (plus native build on e2k)
 #   s390x   - Linux-on-Z (s390x) AIR tests, swapctxS390X.s live under qemu-s390x, and clang s390x compile
 #   wasm    - WebAssembly wasm64 (AIR) via Emscripten + Node.js
 #   gui     - Xvfb GUI tests for AIR and the JVM desktop (gui-jvm for JAR only)
@@ -246,41 +246,38 @@ run_wasm() {
 }
 
 run_e2k() {
-  # Configure the standalone AIR test tree with the E2K emitter enabled so
-  # non-E2K hosts still validate E2K packet encoding, register allocation,
-  # scheduling, bridge logic, and codegen; native E2K hosts also compile and
-  # run the gateway/thunk/arithmetic/task executables and full kernel bootstrap.
+  # Validate AIR's E2K backend + live E2K ELF execution via pinned OpenE2K/qemu-e2k
+  # on non-E2K hosts; native E2K hosts also run the full CMake runtime build
+  # and -db kernel bootstrap via test-native.sh.
   local host_arch
   host_arch=$(uname -m)
-  local air_bdir="$CI_ROOT/e2k-air"
-  local cmake_args=(
-    -S "$ROOT/vendor/air"
-    -B "$air_bdir"
-    -DCMAKE_BUILD_TYPE=Release
-    -DAIR_BUILD_TESTS=ON
-    -DAIR_ENABLE_E2K_BACKEND=ON
-  )
-  local is_native_e2k=0
   case "$host_arch" in
     e2k*|elbrus*)
-      is_native_e2k=1
-      cmake_args+=(-DCMAKE_C_COMPILER="${CC:-lcc}")
+      local air_bdir="$CI_ROOT/e2k-air"
+      local cmake_args=(
+        -S "$ROOT/vendor/air"
+        -B "$air_bdir"
+        -DCMAKE_BUILD_TYPE=Release
+        -DAIR_BUILD_TESTS=ON
+        -DAIR_ENABLE_E2K_BACKEND=ON
+        -DCMAKE_C_COMPILER="${CC:-lcc}"
+      )
+      if [[ -n "${AIWN_E2K_AIR_CMAKE_ARGS:-}" ]]; then
+        # shellcheck disable=SC2206
+        cmake_args+=(${AIWN_E2K_AIR_CMAKE_ARGS})
+      fi
+      cmake "${cmake_args[@]}"
+      cmake --build "$air_bdir" --parallel "$JOBS"
+      ctest --test-dir "$air_bdir" --output-on-failure -R 'e2k'
+      CC=${CC:-lcc} AIWN_BUILD_SYSTEM=cmake AIWN_BUILD_JOBS="$JOBS" \
+        "$ROOT/scripts/test-native.sh" --cmake --build-dir "$CI_ROOT/e2k-native"
+      ;;
+    *)
+      AIWN_CI_ROOT="$CI_ROOT" AIWN_BUILD_JOBS="$JOBS" \
+        AIWN_E2K_AIR_BUILD_DIR="$CI_ROOT/e2k-air" \
+        "$ROOT/scripts/test-qemu-e2k.sh"
       ;;
   esac
-  if [[ -n "${AIWN_E2K_AIR_CMAKE_ARGS:-}" ]]; then
-    # shellcheck disable=SC2206
-    cmake_args+=(${AIWN_E2K_AIR_CMAKE_ARGS})
-  fi
-  cmake "${cmake_args[@]}"
-  cmake --build "$air_bdir" --parallel "$JOBS"
-  ctest --test-dir "$air_bdir" --output-on-failure -R 'e2k'
-
-  if ((is_native_e2k)); then
-    # Native E2K runs the full CMake runtime build, -db kernel bootstrap, and
-    # target kernel/ABI verification gates via test-native.sh.
-    CC=${CC:-lcc} AIWN_BUILD_SYSTEM=cmake AIWN_BUILD_JOBS="$JOBS" \
-      "$ROOT/scripts/test-native.sh" --cmake --build-dir "$CI_ROOT/e2k-native"
-  fi
 }
 
 run_s390x() {
@@ -564,7 +561,7 @@ for suite in "${SUITES[@]}"; do
     haiku)
       run_case "haiku/gcc/AIR" run_haiku_vm
       ;;
-    e2k)
+    e2k|qemu-e2k)
       run_case "e2k/AIR" run_e2k
       ;;
     s390x)
