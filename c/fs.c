@@ -409,7 +409,7 @@ static int __FExists(const char *path) {
 #endif
 }
 
-static int __FIsDir(char *path) {
+static int __FIsDir(const char *path) {
 #ifdef _WIN64
   if (!path)
     return 0;
@@ -1299,65 +1299,273 @@ int64_t VFsDirMk(char *f) {
 }
 
 // Creates a virtual drive by a template
-static void CopyDirRec(const char *dst, const char *src, char *io_buf,
-                       size_t io_buf_sz) {
-#ifdef _WIN64
-  char delim = '\\';
-#else
-  char delim = '/';
+#ifdef AIWN_FS_TEST_HOOKS
+int (*aiwn_fs_test_fail_copy_alloc)(void) = NULL;
 #endif
-  if (!__FExists(dst))
-    mkdir(dst, 0700);
-  char buf[1024], sbuf[1024];
-  char *buf_end = buf + sizeof buf;
-  char *sbuf_end = sbuf + sizeof sbuf;
-  char *dst_base = aiwn_stpcpy_ch(aiwn_stpcpy(buf, buf_end, dst), buf_end, delim);
-  char *src_base =
-      aiwn_stpcpy_ch(aiwn_stpcpy(sbuf, sbuf_end, src), sbuf_end, delim);
-  if (dst_base == buf_end || src_base == sbuf_end)
-    return;
+
+static char *fs_join_path(const char *a, char sep, const char *b) {
+  if (!a || !b)
+    return NULL;
+  size_t len_a = strlen(a);
+  size_t len_b = strlen(b);
+  size_t need_sep =
+      (sep != '\0' && len_a > 0 && a[len_a - 1] != '/' && a[len_a - 1] != '\\')
+          ? 1u
+          : 0u;
+  if (len_a > SIZE_MAX - need_sep - 1u ||
+      len_b > SIZE_MAX - (len_a + need_sep + 1u))
+    return NULL;
+  size_t cap = len_a + need_sep + len_b + 1u;
+  char *out = (char *)malloc(cap);
+  if (!out)
+    return NULL;
+  char *end = out + cap;
+  char *p = aiwn_stpcpy(out, end, a);
+  if (need_sep)
+    p = aiwn_stpcpy_ch(p, end, sep);
+  p = aiwn_stpcpy(p, end, b);
+  if (p == end) {
+    free(out);
+    return NULL;
+  }
+  return out;
+}
+
+static char *fs_format_suffix_u64(const char *base, const char *tag,
+                                  uint64_t num) {
+  if (!base || !tag)
+    return NULL;
+  size_t len_base = strlen(base);
+  size_t len_tag = strlen(tag);
+  if (len_base > SIZE_MAX - 21u || len_tag > SIZE_MAX - len_base - 21u)
+    return NULL;
+  size_t cap = len_base + len_tag + 21u;
+  char *out = (char *)malloc(cap);
+  if (!out)
+    return NULL;
+  char *end = out + cap;
+  char *p = aiwn_stpcpy(out, end, base);
+  p = aiwn_stpcpy(p, end, tag);
+  p = aiwn_stpcpy_u64(p, end, num);
+  if (p == end) {
+    free(out);
+    return NULL;
+  }
+  return out;
+}
+
+static char *fs_strip_trailing_seps(const char *path) {
+  if (!path || !*path)
+    return NULL;
+  size_t len = strlen(path);
+  while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\')) {
+#ifdef _WIN64
+    if (len == 3 && path[1] == ':')
+      break;
+#endif
+    len--;
+  }
+  char *out = (char *)malloc(len + 1u);
+  if (!out)
+    return NULL;
+  memcpy(out, path, len);
+  out[len] = '\0';
+  return out;
+}
+
+static int fs_mkdir_parents(const char *path) {
+  if (!path || !*path)
+    return -1;
+  size_t len = strlen(path);
+  char *buf = (char *)malloc(len + 1u);
+  if (!buf)
+    return -1;
+  char *end = buf + len + 1u;
+  if (aiwn_stpcpy(buf, end, path) == end) {
+    free(buf);
+    return -1;
+  }
+  for (size_t i = 1; i < len; i++) {
+#ifdef _WIN64
+    int is_sep = (buf[i] == '\\' || buf[i] == '/');
+#else
+    int is_sep = (buf[i] == '/');
+#endif
+    if (!is_sep)
+      continue;
+#ifdef _WIN64
+    if (i == 2 && buf[1] == ':')
+      continue;
+#endif
+    char saved = buf[i];
+    buf[i] = '\0';
+    if (!__FExists(buf)) {
+      if (mkdir(buf, 0700) != 0 && !(errno == EEXIST && __FIsDir(buf))) {
+        free(buf);
+        return -1;
+      }
+    } else if (!__FIsDir(buf)) {
+      free(buf);
+      return -1;
+    }
+    buf[i] = saved;
+  }
+  free(buf);
+  return 0;
+}
+
+static int RemoveDirHost(const char *path) {
+  if (!path || !__FExists(path))
+    return 0;
+#ifdef _WIN64
+  const char delim = '\\';
+  DWORD attr = GetFileAttributesA(path);
+  int is_dir = (attr != INVALID_FILE_ATTRIBUTES) &&
+               (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+               (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
+#else
+  const char delim = '/';
+  struct stat st;
+  int is_dir = (lstat(path, &st) == 0) && S_ISDIR(st.st_mode);
+#endif
+  if (!is_dir)
+    return remove(path) == 0 ? 0 : -1;
+
+  DIR *d = opendir(path);
+  if (!d)
+    return -1;
+  int rc = 0;
+  struct dirent *ent;
+  while (1) {
+    errno = 0;
+    ent = readdir(d);
+    if (!ent) {
+      if (errno != 0)
+        rc = -1;
+      break;
+    }
+    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+      continue;
+    char *child = fs_join_path(path, delim, ent->d_name);
+    if (!child) {
+      rc = -1;
+      continue;
+    }
+    if (RemoveDirHost(child) != 0)
+      rc = -1;
+    free(child);
+  }
+  if (closedir(d) != 0)
+    rc = -1;
+  if (rmdir(path) != 0)
+    rc = -1;
+  return rc;
+}
+
+static int CopyFileHost(const char *dst, const char *src, char *io_buf,
+                        size_t io_buf_sz) {
+  FILE *read_f = fopen(src, "rb");
+  if (!read_f)
+    return -1;
+  FILE *write_f = fopen(dst, "wb");
+  if (!write_f) {
+    fclose(read_f);
+    return -1;
+  }
+
+  int rc = 0;
+  size_t r;
+  while ((r = fread(io_buf, 1, io_buf_sz, read_f)) > 0) {
+    size_t w = fwrite(io_buf, 1, r, write_f);
+    if (w != r || ferror(write_f)) {
+      rc = -1;
+      break;
+    }
+    if (r < io_buf_sz)
+      break;
+  }
+  if (ferror(read_f) || ferror(write_f))
+    rc = -1;
+  if (fclose(read_f) != 0)
+    rc = -1;
+  if (fclose(write_f) != 0)
+    rc = -1;
+  return rc;
+}
+
+static int CopyDirRec(const char *dst, const char *src, char *io_buf,
+                      size_t io_buf_sz) {
+#ifdef _WIN64
+  const char delim = '\\';
+#else
+  const char delim = '/';
+#endif
+  if (!dst || !src || !io_buf || io_buf_sz == 0)
+    return -1;
+  if (!__FExists(dst)) {
+    if (mkdir(dst, 0700) != 0 && !(errno == EEXIST && __FIsDir(dst)))
+      return -1;
+  } else if (!__FIsDir(dst)) {
+    return -1;
+  }
 
   DIR *d = opendir(src);
   if (!d)
-    return;
+    return -1;
+
+  int rc = 0;
   struct dirent *ent;
-  while ((ent = readdir(d)) != NULL) {
+  while (1) {
+    errno = 0;
+    ent = readdir(d);
+    if (!ent) {
+      if (errno != 0)
+        rc = -1;
+      break;
+    }
     if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
       continue;
-    if (aiwn_stpcpy(dst_base, buf_end, ent->d_name) == buf_end ||
-        aiwn_stpcpy(src_base, sbuf_end, ent->d_name) == sbuf_end)
-      continue;
-    if (__FIsDir(sbuf)) {
-      CopyDirRec(buf, sbuf, io_buf, io_buf_sz);
-    } else {
-      FILE *read = fopen(sbuf, "rb"), *write = fopen(buf, "wb");
-      if (!read || !write) {
-        if (read)
-          fclose(read);
-        if (write)
-          fclose(write);
-        continue;
-      }
-      size_t r;
-      while ((r = fread(io_buf, 1, io_buf_sz, read)) > 0) {
-        fwrite(io_buf, 1, r, write);
-        if (r < io_buf_sz)
-          break;
-      }
-      fclose(read);
-      fclose(write);
+    char *dst_child = fs_join_path(dst, delim, ent->d_name);
+    char *src_child = fs_join_path(src, delim, ent->d_name);
+    if (!dst_child || !src_child) {
+      free(dst_child);
+      free(src_child);
+      rc = -1;
+      break;
     }
+    if (__FIsDir(src_child)) {
+      if (CopyDirRec(dst_child, src_child, io_buf, io_buf_sz) != 0)
+        rc = -1;
+    } else {
+      if (CopyFileHost(dst_child, src_child, io_buf, io_buf_sz) != 0)
+        rc = -1;
+    }
+    free(dst_child);
+    free(src_child);
+    if (rc != 0)
+      break;
   }
-  closedir(d);
+  if (closedir(d) != 0)
+    rc = -1;
+  return rc;
 }
 
-static void CopyDir(const char *dst, const char *src) {
+static int CopyDir(const char *dst, const char *src) {
   enum { COPY_BUF_SZ = 0x10000 };
+  if (!dst || !src)
+    return -1;
+#ifdef AIWN_FS_TEST_HOOKS
+  char *io_buf = (aiwn_fs_test_fail_copy_alloc && aiwn_fs_test_fail_copy_alloc())
+                     ? NULL
+                     : (char *)malloc(COPY_BUF_SZ);
+#else
   char *io_buf = (char *)malloc(COPY_BUF_SZ);
+#endif
   if (!io_buf)
-    return;
-  CopyDirRec(dst, src, io_buf, COPY_BUF_SZ);
+    return -1;
+  int rc = CopyDirRec(dst, src, io_buf, COPY_BUF_SZ);
   free(io_buf);
+  return rc;
 }
 
 static int __FIsNewer(char const *fn, char const *fn2) {
@@ -1418,71 +1626,146 @@ static void fs_show_message3(const char *a, const char *b, const char *c) {
 }
 
 int CreateTemplateBootDrv(char *to, const char *template) {
-  char buffer[1024], buffer2[1024];
+  if (!to || !*to || !template || !*template)
+    return 0;
   if (!__FExists(template)) {
     fs_show_message3("Template directory ", template,
                      " doesn't exist. You probably didnt install Aiwnios\n");
     return 0;
   }
-  if (__FExists(to)) {
-    int64_t _try;
-    for (_try = 0; _try != 0x10000; _try++) {
-      char *bend = buffer + sizeof buffer;
-      char *bp = aiwn_stpcpy(buffer, bend, to);
-      bp = aiwn_stpcpy(bp, bend, "_BAKCUP.");
-      bp = aiwn_stpcpy_u64(bp, bend, (uint64_t)_try);
-      if (bp == bend)
-        break;
-      if (!__FExists(buffer)) {
-        fs_show_message3(
-            "Newer Template drive found,backing up old drive to \"", buffer,
-            "\".\n");
-// Rename the old boot drive to something else
 #ifdef _WIN64
-        MoveFile(to, buffer);
+  char *src_tpl = fs_join_path(template, '\\', "");
 #else
-        rename(to, buffer);
+  char *src_tpl = fs_join_path(template, '\0', "");
 #endif
-        break;
-      }
-    }
-  }
-  char *b2_end = buffer2 + sizeof buffer2;
-  char *b2_p = aiwn_stpcpy(buffer2, b2_end, template);
-#ifdef _WIN64
-  b2_p = aiwn_stpcpy_ch(b2_p, b2_end, '\\');
-#endif
-  if (b2_p == b2_end || !__FExists(buffer2)) {
+  if (!src_tpl)
+    return 0;
+  if (!__FExists(src_tpl) || !__FIsDir(src_tpl)) {
     fprintf(AIWNIOS_OSTREAM,
             "Use \"./aiwnios -t T\" to specify the T drive.\n");
+    free(src_tpl);
     return 0;
   }
-  if (!__FExists(to)) {
-    char *next, *old;
-    char delim;
-    if (aiwn_stpcpy(buffer, buffer + sizeof buffer, to) ==
-        buffer + sizeof buffer)
-      return 0;
-    old = buffer;
-#ifdef _WIN64
-    const char fdelim = '\\';
-#else
-    const char fdelim = '/';
-#endif
-    while ((next = strchr(old, fdelim)) != NULL) {
-      delim = *next;
-      *next = 0;
-      mkdir(buffer, 0700);
-      *next = delim;
-      old = next + 1;
-    }
-    if (!__FExists(buffer)) {
-      mkdir(buffer, 0700);
-    }
-    CopyDir(to, buffer2);
-    return 1;
+
+  char *clean_to = fs_strip_trailing_seps(to);
+  if (!clean_to) {
+    free(src_tpl);
+    return 0;
   }
-  return 0;
+  if (!strcmp(clean_to, "/")
+#ifdef _WIN64
+      || (strlen(clean_to) == 3 && clean_to[1] == ':' &&
+          (clean_to[2] == '\\' || clean_to[2] == '/'))
+#endif
+  ) {
+    free(clean_to);
+    free(src_tpl);
+    return 0;
+  }
+
+  if (fs_mkdir_parents(clean_to) != 0) {
+    free(clean_to);
+    free(src_tpl);
+    return 0;
+  }
+
+  char *staging_dir = NULL;
+  for (uint64_t attempt = 0; attempt < 0x10000u; attempt++) {
+    char *cand = fs_format_suffix_u64(clean_to, "_STAGING.", attempt);
+    if (!cand) {
+      free(clean_to);
+      free(src_tpl);
+      return 0;
+    }
+    if (!__FExists(cand)) {
+      if (mkdir(cand, 0700) == 0) {
+        staging_dir = cand;
+        break;
+      }
+      if (errno != EEXIST) {
+        free(cand);
+        free(clean_to);
+        free(src_tpl);
+        return 0;
+      }
+    }
+    free(cand);
+  }
+  if (!staging_dir) {
+    free(clean_to);
+    free(src_tpl);
+    return 0;
+  }
+
+  if (CopyDir(staging_dir, src_tpl) != 0) {
+    (void)RemoveDirHost(staging_dir);
+    free(staging_dir);
+    free(clean_to);
+    free(src_tpl);
+    return 0;
+  }
+
+  char *backup_dir = NULL;
+  if (__FExists(clean_to)) {
+    int backed_up = 0;
+    for (uint64_t _try = 0; _try < 0x10000u; _try++) {
+      char *cand = fs_format_suffix_u64(clean_to, "_BAKCUP.", _try);
+      if (!cand)
+        break;
+      if (!__FExists(cand)) {
+        fs_show_message3(
+            "Newer Template drive found,backing up old drive to \"", cand,
+            "\".\n");
+#ifdef _WIN64
+        int mv_ok = MoveFileA(clean_to, cand) != 0;
+#else
+        int mv_ok = rename(clean_to, cand) == 0;
+#endif
+        if (mv_ok) {
+          backup_dir = cand;
+          backed_up = 1;
+        } else {
+          free(cand);
+        }
+        break;
+      }
+      free(cand);
+    }
+    if (!backed_up) {
+      (void)RemoveDirHost(staging_dir);
+      free(staging_dir);
+      free(clean_to);
+      free(src_tpl);
+      return 0;
+    }
+  }
+
+#ifdef _WIN64
+  int promote_ok = MoveFileA(staging_dir, clean_to) != 0;
+#else
+  int promote_ok = rename(staging_dir, clean_to) == 0;
+#endif
+  if (!promote_ok) {
+    if (backup_dir) {
+#ifdef _WIN64
+      (void)MoveFileA(backup_dir, clean_to);
+#else
+      (void)rename(backup_dir, clean_to);
+#endif
+    }
+    (void)RemoveDirHost(staging_dir);
+    free(backup_dir);
+    free(staging_dir);
+    free(clean_to);
+    free(src_tpl);
+    return 0;
+  }
+
+  free(backup_dir);
+  free(staging_dir);
+  free(clean_to);
+  free(src_tpl);
+  return 1;
 }
 
 const char *ResolveBootDir(char *use, int make_new_dir,
