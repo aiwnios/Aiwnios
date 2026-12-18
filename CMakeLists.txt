@@ -202,8 +202,9 @@ if (APPLE AND NOT ARCH STREQUAL "arm64")
   message(FATAL_ERROR "The macOS port targets Apple Silicon; configure with -DCMAKE_OSX_ARCHITECTURES=arm64.")
 endif ()
 
-# one global target-OS switch, mirrored by c/aiwn_arch.h and written into
-# c/generated.h.  CMAKE_SYSTEM_NAME is authoritative for a real cross build;
+# one global target-OS switch, mirrored by c/aiwn_arch.h (which relies solely on
+# compiler-predefined target/arch macros, with no generated header).
+# CMAKE_SYSTEM_NAME is authoritative for a real cross build;
 # AIWN_OS is an explicit override used for host-emulation/configure checks
 # (`-DAIWN_OS=OPENBSD|NETBSD`).  OpenBSD and NetBSD use a dual RX/RW mapping
 # for JIT code (W^X), which is the reason the backend restriction below exists.

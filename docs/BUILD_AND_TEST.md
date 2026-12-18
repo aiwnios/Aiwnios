@@ -18,9 +18,9 @@ submodule](#air-submodule) initialized. For a first run see the
 
 | Script | Purpose |
 |---|---|
-| `scripts/build-native.sh [--backend AIR\|CRANELIFT] [--bootstrap]` | Build native `build-native/aiwnios` (`--bootstrap` also emits & verifies `HCRT2.BIN` with `Errs:0`). |
-| `scripts/test-native.sh [--backend AIR\|CRANELIFT] [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
-| `scripts/test-riscv64.sh [--backend AIR\|CRANELIFT] [--talons]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons suite. |
+| `scripts/build-native.sh [--bootstrap]` | Build native `build-native/aiwnios` using AIR (`--bootstrap` also emits & verifies `HCRT2.BIN` with `Errs:0`). |
+| `scripts/test-native.sh [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
+| `scripts/test-riscv64.sh [--talons] [--workloads]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons/workload suites. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.gz`, compile slim `aiwnios.wasm`, and pack `assets.pack.gz` into `build-wasm/site/`. |
 | `scripts/test-jvm.sh [shell collision talons varoom tinkwanios]` | Build or reuse the desktop JAR and run prompt or GUI workloads. |
@@ -90,7 +90,7 @@ cmake -S . -B build-jvm-native -DCMAKE_BUILD_TYPE=Release \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-jvm-native"
 cmake --build build-jvm-native --target aiwnios -j4
 mkdir -p build-jvm
-python3 tools/build-jvm-image.py --native "$PWD/build-jvm-native/aiwnios" \
+python3 ports/jvm/tools/build-jvm-image.py --native "$PWD/build-jvm-native/aiwnios" \
   --jdk "$AIWN_JDK" --output "$PWD/build-jvm/AiwniosGraphics.jar"
 ```
 
@@ -101,13 +101,13 @@ and `AIWN_JDK` to the JDK directory. Bazel builds its own test artifacts.
 
 ```sh
 out=$(mktemp -d)
-python3 tools/audit-jvm-exports.py "$jar" --jdk "$AIWN_JDK" \
+python3 ports/jvm/tools/audit-jvm-exports.py "$jar" --jdk "$AIWN_JDK" \
   --require SqrI64 --output "$out/exports.tsv"
-bazel test //tests/backend/jvm:all_tests --test_output=errors
+bazel test //ports/jvm/tests:all_tests --test_output=errors
 AIWN_JVM_JAR="$(realpath "$jar")" ./scripts/test-jvm.sh
 ```
 
-The audit counts available symbols. [PromptOracle](JVM_PORT.md#check-the-result-without-a-window)
+The audit counts available symbols. [PromptOracle](../ports/jvm/README.md#check-the-result-without-a-window)
 checks a call. Bazel covers bootstrap, linkage and native comparisons.
 [The GUI script](../scripts/test-jvm.sh) exercises input, rendered frames
 and returning to the prompt. It needs Xvfb, xauth, ImageMagick, X11/XTest
@@ -185,7 +185,7 @@ node wasm/node_harness.js --site build-wasm/site \
 ## Native Regression & Comparison Tests
 
 - **Quick native check**: `./scripts/test-native.sh`
-- **Tinkwanios compiler cases**: `bazel test //tests:tinkwanios_tests` or add `--config=cranelift`. See the [fixtures and expected outputs](../tests/compat/tinkwanios/README.md).
+- **Tinkwanios compiler cases**: `bazel test //tests:tinkwanios_tests`. See the [fixtures and expected outputs](../tests/compat/tinkwanios/README.md).
 - **Stock comparison suite**: `tests/run.sh` compares working-tree `aiwnios` output against a stock build across `tests/t/*.HC`.
 - **Targeted checks**: `tests/check_*.sh` verify assembler directives, relocations, debug info, register variables, and platform-specific codegen.
 
@@ -237,11 +237,10 @@ The repository supports **Bazel 9 (Bzlmod)** alongside CMake, with pinned toolch
 
 - **Pinned toolchains**:
   - Bazel `9.3.3` (`.bazelversion`)
-  - Rust `nightly/2026-11-06` edition 2024 (`rules_rust` + `crate_universe` resolving `cranelift_backend/Cargo.lock` directly without Cargo)
   - Emscripten `7.0.1` (`emsdk` with prebuilt WASM64 + `sdl2-mt` + `libmimalloc-mt` sysroot cache)
 - **Incremental compilation & caching**:
   - Persistent local caches in `~/.cache/bazel-aiwnios-repo` and `~/.cache/bazel-aiwnios-disk` (compressed) survive `bazel clean` and branch switches.
-  - Pipelined Rust compilation (`--@rules_rust//rust/settings:pipelined_compilation=True`) and fine-grained `cc_library` targets under `c/`, `asm/`, and `vendor/`.
+  - Fine-grained `cc_library` targets under `c/`, `asm/`, and `vendor/`.
   - Default mode matches CMake's `-O3` / `opt-level=3` without LTO for sub-second incremental relinks; use `--config=release` for Clang full LTO + LLD (`--config=gcc-lto` for GCC LTO) or `--config=dev` for unoptimized `fastbuild`.
   - Put host-specific overrides (e.g. `startup --server_javabase=/usr/lib/jvm/java-21-openjdk` if your system defaults to JDK 27) in `.bazelrc.local` (gitignored).
 
@@ -264,10 +263,7 @@ bazel build //:aiwnios //:hcrt
 bazel build --config=air-bootstrap //:aiwnios //:hcrt
 bazel test --config=air-bootstrap //tests:native_air_bootstrap_test
 
-# Native Cranelift build (Bazel-native Rust) + HCRT bootstrap
-bazel build --config=cranelift //:aiwnios //:hcrt
-
-# Clang + full LTO + LLD release build (matches CMake AIWN_LTO=ON)
+# Clang + full LTO + mold release build (matches CMake AIWN_LTO=ON)
 bazel build --config=clang --config=release //:aiwnios
 
 # Pinned Emscripten 7.0.1 WASM64 site:
@@ -276,16 +272,14 @@ bazel build --config=clang --config=release //:aiwnios
 bazel build --config=wasm-dev //:wasm_site
 bazel build --config=wasm-release //:wasm_site
 
-# Cross-compilation from Linux x86_64 host (C/C++/asm + pinned Rust cross-targets):
+# Cross-compilation from Linux x86_64 host:
 #   Pass SDL2 sysroot include/lib paths via --copt=-I... --linkopt=-L... as needed.
 bazel build --config=win64 //:aiwnios
-bazel build --config=win64 --config=cranelift //:aiwnios
 bazel build --config=riscv64 //:aiwnios
 bazel build --config=arm64 //:aiwnios
 
-# Native + Rust unit tests (AIR or Cranelift)
+# Native + AIR unit tests
 bazel test //...
-bazel test --config=cranelift //...
 
 # Headless Node.js WASM64 boot test (or run full suite with AIWN_WASM_SITE=bazel-bin/wasm_site ./scripts/test-wasm.sh)
 bazel test --config=wasm //tests:wasm_boot_test
