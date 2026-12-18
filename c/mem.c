@@ -1104,8 +1104,11 @@ almost_done:
   mem_que_ins((CQue *)(void *)ret, (CQue *)&arena->used_next);
   ret->which_bucket = arena_idx;
   /* Multiple arenas within the same heap share this counter without a common
-   * arena lock, so update it atomically to prevent lost byte accounting. */
-  __atomic_fetch_add(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
+   * arena lock, so update it atomically only once multithreading is active. */
+  if (mt)
+    __atomic_fetch_add(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
+  else
+    hc->used_u8s += cnt;
   ret->hc = hc;
   ret++;
   if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))
@@ -1173,8 +1176,12 @@ void __AIWNIOS_Free(void *ptr) {
     throw(*(int64_t *)"BadFree");
   }
   cnt = un->sz;
+  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
   /* Concurrent frees on different arenas share this heap-wide byte counter. */
-  __atomic_fetch_sub(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
+  if (mt)
+    __atomic_fetch_sub(&hc->used_u8s, cnt, __ATOMIC_RELAXED);
+  else
+    hc->used_u8s -= cnt;
   which_bucket = un->which_bucket;
 #if AIWN_CAP_DUAL_CODE_MAP
   if (hc->is_code_heap) {
@@ -1182,7 +1189,6 @@ void __AIWNIOS_Free(void *ptr) {
     un = (CMemUnused *)MemGetWritePtr(un);
   }
 #endif
-  const int mt = __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_RELAXED);
   if (mt)
     mem_arena_lock(hc, which_bucket);
   if (__builtin_expect(bc_enable && !hc->is_code_heap, 0))

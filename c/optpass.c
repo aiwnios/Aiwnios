@@ -61,17 +61,27 @@ static int64_t PtrWidthOfRPN(CCodeCtrl *cc, CIRNode *rpn) {
 }
 
 static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
+  CCodeCtrl *cc = cctrl->code_ctrl;
+  CIRArray *ir = cc->ir;
   int64_t cnt, cnt2, vargc;
-  CIRNode *rpn2 =
-              CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next),
-          *ic, *last;
+  CIRNode *rpn2 = CIR_AT(ir, rpn->next), *ic, *last;
   CHashFun *ic_fun;
   CMemberLst *arg;
-  for (cnt = 0; cnt != rpn->length; cnt++)
-    rpn2 = ICFwd(cctrl->code_ctrl, rpn2);
+  CIRNode *arg_stack[16];
+  CIRNode **arg_nodes = NULL;
+  if (rpn->length >= 0 &&
+      rpn->length <= (int64_t)(sizeof(arg_stack) / sizeof(arg_stack[0]))) {
+    arg_nodes = arg_stack;
+    for (cnt = 0; cnt != rpn->length; cnt++) {
+      arg_nodes[rpn->length - 1 - cnt] = rpn2;
+      rpn2 = ICFwd(cc, rpn2);
+    }
+  } else {
+    for (cnt = 0; cnt != rpn->length; cnt++)
+      rpn2 = ICFwd(cc, rpn2);
+  }
   AssignRawTypeToNode(cctrl, rpn2);
   ic_fun = CIR_Fun(rpn2);
-  rpn2 = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
   arg = ic_fun->base.members_lst;
   cnt2 = ic_fun->argc;
   if (ic_fun->base.flags & CLSF_VARGS)
@@ -79,7 +89,7 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
   for (cnt = 0; cnt != rpn->length; cnt++) {
     if (cnt >= cnt2)
       break;
-    rpn2 = ICArgN(cctrl->code_ctrl, rpn, rpn->length - cnt - 1); // REVERSE polish notation
+    rpn2 = arg_nodes ? arg_nodes[cnt] : ICArgN(cc, rpn, rpn->length - cnt - 1); // REVERSE polish notation
     if (rpn2->op == IC_NOP) {
       if (arg->member_class->raw_type == RT_F64) {
         rpn2->op = IC_F64;
@@ -96,22 +106,22 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
       if ((arg->member_class->raw_type == RT_F64) ^ // Check for difference
           (AssignRawTypeToNode(cctrl, rpn2) == RT_F64)) {
         if (arg->member_class->raw_type == RT_F64) {
-          ic = CirNew(cctrl->code_ctrl);
+          ic = CirNew(cc);
           ic->op = IC_TO_F64;
-          CirInsBefore(cctrl->code_ctrl, ic, rpn2);
+          CirInsBefore(cc, ic, rpn2);
           AssignRawTypeToNode(cctrl, ic);
         } else {
-          ic = CirNew(cctrl->code_ctrl);
+          ic = CirNew(cc);
           ic->op = IC_TO_I64;
           AssignRawTypeToNode(cctrl, ic);
-          CirInsBefore(cctrl->code_ctrl, ic, rpn2);
+          CirInsBefore(cc, ic, rpn2);
         }
       }
     }
     arg = arg->next;
   }
   for (; cnt < cnt2; cnt++) {
-    ic = CirNew(cctrl->code_ctrl);
+    ic = CirNew(cc);
     rpn->length++;
     if (arg->member_class->raw_type == RT_F64) {
       ic->op = IC_F64;
@@ -122,32 +132,26 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
       ic->integer = arg->dft_val;
       AssignRawTypeToNode(cctrl, ic);
     }
-    CirInsAfter(cctrl->code_ctrl, ic, rpn);
+    CirInsAfter(cc, ic, rpn);
     arg = arg->next;
   }
   if (ic_fun->base.flags & CLSF_VARGS) {
-    rpn2 = ICArgN(cctrl->code_ctrl, rpn, rpn->length - cnt2 - 1 + 1);
     last = rpn;
     vargc = rpn->length - cnt2;
     // Pass argv
-    ic = CirNew(cctrl->code_ctrl);
+    ic = CirNew(cc);
     ic->op = __IC_VARGS;
     ic->length = vargc;
     ic->raw = RT_I64i;
-    CirInsAfter(cctrl->code_ctrl, ic, last);
+    CirInsAfter(cc, ic, last);
     // Pass argc
-    ic = CirNew(cctrl->code_ctrl);
+    ic = CirNew(cc);
     ic->op = IC_I64;
     ic->integer = vargc;
     AssignRawTypeToNode(cctrl, ic);
-    CirInsAfter(cctrl->code_ctrl, 
-        ic,
-        CIR_AT(cctrl->code_ctrl->ir,
-               CIR_AT(cctrl->code_ctrl->ir,
-                      (ICFwd(cctrl->code_ctrl, CIR_AT(cctrl->code_ctrl->ir,
-                                    CIR_AT(cctrl->code_ctrl->ir, (last)->idx)->next)))
-                          ->idx)
-                   ->prev));
+    CirInsAfter(
+        cc, ic,
+        CIR_AT(ir, (ICFwd(cc, CIR_AT(ir, last->next)))->prev));
     rpn->length = cnt2 + 2;
   }
 }
@@ -158,32 +162,32 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
 // Lone function's without arguments will be turned into calls
 //
 void OptPassFixFunArgs(CCmpCtrl *cctrl) {
+  CCodeCtrl *cc = cctrl->code_ctrl;
+  CIRArray *ir = cc->ir;
+  CIRNode *head = CIR_AT(ir, CIR_HEAD);
   CIRNode *rpn;
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
-       rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
-    switch (rpn->op) {
-      break;
-    case IC_CALL:
+  for (rpn = CIR_AT(ir, head->next); rpn != head; rpn = CIR_AT(ir, rpn->next)) {
+    if (rpn->op == IC_CALL)
       FixFunArgs(cctrl, rpn);
-    }
   }
 }
 
-// Opcodes whose pointer arithmetic NormalizePointerOperations rewrites. Shared by the
-// counting and collecting walks so the two cannot drift apart.
-static inline int IsPtrExpandOp(int64_t op) {
+// Opcodes whose pointer arithmetic NormalizePointerOperations rewrites. Shared by
+// collection and rewrite passes so borrowed-IR mode skips arithmetic opcodes it
+// intentionally leaves untouched.
+static inline int IsPtrExpandOp(int64_t op, int is_borrowed) {
   switch (op) {
   case IC_SUB:
   case IC_ADD:
   case IC_ARRAY_ACC:
+  case IC_SUB_EQ:
+  case IC_ADD_EQ:
+    return !is_borrowed;
   case IC_ARROW:
   case IC_DOT:
   case IC_STATIC:
   case IC_LOCAL:
   case IC_GLOBAL:
-  case IC_SUB_EQ:
-  case IC_ADD_EQ:
   case IC_DEREF:
     return 1;
   }
@@ -196,131 +200,149 @@ static inline int IsPtrExpandOp(int64_t op) {
 // THIS WILL ALSO REMOVE "derefencing function pointers"
 //
 static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
-  CIRNode *rpn, *new, *lit, *new2, *new3, *a, *b, **list;
+  CCodeCtrl *cc = cctrl->code_ctrl;
+  CIRArray *ir = cc->ir;
+  CIRNode *head = CIR_AT(ir, CIR_HEAD);
+  const int is_borrowed = CIR_IsBorrowed(ir);
+  CIRNode *rpn, *new, *lit, *new2, *new3, *a, *b;
   CArrayDim *dim;
+  CIRNode *stack_list[256];
+  CIRNode **list = stack_list;
+  int64_t cap = (int64_t)(sizeof(stack_list) / sizeof(stack_list[0]));
   int64_t cnt = 0, cnt2, total_off, raw_type;
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
-       rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
-    if (IsPtrExpandOp(rpn->op))
-      cnt++;
-  }
-  list = A_CALLOC(sizeof(CIRNode *) * cnt, cctrl->hc);
-  cnt = 0;
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
-       rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
-    if (IsPtrExpandOp(rpn->op))
+  int has_dot_arrow = 0;
+
+  // Single walk collects all candidate ops into a stack buffer (spilling to
+  // heap only on rare functions >256 ops), eliminating the second IR pass and
+  // zeroed heap allocation on normal functions.
+  for (rpn = CIR_AT(ir, head->next); rpn != head; rpn = CIR_AT(ir, rpn->next)) {
+    int64_t op = rpn->op;
+    if (IsPtrExpandOp(op, is_borrowed)) {
+      if (op == IC_DOT || op == IC_ARROW)
+        has_dot_arrow = 1;
+      if (cnt == cap) {
+        int64_t ncap = cap * 2;
+        CIRNode **nl =
+            (CIRNode **)A_MALLOC(sizeof(CIRNode *) * (size_t)ncap, cctrl->hc);
+        memcpy(nl, list, sizeof(CIRNode *) * (size_t)cnt);
+        if (list != stack_list)
+          A_FREE(list);
+        list = nl;
+        cap = ncap;
+      }
       list[cnt++] = rpn;
+    }
   }
+  if (!cnt)
+    return;
+
   for (cnt2 = 0; cnt2 != cnt; cnt2++) {
     rpn = list[cnt2];
     switch (rpn->op) {
-      break;
     case IC_DEREF:
-      b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
+      b = CIR_AT(ir, rpn->next);
       if (b->raw == RT_FUNC)
-        ICFree(cctrl->code_ctrl, rpn);
+        ICFree(cc, rpn);
       break;
     case IC_SUB_EQ:
     case IC_SUB:
       // The HolyC front end already materializes pointer/array scaling in
       // Src/AIWNIOS_PrsExp.HC (RPNPtrWidth / IC_MUL insertion).  Adding C's
       // scaling on top of adopted HolyC IR double-scales it.
-      if (CIR_IsBorrowed(cctrl->code_ctrl->ir))
+      if (is_borrowed)
         break;
-      b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      a = ICFwd(cctrl->code_ctrl, b);
-      if (CIR_ClassStars(cctrl->code_ctrl, a) || CIR_Dim(a)) {
-        if (CIR_ClassStars(cctrl->code_ctrl, b) || CIR_Dim(b)) {
-          new = CirNew(cctrl->code_ctrl);
+      b = CIR_AT(ir, rpn->next);
+      a = ICFwd(cc, b);
+      if (CIR_ClassStars(cc, a) || CIR_Dim(a)) {
+        if (CIR_ClassStars(cc, b) || CIR_Dim(b)) {
+          new = CirNew(cc);
           new->op = IC_DIV;
-          CirInsBefore(cctrl->code_ctrl, new, rpn);
-          lit = CirNew(cctrl->code_ctrl);
+          CirInsBefore(cc, new, rpn);
+          lit = CirNew(cc);
           lit->op = IC_I64;
-          lit->integer = PtrWidthOfRPN(cctrl->code_ctrl, a);
-          CirInsAfter(cctrl->code_ctrl, lit, new);
+          lit->integer = PtrWidthOfRPN(cc, a);
+          CirInsAfter(cc, lit, new);
           AssignRawTypeToNode(cctrl, new);
         } else {
-          new = CirNew(cctrl->code_ctrl);
+          new = CirNew(cc);
           new->op = IC_MUL;
           new->length = CIR_ADDR_SCALE;
-          CirInsBefore(cctrl->code_ctrl, new, b);
-          lit = CirNew(cctrl->code_ctrl);
+          CirInsBefore(cc, new, b);
+          lit = CirNew(cc);
           lit->op = IC_I64;
-          lit->integer = PtrWidthOfRPN(cctrl->code_ctrl, a);
-          CirInsAfter(cctrl->code_ctrl, lit, new);
+          lit->integer = PtrWidthOfRPN(cc, a);
+          CirInsAfter(cc, lit, new);
           AssignRawTypeToNode(cctrl, new);
         }
       }
       break;
     case IC_ADD_EQ:
     case IC_ADD:
-      if (CIR_IsBorrowed(cctrl->code_ctrl->ir))
+      if (is_borrowed)
         break;
-      b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      a = ICFwd(cctrl->code_ctrl, b);
-      if (CIR_ClassStars(cctrl->code_ctrl, a) || CIR_Dim(a)) {
-        new = CirNew(cctrl->code_ctrl);
+      b = CIR_AT(ir, rpn->next);
+      a = ICFwd(cc, b);
+      if (CIR_ClassStars(cc, a) || CIR_Dim(a)) {
+        new = CirNew(cc);
         new->op = IC_MUL;
         new->length = CIR_ADDR_SCALE;
-        CirInsBefore(cctrl->code_ctrl, new, b);
-        lit = CirNew(cctrl->code_ctrl);
+        CirInsBefore(cc, new, b);
+        lit = CirNew(cc);
         lit->op = IC_I64;
-        lit->integer = PtrWidthOfRPN(cctrl->code_ctrl, a);
-        CirInsAfter(cctrl->code_ctrl, lit, new);
+        lit->integer = PtrWidthOfRPN(cc, a);
+        CirInsAfter(cc, lit, new);
         AssignRawTypeToNode(cctrl, new);
-      } else if ((CIR_ClassStars(cctrl->code_ctrl, b) || CIR_Dim(b)) &&
+      } else if ((CIR_ClassStars(cc, b) || CIR_Dim(b)) &&
                  rpn->op != IC_ADD_EQ) {
-        new = CirNew(cctrl->code_ctrl);
+        new = CirNew(cc);
         new->op = IC_MUL;
         new->length = CIR_ADDR_SCALE;
-        CirInsBefore(cctrl->code_ctrl, new, a);
-        lit = CirNew(cctrl->code_ctrl);
+        CirInsBefore(cc, new, a);
+        lit = CirNew(cc);
         lit->op = IC_I64;
-        lit->integer = PtrWidthOfRPN(cctrl->code_ctrl, b);
-        CirInsAfter(cctrl->code_ctrl, lit, new);
+        lit->integer = PtrWidthOfRPN(cc, b);
+        CirInsAfter(cc, lit, new);
         AssignRawTypeToNode(cctrl, new);
       }
       break;
     case IC_ARRAY_ACC:
-      if (CIR_IsBorrowed(cctrl->code_ctrl->ir))
+      if (is_borrowed)
         break;
-      b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      a = ICFwd(cctrl->code_ctrl, b);
+      b = CIR_AT(ir, rpn->next);
+      a = ICFwd(cc, b);
       dim = CIR_Dim(rpn);
       if (!dim)
         goto aderef;
       if (dim->next) {
-        new = CirNew(cctrl->code_ctrl);
+        new = CirNew(cc);
         new->op = IC_MUL;
         new->length = CIR_ADDR_SCALE;
         new->raw = RT_I64i;
         CIR_SetClass(new, (CHashClass *)HashFind("I64i", Fs->hash_table,
                                                  HTT_CLASS, 1));
-        CirInsAfter(cctrl->code_ctrl, new, rpn);
-        lit = CirNew(cctrl->code_ctrl);
+        CirInsAfter(cc, new, rpn);
+        lit = CirNew(cc);
         lit->op = IC_I64;
         lit->raw = new->raw;
         CIR_SetClass(lit, CIR_Class(new));
-        lit->integer = PtrWidthOfRPN(cctrl->code_ctrl, a);
-        CirInsAfter(cctrl->code_ctrl, lit, new);
+        lit->integer = PtrWidthOfRPN(cc, a);
+        CirInsAfter(cc, lit, new);
         AssignRawTypeToNode(cctrl, new);
         dim = dim->next;
         rpn->op = IC_ADD;
       } else {
       aderef:
-        new2 = CirNew(cctrl->code_ctrl);
+        new2 = CirNew(cc);
         new2->op = IC_ADD;
-        CirInsAfter(cctrl->code_ctrl, new2, rpn);
-        new = CirNew(cctrl->code_ctrl);
+        CirInsAfter(cc, new2, rpn);
+        new = CirNew(cc);
         new->op = IC_MUL;
         new->length = CIR_ADDR_SCALE;
-        CirInsAfter(cctrl->code_ctrl, new, new2);
-        lit = CirNew(cctrl->code_ctrl);
+        CirInsAfter(cc, new, new2);
+        lit = CirNew(cc);
         lit->op = IC_I64;
-        lit->integer = PtrWidthOfRPN(cctrl->code_ctrl, a);
-        CirInsAfter(cctrl->code_ctrl, lit, new);
+        lit->integer = PtrWidthOfRPN(cc, a);
+        CirInsAfter(cc, lit, new);
         rpn->op = IC_DEREF;
         AssignRawTypeToNode(cctrl, new2);
       }
@@ -328,28 +350,25 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
     case IC_ARROW:
     addrof_arr:
       // If we already have a addrof,no need to do it twice
-      if (CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->prev) !=
-          CIR_HEAD_NODE(cctrl->code_ctrl)) {
-        b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->prev);
+      if (CIR_AT(ir, rpn->prev) != head) {
+        b = CIR_AT(ir, rpn->prev);
         if (b->op == IC_ADDR_OF) {
           break;
         }
       }
       if (rpn->local_mem->dim.next) {
-        new = CirNew(cctrl->code_ctrl);
+        new = CirNew(cc);
         new->op = IC_ADDR_OF;
-        CirInsBefore(cctrl->code_ctrl, new, rpn);
+        CirInsBefore(cc, new, rpn);
         AssignRawTypeToNode(cctrl, new);
       }
       break;
     case IC_DOT:
       goto addrof_arr;
-      break;
     case IC_STATIC:
       goto addrof_arr;
     case IC_LOCAL:
       goto addrof_arr;
-      break;
     case IC_GLOBAL:
       if (rpn->global->base.type & HTT_GLBL_VAR)
         if (rpn->global->dim.next) {
@@ -357,11 +376,11 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
           // Do not get address of thing if we are already getting the address
           // of it
           //
-          b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->prev);
+          b = CIR_AT(ir, rpn->prev);
           if (b->op != IC_ADDR_OF) {
-            new = CirNew(cctrl->code_ctrl);
+            new = CirNew(cc);
             new->op = IC_ADDR_OF;
-            CirInsBefore(cctrl->code_ctrl, new, rpn);
+            CirInsBefore(cc, new, rpn);
             AssignRawTypeToNode(cctrl, new);
           }
         }
@@ -370,71 +389,69 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       dim = NULL;
     }
   }
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
-       rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
-    switch (rpn->op) {
-      break;
-    case IC_DOT:
-      raw_type = rpn->raw;
-      a = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      total_off = rpn->local_mem->off;
-      for (; legacy_opt && a->op == IC_DOT; a = b) {
-        b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (a)->idx)->next);
-        raw_type = a->raw;
-        total_off += a->local_mem->off;
-        ICFree(cctrl->code_ctrl, a);
+  if (has_dot_arrow) {
+    for (cnt2 = 0; cnt2 != cnt; cnt2++) {
+      rpn = list[cnt2];
+      if (rpn->op == IC_DOT) {
+        raw_type = rpn->raw;
+        a = CIR_AT(ir, rpn->next);
+        total_off = rpn->local_mem->off;
+        for (; legacy_opt && a->op == IC_DOT; a = b) {
+          b = CIR_AT(ir, a->next);
+          raw_type = a->raw;
+          total_off += a->local_mem->off;
+          ICFree(cc, a);
+        }
+        new = CirNew(cc);
+        new->op = IC_ADDR_OF;
+        new->raw = RT_PTR;
+        CirInsBefore(cc, new, a);
+        new2 = CirNew(cc);
+        new2->op = IC_ADD;
+        new2->length = CIR_ADDR_FIELD;
+        new2->raw = RT_PTR;
+        CirInsAfter(cc, new2, rpn);
+        new3 = CirNew(cc);
+        new3->op = IC_I64;
+        new3->integer = total_off;
+        new3->raw = RT_I64i;
+        CirInsAfter(cc, new3, new2);
+        rpn->op = IC_DEREF;
+        rpn->raw = raw_type;
+      } else if (rpn->op == IC_ARROW) {
+        new = CirNew(cc);
+        new->op = IC_DEREF;
+        new->raw = rpn->raw;
+        CIR_SetFun(new, CIR_Fun(rpn));
+        CIR_SetDim(new, CIR_Dim(rpn));
+        new2 = CirNew(cc);
+        new2->op = IC_I64;
+        new2->integer = rpn->local_mem->off;
+        new2->raw = RT_I64i;
+        CirInsAfter(cc, new2, rpn);
+        CirInsBefore(cc, new, rpn);
+        rpn->op = IC_ADD;
+        rpn->length = CIR_ADDR_FIELD;
+        rpn->raw = RT_PTR;
       }
-      new = CirNew(cctrl->code_ctrl);
-      new->op = IC_ADDR_OF;
-      new->raw = RT_PTR;
-      CirInsBefore(cctrl->code_ctrl, new, a);
-      new2 = CirNew(cctrl->code_ctrl);
-      new2->op = IC_ADD;
-      new2->length = CIR_ADDR_FIELD;
-      new2->raw = RT_PTR;
-      CirInsAfter(cctrl->code_ctrl, new2, rpn);
-      new3 = CirNew(cctrl->code_ctrl);
-      new3->op = IC_I64;
-      new3->integer = total_off;
-      new3->raw = RT_I64i;
-      CirInsAfter(cctrl->code_ctrl, new3, new2);
-      rpn->op = IC_DEREF;
-      rpn->raw = raw_type;
-      break;
-    case IC_ARROW:
-      new = CirNew(cctrl->code_ctrl);
-      new->op = IC_DEREF;
-      new->raw = rpn->raw;
-      CIR_SetFun(new, CIR_Fun(rpn));
-      CIR_SetDim(new, CIR_Dim(rpn));
-      new2 = CirNew(cctrl->code_ctrl);
-      new2->op = IC_I64;
-      new2->integer = rpn->local_mem->off;
-      new2->raw = RT_I64i;
-      CirInsAfter(cctrl->code_ctrl, new2, rpn);
-      CirInsBefore(cctrl->code_ctrl, new, rpn);
-      rpn->op = IC_ADD;
-      rpn->length = CIR_ADDR_FIELD;
-      rpn->raw = RT_PTR;
     }
   }
   // Only a legacy canonicalization: AIR already represents lvalues as addresses.
-  if (legacy_opt) for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);) {
-    a = rpn;
-    b = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-    if (a->op == IC_ADDR_OF) {
-      if (b->op == IC_DEREF) {
-        rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (b)->idx)->next);
-        ICFree(cctrl->code_ctrl, a);
-        ICFree(cctrl->code_ctrl, b);
+  if (legacy_opt) {
+    for (rpn = CIR_AT(ir, head->next); rpn != head;) {
+      a = rpn;
+      b = CIR_AT(ir, rpn->next);
+      if (a->op == IC_ADDR_OF && b->op == IC_DEREF) {
+        rpn = CIR_AT(ir, b->next);
+        ICFree(cc, a);
+        ICFree(cc, b);
         continue;
       }
+      rpn = b;
     }
-    rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (a)->idx)->next);
   }
-  A_FREE(list);
+  if (list != stack_list)
+    A_FREE(list);
 }
 
 #define COMM_ACCUMULATE_FUN(name, __type, oper, is_i64, only_rightside)        \
@@ -1254,29 +1271,32 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
   if (cctrl->cur_fun)
     cctrl->cur_fun->base.sz = off; // Stack size
   // Replace references of function members to IC_LOCAL/IREG/FREG
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
-       rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
-    if (rpn->op == IC_LOCAL) {
-      if (rpn->local_mem->flags & MLF_STATIC) {
-        rpn->op = IC_STATIC;
-        rpn->integer = (int64_t)(uintptr_t)rpn->local_mem->static_bytes;
-      } else if (rpn->local_mem->reg != REG_NONE) {
-        i = rpn->local_mem->reg;
-        if (rpn->local_mem->member_class->raw_type == RT_F64) {
-          rpn->op = IC_FREG;
-        } else
-          rpn->op = IC_IREG;
-        rpn->integer = i;
-      } else {
-        if (!legacy_opt) rpn->local_id = rpn->local_mem->opt_idx;
-        i = rpn->local_mem->off;
-        rpn->op = IC_BASE_PTR;
-        rpn->integer = i;
+  if (legacy_opt || cctrl->cur_fun->base.members_lst) {
+    CIRArray *ir = cctrl->code_ctrl->ir;
+    CIRNode *head = CIR_AT(ir, CIR_HEAD);
+    for (rpn = CIR_AT(ir, head->next); rpn != head; rpn = CIR_AT(ir, rpn->next)) {
+      if (rpn->op == IC_LOCAL) {
+        if (rpn->local_mem->flags & MLF_STATIC) {
+          rpn->op = IC_STATIC;
+          rpn->integer = (int64_t)(uintptr_t)rpn->local_mem->static_bytes;
+        } else if (rpn->local_mem->reg != REG_NONE) {
+          i = rpn->local_mem->reg;
+          if (rpn->local_mem->member_class->raw_type == RT_F64) {
+            rpn->op = IC_FREG;
+          } else
+            rpn->op = IC_IREG;
+          rpn->integer = i;
+        } else {
+          if (!legacy_opt) rpn->local_id = rpn->local_mem->opt_idx;
+          i = rpn->local_mem->off;
+          rpn->op = IC_BASE_PTR;
+          rpn->integer = i;
+        }
       }
     }
   }
-  A_FREE(mv);
+  if (mv)
+    A_FREE(mv);
 }
 void OptPassRemoveUselessArith(CCmpCtrl *cctrl) {
   CIRNode *r, *next, *next2;
@@ -1438,10 +1458,12 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
 // PrsTryConstEval remains separate: the language needs compile-time values
 // for array sizes, static initializers, defaults, and similar constructs.
 static void PrepareCIR(CCmpCtrl *cctrl, int backend_owns_optimization) {
-  for (CIRNode *r = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       r != CIR_HEAD_NODE(cctrl->code_ctrl);
-       r = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (r)->idx)->next))
-    AssignRawTypeToNode(cctrl, r);
+  CIRArray *ir = cctrl->code_ctrl->ir;
+  CIRNode *head = CIR_AT(ir, CIR_HEAD);
+  for (CIRNode *r = CIR_AT(ir, head->next); r != head; r = CIR_AT(ir, r->next)) {
+    if (!r->raw)
+      AssignRawTypeToNode(cctrl, r);
+  }
   OptPassFixFunArgs(cctrl);
   NormalizePointerOperations(cctrl, !backend_owns_optimization);
   if (!backend_owns_optimization) {

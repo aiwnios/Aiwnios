@@ -848,13 +848,22 @@ re_enter:;
         }
         if (actual_file) {
           if (actual_file->dir) {
-            int64_t len =
-                snprintf(NULL, 0, "%s/%s", actual_file->dir, lex->string);
-            char buf[len + 1];
-            sprintf(buf, "%s/%s", actual_file->dir, lex->string);
-            dir = __AIWNIOS_StrDup(buf, NULL);
-            *strrchr(dir, '/') = 0;
-            f = fopen(buf, "rb");
+            size_t dlen = strlen(actual_file->dir);
+            size_t slen = strlen(lex->string);
+            char *path = A_MALLOC(dlen + 1 + slen + 1, NULL);
+            memcpy(path, actual_file->dir, dlen);
+            path[dlen] = '/';
+            memcpy(path + dlen + 1, lex->string, slen + 1);
+            f = fopen(path, "rb");
+            if (f) {
+              char *slash = strrchr(path, '/');
+              if (slash)
+                *slash = 0;
+              dir = path;
+            } else {
+              A_FREE(path);
+              dir = NULL;
+            }
           } else
             goto normal;
         } else {

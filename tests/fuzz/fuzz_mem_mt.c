@@ -133,6 +133,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
       atomic_init(&g_pool.xfer[i], NULL);
     pthread_barrier_init(&g_pool.start_bar, NULL, NTHREADS + 1);
     pthread_barrier_init(&g_pool.end_bar, NULL, NTHREADS + 1);
+    AiwnMemEnableMultithreaded();
     for (int i = 0; i < NTHREADS; i++)
       pthread_create(&g_pool.th[i], NULL, worker_main, (void *)(intptr_t)i);
     g_pool.inited = 1;
