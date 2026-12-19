@@ -32,6 +32,22 @@ static void *aiwn_tier_resolve_t2(const void *addr);
 int AiwnJitInlineApply(AirFunction *, unsigned, unsigned, uintptr_t, unsigned);
 int AiwnAotInlineApply(CCmpCtrl *, AirFunction *, unsigned, unsigned, const char *, int);
 
+#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+static inline int air_direct_jit_target_ok(uint64_t target) {
+#if AIWN_ARCH_AARCH64
+  /* AArch64 BL is PC-relative (+/-128 MiB) and the relocation path emits a
+   * 16-byte ldr/br veneer for out-of-range targets, so high mmap addresses are
+   * valid; only x86-64 needs the low-2 GiB code-heap address assumption. */
+  (void)target;
+  return 1;
+#else
+  /* Preserve the x86-64 low-2 GiB code-heap target gate; high fallback
+   * targets stay indirect calls instead of using rel32/veneer paths. */
+  return target < UINT64_C(0x80000000);
+#endif
+}
+#endif
+
 
 typedef struct {
   AirFunction f;
@@ -2535,10 +2551,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K && !AIWN_WIN64
         } else if (al->use_known_entries && !al->is_aot && callee.origin == fn_idx &&
                    known_target &&
-                   (uintptr_t)known_target < UINT64_C(0x80000000) &&
+                   air_direct_jit_target_ok(known_target) &&
                    CL_IsKnownCallEntry(fnode,(uintptr_t)callee.known_addr)) {
-          // Direct PC-relative JIT call (E8 rel32 on x86-64, BL imm26 on AArch64)
-          // for <2 GiB code-heap targets; RV64 stays gated off for 64-bit reach.
+          // Direct PC-relative JIT call (E8 rel32 on x86-64, BL imm26 on AArch64);
+          // AArch64 veneers cover high mmap heaps, RV64 stays gated off for 64-bit reach.
           CCodeMisc *key=(CCodeMisc *)(uintptr_t)known_target;
           short_idx=air_find_data(al,DK_JIT_ENTRY,key);
           if(short_idx < 0) {
@@ -3862,19 +3878,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   size_t data_total = align_up(cur, 16);
   size_t data_off = align_up(al->code.len, 16);
   size_t total = data_off + data_total;
-#if AIWN_BLOCK_RISC
-  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
-    const AirRiscBlobRef *br = &al->off.blob_refs[i];
-    const DataItem *d = &al->data[br->data_idx];
-    if (d->kind == DK_JIT_ENTRY) continue;
-    int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
-    if (!risc_patch_relative(al->code.bytes + br->site, al->code.rv, target - br->site)) {
-      air_dump_failure(al, cc, info, "reloc", "target data displacement overflow");
-      if (reason_out) *reason_out = "target data displacement overflow";
-      return NULL;
-    }
-  }
-#elif AIWN_BLOCK_S390X
+#if AIWN_BLOCK_S390X
   for (unsigned i = 0; i < al->off.nblob_refs; i++) {
     const AirS390xBlobRef *br = &al->off.blob_refs[i];
     const DataItem *d = &al->data[br->data_idx];
@@ -3920,6 +3924,22 @@ retry_placement:;
         total = data_off + data_total;
         goto retry_placement;
       }
+    }
+  }
+#endif
+#if AIWN_BLOCK_RISC
+  /* Patch data references only after veneer placement: a retry shifts
+   * data_off by the reserved veneer bytes, and displacing them earlier would
+   * leave every string/static reference pointing into the veneer area. */
+  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
+    const AirRiscBlobRef *br = &al->off.blob_refs[i];
+    const DataItem *d = &al->data[br->data_idx];
+    if (d->kind == DK_JIT_ENTRY) continue;
+    int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
+    if (!risc_patch_relative(al->code.bytes + br->site, al->code.rv, target - br->site)) {
+      air_dump_failure(al, cc, info, "reloc", "target data displacement overflow");
+      if (reason_out) *reason_out = "target data displacement overflow";
+      return NULL;
     }
   }
 #endif

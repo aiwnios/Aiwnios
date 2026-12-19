@@ -35,6 +35,10 @@ typedef struct AiwnTierNode {
   uint8_t static_tier;
   uint8_t pgo_source;
   uint8_t is_tiered;
+  /* Set while AIR's on_promote callback is running. AIR publishes the new tier
+   * before invoking the callback, so teardown waits on this and on the
+   * pending-callback state below before freeing the entry, code, or stub. */
+  uint8_t callback_active;
 } AiwnTierNode;
 
 enum { AIWN_TIER_BUCKETS = 64, AIWN_TIER_ADDR_BUCKETS = 256 };
@@ -56,35 +60,77 @@ static inline size_t aiwn_tier_addr_bucket(const void *addr) {
   return (size_t)(h & (AIWN_TIER_ADDR_BUCKETS - 1u));
 }
 
+static size_t aiwn_tier_prefix_bytes(uint8_t to_tier);
+
+/* AIR publishes tier state/target before invoking on_promote. A teardown that
+ * only waits for AIR_TIER_STATE_COMPILING_* can therefore free the entry and
+ * its stub while the callback is about to patch or still using entry data.
+ * Check under the table lock so the callback cannot clear callback_active
+ * between our observation and removal. */
+static int aiwn_tier_callback_pending(const AiwnTierNode *n) {
+  if (!n->te) return 0;
+  if (__atomic_load_n(&n->callback_active, __ATOMIC_RELAXED)) return 1;
+  uint8_t st = air_tier_entry_state(n->te);
+  if (st == AIR_TIER_STATE_COMPILING_T1 ||
+      st == AIR_TIER_STATE_COMPILING_T2)
+    return 1;
+  uint8_t lvl = air_tier_entry_level(n->te);
+  /* active_tier reaches 2 before state/target, so level alone decides this:
+   * entry_code is the published T2 body (or the stub until it is published). */
+  if (lvl == 2)
+    return air_tier_entry_code(n->te) != n->active_code;
+  if (st == AIR_TIER_STATE_T1 && lvl == 1) {
+    void *target = air_tier_entry_target(n->te);
+    size_t pfx = aiwn_tier_prefix_bytes(1);
+    return target && (void *)((uint8_t *)target + pfx) != n->active_code;
+  }
+  return 0;
+}
+
 static void aiwn_tier_release_heap(CHeapCtrl *heap) {
   if (!heap) return;
   CL_InvalidateNearJumpStubs(heap);
   size_t b = aiwn_tier_bucket(heap);
   AiwnTierNode *owned = NULL;
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                           memory_order_acquire))
-    PAUSE;
-  AiwnTierNode **pp = &aiwn_tier_buckets[b];
-  while (*pp) {
-    AiwnTierNode *cur = *pp;
-    if (cur->heap == heap) {
-      size_t ab = aiwn_tier_addr_bucket(cur->entry_addr);
-      AiwnTierNode **ap = &aiwn_tier_addr_buckets[ab];
-      while (*ap) {
-        if (*ap == cur) {
-          *ap = cur->addr_next;
-          break;
-        }
-        ap = &(*ap)->addr_next;
+  for (;;) {
+    while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                             memory_order_acquire))
+      PAUSE;
+    int pending = 0;
+    for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
+      if (n->heap == heap && aiwn_tier_callback_pending(n)) {
+        pending = 1;
+        break;
       }
-      *pp = cur->next;
-      cur->next = owned;
-      owned = cur;
-    } else {
-      pp = &cur->next;
     }
+    if (pending) {
+      atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+      PAUSE;
+      continue;
+    }
+    AiwnTierNode **pp = &aiwn_tier_buckets[b];
+    while (*pp) {
+      AiwnTierNode *cur = *pp;
+      if (cur->heap == heap) {
+        size_t ab = aiwn_tier_addr_bucket(cur->entry_addr);
+        AiwnTierNode **ap = &aiwn_tier_addr_buckets[ab];
+        while (*ap) {
+          if (*ap == cur) {
+            *ap = cur->addr_next;
+            break;
+          }
+          ap = &(*ap)->addr_next;
+        }
+        *pp = cur->next;
+        cur->next = owned;
+        owned = cur;
+      } else {
+        pp = &cur->next;
+      }
+    }
+    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+    break;
   }
-  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
   if (!owned) return;
   /* HeapCtrlDel is already reclaiming every CMemBlk in this code heap; skip
    * per-handle A_FREE inside air_tier_entry_free to avoid double-freeing a
@@ -206,7 +252,10 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
   for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
     if (n->entry_addr == addr && n->is_tiered && n->te &&
         air_tier_entry_level(n->te) == 2) {
-      res = n->active_code ? n->active_code : air_tier_entry_code(n->te);
+      /* AIR publishes active_tier=2 before on_promote updates active_code, so
+       * active_code can still name the Tier-1 body here. Ask AIR for the
+       * published Tier-2 body; direct_patch makes entry_code return it. */
+      res = air_tier_entry_code(n->te);
       break;
     }
   }
@@ -217,6 +266,12 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
 static void aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 #if AIWN_ARCH_X86_64
   if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return;
+#if AIWN_OS_HAIKU
+  /* Single-area Haiku W^X keeps rx==rw and toggles every code area to RW/NX
+   * through SetWriteNP(); patching while another thread executes would fault.
+   * Keep the already-published atomic indirect target dispatch in that mode. */
+  if (!AiwnCodePatchSafeInPlace(stub)) return;
+#endif
   int64_t disp = (int64_t)((uintptr_t)exec - ((uintptr_t)stub + 5u));
   if (disp < INT32_MIN || disp > INT32_MAX) return;
   uint8_t patch[8] = {0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u};
@@ -399,6 +454,7 @@ static const char *aiwn_tier_pgo_name(uint8_t src) {
 static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
                                  uint8_t to_tier, void *exec,
                                  const AirTierPromoteStats *stats) {
+  AiwnTierNode *cb_node = NULL;
   if (ctx && exec) {
     void *patch_stub = NULL;
     size_t b = aiwn_tier_bucket((const CHeapCtrl *)ctx);
@@ -409,6 +465,8 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
     for (AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
       if (n->heap == (CHeapCtrl *)ctx && n->te &&
           air_tier_entry_target(n->te) == exec) {
+        __atomic_store_n(&n->callback_active, 1, __ATOMIC_RELAXED);
+        cb_node = n;
         n->active_code = (void *)((uint8_t *)exec + pfx);
         n->active_size = stats ? stats->code_bytes : 0;
         n->pgo_source = stats ? stats->pgo_source : 0;
@@ -445,6 +503,15 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
             stats ? stats->sched.apter64_regions : 0u,
             stats ? stats->sched.peak_gpr_before : 0u,
             stats ? stats->sched.peak_gpr_after : 0u);
+  }
+  if (cb_node) {
+    /* Clear only after the patch and trace are done so heap teardown cannot
+     * reclaim the entry, stub, or name string while this callback uses them. */
+    while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                             memory_order_acquire))
+      PAUSE;
+    __atomic_store_n(&cb_node->callback_active, 0, __ATOMIC_RELEASE);
+    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
   }
 }
 

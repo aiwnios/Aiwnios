@@ -97,6 +97,16 @@ int64_t MSize(void *ptr);
 void AiwnMemEnableMultithreaded(void);
 
 int SetWriteNP(int);
+#if AIWN_OS_HAIKU
+// Whether live code at rx can be patched without toggling execute permission
+// off for concurrently running code (false for the single-WX fallback).
+int AiwnCodePatchSafeInPlace(const void *rx);
+#else
+static inline int AiwnCodePatchSafeInPlace(const void *rx) {
+  (void)rx;
+  return 1;
+}
+#endif
 // Returns good region if good,else NULL and after is set how many bytes OOB
 // Returns INVALID_PTR on error
 extern void *BoundsCheck(void *ptr, int64_t *after);

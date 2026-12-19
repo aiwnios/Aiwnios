@@ -634,6 +634,16 @@ __attribute__((unused)) static void *AiwnHaikuGetExecPtr(void *ptr) {
   return mp.rx + ((char *)ptr - mp.rw);
 }
 
+int AiwnCodePatchSafeInPlace(const void *rx) {
+  CHaikuMemPair mp;
+  if (!HaikuFindPairByRX(rx, &mp))
+    return 0;
+  /* Single-WX areas alias rx==rw and only become writable by removing execute
+   * permission from every code area; concurrent execution would fault, so
+   * live-code patching must not use that fallback. */
+  return !mp.single_wx;
+}
+
 int SetWriteNP(int st) {
   int old = haiku_write_protected;
   int next = st ? 1 : 0;
