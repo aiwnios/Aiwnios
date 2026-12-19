@@ -26,6 +26,10 @@ AIWN_ARCH_COPTS = select({
     "//bazel:is_wasm": [
         "--target=wasm64",
         "-O3",
+        # A `static` helper declared but never defined links as an undefined
+        # symbol in WASM objects (e.g. a native-only tier bridge referenced
+        # from shared lowering code), which only fails late in wasm-ld.
+        "-Werror=undefined-internal",
         "-msimd128",
         "-mrelaxed-simd",
         "-mmultivalue",

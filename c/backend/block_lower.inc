@@ -28,7 +28,11 @@
 #include "aiwn_pgo.h"
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
+#if AIWN_BLOCK_NATIVE
+/* Defined by the native tier bridge (tier.inc), which is included only when
+ * AIWN_BLOCK_NATIVE. Non-native targets (WASM64, E2K) have no tier table. */
 static void *aiwn_tier_resolve_t2(const void *addr);
+#endif
 int AiwnJitInlineApply(AirFunction *, unsigned, unsigned, uintptr_t, unsigned);
 int AiwnAotInlineApply(CCmpCtrl *, AirFunction *, unsigned, unsigned, const char *, int);
 
@@ -2536,10 +2540,14 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         int short_idx = 0;
         unsigned callee_val = 0;
         uint64_t known_target = callee.known_addr;
+#if AIWN_BLOCK_NATIVE
+        /* Tier-2 direct dispatch lives in the native tier bridge only; keep
+         * non-native links free of its symbols. */
         if (known_target && !al->is_aot) {
           void *t2 = aiwn_tier_resolve_t2((const void *)(uintptr_t)known_target);
           if (t2) known_target = (uint64_t)(uintptr_t)t2;
         }
+#endif
         if (is_short) {
           CCodeMisc *sm = (CCodeMisc *)CL_NODE_MISC(fnode);
           short_idx = air_find_data(al, DK_SHORT, sm);

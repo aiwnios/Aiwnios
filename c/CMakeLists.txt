@@ -196,6 +196,12 @@ endif ()
 target_compile_options(backend_c PRIVATE
   -fno-exceptions -fno-stack-protector -Wno-unused-parameter
   $<$<C_COMPILER_ID:GNU>:-Wno-psabi>)
+if (AIWN_WASM)
+  # A `static` helper declared but never defined becomes an undefined symbol in
+  # WASM objects (e.g. a native-only tier bridge referenced from shared
+  # lowering code); catch it at compile time instead of at wasm-ld.
+  target_compile_options(backend_c PRIVATE -Werror=undefined-internal)
+endif ()
 
 # vendored mimalloc v3.7.1.  Build the single-file static library and put
 # its object straight into the executable so mimalloc's malloc/calloc/realloc/
