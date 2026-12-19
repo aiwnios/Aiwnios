@@ -2,8 +2,15 @@
 # Verify Linux-on-Z (s390x) AIR backend (including AIR_RAW_ASM & AIR_PIN_*),
 # asm/swapctxS390X.s live under qemu-s390x, clang s390x cross-compilation of
 # vendor/air/src/s390x.c, and HolyC Src/AsmS390X.HC + Src/UAsmS390X.HC +
-# inline-asm/reg-var gating contracts.
+# inline-asm/reg-var gating contracts. --gating-only skips the build/live checks
+# that the s390x container already covers.
 set -euo pipefail
+GATING_ONLY=0
+if [[ "${1:-}" == "--gating-only" ]]; then GATING_ONLY=1; shift; fi
+if [[ $# -ne 0 ]]; then
+  echo "usage: $0 [--gating-only]" >&2
+  exit 2
+fi
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/.." && pwd)
@@ -12,6 +19,7 @@ BUILD_BASE=${AIWN_S390X_BUILD_DIR:-/tmp/aiwn-s390x-ci}
 AIR_DIR=${AIWN_AIR_DIR:-$ROOT/vendor/air}
 mkdir -p "$BUILD_BASE"
 
+if (( ! GATING_ONLY )); then
 QEMU=""
 if [[ -x /usr/sbin/qemu-s390x ]]; then
   QEMU=/usr/sbin/qemu-s390x
@@ -155,7 +163,9 @@ clang "${S390X_CC_FLAGS[@]}" \
 file "$TMPD/s390x.o" | grep -q 'IBM S/390'
 echo "PASS: vendor/air/src/s390x.c compiled cleanly for s390x-linux-gnu"
 
-echo "==> [s390x 4/4] Verify Src/AsmS390X.HC, Src/UAsmS390X.HC, dead UAsmWasm removal, and gating"
+fi
+
+echo "==> [s390x gating] Verify Src/AsmS390X.HC, Src/UAsmS390X.HC, dead UAsmWasm removal, and gating"
 python3 - "$ROOT" <<'PY'
 import os, re, sys
 

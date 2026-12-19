@@ -645,6 +645,20 @@ run_haiku_vm() {
     ssh "${ssh_opts[@]}" user@127.0.0.1 "rm -rf /boot/home/aiwnios && mkdir -p /boot/home/aiwnios"
     tar -C "$ROOT" --exclude='./.git' --exclude='./build-*' --exclude='./bazel-*' -cf - . \
       | ssh "${ssh_opts[@]}" user@127.0.0.1 "tar -m -C /boot/home/aiwnios -xf -"
+    # Install the optional low2g driver so ASLR cannot block JIT RX placement below 2 GiB.
+    ssh "${ssh_opts[@]}" user@127.0.0.1 \
+      "cd /boot/home/aiwnios/ports/haiku/low2g_driver && \
+       gcc -O2 -Wall -Wextra -Werror -D_KERNEL_MODE -fno-pic -mcmodel=kernel \
+         -I/boot/system/develop/headers/os/drivers -I/boot/system/develop/headers/os/kernel \
+         -shared -nostdlib -o /tmp/aiwn_low2g low2g_driver.c && \
+       mkdir -p /boot/home/config/non-packaged/add-ons/kernel/drivers/bin \
+         /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc && \
+       cp /tmp/aiwn_low2g /boot/home/config/non-packaged/add-ons/kernel/drivers/bin/ && \
+       ln -sf ../../bin/aiwn_low2g \
+         /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc/aiwn_low2g && \
+       rescan misc && test -e /dev/misc/aiwn_low2g" || rc=$?
+  fi
+  if (( rc == 0 )); then
     ssh "${ssh_opts[@]}" user@127.0.0.1 \
       "cd /boot/home/aiwnios && CC=gcc AIWN_CMAKE_ARGS='-DAIWN_LTO=OFF' bash ./scripts/test-native.sh --cmake --talons" || rc=$?
   fi

@@ -24,7 +24,7 @@ When heavy ASLR or VM fragmentation prevents userspace `B_EXACT_ADDRESS` placeme
 - Allocates `B_USER_CLONEABLE_AREA` kernel backing areas (with `user_memcpy` validation and per-handle/global size caps), scans the calling team's `< 2 GiB` address space for a free slot, and returns the cloneable `area_id` + suggested RX address.
 - Automatically deletes any unfreed areas on `free()` if the client process exits or crashes.
 
-See [ports/haiku/low2g_driver/README.md](../ports/haiku/low2g_driver/README.md) for standalone driver build and installation instructions.
+See [ports/haiku/low2g_driver/README.md](../ports/haiku/low2g_driver/README.md) for standalone driver build and installation instructions. Haiku CI installs this driver in the VM prepare step so the fallback is available when ASLR blocks userspace low-2 GiB placement.
 
 ### 3. Multicore Synchronization, Priorities & Timing (`c/platform/multic_haiku.inc`)
 

@@ -66,3 +66,5 @@ ctest --test-dir /tmp/build-air-s390x -V -R "air_s390x|air_api|air_text_api|air_
 clang --target=s390x-linux-gnu -march=z10 -x assembler-with-cpp -c asm/swapctxS390X.s -o /tmp/swapctxS390X.o
 llvm-objdump -d /tmp/swapctxS390X.o
 ```
+
+CI builds and tests the runtime once in an s390x container; the host step uses `tests/check_s390x.sh --gating-only` for source-level HolyC contracts, avoiding a second backend build.
