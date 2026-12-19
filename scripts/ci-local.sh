@@ -14,6 +14,7 @@
 #   gui     - Xvfb GUI tests for AIR and the JVM desktop (gui-jvm for JAR only)
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
 #   mc      - Model checking (TLA+ TLC + C11 concurrency + real-code AIR/c/HolyC MC)
+#   orphan  - Orphaned verifiers (real c/mem.c heap ownership, Win32 native API)
 #   lint    - clang-tidy static analysis
 #
 # Usage:
@@ -719,6 +720,8 @@ for suite in "${SUITES[@]}"; do
         run_case "browser/$br" run_browser "$br"
       done
       ;;
+    orphan)
+      run_case "orphan" "$ROOT/scripts/verify-orphans.sh" ;;
     mc)
       run_mc() {
         local jar="${TLA2TOOLS_JAR:-$CI_ROOT/tla2tools.jar}"
