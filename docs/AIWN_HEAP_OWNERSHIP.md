@@ -78,9 +78,26 @@ qemu-riscv64 /tmp/aiwn-heap-owner-rv64
 
 All three runs passed 404 allocations and matching frees, 32 exact
 small-block reuses, 20 joined handoffs, and 790 ledger checkpoints.
+
 RV64 is an emulated run. GCC also emits an existing
 `calloc(sizeof(CHeapCtrl), 1)` argument-order style warning in production
 `c/mem.c`; the new fixture alone compiles with warnings treated as errors.
+
+Linux x86-64 ThreadSanitizer run (the allocator locks are compiler-visible
+atomics on x86-64, so TSan can see them; on targets that still use the
+locked bit operations they are opaque to TSan):
+
+```sh
+clang -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -pthread -Ic \
+  -fsanitize=thread -fno-omit-frame-pointer \
+  tests/mc/test_heap_ownership.c c/mem.c c/cque.c -lnuma \
+  -o /tmp/aiwn-heap-owner-tsan
+/tmp/aiwn-heap-owner-tsan
+```
+
+TSan is clean at this revision. The metadata race once reported for this
+harness was fixed in `61cdd324`; the reproducer and evidence are recorded in
+[FORMAL_COVERAGE_HANDOFF.md](FORMAL_COVERAGE_HANDOFF.md).
 
 ## Concurrent ownership extension
 

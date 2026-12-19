@@ -397,6 +397,12 @@ echo " 3. Real-Code Model Checking (AIR + c/ + BSD W^X + s390x + Src/*.HC)"
 echo "================================================================"
 run_real_code_mc
 
+echo ""
+echo "================================================================"
+echo " 3b. Orphaned Verifiers (scripts/verify-orphans.sh)"
+echo "================================================================"
+"$ROOT_DIR/scripts/verify-orphans.sh"
+
 air_dir="$(resolve_air_dir)"
 if [[ -x "$air_dir/scripts/verify-models.sh" ]]; then
   echo ""

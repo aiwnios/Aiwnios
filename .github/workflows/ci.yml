@@ -131,13 +131,21 @@ jobs:
           while IFS= read -r f; do
             [ -z "$f" ] && continue
             case "$f" in
-              wasm/*|scripts/*wasm*|vendor/air/src/wasm.c|c/wasm_*|c/aiwn_wasm*|c/backend/wasm.inc|c/platform/*_wasm.inc|tests/workload/run_browser.py|tests/workload/run_wasm.py)
+              # These files are compiled into MC harnesses as well as their
+              # native target, so they must also trigger the model-checking job.
+              c/wasm_state.c|vendor/air/src/wasm.c)
+                wasm=true; mc=true ;;
+              wasm/*|scripts/*wasm*|c/wasm_*|c/aiwn_wasm*|c/backend/wasm.inc|c/platform/*_wasm.inc|tests/workload/run_browser.py|tests/workload/run_wasm.py)
                 wasm=true ;;
-              c/platform/mem_bsd_wx.inc|tests/bsd_emu/*)
+              c/platform/mem_bsd_wx.inc)
+                bsd=true; linux=true; mc=true ;;
+              tests/bsd_emu/*)
                 bsd=true; linux=true ;;
               c/platform/*_haiku.inc|ports/haiku/*)
                 haiku=true ;;
-              c/platform/*_win32.inc|scripts/ci-windows.sh|cmake/toolchains/mingw*|asm/swapctxWIN.s)
+              c/platform/*_win32.inc)
+                win64=true; mc=true ;;
+              scripts/ci-windows.sh|cmake/toolchains/mingw*|asm/swapctxWIN.s)
                 win64=true ;;
               scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
                 riscv64=true ;;
@@ -153,7 +161,9 @@ jobs:
                 mc=true mc_tla=true ;;
               c/aiwn_sort.h|Src/QSort.HC)
                 mc=true; linux=true ;;
-              tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh)
+              tests/mc/win32_native_api.c)
+                mc=true; win64=true ;;
+              tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh|scripts/verify-orphans.sh)
                 mc=true ;;
               scripts/lint.sh)
                 lint=true ;;
@@ -549,6 +559,11 @@ jobs:
           bazel build "${flags[@]}" //:aiwnios
           AIWN_PREBUILT_BIN="$PWD/bazel-bin/aiwnios.exe" \
             ./scripts/ci-windows.sh gnu AIR
+
+      - name: Win32 native API verifier (MinGW / Wine)
+        env:
+          WINEDEBUG: -all
+        run: ./scripts/verify-orphans.sh --win32-only
 
       - name: Save Bazel cache (Windows MinGW)
         if: ${{ !cancelled() && steps.bazel_cache.outcome == 'success' && steps.bazel_cache.outputs.cache-hit != 'true' }}
