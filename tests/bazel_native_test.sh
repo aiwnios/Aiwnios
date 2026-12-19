@@ -192,20 +192,43 @@ EOF
     printf '%s\n' "$out"
     grep -qx '^SSA failures=0$' <<< "$out"
     grep -q '^block-ssa ' <<< "$out"
-    # Scoped mem2reg is enabled from Tier 0 for ordinary functions, but inline
-    # asm and reg/noreg variables keep their slots (asm can name frame slots,
-    # pins own fixed physical registers). Count the trace lines per isolated
-    # program so each policy case is unambiguous.
+    # Scoped mem2reg starts at Tier 1, not Tier 0. AIWN_TIERED_JIT=0 bypasses
+    # the tier engine so --jit-opt-level pins the direct-lowering tier exactly:
+    # none = T0 (eff_opt 0), speed = T1 (eff_opt 1), speed_and_size = T2.
+    # AIWN_TIERED_JIT=0 alone is not Tier 0: the JIT still runs at its opt
+    # level, which defaults to speed (T1). Inline asm and reg/noreg variables
+    # keep their slots at every tier (asm can name frame slots, pins own fixed
+    # physical registers). Count the trace lines per isolated program so each
+    # policy case is unambiguous.
     cat > "$STAGE/ssa_control.HC" <<'EOF'
 U64 SsaControl(U64 x) { U64 y; if(x) y=37; else y=37; return y+5; }
 "SsaControl:%d\n", SsaControl(1);
 ExitAiwnios;
 EOF
-    out=$(AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_TRACE=1 \
-      "$BIN" -dc -t "$STAGE" ssa_control.HC 2>&1)
+    ssa_run() { # <opt-level> <ssa-flag> <file>
+      AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA="$2" \
+        AIWN_BLOCK_TRACE=1 "$BIN" --jit-opt-level="$1" -dc -t "$STAGE" "$3" 2>&1
+    }
+    ssa_count() { grep -c '^block-ssa ' <<< "$1" || true; }
+    # T0 keeps frame slots; T1 and T2 promote them when the pass is enabled.
+    for ssa_lvl in none speed speed_and_size; do
+      out=$(ssa_run "$ssa_lvl" 1 ssa_control.HC)
+      printf '%s\n' "$out"
+      grep -Eq '^SsaControl:42[[:space:]]*$' <<< "$out"
+      want=1
+      if [[ "$ssa_lvl" == none ]]; then want=0; fi
+      test "$(ssa_count "$out")" -eq "$want"
+    done
+    # AIWN_BLOCK_SSA=0 stays the debug kill switch below Tier 2 ...
+    out=$(ssa_run speed 0 ssa_control.HC)
     printf '%s\n' "$out"
     grep -Eq '^SsaControl:42[[:space:]]*$' <<< "$out"
-    test "$(grep -c '^block-ssa ' <<< "$out" || true)" -eq 1
+    test "$(ssa_count "$out")" -eq 0
+    # ... while Tier 2 keeps its unconditional behavior.
+    out=$(ssa_run speed_and_size 0 ssa_control.HC)
+    printf '%s\n' "$out"
+    grep -Eq '^SsaControl:42[[:space:]]*$' <<< "$out"
+    test "$(ssa_count "$out")" -eq 1
     if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
       cat > "$STAGE/ssa_reg.HC" <<'EOF'
 U64 SsaWithReg(U64 x) { I64 reg R12 p=x; U64 y; if(x) y=37; else y=37; return y+5+(U64)(p-x); }
@@ -218,19 +241,14 @@ U64 SsaWithAsm(U64 x) { U64 y; if(x) y=37; else y=37; asm { MOV RAX,RAX }; retur
 ExitAiwnios;
 EOF
       for ssa_case in reg asm; do
-        out=$(AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_TRACE=1 \
-          "$BIN" -dc -t "$STAGE" "ssa_$ssa_case.HC" 2>&1)
-        printf '%s\n' "$out"
-        grep -Eq '^Ssa(WithReg|WithAsm):42[[:space:]]*$' <<< "$out"
-        if grep -q '^block-ssa ' <<< "$out"; then exit 1; fi
+        for ssa_lvl in none speed speed_and_size; do
+          out=$(ssa_run "$ssa_lvl" 1 "ssa_$ssa_case.HC")
+          printf '%s\n' "$out"
+          grep -Eq '^Ssa(WithReg|WithAsm):42[[:space:]]*$' <<< "$out"
+          test "$(ssa_count "$out")" -eq 0
+        done
       done
     fi
-    # AIWN_BLOCK_SSA=0 stays the debug kill switch below Tier 2.
-    out=$(AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=0 AIWN_BLOCK_TRACE=1 \
-      "$BIN" -dc -t "$STAGE" ssa_control.HC 2>&1)
-    printf '%s\n' "$out"
-    grep -Eq '^SsaControl:42[[:space:]]*$' <<< "$out"
-    if grep -q '^block-ssa ' <<< "$out"; then exit 1; fi
     ;;
   air_aot_inline)
     cp "$PWD/$EXTRA" "$STAGE/AotModule.HC"

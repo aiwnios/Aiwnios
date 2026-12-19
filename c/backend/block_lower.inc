@@ -3479,8 +3479,16 @@ static int air_patch_jit_entry_reloc(uint8_t *base_rw, const void *exec,
     }
     disp = (int64_t)*veneer_slot - (int64_t)site;
   }
-  uint32_t bl = 0x94000000u | ((uint32_t)(disp >> 2) & 0x3ffffffu);
-  memcpy(base_rw + site, &bl, 4);
+  uint32_t orig = 0;
+  memcpy(&orig, base_rw + site, sizeof orig);
+  /* Tail-jump relocations emit B; ordinary calls emit BL. Preserve the
+   * opcode so a tail branch never becomes a call (which would clobber X30
+   * and return into the torn-down epilogue). */
+  uint32_t op = orig & UINT32_C(0xfc000000);
+  if (op != UINT32_C(0x14000000) && op != UINT32_C(0x94000000))
+    op = UINT32_C(0x94000000);
+  uint32_t br = op | ((uint32_t)(disp >> 2) & UINT32_C(0x03ffffff));
+  memcpy(base_rw + site, &br, sizeof br);
   return 1;
 #else
   int64_t disp = (int64_t)target - (int64_t)(uintptr_t)((const uint8_t *)exec + site + 4);
@@ -3751,14 +3759,16 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       return NULL;
     }
   }
-  /* Scoped mem2reg (pruned function-wide slot SSA) starts at Tier 0 in every
-   * mode. air_global_ssa is bounded and declines unsupported IR, while inline
+  /* Scoped mem2reg (pruned function-wide slot SSA) starts at Tier 1, not the
+   * Tier-0 baseline: Tier 0 keeps its fast direct-emit warmup pipeline.
+   * air_global_ssa is bounded and declines unsupported IR, while inline
    * assembly and explicit reg/noreg variables are excluded by policy here:
    * asm can name frame slots directly and pinned variables own fixed physical
    * homes that SSA renaming must not touch. AIWN_BLOCK_SSA=0 stays a debug
    * kill switch below Tier 2; Tier 2 keeps its unconditional behavior. */
   int run_ssa = !al->f.nasms && !al->f.npins &&
-                (eff_opt >= 2 || aiwn_env_snapshot().block_ssa);
+                (eff_opt >= 2 ||
+                 (eff_opt >= 1 && aiwn_env_snapshot().block_ssa));
   if (run_ssa) {
     AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
     if ((ssa.folds || ssa.dead) &&
