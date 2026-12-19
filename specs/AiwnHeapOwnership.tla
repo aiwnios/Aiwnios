@@ -1,5 +1,5 @@
 -------------------------- MODULE AiwnHeapOwnership --------------------------
-EXTENDS Naturals, Sequences, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets, GeneratedBindings
 
 (* Small reusable data-heap allocations after arena selection. This is the
    atomic ownership/ledger contract, not the allocator's locking algorithm,
@@ -9,7 +9,10 @@ Heaps == 1..HeapCount
 Arenas == 1..ArenaCount
 Actors == 1..ActorCount
 Blocks == 1..BlockCount
-Classes == {64, 128}
+
+\* The modeled classes are the first two real allocator size classes:
+\* c/mem.c indexes mem_size_class[] in 64-byte granules.
+Classes == {AIWN_MEM_SIZE_CLASS_GRANULE, 2 * AIWN_MEM_SIZE_CLASS_GRANULE}
 
 VARIABLES cells, free, used, step
 vars == <<cells, free, used, step>>

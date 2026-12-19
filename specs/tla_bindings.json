@@ -1,0 +1,133 @@
+{
+  "$comment": "Disposition of every TLA+ spec and every TLC cfg constant. Specs are either source-bound (constants generated from source into GeneratedBindings.tla) or abstract models with a documented reason. cfg constants are exploration parameters unless a `source` or `expect` field says otherwise. Adding a spec/cfg/constant without an entry here is a hard failure in check_constants.py.",
+  "reasons": {
+    "model_bound": "TLC exploration bound for a finite abstraction; not a source constant.",
+    "model_value": "TLA model value (opaque identity); no source counterpart.",
+    "mode_selector": "Selects a protocol mode modeled by the spec; these strings are spec-defined, not source constants.",
+    "actor_bound": "Finite set of modeled actors/clients used to bound the state space; not a source constant."
+  },
+  "cfg_spec": {
+    "AiwnWinMtContext.cfg": "AiwnWinMt",
+    "AiwnWinMtInit.cfg": "AiwnWinMt",
+    "AiwnWinMtShutdown.cfg": "AiwnWinMt",
+    "AiwnBsdWxOwnership.cfg": "AiwnBsdPosixOwnership",
+    "AiwnPosixQuiescence.cfg": "AiwnBsdPosixOwnership"
+  },
+  "specs": {
+    "GeneratedBindings": {
+      "kind": "generated",
+      "reason": "Generated source-binding module: it is the binding, not a spec. check_constants.py regenerates it from scripts/gen-tla-bindings.py and fails on any drift."
+    },
+    "AiwnSchedWasm": {
+      "kind": "source",
+      "summary": "Every state-bit index (CTRL_ALT_*, JOBf_*, JOBCf_*, TASKf_*) is defined in GeneratedBindings.tla from Src/KernelA.HH and Src/Sched.HC.",
+      "cfg": {
+        "AiwnSchedWasm.cfg": {
+          "MaxJobs": {"expect": "MaxJobs >= 1", "reason": "@model_bound"},
+          "t0": {"reason": "@model_value"},
+          "t1": {"reason": "@model_value"},
+          "t2": {"reason": "@model_value"},
+          "t3": {"reason": "@model_value"}
+        }
+      }
+    },
+    "AiwnSrcFull": {
+      "kind": "source",
+      "summary": "Every TASKf_*/JOBCf_*/SEMA_* symbol referenced by the spec resolves in GeneratedBindings.tla (Src/KernelA.HH, Src/Sched.HC).",
+      "cfg": {
+        "AiwnSrcFull.cfg": {
+          "MAX_JOBS": {"expect": "MAX_JOBS >= 1", "reason": "@model_bound"},
+          "MAX_OWNER_SLOTS": {"expect": "MAX_OWNER_SLOTS >= 1", "reason": "@model_bound"}
+        }
+      }
+    },
+    "AirInvariants": {
+      "kind": "source",
+      "summary": "WORD/INT32_MAX_M/GUARD/MEM_LIMIT are defined from vendor/air/src/wasm.c anchors in GeneratedBindings.tla; check_constants.py also checks the exact bit-level side conditions with big integers.",
+      "cfg": {
+        "AirInvariants.cfg": {
+          "NB": {"expect": "NB >= 1", "reason": "@model_bound"}
+        }
+      }
+    },
+    "AiwnMemCir": {
+      "kind": "abstract",
+      "reason": "Structural model of the c/mem.c buddy slab, the 32-byte-slot CHashTable and the CIRArray chunk/order discipline. It shares no numeric constant with the source; C layout constants are generated in GeneratedBindings.tla for other specs, and every cfg value here is an exploration bound.",
+      "cfg": {
+        "AiwnMemCir.cfg": {
+          "SLAB_PAGS": {"expect": "SLAB_PAGS = 2 ^ MAX_ORDER", "reason": "Single modeled slab; pages must equal the buddy order span."},
+          "MAX_ORDER": {"expect": "MAX_ORDER >= 1 /\\ MAX_ORDER < AIWN_MEM_SLAB_FREE_ORDERS", "reason": "Buddy order bound; must stay inside c/mem.c's CSlab free-list span."},
+          "MAX_IDS": {"expect": "MAX_IDS >= 1", "reason": "@model_bound"},
+          "MAX_CIR": {"expect": "MAX_CIR >= 1", "reason": "@model_bound"}
+        }
+      }
+    },
+    "AiwnHeapOwnership": {
+      "kind": "source",
+      "summary": "Modeled Classes are the first two real 64-byte-granule size classes from c/mem.c, consumed from GeneratedBindings.tla; the rest of the module is an explicit ownership abstraction.",
+      "cfg": {
+        "AiwnHeapOwnership.cfg": {
+          "HeapCount": {"expect": "HeapCount >= 1", "reason": "@model_bound"},
+          "ArenaCount": {"expect": "ArenaCount >= 1 /\\ ArenaCount <= AIWN_MEM_ARENA_SLOTS", "reason": "Exploration bound, capped by the real CHeapCtrl arena slot count."},
+          "ActorCount": {"expect": "ActorCount >= 1", "reason": "@model_bound"},
+          "BlockCount": {"expect": "BlockCount >= 1", "reason": "@model_bound"},
+          "MaxSteps": {"expect": "MaxSteps >= 1", "reason": "@model_bound"}
+        }
+      }
+    },
+    "AiwnWinMt": {
+      "kind": "abstract",
+      "reason": "Abstract waitable-object contract for the Win32 mutex/timer/sleep/wake and debugger mailbox fragments. The four cfg files select a normal run plus three adverse controls; cfg values are mode selectors and bounds.",
+      "cfg": {
+        "AiwnWinMt.cfg": {
+          "Mode": {"expect": "Mode \\in {\"normal\", \"context\", \"init\", \"shutdown\"}", "reason": "@mode_selector"},
+          "Actors": {"expect": "1 \\in Actors /\\ 2 \\in Actors", "reason": "@actor_bound"},
+          "MaxSleeps": {"expect": "MaxSleeps >= 1", "reason": "@model_bound"}
+        },
+        "AiwnWinMtContext.cfg": {
+          "Mode": {"expect": "Mode \\in {\"normal\", \"context\", \"init\", \"shutdown\"}", "reason": "@mode_selector"},
+          "Actors": {"expect": "1 \\in Actors /\\ 2 \\in Actors", "reason": "@actor_bound"},
+          "MaxSleeps": {"expect": "MaxSleeps >= 1", "reason": "@model_bound"}
+        },
+        "AiwnWinMtInit.cfg": {
+          "Mode": {"expect": "Mode \\in {\"normal\", \"context\", \"init\", \"shutdown\"}", "reason": "@mode_selector"},
+          "Actors": {"expect": "1 \\in Actors /\\ 2 \\in Actors", "reason": "@actor_bound"},
+          "MaxSleeps": {"expect": "MaxSleeps >= 1", "reason": "@model_bound"}
+        },
+        "AiwnWinMtShutdown.cfg": {
+          "Mode": {"expect": "Mode \\in {\"normal\", \"context\", \"init\", \"shutdown\"}", "reason": "@mode_selector"},
+          "Actors": {"expect": "1 \\in Actors /\\ 2 \\in Actors", "reason": "@actor_bound"},
+          "MaxSleeps": {"expect": "MaxSleeps >= 1", "reason": "@model_bound"}
+        }
+      }
+    },
+    "AiwnBsdPosixOwnership": {
+      "kind": "abstract",
+      "reason": "Abstract W^X twin-alias ownership (Mode=\"wx\") and POSIX quiescence (Mode=\"posix\") contracts for the BSD/POSIX platform fragments. VM setup and OS resource publication are abstracted; cfg values select the mode and bound the clients/sleeps.",
+      "cfg": {
+        "AiwnBsdWxOwnership.cfg": {
+          "Mode": {"expect": "Mode \\in {\"wx\", \"posix\"}", "reason": "@mode_selector"},
+          "Pairs": {"expect": "1 \\in Pairs", "reason": "@actor_bound"},
+          "Clients": {"expect": "1 \\in Clients", "reason": "@actor_bound"},
+          "MaxSleeps": {"expect": "MaxSleeps >= 1", "reason": "@model_bound"}
+        },
+        "AiwnPosixQuiescence.cfg": {
+          "Mode": {"expect": "Mode \\in {\"wx\", \"posix\"}", "reason": "@mode_selector"},
+          "Pairs": {"expect": "1 \\in Pairs", "reason": "@actor_bound"},
+          "Clients": {"expect": "1 \\in Clients", "reason": "@actor_bound"},
+          "MaxSleeps": {"expect": "MaxSleeps >= 1", "reason": "@model_bound"}
+        }
+      }
+    },
+    "AirTierPgo": {
+      "kind": "abstract",
+      "reason": "Abstract CAS state machine for the AIR 3-tier JIT promotion and PGO profile lifetime. AIR tier/PGO enums are generated into GeneratedBindings.tla, but the spec uses string tags; cfg values are exploration bounds.",
+      "cfg": {
+        "AirTierPgo.cfg": {
+          "Threads": {"expect": "1 \\in Threads", "reason": "@actor_bound"},
+          "MaxProfOps": {"expect": "MaxProfOps >= 1", "reason": "@model_bound"}
+        }
+      }
+    }
+  }
+}

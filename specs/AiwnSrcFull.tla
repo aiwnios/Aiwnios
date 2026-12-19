@@ -1,5 +1,5 @@
 ---------------------------- MODULE AiwnSrcFull ----------------------------
-EXTENDS Integers, Sequences, FiniteSets, TLC
+EXTENDS Integers, Sequences, FiniteSets, TLC, GeneratedBindings
 
 CONSTANTS
     MAX_JOBS,

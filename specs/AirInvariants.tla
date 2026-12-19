@@ -1,5 +1,5 @@
 ---------------------------- MODULE AirInvariants ----------------------------
-EXTENDS Integers, Sequences, FiniteSets, TLC
+EXTENDS Integers, Sequences, FiniteSets, TLC, GeneratedBindings
 
 CONSTANTS
     NB \* Number of blocks for CFG enumeration (e.g., 4 or 5)
@@ -188,14 +188,30 @@ CheckWasmStack(cfg, reg) ==
         res == Step[NB]
     IN res.ok /\ Len(res.stk) = 0
 
-(* ---- Part B: wasm_match_mem_offset soundness ---- *)
-WORD == 64
-GUARD == 8
-MEM_LIMIT == 48
-INT32_MAX_M == 31
+(* ---- Part B: wasm_match_mem_offset soundness ----
+   Every parameter is extracted from vendor/air/src/wasm.c by
+   scripts/gen-tla-bindings.py into specs/GeneratedBindings.tla:
+     WORD         : address word bits (memory64 addresses are uint64_t)
+     INT32_MAX_M  : bits of INT32_MAX, the largest foldable constant offset
+     GUARD        : largest memory access width (the 8-byte shadow granule)
+     MEM_LIMIT    : log2 of the memory64 address-space bound (8 GiB)
+
+   The exhaustive enumeration below is a scaled instance: it treats the
+   address space as 0..WORD-1 so TLC can afford to check the case split.
+   RealBoundsOk separately checks the bit-level side conditions with the
+   real wasm.c numbers, so the source anchors are not just labels. *)
+WORD == AIR_WASM_WORD_BITS
+INT32_MAX_M == AIR_WASM_INT32_MAX_BITS
+GUARD == AIR_WASM_MAX_ACCESS
+MEM_LIMIT == AIR_WASM_MAX_MEM_BITS
+
+\* Upper bound of the scaled instance's valid window.  This is a model
+\* parameter (WORD - 2*GUARD = 48), not a source constant; it keeps the
+\* wraparound counterexample reachable inside the 6-bit toy word.
+ToyWindow == WORD - 2 * GUARD
 
 MatchMemOffsetOk(isFrame, base, imm) ==
-    \/ (isFrame /\ base >= GUARD /\ base + INT32_MAX_M < MEM_LIMIT /\ imm <= INT32_MAX_M)
+    \/ (isFrame /\ base >= GUARD /\ base + INT32_MAX_M < ToyWindow /\ imm <= INT32_MAX_M)
     \/ (~isFrame /\ imm < GUARD)
 
 MemOffsetSound ==
@@ -204,7 +220,7 @@ MemOffsetSound ==
             \A imm \in 0..(WORD - 1) :
                 LET wrap == (base + imm) % WORD
                     unbounded == base + imm
-                IN (MatchMemOffsetOk(isFrame, base, imm) /\ wrap >= GUARD /\ wrap < MEM_LIMIT)
+                IN (MatchMemOffsetOk(isFrame, base, imm) /\ wrap >= GUARD /\ wrap < ToyWindow)
                    => (unbounded = wrap)
 
 MemOffsetCounterexampleExists ==
@@ -212,11 +228,25 @@ MemOffsetCounterexampleExists ==
         \E imm \in GUARD..(WORD - 1) :
             LET wrap == (base + imm) % WORD
                 unbounded == base + imm
-            IN wrap >= GUARD /\ wrap < MEM_LIMIT /\ unbounded >= MEM_LIMIT
+            IN wrap >= GUARD /\ wrap < ToyWindow /\ unbounded >= ToyWindow
+
+\* Real (unscaled) obligations with the wasm.c numbers.  TLC only has 32-bit
+\* arithmetic, so the model checks the equivalent exponent relations; the
+\* exact big-integer forms are checked by specs/check_constants.py:
+\*   2^MEM_LIMIT + 2^INT32_MAX_M <= 2^WORD     (frame fold cannot wrap)
+\*   2^WORD - 2^INT32_MAX_M >= 2^MEM_LIMIT     (negative base misses the window)
+\*   2^GUARD <= 2^MEM_LIMIT                   (NULL guard below memory bound)
+\* For powers of two these reduce to the comparisons below.
+RealBoundsOk ==
+    /\ GUARD <= MEM_LIMIT
+    /\ MEM_LIMIT < WORD
+    /\ INT32_MAX_M < WORD
 
 (* ---- Part C: AIR_BOUNDS_CHECK 8-byte granule soundness ---- *)
+\* Normal shadow values are the access widths; 253 is BC_POISON_FREED
+\* (c/mem.c).  WIDTHS comes from wasm.c via GeneratedBindings.
 SHADOW_VALS == {0, 1, 2, 3, 4, 5, 6, 7, 8, 253}
-WIDTHS == {1, 2, 4, 8}
+WIDTHS == {AIR_WASM_WIDTH_1, AIR_WASM_WIDTH_2, AIR_WASM_WIDTH_4, AIR_WASM_WIDTH_8}
 
 OracleValid(off, width, s0, s1) ==
     \A i \in 0..(width - 1) :
@@ -281,9 +311,10 @@ Next ==
 
 Spec == Init /\ [][Next]_vars
 
-(* Invariant 1: Memory offset folding soundness + counterexample witness *)
+(* Invariant 1: Memory offset folding soundness + counterexample witness,
+   plus the real-value side conditions derived from wasm.c *)
 Inv_MemOffsetSound ==
-    memAndBcChecked => (MemOffsetSound /\ MemOffsetCounterexampleExists)
+    memAndBcChecked => (MemOffsetSound /\ MemOffsetCounterexampleExists /\ RealBoundsOk)
 
 (* Invariant 2: AIR_BOUNDS_CHECK fast/slow path exactness *)
 Inv_BoundsCheckSound ==

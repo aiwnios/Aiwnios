@@ -4,31 +4,17 @@
  * sleep/wake protocol, BreakLock/BreakUnlock discipline, and WASM JSPI
  * per-worker task ownership + cross-core wake handoff.
  *
- * State-bit constants below are cross-checked against Src/KernelA.HH and
- * Src/Sched.HC by specs/check_constants.py.
+ * State-bit constants are generated from Src/KernelA.HH and Src/Sched.HC
+ * into specs/GeneratedBindings.tla and verified by specs/check_constants.py.
  *)
-EXTENDS Integers, FiniteSets
+EXTENDS Integers, FiniteSets, GeneratedBindings
 
 CONSTANTS MaxJobs, t0, t1, t2, t3
 
-\* Bit indices matching Src/KernelA.HH and Src/Sched.HC
-CTRL_ALT_C              == 1
-CTRL_ALT_X              == 2
-
-JOBf_DONE               == 5
-JOBf_DISPATCHED         == 6
-JOBf_FREE_ON_COMPLETE   == 7
-JOBCf_LOCKED            == 0
-
-TASKf_TASK_LOCK         == 0
-TASKf_KILL_TASK         == 1
-TASKf_SUSPENDED         == 2
-TASKf_IDLE              == 3
-TASKf_AWAITING_MSG      == 9
-TASKf_BREAK_LOCKED      == 10
-TASKf_PENDING_BREAK     == 11
-TASKf_WASM_WAKE_BREAK   == 15
-TASKf_WASM_WAKE_KILL    == 16
+\* All state-bit indices (CTRL_ALT_*, JOBf_*, JOBCf_*, TASKf_*) come from
+\* specs/GeneratedBindings.tla, which scripts/gen-tla-bindings.py extracts
+\* mechanically from Src/KernelA.HH and Src/Sched.HC.  No bit number is
+\* hand-copied here; specs/check_constants.py fails on any drift.
 
 Cores == {0, 1}
 Tasks == {t0, t1, t2, t3}
