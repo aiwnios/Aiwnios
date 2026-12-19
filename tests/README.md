@@ -236,8 +236,9 @@ replace a rendering assertion.
 
 ### Real-browser WASM smoke tests
 
-With Python Playwright, Pillow and an installed browser, run the shipped
-page through a local COOP/COEP server:
+With Python Playwright and Pillow, run the shipped page through a local
+COOP/COEP server (the runner downloads the browser build pinned by the
+installed Playwright package if it is missing):
 
 ```sh
 ./scripts/serve-wasm.sh
@@ -253,7 +254,9 @@ WebGL draw calls rather than falling back to software canvas presentation. Use
 `--browser firefox` or `--browser webkit` to test another installed Playwright
 engine, or `--executable /path/to/brave` to use an installed Chromium-based
 browser. An unsupported capability is reported separately from a runtime
-failure; the runner exits with status 77 in that case.
+failure; the runner exits with status 77 in that case. Missing Playwright
+browsers are installed on demand (`python3 -m playwright install <engine>`);
+pass `--with-deps` to also install system packages, which needs sudo/root.
 
 The default run also downloads a real gzip disk export, validates its APAK
 entries, and re-imports both gzip and raw copies into fresh guests. It checks

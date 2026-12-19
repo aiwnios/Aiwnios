@@ -347,6 +347,31 @@ def varoom(page, folder, timeout):
     return {**summarize(after), "unique_colors": colors, "animated": True}
 
 
+def ensure_browser(pw, args):
+    """Download the browser build this Playwright package expects, if absent.
+
+    The revision is whatever the installed Playwright pins in its bundled
+    browsers.json (for example firefox-1589); deriving it from the package
+    keeps the test and the browser in lockstep across Playwright upgrades.
+    System browsers passed with --executable are the caller's responsibility.
+    """
+    if args.executable:
+        return
+    browser_type = getattr(pw, args.browser)
+    expected = Path(browser_type.executable_path)
+    if expected.exists():
+        print(f"{args.browser} executable: {expected}", flush=True)
+        return
+    cmd = [sys.executable, "-m", "playwright", "install"]
+    if args.with_deps:
+        cmd.append("--with-deps")
+    cmd.append(args.browser)
+    print(f"{args.browser} not installed at {expected}; running: {' '.join(cmd)}", flush=True)
+    subprocess.run(cmd, check=True)
+    if not expected.exists():
+        raise RuntimeError(f"playwright install {args.browser} did not create {expected}")
+
+
 def run_case(browser, args, case, folder):
     context = browser.new_context(viewport={"width": 1000, "height": 780}, device_scale_factor=1)
     context.add_init_script(f"({TRACK_WEBGL})();")
@@ -447,6 +472,9 @@ def main():
     parser.add_argument("--air-jit-strict", action="store_true", help="require AIR for all guest JIT code")
     parser.add_argument("--firefox-enable-jspi", action="store_true",
                         help="enable experimental JSPI in the Firefox test profile")
+    parser.add_argument("--with-deps", action="store_true",
+                        help="pass --with-deps when auto-installing a missing browser "
+                             "(needs sudo/root package installation)")
     args = parser.parse_args()
     if args.firefox_enable_jspi and args.browser != "firefox":
         parser.error("--firefox-enable-jspi requires Firefox")
@@ -466,6 +494,7 @@ def main():
         parser.error("clipboard case requires --headed, DISPLAY, and --clipboard-helper (use Xvfb)")
     args.out.mkdir(parents=True)
     with sync_playwright() as pw:
+        ensure_browser(pw, args)
         try:
             launch = {"executable_path": args.executable, "headless": not args.headed}
             if args.browser == "chromium" and args.headed:
