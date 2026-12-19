@@ -15,7 +15,7 @@ for mode in AiwnBsdWxOwnership AiwnPosixQuiescence; do
     else
       cp "$mode.cfg" "$cfg"
     fi
-    if ! java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 1 \
+    if ! java "${TLA_GC_FLAG:--XX:+UseParallelGC}" -Xmx1g -cp "$jar" tlc2.TLC -workers 1 \
            -seed 1218 -fp 1 -config "$cfg" -metadir "$out/$run-states" \
            AiwnBsdPosixOwnership >"$out/$run.log" 2>&1 ||
        ! grep -Fq 'Model checking completed. No error has been found.' "$out/$run.log"; then

@@ -22,6 +22,8 @@ Aiwnios verifies its multicore scheduler, POSIX/WASM sleep-wake protocols, share
 
 Both `scripts/verify-models.sh` and `vendor/air/scripts/verify-models.sh` verify the pinned `tla2tools.jar` (`v1.8.0`) SHA-256 checksum (`b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`) on both cached and downloaded copies.
 
+For local TLC runs on many-core hosts, use `AIWN_TLA_GC=zgc ./scripts/verify-models.sh` (also honored by the Win32 and BSD/POSIX TLC helper scripts). The default remains `parallel` for CI reproducibility; `serial` and `g1` are also accepted.
+
 ## What `scripts/verify-models.sh` Runs
 
 0. **`python3 specs/check_constants.py`**:

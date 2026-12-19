@@ -13,6 +13,10 @@
 #                 TSan), and AIR's --real-only suite (skipping TLC2).
 #   --win32-mt-only   Run only the Win32 functional verifier (Linux).
 #   --frama-c     Also run Frama-C WP proofs on vendor/air/tests/proof.c.
+#
+# Environment:
+#   AIWN_TLA_GC   TLC JVM collector: parallel (default), zgc, serial, or g1.
+#                 Local many-core hosts should use zgc; CI keeps parallel.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,6 +24,14 @@ TOOLS_DIR="${AIWN_MC_CACHE:-/tmp/mc-tools}"
 TLC_JAR="${TLA2TOOLS_JAR:-$TOOLS_DIR/tla2tools.jar}"
 TLA2TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
 TLA2TOOLS_SHA256="b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
+case "${AIWN_TLA_GC:-parallel}" in
+  parallel|ParallelGC|"") TLA_GC_FLAG="-XX:+UseParallelGC" ;;
+  zgc|ZGC) TLA_GC_FLAG="-XX:+UseZGC" ;;
+  serial|SerialGC) TLA_GC_FLAG="-XX:+UseSerialGC" ;;
+  g1|G1GC) TLA_GC_FLAG="-XX:+UseG1GC" ;;
+  *) echo "[verify-models] invalid AIWN_TLA_GC=${AIWN_TLA_GC} (use parallel|zgc|serial|g1)" >&2; exit 2 ;;
+esac
+export TLA_GC_FLAG
 CC="${CC:-clang}"
 BASE_CFLAGS=(-O1 -Wall -Wextra -Werror -fsanitize=address,undefined)
 TSAN_CFLAGS=(-O1 -Wall -Wextra -Werror -fsanitize=thread)
@@ -298,7 +310,7 @@ if (( ! REAL_ONLY )); then
     echo "--- Running TLC on specs/${base}.tla (config: ${base}.cfg) ---"
     workers="auto"
     set +e
-    java -XX:+UseParallelGC -cp "$TLC_JAR" tlc2.TLC \
+    java "$TLA_GC_FLAG" -cp "$TLC_JAR" tlc2.TLC \
       -cleanup -noGenerateSpecTE -workers "$workers" -metadir "$metadir" \
       -config "$cfg" "$tla" >"$log" 2>&1
     rc=$?

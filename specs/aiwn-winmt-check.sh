@@ -11,7 +11,7 @@ run() {
     expected=$2
     invariant=$3
     rc=0
-    java -XX:+UseParallelGC -Xmx1g -cp "$jar" tlc2.TLC -workers 1 -seed 1218 -fp 1 \
+    java "${TLA_GC_FLAG:--XX:+UseParallelGC}" -Xmx1g -cp "$jar" tlc2.TLC -workers 1 -seed 1218 -fp 1 \
         -metadir "$out/$cfg.states" -config "$cfg.cfg" AiwnWinMt >"$out/$cfg.log" 2>&1 ||
         rc=$?
     if [ "$rc" -ne "$expected" ] || ! grep -Fq "$invariant" "$out/$cfg.log"; then
