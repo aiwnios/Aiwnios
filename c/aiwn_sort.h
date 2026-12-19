@@ -24,6 +24,11 @@
  *   5. Scratch:  Stack buffer (256 elements when sizeof(T) <= 64, capped at
  *                ~16 KiB for large structs) -> heap fallback -> in-place
  *                stable symmerge rotation fallback on OOM.
+ *   6. Selected shapes: Nearly monotone 8-byte arrays keep natural runs
+ *                and trim ordered merge margins. Large, disordered 64-byte
+ *                records can sort stable references and gather in place.
+ *                A failed reference-buffer allocation uses the direct
+ *                stack/OOM path without trying a second allocation.
  *
  * Usage:
  *   #define MY_LESS(a, b) ((a).key < (b).key)
@@ -79,7 +84,7 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
     (Y) = _aiwn_sw ? _aiwn_a : _aiwn_b;                                        \
   } while (0)
 
-#define AIWN_DEFINE_SORT(NAME, T, LESS)                                        \
+#define AIWN_SORT_IMPL(NAME, T, LESS)                                          \
   static inline void NAME##__reverse(T *a, size_t n) {                         \
     size_t i = 0, j = n;                                                       \
     while (i + 1 < j) {                                                        \
@@ -303,6 +308,43 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
     NAME##__merge_inplace(a, n1, n1 + n2);                                     \
   }                                                                            \
                                                                                \
+  /* Leave ordered margins in place. Biased two-way streams use ordinary       \
+   * branches here; the general merge keeps its branchless path. */            \
+  static inline void NAME##__merge_natural(T *a, size_t n1, size_t n2,         \
+                                           T *tmp, size_t cap) {               \
+    if (!n1 || !n2 || !LESS(a[n1], a[n1 - 1]))                                 \
+      return;                                                                  \
+    size_t skip = NAME##__upper_bound(a, n1, a[n1]);                           \
+    n2 = NAME##__lower_bound(a + n1, n2, a[n1 - 1]);                           \
+    a += skip;                                                                 \
+    n1 -= skip;                                                                \
+    if (n1 <= n2 && n1 <= cap) {                                               \
+      memcpy(tmp, a, n1 * sizeof(T));                                          \
+      size_t i = 0, j = n1, k = 0, end = n1 + n2;                              \
+      while (i < n1 && j < end) {                                              \
+        if (LESS(a[j], tmp[i]))                                                \
+          a[k++] = a[j++];                                                     \
+        else                                                                   \
+          a[k++] = tmp[i++];                                                   \
+      }                                                                        \
+      if (i < n1)                                                              \
+        memcpy(a + k, tmp + i, (n1 - i) * sizeof(T));                          \
+    } else if (n2 <= cap) {                                                    \
+      memcpy(tmp, a + n1, n2 * sizeof(T));                                     \
+      size_t i = n1, j = n2, k = n1 + n2;                                      \
+      while (i && j) {                                                         \
+        if (LESS(tmp[j - 1], a[i - 1]))                                        \
+          a[--k] = a[--i];                                                     \
+        else                                                                   \
+          a[--k] = tmp[--j];                                                   \
+      }                                                                        \
+      if (j)                                                                   \
+        memcpy(a, tmp, j * sizeof(T));                                         \
+    } else {                                                                   \
+      NAME##__merge_inplace(a, n1, n1 + n2);                                   \
+    }                                                                          \
+  }                                                                            \
+                                                                               \
   /* Guaranteed O(n log n) bottom-up branchless merge sort fallback. */        \
   static void NAME##__mergesort_fallback(T *a, size_t n, T *scratch,           \
                                          size_t scratch_cap) {                 \
@@ -430,8 +472,74 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
       NAME##__insertion(a, n);                                                 \
   }                                                                            \
                                                                                \
-  /* Public entry point: static void NAME(T *a, size_t n) */                   \
-  __attribute__((unused)) static void NAME(T *a, size_t n) {                   \
+  /* A sparse direction probe selects natural-run merging without touching     \
+   * the data, allocating scratch, or changing the all-monotone fast path. */  \
+  static inline __attribute__((unused)) size_t NAME##__natural_cutoff(const T *a, size_t n) { \
+    enum { AIWN_RUN_PROBES = 128, AIWN_RUN_MINORITY = 12 };                      \
+    size_t step = n / AIWN_RUN_PROBES, at = step / 2;                          \
+    unsigned down = 0;                                                         \
+    for (unsigned i = 0; i < AIWN_RUN_PROBES; ++i, at += step)                 \
+      down += !!LESS(a[at], a[at - 1]);                                        \
+    if (down == 0 || down == AIWN_RUN_PROBES) return 24;                       \
+    return down <= AIWN_RUN_MINORITY ||                                        \
+                   down >= AIWN_RUN_PROBES - AIWN_RUN_MINORITY                 \
+               ? 2 : 24;                                                       \
+  }                                                                            \
+                                                                               \
+  /* Separate walker keeps the ordinary short-run/Fluxsort path unchanged. */  \
+  static __attribute__((unused, noinline)) void NAME##__natural(T *a, size_t n,\
+                                          T *tmp, size_t cap) {                \
+    T *heap = NULL;                                                            \
+    int oom = 0;                                                               \
+    size_t starts[66], lens[66], sp = 0, pos = 0;                              \
+    unsigned powers[66];                                                       \
+    while (pos < n) {                                                          \
+      size_t end = pos + 1;                                                    \
+      if (end < n) {                                                           \
+        int descending = !!LESS(a[end], a[pos]);                               \
+        ++end;                                                                 \
+        while (end < n && (!!LESS(a[end], a[end - 1])) == descending)           \
+          ++end;                                                               \
+        if (descending)                                                        \
+          NAME##__reverse(a + pos, end - pos);                                 \
+      }                                                                        \
+      size_t rlen = end - pos;                                                 \
+      unsigned p = sp ? aiwn_sort_node_power(n, starts[sp - 1],                \
+                                             lens[sp - 1], rlen) : 0u;         \
+      while (sp > 1 && powers[sp - 1] > p) {                                   \
+        if (lens[sp - 1] > cap && lens[sp - 2] > cap && !oom &&                \
+            n <= SIZE_MAX / sizeof(T)) {                                       \
+          heap = (T *)malloc(n * sizeof(T));                                   \
+          if (heap) { tmp = heap; cap = n; }                                   \
+          else oom = 1;                                                        \
+        }                                                                      \
+        NAME##__merge_natural(a + starts[sp - 2], lens[sp - 2], lens[sp - 1],  \
+                              tmp, cap);                                       \
+        lens[sp - 2] += lens[sp - 1];                                          \
+        --sp;                                                                  \
+      }                                                                        \
+      starts[sp] = pos;                                                        \
+      lens[sp] = rlen;                                                         \
+      powers[sp++] = p;                                                        \
+      pos = end;                                                               \
+    }                                                                          \
+    while (sp > 1) {                                                           \
+      if (lens[sp - 1] > cap && lens[sp - 2] > cap && !oom &&                  \
+          n <= SIZE_MAX / sizeof(T)) {                                         \
+        heap = (T *)malloc(n * sizeof(T));                                     \
+        if (heap) { tmp = heap; cap = n; }                                     \
+        else oom = 1;                                                          \
+      }                                                                        \
+      NAME##__merge_natural(a + starts[sp - 2], lens[sp - 2], lens[sp - 1],    \
+                            tmp, cap);                                         \
+      lens[sp - 2] += lens[sp - 1];                                            \
+      --sp;                                                                    \
+    }                                                                          \
+    free(heap);                                                                \
+  }                                                                            \
+                                                                               \
+  /* Direct implementation; the public wrapper can select a narrower path. */                   \
+  __attribute__((unused,noinline)) static void NAME##__direct(T *a, size_t n, int oom) {\
     if (n < 2)                                                                 \
       return;                                                                  \
     if (n <= 5) {                                                              \
@@ -451,7 +559,6 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
     T *heap_buf = NULL;                                                        \
     T *scratch = stack_buf;                                                    \
     size_t scratch_cap = (size_t)AIWN_STACK_CAP;                               \
-    int oom = 0;                                                               \
                                                                                \
     /* Powersort run stack (node_power in [1, 63] => depth <= 64). */          \
     size_t run_start[66];                                                      \
@@ -625,4 +732,70 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
       --sp;                                                                    \
     }                                                                          \
     free(heap_buf);                                                            \
+  }
+#define AIWN_DEFINE_SORT(NAME, T, LESS)                                        \
+  typedef T *NAME##__record_ptr;                                               \
+  static inline int NAME##__record_less(NAME##__record_ptr a,                  \
+                                         NAME##__record_ptr b) {               \
+    return !!LESS((*a), (*b));                                                 \
+  }                                                                            \
+  AIWN_SORT_IMPL(NAME##__indices, NAME##__record_ptr, NAME##__record_less)     \
+  /* At most one allocation across paths. A failed index allocation returns    \
+   * -1 so the direct sort continues with its existing stack/OOM fallbacks. */ \
+  static inline int NAME##__try_wide(T *a, size_t n) {                         \
+    if (sizeof(T) != 64 || n < 32768 ||                                        \
+        n > PTRDIFF_MAX / sizeof(T) || n > SIZE_MAX / (2 * sizeof(T *)))       \
+      return 0;                                                                \
+    /* Sample both halves. Highly ordered halves and frequent ties usually     \
+     * cost less with the existing direct adaptive path. */                    \
+    unsigned down[2] = {0, 0}, equal = 0;                                      \
+    size_t step = n / 64, at = step / 2;                                       \
+    for (unsigned i = 0; i < 64; ++i, at += step) {                            \
+      int d = !!LESS(a[at], a[at - 1]);                                        \
+      down[i / 32] += d;                                                       \
+      equal += !d && !LESS(a[at - 1], a[at]);                                  \
+    }                                                                          \
+    if (equal >= 4 || down[0] < 5 || down[0] > 27 ||                           \
+                      down[1] < 5 || down[1] > 27)                             \
+      return 0;                                                                \
+    T **idx = (T **)malloc(n * 2 * sizeof(*idx));                              \
+    if (!idx)                                                                  \
+      return -1;                                                               \
+    for (size_t i = 0; i < n; ++i)                                             \
+      idx[i] = a + i;                                                          \
+    NAME##__indices__flux_sort(idx, n, idx + n, n,                             \
+                              aiwn_sort_log2_floor(n) + 2u);                   \
+    /* idx[dst] is the original source. Mark each completed slot in idx. */    \
+    for (size_t i = 0; i < n; ++i) {                                           \
+      if (idx[i] == a + i)                                                     \
+        continue;                                                              \
+      T saved = a[i];                                                          \
+      size_t dst = i, src;                                                     \
+      while ((src = (size_t)(idx[dst] - a)) != i) {                            \
+        a[dst] = a[src];                                                       \
+        idx[dst] = a + dst;                                                    \
+        dst = src;                                                             \
+      }                                                                        \
+      a[dst] = saved;                                                          \
+      idx[dst] = a + dst;                                                      \
+    }                                                                          \
+    free(idx);                                                                 \
+    return 1;                                                                  \
+  }                                                                            \
+  AIWN_SORT_IMPL(NAME, T, LESS)                                                \
+  __attribute__((unused)) static void NAME(T *a, size_t n) {                   \
+    if (n <= 24) {                                                             \
+      if (n <= 5) NAME##__net(a, n);                                           \
+      else NAME##__insertion(a, n);                                            \
+      return;                                                                  \
+    }                                                                          \
+    if (sizeof(T) == 8 && n >= 2048 &&                                         \
+        NAME##__natural_cutoff(a, n) == 2) {                                   \
+      T tmp[256];                                                              \
+      NAME##__natural(a, n, tmp, 256);                                          \
+      return;                                                                  \
+    }                                                                          \
+    int wide = (sizeof(T) == 64 && n >= 32768) ? NAME##__try_wide(a, n) : 0;   \
+    if (wide <= 0)                                                             \
+      NAME##__direct(a, n, wide < 0);                                          \
   }

@@ -14,6 +14,7 @@ Start with the [README](../README.MD) or
 - [Linux-on-Z (`s390x`) port](S390X_PORT.md): big-endian ELF ABI, transparent sub-word windows, and `qemu-s390x` testing.
 - [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates.
 - [Elbrus E8C2 v5 pipeline optimizations](E2K_PIPELINE_OPTIMIZATIONS.md): RR allocation, `%g18..%g31` spill tier, 6-wide FP, multi-pass VLIW scheduler, if-conversion and `SS.ipd` control.
+- [Native sorting benchmark](SORT_BENCHMARK.md): Aiwnios, AIR, Powersort, pdqsort, Fluxsort, libc and HolyC.
 - [Roadmap and verification snapshots](TASKS.md): known gaps and historical results.
 
 ## JVM

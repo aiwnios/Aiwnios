@@ -96,11 +96,10 @@ the GPU or worker CPU. Raw runs from this comparison are in
 On Aiwnios `9a3c42a` with AIR `e16f96a`, Node 26.15 V8 compiled both
 `GrHLine` and `GrVLine` with TurboFan. They still accounted for 456 ms and
 589 ms of self time in a focused H/V CPU profile. The generic loops retain
-coverage, dither, ROP and surface-state work for every span. The WASM hot
-path instead sends clipped, non-aliased offscreen replace-color spans to a
-small depth-tested loop. It retains the signed Z comparison and both
-memory stores; the shared screen, alias, dither, collision and XOR paths
-are unchanged. Native targets still use the original path.
+coverage, dither, ROP and surface-state work for every span. The original
+WASM specialization sent non-aliased offscreen replace-color spans to a
+small depth-tested loop. It retained the signed Z check and both stores.
+The follow-up below broadens its eligibility.
 
 On the same machine and Node version, 8 base and 8 final optimized cold
 processes in four alternating ABBA blocks measured the median of six warm
@@ -113,7 +112,7 @@ All draws produced the same full pixel/depth hash, `D07123882C0C3867`.
 | `GrVLine` | 76.00 ms | 37.25 ms | -51% |
 
 Both improved in every ABBA block. These are offscreen span times, not
-whole-game frame rates. Run the forced-fallback comparison with
+whole-game frame rates. Run the independent pixel/depth oracle with
 `scripts/test-wasm.sh depth-lines`. To reproduce the timing against a
 release site:
 
@@ -123,6 +122,68 @@ node wasm/node_harness.js --site /path/to/wasm_site --cores 1 \
   --cmd '#include "/DepthLineBench.HC";' --finish-file /DepthLineMetrics \
   --expect-file /DepthLineMetrics:PASS --timeout 22
 ```
+
+### Offscreen aliases and native x86-64
+
+An offscreen `DCAlias` borrows the owner's color plane, depth plane and
+pitch. That does not affect what a clipped span writes. The fixture clears
+the borrowed depth pointer before destroying an alias: `DCDel` always
+frees that pointer, even though it preserves an aliased color plane. Screen DCs
+(including screen aliases), XOR, collision, and either form of dithering
+still use their original paths; null depth still delegates to `GrRect`.
+The reduced loop now serves WASM and native x86-64; no AArch64, RV64, E2K
+or other backend was measured here.
+
+The follow-up used public `1c3753de` with AIR `e16f96a`. On Linux x86-64
+(Ryzen 7 7745HX), running the same release native AIR binary in CLI mode
+with matched generic and specialized boot images gave these paired timings.
+Affinity was CPUs 12 and 14; four ABBA blocks, eight fresh processes per
+arm, median across each process's last six samples. Every timed call set
+accepted 12,281,000 H pixels and 12,290,830 V pixels; all 112 samples
+had color+depth hash `D07123882C0C3867`.
+
+| Focused workload (milliseconds) | Generic | Specialized |
+| --- | ---: | ---: |
+| x86-64 H, ordinary offscreen | 55.046 | 32.107 |
+| x86-64 V, ordinary offscreen | 63.185 | 33.458 |
+| WASM H, genuine offscreen alias | 69.751 | 30.500 |
+| WASM V, genuine offscreen alias | 89.000 | 32.250 |
+
+The WASM alias rows use Node 26.15.0, one guest core and the same
+four-block ABBA protocol (separate processes and identical hashes).
+For the WASM alias benchmark, define `DEPTH_BENCH_ALIAS` before including
+`DepthLineBench.HC` in the command above. Each run creates and tears down
+a genuine alias; the measurement excludes allocation. Both arms use the
+same script, endpoints and buffers.
+
+A span win is not a game-frame win. On WASM, enabling aliases in four
+previous ABBA blocks left the real Talons CPU draw at **31.500 → 31.500
+ms**. Native x86-64 on CPU 10 gave **32.300 → 31.989 ms** over two ABBA
+blocks with the complete specialization. The native difference is about
+1%, not evidence of an FPS improvement. Each replay uses a single guest
+core, 16 warmup frames and 12 measured calls to the real `Core0Talons`;
+it fixes clocks, scheduling of panels and the input/state sequence. All
+96 sampled native frame hashes matched the corresponding WASM frame
+hashes, including depth. To generate the exact replay from stock Talons:
+
+```sh
+python3 tests/workload/make_talons_depth_replay.py /tmp/TalonsFrameBench.HC
+node wasm/node_harness.js --site /path/to/wasm_site --cores 1 \
+  --mount /tmp/TalonsFrameBench.HC:/TalonsFrameBench.HC \
+  --cmd '#include "/TalonsFrameBench.HC";' --finish-file /TalonsFrameDone \
+  --expect-file /TalonsFrameDone:TALONSFRAME --timeout 28
+```
+
+The `depth-lines` correctness gate compares whole padded color and depth
+planes against an independent coordinate-based reference after each of
+2,496 horizontal/vertical spans, through both an owner and a real alias.
+It covers signed Z extremes, equality, dither probabilities 0 and 65535
+(using repeatable RNG, not assuming 65535 always selects the second
+pen), literal color bytes, lighting flags, collision counts and clipping.
+Separate checks cover the lit material pen, suppressed draw with extents
+and nearest-point updates, null depth and a clipped screen alias. A
+strict-less-than mutation of the reference rejected the first equality
+case (production accepted 12 pixels, mutant accepted none).
 
 ## Rejected experiments
 

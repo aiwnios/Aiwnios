@@ -26,13 +26,25 @@ U64 WasmDepthLineHash(CDC *dc) {
     h=(h^dc->depth_buf[i])*0x100000001B3;
   return h;
 }
-U0 WasmDepthLineBench() {
-  CDC *dc=DCNew(321,241);
-  if (!dc || !DCDepthBufAlloc(dc)) return;
+U0 WasmDepthLineBench(Bool use_alias=FALSE) {
+  CDC *dc=DCNew(321,241),*owner=dc;
+  if (!dc || !DCDepthBufAlloc(dc)) {
+    FileWrite("/DepthLineMetrics","FAIL DC allocation",18);
+    DCDel(dc);
+    return;
+  }
+  if (use_alias && !(dc=DCAlias(owner))) {
+    FileWrite("/DepthLineMetrics","FAIL alias allocation",21);
+    DCDel(owner);
+    return;
+  }
   DCFill(dc,0);
-  MemSet(dc->body,0,dc->width_internal*dc->height);
   I64 t0,t1,t2,k0,k1,n;
   U8 *line,*out=CAlloc(4096);
+  if (!out) {
+    FileWrite("/DepthLineMetrics","FAIL report allocation",22);
+    goto free_dc;
+  }
   for (n=0;n<5;n++) {
     WasmDepthLineH(dc,8);
     WasmDepthLineV(dc,8);
@@ -43,13 +55,25 @@ U0 WasmDepthLineBench() {
     t1=__GetTicksHP;
     k1=WasmDepthLineV(dc,160);
     t2=__GetTicksHP;
+    if (k0!=12281000 || k1!=12290830) {
+      StrCpy(out,"FAIL accepted pixel count");
+      goto done;
+    }
     line=MStrPrint("SAMPLE %d %d %d %d %d %X\n",n,t1-t0,t2-t1,k0,k1,WasmDepthLineHash(dc));
+    if (!line) { StrCpy(out,"FAIL sample allocation"); goto done; }
     StrCpy(out+StrLen(out),line);
     Free(line);
   }
   StrCpy(out+StrLen(out),"PASS\n");
+done:
   FileWrite("/DepthLineMetrics",out,StrLen(out));
   Free(out);
-  DCDel(dc);
+free_dc:
+  if (use_alias) { dc->depth_buf=NULL; DCDel(dc); }
+  DCDel(owner);
 }
+#ifdef DEPTH_BENCH_ALIAS
+WasmDepthLineBench(TRUE);
+#else
 WasmDepthLineBench;
+#endif

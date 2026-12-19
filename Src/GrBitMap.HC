@@ -1725,9 +1725,18 @@ gr_done:
   return 0;
 }
 
+// Retain the generic loop on CPUs without a paired depth-workload measurement.
 #ifdef TARGET_WASM
+#define GR_USE_SOLID_DEPTH_SPANS 1
+#endif
+#ifdef TARGET_X86
+#define GR_USE_SOLID_DEPTH_SPANS 1
+#endif
+
+#ifdef GR_USE_SOLID_DEPTH_SPANS
 // A clipped offscreen span with an ordinary depth buffer and solid
-// replace color has no occlusion queries, dither, or per-pixel ROP dispatch.
+// replace color needs no window-coverage checks, dither or per-pixel ROP switch.
+// A DCAlias borrows the same surface and pitch; screen aliases still check coverage.
 I64 GrDepthLineSolid(U8 *dst,I32 *depth,I64 count,I64 stride,I64 z,I64 dz,U8 color)
 {
   I64 res=0,d;
@@ -1836,8 +1845,8 @@ public I64 GrHLine(CDC *dc=0,I64 x1,I64 x2,I64 y,I64 z1=0,I64 z2=0)
   if (dc->flags & DCF_DONT_DRAW)
     goto gr_done;
 
-#ifdef TARGET_WASM
-  if (!(dc->flags & (DCF_SCRN_BITMAP|DCF_ALIAS)) && db && x1<=x2 &&
+#ifdef GR_USE_SOLID_DEPTH_SPANS
+  if (!(dc->flags & DCF_SCRN_BITMAP) && db && x1<=x2 &&
       !(color.c1.rop & (ROPBF_DITHER|ROPBF_PROBABILITY_DITHER)) &&
       (color.c0.rop==ROPB_EQU || color.c0.rop==ROPB_MONO))
     return GrDepthLineSolid(dc->body+d,db,x2-x1+1,1,z,dz,color.c0.color);
@@ -2013,8 +2022,8 @@ public I64 GrVLine(CDC *dc=0,I64 x,I64 y1,I64 y2,I64 z1=0,I64 z2=0)
   if (dc->flags & DCF_DONT_DRAW)
     goto gr_done;
 
-#ifdef TARGET_WASM
-  if (!(dc->flags & (DCF_SCRN_BITMAP|DCF_ALIAS)) && db && y1<=y2 &&
+#ifdef GR_USE_SOLID_DEPTH_SPANS
+  if (!(dc->flags & DCF_SCRN_BITMAP) && db && y1<=y2 &&
       !(color.c1.rop & (ROPBF_DITHER|ROPBF_PROBABILITY_DITHER)) &&
       (color.c0.rop==ROPB_EQU || color.c0.rop==ROPB_MONO))
     return GrDepthLineSolid(dc->body+d,db,y2-y1+1,dc->width_internal,z,dz,color.c0.color);

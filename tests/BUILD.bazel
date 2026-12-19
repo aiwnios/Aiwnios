@@ -23,6 +23,17 @@ cc_test(
     deps = ["//c:hdrs"],
 )
 
+cc_test(
+    name = "test_aiwn_sort_adaptive",
+    size = "small",
+    srcs = ["bench_sort/sort_adaptive_test.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = ["//c:hdrs"],
+)
+
 test_suite(
     name = "air_cfg_test",
     tests = ["@air//:air_cfg_test"],

@@ -6,6 +6,14 @@
 - [ ] **Re-measure the claimed Tier-2 dispatch speedup:** the archived 1.99x/1.68x microbenchmark is not in the tree. `tests/backend/bench_tier_dispatch.py` measured 1.32x when dispatch dominates, 1.04x for the patched stub and no measurable change (0.98-1.01x) for the heavy HotArith loop in paired 100M-call runs.
 - [ ] **Re-run Haiku native tests:** the single-WX fallback now skips in-place stub patching, but no Haiku VM suite was run for this branch.
 
+## Solid depth spans
+
+- [x] Validate offscreen owner/alias spans against an independent coordinate oracle, measure x86-64 and WASM, and keep unmeasured backends on the generic path. See [measurements and matched Talons replay](WASM_PERFORMANCE.md#offscreen-aliases-and-native-x86-64).
+
+## Native sorting
+
+- [x] Measure typed Aiwnios/AIR and HolyC sorts against maintained and textbook baselines on the full x86-64 input grid. See [measurements and remaining tuning candidates](SORT_BENCHMARK.md).
+
 ## Tinkwanios compatibility
 
 - [x] Add `firstsize`, `ClassCpy`, `ZeroClass` and packed bitfield members to the self-hosted HolyC compiler/runtime. Run the [compiler fixtures](../tests/compat/tinkwanios/README.md) in native CI.
