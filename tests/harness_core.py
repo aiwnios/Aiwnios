@@ -61,6 +61,13 @@ def guest_process(command, drive, log_path, video, **environment):
     if video == "dummy":
         env.pop("DISPLAY", None)
     env.update(SDL_VIDEODRIVER=video, SDL_RENDER_DRIVER="software", SDL_AUDIODRIVER="dummy")
+    if video == "x11":
+        # Some Xvfb builds expose a RandR CRTC mode (1280x1024) that disagrees
+        # with the actual root window (640x480). SDL centers
+        # SDL_WINDOWPOS_UNDEFINED windows within the reported display bounds,
+        # which pushes the full-size guest frame partly off the root and breaks
+        # framebuffer pixel checks. Use core X11 dimensions instead.
+        env["SDL_VIDEO_X11_XRANDR"] = "0"
     env.update(environment)
     with log_path.open("wb") as log:
         proc = sp.Popen(command, cwd=drive,
