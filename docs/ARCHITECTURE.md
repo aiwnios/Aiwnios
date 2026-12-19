@@ -72,7 +72,8 @@ Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT** (
 ```text
   Caller ──▶ Immutable RX Entry Stub (tail-jumps via te->target)
                      │
-                     ├── T0 (Baseline): fast direct emit, decrements call counter
+                     ├── T0 (Baseline): fast direct emit + scoped mem2reg
+                     │         │ (private slots only), decrements call counter
                      │         │ (threshold hit -> atomic CAS on te->state)
                      │         ▼
                      ├── T1 (Warm): leaf inlining + global SSA + Apter-64 sched

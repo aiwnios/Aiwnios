@@ -3751,7 +3751,14 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       return NULL;
     }
   }
-  int run_ssa = eff_opt >= 2 ? 1 : (eff_opt == 1 && bootstrap && aiwn_env_snapshot().block_ssa);
+  /* Scoped mem2reg (pruned function-wide slot SSA) starts at Tier 0 in every
+   * mode. air_global_ssa is bounded and declines unsupported IR, while inline
+   * assembly and explicit reg/noreg variables are excluded by policy here:
+   * asm can name frame slots directly and pinned variables own fixed physical
+   * homes that SSA renaming must not touch. AIWN_BLOCK_SSA=0 stays a debug
+   * kill switch below Tier 2; Tier 2 keeps its unconditional behavior. */
+  int run_ssa = !al->f.nasms && !al->f.npins &&
+                (eff_opt >= 2 || aiwn_env_snapshot().block_ssa);
   if (run_ssa) {
     AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
     if ((ssa.folds || ssa.dead) &&

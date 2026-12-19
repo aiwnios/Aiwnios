@@ -191,6 +191,45 @@ EOF
       "$BIN" -dc -t "$STAGE" test_air_ssa.HC 2>&1)
     printf '%s\n' "$out"
     grep -qx '^SSA failures=0$' <<< "$out"
+    grep -q '^block-ssa ' <<< "$out"
+    # Scoped mem2reg is enabled from Tier 0 for ordinary functions, but inline
+    # asm and reg/noreg variables keep their slots (asm can name frame slots,
+    # pins own fixed physical registers). Count the trace lines per isolated
+    # program so each policy case is unambiguous.
+    cat > "$STAGE/ssa_control.HC" <<'EOF'
+U64 SsaControl(U64 x) { U64 y; if(x) y=37; else y=37; return y+5; }
+"SsaControl:%d\n", SsaControl(1);
+ExitAiwnios;
+EOF
+    out=$(AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_TRACE=1 \
+      "$BIN" -dc -t "$STAGE" ssa_control.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^SsaControl:42[[:space:]]*$' <<< "$out"
+    test "$(grep -c '^block-ssa ' <<< "$out" || true)" -eq 1
+    if [[ "$(uname -m)" == "x86_64" || "$(uname -m)" == "amd64" ]]; then
+      cat > "$STAGE/ssa_reg.HC" <<'EOF'
+U64 SsaWithReg(U64 x) { I64 reg R12 p=x; U64 y; if(x) y=37; else y=37; return y+5+(U64)(p-x); }
+"SsaWithReg:%d\n", SsaWithReg(1);
+ExitAiwnios;
+EOF
+      cat > "$STAGE/ssa_asm.HC" <<'EOF'
+U64 SsaWithAsm(U64 x) { U64 y; if(x) y=37; else y=37; asm { MOV RAX,RAX }; return y+5; }
+"SsaWithAsm:%d\n", SsaWithAsm(1);
+ExitAiwnios;
+EOF
+      for ssa_case in reg asm; do
+        out=$(AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_TRACE=1 \
+          "$BIN" -dc -t "$STAGE" "ssa_$ssa_case.HC" 2>&1)
+        printf '%s\n' "$out"
+        grep -Eq '^Ssa(WithReg|WithAsm):42[[:space:]]*$' <<< "$out"
+        if grep -q '^block-ssa ' <<< "$out"; then exit 1; fi
+      done
+    fi
+    # AIWN_BLOCK_SSA=0 stays the debug kill switch below Tier 2.
+    out=$(AIWN_TIERED_JIT=0 AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=0 AIWN_BLOCK_TRACE=1 \
+      "$BIN" -dc -t "$STAGE" ssa_control.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^SsaControl:42[[:space:]]*$' <<< "$out"
     if grep -q '^block-ssa ' <<< "$out"; then exit 1; fi
     ;;
   air_aot_inline)
