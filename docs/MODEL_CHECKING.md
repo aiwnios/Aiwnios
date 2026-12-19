@@ -7,7 +7,8 @@ Aiwnios verifies its multicore scheduler, POSIX/WASM sleep-wake protocols, share
 ```bash
 # Full suite: constants check, all 4 Aiwnios TLA+ TLC2 specs, exhaustive C11
 # state-space verifiers, real-code ASan+UBSan & TSan suites, and AIR's own
-# decoupled verification suite (AirTierPgo.tla + sort proofs + Tier/PGO MC)
+# decoupled verification suite (AirTierPgo.tla + real-header sort harness +
+# Tier/PGO MC)
 ./scripts/verify-models.sh
 
 # Fast inner loop (constants check + real-code ASan+UBSan & TSan harnesses, skipping TLC2)
@@ -45,9 +46,11 @@ GitHub CI runs the fast real-code/model-checking gate (`verify-models.sh --real-
    - `tests/mc/test_bsd_wx_tree.c` (**ASan+UBSan AND TSan**) — Directly `#include`s real `c/platform/mem_bsd_wx.inc` for both OpenBSD (`mquery` + `shm_mkstemp`) and NetBSD (`PROT_MPROTECT` + `MAP_REMAPDUP`), verifying seqlock L1 cache, order-8 B-trees, and 4-reader/2-mutator concurrency.
    - `tests/mc/mc_s390x_bitops.c` (**ASan+UBSan AND TSan**) — Exhaustively checks `1/2/4/8`-byte big-endian `bit ^= (sbytes - 1) << 3` equivalence with canonical 64-bit word bit masks and concurrent `arena_lock` mutual exclusion.
    - `tests/mc/mc_holyc_real.c` (ASan+UBSan) — Uses `tests/mc/hc_to_c.py` to translate actual functions from `Src/MultiProc.HC`, `Src/WinMgr.HC`, `Src/Job.HC`, `Src/Sched.HC`, and `Src/CompilerA.HH` on the fly and exhaustively injects interleavings across `CoreAPSethTask`, `TaskMsg`/`TaskText`/`TaskWait`, `WinMgrRenderFrame`/`Refresh`, `TaskQueInsChild`, and `CirOrderEnsure`/`CirOrderRebuild`.
+   - `tests/mc/mc_aiwn_sort_real.c` (ASan+UBSan, built both normally and with `-U__SIZEOF_INT128__`) — Directly `#include`s the real `c/aiwn_sort.h` and instantiates the real `AIWN_DEFINE_SORT`: 46,233 permutations `N<=8` with duplicate keys/stability/payload, 131,070 binary arrays `N<=16`, 720,720 exhaustive plus 300,000 random `aiwn_sort_node_power` intervals checked against both the portable step loop and an independent 128-bit bit-position reference, adversarial/direct-fallback/in-place/natural-run paths, injected allocation failures, and 64/128-byte records including the opt-in wide gather.
+   - `tests/mc/mc_qsort_real.c` (ASan+UBSan) — Uses `tests/mc/hc_to_c.py --qsort` to translate the real HolyC sort on the fly, then checks exhaustive permutations, binary arrays, 24-byte records, adversarial `N=10000` inputs and OOM heapsort fallbacks against an independent stable bucket oracle. `tests/mc/mutation_control.py` proves both harnesses reject wrong changes applied to scratch copies of the real sources.
 4. **Decoupled AIR Formal Verification (`vendor/air/scripts/verify-models.sh`)**:
    - `vendor/air/specs/AirTierPgo.tla` (TLC2) — Wait-free CAS state machine (`T0 -> COMPILING_T1 -> T1 -> COMPILING_T2 -> T2`), OOM fallbacks, `pgo_counters` lifetime, and `AirPgoProfile` locking invariants.
-   - `vendor/air/tests/mc/verify_sort.c` (ASan+UBSan) & `vendor/air/tests/mc/verify_sort_z3.py` (Z3 SMT) — Formal proofs and exhaustive verification of `air/sort.h` (Powersort `node_power()`, `N <= 5` branchless sorting networks, `med3()`, branchless Fluxsort partition, forward/backward stable merge, all `N=1..8` permutations, `N=1..16` 0-1 principle, and OOM `inplace_merge`).
+   - `vendor/air/tests/mc/verify_sort.c` (ASan+UBSan) — Exhaustive real-header verification of `air/sort.h` (Powersort `node_power()`, `N <= 5` branchless sorting networks, `med3()`, branchless Fluxsort partition, forward/backward stable merge, all `N=1..8` permutations, `N=1..16` 0-1 principle, and OOM `inplace_merge`). The separate hand-written Z3 transcription is a design model, not a proof of the C; its AIR-side removal is tracked in the AIR repo.
    - `vendor/air/tests/mc/mc_air_tier_pgo.c` (**ASan+UBSan AND TSan**) — Links `vendor/air/src/{air,tier,pgo,sched,text,x64_sysv,x64_win64,risc,s390x,wasm,jvm}.c` directly, hammering multi-arch `air_tier_compile`, live multi-thread `T0->T1->T2` promotion with live PGO counters, concurrent `AirPgoProfile` `add_ex`/`load`/`merge_save`, and `air_tier_entry_free` teardown.
    - Optional `--frama-c`: runs Frama-C WP (`qed,z3`, `-wp-rte`) on `vendor/air/tests/proof.c`.
 

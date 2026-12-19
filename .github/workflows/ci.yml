@@ -151,6 +151,8 @@ jobs:
                 jvm=true ;;
               specs/*|vendor/air/specs/*)
                 mc=true mc_tla=true ;;
+              c/aiwn_sort.h|Src/QSort.HC)
+                mc=true; linux=true ;;
               tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh)
                 mc=true ;;
               scripts/lint.sh)

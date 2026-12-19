@@ -1,4 +1,4 @@
-load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 cc_test(
@@ -32,6 +32,50 @@ cc_test(
         "-Wextra",
     ],
     deps = ["//c:hdrs"],
+)
+
+# Real-code ASan+UBSan harness for c/aiwn_sort.h (includes the production
+# header and instantiates the production AIWN_DEFINE_SORT macro).
+cc_test(
+    name = "mc_aiwn_sort_real",
+    size = "small",
+    srcs = ["mc/mc_aiwn_sort_real.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+    ],
+    deps = ["//c:hdrs"],
+)
+
+# Focused real-code harness for Src/QSort.HC: the header is extracted from the
+# actual HolyC source by tests/mc/hc_to_c.py at build time.
+genrule(
+    name = "qsort_translated_h",
+    srcs = ["//:src_hc"],
+    outs = ["qsort_translated.h"],
+    cmd = "python3 $(location mc/hc_to_c.py) --root . " +
+          "--qsort --out $@",
+    tools = ["mc/hc_to_c.py"],
+)
+
+cc_library(
+    name = "qsort_translated_hdr",
+    hdrs = [":qsort_translated_h"],
+    includes = ["."],
+)
+
+cc_test(
+    name = "mc_qsort_real",
+    size = "small",
+    srcs = ["mc/mc_qsort_real.c"],
+    copts = [
+        "-Wall",
+        "-Wextra",
+        # HolyC has no strict-aliasing rules; the verbatim translation
+        # reinterprets 8-byte elements through U8* exactly like the runtime.
+        "-fno-strict-aliasing",
+    ],
+    deps = [":qsort_translated_hdr"],
 )
 
 test_suite(

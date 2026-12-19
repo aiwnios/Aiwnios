@@ -23,6 +23,18 @@ for src in genmc_multic_posix.c genmc_mem_arenas.c genmc_wasm_owners.c; do
   echo "  $src (native pthread+ASan+UBSan): PASS"
 done
 
+echo "  real-code sort harnesses (c/aiwn_sort.h + Src/QSort.HC)..."
+"$CC" "${CFLAGS[@]}" -I"$ROOT" "$ROOT/tests/mc/mc_aiwn_sort_real.c" -o "$TMP_DIR/mc_aiwn_sort_real"
+"$TMP_DIR/mc_aiwn_sort_real"
+python3 "$ROOT/tests/mc/hc_to_c.py" --root "$ROOT" \
+  --qsort --out "$TMP_DIR/qsort_translated.h"
+"$CC" "${CFLAGS[@]}" -Wno-incompatible-pointer-types \
+  -Wno-incompatible-function-pointer-types -fno-sanitize=function \
+  -fno-strict-aliasing \
+  -I"$TMP_DIR" "$ROOT/tests/mc/mc_qsort_real.c" -o "$TMP_DIR/mc_qsort_real"
+"$TMP_DIR/mc_qsort_real"
+echo "  real-code sorts (ASan+UBSan): PASS"
+
 echo "[4/4] Checking optional external model checkers (GenMC / TLC)..."
 if command -v genmc >/dev/null 2>&1; then
   for src in genmc_multic_posix.c genmc_mem_arenas.c genmc_wasm_owners.c; do

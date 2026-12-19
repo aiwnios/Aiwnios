@@ -19,6 +19,12 @@ DEFAULT_TARGETS = [
     ("Src/CompilerA.HH", ["CirOrderEnsure", "CirOrderRebuild"]),
 ]
 
+# Focused sorting harness targets: the public entry points plus the width-8
+# and arbitrary-width workers they dispatch to.
+QSORT_TARGETS = [
+    ("Src/QSort.HC", ["QSortI64", "QSort2a", "QSort2b", "QSort"]),
+]
+
 # Zero-argument HolyC functions invoked without parentheses in Src/*.HC.
 ZERO_ARG_CALLS = (
     "BreakLock",
@@ -180,11 +186,42 @@ def translate_holyc_to_c(code, fn_name):
     return out
 
 
+def parse_targets(values):
+    """Parse repeatable --targets PATH:FN[,FN...] arguments."""
+    targets = []
+    for value in values:
+        path, sep, names = value.partition(":")
+        fns = [name.strip() for name in names.split(",") if name.strip()]
+        if not sep or not path or not fns:
+            raise SystemExit(f"invalid --targets {value!r}: expected PATH:FN[,FN...]")
+        targets.append((path, fns))
+    return targets
+
+
 def main():
     ap = argparse.ArgumentParser(description="Translate real Src/*.HC functions to C11.")
     ap.add_argument("--root", required=True, help="Repository root containing Src/")
     ap.add_argument("--out", required=True, help="Output generated C header path")
+    ap.add_argument(
+        "--targets",
+        action="append",
+        metavar="PATH:FN[,FN...]",
+        help="Extraction target, repeatable. Defaults to the mc_holyc_real manifest.",
+    )
+    ap.add_argument(
+        "--qsort",
+        action="store_true",
+        help="Extract the Src/QSort.HC targets used by the focused sort harness.",
+    )
     args = ap.parse_args()
+    if args.targets and args.qsort:
+        raise SystemExit("use either --targets or --qsort, not both")
+    if args.targets:
+        targets = parse_targets(args.targets)
+    elif args.qsort:
+        targets = QSORT_TARGETS
+    else:
+        targets = DEFAULT_TARGETS
 
     out_chunks = [
         "// AUTO-GENERATED ON THE FLY by tests/mc/hc_to_c.py from REAL Src/*.HC & Src/*.HH.",
@@ -195,7 +232,7 @@ def main():
     ]
 
     extracted_count = 0
-    for rel_path, fn_names in DEFAULT_TARGETS:
+    for rel_path, fn_names in targets:
         full_path = os.path.join(args.root, rel_path)
         with open(full_path, "r", encoding="utf-8", errors="replace") as f:
             lines = f.readlines()

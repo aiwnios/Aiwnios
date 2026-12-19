@@ -152,7 +152,7 @@ Aiwnios removes **every** `qsort` call site in `c/` and `vendor/air/` (plus `Src
 3. **Adaptive natural runs (Driftsort + Powersort):** A single linear pass detects ascending and strictly-descending (in-place reversed) runs—sorted, reverse-sorted, and 1-element-appended arrays finish in `O(n)` with zero allocations. Adjacent runs merge using **Munro & Wild's optimal Powersort `node_power()` policy** (`__builtin_clzll`, bounded stack `<= 64` entries).
 4. **Branchless Fluxsort partitioning:** Unsorted runs use median-of-3 / Tukey ninther pivots with zero data-dependent branches (`*pl = v; pl += le; *pr = v; pr += !le;`)—which eliminates branch mispredictions on x86/ARM/RV64 *and* packs cleanly into 6-wide Elbrus E2K VLIW bundles—with an `O(n log n)` bottom-up mergesort fallback, stack scratch (`256` elements / `~16 KiB` cap), and `O(1)`-space stable symmerge rotation on OOM.
 
-Every bit of `air/sort.h` is formally checked by Z3 SMT proofs and exhaustive `N=1..8` permutation / `N=1..16` 0-1 principle verifiers (`vendor/air/tests/mc/verify_sort*`).
+The real `air/sort.h` is exercised by exhaustive `N=1..8` permutation / `N=1..16` 0-1 principle verifiers plus node-power, adversarial and OOM checks (`vendor/air/tests/mc/verify_sort.c`, both node-power branches); `c/aiwn_sort.h` and `Src/QSort.HC` have equivalent real-code harnesses (`tests/mc/mc_aiwn_sort_real.c`, `tests/mc/mc_qsort_real.c`).
 
 ---
 
@@ -186,13 +186,13 @@ TempleOS code routinely slices integers through built-in union windows (`x.u8[0]
 
 ---
 
-## 7. Formal Model Checking (TLC2 + Z3 + Real-Code C11)
+## 7. Formal Model Checking (TLC2 + Real-Code C11)
 
 Aiwnios treats concurrency, memory safety, and compiler soundness like high-energy interlocks—checked mathematically and against the actual C sources via `./scripts/verify-models.sh` (see [docs/MODEL_CHECKING.md](MODEL_CHECKING.md) and [docs/MODEL_CHECKING_REPORT.md](MODEL_CHECKING_REPORT.md)):
 
 - **`specs/check_constants.py`:** Cross-checks bit indices, layouts, and `BC_POISON_FREED` across `Src/KernelA.HH`, `Src/Sched.HC`, `c/cir.h`, `c/mem.c`, all 4 Aiwnios `.tla` specs, and `tests/mc/mc_holyc_real.c` so specs and code can never silently drift apart.
 - **TLA+ TLC2 (`tla2tools.jar v1.8.0`, SHA-256 verified):** Exhaustively model-checks `AiwnSchedWasm.tla`, `AiwnSrcFull.tla`, `AiwnMemCir.tla`, `AirInvariants.tla`, and `vendor/air/specs/AirTierPgo.tla`.
-- **Real-Code Verifiers (`tests/mc/` & `vendor/air/tests/mc/`) under ASan+UBSan AND TSan:** Directly `#include`/link production `vendor/air/src/wasm.c` (`2.62M` CFGs + `33.66M` `memarg.offset` pairs), `c/{cir,hash,cque,mem,wasm_state}.c`, `c/platform/{multic_posix,mem_bsd_wx}.inc`, `Src/*.HC` (translated on the fly by `hc_to_c.py`), `vendor/air/src/{tier,pgo,...}.c`, plus Z3 SMT + exhaustive permutation/0-1 proofs for `air/sort.h`.
+- **Real-Code Verifiers (`tests/mc/` & `vendor/air/tests/mc/`) under ASan+UBSan AND TSan:** Directly `#include`/link production `vendor/air/src/wasm.c` (`2.62M` CFGs + `33.66M` `memarg.offset` pairs), `c/{cir,hash,cque,mem,wasm_state}.c`, `c/platform/{multic_posix,mem_bsd_wx}.inc`, `Src/*.HC` (translated on the fly by `hc_to_c.py`), `vendor/air/src/{tier,pgo,...}.c`, plus exhaustive real-header permutation/0-1 checks for `air/sort.h`, `c/aiwn_sort.h` and `Src/QSort.HC`.
 
 ---
 

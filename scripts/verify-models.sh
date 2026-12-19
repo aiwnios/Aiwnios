@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run constants verification, TLA+ model checking (TLC2), exhaustive C11
 # state-space verifiers, real-code model checking (AIR + c/ + Src/*.HC + s390x
-# BE bitops + BSD W^X B-tree + Win32 waitable objects) under BOTH ASan+UBSan
-# AND TSan, and AIR's own decoupled verification suite
-# (vendor/air/scripts/verify-models.sh).
+# BE bitops + BSD W^X B-tree + Win32 waitable objects + the Aiwnios/HolyC
+# stable sorts) under BOTH ASan+UBSan AND TSan, and AIR's own decoupled
+# verification suite (vendor/air/scripts/verify-models.sh).
 #
 # Usage:
 #   scripts/verify-models.sh [--real-only | --win32-mt-only] [--frama-c]
@@ -18,6 +18,8 @@
 #   AIWN_TLA_GC   TLC JVM collector: parallel (default), zgc, serial, or g1.
 #                 Keep the default parallel; zgc is available for experiments
 #                 but measured slower and far more memory-hungry on the i9.
+#   AIWN_MUTATION_CONTROL  1 = also run the sort mutation controls
+#                 (tests/mc/mutation_control.py) on scratch copies.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -258,6 +260,32 @@ EOF
   "$CC" -std=c11 "${BASE_CFLAGS[@]}" -I"$build_dir" \
     "$ROOT_DIR/tests/mc/mc_holyc_real.c" -o "$build_dir/mc_holyc_real"
   "$build_dir/mc_holyc_real"
+
+  echo "--- 3.6 Real c/aiwn_sort.h Verification (ASan+UBSan, default and -U__SIZEOF_INT128__) ---"
+  for np_branch in int128 portable; do
+    np_cflags=()
+    if [[ "$np_branch" == portable ]]; then np_cflags=(-U__SIZEOF_INT128__); fi
+    "$CC" -std=c11 "${BASE_CFLAGS[@]}" -I"$ROOT_DIR" "${np_cflags[@]}" \
+      "$ROOT_DIR/tests/mc/mc_aiwn_sort_real.c" -o "$build_dir/mc_aiwn_sort_real_$np_branch"
+    "$build_dir/mc_aiwn_sort_real_$np_branch"
+  done
+
+  echo "--- 3.7 Real Src/QSort.HC On-the-Fly HolyC->C Verification (ASan+UBSan) ---"
+  python3 "$ROOT_DIR/tests/mc/hc_to_c.py" --root "$ROOT_DIR" \
+    --qsort --out "$build_dir/qsort_translated.h"
+  # HolyC is untyped: QSort dispatches one comparator to workers that call it
+  # with U8** and U8*. Keep the verbatim translation and disable only those two
+  # pointer diagnostics plus UBSan's function-type check for this harness.
+  "$CC" -std=c11 "${BASE_CFLAGS[@]}" \
+    -Wno-incompatible-pointer-types -Wno-incompatible-function-pointer-types \
+    -fno-sanitize=function -fno-strict-aliasing -I"$build_dir" \
+    "$ROOT_DIR/tests/mc/mc_qsort_real.c" -o "$build_dir/mc_qsort_real"
+  "$build_dir/mc_qsort_real"
+
+  if [[ "${AIWN_MUTATION_CONTROL:-0}" == "1" ]]; then
+    echo "--- 3.8 Mutation controls for the sort harnesses (scratch copies only) ---"
+    python3 "$ROOT_DIR/tests/mc/mutation_control.py" --root "$ROOT_DIR" --cc "$CC"
+  fi
 }
 
 if (( WIN32_MT_ONLY )); then

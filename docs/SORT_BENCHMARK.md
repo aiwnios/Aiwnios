@@ -336,11 +336,10 @@ Both builds pass the full balanced grid's exact key, record-permutation,
 payload and stability checks. Clang ASan+UBSan passed the whole 120-cell
 candidate grid and the dedicated fixture: 8,960 exhaustive duplicate-key
 two-run merge cases, 164 randomized sorts, boundary sizes, zero-allocation
-monotone cases and forced-OOM paths. Z3 returned unsat for the counterexample
-queries in five symbolic permutation sizes (2–6 elements) and 56 symbolic
-merge shapes (both directions, through 8 elements). These are abstract
-models of the gather and trimmed merge, not a proof of the C implementation,
-allocator, dispatch heuristic, or arbitrary-size whole-sort correctness.
+monotone cases and forced-OOM paths. The abstract gather/trimmed-merge
+models used during tuning are design sketches only; they are not a proof of
+the C implementation, allocator, dispatch heuristic, or arbitrary-size
+whole-sort correctness.
 
 ```sh
 # Compile the baseline and candidate with the same dependencies/flags by
