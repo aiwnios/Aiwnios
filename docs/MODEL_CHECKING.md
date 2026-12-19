@@ -22,7 +22,9 @@ Aiwnios verifies its multicore scheduler, POSIX/WASM sleep-wake protocols, share
 
 Both `scripts/verify-models.sh` and `vendor/air/scripts/verify-models.sh` verify the pinned `tla2tools.jar` (`v1.8.0`) SHA-256 checksum (`b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7`) on both cached and downloaded copies.
 
-For local TLC runs on many-core hosts, use `AIWN_TLA_GC=zgc ./scripts/verify-models.sh` (also honored by the Win32 and BSD/POSIX TLC helper scripts). The default remains `parallel` for CI reproducibility; `serial` and `g1` are also accepted.
+Keep the default `parallel` collector for TLC. `AIWN_TLA_GC=zgc` (also honored by the Win32 and BSD/POSIX helper scripts) is available for experiments, but on the i9 it was **slower** for `AiwnSchedWasm` (196.6 s, 11.3 GB RSS) than `parallel` (134.8 s, 2.8 GB RSS). `serial` and `g1` are also accepted.
+
+GitHub CI runs the fast real-code/model-checking gate (`verify-models.sh --real-only`) on ordinary pushes that touch `tests/mc/` or the verification scripts. Full TLA+ TLC is expensive (dominated by `AiwnSchedWasm` and `AiwnSrcFull`) and runs on `workflow_dispatch suite=mc` or on pushes that change `specs/*.tla`, `specs/*.cfg`, or `vendor/air/specs/`. Run the full suite locally on a many-core host for pre-push verification.
 
 ## What `scripts/verify-models.sh` Runs
 

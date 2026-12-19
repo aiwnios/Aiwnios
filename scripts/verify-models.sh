@@ -16,7 +16,8 @@
 #
 # Environment:
 #   AIWN_TLA_GC   TLC JVM collector: parallel (default), zgc, serial, or g1.
-#                 Local many-core hosts should use zgc; CI keeps parallel.
+#                 Keep the default parallel; zgc is available for experiments
+#                 but measured slower and far more memory-hungry on the i9.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -30,6 +30,7 @@ on:
           - bsd
           - haiku
           - mc
+          - mc-fast
           - lint
           - jvm
           - e2k
@@ -80,16 +81,22 @@ jobs:
         run: |
           set -euo pipefail
           emit() {
-            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc lint jvm e2k; do
+            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc mc_tla lint jvm e2k; do
               printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false lint=false jvm=false e2k=false
+          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false mc_tla=false lint=false jvm=false e2k=false
           case "$CI_SUITE" in
             all)
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true e2k=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true
               emit; exit 0 ;;
-            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|mc|lint|jvm|e2k)
+            mc)
+              mc=true mc_tla=true
+              emit; exit 0 ;;
+            mc-fast)
+              mc=true
+              emit; exit 0 ;;
+            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|lint|jvm|e2k)
               printf -v "$CI_SUITE" '%s' true
               emit; exit 0 ;;
             auto) ;;
@@ -116,7 +123,7 @@ jobs:
           fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true e2k=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true
             fi
             emit; exit 0
           fi
@@ -142,12 +149,14 @@ jobs:
                 arm64=true; macos=true ;;
               ports/jvm/*|scripts/test-jvm.sh)
                 jvm=true ;;
-              specs/*|tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh)
+              specs/*|vendor/air/specs/*)
+                mc=true mc_tla=true ;;
+              tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh)
                 mc=true ;;
               scripts/lint.sh)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true lint=true jvm=true e2k=true ;;
+                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true ;;
             esac
           done <<< "$non_meta"
           emit
@@ -1072,4 +1081,9 @@ jobs:
           export AIR_REQUIRE_Z3=1
           mkdir -p "$AIWN_MC_CACHE"
           AIWN_MC_SKIP_TLC=1 ./scripts/test-mc.sh
-          ./scripts/verify-models.sh
+          if [ "${{ needs.changes.outputs.mc_tla }}" = "true" ]; then
+            ./scripts/verify-models.sh
+          else
+            echo "[CI] Fast model checking (--real-only); full TLA+ TLC runs when specs change or via suite=mc."
+            ./scripts/verify-models.sh --real-only
+          fi

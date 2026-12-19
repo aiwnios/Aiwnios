@@ -1759,8 +1759,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         if (is_f64(nd->raw)) stack[sp++] = av_r(d, nd->raw, 1, (uint32_t)r);
         else stack[sp++] = av_r(air_emit(al, AIR_BITCAST_F2I, AIR_I64, d, 0, 0, 0, 0), nd->raw, 0, (uint32_t)r);
       } else if (ty == IC_MOD && fop) {
-        unsigned res = air_fmod_inline(al, air_ensure_f64(al, &left),
-                                       air_ensure_f64(al, &right), nd->raw);
+        unsigned rhs = air_ensure_f64(al, &right);
+        unsigned lhs = air_ensure_f64(al, &left);
+        unsigned res = air_fmod_inline(al, lhs, rhs, nd->raw);
         stack[sp++] = av_r(res, nd->raw, 0, (uint32_t)r);
       } else if (ty == IC_MAX_F64 || ty == IC_MIN_F64) {
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
