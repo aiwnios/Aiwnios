@@ -26,9 +26,11 @@
  *                stable symmerge rotation fallback on OOM.
  *   6. Selected shapes: Nearly monotone 8-byte arrays keep natural runs
  *                and trim ordered merge margins. Large, disordered 64-byte
- *                records can sort stable references and gather in place.
- *                A failed reference-buffer allocation uses the direct
- *                stack/OOM path without trying a second allocation.
+ *                records can opt into stable reference sorting and an
+ *                in-place gather (AIWN_SORT_WIDE_GATHER, default off because
+ *                it regressed on two of three measured hosts). A failed
+ *                reference-buffer allocation uses the direct stack/OOM path
+ *                without trying a second allocation.
  *
  * Usage:
  *   #define MY_LESS(a, b) ((a).key < (b).key)
@@ -40,6 +42,14 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* Opt-in prototype, off by default: the wide-record index gather below was a
+ * win on one host (Ryzen 7 7745HX: 64B random 22.8 -> 14.2 ms) but measured 5%
+ * slower on an i9-11900H and 2.6x slower on a Xeon Skylake VM. Enable only
+ * after re-measuring on the target. The natural-run path is independent. */
+#ifndef AIWN_SORT_WIDE_GATHER
+#define AIWN_SORT_WIDE_GATHER 0
+#endif
 
 /* Munro & Wild (2018) Powersort node power for adjacent runs [s1, s1+n1) and
  * [s1+n1, s1+n1+n2) inside an array of length n.  Returns a power in [1, 63],
@@ -742,7 +752,7 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
   AIWN_SORT_IMPL(NAME##__indices, NAME##__record_ptr, NAME##__record_less)     \
   /* At most one allocation across paths. A failed index allocation returns    \
    * -1 so the direct sort continues with its existing stack/OOM fallbacks. */ \
-  static inline int NAME##__try_wide(T *a, size_t n) {                         \
+  static inline __attribute__((unused)) int NAME##__try_wide(T *a, size_t n) {  \
     if (sizeof(T) != 64 || n < 32768 ||                                        \
         n > PTRDIFF_MAX / sizeof(T) || n > SIZE_MAX / (2 * sizeof(T *)))       \
       return 0;                                                                \
@@ -795,7 +805,9 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
       NAME##__natural(a, n, tmp, 256);                                          \
       return;                                                                  \
     }                                                                          \
-    int wide = (sizeof(T) == 64 && n >= 32768) ? NAME##__try_wide(a, n) : 0;   \
+    int wide = (AIWN_SORT_WIDE_GATHER && sizeof(T) == 64 && n >= 32768)        \
+                   ? NAME##__try_wide(a, n)                                    \
+                   : 0;                                                        \
     if (wide <= 0)                                                             \
       NAME##__direct(a, n, wide < 0);                                          \
   }

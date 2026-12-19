@@ -6,6 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* This fixture intentionally exercises the opt-in wide-record gather. */
+#define AIWN_SORT_WIDE_GATHER 1
+
 static size_t alloc_calls, alloc_bytes;
 static int deny_alloc;
 static void *sort_malloc(size_t n) {

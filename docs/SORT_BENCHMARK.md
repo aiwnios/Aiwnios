@@ -352,3 +352,22 @@ clang -std=gnu11 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
 /tmp/adaptive-test
 python3 tests/bench_sort/prove_sort_model.py
 ```
+
+### Cross-host review (2026-12-19): wide gather is opt-in
+
+The natural-run win reproduced on every reviewed host. The 64-byte index
+gather did not. An interleaved A/B of 262,144 random 64-byte records, 96
+timed samples per arm per host, gave:
+
+| Host | Main | Candidate | Ratio |
+| --- | ---: | ---: | ---: |
+| Intel i9-11900H (WSL2) | 54.63 ms | 57.36 ms | 1.05 |
+| Intel Xeon Skylake VM (Vultr) | 60.03 ms | 155.96 ms | 2.60 |
+| same VM, gather forced off | 59.95 ms | 60.80 ms | 1.01 |
+
+The VM regression is consistent across the four ABBA blocks of the full
+grid (candidate/base 2.68, 2.93, 2.84 and 3.68). The Ryzen result above
+did not reproduce on either other host. `AIWN_SORT_WIDE_GATHER` now
+defaults to 0; `tests/bench_sort/sort_adaptive_test.c` defines it to keep
+exercising the gather. Re-enable it only after measuring on the target
+(`-DAIWN_SORT_WIDE_GATHER=1`).
