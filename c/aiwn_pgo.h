@@ -24,6 +24,9 @@ int AiwnPgoGenEnabled(void);
 int AiwnPgoUseEnabled(void);
 int AiwnPgoTraceEnabled(void);
 
+/* Return the shared AIR AOT block map (lazily initialized). */
+AirPgoMap *AiwnPgoBlockMap(void);
+
 /* Phase 1 (AIWN_PGO_INSTRUMENT=1 during -db bootstrap):
  * Reserve nb contiguous counters for AOT function `name` and record its
  * structural cfg_hash. Returns 1 on success and writes the starting counter

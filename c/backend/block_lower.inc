@@ -3475,50 +3475,32 @@ static int air_patch_jit_entry_reloc(uint8_t *base_rw, const void *exec,
 #include "tier.inc"
 
 #if AIWN_BLOCK_NATIVE
-typedef struct {
-  int pgo_data_idx;
-} AirPgoCbCtx;
-
-static unsigned air_pgo_emit_counter_ptr(void *ctx, AirFunction *f,
-                                         unsigned block_idx) {
-  const AirPgoCbCtx *pc = (const AirPgoCbCtx *)ctx;
-  int line = f->block[block_idx].line;
-  unsigned v_slot = air_pgo_emit_value(f, (AirValue){
-      .op = AIR_DATA_ADDR, .type = AIR_I64, .aux = pc->pgo_data_idx, .line = line});
-  if (v_slot == UINT32_MAX) return UINT32_MAX;
-  unsigned v_base = air_pgo_emit_value(f, (AirValue){
-      .op = AIR_LOAD, .type = AIR_I64, .a = v_slot, .aux = 8, .line = line});
-  if (v_base == UINT32_MAX) return UINT32_MAX;
-  if (block_idx == 0) return v_base;
-  unsigned v_off = air_pgo_emit_value(f, (AirValue){
-      .op = AIR_IMM, .type = AIR_I64, .imm = (uint64_t)block_idx * 8u, .line = line});
-  if (v_off == UINT32_MAX) return UINT32_MAX;
-  return air_pgo_emit_value(f, (AirValue){
-      .op = AIR_ADD, .type = AIR_I64, .a = v_base, .b = v_off, .line = line});
+static int aiwn_pgo_reserve_slot(void *ctx, uint32_t base_idx, uint32_t nblocks,
+                                 int *data_idx_out) {
+  (void)nblocks;
+  AirLower *al = (AirLower *)ctx;
+  DataItem *d = air_data_add(al, DK_PGO_PTR, 8, NULL);
+  if (!d || !air_data_push(al, d, NULL, 8)) return 0;
+  d->pgo_byte_off = (uint64_t)base_idx * sizeof(uint64_t);
+  *data_idx_out = al->ndata - 1;
+  return 1;
 }
 
-static void air_pgo_instrument_fn(AirLower *al, const char *fn_name) {
+static void aiwn_pgo_instrument_fn(AirLower *al, const char *fn_name) {
   if (!AiwnPgoInstrumentEnabled() || !al->is_aot || !fn_name || !*fn_name)
     return;
-  AirFunction *f = &al->f;
-  if (!f->nb || f->nb > 4096u || f->nasms || f->npins) return;
-  if (f->nv + f->nb * 8u > AIR_MAX_VALUES) return;
-
-  uint64_t cfg_hash = al->pgo_has_hash ? al->pgo_cfg_hash : air_pgo_cfg_hash(f);
-  uint32_t base_idx = 0;
-  if (!AiwnPgoAllocCounters(fn_name, f->nb, cfg_hash, &base_idx))
-    return;
-
-  DataItem *d = air_data_add(al, DK_PGO_PTR, 8, NULL);
-  if (!d || !air_data_push(al, d, NULL, 8)) return;
-  d->pgo_byte_off = (uint64_t)base_idx * sizeof(uint64_t);
-
-  AirPgoCbCtx ctx = {.pgo_data_idx = al->ndata - 1};
-  if (!air_pgo_instrument_cb(f, air_pgo_emit_counter_ptr, &ctx))
-    return;
-
-  /* Recompute liveness (al->alloc.last[]) after splicing counter increments. */
-  (void)air_optimize_target_scratch(f, &al->alloc, 0, &al->opt_scratch);
+  int ndata_before = al->ndata;
+  const char *err_before = al->err;
+  if (!air_pgo_instrument_fn(&al->f, AiwnPgoBlockMap(), fn_name,
+                             al->pgo_cfg_hash, al->pgo_has_hash,
+                             &al->alloc, &al->opt_scratch,
+                             aiwn_pgo_reserve_slot, NULL, al)) {
+    // AIR rolls back its counter map and IR, not our relocation payload.
+    // Keep existing data/error state when optional instrumentation is skipped.
+    while (al->ndata > ndata_before)
+      free(al->data[--al->ndata].bytes);
+    al->err = err_before;
+  }
 }
 #endif
 
@@ -3818,7 +3800,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     }
   }
   if (al->is_aot && bootstrap && AiwnPgoInstrumentEnabled())
-    air_pgo_instrument_fn(al, CL_AotFunName(cc));
+    aiwn_pgo_instrument_fn(al, CL_AotFunName(cc));
   /* Mark eligible non-self tail calls for native tail-jump emission (jmp/br/jalr)
    * after scheduling and PGO instrumentation so nothing reorders past the call. */
   if (al->f.ncalls)
