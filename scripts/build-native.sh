@@ -129,6 +129,7 @@ run_pgo_pipeline() {
   grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-phase1.log" || true
 
   echo "[AIWN_PGO] Phase 2/3: Collecting profile across compiler, kernels & Xvfb GUI..."
+  cp "$ROOT/scripts/pgo/PgoTrainModule.HC" "$pgo_stage/inst/"
   cat > "$pgo_stage/inst/pgo_train.HC" <<'HCEOF'
 U0 PgoTrainKernels()
 {
@@ -176,16 +177,44 @@ U0 PgoTrainKernels()
   }
 }
 PgoTrainKernels;
-// Exercise self-hosted HolyC compiler front-end + optimizer inside HCRT2.BIN.
-Cmp("Src/GrDC.HC", NULL, "pgo_tmp_grdc.BIN");
-Del("pgo_tmp_grdc.BIN");
+// A Cmp error is returned, not necessarily reflected in the process status.
+I64 errs = Cmp("PgoTrainModule.HC", NULL, "PgoTrainModule.BIN");
+if (errs) {
+  "PGO_TRAIN_ERROR: Cmp returned %d\n", errs;
+  ExitAiwnios(10);
+}
+if (!Load("PgoTrainModule.BIN")) {
+  "PGO_TRAIN_ERROR: could not load training module\n";
+  ExitAiwnios(11);
+}
+CHashExport *sym = HashFind("PgoTrainSum", Fs->hash_table, HTT_EXPORT_SYS_SYM);
+if (!sym || !sym->val) {
+  "PGO_TRAIN_ERROR: missing PgoTrainSum export\n";
+  ExitAiwnios(12);
+}
+I64 (*sum)(I64);
+sum = sym->val;
+I64 result = (*sum)(100);
+if (result != 4950) {
+  "PGO_TRAIN_ERROR: PgoTrainSum(100) returned %d, expected 4950\n", result;
+  ExitAiwnios(13);
+}
+"PGO_TRAIN_OK:4950\n";
 ExitAiwnios(0);
 HCEOF
-  run_with_timeout 90s env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
+  # Partial training can still flush a profile and exit successfully.
+  # Require proof that the compiled module actually ran to completion.
+  if ! run_with_timeout 90s env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
     AIWN_PGO_GEN="$profile" AIWN_PGO_TRACE=1 \
     "$bin" -c -t "$pgo_stage/inst" pgo_train.HC \
-    > "$BUILD_DIR/pgo-train-cli.log" 2>&1
+    > "$BUILD_DIR/pgo-train-cli.log" 2>&1 ||
+    ! grep -Fxq 'PGO_TRAIN_OK:4950' "$BUILD_DIR/pgo-train-cli.log" ||
+    [[ ! -s "$profile" ]]; then
+    echo "[AIWN_PGO] Headless training failed; see $BUILD_DIR/pgo-train-cli.log" >&2
+    tail -n 25 "$BUILD_DIR/pgo-train-cli.log" >&2
+    return 1
+  fi
   grep '\[AIWN_PGO\]' "$BUILD_DIR/pgo-train-cli.log" || true
 
   if [[ "$pgo_gui" == "1" ]] && command -v python3 >/dev/null 2>&1; then
