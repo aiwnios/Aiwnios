@@ -60,69 +60,15 @@ static int64_t win_gettid(void) {
   return (int64_t)GetCurrentThreadId();
 }
 
-typedef struct _CDbgMsgQue {
-  CQue base;
-  char msg[0x100];
-} _CDbgMsgQue;
+#include "dbg_win32_mailbox_types.inc"
 
-static CQue debugger_msgs;
-static HANDLE debugger_mtx;
-static HANDLE debugger_msg_ev;
-
-#define HARD_CORE_CNT 64
-static HANDLE active_threads[HARD_CORE_CNT];
-static DWORD active_tids[HARD_CORE_CNT];
-static HANDLE thread_resume_ev[HARD_CORE_CNT];
+#include "dbg_win32_slot_types.inc"
 static int64_t fault_codes[HARD_CORE_CNT];
 static int64_t something_happened = 0;
 
-static void WriteMsg(char const *fmt, ...) {
-  WaitForSingleObject(debugger_mtx, INFINITE);
-  va_list l;
-  va_start(l, fmt);
-  _CDbgMsgQue *msg = (_CDbgMsgQue *)malloc(sizeof(_CDbgMsgQue));
-  if (msg) {
-    vsnprintf(msg->msg, sizeof(msg->msg), fmt, l);
-    QueIns(&msg->base, debugger_msgs.last);
-    SetEvent(debugger_msg_ev);
-  }
-  va_end(l);
-  ReleaseMutex(debugger_mtx);
-}
+#include "dbg_win32_mailbox.inc"
 
-static int64_t MsgPoll(void) {
-  WaitForSingleObject(debugger_mtx, INFINITE);
-  int64_t r = QueCnt(&debugger_msgs) != 0;
-  ReleaseMutex(debugger_mtx);
-  return r;
-}
-
-/* Pop FIFO from the queue head (debugger_msgs.next), never LIFO (.last). */
-static void ReadMsg(char *buf, size_t cap) {
-  for (;;) {
-    WaitForSingleObject(debugger_mtx, INFINITE);
-    if (debugger_msgs.next != &debugger_msgs) {
-      _CDbgMsgQue *msg = (_CDbgMsgQue *)debugger_msgs.next;
-      snprintf(buf, cap, "%s", msg->msg);
-      QueRem(&msg->base);
-      free(msg);
-      ReleaseMutex(debugger_mtx);
-      return;
-    }
-    ReleaseMutex(debugger_mtx);
-    WaitForSingleObject(debugger_msg_ev, 5);
-  }
-}
-
-static int64_t FindThreadSlotByTid(DWORD tid) {
-  for (int64_t tr = 0; tr < HARD_CORE_CNT; tr++) {
-    if (!active_threads[tr])
-      break;
-    if (active_tids[tr] == tid)
-      return tr;
-  }
-  return -1;
-}
+#include "dbg_win32_slot_find.inc"
 
 static void GrabDebugger(int64_t code) {
   DWORD tid = GetCurrentThreadId();
@@ -146,20 +92,7 @@ static void AllowNext(int64_t pid) {
   SetEvent(thread_resume_ev[tr]);
 }
 
-void DebuggerClientWatchThisTID(void) {
-  WaitForSingleObject(debugger_mtx, INFINITE);
-  int64_t tr;
-  for (tr = 0; tr < HARD_CORE_CNT && active_threads[tr]; tr++)
-    ;
-  if (tr < HARD_CORE_CNT) {
-    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
-                    GetCurrentProcess(), &active_threads[tr], 0, FALSE,
-                    DUPLICATE_SAME_ACCESS);
-    active_tids[tr] = GetCurrentThreadId();
-    thread_resume_ev[tr] = CreateEventA(NULL, FALSE, FALSE, NULL);
-  }
-  ReleaseMutex(debugger_mtx);
-}
+#include "dbg_win32_slot_watch.inc"
 
 static int64_t DebuggerWait(CQue *head, int64_t *got) {
   for (int64_t s = 0; s < HARD_CORE_CNT; s++) {

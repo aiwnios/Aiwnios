@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Run constants verification, TLA+ model checking (TLC2), exhaustive C11
 # state-space verifiers, real-code model checking (AIR + c/ + Src/*.HC + s390x
-# BE bitops + BSD W^X B-tree) under BOTH ASan+UBSan AND TSan, and AIR's own
-# decoupled verification suite (vendor/air/scripts/verify-models.sh).
+# BE bitops + BSD W^X B-tree + Win32 waitable objects) under BOTH ASan+UBSan
+# AND TSan, and AIR's own decoupled verification suite
+# (vendor/air/scripts/verify-models.sh).
 #
 # Usage:
-#   scripts/verify-models.sh [--real-only] [--frama-c]
+#   scripts/verify-models.sh [--real-only | --win32-mt-only] [--frama-c]
 #
 # Options:
 #   --real-only   Run only constant checks, real-code verifiers (ASan+UBSan +
 #                 TSan), and AIR's --real-only suite (skipping TLC2).
+#   --win32-mt-only   Run only the Win32 functional verifier (Linux).
 #   --frama-c     Also run Frama-C WP proofs on vendor/air/tests/proof.c.
 set -euo pipefail
 
@@ -24,12 +26,14 @@ TSAN_CFLAGS=(-O1 -Wall -Wextra -Werror -fsanitize=thread)
 
 REAL_ONLY=0
 RUN_FRAMA_C=0
+WIN32_MT_ONLY=0
 for arg in "$@"; do
   case "$arg" in
     --real-only) REAL_ONLY=1 ;;
     --frama-c) RUN_FRAMA_C=1 ;;
+    --win32-mt-only) WIN32_MT_ONLY=1 ;;
     -h|--help)
-      sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
@@ -140,6 +144,21 @@ run_bsd_wx_suite() {
   "$out_dir/test_bsd_wx_netbsd"
 }
 
+run_win32_mt_suite() {
+  local build_dir="$1"
+  # This target uses Linux's monotonic condition-variable clock and ELF
+  # section garbage collection (QueDel depends on the unused runtime free).
+  echo "--- Win32 Functional Sleep/Wake, Debugger FIFO and Allocation Recovery ---"
+  local win_cflags=(-std=c11 -pthread -ffunction-sections -fdata-sections
+                    -Wl,--gc-sections -I"$ROOT_DIR/c")
+  "$CC" "${win_cflags[@]}" "${BASE_CFLAGS[@]}" -fno-sanitize-recover=all \
+    "$ROOT_DIR/tests/mc/mc_win32_mt.c" "$ROOT_DIR/c/cque.c" -o "$build_dir/mc_win32_mt_asan"
+  "$build_dir/mc_win32_mt_asan"
+  "$CC" "${win_cflags[@]}" "${TSAN_CFLAGS[@]}" \
+    "$ROOT_DIR/tests/mc/mc_win32_mt.c" "$ROOT_DIR/c/cque.c" -o "$build_dir/mc_win32_mt_tsan"
+  "$build_dir/mc_win32_mt_tsan"
+}
+
 run_tlc_suite_script() {
   local label="$1"
   local script="$2"
@@ -217,12 +236,27 @@ EOF
     "$ROOT_DIR/tests/mc/mc_s390x_bitops.c" -o "$build_dir/mc_s390x_bitops_tsan"
   "$build_dir/mc_s390x_bitops_tsan"
 
+  if [[ "$(uname -s)" == Linux ]]; then
+    run_win32_mt_suite "$build_dir"
+  fi
+
   echo "--- 3.5 Real Src/*.HC On-the-Fly HolyC->C Verification (ASan+UBSan) ---"
   python3 "$ROOT_DIR/tests/mc/hc_to_c.py" --root "$ROOT_DIR" --out "$build_dir/hc_translated.h"
   "$CC" -std=c11 "${BASE_CFLAGS[@]}" -I"$build_dir" \
     "$ROOT_DIR/tests/mc/mc_holyc_real.c" -o "$build_dir/mc_holyc_real"
   "$build_dir/mc_holyc_real"
 }
+
+if (( WIN32_MT_ONLY )); then
+  if [[ "$(uname -s)" != Linux ]] || (( REAL_ONLY || RUN_FRAMA_C )); then
+    echo "--win32-mt-only requires Linux and no other options" >&2
+    exit 2
+  fi
+  build_dir="$(mktemp -d "${TMPDIR:-/tmp}/aiwn-win32-mc.XXXXXX")"
+  trap 'rm -rf -- "$build_dir"' EXIT
+  run_win32_mt_suite "$build_dir"
+  exit 0
+fi
 
 overall_fail=0
 

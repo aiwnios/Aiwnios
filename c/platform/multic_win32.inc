@@ -1,76 +1,6 @@
-typedef LONG AIWN_NTSTATUS;
-#ifndef STATUS_SUCCESS
-#  define STATUS_SUCCESS ((AIWN_NTSTATUS)0x00000000L)
-#endif
+#include "multic_win32_timer_types.inc"
 
-/* NtCreateTimer2 (Windows 8+/10+ ntdll.dll) with EX_TIMER_HIGH_RESOLUTION
- * (0x4, Windows 10 1803+) provides sub-millisecond timer granularity without
- * mutating the global system timer tick via NtSetTimerResolution or winmm.
- * Falls back to CreateWaitableTimerExW(..., CREATE_WAITABLE_TIMER_HIGH_RESOLUTION)
- * when NtCreateTimer2 is unavailable. */
-#ifndef AIWN_TIMER_HIGH_RESOLUTION
-#  define AIWN_TIMER_HIGH_RESOLUTION 0x00000004u /* EX_TIMER_HIGH_RESOLUTION */
-#endif
-#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
-#  define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002u
-#endif
-#ifndef TIMER_ALL_ACCESS
-#  define TIMER_ALL_ACCESS (STANDARD_RIGHTS_REQUIRED | SYNCHRONIZE | 0x0003u)
-#endif
-
-/* NT Timer2 parameter blocks (Windows 8+/10+ ntdll.dll):
- * - AIWN_T2_SET_PARAMETERS (Version == 0): NoWakeTolerance == 0 disables
- *   timer coalescing in 100ns units so sleeps and profiler ticks fire promptly.
- * - NtSetTimer2 DueTime: negative 64-bit integer specifies a relative delay
- *   in 100-nanosecond units (e.g. -10 * us); positive specifies an absolute
- *   FILETIME-epoch timestamp. Period is positive 100ns units (or NULL). */
-typedef struct _AIWN_T2_SET_PARAMETERS {
-  ULONG Version;
-  ULONG Reserved;
-  LONGLONG NoWakeTolerance;
-} AIWN_T2_SET_PARAMETERS;
-
-typedef struct _AIWN_T2_CANCEL_PARAMETERS {
-  ULONG Version;
-  ULONG Reserved;
-} AIWN_T2_CANCEL_PARAMETERS;
-
-extern AIWN_NTSTATUS NTAPI NtDelayExecution(BOOLEAN, PLARGE_INTEGER);
-
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtCreateTimer2)(
-    PHANDLE TimerHandle, PVOID Reserved1, PVOID ObjectAttributes,
-    ULONG Attributes, ACCESS_MASK DesiredAccess);
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtSetTimer2)(
-    HANDLE TimerHandle, PLARGE_INTEGER DueTime, PLARGE_INTEGER Period,
-    AIWN_T2_SET_PARAMETERS *Parameters);
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtCancelTimer2)(
-    HANDLE TimerHandle, AIWN_T2_CANCEL_PARAMETERS *Parameters);
-typedef AIWN_NTSTATUS(NTAPI *PFN_NtWaitForSingleObject)(
-    HANDLE Handle, BOOLEAN Alertable, PLARGE_INTEGER Timeout);
-
-static PFN_NtCreateTimer2 pNtCreateTimer2;
-static PFN_NtSetTimer2 pNtSetTimer2;
-static PFN_NtCancelTimer2 pNtCancelTimer2;
-static PFN_NtWaitForSingleObject pNtWaitForSingleObject;
-
-__attribute__((constructor)) static void init(void) {
-  HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-  if (ntdll) {
-    pNtCreateTimer2 =
-        (PFN_NtCreateTimer2)(void *)GetProcAddress(ntdll, "NtCreateTimer2");
-    pNtSetTimer2 =
-        (PFN_NtSetTimer2)(void *)GetProcAddress(ntdll, "NtSetTimer2");
-    pNtCancelTimer2 =
-        (PFN_NtCancelTimer2)(void *)GetProcAddress(ntdll, "NtCancelTimer2");
-    pNtWaitForSingleObject = (PFN_NtWaitForSingleObject)(void *)GetProcAddress(
-        ntdll, "NtWaitForSingleObject");
-  }
-}
-
-typedef struct {
-  HANDLE handle;
-  bool is_timer2;
-} WinTimer;
+#include "multic_win32_timer_probe.inc"
 
 static void WinBoostThreadPriority(HANDLE thread) {
   if (!thread)
@@ -79,73 +9,7 @@ static void WinBoostThreadPriority(HANDLE thread) {
     SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
-static bool WinTimerCreate(WinTimer *t) {
-  if (pNtCreateTimer2 && pNtSetTimer2 && pNtCancelTimer2) {
-    HANDLE h = NULL;
-    AIWN_NTSTATUS st = pNtCreateTimer2(
-        &h, NULL, NULL, AIWN_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    if (st != STATUS_SUCCESS) {
-      /* Windows 8/10 builds older than 1803 lack TIMER_HIGH_RESOLUTION on
-       * NtCreateTimer2; retry with default Timer2 attributes. */
-      st = pNtCreateTimer2(&h, NULL, NULL, 0, TIMER_ALL_ACCESS);
-    }
-    if (st == STATUS_SUCCESS && h) {
-      t->handle = h;
-      t->is_timer2 = true;
-      return true;
-    }
-  }
-  HANDLE h = CreateWaitableTimerExW(
-      NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-  if (!h)
-    h = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
-  if (h) {
-    t->handle = h;
-    t->is_timer2 = false;
-    return true;
-  }
-  t->handle = NULL;
-  t->is_timer2 = false;
-  return false;
-}
-
-static bool WinTimerSet(const WinTimer *t, int64_t due_100ns,
-                        int64_t period_100ns) {
-  if (!t->handle)
-    return false;
-  LARGE_INTEGER due = {.QuadPart = due_100ns};
-  if (t->is_timer2) {
-    LARGE_INTEGER period = {.QuadPart = period_100ns};
-    AIWN_T2_SET_PARAMETERS params = {0};
-    return pNtSetTimer2(t->handle, &due, period_100ns > 0 ? &period : NULL,
-                        &params) == STATUS_SUCCESS;
-  }
-  LONG period_ms = 0;
-  if (period_100ns > 0) {
-    int64_t ms = (period_100ns + 9999) / 10000;
-    period_ms = ms > INT32_MAX ? INT32_MAX : (LONG)ms;
-  }
-  return SetWaitableTimer(t->handle, &due, period_ms, NULL, NULL, FALSE) != 0;
-}
-
-static void WinTimerCancel(const WinTimer *t) {
-  if (!t->handle)
-    return;
-  if (t->is_timer2) {
-    AIWN_T2_CANCEL_PARAMETERS params = {0};
-    pNtCancelTimer2(t->handle, &params);
-  } else {
-    CancelWaitableTimer(t->handle);
-  }
-}
-
-static DWORD WinWaitSingle(HANDLE h) {
-  if (pNtWaitForSingleObject) {
-    AIWN_NTSTATUS st = pNtWaitForSingleObject(h, FALSE, NULL);
-    return st == STATUS_SUCCESS ? WAIT_OBJECT_0 : WAIT_FAILED;
-  }
-  return WaitForSingleObject(h, INFINITE);
-}
+#include "multic_win32_timer.inc"
 
 static int64_t pf_prof_active;
 static WinTimer pf_prof_timer;
@@ -174,6 +38,11 @@ int64_t GetTicksHP(void) {
   return (t.QuadPart - win_qpc_start.QuadPart) * 1e6 / win_qpc_freq.QuadPart;
 }
 
+static DWORD WINAPI WinCoreEntry(LPVOID arg) {
+  (void)threadrt(arg);
+  return 0;
+}
+
 void SpawnCore(void *fp, void *gs, int64_t core) {
   if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
     return;
@@ -181,98 +50,38 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   if (Fs)
     parent_table = Fs->hash_table;
   CorePair *ptr = calloc(1, sizeof *ptr);
+  if (!ptr) {
+    fprintf(stderr, "AIWN: could not allocate startup state for core %" PRId64
+                    "\n",
+            core);
+    exit(EXIT_FAILURE);
+  }
   ptr->fp = fp, ptr->gs = gs, ptr->num = core, ptr->parent_table = parent_table;
   /* Capture the initial process-wide CPU affinity mask before any guest core
    * pins itself in threadrt(). */
   (void)mp_cnt();
   AiwnMemEnableMultithreaded();
-  cores[core].alt_stack = VirtualAlloc(
+  void *alt_stack = VirtualAlloc(
       0, 65536, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-  cores[core].thread = CreateThread(0, 0, (void *)threadrt, ptr, 0, 0);
-  WinBoostThreadPriority(cores[core].thread);
+  cores[core].alt_stack = alt_stack; /* Published before the thread can run. */
+  HANDLE thread = CreateThread(NULL, 0, WinCoreEntry, ptr, 0, NULL);
+  if (!thread) {
+    DWORD err = GetLastError();
+    cores[core].alt_stack = NULL;
+    if (alt_stack)
+      VirtualFree(alt_stack, 0, MEM_RELEASE);
+    free(ptr); /* Only the newly started thread owns it on success. */
+    /* The void guest API waits for ready; returning would strand the caller. */
+    fprintf(stderr, "AIWN: could not start core %" PRId64 " (Win32 %lu)\n",
+            core, (unsigned long)err);
+    exit(EXIT_FAILURE);
+  }
+  cores[core].thread = thread;
+  WinBoostThreadPriority(thread);
   nproc++;
 }
 
-/* Event/timer sleep-wake state machine on cores[c].sleep:
- *   0 = IDLE    (running)
- *   1 = WAITING (entering or blocked in WaitForMultipleObjects)
- *   2 = WOKEN   (a single waker claimed 1->2 and will call SetEvent)
- *
- * Every 1->2 CAS pairs 1-to-1 with a single SetEvent(wake_event) and a
- * matching consumption (either WaitForMultipleObjects returning WAIT_OBJECT_0
- * or WinWaitSingle(wake_event)), so wake_event never leaks into a later
- * sleep and MPAwake never loses a wakeup. */
-enum {
-  WIN_SLEEP_IDLE = 0,
-  WIN_SLEEP_WAITING = 1,
-  WIN_SLEEP_WOKEN = 2,
-};
-
-static bool EnsureCoreSleepHandles(CCPU *c) {
-  if (!c->wake_event) {
-    HANDLE ev = CreateEventW(NULL, FALSE, FALSE, NULL);
-    if (!ev)
-      return false;
-    c->wake_event = ev;
-  }
-  if (!c->sleep_timer) {
-    WinTimer t;
-    if (WinTimerCreate(&t)) {
-      c->sleep_timer = t.handle;
-      c->sleep_timer_is_t2 = t.is_timer2;
-    }
-  }
-  return true;
-}
-
-void MPSleepHP(int64_t us) {
-  CCPU *c = &cores[core_num];
-  if (LBtr(&c->no_sleep, 0))
-    return;
-  if (us <= 0)
-    return;
-  if (!EnsureCoreSleepHandles(c)) {
-    LARGE_INTEGER delay = {.QuadPart = -us * 10};
-    NtDelayExecution(FALSE, &delay);
-    return;
-  }
-  __atomic_store_n(&c->sleep, WIN_SLEEP_WAITING, __ATOMIC_SEQ_CST);
-  if (LBtr(&c->no_sleep, 0)) {
-    int64_t expected = WIN_SLEEP_WAITING;
-    if (__atomic_compare_exchange_n(&c->sleep, &expected, WIN_SLEEP_IDLE, 0,
-                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-      return;
-    /* A waker already transitioned 1->2 and is signaling wake_event; drain it. */
-    WinWaitSingle(c->wake_event);
-    __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
-    return;
-  }
-  WinTimer t = {.handle = c->sleep_timer, .is_timer2 = c->sleep_timer_is_t2};
-  int64_t due_100ns = (us > INT64_MAX / 10) ? -INT64_MAX : (-us * 10);
-  if (WinTimerSet(&t, due_100ns, 0)) {
-    HANDLE handles[2] = {c->wake_event, t.handle};
-    DWORD w = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
-    if (w == WAIT_OBJECT_0) {
-      WinTimerCancel(&t);
-      __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
-      return;
-    }
-  } else {
-    DWORD ms = (DWORD)((us + 999) / 1000);
-    if (WaitForSingleObject(c->wake_event, ms ? ms : 1) == WAIT_OBJECT_0) {
-      __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
-      return;
-    }
-  }
-  /* Timer expired (or wait failed): try 1->0. If a waker beat us and set
-   * 1->2, drain its paired SetEvent so the next sleep starts clean. */
-  int64_t expected = WIN_SLEEP_WAITING;
-  if (!__atomic_compare_exchange_n(&c->sleep, &expected, WIN_SLEEP_IDLE, 0,
-                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
-    WinWaitSingle(c->wake_event);
-    __atomic_store_n(&c->sleep, WIN_SLEEP_IDLE, __ATOMIC_SEQ_CST);
-  }
-}
+#include "multic_win32_sleep.inc"
 
 // Dont make this static,used for miscWIN.s
 void ForceYield0(void) {
@@ -338,17 +147,7 @@ int64_t mp_cnt(void) {
   return win_guest_cpu_count;
 }
 
-void MPAwake(int64_t c) {
-  if (c < 0 || c >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
-  CCPU *core = &cores[c];
-  LBts(&core->no_sleep, 0);
-  int64_t expected = WIN_SLEEP_WAITING;
-  if (!__atomic_compare_exchange_n(&core->sleep, &expected, WIN_SLEEP_WOKEN, 0,
-                                   __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
-    return;
-  SetEvent(core->wake_event);
-}
+#include "multic_win32_wake.inc"
 
 void __ShutdownCore(int core) {
   if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
