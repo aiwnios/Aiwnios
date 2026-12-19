@@ -243,11 +243,11 @@ EOF
   echo "  [3.3b] TSan (-fsanitize=thread)"
   run_bsd_wx_suite tsan -fsanitize=thread "$build_dir"
 
-  echo "--- 3.4 s390x Big-Endian Bitop Equivalence & Concurrency Verification ---"
-  "$CC" -std=c11 "${BASE_CFLAGS[@]}" -pthread \
+  echo "--- 3.4 s390x Big-Endian Real-Macro Bitop Equivalence & Concurrency Verification ---"
+  "$CC" -std=c11 "${BASE_CFLAGS[@]}" -pthread -I"$ROOT_DIR/c" \
     "$ROOT_DIR/tests/mc/mc_s390x_bitops.c" -o "$build_dir/mc_s390x_bitops_asan"
   "$build_dir/mc_s390x_bitops_asan"
-  "$CC" -std=c11 "${TSAN_CFLAGS[@]}" -pthread \
+  "$CC" -std=c11 "${TSAN_CFLAGS[@]}" -pthread -I"$ROOT_DIR/c" \
     "$ROOT_DIR/tests/mc/mc_s390x_bitops.c" -o "$build_dir/mc_s390x_bitops_tsan"
   "$build_dir/mc_s390x_bitops_tsan"
 
