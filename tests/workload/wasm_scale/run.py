@@ -55,9 +55,9 @@ def main():
     image = {"air": args.air.resolve(), "mir": args.mir.resolve()}
     fixture = Path(__file__).with_name('worker_scale.HC').resolve()
     artifacts = {m: {n: sha(d/n) for n in ('aiwnios.js', 'aiwnios.wasm',
-                                           'HCRT2.BIN.gz', 'assets.pack.gz')}
+                                           'HCRT2.BIN.zst', 'assets.pack.zst')}
                  for m,d in image.items()}
-    for name in ('aiwnios.js', 'aiwnios.wasm', 'assets.pack.gz'):
+    for name in ('aiwnios.js', 'aiwnios.wasm', 'assets.pack.zst'):
         if artifacts['air'][name] != artifacts['mir'][name]:
             p.error(f'unmatched {name} between targets')
     info = dict(cpus=cpus, node=subprocess.check_output([exe, '--version'], text=True).strip(),

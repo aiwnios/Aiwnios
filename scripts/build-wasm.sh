@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the WebAssembly HCRT image, slim Emscripten runtime, and gzipped assets
+# Build the WebAssembly HCRT image, slim Emscripten runtime, and zstd assets
 # using Bazel (default) or CMake (--cmake).
 #
 # Usage:

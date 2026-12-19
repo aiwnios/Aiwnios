@@ -22,7 +22,7 @@ submodule](#air-submodule) initialized. For a first run see the
 | `scripts/test-native.sh [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
 | `scripts/test-riscv64.sh [--talons] [--workloads]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons/workload suites. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
-| `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.gz`, compile slim `aiwnios.wasm`, and pack `assets.pack.gz` into `build-wasm/site/`. |
+| `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.zst`, compile slim `aiwnios.wasm`, and pack `assets.pack.zst` into `build-wasm/site/`. |
 | `scripts/test-jvm.sh [shell collision talons varoom tinkwanios]` | Build or reuse the desktop JAR and run prompt or GUI workloads. |
 | `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (default acceptance suite or named subsets). |
 | `scripts/serve-wasm.sh [PORT] [SITE]` | Serve `build-wasm/site/` with COOP/COEP + `Document-Policy: js-profiling` headers. |
@@ -150,11 +150,13 @@ above is a separate, deeper check; the CI desktop job does not run it.
 1. **Native HCRT emitter** (`build-wasm/hcrt/`): Builds native `aiwnios` with `-DAIWN_BACKEND=AIR -DAIWN_WASM_HCRT=ON`.
 2. **Bootstrap HCRT** (temp staging dir): Runs `aiwnios -db` against `Src/` to emit a single-module WebAssembly `HCRT2.BIN` (guest table base `0x100000`), validates `Errs:0`, and checks bundle integrity via `wasm/extract_bundle.py --check-hcrt`.
 3. **Slim Emscripten runtime** (`build-wasm/runtime/` -> `build-wasm/site/`): Compiles the C/C++ runtime with `-DAIWN_BACKEND=AIR` and `--profiling-funcs` (no `--embed-file` bloat).
-4. **Asset packaging**: Compresses `HCRT2.BIN` → `HCRT2.BIN.gz` (gzip -6) and packs `Src/`, `Doc/`, `Community/`, `Demo/`, and `PersonalMenu.DD` via `wasm/pack_assets.py` → `assets.pack.gz`.
+4. **Asset packaging**: Compresses `HCRT2.BIN` → `HCRT2.BIN.zst` (zstd -19) and packs `Src/`, `Doc/`, `Community/`, `Demo/`, and `PersonalMenu.DD` via `wasm/pack_assets.py` → `assets.pack.zst` (zstd -19).
+
+The WASM build requires the `zstd` CLI on `PATH`. When serving the site, `.zst` files must be sent with `Content-Encoding: zstd` (the browser has no `DecompressionStream('zstd')`, but Chromium 123+ and Firefox 126+ decode that HTTP coding natively); `wasm/serve.py` adds the header when the client advertises zstd, and `wasm/run.html` fails loudly if the payload arrives undecoded.
 
 ## Headless Node.js WASM Test Harness
 
-Instead of launching headless Chromium/Playwright for routine tests, `wasm/node_harness.js` executes `build-wasm/site/aiwnios.js` + `aiwnios.wasm` + `HCRT2.BIN.gz` + `assets.pack.gz` directly in Node.js with:
+Instead of launching headless Chromium/Playwright for routine tests, `wasm/node_harness.js` executes `build-wasm/site/aiwnios.js` + `aiwnios.wasm` + `HCRT2.BIN.zst` + `assets.pack.zst` directly in Node.js with:
 
 - A minimal DOM/Canvas/SDL2 shim capturing the 640×480 RGBA framebuffer
 - Synthetic keyboard injection (`--keys Control+Alt+c`, `Control+m`, `Space`, etc.)

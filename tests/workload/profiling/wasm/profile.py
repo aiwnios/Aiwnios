@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Run Aiwnios's Node harness and keep timing/attribution artifacts separate."""
 import argparse
-import gzip
 import hashlib
 import json
 import os
@@ -121,7 +120,7 @@ def main():
         'harness': digest(harness),
         'host_feature_probes': feature_probe(a.node, a.node_flag, harness.with_name('features_data.js')),
         'artifacts': {name: digest(a.site/name) for name in
-           ['aiwnios.js','aiwnios.wasm','HCRT2.BIN','HCRT2.BIN.gz','HCRT2.DBG.Z','assets.pack.gz']},
+           ['aiwnios.js','aiwnios.wasm','HCRT2.BIN','HCRT2.BIN.zst','HCRT2.DBG.Z','assets.pack.zst']},
     }
     meta.update(run(command, env, a.out/'node.log', a.timeout))
     meta['api_summary'] = api_summary(a.out/'wasm-api.json')
@@ -153,8 +152,10 @@ def main():
         if (a.site/'HCRT2.BIN').is_file():
             observed = digest(a.site/'HCRT2.BIN')['sha256']
         else:
-            with gzip.open(a.site/'HCRT2.BIN.gz', 'rb') as f:
-                observed = hashlib.file_digest(f, 'sha256').hexdigest()
+            expanded = subprocess.run(
+                ['zstd', '-q', '-d', '-c', str(a.site/'HCRT2.BIN.zst')],
+                check=True, capture_output=True).stdout
+            observed = hashlib.sha256(expanded).hexdigest()
         expected = (original.get('hcrt2') or {}).get('sha256')
         meta['aot_run_match'] = {
             'site_raw_sha256': observed, 'expected_raw_sha256': expected,

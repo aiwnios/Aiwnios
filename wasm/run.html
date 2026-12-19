@@ -179,7 +179,10 @@ function bumpDownloadProgress() {
 }
 
 function trackResponseStream(response) {
-  const cl = Number(response.headers.get('Content-Length') || 0);
+  /* With Content-Encoding the browser hands us decoded bytes while
+   * Content-Length counts the compressed wire size, so don't mix them. */
+  const encoded = response.headers.get('Content-Encoding');
+  const cl = encoded ? 0 : Number(response.headers.get('Content-Length') || 0);
   if (cl > 0) {
     dlProgress.total += cl;
     bumpDownloadProgress();
@@ -203,6 +206,19 @@ async function readFile(name) {
   return new Uint8Array(await response.arrayBuffer());
 }
 
+/* Site assets are zstd. There is no browser DecompressionStream('zstd') yet,
+ * so the .zst files are served with HTTP Content-Encoding: zstd (native in
+ * Chromium 123+ and Firefox 126+) and the browser decodes them for fetch().
+ * If the bytes still carry the zstd frame magic, the browser or server lacks
+ * that support: fail loudly instead of booting from corrupt data. */
+function hasZstdMagic(bytes) {
+  return bytes.byteLength >= 4 && bytes[0] === 0x28 && bytes[1] === 0xb5 &&
+         bytes[2] === 0x2f && bytes[3] === 0xfd;
+}
+
+/* gzip is kept only for on-disk import/export compatibility: exported disk
+ * packs stay .pack.gz so older Aiwnios builds can read them, and imports still
+ * accept legacy gzip packs. */
 async function gunzipBytes(bytes) {
   const ds = new DecompressionStream('gzip');
   const stream = new Blob([bytes]).stream().pipeThrough(ds);
@@ -215,17 +231,16 @@ async function gzipBytes(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function readMaybeGzip(name) {
-  const gz = await fetch('../' + name + '.gz');
-  if (gz.ok) {
-    /* Stream-decompress directly from the network response instead of
-     * buffering the entire compressed payload into a Blob first. */
-    const tracked = trackResponseStream(gz);
-    if (tracked && typeof DecompressionStream === 'function') {
-      const ds = new DecompressionStream('gzip');
-      return new Uint8Array(await new Response(tracked.pipeThrough(ds)).arrayBuffer());
-    }
-    return gunzipBytes(new Uint8Array(await gz.arrayBuffer()));
+async function readMaybeZstd(name) {
+  const zst = await fetch('../' + name + '.zst');
+  if (zst.ok) {
+    const tracked = trackResponseStream(zst);
+    const bytes = new Uint8Array(
+      await (tracked ? new Response(tracked) : zst).arrayBuffer());
+    if (hasZstdMagic(bytes))
+      throw new Error('Could not decompress ' + name + '.zst: this browser ' +
+        'does not support zstd Content-Encoding');
+    return bytes;
   }
   return readFile(name);
 }
@@ -278,9 +293,9 @@ async function start() {
   if (missing.length) throw new Error('Aiwnios requires ' + missing.join(', '));
   setLoadingStage('Downloading HCRT2.BIN & assets…', 10);
   const [image, debug, assetsRaw] = await Promise.all([
-    readMaybeGzip('HCRT2.BIN'),
+    readMaybeZstd('HCRT2.BIN'),
     readFile('HCRT2.DBG.Z'),
-    readMaybeGzip('assets.pack').catch(() => null),
+    readMaybeZstd('assets.pack').catch(() => null),
   ]);
   if (image.byteLength < 32 || new DataView(image.buffer, image.byteOffset, image.byteLength).getUint32(4, true) !== 0x4d534157)
     throw new Error('HCRT2.BIN is not a WebAssembly HCRT image');

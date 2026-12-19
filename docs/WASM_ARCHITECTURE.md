@@ -42,7 +42,7 @@ The original spark for runtime JIT inside WebAssembly came from [Andy Wingo's 20
   │ Binaryen wasm-opt   │    │ aiwnLateLink (wasm/runtime_glue)│
   │ Intra-function pass │    │  • Copies bytes from SharedMem  │
   │ 15.1 MB -> 4.44 MB  │    │  • Instantiates in local worker │
-  │ .gz: 4.03MB -> 789K │    │  • Publishes to JIT registry    │
+  │ .zst: 4.13MiB->610K │    │  • Publishes to JIT registry    │
   └──────────┬──────────┘    └────────────────┬────────────────┘
              └────────────────┬───────────────┘
                               ▼
@@ -54,7 +54,7 @@ The original spark for runtime JIT inside WebAssembly came from [Andy Wingo's 20
 
 ## 2. Build, Serve, and Test
 
-The default Bazel pipeline pins **Emscripten 7.0.1** and builds three artifacts into `bazel-bin/wasm_site/`: the slim C/SDL Emscripten host (`aiwnios.wasm`), the AOT-compiled and Binaryen-tightened kernel (`HCRT2.BIN.gz`), and the compressed TempleOS drive (`assets.pack.gz`):
+The default Bazel pipeline pins **Emscripten 7.0.1** and builds three artifacts into `bazel-bin/wasm_site/`: the slim C/SDL Emscripten host (`aiwnios.wasm`), the AOT-compiled and Binaryen-tightened kernel (`HCRT2.BIN.zst`), and the compressed TempleOS drive (`assets.pack.zst`):
 
 ```sh
 ./scripts/build-wasm.sh            # --config=wasm-release (full LTO); pass --dev for fast links
@@ -64,6 +64,8 @@ The default Bazel pipeline pins **Emscripten 7.0.1** and builds three artifacts 
 ```
 
 Open `http://127.0.0.1:8114/wasm/run.html` in Chromium 137+ or Firefox 153+. Cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`) enables `SharedArrayBuffer` for multi-core workers, while `Document-Policy: js-profiling` feeds Chrome's JS Self-Profiling API (`ProfRep`).
+
+The WASM payload is zstd-compressed (`HCRT2.BIN.zst`, `assets.pack.zst`). Browsers do not expose `DecompressionStream('zstd')` yet, but they do natively decode HTTP `Content-Encoding: zstd` (Chromium 123+, Firefox 126+), so `.zst` responses must carry that header; `wasm/serve.py` adds it for `.zst` files when the client advertises zstd. If the browser or a static host delivers the bytes undecoded, `wasm/run.html` fails loudly instead of booting from corrupt data. Disk import/export keeps gzip (`.pack.gz`) so existing disk images stay interchangeable with older builds; import also accepts raw APAK packs.
 
 ---
 
@@ -165,7 +167,7 @@ Measured impact on the Bazel WASM dev build (`8,501` functions):
 |---|---|---|---|---|
 | Wasm bundle size | `15.1 MB` | `5.93 MB` | `4.44 MB` (`4,442,106` B) | **-70.6%** (`-25.0%` Binaryen) |
 | `HCRT2.BIN` uncompressed | `16.2 MB` | - | `5.52 MB` | **-65.9%** |
-| `HCRT2.BIN.gz` compressed | `4.03 MB` | - | `789 KiB` | **5.0× smaller** |
+| `HCRT2.BIN.zst` compressed | `4.13 MiB` | - | `610 KiB` | **6.9× smaller** (-21.1% vs gzip -6) |
 | `$GrHLine` / `$GrVLine` locals | `80+` `i64` + `br_table` | - | `0` extra `i64` (16 params + 1 `exnref`) | `0.039s` `BenchRaster(100)`, `0.025s` `BenchHV(25)` |
 
 ---

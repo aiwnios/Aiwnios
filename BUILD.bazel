@@ -184,12 +184,12 @@ jvm_hcrt_emitter(
     binary = ":aiwnios",
 )
 
-# Bootstrap WASM64 HCRT2.BIN.gz + HCRT2.DBG.Z natively and validate the bundle.
+# Bootstrap WASM64 HCRT2.BIN.zst + HCRT2.DBG.Z natively and validate the bundle.
 genrule(
     name = "wasm_hcrt",
     srcs = [":src_hc"],
     outs = [
-        "HCRT2.BIN.gz",
+        "HCRT2.BIN.zst",
         "HCRT2.DBG.Z.wasm",
     ],
     cmd = """
@@ -198,7 +198,7 @@ genrule(
     trap 'rm -rf -- "$$STAGE"' EXIT
     BIN="$$PWD/$(location :aiwnios_wasm_hcrt)"
     CHECKER="$$PWD/$(location //wasm:extract_bundle.py)"
-    OUT_GZ="$$PWD/$(location HCRT2.BIN.gz)"
+    OUT_ZST="$$PWD/$(location HCRT2.BIN.zst)"
     OUT_DBG="$$PWD/$(location HCRT2.DBG.Z.wasm)"
     cp -RL Src "$$STAGE/Src"
     if [[ "$${AIWN_AIR_WASM_AOT_STRICT-0}" != 0 ]]; then
@@ -212,7 +212,7 @@ genrule(
         (cd "$$STAGE" && "$$BIN" -db)
         python3 "$$CHECKER" --check-hcrt --optimize-hcrt "$$STAGE/HCRT2.BIN"
     fi
-    gzip -6 -c "$$STAGE/HCRT2.BIN" > "$$OUT_GZ"
+    zstd -19 -q -f -o "$$OUT_ZST" "$$STAGE/HCRT2.BIN"
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
     """,
     tools = [
@@ -221,11 +221,11 @@ genrule(
     ],
 )
 
-# Gzipped runtime filesystem archive for the browser (Src, Doc, Demo, Apps, ...).
+# zstd-compressed runtime filesystem archive for the browser (Src, Doc, Demo, Apps, ...).
 genrule(
     name = "wasm_assets",
     srcs = [":runtime_assets_inputs"],
-    outs = ["assets.pack.gz"],
+    outs = ["assets.pack.zst"],
     cmd = "python3 $(location //wasm:pack_assets.py) . $@",
     tools = ["//wasm:pack_assets.py"],
     tags = ["no-cache"],
@@ -245,9 +245,9 @@ genrule(
         "wasm_site/.nojekyll",
         "wasm_site/aiwnios.js",
         "wasm_site/aiwnios.wasm",
-        "wasm_site/assets.pack.gz",
+        "wasm_site/assets.pack.zst",
         "wasm_site/coi-serviceworker.js",
-        "wasm_site/HCRT2.BIN.gz",
+        "wasm_site/HCRT2.BIN.zst",
         "wasm_site/HCRT2.DBG.Z",
         "wasm_site/index.html",
         "wasm_site/wasm/features_data.js",
@@ -261,10 +261,10 @@ genrule(
     for f in $(locations :aiwnios_wasm); do
       cp "$$f" "$$OUT_DIR/$$(basename "$$f")"
     done
-    cp "$(location :wasm_assets)" "$$OUT_DIR/assets.pack.gz"
+    cp "$(location :wasm_assets)" "$$OUT_DIR/assets.pack.zst"
     for f in $(locations :wasm_hcrt); do
       case "$$f" in
-        *.BIN.gz) cp "$$f" "$$OUT_DIR/HCRT2.BIN.gz" ;;
+        *.BIN.zst) cp "$$f" "$$OUT_DIR/HCRT2.BIN.zst" ;;
         *.DBG.Z.wasm) cp "$$f" "$$OUT_DIR/HCRT2.DBG.Z" ;;
       esac
     done

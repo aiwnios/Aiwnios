@@ -25,6 +25,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             # Chrome exposes the JS Self-Profiling API (`Profiler`) only to
             # documents that opt in via this policy (MDN: Profiler).
             self.send_header("Document-Policy", "js-profiling")
+        # .zst assets are pre-compressed with zstd. Browsers have no
+        # DecompressionStream('zstd'), but they do natively decode HTTP
+        # Content-Encoding: zstd (Chromium 123+, Firefox 126+), so mark the
+        # response instead of asking JavaScript to inflate it.
+        if self.path.split("?", 1)[0].endswith(".zst") and \
+                "zstd" in self.headers.get("Accept-Encoding", ""):
+            self.send_header("Content-Encoding", "zstd")
+            self.send_header("Vary", "Accept-Encoding")
         super().end_headers()
 
     def log_message(self, fmt, *args):

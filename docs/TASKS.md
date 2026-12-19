@@ -137,6 +137,7 @@ and retired backend names reflect those builds.
 - [x] **Timer-driven epoch break polling** — Replaced loop-backedge spin-counter latch with 50 ms clock-thread + Ctrl+Alt+C/X shared atomic byte poll (`c/main.c`, `c/backend.c`, `wasm/runtime_glue.js`).
 - [x] **Fast WASM FFI trampoline** — Direct WASM-to-WASM dispatch, 4 KB direct-indexed C-import table (`aiwn_cimport_fast`), zero-copy args, and direct C dispatch for math/call naked imports (`c/wasm_state.c`).
 - [x] **Slim WASM + gzipped assets** — Replaced `-g` with `--profiling-funcs`, removed `--embed-file`, and switched to `HCRT2.BIN.gz` + `assets.pack.gz`. `aiwnios.wasm`: **69 MB → 1.7 MB**; total site payload: **85 MB → 26.8 MB**.
+- [x] **zstd-19 WASM payload** — Switched `HCRT2.BIN` and `assets.pack` from gzip -6 to zstd level 19 (`wasm/build.sh`, `wasm/pack_assets.py`, `BUILD.bazel`), with `.zst` served through native HTTP `Content-Encoding: zstd` (Chromium 123+, Firefox 126+) and a loud failure if a browser or server delivers the frame undecoded. Same raw inputs: `HCRT2.BIN` **791,081 → 624,424 B (-21.1%)**, `assets.pack` **22,111,660 → 17,187,189 B (-22.3%)**, total site payload **24,796,145 → 19,705,017 B (-20.5%)**. Disk import/export keeps gzip (`.pack.gz`) for backwards compatibility.
 - [x] **V8-targeted AIR WASM codegen, `wasm-opt` HCRT pipeline & `CirOrderEnsure` fix** — Unblocked `AIR_SWITCH` inside `structured_loops()` (`vendor/air/src/wasm.c`), added direct AOT `call`, sound `memarg.offset` folding (`AIR_FRAME_ADDR` / `< 1024`) + dead `AIR_ADD` elision, fused compare+branch, and enabled `TYPED_LOCALS`, `VALUE_ARGS`, and `air_global_ssa` on WASM (`c/cl_bridge/ir.inc`, `c/backend/block_lower.inc`); salvaged intra-function Binaryen `wasm-opt` passes in `wasm/extract_bundle.py`, `wasm/build.sh`, and `wasm/opt_bundle.sh`; and fixed `CirOrderEnsure`/`CirOrderRebuild` capacity preservation (`Src/CompilerA.HH`, fixing `zrun` and native `BlazeItFgt.HC` compile). Results: WASM bundle **15.1 MB → 4.44 MB (-70.6%)**, `HCRT2.BIN.gz` **4.03 MB → 789 KiB (5.0x)**, `$GrHLine`/`$GrVLine` **80+ → 0** extra `i64` locals, `BenchRaster(100)` **0.039s**, `BenchHV(25)` **0.025s**; verified **16/16** Node WASM tests, **5/5** Chromium 159 workload tests, **12/12** AIR WASM/switch/loop tests, and **10/10** Bazel native tests.
 - [x] **Silence missing optional assets** — Added the root `God/` vocabulary directory to `assets.pack.gz` (`wasm/pack_assets.py`) and exposed `Src`/`God` on the native test T: drive, so `GodInit("/God/Vocab.DD*")` and `#include "Headers.HH"` resolve instead of printing non-fatal `File not found` diagnostics.
 
@@ -200,8 +201,8 @@ and retired backend names reflect those builds.
   - Gated `cbindgen` regeneration behind `AIWN_UPDATE_CL_BRIDGE=1` so normal `cargo build` / `cargo test` runs never mutate the C source tree.
 - [x] **Strip dead `USE_BYTECODE` / `TARGET_BYTECODE` `#ifdef`s**
   - Removed `c/aiwn_bytecode.h`, `USE_BYTECODE` CMake option/guards (`CMakeLists.txt`, `c/`), and `TARGET_BYTECODE` guards across `Src/`.
-- [ ] **Optional slim asset pack (`assets-lite.pack.gz`)**
-  - `Community/TOOM` (27 MB raw) and `Src/ACDefs.DATA` (26 MB raw) account for ~90% of `assets.pack.gz`.
+- [ ] **Optional slim asset pack (`assets-lite.pack.zst`)**
+  - `Community/TOOM` (27 MB raw) and `Src/ACDefs.DATA` (26 MB raw) account for ~90% of `assets.pack.zst`.
   - Support lazy-fetching large optional assets (`TOOM`, `ACDefs.DATA`) on first access or offering a `--lite` pack flag for instant web boot (<5 MB total).
 - [ ] **WASM binary further shrinking (`wasm-opt -Oz` / `-Os`)**
   - Benchmark `wasm-opt -Os` on `aiwnios.wasm` and the bundled `HCRT2.BIN` WASM module while preserving `CallerRep`/`Prof` function names.

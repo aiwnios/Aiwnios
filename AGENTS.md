@@ -6,7 +6,7 @@ Read **[docs/INDEX.md](docs/INDEX.md)** first for the repository map, build/test
 
 | Task | Command |
 |---|---|
-| Build WebAssembly (slim 1.7 MB runtime + gzipped assets) | `./scripts/build-wasm.sh` |
+| Build WebAssembly (slim 1.7 MB runtime + zstd assets) | `./scripts/build-wasm.sh` |
 | Run 12-case headless Node.js WASM test suite (no browser) | `./scripts/test-wasm.sh` |
 | Run single WASM test case | `./scripts/test-wasm.sh varoom` |
 | Build & verify native AIR (`-db` bootstrap + JIT smoke) | `./scripts/test-native.sh` |
@@ -16,9 +16,9 @@ Read **[docs/INDEX.md](docs/INDEX.md)** first for the repository map, build/test
 
 ## Engineering Rules
 
-1. **Keep the root clean**: Always build out-of-tree (`build-native/`, `build-wasm/`) using `scripts/`. Never commit binaries (`aiwnios`, `*.wasm`, `HCRT2.BIN*`, `*.pack.gz`, `*.log`).
+1. **Keep the root clean**: Always build out-of-tree (`build-native/`, `build-wasm/`) using `scripts/`. Never commit binaries (`aiwnios`, `*.wasm`, `HCRT2.BIN*`, `*.pack.gz`, `*.pack.zst`, `*.log`).
 2. **Test WASM headlessly first**: Use `./scripts/test-wasm.sh` (Node.js v24+, `wasm/node_harness.js`) rather than launching browsers for routine verification.
-3. **No shortcuts or precompiled game hacks**: All games and demos (`Talons`, `Varoom`, `zRun`, `TOOM`, etc.) live as runtime assets in `assets.pack.gz` and compile on demand via JIT.
+3. **No shortcuts or precompiled game hacks**: All games and demos (`Talons`, `Varoom`, `zRun`, `TOOM`, etc.) live as runtime assets in `assets.pack.zst` and compile on demand via JIT.
 4. **Update `docs/TASKS.md`** when completing milestones or discovering new tasks.
 5. **Preserve debugability**: Keep `--profiling-funcs` in `CMakeLists.txt` so `CallerRep` and `ProfRep` retain function names.
 6. **Signed commits**: Always commit with `git commit --signoff -S`.

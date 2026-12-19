@@ -348,10 +348,13 @@ process.on('unhandledRejection', (err) => {
   process.exit(1);
 });
 
-// --- Load HCRT2.BIN(.gz), HCRT2.DBG.Z, and optional assets.pack.gz ---
-function readMaybeGzip(basePath) {
-  if (fs.existsSync(basePath + '.gz'))
-    return zlib.gunzipSync(fs.readFileSync(basePath + '.gz'));
+// --- Load HCRT2.BIN(.zst), HCRT2.DBG.Z, and optional assets.pack.zst ---
+function readMaybeZstd(basePath) {
+  if (fs.existsSync(basePath + '.zst')) {
+    if (typeof zlib.zstdDecompressSync !== 'function')
+      throw new Error('This Node.js lacks zlib zstd support; use Node.js v24+');
+    return zlib.zstdDecompressSync(fs.readFileSync(basePath + '.zst'));
+  }
   return fs.readFileSync(basePath);
 }
 
@@ -384,10 +387,10 @@ function unpackAssets(FS, raw) {
 const imagePath = path.join(siteDir, 'HCRT2.BIN');
 const debugPath = path.join(siteDir, 'HCRT2.DBG.Z');
 const assetsPath = path.join(siteDir, 'assets.pack');
-const image = readMaybeGzip(imagePath);
+const image = readMaybeZstd(imagePath);
 const debug = fs.readFileSync(debugPath);
-const assetsRaw = (fs.existsSync(assetsPath + '.gz') || fs.existsSync(assetsPath))
-  ? readMaybeGzip(assetsPath) : null;
+const assetsRaw = (fs.existsSync(assetsPath + '.zst') || fs.existsSync(assetsPath))
+  ? readMaybeZstd(assetsPath) : null;
 if (image.byteLength < 32 || image.readUInt32LE(4) !== 0x4d534157) {
   console.error('Not a WASM HCRT2.BIN:', imagePath);
   process.exit(2);

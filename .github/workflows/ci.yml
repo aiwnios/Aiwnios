@@ -857,6 +857,14 @@ jobs:
             --browser firefox --timeout 60000 --case boot --case standard --case recolored --case varoom \
             --out /tmp/browser-ci-firefox
 
+      - name: Expand zstd assets for GitHub Pages
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
+        # GitHub Pages cannot send Content-Encoding: zstd, so publish raw
+        # HCRT2.BIN / assets.pack; run.html falls back to them when .zst is absent.
+        run: |
+          zstd -q -d --rm wasm-pages-site/HCRT2.BIN.zst
+          zstd -q -d --rm wasm-pages-site/assets.pack.zst
+
       - name: Upload WASM site artifact
         if: github.event_name == 'push' && (github.ref == 'refs/heads/master' || github.ref == 'refs/heads/main')
         uses: actions/upload-artifact@v4

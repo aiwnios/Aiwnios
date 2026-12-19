@@ -232,7 +232,7 @@ See [docs/BUILD_AND_TEST.md](docs/BUILD_AND_TEST.md) and `cmake/toolchains/` for
 Aiwnios compiles HolyC directly to native `wasm64` (`memory64`, both the AOT `HCRT2.BIN` kernel and live runtime JIT modules) with **zero x86 emulation**. It uses JSPI (`WebAssembly.Suspending`/`promising`) for cooperative task switching, native Wasm `exnref` (`try_table`/`catch_ref`) for exceptions, Binaryen `wasm-opt` for safe intra-function AOT tightening, and `SharedArrayBuffer` shared memory with worker-local `WebAssembly.Table` dispatch. Requires Chromium 137+ or Firefox 153+ (or Node.js 24+/26 for headless testing). See [docs/WASM_ARCHITECTURE.md](docs/WASM_ARCHITECTURE.md).
 
 ```sh
-# Build slim aiwnios.wasm, Binaryen-optimized HCRT2.BIN.gz, and assets.pack.gz via Bazel
+# Build slim aiwnios.wasm, Binaryen-optimized HCRT2.BIN.zst, and assets.pack.zst via Bazel
 ./scripts/build-wasm.sh            # --config=wasm-release (full LTO); pass --dev for --config=wasm-dev
 # Equivalent direct Bazel command:
 # bazel build --config=wasm-release //:wasm_site
