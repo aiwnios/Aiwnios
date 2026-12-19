@@ -2,7 +2,7 @@
  * Aiwnios low-2 GiB area helper driver for Haiku OS (x86-64).
  *
  * Publishes /dev/misc/aiwn_low2g so userspace JIT engines can obtain
- * B_USER_CLONEABLE_AREA backing regions and validated < 2 GiB virtual gap
+ * B_CLONEABLE_AREA backing regions and validated < 2 GiB virtual gap
  * hints when ASLR or address-space fragmentation complicates direct
  * B_EXACT_ADDRESS placement.
  */
@@ -211,7 +211,7 @@ low2g_handle_alloc(low2g_handle_t *h, void *user_buf, size_t len)
   uint32 lock_mode =
     (req.flags & AIWN_LOW2G_FLAG_CONTIG) ? B_CONTIGUOUS : B_NO_LOCK;
   uint32 prot = B_READ_AREA | B_WRITE_AREA | B_KERNEL_READ_AREA |
-                B_KERNEL_WRITE_AREA | B_USER_CLONEABLE_AREA;
+                B_KERNEL_WRITE_AREA | B_CLONEABLE_AREA;
   if (req.flags & AIWN_LOW2G_FLAG_EXEC)
     prot |= B_EXECUTE_AREA;
 
@@ -222,7 +222,7 @@ low2g_handle_alloc(low2g_handle_t *h, void *user_buf, size_t len)
     /* Strict W^X kernels may reject simultaneous W+X on backing creation; retry
        as RW-cloneable so userspace can clone an RX alias separately. */
     uint32 rw_prot = B_READ_AREA | B_WRITE_AREA | B_KERNEL_READ_AREA |
-                     B_KERNEL_WRITE_AREA | B_USER_CLONEABLE_AREA;
+                     B_KERNEL_WRITE_AREA | B_CLONEABLE_AREA;
     area = create_area("aiwn_low2g_blk", &kaddr, B_ANY_KERNEL_ADDRESS, aligned,
                        lock_mode, rw_prot);
   }
@@ -230,7 +230,7 @@ low2g_handle_alloc(low2g_handle_t *h, void *user_buf, size_t len)
     area = create_area("aiwn_low2g_blk", &kaddr, B_ANY_KERNEL_ADDRESS, aligned,
                        B_NO_LOCK,
                        B_READ_AREA | B_WRITE_AREA | B_KERNEL_READ_AREA |
-                         B_KERNEL_WRITE_AREA | B_USER_CLONEABLE_AREA);
+                         B_KERNEL_WRITE_AREA | B_CLONEABLE_AREA);
   }
   if (area < B_OK) {
     low2g_unlock();

@@ -11,7 +11,7 @@ gap scanning and `create_area()` / `clone_area()`.
 
 If ASLR, heavy virtual-address fragmentation, or hardened area placement rules prevent
 userspace `B_EXACT_ADDRESS` allocation below 2 GiB, `mem_haiku.inc` automatically opens
-`/dev/misc/aiwn_low2g` and requests a `B_USER_CLONEABLE_AREA` backing region plus a
+`/dev/misc/aiwn_low2g` and requests a `B_CLONEABLE_AREA` backing region plus a
 kernel-verified `< 2 GiB` virtual gap hint.
 
 ## Security & Resource Guarantees
@@ -22,17 +22,22 @@ kernel-verified `< 2 GiB` virtual gap hint.
 - Automatically deletes all unfreed backing areas in `free()` if the client exits or
   crashes without calling `AIWN_LOW2G_IOCTL_FREE`.
 
-## Building Standalone on Haiku x86-64
+## Building on Haiku x86-64
+
+The driver builds standalone from this directory, without copying it into a
+Haiku source tree:
 
 ```sh
-gcc -O2 -Wall -Wextra -Werror -D_KERNEL_MODE -fno-pic -mcmodel=kernel \
-  -I/boot/system/develop/headers/os/drivers \
-  -I/boot/system/develop/headers/os/kernel \
-  -shared -nostdlib -o aiwn_low2g low2g_driver.c
+./build.sh /tmp/aiwn_low2g
 ```
 
-Or copy this directory into a Haiku source tree under
-`src/add-ons/kernel/drivers/misc/aiwn_low2g/` and build with `jam -q aiwn_low2g`.
+`build.sh` uses the same compile flags and kernel add-on link inputs as Haiku's
+`KernelAddon` rule. It links against the
+shipped `/boot/system/develop/lib/_KERNEL_` kernel ELF copy (the installed
+equivalent of the generated `kernel.so`), which binds kernel imports to
+versioned `FUNC` symbols such as `delete_sem@KERNEL_BASE`. Compiling and
+linking the driver as a plain `gcc -shared` object leaves those imports as
+untyped `NOTYPE` symbols, which the Haiku kernel loader rejects.
 
 ## Installing on Haiku
 
@@ -42,6 +47,8 @@ mkdir -p /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc
 cp aiwn_low2g /boot/home/config/non-packaged/add-ons/kernel/drivers/bin/
 ln -sf ../../bin/aiwn_low2g \
   /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc/aiwn_low2g
-rescan misc
 ls -l /dev/misc/aiwn_low2g
 ```
+
+Haiku's device manager picks up the new driver symlink automatically; reboot
+if the device node does not appear after a few seconds.

@@ -21,10 +21,10 @@ Aiwnios's x86-64 JIT and AOT code emission relies on 32-bit signed displacements
 When heavy ASLR or VM fragmentation prevents userspace `B_EXACT_ADDRESS` placement below 2 GiB, `mem_haiku.inc` lazily opens `/dev/misc/aiwn_low2g` (`O_RDWR | O_CLOEXEC`) and issues `AIWN_LOW2G_IOCTL_ALLOC`. The driver:
 
 - Implements standard Haiku `init_hardware`, `init_driver`, `uninit_driver`, `publish_devices`, `find_device`, and `device_hooks` (`open`, `close`, `free`, `control`, `read`, `write`).
-- Allocates `B_USER_CLONEABLE_AREA` kernel backing areas (with `user_memcpy` validation and per-handle/global size caps), scans the calling team's `< 2 GiB` address space for a free slot, and returns the cloneable `area_id` + suggested RX address.
+- Allocates `B_CLONEABLE_AREA` kernel backing areas (with `user_memcpy` validation and per-handle/global size caps), scans the calling team's `< 2 GiB` address space for a free slot, and returns the cloneable `area_id` + suggested RX address.
 - Automatically deletes any unfreed areas on `free()` if the client process exits or crashes.
 
-See [ports/haiku/low2g_driver/README.md](../ports/haiku/low2g_driver/README.md) for standalone driver build and installation instructions. Haiku CI installs this driver in the VM prepare step so the fallback is available when ASLR blocks userspace low-2 GiB placement.
+See [ports/haiku/low2g_driver/README.md](../ports/haiku/low2g_driver/README.md) for standalone `build.sh` build and installation instructions. The build links against Haiku's shipped `_KERNEL_` kernel ELF copy so kernel imports bind to versioned `FUNC` symbols, matching what an in-tree `KernelAddon` build gets from link-time `kernel.so`. Haiku CI builds and installs this driver in the VM prepare step so the fallback is available when ASLR blocks userspace low-2 GiB placement.
 
 ### 3. Multicore Synchronization, Priorities & Timing (`c/platform/multic_haiku.inc`)
 

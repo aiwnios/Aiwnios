@@ -638,7 +638,7 @@ run_haiku_vm() {
     return 1
   fi
   local rc=0
-  local prep_cmd="pkgman install -y cmd:cmake cmd:make cmd:gcc cmd:python3 libsdl2_devel"
+  local prep_cmd="pkgman install -y cmd:cmake cmd:make cmd:gcc cmd:python3 gcc_syslibs_devel libsdl2_devel"
   if [[ ! -f "$prep_stamp" ]]; then
     ssh "${ssh_opts[@]}" user@127.0.0.1 "$prep_cmd" && touch "$prep_stamp" || rc=$?
   fi
@@ -649,15 +649,17 @@ run_haiku_vm() {
     # Install the optional low2g driver so ASLR cannot block JIT RX placement below 2 GiB.
     ssh "${ssh_opts[@]}" user@127.0.0.1 \
       "cd /boot/home/aiwnios/ports/haiku/low2g_driver && \
-       gcc -O2 -Wall -Wextra -Werror -D_KERNEL_MODE -fno-pic -mcmodel=kernel \
-         -I/boot/system/develop/headers/os/drivers -I/boot/system/develop/headers/os/kernel \
-         -shared -nostdlib -o /tmp/aiwn_low2g low2g_driver.c && \
+       ./build.sh /tmp/aiwn_low2g && \
        mkdir -p /boot/home/config/non-packaged/add-ons/kernel/drivers/bin \
          /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc && \
        cp /tmp/aiwn_low2g /boot/home/config/non-packaged/add-ons/kernel/drivers/bin/ && \
        ln -sf ../../bin/aiwn_low2g \
          /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc/aiwn_low2g && \
-       rescan misc && test -e /dev/misc/aiwn_low2g" || rc=$?
+       for _ in 1 2 3 4 5 6 7 8 9 10; do \
+         test -e /dev/misc/aiwn_low2g && break; \
+         sleep 1; \
+       done && \
+       test -e /dev/misc/aiwn_low2g" || rc=$?
   fi
   if (( rc == 0 )); then
     ssh "${ssh_opts[@]}" user@127.0.0.1 \

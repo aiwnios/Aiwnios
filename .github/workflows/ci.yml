@@ -781,20 +781,19 @@ jobs:
           cache-after-prepare: true
           prepare: |
             set -e
-            pkgman install -y cmd:cmake cmd:make cmd:gcc cmd:python3 libsdl2_devel
+            pkgman install -y cmd:cmake cmd:make cmd:gcc cmd:python3 gcc_syslibs_devel libsdl2_devel
             command -v gcc cmake bash python3
             # The optional driver gives userspace a kernel-verified low-2 GiB RX area when ASLR blocks direct placement.
-            gcc -O2 -Wall -Wextra -Werror -D_KERNEL_MODE -fno-pic -mcmodel=kernel \
-              -I/boot/system/develop/headers/os/drivers \
-              -I/boot/system/develop/headers/os/kernel \
-              -shared -nostdlib -o /tmp/aiwn_low2g \
-              ports/haiku/low2g_driver/low2g_driver.c
+            (cd ports/haiku/low2g_driver && ./build.sh /tmp/aiwn_low2g)
             mkdir -p /boot/home/config/non-packaged/add-ons/kernel/drivers/bin \
               /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc
             cp /tmp/aiwn_low2g /boot/home/config/non-packaged/add-ons/kernel/drivers/bin/
             ln -sf ../../bin/aiwn_low2g \
               /boot/home/config/non-packaged/add-ons/kernel/drivers/dev/misc/aiwn_low2g
-            rescan misc
+            for _ in $(seq 1 10); do
+              test -e /dev/misc/aiwn_low2g && break
+              sleep 1
+            done
             test -e /dev/misc/aiwn_low2g
           run: |
             set -e
