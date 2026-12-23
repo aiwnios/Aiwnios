@@ -384,9 +384,9 @@ if (( ! REAL_ONLY )); then
   "$CC" "${BASE_CFLAGS[@]}" \
     -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -I"$ROOT_DIR/c" -c "$ROOT_DIR/c/hash.c" -o "$TOOLS_DIR/hash.o"
+    -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -c "$ROOT_DIR/c/hash.c" -o "$TOOLS_DIR/hash.o"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -DMC_LINK_REAL_CIR -DMC_LINK_REAL_HASH -I"$ROOT_DIR/c" \
+    -DMC_LINK_REAL_CIR -DMC_LINK_REAL_HASH -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" \
     "$ROOT_DIR/tests/mc/mc_c_invariants.c" "$TOOLS_DIR/cir.o" "$TOOLS_DIR/hash.o" -o "$TOOLS_DIR/mc_c_real"
   "$TOOLS_DIR/mc_c_real"
 fi
