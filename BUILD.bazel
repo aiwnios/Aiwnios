@@ -324,21 +324,21 @@ genrule(
     if [ "$$HCRT_LTO" = "1" ]; then
         (cd "$$STAGE" && env AIWN_HCRT_LLVM_LTO_DIR="$$LTO" $$BOOT_ENV "$$BIN" -db)
         ARCH_FLAGS=""
-        LLD_CPU_FLAGS=""
         case "$$(uname -m)" in
-          x86_64|amd64) ARCH_FLAGS="-march=native -mno-red-zone"; LLD_CPU_FLAGS="-mllvm -mcpu=native" ;;
+          x86_64|amd64) ARCH_FLAGS="-march=native -mno-red-zone" ;;
           aarch64|arm64) ARCH_FLAGS="-ffixed-x28" ;;
         esac
         python3 "$$PATCH_TOOL" split "$$STAGE/HCRT2.BIN" "$$LTO/hdr_prefix.bin" "$$LTO/base_code.bin"
-        clang -flto=full -O3 -fPIC -fno-plt $$ARCH_FLAGS -fno-stack-protector \
-            -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
-            -c "$$LTO/hcrt_lto.ll" -o "$$LTO/hcrt_lto.bc"
         if command -v mold >/dev/null 2>&1; then
+            clang -flto=full -O3 -fPIC -fno-plt $$ARCH_FLAGS -fno-stack-protector \
+                -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
+                -c "$$LTO/hcrt_lto.ll" -o "$$LTO/hcrt_lto.bc"
             clang -flto=full -O3 $$ARCH_FLAGS -fuse-ld=mold -nostdlib -Wl,-r \
                 "$$LTO/hcrt_lto.bc" -o "$$LTO/hcrt_lto_code.o"
         else
-            ld.lld -r --lto-O3 -mllvm -relocation-model=pic $$LLD_CPU_FLAGS \
-                "$$LTO/hcrt_lto.bc" -o "$$LTO/hcrt_lto_code.o"
+            clang -O3 -fPIC -fno-plt $$ARCH_FLAGS -fno-stack-protector \
+                -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
+                -c "$$LTO/hcrt_lto.ll" -o "$$LTO/hcrt_lto_code.o"
         fi
         printf '.section .hcrt.hdr.prefix,"a",@progbits\\n.incbin "%s/hdr_prefix.bin"\\n.section .hcrt.base,"ax",@progbits\\n.incbin "%s/base_code.bin"\\n' "$$LTO" "$$LTO" | clang -x assembler -c - -o "$$LTO/hcrt_base.o"
         printf '.section .hcrt.patch,"a",@progbits\\n.byte 0\\n' | clang -x assembler -c - -o "$$LTO/dummy_patch.o"
