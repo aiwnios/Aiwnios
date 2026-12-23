@@ -37,13 +37,13 @@
 /* Numeric codes for ordinary AOT unroll: 1/3 exact2/exact4, 2/4 original
  * dynamic group, or 128 OR a requested hard factor where built. */
 #ifndef AIWN_E2K_DEFAULT_AOT_UNROLL
-#define AIWN_E2K_DEFAULT_AOT_UNROLL 0
+#define AIWN_E2K_DEFAULT_AOT_UNROLL 4
 #endif
 #ifndef AIWN_E2K_DEFAULT_JIT_UNROLL
-#define AIWN_E2K_DEFAULT_JIT_UNROLL 0
+#define AIWN_E2K_DEFAULT_JIT_UNROLL 1
 #endif
 #ifndef AIWN_E2K_DEFAULT_AOT_SSA
-#define AIWN_E2K_DEFAULT_AOT_SSA 0
+#define AIWN_E2K_DEFAULT_AOT_SSA 1
 #endif
 #ifndef AIWN_E2K_DEFAULT_NUMA
 #define AIWN_E2K_DEFAULT_NUMA 0 /* off=0, compact=1, spread=2 */

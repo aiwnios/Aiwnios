@@ -123,8 +123,10 @@ def check_jit(out, hcrt):
              "SqrI64", "tS", "__GetTicksHP")
     for name in names:
         listing(part(out, name), name)
-    require(part(out, "UfProbe"), "<UfNamedCallee>", "%ctpr1", "setwd",
-            "<UfProbe+0x", "%pred", "ipd ")
+    probe = part(out, "UfProbe")
+    require(probe, "<UfNamedCallee>", "%ctpr1", "setwd", "%pred", "ipd ")
+    check("<UfProbe+0x" in probe or " ? %pred" in probe or " ? ~%pred" in probe,
+          "expected branch target or predicated if-conversion in UfProbe", probe)
     loop = part(out, "UfBranchLoop")
     require(loop, "ibranch .L", " ? %pred", "<UfBranchLoop+0x")
     require(part(out, "UfExternal"), "<__GetTicksHP>", "<uf_global>")
@@ -150,7 +152,10 @@ def check_aot(out, image, hcrt):
               f"invalid sized text export for {name}")
         # Relocations may change literals but cannot move packet headers.
         listing(text, name, image[32 + start:32 + start + size])
-    require(part(out, "UfAotProbe"), "<UfAotCallee@slot>", "<UfAotProbe+0x")
+    aot_probe = part(out, "UfAotProbe")
+    require(aot_probe, "<UfAotCallee@slot>")
+    check("<UfAotProbe+0x" in aot_probe or " ? %pred" in aot_probe or " ? ~%pred" in aot_probe,
+          "expected branch target or predicated if-conversion in UfAotProbe", aot_probe)
     require(part(out, "UfAotImport"), "<__GetTicksHP@slot>")
     source_names(out, hcrt, image)
     print("PASS: fresh AOT labels, named slots, HCRT with no debug file", flush=True)

@@ -142,6 +142,7 @@ endif ()
 if (AIWN_LTO)
   if (ARCH STREQUAL "e2k")
     message(STATUS "AIWN LTO: MCST LCC -fwhole (whole-program EIR on aiwnios)")
+    message(WARNING "Elbrus (e2k) LTO (-fwhole) takes several minutes during final link; pass -DAIWN_LTO=OFF for fast local iteration.")
   elseif (APPLE AND CMAKE_C_COMPILER_ID STREQUAL "AppleClang")
     # AppleClang's native ld understands LTO; ELF linkers are not suitable.
     include(CheckIPOSupported)

@@ -1290,18 +1290,20 @@ static int64_t VFsOpenFailed(void) {
   return 0;
 }
 
-bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
+static bool aiwn_host_write_file_impl(const char *path, const void *data,
+                                      size_t len, bool trunc) {
   if (!path || (len && !data))
     return false;
 #if AIWN_USE_IO_URING
 #  ifdef IORING_FEAT_CQE_SKIP
   ssize_t direct;
   if (len > 0 && len <= (1ull << 30) &&
-      AiwnIoDirect(path, (void *)data, (unsigned)len, true, &direct)) {
+      AiwnIoDirectEx(path, (void *)data, (unsigned)len, true, trunc, &direct)) {
     return (size_t)direct == len;
   }
 #  endif
-  int fd = AiwnIoOpen(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  int flags = O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0);
+  int fd = AiwnIoOpen(path, flags, 0644);
   if (fd < 0)
     return false;
   if (len == 0) {
@@ -1321,9 +1323,11 @@ bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
     HANDLE fh = NULL;
     LARGE_INTEGER alloc_sz;
     alloc_sz.QuadPart = (LONGLONG)len;
+    ULONG disp = trunc ? AIWN_FILE_OVERWRITE_IF : AIWN_FILE_OPEN_IF;
     LONG st = win_nt_fs.create_file(
-        &fh, FILE_WRITE_DATA | SYNCHRONIZE, &oa, &iosb, len ? &alloc_sz : NULL,
-        FILE_ATTRIBUTE_NORMAL, AIWN_FILE_SHARE_ALL, AIWN_FILE_OVERWRITE_IF,
+        &fh, FILE_WRITE_DATA | SYNCHRONIZE, &oa, &iosb,
+        (trunc && len) ? &alloc_sz : NULL,
+        FILE_ATTRIBUTE_NORMAL, AIWN_FILE_SHARE_ALL, disp,
         AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE |
             AIWN_FILE_SEQUENTIAL_ONLY,
         NULL, 0);
@@ -1350,7 +1354,7 @@ bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
     win_nt_fs.close_handle(fh);
     return written == len;
   }
-  int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0), 0644);
   if (fd < 0)
     return false;
   size_t written = 0;
@@ -1366,7 +1370,7 @@ bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
   close(fd);
   return written == len;
 #else
-  int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0), 0644);
   if (fd < 0)
     return false;
   size_t written = 0;
@@ -1389,12 +1393,16 @@ bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
 #endif
 }
 
+bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
+  return aiwn_host_write_file_impl(path, data, len, true);
+}
+
 int64_t VFsFileWrite(char *name, char *data, int64_t len) {
   char path[0x200];
   if (!name || len < 0 || (len && !data) ||
       !vfs_build_abs_path(path, sizeof path, name))
     return 0;
-  return AiwnHostWriteFile(path, data, (size_t)len) ? 1 : VFsOpenFailed();
+  return aiwn_host_write_file_impl(path, data, (size_t)len, false) ? 1 : VFsOpenFailed();
 }
 
 int64_t VFsIsDir(char *name) {

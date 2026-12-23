@@ -517,8 +517,8 @@ static void AiwnIoRetireSlot(AiwnRing *r) {
 // -> CLOSE without returning the open result to userspace first. A normal
 // open fd is still required for guest-visible handles and unknown sizes.
 // False means OPENAT was never successful; a scalar open is safe to try.
-static bool AiwnIoDirect(const char *path, char *data, unsigned len,
-                         bool writing, ssize_t *result) {
+static bool AiwnIoDirectEx(const char *path, char *data, unsigned len,
+                           bool writing, bool trunc, ssize_t *result) {
   AiwnRing *r = &aiwn_ring;
   if (r->status == 0)
     r->status = AiwnRingInit(r);
@@ -532,7 +532,7 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
   const unsigned close_index = writing ? 2 : 3;
   struct io_uring_sqe ops[4] = {
       {.opcode = IORING_OP_OPENAT, .fd = AT_FDCWD, .addr = (uintptr_t)path,
-       .open_flags = writing ? (O_CREAT | O_WRONLY | O_TRUNC) : O_RDONLY,
+       .open_flags = writing ? (O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0)) : O_RDONLY,
        .len = writing ? 0644 : 0, .file_index = 1, .flags = IOSQE_IO_LINK},
       {.opcode = writing ? IORING_OP_WRITE : IORING_OP_READ, .fd = 0,
        .addr = (uintptr_t)data, .len = len, .off = 0,
@@ -591,6 +591,10 @@ static bool AiwnIoDirect(const char *path, char *data, unsigned len,
   *result = err ? -1 : (ssize_t)done;
   return true;
 }
+static inline bool AiwnIoDirect(const char *path, char *data, unsigned len,
+                                bool writing, ssize_t *result) {
+  return AiwnIoDirectEx(path, data, len, writing, false, result);
+}
 #endif
 
 static char *AiwnIoReadFile(const char *path, int64_t *size, bool guest,
@@ -610,7 +614,7 @@ static char *AiwnIoReadFile(const char *path, int64_t *size, bool guest,
     char *buf = A_MALLOC(hint + 1, NULL);
     if (buf) {
       ssize_t n;
-      if (AiwnIoDirect(path, buf, (unsigned)hint, false, &n) && n == hint) {
+      if (AiwnIoDirectEx(path, buf, (unsigned)hint, false, false, &n) && n == hint) {
         buf[n] = 0;
         if (size)
           *size = n;

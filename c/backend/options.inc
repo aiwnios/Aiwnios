@@ -7,6 +7,12 @@
 #  define AIWN_ENV_FIRST(init) (!(init))
 #endif
 
+#if AIWN_ARCH_E2K
+#  include "air/ir.h"
+#  include "air/e2k.h"
+#  include "../e2kconfig.h"
+#endif
+
 typedef struct AiwnEnv {
   int block_trace, block_licm, block_ssa;
   int verify, no_avx;
@@ -19,7 +25,31 @@ typedef struct AiwnEnv {
   int vectorize_loops, vectorize_unroll, vectorize_max_values;
   int hcrt_llvm_route, hcrt_llvm_early_capture, hcrt_llvm_lean;
   int holyc_regva;
+#if AIWN_ARCH_E2K
+  uint32_t e2k_opt_flags_aot, e2k_opt_flags_jit;
+  int e2k_stats, e2k_ssa, e2k_packed, e2k_packed_banks;
+  int e2k_unroll, e2k_jit_unroll;
+#endif
 } AiwnEnv;
+
+#if AIWN_ARCH_E2K
+static int aiwn_e2k_env_bool(const char *name, int defval) {
+  const char *opt = getenv(name);
+  if (!opt || !*opt) return defval;
+  if (!strcmp(opt, "0") || !strcmp(opt, "off") || !strcmp(opt, "false")) return 0;
+  if (!strcmp(opt, "1") || !strcmp(opt, "on") || !strcmp(opt, "true")) return 1;
+  return defval;
+}
+static unsigned aiwn_e2k_hard_factor(const char *opt) {
+  if (!opt) return 0;
+  if (!strcmp(opt, "hard2")) return 2;
+  if (!strcmp(opt, "hard4")) return 4;
+  if (!strcmp(opt, "hard8")) return 8;
+  if (!strcmp(opt, "hard16")) return 16;
+  if (!strcmp(opt, "hard32")) return 32;
+  return 0;
+}
+#endif
 
 static int aiwn_env_flag(const char *name, int zero_is_false) {
   const char *v = getenv(name);
@@ -75,6 +105,84 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.hcrt_llvm_lean = aiwn_env_flag("AIWN_HCRT_LLVM_LEAN", 1);
       const char *regva = getenv("AIWN_HOLYC_REGVA");
       tmp.holyc_regva = (!regva || strcmp(regva, "0") != 0) ? 1 : 0;
+#if AIWN_ARCH_E2K
+      {
+        uint32_t f = 0;
+        const char *sched_opt = getenv("AIWN_E2K_SCHED_LEVEL");
+        if (aiwn_e2k_env_bool("AIWN_E2K_ALLOC_RR", AIWN_E2K_DEFAULT_ALLOC_RR))
+          f |= AIR_E2K_OPT_ALLOC_RR;
+        if (aiwn_e2k_env_bool("AIWN_E2K_GREG_SPILL", AIWN_E2K_DEFAULT_GREG_SPILL))
+          f |= AIR_E2K_OPT_GREG_SPILL;
+        if (aiwn_e2k_env_bool("AIWN_E2K_V5_PIPES", AIWN_E2K_DEFAULT_V5_PIPES))
+          f |= AIR_E2K_OPT_V5_PIPES;
+        {
+          int lvl = AIWN_E2K_DEFAULT_SCHED_LEVEL;
+          if (sched_opt && *sched_opt) {
+            if (!strcmp(sched_opt, "0") || !strcmp(sched_opt, "off")) lvl = 0;
+            else if (!strcmp(sched_opt, "1")) lvl = 1;
+            else if (!strcmp(sched_opt, "2")) lvl = 2;
+          }
+          if (lvl >= 1) f |= AIR_E2K_OPT_SCHED_L1;
+          if (lvl >= 2) f |= AIR_E2K_OPT_SCHED_L2;
+        }
+        if (aiwn_e2k_env_bool("AIWN_E2K_IFCONV", AIWN_E2K_DEFAULT_IFCONV))
+          f |= AIR_E2K_OPT_IFCONV;
+        if (aiwn_e2k_env_bool("AIWN_E2K_IPD_POLICY", AIWN_E2K_DEFAULT_IPD_POLICY))
+          f |= AIR_E2K_OPT_IPD_POLICY;
+        if (aiwn_e2k_env_bool("AIWN_E2K_ADDR_FOLD", AIWN_E2K_DEFAULT_ADDR_FOLD))
+          f |= AIR_E2K_OPT_ADDR_FOLD;
+        if (aiwn_e2k_env_bool("AIWN_E2K_FP_OPT", AIWN_E2K_DEFAULT_FP_OPT))
+          f |= AIR_E2K_OPT_FP_OPT;
+        if (aiwn_e2k_env_bool("AIWN_E2K_CALLEE_SAVED", AIWN_E2K_DEFAULT_CALLEE_SAVED))
+          f |= AIR_E2K_OPT_CALLEE_SAVED;
+        if (aiwn_e2k_env_bool("AIWN_E2K_TCO", AIWN_E2K_DEFAULT_TCO))
+          f |= AIR_E2K_OPT_TCO;
+        if (aiwn_e2k_env_bool("AIWN_E2K_PLS_PRED", AIWN_E2K_DEFAULT_PLS_PRED))
+          f |= AIR_E2K_OPT_PLS_PRED;
+        if (aiwn_e2k_env_bool("AIWN_E2K_HW_LOOP", AIWN_E2K_DEFAULT_HW_LOOP))
+          f |= AIR_E2K_OPT_HW_LOOP;
+        tmp.e2k_opt_flags_aot = f;
+        /* Tier-1 JIT: use single-pass list scheduling (SCHED_L1) unless
+         * AIWN_E2K_SCHED_LEVEL is explicitly set; AOT keeps multi-pass L2.
+         * Keep IFCONV enabled on both (faster to compile and 4.2% smaller). */
+        tmp.e2k_opt_flags_jit = f;
+        if (!sched_opt || !*sched_opt)
+          tmp.e2k_opt_flags_jit &= ~(uint32_t)AIR_E2K_OPT_SCHED_L2;
+        const char *st = getenv("AIWN_E2K_STATS");
+        tmp.e2k_stats = (st && !strcmp(st, "1")) ? 1 : (!st && AIWN_E2K_DEFAULT_TRACE) ? 1 : 0;
+        const char *ssa_o = getenv("AIWN_E2K_SSA");
+        tmp.e2k_ssa = (ssa_o && ssa_o[0] == '1' && !ssa_o[1]) ? 1
+                    : (!ssa_o && AIWN_E2K_DEFAULT_AOT_SSA) ? 1 : 0;
+        const char *pk = getenv("AIWN_E2K_PACKED");
+        unsigned pk_h = aiwn_e2k_hard_factor(pk);
+        tmp.e2k_packed = pk_h ? (int)pk_h
+                       : (pk && !strcmp(pk, "1")) ? 1
+                       : (!pk ? AIWN_E2K_DEFAULT_PACKED : 0);
+        const char *pkb = getenv("AIWN_E2K_PACKED_BANKS");
+        tmp.e2k_packed_banks = (pkb && !strcmp(pkb, "1")) ? 1
+                             : (pkb && !strcmp(pkb, "2")) ? 2
+                             : (pkb && !strcmp(pkb, "4")) ? 4
+                             : (!pkb ? AIWN_E2K_DEFAULT_PACKED_BANKS : 0);
+#if AIR_EXPERIMENTAL_E2K_UNROLL
+        const char *unr = getenv("AIWN_E2K_UNROLL");
+        int up = (unr && !strcmp(unr, "exact2")) ? AIR_E2K_UNROLL_EXACT2
+               : (unr && !strcmp(unr, "exact4")) ? AIR_E2K_UNROLL_EXACT4
+               : (unr && !strcmp(unr, "2")) ? 2
+               : (unr && !strcmp(unr, "4")) ? 4 : -1;
+#if AIR_EXPERIMENTAL_E2K_PACKED
+        if (up < 0) {
+          unsigned uh = aiwn_e2k_hard_factor(unr);
+          if (uh) up = (int)(AIR_E2K_UNROLL_HARD | uh);
+        }
+#endif
+        if (!unr && AIWN_E2K_DEFAULT_AOT_UNROLL) up = -2;
+        tmp.e2k_unroll = up;
+        const char *junr = getenv("AIWN_E2K_JIT_UNROLL");
+        tmp.e2k_jit_unroll = (junr && !strcmp(junr, "1")) ? 1
+                           : (!junr && AIWN_E2K_DEFAULT_JIT_UNROLL) ? 1 : 0;
+#endif
+      }
+#endif
       env = tmp;
       __atomic_store_n(&inited, 2, __ATOMIC_RELEASE);
     } else {
