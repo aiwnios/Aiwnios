@@ -330,13 +330,12 @@ genrule(
             -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
             -c "$$LTO/hcrt_lto.ll" -o "$$LTO/hcrt_lto.bc"
         LTO_LD="lld"
-        LTO_LD_FLAGS="-Wl,--lto-O3"
+        LTO_LD_FLAGS="-Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic"
         if command -v mold >/dev/null 2>&1; then
             LTO_LD="mold"
             LTO_LD_FLAGS=""
         fi
         clang -flto=full -O3 -march=native -fuse-ld=$$LTO_LD -nostdlib -Wl,-r $$LTO_LD_FLAGS \
-            -Wl,-mllvm,-relocation-model=pic \
             "$$LTO/hcrt_lto.bc" -o "$$LTO/hcrt_lto_code.o"
         printf '.section .hcrt.hdr.prefix,"a",@progbits\\n.incbin "%s/hdr_prefix.bin"\\n.section .hcrt.base,"ax",@progbits\\n.incbin "%s/base_code.bin"\\n' "$$LTO" "$$LTO" | clang -x assembler -c - -o "$$LTO/hcrt_base.o"
         printf '.section .hcrt.patch,"a",@progbits\\n.byte 0\\n' | clang -x assembler -c - -o "$$LTO/dummy_patch.o"

@@ -118,7 +118,7 @@ run_c_real_suite() {
   local out_dir="$build_dir/$mode"
   mkdir -p "$out_dir"
 
-  local c_cflags=(-std=gnu11 -D_GNU_SOURCE -O1 -Wall -Wextra -Werror "$san_flag" -pthread -I"$ROOT_DIR/c" -I"$build_dir/gen")
+  local c_cflags=(-std=gnu11 -D_GNU_SOURCE -O1 -Wall -Wextra -Werror "$san_flag" -pthread -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -I"$build_dir/gen")
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/hash.c" -o "$out_dir/hash.o"
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cir.c" -o "$out_dir/cir.o"
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cque.c" -o "$out_dir/cque.o"
@@ -382,7 +382,7 @@ if (( ! REAL_ONLY )); then
 
   echo "--- Compiling & running tests/mc/mc_c_invariants.c + real c/cir.c + real c/hash.c ---"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -I"$ROOT_DIR/c" -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
+    -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
   "$CC" "${BASE_CFLAGS[@]}" \
     -I"$ROOT_DIR/c" -c "$ROOT_DIR/c/hash.c" -o "$TOOLS_DIR/hash.o"
   "$CC" "${BASE_CFLAGS[@]}" \
