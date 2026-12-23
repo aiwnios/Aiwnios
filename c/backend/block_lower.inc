@@ -15,6 +15,7 @@
 #define AIR_X64_WIN64 AIWN_WIN64
 #define AIR_X64_TLS_FS_SEGMENT AIWN_CAP_TLS_FS_SEGMENT
 #include "air/x64_layout.h"
+#include "air/block_renumber.h"
 #endif
 
 #include "air/integer_lowering.h"
@@ -3856,7 +3857,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     al->f.loop_vectorize = 1;
     al->f.x64_opt_flags |= AIR_X64_OPT_REMAT | AIR_X64_OPT_CFG_THREAD |
                            AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
-                           AIR_X64_OPT_VECTOR_SSA;
+                           AIR_X64_OPT_VECTOR_SSA | AIR_X64_OPT_CALL_AFFINITY |
+                           AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT;
+    (void)air_renumber_blocks_postorder(&al->f);
+    (void)air_sccp(&al->f);
     (void)air_slp_pack_frame(target, &al->f,
                              AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
                                  AIR_SLP_FMA_NONTRAPPING);

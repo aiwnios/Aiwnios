@@ -552,6 +552,10 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
   (void)ctx;
   (void)caps;
   if (!f || !cert || f->nasms || f->npins) return 0;
+  f->x64_opt_flags |= AIR_X64_OPT_REMAT | AIR_X64_OPT_CFG_THREAD |
+                      AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
+                      AIR_X64_OPT_VECTOR_SSA | AIR_X64_OPT_CALL_AFFINITY |
+                      AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT;
   AirTarget target = (AirTarget)((uintptr_t)cert - 1u);
   return air_slp_pack_frame(target, f,
                             AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
