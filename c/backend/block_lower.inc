@@ -3887,7 +3887,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (al->is_aot && bootstrap &&
       (AiwnPgoUseEnabled() || AiwnPgoInstrumentEnabled())) {
     const char *pgo_fn = CL_AotFunName(cc);
-    al->pgo_cfg_hash = air_pgo_cfg_hash(&al->f);
+    al->pgo_cfg_hash = air_pgo_fn_fingerprint(&al->f, pgo_fn, 0);
     al->pgo_has_hash = 1;
     if (AiwnPgoUseEnabled())
       AiwnPgoAttach(&al->f, pgo_fn, &al->pgo_hints);

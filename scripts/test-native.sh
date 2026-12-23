@@ -24,6 +24,7 @@ BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
 DO_HCRT_LTO=${AIWN_HCRT_LLVM_LTO:-auto}
+DO_PGO=0
 TALONS=0
 TALONS_ARGS=()
 WORKLOADS=0
@@ -37,6 +38,7 @@ while [[ $# -gt 0 ]]; do
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;
     --hcrt-lto) DO_HCRT_LTO=1; shift ;;
     --no-hcrt-lto) DO_HCRT_LTO=0; shift ;;
+    --pgo) DO_PGO=1; shift ;;
     --talons) TALONS=1; shift ;;
     --talons-self-test) TALONS=1; TALONS_ARGS=(--self-test); shift ;;
     --workloads) WORKLOADS=1; shift ;;
@@ -174,7 +176,9 @@ fi
 
 # ---- CMake path (--cmake) ----
 export AIWN_HCRT_LLVM_LTO="$DO_HCRT_LTO"
-"$ROOT/scripts/build-native.sh" --cmake --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
+PGO_FLAG=()
+if ((DO_PGO)); then PGO_FLAG=(--pgo); fi
+"$ROOT/scripts/build-native.sh" --cmake --backend "$BACKEND" --bootstrap "${PGO_FLAG[@]}" --build-dir "$BUILD_DIR"
 
 BIN="$BUILD_DIR/aiwnios"
 if [[ -x "$BUILD_DIR/aiwnios.app/Contents/MacOS/aiwnios" ]]; then
