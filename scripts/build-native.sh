@@ -411,8 +411,9 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     lto_clang="${CC:-clang}"
     case "$lto_clang" in *clang*) ;; *) lto_clang=clang ;; esac
     arch_flags=()
+    lld_cpu_flags=()
     case "$BUILD_ARCH" in
-      x86_64|amd64) arch_flags=(-march=native -mno-red-zone) ;;
+      x86_64|amd64) arch_flags=(-march=native -mno-red-zone); lld_cpu_flags=(-mllvm -mcpu=native) ;;
       aarch64|arm64) arch_flags=(-ffixed-x28) ;;
     esac
     target_flags=()
@@ -427,7 +428,7 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
       "$lto_clang" "${target_flags[@]}" -flto=full -O3 "${arch_flags[@]}" -fuse-ld=mold -nostdlib \
         -Wl,-r "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
     else
-      ld.lld -r --lto-O3 -mllvm -relocation-model=pic \
+      ld.lld -r --lto-O3 -mllvm -relocation-model=pic "${lld_cpu_flags[@]}" \
         "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
     fi
     printf '.section .hcrt.hdr.prefix,"a",@progbits\n.incbin "%s/hdr_prefix.bin"\n.section .hcrt.base,"ax",@progbits\n.incbin "%s/base_code.bin"\n' "$lto_dir" "$lto_dir" \
