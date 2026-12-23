@@ -63,6 +63,21 @@ launch or first-frame timeouts. The successful serial run and extended
 Varoom runs do not establish repeatability for the full multicore suite
 or completion of every game.
 
+- [x] **JVM `DefineLstLoad` linking (`scripts/ci-local.sh gui-jvm`):** AIR's
+  descriptor hardening made `air_valid()` reject short calls whose
+  `short_data_idx` is negative. The JVM HCRT image producer reserves `-1..-3`
+  (`JVM_BEGIN_ARGV`, `JVM_END_ARGV`, `JVM_REQUIRE_ARGV`) for variadic argv
+  pseudo calls that its class emitter consumes via `method->addresses`, so
+  `DefineLstLoad` (and `DefineLoad`, `DefinePrint`) failed `clone_fail` /
+  `invalid AIR function for JVM` and was omitted from `hcrt-kernel.tsv`.
+  `DocInit` then hit `Unlinked kernel host function: DefineLstLoad` in
+  `scripts/test-jvm.sh`. AIR now provides `air_valid_jvm_image()` admitting
+  only that reserved negative range while native `air_valid()` stays strict;
+  Aiwnios's JVM image validation uses the image predicate. Verified with
+  `scripts/test-jvm.sh`, `scripts/ci-local.sh gui-jvm`, AIR's
+  `air_descriptor_init` test and the stock KDefine check in
+  `test_hcrt_exports.py`.
+
 - [x] **Mixed live/AOT frames** (`dec697a`): projected
   [`FileRead`](../ports/jvm/README.md#pass-a-live-local-to-projected-fileread)
   can write the size to a live local. On `9ca2ee7` this case stopped

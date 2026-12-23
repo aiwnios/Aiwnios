@@ -462,7 +462,9 @@ static const char *air_jvm_image_lower_data(AirJvmCapture *c) {
   free(f->v);
   f->v = values;
   f->nv = f->vcap = next;
-  return air_valid(f) ? NULL : "invalid remapped guest address";
+  // JVM image transforms preserve the producer's reserved negative
+  // short_data_idx pseudo calls until the class emitter resolves them.
+  return air_valid_jvm_image(f) ? NULL : "invalid remapped guest address";
 }
 
 /* A word is not a pointer just because it fits the JVM carrier. Trace
@@ -688,7 +690,7 @@ static const char *air_jvm_image_lower_results(AirJvmCapture *c, int *parents,
   f->calls = calls; f->callcap = f->ncalls;
   f->call_args = args; f->call_argcap = f->ncall_args;
   c->addresses = bindings;
-  return air_valid(f) ? NULL : "invalid checked return graph";
+  return air_valid_jvm_image(f) ? NULL : "invalid checked return graph";
 }
 
 /* A code token and an integer have the same JVM carrier. Use Cmp's
@@ -894,7 +896,7 @@ static const char *air_jvm_lower_callbacks(AirJvmImageNode *node,const int *ids)
     f->call_argcap = f->ncall_args = pos;
   }
   for (unsigned i = 0; i < f->nv; ++i) if (state[i] && uses[i]) goto done;
-  why = air_valid(f) ? NULL : "invalid checked callback lowering";
+  why = air_valid_jvm_image(f) ? NULL : "invalid checked callback lowering";
 done:
   free(state); free(uses);
   return why;

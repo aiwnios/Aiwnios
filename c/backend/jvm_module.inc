@@ -217,7 +217,10 @@ static int air_jvm_capture_blob(AirJvmModuleCapture *m, const DataItem *d, unsig
 
 static int air_jvm_clone_function(AirFunction *f, const AirFunction *source) {
   // Reject unsupported raw asm before copying any pointer into native storage.
-  if (source->nasms || !air_valid(source)) return 0;
+  // JVM HCRT image bodies contain reserved negative short_data_idx pseudo calls
+  // (variadic argv packing) that the class emitter consumes, so validate them
+  // with air_valid_jvm_image() rather than native air_valid().
+  if (source->nasms || !air_valid_jvm_image(source)) return 0;
   *f = *source;
 #define CLONE_ARRAY(field, count, cap) \
   f->field = air_jvm_copy_array(source->field, source->count, sizeof *f->field); \

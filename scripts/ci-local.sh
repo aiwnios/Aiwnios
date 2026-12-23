@@ -11,7 +11,7 @@
 #   e2k     - Elbrus e2k AIR backend + live qemu-e2k ELF tests (plus native build on e2k)
 #   s390x   - Linux-on-Z (s390x) AIR tests, swapctxS390X.s live under qemu-s390x, and clang s390x compile
 #   wasm    - WebAssembly wasm64 (AIR) via Emscripten + Node.js
-#   gui     - Xvfb GUI tests for AIR and the JVM desktop (gui-jvm for JAR only)
+#   gui     - Xvfb GUI tests for AIR and the JVM desktop (gui-jvm runs only scripts/test-jvm.sh)
 #   browser - Real browser WASM tests (Chromium 137+, Firefox 153+) via Playwright
 #   mc      - Model checking (TLA+ TLC + C11 concurrency + real-code AIR/c/HolyC MC)
 #   orphan  - Orphaned verifiers (real c/mem.c heap ownership, Win32 native API)
@@ -19,6 +19,7 @@
 #
 # Usage:
 #   scripts/ci-local.sh                    # Run default suites for host arch
+#   scripts/ci-local.sh gui-jvm            # Run just the JVM desktop/prompt/JAR suite
 #   scripts/ci-local.sh x64 win64          # Run selected suites
 #   AIWN_CI_ROOT=/tmp/aiwn-ci scripts/ci-local.sh
 set -euo pipefail
@@ -29,7 +30,7 @@ JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN)}
 mkdir -p "$CI_ROOT/logs"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 fi
 
@@ -410,6 +411,8 @@ WRAP
 run_gui() {
   local mode=$1
   if [[ "$mode" == JVM ]]; then
+    # Live JVM prompt, GUI workloads and games against the standalone JAR;
+    # the projected HcrtKernel_* bodies must link DefineLstLoad from KDefine.HC.
     AIWN_TEST_OUT="$CI_ROOT" "$ROOT/scripts/test-jvm.sh"
     return $?
   fi
