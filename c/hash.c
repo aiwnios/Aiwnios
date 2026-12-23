@@ -394,6 +394,8 @@ void HashRemove(CHash *h, CHashTable *table) {
     if (sl->hash == 0)
       return;
     if (sl->hash == hv && sl->key_len == len && eq_inline(sl->key, s, len)) {
+      /* Invalidate address-lookup caches keyed on HashTableGen(). */
+      table->epoch++;
       while (sl->h == h) {
         if (sl->next) {
           uint32_t ni = sl->next;
