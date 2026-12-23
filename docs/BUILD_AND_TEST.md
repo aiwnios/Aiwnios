@@ -18,8 +18,8 @@ submodule](#air-submodule) initialized. For a first run see the
 
 | Script | Purpose |
 |---|---|
-| `scripts/build-native.sh [--bootstrap] [--hcrt-lto|--no-hcrt-lto]` | Build native `build-native/aiwnios` using AIR (`--bootstrap` emits `HCRT2.BIN` with `Errs:0`; `--hcrt-lto` runs 100% Full-LTO `HCRT2.BIN` via AIR LLVM IR + `mold`/`lld` + `cmake/hcrt_bin.ld`, auto-enabled when `CC=clang`). |
-| `scripts/test-native.sh [--hcrt-lto|--no-hcrt-lto] [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
+| `scripts/build-native.sh [--bootstrap] [--hcrt-lto|--no-hcrt-lto] [--pgo] [--build-dir DIR]` | Build native `build-native/aiwnios` using AIR (`--bootstrap` emits `HCRT2.BIN` with `Errs:0`; `--hcrt-lto` runs 100% Full-LTO `HCRT2.BIN` via AIR LLVM IR + `mold`/`lld` + `cmake/hcrt_bin.ld`, auto-enabled when `CC=clang`, falling back to direct `clang -O3 -march=native` when `mold` is absent; `--pgo` runs the 3-phase PGO pipeline). |
+| `scripts/test-native.sh [--hcrt-lto|--no-hcrt-lto] [--pgo] [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
 | `scripts/test-riscv64.sh [--talons] [--workloads]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons/workload suites. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.zst`, compile slim `aiwnios.wasm`, and pack `assets.pack.zst` into `build-wasm/site/`. |
@@ -180,7 +180,7 @@ node wasm/node_harness.js --site build-wasm/site \
 
 ### Included Cases
 
-`boot`, `ed_personal`, `man_uf`, `uf_uf`, `callerrep`, `ctrl_alt_c`, `ctrl_alt_x`, `ctrl_m`, `talons`, `varoom`, `zrun`, `mp_threads` (cross-core `JobQue`, atomic `lock` RMW contention, `LBts`/`LBtr` spinlock mutual exclusion & deadlock-freedom, concurrent `Spawn`/`Yield`/`Sleep` tasks, and cross-core `try`/`catch`).
+17 default cases: `boot`, `ed_personal`, `man_uf`, `uf_uf`, `callerrep`, `isfile-debug`, `depth-lines`, `ctrl_alt_c`, `ctrl_alt_x`, `ctrl_m`, `talons`, `varoom`, `zrun`, `mp_threads` (cross-core `JobQue`, atomic `lock` RMW contention, `LBts`/`LBtr` spinlock mutual exclusion & deadlock-freedom, concurrent `Spawn`/`Yield`/`Sleep` tasks, and cross-core `try`/`catch`), `aiwnios_help`, `xcaliber`, `after_egypt`.
 
 ---
 
@@ -195,7 +195,7 @@ node wasm/node_harness.js --site build-wasm/site \
 
 ## Profiling
 
-- **Native AIR bootstrap**: `./scripts/bench-native.sh 5`. Measure the baseline on the same host with the same build flags.
+- **Prepared Ahead-of-Time Full-LTO (`scripts/build-native.sh --bootstrap --hcrt-lto`)**: `c/backend/hcrt_llvm_lto.inc` captures AIR directly as LLVM IR (`vendor/air/src/llvm_emit.c`), using `"frame-pointer"="all" noredzone` (`!opts->no_red_zone`), frame-relative GEP emission with frozen loads (`from_frame=1`), and `IET_IMM_I64` tail-call forwarders for `memmove`/`memcpy`/`memset` → host `MemCpy`/`MemSet`. `AIWN_HCRT_LLVM_EARLY_CAPTURE=1` captures post-lowering IR before AIR-side cleanups, and `AIWN_HCRT_LLVM_LEAN=1` skips AIR SCCP/SLP/RPO passes LLVM repeats. `mold` builds run `clang -flto=full + mold -Wl,-r`; non-`mold` builds compile the single module with `clang -O3 -march=native` (respecting QEMU CPUID feature masks).
 - **WASM in browser**: Start `./scripts/serve-wasm.sh`, open `http://127.0.0.1:8114/wasm/run.html`, and run `Prof(0); ... ProfRep;` (uses Chrome's `Document-Policy: js-profiling` JS Self-Profiling API).
 - **Repeatable browser CPU profiles**: With Python Playwright, Pillow and Chromium installed, run the following against the local server. It writes one DevTools `.cpuprofile` per phase (boot, Talons JIT, map/first terrain, and steady play), plus wall-time and hotspot summaries. Load the raw files in DevTools for call stacks. Repeat `--url` for two local builds and use `--timing-only` for an A/B run without sampling overhead. The profiler measures the page's main thread, not worker CPU or GPU time.
 
@@ -286,8 +286,8 @@ bazel test //...
 # Headless Node.js WASM64 boot test (or run full suite with AIWN_WASM_SITE=bazel-bin/wasm_site ./scripts/test-wasm.sh)
 bazel test --config=wasm //tests:wasm_boot_test
 
-# LibFuzzer + ASan/UBSan suite covering c/ (10 targets, incl. 4-thread MT fuzzers)
-./scripts/fuzz-c.sh 10                         # 10s per target across all 10 fuzzers
+# LibFuzzer + ASan/UBSan suite covering c/ (11 targets, incl. 4-thread MT fuzzers)
+./scripts/fuzz-c.sh 10                         # 10s per target across all 11 fuzzers
 ./scripts/fuzz-c.sh 60 fuzz_mem_mt fuzz_fs_vfs # targeted multithreaded fuzzing
 ./scripts/fuzz-c.sh --tsan 30 fuzz_mem_mt      # ThreadSanitizer build (--config=fuzz-tsan)
 bazel build --config=fuzz //tests/fuzz:fuzz_lzw

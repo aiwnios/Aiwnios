@@ -1,9 +1,10 @@
+#include "aiwn_arch.h"
 #include "aiwn_asm.h"
 #include "aiwn_ui.h"
 #include "aiwn_mem.h"
 #include "lzw.h"
 #include <stdatomic.h>
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
 // mingw's SDL headers pull in x86intrin.h, which needs the AVX types that
 // this define suppresses on Linux.
 #  if !defined(_WIN32) && !defined(WIN32)
@@ -83,7 +84,7 @@ void DeinitVideo(void) {
   screen_ready = 0;
 }
 static void _DrawWindowNew(void) {
-#ifndef __EMSCRIPTEN__
+#if !AIWN_ARCH_WASM
   int64_t row;
   uint8_t logo[0x10000];
   lzw_decompress(aiwnios_logo.compressed_pixel_data,        //
@@ -129,7 +130,7 @@ static void _DrawWindowNew(void) {
                             SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE);
   if (!window)
     SdlDie("Failed to create window.");
-#ifndef __EMSCRIPTEN__
+#if !AIWN_ARCH_WASM
   SDL_SetWindowIcon(window, window_icon);
 #endif
   SDL_SetWindowKeyboardGrab(window,
@@ -174,7 +175,7 @@ static void UpdateViewPort(void) {
 }
 
 void DrawWindowNew(void) {
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   _DrawWindowNew();
 #else
   atomic_store_explicit(&video_shutting_down, 0, memory_order_relaxed);
@@ -191,7 +192,7 @@ void DrawWindowNew(void) {
 }
 static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal);
 void UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   _UpdateScreen(px, w, h, w_internal);
 #else
   if (!Bt(&screen_ready, 0) ||
@@ -264,7 +265,7 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
                           ((uint32_t)colors[c].g << 8) | (uint32_t)colors[c].r;
 #endif
   }
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   int any_dirty = !prev_frame_valid || pal_dirty;
   if (!any_dirty && w <= 640 && h <= 480) {
     for (idx = 0; idx != h; idx++) {
@@ -793,7 +794,7 @@ void SetKBCallback(void *fptr) {
     SDL_AddEventWatch(KBCallback, NULL);
   }
 }
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 EMSCRIPTEN_KEEPALIVE void AiwnWasmQueuePaste(void) {
   SDL_Event event = {0};
   event.type = SDL_KEYDOWN;
@@ -898,7 +899,7 @@ void InputLoop(void *ul) {
     }
   }
 }
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 void EMInputLoopRun(void *ul) {
   SDL_Event e;
   if (IsCmdLineMode2()) {

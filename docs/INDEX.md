@@ -12,9 +12,12 @@ Start with the [README](../README.MD) or
 - [Formal verification handoff](FORMAL_COVERAGE_HANDOFF.md): scope, verified evidence, and [bounded heap ownership](AIWN_HEAP_OWNERSHIP.md).
 - [Haiku OS port](HAIKU_PORT.md): native `<OS.h>` areas, W^X cloning, and optional `low2g_driver`.
 - [Linux-on-Z (`s390x`) port](S390X_PORT.md): big-endian ELF ABI, transparent sub-word windows, and `qemu-s390x` testing.
-- [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates.
-- [Elbrus E8C2 v5 pipeline optimizations](E2K_PIPELINE_OPTIMIZATIONS.md): RR allocation, `%g18..%g31` spill tier, 6-wide FP, multi-pass VLIW scheduler, if-conversion and `SS.ipd` control.
+- [Elbrus e2k](E2K_PORT.md): native preflight, guest ABI, scheduling and validation gates (native 8SV/E8C2 build verified).
+- [Elbrus E8C2 v5 pipeline optimizations](E2K_PIPELINE_OPTIMIZATIONS.md): RR allocation, `%g18..%g31` spill tier, 6-wide FP, cluster-balanced VLIW scheduling, nested PLS0 hyperblock if-conversion, `SS.ipd` control, and E8C2 hardware `lperf`/ALU measurements.
+- [x86-64 UAsmX64 parity](TASKS.md): 100% (`264,290/264,290`) LTO `HCRT2.BIN` disassembly parity (VEX/EVEX/AVX-512/opmask/FMA3), audited by `tools/audit_uasm_parity.py`.
+- [x86-64 scheduling & i-cache model](../vendor/air/docs/air-sched-model.md): Agner Fog opcode timing table and i-cache cost model v2.
 - [Native sorting benchmark](SORT_BENCHMARK.md): Aiwnios, AIR, Powersort, pdqsort, Fluxsort, libc and HolyC.
+- [Sort correctness proofs](AIWN_SORT_CORRECTNESS.md), [Win32 functional verifier](WIN32_FUNCTIONAL_VERIFIER.md), and [Win32 ownership audit](WIN32_OWNERSHIP_AUDIT.md).
 - [Roadmap and verification snapshots](TASKS.md): known gaps and historical results.
 
 ## JVM

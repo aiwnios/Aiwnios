@@ -6,13 +6,6 @@
  * config headers. */
 #include <stddef.h>
 
-#ifndef AIWNIOS_INSTALL_DIR
-#  if defined(__FreeBSD__)
-#    define AIWNIOS_INSTALL_DIR "/usr/local"
-#  else
-#    define AIWNIOS_INSTALL_DIR "/usr"
-#  endif
-#endif
 
 /* ---- Target architecture (exactly one is 1) ----------------------------- */
 #ifndef AIWN_ARCH_WASM

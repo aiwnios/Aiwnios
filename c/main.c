@@ -1,5 +1,6 @@
+#include "aiwn_arch.h"
 #define SDL_MAIN_HANDLED 1
-#if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !defined(__EMSCRIPTEN__)
+#if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !AIWN_ARCH_WASM
 #  define EMSCRIPTEN_KEEPALIVE
 #endif
 #define AIWN_BOOTSTRAP
@@ -7,7 +8,7 @@
 #include <stdatomic.h>
 
 #include "argtable3.h"
-#if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !defined(__EMSCRIPTEN__)
+#if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !AIWN_ARCH_WASM
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #endif
@@ -27,7 +28,7 @@
 #include "aiwn_que.h"
 #include "aiwn_ui.h"
 #include "aiwn_sock.h"
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #endif
@@ -37,7 +38,7 @@
 #include "hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
 // On Linux this suppresses immintrin.h (its AVX types clash with the
 // compiler's own use of them here).  mingw's SDL headers include x86intrin.h,
 // which needs those AVX types, so the define must not leak into Windows.
@@ -102,7 +103,7 @@ typedef union {
 
 int64_t sdl_window_grab_enable = 0;
 static _Thread_local int embedded_compiler;
-struct arg_lit *arg_help, *arg_overwrite, *arg_new_boot_dir, *arg_asan_enable,
+struct arg_lit *arg_help, *arg_asan_enable,
     *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
                                *arg_grab, *arg_fast_fail, *arg_s,
                                *arg_verify_code, *arg_bootstrap_bin;
@@ -154,7 +155,7 @@ static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity, int64_t ret_v
   AiwnE2kRegisterCImport(ptr, ret_void);
 #endif
   PrsBindCSymbol(name, (int64_t (*)(int64_t *))ptr, arity);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   AiwnWasmRegisterCImport(ptr, name, arity, 0, ret_void);
 #endif
 }
@@ -169,12 +170,12 @@ static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity, int64_t ret_v
                     __builtin_types_compatible_p(__typeof__(ptr),            \
                                                  void (*)(int64_t *))))
 static void PrsAddSymbolNaked(char *name, void *ptr, int64_t arity) {
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
   if (ptr && Fs && Fs->code_heap)
     ptr = CL_MakeNearJumpStub(Fs->code_heap, ptr);
 #endif
   PrsBindCSymbolNaked(name, ptr, arity);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   AiwnWasmRegisterCImport(ptr, name, arity, 1, 0);
 #endif
 }
@@ -211,7 +212,7 @@ static void *MemSetU64(int64_t *dst, int64_t with, int64_t cnt) {
 static int64_t STK_60fps(int64_t *stk) {
   return sixty_fps->count != 0;
 }
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include <pthread.h>
 /* the WASM threads proposal gives us a real worker to act as the
  * TempleOS IRQ clock.  One dedicated pthread samples the clock and publishes
@@ -289,7 +290,7 @@ EMSCRIPTEN_KEEPALIVE void AiwnWasmTouchYield(void) {
 #endif
 
 static int64_t __GetTicksHP(void) {
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   return atomic_load_explicit(&aiwn_wasm_clock_us, memory_order_relaxed);
 #elif defined(_WIN32) || defined(WIN32)
   int64_t GetTicksHP(void);
@@ -316,9 +317,26 @@ static int64_t __GetTicksHP(void) {
 static int64_t __GetTicks(void) {
   return __GetTicksHP() / 1000;
 }
+/* ABI profiles describe the code this binary generates: the wasm-HCRT
+ * emitter (a native host build with AIWN_WASM_HCRT=1) emits Wasm64. */
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_WASM64
+#elif AIWN_ARCH_X86_64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_X86_64
+#elif AIWN_ARCH_AARCH64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_AARCH64
+#elif AIWN_ARCH_RISCV64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_RV64
+#elif AIWN_ARCH_S390X
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_S390X
+#elif AIWN_ARCH_E2K
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_E2K
+#else
+#  error "AirAbiParseSpec: unknown host architecture"
+#endif
 static int64_t AirAbiParseSpec(const char *spec, AirAbiProfile *out) {
   char err[160];
-  if (!spec || air_abi_profile_parse(spec, AIR_ARCH_X86_64, 1, out, err,
+  if (!spec || air_abi_profile_parse(spec, AIWN_AIR_ABI_ARCH, 1, out, err,
                                      sizeof err) != 0) {
     fprintf(stderr, "AirAbi: %s\n", spec ? err : "missing ABI specification");
     return -1;
@@ -584,7 +602,7 @@ static double Arg(double x, double y) {
 }
 static char *AiwniosGetClipboard(void) {
   char *has, *ret;
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   int64_t len = AiwnWasmGetClipboard(NULL, 0);
   if (len >= 0) {
     ret = A_MALLOC(len + 1, NULL);
@@ -606,7 +624,7 @@ static char *AiwniosGetClipboard(void) {
 static void AiwniosSetClipboard(char *c) {
   if (c) {
     SDL_SetClipboardText(c);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
     AiwnWasmSetClipboard(c);
 #endif
   }
@@ -827,7 +845,7 @@ static int bootstrap_read_only_import(const char *name) {
 }
 
 
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
 char *getstkptr() {
   char *ret;
   asm("global.get __stack_pointer\n\t"
@@ -914,14 +932,14 @@ static int64_t STK___GetTicks(int64_t *stk) {
 }
 
 static void STK___Sleep(int64_t *stk) {
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   AiwnWasmAwake();
 #else
   MPSleepHP(stk[0] * 1e3);
 #endif
 }
 
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
 /* HolyC-visible wrapper for a JSPI task switch (see c/wasm_state.c). */
 static int64_t STK_AiwnWasmYield(int64_t *stk) {
   AiwnWasmYield(stk[0], stk[1]);
@@ -951,7 +969,7 @@ static int64_t STK_AiwnWasmPause(int64_t *stk) {
  * min_hits]); the wrappers suspend the calling JSPI stack until JS settles.
  * The EM_ASYNC_JS functions only exist in the Emscripten build, so the native
  * HCRT-builder build must not compile these wrappers. */
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
 static int64_t STK_AiwnWasmProfStart(int64_t *stk) {
   return AiwnWasmProfStart(stk[0], stk[1]);
 }
@@ -1035,7 +1053,7 @@ static void STK_ImportSymbolsToHolyCDirect(int64_t *stk) {
 }
 
 static int64_t STK_IsValidPtr(int64_t *stk) {
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   return 1; // Whoops
 #else
   return IsValidPtr((char *)stk[0]);
@@ -1190,7 +1208,7 @@ static int64_t STK_VFsTrunc(int64_t *stk) {
 }
 static void STK_UpdateScreen(int64_t *stk) {
   UpdateScreen((char *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   AiwnWasmAwake();
 #endif
 }
@@ -1215,7 +1233,7 @@ static void STK_GrPaletteColorSet(int64_t *stk) {
   GrPaletteColorSet(stk[0], stk[1]);
 }
 static void STK_DrawWindowNew(int64_t *stk) {
-#ifndef __EMSCRIPTEN__
+#if !AIWN_ARCH_WASM
   DrawWindowNew();
 #endif
 }
@@ -1458,13 +1476,13 @@ static int64_t CmdLineGetStr(int64_t *stk) {
 }
 
 int64_t CmdLineBootFiles(int64_t *dummy __attribute__((unused))) {
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   return 0;
 #endif
   return (int64_t)(uintptr_t)arg_boot_files->filename;
 }
 int64_t CmdLineBootFileCnt(int64_t *dummy __attribute__((unused))) {
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   return 0;
 #endif
   return arg_boot_files->count;
@@ -1501,7 +1519,7 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
   PrsAddSymbol("CL_TierGetStats", STK_CLTierGetStats, 1);
   PrsAddSymbol("CL_TierLookup", STK_CLTierLookup, 4);
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
   PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);
   PrsAddSymbol("TaskContextGetRBP", AiwnWasmTaskContextGetRBP, 1);
@@ -1515,7 +1533,7 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("AiwnWasmDataUsed", STK_AiwnWasmDataUsed, 0);
   PrsAddSymbol("AiwnWasmDataMark", STK_AiwnWasmDataMark, 0);
   PrsAddSymbol("AiwnWasmDataStart", STK_AiwnWasmDataStart, 0);
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   /* JS self-profiling: EM_ASYNC_JS wrappers exist only in the browser
      build; the native HCRT builder must not bind these symbols. */
   PrsAddSymbol("AiwnWasmProfStart", STK_AiwnWasmProfStart, 2);
@@ -1659,14 +1677,14 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("SetFs", STK_SetHolyFs, 1);
   PrsAddSymbol("Fs", STK_GetHolyFs, 0);
   PrsAddSymbol("WriteProtectMemCpy", STK_WriteProtectMemCpy, 3);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   PrsAddSymbolNaked("GetRBP", &AiwnWasmTaskContextGetFP, 0);
 #else
   PrsAddSymbolNaked("GetRBP", &Misc_BP, 0);
 #endif
   // __Fs and __Gs are special: store the address of the TLS slot directly.
   PrsAddSymbolNaked("__Fs", NULL, 0);
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
   ((CHashExport *)HashFind("__Fs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
       ->val = GetHolyFsPtr();
   PrsAddSymbolNaked("__Gs", NULL, 0);
@@ -1686,7 +1704,7 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("__Sleep", STK___Sleep, 1);
   PrsAddSymbol("ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1);
   PrsAddSymbol("ImportSymbolsToHolyCDirect", STK_ImportSymbolsToHolyCDirect, 2);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   PrsAddSymbolNaked("AIWNIOS_SetJmp", NULL, 1);
   PrsAddSymbolNaked("AIWNIOS_LongJmp", NULL, 1);
   PrsAddSymbolNaked("Call", AiwnWasmCall, 1);
@@ -1827,13 +1845,13 @@ static void BootAiwnios(char *bootstrap_text) {
 static int64_t quit = 0, quit_code = 0;
 static const char *t_drive;
 static char *loaded_hcrt;
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 static char *loaded_hcrt_ptr = NULL;
 #endif
 static void Boot(int64_t *dummy __attribute__((unused))) {
   int64_t len, size, hcrt_size;
   char *hcrt;
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   /* The HolyC CTask class is larger than the C mirror and the scheduler
      (c/wasm_state.c) addresses fields up to ~3 KiB; give the boot task room. */
   Fs = calloc(1, 16384);
@@ -1843,11 +1861,19 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   TaskInit(Fs, NULL, 0);
   char *host_abi;
   {
-    char bin[strlen("HCRT2.BIN") + strlen(t_drive) + 1 + 1];
-    strcpy(bin, t_drive);
-    strcat(bin, "/HCRT2.BIN");
+    /* Heap, not a VLA: t_drive comes from -t/the registry and is unbounded. */
+    const char *drive = t_drive ? t_drive : ".";
+    size_t bin_len = strlen(drive) + sizeof "/HCRT2.BIN";
+    char *bin = malloc(bin_len);
+    if (!bin) {
+      fprintf(stderr, "aiwnios: out of memory\n");
+      exit(1);
+    }
+    snprintf(bin, bin_len, "%s/HCRT2.BIN", drive);
+    size = 0;
     hcrt = FileRead(bin, &size);
     hcrt_size = size;
+    free(bin);
   }
   if (!arg_bootstrap_bin->count && (!hcrt || hcrt_size <= 0)) {
     fprintf(stderr,
@@ -1919,7 +1945,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     len = snprintf(NULL, 0, BOOTSTRAP_FMT, "AARCH64", ";", host_abi, extra);
     char buf[len + 1];
     sprintf(buf, BOOTSTRAP_FMT, "AARCH64", ";", host_abi, extra);
-#elif defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#elif AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
     host_abi = "WASM";
     extra = "";
     len = snprintf(NULL, 0, BOOTSTRAP_FMT, "WASM", "AiwnWasmPause;", host_abi, extra);
@@ -1955,7 +1981,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     AiwnSetBootstrapCompiler(NULL);
   } else
     BootAiwnios(NULL);
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   /* -b is a BUILD: it compiles twice and writes HCRT2.BIN.  It must never
      load or run the runtime it just produced (that is wasm/run.html's job). */
   if (arg_bootstrap_bin->count)
@@ -2013,7 +2039,7 @@ static void ExitAiwnios(int64_t *stk) {
         AiwnPgoReportUseStats();
     }
     AiwniosBye();
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
     /* -b compiles twice and writes HCRT2.BIN; it must NOT continue into the
        runtime tail (WinMgr/GUI).  exit() alone leaves the wasm instance
        callable, so force the emscripten runtime down. */
@@ -2080,7 +2106,7 @@ done:
   return result;
 }
 #endif
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 extern void EMInputLoopRun(void *);
 extern char *LoadMainsWasm(char *, char *);
 
@@ -2104,17 +2130,17 @@ EMSCRIPTEN_KEEPALIVE int EMMainLoop(void) {
   return quit != 0;
 }
 #endif
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 int aiwn_wasm_run_mode; /* 1 = RUN (loads HCRT), 0 = bootstrap */
 #endif
 int main(int argc, char **argv) {
   SDL_SetMainReady();
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   /* Match the clock worker's naming convention on the UI thread. */
   EM_ASM({ self.name = 'aiwn-main'; });
 #endif
   setlocale(LC_ALL, "C");
-#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !AIWN_ARCH_WASM
   {
     AirAbiProfile aiwn_default_abi;
     air_abi_profile_init_preset(AIR_ABI_AIWNIOS_SYSV, &aiwn_default_abi);
@@ -2131,9 +2157,6 @@ int main(int argc, char **argv) {
   __bootstrap_tls();
   void *argtable[] = {
       arg_help = arg_lit0("h", "help", "Show the help message"),
-      arg_overwrite =
-          arg_lit0("o", "overwrite",
-                   "Overwrite the T directory with the installed T template."),
       arg_t_dir = arg_file0("t", NULL, "Directory",
                             "Specify the boot drive(dft is current dir)."),
       arg_bootstrap_bin =
@@ -2141,9 +2164,6 @@ int main(int argc, char **argv) {
                    "Build a new binary with the \"slim\" compiler of aiwnios."),
       arg_asan_enable =
           arg_lit0("a", "address-sanitize", "Enable bounds checking."),
-      arg_new_boot_dir = arg_lit0("n", "new-boot-dir",
-                                  "Create a new boot directory(backs up old "
-                                  "boot directory if present)."),
 #if !defined(WIN32) && !defined(_WIN32)
       arg_fork =
           arg_lit0("f", "fork", "Fork to background (for FreeBSD daemons)"),
@@ -2283,7 +2303,7 @@ int main(int argc, char **argv) {
   else if (arg_bootstrap_bin->count)
     t_drive = "."; // Bootstrap in current directory
   {
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
     if (!t_drive)
       t_drive = ".";
 #elif !defined(WIN32) && !defined(_WIN32)
@@ -2292,60 +2312,31 @@ int main(int argc, char **argv) {
     char *home = ".";
     if (pwd)
       home = pwd->pw_dir;
-    char template_dir[strlen(dft) + strlen(home) + 1];
-    strcpy(template_dir, home);
-    strcat(template_dir, dft);
-    if ((!arg_t_dir->count || arg_overwrite->count ||
-         arg_new_boot_dir->count) &&
-        !arg_bootstrap_bin->count)
-      t_drive = ResolveBootDir(!t_drive ? template_dir : (char *)t_drive,
-                               arg_new_boot_dir->count, AIWNIOS_TEMPLATE_DIR);
-#else
-    int64_t has_installed = 0;
-    char installed_at[MAX_PATH];
-    installed_at[0] = 0;
-    long reg_size = 0;
-    RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Aiwnios", "InstallAt",
-                 RRF_RT_REG_MULTI_SZ, NULL, NULL, &reg_size);
-    if (reg_size > 0) {
-      char inst_dir[reg_size + 1];
-      RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Aiwnios", "InstallAt",
-                   RRF_RT_REG_MULTI_SZ, NULL, inst_dir, &reg_size);
-      strcpy(installed_at, inst_dir);
-      has_installed = 1;
+    if (!arg_t_dir->count && !arg_bootstrap_bin->count) {
+      /* ResolveBootDir() strdup()s the path it keeps. */
+      size_t n = strlen(home) + strlen(dft) + 1;
+      char *home_t = malloc(n);
+      if (!home_t) {
+        fprintf(stderr, "aiwnios: out of memory\n");
+        exit(1);
+      }
+      snprintf(home_t, n, "%s%s", home, dft);
+      t_drive = ResolveBootDir(home_t);
+      free(home_t);
     }
+#else
     char home_dir[MAX_PATH];
     strcpy(home_dir, "");
     SHGetFolderPathA(NULL, CSIDL_PROFILE, NULL, 0, home_dir);
-    // Dumb haCk
-    // Windows doesnt know how to do lowerase C anymore. I dont know what I
-    // fuked up
-    sprintf(home_dir + strlen(home_dir), "\\.local\\share\\aiwnios\\T");
-    if ((!arg_t_dir->count || arg_overwrite->count ||
-         arg_new_boot_dir->count) &&
-        !arg_bootstrap_bin->count) {
-      t_drive = ResolveBootDir(!t_drive ? home_dir : t_drive,
-                               arg_new_boot_dir->count, installed_at);
-      // Dont use system wide directory we are installed in(the place we start
-      // running aiwnios in when installed on windows)
-      if (has_installed && t_drive) {
-        char poo1[MAX_PATH];
-        char poo2[MAX_PATH];
-        GetFullPathNameA(installed_at, MAX_PATH, poo1, NULL);
-        GetFullPathNameA(t_drive, MAX_PATH, poo2, NULL);
-        if (!strcmp(poo1, poo2)) {
-          // Same file
-          t_drive = ResolveBootDir(home_dir, 1, installed_at);
-        }
-      }
-    }
+    snprintf(home_dir + strlen(home_dir), sizeof home_dir - strlen(home_dir),
+             "\\.local\\share\\aiwnios\\T");
+    if (!arg_t_dir->count && !arg_bootstrap_bin->count)
+      t_drive = ResolveBootDir(home_dir);
 #endif
   }
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   aiwn_wasm_run_mode = arg_bootstrap_bin->count == 0;
 #endif
-  if (arg_new_boot_dir->count)
-    exit(EXIT_SUCCESS);
   if (!(arg_cmd_line->count || arg_bootstrap_bin->count)) {
     InitSound();
     if (0 > SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
@@ -2355,7 +2346,7 @@ int main(int argc, char **argv) {
       int64_t l = snprintf(NULL, 0, "Failed to init SDL(%s)", p);
       char buf[l + 1];
       sprintf(buf, "Failed to init SDL(%s)", p);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
       fprintf(stderr, "%s", buf);
 #else
       SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS", buf, NULL);
@@ -2364,7 +2355,7 @@ int main(int argc, char **argv) {
       exit(EXIT_FAILURE);
     }
     user_ev_num = SDL_RegisterEvents(1);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
     /* Start the shared-memory IRQ clock before Boot(): HolyC's early time
      * reads must see a live word, not a zero that never advances. */
     pthread_once(&aiwn_clock_once, aiwn_clock_start);

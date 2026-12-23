@@ -89,15 +89,24 @@ static atomic_uint jit_load_n;
 #endif
 
 int AiwnJitInlineEnabled(void) {
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   return 0;
 #else
-  /* Boot and CLI may toggle this without changing an old HCRT image. */
-  const char *opt = getenv("AIWN_BLOCK_JIT_INLINE");
+  /* Read once per process (getenv hoisting): Boot and the CLI set the
+   * environment before the first compile, and the answer must not depend on
+   * an old HCRT image. -1 = not read yet. */
+  static int enabled = -1;
+  int e = __atomic_load_n(&enabled, __ATOMIC_RELAXED);
+  if (e < 0) {
+    const char *opt = getenv("AIWN_BLOCK_JIT_INLINE");
 #if defined(__e2k__) && AIWN_E2K_DEFAULT_JIT_INLINE
-  if (!opt || !*opt) return 1;
+    if (!opt || !*opt) e = 1;
+    else
 #endif
-  return opt && !strcmp(opt, "1");
+    e = opt && !strcmp(opt, "1");
+    __atomic_store_n(&enabled, e, __ATOMIC_RELAXED);
+  }
+  return e;
 #endif
 }
 

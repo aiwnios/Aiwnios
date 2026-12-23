@@ -71,8 +71,7 @@ set(COMP_OPTS
   -Wnull-dereference
 )
 target_compile_definitions(aiwnios PRIVATE
-  _GNU_SOURCE=1
-  AIWNIOS_INSTALL_DIR="${CMAKE_INSTALL_PREFIX}")
+  _GNU_SOURCE=1)
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
   list(APPEND COMP_OPTS
     -fno-signaling-nans
@@ -114,7 +113,6 @@ elseif (ARCH STREQUAL "s390x")
   list(APPEND COMP_OPTS -fno-plt)
 endif()
 
-target_sources(${PROJECT_NAME} PRIVATE ${C_SOURCES})
 if (AIWN_WASM)
   target_sources(${PROJECT_NAME} PRIVATE wasm_state.c
                  aiwn_wasm_bundle.c wasm_disasm.c)
@@ -167,17 +165,15 @@ if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
     "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
     "${AIWN_AIR_DIR}/src/x64_sysv.c"
     "${AIWN_AIR_DIR}/src/x64_win64.c")
-  if (EXISTS "${AIWN_AIR_DIR}/tools/assemblair/holyc_host.h" AND
-      EXISTS "${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
-    include("${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
-    target_sources(backend_c PRIVATE
-      "${AIWN_AIR_DIR}/tools/assemblair/holyc_host.c"
-      "${AIWN_AIR_DIR}/tools/assemblair/contract.c"
-      ${ASSEMBLAIR_INLINE_SOURCES}
-      "${AIWN_AIR_DIR}/c23/ias/ias_x64.c")
-    target_include_directories(${PROJECT_NAME} PRIVATE "${AIWN_AIR_DIR}/tools/assemblair")
-    target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_HAVE_ASSEMBLAIR=1)
-  endif ()
+  # Assemblair is a required AIR component (Bazel: @air//:assemblair_holyc_host).
+  include("${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
+  target_sources(backend_c PRIVATE
+    "${AIWN_AIR_DIR}/tools/assemblair/holyc_host.c"
+    "${AIWN_AIR_DIR}/tools/assemblair/contract.c"
+    ${ASSEMBLAIR_INLINE_SOURCES}
+    "${AIWN_AIR_DIR}/c23/ias/ias_x64.c")
+  target_include_directories(${PROJECT_NAME} PRIVATE "${AIWN_AIR_DIR}/tools/assemblair")
+  target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_HAVE_ASSEMBLAIR=1)
 endif ()
 if (AIWN_ARCH_E2K)
   set(_air_root "${AIWN_AIR_DIR}")

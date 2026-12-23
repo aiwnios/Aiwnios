@@ -5,7 +5,7 @@
 #if AIWN_ARCH_E2K
 #  include "e2k_encode.h"
 #endif
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include "aiwn_wasm.h"
 #endif
 #include <assert.h>
@@ -149,7 +149,7 @@ static void bc_mark_freed(void *ptr, int64_t total_usable) {
 }
 
 void InitBoundsChecker(void) {
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   fprintf(stderr, "AIWN: -a bounds checker is not supported on WebAssembly; ignoring.\n");
   return;
 #else
@@ -195,7 +195,7 @@ void InitBoundsChecker(void) {
 #endif
 }
 
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
 static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
   if (!bc_enable || hc->is_code_heap || !aiwn_bc_base)
     return NULL;
@@ -335,7 +335,7 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
     abort();
 }
 
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include "platform/mem_wasm.inc"
 #else
 #  if defined(_WIN64) || defined(_WIN32)
@@ -732,7 +732,10 @@ static void slab_release(CMemBlk *blk) {
   while (mem_lock_test_set(&s->lock, 0))
     PAUSE;
   int64_t bumped = s->bump - s->base;
-  for (;;) {
+  /* Never merge past the top order (19): a merged order-20 run has no free
+   * list, and the old code removed the buddy before noticing, then filed the
+   * combined 2^20-page run as a single order-19 block (losing half of it). */
+  for (; k + 1 < 20;) {
     int64_t bytes = 1ll << k;
     int64_t buddy_off = off ^ (bytes * MEM_PAG_SIZE);
     if (buddy_off + bytes * MEM_PAG_SIZE > bumped)
@@ -743,8 +746,6 @@ static void slab_release(CMemBlk *blk) {
     QueRem(&buddy->base);
     if (buddy_off < off)
       off = buddy_off;
-    if (k + 1 >= 20)
-      break;
     ++k;
   }
   CMemBlk *m = (CMemBlk *)(s->base + off);
@@ -873,7 +874,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   return ret;
 #    endif /* !AIWN_OS_BSD_WX */
 }
-#endif /* !defined(__EMSCRIPTEN__) */
+#endif /* !AIWN_ARCH_WASM */
 /* Single-thread fast path: Aiwnios boots single-threaded (including all
  * HCRT AOT compilation) until SpawnCore() flips aiwn_mem_multithreaded=1.
  * While single-threaded, skip all per-alloc/free atomic arena_lock and
@@ -990,7 +991,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
   if (cnt <= 0 || cnt > INT64_MAX - (int64_t)sizeof(CMemUnused) - 64)
     return NULL;
   int old_wnp = mem_set_wnp(0);
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   /* wasm64: valid linear-memory addresses are far below 4 GiB in this port.
      A pointer with bit 32+ set is a stale build-process value; treat it like
      NULL (default heap) instead of dereferencing it. */
@@ -1056,7 +1057,7 @@ void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
       ret = ((CMemBlk *)ret)->rw;
 #endif
     if (!ret) {
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
       {
         static int oom_prints;
         if (oom_prints++ < 8)
@@ -1123,7 +1124,7 @@ big:
   if (mt)
     mem_lock_clear(&hc->locked_flags, 1);
   if (!ret) {
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
     {
       static int big_oom_prints;
       if (big_oom_prints++ < 8)
@@ -1167,7 +1168,7 @@ void __AIWNIOS_Free(void *ptr) {
   int64_t cnt, which_bucket, which_bucket2;
   if (!ptr)
     return;
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
   /* Late-linked functions are table entries owned by the module registry, not
      linear-memory allocations.  Their MIR byte buffers are reclaimed by the
      next compile; freeing a table index as a heap pointer corrupts memory. */
@@ -1328,7 +1329,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     PAUSE;
   for (m = (CMemBlk *)ct->mem_blks.next; &m->base != &ct->mem_blks; m = next) {
     next = (CMemBlk *)m->base.next;
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
     if (bc_in_arena(m)) {
       /* Never munmap/VirtualFree individual blocks carved from bc_arena:
          on 16 KiB-page hosts (macOS Apple Silicon) rounding `b` up to the

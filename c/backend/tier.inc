@@ -196,9 +196,11 @@ static void aiwn_tier_insert_node(CHeapCtrl *heap, AiwnTierNode *node) {
 int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
   const void *task = GetHolyFs();
   uintptr_t native = aiwn_tier_native_owner_id();
-  if (!entry || !heap || !task ||
-      atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock, memory_order_acquire))
-    return 0;
+  if (!entry || !heap || !task) return 0;
+  /* Spin like every other table-lock site: a contended lock is not "no owner". */
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                           memory_order_acquire))
+    PAUSE;
   uint64_t result = 0;
   size_t b = aiwn_tier_addr_bucket(entry);
   for (const AiwnTierNode *node = aiwn_tier_addr_buckets[b]; node; node = node->addr_next) {
@@ -561,11 +563,39 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
   }
 }
 
+/* AIR treats AirSlpCertificate as opaque and client-defined: aiwnios certifies
+ * that the AIR came from its typed CIR lowering and records the codegen target
+ * the SLP packer must respect. One immutable instance per target outlives every
+ * AirTierEntry that references it. */
+struct AirSlpCertificate {
+  uint32_t magic;
+  AirTarget target;
+};
+#define AIWN_SLP_CERT_MAGIC 0x41534c50u /* "ASLP" */
+#define AIWN_SLP_CERT(t) [t] = {AIWN_SLP_CERT_MAGIC, t}
+static const AirSlpCertificate aiwn_slp_certs[] = {
+    AIWN_SLP_CERT(AIR_TARGET_X64_SYSV),  AIWN_SLP_CERT(AIR_TARGET_X64_WIN64),
+    AIWN_SLP_CERT(AIR_TARGET_AARCH64),   AIWN_SLP_CERT(AIR_TARGET_RV64),
+    AIWN_SLP_CERT(AIR_TARGET_WASM64),    AIWN_SLP_CERT(AIR_TARGET_WASM32),
+    AIWN_SLP_CERT(AIR_TARGET_WASM64_AUX), AIWN_SLP_CERT(AIR_TARGET_E2K),
+    AIWN_SLP_CERT(AIR_TARGET_S390X),
+};
+#undef AIWN_SLP_CERT
+
+static const AirSlpCertificate *aiwn_slp_cert_for(AirTarget target) {
+  size_t i = (size_t)target;
+  if (i >= sizeof aiwn_slp_certs / sizeof *aiwn_slp_certs ||
+      aiwn_slp_certs[i].magic != AIWN_SLP_CERT_MAGIC)
+    return NULL;
+  return &aiwn_slp_certs[i];
+}
+
 static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
                               const AirSlpCertificate *cert) {
   (void)ctx;
   (void)caps;
-  if (!f || !cert || f->nasms || f->npins) return 0;
+  if (!f || !cert || cert->magic != AIWN_SLP_CERT_MAGIC || f->nasms || f->npins)
+    return 0;
   /* Tier-1 (warm, no PGO/unroll yet): keep x64 codegen lean and fast.
    * Tier-2+ (hot, live-PGO or unrolled): enable full whole-function x64 passes
    * (vector SSA, var-home reuse, CFG threading, PGO-guided i-cache layout).
@@ -576,8 +606,7 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
     f->x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_VECTOR_SSA |
                         AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT;
   }
-  AirTarget target = (AirTarget)((uintptr_t)cert - 1u);
-  return air_slp_pack_frame(target, f,
+  return air_slp_pack_frame(cert->target, f,
                             AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
                                 AIR_SLP_FMA_NONTRAPPING);
 }
@@ -642,17 +671,15 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   air_tier_config_set_enable_live_pgo(&cfg, env.tier_live_pgo ? 0 : -1);
   air_tier_config_set_pgo_profile(&cfg, AiwnPgoUseProfile());
   /* Counted-loop vectorization: zero keeps AIR's default (enabled, unroll 2,
-   * 48 new values). Negative disables it for this process. These three fields
-   * were appended after the ABI descriptor and AIR does not publish setters
-   * for them yet, so they are the one place we assign the record directly
-   * (the descriptor's size still covers them). */
-  cfg.vectorize_loops = env.vectorize_loops;
-  if (env.vectorize_unroll > 0) cfg.vectorize_unroll = (uint8_t)env.vectorize_unroll;
+   * 48 new values). Negative disables it for this process. */
+  air_tier_config_set_vectorize_loops(&cfg, env.vectorize_loops);
+  if (env.vectorize_unroll > 0)
+    air_tier_config_set_vectorize_unroll(&cfg, (uint8_t)env.vectorize_unroll);
   if (env.vectorize_max_values > 0)
-    cfg.vectorize_max_values = (uint16_t)env.vectorize_max_values;
+    air_tier_config_set_vectorize_max_values(&cfg,
+                                             (uint16_t)env.vectorize_max_values);
   if (!al->f.nasms && !al->f.npins)
-    air_tier_config_set_slp_certificate(
-        &cfg, (const AirSlpCertificate *)((uintptr_t)target + 1u));
+    air_tier_config_set_slp_certificate(&cfg, aiwn_slp_cert_for(target));
 
   AirTierTelemetry *telemetry = NULL;
   if (env.tier_telemetry) {

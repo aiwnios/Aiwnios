@@ -34,11 +34,11 @@ AirPgoMap *AiwnPgoBlockMap(void);
 int AiwnPgoAllocCounters(const char *name, uint32_t nb, uint64_t cfg_hash,
                          uint32_t *base_idx_out);
 
-/* Append the AIRPGO01 block-map trailer to <drive>/HCRT2.BIN after bootstrap. */
+/* Append the AIRPGO02 block-map trailer to <drive>/HCRT2.BIN after bootstrap. */
 void AiwnPgoSaveMap(const char *drive);
 
 /* Phase 2 (AIWN_PGO_GEN=<path> during training runs):
- * Bind the AIRPGO01 block-map trailer embedded in a loaded HCRT2.BIN image. */
+ * Bind the AIRPGO02 block-map trailer embedded in a loaded HCRT2.BIN image. */
 void AiwnPgoBindHcrt(const void *image, size_t size);
 
 /* Flush and merge recorded counters from AiwnPgoCounterArray() into the file

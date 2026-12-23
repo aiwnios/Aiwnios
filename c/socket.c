@@ -70,11 +70,31 @@ static void InitWS2(void) {
   was_init = 1;
 }
 #endif
+/* address/port stay first (HolyC reads them); the socket address is large
+ * enough for IPv6, and len is the size actually filled in. */
 typedef struct CInAddr {
   char *address;
   int64_t port;
-  struct sockaddr_in sa;
+  union {
+    struct sockaddr sa;
+    struct sockaddr_in in4;
+    struct sockaddr_in6 in6;
+    struct sockaddr_storage ss;
+  } u;
+  socklen_t len;
 } CInAddr;
+
+static void in_addr_describe(CInAddr *a) {
+  char text[INET6_ADDRSTRLEN] = "";
+  if (a->u.sa.sa_family == AF_INET6) {
+    inet_ntop(AF_INET6, &a->u.in6.sin6_addr, text, sizeof text);
+    a->port = ntohs(a->u.in6.sin6_port);
+  } else {
+    inet_ntop(AF_INET, &a->u.in4.sin_addr, text, sizeof text);
+    a->port = ntohs(a->u.in4.sin_port);
+  }
+  a->address = A_STRDUP(text, NULL);
+}
 
 typedef struct CNetAddr {
   struct addrinfo *ai;
@@ -246,10 +266,18 @@ int64_t NetRead(int64_t s, char *data, int64_t len) {
 #endif
 }
 static int64_t _PollFor(int64_t _for, int64_t argc, int64_t *argv) {
-  int64_t idx;
+  int64_t idx, found = -1;
+  if (argc <= 0 || !argv)
+    return -1;
+  /* argc comes from the guest: never size a stack VLA with it. */
+  enum { POLL_STACK = 64 };
 #if defined(_WIN32) || defined(WIN32)
   /* Win64 SOCKETs are UINT_PTR-sized; struct pollfd.fd would truncate them. */
-  WSAPOLLFD poll_for[argc];
+  WSAPOLLFD poll_stack[POLL_STACK];
+  WSAPOLLFD *poll_for = argc <= POLL_STACK ? poll_stack
+                                            : malloc(sizeof *poll_for * (size_t)argc);
+  if (!poll_for)
+    return -1;
   for (idx = 0; idx != argc; idx++) {
     poll_for[idx].fd = (SOCKET)argv[idx];
     poll_for[idx].events = _for;
@@ -258,7 +286,11 @@ static int64_t _PollFor(int64_t _for, int64_t argc, int64_t *argv) {
   WSAPoll(poll_for, argc, 0);
 #else
   // This is a snapshot, not a blocking IORING_OP_POLL_ADD subscription.
-  struct pollfd poll_for[argc];
+  struct pollfd poll_stack[POLL_STACK];
+  struct pollfd *poll_for = argc <= POLL_STACK ? poll_stack
+                                                : malloc(sizeof *poll_for * (size_t)argc);
+  if (!poll_for)
+    return -1;
   for (idx = 0; idx != argc; idx++) {
     poll_for[idx].fd = argv[idx];
     poll_for[idx].events = _for;
@@ -268,14 +300,20 @@ static int64_t _PollFor(int64_t _for, int64_t argc, int64_t *argv) {
 #endif
   for (idx = 0; idx != argc; idx++) {
     if (poll_for[idx].revents & POLLHUP) {
-      if (_for & POLLHUP)
-        return idx;
+      if (_for & POLLHUP) {
+        found = idx;
+        break;
+      }
       continue;
     }
-    if (poll_for[idx].revents & _for)
-      return idx;
+    if (poll_for[idx].revents & _for) {
+      found = idx;
+      break;
+    }
   }
-  return -1;
+  if (poll_for != poll_stack)
+    free(poll_for);
+  return found;
 }
 int64_t NetPollForRead(int64_t argc, int64_t *argv) {
   return _PollFor(POLLIN, argc, argv);
@@ -339,22 +377,16 @@ int64_t NetUDPRecvFrom(int64_t s, char *buf, int64_t len, CInAddr **from) {
     *from = NULL;
   CInAddr tmp;
   memset(&tmp, 0, sizeof tmp);
-  socklen_t alen = sizeof(tmp.sa);
+  socklen_t alen = sizeof(tmp.u);
   // Preserve the configured 3 ms SO_RCVTIMEO. A queued RECVMSG can wait
   // indefinitely for readiness instead of respecting this socket timeout.
-  int64_t r = recvfrom(s, buf, len, 0, (struct sockaddr *)&tmp.sa, &alen);
+  int64_t r = recvfrom(s, buf, len, 0, &tmp.u.sa, &alen);
   // SO_RCVTIMEO makes timeout the normal path -- never format an address
   // from an uninitialized struct on error/timeout.
   if (r < 0)
     return r;
-#if defined(WIN32) || defined(_WIN32)
-  char buf2[2048];
-  inet_ntop(tmp.sa.sin_family, &tmp.sa.sin_addr, buf2, 2048);
-  tmp.address = A_STRDUP(buf2, NULL);
-#else
-  tmp.address = A_STRDUP(inet_ntoa(tmp.sa.sin_addr), NULL);
-#endif
-  tmp.port = ntohs(tmp.sa.sin_port);
+  tmp.len = alen > (socklen_t)sizeof(tmp.u) ? (socklen_t)sizeof(tmp.u) : alen;
+  in_addr_describe(&tmp);
   if (from) {
     *from = A_CALLOC(sizeof(CInAddr), NULL);
     **from = tmp;
@@ -377,16 +409,29 @@ CInAddr *NetUDPAddrNew(char *host, int64_t port, int64_t ipv) {
     fam = AF_INET6;
   else
     return NULL;
-  struct hostent *hoste = gethostbyname(host);
-  if (!hoste || !hoste->h_addr)
+  if (!host || port < 0 || port > 65535)
     return NULL;
+  /* getaddrinfo (unlike gethostbyname) resolves AF_INET6 and is reentrant. */
+  struct addrinfo hints, *res = NULL;
+  memset(&hints, 0, sizeof hints);
+  hints.ai_family = (int)fam;
+  hints.ai_socktype = SOCK_DGRAM;
+  if (getaddrinfo(host, NULL, &hints, &res) || !res)
+    return NULL;
+  if (res->ai_addrlen > sizeof(((CInAddr *)0)->u)) {
+    freeaddrinfo(res);
+    return NULL;
+  }
   CInAddr *ret = A_CALLOC(sizeof(CInAddr), NULL);
-  ret->sa.sin_family = fam;
-  ret->sa.sin_port = htons(port);
-  ret->sa.sin_addr = *((struct in_addr *)hoste->h_addr);
+  memcpy(&ret->u, res->ai_addr, res->ai_addrlen);
+  ret->len = (socklen_t)res->ai_addrlen;
+  freeaddrinfo(res);
+  if (fam == AF_INET6)
+    ret->u.in6.sin6_port = htons((uint16_t)port);
+  else
+    ret->u.in4.sin_port = htons((uint16_t)port);
   ret->port = port;
   ret->address = A_STRDUP(host, NULL);
-  memset(&ret->sa.sin_zero, 0, 8);
   return ret;
 }
 
@@ -395,7 +440,7 @@ int64_t NetUDPSendTo(int64_t s, char *buf, int64_t len, CInAddr *to) {
     return -1;
 #if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
   struct iovec vec = {.iov_base = buf, .iov_len = (size_t)len};
-  struct msghdr msg = {.msg_name = &to->sa, .msg_namelen = sizeof(to->sa),
+  struct msghdr msg = {.msg_name = &to->u, .msg_namelen = to->len,
                        .msg_iov = &vec, .msg_iovlen = 1};
   struct io_uring_sqe op = {.opcode = IORING_OP_SENDMSG, .fd = s,
                             .addr = (uintptr_t)&msg, .len = 1};
@@ -403,7 +448,7 @@ int64_t NetUDPSendTo(int64_t s, char *buf, int64_t len, CInAddr *to) {
   if (AiwnRingOne(&op, &result))
     return result;
 #endif
-  return sendto(s, buf, len, 0, (struct sockaddr *)&to->sa, sizeof(to->sa));
+  return sendto(s, buf, len, 0, &to->u.sa, to->len);
 }
 
 void NetUDPAddrDel(CInAddr *a) {

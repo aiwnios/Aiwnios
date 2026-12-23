@@ -431,7 +431,7 @@ endif ()
 # libnuma is only used by c/mem.c's Linux/x86_64 IsValidPtr() fast path.
 # AArch64 takes the native msync() fallback, and the BSDs have no libnuma at
 # all, so avoid both the link dependency and any stub library (see
-# AARCH64_PORT_PLAN.md and c/mem.c:1453-1466).
+# IsValidPtr() in c/mem.c).
 if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND ARCH STREQUAL "x86_64" AND NOT AIWN_WASM)
   target_link_libraries(aiwnios PRIVATE numa)
 endif ()

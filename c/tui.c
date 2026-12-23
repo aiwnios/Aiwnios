@@ -1,9 +1,10 @@
+#include "aiwn_arch.h"
 /* See https://viewsourcecode.org/snaptoken/kilo/
  *
  * Text-mode (TUI) terminal input/output backend for POSIX and Windows.
  */
 #include "aiwn_ui.h"
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 void TermSetKbCb(void *fptr, void *data) {
   (void)fptr;
   (void)data;

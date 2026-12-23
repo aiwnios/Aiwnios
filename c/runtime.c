@@ -161,11 +161,19 @@ __attribute__((visibility("default"), used)) char *WhichFun(char *fptr) {
 /* ---- Cached environment knobs (no getenv() on hot compile paths) -------- */
 static int64_t g_cl_debug = -1, g_dump_ir = -1;
 
-int64_t AiwnClDebugCached(void) {
-  if (g_cl_debug < 0)
-    g_cl_debug = !!getenv("AIWN_CL_DEBUG");
-  return g_cl_debug;
-}
+/* Each knob is published with relaxed atomics: concurrent first readers may
+ * both call getenv(), but they store the same value and never tear. */
+#define AIWN_CACHED_FLAG(var, name)                                          \
+  do {                                                                       \
+    int64_t v_ = __atomic_load_n(&(var), __ATOMIC_RELAXED);                  \
+    if (v_ < 0) {                                                            \
+      v_ = !!getenv(name);                                                   \
+      __atomic_store_n(&(var), v_, __ATOMIC_RELAXED);                        \
+    }                                                                        \
+    return v_;                                                               \
+  } while (0)
+
+int64_t AiwnClDebugCached(void) { AIWN_CACHED_FLAG(g_cl_debug, "AIWN_CL_DEBUG"); }
 
 int64_t AiwnCirLegacyOpt(void) {
 #if AIWN_ARCH_E2K
@@ -180,27 +188,22 @@ int64_t AiwnCirLegacyOpt(void) {
 #endif
 }
 
-int64_t AiwnDumpIRCached(void) {
-  if (g_dump_ir < 0)
-    g_dump_ir = !!getenv("AIWN_DUMP_IR");
-  return g_dump_ir;
-}
+int64_t AiwnDumpIRCached(void) { AIWN_CACHED_FLAG(g_dump_ir, "AIWN_DUMP_IR"); }
 
 const char *AiwnDumpIRFnCached(void) {
-  static const char *cached;
-  static int inited;
-  if (!inited) {
-    cached = getenv("AIWN_DUMP_IR_FN");
-    inited = 1;
+  /* (const char *)1 = not read yet; NULL is a valid cached answer. */
+  static const char *cached = (const char *)1;
+  const char *v = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+  if (v == (const char *)1) {
+    v = getenv("AIWN_DUMP_IR_FN");
+    __atomic_store_n(&cached, v, __ATOMIC_RELEASE);
   }
-  return cached;
+  return v;
 }
 
 int64_t AiwnNoImportCached(void) {
   static int64_t cached = -1;
-  if (cached < 0)
-    cached = !!getenv("AIWN_NO_IMPORT");
-  return cached;
+  AIWN_CACHED_FLAG(cached, "AIWN_NO_IMPORT");
 }
 
 int64_t DoNothing(void) {

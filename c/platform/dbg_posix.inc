@@ -658,6 +658,9 @@ void DebuggerBegin(void) {
     }
   }
 }
+/* -1 until InstallDbgSignalsForThread() latches AIWN_{OBSD,A64}_FAULT. */
+static int dbg_fault_trace = -1;
+
 static void UnblockSignals(void) {
 #  if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) ||      \
       defined(__OpenBSD__) || defined(__NetBSD__)
@@ -687,7 +690,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
      uninitialized made the HolyC handler restore a bogus RIP and fault again
      inside sigreturn. */
   struct sigcontext *sc = __ctx;
-  if (getenv("AIWN_OBSD_FAULT")) {
+  if (dbg_fault_trace > 0) {
     extern char *WhichFun(char *fptr);
     uintptr_t pc = (uintptr_t)sc->sc_rip;
     uintptr_t sp = (uintptr_t)sc->sc_rsp;
@@ -882,7 +885,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   CHashExport *exp;
   // bounded Linux aarch64 fault trace for port debugging.
 #      if defined(__linux__)
-  if (getenv("AIWN_A64_FAULT")) {
+  if (dbg_fault_trace > 0) {
     uint32_t word = 0;
     if (ctx->pc)
       memcpy(&word, (void *)(uintptr_t)ctx->pc, sizeof word);
@@ -893,7 +896,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
             (void *)(uintptr_t)ctx->regs[28], (void *)(uintptr_t)ctx->sp);
   }
 #      elif defined(__APPLE__)
-  if (getenv("AIWN_A64_FAULT")) {
+  if (dbg_fault_trace > 0) {
     extern char *WhichFun(char *fptr);
     uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(ctx->__ss);
     uintptr_t lr = (uintptr_t)arm_thread_state64_get_lr(ctx->__ss);
@@ -1177,6 +1180,16 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 }
 #  endif
 void InstallDbgSignalsForThread(void) {
+  /* SigHandler must not call getenv() (not async-signal-safe): latch the
+   * platform's fault-trace knob before any handler can run. */
+  if (__atomic_load_n(&dbg_fault_trace, __ATOMIC_RELAXED) < 0)
+#if defined(__OpenBSD__)
+    __atomic_store_n(&dbg_fault_trace, getenv("AIWN_OBSD_FAULT") != NULL,
+                     __ATOMIC_RELAXED);
+#else
+    __atomic_store_n(&dbg_fault_trace, getenv("AIWN_A64_FAULT") != NULL,
+                     __ATOMIC_RELAXED);
+#endif
   struct sigaction sa = {
       .sa_flags = SA_SIGINFO,
       .sa_sigaction = SigHandler,

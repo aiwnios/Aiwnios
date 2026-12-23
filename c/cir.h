@@ -124,7 +124,9 @@ void cir_init_arity_lut(void);
 int32_t CIR_OpArityDeltaSlow(const CIRNode *n);
 
 static inline int32_t CIR_OpArityDelta(const CIRNode *n) {
-  if (__builtin_expect(!cir_arity_inited, 0))
+  /* Acquire pairs with the release in cir_init_arity_lut(): a thread that sees
+   * the published state also sees every LUT byte. */
+  if (__builtin_expect(__atomic_load_n(&cir_arity_inited, __ATOMIC_ACQUIRE) != 2, 0))
     cir_init_arity_lut();
   uint32_t op = (uint32_t)n->op;
   if (__builtin_expect(op < 256u, 1)) {

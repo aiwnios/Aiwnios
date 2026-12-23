@@ -675,6 +675,7 @@ re_enter:;
           if (define) {
             new_file = A_MALLOC(sizeof(CLexFile), NULL);
             new_file->dir = NULL;
+            new_file->is_file = 0;
             new_file->last = lex->file;
             new_file->filename = A_STRDUP(define->base.str, NULL);
             new_file->pos = new_file->col = new_file->ln = 0;
@@ -707,6 +708,7 @@ re_enter:;
             lex->flags &= ~LEXF_USE_LAST_CHAR;
             new_file = A_MALLOC(sizeof(CLexFile), NULL);
             new_file->dir = NULL;
+            new_file->is_file = 0;
             new_file->last = lex->file;
             new_file->filename = A_STRDUP(define->base.str, NULL);
             new_file->pos = new_file->col = new_file->ln = 0;

@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "aiwn_env.h"
 #include "backend/options.inc"
 #include "backend/state.inc"
 
@@ -121,7 +122,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   if (size_out) *size_out = 0;
   if (pgo_out) *pgo_out = -1;
   if (!addr) return -1;
-#  if defined(__EMSCRIPTEN__)
+#  if AIWN_ARCH_WASM
   uint64_t idx = (uint64_t)(uintptr_t)addr;
   int64_t base = AiwnWasmBundleBase();
   int64_t count = AiwnWasmBundleCount();
@@ -152,7 +153,7 @@ static char *compile_impl(CCmpCtrl *cc, int64_t *res_sz, char **dbg_info,
     FAIL("AIR Wasm AOT failed on '%s': %s", name && *name ? name : "<anon>",
          why ? why : "unknown");
   }
-#  if defined(__EMSCRIPTEN__)
+#  if AIWN_ARCH_WASM
   if (!info.is_aot) {
     const char *why = NULL;
     char *result = air_try_wasm(cc, &arr, &info, res_sz, dbg_info, &why);
@@ -219,7 +220,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
 #if defined(__APPLE__) && AIWN_ARCH_AARCH64
   int old = SetWriteNP(0);
 #endif
-#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !AIWN_ARCH_WASM
   static _Thread_local int aiwn_abi_fallback_inited;
   if (!aiwn_abi_fallback_inited) {
     AirAbiProfile def_abi;

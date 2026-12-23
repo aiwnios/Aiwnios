@@ -385,6 +385,9 @@ void MPSetProfilerInt(void *fp, int c, int64_t f) {
   if (c < 0 || c >= (int)(sizeof cores / sizeof *cores))
     return;
   if (!fp) {
+    /* Clear the hook first so an already-queued SIGPROF cannot call into a
+     * profiler the guest just tore down. */
+    __atomic_store_n(&cores[c].profiler_int, NULL, __ATOMIC_RELEASE);
     struct itimerval none = {0};
     none.it_value.tv_sec = 0;
     none.it_value.tv_usec = 0;

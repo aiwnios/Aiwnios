@@ -4,12 +4,13 @@
 
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
+#include "aiwn_env.h"
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #  include <emscripten/threading.h>
@@ -223,7 +224,7 @@ void *GetHolyGsPtr(void) {
 void *GetHolyFsPtr(void) {
   return (void *)FS_OFF;
 }
-#elif defined(__EMSCRIPTEN__)
+#elif AIWN_ARCH_WASM
 /* Emscripten pthreads give every worker its own TLS block.  The UI task and
  * the core1 seth task switch Fs/Gs concurrently, so these cannot be ordinary
  * process globals (that made the worker overwrite the main thread's Fs). */
@@ -249,7 +250,7 @@ void *GetHolyGs(void) {
 }
 #endif
 
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
 #  include "platform/multic_wasm.inc"
 #else
 
@@ -275,6 +276,34 @@ static void __sigillhndlr(int sig) {
   (void)sig;
   longjmp(jmpb, 1);
 }
+
+#    if !defined(__OpenBSD__) && !defined(__NetBSD__) && !defined(__HAIKU__)
+#      include <pthread.h>
+static pthread_once_t fsgsbase_once = PTHREAD_ONCE_INIT;
+static int fsgsbase_ok;
+
+static void fsgsbase_probe(void) {
+  int ebx;
+  asm("cpuid"          // Structured Extended Feature Flags Enumeration Leaf
+      : "=b"(ebx)      //         (Initial EAX Value = 07H, ECX = 0)
+      : "a"(7), "c"(0) //       EBX - Bit 00: FSGSBASE. Supports if 1.
+      : "edx");
+  int ok = ebx & 1;
+  if (ok) {
+    /* CPUID can advertise FSGSBASE while the kernel leaves CR4.FSGSBASE off;
+     * the instruction then raises SIGILL. The base written here is replaced
+     * by the caller's own block immediately afterwards. */
+    struct sigaction sa = {.sa_handler = __sigillhndlr}, old_sa;
+    sigaction(SIGILL, &sa, &old_sa);
+    if (!setjmp(jmpb))
+      asm volatile("wrgsbase\t%0" : : "r"((void *)0) : "memory");
+    else
+      ok = 0;
+    sigaction(SIGILL, &old_sa, NULL);
+  }
+  __atomic_store_n(&fsgsbase_ok, ok, __ATOMIC_RELEASE);
+}
+#    endif
 
 #    ifdef __NetBSD__
 static int cb(struct dl_phdr_info *data, size_t len, void *user) {
@@ -324,30 +353,17 @@ void __bootstrap_tls(void) {
   (void)__sigillhndlr;
   (void)jmpb;
 #    else
-  static bool init, fsgsbase;
-  if (!init) {
-    int ebx;
-    asm("cpuid"          // Structured Extended Feature Flags Enumeration Leaf
-        : "=b"(ebx)      //         (Initial EAX Value = 07H, ECX = 0)
-        : "a"(7), "c"(0) //       EBX - Bit 00: FSGSBASE. Supports if 1.
-        : "edx");
-    fsgsbase = ebx & 1;
-    init = true;
-  }
-  void *tls = calloc(1, 0x10) - 0xF0;
-  if (fsgsbase) {
-    struct sigaction sa = {.sa_handler = __sigillhndlr};
-    sigaction(SIGILL, &sa, 0);
-    if (!setjmp(jmpb))
-      asm("wrgsbase\t%0" : : "r"(tls));
-    else
-      fsgsbase = false;
-    sa.sa_handler = SIG_DFL;
-    sigaction(SIGILL, &sa, 0);
-    if (!fsgsbase)
-      goto sysc;
+  /* Probe FSGSBASE once per process: the SIGILL handler, jmp_buf and the
+   * result are process-global, so concurrent core threads must not race it. */
+  pthread_once(&fsgsbase_once, fsgsbase_probe);
+  /* %gs:0xF0/0xF8 hold HolyFs/HolyGs; the block is owned by this thread for
+   * the lifetime of the process (core threads never exit). */
+  void *tls = calloc(1, 0x100);
+  if (!tls)
+    _Exit(-1);
+  if (__atomic_load_n(&fsgsbase_ok, __ATOMIC_ACQUIRE)) {
+    asm volatile("wrgsbase\t%0" : : "r"(tls) : "memory");
   } else {
-  sysc:
     if (!__setgs(tls)) // both syscall and sysarch return 0 on success
       return;
     fprintf(stderr, "\e[0;31mCRITICAL\e[0m: Unable to set %%gs: %s\n",
@@ -412,7 +428,7 @@ typedef struct {
 #    include <errno.h>
 #    ifdef __APPLE__
 #      include <pthread/qos.h>
-#    elif !defined(__EMSCRIPTEN__) && !defined(__HAIKU__)
+#    elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
 #      include <sched.h>
 #      include <sys/resource.h>
 #    endif
@@ -503,7 +519,7 @@ static INIT_ONCE win_cpu_count_once = INIT_ONCE_STATIC_INIT;
 static int64_t win_guest_cpu_count = 1;
 static int win_allowed_cpus[GUEST_CPU_LIMIT];
 static int win_allowed_cpu_count = 0;
-#  elif !defined(__EMSCRIPTEN__) && !AIWN_OS_HAIKU
+#  elif !AIWN_ARCH_WASM && !AIWN_OS_HAIKU
 static int startup_allowed_cpus[GUEST_CPU_LIMIT];
 static int startup_allowed_cpu_count = 0;
 #  endif
@@ -530,7 +546,7 @@ static void aiwn_raise_thread_priority(int urgent) {
 #    elif defined(__APPLE__)
   pthread_set_qos_class_self_np(
       urgent ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
-#    elif !defined(__EMSCRIPTEN__) && !defined(__HAIKU__)
+#    elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
   int saved_errno = errno;
   if (setpriority(PRIO_PROCESS, 0, urgent ? -5 : -2) != 0) {
     /* Unprivileged processes cannot lower nice below 0; ignore silently. */
@@ -559,7 +575,8 @@ static void aiwn_raise_thread_priority(int urgent) {
 static void aiwn_pin_thread_affinity(int core) {
   if (core < 0)
     return;
-  const char *no_aff = getenv("AIWN_NO_AFFINITY");
+  static const char *no_aff_env = AIWN_ENV_UNREAD;
+  const char *no_aff = aiwn_env_once_str(&no_aff_env, "AIWN_NO_AFFINITY");
   if (no_aff && no_aff[0] != '\0' && no_aff[0] != '0')
     return;
   /* Ensure the startup topology snapshot is populated before pinning.
@@ -594,7 +611,7 @@ static void aiwn_pin_thread_affinity(int core) {
       idx -= cnt;
     }
   }
-#    elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#    elif defined(__linux__) && !AIWN_ARCH_WASM
   int target = -1;
   if (startup_allowed_cpu_count > 0) {
     target = startup_allowed_cpus[core % startup_allowed_cpu_count];

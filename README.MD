@@ -1,6 +1,6 @@
 # Aiwnios
 
-Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR** (Aiwnios Intermediate Representation). It bootstraps `HCRT2.BIN` directly from `Src/`, JIT-compiles HolyC on demand through a 3-tier optimizer, and runs the TempleOS desktop, games, and DolDoc environment natively across six CPU architectures, in WebAssembly (`wasm64`) with zero x86 emulation, or on the JVM (JDK 24+/25).
+Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR** (Aiwnios Intermediate Representation). It bootstraps `HCRT2.BIN` directly from `Src/`, JIT-compiles HolyC on demand through a multi-tier optimizer (Tier 0 → Tier 1 → Tier 2, plus Tier 3 when `AIWN_TIER3=1`), and runs the TempleOS desktop, games, and DolDoc environment natively across five CPU architectures (`x86_64`, `aarch64`, `riscv64`, `e2k`, `s390x`), in WebAssembly (`wasm64`) with zero x86 emulation, or on the JVM (JDK 24+/25).
 
 [Documentation Index](docs/INDEX.md) · [Build & Test Guide](docs/BUILD_AND_TEST.md) · [Architecture](docs/ARCHITECTURE.md) · [Wasm64 Architecture](docs/WASM_ARCHITECTURE.md) · [Model Checking](docs/MODEL_CHECKING.md) · [JVM Port](ports/jvm/README.md)
 
@@ -24,10 +24,10 @@ All builds stay out-of-tree (`bazel-bin/`, `build-native/`, `build-wasm/`), keep
 
 | Target | OS / Environment | Codegen | Highlights |
 |---|---|---|---|
-| `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | AIR | Full LTO on both `aiwnios` and 100% of `HCRT2.BIN` (`clang` + `mold`/`lld` + `cmake/hcrt_bin.ld`), Linux `io_uring` (`SINGLE_ISSUER`/`DEFER_TASKRUN`), Win32 `NtCreateTimer2` & `NtCreateFile`, BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
+| `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | AIR | Full LTO on both `aiwnios` and 100% of `HCRT2.BIN` (`clang` + `mold`/`lld` + `cmake/hcrt_bin.ld`), frame-relative LLVM GEP emission, Agner Fog x64 opcode/i-cache v2 scheduling, 100% `UAsmX64` disassembly parity (`264,290/264,290` via `tools/audit_uasm_parity.py`), Linux `io_uring` (`SINGLE_ISSUER`/`DEFER_TASKRUN`), Win32 `NtCreateTimer2` & `NtCreateFile`, BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
 | `aarch64` | Linux, macOS (Apple Silicon) | AIR | Reserved `x28` TLS on Linux/macOS, 100% Full-LTO `HCRT2.BIN` on Linux Clang, `MAP_JIT` W^X on macOS |
 | `riscv64` | Linux (`RV64IMAFDC` / `LP64D`) | AIR | Native or `qemu-riscv64` |
-| `e2k` | Elbrus Linux (v5+) | AIR | 6-wide VLIW packet scheduler, register windows, `%lsr1` hardware loops ([E2K guide](docs/E2K_PORT.md)) |
+| `e2k` | Elbrus Linux (v5+/8SV E8C2) | AIR | 6-wide VLIW packet scheduler with cluster-balancing, nested PLS0 hyperblock if-conversion, counted-loop unrolling/packed ops, `%lsr1` hardware loops, native CMake/lcc build verification ([E2K guide](docs/E2K_PORT.md), [pipeline notes](docs/E2K_PIPELINE_OPTIMIZATIONS.md)) |
 | `s390x` | Linux on Z (`z10+`) | AIR | Big-endian ELF ABI, transparent `.u8[0]` sub-word windows ([s390x guide](docs/S390X_PORT.md)) |
 | `wasm64` | Chromium 137+, Firefox 153+, Node.js 26 | AIR | Native `memory64` JIT+AOT, zero x86 emulation, JSPI, `exnref`, SIMD128 ([Wasm64 guide](docs/WASM_ARCHITECTURE.md)) |
 | JVM | JDK 24+ / 25 (desktop JAR) | AIR | Standalone architecture-independent port under [`ports/jvm/`](ports/jvm/README.md) |
@@ -94,7 +94,7 @@ Links with `-fno-omit-frame-pointer` so `Caller()` and `CallerRep` walk the fram
 
 ### Linux Elbrus `e2k`
 
-Native Elbrus builds use CMake with MCST `lcc` (`-march=elbrus-v5 -mtune=elbrus-8c2`, `-fwhole` in Release; Bazel and Clang are not supported on `e2k`). `build-native.sh` automatically selects CMake and `lcc` on Elbrus hosts. Requires SDL2 built with `SDL_X11_SHARED=OFF` (see [docs/E2K_PORT.md](docs/E2K_PORT.md)):
+Native Elbrus builds use CMake with MCST `lcc` (`-march=elbrus-v5 -mtune=elbrus-8c2 -funroll-scale=2.0`, `-fwhole` in Release; Bazel and Clang are not supported on `e2k`). `build-native.sh` automatically selects CMake and `lcc` on Elbrus hosts; LTO (`-fwhole`) takes several minutes at final link, so pass `-DAIWN_LTO=OFF` for fast local iteration. `AIR_EXPERIMENTAL_E2K_SSA`/`UNROLL`/`PACKED` default `ON` with `AIWN_E2K_DEFAULT_AOT_SSA=1`, `AOT_UNROLL=4`, `JIT_UNROLL=1` (stock `PACKED=0`, `aligned-aot-trial` profile `PACKED=32/BANKS=4`). Requires SDL2 built with `SDL_X11_SHARED=OFF` (see [docs/E2K_PORT.md](docs/E2K_PORT.md)):
 
 ```sh
 # Preflight host capability check
@@ -244,7 +244,7 @@ Aiwnios compiles HolyC directly to native `wasm64` (`memory64`, both the AOT `HC
 # Serve locally with COOP/COEP + Document-Policy: js-profiling headers
 ./scripts/serve-wasm.sh            # open http://127.0.0.1:8114/wasm/run.html
 
-# Run 12-case headless Node.js Wasm64 regression suite (no browser required)
+# Run 17-case headless Node.js Wasm64 regression suite (no browser required)
 ./scripts/test-wasm.sh
 ./scripts/test-wasm.sh varoom talons zrun   # focused subset
 ```
@@ -292,7 +292,7 @@ Aiwnios verifies its concurrency, memory, sorting, and compiler invariants out-o
 # Include Frama-C WP proofs (requires Frama-C + Z3)
 ./scripts/verify-models.sh --frama-c
 
-# LibFuzzer + ASan/UBSan/TSan fuzzing across c/ (10 targets)
+# LibFuzzer + ASan/UBSan/TSan fuzzing across c/ (11 targets)
 ./scripts/fuzz-c.sh 10
 ```
 

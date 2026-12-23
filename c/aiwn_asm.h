@@ -1,4 +1,5 @@
 #pragma once
+#include "aiwn_arch.h"
 #include <stdint.h>
 #ifdef _WIN32
 extern void Misc_ForceYield(void);
@@ -151,7 +152,7 @@ extern int64_t TempleOS_Call(void (*fptr)(void));
 extern int64_t TempleOS_CallVaArgs(void (*fptr)(void), int64_t argc,
                                    int64_t *argv);
 
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 int64_t FFI_CALL_TOS_0_FEW_INSTS(void *fptr, int64_t iterations);
 void AiwnWasmPause(void);
 #  define PAUSE AiwnWasmPause()

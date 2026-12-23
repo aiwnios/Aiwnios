@@ -1,14 +1,14 @@
 /* End-to-end Profile-Guided Optimization (AIWN_PGO) runtime & HCRT map glue.
  *
  * Why this splits responsibility with AIR (`air/pgo.h`):
- *   - AIR owns `AIPGO001` profile loading, lossless saturating accumulation,
- *     structural `air_pgo_cfg_hash()`, Q16 `branch_prob` derivation
+ *   - AIR owns `AIPGO001` v2 profile loading, lossless saturating accumulation,
+ *     `air_pgo_fn_fingerprint()`, Q16 `branch_prob` derivation
  *     (`air_pgo_derive_hints`), atomic merge-save (`air_pgo_profile_merge_save`),
- *     `AirPgoMap` / `AirPgoSession` / `AIRPGO01` LE serialization, and generic
+ *     `AirPgoMap` / `AirPgoSession` / `AIRPGO02` LE serialization, and generic
  *     AOT IR counter splicing (`air_pgo_instrument_fn` / `air_pgo_emit_counter_ptr`).
  *   - Aiwnios owns only what is specific to the HCRT2.BIN AOT/boot format:
  *     the 2 MiB BSS `__aiwn_pgo_counters` symbol, appending/binding the
- *     temporary `AIRPGO01` trailer in `HCRT2.BIN`, and the `AIWN_PGO_*`
+ *     temporary `AIRPGO02` trailer in `HCRT2.BIN`, and the `AIWN_PGO_*`
  *     environment variable plumbing. */
 #include "aiwn_pgo.h"
 
@@ -32,9 +32,20 @@ typedef struct {
 } PgoEnv;
 
 static PgoEnv pgo_env_get(void) {
+  /* 0 = unread, 1 = being read, 2 = published. One thread fills `cached`;
+   * others wait so no reader observes a half-written struct. */
   static _Atomic int inited = 0;
   static PgoEnv cached;
-  if (!atomic_load_explicit(&inited, memory_order_acquire)) {
+  int st = atomic_load_explicit(&inited, memory_order_acquire);
+  if (st != 2) {
+    int expect = 0;
+    if (!atomic_compare_exchange_strong_explicit(&inited, &expect, 1,
+                                                 memory_order_acquire,
+                                                 memory_order_acquire)) {
+      while (atomic_load_explicit(&inited, memory_order_acquire) != 2)
+        ;
+      return cached;
+    }
     const char *inst = getenv("AIWN_PGO_INSTRUMENT");
     int instrument = (inst && *inst && strcmp(inst, "0") != 0);
     const char *tr = getenv("AIWN_PGO_TRACE");
@@ -47,7 +58,7 @@ static PgoEnv pgo_env_get(void) {
      * produces unprofiled training images, USE consumes collected profiles. */
     if (instrument) use_path = NULL;
     cached = (PgoEnv){instrument, trace, gen_path, use_path};
-    atomic_store_explicit(&inited, 1, memory_order_release);
+    atomic_store_explicit(&inited, 2, memory_order_release);
   }
   return cached;
 }

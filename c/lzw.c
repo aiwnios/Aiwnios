@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 typedef uint64_t lzw_node;
 typedef uint32_t bitres_t;
@@ -79,13 +80,9 @@ static void lzw_init(struct lzw_state *state) {
   lzw_reset(state);
 }
 
-int64_t lzw_decompress(const uint8_t *src, size_t slen, uint8_t *dest,
-                       size_t dlen) {
-  static struct lzw_state _state, *state = &_state;
-  // The only caller (window icon) decompresses a complete buffer on every
-  // call.  The old persistent static state left rptr at EOF after the first
-  // call, so redraws returned 0 without touching dest (uninitialized pixels).
-  // Reinitialize per complete buffer; also makes concurrent callers safe.
+static int64_t lzw_decompress_state(struct lzw_state *state,
+                                    const uint8_t *src, size_t slen,
+                                    uint8_t *dest, size_t dlen) {
   lzw_init(state);
 
   // Keep local copies so that we can exit and continue without losing bits.
@@ -114,6 +111,9 @@ int64_t lzw_decompress(const uint8_t *src, size_t slen, uint8_t *dest,
         lzw_reset(state);
       continue;
     } else if (code == CODE_EOF) {
+      break;
+    } else if (state->must_reset) {
+      // The 16-bit code table is full; anything but CLEAR is a corrupt stream.
       break;
     }
 
@@ -166,4 +166,19 @@ int64_t lzw_decompress(const uint8_t *src, size_t slen, uint8_t *dest,
     state->tree.prev_code = code;
   }
   return wptr;
+}
+
+int64_t lzw_decompress(const uint8_t *src, size_t slen, uint8_t *dest,
+                       size_t dlen) {
+  // The only caller (window icon) decompresses a complete buffer on every
+  // call.  The old persistent static state left rptr at EOF after the first
+  // call, so redraws returned 0 without touching dest (uninitialized pixels).
+  // Each call owns its state (concurrent callers are safe); the 512 KiB node
+  // table is too large for task stacks, so it lives on the heap.
+  struct lzw_state *state = malloc(sizeof *state);
+  if (!state)
+    return 0;
+  int64_t n = lzw_decompress_state(state, src, slen, dest, dlen);
+  free(state);
+  return n;
 }

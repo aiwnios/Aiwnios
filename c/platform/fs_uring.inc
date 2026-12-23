@@ -76,7 +76,8 @@ static void AiwnRingKeyInit(void) {
 // A restricted kernel, old ABI or exhausted ring budget costs one probe per
 // host thread, not a failing setup syscall on each subsequent file access.
 static int AiwnRingInit(AiwnRing *r) {
-  const char *mode = getenv("AIWN_IO_URING");
+  static const char *mode_env = AIWN_ENV_UNREAD;
+  const char *mode = aiwn_env_once_str(&mode_env, "AIWN_IO_URING");
   if (mode && !strcmp(mode, "off"))
     return -ENOTSUP;
   pthread_once(&ring_once, AiwnRingKeyInit);
@@ -171,7 +172,8 @@ static int AiwnRingInit(AiwnRing *r) {
   // still use the ring if the process has no fixed-file budget.
   r->direct = false;
 #ifdef IORING_FEAT_CQE_SKIP
-  const char *fixed = getenv("AIWN_IO_URING_FIXED");
+  static const char *fixed_env = AIWN_ENV_UNREAD;
+  const char *fixed = aiwn_env_once_str(&fixed_env, "AIWN_IO_URING_FIXED");
   if ((p.features & IORING_FEAT_CQE_SKIP) && (!fixed || strcmp(fixed, "0"))) {
     int empty = -1;
     r->direct = !syscall(__NR_io_uring_register, r->fd, IORING_REGISTER_FILES,

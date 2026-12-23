@@ -1,8 +1,9 @@
 # Narrow E2K frame SSA
 
-Build the optional pass with `-DAIR_EXPERIMENTAL_E2K_SSA=ON`.
-`AIWN_E2K_SSA=1` selects it for AOT compilation only. Unset is stock.
-Set it when compiling an AOT module or running `-db` to build HCRT.
+The AIR build option `AIR_EXPERIMENTAL_E2K_SSA` `ON` by default (and
+`AIWN_E2K_DEFAULT_AOT_SSA=1`), so native E2K builds enable it for AOT
+compilation by default; `AIWN_E2K_SSA=0` disables it.
+Select it when compiling an AOT module or running `-db` to build HCRT.
 Setting it while loading an existing image does not rewrite it.
 `AIWN_E2K_STATS=1` reports admitted functions; disable stats for timing.
 
