@@ -20,6 +20,12 @@ Measured on full HCRT2.BIN bootstrap (`AIWN_E2K_STATS=1`, 14,878 compiled functi
 | + D5: `IFCONV` (predicated diamonds + `,sm` + pred RR) | 425,396 | 466,241 | 18.27% | 120,185 / 213,805 / 41,164 | 3,832 / 3,146 | 120,552 / 60,521 | 6,355,520 |
 | + D6: `IPD_POLICY` + copy coalescing (prior defaults) | 424,106 | 465,306 | 18.29% | 119,637 / 213,215 / 41,131 | 3,832 / 3,146 | 120,552 / 60,521 | 6,368,232 |
 | + D7-D11: `ADDR_FOLD`, `FP_OPT`, `TYPED_LOCALS`/`VALUE_ARGS` (+`F64`, per-var escape), Wide RR, `%g26..%g31` callee-saved bank, JIT TCO, E2K inlining | **364,396** | **431,854** | **19.75%** | **106,927 / 171,108 / 46,382** (`4,741` 6-slot!) | 3,880 / 3,090 | **110,214 / 52,156** | **5,744,880** |
+| + D12 (Dec 23, AIR `f4b2c1d`): nested PLS0 hyperblock `IFCONV`, default `SSA=1`/`AOT_UNROLL=4`/`PACKED=ON`, cluster-balanced sibling-operand `e2k_sched.c`, hoisted `aiwn_env_snapshot()` (6,065 AOT units) | **260,904** | **318,911** | **20.4%** (`1.222` ALCs/pkt) | **82,182 / 114,368 / 38,297** (`4,730` 6-slot) | **2,584 / 2,194** | — | **4,141,160** |
+
+> **Hardware notes (E8C2 rev 3, `iset=5`, `lperf`)**:
+> - `AIR_E2K_OPT_IFCONV` (nested PLS0 hyperblock if-conversion) is both **2.7% faster to compile** (`5.244s` vs `5.389s` `-db` bootstrap) and **4.2% smaller** (`-226 KB`), while 3-pass `SCHED_LEVEL=2` accounts for `+11.4%` compile time (`+0.60s`) and is therefore gated to AOT/Tier-2+ (Tier-1 JIT uses single-pass `SCHED_L1`).
+> - `Mat4x4MulXYZ` (`Code Size: 0x240`, 29 packets, 7 `nop` lines): cluster-balanced sibling-operand scheduling splits Y/Z FP chains across both clusters (`faddd,0`+`faddd,3`, `fmuld,0`+`fmuld,3`), shrinking `0x248 → 0x240`. Verified via `lcc -O3` that `e2k-8c2` (`iset=5`) has no scalar `fmad` (`fma()` calls `libm $fma`; scalar FMA is `iset >= 6`), so serial 4-stage `((m0*x+m1*y)+m2*z)+m3` chains remain latency-bound (`lperf`: `749M TICKS`, `376M EXEC`, `0.503 EXEC/TICKS`).
+> - Note on `lcc -fwhole` (E2K LTO): final link takes several minutes on E8C2; `CMakeLists.txt` warns and recommends `-DAIWN_LTO=OFF` for fast local iteration.
 
 ---
 
