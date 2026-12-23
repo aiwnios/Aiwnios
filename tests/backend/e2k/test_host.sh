@@ -21,7 +21,7 @@ run ./test_host
 "$CC" -std=gnu11 -O2 -pthread -ffunction-sections -fdata-sections \
   -Wl,--gc-sections -Werror=implicit-function-declaration \
   -Wno-incompatible-pointer-types -Wno-int-conversion -Wno-pointer-sign \
-  -I"$build/c" -I"$root/c" -I"$root" -I"$air/include" \
+  -I"$build/c" -I"$root/c" -I"$root" -I"$air/include" -I"$air/src" \
   "$root/tests/backend/e2k/test_threads.c" \
   "$root/c/e2k_runtime.c" "$root/c/ffi_gen.c" "$root/c/multic.c" "$root/c/backend.c" \
   "$root/c/cque.c" "$root/c/mem.c" "$air/src/e2k_gateway.S" \
@@ -30,6 +30,6 @@ run ./test_host
 run ./test_threads
 "$CC" -std=gnu11 -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections \
   -Werror=implicit-function-declaration -Wno-incompatible-pointer-types \
-  -I"$build/c" -I"$root/c" -I"$root" -I"$air/include" \
+  -I"$build/c" -I"$root/c" -I"$root" -I"$air/include" -I"$air/src" \
   "$root/tests/backend/e2k/test_slots.c" -o test_slots
 run ./test_slots

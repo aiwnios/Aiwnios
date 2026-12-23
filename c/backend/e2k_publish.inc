@@ -214,6 +214,15 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   }
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
   al->f.e2k_opt_flags = air_e2k_opt_flags();
+  if (!info->is_aot) {
+    /* Tier-1 JIT: use basic-block list scheduling (SCHED_L1) without
+     * hyperblock if-conversion or multi-pass L2 scheduling unless explicitly
+     * requested via environment; AOT and Tier-2+ keep full hyperblock opts. */
+    if (!getenv("AIWN_E2K_IFCONV"))
+      al->f.e2k_opt_flags &= ~(uint32_t)AIR_E2K_OPT_IFCONV;
+    if (!getenv("AIWN_E2K_SCHED_LEVEL"))
+      al->f.e2k_opt_flags &= ~(uint32_t)AIR_E2K_OPT_SCHED_L2;
+  }
   al->f.use_cfg_analysis = info->is_aot;
 #if AIR_EXPERIMENTAL_E2K_SSA
   al->f.e2k_ssa_flags = air_e2k_ssa_flags(info->is_aot);
