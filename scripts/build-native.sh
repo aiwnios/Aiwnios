@@ -410,8 +410,11 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     lto_dir="$staging/lto"
     lto_clang="${CC:-clang}"
     case "$lto_clang" in *clang*) ;; *) lto_clang=clang ;; esac
-    arch_flags=(-march=native)
-    case "$BUILD_ARCH" in x86_64|amd64) arch_flags+=(-mno-red-zone) ;; esac
+    arch_flags=()
+    case "$BUILD_ARCH" in
+      x86_64|amd64) arch_flags=(-march=native -mno-red-zone) ;;
+      aarch64|arm64) arch_flags=(-mno-sve) ;;
+    esac
     target_flags=()
     case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*) target_flags=(--target="${BUILD_ARCH}-unknown-linux-gnu") ;; esac
     python3 "$ROOT/tools/hcrt_patch_table.py" split "$staging/HCRT2.BIN" "$lto_dir/hdr_prefix.bin" "$lto_dir/base_code.bin"
@@ -424,7 +427,7 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
       lto_ld=mold
       lto_ld_flags=()
     fi
-    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -march=native -fuse-ld="$lto_ld" -nostdlib \
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 "${arch_flags[@]}" -fuse-ld="$lto_ld" -nostdlib \
       -Wl,-r "${lto_ld_flags[@]}" \
       "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
     printf '.section .hcrt.hdr.prefix,"a",@progbits\n.incbin "%s/hdr_prefix.bin"\n.section .hcrt.base,"ax",@progbits\n.incbin "%s/base_code.bin"\n' "$lto_dir" "$lto_dir" \

@@ -18,8 +18,8 @@ submodule](#air-submodule) initialized. For a first run see the
 
 | Script | Purpose |
 |---|---|
-| `scripts/build-native.sh [--bootstrap]` | Build native `build-native/aiwnios` using AIR (`--bootstrap` also emits & verifies `HCRT2.BIN` with `Errs:0`). |
-| `scripts/test-native.sh [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
+| `scripts/build-native.sh [--bootstrap] [--hcrt-lto|--no-hcrt-lto]` | Build native `build-native/aiwnios` using AIR (`--bootstrap` emits `HCRT2.BIN` with `Errs:0`; `--hcrt-lto` runs 100% Full-LTO `HCRT2.BIN` via AIR LLVM IR + `mold`/`lld` + `cmake/hcrt_bin.ld`, auto-enabled when `CC=clang`). |
+| `scripts/test-native.sh [--hcrt-lto|--no-hcrt-lto] [--talons] [--workloads]` | Build native binary, run `-db` bootstrap, JIT smoke, multicore (`t_mp_threads.HC`), and optional headless Talons/workload suites. |
 | `scripts/test-riscv64.sh [--talons] [--workloads]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons/workload suites. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.zst`, compile slim `aiwnios.wasm`, and pack `assets.pack.zst` into `build-wasm/site/`. |

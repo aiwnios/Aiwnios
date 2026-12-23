@@ -510,9 +510,11 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
     set(_lto "${CMAKE_BINARY_DIR}/hcrt_lto")
     set(_ld "${CMAKE_CURRENT_SOURCE_DIR}/cmake/hcrt_bin.ld")
     set(_pt "${CMAKE_CURRENT_SOURCE_DIR}/tools/hcrt_patch_table.py")
-    set(_hcrt_arch_flags -march=native)
+    set(_hcrt_arch_flags)
     if (ARCH STREQUAL "x86_64")
-      list(APPEND _hcrt_arch_flags -mno-red-zone)
+      list(APPEND _hcrt_arch_flags -march=native -mno-red-zone)
+    elseif (ARCH STREQUAL "aarch64")
+      list(APPEND _hcrt_arch_flags -mno-sve)
     endif ()
     set(_hcrt_target_flags)
     if (WIN32)
@@ -531,7 +533,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
       COMMAND "${CMAKE_COMMAND}" -E env "AIWN_HCRT_LLVM_LTO_DIR=${_lto}" ${BUILD_CMD}
       COMMAND "${AIWN_HCRT_PYTHON3}" "${_pt}" split "${CMAKE_CURRENT_SOURCE_DIR}/HCRT2.BIN" "${_lto}/hdr_prefix.bin" "${_lto}/base_code.bin"
       COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 -fPIC -fno-plt ${_hcrt_arch_flags} -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module -c "${_lto}/hcrt_lto.ll" -o "${_lto}/hcrt_lto.bc"
-      COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 -march=native "-fuse-ld=${_hcrt_lto_linker}" -nostdlib -Wl,-r ${_hcrt_lto_extra} "${_lto}/hcrt_lto.bc" -o "${_lto}/hcrt_lto_code.o"
+      COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 ${_hcrt_arch_flags} "-fuse-ld=${_hcrt_lto_linker}" -nostdlib -Wl,-r ${_hcrt_lto_extra} "${_lto}/hcrt_lto.bc" -o "${_lto}/hcrt_lto_code.o"
       COMMAND sh -c "printf '.section .hcrt.hdr.prefix,\"a\",@progbits\\n.incbin \"%s/hdr_prefix.bin\"\\n.section .hcrt.base,\"ax\",@progbits\\n.incbin \"%s/base_code.bin\"\\n' '$1' '$1' | '$2' $3 -x assembler -c - -o '$1/hcrt_base.o'" _ "${_lto}" "${_aiwn_hcrt_lto_clang}" "${_hcrt_target_flags}"
       COMMAND sh -c "printf '.section .hcrt.patch,\"a\",@progbits\\n.byte 0\\n' | '$2' $3 -x assembler -c - -o '$1/dummy_patch.o'" _ "${_lto}" "${_aiwn_hcrt_lto_clang}" "${_hcrt_target_flags}"
       COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,${_ld}" -Wl,--export-dynamic -Wl,--no-pie -Wl,-O3 "${_lto}/hcrt_base.o" "${_lto}/hcrt_lto_code.o" "${_lto}/dummy_patch.o" -o "${_lto}/hcrt_pass1.elf"

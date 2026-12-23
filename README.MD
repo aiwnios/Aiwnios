@@ -24,8 +24,8 @@ All builds stay out-of-tree (`bazel-bin/`, `build-native/`, `build-wasm/`), keep
 
 | Target | OS / Environment | Codegen | Highlights |
 |---|---|---|---|
-| `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | AIR | Full LTO (`clang` + `mold`/`lld`), Linux `io_uring`, Win32 `NtCreateTimer2` (`100 ns` units, no `winmm`), BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
-| `aarch64` | Linux, macOS (Apple Silicon) | AIR | Reserved `x28` TLS on Linux/macOS, `MAP_JIT` W^X on macOS |
+| `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | AIR | Full LTO on both `aiwnios` and 100% of `HCRT2.BIN` (`clang` + `mold`/`lld` + `cmake/hcrt_bin.ld`), Linux `io_uring` (`SINGLE_ISSUER`/`DEFER_TASKRUN`), Win32 `NtCreateTimer2` & `NtCreateFile`, BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
+| `aarch64` | Linux, macOS (Apple Silicon) | AIR | Reserved `x28` TLS on Linux/macOS, 100% Full-LTO `HCRT2.BIN` on Linux Clang, `MAP_JIT` W^X on macOS |
 | `riscv64` | Linux (`RV64IMAFDC` / `LP64D`) | AIR | Native or `qemu-riscv64` |
 | `e2k` | Elbrus Linux (v5+) | AIR | 6-wide VLIW packet scheduler, register windows, `%lsr1` hardware loops ([E2K guide](docs/E2K_PORT.md)) |
 | `s390x` | Linux on Z (`z10+`) | AIR | Big-endian ELF ABI, transparent `.u8[0]` sub-word windows ([s390x guide](docs/S390X_PORT.md)) |
@@ -44,8 +44,12 @@ Requires `gcc` or `clang`, `libsdl2-dev`, `libnuma-dev` (for `IsValidPtr()` NUMA
 # Bazel (default) + HCRT2.BIN bootstrap -> build-native/aiwnios
 ./scripts/build-native.sh --bootstrap
 
-# Clang + full LTO + mold release build
+# Clang + full LTO + mold release build (also full-LTOs 100% of HCRT2.BIN via AIR LLVM IR + ld.lld)
 bazel build --config=clang --config=release //:aiwnios //:hcrt
+
+# Explicitly toggle HCRT2.BIN LLVM LTO with build-native.sh (auto-enabled when CC=clang)
+CC=clang ./scripts/build-native.sh --bootstrap --hcrt-lto
+./scripts/build-native.sh --bootstrap --no-hcrt-lto
 
 # 3-phase Profile-Guided Optimization (instrument -> train -> rebuild HCRT2.BIN)
 ./scripts/build-native.sh --pgo
