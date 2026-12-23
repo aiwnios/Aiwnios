@@ -11,7 +11,27 @@ static void WinBoostThreadPriority(HANDLE thread) {
 
 #include "multic_win32_timer.inc"
 
-static int64_t pf_prof_active;
+/* One bit per core; cores[] has 128 entries, so one int64_t was too small.
+ * Written under pf_prof_lock, read lock-free by the sampler thread. */
+#define PF_PROF_WORDS ((sizeof cores / sizeof *cores + 63) / 64)
+static uint64_t pf_prof_active[PF_PROF_WORDS];
+static inline int pf_prof_is_active(int64_t c) {
+  return (int)((__atomic_load_n(&pf_prof_active[c >> 6], __ATOMIC_ACQUIRE) >>
+                (c & 63)) & 1u);
+}
+static inline void pf_prof_set(int64_t c, int on) {
+  uint64_t bit = 1ull << (c & 63);
+  if (on)
+    __atomic_fetch_or(&pf_prof_active[c >> 6], bit, __ATOMIC_RELEASE);
+  else
+    __atomic_fetch_and(&pf_prof_active[c >> 6], ~bit, __ATOMIC_RELEASE);
+}
+static inline int pf_prof_any(void) {
+  for (size_t w = 0; w < PF_PROF_WORDS; w++)
+    if (__atomic_load_n(&pf_prof_active[w], __ATOMIC_ACQUIRE))
+      return 1;
+  return 0;
+}
 static WinTimer pf_prof_timer;
 static HANDLE pf_prof_thread;
 static int pf_prof_run;
@@ -35,6 +55,8 @@ int64_t GetTicksHP(void) {
   InitOnceExecuteOnce(&win_qpc_once, WinInitQpc, NULL, NULL);
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
+  if (win_qpc_freq.QuadPart <= 0) /* QPC is documented never to fail on XP+. */
+    return 0;
   return (t.QuadPart - win_qpc_start.QuadPart) * 1e6 / win_qpc_freq.QuadPart;
 }
 
@@ -78,7 +100,7 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   }
   cores[core].thread = thread;
   WinBoostThreadPriority(thread);
-  nproc++;
+  __atomic_fetch_add(&nproc, 1, __ATOMIC_RELEASE);
 }
 
 #include "multic_win32_sleep.inc"
@@ -169,8 +191,11 @@ static void WinProfTramp(void) {
 }
 
 static void WinProfSampleAll(void) {
-  for (int i = 0; i < nproc; ++i) {
-    if (!Bt(&pf_prof_active, i))
+  int64_t n = __atomic_load_n(&nproc, __ATOMIC_ACQUIRE);
+  if (n > (int64_t)(sizeof cores / sizeof *cores))
+    n = (int64_t)(sizeof cores / sizeof *cores);
+  for (int i = 0; i < n; ++i) {
+    if (!pf_prof_is_active(i))
       continue;
     CCPU *c = cores + i;
     if (!c->thread || !c->alt_stack || !c->profiler_int)
@@ -234,12 +259,12 @@ void MPSetProfilerInt(void *fp, int c, int64_t f) {
       core->alt_stack = VirtualAlloc(
           0, 65536, MEM_TOP_DOWN | MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     }
-    if (nproc <= c)
-      nproc = c + 1;
+    if (__atomic_load_n(&nproc, __ATOMIC_RELAXED) <= c)
+      __atomic_store_n(&nproc, c + 1, __ATOMIC_RELEASE);
     core->profiler_freq = f;
     core->profiler_int = fp;
     core->next_prof_int = 0;
-    LBts(&pf_prof_active, c);
+    pf_prof_set(c, 1);
     if (!pf_prof_thread && WinTimerCreate(&pf_prof_timer)) {
       int64_t tick_us = (f > 0 && f < 1000) ? f : 1000;
       int64_t tick_100ns = tick_us * 10;
@@ -260,9 +285,9 @@ void MPSetProfilerInt(void *fp, int c, int64_t f) {
       }
     }
   } else {
-    LBtr(&pf_prof_active, c);
+    pf_prof_set(c, 0);
     core->profiler_int = NULL;
-    if (!pf_prof_active && pf_prof_thread) {
+    if (!pf_prof_any() && pf_prof_thread) {
       __atomic_store_n(&pf_prof_run, 0, __ATOMIC_RELEASE);
       /* Trigger an immediate expiration to unblock WinWaitSingle cleanly. */
       WinTimerSet(&pf_prof_timer, -1, 0);

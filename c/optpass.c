@@ -19,17 +19,13 @@ static int64_t IsConst(CIRNode *rpn) {
   return 0;
 }
 
-// cvttsd2si truncates & out of range/NaNs will output INT64_MIN
-// instead of trapping. a bare cast would ub on such inputs in the compiler
-static int64_t F642I64(double d) {
+// Constant-folded F64 bitwise/shift ops are type-punned: they combine the
+// IEEE-754 bit patterns, exactly like the runtime code paths. This must be a
+// pure bitcast on every target; an x86-only cvttsd2si-style clamp made folds
+// of large/NaN operands diverge between hosts.
+static int64_t F64Bits(double d) {
   int64_t ret;
-#ifdef __x86_64__
-  // magic number is 0x43e0000000000000
-  if (!(d > -9.223372036854776e18) || !(d < 9.223372036854776e18))
-    ret = (int64_t)(1ull << 63);
-  else
-#endif
-    __builtin_memcpy(&ret, &d, sizeof d);
+  __builtin_memcpy(&ret, &d, sizeof d);
   return ret;
 }
 
@@ -789,7 +785,7 @@ loop:
           SET_AB;
           rpn->op = IC_F64;
           // type punned
-          rpn->integer = F642I64(a) & F642I64(b);
+          rpn->integer = F64Bits(a) & F64Bits(b);
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
@@ -807,7 +803,7 @@ loop:
         if (rpn->raw == RT_F64) {
           SET_AB;
           rpn->op = IC_F64;
-          rpn->integer = F642I64(a) ^ F642I64(b);
+          rpn->integer = F64Bits(a) ^ F64Bits(b);
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
@@ -843,7 +839,7 @@ loop:
           SET_AB;
           rpn->op = IC_F64;
           // same as IC_AND
-          rpn->integer = F642I64(a) | F642I64(b);
+          rpn->integer = F64Bits(a) | F64Bits(b);
         } else {
           SET_A2B2;
           rpn->op = IC_I64;
@@ -1030,8 +1026,8 @@ loop:
       if (BOTH_CONST) {
         if (rpn->raw == RT_F64) {
           SET_AB;
-          uint64_t ua = (uint64_t)F642I64(a);
-          uint64_t ub = (uint64_t)F642I64(b);
+          uint64_t ua = (uint64_t)F64Bits(a);
+          uint64_t ub = (uint64_t)F64Bits(b);
           rpn->op = IC_F64;
           rpn->integer = (int64_t)(ua << (ub & 63u)); // Type punning
         } else {
@@ -1047,8 +1043,8 @@ loop:
       if (BOTH_CONST) {
         if (rpn->raw == RT_F64) {
           SET_AB;
-          int64_t sa = F642I64(a);
-          uint64_t ub = (uint64_t)F642I64(b);
+          int64_t sa = F64Bits(a);
+          uint64_t ub = (uint64_t)F64Bits(b);
           rpn->op = IC_F64;
           rpn->integer = sa >> (ub & 63u); // Type punning
         } else {
@@ -1481,13 +1477,6 @@ static void PrepareCIR(CCmpCtrl *cctrl, int backend_owns_optimization) {
 char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
               CHeapCtrl *heap) {
   CIRNode *r;
-#if defined(__riscv)
-  // nested asm parsing can pop the current CCodeCtrl without leaving a
-  // valid thread-local cctrl->code_ctrl.  The compile has its own context, so use it
-  // when the TLS pointer is stale/NULL instead of dereferencing NULL below.
-  if (!cctrl->code_ctrl && cctrl->code_ctrl)
-    cctrl->code_ctrl = cctrl->code_ctrl;
-#endif
   int64_t old_flags = cctrl->flags;
   PrepareCIR(cctrl, CL_BackendOwnsOptimizations(!!(cctrl->flags & CCF_AOT_COMPILE)));
   // Populate only the index links the Rust backend actually reads:

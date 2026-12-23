@@ -925,8 +925,27 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
     if (hdr.file_size != size || memcmp(hdr.abi, "S390", sizeof hdr.abi))
       throw(READ_NUM("BINM", int32_t));
 #else
-    if (!memcmp(hdr.abi, "E2K", sizeof hdr.abi) ||
-        !memcmp(hdr.abi, "S390", sizeof hdr.abi))
+    /* Accept only this host's little-endian ABI tags (see CMain.HC). The
+     * header's file_size may be shorter than the buffer: HCRT2.BIN can carry
+     * an appended JIT-inline footer, but never a truncated module. */
+    static const char host_abis[][4] = {
+#  if AIWN_ARCH_X86_64
+        {'X', '8', '6', 0}, {'O', 'X', '8', '6'},
+#  elif AIWN_ARCH_AARCH64
+        {'A', 'R', 'M', 0}, {'O', 'A', 'R', 'M'},
+#  elif AIWN_ARCH_RISCV64
+        {'R', 'V', '6', '4'},
+#  elif AIWN_ARCH_WASM
+        {'W', 'A', 'S', 'M'},
+#  else
+#    error "load_module: no BIN ABI tag for this little-endian host"
+#  endif
+    };
+    int abi_ok = 0;
+    for (size_t i = 0; i < sizeof host_abis / sizeof *host_abis; i++)
+      abi_ok |= !memcmp(hdr.abi, host_abis[i], sizeof hdr.abi);
+    if (!abi_ok || hdr.file_size < (int64_t)sizeof(CBinFile) ||
+        hdr.file_size > size)
       throw(READ_NUM("BINM", int32_t));
 #endif
     if (hdr.module_align_bits < 0 || hdr.module_align_bits > 30 ||
@@ -944,6 +963,10 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   /* Align bfh->data (module_base, rip==0) to a 4 KiB page boundary so
    * page-separated AOT code and writable globals never share a host page. */
   char *raw_buf = A_MALLOC(size + 4096, hc);
+  if (!raw_buf) {
+    SetWriteNP(old);
+    throw(READ_NUM("BINM", int32_t));
+  }
   uintptr_t data_off = offsetof(CBinFile, data);
   uintptr_t aligned_data = (((uintptr_t)raw_buf + data_off) + 4095u) & ~(uintptr_t)4095u;
   bfh = (CBinFile *)(aligned_data - data_off);
@@ -974,6 +997,9 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
     LoadPass1((char *)bfh_addr + bfh_addr->patch_table_offset, bfh_addr->data,
               0, buf_end);
 #endif
+    /* A rejected embedded image intentionally keeps raw_buf: LoadPass1 has
+     * already published its exports into Fs->hash_table, so freeing it would
+     * leave dangling CHash entries until the disk HCRT shadows them. */
     if (boot_hcrt == 2 &&
         !HashSingleTableFind("AiwnEmbeddedHcrtV1", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1)) {
 #if AIWN_ARCH_E2K

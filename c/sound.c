@@ -53,15 +53,12 @@ static uint8_t *WriteSample(uint8_t *out, int8_t v) {
       big = f64u.i;
     }
   } else {
-    if (SDL_AUDIO_ISSIGNED(have.format)) {
-      // Bigest positive for type
-      big = (1ull << (SDL_AUDIO_BITSIZE(have.format) - 1)) - 1;
-      big *= !!v * copysign(volume, v);
-    } else {
-      // Unsigned formats are centered at 1<<(bits-1), not zero.
-      big =
-          (1ll << (SDL_AUDIO_BITSIZE(have.format) - 1)) + (int64_t)(v * volume);
-    }
+    /* Scale the int8 amplitude to the format's full range in both cases;
+     * unsigned formats are centered at 1<<(bits-1) instead of zero (the old
+     * unsigned path added the raw int8, i.e. near-silence above 8 bits). */
+    int64_t half = 1ll << (SDL_AUDIO_BITSIZE(have.format) - 1);
+    int64_t scaled = (int64_t)((double)v / 127. * volume * (double)(half - 1));
+    big = SDL_AUDIO_ISSIGNED(have.format) ? scaled : half + scaled;
   }
   if (SDL_AUDIO_ISBIGENDIAN(have.format))
     switch (bitsz) {

@@ -994,6 +994,7 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
     if (rw)
       *rw = NULL;
     LBtr(&obsd_shm_lock, 0);
+    return -1; /* page 0 is a valid offset: never report it on failure */
   } else {
     foffset = OBSD_SexyBuddyAlloc(0, len / ps, 31, hc->buddies) * ps;
     int64_t flen;
@@ -1015,7 +1016,21 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
     }
     if (new)
       shm_unlink(the_name); // OpenBSD keeps them until all fd's are closed
+    if (p1 == MAP_FAILED || p2 == MAP_FAILED)
+      OBSD_SexyBuddyFree(foffset / ps, len / ps, 31, hc->buddies);
     LBtr(&obsd_shm_lock, 0);
+    if (p1 == MAP_FAILED || p2 == MAP_FAILED) {
+      /* Never register MAP_FAILED in the RW/RX pair tree. */
+      if (p1 != MAP_FAILED)
+        munmap(p1, len);
+      if (p2 != MAP_FAILED)
+        munmap(p2, len);
+      if (low32_rx)
+        *low32_rx = NULL;
+      if (rw)
+        *rw = NULL;
+      return -1;
+    }
     if (low32_rx)
       *low32_rx = p1;
     if (rw)

@@ -732,7 +732,10 @@ static void slab_release(CMemBlk *blk) {
   while (mem_lock_test_set(&s->lock, 0))
     PAUSE;
   int64_t bumped = s->bump - s->base;
-  for (;;) {
+  /* Never merge past the top order (19): a merged order-20 run has no free
+   * list, and the old code removed the buddy before noticing, then filed the
+   * combined 2^20-page run as a single order-19 block (losing half of it). */
+  for (; k + 1 < 20;) {
     int64_t bytes = 1ll << k;
     int64_t buddy_off = off ^ (bytes * MEM_PAG_SIZE);
     if (buddy_off + bytes * MEM_PAG_SIZE > bumped)
@@ -743,8 +746,6 @@ static void slab_release(CMemBlk *blk) {
     QueRem(&buddy->base);
     if (buddy_off < off)
       off = buddy_off;
-    if (k + 1 >= 20)
-      break;
     ++k;
   }
   CMemBlk *m = (CMemBlk *)(s->base + off);
