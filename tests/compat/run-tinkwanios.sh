@@ -18,8 +18,13 @@ ExitAiwnios(0);
 HC
 
 # The command shell can return status zero after a HolyC compile error.
-out=$("$bin" -dc -t "$stage" run_tinkwanios.HC 2>&1) ||
-  { printf '%s\n' "$out"; exit 1; }
+rc=0
+out=$("$bin" -dc -t "$stage" run_tinkwanios.HC 2>&1) || rc=$?
+if ((rc != 0)); then
+  printf '%s\n' "$out"
+  echo "run-tinkwanios.sh: ${fixture##*/} failed with exit code $rc" >&2
+  exit 1
+fi
 printf '%s\n' "$out"
 if grep -Eq 'ERROR:|BF FAIL ' <<< "$out"; then exit 1; fi
 grep -Eq '^TINKWANIOS_FIXTURE_DONE[[:space:]]*$' <<< "$out"

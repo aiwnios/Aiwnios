@@ -36,13 +36,15 @@ SECTIONS {
 
   .rodata : ALIGN(16) {
     *(.rodata .rodata.*)
+    *(.data.rel.ro .data.rel.ro.*)
+    *(.openbsd.randomdata .openbsd.randomdata.*)
     . = ALIGN(16);
   }
 
   .data : ALIGN(16) {
     __hcrt_lto_data_start = .;
-    *(.data .data.*)
-    *(.bss .bss.* COMMON)
+    *(.data .data.* .sdata .sdata.*)
+    *(.bss .bss.* .sbss .sbss.* COMMON)
     . = ALIGN(16);
     __hcrt_lto_data_end = .;
   }
