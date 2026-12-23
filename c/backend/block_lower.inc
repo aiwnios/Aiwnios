@@ -3247,7 +3247,8 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
     }
   }
   if (named) CL_AotFuncAdd(name,index);
-  if (getenv("AIWN_AIR_WASM_AOT_TRACE"))
+  static int wasm_aot_trace = -1;
+  if (aiwn_env_once_set(&wasm_aot_trace, "AIWN_AIR_WASM_AOT_TRACE"))
     fprintf(stderr,"air-wasm-aot owned %s index=%llu bytes=%zu\n",
             name,(unsigned long long)index,body.size);
   if (size) *size=0;
@@ -3664,8 +3665,16 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   const AirJvmRequest *jvm = air_jvm_request(cc, info);
   if (jvm) jvm_return_raw = air_holyc_result(cc);
 #endif
-  /* Empty function fast path (single IC_NOP) */
-  {
+  /* Empty function fast path (single IC_NOP). JIT-only and only for
+   * zero-parameter, non-vararg, non-JVM functions: AOT bodies need symbol,
+   * signature and inline registration, JVM requests need an export, and a
+   * function with parameters must pop them (callee cleanup) and publish its
+   * f64 mask, all of which the full lowering path does. */
+  if (!info->is_aot && !info->is_vargs && info->param_count == 0
+#if AIWN_BLOCK_NATIVE
+      && !jvm
+#endif
+  ) {
     int nn = 0, only_nop = 1;
     for (int i = 1; i < ir->n_order; i++) {
       if (!ir->order[i]) continue;
@@ -3690,8 +3699,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       aiwn_flush_code(p, sizeof nop_bytes);
 #endif
       char *entry = (char *)aiwn_publish_code_ptr(p);
-      if (!info->is_aot)
-        aiwn_tier_track_direct(heap, entry, 0);
+      aiwn_tier_track_direct(heap, entry, 0);
+      fnsig_add((uint64_t)(uintptr_t)entry, 0, 0, 0);
       if (size) *size = (int64_t)sizeof nop_bytes;
       if (dbg) dbg[0] = entry;
       free((void *)(uintptr_t)cc->backend_user_data0);

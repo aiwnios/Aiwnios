@@ -119,9 +119,20 @@ typedef struct {
 
 static HcrtLlvmState hcrt_llvm_state;
 static int hcrt_llvm_inited;
+/* The capture state is process-global; AOT compiles may run on any core. */
+static atomic_flag hcrt_llvm_lock = ATOMIC_FLAG_INIT;
+static void hcrt_llvm_acquire(void) {
+  while (atomic_flag_test_and_set_explicit(&hcrt_llvm_lock, memory_order_acquire))
+    PAUSE;
+}
+static void hcrt_llvm_release(void) {
+  atomic_flag_clear_explicit(&hcrt_llvm_lock, memory_order_release);
+}
 
+/* Names longer than this would be truncated by the fixed llvm_name buffer. */
+#define HCRT_LLVM_MAX_NAME 160
 static int hcrt_llvm_valid_name(const char *s) {
-  if (!s || !*s) return 0;
+  if (!s || !*s || strlen(s) > HCRT_LLVM_MAX_NAME) return 0;
   for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
     if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
           (*p >= '0' && *p <= '9') || *p == '_'))
@@ -156,9 +167,18 @@ static int hcrt_llvm_valid_sym(const char *s) {
   return 1;
 }
 
+/* Mangled slot symbols must be unique per (name, addend). When escaping
+ * would overflow `out`, the tail is replaced by a hash of the full key, so
+ * two long names sharing a prefix can never collide by truncation. */
 static void hcrt_llvm_format_slot_sym(char *out, size_t cap,
                                       const char *name, int64_t addend) {
+  enum { HASH_SUFFIX = 20 }; /* "__h" + 16 hex + NUL */
+  uint64_t h = 1469598103934665603ull;
+  for (const unsigned char *p = (const unsigned char *)name; *p; ++p)
+    h = (h ^ *p) * 1099511628211ull;
+  h = (h ^ (uint64_t)addend) * 1099511628211ull;
   size_t pos = 0;
+  int truncated = 0;
   for (const unsigned char *p = (const unsigned char *)name; *p && pos + 6 < cap; ++p) {
     if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
         (*p >= '0' && *p <= '9') || *p == '_') {
@@ -166,6 +186,7 @@ static void hcrt_llvm_format_slot_sym(char *out, size_t cap,
     } else {
       pos += (size_t)snprintf(out + pos, cap - pos, "_x%02x_", (unsigned)*p);
     }
+    if (p[1] && pos + 6 >= cap) truncated = 1;
   }
   out[pos] = '\0';
   if (addend > 0 && pos + 24 < cap) {
@@ -173,6 +194,13 @@ static void hcrt_llvm_format_slot_sym(char *out, size_t cap,
   } else if (addend < 0 && pos + 24 < cap) {
     snprintf(out + pos, cap - pos, "__off_m%llx",
              (unsigned long long)(-(uint64_t)addend));
+  } else if (addend) {
+    truncated = 1;
+  }
+  if (truncated && cap > HASH_SUFFIX) {
+    pos = strlen(out);
+    if (pos > cap - HASH_SUFFIX) pos = cap - HASH_SUFFIX;
+    snprintf(out + pos, cap - pos, "__h%016llx", (unsigned long long)h);
   }
 }
 
@@ -348,7 +376,14 @@ static void hcrt_llvm_emit_blob(HcrtStrBuf *out, unsigned fn_id, int idx,
   hcrt_sb_printf(out, "\", align %zu\n", align ? align : 1);
 }
 
+static void hcrt_llvm_capture_aot_locked(const AirLower *al, CCmpCtrl *cc);
 static void hcrt_llvm_capture_aot(const AirLower *al, CCmpCtrl *cc) {
+  hcrt_llvm_acquire();
+  hcrt_llvm_capture_aot_locked(al, cc);
+  hcrt_llvm_release();
+}
+
+static void hcrt_llvm_capture_aot_locked(const AirLower *al, CCmpCtrl *cc) {
   if (!hcrt_llvm_ensure_init()) return;
   const char *fname = CL_AotFunName(cc);
   if (!fname || !*fname || !hcrt_llvm_valid_name(fname)) return;
@@ -419,7 +454,14 @@ static void hcrt_llvm_capture_aot(const AirLower *al, CCmpCtrl *cc) {
   hcrt_llvm_state.captured++;
 }
 
+static void hcrt_llvm_finish_locked(void);
 void AiwnHcrtLlvmLtoFinish(void) {
+  hcrt_llvm_acquire();
+  hcrt_llvm_finish_locked();
+  hcrt_llvm_release();
+}
+
+static void hcrt_llvm_finish_locked(void) {
   if (!hcrt_llvm_inited || !hcrt_llvm_state.active) return;
   hcrt_llvm_state.active = 0;
 
@@ -521,9 +563,17 @@ void AiwnHcrtLlvmLtoFinish(void) {
   snprintf(ll_path, sizeof ll_path, "%s/hcrt_lto.ll", hcrt_llvm_state.dir);
   snprintf(syms_path, sizeof syms_path, "%s/hcrt_lto_syms.txt", hcrt_llvm_state.dir);
 
-  if (!hcrt_llvm_state.ll.oom && !syms.oom) {
-    (void)AiwnHostWriteFile(ll_path, hcrt_llvm_state.ll.data, hcrt_llvm_state.ll.len);
-    (void)AiwnHostWriteFile(syms_path, syms.data, syms.len);
+  if (hcrt_llvm_state.ll.oom || syms.oom) {
+    fprintf(stderr, "HCRT-LLVM-LTO: out of memory; nothing written to %s\n",
+            hcrt_llvm_state.dir);
+  } else if (!AiwnHostWriteFile(ll_path, hcrt_llvm_state.ll.data,
+                                hcrt_llvm_state.ll.len) ||
+             !AiwnHostWriteFile(syms_path, syms.data, syms.len)) {
+    /* The link step must not pick up a stale/partial pair. */
+    fprintf(stderr, "HCRT-LLVM-LTO: failed to write %s or %s\n", ll_path,
+            syms_path);
+    remove(ll_path);
+    remove(syms_path);
   }
   free(hcrt_llvm_state.ll.data);
   free(syms.data);

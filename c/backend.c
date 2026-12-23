@@ -35,6 +35,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "aiwn_env.h"
 #include "backend/options.inc"
 #include "backend/state.inc"
 

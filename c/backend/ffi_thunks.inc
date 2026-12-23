@@ -224,7 +224,8 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
 #if defined(__APPLE__)
   SetWriteNP(old);
 #endif
-  if (getenv("AIWN_A64_FAULT"))
+  static int a64_fault_trace = -1;
+  if (aiwn_env_once_set(&a64_fault_trace, "AIWN_A64_FAULT"))
     fprintf(stderr, "AIWN_FFI_THUNK fptr=%p arity=%d at=%p\n", fptr, n, exec);
   CL_RegisterFFIThunk(exec);
   return exec;
@@ -679,7 +680,7 @@ void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
    * preserved verbatim, and NOT registered as an STK FFI thunk. */
   if ((uintptr_t)target < 0x70000000ULL)
     return target;
-#  if !AIWN_ARCH_WASM && !AIWN_ARCH_E2K && !AIWN_ARCH_JVM
+#  if !AIWN_ARCH_WASM && !AIWN_ARCH_E2K
   __atomic_store_n(&aiwn_tier_release_heap_hook, aiwn_tier_release_heap,
                    __ATOMIC_RELEASE);
 #  endif

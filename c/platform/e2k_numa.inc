@@ -4,13 +4,15 @@
 #include <sys/syscall.h>
 #include "e2k_numa_plan.h"
 #include "../e2kconfig.h"
+#include "../aiwn_env.h"
 
 /* Bind a pinned worker thread's future anonymous mmap / MAlloc / NewVirtualChunk
  * first-touches to its local NUMA node via Linux MPOL_PREFERRED (gracefully
  * falls back to remote nodes if local DRAM is full; zero libnuma dependency). */
 static void e2k_numa_bind_mempolicy(int node) {
   if (node < 0 || node >= 64) return;
-  const char *opt = getenv("AIWN_E2K_NUMA_MEM");
+  static const char *numa_mem_env = AIWN_ENV_UNREAD;
+  const char *opt = aiwn_env_once_str(&numa_mem_env, "AIWN_E2K_NUMA_MEM");
   int on = AIWN_E2K_DEFAULT_NUMA_MEM;
   if (opt && *opt)
     on = (!strcmp(opt, "0") || !strcmp(opt, "off")) ? 0 : 1;

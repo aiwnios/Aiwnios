@@ -4,6 +4,7 @@
 
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
+#include "aiwn_env.h"
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
@@ -574,7 +575,8 @@ static void aiwn_raise_thread_priority(int urgent) {
 static void aiwn_pin_thread_affinity(int core) {
   if (core < 0)
     return;
-  const char *no_aff = getenv("AIWN_NO_AFFINITY");
+  static const char *no_aff_env = AIWN_ENV_UNREAD;
+  const char *no_aff = aiwn_env_once_str(&no_aff_env, "AIWN_NO_AFFINITY");
   if (no_aff && no_aff[0] != '\0' && no_aff[0] != '0')
     return;
   /* Ensure the startup topology snapshot is populated before pinning.

@@ -49,7 +49,7 @@ static void hcrt_task_census(CCmpCtrl *cc, const CLIrArray *ir,
     if (d->kind == DK_BYTES)
       fprintf(stderr, "hcrt-deps: blob %zu %zu\n", d->len, d->align);
     else if (d->misc && (d->kind == DK_RELOC || d->kind == DK_SHORT) &&
-             *CL_RelocName(d->misc))
+             CL_RelocName(d->misc) && *CL_RelocName(d->misc))
       fprintf(stderr, "hcrt-deps: address %s\n", CL_RelocName(d->misc));
   }
   free(call_slots);

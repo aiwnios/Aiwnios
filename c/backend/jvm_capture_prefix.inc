@@ -141,10 +141,12 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     const DataItem *d = al->data + v[0].aux;
     if (d->kind == DK_SHORT && d->misc) {
       const char *name = CL_RelocName(d->misc);
+      if (!name) return;
+      static int compiler_records = -1;
       const char *method = !strcmp(name, "CmpLoadDefines") ? "loadDefines" :
                            !strcmp(name, "CmpFillTables") ? "fillTables" :
                            !strcmp(name, "CMiscInit") ? "initMisc" : NULL;
-      if (method && getenv("AIWN_HCRT_COMPILER_RECORDS") && !v[0].imm && !v[1].a &&
+      if (method && aiwn_env_once_set(&compiler_records, "AIWN_HCRT_COMPILER_RECORDS") && !v[0].imm && !v[1].a &&
           !f->calls[0].is_vararg && !f->calls[0].has_vargc_val && !f->calls[0].vargc_imm &&
           !f->calls[0].ret_f64 && !f->ncall_args && f->calls[0].short_data_idx==v[0].aux)
         hcrt_jvm_emit_boot_call(path, rip, f, name, method);
@@ -165,10 +167,12 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
     if (d->kind != DK_RELOC || !d->misc || target->kind != DK_SHORT || !target->misc ||
         CL_RelocAddend(d->misc) || CL_MiscLo(target->misc)) return;
     const char *service = CL_RelocName(d->misc), *guest = CL_RelocName(target->misc);
+    if (!service || !guest) return;
+    static int kb_record = -1, ms_record = -1;
     if ((!strcmp(service, "SetKBCallback") && !strcmp(guest, "KBCb") &&
-         getenv("AIWN_HCRT_KEYBOARD_RECORD")) ||
+         aiwn_env_once_set(&kb_record, "AIWN_HCRT_KEYBOARD_RECORD")) ||
         (!strcmp(service, "SetMSCallback") && !strcmp(guest, "HMSSet4") &&
-         getenv("AIWN_HCRT_MOUSE_RECORD"))) {
+         aiwn_env_once_set(&ms_record, "AIWN_HCRT_MOUSE_RECORD"))) {
       // Preserve the relocation load and original indirect call. Only the
       // external service and symbolic guest address become managed handles.
       indexes[1] = 2;
