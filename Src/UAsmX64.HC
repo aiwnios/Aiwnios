@@ -86,6 +86,7 @@ class CX86Opcode:CHash {
 };
 
 CQue asm_hash[0x10000];
+CQue vex_hash[0x800];
 CHashReg *AR(U8 *name,I64 idx,I64 rt) {
   CHashReg *r=CAlloc(sizeof CHashReg);
   r->str=StrNew(name);
@@ -246,8 +247,11 @@ U0 AORow(I64 row) {
       opc2=MAllocIdent(opc);
       opc2->str=StrNew(LstSub(idx2,name));
       HashAdd(opc2,cmp.asm_hash);
+      //VEX/EVEX rows live in vex_hash[] so they never collide with legacy 16-bit opcodes.
+      if(vex!=-1)
+        QueIns(&opc2->asm_hash_que,vex_hash[opc->po|((vex&7)<<8)].last);
       //Unprefixed forms go last: prefixed forms have higher precedence.
-      if(pf==-1)
+      else if(pf==-1)
         QueIns(&opc2->asm_hash_que,asm_hash[at].last);
       else
         QueIns(&opc2->asm_hash_que,&asm_hash[at]);
@@ -748,13 +752,13 @@ prefix:
 	  goto prefix;
       }
     }
-    if(!Bt(&prefix_groups,3))
-      if(*data==0x66){
-        Bts(&prefix_groups,3);
-        _66=TRUE;
-        data++;
-        goto prefix;
-      }
+//Accept repeated 0x66 prefixes (used by multi-byte alignment NOPs).
+    if(*data==0x66){
+      Bts(&prefix_groups,3);
+      _66=TRUE;
+      data++;
+      goto prefix;
+    }
     if(!Bt(&prefix_groups,4))
       if(*data==0x67){
         Bts(&prefix_groups,4);
@@ -777,21 +781,27 @@ prefix:
       }
     break;
   }
-//VEX opcodes are always one byte after the prefix; the map selects the
-//bucket so VEX rows never alias legacy one-byte opcodes.
+//VEX/EVEX opcodes are always one byte after the prefix; look them up in
+//vex_hash[] so they never collide with legacy 16-bit opcode buckets.
   if(vex!=-1) {
-    opc=*data|(vex<<8);
+    opc=*data|((vex&7)<<8);
     imm_off=1;
+    head=&vex_hash[opc];
   } else {
-//First try 16bit opcode
-    opc=data(U16*)[0],imm_off=2;
-//Account for op,00
-    if(!opc.u8[1])
-      imm_off=1;
-    if(!QueCnt(&asm_hash[opc]))
+//First try 16bit opcode only when 0F-prefixed (or x87 D8..DF/9B/DB/DE).
+//Otherwise a 1-byte opcode like 01 D0 (ADD) collides with 0F 01 D0 (XGETBV).
+    if(_0f||(*data>=0xd8&&*data<=0xdf)) {
+      opc=data(U16*)[0],imm_off=2;
+      if(!opc.u8[1])
+        imm_off=1;
+      if(!QueCnt(&asm_hash[opc]))
+        opc=*data,imm_off=1;
+    } else {
       opc=*data,imm_off=1;
+    }
+    head=&asm_hash[opc];
   }
-  if(!QueCnt(&asm_hash[opc])) {
+  if(!QueCnt(head)) {
 bad:
 //The old code printed (Bad,..) into a temp doc that was never copied to
 //doc_out, so emit nothing here and only resynchronise the byte stream.
@@ -815,7 +825,6 @@ bad:
   data+=imm_off;
   od=data;
   imm_off=0;
-  head=&asm_hash[opc];
 //If one of our opcodes is promoted by X86_OPCF_REXW,require it if we have rex.W
   if(rex&0b1000)
     for(cur=head->next;cur!=head;cur=cur->next) {
@@ -1192,8 +1201,10 @@ next:
 }
 U0 UAsmInit() {
   I64 cnt=0;
-  for(cnt=0;cnt!=0x10000;cnt++) 
+  for(cnt=0;cnt!=0x10000;cnt++)
     QueInit(&asm_hash[cnt]);
+  for(cnt=0;cnt!=0x800;cnt++)
+    QueInit(&vex_hash[cnt]);
   AR("AL",0,REGT_R8);
   AR("CL",1,REGT_R8);
   AR("DL",2,REGT_R8);

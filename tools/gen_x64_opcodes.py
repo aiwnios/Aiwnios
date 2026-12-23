@@ -38,6 +38,8 @@ DISPLAY_NAMES = {
     "CMPSS2": "CMPSS",
     "IMUL2": "IMUL",
     "IMUL3": "IMUL",
+    "VPERMQ2": "VPERMQ",
+    "VPERMPD2": "VPERMPD",
 }
 DISPLAY_NAMES.update({("V" + k): ("V" + v) for k, v in DISPLAY_NAMES.items()
                       if not k.startswith("V")})
