@@ -83,8 +83,24 @@ static int AiwnRingInit(AiwnRing *r) {
   if (ring_key_error)
     return -ring_key_error;
 
-  struct io_uring_params p = {0};
+  struct io_uring_params p;
+  r->fd = -1;
+#if defined(IORING_SETUP_SINGLE_ISSUER) && defined(IORING_SETUP_DEFER_TASKRUN)
+  memset(&p, 0, sizeof p);
+  p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN;
   r->fd = syscall(__NR_io_uring_setup, AIWN_RING_DEPTH, &p);
+#endif
+#if defined(IORING_SETUP_COOP_TASKRUN)
+  if (r->fd < 0 && errno == EINVAL) {
+    memset(&p, 0, sizeof p);
+    p.flags = IORING_SETUP_COOP_TASKRUN;
+    r->fd = syscall(__NR_io_uring_setup, AIWN_RING_DEPTH, &p);
+  }
+#endif
+  if (r->fd < 0) {
+    memset(&p, 0, sizeof p);
+    r->fd = syscall(__NR_io_uring_setup, AIWN_RING_DEPTH, &p);
+  }
   if (r->fd < 0)
     return -errno;
   int err = ENOTSUP;
@@ -93,17 +109,17 @@ static int AiwnRingInit(AiwnRing *r) {
     goto fail;
 
   // IORING_REGISTER_PROBE returns a flexible array of operation descriptors.
-  struct io_uring_probe *probe =
-      calloc(1, sizeof(*probe) + IORING_OP_LAST * sizeof(probe->ops[0]));
-  if (!probe) {
-    err = ENOMEM;
-    goto fail;
-  }
+  union {
+    struct io_uring_probe hdr;
+    unsigned char raw[sizeof(struct io_uring_probe) +
+                      IORING_OP_LAST * sizeof(struct io_uring_probe_op)];
+  } probe_buf;
+  memset(&probe_buf, 0, sizeof probe_buf);
+  struct io_uring_probe *probe = &probe_buf.hdr;
   int rc = syscall(__NR_io_uring_register, r->fd, IORING_REGISTER_PROBE,
                    probe, IORING_OP_LAST);
   if (rc < 0) {
     err = errno;
-    free(probe);
     goto fail;
   }
   for (unsigned i = 0; i < probe->ops_len; ++i) {
@@ -111,7 +127,6 @@ static int AiwnRingInit(AiwnRing *r) {
     if (op < IORING_OP_LAST)
       r->supported[op] = (probe->ops[i].flags & IO_URING_OP_SUPPORTED) != 0;
   }
-  free(probe);
   if (!r->supported[IORING_OP_OPENAT] || !r->supported[IORING_OP_STATX] ||
       !r->supported[IORING_OP_READ] || !r->supported[IORING_OP_WRITE] ||
       !r->supported[IORING_OP_CLOSE])

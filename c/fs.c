@@ -1319,11 +1319,14 @@ bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
     AIWN_IO_STATUS_BLOCK iosb;
     memset(&iosb, 0, sizeof(iosb));
     HANDLE fh = NULL;
+    LARGE_INTEGER alloc_sz;
+    alloc_sz.QuadPart = (LONGLONG)len;
     LONG st = win_nt_fs.create_file(
-        &fh, FILE_WRITE_DATA | SYNCHRONIZE, &oa, &iosb, NULL,
+        &fh, FILE_WRITE_DATA | SYNCHRONIZE, &oa, &iosb, len ? &alloc_sz : NULL,
         FILE_ATTRIBUTE_NORMAL, AIWN_FILE_SHARE_ALL, AIWN_FILE_OVERWRITE_IF,
-        AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE, NULL,
-        0);
+        AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE |
+            AIWN_FILE_SEQUENTIAL_ONLY,
+        NULL, 0);
     win_nt_fs.free_ustr(&nt_name);
     if (st < 0 || !fh)
       return false;

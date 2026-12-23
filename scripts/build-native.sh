@@ -419,20 +419,29 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
       -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
       -c "$lto_dir/hcrt_lto.ll" -o "$lto_dir/hcrt_lto.bc"
     "$lto_clang" "${target_flags[@]}" -c "$lto_dir/hcrt_trampolines.s" -o "$lto_dir/hcrt_trampolines.o"
+    lto_ld=lld
+    lto_ld_flags=(-Wl,--lto-O3)
+    if command -v mold >/dev/null 2>&1; then
+      lto_ld=mold
+      lto_ld_flags=()
+    fi
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -march=native -fuse-ld="$lto_ld" -nostdlib \
+      -Wl,-r "${lto_ld_flags[@]}" -Wl,-mllvm,-relocation-model=pic \
+      "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" -o "$lto_dir/hcrt_lto_code.o"
     printf '.section .hcrt.hdr.prefix,"a",@progbits\n.incbin "%s/hdr_prefix.bin"\n.section .hcrt.base,"ax",@progbits\n.incbin "%s/base_code.bin"\n' "$lto_dir" "$lto_dir" \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_base.o"
     printf '.section .hcrt.patch,"a",@progbits\n.byte 0\n' \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/dummy_patch.o"
-    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -march=native -fuse-ld=lld -nostdlib -Wl,--build-id=none \
-      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--no-pie -Wl,-O3 -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
-      "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" "$lto_dir/dummy_patch.o" \
+    "$lto_clang" "${target_flags[@]}" -fuse-ld=lld -nostdlib -Wl,--build-id=none \
+      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--no-pie -Wl,-O3 \
+      "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto_code.o" "$lto_dir/dummy_patch.o" \
       -o "$lto_dir/hcrt_pass1.elf"
     python3 "$ROOT/tools/hcrt_patch_table.py" rewrite "$staging/HCRT2.BIN" "$lto_dir/hcrt_lto_syms.txt" "$lto_dir/hcrt_pass1.elf" "$lto_dir/hcrt_patch.bin"
     printf '.section .hcrt.patch,"a",@progbits\n.incbin "%s/hcrt_patch.bin"\n' "$lto_dir" \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_patch.o"
-    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -march=native -fuse-ld=lld -nostdlib -Wl,--build-id=none \
-      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,-O3 -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
-      "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" "$lto_dir/hcrt_patch.o" \
+    "$lto_clang" "${target_flags[@]}" -fuse-ld=lld -nostdlib -Wl,--build-id=none \
+      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,-O3 \
+      "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto_code.o" "$lto_dir/hcrt_patch.o" \
       -o "$staging/HCRT2.BIN"
   fi
   cp "$staging/HCRT2.BIN" "$staging/HCRT2.DBG.Z" "$BUILD_DIR/"
