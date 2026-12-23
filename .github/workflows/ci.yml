@@ -61,6 +61,7 @@ jobs:
       haiku: ${{ steps.filter.outputs.haiku }}
       wasm: ${{ steps.filter.outputs.wasm }}
       mc: ${{ steps.filter.outputs.mc }}
+      mc_tla: ${{ steps.filter.outputs.mc_tla }}
       lint: ${{ steps.filter.outputs.lint }}
       jvm: ${{ steps.filter.outputs.jvm }}
       e2k: ${{ steps.filter.outputs.e2k }}
@@ -115,9 +116,9 @@ jobs:
           echo "Changed files:"
           echo "$files"
 
-          # Ignore doc/workflow-only metadata when other code files are present so
-          # a WASM-only change bundled with a ci.yml tweak still runs only wasm64.
-          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.github/workflows/(ci|jvm)\.yml$)' || true)
+          # Ignore doc/workflow/local-only metadata when other code files are present so
+          # a targeted change bundled with docs or a ci.yml tweak still runs only its targets.
+          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.gitignore$|LICENSE|COPYING|scripts/(bench-native|clean|serve-wasm)\.sh$|\.github/workflows/(ci|jvm)\.yml$)' || true)
           if printf '%s\n' "$files" | grep -qx '\.github/workflows/jvm\.yml'; then
             jvm=true
           fi
@@ -134,19 +135,43 @@ jobs:
               # These files are compiled into MC harnesses as well as their
               # native target, so they must also trigger the model-checking job.
               c/wasm_state.c|vendor/air/src/wasm.c)
-                wasm=true; mc=true ;;
+                wasm=true; mc=true; lint=true ;;
               wasm/*|scripts/*wasm*|c/wasm_*|c/aiwn_wasm*|c/backend/wasm.inc|c/platform/*_wasm.inc|tests/workload/run_browser.py|tests/workload/run_wasm.py)
                 wasm=true ;;
+              # HCRT2.BIN Full-LTO pipeline (Clang/LLVM native ELF targets only)
+              c/backend/hcrt_llvm_lto.inc)
+                linux=true; arm64=true; bsd=true; lint=true ;;
+              cmake/hcrt_bin.ld|tools/hcrt_patch_table.py)
+                linux=true; arm64=true; bsd=true ;;
+              # Architecture- or target-specific backend includes
+              c/backend/jvm_image.inc)
+                jvm=true; lint=true ;;
+              c/backend/x64_holyc_regva.inc)
+                linux=true; bsd=true; haiku=true; win64=true; lint=true ;;
+              c/backend/options.inc)
+                linux=true; arm64=true; riscv64=true; s390x=true; win64=true; macos=true; bsd=true; haiku=true; wasm=true; jvm=true; e2k=true; lint=true ;;
+              # Platform-specific host layers
               c/platform/mem_bsd_wx.inc)
-                bsd=true; linux=true; mc=true ;;
-              tests/bsd_emu/*)
-                bsd=true; linux=true ;;
+                bsd=true; linux=true; mc=true; lint=true ;;
+              c/platform/fs_uring.inc|c/platform/*_linux.inc)
+                linux=true; arm64=true; riscv64=true; s390x=true; e2k=true; lint=true ;;
+              c/platform/*_posix.inc)
+                linux=true; arm64=true; riscv64=true; s390x=true; e2k=true; macos=true; bsd=true; haiku=true; lint=true ;;
+              c/platform/*_macos.inc)
+                macos=true; lint=true ;;
               c/platform/*_haiku.inc|ports/haiku/*)
                 haiku=true ;;
               c/platform/*_win32.inc)
-                win64=true; mc=true ;;
-              scripts/ci-windows.sh|cmake/toolchains/mingw*|asm/swapctxWIN.s)
+                win64=true; mc=true; lint=true ;;
+              # Build-system-specific files
+              BUILD.bazel|MODULE.bazel|.bazelrc|bazel/*|c/BUILD.bazel|tests/BUILD.bazel)
+                linux=true; arm64=true; win64=true; wasm=true ;;
+              CMakeLists.txt|c/CMakeLists.txt|scripts/build-native.sh|scripts/test-native.sh)
+                riscv64=true; s390x=true; e2k=true; macos=true; bsd=true; haiku=true ;;
+              cmake/toolchains/mingw*|scripts/ci-windows.sh|asm/swapctxWIN.s)
                 win64=true ;;
+              tests/bsd_emu/*)
+                bsd=true; linux=true ;;
               scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
                 riscv64=true ;;
               scripts/test-qemu-e2k.sh|vendor/air/src/e2k*|vendor/air/include/air/e2k*|vendor/air/tests/test_e2k*|tests/backend/e2k/*|c/e2k*)
@@ -157,6 +182,15 @@ jobs:
                 arm64=true; macos=true ;;
               ports/jvm/*|scripts/test-jvm.sh)
                 jvm=true ;;
+              # Test-suite-only changes
+              tests/compat/*)
+                linux=true; arm64=true; bsd=true; macos=true; haiku=true; win64=true; e2k=true ;;
+              tests/backend/test_abi_and_regva.py)
+                linux=true; arm64=true; bsd=true; macos=true; haiku=true ;;
+              tests/check_dbg_info.py)
+                linux=true; arm64=true; bsd=true; macos=true; haiku=true; win64=true ;;
+              tests/gui/*|tests/workload/*)
+                linux=true; arm64=true ;;
               specs/*|vendor/air/specs/*)
                 mc=true mc_tla=true ;;
               c/aiwn_sort.h|Src/QSort.HC)
@@ -165,7 +199,7 @@ jobs:
                 mc=true; win64=true ;;
               tests/mc/*|scripts/test-mc.sh|scripts/verify-models.sh|scripts/verify-orphans.sh)
                 mc=true ;;
-              scripts/lint.sh)
+              scripts/lint.sh|.clang-tidy)
                 lint=true ;;
               *)
                 linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true ;;
