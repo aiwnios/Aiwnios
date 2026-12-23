@@ -88,8 +88,8 @@ def cmd_rewrite(base_bin, syms_txt, pass1_elf, out_patch, require_full=True):
 
     elf_syms = read_elf_syms(pass1_elf)
     data_base = elf_syms["__hcrt_data_base"]
-    if data_base != CBIN_HEADER_SIZE:
-        raise RuntimeError(f"unexpected __hcrt_data_base={hex(data_base)}")
+    if (data_base & 0xFFF) != 0:
+        raise RuntimeError(f"__hcrt_data_base must be 4 KiB aligned, got {hex(data_base)}")
 
     out = bytearray()
     pos, n, redirected = 0, len(patch), 0

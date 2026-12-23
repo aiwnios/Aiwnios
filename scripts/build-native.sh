@@ -421,15 +421,13 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fPIC -fno-plt "${arch_flags[@]}" \
       -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
       -c "$lto_dir/hcrt_lto.ll" -o "$lto_dir/hcrt_lto.bc"
-    lto_ld=lld
-    lto_ld_flags=(-Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic)
     if command -v mold >/dev/null 2>&1; then
-      lto_ld=mold
-      lto_ld_flags=()
+      "$lto_clang" "${target_flags[@]}" -flto=full -O3 "${arch_flags[@]}" -fuse-ld=mold -nostdlib \
+        -Wl,-r "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
+    else
+      ld.lld -r --lto-O3 -mllvm -relocation-model=pic \
+        "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
     fi
-    "$lto_clang" "${target_flags[@]}" -flto=full -O3 "${arch_flags[@]}" -fuse-ld="$lto_ld" -nostdlib \
-      -Wl,-r "${lto_ld_flags[@]}" \
-      "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
     printf '.section .hcrt.hdr.prefix,"a",@progbits\n.incbin "%s/hdr_prefix.bin"\n.section .hcrt.base,"ax",@progbits\n.incbin "%s/base_code.bin"\n' "$lto_dir" "$lto_dir" \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_base.o"
     printf '.section .hcrt.patch,"a",@progbits\n.byte 0\n' \
