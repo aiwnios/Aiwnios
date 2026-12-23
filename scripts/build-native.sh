@@ -415,11 +415,10 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
       x86_64|amd64) arch_flags=(-march=native -mno-red-zone) ;;
       aarch64|arm64) arch_flags=(-ffixed-x28) ;;
     esac
-    if [[ "$BUILD_HOST" == "OpenBSD" ]]; then
-      arch_flags+=(-fno-retguard)
-    fi
     target_flags=()
-    case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*) target_flags=(--target="${BUILD_ARCH}-unknown-linux-gnu") ;; esac
+    lto_triple_arch="$BUILD_ARCH"
+    case "$lto_triple_arch" in amd64) lto_triple_arch=x86_64 ;; arm64) lto_triple_arch=aarch64 ;; esac
+    case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*|OpenBSD) target_flags=(--target="${lto_triple_arch}-unknown-linux-gnu") ;; esac
     python3 "$ROOT/tools/hcrt_patch_table.py" split "$staging/HCRT2.BIN" "$lto_dir/hdr_prefix.bin" "$lto_dir/base_code.bin"
     "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fPIC -fno-plt "${arch_flags[@]}" \
       -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
