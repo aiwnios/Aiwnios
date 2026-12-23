@@ -1290,34 +1290,32 @@ static int64_t VFsOpenFailed(void) {
   return 0;
 }
 
-int64_t VFsFileWrite(char *name, char *data, int64_t len) {
-  char path[0x200];
-  if (!name || len < 0 || (len && !data) ||
-      !vfs_build_abs_path(path, sizeof path, name))
-    return 0;
+bool AiwnHostWriteFile(const char *path, const void *data, size_t len) {
+  if (!path || (len && !data))
+    return false;
 #if AIWN_USE_IO_URING
 #  ifdef IORING_FEAT_CQE_SKIP
   ssize_t direct;
-  if (len > 0 && len <= (1ll << 30) &&
-      AiwnIoDirect(path, data, (unsigned)len, true, &direct)) {
-    return direct == len;
+  if (len > 0 && len <= (1ull << 30) &&
+      AiwnIoDirect(path, (void *)data, (unsigned)len, true, &direct)) {
+    return (size_t)direct == len;
   }
 #  endif
   int fd = AiwnIoOpen(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
   if (fd < 0)
-    return VFsOpenFailed();
+    return false;
   if (len == 0) {
     close(fd);
-    return 1;
+    return true;
   }
-  ssize_t written = AiwnIoTransfer(fd, data, (size_t)len, true, AIWN_IO_FILE_CLOSE);
-  return written == len;
+  ssize_t written = AiwnIoTransfer(fd, (void *)data, len, true, AIWN_IO_FILE_CLOSE);
+  return written >= 0 && (size_t)written == len;
 #elif defined(_WIN64)
   if (win_nt_fs_init()) {
     AIWN_UNICODE_STRING nt_name;
     AIWN_OBJECT_ATTRIBUTES oa;
     if (!win_nt_init_oa(path, &nt_name, &oa))
-      return VFsOpenFailed();
+      return false;
     AIWN_IO_STATUS_BLOCK iosb;
     memset(&iosb, 0, sizeof(iosb));
     HANDLE fh = NULL;
@@ -1328,14 +1326,15 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
         0);
     win_nt_fs.free_ustr(&nt_name);
     if (st < 0 || !fh)
-      return VFsOpenFailed();
-    int64_t written = 0;
+      return false;
+    size_t written = 0;
+    const char *p = (const char *)data;
     while (written < len) {
-      int64_t rem = len - written;
-      ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
+      size_t rem = len - written;
+      ULONG chunk = rem > 0x40000000ULL ? 0x40000000UL : (ULONG)rem;
       iosb.Status = 0;
       iosb.Information = 0;
-      st = win_nt_fs.write_file(fh, NULL, NULL, NULL, &iosb, data + written,
+      st = win_nt_fs.write_file(fh, NULL, NULL, NULL, &iosb, (void *)(p + written),
                                 chunk, NULL, NULL);
       if (st == AIWN_STATUS_PENDING) {
         WaitForSingleObject(fh, INFINITE);
@@ -1343,32 +1342,36 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
       }
       if (st < 0 || iosb.Information == 0)
         break;
-      written += (int64_t)iosb.Information;
+      written += (size_t)iosb.Information;
     }
     win_nt_fs.close_handle(fh);
     return written == len;
   }
   int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | O_TRUNC, 0644);
-  if (-1 == fd)
-    return VFsOpenFailed();
-  int64_t written = 0;
+  if (fd < 0)
+    return false;
+  size_t written = 0;
+  const char *p = (const char *)data;
   while (written < len) {
-    int64_t rem = len - written;
-    unsigned int chunk = rem > 0x40000000LL ? 0x40000000U : (unsigned int)rem;
-    int r = write(fd, data + written, chunk);
+    size_t rem = len - written;
+    unsigned int chunk = rem > 0x40000000ULL ? 0x40000000U : (unsigned int)rem;
+    int r = write(fd, p + written, chunk);
     if (r <= 0)
       break;
-    written += r;
+    written += (size_t)r;
   }
   close(fd);
   return written == len;
 #else
   int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | O_TRUNC, 0644);
-  if (-1 == fd)
-    return VFsOpenFailed();
-  int64_t written = 0;
+  if (fd < 0)
+    return false;
+  size_t written = 0;
+  const char *p = (const char *)data;
   while (written < len) {
-    ssize_t r = write(fd, data + written, (size_t)(len - written));
+    size_t rem = len - written;
+    size_t chunk = rem > 0x40000000ULL ? 0x40000000ULL : rem;
+    ssize_t r = write(fd, p + written, chunk);
     if (r < 0) {
       if (errno == EINTR)
         continue;
@@ -1376,11 +1379,19 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
     }
     if (r == 0)
       break;
-    written += r;
+    written += (size_t)r;
   }
   close(fd);
   return written == len;
 #endif
+}
+
+int64_t VFsFileWrite(char *name, char *data, int64_t len) {
+  char path[0x200];
+  if (!name || len < 0 || (len && !data) ||
+      !vfs_build_abs_path(path, sizeof path, name))
+    return 0;
+  return AiwnHostWriteFile(path, data, (size_t)len) ? 1 : VFsOpenFailed();
 }
 
 int64_t VFsIsDir(char *name) {

@@ -2006,6 +2006,7 @@ static void ExitAiwnios(int64_t *stk) {
     if (arg_bootstrap_bin->count && !stk[0]) {
       if (AiwnJitInlineEnabled())
         AiwnJitInlineSaveHcrt(t_drive);
+      AiwnHcrtLlvmLtoFinish();
       if (AiwnPgoInstrumentEnabled())
         AiwnPgoSaveMap(t_drive);
       if (AiwnPgoUseEnabled())

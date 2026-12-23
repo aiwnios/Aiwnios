@@ -160,6 +160,7 @@ endif ()
 if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
     "${AIWN_AIR_DIR}/src/jvm.c"
+    "${AIWN_AIR_DIR}/src/llvm_emit.c"
     "${AIWN_AIR_DIR}/src/risc.c"
     "${AIWN_AIR_DIR}/src/s390x.c"
     "${AIWN_AIR_DIR}/src/tier.c"

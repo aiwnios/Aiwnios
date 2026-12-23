@@ -505,6 +505,8 @@ static void AiwnIoRetireSlot(AiwnRing *r) {
 static bool AiwnIoDirect(const char *path, char *data, unsigned len,
                          bool writing, ssize_t *result) {
   AiwnRing *r = &aiwn_ring;
+  if (r->status == 0)
+    r->status = AiwnRingInit(r);
   if (!r->direct || r->status != 1 || r->busy || r->slot_busy)
     return false;
   r->slot_busy = 1;
@@ -587,6 +589,8 @@ static char *AiwnIoReadFile(const char *path, int64_t *size, bool guest,
   // extra byte detects growth. On shrink, short/error or growth, discard
   // the *entire* speculative result and size a newly opened descriptor;
   // never splice bytes from two instances of a concurrently renamed file.
+  if (aiwn_ring.status == 0)
+    aiwn_ring.status = AiwnRingInit(&aiwn_ring);
   if (aiwn_ring.direct && hint > 0 && hint <= (1ll << 24)) {
     char *buf = A_MALLOC(hint + 1, NULL);
     if (buf) {

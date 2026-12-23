@@ -59,6 +59,9 @@ build:release --host_linkopt=--ld-path=mold
 # Clang host toolchain helper (use with CC=clang CXX=clang++ or --config=clang)
 build:clang --repo_env=CC=clang
 build:clang --repo_env=CXX=clang++
+build:clang --//bazel:hcrt_llvm_lto=true
+
+build:hcrt-lto --//bazel:hcrt_llvm_lto=true
 
 # ---- WASM64 (Emscripten 7.0.1 pinned via emsdk) ----
 build:wasm_hcrt --//bazel:backend=air

@@ -2,19 +2,22 @@
 # Build the native Aiwnios binary using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--pgo] [--build-dir DIR]
+#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--hcrt-lto|--no-hcrt-lto] [--pgo] [--build-dir DIR]
 #
 # Options:
 #   --bazel           Use Bazel (default, pinned in .bazelversion).
 #   --cmake           Use CMake out-of-tree in build-native/.
 #   --backend NAME    Code generator backend (AIR only).
 #   --bootstrap       Also bootstrap HCRT2.BIN and HCRT2.DBG.Z into <build-dir>.
+#   --hcrt-lto        Full-LTO HCRT2.BIN via AIR LLVM IR + clang -flto + ld.lld (default with Clang).
+#   --no-hcrt-lto     Disable HCRT2.BIN LLVM LTO even when building with Clang.
 #   --pgo             Run 3-phase Profile-Guided Optimization (instrument -> train -> rebuild HCRT2.BIN).
 #   --build-dir DIR   Override the output/build directory (default: build-native).
 #
 # Environment:
 #   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
 #   AIWN_BACKEND      Default backend when --backend is not passed (AIR).
+#   AIWN_HCRT_LLVM_LTO  1 to enable, 0 to disable, auto (default) to enable on Clang/LLVM builds.
 #   AIWN_PGO          Set to 1 to enable 3-phase PGO HCRT2.BIN generation (same as --pgo).
 #   AIWN_PGO_PROFILE  Path for the merged PGO profile (default: <build-dir>/hcrt.pgo).
 #   AIWN_PGO_GUI      Set to 0 to skip Xvfb GUI/game training workloads (default: 1).
@@ -43,6 +46,7 @@ BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
 DO_BOOTSTRAP=0
 DO_PGO=${AIWN_PGO:-0}
+DO_HCRT_LTO=${AIWN_HCRT_LLVM_LTO:-auto}
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
@@ -52,6 +56,8 @@ while [[ $# -gt 0 ]]; do
     --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires AIR}"; shift 2 ;;
     --bootstrap) DO_BOOTSTRAP=1; shift ;;
+    --hcrt-lto) DO_HCRT_LTO=1; DO_BOOTSTRAP=1; shift ;;
+    --no-hcrt-lto) DO_HCRT_LTO=0; shift ;;
     --pgo) DO_PGO=1; DO_BOOTSTRAP=1; shift ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
@@ -304,6 +310,11 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   if [[ "${CC:-}" == *clang* ]]; then
     BAZEL_FLAGS=(--config=clang --config=release)
   fi
+  if [[ "$DO_HCRT_LTO" == "1" ]]; then
+    BAZEL_FLAGS+=(--//bazel:hcrt_llvm_lto=true)
+  elif [[ "$DO_HCRT_LTO" == "0" ]]; then
+    BAZEL_FLAGS+=(--//bazel:hcrt_llvm_lto=false)
+  fi
   if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
     read -r -a _aiwn_bazel_extra <<< "${AIWN_BAZEL_ARGS}"
     BAZEL_FLAGS+=("${_aiwn_bazel_extra[@]}")
@@ -353,10 +364,23 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
   staging=$(mktemp -d "$BUILD_DIR/bootstrap.XXXXXX")
   trap 'rm -rf -- "$staging"' EXIT
   cp -R "$ROOT/Src" "$staging/Src"
+  use_hcrt_lto=0
+  if [[ "$DO_HCRT_LTO" == "1" ]]; then
+    use_hcrt_lto=1
+  elif [[ "$DO_HCRT_LTO" == "auto" && "${CC:-}" == *clang* && "$BUILD_HOST" != "Darwin" ]] \
+    && command -v ld.lld >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+    case "$BUILD_ARCH" in e2k*|elbrus*) ;; *) use_hcrt_lto=1 ;; esac
+  fi
   status=0
+  lto_env=()
+  if ((use_hcrt_lto)); then
+    mkdir -p "$staging/lto"
+    lto_env=(AIWN_HCRT_LLVM_LTO_DIR="$staging/lto")
+  fi
   (cd "$staging" && run_with_timeout 60s \
     env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET \
     SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
+    ${lto_env[@]+"${lto_env[@]}"} \
     "$BIN" -db) > "$BUILD_DIR/bootstrap.log" 2>&1 || status=$?
   if ((status != 0)); then
     tail -n 30 "$BUILD_DIR/bootstrap.log" >&2
@@ -382,6 +406,35 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     exit "$status"
   fi
   grep '^Errs:0 ' "$BUILD_DIR/bootstrap.log"
+  if ((use_hcrt_lto)); then
+    lto_dir="$staging/lto"
+    lto_clang="${CC:-clang}"
+    case "$lto_clang" in *clang*) ;; *) lto_clang=clang ;; esac
+    arch_flags=()
+    case "$BUILD_ARCH" in x86_64|amd64) arch_flags=(-mno-red-zone) ;; esac
+    target_flags=()
+    case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*) target_flags=(--target="${BUILD_ARCH}-unknown-linux-gnu") ;; esac
+    python3 "$ROOT/tools/hcrt_patch_table.py" split "$staging/HCRT2.BIN" "$lto_dir/hdr_prefix.bin" "$lto_dir/base_code.bin"
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fPIC -fno-plt "${arch_flags[@]}" \
+      -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
+      -c "$lto_dir/hcrt_lto.ll" -o "$lto_dir/hcrt_lto.bc"
+    "$lto_clang" "${target_flags[@]}" -c "$lto_dir/hcrt_trampolines.s" -o "$lto_dir/hcrt_trampolines.o"
+    printf '.section .hcrt.hdr.prefix,"a",@progbits\n.incbin "%s/hdr_prefix.bin"\n.section .hcrt.base,"ax",@progbits\n.incbin "%s/base_code.bin"\n' "$lto_dir" "$lto_dir" \
+      | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_base.o"
+    printf '.section .hcrt.patch,"a",@progbits\n.byte 0\n' \
+      | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/dummy_patch.o"
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none \
+      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
+      "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" "$lto_dir/dummy_patch.o" \
+      -o "$lto_dir/hcrt_pass1.elf"
+    python3 "$ROOT/tools/hcrt_patch_table.py" rewrite "$staging/HCRT2.BIN" "$lto_dir/hcrt_lto_syms.txt" "$lto_dir/hcrt_pass1.elf" "$lto_dir/hcrt_patch.bin"
+    printf '.section .hcrt.patch,"a",@progbits\n.incbin "%s/hcrt_patch.bin"\n' "$lto_dir" \
+      | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_patch.o"
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none \
+      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
+      "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" "$lto_dir/hcrt_patch.o" \
+      -o "$staging/HCRT2.BIN"
+  fi
   cp "$staging/HCRT2.BIN" "$staging/HCRT2.DBG.Z" "$BUILD_DIR/"
   ls -lh "$BIN" "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z"
 fi

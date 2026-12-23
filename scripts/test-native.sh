@@ -23,6 +23,7 @@ esac
 BUILD_SYSTEM=${AIWN_BUILD_SYSTEM:-bazel}
 BACKEND=${AIWN_BACKEND:-AIR}
 BUILD_DIR=""
+DO_HCRT_LTO=${AIWN_HCRT_LLVM_LTO:-auto}
 TALONS=0
 TALONS_ARGS=()
 WORKLOADS=0
@@ -34,6 +35,8 @@ while [[ $# -gt 0 ]]; do
     --cmake) BUILD_SYSTEM=cmake; shift ;;
     --backend) BACKEND="${2:?--backend requires AIR}"; shift 2 ;;
     --build-dir) BUILD_DIR="${2:?--build-dir requires a directory}"; shift 2 ;;
+    --hcrt-lto) DO_HCRT_LTO=1; shift ;;
+    --no-hcrt-lto) DO_HCRT_LTO=0; shift ;;
     --talons) TALONS=1; shift ;;
     --talons-self-test) TALONS=1; TALONS_ARGS=(--self-test); shift ;;
     --workloads) WORKLOADS=1; shift ;;
@@ -114,6 +117,11 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
   if [[ "${CC:-}" == *clang* ]]; then
     BAZEL_FLAGS=(--config=clang --config=release)
   fi
+  if [[ "$DO_HCRT_LTO" == "1" ]]; then
+    BAZEL_FLAGS+=(--//bazel:hcrt_llvm_lto=true)
+  elif [[ "$DO_HCRT_LTO" == "0" ]]; then
+    BAZEL_FLAGS+=(--//bazel:hcrt_llvm_lto=false)
+  fi
   if [[ -n "${AIWN_BAZEL_ARGS:-}" ]]; then
     # shellcheck disable=SC2206
     BAZEL_FLAGS+=(${AIWN_BAZEL_ARGS})
@@ -165,6 +173,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
 fi
 
 # ---- CMake path (--cmake) ----
+export AIWN_HCRT_LLVM_LTO="$DO_HCRT_LTO"
 "$ROOT/scripts/build-native.sh" --cmake --backend "$BACKEND" --bootstrap --build-dir "$BUILD_DIR"
 
 BIN="$BUILD_DIR/aiwnios"

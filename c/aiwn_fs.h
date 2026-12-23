@@ -41,6 +41,7 @@ int64_t VFsDel(char *p);
 int64_t VFsUnixTime(char *name);
 int64_t VFsFSize(char *name);
 int64_t VFsFileWrite(char *name, char *data, int64_t len);
+bool AiwnHostWriteFile(const char *path, const void *data, size_t len);
 int64_t VFsFileRead(char *name, int64_t *len);
 int VFsFileExists(char *path);
 int VFsMountDrive(char let, char *path);

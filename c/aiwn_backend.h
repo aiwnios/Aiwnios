@@ -273,3 +273,4 @@ static inline uint32_t CL_IrPrevExec(const CLIrArray *a, uint32_t exec) {
  * when that raw asm is lowered. No other pass reads or writes this table. */
 void AirAsmContractRegister(const void *key, uint64_t regs, uint64_t meta);
 int AirAsmContractFind(const void *key, uint64_t *regs, uint64_t *meta);
+void AiwnHcrtLlvmLtoFinish(void);

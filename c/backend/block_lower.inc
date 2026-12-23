@@ -864,6 +864,7 @@ static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
 int64_t CL_TierOwnerGeneration(const void *entry, const void *heap);
 #endif
 #include "x64_holyc_regva.inc"
+#include "hcrt_llvm_lto.inc"
 
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                           const CLFuncInfo *info, int jvm_return_raw) {
@@ -3865,6 +3866,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     if (reason_out) *reason_out = "optimize failed";
     return NULL;
   }
+  if (al->is_aot && bootstrap)
+    hcrt_llvm_capture_aot(al, cc);
   if (al->is_aot && bootstrap &&
       (AiwnPgoUseEnabled() || AiwnPgoInstrumentEnabled())) {
     const char *pgo_fn = CL_AotFunName(cc);

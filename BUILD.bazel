@@ -287,9 +287,16 @@ EOF
 )
 
 # Bootstrap native HCRT2.BIN and HCRT2.DBG.Z via `aiwnios -db` (hermetic temp dir).
+# When --//bazel:hcrt_llvm_lto=true (default under --config=clang), runs Full LLVM LTO
+# via clang -flto=full -O3 + ld.lld -T cmake/hcrt_bin.ld --oformat=binary directly
+# into HCRT2.BIN across all supported ELF architectures (x86_64, aarch64, riscv64, s390x).
 genrule(
     name = "hcrt",
-    srcs = [":src_hc"],
+    srcs = [
+        ":src_hc",
+        "cmake/hcrt_bin.ld",
+        "//tools:hcrt_patch_table.py",
+    ],
     outs = [
         "HCRT2.BIN",
         "HCRT2.DBG.Z",
@@ -299,14 +306,46 @@ genrule(
     STAGE="$$(mktemp -d)"
     trap 'rm -rf -- "$$STAGE"' EXIT
     BIN="$$PWD/$(location :aiwnios)"
+    LD_SCRIPT="$$PWD/$(location cmake/hcrt_bin.ld)"
+    PATCH_TOOL="$$PWD/$(location //tools:hcrt_patch_table.py)"
     OUT_BIN="$$PWD/$(location HCRT2.BIN)"
     OUT_DBG="$$PWD/$(location HCRT2.DBG.Z)"
+    LTO="$$STAGE/lto"
+    mkdir -p "$$LTO"
     cp -RL Src "$$STAGE/Src"
-    (cd "$$STAGE" && env """ + select({
-        "//bazel:air_bootstrap_enabled": "AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_LICM=3 AIWN_BLOCK_AOT_INLINE=1",
-        "//conditions:default": "",
-    }) + """ "$$BIN" -db)
-    cp "$$STAGE/HCRT2.BIN" "$$OUT_BIN"
+    BOOT_ENV=""" + select({
+        "//bazel:air_bootstrap_enabled": "\"AIWN_BLOCK_STRICT=1 AIWN_BLOCK_SSA=1 AIWN_BLOCK_LICM=3 AIWN_BLOCK_AOT_INLINE=1\"",
+        "//conditions:default": "\"\"",
+    }) + """
+    HCRT_LTO=""" + select({
+        "//bazel:hcrt_llvm_lto_enabled": "1",
+        "//conditions:default": "0",
+    }) + """
+    if [ "$$HCRT_LTO" = "1" ]; then
+        (cd "$$STAGE" && env AIWN_HCRT_LLVM_LTO_DIR="$$LTO" $$BOOT_ENV "$$BIN" -db)
+        ARCH_FLAGS=""
+        case "$$(uname -m)" in x86_64|amd64) ARCH_FLAGS="-mno-red-zone" ;; esac
+        python3 "$$PATCH_TOOL" split "$$STAGE/HCRT2.BIN" "$$LTO/hdr_prefix.bin" "$$LTO/base_code.bin"
+        clang -flto=full -O3 -fPIC -fno-plt $$ARCH_FLAGS -fno-stack-protector \
+            -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
+            -c "$$LTO/hcrt_lto.ll" -o "$$LTO/hcrt_lto.bc"
+        clang -c "$$LTO/hcrt_trampolines.s" -o "$$LTO/hcrt_trampolines.o"
+        printf '.section .hcrt.hdr.prefix,"a",@progbits\\n.incbin "%s/hdr_prefix.bin"\\n.section .hcrt.base,"ax",@progbits\\n.incbin "%s/base_code.bin"\\n' "$$LTO" "$$LTO" | clang -x assembler -c - -o "$$LTO/hcrt_base.o"
+        printf '.section .hcrt.patch,"a",@progbits\\n.byte 0\\n' | clang -x assembler -c - -o "$$LTO/dummy_patch.o"
+        clang -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,$$LD_SCRIPT" \
+            -Wl,--export-dynamic -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
+            "$$LTO/hcrt_base.o" "$$LTO/hcrt_lto.bc" "$$LTO/hcrt_trampolines.o" "$$LTO/dummy_patch.o" \
+            -o "$$LTO/hcrt_pass1.elf"
+        python3 "$$PATCH_TOOL" rewrite "$$STAGE/HCRT2.BIN" "$$LTO/hcrt_lto_syms.txt" "$$LTO/hcrt_pass1.elf" "$$LTO/hcrt_patch.bin"
+        printf '.section .hcrt.patch,"a",@progbits\\n.incbin "%s/hcrt_patch.bin"\\n' "$$LTO" | clang -x assembler -c - -o "$$LTO/hcrt_patch.o"
+        clang -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,$$LD_SCRIPT" \
+            -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
+            "$$LTO/hcrt_base.o" "$$LTO/hcrt_lto.bc" "$$LTO/hcrt_trampolines.o" "$$LTO/hcrt_patch.o" \
+            -o "$$OUT_BIN"
+    else
+        (cd "$$STAGE" && env $$BOOT_ENV "$$BIN" -db)
+        cp "$$STAGE/HCRT2.BIN" "$$OUT_BIN"
+    fi
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
     """,
     tools = [":aiwnios"],

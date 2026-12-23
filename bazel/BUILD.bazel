@@ -19,6 +19,18 @@ bool_flag(
     build_setting_default = False,
 )
 
+bool_flag(
+    name = "hcrt_llvm_lto",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "hcrt_llvm_lto_enabled",
+    flag_values = {
+        ":hcrt_llvm_lto": "true",
+    },
+)
+
 config_setting(
     name = "air_bootstrap_enabled",
     flag_values = {
