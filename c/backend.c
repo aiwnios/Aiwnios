@@ -219,7 +219,24 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
 #if defined(__APPLE__) && AIWN_ARCH_AARCH64
   int old = SetWriteNP(0);
 #endif
+#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+  static _Thread_local int aiwn_abi_fallback_inited;
+  if (!aiwn_abi_fallback_inited) {
+    AirAbiProfile def_abi;
+    air_abi_profile_init_preset(AIR_ABI_AIWNIOS_SYSV, &def_abi);
+    (void)air_abi_set_fallback_profile(&def_abi);
+    aiwn_abi_fallback_inited = 1;
+  }
+#endif
+  CCodeCtrl *code = cctrl ? cctrl->code_ctrl : NULL;
+  if (!code) return NULL;
+  int target_pushed = -1;
+  if (code->has_target_abi) {
+    target_pushed = air_abi_push_profile(&code->target_abi);
+    code->has_target_abi = false;
+  }
   char *result = compile_impl(cctrl, res_sz, dbg_info, heap);
+  if (target_pushed == 0) air_abi_pop_profile();
   /* These are borrowed HolyC handoff identities for this compile only. */
   cctrl->backend_user_data1 = 0;
   cctrl->backend_user_data2 = 0;

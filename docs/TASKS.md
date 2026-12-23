@@ -1,5 +1,11 @@
 # Aiwnios Engineering Tasks & Roadmap
 
+## AIR integration & consumer wiring
+
+- [x] Integrated `vendor/air` `experimental/compiler-integration-1223` into `vendor/air` `main`, flattened `compiler/` to the root, stripped stale root copies and HolyC leftovers, split minimal `@air//:air_codegen` / `@air//:air_wasm64` Bazel targets, and scrubbed 29 stale/handoff docs.
+- [x] Wired `aiwnios` (`c/CMakeLists.txt`, `c/BUILD.bazel`, `c/backend/`, `c/main.c`, `Src/AsmX64.HC`, `Src/AIWNIOS_ABI.HC`) into Assemblair inline-asm effect analysis & contracts (`__HC_AsmCheckInline`, `__HC_AsmContractRegister`), versioned `AirTierConfig`/`AirTierHost` ABI + Tier-1+/AOT SLP (`air_slp_pack_frame`) + default-on `AIWN_BLOCK_SSA` + AOT unroll/vectorize/x64 opt flags + opt-in Tier 3 (`AIWN_TIER3=1`), `#exe{}` target ABI selection (`AirAbiSet`/`Push`/`Pop`/`Current`/`Reset`), and default-on x86-64 SysV register-varargs (`c/backend/x64_holyc_regva.inc`), verified by `tests/backend/test_abi_and_regva.py` (`//tests:native_abi_regva_test`).
+- [x] Fixed `LexSkipIfBody` in `Src/LexLib.HC` to skip quoted literals and comments inside false `#if`/`#ifdef` blocks, removed dead `tools/llvm-to-air/`, and regenerated `specs/GeneratedBindings.tla` (167 bindings).
+
 ## Backend JIT tests
 
 - [ ] **Refresh the stale far-target known-call check:** `tests/backend/check_known_calls.py` writes 64 bytes from the callee entry, which is now the Tier-0 stub, and expects a veneer containing the external SO address. `FAR_CALL_OK` passes but the assertion fails on main and on the Tier-2 branch. Inspect the promoted caller body (or assert the x86-64 low-2 GiB gate's indirect fallback) instead.

@@ -23,6 +23,7 @@
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
 #include "aiwn_pgo.h"
+#include "air/abi_profile.h"
 #include "aiwn_que.h"
 #include "aiwn_ui.h"
 #include "aiwn_sock.h"
@@ -314,6 +315,40 @@ static int64_t __GetTicksHP(void) {
 }
 static int64_t __GetTicks(void) {
   return __GetTicksHP() / 1000;
+}
+static int64_t AirAbiParseSpec(const char *spec, AirAbiProfile *out) {
+  char err[160];
+  if (!spec || air_abi_profile_parse(spec, AIR_ARCH_X86_64, 1, out, err,
+                                     sizeof err) != 0) {
+    fprintf(stderr, "AirAbi: %s\n", spec ? err : "missing ABI specification");
+    return -1;
+  }
+  return 0;
+}
+static int64_t STK_AirAbiSet(int64_t *a) {
+  AirAbiProfile profile;
+  if (AirAbiParseSpec((const char *)(uintptr_t)a[0], &profile) != 0) return -1;
+  air_abi_target_reset_profile_stack();
+  return air_abi_target_push_profile(&profile);
+}
+static int64_t STK_AirAbiPush(int64_t *a) {
+  AirAbiProfile profile;
+  if (AirAbiParseSpec((const char *)(uintptr_t)a[0], &profile) != 0) return -1;
+  return air_abi_target_push_profile(&profile);
+}
+static int64_t STK_AirAbiPop(int64_t *unused) {
+  (void)unused;
+  return air_abi_target_pop_profile();
+}
+static int64_t STK_AirAbiCurrent(int64_t *unused) {
+  (void)unused;
+  const AirAbiProfile *profile = air_abi_target_current_profile();
+  return (int64_t)(uintptr_t)(profile ? profile->name : "");
+}
+static int64_t STK_AirAbiReset(int64_t *unused) {
+  (void)unused;
+  air_abi_target_reset_profile_stack();
+  return 0;
 }
 #ifdef AIWN_HAVE_ASSEMBLAIR
 #include "holyc_host.h"
@@ -1549,6 +1584,13 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("Free", STK___AIWNIOS_Free, 1);
   PrsAddSymbol("__HC_ICSetLock", STK___HC_ICSetLock, 1);
   PrsAddSymbol("__HC_DirectHandoff", STK___HC_DirectHandoff, 1);
+  if (!arg_bootstrap_bin->count) {
+    PrsAddSymbol("AirAbiSet", STK_AirAbiSet, 1);
+    PrsAddSymbol("AirAbiPush", STK_AirAbiPush, 1);
+    PrsAddSymbol("AirAbiPop", STK_AirAbiPop, 0);
+    PrsAddSymbol("AirAbiCurrent", STK_AirAbiCurrent, 0);
+    PrsAddSymbol("AirAbiReset", STK_AirAbiReset, 0);
+  }
   PrsAddSymbol("MSize", STK_MSize, 1);
   PrsAddSymbol("__SleepHP", STK___SleepHP, 1);
   PrsAddSymbol("__GetTicksHP", STK___GetTicksHP, 0);
@@ -1842,6 +1884,11 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #else
 #  define AIWN_VFS_BATCH_LINE ""
 #endif
+#ifdef AIWN_HAVE_ASSEMBLAIR
+#  define AIWN_ASSEMBLAIR_BOOTSTRAP_LINE "#define AIWN_HAVE_ASSEMBLAIR 1\n"
+#else
+#  define AIWN_ASSEMBLAIR_BOOTSTRAP_LINE ""
+#endif
 #define BOOTSTRAP_FMT                                                          \
   "#define TARGET_%s 1\n"                                                      \
   "#define lastclass \"U8\"\n"                                                 \
@@ -1850,6 +1897,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define IMPORT_AIWNIOS_SYMS 1\n"                                            \
   "#define TEXT_MODE 1\n"                                                      \
   "#define BOOTSTRAP 1\n" AIWN_SLAB_BOOTSTRAP_LINE AIWN_VFS_BATCH_LINE         \
+  AIWN_ASSEMBLAIR_BOOTSTRAP_LINE                                               \
   "#define PAUSE %s\n" /*bootstrap has no asm; wasm calls the runtime hint*/  \
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \
@@ -2065,6 +2113,13 @@ int main(int argc, char **argv) {
   EM_ASM({ self.name = 'aiwn-main'; });
 #endif
   setlocale(LC_ALL, "C");
+#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+  {
+    AirAbiProfile aiwn_default_abi;
+    air_abi_profile_init_preset(AIR_ABI_AIWNIOS_SYSV, &aiwn_default_abi);
+    (void)air_abi_set_fallback_profile(&aiwn_default_abi);
+  }
+#endif
 #ifndef _WIN64
   struct rlimit rl;
   if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {

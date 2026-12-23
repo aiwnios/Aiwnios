@@ -1,5 +1,10 @@
 //Include UAsmX64.HC first
 
+#ifdef AIWN_HAVE_ASSEMBLAIR
+extern I64 __HC_AsmCheckInline(I64 dialect,U8 *src,I64 len,I64 *out);
+extern I64 __HC_AsmContractRegister(I64 key,I64 regs,I64 meta);
+#endif
+
 //	TODO
 // * DIL
 // * JMP I8 rel
@@ -1546,6 +1551,11 @@ U0 JITFixupAiwniosAOTBlob(CCmpCtrl *cc,CAiwniosAOTBlob *blob,U8 *buf) {
 }
 CAiwniosAOTBlob *PrsAsmBlk(CCmpCtrl *cc,I64 flags=0) {
   Bool one_ins=FALSE;
+#ifdef AIWN_HAVE_ASSEMBLAIR
+  U8 *raw_start=NULL,*raw_end=NULL;
+  CLexFile *raw_file=NULL;
+  I64 contract_regs=0,contract_meta=0;
+#endif
   if(flags&CMPF_ONE_ASM_INS) {
     one_ins=TRUE;
     goto enter0;
@@ -1553,6 +1563,10 @@ CAiwniosAOTBlob *PrsAsmBlk(CCmpCtrl *cc,I64 flags=0) {
   if(cc->token==TK_IDENT&&cc->hash_entry&&!StrCmp(cc->hash_entry->str,"asm")) {
     if(Lex(cc)!='{')
       LexExcept(cc,"Expected a '{' at");
+#ifdef AIWN_HAVE_ASSEMBLAIR
+    raw_file=cc->lex_include_stk;
+    raw_start=raw_file->buf_ptr;
+#endif
     Lex(cc);
     goto enter0;
   } else if(cc->token==TK_IDENT) {
@@ -1810,6 +1824,35 @@ duxx:
     }
   }
 fin:
+#ifdef AIWN_HAVE_ASSEMBLAIR
+  if(raw_start && cc->lex_include_stk==raw_file) {
+    raw_end=raw_file->buf_ptr;
+    if(raw_end>raw_start) {
+      I64 summary[9],status,hashed=FALSE;
+      U8 *q;
+      for(q=raw_start;q<raw_end;q++)
+        if(*q=='}') {
+          raw_end=q;
+          break;
+        }
+      while(raw_end>raw_start&&(raw_end[-1]==' '||raw_end[-1]=='\n'||
+            raw_end[-1]=='\t'||raw_end[-1]=='\r'))
+        raw_end--;
+      for(q=raw_start;q<raw_end;q++)
+        if(*q=='#') {
+          hashed=TRUE;
+          break;
+        }
+      if(!hashed && raw_end>raw_start) {
+        status=__HC_AsmCheckInline(0,raw_start,raw_end-raw_start,summary);
+        if(status!=2&&status!=3) {
+          contract_regs=summary[0]|summary[1]<<32;
+          contract_meta=(summary[3]&1)|(summary[4]&0xff)<<8|(summary[6]&3)<<16|1<<24;
+        }
+      }
+    }
+  }
+#endif
   if(cc->flags&CCF_AOT_COMPILE) {
 //AOT relocations are now fully supported: Rust leaves symbol sites zeroed and
 //the writer emits IET entries keyed by name for the loader.  Frame-locals and
@@ -1865,6 +1908,10 @@ fin:
   Free(asm_patches);
   ret_blob->len=len;  
   ret_blob->data=buf;
+#ifdef AIWN_HAVE_ASSEMBLAIR
+  if(contract_meta)
+    __HC_AsmContractRegister(ret_blob->data(I64),contract_regs,contract_meta);
+#endif
   return ret_blob;
 }
 // Assemble a textual x86-64 `asm { ... };` block into raw bytes.  The

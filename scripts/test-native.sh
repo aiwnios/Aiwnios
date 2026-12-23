@@ -128,6 +128,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_dbg_info_test
     //tests:native_air_matrix_test
     //tests:native_tier_sched_test
+    //tests:native_abi_regva_test
     //tests:native_tco_test
     //tests:native_talons_dummy_test
     //tests:tinkwanios_tests
@@ -252,6 +253,7 @@ echo "BOUNDS_CHECK_PASS ($BACKEND)"
 python3 -B "$ROOT/tests/check_dbg_info.py" \
   --dbg "$BUILD_DIR/HCRT2.DBG.Z" --bin "$BUILD_DIR/HCRT2.BIN" \
   --exe "$BIN" --root "$ROOT"
+python3 -B "$ROOT/tests/backend/test_abi_and_regva.py" "$BIN" "$BUILD_DIR"
 if ((IS_E2K)); then
   CC=${CC:-lcc} "$ROOT/tests/backend/e2k/test_aot_text.sh" "$BUILD_DIR/HCRT2.BIN"
   CC=${CC:-lcc} "$ROOT/tests/backend/e2k/test_host.sh" "$BUILD_DIR"

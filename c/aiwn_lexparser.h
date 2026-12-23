@@ -1,6 +1,7 @@
 #include <stdio.h>
 #pragma once
 #include "cir.h"
+#include "air/abi_profile.h"
 
 // AOT literals use an e2k LTS pair (high word before low), not an ordinary
 // uint64_t slot. Keep these record types in sync with Src/KernelA.HH.
@@ -143,6 +144,8 @@ typedef struct CCodeCtrl {
   char **dbg_info;
   int64_t statics_offset;
   struct CHeapCtrl *hc;
+  bool has_target_abi;
+  AirAbiProfile target_abi;
 } CCodeCtrl;
 typedef struct CCodeMiscRef {
   struct CCodeMiscRef *next;

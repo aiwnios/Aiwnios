@@ -22,6 +22,7 @@
 #include "air/block_licm.h"
 #include "air/block_ssa.h"
 #include "air/block_sched.h"
+#include "air/slp.h"
 #include "air/block_tco.h"
 #include "air/text.h"
 #include "aot_inline_bridge.h"
@@ -859,6 +860,11 @@ static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
   return air_emit(al, AIR_FRAME_ADDR, AIR_I64, 0, 0, 0, 0, (uint64_t)(int64_t)(h_neg + off));
 }
 
+#if AIWN_BLOCK_NATIVE
+int64_t CL_TierOwnerGeneration(const void *entry, const void *heap);
+#endif
+#include "x64_holyc_regva.inc"
+
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                           const CLFuncInfo *info, int jvm_return_raw) {
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
@@ -1231,7 +1237,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         al->err = "unsupported prologue dest";
         goto fail;
       }
-      if (FLAT_AT(argi)->op == IC_GET_VARGS_PTR) {
+      if (FLAT_AT(argi)->op == IC_GET_VARGS_PTR ||
+          (info->is_vargs && i == argc - 1)) {
         al->argv_var = air_new_var(al, AIR_I64);
         air_vset(al, al->argv_var, av);
         al->has_argv_var = 1;
@@ -1251,6 +1258,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
   if (!stack) { al->err = "oom stack"; goto fail; }
   int sp = 0;
+#ifdef AIWN_HAVE_HOLYC_REGVA
+  const int regva = holyc_regva_enabled() && holyc_regva_profile_active() &&
+                    !al->is_aot && !al->jvm_image;
+  HolyRegvaBinding regva_pending = {0};
+  unsigned regva_words[REGVA_WORDS] = {0};
+#endif
   int native_try_setup = 0;
 
   for (int k = 0; k < nnodes; k++) {
@@ -2057,6 +2070,47 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
       }
 #endif
+#ifdef AIWN_HAVE_HOLYC_REGVA
+      if (regva_pending.private_entry) {
+        const HolyRegvaBinding b = regva_pending;
+        regva_pending.private_entry = 0;
+        AirCallArg args[REGVA_FIXED + 1 + REGVA_WORDS] = {0};
+        for (unsigned i = 0; i < b.fixed; ++i) {
+          args[i].is_f64 = (uint8_t)((b.float_mask >> i) & 1);
+          args[i].val = args[i].is_f64 ? air_ensure_f64(al, &pv[i])
+                                       : air_ensure_bits(al, &pv[i]);
+        }
+        args[b.fixed].val = air_ensure_bits(al, &pv[b.fixed]); /* full argc */
+        for (unsigned i = 0; i < b.words; ++i)
+          args[b.fixed + 1 + i].val = regva_words[i];
+        unsigned addr = 0;
+        int short_idx = 0, is_short = 0;
+        if (al->use_known_entries && air_direct_jit_target_ok(b.private_entry)) {
+          CCodeMisc *key = (CCodeMisc *)b.private_entry;
+          short_idx = air_find_data(al, DK_JIT_ENTRY, key);
+          if (short_idx < 0) {
+            if (!air_data_add(al, DK_JIT_ENTRY, 1, key)) {
+              free(pv);
+              free(ba);
+              goto fail_stack;
+            }
+            short_idx = al->ndata - 1;
+          }
+          is_short = 2;
+        } else {
+          addr = air_imm(al, b.private_entry, AIR_U64);
+        }
+        unsigned ret = air_emit_call(al, addr, is_short, short_idx, args,
+                                     b.fixed + 1 + b.words, b.ret_f64, 0, 0, 0, 0);
+        if (aiwn_env_snapshot().block_trace)
+          fprintf(stderr, "holyc-regva call private=%p words=%u argc=%d\n",
+                  (void *)b.private_entry, b.words, pv[nargs - 1].vargs_n);
+        free(pv);
+        free(ba);
+        stack[sp++] = av_r(ret, nd->raw, b.ret_f64, (uint32_t)r);
+        break;
+      }
+#endif
       int orig_nargs = nargs;
       if (al->is_aot && cname && *cname) {
         int ar = CL_FunArityByName(cname);
@@ -2650,6 +2704,37 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         AirVal v = stack[--sp];
         vals[cnt - 1 - i] = air_ensure_bits(al, &v);
       }
+#ifdef AIWN_HAVE_HOLYC_REGVA
+      if (regva && cnt <= REGVA_WORDS && k + 1 < nnodes &&
+          !sc_op_at[k + 1] && !sc_kind[k + 1]) {
+        const CLFlatNode *call = FLAT_AT(nodes[k + 1]);
+        if ((call->op == IC_CALL || call->op == __IC_CALL) &&
+            call->length >= 2 && sp >= call->length) {
+          uint32_t fidx = CL_IrLink(ir, call->callee);
+          const AirVal *fn = &stack[sp - call->length];
+          if (fidx != CL_NODE_NONE && fidx < (uint32_t)n && fn->origin == fidx &&
+              FLAT_AT(fidx)->op == IC_I64 && fn->known_addr &&
+              CL_IsKnownCallEntry(FLAT_AT(fidx), (uintptr_t)fn->known_addr)) {
+            const HolyRegvaBinding *b = holyc_regva_lookup((uintptr_t)fn->known_addr);
+            const AirVal *argc_v = &stack[sp - 1];
+            if (b && b->fixed + 2 == (unsigned)call->length &&
+                b->words <= (unsigned)cnt && b->ret_f64 == (unsigned)is_f64(call->raw) &&
+                (call->raw == RT_I64i || call->raw == RT_U64i ||
+                 call->raw == RT_U0 || call->raw == RT_F64) &&
+                argc_v->origin < (uint32_t)n && FLAT_AT(argc_v->origin)->op == IC_I64 &&
+                (uint64_t)cnt == (uint64_t)FLAT_AT(argc_v->origin)->integer) {
+              regva_pending = *b;
+              memcpy(regva_words, vals, (size_t)b->words * sizeof vals[0]);
+              free(vals);
+              AirVal v = av_r(0, RT_I64i, 0, (uint32_t)r);
+              v.vargs_n = cnt;
+              stack[sp++] = v;
+              break;
+            }
+          }
+        }
+      }
+#endif
       unsigned slot;
 #if AIWN_BLOCK_NATIVE
       /* Only the checked JVM image needs a guest-call vector. The native
@@ -3759,7 +3844,22 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       fprintf(stderr, "block-jit-inline fun='%s' count=%u\n",
               CL_CurFuncName(cc), inlined);
   }
+#ifdef AIWN_HAVE_HOLYC_REGVA
+  HolyRegvaPeer regva_peer = {0};
+  if (!bootstrap && holyc_regva_enabled())
+    holyc_regva_emit(&regva_peer, al, cc, eff_opt >= 1);
+#endif
   al->f.use_cfg_analysis = (uint8_t)(eff_opt >= 2 || (eff_opt >= 1 && bootstrap));
+  if (eff_opt >= 2 && !al->f.nasms && !al->f.npins) {
+    al->f.enable_unroll = 1;
+    al->f.loop_vectorize = 1;
+    al->f.x64_opt_flags |= AIR_X64_OPT_REMAT | AIR_X64_OPT_CFG_THREAD |
+                           AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
+                           AIR_X64_OPT_VECTOR_SSA;
+    (void)air_slp_pack_frame(target, &al->f,
+                             AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
+                                 AIR_SLP_FMA_NONTRAPPING);
+  }
   if (!air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch)) {
     air_dump_failure(al, cc, info, "optimize", "optimize failed");
     if (reason_out) *reason_out = "optimize failed";
@@ -3928,6 +4028,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     cur += al->data[i].len;
   }
   size_t data_total = align_up(cur, 16);
+#ifdef AIWN_HAVE_HOLYC_REGVA
+  size_t regva_bytes = align_up(regva_peer.size, 16);
+  data_total += regva_bytes;
+#endif
   size_t data_off = align_up(al->code.len, 16);
   size_t total = data_off + data_total;
 #if AIWN_BLOCK_S390X
@@ -4085,6 +4189,10 @@ retry_placement:;
     }
   }
 
+#ifdef AIWN_HAVE_HOLYC_REGVA
+  if (regva_peer.size)
+    memcpy(base + total - regva_bytes, regva_peer.bytes, regva_peer.size);
+#endif
   aiwn_flush_code(base, total);
 
   /* ---- Debug line map ---- */
@@ -4112,8 +4220,16 @@ retry_placement:;
     if (al->f.param_f64[i]) f64mask |= 1ULL << i;
   fnsig_add((uint64_t)(uintptr_t)entry, (int)al->f.argc, f64mask, al->f.is_vararg);
 
-  if (!al->is_aot)
+  if (!al->is_aot) {
     aiwn_tier_track_direct(heap, entry, (uint8_t)(eff_opt >= 2 ? 2 : eff_opt));
+#ifdef AIWN_HAVE_HOLYC_REGVA
+    if (regva_peer.size)
+      holyc_regva_publish(&regva_peer, entry, entry + total - regva_bytes, heap, cc);
+#endif
+  }
+#ifdef AIWN_HAVE_HOLYC_REGVA
+  total -= regva_bytes;
+#endif
   if (bootstrap && al->is_aot && (AiwnAotInlineEnabled() || AiwnJitInlineEnabled()))
     AiwnAotInlineRemember(cc, &al->f, al->code.bytes, al->code.len);
   if (size) *size = (int64_t)total;

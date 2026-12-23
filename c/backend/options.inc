@@ -10,7 +10,8 @@
 typedef struct AiwnEnv {
   int block_backend, block_trace, block_strict, block_licm, block_ssa;
   int verify, no_avx;
-  int tier_enable, tier_threshold, tier_trace, tier_live_pgo, sched_mode;
+  int tier_enable, tier_threshold, tier_trace, tier_live_pgo, tier3, sched_mode;
+  int holyc_regva;
 } AiwnEnv;
 
 static int aiwn_env_flag(const char *name, int zero_is_false) {
@@ -32,7 +33,8 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.block_backend = 1;
       tmp.block_strict = 1;
       tmp.block_trace = aiwn_env_flag("AIWN_BLOCK_TRACE", 1);
-      tmp.block_ssa = aiwn_env_flag("AIWN_BLOCK_SSA", 1);
+      const char *ssa = getenv("AIWN_BLOCK_SSA");
+      tmp.block_ssa = (!ssa || strcmp(ssa, "0") != 0) ? 1 : 0;
       const char *licm = getenv("AIWN_BLOCK_LICM");
       if (licm && strcmp(licm, "0"))
         tmp.block_licm = !strcmp(licm, "3") ? 3 : !strcmp(licm, "2") ? 2 : 1;
@@ -46,8 +48,11 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.tier_trace = aiwn_env_flag("AIWN_TIER_TRACE", 1);
       const char *live_pgo = getenv("AIWN_TIER_LIVE_PGO");
       tmp.tier_live_pgo = (!live_pgo || strcmp(live_pgo, "0") != 0) ? 1 : 0;
+      tmp.tier3 = aiwn_env_flag("AIWN_TIER3", 1);
       const char *sched = getenv("AIWN_AIR_SCHED");
       tmp.sched_mode = sched ? atoi(sched) : -1;
+      const char *regva = getenv("AIWN_HOLYC_REGVA");
+      tmp.holyc_regva = (!regva || strcmp(regva, "0") != 0) ? 1 : 0;
       env = tmp;
       __atomic_store_n(&inited, 2, __ATOMIC_RELEASE);
     } else {

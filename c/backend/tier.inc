@@ -13,6 +13,7 @@
  *     base, and toggles `SetWriteNP(0)`/`flush_code` across deferred T1/T2
  *     promotions so W^X-enforced hosts (macOS ARM64, Haiku) stay writable only
  *     during publication. */
+#include "air/slp.h"
 #include "air/tier.h"
 
 static _Thread_local int aiwn_tier_wnp_active;
@@ -39,7 +40,16 @@ typedef struct AiwnTierNode {
    * before invoking the callback, so teardown waits on this and on the
    * pending-callback state below before freeing the entry, code, or stub. */
   uint8_t callback_active;
+  uint64_t generation;
+  const void *owner_task;
+  uintptr_t owner_native;
 } AiwnTierNode;
+
+static uint64_t aiwn_tier_next_gen;
+static _Thread_local int aiwn_tier_native_slot;
+static inline uintptr_t aiwn_tier_native_owner_id(void) {
+  return (uintptr_t)&aiwn_tier_native_slot;
+}
 
 enum { AIWN_TIER_BUCKETS = 64, AIWN_TIER_ADDR_BUCKETS = 256 };
 static atomic_flag aiwn_tier_table_lock = ATOMIC_FLAG_INIT;
@@ -161,11 +171,33 @@ static void aiwn_tier_insert_node(CHeapCtrl *heap, AiwnTierNode *node) {
                                            memory_order_acquire))
     PAUSE;
   size_t ab = aiwn_tier_addr_bucket(node->entry_addr);
+  node->generation = __atomic_fetch_add(&aiwn_tier_next_gen, 1, __ATOMIC_RELAXED) + 1;
+  node->owner_task = GetHolyFs();
+  node->owner_native = aiwn_tier_native_owner_id();
   node->next = aiwn_tier_buckets[b];
   aiwn_tier_buckets[b] = node;
   node->addr_next = aiwn_tier_addr_buckets[ab];
   aiwn_tier_addr_buckets[ab] = node;
   atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+}
+
+int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
+  const void *task = GetHolyFs();
+  uintptr_t native = aiwn_tier_native_owner_id();
+  if (!entry || !heap || !task ||
+      atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock, memory_order_acquire))
+    return 0;
+  uint64_t result = 0;
+  size_t b = aiwn_tier_addr_bucket(entry);
+  for (const AiwnTierNode *node = aiwn_tier_addr_buckets[b]; node; node = node->addr_next) {
+    if (node->entry_addr == entry && node->heap == heap) {
+      if (node->owner_task == task && node->owner_native == native)
+        result = node->generation;
+      break;
+    }
+  }
+  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  return (int64_t)result;
 }
 
 static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te) {
@@ -515,6 +547,17 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
   }
 }
 
+static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
+                              const AirSlpCertificate *cert) {
+  (void)ctx;
+  (void)caps;
+  if (!f || !cert || f->nasms || f->npins) return 0;
+  AirTarget target = (AirTarget)((uintptr_t)cert - 1u);
+  return air_slp_pack_frame(target, f,
+                            AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
+                                AIR_SLP_FMA_NONTRAPPING);
+}
+
 static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
                                      CHeapCtrl *heap, const char *fn_name,
                                      int has_loop, size_t *total_bytes_out) {
@@ -532,25 +575,31 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   AiwnEnv env = aiwn_env_snapshot();
   uint32_t t0 = (uint32_t)env.tier_threshold;
   int sched = env.sched_mode < 0 ? 0 : (env.sched_mode == 0 ? -1 : env.sched_mode);
-  AirTierConfig cfg = {
-      .t0_threshold = has_loop ? (t0 >= 8u ? t0 / 4u : 2u) : t0,
-      .t1_threshold = has_loop ? t0 * 2u : t0 * 8u,
-      .t1_sched_mode = sched,
-      .t2_sched_mode = sched,
-      .name = fn_name,
-      .direct_patch = 1,
-      .enable_live_pgo = env.tier_live_pgo ? 0 : -1,
-      .pgo_profile = AiwnPgoUseProfile(),
-  };
-  AirTierHost host = {
-      .ctx = heap,
-      .alloc_code = aiwn_tier_alloc_code,
-      .free_code = aiwn_tier_free_code,
-      .flush_code = aiwn_tier_flush_code,
-      .patch_relocs = aiwn_tier_patch_relocs,
-      .inline_fn = aiwn_tier_inline,
-      .on_promote = aiwn_tier_on_promote,
-  };
+  AirTierConfig cfg;
+  air_tier_config_init(&cfg);
+  cfg.t0_threshold = has_loop ? (t0 >= 8u ? t0 / 4u : 2u) : t0;
+  cfg.t1_threshold = has_loop ? t0 * 2u : t0 * 8u;
+  cfg.t1_sched_mode = sched;
+  cfg.t2_sched_mode = sched;
+  cfg.t3_sched_mode = sched;
+  cfg.enable_t3 = (uint8_t)(env.tier3 ? 1 : 0);
+  cfg.name = fn_name;
+  cfg.direct_patch = 1;
+  cfg.enable_live_pgo = env.tier_live_pgo ? 0 : -1;
+  cfg.pgo_profile = AiwnPgoUseProfile();
+  if (!al->f.nasms && !al->f.npins)
+    cfg.slp_certificate = (const AirSlpCertificate *)((uintptr_t)target + 1u);
+
+  AirTierHost host;
+  air_tier_host_init(&host);
+  host.ctx = heap;
+  host.alloc_code = aiwn_tier_alloc_code;
+  host.free_code = aiwn_tier_free_code;
+  host.flush_code = aiwn_tier_flush_code;
+  host.patch_relocs = aiwn_tier_patch_relocs;
+  host.inline_fn = aiwn_tier_inline;
+  host.slp_fn = aiwn_tier_slp;
+  host.on_promote = aiwn_tier_on_promote;
   aiwn_tier_last_flush_bytes = 0;
   AirTierEntry *te = air_tier_compile(target, &al->f, blobs, (size_t)al->ndata,
                                       &cfg, &host, NULL);

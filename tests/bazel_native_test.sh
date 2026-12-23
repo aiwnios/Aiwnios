@@ -58,6 +58,9 @@ EOF
     printf '%s\n' "$out"
     grep -Eq '^TIER_SCHED_PASS([[:space:]]|$)' <<< "$out"
     ;;
+  abi_regva)
+    python3 -B "$PWD/${EXTRA:?missing test_abi_and_regva.py}" "$BIN" "$STAGE"
+    ;;
   dbg_info)
     python3 -B "$PWD/${EXTRA:?missing check_dbg_info.py}" \
       --dbg "$HCRT_DBG" --bin "$HCRT_BIN" --exe "$BIN" --root "$PWD"

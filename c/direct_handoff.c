@@ -7,6 +7,7 @@
 #include "aiwn_sort.h"
 #include "backend/aot_inline_bridge.h"
 #include "backend/jvm_bridge.h"
+#include "air/abi_profile.h"
 #include "air/block_inline.h"
 #include <stdio.h>
 #include <stdatomic.h>
@@ -345,6 +346,13 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   // JVM AOT export. Top-level thunks have no function signature.
   acc->backend_user_data4 = (intptr_t)m->fun;
   acc->backend_user_data5 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
+  if (m->is_aot) {
+    const AirAbiProfile *target = air_abi_target_current_profile();
+    if (target) {
+      cc2->target_abi = *target;
+      cc2->has_target_abi = true;
+    }
+  }
 #if AIWN_ARCH_E2K || defined(AIWN_JVM_HCRT_PROBE)
   // e2k packet placement needs the published entry residue even with AOT
   // inlining disabled. JVM capture uses the same offset for IET_MAIN.

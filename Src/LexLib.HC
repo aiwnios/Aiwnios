@@ -4,10 +4,46 @@
 // Returns TRUE when input ended (cc->token set to TK_EOF): caller goes lex_end.
 Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else)
 {
-  I64 ch,i;
+  I64 ch,ch2,i;
   do {
     if (ch=LexGetChar(cc)) {
-      if (ch=='#') {
+      if (ch=='\'' || ch=='"') {
+        while (ch2=LexGetChar(cc)) {
+          if (ch2=='\\') {
+            if (!LexGetChar(cc)) {
+              cc->token=TK_EOF;
+              return TRUE;
+            }
+          } else if (ch2==ch)
+            break;
+        }
+        if (!ch2) {
+          cc->token=TK_EOF;
+          return TRUE;
+        }
+      } else if (ch=='/') {
+        ch2=LexGetChar(cc);
+        if (ch2=='/') {
+          while ((ch2=LexGetChar(cc)) && ch2!='\n');
+          if (!ch2) {
+            cc->token=TK_EOF;
+            return TRUE;
+          }
+        } else if (ch2=='*') {
+          ch2=LexGetChar(cc);
+          while (ch2) {
+            if (ch2=='*') {
+              ch2=LexGetChar(cc);
+              if (ch2=='/') break;
+            } else
+              ch2=LexGetChar(cc);
+          }
+          if (!ch2) {
+            cc->token=TK_EOF;
+            return TRUE;
+          }
+        }
+      } else if (ch=='#') {
         if (!Lex(cc)) return TRUE;
         i=PrsKeyWord(cc);
         if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||

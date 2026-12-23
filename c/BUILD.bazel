@@ -53,7 +53,7 @@ cc_library(
         "@air//:headers",
     ] + select({
         "//bazel:is_wasm": ["@air//:air_wasm64"],
-        "//conditions:default": ["@air//:air"],
+        "//conditions:default": ["@air//:air_codegen"],
     }),
     alwayslink = True,
 )

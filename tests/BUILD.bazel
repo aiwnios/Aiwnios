@@ -172,6 +172,21 @@ sh_test(
 )
 
 sh_test(
+    name = "native_abi_regva_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "abi_regva",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath backend/test_abi_and_regva.py)",
+    ],
+    data = _NATIVE_DATA + ["backend/test_abi_and_regva.py"],
+    timeout = "short",
+)
+
+sh_test(
     name = "native_dbg_info_test",
     size = "small",
     srcs = ["bazel_native_test.sh"],
