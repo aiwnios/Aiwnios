@@ -377,6 +377,11 @@ static void hcrt_llvm_capture_aot(const AirLower *al, CCmpCtrl *cc) {
 #else
       .win64_cc = 0,
 #endif
+#if AIWN_ARCH_AARCH64
+      .tls_aarch64_x28 = 1,
+#else
+      .tls_aarch64_x28 = 0,
+#endif
   };
   AirLlvmCallbacks cb = {
       .ctx = &ctx,
@@ -451,6 +456,37 @@ void AiwnHcrtLlvmLtoFinish(void) {
       hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
                      (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", j);
     hcrt_sb_printf(&hcrt_llvm_state.ll, ")\n  ret %s %%r\n}\n", rt);
+  }
+
+  /* Forward compiler-generated freestanding libcalls (memmove/memcpy/memset)
+   * directly to the host's vectorized MemCpy/MemSet via IET_IMM_I64 slots. */
+  hcrt_llvm_push_slot("MemCpy", 0);
+  hcrt_llvm_push_slot("MemSet", 0);
+  {
+#if AIWN_ARCH_AARCH64
+    const char *extra_attr = " \"target-features\"=\"+reserve-x28\"";
+#else
+    const char *extra_attr = "";
+#endif
+    hcrt_sb_printf(&hcrt_llvm_state.ll,
+                   "define dso_local ptr @memmove(ptr %%d, ptr %%s, i64 %%n)%s {\n"
+                   "  %%fn = load ptr, ptr @__hcrt_slot_MemCpy, align 8\n"
+                   "  %%r = tail call ptr %%fn(ptr %%d, ptr %%s, i64 %%n)\n"
+                   "  ret ptr %%r\n"
+                   "}\n"
+                   "define dso_local ptr @memcpy(ptr %%d, ptr %%s, i64 %%n)%s {\n"
+                   "  %%fn = load ptr, ptr @__hcrt_slot_MemCpy, align 8\n"
+                   "  %%r = tail call ptr %%fn(ptr %%d, ptr %%s, i64 %%n)\n"
+                   "  ret ptr %%r\n"
+                   "}\n"
+                   "define dso_local ptr @memset(ptr %%d, i32 %%c, i64 %%n)%s {\n"
+                   "  %%fn = load ptr, ptr @__hcrt_slot_MemSet, align 8\n"
+                   "  %%v = zext i32 %%c to i64\n"
+                   "  %%r = tail call ptr %%fn(ptr %%d, i64 %%v, i64 %%n)\n"
+                   "  ret ptr %%r\n"
+                   "}\n"
+                   "@llvm.compiler.used = appending global [3 x ptr] [ptr @memmove, ptr @memcpy, ptr @memset], section \"llvm.metadata\"\n",
+                   extra_attr, extra_attr, extra_attr);
   }
 
   for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
