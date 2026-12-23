@@ -54,13 +54,13 @@ Notice the symmetry at the top: whether the input is parsed by the bootstrap C s
 
 ## 2. Apter-Tree CIR: Keep the Nodes in L2, Not Scattered Across the Galaxy (`c/cir.h`)
 
-A textbook compiler loves allocating every AST or IR node with individual `malloc()` calls, spraying 80-byte structs across four gigabytes of virtual memory like cosmic rays. That is a wonderful way to spend 40% of your compile time stalled on DRAM latency.
+A textbook compiler loves allocating every AST or IR node with individual `malloc()` calls, spraying 88-byte structs across four gigabytes of virtual memory like cosmic rays. That is a wonderful way to spend 40% of your compile time stalled on DRAM latency.
 
-Inspired by Arthur Whitney / Stevan Apter's cache-conscious array designs, **CIR** replaces pointer-chased `CRPN` trees with **256-node contiguous slabs** (`CIR_CHUNK_SZ = 256`, `CIR_CHUNK_BITS = 8`, ~22.5 KiB per chunk):
+Inspired by Arthur Whitney / Stevan Apter's cache-conscious array designs, **CIR** replaces pointer-chased `CRPN` trees with **256-node contiguous slabs** (`CIR_CHUNK_SZ = 256`, `CIR_CHUNK_BITS = 8`, ~22 KiB per chunk):
 
 - **95%+ of functions live inside `chunk[0]` alone:** `cir_node(a, i)` predicts `a->nchunk == 1` and resolves `&a->chunk[0]->node[i]` in one base+index add—zero shift/mask indirection and zero pointer chasing.
 - **Chunks never reallocate or move:** Appending new optimization nodes allocates fresh chunks into `CIRChunk **chunk`, so `CIRNode*` pointers held across passes remain valid forever. Deleted nodes simply become tombstones.
-- **Hot 16-byte leading navigation header:** `idx`, `order_pos`, `op`, `next`, and `prev` sit right at offset `0` of `CIRNode`, packing traversal state into one cache line while warm links (`fwd`, `arg1`, `arg2`, `callee`) and payload unions sit cleanly behind them.
+- **Hot 20-byte leading navigation header:** `idx`, `order_pos`, `op`, `next`, and `prev` sit right at offset `0` of `CIRNode`, packing traversal state into one cache line while warm links (`fwd`, `arg1`, `arg2`, `callee`) and payload unions sit cleanly behind them.
 - **HolyC semantics preserved:** Because the frontend resolves struct member offsets, pointer scaling (`p[i]` on `I64*` scales by 8), big-endian `s390x` union windows, and value-argument declaration IDs (`CIR_VALUE_ARG_BIAS = 129`, `CIR_VALUE_ARG_LIMIT = 64`), AIR backends never have to re-parse HolyC's type system.
 
 ---
@@ -69,7 +69,7 @@ Inspired by Arthur Whitney / Stevan Apter's cache-conscious array designs, **CIR
 
 Interactive TempleOS sessions pose a classic split-personality workload. At the prompt, you compile thousands of tiny one-line expressions that run once and vanish; spending 5 milliseconds optimizing a line that executes in 20 nanoseconds is pure theater. Meanwhile, inside *Talons*, *Varoom*, or a software 3D rasterizer, a handful of hot loops run millions of iterations at 60 FPS; running unoptimized baseline code there burns frame budget.
 
-Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ optional Tier 3)** (`vendor/air/include/air/tier.h`, wired through `c/backend/tier.inc` across `x86-64` SysV/Win64, `AArch64`, `RV64GC`, `s390x`, and `e2k`):
+Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ optional Tier 3)** (`vendor/air/include/air/tier.h`, wired through `c/backend/tier.inc` across `x86-64` SysV/Win64, `AArch64`, `RV64GC`, and `s390x`; E2K uses `c/backend/e2k_publish.inc` with its own AOT/JIT policy):
 
 ```text
   Caller ──▶ Immutable RX Entry Stub (tail-jumps via te->target)
@@ -85,7 +85,7 @@ Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ 
                      ├── T2 (Peak): measured/synthesized PGO block_counts[] +
                      │              LICM + PGO/unroll-gated CFG_THREAD/VECTOR_SSA/
                      │              VAR_HOME_REUSE/ICACHE_LAYOUT (zero counter overhead)
-                     │         │ (AIWN_TIER3=1, default on; disable with 0)
+                     │         │ (opt-in AIWN_TIER3=1)
                      │         ▼
                      └── T3 (Turbo): rematerialization + graph-coloring regalloc
                                      + CFG jump threading
