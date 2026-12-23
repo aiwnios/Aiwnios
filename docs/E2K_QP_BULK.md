@@ -1,14 +1,18 @@
 # Elbrus-8SV packed loop controls
 
-These are local opt-in experiments. Build with
--DAIR_EXPERIMENTAL_E2K_PACKED=ON and -DAIR_EXPERIMENTAL_E2K_UNROLL=ON.
+The AIR build options `AIR_EXPERIMENTAL_E2K_UNROLL` and
+`AIR_EXPERIMENTAL_E2K_PACKED` default `ON`; stock defaults enable
+`AIWN_E2K_DEFAULT_AOT_SSA=1`, `AIWN_E2K_DEFAULT_AOT_UNROLL=4`, and
+`AIWN_E2K_DEFAULT_JIT_UNROLL=1`. Runtime bulk-packing selectors remain
+opt-in (`AIWN_E2K_DEFAULT_PACKED=0`, `AIWN_E2K_DEFAULT_PACKED_BANKS=0` in
+stock; the aligned trial profile sets 32/4).
 AIWN_E2K_PACKED=hard2/4/8/16/32 selects independent 128-bit bulk groups
 for proven aligned AOT array spans. AIWN_E2K_UNROLL=hard2/4/8/16/32
 retains separate ordinary AOT loop unrolling. AIWN_E2K_JIT_UNROLL=1 is
 a bounded exactly-two pure loop policy, not the AOT selector and not
 a JIT vectorization policy. AIWN_E2K_PACKED_BANKS=1/2/4 separately
-chooses the scratch-bank trial; proved bursts default to two. Leave
-the selectors unset for stock.
+chooses the scratch-bank trial; proved bursts default to two. Set
+`AIWN_E2K_PACKED=0` or `AIWN_E2K_SSA=0` to disable stock defaults.
 
 On physical 8SV/E8C2, the isolated 32-way/four-bank aligned calibration
 went from 41,187 to 9,757 ticks at 2,048 vectors vs its equal-factor
@@ -36,12 +40,13 @@ burst, dual QP issue and four-load/two-store packets in the latter.
 
 The clean integration follows NUMA placement and narrow AOT frame SSA.
 It does not depend on a LICM, PGO, register-window, jump-edge or alternate
-guest ABI branch. Stock defaults live in c/e2kconfig.h and leave every
-experiment independently off. Select -DAIWN_E2K_CONFIG_PROFILE=aligned-aot-trial
-together with the two AIR build flags to make only hard32/four-bank AOT
-packing the configured default. This is the long aligned experiment, not
-a recommendation for short loops. NUMA, SSA, ordinary unroll, small JIT
-unroll, and tracing retain their own defaults and environment selectors.
+guest ABI branch. Stock defaults live in c/e2kconfig.h: `AOT_SSA=1`,
+`AOT_UNROLL=4`, `JIT_UNROLL=1`, while `PACKED=0`/`PACKED_BANKS=0` keep
+packed/hard-bulk selectors off. Select `-DAIWN_E2K_CONFIG_PROFILE=aligned-aot-trial`
+to make hard32/four-bank AOT packing the configured default; this is the
+long aligned experiment, not a recommendation for short loops. NUMA,
+SSA, ordinary unroll, small JIT unroll, and tracing retain their own
+defaults and environment selectors.
 
 The AIWN_E2K_DEFAULT_* header values are compile definitions that can be
 overridden individually. The corresponding process environment values

@@ -82,9 +82,9 @@ Because TLC stops at the first violated invariant in `AiwnSrcFull.cfg`, each pro
 ### 2.5 `Src/Job.HC:106-116, 151-161` (`TaskText`, `TaskMsg`) — Missing `JOBCf_LOCKED` Unlock on `!TaskValidate`
 - **Root Cause**: Unlike `TaskExe` (`Src/Job.HC:55-60`), both `TaskText` (`Src/Job.HC:108-111`) and `TaskMsg` (`Src/Job.HC:153-155`) acquire `JOBCf_LOCKED` on line 106/151 and return early on `!TaskValidate(...)` **without** calling `LBtr(..., JOBCf_LOCKED)`. Any concurrent waiter spinning on `JOBCf_LOCKED` deadlocks.
 
-### 2.6 `c/hash.cc:52-54` (`hash_cstr`) — ASan `global-buffer-overflow` on Short Strings
-- **Root Cause**: When linking the real `c/hash.cc` directly with `clang++ -fsanitize=address`, `hash_cstr` performs an unconditional 8-byte `std::memcpy(&w, p, 8)` whenever `((uintptr_t)p & 4095u) <= 4088u`. On any string shorter than 8 bytes (e.g. `"sym"`), ASan immediately aborts with `READ of size 8` (`global-buffer-overflow`) 3 bytes past the string literal.
-- **Fix**: Guard the 8-byte SWAR load with an explicit length/object bound or read bytewise for short/unaligned tails under sanitizers.
+### 2.6 `c/hash.c` (`hash_cstr`) — Historical ASan `global-buffer-overflow` on Short Strings
+- **Historical Root Cause**: When the old C++ `c/hash.cc` was linked directly with `clang++ -fsanitize=address`, `hash_cstr` performed an unconditional 8-byte load whenever `((uintptr_t)p & 4095u) <= 4088u`. On strings shorter than 8 bytes it triggered `global-buffer-overflow`.
+- **Current Status**: `c/hash.c` is now pure C11 and guards the SWAR word load to stay within page bounds with a bytewise path under ASan.
 
 ### 2.7 `c/mem.c:591-596` (`slab_carve`) — Unmerged Alignment-Gap Buddy Fragmentation
 - **Root Cause**: When `slab_carve` aligns `cur_off` up to `aligned_off`, it parks `[cur_off, cur_off + 2^gj)` directly onto `s->free[gj]` via `QueIns` without checking whether its XOR buddy below `cur_off` is already free.

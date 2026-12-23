@@ -4,7 +4,7 @@
 
 If you crack open a TempleOS `HCRT2.BIN` image or type `SquarePlus(7);` at the Aiwnios prompt, a small miracle of modern compiler plumbing happens in a few dozen microseconds—without LLVM, without Rust, without a single line of C++, and without emulating x86 instructions.
 
-Aiwnios is a self-hosting HolyC compiler and TempleOS runtime written in strict GNU C11 (with minimal target assembly for stack-frame switches and thread-local storage), powered by [**AIR**](../vendor/air/docs/ARCHITECTURE.md) (*Aiwnios Intermediate Representation*). During build time, a C seed compiles `Src/` into a target-specific `HCRT2.BIN` kernel image. At runtime, the resident self-hosted HolyC compiler compiles every prompt expression, `#include`, DolDoc script, and game on demand against that live image—targeting six native ISAs (`x86-64`, `AArch64`, `RV64GC`, `Elbrus E2K`, `IBM Z s390x`), WebAssembly (`wasm64`), and the JVM.
+Aiwnios is a self-hosting HolyC compiler and TempleOS runtime written in strict GNU C11 (with minimal target assembly for stack-frame switches and thread-local storage), powered by [**AIR**](../vendor/air/docs/ARCHITECTURE.md) (*Aiwnios Intermediate Representation*). During build time, a C seed compiles `Src/` into a target-specific `HCRT2.BIN` kernel image (with an optional AIR→LLVM IR Full-LTO build route for native ELF targets). At runtime, the resident self-hosted HolyC compiler compiles every prompt expression, `#include`, DolDoc script, and game on demand against that live image—targeting five native ISAs (`x86-64`, `AArch64`, `RV64GC`, `Elbrus E2K`, `IBM Z s390x`), WebAssembly (`wasm64`), and the JVM.
 
 ---
 
@@ -30,8 +30,10 @@ Every compiler is fundamentally a particle accelerator for syntax: you inject ra
   ┌──────────────────────────────────────────────────────────┐
   │ Middle-End & 3-Tier AIR JIT (c/backend/block_lower.inc,  │
   │                              c/backend/tier.inc)         │
-  │  • T0 (Baseline) -> T1 (SSA + Apter-64 + Live PGO) ->    │
-  │    T2 (E-Graph + LICM + PGO + Bidirectional Scheduler)   │
+  │  • T0 (Baseline) -> T1 (lean flags + SLP + FAST list,    │
+  │    live PGO counters) -> T2 (PGO/unroll passes + LICM;   │
+  │    EGRAPH sched on non-x86, FAST on x86-64)              │
+  │  • Optional T3 (AIWN_TIER3=1): remat + graph regalloc    │
   └─────────────────────────┬────────────────────────────────┘
                             ▼
   ┌──────────────────────────────────────────────────────────┐
@@ -67,7 +69,7 @@ Inspired by Arthur Whitney / Stevan Apter's cache-conscious array designs, **CIR
 
 Interactive TempleOS sessions pose a classic split-personality workload. At the prompt, you compile thousands of tiny one-line expressions that run once and vanish; spending 5 milliseconds optimizing a line that executes in 20 nanoseconds is pure theater. Meanwhile, inside *Talons*, *Varoom*, or a software 3D rasterizer, a handful of hot loops run millions of iterations at 60 FPS; running unoptimized baseline code there burns frame budget.
 
-Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT** (`vendor/air/include/air/tier.h`, wired through `c/backend/tier.inc` across `x86-64` SysV/Win64, `AArch64`, `RV64GC`, and `s390x`):
+Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ optional Tier 3)** (`vendor/air/include/air/tier.h`, wired through `c/backend/tier.inc` across `x86-64` SysV/Win64, `AArch64`, `RV64GC`, `s390x`, and `e2k`):
 
 ```text
   Caller ──▶ Immutable RX Entry Stub (tail-jumps via te->target)
@@ -75,14 +77,18 @@ Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT** (
                      ├── T0 (Baseline): fast direct emit, decrements call counter
                      │         │ (threshold hit -> atomic CAS on te->state)
                      │         ▼
-                     ├── T1 (Warm): leaf inlining + global SSA (scoped mem2reg
-                     │         │    starts here) + Apter-64 sched
-                     │         │    + live basic-block PGO counters (air/pgo.h)
+                     ├── T1 (Warm): lean x64 flags (CMOV_COST/SHARED_EPILOGUE/
+                     │         │    CALL_AFFINITY) + certified SLP +
+                     │         │    FAST/EGRAPH list schedule + live PGO counters
                      │         │ (hotness threshold -> atomic CAS on te->state)
                      │         ▼
-                     └── T2 (Peak): measured/synthesized PGO block_counts[] +
-                                    multi-pass LICM + E-Graph saturation +
-                                    bidirectional scheduler (zero counter overhead)
+                     ├── T2 (Peak): measured/synthesized PGO block_counts[] +
+                     │              LICM + PGO/unroll-gated CFG_THREAD/VECTOR_SSA/
+                     │              VAR_HOME_REUSE/ICACHE_LAYOUT (zero counter overhead)
+                     │         │ (optional AIWN_TIER3=1, default on)
+                     │         ▼
+                     └── T3 (Turbo): rematerialization + graph-coloring regalloc
+                                     + CFG jump threading
 ```
 
 Three invariants keep this fast and crash-proof under 16-core contention:
@@ -95,7 +101,7 @@ Three invariants keep this fast and crash-proof under 16-core contention:
 
 Conventional instruction schedulers suffer from a frustrating conservation law: they can only *permute* the operations you handed them. If HolyC computed `(((a + b) + c) + d)`, a list scheduler stares at a 3-cycle serial chain and shrugs.
 
-At Tier 2 and optimized AOT, `AIR_SCHED_MODE_EGRAPH` runs **bounded e-graph equality saturation** over each scheduling region before placing a single instruction:
+At Tier 2 and optimized AOT, non-x86 targets use `AIR_SCHED_MODE_EGRAPH` (x86-64 defaults to `AIR_SCHED_MODE_FAST` because e-graph/Apter-64 overhead does not pay off in practice there; override with `AIWN_AIR_SCHED=3`). `AIR_SCHED_MODE_EGRAPH` runs **bounded e-graph equality saturation** over each scheduling region before placing a single instruction:
 - **Hashconsed GVN/CSE** with constant-right commutative canonicalization (`a + b` and `b + a` collapse into the same equivalence class).
 - **Algebraic identities & power-of-2 strength reduction** (`x * 8 -> x << 3`, cutting `lat_mul` down to `lat_alu`).
 - **Distributive factoring** (`a*c + b*c -> (a + b)*c`) and **associative tree-height balancing** (`(((a+b)+c)+d) -> (a+b) + (c+d)`), cutting critical-path latency and exposing instruction-level parallelism.
@@ -110,17 +116,19 @@ Both tiers rank ready instructions with a bidirectional (`Top` + `Bot` frontier)
   IssueResource ──▶ CriticalPath (Height / Depth / Slack) ──▶ OriginalOrder
 ```
 
+The x64 scheduling model uses the Agner Fog Zen 4 opcode cost table (`AirSchedOpCost` latency/throughput/uops/unit in `vendor/air/src/sched.c`, documented in `vendor/air/docs/air-sched-model.md`), and x86-64 visits blocks with the 64-byte-line i-cache cost model v2 (`vendor/air/include/air/x64_icache_layout.h`: Pettis-Hansen chain layout, hot-loop alignment, 256-byte BTB pair placement, fallthrough accounting; `AIR_X64_OPT_ICACHE_LAYOUT`).
+
 First prevent register spills (spilling to memory is the thermal runaway of a JIT), then hide pipeline stalls, then respect execution-unit width (`alu_units`, `fp_units`, `mem_units`), then drain the critical path, and finally break ties deterministically. Functions containing inline assembly or pinned physical registers trigger an `air_can_schedule(f)` interlock and bypass reordering completely.
 
 ### Portable 3-Phase Profile-Guided Optimization (`AIWN_PGO`)
 
 Because a full `-db` bootstrap finishes in fractions of a second, a 1 kHz timer sampler (`SIGPROF`) is blind—it barely catches 300 ticks across the entire run. Instead, Aiwnios instruments the IR directly (`c/aiwn_pgo.h`, `c/pgo.c`, `vendor/air/include/air/pgo.h`):
 
-1. **Phase 1 (`AIWN_PGO_INSTRUMENT=1`):** Splices an 8-value AIR counter increment into each basic block of eligible AOT functions (`1,404` functions, `28,071` basic blocks), targeting a 2 MiB BSS `__aiwn_pgo_counters` array via `IET_IMM_I64` relocations, and appends a temporary `AIRPGO01` block-map trailer to the instrumented `HCRT2.BIN`.
-2. **Phase 2 (`AIWN_PGO_GEN=<path>`):** Trains math/raster, document and symbol-table workloads, then runs the self-hosted compiler and loader on a small HolyC module. The headless run must call the loaded function and return the expected checksum before training continues, since a failed compile can still leave a profile. Optional Xvfb GUI/game workloads (`Talons` + `tests/workload/run.py`) add coverage. Training merges exact `uint64_t` block counts into a deterministic `AIPGO001` profile on exit (`AiwnPgoFlushProfile`).
-3. **Phase 3 (`AIWN_PGO_USE=<path>`):** Matches `(name, nb, cfg_hash)` and feeds exact `AirFunction.block_counts[]` and Q16 `branch_prob[]` into AIR's AOT inliner, scheduler, frame-slot promoter, and register allocator—emitting a clean production `HCRT2.BIN` with **zero instrumentation and zero trailer bytes**.
+1. **Phase 1 (`AIWN_PGO_INSTRUMENT=1`):** Splices an 8-value AIR counter increment into each basic block of eligible AOT functions (`~1,457` functions, `~27,151` basic blocks), targeting a 2 MiB BSS `__aiwn_pgo_counters` array via `IET_IMM_I64` relocations, and appends a temporary `AIRPGO02` block-map trailer to the instrumented `HCRT2.BIN`.
+2. **Phase 2 (`AIWN_PGO_GEN=<path>`):** Trains math/raster, document and symbol-table workloads, then runs the self-hosted compiler and loader on a small HolyC module. The headless run must call the loaded function and return the expected checksum before training continues, since a failed compile can still leave a profile. Optional Xvfb GUI/game workloads (`Talons` + `tests/workload/run.py`, enabled via `AIWN_PGO_GUI=1`) add coverage. Training merges exact `uint64_t` block counts into a deterministic `AIPGO001` v2 profile on exit (`AiwnPgoFlushProfile`).
+3. **Phase 3 (`AIWN_PGO_USE=<path>`):** Matches `(name, air_pgo_fn_fingerprint(f, name, build_id))` and feeds exact `AirFunction.block_counts[]` and Q16 `branch_prob[]` into AIR's AOT inliner, scheduler, frame-slot promoter, and register allocator—emitting a clean production `HCRT2.BIN` with **zero instrumentation and zero trailer bytes**.
 
-Measured result: `1,404/1,404` AOT functions matched (`6.15B` cumulative block executions), **-26.5%** self-hosted `Cmp` time, **-27.4%** Xvfb 6-workload GUI time, and **0** pixel diff.
+Measured result (Dec 23 GUI training, `AIWN_PGO_GUI=1`): **`1,315/1,736` AOT functions matched (`480` hot, `835` cold, `3.68B` cumulative block executions)** after switching to `air_pgo_fn_fingerprint()`; earlier structural `air_pgo_cfg_hash` runs matched `0/1,736`.
 
 ### Universal Tail-Call Optimization (`block_tco.h`)
 
@@ -167,7 +175,7 @@ The C-side `CHashTable` is engineered around L1 data cache geometry:
 
 ### Linux `io_uring`, Native NT VFS, and `NtCreateTimer2`
 
-- **Linux 5.6+ (`c/platform/fs_uring.inc`):** Uses raw `<linux/io_uring.h>` UAPI syscalls (`io_uring_setup` / `io_uring_enter`) with zero `liburing` dependency and zero `SQPOLL` privileges, including E2K-specific syscall numbers.
+- **Linux 5.6+ (`c/platform/fs_uring.inc`):** Uses raw `<linux/io_uring.h>` UAPI syscalls (`io_uring_setup` / `io_uring_enter`) with zero `liburing` dependency and zero `SQPOLL` privileges, including E2K-specific syscall numbers. `AiwnIoDirectEx(..., bool trunc)` controls `O_TRUNC` explicitly: `AiwnHostWriteFile()` passes `trunc=true` while `VFsFileWrite()` passes `trunc=false` to preserve TempleOS non-truncating write semantics.
 - **Windows (`c/fs.c`, `c/platform/multic_win32.inc`):** Calls `NtCreateFile`, `NtReadFile`, `NtQueryInformationFile`, and `NtQueryDirectoryFile` directly from `ntdll.dll` (bypassing Win32 path/enum thunks), and uses `NtCreateTimer2` with `EX_TIMER_HIGH_RESOLUTION` (`0x4`) + `NoWakeTolerance = 0` (`100 ns` relative due-time resolution) for sub-millisecond waits without linking `winmm` or perturbing the system-wide timer tick.
 
 ### NUMA + `mimalloc` + 128 MiB Shadow Bounds Checking (`c/mem.c`)

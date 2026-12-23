@@ -59,7 +59,7 @@ The default Bazel pipeline pins **Emscripten 7.0.1** and builds three artifacts 
 ```sh
 ./scripts/build-wasm.sh            # --config=wasm-release (full LTO); pass --dev for fast links
 ./scripts/serve-wasm.sh            # COOP/COEP + Document-Policy: js-profiling on :8114
-./scripts/test-wasm.sh             # 12-case headless Node.js regression suite (no browser)
+./scripts/test-wasm.sh             # 17-case headless Node.js regression suite (no browser)
 ./scripts/test-wasm.sh zrun talons # focused subset
 ```
 

@@ -6,8 +6,8 @@ Read **[docs/INDEX.md](docs/INDEX.md)** first for the repository map, build/test
 
 | Task | Command |
 |---|---|
-| Build WebAssembly (slim 1.7 MB runtime + zstd assets) | `./scripts/build-wasm.sh` |
-| Run 12-case headless Node.js WASM test suite (no browser) | `./scripts/test-wasm.sh` |
+| Build WebAssembly (slim ~1.45 MB runtime + zstd assets) | `./scripts/build-wasm.sh` |
+| Run 17-case headless Node.js WASM test suite (no browser) | `./scripts/test-wasm.sh` |
 | Run single WASM test case | `./scripts/test-wasm.sh varoom` |
 | Build & verify native AIR (`-db` bootstrap + JIT smoke) | `./scripts/test-native.sh` |
 | Benchmark native AIR bootstrap (`perf stat`) | `./scripts/bench-native.sh` |

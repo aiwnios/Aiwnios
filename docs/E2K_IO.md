@@ -26,6 +26,11 @@ If only the fixed slot is unavailable, ordinary ring operations still work.
   the current position overwrote the committed prefix in a regression test.
   The block API reports a short transfer as false. A cancelled close must
   release the fixed slot, never close the same-numbered process descriptor.
+- Truncation is explicit: `aiwn_host_write_file_impl(..., bool trunc)`
+  passes `trunc=true` for `AiwnHostWriteFile()` (LTO/runtime file writes)
+  and `trunc=false` for `VFsFileWrite()` so HolyC/write preserves trailing
+  bytes (`AiwnIoDirectEx(..., bool trunc)` sets `O_TRUNC` only when
+  requested).
 - Directory enumeration, seek and truncate still use POSIX. Ring sockets
   are opt-in. Readiness polls and timed UDP receive keep their original
   synchronous semantics.

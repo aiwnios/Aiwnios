@@ -1,9 +1,14 @@
 # E8C2 hard unroll and packed arithmetic
 
-Enable explicit experiments with -DAIR_EXPERIMENTAL_E2K_UNROLL=ON and
--DAIR_EXPERIMENTAL_E2K_PACKED=ON. The interpreter/compiler remains on the
-native custom jump ABI; no x86 assist or context syscalls. Leave them off
-for stock. In the experimental build, AIWN_E2K_UNROLL accepts hard2,
+The AIR build options `AIR_EXPERIMENTAL_E2K_UNROLL` and
+`AIR_EXPERIMENTAL_E2K_PACKED` default `ON`, and stock defaults are
+`AIWN_E2K_DEFAULT_AOT_SSA=1`, `AIWN_E2K_DEFAULT_AOT_UNROLL=4`,
+`AIWN_E2K_DEFAULT_JIT_UNROLL=1`. Runtime packing and hard factors remain
+opt-in (`AIWN_E2K_DEFAULT_PACKED=0`, `AIWN_E2K_DEFAULT_PACKED_BANKS=0` in
+the stock profile; the aligned trial profile sets 32/4). The
+interpreter/compiler remains on the native custom jump ABI; no x86 assist
+or context syscalls. Set `AIWN_E2K_UNROLL=0`/`AIWN_E2K_SSA=0` to disable.
+In the experimental build, AIWN_E2K_UNROLL accepts hard2,
 hard4, hard8, hard16 or hard32 as explicit AOT-only selections.
 AIWN_E2K_PACKED=1 independently requests safe AOT arithmetic vectorization
 for proved private array spans. Neither setting gives JIT an aggressive

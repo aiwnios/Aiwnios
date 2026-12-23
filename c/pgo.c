@@ -1,14 +1,14 @@
 /* End-to-end Profile-Guided Optimization (AIWN_PGO) runtime & HCRT map glue.
  *
  * Why this splits responsibility with AIR (`air/pgo.h`):
- *   - AIR owns `AIPGO001` profile loading, lossless saturating accumulation,
- *     structural `air_pgo_cfg_hash()`, Q16 `branch_prob` derivation
+ *   - AIR owns `AIPGO001` v2 profile loading, lossless saturating accumulation,
+ *     `air_pgo_fn_fingerprint()`, Q16 `branch_prob` derivation
  *     (`air_pgo_derive_hints`), atomic merge-save (`air_pgo_profile_merge_save`),
- *     `AirPgoMap` / `AirPgoSession` / `AIRPGO01` LE serialization, and generic
+ *     `AirPgoMap` / `AirPgoSession` / `AIRPGO02` LE serialization, and generic
  *     AOT IR counter splicing (`air_pgo_instrument_fn` / `air_pgo_emit_counter_ptr`).
  *   - Aiwnios owns only what is specific to the HCRT2.BIN AOT/boot format:
  *     the 2 MiB BSS `__aiwn_pgo_counters` symbol, appending/binding the
- *     temporary `AIRPGO01` trailer in `HCRT2.BIN`, and the `AIWN_PGO_*`
+ *     temporary `AIRPGO02` trailer in `HCRT2.BIN`, and the `AIWN_PGO_*`
  *     environment variable plumbing. */
 #include "aiwn_pgo.h"
 

@@ -1,8 +1,8 @@
 # Elbrus e2k port
 
-Status: bring-up, **not an Aiwnios release target yet**. The first native
-baseline is Linux, little-endian e2k with 64-bit pointers and LCC. Aiwnios
-uses AIR and Thin CIR on this target; guest inline assembly and explicit
+Status: native CMake/lcc build, full test suite, and Talons-headless
+verified on Elbrus 8SV `e2k-8c2` (`__iset__ == 5`). Linux, little-endian
+e2k with 64-bit pointers and LCC; guest inline assembly and explicit
 `reg`/`noreg` directives are not supported. Cranelift is not a fallback.
 Run only native e2k code on the target: no RTC/Lintel, no x86 JIT payloads,
 no x86-assist instructions, and no binary-translation service. The audit
@@ -57,6 +57,14 @@ The native LCC 1.29.16 build passed the freestanding gateway plus seven AIR
 executables: encoder, allocation, scheduling, bridge, thunk, backend and
 arithmetic. The backend ran 24 emitted images / 49 guest calls; arithmetic
 ran 217 functions / 116,555 vectors with reference hash `fb63e6cadcd3c1f3`.
+E2K defaults (`AIWN_E2K_DEFAULT_AOT_SSA=1`, `AOT_UNROLL=4`, `JIT_UNROLL=1`,
+`PACKED=0`/`PACKED_BANKS=0` stock, `aligned-aot-trial` `32/4`; Tier-1 JIT
+uses `SCHED_L1`, AOT uses `SCHED_L2`) are hoisted once into
+`aiwn_env_snapshot()`. Full native Elbrus 8SV (`e2k-8c2`) verification on
+Dec 23: `./scripts/build-native.sh --cmake` linked cleanly, full
+`./scripts/test-native.sh --cmake` passed (including `test_uring.sh
+--require`), and `tests/gui/talons_headless.py --video dummy` passed 3/3
+(`roll`, `pitch`, `banked`).
 Separately, the Aiwnios baseline `f36e996` / AIR `fb3e613f` produced a
 6,404,082-byte HCRT on E8C2 with the LCC 1.29.16 SDL dummy build. Loading it
 and JIT-compiling a HolyC function returned `51` for `7*7+2`. The same
@@ -73,6 +81,12 @@ v3/v5/v6. The development setup also cross-builds with MCST LCC 1.31.05
 and runs MCST QEMU user 11.0.1 (`82620f4f`). Explicitly point the e2k guest
 loader at its SDK libraries, not host `/usr/lib64`. Keep QEMU and hardware
 results separate, especially for ring support and CPU errata.
+
+For E2K optimization defaults: AIR build options `AIR_EXPERIMENTAL_E2K_SSA`,
+`UNROLL`, and `PACKED` default `ON`, with stock `AIWN_E2K_DEFAULT_AOT_SSA=1`,
+`AOT_UNROLL=4`, `JIT_UNROLL=1`, `PACKED=0`/`PACKED_BANKS=0`, and Tier-1 JIT
+using single-pass `SCHED_L1` while AOT keeps `SCHED_L2`. All `AIWN_E2K_*`
+environment knobs are read once into `aiwn_env_snapshot()`.
 
 In a single untraced native I/O microbenchmark, the genuine ring improved
 combined lookup and batched scan over the original baseline but was slower
