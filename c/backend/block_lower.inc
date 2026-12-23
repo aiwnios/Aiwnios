@@ -15,12 +15,12 @@
 #define AIR_X64_WIN64 AIWN_WIN64
 #define AIR_X64_TLS_FS_SEGMENT AIWN_CAP_TLS_FS_SEGMENT
 #include "air/x64_layout.h"
-#include "air/block_renumber.h"
 #endif
 
 #include "air/integer_lowering.h"
 #include "air/block_inline.h"
 #include "air/block_licm.h"
+#include "air/block_renumber.h"
 #include "air/block_ssa.h"
 #include "air/block_sched.h"
 #include "air/slp.h"

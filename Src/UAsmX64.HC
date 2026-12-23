@@ -530,6 +530,8 @@ U8 *RegIdx2Str(I64 r,I64 sz=8,Bool rex=FALSE) {
 #define RS_XMM 2
 #define RS_X87 3
 #define RS_MM 4
+#define RS_YMM 5
+#define RS_ZMM 6
 //Assemble one disassembly line in a stack buffer and emit it with a single
 //DocPrint.  DocPutS otherwise allocates a CDocEntry per token (and runs
 //DocRecalc in GUI mode), which made a 21KB function take ~10s.
@@ -548,13 +550,15 @@ U0 X86LinePrint(CX86Line *out,U8 *fmt,...) {
   out->len+=n;
   out->buf[out->len]=0;
 }
-U0 PrintRMMode(CX86Line *out,U8 segment,I64 rex=0,U8 *data,I64 sz,Bool small=FALSE,I64 reg_set=RS_GP) {
+U0 PrintRMMode(CX86Line *out,U8 segment,I64 rex=0,U8 *data,I64 sz,Bool small=FALSE,I64 reg_set=RS_GP,I64 evex_rm_hi=0) {
   switch(sz) {
     case 1: X86LinePrint(out,"U8 "); break;
     case 2: X86LinePrint(out,"U16 "); break;
     case 4: X86LinePrint(out,"U32 "); break;
     case 8: X86LinePrint(out,"U64 "); break;
     case 16: X86LinePrint(out,"U128 "); break;
+    case 32: X86LinePrint(out,"U256 "); break;
+    case 64: X86LinePrint(out,"U512 "); break;
   }
   I64 s,i,b,o;
   if(DecodeSib(data,rex,NULL,&s,&i,&b,&o)) {
@@ -563,7 +567,13 @@ U0 PrintRMMode(CX86Line *out,U8 segment,I64 rex=0,U8 *data,I64 sz,Bool small=FAL
         X86LinePrint(out,"%s ",RegIdx2Str(b,sz,rex));
 	return;
       case RS_XMM:
-        X86LinePrint(out,"%s ",RegIdx2StrXmm(b));
+        X86LinePrint(out,"XMM%d ",b|evex_rm_hi);
+	return;
+      case RS_YMM:
+        X86LinePrint(out,"YMM%d ",b|evex_rm_hi);
+	return;
+      case RS_ZMM:
+        X86LinePrint(out,"ZMM%d ",b|evex_rm_hi);
 	return;
       case RS_X87:
         X86LinePrint(out,"%s ",RegIdx2StrX87(b));
@@ -658,7 +668,8 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
   I64 pf1=-1,cnt,cnt2;
   Bool _66=FALSE,_67=FALSE,_0f=FALSE;
   I64 rex=0,len;
-  I64 vex=-1,vex_pp=0,vex_w=0,vex_vvvv=15,vex_l=0;
+  I64 vex=-1,vex_pp=0,vex_w=0,vex_vvvv=0,vex_l=0;
+  I64 evex_r2=0,evex_rm_hi=0,evex_aaa=0,evex_z=0,vr;
   U8 *vex_data=NULL;
   U8 seg_prefix=0;
   Bool has_modrm=FALSE,wants_rexw=FALSE;
@@ -667,29 +678,43 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
   U8 *od;
 prefix:
   while(TRUE) {
-//VEX prefixes: C5 (2-byte, 0F map) or C4 (3-byte, any map).  R/X/B are
-//inverted in the VEX payload; synthesize an equivalent REX byte so the
-//existing ModRM/SIB decoder and register naming work unchanged.
-    if(*data==0xc5||*data==0xc4) {
-      U8 b1,b2;
+//VEX prefixes: C5 (2-byte, 0F map) or C4 (3-byte, any map); EVEX: 62 (4-byte).
+//R/X/B and vvvv are inverted in VEX/EVEX; synthesize an equivalent REX byte
+//so the existing ModRM/SIB decoder and register naming work unchanged.
+    if(*data==0xc5||*data==0xc4||*data==0x62) {
+      U8 b1,b2,b3;
       vex_data=data;
       b1=data[1];
       if(*data==0xc5) {
         vex=1,vex_w=0;
-        vex_vvvv=(b1>>3)&0xf;
+        vex_vvvv=(~b1>>3)&0xf;
         vex_l=(b1>>2)&1;
         rex=(~b1&0x80)>>5;
+        vex_pp=b1&3;
         data+=2;
-      } else {
+      } else if(*data==0xc4) {
         b2=data[2];
-        vex=b1&0xf;
-        vex_w=(b1>>7)&1;
-        rex=((~b1&0x70)>>4)|(vex_w<<3);
-        vex_vvvv=(b2>>3)&0xf;
+        vex=b1&0x1f;
+        vex_w=(b2>>7)&1;
+        rex=((~b1&0x80)>>5)|((~b1&0x40)>>5)|((~b1&0x20)>>5)|(vex_w<<3);
+        vex_vvvv=(~b2>>3)&0xf;
         vex_l=(b2>>2)&1;
+        vex_pp=b2&3;
         data+=3;
+      } else {
+        b2=data[2],b3=data[3];
+        vex=b1&0x7;
+        vex_w=(b2>>7)&1;
+        rex=((~b1&0x80)>>5)|((~b1&0x40)>>5)|((~b1&0x20)>>5)|(vex_w<<3);
+        evex_r2=(~b1&0x10);
+        evex_rm_hi=(~b1&0x40)>>2;
+        vex_vvvv=((~b2>>3)&0xf)|((~b3&0x08)<<1);
+        vex_l=(b3>>5)&3;
+        vex_pp=b2&3;
+        evex_aaa=b3&7;
+        evex_z=(b3>>7)&1;
+        data+=4;
       }
-      vex_pp=data[-1]&3;
       if(vex==1) _0f=TRUE;
       break;
     }
@@ -1040,17 +1065,32 @@ next:
 	    break;
 	    break;
 	  case X86_OPERAND_RXMM:
-	    X86LinePrint(&line,"U128 %s ",RegIdx2StrXmm(GetOpcodeReg(cur,rex,data)));
+	    vr=GetOpcodeReg(cur,rex,data)|evex_r2;
+	    if(vex!=-1&&vex_l==2)
+	      X86LinePrint(&line,"U512 ZMM%d ",vr);
+	    else if(vex!=-1&&vex_l==1)
+	      X86LinePrint(&line,"U256 YMM%d ",vr);
+	    else
+	      X86LinePrint(&line,"U128 XMM%d ",vr);
+	    if(evex_aaa) {
+	      if(evex_z) X86LinePrint(&line,"{k%d}{z} ",evex_aaa);
+	      else X86LinePrint(&line,"{k%d} ",evex_aaa);
+	    }
 	    break;
 	  case X86_OPERAND_RMXMM:
 	  case X86_OPERAND_RMXMM128:
-	    PrintRMMode(&line,seg_prefix,rex,data,16,_67,RS_XMM);
+	    if(vex!=-1&&vex_l==2)
+	      PrintRMMode(&line,seg_prefix,rex,data,64,_67,RS_ZMM,evex_rm_hi);
+	    else if(vex!=-1&&vex_l==1)
+	      PrintRMMode(&line,seg_prefix,rex,data,32,_67,RS_YMM,evex_rm_hi);
+	    else
+	      PrintRMMode(&line,seg_prefix,rex,data,16,_67,RS_XMM,evex_rm_hi);
 	    break;
 	  case X86_OPERAND_RMXMM64:
-	    PrintRMMode(&line,seg_prefix,rex,data,8,_67,RS_XMM);
+	    PrintRMMode(&line,seg_prefix,rex,data,8,_67,RS_XMM,evex_rm_hi);
 	    break;
 	  case X86_OPERAND_RMXMM32:
-	    PrintRMMode(&line,seg_prefix,rex,data,4,_67,RS_XMM);
+	    PrintRMMode(&line,seg_prefix,rex,data,4,_67,RS_XMM,evex_rm_hi);
 	    break;
 	  case X86_OPERAND_RMM:
 	    X86LinePrint(&line,"U64 %s ",RegIdx2StrMm(GetOpcodeReg(cur,rex,data)));
