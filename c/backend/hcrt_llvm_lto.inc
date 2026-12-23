@@ -552,10 +552,24 @@ void AiwnHcrtLlvmLtoFinish(void) {
   free(hcrt_llvm_state.calls);
   memset(&hcrt_llvm_state, 0, sizeof hcrt_llvm_state);
 }
+/* Experiment selectors for the Clang .ll HCRT route. They only change which
+ * AIR work feeds the captured module; the native path keeps its own copy. */
+static inline int hcrt_llvm_route_requested(void) {
+  return aiwn_env_snapshot().hcrt_llvm_route;
+}
+static inline int hcrt_llvm_early_capture(void) {
+  return aiwn_env_snapshot().hcrt_llvm_early_capture;
+}
+static inline int hcrt_llvm_lean(void) {
+  return aiwn_env_snapshot().hcrt_llvm_lean;
+}
 #else
 static inline void hcrt_llvm_capture_aot(const AirLower *al, CCmpCtrl *cc) {
   (void)al;
   (void)cc;
 }
+static inline int hcrt_llvm_route_requested(void) { return 0; }
+static inline int hcrt_llvm_early_capture(void) { return 0; }
+static inline int hcrt_llvm_lean(void) { return 0; }
 void AiwnHcrtLlvmLtoFinish(void) {}
 #endif

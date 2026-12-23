@@ -11,6 +11,13 @@ typedef struct AiwnEnv {
   int block_trace, block_licm, block_ssa;
   int verify, no_avx;
   int tier_enable, tier_threshold, tier_trace, tier_live_pgo, tier3, sched_mode;
+  /* AIR tier-policy knobs. Every field defaults to the historical behaviour:
+   * zero thresholds/caps mean "AIR default", and the Tier-3 hooks stay off
+   * until an explicit environment request. */
+  int tier_t2_threshold, tier_telemetry;
+  int air_graph_regalloc, air_t3_thread, air_t3_remat;
+  int vectorize_loops, vectorize_unroll, vectorize_max_values;
+  int hcrt_llvm_route, hcrt_llvm_early_capture, hcrt_llvm_lean;
   int holyc_regva;
 } AiwnEnv;
 
@@ -49,6 +56,23 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.tier3 = aiwn_env_flag("AIWN_TIER3", 1);
       const char *sched = getenv("AIWN_AIR_SCHED");
       tmp.sched_mode = sched ? atoi(sched) : -1;
+      const char *t2thr = getenv("AIWN_TIER_T2_THRESHOLD");
+      tmp.tier_t2_threshold = t2thr ? atoi(t2thr) : 0;
+      if (tmp.tier_t2_threshold < 0) tmp.tier_t2_threshold = 0;
+      tmp.tier_telemetry = aiwn_env_flag("AIWN_TIER_TELEMETRY", 1);
+      tmp.air_graph_regalloc = aiwn_env_flag("AIWN_AIR_GRAPH_REGALLOC", 1);
+      tmp.air_t3_thread = aiwn_env_flag("AIWN_AIR_T3_THREAD", 1);
+      tmp.air_t3_remat = aiwn_env_flag("AIWN_AIR_T3_REMAT", 1);
+      const char *vec = getenv("AIWN_AIR_VECTORIZE");
+      tmp.vectorize_loops = vec ? atoi(vec) : 0;
+      const char *vec_u = getenv("AIWN_AIR_VECTORIZE_UNROLL");
+      tmp.vectorize_unroll = vec_u ? atoi(vec_u) : 0;
+      const char *vec_m = getenv("AIWN_AIR_VECTORIZE_MAX_VALUES");
+      tmp.vectorize_max_values = vec_m ? atoi(vec_m) : 0;
+      const char *lto_dir = getenv("AIWN_HCRT_LLVM_LTO_DIR");
+      tmp.hcrt_llvm_route = (lto_dir && *lto_dir) ? 1 : 0;
+      tmp.hcrt_llvm_early_capture = aiwn_env_flag("AIWN_HCRT_LLVM_EARLY_CAPTURE", 1);
+      tmp.hcrt_llvm_lean = aiwn_env_flag("AIWN_HCRT_LLVM_LEAN", 1);
       const char *regva = getenv("AIWN_HOLYC_REGVA");
       tmp.holyc_regva = (!regva || strcmp(regva, "0") != 0) ? 1 : 0;
       env = tmp;

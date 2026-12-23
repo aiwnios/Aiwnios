@@ -13,6 +13,7 @@
  *     base, and toggles `SetWriteNP(0)`/`flush_code` across deferred T1/T2
  *     promotions so W^X-enforced hosts (macOS ARM64, Haiku) stay writable only
  *     during publication. */
+#include "air/block_cfg.h"
 #include "air/slp.h"
 #include "air/tier.h"
 
@@ -36,6 +37,9 @@ typedef struct AiwnTierNode {
   uint8_t static_tier;
   uint8_t pgo_source;
   uint8_t is_tiered;
+  /* AIR-owned per-entry telemetry (TP-2), allocated only when
+   * AIWN_TIER_TELEMETRY is requested. AIR writes it; we render it on release. */
+  AirTierTelemetry *telemetry;
   /* Set while AIR's on_promote callback is running. AIR publishes the new tier
    * before invoking the callback, so teardown waits on this and on the
    * pending-callback state below before freeing the entry, code, or stub. */
@@ -157,6 +161,14 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
       }
       air_tier_entry_free(owned->te);
     }
+    if (owned->telemetry) {
+      if (aiwn_env_snapshot().tier_trace) {
+        char csv[512];
+        air_tier_telemetry_csv(owned->telemetry, "tier", csv, sizeof csv);
+        fputs(csv, stderr);
+      }
+      free(owned->telemetry);
+    }
     free(owned);
     owned = next;
   }
@@ -200,12 +212,14 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
   return (int64_t)result;
 }
 
-static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te) {
+static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
+                                  AirTierTelemetry *telemetry) {
   if (!heap || !te) return;
   AiwnTierNode *node = (AiwnTierNode *)calloc(1, sizeof(*node));
   if (!node) return;
   node->heap = heap;
   node->te = te;
+  node->telemetry = telemetry;
   node->entry_addr = air_tier_entry_code(te);
   node->is_tiered = 1;
   aiwn_tier_insert_node(heap, node);
@@ -562,6 +576,31 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
                                 AIR_SLP_FMA_NONTRAPPING);
 }
 
+/* Tier-3-only host hooks. Both are always installed so AIR can report their
+ * effect in AirTierPromoteStats, but they are strict no-ops unless the owner
+ * asks for them: the Tier-3 bucket must not change default output. */
+static unsigned aiwn_tier_jump_thread(void *ctx, AirFunction *f) {
+  (void)ctx;
+  AiwnEnv env = aiwn_env_snapshot();
+  if (!env.air_t3_thread || !f) return 0;
+  unsigned pruned = 0;
+  unsigned rewrites = air_cfg_thread_jumps(f, 64, &pruned);
+  return rewrites;
+}
+
+static unsigned aiwn_tier_remat(void *ctx, AirFunction *f) {
+  (void)ctx;
+  AiwnEnv env = aiwn_env_snapshot();
+  if (!f) return 0;
+  /* AIR's rematerialization lives in the x64 allocator, not in a standalone IR
+   * pass: request it here (Tier 3 is the JIT's -O3 equivalent) and let the
+   * allocator drop spills whose uses can be recomputed. The graph allocator is
+   * likewise the -O3 policy in aircc, so it is selected from the same hook. */
+  if (env.air_t3_remat) f->x64_opt_flags |= AIR_X64_OPT_REMAT;
+  if (env.air_graph_regalloc) f->x64_opt_flags |= AIR_X64_OPT_GRAPH_REGALLOC;
+  return 0;
+}
+
 static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
                                      CHeapCtrl *heap, const char *fn_name,
                                      int has_loop, size_t *total_bytes_out) {
@@ -579,36 +618,62 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   AiwnEnv env = aiwn_env_snapshot();
   uint32_t t0 = (uint32_t)env.tier_threshold;
   int sched = env.sched_mode < 0 ? 0 : (env.sched_mode == 0 ? -1 : env.sched_mode);
+  /* Growing-record discipline: start from air_tier_config_init() and set every
+   * field through the documented accessors (AirTierAbi descriptors included),
+   * never by naming a struct member or hand-building the record. */
   AirTierConfig cfg;
   air_tier_config_init(&cfg);
-  cfg.t0_threshold = has_loop ? (t0 >= 8u ? t0 / 4u : 2u) : t0;
-  cfg.t1_threshold = has_loop ? t0 * 2u : t0 * 8u;
-  cfg.t1_sched_mode = sched;
-  cfg.t2_sched_mode = sched;
-  cfg.t3_sched_mode = sched;
-  cfg.enable_t3 = (uint8_t)(env.tier3 ? 1 : 0);
-  cfg.name = fn_name;
-  cfg.direct_patch = 1;
-  cfg.enable_live_pgo = env.tier_live_pgo ? 0 : -1;
-  cfg.pgo_profile = AiwnPgoUseProfile();
+  air_tier_config_set_t0_threshold(&cfg, has_loop ? (t0 >= 8u ? t0 / 4u : 2u) : t0);
+  air_tier_config_set_t1_threshold(&cfg, has_loop ? t0 * 2u : t0 * 8u);
+  if (env.tier_t2_threshold)
+    air_tier_config_set_t2_threshold(&cfg, (uint32_t)env.tier_t2_threshold);
+  air_tier_config_set_t1_sched_mode(&cfg, sched);
+  air_tier_config_set_t2_sched_mode(&cfg, sched);
+  air_tier_config_set_t3_sched_mode(&cfg, sched);
+  air_tier_config_set_enable_t3(&cfg, (uint8_t)(env.tier3 ? 1 : 0));
+  air_tier_config_set_name(&cfg, fn_name);
+  air_tier_config_set_direct_patch(&cfg, 1);
+  air_tier_config_set_enable_live_pgo(&cfg, env.tier_live_pgo ? 0 : -1);
+  air_tier_config_set_pgo_profile(&cfg, AiwnPgoUseProfile());
+  /* Counted-loop vectorization: zero keeps AIR's default (enabled, unroll 2,
+   * 48 new values). Negative disables it for this process. These three fields
+   * were appended after the ABI descriptor and AIR does not publish setters
+   * for them yet, so they are the one place we assign the record directly
+   * (the descriptor's size still covers them). */
+  cfg.vectorize_loops = env.vectorize_loops;
+  if (env.vectorize_unroll > 0) cfg.vectorize_unroll = (uint8_t)env.vectorize_unroll;
+  if (env.vectorize_max_values > 0)
+    cfg.vectorize_max_values = (uint16_t)env.vectorize_max_values;
   if (!al->f.nasms && !al->f.npins)
-    cfg.slp_certificate = (const AirSlpCertificate *)((uintptr_t)target + 1u);
+    air_tier_config_set_slp_certificate(
+        &cfg, (const AirSlpCertificate *)((uintptr_t)target + 1u));
+
+  AirTierTelemetry *telemetry = NULL;
+  if (env.tier_telemetry) {
+    telemetry = (AirTierTelemetry *)calloc(1, sizeof *telemetry);
+    if (telemetry) air_tier_config_set_telemetry(&cfg, telemetry);
+  }
 
   AirTierHost host;
   air_tier_host_init(&host);
-  host.ctx = heap;
-  host.alloc_code = aiwn_tier_alloc_code;
-  host.free_code = aiwn_tier_free_code;
-  host.flush_code = aiwn_tier_flush_code;
-  host.patch_relocs = aiwn_tier_patch_relocs;
-  host.inline_fn = aiwn_tier_inline;
-  host.slp_fn = aiwn_tier_slp;
-  host.on_promote = aiwn_tier_on_promote;
+  air_tier_host_set_ctx(&host, heap);
+  air_tier_host_set_alloc_code(&host, aiwn_tier_alloc_code);
+  air_tier_host_set_free_code(&host, aiwn_tier_free_code);
+  air_tier_host_set_flush_code(&host, aiwn_tier_flush_code);
+  air_tier_host_set_patch_relocs(&host, aiwn_tier_patch_relocs);
+  air_tier_host_set_inline_fn(&host, aiwn_tier_inline);
+  air_tier_host_set_slp_fn(&host, aiwn_tier_slp);
+  air_tier_host_set_jump_thread_fn(&host, aiwn_tier_jump_thread);
+  air_tier_host_set_remat_fn(&host, aiwn_tier_remat);
+  air_tier_host_set_on_promote(&host, aiwn_tier_on_promote);
   aiwn_tier_last_flush_bytes = 0;
   AirTierEntry *te = air_tier_compile(target, &al->f, blobs, (size_t)al->ndata,
                                       &cfg, &host, NULL);
-  if (!te) return NULL;
-  aiwn_tier_track_entry(heap, te);
+  if (!te) {
+    free(telemetry);
+    return NULL;
+  }
+  aiwn_tier_track_entry(heap, te, telemetry);
   __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
   if (total_bytes_out) *total_bytes_out = aiwn_tier_last_flush_bytes;
   return air_tier_entry_code(te);

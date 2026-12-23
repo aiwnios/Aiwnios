@@ -3852,6 +3852,14 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     holyc_regva_emit(&regva_peer, al, cc, eff_opt >= 1);
 #endif
   al->f.use_cfg_analysis = (uint8_t)(eff_opt >= 2 || (eff_opt >= 1 && bootstrap));
+  /* .ll-route experiment: capture straight after lowering, before any AIR
+   * optimization that LLVM will redo. The native path below is unchanged. */
+  int hcrt_early_captured = 0;
+  if (al->is_aot && bootstrap && hcrt_llvm_route_requested() &&
+      hcrt_llvm_early_capture()) {
+    hcrt_llvm_capture_aot(al, cc);
+    hcrt_early_captured = 1;
+  }
   if (eff_opt >= 2 && !al->f.nasms && !al->f.npins) {
     al->f.enable_unroll = 1;
     al->f.loop_vectorize = 1;
@@ -3859,18 +3867,22 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                            AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
                            AIR_X64_OPT_VECTOR_SSA | AIR_X64_OPT_CALL_AFFINITY |
                            AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT;
-    (void)air_renumber_blocks_postorder(&al->f);
-    (void)air_sccp(&al->f);
-    (void)air_slp_pack_frame(target, &al->f,
-                             AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
-                                 AIR_SLP_FMA_NONTRAPPING);
+    /* .ll-route experiment: these three are pure AIR-side cleanups that LLVM
+     * repeats (SCCP/GVN, stack-slot packing, block order). */
+    if (!hcrt_llvm_lean()) {
+      (void)air_renumber_blocks_postorder(&al->f);
+      (void)air_sccp(&al->f);
+      (void)air_slp_pack_frame(target, &al->f,
+                               AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
+                                   AIR_SLP_FMA_NONTRAPPING);
+    }
   }
   if (!air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch)) {
     air_dump_failure(al, cc, info, "optimize", "optimize failed");
     if (reason_out) *reason_out = "optimize failed";
     return NULL;
   }
-  if (al->is_aot && bootstrap)
+  if (al->is_aot && bootstrap && !hcrt_early_captured)
     hcrt_llvm_capture_aot(al, cc);
   if (al->is_aot && bootstrap &&
       (AiwnPgoUseEnabled() || AiwnPgoInstrumentEnabled())) {
