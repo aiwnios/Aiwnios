@@ -3964,16 +3964,19 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       return NULL;
     }
   }
-  /* E-graph + Apter-64 pre-RA instruction scheduling:
-   *   - AOT is ALWAYS maximally optimized (AIR_SCHED_MODE_EGRAPH).
-   *   - Tier 0 (eff_opt == 0) bypasses scheduling (AIR_SCHED_MODE_OFF).
-   *   - Tier 1 (eff_opt == 1) uses fast Apter-64 list scheduling.
-   *   - Tier 2 (eff_opt >= 2) uses full e-graph saturation + bidirectional sched.
-   * Always bypassed whenever !air_can_schedule(&al->f). */
+  /* AIR pre-RA instruction scheduling:
+   *   - x86-64 uses FAST (list scheduling); EGRAPH/apter64 is slower to
+   *     compile and empirically not faster in practice on x86-64.
+   *   - Non-x86 AOT / Tier-2+ uses EGRAPH; Tier-0 stays OFF. */
   {
+#if AIWN_ARCH_X86_64
+    const AirSchedMode x86_default_sm = AIR_SCHED_MODE_FAST;
+#else
+    const AirSchedMode x86_default_sm = AIR_SCHED_MODE_EGRAPH;
+#endif
     AirSchedMode sm = tier_env.sched_mode >= 0
                         ? (AirSchedMode)tier_env.sched_mode
-                        : (al->is_aot || eff_opt >= 2 ? AIR_SCHED_MODE_EGRAPH
+                        : (al->is_aot || eff_opt >= 2 ? x86_default_sm
                            : (eff_opt == 1 ? AIR_SCHED_MODE_FAST : AIR_SCHED_MODE_OFF));
     if (sm != AIR_SCHED_MODE_OFF) {
       AirSchedStats sched_st = {0};
