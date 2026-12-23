@@ -418,51 +418,39 @@ void AiwnHcrtLlvmLtoFinish(void) {
   if (!hcrt_llvm_inited || !hcrt_llvm_state.active) return;
   hcrt_llvm_state.active = 0;
 
-  HcrtStrBuf tramp = {0}, syms = {0};
-  hcrt_sb_puts(&tramp, ".section .text.tramp,\"ax\",@progbits\n");
+  HcrtStrBuf syms = {0};
 
+  /* External/host callees not defined in HCRT2.BIN become `internal alwaysinline`
+   * direct-slot tail-call wrappers so LLVM emits `call *__hcrt_slot_<name>(%rip)`
+   * (or tail-jump) directly at every call site with zero trampoline hops and
+   * zero per-arch trampoline assembly. */
   for (size_t i = 0; i < hcrt_llvm_state.n_calls; ++i) {
     const HcrtLlvmCallSig *cs = &hcrt_llvm_state.calls[i];
     if (hcrt_llvm_has_str(hcrt_llvm_state.seen_fns, hcrt_llvm_state.n_seen, cs->name))
       continue;
     hcrt_llvm_push_slot(cs->name, 0);
-    hcrt_sb_printf(&hcrt_llvm_state.ll, "declare dso_local %s%s @__hcrt_fn_%s(",
+    char sym[224];
+    hcrt_llvm_format_slot_sym(sym, sizeof sym, cs->name, 0);
+    const char *rt = cs->ret_f64 ? "double" : "i64";
 #if defined(_WIN32) && AIWN_ARCH_X86_64
-                   "win64cc ",
+    const char *cc_str = "win64cc ";
 #else
-                   "",
+    const char *cc_str = "";
 #endif
-                   cs->ret_f64 ? "double" : "i64", cs->name);
+    hcrt_sb_printf(&hcrt_llvm_state.ll, "define internal %s%s @__hcrt_fn_%s(",
+                   cc_str, rt, cs->name);
     for (unsigned j = 0; j < cs->nargs; ++j)
-      hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s", j ? ", " : "",
-                     (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64");
-    hcrt_sb_puts(&hcrt_llvm_state.ll, ")\n");
-#if AIWN_ARCH_X86_64
-    hcrt_sb_printf(&tramp,
-                   ".global __hcrt_fn_%s\n__hcrt_fn_%s:\n"
-                   "  jmp *__hcrt_slot_%s(%%rip)\n",
-                   cs->name, cs->name, cs->name);
-#elif AIWN_ARCH_AARCH64
-    hcrt_sb_printf(&tramp,
-                   ".global __hcrt_fn_%s\n.p2align 2\n__hcrt_fn_%s:\n"
-                   "  adrp x16, __hcrt_slot_%s\n"
-                   "  ldr x16, [x16, :lo12:__hcrt_slot_%s]\n"
-                   "  br x16\n",
-                   cs->name, cs->name, cs->name, cs->name);
-#elif AIWN_ARCH_RISCV64
-    hcrt_sb_printf(&tramp,
-                   ".global __hcrt_fn_%s\n.p2align 2\n__hcrt_fn_%s:\n"
-                   "  lla t0, __hcrt_slot_%s\n"
-                   "  ld t0, 0(t0)\n"
-                   "  jr t0\n",
-                   cs->name, cs->name, cs->name);
-#elif AIWN_ARCH_S390X
-    hcrt_sb_printf(&tramp,
-                   ".global __hcrt_fn_%s\n.p2align 2\n__hcrt_fn_%s:\n"
-                   "  lgrl %%r1, __hcrt_slot_%s\n"
-                   "  br %%r1\n",
-                   cs->name, cs->name, cs->name);
-#endif
+      hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
+                     (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", j);
+    hcrt_sb_printf(&hcrt_llvm_state.ll,
+                   ") alwaysinline {\n"
+                   "  %%fn = load ptr, ptr @__hcrt_slot_%s, align 8\n"
+                   "  %%r = tail call %s%s %%fn(",
+                   sym, cc_str, rt);
+    for (unsigned j = 0; j < cs->nargs; ++j)
+      hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
+                     (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", j);
+    hcrt_sb_printf(&hcrt_llvm_state.ll, ")\n  ret %s %%r\n}\n", rt);
   }
 
   for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
@@ -493,18 +481,15 @@ void AiwnHcrtLlvmLtoFinish(void) {
                    hcrt_llvm_state.slots[i].name,
                    (long long)hcrt_llvm_state.slots[i].addend);
 
-  char ll_path[512], tramp_path[512], syms_path[512];
+  char ll_path[512], syms_path[512];
   snprintf(ll_path, sizeof ll_path, "%s/hcrt_lto.ll", hcrt_llvm_state.dir);
-  snprintf(tramp_path, sizeof tramp_path, "%s/hcrt_trampolines.s", hcrt_llvm_state.dir);
   snprintf(syms_path, sizeof syms_path, "%s/hcrt_lto_syms.txt", hcrt_llvm_state.dir);
 
-  if (!hcrt_llvm_state.ll.oom && !tramp.oom && !syms.oom) {
+  if (!hcrt_llvm_state.ll.oom && !syms.oom) {
     (void)AiwnHostWriteFile(ll_path, hcrt_llvm_state.ll.data, hcrt_llvm_state.ll.len);
-    (void)AiwnHostWriteFile(tramp_path, tramp.data, tramp.len);
     (void)AiwnHostWriteFile(syms_path, syms.data, syms.len);
   }
   free(hcrt_llvm_state.ll.data);
-  free(tramp.data);
   free(syms.data);
 
   fprintf(stderr, "HCRT-LLVM-LTO: emitted %u/%u unique AOT fns (declined %u, %zu slots) into %s\n",
