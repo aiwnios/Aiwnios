@@ -62,17 +62,29 @@ def read_elf_syms(elf_path):
     return syms
 
 
-def cmd_rewrite(base_bin, syms_txt, pass1_elf, out_patch):
+def cmd_rewrite(base_bin, syms_txt, pass1_elf, out_patch, require_full=True):
     buf = Path(base_bin).read_bytes()
     endian, patch_off, file_size = read_header(buf)
     patch = buf[patch_off:file_size]
 
     defined_fns, slots = set(), []
+    captured_cnt, declined_cnt = None, 0
     for line in Path(syms_txt).read_text().splitlines():
-        if line.startswith("fn\t"):
-            defined_fns.add(line[3:])
-        elif line.startswith("slot\t"):
-            slots.append(line[5:])
+        parts = line.split("\t")
+        if parts[0] == "meta" and len(parts) >= 3:
+            captured_cnt, declined_cnt = int(parts[1]), int(parts[2])
+        elif parts[0] == "fn" and len(parts) >= 2:
+            defined_fns.add(parts[1])
+        elif parts[0] == "slot" and len(parts) >= 4:
+            slots.append((parts[1], parts[2], int(parts[3])))
+        elif parts[0] == "slot" and len(parts) == 2:
+            slots.append((parts[1], parts[1], 0))
+
+    if require_full and declined_cnt != 0:
+        raise RuntimeError(
+            f"HCRT-LLVM-LTO coverage gate failed: {declined_cnt} AOT function(s) declined "
+            f"(captured {captured_cnt}/{captured_cnt + declined_cnt}; expected 100%)"
+        )
 
     elf_syms = read_elf_syms(pass1_elf)
     data_base = elf_syms["__hcrt_data_base"]
@@ -120,16 +132,21 @@ def cmd_rewrite(base_bin, syms_txt, pass1_elf, out_patch):
         else:
             out.extend(patch[start:pos])
 
-    for sname in slots:
-        addr = elf_syms.get(f"__hcrt_slot_{sname}")
+    if require_full and redirected != len(defined_fns):
+        raise RuntimeError(
+            f"HCRT-LLVM-LTO export gate failed: redirected {redirected}/{len(defined_fns)} exports"
+        )
+
+    for slot_sym, target_name, addend in slots:
+        addr = elf_syms.get(f"__hcrt_slot_{slot_sym}")
         if addr is not None and addr >= data_base:
             out.append(IET_IMM_I64)
-            out.extend(struct.pack(f"{endian}II", addr - data_base, 0))
-            out.extend(sname.encode("latin1") + b"\x00")
+            out.extend(struct.pack(f"{endian}Ii", addr - data_base, addend))
+            out.extend(target_name.encode("latin1") + b"\x00")
 
     out.append(IET_END)
     Path(out_patch).write_bytes(out)
-    print(f"HCRT-LLVM-LTO: {redirected}/{len(defined_fns)} exports redirected, {len(slots)} slots")
+    print(f"HCRT-LLVM-LTO: 100% ({redirected}/{len(defined_fns)} exports redirected, {len(slots)} slots)")
 
 
 if __name__ == "__main__":
