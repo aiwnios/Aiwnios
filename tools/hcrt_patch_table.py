@@ -13,7 +13,6 @@ Subcommands:
 """
 from pathlib import Path
 import struct
-import subprocess as sp
 import sys
 
 IET_END = 0
@@ -53,12 +52,36 @@ def cmd_split(base_bin, out_hdr_prefix, out_code):
 
 
 def read_elf_syms(elf_path):
-    p = sp.run(["nm", "--defined-only", "-n", str(elf_path)], check=True, text=True, capture_output=True)
+    """Read defined ELF64 symbols directly (portable across Linux/BSD/macOS)."""
+    buf = Path(elf_path).read_bytes()
+    if len(buf) < 64 or buf[:4] != b"\x7fELF" or buf[4] != 2:
+        raise RuntimeError(f"not an ELF64 file: {elf_path}")
+    endian = "<" if buf[5] == 1 else ">"
+    e_shoff = struct.unpack_from(f"{endian}Q", buf, 40)[0]
+    e_shentsize, e_shnum = struct.unpack_from(f"{endian}HH", buf, 58)
+    shdrs = [
+        struct.unpack_from(f"{endian}IIQQQQIIQQ", buf, e_shoff + i * e_shentsize)
+        for i in range(e_shnum)
+    ]
     syms = {}
-    for line in p.stdout.splitlines():
-        parts = line.split()
-        if len(parts) >= 3:
-            syms[parts[2]] = int(parts[0], 16)
+    for sh in shdrs:
+        if sh[1] != 2:  # SHT_SYMTAB
+            continue
+        sym_off, sym_size, str_idx, sym_entsize = sh[4], sh[5], sh[6], sh[9] or 24
+        str_off, str_size = shdrs[str_idx][4], shdrs[str_idx][5]
+        strtab = buf[str_off : str_off + str_size]
+        for off in range(sym_off, sym_off + sym_size, sym_entsize):
+            st_name, _info, _other, st_shndx, st_value, _size = struct.unpack_from(
+                f"{endian}IBBHQQ", buf, off
+            )
+            if st_shndx == 0 or st_name == 0:
+                continue
+            end = strtab.find(b"\x00", st_name)
+            if end < 0:
+                continue
+            name = strtab[st_name:end].decode("utf-8", errors="replace")
+            if name:
+                syms[name] = st_value
     return syms
 
 

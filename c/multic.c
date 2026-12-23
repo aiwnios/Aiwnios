@@ -277,13 +277,14 @@ static void __sigillhndlr(int sig) {
 }
 
 #    ifdef __NetBSD__
-int cb(struct dl_phdr_info *data, size_t len, void *user) {
-  int64_t *ip = user;
+static int cb(struct dl_phdr_info *data, size_t len, void *user) {
+  (void)len;
+  size_t *ip = user;
   const Elf_Phdr *phdr = data->dlpi_phdr;
   const Elf_Phdr *phlimit = data->dlpi_phdr + data->dlpi_phnum;
   for (; phdr < phlimit; ++phdr)
     if (phdr->p_type == PT_TLS)
-      *ip += roundup2(phdr->p_memsz, phdr->p_align);
+      *ip += roundup2(phdr->p_memsz, phdr->p_align ? phdr->p_align : 1);
   return 0;
 }
 #    endif
@@ -301,13 +302,18 @@ void __bootstrap_tls(void) {
   // /usr/src/lib/libc/tls/tls.c
   // [library tls][binary tls][tcb][Holy{F,G}s]
   // -                        ^%fs            +
-  static int sz = 0;
+  static size_t sz = 0;
   if (sz == 0)
     dl_iterate_phdr(cb, &sz);
+  size_t alloc_sz = roundup2(sz, 64);
+  size_t pad = alloc_sz - sz;
   struct tls_tcb *old = *(void *__seg_fs *)0;
-  struct tls_tcb *new = calloc(1, sz + sizeof *new + 0x100);
-  memcpy(new, (char *)old - sz, sz + sizeof *old);
-  new = (struct tls_tcb *)((char *)new + sz);
+  void *mem = NULL;
+  if (posix_memalign(&mem, 64, alloc_sz + sizeof *old + 0x100) != 0 || !mem)
+    _Exit(-1);
+  memset(mem, 0, alloc_sz + sizeof *old + 0x100);
+  memcpy((char *)mem + pad, (char *)old - sz, sz + sizeof *old);
+  struct tls_tcb *new = (struct tls_tcb *)((char *)mem + alloc_sz);
   new->tcb_self = new;
   _lwp_setprivate(new); // netbsd resets sysarch after a signal handler
 #    elif defined(__HAIKU__)
