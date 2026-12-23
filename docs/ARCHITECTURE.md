@@ -85,7 +85,7 @@ Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ 
                      ├── T2 (Peak): measured/synthesized PGO block_counts[] +
                      │              LICM + PGO/unroll-gated CFG_THREAD/VECTOR_SSA/
                      │              VAR_HOME_REUSE/ICACHE_LAYOUT (zero counter overhead)
-                     │         │ (optional AIWN_TIER3=1, default on)
+                     │         │ (AIWN_TIER3=1, default on; disable with 0)
                      │         ▼
                      └── T3 (Turbo): rematerialization + graph-coloring regalloc
                                      + CFG jump threading
@@ -93,7 +93,7 @@ Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ 
 
 Three invariants keep this fast and crash-proof under 16-core contention:
 
-1. **100% W^X immutable code pages:** Executable memory is never patched in place after publication. Every promotion compiles a fresh buffer and atomically swaps the single RW heap dispatch pointer `te->target`.
+1. **100% W^X immutable code pages:** Executable memory is never patched in place after publication, except the x86-64 Tier-0 entry stub whose 8-byte direct `jmp rel32` is atomically patched with a freshly compiled Tier-2 body; all other promotions compile a fresh buffer and atomically swap the single RW heap dispatch pointer `te->target`.
 2. **Wait-free multi-core promotion:** An atomic CAS on `te->state` (`T0 -> COMPILING_T1 -> T1 -> COMPILING_T2 -> T2`) guarantees that exactly one core compiles each tier-up while every other core keeps executing the current tier without blocking. Once Tier 2 lands, the cloned IR snapshot is freed and the function runs forever with zero profiling counter overhead.
 3. **Clean task teardown:** Every `AirTierEntry` is tracked against its owning `CHeapCtrl` (`c/backend/tier.inc`) so `HeapCtrlDel` waits cleanly for any in-flight promotion and reclaims all snapshots and PGO arrays without mutating `CHeapCtrl`'s HolyC ABI.
 
