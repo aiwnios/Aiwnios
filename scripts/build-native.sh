@@ -413,7 +413,7 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     arch_flags=()
     case "$BUILD_ARCH" in
       x86_64|amd64) arch_flags=(-march=native -mno-red-zone) ;;
-      aarch64|arm64) arch_flags=(-mno-sve) ;;
+      aarch64|arm64) arch_flags=(-ffixed-x28) ;;
     esac
     target_flags=()
     case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*) target_flags=(--target="${BUILD_ARCH}-unknown-linux-gnu") ;; esac

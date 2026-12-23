@@ -326,7 +326,7 @@ genrule(
         ARCH_FLAGS=""
         case "$$(uname -m)" in
           x86_64|amd64) ARCH_FLAGS="-march=native -mno-red-zone" ;;
-          aarch64|arm64) ARCH_FLAGS="-mno-sve" ;;
+          aarch64|arm64) ARCH_FLAGS="-ffixed-x28" ;;
         esac
         python3 "$$PATCH_TOOL" split "$$STAGE/HCRT2.BIN" "$$LTO/hdr_prefix.bin" "$$LTO/base_code.bin"
         clang -flto=full -O3 -fPIC -fno-plt $$ARCH_FLAGS -fno-stack-protector \
