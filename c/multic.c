@@ -276,6 +276,34 @@ static void __sigillhndlr(int sig) {
   longjmp(jmpb, 1);
 }
 
+#    if !defined(__OpenBSD__) && !defined(__NetBSD__) && !defined(__HAIKU__)
+#      include <pthread.h>
+static pthread_once_t fsgsbase_once = PTHREAD_ONCE_INIT;
+static int fsgsbase_ok;
+
+static void fsgsbase_probe(void) {
+  int ebx;
+  asm("cpuid"          // Structured Extended Feature Flags Enumeration Leaf
+      : "=b"(ebx)      //         (Initial EAX Value = 07H, ECX = 0)
+      : "a"(7), "c"(0) //       EBX - Bit 00: FSGSBASE. Supports if 1.
+      : "edx");
+  int ok = ebx & 1;
+  if (ok) {
+    /* CPUID can advertise FSGSBASE while the kernel leaves CR4.FSGSBASE off;
+     * the instruction then raises SIGILL. The base written here is replaced
+     * by the caller's own block immediately afterwards. */
+    struct sigaction sa = {.sa_handler = __sigillhndlr}, old_sa;
+    sigaction(SIGILL, &sa, &old_sa);
+    if (!setjmp(jmpb))
+      asm volatile("wrgsbase\t%0" : : "r"((void *)0) : "memory");
+    else
+      ok = 0;
+    sigaction(SIGILL, &old_sa, NULL);
+  }
+  __atomic_store_n(&fsgsbase_ok, ok, __ATOMIC_RELEASE);
+}
+#    endif
+
 #    ifdef __NetBSD__
 static int cb(struct dl_phdr_info *data, size_t len, void *user) {
   (void)len;
@@ -324,30 +352,17 @@ void __bootstrap_tls(void) {
   (void)__sigillhndlr;
   (void)jmpb;
 #    else
-  static bool init, fsgsbase;
-  if (!init) {
-    int ebx;
-    asm("cpuid"          // Structured Extended Feature Flags Enumeration Leaf
-        : "=b"(ebx)      //         (Initial EAX Value = 07H, ECX = 0)
-        : "a"(7), "c"(0) //       EBX - Bit 00: FSGSBASE. Supports if 1.
-        : "edx");
-    fsgsbase = ebx & 1;
-    init = true;
-  }
-  void *tls = calloc(1, 0x10) - 0xF0;
-  if (fsgsbase) {
-    struct sigaction sa = {.sa_handler = __sigillhndlr};
-    sigaction(SIGILL, &sa, 0);
-    if (!setjmp(jmpb))
-      asm("wrgsbase\t%0" : : "r"(tls));
-    else
-      fsgsbase = false;
-    sa.sa_handler = SIG_DFL;
-    sigaction(SIGILL, &sa, 0);
-    if (!fsgsbase)
-      goto sysc;
+  /* Probe FSGSBASE once per process: the SIGILL handler, jmp_buf and the
+   * result are process-global, so concurrent core threads must not race it. */
+  pthread_once(&fsgsbase_once, fsgsbase_probe);
+  /* %gs:0xF0/0xF8 hold HolyFs/HolyGs; the block is owned by this thread for
+   * the lifetime of the process (core threads never exit). */
+  void *tls = calloc(1, 0x100);
+  if (!tls)
+    _Exit(-1);
+  if (__atomic_load_n(&fsgsbase_ok, __ATOMIC_ACQUIRE)) {
+    asm volatile("wrgsbase\t%0" : : "r"(tls) : "memory");
   } else {
-  sysc:
     if (!__setgs(tls)) // both syscall and sysarch return 0 on success
       return;
     fprintf(stderr, "\e[0;31mCRITICAL\e[0m: Unable to set %%gs: %s\n",

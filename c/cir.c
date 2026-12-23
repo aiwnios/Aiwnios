@@ -317,11 +317,17 @@ void CIR_RebuildOrder(CCodeCtrl *cc) {
 //   -3 = IC_CALL / __IC_CALL (arity = n->length + 1, delta = length)
 //   -4 = IC_PAREN (invalid / trap)
 int8_t cir_arity_lut[256];
-int cir_arity_inited;
+int cir_arity_inited; /* 0 = untouched, 1 = being built, 2 = published. */
 
 void cir_init_arity_lut(void) {
-  if (cir_arity_inited)
+  int state = 0;
+  if (!__atomic_compare_exchange_n(&cir_arity_inited, &state, 1, 0,
+                                   __ATOMIC_ACQUIRE, __ATOMIC_ACQUIRE)) {
+    /* Another core is building it (or already did): wait for publication. */
+    while (__atomic_load_n(&cir_arity_inited, __ATOMIC_ACQUIRE) != 2)
+      __atomic_signal_fence(__ATOMIC_SEQ_CST);
     return;
+  }
   memset(cir_arity_lut, -128, sizeof cir_arity_lut);
   cir_arity_lut[__IC_VARGS] = -2;
   cir_arity_lut[__IC_CALL] = -3;
@@ -356,7 +362,7 @@ void cir_init_arity_lut(void) {
   };
   for (size_t i = 0; i < sizeof(leaf_ops); ++i)
     cir_arity_lut[leaf_ops[i]] = -1;
-  cir_arity_inited = 1;
+  __atomic_store_n(&cir_arity_inited, 2, __ATOMIC_RELEASE);
 }
 
 int32_t CIR_OpArityDeltaSlow(const CIRNode *n) {
