@@ -317,8 +317,11 @@ static int64_t __GetTicksHP(void) {
 static int64_t __GetTicks(void) {
   return __GetTicksHP() / 1000;
 }
-/* ABI profiles describe the codegen host this binary JITs for. */
-#if AIWN_ARCH_X86_64
+/* ABI profiles describe the code this binary generates: the wasm-HCRT
+ * emitter (a native host build with AIWN_WASM_HCRT=1) emits Wasm64. */
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_WASM64
+#elif AIWN_ARCH_X86_64
 #  define AIWN_AIR_ABI_ARCH AIR_ARCH_X86_64
 #elif AIWN_ARCH_AARCH64
 #  define AIWN_AIR_ABI_ARCH AIR_ARCH_AARCH64
@@ -328,8 +331,6 @@ static int64_t __GetTicks(void) {
 #  define AIWN_AIR_ABI_ARCH AIR_ARCH_S390X
 #elif AIWN_ARCH_E2K
 #  define AIWN_AIR_ABI_ARCH AIR_ARCH_E2K
-#elif AIWN_ARCH_WASM
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_WASM64
 #else
 #  error "AirAbiParseSpec: unknown host architecture"
 #endif
