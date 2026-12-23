@@ -7,7 +7,7 @@
  * NT native I/O) with zero stdio FILE* / fopen usage. The build system
  * (CMake / Bazel / scripts/build-native.sh) runs clang -flto=full + ld.lld. */
 #if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64 || AIWN_ARCH_S390X) && \
-    !defined(__APPLE__) && !defined(__EMSCRIPTEN__) && !defined(AIWN_WASM_HCRT)
+    !defined(__APPLE__) && !AIWN_ARCH_WASM && !defined(AIWN_WASM_HCRT)
 #include "air/llvm_emit.h"
 #include "../aiwn_fs.h"
 #include <stdarg.h>

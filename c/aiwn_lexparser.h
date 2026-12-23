@@ -1,5 +1,6 @@
 #include <stdio.h>
 #pragma once
+#include "aiwn_arch.h"
 #include "cir.h"
 #include "air/abi_profile.h"
 
@@ -209,7 +210,7 @@ typedef struct CCodeMisc {
   };
   void **patch_addr;
   union {
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
     uint64_t *jmp_tab;
 #else
     struct CCodeMisc **jmp_tab;

@@ -1,3 +1,4 @@
+#include "aiwn_arch.h"
 #include "aiwn_wasm.h"
 #include "aiwn_except.h"
 #include "aiwn_hash.h"
@@ -8,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
 #  include <stdatomic.h>
 extern _Atomic int64_t aiwn_wasm_clock_us;
 #endif
@@ -788,7 +789,7 @@ static uint8_t aiwn_classify_stk_op(const char *name) {
     return AIWN_FAST_SET_FS;
   if (!strcmp(name, "AiwnWasmPause"))
     return AIWN_FAST_PAUSE;
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
   if (!strcmp(name, "MPAwake"))
     return AIWN_FAST_MP_AWAKE;
   if (!strcmp(name, "__GetTicks"))
@@ -914,7 +915,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
         case AIWN_FAST_PAUSE:
           AiwnWasmPause();
           return 0;
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
         case AIWN_FAST_MP_AWAKE:
           MPAwake(a0);
           return 0;

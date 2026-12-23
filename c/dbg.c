@@ -1,3 +1,4 @@
+#include "aiwn_arch.h"
 /* Darwin's signal/ucontext extensions are required below. */
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #  define _DARWIN_C_SOURCE 1
@@ -10,7 +11,7 @@
 #  define _BSD_SOURCE 1
 #endif
 
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include "platform/dbg_wasm.inc"
 #elif defined(_WIN32) || defined(WIN32) || defined(_WIN64)
 #  include "platform/dbg_win32.inc"

@@ -3265,7 +3265,7 @@ fail:
   return NULL;
 }
 
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 static int air_wasm_static_slot(const DataItem *d) {
   return air_wasm_reloc_slot(d) && (d->misc->flags&0x80);
 }
@@ -3410,7 +3410,7 @@ fail_link:
   free(code.bytes);
   return NULL;
 }
-#endif /* __EMSCRIPTEN__ */
+#endif /* AIWN_ARCH_WASM */
 #endif /* AIWN_BLOCK_WASM */
 
 #if AIWN_BLOCK_NATIVE

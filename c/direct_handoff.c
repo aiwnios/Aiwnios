@@ -89,7 +89,7 @@ static atomic_uint jit_load_n;
 #endif
 
 int AiwnJitInlineEnabled(void) {
-#if defined(__EMSCRIPTEN__) || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   return 0;
 #else
   /* Read once per process (getenv hoisting): Boot and the CLI set the

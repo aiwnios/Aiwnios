@@ -221,7 +221,7 @@ int64_t CL_TierGetStats(int64_t which) {
 AIWN_ENV_FLAG_FN(aiwn_env_verify, verify)
 AIWN_ENV_FLAG_FN(aiwn_env_no_avx, no_avx)
 
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 static const char *aiwn_compile_dbg_name(const char *name,
                                          const CLIrArray *ir, uint32_t n) {
   static _Thread_local char buf[64];

@@ -1,3 +1,4 @@
+#include "aiwn_arch.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
 #include "aiwn_backend.h"
@@ -117,7 +118,7 @@ int64_t STK_AiwnE2kNativeName(int64_t *words) {
     *text_bytes = best.bytes;
   return (intptr_t)best.name;
 }
-#elif defined(__EMSCRIPTEN__)
+#elif AIWN_ARCH_WASM
 /* AIWN WASM: a C function pointer is already a wasm table index.  Wrapping it
    in the native FFI thunk would emit x86 machine code into linear memory and
    publish an address that is not a table index, so symbol values (exe_addr,

@@ -9,7 +9,7 @@
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #  include <emscripten/threading.h>
@@ -223,7 +223,7 @@ void *GetHolyGsPtr(void) {
 void *GetHolyFsPtr(void) {
   return (void *)FS_OFF;
 }
-#elif defined(__EMSCRIPTEN__)
+#elif AIWN_ARCH_WASM
 /* Emscripten pthreads give every worker its own TLS block.  The UI task and
  * the core1 seth task switch Fs/Gs concurrently, so these cannot be ordinary
  * process globals (that made the worker overwrite the main thread's Fs). */
@@ -249,7 +249,7 @@ void *GetHolyGs(void) {
 }
 #endif
 
-#ifdef __EMSCRIPTEN__
+#if AIWN_ARCH_WASM
 #  include "platform/multic_wasm.inc"
 #else
 
@@ -427,7 +427,7 @@ typedef struct {
 #    include <errno.h>
 #    ifdef __APPLE__
 #      include <pthread/qos.h>
-#    elif !defined(__EMSCRIPTEN__) && !defined(__HAIKU__)
+#    elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
 #      include <sched.h>
 #      include <sys/resource.h>
 #    endif
@@ -518,7 +518,7 @@ static INIT_ONCE win_cpu_count_once = INIT_ONCE_STATIC_INIT;
 static int64_t win_guest_cpu_count = 1;
 static int win_allowed_cpus[GUEST_CPU_LIMIT];
 static int win_allowed_cpu_count = 0;
-#  elif !defined(__EMSCRIPTEN__) && !AIWN_OS_HAIKU
+#  elif !AIWN_ARCH_WASM && !AIWN_OS_HAIKU
 static int startup_allowed_cpus[GUEST_CPU_LIMIT];
 static int startup_allowed_cpu_count = 0;
 #  endif
@@ -545,7 +545,7 @@ static void aiwn_raise_thread_priority(int urgent) {
 #    elif defined(__APPLE__)
   pthread_set_qos_class_self_np(
       urgent ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
-#    elif !defined(__EMSCRIPTEN__) && !defined(__HAIKU__)
+#    elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
   int saved_errno = errno;
   if (setpriority(PRIO_PROCESS, 0, urgent ? -5 : -2) != 0) {
     /* Unprivileged processes cannot lower nice below 0; ignore silently. */
@@ -609,7 +609,7 @@ static void aiwn_pin_thread_affinity(int core) {
       idx -= cnt;
     }
   }
-#    elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#    elif defined(__linux__) && !AIWN_ARCH_WASM
   int target = -1;
   if (startup_allowed_cpu_count > 0) {
     target = startup_allowed_cpus[core % startup_allowed_cpu_count];

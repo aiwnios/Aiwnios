@@ -643,7 +643,7 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
 #endif // _WIN32
 #endif // AIWN_ARCH_AARCH64
 
-#if AIWN_ARCH_X86_64 && !defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_X86_64 && !AIWN_ARCH_WASM
 typedef struct {
   CHeapCtrl *heap;
   void *target;

@@ -317,7 +317,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
     }
 // same thing as above(avoiding strict aliaing stuff).
 #define OFF(T) (i - (int64_t)ptr2 - sizeof(T))
-#ifndef __EMSCRIPTEN__
+#if !AIWN_ARCH_WASM
 #  define REL(T)                                                               \
     {                                                                          \
       size_t off = OFF(T);                                                     \
@@ -816,7 +816,7 @@ static void LoadPass3(void) {
     } else {
       memcpy(MemGetWritePtr(aot_deref_site[j]), &v, 8);
     }
-#ifndef __EMSCRIPTEN__
+#if !AIWN_ARCH_WASM
     AIWN_CLEAR_CACHE(MemGetExecPtr(aot_deref_site[j]),
                             (char *)MemGetExecPtr(aot_deref_site[j]) +
                                 aot_deref_width[j]);
@@ -962,7 +962,7 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
     __atomic_store_n(&aiwn_hcrt_end, (uintptr_t)bfh_addr + (size_t)size, __ATOMIC_RELEASE);
   }
 
-#if !defined(__EMSCRIPTEN__)
+#if !AIWN_ARCH_WASM
   {
     const char *buf_end = (char *)bfh_addr + size;
 #if AIWN_ARCH_E2K
@@ -1111,7 +1111,7 @@ void ImportSymbolsToHolyCDirect(void *hc_ht, void *adam_data_heap) {
   ImportSymsDirectState st = {(HcCHashTable *)hc_ht, (CHeapCtrl *)adam_data_heap};
   HashTableForEach(Fs->hash_table, import_syms_direct_cb, &st);
 }
-#if defined(__EMSCRIPTEN__)
+#if AIWN_ARCH_WASM
 int AiwnWasmLinkBundle(void *ptr, int64_t len, int64_t data_base,
                        int64_t data_len, int64_t base, int64_t nfuncs);
 void *AiwnWasmDataBase(void);

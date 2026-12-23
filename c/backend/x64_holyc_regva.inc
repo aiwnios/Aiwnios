@@ -1,7 +1,7 @@
 /* Private aiwn-sysv variadic entries. Do not spell this ABI on a public
  * symbol: old HCRT, address-of, native imports and unknown targets keep
  * passing the ordinary full count and mutable argv vector. */
-#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(AIWN_WASM_HCRT)
+#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !AIWN_ARCH_WASM && !defined(AIWN_WASM_HCRT)
 #define AIWN_HAVE_HOLYC_REGVA 1
 #include "air/abi_profile.h"
 #include "air/tier.h"

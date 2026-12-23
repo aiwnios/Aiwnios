@@ -1137,7 +1137,7 @@ static int64_t place_frame_slot(CMemberLst *m, int64_t off) {
   int64_t sz = m->member_class->sz * m->dim.total_cnt;
   m->off = off;
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) || \
-    defined(__riscv__) || defined(__wasm__) || defined(__EMSCRIPTEN__) || \
+    defined(__riscv__) || defined(__wasm__) || AIWN_ARCH_WASM || \
     defined(__s390x__) || AIWN_ARCH_E2K
   // The MIR backend's frame model is the same on every target:
   // `frame_base = frame_alloc + frame_size` and FRAME(off) resolves to
@@ -1419,7 +1419,7 @@ static void OptPassMergeAddressOffsets(CCmpCtrl *cctrl) {
 // `U8 drv[3]; drv[0]='T'; drv[1]=':'; drv[2]=0;` produced "T\xea/" instead of
 // "T:/" in DirNameAbs, which in turn broke Cd("T:/Src") in the bootstrap.
 #if defined(__x86_64__) || defined(__aarch64__) || defined(__riscv) ||         \
-    defined(__riscv__) || defined(__wasm__) || defined(__EMSCRIPTEN__) || \
+    defined(__riscv__) || defined(__wasm__) || AIWN_ARCH_WASM || \
     defined(__s390x__) || AIWN_ARCH_E2K
           base->integer -= off->integer;
 #else

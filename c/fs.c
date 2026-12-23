@@ -1,10 +1,11 @@
+#include "aiwn_arch.h"
 #include "aiwn_except.h"
 #include "aiwn_fs.h"
 #include "aiwn_mem.h"
 #if AIWN_ARCH_E2K
 #  include "e2k_runtime.h"
 #endif
-#if !defined(__EMSCRIPTEN__) && !defined(AIWN_VFS_STANDALONE_TEST)
+#if !AIWN_ARCH_WASM && !defined(AIWN_VFS_STANDALONE_TEST)
 #  include <SDL_messagebox.h>
 #endif
 #include <ctype.h>
@@ -1830,7 +1831,7 @@ static void fs_show_message3(const char *a, const char *b, const char *c) {
   char *p = aiwn_stpcpy(msg, end, a);
   p = aiwn_stpcpy(p, end, b);
   (void)aiwn_stpcpy(p, end, c);
-#if defined(__EMSCRIPTEN__) || defined(AIWN_VFS_STANDALONE_TEST)
+#if AIWN_ARCH_WASM || defined(AIWN_VFS_STANDALONE_TEST)
   fprintf(AIWNIOS_OSTREAM, "%s", msg);
 #else
   if (!IsCmdLineMode()) {

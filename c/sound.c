@@ -1,4 +1,5 @@
-#if !defined(__EMSCRIPTEN__)
+#include "aiwn_arch.h"
+#if !AIWN_ARCH_WASM
 // mingw's SDL headers pull in x86intrin.h, which needs the AVX types that
 // this define suppresses on Linux.
 #  if !defined(_WIN32) && !defined(WIN32)
