@@ -207,7 +207,7 @@ run_real_code_mc() {
   echo "--- 3.1 Real AIR Verification (vendor/air/src/wasm.c, ASan+UBSan) ---"
   "$CC" -std=c11 "${BASE_CFLAGS[@]}" \
     -I"$air_dir/src" -I"$air_dir/include" \
-    "$ROOT_DIR/tests/mc/mc_air_real.c" -o "$build_dir/mc_air_real"
+    "$ROOT_DIR/tests/mc/mc_air_real.c" -o "$build_dir/mc_air_real" -DAIR_EXPERIMENTAL_E2K_PACKED=0
   "$build_dir/mc_air_real"
 
   echo "--- 3.2 Real c/ Verification (hash.c, cir.c, mem.c, multic_posix.inc, wasm_state.c) ---"
