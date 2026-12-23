@@ -88,12 +88,20 @@ typedef struct {
 } HcrtLlvmCallSig;
 
 typedef struct {
+  const char *reason;
+  unsigned count;
+} HcrtDeclineCount;
+
+typedef struct {
   char dir[384];
   int active;
+  int trace;
   HcrtStrBuf ll;
   unsigned fn_seq;
   unsigned captured;
   unsigned total;
+  HcrtDeclineCount declines[64];
+  unsigned n_declines;
   char **seen_fns;
   size_t n_seen, cap_seen;
   char **slots;
@@ -152,12 +160,29 @@ static void hcrt_llvm_push_call(const char *name, unsigned nargs, int ret_f64,
   e->f64_mask = f64_mask;
 }
 
+static void hcrt_llvm_note_decline(const char *why) {
+  if (!hcrt_llvm_state.trace || !why) return;
+  for (unsigned i = 0; i < hcrt_llvm_state.n_declines; ++i) {
+    if (!strcmp(hcrt_llvm_state.declines[i].reason, why)) {
+      hcrt_llvm_state.declines[i].count++;
+      return;
+    }
+  }
+  if (hcrt_llvm_state.n_declines < 64) {
+    hcrt_llvm_state.declines[hcrt_llvm_state.n_declines].reason = why;
+    hcrt_llvm_state.declines[hcrt_llvm_state.n_declines].count = 1;
+    hcrt_llvm_state.n_declines++;
+  }
+}
+
 static int hcrt_llvm_ensure_init(void) {
   if (hcrt_llvm_inited) return hcrt_llvm_state.active && !hcrt_llvm_state.ll.oom;
   hcrt_llvm_inited = 1;
   const char *dir = getenv("AIWN_HCRT_LLVM_LTO_DIR");
   if (!dir || !*dir) return 0;
   snprintf(hcrt_llvm_state.dir, sizeof hcrt_llvm_state.dir, "%s", dir);
+  const char *tr = getenv("AIWN_HCRT_LLVM_LTO_TRACE");
+  hcrt_llvm_state.trace = (tr && *tr && strcmp(tr, "0") != 0);
   hcrt_llvm_state.active = 1;
   hcrt_sb_puts(&hcrt_llvm_state.ll,
                "source_filename = \"HCRT2.HC\"\n"
@@ -281,6 +306,7 @@ static void hcrt_llvm_capture_aot(const AirLower *al, CCmpCtrl *cc) {
   size_t fn_ir_len = 0;
   const char *why = air_emit_llvm_fn_str(&fn_ir, &fn_ir_len, &al->f, &opts, &cb);
   if (why || !fn_ir) {
+    hcrt_llvm_note_decline(why ? why : "oom");
     free(fn_ir);
     return;
   }
@@ -396,6 +422,12 @@ void AiwnHcrtLlvmLtoFinish(void) {
   fprintf(stderr, "HCRT-LLVM-LTO: emitted %u/%u AOT fns (%zu slots) into %s\n",
           hcrt_llvm_state.captured, hcrt_llvm_state.total,
           hcrt_llvm_state.n_slots, hcrt_llvm_state.dir);
+  if (hcrt_llvm_state.trace) {
+    for (unsigned i = 0; i < hcrt_llvm_state.n_declines; ++i)
+      fprintf(stderr, "  declined[%u]: %s\n",
+              hcrt_llvm_state.declines[i].count,
+              hcrt_llvm_state.declines[i].reason);
+  }
 
   for (size_t i = 0; i < hcrt_llvm_state.n_seen; ++i)
     free(hcrt_llvm_state.seen_fns[i]);
