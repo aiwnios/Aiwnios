@@ -267,3 +267,9 @@ static inline uint32_t CL_IrPrevExec(const CLIrArray *a, uint32_t exec) {
   }
   return CL_NODE_NONE;
 }
+
+/* HolyC inline-asm effect contracts. The assembler registers a packed
+ * contract for its emitted blob data pointer and the AIR backend consumes it
+ * when that raw asm is lowered. No other pass reads or writes this table. */
+void AirAsmContractRegister(const void *key, uint64_t regs, uint64_t meta);
+int AirAsmContractFind(const void *key, uint64_t *regs, uint64_t *meta);

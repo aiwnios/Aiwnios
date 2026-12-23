@@ -145,9 +145,12 @@ else ()
 endif ()
 add_library(backend_c ${_aiwn_backend_lib_type}
   "${CMAKE_CURRENT_SOURCE_DIR}/backend.c"
+  "${AIWN_AIR_DIR}/src/abi_profile.c"
   "${AIWN_AIR_DIR}/src/air.c"
+  "${AIWN_AIR_DIR}/src/cpu.c"
   "${AIWN_AIR_DIR}/src/pgo.c"
   "${AIWN_AIR_DIR}/src/sched.c"
+  "${AIWN_AIR_DIR}/src/slp.c"
   "${AIWN_AIR_DIR}/src/text.c")
 # air.c dispatches to all non-E2K backends unless AIR_E2K_ONLY=1, so non-LTO
 # builds (OpenBSD, NetBSD, Haiku, s390x, Debug) need wasm.c linked whenever non-E2K.
@@ -160,8 +163,20 @@ if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
     "${AIWN_AIR_DIR}/src/risc.c"
     "${AIWN_AIR_DIR}/src/s390x.c"
     "${AIWN_AIR_DIR}/src/tier.c"
+    "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
     "${AIWN_AIR_DIR}/src/x64_sysv.c"
     "${AIWN_AIR_DIR}/src/x64_win64.c")
+  if (EXISTS "${AIWN_AIR_DIR}/tools/assemblair/holyc_host.h" AND
+      EXISTS "${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
+    include("${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
+    target_sources(backend_c PRIVATE
+      "${AIWN_AIR_DIR}/tools/assemblair/holyc_host.c"
+      "${AIWN_AIR_DIR}/tools/assemblair/contract.c"
+      ${ASSEMBLAIR_INLINE_SOURCES}
+      "${AIWN_AIR_DIR}/c23/ias/ias_x64.c")
+    target_include_directories(${PROJECT_NAME} PRIVATE "${AIWN_AIR_DIR}/tools/assemblair")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_HAVE_ASSEMBLAIR=1)
+  endif ()
 endif ()
 if (AIWN_ARCH_E2K)
   set(_air_root "${AIWN_AIR_DIR}")

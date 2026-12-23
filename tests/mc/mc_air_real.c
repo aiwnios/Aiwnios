@@ -15,6 +15,26 @@
  */
 #include "wasm.c"
 
+/* mc_air_real only exercises structured_loops(), branch_depth(),
+ * air_switch_case_body(), and wasm_match_mem_offset() from wasm.c; provide
+ * minimal link stubs for the external helpers referenced by compile_wasm(). */
+int air_abi_resolve_for_function(const AirFunction *f, AirAbiProfile *out) {
+  (void)f;
+  (void)out;
+  return 0;
+}
+const char *air_abi_stack_machine_reject(const AirAbiProfile *p) {
+  (void)p;
+  return NULL;
+}
+void air_machine_code_dispose(AirMachineCode *code) {
+  if (code) {
+    free(code->bytes);
+    code->bytes = NULL;
+    code->size = 0;
+  }
+}
+
 #include <assert.h>
 #include <stdio.h>
 

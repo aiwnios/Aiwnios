@@ -104,6 +104,7 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 #endif
 }
 
+#include "air/asm_contract.h"
 #if AIWN_BLOCK_NATIVE
 #  include "backend/jvm.inc"
 #endif

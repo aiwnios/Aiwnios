@@ -2800,6 +2800,22 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int inline_ok = !al->is_aot;
       for (int i = 0; i < nreloc; i++)
         if (relocs[i].kind >= AIWN_ASM_RELOC_EXPORT) inline_ok = 0;
+      /* Look up the packed contract the HolyC assembler registered for this
+         blob. Absence (or the invalid bit) keeps the legacy conservative view. */
+      uint64_t contract_regs = 0, contract_meta = 0;
+      int asm_contract = AirAsmContractFind((const void *)(uintptr_t)nd->integer,
+                                            &contract_regs, &contract_meta) &&
+                         ((contract_meta >> 24) & 1);
+      uint16_t asm_in = (uint16_t)contract_regs;
+      uint16_t asm_out = (uint16_t)(contract_regs >> 16);
+      uint16_t asm_clobber = (uint16_t)(contract_regs >> 32);
+      uint8_t asm_flags_in = (uint8_t)contract_meta;
+      uint8_t asm_flags_written = (uint8_t)(contract_meta >> 8);
+      uint8_t asm_memory = (uint8_t)((contract_meta >> 16) & 3);
+      uint16_t asm_fpr_clobber = (contract_meta & (UINT64_C(1) << 25))
+          ? (uint16_t)(contract_meta >> 32) : 0xffff;
+      uint16_t asm_gpr_pinned = (uint16_t)(contract_regs >> 48);
+      uint16_t asm_fpr_pinned = (uint16_t)(contract_meta >> 48);
       if (inline_ok) {
         AirFunction *f = &al->f;
         if (f->nasms == f->asmcap) {
@@ -2810,11 +2826,21 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           f->asmcap = nc;
         }
         unsigned aid = f->nasms++;
-        f->asms[aid].bytes = body;
-        f->asms[aid].len = (unsigned)len;
-        f->asms[aid].reloc_start = (unsigned)al->ninline_relocs;
-        f->asms[aid].nrelocs = (unsigned)nreloc;
-        f->asms[aid].emit_off = 0;
+        f->asms[aid] = (AirRawAsm){
+          .bytes = body, .len = (unsigned)len,
+          .reloc_start = (unsigned)al->ninline_relocs, .nrelocs = (unsigned)nreloc,
+          .contract = (uint8_t)asm_contract, .memory = asm_memory,
+          .flags_read = asm_flags_in, .flags_written = asm_flags_written,
+          .gpr_inputs = asm_in, .gpr_outputs = asm_out, .gpr_clobbers = asm_clobber,
+          .fpr_clobbers = asm_fpr_clobber,
+          .gpr_pinned = asm_gpr_pinned, .fpr_pinned = asm_fpr_pinned,
+        };
+        if (asm_contract && aiwn_env_snapshot().block_trace)
+          fprintf(stderr, "air-holyc-asm contract gpr_in=%04x gpr_out=%04x "
+                  "gpr_clobber=%04x fpr_clobber=%04x gpr_pinned=%04x fpr_pinned=%04x "
+                  "flags_in=%02x flags_written=%02x memory=%u\n",
+                  asm_in, asm_out, asm_clobber, asm_fpr_clobber, asm_gpr_pinned,
+                  asm_fpr_pinned, asm_flags_in, asm_flags_written, asm_memory);
         if (nreloc > 0) {
           if (al->ninline_relocs + nreloc > al->inline_reloc_cap) {
             int nc = al->inline_reloc_cap ? al->inline_reloc_cap * 2 : 16;

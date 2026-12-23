@@ -154,7 +154,10 @@ cc_library(
     name = "main_lib",
     srcs = ["main.c"],
     copts = _COMMON_C_COPTS,
-    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES,
+    local_defines = ["_GNU_SOURCE=1"] + _WASM_HCRT_DEFINES + select({
+        "//bazel:is_wasm": [],
+        "//conditions:default": ["AIWN_HAVE_ASSEMBLAIR=1"],
+    }),
     deps = [
         ":backend_c",
         ":compiler_frontend",
@@ -162,6 +165,9 @@ cc_library(
         ":runtime_core",
         "//vendor/argtable3",
         "//vendor/isocline",
-    ],
+    ] + select({
+        "//bazel:is_wasm": [],
+        "//conditions:default": ["@air//:assemblair_holyc_host"],
+    }),
     alwayslink = True,
 )

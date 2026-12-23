@@ -315,6 +315,31 @@ static int64_t __GetTicksHP(void) {
 static int64_t __GetTicks(void) {
   return __GetTicksHP() / 1000;
 }
+#ifdef AIWN_HAVE_ASSEMBLAIR
+#include "holyc_host.h"
+static int64_t STK_AsmEncodeNative(int64_t *a) {
+  return assemblair_holyc_host((const char *)a[0], a[1], (const int64_t *)a[2],
+                               a[3], (unsigned char *)a[4], 15, (int64_t *)a[5]);
+}
+static int64_t STK_AsmVerifyNative(int64_t *a) {
+  return assemblair_holyc_verify((const int64_t *)a[0], (const int64_t *)a[1], a[2]);
+}
+static int64_t STK_AsmVerifyNativeFpr(int64_t *a) {
+  return assemblair_holyc_verify_fpr((const int64_t *)a[0], (const int64_t *)a[1], a[2], a[3]);
+}
+static int64_t STK_AsmContractRegister(int64_t *a) {
+  AirAsmContractRegister((const void *)(uintptr_t)a[0], (uint64_t)a[1], (uint64_t)a[2]);
+  return 1;
+}
+static int64_t STK_AsmCheckInline(int64_t *a) {
+  return assemblair_holyc_inline_check((int)a[0], (const char *)a[1], a[2], (int64_t *)a[3]);
+}
+static int64_t STK_AsmInlineEmit(int64_t *a) {
+  return assemblair_holyc_inline_emit((int)a[0], (const char *)a[1], a[2],
+                                      (const int64_t *)a[3], a[4],
+                                      (unsigned char *)a[5], a[6], (int64_t *)a[7]);
+}
+#endif
 #if defined(__x86_64__)
 static int __iofd_warned;
 #  if defined(__FreeBSD__) || defined(__linux__)
@@ -1485,6 +1510,14 @@ static void RegisterBootSymbolsOnce(void) {
 #  endif
 #endif
   PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
+#ifdef AIWN_HAVE_ASSEMBLAIR
+  PrsAddSymbol("__HC_AsmEncodeNative", STK_AsmEncodeNative, 6);
+  PrsAddSymbol("__HC_AsmVerifyNative", STK_AsmVerifyNative, 3);
+  PrsAddSymbol("__HC_AsmVerifyNativeFpr", STK_AsmVerifyNativeFpr, 4);
+  PrsAddSymbol("__HC_AsmContractRegister", STK_AsmContractRegister, 3);
+  PrsAddSymbol("__HC_AsmCheckInline", STK_AsmCheckInline, 4);
+  PrsAddSymbol("__HC_AsmInlineEmit", STK_AsmInlineEmit, 8);
+#endif
   PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
   PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
   PrsAddSymbol("CL_JvmModuleScope", AiwnJvmModuleScope, 2);

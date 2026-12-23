@@ -389,8 +389,17 @@ def collect_wasm() -> dict[str, int]:
         r"width\s*!=\s*(\d+)\s*&&\s*width\s*!=\s*(\d+)\s*&&\s*width\s*!=\s*(\d+)\s*&&\s*width\s*!=\s*(\d+)",
         text,
     )
-    _require(widths_match is not None, "wasm.c access-width check not found")
-    widths = {int(w) for w in widths_match.groups()}
+    if widths_match is not None:
+        widths = {int(w) for w in widths_match.groups()}
+    else:
+        _require("air_rmw_width_valid(width)" in text, "wasm.c access-width check not found")
+        rmw_text = (ROOT / "vendor/air/include/air/atomic_rmw.h").read_text(encoding="utf-8")
+        rmw_match = re.search(
+            r"air_rmw_width_valid\(unsigned\s+bytes\)\s*\{\s*return\s+bytes\s*==\s*(\d+)\s*\|\|\s*bytes\s*==\s*(\d+)\s*\|\|\s*bytes\s*==\s*(\d+)\s*\|\|\s*bytes\s*==\s*(\d+)\s*;",
+            rmw_text,
+        )
+        _require(rmw_match is not None, "atomic_rmw.h air_rmw_width_valid check not found")
+        widths = {int(w) for w in rmw_match.groups()}
     _require(widths == {1, 2, 4, 8}, f"unexpected wasm.c access widths {sorted(widths)}")
     max_access = max(widths)
 
