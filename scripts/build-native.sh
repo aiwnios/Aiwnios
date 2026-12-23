@@ -410,8 +410,8 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     lto_dir="$staging/lto"
     lto_clang="${CC:-clang}"
     case "$lto_clang" in *clang*) ;; *) lto_clang=clang ;; esac
-    arch_flags=()
-    case "$BUILD_ARCH" in x86_64|amd64) arch_flags=(-mno-red-zone) ;; esac
+    arch_flags=(-march=native)
+    case "$BUILD_ARCH" in x86_64|amd64) arch_flags+=(-mno-red-zone) ;; esac
     target_flags=()
     case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*) target_flags=(--target="${BUILD_ARCH}-unknown-linux-gnu") ;; esac
     python3 "$ROOT/tools/hcrt_patch_table.py" split "$staging/HCRT2.BIN" "$lto_dir/hdr_prefix.bin" "$lto_dir/base_code.bin"
@@ -423,15 +423,15 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_base.o"
     printf '.section .hcrt.patch,"a",@progbits\n.byte 0\n' \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/dummy_patch.o"
-    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none \
-      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -march=native -fuse-ld=lld -nostdlib -Wl,--build-id=none \
+      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--no-pie -Wl,-O3 -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
       "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" "$lto_dir/dummy_patch.o" \
       -o "$lto_dir/hcrt_pass1.elf"
     python3 "$ROOT/tools/hcrt_patch_table.py" rewrite "$staging/HCRT2.BIN" "$lto_dir/hcrt_lto_syms.txt" "$lto_dir/hcrt_pass1.elf" "$lto_dir/hcrt_patch.bin"
     printf '.section .hcrt.patch,"a",@progbits\n.incbin "%s/hcrt_patch.bin"\n' "$lto_dir" \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_patch.o"
-    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none \
-      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
+    "$lto_clang" "${target_flags[@]}" -flto=full -O3 -march=native -fuse-ld=lld -nostdlib -Wl,--build-id=none \
+      "-Wl,-T,$ROOT/cmake/hcrt_bin.ld" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,-O3 -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic \
       "$lto_dir/hcrt_base.o" "$lto_dir/hcrt_lto.bc" "$lto_dir/hcrt_trampolines.o" "$lto_dir/hcrt_patch.o" \
       -o "$staging/HCRT2.BIN"
   fi

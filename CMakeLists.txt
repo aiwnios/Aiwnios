@@ -510,7 +510,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
     set(_lto "${CMAKE_BINARY_DIR}/hcrt_lto")
     set(_ld "${CMAKE_CURRENT_SOURCE_DIR}/cmake/hcrt_bin.ld")
     set(_pt "${CMAKE_CURRENT_SOURCE_DIR}/tools/hcrt_patch_table.py")
-    set(_hcrt_arch_flags)
+    set(_hcrt_arch_flags -march=native)
     if (ARCH STREQUAL "x86_64")
       list(APPEND _hcrt_arch_flags -mno-red-zone)
     endif ()
@@ -528,10 +528,10 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
       COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -c "${_lto}/hcrt_trampolines.s" -o "${_lto}/hcrt_trampolines.o"
       COMMAND sh -c "printf '.section .hcrt.hdr.prefix,\"a\",@progbits\\n.incbin \"%s/hdr_prefix.bin\"\\n.section .hcrt.base,\"ax\",@progbits\\n.incbin \"%s/base_code.bin\"\\n' '$1' '$1' | '$2' $3 -x assembler -c - -o '$1/hcrt_base.o'" _ "${_lto}" "${_aiwn_hcrt_lto_clang}" "${_hcrt_target_flags}"
       COMMAND sh -c "printf '.section .hcrt.patch,\"a\",@progbits\\n.byte 0\\n' | '$2' $3 -x assembler -c - -o '$1/dummy_patch.o'" _ "${_lto}" "${_aiwn_hcrt_lto_clang}" "${_hcrt_target_flags}"
-      COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,${_ld}" -Wl,--export-dynamic -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic "${_lto}/hcrt_base.o" "${_lto}/hcrt_lto.bc" "${_lto}/hcrt_trampolines.o" "${_lto}/dummy_patch.o" -o "${_lto}/hcrt_pass1.elf"
+      COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 -march=native -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,${_ld}" -Wl,--export-dynamic -Wl,--no-pie -Wl,-O3 -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic "${_lto}/hcrt_base.o" "${_lto}/hcrt_lto.bc" "${_lto}/hcrt_trampolines.o" "${_lto}/dummy_patch.o" -o "${_lto}/hcrt_pass1.elf"
       COMMAND "${AIWN_HCRT_PYTHON3}" "${_pt}" rewrite "${CMAKE_CURRENT_SOURCE_DIR}/HCRT2.BIN" "${_lto}/hcrt_lto_syms.txt" "${_lto}/hcrt_pass1.elf" "${_lto}/hcrt_patch.bin"
       COMMAND sh -c "printf '.section .hcrt.patch,\"a\",@progbits\\n.incbin \"%s/hcrt_patch.bin\"\\n' '$1' | '$2' $3 -x assembler -c - -o '$1/hcrt_patch.o'" _ "${_lto}" "${_aiwn_hcrt_lto_clang}" "${_hcrt_target_flags}"
-      COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,${_ld}" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic "${_lto}/hcrt_base.o" "${_lto}/hcrt_lto.bc" "${_lto}/hcrt_trampolines.o" "${_lto}/hcrt_patch.o" -o "${CMAKE_CURRENT_SOURCE_DIR}/HCRT2.BIN"
+      COMMAND "${_aiwn_hcrt_lto_clang}" ${_hcrt_target_flags} -flto=full -O3 -march=native -fuse-ld=lld -nostdlib -Wl,--build-id=none "-Wl,-T,${_ld}" -Wl,--export-dynamic -Wl,--oformat=binary -Wl,--no-pie -Wl,-O3 -Wl,--lto-O3 -Wl,-mllvm,-relocation-model=pic "${_lto}/hcrt_base.o" "${_lto}/hcrt_lto.bc" "${_lto}/hcrt_trampolines.o" "${_lto}/hcrt_patch.o" -o "${CMAKE_CURRENT_SOURCE_DIR}/HCRT2.BIN"
       DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Src" "${_ld}" "${_pt}" aiwnios
       WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     )
