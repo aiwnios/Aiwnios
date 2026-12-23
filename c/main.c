@@ -103,7 +103,7 @@ typedef union {
 
 int64_t sdl_window_grab_enable = 0;
 static _Thread_local int embedded_compiler;
-struct arg_lit *arg_help, *arg_overwrite, *arg_new_boot_dir, *arg_asan_enable,
+struct arg_lit *arg_help, *arg_asan_enable,
     *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
                                *arg_grab, *arg_fast_fail, *arg_s,
                                *arg_verify_code, *arg_bootstrap_bin;
@@ -317,9 +317,25 @@ static int64_t __GetTicksHP(void) {
 static int64_t __GetTicks(void) {
   return __GetTicksHP() / 1000;
 }
+/* ABI profiles describe the codegen host this binary JITs for. */
+#if AIWN_ARCH_X86_64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_X86_64
+#elif AIWN_ARCH_AARCH64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_AARCH64
+#elif AIWN_ARCH_RISCV64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_RV64
+#elif AIWN_ARCH_S390X
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_S390X
+#elif AIWN_ARCH_E2K
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_E2K
+#elif AIWN_ARCH_WASM
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_WASM64
+#else
+#  error "AirAbiParseSpec: unknown host architecture"
+#endif
 static int64_t AirAbiParseSpec(const char *spec, AirAbiProfile *out) {
   char err[160];
-  if (!spec || air_abi_profile_parse(spec, AIR_ARCH_X86_64, 1, out, err,
+  if (!spec || air_abi_profile_parse(spec, AIWN_AIR_ABI_ARCH, 1, out, err,
                                      sizeof err) != 0) {
     fprintf(stderr, "AirAbi: %s\n", spec ? err : "missing ABI specification");
     return -1;
@@ -1844,11 +1860,19 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   TaskInit(Fs, NULL, 0);
   char *host_abi;
   {
-    char bin[strlen("HCRT2.BIN") + strlen(t_drive) + 1 + 1];
-    strcpy(bin, t_drive);
-    strcat(bin, "/HCRT2.BIN");
+    /* Heap, not a VLA: t_drive comes from -t/the registry and is unbounded. */
+    const char *drive = t_drive ? t_drive : ".";
+    size_t bin_len = strlen(drive) + sizeof "/HCRT2.BIN";
+    char *bin = malloc(bin_len);
+    if (!bin) {
+      fprintf(stderr, "aiwnios: out of memory\n");
+      exit(1);
+    }
+    snprintf(bin, bin_len, "%s/HCRT2.BIN", drive);
+    size = 0;
     hcrt = FileRead(bin, &size);
     hcrt_size = size;
+    free(bin);
   }
   if (!arg_bootstrap_bin->count && (!hcrt || hcrt_size <= 0)) {
     fprintf(stderr,
@@ -2132,9 +2156,6 @@ int main(int argc, char **argv) {
   __bootstrap_tls();
   void *argtable[] = {
       arg_help = arg_lit0("h", "help", "Show the help message"),
-      arg_overwrite =
-          arg_lit0("o", "overwrite",
-                   "Overwrite the T directory with the installed T template."),
       arg_t_dir = arg_file0("t", NULL, "Directory",
                             "Specify the boot drive(dft is current dir)."),
       arg_bootstrap_bin =
@@ -2142,9 +2163,6 @@ int main(int argc, char **argv) {
                    "Build a new binary with the \"slim\" compiler of aiwnios."),
       arg_asan_enable =
           arg_lit0("a", "address-sanitize", "Enable bounds checking."),
-      arg_new_boot_dir = arg_lit0("n", "new-boot-dir",
-                                  "Create a new boot directory(backs up old "
-                                  "boot directory if present)."),
 #if !defined(WIN32) && !defined(_WIN32)
       arg_fork =
           arg_lit0("f", "fork", "Fork to background (for FreeBSD daemons)"),
@@ -2293,60 +2311,31 @@ int main(int argc, char **argv) {
     char *home = ".";
     if (pwd)
       home = pwd->pw_dir;
-    char template_dir[strlen(dft) + strlen(home) + 1];
-    strcpy(template_dir, home);
-    strcat(template_dir, dft);
-    if ((!arg_t_dir->count || arg_overwrite->count ||
-         arg_new_boot_dir->count) &&
-        !arg_bootstrap_bin->count)
-      t_drive = ResolveBootDir(!t_drive ? template_dir : (char *)t_drive,
-                               arg_new_boot_dir->count, AIWNIOS_TEMPLATE_DIR);
-#else
-    int64_t has_installed = 0;
-    char installed_at[MAX_PATH];
-    installed_at[0] = 0;
-    long reg_size = 0;
-    RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Aiwnios", "InstallAt",
-                 RRF_RT_REG_MULTI_SZ, NULL, NULL, &reg_size);
-    if (reg_size > 0) {
-      char inst_dir[reg_size + 1];
-      RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Aiwnios", "InstallAt",
-                   RRF_RT_REG_MULTI_SZ, NULL, inst_dir, &reg_size);
-      strcpy(installed_at, inst_dir);
-      has_installed = 1;
+    if (!arg_t_dir->count && !arg_bootstrap_bin->count) {
+      /* ResolveBootDir() strdup()s the path it keeps. */
+      size_t n = strlen(home) + strlen(dft) + 1;
+      char *home_t = malloc(n);
+      if (!home_t) {
+        fprintf(stderr, "aiwnios: out of memory\n");
+        exit(1);
+      }
+      snprintf(home_t, n, "%s%s", home, dft);
+      t_drive = ResolveBootDir(home_t);
+      free(home_t);
     }
+#else
     char home_dir[MAX_PATH];
     strcpy(home_dir, "");
     SHGetFolderPathA(NULL, CSIDL_PROFILE, NULL, 0, home_dir);
-    // Dumb haCk
-    // Windows doesnt know how to do lowerase C anymore. I dont know what I
-    // fuked up
-    sprintf(home_dir + strlen(home_dir), "\\.local\\share\\aiwnios\\T");
-    if ((!arg_t_dir->count || arg_overwrite->count ||
-         arg_new_boot_dir->count) &&
-        !arg_bootstrap_bin->count) {
-      t_drive = ResolveBootDir(!t_drive ? home_dir : t_drive,
-                               arg_new_boot_dir->count, installed_at);
-      // Dont use system wide directory we are installed in(the place we start
-      // running aiwnios in when installed on windows)
-      if (has_installed && t_drive) {
-        char poo1[MAX_PATH];
-        char poo2[MAX_PATH];
-        GetFullPathNameA(installed_at, MAX_PATH, poo1, NULL);
-        GetFullPathNameA(t_drive, MAX_PATH, poo2, NULL);
-        if (!strcmp(poo1, poo2)) {
-          // Same file
-          t_drive = ResolveBootDir(home_dir, 1, installed_at);
-        }
-      }
-    }
+    snprintf(home_dir + strlen(home_dir), sizeof home_dir - strlen(home_dir),
+             "\\.local\\share\\aiwnios\\T");
+    if (!arg_t_dir->count && !arg_bootstrap_bin->count)
+      t_drive = ResolveBootDir(home_dir);
 #endif
   }
 #if AIWN_ARCH_WASM
   aiwn_wasm_run_mode = arg_bootstrap_bin->count == 0;
 #endif
-  if (arg_new_boot_dir->count)
-    exit(EXIT_SUCCESS);
   if (!(arg_cmd_line->count || arg_bootstrap_bin->count)) {
     InitSound();
     if (0 > SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
