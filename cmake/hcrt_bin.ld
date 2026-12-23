@@ -52,7 +52,7 @@ SECTIONS {
     *(.interp)
     *(.comment)
     *(.note .note.*)
-    *(.eh_frame .eh_frame.*)
+    *(.eh_frame .eh_frame.* .eh_frame_hdr)
     *(.gnu.hash .hash .dynsym .dynstr .dynamic .rela.* .rel.*)
   }
 }
