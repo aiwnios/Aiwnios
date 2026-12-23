@@ -819,6 +819,8 @@ static unsigned air_emit_call(AirLower *al, unsigned callee, int is_short,
       .short_data_idx = short_data_idx,
       .vargc_imm = vargc_imm,
       .vargc_val = vargc_val,
+      .sysv_ret_abi = 0,
+      .sysv_ret_offset = 0,
   };
   if (nargs) {
     memcpy(&f->call_args[f->ncall_args], args, nargs * sizeof *args);
