@@ -8,9 +8,9 @@ cat > "$dir/check.c" <<'C'
 #include "e2kconfig.h"
 _Static_assert(AIWN_E2K_DEFAULT_PACKED == EXPECT_PACKED, "packed factor");
 _Static_assert(AIWN_E2K_DEFAULT_PACKED_BANKS == EXPECT_BANKS, "packed banks");
-_Static_assert(AIWN_E2K_DEFAULT_JIT_UNROLL == 0, "JIT policy never inherited");
-_Static_assert(AIWN_E2K_DEFAULT_AOT_UNROLL == 0, "dumb unroll independent");
-_Static_assert(AIWN_E2K_DEFAULT_AOT_SSA == 0, "SSA independent");
+_Static_assert(AIWN_E2K_DEFAULT_JIT_UNROLL == 1, "JIT small unroll");
+_Static_assert(AIWN_E2K_DEFAULT_AOT_UNROLL == 4, "AOT unroll 4");
+_Static_assert(AIWN_E2K_DEFAULT_AOT_SSA == 1, "AOT SSA on");
 _Static_assert(AIWN_E2K_DEFAULT_NUMA == 0, "NUMA independent");
 C
 "$cc" -I"$root/c" -DEXPECT_PACKED=0 -DEXPECT_BANKS=0 -fsyntax-only "$dir/check.c"
