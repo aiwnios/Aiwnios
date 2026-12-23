@@ -700,8 +700,12 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   air_tier_host_set_remat_fn(&host, aiwn_tier_remat);
   air_tier_host_set_on_promote(&host, aiwn_tier_on_promote);
   aiwn_tier_last_flush_bytes = 0;
-  AirTierEntry *te = air_tier_compile(target, &al->f, blobs, (size_t)al->ndata,
-                                      &cfg, &host, NULL);
+  /* Pass the full record sizes: the legacy air_tier_compile() prefix-only view
+   * would silently drop fields appended after AirTierConfig.abi (vectorize_*),
+   * making AIWN_AIR_VECTORIZE* knobs no-ops. */
+  AirTierEntry *te = air_tier_compile_ex(target, &al->f, blobs, (size_t)al->ndata,
+                                         &cfg, sizeof cfg, &host, sizeof host,
+                                         NULL);
   if (!te) {
     free(telemetry);
     return NULL;
