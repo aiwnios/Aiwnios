@@ -184,12 +184,12 @@ jvm_hcrt_emitter(
     binary = ":aiwnios",
 )
 
-# Bootstrap WASM64 HCRT2.BIN.zst + HCRT2.DBG.Z natively and validate the bundle.
+# Bootstrap WASM64 HCRT2.BIN.gz + HCRT2.DBG.Z natively and validate the bundle.
 genrule(
     name = "wasm_hcrt",
     srcs = [":src_hc"],
     outs = [
-        "HCRT2.BIN.zst",
+        "HCRT2.BIN.gz",
         "HCRT2.DBG.Z.wasm",
     ],
     cmd = """
@@ -198,7 +198,7 @@ genrule(
     trap 'rm -rf -- "$$STAGE"' EXIT
     BIN="$$PWD/$(location :aiwnios_wasm_hcrt)"
     CHECKER="$$PWD/$(location //wasm:extract_bundle.py)"
-    OUT_ZST="$$PWD/$(location HCRT2.BIN.zst)"
+    OUT_GZ="$$PWD/$(location HCRT2.BIN.gz)"
     OUT_DBG="$$PWD/$(location HCRT2.DBG.Z.wasm)"
     cp -RL Src "$$STAGE/Src"
     if [[ "$${AIWN_AIR_WASM_AOT_STRICT-0}" != 0 ]]; then
@@ -212,7 +212,7 @@ genrule(
         (cd "$$STAGE" && "$$BIN" -db)
         python3 "$$CHECKER" --check-hcrt --optimize-hcrt "$$STAGE/HCRT2.BIN"
     fi
-    zstd -19 -q -f -o "$$OUT_ZST" "$$STAGE/HCRT2.BIN"
+    gzip -9 -n -c "$$STAGE/HCRT2.BIN" > "$$OUT_GZ"
     cp "$$STAGE/HCRT2.DBG.Z" "$$OUT_DBG"
     """,
     tools = [
@@ -221,14 +221,22 @@ genrule(
     ],
 )
 
-# zstd-compressed runtime filesystem archive for the browser (Src, Doc, Demo, Apps, ...).
+# gzip-compressed runtime filesystem archive for the browser (Src, Doc, Demo, Apps, ...).
 genrule(
     name = "wasm_assets",
     srcs = [":runtime_assets_inputs"],
-    outs = ["assets.pack.zst"],
+    outs = ["assets.pack.gz"],
     cmd = "python3 $(location //wasm:pack_assets.py) . $@",
     tools = ["//wasm:pack_assets.py"],
     tags = ["no-cache"],
+)
+
+# Lazy on-demand Doom WAD (26 MiB raw) fetched only when TOOM opens it.
+genrule(
+    name = "wasm_lazy_freedoom",
+    srcs = ["Community/TOOM/freedoom1.wad"],
+    outs = ["freedoom1.wad.gz"],
+    cmd = "gzip -9 -n -c $< > $@",
 )
 
 genrule(
@@ -237,6 +245,7 @@ genrule(
         ":aiwnios_wasm",
         ":wasm_assets",
         ":wasm_hcrt",
+        ":wasm_lazy_freedoom",
         "//wasm:coi-serviceworker.js",
         "//wasm:features_data.js",
         "//wasm:run.html",
@@ -245,26 +254,28 @@ genrule(
         "wasm_site/.nojekyll",
         "wasm_site/aiwnios.js",
         "wasm_site/aiwnios.wasm",
-        "wasm_site/assets.pack.zst",
+        "wasm_site/assets.pack.gz",
         "wasm_site/coi-serviceworker.js",
-        "wasm_site/HCRT2.BIN.zst",
+        "wasm_site/HCRT2.BIN.gz",
         "wasm_site/HCRT2.DBG.Z",
         "wasm_site/index.html",
+        "wasm_site/lazy/freedoom1.wad.gz",
         "wasm_site/wasm/features_data.js",
         "wasm_site/wasm/run.html",
     ],
     cmd = """
     set -euo pipefail
     OUT_DIR="$$(dirname "$(location wasm_site/index.html)")"
-    mkdir -p "$$OUT_DIR/wasm"
+    mkdir -p "$$OUT_DIR/wasm" "$$OUT_DIR/lazy"
     : > "$$OUT_DIR/.nojekyll"
     for f in $(locations :aiwnios_wasm); do
       cp "$$f" "$$OUT_DIR/$$(basename "$$f")"
     done
-    cp "$(location :wasm_assets)" "$$OUT_DIR/assets.pack.zst"
+    cp "$(location :wasm_assets)" "$$OUT_DIR/assets.pack.gz"
+    cp "$(location :wasm_lazy_freedoom)" "$$OUT_DIR/lazy/freedoom1.wad.gz"
     for f in $(locations :wasm_hcrt); do
       case "$$f" in
-        *.BIN.zst) cp "$$f" "$$OUT_DIR/HCRT2.BIN.zst" ;;
+        *.BIN.gz) cp "$$f" "$$OUT_DIR/HCRT2.BIN.gz" ;;
         *.DBG.Z.wasm) cp "$$f" "$$OUT_DIR/HCRT2.DBG.Z" ;;
       esac
     done

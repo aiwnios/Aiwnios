@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Pack runtime filesystem assets (Src, Doc, Community, Demo, God, PersonalMenu.DD)
-into a single zstd-compressed archive (assets.pack.zst) for the WebAssembly
+into a single gzip-compressed archive (assets.pack.gz) for the WebAssembly
 runtime, keeping aiwnios.wasm small (~1-2 MB instead of 62 MB).
 
-Binary layout (before zstd):
+Binary layout (before gzip):
   4B  magic = b'APAK'
   4B  u32 LE file count
   For each file:
@@ -12,15 +12,23 @@ Binary layout (before zstd):
     4B  u32 LE file byte length
     MB  file bytes
 
-Compression uses the `zstd` CLI at level 19 for one deterministic code path
-shared with the HCRT2.BIN.zst step in wasm/build.sh; the WASM build already
-requires a zstd binary.
+Large optional game data (such as /Community/TOOM/freedoom1.wad) is stored as a
+0-byte placeholder in assets.pack.gz so FileFind()/Dir see it immediately, while
+the actual gzipped payload is served lazily on first read from lazy/.
 """
+import gzip
 import os
-import shutil
 import struct
-import subprocess
 import sys
+
+# Large optional assets fetched on demand on first read instead of blocking boot.
+LAZY_PLACEHOLDER_PATHS = {
+    "/Community/TOOM/freedoom1.wad",
+}
+# Non-TempleOS host documentation omitted from the browser runtime pack.
+SKIP_PATHS = {
+    "/Community/CPM/bdsc-guide.pdf",
+}
 
 DEFAULT_ENTRIES = [
     "Src",
@@ -59,41 +67,39 @@ def collect_files(root, entries):
 
 def main():
     if len(sys.argv) < 3:
-        sys.exit(f"Usage: {sys.argv[0]} <repo-root> <out.pack.zst> [entries...]")
-    if shutil.which("zstd") is None:
-        sys.exit("pack_assets.py: the zstd CLI is required for assets.pack.zst")
+        sys.exit(f"Usage: {sys.argv[0]} <repo-root> <out.pack.gz> [entries...]")
     root = os.path.abspath(sys.argv[1])
     out_path = os.path.abspath(sys.argv[2])
     entries = sys.argv[3:] or DEFAULT_ENTRIES
-    files = collect_files(root, entries)
+    files = [
+        (rel, p) for (rel, p) in collect_files(root, entries)
+        if rel not in SKIP_PATHS
+    ]
 
     raw_total = 0
-    with open(out_path, "wb") as out:
-        proc = subprocess.Popen(["zstd", "-19", "-q", "-c"], stdin=subprocess.PIPE,
-                                stdout=out)
-        try:
-            w = proc.stdin.write
+    with open(out_path, "wb") as raw_out:
+        with gzip.GzipFile(filename="", mode="wb", fileobj=raw_out,
+                           compresslevel=9, mtime=0) as gz:
+            w = gz.write
             w(b"APAK")
             w(struct.pack("<I", len(files)))
             for vpath, fpath in files:
                 pb = vpath.encode("utf-8")
-                with open(fpath, "rb") as f:
-                    data = f.read()
+                if vpath in LAZY_PLACEHOLDER_PATHS:
+                    data = b""
+                else:
+                    with open(fpath, "rb") as f:
+                        data = f.read()
                 raw_total += len(data)
                 w(struct.pack("<H", len(pb)))
                 w(pb)
                 w(struct.pack("<I", len(data)))
                 w(data)
-        finally:
-            proc.stdin.close()
-        rc = proc.wait()
-    if rc != 0:
-        sys.exit(f"pack_assets.py: zstd failed with exit code {rc}")
 
-    zst_size = os.path.getsize(out_path)
+    gz_size = os.path.getsize(out_path)
     print(
         f"Packed {len(files)} files: {raw_total / 1048576:.2f} MiB raw -> "
-        f"{zst_size / 1048576:.2f} MiB zstd-19 ({out_path})"
+        f"{gz_size / 1048576:.2f} MiB gzip-9 ({out_path})"
     )
 
 

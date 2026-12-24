@@ -348,8 +348,11 @@ process.on('unhandledRejection', (err) => {
   process.exit(1);
 });
 
-// --- Load HCRT2.BIN(.zst), HCRT2.DBG.Z, and optional assets.pack.zst ---
-function readMaybeZstd(basePath) {
+// --- Load HCRT2.BIN(.gz/.zst), HCRT2.DBG.Z, and optional assets.pack(.gz/.zst) ---
+function readMaybeCompressed(basePath) {
+  if (fs.existsSync(basePath + '.gz')) {
+    return zlib.gunzipSync(fs.readFileSync(basePath + '.gz'));
+  }
   if (fs.existsSync(basePath + '.zst')) {
     if (typeof zlib.zstdDecompressSync !== 'function')
       throw new Error('This Node.js lacks zlib zstd support; use Node.js v24+');
@@ -387,10 +390,10 @@ function unpackAssets(FS, raw) {
 const imagePath = path.join(siteDir, 'HCRT2.BIN');
 const debugPath = path.join(siteDir, 'HCRT2.DBG.Z');
 const assetsPath = path.join(siteDir, 'assets.pack');
-const image = readMaybeZstd(imagePath);
+const image = readMaybeCompressed(imagePath);
 const debug = fs.readFileSync(debugPath);
-const assetsRaw = (fs.existsSync(assetsPath + '.zst') || fs.existsSync(assetsPath))
-  ? readMaybeZstd(assetsPath) : null;
+const assetsRaw = (fs.existsSync(assetsPath + '.gz') || fs.existsSync(assetsPath + '.zst') || fs.existsSync(assetsPath))
+  ? readMaybeCompressed(assetsPath) : null;
 if (image.byteLength < 32 || image.readUInt32LE(4) !== 0x4d534157) {
   console.error('Not a WASM HCRT2.BIN:', imagePath);
   process.exit(2);
@@ -645,9 +648,21 @@ function scheduleKeysAndFinish() {
 
 setTimeout(() => finish('timeout'), timeoutSec * 1000).unref();
 
+const lazyFiles = new Map([
+  ['/Community/TOOM/freedoom1.wad', path.join(siteDir, 'lazy', 'freedoom1.wad')],
+]);
+
 globalThis.Module = {
   aiwnAirJit: airJit,
   aiwnAirJitStrict: airJitStrict,
+  aiwnLazyFiles: lazyFiles,
+  aiwnEnsureLazyFile: async (vpath) => {
+    const hostBase = lazyFiles.get(vpath);
+    if (!hostBase) return;
+    const data = readMaybeCompressed(hostBase);
+    globalThis.Module.FS.writeFile(vpath, data);
+    lazyFiles.delete(vpath);
+  },
   arguments: [],
   canvas,
   locateFile: (p) => path.join(siteDir, p),

@@ -15,10 +15,6 @@ command -v emcmake >/dev/null || {
   printf 'Put the Emscripten toolchain on PATH before running %s\n' "$0" >&2
   exit 1
 }
-command -v zstd >/dev/null || {
-  printf 'Put the zstd tool on PATH before running %s\n' "$0" >&2
-  exit 1
-}
 
 cmake -S "$src" -B "$build/hcrt" -DCMAKE_BUILD_TYPE=Release \
   -DAIWN_BACKEND=AIR -DAIWN_WASM_HCRT=ON -DAIWN_SKIP_BOOTSTRAP=ON \
@@ -48,11 +44,12 @@ emcmake cmake -S "$src" -B "$build/runtime" -DCMAKE_BUILD_TYPE=Release \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$site"
 cmake --build "$build/runtime" --target aiwnios --parallel "$jobs"
 
-mkdir -p "$site/wasm"
-zstd -19 -q -f -o "$site/HCRT2.BIN.zst" "$staging/HCRT2.BIN"
+mkdir -p "$site/wasm" "$site/lazy"
+gzip -9 -n -c "$staging/HCRT2.BIN" > "$site/HCRT2.BIN.gz"
 cp "$staging/HCRT2.DBG.Z" "$site/"
-python3 "$src/wasm/pack_assets.py" "$src" "$site/assets.pack.zst"
+python3 "$src/wasm/pack_assets.py" "$src" "$site/assets.pack.gz"
+gzip -9 -n -c "$src/Community/TOOM/freedoom1.wad" > "$site/lazy/freedoom1.wad.gz"
 cp "$src/wasm/run.html" "$src/wasm/features_data.js" "$site/wasm/"
-rm -f "$site/HCRT2.BIN"
-ls -lh "$site/aiwnios.wasm" "$site/aiwnios.js" "$site/HCRT2.BIN.zst" "$site/assets.pack.zst"
+rm -f "$site/HCRT2.BIN" "$site/HCRT2.BIN.zst" "$site/assets.pack.zst"
+ls -lh "$site/aiwnios.wasm" "$site/aiwnios.js" "$site/HCRT2.BIN.gz" "$site/assets.pack.gz" "$site/lazy/freedoom1.wad.gz"
 printf 'Browser files are in %s\n' "$site"

@@ -54,10 +54,12 @@ def main():
     exe = str(Path(args.node).resolve()) if Path(args.node).is_file() else args.node
     image = {"air": args.air.resolve(), "mir": args.mir.resolve()}
     fixture = Path(__file__).with_name('worker_scale.HC').resolve()
+    hcrt_name = 'HCRT2.BIN.gz' if (image['air'] / 'HCRT2.BIN.gz').exists() else 'HCRT2.BIN.zst'
+    pack_name = 'assets.pack.gz' if (image['air'] / 'assets.pack.gz').exists() else 'assets.pack.zst'
     artifacts = {m: {n: sha(d/n) for n in ('aiwnios.js', 'aiwnios.wasm',
-                                           'HCRT2.BIN.zst', 'assets.pack.zst')}
+                                           hcrt_name, pack_name)}
                  for m,d in image.items()}
-    for name in ('aiwnios.js', 'aiwnios.wasm', 'assets.pack.zst'):
+    for name in ('aiwnios.js', 'aiwnios.wasm', pack_name):
         if artifacts['air'][name] != artifacts['mir'][name]:
             p.error(f'unmatched {name} between targets')
     info = dict(cpus=cpus, node=subprocess.check_output([exe, '--version'], text=True).strip(),

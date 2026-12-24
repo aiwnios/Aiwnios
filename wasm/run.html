@@ -231,7 +231,18 @@ async function gzipBytes(bytes) {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function readMaybeZstd(name) {
+function hasGzipMagic(bytes) {
+  return bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+async function readMaybeCompressed(name) {
+  const gz = await fetch('../' + name + '.gz');
+  if (gz.ok) {
+    const tracked = trackResponseStream(gz);
+    const bytes = new Uint8Array(
+      await (tracked ? new Response(tracked) : gz).arrayBuffer());
+    return hasGzipMagic(bytes) ? gunzipBytes(bytes) : bytes;
+  }
   const zst = await fetch('../' + name + '.zst');
   if (zst.ok) {
     const tracked = trackResponseStream(zst);
@@ -293,17 +304,39 @@ async function start() {
   if (missing.length) throw new Error('Aiwnios requires ' + missing.join(', '));
   setLoadingStage('Downloading HCRT2.BIN & assets…', 10);
   const [image, debug, assetsRaw] = await Promise.all([
-    readMaybeZstd('HCRT2.BIN'),
+    readMaybeCompressed('HCRT2.BIN'),
     readFile('HCRT2.DBG.Z'),
-    readMaybeZstd('assets.pack').catch(() => null),
+    readMaybeCompressed('assets.pack').catch(() => null),
   ]);
   if (image.byteLength < 32 || new DataView(image.buffer, image.byteOffset, image.byteLength).getUint32(4, true) !== 0x4d534157)
     throw new Error('HCRT2.BIN is not a WebAssembly HCRT image');
   setLoadingStage('Initializing WebAssembly runtime…', 70);
   const jitMode = new URLSearchParams(location.search).get('jit');
+  const lazyFiles = new Map([
+    ['/Community/TOOM/freedoom1.wad', '../lazy/freedoom1.wad.gz'],
+  ]);
+  const lazyInFlight = new Map();
   Module = {
     aiwnAirJit: jitMode === 'air',
     aiwnAirJitStrict: jitMode === 'air-strict',
+    aiwnLazyFiles: lazyFiles,
+    aiwnEnsureLazyFile: async (vpath) => {
+      const url = lazyFiles.get(vpath);
+      if (!url) return;
+      let p = lazyInFlight.get(vpath);
+      if (!p) {
+        p = (async () => {
+          const r = await fetch(url);
+          if (!r.ok) throw new Error('Failed to fetch lazy asset ' + url + ': HTTP ' + r.status);
+          let bytes = new Uint8Array(await r.arrayBuffer());
+          if (hasGzipMagic(bytes)) bytes = await gunzipBytes(bytes);
+          Module.FS.writeFile(vpath, bytes);
+          lazyFiles.delete(vpath);
+        })();
+        lazyInFlight.set(vpath, p);
+      }
+      await p;
+    },
     arguments: [],
     canvas: document.getElementById('canvas'),
     onAiwnStage: setLoadingStage,

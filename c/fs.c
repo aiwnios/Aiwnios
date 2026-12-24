@@ -638,10 +638,28 @@ static void DelDir(char *p) {
 }
 #endif
 
+#if AIWN_ARCH_WASM
+#  include <emscripten.h>
+EM_ASYNC_JS(void, aiwn_wasm_ensure_lazy_file, (const char *path), {
+  if (typeof Module === "undefined" || !Module.aiwnEnsureLazyFile)
+    return;
+  const parts = UTF8ToString(Number(path)).split("/").filter(function(s) {
+    return s.length > 0 && s !== ".";
+  });
+  const p = "/" + parts.join("/");
+  if (!Module.aiwnLazyFiles || !Module.aiwnLazyFiles.has(p))
+    return;
+  await Module.aiwnEnsureLazyFile(p);
+});
+#endif
+
 int VFsFOpen(char *f, bool b) {
   char path[0x200];
   if (!vfs_build_abs_path(path, sizeof path, f))
     return -1;
+#if AIWN_ARCH_WASM
+  aiwn_wasm_ensure_lazy_file(path);
+#endif
 #if AIWN_USE_IO_URING
   return AiwnIoOpen(path, b ? O_RDWR | O_CREAT : O_RDONLY, b ? 0666 : 0);
 #else
@@ -1266,6 +1284,9 @@ int64_t VFsFSize(char *name) {
   char fn[0x200];
   int64_t size = -1;
   if (vfs_build_abs_path(fn, sizeof fn, name) && __FExists(fn)) {
+#  if AIWN_ARCH_WASM
+    aiwn_wasm_ensure_lazy_file(fn);
+#  endif
     if (__FIsDir(fn))
       size = VFsDirSize(fn);
     else {
@@ -1447,6 +1468,9 @@ int64_t VFsFileRead(char *name, int64_t *len) {
       *len = 0;
     return 0;
   }
+#  if AIWN_ARCH_WASM
+  aiwn_wasm_ensure_lazy_file(path);
+#  endif
   return (int64_t)FileRead(path, len);
 #endif
 }
