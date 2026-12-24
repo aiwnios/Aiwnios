@@ -14,6 +14,9 @@
  *     promotions so W^X-enforced hosts (macOS ARM64, Haiku) stay writable only
  *     during publication. */
 #include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 #include "air/block_cfg.h"
 #include "air/slp.h"
 #include "air/tier.h"
@@ -734,9 +737,18 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
   }
   if (f->nasms || f->npins)
     return 0;
-  return air_slp_pack_frame(cert->target, f,
-                            AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
-                                AIR_SLP_FMA_NONTRAPPING);
+  /* Scale SLP packing budget by tier: Tier 1 gets cheap zero-growth packing
+   * (4 packs, 64-op window), Tier 2 gets full 16 packs + FMA, Tier 3 gets 32. */
+  int is_t2_plus = (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll);
+  int is_t3 = (f->loop_vectorize_max_loops >= 8);
+  AirSlpFrameCaps fcaps = is_t3
+      ? (AirSlpFrameCaps){.max_packs = 32, .window = 512, .max_values = 4096}
+      : is_t2_plus
+          ? (AirSlpFrameCaps){.max_packs = 16, .window = 512, .max_values = 4096}
+          : (AirSlpFrameCaps){.max_packs = 4, .window = 64, .max_values = 1024};
+  unsigned cert_bits = AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
+                       (is_t2_plus ? AIR_SLP_FMA_NONTRAPPING : 0u);
+  return air_slp_pack_frame_ex(cert->target, f, cert_bits, &fcaps);
 }
 
 /* Tier-3-only host hooks. Both are always installed so AIR can report their
