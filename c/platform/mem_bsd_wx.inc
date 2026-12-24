@@ -860,7 +860,9 @@ static void *OBSD_SexyGetLow32(int64_t len, int fd) {
   int attempt;
   if (!ps) {
     ps = sysconf(_SC_PAGE_SIZE);
-    low = (void *)ps;
+    /* Start at 256 MiB (well above ELF text/bss/brk and ld.so) to avoid
+     * racing with low-address mappings while staying strictly below 2 GiB. */
+    low = (void *)(uintptr_t)(256ull << 20);
   }
   for (attempt = 0; attempt != 2; attempt++) {
     while ((uintptr_t)low + (uintptr_t)len <= (1ull << 31) &&

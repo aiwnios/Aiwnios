@@ -549,8 +549,13 @@ static CSlab *slab_reserve(int is_code, int node) {
       int dflags = MAP_PRIVATE | MAP_ANONYMOUS;
 #        if AIWN_OS_OPENBSD
       dflags |= MAP_STACK;
+      while (LBts(&obsd_shm_lock, 0))
+        PAUSE;
 #        endif
       p = mmap(NULL, (size_t)want, PROT_READ | PROT_WRITE, dflags, -1, 0);
+#        if AIWN_OS_OPENBSD
+      LBtr(&obsd_shm_lock, 0);
+#        endif
       if (p != MAP_FAILED) {
         rx = p;
         break;
