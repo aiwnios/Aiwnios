@@ -2038,6 +2038,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                     !strcmp(cname, "setjmp") || !strcmp(cname, "_setjmp") ||
                     !strcmp(cname, "sigsetjmp")))
         al->f.has_setjmp = 1;
+#if AIWN_BLOCK_NATIVE
+      /* JIT-compiled HolyC try/catch lowers AIWNIOS_SetJmp to an immediate
+       * function pointer (AIWNIOS_getcontext), so name lookup alone misses it. */
+      if ((uintptr_t)callee.known_addr == (uintptr_t)AIWNIOS_getcontext)
+        al->f.has_setjmp = 1;
+#endif
 
 #if AIWN_BLOCK_WASM
       if (al_wasm_mode(al)) {
