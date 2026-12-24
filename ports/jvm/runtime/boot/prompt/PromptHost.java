@@ -1872,7 +1872,7 @@ public final class PromptHost {
                               .bindTo(s);
         registerVariadic(s, regWrite, rewrite);
         for (var target :
-                DesktopLinks.bind(s.guest.getClassLoader(), s.platformFunctions.keySet(), checkpoint,
+                DesktopLinks.bind(s.guest.getClassLoader(), s.platformFunctions.keySet(),
                         lookup.findStatic(graphics, "graphics", MethodType.methodType(long.class)))) {
             registerExport(s, target);
             if (Boolean.getBoolean("hcrt.verifyExports"))
@@ -4234,10 +4234,14 @@ public final class PromptHost {
             long heap = data.registerHeap();
             long dataHeapField = task + KernelTypes.memberOffset("CTask", "data_heap");
             long oldDataHeap = data.load(dataHeapField, 8);
-            // `Dir;`/`Cd` free the boot directory string and replace it with storage
-            // owned by this session's heap. The boot task outlives the prompt (the
-            // second-task verifier inherits Fs->cur_dir in TaskInit), so snapshot the
-            // string now and hand the task a fresh copy when the session retires.
+            // If the task already owns a registered DataHeap binding (e.g. the boot
+            // task or the GUI shell task whose DolDoc outlives this prompt session),
+            // keep it bound to its own durable heap so task-owned allocations such
+            // as Fs->cur_dir and shell CDocEntry tags survive session retirement.
+            // Only bind an unbound task temporarily to the session heap.
+            long boundHeap = data.taskHeapHandle(task);
+            long taskHeap = boundHeap != 0 ? boundHeap : heap;
+            DataHeap.TaskBinding taskBinding = boundHeap == 0 ? data.bindTask(task, heap) : null;
             long curDirField = task + KernelTypes.memberOffset("CTask", "cur_dir");
             long curDvField = task + KernelTypes.memberOffset("CTask", "cur_dv");
             long oldCurDir = data.load(curDirField, 8);
@@ -4253,9 +4257,8 @@ public final class PromptHost {
                 }
                 oldCurDirText = text.toByteArray();
             }
-            var priorBinding = data.taskBinding(task);
-            var taskBinding = data.replaceTask(task, heap);
-            data.store(dataHeapField, heap, 8);
+            if (oldDataHeap != taskHeap)
+                data.store(dataHeapField, taskHeap, 8);
             var program = environment.linker();
             try (var scope = data.enter(heap); var strings = GuestStrings.enter(data);
                     var lexBlobs = strings.registerModule(lexer);
@@ -4290,7 +4293,7 @@ public final class PromptHost {
                 // is_code_heap in MAllocIdent) from Fs->data_heap, which is a
                 // DataHeap control block rather than a guest allocation.
                 try (var reads = session.globalReads;
-                        var heapControl = session.heap.publishScalars(session.heap.control(heap));
+                        var heapControl = session.heap.publishScalars(session.heap.control(taskHeap));
                         var disk = promptDisk(session, environment)) {
                     ACTIVE.set(session);
                     LIVE.put(session.heap, session);
@@ -4337,23 +4340,29 @@ public final class PromptHost {
                         LIVE.remove(session.heap, session);
                         ACTIVE.remove();
                         LoopHost.clearCompiler();
-                        data.store(dataHeapField, oldDataHeap, 8);
-                        taskBinding.close();
-                        if (priorBinding != null)
-                            data.restoreTask(priorBinding);
-                        long restoredDir = 0;
-                        if (oldCurDirText != null) {
-                            // Allocated on the boot task's own (pre-session) heap.
-                            restoredDir = DataHeap.calloc(oldCurDirText.length + 1L, task);
-                            for (int i = 0; restoredDir != 0 && i < oldCurDirText.length; i++)
-                                data.store(restoredDir + i, oldCurDirText[i] & 0xffL, 1);
+                        if (oldDataHeap != taskHeap)
+                            data.store(dataHeapField, oldDataHeap, 8);
+                        if (taskBinding != null)
+                            taskBinding.close();
+                        // If Dir;/Cd replaced Fs->cur_dir via default-heap StrNew(s, NULL),
+                        // that replacement lives in the ephemeral session heap about to be
+                        // retired. Hand the task a durable copy on its own heap instead.
+                        if (data.load(curDirField, 8) != oldCurDir) {
+                            long restoredDir = 0;
+                            if (oldCurDirText != null) {
+                                long owner = boundHeap != 0 ? task : 0;
+                                restoredDir = DataHeap.calloc(oldCurDirText.length + 1L, owner);
+                                for (int i = 0; restoredDir != 0 && i < oldCurDirText.length; i++)
+                                    data.store(restoredDir + i, oldCurDirText[i] & 0xffL, 1);
+                            }
+                            data.store(curDirField, restoredDir, 8);
+                            data.store(curDvField, oldCurDv, 8);
                         }
-                        data.store(curDirField, restoredDir, 8);
-                        data.store(curDvField, oldCurDv, 8);
                     }
                 }
             } finally {
-                taskBinding.close();
+                if (taskBinding != null)
+                    taskBinding.close();
                 data.retireHeap(heap);
             }
         }

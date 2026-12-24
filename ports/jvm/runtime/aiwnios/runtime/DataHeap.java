@@ -1615,27 +1615,10 @@ public final class DataHeap implements AutoCloseable {
         return binding;
     }
 
-    synchronized TaskBinding taskBinding(long task) {
-        return tasks.get(task);
-    }
-
-    /** Temporarily rebind a task to another registered heap (e.g. a prompt
-     * session's durable heap), retiring the previous task/heap binding. */
-    public synchronized TaskBinding replaceTask(long task, long heapHandle) {
-        TaskBinding prior = tasks.get(task);
-        if (prior != null)
-            prior.close();
-        return bindTask(task, heapHandle);
-    }
-
-    /** Restore the exact prior TaskBinding so its original owner can retire it. */
-    synchronized void restoreTask(TaskBinding binding) {
-        checkOpen();
-        if (tasks.putIfAbsent(binding.address, binding) != null)
-            throw new IllegalStateException("Aiwnios task already has a data-heap binding");
-        var block = blocks.get(binding.address);
-        if (block != null)
-            block.taskBound = true;
+    /** Return the registered heap handle currently bound to this task, or 0 if unbound. */
+    public synchronized long taskHeapHandle(long task) {
+        TaskBinding binding = tasks.get(task);
+        return binding == null ? 0L : binding.heap.control.address();
     }
 
     /** Unbind before reassigning the task heap; freeing the task also unbinds it. */

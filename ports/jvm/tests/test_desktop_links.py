@@ -19,7 +19,6 @@ EXPECTED = {
     "IsPixCovered0 HcrtCompiledGraphics (JJJ)J GrAsm.HC PIXEL",
     "MsHardSet HcrtCompiledMouse (JJJJJ)V Mouse.HC POINTER_INPUT",
     "MsSet HcrtCompiledMouse (JJJJJ)V Mouse.HC POINTER_INPUT",
-    "SleepUntil HcrtCompiledGraphics (J)V KMisc.HC SLEEP",
     "TaskDerivedValsUpdate HcrtCompiledGraphics (JJ)V KTask.HC TASK_UPDATE",
     "WinDerivedValsUpdate HcrtCompiledGraphics (J)V Display.HC WINDOW_LOCKED",
     "WinInside HcrtCompiledGraphics (JJJJ)J Display.HC WINDOW",

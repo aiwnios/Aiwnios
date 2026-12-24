@@ -34,7 +34,7 @@ final class DesktopLinks {
     private static final String VERSION = "AIWNIOS-DESKTOP-LINKS-1";
     private static final String WIN = "HcrtCompiledGraphics", MOUSE = "HcrtCompiledMouse";
 
-    private enum Effect { POINTER_INPUT, SLEEP, PIXEL, WINDOW, WINDOW_LOCKED, TASK_UPDATE, SCROLL }
+    private enum Effect { POINTER_INPUT, PIXEL, WINDOW, WINDOW_LOCKED, TASK_UPDATE, SCROLL }
 
     private record Rule(String owner, String source, String shape, Effect effect, Set<String> imports) {
         Rule(String owner, String source, String shape, Effect effect, String... imports) {
@@ -49,8 +49,6 @@ final class DesktopLinks {
             new Rule(MOUSE, "Mouse.HC", "U0(I64i,I64i,I64i,I64i,I64i)", Effect.POINTER_INPUT,
                     "HcrtKeyboard.counts", "HcrtMouse.grid", "HcrtMouse.hardware", "MsHardSetPost",
                     "MsHardSetPre"),
-            new Rule(WIN, "KMisc.HC", "U0(I64i)", Effect.SLEEP, "GuestScheduler.yieldTask",
-                    "air/runtime/TaskContext.load"),
             new Rule(WIN, "GrAsm.HC", "U64i(CTask*,I64i,I64i)", Effect.PIXEL, "HcrtGraphics.graphics"),
             new Rule(WIN, "Display.HC", "U64i(I64i,I64i,CTask*,I64i)", Effect.WINDOW, "TaskValidate",
                     "air/runtime/TaskContext.load"),
@@ -183,7 +181,7 @@ final class DesktopLinks {
         System.out.println("Desktop AIR links: " + links.size());
     }
 
-    static List<KernelExports.Target> bind(ClassLoader loader, Set<String> existing, MethodHandle checkpoint,
+    static List<KernelExports.Target> bind(ClassLoader loader, Set<String> existing,
             MethodHandle graphics) throws Throwable {
         try (var in = DesktopLinks.class.getResourceAsStream("/hcrt-links.tsv")) {
             if (in == null)
@@ -225,8 +223,6 @@ final class DesktopLinks {
                 fn.defaults();
                 var module = Class.forName(rule.owner(), false, loader);
                 var target = MethodHandles.publicLookup().findStatic(module, fn.name(), fn.descriptor());
-                if (rule.effect() == Effect.SLEEP)
-                    target = MethodHandles.filterReturnValue(target, checkpoint);
                 if (fn.descriptor().returnType() == void.class)
                     target = MethodHandles.filterReturnValue(target, MethodHandles.constant(long.class, 0L));
                 var spread = target.asSpreader(long[].class, fn.args().size());
@@ -270,7 +266,7 @@ final class DesktopLinks {
         require(gr != 0 && fs != 0);
         var heap = DataHeap.currentOwner();
         switch (effect) {
-            case SLEEP, POINTER_INPUT -> {
+            case POINTER_INPUT -> {
             }
             case WINDOW -> self(args[2], fs);
             case TASK_UPDATE, WINDOW_LOCKED -> {
