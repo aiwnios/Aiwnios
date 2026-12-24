@@ -668,7 +668,10 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
     i=ptr-patch_table;
 //Needs 16 ALIGN
     size=(sizeof(CBinFile)+aot_U8s+i+15)+16;
-    bfh=MAlloc(size);
+    //Zero-filled: the 31 bytes after the module hold the patch table (i bytes)
+    //plus padding, and the padding must not be uninitialized heap garbage or
+    //HCRT2.BIN differs from run to run.
+    bfh=CAlloc(size);
 #endif
     bfh->jmp=0xEB+256*(sizeof(CBinFile)-2);
     bfh->reserved=0;
@@ -698,8 +701,7 @@ I64 Cmp(U8 *filename,U8 *map_name=NULL,U8 *out_name=NULL,U8 mapfile_drv_let=0)
 #endif
     MemCpy(bfh(U8 *)+sizeof(CBinFile),tmpaot->buf,aot_U8s);
 #ifndef TARGET_WASM
-    MemCpy(bfh(U8 *)+sizeof(CBinFile)+aot_U8s,patch_table,
-	  size-aot_U8s-sizeof(CBinFile));
+    MemCpy(bfh(U8 *)+sizeof(CBinFile)+aot_U8s,patch_table,i);
 #endif
 	Free(fbuf2);
     if (out_name)
