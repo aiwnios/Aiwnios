@@ -13,6 +13,7 @@
  *     base, and toggles `SetWriteNP(0)`/`flush_code` across deferred T1/T2
  *     promotions so W^X-enforced hosts (macOS ARM64, Haiku) stay writable only
  *     during publication. */
+#include <time.h>
 #include "air/block_cfg.h"
 #include "air/slp.h"
 #include "air/tier.h"
@@ -37,6 +38,7 @@ typedef struct AiwnTierNode {
   uint8_t static_tier;
   uint8_t pgo_source;
   uint8_t is_tiered;
+  char fn_name[64];
   /* AIR-owned per-entry telemetry (TP-2), allocated only when
    * AIWN_TIER_TELEMETRY is requested. AIR writes it; we render it on release. */
   AirTierTelemetry *telemetry;
@@ -74,6 +76,23 @@ static inline size_t aiwn_tier_addr_bucket(const void *addr) {
   return (size_t)(h & (AIWN_TIER_ADDR_BUCKETS - 1u));
 }
 
+static uint64_t aiwn_tier_now_ns(void) {
+#if defined(TIME_UTC)
+  struct timespec ts;
+  if (timespec_get(&ts, TIME_UTC) != TIME_UTC) return 0;
+  return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+#elif defined(_WIN32)
+  LARGE_INTEGER freq, ctr;
+  if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return 0;
+  QueryPerformanceCounter(&ctr);
+  return (uint64_t)((double)ctr.QuadPart * 1e9 / (double)freq.QuadPart);
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+#endif
+}
+
 static size_t aiwn_tier_prefix_bytes(uint8_t to_tier);
 
 /* AIR publishes tier state/target before invoking on_promote. A teardown that
@@ -86,13 +105,25 @@ static int aiwn_tier_callback_pending(const AiwnTierNode *n) {
   if (__atomic_load_n(&n->callback_active, __ATOMIC_RELAXED)) return 1;
   uint8_t st = air_tier_entry_state(n->te);
   if (st == AIR_TIER_STATE_COMPILING_T1 ||
-      st == AIR_TIER_STATE_COMPILING_T2)
+      st == AIR_TIER_STATE_COMPILING_T2 ||
+      st == AIR_TIER_STATE_COMPILING_T3)
     return 1;
   uint8_t lvl = air_tier_entry_level(n->te);
-  /* active_tier reaches 2 before state/target, so level alone decides this:
-   * entry_code is the published T2 body (or the stub until it is published). */
-  if (lvl == 2)
+  /* active_tier reaches 2/3 before state/target, so level alone decides this:
+   * entry_code is the published final body (or the stub until published). */
+  if (lvl == 3)
     return air_tier_entry_code(n->te) != n->active_code;
+  if (lvl == 2) {
+    void *target = air_tier_entry_target(n->te);
+    void *code = air_tier_entry_code(n->te);
+    /* When T3 is enabled, entry_code stays on the stub while T2 counts down;
+     * compare against target + T2 prefix in that case. */
+    if (code == air_tier_entry_stub(n->te) && target) {
+      size_t pfx = aiwn_tier_prefix_bytes(2);
+      return (void *)((uint8_t *)target + pfx) != n->active_code;
+    }
+    return code != n->active_code;
+  }
   if (st == AIR_TIER_STATE_T1 && lvl == 1) {
     void *target = air_tier_entry_target(n->te);
     size_t pfx = aiwn_tier_prefix_bytes(1);
@@ -155,16 +186,19 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
     if (owned->te) {
       uint8_t st = air_tier_entry_state(owned->te);
       while (st == AIR_TIER_STATE_COMPILING_T1 ||
-             st == AIR_TIER_STATE_COMPILING_T2) {
+             st == AIR_TIER_STATE_COMPILING_T2 ||
+             st == AIR_TIER_STATE_COMPILING_T3) {
         PAUSE;
         st = air_tier_entry_state(owned->te);
       }
       air_tier_entry_free(owned->te);
     }
     if (owned->telemetry) {
-      if (aiwn_env_snapshot().tier_trace) {
+      if (aiwn_env_snapshot().tier_telemetry || aiwn_env_snapshot().tier_trace) {
         char csv[512];
-        air_tier_telemetry_csv(owned->telemetry, "tier", csv, sizeof csv);
+        air_tier_telemetry_csv(owned->telemetry,
+                               owned->fn_name[0] ? owned->fn_name : "tier",
+                               csv, sizeof csv);
         fputs(csv, stderr);
       }
       free(owned->telemetry);
@@ -215,7 +249,8 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
 }
 
 static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
-                                  AirTierTelemetry *telemetry) {
+                                  AirTierTelemetry *telemetry,
+                                  const char *fn_name) {
   if (!heap || !te) return;
   AiwnTierNode *node = (AiwnTierNode *)calloc(1, sizeof(*node));
   if (!node) return;
@@ -224,6 +259,8 @@ static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
   node->telemetry = telemetry;
   node->entry_addr = air_tier_entry_code(te);
   node->is_tiered = 1;
+  if (fn_name && *fn_name)
+    snprintf(node->fn_name, sizeof node->fn_name, "%s", fn_name);
   aiwn_tier_insert_node(heap, node);
 }
 
@@ -239,7 +276,7 @@ static void aiwn_tier_track_direct(CHeapCtrl *heap, void *entry_addr,
 }
 
 static size_t aiwn_tier_prefix_bytes(uint8_t to_tier) {
-  if (to_tier != 1) return 0;
+  if (to_tier != 1 && !(to_tier == 2 && aiwn_env_snapshot().tier3)) return 0;
 #if AIWN_ARCH_X86_64
   return 32u;
 #elif AIWN_ARCH_AARCH64 || AIWN_ARCH_S390X
@@ -251,6 +288,20 @@ static size_t aiwn_tier_prefix_bytes(uint8_t to_tier) {
 #endif
 }
 
+static int64_t aiwn_tier_fill_lookup(const AiwnTierNode *n, void **code_out,
+                                     int64_t *size_out, int64_t *pgo_out) {
+  if (n->is_tiered && n->te) {
+    uint8_t lvl = air_tier_entry_level(n->te);
+    if (lvl >= 1 && n->active_code && n->active_size > 0) {
+      if (code_out) *code_out = n->active_code;
+      if (size_out) *size_out = (int64_t)n->active_size;
+    }
+    if (pgo_out) *pgo_out = (lvl >= 2) ? (int64_t)n->pgo_source : 3;
+    return (int64_t)lvl;
+  }
+  return (int64_t)n->static_tier;
+}
+
 int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
                       int64_t *pgo_out) {
   if (code_out) *code_out = NULL;
@@ -258,31 +309,31 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   if (pgo_out) *pgo_out = -1;
   if (!addr) return -1;
   int64_t tier = -1;
+  size_t ab = aiwn_tier_addr_bucket(addr);
   while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
                                            memory_order_acquire))
     PAUSE;
-  for (size_t b = 0; b < AIWN_TIER_BUCKETS; b++) {
-    for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
-      int match = (n->entry_addr == addr || n->active_code == addr);
-      if (!match && n->te) {
-        match = (air_tier_entry_stub(n->te) == addr ||
-                 air_tier_entry_target(n->te) == addr);
-      }
-      if (!match) continue;
-      if (n->is_tiered && n->te) {
-        uint8_t lvl = air_tier_entry_level(n->te);
-        tier = (int64_t)lvl;
-        if (lvl >= 1 && n->active_code && n->active_size > 0) {
-          if (code_out) *code_out = n->active_code;
-          if (size_out) *size_out = (int64_t)n->active_size;
-        }
-        if (pgo_out) *pgo_out = (lvl == 2) ? (int64_t)n->pgo_source : 3;
-      } else {
-        tier = (int64_t)n->static_tier;
-      }
+  /* O(1) fast path: most lookups pass fh->exe_addr (entry_addr). */
+  for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
+    if (n->entry_addr == addr) {
+      tier = aiwn_tier_fill_lookup(n, code_out, size_out, pgo_out);
       break;
     }
-    if (tier >= 0) break;
+  }
+  if (tier < 0) {
+    for (size_t b = 0; b < AIWN_TIER_BUCKETS; b++) {
+      for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
+        int match = (n->active_code == addr);
+        if (!match && n->te) {
+          match = (air_tier_entry_stub(n->te) == addr ||
+                   air_tier_entry_target(n->te) == addr);
+        }
+        if (!match) continue;
+        tier = aiwn_tier_fill_lookup(n, code_out, size_out, pgo_out);
+        break;
+      }
+      if (tier >= 0) break;
+    }
   }
   atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
   if (tier >= 0) return tier;
@@ -298,12 +349,15 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
                                            memory_order_acquire))
     PAUSE;
   for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
-    if (n->entry_addr == addr && n->is_tiered && n->te &&
-        air_tier_entry_level(n->te) == 2) {
-      /* AIR publishes active_tier=2 before on_promote updates active_code, so
-       * active_code can still name the Tier-1 body here. Ask AIR for the
-       * published Tier-2 body; direct_patch makes entry_code return it. */
-      res = air_tier_entry_code(n->te);
+    if (n->entry_addr == addr && n->is_tiered && n->te) {
+      uint8_t lvl = air_tier_entry_level(n->te);
+      if (lvl >= 2) {
+        /* AIR publishes active_tier before on_promote updates active_code.
+         * direct_patch makes entry_code return the final T2/T3 body once
+         * stable, or the stub while T2 counts down to T3. */
+        void *c = air_tier_entry_code(n->te);
+        if (c && c != air_tier_entry_stub(n->te)) res = c;
+      }
       break;
     }
   }
@@ -357,19 +411,37 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
    * table (passed by HolyC's PrsFun), or explicit parameters. One-shot top-level
    * statements stay stub-free. */
   int is_reusable_fn = (fn_name && *fn_name) || (dbg != NULL) || (al->f.argc > 0);
-  if (!is_reusable_fn) return 0;
-  if (!air_can_schedule(&al->f)) return 0;
-  if (al->f.is_vararg || al->f.bc_fail_fn || al->nasm_relocs) return 0;
-  if (al->f.nv < 4 || al->f.nv > 4096 || al->ndata > 128) return 0;
+  if (!is_reusable_fn) {
+    __atomic_fetch_add(&aiwn_stat_bail_anon, 1, __ATOMIC_RELAXED);
+    return 0;
+  }
+  if (!air_can_schedule(&al->f) &&
+      !(al->f.nasms && !al->f.npins &&
+        air_function_asm_memory_transparent(&al->f))) {
+    __atomic_fetch_add(&aiwn_stat_bail_sched, 1, __ATOMIC_RELAXED);
+    return 0;
+  }
+  if (al->f.is_vararg || al->f.bc_fail_fn || al->nasm_relocs) {
+    __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
+    return 0;
+  }
+  if (al->f.nv < 4 || al->f.nv > 4096 || al->ndata > 128) {
+    __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
+    return 0;
+  }
   /* Tiny loop-free, call-free leaves compile directly to stub-free optimized
    * code instead of a Tier-0 stub + indirect dispatch trampoline, which
    * otherwise adds per-call MOVZ/MOVK/LDR/BR overhead forever. */
-  if (al->f.nv <= 32 && !air_has_backedge(&al->f) && al->f.ncalls == 0)
+  if (al->f.nv <= 32 && !air_has_backedge(&al->f) && al->f.ncalls == 0) {
+    __atomic_fetch_add(&aiwn_stat_bail_tiny_leaf, 1, __ATOMIC_RELAXED);
     return 0;
+  }
   for (int i = 0; i < al->ndata; i++) {
     int k = al->data[i].kind;
-    if (k != DK_BYTES && k != DK_JIT_ENTRY)
+    if (k != DK_BYTES && k != DK_JIT_ENTRY) {
+      __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
       return 0;
+    }
   }
   return 1;
 }
@@ -470,10 +542,16 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
   for (size_t i = 0; i < nrelocs; i++) {
     const AirReloc *r = &relocs[i];
     if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
+    size_t vbefore = vcur;
+    int had_veneer = (blobs[r->id].off != 0);
     if (!air_patch_jit_entry_reloc(base_rw, exec, code_off + r->site,
                                    (uintptr_t)blobs[r->id].user,
                                    &blobs[r->id].off, &vcur, data_off))
       return 0;
+    if (vcur != vbefore || had_veneer)
+      __atomic_fetch_add(&aiwn_stat_reloc_veneer_calls, 1, __ATOMIC_RELAXED);
+    else
+      __atomic_fetch_add(&aiwn_stat_reloc_direct_calls, 1, __ATOMIC_RELAXED);
   }
 #else
   (void)base_rw; (void)exec; (void)code_off; (void)veneer_off; (void)data_off;
@@ -518,20 +596,62 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
         n->active_code = (void *)((uint8_t *)exec + pfx);
         n->active_size = stats ? stats->code_bytes : 0;
         n->pgo_source = stats ? stats->pgo_source : 0;
-        if (to_tier == 2)
+        if ((to_tier == 2 && !aiwn_env_snapshot().tier3) || to_tier == 3)
           patch_stub = air_tier_entry_stub(n->te);
         break;
       }
     }
     atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
-    if (patch_stub)
+    if (patch_stub) {
       aiwn_tier_patch_stub_to_t2(patch_stub, exec);
+      __atomic_fetch_add(&aiwn_stat_stub_t2_patches, 1, __ATOMIC_RELAXED);
+    }
   }
   if (to_tier == 1)
     __atomic_fetch_add(&aiwn_stat_tier0_to_1_ups, 1, __ATOMIC_RELAXED);
   else if (to_tier == 2)
     __atomic_fetch_add(&aiwn_stat_tier1_to_2_ups, 1, __ATOMIC_RELAXED);
+  else if (to_tier == 3)
+    __atomic_fetch_add(&aiwn_stat_tier2_to_3_ups, 1, __ATOMIC_RELAXED);
   if (stats) {
+    if (stats->compile_ns) {
+      if (to_tier == 1)
+        __atomic_fetch_add(&aiwn_stat_t1_compile_ns, (int64_t)stats->compile_ns, __ATOMIC_RELAXED);
+      else if (to_tier == 2)
+        __atomic_fetch_add(&aiwn_stat_t2_compile_ns, (int64_t)stats->compile_ns, __ATOMIC_RELAXED);
+      else if (to_tier == 3)
+        __atomic_fetch_add(&aiwn_stat_t3_compile_ns, (int64_t)stats->compile_ns, __ATOMIC_RELAXED);
+    }
+    if (to_tier >= 2) {
+      if (stats->pgo_source == AIR_TIER_PGO_LIVE)
+        __atomic_fetch_add(&aiwn_stat_pgo_live_hits, 1, __ATOMIC_RELAXED);
+      else if (stats->pgo_source == AIR_TIER_PGO_PROFILE)
+        __atomic_fetch_add(&aiwn_stat_pgo_profile_hits, 1, __ATOMIC_RELAXED);
+      else
+        __atomic_fetch_add(&aiwn_stat_pgo_static_fallbacks, 1, __ATOMIC_RELAXED);
+      if (stats->pgo_drop_reason == AIR_TIER_PGO_DROP_NB_MISMATCH)
+        __atomic_fetch_add(&aiwn_stat_pgo_drops_nb_mismatch, 1, __ATOMIC_RELAXED);
+      else if (stats->pgo_drop_reason == AIR_TIER_PGO_DROP_INLINE)
+        __atomic_fetch_add(&aiwn_stat_pgo_drops_inline, 1, __ATOMIC_RELAXED);
+      else if (stats->pgo_drop_reason == AIR_TIER_PGO_DROP_UNROLL)
+        __atomic_fetch_add(&aiwn_stat_pgo_drops_unroll, 1, __ATOMIC_RELAXED);
+    }
+    if (stats->vectorized_loops)
+      __atomic_fetch_add(&aiwn_stat_vectorized_loops, stats->vectorized_loops, __ATOMIC_RELAXED);
+    if (stats->unrolled_loops)
+      __atomic_fetch_add(&aiwn_stat_unrolled_loops, stats->unrolled_loops, __ATOMIC_RELAXED);
+    if (stats->slp_widenings)
+      __atomic_fetch_add(&aiwn_stat_slp_widenings, stats->slp_widenings, __ATOMIC_RELAXED);
+    if (stats->inlined_calls)
+      __atomic_fetch_add(&aiwn_stat_inlined_calls, stats->inlined_calls, __ATOMIC_RELAXED);
+    if (stats->licm_hoists)
+      __atomic_fetch_add(&aiwn_stat_licm_hoists, stats->licm_hoists, __ATOMIC_RELAXED);
+    if (stats->ssa.folds)
+      __atomic_fetch_add(&aiwn_stat_ssa_folds, stats->ssa.folds, __ATOMIC_RELAXED);
+    if (stats->cfg_threads)
+      __atomic_fetch_add(&aiwn_stat_cfg_threads, stats->cfg_threads, __ATOMIC_RELAXED);
+    if (stats->vssa_rewrites)
+      __atomic_fetch_add(&aiwn_stat_vssa_rewrites, stats->vssa_rewrites, __ATOMIC_RELAXED);
     if (stats->sched.blocks_reordered)
       __atomic_fetch_add(&aiwn_stat_sched_reordered, stats->sched.blocks_reordered, __ATOMIC_RELAXED);
     if (stats->sched.egraph_rewrites)
@@ -543,14 +663,15 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
   }
   if (aiwn_env_snapshot().tier_trace) {
     fprintf(stderr,
-            "[tier] T%u->T%u '%s' -> %p (pgo=%s eg_rw=%u reordered=%u apter=%u gpr %u->%u)\n",
+            "[tier] T%u->T%u '%s' -> %p (pgo=%s vec=%u unr=%u slp=%u eg_rw=%u reord=%u %.2fms)\n",
             (unsigned)from_tier, (unsigned)to_tier, name ? name : "", exec,
             stats ? aiwn_tier_pgo_name(stats->pgo_source) : "static",
+            stats ? stats->vectorized_loops : 0u,
+            stats ? stats->unrolled_loops : 0u,
+            stats ? stats->slp_widenings : 0u,
             stats ? stats->sched.egraph_rewrites : 0u,
             stats ? stats->sched.blocks_reordered : 0u,
-            stats ? stats->sched.apter64_regions : 0u,
-            stats ? stats->sched.peak_gpr_before : 0u,
-            stats ? stats->sched.peak_gpr_after : 0u);
+            stats ? (double)stats->compile_ns / 1e6 : 0.0);
   }
   if (cb_node) {
     /* Clear only after the patch and trace are done so heap teardown cannot
@@ -594,18 +715,25 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
                               const AirSlpCertificate *cert) {
   (void)ctx;
   (void)caps;
-  if (!f || !cert || cert->magic != AIWN_SLP_CERT_MAGIC || f->nasms || f->npins)
+  if (!f || !cert || cert->magic != AIWN_SLP_CERT_MAGIC)
     return 0;
-  /* Tier-1 (warm, no PGO/unroll yet): keep x64 codegen lean and fast.
-   * Tier-2+ (hot, live-PGO or unrolled): enable full whole-function x64 passes
-   * (vector SSA, var-home reuse, CFG threading, PGO-guided i-cache layout).
-   * Tier-3 remat / graph-regalloc stay gated in aiwn_tier_remat(). */
+  /* Tier-1 (warm): keep x64 codegen lean and fast.
+   * Tier-2+ (hot, identified by use_cfg_analysis set before T2/T3 opts):
+   * enable full whole-function x64 passes including global linear-scan
+   * regalloc, rematerialization, vector SSA, var-home reuse, CFG threading,
+   * and PGO-guided i-cache layout — even when PGO fell back to static weights
+   * or SLP itself is skipped due to pins/asm. */
   f->x64_opt_flags |= AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
                       AIR_X64_OPT_CALL_AFFINITY;
-  if (f->block_counts || f->branch_prob || f->enable_unroll) {
+  if (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll) {
     f->x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_VECTOR_SSA |
-                        AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT;
+                        AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT |
+                        AIR_X64_OPT_REMAT | AIR_X64_OPT_STRICT_ALIAS;
+    if (aiwn_env_snapshot().air_global_regalloc && !f->npins)
+      f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
+  if (f->nasms || f->npins)
+    return 0;
   return air_slp_pack_frame(cert->target, f,
                             AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
                                 AIR_SLP_FMA_NONTRAPPING);
@@ -678,8 +806,9 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   if (env.vectorize_max_values > 0)
     air_tier_config_set_vectorize_max_values(&cfg,
                                              (uint16_t)env.vectorize_max_values);
-  if (!al->f.nasms && !al->f.npins)
-    air_tier_config_set_slp_certificate(&cfg, aiwn_slp_cert_for(target));
+  if (env.tier_diag)
+    aiwn_tier_register_diag_atexit();
+  air_tier_config_set_slp_certificate(&cfg, aiwn_slp_cert_for(target));
 
   AirTierTelemetry *telemetry = NULL;
   if (env.tier_telemetry) {
@@ -700,17 +829,21 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   air_tier_host_set_remat_fn(&host, aiwn_tier_remat);
   air_tier_host_set_on_promote(&host, aiwn_tier_on_promote);
   aiwn_tier_last_flush_bytes = 0;
+  uint64_t t0_ns0 = aiwn_tier_now_ns();
   /* Pass the full record sizes: the legacy air_tier_compile() prefix-only view
    * would silently drop fields appended after AirTierConfig.abi (vectorize_*),
    * making AIWN_AIR_VECTORIZE* knobs no-ops. */
   AirTierEntry *te = air_tier_compile_ex(target, &al->f, blobs, (size_t)al->ndata,
                                          &cfg, sizeof cfg, &host, sizeof host,
                                          NULL);
+  uint64_t t0_ns1 = aiwn_tier_now_ns();
   if (!te) {
     free(telemetry);
     return NULL;
   }
-  aiwn_tier_track_entry(heap, te, telemetry);
+  if (t0_ns0 && t0_ns1 > t0_ns0)
+    __atomic_fetch_add(&aiwn_stat_t0_compile_ns, (int64_t)(t0_ns1 - t0_ns0), __ATOMIC_RELAXED);
+  aiwn_tier_track_entry(heap, te, telemetry, fn_name);
   __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
   if (total_bytes_out) *total_bytes_out = aiwn_tier_last_flush_bytes;
   return air_tier_entry_code(te);

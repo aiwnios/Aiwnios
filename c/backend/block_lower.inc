@@ -18,11 +18,15 @@
 #endif
 
 #include "air/integer_lowering.h"
+#include "air/isa_features.h"
+#include "air/block_cfg.h"
 #include "air/block_inline.h"
 #include "air/block_licm.h"
 #include "air/block_renumber.h"
 #include "air/block_ssa.h"
 #include "air/block_sched.h"
+#include "air/block_unroll.h"
+#include "air/block_vectorize_counted.h"
 #include "air/slp.h"
 #include "air/block_tco.h"
 #include "air/text.h"
@@ -3189,14 +3193,15 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
     *reason="AIR integer lowering failed";
     return NULL;
   }
-  /* Run CFG + global slot SSA on AOT WASM functions so promoted/frame slots
-   * become pure SSA values -> Wasm locals before V8 sees the bytecode. */
+  /* V8 Turboshaft does not autovectorize scalar Wasm loops. Enable SIMD128 +
+   * relaxed_simd + VPlan + frame SLP, and let AIR's Wasm compiler run VPlan
+   * BEFORE air_optimize_target + air_global_ssa_policy so AIR_VGET/AIR_VSET
+   * induction slots stay intact for counted-loop recognition. */
+  al->f.target_features |= AIR_FEATURE_SIMD128 | AIR_FEATURE_RELAXED_SIMD;
   al->f.use_cfg_analysis=1;
-  if (air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch)) {
-    AirSsaStats ssa=air_global_ssa(&al->f,&al->alloc);
-    if (ssa.folds || ssa.dead)
-      air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch);
-  }
+  al->f.loop_vectorize=1;
+  air_slp_pack_frame(AIR_TARGET_WASM64, &al->f,
+                     AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH | AIR_SLP_FMA_NONTRAPPING);
   for (unsigned i=0;i<al->f.nv;i++) if (al->f.v[i].op==AIR_CALL) {
     const AirValue *callee=&al->f.v[al->f.v[i].a];
     if (callee->op==AIR_IMM && callee->imm &&
@@ -3209,10 +3214,6 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
   AirCompileError diagnostic={0};
   AirMachineCode body={0};
   AirRelocs refs={0};
-  /* V8 Turboshaft does not autovectorize scalar Wasm loops, so enable AIR's
-   * WASM64 VPlan counted-loop vectorizer and SIMD128 emitter for AOT HCRT. */
-  al->f.target_features |= AIR_FEATURE_SIMD128;
-  al->f.loop_vectorize = 1;
   /* Match AiwnWasmAssembleBundle: 5 imports + 6 call trampolines (indices 5..10),
    * followed by guest functions starting at index 11. */
   AirWasmRuntimeProfile wasm_prof = {
@@ -3330,14 +3331,13 @@ static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     *reason="AIR integer lowering failed";
     return NULL;
   }
-  /* Run CFG + global slot SSA on AOT WASM functions so promoted/frame slots
-   * become pure SSA values -> Wasm locals before V8 sees the bytecode. */
+  /* Enable SIMD128 + relaxed_simd + pre-SSA VPlan & frame SLP on WASM JIT too,
+   * matching Native Tier 1/2 so hot JIT-compiled game loops vectorize under V8. */
+  al->f.target_features |= AIR_FEATURE_SIMD128 | AIR_FEATURE_RELAXED_SIMD;
   al->f.use_cfg_analysis=1;
-  if (air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch)) {
-    AirSsaStats ssa=air_global_ssa(&al->f,&al->alloc);
-    if (ssa.folds || ssa.dead)
-      air_optimize_target_scratch(&al->f,&al->alloc,0,&al->opt_scratch);
-  }
+  al->f.loop_vectorize=1;
+  air_slp_pack_frame(AIR_TARGET_WASM64, &al->f,
+                     AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH | AIR_SLP_FMA_NONTRAPPING);
   if (!air_wasm_options.yield) {
     air_wasm_options=(AirWasmJitOptions){
       .flag=AiwnWasmPollFlagAddr(), .guest_base=UINT64_C(1048576), .classify=air_wasm_callee,
@@ -3727,18 +3727,26 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   air_reset_ctx(al);
 
 #if AIWN_ARCH_X86_64
-  /* Detect AVX support once (matching CL_Compile) */
-  static int air_avx_inited = 0, air_use_avx = 0;
-  if (!air_avx_inited) {
-    air_avx_inited = 1;
-#if defined(__GNUC__) || defined(__clang__)
-    unsigned eax, ebx, ecx, edx;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx))
-      air_use_avx = (ecx & (1u << 28)) != 0;
-    if (aiwn_env_no_avx()) air_use_avx = 0;
-#endif
+  /* Detect host x86-64 ISA features once via AIR's XGETBV-checked CPUID probe
+   * (or honor an explicit AIWN_MARCH override), respecting AIWN_NO_AVX. */
+  static int air_isa_inited = 0;
+  static AirIsaFeatures air_isa = {0};
+  if (!air_isa_inited) {
+    air_isa_inited = 1;
+    AiwnEnv isa_env = aiwn_env_snapshot();
+    const char *march = (isa_env.march && *isa_env.march) ? isa_env.march : "native";
+    if (!air_isa_features(march, air_cpu_features(), &air_isa))
+      air_isa_features("native", air_cpu_features(), &air_isa);
+    if (aiwn_env_no_avx()) {
+      air_isa.use_avx = 0;
+      air_isa.target_features &= (uint16_t)~(AIR_FEATURE_AVX2 | AIR_FEATURE_FMA3 |
+                                             AIR_FEATURE_X64_FMA3_AOT | AIR_FEATURE_AVX512F);
+    }
   }
-  al->f.use_avx = air_use_avx;
+  al->f.use_avx = air_isa.use_avx;
+  al->f.target_features |= air_isa.target_features;
+  if (air_isa.target_features)
+    al->f.march_explicit = 1;
 #endif
 
   const int bootstrap = AiwnIsBootstrapBuild();
@@ -3884,19 +3892,66 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
   if (eff_opt >= 2 && !al->f.nasms && !al->f.npins) {
     al->f.enable_unroll = 1;
-    al->f.loop_vectorize = 1;
+    al->f.loop_vectorize = (uint8_t)(tier_env.vectorize_loops >= 0 ? 1 : 0);
+    if (tier_env.vectorize_unroll > 0)
+      al->f.loop_vectorize_unroll = (uint8_t)tier_env.vectorize_unroll;
+    if (tier_env.vectorize_max_values > 0)
+      al->f.loop_vectorize_max_values = (uint16_t)tier_env.vectorize_max_values;
     al->f.x64_opt_flags |= AIR_X64_OPT_REMAT | AIR_X64_OPT_CFG_THREAD |
                            AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
                            AIR_X64_OPT_VECTOR_SSA | AIR_X64_OPT_CALL_AFFINITY |
-                           AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT;
-    /* .ll-route experiment: these three are pure AIR-side cleanups that LLVM
-     * repeats (SCCP/GVN, stack-slot packing, block order). */
+                           AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT |
+                           AIR_X64_OPT_STRICT_ALIAS;
+    if (tier_env.air_global_regalloc)
+      al->f.x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
+    /* .ll-route experiment: skip AIR-only loop/frame transforms that LLVM
+     * redoes when capturing IR for the LLVM backend. */
     if (!hcrt_llvm_lean()) {
+      /* Promote disjoint local frame slots to AIR_VGET/AIR_VSET before VPlan
+       * and unroll so HolyC loop IVs and array pointers are visible. */
+      (void)air_promote_scalar_frame_slots(&al->f);
+      /* Run counted-loop VPlan vectorization and bounded known-trip unroll
+       * on canonical pre-SSA loop IR before local simplify reshapes IVs. */
+      if (al->f.loop_vectorize) {
+        AirFunction widened = {0};
+        int nvec = air_vectorize_counted_loop(&al->f, &widened, target);
+        if (nvec > 0) {
+          free(al->f.v);
+          free(al->f.block);
+          al->f.v = widened.v;
+          al->f.block = widened.block;
+          al->f.nv = widened.nv;
+          al->f.nb = widened.nb;
+          al->f.vcap = widened.vcap;
+          al->f.bcap = widened.bcap;
+          al->f.frame_size = widened.frame_size;
+          al->f.target_features = widened.target_features;
+          __atomic_fetch_add(&aiwn_stat_vectorized_loops, nvec, __ATOMIC_RELAXED);
+        }
+      }
+      {
+        AirUnrollCaps ucaps = air_unroll_caps_default();
+        AirUnrollStats ustats = {0};
+        AirFunction unrolled = {0};
+        if (air_unroll_loop(&al->f, &unrolled, &ucaps, &ustats)) {
+          free(al->f.v);
+          free(al->f.block);
+          al->f.v = unrolled.v;
+          al->f.block = unrolled.block;
+          al->f.nv = unrolled.nv;
+          al->f.nb = unrolled.nb;
+          al->f.vcap = unrolled.vcap;
+          al->f.bcap = unrolled.bcap;
+          __atomic_fetch_add(&aiwn_stat_unrolled_loops, ustats.loops, __ATOMIC_RELAXED);
+        }
+      }
       (void)air_renumber_blocks_postorder(&al->f);
       (void)air_sccp(&al->f);
-      (void)air_slp_pack_frame(target, &al->f,
-                               AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
-                                   AIR_SLP_FMA_NONTRAPPING);
+      unsigned slp_w = air_slp_pack_frame(target, &al->f,
+                                          AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
+                                              AIR_SLP_FMA_NONTRAPPING);
+      if (slp_w)
+        __atomic_fetch_add(&aiwn_stat_slp_widenings, slp_w, __ATOMIC_RELAXED);
     }
   }
   if (!air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch)) {
@@ -3975,6 +4030,44 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
               fn && *fn ? fn : "<anon>", hoisted, across_calls);
     }
   }
+  /* Late x86-64 whole-function passes that x64.inc runs for aircc:
+   * vector memory-home SSA and bounded jump threading. Guard CFG threading
+   * off during PGO instrumentation so block indices stay aligned with hashes. */
+#if AIWN_ARCH_X86_64
+  if (!al->f.nasms && !al->f.npins && eff_opt >= 2) {
+    if (al->f.x64_opt_flags & AIR_X64_OPT_VECTOR_SSA) {
+      AirVSsaStats vs = air_vector_ssa_policy(&al->f, &al->alloc);
+      unsigned vtot = vs.forwards + vs.copies_dead + vs.reg_phis;
+      if (vtot) {
+        __atomic_fetch_add(&aiwn_stat_vssa_rewrites, vtot, __ATOMIC_RELAXED);
+        if ((!al->f.skip_verify && !air_valid(&al->f)) ||
+            !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+          air_dump_failure(al, cc, info, "vssa", "vector SSA optimize failed");
+          if (reason_out) *reason_out = "vector SSA optimize failed";
+          return NULL;
+        }
+      }
+    }
+    if ((al->f.x64_opt_flags & AIR_X64_OPT_CFG_THREAD) &&
+        !(al->is_aot && bootstrap && AiwnPgoInstrumentEnabled())) {
+      unsigned pruned = 0;
+      unsigned threaded = air_cfg_thread_jumps(&al->f, 64, &pruned);
+      if (threaded) {
+        __atomic_fetch_add(&aiwn_stat_cfg_threads, threaded, __ATOMIC_RELAXED);
+        if (al->f.block_counts && al->f.nb != al->pgo_hints.nb) {
+          al->f.block_counts = NULL;
+          al->f.branch_prob = NULL;
+        }
+        if ((!al->f.skip_verify && !air_valid(&al->f)) ||
+            !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+          air_dump_failure(al, cc, info, "cfg-thread", "CFG threading optimize failed");
+          if (reason_out) *reason_out = "CFG threading optimize failed";
+          return NULL;
+        }
+      }
+    }
+  }
+#endif
   /* A single late revisit can lower divisors exposed by the local
    * optimizer, recently inlined arguments, SSA or LICM. No JIT retry. */
   if (inline_mode == 2 && al->f.nv <= AIR_INLINE_CALLER_VALUES) {

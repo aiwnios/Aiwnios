@@ -20,9 +20,10 @@ typedef struct AiwnEnv {
   /* AIR tier-policy knobs. Every field defaults to the historical behaviour:
    * zero thresholds/caps mean "AIR default", and the Tier-3 hooks stay off
    * until an explicit environment request. */
-  int tier_t2_threshold, tier_telemetry;
-  int air_graph_regalloc, air_t3_thread, air_t3_remat;
+  int tier_t2_threshold, tier_telemetry, tier_diag;
+  int air_graph_regalloc, air_global_regalloc, air_t3_thread, air_t3_remat;
   int vectorize_loops, vectorize_unroll, vectorize_max_values;
+  const char *march;
   int hcrt_llvm_route, hcrt_llvm_early_capture, hcrt_llvm_lean;
   int holyc_regva;
 #if AIWN_ARCH_E2K
@@ -90,7 +91,10 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.tier_t2_threshold = t2thr ? atoi(t2thr) : 0;
       if (tmp.tier_t2_threshold < 0) tmp.tier_t2_threshold = 0;
       tmp.tier_telemetry = aiwn_env_flag("AIWN_TIER_TELEMETRY", 1);
+      tmp.tier_diag = aiwn_env_flag("AIWN_TIER_DIAG", 1);
       tmp.air_graph_regalloc = aiwn_env_flag("AIWN_AIR_GRAPH_REGALLOC", 1);
+      const char *glob_ra = getenv("AIWN_AIR_GLOBAL_REGALLOC");
+      tmp.air_global_regalloc = (!glob_ra || strcmp(glob_ra, "0") != 0) ? 1 : 0;
       tmp.air_t3_thread = aiwn_env_flag("AIWN_AIR_T3_THREAD", 1);
       tmp.air_t3_remat = aiwn_env_flag("AIWN_AIR_T3_REMAT", 1);
       const char *vec = getenv("AIWN_AIR_VECTORIZE");
@@ -99,6 +103,7 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.vectorize_unroll = vec_u ? atoi(vec_u) : 0;
       const char *vec_m = getenv("AIWN_AIR_VECTORIZE_MAX_VALUES");
       tmp.vectorize_max_values = vec_m ? atoi(vec_m) : 0;
+      tmp.march = getenv("AIWN_MARCH");
       const char *lto_dir = getenv("AIWN_HCRT_LLVM_LTO_DIR");
       tmp.hcrt_llvm_route = (lto_dir && *lto_dir) ? 1 : 0;
       tmp.hcrt_llvm_early_capture = aiwn_env_flag("AIWN_HCRT_LLVM_EARLY_CAPTURE", 1);
@@ -197,10 +202,36 @@ static int64_t aiwn_stat_tier0_compiles;
 static int64_t aiwn_stat_tier1_compiles;
 static int64_t aiwn_stat_tier0_to_1_ups;
 static int64_t aiwn_stat_tier1_to_2_ups;
+static int64_t aiwn_stat_tier2_to_3_ups;
 static int64_t aiwn_stat_sched_reordered;
 static int64_t aiwn_stat_egraph_rewrites;
 static int64_t aiwn_stat_apter64_regions;
 static int64_t aiwn_stat_csr_regions;
+static int64_t aiwn_stat_t0_compile_ns;
+static int64_t aiwn_stat_t1_compile_ns;
+static int64_t aiwn_stat_t2_compile_ns;
+static int64_t aiwn_stat_t3_compile_ns;
+static int64_t aiwn_stat_pgo_live_hits;
+static int64_t aiwn_stat_pgo_profile_hits;
+static int64_t aiwn_stat_pgo_static_fallbacks;
+static int64_t aiwn_stat_pgo_drops_nb_mismatch;
+static int64_t aiwn_stat_pgo_drops_inline;
+static int64_t aiwn_stat_pgo_drops_unroll;
+static int64_t aiwn_stat_vectorized_loops;
+static int64_t aiwn_stat_unrolled_loops;
+static int64_t aiwn_stat_slp_widenings;
+static int64_t aiwn_stat_inlined_calls;
+static int64_t aiwn_stat_licm_hoists;
+static int64_t aiwn_stat_ssa_folds;
+static int64_t aiwn_stat_cfg_threads;
+static int64_t aiwn_stat_vssa_rewrites;
+static int64_t aiwn_stat_reloc_direct_calls;
+static int64_t aiwn_stat_reloc_veneer_calls;
+static int64_t aiwn_stat_stub_t2_patches;
+static int64_t aiwn_stat_bail_anon;
+static int64_t aiwn_stat_bail_sched;
+static int64_t aiwn_stat_bail_tiny_leaf;
+static int64_t aiwn_stat_bail_other;
 
 int64_t CL_TierGetStats(int64_t which) {
   switch (which) {
@@ -212,8 +243,67 @@ int64_t CL_TierGetStats(int64_t which) {
   case 5: return __atomic_load_n(&aiwn_stat_egraph_rewrites, __ATOMIC_RELAXED);
   case 6: return __atomic_load_n(&aiwn_stat_apter64_regions, __ATOMIC_RELAXED);
   case 7: return __atomic_load_n(&aiwn_stat_csr_regions, __ATOMIC_RELAXED);
+  case 8: return __atomic_load_n(&aiwn_stat_tier2_to_3_ups, __ATOMIC_RELAXED);
+  case 9: return __atomic_load_n(&aiwn_stat_t0_compile_ns, __ATOMIC_RELAXED);
+  case 10: return __atomic_load_n(&aiwn_stat_t1_compile_ns, __ATOMIC_RELAXED);
+  case 11: return __atomic_load_n(&aiwn_stat_t2_compile_ns, __ATOMIC_RELAXED);
+  case 12: return __atomic_load_n(&aiwn_stat_t3_compile_ns, __ATOMIC_RELAXED);
+  case 13: return __atomic_load_n(&aiwn_stat_pgo_live_hits, __ATOMIC_RELAXED);
+  case 14: return __atomic_load_n(&aiwn_stat_pgo_profile_hits, __ATOMIC_RELAXED);
+  case 15: return __atomic_load_n(&aiwn_stat_pgo_static_fallbacks, __ATOMIC_RELAXED);
+  case 16: return __atomic_load_n(&aiwn_stat_pgo_drops_nb_mismatch, __ATOMIC_RELAXED);
+  case 17: return __atomic_load_n(&aiwn_stat_pgo_drops_inline, __ATOMIC_RELAXED);
+  case 18: return __atomic_load_n(&aiwn_stat_pgo_drops_unroll, __ATOMIC_RELAXED);
+  case 19: return __atomic_load_n(&aiwn_stat_vectorized_loops, __ATOMIC_RELAXED);
+  case 20: return __atomic_load_n(&aiwn_stat_unrolled_loops, __ATOMIC_RELAXED);
+  case 21: return __atomic_load_n(&aiwn_stat_slp_widenings, __ATOMIC_RELAXED);
+  case 22: return __atomic_load_n(&aiwn_stat_inlined_calls, __ATOMIC_RELAXED);
+  case 23: return __atomic_load_n(&aiwn_stat_licm_hoists, __ATOMIC_RELAXED);
+  case 24: return __atomic_load_n(&aiwn_stat_ssa_folds, __ATOMIC_RELAXED);
+  case 25: return __atomic_load_n(&aiwn_stat_cfg_threads, __ATOMIC_RELAXED);
+  case 26: return __atomic_load_n(&aiwn_stat_vssa_rewrites, __ATOMIC_RELAXED);
+  case 27: return __atomic_load_n(&aiwn_stat_reloc_direct_calls, __ATOMIC_RELAXED);
+  case 28: return __atomic_load_n(&aiwn_stat_reloc_veneer_calls, __ATOMIC_RELAXED);
+  case 29: return __atomic_load_n(&aiwn_stat_stub_t2_patches, __ATOMIC_RELAXED);
+  case 30: return __atomic_load_n(&aiwn_stat_bail_sched, __ATOMIC_RELAXED);
+  case 31: return __atomic_load_n(&aiwn_stat_bail_tiny_leaf, __ATOMIC_RELAXED);
   default: return 0;
   }
+}
+
+static inline void aiwn_tier_dump_diag_stderr(void) {
+  fprintf(stderr,
+          "[tier-diag] compiles: t0=%lld eager=%lld | promos: T0->1=%lld T1->2=%lld T2->3=%lld\n"
+          "[tier-diag] time(ms): t0=%.2f t1=%.2f t2=%.2f t3=%.2f\n"
+          "[tier-diag] pgo: live=%lld profile=%lld static=%lld | drops: nb=%lld inline=%lld unroll=%lld\n"
+          "[tier-diag] opts: vplan=%lld unroll=%lld slp=%lld inline=%lld licm=%lld ssa_folds=%lld cfg_thr=%lld vssa=%lld\n"
+          "[tier-diag] sched: reord=%lld eg_rw=%lld apter=%lld csr=%lld | calls: direct=%lld veneer=%lld stub_patch=%lld\n"
+          "[tier-diag] bails: anon=%lld sched=%lld tiny_leaf=%lld other=%lld\n",
+          (long long)CL_TierGetStats(0), (long long)CL_TierGetStats(1),
+          (long long)CL_TierGetStats(2), (long long)CL_TierGetStats(3),
+          (long long)CL_TierGetStats(8),
+          (double)CL_TierGetStats(9) / 1e6, (double)CL_TierGetStats(10) / 1e6,
+          (double)CL_TierGetStats(11) / 1e6, (double)CL_TierGetStats(12) / 1e6,
+          (long long)CL_TierGetStats(13), (long long)CL_TierGetStats(14),
+          (long long)CL_TierGetStats(15), (long long)CL_TierGetStats(16),
+          (long long)CL_TierGetStats(17), (long long)CL_TierGetStats(18),
+          (long long)CL_TierGetStats(19), (long long)CL_TierGetStats(20),
+          (long long)CL_TierGetStats(21), (long long)CL_TierGetStats(22),
+          (long long)CL_TierGetStats(23), (long long)CL_TierGetStats(24),
+          (long long)CL_TierGetStats(25), (long long)CL_TierGetStats(26),
+          (long long)CL_TierGetStats(4), (long long)CL_TierGetStats(5),
+          (long long)CL_TierGetStats(6), (long long)CL_TierGetStats(7),
+          (long long)CL_TierGetStats(27), (long long)CL_TierGetStats(28),
+          (long long)CL_TierGetStats(29),
+          (long long)__atomic_load_n(&aiwn_stat_bail_anon, __ATOMIC_RELAXED),
+          (long long)CL_TierGetStats(30), (long long)CL_TierGetStats(31),
+          (long long)__atomic_load_n(&aiwn_stat_bail_other, __ATOMIC_RELAXED));
+}
+
+static inline void aiwn_tier_register_diag_atexit(void) {
+  static int registered;
+  if (!__atomic_exchange_n(&registered, 1, __ATOMIC_ACQ_REL))
+    atexit(aiwn_tier_dump_diag_stderr);
 }
 
 #define AIWN_ENV_FLAG_FN(fn, field)                                            \
