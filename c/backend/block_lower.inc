@@ -27,6 +27,7 @@
 #include "air/block_sched.h"
 #include "air/block_unroll.h"
 #include "air/block_vectorize_counted.h"
+#include "air/block_slp_f32.h"
 #include "air/slp.h"
 #include "air/block_tco.h"
 #include "air/text.h"
@@ -3958,6 +3959,23 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                                               AIR_SLP_FMA_NONTRAPPING);
       if (slp_w)
         __atomic_fetch_add(&aiwn_stat_slp_widenings, slp_w, __ATOMIC_RELAXED);
+      if (al->f.loop_vectorize) {
+        AirFunction packed = {0};
+        int np = air_slp_f32_pack(&al->f, &packed, target);
+        if (np > 0) {
+          free(al->f.v);
+          free(al->f.block);
+          al->f.v = packed.v;
+          al->f.block = packed.block;
+          al->f.nv = packed.nv;
+          al->f.nb = packed.nb;
+          al->f.vcap = packed.vcap;
+          al->f.bcap = packed.bcap;
+          al->f.frame_size = packed.frame_size;
+          al->f.target_features = packed.target_features;
+          __atomic_fetch_add(&aiwn_stat_slp_widenings, np, __ATOMIC_RELAXED);
+        }
+      }
     }
   }
   if (!air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch)) {
