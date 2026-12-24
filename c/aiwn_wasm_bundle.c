@@ -125,15 +125,17 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
     W_I64_CONST = 0x42,
     W_END = 0x0b,
     W_MISC_PREFIX = 0xfc,
-    GUEST_ARGS = 16
+    GUEST_ARGS = 16,
+    CALL_TRAMPOLINES = 6,   /* indices 5..10: __aiwn_call0..4 + __aiwn_calln */
+    FIRST_GUEST_FUNC = 11   /* 5 imports + 6 call trampolines */
   };
 
   WBuf out = {0}, type = {0}, imp = {0}, fns = {0}, tag = {0}, glob = {0};
   WBuf expb = {0}, elem = {0}, datacnt = {0}, bhint = {0}, code = {0}, data_sec = {0};
   WBuf name_sec = {0}, mod_sub = {0}, fn_sub = {0};
 
-  /* Section 1: 9 types */
-  wb_u32(&type, 9);
+  /* Section 1: 11 types (0..8 original + 9..10 for __aiwn_call2/__aiwn_call4) */
+  wb_u32(&type, 11);
   /* 0: () -> () [__aiwn_init_data] */
   wb_putc(&type, 0x60);
   wb_u32(&type, 0);
@@ -184,10 +186,24 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_u32(&type, 0);
   wb_u32(&type, 1);
   wb_putc(&type, W_I64);
-  /* 8: (i64) -> i64 [__aiwn_task_switch] */
+  /* 8: (i64) -> i64 [__aiwn_task_switch, __aiwn_call0] */
   wb_putc(&type, 0x60);
   wb_u32(&type, 1);
   wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 9: (i64 x 3) -> i64 [__aiwn_call2] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 3);
+  for (int i = 0; i < 3; i++)
+    wb_putc(&type, W_I64);
+  wb_u32(&type, 1);
+  wb_putc(&type, W_I64);
+  /* 10: (i64 x 5) -> i64 [__aiwn_call4] */
+  wb_putc(&type, 0x60);
+  wb_u32(&type, 5);
+  for (int i = 0; i < 5; i++)
+    wb_putc(&type, W_I64);
   wb_u32(&type, 1);
   wb_putc(&type, W_I64);
 
@@ -249,8 +265,11 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_putc(&imp, W_I64);
   wb_putc(&imp, 0x00);
 
-  /* Section 3: Functions (nfuncs guest funcs of type 1 + __aiwn_init_data of type 0) */
-  wb_u32(&fns, (uint32_t)(nfuncs + 1));
+  /* Section 3: Functions (6 call trampolines + nfuncs guest funcs + __aiwn_init_data) */
+  static const uint32_t tramp_types[CALL_TRAMPOLINES] = {8, 6, 9, 2, 10, 5};
+  wb_u32(&fns, (uint32_t)(CALL_TRAMPOLINES + nfuncs + 1));
+  for (int i = 0; i < CALL_TRAMPOLINES; i++)
+    wb_u32(&fns, tramp_types[i]);
   for (size_t i = 0; i < nfuncs; i++)
     wb_u32(&fns, 1);
   wb_u32(&fns, 0);
@@ -273,7 +292,7 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_u32(&expb, 4);
   wb_str(&expb, "__aiwn_init_data");
   wb_putc(&expb, 0x00);
-  wb_u32(&expb, (uint32_t)(5 + nfuncs));
+  wb_u32(&expb, (uint32_t)(FIRST_GUEST_FUNC + nfuncs));
 
   /* Section 9: Active element segment installing guest functions at `base` */
   wb_u32(&elem, 1);
@@ -283,7 +302,7 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_putc(&elem, W_END);
   wb_u32(&elem, (uint32_t)nfuncs);
   for (size_t i = 0; i < nfuncs; i++)
-    wb_u32(&elem, (uint32_t)(5 + i));
+    wb_u32(&elem, (uint32_t)(FIRST_GUEST_FUNC + i));
 
   /* Section 12: DataCount + Section 11: Passive Data */
   if (data_len > 0) {
@@ -296,8 +315,72 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
     wb_u32(&data_sec, 0);
   }
 
-  /* Section 10: Code */
-  wb_u32(&code, (uint32_t)(nfuncs + 1));
+  /* Section 10: Code (6 call trampolines + nfuncs guest funcs + __aiwn_init_data) */
+  wb_u32(&code, (uint32_t)(CALL_TRAMPOLINES + nfuncs + 1));
+  /* Emit __aiwn_call0..4 (indices 5..9): forward to __aiwn_calln (index 10)
+   * with zero-padded trailing arguments so callers omit 12..16 i64.const 0s. */
+  for (int k = 0; k <= 4; k++) {
+    WBuf tb = {0};
+    wb_u32(&tb, 0); /* 0 local decls */
+    wb_putc(&tb, 0x20); wb_u32(&tb, 0); /* local.get target */
+    wb_putc(&tb, W_I64_CONST); wb_i64(&tb, k); /* nargs */
+    for (int j = 0; j < k; j++) {
+      wb_putc(&tb, 0x20); wb_u32(&tb, (uint32_t)(1 + j));
+    }
+    for (int j = k; j < GUEST_ARGS; j++) {
+      wb_putc(&tb, W_I64_CONST); wb_i64(&tb, 0);
+    }
+    wb_putc(&tb, 0x10); wb_u32(&tb, 10); /* call __aiwn_calln */
+    wb_putc(&tb, W_END);
+    wb_u32(&code, (uint32_t)tb.len);
+    wb_write(&code, tb.data, tb.len);
+    if (tb.failed) code.failed = 1;
+    free(tb.data);
+  }
+  /* Emit __aiwn_calln (index 10): single copy of the 3-way dynamic dispatcher
+   * (table call_indirect vs __aiwn_jit_call vs __aiwn_ffi) for the whole bundle. */
+  {
+    WBuf tb = {0};
+    wb_u32(&tb, 0); /* 0 local decls */
+    wb_putc(&tb, 0x20); wb_u32(&tb, 0); /* local.get target */
+    wb_putc(&tb, W_I64_CONST); wb_i64(&tb, base);
+    wb_putc(&tb, 0x5a); /* i64.ge_u */
+    wb_putc(&tb, 0x04); wb_putc(&tb, W_I64); /* if (result i64) */
+    wb_putc(&tb, 0x20); wb_u32(&tb, 0);
+    wb_putc(&tb, W_MISC_PREFIX); wb_u32(&tb, 16); wb_u32(&tb, 0); /* table.size 0 */
+    wb_putc(&tb, 0x54); /* i64.lt_u */
+    wb_putc(&tb, 0x04); wb_putc(&tb, W_I32); /* if (result i32) */
+    wb_putc(&tb, 0x20); wb_u32(&tb, 0);
+    wb_putc(&tb, 0x25); wb_u32(&tb, 0); /* table.get 0 */
+    wb_putc(&tb, 0xd1); /* ref.is_null */
+    wb_putc(&tb, 0x45); /* i32.eqz */
+    wb_putc(&tb, 0x05); /* else */
+    wb_putc(&tb, W_I32_CONST); wb_i32(&tb, 0);
+    wb_putc(&tb, W_END);
+    wb_putc(&tb, 0x04); wb_putc(&tb, W_I64); /* if (result i64) */
+    for (int j = 0; j < GUEST_ARGS; j++) {
+      wb_putc(&tb, 0x20); wb_u32(&tb, (uint32_t)(2 + j));
+    }
+    wb_putc(&tb, 0x20); wb_u32(&tb, 0); /* target */
+    wb_putc(&tb, 0x11); wb_u32(&tb, 1); wb_u32(&tb, 0); /* call_indirect type 1 */
+    wb_putc(&tb, 0x05); /* else */
+    for (int j = 0; j < GUEST_ARGS + 2; j++) {
+      wb_putc(&tb, 0x20); wb_u32(&tb, (uint32_t)j);
+    }
+    wb_putc(&tb, 0x10); wb_u32(&tb, 4); /* call __aiwn_jit_call */
+    wb_putc(&tb, W_END);
+    wb_putc(&tb, 0x05); /* else */
+    for (int j = 0; j < GUEST_ARGS + 2; j++) {
+      wb_putc(&tb, 0x20); wb_u32(&tb, (uint32_t)j);
+    }
+    wb_putc(&tb, 0x10); wb_u32(&tb, 0); /* call __aiwn_ffi */
+    wb_putc(&tb, W_END);
+    wb_putc(&tb, W_END);
+    wb_u32(&code, (uint32_t)tb.len);
+    wb_write(&code, tb.data, tb.len);
+    if (tb.failed) code.failed = 1;
+    free(tb.data);
+  }
   for (size_t i = 0; i < nfuncs; i++) {
     wb_u32(&code, (uint32_t)funcs[i].body_len);
     wb_write(&code, funcs[i].body, funcs[i].body_len);
@@ -334,12 +417,19 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_putc(&name_sec, 0);
   wb_u32(&name_sec, (uint32_t)mod_sub.len);
   wb_write(&name_sec, mod_sub.data, mod_sub.len);
-  wb_u32(&fn_sub, (uint32_t)(nfuncs + 1));
-  for (size_t i = 0; i < nfuncs; i++) {
+  static const char *const tramp_names[CALL_TRAMPOLINES] = {
+      "__aiwn_call0", "__aiwn_call1", "__aiwn_call2",
+      "__aiwn_call3", "__aiwn_call4", "__aiwn_calln"};
+  wb_u32(&fn_sub, (uint32_t)(CALL_TRAMPOLINES + nfuncs + 1));
+  for (int i = 0; i < CALL_TRAMPOLINES; i++) {
     wb_u32(&fn_sub, (uint32_t)(5 + i));
+    wb_str(&fn_sub, tramp_names[i]);
+  }
+  for (size_t i = 0; i < nfuncs; i++) {
+    wb_u32(&fn_sub, (uint32_t)(FIRST_GUEST_FUNC + i));
     wb_str(&fn_sub, funcs[i].name ? funcs[i].name : "");
   }
-  wb_u32(&fn_sub, (uint32_t)(5 + nfuncs));
+  wb_u32(&fn_sub, (uint32_t)(FIRST_GUEST_FUNC + nfuncs));
   wb_str(&fn_sub, "__aiwn_init_data");
   wb_putc(&name_sec, 1);
   wb_u32(&name_sec, (uint32_t)fn_sub.len);
@@ -356,7 +446,7 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
     for (size_t i = 0; i < nfuncs; i++) {
       if (!funcs[i].hints || funcs[i].nhints == 0)
         continue;
-      wb_u32(&bhint, (uint32_t)(5 + i));
+      wb_u32(&bhint, (uint32_t)(FIRST_GUEST_FUNC + i));
       wb_u32(&bhint, (uint32_t)funcs[i].nhints);
       for (size_t j = 0; j < funcs[i].nhints; j++) {
         wb_u32(&bhint, funcs[i].hints[j].offset);

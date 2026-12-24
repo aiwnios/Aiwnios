@@ -133,14 +133,16 @@ def check_bundle(bundle, base, count, data_base, data_len):
     wasm_sections = dict(sections(bundle))
     exports = check_exports(wasm_sections[7])
     has_init = '__aiwn_init_data' in exports
-    expected_funcs = count + (1 if has_init else 0)
-    if any(read_leb(wasm_sections[kind])[0] != expected_funcs for kind in (3, 10)):
-        raise ValueError('function count differs from the WASM bundle header')
     elem = wasm_sections[9]
     offset, length, pos = active_segment(elem)
     if offset != base or length != count:
         raise ValueError('element segment does not match the recorded table range')
     first_function, _ = read_leb(elem, pos)
+    if first_function < 5:
+        raise ValueError('invalid first_function in element segment')
+    expected_funcs = count + (first_function - 5) + (1 if has_init else 0)
+    if any(read_leb(wasm_sections[kind])[0] != expected_funcs for kind in (3, 10)):
+        raise ValueError('function count differs from the WASM bundle header')
     for ordinal in range(count):
         index, pos = read_leb(elem, pos)
         if index != first_function + ordinal:
@@ -202,12 +204,12 @@ WASM_OPT_FEATURES = (
 # --reorder-locals pack hot locals into indices < 29 so loop pinning fires.
 WASM_OPT_SAFE_PASSES = (
     '-g',
-    '--dce', '--remove-unused-names', '--merge-blocks', '--local-cse',
-    '--const-hoisting', '--licm', '--precompute-propagate',
+    '--dce', '--remove-unused-names', '--remove-unused-brs', '--merge-blocks',
+    '--local-cse', '--const-hoisting', '--licm', '--precompute-propagate',
     '--optimize-casts',
     '--optimize-instructions', '--simplify-locals', '--coalesce-locals-learning',
     '--rse', '--pick-load-signs', '--code-folding', '--reorder-locals',
-    '--vacuum',
+    '--vacuum', '--converge',
 )
 
 

@@ -3209,7 +3209,18 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
   AirCompileError diagnostic={0};
   AirMachineCode body={0};
   AirRelocs refs={0};
-  if (!air_compile_wasm_bundle_body(&al->f,&body,al->ndata?&refs:NULL,&diagnostic)) {
+  /* V8 Turboshaft does not autovectorize scalar Wasm loops, so enable AIR's
+   * WASM64 VPlan counted-loop vectorizer and SIMD128 emitter for AOT HCRT. */
+  al->f.target_features |= AIR_FEATURE_SIMD128;
+  al->f.loop_vectorize = 1;
+  /* Match AiwnWasmAssembleBundle: 5 imports + 6 call trampolines (indices 5..10),
+   * followed by guest functions starting at index 11. */
+  AirWasmRuntimeProfile wasm_prof = {
+    .bundle_import_base = 11,
+    .bundle_call_trampoline_base = 5,
+  };
+  if (!air_compile_wasm_bundle_body_ex(&al->f,&body,al->ndata?&refs:NULL,&diagnostic,
+                                       &wasm_prof,CL_AotBundleBase())) {
     *reason=diagnostic.message?diagnostic.message:"Wasm bundle emission failed";
     return NULL;
   }

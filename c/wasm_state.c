@@ -321,7 +321,16 @@ uint8_t *AiwnWasmUfIndex(int64_t index) {
     mod = AiwnWasmJitBytes(index, &len, &base);
   if (!mod)
     return NULL;
-  char *text = AiwnWasmDisasOrdinal(mod, len, (unsigned)(index - base));
+  unsigned lead = 0;
+  if (mod == AiwnWasmBundleBytes(NULL)) {
+    int total_defs = AiwnWasmFuncCount(mod, len);
+    int64_t cnt = AiwnWasmBundleCount();
+    /* Skip leading in-bundle helpers (e.g. __aiwn_call0..4, __aiwn_calln)
+     * placed before guest ordinal 0; trailing __aiwn_init_data accounts for 1. */
+    if (total_defs > cnt + 1)
+      lead = (unsigned)(total_defs - cnt - 1);
+  }
+  char *text = AiwnWasmDisasOrdinal(mod, len, lead + (unsigned)(index - base));
   if (!text)
     return NULL;
   size_t out = strlen(text) + 1;
