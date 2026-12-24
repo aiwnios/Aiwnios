@@ -105,6 +105,7 @@ public final class PromptHost {
         final LinkedHashMap<String, Global> globals = new LinkedHashMap<>();
         final LinkedHashMap<String, Global> platformGlobals = new LinkedHashMap<>();
         final LinkedHashMap<String, Long> hostStorage = new LinkedHashMap<>();
+        final Map<String, Long> stringDefaults = new LinkedHashMap<>();
         boolean stockVfsUsed;
         final LinkedHashMap<String, RecordType> records = new LinkedHashMap<>();
         final Set<Long> scanners = new HashSet<>();
@@ -3448,6 +3449,24 @@ public final class PromptHost {
         }
     }
 
+    /** Projected HcrtKernel bodies inherit defaults from the native ABI, where
+     * non-null U8* literal defaults (e.g. Dir(".")) cannot be serialized as
+     * addresses. Publish the literal text in the session's read-only literal
+     * arena so both the live prompt compiler and kernelCall agree on the value. */
+    private static Map<Integer, Long> kernelDefaults(Session s, KernelExports.Prototype fn) {
+        var defaults = new LinkedHashMap<>(fn.kernelDefaults());
+        for (int i = 0; i < fn.args().size(); i++) {
+            String text = KernelExports.stringDefault(fn.name(), i);
+            if (text == null)
+                continue;
+            byte[] bytes = (text + "\0").getBytes(StandardCharsets.US_ASCII);
+            long address = s.stringDefaults.computeIfAbsent(text,
+                    k -> s.heap.publishLiteral(bytes));
+            defaults.put(i, address);
+        }
+        return Map.copyOf(defaults);
+    }
+
     private static void linkKernelModules(Session s, Map<String, ProgramLinker.Export> exports, boolean audit,
             List<KernelRow> rows, boolean queues, Set<String> projectedFunctions)
             throws ReflectiveOperationException {
@@ -3515,7 +3534,7 @@ public final class PromptHost {
                                       .asCollector(Object[].class, fixed + 1)
                                       .asType(adapterType);
                 registerExport(s, new KernelExports.Target(fn, adapter.asCollector(long[].class, 0)), true,
-                        fn.kernelDefaults());
+                        kernelDefaults(s, fn));
                 s.variadicTargets.put(fn.name(), adapter);
                 if (audit)
                     System.err.println("hcrt-kernel " + name);
@@ -3523,7 +3542,7 @@ public final class PromptHost {
             }
             if (!rawType.equals(fn.descriptor()))
                 continue;
-            registerExport(s, KernelExports.target(name, mh), true, fn.kernelDefaults());
+            registerExport(s, KernelExports.target(name, mh), true, kernelDefaults(s, fn));
             projectedFunctions.add(name);
             if (audit)
                 System.err.println("hcrt-kernel " + name);
@@ -4156,10 +4175,6 @@ public final class PromptHost {
         }
         var layout = method(Class.forName("HcrtDiskLayout"), "DiskLayout", long.class, 1);
         long address = DataHeap.calloc(KernelTypes.recordBytes("CBlkDevGlbls"), s.durableHeap);
-        long heapField = s.task + KernelTypes.memberOffset("CTask", "data_heap");
-        long oldHeap = s.heap.load(heapField, 8);
-        var binding = s.heap.bindTask(s.task, s.durableHeap);
-        s.heap.store(heapField, s.durableHeap, 8);
         var disk = HcrtDisk.enter(environment, s.heap.allocation(address), n -> {
             try {
                 return (long) layout.invokeExact(n);
@@ -4178,18 +4193,15 @@ public final class PromptHost {
                 s.heap.store(tmpName, durableBytes(s, "~/Tmp.DD.Z\0".getBytes(StandardCharsets.US_ASCII)), 8);
             s.hostStorage.put("blkdev", address);
             return () -> {
-                try (binding; disk; cd) {
+                try (disk; cd) {
                     // Reverse close order: detach the callback before the disk.
                 } finally {
                     s.heap.store(curDrive, 0, 8);
                     s.heap.store(s.task + KernelTypes.memberOffset("CTask", "cur_dir"), 0, 8);
-                    s.heap.store(heapField, oldHeap, 8);
                 }
             };
         } catch (Throwable failure) {
             disk.close();
-            binding.close();
-            s.heap.store(heapField, oldHeap, 8);
             throw failure;
         }
     }
@@ -4220,6 +4232,30 @@ public final class PromptHost {
             if (task == 0 || data.allocation(task).byteSize() < taskBytes)
                 throw new IllegalStateException("Prompt needs a live HolyC task");
             long heap = data.registerHeap();
+            long dataHeapField = task + KernelTypes.memberOffset("CTask", "data_heap");
+            long oldDataHeap = data.load(dataHeapField, 8);
+            // `Dir;`/`Cd` free the boot directory string and replace it with storage
+            // owned by this session's heap. The boot task outlives the prompt (the
+            // second-task verifier inherits Fs->cur_dir in TaskInit), so snapshot the
+            // string now and hand the task a fresh copy when the session retires.
+            long curDirField = task + KernelTypes.memberOffset("CTask", "cur_dir");
+            long curDvField = task + KernelTypes.memberOffset("CTask", "cur_dv");
+            long oldCurDir = data.load(curDirField, 8);
+            long oldCurDv = data.load(curDvField, 8);
+            byte[] oldCurDirText = null;
+            if (oldCurDir != 0) {
+                var text = new java.io.ByteArrayOutputStream();
+                for (int i = 0; i < 4096; i++) {
+                    int b = (int) data.load(oldCurDir + i, 1) & 0xff;
+                    if (b == 0)
+                        break;
+                    text.write(b);
+                }
+                oldCurDirText = text.toByteArray();
+            }
+            var priorBinding = data.taskBinding(task);
+            var taskBinding = data.replaceTask(task, heap);
+            data.store(dataHeapField, heap, 8);
             var program = environment.linker();
             try (var scope = data.enter(heap); var strings = GuestStrings.enter(data);
                     var lexBlobs = strings.registerModule(lexer);
@@ -4250,7 +4286,11 @@ public final class PromptHost {
                         terminal, environment.registry());
                 if (ACTIVE.get() != null)
                     throw new IllegalStateException("Prompt context is already active");
+                // Projected HcrtKernel bodies read CHeapCtrl fields (such as
+                // is_code_heap in MAllocIdent) from Fs->data_heap, which is a
+                // DataHeap control block rather than a guest allocation.
                 try (var reads = session.globalReads;
+                        var heapControl = session.heap.publishScalars(session.heap.control(heap));
                         var disk = promptDisk(session, environment)) {
                     ACTIVE.set(session);
                     LIVE.put(session.heap, session);
@@ -4297,9 +4337,23 @@ public final class PromptHost {
                         LIVE.remove(session.heap, session);
                         ACTIVE.remove();
                         LoopHost.clearCompiler();
+                        data.store(dataHeapField, oldDataHeap, 8);
+                        taskBinding.close();
+                        if (priorBinding != null)
+                            data.restoreTask(priorBinding);
+                        long restoredDir = 0;
+                        if (oldCurDirText != null) {
+                            // Allocated on the boot task's own (pre-session) heap.
+                            restoredDir = DataHeap.calloc(oldCurDirText.length + 1L, task);
+                            for (int i = 0; restoredDir != 0 && i < oldCurDirText.length; i++)
+                                data.store(restoredDir + i, oldCurDirText[i] & 0xffL, 1);
+                        }
+                        data.store(curDirField, restoredDir, 8);
+                        data.store(curDvField, oldCurDv, 8);
                     }
                 }
             } finally {
+                taskBinding.close();
                 data.retireHeap(heap);
             }
         }

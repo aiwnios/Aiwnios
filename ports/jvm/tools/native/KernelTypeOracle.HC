@@ -1,4 +1,19 @@
-// Never export entry addresses or pointer-valued defaults.
+// Never export entry addresses or pointer-valued defaults. The one exception
+// is a short printable string literal used as a HolyC default argument: it is
+// source text, not a process address, and projected HcrtKernel bodies need it
+// to reproduce call sites such as Dir() -> Dir(".",FALSE).
+U0 JvmStringDefault(CHashFun *fn,I64 idx,U8 *str)
+{
+  I64 i,len=0;
+  if(!str) return;
+  for(i=0;i<255;i++) {
+    U8 c=str[i];
+    if(c==0) { len=i; break; }
+    if(c<0x20 || c>0x7E) return;
+  }
+  if(!len || i==255) return;
+  "hcrt-dft-str %s %d %s\n",fn->str,idx,str;
+}
 U0 JVMInspectType(CHashClass *c)
 {
   CHashClass *base;
@@ -110,6 +125,18 @@ U0 JVMInspectFunctions()
             else ":-"; // Never serialize non-null pointers or function addresses.
           }
           "\n";
+          m=fn->member_lst_and_root;
+          for (i=0;i<fn->arg_cnt && m;i++,m=m->next) {
+            field=OptClassFwd(m->member_class);
+            if (field && field->ptr_stars_cnt==1) {
+              field-=field->ptr_stars_cnt;
+              // INVALID_PTR (I64_MAX) is Cmp's "no default" sentinel for
+              // pointers; only canonical low-half literals can be strings.
+              if (field->raw_type==RT_U8 && (m->flags&MLF_DFT_AVAILABLE) &&
+                  m->dft_val>0 && m->dft_val<0x0000800000000000)
+                JvmStringDefault(fn,i,m->dft_val);
+            }
+          }
         }
       }
     h=h->next;

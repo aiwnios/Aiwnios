@@ -94,6 +94,49 @@ final class KernelExports {
 
     private static final Map<String, Prototype> FUNCTIONS = load();
 
+    /** Short printable string-literal defaults of HCRT pointer arguments.
+     * Native addresses cannot cross the image boundary; the literal text can. */
+    private static final Map<String, Map<Integer, String>> STRING_DEFAULTS = loadStringDefaults();
+
+    private static Map<String, Map<Integer, String>> loadStringDefaults() {
+        var result = new java.util.HashMap<String, Map<Integer, String>>();
+        try (var in = KernelExports.class.getResourceAsStream("/hcrt-string-defaults.tsv")) {
+            if (in == null)
+                return Map.of(); // compatible with older images
+            try (var lines = new BufferedReader(new InputStreamReader(in, StandardCharsets.US_ASCII))) {
+                if (!"AIWNIOS-HCRT-STRING-DEFAULTS-1".equals(lines.readLine()))
+                    throw new IllegalStateException("Unexpected HCRT string default manifest");
+                String line;
+                while ((line = lines.readLine()) != null) {
+                    var fields = line.split("\t", -1);
+                    if (fields.length != 3 || !FUNCTIONS.containsKey(fields[0])
+                            || !fields[1].matches("[0-9]+")
+                            || fields[2].isEmpty() || fields[2].length() > 255
+                            || !fields[2].chars().allMatch(c -> c >= 0x20 && c <= 0x7e))
+                        throw new IllegalStateException("Malformed HCRT string default");
+                    var fn = FUNCTIONS.get(fields[0]);
+                    int index = Integer.parseInt(fields[1]);
+                    if (index >= fn.args().size() || fn.args().get(index).depth() != 1
+                            || fn.args().get(index).raw() != 2)
+                        throw new IllegalStateException("Invalid HCRT string default target: " + line);
+                    if (result.computeIfAbsent(fields[0], k -> new java.util.HashMap<>())
+                            .putIfAbsent(index, fields[2]) != null)
+                        throw new IllegalStateException("Duplicate HCRT string default: " + line);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot read HCRT string defaults", e);
+        }
+        for (var entry : result.entrySet())
+            entry.setValue(Map.copyOf(entry.getValue()));
+        return Map.copyOf(result);
+    }
+
+    static String stringDefault(String name, int index) {
+        var defaults = STRING_DEFAULTS.get(name);
+        return defaults == null ? null : defaults.get(index);
+    }
+
     private static Map<String, Prototype> load() {
         var functions = new LinkedHashMap<String, Prototype>();
         try (var in = KernelExports.class.getResourceAsStream("/hcrt-functions.tsv")) {

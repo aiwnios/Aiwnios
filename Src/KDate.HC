@@ -63,12 +63,12 @@ U0 Date2Struct(CDateStruct *_ds,CDate cdt)
   date-=i;
   if (YearStartDate(_ds->year+1)-i==365) {
     k=0;
-    while (date>=mon_start_days1[k+1] && k<11)
+    while (k<11 && date>=mon_start_days1[k+1])
       k++;
     date-=mon_start_days1[k];
   } else {
     k=0;
-    while (date>=mon_start_days2[k+1] && k<11)
+    while (k<11 && date>=mon_start_days2[k+1])
       k++;
     date-=mon_start_days2[k];
   }

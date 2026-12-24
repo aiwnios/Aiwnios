@@ -15,7 +15,7 @@ def verify_smoke(stdout):
     if proof != [SMOKE_PROOF] or states != [("51",""),("","Compiler: HolyC parser rejected source"),("85","")]:
         raise ValueError("The live JVM prompt did not recover and execute the next HolyC command")
 
-RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin", "kernel-types.tsv", "hcrt-functions.tsv", "hcrt-symbols.tsv", "hcrt-sources.tsv")
+RESOURCES = ("expression-argc.bin", "prompt-bitmap.bin", "kernel-types.tsv", "hcrt-functions.tsv", "hcrt-symbols.tsv", "hcrt-sources.tsv", "hcrt-string-defaults.tsv")
 CLASSES = {
     "HolyCLex", "HolyCLoop", "AirWordClass", "PromptHost", "LoopHost", "KernelTypes", "KernelExports", "HcrtSymbols", "GuestSymbols", "DesktopLinks", "BoundedLinks", "KernelHost", "HolyCKernelTypes",
     "LiveDataMemory", "LoopUnavailable", "GuestExceptions", "LexUnavailable", "HolyCLexHost", "CirLoopLowering", "CirWordLowering",

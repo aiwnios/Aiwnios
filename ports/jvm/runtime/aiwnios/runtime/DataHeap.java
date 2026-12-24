@@ -181,6 +181,7 @@ public final class DataHeap implements AutoCloseable {
     // always has its own confined arena, even in a shared heap.
     private static final class Block implements Scratch {
         final Arena arena;
+        final MemorySegment raw;
         final MemorySegment payload;
         final Heap heap;
         final long total;
@@ -193,8 +194,10 @@ public final class DataHeap implements AutoCloseable {
         boolean privateJob, jobDeleted, autoJob, taskDetached, taskBound;
         boolean guestObject;
 
-        Block(Arena arena, MemorySegment payload, Heap heap, long total, Thread frameOwner, Page page) {
+        Block(Arena arena, MemorySegment raw, MemorySegment payload, Heap heap, long total,
+                Thread frameOwner, Page page) {
             this.arena = arena;
+            this.raw = raw;
             this.payload = payload;
             this.heap = heap;
             this.total = total;
@@ -1423,12 +1426,31 @@ public final class DataHeap implements AutoCloseable {
     private synchronized void storeShared(long addr, long bits, int width) {
         var block = scalarStorage(addr);
         if (block == null) {
+            // HolyC's MAllocIdent stores Caller() in CMemUnused.caller1/caller2
+            // (payload-32 / payload-24). Expose only those two guest header
+            // words; HEAP, SIZE and all other host metadata stay protected.
+            if (width == Long.BYTES && storeCallerHeader(addr, bits))
+                return;
             var entry = readOnly.floorEntry(addr);
             if (entry != null && Long.compareUnsigned(addr - entry.getKey(), entry.getValue().size()) < 0)
                 throw new ReadOnlyStore();
             throw new IndexOutOfBoundsException("Live HolyC store is outside writable guest storage");
         }
         storeSegment(block, addr - block.address(), bits, width);
+    }
+
+    private boolean storeCallerHeader(long addr, long bits) {
+        for (long delta : new long[] {32, 24}) {
+            Block hit = blocks.containing(addr + delta);
+            if (hit == null || !hit.accessible() || hit.frameOwner != null || hit.privateJob)
+                continue;
+            long offset = addr - (hit.payload.address() - ALIGNED_HEADER);
+            if (offset != ALIGNED_HEADER - delta)
+                continue;
+            hit.raw.set(LE_LONG, offset, bits);
+            return true;
+        }
+        return false;
     }
 
     static void storeSegment(MemorySegment block, long offset, long bits, int width) {
@@ -1524,7 +1546,7 @@ public final class DataHeap implements AutoCloseable {
         long ptr = old.payload.address();
         if (blocks.get(ptr) != old || old.frameOwner != null || old.guestObject)
             throw new IllegalStateException("Unexpected auto-free job owner");
-        var next = new Block(old.arena, old.payload, old.heap, old.total, null, old.page);
+        var next = new Block(old.arena, old.raw, old.payload, old.heap, old.total, null, old.page);
         next.privateJob = next.autoJob = true;
         next.jobPins = 1;
         var view = new View(this, next, next.payload);
@@ -1591,6 +1613,29 @@ public final class DataHeap implements AutoCloseable {
             throw new IllegalArgumentException("Aiwnios task already has a data-heap binding");
         block.taskBound = true;
         return binding;
+    }
+
+    synchronized TaskBinding taskBinding(long task) {
+        return tasks.get(task);
+    }
+
+    /** Temporarily rebind a task to another registered heap (e.g. a prompt
+     * session's durable heap), retiring the previous task/heap binding. */
+    public synchronized TaskBinding replaceTask(long task, long heapHandle) {
+        TaskBinding prior = tasks.get(task);
+        if (prior != null)
+            prior.close();
+        return bindTask(task, heapHandle);
+    }
+
+    /** Restore the exact prior TaskBinding so its original owner can retire it. */
+    synchronized void restoreTask(TaskBinding binding) {
+        checkOpen();
+        if (tasks.putIfAbsent(binding.address, binding) != null)
+            throw new IllegalStateException("Aiwnios task already has a data-heap binding");
+        var block = blocks.get(binding.address);
+        if (block != null)
+            block.taskBound = true;
     }
 
     /** Unbind before reassigning the task heap; freeing the task also unbinds it. */
@@ -1858,7 +1903,7 @@ public final class DataHeap implements AutoCloseable {
             raw.set(LE_LONG_ALIGNED, ALIGNED_HEADER - HEADER + HEAP, heap.control.address());
             raw.set(LE_LONG_ALIGNED, ALIGNED_HEADER - HEADER + SIZE, total);
             ptr = raw.address() + ALIGNED_HEADER;
-            var block = new Block(arena, raw.asSlice(ALIGNED_HEADER, bytes), heap, total,
+            var block = new Block(arena, raw, raw.asSlice(ALIGNED_HEADER, bytes), heap, total,
                     scratch != null ? Thread.currentThread() : null, page);
             block.guestObject = guestObject;
             if (scratch != null)
@@ -2197,7 +2242,8 @@ public final class DataHeap implements AutoCloseable {
                     block = idle;
                     block.live = true;
                 } else {
-                    block = new Block(idle.arena, idle.payload, idle.heap, idle.total, idle.frameOwner, null);
+                    block = new Block(idle.arena, idle.raw, idle.payload, idle.heap, idle.total,
+                            idle.frameOwner, null);
                 }
                 block.payload.fill((byte) 0);
                 block.heap.account(block.total);

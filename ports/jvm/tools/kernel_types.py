@@ -34,15 +34,34 @@ def export_functions(work, lines):
         raise ValueError("Incomplete native HCRT function inventory")
     (work / "hcrt-functions.tsv").write_bytes(b"AIWNIOS-HCRT-FUNCTIONS-2\n" +
             b"\n".join(functions[k] for k in sorted(functions)) + b"\n")
-    sources = {}
-    pattern = rb"hcrt-src ([A-Za-z_]\w*) FL:(?:[A-Za-z]:|::)/Src/([A-Za-z_][A-Za-z0-9_]*\.(?:HC|HH)),(\d+)"
-    for line in lines:
-        match = re.fullmatch(pattern, line)
-        if match and match[1] in functions:
-            sources[match[1]] = (match[2], match[3])
-    (work / "hcrt-sources.tsv").write_bytes(
-        b"\n".join(b"\t".join((name, *sources[name])) for name in sorted(sources)) + b"\n")
+    return functions
 
+
+def export_string_defaults(work, lines, functions):
+    """Short printable string-literal default arguments of HCRT pointer params.
+
+    Non-null pointer defaults cannot cross the native/JVM address boundary, so
+    hcrt-functions.tsv leaves them as '-'. Projected HcrtKernel bodies need the
+    literal text to reproduce call sites such as Dir() -> Dir(".",FALSE).
+    """
+    rows = {}
+    for line in lines:
+        if not line.startswith(b"hcrt-dft-str "):
+            continue
+        parts = line.split(b" ", 3)
+        if len(parts) != 4 or not parts[2].isdigit() or not parts[3]:
+            raise ValueError(f"Bad native string default: {line!r}")
+        name, index, text = parts[1], int(parts[2]), parts[3]
+        if (name not in functions or index >= len(functions[name].split(b"\t")) - 6
+                or (name, index) in rows or len(text) > 255
+                or any(b < 0x20 or b > 0x7E for b in text)):
+            raise ValueError(f"Invalid native string default: {line!r}")
+        rows[(name, index)] = text
+    (work / "hcrt-string-defaults.tsv").write_bytes(
+        b"AIWNIOS-HCRT-STRING-DEFAULTS-1\n" +
+        b"".join(name + b"\t" + str(index).encode("ascii") + b"\t" + text + b"\n"
+                for (name, index), text in sorted(rows.items())))
+    return rows
 
 
 def export(work, binary, boot):
@@ -65,7 +84,16 @@ def export(work, binary, boot):
                          stdin=subprocess.DEVNULL, capture_output=True, env=env, timeout=30)
     if run.returncode:
         raise ValueError(f"Native JVM type oracle failed: {run.stdout[-1500:]!r} {run.stderr[-1500:]!r}")
-    export_functions(work, run.stdout.splitlines())
+    functions = export_functions(work, run.stdout.splitlines())
+    export_string_defaults(work, run.stdout.splitlines(), functions)
+    sources = {}
+    pattern = rb"hcrt-src ([A-Za-z_]\w*) FL:(?:[A-Za-z]:|::)/Src/([A-Za-z_][A-Za-z0-9_]*\.(?:HC|HH)),(\d+)"
+    for line in run.stdout.splitlines():
+        match = re.fullmatch(pattern, line)
+        if match and match[1] in functions:
+            sources[match[1]] = (match[2], match[3])
+    (work / "hcrt-sources.tsv").write_bytes(
+        b"\n".join(b"\t".join((name, *sources[name])) for name in sorted(sources)) + b"\n")
     rows = []
     identifiers = re.compile(rb"[A-Za-z_][A-Za-z_0-9]*|-")
     literal_names = re.compile(rb"[A-Za-z_\x80-\xff][A-Za-z_0-9\x80-\xff]{0,143}")
