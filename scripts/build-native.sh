@@ -420,17 +420,9 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     case "$lto_triple_arch" in amd64) lto_triple_arch=x86_64 ;; arm64) lto_triple_arch=aarch64 ;; esac
     case "$BUILD_HOST" in MINGW*|MSYS*|CYGWIN*|OpenBSD) target_flags=(--target="${lto_triple_arch}-unknown-linux-gnu") ;; esac
     python3 "$ROOT/tools/hcrt_patch_table.py" split "$staging/HCRT2.BIN" "$lto_dir/hdr_prefix.bin" "$lto_dir/base_code.bin"
-    if command -v mold >/dev/null 2>&1; then
-      "$lto_clang" "${target_flags[@]}" -flto=full -O3 -fPIC -fno-plt "${arch_flags[@]}" \
-        -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
-        -c "$lto_dir/hcrt_lto.ll" -o "$lto_dir/hcrt_lto.bc"
-      "$lto_clang" "${target_flags[@]}" -flto=full -O3 "${arch_flags[@]}" -fuse-ld=mold -nostdlib \
-        -Wl,-r "$lto_dir/hcrt_lto.bc" -o "$lto_dir/hcrt_lto_code.o"
-    else
-      "$lto_clang" "${target_flags[@]}" -O3 -fPIC -fno-plt "${arch_flags[@]}" \
-        -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
-        -c "$lto_dir/hcrt_lto.ll" -o "$lto_dir/hcrt_lto_code.o"
-    fi
+    "$lto_clang" "${target_flags[@]}" -O3 -fPIC -fno-plt "${arch_flags[@]}" \
+      -fno-stack-protector -fno-exceptions -fno-asynchronous-unwind-tables -Wno-override-module \
+      -c "$lto_dir/hcrt_lto.ll" -o "$lto_dir/hcrt_lto_code.o"
     printf '.section .hcrt.hdr.prefix,"a",@progbits\n.incbin "%s/hdr_prefix.bin"\n.section .hcrt.base,"ax",@progbits\n.incbin "%s/base_code.bin"\n' "$lto_dir" "$lto_dir" \
       | "$lto_clang" "${target_flags[@]}" -x assembler -c - -o "$lto_dir/hcrt_base.o"
     printf '.section .hcrt.patch,"a",@progbits\n.byte 0\n' \
