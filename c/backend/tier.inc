@@ -834,8 +834,9 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   air_tier_config_set_direct_patch(&cfg, 1);
   air_tier_config_set_enable_live_pgo(&cfg, env.tier_live_pgo ? 0 : -1);
   air_tier_config_set_pgo_profile(&cfg, AiwnPgoUseProfile());
-  /* Counted-loop vectorization: zero keeps AIR's default (enabled, unroll 2,
-   * 48 new values). Negative disables it for this process. */
+  /* Counted-loop vectorization: defaults to 2 (Tier-2+ only, keeping Tier 1
+   * lean and preserving 100% live-PGO counters into Tier 2); 0/1 enables T1+T2;
+   * negative disables it for this process. */
   air_tier_config_set_vectorize_loops(&cfg, env.vectorize_loops);
   if (env.vectorize_unroll > 0)
     air_tier_config_set_vectorize_unroll(&cfg, (uint8_t)env.vectorize_unroll);

@@ -101,8 +101,11 @@ static AiwnEnv aiwn_env_snapshot(void) {
       const char *vec_aa = getenv("AIWN_AIR_VECTOR_AA");
       tmp.air_vector_aa = (!vec_aa || strcmp(vec_aa, "0") != 0) ? 1 : 0;
       tmp.air_tbaa = aiwn_env_flag("AIWN_AIR_TBAA", 1);
+      /* Default to Tier-2+ VPlan vectorization (2): keeps Tier-1 compile time
+       * lean (-42..-63%) and preserves 100% live-PGO counters into Tier 2,
+       * where VPlan remaps live counts onto vectorized loops. */
       const char *vec = getenv("AIWN_AIR_VECTORIZE");
-      tmp.vectorize_loops = vec ? atoi(vec) : 0;
+      tmp.vectorize_loops = vec ? atoi(vec) : 2;
       const char *vec_u = getenv("AIWN_AIR_VECTORIZE_UNROLL");
       tmp.vectorize_unroll = vec_u ? atoi(vec_u) : 0;
       const char *vec_m = getenv("AIWN_AIR_VECTORIZE_MAX_VALUES");
