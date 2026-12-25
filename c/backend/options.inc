@@ -22,6 +22,7 @@ typedef struct AiwnEnv {
    * until an explicit environment request. */
   int tier_t2_threshold, tier_telemetry, tier_diag;
   int air_graph_regalloc, air_global_regalloc, air_t3_thread, air_t3_remat;
+  int air_vector_aa, air_tbaa;
   int vectorize_loops, vectorize_unroll, vectorize_max_values;
   const char *march;
   int hcrt_llvm_route, hcrt_llvm_early_capture, hcrt_llvm_lean;
@@ -97,6 +98,9 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.air_global_regalloc = (!glob_ra || strcmp(glob_ra, "0") != 0) ? 1 : 0;
       tmp.air_t3_thread = aiwn_env_flag("AIWN_AIR_T3_THREAD", 1);
       tmp.air_t3_remat = aiwn_env_flag("AIWN_AIR_T3_REMAT", 1);
+      const char *vec_aa = getenv("AIWN_AIR_VECTOR_AA");
+      tmp.air_vector_aa = (!vec_aa || strcmp(vec_aa, "0") != 0) ? 1 : 0;
+      tmp.air_tbaa = aiwn_env_flag("AIWN_AIR_TBAA", 1);
       const char *vec = getenv("AIWN_AIR_VECTORIZE");
       tmp.vectorize_loops = vec ? atoi(vec) : 0;
       const char *vec_u = getenv("AIWN_AIR_VECTORIZE_UNROLL");

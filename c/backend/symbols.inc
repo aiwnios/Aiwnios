@@ -321,6 +321,74 @@ int32_t CL_FunArgDefaultByName(const char *name, int64_t i, int64_t *out) {
   return 0;
 }
 
+/* Single-HashFind resolver for named call sites: avoids 4-15 redundant hash
+ * lookups and repeated members_lst walks per call site in block_lower.inc. */
+void CL_FunNamedLookup(const char *name, CLFunNamedInfo *out) {
+  memset(out, 0, sizeof *out);
+  out->arity = -1;
+  if (!name || !*name || !Fs || !Fs->hash_table)
+    return;
+  CHash *h = HashFind((char *)name, Fs->hash_table,
+                      HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
+  if (!h)
+    return;
+  if (h->type & HTT_FUN) {
+    CHashFun *fun = (CHashFun *)h;
+    out->found = 1;
+    out->fun = fun;
+    out->arity = (int32_t)fun->argc;
+    out->is_vargs = !!(fun->base.flags & CLSF_VARGS);
+    if (!(fun->base.flags & HC_FF_INTERNAL) && fun->fun_ptr &&
+        fun->fun_ptr != &DoNothing && fun->fun_ptr != INVALID_PTR) {
+      out->sym_val = fun->fun_ptr;
+      if (fun->base.flags & CLSF_CIMPORT_NAKED)
+        out->cimport_kind = 2;
+      else if (fun->base.flags & CLSF_CIMPORT)
+        out->cimport_kind = 1;
+      return;
+    }
+    CHash *exp_h = HashFind((char *)name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
+    if (!exp_h)
+      return;
+    h = exp_h;
+  }
+  if (h->type & HTT_GLBL_VAR) {
+    CHashGlblVar *glbl = (CHashGlblVar *)h;
+    out->sym_val = glbl->data_addr;
+    return;
+  }
+  if (h->type & HTT_EXPORT_SYS_SYM) {
+    CHashExport *e = (CHashExport *)h;
+    if (e->val && (void *)e->val != &DoNothing && (void *)e->val != INVALID_PTR)
+      out->sym_val = e->val;
+    out->cimport_kind = (!e->oval || (void *)e->val == (void *)e->oval) ? 2 : 1;
+  }
+}
+
+/* Single linear walk to fill default argument values for indices [start, end). */
+int32_t CL_FunArgDefaults(CHashFun *f, int32_t start, int32_t end, int64_t *out) {
+  if (!f || start >= end) return 0;
+  CMemberLst *m = f->base.members_lst;
+  for (int32_t i = 0; i < start && m; i++)
+    m = m->next;
+  for (int32_t i = start; i < end; i++) {
+    int64_t val = 0;
+    if (m) {
+      if (m->flags & MLF_DFT_AVAILABLE) {
+        if (m->member_class && m->member_class->raw_type == RT_F64) {
+          double d = m->dft_val_flt;
+          memcpy(&val, &d, 8);
+        } else {
+          val = m->dft_val;
+        }
+      }
+      m = m->next;
+    }
+    out[i - start] = val;
+  }
+  return 1;
+}
+
 int32_t CL_FunNodeArity(CHashFun *fun) {
   if (!fun)
     return -1;

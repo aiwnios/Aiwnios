@@ -517,6 +517,7 @@ pvl_restart1:
       case KW_NOREG:
 	LexExcept(cc,"Explicit reg/noreg variables are unavailable on e2k at ");
 #else
+	Bts(&tmpc->flags,Cf_EXPLICIT_REG);
 	_reg=REG_ALLOC;
 	if (Lex(cc)==TK_IDENT) {
 	  k=DefineMatch(cc->cur_str,"ST_U64_REGS");
@@ -531,6 +532,7 @@ pvl_restart1:
 	}
 	goto pvl_restart1;
       case KW_NOREG:
+	Bts(&tmpc->flags,Cf_EXPLICIT_REG);
 	_reg=REG_NONE;
 	Lex(cc);
 	goto pvl_restart1;

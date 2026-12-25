@@ -19,6 +19,7 @@
 
 #include "air/integer_lowering.h"
 #include "air/isa_features.h"
+#include "air/air_aa.h"
 #include "air/block_cfg.h"
 #include "air/block_inline.h"
 #include "air/block_licm.h"
@@ -92,6 +93,7 @@ typedef struct {
   /* Per-compile lowering tables */
   DataItem *data;
   int ndata, datacap;
+  int *data_map, data_map_cap;
   size_t statics_idx;
   struct {
     int data_idx;
@@ -123,6 +125,8 @@ typedef struct {
   unsigned sub_ret_var;
   unsigned argv_var;
   int has_argv_var;
+  int has_reg_spec;
+  int has_mem_asm;
   int jvm_image;
   const char *err;
 } AirLower;
@@ -139,6 +143,8 @@ static AirLower *air_get_ctx(void) {
 static void air_reset_ctx(AirLower *al) {
   for (int i = 0; i < al->ndata; i++) free(al->data[i].bytes);
   al->ndata = 0;
+  if (al->data_map && al->data_map_cap)
+    memset(al->data_map, 0, (size_t)al->data_map_cap * sizeof *al->data_map);
   al->statics_idx = SIZE_MAX;
   al->nasm_relocs = 0;
   al->ninline_relocs = 0;
@@ -172,6 +178,8 @@ static void air_reset_ctx(AirLower *al) {
 #endif
   al->pgo_cfg_hash = 0;
   al->pgo_has_hash = 0;
+  al->has_reg_spec = 0;
+  al->has_mem_asm = 0;
   al->cur_block = 0;
   al->sealed = 0;
   al->line = 0;
@@ -283,6 +291,29 @@ static unsigned air_start_block(AirLower *al) {
 }
 
 /* ---- Data items & labels ---- */
+static inline uintptr_t air_data_hash(DataKind kind, const CCodeMisc *m) {
+  return (((uintptr_t)m >> 4) ^ ((uintptr_t)kind * UINT64_C(2654435761))) *
+         UINT64_C(2654435761);
+}
+
+static void air_data_map_insert(AirLower *al, DataKind kind, const CCodeMisc *m,
+                                int idx) {
+  uintptr_t mask = (uintptr_t)(al->data_map_cap - 1);
+  uintptr_t h = air_data_hash(kind, m) & mask;
+  while (al->data_map[h]) h = (h + 1) & mask;
+  al->data_map[h] = idx + 1;
+}
+
+static void air_data_map_rebuild(AirLower *al, int new_cap) {
+  int *nm = (int *)calloc((size_t)new_cap, sizeof *nm);
+  if (!nm) return;
+  free(al->data_map);
+  al->data_map = nm;
+  al->data_map_cap = new_cap;
+  for (int i = 0; i < al->ndata; i++)
+    air_data_map_insert(al, al->data[i].kind, al->data[i].misc, i);
+}
+
 static DataItem *air_data_add(AirLower *al, DataKind kind, size_t align, CCodeMisc *misc) {
   if (al->ndata == al->datacap) {
     int nc = al->datacap ? al->datacap * 2 : 16;
@@ -291,11 +322,23 @@ static DataItem *air_data_add(AirLower *al, DataKind kind, size_t align, CCodeMi
     al->data = p;
     al->datacap = nc;
   }
-  DataItem *d = &al->data[al->ndata++];
+  int idx = al->ndata++;
+  DataItem *d = &al->data[idx];
   memset(d, 0, sizeof *d);
   d->kind = kind;
   d->align = align ? align : 1;
   d->misc = misc;
+  if (al->ndata > 8) {
+    if (!al->data_map || al->ndata * 2 > al->data_map_cap) {
+      int nc = al->data_map_cap ? al->data_map_cap * 2 : 32;
+      while (nc < al->ndata * 2) nc *= 2;
+      air_data_map_rebuild(al, nc);
+    } else {
+      air_data_map_insert(al, kind, misc, idx);
+    }
+  } else if (al->data_map && al->data_map_cap) {
+    air_data_map_insert(al, kind, misc, idx);
+  }
   return d;
 }
 
@@ -318,6 +361,17 @@ static int air_data_push(AirLower *al, DataItem *d, const void *src, size_t n) {
 }
 
 static int air_find_data(AirLower *al, DataKind kind, CCodeMisc *m) {
+  if (al->ndata > 8 && al->data_map && al->data_map_cap) {
+    uintptr_t mask = (uintptr_t)(al->data_map_cap - 1);
+    uintptr_t h = air_data_hash(kind, m) & mask;
+    while (al->data_map[h]) {
+      int idx = al->data_map[h] - 1;
+      if (al->data[idx].kind == kind && al->data[idx].misc == m)
+        return idx;
+      h = (h + 1) & mask;
+    }
+    return -1;
+  }
   for (int i = 0; i < al->ndata; i++)
     if (al->data[i].kind == kind && al->data[i].misc == m)
       return i;
@@ -401,6 +455,8 @@ typedef struct {
   int pin_slot;        /* index in f->pin_regs[] if PINNED */
   int raw;
   uint8_t scalar_addr_bytes;
+  uint8_t tbaa_declared; /* 1 for declared plain scalar globals (IC_GLOBAL) */
+  uint8_t tbaa_untyped;  /* 1 after lvalue/pointer IC_TYPECAST (HolyC punning) */
   uint32_t origin;
   int64_t known_addr;
   int vargs_n;
@@ -496,28 +552,53 @@ static void air_emit_bounds(AirLower *al, unsigned addr, int width) {
     air_emit(al, AIR_BOUNDS_CHECK, AIR_I64, addr, 0, 0, width, 0);
 }
 
-static unsigned air_load_mem(AirLower *al, unsigned addr, int raw) {
+static uint32_t air_holyc_tbaa_tag(const AirLower *al, int raw,
+                                   int declared, int untyped) {
+  if (untyped || al->has_reg_spec || al->has_mem_asm ||
+      !aiwn_env_snapshot().air_tbaa)
+    return 0;
+  uint32_t cls = 0;
+  switch (raw) {
+  case RT_I16i: case RT_U16i: cls = AIR_AA_C_INT16; break;
+  case RT_I32i: case RT_U32i: cls = AIR_AA_C_INT32; break;
+  case RT_I64i: case RT_U64i: cls = AIR_AA_C_INT64; break;
+  case RT_F64:                cls = AIR_AA_C_FLOAT64; break;
+  default: return 0; /* I8/U8/U0/PTR/FUNC stay untagged (may alias anything). */
+  }
+  return AIR_AA_C_SCALAR_TAG | cls | (declared ? AIR_AA_C_DECLARED : 0u);
+}
+
+static unsigned air_load_mem_tag(AirLower *al, unsigned addr, int raw, uint32_t tag) {
   int w = raw_bytes(raw);
   if (w == 0) w = 8;
   int sgn = !raw_unsigned(raw);
-  return air_emit(al, AIR_LOAD, AIR_I64, addr, 0, 0, w | (sgn << 4), 0);
+  return air_emit(al, AIR_LOAD, AIR_I64, addr, 0, 0, w | (sgn << 4), tag);
 }
 
-static unsigned air_load_f64(AirLower *al, unsigned addr) {
-  return air_emit(al, AIR_LOAD, AIR_F64, addr, 0, 0, 8 | (1 << 5), 0);
+static unsigned air_load_mem(AirLower *al, unsigned addr, int raw) {
+  return air_load_mem_tag(al, addr, raw, 0);
 }
 
-static void air_store_mem(AirLower *al, unsigned addr, int raw, unsigned val, int val_is_f64) {
+static unsigned air_load_f64_tag(AirLower *al, unsigned addr, uint32_t tag) {
+  return air_emit(al, AIR_LOAD, AIR_F64, addr, 0, 0, 8 | (1 << 5), tag);
+}
+
+static void air_store_mem_tag(AirLower *al, unsigned addr, int raw,
+                              unsigned val, int val_is_f64, uint32_t tag) {
   if (raw == RT_U0) return;
   if (raw == RT_F64 && val_is_f64) {
-    air_emit(al, AIR_STORE, AIR_F64, addr, val, 0, 8 | (1 << 5), 0);
+    air_emit(al, AIR_STORE, AIR_F64, addr, val, 0, 8 | (1 << 5), tag);
     return;
   }
   if (val_is_f64)
     val = air_emit(al, AIR_BITCAST_F2I, AIR_I64, val, 0, 0, 0, 0);
   int w = raw_bytes(raw);
   if (w == 0) return;
-  air_emit(al, AIR_STORE, AIR_I64, addr, val, 0, w, 0);
+  air_emit(al, AIR_STORE, AIR_I64, addr, val, 0, w, tag);
+}
+
+static void air_store_mem(AirLower *al, unsigned addr, int raw, unsigned val, int val_is_f64) {
+  air_store_mem_tag(al, addr, raw, val, val_is_f64, 0);
 }
 
 static unsigned air_ensure_bits(AirLower *al, AirVal *v) {
@@ -540,12 +621,15 @@ static unsigned air_ensure_bits(AirLower *al, AirVal *v) {
     return air_emit(al, AIR_PIN_GET, AIR_I64, 0, 0, 0, v->pin_reg, 0);
   unsigned addr = air_lval_addr(al, v);
   if (!v->is_frame) air_emit_bounds(al, addr, raw_bytes(v->raw));
-  unsigned r = air_load_mem(al, addr, v->raw);
+  uint32_t tag = air_holyc_tbaa_tag(al, v->raw, v->tbaa_declared, v->tbaa_untyped);
+  unsigned r = air_load_mem_tag(al, addr, v->raw, tag);
   v->kind = AVK_RVALUE;
   v->val = r;
   v->is_f64_ssa = 0;
   v->is_frame = 0;
   v->addr_in_var = 0;
+  v->tbaa_declared = 0;
+  v->tbaa_untyped = 0;
   return r;
 }
 
@@ -573,12 +657,15 @@ static unsigned air_ensure_f64(AirLower *al, AirVal *v) {
   if (v->kind == AVK_LVALUE) {
     unsigned addr = air_lval_addr(al, v);
     if (!v->is_frame) air_emit_bounds(al, addr, 8);
-    unsigned r = air_load_f64(al, addr);
+    uint32_t tag = air_holyc_tbaa_tag(al, RT_F64, v->tbaa_declared, v->tbaa_untyped);
+    unsigned r = air_load_f64_tag(al, addr, tag);
     v->kind = AVK_RVALUE;
     v->val = r;
     v->is_f64_ssa = 1;
     v->is_frame = 0;
     v->addr_in_var = 0;
+    v->tbaa_declared = 0;
+    v->tbaa_untyped = 0;
     return r;
   }
   unsigned b = air_ensure_bits(al, v);
@@ -637,7 +724,8 @@ static void air_store_lvalue(AirLower *al, const AirVal *v, int raw,
   } else if (v->kind == AVK_LVALUE) {
     unsigned addr = air_lval_addr(al, v);
     if (!v->is_frame) air_emit_bounds(al, addr, raw_bytes(raw));
-    air_store_mem(al, addr, raw, val, val_is_f64);
+    uint32_t tag = air_holyc_tbaa_tag(al, raw, v->tbaa_declared, v->tbaa_untyped);
+    air_store_mem_tag(al, addr, raw, val, val_is_f64, tag);
   } else {
     al->err = "store to non-lvalue";
   }
@@ -929,15 +1017,35 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   int has_pinned = 0, regvar_regs[AIWN_MAX_REG_VAR + 1] = {0}, label_nodes = 0;
   int64_t statics_size = 0, min_off = 0;
   int dbg_min = 0, dbg_max = 0;
+  unsigned argc = info->param_count > 0 ? (unsigned)info->param_count : 0;
+  uint32_t pro_args_stk[32];
+  uint32_t *pro_args = (!info->has_cur_fun && argc > 32)
+      ? (uint32_t *)malloc((size_t)argc * sizeof *pro_args)
+      : pro_args_stk;
+  if (!pro_args) { free(nodes); al->err = "oom pro_args"; return 0; }
+  unsigned npro_args = 0;
   for (uint32_t w = 1; w < (uint32_t)n; w++) {
     if (!ir->order[w]) continue;
     nodes[nnodes++] = (int)w;
     const CLFlatNode *nd = FLAT_AT(w);
+    if (!info->has_cur_fun &&
+        (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR)) {
+      if (npro_args < argc) pro_args[npro_args] = w;
+      npro_args++;
+    }
     if (nd->line > 0) {
       if (!dbg_min || nd->line < dbg_min) dbg_min = nd->line;
       if (nd->line > dbg_max) dbg_max = nd->line;
     }
     if (nd->op == IC_LABEL && CL_NODE_MISC(nd)) label_nodes++;
+    if (nd->op == IC_RAW_BYTES) {
+      uint64_t cregs = 0, cmeta = 0;
+      int valid = AirAsmContractFind((const void *)(uintptr_t)nd->integer,
+                                     &cregs, &cmeta) &&
+                  ((cmeta >> 24) & 1);
+      if (!valid || ((cmeta >> 16) & 3) != 0)
+        al->has_mem_asm = 1;
+    }
     if ((nd->op == IC_IREG || nd->op == IC_FREG) &&
         nd->integer == (uint64_t)AIWN_PINNED_R15) {
 #if AIWN_BLOCK_RISC
@@ -978,6 +1086,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       al->f.pin_regs[al->f.npins++] = r;
     }
   }
+  al->has_reg_spec = (info->has_explicit_reg != 0) || (al->f.npins > 0);
 
   /* ---- Data pre-scan (statics, strings, relocs, globals, AOT jmptabs) ---- */
   if (statics_size > 0) {
@@ -1027,24 +1136,27 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   }
 
   /* ---- Parameters metadata ---- */
-  unsigned argc = info->param_count > 0 ? (unsigned)info->param_count : 0;
   al->f.argc = argc;
   if (argc > al->f.param_cap) {
     unsigned nc = argc < 16 ? 16 : argc * 2;
     uint8_t *p = (uint8_t *)realloc(al->f.param_f64, nc);
-    if (!p) { free(nodes); al->err = "oom params"; return 0; }
+    if (!p) { if (pro_args != pro_args_stk) free(pro_args); free(nodes); al->err = "oom params"; return 0; }
     al->f.param_f64 = p;
     al->f.param_cap = nc;
   }
   int *praw = (int *)calloc(argc ? argc : 1, sizeof *praw);
-  for (unsigned i = 0; i < argc; i++) {
-    if (info->has_cur_fun) {
-      praw[i] = CL_FunMemberRaw(cc, i);
-    } else {
-      uint32_t argi = CL_ProArgIndex(cc, i);
+  int pkind_stk[32], *pkind = argc > 32 ? (int *)calloc(argc, sizeof *pkind) : pkind_stk;
+  int64_t poff_stk[32], *poff = argc > 32 ? (int64_t *)calloc(argc, sizeof *poff) : poff_stk;
+  if (info->has_cur_fun) {
+    CL_FunMemberParams(cc, argc, praw, pkind, poff);
+    for (unsigned i = 0; i < argc; i++)
+      al->f.param_f64[i] = (uint8_t)(praw[i] == RT_F64);
+  } else {
+    for (unsigned i = 0; i < argc; i++) {
+      uint32_t argi = i < npro_args ? pro_args[i] : CL_NODE_NONE;
       praw[i] = (argi > 1 && argi < (uint32_t)n) ? FLAT_PREV(argi)->raw : RT_I64i;
+      al->f.param_f64[i] = (uint8_t)(praw[i] == RT_F64);
     }
-    al->f.param_f64[i] = (uint8_t)(praw[i] == RT_F64);
   }
 
   /* ---- Control-flow pre-scan (labels, sub_call, short-circuit &&/||, relcmp chains) ---- */
@@ -1068,7 +1180,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (al->nlabels == al->labelcap) {
         int nc = al->labelcap ? al->labelcap * 2 : 16;
         void *p = realloc(al->labels, (size_t)nc * sizeof *al->labels);
-        if (!p) { free(nodes); free(praw); al->err = "oom labels"; return 0; }
+        if (!p) {
+          if (pro_args != pro_args_stk) free(pro_args);
+          if (pkind != pkind_stk) free(pkind);
+          if (poff != poff_stk) free(poff);
+          free(nodes); free(praw); al->err = "oom labels"; return 0;
+        }
         al->labels = p;
         al->labelcap = nc;
       }
@@ -1172,8 +1289,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 
   if (info->has_cur_fun) {
     for (unsigned i = 0; i < argc; i++) {
-      int64_t off = 0;
-      int kind = CL_FunMemberSlot(cc, i, &off), raw = CL_FunMemberRaw(cc, i);
+      int kind = pkind[i], raw = praw[i];
+      int64_t off = poff[i];
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
 #if AIWN_BLOCK_NATIVE
@@ -1205,10 +1322,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
     }
   } else {
-    int64_t cnt = CL_ProArgCount(cc);
-    if (cnt != info->param_count) { al->err = "prologue arg mismatch"; goto fail; }
+    if ((int64_t)npro_args != info->param_count) { al->err = "prologue arg mismatch"; goto fail; }
     for (unsigned i = 0; i < argc; i++) {
-      uint32_t argi = CL_ProArgIndex(cc, i);
+      uint32_t argi = pro_args[i];
       if (argi == CL_NODE_NONE || argi <= 1 || argi >= (uint32_t)n) {
         al->err = "prologue arg out of range";
         goto fail;
@@ -1510,10 +1626,14 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           int idx = air_find_data(al, DK_RELOC, m);
           if (idx < 0) { al->err = "global reloc missing"; goto fail_stack; }
           unsigned slot = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
-          stack[sp++] = av_l(air_load_mem(al, slot, RT_I64i), CL_GlobalRawType(g), (uint32_t)r);
+          AirVal lv = av_l(air_load_mem(al, slot, RT_I64i), CL_GlobalRawType(g), (uint32_t)r);
+          lv.tbaa_declared = (uint8_t)(CL_GlobalIsScalar(g) ? 1 : 0);
+          stack[sp++] = lv;
         } else {
           unsigned a = air_imm(al, (uint64_t)(uintptr_t)p, AIR_I64);
-          stack[sp++] = av_l(a, CL_GlobalRawType(g), (uint32_t)r);
+          AirVal lv = av_l(a, CL_GlobalRawType(g), (uint32_t)r);
+          lv.tbaa_declared = (uint8_t)(CL_GlobalIsScalar(g) ? 1 : 0);
+          stack[sp++] = lv;
         }
       } else {
         al->err = "unknown global kind";
@@ -1594,7 +1714,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
         }
         if (!has_ptr) ptr = air_ensure_bits(al, &src);
-        stack[sp++] = av_l(ptr, nd->raw, (uint32_t)r);
+        AirVal lv = av_l(ptr, nd->raw, (uint32_t)r);
+        if (src.origin < (uint32_t)n && FLAT_AT(src.origin)->op == IC_TYPECAST)
+          lv.tbaa_untyped = 1;
+        stack[sp++] = lv;
       }
       break;
     }
@@ -1909,6 +2032,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #endif
           src.raw = tr;
           src.origin = (uint32_t)r;
+          if (ty == IC_TYPECAST) {
+            src.tbaa_declared = 0;
+            src.tbaa_untyped = 1;
+          }
           stack[sp++] = src;
         } else {
           stack[sp++] = av_r(air_ensure_bits(al, &src), tr, 0, (uint32_t)r);
@@ -2127,15 +2254,23 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
 #endif
       int orig_nargs = nargs;
+      CLFunNamedInfo named = {0};
+      int named_loaded = 0;
       if (al->is_aot && cname && *cname) {
-        int ar = CL_FunArityByName(cname);
-        if (ar > nargs && !CL_FunVargsByName(cname)) {
+        CL_FunNamedLookup(cname, &named);
+        named_loaded = 1;
+        if (named.arity > nargs && !named.is_vargs) {
+          int ar = named.arity;
           ba = (unsigned *)realloc(ba, (size_t)ar * sizeof *ba);
-          for (int i = nargs; i < ar; i++) {
-            int64_t def = 0;
-            CL_FunArgDefaultByName(cname, i, &def);
-            ba[i] = air_imm(al, (uint64_t)def, AIR_I64);
-          }
+          int64_t defs_stk[16];
+          int missing = ar - nargs;
+          int64_t *defs = missing > 16
+              ? (int64_t *)calloc((size_t)missing, sizeof *defs)
+              : defs_stk;
+          CL_FunArgDefaults(named.fun, nargs, ar, defs);
+          for (int i = nargs; i < ar; i++)
+            ba[i] = air_imm(al, (uint64_t)defs[i - nargs], AIR_I64);
+          if (defs != defs_stk) free(defs);
           nargs = ar;
         }
       }
@@ -2340,7 +2475,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           AirCallArg *ca = calloc(argc_c ? argc_c : 1, sizeof *ca);
           if (!ca) { free(pv); free(ba); al->err = "oom e2k import arguments"; goto fail_stack; }
           for (unsigned i = 0; i < argc_c; ++i) {
-            ca[i].is_f64 = naked && CL_GlobalFunArgRaw(fg, i) == RT_F64;
+            ca[i].is_f64 = naked && CL_GlobalFunArgIsF64(fg, i);
             ca[i].val = ca[i].is_f64 ? air_emit(al, AIR_BITCAST_I2F, AIR_F64, ba[i], 0, 0, 0, 0) : ba[i];
           }
           unsigned faddr;
@@ -2372,7 +2507,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           int argc_c = CL_GlobalFunArity(fg);
           AirCallArg *ca = (AirCallArg *)calloc((size_t)(argc_c > 0 ? argc_c : 1), sizeof *ca);
           for (int i = 0; i < argc_c; i++) {
-            int isf = CL_GlobalFunArgRaw(fg, i) == RT_F64;
+            int isf = CL_GlobalFunArgIsF64(fg, i);
             unsigned v = i < nargs ? ba[i] : air_imm(al, 0, AIR_I64);
             if (isf) v = air_emit(al, AIR_BITCAST_I2F, AIR_F64, v, 0, 0, 0, 0);
             ca[i].val = v;
@@ -2407,15 +2542,23 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
          * before both `hf` and `IC_I64`/`IC_RELOC` so every F64 C-import
          * (Sin, ASin, ACos, ATan, Exp, Ln, Log2, Log10, Round, Floor, Ceil,
          * ...) receives its raw IEEE-754 bits in GPRs on every ABI. */
-        int is_ffi_thunk =
-            jvm_return_raw == RT_UNDEF &&
-            ((call_addr != 0 && CL_IsFFIThunk(call_addr)) ||
-             (hf && (CL_FunNodeFlags(hf) & CLSF_CIMPORT) &&
-                    !(CL_FunNodeFlags(hf) & CLSF_CIMPORT_NAKED)) ||
-             ((fnode->op == IC_RELOC || fnode->op == IC_SHORT_ADDR) &&
-              cname && *cname &&
-              (CL_FunCImportKindByName(cname) == 1 ||
-               CL_IsFFIThunk((uint64_t)(uintptr_t)CL_SymValByName(cname)))));
+        int is_ffi_thunk = 0;
+        if (jvm_return_raw == RT_UNDEF) {
+          if ((call_addr != 0 && CL_IsFFIThunk(call_addr)) ||
+              (hf && (CL_FunNodeFlags(hf) & CLSF_CIMPORT) &&
+                     !(CL_FunNodeFlags(hf) & CLSF_CIMPORT_NAKED))) {
+            is_ffi_thunk = 1;
+          } else if ((fnode->op == IC_RELOC || fnode->op == IC_SHORT_ADDR) &&
+                     cname && *cname) {
+            if (!named_loaded) {
+              CL_FunNamedLookup(cname, &named);
+              named_loaded = 1;
+            }
+            if (named.cimport_kind == 1 ||
+                CL_IsFFIThunk((uint64_t)(uintptr_t)named.sym_val))
+              is_ffi_thunk = 1;
+          }
+        }
         const FnSig *sig = (hf || is_ffi_thunk) ? NULL : fnsig_find(call_addr);
         int argc_c = hf ? CL_FunNodeArity(hf) : sig ? (int)sig->nargs : -1;
         if (argc_c > 0 && argc_c != nargs) {
@@ -3085,6 +3228,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   free(sc_after_fix);
   free(sc_skip_fix);
   free(chain);
+  if (pro_args != pro_args_stk) free(pro_args);
+  if (pkind != pkind_stk) free(pkind);
+  if (poff != poff_stk) free(poff);
   free(praw);
   free(nodes);
   if (!al->f.skip_verify && !air_valid(&al->f)) { al->err = "air_valid failed"; return 0; }
@@ -3110,6 +3256,9 @@ fail:
   free(sc_after_fix);
   free(sc_skip_fix);
   free(chain);
+  if (pro_args != pro_args_stk) free(pro_args);
+  if (pkind != pkind_stk) free(pkind);
+  if (poff != poff_stk) free(poff);
   free(praw);
   free(nodes);
   return 0;
@@ -3897,7 +4046,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     hcrt_llvm_capture_aot(al, cc);
     hcrt_early_captured = 1;
   }
-  if (eff_opt >= 2 && !al->f.nasms && !al->f.npins) {
+  if (eff_opt >= 2 && !al->f.nasms && !al->f.npins && !al->has_reg_spec) {
     al->f.enable_unroll = 1;
     al->f.loop_vectorize = (uint8_t)(tier_env.vectorize_loops >= 0 ? 1 : 0);
     if (tier_env.vectorize_unroll > 0)
@@ -3909,6 +4058,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                            AIR_X64_OPT_VECTOR_SSA | AIR_X64_OPT_CALL_AFFINITY |
                            AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT |
                            AIR_X64_OPT_STRICT_ALIAS;
+    if (tier_env.air_vector_aa)
+      al->f.x64_opt_flags |= AIR_X64_OPT_VECTOR_AA;
     if (tier_env.air_global_regalloc)
       al->f.x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
     /* .ll-route experiment: skip AIR-only loop/frame transforms that LLVM
@@ -4181,6 +4332,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   air_pgo_hints_free(&al->pgo_hints);
   al->pgo_cfg_hash = 0;
   al->pgo_has_hash = 0;
+  al->has_reg_spec = 0;
+  al->has_mem_asm = 0;
 
   /* ---- Lay out data blob & allocate 16-byte-aligned code+data buffer ---- */
   size_t cur = 0;

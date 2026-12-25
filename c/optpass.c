@@ -1261,8 +1261,23 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     for (i = 0; i != cnt; ++i)
       off = place_frame_slot(mv[i].m, off);
   } else {
-    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next)
+    unsigned pi = 0;
+    unsigned pargc = cctrl->cur_fun && cctrl->cur_fun->argc > 0
+        ? (unsigned)cctrl->cur_fun->argc : 0;
+    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
       off = place_frame_slot(m, off);
+      if (pi < pargc && pi < 16) {
+        int32_t raw = m->member_class ? (int32_t)m->member_class->raw_type : RT_U0;
+        cctrl->cur_fun->param_slots[pi] = (CLParamSlot){
+            .raw = raw,
+            .kind = m->reg >= 0 ? (int8_t)(raw == RT_F64 ? 2 : 1) : 0,
+            .off = m->reg >= 0 ? (int64_t)m->reg : m->off,
+        };
+      }
+      pi++;
+    }
+    if (cctrl->cur_fun && pargc <= 16 && pi >= pargc)
+      cctrl->cur_fun->param_slots_ready = 1;
   }
   if (cctrl->cur_fun)
     cctrl->cur_fun->base.sz = off; // Stack size

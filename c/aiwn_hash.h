@@ -93,6 +93,7 @@ typedef struct CHashClass {
 // Set by __PrsBindCSymbol for symbols bound to host C code.
 #define CLSF_CIMPORT       4 // bound to a C function
 #define CLSF_CIMPORT_NAKED 8 // bound to the raw C function (no STK_* wrapper)
+#define CLSF_EXPLICIT_REG  16 // function has explicit reg/noreg param or local
 
   int64_t member_cnt, ptr_star_cnt, raw_type, flags, use_cnt, sz;
   struct CHashClass *base_class;
@@ -115,11 +116,20 @@ typedef struct CHashExport {
 #endif
 } CHashExport;
 
+typedef struct CLParamSlot {
+  int32_t raw;
+  int8_t kind; /* 0 = frame offset, 1 = GPR reg, 2 = FPR reg */
+  int64_t off;
+} CLParamSlot;
+
 typedef struct CHashFun {
   CHashClass base;
   char *import_name;
   CHashClass *return_class;
   int64_t argc;
+  uint64_t f64_arg_mask; /* bit i = 1 iff parameter i (0..63) has raw_type == RT_F64 */
+  uint8_t param_slots_ready;
+  CLParamSlot param_slots[16];
   void *fun_ptr;
   void *orig_fun_ptr;
 #if defined(__e2k__) || defined(__e2k)

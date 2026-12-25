@@ -53,6 +53,7 @@ typedef struct CLFuncInfo {
   int32_t has_cur_fun;
   int32_t strings_on_heap;
   int32_t is_aot;
+  int32_t has_explicit_reg;
 } CLFuncInfo;
 
 typedef struct AsmRelocOut {
@@ -70,6 +71,8 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out);
 int64_t CL_FunMemberCount(CCmpCtrl *cc);
 int32_t CL_FunMemberSlot(CCmpCtrl *cc, int64_t i, int64_t *out);
 int32_t CL_FunMemberRaw(CCmpCtrl *cc, int64_t i);
+int32_t CL_FunMemberParams(CCmpCtrl *cc, unsigned argc, int *raw_out,
+                           int *kind_out, int64_t *off_out);
 const char *CL_CurFuncName(CCmpCtrl *cc);
 const char *CL_AotFunName(CCmpCtrl *cc);
 uint32_t CL_ProArgIndex(CCmpCtrl *cc, int64_t i);
@@ -94,9 +97,11 @@ int32_t CL_GlobalKind(CHashGlblVar *g);
 void *CL_GlobalPtr(CHashGlblVar *g);
 void *CL_GlobalOrigPtr(CHashGlblVar *g);
 int32_t CL_GlobalRawType(CHashGlblVar *g);
+int32_t CL_GlobalIsScalar(CHashGlblVar *g);
 int32_t CL_GlobalFunFlags(CHashGlblVar *g);
 int32_t CL_GlobalFunArity(CHashGlblVar *g);
 int32_t CL_GlobalFunArgRaw(CHashGlblVar *g, int64_t i);
+int32_t CL_GlobalFunArgIsF64(CHashGlblVar *g, int64_t i);
 int32_t CL_GlobalFunRetRaw(CHashGlblVar *g);
 const char *CL_GlobalName(CHashGlblVar *g);
 
@@ -113,6 +118,16 @@ int32_t CL_FunCImportKindByAddr(void *addr);
 int32_t CL_FunArgRawByAddr(void *addr, int64_t i);
 int32_t CL_FunVargsByAddr(void *addr);
 int32_t CL_FunArgDefaultByName(const char *name, int64_t i, int64_t *out);
+typedef struct CLFunNamedInfo {
+  int32_t found;
+  int32_t arity;
+  int32_t is_vargs;
+  int32_t cimport_kind;
+  void *sym_val;
+  CHashFun *fun;
+} CLFunNamedInfo;
+void CL_FunNamedLookup(const char *name, CLFunNamedInfo *out);
+int32_t CL_FunArgDefaults(CHashFun *f, int32_t start, int32_t end, int64_t *out);
 void *CL_SymValByName(const char *name);
 
 int32_t CL_AsmRelocCount(void *relocs);

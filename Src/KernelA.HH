@@ -847,6 +847,7 @@ public class CHashDefineStr:CHashSrcSym
 
 #define Cf_EXTERN		0
 #define Cf_INTERNAL_TYPE	1
+#define Cf_EXPLICIT_REG		2
 
 public class CHashClass:CHashSrcSym
 {//See $LK,"PrsClassNew",A="MN:PrsClassNew"$(). base_class of $LK,"CHashFun",A="MN:CHashFun"$

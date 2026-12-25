@@ -726,13 +726,16 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
    * regalloc, rematerialization, vector SSA, var-home reuse, CFG threading,
    * and PGO-guided i-cache layout — even when PGO fell back to static weights
    * or SLP itself is skipped due to pins/asm. */
+  AiwnEnv tenv = aiwn_env_snapshot();
   f->x64_opt_flags |= AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
                       AIR_X64_OPT_CALL_AFFINITY | AIR_X64_OPT_STRICT_ALIAS |
                       AIR_X64_OPT_REMAT | AIR_X64_OPT_VAR_HOME_REUSE;
+  if (tenv.air_vector_aa)
+    f->x64_opt_flags |= AIR_X64_OPT_VECTOR_AA;
   if (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll) {
     f->x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_VECTOR_SSA |
                         AIR_X64_OPT_ICACHE_LAYOUT;
-    if (aiwn_env_snapshot().air_global_regalloc && !f->npins)
+    if (tenv.air_global_regalloc && !f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
   if (f->nasms || f->npins)

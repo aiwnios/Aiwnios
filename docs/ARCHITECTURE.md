@@ -75,20 +75,24 @@ Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ 
   Caller ──▶ Immutable RX Entry Stub (tail-jumps via te->target)
                      │
                      ├── T0 (Baseline): fast direct emit, decrements call counter
-                     │         │ (threshold hit -> atomic CAS on te->state)
+                     │         │ (t0 = 4 for loop fns, 16 otherwise -> CAS on te->state)
                      │         ▼
-                     ├── T1 (Warm): lean x64 flags (CMOV_COST/SHARED_EPILOGUE/
-                     │         │    CALL_AFFINITY) + certified SLP +
-                     │         │    FAST/EGRAPH list schedule + live PGO counters
-                     │         │ (hotness threshold -> atomic CAS on te->state)
+                     ├── T1 (Warm): lean x64 flags (CMOV_COST | SHARED_EPILOGUE |
+                     │         │    CALL_AFFINITY | STRICT_ALIAS | VECTOR_AA |
+                     │         │    REMAT | VAR_HOME_REUSE), zero-alloc stack-bitset
+                     │         │    SSA (<=32 slots), capped SLP (4 packs / 64-op win),
+                     │         │    FAST schedule (E2K pre-RA OFF), live PGO counters
+                     │         │ (t1 = t0/2 = 8 for loop fns, t0*8 otherwise -> CAS)
                      │         ▼
                      ├── T2 (Peak): measured/synthesized PGO block_counts[] +
-                     │              LICM + PGO/unroll-gated CFG_THREAD/VECTOR_SSA/
-                     │              VAR_HOME_REUSE/ICACHE_LAYOUT (zero counter overhead)
+                     │         │    1-slab wide SSA (<=128 slots) + LICM + full SLP
+                     │         │    (16 packs + FMA) + counted-loop VPlan +
+                     │         │    CFG_THREAD | VECTOR_SSA | ICACHE_LAYOUT |
+                     │         │    GLOBAL_REGALLOC + FAST schedule (zero counters)
                      │         │ (opt-in AIWN_TIER3=1)
                      │         ▼
-                     └── T3 (Turbo): rematerialization + graph-coloring regalloc
-                                     + CFG jump threading
+                     └── T3 (Turbo): EGRAPH saturation + 32-pack SLP + opt-in
+                                     graph-coloring regalloc & CFG jump threading
 ```
 
 Three invariants keep this fast and crash-proof under 16-core contention:
@@ -97,19 +101,21 @@ Three invariants keep this fast and crash-proof under 16-core contention:
 2. **Wait-free multi-core promotion:** An atomic CAS on `te->state` (`T0 -> COMPILING_T1 -> T1 -> COMPILING_T2 -> T2`) guarantees that exactly one core compiles each tier-up while every other core keeps executing the current tier without blocking. Once Tier 2 lands, the cloned IR snapshot is freed and the function runs forever with zero profiling counter overhead.
 3. **Clean task teardown:** Every `AirTierEntry` is tracked against its owning `CHeapCtrl` (`c/backend/tier.inc`) so `HeapCtrlDel` waits cleanly for any in-flight promotion and reclaims all snapshots and PGO arrays without mutating `CHeapCtrl`'s HolyC ABI.
 
-### Inside the Pre-RA Collider: E-Graph + Apter-64 (`vendor/air/src/sched.c`)
+### Inside the Pre-RA Collider: E-Graph + Apter-64 + Wide-Op AA (`vendor/air/src/sched.c`)
 
 Conventional instruction schedulers suffer from a frustrating conservation law: they can only *permute* the operations you handed them. If HolyC computed `(((a + b) + c) + d)`, a list scheduler stares at a 3-cycle serial chain and shrugs.
 
-At Tier 2 and optimized AOT, non-x86 targets use `AIR_SCHED_MODE_EGRAPH` (x86-64 defaults to `AIR_SCHED_MODE_FAST` because e-graph/Apter-64 overhead does not pay off in practice there; override with `AIWN_AIR_SCHED=3`). `AIR_SCHED_MODE_EGRAPH` runs **bounded e-graph equality saturation** over each scheduling region before placing a single instruction:
+Cross-arch non-LTO profiling showed that `AIR_SCHED_MODE_FAST` beats `AIR_SCHED_MODE_EGRAPH` on both compile latency and runtime across T1 and T2 on OoO/RISC targets, while E2K skips pre-RA scheduling entirely in favor of its post-RA VLIW scheduler (`e2k_sched.c`). `AIR_SCHED_MODE_EGRAPH` is reserved for explicit Tier 3 (`AIWN_TIER3=1`), optimized AOT, or `AIWN_AIR_SCHED=3`, and runs **bounded e-graph equality saturation** over each scheduling region before placing a single instruction:
 - **Hashconsed GVN/CSE** with constant-right commutative canonicalization (`a + b` and `b + a` collapse into the same equivalence class).
 - **Algebraic identities & power-of-2 strength reduction** (`x * 8 -> x << 3`, cutting `lat_mul` down to `lat_alu`).
 - **Distributive factoring** (`a*c + b*c -> (a + b)*c`) and **associative tree-height balancing** (`(((a+b)+c)+d) -> (a+b) + (c+d)`), cutting critical-path latency and exposing instruction-level parallelism.
-- A strictly monotonic **Knuth-Dijkstra cost model** extracts the lowest-latency, lowest-pressure equivalent DAG in place without growing `AirFunction.v[]`.
+- **Snapshot-coordinate `last_use` & regalloc/Ershov-aware extraction:** eliminates mid-loop liveness rescans (`ae_compute_ershov`, `ae_window_peak_pressure`) and extracts the lowest-latency, spill-safe equivalent DAG in place without growing `AirFunction.v[]`.
 
 Next comes **Apter-64 columnar bitmask scheduling**: for any region with `N <= 64` instructions (the overwhelming majority of basic blocks), dependency edges live on the stack in three `uint64_t[64]` bitmask arrays (`preds`, `succs`, `operands`). Adding an edge is a single bitwise OR; checking whether an instruction is ready is a single bitmask test. No heap-allocated CSR edge lists, no pointer chasing—benchmarking shows Apter-64 runs **1.08× to 1.79× faster** than CSR lists (and `64 < N <= 256` falls back seamlessly to CSR).
 
-Both tiers rank ready instructions with a bidirectional (`Top` + `Bot` frontier) cascade modeled after LLVM's `GenericScheduler::tryCandidate`:
+Both scheduling lanes consume AIR's **wide-op byte-range & restrict-root alias analysis** (`AIR_X64_OPT_VECTOR_AA`, enabled by default in Aiwnios AOT + T1/T2/T3; override with `AIWN_AIR_VECTOR_AA=0`), classifying exact footprints of `AIR_V128_*`, `AIR_V256_*`, and `AIR_MEM(SET|CPY|CMP)_SMALL` across RLE, private-frame DSE, LICM, and Apter-64/CSR `MEM_RMW` edges without collapsing disjoint vector chunks into a barrier. An opt-in declared-scalar HolyC TBAA mode (`AIWN_AIR_TBAA=1`, default OFF to preserve HolyC bit-punning) tags only non-cast declared scalar globals and clean dereferences, and automatically disables itself on lvalue/pointer `IC_TYPECAST`, functions with explicit `reg`/`noreg` specifiers (`CLSF_EXPLICIT_REG` / `Cf_EXPLICIT_REG` mirrored via `c/hc_ir_mirror.h`), or inline `asm {}` blocks without a memory-transparent Assemblair contract (`memory == 0`).
+
+Both tiers rank ready instructions with a bidirectional (`Top` + `Bot` frontier) cascade modeled after LLVM's `GenericScheduler::tryCandidate` (with GCC-style pressure-only pre-RA mode on OoO targets under `AIR_SCHED_MODE_FAST`):
 
 ```text
   RegExcess ──▶ RegCritical ──▶ LatencyStall ──▶ RegMax ──▶

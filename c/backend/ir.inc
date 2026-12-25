@@ -170,6 +170,7 @@ static int64_t CountProArgs(CCmpCtrl *cc) {
   }
   return n;
 }
+#include "hc_ir_mirror.h"
 void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
   memset(out, 0, sizeof *out);
   out->has_cur_fun = !!cc->cur_fun;
@@ -179,7 +180,12 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
     out->frame_size = cc->cur_fun->base.sz;
     out->param_count = cc->cur_fun->argc;
     out->is_vargs = !!(cc->cur_fun->base.flags & CLSF_VARGS);
+    out->has_explicit_reg = !!(cc->cur_fun->base.flags & CLSF_EXPLICIT_REG);
   } else {
+    const HcCHashFun *hfun =
+        (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+    if (hfun)
+      out->has_explicit_reg = !!(hfun->base.flags & HC_CF_EXPLICIT_REG);
     CIRArray *a = cc->code_ctrl->ir;
     out->frame_size = 0;
     if (a) {
@@ -360,6 +366,39 @@ int32_t CL_FunMemberRaw(CCmpCtrl *cc, int64_t i) {
   CMemberLst *m = MemberAt(cc, i);
   return m ? m->member_class->raw_type : RT_U0;
 }
+int32_t CL_FunMemberParams(CCmpCtrl *cc, unsigned argc, int *raw_out,
+                           int *kind_out, int64_t *off_out) {
+  if (!cc->cur_fun) return 0;
+  CHashFun *fun = cc->cur_fun;
+  if (fun->param_slots_ready && argc <= 16) {
+    for (unsigned i = 0; i < argc; i++) {
+      if (raw_out) raw_out[i] = fun->param_slots[i].raw;
+      if (kind_out) kind_out[i] = fun->param_slots[i].kind;
+      if (off_out) off_out[i] = fun->param_slots[i].off;
+    }
+    return 1;
+  }
+  CMemberLst *m = fun->base.members_lst;
+  for (unsigned i = 0; i < argc; i++) {
+    if (!m) {
+      if (raw_out) raw_out[i] = RT_U0;
+      if (kind_out) kind_out[i] = -1;
+      if (off_out) off_out[i] = 0;
+      continue;
+    }
+    int raw = m->member_class ? (int)m->member_class->raw_type : RT_U0;
+    if (raw_out) raw_out[i] = raw;
+    if (m->reg >= 0) {
+      if (kind_out) kind_out[i] = (raw == RT_F64) ? 2 : 1;
+      if (off_out) off_out[i] = m->reg;
+    } else {
+      if (kind_out) kind_out[i] = 0;
+      if (off_out) off_out[i] = m->off;
+    }
+    m = m->next;
+  }
+  return 1;
+}
 const char *CL_CurFuncName(CCmpCtrl *cc) {
   if (!cc->cur_fun || !cc->cur_fun->base.base.str)
     return "";
@@ -463,6 +502,12 @@ int32_t CL_GlobalRawType(CHashGlblVar *g) {
     return RT_FUNC;
   return g->var_class ? g->var_class->raw_type : RT_UNDEF;
 }
+int32_t CL_GlobalIsScalar(CHashGlblVar *g) {
+  if (!g || (g->base.type & HTT_FUN) || !g->var_class)
+    return 0;
+  return g->var_class->ptr_star_cnt == 0 && g->var_class->member_cnt == 0 &&
+         g->dim.next == NULL && g->dim.total_cnt <= 1;
+}
 int32_t CL_GlobalFunFlags(CHashGlblVar *g) {
   return (g->base.type & HTT_FUN) ? (int32_t)((CHashFun *)g)->base.flags : 0;
 }
@@ -477,6 +522,13 @@ int32_t CL_GlobalFunArgRaw(CHashGlblVar *g, int64_t i) {
   while (m && i-- > 0)
     m = m->next;
   return m && m->member_class ? m->member_class->raw_type : RT_U0;
+}
+int32_t CL_GlobalFunArgIsF64(CHashGlblVar *g, int64_t i) {
+  if (!(g->base.type & HTT_FUN) || i < 0)
+    return 0;
+  if (i < 64)
+    return (((CHashFun *)g)->f64_arg_mask & (UINT64_C(1) << i)) != 0;
+  return CL_GlobalFunArgRaw(g, i) == RT_F64;
 }
 int32_t CL_GlobalFunRetRaw(CHashGlblVar *g) {
   if (!(g->base.type & HTT_FUN))
