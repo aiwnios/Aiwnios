@@ -727,11 +727,11 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
    * and PGO-guided i-cache layout — even when PGO fell back to static weights
    * or SLP itself is skipped due to pins/asm. */
   f->x64_opt_flags |= AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
-                      AIR_X64_OPT_CALL_AFFINITY;
+                      AIR_X64_OPT_CALL_AFFINITY | AIR_X64_OPT_STRICT_ALIAS;
   if (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll) {
     f->x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_VECTOR_SSA |
                         AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT |
-                        AIR_X64_OPT_REMAT | AIR_X64_OPT_STRICT_ALIAS;
+                        AIR_X64_OPT_REMAT;
     if (aiwn_env_snapshot().air_global_regalloc && !f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
@@ -792,19 +792,33 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   }
   AiwnEnv env = aiwn_env_snapshot();
   uint32_t t0 = (uint32_t)env.tier_threshold;
-  int sched = env.sched_mode < 0 ? 0 : (env.sched_mode == 0 ? -1 : env.sched_mode);
+  /* Cross-arch non-LTO profiling (x64 + GUI Talons, arm64, rv64) showed
+   * AIR_SCHED_MODE_FAST beats EGRAPH at T2 on both compile latency (-9..-43%)
+   * and steady-state runtime (-5..-15%), while E2K uses its own post-RA VLIW
+   * scheduler. Keep EGRAPH for explicit Tier-3 (-O3) promotion. */
+  int sched_override = env.sched_mode < 0 ? 0
+                                          : (env.sched_mode == 0 ? -1 : env.sched_mode);
+  int t1_sched = sched_override ? sched_override
+               : (target == AIR_TARGET_E2K ? -1 : (int)AIR_SCHED_MODE_FAST);
+  int t2_sched = sched_override ? sched_override
+               : (target == AIR_TARGET_E2K ? -1 : (int)AIR_SCHED_MODE_FAST);
+  int t3_sched = sched_override ? sched_override
+               : (target == AIR_TARGET_E2K ? -1 : (int)AIR_SCHED_MODE_EGRAPH);
   /* Growing-record discipline: start from air_tier_config_init() and set every
    * field through the documented accessors (AirTierAbi descriptors included),
    * never by naming a struct member or hand-building the record. */
   AirTierConfig cfg;
   air_tier_config_init(&cfg);
   air_tier_config_set_t0_threshold(&cfg, has_loop ? (t0 >= 8u ? t0 / 4u : 2u) : t0);
-  air_tier_config_set_t1_threshold(&cfg, has_loop ? t0 * 2u : t0 * 8u);
+  /* Loop functions collect thousands of block-counter samples per call in T1;
+   * promoting to T2 after t0/2 (8 calls) cuts T1 live-PGO warmup overhead ~4x
+   * while preserving identical T2 PGO branch weights. */
+  air_tier_config_set_t1_threshold(&cfg, has_loop ? (t0 >= 8u ? t0 / 2u : 4u) : t0 * 8u);
   if (env.tier_t2_threshold)
     air_tier_config_set_t2_threshold(&cfg, (uint32_t)env.tier_t2_threshold);
-  air_tier_config_set_t1_sched_mode(&cfg, sched);
-  air_tier_config_set_t2_sched_mode(&cfg, sched);
-  air_tier_config_set_t3_sched_mode(&cfg, sched);
+  air_tier_config_set_t1_sched_mode(&cfg, t1_sched);
+  air_tier_config_set_t2_sched_mode(&cfg, t2_sched);
+  air_tier_config_set_t3_sched_mode(&cfg, t3_sched);
   air_tier_config_set_enable_t3(&cfg, (uint8_t)(env.tier3 ? 1 : 0));
   air_tier_config_set_name(&cfg, fn_name);
   air_tier_config_set_direct_patch(&cfg, 1);

@@ -155,13 +155,15 @@ add_library(backend_c ${_aiwn_backend_lib_type}
 if (AIWN_WASM OR AIWN_WASM_HCRT OR NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/wasm.c")
 endif ()
+if (NOT AIWN_WASM)
+  target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/tier.c")
+endif ()
 if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
     "${AIWN_AIR_DIR}/src/jvm.c"
     "${AIWN_AIR_DIR}/src/llvm_emit.c"
     "${AIWN_AIR_DIR}/src/risc.c"
     "${AIWN_AIR_DIR}/src/s390x.c"
-    "${AIWN_AIR_DIR}/src/tier.c"
     "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
     "${AIWN_AIR_DIR}/src/x64_sysv.c"
     "${AIWN_AIR_DIR}/src/x64_win64.c")
