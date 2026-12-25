@@ -548,6 +548,12 @@ static void hcrt_llvm_finish_locked(void) {
                      hcrt_llvm_state.slots[i].sym, (++idx < n_used) ? "," : "");
     hcrt_sb_puts(&hcrt_llvm_state.ll, "], section \"llvm.metadata\"\n");
   }
+  /* Declare PIC Level = 2 explicitly so any downstream LTO plugin (including
+   * mold -Wl,-r / LLVMgold) preserves RIP-relative PIC codegen instead of
+   * falling back to static 32-bit jump-table relocations. */
+  hcrt_sb_puts(&hcrt_llvm_state.ll,
+               "!llvm.module.flags = !{!0}\n"
+               "!0 = !{i32 8, !\"PIC Level\", i32 2}\n");
 
   hcrt_sb_printf(&syms, "meta\t%u\t%u\n",
                  hcrt_llvm_state.captured, hcrt_llvm_state.declined);
