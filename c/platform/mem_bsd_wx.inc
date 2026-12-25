@@ -854,6 +854,38 @@ void AiwnUnmapCodePair(void *exec, size_t len) {
 #if AIWN_OS_OPENBSD
 static int64_t obsd_shm_lock;
 
+/* Reserve a contiguous PROT_NONE low-2 GiB arena during single-threaded
+ * process startup so OpenBSD's randomized mmap() in concurrent threads (libc,
+ * pthread_create, SDL) cannot place a mapping inside our code range between
+ * mquery() and mmap(MAP_FIXED). Slices are carved under obsd_shm_lock with
+ * zero TOCTOU window. */
+static uintptr_t obsd_low_arena_cur;
+static uintptr_t obsd_low_arena_end;
+
+#if defined(__OpenBSD__)
+__attribute__((constructor)) static void obsd_reserve_low_code_arena(void) {
+  static const size_t sizes[] = {256ull << 20, 128ull << 20, 64ull << 20};
+  for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+    size_t want = sizes[si];
+    for (uintptr_t probe = (256ull << 20); probe + want <= (1ull << 31);
+         probe += (16ull << 20)) {
+      if (mquery((void *)probe, want, PROT_NONE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED) {
+        void *r = mmap((void *)probe, want, PROT_NONE,
+                       MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if (r == (void *)probe) {
+          obsd_low_arena_cur = probe;
+          obsd_low_arena_end = probe + want;
+          return;
+        }
+        if (r != MAP_FAILED)
+          munmap(r, want);
+      }
+    }
+  }
+}
+#endif
+
 static void *OBSD_SexyGetLow32(int64_t len, int fd) {
   static int64_t ps = 0;
   static void *low;
@@ -863,6 +895,15 @@ static void *OBSD_SexyGetLow32(int64_t len, int fd) {
     /* Start at 256 MiB (well above ELF text/bss/brk and ld.so) to avoid
      * racing with low-address mappings while staying strictly below 2 GiB. */
     low = (void *)(uintptr_t)(256ull << 20);
+  }
+  if (len > 0 && obsd_low_arena_cur &&
+      (uintptr_t)len <= obsd_low_arena_end - obsd_low_arena_cur) {
+    uintptr_t step = ((uintptr_t)len + (uintptr_t)ps - 1u) & ~((uintptr_t)ps - 1u);
+    if (step <= obsd_low_arena_end - obsd_low_arena_cur) {
+      void *chosen = (void *)obsd_low_arena_cur;
+      obsd_low_arena_cur += step;
+      return chosen;
+    }
   }
   for (attempt = 0; attempt != 2; attempt++) {
     while ((uintptr_t)low + (uintptr_t)len <= (1ull << 31) &&

@@ -491,13 +491,13 @@ run_bsd_vm() {
   local base_url img_name key_name port net_dev cpu_extra prep_cmd run_env
   if [[ "$os" == "openbsd" ]]; then
     base_url="https://github.com/anyvm-org/openbsd-builder/releases/download/v2.1.1"
-    img_name="openbsd-7.8"
-    key_name="openbsd-7.8-host.id_rsa"
+    img_name="openbsd-8.0"
+    key_name="openbsd-8.0-host.id_rsa"
     port=2224
     net_dev="virtio-net-pci"
     cpu_extra=""
     prep_cmd="export PATH=/usr/local/bin:\$PATH && pkg_add -I cmake sdl2 bash python%3 && (command -v python3 >/dev/null 2>&1 || { py=\$(ls /usr/local/bin/python3.[0-9]* 2>/dev/null | grep -E '/python3\\.[0-9]+\$' | head -n 1); [ -n \"\$py\" ] && ln -sf \"\$py\" /usr/local/bin/python3; })"
-    run_env="export PATH=/usr/local/bin:\$PATH CC=clang"
+    run_env="export PATH=/usr/local/bin:\$PATH CC=clang CXX=clang++ AIWN_OBSD_FAULT=1 AIWN_TIER_TRACE=1"
   else
     base_url="https://github.com/anyvm-org/netbsd-builder/releases/download/v2.2.9"
     img_name="netbsd-10.1"

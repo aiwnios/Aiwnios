@@ -727,11 +727,11 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
    * and PGO-guided i-cache layout — even when PGO fell back to static weights
    * or SLP itself is skipped due to pins/asm. */
   f->x64_opt_flags |= AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
-                      AIR_X64_OPT_CALL_AFFINITY | AIR_X64_OPT_STRICT_ALIAS;
+                      AIR_X64_OPT_CALL_AFFINITY | AIR_X64_OPT_STRICT_ALIAS |
+                      AIR_X64_OPT_REMAT | AIR_X64_OPT_VAR_HOME_REUSE;
   if (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll) {
     f->x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_VECTOR_SSA |
-                        AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT |
-                        AIR_X64_OPT_REMAT;
+                        AIR_X64_OPT_ICACHE_LAYOUT;
     if (aiwn_env_snapshot().air_global_regalloc && !f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
