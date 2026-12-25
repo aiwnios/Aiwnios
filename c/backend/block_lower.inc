@@ -4104,19 +4104,25 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     }
   }
   /* AIR pre-RA instruction scheduling:
-   *   - x86-64 uses FAST (list scheduling); EGRAPH/apter64 is slower to
-   *     compile and empirically not faster in practice on x86-64.
-   *   - Non-x86 AOT / Tier-2+ uses EGRAPH; Tier-0 stays OFF. */
+   *   - E2K disables pre-RA scheduling entirely (lperf on Elbrus-8SV confirmed
+   *     zero benefit over its native post-RA VLIW hyperblock scheduler).
+   *   - x86-64 / AArch64 / RV64 use FAST (pressure-gated on OoO; latency on RV64).
+   *   - Tier-0 stays OFF. */
   {
-#if AIWN_ARCH_X86_64
-    const AirSchedMode x86_default_sm = AIR_SCHED_MODE_FAST;
+#if AIWN_ARCH_E2K
+    const AirSchedMode arch_default_sm = AIR_SCHED_MODE_OFF;
+    const AirSchedMode arch_t1_sm = AIR_SCHED_MODE_OFF;
+#elif AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
+    const AirSchedMode arch_default_sm = AIR_SCHED_MODE_FAST;
+    const AirSchedMode arch_t1_sm = AIR_SCHED_MODE_FAST;
 #else
-    const AirSchedMode x86_default_sm = AIR_SCHED_MODE_EGRAPH;
+    const AirSchedMode arch_default_sm = AIR_SCHED_MODE_EGRAPH;
+    const AirSchedMode arch_t1_sm = AIR_SCHED_MODE_FAST;
 #endif
     AirSchedMode sm = tier_env.sched_mode >= 0
                         ? (AirSchedMode)tier_env.sched_mode
-                        : (al->is_aot || eff_opt >= 2 ? x86_default_sm
-                           : (eff_opt == 1 ? AIR_SCHED_MODE_FAST : AIR_SCHED_MODE_OFF));
+                        : (al->is_aot || eff_opt >= 2 ? arch_default_sm
+                           : (eff_opt == 1 ? arch_t1_sm : AIR_SCHED_MODE_OFF));
     if (sm != AIR_SCHED_MODE_OFF) {
       AirSchedStats sched_st = {0};
       if (!air_schedule(&al->f, &al->alloc, target, sm, &sched_st)) {

@@ -511,8 +511,10 @@ void AiwnWasmYield(int64_t self, int64_t next) {
       if (next_core >= 0 && next_core < AIWN_WASM_CORE_COUNT) {
         __atomic_fetch_add(&aiwn_wasm_core_wake[next_core], 1,
                            __ATOMIC_SEQ_CST);
+#ifdef __wasm_atomics__
         __builtin_wasm_memory_atomic_notify(
             (int *)&aiwn_wasm_core_wake[next_core], 1);
+#endif
       }
       return;
     }
