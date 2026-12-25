@@ -148,6 +148,7 @@ typedef struct __attribute__((packed)) HcCHashTable {
 #define HC_HTF_RESOLVE    0x20000000u
 #define HC_CF_EXTERN      1u       /* bit Cf_EXTERN (0) in CHashClass.flags */
 #define HC_CF_EXPLICIT_REG (1u << 2) /* bit Cf_EXPLICIT_REG (2) in CHashClass.flags */
+#define HC_CF_FRAME_ADDR_TAKEN (1u << 3) /* bit Cf_FRAME_ADDR_TAKEN (3) in CHashClass.flags */
 #define HC_FF_INTERNAL    (1u << 12) /* bit Ff_INTERNAL (12) in CHashFun.flags */
 
 // Faithful port of HashStr/HashMix/HashFind from Src/KHashA.HC:1-49.  The

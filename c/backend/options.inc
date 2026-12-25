@@ -27,6 +27,9 @@ typedef struct AiwnEnv {
   const char *march;
   int hcrt_llvm_route, hcrt_llvm_early_capture, hcrt_llvm_lean;
   int holyc_regva;
+  int cir_known_calls, cir_typed_locals, cir_typed_trace;
+  int cir_value_args, cir_value_args_trace, cir_struct_addr;
+  int mem_origin_census;
 #if AIWN_ARCH_E2K
   uint32_t e2k_opt_flags_aot, e2k_opt_flags_jit;
   int e2k_stats, e2k_ssa, e2k_packed, e2k_packed_banks;
@@ -117,6 +120,31 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.hcrt_llvm_lean = aiwn_env_flag("AIWN_HCRT_LLVM_LEAN", 1);
       const char *regva = getenv("AIWN_HOLYC_REGVA");
       tmp.holyc_regva = (!regva || strcmp(regva, "0") != 0) ? 1 : 0;
+      {
+        const char *kc = getenv("AIWN_CIR_KNOWN_CALLS");
+#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_WIN64 && !AIWN_ARCH_WASM && !AIWN_ARCH_E2K
+        tmp.cir_known_calls = (!kc || strcmp(kc, "0") != 0) ? 1 : 0;
+#else
+        tmp.cir_known_calls = (kc && !strcmp(kc, "1")) ? 1 : 0;
+#endif
+        const char *tl = getenv("AIWN_CIR_TYPED_LOCALS");
+#if (AIWN_ARCH_E2K && AIWN_E2K_DEFAULT_TYPED_LOCALS) || AIWN_ARCH_WASM
+        tmp.cir_typed_locals = (!tl || !*tl) ? 1 : (!strcmp(tl, "1") || !strcmp(tl, "on")) ? 1 : 0;
+#else
+        tmp.cir_typed_locals = (tl && !strcmp(tl, "1")) ? 1 : 0;
+#endif
+        tmp.cir_typed_trace = getenv("AIWN_CIR_TYPED_TRACE") != NULL;
+        const char *va = getenv("AIWN_CIR_VALUE_ARGS");
+#if AIWN_ARCH_E2K && !AIWN_E2K_DEFAULT_VALUE_ARGS
+        tmp.cir_value_args = (va && (!strcmp(va, "1") || !strcmp(va, "on"))) ? 1 : 0;
+#else
+        tmp.cir_value_args = (!va || !*va) ? 1 : (!strcmp(va, "1") || !strcmp(va, "on")) ? 1 : 0;
+#endif
+        tmp.cir_value_args_trace = getenv("AIWN_CIR_VALUE_ARGS_TRACE") != NULL;
+        const char *sa = getenv("AIWN_CIR_STRUCT_ADDR");
+        tmp.cir_struct_addr = (sa && !strcmp(sa, "1")) ? 1 : 0;
+        tmp.mem_origin_census = aiwn_env_flag("AIWN_MEM_ORIGIN_CENSUS", 1);
+      }
 #if AIWN_ARCH_E2K
       {
         uint32_t f = 0;

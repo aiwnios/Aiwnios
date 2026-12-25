@@ -971,12 +971,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
 #define FLAT_PREV(i) CL_IrNode(ir, CL_IrPrevExec(ir, (uint32_t)(i)))
   int n = ir->n_order;
-  uint64_t value_args = CL_PrepareValueArgs(cc, info);
-  static _Thread_local int struct_addr_mode;
-  if (!struct_addr_mode) {
-    const char *opt = getenv("AIWN_CIR_STRUCT_ADDR");
-    struct_addr_mode = opt && !strcmp(opt, "1") && !AiwnCirLegacyOpt() ? 1 : -1;
-  }
+  int saw_frame_escape = 0;
+  uint64_t value_args =
+#if AIWN_BLOCK_NATIVE
+      al->jvm_image ? 0 :
+#endif
+      CL_PrepareValueArgs(cc, info);
+  int struct_addr_mode = (aiwn_env_snapshot().cir_struct_addr && !AiwnCirLegacyOpt()) ? 1 : -1;
   al->is_aot = info->is_aot != 0;
   al->strings_on_heap = info->strings_on_heap != 0;
   al->f.is_aot = al->is_aot;
@@ -998,8 +999,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   /* The borrowed HolyC JIT body has prologue IR but no C cur_fun.
    * Classify returns from its declared type, not the last expression;
    * an executable top-level thunk still uses the integer result ABI. */
-  if (!al->is_aot && cc->backend_user_data4)
-    al->ret_f64 = air_holyc_result(cc) == RT_F64;
+  if (!al->is_aot && cc->backend_user_data4) {
+    int hr = air_holyc_result(cc);
+    al->ret_f64 = hr == RT_F64;
+    if (!decl_fun) is_void_ret = (hr == RT_U0);
+  }
 #endif
   al->f.ret_f64 = al->ret_f64;
   int vararg_p = info->is_vargs || fun_is_vargs(decl_fun);
@@ -1505,8 +1509,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     case IC_STORE: {
       if (sp < 2) { al->err = "store underflow"; goto fail_stack; }
       AirVal val = stack[--sp], dest = stack[--sp];
-      unsigned bits = air_ensure_bits(al, &val);
-      air_store_lvalue(al, &dest, nd->raw, bits, 0);
+      if (is_f64(nd->raw) && is_f64(val.raw)) {
+        unsigned fv = air_ensure_f64(al, &val);
+        air_store_lvalue(al, &dest, nd->raw, fv, 1);
+      } else {
+        unsigned bits = air_ensure_bits(al, &val);
+        air_store_lvalue(al, &dest, nd->raw, bits, 0);
+      }
       break;
     }
 
@@ -1730,7 +1739,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (sp < 1) { al->err = "addr_of underflow"; goto fail_stack; }
       AirVal src = stack[--sp];
       unsigned a;
-      if (src.kind == AVK_LVALUE) a = air_lval_addr(al, &src);
+      if (src.kind == AVK_LVALUE) {
+        if (src.is_frame) saw_frame_escape = 1;
+        a = air_lval_addr(al, &src);
+      }
       else if (src.kind == AVK_PINNED) a = air_emit(al, AIR_PIN_ADDR, AIR_I64, 0, 0, 0, src.pin_slot, 0);
       else if (src.kind == AVK_RVALUE) a = air_ensure_bits(al, &src);
       else { al->err = "addr_of non-addressable"; goto fail_stack; }
@@ -1765,6 +1777,33 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (sp < 2) { al->err = "assign underflow"; goto fail_stack; }
       AirVal right = stack[--sp], lhs = stack[--sp];
       int lr = lhs.raw;
+      /* Native F64 SSA path for plain and arithmetic compound F64 assignments:
+       * avoids VMOVQ GPR<->XMM ping-pong and GPR-store/XMM-load forwarding
+       * stalls, and keeps pure F64 frame locals uniform AIR_F64 so scalar frame
+       * promotion places them in XMM registers from T0 onward. */
+      if (is_f64(lr) && (ty == IC_EQ || ty == IC_ADD_EQ || ty == IC_SUB_EQ ||
+                         ty == IC_MUL_EQ || ty == IC_DIV_EQ)) {
+        unsigned rf = air_ensure_f64(al, &right);
+        if (ty != IC_EQ) {
+          unsigned oldf;
+          if (lhs.kind == AVK_LVALUE) {
+            unsigned addr = air_lval_addr(al, &lhs);
+            if (!lhs.is_frame) air_emit_bounds(al, addr, 8);
+            uint32_t tag = air_holyc_tbaa_tag(al, RT_F64, lhs.tbaa_declared, lhs.tbaa_untyped);
+            oldf = air_load_f64_tag(al, addr, tag);
+          } else {
+            AirVal lhs_tmp = lhs;
+            oldf = air_ensure_f64(al, &lhs_tmp);
+          }
+          AirOp fop = ty == IC_ADD_EQ ? AIR_FADD : ty == IC_SUB_EQ ? AIR_FSUB
+                    : ty == IC_MUL_EQ ? AIR_FMUL : AIR_FDIV;
+          rf = air_emit(al, fop, AIR_F64, oldf, rf, 0, 0, 0);
+        }
+        if (lhs.kind != AVK_RVALUE)
+          air_store_lvalue(al, &lhs, lr, rf, 1);
+        stack[sp++] = av_r(rf, lr, 1, (uint32_t)r);
+        break;
+      }
       unsigned rb = air_ensure_bits(al, &right);
       if (ty == IC_EQ && is_f64(lr) != is_f64(right.raw)) {
         if (is_f64(lr))
@@ -2813,6 +2852,22 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
              * wrapper calling a shadowed/imported symbol is never self-TCO'd. */
             if (hf && decl_fun) {
               is_self_call = (hf == decl_fun);
+            } else if (!is_short && cc->backend_user_data4 &&
+                       callee_val < al->f.nv && al->f.v[callee_val].op == AIR_LOAD &&
+                       al->f.v[callee_val].a < al->f.nv) {
+              const AirValue *av = &al->f.v[al->f.v[callee_val].a];
+              uint64_t slot_addr = 0;
+              int have_slot = 0;
+              if (av->op == AIR_IMM) {
+                slot_addr = av->imm; have_slot = 1;
+              } else if (av->op == AIR_ADD && av->a < al->f.nv && av->b < al->f.nv &&
+                         al->f.v[av->a].op == AIR_IMM && al->f.v[av->b].op == AIR_IMM) {
+                slot_addr = al->f.v[av->a].imm + al->f.v[av->b].imm; have_slot = 1;
+              }
+              const HcCHashFun *hfun =
+                  (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+              if (have_slot && slot_addr == (uint64_t)(uintptr_t)&hfun->exe_addr)
+                is_self_call = 1;
             } else if (fnode->op == IC_RELOC && self_name && *self_name &&
                        cname && *cname && !strcmp(cname, self_name)) {
               is_self_call = 1;
@@ -3215,6 +3270,15 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     if (blk >= al->f.nb) { al->err = "unresolved sub_ret"; goto fail_stack; }
     al->f.block[sub_patches[i].blk].target = blk;
   }
+
+  /* Preserve main HolyC frontend (Src/) non-escaping frame classification directly
+   * onto AirFunction.cir_frame_private so AIR AA/DSE/RLE skip escape rediscovery.
+   * Reject any function that allocated extra_frame (varargs/indirect arg arrays)
+   * or materialized an escaping frame address during lowering. */
+  if (!info->has_frame_addr_taken && !saw_frame_escape && !al->f.extra_frame &&
+      !al->f.has_setjmp && !al->f.nasms && !al->f.npins && !al->f.is_vararg &&
+      !al->has_reg_spec)
+    al->f.cir_frame_private = 1;
 
   /* Universal IR-level self-tail-recursion -> loop TCO. Runs unconditionally
    * across all tiers and backends (native, WASM, JVM) so deep tail recursion
@@ -4007,11 +4071,29 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
        * for minimal JIT latency, while loopy statements promote eagerly. */
       eff_opt = tier_has_loop ? 2 : 0;
     } else if (air_tier_eligible(target, al, bootstrap, dbg, jit_fn)) {
+      /* Wire zero-alloc O(N) x64 emitter/AA optimizations into Tier 0 so cold
+       * and single-shot JIT bodies benefit from remat, mem-ALU folding, shared
+       * epilogues, var-home reuse, and AA-backed local RLE/DSE without adding
+       * any extra IR pass. */
+      al->f.x64_opt_flags |= AIR_X64_OPT_REMAT | AIR_X64_OPT_VAR_HOME_REUSE |
+                             AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
+                             AIR_X64_OPT_CALL_AFFINITY | AIR_X64_OPT_STRICT_ALIAS;
+      if (tier_env.air_vector_aa)
+        al->f.x64_opt_flags |= AIR_X64_OPT_VECTOR_AA;
       /* AIR runs air_mark_sibling_tail_calls in T1/T2 but not T0; mark once
        * before snapshotting so mutual/indirect tail recursion stays O(1) stack
        * even during Tier-0 warmup. */
       if (al->f.ncalls) (void)air_mark_sibling_tail_calls(&al->f);
-      const char *tname = (jit_fn && *jit_fn) ? jit_fn : "<jit_fn>";
+      const char *tname = (jit_fn && *jit_fn) ? jit_fn : NULL;
+#if AIWN_BLOCK_NATIVE
+      if (!tname && cc->backend_user_data4) {
+        const HcCHashFun *hfun =
+            (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+        if (hfun->base.base.base.str && *hfun->base.base.base.str)
+          tname = (const char *)hfun->base.base.base.str;
+      }
+#endif
+      if (!tname) tname = "<jit_fn>";
       size_t tier_total = 0;
       char *entry = (char *)aiwn_tier_compile_entry(target, al, heap, tname,
                                                     tier_has_loop, &tier_total);
@@ -4076,7 +4158,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       (void)air_promote_scalar_frame_slots(&al->f);
       /* Run counted-loop VPlan vectorization and bounded known-trip unroll
        * on canonical pre-SSA loop IR before local simplify reshapes IVs. */
-      if (al->f.loop_vectorize) {
+      if (al->f.loop_vectorize &&
+          !(al->is_aot && bootstrap && hcrt_llvm_route_requested())) {
         AirFunction widened = {0};
         int nvec = air_vectorize_counted_loop(&al->f, &widened, target);
         if (nvec > 0) {
@@ -4116,7 +4199,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                                               AIR_SLP_FMA_NONTRAPPING);
       if (slp_w)
         __atomic_fetch_add(&aiwn_stat_slp_widenings, slp_w, __ATOMIC_RELAXED);
-      if (al->f.loop_vectorize) {
+      if (al->f.loop_vectorize &&
+          !(al->is_aot && bootstrap && hcrt_llvm_route_requested())) {
         AirFunction packed = {0};
         int np = air_slp_f32_pack(&al->f, &packed, target);
         if (np > 0) {

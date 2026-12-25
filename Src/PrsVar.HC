@@ -627,6 +627,9 @@ pvl_restart3:
       else
 	MemberAdd(cc,tmpm,tmpc,PRS1B_NULL);
       tmpc->member_cnt++;
+      if(mode.u8[1]==PRS1B_LOCAL_VAR &&
+         (tmpm->dim.next || (tmpm->member_class && tmpm->member_class->member_cnt)))
+        Bts(&tmpc->flags,Cf_FRAME_ADDR_TAKEN);
       // Source identity only; no allocation, sorting or register scoring.
       if(mode.u8[1]==PRS1B_LOCAL_VAR && !(mode&PRSF_UNION) &&
          tmpc->member_cnt<=127 && tmpm->reg!=REG_NONE &&

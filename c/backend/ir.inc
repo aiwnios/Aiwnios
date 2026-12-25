@@ -7,16 +7,7 @@
 // or look up a body by name. AOT, by-reference imports, computed expressions
 // and unresolved symbols must retain their ordinary relocation/call semantics.
 int32_t CL_KnownCallsEnabled(void) {
-  static _Thread_local int enabled;
-  if (!enabled) {
-    const char *v=getenv("AIWN_CIR_KNOWN_CALLS");
-#if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
-    enabled=(!v || strcmp(v,"0")) ? 1 : -1;
-#else
-    enabled=v && !strcmp(v,"1") ? 1 : -1;
-#endif
-  }
-  return enabled > 0;
+  return aiwn_env_snapshot().cir_known_calls;
 }
 
 int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
@@ -37,21 +28,9 @@ int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
 // and declared type. FRAME remains a correct fallback for old consumers.
 // Keep the prototype bounded and fail closed for frame observation / aliases.
 static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
-  static _Thread_local int enabled, trace;
-  if (!enabled) {
-    const char *v=getenv("AIWN_CIR_TYPED_LOCALS");
-    /* Enabled on both E2K and WASM64: keeping non-escaping locals in WASM
-     * locals instead of linear-memory frame slots avoids explicit memory64
-     * bounds checks, dynamic MemSize checks on stores, and alias reloads,
-     * mapping directly into Turboshaft's ssa_env_. */
-#if (defined(__e2k__) && AIWN_E2K_DEFAULT_TYPED_LOCALS) || AIWN_BLOCK_WASM
-    enabled = (!v || !*v) ? 1 : (!strcmp(v,"1") || !strcmp(v,"on")) ? 1 : -1;
-#else
-    enabled = v && !strcmp(v,"1") ? 1 : -1;
-#endif
-    trace = getenv("AIWN_CIR_TYPED_TRACE")!=NULL;
-  }
-  if (enabled < 0 || !CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE)) ||
+  const AiwnEnv env = aiwn_env_snapshot();
+  const int trace = env.cir_typed_trace;
+  if (!env.cir_typed_locals || !CL_BackendOwnsOptimizations(!!(cc->flags&CCF_AOT_COMPILE)) ||
       a->n_order > 4096) return;
   int any = 0, nbp = 0, max_off = 0;
   int32_t bp_idx[512];
@@ -181,11 +160,16 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
     out->param_count = cc->cur_fun->argc;
     out->is_vargs = !!(cc->cur_fun->base.flags & CLSF_VARGS);
     out->has_explicit_reg = !!(cc->cur_fun->base.flags & CLSF_EXPLICIT_REG);
+    out->has_frame_addr_taken = 1;
   } else {
     const HcCHashFun *hfun =
         (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
-    if (hfun)
+    if (hfun) {
       out->has_explicit_reg = !!(hfun->base.flags & HC_CF_EXPLICIT_REG);
+      out->has_frame_addr_taken = !!(hfun->base.flags & HC_CF_FRAME_ADDR_TAKEN);
+    } else {
+      out->has_frame_addr_taken = 1;
+    }
     CIRArray *a = cc->code_ctrl->ir;
     out->frame_size = 0;
     if (a) {
@@ -215,20 +199,22 @@ static int value_arg_width(int raw) {
   }
 }
 
+static _Atomic uint64_t aiwn_census_params_total, aiwn_census_params_direct;
+static _Atomic uint64_t aiwn_census_rej_barrier, aiwn_census_rej_addr, aiwn_census_rej_cast;
+static void aiwn_dump_mem_origin_census(void) {
+  fprintf(stderr,
+          "AIWN_MEM_ORIGIN_CENSUS params=%llu direct=%llu rej_addr=%llu rej_cast=%llu rej_barrier=%llu\n",
+          (unsigned long long)atomic_load_explicit(&aiwn_census_params_total, memory_order_acquire),
+          (unsigned long long)atomic_load_explicit(&aiwn_census_params_direct, memory_order_acquire),
+          (unsigned long long)atomic_load_explicit(&aiwn_census_rej_addr, memory_order_acquire),
+          (unsigned long long)atomic_load_explicit(&aiwn_census_rej_cast, memory_order_acquire),
+          (unsigned long long)atomic_load_explicit(&aiwn_census_rej_barrier, memory_order_acquire));
+}
+
 uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
-  static _Thread_local int enabled, trace;
-  if (!enabled) {
-    const char *v = getenv("AIWN_CIR_VALUE_ARGS");
-    /* Keep incoming arguments in WASM param locals rather than spilling to
-     * the linear-memory frame on entry. */
-#if (defined(__e2k__) && AIWN_E2K_DEFAULT_VALUE_ARGS) || AIWN_BLOCK_WASM
-    enabled = (!v || !*v) ? 1 : (!strcmp(v, "1") || !strcmp(v, "on")) ? 1 : -1;
-#else
-    enabled = v && !strcmp(v, "1") ? 1 : -1;
-#endif
-    trace = getenv("AIWN_CIR_VALUE_ARGS_TRACE") != NULL;
-  }
-  if (enabled < 0 || info->is_vargs || info->param_count <= 0 ||
+  const AiwnEnv env = aiwn_env_snapshot();
+  const int trace = env.cir_value_args_trace;
+  if (!env.cir_value_args || info->is_vargs || info->param_count <= 0 ||
       info->param_count > CIR_VALUE_ARG_LIMIT ||
       !CL_BackendOwnsOptimizations(info->is_aot))
     return 0;
@@ -298,17 +284,79 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
     }
   }
 
+  const int census_on = env.mem_origin_census;
+  if (census_on) {
+    static int census_reg;
+    if (!__atomic_load_n(&census_reg, __ATOMIC_ACQUIRE)) {
+      int exp = 0;
+      if (__atomic_compare_exchange_n(&census_reg, &exp, 1, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        atexit(aiwn_dump_mem_origin_census);
+    }
+    atomic_fetch_add_explicit(&aiwn_census_params_total, (uint64_t)count, memory_order_acq_rel);
+  }
+
   for (int e = 1; ok && e < a->n_order; ++e) {
     if (!a->order[e]) continue;
     const CIRNode *n = CIR_AT(a, a->order[e]);
-    // No implicit frame observers: skip asm/pins, all address-of (including
-    // stack/parameter escapes), alternate views, fences and subroutines.
+    // No implicit frame observers: skip asm/pins, locks, raw stores and subroutines.
     if (n->op == IC_RAW_BYTES || n->op == IC_IREG || n->op == IC_FREG ||
-        n->op == IC_ADDR_OF || n->op == IC_TYPECAST || n->op == IC_LOCK ||
-        n->op == IC_STORE || n->op == IC_SUB_CALL || n->op == IC_SUB_RET ||
-        n->op == IC_SUB_PROLOG || n->op == IC_GET_VARGS_PTR ||
-        (n->op >= IC_BT && n->op <= IC_LBTR) || (n->flags & ICF_LOCK_EXPR))
+        n->op == IC_LOCK || n->op == IC_STORE || n->op == IC_SUB_CALL ||
+        n->op == IC_SUB_RET || n->op == IC_SUB_PROLOG ||
+        n->op == IC_GET_VARGS_PTR || (n->flags & ICF_LOCK_EXPR)) {
+      if (census_on)
+        atomic_fetch_add_explicit(&aiwn_census_rej_barrier, (uint64_t)__builtin_popcountll(ok), memory_order_acq_rel);
       return 0;
+    }
+    // Per-parameter address-of & lvalue typecast exclusion (d.txt P1):
+    // &local, &ptr->field, or (U8*)(expr) must NOT disqualify unrelated params.
+    if (n->op == IC_ADDR_OF) {
+      const CIRNode *prev = e > 1 && a->order[e - 1] ? CIR_AT(a, a->order[e - 1]) : NULL;
+      if (prev && prev->op == IC_BASE_PTR) {
+        int s = CIR_ValueArgIndex(prev->local_id);
+        if (s >= 0 && (ok & (UINT64_C(1) << s))) {
+          ok &= ~(UINT64_C(1) << s);
+          if (census_on) atomic_fetch_add_explicit(&aiwn_census_rej_addr, 1, memory_order_acq_rel);
+        } else if (s < 0) {
+          int pw = value_arg_width(prev->raw);
+          for (uint64_t r = ok; r; r &= r - 1) {
+            int id = __builtin_ctzll(r);
+            if (prev->integer - pw < home[id].end && home[id].end - 8 < prev->integer) {
+              ok &= ~(UINT64_C(1) << id);
+              if (census_on) atomic_fetch_add_explicit(&aiwn_census_rej_addr, 1, memory_order_acq_rel);
+            }
+          }
+        }
+        continue;
+      } else if (prev && prev->op == IC_DEREF) {
+        /* &ptr->field or &arr[i]: dereferenced address, not a param home. */
+        continue;
+      } else if (prev && prev->op == IC_TYPECAST && e > 2 && a->order[e - 2]) {
+        const CIRNode *p2 = CIR_AT(a, a->order[e - 2]);
+        if (p2->op == IC_BASE_PTR) {
+          int s = CIR_ValueArgIndex(p2->local_id);
+          if (s >= 0 && (ok & (UINT64_C(1) << s))) {
+            ok &= ~(UINT64_C(1) << s);
+            if (census_on) atomic_fetch_add_explicit(&aiwn_census_rej_addr, 1, memory_order_acq_rel);
+          }
+          continue;
+        }
+      }
+      if (census_on)
+        atomic_fetch_add_explicit(&aiwn_census_rej_addr, (uint64_t)__builtin_popcountll(ok), memory_order_acq_rel);
+      return 0;
+    }
+    if (n->op == IC_TYPECAST) {
+      const CIRNode *prev = e > 1 && a->order[e - 1] ? CIR_AT(a, a->order[e - 1]) : NULL;
+      if (prev && prev->op == IC_BASE_PTR) {
+        int s = CIR_ValueArgIndex(prev->local_id);
+        if (s >= 0 && (ok & (UINT64_C(1) << s))) {
+          ok &= ~(UINT64_C(1) << s);
+          if (census_on) atomic_fetch_add_explicit(&aiwn_census_rej_cast, 1, memory_order_acq_rel);
+        }
+      }
+      continue;
+    }
     if (n->op != IC_BASE_PTR) continue;
     const int64_t end = n->integer;
     if (end < -4096 || end > 4096) return 0;
@@ -332,6 +380,8 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
       ok &= ~(UINT64_C(1) << id);
     }
   }
+  if (census_on && ok)
+    atomic_fetch_add_explicit(&aiwn_census_params_direct, (uint64_t)__builtin_popcountll(ok), memory_order_acq_rel);
   if (trace && ok) {
     const char *name = cc->cur_fun ? CL_CurFuncName(cc) : CL_AotFunName(cc);
     fprintf(stderr, "value-cir: %s %016llx\n", name && *name ? name : "<jit>",

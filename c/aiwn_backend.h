@@ -54,6 +54,7 @@ typedef struct CLFuncInfo {
   int32_t strings_on_heap;
   int32_t is_aot;
   int32_t has_explicit_reg;
+  int32_t has_frame_addr_taken;
 } CLFuncInfo;
 
 typedef struct AsmRelocOut {

@@ -676,6 +676,8 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
 	  RPNDel(cc,b);
 	  return;
         }
+        if(cc->htc.fun)
+          Bts(&cc->htc.fun->flags,Cf_FRAME_ADDR_TAKEN);
         break;case IC_SUB:
         a=cc->ir->node[rpn->arg1];
         b=cc->ir->node[rpn->arg2];
