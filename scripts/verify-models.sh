@@ -26,7 +26,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TOOLS_DIR="${AIWN_MC_CACHE:-/tmp/mc-tools}"
 TLC_JAR="${TLA2TOOLS_JAR:-$TOOLS_DIR/tla2tools.jar}"
 TLA2TOOLS_URL="https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
-TLA2TOOLS_SHA256="b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7"
+TLA2TOOLS_SHA256="9b36e67cd0e1200c7c9cb7cb33ee3b23ace9df55d15e90a9a939f04a5a771ea1"
 case "${AIWN_TLA_GC:-parallel}" in
   parallel|ParallelGC|"") TLA_GC_FLAG="-XX:+UseParallelGC" ;;
   zgc|ZGC) TLA_GC_FLAG="-XX:+UseZGC" ;;
