@@ -473,6 +473,14 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmSetFsTask(int64_t task) {
 /* Keep the existing frame-top cell ABI for MIR and shipped HCRT. The
  * preceding reserved word records the allocated arena's lower bound for AIR. */
 #define AIWN_TASK_FRAME_CELL_OFF 2040
+EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmStkAlloc(int64_t bytes) {
+  return (int64_t)(uintptr_t)malloc((size_t)bytes);
+}
+
+EMSCRIPTEN_KEEPALIVE void AiwnWasmStkFree(int64_t p) {
+  free((void *)(uintptr_t)p);
+}
+
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFrameCell(void) {
   int64_t *cell =
       (int64_t *)((char *)state_for_task(GetHolyFs()) + AIWN_TASK_FRAME_CELL_OFF);
@@ -500,9 +508,12 @@ void AiwnWasmYield(int64_t self, int64_t next) {
        * parked-task Map.  Starting a foreign task here would create a second
        * JSPI stack for it (and call a table slot this worker does not have).
        * Bump the owner's shared wake word and keep running instead. */
-      if (next_core >= 0 && next_core < AIWN_WASM_CORE_COUNT)
+      if (next_core >= 0 && next_core < AIWN_WASM_CORE_COUNT) {
         __atomic_fetch_add(&aiwn_wasm_core_wake[next_core], 1,
                            __ATOMIC_SEQ_CST);
+        __builtin_wasm_memory_atomic_notify(
+            (int *)&aiwn_wasm_core_wake[next_core], 1);
+      }
       return;
     }
     SetHolyFs((void *)(uintptr_t)next);
@@ -520,7 +531,16 @@ EM_JS(void, AiwnWasmStartMainLoop, (void), {
       /* Each iteration is a fresh pump segment (the Adam boot task's). */
       try { Module.aiwnSegOwner = Number(wasmExports['AiwnWasmAdamTask']()); }
       catch (e) {}
-      const quit = await Module._EMMainLoop();
+      let quit = 0;
+      try {
+        quit = await Module._EMMainLoop();
+      } catch (e) {
+        console.error('AIWN main loop frame error: ' + (e && e.stack ? e.stack : e));
+        if (Module.aiwnParked && Module.aiwnParked.size > 0 && Module.aiwnWakeOneOnCore)
+          Module.aiwnWakeOneOnCore(0);
+        await new Promise(resolve => setTimeout(resolve, 16));
+        continue;
+      }
       if (quit || !Module.aiwnKeepRunning)
         break;
       await new Promise(resolve => setTimeout(resolve, 0));

@@ -223,9 +223,19 @@ Module.aiwnWake = function(task) {
   rec.resolve(0n);
   return true;
 };
-/* Worker wake pump: resume every parked segment owned by core cc. */
+/* Worker wake pump: resume every parked segment owned by core cc, and cancel
+ * any idle worker self-yield timer immediately so MPAwake() never stalls 25 ms. */
+Module.aiwnIdleWake = null;
 Module.aiwnWakeCore = function(cc) {
   let woken = false;
+  const idle = Module.aiwnIdleWake;
+  if (idle && idle.core === cc) {
+    Module.aiwnIdleWake = null;
+    clearTimeout(idle.timer);
+    woken = true;
+    queueMicrotask(() => { Module.aiwnSegOwner = idle.owner; });
+    idle.resolve(0n);
+  }
   for (const [k, st] of [...Module.aiwnParked]) {
     for (let i = st.length - 1; i >= 0; i--) {
       const rec = st[i];
@@ -242,6 +252,29 @@ Module.aiwnWakeCore = function(cc) {
     }
   }
   return woken;
+};
+/* Wake one newest parked segment on core cc (used when a spawned task exits
+ * without explicitly yielding back, preventing a core-wide deadlock). */
+Module.aiwnWakeOneOnCore = function(cc) {
+  let bestRec = null, bestKey = 0, bestIdx = -1, bestSeq = -1;
+  for (const [k, st] of Module.aiwnParked) {
+    for (let i = st.length - 1; i >= 0; i--) {
+      const rec = st[i];
+      if (rec.core === cc && rec.seq > bestSeq) {
+        bestSeq = rec.seq; bestRec = rec; bestKey = k; bestIdx = i;
+      }
+    }
+  }
+  if (!bestRec) return false;
+  const st = Module.aiwnParked.get(bestKey);
+  st.splice(bestIdx, 1);
+  if (!st.length) {
+    Module.aiwnParked.delete(bestKey);
+    Module.aiwnParkedCore.delete(bestKey);
+  }
+  queueMicrotask(() => { Module.aiwnSegOwner = bestRec.owner || bestRec.me; });
+  bestRec.resolve(0n);
+  return true;
 };
 /* Per-task frame-top cell for generated bundle frames. */
 Module.aiwnFrameCell = function() {
@@ -276,11 +309,19 @@ Module.aiwnWasmYield = function(self, next) {
     Module.aiwnStarted.add(me);
     /* Throttle idle self-yields on both threads (1 ms main, 25 ms worker):
      * returning synchronously lets a Sleep(1) spin burn a core in
-     * microtasks and starve the browser event loop. */
-    return new Promise(resolve => setTimeout(() => {
-      Module.aiwnSegOwner = me;
-      resolve(0n);
-    }, (aiwnIsWorker && Module.aiwnCore > 0) ? 25 : 1));
+     * microtasks and starve the browser event loop.  On workers, register
+     * the timer in aiwnIdleWake so MPAwake() cancels it immediately. */
+    const isCoreWorker = aiwnIsWorker && Module.aiwnCore > 0;
+    const delay = isCoreWorker ? 25 : 1;
+    return new Promise(resolve => {
+      const rec = {resolve, owner: me, core: isCoreWorker ? Module.aiwnCore : 0, timer: 0};
+      rec.timer = setTimeout(() => {
+        if (Module.aiwnIdleWake === rec) Module.aiwnIdleWake = null;
+        Module.aiwnSegOwner = me;
+        resolve(0n);
+      }, delay);
+      if (isCoreWorker) Module.aiwnIdleWake = rec;
+    });
   }
   /* Cross-core switch: the next task belongs to another pthread's JSPI
    * map and wasm table, so this thread cannot start or wake it.  Mirror
@@ -326,21 +367,48 @@ Module.aiwnWasmYield = function(self, next) {
       }, 1));
     }
   }
+  /* Never leave `me` permanently parked if `nx` cannot be woken or started
+   * (e.g., nx == 0, nx is already active/exiting, or has no entry).  Defer
+   * aiwnStartTask to a microtask so `me` finishes returning `parked` to V8
+   * JSPI before `nx` starts executing. */
+  const owner0 = Module.aiwnSegOwner || me;
+  const parkCore = Module.aiwnThreadsEnabled ? selfCore : 0;
+  let rec = null;
   const parked = new Promise(resolve => {
-    const rec = {resolve, me, owner: Module.aiwnSegOwner || 0,
-                 core: Module.aiwnThreadsEnabled ? selfCore : 0,
-                 seq: ++Module.aiwnParkSeq};
+    rec = {resolve, me, owner: Module.aiwnSegOwner || 0,
+           core: parkCore, seq: ++Module.aiwnParkSeq};
     const stack = Module.aiwnParked.get(me);
     if (stack) stack.push(rec);
     else Module.aiwnParked.set(me, [rec]);
-    /* This segment runs on this thread, so its owner core is this
-     * context's core (the shared yield-cores word is only written by the
-     * C wrapper path, which the bundle import bypasses). */
     Module.aiwnParkedCore.set(me, rec.core);
   });
-  if (next) {
-    if (!Module.aiwnWake(nx))
-      Module.aiwnStartTask(nx);
+  let handedOff = false;
+  if (nx) {
+    if (Module.aiwnWake(nx)) {
+      handedOff = true;
+    } else if (!Module.aiwnStarted.has(nx) && Module.aiwnTaskEntry.has(nx)) {
+      handedOff = true;
+      queueMicrotask(() => {
+        if (!Module.aiwnStartTask(nx))
+          Module.aiwnWake(me);
+      });
+    }
+  }
+  if (!handedOff) {
+    /* Unpark `me` and hand the browser a 1 ms turn before resuming `me`. */
+    const st = Module.aiwnParked.get(me);
+    if (st) {
+      const idx = st.indexOf(rec);
+      if (idx >= 0) st.splice(idx, 1);
+      if (!st.length) {
+        Module.aiwnParked.delete(me);
+        Module.aiwnParkedCore.delete(me);
+      }
+    }
+    return new Promise(resolve => setTimeout(() => {
+      Module.aiwnSegOwner = owner0;
+      resolve(0n);
+    }, 1));
   }
   return parked;
 };
@@ -362,15 +430,18 @@ Module.aiwnStartTask = function(task) {
   const prevOwner = Module.aiwnSegOwner;
   Module.aiwnSegOwner = key;
   const started = Module.aiwnPromiseWrap(entry)(...Array(16).fill(0n));
+  const selfCore = aiwnIsWorker ? (Module.aiwnCore || 0) : 0;
+  const onExit = () => {
+    Module.aiwnStarted.delete(key);
+    if (Module.aiwnSegOwner === key)
+      Module.aiwnSegOwner = prevOwner;
+    /* If this task finished without yielding back, resume another parked
+     * task on this core so the core never stalls with runnable tasks parked. */
+    if (Module.aiwnParked.size > 0)
+      Module.aiwnWakeOneOnCore(Module.aiwnThreadsEnabled ? selfCore : 0);
+  };
   if (started && typeof started.then === 'function') {
-    /* Segment suspended: restore the caller's owner when it settles
-     * (guarded so a wake-set owner for this task is not clobbered). */
-    const restoreOwner = () => {
-      if (Module.aiwnSegOwner === key)
-        Module.aiwnSegOwner = prevOwner;
-    };
-    started.then(restoreOwner, restoreOwner);
-    started.catch(e => {
+    started.then(onExit, e => {
       /* Snapshot ABI at linear offsets 8/16 holds the last caught frame's
        * (state, HolyC exception code) -- read it before other segments
        * overwrite it, so a dead task at least names its throw. */
@@ -401,14 +472,18 @@ Module.aiwnStartTask = function(task) {
       Module.aiwnStarted.delete(key);
       Module.aiwnParked.delete(key);
       Module.aiwnParkedCore.delete(key);
+      if (Module.aiwnSegOwner === key)
+        Module.aiwnSegOwner = prevOwner;
       if (restarts <= 3 && Module.aiwnTaskEntry.has(key)) {
         console.error('AIWN restarting task 0x' + key.toString(16) +
                       ' (attempt ' + restarts + ')');
-        Module.aiwnStartTask(key);
+        queueMicrotask(() => Module.aiwnStartTask(key));
+      } else if (Module.aiwnParked.size > 0) {
+        Module.aiwnWakeOneOnCore(Module.aiwnThreadsEnabled ? selfCore : 0);
       }
     });
   } else {
-    Module.aiwnSegOwner = prevOwner;
+    onExit();
   }
   return true;
 };
@@ -596,12 +671,17 @@ Module.aiwnSetupCoreWorker = function(cc, fs) {
       const view = new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1);
       const res = Atomics.waitAsync(view, 0, last);
       const onWake = () => {
-        const cur = Atomics.load(new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1), 0);
-        if (cur !== last) {
-          last = cur;
-          if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
+        try {
+          const cur = Atomics.load(new BigInt64Array(wasmMemory.buffer, wakeAddr + cc * 8, 1), 0);
+          if (cur !== last) {
+            last = cur;
+            if (Module.aiwnWakeCore) Module.aiwnWakeCore(cc);
+          }
+        } catch (e) {
+          console.error('AIWN core' + cc + ' wake error:', e);
+        } finally {
+          armWake();
         }
-        armWake();
       };
       if (res.async) res.value.then(onWake);
       else queueMicrotask(onWake);
@@ -656,38 +736,73 @@ function finishResult(type) {
   return (v) => aiwnHostResult(type.results[0], v === undefined ? 0n : v);
 }
 
-/* The Suspending import used only for the JSPI task switch.  The promise from
-   WebAssembly.promising is what lets V8 suspend the whole wasm stack; the
-   plain __aiwn_ffi import must never return one. */
-Module.aiwnFfiCallSuspend = async function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) {
-  const segOwner0 = Module.aiwnSegOwner || 0;
-  /* A tight HolyC loop leaves SDL's keyboard pump parked. Let the browser
-     deliver DOM input, then restore this activation's task before returning
-     to the generated branch. */
-  if (Module.aiwnCImportNames?.get(Number(callee)) === 'AiwnWasmBreakCheck' &&
-      !aiwnIsWorker) {
-    const now = performance.now();
-    if (now - (Module.aiwnLastEventPoll ?? -Infinity) >= 32) {
-      Module.aiwnLastEventPoll = now;
-      const task = wasmExports['AiwnWasmCurrentTask']();
-      await Module.aiwnEventPoll();
-      wasmExports['AiwnWasmSetFsTask'](task);
+/* Per-worker JSPI-safe STK_ argument slot pool (128B = 16 x i64 per slot).
+ * Emscripten's shared __stack_pointer cannot safely survive JSPI task switches
+ * (and `| 0` truncates wasm64 pointers >= 2 GiB), so suspending STK_ calls
+ * hold an independent pooled linear-memory slot until their promise settles. */
+function aiwnStkAlloc() {
+  let pool = Module.aiwnStkPool;
+  if (!pool) {
+    pool = Module.aiwnStkPool = [];
+    const allocFn = wasmExports && wasmExports['AiwnWasmStkAlloc'];
+    const slab = allocFn ? Number(allocFn(8192n)) : 0;
+    if (slab) {
+      Module.aiwnStkSlabLo = slab;
+      Module.aiwnStkSlabHi = slab + 8192;
+      for (let i = 63; i >= 0; i--) pool.push(slab + i * 128);
     }
   }
-  Module.aiwnSegOwner = segOwner0;
-  Module.aiwnForceSuspend = 1;
-  try {
-    const r = Module.aiwnFfiCall(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7, a8,
-                              a9, a10, a11, a12, a13, a14, a15);
-    if (r && typeof r.then === 'function')
-      r.then(v => { Module.aiwnSegOwner = segOwner0; },
-             e => { Module.aiwnSegOwner = segOwner0; });
-    return r;
-  } catch (e) {
-    throw e;
-  } finally {
-    Module.aiwnForceSuspend = 0;
+  if (pool.length) return pool.pop();
+  const allocFn = wasmExports && wasmExports['AiwnWasmStkAlloc'];
+  return allocFn ? Number(allocFn(128n)) : 0;
+}
+function aiwnStkFree(p) {
+  if (!p) return;
+  if (p >= Module.aiwnStkSlabLo && p < Module.aiwnStkSlabHi)
+    Module.aiwnStkPool.push(p);
+  else if (wasmExports && wasmExports['AiwnWasmStkFree'])
+    wasmExports['AiwnWasmStkFree'](BigInt(p));
+}
+
+/* The Suspending import for suspend-capable host calls.  Kept as a plain
+ * (non-async) function so V8 JSPI takes its zero-suspension synchronous fast
+ * path whenever the callee does not actually return a Promise (notably
+ * AiwnWasmBreakCheck when < 32 ms have elapsed since the last event poll). */
+Module.aiwnFfiCallSuspend = function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) {
+  const segOwner0 = Module.aiwnSegOwner || 0;
+  const isBreakCheck = Module.aiwnCImportNames?.get(Number(callee)) === 'AiwnWasmBreakCheck';
+  const invoke = (forceSusp) => {
+    Module.aiwnSegOwner = segOwner0;
+    Module.aiwnForceSuspend = forceSusp;
+    try {
+      const r = Module.aiwnFfiCall(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7, a8,
+                                   a9, a10, a11, a12, a13, a14, a15);
+      if (r && typeof r.then === 'function')
+        return r.then(v => { Module.aiwnSegOwner = segOwner0; return v; },
+                      e => { Module.aiwnSegOwner = segOwner0; throw e; });
+      return r;
+    } finally {
+      Module.aiwnForceSuspend = 0;
+    }
+  };
+  /* A tight HolyC loop leaves SDL's keyboard pump parked.  Only suspend for a
+   * browser event-loop turn once every 32 ms; all other AiwnWasmBreakCheck
+   * polls run synchronously with zero JSPI stack switch overhead. */
+  if (isBreakCheck) {
+    if (!aiwnIsWorker) {
+      const now = performance.now();
+      if (now - (Module.aiwnLastEventPoll ?? -Infinity) >= 32) {
+        Module.aiwnLastEventPoll = now;
+        const task = wasmExports['AiwnWasmCurrentTask']();
+        return Module.aiwnEventPoll().then(() => {
+          wasmExports['AiwnWasmSetFsTask'](task);
+          return invoke(0);
+        });
+      }
+    }
+    return invoke(0);
   }
+  return invoke(1);
 };
 /* The bundle's __aiwn_ffi import is a Suspending wrapper.  Every nested
  * JS->wasm call in a HolyC task chain must be able to suspend: a C import may
@@ -724,21 +839,24 @@ Module.aiwnFfiCall = function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7, a8, 
      modules predate it and use the legacy scalar path; gating avoids changing
      their (working) behaviour mid-bootstrap. */
   if (cimp && !cimp.naked && Module.aiwnBundleRange) {
-    /* STK_* wrapper: one argument, a pointer to int64_t stk[arity].  This is
-       the wasm equivalent of the native GenFFIBinding thunk. */
+    /* STK_* wrapper: one argument, a pointer to int64_t stk[arity].  Use a
+       pooled linear-memory slot (never Emscripten's shared C stack) so the
+       buffer stays valid if the callee suspends across a JSPI task switch. */
     const arity = cimp.arity;
-    const top = Module.stackSave();
-    const p = Module.stackAlloc(arity * 8) | 0;
+    const p = aiwnStkAlloc();
     const dv = new DataView(wasmMemory.buffer);
     const av = [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15];
     for (let i = 0; i < arity; i++)
       dv.setBigInt64(p + i * 8, av[i] === undefined ? 0n : BigInt(av[i]), true);
     let rr;
     try { rr = fn(BigInt(p)); }
-    finally { Module.stackRestore(top); }
+    catch (e) { aiwnStkFree(p); throw e; }
     if (rr && typeof rr.then === 'function') {
-      return rr.then(finishResult(type));
+      const fin = finishResult(type);
+      return rr.then(v => { aiwnStkFree(p); return fin(v); },
+                     e => { aiwnStkFree(p); throw e; });
     }
+    aiwnStkFree(p);
     return finishResult(type)(rr);
   }
   /* Always supply every declared wasm parameter: a missing i64 argument is
@@ -883,9 +1001,11 @@ Module.aiwnJitRegFind = function(idx) {
   return null;
 };
 /* __aiwn_jit_call (callee, argc, i64 x16) -> i64: variable indirect calls
-   to JIT-range indices.  On the main thread the module is already in the
-   table; on a worker, link it on demand from the shared registry. */
-Module.aiwnJitCall = async function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7,
+   to JIT-range indices.  Cache WebAssembly.promising(fn) in a WeakMap and
+   avoid an outer async wrapper so we eliminate per-call wrapper churn and
+   extra promise ticks while keeping full JSPI suspendability. */
+Module.aiwnJitPromCache = new WeakMap();
+Module.aiwnJitCall = function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7,
                               a8, a9, a10, a11, a12, a13, a14, a15) {
   const idx = Number(callee);
   let fn = null;
@@ -899,18 +1019,22 @@ Module.aiwnJitCall = async function(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7
     }
     return 0n; /* unresolved extern: native DoNothing no-op (see aiwnFfiCall) */
   }
-  /* Via WebAssembly.promising (like aiwnPromiseWrap): if the callee
-     suspends (Yield), the call returns a promise we can await -- a plain
-     JS call into a suspending wasm function raises SuspendError.  The
-     nested segment inherits this segment's owner; restore it after the
-     await so the caller segment resumes under its own identity. */
+  let pfn = Module.aiwnJitPromCache.get(fn);
+  if (!pfn) {
+    pfn = WebAssembly.promising(fn);
+    Module.aiwnJitPromCache.set(fn, pfn);
+  }
   const jitOwner0 = Module.aiwnSegOwner || 0;
   let rv;
   try {
-    rv = await WebAssembly.promising(fn)(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
+    rv = pfn(a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15);
   } catch (e) {
     Module.aiwnSegOwner = jitOwner0;
     throw e;
+  }
+  if (rv && typeof rv.then === 'function') {
+    return rv.then(v => { Module.aiwnSegOwner = jitOwner0; return v; },
+                   e => { Module.aiwnSegOwner = jitOwner0; throw e; });
   }
   Module.aiwnSegOwner = jitOwner0;
   return rv;
