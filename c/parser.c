@@ -3018,7 +3018,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
   lst->reg = reg;
   if (reg != REG_MAYBE && add_to)
     add_to->flags |= CLSF_EXPLICIT_REG;
-  if ((flags & PRSF_FUN_ARGS) && add_to && cls && cls->raw_type == RT_F64) {
+  if ((flags & PRSF_FUN_ARGS) && add_to && cls->raw_type == RT_F64) {
     CHashFun *pf = (CHashFun *)add_to;
     if (pf->argc >= 0 && pf->argc < 64)
       pf->f64_arg_mask |= UINT64_C(1) << pf->argc;
