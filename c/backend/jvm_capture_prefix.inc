@@ -240,9 +240,13 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
   } else {
     // One store containing a closed expression, possibly a pointer to a literal.
     if (f->nv < 4 || f->nv > MAX_VALUES || f->ncalls) return;
-    const AirValue *store = v + f->nv - 1;
-    if (store->op != AIR_STORE || store->a != 1 || store->b != f->nv-2) return;
-    if (f->nv == 4 && store->aux == 8 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
+    unsigned store_idx = f->nv - 1;
+    if (f->nv >= 5 && v[f->nv - 1].op == AIR_BITCAST_F2I &&
+        v[f->nv - 2].op == AIR_STORE && v[f->nv - 1].a == v[f->nv - 2].b)
+      store_idx = f->nv - 2;
+    const AirValue *store = v + store_idx;
+    if (store->op != AIR_STORE || store->a != 1 || store->b != store_idx - 1) return;
+    if (store_idx == 3 && f->nv == 4 && store->aux == 8 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
         v[2].aux >= 0 && v[2].aux < al->ndata && al->data[v[2].aux].kind == DK_BYTES) {
       blob = al->data + v[2].aux;
       if (!blob->bytes || !blob->len || blob->len > 4096 ||
@@ -250,18 +254,22 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
       indexes[1] = 2;
       argc = 2;
     } else {
-      literal_width = (unsigned)store->aux;
-      if (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8) return;
+      unsigned raw_aux = (unsigned)store->aux;
+      literal_width = raw_aux & 15u;
+      if ((raw_aux & ~47u) ||
+          (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8))
+        return;
       // This computes diagnostic bits ONLY. The emitted body retains every
       // operator, and the JVM store is checked against an independent source oracle.
       uint64_t bits[MAX_VALUES];
-      for (unsigned i = 2; i < f->nv-1; ++i) {
+      for (unsigned i = 2; i < store_idx; ++i) {
         const AirValue *t = v+i;
         if (t->op == AIR_IMM) bits[i] = (uint64_t)t->imm;
         else {
           if (t->a < 2 || t->a >= i) return;
           if (t->op == AIR_NEG && t->type == AIR_I64) bits[i] = 0-bits[t->a];
           else if (t->op == AIR_BITCAST_F2I && t->type == AIR_I64) bits[i] = bits[t->a];
+          else if (t->op == AIR_BITCAST_I2F && t->type == AIR_F64) bits[i] = bits[t->a];
           else if ((t->op == AIR_ZEXT || t->op == AIR_SEXT) && t->type == AIR_I64 && !t->b) {
             uint64_t x = bits[t->a];
             if (t->aux == 1)
@@ -280,7 +288,7 @@ static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
           }
         }
       }
-      literal_bits = bits[f->nv-2];
+      literal_bits = bits[store_idx - 1];
       if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
     }
   }
