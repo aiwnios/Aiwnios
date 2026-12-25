@@ -4141,8 +4141,17 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     const char *pgo_fn = CL_AotFunName(cc);
     al->pgo_cfg_hash = air_pgo_fn_fingerprint(&al->f, pgo_fn, 0);
     al->pgo_has_hash = 1;
-    if (AiwnPgoUseEnabled())
-      AiwnPgoAttach(&al->f, pgo_fn, &al->pgo_hints);
+    if (AiwnPgoUseEnabled() && AiwnPgoAttach(&al->f, pgo_fn, &al->pgo_hints)) {
+#if AIWN_ARCH_X86_64
+      if (al->f.block_counts && al->f.nswitches > 0 &&
+          !al->f.x64_cfi && !al->f.x64_debug) {
+        al->f.x64_icache_entry_align = 16;
+        al->f.x64_opt_flags |= AIR_X64_OPT_ICACHE_LAYOUT |
+                               AIR_X64_OPT_ICACHE_ELF_ENTRY |
+                               AIR_X64_OPT_ICACHE_SWITCH;
+      }
+#endif
+    }
   }
   int inline_mode = (eff_opt >= 1 && bootstrap && al->is_aot) ? AiwnAotInlineEnabled() : 0;
   if (eff_opt == 1 && inline_mode > 1)

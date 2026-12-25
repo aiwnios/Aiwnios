@@ -735,6 +735,13 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
   if (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll) {
     f->x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_VECTOR_SSA |
                         AIR_X64_OPT_ICACHE_LAYOUT;
+    /* Auto-enable switch-aware i-cache layout on non-E2K small-icache ISAs
+     * whenever real measured PGO counts are attached to a switched function. */
+    if (f->block_counts && f->nswitches > 0 && cert->target != AIR_TARGET_E2K &&
+        !f->x64_cfi && !f->x64_debug) {
+      f->x64_icache_entry_align = 16;
+      f->x64_opt_flags |= AIR_X64_OPT_ICACHE_ELF_ENTRY | AIR_X64_OPT_ICACHE_SWITCH;
+    }
     if (tenv.air_global_regalloc && !f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
