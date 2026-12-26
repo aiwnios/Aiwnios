@@ -440,13 +440,12 @@ Maybe, look at $LK,"::/Demo/MultiCore/MPRadix.HC"$.
 }
 
 U0 QSort2a(U8 **base,I64 num,I64 (*fp_compare)(U8 **_e1,U8 **_e2))
-{//Not public. Indirect-pointer QSortI64 reuse? Wait: fp_compare takes U8**
- //pointing into base/buf! Zero &local (piv_ptr in heap buf), 16-sample 3-way
- //Fluxsort + ping-pong sort4 merge + galloping Powersort.
+{//Not public. Iterative stable Hybrid Driftsort + 3-way branchless Fluxsort +
+ //adaptive-gallop Powersort for width==8 (by ref). Zero &local (piv_ptr in buf).
   I64 i,j,k,r,lo,hi,c,pos,cur_s,cur_l,next_s,next_l;
   I64 s1,n1,s2,n2,top,pwr,pa,pb,n2x,short_runs,step,dir,win1,win2,mg,ofs;
   I64 fs_top,foff,fn,fbad,nbad,n_le,n_gt,n_lt,n_eq,cr;
-  U8 *v,*a0,*a1,*a2,*a3,**buf,**piv_ptr;
+  U8 *v,**buf,**piv_ptr;
   I64 *run_s,*run_l,*run_p,*fs_off,*fs_len,*fs_bad;
   U8 **p,**pend,**q,**p1,**e1,**p2,**e2,**dst,**src,**ptl,**ptr,**s_arr,**d_arr;
   if (num<=1) return;
