@@ -781,6 +781,10 @@ static unsigned aiwn_tier_remat(void *ctx, AirFunction *f) {
    * pass: request it here (Tier 3 is the JIT's -O3 equivalent) and let the
    * allocator drop spills whose uses can be recomputed. The graph allocator is
    * likewise the -O3 policy in aircc, so it is selected from the same hook. */
+  /* Tier-3 is the JIT's aggressive tier: enable rematerialization and
+   * AIR_X64_OPT_AGGRESSIVE_AOT by default, with optional graph regalloc. */
+  f->heavy_opt = 1;
+  f->x64_opt_flags |= AIR_X64_OPT_AGGRESSIVE_AOT;
   if (env.air_t3_remat) f->x64_opt_flags |= AIR_X64_OPT_REMAT;
   if (env.air_graph_regalloc) f->x64_opt_flags |= AIR_X64_OPT_GRAPH_REGALLOC;
   return 0;
@@ -830,6 +834,7 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
   air_tier_config_set_t2_sched_mode(&cfg, t2_sched);
   air_tier_config_set_t3_sched_mode(&cfg, t3_sched);
   air_tier_config_set_enable_t3(&cfg, (uint8_t)(env.tier3 ? 1 : 0));
+  air_tier_config_set_skip_t0(&cfg, (uint8_t)(env.tier_skip_t0 ? 1 : 0));
   air_tier_config_set_name(&cfg, fn_name);
   air_tier_config_set_direct_patch(&cfg, 1);
   air_tier_config_set_enable_live_pgo(&cfg, env.tier_live_pgo ? 0 : -1);

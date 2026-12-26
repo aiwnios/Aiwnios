@@ -16,7 +16,7 @@
 typedef struct AiwnEnv {
   int block_trace, block_licm, block_ssa;
   int verify, no_avx;
-  int tier_enable, tier_threshold, tier_trace, tier_live_pgo, tier3, sched_mode;
+  int tier_enable, tier_threshold, tier_trace, tier_live_pgo, tier3, tier_skip_t0, sched_mode;
   /* AIR tier-policy knobs. Every field defaults to the historical behaviour:
    * zero thresholds/caps mean "AIR default", and the Tier-3 hooks stay off
    * until an explicit environment request. */
@@ -88,7 +88,13 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.tier_trace = aiwn_env_flag("AIWN_TIER_TRACE", 1);
       const char *live_pgo = getenv("AIWN_TIER_LIVE_PGO");
       tmp.tier_live_pgo = (!live_pgo || strcmp(live_pgo, "0") != 0) ? 1 : 0;
-      tmp.tier3 = aiwn_env_flag("AIWN_TIER3", 1);
+      /* Supported Tier-1 -> Tier-2 -> Tier-3 pipeline: skip unoptimized Tier-0
+       * baseline and enable Tier 3 (AIR_X64_OPT_AGGRESSIVE_AOT) by default;
+       * both remain opt-out via AIWN_TIER_SKIP_T0=0 / AIWN_TIER3=0. */
+      const char *skip_t0 = getenv("AIWN_TIER_SKIP_T0");
+      tmp.tier_skip_t0 = (!skip_t0 || strcmp(skip_t0, "0") != 0) ? 1 : 0;
+      const char *t3 = getenv("AIWN_TIER3");
+      tmp.tier3 = (!t3 || strcmp(t3, "0") != 0) ? 1 : 0;
       const char *sched = getenv("AIWN_AIR_SCHED");
       tmp.sched_mode = sched ? atoi(sched) : -1;
       const char *t2thr = getenv("AIWN_TIER_T2_THRESHOLD");
@@ -99,8 +105,10 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.air_graph_regalloc = aiwn_env_flag("AIWN_AIR_GRAPH_REGALLOC", 1);
       const char *glob_ra = getenv("AIWN_AIR_GLOBAL_REGALLOC");
       tmp.air_global_regalloc = (!glob_ra || strcmp(glob_ra, "0") != 0) ? 1 : 0;
-      tmp.air_t3_thread = aiwn_env_flag("AIWN_AIR_T3_THREAD", 1);
-      tmp.air_t3_remat = aiwn_env_flag("AIWN_AIR_T3_REMAT", 1);
+      const char *t3_thr = getenv("AIWN_AIR_T3_THREAD");
+      tmp.air_t3_thread = (!t3_thr || strcmp(t3_thr, "0") != 0) ? 1 : 0;
+      const char *t3_rem = getenv("AIWN_AIR_T3_REMAT");
+      tmp.air_t3_remat = (!t3_rem || strcmp(t3_rem, "0") != 0) ? 1 : 0;
       const char *vec_aa = getenv("AIWN_AIR_VECTOR_AA");
       tmp.air_vector_aa = (!vec_aa || strcmp(vec_aa, "0") != 0) ? 1 : 0;
       tmp.air_tbaa = aiwn_env_flag("AIWN_AIR_TBAA", 1);
