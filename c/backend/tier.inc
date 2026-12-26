@@ -262,14 +262,6 @@ static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
   node->telemetry = telemetry;
   node->entry_addr = air_tier_entry_code(te);
   node->is_tiered = 1;
-  /* When skip_t0 publishes Tier 1 directly, no T0->T1 on_promote callback will
-   * fire, so seed active_code with the initial Tier-1 body immediately so
-   * aiwn_tier_callback_pending() never spins forever during heap teardown. */
-  if (air_tier_entry_level(te) == 1) {
-    void *target = air_tier_entry_target(te);
-    if (target)
-      node->active_code = (void *)((uint8_t *)target + aiwn_tier_prefix_bytes(1));
-  }
   if (fn_name && *fn_name)
     snprintf(node->fn_name, sizeof node->fn_name, "%s", fn_name);
   aiwn_tier_insert_node(heap, node);
@@ -324,6 +316,27 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
                                            memory_order_acquire))
     PAUSE;
+  if (!pgo_out) {
+    /* Interior-PC-to-entry resolution for FunSegFind/CallerRep: map any PC
+     * inside a promoted Tier 1/2/3 body back to its canonical entry_addr
+     * (CHashFun.exe_addr) and byte offset within the active tier body. */
+    uintptr_t pc = (uintptr_t)addr;
+    for (size_t b = 0; b < AIWN_TIER_BUCKETS && tier < 0; b++) {
+      for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
+        if (!n->is_tiered || !n->te || !n->active_code || !n->active_size)
+          continue;
+        uintptr_t lo = (uintptr_t)n->active_code;
+        if (pc >= lo && pc < lo + n->active_size) {
+          tier = (int64_t)air_tier_entry_level(n->te);
+          if (code_out) *code_out = n->entry_addr;
+          if (size_out) *size_out = (int64_t)(pc - lo);
+          break;
+        }
+      }
+    }
+    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+    return tier;
+  }
   /* O(1) fast path: most lookups pass fh->exe_addr (entry_addr). */
   for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
     if (n->entry_addr == addr) {

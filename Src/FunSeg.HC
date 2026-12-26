@@ -59,6 +59,14 @@ CHash *FunSegFind(U8 *addr,I64 *_offset)
   CHashTable *h;
   CCPU *c;
   U64 i,best=0xFFFF;
+  U8 *t_entry=NULL;
+  I64 t_off=0;
+  // Map interior PCs of promoted Tier 1/2/3 JIT bodies back to their canonical
+  // CHashFun.exe_addr so CallerRep/SrcEdLink resolve promoted frames accurately.
+  if (CL_TierLookup(addr,&t_entry,&t_off,NULL)>=1 && t_entry)
+    addr=t_entry;
+  else
+    t_entry=NULL;
   if (IsDbgMode)
     for (i=0;i<mp_cnt;i++) {
       c=&cpu_structs[i];
@@ -81,7 +89,10 @@ fs_abort_task:;
       h=h->next;
     }
   }
-  *_offset=best;
+  if (t_entry && res)
+    *_offset=t_off;
+  else
+    *_offset=best;
   return res;
 }
 

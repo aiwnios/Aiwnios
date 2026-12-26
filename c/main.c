@@ -1300,7 +1300,8 @@ static int64_t STK_CLTierLookup(int64_t *stk) {
   void *code = NULL;
   int64_t size = 0;
   int64_t pgo = -1;
-  int64_t tier = CL_TierLookup((const void *)(uintptr_t)stk[0], &code, &size, &pgo);
+  int64_t tier = CL_TierLookup((const void *)(uintptr_t)stk[0], &code, &size,
+                               stk[3] ? &pgo : NULL);
   if (stk[1]) *(void **)(uintptr_t)stk[1] = code;
   if (stk[2]) *(int64_t *)(uintptr_t)stk[2] = size;
   if (stk[3]) *(int64_t *)(uintptr_t)stk[3] = pgo;
