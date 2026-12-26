@@ -169,11 +169,16 @@ if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
     "${AIWN_AIR_DIR}/src/x64_win64.c")
   # Assemblair is a required AIR component (Bazel: @air//:assemblair_holyc_host).
   include("${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
+  if (EXISTS "${AIWN_AIR_DIR}/tools/assemblair/ias_x64.c")
+    set(_aiwn_ias_x64 "${AIWN_AIR_DIR}/tools/assemblair/ias_x64.c")
+  else ()
+    set(_aiwn_ias_x64 "${AIWN_AIR_DIR}/c23/ias/ias_x64.c")
+  endif ()
   target_sources(backend_c PRIVATE
     "${AIWN_AIR_DIR}/tools/assemblair/holyc_host.c"
     "${AIWN_AIR_DIR}/tools/assemblair/contract.c"
     ${ASSEMBLAIR_INLINE_SOURCES}
-    "${AIWN_AIR_DIR}/c23/ias/ias_x64.c")
+    "${_aiwn_ias_x64}")
   target_include_directories(${PROJECT_NAME} PRIVATE "${AIWN_AIR_DIR}/tools/assemblair")
   target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_HAVE_ASSEMBLAIR=1)
 endif ()

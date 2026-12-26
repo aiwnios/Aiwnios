@@ -580,7 +580,13 @@ static const char *air_jvm_local_frame_only(const AirJvmMethod *method) {
       if (v->a >= i || !local[v->a]) why = "JVM memory access is not rooted in a private frame";
       break;
     case AIR_MEMCPY_SMALL: case AIR_MEMSET_SMALL: case AIR_MEMCMP_SMALL:
-    case AIR_V128_BIN_MEM: case AIR_SEG_LOAD: case AIR_BITOP:
+    case AIR_V128_BIN_MEM: case AIR_V128_LOAD: case AIR_V128_STORE:
+    case AIR_V128_SPLAT_RR: case AIR_V128_LANE_RR: case AIR_V256_FMADD_RR:
+    case AIR_VEC_CMP_MASK:
+    case AIR_SVEC_VL: case AIR_SVEC_SETVL: case AIR_SVEC_LOAD: case AIR_SVEC_STORE:
+    case AIR_SVEC_SPLAT: case AIR_SVEC_LANE: case AIR_SVEC_FMADD:
+    case AIR_SVEC_CMP_MASK: case AIR_SVEC_REDUCE: case AIR_SVEC_EXTRACT:
+    case AIR_SEG_LOAD: case AIR_BITOP:
       why = "operation is outside the private-frame JVM subset";
       break;
     default: break;
