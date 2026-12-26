@@ -262,6 +262,14 @@ static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
   node->telemetry = telemetry;
   node->entry_addr = air_tier_entry_code(te);
   node->is_tiered = 1;
+  /* When skip_t0 publishes Tier 1 directly, no T0->T1 on_promote callback will
+   * fire, so seed active_code with the initial Tier-1 body immediately so
+   * aiwn_tier_callback_pending() never spins forever during heap teardown. */
+  if (air_tier_entry_level(te) == 1) {
+    void *target = air_tier_entry_target(te);
+    if (target)
+      node->active_code = (void *)((uint8_t *)target + aiwn_tier_prefix_bytes(1));
+  }
   if (fn_name && *fn_name)
     snprintf(node->fn_name, sizeof node->fn_name, "%s", fn_name);
   aiwn_tier_insert_node(heap, node);
