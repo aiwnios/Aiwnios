@@ -4108,6 +4108,12 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
         cc->backend_user_data0 = 0;
         return entry;
       }
+    } else if (!tier_has_loop && al->f.ncalls == 0 &&
+               al->f.nb <= 8 && al->f.nv <= 128) {
+      /* Small loop-free, call-free leaves skipped tiering to avoid permanent
+       * stub/trampoline overhead: compile them directly at Tier-2 quality so
+       * scalar frame promotion and frameless caller-saved leaf homes apply. */
+      eff_opt = 2;
     }
   }
   if (eff_opt == 0)
