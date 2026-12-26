@@ -151,11 +151,17 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
       T v = a[i];                                                              \
       if (!LESS(v, a[i - 1]))                                                  \
         continue;                                                              \
+      if (LESS(v, a[0])) {                                                     \
+        memmove(a + 1, a, i * sizeof(T));                                      \
+        a[0] = v;                                                              \
+        continue;                                                              \
+      }                                                                        \
+      /* a[0] <= v guarantees an unguarded inner loop (zero j>0 check). */     \
       size_t j = i;                                                            \
       do {                                                                     \
         a[j] = a[j - 1];                                                       \
         --j;                                                                   \
-      } while (j > 0 && LESS(v, a[j - 1]));                                    \
+      } while (LESS(v, a[j - 1]));                                             \
       a[j] = v;                                                                \
     }                                                                          \
   }                                                                            \
@@ -415,8 +421,111 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
     return NAME##__med3(m0, m1, m2);                                           \
   }                                                                            \
                                                                                \
-  /* Branchless Fluxsort stable partitioning with guaranteed O(n log n)        \
-   * Powersort/merge fallback on bad partitions and O(log n) stack depth. */   \
+  /* 4-way load-batched branchless partition: loading 4 elements ahead breaks  \
+   * store-to-load aliasing when dst_l == src, preserving strict stability. */ \
+  static inline size_t NAME##__flux_part_le(const T *src, size_t n, T pivot,   \
+                                            T *dst_l, T *dst_r) {              \
+    T *pl = dst_l, *pr = dst_r;                                                \
+    size_t i = 0;                                                              \
+    for (; i + 4 <= n; i += 4) {                                               \
+      T v0 = src[i], v1 = src[i + 1], v2 = src[i + 2], v3 = src[i + 3];        \
+      int le0 = !LESS(pivot, v0), le1 = !LESS(pivot, v1);                      \
+      int le2 = !LESS(pivot, v2), le3 = !LESS(pivot, v3);                      \
+      *pl = v0; pl += le0; *pr = v0; pr += !le0;                               \
+      *pl = v1; pl += le1; *pr = v1; pr += !le1;                               \
+      *pl = v2; pl += le2; *pr = v2; pr += !le2;                               \
+      *pl = v3; pl += le3; *pr = v3; pr += !le3;                               \
+    }                                                                          \
+    for (; i < n; i++) {                                                       \
+      T v = src[i];                                                            \
+      int le = !LESS(pivot, v);                                                \
+      *pl = v; pl += le; *pr = v; pr += !le;                                   \
+    }                                                                          \
+    return (size_t)(pl - dst_l);                                               \
+  }                                                                            \
+                                                                               \
+  static inline size_t NAME##__flux_part_lt(const T *src, size_t n, T pivot,   \
+                                            T *dst_l, T *dst_r) {              \
+    T *pl = dst_l, *pr = dst_r;                                                \
+    size_t i = 0;                                                              \
+    for (; i + 4 <= n; i += 4) {                                               \
+      T v0 = src[i], v1 = src[i + 1], v2 = src[i + 2], v3 = src[i + 3];        \
+      int lt0 = !!(LESS(v0, pivot)), lt1 = !!(LESS(v1, pivot));                \
+      int lt2 = !!(LESS(v2, pivot)), lt3 = !!(LESS(v3, pivot));                \
+      *pl = v0; pl += lt0; *pr = v0; pr += !lt0;                               \
+      *pl = v1; pl += lt1; *pr = v1; pr += !lt1;                               \
+      *pl = v2; pl += lt2; *pr = v2; pr += !lt2;                               \
+      *pl = v3; pl += lt3; *pr = v3; pr += !lt3;                               \
+    }                                                                          \
+    for (; i < n; i++) {                                                       \
+      T v = src[i];                                                            \
+      int lt = !!(LESS(v, pivot));                                             \
+      *pl = v; pl += lt; *pr = v; pr += !lt;                                   \
+    }                                                                          \
+    return (size_t)(pl - dst_l);                                               \
+  }                                                                            \
+                                                                               \
+  static void NAME##__flux_sort(T *a, size_t n, T *scratch, size_t scratch_cap,\
+                                unsigned bad_limit);                           \
+                                                                               \
+  /* Ping-pong companion: sorts src[0..n) directly into dst[0..n) using        \
+   * src[0..n) as scratch, eliminating right-half memcpy between levels. */    \
+  static void NAME##__flux_sort_to(T *src, size_t n, T *dst,                   \
+                                   unsigned bad_limit) {                       \
+    while (n > 24) {                                                           \
+      if (bad_limit == 0) {                                                    \
+        memcpy(dst, src, n * sizeof(T));                                       \
+        NAME##__mergesort_fallback(dst, n, src, n);                            \
+        return;                                                                \
+      }                                                                        \
+      T pivot = NAME##__pivot(src, n);                                         \
+      size_t left_n = NAME##__flux_part_le(src, n, pivot, dst, src);           \
+      size_t right_n = n - left_n;                                             \
+      if (left_n == 0) {                                                       \
+        memcpy(dst, src, n * sizeof(T));                                       \
+        NAME##__mergesort_fallback(dst, n, src, n);                            \
+        return;                                                                \
+      }                                                                        \
+      if (right_n == 0 || left_n < (n >> 3) || right_n < (n >> 3)) {           \
+        size_t lt_n = NAME##__flux_part_lt(dst, left_n, pivot, dst,            \
+                                           src + right_n);                     \
+        size_t eq_n = left_n - lt_n;                                           \
+        if (eq_n > 0)                                                          \
+          memcpy(dst + lt_n, src + right_n, eq_n * sizeof(T));                 \
+        --bad_limit;                                                           \
+        if (lt_n <= right_n) {                                                 \
+          if (lt_n > 1)                                                        \
+            NAME##__flux_sort(dst, lt_n, src + right_n, left_n, bad_limit);    \
+          dst += left_n;                                                       \
+          n = right_n;                                                         \
+        } else {                                                               \
+          if (right_n > 0)                                                     \
+            NAME##__flux_sort_to(src, right_n, dst + left_n, bad_limit);       \
+          NAME##__flux_sort(dst, lt_n, src, n, bad_limit);                     \
+          return;                                                              \
+        }                                                                      \
+        continue;                                                              \
+      }                                                                        \
+      if (left_n <= right_n) {                                                 \
+        NAME##__flux_sort(dst, left_n, src + right_n, left_n, bad_limit);      \
+        dst += left_n;                                                         \
+        n = right_n;                                                           \
+      } else {                                                                 \
+        NAME##__flux_sort_to(src, right_n, dst + left_n, bad_limit);           \
+        NAME##__flux_sort(dst, left_n, src, n, bad_limit);                     \
+        return;                                                                \
+      }                                                                        \
+    }                                                                          \
+    if (n > 0)                                                                 \
+      memcpy(dst, src, n * sizeof(T));                                         \
+    if (n <= 5)                                                                \
+      NAME##__net(dst, n);                                                     \
+    else                                                                       \
+      NAME##__quad_small(dst, n, src);                                         \
+  }                                                                            \
+                                                                               \
+  /* Branchless ping-pong Fluxsort stable partitioning with guaranteed         \
+   * O(n log n) merge fallback on bad partitions and O(log n) stack depth. */  \
   static void NAME##__flux_sort(T *a, size_t n, T *scratch, size_t scratch_cap,\
                                 unsigned bad_limit) {                          \
     while (n > 24) {                                                           \
@@ -425,52 +534,40 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
         return;                                                                \
       }                                                                        \
       T pivot = NAME##__pivot(a, n);                                           \
-      T *pl = a;                                                               \
-      T *pr = scratch;                                                         \
-      for (size_t i = 0; i < n; i++) {                                         \
-        T v = a[i];                                                            \
-        int le = !LESS(pivot, v);                                              \
-        *pl = v;                                                               \
-        pl += le;                                                              \
-        *pr = v;                                                               \
-        pr += !le;                                                             \
+      size_t left_n = NAME##__flux_part_le(a, n, pivot, a, scratch);           \
+      size_t right_n = n - left_n;                                             \
+      if (left_n == 0) {                                                       \
+        memcpy(a, scratch, n * sizeof(T));                                     \
+        NAME##__mergesort_fallback(a, n, scratch, scratch_cap);                \
+        return;                                                                \
       }                                                                        \
-      size_t left_n = (size_t)(pl - a);                                        \
-      size_t right_n = (size_t)(pr - scratch);                                 \
-      if (right_n == 0) {                                                      \
-        /* Pivot was maximum (or all-equal): strip elements == pivot. */       \
-        pl = a;                                                                \
-        pr = scratch;                                                          \
-        for (size_t i = 0; i < n; i++) {                                       \
-          T v = a[i];                                                          \
-          int lt = !!(LESS(v, pivot));                                         \
-          *pl = v;                                                             \
-          pl += lt;                                                            \
-          *pr = v;                                                             \
-          pr += !lt;                                                           \
-        }                                                                      \
-        size_t lt_n = (size_t)(pl - a);                                        \
-        size_t eq_n = (size_t)(pr - scratch);                                  \
+      if (right_n == 0 || left_n < (n >> 3) || right_n < (n >> 3)) {           \
+        /* Peel elements == pivot out of the left partition (O(n) on dupes). */\
+        size_t lt_n = NAME##__flux_part_lt(a, left_n, pivot, a,                \
+                                           scratch + right_n);                 \
+        size_t eq_n = left_n - lt_n;                                           \
         if (eq_n > 0)                                                          \
-          memcpy(a + lt_n, scratch, eq_n * sizeof(T));                         \
-        if (lt_n <= 1)                                                         \
+          memcpy(a + lt_n, scratch + right_n, eq_n * sizeof(T));               \
+        --bad_limit;                                                           \
+        if (lt_n <= right_n) {                                                 \
+          if (lt_n > 1)                                                        \
+            NAME##__flux_sort(a, lt_n, scratch + right_n, left_n, bad_limit);  \
+          if (right_n > 0)                                                     \
+            NAME##__flux_sort_to(scratch, right_n, a + left_n, bad_limit);     \
           return;                                                              \
-        if (lt_n > n - (n >> 3))                                               \
-          --bad_limit;                                                         \
-        n = lt_n;                                                              \
+        } else {                                                               \
+          if (right_n > 0)                                                     \
+            NAME##__flux_sort_to(scratch, right_n, a + left_n, bad_limit);     \
+          n = lt_n;                                                            \
+        }                                                                      \
         continue;                                                              \
       }                                                                        \
-      memcpy(a + left_n, scratch, right_n * sizeof(T));                        \
-      size_t min_side = left_n < right_n ? left_n : right_n;                   \
-      if (min_side < (n >> 3))                                                 \
-        --bad_limit;                                                           \
-      if (left_n < right_n) {                                                  \
-        NAME##__flux_sort(a, left_n, scratch, scratch_cap, bad_limit);         \
-        a += left_n;                                                           \
-        n = right_n;                                                           \
+      if (left_n <= right_n) {                                                 \
+        NAME##__flux_sort(a, left_n, scratch + right_n, left_n, bad_limit);    \
+        NAME##__flux_sort_to(scratch, right_n, a + left_n, bad_limit);         \
+        return;                                                                \
       } else {                                                                 \
-        NAME##__flux_sort(a + left_n, right_n, scratch, scratch_cap,           \
-                          bad_limit);                                          \
+        NAME##__flux_sort_to(scratch, right_n, a + left_n, bad_limit);         \
         n = left_n;                                                            \
       }                                                                        \
     }                                                                          \
