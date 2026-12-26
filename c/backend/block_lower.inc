@@ -3280,6 +3280,30 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       !al->has_reg_spec)
     al->f.cir_frame_private = 1;
 
+  /* If every argument and local promoted to CIR value args/slots and no IR
+   * instruction references the HolyC frame, clear stale frame_size/neg_span so
+   * zero-local leaves (e.g. struct-field comparators) stay frameless. */
+  if (!al->f.nasms && !al->f.extra_frame &&
+      (al->f.frame_size || al->f.neg_span)) {
+    int frame_used = 0;
+    for (unsigned i = 0; i < al->f.nv && !frame_used; i++) {
+      AirOp op = al->f.v[i].op;
+      if (op == AIR_FRAME_ADDR || op == AIR_STACK_ALLOC ||
+          op == AIR_STACK_SAVE || op == AIR_STACK_RESTORE ||
+          op == AIR_SYSV_VA_START || op == AIR_WASM_TRY ||
+          op == AIR_WASM_LONGJMP)
+        frame_used = 1;
+      else if (op == AIR_CALL && al->f.calls &&
+               al->f.v[i].aux >= 0 && (unsigned)al->f.v[i].aux < al->f.ncalls &&
+               al->f.calls[al->f.v[i].aux].sysv_ret_abi)
+        frame_used = 1;
+    }
+    if (!frame_used) {
+      al->f.frame_size = 0;
+      al->f.neg_span = 0;
+    }
+  }
+
   /* Universal IR-level self-tail-recursion -> loop TCO. Runs unconditionally
    * across all tiers and backends (native, WASM, JVM) so deep tail recursion
    * is guaranteed O(1) stack space on the very first invocation. */
@@ -4109,10 +4133,11 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
         return entry;
       }
     } else if (!tier_has_loop && al->f.ncalls == 0 &&
-               al->f.nb <= 8 && al->f.nv <= 128) {
-      /* Small loop-free, call-free leaves skipped tiering to avoid permanent
-       * stub/trampoline overhead: compile them directly at Tier-2 quality so
-       * scalar frame promotion and frameless caller-saved leaf homes apply. */
+               al->f.nb <= 8 && al->f.nv <= 64 &&
+               al->f.argc <= 4 && !al->f.ret_f64) {
+      /* Small loop-free, call-free integer leaves skipped tiering to avoid
+       * permanent stub/trampoline overhead: compile them directly at Tier-2
+       * quality so scalar frame promotion and frameless leaf homes apply. */
       eff_opt = 2;
     }
   }

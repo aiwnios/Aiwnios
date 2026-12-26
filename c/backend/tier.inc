@@ -453,12 +453,12 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
     __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
     return 0;
   }
-  /* Small loop-free, call-free leaves (e.g. comparators, accessors) compile
-   * directly to stub-free optimized code instead of a tiered entry stub +
-   * indirect dispatch trampoline, which otherwise adds permanent double-indirect
-   * branch overhead on every callback invocation. */
-  if (al->f.nb <= 8 && al->f.nv <= 128 && !air_has_backedge(&al->f) &&
-      al->f.ncalls == 0) {
+  /* Small loop-free, call-free integer leaves (<=4 args, matching
+   * x64_leaf_var_homes) compile directly to stub-free Tier-2 code instead of
+   * a tiered entry stub + indirect trampoline (permanent double-indirect branch
+   * overhead on callback pointers like QSort comparators). */
+  if (al->f.nb <= 8 && al->f.nv <= 64 && al->f.argc <= 4 && !al->f.ret_f64 &&
+      !air_has_backedge(&al->f) && al->f.ncalls == 0) {
     __atomic_fetch_add(&aiwn_stat_bail_tiny_leaf, 1, __ATOMIC_RELAXED);
     return 0;
   }
