@@ -395,7 +395,7 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
     // Forward scalar union classes (I64/U64/I32/U32/I16/U16) so dest->raw
     // matches the slot width read in the body (critical on big-endian).
     mraw=OptClassFwd(mlst->member_class)->raw_type;
-    if(mlst->member_class->ptr_stars_cnt) mraw=RT_PTR;
+    if(mlst->member_class->ptr_stars_cnt || mlst->fun_ptr) mraw=RT_PTR;
     if(mlst->reg==REG_NONE) {
       dest=CirNew(cc); dest->type=HC_C_BASE_PTR; dest->ic_data=mlst->offset;
       dest->ic_class=cmp.internal_types[mraw-RT_I0];
@@ -403,7 +403,7 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
       // Preserve eligibility only for the ordinary fixed-argument ABI.
       // The C bridge cross-checks these prologue declarations against uses.
       if(mlst->cir_local_id==CIR_VALUE_ARG_BIAS+idx &&
-         !(mlst->flags&(MLF_DFT_AVAILABLE|MLF_LASTCLASS|MLF_STR_DFT_AVAILABLE|MLF_DOT_DOT_DOT|MLF_FUN)) &&
+         !(mlst->flags&(MLF_DFT_AVAILABLE|MLF_LASTCLASS|MLF_STR_DFT_AVAILABLE|MLF_DOT_DOT_DOT)) &&
          !(cc->htc.fun->flags&((1<<Ff_INTERRUPT)|(1<<Ff_HASERRCODE)|(1<<Ff_ARGPOP)|
                             (1<<Ff_NOARGPOP)|(1<<Ff_INTERNAL)|(1<<Ff__EXTERN)|(1<<Ff_DOT_DOT_DOT)))) {
         if(RT_I64<=mraw<=RT_F64 && RT_I64<=dest->raw<=RT_F64)

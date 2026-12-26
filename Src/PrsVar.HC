@@ -633,9 +633,9 @@ pvl_restart3:
       // Source identity only; no allocation, sorting or register scoring.
       if(mode.u8[1]==PRS1B_LOCAL_VAR && !(mode&PRSF_UNION) &&
          tmpc->member_cnt<=127 && tmpm->reg!=REG_NONE &&
-         !(0<=tmpm->reg<REG_NONE) && !tmpm->dim.next && !tmpm->fun_ptr &&
+         !(0<=tmpm->reg<REG_NONE) && !tmpm->dim.next &&
          !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
-         (tmpm->member_class->ptr_stars_cnt ||
+         (tmpm->fun_ptr || tmpm->member_class->ptr_stars_cnt ||
           (tmpm->member_class->size==8 &&
            (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||
             OptClassFwd(tmpm->member_class)->raw_type==RT_F64))))
@@ -643,8 +643,8 @@ pvl_restart3:
       if(mode.u8[1]==PRS1B_FUN_ARG && !(mode&PRSF_UNION) &&
          tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT && cc->token!='=' &&
          tmpm->reg!=REG_NONE && !(0<=tmpm->reg<REG_NONE) &&
-         !tmpm->dim.next && !tmpm->fun_ptr && !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
-         (tmpm->member_class->ptr_stars_cnt ||
+         !tmpm->dim.next && !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
+         (tmpm->fun_ptr || tmpm->member_class->ptr_stars_cnt ||
           (tmpm->member_class->size==8 &&
            (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||
             OptClassFwd(tmpm->member_class)->raw_type==RT_F64))))

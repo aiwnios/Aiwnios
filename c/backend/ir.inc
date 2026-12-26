@@ -238,7 +238,8 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
     for (CMemberLst *m = cc->cur_fun->base.members_lst; m && i < count;
          m = m->next, ++i) {
       home[i] = (struct ArgHome){
-          .end = m->off, .raw = m->member_class->raw_type,
+          .end = m->off,
+          .raw = (m->member_class->ptr_star_cnt || m->fun_ptr) ? RT_PTR : m->member_class->raw_type,
           .tag = (int32_t)m->opt_idx, .has_frame = m->reg == REG_NONE
       };
     }
