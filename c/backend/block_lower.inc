@@ -966,6 +966,23 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap);
 #include "x64_holyc_regva.inc"
 #include "hcrt_llvm_lto.inc"
 
+static int air_op_is_pure_select_arm(int op) {
+  switch (op) {
+  case IC_I64: case IC_F64: case IC_STR: case IC_CHR:
+  case IC_BASE_PTR: case IC_IREG: case IC_FREG: case IC_ADDR_OF:
+  case IC_ADD: case IC_SUB: case IC_MUL: case IC_AND: case IC_OR:
+  case IC_XOR: case IC_LSH: case IC_RSH: case IC_NEG: case IC_POS:
+  case IC_BNOT: case IC_LNOT: case IC_TO_I64: case IC_TO_F64:
+  case IC_TO_BOOL: case IC_EQ_EQ: case IC_NE: case IC_LT: case IC_GT:
+  case IC_LE: case IC_GE: case IC_MIN_I64: case IC_MAX_I64:
+  case IC_MIN_U64: case IC_MAX_U64: case IC_MIN_F64: case IC_MAX_F64:
+  case IC_ABS: case IC_SQR: case IC_SELECT: case IC_SIGN_I64:
+    return 1;
+  default:
+    return 0;
+  }
+}
+
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                           const CLFuncInfo *info, int jvm_return_raw) {
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
@@ -1432,6 +1449,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   AirVal *stack = (nnodes + 16 <= 256) ? stack_stk : (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
   if (!stack) { al->err = "oom stack"; goto fail; }
   int sp = 0, base_sp = 0, scope_sp[64], scope_d = 0;
+  int scope_is_stmt[64], stmt_expr_depth = 0;
+  int scope_mode[64]; /* 0=branched, 1=branchless ternary, 2=branchless elvis */
+  int scope_skip[64][6];
   unsigned scope_phi[64];
 #ifdef AIWN_HAVE_HOLYC_REGVA
   const int regva = holyc_regva_enabled() && holyc_regva_profile_active() &&
@@ -1509,6 +1529,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
     }
 
+    if (scope_d > 0 && scope_mode[scope_d - 1] > 0) {
+      int *sk = scope_skip[scope_d - 1];
+      if (k == sk[0] || k == sk[1] || k == sk[2] || k == sk[3] || k == sk[4] || k == sk[5] ||
+          (scope_mode[scope_d - 1] == 1 && k == sk[5] + 1))
+        continue;
+    }
+
     if (ty == IC_LABEL) {
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
       int li = air_find_label(al, m);
@@ -1525,13 +1552,93 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (nd->flags & ICF_SCOPE_MASK) {
         if (nd->flags & ICF_SCOPE_BEGIN) {
           if (scope_d >= 64) { al->err = "scope depth overflow"; goto fail_stack; }
-          air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
-          unsigned phi = air_new_var(al, AIR_I64);
-          air_vset(al, phi, air_imm(al, 0, AIR_I64));
+          int is_st = (nd->flags & ICF_SCOPE_STMT) != 0;
+          int bmode = 0, sk0 = -1, sk1 = -1, sk2 = -1, sk3 = -1, sk4 = -1, sk5 = -1;
+          /* Auto-lower pure, non-trapping ternaries & Elvis straight to branchless AIR_SELECT! */
+          if (!is_st && !al->jvm_image && (!sc_kind || !sc_kind[k])) {
+            int lim = k + 40 < nnodes ? k + 40 : nnodes;
+            int kend = -1, nest = 0;
+            for (int j = k + 1; j < lim; j++) {
+              const CLFlatNode *jn = FLAT_AT(nodes[j]);
+              if (jn->op == IC_NOP && (jn->flags & ICF_SCOPE_BEGIN)) { nest++; break; }
+              if (jn->op == IC_SCOPE_END) { kend = j; break; }
+              if (sc_kind && sc_kind[j]) { nest++; break; }
+              if (sc_op_at && sc_op_at[j]) { nest++; break; }
+            }
+            if (nest == 0 && kend > k + 5) {
+              /* Check pure ternary: ... LNOT GOTO_IF(lf) [arm_t] YIELD GOTO(le) LABEL(lf) [arm_f] YIELD LABEL(le) SCOPE_END */
+              int kle = kend - 1, kyf = kend - 2;
+              if (FLAT_AT(nodes[kle])->op == IC_LABEL &&
+                  FLAT_AT(nodes[kyf])->op == IC_NOP && (FLAT_AT(nodes[kyf])->flags & ICF_SCOPE_YIELD)) {
+                int klf = -1;
+                for (int j = kyf - 1; j > k; j--) {
+                  if (FLAT_AT(nodes[j])->op == IC_LABEL) { klf = j; break; }
+                }
+                if (klf > k + 3 && kyf - klf - 1 <= 12 &&
+                    FLAT_AT(nodes[klf - 1])->op == IC_GOTO &&
+                    FLAT_AT(nodes[klf - 2])->op == IC_NOP && (FLAT_AT(nodes[klf - 2])->flags & ICF_SCOPE_YIELD)) {
+                  int kbr = -1;
+                  for (int j = klf - 3; j > k; j--) {
+                    if (FLAT_AT(nodes[j])->op == IC_GOTO_IF) { kbr = j; break; }
+                  }
+                  if (kbr > k + 1 && FLAT_AT(nodes[kbr - 1])->op == IC_LNOT &&
+                      (klf - 2) - (kbr + 1) <= 12) {
+                    int pure = 1;
+                    for (int j = kbr + 1; j < klf - 2 && pure; j++)
+                      if (!air_op_is_pure_select_arm(FLAT_AT(nodes[j])->op)) pure = 0;
+                    for (int j = klf + 1; j < kyf && pure; j++)
+                      if (!air_op_is_pure_select_arm(FLAT_AT(nodes[j])->op)) pure = 0;
+                    if (pure) {
+                      bmode = 1;
+                      sk0 = kbr - 1; sk1 = kbr; sk2 = klf - 2;
+                      sk3 = klf - 1; sk4 = klf; sk5 = kyf;
+                    }
+                  }
+                } else if (klf < 0) {
+                  /* Check pure Elvis: [arm_a] YIELD LOAD TO_BOOL GOTO_IF(le) [arm_b] YIELD LABEL(le) SCOPE_END */
+                  int kbr = -1;
+                  for (int j = kyf - 1; j > k; j--) {
+                    if (FLAT_AT(nodes[j])->op == IC_GOTO_IF) { kbr = j; break; }
+                  }
+                  if (kbr >= k + 4 && kyf - kbr - 1 <= 12 &&
+                      FLAT_AT(nodes[kbr - 1])->op == IC_TO_BOOL &&
+                      FLAT_AT(nodes[kbr - 2])->op == IC_NOP && (FLAT_AT(nodes[kbr - 2])->flags & ICF_SCOPE_LOAD) &&
+                      FLAT_AT(nodes[kbr - 3])->op == IC_NOP && (FLAT_AT(nodes[kbr - 3])->flags & ICF_SCOPE_YIELD)) {
+                    int pure = 1;
+                    for (int j = kbr + 1; j < kyf && pure; j++)
+                      if (!air_op_is_pure_select_arm(FLAT_AT(nodes[j])->op)) pure = 0;
+                    if (pure) {
+                      bmode = 2;
+                      sk0 = kbr - 3; sk1 = kbr - 2; sk2 = kbr - 1;
+                      sk3 = kbr; sk4 = kyf; sk5 = kle;
+                    }
+                  }
+                }
+              }
+            }
+          }
+          scope_is_stmt[scope_d] = is_st;
+          if (is_st) stmt_expr_depth++;
+          scope_mode[scope_d] = bmode;
+          scope_skip[scope_d][0] = sk0; scope_skip[scope_d][1] = sk1;
+          scope_skip[scope_d][2] = sk2; scope_skip[scope_d][3] = sk3;
+          scope_skip[scope_d][4] = sk4; scope_skip[scope_d][5] = sk5;
           scope_sp[scope_d] = base_sp;
-          scope_phi[scope_d] = phi;
-          scope_d++;
-          base_sp = sp;
+          if (bmode > 0) {
+            scope_phi[scope_d] = 0;
+            scope_d++;
+            /* Mark trailing label (kle) skip for ternary too */
+            if (bmode == 1) {
+              /* kyf is sk5; kle is kyf+1, handled by checking k == sk5 + 1 below */
+            }
+          } else {
+            air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
+            unsigned phi = air_new_var(al, AIR_I64);
+            air_vset(al, phi, air_imm(al, 0, AIR_I64));
+            scope_phi[scope_d] = phi;
+            scope_d++;
+            base_sp = sp;
+          }
         } else if (nd->flags & ICF_SCOPE_YIELD) {
           if (scope_d > 0) {
             if (sp > base_sp) {
@@ -1564,18 +1671,67 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       break;
     case IC_SCOPE_END:
       if (scope_d > 0) {
-        unsigned phi = scope_phi[--scope_d];
-        sp = base_sp;
-        base_sp = scope_sp[scope_d];
-        unsigned bits = air_vget(al, phi);
-        if (is_f64(nd->raw)) {
-          unsigned fv = air_emit(al, AIR_BITCAST_I2F, AIR_F64, bits, 0, 0, 0, 0);
-          stack[sp++] = av_r(fv, RT_F64, 1, (uint32_t)r);
+        int d = --scope_d;
+        if (scope_is_stmt[d] && stmt_expr_depth > 0) stmt_expr_depth--;
+        int bmode = scope_mode[d];
+        if (bmode == 1) {
+          if (sp < 3) { al->err = "branchless ternary underflow"; goto fail_stack; }
+          AirVal fv = stack[--sp], tv = stack[--sp], cv = stack[--sp];
+          unsigned cond = air_boolify(al, &cv);
+          if (is_f64(nd->raw)) {
+            unsigned tf = air_ensure_f64(al, &tv), ff = air_ensure_f64(al, &fv);
+            unsigned res = air_emit(al, AIR_SELECT, AIR_F64, cond, tf, ff, 1, 0);
+            stack[sp++] = av_r(res, RT_F64, 1, (uint32_t)r);
+          } else {
+            unsigned ti = air_ensure_bits(al, &tv), fi = air_ensure_bits(al, &fv);
+            unsigned res = air_emit(al, AIR_SELECT, AIR_I64, cond, ti, fi, 1, 0);
+            stack[sp++] = av_r(res, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+          }
+        } else if (bmode == 2) {
+          if (sp < 2) { al->err = "branchless elvis underflow"; goto fail_stack; }
+          AirVal bv = stack[--sp], av = stack[--sp];
+          if (is_f64(nd->raw)) {
+            unsigned af = air_ensure_f64(al, &av), bf = air_ensure_f64(al, &bv);
+            AirVal afv = av_r(af, RT_F64, 1, (uint32_t)r);
+            unsigned cond = air_boolify(al, &afv);
+            unsigned res = air_emit(al, AIR_SELECT, AIR_F64, cond, af, bf, 1, 0);
+            stack[sp++] = av_r(res, RT_F64, 1, (uint32_t)r);
+          } else {
+            unsigned ai = air_ensure_bits(al, &av), bi = air_ensure_bits(al, &bv);
+            AirVal aiv = av_r(ai, av.raw, 0, (uint32_t)r);
+            unsigned cond = air_boolify(al, &aiv);
+            unsigned res = air_emit(al, AIR_SELECT, AIR_I64, cond, ai, bi, 1, 0);
+            stack[sp++] = av_r(res, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+          }
         } else {
-          stack[sp++] = av_r(bits, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+          unsigned phi = scope_phi[d];
+          sp = base_sp;
+          base_sp = scope_sp[d];
+          unsigned bits = air_vget(al, phi);
+          if (is_f64(nd->raw)) {
+            unsigned fv = air_emit(al, AIR_BITCAST_I2F, AIR_F64, bits, 0, 0, 0, 0);
+            stack[sp++] = av_r(fv, RT_F64, 1, (uint32_t)r);
+          } else {
+            stack[sp++] = av_r(bits, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+          }
         }
       }
       break;
+    case IC_SELECT: {
+      if (sp < 3) { al->err = "select underflow"; goto fail_stack; }
+      AirVal fv = stack[--sp], tv = stack[--sp], cv = stack[--sp];
+      unsigned cond = air_boolify(al, &cv);
+      if (is_f64(nd->raw)) {
+        unsigned tf = air_ensure_f64(al, &tv), ff = air_ensure_f64(al, &fv);
+        unsigned res = air_emit(al, AIR_SELECT, AIR_F64, cond, tf, ff, 1, 0);
+        stack[sp++] = av_r(res, RT_F64, 1, (uint32_t)r);
+      } else {
+        unsigned ti = air_ensure_bits(al, &tv), fi = air_ensure_bits(al, &fv);
+        unsigned res = air_emit(al, AIR_SELECT, AIR_I64, cond, ti, fi, 1, 0);
+        stack[sp++] = av_r(res, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+      }
+      break;
+    }
     case __IC_SET_FRAME_SIZE:
     case __IC_ARG:
     case IC_SUB_PROLOG:
@@ -3212,6 +3368,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       uint8_t asm_flags_in = (uint8_t)contract_meta;
       uint8_t asm_flags_written = (uint8_t)(contract_meta >> 8);
       uint8_t asm_memory = (uint8_t)((contract_meta >> 16) & 3);
+      if (stmt_expr_depth > 0 && (!asm_contract || asm_memory != 0)) {
+        free(relocs);
+        al->err = "impure inline assembly in statement expression";
+        goto fail_stack;
+      }
       uint16_t asm_fpr_clobber = (contract_meta & (UINT64_C(1) << 25))
           ? (uint16_t)(contract_meta >> 32) : 0xffff;
       uint16_t asm_gpr_pinned = (uint16_t)(contract_regs >> 48);

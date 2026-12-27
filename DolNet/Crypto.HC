@@ -92,6 +92,14 @@ U0 CtMemZero(U8 *p, I64 n) {
   if (p && n > 0) MemSet(p, 0, n);
 }
 
+U64 CtSelectU64(Bool cond, U64 a, U64 b) {
+  return __branchless_choice(cond, a, b);
+}
+
+I64 CtSelectI64(Bool cond, I64 a, I64 b) {
+  return __branchless_choice(cond, a, b);
+}
+
 // ---- CRC32, Adler32 & Base64 ----
 
 U32 g_crc32_tbl[256];
@@ -904,11 +912,11 @@ U0 GfCar(I64 *o) {
 }
 
 U0 GfSel(I64 *p, I64 *q, I64 b) {
-  I64 i, t, c = ~(b - 1);
+  I64 i, pv, qv;
   for (i = 0; i < 16; i++) {
-    t = c & (p[i] ^ q[i]);
-    p[i] ^= t;
-    q[i] ^= t;
+    pv = p[i]; qv = q[i];
+    p[i] = __branchless_choice(b, qv, pv);
+    q[i] = __branchless_choice(b, pv, qv);
   }
 }
 
@@ -1326,44 +1334,45 @@ I64 P256Cmp(U64 *a, U64 *b) {
 }
 
 U0 P256SubRaw(U64 *o, U64 *a, U64 *b) {
-  I64 i;
-  I64 borrow = 0, d;
+  I64 i, borrow = 0, d, neg;
   for (i = 0; i < 16; i++) {
     d = a[i] - b[i] - borrow;
-    if (d < 0) { d += 65536; borrow = 1; }
-    else borrow = 0;
-    o[i] = d;
+    neg = d < 0;
+    o[i] = __branchless_choice(neg, d + 65536, d);
+    borrow = neg;
   }
 }
 
 U0 P256AddMod(U64 *o, U64 *a, U64 *b, U64 *m) {
-  I64 i;
-  U64 c = 0, s;
+  I64 i, sub_it;
+  U64 c = 0, s, tmp[16];
   for (i = 0; i < 16; i++) {
     s = a[i] + b[i] + c;
     o[i] = s & 0xFFFF;
     c = s >> 16;
   }
-  if (c || P256Cmp(o, m) >= 0) P256SubRaw(o, o, m);
+  P256SubRaw(tmp, o, m);
+  sub_it = (c != 0) || (P256Cmp(o, m) >= 0);
+  for (i = 0; i < 16; i++)
+    o[i] = __branchless_choice(sub_it, tmp[i], o[i]);
 }
 
 U0 P256SubMod(U64 *o, U64 *a, U64 *b, U64 *m) {
-  I64 i;
-  I64 borrow = 0, d;
-  U64 c = 0, s;
+  I64 i, borrow = 0, d, neg;
+  U64 c = 0, s, tmp[16];
   for (i = 0; i < 16; i++) {
     d = a[i] - b[i] - borrow;
-    if (d < 0) { d += 65536; borrow = 1; }
-    else borrow = 0;
-    o[i] = d;
+    neg = d < 0;
+    o[i] = __branchless_choice(neg, d + 65536, d);
+    borrow = neg;
   }
-  if (borrow) {
-    for (i = 0; i < 16; i++) {
-      s = o[i] + m[i] + c;
-      o[i] = s & 0xFFFF;
-      c = s >> 16;
-    }
+  for (i = 0; i < 16; i++) {
+    s = o[i] + m[i] + c;
+    tmp[i] = s & 0xFFFF;
+    c = s >> 16;
   }
+  for (i = 0; i < 16; i++)
+    o[i] = __branchless_choice(borrow, tmp[i], o[i]);
 }
 
 // General 256-bit modular multiplication mod m (works for both p and n)
@@ -1902,42 +1911,45 @@ I64 P384Cmp(U64 *a, U64 *b) {
 }
 
 U0 P384SubRaw(U64 *o, U64 *a, U64 *b) {
-  I64 i, borrow = 0, d;
+  I64 i, borrow = 0, d, neg;
   for (i = 0; i < 24; i++) {
     d = a[i] - b[i] - borrow;
-    if (d < 0) { d += 65536; borrow = 1; }
-    else borrow = 0;
-    o[i] = d;
+    neg = d < 0;
+    o[i] = __branchless_choice(neg, d + 65536, d);
+    borrow = neg;
   }
 }
 
 U0 P384AddMod(U64 *o, U64 *a, U64 *b, U64 *m) {
-  I64 i;
-  U64 c = 0, s;
+  I64 i, sub_it;
+  U64 c = 0, s, tmp[24];
   for (i = 0; i < 24; i++) {
     s = a[i] + b[i] + c;
     o[i] = s & 0xFFFF;
     c = s >> 16;
   }
-  if (c || P384Cmp(o, m) >= 0) P384SubRaw(o, o, m);
+  P384SubRaw(tmp, o, m);
+  sub_it = (c != 0) || (P384Cmp(o, m) >= 0);
+  for (i = 0; i < 24; i++)
+    o[i] = __branchless_choice(sub_it, tmp[i], o[i]);
 }
 
 U0 P384SubMod(U64 *o, U64 *a, U64 *b, U64 *m) {
-  I64 i, borrow = 0, d;
-  U64 c = 0, s;
+  I64 i, borrow = 0, d, neg;
+  U64 c = 0, s, tmp[24];
   for (i = 0; i < 24; i++) {
     d = a[i] - b[i] - borrow;
-    if (d < 0) { d += 65536; borrow = 1; }
-    else borrow = 0;
-    o[i] = d;
+    neg = d < 0;
+    o[i] = __branchless_choice(neg, d + 65536, d);
+    borrow = neg;
   }
-  if (borrow) {
-    for (i = 0; i < 24; i++) {
-      s = o[i] + m[i] + c;
-      o[i] = s & 0xFFFF;
-      c = s >> 16;
-    }
+  for (i = 0; i < 24; i++) {
+    s = o[i] + m[i] + c;
+    tmp[i] = s & 0xFFFF;
+    c = s >> 16;
   }
+  for (i = 0; i < 24; i++)
+    o[i] = __branchless_choice(borrow, tmp[i], o[i]);
 }
 
 U0 P384MulMod(U64 *o, U64 *a, U64 *b, U64 *m) {

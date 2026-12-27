@@ -1377,6 +1377,8 @@ sm_import:
 		  Lex(cc);
 		  break;
 	        case KW_RETURN:
+		  if (cc->flags&CCF_IN_STMT_EXPR)
+		    LexExcept(cc,"'return' not allowed inside statement expression at ");
 		  if (!cc->htc.fun)
 		    LexExcept(cc,"Not in fun.  Can't return a val ");
 		  if (try_cnt) {
@@ -1434,6 +1436,8 @@ sm_import:
 		  }
 		  goto sm_semicolon;
 	        case KW_GOTO:
+		  if (cc->flags&CCF_IN_STMT_EXPR)
+		    LexExcept(cc,"'goto' not allowed inside statement expression at ");
 		  if (Lex(cc)!=TK_IDENT)
 		    LexExcept(cc,"Expecting identifier at ");
 		  if (!(g_lb=COCGoToLabelFind(cc,cc->cur_str))) {

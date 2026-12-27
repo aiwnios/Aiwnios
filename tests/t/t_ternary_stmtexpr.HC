@@ -117,6 +117,44 @@ I64 TsRunAll() {
   ({ I64 unused_v = 5; if (unused_v == 5) g_ts_side = 77; });
   if (g_ts_side != 77) return 33;
 
+  // 8. Statement expressions as condition & arms of ternary and Elvis!
+  r = ({ I64 c1 = 1; c1; }) ? ({ I64 t1 = 101; t1; }) : ({ I64 f1 = 202; f1; });
+  if (r != 101) return 34;
+  r = ({ I64 c2 = 0; c2; }) ? ({ I64 t2 = 101; t2; }) : ({ I64 f2 = 202; f2; });
+  if (r != 202) return 35;
+
+  // ({ expr; }) ?: fallback MUST evaluate ({ expr; }) ONCE!
+  g_ts_side = 0;
+  r = ({ I64 ev1 = TsSide(63); ev1; }) ?: ({ TsSide(99); 99; });
+  if (r != 63 || g_ts_side != 1) return 36;
+  g_ts_side = 0;
+  r = ({ I64 ev2 = TsSide(0); ev2; }) ?: ({ I64 fb = TsSide(88); fb; });
+  if (r != 88 || g_ts_side != 2) return 37;
+
+  // 9. Guaranteed-branchless __branchless_choice & __builtin_branchless_choice
+  g_ts_side = 0;
+  r = __branchless_choice(1, TsSide(12), TsSide(34));
+  if (r != 12 || g_ts_side != 2) return 38; // eager evaluation of both arms!
+  r = __builtin_branchless_choice(0, 12, 34);
+  if (r != 34) return 39;
+  f = __branchless_choice(1, -0.0, 2.5);
+  if (f(U64) != 0x8000000000000000) return 40; // exact -0.0 sign bit preserved!
+  f = __branchless_choice(0, 1, 2.5);
+  if (f != 2.5) return 41;
+  if (__branchless_choice(1, &p1, &p2)->y != 22) return 42;
+  if (__branchless_choice(0, &p1, &p2)->x != 33) return 43;
+  // Branchless binary search kernel using __branchless_choice
+  {
+    I64 arr[8];
+    I64 lo = 0, step = 4, target = 50;
+    for (i = 0; i < 8; i++) arr[i] = i * 10;
+    while (step > 0) {
+      lo = __branchless_choice(arr[lo + step] <= target, lo + step, lo);
+      step >>= 1;
+    }
+    if (lo != 5 || arr[lo] != 50) return 44;
+  }
+
   return 0;
 }
 
@@ -129,13 +167,18 @@ U0 RunTernaryStmtExprTests() {
     ExitAiwnios(1);
   }
 
-  // Verify locals declared inside ({ ... }) cannot leak outside (must fail compile)
+  // Verify compile-time rejections inside statement expressions & __branchless_choice
   g_ts_leak_reached = 0;
   Silent(ON);
   ExePrint("I64 _BadLeak() { ({ I64 leaked_x = 1; leaked_x; }); return leaked_x; }\ng_ts_leak_reached = 1;\n");
+  ExePrint("I64 _BadGoto() { ({ goto out_lbl; 1; }); out_lbl: return 0; }\ng_ts_leak_reached = 2;\n");
+  ExePrint("I64 _BadRet() { ({ return 5; 1; }); return 0; }\ng_ts_leak_reached = 3;\n");
+  ExePrint("I64 _BadThrow() { ({ throw('Bad'); 1; }); return 0; }\ng_ts_leak_reached = 4;\n");
+  ExePrint("U0 _VoidF() {} I64 _BadSelVoid() { return __branchless_choice(1, _VoidF, _VoidF); }\ng_ts_leak_reached = 5;\n");
+  ExePrint("I64 _BadSelStruct() { CTsPair a, b; return __branchless_choice(1, a, b).x; }\ng_ts_leak_reached = 6;\n");
   Silent(OFF);
   if (g_ts_leak_reached != 0) {
-    "FAIL STMTEXPR_LOCAL_LEAKED\n";
+    "FAIL NEGATIVE_CHECK_PASSED code=%d\n", g_ts_leak_reached;
     ExitAiwnios(1);
   }
 

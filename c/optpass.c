@@ -618,6 +618,7 @@ loop:
     case IC_GLOBAL:
     case IC_NOP:
     case IC_SCOPE_END:
+    case IC_SELECT:
       goto next1;
       break;
     case IC_PAREN:

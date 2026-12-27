@@ -333,6 +333,7 @@ void cir_init_arity_lut(void) {
   cir_arity_lut[__IC_CALL] = -3;
   cir_arity_lut[IC_CALL] = -3;
   cir_arity_lut[IC_PAREN] = -4;
+  cir_arity_lut[IC_SELECT] = 2;
   static const uint8_t unary_ops[] = {
       IC_GS, IC_FS, IC_GET_VARGS_PTR, IC_TO_F64, IC_TO_I64, IC_TO_BOOL,
       IC_GOTO_IF, IC_TYPECAST, IC_NEG, IC_SQRT, IC_SQR, IC_POS, __IC_ARG,

@@ -797,7 +797,7 @@ found_offset:;;
         goto next_raw;
       }
     }
-    if((cur->type==HC_C_NOP&&(cur->ic_flags&ICF_SCOPE_MASK))||cur->type==HC_C_SCOPE_END)
+    if((cur->type==HC_C_NOP&&(cur->ic_flags&ICF_SCOPE_MASK))||cur->type==HC_C_SCOPE_END||cur->type==HC_C_SELECT)
       goto next_raw;
     if(cur->ic_class)
       cur->raw=cur->ic_class->raw_type;

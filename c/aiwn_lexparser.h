@@ -401,6 +401,7 @@ enum {
   IC_TO_BOOL,
   IC_SQRT,
   IC_SCOPE_END,
+  IC_SELECT,
   IC_CNT, // MUST BE THE LAST ITEM
 };
 typedef struct CICArg {
@@ -469,8 +470,9 @@ enum {
   ICF_SCOPE_YIELD = 0x01000000, // Store top-of-stack expression value into scope phi
   ICF_SCOPE_LOAD  = 0x02000000, // Push current scope phi value (Elvis ?: single-eval)
   ICF_SCOPE_DROP  = 0x04000000, // Reset operand stack to scope base_sp
+  ICF_SCOPE_STMT  = 0x10000000, // Statement expression ({...}) scope marker
   ICF_SCOPE_MASK  = ICF_SCOPE_BEGIN | ICF_SCOPE_END | ICF_SCOPE_YIELD |
-                    ICF_SCOPE_LOAD | ICF_SCOPE_DROP,
+                    ICF_SCOPE_LOAD | ICF_SCOPE_DROP | ICF_SCOPE_STMT,
 };
 // The IR node type is CIRNode (see cir.h).  Extra type-analysis pointers that
 // used to live as separate CIRNode fields are kept in the node's misc2/3/4

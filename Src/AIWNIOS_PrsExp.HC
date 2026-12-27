@@ -972,9 +972,6 @@ CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool ad
   RPNAdd(cc,rpn,add_to_prs_stk);
   return rpn;
 }
-extern CIRNode *RPNNext(CCmpCtrl *cc,CIRNode *rpn);
-extern Bool PrsExpression(CCmpCtrl *cc,I64 *_max_prec=NULL,I64 flags=0,CPrsStk *_ps=NULL);
-
 U0 PushOpers(CCmpCtrl *cc,I64 cur_prec,Bool fin=FALSE) {
   CIRNode *rpn,*r2;
   I64 v;
@@ -1175,149 +1172,6 @@ CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0) {
   return next;
 }
 
-U0 PrsStmtExpr(CCmpCtrl *cc,I64 *_flags) {
-  // GNU C statement expression: ({ stmt1; stmt2; expr; })
-  CIRNode *sb,*se,*after;
-  CMemberLst *saved_last=NULL,*mcur;
-  CHashClass *res_cls=cmp.internal_types[RT_I64-RT_I0];
-  CArrayDim *res_dim=NULL;
-  I64 res_raw=RT_I64,before_idx,aidx;
-  Bool is_decl,is_kw;
-  if(cc->htc.fun) saved_last=cc->htc.fun->last_in_member_lst;
-  Lex(cc); // consume '{'
-  sb=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_BEGIN,0,0,NULL,NULL);
-  while(cc->token&&cc->token!='}') {
-    is_decl=FALSE; is_kw=FALSE;
-    if(cc->token=='{'||cc->token==';') is_kw=TRUE;
-    else if(cc->token==TK_IDENT&&cc->hash_entry) {
-      if(cc->hash_entry->type&(HTT_CLASS|HTT_INTERNAL_TYPE)) is_decl=TRUE;
-      else if(cc->hash_entry->type&HTT_KEYWORD) is_kw=TRUE;
-    }
-    before_idx=cc->coc.coc_ir_head->next;
-    if(is_decl&&cc->htc.fun)
-      PrsVarLst(cc,cc->htc.fun,PRS0_NULL|PRS1_LOCAL_VAR);
-    else
-      PrsStmt(cc);
-    aidx=cc->coc.coc_ir_head->next;
-    if(cc->token=='}'&&!is_decl&&!is_kw&&aidx!=before_idx) {
-      after=cc->ir->node[aidx];
-      if(after->type!=HC_C_NOP&&after->type!=IC_LABEL&&
-         after->type!=IC_JMP&&after->type!=HC_C_GOTO_IF&&
-         after->type!=IC_RET&&after->type!=IC_SWITCH&&
-         after->type!=IC_NOBOUND_SWITCH) {
-        res_cls=AssignRawTypeToNode(cc,after);
-        res_dim=after->ic_dim;
-        res_raw=CirNodeRawType(after,res_cls);
-        CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,res_raw,NULL,NULL);
-      } else {
-        CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_DROP,0,0,NULL,NULL);
-      }
-    } else {
-      CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_DROP,0,0,NULL,NULL);
-    }
-  }
-  if(cc->token!='}') LexExcept(cc,"Missing '}' in statement expression at ");
-  Lex(cc); // consume '}'
-  if(cc->token!=')') LexExcept(cc,"Missing ')' after statement expression at ");
-  Lex(cc); // consume ')'
-  if(cc->htc.fun) {
-    if(saved_last) mcur=saved_last->next;
-    else mcur=cc->htc.fun->member_lst_and_root;
-    while(mcur) {
-      mcur->flags|=MLF_HIDDEN;
-      mcur=mcur->next;
-    }
-  }
-  se=CirAddScopeNode(cc,HC_C_SCOPE_END,ICF_SCOPE_END,sb->idx,res_raw,res_cls,res_dim);
-  CirPush3(cc,se);
-  if(res_cls&&res_cls->type&HTT_FUN) *_flags|=PEF_FUN_BEFORE;
-  else *_flags&=~PEF_FUN_BEFORE;
-}
-
-U0 PrsTernary(CCmpCtrl *cc,I64 *_flags) {
-  // Ternary (c ? a : b) and GNU Elvis (a ?: b)
-  CIRNode *cond,*before,*sb,*yt,*yf,*ld=NULL,*tr,*fr,*se;
-  CCodeMisc *lb_end,*lb_fls;
-  CHashClass *ccls,*tcls,*fcls,*rcls;
-  CArrayDim *cdim,*tdim=NULL,*fdim=NULL,*rdim=NULL;
-  I64 craw,traw,fraw,rraw;
-  PushOpers(cc,(PREC_OR_OR+1)<<32);
-  cond=cc->ir->node[PrsPop3(cc->ps)];
-  ccls=AssignRawTypeToNode(cc,cond);
-  cdim=cond->ic_dim;
-  craw=CirNodeRawType(cond,ccls);
-  before=RPNNext(cc,cond);
-  sb=CirNew(cc);
-  sb->type=HC_C_NOP;
-  sb->ic_flags=ICF_SCOPE_BEGIN;
-  sb->ic_line=cc->lex_include_stk->line_num;
-  CirInsBefore(cc,before,sb);
-  Lex(cc); // consume '?'
-  lb_end=COCMiscNew(cc,CMT_LABEL);
-  if(cc->token==':') {
-    // Elvis: a ?: b (single evaluation of a)
-    Lex(cc);
-    traw=craw; tcls=ccls; tdim=cdim;
-    yt=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,traw,NULL,NULL);
-    ld=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_LOAD,0,traw,NULL,NULL);
-    RPNAddNew(cc,IC_TO_BOOL,,cmp.internal_types[RT_I64-RT_I0],FALSE);
-    RPNAddNew(cc,HC_C_GOTO_IF,lb_end,,FALSE);
-    if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
-      LexExcept(cc,"Expected expression after '?:' at ");
-    fr=cc->ir->node[cc->coc.coc_ir_head->next];
-    fcls=AssignRawTypeToNode(cc,fr);
-    fdim=fr->ic_dim;
-    fraw=CirNodeRawType(fr,fcls);
-    yf=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,fraw,NULL,NULL);
-    RPNAddNew(cc,IC_LABEL,lb_end,,FALSE);
-  } else {
-    // Standard ternary: c ? a : b
-    lb_fls=COCMiscNew(cc,CMT_LABEL);
-    RPNAddNew(cc,IC_NOT,lb_fls,,FALSE);
-    RPNAddNew(cc,HC_C_GOTO_IF,lb_fls,,FALSE);
-    if(!PrsExpression(cc,NULL,0))
-      LexExcept(cc,"Expected true expression after '?' at ");
-    if(cc->token!=':')
-      LexExcept(cc,"Missing ':' in ternary expression at ");
-    Lex(cc);
-    tr=cc->ir->node[cc->coc.coc_ir_head->next];
-    tcls=AssignRawTypeToNode(cc,tr);
-    tdim=tr->ic_dim;
-    traw=CirNodeRawType(tr,tcls);
-    yt=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,traw,NULL,NULL);
-    RPNAddNew(cc,IC_JMP,lb_end,,FALSE);
-    RPNAddNew(cc,IC_LABEL,lb_fls,,FALSE);
-    if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
-      LexExcept(cc,"Expected false expression after ':' at ");
-    fr=cc->ir->node[cc->coc.coc_ir_head->next];
-    fcls=AssignRawTypeToNode(cc,fr);
-    fdim=fr->ic_dim;
-    fraw=CirNodeRawType(fr,fcls);
-    yf=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,fraw,NULL,NULL);
-    RPNAddNew(cc,IC_LABEL,lb_end,,FALSE);
-  }
-  if(traw==RT_F64||fraw==RT_F64) {
-    rraw=RT_F64;
-    rcls=cmp.internal_types[RT_F64-RT_I0];
-    yt->raw=RT_F64; yf->raw=RT_F64;
-    if(ld) ld->raw=RT_F64;
-  } else if(traw==RT_PTR||(tcls&&tcls->ptr_stars_cnt)||tdim) {
-    rraw=RT_PTR; rcls=tcls; rdim=tdim;
-  } else if(fraw==RT_PTR||(fcls&&fcls->ptr_stars_cnt)||fdim) {
-    rraw=RT_PTR; rcls=fcls; rdim=fdim;
-  } else {
-    if(traw==RT_U64&&fraw==RT_U64) rraw=RT_U64;
-    else rraw=RT_I64;
-    if(tcls) rcls=tcls;
-    else rcls=fcls;
-  }
-  se=CirAddScopeNode(cc,HC_C_SCOPE_END,ICF_SCOPE_END,sb->idx,rraw,rcls,rdim);
-  CirPush3(cc,se);
-  if(rcls&&rcls->type&HTT_FUN) *_flags|=PEF_FUN_BEFORE;
-  else *_flags&=~PEF_FUN_BEFORE;
-  *_flags&=~PEF_ADDR_OF;
-}
-
 U0 PrsBitMember(CCmpCtrl *cc,CMemberLst *m) {
   CIRNode *addr=cc->ir->node[PrsPop3(cc->ps)],*callee,*after=ICNext(cc,addr);
   CHashFun *fn=HashFind("AiwnBitMember",cc->htc.hash_table_lst,HTT_FUN);
@@ -1504,6 +1358,230 @@ I64 PrsMembers(CCmpCtrl *cc) {
 #else
   return 0;
 #endif
+}
+
+
+CIRNode *CirRPNNext(CCmpCtrl *cc,CIRNode *rpn) {
+  I64 i,to;
+  if(rpn->type==HC_C_SCOPE_END&&rpn->arg1)
+    return cc->ir->node[cc->ir->node[rpn->arg1]->next];
+  if(rpn->type==HC_C_SELECT)
+    return CirRPNNext(cc,CirRPNNext(cc,CirRPNNext(cc,cc->ir->node[rpn->next])));
+  switch(intermediate_code_table[rpn->type].arg_cnt) {
+    break;case IS_0_ARG:
+      return cc->ir->node[rpn->next];
+    break;case IS_1_ARG:
+      return CirRPNNext(cc,cc->ir->node[rpn->next]);
+    break;case IS_2_ARG:
+      return CirRPNNext(cc,CirRPNNext(cc,cc->ir->node[rpn->next]));
+    break;case IS_V_ARG:
+    to=rpn->ic_data;
+    rpn=cc->ir->node[rpn->next];
+    for(i=0;i!=to;i++)
+      rpn=CirRPNNext(cc,rpn);
+    return rpn;
+  }
+}
+
+I64 PrsStmtExpr(CCmpCtrl *cc,I64 flags) {
+  CIRNode *sb,*se,*after;
+  CMemberLst *saved_last=NULL,*mcur;
+  CHashClass *res_cls=cmp.internal_types[RT_I64-RT_I0];
+  CArrayDim *res_dim=NULL;
+  I64 res_raw=RT_I64,before_idx,aidx;
+  Bool is_decl,is_kw,prev_se=(cc->flags&CCF_IN_STMT_EXPR)!=0;
+  if(cc->htc.fun) saved_last=cc->htc.fun->last_in_member_lst;
+  Lex(cc);
+  sb=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_BEGIN|ICF_SCOPE_STMT,0,0,NULL,NULL);
+  cc->flags|=CCF_IN_STMT_EXPR;
+  while(cc->token&&cc->token!='}') {
+    is_decl=FALSE; is_kw=FALSE;
+    if(cc->token=='{'||cc->token==';') is_kw=TRUE;
+    else if(cc->token==TK_IDENT&&cc->hash_entry) {
+      if(cc->hash_entry->type&(HTT_CLASS|HTT_INTERNAL_TYPE)) is_decl=TRUE;
+      else if(cc->hash_entry->type&HTT_KEYWORD) is_kw=TRUE;
+    }
+    before_idx=cc->coc.coc_ir_head->next;
+    if(is_decl&&cc->htc.fun)
+      PrsVarLst(cc,cc->htc.fun,PRS0_NULL|PRS1_LOCAL_VAR);
+    else
+      PrsStmt(cc);
+    aidx=cc->coc.coc_ir_head->next;
+    if(cc->token=='}'&&!is_decl&&!is_kw&&aidx!=before_idx) {
+      after=cc->ir->node[aidx];
+      if(after->type!=HC_C_NOP&&after->type!=IC_LABEL&&
+         after->type!=IC_JMP&&after->type!=HC_C_GOTO_IF&&
+         after->type!=IC_RET&&after->type!=IC_SWITCH&&
+         after->type!=IC_NOBOUND_SWITCH) {
+        res_cls=AssignRawTypeToNode(cc,after);
+        res_dim=after->ic_dim;
+        res_raw=CirNodeRawType(after,res_cls);
+        CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,res_raw,NULL,NULL);
+      } else {
+        CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_DROP,0,0,NULL,NULL);
+      }
+    } else {
+      CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_DROP,0,0,NULL,NULL);
+    }
+  }
+  if(!prev_se) cc->flags&=~CCF_IN_STMT_EXPR;
+  if(cc->token!='}') LexExcept(cc,"Missing '}' in statement expression at ");
+  Lex(cc);
+  if(cc->token!=')') LexExcept(cc,"Missing ')' after statement expression at ");
+  Lex(cc);
+  if(cc->htc.fun) {
+    if(saved_last) mcur=saved_last->next;
+    else mcur=cc->htc.fun->member_lst_and_root;
+    while(mcur) {
+      mcur->flags|=MLF_HIDDEN;
+      mcur=mcur->next;
+    }
+  }
+  se=CirAddScopeNode(cc,HC_C_SCOPE_END,ICF_SCOPE_END,sb->idx,res_raw,res_cls,res_dim);
+  CirPush3(cc,se);
+  if(res_cls&&res_cls->type&HTT_FUN) flags|=PEF_FUN_BEFORE;
+  else flags&=~PEF_FUN_BEFORE;
+  return flags;
+}
+
+I64 PrsTernary(CCmpCtrl *cc,I64 flags) {
+  CIRNode *cond,*before,*sb,*yt,*yf,*ld=NULL,*tr,*fr,*se;
+  CCodeMisc *lb_end,*lb_fls;
+  CHashClass *ccls,*tcls,*fcls,*rcls;
+  CArrayDim *cdim,*tdim=NULL,*fdim=NULL,*rdim=NULL;
+  I64 craw,traw,fraw,rraw;
+  PushOpers(cc,(PREC_OR_OR+1)<<32);
+  cond=cc->ir->node[PrsPop3(cc->ps)];
+  ccls=AssignRawTypeToNode(cc,cond);
+  cdim=cond->ic_dim;
+  craw=CirNodeRawType(cond,ccls);
+  before=CirRPNNext(cc,cond);
+  sb=CirNew(cc);
+  sb->type=HC_C_NOP;
+  sb->ic_flags=ICF_SCOPE_BEGIN;
+  sb->ic_line=cc->lex_include_stk->line_num;
+  CirInsBefore(cc,before,sb);
+  Lex(cc);
+  lb_end=COCMiscNew(cc,CMT_LABEL);
+  if(cc->token==':') {
+    Lex(cc);
+    traw=craw; tcls=ccls; tdim=cdim;
+    yt=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,traw,NULL,NULL);
+    ld=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_LOAD,0,traw,NULL,NULL);
+    RPNAddNew(cc,IC_TO_BOOL,,cmp.internal_types[RT_I64-RT_I0],FALSE);
+    RPNAddNew(cc,HC_C_GOTO_IF,lb_end,,FALSE);
+    if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+      LexExcept(cc,"Expected expression after '?:' at ");
+    fr=cc->ir->node[cc->coc.coc_ir_head->next];
+    fcls=AssignRawTypeToNode(cc,fr);
+    fdim=fr->ic_dim;
+    fraw=CirNodeRawType(fr,fcls);
+    yf=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,fraw,NULL,NULL);
+    RPNAddNew(cc,IC_LABEL,lb_end,,FALSE);
+  } else {
+    lb_fls=COCMiscNew(cc,CMT_LABEL);
+    RPNAddNew(cc,IC_NOT,lb_fls,,FALSE);
+    RPNAddNew(cc,HC_C_GOTO_IF,lb_fls,,FALSE);
+    if(!PrsExpression(cc,NULL,0))
+      LexExcept(cc,"Expected true expression after '?' at ");
+    if(cc->token!=':')
+      LexExcept(cc,"Missing ':' in ternary expression at ");
+    Lex(cc);
+    tr=cc->ir->node[cc->coc.coc_ir_head->next];
+    tcls=AssignRawTypeToNode(cc,tr);
+    tdim=tr->ic_dim;
+    traw=CirNodeRawType(tr,tcls);
+    yt=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,traw,NULL,NULL);
+    RPNAddNew(cc,IC_JMP,lb_end,,FALSE);
+    RPNAddNew(cc,IC_LABEL,lb_fls,,FALSE);
+    if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+      LexExcept(cc,"Expected false expression after ':' at ");
+    fr=cc->ir->node[cc->coc.coc_ir_head->next];
+    fcls=AssignRawTypeToNode(cc,fr);
+    fdim=fr->ic_dim;
+    fraw=CirNodeRawType(fr,fcls);
+    yf=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,fraw,NULL,NULL);
+    RPNAddNew(cc,IC_LABEL,lb_end,,FALSE);
+  }
+  if(traw==RT_F64||fraw==RT_F64) {
+    rraw=RT_F64;
+    rcls=cmp.internal_types[RT_F64-RT_I0];
+    yt->raw=RT_F64; yf->raw=RT_F64;
+    if(ld) ld->raw=RT_F64;
+  } else if(traw==RT_PTR||(tcls&&tcls->ptr_stars_cnt)||tdim) {
+    rraw=RT_PTR; rcls=tcls; rdim=tdim;
+  } else if(fraw==RT_PTR||(fcls&&fcls->ptr_stars_cnt)||fdim) {
+    rraw=RT_PTR; rcls=fcls; rdim=fdim;
+  } else {
+    if(traw==RT_U64&&fraw==RT_U64) rraw=RT_U64;
+    else rraw=RT_I64;
+    if(tcls) rcls=tcls;
+    else rcls=fcls;
+  }
+  se=CirAddScopeNode(cc,HC_C_SCOPE_END,ICF_SCOPE_END,sb->idx,rraw,rcls,rdim);
+  CirPush3(cc,se);
+  if(rcls&&rcls->type&HTT_FUN) flags|=PEF_FUN_BEFORE;
+  else flags&=~PEF_FUN_BEFORE;
+  flags&=~PEF_ADDR_OF;
+  return flags;
+}
+
+I64 PrsBranchlessChoice(CCmpCtrl *cc,I64 flags) {
+  CIRNode *tr,*fr,*sel;
+  CHashClass *tcls,*fcls,*rcls,*tbase,*fbase;
+  CArrayDim *tdim=NULL,*fdim=NULL,*rdim=NULL;
+  I64 traw,fraw,rraw;
+  Lex(cc);
+  if(cc->token!='(') LexExcept(cc,"Expected '(' after __branchless_choice at ");
+  Lex(cc);
+  if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+    LexExcept(cc,"Expected condition in __branchless_choice at ");
+  if(cc->token!=',') LexExcept(cc,"Expected ',' in __branchless_choice at ");
+  Lex(cc);
+  if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+    LexExcept(cc,"Expected true arm in __branchless_choice at ");
+  tr=cc->ir->node[cc->coc.coc_ir_head->next];
+  tcls=AssignRawTypeToNode(cc,tr);
+  tdim=tr->ic_dim;
+  traw=CirNodeRawType(tr,tcls);
+  if(cc->token!=',') LexExcept(cc,"Expected ',' in __branchless_choice at ");
+  Lex(cc);
+  if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
+    LexExcept(cc,"Expected false arm in __branchless_choice at ");
+  fr=cc->ir->node[cc->coc.coc_ir_head->next];
+  fcls=AssignRawTypeToNode(cc,fr);
+  fdim=fr->ic_dim;
+  fraw=CirNodeRawType(fr,fcls);
+  if(cc->token!=')') LexExcept(cc,"Expected ')' after __branchless_choice at ");
+  Lex(cc);
+  if(tcls&&!tcls->ptr_stars_cnt&&!tdim) {
+    tbase=OptClassFwd(tcls);
+    if(!(tbase->type&HTT_INTERNAL_TYPE)||tbase->raw_type==RT_U0)
+      LexExcept(cc,"__branchless_choice requires scalar or pointer operands at ");
+  }
+  if(fcls&&!fcls->ptr_stars_cnt&&!fdim) {
+    fbase=OptClassFwd(fcls);
+    if(!(fbase->type&HTT_INTERNAL_TYPE)||fbase->raw_type==RT_U0)
+      LexExcept(cc,"__branchless_choice requires scalar or pointer operands at ");
+  }
+  if(traw==RT_F64||fraw==RT_F64) {
+    rraw=RT_F64; rcls=cmp.internal_types[RT_F64-RT_I0];
+  } else if(traw==RT_PTR||(tcls&&tcls->ptr_stars_cnt)||tdim) {
+    rraw=RT_PTR; rcls=tcls; rdim=tdim;
+  } else if(fraw==RT_PTR||(fcls&&fcls->ptr_stars_cnt)||fdim) {
+    rraw=RT_PTR; rcls=fcls; rdim=fdim;
+  } else {
+    if(traw==RT_U64&&fraw==RT_U64) rraw=RT_U64;
+    else rraw=RT_I64;
+    if(tcls) rcls=tcls;
+    else rcls=fcls;
+  }
+  sel=CirAddScopeNode(cc,HC_C_SELECT,0,0,rraw,rcls,rdim);
+  CirPush3(cc,sel);
+  if(rcls&&rcls->type&HTT_FUN) flags|=PEF_FUN_BEFORE;
+  else flags&=~PEF_FUN_BEFORE;
+  flags&=~PEF_ADDR_OF;
+  return flags;
 }
 
 // Free-list of CPrsStk scratch stacks: stk[0] holds the next pointer while
@@ -1732,7 +1810,7 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
         break;case '?':
         if(last_consumes_right)
           LexExcept(cc,"Unexpected '?' at ");
-        PrsTernary(cc,&flags);
+        flags=PrsTernary(cc,flags);
         last_consumes_right=0;
         break;case TK_DEREFERENCE: //->,not *
       case '.':
@@ -1927,7 +2005,7 @@ use_intern:
 	      goto typecast;
 	  }
 	  if(last_consumes_right&&tok=='{') {
-	    PrsStmtExpr(cc,&flags);
+	    flags=PrsStmtExpr(cc,flags);
 	    last_consumes_right=0;
 	    goto end_paren;
 	  }
@@ -2139,6 +2217,15 @@ ins_label:
 	    } else if(cc->hash_entry->type&HTT_EXPORT_SYS_SYM) {
 	      goto new;
 	    }
+	  }
+	  if(!StrCmp(cc->cur_str,"__branchless_choice")||
+	     !StrCmp(cc->cur_str,"__builtin_branchless_choice")) {
+	    flags=PrsBranchlessChoice(cc,flags);
+	    goto fin_ident_final;
+	  }
+	  if((cc->flags&CCF_IN_STMT_EXPR)&&
+	     (!StrCmp(cc->cur_str,"throw")||!StrCmp(cc->cur_str,"AIWNIOS_throw"))) {
+	    LexExcept(cc,"'throw' not allowed inside statement expression at ");
 	  }
 	  if(cc->local_var_entry) {
 	    if(cc->local_var_entry->flags&MLF_STATIC) {
@@ -2703,6 +2790,8 @@ CIRNode *RPNNext(CCmpCtrl *cc,CIRNode *rpn) {
   I64 i,to;
   if(rpn->type==HC_C_SCOPE_END&&rpn->arg1)
     return cc->ir->node[cc->ir->node[rpn->arg1]->next];
+  if(rpn->type==HC_C_SELECT)
+    return RPNNext(cc,RPNNext(cc,RPNNext(cc,cc->ir->node[rpn->next])));
   switch(intermediate_code_table[rpn->type].arg_cnt) {
     break;case IS_0_ARG:
       return cc->ir->node[rpn->next];

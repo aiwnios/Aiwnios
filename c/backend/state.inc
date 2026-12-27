@@ -151,6 +151,10 @@ static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
   case IC_STORE:
     *pop = 2;
     return;
+  case IC_SELECT:
+    *pop = 3;
+    *push = 1;
+    return;
   case IC_NEG:
   case IC_POS:
   case IC_LNOT:

@@ -577,6 +577,10 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
     printf("SCOPE_END\n");
     goto ret;
     break;
+  case IC_SELECT:
+    printf("SELECT\n");
+    goto ret;
+    break;
   case IC_NAME:
     printf("NAME:%s\n", rpn->str);
     goto ret;
@@ -1100,6 +1104,7 @@ int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
     break;
   case IC_NOP:
   case IC_SCOPE_END:
+  case IC_SELECT:
     goto ret;
     break;
   case IC_NAME:
@@ -1447,6 +1452,8 @@ static int64_t SetIncAmt(CCmpCtrl *ccmp, CIRNode *target) {
 }
 // https://en.wikipedia.org/wiki/Shunting_yard_algorithm
 #define PEF_NO_COMMA 1
+static _Thread_local int c_stmt_expr_depth = 0;
+
 int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags) {
 #define POST_XXX_CHECK                                                         \
   {                                                                            \
@@ -1776,8 +1783,9 @@ next:
         Lex(ccmp->lex); // consume '{'
         sb = CirNew(ccmp->code_ctrl);
         sb->op = IC_NOP;
-        sb->flags = ICF_SCOPE_BEGIN;
+        sb->flags = ICF_SCOPE_BEGIN | ICF_SCOPE_STMT;
         CirInsTail(ccmp->code_ctrl, sb);
+        c_stmt_expr_depth++;
         while (ccmp->lex->cur_tok && ccmp->lex->cur_tok != '}') {
           int is_decl = (ccmp->lex->cur_tok == TK_NAME &&
                          HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1) != NULL);
@@ -1816,6 +1824,7 @@ next:
             CirInsTail(ccmp->code_ctrl, yn);
           }
         }
+        c_stmt_expr_depth--;
         if (ccmp->lex->cur_tok != '}')
           ParseErr(ccmp, "Expected '}' to close statement expression.");
         Lex(ccmp->lex); // consume '}'
@@ -1957,6 +1966,55 @@ next:
       goto next;
       break;
     case TK_NAME:
+      if (!strcmp(ccmp->lex->string, "__branchless_choice") ||
+          !strcmp(ccmp->lex->string, "__builtin_branchless_choice")) {
+        Lex(ccmp->lex);
+        if (ccmp->lex->cur_tok != '(')
+          ParseErr(ccmp, "Expected '(' after __branchless_choice.");
+        Lex(ccmp->lex);
+        if (!ParseExpr(ccmp, PEF_NO_COMMA))
+          ParseErr(ccmp, "Expected condition in __branchless_choice.");
+        if (ccmp->lex->cur_tok != ',') ParseErr(ccmp, "Expected ',' in __branchless_choice.");
+        Lex(ccmp->lex);
+        if (!ParseExpr(ccmp, PEF_NO_COMMA))
+          ParseErr(ccmp, "Expected true arm in __branchless_choice.");
+        CIRNode *ta = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+        int64_t traw = AssignRawTypeToNode(ccmp, ta);
+        CHashClass *tcls = CIR_Class(ta);
+        if (ccmp->lex->cur_tok != ',') ParseErr(ccmp, "Expected ',' in __branchless_choice.");
+        Lex(ccmp->lex);
+        if (!ParseExpr(ccmp, PEF_NO_COMMA))
+          ParseErr(ccmp, "Expected false arm in __branchless_choice.");
+        CIRNode *fa = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+        int64_t fraw = AssignRawTypeToNode(ccmp, fa);
+        CHashClass *fcls = CIR_Class(fa);
+        if (ccmp->lex->cur_tok != ')') ParseErr(ccmp, "Expected ')' after __branchless_choice.");
+        Lex(ccmp->lex);
+        if (traw == RT_U0 || fraw == RT_U0 ||
+            (tcls && !tcls->ptr_star_cnt && tcls->raw_type == RT_U0) ||
+            (fcls && !fcls->ptr_star_cnt && fcls->raw_type == RT_U0))
+          ParseErr(ccmp, "__branchless_choice requires scalar or pointer operands.");
+        ic = CirNew(ccmp->code_ctrl);
+        ic->op = IC_SELECT;
+        if (traw == RT_F64 || fraw == RT_F64) {
+          ic->raw = RT_F64;
+          CIR_SetClass(ic, (CHashClass *)HashFind("F64", Fs->hash_table, HTT_CLASS, 1));
+        } else if (traw == RT_PTR || (tcls && tcls->ptr_star_cnt)) {
+          ic->raw = RT_PTR; CIR_SetClass(ic, tcls);
+        } else if (fraw == RT_PTR || (fcls && fcls->ptr_star_cnt)) {
+          ic->raw = RT_PTR; CIR_SetClass(ic, fcls);
+        } else {
+          ic->raw = (traw == RT_U64i && fraw == RT_U64i) ? RT_U64i : RT_I64i;
+          CIR_SetClass(ic, tcls ? tcls : fcls);
+        }
+        CirInsTail(ccmp->code_ctrl, ic);
+        binop_before = 0;
+        POST_XXX_CHECK;
+        goto next;
+      }
+      if (c_stmt_expr_depth > 0 &&
+          (!strcmp(ccmp->lex->string, "throw") || !strcmp(ccmp->lex->string, "AIWNIOS_throw")))
+        ParseErr(ccmp, "'throw' not allowed inside statement expression.");
       if (PrsKw(ccmp, TK_KW_SIZEOF))
         goto szo;
       if (PrsKw(ccmp, TK_KW_OFFSET))
@@ -2477,6 +2535,8 @@ int64_t PrsGoto(CCmpCtrl *ccmp) {
   CIRNode *rpn;
   CCodeMisc *misc;
   if (PrsKw(ccmp, TK_KW_GOTO)) {
+    if (c_stmt_expr_depth > 0)
+      ParseErr(ccmp, "'goto' not allowed inside statement expression.");
     if (ccmp->lex->cur_tok != TK_NAME) {
       ParseErr(ccmp, "Expected a name.");
       return 0;
@@ -3793,6 +3853,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     return rpn->raw = RT_F64;
     break;
   case IC_SCOPE_END:
+  case IC_SELECT:
     return rpn->raw;
     break;
   case IC_TYPECAST:
@@ -4432,6 +4493,8 @@ void ICFree(CCodeCtrl *cc, CIRNode *ic) {
 int64_t PrsReturn(CCmpCtrl *ccmp) { // YES
   if (!PrsKw(ccmp, TK_KW_RETURN))
     return 0;
+  if (c_stmt_expr_depth > 0)
+    ParseErr(ccmp, "'return' not allowed inside statement expression.");
   ccmp->has_return = 1;
   CIRNode *ret = CirNewTail(ccmp->code_ctrl), *ic;
   ret->op = IC_RET;
