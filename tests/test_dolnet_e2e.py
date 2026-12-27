@@ -547,14 +547,17 @@ def main():
             pem_stop = os.path.join(stage, "pem_stop.txt")
             pem_hc = os.path.join(stage, "run_pem_e2e.HC")
             ca_cnf = os.path.join(stage, "e2e_ca.cnf")
+            lf_cnf = os.path.join(stage, "e2e_lf.cnf")
             with open(ca_cnf, "w", encoding="ascii") as cf_cnf:
                 cf_cnf.write("[req]\ndistinguished_name=dn\nx509_extensions=v3_ca\nprompt=no\n[dn]\nCN=DolNetE2ECA\n[v3_ca]\nbasicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always,issuer\n")
+            with open(lf_cnf, "w", encoding="ascii") as lf_f:
+                lf_f.write("[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=localhost\n")
             with open(ext_cfg, "w", encoding="ascii") as ef:
                 ef.write("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n")
             subprocess.check_call(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", ca_key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.check_call(["openssl", "req", "-x509", "-new", "-key", ca_key, "-sha384", "-days", "2", "-config", ca_cnf, "-out", ca_crt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.check_call(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", lf_key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            subprocess.check_call(["openssl", "req", "-new", "-key", lf_key, "-subj", "/CN=localhost", "-out", lf_csr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(["openssl", "req", "-new", "-key", lf_key, "-config", lf_cnf, "-out", lf_csr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             subprocess.check_call(["openssl", "x509", "-req", "-in", lf_csr, "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial", "-out", lf_crt, "-days", "2", "-sha384", "-extfile", ext_cfg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with open(chain_pem, "wb") as cf:
                 cf.write(open(lf_crt, "rb").read() + open(ca_crt, "rb").read())
