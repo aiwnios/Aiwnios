@@ -1,8 +1,10 @@
 // Self-contained RFC/FIPS crypto, P-256, SHA3/ML-KEM-768, X.509, JSON, PNG, and DolDoc HTML5 regression test.
 #include "DolNet/Crypto.HC"
 #include "DolNet/MlKem.HC"
+#include "DolNet/Argon2.HC"
 #include "DolNet/Json.HC"
 #include "DolNet/DolDocHtml.HC"
+#include "DolNet/DB.HC"
 
 I64 g_dn_fails = 0;
 
@@ -137,6 +139,132 @@ U0 VerifyEntropyAndCerts() {
     "FAIL MLKEM768-ENTROPY\n"; g_dn_fails++;
   }
   Free(ek); Free(ct1); Free(ct2);
+}
+
+class CDnTestUser {
+  U8 username[64];
+  U8 role[32];
+  I64 score;
+  U8 pw_hash[200];
+};
+
+U0 VerifyArgon2PemAndDb() {
+  U8 b2[64], a2_p[32], a2_s[16], a2_k[8], a2_x[12], a2_out[32];
+  U8 *phc, *pepper = "unit-test-pepper-secret-32bytes!";
+  U8 ed_seed[32], pk8[48], *b64, *pem, der[128], raw_key[48];
+  I64 i, dlen = 0, ktype = 0;
+  U8 *nxt = NULL;
+  CDolDb *db, *db2;
+  CDnTestUser u, u2;
+  U8 *v, *js, *wal = "/t_dn_db.wal", *raw, *corrupt, *html;
+  I64 fsz = 0, hlen = 0;
+  CDoc *doc;
+
+  // 9a. BLAKE2b-512("abc") RFC 7693 Appendix A
+  Blake2b("abc", 3, b2, 64);
+  DnCheckHex("BLAKE2b(abc)", b2,
+    "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d1"
+    "7d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923", 64);
+
+  // 9b. Argon2id RFC 9106 Section 5.3 exact test vector (t=3, m=32, p=4, tag=32)
+  MemSet(a2_p, 1, 32);
+  MemSet(a2_s, 2, 16);
+  MemSet(a2_k, 3, 8);
+  MemSet(a2_x, 4, 12);
+  if (!Argon2idRaw(a2_p, 32, a2_s, 16, a2_k, 8, a2_x, 12, 3, 32, 4, a2_out, 32)) {
+    "FAIL ARGON2ID_VEC_RUN\n"; g_dn_fails++;
+  }
+  DnCheckHex("ARGON2ID_RFC9106", a2_out,
+    "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659", 32);
+
+  // 9c. Argon2id PHC with CSPRNG salt + server secret pepper
+  phc = Argon2idHashPassword("temple-secret", 64, 1, 1, pepper, StrLen(pepper));
+  if (!phc || !Argon2idVerify("temple-secret", phc, pepper, StrLen(pepper))) {
+    "FAIL ARGON2ID_PEPPER_GOOD\n"; g_dn_fails++;
+  }
+  if (phc && Argon2idVerify("wrong-secret", phc, pepper, StrLen(pepper))) {
+    "FAIL ARGON2ID_WRONG_PWD\n"; g_dn_fails++;
+  }
+  if (phc && Argon2idVerify("temple-secret", phc, "wrong-pepper", 12)) {
+    "FAIL ARGON2ID_WRONG_PEPPER\n"; g_dn_fails++;
+  }
+  if (phc) Free(phc);
+
+  // 10. PEM/DER Ed25519 PKCS#8 private key parse roundtrip
+  for (i = 0; i < 32; i++) ed_seed[i] = (i * 7 + 3) & 0xFF;
+  pk8[0]  = 0x30; pk8[1]  = 0x2E; pk8[2]  = 0x02; pk8[3]  = 0x01;
+  pk8[4]  = 0x00; pk8[5]  = 0x30; pk8[6]  = 0x05; pk8[7]  = 0x06;
+  pk8[8]  = 0x03; pk8[9]  = 0x2B; pk8[10] = 0x65; pk8[11] = 0x70;
+  pk8[12] = 0x04; pk8[13] = 0x22; pk8[14] = 0x04; pk8[15] = 0x20;
+  MemCpy(pk8 + 16, ed_seed, 32);
+  b64 = Base64Encode(pk8, 48);
+  pem = MStrPrint("-----BEGIN PRIVATE KEY-----\n%s\n-----END PRIVATE KEY-----\n", b64);
+  Free(b64);
+  dlen = PemNextDer(pem, &nxt, der, sizeof(der));
+  ktype = DerParsePrivateKey(der, dlen, raw_key);
+  if (dlen != 48 || ktype != 1 || MemCmp(raw_key, ed_seed, 32)) {
+    "FAIL PEM_DER_ED25519 dlen=%d ktype=%d\n", dlen, ktype; g_dn_fails++;
+  }
+  Free(pem);
+
+  // 11. DolNet/DB.HC ACID, WAL crash-tail recovery, index, ORM, DolDoc HTML5
+  if (FileFind(wal)) Del(wal);
+  db = DbOpen(wal);
+  DbCreateIndex(db, "users", "username");
+  DbPut(db, "kv", "k1", "v1");
+  DbBegin(db);
+  DbPut(db, "kv", "rolled", "no");
+  DbRollback(db);
+  v = DbGet(db, "kv", "rolled");
+  if (v) { "FAIL DB_ROLLBACK\n"; Free(v); g_dn_fails++; }
+
+  DbBegin(db);
+  DbPut(db, "kv", "k2", "v2");
+  DbDel(db, "kv", "k1");
+  DbCommit(db);
+
+  MemSet(&u, 0, sizeof(CDnTestUser));
+  StrCpy(u.username, "terry");
+  StrCpy(u.role, "king");
+  u.score = 640;
+  phc = Argon2idHashPassword("covenant", 64, 1, 1, pepper, StrLen(pepper));
+  if (phc) { StrCpy(u.pw_hash, phc); Free(phc); }
+  DbSaveClass(db, "users", 0, &u);
+
+  doc = DbTableToDolDoc(db, "users", "Users");
+  html = DolDocToHtmlMem(doc, &hlen, FALSE, "Users");
+  DocDel(doc);
+  if (!html || !StrMatch("argon2id", html)) { "FAIL DB_DOLDOC\n"; g_dn_fails++; }
+  if (html) Free(html);
+  DbClose(db);
+
+  // Append corrupt crash tail and verify recovery + compaction
+  raw = FileRead(wal, &fsz);
+  corrupt = MAlloc(fsz + 32);
+  MemCpy(corrupt, raw, fsz);
+  corrupt[fsz] = 'D'; corrupt[fsz + 1] = 'W'; corrupt[fsz + 2] = 'A'; corrupt[fsz + 3] = 'L';
+  MemSet(corrupt + fsz + 4, 0x55, 28);
+  FileWrite(wal, corrupt, fsz + 32);
+  Free(raw); Free(corrupt);
+
+  db2 = DbOpen(wal);
+  DbCreateIndex(db2, "users", "username");
+  v = DbGet(db2, "kv", "k2");
+  if (!v || StrCmp(v, "v2")) { "FAIL DB_WAL_K2\n"; g_dn_fails++; }
+  if (v) Free(v);
+  v = DbGet(db2, "kv", "k1");
+  if (v) { "FAIL DB_WAL_DEL\n"; Free(v); g_dn_fails++; }
+  MemSet(&u2, 0, sizeof(CDnTestUser));
+  if (!DbFindClassBy(db2, "users", "username", "terry", &u2) || u2.score != 640 ||
+      !Argon2idVerify("covenant", u2.pw_hash, pepper, StrLen(pepper))) {
+    "FAIL DB_WAL_ORM\n"; g_dn_fails++;
+  }
+  js = DbListJson(db2, "users", 10, 0, "terry");
+  if (!js || !StrMatch("king", js)) { "FAIL DB_LIST_JSON\n"; g_dn_fails++; }
+  if (js) Free(js);
+  DbCompact(db2);
+  DbClose(db2);
+  if (FileFind(wal)) Del(wal);
 }
 
 U0 RunDolNetUnitTests() {
@@ -291,6 +419,8 @@ U0 RunDolNetUnitTests() {
   }
   Free(html);
   DocDel(doc);
+
+  VerifyArgon2PemAndDb;
 
   if (g_dn_fails == 0) "DOLNET_CRYPTO_ALL_PASS\n";
   else { "DOLNET_CRYPTO_FAILS=%d\n", g_dn_fails; ExitAiwnios(1); }

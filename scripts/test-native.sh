@@ -140,6 +140,8 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_tier_sched_test
     //tests:native_abi_regva_test
     //tests:native_tco_test
+    //tests:native_fat32_write_test
+    //tests:native_host_drives_test
     //tests:native_sockets_v2_test
     //tests:native_dolnet_crypto_test
     //tests:native_dolnet_e2e_test
@@ -238,6 +240,21 @@ cat > "$smoke/run_math_f64.HC" <<'EOF'
 ExitAiwnios;
 EOF
 run_gate "Native math F64 ($BACKEND)" 30s '^MATH_F64_PASS([[:space:]]|$)' run_math_f64.HC
+
+# Run FAT32 write (#33) and host-drive mount (#27) regression tests.
+cp "$ROOT/tests/t/t_fat32_write.HC" "$smoke/t_fat32_write.HC"
+printf '#include "t_fat32_write.HC";\nExitAiwnios;\n' > "$smoke/run_fat32_write.HC"
+run_gate "Native FAT32 Write ($BACKEND)" 30s '^FAT32_WRITE_ALL_PASS([[:space:]]|$)' run_fat32_write.HC
+
+mkdir -p "$smoke/_u" "$smoke/_m"
+printf 'from_u_host' > "$smoke/_u/hello_u.txt"
+printf 'from_m_host' > "$smoke/_m/hello_m.txt"
+cp "$ROOT/tests/t/t_host_drives.HC" "$smoke/t_host_drives.HC"
+printf '#include "t_host_drives.HC";\nExitAiwnios;\n' > "$smoke/run_host_drives.HC"
+hd_out=$(run_with_timeout 30s "$BIN" -c -t "$smoke" -U "$smoke/_u" -m "M=$smoke/_m" run_host_drives.HC 2>&1)
+grep -Eq '^HOST_DRIVES_ALL_PASS([[:space:]]|$)' <<< "$hd_out"
+grep -qx 'written_u' "$smoke/_u/out_u.txt" && grep -qx 'written_m' "$smoke/_m/out_m.txt"
+printf '%s\n' "$hd_out" | grep -E '^HOST_DRIVES_ALL_PASS'
 
 # Run Sockets API v2 and DolNet crypto/reflection/multi-protocol regression tests.
 cp "$ROOT/tests/t/t_sockets_v2.HC" "$smoke/t_sockets_v2.HC"

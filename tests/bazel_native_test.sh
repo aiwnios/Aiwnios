@@ -107,6 +107,28 @@ EOF
     printf '%s\n' "$out"
     grep -Eq '^QSORT_PASS([[:space:]]|$)' <<< "$out"
     ;;
+  fat32_write)
+    cp "$PWD/$EXTRA" "$STAGE/t_fat32_write.HC"
+    printf '#include "t_fat32_write.HC";\nExitAiwnios;\n' > "$STAGE/run_fat32.HC"
+    out=$("$BIN" -a -dc -t "$STAGE" run_fat32.HC 2>&1)
+    printf '%s\n' "$out"
+    ! grep -q 'AIWN BOUNDS' <<< "$out"
+    grep -Eq '^FAT32_WRITE_ALL_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  host_drives)
+    UDIR="$STAGE/_mount_u"
+    MDIR="$STAGE/_mount_m"
+    mkdir -p "$UDIR" "$MDIR"
+    printf 'from_u_host' > "$UDIR/hello_u.txt"
+    printf 'from_m_host' > "$MDIR/hello_m.txt"
+    cp "$PWD/$EXTRA" "$STAGE/t_host_drives.HC"
+    printf '#include "t_host_drives.HC";\nExitAiwnios;\n' > "$STAGE/run_host_drives.HC"
+    out=$("$BIN" -a -dc -t "$STAGE" -U "$UDIR" -m "M=$MDIR" run_host_drives.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^HOST_DRIVES_ALL_PASS([[:space:]]|$)' <<< "$out"
+    grep -qx 'written_u' "$UDIR/out_u.txt"
+    grep -qx 'written_m' "$MDIR/out_m.txt"
+    ;;
   sockets_v2)
     cp "$PWD/$EXTRA" "$STAGE/t_sockets_v2.HC"
     cat > "$STAGE/run_sockets_v2.HC" <<'EOF'

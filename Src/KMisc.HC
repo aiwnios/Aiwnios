@@ -111,7 +111,7 @@ I64 EndianI64(I64 d)
   return res;
 }
 
-U0 *EMemCpy(U0 *dst,U0 *src,I64 cnt)
+U8 *EMemCpy(U8 *dst,U8 *src,I64 cnt)
 {//Copy low `cnt` bytes of a 64-bit scalar (`src`) into `dst` in host-endian order.
 #ifdef TARGET_BIG_ENDIAN
   if (0<cnt<8)

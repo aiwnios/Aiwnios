@@ -6,6 +6,7 @@
 // or set g_fuzz_iters before including.
 
 #include "/DolNet/HolyCGI/DolNetV2.HC"
+#include "/DolNet/DB.HC"
 
 U64 g_fz_state = 0xD011E7C0FFEE1234;
 Bool g_fz_use_csprng = TRUE;
@@ -546,6 +547,65 @@ U0 FuzzHtmlAndPng(I64 iters) {
   }
 }
 
+// ---- 6. Argon2id PHC + PEM/DER + DolNet/DB.HC WAL/Query Fuzzer ----
+
+U0 FuzzArgon2PemAndDb(I64 iters) {
+  U8 buf[256], der[256], key48[48], *nxt, *js, *html;
+  I64 i, len, dlen, hlen;
+  CDolDb *db;
+  CDoc *doc;
+  U8 *phc_alpha = "$$argon2idv=19m,tp0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz+/=";
+  I64 palen = StrLen(phc_alpha);
+
+  // Invariant: Argon2idVerify must reject absurd memory/time cost parameters without OOM
+  if (Argon2idVerify("pw", "$$argon2id$$v=19$$m=999999999,t=999,p=1$$AAAAAAAAAAAAAAAAAAAAAA$$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+    FzFail("Argon2idVerify accepted DoS parameters");
+  if (Argon2idVerify("pw", "$$argon2id$$v=18$$m=64,t=1,p=1$$AAAAAAAAAAAAAAAAAAAAAA$$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
+    FzFail("Argon2idVerify accepted wrong version v=18");
+
+  for (i = 0; i < iters; i++) {
+    len = FzRange(180);
+    FzFillStrFromAlpha(buf, len, phc_alpha, palen);
+    if (Argon2idVerify("fuzzpw", buf, "pep", 3))
+      FzFail("Argon2idVerify accepted random PHC string");
+
+    // Fuzz Base64Decode + PemNextDer + DerParsePrivateKey
+    len = FzRange(220);
+    FzFillBytes(buf, len);
+    buf[len] = 0;
+    Base64Decode(buf, len, der, sizeof(der));
+    nxt = NULL;
+    dlen = PemNextDer(buf, &nxt, der, sizeof(der));
+    if (dlen > 0) DerParsePrivateKey(der, dlen, key48);
+    DerParsePrivateKey(buf, len, key48);
+  }
+
+  // Fuzz DolNet/DB.HC WAL replay + table ops + JSON search + DolDoc HTML5
+  db = DbOpen(NULL);
+  DbCreateIndex(db, "t", "k");
+  for (i = 0; i < iters / 2 + 20; i++) {
+    len = FzRange(220);
+    FzFillBytes(buf, len);
+    if (FzRange(2) == 0 && len >= 4) {
+      buf[0] = 'D'; buf[1] = 'W'; buf[2] = 'A'; buf[3] = 'L';
+    }
+    DbReplayWalBuf(db, buf, len);
+    buf[len % 60] = 0;
+    if (buf[0]) {
+      DbPut(db, "t", buf, "{\"k\":\"v\",\"raw\":\"$$BK,1$$\"}");
+      if (FzRange(3) == 0) DbDel(db, "t", buf);
+    }
+  }
+  js = DbListJson(db, "t", 20, 0, NULL);
+  if (js) Free(js);
+  doc = DbTableToDolDoc(db, "t", "Fuzz");
+  hlen = 0;
+  html = DolDocToHtmlMem(doc, &hlen, FALSE, "Fuzz");
+  DocDel(doc);
+  if (html) Free(html);
+  DbClose(db);
+}
+
 U0 RunFuzzDolNetParsers() {
   I64 iters;
   F64 t0, t1;
@@ -555,20 +615,23 @@ U0 RunFuzzDolNetParsers() {
   "FUZZ_DOLNET_PARSERS_START iters=%d\n", iters;
 
   FuzzJsonAndReflection(iters);
-  "  [1/5] JSON+Reflection ok (%.3fs)\n", tS - t0;
+  "  [1/6] JSON+Reflection ok (%.3fs)\n", tS - t0;
 
   FuzzHttpHelpers(iters);
-  "  [2/5] HTTP helpers ok (%.3fs)\n", tS - t0;
+  "  [2/6] HTTP helpers ok (%.3fs)\n", tS - t0;
 
   FuzzTlsAndMlKem(iters);
-  "  [3/5] TLS13+MLKEM ok (%.3fs)\n", tS - t0;
+  "  [3/6] TLS13+MLKEM ok (%.3fs)\n", tS - t0;
 
   FuzzQuicAndQpack(iters);
-  "  [4/5] QUIC+QPACK+H3 ok (%.3fs)\n", tS - t0;
+  "  [4/6] QUIC+QPACK+H3 ok (%.3fs)\n", tS - t0;
 
   FuzzHtmlAndPng(iters);
+  "  [5/6] HTML+DolDoc+PNG ok (%.3fs)\n", tS - t0;
+
+  FuzzArgon2PemAndDb(iters);
   t1 = tS;
-  "  [5/5] HTML+DolDoc+PNG ok (%.3fs)\n", t1 - t0;
+  "  [6/6] Argon2+PEM+DB ok (%.3fs)\n", t1 - t0;
 
   if (g_fz_fails > 0) {
     "FUZZ_DOLNET_PARSERS_FAIL fails=%d\n", g_fz_fails;

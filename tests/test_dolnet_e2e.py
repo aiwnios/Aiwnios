@@ -445,6 +445,149 @@ def main():
         else:
             print("SKIP HTTP/3 QUIC v1 live curl checks (host curl lacks HTTP3/ngtcp2)")
 
+        # 11. Argon2id (salt + server pepper) Auth + HMAC-SHA256 signed HttpOnly cookie
+        ac = http.client.HTTPConnection("127.0.0.1", p_http, timeout=10)
+        reg_body = json.dumps({"username": "terry_e2e", "password": "holy-c-password", "role": "admin"}).encode()
+        ac.request("POST", "/auth/register", body=reg_body, headers={"Content-Type": "application/json"})
+        r = ac.getresponse()
+        rj = json.loads(r.read())
+        check("Argon2id POST /auth/register (201 + salt+pepper)", r.status == 201 and rj.get("kdf") == "argon2id-salt-pepper", f"{r.status} {rj}")
+
+        ac.request("POST", "/auth/register", body=reg_body, headers={"Content-Type": "application/json"})
+        r = ac.getresponse(); r.read()
+        check("Argon2id duplicate register -> 409", r.status == 409, f"status={r.status}")
+
+        bad_login = json.dumps({"username": "terry_e2e", "password": "wrong-password"}).encode()
+        ac.request("POST", "/auth/login", body=bad_login, headers={"Content-Type": "application/json"})
+        r = ac.getresponse(); r.read()
+        check("Argon2id POST /auth/login wrong password -> 401", r.status == 401, f"status={r.status}")
+
+        good_login = json.dumps({"username": "terry_e2e", "password": "holy-c-password"}).encode()
+        ac.request("POST", "/auth/login", body=good_login, headers={"Content-Type": "application/json"})
+        r = ac.getresponse()
+        lj = json.loads(r.read())
+        sc = r.getheader("Set-Cookie") or ""
+        sess_cookie = sc.split(";", 1)[0] if "dolnet_sess=" in sc else ""
+        check("Argon2id POST /auth/login -> 200 + HttpOnly cookie", r.status == 200 and lj.get("authenticated") is True and "HttpOnly" in sc and bool(sess_cookie), f"{r.status} {sc}")
+
+        ac.request("GET", "/auth/me")
+        r = ac.getresponse(); r.read()
+        check("GET /auth/me unauthenticated -> 401", r.status == 401, f"status={r.status}")
+
+        ac.request("GET", "/auth/me", headers={"Cookie": sess_cookie + "0"})
+        r = ac.getresponse(); r.read()
+        check("GET /auth/me tampered HMAC cookie -> 401", r.status == 401, f"status={r.status}")
+
+        ac.request("GET", "/auth/me", headers={"Cookie": sess_cookie})
+        r = ac.getresponse()
+        mj = json.loads(r.read())
+        check("GET /auth/me valid HMAC session -> 200", r.status == 200 and mj.get("username") == "terry_e2e" and mj.get("role") == "admin", f"{r.status} {mj}")
+
+        # 12. DolNet/DB.HC Notes CRUD + Search + Reflected HTML5 Form + Live DolDoc DB Viewer
+        ac.request("GET", "/api/notes")
+        r = ac.getresponse()
+        nj = json.loads(r.read())
+        check("DB.HC GET /api/notes seeded", r.status == 200 and nj.get("total", 0) >= 1, f"{nj}")
+
+        new_note = json.dumps({"title": "Temple Note", "author": "terry_e2e", "body": "CRC32 WAL rocks", "pinned": True}).encode()
+        ac.request("POST", "/api/notes", body=new_note, headers={"Content-Type": "application/json"})
+        r = ac.getresponse()
+        cn = json.loads(r.read())
+        nid = cn.get("id", 0)
+        check("DB.HC POST /api/notes -> 201", r.status == 201 and nid > 0 and cn.get("title") == "Temple Note", f"{r.status} {cn}")
+
+        ac.request("GET", "/api/notes?q=CRC32")
+        r = ac.getresponse()
+        sj = json.loads(r.read())
+        check("DB.HC GET /api/notes?q=CRC32 search", r.status == 200 and sj.get("total", 0) >= 1, f"{sj}")
+
+        ac.request("GET", f"/api/notes/{nid}")
+        r = ac.getresponse()
+        gn = json.loads(r.read())
+        check("DB.HC GET /api/notes/:id", r.status == 200 and gn.get("body") == "CRC32 WAL rocks", f"{r.status} {gn}")
+
+        ac.request("GET", "/db/view/notes")
+        r = ac.getresponse()
+        db_html = r.read().decode("utf-8", "replace")
+        check("DB.HC Live DolDoc Inspector /db/view/notes", r.status == 200 and "DolNet/DB.HC Table: notes" in db_html and "<details" in db_html)
+
+        ac.request("GET", "/db/view/users")
+        r = ac.getresponse(); r.read()
+        check("DB.HC /db/view/users protected -> 403", r.status == 403, f"status={r.status}")
+
+        ac.request("DELETE", f"/api/notes/{nid}")
+        r = ac.getresponse(); r.read()
+        check("DB.HC DELETE /api/notes/:id -> 200", r.status == 200, f"status={r.status}")
+
+        ac.request("GET", f"/api/notes/{nid}")
+        r = ac.getresponse(); r.read()
+        check("DB.HC deleted note -> 404", r.status == 404, f"status={r.status}")
+        ac.close()
+
+        # 13. Real CA-verified PEM certificate chain (strict CERT_REQUIRED + hostname check)
+        if shutil.which("openssl"):
+            ca_key = os.path.join(stage, "e2e_ca.key")
+            ca_crt = os.path.join(stage, "e2e_ca.pem")
+            lf_key = os.path.join(stage, "e2e_leaf.key")
+            lf_csr = os.path.join(stage, "e2e_leaf.csr")
+            lf_crt = os.path.join(stage, "e2e_leaf.pem")
+            chain_pem = os.path.join(stage, "e2e_chain.pem")
+            ext_cfg = os.path.join(stage, "e2e_san.ext")
+            pem_ports = os.path.join(stage, "pem_ports.txt")
+            pem_stop = os.path.join(stage, "pem_stop.txt")
+            pem_hc = os.path.join(stage, "run_pem_e2e.HC")
+            with open(ext_cfg, "w", encoding="ascii") as ef:
+                ef.write("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid,issuer\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n")
+            subprocess.check_call(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", ca_key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(["openssl", "req", "-x509", "-new", "-key", ca_key, "-sha384", "-days", "2", "-subj", "/CN=DolNetE2ECA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-addext", "subjectKeyIdentifier=hash", "-out", ca_crt], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(["openssl", "ecparam", "-name", "secp384r1", "-genkey", "-noout", "-out", lf_key], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(["openssl", "req", "-new", "-key", lf_key, "-subj", "/CN=localhost", "-out", lf_csr], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            subprocess.check_call(["openssl", "x509", "-req", "-in", lf_csr, "-CA", ca_crt, "-CAkey", ca_key, "-CAcreateserial", "-out", lf_crt, "-days", "2", "-sha384", "-extfile", ext_cfg], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with open(chain_pem, "wb") as cf:
+                cf.write(open(lf_crt, "rb").read() + open(ca_crt, "rb").read())
+            with open(pem_hc, "w", encoding="ascii") as pf:
+                pf.write(
+                    '#include "/DolNet/Demo.HC"\n'
+                    'U0 RunPemSrv() {\n'
+                    '  CDolApp *app = DemoBuildApp("DolNet");\n'
+                    '  I64 ps;\n'
+                    '  U8 line[64];\n'
+                    '  if (!DemoInitTls(app, "/e2e_chain.pem", "/e2e_leaf.key", "http/1.1")) ExitAiwnios(2);\n'
+                    '  ps = AppBindHttps(app, "127.0.0.1", 0);\n'
+                    '  StrPrint(line, "%d\\n", ps);\n'
+                    '  FileWrite("/pem_ports.txt", line, StrLen(line));\n'
+                    '  while (!FileFind("/pem_stop.txt")) AppPoll(app, 10);\n'
+                    '  AppStop(app);\n'
+                    '  DemoStateShutdown;\n'
+                    '}\n'
+                    'RunPemSrv;\n'
+                    'ExitAiwnios(0);\n'
+                )
+            pproc = subprocess.Popen([aiwn_bin, "-c", "-t", stage, "run_pem_e2e.HC"], cwd=stage, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                dl = time.monotonic() + 10.0
+                while time.monotonic() < dl and not (os.path.exists(pem_ports) and os.path.getsize(pem_ports) > 0):
+                    time.sleep(0.05)
+                pem_port = int(open(pem_ports).read().strip())
+                vctx = ssl.create_default_context(cafile=ca_crt)
+                vctx.check_hostname = True
+                vctx.verify_mode = ssl.CERT_REQUIRED
+                vctx.minimum_version = ssl.TLSVersion.TLSv1_3
+                vconn = http.client.HTTPSConnection("localhost", pem_port, timeout=5, context=vctx)
+                vconn.request("GET", "/api/info")
+                vr = vconn.getresponse()
+                vj = json.loads(vr.read())
+                vconn.close()
+                check("HTTPS Strict CA-Verified P-384 PEM Chain (CERT_REQUIRED)", vr.status == 200 and vj.get("tls") is True, f"{vr.status} {vj}")
+            finally:
+                with open(pem_stop, "w", encoding="ascii") as psf:
+                    psf.write("stop\n")
+                try:
+                    pproc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pproc.kill()
+                    pproc.wait(timeout=2)
+
     finally:
         with open(stop_file, "w", encoding="ascii") as sf:
             sf.write("stop\n")
