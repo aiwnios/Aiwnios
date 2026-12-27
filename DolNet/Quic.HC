@@ -88,7 +88,8 @@ U0 QpackHuffInit() {
 I64 QpackHuffDecode(U8 *in, I64 ilen, U8 *out, I64 cap) {
   I64 i, b, node = 0, olen = 0;
   U8 ch;
-  if (cap <= 0) return -1;
+  if (!out || cap <= 0 || ilen < 0) return -1;
+  if (ilen > 0 && !in) return -1;
   if (!g_qpack_huff_ready) QpackHuffInit;
   for (i = 0; i < ilen; i++) {
     ch = in[i];
@@ -191,7 +192,7 @@ U0 QuicHpMask(CQuicKeys *k, U8 *sample16, U8 *mask5) {
 // RFC 9000 Appendix A.3 Packet Number Decoding
 U64 QuicDecodePn(I64 largest_pn, U64 trunc_pn, I64 pn_nbits) {
   U64 expected, win, hwin, mask, cand;
-  if (largest_pn < 0) return trunc_pn;
+  if (largest_pn < 0 || pn_nbits <= 0 || pn_nbits > 32) return trunc_pn;
   expected = largest_pn + 1;
   win = 1 << pn_nbits;
   hwin = win >> 1;
@@ -382,17 +383,22 @@ class CH3Res {
 
 // RFC 7541 / 9204 N-bit prefix integer decoding
 I64 QpackPrefIntDec(U8 *p, I64 rem, I64 nbits, U64 *val_out) {
-  U64 mask = (1 << nbits) - 1, v, m = 0;
-  I64 idx = 1;
-  if (rem <= 0) return -1;
+  U64 mask, v, add, lim = 0xFFFFFFFFFFFFFFFF;
+  I64 idx = 1, m = 0;
+  if (!p || !val_out || rem <= 0 || nbits <= 0 || nbits > 8) return -1;
+  mask = (1 << nbits) - 1;
   v = p[0] & mask;
   if (v < mask) { *val_out = v; return 1; }
   while (idx < rem) {
-    v += (p[idx] & 0x7F) << m;
+    if (m > 56) return -1;
+    add = p[idx] & 0x7F;
+    if (add > (lim >> m)) return -1;
+    add <<= m;
+    if (v > lim - add) return -1;
+    v += add;
     if ((p[idx] & 0x80) == 0) { *val_out = v; return idx + 1; }
     m += 7;
     idx++;
-    if (m > 56) return -1;
   }
   return -1;
 }
@@ -418,10 +424,10 @@ I64 QpackStrDec(U8 *p, I64 rem, I64 nbits, U8 *out, I64 cap) {
   Bool huff;
   U64 slen;
   I64 n, cp;
-  if (rem <= 0) return -1;
+  if (!p || !out || rem <= 0 || cap <= 0) return -1;
   huff = (p[0] & (1 << nbits)) != 0;
   n = QpackPrefIntDec(p, rem, nbits, &slen);
-  if (n < 0 || n + slen > rem) return -1;
+  if (n < 0 || slen > (rem - n)) return -1;
   if (huff) {
     if (QpackHuffDecode(p + n, slen, out, cap) < 0) return -1;
   } else {
@@ -552,6 +558,7 @@ I64 H3EncodeResponse(CH3Res *res, U8 *out, I64 cap) {
   U8 hdr_blk[2048], sbuf[16], lbuf[32], line_n[128], line_v[512];
   I64 hp = 0, p = 0, i, j, w;
   U8 *eh;
+  if (!res || !out || cap <= 0) return -1;
 
   // QPACK prefix: RIC=0, DeltaBase=0
   hdr_blk[hp++] = 0x00;
@@ -1139,6 +1146,7 @@ U0 QuicHandleDatagram(CQuicServer *srv, U8 *dgram, I64 dlen, CUDPAddr *peer) {
   U8 init_sec[32], c_in[32], s_in[32];
   CQuicConn *c;
 
+  if (!srv || !dgram || dlen <= 0) return;
   pt = MAlloc(4096);
   while (off < dlen) {
     if (dgram[off] & 0x80) {
@@ -1158,12 +1166,13 @@ U0 QuicHandleDatagram(CQuicServer *srv, U8 *dgram, I64 dlen, CUDPAddr *peer) {
         // RFC 9000 §14.1: drop undersized Initial datagrams (anti-amplification) and dcid < 8B
         if (off == 0 && (dlen < 1200 || dcid_len < 8)) break;
         n = QuicVarDec(dgram + p, dlen - p, &tok_len); if (n < 0) break; p += n;
-        if (p + tok_len > dlen) break;
+        if (tok_len > dlen - p) break;
         p += tok_len;
       }
       n = QuicVarDec(dgram + p, dlen - p, &pay_len); if (n < 0) break; p += n;
+      if (pay_len > dlen - p) break;
       pkt_len = (p - off) + pay_len;
-      if (off + pkt_len > dlen) break;
+      if (pkt_len <= 0 || pkt_len > dlen - off || pkt_len > 4096) break;
 
       c = QuicFindOrAllocConn(srv, peer, dcid, dcid_len, pkt_type == QUIC_PKT_INITIAL);
       if (c) {

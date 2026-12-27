@@ -25,15 +25,41 @@ U0 HolyCgiResDoc(CDolCtx *ctx, CDoc *doc, U8 *title=NULL) {
   ResDolDoc(ctx, doc, FALSE, title, "/cgi/doc/");
 }
 
+// Bounded URL query-value encoder (prevents stack overflow & query-param injection)
+U0 HolyCgiUrlEnc(U8 *src, U8 *dst, I64 cap) {
+  U8 *hex = "0123456789ABCDEF";
+  I64 o = 0;
+  U8 c;
+  if (!dst || cap <= 0) return;
+  if (!src) { dst[0] = 0; return; }
+  while ((c = *src++) && o < cap - 1) {
+    if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~') {
+      dst[o++] = c;
+    } else if (o + 3 < cap) {
+      dst[o++] = '%';
+      dst[o++] = hex[(c >> 4) & 0x0F];
+      dst[o++] = hex[c & 0x0F];
+    } else {
+      break;
+    }
+  }
+  dst[o] = 0;
+}
+
 // Mount modern DolNet v2 routes for HolyCGI video admin, comments, and search
 U0 HolyCgiAdminGet(CDolCtx *ctx) {
   CHolyCgiVideoAdmin form;
-  U8 *v = ReqQuery(ctx, "video", "sample");
-  U8 action[256], title[256];
+  U8 *v, *action, *title;
+  U8 venc[512];
   MemSet(&form, 0, sizeof(CHolyCgiVideoAdmin));
-  StrPrint(action, "/cgi/admin?video=%s", v);
-  StrPrint(title, "Admin Panel: %s", v);
+  v = ReqQuery(ctx, "video", "sample");
+  HolyCgiUrlEnc(v, venc, 512);
+  action = MStrPrint("/cgi/admin?video=%s", venc);
+  title = MStrPrint("Admin Panel: %s", v);
   ResFormClass(ctx, &form, , action, title);
+  Free(action);
+  Free(title);
 }
 
 U0 HolyCgiAdminPost(CDolCtx *ctx) {
@@ -45,12 +71,16 @@ U0 HolyCgiAdminPost(CDolCtx *ctx) {
 
 U0 HolyCgiCommentGet(CDolCtx *ctx) {
   CHolyCgiVideoComment c;
-  U8 *v = ReqQuery(ctx, "for", "sample");
-  U8 action[256], title[256];
+  U8 *v, *action, *title;
+  U8 venc[512];
   MemSet(&c, 0, sizeof(CHolyCgiVideoComment));
-  StrPrint(action, "/cgi/comment?for=%s", v);
-  StrPrint(title, "Comment on %s", v);
+  v = ReqQuery(ctx, "for", "sample");
+  HolyCgiUrlEnc(v, venc, 512);
+  action = MStrPrint("/cgi/comment?for=%s", venc);
+  title = MStrPrint("Comment on %s", v);
   ResFormClass(ctx, &c, , action, title);
+  Free(action);
+  Free(title);
 }
 
 U0 HolyCgiCommentPost(CDolCtx *ctx) {

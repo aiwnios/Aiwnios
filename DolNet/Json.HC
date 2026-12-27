@@ -209,7 +209,8 @@ CJsonVal *JsonParseVal(U8 **pp, I64 depth) {
     if (*p == '-') { neg = TRUE; p++; }
     if (*p < '0' || *p > '9') return NULL;
     while (*p >= '0' && *p <= '9') {
-      ival = ival * 10 + (*p - '0');
+      if (ival > (I64_MAX - 9) / 10) is_flt = TRUE;
+      else ival = ival * 10 + (*p - '0');
       fval = fval * 10.0 + (*p - '0');
       p++;
     }
@@ -228,7 +229,7 @@ CJsonVal *JsonParseVal(U8 **pp, I64 depth) {
       if (*p == '-') { exp_sign = -1.0; p++; }
       else if (*p == '+') p++;
       while (*p >= '0' && *p <= '9') {
-        exp_val = exp_val * 10 + (*p - '0');
+        if (exp_val < 400) exp_val = exp_val * 10 + (*p - '0');
         p++;
       }
       fval *= Pow(10.0, exp_sign * exp_val);

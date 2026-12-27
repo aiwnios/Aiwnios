@@ -169,6 +169,8 @@ I64 DolHexVal(U8 c) {
 
 U0 DolUrlDecode(U8 *src, U8 *dst, I64 cap, Bool plus_as_space=TRUE) {
   I64 i = 0, o = 0, hi, lo;
+  if (!dst || cap <= 0) return;
+  if (!src) { dst[0] = 0; return; }
   while (src[i] && o < cap - 1) {
     if (src[i] == '%' && src[i + 1] && src[i + 2]) {
       hi = DolHexVal(src[i + 1]);
@@ -197,11 +199,17 @@ U0 DolParseKvEncoded(U8 *qs, CDolKv **out) {
   if (!qs || !qs[0]) return;
   while (*p) {
     ki = 0; vi = 0;
-    while (*p && *p != '=' && *p != '&' && ki < 254) kraw[ki++] = *p++;
+    while (*p && *p != '=' && *p != '&') {
+      if (ki < 254) kraw[ki++] = *p;
+      p++;
+    }
     kraw[ki] = 0;
     if (*p == '=') {
       p++;
-      while (*p && *p != '&' && vi < 1022) vraw[vi++] = *p++;
+      while (*p && *p != '&') {
+        if (vi < 1022) vraw[vi++] = *p;
+        p++;
+      }
     }
     vraw[vi] = 0;
     if (*p == '&') p++;
@@ -222,11 +230,17 @@ U0 DolParseCookies(U8 *hdr, CDolKv **out) {
     while (*p == ' ' || *p == '\t' || *p == ';') p++;
     if (!*p) break;
     ki = 0; vi = 0;
-    while (*p && *p != '=' && *p != ';' && ki < 126) k[ki++] = *p++;
+    while (*p && *p != '=' && *p != ';') {
+      if (ki < 126) k[ki++] = *p;
+      p++;
+    }
     k[ki] = 0;
     if (*p == '=') {
       p++;
-      while (*p && *p != ';' && vi < 510) v[vi++] = *p++;
+      while (*p && *p != ';') {
+        if (vi < 510) v[vi++] = *p;
+        p++;
+      }
     }
     v[vi] = 0;
     if (*p == ';') p++;
@@ -634,7 +648,7 @@ Bool DolPathIsSafe(U8 *rel) {
   if (rel[0] == '/' || rel[0] == '\\') return FALSE;
   while (*p) {
     if (p[0] == '.' && p[1] == '.') return FALSE;
-    if (p[0] == '\\') return FALSE;
+    if (p[0] == '\\' || p[0] == ':' || p[0] < 0x20) return FALSE;
     p++;
   }
   return TRUE;
@@ -936,6 +950,7 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
   I64 hlen = 0, hdr_end = -1, r, i, clen = 0, plen;
   U8 *p, *line_end, *sp1, *sp2, *colon, *qmark, *te, *cl_h, *conn_h, *ck_h, *vp;
   U8 raw_p[1024];
+  CDolKv *hkv;
 
   if (!io->hdr_buf) io->hdr_buf = MAlloc(DOL_MAX_HDR_SIZE + 1);
   hbuf = io->hdr_buf;
@@ -954,6 +969,10 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
     }
   }
   if (hdr_end < 0) return FALSE;
+  // Reject embedded NUL bytes inside HTTP header block (prevents truncation smuggling)
+  for (i = 0; i < hdr_end; i++) {
+    if (hbuf[i] == 0) return FALSE;
+  }
 
   // Stash leftover bytes beyond header end back into io->peek_buf (for body or pipelining!)
   if (hlen > hdr_end) {
@@ -1039,6 +1058,7 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
   te = ReqHeader(ctx, "Transfer-Encoding");
   cl_h = ReqHeader(ctx, "Content-Length");
   if (te && cl_h) return FALSE;
+  if (te && !StrIMatch("chunked", te)) return FALSE;
   if (cl_h) {
     clen = DolParseStrictLen(cl_h);
     if (clen < 0) return FALSE;
@@ -1046,6 +1066,13 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
       if (!StrICmp(ctx->req.hdr_k[i], "Content-Length")) {
         if (DolParseStrictLen(ctx->req.hdr_v[i]) != clen) return FALSE;
       }
+    }
+    hkv = ctx->req.headers;
+    while (hkv) {
+      if (!StrICmp(hkv->k, "Content-Length")) {
+        if (DolParseStrictLen(hkv->v) != clen) return FALSE;
+      }
+      hkv = hkv->next;
     }
   }
   if (te && StrIMatch("chunked", te)) {

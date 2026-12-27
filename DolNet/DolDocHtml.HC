@@ -76,11 +76,14 @@ I64 PngWriteChunk(U8 *out, U8 *type4, U8 *data, I64 dlen) {
 // Encode any TempleOS CDC into an RGBA PNG byte buffer (caller frees).
 // TRANSPARENT (0xFF) pixels become A=0 so sprites float cleanly over HTML backgrounds!
 U8 *DC2Png(CDC *dc, I64 *len_out) {
-  I64 w = dc->width, h = dc->height, x, y, row_bytes, raw_len;
+  I64 w, h, x, y, row_bytes, raw_len;
   I64 nblocks, zlen, cap, p = 0, zp = 0, off = 0, blk, c;
   U32 pal[16], rgb, adl;
   U8 *raw, *zbuf, *png, ihdr[13];
 
+  if (!dc) return NULL;
+  w = dc->width;
+  h = dc->height;
   if (w <= 0) w = 1;
   if (h <= 0) h = 1;
   DolGetPaletteRgb(pal);
@@ -292,6 +295,7 @@ U0 SbPutEscHtml(CDolStrBuf *sb, U8 *s) {
 
 U8 *HtmlEscape(U8 *src) {
   CDolStrBuf sb;
+  if (!src) return StrNew("");
   SbInit(&sb, StrLen(src) + 32);
   SbPutEscHtml(&sb, src);
   return sb.buf;
@@ -385,6 +389,7 @@ U8 *DolDocToHtmlMem(CDoc *doc_in, I64 *len_out=NULL, Bool line_nums=TRUE,
   U8 tmp[256], st2[2], *link_st, *href, *png, *b64;
   Bool unlock_doc, tree_open = FALSE;
 
+  if (!doc_in || !doc_in->win_task) return NULL;
   DolGetPaletteRgb(pal);
   SbInit(&sb, 16384);
   st2[1] = 0;

@@ -44,12 +44,16 @@ I64 AiwniosAccept(CAiwniosSock *_s,sockaddr *src_addr,I64 addr_len) {
   return -1;
 }
 I64 AiwniosClose(CAiwniosSock *_s) {
-  I64 s=_s->os_sock;
+  I64 s;
+  if (!_s) return -1;
+  s=_s->os_sock;
   if (_s->use_ws && !_s->ws.closed) WsSendClose(&_s->ws,1000);
   if (_s->io.peek_buf) Free(_s->io.peek_buf);
   if (_s->io.hdr_buf) Free(_s->io.hdr_buf);
-  NetShutdown(s,NET_SHUT_RDWR);
-  NetClose(s);
+  if (s>=0) {
+    NetShutdown(s,NET_SHUT_RDWR);
+    NetClose(s);
+  }
   Free(_s);
   return 0;
 }
@@ -80,6 +84,8 @@ I64 AiwniosConnect(CAiwniosSock *_s,sockaddr_in *src_addr,I64 addr_len) {
 Bool AiwniosUpgradeWs(CAiwniosSock *_s,U8 *host,U8 *path="/",U8 *subproto="text.ircv3.net") {
   if (!_s || _s->os_sock<0) return FALSE;
   if (_s->io.sock!=_s->os_sock) {
+    if (_s->io.peek_buf) Free(_s->io.peek_buf);
+    if (_s->io.hdr_buf) Free(_s->io.hdr_buf);
     MemSet(&_s->io,0,sizeof(CDolIo));
     _s->io.sock=_s->os_sock;
   }
@@ -94,6 +100,7 @@ I64 AiwniosListen(CAiwniosSock *_s,I64 backlog) {
 I64 AiwniosRecvFrom(CAiwniosSock *_s,U8 *buf,I64 len,I64 flags,sockaddr *ul,I64 addrlen) {
   I64 op,n,cp;
   U8 *msg;
+  if (!_s || !buf || len<=0) return -1;
   if (_s->io.sock!=_s->os_sock) {
     MemSet(&_s->io,0,sizeof(CDolIo));
     _s->io.sock=_s->os_sock;
@@ -103,13 +110,14 @@ I64 AiwniosRecvFrom(CAiwniosSock *_s,U8 *buf,I64 len,I64 flags,sockaddr *ul,I64 
     if (n<0) return -1;
     cp=n;
     if (cp>len) cp=len;
-    if (cp>0) MemCpy(buf,msg,cp);
-    Free(msg);
+    if (cp>0 && msg) MemCpy(buf,msg,cp);
+    if (msg) Free(msg);
     return cp;
   }
   return DolIoRead(&_s->io,buf,len);
 }
 I64 AiwniosSendTo(CAiwniosSock* _s, U8* buf, I64 len, I64 flags, sockaddr* dest_addr, I64 addrlen) {
+  if (!_s || !buf || len<0) return -1;
   if (_s->io.sock!=_s->os_sock) {
     MemSet(&_s->io,0,sizeof(CDolIo));
     _s->io.sock=_s->os_sock;

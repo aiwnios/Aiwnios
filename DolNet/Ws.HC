@@ -163,6 +163,7 @@ U0 WsComputeAccept(U8 *client_key, U8 *accept_out) {
 class CWsConn {
   CDolIo *io;
   Bool closed;
+  Bool is_client;
 };
 
 I64 WsSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
@@ -191,70 +192,6 @@ I64 WsSendBin(CWsConn *ws, U8 *data, I64 len) {
   return WsSendFrame(ws, WS_OP_BIN, data, len);
 }
 
-U0 WsSendClose(CWsConn *ws, U16 code=1000) {
-  U8 body[2];
-  if (!ws || ws->closed) return;
-  Be16W(body, code);
-  WsSendFrame(ws, WS_OP_CLOSE, body, 2);
-  ws->closed = TRUE;
-}
-
-// Read next application frame (TEXT or BIN); automatically replies PONG to PING.
-// Allocates payload buffer (*data_out, NUL-terminated; caller frees) and returns length (>=0),
-// or -1 on CLOSE / EOF / error.
-I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576) {
-  U8 h[2], ext[8], mask[4], *buf;
-  I64 op, plen, i;
-  Bool masked;
-
-  if (!ws || ws->closed) return -1;
-  while (TRUE) {
-    if (DolIoReadExact(ws->io, h, 2) < 0) { ws->closed = TRUE; return -1; }
-    // RFC 6455 §5.2: reject non-zero RSV bits and control frames > 125 bytes
-    if (h[0] & 0x70) { WsSendClose(ws, 1002); return -1; }
-    op = h[0] & 0x0F;
-    masked = (h[1] & 0x80) != 0;
-    plen = h[1] & 0x7F;
-    if ((op & 0x08) && (plen > 125 || !(h[0] & 0x80))) { WsSendClose(ws, 1002); return -1; }
-    if (plen == 126) {
-      if (DolIoReadExact(ws->io, ext, 2) < 0) { ws->closed = TRUE; return -1; }
-      plen = Be16R(ext);
-    } else if (plen == 127) {
-      if (DolIoReadExact(ws->io, ext, 8) < 0) { ws->closed = TRUE; return -1; }
-      plen = Be64R(ext);
-    }
-    if (plen < 0 || plen > max_len) { WsSendClose(ws, 1009); return -1; }
-    if (masked && DolIoReadExact(ws->io, mask, 4) < 0) { ws->closed = TRUE; return -1; }
-
-    buf = MAlloc(plen + 1);
-    if (plen > 0 && DolIoReadExact(ws->io, buf, plen) < 0) {
-      Free(buf); ws->closed = TRUE; return -1;
-    }
-    if (masked) {
-      for (i = 0; i < plen; i++) buf[i] ^= mask[i & 3];
-    }
-    buf[plen] = 0;
-
-    if (op == WS_OP_PING) {
-      WsSendFrame(ws, WS_OP_PONG, buf, plen);
-      Free(buf);
-    } else if (op == WS_OP_PONG) {
-      Free(buf);
-    } else if (op == WS_OP_CLOSE) {
-      Free(buf);
-      WsSendClose(ws, 1000);
-      return -1;
-    } else {
-      if (opcode_out) *opcode_out = op;
-      if (data_out) *data_out = buf;
-      else Free(buf);
-      return plen;
-    }
-  }
-}
-
-// ---- Client-Side RFC 6455 WebSocket Handshake & Masked Framing (e.g. HolyIRC) ----
-
 I64 WsClientSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
   U8 hdr[14], mask[4], *masked;
   I64 hlen = 0, i, rc;
@@ -279,6 +216,74 @@ I64 WsClientSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
   return rc;
 }
 
+U0 WsSendClose(CWsConn *ws, U16 code=1000) {
+  U8 body[2];
+  if (!ws || ws->closed) return;
+  Be16W(body, code);
+  if (ws->is_client) WsClientSendFrame(ws, WS_OP_CLOSE, body, 2);
+  else WsSendFrame(ws, WS_OP_CLOSE, body, 2);
+  ws->closed = TRUE;
+}
+
+// Read next application frame (TEXT or BIN); automatically replies PONG to PING.
+// Allocates payload buffer (*data_out, NUL-terminated; caller frees) and returns length (>=0),
+// or -1 on CLOSE / EOF / error.
+I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576) {
+  U8 h[2], ext[8], mask[4], *buf;
+  I64 op, plen, i;
+  Bool masked;
+
+  if (!ws || ws->closed || !ws->io || max_len < 0) return -1;
+  while (TRUE) {
+    if (DolIoReadExact(ws->io, h, 2) < 0) { ws->closed = TRUE; return -1; }
+    // RFC 6455 §5.2: reject non-zero RSV bits and control frames > 125 bytes
+    if (h[0] & 0x70) { WsSendClose(ws, 1002); return -1; }
+    op = h[0] & 0x0F;
+    // Reject reserved opcodes (3..7, 11..15)
+    if ((op >= 3 && op <= 7) || op >= 11) { WsSendClose(ws, 1002); return -1; }
+    masked = (h[1] & 0x80) != 0;
+    plen = h[1] & 0x7F;
+    if ((op & 0x08) && (plen > 125 || !(h[0] & 0x80))) { WsSendClose(ws, 1002); return -1; }
+    if (plen == 126) {
+      if (DolIoReadExact(ws->io, ext, 2) < 0) { ws->closed = TRUE; return -1; }
+      plen = Be16R(ext);
+    } else if (plen == 127) {
+      if (DolIoReadExact(ws->io, ext, 8) < 0) { ws->closed = TRUE; return -1; }
+      plen = Be64R(ext);
+    }
+    if (plen < 0 || plen > max_len) { WsSendClose(ws, 1009); return -1; }
+    if (masked && DolIoReadExact(ws->io, mask, 4) < 0) { ws->closed = TRUE; return -1; }
+
+    buf = MAlloc(plen + 1);
+    if (plen > 0 && DolIoReadExact(ws->io, buf, plen) < 0) {
+      Free(buf); ws->closed = TRUE; return -1;
+    }
+    if (masked) {
+      for (i = 0; i < plen; i++) buf[i] ^= mask[i & 3];
+    }
+    buf[plen] = 0;
+
+    if (op == WS_OP_PING) {
+      if (ws->is_client) WsClientSendFrame(ws, WS_OP_PONG, buf, plen);
+      else WsSendFrame(ws, WS_OP_PONG, buf, plen);
+      Free(buf);
+    } else if (op == WS_OP_PONG) {
+      Free(buf);
+    } else if (op == WS_OP_CLOSE) {
+      Free(buf);
+      WsSendClose(ws, 1000);
+      return -1;
+    } else {
+      if (opcode_out) *opcode_out = op;
+      if (data_out) *data_out = buf;
+      else Free(buf);
+      return plen;
+    }
+  }
+}
+
+// ---- Client-Side RFC 6455 WebSocket Handshake & Masked Framing (e.g. HolyIRC) ----
+
 I64 WsClientSendText(CWsConn *ws, U8 *text, I64 len=-1) {
   if (len < 0) len = StrLen(text);
   return WsClientSendFrame(ws, WS_OP_TEXT, text, len);
@@ -295,11 +300,14 @@ Bool WsHasCrlf(U8 *s) {
 
 // Perform client-side RFC 6455 HTTP/1.1 Upgrade on an already-connected CDolIo.
 Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subproto=NULL) {
-  U8 rnd[16], *key_b64, exp_acc[64], *req, resp[1024], *acc_hdr;
-  I64 got = 0, r, i, hdr_end = -1, rcap;
+  U8 rnd[16], *key_b64, exp_acc[64], *req, resp[1024], *acc_hdr, *line;
+  I64 got = 0, r, i, hdr_end = -1, rcap, exp_len;
+  Bool acc_ok = FALSE;
+  if (!ws) return FALSE;
   ws->io = io;
   ws->closed = FALSE;
-  if (!host || !path || WsHasCrlf(host) || WsHasCrlf(path) || WsHasCrlf(subproto)) {
+  ws->is_client = TRUE;
+  if (!io || !host || !path || WsHasCrlf(host) || WsHasCrlf(path) || WsHasCrlf(subproto)) {
     ws->closed = TRUE;
     return FALSE;
   }
@@ -343,11 +351,25 @@ Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subp
     ws->closed = TRUE;
     return FALSE;
   }
-  acc_hdr = StrIMatch("Sec-WebSocket-Accept:", resp);
-  if (!acc_hdr || acc_hdr >= resp + hdr_end) { ws->closed = TRUE; return FALSE; }
-  acc_hdr += 21;
-  while (*acc_hdr == ' ' || *acc_hdr == '\t') acc_hdr++;
-  if (StrNCmp(acc_hdr, exp_acc, StrLen(exp_acc))) { ws->closed = TRUE; return FALSE; }
+  // Match Sec-WebSocket-Accept strictly at the start of a header line with exact value
+  exp_len = StrLen(exp_acc);
+  line = resp;
+  while (line < resp + hdr_end) {
+    while (line < resp + hdr_end && !(*line == '\r' && line[1] == '\n')) line++;
+    if (line + 2 >= resp + hdr_end) break;
+    line += 2;
+    if (!StrNICmp(line, "Sec-WebSocket-Accept:", 21)) {
+      acc_hdr = line + 21;
+      while (*acc_hdr == ' ' || *acc_hdr == '\t') acc_hdr++;
+      if (!StrNCmp(acc_hdr, exp_acc, exp_len)) {
+        acc_hdr += exp_len;
+        while (*acc_hdr == ' ' || *acc_hdr == '\t') acc_hdr++;
+        if (acc_hdr[0] == '\r' && acc_hdr[1] == '\n') acc_ok = TRUE;
+      }
+      break;
+    }
+  }
+  if (!acc_ok) { ws->closed = TRUE; return FALSE; }
   if (got > hdr_end) {
     io->peek_len = got - hdr_end;
     io->peek_pos = 0;
