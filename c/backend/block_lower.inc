@@ -4181,6 +4181,36 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       al->f.x64_opt_flags |= AIR_X64_OPT_VECTOR_AA;
     if (tier_env.air_global_regalloc)
       al->f.x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64
+    {
+      /* Proven zero-overhead x86-64 SysV AOT features from AIR@8bd14422
+       * (overridable via AIWN_AIR_FEATURES=0|<csv> & AIWN_AIR_FEATURES_TIER). */
+      static const uint64_t k_default_aot_features =
+          (UINT64_C(1) << AIR_OPT_FEATURE_VECTOR_SSA) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_KEEP_X) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_STRIPE_TILE) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_NARROW_STORE_LOAD) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_REGIONAL_SPLIT) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_X64_SCALAR_FP_MEM);
+      uint64_t fmask = tier_env.air_features_set
+                           ? tier_env.air_features_mask
+                           : (al->f.is_aot ? k_default_aot_features : 0);
+      if (fmask && eff_opt >= tier_env.air_features_tier) {
+        al->f.x64_opt_flags |= AIR_OPT_FEATURES;
+        if (al->f.is_aot)
+          al->f.x64_opt_flags |= AIR_X64_OPT_AGGRESSIVE_AOT;
+        if (al->f.x64_opt_flags & AIR_X64_OPT_VECTOR_SSA)
+          air_features_set(&al->f.features, AIR_OPT_FEATURE_VECTOR_SSA, 1);
+        for (unsigned id = 0; id < AIR_OPT_FEATURE_COUNT && id < 64u; id++) {
+          if (fmask & (UINT64_C(1) << id))
+            air_features_set(&al->f.features, (AirOptFeatureId)id, 1);
+        }
+        if ((fmask & (UINT64_C(1) << AIR_OPT_FEATURE_X64_BUCKET_LAYOUT)) &&
+            !al->f.x64_icache_entry_align)
+          al->f.x64_icache_entry_align = 16;
+      }
+    }
+#endif
     /* .ll-route experiment: skip AIR-only loop/frame transforms that LLVM
      * redoes when capturing IR for the LLVM backend. */
     if (!hcrt_llvm_lean()) {

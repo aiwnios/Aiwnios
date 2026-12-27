@@ -23,6 +23,9 @@ typedef struct AiwnEnv {
   int tier_t2_threshold, tier_telemetry, tier_diag;
   int air_graph_regalloc, air_global_regalloc, air_t3_thread, air_t3_remat;
   int air_vector_aa, air_tbaa;
+  uint64_t air_features_mask; /* bitmask of AIR_OPT_FEATURE_* IDs (0..63) */
+  int air_features_set;       /* 1 if AIWN_AIR_FEATURES env was explicitly given */
+  int air_features_tier;      /* 0=all, 1=T1+, 2=T2+, 3=T3 only */
   int vectorize_loops, vectorize_unroll, vectorize_max_values;
   const char *march;
   int hcrt_llvm_route, hcrt_llvm_early_capture, hcrt_llvm_lean;
@@ -112,6 +115,41 @@ static AiwnEnv aiwn_env_snapshot(void) {
       const char *vec_aa = getenv("AIWN_AIR_VECTOR_AA");
       tmp.air_vector_aa = (!vec_aa || strcmp(vec_aa, "0") != 0) ? 1 : 0;
       tmp.air_tbaa = aiwn_env_flag("AIWN_AIR_TBAA", 1);
+      const char *aft = getenv("AIWN_AIR_FEATURES_TIER");
+      tmp.air_features_tier = aft ? atoi(aft) : 2;
+      const char *af = getenv("AIWN_AIR_FEATURES");
+      if (af) {
+        tmp.air_features_set = 1;
+        uint64_t m = 0;
+        if (strcmp(af, "0") != 0 && strcmp(af, "none") != 0) {
+          if (strstr(af, "all")) {
+            m |= (UINT64_C(1) << 5)  /* VECTOR_SSA */
+               | (UINT64_C(1) << 6)  /* KEEP_X */
+               | (UINT64_C(1) << 7)  /* STRIPE_TILE */
+               | (UINT64_C(1) << 20) /* CROSS_EDGE_TRANSFERS */
+               | (UINT64_C(1) << 24) /* NARROW_STORE_LOAD */
+               | (UINT64_C(1) << 25) /* UNROLL_JAM */
+               | (UINT64_C(1) << 28) /* REGIONAL_SPLIT */
+               | (UINT64_C(1) << 30) /* X64_BUCKET_LAYOUT */
+               | (UINT64_C(1) << 34) /* DOMINATED_FACTS */
+               | (UINT64_C(1) << 37);/* X64_SCALAR_FP_MEM */
+          }
+          if (strstr(af, "vector_ssa"))       m |= UINT64_C(1) << 5;
+          if (strstr(af, "keep_x"))           m |= UINT64_C(1) << 6;
+          if (strstr(af, "stripe_tile"))      m |= UINT64_C(1) << 7;
+          if (strstr(af, "cross_edge"))       m |= UINT64_C(1) << 20;
+          if (strstr(af, "narrow_store_load"))m |= UINT64_C(1) << 24;
+          if (strstr(af, "unroll_jam"))       m |= UINT64_C(1) << 25;
+          if (strstr(af, "regional_split"))   m |= UINT64_C(1) << 28;
+          if (strstr(af, "bucket_layout"))    m |= UINT64_C(1) << 30;
+          if (strstr(af, "dominated_facts"))  m |= UINT64_C(1) << 34;
+          if (strstr(af, "scalar_fp_mem"))    m |= UINT64_C(1) << 37;
+          if (strstr(af, "cross_all"))
+            m |= (UINT64_C(1) << 0) | (UINT64_C(1) << 1) |
+                 (UINT64_C(1) << 2) | (UINT64_C(1) << 3) | (UINT64_C(1) << 20);
+        }
+        tmp.air_features_mask = m;
+      }
       /* Default to Tier-2+ VPlan vectorization (2): keeps Tier-1 compile time
        * lean (-42..-63%) and preserves 100% live-PGO counters into Tier 2,
        * where VPlan remaps live counts onto vectorized loops. */

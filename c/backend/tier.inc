@@ -774,6 +774,21 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
    * (4 packs, 64-op window), Tier 2 gets full 16 packs + FMA, Tier 3 gets 32. */
   int is_t2_plus = (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll);
   int is_t3 = (f->loop_vectorize_max_loops >= 8);
+#if AIWN_ARCH_X86_64
+  {
+    int cur_tier = is_t3 ? 3 : (is_t2_plus ? 2 : 1);
+    uint64_t fmask = tenv.air_features_set ? tenv.air_features_mask : 0;
+    if (fmask && cur_tier >= tenv.air_features_tier) {
+      f->x64_opt_flags |= AIR_OPT_FEATURES;
+      if (f->x64_opt_flags & AIR_X64_OPT_VECTOR_SSA)
+        air_features_set(&f->features, AIR_OPT_FEATURE_VECTOR_SSA, 1);
+      for (unsigned id = 0; id < AIR_OPT_FEATURE_COUNT && id < 64u; id++) {
+        if (fmask & (UINT64_C(1) << id))
+          air_features_set(&f->features, (AirOptFeatureId)id, 1);
+      }
+    }
+  }
+#endif
   AirSlpFrameCaps fcaps = is_t3
       ? (AirSlpFrameCaps){.max_packs = 32, .window = 512, .max_values = 4096}
       : is_t2_plus
