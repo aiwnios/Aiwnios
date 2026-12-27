@@ -265,6 +265,57 @@ sh_test(
 )
 
 sh_test(
+    name = "native_sockets_v2_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "sockets_v2",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_sockets_v2.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_sockets_v2.HC"],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_dolnet_crypto_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "dolnet_crypto",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_dolnet_crypto.HC)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:dolnet_files",
+        "t/t_dolnet_crypto.HC",
+    ],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_dolnet_e2e_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "dolnet_e2e",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath test_dolnet_e2e.py)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:dolnet_files",
+        "test_dolnet_e2e.py",
+    ],
+    timeout = "short",
+)
+
+sh_test(
     name = "native_vfs_model_test",
     size = "small",
     srcs = ["bazel_native_test.sh"],

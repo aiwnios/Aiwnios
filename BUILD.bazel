@@ -25,6 +25,11 @@ filegroup(
 )
 
 filegroup(
+    name = "dolnet_files",
+    srcs = glob(["DolNet/**"]),
+)
+
+filegroup(
     name = "apps_files",
     srcs = glob(["Apps/**"]),
 )

@@ -140,6 +140,9 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_tier_sched_test
     //tests:native_abi_regva_test
     //tests:native_tco_test
+    //tests:native_sockets_v2_test
+    //tests:native_dolnet_crypto_test
+    //tests:native_dolnet_e2e_test
     //tests:native_talons_dummy_test
     //tests:tinkwanios_tests
     //tests:asm_sf_arg_warn_test
@@ -201,7 +204,7 @@ smoke=$(mktemp -d)
 trap 'rm -rf -- "$smoke"' EXIT
 cp "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z" "$smoke/"
 # UserStartUp and DocTermNew also look for Doc/Start.DD and Doc/EdPullDown.DD.
-ln -s "$ROOT/Src" "$ROOT/God" "$ROOT/Doc" "$smoke/"
+ln -s "$ROOT/Src" "$ROOT/God" "$ROOT/Doc" "$ROOT/DolNet" "$smoke/"
 cat > "$smoke/smoke.HC" <<'EOF'
 I64 Add(I64 a, I64 b) { return a + b; }
 "SMOKE_OK:%d\n", Add(20, 22);
@@ -233,6 +236,25 @@ cat > "$smoke/run_math_f64.HC" <<'EOF'
 ExitAiwnios;
 EOF
 run_gate "Native math F64 ($BACKEND)" 30s '^MATH_F64_PASS([[:space:]]|$)' run_math_f64.HC
+
+# Run Sockets API v2 and DolNet crypto/reflection/multi-protocol regression tests.
+cp "$ROOT/tests/t/t_sockets_v2.HC" "$smoke/t_sockets_v2.HC"
+cat > "$smoke/run_sockets_v2.HC" <<'EOF'
+#include "t_sockets_v2.HC";
+ExitAiwnios;
+EOF
+run_gate "Native Sockets API v2 ($BACKEND)" 30s '^SOCKETS_V2_ALL_PASS([[:space:]]|$)' run_sockets_v2.HC
+
+cp "$ROOT/tests/t/t_dolnet_crypto.HC" "$smoke/t_dolnet_crypto.HC"
+cat > "$smoke/run_dolnet_crypto.HC" <<'EOF'
+#include "t_dolnet_crypto.HC";
+ExitAiwnios;
+EOF
+run_gate "Native DolNet Crypto/JSON/PNG ($BACKEND)" 30s '^DOLNET_CRYPTO_ALL_PASS([[:space:]]|$)' run_dolnet_crypto.HC
+
+if command -v python3 >/dev/null 2>&1; then
+  run_with_timeout 45s python3 -B "$ROOT/tests/test_dolnet_e2e.py" "$BIN" "$smoke"
+fi
 
 # Reuse the same fixtures and output oracles as the Bazel CI jobs.
 for fixture in "$ROOT"/tests/compat/tinkwanios/{Bitfield,CompilerFix,FirstSize,RmParTest}.HC \

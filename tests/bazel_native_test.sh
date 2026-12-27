@@ -16,6 +16,7 @@ ln -s "$PWD/Src" "$STAGE/Src"
 ln -s "$PWD/God" "$STAGE/God"
 ln -s "$PWD/Doc" "$STAGE/Doc"
 if [[ -d "$PWD/Demo" ]]; then ln -s "$PWD/Demo" "$STAGE/Demo"; fi
+if [[ -d "$PWD/DolNet" ]]; then ln -s "$PWD/DolNet" "$STAGE/DolNet"; fi
 
 case "$MODE" in
   smoke)
@@ -104,6 +105,29 @@ EOF
     out=$("$BIN" -dc -t "$STAGE" run_qsort.HC 2>&1)
     printf '%s\n' "$out"
     grep -Eq '^QSORT_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  sockets_v2)
+    cp "$PWD/$EXTRA" "$STAGE/t_sockets_v2.HC"
+    cat > "$STAGE/run_sockets_v2.HC" <<'EOF'
+#include "t_sockets_v2.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -dc -t "$STAGE" run_sockets_v2.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^SOCKETS_V2_ALL_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  dolnet_crypto)
+    cp "$PWD/$EXTRA" "$STAGE/t_dolnet_crypto.HC"
+    cat > "$STAGE/run_dolnet_crypto.HC" <<'EOF'
+#include "t_dolnet_crypto.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -dc -t "$STAGE" run_dolnet_crypto.HC 2>&1)
+    printf '%s\n' "$out"
+    grep -Eq '^DOLNET_CRYPTO_ALL_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  dolnet_e2e)
+    python3 -B "$PWD/${EXTRA:?missing test_dolnet_e2e.py}" "$BIN" "$STAGE"
     ;;
   vfs_model)
     cp "$PWD/$EXTRA" "$STAGE/model.HC"
