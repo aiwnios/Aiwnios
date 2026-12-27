@@ -1116,7 +1116,8 @@ U0 DolConnWorker(CDolConnArg *arg) {
   Free(arg);
 
   NetSetOpt(sock, NET_OPT_NODELAY, 1);
-  NetSetOpt(sock, NET_OPT_RCVTIMEO_MS, 15000);
+  if (!is_tls) NetSetOpt(sock, NET_OPT_NONBLOCK, 1);
+  else NetSetOpt(sock, NET_OPT_RCVTIMEO_MS, 15000);
   MemSet(&io, 0, sizeof(CDolIo));
   io.sock = sock;
 

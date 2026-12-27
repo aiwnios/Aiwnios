@@ -26,18 +26,20 @@ class CDolIo {
   U8 *hdr_buf;
 };
 
-// Event-driven wait until socket is readable (wakes in microseconds on data,
-// yields to sibling HolyC tasks only on idle poll ticks so keep-alive stays fast)
-Bool DolIoWaitReadable(I64 sock, I64 timeout_ms=15000) {
-  I64 fds[1], evs[1], revs[1], rc, slice_ms;
+// Wait for socket readability/writability while yielding cooperatively to sibling tasks
+Bool DolIoWaitEvent(I64 sock, I64 ev_mask, I64 timeout_ms=15000) {
+  I64 fds[1], evs[1], revs[1], rc;
   F64 deadline = tS + timeout_ms / 1000.0;
   fds[0] = sock;
-  evs[0] = NET_POLLIN;
-  slice_ms = 5;
-  if (mp_cnt <= 1) slice_ms = 1;
+  evs[0] = ev_mask;
   while (tS < deadline) {
     revs[0] = 0;
-    rc = NetPoll(fds, evs, revs, 1, slice_ms);
+    rc = NetPoll(fds, evs, revs, 1, 0);
+    if (rc > 0) return TRUE;
+    if (rc < 0) return FALSE;
+    Yield;
+    revs[0] = 0;
+    rc = NetPoll(fds, evs, revs, 1, 1);
     if (rc > 0) return TRUE;
     if (rc < 0) return FALSE;
     Yield;
@@ -46,7 +48,7 @@ Bool DolIoWaitReadable(I64 sock, I64 timeout_ms=15000) {
 }
 
 I64 DolIoRead(CDolIo *io, U8 *buf, I64 len) {
-  I64 take;
+  I64 take, r;
   if (!io || io->closed || len <= 0) return -1;
   if (io->peek_buf && io->peek_pos < io->peek_len) {
     take = io->peek_len - io->peek_pos;
@@ -57,15 +59,19 @@ I64 DolIoRead(CDolIo *io, U8 *buf, I64 len) {
   }
   if (io->tls) {
     if (io->tls->app_pos >= io->tls->app_len) {
-      if (!DolIoWaitReadable(io->sock, 15000)) return -1;
+      if (!DolIoWaitEvent(io->sock, NET_POLLIN, 15000)) return -1;
     }
     return TlsRead(io->tls, buf, len);
   }
-  // On multi-core hosts each worker has its own OS thread, so NetRead directly
-  // (with RCVTIMEO already set) avoids an extra poll() syscall per HTTP request!
-  if (mp_cnt > 1) return NetRead(io->sock, buf, len);
-  if (!DolIoWaitReadable(io->sock, 15000)) return -1;
-  return NetRead(io->sock, buf, len);
+  while (TRUE) {
+    r = NetRead(io->sock, buf, len);
+    if (r >= 0) return r;
+    if (r == NET_EAGAIN) {
+      if (!DolIoWaitEvent(io->sock, NET_POLLIN, 15000)) return -1;
+    } else {
+      return -1;
+    }
+  }
 }
 
 I64 DolIoReadExact(CDolIo *io, U8 *buf, I64 n) {
@@ -85,8 +91,14 @@ I64 DolIoWriteAll(CDolIo *io, U8 *buf, I64 len) {
   if (io->tls) return TlsWrite(io->tls, buf, len);
   while (sent < len) {
     w = NetWrite(io->sock, buf + sent, len - sent);
-    if (w <= 0) { io->closed = TRUE; return -1; }
-    sent += w;
+    if (w > 0) {
+      sent += w;
+    } else if (w == NET_EAGAIN) {
+      if (!DolIoWaitEvent(io->sock, NET_POLLOUT, 15000)) { io->closed = TRUE; return -1; }
+    } else {
+      io->closed = TRUE;
+      return -1;
+    }
   }
   return sent;
 }
@@ -101,7 +113,14 @@ I64 DolIoWritePair(CDolIo *io, U8 *a, I64 alen, U8 *b, I64 blen) {
   if (!io->tls) {
     bufs[0] = a; lens[0] = alen;
     bufs[1] = b; lens[1] = blen;
-    rc = NetSendVec(io->sock, bufs, lens, 2);
+    while (TRUE) {
+      rc = NetSendVec(io->sock, bufs, lens, 2);
+      if (rc == NET_EAGAIN) {
+        if (!DolIoWaitEvent(io->sock, NET_POLLOUT, 15000)) { io->closed = TRUE; return -1; }
+      } else {
+        break;
+      }
+    }
     if (rc == alen + blen) return rc;
     if (rc < 0) { io->closed = TRUE; return -1; }
     if (rc < alen) {
