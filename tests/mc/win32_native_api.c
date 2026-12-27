@@ -35,16 +35,10 @@ typedef struct {
 static CCPU cores[WORKERS];
 static _Thread_local int64_t core_num;
 
-#include "platform/multic_win32_timer_types.inc"
-#include "platform/multic_win32_timer_probe.inc"
-#include "platform/multic_win32_timer.inc"
-#include "platform/multic_win32_sleep.inc"
-#include "platform/multic_win32_wake.inc"
-#include "platform/dbg_win32_mailbox_types.inc"
-#include "platform/dbg_win32_mailbox.inc"
-#include "platform/dbg_win32_slot_types.inc"
-#include "platform/dbg_win32_slot_find.inc"
-#include "platform/dbg_win32_slot_watch.inc"
+#define AIWN_WIN32_PRIMITIVES_ONLY 1
+#include "platform/multic_win32.inc"
+#include "platform/dbg_win32.inc"
+#undef AIWN_WIN32_PRIMITIVES_ONLY
 #include "platform/mem_win32.inc"
 
 typedef struct {

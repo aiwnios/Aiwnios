@@ -209,7 +209,9 @@ static bool LBtr(int64_t *p, unsigned bit) {
   return (__atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST) & mask) != 0;
 }
 
-#include "platform/multic_win32_timer_types.inc"
+#define AIWN_WIN32_TIMER_TYPES_ONLY 1
+#include "platform/multic_win32.inc"
+#undef AIWN_WIN32_TIMER_TYPES_ONLY
 
 static AIWN_NTSTATUS create_timer2(HANDLE *h, void *unused, void *attr,
                                    ULONG flags, ULONG access) {
@@ -314,7 +316,9 @@ static BOOL InitOnceExecuteOnce(PINIT_ONCE once,
   return TRUE;
 }
 
-#include "platform/mem_win32_chunk.inc"
+#define AIWN_WIN32_CHUNK_ONLY 1
+#include "platform/mem_win32.inc"
+#undef AIWN_WIN32_CHUNK_ONLY
 
 static void allocation_control(void) {
   fail_next_alloc = true;
@@ -339,14 +343,16 @@ static CCPU cores[WORKERS];
 static _Thread_local int64_t core_num;
 
 /* Include the real implementations in their dependency order. */
-#include "platform/multic_win32_timer.inc"
-
-#include "platform/multic_win32_sleep.inc"
-#include "platform/multic_win32_wake.inc"
-
-#include "platform/dbg_win32_mailbox_types.inc"
-
-#include "platform/dbg_win32_mailbox.inc"
+#define AIWN_WIN32_SKIP_TIMER_TYPES 1
+#define AIWN_WIN32_SKIP_TIMER_PROBE 1
+#define AIWN_WIN32_PRIMITIVES_ONLY  1
+#include "platform/multic_win32.inc"
+#define AIWN_WIN32_MAILBOX_ONLY     1
+#include "platform/dbg_win32.inc"
+#undef AIWN_WIN32_MAILBOX_ONLY
+#undef AIWN_WIN32_PRIMITIVES_ONLY
+#undef AIWN_WIN32_SKIP_TIMER_PROBE
+#undef AIWN_WIN32_SKIP_TIMER_TYPES
 
 static atomic_uint completed[WORKERS], wake_ack[WORKERS];
 
