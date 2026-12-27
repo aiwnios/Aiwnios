@@ -812,65 +812,47 @@ static uint16_t aiwn_cimport_fast[AIWN_CIMPORT_FAST_CAP];
 static uint8_t aiwn_classify_stk_op(const char *name) {
   if (!name)
     return AIWN_FAST_NONE;
-  if (!strcmp(name, "Fs"))
-    return AIWN_FAST_FS;
-  if (!strcmp(name, "Gs"))
-    return AIWN_FAST_GS;
-  if (!strcmp(name, "SetFs"))
-    return AIWN_FAST_SET_FS;
-  if (!strcmp(name, "AiwnWasmPause"))
-    return AIWN_FAST_PAUSE;
+  static const struct { const char *name; uint8_t op; } map[] = {
+      {"Fs", AIWN_FAST_FS}, {"Gs", AIWN_FAST_GS},
+      {"SetFs", AIWN_FAST_SET_FS}, {"AiwnWasmPause", AIWN_FAST_PAUSE},
 #if AIWN_ARCH_WASM
-  if (!strcmp(name, "MPAwake"))
-    return AIWN_FAST_MP_AWAKE;
-  if (!strcmp(name, "__GetTicks"))
-    return AIWN_FAST_GET_TICKS;
-  if (!strcmp(name, "__GetTicksHP"))
-    return AIWN_FAST_GET_TICKS_HP;
-  if (!strcmp(name, "__MAlloc"))
-    return AIWN_FAST_MALLOC;
-  if (!strcmp(name, "__CAlloc"))
-    return AIWN_FAST_CALLOC;
-  if (!strcmp(name, "Free"))
-    return AIWN_FAST_FREE;
-  if (!strcmp(name, "MSize"))
-    return AIWN_FAST_MSIZE;
-  if (!strcmp(name, "__StrNew"))
-    return AIWN_FAST_STRNEW;
-  if (!strcmp(name, "MemCpy"))
-    return AIWN_FAST_MEMCPY;
-  if (!strcmp(name, "MemSet"))
-    return AIWN_FAST_MEMSET;
-  if (!strcmp(name, "MemSetU32"))
-    return AIWN_FAST_MEMSET_U32;
-  if (!strcmp(name, "StrLen"))
-    return AIWN_FAST_STRLEN;
-  if (!strcmp(name, "StrCmp"))
-    return AIWN_FAST_STRCMP;
+      {"MPAwake", AIWN_FAST_MP_AWAKE}, {"__GetTicks", AIWN_FAST_GET_TICKS},
+      {"__GetTicksHP", AIWN_FAST_GET_TICKS_HP}, {"__MAlloc", AIWN_FAST_MALLOC},
+      {"__CAlloc", AIWN_FAST_CALLOC}, {"Free", AIWN_FAST_FREE},
+      {"MSize", AIWN_FAST_MSIZE}, {"__StrNew", AIWN_FAST_STRNEW},
+      {"MemCpy", AIWN_FAST_MEMCPY}, {"MemSet", AIWN_FAST_MEMSET},
+      {"MemSetU32", AIWN_FAST_MEMSET_U32}, {"StrLen", AIWN_FAST_STRLEN},
+      {"StrCmp", AIWN_FAST_STRCMP},
 #endif
+  };
+  for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+    if (!strcmp(name, map[i].name))
+      return map[i].op;
   return AIWN_FAST_NONE;
 }
 
 static uint8_t aiwn_classify_naked(const char *name) {
   if (!name)
     return AIWN_NAKED_JS;
-  if (!strcmp(name, "CL_Sin") || !strcmp(name, "CL_Cos") ||
-      !strcmp(name, "CL_Tan") || !strcmp(name, "CL_Atan") ||
-      !strcmp(name, "Sin") || !strcmp(name, "Cos") || !strcmp(name, "Tan") ||
-      !strcmp(name, "ASin") || !strcmp(name, "ACos") || !strcmp(name, "ATan") ||
-      !strcmp(name, "Exp") || !strcmp(name, "Ln") || !strcmp(name, "Log2") ||
-      !strcmp(name, "Log10") || !strcmp(name, "Pow10") ||
-      !strcmp(name, "Sqrt") || !strcmp(name, "Round") ||
-      !strcmp(name, "Floor") || !strcmp(name, "Ceil"))
-    return AIWN_NAKED_F64_1;
-  if (!strcmp(name, "CL_Pow") || !strcmp(name, "Pow") || !strcmp(name, "Arg"))
-    return AIWN_NAKED_F64_2;
-  if (!strcmp(name, "GetRBP"))
-    return AIWN_NAKED_I64_0;
-  if (!strcmp(name, "Call"))
-    return AIWN_NAKED_I64_1;
-  if (!strcmp(name, "CallArgs"))
-    return AIWN_NAKED_I64_3;
+  static const struct { const char *name; uint8_t sig; } map[] = {
+      {"CL_Sin", AIWN_NAKED_F64_1}, {"CL_Cos", AIWN_NAKED_F64_1},
+      {"CL_Tan", AIWN_NAKED_F64_1}, {"CL_Atan", AIWN_NAKED_F64_1},
+      {"Sin", AIWN_NAKED_F64_1}, {"Cos", AIWN_NAKED_F64_1},
+      {"Tan", AIWN_NAKED_F64_1}, {"ASin", AIWN_NAKED_F64_1},
+      {"ACos", AIWN_NAKED_F64_1}, {"ATan", AIWN_NAKED_F64_1},
+      {"Exp", AIWN_NAKED_F64_1}, {"Ln", AIWN_NAKED_F64_1},
+      {"Log2", AIWN_NAKED_F64_1}, {"Log10", AIWN_NAKED_F64_1},
+      {"Pow10", AIWN_NAKED_F64_1}, {"Sqrt", AIWN_NAKED_F64_1},
+      {"Round", AIWN_NAKED_F64_1}, {"Floor", AIWN_NAKED_F64_1},
+      {"Ceil", AIWN_NAKED_F64_1},
+      {"CL_Pow", AIWN_NAKED_F64_2}, {"Pow", AIWN_NAKED_F64_2},
+      {"Arg", AIWN_NAKED_F64_2},
+      {"GetRBP", AIWN_NAKED_I64_0}, {"Call", AIWN_NAKED_I64_1},
+      {"CallArgs", AIWN_NAKED_I64_3},
+  };
+  for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
+    if (!strcmp(name, map[i].name))
+      return map[i].sig;
   return AIWN_NAKED_JS;
 }
 
@@ -1219,49 +1201,17 @@ static inline uint32_t *wasm_bit_addr(void *_ptr, int64_t bit,
   return (uint32_t *)aligned + word_off;
 }
 
-int64_t Bt(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  return !!(__atomic_load_n(ptr, __ATOMIC_SEQ_CST) & mask);
-}
-int64_t Btc(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  int64_t ret = !!(*ptr & mask);
-  *ptr ^= mask;
-  return ret;
-}
-int64_t Btr(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  int64_t ret = !!(*ptr & mask);
-  *ptr &= ~mask;
-  return ret;
-}
-int64_t Bts(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  int64_t ret = !!(*ptr & mask);
-  *ptr |= mask;
-  return ret;
-}
-int64_t LBt(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  return !!(__atomic_load_n(ptr, __ATOMIC_SEQ_CST) & mask);
-}
-int64_t LBtc(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  return !!(__atomic_fetch_xor(ptr, mask, __ATOMIC_SEQ_CST) & mask);
-}
-int64_t LBtr(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  return !!(__atomic_fetch_and(ptr, ~mask, __ATOMIC_SEQ_CST) & mask);
-}
-int64_t LBts(void *_ptr, int64_t bit) {
-  uint32_t mask;
-  uint32_t *ptr = wasm_bit_addr(_ptr, bit, &mask);
-  return !!(__atomic_fetch_or(ptr, mask, __ATOMIC_SEQ_CST) & mask);
-}
+#define WASM_BIT_OP(name, body)                                                \
+  int64_t name(void *_ptr, int64_t bit) {                                      \
+    uint32_t mask, *ptr = wasm_bit_addr(_ptr, bit, &mask);                     \
+    return !!(body);                                                           \
+  }
+WASM_BIT_OP(Bt, __atomic_load_n(ptr, __ATOMIC_SEQ_CST) & mask)
+WASM_BIT_OP(Btc, ({ uint32_t old = *ptr; *ptr = old ^ mask; old & mask; }))
+WASM_BIT_OP(Btr, ({ uint32_t old = *ptr; *ptr = old & ~mask; old & mask; }))
+WASM_BIT_OP(Bts, ({ uint32_t old = *ptr; *ptr = old | mask; old & mask; }))
+WASM_BIT_OP(LBt, __atomic_load_n(ptr, __ATOMIC_SEQ_CST) & mask)
+WASM_BIT_OP(LBtc, __atomic_fetch_xor(ptr, mask, __ATOMIC_SEQ_CST) & mask)
+WASM_BIT_OP(LBtr, __atomic_fetch_and(ptr, ~mask, __ATOMIC_SEQ_CST) & mask)
+WASM_BIT_OP(LBts, __atomic_fetch_or(ptr, mask, __ATOMIC_SEQ_CST) & mask)
+#undef WASM_BIT_OP

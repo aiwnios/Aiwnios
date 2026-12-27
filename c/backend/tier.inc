@@ -65,7 +65,25 @@ static atomic_flag aiwn_tier_table_lock = ATOMIC_FLAG_INIT;
 static AiwnTierNode *aiwn_tier_buckets[AIWN_TIER_BUCKETS];
 static AiwnTierNode *aiwn_tier_addr_buckets[AIWN_TIER_ADDR_BUCKETS];
 
-static inline size_t aiwn_tier_bucket(const CHeapCtrl *heap) {
+static inline void aiwn_tier_lock(void) {
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
+                                           memory_order_acquire))
+    PAUSE;
+}
+static inline void aiwn_tier_unlock(void) {
+  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+}
+static inline void aiwn_tier_wait_compiling(const AirTierEntry *te) {
+  uint8_t st = air_tier_entry_state(te);
+  while (st == AIR_TIER_STATE_COMPILING_T1 ||
+         st == AIR_TIER_STATE_COMPILING_T2 ||
+         st == AIR_TIER_STATE_COMPILING_T3) {
+    PAUSE;
+    st = air_tier_entry_state(te);
+  }
+}
+
+static size_t aiwn_tier_bucket(const CHeapCtrl *heap) {
   uintptr_t h = (uintptr_t)heap;
   h ^= h >> 12;
   h ^= h >> 24;
@@ -141,9 +159,7 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
   size_t b = aiwn_tier_bucket(heap);
   AiwnTierNode *owned = NULL;
   for (;;) {
-    while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                             memory_order_acquire))
-      PAUSE;
+    aiwn_tier_lock();
     int pending = 0;
     for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
       if (n->heap == heap && aiwn_tier_callback_pending(n)) {
@@ -152,31 +168,21 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
       }
     }
     if (pending) {
-      atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+      aiwn_tier_unlock();
       PAUSE;
       continue;
     }
-    AiwnTierNode **pp = &aiwn_tier_buckets[b];
-    while (*pp) {
+    for (AiwnTierNode **pp = &aiwn_tier_buckets[b]; *pp;) {
       AiwnTierNode *cur = *pp;
-      if (cur->heap == heap) {
-        size_t ab = aiwn_tier_addr_bucket(cur->entry_addr);
-        AiwnTierNode **ap = &aiwn_tier_addr_buckets[ab];
-        while (*ap) {
-          if (*ap == cur) {
-            *ap = cur->addr_next;
-            break;
-          }
-          ap = &(*ap)->addr_next;
-        }
-        *pp = cur->next;
-        cur->next = owned;
-        owned = cur;
-      } else {
-        pp = &cur->next;
-      }
+      if (cur->heap != heap) { pp = &cur->next; continue; }
+      size_t ab = aiwn_tier_addr_bucket(cur->entry_addr);
+      for (AiwnTierNode **ap = &aiwn_tier_addr_buckets[ab]; *ap; ap = &(*ap)->addr_next)
+        if (*ap == cur) { *ap = cur->addr_next; break; }
+      *pp = cur->next;
+      cur->next = owned;
+      owned = cur;
     }
-    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+    aiwn_tier_unlock();
     break;
   }
   if (!owned) return;
@@ -187,13 +193,7 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
   while (owned) {
     AiwnTierNode *next = owned->next;
     if (owned->te) {
-      uint8_t st = air_tier_entry_state(owned->te);
-      while (st == AIR_TIER_STATE_COMPILING_T1 ||
-             st == AIR_TIER_STATE_COMPILING_T2 ||
-             st == AIR_TIER_STATE_COMPILING_T3) {
-        PAUSE;
-        st = air_tier_entry_state(owned->te);
-      }
+      aiwn_tier_wait_compiling(owned->te);
       air_tier_entry_free(owned->te);
     }
     if (owned->telemetry) {
@@ -216,9 +216,7 @@ static void aiwn_tier_insert_node(CHeapCtrl *heap, AiwnTierNode *node) {
   __atomic_store_n(&aiwn_tier_release_heap_hook, aiwn_tier_release_heap,
                    __ATOMIC_RELEASE);
   size_t b = aiwn_tier_bucket(heap);
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                           memory_order_acquire))
-    PAUSE;
+  aiwn_tier_lock();
   size_t ab = aiwn_tier_addr_bucket(node->entry_addr);
   node->generation = __atomic_fetch_add(&aiwn_tier_next_gen, 1, __ATOMIC_RELAXED) + 1;
   node->owner_task = GetHolyFs();
@@ -227,7 +225,7 @@ static void aiwn_tier_insert_node(CHeapCtrl *heap, AiwnTierNode *node) {
   aiwn_tier_buckets[b] = node;
   node->addr_next = aiwn_tier_addr_buckets[ab];
   aiwn_tier_addr_buckets[ab] = node;
-  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  aiwn_tier_unlock();
 }
 
 int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
@@ -235,9 +233,7 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
   uintptr_t native = aiwn_tier_native_owner_id();
   if (!entry || !heap || !task) return 0;
   /* Spin like every other table-lock site: a contended lock is not "no owner". */
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                           memory_order_acquire))
-    PAUSE;
+  aiwn_tier_lock();
   uint64_t result = 0;
   size_t b = aiwn_tier_addr_bucket(entry);
   for (const AiwnTierNode *node = aiwn_tier_addr_buckets[b]; node; node = node->addr_next) {
@@ -247,7 +243,7 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
       break;
     }
   }
-  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  aiwn_tier_unlock();
   return (int64_t)result;
 }
 
@@ -313,9 +309,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   if (!addr) return -1;
   int64_t tier = -1;
   size_t ab = aiwn_tier_addr_bucket(addr);
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                           memory_order_acquire))
-    PAUSE;
+  aiwn_tier_lock();
   if (!pgo_out) {
     /* Interior-PC-to-entry resolution for FunSegFind/CallerRep: map any PC
      * inside a promoted Tier 1/2/3 body back to its canonical entry_addr
@@ -334,7 +328,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
         }
       }
     }
-    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+    aiwn_tier_unlock();
     return tier;
   }
   /* O(1) fast path: most lookups pass fh->exe_addr (entry_addr). */
@@ -359,7 +353,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
       if (tier >= 0) break;
     }
   }
-  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  aiwn_tier_unlock();
   if (tier >= 0) return tier;
   if (AiwnIsHcrtAddr(addr)) return 3;
   return -1;
@@ -369,9 +363,7 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
   if (!addr) return NULL;
   void *res = NULL;
   size_t ab = aiwn_tier_addr_bucket(addr);
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                           memory_order_acquire))
-    PAUSE;
+  aiwn_tier_lock();
   for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
     if (n->entry_addr == addr && n->is_tiered && n->te) {
       uint8_t lvl = air_tier_entry_level(n->te);
@@ -385,7 +377,7 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
       break;
     }
   }
-  atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+  aiwn_tier_unlock();
   return res;
 }
 
@@ -401,78 +393,59 @@ static atomic_flag aiwn_tier_patch_lock = ATOMIC_FLAG_INIT;
 static int aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 #if AIWN_ARCH_X86_64
   if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return 0;
-#if AIWN_OS_HAIKU
+#  if AIWN_OS_HAIKU
   if (!AiwnCodePatchSafeInPlace(stub)) return 0;
-#endif
+#  endif
   /* Verify AIR emitted the 32B stub with the 8-byte `jmp +6; nop6` slot before
    * patching so linking an older 16B stub can never tear `mov r11, imm64`. */
-  static const uint64_t expected_slot = UINT64_C(0x0000441F0F6606EB);
-  if (__atomic_load_n((const uint64_t *)stub, __ATOMIC_RELAXED) != expected_slot)
+  if (__atomic_load_n((const uint64_t *)stub, __ATOMIC_RELAXED) !=
+      UINT64_C(0x0000441F0F6606EB))
     return 0;
   int64_t disp = (int64_t)((uintptr_t)exec - ((uintptr_t)stub + 5u));
   if (disp < INT32_MIN || disp > INT32_MAX) return 0;
   uint8_t patch[8] = {0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u};
   int32_t d32 = (int32_t)disp;
   memcpy(patch + 1, &d32, sizeof d32);
-  uint64_t word64;
-  memcpy(&word64, patch, sizeof word64);
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_patch_lock,
-                                           memory_order_acquire))
-    PAUSE;
-  int old = SetWriteNP(0);
-  uint8_t *rw_stub = (uint8_t *)CL_CodeWritePtr(stub);
-  __atomic_store_n((uint64_t *)rw_stub, word64, __ATOMIC_RELEASE);
-  aiwn_flush_code(rw_stub, sizeof word64);
-  SetWriteNP(old);
-  atomic_flag_clear_explicit(&aiwn_tier_patch_lock, memory_order_release);
-  return 1;
-#elif AIWN_ARCH_AARCH64
+  uint64_t word;
+  memcpy(&word, patch, sizeof word);
+#elif AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
   if (!stub || !exec || ((uintptr_t)stub & 3u) != 0) return 0;
+#  if AIWN_ARCH_AARCH64
   if (__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0xD503201Fu)
     return 0;
   int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
   if ((disp & 3) != 0 || disp < -(1LL << 27) || disp > ((1LL << 27) - 4))
     return 0;
-  uint32_t insn = 0x14000000u | (((uint32_t)(disp >> 2)) & 0x03FFFFFFu);
-  while (atomic_flag_test_and_set_explicit(&aiwn_tier_patch_lock,
-                                           memory_order_acquire))
-    PAUSE;
-  int old = SetWriteNP(0);
-  uint32_t *rw_stub = (uint32_t *)CL_CodeWritePtr(stub);
-  __atomic_store_n(rw_stub, insn, __ATOMIC_RELEASE);
-  aiwn_flush_code(rw_stub, sizeof insn);
-  AIWN_CLEAR_CACHE(stub, (char *)stub + sizeof insn);
-  SetWriteNP(old);
-  atomic_flag_clear_explicit(&aiwn_tier_patch_lock, memory_order_release);
-  return 1;
-#elif AIWN_ARCH_RISCV64
-  if (!stub || !exec || ((uintptr_t)stub & 3u) != 0) return 0;
+  uint32_t word = 0x14000000u | (((uint32_t)(disp >> 2)) & 0x03FFFFFFu);
+#  else
   if (__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0x00000013u)
     return 0;
   int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
   if ((disp & 1) != 0 || disp < -(1LL << 20) || disp > ((1LL << 20) - 2))
     return 0;
   uint32_t u = (uint32_t)disp;
-  uint32_t insn = 0x6Fu |
-                  (((u >> 20) & 0x1u) << 31) |
-                  (((u >> 1) & 0x3FFu) << 21) |
-                  (((u >> 11) & 0x1u) << 20) |
+  uint32_t word = 0x6Fu | (((u >> 20) & 1u) << 31) |
+                  (((u >> 1) & 0x3FFu) << 21) | (((u >> 11) & 1u) << 20) |
                   (((u >> 12) & 0xFFu) << 12);
+#  endif
+#else
+  (void)stub; (void)exec;
+  return 0;
+#endif
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
   while (atomic_flag_test_and_set_explicit(&aiwn_tier_patch_lock,
                                            memory_order_acquire))
     PAUSE;
   int old = SetWriteNP(0);
-  uint32_t *rw_stub = (uint32_t *)CL_CodeWritePtr(stub);
-  __atomic_store_n(rw_stub, insn, __ATOMIC_RELEASE);
-  aiwn_flush_code(rw_stub, sizeof insn);
-  AIWN_CLEAR_CACHE(stub, (char *)stub + sizeof insn);
+  __typeof__(word) *rw_stub = (__typeof__(word) *)CL_CodeWritePtr(stub);
+  __atomic_store_n(rw_stub, word, __ATOMIC_RELEASE);
+  aiwn_flush_code(rw_stub, sizeof word);
+#  if !AIWN_ARCH_X86_64
+  AIWN_CLEAR_CACHE(stub, (char *)stub + sizeof word);
+#  endif
   SetWriteNP(old);
   atomic_flag_clear_explicit(&aiwn_tier_patch_lock, memory_order_release);
   return 1;
-#else
-  (void)stub;
-  (void)exec;
-  return 0;
 #endif
 }
 
@@ -496,21 +469,21 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
    * statements stay stub-free. */
   int is_reusable_fn = (fn_name && *fn_name) || (dbg != NULL) || (al->f.argc > 0);
   if (!is_reusable_fn) {
-    __atomic_fetch_add(&aiwn_stat_bail_anon, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_BAIL_ANON, 1);
     return 0;
   }
   if (!air_can_schedule(&al->f) &&
       !(al->f.nasms && !al->f.npins &&
         air_function_asm_memory_transparent(&al->f))) {
-    __atomic_fetch_add(&aiwn_stat_bail_sched, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_BAIL_SCHED, 1);
     return 0;
   }
   if (al->f.is_vararg || al->f.bc_fail_fn || al->nasm_relocs) {
-    __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_BAIL_OTHER, 1);
     return 0;
   }
   if (al->f.nv < 4 || al->f.nv > 4096 || al->ndata > 128) {
-    __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_BAIL_OTHER, 1);
     return 0;
   }
   /* Small loop-free, call-free integer leaves (<=4 args, matching
@@ -519,13 +492,13 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
    * overhead on callback pointers like QSort comparators). */
   if (al->f.nb <= 8 && al->f.nv <= 64 && al->f.argc <= 4 && !al->f.ret_f64 &&
       !air_has_backedge(&al->f) && al->f.ncalls == 0) {
-    __atomic_fetch_add(&aiwn_stat_bail_tiny_leaf, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_BAIL_TINY_LEAF, 1);
     return 0;
   }
   for (int i = 0; i < al->ndata; i++) {
     int k = al->data[i].kind;
     if (k != DK_BYTES && k != DK_JIT_ENTRY) {
-      __atomic_fetch_add(&aiwn_stat_bail_other, 1, __ATOMIC_RELAXED);
+      AIWN_STAT_ADD(AIWN_STAT_BAIL_OTHER, 1);
       return 0;
     }
   }
@@ -635,9 +608,9 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
                                    &blobs[r->id].off, &vcur, data_off))
       return 0;
     if (vcur != vbefore || had_veneer)
-      __atomic_fetch_add(&aiwn_stat_reloc_veneer_calls, 1, __ATOMIC_RELAXED);
+      AIWN_STAT_ADD(AIWN_STAT_RELOC_VENEER_CALLS, 1);
     else
-      __atomic_fetch_add(&aiwn_stat_reloc_direct_calls, 1, __ATOMIC_RELAXED);
+      AIWN_STAT_ADD(AIWN_STAT_RELOC_DIRECT_CALLS, 1);
   }
 #else
   (void)base_rw; (void)exec; (void)code_off; (void)veneer_off; (void)data_off;
@@ -671,9 +644,7 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
     void *patch_stub = NULL;
     size_t b = aiwn_tier_bucket((const CHeapCtrl *)ctx);
     size_t pfx = aiwn_tier_prefix_bytes(to_tier);
-    while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                             memory_order_acquire))
-      PAUSE;
+    aiwn_tier_lock();
     for (AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
       if (n->heap == (CHeapCtrl *)ctx && n->te &&
           air_tier_entry_target(n->te) == exec) {
@@ -687,64 +658,48 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
         break;
       }
     }
-    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
-    if (patch_stub && aiwn_tier_patch_stub_to_t2(patch_stub, exec)) {
-      __atomic_fetch_add(&aiwn_stat_stub_t2_patches, 1, __ATOMIC_RELAXED);
-    }
+    aiwn_tier_unlock();
+    if (patch_stub && aiwn_tier_patch_stub_to_t2(patch_stub, exec))
+      AIWN_STAT_ADD(AIWN_STAT_STUB_T2_PATCHES, 1);
   }
-  if (to_tier == 1)
-    __atomic_fetch_add(&aiwn_stat_tier0_to_1_ups, 1, __ATOMIC_RELAXED);
-  else if (to_tier == 2)
-    __atomic_fetch_add(&aiwn_stat_tier1_to_2_ups, 1, __ATOMIC_RELAXED);
-  else if (to_tier == 3)
-    __atomic_fetch_add(&aiwn_stat_tier2_to_3_ups, 1, __ATOMIC_RELAXED);
+  if (to_tier >= 1 && to_tier <= 3) {
+    static const int up_k[3] = {AIWN_STAT_TIER0_TO_1_UPS,
+                                AIWN_STAT_TIER1_TO_2_UPS,
+                                AIWN_STAT_TIER2_TO_3_UPS};
+    static const int ns_k[3] = {AIWN_STAT_T1_COMPILE_NS,
+                                AIWN_STAT_T2_COMPILE_NS,
+                                AIWN_STAT_T3_COMPILE_NS};
+    AIWN_STAT_ADD(up_k[to_tier - 1], 1);
+    if (stats && stats->compile_ns)
+      AIWN_STAT_ADD(ns_k[to_tier - 1], stats->compile_ns);
+  }
   if (stats) {
-    if (stats->compile_ns) {
-      if (to_tier == 1)
-        __atomic_fetch_add(&aiwn_stat_t1_compile_ns, (int64_t)stats->compile_ns, __ATOMIC_RELAXED);
-      else if (to_tier == 2)
-        __atomic_fetch_add(&aiwn_stat_t2_compile_ns, (int64_t)stats->compile_ns, __ATOMIC_RELAXED);
-      else if (to_tier == 3)
-        __atomic_fetch_add(&aiwn_stat_t3_compile_ns, (int64_t)stats->compile_ns, __ATOMIC_RELAXED);
-    }
     if (to_tier >= 2) {
-      if (stats->pgo_source == AIR_TIER_PGO_LIVE)
-        __atomic_fetch_add(&aiwn_stat_pgo_live_hits, 1, __ATOMIC_RELAXED);
-      else if (stats->pgo_source == AIR_TIER_PGO_PROFILE)
-        __atomic_fetch_add(&aiwn_stat_pgo_profile_hits, 1, __ATOMIC_RELAXED);
-      else
-        __atomic_fetch_add(&aiwn_stat_pgo_static_fallbacks, 1, __ATOMIC_RELAXED);
+      int pk = stats->pgo_source == AIR_TIER_PGO_LIVE ? AIWN_STAT_PGO_LIVE_HITS
+             : stats->pgo_source == AIR_TIER_PGO_PROFILE ? AIWN_STAT_PGO_PROFILE_HITS
+                                                         : AIWN_STAT_PGO_STATIC_FALLBACKS;
+      AIWN_STAT_ADD(pk, 1);
       if (stats->pgo_drop_reason == AIR_TIER_PGO_DROP_NB_MISMATCH)
-        __atomic_fetch_add(&aiwn_stat_pgo_drops_nb_mismatch, 1, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_PGO_DROPS_NB_MISMATCH, 1);
       else if (stats->pgo_drop_reason == AIR_TIER_PGO_DROP_INLINE)
-        __atomic_fetch_add(&aiwn_stat_pgo_drops_inline, 1, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_PGO_DROPS_INLINE, 1);
       else if (stats->pgo_drop_reason == AIR_TIER_PGO_DROP_UNROLL)
-        __atomic_fetch_add(&aiwn_stat_pgo_drops_unroll, 1, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_PGO_DROPS_UNROLL, 1);
     }
-    if (stats->vectorized_loops)
-      __atomic_fetch_add(&aiwn_stat_vectorized_loops, stats->vectorized_loops, __ATOMIC_RELAXED);
-    if (stats->unrolled_loops)
-      __atomic_fetch_add(&aiwn_stat_unrolled_loops, stats->unrolled_loops, __ATOMIC_RELAXED);
-    if (stats->slp_widenings)
-      __atomic_fetch_add(&aiwn_stat_slp_widenings, stats->slp_widenings, __ATOMIC_RELAXED);
-    if (stats->inlined_calls)
-      __atomic_fetch_add(&aiwn_stat_inlined_calls, stats->inlined_calls, __ATOMIC_RELAXED);
-    if (stats->licm_hoists)
-      __atomic_fetch_add(&aiwn_stat_licm_hoists, stats->licm_hoists, __ATOMIC_RELAXED);
-    if (stats->ssa.folds)
-      __atomic_fetch_add(&aiwn_stat_ssa_folds, stats->ssa.folds, __ATOMIC_RELAXED);
-    if (stats->cfg_threads)
-      __atomic_fetch_add(&aiwn_stat_cfg_threads, stats->cfg_threads, __ATOMIC_RELAXED);
-    if (stats->vssa_rewrites)
-      __atomic_fetch_add(&aiwn_stat_vssa_rewrites, stats->vssa_rewrites, __ATOMIC_RELAXED);
-    if (stats->sched.blocks_reordered)
-      __atomic_fetch_add(&aiwn_stat_sched_reordered, stats->sched.blocks_reordered, __ATOMIC_RELAXED);
-    if (stats->sched.egraph_rewrites)
-      __atomic_fetch_add(&aiwn_stat_egraph_rewrites, stats->sched.egraph_rewrites, __ATOMIC_RELAXED);
-    if (stats->sched.apter64_regions)
-      __atomic_fetch_add(&aiwn_stat_apter64_regions, stats->sched.apter64_regions, __ATOMIC_RELAXED);
-    if (stats->sched.csr_regions)
-      __atomic_fetch_add(&aiwn_stat_csr_regions, stats->sched.csr_regions, __ATOMIC_RELAXED);
+#define AIWN_ADD_NZ(k, v) do { if (v) AIWN_STAT_ADD((k), (v)); } while (0)
+    AIWN_ADD_NZ(AIWN_STAT_VECTORIZED_LOOPS, stats->vectorized_loops);
+    AIWN_ADD_NZ(AIWN_STAT_UNROLLED_LOOPS, stats->unrolled_loops);
+    AIWN_ADD_NZ(AIWN_STAT_SLP_WIDENINGS, stats->slp_widenings);
+    AIWN_ADD_NZ(AIWN_STAT_INLINED_CALLS, stats->inlined_calls);
+    AIWN_ADD_NZ(AIWN_STAT_LICM_HOISTS, stats->licm_hoists);
+    AIWN_ADD_NZ(AIWN_STAT_SSA_FOLDS, stats->ssa.folds);
+    AIWN_ADD_NZ(AIWN_STAT_CFG_THREADS, stats->cfg_threads);
+    AIWN_ADD_NZ(AIWN_STAT_VSSA_REWRITES, stats->vssa_rewrites);
+    AIWN_ADD_NZ(AIWN_STAT_SCHED_REORDERED, stats->sched.blocks_reordered);
+    AIWN_ADD_NZ(AIWN_STAT_EGRAPH_REWRITES, stats->sched.egraph_rewrites);
+    AIWN_ADD_NZ(AIWN_STAT_APTER64_REGIONS, stats->sched.apter64_regions);
+    AIWN_ADD_NZ(AIWN_STAT_CSR_REGIONS, stats->sched.csr_regions);
+#undef AIWN_ADD_NZ
   }
   if (aiwn_env_snapshot().tier_trace) {
     fprintf(stderr,
@@ -761,11 +716,9 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
   if (cb_node) {
     /* Clear only after the patch and trace are done so heap teardown cannot
      * reclaim the entry, stub, or name string while this callback uses them. */
-    while (atomic_flag_test_and_set_explicit(&aiwn_tier_table_lock,
-                                             memory_order_acquire))
-      PAUSE;
+    aiwn_tier_lock();
     __atomic_store_n(&cb_node->callback_active, 0, __ATOMIC_RELEASE);
-    atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
+    aiwn_tier_unlock();
   }
 }
 
@@ -981,9 +934,9 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
     return NULL;
   }
   if (t0_ns0 && t0_ns1 > t0_ns0)
-    __atomic_fetch_add(&aiwn_stat_t0_compile_ns, (int64_t)(t0_ns1 - t0_ns0), __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_T0_COMPILE_NS, (int64_t)(t0_ns1 - t0_ns0));
   aiwn_tier_track_entry(heap, te, telemetry, fn_name);
-  __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
+  AIWN_STAT_ADD(AIWN_STAT_TIER0_COMPILES, 1);
   if (total_bytes_out) *total_bytes_out = aiwn_tier_last_flush_bytes;
   return air_tier_entry_code(te);
 }

@@ -36,8 +36,7 @@
 #include <string.h>
 
 #include "aiwn_env.h"
-#include "backend/options.inc"
-#include "backend/state.inc"
+#include "backend/core.inc"
 
 /* ---- Inline assembly relocation helpers --------------------------------- */
 static int collect_asm_relocs(const CLFlatNode *nd, AsmReloc **out) {
@@ -73,8 +72,6 @@ static void asm_write_patch(unsigned char *site, int width, int64_t value) {
     site[i] = (unsigned char)(u >> (8 * i));
 }
 
-#include "backend/calls.inc"
-#include "backend/wasm.inc"
 #if AIWN_ARCH_RISCV64 || AIWN_ARCH_AARCH64
 #  define AIWN_BLOCK_RISC 1
 #else
@@ -269,8 +266,4 @@ _Static_assert(__builtin_offsetof(CAsmReloc, name) ==
                    __builtin_offsetof(AsmRelocOut, name),
                "CAsmReloc name offset changed");
 
-#include "backend/ir.inc"
-#include "backend/symbols.inc"
-#include "backend/asm_relocs.inc"
-#include "backend/runtime.inc"
-#include "backend/ffi_thunks.inc"
+#include "backend/bridge.inc"

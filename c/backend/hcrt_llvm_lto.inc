@@ -40,16 +40,20 @@ typedef struct {
   int oom;
 } HcrtStrBuf;
 
+static int hcrt_sb_reserve(HcrtStrBuf *b, size_t extra) {
+  if (b->oom) return 0;
+  if (b->len + extra + 1 <= b->cap) return 1;
+  size_t nc = b->cap ? b->cap * 2 : 65536;
+  while (nc < b->len + extra + 1) nc *= 2;
+  char *p = (char *)realloc(b->data, nc);
+  if (!p) { b->oom = 1; return 0; }
+  b->data = p;
+  b->cap = nc;
+  return 1;
+}
+
 static void hcrt_sb_append(HcrtStrBuf *b, const char *s, size_t n) {
-  if (b->oom || !n) return;
-  if (b->len + n + 1 > b->cap) {
-    size_t nc = b->cap ? b->cap * 2 : 65536;
-    while (nc < b->len + n + 1) nc *= 2;
-    char *p = (char *)realloc(b->data, nc);
-    if (!p) { b->oom = 1; return; }
-    b->data = p;
-    b->cap = nc;
-  }
+  if (!n || !hcrt_sb_reserve(b, n)) return;
   memcpy(b->data + b->len, s, n);
   b->len += n;
   b->data[b->len] = '\0';
@@ -66,14 +70,10 @@ static void hcrt_sb_printf(HcrtStrBuf *b, const char *fmt, ...) {
   va_copy(ap2, ap);
   int need = vsnprintf(NULL, 0, fmt, ap);
   va_end(ap);
-  if (need < 0) { va_end(ap2); b->oom = 1; return; }
-  if (b->len + (size_t)need + 1 > b->cap) {
-    size_t nc = b->cap ? b->cap * 2 : 65536;
-    while (nc < b->len + (size_t)need + 1) nc *= 2;
-    char *p = (char *)realloc(b->data, nc);
-    if (!p) { va_end(ap2); b->oom = 1; return; }
-    b->data = p;
-    b->cap = nc;
+  if (need < 0 || !hcrt_sb_reserve(b, (size_t)need)) {
+    va_end(ap2);
+    b->oom = 1;
+    return;
   }
   vsnprintf(b->data + b->len, (size_t)need + 1, fmt, ap2);
   b->len += (size_t)need;
@@ -147,15 +147,20 @@ static int hcrt_llvm_has_str(char **arr, size_t n, const char *s) {
   return 0;
 }
 
+static int hcrt_vec_grow(void **arr, size_t *cap, size_t n, size_t elem) {
+  if (n < *cap) return 1;
+  size_t nc = *cap ? *cap * 2 : 256;
+  void *p = realloc(*arr, nc * elem);
+  if (!p) return 0;
+  *arr = p;
+  *cap = nc;
+  return 1;
+}
+
 static void hcrt_llvm_push_str(char ***arr, size_t *n, size_t *cap, const char *s) {
-  if (hcrt_llvm_has_str(*arr, *n, s)) return;
-  if (*n == *cap) {
-    size_t nc = *cap ? *cap * 2 : 256;
-    char **p = (char **)realloc(*arr, nc * sizeof *p);
-    if (!p) return;
-    *arr = p;
-    *cap = nc;
-  }
+  if (hcrt_llvm_has_str(*arr, *n, s) ||
+      !hcrt_vec_grow((void **)arr, cap, *n, sizeof **arr))
+    return;
   (*arr)[(*n)++] = strdup(s);
 }
 
@@ -209,37 +214,22 @@ static void hcrt_llvm_push_slot(const char *name, int64_t addend) {
   hcrt_llvm_format_slot_sym(sym, sizeof sym, name, addend);
   for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
     if (!strcmp(hcrt_llvm_state.slots[i].sym, sym)) return;
-  if (hcrt_llvm_state.n_slots == hcrt_llvm_state.cap_slots) {
-    size_t nc = hcrt_llvm_state.cap_slots ? hcrt_llvm_state.cap_slots * 2 : 256;
-    HcrtLlvmSlot *p =
-        (HcrtLlvmSlot *)realloc(hcrt_llvm_state.slots, nc * sizeof *p);
-    if (!p) return;
-    hcrt_llvm_state.slots = p;
-    hcrt_llvm_state.cap_slots = nc;
-  }
-  HcrtLlvmSlot *e = &hcrt_llvm_state.slots[hcrt_llvm_state.n_slots++];
-  e->sym = strdup(sym);
-  e->name = strdup(name);
-  e->addend = addend;
+  if (!hcrt_vec_grow((void **)&hcrt_llvm_state.slots, &hcrt_llvm_state.cap_slots,
+                     hcrt_llvm_state.n_slots, sizeof *hcrt_llvm_state.slots))
+    return;
+  hcrt_llvm_state.slots[hcrt_llvm_state.n_slots++] =
+      (HcrtLlvmSlot){strdup(sym), strdup(name), addend};
 }
 
 static void hcrt_llvm_push_call(const char *name, unsigned nargs, int ret_f64,
                                 uint64_t f64_mask) {
   for (size_t i = 0; i < hcrt_llvm_state.n_calls; ++i)
     if (!strcmp(hcrt_llvm_state.calls[i].name, name)) return;
-  if (hcrt_llvm_state.n_calls == hcrt_llvm_state.cap_calls) {
-    size_t nc = hcrt_llvm_state.cap_calls ? hcrt_llvm_state.cap_calls * 2 : 256;
-    HcrtLlvmCallSig *p =
-        (HcrtLlvmCallSig *)realloc(hcrt_llvm_state.calls, nc * sizeof *p);
-    if (!p) return;
-    hcrt_llvm_state.calls = p;
-    hcrt_llvm_state.cap_calls = nc;
-  }
-  HcrtLlvmCallSig *e = &hcrt_llvm_state.calls[hcrt_llvm_state.n_calls++];
-  e->name = strdup(name);
-  e->nargs = nargs;
-  e->ret_f64 = ret_f64;
-  e->f64_mask = f64_mask;
+  if (!hcrt_vec_grow((void **)&hcrt_llvm_state.calls, &hcrt_llvm_state.cap_calls,
+                     hcrt_llvm_state.n_calls, sizeof *hcrt_llvm_state.calls))
+    return;
+  hcrt_llvm_state.calls[hcrt_llvm_state.n_calls++] =
+      (HcrtLlvmCallSig){strdup(name), nargs, ret_f64, f64_mask};
 }
 
 static void hcrt_llvm_note_decline(const char *why) {
@@ -291,6 +281,23 @@ typedef struct {
   unsigned ncalls;
 } HcrtLlvmFnCtx;
 
+static AirLlvmSymKind hcrt_llvm_record_slot(HcrtLlvmFnCtx *c, const char *name,
+                                            int64_t addend, int is_short,
+                                            char *name_out, size_t cap) {
+  if (!hcrt_llvm_valid_sym(name)) return AIR_LLVM_SYM_NONE;
+  if (c->nslots < 2048) {
+    c->slots[c->nslots].name = name;
+    c->slots[c->nslots].addend = addend;
+    c->nslots++;
+  }
+  char sym[224];
+  hcrt_llvm_format_slot_sym(sym, sizeof sym, name, addend);
+  snprintf(name_out, cap, "__hcrt_slot_%s", sym);
+  /* AIR_DATA_ADDR (is_short==0) yields the address of the 8-byte reloc slot;
+   * AIR_SHORT_ADDR (is_short==1) yields the target symbol address directly. */
+  return is_short ? AIR_LLVM_SYM_SLOT : AIR_LLVM_SYM_DIRECT;
+}
+
 static AirLlvmSymKind hcrt_llvm_resolve_data(void *vctx, int data_idx, int is_short,
                                              char *name_out, size_t cap) {
   HcrtLlvmFnCtx *c = (HcrtLlvmFnCtx *)vctx;
@@ -302,33 +309,13 @@ static AirLlvmSymKind hcrt_llvm_resolve_data(void *vctx, int data_idx, int is_sh
     snprintf(name_out, cap, "__hcrt_blob_%u_%d", c->fn_id, data_idx);
     return AIR_LLVM_SYM_BLOB;
   }
-  if (d->kind == DK_AOT_SYM && d->sym_name && hcrt_llvm_valid_sym(d->sym_name)) {
-    if (c->nslots < 2048) {
-      c->slots[c->nslots].name = d->sym_name;
-      c->slots[c->nslots].addend = 0;
-      c->nslots++;
-    }
-    char sym[224];
-    hcrt_llvm_format_slot_sym(sym, sizeof sym, d->sym_name, 0);
-    snprintf(name_out, cap, "__hcrt_slot_%s", sym);
-    return is_short ? AIR_LLVM_SYM_SLOT : AIR_LLVM_SYM_DIRECT;
-  }
+  if (d->kind == DK_AOT_SYM && d->sym_name)
+    return hcrt_llvm_record_slot(c, d->sym_name, 0, is_short, name_out, cap);
   if ((d->kind == DK_RELOC || d->kind == DK_SHORT) && d->misc) {
     int64_t addend = CL_RelocAddend(d->misc);
     if (addend < INT32_MIN || addend > INT32_MAX) return AIR_LLVM_SYM_NONE;
-    const char *name = CL_RelocName(d->misc);
-    if (!hcrt_llvm_valid_sym(name)) return AIR_LLVM_SYM_NONE;
-    if (c->nslots < 2048) {
-      c->slots[c->nslots].name = name;
-      c->slots[c->nslots].addend = addend;
-      c->nslots++;
-    }
-    char sym[224];
-    hcrt_llvm_format_slot_sym(sym, sizeof sym, name, addend);
-    snprintf(name_out, cap, "__hcrt_slot_%s", sym);
-    /* AIR_DATA_ADDR (is_short==0) yields the address of the 8-byte reloc slot;
-     * AIR_SHORT_ADDR (is_short==1) yields the target symbol address directly. */
-    return is_short ? AIR_LLVM_SYM_SLOT : AIR_LLVM_SYM_DIRECT;
+    return hcrt_llvm_record_slot(c, CL_RelocName(d->misc), addend, is_short,
+                                 name_out, cap);
   }
   if (hcrt_llvm_state.trace) {
     fprintf(stderr, "  resolve_data fail: idx=%d kind=%d is_short=%d bytes=%p len=%zu misc=%p name=%s addend=%lld\n",

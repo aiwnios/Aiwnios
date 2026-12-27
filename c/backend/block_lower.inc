@@ -360,6 +360,16 @@ static int air_data_push(AirLower *al, DataItem *d, const void *src, size_t n) {
   return 1;
 }
 
+static int air_find_data(AirLower *al, DataKind kind, CCodeMisc *m);
+static int air_ensure_zero_data(AirLower *al, DataKind kind, CCodeMisc *m, size_t nbytes) {
+  int idx = air_find_data(al, kind, m);
+  if (idx >= 0) return idx;
+  DataItem *d = air_data_add(al, kind, 8, m);
+  if (!d) return -1;
+  air_data_push(al, d, NULL, nbytes);
+  return al->ndata - 1;
+}
+
 static int air_find_data(AirLower *al, DataKind kind, CCodeMisc *m) {
   if (al->ndata > 8 && al->data_map && al->data_map_cap) {
     uintptr_t mask = (uintptr_t)(al->data_map_cap - 1);
@@ -403,37 +413,21 @@ static void air_label_map_insert(AirLower *al, CCodeMisc *m, int idx) {
 }
 
 static unsigned air_reg_var(AirLower *al, int is_freg, int64_t id) {
-  if (!is_freg) {
-    for (int i = 0; i < al->niregs; i++)
-      if (al->iregs[i].id == id) return al->iregs[i].var;
-    if (al->niregs == al->iregcap) {
-      int nc = al->iregcap ? al->iregcap * 2 : 16;
-      void *p = realloc(al->iregs, (size_t)nc * sizeof *al->iregs);
-      if (!p) { al->err = "oom iregs"; return 0; }
-      al->iregs = p;
-      al->iregcap = nc;
-    }
-    unsigned v = air_new_var(al, AIR_I64);
-    al->iregs[al->niregs].id = id;
-    al->iregs[al->niregs].var = v;
-    al->niregs++;
-    return v;
-  } else {
-    for (int i = 0; i < al->nfregs; i++)
-      if (al->fregs[i].id == id) return al->fregs[i].var;
-    if (al->nfregs == al->fregcap) {
-      int nc = al->fregcap ? al->fregcap * 2 : 16;
-      void *p = realloc(al->fregs, (size_t)nc * sizeof *al->fregs);
-      if (!p) { al->err = "oom fregs"; return 0; }
-      al->fregs = p;
-      al->fregcap = nc;
-    }
-    unsigned v = air_new_var(al, AIR_F64);
-    al->fregs[al->nfregs].id = id;
-    al->fregs[al->nfregs].var = v;
-    al->nfregs++;
-    return v;
+  __typeof__(al->iregs) *arr = is_freg ? &al->fregs : &al->iregs;
+  int *cnt = is_freg ? &al->nfregs : &al->niregs;
+  int *cap = is_freg ? &al->fregcap : &al->iregcap;
+  for (int i = 0; i < *cnt; i++)
+    if ((*arr)[i].id == id) return (*arr)[i].var;
+  if (*cnt == *cap) {
+    int nc = *cap ? *cap * 2 : 16;
+    void *p = realloc(*arr, (size_t)nc * sizeof **arr);
+    if (!p) { al->err = is_freg ? "oom fregs" : "oom iregs"; return 0; }
+    *arr = p;
+    *cap = nc;
   }
+  unsigned v = air_new_var(al, is_freg ? AIR_F64 : AIR_I64);
+  (*arr)[(*cnt)++] = (__typeof__(**arr)){id, v};
+  return v;
 }
 
 /* ---- Lowering stack value ---- */
@@ -870,12 +864,7 @@ static unsigned air_helper_addr(AirLower *al, CCmpCtrl *cc, const char *name,
   }
   CCodeMisc *m = CL_RelocMiscForName(cc, name);
   if (!m) { al->err = "helper reloc misc missing"; return 0; }
-  int idx = air_find_data(al, DK_RELOC, m);
-  if (idx < 0) {
-    DataItem *d = air_data_add(al, DK_RELOC, 8, m);
-    air_data_push(al, d, NULL, 8);
-    idx = al->ndata - 1;
-  }
+  int idx = air_ensure_zero_data(al, DK_RELOC, m, 8);
   unsigned slot = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
   return air_load_mem(al, slot, RT_I64i);
 }
@@ -965,6 +954,81 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap);
 #endif
 #include "x64_holyc_regva.inc"
 #include "hcrt_llvm_lto.inc"
+
+
+static int air_pin_slot_for(const AirLower *al, int target) {
+  if (target < 0) return -1;
+  for (int p = 0; p < al->f.npins; p++)
+    if (al->f.pin_regs[p] == target) return p;
+  return -1;
+}
+
+static AirVal air_select_val(AirLower *al, unsigned cond, AirVal *tv, AirVal *fv,
+                             int raw, uint32_t origin) {
+  if (is_f64(raw)) {
+    unsigned tf = air_ensure_f64(al, tv), ff = air_ensure_f64(al, fv);
+    return av_r(air_emit(al, AIR_SELECT, AIR_F64, cond, tf, ff, 1, 0),
+                RT_F64, 1, origin);
+  }
+  unsigned ti = air_ensure_bits(al, tv), fi = air_ensure_bits(al, fv);
+  return av_r(air_emit(al, AIR_SELECT, AIR_I64, cond, ti, fi, 1, 0),
+              raw ? raw : RT_I64i, 0, origin);
+}
+
+static unsigned air_load_lval_or_bits(AirLower *al, AirVal *lhs, int raw) {
+  if (lhs->kind == AVK_LVALUE) {
+    unsigned addr = air_lval_addr(al, lhs);
+    if (!lhs->is_frame) air_emit_bounds(al, addr, raw_bytes(raw));
+    return air_load_mem(al, addr, raw);
+  }
+  return air_ensure_bits(al, lhs);
+}
+
+static void air_extract_vargc(AirLower *al, const CLIrArray *ir, uint32_t n,
+                              const AirVal *pv, const unsigned *ba,
+                              int orig_nargs, int *has_val, int *imm,
+                              unsigned *val, int allow_unclamped_jvm) {
+  *has_val = 0; *imm = 0; *val = 0;
+  int ai = orig_nargs - 2;
+  const CLFlatNode *an = (ai >= 0 && ai < orig_nargs && pv[ai].origin < n)
+                             ? CL_IrNode(ir, pv[ai].origin) : NULL;
+  if (an && (an->op == IC_I64 || an->op == IC_F64)) {
+    int64_t cnt = (int64_t)an->integer;
+    *imm = (int)(cnt < 0 ? 0 : cnt > 256 ? 256 : cnt);
+    return;
+  }
+  unsigned vr = ba[ai];
+#if AIWN_BLOCK_NATIVE
+  if (allow_unclamped_jvm && al->jvm_image) {
+    *val = vr;
+  } else
+#else
+  (void)allow_unclamped_jvm;
+#endif
+  {
+    unsigned lim = air_imm(al, 256, AIR_I64);
+    unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
+    *val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
+  }
+  *has_val = 1;
+}
+
+static int air_swap_fn_body(AirFunction *dst, const AirFunction *src,
+                            int copy_meta) {
+  free(dst->v);
+  free(dst->block);
+  dst->v = src->v;
+  dst->block = src->block;
+  dst->nv = src->nv;
+  dst->nb = src->nb;
+  dst->vcap = src->vcap;
+  dst->bcap = src->bcap;
+  if (copy_meta) {
+    dst->frame_size = src->frame_size;
+    dst->target_features = src->target_features;
+  }
+  return 1;
+}
 
 static int air_op_is_pure_select_arm(int op) {
   switch (op) {
@@ -1220,7 +1284,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           if (pro_args != pro_args_stk) free(pro_args);
           if (pkind != pkind_stk) free(pkind);
           if (poff != poff_stk) free(poff);
-          if (nodes != nodes_stk) free(nodes); if (praw != praw_stk) free(praw); al->err = "oom labels"; return 0;
+          if (nodes != nodes_stk) free(nodes);
+          if (praw != praw_stk) free(praw);
+          al->err = "oom labels";
+          return 0;
         }
         al->labels = p;
         al->labelcap = nc;
@@ -1368,9 +1435,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                    ? av_var(air_reg_var(al, raw == RT_F64, INT64_MIN + CIR_VALUE_ARG_BIAS + i), raw, 0)
                    : av_frame(-off, raw, 0);
       } else if (kind == 1) {
-        int pslot = -1;
-        for (int p = 0; p < al->f.npins; p++)
-          if (al->f.pin_regs[p] == (int)off) pslot = p;
+        int pslot = air_pin_slot_for(al, (int)off);
         dest = pslot >= 0 ? av_pin((int)off, pslot, raw, 0)
                           : av_var(air_reg_var(al, 0, off), raw, 0);
       } else if (kind == 2) {
@@ -1409,16 +1474,14 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                    : av_frame(-(int64_t)dn->integer, raw, 0);
       } else if (dn->op == IC_IREG) {
         int64_t id = (int64_t)dn->integer;
-        int target = -1, pslot = -1;
+        int target = -1;
         if (id < AIWN_REGVAR_BASE && id >= AIWN_REGVAR_BASE - AIWN_MAX_REG_VAR) {
           int k = (int)(AIWN_REGVAR_BASE - id);
           if (aiwn_regvar_valid(k)) target = k;
         } else if (id == AIWN_PINNED_R15) {
           target = 15;
         }
-        if (target >= 0)
-          for (int p = 0; p < al->f.npins; p++)
-            if (al->f.pin_regs[p] == target) pslot = p;
+        int pslot = air_pin_slot_for(al, target);
         dest = pslot >= 0 ? av_pin(target, pslot, raw, 0)
                           : av_var(air_reg_var(al, 0, id), raw, 0);
       } else if (dn->op == IC_FREG) {
@@ -1677,32 +1740,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         if (bmode == 1) {
           if (sp < 3) { al->err = "branchless ternary underflow"; goto fail_stack; }
           AirVal fv = stack[--sp], tv = stack[--sp], cv = stack[--sp];
-          unsigned cond = air_boolify(al, &cv);
-          if (is_f64(nd->raw)) {
-            unsigned tf = air_ensure_f64(al, &tv), ff = air_ensure_f64(al, &fv);
-            unsigned res = air_emit(al, AIR_SELECT, AIR_F64, cond, tf, ff, 1, 0);
-            stack[sp++] = av_r(res, RT_F64, 1, (uint32_t)r);
-          } else {
-            unsigned ti = air_ensure_bits(al, &tv), fi = air_ensure_bits(al, &fv);
-            unsigned res = air_emit(al, AIR_SELECT, AIR_I64, cond, ti, fi, 1, 0);
-            stack[sp++] = av_r(res, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
-          }
+          stack[sp++] = air_select_val(al, air_boolify(al, &cv), &tv, &fv, nd->raw, (uint32_t)r);
         } else if (bmode == 2) {
           if (sp < 2) { al->err = "branchless elvis underflow"; goto fail_stack; }
           AirVal bv = stack[--sp], av = stack[--sp];
-          if (is_f64(nd->raw)) {
-            unsigned af = air_ensure_f64(al, &av), bf = air_ensure_f64(al, &bv);
-            AirVal afv = av_r(af, RT_F64, 1, (uint32_t)r);
-            unsigned cond = air_boolify(al, &afv);
-            unsigned res = air_emit(al, AIR_SELECT, AIR_F64, cond, af, bf, 1, 0);
-            stack[sp++] = av_r(res, RT_F64, 1, (uint32_t)r);
-          } else {
-            unsigned ai = air_ensure_bits(al, &av), bi = air_ensure_bits(al, &bv);
-            AirVal aiv = av_r(ai, av.raw, 0, (uint32_t)r);
-            unsigned cond = air_boolify(al, &aiv);
-            unsigned res = air_emit(al, AIR_SELECT, AIR_I64, cond, ai, bi, 1, 0);
-            stack[sp++] = av_r(res, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
-          }
+          unsigned cond = air_boolify(al, &av);
+          stack[sp++] = air_select_val(al, cond, &av, &bv, nd->raw, (uint32_t)r);
         } else {
           unsigned phi = scope_phi[d];
           sp = base_sp;
@@ -1720,16 +1763,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     case IC_SELECT: {
       if (sp < 3) { al->err = "select underflow"; goto fail_stack; }
       AirVal fv = stack[--sp], tv = stack[--sp], cv = stack[--sp];
-      unsigned cond = air_boolify(al, &cv);
-      if (is_f64(nd->raw)) {
-        unsigned tf = air_ensure_f64(al, &tv), ff = air_ensure_f64(al, &fv);
-        unsigned res = air_emit(al, AIR_SELECT, AIR_F64, cond, tf, ff, 1, 0);
-        stack[sp++] = av_r(res, RT_F64, 1, (uint32_t)r);
-      } else {
-        unsigned ti = air_ensure_bits(al, &tv), fi = air_ensure_bits(al, &fv);
-        unsigned res = air_emit(al, AIR_SELECT, AIR_I64, cond, ti, fi, 1, 0);
-        stack[sp++] = av_r(res, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
-      }
+      stack[sp++] = air_select_val(al, air_boolify(al, &cv), &tv, &fv, nd->raw, (uint32_t)r);
       break;
     }
     case __IC_SET_FRAME_SIZE:
@@ -1841,10 +1875,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       } else if (ty == IC_IREG && id == AIWN_PINNED_R15) {
         target = 15;
       }
-      int pslot = -1;
-      if (target >= 0)
-        for (int p = 0; p < al->f.npins; p++)
-          if (al->f.pin_regs[p] == target) pslot = p;
+      int pslot = air_pin_slot_for(al, target);
       if (pslot >= 0)
         stack[sp++] = av_pin(target, pslot, nd->raw, (uint32_t)r);
       else
@@ -1937,12 +1968,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (!al->is_aot) { al->err = "short_addr outside AOT"; goto fail_stack; }
       CCodeMisc *sm = (CCodeMisc *)CL_NODE_MISC(nd);
       if (!sm) { al->err = "short_addr no sym"; goto fail_stack; }
-      int idx = air_find_data(al, DK_SHORT, sm);
-      if (idx < 0) {
-        DataItem *d = air_data_add(al, DK_SHORT, 8, sm);
-        air_data_push(al, d, NULL, 8);
-        idx = al->ndata - 1;
-      }
+      int idx = air_ensure_zero_data(al, DK_SHORT, sm, 8);
       unsigned v;
       if (al_wasm_mode(al)) {
         unsigned address = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
@@ -2081,14 +2107,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         stack[sp++] = av_r(rb, lr, 0, (uint32_t)r);
         done = 1;
       } else if (ty != IC_EQ) {
-        unsigned old;
-        if (lhs.kind == AVK_LVALUE) {
-          unsigned addr = air_lval_addr(al, &lhs);
-          if (!lhs.is_frame) air_emit_bounds(al, addr, raw_bytes(lr));
-          old = air_load_mem(al, addr, lr);
-        } else {
-          old = air_ensure_bits(al, &lhs);
-        }
+        unsigned old = air_load_lval_or_bits(al, &lhs, lr);
         rb = air_compound(al, ty, old, lr, rb, right.raw);
         if (!is_f64(lr)) rb = air_narrow_int(al, rb, lr);
       } else if (!is_f64(lr)) {
@@ -2120,14 +2139,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         stack[sp++] = av_r(rv, raw, 0, (uint32_t)r);
         break;
       }
-      unsigned old;
-      if (lhs.kind == AVK_LVALUE) {
-        unsigned addr = air_lval_addr(al, &lhs);
-        if (!lhs.is_frame) air_emit_bounds(al, addr, raw_bytes(raw));
-        old = air_load_mem(al, addr, raw);
-      } else {
-        old = air_ensure_bits(al, &lhs);
-      }
+      unsigned old = air_load_lval_or_bits(al, &lhs, raw);
       unsigned nv;
       if (is_f64(raw)) {
         unsigned f = air_emit(al, AIR_BITCAST_I2F, AIR_F64, old, 0, 0, 0, 0);
@@ -2586,15 +2598,15 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 
       if (nargs == 2 && cname && cname[0] == 'S' && cname[1] == 'w' &&
           cname[2] == 'a' && cname[3] == 'p') {
+        static const struct { const char *n; int raw; } sw[] = {
+            {"SwapU8", RT_U8i}, {"SwapI8", RT_U8i},
+            {"SwapU16", RT_U16i}, {"SwapI16", RT_U16i},
+            {"SwapU32", RT_U32i}, {"SwapI32", RT_U32i},
+            {"SwapI64", RT_I64i}, {"SwapU64", RT_I64i},
+        };
         int swap_raw = 0;
-        if (!strcmp(cname, "SwapU8") || !strcmp(cname, "SwapI8"))
-          swap_raw = RT_U8i;
-        else if (!strcmp(cname, "SwapU16") || !strcmp(cname, "SwapI16"))
-          swap_raw = RT_U16i;
-        else if (!strcmp(cname, "SwapU32") || !strcmp(cname, "SwapI32"))
-          swap_raw = RT_U32i;
-        else if (!strcmp(cname, "SwapI64") || !strcmp(cname, "SwapU64"))
-          swap_raw = RT_I64i;
+        for (size_t i = 0; i < sizeof sw / sizeof sw[0]; i++)
+          if (!strcmp(cname, sw[i].n)) { swap_raw = sw[i].raw; break; }
         if (swap_raw) {
           unsigned va = air_load_mem(al, ba[0], swap_raw);
           unsigned vb = air_load_mem(al, ba[1], swap_raw);
@@ -2895,23 +2907,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           int is_vargs = fun_is_vargs(hf) || has_vargs_node;
           int has_vargc_val = 0, vargc_imm = 0;
           unsigned vargc_val = 0;
-          if (is_vargs && orig_nargs >= 2) {
-            int ai = orig_nargs - 2;
-            if (ai < orig_nargs && pv[ai].origin < (uint32_t)n &&
-                (FLAT_AT(pv[ai].origin)->op == IC_I64 ||
-                 FLAT_AT(pv[ai].origin)->op == IC_F64)) {
-              int64_t cnt = (int64_t)FLAT_AT(pv[ai].origin)->integer;
-              if (cnt < 0) cnt = 0;
-              if (cnt > 256) cnt = 256;
-              vargc_imm = (int)cnt;
-            } else {
-              unsigned vr = ba[ai];
-              unsigned lim = air_imm(al, 256, AIR_I64);
-              unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
-              vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
-              has_vargc_val = 1;
-            }
-          }
+          if (is_vargs && orig_nargs >= 2)
+            air_extract_vargc(al, ir, (uint32_t)n, pv, ba, orig_nargs,
+                              &has_vargc_val, &vargc_imm, &vargc_val, 0);
           unsigned callee_val = callee.known_addr
               ? air_imm(al, (uint64_t)callee.known_addr, AIR_I64)
               : air_ensure_bits(al, &callee);
@@ -3019,31 +3017,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         int is_vargs = fun_is_vargs(hf) || (sig && sig->vararg) || has_vargs_node;
         int has_vargc_val = 0, vargc_imm = 0;
         unsigned vargc_val = 0;
-        if (is_vargs && orig_nargs >= 2) {
-          int ai = orig_nargs - 2;
-          if (ai < orig_nargs && pv[ai].origin < (uint32_t)n &&
-              (FLAT_AT(pv[ai].origin)->op == IC_I64 ||
-               FLAT_AT(pv[ai].origin)->op == IC_F64)) {
-            int64_t cnt = (int64_t)FLAT_AT(pv[ai].origin)->integer;
-            if (cnt < 0) cnt = 0;
-            if (cnt > 256) cnt = 256;
-            vargc_imm = (int)cnt;
-          } else {
-            unsigned vr = ba[ai];
-#if AIWN_BLOCK_NATIVE
-            // A checked image passes the count itself. The callee checks
-            // the complete vector lease, never silently truncating it.
-            if (al->jvm_image) vargc_val = vr;
-            else
-#endif
-            {
-              unsigned lim = air_imm(al, 256, AIR_I64);
-              unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
-              vargc_val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
-            }
-            has_vargc_val = 1;
-          }
-        }
+        if (is_vargs && orig_nargs >= 2)
+          air_extract_vargc(al, ir, (uint32_t)n, pv, ba, orig_nargs,
+                            &has_vargc_val, &vargc_imm, &vargc_val, 1);
         int is_short = !al_wasm_mode(al) && al->is_aot && fnode->op == IC_SHORT_ADDR;
         int short_idx = 0;
         unsigned callee_val = 0;
@@ -3058,12 +3034,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #endif
         if (is_short) {
           CCodeMisc *sm = (CCodeMisc *)CL_NODE_MISC(fnode);
-          short_idx = air_find_data(al, DK_SHORT, sm);
-          if (short_idx < 0) {
-            DataItem *d = air_data_add(al, DK_SHORT, 8, sm);
-            air_data_push(al, d, NULL, 8);
-            short_idx = al->ndata - 1;
-          }
+          short_idx = air_ensure_zero_data(al, DK_SHORT, sm, 8);
 #if (AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64) && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K && !AIWN_WIN64
         } else if (al->use_known_entries && !al->is_aot && callee.origin == fn_idx &&
                    known_target &&
@@ -4040,8 +4011,430 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
 }
 
 #if AIWN_BLOCK_NATIVE && defined(AIWN_JVM_HCRT_PROBE)
-#include "jvm_capture_prefix.inc"
-#include "jvm_task_census.inc"
+/* Development probe only, built with -DAIWN_JVM_HCRT_PROBE=ON. HCRT still
+ * builds normally. The driver matches these live AIR bodies to the native
+ * image's first IET_MAIN records by code offset + relocation name + addend. */
+/* IET_MAIN returns are ignored by the native loader. Preserve the actual
+ * TaskInit call (and its return type) but expose this thunk as Java void.
+ * Nothing here defines or emulates the imported TaskInit body. */
+static int hcrt_jvm_write_class(const char *path, unsigned long long rip,
+                                const AirMachineCode *code) {
+  char file[4096];
+  if (snprintf(file, sizeof file, "%s/HcrtInit%llx.class", path, rip) >= (int)sizeof file)
+    return 0;
+  FILE *out = fopen(file, "wbx");
+  if (!out) {
+    fprintf(stderr, "hcrt-jvm: duplicate or unwritable class at %llx\n", rip);
+    return 0;
+  }
+  int ok = fwrite(code->bytes, 1, code->size, out) == code->size;
+  if (fclose(out) || !ok) { remove(file); return 0; }
+  return 1;
+}
+
+static void hcrt_jvm_emit_task_record(const char *path, unsigned long long rip,
+                                      const AirLower *al) {
+  const AirFunction *f = &al->f;
+  const AirValue *v = f->v;
+  const AirCall *call = &f->calls[0];
+  if (!call->is_short || call->is_vararg || call->ret_f64 ||
+      call->has_vargc_val || call->vargc_imm ||
+      call->nargs != 2 || call->arg_start != 0 || f->ncall_args != 2 ||
+      f->call_args[0].val != 4 || f->call_args[1].val != 3 ||
+      f->call_args[0].is_f64 || f->call_args[1].is_f64 ||
+      v[0].imm || call->short_data_idx != v[0].aux || v[1].op != AIR_DATA_ADDR ||
+      v[1].imm || (unsigned)v[1].aux >= (unsigned)al->ndata ||
+      v[2].op != AIR_LOAD || v[2].a != 1 || v[2].aux != 24 ||
+      v[3].op != AIR_IMM || v[3].imm ||
+      v[4].op != AIR_LOAD || v[4].a != 2 || v[4].aux != 8 ||
+      v[5].op != AIR_CALL || v[5].aux != 0 || v[5].a != 0 ||
+      f->block[0].result == 0) return;
+  const DataItem *d = al->data + v[1].aux;
+  if (d->kind != DK_RELOC || !d->misc || strcmp(CL_RelocName(d->misc), "adam_task") ||
+      CL_RelocAddend(d->misc)) return;
+
+  AirValue values[6];
+  memcpy(values, v, sizeof values);
+  // A short call carries its target in AirCall and then the AIR binding;
+  // the companion address value is dead and must not become a host address.
+  values[0] = (AirValue){.op=AIR_NOP, .type=AIR_I64, .line=v[0].line};
+  // Embedding supplies the existing live relocation cell, not a copied
+  // task pointer. Keep both original loads, the zero and the original call.
+  values[1] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .line=v[1].line};
+  uint8_t param = 0;
+  AirFunction linked = *f;
+  linked.v = values; linked.vcap = linked.nv;
+  linked.argc = linked.param_cap = 1; linked.param_f64 = &param;
+  const AirJvmImport import = {"aiwnios/runtime/HcrtTaskRuntime", "taskInit", "(JJ)J"};
+  const AirJvmBinding binding = {5, 1};
+  const AirJvmMethod method = {.name="run", .function=&linked,
+                               .calls=&binding, .ncalls=1, .returns_void=1};
+  char cls[64];
+  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
+  AirMachineCode code = {0};
+  AirCompileError err = {0};
+  if (!air_compile_jvm_module_linked(cls, &method, 1, NULL, 0, NULL, 0,
+                                    &import, 1, 1, &code, &err)) {
+    fprintf(stderr, "hcrt-jvm: task-record failed %llx: %s\n", rip,
+            err.message ? err.message : "cannot emit");
+    return;
+  }
+  if (hcrt_jvm_write_class(path, rip, &code))
+    fprintf(stderr, "hcrt-jvm: task-record %llx adam_task 0 TaskInit (JJ)J\n", rip);
+  free(code.bytes);
+}
+
+
+/* Link the actual nullary short startup thunk, not a synthetic Java call. */
+static void hcrt_jvm_emit_boot_call(const char *path, unsigned long long rip,
+                                    const AirFunction *f, const char *name, const char *method) {
+  AirValue vals[2] = {{.op=AIR_NOP, .type=AIR_I64}, f->v[1]};
+  AirFunction linked = *f;
+  linked.v = vals; linked.vcap = linked.nv;
+  const AirJvmImport imp = {"aiwnios/runtime/HcrtCompilerStartup", method, "()J"};
+  const AirJvmBinding binding = {1,1};
+  const AirJvmMethod thunk = {.name="run", .function=&linked, .calls=&binding, .ncalls=1, .returns_void=1};
+  char cls[64];
+  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
+  AirMachineCode code = {0};
+  AirCompileError err = {0};
+  if (!air_compile_jvm_module_linked(cls, &thunk, 1, NULL, 0, NULL, 0, &imp, 1, 1, &code, &err)) return;
+  if (hcrt_jvm_write_class(path, rip, &code))
+    fprintf(stderr, "hcrt-jvm: boot-call %llx %s\n", rip, name);
+  free(code.bytes);
+}
+
+#include "../aiwn_sort.h"
+
+#define HCRT_RIP_LESS(a, b) ((a) < (b))
+AIWN_DEFINE_SORT(hcrt_rip_sort, uint64_t, HCRT_RIP_LESS)
+
+static int hcrt_rip_compare(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return (x > y) - (x < y);
+}
+
+static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
+                           const AirLower *al) {
+  static _Thread_local int checked;
+  static _Thread_local const char *path;
+  static _Thread_local uint64_t offsets[32768];
+  static _Thread_local unsigned count;
+  if (!info->is_aot || cc->backend_user_data4) return;
+  if (!checked) {
+    checked = 1;
+    path = getenv("AIWN_HCRT_JVM_PROBE_DIR");
+    if (path && *path) {
+      char file[4096];
+      if (snprintf(file, sizeof file, "%s/request.txt", path) >= (int)sizeof file) return;
+      FILE *in = fopen(file, "r");
+      if (!in) return;
+      unsigned long long rip;
+      while (count < sizeof offsets / sizeof offsets[0] && fscanf(in, "%llx", &rip) == 1)
+        offsets[count++] = rip;
+      fclose(in);
+      hcrt_rip_sort(offsets, count);
+    }
+  }
+  if (!count) return;
+  unsigned long long rip = (uint64_t)cc->backend_user_data3;
+  uint64_t key = rip;
+  if (!bsearch(&key, offsets, count, sizeof *offsets, hcrt_rip_compare)) return;
+
+  // Closed patterns for the isolated startup test. No arbitrary calls,
+  // native Aiwnios process addresses or changing ordinary compilation.
+  const AirFunction *f = &al->f;
+  if (f->argc || f->nb != 1 || f->nvars || f->nasms || f->npins ||
+      f->block[0].exit != AIR_RET || f->block[0].start ||
+      f->block[0].end != f->nv || f->is_vararg) return;
+  const AirValue *v = f->v;
+  unsigned indexes[2] = {0, 0}, argc = 1;
+  unsigned literal_width = 0;
+  unsigned long long literal_bits = 0;
+  const DataItem *blob = NULL;
+  const char *want0 = NULL, *want1 = NULL;
+  if (f->nv == 2 && f->ncalls == 1 && f->calls[0].is_short && !f->calls[0].nargs &&
+      v[0].op == AIR_SHORT_ADDR && v[1].op == AIR_CALL && !v[1].aux &&
+      (unsigned)v[0].aux < (unsigned)al->ndata) {
+    const DataItem *d = al->data + v[0].aux;
+    if (d->kind == DK_SHORT && d->misc) {
+      const char *name = CL_RelocName(d->misc);
+      if (!name) return;
+      static int compiler_records = -1;
+      const char *method = !strcmp(name, "CmpLoadDefines") ? "loadDefines" :
+                           !strcmp(name, "CmpFillTables") ? "fillTables" :
+                           !strcmp(name, "CMiscInit") ? "initMisc" : NULL;
+      if (method && aiwn_env_once_set(&compiler_records, "AIWN_HCRT_COMPILER_RECORDS") && !v[0].imm && !v[1].a &&
+          !f->calls[0].is_vararg && !f->calls[0].has_vargc_val && !f->calls[0].vargc_imm &&
+          !f->calls[0].ret_f64 && !f->ncall_args && f->calls[0].short_data_idx==v[0].aux)
+        hcrt_jvm_emit_boot_call(path, rip, f, name, method);
+      else fprintf(stderr, "hcrt-jvm: unresolved-startup-call %llx %s\n", rip, name);
+    }
+    return;
+  }
+  enum { MAX_VALUES = 64 };
+  if (f->nv == 4 && f->ncalls == 1 && f->calls[0].nargs == 1 &&
+      !f->calls[0].is_short && !f->calls[0].is_vararg && !f->calls[0].has_vargc_val &&
+      !f->calls[0].vargc_imm && !f->calls[0].ret_f64 && !f->calls[0].arg_start &&
+      f->ncall_args == 1 && !f->call_args[0].is_f64 &&
+      v[0].op == AIR_DATA_ADDR && !v[0].imm && (unsigned)v[0].aux < (unsigned)al->ndata &&
+      v[1].op == AIR_LOAD && v[1].a == 0 && v[1].aux == 24 &&
+      v[2].op == AIR_SHORT_ADDR && !v[2].imm && (unsigned)v[2].aux < (unsigned)al->ndata &&
+      v[3].op == AIR_CALL && v[3].a == 1 && !v[3].aux && f->call_args[0].val == 2) {
+    const DataItem *d = al->data + v[0].aux, *target = al->data + v[2].aux;
+    if (d->kind != DK_RELOC || !d->misc || target->kind != DK_SHORT || !target->misc ||
+        CL_RelocAddend(d->misc) || CL_MiscLo(target->misc)) return;
+    const char *service = CL_RelocName(d->misc), *guest = CL_RelocName(target->misc);
+    if (!service || !guest) return;
+    static int kb_record = -1, ms_record = -1;
+    if ((!strcmp(service, "SetKBCallback") && !strcmp(guest, "KBCb") &&
+         aiwn_env_once_set(&kb_record, "AIWN_HCRT_KEYBOARD_RECORD")) ||
+        (!strcmp(service, "SetMSCallback") && !strcmp(guest, "HMSSet4") &&
+         aiwn_env_once_set(&ms_record, "AIWN_HCRT_MOUSE_RECORD"))) {
+      // Preserve the relocation load and original indirect call. Only the
+      // external service and symbolic guest address become managed handles.
+      indexes[1] = 2;
+      argc = 2;
+      want0 = service; want1 = guest;
+    } else {
+      fprintf(stderr, "hcrt-jvm: unresolved-callback %llx %s %s\n", rip, service, guest);
+      return;
+    }
+  } else if (f->nv == 9 && f->ncalls) {
+    // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
+    if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
+        f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
+        f->calls[0].nargs != 1 || f->calls[0].arg_start != 0 ||
+        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
+        v[4].op != AIR_IMM || v[4].imm || v[5].op != AIR_IMM || v[5].imm != 272 ||
+        v[6].op != AIR_MUL || v[6].a != 4 || v[6].b != 5 ||
+        v[7].op != AIR_ADD || v[7].a != 3 || v[7].b != 6 ||
+        v[8].op != AIR_CALL || v[8].a != 1 || v[8].aux != 0) return;
+    indexes[1] = 2;
+    argc = 2;
+    want0 = "SetGs"; want1 = "cpu_structs";
+  } else if (f->nv == 8 && f->ncalls) {
+    // aiwnios_boot_task=__CAlloc(sizeof CTask), with the default heap (0).
+    // Only the two relocation cells may change. In particular do not replace
+    // the real size, the AIR_CALL, or the store of its result.
+    if (f->ncalls != 1 || f->ncall_args != 2 || f->calls[0].is_short ||
+        f->calls[0].is_vararg || f->calls[0].ret_f64 || f->calls[0].nargs != 2 ||
+        f->calls[0].arg_start != 0 || f->call_args[0].val != 4 ||
+        f->call_args[1].val != 5 || f->call_args[0].is_f64 || f->call_args[1].is_f64 ||
+        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
+        v[4].op != AIR_IMM || v[4].imm != 3126 || v[5].op != AIR_IMM || v[5].imm ||
+        v[6].op != AIR_CALL || v[6].a != 3 || v[6].aux != 0 ||
+        v[7].op != AIR_STORE || v[7].a != 1 || v[7].b != 6 || v[7].aux != 8) return;
+    indexes[1] = 2;
+    argc = 2;
+    want0 = "aiwnios_boot_task"; want1 = "__CAlloc";
+  } else if (f->nv == 6 && !f->ncalls && v[0].op == AIR_DATA_ADDR &&
+             v[2].op == AIR_DATA_ADDR && v[3].op == AIR_LOAD && v[3].a == 2 &&
+             v[4].op == AIR_LOAD && v[4].a == 3 && v[5].op == AIR_STORE &&
+             v[5].a == 1 && v[5].b == 4) {
+    if (v[3].aux != 24 || v[4].aux != 8 || v[5].aux != 8) return;
+    indexes[1] = 2;
+    argc = 2;
+    want0 = "adam_task"; want1 = "aiwnios_boot_task";
+  } else if (f->nv == 6 && f->ncalls == 1) {
+    if (f->calls[0].is_short && v[0].op == AIR_SHORT_ADDR &&
+        v[0].aux >= 0 && v[0].aux < al->ndata && al->data[v[0].aux].kind == DK_SHORT &&
+        al->data[v[0].aux].misc && CL_RelocName(al->data[v[0].aux].misc) &&
+        !strcmp(CL_RelocName(al->data[v[0].aux].misc), "TaskInit")) {
+      fprintf(stderr, "hcrt-jvm: task-init %llx\n", rip);
+      if (aiwn_env_flag("AIWN_HCRT_TASK_RECORD", 1))
+        hcrt_jvm_emit_task_record(path, rip, al);
+      return;
+    }
+    if (f->ncall_args != 1 || f->call_args[0].val != 4 ||
+        f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
+        f->calls[0].nargs != 1 || f->calls[0].arg_start != 0 ||
+        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
+        v[4].op != AIR_LOAD || v[4].a != 3 || v[4].aux != 8 ||
+        v[5].op != AIR_CALL || v[5].a != 1 || v[5].aux != 0) return;
+    indexes[1] = 2;
+    argc = 2;
+    want0 = "SetFs"; want1 = "adam_task";
+  } else {
+    // One store containing a closed expression, possibly a pointer to a literal.
+    if (f->nv < 4 || f->nv > MAX_VALUES || f->ncalls) return;
+    unsigned store_idx = f->nv - 1;
+    if (f->nv >= 5 && v[f->nv - 1].op == AIR_BITCAST_F2I &&
+        v[f->nv - 2].op == AIR_STORE && v[f->nv - 1].a == v[f->nv - 2].b)
+      store_idx = f->nv - 2;
+    const AirValue *store = v + store_idx;
+    if (store->op != AIR_STORE || store->a != 1 || store->b != store_idx - 1) return;
+    if (store_idx == 3 && f->nv == 4 && store->aux == 8 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
+        v[2].aux >= 0 && v[2].aux < al->ndata && al->data[v[2].aux].kind == DK_BYTES) {
+      blob = al->data + v[2].aux;
+      if (!blob->bytes || !blob->len || blob->len > 4096 ||
+          blob->align != 1 || blob->bytes[blob->len-1]) return;
+      indexes[1] = 2;
+      argc = 2;
+    } else {
+      unsigned raw_aux = (unsigned)store->aux;
+      literal_width = raw_aux & 15u;
+      if ((raw_aux & ~47u) ||
+          (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8))
+        return;
+      // This computes diagnostic bits ONLY. The emitted body retains every
+      // operator, and the JVM store is checked against an independent source oracle.
+      uint64_t bits[MAX_VALUES];
+      for (unsigned i = 2; i < store_idx; ++i) {
+        const AirValue *t = v+i;
+        if (t->op == AIR_IMM) bits[i] = (uint64_t)t->imm;
+        else {
+          if (t->a < 2 || t->a >= i) return;
+          if (t->op == AIR_NEG && t->type == AIR_I64) bits[i] = 0-bits[t->a];
+          else if (t->op == AIR_BITCAST_F2I && t->type == AIR_I64) bits[i] = bits[t->a];
+          else if (t->op == AIR_BITCAST_I2F && t->type == AIR_F64) bits[i] = bits[t->a];
+          else if ((t->op == AIR_ZEXT || t->op == AIR_SEXT) && t->type == AIR_I64 && !t->b) {
+            uint64_t x = bits[t->a];
+            if (t->aux == 1)
+              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint8_t)x : (uint64_t)(int64_t)(int8_t)x;
+            else if (t->aux == 2)
+              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint16_t)x : (uint64_t)(int64_t)(int16_t)x;
+            else if (t->aux == 4)
+              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint32_t)x : (uint64_t)(int64_t)(int32_t)x;
+            else return;
+          } else {
+            if (t->b < 2 || t->b >= i || t->type != AIR_I64) return;
+            if (t->op == AIR_ADD) bits[i] = bits[t->a]+bits[t->b];
+            else if (t->op == AIR_OR) bits[i] = bits[t->a]|bits[t->b];
+            else if (t->op == AIR_SHL && bits[t->b] < 64) bits[i] = bits[t->a] << bits[t->b];
+            else return;
+          }
+        }
+      }
+      literal_bits = bits[store_idx - 1];
+      if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
+    }
+  }
+  if (v[1].op != AIR_LOAD || v[1].a || (v[1].aux != 8 && v[1].aux != 24)) return;
+  const char *names[2];
+  long long adds[2];
+  AirValue vals[MAX_VALUES];
+  memcpy(vals, v, f->nv * sizeof *v);
+  for (unsigned i = 0; i < argc; ++i) {
+    unsigned id = indexes[i];
+    int callback = want1 && (!strcmp(want1, "KBCb") || !strcmp(want1, "HMSSet4")) && i == 1;
+    AirOp addr = callback ? AIR_SHORT_ADDR : AIR_DATA_ADDR;
+    if (v[id].op != addr || v[id].imm || v[id].aux < 0 ||
+        v[id].aux >= al->ndata) return;
+    const DataItem *d = al->data + v[id].aux;
+    if (blob && i == 1) {
+      if (blob != d) return;
+      names[i] = NULL;
+      adds[i] = 0;
+    } else {
+      if (d->kind != (callback ? DK_SHORT : DK_RELOC) || !d->misc) return;
+      names[i] = CL_RelocName(d->misc);
+      if (!names[i] || !*names[i]) return;
+      adds[i] = (long long)(callback ? CL_MiscLo(d->misc) : CL_RelocAddend(d->misc));
+    }
+    // Only the relocation cell changes to a Java-owned argument. The
+    // original load, address expressions, calls and stores remain intact.
+    vals[id] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .imm=i, .line=v[id].line};
+  }
+  // The driver validates every symbol, addend and exact blob bytes against
+  // both the native patch stream and the original source declarations.
+  if (blob && adds[0] < 0) return;
+  if (argc == 2 && !blob) {
+    if (!want0 || !want1 || strcmp(names[0], want0) || strcmp(names[1], want1) || adds[0] || adds[1]) return;
+  }
+  uint8_t param[2] = {0};
+  AirFunction linked = *f;
+  linked.v = vals; linked.vcap = linked.nv;
+  linked.argc = linked.param_cap = argc; linked.param_f64 = param;
+  char cls[64];
+  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
+  AirMachineCode code = {0};
+  AirCompileError err = {0};
+  if (!air_compile_jvm_unsafe(&linked, cls, "run", &code, &err)) {
+    fprintf(stderr, "hcrt-jvm: %s: %s\n", cls, err.message ? err.message : "cannot emit");
+    return;
+  }
+  if (hcrt_jvm_write_class(path, rip, &code)) {
+    fprintf(stderr, "hcrt-jvm: emitted %llx %s %lld", rip, names[0], adds[0]);
+    if (argc == 2 && !blob) fprintf(stderr, " %s %lld", names[1], adds[1]);
+    fputc('\n', stderr);
+    if (literal_width)
+      fprintf(stderr, "hcrt-jvm: literal %llx %u %016llx\n", rip, literal_width, literal_bits);
+    if (blob) {
+      fprintf(stderr, "hcrt-jvm: static-data %llx ", rip);
+      for (size_t i = 0; i < blob->len; ++i) fprintf(stderr, "%02x", blob->bytes[i]);
+      fputc('\n', stderr);
+    }
+  }
+  free(code.bytes);
+}
+
+/* Developer-only census of actual AIR bodies emitted by the self-hosted HCRT
+ * AOT compiler. Report symbolic edges; never serialize host pointers. */
+static const DataItem *hcrt_call_data(const AirLower *al, const AirValue *call) {
+  const AirFunction *f = &al->f;
+  const AirCall *sig = &f->calls[call->aux];
+  unsigned idx;
+  if (sig->is_short) {
+    idx = (unsigned)sig->short_data_idx;
+  } else {
+    const AirValue *v = &f->v[call->a];
+    // Native AOT calls through an eight-byte relocation slot.
+    if (v->op == AIR_LOAD && (v->aux & ~16) == 8) v = &f->v[v->a];
+    if ((v->op != AIR_SHORT_ADDR && v->op != AIR_DATA_ADDR) || v->imm) return NULL;
+    idx = (unsigned)v->aux;
+  }
+  return idx < (unsigned)al->ndata ? &al->data[idx] : NULL;
+}
+
+static void hcrt_task_census(CCmpCtrl *cc, const CLIrArray *ir,
+                             const CLFuncInfo *info, const AirLower *al) {
+  static _Thread_local int enabled = -1;
+  if (enabled < 0) enabled = aiwn_env_flag("AIWN_HCRT_TASK_CENSUS", 1);
+  if (!enabled || !info->is_aot || !cc->backend_user_data4) return;
+  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+  const char *name = (const char *)fun->base.base.base.str;
+  if (!name || !*name) return;
+  unsigned long long rip = (uint64_t)cc->backend_user_data3;
+  const AirFunction *f = &al->f;
+  unsigned cir = 0;
+  for (int i = 1; i < ir->n_order; ++i) if (ir->order[i]) ++cir;
+  unsigned char *call_slots = al->ndata ? calloc((size_t)al->ndata, 1) : NULL;
+  if (al->ndata && !call_slots) abort();
+  fprintf(stderr, "hcrt-deps: fn %llx %s %u %u %u %u %d %d %u %d\n", rip, name,
+          cir, f->nv, f->nb, f->argc, f->frame_size, f->npins, f->nasms, f->is_vararg);
+  for (unsigned i = 0; i < f->nv; ++i) {
+    const AirValue *v = &f->v[i];
+    if (v->op != AIR_CALL) continue;
+    const AirCall *sig = &f->calls[v->aux];
+    const DataItem *d = hcrt_call_data(al, v);
+    const char *symbol = d && d->misc ? CL_RelocName(d->misc) : "";
+    if (d) call_slots[d-al->data] = 1;
+    fprintf(stderr, "hcrt-deps: call %u %u %s %s\n", i, sig->nargs,
+            *symbol ? (d->kind == DK_SHORT ? "short" : "relocation") : "indirect",
+            *symbol ? symbol : "-");
+  }
+  for (int i = 0; i < al->ndata; ++i) {
+    const DataItem *d = &al->data[i];
+    if (call_slots[i]) continue;
+    if (d->kind == DK_BYTES)
+      fprintf(stderr, "hcrt-deps: blob %zu %zu\n", d->len, d->align);
+    else if (d->misc && (d->kind == DK_RELOC || d->kind == DK_SHORT) &&
+             CL_RelocName(d->misc) && *CL_RelocName(d->misc))
+      fprintf(stderr, "hcrt-deps: address %s\n", CL_RelocName(d->misc));
+  }
+  free(call_slots);
+  if (!strcmp(name, "TaskInit")) {
+    AirMachineCode code = {0};
+    AirCompileError diagnostic = {0};
+    int ok = air_compile_jvm_unsafe(f, "HcrtTaskDryRun", name, &code, &diagnostic);
+    fprintf(stderr, "hcrt-deps: emit %s\n", ok ? "ok" :
+            diagnostic.message ? diagnostic.message : "unknown failure");
+    free(code.bytes);
+  }
+  fprintf(stderr, "hcrt-deps: end\n");
+}
+
 #endif
 #if AIWN_BLOCK_NATIVE
 static void air_dump_failure(const AirLower *al, CCmpCtrl *cc,
@@ -4176,6 +4569,18 @@ static void aiwn_pgo_instrument_fn(AirLower *al, const char *fn_name) {
   }
 }
 #endif
+
+static int air_verify_reopt(AirLower *al, CCmpCtrl *cc, const CLFuncInfo *info,
+                            const char *stage, const char *msg,
+                            const char **reason_out) {
+  if ((!al->f.skip_verify && !air_valid(&al->f)) ||
+      !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+    air_dump_failure(al, cc, info, stage, msg);
+    if (reason_out) *reason_out = msg;
+    return 0;
+  }
+  return 1;
+}
 
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
@@ -4399,9 +4804,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     }
   }
   if (eff_opt == 0)
-    __atomic_fetch_add(&aiwn_stat_tier0_compiles, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_TIER0_COMPILES, 1);
   else
-    __atomic_fetch_add(&aiwn_stat_tier1_compiles, 1, __ATOMIC_RELAXED);
+    AIWN_STAT_ADD(AIWN_STAT_TIER1_COMPILES, 1);
   if (eff_opt >= 1 && !bootstrap && !al->is_aot && al->f.ncalls) {
     unsigned inlined = air_jit_inline_leaves(&al->f, AiwnJitInlineCount());
     if (inlined && aiwn_env_snapshot().block_trace)
@@ -4481,17 +4886,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
         AirFunction widened = {0};
         int nvec = air_vectorize_counted_loop(&al->f, &widened, target);
         if (nvec > 0) {
-          free(al->f.v);
-          free(al->f.block);
-          al->f.v = widened.v;
-          al->f.block = widened.block;
-          al->f.nv = widened.nv;
-          al->f.nb = widened.nb;
-          al->f.vcap = widened.vcap;
-          al->f.bcap = widened.bcap;
-          al->f.frame_size = widened.frame_size;
-          al->f.target_features = widened.target_features;
-          __atomic_fetch_add(&aiwn_stat_vectorized_loops, nvec, __ATOMIC_RELAXED);
+          air_swap_fn_body(&al->f, &widened, 1);
+          AIWN_STAT_ADD(AIWN_STAT_VECTORIZED_LOOPS, nvec);
         }
       }
       {
@@ -4499,15 +4895,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
         AirUnrollStats ustats = {0};
         AirFunction unrolled = {0};
         if (air_unroll_loop(&al->f, &unrolled, &ucaps, &ustats)) {
-          free(al->f.v);
-          free(al->f.block);
-          al->f.v = unrolled.v;
-          al->f.block = unrolled.block;
-          al->f.nv = unrolled.nv;
-          al->f.nb = unrolled.nb;
-          al->f.vcap = unrolled.vcap;
-          al->f.bcap = unrolled.bcap;
-          __atomic_fetch_add(&aiwn_stat_unrolled_loops, ustats.loops, __ATOMIC_RELAXED);
+          air_swap_fn_body(&al->f, &unrolled, 0);
+          AIWN_STAT_ADD(AIWN_STAT_UNROLLED_LOOPS, ustats.loops);
         }
       }
       (void)air_renumber_blocks_postorder(&al->f);
@@ -4516,23 +4905,14 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                                           AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
                                               AIR_SLP_FMA_NONTRAPPING);
       if (slp_w)
-        __atomic_fetch_add(&aiwn_stat_slp_widenings, slp_w, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_SLP_WIDENINGS, slp_w);
       if (al->f.loop_vectorize &&
           !(al->is_aot && bootstrap && hcrt_llvm_route_requested())) {
         AirFunction packed = {0};
         int np = air_slp_f32_pack(&al->f, &packed, target);
         if (np > 0) {
-          free(al->f.v);
-          free(al->f.block);
-          al->f.v = packed.v;
-          al->f.block = packed.block;
-          al->f.nv = packed.nv;
-          al->f.nb = packed.nb;
-          al->f.vcap = packed.vcap;
-          al->f.bcap = packed.bcap;
-          al->f.frame_size = packed.frame_size;
-          al->f.target_features = packed.target_features;
-          __atomic_fetch_add(&aiwn_stat_slp_widenings, np, __ATOMIC_RELAXED);
+          air_swap_fn_body(&al->f, &packed, 1);
+          AIWN_STAT_ADD(AIWN_STAT_SLP_WIDENINGS, np);
         }
       }
     }
@@ -4567,11 +4947,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (inline_mode && !al->f.nasms && !al->f.npins && !al->f.bc_fail_fn &&
       al->f.nv <= AIR_INLINE_CALLER_VALUES && al->f.ncalls) {
     unsigned inlined = air_aot_inline_tiny_calls(al, cc, inline_mode);
-    if (inlined && ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
-      air_dump_failure(al, cc, info, "aot-inline", "AOT inline optimize failed");
-      if (reason_out) *reason_out = "AOT inline optimize failed";
+    if (inlined && !air_verify_reopt(al, cc, info, "aot-inline", "AOT inline optimize failed", reason_out))
       return NULL;
-    }
   }
   /* Scoped mem2reg (pruned function-wide slot SSA) starts at Tier 1, not the
    * Tier-0 baseline: Tier 0 keeps its fast direct-emit warmup pipeline.
@@ -4586,11 +4963,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (run_ssa) {
     AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
     if ((ssa.folds || ssa.dead) &&
-        ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch))) {
-      air_dump_failure(al, cc, info, "ssa", "global SSA optimize failed");
-      if (reason_out) *reason_out = "global SSA optimize failed";
+        !air_verify_reopt(al, cc, info, "ssa", "global SSA optimize failed", reason_out))
       return NULL;
-    }
     if (ssa.slots && aiwn_env_snapshot().block_trace) {
       const char *fn = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
       fprintf(stderr, "block-ssa fun='%s' slots=%u phis=%u folds=%u dead=%u\n",
@@ -4610,11 +4984,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     while (hoisted < cap && (changed = air_licm(&al->f, &al->alloc, licm_level))) {
       hoisted++;
       across_calls += changed == 2;
-      if ((!al->f.skip_verify && !air_valid(&al->f)) || !air_optimize_target_scratch(&al->f,&al->alloc,1,&al->opt_scratch)) {
-        air_dump_failure(al, cc, info, "licm", "LICM optimize failed");
-        if (reason_out) *reason_out = "LICM optimize failed";
+      if (!air_verify_reopt(al, cc, info, "licm", "LICM optimize failed", reason_out))
         return NULL;
-      }
     }
     if (hoisted && aiwn_env_snapshot().block_trace) {
       const char *fn = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
@@ -4631,13 +5002,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       AirVSsaStats vs = air_vector_ssa_policy(&al->f, &al->alloc);
       unsigned vtot = vs.forwards + vs.copies_dead + vs.reg_phis;
       if (vtot) {
-        __atomic_fetch_add(&aiwn_stat_vssa_rewrites, vtot, __ATOMIC_RELAXED);
-        if ((!al->f.skip_verify && !air_valid(&al->f)) ||
-            !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
-          air_dump_failure(al, cc, info, "vssa", "vector SSA optimize failed");
-          if (reason_out) *reason_out = "vector SSA optimize failed";
+        AIWN_STAT_ADD(AIWN_STAT_VSSA_REWRITES, vtot);
+        if (!air_verify_reopt(al, cc, info, "vssa", "vector SSA optimize failed", reason_out))
           return NULL;
-        }
       }
     }
     if ((al->f.x64_opt_flags & AIR_X64_OPT_CFG_THREAD) &&
@@ -4645,17 +5012,13 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       unsigned pruned = 0;
       unsigned threaded = air_cfg_thread_jumps(&al->f, 64, &pruned);
       if (threaded) {
-        __atomic_fetch_add(&aiwn_stat_cfg_threads, threaded, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_CFG_THREADS, threaded);
         if (al->f.block_counts && al->f.nb != al->pgo_hints.nb) {
           al->f.block_counts = NULL;
           al->f.branch_prob = NULL;
         }
-        if ((!al->f.skip_verify && !air_valid(&al->f)) ||
-            !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
-          air_dump_failure(al, cc, info, "cfg-thread", "CFG threading optimize failed");
-          if (reason_out) *reason_out = "CFG threading optimize failed";
+        if (!air_verify_reopt(al, cc, info, "cfg-thread", "CFG threading optimize failed", reason_out))
           return NULL;
-        }
       }
     }
   }
@@ -4699,13 +5062,13 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
         return NULL;
       }
       if (sched_st.blocks_reordered)
-        __atomic_fetch_add(&aiwn_stat_sched_reordered, sched_st.blocks_reordered, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_SCHED_REORDERED, sched_st.blocks_reordered);
       if (sched_st.egraph_rewrites)
-        __atomic_fetch_add(&aiwn_stat_egraph_rewrites, sched_st.egraph_rewrites, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_EGRAPH_REWRITES, sched_st.egraph_rewrites);
       if (sched_st.apter64_regions)
-        __atomic_fetch_add(&aiwn_stat_apter64_regions, sched_st.apter64_regions, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_APTER64_REGIONS, sched_st.apter64_regions);
       if (sched_st.csr_regions)
-        __atomic_fetch_add(&aiwn_stat_csr_regions, sched_st.csr_regions, __ATOMIC_RELAXED);
+        AIWN_STAT_ADD(AIWN_STAT_CSR_REGIONS, sched_st.csr_regions);
     }
   }
   if (al->is_aot && bootstrap && AiwnPgoInstrumentEnabled())
