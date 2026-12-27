@@ -84,24 +84,14 @@ void DeinitVideo(void) {
 }
 static void _DrawWindowNew(void) {
 #if !AIWN_ARCH_WASM
-#  ifdef __has_embed
   static const unsigned char aiwnios_logo_bmp[] = {
+#  ifdef __has_embed
 #    embed "../img/aiwnios_logo.bmp"
-  };
-  const int logo_len = (int)sizeof aiwnios_logo_bmp;
 #  else
-  /* E2K LCC 1.29.16 supports -std=gnu23 and .incbin, not #embed. */
-#  ifndef AIWN_LOGO_BMP_PATH
-#    define AIWN_LOGO_BMP_PATH "img/aiwnios_logo.bmp"
+#    include "aiwnios_logo_data.inc"
 #  endif
-  extern const unsigned char aiwnios_logo_bmp[];
-  extern const unsigned char aiwnios_logo_bmp_end[];
-  __asm__(".pushsection .rodata\n.globl aiwnios_logo_bmp, aiwnios_logo_bmp_end\n"
-          "aiwnios_logo_bmp:\n.incbin \"" AIWN_LOGO_BMP_PATH "\"\n"
-          "aiwnios_logo_bmp_end:\n.popsection\n");
-  const int logo_len = (int)(aiwnios_logo_bmp_end - aiwnios_logo_bmp);
-#  endif
-  SDL_RWops *rw = SDL_RWFromConstMem(aiwnios_logo_bmp, logo_len);
+  };
+  SDL_RWops *rw = SDL_RWFromConstMem(aiwnios_logo_bmp, (int)sizeof aiwnios_logo_bmp);
   SDL_Surface *proto = rw ? SDL_LoadBMP_RW(rw, 1) : NULL;
   if (!proto) SdlDie("Failed to make window icon.");
   window_icon = SDL_ConvertSurfaceFormat(proto, SDL_PIXELFORMAT_RGB888, 0);

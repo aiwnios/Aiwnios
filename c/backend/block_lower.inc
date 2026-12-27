@@ -2592,7 +2592,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned cond = air_emit(al, AIR_ICMP, AIR_I64, ba[2],
                                  IMM_I(0), 0, AIR_CC_NE, 0);
         unsigned ret_var = air_new_var(al, AIR_I64);
-        air_spill_stack(al, stack, sp, 0);
+        air_spill_stack(al, stack, sp);
         unsigned br_blk = al->cur_block;
         air_seal_exit(al, AIR_JNZ, cond, 0);
 

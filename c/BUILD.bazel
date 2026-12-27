@@ -26,12 +26,19 @@ _WASM_HCRT_DEFINES = select({
 
 _COMMON_C_COPTS = AIWN_CORE_COPTS + AIWN_ARCH_COPTS + _SDL_COPTS
 
+genrule(
+    name = "aiwnios_logo_data_inc",
+    srcs = ["//:logo_bmp"],
+    outs = ["aiwnios_logo_data.inc"],
+    cmd = "python3 -c 'import sys; d=open(sys.argv[1],\"rb\").read(); open(sys.argv[2],\"w\").write(\",\".join(map(str,d))+\"\\n\")' $< $@",
+)
+
 cc_library(
     name = "hdrs",
     hdrs = glob([
         "**/*.h",
         "**/*.inc",
-    ]) + ["//:logo_bmp"],
+    ]) + ["//:logo_bmp", ":aiwnios_logo_data_inc"],
     includes = ["."],
     deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],

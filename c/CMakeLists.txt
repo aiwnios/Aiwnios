@@ -58,9 +58,10 @@ set(COMP_OPTS
   -fno-strict-aliasing
   -Wnull-dereference
 )
-target_compile_definitions(aiwnios PRIVATE
-  _GNU_SOURCE=1
-  AIWN_LOGO_BMP_PATH="${CMAKE_SOURCE_DIR}/img/aiwnios_logo.bmp")
+file(READ "${CMAKE_SOURCE_DIR}/img/aiwnios_logo.bmp" _aiwn_logo_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _aiwn_logo_inc "${_aiwn_logo_hex}")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/aiwnios_logo_data.inc" "${_aiwn_logo_inc}\n")
+target_compile_definitions(aiwnios PRIVATE _GNU_SOURCE=1)
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
   list(APPEND COMP_OPTS
     -fno-signaling-nans

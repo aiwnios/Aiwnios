@@ -9,7 +9,7 @@ CC="${CC:-clang}"
 CFLAGS=(-std=c11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined)
 
 echo "[1/4] Checking TLA+ state-bit constants against Src/KernelA.HH and Src/Sched.HC..."
-python3 "$ROOT/tests/tests/specs/check_constants.py"
+python3 "$ROOT/tests/specs/check_constants.py"
 
 echo "[2/4] Building and running deterministic schedule explorer (tests/mc/sched_sim.c)..."
 "$CC" "${CFLAGS[@]}" "$ROOT/tests/mc/sched_sim.c" -o "$TMP_DIR/sched_sim"
@@ -47,13 +47,13 @@ if [[ "${AIWN_MC_SKIP_TLC:-0}" == "1" ]]; then
   echo "  AIWN_MC_SKIP_TLC=1; skipping TLC here (covered by verify-models.sh)."
 elif command -v tlc >/dev/null 2>&1; then
   echo "  Running TLC on tests/specs/AiwnSchedWasm.tla..."
-  tlc -workers auto -metadir "$TMP_DIR/tlc" -config "$ROOT/tests/tests/specs/AiwnSchedWasm.cfg" \
-    "$ROOT/tests/tests/specs/AiwnSchedWasm.tla"
+  tlc -workers auto -metadir "$TMP_DIR/tlc" -config "$ROOT/tests/specs/AiwnSchedWasm.cfg" \
+    "$ROOT/tests/specs/AiwnSchedWasm.tla"
 elif [[ -n "${TLA2TOOLS_JAR:-}" && -f "${TLA2TOOLS_JAR:-}" ]] && command -v java >/dev/null 2>&1; then
   echo "  Running TLC via TLA2TOOLS_JAR on tests/specs/AiwnSchedWasm.tla..."
   java -XX:+UseParallelGC -cp "$TLA2TOOLS_JAR" tlc2.TLC \
     -workers auto -metadir "$TMP_DIR/tlc" \
-    -config "$ROOT/tests/tests/specs/AiwnSchedWasm.cfg" "$ROOT/tests/tests/specs/AiwnSchedWasm.tla"
+    -config "$ROOT/tests/specs/AiwnSchedWasm.cfg" "$ROOT/tests/specs/AiwnSchedWasm.tla"
 else
   echo "  tlc / TLA2TOOLS_JAR not installed; skipping TLC model check."
 fi
