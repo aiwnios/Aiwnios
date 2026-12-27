@@ -1,4 +1,4 @@
-// DolNet/HolyCGI/DolNetV2.HC — DolNet v2 Adapter for HolyCGI / AiwniosTube
+// DolNet/HolyCGI/DolNetV2.HC -- DolNet v2 Adapter for HolyCGI / AiwniosTube
 // Brings HolyCGI video apps onto DolNet v2 (HTTP/1.1 + TLS 1.3 + PQ X25519MLKEM768
 // + HTTP/3 QUIC v1) with zero-temp-file DolDoc HTML5 + transparent PNG sprites and
 // native HolyC struct reflection (honoring `format` and `html_input_type` metadata).

@@ -1,4 +1,4 @@
-// DolNet/Quic.HC — Pure-HolyC RFC 9000/9001 QUIC v1 + RFC 9114 HTTP/3 + RFC 9204 QPACK
+// DolNet/Quic.HC -- Pure-HolyC RFC 9000/9001 QUIC v1 + RFC 9114 HTTP/3 + RFC 9204 QPACK
 // Reuses DolNet/Tls13.HC's CTlsHs handshake engine (X25519 + Ed25519 + AES-128-GCM/ChaCha20).
 // Supports coalesced UDP datagrams, Initial/Handshake/1-RTT packet & header protection,
 // QPACK static table + RFC 7541 canonical Huffman decoding, and full HTTP/3 request/response.
@@ -20,7 +20,7 @@
 #define QUIC_STREAM_CAP     65536
 #define QUIC_MTU_PAYLOAD    1100
 
-// RFC 9001 §5.2 QUIC v1 Initial Salt
+// RFC 9001 Sec. 5.2 QUIC v1 Initial Salt
 U8 g_quic_v1_salt[20] = {
   0x38,0x76,0x2C,0xF7,0xF5,0x59,0x34,0xB3,0x4D,0x17,
   0x9A,0xE6,0xA4,0xC8,0x0C,0xAD,0xCC,0xBB,0x7F,0x0A
@@ -107,7 +107,7 @@ I64 QpackHuffDecode(U8 *in, I64 ilen, U8 *out, I64 cap) {
   return olen;
 }
 
-// ---- QUIC Variable-Length Integer Codec (RFC 9000 §16) ----
+// ---- QUIC Variable-Length Integer Codec (RFC 9000 Sec. 16) ----
 
 I64 QuicVarDec(U8 *p, I64 rem, U64 *val_out) {
   U64 v;
@@ -150,7 +150,7 @@ I64 QuicVarEnc(U8 *out, U64 v) {
   return 8;
 }
 
-// ---- QUIC Packet & Header Protection (RFC 9001 §5) ----
+// ---- QUIC Packet & Header Protection (RFC 9001 Sec. 5) ----
 
 class CQuicKeys {
   Bool active;
@@ -322,7 +322,7 @@ I64 QuicBuildShortPacket(CQuicKeys *k, U8 *dcid, I64 dcid_len,
   return hdr_len + flen + 16;
 }
 
-// ---- QUIC Transport Parameters Builder (RFC 9000 §18.2) ----
+// ---- QUIC Transport Parameters Builder (RFC 9000 Sec. 18.2) ----
 
 I64 QuicTpAddVar(U8 *out, I64 pos, U64 id, U64 val) {
   U8 tmp[8];
@@ -1086,7 +1086,7 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
         plen = QuicBuildShortPacket(&c->app_tx, c->peer_cid, c->peer_cid_len, fbuf, 2, pkt_out);
         NetUDPSendTo(srv->udp_sock, pkt_out, plen, c->peer);
         QuicSendH3Control(srv, c);
-        // RFC 9001 §4.1.4: dispatch any buffered 1-RTT streams once Client Finished verifies
+        // RFC 9001 Sec. 4.1.4: dispatch any buffered 1-RTT streams once Client Finished verifies
         for (i = 0; i < QUIC_MAX_STREAMS; i++) {
           if (c->streams[i].active && c->streams[i].fin_rx && !c->streams[i].handled) {
             QuicDispatchH3Stream(srv, c, &c->streams[i]);
@@ -1163,7 +1163,7 @@ U0 QuicHandleDatagram(CQuicServer *srv, U8 *dgram, I64 dlen, CUDPAddr *peer) {
       if (scid_len > 20 || p + scid_len > dlen) break;
       scid = dgram + p; p += scid_len;
       if (pkt_type == QUIC_PKT_INITIAL) {
-        // RFC 9000 §14.1: drop undersized Initial datagrams (anti-amplification) and dcid < 8B
+        // RFC 9000 Sec. 14.1: drop undersized Initial datagrams (anti-amplification) and dcid < 8B
         if (off == 0 && (dlen < 1200 || dcid_len < 8)) break;
         n = QuicVarDec(dgram + p, dlen - p, &tok_len); if (n < 0) break; p += n;
         if (tok_len > dlen - p) break;
@@ -1198,7 +1198,7 @@ U0 QuicHandleDatagram(CQuicServer *srv, U8 *dgram, I64 dlen, CUDPAddr *peer) {
       }
       off += pkt_len;
     } else {
-      // Short Header (1-RTT) packet — consumes remainder of datagram, 8-byte DCID (our scid)
+      // Short Header (1-RTT) packet -- consumes remainder of datagram, 8-byte DCID (our scid)
       if (off + 1 + 8 + 20 > dlen) break;
       dcid = dgram + off + 1;
       c = QuicFindOrAllocConn(srv, peer, dcid, 8, FALSE);

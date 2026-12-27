@@ -1,4 +1,4 @@
-// DolNet/Ws.HC — Pure-HolyC RFC 6455 WebSockets & Server-Sent Events (SSE)
+// DolNet/Ws.HC -- Pure-HolyC RFC 6455 WebSockets & Server-Sent Events (SSE)
 // Works transparently over both plain TCP (ws://) and TLS 1.3 (wss://) via CDolIo.
 
 #ifndef DOLNET_WS_HC
@@ -236,7 +236,7 @@ I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576
   if (!ws || ws->closed || !ws->io || max_len < 0) return -1;
   while (TRUE) {
     if (DolIoReadExact(ws->io, h, 2) < 0) { ws->closed = TRUE; return -1; }
-    // RFC 6455 §5.2: reject non-zero RSV bits and control frames > 125 bytes
+    // RFC 6455 Sec. 5.2: reject non-zero RSV bits and control frames > 125 bytes
     if (h[0] & 0x70) { WsSendClose(ws, 1002); return -1; }
     op = h[0] & 0x0F;
     // Reject reserved opcodes (3..7, 11..15)

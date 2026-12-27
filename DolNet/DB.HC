@@ -1,4 +1,4 @@
-// DolNet/DB.HC — Pure-HolyC ACID Embedded Document & Relational Database
+// DolNet/DB.HC -- Pure-HolyC ACID Embedded Document & Relational Database
 // Features:
 //  - Multi-table open-addressed hash storage with TTL expiry & auto-increment IDs
 //  - Crash-safe CRC32-checksummed binary WAL (append-only log + atomic DbCompact)

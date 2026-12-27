@@ -1,4 +1,4 @@
-$WW,1$$FG,5$$TX+CX,"DolNet v2 — Pure-HolyC Web Framework"$$FG$
+$WW,1$$FG,5$$TX+CX,"DolNet v2 -- Pure-HolyC Web Framework"$$FG$
 
 Zero-dependency, multi-protocol web framework for Aiwnios built on Sockets API v2 ($FG,2$epoll$FG$ on Linux, $FG,2$kqueue$FG$ on macOS/FreeBSD/OpenBSD/NetBSD, $FG,2$poll$FG$ fallback on Win64/Haiku/WASM).
 

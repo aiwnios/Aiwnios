@@ -1,4 +1,4 @@
-// DolNet/Demo.HC — Extensive Multi-Protocol Full-Stack DolNet v2 Showcase Server
+// DolNet/Demo.HC -- Extensive Multi-Protocol Full-Stack DolNet v2 Showcase Server
 // Demonstrates:
 //  - Dynamic in-memory DolDoc + live embedded TempleOS sprite rendered to HTML5 + RGBA PNG
 //  - Mounted DolDoc browser (/doc/*) with interactive <details> trees, syntax highlight & sprites

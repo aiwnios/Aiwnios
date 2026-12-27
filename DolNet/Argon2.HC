@@ -1,4 +1,4 @@
-// DolNet/Argon2.HC — Pure-HolyC BLAKE2b (RFC 7693) & Argon2id (RFC 9106)
+// DolNet/Argon2.HC -- Pure-HolyC BLAKE2b (RFC 7693) & Argon2id (RFC 9106)
 // Provides password hashing in standard PHC string format:
 //   $$argon2id$$v=19$$m=<KiB>,t=<iters>,p=<lanes>$$<b64nopad_salt>$$<b64nopad_hash>
 // plus constant-time verification (Argon2idVerify) and CSPRNG salting.
@@ -133,7 +133,7 @@ U0 Blake2b(U8 *in, I64 ilen, U8 *out, I64 olen) {
 #define ARGON2_VERSION   0x13
 #define ARGON2_SYNC_PTS  4
 
-// RFC 9106 §3.3 Variable-length BLAKE2b hash H'(msg, outlen)
+// RFC 9106 Sec. 3.3 Variable-length BLAKE2b hash H'(msg, outlen)
 U0 Argon2HPrime(U8 *msg, I64 mlen, U8 *out, I64 olen) {
   CBlake2b s;
   U8 le4[4], vi[64], vn[64];
@@ -163,7 +163,7 @@ U0 Argon2HPrime(U8 *msg, I64 mlen, U8 *out, I64 olen) {
   CtMemZero(vn, 64);
 }
 
-// RFC 9106 §3.5 fBlaMka: x + y + 2 * lo32(x) * lo32(y)
+// RFC 9106 Sec. 3.5 fBlaMka: x + y + 2 * lo32(x) * lo32(y)
 U64 A2Mul(U64 x, U64 y) {
   U64 lx = x & 0xFFFFFFFF, ly = y & 0xFFFFFFFF;
   return x + y + ((lx * ly) << 1);
@@ -176,7 +176,7 @@ U0 A2GB(U64 *v, I64 a, I64 b, I64 c, I64 d) {
   v[c] = A2Mul(v[c], v[d]); v[b] = RotR64(v[b] ^ v[c], 63);
 }
 
-// RFC 9106 §3.6 Permutation P on 16 U64 words (given 16 indices into a 128-word block)
+// RFC 9106 Sec. 3.6 Permutation P on 16 U64 words (given 16 indices into a 128-word block)
 U0 A2PermP(U64 *blk, I64 i0, I64 i1, I64 i2, I64 i3, I64 i4, I64 i5, I64 i6, I64 i7,
            I64 i8, I64 i9, I64 i10, I64 i11, I64 i12, I64 i13, I64 i14, I64 i15) {
   A2GB(blk, i0,  i4,  i8, i12);
@@ -189,7 +189,7 @@ U0 A2PermP(U64 *blk, I64 i0, I64 i1, I64 i2, I64 i3, I64 i4, I64 i5, I64 i6, I64
   A2GB(blk, i3,  i4,  i9, i14);
 }
 
-// RFC 9106 §3.5 Compression G(X, Y) -> out (if with_xor, out ^= result)
+// RFC 9106 Sec. 3.5 Compression G(X, Y) -> out (if with_xor, out ^= result)
 U0 A2FillBlock(U64 *prev_blk, U64 *ref_blk, U64 *out_blk, Bool with_xor) {
   U64 r[128], q[128];
   I64 i, b;
@@ -222,7 +222,7 @@ U0 A2NextAddrBlock(U64 *addr_blk, U64 *inp_blk, U64 *zero_blk) {
   A2FillBlock(zero_blk, addr_blk, addr_blk, FALSE);
 }
 
-// RFC 9106 §3.4.2 Indexing alpha(J1) -> reference column index
+// RFC 9106 Sec. 3.4.2 Indexing alpha(J1) -> reference column index
 I64 A2IndexAlpha(I64 pass, I64 slice, I64 idx, I64 lane_len, I64 seg_len,
                  U64 j1, Bool same_lane) {
   I64 ref_area, start_pos;
@@ -400,7 +400,7 @@ U0 A2B64NoPad(U8 *src, I64 len, U8 *dst) {
 }
 
 // Hash a password with a fresh 16-byte CSPRNG salt + optional server pepper
-// (RFC 9106 §3.2 secret key parameter K) into standard PHC string format.
+// (RFC 9106 Sec. 3.2 secret key parameter K) into standard PHC string format.
 U8 *Argon2idHashPassword(U8 *pwd, I64 m_kib=4096, I64 t_cost=2, I64 p_lanes=1,
                          U8 *pepper=NULL, I64 pepper_len=0) {
   U8 salt[16], hash[32], sb64[32], hb64[64];

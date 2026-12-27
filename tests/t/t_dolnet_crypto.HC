@@ -394,7 +394,7 @@ U0 RunDolNetUnitTests() {
     "FAIL AES128-GCM-TAMPER\n"; g_dn_fails++;
   }
 
-  // 4. ChaCha20-Poly1305 (RFC 8439 §2.8.2)
+  // 4. ChaCha20-Poly1305 (RFC 8439 Sec. 2.8.2)
   DnHexToBytes("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f", key, 32);
   DnHexToBytes("070000004041424344454647", iv, 12);
   DnHexToBytes("50515253c0c1c2c3c4c5c6c7", aad, 12);
@@ -404,7 +404,7 @@ U0 RunDolNetUnitTests() {
   rc = ChaCha20Poly1305Decrypt(key, iv, aad, 12, ct, 114, tag, out);
   if (!rc || MemCmp(out, pt, 114)) { "FAIL ChaCha20-Poly1305-DEC\n"; g_dn_fails++; }
 
-  // 5. X25519 (RFC 7748 §6.1) + Ed25519 (RFC 8032 §7.1)
+  // 5. X25519 (RFC 7748 Sec. 6.1) + Ed25519 (RFC 8032 Sec. 7.1)
   DnHexToBytes("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a", priv1, 32);
   DnHexToBytes("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27ff88e0eb", priv2, 32);
   X25519Base(pub1, priv1);

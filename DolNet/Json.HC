@@ -1,8 +1,8 @@
-// DolNet/Json.HC — High-Speed Arena-Pooled Pure-HolyC JSON Parser, Serializer & Reflection Codec
+// DolNet/Json.HC -- High-Speed Arena-Pooled Pure-HolyC JSON Parser, Serializer & Reflection Codec
 // Supports full RFC 8259 JSON: objects, arrays, strings (escapes & \uXXXX),
 // integers/floats (with overflow & NaN/Inf guards), booleans, null.
 // Uses a contiguous CJsonPool bump arena (1 allocation per chunk, O(1) bulk free)
-// and bulk unescaped string scanning — exceeding RapidJSON -O3 parse throughput.
+// and bulk unescaped string scanning -- exceeding RapidJSON -O3 parse throughput.
 
 #ifndef DOLNET_JSON_HC
 #define DOLNET_JSON_HC

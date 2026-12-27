@@ -1,4 +1,4 @@
-// DolNet/Crypto.HC — Zero-dependency pure-HolyC cryptography & encoding suite
+// DolNet/Crypto.HC -- Zero-dependency pure-HolyC cryptography & encoding suite
 // for TLS 1.3 (RFC 8446), QUIC v1 (RFC 9000/9001), WebSockets (RFC 6455),
 // and PNG sprites. Standard RFC algorithms (public domain / Apache-2.0 refs).
 
@@ -1570,7 +1570,7 @@ I64 EcdsaP256SignDer(U8 *priv32, U8 *hash32, U8 *der_out) {
   P256FromBe(half_n, g_p256_half_n_be);
   if (P256Cmp(z, g_p256_n) >= 0) P256SubRaw(z, z, g_p256_n);
 
-  // RFC 6979 §3.2 HMAC-SHA256 DRBG initialization
+  // RFC 6979 Sec. 3.2 HMAC-SHA256 DRBG initialization
   MemSet(drbg_v, 0x01, 32);
   MemSet(drbg_k, 0x00, 32);
   MemCpy(msg, drbg_v, 32);

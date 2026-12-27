@@ -1,4 +1,4 @@
-// DolNet/run.HC — Unified DolNet v2 Entrypoint
+// DolNet/run.HC -- Unified DolNet v2 Entrypoint
 // Replaces legacy v1 http.HC / ToHtml.HC / gen_html.HC / FileBMP.HC with the
 // modern pure-HolyC DolNet v2 stack: DolDoc HTML5 + RGBA PNG sprites,
 // TLS 1.3 (Ed25519 / P-256 / P-384 / PEM chains + PQ X25519MLKEM768),

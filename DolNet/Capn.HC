@@ -1,4 +1,4 @@
-// DolNet/Capn.HC — Pure-HolyC Zero-Copy Cap'n Proto Wire Codec
+// DolNet/Capn.HC -- Pure-HolyC Zero-Copy Cap'n Proto Wire Codec
 // Features:
 //  - Cap'n Proto 64-bit word-aligned wire format (struct, list, text, data, composite struct lists)
 //  - Zero-copy, zero-allocation bounds-checked reader (~1.8 GB/s under ASan)

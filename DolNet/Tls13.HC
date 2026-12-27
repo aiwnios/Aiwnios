@@ -1,4 +1,4 @@
-// DolNet/Tls13.HC — Pure-HolyC RFC 8446 TLS 1.3 Server + Shared QUIC Handshake
+// DolNet/Tls13.HC -- Pure-HolyC RFC 8446 TLS 1.3 Server + Shared QUIC Handshake
 // Supports TLS_AES_128_GCM_SHA256 (0x1301) and TLS_CHACHA20_POLY1305_SHA256 (0x1303),
 // X25519 ECDHE, Ed25519 certificates, HelloRetryRequest (for PQ-default OpenSSL 3.5+/4.x),
 // SNI, ALPN (http/1.1, h3), and QUIC transport parameters (0x0039).
@@ -41,20 +41,20 @@
 #define TLS_MAX_REC_PT     16384
 #define TLS_MAX_REC_WIRE   (TLS_MAX_REC_PT + 512)
 
-// RFC 8446 §4.1.3 SHA-256("HelloRetryRequest") magic ServerHello.random
+// RFC 8446 Sec. 4.1.3 SHA-256("HelloRetryRequest") magic ServerHello.random
 U8 g_tls_hrr_random[32] = {
   0xCF,0x21,0xAD,0x74,0xE5,0x9A,0x61,0x11,0xBE,0x1D,0x8C,0x02,0x1E,0x65,0xB8,0x91,
   0xC2,0xA2,0x11,0x16,0x7A,0xBB,0x8C,0x5E,0x07,0x9E,0x09,0xE2,0xC8,0xA8,0x33,0x9C
 };
 
-// RFC 8446 §4.4.3 server CertificateVerify context prefix (33 bytes)
+// RFC 8446 Sec. 4.4.3 server CertificateVerify context prefix (33 bytes)
 U8 *g_tls_cv_ctx = "TLS 1.3, server CertificateVerify";
 
 #define TLS_MAX_CHAIN      4
 
 // Server TLS configuration (shared across all accepted TCP & QUIC connections)
 // Supports either loaded real PEM certificate chains + PKCS#8/SEC1 keys (Ed25519,
-// ECDSA P-256, ECDSA P-384 — e.g. Let's Encrypt / CA-issued certs) OR automatic
+// ECDSA P-256, ECDSA P-384 -- e.g. Let's Encrypt / CA-issued certs) OR automatic
 // self-signed Ed25519 + P-256 + lazy P-384 identities.
 class CTlsCtx {
   Bool has_pem;
@@ -385,7 +385,7 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
 
   if (!hs->got_x25519) {
     if (hs->hrr_sent || !has_x25519_grp) return -10;
-    // RFC 8446 §4.4.1: replace CH1 in transcript with synthetic message_hash
+    // RFC 8446 Sec. 4.4.1: replace CH1 in transcript with synthetic message_hash
     Sha256(msg, mlen, ch1_hash);
     Sha256Init(&hs->tr);
     mh[0] = 0xFE; mh[1] = 0x00; mh[2] = 0x00; mh[3] = 0x20;
@@ -455,7 +455,7 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
     if (MlKem768Encaps(hs->client_mlkem_ek, kem_ct, shared)) {
       // RFC 10024: shared_secret = ML-KEM-768 ss(32B) || X25519 ss(32B)
       X25519(shared + 32, hs->server_x25519_priv, hs->client_x25519);
-      // RFC 7748 §6.1 / RFC 8446 §7.4.2: reject all-zero X25519 low-order point
+      // RFC 7748 Sec. 6.1 / RFC 8446 Sec. 7.4.2: reject all-zero X25519 low-order point
       if (CtIsAllZero(shared + 32, 32)) {
         CtMemZero(shared, 64);
         CtMemZero(hs->server_x25519_priv, 32);
@@ -518,7 +518,7 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
   out[2] = (blen >> 8) & 0xFF;
   out[3] = blen & 0xFF;
 
-  // Update transcript and run RFC 8446 §7.1 handshake key schedule
+  // Update transcript and run RFC 8446 Sec. 7.1 handshake key schedule
   Sha256Update(&hs->tr, out, p);
   Sha256Final(&hs->tr, th_sh);
   MemSet(zeros, 0, 32);
@@ -793,7 +793,7 @@ I64 TlsReadRecord(CTlsConn *c, U8 *ct_out) {
     if (rlen > TLS_MAX_REC_PT + 256) return -2;
     if (rlen > 0 && TlsSockReadExact(c->sock, c->rx_raw, rlen) < 0) return -3;
 
-    // RFC 8446 §5: allow bounded middlebox ChangeCipherSpec only during handshake
+    // RFC 8446 Sec. 5: allow bounded middlebox ChangeCipherSpec only during handshake
     if (hdr[0] == TLS_CT_CCS) {
       if (c->hs_done || rlen != 1 || c->rx_raw[0] != 0x01 || c->ccs_seen >= 2)
         return -7;

@@ -1,4 +1,4 @@
-// DolNet/DolDocHtml.HC — Pure-HolyC RGBA PNG Sprite Encoder & HTML5 DolDoc Engine
+// DolNet/DolDocHtml.HC -- Pure-HolyC RGBA PNG Sprite Encoder & HTML5 DolDoc Engine
 // Converts any TempleOS/Aiwnios CDoc (in-memory or on-disk .DD/.HC/.HH) and its
 // embedded 2D/3D sprites into self-contained, alpha-transparent HTML5 + CSS3
 // with zero temporary files, interactive <details> trees, CSS blink, VGA palette,
@@ -407,7 +407,7 @@ U8 *DolDocToHtmlMem(CDoc *doc_in, I64 *len_out=NULL, Bool line_nums=TRUE,
              "<title>");
   if (title && title[0]) SbPutEscHtml(&sb, title);
   else if (doc_in->filename.name[0]) SbPutEscHtml(&sb, doc_in->filename.name);
-  else SbPut(&sb, "DolDoc — DolNet");
+  else SbPut(&sb, "DolDoc -- DolNet");
   SbPut(&sb, "</title>\n<style>\n"
     ":root{--bg:#ffffff;--fg:#0000aa;--bar:#0000aa;--bar-fg:#ffffff;--ln:#777;--border:#0000aa}\n"
     "[data-theme=\"dark\"]{--bg:#0d1117;--fg:#e6edf3;--bar:#161b22;--bar-fg:#58a6ff;--ln:#6e7681;--border:#30363d}\n"

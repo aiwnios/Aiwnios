@@ -1,4 +1,4 @@
-// DolNet/DolNet.HC — Modern Pure-HolyC Web Framework for Aiwnios
+// DolNet/DolNet.HC -- Modern Pure-HolyC Web Framework for Aiwnios
 // Built on Sockets API v2, DolDoc HTML5+Transparent PNG Sprites, JSON,
 // RFC 6455 WebSockets, SSE, RFC 8446 TLS 1.3 (HTTPS/WSS), and RFC 9000/9114 QUIC v1 (HTTP/3).
 
@@ -918,7 +918,7 @@ U0 DolCtxCleanup(CDolCtx *ctx) {
 
 // ---- HTTP/1.1 Parser, Chunked Decoder & Keep-Alive Connection Loop ----
 
-// Strict ASCII non-negative decimal integer parser for Content-Length (RFC 9110 §8.6)
+// Strict ASCII non-negative decimal integer parser for Content-Length (RFC 9110 Sec. 8.6)
 I64 DolParseStrictLen(U8 *s) {
   I64 v = 0, digits = 0;
   if (!s) return -1;
@@ -1084,7 +1084,7 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
     p = line_end + 2;
   }
 
-  // Keep-Alive policy (RFC 9112 §9.3: HTTP/1.1 defaults keep-alive unless Connection: close)
+  // Keep-Alive policy (RFC 9112 Sec. 9.3: HTTP/1.1 defaults keep-alive unless Connection: close)
   conn_h = ReqHeader(ctx, "Connection");
   if (!StrCmp(ctx->req.proto, "HTTP/1.0")) {
     ctx->req.keep_alive = conn_h && StrIMatch("keep-alive", conn_h);
@@ -1096,7 +1096,7 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
   ck_h = ReqHeader(ctx, "Cookie");
   if (ck_h) DolParseCookies(ck_h, &ctx->req.cookies);
 
-  // Read Body (RFC 9112 §6.3: reject TE+CL smuggling and conflicting duplicate CL headers)
+  // Read Body (RFC 9112 Sec. 6.3: reject TE+CL smuggling and conflicting duplicate CL headers)
   te = ReqHeader(ctx, "Transfer-Encoding");
   cl_h = ReqHeader(ctx, "Content-Length");
   if (te && cl_h) return FALSE;

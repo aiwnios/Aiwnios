@@ -1,4 +1,4 @@
-// DolNet/MlKem.HC — Pure-HolyC FIPS 202 (SHA3 / SHAKE) & FIPS 203 (ML-KEM-768 / Kyber-768)
+// DolNet/MlKem.HC -- Pure-HolyC FIPS 202 (SHA3 / SHAKE) & FIPS 203 (ML-KEM-768 / Kyber-768)
 // Implements server-side Post-Quantum Hybrid Key Exchange X25519MLKEM768 (TLS group 0x11EC,
 // RFC 10024 / draft-ietf-tls-ecdhe-mlkem) for TLS 1.3 and QUIC v1 / HTTP/3.
 
