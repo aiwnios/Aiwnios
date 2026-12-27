@@ -116,9 +116,6 @@ jobs:
           # Ignore doc/workflow/local-only metadata when other code files are present so
           # a targeted change bundled with docs or a ci.yml tweak still runs only its targets.
           non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.gitignore$|LICENSE|COPYING|scripts/(bench-native|clean|serve-wasm)\.sh$|\.github/workflows/(ci)\.yml$)' || true)
-          if printf '%s\n' "$files" | grep -qx '\.github/workflows/jvm\.yml'; then
-           
-          fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
               linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true e2k=true
@@ -141,12 +138,10 @@ jobs:
               cmake/hcrt_bin.ld|tools/hcrt_patch_table.py)
                 linux=true; arm64=true; bsd=true ;;
               # Architecture- or target-specific backend includes
-              c/backend/jvm_image.inc)
-               ; lint=true ;;
-              c/backend/x64_holyc_regva.inc)
-                linux=true; bsd=true; haiku=true; win64=true; lint=true ;;
-              c/backend/options.inc)
-                linux=true; arm64=true; riscv64=true; s390x=true; win64=true; macos=true; bsd=true; haiku=true; wasm=true;; e2k=true; lint=true ;;
+              c/backend/targets.inc)
+                linux=true; arm64=true; riscv64=true; s390x=true; bsd=true; haiku=true; win64=true; e2k=true; lint=true ;;
+              c/backend/core.inc|c/backend/bridge.inc)
+                linux=true; arm64=true; riscv64=true; s390x=true; win64=true; macos=true; bsd=true; haiku=true; wasm=true; e2k=true; lint=true ;;
               # Platform-specific host layers
               c/platform/mem_bsd_wx.inc)
                 bsd=true; linux=true; mc=true; lint=true ;;
@@ -177,8 +172,6 @@ jobs:
                 s390x=true ;;
               asm/swapctxAARCH64.s|asm/miscAARCH64.s)
                 arm64=true; macos=true ;;
-              ports/jvm/*|scripts/test-jvm.sh)
-                ;;
               # Test-suite-only changes
               tests/compat/*)
                 linux=true; arm64=true; bsd=true; macos=true; haiku=true; win64=true; e2k=true ;;
