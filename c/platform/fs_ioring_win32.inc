@@ -161,15 +161,37 @@ static AIWN_HIORING win_ioring_thread_ring(void) {
     return thrd_win_ioring;
   if (thrd_win_ioring_failed || !win_ioring_init())
     return NULL;
+  AIWN_IORING_CAPABILITIES caps;
+  memset(&caps, 0, sizeof(caps));
+  UINT32 sq = 32, cq = 64;
+  if (SUCCEEDED(win_ioring_api.query_caps(&caps))) {
+    if (caps.MaxSubmissionQueueSize && sq > caps.MaxSubmissionQueueSize)
+      sq = caps.MaxSubmissionQueueSize;
+    if (caps.MaxCompletionQueueSize && cq > caps.MaxCompletionQueueSize)
+      cq = caps.MaxCompletionQueueSize;
+  }
+  if (sq < 8 || cq < 8) {
+    thrd_win_ioring_failed = 1;
+    return NULL;
+  }
   AIWN_IORING_CREATE_FLAGS flags = {0, 0};
   AIWN_HIORING h = NULL;
-  HRESULT hr = win_ioring_api.create_ring(win_ioring_api.ver, flags, 32, 64, &h);
+  HRESULT hr = win_ioring_api.create_ring(win_ioring_api.ver, flags, sq, cq, &h);
   if (FAILED(hr) || !h) {
     thrd_win_ioring_failed = 1;
     return NULL;
   }
   thrd_win_ioring = h;
   return h;
+}
+
+/* Discard a poisoned thread-local ring so orphaned SQEs or undrained CQEs
+ * referencing a caller's buffer can never execute on a future I/O call. */
+static void win_ioring_discard_ring(void) {
+  if (thrd_win_ioring) {
+    win_ioring_api.close_ring(thrd_win_ioring);
+    thrd_win_ioring = NULL;
+  }
 }
 
 /* Read `total` bytes from `fh` starting at offset 0 using Windows IoRing.
@@ -197,20 +219,30 @@ static int64_t win_ioring_read_all(HANDLE fh, char *buf, int64_t total) {
       HRESULT hr = win_ioring_api.build_read(ring, fref, bref, chunk,
                                              (UINT64)batch_off, (UINT_PTR)queued,
                                              0);
-      if (FAILED(hr))
+      if (FAILED(hr)) {
+        win_ioring_discard_ring();
         return -1;
+      }
       batch_off += chunk;
       queued++;
     }
     UINT32 submitted = 0;
     HRESULT hr = win_ioring_api.submit(ring, queued, INFINITE, &submitted);
-    if (FAILED(hr) || submitted != queued)
+    if (FAILED(hr) || submitted != queued) {
+      win_ioring_discard_ring();
       return -1;
+    }
+    int err = 0;
     for (UINT32 i = 0; i < queued; i++) {
       AIWN_IORING_CQE cqe;
       if (win_ioring_api.pop_cqe(ring, &cqe) != S_OK || FAILED(cqe.ResultCode))
-        return -1;
-      got += (int64_t)cqe.Information;
+        err = 1;
+      else
+        got += (int64_t)cqe.Information;
+    }
+    if (err) {
+      win_ioring_discard_ring();
+      return -1;
     }
     if (got < batch_off)
       break; /* Short read / EOF */
@@ -243,20 +275,30 @@ static int win_ioring_write_all(HANDLE fh, const char *buf, size_t len) {
       bref.Buffer.Address = (void *)(buf + batch_off);
       HRESULT hr = win_ioring_api.build_write(
           ring, fref, bref, chunk, (UINT64)batch_off, 0, (UINT_PTR)queued, 0);
-      if (FAILED(hr))
+      if (FAILED(hr)) {
+        win_ioring_discard_ring();
         return 0;
+      }
       batch_off += chunk;
       queued++;
     }
     UINT32 submitted = 0;
     HRESULT hr = win_ioring_api.submit(ring, queued, INFINITE, &submitted);
-    if (FAILED(hr) || submitted != queued)
+    if (FAILED(hr) || submitted != queued) {
+      win_ioring_discard_ring();
       return 0;
+    }
+    int err = 0;
     for (UINT32 i = 0; i < queued; i++) {
       AIWN_IORING_CQE cqe;
       if (win_ioring_api.pop_cqe(ring, &cqe) != S_OK || FAILED(cqe.ResultCode))
-        return 0;
-      done += (size_t)cqe.Information;
+        err = 1;
+      else
+        done += (size_t)cqe.Information;
+    }
+    if (err) {
+      win_ioring_discard_ring();
+      return 0;
     }
     if (done < batch_off)
       return 0;

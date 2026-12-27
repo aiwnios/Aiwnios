@@ -35,29 +35,30 @@
 #  if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
 #    include <linux/io_uring.h>
 
-static int AiwnSocketNew(int family, int type, int protocol) {
+/* Attempt io_uring socket() if available. Returns 1 if ring handled it (fd or
+ * -errno in *out), 0 if caller should fall back to POSIX socket() with errno. */
+static int AiwnRingSocketNew(int family, int type, int protocol, int *out) {
 #    ifdef IORING_SETUP_SINGLE_ISSUER // Headers with IORING_OP_SOCKET.
   struct io_uring_sqe op = {.opcode = IORING_OP_SOCKET,
                             .fd = family, .off = type, .len = protocol};
-  int result;
-  if (AiwnRingOne(&op, &result))
-    return result;
+  if (AiwnRingOne(&op, out))
+    return 1;
 #    endif
-  return socket(family, type, protocol);
+  (void)family; (void)type; (void)protocol; (void)out;
+  return 0;
 }
 
-static int64_t AiwnStreamIO(int fd, char *data, int64_t len, bool sending) {
-  // Unlike file blocks, a stream returns the first short result. Waiting
-  // for the entire requested length could deadlock a request/response pair.
+/* Attempt io_uring send/recv; returns 1 if ring handled it (bytes or -errno in
+ * *out), 0 if caller should fall back to POSIX send()/recv() with errno. */
+static int AiwnRingStreamIO(int fd, char *data, int64_t len, bool sending,
+                            int *out) {
+  if (!len)
+    return 0;
   struct io_uring_sqe op = {.opcode = sending ? IORING_OP_SEND : IORING_OP_RECV,
                             .fd = fd, .addr = (uintptr_t)data,
                             .len = len > INT32_MAX ? INT32_MAX : (unsigned)len,
                             .msg_flags = sending ? MSG_NOSIGNAL : 0};
-  int result;
-  if (len && AiwnRingOne(&op, &result))
-    return result;
-  return sending ? send(fd, data, (size_t)len, MSG_NOSIGNAL)
-                 : recv(fd, data, (size_t)len, 0);
+  return AiwnRingOne(&op, out) ? 1 : 0;
 }
 #  endif
 
@@ -224,16 +225,28 @@ int64_t NetSocketNew(int64_t ipv) {
   int fam = (ipv == 4) ? AF_INET : (ipv == 6 ? AF_INET6 : -1);
   if (fam < 0)
     return record_err_code(NET_EINVAL);
+  int64_t s;
 #if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
-  int64_t s = AiwnSocketNew(fam, SOCK_STREAM, IPPROTO_TCP);
+  int ring_res;
+  if (AiwnRingSocketNew(fam, SOCK_STREAM, IPPROTO_TCP, &ring_res)) {
+    if (ring_res < 0)
+      return record_err_code(map_sys_err(-ring_res));
+    s = ring_res;
+  } else {
+    s = socket(fam, SOCK_STREAM, IPPROTO_TCP);
+    if (s < 0)
+      return record_sys_err();
+  }
 #elif defined(_WIN32)
   SOCKET ws = socket(fam, SOCK_STREAM, IPPROTO_TCP);
-  int64_t s = (ws == INVALID_SOCKET) ? -1 : (int64_t)ws;
-#else
-  int64_t s = socket(fam, SOCK_STREAM, IPPROTO_TCP);
-#endif
+  s = (ws == INVALID_SOCKET) ? -1 : (int64_t)ws;
   if (s < 0)
     return record_sys_err();
+#else
+  s = socket(fam, SOCK_STREAM, IPPROTO_TCP);
+  if (s < 0)
+    return record_sys_err();
+#endif
   apply_default_sock_flags(s);
   tls_last_net_err = NET_OK;
   return s;
@@ -466,11 +479,18 @@ int64_t NetWrite(int64_t s, char *data, int64_t len) {
   tls_last_net_err = NET_OK;
   return r;
 #elif AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
-  int64_t r = AiwnStreamIO((int)s, data, len, true);
+  int ring_res;
+  if (AiwnRingStreamIO((int)s, data, len, true, &ring_res)) {
+    if (ring_res < 0)
+      return record_err_code(map_sys_err(-ring_res));
+    tls_last_net_err = NET_OK;
+    return ring_res;
+  }
+  ssize_t r = send((int)s, data, (size_t)len, MSG_NOSIGNAL);
   if (r < 0)
-    return record_err_code(map_sys_err((int)-r));
+    return record_sys_err();
   tls_last_net_err = NET_OK;
-  return r;
+  return (int64_t)r;
 #else
   ssize_t r = send((int)s, data, (size_t)len, MSG_NOSIGNAL);
   if (r < 0)
@@ -493,11 +513,18 @@ int64_t NetRead(int64_t s, char *data, int64_t len) {
   tls_last_net_err = NET_OK;
   return r;
 #elif AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
-  int64_t r = AiwnStreamIO((int)s, data, len, false);
+  int ring_res;
+  if (AiwnRingStreamIO((int)s, data, len, false, &ring_res)) {
+    if (ring_res < 0)
+      return record_err_code(map_sys_err(-ring_res));
+    tls_last_net_err = NET_OK;
+    return ring_res;
+  }
+  ssize_t r = recv((int)s, data, (size_t)len, 0);
   if (r < 0)
-    return record_err_code(map_sys_err((int)-r));
+    return record_sys_err();
   tls_last_net_err = NET_OK;
-  return r;
+  return (int64_t)r;
 #else
   ssize_t r = recv((int)s, data, (size_t)len, 0);
   if (r < 0)
@@ -1093,16 +1120,28 @@ int64_t NetUDPSocketNew(int64_t ipv) {
   int fam = (ipv == 4) ? AF_INET : (ipv == 6 ? AF_INET6 : -1);
   if (fam < 0)
     return record_err_code(NET_EINVAL);
+  int64_t s;
 #if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
-  int64_t s = AiwnSocketNew(fam, SOCK_DGRAM, 0);
+  int ring_res;
+  if (AiwnRingSocketNew(fam, SOCK_DGRAM, 0, &ring_res)) {
+    if (ring_res < 0)
+      return record_err_code(map_sys_err(-ring_res));
+    s = ring_res;
+  } else {
+    s = socket(fam, SOCK_DGRAM, 0);
+    if (s < 0)
+      return record_sys_err();
+  }
 #elif defined(_WIN32)
   SOCKET ws = socket(fam, SOCK_DGRAM, 0);
-  int64_t s = (ws == INVALID_SOCKET) ? -1 : (int64_t)ws;
-#else
-  int64_t s = socket(fam, SOCK_DGRAM, 0);
-#endif
+  s = (ws == INVALID_SOCKET) ? -1 : (int64_t)ws;
   if (s < 0)
     return record_sys_err();
+#else
+  s = socket(fam, SOCK_DGRAM, 0);
+  if (s < 0)
+    return record_sys_err();
+#endif
   apply_default_sock_flags(s);
 #ifdef _WIN32
   u_long mode = 1;
