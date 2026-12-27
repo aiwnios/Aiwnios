@@ -3,6 +3,7 @@
 #endif
 
 #include "aiwn_arch.h"
+#include "aiwn_dsl.h"
 #include "aiwn_asm.h"
 #include "aiwn.h"
 #include "aiwn.h"
@@ -465,8 +466,7 @@ _Static_assert(GUEST_CPU_LIMIT <= sizeof cores / sizeof *cores,
                "guest CPU limit exceeds host core storage");
 
 static int64_t BoundGuestCpuCount(int64_t count) {
-  if (count < 1)
-    return 1;
+  P(count < 1, 1);
   return count > GUEST_CPU_LIMIT ? GUEST_CPU_LIMIT : count;
 }
 
@@ -535,12 +535,10 @@ static void aiwn_raise_thread_priority(int urgent) {
  * stays warm in its local L1/L2 cache instead of bouncing across sockets.
  * Disabled when AIWN_NO_AFFINITY is set to a non-zero value. */
 static void aiwn_pin_thread_affinity(int core) {
-  if (core < 0)
-    return;
+  PV(core < 0);
   static const char *no_aff_env = AIWN_ENV_UNREAD;
   const char *no_aff = aiwn_env_once_str(&no_aff_env, "AIWN_NO_AFFINITY");
-  if (no_aff && no_aff[0] != '\0' && no_aff[0] != '0')
-    return;
+  PV(no_aff && no_aff[0] != '\0' && no_aff[0] != '0');
   /* Ensure the startup topology snapshot is populated before pinning.
    * Because main() and SpawnCore() invoke mp_cnt() before launching Core 0,
    * the snapshot already reflects the unpinned process-wide mask. */
@@ -553,8 +551,7 @@ static void aiwn_pin_thread_affinity(int core) {
     return;
   }
   DWORD total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-  if (total == 0)
-    return;
+  PV(total == 0);
   DWORD target = (DWORD)core % total;
   if (target < 64) {
     SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);

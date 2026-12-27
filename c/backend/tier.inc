@@ -132,8 +132,7 @@ static int aiwn_tier_callback_pending(const AiwnTierNode *n) {
   uint8_t lvl = air_tier_entry_level(n->te);
   /* active_tier reaches 2/3 before state/target, so level alone decides this:
    * entry_code is the published final body (or the stub until published). */
-  if (lvl == 3)
-    return air_tier_entry_code(n->te) != n->active_code;
+  P(lvl == 3, air_tier_entry_code(n->te) != n->active_code);
   if (lvl == 2) {
     void *target = air_tier_entry_target(n->te);
     void *code = air_tier_entry_code(n->te);
@@ -411,18 +410,14 @@ static int aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 #elif AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
   if (!stub || !exec || ((uintptr_t)stub & 3u) != 0) return 0;
 #  if AIWN_ARCH_AARCH64
-  if (__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0xD503201Fu)
-    return 0;
+  P(__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0xD503201Fu, 0);
   int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
-  if ((disp & 3) != 0 || disp < -(1LL << 27) || disp > ((1LL << 27) - 4))
-    return 0;
+  P((disp & 3) != 0 || disp < -(1LL << 27) || disp > ((1LL << 27) - 4), 0);
   uint32_t word = 0x14000000u | (((uint32_t)(disp >> 2)) & 0x03FFFFFFu);
 #  else
-  if (__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0x00000013u)
-    return 0;
+  P(__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0x00000013u, 0);
   int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
-  if ((disp & 1) != 0 || disp < -(1LL << 20) || disp > ((1LL << 20) - 2))
-    return 0;
+  P((disp & 1) != 0 || disp < -(1LL << 20) || disp > ((1LL << 20) - 2), 0);
   uint32_t u = (uint32_t)disp;
   uint32_t word = 0x6Fu | (((u >> 20) & 1u) << 31) |
                   (((u >> 1) & 0x3FFu) << 21) | (((u >> 11) & 1u) << 20) |
@@ -452,8 +447,7 @@ static int aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 static int air_has_backedge(const AirFunction *f) {
   for (unsigned k = 0; k < f->nb; k++) {
     const AirBlock *b = &f->block[k];
-    if ((b->exit == AIR_JMP || b->exit == AIR_JNZ) && b->target <= k)
-      return 1;
+    P((b->exit == AIR_JMP || b->exit == AIR_JNZ) && b->target <= k, 1);
   }
   return 0;
 }
@@ -462,8 +456,7 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
                              char **dbg, const char *fn_name) {
   if (!air_tier_supported(target)) return 0;
   AiwnEnv env = aiwn_env_snapshot();
-  if (!env.tier_enable || bootstrap || al->is_aot || CL_GetVerifyCode())
-    return 0;
+  P(!env.tier_enable || bootstrap || al->is_aot || CL_GetVerifyCode(), 0);
   /* Reusable HolyC functions have either a C-parser name, a non-NULL debug-info
    * table (passed by HolyC's PrsFun), or explicit parameters. One-shot top-level
    * statements stay stub-free. */
@@ -753,8 +746,7 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
                               const AirSlpCertificate *cert) {
   (void)ctx;
   (void)caps;
-  if (!f || !cert || cert->magic != AIWN_SLP_CERT_MAGIC)
-    return 0;
+  P(!f || !cert || cert->magic != AIWN_SLP_CERT_MAGIC, 0);
   /* Tier-1 (warm): keep x64 codegen lean and fast.
    * Tier-2+ (hot, identified by use_cfg_analysis set before T2/T3 opts):
    * enable full whole-function x64 passes including global linear-scan
@@ -780,8 +772,7 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
     if (tenv.air_global_regalloc && !f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
-  if (f->nasms || f->npins)
-    return 0;
+  P(f->nasms || f->npins, 0);
   /* Scale SLP packing budget by tier: Tier 1 gets cheap zero-growth packing
    * (4 packs, 64-op window), Tier 2 gets full 16 packs + FMA, Tier 3 gets 32. */
   int is_t2_plus = (f->use_cfg_analysis || f->block_counts || f->branch_prob || f->enable_unroll);

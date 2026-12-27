@@ -7,6 +7,7 @@
 extern int64_t DoNothing(void);
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
+#include "aiwn_dsl.h"
 #include "aiwn.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
@@ -166,6 +167,21 @@ CCodeCtrl *CodeCtrlPop(CCmpCtrl *ccmp) {
 }
 
 int64_t PrsKw(CCmpCtrl *ccmp, int64_t);
+
+/* ---- Compact IR emission helpers (Whitney-style, zero overhead) ---------- */
+#define EMIT_NODE(cc, ...)                                                     \
+  ({                                                                           \
+    CIRNode *_en = CirNew((cc)->code_ctrl);                                    \
+    CirSet(_en, (CIRNode){__VA_ARGS__});                                       \
+    CirInsTail((cc)->code_ctrl, _en);                                          \
+    _en;                                                                       \
+  })
+#define EXPECT_TOK(cc, tok, msg)                                               \
+  do {                                                                         \
+    if ((cc)->lex->cur_tok != (tok))                                           \
+      ParseErr((cc), "%s", (msg));                                             \
+    Lex((cc)->lex);                                                            \
+  } while (0)
 int64_t PrsStmt(CCmpCtrl *ccmp);
 int64_t PrsIf(CCmpCtrl *ccmp);     // YES
 int64_t PrsDo(CCmpCtrl *ccmp);     // YES
@@ -240,8 +256,7 @@ CIRNode *ICFwd(CCodeCtrl *cc, CIRNode *rpn) {
   CIRNode *head = CIR_HEAD_NODE(cc);
   int64_t pending = 1;
   while (pending != 0) {
-    if (!rpn || rpn == head)
-      return head;
+    P(!rpn || rpn == head, head);
     if (rpn->op == IC_SCOPE_END && rpn->arg1) {
       pending--;
       rpn = cir_node(a, cir_node(a, rpn->arg1)->next);
@@ -275,16 +290,12 @@ static char *PrsString(CCmpCtrl *ccmp, int64_t *sz) {
 
 CIRNode *ICArgN(CCodeCtrl *cc, CIRNode *rpn, int64_t n) {
   CIRNode *head = CIR_HEAD_NODE(cc);
-  if (!rpn || rpn == head)
-    return head;
-  if (n == 1 && rpn->arg1)
-    return CIR_AT(cc->ir, rpn->arg1);
-  if (n == 2 && rpn->arg2)
-    return CIR_AT(cc->ir, rpn->arg2);
+  P(!rpn || rpn == head, head);
+  P(n == 1 && rpn->arg1, CIR_AT(cc->ir, rpn->arg1));
+  P(n == 2 && rpn->arg2, CIR_AT(cc->ir, rpn->arg2));
   rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
   while (--n >= 0) {
-    if (!rpn || rpn == head)
-      return head;
+    P(!rpn || rpn == head, head);
     rpn = ICFwd(cc, rpn);
   }
   return rpn;
@@ -428,8 +439,7 @@ static const IrDumpDesc kIrDumpOps[] = {
 
 static const IrDumpDesc *FindIrDumpDesc(int64_t op) {
   for (size_t i = 0; i < sizeof(kIrDumpOps) / sizeof(kIrDumpOps[0]); i++)
-    if (kIrDumpOps[i].op == op)
-      return &kIrDumpOps[i];
+    P(kIrDumpOps[i].op == op, &kIrDumpOps[i]);
   return NULL;
 }
 
@@ -747,8 +757,7 @@ int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
       abort();
     }
     len = AddBytes(to, len, "$PURPLE$%s$FD$\n", d->dd_name);
-    if (d->kind == IRF_LEAF)
-      return len;
+    P(d->kind == IRF_LEAF, len);
     if (d->kind == IRF_SWIT) {
       len = AddBytes(to, len, "$ID,2$");
       len = DolDocDumpIR(cc, to, len, CIRFirstChild(cc, rpn));
@@ -802,16 +811,12 @@ static int64_t IsRightAssoc(int64_t ic) {
 
 CMemberLst *MemberFind(char *needle, CHashClass *cls) {
   CMemberLst *lst;
-  if (!cls)
-    return NULL;
+  P(!cls, NULL);
   for (lst = cls->members_lst; lst; lst = lst->next)
     if (lst->str && !(lst->flags & MLF_HIDDEN))
-      if (!strcmp(needle, lst->str))
-        return lst;
-  if (cls->base_class)
-    return MemberFind(needle, cls->base_class);
-  if (cls->fwd_class)
-    return MemberFind(needle, cls->fwd_class);
+      P(!strcmp(needle, lst->str), lst);
+  P(cls->base_class, MemberFind(needle, cls->base_class));
+  P(cls->fwd_class, MemberFind(needle, cls->fwd_class));
   return NULL;
 }
 
@@ -821,16 +826,12 @@ CMemberLst *MemberFind(char *needle, CHashClass *cls) {
 // when indexing one of those union array members so big-endian lowers k to
 // (W/E - 1) - k transparently without modifying class or hash layouts.
 static int64_t BeSubwordElemCount(CHashClass *parent, CMemberLst *mem) {
-  if (!parent || !mem || !mem->member_class)
-    return 0;
-  if (!mem->dim.next || mem->dim.next->next || mem->member_class->ptr_star_cnt)
-    return 0;
+  P(!parent || !mem || !mem->member_class, 0);
+  P(!mem->dim.next || mem->dim.next->next || mem->member_class->ptr_star_cnt, 0);
   int64_t w = (int64_t)parent->sz;
   int64_t e = (int64_t)mem->member_class->sz;
-  if ((w != 2 && w != 4 && w != 8) || (e != 1 && e != 2 && e != 4) || e >= w)
-    return 0;
-  if (mem->dim.total_cnt != w / e)
-    return 0;
+  P((w != 2 && w != 4 && w != 8) || (e != 1 && e != 2 && e != 4) || e >= w, 0);
+  P(mem->dim.total_cnt != w / e, 0);
   CHashClass *c = parent;
   while (c && (int64_t)c->sz == w) {
     const char *n = c->base.str;
@@ -858,8 +859,7 @@ void SysSymImportsResolve(char *sym, int64_t flags) {
     with = ((CHashGlblVar *)thing)->data_addr;
   } else
     throw(*(int64_t *)"Resolve");
-  if (!with)
-    return;
+  PV(!with);
   while ((imp = (CHashImport *)HashSingleTableFind(
               sym, Fs->hash_table, HTT_IMPORT_SYS_SYM, 1)) != NULL) {
     if (AiwnClDebugCached())
@@ -936,9 +936,7 @@ next:
       break;
     case TK_KW_OFFSET:
     offo:
-      if (ccmp->lex->cur_tok != '(')
-        ParseErr(ccmp, "Expected a '('.");
-      Lex(ccmp->lex);
+      EXPECT_TOK(ccmp, '(', "Expected a '('.");
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a 'typename'.");
       tc_class =
@@ -946,9 +944,7 @@ next:
       if (!tc_class)
         ParseErr(ccmp, "Expected a 'typename'.");
       Lex(ccmp->lex);
-      if (ccmp->lex->cur_tok != '.')
-        ParseErr(ccmp, "Expected a '.'.");
-      Lex(ccmp->lex);
+      EXPECT_TOK(ccmp, '.', "Expected a '.'.");
       if (ccmp->lex->cur_tok != TK_NAME)
         ParseErr(ccmp, "Expected a 'member'.");
       CMemberLst *off_mem = MemberFind(ccmp->lex->string, tc_class);
@@ -956,15 +952,8 @@ next:
         ParseErr(ccmp, "Class '%s' is missing member '%s'.", tc_class->base.str,
                  ccmp->lex->string);
       Lex(ccmp->lex);
-      if (ccmp->lex->cur_tok != ')')
-        ParseErr(ccmp, "Expected a ')'.");
-      Lex(ccmp->lex);
-      CirSet(ic = CirNew(ccmp->code_ctrl),
-             (CIRNode){
-                 .op = IC_I64,
-                 .integer = off_mem->off,
-             });
-      CirInsTail(ccmp->code_ctrl, ic);
+      EXPECT_TOK(ccmp, ')', "Expected a ')'.");
+      ic = EMIT_NODE(ccmp,  .op = IC_I64, .integer = off_mem->off);
       binop_before = 0;
       goto next;
       break;
@@ -986,9 +975,7 @@ next:
         (ic = CirNew(ccmp->code_ctrl))->op = type = IC_I64;
         ic->integer = arg;
         CirInsTail(ccmp->code_ctrl, ic);
-        if (ccmp->lex->cur_tok != ')')
-          ParseErr(ccmp, "Expected a ')'.");
-        Lex(ccmp->lex);
+        EXPECT_TOK(ccmp, ')', "Expected a ')'.");
         binop_before = 0;
         goto next;
       } else if (ccmp->lex->cur_tok == TK_NAME) {
@@ -1165,9 +1152,7 @@ next:
             }
             binop_before = 0;
             CirInsTail(ccmp->code_ctrl, ic);
-            if (ccmp->lex->cur_tok != ')')
-              ParseErr(ccmp, "Expected a ')'.");
-            Lex(ccmp->lex);
+            EXPECT_TOK(ccmp, ')', "Expected a ')'.");
             POST_XXX_CHECK;
             /* If the operand is a function symbol (not taken with `&`),
              * invoke it implicitly before applying the postfix typecast. */
@@ -1272,12 +1257,8 @@ next:
           }
         }
         c_stmt_expr_depth--;
-        if (ccmp->lex->cur_tok != '}')
-          ParseErr(ccmp, "Expected '}' to close statement expression.");
-        Lex(ccmp->lex); // consume '}'
-        if (ccmp->lex->cur_tok != ')')
-          ParseErr(ccmp, "Expected ')' after '}' in statement expression.");
-        Lex(ccmp->lex); // consume ')'
+        EXPECT_TOK(ccmp, '}', "Expected '}' to close statement expression."); // consume '}'
+        EXPECT_TOK(ccmp, ')', "Expected ')' after '}' in statement expression."); // consume ')'
         if (ccmp->cur_fun && ccmp->cur_fun->base.members_lst) {
           mcur = saved_tail ? saved_tail->next : ccmp->cur_fun->base.members_lst;
           for (; mcur; mcur = mcur->next)
@@ -1416,9 +1397,7 @@ next:
       if (!strcmp(ccmp->lex->string, "__branchless_choice") ||
           !strcmp(ccmp->lex->string, "__builtin_branchless_choice")) {
         Lex(ccmp->lex);
-        if (ccmp->lex->cur_tok != '(')
-          ParseErr(ccmp, "Expected '(' after __branchless_choice.");
-        Lex(ccmp->lex);
+        EXPECT_TOK(ccmp, '(', "Expected '(' after __branchless_choice.");
         if (!ParseExpr(ccmp, PEF_NO_COMMA))
           ParseErr(ccmp, "Expected condition in __branchless_choice.");
         if (ccmp->lex->cur_tok != ',') ParseErr(ccmp, "Expected ',' in __branchless_choice.");
@@ -1609,8 +1588,7 @@ next:
         CirInsTail(ccmp->code_ctrl, ld);
         (ic = CirNew(ccmp->code_ctrl))->op = IC_TO_BOOL;
         CirInsTail(ccmp->code_ctrl, ic);
-        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_GOTO_IF, .misc = lbl_end});
-        CirInsTail(ccmp->code_ctrl, ic);
+        ic = EMIT_NODE(ccmp, .op = IC_GOTO_IF, .misc = lbl_end);
         if (!ParseExpr(ccmp, PEF_NO_COMMA))
           ParseErr(ccmp, "Expected expression after '?:'.");
         CIRNode *f_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
@@ -1619,30 +1597,24 @@ next:
         yf = CirNew(ccmp->code_ctrl);
         yf->op = IC_NOP; yf->flags = ICF_SCOPE_YIELD; yf->raw = f_raw;
         CirInsTail(ccmp->code_ctrl, yf);
-        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_LABEL, .misc = lbl_end});
-        CirInsTail(ccmp->code_ctrl, ic);
+        ic = EMIT_NODE(ccmp, .op = IC_LABEL, .misc = lbl_end);
       } else {
         // Standard ternary: c ? a : b
         CCodeMisc *lbl_false = CodeMiscNew(ccmp, CMT_LABEL);
         (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
         CirInsTail(ccmp->code_ctrl, ic);
-        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_GOTO_IF, .misc = lbl_false});
-        CirInsTail(ccmp->code_ctrl, ic);
+        ic = EMIT_NODE(ccmp, .op = IC_GOTO_IF, .misc = lbl_false);
         if (!ParseExpr(ccmp, 0))
           ParseErr(ccmp, "Expected true expression after '?'.");
-        if (ccmp->lex->cur_tok != ':')
-          ParseErr(ccmp, "Expected ':' in ternary expression.");
-        Lex(ccmp->lex);
+        EXPECT_TOK(ccmp, ':', "Expected ':' in ternary expression.");
         CIRNode *t_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
         t_raw = AssignRawTypeToNode(ccmp, t_root);
         t_cls = CIR_Class(t_root); t_dim = CIR_Dim(t_root); t_fun = CIR_Fun(t_root);
         yt = CirNew(ccmp->code_ctrl);
         yt->op = IC_NOP; yt->flags = ICF_SCOPE_YIELD; yt->raw = t_raw;
         CirInsTail(ccmp->code_ctrl, yt);
-        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_GOTO, .misc = lbl_end});
-        CirInsTail(ccmp->code_ctrl, ic);
-        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_LABEL, .misc = lbl_false});
-        CirInsTail(ccmp->code_ctrl, ic);
+        ic = EMIT_NODE(ccmp, .op = IC_GOTO, .misc = lbl_end);
+        ic = EMIT_NODE(ccmp, .op = IC_LABEL, .misc = lbl_false);
         if (!ParseExpr(ccmp, PEF_NO_COMMA))
           ParseErr(ccmp, "Expected false expression after ':'.");
         CIRNode *f_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
@@ -1651,8 +1623,7 @@ next:
         yf = CirNew(ccmp->code_ctrl);
         yf->op = IC_NOP; yf->flags = ICF_SCOPE_YIELD; yf->raw = f_raw;
         CirInsTail(ccmp->code_ctrl, yf);
-        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_LABEL, .misc = lbl_end});
-        CirInsTail(ccmp->code_ctrl, ic);
+        ic = EMIT_NODE(ccmp, .op = IC_LABEL, .misc = lbl_end);
       }
       if (t_raw == RT_F64 || f_raw == RT_F64) {
         res_raw = RT_F64;
@@ -1699,12 +1670,8 @@ next:
       if (!MemberFind(ccmp->lex->string, CIR_Class(ic2) - 1))
         ParseErr(ccmp, "Class '%s' is missing member '%s'\n",
                  CIR_Class(ic2)[-1].base.str, ccmp->lex->string);
-      CirSet(ic = CirNew(ccmp->code_ctrl),
-             (CIRNode){
-                 .op = IC_ARROW,
-                 .local_mem = MemberFind(ccmp->lex->string, CIR_Class(ic2) - 1),
-             });
-      CirInsTail(ccmp->code_ctrl, ic);
+      ic = EMIT_NODE(ccmp,
+         .op = IC_ARROW, .local_mem = MemberFind(ccmp->lex->string, CIR_Class(ic2) - 1));
       CIR_SetFun(ic, ic->local_mem->fun_ptr);
       Lex(ccmp->lex);
       binop_before = 0;
@@ -1722,12 +1689,8 @@ next:
       if (!MemberFind(ccmp->lex->string, CIR_Class(ic2)))
         ParseErr(ccmp, "Class '%s' is missing member '%s'\n",
                  CIR_Class(ic2)->base.str, ccmp->lex->string);
-      CirSet(ic = CirNew(ccmp->code_ctrl),
-             (CIRNode){
-                 .op = IC_DOT,
-                 .local_mem = MemberFind(ccmp->lex->string, CIR_Class(ic2)),
-             });
-      CirInsTail(ccmp->code_ctrl, ic);
+      ic = EMIT_NODE(ccmp,
+         .op = IC_DOT, .local_mem = MemberFind(ccmp->lex->string, CIR_Class(ic2)));
       Lex(ccmp->lex);
       binop_before = 0;
       POST_XXX_CHECK;
@@ -1830,8 +1793,7 @@ int64_t ParseErr(CCmpCtrl *ctrl, char *fmt, ...) {
  * Statement/declaration parsing probes 10-15 keywords sequentially on the
  * same identifier; caching on CLexer eliminates repeat HTT_KEYWORD probes. */
 static inline int32_t LexCurKw(CLexer *lex) {
-  if (lex->cur_tok != TK_NAME)
-    return -1;
+  P(lex->cur_tok != TK_NAME, -1);
   if (!lex->cur_kw_valid) {
     CHashKeyword *kw =
         (CHashKeyword *)HashFind(lex->string, Fs->hash_table, HTT_KEYWORD, 1);
@@ -1857,8 +1819,7 @@ static int64_t PeekKw(CCmpCtrl *ccmp, int64_t kwt) {
 // other class members named after a keyword remain valid on e2k.
 static void CheckE2kKeyword(CCmpCtrl *ccmp) {
   int32_t kw = LexCurKw(ccmp->lex);
-  if (kw < 0)
-    return;
+  PV(kw < 0);
   if (kw == TK_KW_ASM)
     ParseErr(ccmp, "Inline assembly is unavailable on e2k.");
   if (kw == TK_KW_REG || kw == TK_KW_NOREG)
@@ -1989,24 +1950,15 @@ not_label:
     }
     return 1;
   }
-  if (PrsTry(ccmp))
-    return 1;
-  if (PrsGoto(ccmp))
-    return 1;
-  if (PrsReturn(ccmp))
-    return 1;
-  if (PrsScope(ccmp))
-    return 1;
-  if (PrsIf(ccmp))
-    return 1;
-  if (PrsFor(ccmp))
-    return 1;
-  if (PrsSwitch(ccmp))
-    return 1;
-  if (PrsWhile(ccmp))
-    return 1;
-  if (PrsDo(ccmp))
-    return 1;
+  P(PrsTry(ccmp), 1);
+  P(PrsGoto(ccmp), 1);
+  P(PrsReturn(ccmp), 1);
+  P(PrsScope(ccmp), 1);
+  P(PrsIf(ccmp), 1);
+  P(PrsFor(ccmp), 1);
+  P(PrsSwitch(ccmp), 1);
+  P(PrsWhile(ccmp), 1);
+  P(PrsDo(ccmp), 1);
   if (PrsKw(ccmp, TK_KW_EXTERN)) {
     flags = PRSF_EXTERN;
   prs_global:
@@ -2081,8 +2033,7 @@ not_label:
         PrsDecl(ccmp, cls, &ccmp->cur_fun->base, NULL, flags, NULL);
       } else
         goto prs_global_loop;
-      if (is_func)
-        return 1;
+      P(is_func, 1);
       if (ccmp->lex->cur_tok == ',') {
         Lex(ccmp->lex);
         goto mloop;
@@ -2129,11 +2080,7 @@ not_label:
       }
     }
   fin_str:
-    CirSet(rpn = CirNew(ccmp->code_ctrl), (CIRNode){
-                               .op = IC_CALL,
-                               .length = argc,
-                           });
-    CirInsTail(ccmp->code_ctrl, rpn);
+    rpn = EMIT_NODE(ccmp,  .op = IC_CALL, .length = argc);
     if (ccmp->stmt_lvl == 1 && ccmp->cur_fun)
       ccmp->fun_last_exp =
           CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
@@ -2146,9 +2093,7 @@ not_label:
     return 1;
   }
   if (ParseExpr(ccmp, 0)) {
-    if (ccmp->lex->cur_tok != ';')
-      ParseErr(ccmp, "Expected a ';'.");
-    Lex(ccmp->lex);
+    EXPECT_TOK(ccmp, ';', "Expected a ';'.");
     if (ccmp->stmt_lvl == 1 && ccmp->cur_fun)
       ccmp->fun_last_exp =
           CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
@@ -2158,8 +2103,7 @@ not_label:
 }
 
 int64_t PrsStmt(CCmpCtrl *ccmp) {
-  if (!ccmp || !ccmp->code_ctrl)
-    return 0;
+  P(!ccmp || !ccmp->code_ctrl, 0);
   CIRNode *old = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next), *cur;
   // Nested statements (if/while bodies, blocks) must not supply the
   // function's implicit return value: only a top-level expression statement
@@ -2215,8 +2159,7 @@ static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
     cnt++;
     only = r;
   }
-  if (cnt != 1 || !only)
-    return false;
+  P(cnt != 1 || !only, false);
   if (only->op == IC_I64) {
     *out_i = only->integer;
     *is_f64 = false;
@@ -2233,8 +2176,7 @@ static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
   // Without the flag IC_STR is a symbol/reloc, so it must not be folded.
   if (only->op == IC_STR && (ccmp->flags & CCF_STRINGS_ON_HEAP) && only->misc) {
     CCodeMisc *m = (CCodeMisc *)only->misc;
-    if (!m->str)
-      return false;
+    P(!m->str, false);
     *out_i = (int64_t)m->str;
     // The normal IC_STR lowering marks the string stolen so CodeCtrlDel() does
     // not free it; do the same here while preserving m->str for any
@@ -2516,9 +2458,7 @@ char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
     }
     write_to += base->sz;
   }
-  if (ccmp->lex->cur_tok != '}')
-    ParseErr(ccmp, "Expected a '}'.");
-  Lex(ccmp->lex);
+  EXPECT_TOK(ccmp, '}', "Expected a '}'.");
   return write_to;
 }
 int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
@@ -2719,11 +2659,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
       }
     } else if (add_to) { // TODO is a local???
       Lex(ccmp->lex);
-      CirSet(rpn = CirNew(ccmp->code_ctrl), (CIRNode){
-                                 .op = IC_LOCAL,
-                                 .local_mem = lst,
-                             });
-      CirInsTail(ccmp->code_ctrl, rpn);
+      rpn = EMIT_NODE(ccmp,  .op = IC_LOCAL, .local_mem = lst);
       ParseExpr(ccmp, PEF_NO_COMMA);
       (rpn = CirNew(ccmp->code_ctrl))->op = IC_EQ;
       CirInsTail(ccmp->code_ctrl, rpn);
@@ -2795,11 +2731,7 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
         PrsArray(ccmp, glbl_var->var_class, glbl_var->dim.next,
                  glbl_var->data_addr);
       } else {
-        CirSet(rpn = CirNew(ccmp->code_ctrl), (CIRNode){
-                                   .op = IC_GLOBAL,
-                                   .global = glbl_var,
-                               });
-        CirInsTail(ccmp->code_ctrl, rpn);
+        rpn = EMIT_NODE(ccmp,  .op = IC_GLOBAL, .global = glbl_var);
         ParseExpr(ccmp, PEF_NO_COMMA);
         (rpn = CirNew(ccmp->code_ctrl))->op = IC_EQ;
         CirInsTail(ccmp->code_ctrl, rpn);
@@ -2832,8 +2764,7 @@ static inline void ExpectTok(CCmpCtrl *ccmp, int64_t tok, const char *msg) {
 }
 
 int64_t PrsWhile(CCmpCtrl *ccmp) {
-  if (!PrsKw(ccmp, TK_KW_WHILE))
-    return 0;
+  P(!PrsKw(ccmp, TK_KW_WHILE), 0);
   CCodeMisc *old_break = ccmp->code_ctrl->break_to;
   CCodeMisc *break_to = ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
   CCodeMisc *enter = CodeMiscNew(ccmp, CMT_LABEL);
@@ -2853,8 +2784,7 @@ int64_t PrsWhile(CCmpCtrl *ccmp) {
 }
 
 int64_t PrsDo(CCmpCtrl *ccmp) {
-  if (!PrsKw(ccmp, TK_KW_DO))
-    return 0;
+  P(!PrsKw(ccmp, TK_KW_DO), 0);
   CCodeMisc *enter = CodeMiscNew(ccmp, CMT_LABEL);
   CCodeMisc *old_break = ccmp->code_ctrl->break_to;
   EmitBranch(ccmp, IC_LABEL, enter);
@@ -2874,8 +2804,7 @@ int64_t PrsDo(CCmpCtrl *ccmp) {
 }
 
 int64_t PrsFor(CCmpCtrl *ccmp) {
-  if (!PrsKw(ccmp, TK_KW_FOR))
-    return 0;
+  P(!PrsKw(ccmp, TK_KW_FOR), 0);
   CCodeMisc *old_break = ccmp->code_ctrl->break_to;
   CCodeMisc *break_to = ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
   CCodeMisc *enter = CodeMiscNew(ccmp, CMT_LABEL);
@@ -2907,8 +2836,7 @@ int64_t PrsFor(CCmpCtrl *ccmp) {
 }
 
 int64_t PrsIf(CCmpCtrl *ccmp) {
-  if (!PrsKw(ccmp, TK_KW_IF))
-    return 0;
+  P(!PrsKw(ccmp, TK_KW_IF), 0);
   CCodeMisc *lbl_else = CodeMiscNew(ccmp, CMT_LABEL);
   ExpectTok(ccmp, '(', "Expected a '('.");
   ParseExpr(ccmp, 0);
@@ -2965,8 +2893,7 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     ParseErr(ccmp, "Malformed expression.");
   if (depth > 256)
     ParseErr(ccmp, "Expression too deeply nested.");
-  if (rpn->raw)
-    return rpn->raw;
+  P(rpn->raw, rpn->raw);
   PrsPrimCache *pc = PrsGetPrimCache();
 #define AssignRawTypeToNode(c, r) AssignRawTypeToNodeDepth((c), (r), depth + 1)
   switch (rpn->op) {
@@ -3447,8 +3374,7 @@ ret:;
   if (rpn->raw == RT_U0) {
     name = "U0";
   } else if (rpn->raw == RT_PTR) {
-    if (CIR_Class(rpn))
-      return rpn->raw;
+    P(CIR_Class(rpn), rpn->raw);
     name = "U8i";
   } else if (rpn->raw >= 0 &&
              (size_t)rpn->raw < sizeof(rt_names) / sizeof(rt_names[0]) &&
@@ -3646,8 +3572,7 @@ void ICFree(CCodeCtrl *cc, CIRNode *ic) {
 }
 
 int64_t PrsReturn(CCmpCtrl *ccmp) { // YES
-  if (!PrsKw(ccmp, TK_KW_RETURN))
-    return 0;
+  P(!PrsKw(ccmp, TK_KW_RETURN), 0);
   if (c_stmt_expr_depth > 0)
     ParseErr(ccmp, "'return' not allowed inside statement expression.");
   ccmp->has_return = 1;
@@ -3658,11 +3583,7 @@ int64_t PrsReturn(CCmpCtrl *ccmp) { // YES
   if (ccmp->lex->cur_tok == ';') {
     if (ccmp->cur_fun->return_class->raw_type != RT_U0)
       ParseWarn(ccmp, "Empty return in non-U0 function.");
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_I64,
-                              .integer = 0,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
+    ic = EMIT_NODE(ccmp,  .op = IC_I64, .integer = 0);
     CirInsTail(ccmp->code_ctrl, ret);
     Lex(ccmp->lex);
     return 1;
@@ -3679,9 +3600,7 @@ int64_t PrsReturn(CCmpCtrl *ccmp) { // YES
     CirInsTail(ccmp->code_ctrl, ic);
   }
   CirInsTail(ccmp->code_ctrl, ret);
-  if (ccmp->lex->cur_tok != ';')
-    ParseErr(ccmp, "Expected a ';'");
-  Lex(ccmp->lex);
+  EXPECT_TOK(ccmp, ';', "Expected a ';'");
   return 1;
 }
 typedef struct CSubSwitch {
@@ -3698,8 +3617,7 @@ typedef struct CSwitchCase {
 AIWN_DEFINE_SORT(SortSwitchRanges, CSwitchRange, SWITCH_RANGE_LESS)
 
 int64_t PrsSwitch(CCmpCtrl *cctrl) {
-  if (!PrsKw(cctrl, TK_KW_SWITCH))
-    return 0;
+  P(!PrsKw(cctrl, TK_KW_SWITCH), 0);
   int64_t old_flags = cctrl->flags;
   CIRNode *tmpir, *label, *switch_ir;
   CSwitchCase *header = NULL, *tmps;
@@ -3783,19 +3701,11 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       }
 
       // Make a label
-      CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
-                                   .op = IC_LABEL,
-                                   .misc = CodeMiscNew(cctrl, CMT_LABEL),
-                               });
-      CirInsTail(cctrl->code_ctrl, label);
+      label = EMIT_NODE(cctrl,  .op = IC_LABEL, .misc = CodeMiscNew(cctrl, CMT_LABEL));
       // There is a subswitch if the last item in the CQue doesnt point to
       // itself
       if (&subs.base != (CQue *)(tmpss = (CSubSwitch *)subs.base.last)) {
-        CirSet(tmpir = CirNew(cctrl->code_ctrl), (CIRNode){
-                                     .op = IC_SUB_CALL,
-                                     .misc = tmpss->lb_start,
-                                 });
-        CirInsTail(cctrl->code_ctrl, tmpir);
+        tmpir = EMIT_NODE(cctrl,  .op = IC_SUB_CALL, .misc = tmpss->lb_start);
       }
       int64_t lo, hi;
       if (cctrl->lex->cur_tok == ':') {
@@ -3873,11 +3783,7 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
       (tmpir = CirNew(cctrl->code_ctrl))->op = IC_NOP;
       CirInsTail(cctrl->code_ctrl, tmpir);
       // Make a end label
-      CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
-                                   .op = IC_LABEL,
-                                   .misc = tmpss->lb_exit,
-                               });
-      CirInsTail(cctrl->code_ctrl, label);
+      label = EMIT_NODE(cctrl,  .op = IC_LABEL, .misc = tmpss->lb_exit);
       cctrl->code_ctrl->break_to = tmpss->prev_break_to;
       A_FREE(tmpss);
       if (cctrl->lex->cur_tok != ':') {
@@ -4012,81 +3918,40 @@ int64_t PrsTry(CCmpCtrl *cctrl) {
   // we know this really is a `try`, otherwise they leak into the code_misc
   // list and slow down every linear misc scan in the compiler.
   CCodeMisc *catch_misc, *exit_misc;
-  if (!PrsKw(cctrl, TK_KW_TRY))
-    return 0;
+  P(!PrsKw(cctrl, TK_KW_TRY), 0);
   catch_misc = CodeMiscNew(cctrl, CMT_LABEL);
   exit_misc = CodeMiscNew(cctrl, CMT_LABEL);
   // AIWNIOS_SetJmp(SysTry())
-  CirSet(rpn = CirNew(cctrl->code_ctrl),
-         (CIRNode){
-             .op = IC_GLOBAL,
-             .global = (CHashGlblVar *)HashFind("AIWNIOS_SetJmp",
-                                                Fs->hash_table, HTT_FUN, 1),
-         });
-  CirInsTail(cctrl->code_ctrl, rpn);
-  CirSet(rpn = CirNew(cctrl->code_ctrl),
-         (CIRNode){
-             .op = IC_GLOBAL,
-             .global = (CHashGlblVar *)HashFind("SysTry", Fs->hash_table,
-                                                HTT_FUN, 1),
-         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,
+         .op = IC_GLOBAL, .global = (CHashGlblVar *)HashFind("AIWNIOS_SetJmp", Fs->hash_table, HTT_FUN, 1));
+  rpn = EMIT_NODE(cctrl,
+         .op = IC_GLOBAL, .global = (CHashGlblVar *)HashFind("SysTry", Fs->hash_table, HTT_FUN, 1));
   (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
   CirInsTail(cctrl->code_ctrl, rpn);
-  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
-                             .op = IC_CALL,
-                             .length = 1,
-                         });
-  CirInsTail(cctrl->code_ctrl, rpn);
-  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
-                             .op = IC_GOTO_IF,
-                             .misc = catch_misc,
-                         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,  .op = IC_CALL, .length = 1);
+  rpn = EMIT_NODE(cctrl,  .op = IC_GOTO_IF, .misc = catch_misc);
   // See below note
   PrsStmt(cctrl);
   // We will call SysUntry if we succesful got through the try block
-  CirSet(rpn = CirNew(cctrl->code_ctrl),
-         (CIRNode){
-             .op = IC_GLOBAL,
-             .global = (CHashGlblVar *)HashFind("SysUntry", Fs->hash_table,
-                                                HTT_FUN, 1),
-         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,
+         .op = IC_GLOBAL, .global = (CHashGlblVar *)HashFind("SysUntry", Fs->hash_table, HTT_FUN, 1));
   (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
   CirInsTail(cctrl->code_ctrl, rpn);
-  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
-                             .op = IC_GOTO,
-                             .misc = exit_misc,
-                         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,  .op = IC_GOTO, .misc = exit_misc);
   //
   if (!PrsKw(cctrl, TK_KW_CATCH))
     ParseErr(cctrl, "Expected 'catch'.");
   // Catch label is here
-  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
-                             .op = IC_LABEL,
-                             .misc = catch_misc,
-                         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,  .op = IC_LABEL, .misc = catch_misc);
   // Our catch block
   PrsStmt(cctrl);
   // Call EndCatch
-  CirSet(rpn = CirNew(cctrl->code_ctrl),
-         (CIRNode){
-             .op = IC_GLOBAL,
-             .global = (CHashGlblVar *)HashFind("EndCatch", Fs->hash_table,
-                                                HTT_FUN, 1),
-         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,
+         .op = IC_GLOBAL, .global = (CHashGlblVar *)HashFind("EndCatch", Fs->hash_table, HTT_FUN, 1));
   (rpn = CirNewTail(cctrl->code_ctrl))->op = IC_CALL;
   CirInsTail(cctrl->code_ctrl, rpn);
   // Exit label is here
-  CirSet(rpn = CirNew(cctrl->code_ctrl), (CIRNode){
-                             .op = IC_LABEL,
-                             .misc = exit_misc,
-                         });
-  CirInsTail(cctrl->code_ctrl, rpn);
+  rpn = EMIT_NODE(cctrl,  .op = IC_LABEL, .misc = exit_misc);
   return 1;
 }
 //
@@ -4165,20 +4030,17 @@ static _Thread_local CAsmRelocEntry *asm_reloc_reg;
 static _Thread_local int asm_reloc_reg_n, asm_reloc_reg_cap;
 
 void __HC_AsmRelocRegister(char *bytes, CAsmReloc *relocs, int64_t nreloc) {
-  if (!bytes || !relocs || nreloc <= 0)
-    return;
+  PV(!bytes || !relocs || nreloc <= 0);
   if (asm_reloc_reg_n == asm_reloc_reg_cap) {
     int cap = asm_reloc_reg_cap ? asm_reloc_reg_cap * 2 : 16;
     CAsmRelocEntry *p = realloc(asm_reloc_reg, (size_t)cap * sizeof *p);
-    if (!p)
-      return;
+    PV(!p);
     asm_reloc_reg = p;
     asm_reloc_reg_cap = cap;
   }
   CAsmRelocArray *a =
       malloc(sizeof(CAsmRelocArray) + (size_t)nreloc * sizeof(CAsmReloc));
-  if (!a)
-    return;
+  PV(!a);
   a->n = (int32_t)nreloc;
   memcpy(a->v, relocs, (size_t)nreloc * sizeof(CAsmReloc));
   asm_reloc_reg[asm_reloc_reg_n].key = bytes;
@@ -4208,8 +4070,7 @@ CCodeMisc *AddRelocMisc(CCmpCtrl *cctrl, char *name) {
   for (CCodeMisc *reloc = (CCodeMisc *)head->next; &reloc->base != head;
        reloc = (CCodeMisc *)reloc->base.next) {
     if (reloc->type == CMT_RELOC_U64) {
-      if (!strcmp(reloc->str, name))
-        return reloc;
+      P(!strcmp(reloc->str, name), reloc);
     }
   }
   CCodeMisc *reloc = CodeMiscNew(cctrl, CMT_RELOC_U64);

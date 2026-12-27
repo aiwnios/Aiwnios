@@ -1,6 +1,7 @@
 #include "aiwn_arch.h"
 #include "aiwn_hash.h"
 #include "aiwn_lexparser.h"
+#include "aiwn_dsl.h"
 #include "aiwn_mem.h"
 #include "aiwn_sort.h"
 #include <math.h>
@@ -32,8 +33,7 @@ static int64_t F64Bits(double d) {
 static int64_t PtrWidthOfRPN(CCodeCtrl *cc, CIRNode *rpn) {
   int64_t r = 1;
   CHashClass *cls = CIR_Class(rpn);
-  if (!cls)
-    return 1;
+  P(!cls, 1);
   if (HcClassIsHoly(cc, cls)) {
     // HolyC allocates the pointer-star variants contiguously with its own
     // packed CHashClass stride, not the C struct's stride.
@@ -248,8 +248,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       list[cnt++] = rpn;
     }
   }
-  if (!cnt)
-    return;
+  PV(!cnt);
 
   for (cnt2 = 0; cnt2 != cnt; cnt2++) {
     rpn = list[cnt2];
@@ -730,8 +729,7 @@ AIWN_DEFINE_SORT(OptMemberVarSortScore, COptMemberVar, OPT_MV_SCORE_LESS)
 AIWN_DEFINE_SORT(OptMemberVarSortSize, COptMemberVar, OPT_MV_SZ_LESS)
 
 static int64_t place_frame_slot(CMemberLst *m, int64_t off) {
-  if (m->reg != REG_NONE || (m->flags & MLF_STATIC))
-    return off;
+  P(m->reg != REG_NONE || (m->flags & MLF_STATIC), off);
   int64_t align;
   switch (m->member_class->raw_type) {
   case RT_U0: case RT_U8i: case RT_I8i: align = 1; break;
@@ -771,8 +769,7 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
   COptMemberVar *mv = NULL;
   CIRNode *rpn, *next;
   int64_t i, cnt, ireg, freg, off;
-  if (!cctrl->cur_fun)
-    return;
+  PV(!cctrl->cur_fun);
   cnt = cctrl->cur_fun->base.member_cnt;
   if (!legacy_opt) {
     // Ordinary locals get declaration-order slots. Explicit bindings alone

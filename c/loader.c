@@ -3,6 +3,7 @@
 #  include "e2k_encode.h"
 #endif
 #include "aiwn_asm.h"
+#include "aiwn_dsl.h"
 #include "aiwn_lexparser.h"
 #include "aiwn.h"
 #include "aiwn_fs.h"
@@ -23,6 +24,7 @@ typedef struct _CHashImport {
 } _CHashImport;
 
 #define IET_END 0
+#define BINM_TAG AIWN_LOAD_AS(int32_t, "BINM")
 // AOT asm global-VALUE immediates, deferred until after IET_MAIN (LoadPass2).
 #define IET_ASM_IMM_DEREF32 26
 #define IET_ASM_IMM_DEREF64 27
@@ -187,14 +189,14 @@ int64_t STK_AiwnE2kTextInfo(int64_t *words) {
 static uint32_t E2kLabelBytes(const char *p, const char *end, uint32_t code) {
   if (end - p < 4) return 0;
   uint32_t size;
-  memcpy(&size, p, sizeof size);
+  size = AIWN_LOAD_AS(uint32_t, p);
   p += 4;
   if (!size || size > (size_t)(end - p)) return 0;
   end = p + size;
   while (p < end) {
     if (end - p < 6 || !p[4]) return 0;
     uint32_t offset;
-    memcpy(&offset, p, sizeof offset);
+    offset = AIWN_LOAD_AS(uint32_t, p);
     if ((offset & 7) || offset >= code) return 0;
     p = memchr(p + 4, 0, (size_t)(end - p - 4));
     if (!p) return 0;
@@ -226,10 +228,10 @@ static int64_t Is12Bit(int64_t i) {
    signed 26-bit word displacement. */
 static void PatchAArch64Branch(char *site, int64_t target) {
   uint32_t word;
-  memcpy(&word, MemGetWritePtr(site), sizeof word);
+  word = AIWN_LOAD_AS(uint32_t, MemGetWritePtr(site));
   int64_t delta = target - (int64_t)(uintptr_t)site;
   word = (word & 0xfc000000u) | ((uint32_t)(delta >> 2) & 0x03ffffffu);
-  memcpy(MemGetWritePtr(site), &word, sizeof word);
+  AIWN_STORE_AS(uint32_t, MemGetWritePtr(site), word);
   AIWN_CLEAR_CACHE(MemGetExecPtr(site),
                           (char *)MemGetExecPtr(site) + sizeof word);
 }
@@ -240,14 +242,6 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
   int64_t i, etype = -1, offset;
   CHashExport *tmpex = NULL;
   int64_t first = 1;
-  // GNU extension, copied from TINE(https://github.com/eb-lan/TINE)
-  // it compiles down to a mov call anyway so it doesn't hurt speed
-#define READ_NUM(x, T)                                                         \
-  ({                                                                           \
-    T ret;                                                                     \
-    memcpy(&ret, x, sizeof(T));                                                \
-    ret;                                                                       \
-  })
   while ((!buf_end || src < buf_end) && (etype = (unsigned char)*src++)) {
     char *entry_start = src - 1;
 #if AIWN_ARCH_E2K
@@ -258,11 +252,8 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
       return;
     }
 #endif
-    if (buf_end && buf_end - src < 4) {
-      *_src = (char *)buf_end;
-      return;
-    }
-    i = READ_NUM(src, int32_t);
+    if (buf_end && buf_end - src < 4) { *_src = (char *)buf_end; return; }
+    i = AIWN_LOAD_AS(int32_t, src);
     src += 4;
     switch (etype) {
     case IET_REL_I0 ... IET_REL_RISCV:
@@ -270,11 +261,8 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
     case AIWN_IET_E2K_LITERAL64:
 #endif
     case IET_REL_AARCH64_CALL:
-      if (buf_end && buf_end - src < 4) {
-        *_src = (char *)buf_end;
-        return;
-      }
-      offset = READ_NUM(src, int32_t);
+      if (buf_end && buf_end - src < 4) { *_src = (char *)buf_end; return; }
+      offset = AIWN_LOAD_AS(int32_t, src);
       src += 4;
       break;
     default:
@@ -283,10 +271,7 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
     st_ptr = src;
     if (buf_end) {
       char *nul = memchr(st_ptr, 0, (size_t)(buf_end - st_ptr));
-      if (!nul) {
-        *_src = (char *)buf_end;
-        return;
-      }
+      if (!nul) { *_src = (char *)buf_end; return; }
       src = nul + 1;
     } else {
       src += strlen(st_ptr) + 1;
@@ -321,13 +306,13 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
 #  define REL(T)                                                               \
     {                                                                          \
       size_t off = OFF(T);                                                     \
-      memcpy(MemGetWritePtr(ptr2), &off, sizeof(T));                           \
+      AIWN_STORE_AS(T, MemGetWritePtr(ptr2), off);                           \
       AIWN_CLEAR_CACHE(MemGetExecPtr(ptr2),                             \
                               (char *)MemGetExecPtr(ptr2) + sizeof(T));        \
     }
 #  define IMM(T)                                                               \
     {                                                                          \
-      memcpy(MemGetWritePtr(ptr2), &i, sizeof(T));                             \
+      AIWN_STORE_AS(T, MemGetWritePtr(ptr2), i);                             \
       AIWN_CLEAR_CACHE(MemGetExecPtr(ptr2),                             \
                               (char *)MemGetExecPtr(ptr2) + sizeof(T));        \
     }
@@ -335,11 +320,11 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
 #  define REL(T)                                                               \
     {                                                                          \
       size_t off = OFF(T);                                                     \
-      memcpy(MemGetWritePtr(ptr2), &off, sizeof(T));                           \
+      AIWN_STORE_AS(T, MemGetWritePtr(ptr2), off);                           \
     }
 #  define IMM(T)                                                               \
     {                                                                          \
-      memcpy(MemGetWritePtr(ptr2), &i, sizeof(T));                             \
+      AIWN_STORE_AS(T, MemGetWritePtr(ptr2), i);                             \
     }
 
 #endif
@@ -440,8 +425,8 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
         // dual mapping on OpenBSD/NetBSD.
         char *rw = MemGetWritePtr(ptr2);
         int32_t hi, lo;
-        memcpy(&hi, rw, sizeof hi);
-        memcpy(&lo, rw + 4, sizeof lo);
+        hi = AIWN_LOAD_AS(int32_t, rw);
+        lo = AIWN_LOAD_AS(int32_t, rw + 4);
         switch (hi >> 12) {
         default:
         case 1:
@@ -454,8 +439,8 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
             hi |= ((idx >> 12) + 1) << 12;
             lo |= low12 << 20;
           }
-          memcpy(rw, &hi, sizeof hi);
-          memcpy(rw + 4, &lo, sizeof lo);
+          AIWN_STORE_AS(int32_t, rw, hi);
+          AIWN_STORE_AS(int32_t, rw + 4, lo);
           AIWN_CLEAR_CACHE(MemGetExecPtr(ptr2),
                                   (char *)MemGetExecPtr(ptr2) + 8);
           break;
@@ -517,53 +502,50 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
   const int64_t image_bytes = src - module_base;
 #endif
   while (src < buf_end && (etype = (unsigned char)*src++)) {
-    if (buf_end - src < 4)
-      return false;
-    i = READ_NUM(src, int32_t);
+    P(buf_end - src < 4, false);
+    i = AIWN_LOAD_AS(int32_t, src);
     src += 4;
     switch (etype) {
 #if AIWN_ARCH_E2K
     case AIWN_IET_E2K_LABELLED_EXPORT:
     case AIWN_IET_E2K_TEXT_EXPORT: {
       if (buf_end - src < 6 || !src[4])
-        throw(READ_NUM("BINM", int32_t));
-      uint32_t bytes = READ_NUM(src, uint32_t);
+        throw(BINM_TAG);
+      uint32_t bytes = AIWN_LOAD_AS(uint32_t, src);
       if (i < 0 || (i & 7) || bytes < 8 || (bytes & 7) ||
           i + (int64_t)bytes > image_bytes ||
           !memchr(src + 4, 0, (size_t)(buf_end - src - 4)))
-        throw(READ_NUM("BINM", int32_t));
+        throw(BINM_TAG);
       src += 4;
       break;
     }
     case AIWN_IET_E2K_MODULE64:
     case AIWN_IET_E2K_LITERAL64:
       if (buf_end - src < 5 || i < 0 || (i & 3) || i > image_bytes - 8)
-        throw(READ_NUM("BINM", int32_t));
+        throw(BINM_TAG);
       if (etype == AIWN_IET_E2K_MODULE64) {
-        int32_t off = READ_NUM(src, int32_t);
+        int32_t off = AIWN_LOAD_AS(int32_t, src);
         if (src[4] || off < 0 || off >= image_bytes)
-          throw(READ_NUM("BINM", int32_t));
+          throw(BINM_TAG);
         PatchE2kLiteral(module_base + i, (uintptr_t)module_base + (uint32_t)off, 0);
         src += 5;
         continue;
       }
       if (!src[4] || !memchr(src + 4, 0, (size_t)(buf_end - src - 4)))
-        throw(READ_NUM("BINM", int32_t));
+        throw(BINM_TAG);
       src -= 5; // hand the complete named record to the import resolver
       LoadOneImport(&src, module_base, ld_flags, buf_end);
       continue;
 #endif
     case IET_REL_I0 ... IET_REL_RISCV:
     case IET_REL_AARCH64_CALL:
-      if (buf_end - src < 4)
-        return false;
+      P(buf_end - src < 4, false);
       src += 4;
       break;
     }
     st_ptr = src;
     char *nul = memchr(st_ptr, 0, (size_t)(buf_end - st_ptr));
-    if (!nul)
-      return false;
+    P(!nul, false);
     src = nul + 1;
     switch (etype) {
 #if AIWN_ARCH_E2K
@@ -586,10 +568,10 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
       };
 #if AIWN_ARCH_E2K
       if (etype == AIWN_IET_E2K_TEXT_EXPORT || etype == AIWN_IET_E2K_LABELLED_EXPORT)
-        tmpex->guest_text_bytes = READ_NUM(st_ptr - 4, uint32_t);
+        tmpex->guest_text_bytes = AIWN_LOAD_AS(uint32_t, st_ptr - 4);
       if (etype == AIWN_IET_E2K_LABELLED_EXPORT) {
         uint32_t n = E2kLabelBytes(src, buf_end, tmpex->guest_text_bytes);
-        if (!n) throw(READ_NUM("BINM", int32_t));
+        if (!n) throw(BINM_TAG);
         tmpex->guest_labels = src + 4;
         tmpex->guest_label_bytes = n;
         src += 4 + (size_t)n;
@@ -619,34 +601,27 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
                 ? (st_ptr - 9)
                 : (st_ptr - 5);
       LoadOneImport(&src, module_base, ld_flags, buf_end);
-      if (src > buf_end)
-        return false;
+      P(src > buf_end, false);
       break;
     case IET_ABS_ADDR:
       cnt = i;
-      if (cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 4)
-        return false;
-      for (j = 0; j < cnt; j++) {
-        int32_t rel = READ_NUM(src, int32_t);
+      P(cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 4, false);
+      DOi(j, cnt, {
+        int32_t rel = AIWN_LOAD_AS(int32_t, src);
         src += 4;
-        if (rel < 0 || (size_t)rel + sizeof(int64_t) > (size_t)(buf_end - module_base))
-          return false;
+        P(rel < 0 || (size_t)rel + sizeof(int64_t) > (size_t)(buf_end - module_base), false);
         ptr2 = module_base + rel;
         // Changed to 64bit by nroot
-        uint64_t off = 0;
-        memcpy(&off, ptr2, sizeof(uint64_t));
-        off += (uintptr_t)module_base;
-
+        uint64_t off = AIWN_LOAD_AS(uint64_t, ptr2) + (uintptr_t)module_base;
         // MemGetWritePtr for OpenBSD sexy mapping,ask nroot
-        memcpy(MemGetWritePtr(ptr2), &off, sizeof(uint64_t));
-      }
+        AIWN_STORE_AS(uint64_t, MemGetWritePtr(ptr2), off);
+      });
       break;
     case IET_CODE_HEAP:
     case IET_ZEROED_CODE_HEAP:
-      if (buf_end - src < 4)
-        return false;
+      P(buf_end - src < 4, false);
       {
-        int32_t hsz = READ_NUM(src, int32_t);
+        int32_t hsz = AIWN_LOAD_AS(int32_t, src);
         src += 4;
         if (hsz < 0 || hsz > (64 * 1024 * 1024))
           return false;
@@ -667,29 +642,22 @@ static bool LoadPass1(char *src, char *module_base, int64_t ld_flags,
         HashAdd(&tmpex->base, Fs->hash_table);
       }
       cnt = i;
-      if (cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 8)
-        return false;
-      for (j = 0; j < cnt; j++) {
-        int32_t rel = READ_NUM(src, int32_t);
-        src += 4;
-        int64_t off = READ_NUM(src, int32_t);
-        src += 4;
-        if (rel < 0 || (size_t)rel + sizeof(int64_t) > (size_t)(buf_end - module_base))
-          return false;
-        ptr2 = module_base + rel;
-        uint64_t val = (uint64_t)off + (uintptr_t)ptr3;
-        memcpy(MemGetWritePtr(ptr2), &val,
-               sizeof(uint64_t)); // MemGetWritePtr for OpenBSD
-      }
+      P(cnt < 0 || (uint64_t)cnt > (uint64_t)(buf_end - src) / 8, false);
+      DOi(j, cnt, {
+        int32_t rel = AIWN_LOAD_AS(int32_t, src);
+        int64_t off = AIWN_LOAD_AS(int32_t, src + 4);
+        src += 8;
+        P(rel < 0 || (size_t)rel + sizeof(int64_t) > (size_t)(buf_end - module_base), false);
+        AIWN_STORE_AS(uint64_t, MemGetWritePtr(module_base + rel),
+                      (uint64_t)off + (uintptr_t)ptr3); // MemGetWritePtr for OpenBSD
+      });
       break;
     case IET_DATA_HEAP:
     case IET_ZEROED_DATA_HEAP:
-      if (buf_end - src < 8)
-        return false;
-      cnt = READ_NUM(src, int64_t);
+      P(buf_end - src < 8, false);
+      cnt = AIWN_LOAD_AS(int64_t, src);
       src += 8;
-      if (cnt < 0 || cnt > buf_end - src)
-        return false;
+      P(cnt < 0 || cnt > buf_end - src, false);
       ptr3 = (cnt > 0) ? A_CALLOC(cnt, NULL) : NULL;
       if (cnt > 0 && ptr3)
         memcpy(MemGetWritePtr(ptr3), src, cnt); // MemGetWritePtr For openBSD
@@ -710,7 +678,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
   while (src < buf_end && (etype = (unsigned char)*src++)) {
     if (buf_end - src < 4)
       return;
-    i = READ_NUM(src, int32_t);
+    i = AIWN_LOAD_AS(int32_t, src);
     src += 4;
     switch (etype) {
 #if AIWN_ARCH_E2K
@@ -734,8 +702,8 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     switch (etype) {
 #if AIWN_ARCH_E2K
     case AIWN_IET_E2K_LABELLED_EXPORT: {
-      uint32_t n = E2kLabelBytes(src, buf_end, READ_NUM(st_ptr - 4, uint32_t));
-      if (!n) throw(READ_NUM("BINM", int32_t));
+      uint32_t n = E2kLabelBytes(src, buf_end, AIWN_LOAD_AS(uint32_t, st_ptr - 4));
+      if (!n) throw(BINM_TAG);
       src += 4 + (size_t)n;
       break;
     }
@@ -744,7 +712,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
 #if AIWN_ARCH_E2K
       if (i < 0 || i >= image_bytes || (i & 7) ||
           air_e2k_target_padding((uintptr_t)(module_base + i)))
-        throw(READ_NUM("BINM", int32_t));
+        throw(BINM_TAG);
 #else
       if (i < 0 || i >= buf_end - module_base)
         return;
@@ -774,7 +742,7 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
     case IET_ZEROED_DATA_HEAP:
       if (buf_end - src < 8)
         return;
-      cnt2 = READ_NUM(src, int64_t);
+      cnt2 = AIWN_LOAD_AS(int64_t, src);
       if (i < 0 || cnt2 < 0 || cnt2 > buf_end - src - 8 ||
           (uint64_t)i > (uint64_t)(buf_end - src - 8 - cnt2) / (sizeof(int32_t) * 2))
         return;
@@ -790,12 +758,12 @@ static void LoadPass2(char *src, char *module_base, const char *buf_end) {
 static void LoadPass3(void) {
   for (int j = 0; j < aot_deref_cnt; j++) {
     uint64_t v = 0;
-    memcpy(&v, aot_deref_slot[j], sizeof v);
+    v = AIWN_LOAD_AS(uint64_t, aot_deref_slot[j]);
     if (aot_deref_width[j] == 4) {
       uint32_t v32 = (uint32_t)v;
-      memcpy(MemGetWritePtr(aot_deref_site[j]), &v32, 4);
+      AIWN_STORE_AS(uint32_t, MemGetWritePtr(aot_deref_site[j]), v32);
     } else {
-      memcpy(MemGetWritePtr(aot_deref_site[j]), &v, 8);
+      AIWN_STORE_AS(uint64_t, MemGetWritePtr(aot_deref_site[j]), v);
     }
 #if !AIWN_ARCH_WASM
     AIWN_CLEAR_CACHE(MemGetExecPtr(aot_deref_site[j]),
@@ -864,7 +832,7 @@ static void RewriteSegments(CBinFile *bin) {
     // 0x25 ==  p[4]         && // sib disp32
     // 0xF0 == (p[5] & 0xF0) && // Fs displacement is F0, Gs is F8
     // ... rest of disp32 little-endian (0)
-    w = READ_NUM(p, uint64_t) & __builtin_bswap64(0xFFFBFFC7FFF0FFFF);
+    w = AIWN_LOAD_AS(uint64_t, p) & __builtin_bswap64(0xFFFBFFC7FFF0FFFF);
     if (w == __builtin_bswap64(0x65488B0425F00000) && !p[8])
       *p = 0x64, n = 9; // rewrite gs to fs, skip instruction
     else
@@ -893,7 +861,7 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   CBinFile *bfh;
   CBinFile *bfh_addr;
   if (size < (int64_t)sizeof(CBinFile)) {
-    throw(READ_NUM("BINM", int32_t));
+    throw(BINM_TAG);
   }
   {
     CBinFile hdr;
@@ -901,10 +869,10 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
 #if AIWN_ARCH_E2K
     if (hdr.module_align_bits != 12 || hdr.file_size != size ||
         memcmp(hdr.abi, "E2K", sizeof hdr.abi))
-      throw(READ_NUM("BINM", int32_t));
+      throw(BINM_TAG);
 #elif AIWN_BIG_ENDIAN
     if (hdr.file_size != size || memcmp(hdr.abi, "S390", sizeof hdr.abi))
-      throw(READ_NUM("BINM", int32_t));
+      throw(BINM_TAG);
 #else
     /* Accept only this host's little-endian ABI tags (see CMain.HC). The
      * header's file_size may be shorter than the buffer: HCRT2.BIN can carry
@@ -927,16 +895,16 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
       abi_ok |= !memcmp(hdr.abi, host_abis[i], sizeof hdr.abi);
     if (!abi_ok || hdr.file_size < (int64_t)sizeof(CBinFile) ||
         hdr.file_size > size)
-      throw(READ_NUM("BINM", int32_t));
+      throw(BINM_TAG);
 #endif
     if (hdr.module_align_bits < 0 || hdr.module_align_bits > 30 ||
         hdr.patch_table_offset < (int64_t)sizeof(CBinFile) ||
         hdr.patch_table_offset >= size) {
-      throw(READ_NUM("BINM", int32_t));
+      throw(BINM_TAG);
     }
     module_align = (int64_t)(1ULL << (unsigned)hdr.module_align_bits);
     if (!module_align) {
-      throw(READ_NUM("BINM", int32_t));
+      throw(BINM_TAG);
     }
   }
   CHeapCtrl *hc = HeapCtrlInit(NULL, Fs, 1);
@@ -946,7 +914,7 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   char *raw_buf = A_MALLOC(size + 4096, hc);
   if (!raw_buf) {
     SetWriteNP(old);
-    throw(READ_NUM("BINM", int32_t));
+    throw(BINM_TAG);
   }
   uintptr_t data_off = offsetof(CBinFile, data);
   uintptr_t aligned_data = (((uintptr_t)raw_buf + data_off) + 4095u) & ~(uintptr_t)4095u;
@@ -1208,7 +1176,7 @@ char *LoadMainsWasm(char *src, char *module_base) {
         break;
       char *osrc = src;
       src++;
-      i = READ_NUM(src, int32_t);
+      i = AIWN_LOAD_AS(int32_t, src);
       src += 4;
       if (etype >= IET_REL_I0 && etype <= IET_REL_RISCV)
         /* Special has form [BINOFF,OFFSET] */
@@ -1221,15 +1189,15 @@ char *LoadMainsWasm(char *src, char *module_base) {
            [module bytes].  One instantiation installs every image function
            at base+ordinal and restores the image's data segment. */
         int64_t base, n, datalen, dstart, modlen;
-        memcpy(&base, src, sizeof base);
+        base = AIWN_LOAD_AS(uint64_t, src);
         src += sizeof base;
-        memcpy(&n, src, sizeof n);
+        n = AIWN_LOAD_AS(uint32_t, src);
         src += sizeof n;
-        memcpy(&datalen, src, sizeof datalen);
+        datalen = AIWN_LOAD_AS(uint32_t, src);
         src += sizeof datalen;
-        memcpy(&dstart, src, sizeof dstart);
+        dstart = AIWN_LOAD_AS(uint32_t, src);
         src += sizeof dstart;
-        memcpy(&modlen, src, sizeof modlen);
+        modlen = AIWN_LOAD_AS(uint32_t, src);
         src += sizeof modlen;
         if (pass == 0) {
           AiwnWasmBundleRemember((uint8_t *)src, (size_t) modlen);
@@ -1315,7 +1283,7 @@ char *LoadMainsWasm(char *src, char *module_base) {
         break;
       case IET_DATA_HEAP:
       case IET_ZEROED_DATA_HEAP:
-        cnt2 = READ_NUM(src, int64_t);
+        cnt2 = AIWN_LOAD_AS(int64_t, src);
         src += 8 + sizeof(int32_t) * i * 2 + cnt2;
         break;
       }

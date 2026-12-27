@@ -1,6 +1,7 @@
 #include "aiwn_arch.h"
 #include "aiwn_wasm.h"
 #include "aiwn.h"
+#include "aiwn_dsl.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
@@ -81,8 +82,7 @@ static int64_t aiwn_owner_get2(int64_t task) {
   return core;
 }
 static void aiwn_owner_del(int64_t task) {
-  if (!task)
-    return;
+  PV(!task);
   uint64_t mask = AIWN_TASK_OWNER_SLOTS - 1;
   uint64_t i = aiwn_owner_hash(task);
   aiwn_owner_lock();
@@ -147,8 +147,7 @@ static uint8_t *aiwn_jit_reg_ptr = NULL;
 static int aiwn_jit_reg_init_lock = 0;
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmJitRegAddress(void) {
   uint8_t *p = __atomic_load_n(&aiwn_jit_reg_ptr, __ATOMIC_ACQUIRE);
-  if (p)
-    return (int64_t)(uintptr_t)p;
+  P(p, (int64_t)(uintptr_t)p);
   while (__atomic_exchange_n(&aiwn_jit_reg_init_lock, 1, __ATOMIC_ACQUIRE))
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
   p = __atomic_load_n(&aiwn_jit_reg_ptr, __ATOMIC_RELAXED);
@@ -193,11 +192,9 @@ EM_JS(void, AiwnWasmSetClipboard, (const char *text), {
 });
 
 EM_JS(int64_t, AiwnWasmGetClipboard, (char *dst, int64_t cap), {
-  if (typeof Module.aiwnClipboardText !== 'string')
-    return -1n;
+  P(typeof Module.aiwnClipboardText !== 'string', -1n);
   const bytes = new TextEncoder().encode(Module.aiwnClipboardText);
-  if (!dst || cap <= 0n)
-    return BigInt(bytes.length);
+  P(!dst || cap <= 0n, BigInt(bytes.length));
   const maxCopy = Math.min(bytes.length, Number(cap) - 1);
   const out = Number(dst);
   Module.HEAPU8.set(bytes.subarray(0, maxCopy), out);
@@ -294,8 +291,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmBreakCheck(void) {
   /* Reset the timer-driven poll flag and epoch timestamp. */
   AiwnWasmTouchYield();
   /* Only the scheduler on the keyboard's core consumes these flags. */
-  if (!Fs || AiwnWasmCurrentCore() != 0)
-    return 0;
+  P(!Fs || AiwnWasmCurrentCore() != 0, 0);
   uint64_t *addr = aiwn_ctrl_alt_flags_addr();
   return addr && (__atomic_load_n(addr, __ATOMIC_RELAXED) & 6);
 }
@@ -311,16 +307,14 @@ EM_JS(const uint8_t *, AiwnWasmJitBytes,
 });
 
 uint8_t *AiwnWasmUfIndex(int64_t index) {
-  if (index <= 0 || index > UINT32_MAX)
-    return NULL;
+  P(index <= 0 || index > UINT32_MAX, NULL);
   size_t len;
   int64_t base = AiwnWasmBundleBase();
   const uint8_t *mod = AiwnWasmBundleBytes(&len);
   int64_t end = base + AiwnWasmBundleCount();
   if (!mod || index < base || index >= end)
     mod = AiwnWasmJitBytes(index, &len, &base);
-  if (!mod)
-    return NULL;
+  P(!mod, NULL);
   unsigned lead = 0;
   if (mod == AiwnWasmBundleBytes(NULL)) {
     int total_defs = AiwnWasmFuncCount(mod, len);
@@ -331,8 +325,7 @@ uint8_t *AiwnWasmUfIndex(int64_t index) {
       lead = (unsigned)(total_defs - cnt - 1);
   }
   char *text = AiwnWasmDisasOrdinal(mod, len, lead + (unsigned)(index - base));
-  if (!text)
-    return NULL;
+  P(!text, NULL);
   size_t out = strlen(text) + 1;
   uint8_t *result = A_MALLOC((int64_t)out, NULL);
   if (result)
@@ -486,8 +479,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFrameCell(void) {
       (int64_t *)((char *)state_for_task(GetHolyFs()) + AIWN_TASK_FRAME_CELL_OFF);
   if (!*cell) {
     char *arena = A_MALLOC(0x100000, NULL);
-    if (!arena)
-      return 0;
+    P(!arena, 0);
     memset(arena + 0x100000 - 8, 0, 8);
     cell[-1] = (int64_t)(uintptr_t)arena;
     *cell = (int64_t)(uintptr_t)arena + 0x100000;
@@ -581,8 +573,7 @@ int64_t AiwnWasmTaskContextGetFP(void) {
 
 int64_t AiwnWasmCall(void *function) {
   function = resolve_generated(function);
-  if (aiwn_is_null_callee(function))
-    return 0;
+  P(aiwn_is_null_callee(function), 0);
   if ((uintptr_t)function >= 0x100000ULL || AiwnWasmIsCodePtr(function))
     return ((int64_t (*)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
                          int64_t, int64_t, int64_t, int64_t, int64_t, int64_t,
@@ -605,8 +596,7 @@ EM_JS(int64_t, AiwnWasmFfiJs, (int64_t callee, int64_t argc, int64_t a0, int64_t
 
 int64_t AiwnWasmCallArgs(void *function, int64_t argc, int64_t *argv) {
   function = resolve_generated(function);
-  if (aiwn_is_null_callee(function))
-    return 0;
+  P(aiwn_is_null_callee(function), 0);
   /* Function pointers are table indices in Emscripten, including late-linked
      MIR entries.  Keep HolyC's argument array ABI instead of inventing a host
      varargs conversion. */
@@ -757,8 +747,7 @@ static int aiwn_cimport_get(int64_t key, int32_t *arity, int32_t *naked,
   uint64_t i = aiwn_cimport_mix((uint64_t)(uintptr_t)key) & (AIWN_CIMPORT_SLOTS - 1);
   for (uint64_t k = 0; k < AIWN_CIMPORT_SLOTS; k++) {
     AiwnCImportEnt *e = &aiwn_cimport_tab[(i + k) & (AIWN_CIMPORT_SLOTS - 1)];
-    if (!e->key)
-      return 0;
+    P(!e->key, 0);
     if (e->key == key) {
       *arity = e->arity;
       *naked = e->naked;
@@ -810,8 +799,7 @@ enum {
 static uint16_t aiwn_cimport_fast[AIWN_CIMPORT_FAST_CAP];
 
 static uint8_t aiwn_classify_stk_op(const char *name) {
-  if (!name)
-    return AIWN_FAST_NONE;
+  P(!name, AIWN_FAST_NONE);
   static const struct { const char *name; uint8_t op; } map[] = {
       {"Fs", AIWN_FAST_FS}, {"Gs", AIWN_FAST_GS},
       {"SetFs", AIWN_FAST_SET_FS}, {"AiwnWasmPause", AIWN_FAST_PAUSE},
@@ -826,14 +814,12 @@ static uint8_t aiwn_classify_stk_op(const char *name) {
 #endif
   };
   for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
-    if (!strcmp(name, map[i].name))
-      return map[i].op;
+    P(!strcmp(name, map[i].name), map[i].op);
   return AIWN_FAST_NONE;
 }
 
 static uint8_t aiwn_classify_naked(const char *name) {
-  if (!name)
-    return AIWN_NAKED_JS;
+  P(!name, AIWN_NAKED_JS);
   static const struct { const char *name; uint8_t sig; } map[] = {
       {"CL_Sin", AIWN_NAKED_F64_1}, {"CL_Cos", AIWN_NAKED_F64_1},
       {"CL_Tan", AIWN_NAKED_F64_1}, {"CL_Atan", AIWN_NAKED_F64_1},
@@ -851,8 +837,7 @@ static uint8_t aiwn_classify_naked(const char *name) {
       {"CallArgs", AIWN_NAKED_I64_3},
   };
   for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
-    if (!strcmp(name, map[i].name))
-      return map[i].sig;
+    P(!strcmp(name, map[i].name), map[i].sig);
   return AIWN_NAKED_JS;
 }
 
@@ -898,8 +883,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
         uint64_t rel = ucallee - bend;
         int cached = rel < 16384 && (linked_jit[rel >> 6] & (1ULL << (rel & 63)));
         if (!cached) {
-          if (!AiwnWasmLinkWorkerJit((int64_t)ucallee))
-            return 0;
+          P(!AiwnWasmLinkWorkerJit((int64_t)ucallee), 0);
           if (rel < 16384)
             linked_jit[rel >> 6] |= 1ULL << (rel & 63);
         }
@@ -1023,8 +1007,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
         memcpy(&rv, &r, sizeof rv);
         return rv;
       }
-      if (nsig == AIWN_NAKED_I64_0)
-        return ((int64_t (*)(void))(uintptr_t)ucallee)();
+      P(nsig == AIWN_NAKED_I64_0, ((int64_t (*)(void))(uintptr_t)ucallee)());
       if (nsig == AIWN_NAKED_I64_1)
         return ((int64_t (*)(void *))(uintptr_t)ucallee)((void *)(uintptr_t)a0);
       if (nsig == AIWN_NAKED_I64_3)
@@ -1038,8 +1021,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
                       a8, a9, a10, a11, a12, a13, a14, a15};
   int32_t arity = 0, naked = 0, ret_void = 0;
   int found = aiwn_cimport_get(callee, &arity, &naked, &ret_void);
-  if (!found)
-    return AiwnWasmCallArgs((void *)(uintptr_t)callee, argc, argv);
+  P(!found, AiwnWasmCallArgs((void *)(uintptr_t)callee, argc, argv));
   if (naked)
     return AiwnWasmFfiJs(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7,
                          a8, a9, a10, a11, a12, a13, a14, a15);
@@ -1125,10 +1107,8 @@ void *Misc_Caller(int64_t c) {
   const int64_t *st = state_for_task(Fs);
   /* The generated debugger snapshot has an exact continuation and optional
      native frame pointer.  Do not invent C return addresses as HolyC frames. */
-  if (c <= 0)
-    return (void *)(uintptr_t)st[AIWN_WASM_STATE_FUNC / 8];
-  if (st[AIWN_WASM_STATE_RBP / 8])
-    return (void *)(uintptr_t)st[AIWN_WASM_STATE_RBP / 8];
+  P(c <= 0, (void *)(uintptr_t)st[AIWN_WASM_STATE_FUNC / 8]);
+  P(st[AIWN_WASM_STATE_RBP / 8], (void *)(uintptr_t)st[AIWN_WASM_STATE_RBP / 8]);
   return NULL;
 }
 
@@ -1162,8 +1142,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmCImportBufAddress(void) {
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmCImportDump(int64_t dst, int64_t cap) {
   int64_t *out = (int64_t *)(uintptr_t)dst;
   int64_t n = 0;
-  if (!out || cap < 4)
-    return 0;
+  P(!out || cap < 4, 0);
   for (int i = 0; i < AIWN_CIMPORT_SLOTS; i++) {
     AiwnCImportEnt *e = &aiwn_cimport_tab[i];
     if (!e->key || n + 4 > cap)
@@ -1185,8 +1164,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmAdamTask(void) {
  * functions through WebAssembly.promising (Asyncify.makeAsyncFunction), so
  * the HolyC seth task can suspend in AiwnWasmYield on this worker too. */
 EM_JS(void, AiwnWasmCoreSetup, (void *fp, int64_t core, void *fs), {
-  if (!ENVIRONMENT_IS_PTHREAD)
-    return;
+  PV(!ENVIRONMENT_IS_PTHREAD);
   Module.aiwnSetupCoreWorker(Number(core), BigInt(fs));
 });
 

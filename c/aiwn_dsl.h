@@ -79,9 +79,13 @@
 #define CD default:
 
 /* ---- Branch hints, bounds & membership ---------------------------------- */
-#define LIKELY(x)    __builtin_expect(!!(x), 1)
+#ifndef LIKELY
+#  define LIKELY(x)    __builtin_expect(!!(x), 1)
+#endif
 #define RARE(x)      __builtin_expect(!!(x), 0)
-#define UNLIKELY(x)  RARE(x)
+#ifndef UNLIKELY
+#  define UNLIKELY(x)  RARE(x)
+#endif
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define ZERO_OBJ(x)  memset(&(x), 0, sizeof(x))
 
@@ -177,3 +181,19 @@
       (cap) = _nc;                                                             \
     }                                                                          \
   } while (0)
+
+/* ---- GCC/Clang RAII cleanup helper (libc free only, not __AIWNIOS_Free) -- */
+#if defined(__GNUC__) || defined(__clang__)
+static inline void aiwn_free_ptr(void *pp) {
+  free(*(void **)pp);
+}
+#  define AIWN_AUTO_FREE __attribute__((cleanup(aiwn_free_ptr)))
+#else
+#  define AIWN_AUTO_FREE
+#endif
+
+/* ---- Stack-or-heap scratch buffer (pairs cleanly with auto-free) --------- */
+static inline void aiwn_free_if_heap(void *p, const void *stk) {
+  if (p && p != stk)
+    free(p);
+}

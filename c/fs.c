@@ -1,4 +1,5 @@
 #include "aiwn_arch.h"
+#include "aiwn_dsl.h"
 #include "aiwn.h"
 #include "aiwn.h"
 #include "aiwn_fs.h"
@@ -193,8 +194,7 @@ static struct {
 
 static int win_nt_fs_init(void) {
   int st = __atomic_load_n(&win_nt_fs.state, __ATOMIC_ACQUIRE);
-  if (st != 0)
-    return st > 0;
+  P(st != 0, st > 0);
   static LONG init_lock = 0;
   while (InterlockedExchange(&init_lock, 1) != 0)
     YieldProcessor();
@@ -230,19 +230,16 @@ static int win_nt_fs_init(void) {
  * malloc only for very long paths. Caller releases nt_name via free_ustr(). */
 static int win_nt_init_oa(const char *path, AIWN_UNICODE_STRING *nt_name,
                           AIWN_OBJECT_ATTRIBUTES *oa) {
-  if (!path || !*path || !win_nt_fs_init())
-    return 0;
+  P(!path || !*path || !win_nt_fs_init(), 0);
   WCHAR wstack[512];
   WCHAR *wbuf = wstack;
   int n = MultiByteToWideChar(CP_UTF8, 0, path, -1, wstack,
                               (int)(sizeof(wstack) / sizeof(wstack[0])));
   if (n <= 0) {
     int need = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
-    if (need <= 0)
-      return 0;
+    P(need <= 0, 0);
     wbuf = (WCHAR *)malloc((size_t)need * sizeof(WCHAR));
-    if (!wbuf)
-      return 0;
+    P(!wbuf, 0);
     if (MultiByteToWideChar(CP_UTF8, 0, path, -1, wbuf, need) <= 0) {
       free(wbuf);
       return 0;
@@ -258,8 +255,7 @@ static int win_nt_init_oa(const char *path, AIWN_UNICODE_STRING *nt_name,
   LONG st = win_nt_fs.dos_to_nt(wbuf, nt_name, NULL, NULL);
   if (wbuf != wstack)
     free(wbuf);
-  if (st < 0 || !nt_name->Buffer)
-    return 0;
+  P(st < 0 || !nt_name->Buffer, 0);
   oa->Length = sizeof(*oa);
   oa->RootDirectory = NULL;
   oa->ObjectName = nt_name;
@@ -273,8 +269,7 @@ static int win_nt_query_basic(const char *path,
                               AIWN_FILE_BASIC_INFORMATION *out) {
   AIWN_UNICODE_STRING nt_name;
   AIWN_OBJECT_ATTRIBUTES oa;
-  if (!win_nt_init_oa(path, &nt_name, &oa))
-    return 0;
+  P(!win_nt_init_oa(path, &nt_name, &oa), 0);
   LONG st = win_nt_fs.query_attrs(&oa, out);
   win_nt_fs.free_ustr(&nt_name);
   return st >= 0;
@@ -284,8 +279,7 @@ static int win_nt_query_full(const char *path,
                              AIWN_FILE_NETWORK_OPEN_INFORMATION *out) {
   AIWN_UNICODE_STRING nt_name;
   AIWN_OBJECT_ATTRIBUTES oa;
-  if (!win_nt_init_oa(path, &nt_name, &oa))
-    return 0;
+  P(!win_nt_init_oa(path, &nt_name, &oa), 0);
   LONG st = win_nt_fs.query_full_attrs(&oa, out);
   win_nt_fs.free_ustr(&nt_name);
   return st >= 0;
@@ -294,10 +288,9 @@ static int win_nt_query_full(const char *path,
 static int win_nt_open_dir(const char *path, HANDLE *out_h) {
   AIWN_UNICODE_STRING nt_name;
   AIWN_OBJECT_ATTRIBUTES oa;
-  if (!win_nt_init_oa(path, &nt_name, &oa))
-    return 0;
+  P(!win_nt_init_oa(path, &nt_name, &oa), 0);
   AIWN_IO_STATUS_BLOCK iosb;
-  memset(&iosb, 0, sizeof(iosb));
+  ZERO_OBJ(iosb);
   LONG st = win_nt_fs.open_file(
       out_h, AIWN_FILE_LIST_DIRECTORY | SYNCHRONIZE, &oa, &iosb,
       AIWN_FILE_SHARE_ALL,
@@ -316,8 +309,7 @@ _Thread_local char thrd_drv;
  * `p == end` once at the end of a chain with zero printf format-parsing
  * overhead and zero risk of buffer overrun. */
 static char *aiwn_stpcpy(char *p, char *end, const char *s) {
-  if (!s || p >= end)
-    return p;
+  P(!s || p >= end, p);
   size_t len = strlen(s);
   size_t avail = (size_t)(end - p);
   if (len >= avail) {
@@ -331,8 +323,7 @@ static char *aiwn_stpcpy(char *p, char *end, const char *s) {
 }
 
 static char *aiwn_stpcpy_ch(char *p, char *end, char ch) {
-  if (p >= end)
-    return p;
+  P(p >= end, p);
   if (p + 1 >= end) {
     end[-1] = '\0';
     return end;
@@ -345,8 +336,7 @@ static char *aiwn_stpcpy_ch(char *p, char *end, char ch) {
 /* Assemble `<mount><pwd>[/<name>]` directly into caller storage so synchronous
  * VFS operations avoid per-call heap allocations and printf parsing. */
 static int vfs_build_abs_path(char *buf, size_t cap, const char *name) {
-  if (!buf || cap == 0)
-    return 0;
+  P(!buf || cap == 0, 0);
   int di = toupper((unsigned char)thrd_drv) - 'A';
   if (di < 0 || di > 'z' - 'a')
     di = 0;
@@ -362,11 +352,9 @@ static int vfs_build_abs_path(char *buf, size_t cap, const char *name) {
 
 static int __FExists(const char *path) {
 #ifdef _WIN64
-  if (!path)
-    return 0;
+  P(!path, 0);
   AIWN_FILE_BASIC_INFORMATION info;
-  if (win_nt_fs_init())
-    return win_nt_query_basic(path, &info);
+  P(win_nt_fs_init(), win_nt_query_basic(path, &info));
   return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
 #elif AIWN_USE_IO_URING
   AiwnIoInfo info;
@@ -378,8 +366,7 @@ static int __FExists(const char *path) {
 
 static int __FIsDir(const char *path) {
 #ifdef _WIN64
-  if (!path)
-    return 0;
+  P(!path, 0);
   AIWN_FILE_BASIC_INFORMATION info;
   if (win_nt_fs_init())
     return win_nt_query_basic(path, &info) &&
@@ -391,8 +378,7 @@ static int __FIsDir(const char *path) {
   return path && !AiwnIoStat(AT_FDCWD, path, &info) && S_ISDIR(info.mode);
 #else
   struct stat s;
-  if (stat(path, &s))
-    return 0;
+  P(stat(path, &s), 0);
   return S_ISDIR(s.st_mode);
 #endif
 }
@@ -404,25 +390,22 @@ static int __FIsDir(const char *path) {
 static char *win_read_file_raw(const char *fn, int64_t *sz, int null_on_fail) {
   if (sz)
     *sz = 0;
-  if (!fn)
-    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  P(!fn, null_on_fail ? NULL : A_CALLOC(8, 0));
   if (win_nt_fs_init()) {
     AIWN_UNICODE_STRING nt_name;
     AIWN_OBJECT_ATTRIBUTES oa;
-    if (!win_nt_init_oa(fn, &nt_name, &oa))
-      return null_on_fail ? NULL : A_CALLOC(8, 0);
+    P(!win_nt_init_oa(fn, &nt_name, &oa), null_on_fail ? NULL : A_CALLOC(8, 0));
     AIWN_IO_STATUS_BLOCK iosb;
-    memset(&iosb, 0, sizeof(iosb));
+    ZERO_OBJ(iosb);
     HANDLE fh = NULL;
     LONG st = win_nt_fs.open_file(
         &fh, FILE_READ_DATA | SYNCHRONIZE, &oa, &iosb, AIWN_FILE_SHARE_ALL,
         AIWN_FILE_SYNCHRONOUS_IO_NONALERT | AIWN_FILE_NON_DIRECTORY_FILE |
             AIWN_FILE_SEQUENTIAL_ONLY);
     win_nt_fs.free_ustr(&nt_name);
-    if (st < 0 || !fh)
-      return null_on_fail ? NULL : A_CALLOC(8, 0);
+    P(st < 0 || !fh, null_on_fail ? NULL : A_CALLOC(8, 0));
     AIWN_FILE_STANDARD_INFORMATION std_info;
-    memset(&std_info, 0, sizeof(std_info));
+    ZERO_OBJ(std_info);
     st = win_nt_fs.query_info(fh, &iosb, &std_info, sizeof(std_info),
                               AIWN_FILE_STANDARD_INFO_CLASS);
     if (st < 0 || std_info.Directory || std_info.EndOfFile.QuadPart < 0 ||
@@ -465,8 +448,7 @@ static char *win_read_file_raw(const char *fn, int64_t *sz, int null_on_fail) {
       fn, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_SEQUENTIAL_SCAN,
       NULL);
-  if (fh == INVALID_HANDLE_VALUE)
-    return null_on_fail ? NULL : A_CALLOC(8, 0);
+  P(fh == INVALID_HANDLE_VALUE, null_on_fail ? NULL : A_CALLOC(8, 0));
   BY_HANDLE_FILE_INFORMATION bhfi;
   if (!GetFileInformationByHandle(fh, &bhfi) ||
       (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -550,8 +532,7 @@ void VFsThrdInit(void) {
 }
 
 void VFsSetDrv(char d) {
-  if (!isalpha((unsigned char)d))
-    return;
+  PV(!isalpha((unsigned char)d));
   thrd_drv = toupper((unsigned char)d);
 }
 
@@ -563,10 +544,8 @@ int VFsDriveMounted(char d) {
 #if !AIWN_USE_IO_URING
 static bool VFsCd(char *to, bool make) {
   char path[0x200];
-  if (!vfs_build_abs_path(path, sizeof path, to))
-    return false;
-  if (__FExists(path) && __FIsDir(path))
-    return true;
+  P(!vfs_build_abs_path(path, sizeof path, to), false);
+  P(__FExists(path) && __FIsDir(path), true);
   if (make) {
     mkdir(path, 0700);
     return true;
@@ -576,8 +555,7 @@ static bool VFsCd(char *to, bool make) {
 
 static void DelDir(char *p) {
   DIR *d = opendir(p);
-  if (!d)
-    return;
+  PV(!d);
   struct dirent *d2;
   char od[0x200];
   char *od_end = od + sizeof od;
@@ -614,22 +592,19 @@ static void DelDir(char *p) {
 #if AIWN_ARCH_WASM
 #  include <emscripten.h>
 EM_ASYNC_JS(void, aiwn_wasm_ensure_lazy_file, (const char *path), {
-  if (typeof Module === "undefined" || !Module.aiwnEnsureLazyFile)
-    return;
+  PV(typeof Module === "undefined" || !Module.aiwnEnsureLazyFile);
   const parts = UTF8ToString(Number(path)).split("/").filter(function(s) {
     return s.length > 0 && s !== ".";
   });
   const p = "/" + parts.join("/");
-  if (!Module.aiwnLazyFiles || !Module.aiwnLazyFiles.has(p))
-    return;
+  PV(!Module.aiwnLazyFiles || !Module.aiwnLazyFiles.has(p));
   await Module.aiwnEnsureLazyFile(p);
 });
 #endif
 
 int VFsFOpen(char *f, bool b) {
   char path[0x200];
-  if (!vfs_build_abs_path(path, sizeof path, f))
-    return -1;
+  P(!vfs_build_abs_path(path, sizeof path, f), -1);
 #if AIWN_ARCH_WASM
   aiwn_wasm_ensure_lazy_file(path);
 #endif
@@ -654,15 +629,13 @@ int64_t VFsDel(char *p) {
   // slash would also change unlinkat/openat symlink semantics.
   const char *leaf = p ? strrchr(p, '/') : NULL;
   leaf = leaf ? leaf + 1 : p;
-  if (!leaf || !*leaf || !strcmp(leaf, ".") || !strcmp(leaf, ".."))
-    return 0;
+  P(!leaf || !*leaf || !strcmp(leaf, ".") || !strcmp(leaf, ".."), 0);
   char path[0x200];
   return vfs_build_abs_path(path, sizeof path, p) &&
          !AiwnIoRemoveAt(AT_FDCWD, path);
 #else
   char path[0x200];
-  if (!vfs_build_abs_path(path, sizeof path, p) || !__FExists(path))
-    return 0;
+  P(!vfs_build_abs_path(path, sizeof path, p) || !__FExists(path), 0);
   if (__FIsDir(path)) {
     DelDir(path);
   } else
@@ -690,16 +663,14 @@ static int64_t win32_query_mtime(const char *fn) {
   if (GetFileAttributesExA(fn, GetFileExInfoStandard, &fad))
     return win32_filetime_to_unix(fad.ftLastWriteTime);
   struct stat s;
-  if (!stat(fn, &s))
-    return s.st_mtime;
+  P(!stat(fn, &s), s.st_mtime);
   return 0;
 }
 #endif
 
 int64_t VFsUnixTime(char *name) {
   char fn[0x200];
-  if (!vfs_build_abs_path(fn, sizeof fn, name))
-    return 0;
+  P(!vfs_build_abs_path(fn, sizeof fn, name), 0);
 #if AIWN_USE_IO_URING
   AiwnIoInfo info;
   return !AiwnIoStat(AT_FDCWD, fn, &info) ? info.mtime : 0;
@@ -710,8 +681,7 @@ int64_t VFsUnixTime(char *name) {
   return win32_query_mtime(fn);
 #else
   struct stat s;
-  if (stat(fn, &s))
-    return 0;
+  P(stat(fn, &s), 0);
   return s.st_mtime;
 #endif
 }
@@ -732,8 +702,7 @@ static int win32_is_dot_or_dotdot(const char *name) {
  * 64 KiB buffer per scan instead of per-entry Win32 FindNextFileA round-trips. */
 static int64_t win_nt_count_dir_entries(const char *fn) {
   HANDLE dh = NULL;
-  if (!win_nt_open_dir(fn, &dh))
-    return -1;
+  P(!win_nt_open_dir(fn, &dh), -1);
   enum { NT_DIR_BUF_SZ = 65536 };
   char *buf = (char *)malloc(NT_DIR_BUF_SZ);
   if (!buf) {
@@ -744,7 +713,7 @@ static int64_t win_nt_count_dir_entries(const char *fn) {
   BOOLEAN first = TRUE;
   for (;;) {
     AIWN_IO_STATUS_BLOCK iosb;
-    memset(&iosb, 0, sizeof(iosb));
+    ZERO_OBJ(iosb);
     LONG st = win_nt_fs.query_dir(dh, NULL, NULL, NULL, &iosb, buf,
                                   NT_DIR_BUF_SZ, AIWN_FILE_DIRECTORY_INFO_CLASS,
                                   FALSE, NULL, first);
@@ -786,8 +755,7 @@ static int64_t win32_count_dir_entries(const char *fn) {
   char *bend = buffer + sizeof buffer;
   char *bp = aiwn_stpcpy(buffer, bend, fn);
   bp = aiwn_stpcpy(bp, bend, "/*");
-  if (bp == bend)
-    return 0;
+  P(bp == bend, 0);
   MakePathSane(buffer);
   while ((delim = strchr(buffer, '/')) != NULL)
     *delim = '\\';
@@ -810,8 +778,7 @@ static int64_t win_dir_child_count(const char *dir, const char *name,
   char *sp = aiwn_stpcpy(sub, send, dir);
   sp = aiwn_stpcpy_ch(sp, send, '/');
   sp = aiwn_stpcpy(sp, send, name);
-  if (sp == send)
-    return 0;
+  P(sp == send, 0);
   if (use_nt) {
     int64_t cnt = win_nt_count_dir_entries(sub);
     return cnt < 0 ? 0 : cnt;
@@ -827,16 +794,14 @@ static int win_dir_push(char ***ret_p, int64_t **mbuf_p, int64_t *cap_p,
   if (s64 >= *cap_p) {
     int64_t ncap = (*cap_p) * 2;
     char **nret = A_CALLOC((size_t)(ncap + 2) * stride, NULL);
-    if (!nret)
-      return 0;
+    P(!nret, 0);
     memcpy(nret, *ret_p, (size_t)s64 * sizeof(char *));
     A_FREE(*ret_p);
     *ret_p = nret;
     if (with_meta) {
       int64_t *nmbuf = (int64_t *)realloc(
           *mbuf_p, (size_t)(ncap + 2) * 3 * sizeof(int64_t));
-      if (!nmbuf)
-        return 0;
+      P(!nmbuf, 0);
       *mbuf_p = nmbuf;
     }
     *cap_p = ncap;
@@ -861,16 +826,42 @@ static char **win_dir_cleanup_fail(char **ret, int64_t s64, int64_t *m_buf) {
   return A_CALLOC(8, NULL);
 }
 
+static char **win_dir_finish(char **ret, int64_t *m_buf, int64_t cap, int64_t s64,
+                            size_t stride, const char *fn, int64_t dot_idx,
+                            int64_t children, int64_t **meta, int use_nt) {
+  if (dot_idx >= 0) {
+    if (meta) m_buf[3 * dot_idx] = children;
+  } else {
+    int64_t root_mtime = 0;
+    if (meta) {
+      if (use_nt) {
+        AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
+        if (win_nt_query_full(fn, &nfo)) root_mtime = win_nt_filetime_to_unix(nfo.LastWriteTime);
+      } else {
+        root_mtime = win32_query_mtime(fn);
+      }
+    }
+    if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children,
+                      root_mtime, 1, meta != NULL))
+      return win_dir_cleanup_fail(ret, s64, m_buf);
+  }
+  ret[s64] = NULL;
+  if (meta) {
+    int64_t *dst_meta = (int64_t *)(ret + s64 + 1);
+    memcpy(dst_meta, m_buf, (size_t)s64 * 3 * sizeof(int64_t));
+    free(m_buf);
+    *meta = dst_meta;
+  }
+  return ret;
+}
+
 int64_t VFsFileInfo(char *name, int64_t meta[3]) {
-  if (!name || !meta)
-    return 0;
+  P(!name || !meta, 0);
   char fn[0x200];
-  if (!vfs_build_abs_path(fn, sizeof fn, name))
-    return 0;
+  P(!vfs_build_abs_path(fn, sizeof fn, name), 0);
   if (win_nt_fs_init()) {
     AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
-    if (!win_nt_query_full(fn, &nfo))
-      return 0;
+    P(!win_nt_query_full(fn, &nfo), 0);
     int64_t is_dir = (nfo.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
     meta[2] = is_dir;
     if (is_dir) {
@@ -883,8 +874,7 @@ int64_t VFsFileInfo(char *name, int64_t meta[3]) {
     return 1;
   }
   WIN32_FILE_ATTRIBUTE_DATA fad;
-  if (!GetFileAttributesExA(fn, GetFileExInfoStandard, &fad))
-    return 0;
+  P(!GetFileAttributesExA(fn, GetFileExInfoStandard, &fad), 0);
   int64_t is_dir = (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
   meta[2] = is_dir;
   if (is_dir) {
@@ -916,8 +906,7 @@ char **VFsDirInfo(int64_t **meta) {
   int64_t cap = 16, s64 = 0;
   int64_t *m_buf =
       meta ? (int64_t *)malloc((size_t)(cap + 2) * 3 * sizeof(int64_t)) : NULL;
-  if (meta && !m_buf)
-    return A_CALLOC(8, NULL);
+  P(meta && !m_buf, A_CALLOC(8, NULL));
   if (win_nt_fs_init()) {
     HANDLE dh = NULL;
     if (!win_nt_open_dir(fn, &dh)) {
@@ -943,7 +932,7 @@ char **VFsDirInfo(int64_t **meta) {
     const size_t hdr_sz = offsetof(AIWN_FILE_DIRECTORY_INFORMATION, FileName);
     for (;;) {
       AIWN_IO_STATUS_BLOCK iosb;
-      memset(&iosb, 0, sizeof(iosb));
+      ZERO_OBJ(iosb);
       LONG st = win_nt_fs.query_dir(
           dh, NULL, NULL, NULL, &iosb, buf, NT_DIR_BUF_SZ,
           AIWN_FILE_DIRECTORY_INFO_CLASS, FALSE, NULL, first);
@@ -1002,28 +991,7 @@ char **VFsDirInfo(int64_t **meta) {
     }
     free(buf);
     win_nt_fs.close_handle(dh);
-    if (dot_idx >= 0) {
-      if (meta)
-        m_buf[3 * dot_idx + 0] = children;
-    } else {
-      int64_t root_mtime = 0;
-      if (meta) {
-        AIWN_FILE_NETWORK_OPEN_INFORMATION nfo;
-        if (win_nt_query_full(fn, &nfo))
-          root_mtime = win_nt_filetime_to_unix(nfo.LastWriteTime);
-      }
-      if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children,
-                        root_mtime, 1, meta != NULL))
-        return win_dir_cleanup_fail(ret, s64, m_buf);
-    }
-    ret[s64] = NULL;
-    if (meta) {
-      int64_t *dst_meta = (int64_t *)(ret + s64 + 1);
-      memcpy(dst_meta, m_buf, (size_t)s64 * 3 * sizeof(int64_t));
-      free(m_buf);
-      *meta = dst_meta;
-    }
-    return ret;
+    return win_dir_finish(ret, m_buf, cap, s64, stride, fn, dot_idx, children, meta, 1);
   }
   if (!__FExists(fn) || !__FIsDir(fn)) {
     free(m_buf);
@@ -1075,23 +1043,7 @@ char **VFsDirInfo(int64_t **meta) {
     } while (FindNextFileA(dh, &data));
     FindClose(dh);
   }
-  if (dot_idx >= 0) {
-    if (meta)
-      m_buf[3 * dot_idx + 0] = children;
-  } else {
-    int64_t root_mtime = meta ? win32_query_mtime(fn) : 0;
-    if (!win_dir_push(&ret, &m_buf, &cap, &s64, stride, ".", children,
-                      root_mtime, 1, meta != NULL))
-      return win_dir_cleanup_fail(ret, s64, m_buf);
-  }
-  ret[s64] = NULL;
-  if (meta) {
-    int64_t *dst_meta = (int64_t *)(ret + s64 + 1);
-    memcpy(dst_meta, m_buf, (size_t)s64 * 3 * sizeof(int64_t));
-    free(m_buf);
-    *meta = dst_meta;
-  }
-  return ret;
+  return win_dir_finish(ret, m_buf, cap, s64, stride, fn, dot_idx, children, meta, 0);
 }
 
 char **VFsDir(void) {
@@ -1120,14 +1072,12 @@ char **VFsDir(void) {
   int64_t sz = 0, cap = 16;
   char **ret;
   char fn[0x200];
-  if (!vfs_build_abs_path(fn, sizeof fn, ""))
-    return A_CALLOC(8, 0);
+  P(!vfs_build_abs_path(fn, sizeof fn, ""), A_CALLOC(8, 0));
   char *end_fn = fn + strlen(fn);
   while (end_fn > fn && *--end_fn == '/')
     *end_fn = 0;
   DIR *dir = opendir(fn);
-  if (!dir)
-    return A_CALLOC(8, 0);
+  P(!dir, A_CALLOC(8, 0));
   struct dirent *ent;
   ret = A_MALLOC((cap + 1) * stride, NULL);
   while ((ent = readdir(dir)) != NULL) {
@@ -1165,8 +1115,7 @@ char **VFsDir(void) {
 
 static int64_t VFsDirSize(const char *path) {
   DIR *d = opendir(path);
-  if (!d)
-    return 0;
+  P(!d, 0);
   int64_t count = 0;
   struct dirent *entry;
   while ((entry = readdir(d)))
@@ -1223,11 +1172,9 @@ static void VFsCollectInfo(int fd, char **names, int64_t count, int64_t *meta,
 // VirtFileFind needs all three fields together. A single statx gives them
 // one snapshot and avoids reconstructing the path for every guest query.
 int64_t VFsFileInfo(char *name, int64_t meta[3]) {
-  if (!name || !meta)
-    return 0;
+  P(!name || !meta, 0);
   char path[0x200];
-  if (!vfs_build_abs_path(path, sizeof path, name))
-    return 0;
+  P(!vfs_build_abs_path(path, sizeof path, name), 0);
 #  if AIWN_USE_IO_URING
   AiwnIoInfo info;
   int ok = !AiwnIoStat(AT_FDCWD, path, &info);
@@ -1279,8 +1226,7 @@ static int64_t VFsOpenFailed(void) {
 #if AIWN_ARCH_E2K
   // The pending guest transfer is applied at the outer import gateway.
   // The path has been released; return straight to the gateway.
-  if (AiwnE2kTryThrow(code))
-    return 0;
+  P(AiwnE2kTryThrow(code), 0);
 #endif
   throw(code);
   return 0;
@@ -1288,8 +1234,7 @@ static int64_t VFsOpenFailed(void) {
 
 static bool aiwn_host_write_file_impl(const char *path, const void *data,
                                       size_t len, bool trunc) {
-  if (!path || (len && !data))
-    return false;
+  P(!path || (len && !data), false);
 #if AIWN_USE_IO_URING
 #  ifdef IORING_FEAT_CQE_SKIP
   ssize_t direct;
@@ -1300,8 +1245,7 @@ static bool aiwn_host_write_file_impl(const char *path, const void *data,
 #  endif
   int flags = O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0);
   int fd = AiwnIoOpen(path, flags, 0644);
-  if (fd < 0)
-    return false;
+  P(fd < 0, false);
   if (len == 0) {
     close(fd);
     return true;
@@ -1312,10 +1256,9 @@ static bool aiwn_host_write_file_impl(const char *path, const void *data,
   if (win_nt_fs_init()) {
     AIWN_UNICODE_STRING nt_name;
     AIWN_OBJECT_ATTRIBUTES oa;
-    if (!win_nt_init_oa(path, &nt_name, &oa))
-      return false;
+    P(!win_nt_init_oa(path, &nt_name, &oa), false);
     AIWN_IO_STATUS_BLOCK iosb;
-    memset(&iosb, 0, sizeof(iosb));
+    ZERO_OBJ(iosb);
     HANDLE fh = NULL;
     LARGE_INTEGER alloc_sz;
     alloc_sz.QuadPart = (LONGLONG)len;
@@ -1328,8 +1271,7 @@ static bool aiwn_host_write_file_impl(const char *path, const void *data,
             AIWN_FILE_SEQUENTIAL_ONLY,
         NULL, 0);
     win_nt_fs.free_ustr(&nt_name);
-    if (st < 0 || !fh)
-      return false;
+    P(st < 0 || !fh, false);
     size_t written = 0;
     const char *p = (const char *)data;
     if (win_ioring_write_all(fh, p, len)) {
@@ -1355,8 +1297,7 @@ static bool aiwn_host_write_file_impl(const char *path, const void *data,
     return written == len;
   }
   int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0), 0644);
-  if (fd < 0)
-    return false;
+  P(fd < 0, false);
   size_t written = 0;
   const char *p = (const char *)data;
   while (written < len) {
@@ -1371,8 +1312,7 @@ static bool aiwn_host_write_file_impl(const char *path, const void *data,
   return written == len;
 #else
   int fd = open(path, O_BINARY | O_CREAT | O_WRONLY | (trunc ? O_TRUNC : 0), 0644);
-  if (fd < 0)
-    return false;
+  P(fd < 0, false);
   size_t written = 0;
   const char *p = (const char *)data;
   while (written < len) {
@@ -1407,8 +1347,7 @@ int64_t VFsFileWrite(char *name, char *data, int64_t len) {
 
 int64_t VFsIsDir(char *name) {
   char path[0x200];
-  if (!vfs_build_abs_path(path, sizeof path, name))
-    return 0;
+  P(!vfs_build_abs_path(path, sizeof path, name), 0);
   return __FIsDir(path);
 }
 
@@ -1454,15 +1393,13 @@ int64_t VFsFileRead(char *name, int64_t *len) {
 
 int VFsFileExists(char *path) {
   char full[0x200];
-  if (!path || !vfs_build_abs_path(full, sizeof full, path))
-    return 0;
+  P(!path || !vfs_build_abs_path(full, sizeof full, path), 0);
   return __FExists(full);
 }
 
 int VFsMountDrive(char let, char *path) {
   int idx = toupper((unsigned char)let) - 'A';
-  if (idx < 0 || idx > 'z' - 'a')
-    return 0;
+  P(idx < 0 || idx > 'z' - 'a', 0);
   char *dst = mount_points[idx];
   char *end = dst + sizeof mount_points[idx];
   char *p = aiwn_stpcpy(dst, end, path);
@@ -1489,15 +1426,13 @@ int64_t VFsFBlkWrite(void *d, int64_t sz, int f) {
 }
 
 int64_t VFsFSeek(int64_t off, int f) {
-  if (off == -1)
-    return -1 != lseek(f, 0, SEEK_END);
+  P(off == -1, -1 != lseek(f, 0, SEEK_END));
   return -1 != lseek(f, off, SEEK_SET);
 }
 
 int64_t VFsTrunc(char *fn, int64_t sz) {
   char path[0x200];
-  if (!vfs_build_abs_path(path, sizeof path, fn))
-    return 0;
+  P(!vfs_build_abs_path(path, sizeof path, fn), 0);
   return truncate(path, sz) != -1;
 }
 
@@ -1520,12 +1455,9 @@ int64_t VFsDirMk(char *f) {
 /* Pick the boot drive (the directory holding HCRT2.BIN). There is no
  * installed template any more: a fresh drive comes from `aiwnios -b`. */
 const char *ResolveBootDir(char *use) {
-  if (__FExists("HCRT2.BIN"))
-    return ".";
-  if (__FExists("T/HCRT2.BIN"))
-    return "T";
-  if (use && __FExists(use))
-    return strdup(use);
+  P(__FExists("HCRT2.BIN"), ".");
+  P(__FExists("T/HCRT2.BIN"), "T");
+  P(use && __FExists(use), strdup(use));
   fprintf(AIWNIOS_OSTREAM, "I don't know where the HCRT2.BIN is!!!\n");
   fprintf(AIWNIOS_OSTREAM, "Use \"aiwnios -b\" in the root of the source "
                            "directory to build a boot binary, or pass -t <dir>.\n");

@@ -26,8 +26,7 @@ int32_t CL_KnownCallsEnabled(void) {
 int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
   if (!addr || addr == UINTPTR_MAX ||
       addr == (uintptr_t)CL_DoNothingAddr()) return 0;
-  if (nd->op == IC_I64)
-    return nd->length == 0x4B43414C && nd->integer == (int64_t)addr;
+  P(nd->op == IC_I64, nd->length == 0x4B43414C && nd->integer == (int64_t)addr);
   if (nd->op == IC_GLOBAL && CL_NODE_MISC(nd)) {
     CHashGlblVar *g = (CHashGlblVar *)CL_NODE_MISC(nd);
     return CL_GlobalKind(g) == 1 && !(((CHash *)g)->type & HTF_IMPORT) &&
@@ -474,8 +473,7 @@ uint32_t CL_ProArgIndex(CCmpCtrl *cc, int64_t i) {
   // The i-th __IC_ARG node in that order is the i-th incoming argument.
   for (int32_t e = 1; e < a->n_order; e++) {
     CIRNode *nd = CIR_AT(a, a->order[e]);
-    if ((nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR) && k++ == i)
-      return (uint32_t)e;
+    P((nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR) && k++ == i, (uint32_t)e);
   }
   return CL_NODE_NONE;
 }
@@ -548,8 +546,7 @@ int32_t CL_GlobalFunArgRaw(CHashGlblVar *g, int64_t i) {
 }
 int32_t CL_GlobalFunArgIsF64(CHashGlblVar *g, int64_t i) {
   if (!(g->base.type & HTT_FUN) || i < 0) return 0;
-  if (i < 64)
-    return (((CHashFun *)g)->f64_arg_mask & (UINT64_C(1) << i)) != 0;
+  P(i < 64, (((CHashFun *)g)->f64_arg_mask & (UINT64_C(1) << i)) != 0);
   return CL_GlobalFunArgRaw(g, i) == RT_F64;
 }
 int32_t CL_GlobalFunRetRaw(CHashGlblVar *g) {
@@ -616,8 +613,7 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
                            int nargs, const uint32_t *arg_origins,
                            CLBuiltinInfo *out) {
   *out = (CLBuiltinInfo){.kind = CL_BI_NONE, .const_size = -1, .const_byte = -1};
-  if (!ir || !ir->chunks || !ir->order || call_node >= (uint32_t)ir->n_order)
-    return 0;
+  P(!ir || !ir->chunks || !ir->order || call_node >= (uint32_t)ir->n_order, 0);
   const CLFlatNode *call_nd = CL_IrNode(ir, call_node);
   uint32_t fidx = CL_IrLink(ir, call_nd->callee);
   const CLFlatNode *fnode = (fidx != CL_NODE_NONE && fidx < (uint32_t)ir->n_order)
@@ -871,8 +867,7 @@ static int cl_addr_entry_valid(CHash *h, void *addr) {
     CHashFun *f = (CHashFun *)h;
     return (void *)f->fun_ptr == addr || (void *)f->orig_fun_ptr == addr;
   }
-  if (h->type & HTT_EXPORT_SYS_SYM)
-    return (void *)((CHashExport *)h)->val == addr;
+  P(h->type & HTT_EXPORT_SYS_SYM, (void *)((CHashExport *)h)->val == addr);
   return 0;
 }
 

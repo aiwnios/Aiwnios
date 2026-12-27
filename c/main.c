@@ -1,4 +1,5 @@
 #include "aiwn_arch.h"
+#include "aiwn_dsl.h"
 #define SDL_MAIN_HANDLED 1
 #if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !AIWN_ARCH_WASM
 #  define EMSCRIPTEN_KEEPALIVE
@@ -386,8 +387,7 @@ static int __iofd = -1, __iofd_errno = -1, __iofd_cur_port = -1;
 static char const *__iofd_str;
 static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
   if (-1 == __iofd) {
-    if (__iofd_warned)
-      return;
+    PV(__iofd_warned);
     fprintf(stderr, "Couldn't open %s: %s\n", __iofd_str,
             strerror(__iofd_errno));
     __iofd_warned = 1;
@@ -412,8 +412,7 @@ static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
 }
 static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
   if (-1 == __iofd) {
-    if (__iofd_warned)
-      return -1ul;
+    P(__iofd_warned, -1ul);
     fprintf(stderr, "Couldn't open %s: %s\n", __iofd_str,
             strerror(__iofd_errno));
     __iofd_warned = 1;
@@ -448,16 +447,14 @@ static void __aiwn_out(uint64_t ul1, uint64_t ul2, uint64_t ul3) {
   (void)ul1;
   (void)ul2;
   (void)ul3;
-  if (__iofd_warned)
-    return;
+  PV(__iofd_warned);
   fprintf(stderr, "In/Out not supported on this OS\n");
   __iofd_warned = 1;
 }
 static uint64_t __aiwn_in(uint64_t ul1, uint64_t ul2) {
   (void)ul1;
   (void)ul2;
-  if (__iofd_warned)
-    return -1ull;
+  P(__iofd_warned, -1ull);
   fprintf(stderr, "In/Out not supported on this OS\n");
   __iofd_warned = 1;
   return -1ull;
@@ -545,15 +542,13 @@ static int aiwn_csprng_fill_os(char *dst, int64_t len) {
       }
       return 0;
     }
-    if (done == len)
-      return 1;
+    P(done == len, 1);
   }
 #  endif
   static _Thread_local int urandom_fd = -1;
   if (urandom_fd < 0)
     urandom_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-  if (urandom_fd < 0)
-    return 0;
+  P(urandom_fd < 0, 0);
   while (done < len) {
     ssize_t r = read(urandom_fd, dst + done, (size_t)(len - done));
     if (r > 0) {
@@ -576,10 +571,8 @@ static int64_t STK_CSPRNG(int64_t *stk) {
   enum { CSPRNG_POOL_SZ = 4096 };
   static _Thread_local char pool[CSPRNG_POOL_SZ];
   static _Thread_local int64_t avail = 0;
-  if (!buf || sz < 0)
-    return 0;
-  if (!sz)
-    return 1;
+  P(!buf || sz < 0, 0);
+  P(!sz, 1);
   if (sz <= CSPRNG_POOL_SZ) {
     if (avail < sz) {
       if (!aiwn_csprng_fill_os(pool, CSPRNG_POOL_SZ)) {
@@ -608,17 +601,14 @@ static char *AiwniosGetClipboard(void) {
   int64_t len = AiwnWasmGetClipboard(NULL, 0);
   if (len >= 0) {
     ret = A_MALLOC(len + 1, NULL);
-    if (!ret)
-      return A_STRDUP("", NULL);
+    P(!ret, A_STRDUP("", NULL));
     AiwnWasmGetClipboard(ret, len + 1);
     return ret;
   }
 #endif
-  if (!SDL_HasClipboardText())
-    return A_STRDUP("", NULL);
+  P(!SDL_HasClipboardText(), A_STRDUP("", NULL));
   has = SDL_GetClipboardText();
-  if (!has)
-    return A_STRDUP("", NULL);
+  P(!has, A_STRDUP("", NULL));
   ret = A_STRDUP(has, NULL);
   SDL_free(has);
   return ret;
@@ -845,8 +835,7 @@ static int bootstrap_read_only_import(const char *name) {
                          HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
     void *expected = map[i].fn;
     if (!sym) return 0;
-    if (sym->type & HTT_EXPORT_SYS_SYM)
-      return ((CHashExport *)sym)->oval == expected;
+    P(sym->type & HTT_EXPORT_SYS_SYM, ((CHashExport *)sym)->oval == expected);
     if (sym->type & HTT_FUN) {
       CHashFun *fun = (CHashFun *)sym;
       return (fun->base.flags & CLSF_CIMPORT) && fun->orig_fun_ptr == expected;
@@ -1074,8 +1063,7 @@ STK_V1(NetUDPAddrDel, NetUDPAddrDel, struct CInAddr *)
 static int64_t STK_CL_AotSetFunName(int64_t *stk) {
   CCmpCtrl *cc = (CCmpCtrl *)(uintptr_t)stk[0];
   const char *name = (const char *)(uintptr_t)stk[1];
-  if (!cc)
-    return 0;
+  P(!cc, 0);
   free((void *)(uintptr_t)cc->backend_user_data0);
   cc->backend_user_data0 =
       (name && *name) ? (int64_t)(uintptr_t)strdup(name) : 0;
@@ -1136,8 +1124,7 @@ static int64_t STK_CLTierLookup(int64_t *stk) {
 
 static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
   char **ass = VFsDir();
-  if (!ass)
-    return 0;
+  P(!ass, 0);
   int64_t cnt = 0, *ret;
   while (ass[cnt])
     ++cnt;
@@ -1153,8 +1140,7 @@ int64_t IsCmdLineMode(void) {
   return arg_bootstrap_bin->count != 0 || arg_cmd_line->count != 0;
 }
 int64_t IsCmdLineMode2(void) {
-  if (arg_cmd_line2 == NULL)
-    return 0;
+  P(arg_cmd_line2 == NULL, 0);
   return arg_cmd_line2->count != 0;
 }
 static int64_t STK_IsCmdLineMode(int64_t *dummy __attribute__((unused))) {
@@ -1707,8 +1693,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   /* -b is a BUILD: it compiles twice and writes HCRT2.BIN.  It must never
      load or run the runtime it just produced (that is wasm/run.html's job). */
-  if (arg_bootstrap_bin->count)
-    return;
+  PV(arg_bootstrap_bin->count);
 #endif
   glbl_table = Fs->hash_table;
   if (hcrt) {
@@ -1776,8 +1761,7 @@ extern char *LoadMainsWasm(char *, char *);
 /* Submit to the focused task's input queue. It executes the command on its
  * own HolyC stack. */
 EMSCRIPTEN_KEEPALIVE int AiwnWasmRunText(const char *text) {
-  if (!text || !*text)
-    return 1;
+  P(!text || !*text, 1);
   void *fn = CL_SymValByName("AiwnWasmQueueCommand");
   return fn && FFI_CALL_TOS_1(fn, (int64_t)(uintptr_t)text);
 }

@@ -2,6 +2,7 @@
 #include "aiwn.h"
 #include "aiwn_fs.h"
 #include "aiwn_lexparser.h"
+#include "aiwn_dsl.h"
 #include "aiwn_mem.h"
 #include <ctype.h>
 #include <math.h>
@@ -11,8 +12,7 @@
 #include <string.h>
 char *LexSrcLink(CLexer *lex, void *task) {
   char buf[STR_LEN];
-  if (!lex->file)
-    return NULL;
+  P(!lex->file, NULL);
   snprintf(buf, sizeof buf, "%s:%lld:%lld", lex->file->filename,
            (long long)(lex->file->ln + 1), (long long)(lex->file->col + 1));
   return A_STRDUP(buf, task);
@@ -31,8 +31,7 @@ int64_t LexAdvChr(CLexer *lex) {
 enter:;
   CLexFile *file = lex->file, *last;
   int64_t ret;
-  if (!lex->file)
-    return lex->cur_char = 0;
+  P(!lex->file, lex->cur_char = 0);
   // We terminate the silly sauces with 0 as per ASCII nul character
   if ((ret = (unsigned char)lex->file->text[lex->file->pos]) != 0) {
     lex->file->pos++;
@@ -96,18 +95,15 @@ static int64_t __IsCondDirective(const char *str) {
   static const char *const directives[] = {"if", "ifaot", "ifjit", "ifdef",
                                            "ifndef"};
   for (int i = 0; i != 5; i++)
-    if (!strcmp(directives[i], str))
-      return 1;
+    P(!strcmp(directives[i], str), 1);
   return 0;
 }
 
 static int64_t LexSkipTillNewLine(CLexer *lex) {
   int64_t chr;
   while ((chr = LexAdvChr(lex)) != 0) {
-    if (chr == ERR)
-      return ERR;
-    if (chr == '\n')
-      return 0;
+    P(chr == ERR, ERR);
+    P(chr == '\n', 0);
   }
   return 0;
 }
@@ -364,8 +360,7 @@ re_enter:;
         // return lex->cur_tok=ERR;
       }
       integer = LexInt(lex, base);
-      if (integer == ERR && (lex->flags & LEXF_ERROR))
-        return lex->cur_tok = ERR;
+      P(integer == ERR && (lex->flags & LEXF_ERROR), lex->cur_tok = ERR);
       switch (LexAdvChr(lex)) {
         break;
       case 'E':
@@ -440,8 +435,7 @@ re_enter:;
       lex->flags |= LEXF_USE_LAST_CHAR;
     integer = LexInt(lex, base);
     lex->flags |= LEXF_USE_LAST_CHAR;
-    if (integer == ERR && (lex->flags & LEXF_ERROR))
-      return lex->cur_tok = ERR;
+    P(integer == ERR && (lex->flags & LEXF_ERROR), lex->cur_tok = ERR);
     lex->integer = integer;
     if (lex->cur_char == '.' && !LexEndsAtEllipsis(lex)) {
       lex->flags &= ~LEXF_USE_LAST_CHAR;
@@ -500,8 +494,7 @@ re_enter:;
     chr2 = LexAdvChr(lex);
     if (chr2 == '=') return lex->cur_tok = chr1 == '<' ? TK_LE : TK_GE;
     if (chr2 == chr1) {
-      if (LexAdvChr(lex) == '=')
-        return lex->cur_tok = chr1 == '<' ? TK_LSH_EQ : TK_RSH_EQ;
+      P(LexAdvChr(lex) == '=', lex->cur_tok = chr1 == '<' ? TK_LSH_EQ : TK_RSH_EQ);
       lex->flags |= LEXF_USE_LAST_CHAR;
       return lex->cur_tok = chr1 == '<' ? TK_LSH : TK_RSH;
     }
@@ -522,14 +515,12 @@ re_enter:;
     lex->flags |= LEXF_USE_LAST_CHAR;
     return lex->cur_tok = chr1;
   case '"':
-    if (ERR == LexString(lex, '"'))
-      return lex->cur_tok = ERR;
+    P(ERR == LexString(lex, '"'), lex->cur_tok = ERR);
     return lex->cur_tok = TK_STR;
     break;
   case '\'':
     memset(lex->string, 0, 8);
-    if (ERR == LexString(lex, '\''))
-      return ERR;
+    P(ERR == LexString(lex, '\''), ERR);
     if (strlen(lex->string) > 8) {
       LexErr(lex, "String constant too long!");
       return ERR;
@@ -698,10 +689,8 @@ re_enter:;
           idx = 1;
         if_fail_loop:
           while ('#' != (chr1 = LexAdvChr(lex))) {
-            if (chr1 == 0)
-              return lex->cur_tok = 0;
-            if (chr1 == ERR)
-              return lex->cur_tok = ERR;
+            P(chr1 == 0, lex->cur_tok = 0);
+            P(chr1 == ERR, lex->cur_tok = ERR);
           }
           if (TK_NAME != Lex(lex)) {
             LexErr(lex, "Stray '#' in program.");

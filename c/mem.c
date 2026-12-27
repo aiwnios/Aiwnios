@@ -1,5 +1,6 @@
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
+#include "aiwn_dsl.h"
 #include "aiwn.h"
 #include "aiwn_mem.h"
 #if AIWN_ARCH_E2K
@@ -104,14 +105,20 @@ static int bc_abort_on_error = 0;
  * pop checks can test `node == (CMemUnused *)&new_nul` without a NULL check. */
 static void *new_nul = &new_nul;
 
+#if !defined(_WIN64) && !defined(_WIN32)
+static inline int64_t mem_rounded_bytes(int64_t pags) {
+  static int64_t ps;
+  if (!ps) ps = sysconf(_SC_PAGE_SIZE);
+  return (pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+}
+#endif
 static inline int bc_in_arena(const void *ptr) {
   return aiwn_bc_base != 0 &&
          ((uintptr_t)ptr - aiwn_bc_base) < aiwn_bc_span;
 }
 
 static void bc_mark_alloc(void *ptr, int64_t orig, int64_t total_usable) {
-  if (!bc_in_arena(ptr))
-    return;
+  PV(!bc_in_arena(ptr));
   uintptr_t off = (uintptr_t)ptr - aiwn_bc_base;
   if (orig < 0)
     orig = 0;
@@ -138,8 +145,7 @@ static void bc_mark_alloc(void *ptr, int64_t orig, int64_t total_usable) {
 }
 
 static void bc_mark_freed(void *ptr, int64_t total_usable) {
-  if (!bc_in_arena(ptr) || total_usable <= 0)
-    return;
+  PV(!bc_in_arena(ptr) || total_usable <= 0);
   uintptr_t off = (uintptr_t)ptr - aiwn_bc_base;
   size_t s_off = off >> 3;
   size_t granules = (size_t)((total_usable + 7) >> 3);
@@ -153,8 +159,7 @@ void InitBoundsChecker(void) {
   fprintf(stderr, "AIWN: -a bounds checker is not supported on WebAssembly; ignoring.\n");
   return;
 #else
-  if (bc_enable)
-    return;
+  PV(bc_enable);
   const char *abort_env = getenv("AIWN_BC_ABORT");
   bc_abort_on_error = (abort_env && abort_env[0] != '\0' && abort_env[0] != '0');
 #  if defined(_WIN64) || defined(_WIN32)
@@ -197,8 +202,7 @@ void InitBoundsChecker(void) {
 
 #if !AIWN_ARCH_WASM
 static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
-  if (!bc_enable || hc->is_code_heap || !aiwn_bc_base)
-    return NULL;
+  P(!bc_enable || hc->is_code_heap || !aiwn_bc_base, NULL);
   size_t bytes = (size_t)pags * MEM_PAG_SIZE;
 #  if defined(_WIN64) || defined(_WIN32)
   size_t ps = 4096u;
@@ -221,12 +225,10 @@ static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
   bc_arena_bump = p + stride;
   mem_lock_clear(&bc_arena_lock, 0);
 #  if defined(_WIN64) || defined(_WIN32)
-  if (!VirtualAlloc(p, stride, MEM_COMMIT, PAGE_READWRITE))
-    return NULL;
+  P(!VirtualAlloc(p, stride, MEM_COMMIT, PAGE_READWRITE), NULL);
   uintptr_t s_start = ((uintptr_t)p - aiwn_bc_base) >> 3;
   size_t s_len = stride >> 3;
-  if (!VirtualAlloc(aiwn_bc_shadow + s_start, s_len, MEM_COMMIT, PAGE_READWRITE))
-    return NULL;
+  P(!VirtualAlloc(aiwn_bc_shadow + s_start, s_len, MEM_COMMIT, PAGE_READWRITE), NULL);
 #  endif
   CMemBlk *blk = (CMemBlk *)p;
   QueIns(&blk->base, hc->mem_blks.last);
@@ -282,8 +284,7 @@ static void mem_dump_frames(int skip_top) {
 }
 
 void AiwnBoundsFail(void *ptr, int64_t width) {
-  if (!bc_in_arena(ptr))
-    return;
+  PV(!bc_in_arena(ptr));
   if (width <= 0)
     width = 1;
   /* Slow-path exact byte verification: handles valid unaligned accesses that
@@ -309,8 +310,7 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
       break;
     }
   }
-  if (!bad)
-    return;
+  PV(!bad);
   int64_t count = __atomic_add_fetch(&bc_error_count, 1, __ATOMIC_RELAXED);
   if (count <= 64) {
     extern char *WhichFun(char *fptr);
@@ -375,11 +375,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   }
 #  endif
 #  ifndef _WIN64
-  static int64_t ps;
-  int64_t b;
-  if (!ps)
-    ps = sysconf(_SC_PAGE_SIZE);
-  b = (blk->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+  int64_t b = mem_rounded_bytes(blk->pags);
 #  endif
 #  if AIWN_OS_OPENBSD
   CMemBlk *rw = blk, *rx = blk->rx;
@@ -392,8 +388,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   CMemBlk *rw = blk, *rx = blk->rx;
   if (hc->is_code_heap && rx) {
     CMemPair mp;
-    if (!RemoveMemPairByRX(rx, &mp))
-      return;
+    PV(!RemoveMemPairByRX(rx, &mp));
   }
   munmap(rw, b);
   if (rx && rx != rw)
@@ -409,8 +404,7 @@ static void MemPagTaskFree(CMemBlk *blk, CHeapCtrl *hc) {
   // JIT code and its import slots stay referenced after the compile
   // context is gone.  With no slab allocator on aarch64, keep the RWX page
   // mapped instead of unmapping it (x86 takes the slab_release path above).
-  if (hc->is_code_heap)
-    return;
+  PV(hc->is_code_heap);
   munmap(blk, b);
 #  elif defined(_WIN64)
   VirtualFree(blk, 0, MEM_RELEASE);
@@ -458,8 +452,7 @@ static _Thread_local int mem_numa_node = -1;
 static _Thread_local uint32_t mem_numa_cpu = 0;
 
 static inline int mem_current_numa_node(void) {
-  if (__builtin_expect(mem_numa_node >= 0, 1))
-    return mem_numa_node;
+  P(__builtin_expect(mem_numa_node >= 0, 1), mem_numa_node);
   int node = 0;
   unsigned cpu = 0;
 #      if AIWN_ARCH_E2K
@@ -499,13 +492,11 @@ static int64_t slab_init_lock;
 static int slab_contains(const void *p) {
   uintptr_t a = (uintptr_t)p;
   for (CSlab *s = __atomic_load_n(&slab_code, __ATOMIC_ACQUIRE); s; s = s->next)
-    if (a >= (uintptr_t)s->base && a < (uintptr_t)s->end)
-      return 1;
+    P(a >= (uintptr_t)s->base && a < (uintptr_t)s->end, 1);
   for (int n = 0; n < AIWN_MAX_NUMA_NODES; n++) {
     for (CSlab *s = __atomic_load_n(&slab_data_node[n], __ATOMIC_ACQUIRE); s;
          s = s->next)
-      if (a >= (uintptr_t)s->base && a < (uintptr_t)s->end)
-        return 1;
+      P(a >= (uintptr_t)s->base && a < (uintptr_t)s->end, 1);
   }
   return 0;
 }
@@ -589,8 +580,7 @@ static CSlab *slab_reserve(int is_code, int node) {
     p = NULL;
 #      endif
   }
-  if (!p)
-    return NULL;
+  P(!p, NULL);
 #      if defined(__linux__) && defined(SYS_mbind)
   /* Best-effort MPOL_PREFERRED (1) binding before any page is faulted so the
    * demand-paged anonymous slab backs onto the caller's NUMA node even under
@@ -640,8 +630,7 @@ static CSlab *slab_reserve(int is_code, int node) {
 static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
 #      if defined(_WIN64)
   // low-RAM hosts use the legacy per-allocation allocator.
-  if (win_skip_slab)
-    return NULL;
+  P(win_skip_slab, NULL);
 #      endif
   int k = 0;
   int64_t v = 1;
@@ -652,8 +641,7 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
   }
   // The bounds checker demands that every allocation live below 2GiB, but
   // the data slab is a full 64-bit mapping.  Let legacy handle that mode.
-  if (bc_enable && !is_code)
-    return NULL;
+  P(bc_enable && !is_code, NULL);
 
   int node = is_code ? 0 : mem_current_numa_node();
   CMemBlk *r = NULL;
@@ -729,8 +717,7 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
 static void slab_release(CMemBlk *blk) {
   CSlab *s = (CSlab *)blk->slab;
   int64_t k = blk->order, off = (char *)blk - s->base;
-  if (k < 0 || k >= 20)
-    return;
+  PV(k < 0 || k >= 20);
   while (mem_lock_test_set(&s->lock, 0))
     PAUSE;
   int64_t bumped = s->bump - s->base;
@@ -767,8 +754,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
 #    endif
   if (bc_enable && !hc->is_code_heap) {
     CMemBlk *bc_blk = bc_arena_alloc(pags, hc);
-    if (bc_blk)
-      return bc_blk;
+    P(bc_blk, bc_blk);
   }
 #    if AIWN_CAP_SLAB
   {
@@ -801,8 +787,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   if ((pags * MEM_PAG_SIZE) % win_ag)
     b += win_ag;
   ret = NewVirtualChunk(b, hc->is_code_heap, hc->is_code_heap);
-  if (!ret)
-    return NULL;
+  P(!ret, NULL);
 #    else
 #      if defined(__x86_64__) && defined(MAP_32BIT)
   int64_t add_flags = hc->is_code_heap ? MAP_32BIT : 0;
@@ -830,13 +815,11 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
   CMemBlk *ret = NULL;
   if (hc->is_code_heap) {
     haiku_rx = AiwnHaikuMapCodePair((size_t)b, &haiku_rw);
-    if (!haiku_rx)
-      return NULL;
+    P(!haiku_rx, NULL);
     ret = (CMemBlk *)haiku_rw;
   } else {
     ret = (CMemBlk *)AiwnHaikuAllocDataArea((size_t)b);
-    if (!ret)
-      return NULL;
+    P(!ret, NULL);
     haiku_rx = ret;
     haiku_rw = ret;
   }
@@ -863,8 +846,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
                                 : PROT_READ | PROT_WRITE,
                MAP_PRIVATE | MAP_ANONYMOUS | (add_flags & ~MAP_32BIT), -1, 0);
 #      endif
-  if (ret == MAP_FAILED)
-    return NULL;
+  P(ret == MAP_FAILED, NULL);
 #    endif
   QueIns(&ret->base, hc->mem_blks.last);
   ret->pags = pags;
@@ -994,8 +976,7 @@ static const MemSizeClass mem_size_class[16] = {
 };
 
 void *__AIWNIOS_MAlloc(int64_t cnt, void *t) {
-  if (cnt <= 0 || cnt > INT64_MAX - (int64_t)sizeof(CMemUnused) - 64)
-    return NULL;
+  P(cnt <= 0 || cnt > INT64_MAX - (int64_t)sizeof(CMemUnused) - 64, NULL);
   int old_wnp = mem_set_wnp(0);
 #if AIWN_ARCH_WASM
   /* wasm64: valid linear-memory addresses are far below 4 GiB in this port.
@@ -1172,14 +1153,12 @@ void __AIWNIOS_Free(void *ptr) {
   CMemUnused *un = ptr;
   CHeapCtrl *hc;
   int64_t cnt, which_bucket, which_bucket2;
-  if (!ptr)
-    return;
+  PV(!ptr);
 #if AIWN_ARCH_WASM
   /* Late-linked functions are table entries owned by the module registry, not
      linear-memory allocations.  Their MIR byte buffers are reclaimed by the
      next compile; freeing a table index as a heap pointer corrupts memory. */
-  if (AiwnWasmIsCodePtr(ptr))
-    return;
+  PV(AiwnWasmIsCodePtr(ptr));
 #endif
   int oldwnp = mem_set_wnp(0);
   un--;           // Area before ptr is CMemUnused*
@@ -1254,8 +1233,7 @@ void __AIWNIOS_Free(void *ptr) {
 int64_t MSize(void *ptr) {
   CMemUnused *un = ptr;
   int64_t cnt;
-  if (!ptr)
-    return 0;
+  P(!ptr, 0);
   int oldwnp = mem_set_wnp(0);
   un--;
   if (un->sz < 0) // Aligned chunks are negative and point to start
@@ -1269,11 +1247,9 @@ int64_t MSize(void *ptr) {
 }
 
 void *__AIWNIOS_CAlloc(int64_t cnt, void *t) {
-  if (cnt <= 0)
-    return NULL;
+  P(cnt <= 0, NULL);
   void *ret = __AIWNIOS_MAlloc(cnt, t);
-  if (!ret)
-    return NULL;
+  P(!ret, NULL);
   int oldwnp = mem_set_wnp(0);
 #if AIWN_CAP_DUAL_CODE_MAP
   memset(MemGetWritePtr(ret), 0, (size_t)cnt);
@@ -1357,11 +1333,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
 #if (defined(_WIN32) || defined(WIN32))
     VirtualFree(m, 0, MEM_RELEASE);
 #elif AIWN_OS_HAIKU
-    static int64_t ps;
-    int64_t b;
-    if (!ps)
-      ps = sysconf(_SC_PAGE_SIZE);
-    b = (m->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+    int64_t b = mem_rounded_bytes(m->pags);
     if (m->base2.next)
       QueRem(&m->base2);
     if (ct->is_code_heap)
@@ -1369,11 +1341,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     else
       AiwnHaikuFreeArea(m, (size_t)b);
 #elif AIWN_OS_OPENBSD || AIWN_OS_NETBSD
-    static int64_t ps;
-    int64_t b;
-    if (!ps)
-      ps = sysconf(_SC_PAGE_SIZE);
-    b = (m->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+    int64_t b = mem_rounded_bytes(m->pags);
     CMemBlk *rw = m->rw ? (CMemBlk *)m->rw : m;
     CMemBlk *rx = m->rx ? (CMemBlk *)m->rx : rw;
     if (rw->base2.next)
@@ -1390,11 +1358,7 @@ void HeapCtrlDel(CHeapCtrl *ct) {
     if (rx && rx != rw)
       munmap(rx, b);
 #elif !(defined(_WIN32) || defined(WIN32))
-    static int64_t ps;
-    int64_t b;
-    if (!ps)
-      ps = sysconf(_SC_PAGE_SIZE);
-    b = (m->pags * MEM_PAG_SIZE + ps - 1) & ~(ps - 1);
+    int64_t b = mem_rounded_bytes(m->pags);
     if (m->base2.next)
       QueRem(&m->base2);
     munmap(m, b);
@@ -1412,12 +1376,10 @@ void HeapCtrlDel(CHeapCtrl *ct) {
 }
 
 char *__AIWNIOS_StrDup(const char *str, void *t) {
-  if (!str)
-    return NULL;
+  P(!str, NULL);
   int64_t cnt = strlen(str);
   char *ret = A_MALLOC(cnt + 1, t);
-  if (!ret)
-    return NULL;
+  P(!ret, NULL);
   memcpy(ret, str, cnt + 1);
   return ret;
 }
@@ -1426,17 +1388,14 @@ char *__AIWNIOS_StrDup(const char *str, void *t) {
 // Returns good region if good, else NULL and after is set how many bytes OOB.
 // Returns INVALID_PTR if bounds checking is disabled.
 void *BoundsCheck(void *ptr, int64_t *after) {
-  if (!bc_enable)
-    return (void *)(uintptr_t)INVALID_PTR;
+  P(!bc_enable, (void *)(uintptr_t)INVALID_PTR);
   if (after)
     *after = 0;
-  if (!bc_in_arena(ptr))
-    return ptr;
+  P(!bc_in_arena(ptr), ptr);
   uintptr_t off = (uintptr_t)ptr - aiwn_bc_base;
   uint8_t s = aiwn_bc_shadow[off >> 3];
   uint8_t lane = (uint8_t)(off & 7);
-  if (s >= 1 && s <= 8 && lane < s)
-    return (void *)((uintptr_t)ptr & ~7ull);
+  P(s >= 1 && s <= 8 && lane < s, (void *)((uintptr_t)ptr & ~7ull));
   /* Scan backwards at most 4 KiB to estimate OOB distance from nearest valid granule. */
   uintptr_t g = off >> 3;
   uintptr_t limit = g > 512 ? g - 512 : 0;
@@ -1478,8 +1437,7 @@ int64_t WriteProtectMemCpy(char *dst, char *src, int64_t len) {
 void *(MemGetWritePtr)(void *ptr) {
 #if AIWN_OS_BSD_WX
   CMemPair mp;
-  if (!FindMemPairForPtrRX(ptr, &mp))
-    return ptr;
+  P(!FindMemPairForPtrRX(ptr, &mp), ptr);
   size_t off = (char *)ptr - mp.rx;
   return mp.rw + off;
 #elif AIWN_OS_HAIKU
@@ -1490,8 +1448,7 @@ void *(MemGetWritePtr)(void *ptr) {
 void *(MemGetExecPtr)(void *ptr) {
 #if AIWN_OS_BSD_WX
   CMemPair mp;
-  if (!FindMemPairForPtrRW(ptr, &mp))
-    return ptr;
+  P(!FindMemPairForPtrRW(ptr, &mp), ptr);
   size_t off = (char *)ptr - mp.rw;
   return mp.rx + off;
 #elif AIWN_OS_HAIKU
