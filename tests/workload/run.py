@@ -593,7 +593,7 @@ def run(args, folder, name):
             path = Path("Demo/Games") / GAMES[name]
             (drive / path.parent).mkdir(parents=True)
             shutil.copyfile(args.assets / path, drive / path)
-                handler = TESTS[name]
+        handler = TESTS[name]
         stage_drive(drive, args.boot, args.assets)
         source = (HERE / (name + ".HC")).read_bytes()
         if name == "editor":
