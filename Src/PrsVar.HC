@@ -68,11 +68,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
           r=r(F64);
         else if (type!=RT_F64 && tmpc->raw_type==RT_F64)
           r(F64)=r;
-        if (tmpc->size==1)      *dst(U8 *)=r;
-        else if (tmpc->size==2) *dst(U16 *)=r;
-        else if (tmpc->size==4) *dst(U32 *)=r;
-        else if (tmpc->size==8) *dst(I64 *)=r;
-        else                    MemCpy(dst,&r,tmpc->size);
+        EMemCpy(dst,&r,tmpc->size);
         dst+=tmpc->size;
         cc->flags=cc->flags&~CCF_NO_ABSS|old_flags&
           (CCF_HAS_MISC_DATA|CCF_AOT_COMPILE);
@@ -146,11 +142,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	else if (type!=RT_F64 &&
 	      tmpc->raw_type==RT_F64)
 	  r(F64)=r;
-	if (tmpc->size==1)      *dst(U8 *)=r;
-	else if (tmpc->size==2) *dst(U16 *)=r;
-	else if (tmpc->size==4) *dst(U32 *)=r;
-	else if (tmpc->size==8) *dst(I64 *)=r;
-	else                    MemCpy(dst,&r,tmpc->size);
+	EMemCpy(dst,&r,tmpc->size);
       }
     }
     dst+=tmpc->size;

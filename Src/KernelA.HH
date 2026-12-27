@@ -6059,6 +6059,7 @@ extern Bool LBEqu(U8 *ptr,I64 bit,Bool b) ;
 extern U16 EndianU16(U16 d);
 extern U32 EndianU32(U32 d);
 extern I64 EndianI64(I64 d);
+extern U0 *EMemCpy(U0 *dst,U0 *src,I64 cnt);
 extern I64 BCnt(I64 d);
 extern Bool Blink(F64 Hz=2.5);
 extern U0 SleepUntil(I64 wake_jiffy);
