@@ -6,6 +6,7 @@
 #define DOLNET_FRAMEWORK_HC
 
 #include "/DolNet/Crypto.HC"
+#include "/DolNet/Argon2.HC"
 #include "/DolNet/Tls13.HC"
 #include "/DolNet/Quic.HC"
 #include "/DolNet/Json.HC"
@@ -1324,8 +1325,19 @@ CDolApp *AppNew() {
 }
 
 U0 AppInitTlsSelfSigned(CDolApp *app, U8 *alpn="http/1.1") {
+  TlsCtxFree(&app->tls_ctx);
   TlsCtxInitSelfSigned(&app->tls_ctx, alpn);
   app->tls_ready = TRUE;
+}
+
+Bool AppInitTlsPemFiles(CDolApp *app, U8 *cert_pem_path, U8 *key_pem_path, U8 *alpn="http/1.1") {
+  TlsCtxFree(&app->tls_ctx);
+  if (!TlsCtxLoadPemFiles(&app->tls_ctx, cert_pem_path, key_pem_path, alpn)) {
+    app->tls_ready = FALSE;
+    return FALSE;
+  }
+  app->tls_ready = TRUE;
+  return TRUE;
 }
 
 U0 AppUse(CDolApp *app, U8 *mw) {
@@ -1485,6 +1497,7 @@ U0 AppStop(CDolApp *app) {
     Free(app->quic_srv->tls_ctx);
     QuicServerFree(app->quic_srv);
   }
+  TlsCtxFree(&app->tls_ctx);
   Free(app);
 }
 

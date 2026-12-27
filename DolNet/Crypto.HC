@@ -1669,6 +1669,163 @@ I64 X509GenSelfSignedP256(U8 *priv32, U8 *pub65, U8 *der_out, I64 cap) {
   return DerWrap(0x30, b2, p1, der_out);
 }
 
+// ---- Base64 Decode, PEM Chain Parser & PKCS#8/SEC1 Private Key Parser ----
+
+I64 B64Val(U8 c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+I64 Base64Decode(U8 *src, I64 slen, U8 *out, I64 cap) {
+  I64 i = 0, o = 0, v0, v1, v2, v3;
+  if (!src || !out || slen < 0 || cap <= 0) return -1;
+  while (i < slen) {
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen || src[i] == '=') break;
+    v0 = B64Val(src[i++]); if (v0 < 0) return -1;
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen) return -1;
+    v1 = B64Val(src[i++]); if (v1 < 0) return -1;
+    if (o >= cap) return -1;
+    out[o++] = ((v0 << 2) | (v1 >> 4)) & 0xFF;
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen || src[i] == '=') break;
+    v2 = B64Val(src[i++]); if (v2 < 0) return -1;
+    if (o >= cap) return -1;
+    out[o++] = ((v1 << 4) | (v2 >> 2)) & 0xFF;
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen || src[i] == '=') break;
+    v3 = B64Val(src[i++]); if (v3 < 0) return -1;
+    if (o >= cap) return -1;
+    out[o++] = ((v2 << 6) | v3) & 0xFF;
+  }
+  return o;
+}
+
+// Extract next PEM block ("-----BEGIN ...-----" .. "-----END ...-----") as DER bytes.
+// Sets *next_out past the END line; returns decoded DER length or -1 if none found.
+I64 PemNextDer(U8 *pem, U8 **next_out, U8 *der_out, I64 cap) {
+  U8 *b, *nl, *e, *end_nl;
+  I64 dlen;
+  if (next_out) *next_out = NULL;
+  if (!pem) return -1;
+  b = StrMatch("-----BEGIN ", pem);
+  if (!b) return -1;
+  nl = StrFirstOcc(b, "\n");
+  if (!nl) return -1;
+  nl++;
+  e = StrMatch("-----END ", nl);
+  if (!e) return -1;
+  dlen = Base64Decode(nl, e - nl, der_out, cap);
+  if (dlen < 0) return -1;
+  end_nl = StrFirstOcc(e, "\n");
+  if (next_out) {
+    if (end_nl) *next_out = end_nl + 1;
+    else *next_out = e + StrLen(e);
+  }
+  return dlen;
+}
+
+// ASN.1 DER TLV header reader: parses tag + length at p[0..rem), sets *tag_out,
+// *val_out, *vlen_out, and returns total TLV byte length (hdr + vlen), or -1.
+I64 DerReadTlv(U8 *p, I64 rem, U8 *tag_out, U8 **val_out, I64 *vlen_out) {
+  I64 len, nbytes, i, hdr;
+  if (!p || rem < 2) return -1;
+  *tag_out = p[0];
+  if ((p[1] & 0x80) == 0) {
+    len = p[1];
+    hdr = 2;
+  } else {
+    nbytes = p[1] & 0x7F;
+    if (nbytes < 1 || nbytes > 3 || 2 + nbytes > rem) return -1;
+    len = 0;
+    for (i = 0; i < nbytes; i++) len = (len << 8) | p[2 + i];
+    hdr = 2 + nbytes;
+  }
+  if (len < 0 || hdr + len > rem) return -1;
+  *val_out = p + hdr;
+  *vlen_out = len;
+  return hdr + len;
+}
+
+// Parse PKCS#8 ("PRIVATE KEY") or SEC1 ("EC PRIVATE KEY") DER into raw private scalar.
+// Returns key kind: 1 = Ed25519 (32B), 2 = P-256 (32B), 3 = P-384 (48B), or <0 on error.
+I64 DerParsePrivateKey(U8 *der, I64 dlen, U8 *priv_out48) {
+  U8 tag, *seq, *v1, *v2, *v3, *in_seq, *in_v, *oct;
+  I64 slen, l1, l2, l3, in_len, in_l, oct_l, n, p, kind = 0;
+  // Ed25519 OID: 06 03 2B 65 70; P-256 OID: 06 08 2A 86 48 CE 3D 03 01 07; P-384 OID: 06 05 2B 81 04 00 22
+  if (DerReadTlv(der, dlen, &tag, &seq, &slen) < 0 || tag != 0x30) return -1;
+  p = 0;
+  // 1st element: version INTEGER (0 = PKCS#8, 1 = SEC1 ECPrivateKey)
+  n = DerReadTlv(seq + p, slen - p, &tag, &v1, &l1);
+  if (n < 0 || tag != 0x02 || l1 != 1) return -2;
+  p += n;
+
+  if (v1[0] == 0) {
+    // PKCS#8: version(0), AlgorithmIdentifier(SEQUENCE), privateKey(OCTET STRING)
+    n = DerReadTlv(seq + p, slen - p, &tag, &v2, &l2);
+    if (n < 0 || tag != 0x30) return -3;
+    p += n;
+    // Detect curve/algorithm OID inside AlgorithmIdentifier
+    for (n = 0; n + 5 <= l2; n++) {
+      if (v2[n] == 0x06 && v2[n + 1] == 0x03 && v2[n + 2] == 0x2B &&
+          v2[n + 3] == 0x65 && v2[n + 4] == 0x70) kind = 1; // Ed25519
+      if (n + 10 <= l2 && v2[n] == 0x06 && v2[n + 1] == 0x08 &&
+          v2[n + 2] == 0x2A && v2[n + 3] == 0x86 && v2[n + 4] == 0x48 &&
+          v2[n + 5] == 0xCE && v2[n + 6] == 0x3D && v2[n + 7] == 0x03 &&
+          v2[n + 8] == 0x01 && v2[n + 9] == 0x07) kind = 2; // P-256
+      if (n + 7 <= l2 && v2[n] == 0x06 && v2[n + 1] == 0x05 &&
+          v2[n + 2] == 0x2B && v2[n + 3] == 0x81 && v2[n + 4] == 0x04 &&
+          v2[n + 5] == 0x00 && v2[n + 6] == 0x22) kind = 3; // P-384
+    }
+    if (kind == 0) return -4;
+    n = DerReadTlv(seq + p, slen - p, &tag, &v3, &l3);
+    if (n < 0 || tag != 0x04) return -5;
+    if (kind == 1) {
+      // Ed25519 PKCS#8 wraps an inner OCTET STRING(32)
+      if (DerReadTlv(v3, l3, &tag, &oct, &oct_l) < 0 || tag != 0x04 || oct_l != 32)
+        return -6;
+      MemCpy(priv_out48, oct, 32);
+      return 1;
+    }
+    // EC PKCS#8 wraps an inner SEC1 ECPrivateKey SEQUENCE
+    if (DerReadTlv(v3, l3, &tag, &in_seq, &in_len) < 0 || tag != 0x30) return -7;
+    n = DerReadTlv(in_seq, in_len, &tag, &in_v, &in_l); // version 1
+    if (n < 0 || tag != 0x02) return -8;
+    if (DerReadTlv(in_seq + n, in_len - n, &tag, &oct, &oct_l) < 0 || tag != 0x04)
+      return -9;
+    MemSet(priv_out48, 0, 48);
+    if (kind == 2 && oct_l > 0 && oct_l <= 32) {
+      MemCpy(priv_out48 + (32 - oct_l), oct, oct_l);
+      return 2;
+    }
+    if (kind == 3 && oct_l > 0 && oct_l <= 48) {
+      MemCpy(priv_out48 + (48 - oct_l), oct, oct_l);
+      return 3;
+    }
+    return -10;
+  } else if (v1[0] == 1) {
+    // Raw SEC1 ECPrivateKey: version(1), privateKey(OCTET STRING), [0] params...
+    n = DerReadTlv(seq + p, slen - p, &tag, &oct, &oct_l);
+    if (n < 0 || tag != 0x04) return -11;
+    MemSet(priv_out48, 0, 48);
+    if (oct_l <= 32 && oct_l > 0) {
+      MemCpy(priv_out48 + (32 - oct_l), oct, oct_l);
+      return 2;
+    }
+    if (oct_l <= 48 && oct_l > 32) {
+      MemCpy(priv_out48 + (48 - oct_l), oct, oct_l);
+      return 3;
+    }
+    return -12;
+  }
+  return -13;
+}
+
 // ---- NIST P-384 (secp384r1) ECDSA Signing & X.509v3 Certificate Builder ----
 // Uses 24x16-bit limbs (U64[24]) for overflow-free 64-bit arithmetic in HolyC,
 // RFC 6979 deterministic HMAC-SHA384 nonces, low-S normalization, and zeroization.
@@ -2063,4 +2220,161 @@ I64 X509GenSelfSignedP384(U8 *priv48, U8 *pub97, U8 *der_out, I64 cap) {
   p2 = DerWrap(0x03, bitstr, 1 + sig_len, b2 + p1);
   p1 += p2;
   return DerWrap(0x30, b2, p1, der_out);
+}
+
+// ---- Base64 Decode, PEM Chain Parser & PKCS#8/SEC1 Private Key Parser ----
+
+I64 B64Val(U8 c) {
+  if (c >= 'A' && c <= 'Z') return c - 'A';
+  if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+  if (c >= '0' && c <= '9') return c - '0' + 52;
+  if (c == '+') return 62;
+  if (c == '/') return 63;
+  return -1;
+}
+
+I64 Base64Decode(U8 *src, I64 slen, U8 *out, I64 cap) {
+  I64 i = 0, o = 0, v0, v1, v2, v3;
+  if (!src || !out || slen < 0 || cap <= 0) return -1;
+  while (i < slen) {
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen || src[i] == '=') break;
+    v0 = B64Val(src[i++]); if (v0 < 0) return -1;
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen) return -1;
+    v1 = B64Val(src[i++]); if (v1 < 0) return -1;
+    if (o >= cap) return -1;
+    out[o++] = ((v0 << 2) | (v1 >> 4)) & 0xFF;
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen || src[i] == '=') break;
+    v2 = B64Val(src[i++]); if (v2 < 0) return -1;
+    if (o >= cap) return -1;
+    out[o++] = ((v1 << 4) | (v2 >> 2)) & 0xFF;
+    while (i < slen && (src[i] == ' ' || src[i] == '\t' || src[i] == '\r' || src[i] == '\n')) i++;
+    if (i >= slen || src[i] == '=') break;
+    v3 = B64Val(src[i++]); if (v3 < 0) return -1;
+    if (o >= cap) return -1;
+    out[o++] = ((v2 << 6) | v3) & 0xFF;
+  }
+  return o;
+}
+
+// Extract next PEM block ("-----BEGIN ...-----" .. "-----END ...-----") as DER bytes.
+// Sets *next_out past the END line; returns decoded DER length or -1 if none found.
+I64 PemNextDer(U8 *pem, U8 **next_out, U8 *der_out, I64 cap) {
+  U8 *b, *nl, *e, *end_nl;
+  I64 dlen;
+  if (next_out) *next_out = NULL;
+  if (!pem) return -1;
+  b = StrMatch("-----BEGIN ", pem);
+  if (!b) return -1;
+  nl = StrFirstOcc(b, "\n");
+  if (!nl) return -1;
+  nl++;
+  e = StrMatch("-----END ", nl);
+  if (!e) return -1;
+  dlen = Base64Decode(nl, e - nl, der_out, cap);
+  if (dlen < 0) return -1;
+  end_nl = StrFirstOcc(e, "\n");
+  if (next_out) {
+    if (end_nl) *next_out = end_nl + 1;
+    else *next_out = e + StrLen(e);
+  }
+  return dlen;
+}
+
+// ASN.1 DER TLV header reader: parses tag + length at p[0..rem), sets *tag_out,
+// *val_out, *vlen_out, and returns total TLV byte length (hdr + vlen), or -1.
+I64 DerReadTlv(U8 *p, I64 rem, U8 *tag_out, U8 **val_out, I64 *vlen_out) {
+  I64 len, nbytes, i, hdr;
+  if (!p || rem < 2) return -1;
+  *tag_out = p[0];
+  if ((p[1] & 0x80) == 0) {
+    len = p[1];
+    hdr = 2;
+  } else {
+    nbytes = p[1] & 0x7F;
+    if (nbytes < 1 || nbytes > 3 || 2 + nbytes > rem) return -1;
+    len = 0;
+    for (i = 0; i < nbytes; i++) len = (len << 8) | p[2 + i];
+    hdr = 2 + nbytes;
+  }
+  if (len < 0 || hdr + len > rem) return -1;
+  *val_out = p + hdr;
+  *vlen_out = len;
+  return hdr + len;
+}
+
+// Parse PKCS#8 ("PRIVATE KEY") or SEC1 ("EC PRIVATE KEY") DER into raw private scalar.
+// Returns key kind: 1 = Ed25519 (32B), 2 = P-256 (32B), 3 = P-384 (48B), or <0 on error.
+I64 DerParsePrivateKey(U8 *der, I64 dlen, U8 *priv_out48) {
+  U8 tag, *seq, *v1, *v2, *v3, *in_seq, *in_v, *oct;
+  I64 slen, l1, l2, l3, in_len, in_l, oct_l, n, p, kind = 0;
+  // Ed25519 OID: 06 03 2B 65 70; P-256 OID: 06 08 2A 86 48 CE 3D 03 01 07; P-384 OID: 06 05 2B 81 04 00 22
+  if (DerReadTlv(der, dlen, &tag, &seq, &slen) < 0 || tag != 0x30) return -1;
+  p = 0;
+  // 1st element: version INTEGER (0 = PKCS#8, 1 = SEC1 ECPrivateKey)
+  n = DerReadTlv(seq + p, slen - p, &tag, &v1, &l1);
+  if (n < 0 || tag != 0x02 || l1 != 1) return -2;
+  p += n;
+
+  if (v1[0] == 0) {
+    // PKCS#8: version(0), AlgorithmIdentifier(SEQUENCE), privateKey(OCTET STRING)
+    n = DerReadTlv(seq + p, slen - p, &tag, &v2, &l2);
+    if (n < 0 || tag != 0x30) return -3;
+    p += n;
+    // Detect curve/algorithm OID inside AlgorithmIdentifier
+    for (n = 0; n + 5 <= l2; n++) {
+      if (v2[n] == 0x06 && v2[n + 1] == 0x03 && v2[n + 2] == 0x2B &&
+          v2[n + 3] == 0x65 && v2[n + 4] == 0x70) kind = 1; // Ed25519
+      if (n + 10 <= l2 && v2[n] == 0x06 && v2[n + 1] == 0x08 &&
+          v2[n + 2] == 0x2A && v2[n + 3] == 0x86 && v2[n + 4] == 0x48 &&
+          v2[n + 5] == 0xCE && v2[n + 6] == 0x3D && v2[n + 7] == 0x03 &&
+          v2[n + 8] == 0x01 && v2[n + 9] == 0x07) kind = 2; // P-256
+      if (n + 7 <= l2 && v2[n] == 0x06 && v2[n + 1] == 0x05 &&
+          v2[n + 2] == 0x2B && v2[n + 3] == 0x81 && v2[n + 4] == 0x04 &&
+          v2[n + 5] == 0x00 && v2[n + 6] == 0x22) kind = 3; // P-384
+    }
+    if (kind == 0) return -4;
+    n = DerReadTlv(seq + p, slen - p, &tag, &v3, &l3);
+    if (n < 0 || tag != 0x04) return -5;
+    if (kind == 1) {
+      // Ed25519 PKCS#8 wraps an inner OCTET STRING(32)
+      if (DerReadTlv(v3, l3, &tag, &oct, &oct_l) < 0 || tag != 0x04 || oct_l != 32)
+        return -6;
+      MemCpy(priv_out48, oct, 32);
+      return 1;
+    }
+    // EC PKCS#8 wraps an inner SEC1 ECPrivateKey SEQUENCE
+    if (DerReadTlv(v3, l3, &tag, &in_seq, &in_len) < 0 || tag != 0x30) return -7;
+    n = DerReadTlv(in_seq, in_len, &tag, &in_v, &in_l); // version 1
+    if (n < 0 || tag != 0x02) return -8;
+    if (DerReadTlv(in_seq + n, in_len - n, &tag, &oct, &oct_l) < 0 || tag != 0x04)
+      return -9;
+    MemSet(priv_out48, 0, 48);
+    if (kind == 2 && oct_l > 0 && oct_l <= 32) {
+      MemCpy(priv_out48 + (32 - oct_l), oct, oct_l);
+      return 2;
+    }
+    if (kind == 3 && oct_l > 0 && oct_l <= 48) {
+      MemCpy(priv_out48 + (48 - oct_l), oct, oct_l);
+      return 3;
+    }
+    return -10;
+  } else if (v1[0] == 1) {
+    // Raw SEC1 ECPrivateKey: version(1), privateKey(OCTET STRING), [0] params...
+    n = DerReadTlv(seq + p, slen - p, &tag, &oct, &oct_l);
+    if (n < 0 || tag != 0x04) return -11;
+    MemSet(priv_out48, 0, 48);
+    if (oct_l <= 32 && oct_l > 0) {
+      MemCpy(priv_out48 + (32 - oct_l), oct, oct_l);
+      return 2;
+    }
+    if (oct_l <= 48 && oct_l > 32) {
+      MemCpy(priv_out48 + (48 - oct_l), oct, oct_l);
+      return 3;
+    }
+    return -12;
+  }
+  return -13;
 }

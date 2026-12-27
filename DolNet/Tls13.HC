@@ -50,10 +50,20 @@ U8 g_tls_hrr_random[32] = {
 // RFC 8446 §4.4.3 server CertificateVerify context prefix (33 bytes)
 U8 *g_tls_cv_ctx = "TLS 1.3, server CertificateVerify";
 
+#define TLS_MAX_CHAIN      4
+
 // Server TLS configuration (shared across all accepted TCP & QUIC connections)
-// Holds Ed25519 (0x0807), ECDSA P-256 (0x0403), and lazy ECDSA P-384 (0x0503)
-// self-signed identities for universal TLS 1.3 interop (OpenSSL/LibreSSL/FIPS).
+// Supports either loaded real PEM certificate chains + PKCS#8/SEC1 keys (Ed25519,
+// ECDSA P-256, ECDSA P-384 — e.g. Let's Encrypt / CA-issued certs) OR automatic
+// self-signed Ed25519 + P-256 + lazy P-384 identities.
 class CTlsCtx {
+  Bool has_pem;
+  U16 pem_sig_alg;
+  U8 pem_priv[48];
+  U8 pem_ed_pub[32];
+  U8 *pem_chain[TLS_MAX_CHAIN];
+  I64 pem_chain_len[TLS_MAX_CHAIN];
+  I64 pem_chain_cnt;
   U8 ed_seed[32];
   U8 ed_pub[32];
   U8 cert_der[1024];
@@ -69,6 +79,78 @@ class CTlsCtx {
   I64 p384_cert_len;
   U8 alpn[32];      // Preferred ALPN to negotiate (e.g. "http/1.1" or "h3")
 };
+
+U0 TlsCtxFree(CTlsCtx *ctx) {
+  I64 i;
+  if (!ctx) return;
+  for (i = 0; i < ctx->pem_chain_cnt; i++) {
+    if (ctx->pem_chain[i]) Free(ctx->pem_chain[i]);
+    ctx->pem_chain[i] = NULL;
+  }
+  ctx->pem_chain_cnt = 0;
+  CtMemZero(ctx->pem_priv, 48);
+  CtMemZero(ctx->ed_seed, 32);
+  CtMemZero(ctx->p256_priv, 32);
+  CtMemZero(ctx->p384_priv, 48);
+}
+
+// Load real PEM certificate chain (leaf + up to 3 intermediates) and PKCS#8/SEC1
+// private key (Ed25519, ECDSA P-256, or ECDSA P-384) from memory strings.
+Bool TlsCtxLoadPem(CTlsCtx *ctx, U8 *cert_pem, U8 *key_pem, U8 *alpn="http/1.1") {
+  U8 *der_tmp, *cur, *nxt;
+  I64 dlen, kind;
+  if (!ctx || !cert_pem || !key_pem) return FALSE;
+  MemSet(ctx, 0, sizeof(CTlsCtx));
+  der_tmp = MAlloc(8192);
+  // 1. Parse private key PEM
+  dlen = PemNextDer(key_pem, &nxt, der_tmp, 8192);
+  if (dlen <= 0) { Free(der_tmp); return FALSE; }
+  kind = DerParsePrivateKey(der_tmp, dlen, ctx->pem_priv);
+  CtMemZero(der_tmp, dlen);
+  if (kind == 1) {
+    ctx->pem_sig_alg = TLS_SIG_ED25519;
+    Ed25519KeyPair(ctx->pem_priv, ctx->pem_ed_pub);
+  } else if (kind == 2) {
+    ctx->pem_sig_alg = TLS_SIG_ECDSA_P256;
+  } else if (kind == 3) {
+    ctx->pem_sig_alg = TLS_SIG_ECDSA_P384;
+  } else {
+    Free(der_tmp);
+    return FALSE;
+  }
+  // 2. Parse certificate chain (1..TLS_MAX_CHAIN certs in order: leaf first)
+  cur = cert_pem;
+  while (cur && *cur && ctx->pem_chain_cnt < TLS_MAX_CHAIN) {
+    dlen = PemNextDer(cur, &nxt, der_tmp, 8192);
+    if (dlen <= 0) break;
+    ctx->pem_chain[ctx->pem_chain_cnt] = MAlloc(dlen);
+    MemCpy(ctx->pem_chain[ctx->pem_chain_cnt], der_tmp, dlen);
+    ctx->pem_chain_len[ctx->pem_chain_cnt] = dlen;
+    ctx->pem_chain_cnt++;
+    cur = nxt;
+  }
+  Free(der_tmp);
+  if (ctx->pem_chain_cnt <= 0) { TlsCtxFree(ctx); return FALSE; }
+  ctx->has_pem = TRUE;
+  if (alpn && StrLen(alpn) < 32) StrCpy(ctx->alpn, alpn);
+  return TRUE;
+}
+
+Bool TlsCtxLoadPemFiles(CTlsCtx *ctx, U8 *cert_path, U8 *key_path, U8 *alpn="http/1.1") {
+  U8 *cpem, *kpem;
+  I64 csz = 0, ksz = 0;
+  Bool ok;
+  if (!cert_path || !key_path || !FileFind(cert_path) || !FileFind(key_path))
+    return FALSE;
+  cpem = FileRead(cert_path, &csz);
+  kpem = FileRead(key_path, &ksz);
+  if (!cpem || !kpem) { if (cpem) Free(cpem); if (kpem) Free(kpem); return FALSE; }
+  ok = TlsCtxLoadPem(ctx, cpem, kpem, alpn);
+  CtMemZero(kpem, ksz);
+  Free(cpem);
+  Free(kpem);
+  return ok;
+}
 
 U0 TlsCtxEnsureP384(CTlsCtx *ctx) {
   if (ctx->p384_ready) return;
@@ -292,10 +374,14 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
   }
 
   if (!has_tls13) return -9;
-  if (has_ed25519) hs->sig_alg = TLS_SIG_ED25519;
-  else if (has_p256) hs->sig_alg = TLS_SIG_ECDSA_P256;
-  else if (has_p384) hs->sig_alg = TLS_SIG_ECDSA_P384;
-  else hs->sig_alg = TLS_SIG_ECDSA_P256;
+  if (hs->ctx->has_pem) {
+    hs->sig_alg = hs->ctx->pem_sig_alg;
+  } else {
+    if (has_ed25519) hs->sig_alg = TLS_SIG_ED25519;
+    else if (has_p256) hs->sig_alg = TLS_SIG_ECDSA_P256;
+    else if (has_p384) hs->sig_alg = TLS_SIG_ECDSA_P384;
+    else hs->sig_alg = TLS_SIG_ECDSA_P256;
+  }
 
   if (!hs->got_x25519) {
     if (hs->hrr_sent || !has_x25519_grp) return -10;
@@ -452,24 +538,33 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
 // Build EncryptedExtensions + Certificate + CertificateVerify + ServerFinished.
 // Updates transcript and derives application traffic secrets + expected client Finished.
 I64 TlsHsBuildServerEncFlight(CTlsHs *hs, U8 *out, I64 cap) {
-  I64 p = 0, msg_start, ext_pos, ext_len, blen, alen;
-  I64 cert_list_len, clen, sig_len;
+  I64 p = 0, msg_start, ext_pos, ext_len, blen, alen, i;
+  I64 cert_list_len, clen, sig_len, total_cert_bytes;
   U8 *cder;
   U8 th[32], cv_in[130], cv_hash[48], sig[120], fin_key[32], verify[32];
   U8 zeros[32], empty_hash[32], derived[32], master[32], c_fin_key[32];
 
-  if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
+  if (hs->ctx->has_pem) {
+    total_cert_bytes = 0;
+    for (i = 0; i < hs->ctx->pem_chain_cnt; i++)
+      total_cert_bytes += 3 + hs->ctx->pem_chain_len[i] + 2;
+    cder = NULL;
+    clen = total_cert_bytes;
+  } else if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
     TlsCtxEnsureP384(hs->ctx);
     cder = hs->ctx->p384_cert_der;
     clen = hs->ctx->p384_cert_len;
+    total_cert_bytes = 3 + clen + 2;
   } else if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
     cder = hs->ctx->p256_cert_der;
     clen = hs->ctx->p256_cert_len;
+    total_cert_bytes = 3 + clen + 2;
   } else {
     cder = hs->ctx->cert_der;
     clen = hs->ctx->cert_len;
+    total_cert_bytes = 3 + clen + 2;
   }
-  if (cap < clen + 512) return -1;
+  if (cap < total_cert_bytes + 512) return -1;
 
   // 1. EncryptedExtensions
   msg_start = p;
@@ -498,33 +593,55 @@ I64 TlsHsBuildServerEncFlight(CTlsHs *hs, U8 *out, I64 cap) {
   out[msg_start + 3] = blen & 0xFF;
   Sha256Update(&hs->tr, out + msg_start, p - msg_start);
 
-  // 2. Certificate
+  // 2. Certificate (single self-signed cert OR full loaded PEM chain)
   msg_start = p;
   out[p++] = TLS_HS_CERT;
   p += 3;
   out[p++] = 0x00; // certificate_request_context (empty)
-  cert_list_len = 3 + clen + 2;
+  cert_list_len = total_cert_bytes;
   out[p++] = (cert_list_len >> 16) & 0xFF;
   out[p++] = (cert_list_len >> 8) & 0xFF;
   out[p++] = cert_list_len & 0xFF;
-  out[p++] = (clen >> 16) & 0xFF;
-  out[p++] = (clen >> 8) & 0xFF;
-  out[p++] = clen & 0xFF;
-  MemCpy(out + p, cder, clen); p += clen;
-  out[p++] = 0x00; out[p++] = 0x00; // empty entry extensions
+  if (hs->ctx->has_pem) {
+    for (i = 0; i < hs->ctx->pem_chain_cnt; i++) {
+      clen = hs->ctx->pem_chain_len[i];
+      out[p++] = (clen >> 16) & 0xFF;
+      out[p++] = (clen >> 8) & 0xFF;
+      out[p++] = clen & 0xFF;
+      MemCpy(out + p, hs->ctx->pem_chain[i], clen); p += clen;
+      out[p++] = 0x00; out[p++] = 0x00;
+    }
+  } else {
+    out[p++] = (clen >> 16) & 0xFF;
+    out[p++] = (clen >> 8) & 0xFF;
+    out[p++] = clen & 0xFF;
+    MemCpy(out + p, cder, clen); p += clen;
+    out[p++] = 0x00; out[p++] = 0x00; // empty entry extensions
+  }
   blen = p - msg_start - 4;
   out[msg_start + 1] = (blen >> 16) & 0xFF;
   out[msg_start + 2] = (blen >> 8) & 0xFF;
   out[msg_start + 3] = blen & 0xFF;
   Sha256Update(&hs->tr, out + msg_start, p - msg_start);
 
-  // 3. CertificateVerify (Ed25519 or ECDSA-P256-SHA256 over RFC 8446 §4.4.3 context || transcript)
+  // 3. CertificateVerify (Ed25519 / ECDSA-P256-SHA256 / ECDSA-P384-SHA384)
   Sha256Final(&hs->tr, th);
   MemSet(cv_in, 0x20, 64);
   MemCpy(cv_in + 64, g_tls_cv_ctx, 33);
   cv_in[97] = 0x00;
   MemCpy(cv_in + 98, th, 32);
-  if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
+  if (hs->ctx->has_pem) {
+    if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
+      Sha384(cv_in, 130, cv_hash);
+      sig_len = EcdsaP384SignDer(hs->ctx->pem_priv, cv_hash, sig);
+    } else if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
+      Sha256(cv_in, 130, cv_hash);
+      sig_len = EcdsaP256SignDer(hs->ctx->pem_priv, cv_hash, sig);
+    } else {
+      Ed25519Sign(hs->ctx->pem_priv, hs->ctx->pem_ed_pub, cv_in, 130, sig);
+      sig_len = 64;
+    }
+  } else if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
     Sha384(cv_in, 130, cv_hash);
     sig_len = EcdsaP384SignDer(hs->ctx->p384_priv, cv_hash, sig);
   } else if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
