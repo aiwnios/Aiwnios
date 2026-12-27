@@ -1,14 +1,5 @@
 #pragma once
 #include "aiwn_arch.h"
-#ifndef AIWN_BACKEND_NO_SDL
-#  include <SDL2/SDL.h>
-#endif
-
-#if AIWN_ARCH_E2K && defined(SDL_VIDEO_DRIVER_X11_DYNAMIC)
-/* SDL's X11 symbol probes invoke the MCST loader's context syscalls on
- * ordinary misses. Use direct X11 linking in the target SDL build. */
-#error "Elbrus requires SDL2 with SDL_X11_SHARED=OFF; see docs/E2K_PORT.md"
-#endif
 #include <assert.h>
 #include <signal.h>
 #include <stdbool.h>

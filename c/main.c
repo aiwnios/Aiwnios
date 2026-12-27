@@ -9,11 +9,10 @@
 #include <stdatomic.h>
 
 #include "argtable3.h"
-#if defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT && !AIWN_ARCH_WASM
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
 #  include "aiwn_wasm.h"
 #  include "aiwn_wasm_bundle.h"
 #endif
-#include "aiwn_arch.h"
 #if AIWN_ARCH_E2K
 #  include "e2k_runtime.h"
 #  include "vendor/air/src/e2k_decode.h"
@@ -29,15 +28,14 @@
 #include "aiwn_que.h"
 #include "aiwn_ui.h"
 #include "aiwn_sock.h"
-#if AIWN_ARCH_WASM
-#  include "aiwn_wasm.h"
-#  include "aiwn_wasm_bundle.h"
-#endif
-#include "aiwn_backend.h"
 #include "aiwn_backend.h"
 #include "hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
+
+/* ============================================================================
+ * 1. Platform headers & small OS compatibility shims
+ * ============================================================================ */
 #if !AIWN_ARCH_WASM
 // On Linux this suppresses immintrin.h (its AVX types clash with the
 // compiler's own use of them here).  mingw's SDL headers include x86intrin.h,
@@ -46,9 +44,15 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #    define _IMMINTRIN_H_INCLUDED
 #  endif
 #  include <SDL2/SDL.h>
+#  if AIWN_ARCH_E2K && defined(SDL_VIDEO_DRIVER_X11_DYNAMIC)
+/* SDL's X11 symbol probes invoke the MCST loader's context syscalls on
+ * ordinary misses. Use direct X11 linking in the target SDL build. */
+#    error "Elbrus requires SDL2 with SDL_X11_SHARED=OFF; see docs/E2K_PORT.md"
+#  endif
 #else
 #  include <SDL2/SDL.h>
 #  include <emscripten.h>
+#  include <pthread.h>
 #endif
 #include <assert.h>
 #include <errno.h>
@@ -60,21 +64,21 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
 #  include <sys/syscall.h>
 #endif
-#include <time.h>
-#include <unistd.h>
 #ifndef _WIN64
 #  include <sys/resource.h>
 #endif
-void InputLoop(void *ul);
-extern CHashTable *glbl_table;
-extern int64_t user_ev_num;
 #if defined(WIN32) || defined(_WIN32)
 #  include <windows.h>
 #  include <bcrypt.h>
 #  include <shlobj.h>
+#  ifdef _WIN64
+#    include <processthreadsapi.h>
+#  endif
 #else
 #  include <pwd.h>
 #  include <sys/types.h>
@@ -83,7 +87,7 @@ extern int64_t user_ev_num;
 #  include <libkern/OSCacheControl.h>
 #endif
 // clang-format off
-#ifdef __FreeBSD__ 
+#ifdef __FreeBSD__
 #include <machine/sysarch.h>
 #include <sys/types.h>
 #include <sys/ioctl.h>
@@ -91,107 +95,186 @@ extern int64_t user_ev_num;
 #include <machine/iodev.h>
 #endif
 // clang-format on
-#ifdef _WIN64
-#  include <processthreadsapi.h>
+
+/* ABI profiles describe the code this binary generates: the wasm-HCRT
+ * emitter (a native host build with AIWN_WASM_HCRT=1) emits Wasm64. */
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_WASM64
+#elif AIWN_ARCH_X86_64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_X86_64
+#elif AIWN_ARCH_AARCH64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_AARCH64
+#elif AIWN_ARCH_RISCV64
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_RV64
+#elif AIWN_ARCH_S390X
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_S390X
+#elif AIWN_ARCH_E2K
+#  define AIWN_AIR_ABI_ARCH AIR_ARCH_E2K
+#else
+#  error "AirAbiParseSpec: unknown host architecture"
 #endif
+
+static inline void aiwn_icache_invalidate(void *ptr, int64_t len) {
+#if defined(__APPLE__)
+  sys_icache_invalidate(ptr, (size_t)len);
+#else
+  AIWN_CLEAR_CACHE(ptr, (char *)ptr + len);
+#endif
+}
+
+#if defined(_WIN32) || defined(WIN32)
+static inline void aiwn_terminate_now(int64_t code) {
+  while (1)
+    TerminateProcess(GetCurrentProcess(), (UINT)code);
+}
+static inline void aiwn_init_abi_and_limits(void) {}
+static inline int aiwn_stdin_is_console(void) {
+  /* On Windows, redirecting stdin from NUL (< /dev/null under MSYS2) yields a
+   * FILE_TYPE_CHAR handle for which _isatty(0) is nonzero even though it is
+   * not a real console; isocline would spin retrying GetNumberOfConsoleInputEvents.
+   * Only invoke ic_readline when stdin is a genuine console handle. */
+  DWORD con_mode = 0;
+  HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
+  return h_in != INVALID_HANDLE_VALUE && GetConsoleMode(h_in, &con_mode);
+}
+#else
+static inline void aiwn_terminate_now(int64_t code) {
+  fflush(NULL);
+  _Exit((int)code);
+}
+static inline void aiwn_init_abi_and_limits(void) {
+#  if AIWN_ARCH_X86_64 && !AIWN_ARCH_WASM
+  AirAbiProfile aiwn_default_abi;
+  air_abi_profile_init_preset(AIR_ABI_AIWNIOS_SYSV, &aiwn_default_abi);
+  (void)air_abi_set_fallback_profile(&aiwn_default_abi);
+#  endif
+  struct rlimit rl;
+  if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
+    rl.rlim_cur = rl.rlim_max;
+    setrlimit(RLIMIT_NOFILE, &rl);
+  }
+}
+#  define aiwn_stdin_is_console() (1)
+#endif
+
+#if AIWN_ARCH_WASM
+#  define aiwn_sdl_error_box(msg) fprintf(stderr, "%s", (msg))
+#  define aiwn_wasm_awake()       AiwnWasmAwake()
+#else
+#  define aiwn_sdl_error_box(msg) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS", (msg), NULL)
+#  define aiwn_wasm_awake()       ((void)0)
+#endif
+
+/* ============================================================================
+ * 2. Globals & CLI argument handles
+ * ============================================================================ */
+void InputLoop(void *ul);
+extern CHashTable *glbl_table;
+extern int64_t user_ev_num;
+
 typedef union {
   double d;
   uint64_t i;
 } dbl2u64;
 
 int64_t sdl_window_grab_enable = 0;
-struct arg_lit *arg_help, *arg_asan_enable,
-    *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
-                               *arg_grab, *arg_fast_fail, *arg_s,
-                               *arg_verify_code, *arg_bootstrap_bin;
+struct arg_lit *arg_help, *arg_asan_enable, *sixty_fps, *arg_cmd_line,
+    *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug, *arg_grab, *arg_fast_fail,
+    *arg_s, *arg_verify_code, *arg_bootstrap_bin;
 struct arg_str *arg_boot_opt_level, *arg_jit_opt_level, *arg_mount;
 struct arg_file *arg_t_dir, *arg_host_dir, *arg_boot_files, *arg_pidfile;
 static struct arg_end *_arg_end;
+static int64_t is_fast_fail = 0;
+static int64_t quit = 0, quit_code = 0;
+static const char *t_drive;
+static char *loaded_hcrt;
+#if AIWN_ARCH_WASM
+static char *loaded_hcrt_ptr = NULL;
+int aiwn_wasm_run_mode; /* 1 = RUN (loads HCRT), 0 = bootstrap */
+#endif
 
+static void ExitAiwnios(int64_t *);
+
+/* ============================================================================
+ * 3. Symbol registration & core runtime helpers
+ * ============================================================================ */
 #ifdef AIWNIOS_TESTS
 // Import PrintI first
 static void PrintI(char *str, int64_t i) {
   printf("%s:%lld\n", str, (long long)i);
 }
-
 static void PrintF(char *str, double f) {
   printf("%s:%lf\n", str, f);
 }
-static void STK_PrintI(int64_t *stk) {
-  PrintI((char *)stk[0], stk[1]);
-}
+static void STK_PrintI(int64_t *stk) { PrintI((char *)stk[0], stk[1]); }
 static int64_t STK_PrintF(int64_t *stk) {
   PrintF(((char **)stk)[0], ((double *)stk)[1]);
   return 0;
 }
 
 static int64_t STK_DolDocDumpIR(int64_t *stk) {
-  int64_t len = 0, ir_cnt, idx;
+  int64_t len = 0, ir_cnt = 0;
   CCmpCtrl *cctrl = (CCmpCtrl *)(stk[2]);
   CCodeCtrl *cc = cctrl->code_ctrl;
-  CIRNode *c, **array;
-  ir_cnt = 0;
-  for (c = CIR_First(cc); c != CIR_HEAD_NODE(cc); c = ICFwd(cc, c)) {
+  for (CIRNode *c = CIR_First(cc); c != CIR_HEAD_NODE(cc); c = ICFwd(cc, c))
     ir_cnt++;
-  }
-  array = A_MALLOC(ir_cnt * sizeof(void *), NULL);
-  idx = 0;
+  CIRNode **array = A_MALLOC(ir_cnt * sizeof(void *), NULL);
+  int64_t idx = 0;
   // REVERSE polish notation
-  for (c = CIR_First(cc); c != CIR_HEAD_NODE(cc); c = ICFwd(cc, c)) {
+  for (CIRNode *c = CIR_First(cc); c != CIR_HEAD_NODE(cc); c = ICFwd(cc, c))
     array[ir_cnt - ++idx] = c;
-  }
-  for (idx = 0; idx != ir_cnt; idx++)
-    len = DolDocDumpIR(cc, (char *)stk[0], len, array[idx]);
+  DO(ir_cnt, len = DolDocDumpIR(cc, (char *)stk[0], len, array[i]));
   A_FREE(array);
   return len;
 }
-static void ExitAiwnios(int64_t *);
-static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity, int64_t ret_void) {
-#if AIWN_ARCH_E2K
+
+static void PrsAddSymbolImpl(char *name, void *ptr, int64_t arity,
+                             int64_t ret_void) {
+#  if AIWN_ARCH_E2K
   // The binding creates the thunk, so its result kind must be known first.
   AiwnE2kRegisterCImport(ptr, ret_void);
-#endif
+#  endif
   PrsBindCSymbol(name, (int64_t (*)(int64_t *))ptr, arity);
-#if AIWN_ARCH_WASM
+#  if AIWN_ARCH_WASM
   AiwnWasmRegisterCImport(ptr, name, arity, 0, ret_void);
-#endif
+#  else
+  (void)ret_void;
+#  endif
 }
 /* The wasm FFI trampoline must call each STK_* wrapper through a function
  * pointer with the *exact* wasm signature: a void-returning wrapper called as
  * i64-returning traps with "function signature mismatch".  Capture the real
  * return type at registration time rather than guessing at dispatch time. */
-#define PrsAddSymbol(name, ptr, arity)                                        \
-  PrsAddSymbolImpl((name), (void *)(ptr), (arity),                            \
-                   (__builtin_types_compatible_p(__typeof__(ptr),            \
-                                                 void (int64_t *)) ||         \
-                    __builtin_types_compatible_p(__typeof__(ptr),            \
-                                                 void (*)(int64_t *))))
+#  define PrsAddSymbol(name, ptr, arity)                                       \
+    PrsAddSymbolImpl((name), (void *)(ptr), (arity),                           \
+                     (__builtin_types_compatible_p(__typeof__(ptr),            \
+                                                   void(int64_t *)) ||         \
+                      __builtin_types_compatible_p(__typeof__(ptr),            \
+                                                   void (*)(int64_t *))))
 static void PrsAddSymbolNaked(char *name, void *ptr, int64_t arity) {
-#if !AIWN_ARCH_WASM
+#  if !AIWN_ARCH_WASM
   if (ptr && Fs && Fs->code_heap)
     ptr = CL_MakeNearJumpStub(Fs->code_heap, ptr);
-#endif
+#  endif
   PrsBindCSymbolNaked(name, ptr, arity);
-#if AIWN_ARCH_WASM
+#  if AIWN_ARCH_WASM
   AiwnWasmRegisterCImport(ptr, name, arity, 1, 0);
-#endif
+#  endif
 }
-
 #endif
 
-static double Pow10(double d) {
-  return pow(10, d);
-}
+static double Pow10(double d) { return pow(10, d); }
 
 #define DEFINE_MEMSET_U(name, T)                                               \
   static void *name(T *dst, T with, int64_t cnt) {                             \
-    for (int64_t i = 0; i < cnt; i++) dst[i] = with;                           \
+    DO(cnt, dst[i] = with);                                                    \
     return dst;                                                                \
   }
 DEFINE_MEMSET_U(MemSetU16, int16_t)
 DEFINE_MEMSET_U(MemSetU32, int32_t)
 DEFINE_MEMSET_U(MemSetU64, int64_t)
 #undef DEFINE_MEMSET_U
+
 static void STK_AiwniosSetVolume(int64_t *stk) { AiwniosSetVolume(*(double *)stk); }
 static int64_t STK_AiwniosGetVolume(int64_t *stk) {
   (void)stk;
@@ -199,8 +282,11 @@ static int64_t STK_AiwniosGetVolume(int64_t *stk) {
   return un.i;
 }
 static int64_t STK_60fps(int64_t *stk) { (void)stk; return sixty_fps->count != 0; }
+
+/* ============================================================================
+ * 4. WASM IRQ clock & stack/timer primitives
+ * ============================================================================ */
 #if AIWN_ARCH_WASM
-#  include <pthread.h>
 /* the WASM threads proposal gives us a real worker to act as the
  * TempleOS IRQ clock.  One dedicated pthread samples the clock and publishes
  * elapsed microseconds into this shared-memory word; HolyC time imports read
@@ -227,17 +313,16 @@ static void *aiwn_clock_thread(void *unused) {
     if (!origin)
       origin = now;
     int64_t elapsed = now - origin;
-    atomic_store_explicit(&aiwn_wasm_clock_us, elapsed,
-                          memory_order_relaxed);
-    int64_t *jp = atomic_load_explicit(&aiwn_wasm_jiffies_ptr,
-                                       memory_order_acquire);
+    atomic_store_explicit(&aiwn_wasm_clock_us, elapsed, memory_order_relaxed);
+    int64_t *jp =
+        atomic_load_explicit(&aiwn_wasm_jiffies_ptr, memory_order_acquire);
     if (jp)
       __atomic_store_n(jp, elapsed / 1000, __ATOMIC_RELAXED);
     /* Timer-driven break-check epoch: only arm the single-byte JIT loop poll
      * flag if the main thread has gone >=50 ms without yielding.  Normal
      * 30/60 FPS loops never trigger a JSPI event-loop suspension. */
-    int64_t last_y = atomic_load_explicit(&aiwn_wasm_last_yield_us,
-                                          memory_order_relaxed);
+    int64_t last_y =
+        atomic_load_explicit(&aiwn_wasm_last_yield_us, memory_order_relaxed);
     if (elapsed - last_y >= 50000)
       atomic_store_explicit(&aiwn_wasm_poll_flag, 1, memory_order_relaxed);
     /* Yield the worker briefly; 100 us keeps HP timing useful without
@@ -274,6 +359,22 @@ EMSCRIPTEN_KEEPALIVE void AiwnWasmTouchYield(void) {
                             memory_order_release);
   }
 }
+
+char *getstkptr() {
+  char *ret;
+  asm("global.get __stack_pointer\n\t"
+      "local.set %0\n\t"
+      : "=r"(ret));
+  return ret;
+}
+char *setstkptr(char *ret) {
+  asm volatile("local.get %0\n\t"
+               "global.set __stack_pointer\n\t" ::"r"(ret));
+  asm("global.get __stack_pointer\n\t"
+      "local.set %0\n\t"
+      : "=r"(ret));
+  return ret;
+}
 #endif
 
 static int64_t __GetTicksHP(void) {
@@ -285,42 +386,25 @@ static int64_t __GetTicksHP(void) {
 #else
   struct timespec ts;
   static _Atomic int64_t initial = 0;
-  int64_t theTick, origin;
   clock_gettime(CLOCK_REALTIME, &ts);
-  theTick = ts.tv_nsec / 1000;
-  theTick += ts.tv_sec * 1000000U;
-  origin = atomic_load_explicit(&initial, memory_order_relaxed);
+  int64_t theTick = ts.tv_nsec / 1000 + ts.tv_sec * 1000000U;
+  int64_t origin = atomic_load_explicit(&initial, memory_order_relaxed);
   if (!origin) {
     int64_t expected = 0;
-    if (atomic_compare_exchange_strong_explicit(&initial, &expected, theTick,
-                                                memory_order_relaxed,
-                                                memory_order_relaxed))
-      return 0; // this caller established the origin
+    P(atomic_compare_exchange_strong_explicit(&initial, &expected, theTick,
+                                              memory_order_relaxed,
+                                              memory_order_relaxed),
+      0); // this caller established the origin
     origin = expected;
   }
   return theTick - origin;
 #endif
 }
-static int64_t __GetTicks(void) {
-  return __GetTicksHP() / 1000;
-}
-/* ABI profiles describe the code this binary generates: the wasm-HCRT
- * emitter (a native host build with AIWN_WASM_HCRT=1) emits Wasm64. */
-#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_WASM64
-#elif AIWN_ARCH_X86_64
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_X86_64
-#elif AIWN_ARCH_AARCH64
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_AARCH64
-#elif AIWN_ARCH_RISCV64
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_RV64
-#elif AIWN_ARCH_S390X
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_S390X
-#elif AIWN_ARCH_E2K
-#  define AIWN_AIR_ABI_ARCH AIR_ARCH_E2K
-#else
-#  error "AirAbiParseSpec: unknown host architecture"
-#endif
+static int64_t __GetTicks(void) { return __GetTicksHP() / 1000; }
+
+/* ============================================================================
+ * 5. ABI profiles, Assemblair, x86 I/O ports & CSPRNG
+ * ============================================================================ */
 static int64_t AirAbiParseSpec(const char *spec, AirAbiProfile *out) {
   char err[160];
   if (!spec || air_abi_profile_parse(spec, AIWN_AIR_ABI_ARCH, 1, out, err,
@@ -332,13 +416,13 @@ static int64_t AirAbiParseSpec(const char *spec, AirAbiProfile *out) {
 }
 static int64_t STK_AirAbiSet(int64_t *a) {
   AirAbiProfile profile;
-  if (AirAbiParseSpec((const char *)(uintptr_t)a[0], &profile) != 0) return -1;
+  P(AirAbiParseSpec((const char *)(uintptr_t)a[0], &profile) != 0, -1);
   air_abi_target_reset_profile_stack();
   return air_abi_target_push_profile(&profile);
 }
 static int64_t STK_AirAbiPush(int64_t *a) {
   AirAbiProfile profile;
-  if (AirAbiParseSpec((const char *)(uintptr_t)a[0], &profile) != 0) return -1;
+  P(AirAbiParseSpec((const char *)(uintptr_t)a[0], &profile) != 0, -1);
   return air_abi_target_push_profile(&profile);
 }
 static int64_t STK_AirAbiPop(int64_t *unused) {
@@ -355,8 +439,9 @@ static int64_t STK_AirAbiReset(int64_t *unused) {
   air_abi_target_reset_profile_stack();
   return 0;
 }
+
 #ifdef AIWN_HAVE_ASSEMBLAIR
-#include "holyc_host.h"
+#  include "holyc_host.h"
 static int64_t STK_AsmEncodeNative(int64_t *a) {
   return assemblair_holyc_host((const char *)a[0], a[1], (const int64_t *)a[2],
                                a[3], (unsigned char *)a[4], 15, (int64_t *)a[5]);
@@ -380,27 +465,52 @@ static int64_t STK_AsmInlineEmit(int64_t *a) {
                                       (unsigned char *)a[5], a[6], (int64_t *)a[7]);
 }
 #endif
+
+static inline void aiwn_open_io_ports(void);
 #if defined(__x86_64__)
 static int __iofd_warned;
 #  if defined(__FreeBSD__) || defined(__linux__)
 static int __iofd = -1, __iofd_errno = -1, __iofd_cur_port = -1;
 static char const *__iofd_str;
-static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
-  if (-1 == __iofd) {
-    PV(__iofd_warned);
+static int io_port_warn_closed(void) {
+  P(__iofd != -1, 0);
+  if (!__iofd_warned) {
     fprintf(stderr, "Couldn't open %s: %s\n", __iofd_str,
             strerror(__iofd_errno));
     __iofd_warned = 1;
-    return;
   }
+  return 1;
+}
 #    ifdef __linux__
-  if ((int64_t)port != __iofd_cur_port) {
-    if (lseek(__iofd, port, SEEK_SET) != -1)
-      __iofd_cur_port = (int)port;
-  }
+static inline void aiwn_open_io_ports(void) {
+  __iofd = open(__iofd_str = "/dev/port", O_RDWR);
+  if (-1 == __iofd) __iofd_errno = errno;
+}
+static inline void io_port_seek(uint64_t port) {
+  if ((int64_t)port != __iofd_cur_port && lseek(__iofd, port, SEEK_SET) != -1)
+    __iofd_cur_port = (int)port;
+}
+static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
+  PV(io_port_warn_closed());
+  io_port_seek(port);
   ssize_t ignored = write(__iofd, &wut, sz);
   (void)ignored;
-#    elif defined(__FreeBSD__)
+}
+static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
+  P(io_port_warn_closed(), -1ul);
+  uint64_t res = 0;
+  io_port_seek(port);
+  ssize_t ignored = read(__iofd, &res, sz);
+  (void)ignored;
+  return res;
+}
+#    else
+static inline void aiwn_open_io_ports(void) {
+  __iofd = open(__iofd_str = "/dev/io", O_RDWR);
+  if (-1 == __iofd) __iofd_errno = errno;
+}
+static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
+  PV(io_port_warn_closed());
   ioctl(__iofd, IODEV_PIO,
         &(struct iodev_pio_req){
             .access = IODEV_PIO_WRITE,
@@ -408,31 +518,10 @@ static void __aiwn_out(uint64_t wut, uint64_t port, uint64_t sz) {
             .width = sz,
             .val = wut,
         });
-#    endif
 }
 static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
-  if (-1 == __iofd) {
-    P(__iofd_warned, -1ul);
-    fprintf(stderr, "Couldn't open %s: %s\n", __iofd_str,
-            strerror(__iofd_errno));
-    __iofd_warned = 1;
-    return -1ul;
-  }
-#    ifdef __linux__
-  uint64_t res = 0;
-  if ((int64_t)port != __iofd_cur_port) {
-    if (lseek(__iofd, port, SEEK_SET) != -1)
-      __iofd_cur_port = (int)port;
-  }
-  ssize_t ignored = read(__iofd, &res, sz);
-  (void)ignored;
-  return res;
-#    elif defined(__FreeBSD__)
-  // IODEV_PIO_READ
-  //     The operation is an "in" type.  A value will be read
-  //     from the specified port (retrieved from the port member)
-  //     and the result will be stored in the val member.
-  //  --man 4 io
+  P(io_port_warn_closed(), -1ul);
+  // IODEV_PIO_READ: reads from req.port into req.val --man 4 io
   struct iodev_pio_req req = {
       .access = IODEV_PIO_READ,
       .port = port,
@@ -440,20 +529,18 @@ static uint64_t __aiwn_in(uint64_t port, uint64_t sz) {
   };
   ioctl(__iofd, IODEV_PIO, &req);
   return req.val;
-#    endif
 }
+#    endif
 #  else
+static inline void aiwn_open_io_ports(void) {}
 static void __aiwn_out(uint64_t ul1, uint64_t ul2, uint64_t ul3) {
-  (void)ul1;
-  (void)ul2;
-  (void)ul3;
+  (void)ul1; (void)ul2; (void)ul3;
   PV(__iofd_warned);
   fprintf(stderr, "In/Out not supported on this OS\n");
   __iofd_warned = 1;
 }
 static uint64_t __aiwn_in(uint64_t ul1, uint64_t ul2) {
-  (void)ul1;
-  (void)ul2;
+  (void)ul1; (void)ul2;
   P(__iofd_warned, -1ull);
   fprintf(stderr, "In/Out not supported on this OS\n");
   __iofd_warned = 1;
@@ -470,38 +557,33 @@ IO_PORT_OP(32, 4)
 #    undef IO_PORT_OP
 #  endif
 #  ifdef _WIN32
-#    define RepIn(n)                                                           \
-      static void STK_RepInU##n(uint64_t *stk) { (void)STK_InU32(stk); }
-#    define RepOut(n)                                                          \
-      static void STK_RepOutU##n(uint64_t *stk) { (void)STK_InU32(stk); }
+#    define RepIn(n)  static void STK_RepInU##n(uint64_t *stk) { (void)STK_InU32(stk); }
+#    define RepOut(n) static void STK_RepOutU##n(uint64_t *stk) { (void)STK_InU32(stk); }
 #  elif !AIWN_OS_BSD_WX
 #    define RepIn(n)                                                           \
       static void STK_RepInU##n(uint64_t *stk) {                               \
         uint64_t port = stk[2], cnt = stk[1];                                  \
         uint##n##_t *buf = (uint##n##_t *)(uintptr_t)stk[0];                   \
-        for (uint64_t i = 0; i < cnt; i++)                                     \
-          buf[i] = __aiwn_in(port, n / 8) & ((1ull << n) - 1);                 \
+        DO(cnt, buf[i] = __aiwn_in(port, n / 8) & ((1ull << n) - 1));          \
       }
 #    define RepOut(n)                                                          \
       static void STK_RepOutU##n(uint64_t *stk) {                              \
         uint64_t port = stk[2], cnt = stk[1];                                  \
         uint##n##_t *buf = (uint##n##_t *)(uintptr_t)stk[0];                   \
-        for (uint64_t i = 0; i < cnt; i++)                                     \
-          __aiwn_out(buf[i] & ((1ull << n) - 1), port, n / 8);                 \
+        DO(cnt, __aiwn_out(buf[i] & ((1ull << n) - 1), port, n / 8));          \
       }
 #  else
 #    define RepOut(x)
 #    define RepIn(x)
 #  endif
-RepIn(8);
-RepIn(16);
-RepIn(32);
-RepOut(8);
-RepOut(16);
-RepOut(32);
+RepIn(8); RepIn(16); RepIn(32);
+RepOut(8); RepOut(16); RepOut(32);
 #  undef RepIn
 #  undef RepOut
+#else
+static inline void aiwn_open_io_ports(void) {}
 #endif
+
 /* Fill `dst` with `len` cryptographically strong random bytes:
  *   - Windows: BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG)
  *   - macOS / BSDs: userspace ChaCha20 arc4random_buf (0 syscalls, 0 fds)
@@ -511,16 +593,16 @@ static int aiwn_csprng_fill_os(char *dst, int64_t len) {
 #ifdef _WIN32
   int64_t done = 0;
   while (done < len) {
-    int64_t rem = len - done;
-    ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
-    if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, (PUCHAR)(dst + done), chunk,
-                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
-      return 0;
+    ULONG chunk = (ULONG)AIWN_MIN(len - done, (int64_t)0x40000000LL);
+    P(!BCRYPT_SUCCESS(BCryptGenRandom(NULL, (PUCHAR)(dst + done), chunk,
+                                      BCRYPT_USE_SYSTEM_PREFERRED_RNG)),
+      0);
     done += (int64_t)chunk;
   }
   return 1;
-#elif (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
-       defined(__NetBSD__)) && !defined(__EMSCRIPTEN__)
+#elif (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) ||   \
+       defined(__NetBSD__)) &&                                                 \
+    !defined(__EMSCRIPTEN__)
   arc4random_buf(dst, (size_t)len);
   return 1;
 #else
@@ -589,37 +671,36 @@ static int64_t STK_CSPRNG(int64_t *stk) {
   }
   return aiwn_csprng_fill_os(buf, sz);
 }
-int64_t UnixNow(void) {
-  return (int64_t)time(NULL);
-}
-static double Arg(double x, double y) {
-  return atan2(y, x);
-}
+
+/* ============================================================================
+ * 6. STK_* FFI wrappers
+ * ============================================================================ */
+int64_t UnixNow(void) { return (int64_t)time(NULL); }
+static double Arg(double x, double y) { return atan2(y, x); }
+
 static char *AiwniosGetClipboard(void) {
-  char *has, *ret;
 #if AIWN_ARCH_WASM
   int64_t len = AiwnWasmGetClipboard(NULL, 0);
   if (len >= 0) {
-    ret = A_MALLOC(len + 1, NULL);
+    char *ret = A_MALLOC(len + 1, NULL);
     P(!ret, A_STRDUP("", NULL));
     AiwnWasmGetClipboard(ret, len + 1);
     return ret;
   }
 #endif
   P(!SDL_HasClipboardText(), A_STRDUP("", NULL));
-  has = SDL_GetClipboardText();
+  char *has = SDL_GetClipboardText();
   P(!has, A_STRDUP("", NULL));
-  ret = A_STRDUP(has, NULL);
+  char *ret = A_STRDUP(has, NULL);
   SDL_free(has);
   return ret;
 }
 static void AiwniosSetClipboard(char *c) {
-  if (c) {
-    SDL_SetClipboardText(c);
+  PV(!c);
+  SDL_SetClipboardText(c);
 #if AIWN_ARCH_WASM
-    AiwnWasmSetClipboard(c);
+  AiwnWasmSetClipboard(c);
 #endif
-  }
 }
 
 static void TaskContextSetRIP(int64_t *ctx, void *p) {
@@ -630,100 +711,42 @@ static void TaskContextSetRIP(int64_t *ctx, void *p) {
 #endif
 }
 
-static void STK_TaskContextSetRIP(int64_t *stk) {
-  TaskContextSetRIP((int64_t *)(stk[0]), (void *)stk[1]);
-}
-
-static int64_t STK_AIWNIOS_makecontext(int64_t *stk) {
-  return AIWNIOS_makecontext((void *)stk[0], (void *)stk[1], (void *)stk[2]);
-}
-
-static void STK___HC_SetAOTRelocBeforeRIP(int64_t *stk) {
-  __HC_SetAOTRelocBeforeRIP((void *)stk[0], (int64_t)stk[1]);
-}
-
-static void STK___HC_CodeMiscIsUsed(int64_t *stk) {
-  __HC_CodeMiscIsUsed((CCodeMisc *)stk[0]);
-}
-
-static int64_t STK_AiwniosSetClipboard(int64_t *stk) {
-  AiwniosSetClipboard((char *)stk[0]);
-  return 0;
-}
-
-static int64_t STK_AiwniosGetClipboard(int64_t *stk) {
-  return (int64_t)AiwniosGetClipboard();
-}
-
-static int64_t STK_CmpCtrlDel(int64_t *stk) {
-  CmpCtrlDel((CCmpCtrl *)stk[0]);
-  return 0;
-}
-
 _Static_assert(sizeof(double) == sizeof(uint64_t), "wut");
 
-static int64_t STK_Btc(int64_t *stk) {
-  return Btc((void *)stk[0], stk[1]);
-}
+#define STK_R0(n, f)               static int64_t STK_##n(int64_t *s) { (void)s; return (int64_t)(uintptr_t)(f()); }
+#define STK_R1(n, f, a)            static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0])); }
+#define STK_R2(n, f, a,b)          static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1])); }
+#define STK_R3(n, f, a,b,c)        static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2])); }
+#define STK_R4(n, f, a,b,c,d)      static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3])); }
+#define STK_R5(n, f, a,b,c,d,e)    static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4])); }
+#define STK_R6(n, f, a,b,c,d,e,g)  static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4], (g)(uintptr_t)s[5])); }
+#define STK_V0(n, f)               static int64_t STK_##n(int64_t *s) { (void)s; f(); return 0; }
+#define STK_V1(n, f, a)            static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0]); return 0; }
+#define STK_V2(n, f, a,b)          static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1]); return 0; }
+#define STK_V3(n, f, a,b,c)        static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2]); return 0; }
+#define STK_V5(n, f, a,b,c,d,e)    static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4]); return 0; }
 
-static int64_t STK_Btr(int64_t *stk) {
-  return Btr((void *)stk[0], stk[1]);
-}
-static int64_t STK_LBtr(int64_t *stk) {
-  return LBtr((void *)stk[0], stk[1]);
-}
-static int64_t STK_LBts(int64_t *stk) {
-  return LBts((void *)stk[0], stk[1]);
-}
-static int64_t STK_Bt(int64_t *stk) {
-  return Bt((void *)stk[0], stk[1]);
-}
-static int64_t STK_LBtc(int64_t *stk) {
-  return LBtc((void *)stk[0], stk[1]);
-}
-static int64_t STK_Bts(int64_t *stk) {
-  return Bts((void *)stk[0], stk[1]);
-}
-
-static int64_t STK_HeapCtrlInit(int64_t *stk) {
-  return (int64_t)HeapCtrlInit((CHeapCtrl *)stk[0], (CTask *)stk[1], stk[2]);
-}
-
-static void STK_HeapCtrlDel(int64_t *stk) {
-  HeapCtrlDel((CHeapCtrl *)stk[0]);
-}
-
-static int64_t STK___AIWNIOS_MAlloc(int64_t *stk) {
-  return (int64_t)__AIWNIOS_MAlloc(stk[0], (CTask *)stk[1]);
-}
-static int64_t STK___AIWNIOS_CAlloc(int64_t *stk) {
-  return (int64_t)__AIWNIOS_CAlloc(stk[0], (CTask *)stk[1]);
-}
-
-static void STK___HC_ICSetLock(int64_t *stk) {
-  __HC_ICSetLock((CIRNode *)(uintptr_t)stk[0]);
-}
-
-static int64_t STK___HC_DirectHandoff(int64_t *stk) {
-  return __HC_DirectHandoff((HcHandoffMeta *)stk[0]);
-}
-
-static void STK___AIWNIOS_Free(int64_t *stk) {
-  __AIWNIOS_Free((void *)stk[0]);
-}
-
-#define STK_R0(n, f)            static int64_t STK_##n(int64_t *s) { (void)s; return (int64_t)(uintptr_t)(f()); }
-#define STK_R1(n, f, a)         static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0])); }
-#define STK_R2(n, f, a,b)       static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1])); }
-#define STK_R3(n, f, a,b,c)     static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2])); }
-#define STK_R4(n, f, a,b,c,d)   static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3])); }
-#define STK_R5(n, f, a,b,c,d,e) static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4])); }
-#define STK_R6(n, f, a,b,c,d,e,g) static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4], (g)(uintptr_t)s[5])); }
-#define STK_V0(n, f)            static int64_t STK_##n(int64_t *s) { (void)s; f(); return 0; }
-#define STK_V1(n, f, a)         static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0]); return 0; }
-#define STK_V2(n, f, a,b)       static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1]); return 0; }
-#define STK_V3(n, f, a,b,c)     static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2]); return 0; }
-#define STK_V5(n, f, a,b,c,d,e) static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4]); return 0; }
+static void STK_TaskContextSetRIP(int64_t *stk) { TaskContextSetRIP((int64_t *)(stk[0]), (void *)stk[1]); }
+static int64_t STK_AIWNIOS_makecontext(int64_t *stk) { return AIWNIOS_makecontext((void *)stk[0], (void *)stk[1], (void *)stk[2]); }
+static void STK___HC_SetAOTRelocBeforeRIP(int64_t *stk) { __HC_SetAOTRelocBeforeRIP((void *)stk[0], (int64_t)stk[1]); }
+static void STK___HC_CodeMiscIsUsed(int64_t *stk) { __HC_CodeMiscIsUsed((CCodeMisc *)stk[0]); }
+static int64_t STK_AiwniosSetClipboard(int64_t *stk) { AiwniosSetClipboard((char *)stk[0]); return 0; }
+static int64_t STK_AiwniosGetClipboard(int64_t *stk) { (void)stk; return (int64_t)AiwniosGetClipboard(); }
+static int64_t STK_CmpCtrlDel(int64_t *stk) { CmpCtrlDel((CCmpCtrl *)stk[0]); return 0; }
+static int64_t STK_Btc(int64_t *stk) { return Btc((void *)stk[0], stk[1]); }
+static int64_t STK_Btr(int64_t *stk) { return Btr((void *)stk[0], stk[1]); }
+static int64_t STK_LBtr(int64_t *stk) { return LBtr((void *)stk[0], stk[1]); }
+static int64_t STK_LBts(int64_t *stk) { return LBts((void *)stk[0], stk[1]); }
+static int64_t STK_Bt(int64_t *stk) { return Bt((void *)stk[0], stk[1]); }
+static int64_t STK_LBtc(int64_t *stk) { return LBtc((void *)stk[0], stk[1]); }
+static int64_t STK_Bts(int64_t *stk) { return Bts((void *)stk[0], stk[1]); }
+static int64_t STK_HeapCtrlInit(int64_t *stk) { return (int64_t)HeapCtrlInit((CHeapCtrl *)stk[0], (CTask *)stk[1], stk[2]); }
+static void STK_HeapCtrlDel(int64_t *stk) { HeapCtrlDel((CHeapCtrl *)stk[0]); }
+static int64_t STK___AIWNIOS_MAlloc(int64_t *stk) { return (int64_t)__AIWNIOS_MAlloc(stk[0], (CTask *)stk[1]); }
+static int64_t STK___AIWNIOS_CAlloc(int64_t *stk) { return (int64_t)__AIWNIOS_CAlloc(stk[0], (CTask *)stk[1]); }
+static void STK___HC_ICSetLock(int64_t *stk) { __HC_ICSetLock((CIRNode *)(uintptr_t)stk[0]); }
+static int64_t STK___HC_DirectHandoff(int64_t *stk) { return __HC_DirectHandoff((HcHandoffMeta *)stk[0]); }
+static void STK___AIWNIOS_Free(int64_t *stk) { __AIWNIOS_Free((void *)stk[0]); }
 
 static int64_t STK_MemCpy(int64_t *stk) {
   return stk[2] <= 0 ? stk[0]
@@ -795,12 +818,10 @@ static void STK_PutS(int64_t *stk) {
 static void STK_SpawnCore(int64_t *stk) {
   SpawnCore((void *)stk[0], (void *)stk[1], stk[2]);
 }
-static int64_t STK_mp_cnt(int64_t *stk) {
-  (void)stk;
-  return mp_cnt();
-}
+static int64_t STK_mp_cnt(int64_t *stk) { (void)stk; return mp_cnt(); }
 static void STK___Sleep(int64_t *stk) {
 #if AIWN_ARCH_WASM
+  (void)stk;
   AiwnWasmAwake();
 #else
   MPSleepHP(stk[0] * 1e3);
@@ -814,62 +835,42 @@ static int64_t STK_IsValidPtr(int64_t *stk) {
   return IsValidPtr((char *)stk[0]);
 #endif
 }
+
 /* Bootstrap can rely on the runtime's fixed host string-import ABI, but
  * not on arbitrary HolyC functions with the same spelling. Match the actual
  * registered implementation, rejecting shadowing or missing bindings. */
 static int bootstrap_read_only_import(const char *name) {
-  if (!name || !Fs || !Fs->hash_table) return 0;
+  P(!name || !Fs || !Fs->hash_table, 0);
   static const struct { const char *name; void *fn; } map[] = {
-    {"StrLen", (void *)STK_StrLen}, {"StrMatch", (void *)STK_StrMatch},
-    {"StrIMatch", (void *)STK_StrIMatch}, {"StrCmp", (void *)STK_StrCmp},
-    {"StrNCmp", (void *)STK_StrNCmp}, {"StrICmp", (void *)STK_StrICmp},
-    {"StrNICmp", (void *)STK_StrNICmp},
-    {"CL_Sin", (void *)CL_Sin}, {"CL_Cos", (void *)CL_Cos},
-    {"CL_Tan", (void *)CL_Tan}, {"CL_Atan", (void *)CL_Atan},
-    {"CL_Pow", (void *)CL_Pow},
-    {"__GetTicksHP", (void *)STK___GetTicksHP},
+      {"StrLen", (void *)STK_StrLen}, {"StrMatch", (void *)STK_StrMatch},
+      {"StrIMatch", (void *)STK_StrIMatch}, {"StrCmp", (void *)STK_StrCmp},
+      {"StrNCmp", (void *)STK_StrNCmp}, {"StrICmp", (void *)STK_StrICmp},
+      {"StrNICmp", (void *)STK_StrNICmp},
+      {"CL_Sin", (void *)CL_Sin}, {"CL_Cos", (void *)CL_Cos},
+      {"CL_Tan", (void *)CL_Tan}, {"CL_Atan", (void *)CL_Atan},
+      {"CL_Pow", (void *)CL_Pow},
+      {"__GetTicksHP", (void *)STK___GetTicksHP},
   };
-  for (size_t i = 0; i < sizeof map / sizeof *map; i++) {
-    if (strcmp(name, map[i].name)) continue;
+  DO(ARRAY_LEN(map), {
+    if (strcmp(name, map[i].name))
+      continue;
     CHash *sym = HashFind((char *)name, Fs->hash_table,
-                         HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
+                          HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
     void *expected = map[i].fn;
-    if (!sym) return 0;
+    P(!sym, 0);
     P(sym->type & HTT_EXPORT_SYS_SYM, ((CHashExport *)sym)->oval == expected);
     if (sym->type & HTT_FUN) {
       CHashFun *fun = (CHashFun *)sym;
       return (fun->base.flags & CLSF_CIMPORT) && fun->orig_fun_ptr == expected;
     }
     return 0;
-  }
+  });
   return 0;
 }
-
-
-#if AIWN_ARCH_WASM
-char *getstkptr() {
-  char *ret;
-  asm("global.get __stack_pointer\n\t"
-      "local.set %0\n\t"
-      : "=r"(ret));
-  return ret;
-}
-char *setstkptr(char *ret) {
-  asm volatile("local.get %0\n\t"
-               "global.set __stack_pointer\n\t" ::"r"(ret));
-  asm("global.get __stack_pointer\n\t"
-      "local.set %0\n\t"
-      : "=r"(ret));
-  return ret;
-}
-#endif
 
 #if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
 /* HolyC-visible wrapper for a JSPI task switch (see c/wasm_state.c). */
-static int64_t STK_AiwnWasmYield(int64_t *stk) {
-  AiwnWasmYield(stk[0], stk[1]);
-  return 0;
-}
+static int64_t STK_AiwnWasmYield(int64_t *stk) { AiwnWasmYield(stk[0], stk[1]); return 0; }
 /* The bundle's runtime dispatch compares an indirect callee against this
    table index to route the task switch to its Suspending import. */
 EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmYieldWrapperIndex(void) {
@@ -885,42 +886,22 @@ static int64_t STK_AiwnWasmTaskContextSetRIP(int64_t *stk) {
                             (void *)(uintptr_t)stk[1]);
   return 0;
 }
-static int64_t STK_AiwnWasmPause(int64_t *stk) {
-  (void)stk;
-  AiwnWasmPause();
-  return 0;
-}
+static int64_t STK_AiwnWasmPause(int64_t *stk) { (void)stk; AiwnWasmPause(); return 0; }
 /* JS self-profiling (Chromium).  The STK_* array ABI carries (buf, cap[,
  * min_hits]); the wrappers suspend the calling JSPI stack until JS settles.
  * The EM_ASYNC_JS functions only exist in the Emscripten build, so the native
  * HCRT-builder build must not compile these wrappers. */
-#if AIWN_ARCH_WASM
-static int64_t STK_AiwnWasmProfStart(int64_t *stk) {
-  return AiwnWasmProfStart(stk[0], stk[1]);
-}
-static int64_t STK_AiwnWasmProfStop(int64_t *stk) {
-  return AiwnWasmProfStop(stk[0], stk[1], stk[2]);
-}
-#endif
+#  if AIWN_ARCH_WASM
+static int64_t STK_AiwnWasmProfStart(int64_t *stk) { return AiwnWasmProfStart(stk[0], stk[1]); }
+static int64_t STK_AiwnWasmProfStop(int64_t *stk) { return AiwnWasmProfStop(stk[0], stk[1], stk[2]); }
+#  endif
 /* Loop-backedge Ctrl+Alt+C delivery. */
-static int64_t STK_AiwnWasmBreakCheck(int64_t *stk) {
-  (void)stk;
-  return AiwnWasmBreakCheck();
-}
+static int64_t STK_AiwnWasmBreakCheck(int64_t *stk) { (void)stk; return AiwnWasmBreakCheck(); }
 /* CallerRep(): host stack of generated wasm frames. */
-static int64_t STK_AiwnWasmCallStack(int64_t *stk) {
-  return AiwnWasmCallStack(stk[0], stk[1]);
-}
-static int64_t STK_AiwnWasmSymVal(int64_t *stk) {
-  return AiwnWasmSymVal((const char *)(uintptr_t)stk[0]);
-}
-static int64_t STK_AiwnWasmUfIndex(int64_t *stk) {
-  return (int64_t)(uintptr_t)AiwnWasmUfIndex(stk[0]);
-}
-static int64_t STK_AiwnWasmLastModuleBytes(int64_t *stk) {
-  (void)stk;
-  return (int64_t)(uintptr_t)AiwnWasmLastModuleBytes();
-}
+static int64_t STK_AiwnWasmCallStack(int64_t *stk) { return AiwnWasmCallStack(stk[0], stk[1]); }
+static int64_t STK_AiwnWasmSymVal(int64_t *stk) { return AiwnWasmSymVal((const char *)(uintptr_t)stk[0]); }
+static int64_t STK_AiwnWasmUfIndex(int64_t *stk) { return (int64_t)(uintptr_t)AiwnWasmUfIndex(stk[0]); }
+static int64_t STK_AiwnWasmLastModuleBytes(int64_t *stk) { (void)stk; return (int64_t)(uintptr_t)AiwnWasmLastModuleBytes(); }
 static int64_t STK_AiwnWasmBundleBytes(int64_t *stk) {
   size_t len = 0;
   uint8_t *bytes = AiwnWasmBundleBytes(&len);
@@ -928,30 +909,16 @@ static int64_t STK_AiwnWasmBundleBytes(int64_t *stk) {
     stk[0] = (int64_t)len;
   return (int64_t)(uintptr_t)bytes;
 }
-static int64_t STK_AiwnWasmDataAlloc(int64_t *stk) {
-  return (int64_t)(uintptr_t)AiwnWasmDataAlloc((size_t)stk[0]);
-}
-static int64_t STK_AiwnWasmDataBase(int64_t *stk) {
-  (void)stk;
-  return (int64_t)(uintptr_t)AiwnWasmDataBase();
-}
-static int64_t STK_AiwnWasmDataUsed(int64_t *stk) {
-  (void)stk;
-  return (int64_t)AiwnWasmDataUsed();
-}
-static int64_t STK_AiwnWasmDataMark(int64_t *stk) {
-  (void)stk;
-  AiwnWasmDataMark();
-  return 0;
-}
-static int64_t STK_AiwnWasmDataStart(int64_t *stk) {
-  (void)stk;
-  return (int64_t)AiwnWasmDataStart();
-}
+static int64_t STK_AiwnWasmDataAlloc(int64_t *stk) { return (int64_t)(uintptr_t)AiwnWasmDataAlloc((size_t)stk[0]); }
+static int64_t STK_AiwnWasmDataBase(int64_t *stk) { (void)stk; return (int64_t)(uintptr_t)AiwnWasmDataBase(); }
+static int64_t STK_AiwnWasmDataUsed(int64_t *stk) { (void)stk; return (int64_t)AiwnWasmDataUsed(); }
+static int64_t STK_AiwnWasmDataMark(int64_t *stk) { (void)stk; AiwnWasmDataMark(); return 0; }
+static int64_t STK_AiwnWasmDataStart(int64_t *stk) { (void)stk; return (int64_t)AiwnWasmDataStart(); }
 static int64_t STK_CL_AotBundleBegin(int64_t *stk) { (void)stk; CL_AotBundleBegin(); return 0; }
 static int64_t STK_CL_AotBundleBase(int64_t *stk) { (void)stk; return (int64_t)CL_AotBundleBase(); }
 static int64_t STK_CL_AotBundleFinish(int64_t *stk) {
-  size_t len = 0; int nfuncs = 0;
+  size_t len = 0;
+  int nfuncs = 0;
   uint8_t *bytes = CL_AotBundleFinish(&len, &nfuncs);
   *(int64_t *)(uintptr_t)stk[0] = (int64_t)len;
   *(int64_t *)(uintptr_t)stk[1] = (int64_t)nfuncs;
@@ -962,15 +929,9 @@ static int64_t STK_CL_AotFuncName(int64_t *stk) { return (int64_t)(uintptr_t)CL_
 static int64_t STK_CL_AotFuncIndex(int64_t *stk) { return (int64_t)CL_AotFuncIndex((int)stk[0]); }
 static int64_t STK_CL_AotSlotReset(int64_t *stk) { (void)stk; CL_AotSlotReset(); return 0; }
 static int64_t STK_CL_AotSlotCount(int64_t *stk) { (void)stk; return (int64_t)CL_AotSlotCount(); }
-static int64_t STK_CL_AotSlotName(int64_t *stk) {
-  return (int64_t)(uintptr_t)CL_AotSlotName((int)stk[0]);
-}
-static int64_t STK_CL_AotSlotAddress(int64_t *stk) {
-  return (int64_t)(uintptr_t)CL_AotSlotAddress((int)stk[0]);
-}
+static int64_t STK_CL_AotSlotName(int64_t *stk) { return (int64_t)(uintptr_t)CL_AotSlotName((int)stk[0]); }
+static int64_t STK_CL_AotSlotAddress(int64_t *stk) { return (int64_t)(uintptr_t)CL_AotSlotAddress((int)stk[0]); }
 #endif
-
-
 
 STK_V3(_HC_AsmRelocRegister, __HC_AsmRelocRegister, char *, CAsmReloc *, int64_t)
 STK_R0(CL_AotAsmRelocCount, CL_AotAsmRelocCount)
@@ -1078,11 +1039,10 @@ static int64_t STK_VFsBlkWrite(int64_t *stk) {
 }
 static void STK_UpdateScreen(int64_t *stk) {
   UpdateScreen((char *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
-#if AIWN_ARCH_WASM
-  AiwnWasmAwake();
-#endif
+  aiwn_wasm_awake();
 }
 static void STK_DrawWindowNew(int64_t *stk) {
+  (void)stk;
 #if !AIWN_ARCH_WASM
   DrawWindowNew();
 #endif
@@ -1092,9 +1052,9 @@ static void STK_DrawWindowNew(int64_t *stk) {
 // One FFI crossing per wide instruction. The byte limit comes from the
 // function's text extent, never from an instruction's untrusted length.
 static int64_t STK_E2kDecode(int64_t *stk) {
-  if (stk[1] < 8) return 0;
+  P(stk[1] < 8, 0);
   return (int64_t)air_e2k_decode((const uint8_t *)(uintptr_t)stk[0],
-                                (size_t)stk[1], (uint64_t *)(uintptr_t)stk[2]);
+                                 (size_t)stk[1], (uint64_t *)(uintptr_t)stk[2]);
 }
 extern int64_t STK_AiwnE2kSlotName(int64_t *stk);
 extern int64_t STK_AiwnE2kTextInfo(int64_t *stk);
@@ -1125,13 +1085,11 @@ static int64_t STK_CLTierLookup(int64_t *stk) {
 static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
   char **ass = VFsDir();
   P(!ass, 0);
-  int64_t cnt = 0, *ret;
+  int64_t cnt = 0;
   while (ass[cnt])
     ++cnt;
-  ++cnt;
-  ret = A_CALLOC(8 * cnt, NULL);
-  for (cnt = 0; ass[cnt]; ++cnt)
-    ret[cnt] = (int64_t)(uintptr_t)ass[cnt];
+  int64_t *ret = A_CALLOC(8 * (cnt + 1), NULL);
+  DO(cnt, ret[i] = (int64_t)(uintptr_t)ass[i]);
   A_FREE(ass);
   return (int64_t)(uintptr_t)ret;
 }
@@ -1143,31 +1101,15 @@ int64_t IsCmdLineMode2(void) {
   P(arg_cmd_line2 == NULL, 0);
   return arg_cmd_line2->count != 0;
 }
-static int64_t STK_IsCmdLineMode(int64_t *dummy __attribute__((unused))) {
-  return IsCmdLineMode();
-}
-
-static int64_t STK_IsCmdLineMode2(int64_t *dummy __attribute__((unused))) {
-  return IsCmdLineMode2();
-}
+static int64_t STK_IsCmdLineMode(int64_t *dummy __attribute__((unused))) { return IsCmdLineMode(); }
+static int64_t STK_IsCmdLineMode2(int64_t *dummy __attribute__((unused))) { return IsCmdLineMode2(); }
 int64_t STK_TermSize(int64_t *stk) {
   TermSize((int64_t *)(stk[0]), (int64_t *)(stk[1]));
   return 0;
 }
 
-static void _freestr(void *p) {
-  free(*(void **)p);
-}
-
 static int64_t CmdLineGetStr(int64_t *stk) {
-#if defined(_WIN32) || defined(WIN32)
-  /* On Windows, redirecting stdin from NUL (< /dev/null under MSYS2) yields a
-   * FILE_TYPE_CHAR handle for which _isatty(0) is nonzero even though it is
-   * not a real console; isocline would spin retrying GetNumberOfConsoleInputEvents.
-   * Only invoke ic_readline when stdin is a genuine console handle. */
-  DWORD con_mode = 0;
-  HANDLE h_in = GetStdHandle(STD_INPUT_HANDLE);
-  if (h_in == INVALID_HANDLE_VALUE || !GetConsoleMode(h_in, &con_mode)) {
+  if (!aiwn_stdin_is_console()) {
     char buf[4096];
     if (!fgets(buf, (int)sizeof(buf), stdin)) {
       int64_t rc = 0;
@@ -1175,13 +1117,11 @@ static int64_t CmdLineGetStr(int64_t *stk) {
       return 0;
     }
     size_t len = strlen(buf);
-    while (len > 0 && (buf[len - 1] == '\n' || buf[len - 1] == '\r'))
+    while (len > 0 && AIWN_IN(buf[len - 1], '\n', '\r'))
       buf[--len] = '\0';
     return (int64_t)(uintptr_t)A_STRDUP(buf, 0);
   }
-#endif
-  char __attribute__((cleanup(_freestr))) *s =
-      ic_readline((const char *)(uintptr_t)*stk);
+  AIWN_AUTO_FREE char *s = ic_readline((const char *)(uintptr_t)*stk);
   if (!s) {
     /* On EOF (closed stdin pipe / Ctrl-D), exit cleanly rather than returning
      * "" (which spins the HolyC REPL at 100% CPU) or NULL (which HolyC's
@@ -1196,33 +1136,29 @@ static int64_t CmdLineGetStr(int64_t *stk) {
 int64_t CmdLineBootFiles(int64_t *dummy __attribute__((unused))) {
 #if AIWN_ARCH_WASM
   return 0;
-#endif
+#else
   return (int64_t)(uintptr_t)arg_boot_files->filename;
+#endif
 }
 int64_t CmdLineBootFileCnt(int64_t *dummy __attribute__((unused))) {
 #if AIWN_ARCH_WASM
   return 0;
-#endif
+#else
   return arg_boot_files->count;
+#endif
 }
 static int64_t STK_WriteProtectMemCpy(int64_t *stk) {
   char *ptr = (void *)stk[0];
   int64_t r = (int64_t)WriteProtectMemCpy(ptr, (char *)stk[1], stk[2]);
-#if defined(__APPLE__)
-  sys_icache_invalidate(ptr, stk[2]);
-#else
-  AIWN_CLEAR_CACHE(ptr, (char *)ptr + stk[2]);
-#endif
+  aiwn_icache_invalidate(ptr, stk[2]);
   return r;
 }
-static int64_t is_fast_fail = 0;
-int64_t IsFastFail(void) {
-  return is_fast_fail;
-}
-int64_t STK_IsFastFail(int64_t *dummy __attribute__((unused))) {
-  return IsFastFail();
-}
+int64_t IsFastFail(void) { return is_fast_fail; }
+int64_t STK_IsFastFail(int64_t *dummy __attribute__((unused))) { return IsFastFail(); }
 
+/* ============================================================================
+ * 7. Boot symbol table & bootstrap compilation
+ * ============================================================================ */
 typedef struct {
   const char *name;
   void *fn;
@@ -1349,7 +1285,6 @@ AIWN_MEMORY(StrNCmp,   3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
 AIWN_MEMORY(StrCpy,    2, "U8i:1:2", "U8i:1:2", "U8i:1:2")
 AIWN_MEMORY(StrICmp,   2, "I64i:0:7", "U8i:1:2", "U8i:1:2")
 AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
-
 #undef AIWN_MEMORY
 #if defined(__x86_64__) && !AIWN_OS_BSD_WX
       BS("OutU8", STK_OutU8, 2), BS("OutU16", STK_OutU16, 2),
@@ -1480,13 +1415,13 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1),
       BS("CSPRNG", STK_CSPRNG, 2),
   };
-  for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
+  DO(ARRAY_LEN(syms), {
     if (syms[i].naked)
       PrsAddSymbolNaked((char *)syms[i].name, syms[i].fn, syms[i].arity);
     else
       PrsAddSymbolImpl((char *)syms[i].name, syms[i].fn, syms[i].arity,
                        syms[i].ret_void);
-  }
+  });
   if (!arg_bootstrap_bin->count) {
     PrsAddSymbol("AirAbiSet", STK_AirAbiSet, 1);
     PrsAddSymbol("AirAbiPush", STK_AirAbiPush, 1);
@@ -1524,8 +1459,6 @@ static void BootAiwnios(char *bootstrap_text) {
   // Run a dummy expression to link the functions into the hash table
   CLexer *lex = LexerNew("None", !bootstrap_text ? "1+1;" : bootstrap_text);
   CCmpCtrl *ccmp = CmpCtrlNew(lex);
-  void *to_run;
-  int old;
   ccmp->flags |= CCF_STRINGS_ON_HEAP; // We free the code data,so dont put code
                                       // data with string data
   CodeCtrlPush(ccmp);
@@ -1538,9 +1471,8 @@ static void BootAiwnios(char *bootstrap_text) {
   while (PrsStmt(ccmp)) {
     // Declarations and preprocessor statements emit no IR; skip compiling empty units.
     if (CIR_First(ccmp->code_ctrl) != CIR_HEAD_NODE(ccmp->code_ctrl)) {
-      to_run = Compile(ccmp, NULL, NULL, ccmp->final_hc);
-
-      old = SetWriteNP(1);
+      void *to_run = Compile(ccmp, NULL, NULL, ccmp->final_hc);
+      int old = SetWriteNP(1);
       FFI_CALL_TOS_0(to_run);
       SetWriteNP(old);
       A_FREE(to_run);
@@ -1555,72 +1487,22 @@ static void BootAiwnios(char *bootstrap_text) {
   CmpCtrlDel(ccmp);
   LexerDel(lex);
 }
-static int64_t quit = 0, quit_code = 0;
-static const char *t_drive;
-static char *loaded_hcrt;
-#if AIWN_ARCH_WASM
-static char *loaded_hcrt_ptr = NULL;
-#endif
-static void Boot(int64_t *dummy __attribute__((unused))) {
-  int64_t len, size, hcrt_size;
-  char *hcrt;
-#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
-  /* The HolyC CTask class is larger than the C mirror and the scheduler
-     (c/wasm_state.c) addresses fields up to ~3 KiB; give the boot task room. */
-  Fs = calloc(1, 16384);
-#else
-  Fs = calloc(sizeof(CTask), 1);
-#endif
-  TaskInit(Fs, NULL, 0);
-  char *host_abi;
-  {
-    /* Heap, not a VLA: t_drive comes from -t/the registry and is unbounded. */
-    const char *drive = t_drive ? t_drive : ".";
-    size_t bin_len = strlen(drive) + sizeof "/HCRT2.BIN";
-    char *bin = malloc(bin_len);
-    if (!bin) {
-      fprintf(stderr, "aiwnios: out of memory\n");
-      exit(1);
-    }
-    snprintf(bin, bin_len, "%s/HCRT2.BIN", drive);
-    size = 0;
-    hcrt = FileRead(bin, &size);
-    hcrt_size = size;
-    free(bin);
-  }
-  if (!arg_bootstrap_bin->count && (!hcrt || hcrt_size <= 0)) {
-    fprintf(stderr,
-            "aiwnios: missing HCRT2.BIN in '%s' (run with -b to bootstrap or -t <dir>).\n",
-            t_drive ? t_drive : ".");
-    quit_code = 1;
-    exit(1);
-  }
-  InstallDbgSignalsForThread();
-  VFsMountDrive('T', (char *)t_drive);
-  if (arg_host_dir && arg_host_dir->count)
-    VFsMountDrive('U', (char *)arg_host_dir->filename[0]);
-  if (arg_mount) {
-    for (int mi = 0; mi < arg_mount->count; mi++) {
-      const char *spec = arg_mount->sval[mi];
-      if (spec && isalpha((unsigned char)spec[0]) && spec[1] == '=' && spec[2])
-        VFsMountDrive(spec[0], (char *)(spec + 2));
-    }
-  }
-  if (arg_bootstrap_bin->count) {
-    char const *extra = "";
+
 #if AIWN_CAP_TLS_FS_SEGMENT
-    // HolyC's TLS relocation rewrite and OPTf_GLBLS_ON_DATA_HEAP check this
-    // define so W^X / %fs-TLS targets keep globals on the RW data heap and
-    // emit %fs (0x64) segment loads.
-    extra = "#define __OpenBSD__";
+// HolyC's TLS relocation rewrite and OPTf_GLBLS_ON_DATA_HEAP check this
+// define so W^X / %fs-TLS targets keep globals on the RW data heap and
+// emit %fs (0x64) segment loads.
+#  define AIWN_BOOT_EXTRA_TLS "#define __OpenBSD__"
+#else
+#  define AIWN_BOOT_EXTRA_TLS ""
 #endif
-#if !AIWN_OS_BSD_WX && defined(__linux__) && AIWN_ARCH_X86_64 &&              \
+#if !AIWN_OS_BSD_WX && defined(__linux__) && AIWN_ARCH_X86_64 &&               \
     !(defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
-    // The C runtime backs allocations with never-unmapped slabs on this
-    // target; expose that to HolyC so TaskValidate can skip the validity
-    // syscall (on other targets CTask pointers may be unmapped and must be
-    // probed with IsValidPtr).  The BSD W^X targets use a different backing
-    // allocator, so they must not inherit this define.
+// The C runtime backs allocations with never-unmapped slabs on this target;
+// expose that to HolyC so TaskValidate can skip the validity syscall (on
+// other targets CTask pointers may be unmapped and must be probed with
+// IsValidPtr).  The BSD W^X targets use a different backing allocator, so
+// they must not inherit this define.
 #  define AIWN_SLAB_BOOTSTRAP_LINE "#define AIWN_SLAB_ALLOC 1\n"
 #else
 #  define AIWN_SLAB_BOOTSTRAP_LINE ""
@@ -1637,6 +1519,93 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #else
 #  define AIWN_ASSEMBLAIR_BOOTSTRAP_LINE ""
 #endif
+
+static void aiwn_get_boot_target(const char **target, const char **pause,
+                                 const char **abi, const char **extra) {
+  *pause = ";";
+  *extra = AIWN_BOOT_EXTRA_TLS;
+#if AIWN_ARCH_E2K
+  *target = "E2K";
+  *abi = "E2K";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+  *target = "AARCH64";
+#  if defined(__APPLE__)
+  *abi = "Apple";
+  // Apple Silicon needs globals on the data heap (W^X); Linux aarch64 has
+  // an RWX code heap and keeps the default location.
+  *extra = "#define TARGET_AARCH64_APPLE 1\n";
+#  else
+  *abi = "SysV";
+#  endif
+#elif AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+  *target = "WASM";
+  *pause = "AiwnWasmPause;";
+  *abi = "WASM";
+  *extra = "";
+#elif defined(__x86_64__)
+  *target = "X86";
+  *abi =
+#  ifdef _WIN32
+      "Win";
+#  elif AIWN_CAP_TLS_FS_SEGMENT
+      "OpenBSD";
+#  else
+      "SysV";
+#  endif
+#elif defined(__riscv) || defined(__riscv__)
+  *target = "RISCV";
+  *abi = "SysV";
+#elif defined(__s390x__)
+  *target = "S390X";
+  *abi = "SysV";
+  *extra = "#define TARGET_BIG_ENDIAN 1\n";
+#else
+#  error "Arch not supported"
+#endif
+}
+
+static void Boot(int64_t *dummy __attribute__((unused))) {
+#if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+  /* The HolyC CTask class is larger than the C mirror and the scheduler
+     (c/wasm_state.c) addresses fields up to ~3 KiB; give the boot task room. */
+  Fs = calloc(1, 16384);
+#else
+  Fs = calloc(sizeof(CTask), 1);
+#endif
+  TaskInit(Fs, NULL, 0);
+  int64_t hcrt_size = 0;
+  char *hcrt;
+  {
+    /* Heap, not a VLA: t_drive comes from -t/the registry and is unbounded. */
+    const char *drive = t_drive ? t_drive : ".";
+    size_t bin_len = strlen(drive) + sizeof "/HCRT2.BIN";
+    AIWN_AUTO_FREE char *bin = malloc(bin_len);
+    if (!bin) {
+      fprintf(stderr, "aiwnios: out of memory\n");
+      exit(1);
+    }
+    snprintf(bin, bin_len, "%s/HCRT2.BIN", drive);
+    hcrt = FileRead(bin, &hcrt_size);
+  }
+  if (!arg_bootstrap_bin->count && (!hcrt || hcrt_size <= 0)) {
+    fprintf(stderr,
+            "aiwnios: missing HCRT2.BIN in '%s' (run with -b to bootstrap or -t <dir>).\n",
+            t_drive ? t_drive : ".");
+    quit_code = 1;
+    exit(1);
+  }
+  InstallDbgSignalsForThread();
+  VFsMountDrive('T', (char *)t_drive);
+  if (arg_host_dir && arg_host_dir->count)
+    VFsMountDrive('U', (char *)arg_host_dir->filename[0]);
+  if (arg_mount) {
+    DO(arg_mount->count, {
+      const char *spec = arg_mount->sval[i];
+      if (spec && isalpha((unsigned char)spec[0]) && spec[1] == '=' && spec[2])
+        VFsMountDrive(spec[0], (char *)(spec + 2));
+    });
+  }
+  if (arg_bootstrap_bin->count) {
 #define BOOTSTRAP_FMT                                                          \
   "#define TARGET_%s 1\n"                                                      \
   "#define lastclass \"U8\"\n"                                                 \
@@ -1650,53 +1619,19 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \
   "#include \"Src/FULL_PACKAGE.HC\";;\n"
-    const char *boot_target, *boot_pause = ";";
-#if AIWN_ARCH_E2K
-    boot_target = "E2K";
-    host_abi = "E2K";
-#elif defined(__aarch64__) || defined(_M_ARM64)
-    boot_target = "AARCH64";
-#  if defined(__APPLE__)
-    host_abi = "Apple";
-    // Apple Silicon needs globals on the data heap (W^X); Linux aarch64 has
-    // an RWX code heap and keeps the default location.
-    extra = "#define TARGET_AARCH64_APPLE 1\n";
-#  else
-    host_abi = "SysV";
-#  endif
-#elif AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
-    boot_target = "WASM";
-    boot_pause = "AiwnWasmPause;";
-    host_abi = "WASM";
-    extra = "";
-#elif defined(__x86_64__)
-    boot_target = "X86";
-    host_abi =
-#  ifdef _WIN32
-        "Win";
-#  elif AIWN_CAP_TLS_FS_SEGMENT
-        "OpenBSD";
-#  else
-        "SysV";
-#  endif
-#elif defined(__riscv) || defined(__riscv__)
-    boot_target = "RISCV";
-    host_abi = "SysV";
-#elif defined(__s390x__)
-    boot_target = "S390X";
-    host_abi = "SysV";
-    extra = "#define TARGET_BIG_ENDIAN 1\n";
-#else
-#  error "Arch not supported"
-#endif
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, boot_target, boot_pause, host_abi, extra);
+    const char *boot_target, *boot_pause, *host_abi, *extra;
+    aiwn_get_boot_target(&boot_target, &boot_pause, &host_abi, &extra);
+    int64_t len = snprintf(NULL, 0, BOOTSTRAP_FMT, boot_target, boot_pause,
+                           host_abi, extra);
     char buf[len + 1];
     sprintf(buf, BOOTSTRAP_FMT, boot_target, boot_pause, host_abi, extra);
     AiwnSetBootstrapCompiler(bootstrap_read_only_import);
     BootAiwnios(buf);
     AiwnSetBootstrapCompiler(NULL);
-  } else
+#undef BOOTSTRAP_FMT
+  } else {
     BootAiwnios(NULL);
+  }
 #if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
   /* -b is a BUILD: it compiles twice and writes HCRT2.BIN.  It must never
      load or run the runtime it just produced (that is wasm/run.html's job). */
@@ -1708,33 +1643,32 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     (void)loaded_hcrt;
   }
 }
+
+/* ============================================================================
+ * 8. Shutdown, WASM entrypoints & main() platform helpers
+ * ============================================================================ */
 static void AiwniosBye(void) {
   static int64_t done = 0;
-  if (!done) {
-    done = 1;
+  PV(done);
+  done = 1;
 #if AIWN_ARCH_E2K && AIR_E2K_PROFILE
-    AiwnE2kReportProfile(); // _Exit skips atexit and TLS destructors.
+  AiwnE2kReportProfile(); // _Exit skips atexit and TLS destructors.
 #endif
-    AiwnPgoFlushProfile(); // Flush/merge AIWN_PGO_GEN counts before _Exit().
-    AiwniosTUIDisable();
-    DeinitVideo();
-    DeinitSound();
-    SDL_Quit();
-    // SDL cleanup can still leave a worker core winding down or an SDL thread
-    // holding a lock; returning from main/atexit has been observed to hang with
-    // the window already gone.  Once the surfaces are released, terminate the
-    // process outright so a close always completes.
-#if defined(_WIN32) || defined(WIN32)
-    while (1)
-      TerminateProcess(GetCurrentProcess(), (UINT)quit_code);
-#else
-    fflush(NULL);
-    _Exit((int)quit_code);
-#endif
-  }
+  AiwnPgoFlushProfile(); // Flush/merge AIWN_PGO_GEN counts before _Exit().
+  AiwniosTUIDisable();
+  DeinitVideo();
+  DeinitSound();
+  SDL_Quit();
+  // SDL cleanup can still leave a worker core winding down or an SDL thread
+  // holding a lock; returning from main/atexit has been observed to hang with
+  // the window already gone.  Once the surfaces are released, terminate the
+  // process outright so a close always completes.
+  aiwn_terminate_now(quit_code);
 }
+
 static void ExitAiwnios(int64_t *stk) {
-  quit = 1, quit_code = stk[0];
+  quit = 1;
+  quit_code = stk[0];
   if (arg_cmd_line->count || arg_bootstrap_bin->count) {
     if (arg_bootstrap_bin->count && !stk[0]) {
       if (AiwnJitInlineEnabled())
@@ -1784,9 +1718,81 @@ EMSCRIPTEN_KEEPALIVE int EMMainLoop(void) {
   return quit != 0;
 }
 #endif
-#if AIWN_ARCH_WASM
-int aiwn_wasm_run_mode; /* 1 = RUN (loads HCRT), 0 = bootstrap */
+
+static int aiwn_daemonize_if_requested(void) {
+#ifndef _WIN32
+  P(!arg_fork->count, 0);
+  pid_t pid = fork();
+  assert(pid >= 0);
+  P(pid > 0, 1); // parent
+  assert(setsid() >= 0);
+  signal(SIGCHLD, SIG_IGN);
+  signal(SIGHUP, SIG_IGN);
+  pid = fork();
+  assert(pid >= 0);
+  P(pid > 0, 1); // parent(child of previous parent, we want the grandchild)
+  if (arg_pidfile->count) {
+    int fd = open(arg_pidfile->filename[0], O_RDWR | O_CREAT, 0666);
+    if (fd != -1) {
+      if (ftruncate(fd, 0) == 0) {
+        char buf[0x20];
+        int written = snprintf(buf, sizeof buf, "%jd", (intmax_t)getpid());
+        if (written > 0) {
+          ssize_t ignored = write(fd, buf, (size_t)written);
+          (void)ignored;
+        }
+      }
+      close(fd);
+    }
+  }
+  umask(0);
 #endif
+  return 0;
+}
+
+static const char *aiwn_resolve_default_t_drive(void) {
+  P(arg_t_dir->count, arg_t_dir->filename[0]);
+  P(arg_bootstrap_bin->count, "."); // Bootstrap in current directory
+#if AIWN_ARCH_WASM
+  return ".";
+#elif !defined(WIN32) && !defined(_WIN32)
+  struct passwd *pwd = getpwuid(getuid());
+  const char *dft = "/.local/share/aiwnios/T";
+  const char *home = pwd ? pwd->pw_dir : ".";
+  /* ResolveBootDir() strdup()s the path it keeps. */
+  size_t n = strlen(home) + strlen(dft) + 1;
+  AIWN_AUTO_FREE char *home_t = malloc(n);
+  if (!home_t) {
+    fprintf(stderr, "aiwnios: out of memory\n");
+    exit(1);
+  }
+  snprintf(home_t, n, "%s%s", home, dft);
+  return ResolveBootDir(home_t);
+#else
+  char home_dir[MAX_PATH] = "";
+  SHGetFolderPathA(NULL, CSIDL_PROFILE, NULL, 0, home_dir);
+  size_t used = strlen(home_dir);
+  snprintf(home_dir + used, sizeof home_dir - used,
+           "\\.local\\share\\aiwnios\\T");
+  return ResolveBootDir(home_dir);
+#endif
+}
+
+static int aiwn_parse_opt_flag(const struct arg_str *arg, int which,
+                               const char *label) {
+  P(!arg->count, 0);
+  int64_t lvl = CL_OptLevelFromName(arg->sval[0]);
+  if (lvl < 0) {
+    fprintf(stderr,
+            "Unknown %s opt level '%s' (use none, speed, speed_and_size).\n",
+            label, arg->sval[0]);
+    quit_code = 2;
+    exit(2);
+  }
+  CL_SetOptLevel(which, lvl);
+  return 1;
+}
+
 int main(int argc, char **argv) {
   SDL_SetMainReady();
 #if AIWN_ARCH_WASM
@@ -1794,20 +1800,7 @@ int main(int argc, char **argv) {
   EM_ASM({ self.name = 'aiwn-main'; });
 #endif
   setlocale(LC_ALL, "C");
-#if AIWN_ARCH_X86_64 && !defined(_WIN32) && !AIWN_ARCH_WASM
-  {
-    AirAbiProfile aiwn_default_abi;
-    air_abi_profile_init_preset(AIR_ABI_AIWNIOS_SYSV, &aiwn_default_abi);
-    (void)air_abi_set_fallback_profile(&aiwn_default_abi);
-  }
-#endif
-#ifndef _WIN64
-  struct rlimit rl;
-  if (getrlimit(RLIMIT_NOFILE, &rl) == 0) {
-    rl.rlim_cur = rl.rlim_max;
-    setrlimit(RLIMIT_NOFILE, &rl);
-  }
-#endif
+  aiwn_init_abi_and_limits();
   __bootstrap_tls();
   void *argtable[] = {
       arg_help = arg_lit0("h", "help", "Show the help message"),
@@ -1858,8 +1851,7 @@ int main(int argc, char **argv) {
                    "Instantly fail on signals(like segmentation faults)."),
       _arg_end = arg_end(22),
   };
-  int64_t errors;
-  errors = arg_parse(argc, argv, argtable);
+  int64_t errors = arg_parse(argc, argv, argtable);
   if (errors || arg_help->count) {
     if (errors) {
       arg_print_errors(stderr, _arg_end, "aiwnios");
@@ -1882,116 +1874,21 @@ int main(int argc, char **argv) {
   // Cranelift opt levels.  --boot-opt-level affects the AOT bootstrap compiler;
   // --jit-opt-level affects code compiled after HCRT2 is loaded.  The defaults
   // in the backend are speed_and_size and speed respectively.
-  if (arg_boot_opt_level->count) {
-    int64_t lvl = CL_OptLevelFromName(arg_boot_opt_level->sval[0]);
-    if (lvl < 0) {
-      fprintf(stderr,
-              "Unknown bootstrap opt level '%s' (use none, speed, "
-              "speed_and_size).\n",
-              arg_boot_opt_level->sval[0]);
-      quit_code = 2;
-      exit(2);
-    }
-    CL_SetOptLevel(0, lvl);
-  }
-  if (arg_jit_opt_level->count) {
-    int64_t lvl = CL_OptLevelFromName(arg_jit_opt_level->sval[0]);
-    if (lvl < 0) {
-      fprintf(stderr,
-              "Unknown JIT opt level '%s' (use none, speed, speed_and_size).\n",
-              arg_jit_opt_level->sval[0]);
-      quit_code = 2;
-      exit(2);
-    }
-    CL_SetOptLevel(1, lvl);
-  }
+  (void)aiwn_parse_opt_flag(arg_boot_opt_level, 0, "bootstrap");
+  (void)aiwn_parse_opt_flag(arg_jit_opt_level, 1, "JIT");
   if (arg_grab->count)
     sdl_window_grab_enable = 1;
-#if defined(__x86_64__) && (defined(__FreeBSD__) || defined(__linux__))
-#  ifdef __linux__
-  __iofd = open(__iofd_str = "/dev/port", O_RDWR);
-#  elif defined(__FreeBSD__)
-  __iofd = open(__iofd_str = "/dev/io", O_RDWR);
-#  endif
-  if (-1 == __iofd)
-    __iofd_errno = errno;
-#endif
+  aiwn_open_io_ports();
 #ifndef __APPLE__
   void DebuggerBegin(void);
   if (!arg_no_debug->count)
     DebuggerBegin();
 #endif
   atexit(&AiwniosBye);
-#ifndef _WIN32
-  if (arg_fork->count) {
-    pid_t pid = fork();
-    assert(pid >= 0);
-    if (pid > 0)
-      return 0; // parent
-    assert(setsid() >= 0);
-    signal(SIGCHLD, SIG_IGN);
-    signal(SIGHUP, SIG_IGN);
-    pid = fork();
-    assert(pid >= 0);
-    if (pid > 0)
-      return 0; // parent(child of previous parent, we want the grandchild)
-    if (arg_pidfile->count) {
-      int fd = open(arg_pidfile->filename[0], O_RDWR | O_CREAT, 0666);
-      if (-1 == fd)
-        goto nowrite;
-      if (ftruncate(fd, 0) == 0) {
-        char buf[0x20];
-        int written = snprintf(buf, sizeof buf, "%jd", (intmax_t)getpid());
-        if (written > 0) {
-          ssize_t ignored = write(fd, buf, (size_t)written);
-          (void)ignored;
-        }
-      }
-      close(fd);
-    }
-  nowrite:
-    umask(0);
-  }
-#endif
-  t_drive = NULL;
+  P(aiwn_daemonize_if_requested(), 0);
   if (arg_asan_enable->count)
     InitBoundsChecker();
-  if (arg_t_dir->count)
-    t_drive = arg_t_dir->filename[0];
-  else if (arg_bootstrap_bin->count)
-    t_drive = "."; // Bootstrap in current directory
-  {
-#if AIWN_ARCH_WASM
-    if (!t_drive)
-      t_drive = ".";
-#elif !defined(WIN32) && !defined(_WIN32)
-    struct passwd *pwd = getpwuid(getuid());
-    const char *dft = "/.local/share/aiwnios/T";
-    char *home = ".";
-    if (pwd)
-      home = pwd->pw_dir;
-    if (!arg_t_dir->count && !arg_bootstrap_bin->count) {
-      /* ResolveBootDir() strdup()s the path it keeps. */
-      size_t n = strlen(home) + strlen(dft) + 1;
-      char *home_t = malloc(n);
-      if (!home_t) {
-        fprintf(stderr, "aiwnios: out of memory\n");
-        exit(1);
-      }
-      snprintf(home_t, n, "%s%s", home, dft);
-      t_drive = ResolveBootDir(home_t);
-      free(home_t);
-    }
-#else
-    char home_dir[MAX_PATH];
-    strcpy(home_dir, "");
-    SHGetFolderPathA(NULL, CSIDL_PROFILE, NULL, 0, home_dir);
-    snprintf(home_dir + strlen(home_dir), sizeof home_dir - strlen(home_dir),
-             "\\.local\\share\\aiwnios\\T");
-    if (!arg_t_dir->count && !arg_bootstrap_bin->count)
-      t_drive = ResolveBootDir(home_dir);
-#endif
-  }
+  t_drive = aiwn_resolve_default_t_drive();
 #if AIWN_ARCH_WASM
   aiwn_wasm_run_mode = arg_bootstrap_bin->count == 0;
 #endif
@@ -2004,11 +1901,7 @@ int main(int argc, char **argv) {
       int64_t l = snprintf(NULL, 0, "Failed to init SDL(%s)", p);
       char buf[l + 1];
       sprintf(buf, "Failed to init SDL(%s)", p);
-#if AIWN_ARCH_WASM
-      fprintf(stderr, "%s", buf);
-#else
-      SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "AIWNIOS", buf, NULL);
-#endif
+      aiwn_sdl_error_box(buf);
       quit_code = EXIT_FAILURE;
       exit(EXIT_FAILURE);
     }
@@ -2048,6 +1941,6 @@ int main(int argc, char **argv) {
   }
   AiwniosBye(); // My RISCV(and presumably others) dont like atexit with
                 // SDL_QUIT
-  arg_freetable(argtable, sizeof(argtable) / sizeof(*argtable));
+  arg_freetable(argtable, ARRAY_LEN(argtable));
   return quit_code;
 }

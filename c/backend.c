@@ -36,7 +36,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define AIWN_BACKEND_NO_SDL 1
 #include "aiwn.h"
 #include "backend/core.inc"
 

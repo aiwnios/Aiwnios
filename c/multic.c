@@ -6,7 +6,6 @@
 #include "aiwn_dsl.h"
 #include "aiwn_asm.h"
 #include "aiwn.h"
-#include "aiwn.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
@@ -18,34 +17,73 @@
 #  include <SDL2/SDL.h>
 #endif
 
+#include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdlib.h>
-#if defined(__FreeBSD__)
-#  include <pthread_np.h>
-#  include <sys/param.h>
-#  include <sys/cpuset.h>
-#elif defined(__linux__) || (defined(__NetBSD__) && !defined(__linux__))
-#  include <sched.h>
+#include <string.h>
+
+/* ============================================================================
+ * 1. Platform headers & OS compatibility macros
+ * ============================================================================ */
+#if defined(_WIN32) || defined(_WIN64)
+#  include <windows.h>
+#  include <winnt.h>
+#  include <memoryapi.h>
+#  include <processthreadsapi.h>
+#  include <profileapi.h>
+#  include <synchapi.h>
+#  include <sysinfoapi.h>
+#  include <time.h>
+#else
+#  include <pthread.h>
+#  include <sys/mman.h>
+#  include <sys/time.h>
+#  include <time.h>
+#  include <unistd.h>
+#  if !defined(__HAIKU__)
+#    include <sys/syscall.h>
+#  endif
+#  if defined(__FreeBSD__)
+#    include <pthread_np.h>
+#    include <sys/param.h>
+#    include <sys/cpuset.h>
+#    include <sys/types.h>
+#    include <sys/umtx.h>
+#  elif defined(__linux__)
+#    include <limits.h>
+#    include <linux/futex.h>
+#    include <sched.h>
+#    include <sys/resource.h>
+#  elif defined(__NetBSD__)
+#    include <sched.h>
+#    include <sys/resource.h>
+#  elif AIWN_OS_BSD_WX
+#    include <sys/futex.h>
+#    include <sys/resource.h>
+#  elif defined(__APPLE__)
+#    include <pthread/qos.h>
+#    if defined(__aarch64__)
+#      include <mach/arm/thread_status.h>
+#      include <sys/ucontext.h>
+#    endif
+#  elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
+#    include <sched.h>
+#    include <sys/resource.h>
+#  endif
 #endif
 
 #if AIWN_ARCH_E2K
 #  include "e2k_bridge.h"
 #  include <stdio.h>
-#  include <string.h>
 // The entry/exit gate mirrors these slots in %g16 and %g17 while HolyC
 // runs. Host C code must never repurpose %g13 (Linux thread pointer).
 _Static_assert(offsetof(AirE2kThread, fs) == AIWN_TLS_FS_OFF, "e2k Fs offset");
 _Static_assert(offsetof(AirE2kThread, gs) == AIWN_TLS_GS_OFF, "e2k Gs offset");
 #elif defined(__x86_64__)
-#  include <errno.h>
-#  include <string.h>
 #  ifndef _WIN32
 #    include <setjmp.h>
-#    if !defined(__HAIKU__)
-#      include <sys/syscall.h>
-#    endif
 #    if defined(__OpenBSD__)
 #      include <tib.h>
 #      define POOP_TLS
@@ -71,7 +109,6 @@ enum {
   REG_RIP, REG_EFL, REG_CSGSFS, REG_ERR, REG_TRAPNO, REG_OLDMASK, REG_CR2
 };
 #      endif
-
 #    endif
 #    if defined(__FreeBSD__) || defined(__NetBSD__)
 #      include <machine/sysarch.h>
@@ -85,7 +122,18 @@ enum {
 #      error Compiler too old (should never happen)
 #    endif
 #  endif
+#endif
 
+#ifdef __APPLE__
+#  define pthread_setname_np(a, b) pthread_setname_np(b)
+#elif defined(__NetBSD__)
+#  define pthread_setname_np(a, b) pthread_setname_np(a, b, 0)
+#endif
+
+/* ============================================================================
+ * 2. Architecture TLS accessors (HolyFs / HolyGs)
+ * ============================================================================ */
+#if defined(__x86_64__)
 /****************************************************************
  * The Windows TIB has an ULONG[31] array at offset %gs:0x80
  * This array's size is 0x80, which gives us plenty of space
@@ -108,14 +156,12 @@ enum {
  * Linux/FreeBSD use FS for TLS, but we will allocate space on
  * %gs for compatibility with windows ABI. (__bootstrap_tls())
  ***************************************************************/
+#  define FS_OFF 0xF0
+#  define GS_OFF 0xF8
 #  if AIWN_CAP_TLS_FS_SEGMENT
-#    define FS_OFF   0xF0
-#    define GS_OFF   0xF8
 #    define ThreadFs (*(void *__seg_fs *)FS_OFF)
 #    define ThreadGs (*(void *__seg_fs *)GS_OFF)
 #  else
-#    define FS_OFF   0xF0
-#    define GS_OFF   0xF8
 #    define ThreadFs (*(void *__seg_gs *)FS_OFF)
 #    define ThreadGs (*(void *__seg_gs *)GS_OFF)
 #  endif
@@ -125,32 +171,26 @@ static _Thread_local void *__fsgs[2];
 #  define GS_OFF   8
 #  define ThreadFs __fsgs[0]
 #  define ThreadGs __fsgs[1]
+#elif defined(__riscv) || defined(__riscv__) || defined(__s390x__)
+static _Thread_local void *ThreadFs;
+static _Thread_local void *ThreadGs;
+#elif AIWN_ARCH_WASM
+/* Emscripten pthreads give every worker its own TLS block.  The UI task and
+ * the core1 seth task switch Fs/Gs concurrently, so these cannot be ordinary
+ * process globals (that made the worker overwrite the main thread's Fs). */
+static _Thread_local void *ThreadFs;
+static _Thread_local void *ThreadGs;
 #endif
 
 #if AIWN_ARCH_E2K
-void *GetHolyGsPtr(void) {
-  return (void *)(uintptr_t)AIWN_TLS_GS_OFF;
-}
-void *GetHolyFsPtr(void) {
-  return (void *)(uintptr_t)AIWN_TLS_FS_OFF;
-}
-void SetHolyFs(void *new) {
-  air_e2k_thread()->fs = (uintptr_t)new;
-}
-void SetHolyGs(void *new) {
-  air_e2k_thread()->gs = (uintptr_t)new;
-}
-void *GetHolyFs(void) {
-  return (void *)(uintptr_t)air_e2k_thread()->fs;
-}
-void *GetHolyGs(void) {
-  return (void *)(uintptr_t)air_e2k_thread()->gs;
-}
+void *GetHolyGsPtr(void) { return (void *)(uintptr_t)AIWN_TLS_GS_OFF; }
+void *GetHolyFsPtr(void) { return (void *)(uintptr_t)AIWN_TLS_FS_OFF; }
+void SetHolyFs(void *new) { air_e2k_thread()->fs = (uintptr_t)new; }
+void SetHolyGs(void *new) { air_e2k_thread()->gs = (uintptr_t)new; }
+void *GetHolyFs(void) { return (void *)(uintptr_t)air_e2k_thread()->fs; }
+void *GetHolyGs(void) { return (void *)(uintptr_t)air_e2k_thread()->gs; }
 #else
-#if defined(__riscv) || defined(__riscv__)
-static _Thread_local void *ThreadFs;
-static _Thread_local void *ThreadGs;
-
+#  if defined(__riscv) || defined(__riscv__)
 void *GetHolyGsPtr(void) {
   char *gs = (char *)&ThreadGs, *tls;
   asm volatile("mv\t%0,tp" : "=r"(tls));
@@ -161,53 +201,29 @@ void *GetHolyFsPtr(void) {
   asm volatile("mv\t%0,tp" : "=r"(tls));
   return (void *)(uintptr_t)(fs - tls);
 }
-#elif defined(__s390x__)
-static _Thread_local void *ThreadFs;
-static _Thread_local void *ThreadGs;
-
+#  elif defined(__s390x__)
 void *GetHolyGsPtr(void) {
-  char *gs = (char *)&ThreadGs;
-  char *tls = (char *)__builtin_thread_pointer();
-  return (void *)(gs - tls);
+  return (void *)((char *)&ThreadGs - (char *)__builtin_thread_pointer());
 }
 void *GetHolyFsPtr(void) {
-  char *fs = (char *)&ThreadFs;
-  char *tls = (char *)__builtin_thread_pointer();
-  return (void *)(fs - tls);
+  return (void *)((char *)&ThreadFs - (char *)__builtin_thread_pointer());
 }
-#elif defined(__x86_64__) || defined(__aarch64__)
-void *GetHolyGsPtr(void) {
-  return (void *)GS_OFF;
-}
-void *GetHolyFsPtr(void) {
-  return (void *)FS_OFF;
-}
-#elif AIWN_ARCH_WASM
-/* Emscripten pthreads give every worker its own TLS block.  The UI task and
- * the core1 seth task switch Fs/Gs concurrently, so these cannot be ordinary
- * process globals (that made the worker overwrite the main thread's Fs). */
-static _Thread_local void *ThreadFs;
-static _Thread_local void *ThreadGs;
-#else
+#  elif defined(__x86_64__) || defined(__aarch64__)
+void *GetHolyGsPtr(void) { return (void *)GS_OFF; }
+void *GetHolyFsPtr(void) { return (void *)FS_OFF; }
+#  elif !AIWN_ARCH_WASM
+#    error This isn't an architecture that's supported yet. Check again later.
+#  endif
 
-#  error This isn't an architecture that's supported yet. Check again later.
-
+void SetHolyFs(void *new) { ThreadFs = new; }
+void SetHolyGs(void *new) { ThreadGs = new; }
+void *GetHolyFs(void) { return ThreadFs; }
+void *GetHolyGs(void) { return ThreadGs; }
 #endif
 
-void SetHolyFs(void *new) {
-  ThreadFs = new;
-}
-void SetHolyGs(void *new) {
-  ThreadGs = new;
-}
-void *GetHolyFs(void) {
-  return ThreadFs;
-}
-void *GetHolyGs(void) {
-  return ThreadGs;
-}
-#endif
-
+/* ============================================================================
+ * 3. Platform TLS bootstrap & CPU core state
+ * ============================================================================ */
 #if AIWN_ARCH_WASM
 #  include "platform/multic_other.inc"
 #else
@@ -227,18 +243,28 @@ void __bootstrap_tls(void) {
    * initialized by libc/pthread before thread entry. */
 }
 #  elif defined(__x86_64__) && !defined(_WIN64)
-static int __setgs(void *gs);
+static int __setgs(void *gs) {
+  int ret = -1;
+#    ifdef __linux__
+  asm("syscall"   //    (not defined in musl)
+      : "=a"(ret) //         ARCH_SET_GS
+      : "0"(SYS_arch_prctl), "D"(0x1001), "S"(gs)
+      : "rcx", "r11", "memory");
+#    elif defined(__FreeBSD__)
+  ret = amd64_set_gsbase(gs);
+#    endif
+  return ret;
+}
+
+#    if !defined(__OpenBSD__) && !defined(__NetBSD__) && !defined(__HAIKU__)
 static jmp_buf jmpb;
+static pthread_once_t fsgsbase_once = PTHREAD_ONCE_INIT;
+static int fsgsbase_ok;
 
 static void __sigillhndlr(int sig) {
   (void)sig;
   longjmp(jmpb, 1);
 }
-
-#    if !defined(__OpenBSD__) && !defined(__NetBSD__) && !defined(__HAIKU__)
-#      include <pthread.h>
-static pthread_once_t fsgsbase_once = PTHREAD_ONCE_INIT;
-static int fsgsbase_ok;
 
 static void fsgsbase_probe(void) {
   int ebx;
@@ -313,8 +339,6 @@ void __bootstrap_tls(void) {
      at %fs:0 for every thread; slots 30 (0xF0) and 31 (0xF8) hold HolyFs/Gs
      without needing wrgsbase or arch_prctl. */
   (void)__setgs;
-  (void)__sigillhndlr;
-  (void)jmpb;
 #    else
   /* Probe FSGSBASE once per process: the SIGILL handler, jmp_buf and the
    * result are process-global, so concurrent core threads must not race it. */
@@ -327,8 +351,7 @@ void __bootstrap_tls(void) {
   if (__atomic_load_n(&fsgsbase_ok, __ATOMIC_ACQUIRE)) {
     asm volatile("wrgsbase\t%0" : : "r"(tls) : "memory");
   } else {
-    if (!__setgs(tls)) // both syscall and sysarch return 0 on success
-      return;
+    PV(!__setgs(tls)); // both syscall and sysarch return 0 on success
     fprintf(stderr, "\e[0;31mCRITICAL\e[0m: Unable to set %%gs: %s\n",
             strerror(errno));
     fflush(stderr);
@@ -338,23 +361,8 @@ void __bootstrap_tls(void) {
   }
 #    endif
 }
-
-static int __setgs(void *gs) {
-  int ret = -1;
-
-#    ifdef __linux__
-  asm("syscall"   //    (not defined in musl)
-      : "=a"(ret) //         ARCH_SET_GS
-      : "0"(SYS_arch_prctl), "D"(0x1001), "S"(gs)
-      : "rcx", "r11", "memory");
-#    elif defined(__FreeBSD__)
-  ret = amd64_set_gsbase(gs);
-#    endif
-  return ret;
-}
 #  else
-void __bootstrap_tls(void) {
-}
+void __bootstrap_tls(void) {}
 #  endif
 
 typedef struct {
@@ -371,38 +379,8 @@ typedef struct {
 #  endif
   char name[16];
 } CorePair;
-#  ifdef __linux__
-#    include <linux/futex.h>
-#    include <errno.h>
-#    include <limits.h>
-#    include <sched.h>
-#  elif defined(__FreeBSD__)
-#    include <pthread_np.h>
-#    include <sys/types.h>
-#    include <sys/umtx.h>
-#  elif AIWN_OS_BSD_WX
-#    include <sys/futex.h>
-#  elif defined(__APPLE__) && defined(__aarch64__)
-#    include <mach/arm/thread_status.h>
-#    include <sys/ucontext.h>
-#  endif
 
 #  ifndef _WIN64
-#    include <errno.h>
-#    ifdef __APPLE__
-#      include <pthread/qos.h>
-#    elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
-#      include <sched.h>
-#      include <sys/resource.h>
-#    endif
-#    include <pthread.h>
-#    include <sys/mman.h>
-#    if !defined(__HAIKU__)
-#      include <sys/syscall.h>
-#    endif
-#    include <sys/time.h>
-#    include <time.h>
-#    include <unistd.h>
 typedef struct {
   pthread_t pt;
   int wake_futex, no_sleep;
@@ -433,14 +411,6 @@ static void Div0Rt(int sig);
 static void ExitCoreRt(int sig);
 #    endif
 #  else
-#    include <windows.h>
-#    include <winnt.h>
-#    include <memoryapi.h>
-#    include <processthreadsapi.h>
-#    include <profileapi.h>
-#    include <synchapi.h>
-#    include <sysinfoapi.h>
-#    include <time.h>
 typedef struct {
   HANDLE thread, tid;
   HANDLE wake_event, sleep_timer;
@@ -453,6 +423,7 @@ typedef struct {
 } CCPU;
 static int64_t nproc;
 #  endif
+
 //
 //  Heres the deal,main.c Calls Boot without iniialzing Core 0 in command line
 //  mode,MAke sure it defaults to 0 This is because we boot into core 0,-1 leads
@@ -462,12 +433,11 @@ static _Thread_local size_t core_num = 0;
 static CCPU cores[128];
 // Src/FULL_PACKAGE.HC has 64 cpu_structs, and HolyC uses 64-bit core masks.
 enum { GUEST_CPU_LIMIT = 64 };
-_Static_assert(GUEST_CPU_LIMIT <= sizeof cores / sizeof *cores,
+_Static_assert(GUEST_CPU_LIMIT <= ARRAY_LEN(cores),
                "guest CPU limit exceeds host core storage");
 
 static int64_t BoundGuestCpuCount(int64_t count) {
-  P(count < 1, 1);
-  return count > GUEST_CPU_LIMIT ? GUEST_CPU_LIMIT : count;
+  return AIWN_CLAMP(count, (int64_t)1, (int64_t)GUEST_CPU_LIMIT);
 }
 
 /* Startup CPU topology snapshot, captured once before any guest thread pins
@@ -488,31 +458,75 @@ static int startup_allowed_cpu_count = 0;
 
 CHashTable *glbl_table;
 
-#  ifdef __APPLE__
-#    define pthread_setname_np(a, b) pthread_setname_np(b)
-#  elif defined(__NetBSD__)
-#    define pthread_setname_np(a, b) pthread_setname_np(a, b, 0)
-#  endif
+/* ============================================================================
+ * 4. Worker thread priority, CPU affinity & POSIX signal setup
+ * ============================================================================ */
 #  if AIWN_ARCH_E2K
 #    include "platform/multic_other.inc"
 #  else
-/* Best-effort thread priority boost for guest worker cores. Unprivileged
- * POSIX callers ignore EPERM/EACCES silently without affecting errno. */
+#    if AIWN_OS_WINDOWS
+/* Best-effort thread priority boost & CPU affinity pinning for guest worker
+ * cores. Disabled when AIWN_NO_AFFINITY is set to a non-zero value. */
 static void aiwn_raise_thread_priority(int urgent) {
-#    ifdef _WIN32
   if (!SetThreadPriority(GetCurrentThread(),
                          urgent ? THREAD_PRIORITY_HIGHEST
                                 : THREAD_PRIORITY_ABOVE_NORMAL)) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
   }
-#    elif defined(__APPLE__)
+}
+
+static void aiwn_pin_thread_affinity(int core) {
+  PV(core < 0);
+  static const char *no_aff_env = AIWN_ENV_UNREAD;
+  const char *no_aff = aiwn_env_once_str(&no_aff_env, "AIWN_NO_AFFINITY");
+  PV(no_aff && no_aff[0] != '\0' && no_aff[0] != '0');
+  /* Populate startup topology snapshot before pinning Core 0. */
+  (void)mp_cnt();
+  if (win_allowed_cpu_count > 0) {
+    DWORD target = (DWORD)win_allowed_cpus[core % win_allowed_cpu_count];
+    SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);
+    return;
+  }
+  DWORD total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+  PV(total == 0);
+  DWORD target = (DWORD)core % total;
+  if (target < 64) {
+    SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);
+    return;
+  }
+  WORD groups = GetActiveProcessorGroupCount();
+  DWORD idx = target;
+  DOi(g, groups, {
+    DWORD cnt = GetActiveProcessorCount((WORD)g);
+    if (idx < cnt) {
+      GROUP_AFFINITY ga = {.Group = (WORD)g, .Mask = ((KAFFINITY)1) << idx};
+      SetThreadGroupAffinity(GetCurrentThread(), &ga, NULL);
+      break;
+    }
+    idx -= cnt;
+  });
+}
+
+#      define aiwn_setup_worker_platform(pair) ((void)(pair))
+#    else
+#      if !AIWN_ARCH_WASM && !AIWN_OS_HAIKU &&                                 \
+          (defined(__linux__) || defined(__FreeBSD__) || defined(__NetBSD__))
+static int aiwn_pick_target_cpu(int core, int64_t guest_cpus) {
+  if (startup_allowed_cpu_count > 0)
+    return startup_allowed_cpus[core % startup_allowed_cpu_count];
+  return guest_cpus > 0 ? core % (int)guest_cpus : -1;
+}
+#      endif
+
+/* Best-effort thread priority boost for guest worker cores. Unprivileged
+ * POSIX callers ignore EPERM/EACCES silently without affecting errno. */
+static void aiwn_raise_thread_priority(int urgent) {
+#      if defined(__APPLE__)
   pthread_set_qos_class_self_np(
       urgent ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
-#    elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
+#      elif !AIWN_ARCH_WASM && !defined(__HAIKU__)
   int saved_errno = errno;
-  if (setpriority(PRIO_PROCESS, 0, urgent ? -5 : -2) != 0) {
-    /* Unprivileged processes cannot lower nice below 0; ignore silently. */
-  }
+  (void)setpriority(PRIO_PROCESS, 0, urgent ? -5 : -2);
   int policy = 0;
   struct sched_param sp = {0};
   if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0) {
@@ -520,15 +534,13 @@ static void aiwn_raise_thread_priority(int urgent) {
     int pmax = sched_get_priority_max(policy);
     if (pmax > pmin) {
       sp.sched_priority = urgent ? pmax : (pmin + pmax) / 2;
-      if (pthread_setschedparam(pthread_self(), policy, &sp) != 0) {
-        /* Ignore permission limits silently. */
-      }
+      (void)pthread_setschedparam(pthread_self(), policy, &sp);
     }
   }
   errno = saved_errno;
-#    else
+#      else
   (void)urgent;
-#    endif
+#      endif
 }
 
 /* Best-effort CPU affinity pinning for guest worker cores so each HolyC core
@@ -543,40 +555,8 @@ static void aiwn_pin_thread_affinity(int core) {
    * Because main() and SpawnCore() invoke mp_cnt() before launching Core 0,
    * the snapshot already reflects the unpinned process-wide mask. */
   int64_t guest_cpus = mp_cnt();
-  (void)guest_cpus;
-#    if AIWN_OS_WINDOWS
-  if (win_allowed_cpu_count > 0) {
-    DWORD target = (DWORD)win_allowed_cpus[core % win_allowed_cpu_count];
-    SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);
-    return;
-  }
-  DWORD total = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
-  PV(total == 0);
-  DWORD target = (DWORD)core % total;
-  if (target < 64) {
-    SetThreadAffinityMask(GetCurrentThread(), ((DWORD_PTR)1) << target);
-  } else {
-    WORD groups = GetActiveProcessorGroupCount();
-    DWORD idx = target;
-    for (WORD g = 0; g < groups; g++) {
-      DWORD cnt = GetActiveProcessorCount(g);
-      if (idx < cnt) {
-        GROUP_AFFINITY ga = {0};
-        ga.Group = g;
-        ga.Mask = ((KAFFINITY)1) << idx;
-        SetThreadGroupAffinity(GetCurrentThread(), &ga, NULL);
-        break;
-      }
-      idx -= cnt;
-    }
-  }
-#    elif defined(__linux__) && !AIWN_ARCH_WASM
-  int target = -1;
-  if (startup_allowed_cpu_count > 0) {
-    target = startup_allowed_cpus[core % startup_allowed_cpu_count];
-  } else if (guest_cpus > 0) {
-    target = core % (int)guest_cpus;
-  }
+#      if defined(__linux__) && !AIWN_ARCH_WASM
+  int target = aiwn_pick_target_cpu(core, guest_cpus);
   if (target >= 0 && target < CPU_SETSIZE) {
     cpu_set_t set;
     CPU_ZERO(&set);
@@ -592,26 +572,16 @@ static void aiwn_pin_thread_affinity(int core) {
       CPU_FREE(set);
     }
   }
-#    elif defined(__FreeBSD__)
-  int target = -1;
-  if (startup_allowed_cpu_count > 0) {
-    target = startup_allowed_cpus[core % startup_allowed_cpu_count];
-  } else if (guest_cpus > 0) {
-    target = core % (int)guest_cpus;
-  }
+#      elif defined(__FreeBSD__)
+  int target = aiwn_pick_target_cpu(core, guest_cpus);
   if (target >= 0 && target < CPU_SETSIZE) {
     cpuset_t set;
     CPU_ZERO(&set);
     CPU_SET(target, &set);
     (void)pthread_setaffinity_np(pthread_self(), sizeof set, &set);
   }
-#    elif defined(__NetBSD__) && !defined(__linux__)
-  int target = -1;
-  if (startup_allowed_cpu_count > 0) {
-    target = startup_allowed_cpus[core % startup_allowed_cpu_count];
-  } else if (guest_cpus > 0) {
-    target = core % (int)guest_cpus;
-  }
+#      elif defined(__NetBSD__)
+  int target = aiwn_pick_target_cpu(core, guest_cpus);
   if (target >= 0) {
     cpuset_t *set = cpuset_create();
     if (set) {
@@ -621,12 +591,44 @@ static void aiwn_pin_thread_affinity(int core) {
       cpuset_destroy(set);
     }
   }
-#    else
+#      else
   /* macOS, OpenBSD, Haiku, and WebAssembly do not expose per-CPU pinning. */
   (void)core;
   (void)guest_cpus;
-#    endif
+#      endif
 }
+
+static void aiwn_setup_worker_platform(const CorePair *pair) {
+#      if defined(__OpenBSD__)
+  (void)pair;
+#        ifdef POOP_TLS
+  cores[core_num].otib = TCB_TO_TIB(__get_tcb());
+  cores[core_num].tid = TCB_TO_TIB(__get_tcb())->tib_tid;
+#        endif
+  void *stk_sp = mmap(0, SIGSTKSZ, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
+#      else
+#        ifndef __HAIKU__
+  pthread_setname_np(pthread_self(), pair->name);
+#        else
+  (void)pair;
+#        endif
+  void *stk_sp = malloc(SIGSTKSZ);
+#      endif
+  stack_t stk = {.ss_sp = stk_sp, .ss_size = SIGSTKSZ};
+  sigaltstack(&stk, 0);
+  static const struct {
+    int sig;
+    struct sigaction sa;
+  } sigs[] = {
+      {SIGFPE, {.sa_handler = Div0Rt}},
+      {SIGUSR1, {.sa_sigaction = InteruptRt, .sa_flags = SA_SIGINFO}},
+      {SIGUSR2, {.sa_handler = ExitCoreRt}},
+      {SIGPROF, {.sa_sigaction = ProfRt, .sa_flags = SA_ONSTACK | SA_SIGINFO}},
+  };
+  DO(ARRAY_LEN(sigs), sigaction(sigs[i].sig, &sigs[i].sa, 0));
+}
+#    endif
 
 static void *threadrt(void *_pair) {
   CorePair *pair = _pair;
@@ -636,36 +638,7 @@ static void *threadrt(void *_pair) {
   core_num = pair->num;
   aiwn_raise_thread_priority(1);
   aiwn_pin_thread_affinity((int)core_num);
-#  ifndef _WIN64
-#    if !defined(__OpenBSD__) && !defined(__HAIKU__)
-  pthread_setname_np(pthread_self(), pair->name);
-#    elif defined(POOP_TLS) && defined(__OpenBSD__)
-  cores[core_num].otib = TCB_TO_TIB(__get_tcb());
-  cores[core_num].tid = TCB_TO_TIB(__get_tcb())->tib_tid;
-#    endif
-  stack_t stk = {
-#    ifndef __OpenBSD__
-      .ss_sp = malloc(SIGSTKSZ),
-#    else
-      .ss_sp = mmap(0, SIGSTKSZ, PROT_READ | PROT_WRITE,
-                    MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0),
-#    endif
-      .ss_size = SIGSTKSZ,
-  };
-  sigaltstack(&stk, 0);
-  static struct Sig {
-    int sig;
-    struct sigaction sa;
-  } sigs[] = {
-      {SIGFPE, {.sa_handler = Div0Rt}},
-      {SIGUSR1, {.sa_sigaction = InteruptRt, .sa_flags = SA_SIGINFO}},
-      {SIGUSR2, {.sa_handler = ExitCoreRt}},
-      {SIGPROF, {.sa_sigaction = ProfRt, .sa_flags = SA_ONSTACK | SA_SIGINFO}},
-      {.sig = -1},
-  };
-  for (struct Sig *sg = sigs; sg->sig != -1; sg++)
-    sigaction(sg->sig, &sg->sa, 0);
-#  endif
+  aiwn_setup_worker_platform(pair);
   InstallDbgSignalsForThread();
   DebuggerClientWatchThisTID();
   Fs = calloc(sizeof *Fs, 1);
@@ -679,6 +652,7 @@ static void *threadrt(void *_pair) {
   __builtin_trap();
 }
 #  endif
+
 #  if AIWN_OS_HAIKU
 #    include "platform/multic_other.inc"
 #  elif !defined(_WIN32)
