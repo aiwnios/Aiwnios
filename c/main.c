@@ -60,6 +60,9 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#  include <sys/syscall.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 #ifdef AIWN_JVM_EMBED
@@ -530,69 +533,96 @@ RepOut(32);
 #  undef RepIn
 #  undef RepOut
 #endif
+/* Fill `dst` with `len` cryptographically strong random bytes:
+ *   - Windows: BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG)
+ *   - macOS / BSDs: userspace ChaCha20 arc4random_buf (0 syscalls, 0 fds)
+ *   - Linux: SYS_getrandom (handles EINTR, 0 fds; falls back to /dev/urandom)
+ *   - Other POSIX / WASM: /dev/urandom with EINTR/short-read loop */
+static int aiwn_csprng_fill_os(char *dst, int64_t len) {
 #ifdef _WIN32
-#  define Initrand(h) h = 0
-#  define Getrand(h, b, i)                                                     \
-    ((void)(h), BCRYPT_SUCCESS(BCryptGenRandom(                                \
-                    NULL, (PUCHAR)(b), (ULONG)(i),                             \
-                    BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+  int64_t done = 0;
+  while (done < len) {
+    int64_t rem = len - done;
+    ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
+    if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, (PUCHAR)(dst + done), chunk,
+                                        BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+      return 0;
+    done += (int64_t)chunk;
+  }
+  return 1;
+#elif (defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || \
+       defined(__NetBSD__)) && !defined(__EMSCRIPTEN__)
+  arc4random_buf(dst, (size_t)len);
+  return 1;
 #else
-#  define Initrand(h)      h = open("/dev/urandom", O_RDONLY)
-#  define Getrand(h, b, i) (i == read(h, b, i))
+  int64_t done = 0;
+#  if defined(__linux__) && !defined(__EMSCRIPTEN__) && defined(SYS_getrandom)
+  static _Atomic int getrandom_ok = 1;
+  if (__atomic_load_n(&getrandom_ok, __ATOMIC_RELAXED)) {
+    while (done < len) {
+      ssize_t r = syscall(SYS_getrandom, dst + done, (size_t)(len - done), 0);
+      if (r > 0) {
+        done += (int64_t)r;
+        continue;
+      }
+      if (r < 0 && errno == EINTR)
+        continue;
+      if (r < 0 && errno == ENOSYS) {
+        __atomic_store_n(&getrandom_ok, 0, __ATOMIC_RELAXED);
+        break;
+      }
+      return 0;
+    }
+    if (done == len)
+      return 1;
+  }
+#  endif
+  static _Thread_local int urandom_fd = -1;
+  if (urandom_fd < 0)
+    urandom_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  if (urandom_fd < 0)
+    return 0;
+  while (done < len) {
+    ssize_t r = read(urandom_fd, dst + done, (size_t)(len - done));
+    if (r > 0) {
+      done += (int64_t)r;
+      continue;
+    }
+    if (r < 0 && errno == EINTR)
+      continue;
+    return 0;
+  }
+  return 1;
 #endif
+}
+
 static int64_t STK_CSPRNG(int64_t *stk) {
   int64_t sz = stk[1];
   char *buf = (char *)stk[0];
-  static _Thread_local int fd = -1;
-  static _Thread_local char tmp[1024];
-  static _Thread_local int64_t cur;
+  /* 4 KiB thread-local entropy pool amortizes OS calls across TLS/QUIC/WS/fuzz
+   * requests (128 x 32B draws per refill). */
+  enum { CSPRNG_POOL_SZ = 4096 };
+  static _Thread_local char pool[CSPRNG_POOL_SZ];
+  static _Thread_local int64_t avail = 0;
   if (!buf || sz < 0)
     return 0;
-  else if (!sz)
+  if (!sz)
     return 1;
-  if (fd == -1)
-    Initrand(fd);
-#ifndef _WIN32
-  if (fd < 0)
-    return 0;
-#endif
-  if (sz <= (int64_t)sizeof tmp) {
-    int64_t ret = 1;
-    if (!cur || (int64_t)sizeof tmp < cur + sz) {
-      cur = 0;
-#ifdef _WIN32
-      ret = Getrand(fd, tmp, sizeof tmp);
-#else
-      // Loop until the whole pool is filled; a short read must not be
-      // handed out as full entropy (the old Getrand macro equated them).
-      ret = 1;
-      int64_t got = 0;
-      while (got < (int64_t)sizeof tmp) {
-        ssize_t r = read(fd, tmp + got, sizeof tmp - got);
-        if (r <= 0)
-          return 0;
-        got += r;
-      }
-#endif
-    }
-    memcpy(buf, tmp + cur, sz);
-    cur += sz;
-    return ret;
-  }
-#ifndef _WIN32
-  {
-    int64_t got = 0;
-    while (got < sz) {
-      ssize_t r = read(fd, buf + got, sz - got);
-      if (r <= 0)
+  if (sz <= CSPRNG_POOL_SZ) {
+    if (avail < sz) {
+      if (!aiwn_csprng_fill_os(pool, CSPRNG_POOL_SZ)) {
+        avail = 0;
         return 0;
-      got += r;
+      }
+      avail = CSPRNG_POOL_SZ;
     }
+    int64_t off = CSPRNG_POOL_SZ - avail;
+    memcpy(buf, pool + off, (size_t)sz);
+    memset(pool + off, 0, (size_t)sz); /* forward secrecy: wipe consumed bytes */
+    avail -= sz;
     return 1;
   }
-#else
-  return Getrand(fd, buf, sz);
-#endif
+  return aiwn_csprng_fill_os(buf, sz);
 }
 int64_t UnixNow(void) {
   return (int64_t)time(NULL);
