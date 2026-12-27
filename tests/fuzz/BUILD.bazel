@@ -29,17 +29,6 @@ _RUNTIME_DEPS = [
 ]
 
 cc_binary(
-    name = "fuzz_lzw",
-    srcs = ["fuzz_lzw.c"],
-    linkopts = _FUZZ_LINKOPTS,
-    tags = [
-        "fuzz",
-        "manual",
-    ],
-    deps = ["//c:lzw_lib"],
-)
-
-cc_binary(
     name = "fuzz_wasm_disasm",
     srcs = ["fuzz_wasm_disasm.c"],
     linkopts = _FUZZ_LINKOPTS,

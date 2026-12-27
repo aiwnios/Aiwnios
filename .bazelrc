@@ -8,8 +8,8 @@ build --disk_cache=~/.cache/bazel-aiwnios-disk
 build --remote_cache_compression
 
 # Keep C11 standard matching CMakeLists.txt.
-build --conlyopt=-std=gnu11
-build --host_conlyopt=-std=gnu11
+build --conlyopt=-std=gnu23
+build --host_conlyopt=-std=gnu23
 
 # Preserve debug info (-g3) and disable exceptions globally, matching CMakeLists.txt.
 build --copt=-fno-exceptions

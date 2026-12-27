@@ -368,3 +368,5 @@ genrule(
     tools = [":aiwnios"],
 )
 
+
+filegroup(name = "logo_bmp", srcs = ["img/aiwnios_logo.bmp"])

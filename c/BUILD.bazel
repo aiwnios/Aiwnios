@@ -31,7 +31,7 @@ cc_library(
     hdrs = glob([
         "**/*.h",
         "**/*.inc",
-    ]),
+    ]) + ["//:logo_bmp"],
     includes = ["."],
     deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],
@@ -100,8 +100,6 @@ cc_library(
         "fs.c",
         "hash.c",
         "loader.c",
-        "logo.c",
-        "lzw.c",
         "mem.c",
         "multic.c",
         "runtime.c",
@@ -126,14 +124,6 @@ cc_library(
         "//vendor/argtable3",
         "//vendor/isocline",
     ],
-)
-
-cc_library(
-    name = "lzw_lib",
-    srcs = ["lzw.c"],
-    hdrs = ["lzw.h"],
-    copts = _COMMON_C_COPTS,
-    deps = [":hdrs"],
 )
 
 cc_library(

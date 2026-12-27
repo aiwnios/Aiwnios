@@ -34,8 +34,6 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/hash.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/lex.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/loader.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/logo.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/lzw.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/main.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/mem.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/multic.c"
@@ -221,7 +219,7 @@ target_include_directories(backend_c PRIVATE
   "${CMAKE_SOURCE_DIR}" "${AIWN_AIR_INCLUDE_DIR}" "${AIWN_AIR_DIR}/src")
 # IPO is inherited from the global AIWN_LTO policy in the top-level CMakeLists.
 set_target_properties(backend_c PROPERTIES
-  C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
+  C_STANDARD 23 C_STANDARD_REQUIRED YES C_EXTENSIONS YES)
 if (AIWN_WASM_HCRT)
   target_compile_definitions(backend_c PRIVATE AIWN_WASM_HCRT=1)
 endif ()
@@ -257,7 +255,7 @@ if (AIWN_OS_BSD_WX AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
   target_compile_definitions(mimalloc_override PRIVATE MI_USE_BUILTIN_THREAD_POINTER=0)
 endif ()
 set_target_properties(mimalloc_override PROPERTIES
-  C_STANDARD 11 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
+  C_STANDARD 23 C_STANDARD_REQUIRED YES C_EXTENSIONS YES
   POSITION_INDEPENDENT_CODE ON)
 target_compile_options(mimalloc_override PRIVATE -fno-exceptions -Wno-unused-parameter)
 # $<TARGET_OBJECTS> forces the object into the link even though no aiwnios

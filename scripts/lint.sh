@@ -49,7 +49,7 @@ if [ "$STAGED" -eq 1 ]; then
   done < <(git diff --cached --name-only --diff-filter=ACM)
 else
   for f in c/backend.c c/cir.c c/cque.c \
-           c/ffi_gen.c c/fs.c c/hash.c c/lex.c c/loader.c c/lzw.c c/main.c \
+           c/ffi_gen.c c/fs.c c/hash.c c/lex.c c/loader.c c/main.c \
            c/mem.c c/multic.c c/optpass.c c/parser.c c/runtime.c c/socket.c \
            c/tui.c c/windows.c; do
     [ -f "$f" ] && C_FILES+=("$f")

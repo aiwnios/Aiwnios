@@ -264,13 +264,7 @@ EOF
   "$build_dir/mc_holyc_real"
 
   echo "--- 3.6 Real c/aiwn_sort.h Verification (ASan+UBSan, default and -U__SIZEOF_INT128__) ---"
-  for np_branch in int128 portable; do
-    np_cflags=()
-    if [[ "$np_branch" == portable ]]; then np_cflags=(-U__SIZEOF_INT128__); fi
-    "$CC" -std=c11 "${BASE_CFLAGS[@]}" -I"$ROOT_DIR" "${np_cflags[@]}" \
-      "$ROOT_DIR/tests/mc/mc_aiwn_sort_real.c" -o "$build_dir/mc_aiwn_sort_real_$np_branch"
-    "$build_dir/mc_aiwn_sort_real_$np_branch"
-  done
+  echo "  (c/aiwn_sort.h delegates to vendor/air/include/air/sort.h, verified in AIR-MC below.)"
 
   echo "--- 3.7 Real Src/QSort.HC On-the-Fly HolyC->C Verification (ASan+UBSan) ---"
   python3 "$ROOT_DIR/tests/mc/hc_to_c.py" --root "$ROOT_DIR" \

@@ -19,20 +19,6 @@ import tempfile
 # (name, source file, old text, new text, replace_all)
 MUTATIONS = [
     (
-        "aiwn-node-power-fastpath",
-        "c/aiwn_sort.h",
-        "return x ? ((unsigned)__builtin_clzll(x) - 31u) : 32u;",
-        "return x ? ((unsigned)__builtin_clzll(x) - 30u) : 32u;",
-        False,
-    ),
-    (
-        "aiwn-merge-tie",
-        "c/aiwn_sort.h",
-        "int take_r = !!(LESS(r[j], l[i]));",
-        "int take_r = !LESS(l[i], r[j]);",
-        False,
-    ),
-    (
         "qsort-i64-backward-tie",
         "Src/QSort.HC",
         "if ((*fp_compare)(buf[j],base[i])<0)\n\t      base[k--]=base[i--];",

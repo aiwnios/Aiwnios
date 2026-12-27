@@ -29,7 +29,7 @@ SECS="${1:-5}"
 if [[ $# -gt 0 ]]; then shift; fi
 
 ALL_TARGETS=(
-  fuzz_lzw
+ 
   fuzz_wasm_disasm
   fuzz_wasm_bundle
   fuzz_hash
@@ -74,7 +74,7 @@ for name, b64 in re.findall(r'([A-Za-z0-9_]+):\s*"([A-Za-z0-9+/=]+)"', text):
     (out / f"{name}.wasm").write_bytes(base64.b64decode(b64))
 PY
       ;;
-    fuzz_lzw)
+   )
       local n=0
       for f in "$ROOT"/Doc/*.DD.Z; do
         [[ -f "$f" ]] || continue

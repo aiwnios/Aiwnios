@@ -86,6 +86,33 @@ extern U0 AiwnWasmYield(I64 park_task,I64 next_task);
 #endif
 #endif
 extern I64 TaskEnd();
+#ifdef AIWN_TASK_PATCH_BPTS
+#  ifdef TARGET_X86
+#    define SCHED_BPT_T   U8
+#    define SCHED_BPT_OP  OC_BPT
+#    define SCHED_BPT_SZ  1
+#  endif
+#  ifdef TARGET_AARCH64
+#    define SCHED_BPT_T   U32
+#    define SCHED_BPT_OP  0xd4200000
+#    define SCHED_BPT_SZ  4
+#  endif
+#  ifdef TARGET_RISCV
+#    define SCHED_BPT_T   U32
+#    define SCHED_BPT_OP  0x00100073
+#    define SCHED_BPT_SZ  4
+#  endif
+static U0 SchedPatchBpts(CTask *task, Bool enable) {
+  CBpt *bp;
+  SCHED_BPT_T op = SCHED_BPT_OP;
+  if (!Bt(&task->task_flags, TASKf_DISABLE_BPTS))
+    for (bp = task->bpt_lst; bp; bp = bp->next)
+      WriteProtectMemCpy(bp->addr, enable ? &op : &bp->val, SCHED_BPT_SZ);
+}
+#else
+#  define SchedPatchBpts(task, enable)
+#endif
+
 U0 TaskContextRestore(CTask *task) {
 #ifdef TARGET_WASM
   CTask *self=Fs;
@@ -113,31 +140,7 @@ U0 TaskContextRestore(CTask *task) {
   return;
 #endif
   //TODO increase Gs->swap_center;
-#ifdef AIWN_TASK_PATCH_BPTS
-  CBpt *bp;
-#ifdef TARGET_X86
-  U8 bpt_op=OC_BPT;
-#endif
-#ifdef TARGET_AARCH64
-  U32 bpt_op=0xd4200000;
-#endif
-#ifdef TARGET_RISCV
-  U32 bpt_op=0x00100073;
-#endif
-  if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
-    for(bp=task->bpt_lst;bp;bp=bp->next) {
-#ifdef TARGET_X86
-      WriteProtectMemCpy(bp->addr,&bpt_op,1);
-#endif
-#ifdef TARGET_AARCH64
-      WriteProtectMemCpy(bp->addr,&bpt_op,4);
-#endif
-#ifdef TARGET_RISCV
-      WriteProtectMemCpy(bp->addr,&bpt_op,4);
-#endif
-    }
-  }
-#endif
+  SchedPatchBpts(task, TRUE);
   if (task!=Fs)
     Gs->swap_cnter++;
   task->swap_cnter++;
@@ -164,22 +167,7 @@ U0 Yield() {
 #endif
   I64 now=__GetTicks; // one clock read per yield, not one per skipped task
   Gs->last_yield=cnts.jiffies=now;
-#ifdef AIWN_TASK_PATCH_BPTS
-  CBpt *bp;
-  if(!Bt(&task->task_flags,TASKf_DISABLE_BPTS)) {
-    for(bp=task->bpt_lst;bp;bp=bp->next) {
-#ifdef TARGET_X86
-      WriteProtectMemCpy(bp->addr,&bp->val,1);
-#endif
-#ifdef TARGET_AARCH64
-      WriteProtectMemCpy(bp->addr,&bp->val,4);
-#endif
-#ifdef TARGET_RISCV
-      WriteProtectMemCpy(bp->addr,&bp->val,4);
-#endif
-    }
-  }
-#endif
+  SchedPatchBpts(task, FALSE);
   if(TaskContextSave) {
     return;
   }  

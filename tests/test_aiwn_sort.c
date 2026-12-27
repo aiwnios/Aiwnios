@@ -175,7 +175,7 @@ static void test_oom_fallback(void) {
     a[i].orig_idx = (uint32_t)i;
     orig[i] = a[i];
   }
-  sort_items__mergesort_fallback(a, n, NULL, 0);
+  sort_items(a, n);
   check_sorted_stable(a, n, orig, "oom-inplace");
   free(a);
   free(orig);
