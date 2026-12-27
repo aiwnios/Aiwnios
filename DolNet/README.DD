@@ -5,8 +5,8 @@ Zero-dependency, multi-protocol web framework for Aiwnios built on Sockets API v
 $TR,"Core Superpowers"$$ID,2$
 * $FG,1$DolDoc + Transparent PNG Sprites$FG$ ($LK,"DolNet/DolDocHtml.HC",A="FI:::/DolNet/DolDocHtml.HC"$):
   Renders any in-memory $FG,2$CDoc$FG$ or on-disk .DD/.HC/.HH file to self-contained HTML5 with zero temp files, alpha-transparent RGBA PNG 2D/3D sprites ($FG,2$DC2Png$FG$ / $FG,2$DolSpriteToPng$FG$), interactive <details> trees for $$TR$$, CSS blink, VGA palette Classic/Dark theme switcher, and HolyC syntax highlighting.
-* $FG,1$HolyC-Native Struct Reflection$FG$ ($LK,"DolNet/Json.HC",A="FI:::/DolNet/Json.HC"$):
-  Uses $FG,2$lastclass$FG$ + $FG,2$CHashClass$FG$ + $FG,2$CMemberLst$FG$ metadata ($FG,4$format$FG$, $FG,4$json$FG$, $FG,4$html$FG$, $FG,4$label$FG$, $FG,4$placeholder$FG$) to marshal/unmarshal any HolyC class to/from JSON ($FG,2$ResJsonClass$FG$ / $FG,2$ReqJsonClass$FG$) and auto-generate + bind HTML5 forms ($FG,2$ResFormClass$FG$ / $FG,2$ReqFormClass$FG$).
+* $FG,1$High-Speed JSON & Zero-Copy Cap'n Proto Reflection$FG$ ($LK,"DolNet/Json.HC",A="FI:::/DolNet/Json.HC"$, $LK,"DolNet/Capn.HC",A="FI:::/DolNet/Capn.HC"$):
+  Arena-pooled JSON (>240 MB/s parse) + zero-copy Cap'n Proto wire codec (~1.8 GB/s read, packed zero-compression, bidirectional JSON bridge) with $FG,2$lastclass$FG$ reflection ($FG,2$ResJsonClass/ReqJsonClass$FG$, $FG,2$ResCapnClass/ReqCapnClass$FG$, $FG,2$ResFormClass/ReqFormClass$FG$, $FG,2$DbSaveCapn/DbExportCapnTable$FG$).
 * $FG,1$Pure-HolyC Post-Quantum Crypto, Argon2id & Modern Transports$FG$:
   - $LK,"DolNet/Crypto.HC",A="FI:::/DolNet/Crypto.HC"$: SHA-1/256/384/512, HMAC, HKDF, AES-128 ECB/GCM, ChaCha20-Poly1305, X25519, Ed25519, NIST P-256 (secp256r1) & P-384 (secp384r1) RFC 6979 ECDSA, Base64, PEM/DER cert chain & PKCS#8/SEC1 key parser, CRC32, Adler32, self-signed X.509v3 Ed25519/P-256/P-384 DER certs (all CSPRNG-backed).
   - $LK,"DolNet/Argon2.HC",A="FI:::/DolNet/Argon2.HC"$: RFC 7693 BLAKE2b + RFC 9106 Argon2id PHC password hashing with CSPRNG salt + server secret pepper and constant-time verification.

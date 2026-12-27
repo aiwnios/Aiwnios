@@ -13,6 +13,7 @@
 
 #include "/DolNet/Crypto.HC"
 #include "/DolNet/Json.HC"
+#include "/DolNet/Capn.HC"
 #include "/DolNet/DolDocHtml.HC"
 
 #define DB_MAX_TABLES   32
@@ -785,6 +786,70 @@ Bool DbFindClassBy(CDolDb *db, U8 *table, U8 *field, U8 *val, U8 *obj,
     JsonFree(jv);
   }
   return ok;
+}
+
+// ---- Cap'n Proto Zero-Copy Binary Storage & Full-Table Wire Export ----
+
+I64 DbSaveCapn(CDolDb *db, U8 *table, I64 id, U8 *obj, U8 *class_name=lastclass) {
+  U8 kbuf[32];
+  CCapnBuf cb;
+  if (!db || !table || !obj) return -1;
+  if (id <= 0) id = DbNextId(db, table);
+  StrPrint(kbuf, "%d", id);
+  CapnInit(&cb, 64);
+  if (!CapnEncodeClass(&cb, obj, class_name)) { CapnFree(&cb); return -1; }
+  DbPut(db, table, kbuf, cb.words, CapnWireBytes(&cb), 0.0);
+  CapnFree(&cb);
+  return id;
+}
+
+Bool DbLoadCapn(CDolDb *db, U8 *table, I64 id, U8 *obj, U8 *class_name=lastclass) {
+  U8 kbuf[32], *wire;
+  I64 wlen = 0;
+  Bool ok;
+  if (!db || !table || id <= 0 || !obj) return FALSE;
+  StrPrint(kbuf, "%d", id);
+  wire = DbGet(db, table, kbuf, &wlen);
+  if (!wire) return FALSE;
+  ok = CapnDecodeWireClass(wire, wlen, obj, class_name);
+  Free(wire);
+  return ok;
+}
+
+// Export all live rows of `table` into a single zero-copy Cap'n Proto message:
+// root: data[0]=row_count, ptr[0]=table_name, ptr[1]=list of {ptr[0]=key, ptr[1]=val}
+Bool DbExportCapnTable(CDolDb *db, U8 *table, CCapnBuf *out) {
+  CDbTable *t;
+  CCapnStruct root, item;
+  CCapnList lst;
+  I64 i, live = 0, idx = 0;
+  F64 now = tS;
+  if (!db || !table || !out) return FALSE;
+  DbLock(db);
+  t = DbFindTable(db, table, FALSE);
+  if (t) {
+    for (i = 0; i < t->cap; i++) {
+      if (t->rows[i].state == 1 &&
+          (t->rows[i].expires_at <= 0.0 || t->rows[i].expires_at > now))
+        live++;
+    }
+  }
+  CapnInitRootStruct(out, 1, 2, &root);
+  CapnSetI64(out, &root, 0, live);
+  CapnSetText(out, &root, 0, table);
+  CapnInitStructList(out, &root, 1, live, 0, 2, &lst);
+  if (t && live > 0) {
+    for (i = 0; i < t->cap && idx < live; i++) {
+      if (t->rows[i].state == 1 &&
+          (t->rows[i].expires_at <= 0.0 || t->rows[i].expires_at > now)) {
+        CapnListGetStruct(out, &lst, idx++, &item);
+        CapnSetText(out, &item, 0, t->rows[i].key);
+        CapnSetData(out, &item, 1, t->rows[i].val, t->rows[i].vlen);
+      }
+    }
+  }
+  DbUnlock(db);
+  return TRUE;
 }
 
 // ---- JSON List / Substring Search & Live DolDoc Table Inspector ----

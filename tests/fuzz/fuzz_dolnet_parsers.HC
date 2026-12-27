@@ -578,6 +578,24 @@ U0 FuzzArgon2PemAndDb(I64 iters) {
     dlen = PemNextDer(buf, &nxt, der, sizeof(der));
     if (dlen > 0) DerParsePrivateKey(der, dlen, key48);
     DerParsePrivateKey(buf, len, key48);
+    // Fuzz Cap'n Proto wire reader, packed decoder, and JSON bridge
+    {
+      CCapnStruct croot;
+      CCapnList clst;
+      U8 unp[256];
+      CJsonBuf cjb;
+      I64 clen = len & ~7;
+      if (clen >= 8 && CapnReadRoot(buf, clen, &croot)) {
+        CapnGetI64(&croot, 0);
+        CapnGetText(&croot, 0);
+        CapnGetData(&croot, 1);
+        CapnGetStructList(&croot, 1, &clst);
+        JbInit(&cjb, 128);
+        CapnToJsonBuf(&croot, &cjb);
+        JbFree(&cjb);
+      }
+      CapnUnpack(buf, len, unp, sizeof(unp));
+    }
   }
 
   // Fuzz DolNet/DB.HC WAL replay + table ops + JSON search + DolDoc HTML5

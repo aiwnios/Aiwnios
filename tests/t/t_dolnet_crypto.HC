@@ -262,6 +262,73 @@ U0 VerifyArgon2PemAndDb() {
   js = DbListJson(db2, "users", 10, 0, "terry");
   if (!js || !StrMatch("king", js)) { "FAIL DB_LIST_JSON\n"; g_dn_fails++; }
   if (js) Free(js);
+  // 12. Cap'n Proto zero-copy wire codec + packed framing + JSON bridge + DB.HC integration
+  {
+    CCapnBuf cb, cbj, cbt;
+    CCapnStruct croot, citem;
+    CCapnList clst;
+    CDnTestUser cu, cu2;
+    U8 *pkb, *unp, *rt_js;
+    I64 wlen, plen, ulen, cdlen = 0;
+    CJsonVal *cjv, *cjv2;
+    CJsonBuf rjb;
+    MemSet(&cu, 0, sizeof(CDnTestUser));
+    StrCpy(cu.username, "capn_terry");
+    StrCpy(cu.role, "architect");
+    cu.score = 1337;
+    StrCpy(cu.pw_hash, "zero-copy-wire");
+    CapnInit(&cb, 64);
+    if (!CapnEncodeClass(&cb, &cu)) { "FAIL CAPN_ENC_CLASS\n"; g_dn_fails++; }
+    wlen = CapnWireBytes(&cb);
+    MemSet(&cu2, 0, sizeof(CDnTestUser));
+    if (!CapnDecodeWireClass(cb.words, wlen, &cu2) ||
+        StrCmp(cu2.username, "capn_terry") || StrCmp(cu2.role, "architect") || cu2.score != 1337) {
+      "FAIL CAPN_DEC_CLASS\n"; g_dn_fails++;
+    }
+    pkb = MAlloc(wlen * 2 + 16); unp = MAlloc(wlen + 64);
+    plen = CapnPack(cb.words, wlen, pkb, wlen * 2 + 16);
+    ulen = CapnUnpack(pkb, plen, unp, wlen + 64);
+    if (plen <= 0 || plen >= wlen || ulen != wlen || MemCmp(unp, cb.words, wlen)) {
+      "FAIL CAPN_PACK\n"; g_dn_fails++;
+    }
+    Free(pkb); Free(unp); CapnFree(&cb);
+    // JSON <-> CapnProto bridge
+    cjv = JsonParse("{\"k\":\"v\",\"n\":42,\"arr\":[1,true,null]}");
+    CapnInit(&cbj, 64);
+    if (!CapnEncodeJson(&cbj, cjv) || !CapnReadRoot(cbj.words, CapnWireBytes(&cbj), &croot)) {
+      "FAIL CAPN_JSON_ENC\n"; g_dn_fails++;
+    } else {
+      JbInit(&rjb, 256);
+      CapnToJsonBuf(&croot, &rjb);
+      cjv2 = JsonParse(rjb.buf);
+      if (!cjv2 || JsonI64(JsonGet(cjv2, "n")) != 42 || StrCmp(JsonStr(JsonGet(cjv2, "k")), "v")) {
+        "FAIL CAPN_JSON_RT\n"; g_dn_fails++;
+      }
+      if (cjv2) JsonFree(cjv2);
+      JbFree(&rjb);
+    }
+    JsonFree(cjv); CapnFree(&cbj);
+    // DB.HC CapnProto storage + full-table zero-copy export
+    DbSaveCapn(db2, "capn_users", 1, &cu);
+    MemSet(&cu2, 0, sizeof(CDnTestUser));
+    if (!DbLoadCapn(db2, "capn_users", 1, &cu2) || cu2.score != 1337) {
+      "FAIL DB_CAPN_ORM\n"; g_dn_fails++;
+    }
+    CapnInit(&cbt, 128);
+    if (!DbExportCapnTable(db2, "users", &cbt) ||
+        !CapnReadRoot(cbt.words, CapnWireBytes(&cbt), &croot) ||
+        CapnGetI64(&croot, 0) != 1 || !CapnGetStructList(&croot, 1, &clst) || clst.count != 1) {
+      "FAIL DB_CAPN_EXPORT\n"; g_dn_fails++;
+    } else {
+      CapnListGetStruct(NULL, &clst, 0, &citem);
+      rt_js = CapnGetData(&citem, 1, &cdlen);
+      if (!rt_js || cdlen <= 0 || !StrMatch("terry", rt_js)) {
+        "FAIL DB_CAPN_EXPORT_ROW\n"; g_dn_fails++;
+      }
+    }
+    CapnFree(&cbt);
+  }
+
   DbCompact(db2);
   DbClose(db2);
   if (FileFind(wal)) Del(wal);

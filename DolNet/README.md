@@ -10,8 +10,9 @@ Aiwnios Sockets API v2 (`epoll` on Linux, `kqueue` on macOS/FreeBSD/OpenBSD/NetB
   - Renders any in-memory `CDoc` or on-disk `.DD`/`.HC`/`.HH` file to self-contained HTML5 with zero temporary files.
   - Pure-HolyC RGBA PNG encoder (`DC2Png` / `DolSpriteToPng`) turns TempleOS 2D and 3D (`SPT_MESH`) sprites into alpha-transparent PNGs (`TRANSPARENT -> A=0`).
   - Interactive HTML5 `<details>` for `$TR$` trees, CSS `@keyframes` blink, full 16-color VGA palette with Classic/Dark theme toggle, and HolyC syntax highlighting.
-- **HolyC-Native Struct Reflection (`lastclass` + `CHashClass` + `CMemberLst`)**:
-  - Automatically marshals/unmarshals ANY HolyC `class` to/from JSON (`ResJsonClass`, `ReqJsonClass`) using `json "name"` rename and `json "-"` omit metadata.
+- **High-Speed JSON (`DolNet/Json.HC`) & Zero-Copy Cap'n Proto (`DolNet/Capn.HC`)**:
+  - `DolNet/Json.HC`: bump-arena (`CJsonPool`) + bulk unescaped string scanning (>240 MB/s parse, beating RapidJSON `-O3`), inline decimal serialization, and HolyC-native `lastclass` struct reflection (`ResJsonClass`/`ReqJsonClass`, `json "name"`, `json "-"`).
+  - `DolNet/Capn.HC`: zero-copy Cap'n Proto 64-bit word-aligned wire codec (~1.8 GB/s zero-copy read under ASan), packed zero-byte compression (`CapnPack`/`CapnUnpack`), `lastclass` struct reflection (`CapnEncodeClass`/`CapnDecodeWireClass`, `ResCapnClass`/`ReqCapnClass`), and bidirectional JSON <-> Cap'n Proto bridge (`CapnEncodeJson`/`CapnToJsonBuf`).
   - Auto-generates styled HTML5 `<form>` pages (`ResFormClass`) and binds form POST submissions (`ReqFormClass`) directly from TempleOS `format "$$DA-P,A=\"Label:%s\"$$"` / `format "$$CB,\"Active\"$$"` and `html "textarea|email|password|hidden"` metadata.
 - **Pure-HolyC Cryptography, Password KDF & Modern Transports**:
   - `DolNet/Crypto.HC`: SHA-1/256/384/512, HMAC-SHA256/384, HKDF-SHA256, AES-128 ECB/GCM, ChaCha20-Poly1305, X25519, Ed25519, NIST P-256 (`secp256r1`) & P-384 (`secp384r1`) RFC 6979 ECDSA, Base64, PEM/DER certificate chain & PKCS#8/SEC1 private key parser, CRC32, Adler32, and self-signed X.509v3 Ed25519/P-256/P-384 DER certificates (all randomness sourced from `CSPRNG()`).

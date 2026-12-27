@@ -352,6 +352,16 @@ U0 DemoAuthLogout(CDolCtx *ctx) {
 
 // ---- DolNet/DB.HC Notes CRUD, Reflected Form & Live DolDoc Table Viewer ----
 
+U0 DemoNotesCapn(CDolCtx *ctx) {
+  CCapnBuf cb;
+  Bool packed = !StrCmp(ReqQuery(ctx, "packed", "0"), "1");
+  if (!g_demo.db) { ResError(ctx, 503, "Database not initialized"); return; }
+  CapnInit(&cb, 256);
+  DbExportCapnTable(g_demo.db, "notes", &cb);
+  ResCapn(ctx, &cb, 200, packed);
+  CapnFree(&cb);
+}
+
 U0 DemoNotesList(CDolCtx *ctx) {
   U8 *q = ReqQuery(ctx, "q", ""), *js;
   I64 limit = Str2I64(ReqQuery(ctx, "limit", "50"));
@@ -591,6 +601,7 @@ CDolApp *DemoBuildApp(U8 *doc_root="DolNet", U8 *wal_path=NULL, U8 *pepper=NULL,
   AppPost(app, "/echo", &DemoApiEcho);
   AppPost(app, "/profile", &DemoProfileJsonPost);
   AppGet(app, "/notes", &DemoNotesList);
+  AppGet(app, "/notes.capn", &DemoNotesCapn);
   AppPost(app, "/notes", &DemoNotesCreate);
   AppGet(app, "/notes/:id", &DemoNotesGetOne);
   AppDelete(app, "/notes/:id", &DemoNotesDelete);

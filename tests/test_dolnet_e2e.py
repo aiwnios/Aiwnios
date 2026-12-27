@@ -506,6 +506,16 @@ def main():
         gn = json.loads(r.read())
         check("DB.HC GET /api/notes/:id", r.status == 200 and gn.get("body") == "CRC32 WAL rocks", f"{r.status} {gn}")
 
+        ac.request("GET", "/api/notes.capn")
+        r = ac.getresponse()
+        capn_raw = r.read()
+        check("CapnProto GET /api/notes.capn (zero-copy wire)", r.status == 200 and r.getheader("Content-Type") == "application/x-capnp" and len(capn_raw) >= 16 and len(capn_raw) % 8 == 0 and b"Welcome to DolNet/DB.HC" in capn_raw, f"status={r.status} len={len(capn_raw)}")
+
+        ac.request("GET", "/api/notes.capn?packed=1")
+        r = ac.getresponse()
+        capn_pk = r.read()
+        check("CapnProto GET /api/notes.capn?packed=1 (zero-compressed)", r.status == 200 and r.getheader("Content-Type") == "application/x-capnp-packed" and 0 < len(capn_pk) < len(capn_raw), f"packed={len(capn_pk)} raw={len(capn_raw)}")
+
         ac.request("GET", "/db/view/notes")
         r = ac.getresponse()
         db_html = r.read().decode("utf-8", "replace")

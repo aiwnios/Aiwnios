@@ -10,6 +10,7 @@
 #include "/DolNet/Tls13.HC"
 #include "/DolNet/Quic.HC"
 #include "/DolNet/Json.HC"
+#include "/DolNet/Capn.HC"
 #include "/DolNet/DolDocHtml.HC"
 #include "/DolNet/Ws.HC"
 
@@ -461,6 +462,46 @@ Bool ReqJsonClass(CDolCtx *ctx, U8 *obj, U8 *class_name=lastclass) {
   CJsonVal *jv = ReqJson(ctx);
   if (!jv) return FALSE;
   return JsonUnmarshalClass(jv, obj, class_name);
+}
+
+U0 ResCapn(CDolCtx *ctx, CCapnBuf *cb, I64 status=200, Bool packed=FALSE) {
+  I64 wlen = CapnWireBytes(cb), plen;
+  U8 *pbuf;
+  if (!cb || wlen <= 0) { ResError(ctx, 500, "Empty Capn buffer"); return; }
+  if (packed) {
+    pbuf = MAlloc(wlen * 2 + 16);
+    plen = CapnPack(cb->words, wlen, pbuf, wlen * 2 + 16);
+    if (plen < 0) { Free(pbuf); ResError(ctx, 500, "Capn pack failed"); return; }
+    ResBytesOwn(ctx, pbuf, plen, "application/x-capnp-packed", status);
+  } else {
+    ResBytes(ctx, cb->words, wlen, "application/x-capnp", status);
+  }
+}
+
+U0 ResCapnClass(CDolCtx *ctx, U8 *obj, U8 *class_name=lastclass, I64 status=200, Bool packed=FALSE) {
+  CCapnBuf cb;
+  CapnInit(&cb, 64);
+  if (!CapnEncodeClass(&cb, obj, class_name)) { CapnFree(&cb); ResError(ctx, 500, "Capn encode failed"); return; }
+  ResCapn(ctx, &cb, status, packed);
+  CapnFree(&cb);
+}
+
+Bool ReqCapnClass(CDolCtx *ctx, U8 *obj, U8 *class_name=lastclass) {
+  U8 *ct, *unp;
+  I64 ulen, ucap;
+  Bool ok;
+  if (!ctx->req.body || ctx->req.body_len <= 0) return FALSE;
+  ct = ReqHeader(ctx, "Content-Type", "");
+  if (ct && StrIMatch("packed", ct)) {
+    ucap = ctx->req.body_len * 8 + 64;
+    if (ucap > DOL_MAX_BODY) ucap = DOL_MAX_BODY;
+    unp = MAlloc(ucap);
+    ulen = CapnUnpack(ctx->req.body, ctx->req.body_len, unp, ucap);
+    ok = ulen > 0 ? CapnDecodeWireClass(unp, ulen, obj, class_name) : FALSE;
+    Free(unp);
+    return ok;
+  }
+  return CapnDecodeWireClass(ctx->req.body, ctx->req.body_len, obj, class_name);
 }
 
 U0 ResFormClass(CDolCtx *ctx, U8 *obj, U8 *class_name=lastclass,
