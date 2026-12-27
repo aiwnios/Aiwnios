@@ -972,9 +972,8 @@ next:
         arg = tc_class->sz * dummy_dim.total_cnt;
         if (dummy_dim.next)
           ArrayDimDel(dummy_dim.next);
-        (ic = CirNew(ccmp->code_ctrl))->op = type = IC_I64;
-        ic->integer = arg;
-        CirInsTail(ccmp->code_ctrl, ic);
+        type = IC_I64;
+        ic = EMIT_NODE(ccmp, .op = IC_I64, .integer = arg);
         EXPECT_TOK(ccmp, ')', "Expected a ')'.");
         binop_before = 0;
         goto next;
@@ -984,9 +983,8 @@ next:
           ParseErr(ccmp, "Expected a typename.");
         arg = tc_class->sz;
         Lex(ccmp->lex);
-        (ic = CirNew(ccmp->code_ctrl))->op = type = IC_I64;
-        ic->integer = arg;
-        CirInsTail(ccmp->code_ctrl, ic);
+        type = IC_I64;
+        ic = EMIT_NODE(ccmp, .op = IC_I64, .integer = arg);
         binop_before = 0;
         goto next;
       } else
@@ -1213,10 +1211,7 @@ next:
           while (saved_tail->next) saved_tail = saved_tail->next;
         }
         Lex(ccmp->lex); // consume '{'
-        sb = CirNew(ccmp->code_ctrl);
-        sb->op = IC_NOP;
-        sb->flags = ICF_SCOPE_BEGIN | ICF_SCOPE_STMT;
-        CirInsTail(ccmp->code_ctrl, sb);
+        sb = EMIT_NODE(ccmp, .op = IC_NOP, .flags = ICF_SCOPE_BEGIN | ICF_SCOPE_STMT);
         c_stmt_expr_depth++;
         while (ccmp->lex->cur_tok && ccmp->lex->cur_tok != '}') {
           int is_decl = (ccmp->lex->cur_tok == TK_NAME &&
@@ -1228,32 +1223,16 @@ next:
           if (!PrsStmt(ccmp))
             ParseErr(ccmp, "Expected statement inside '({...})'.");
           after_st = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
-          if (ccmp->lex->cur_tok == '}') {
-            if (!is_decl && !is_stmt_kw && after_st != before_st &&
-                after_st->op != IC_NOP && after_st->op != IC_LABEL &&
-                after_st->op != IC_GOTO && after_st->op != IC_GOTO_IF &&
-                after_st->op != IC_RET && after_st->op != IC_BOUNDED_SWITCH &&
-                after_st->op != IC_UNBOUNDED_SWITCH) {
-              res_raw = AssignRawTypeToNode(ccmp, after_st);
-              res_cls = CIR_Class(after_st);
-              res_dim = CIR_Dim(after_st);
-              res_fun = CIR_Fun(after_st);
-              yn = CirNew(ccmp->code_ctrl);
-              yn->op = IC_NOP;
-              yn->flags = ICF_SCOPE_YIELD;
-              yn->raw = res_raw;
-              CirInsTail(ccmp->code_ctrl, yn);
-            } else {
-              yn = CirNew(ccmp->code_ctrl);
-              yn->op = IC_NOP;
-              yn->flags = ICF_SCOPE_DROP;
-              CirInsTail(ccmp->code_ctrl, yn);
-            }
+          if (ccmp->lex->cur_tok == '}' && !is_decl && !is_stmt_kw && after_st != before_st &&
+              !AIWN_IN((int64_t)after_st->op, IC_NOP, IC_LABEL, IC_GOTO, IC_GOTO_IF,
+                       IC_RET, IC_BOUNDED_SWITCH, IC_UNBOUNDED_SWITCH)) {
+            res_raw = AssignRawTypeToNode(ccmp, after_st);
+            res_cls = CIR_Class(after_st);
+            res_dim = CIR_Dim(after_st);
+            res_fun = CIR_Fun(after_st);
+            yn = EMIT_NODE(ccmp, .op = IC_NOP, .flags = ICF_SCOPE_YIELD, .raw = res_raw);
           } else {
-            yn = CirNew(ccmp->code_ctrl);
-            yn->op = IC_NOP;
-            yn->flags = ICF_SCOPE_DROP;
-            CirInsTail(ccmp->code_ctrl, yn);
+            yn = EMIT_NODE(ccmp, .op = IC_NOP, .flags = ICF_SCOPE_DROP);
           }
         }
         c_stmt_expr_depth--;
@@ -1264,15 +1243,11 @@ next:
           for (; mcur; mcur = mcur->next)
             mcur->flags |= MLF_HIDDEN;
         }
-        se = CirNew(ccmp->code_ctrl);
-        se->op = IC_SCOPE_END;
-        se->flags = ICF_SCOPE_END;
-        se->arg1 = sb->idx;
-        se->raw = res_raw;
+        se = EMIT_NODE(ccmp, .op = IC_SCOPE_END, .flags = ICF_SCOPE_END,
+                       .arg1 = sb->idx, .raw = res_raw);
         CIR_SetClass(se, res_cls);
         CIR_SetDim(se, res_dim);
         CIR_SetFun(se, res_fun);
-        CirInsTail(ccmp->code_ctrl, se);
         binop_before = 0;
         POST_XXX_CHECK;
         goto next;
