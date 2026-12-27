@@ -2,6 +2,7 @@
 // fragments below form one translation unit: helpers and state stay private, and
 // hot lowering calls remain eligible for inlining on every target.
 #include "aiwn_backend.h"
+#include "aiwn_dsl.h"
 
 #include "aiwn_hash.h"
 #include "aiwn_lexparser.h"
@@ -103,9 +104,6 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 }
 
 #include "air/asm_contract.h"
-#if AIWN_BLOCK_NATIVE
-#  include "backend/jvm.inc"
-#endif
 #if AIWN_BLOCK_NATIVE || AIWN_BLOCK_WASM || AIWN_BLOCK_E2K
 #  include "backend/block_lower.inc"
 #endif
@@ -209,9 +207,6 @@ aiwn_fail:
 char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                  CHeapCtrl *heap) {
   aiwn_bind_aot_name_bridge();
-#if AIWN_BLOCK_NATIVE
-  air_jvm_install_bridge();
-#endif
   CL_AotAsmRelocClear();
   aiwn_failed = 0;
 #if defined(__APPLE__) && AIWN_ARCH_AARCH64

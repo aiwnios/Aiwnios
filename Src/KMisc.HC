@@ -308,7 +308,6 @@ public U0 ClassCpy(U8 *dst,U8 *src,I64 n_elem=1,I64 s_elem=firstsize)
 }
 
 // Tinkwanios compatibility helpers (Kernel/KMisc.HC at bbdf1b8c; see LICENSE.Tinkwanios).
-// Appended after ClassCpy so JVM boot slices on earlier KMisc.HC functions stay intact.
 I64 TinkArrayBytes(I64 count,I64 width)
 {
   if (count<=0 || width<=0 || count>I64_MAX/width)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TempleOS workloads, including automated RGB checks on the presented SDL or JVM window."""
+"""TempleOS workloads, including automated RGB checks on the presented SDL window."""
 import argparse
 import base64
 import hashlib
@@ -582,7 +582,6 @@ def verify_desktop(log, name):
 
 GAMES = {"collision": "Collision.HC", "sprite": "ElephantWalk.HC",
          "varoom": "Varoom.HC", "talons": "Talons.HC"}
-JVM_CASES = ("shell", "collision", "talons", "varoom")
 
 
 def run(args, folder, name):
@@ -594,34 +593,19 @@ def run(args, folder, name):
             path = Path("Demo/Games") / GAMES[name]
             (drive / path.parent).mkdir(parents=True)
             shutil.copyfile(args.assets / path, drive / path)
-        if args.jar:
-            if name == "shell":
-                shutil.copyfile(HERE/"JvmSound.HC", drive/"JvmSound.HC")
-                (drive/"VfsProbe.TXT").write_bytes(b"JVM")
-                (drive/"VfsProbe.HC").write_text(
-                    'I64 ProbeVfs(){I64 n;U8 *p=FileRead("T:/VfsProbe.TXT",&n);'
-                    'I64 ok=p && n==3 && *p==74;Free(p);'
-                    'CDirEntry *d=FilesFind("T:/VfsProbe*.TXT");'
-                    'ok=ok && d && !d->next && FileFind("T:/VfsProbe.TXT");DirTreeDel(d);return 139*ok;}\n'
-                )
-            options = os.getenv("JAVA_TOOL_OPTIONS", "") + " -Dhcrt.graphicsShellVerify=true"
-            command = [ROOT/"ports/jvm/tools/bazel_jvm.sh", "run", args.jar]
-            run_guest = guest_process(command, drive, log, "x11", XDG_STATE_HOME=temp,
-                                      JAVA_TOOL_OPTIONS=options)
+                handler = TESTS[name]
+        stage_drive(drive, args.boot, args.assets)
+        source = (HERE / (name + ".HC")).read_bytes()
+        if name == "editor":
+            (drive/"Editor.DD").write_bytes(EDITOR_BEFORE)
+        if handler:
+            (drive/"Workload.HC").write_bytes(source)
+            boot_task(drive, "T:/Workload.HC", "Workload")
         else:
-            handler = TESTS[name]
-            stage_drive(drive, args.boot, args.assets)
-            source = (HERE / (name + ".HC")).read_bytes()
-            if name == "editor":
-                (drive/"Editor.DD").write_bytes(EDITOR_BEFORE)
-            if handler:
-                (drive/"Workload.HC").write_bytes(source)
-                boot_task(drive, "T:/Workload.HC", "Workload")
-            else:
-                (drive/"Workload.HC").write_bytes(source+b"\nExitAiwnios(0);\n")
-            flags = [] if handler else ["-c", "Workload.HC"]
-            run_guest = guest(args.command, drive, log, *flags,
-                              video=args.video_driver if handler else "dummy")
+            (drive/"Workload.HC").write_bytes(source+b"\nExitAiwnios(0);\n")
+        flags = [] if handler else ["-c", "Workload.HC"]
+        run_guest = guest(args.command, drive, log, *flags,
+                          video=args.video_driver if handler else "dummy")
         with run_guest as proc:
             try:
                 if args.jar:
@@ -661,7 +645,7 @@ def main():
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--boot", type=Path, help="directory with the native boot images")
     target.add_argument("--jar", type=Path, help="run an executable Aiwnios JAR in a private Xvfb")
-    parser.add_argument("--case", action="append", choices=sorted(set(TESTS).union(JVM_CASES)))
+    parser.add_argument("--case", action="append", choices=sorted(TESTS))
     parser.add_argument("--bundled", action="store_true",
                         help="verify boot/drive-t.zip in --jar and run game cases from an empty directory")
     parser.add_argument("--out", type=Path, required=True)
@@ -695,8 +679,8 @@ def main():
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     args.assets = args.assets.resolve()
-    supported = JVM_CASES if args.jar else TESTS
-    cases = args.case or (JVM_CASES if args.jar else list(TESTS))
+    supported = TESTS
+    cases = args.case or list(TESTS)
     if any(c not in supported for c in cases):
         parser.error("supported cases for this target: " + ", ".join(supported))
     if len(set(cases)) != len(cases):

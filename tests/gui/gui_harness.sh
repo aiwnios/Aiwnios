@@ -27,7 +27,7 @@ if [[ "$DIR" == *.jar ]]; then
   if [[ "$LINE" =~ $stock ]]; then LINE=${BASH_REMATCH[2],,}; fi
   mkdir -p "$OUT" || exit 1
   out=$(mktemp -d "$OUT/jvm.XXXXXX") || exit 1
-  echo "JVM GUI results: $out"
+  echo "GUI results: $out"
   exec python3 -B "$root/tests/workload/run.py" --jar "$DIR" --out "$out" \
     --case "$LINE" --timeout "${4:-90}"
 fi

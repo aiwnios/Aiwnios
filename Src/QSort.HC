@@ -3,7 +3,6 @@ U0 QSortI64(I64 *base,I64 num, I64 (*fp_compare)(I64 e1,I64 e2))
 ping-pong sort4 merge + galloping Powersort for width==8.
 fp_compare() passes by value instead of ref. O(n log n) worst-case, zero-alloc
 O(n) on sorted/reverse/all-equal data, O(1) stack depth, OOM heapsort fallback.
-Kept self-contained as a single function for JVM training_start.py slicing.
 
 For ascending strings: return StrCmp(e1,e2);
 For ascending ints   : return e1-e2;

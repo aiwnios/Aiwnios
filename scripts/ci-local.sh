@@ -19,7 +19,6 @@
 #
 # Usage:
 #   scripts/ci-local.sh                    # Run default suites for host arch
-#   scripts/ci-local.sh gui-jvm            # Run just the JVM desktop/prompt/JAR suite
 #   scripts/ci-local.sh x64 win64          # Run selected suites
 #   AIWN_CI_ROOT=/tmp/aiwn-ci scripts/ci-local.sh
 set -euo pipefail
@@ -410,12 +409,6 @@ WRAP
 
 run_gui() {
   local mode=$1
-  if [[ "$mode" == JVM ]]; then
-    # Live JVM prompt, GUI workloads and games against the standalone JAR;
-    # the projected HcrtKernel_* bodies must link DefineLstLoad from KDefine.HC.
-    AIWN_TEST_OUT="$CI_ROOT" "$ROOT/scripts/test-jvm.sh"
-    return $?
-  fi
   local bdir="$CI_ROOT/x64-gnu-AIR"
   if [[ ! -x "$bdir/aiwnios" || ! -f "$bdir/HCRT2.BIN" ]]; then
     run_x64 gnu
@@ -712,13 +705,8 @@ for suite in "${SUITES[@]}"; do
     wasm)
       run_case "wasm/AIR" run_wasm
       ;;
-    gui-jvm)
-      run_case "gui/JVM" run_gui JVM
-      ;;
     gui)
-      for mode in AIR JVM; do
-        run_case "gui/$mode" run_gui "$mode"
-      done
+      run_case "gui/AIR" run_gui AIR
       ;;
     browser)
       for br in chromium firefox; do
@@ -744,7 +732,7 @@ for suite in "${SUITES[@]}"; do
       run_case "lint" "$ROOT/scripts/lint.sh" --all
       ;;
     *)
-      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui gui-jvm browser mc lint)" >&2
+      echo "Unknown suite: $suite (valid: x64 arm64 riscv64 win64 openbsd netbsd haiku e2k s390x wasm gui browser mc lint)" >&2
       exit 2
       ;;
   esac

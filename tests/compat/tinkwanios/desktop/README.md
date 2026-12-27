@@ -88,7 +88,6 @@ host facilities. The upstream hosted port itself cannot report physical
 ATA, PCI, E820 or page tables. Heap reporting must use Aiwnios's arena
 locks and metadata; the reserved caller fields are not populated by the
 native allocator.
-JVM and Wasm screen saver tests are not runs of the full tour.
 
 The static inventory deliberately includes conditional dependencies
 and references in executable strings. Computed names and compressed

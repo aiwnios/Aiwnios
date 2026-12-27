@@ -208,7 +208,7 @@ uasm = read("Src/UAsmS390X.HC")
 assert "U8 *DisasOpc(CDoc *doc,U8 *data" in uasm, "DisasOpc signature mismatch in UAsmS390X.HC"
 assert "b0>>6" in uasm, "UAsmS390X.HC missing 2-bit length prefix decode"
 
-# 5. Inline asm & reg/noreg gating: ONLY e2k, wasm, and JVM reject them
+# 5. Inline asm & reg/noreg gating: ONLY e2k and wasm reject them
 prs_stmt = read("Src/PrsStmt.HC")
 assert "#ifdef TARGET_S390X\n#define PRS_ASM_BLK 1\n#endif" in prs_stmt, "PRS_ASM_BLK not enabled for TARGET_S390X"
 assert "Inline assembly is unavailable on e2k" in prs_stmt

@@ -3,10 +3,8 @@
 ## 1. End-to-End Compiler Pipeline
 
 [The architecture guide](docs/ARCHITECTURE.md) traces a program from
-the C seed or HolyC compiler to a native entry, Wasm64 module, or JVM
-class. This manual covers the shared data structures and extension
-points. See [the JVM guide](ports/jvm/README.md) for the separate live
-lowering inside the JAR.
+the C seed or HolyC compiler to a native entry or Wasm64 module. This
+manual covers the shared data structures and extension points.
 
 ## 2. Unified Flat IR (`c/cir.h` & `c/aiwn_backend.h`)
 
@@ -31,13 +29,14 @@ The legacy per-architecture `*_backend.c` emitters, RPN register-spilling passes
 
 [The C bridge](c/backend.c) forms one translation unit from the private helper fragments in `c/backend/` (`c/aiwn_backend.h`):
 
-- [`ir.inc`](c/backend/ir.inc) & [`block_lower.inc`](c/backend/block_lower.inc): lower typed `CIRArray` nodes into AIR blocks, values, loops, switches, and exits (`vendor/air/include/air/block_ir.h`).
+- [`core.inc`](c/backend/core.inc) & [`bridge.inc`](c/backend/bridge.inc): shared state, options, symbols, inline-asm relocs, runtime hooks, AOT/JIT bridge, and `OptPassFinal` publication.
+- [`block_lower.inc`](c/backend/block_lower.inc): lowers typed `CIRArray` nodes into AIR blocks, values, loops, switches, branchless `AIR_SELECT` ternaries/Elvis, and exits (`vendor/air/include/air/block_ir.h`).
 - [`calls.inc`](c/backend/calls.inc) & [`ffi_thunks.inc`](c/backend/ffi_thunks.inc): handle native/variadic call lowering, AOT imports, and W^X-safe C-import thunks.
 - [`tier.inc`](c/backend/tier.inc) & `vendor/air/include/air/tier.h`: multi-arch multi-tier JIT (`T0` baseline → `T1` lean flags + certified SLP + `FAST` list schedule + live PGO instrumentation → `T2` adds PGO/unroll-gated `CFG_THREAD | VECTOR_SSA | VAR_HOME_REUSE | ICACHE_LAYOUT`, LICM, and `EGRAPH` on non-x86; opt-in `T3` adds remat, graph regalloc, and jump-threading) across `x86_64` SysV/Win64, `aarch64`, `riscv64`, `s390x`, and `e2k`.
 - `c/aiwn_pgo.h`, `c/pgo.c`, [`e2k_publish.inc`](c/backend/e2k_publish.inc), and `vendor/air/include/air/pgo.h`: 3-phase `AIPGO001` basic-block count + Q16 branch probability PGO pipeline for both AOT (`AIWN_PGO=1`) and live Tier-1→Tier-2 JIT promotion.
 - `c/aiwn_sort.h` & `vendor/air/include/air/sort.h`: zero-dependency, deterministic, stable hybrid **Powersort + Driftsort run detection + E2K-prioritized branchless Fluxsort/Quadsort** replacing `libc qsort` across compiler and runtime hot paths.
-- [`wasm.inc`](c/backend/wasm.inc) manages Wasm64 bundle state; [`jvm.inc`](c/backend/jvm.inc) & [`jvm_*.inc`](c/backend/) emit JVM class/kernel images.
-- [`options.inc`](c/backend/options.inc), [`state.inc`](c/backend/state.inc), [`symbols.inc`](c/backend/symbols.inc), [`asm_relocs.inc`](c/backend/asm_relocs.inc), and [`runtime.inc`](c/backend/runtime.inc) manage backend flags, symbol/reloc emission, and final publication.
+- [`wasm.inc`](c/backend/wasm.inc): manages Wasm64 bundle state.
+- `c/aiwn_dsl.h`: clean, readable Whitney-style C11 / GNU-C helpers (`DO`, `DOi`, `DOr`, `FOREACH_QUE`, `P`, `PV`, `AIWN_MIN`/`MAX`/`CLAMP`/`BETWEEN`/`SWAP`, `AIWN_LOAD_AS`/`STORE_AS`).
 
 The target code generators themselves live in [the pinned `vendor/air` submodule](docs/BUILD_AND_TEST.md#air-submodule).
 
@@ -72,7 +71,6 @@ Because `__HC_ICAdd_*` builders no longer exist and both frontends emit `CIRNode
    - Emit the matching `CIRNode` (`op = IC_SQR`) in `Src/AIWNIOS_CodeGen.HC` (`AiwniosCompile`). No per-opcode C/HolyC FFI binding is needed because `__HC_DirectHandoff` passes the `CIRArray` directly.
 2. **Lower to AIR**:
    - Map `IC_SQR` in `c/backend/block_lower.inc` (evaluating any side-effecting operand once).
-   - If the live JVM accepts this node, mirror its semantics in `ports/jvm/runtime/boot/loop/CirLoopLowering.java`.
 3. **Verify across native, Wasm64, and model checking**:
    - `./scripts/test-native.sh`
    - `./scripts/build-wasm.sh && ./scripts/test-wasm.sh`

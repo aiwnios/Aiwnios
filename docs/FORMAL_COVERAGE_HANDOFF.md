@@ -34,8 +34,8 @@ clang -std=gnu11 -D_GNU_SOURCE -O1 -g -Wall -Wextra -Werror -pthread -Ic \
 "$tmp/heap"
 (cd specs && java -cp "$TLA2TOOLS_JAR" tlc2.TLC -workers 2 \
   -metadir "$tmp/heap.states" -config AiwnHeapOwnership.cfg AiwnHeapOwnership.tla)
-sh specs/aiwn-winmt-check.sh "$TLA2TOOLS_JAR" "$tmp/win"
-sh specs/aiwn-bsd-posix-ownership-check.sh "$TLA2TOOLS_JAR" "$tmp/bsd-posix"
+sh tests/specs/aiwn-winmt-check.sh "$TLA2TOOLS_JAR" "$tmp/win"
+sh tests/specs/aiwn-bsd-posix-ownership-check.sh "$TLA2TOOLS_JAR" "$tmp/bsd-posix"
 AIWN_MC_SKIP_TLC=1 bash scripts/test-mc.sh
 ```
 

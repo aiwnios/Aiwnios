@@ -229,7 +229,6 @@ U0 HMSSet4(I64 x,I64 y,I64 z,I64 lr) {
 }
 SetMSCallback(&HMSSet4);
 
-// Placed after SetMSCallback so JVM mouse_start.py body() slices remain intact.
 public U0 MsRawRst()
 {//Clear accumulated raw mouse deltas and latched raw buttons.
   ms_hard.raw_data.x=0;

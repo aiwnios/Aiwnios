@@ -6,29 +6,10 @@
 #include "aiwn_arch.h"
 #include "aiwn_sort.h"
 #include "backend/aot_inline_bridge.h"
-#include "backend/jvm_bridge.h"
 #include "air/abi_profile.h"
 #include "air/block_inline.h"
 #include <stdio.h>
 #include <stdatomic.h>
-
-static _Thread_local AiwnJvmScopeFn jvm_scope;
-static _Thread_local AiwnJvmGlobalFn jvm_global;
-void AiwnJvmRegisterBridge(AiwnJvmScopeFn scope, AiwnJvmGlobalFn global) {
-  jvm_scope = scope;
-  jvm_global = global;
-}
-
-int64_t AiwnJvmModuleScope(int64_t *args) {
-  return jvm_scope ? jvm_scope((void *)(uintptr_t)args[0], args[1]) : 0;
-}
-
-int64_t AiwnJvmModuleGlobal(int64_t *args) {
-  if (jvm_global)
-    jvm_global((void *)(uintptr_t)args[0], (void *)(uintptr_t)args[1],
-               args[2], (uint64_t)args[3]);
-  return 0;
-}
 
 /* The initial -b compile and its AOT pass run on this thread. Normal
  * startup and later compilations do not install this callback. */
@@ -351,8 +332,8 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   cc2->min_ln = m->dbg_min_line;
   CIR_AT(cc2->ir, CIR_HEAD)->op = IC_NOP;
   CCmpCtrl *acc = m->acc;
-  // Borrow the declared signature for both JIT return ABI selection and
-  // JVM AOT export. Top-level thunks have no function signature.
+  // Borrow the declared signature for JIT return ABI selection.
+  // Top-level thunks have no function signature.
   acc->backend_user_data4 = (intptr_t)m->fun;
   int is_aot = (m->is_aot & 1) != 0;
   int has_raw_bytes = (m->is_aot & 2) != 0;
@@ -364,9 +345,9 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
       cc2->has_target_abi = true;
     }
   }
-#if AIWN_ARCH_E2K || defined(AIWN_JVM_HCRT_PROBE)
+#if AIWN_ARCH_E2K
   // e2k packet placement needs the published entry residue even with AOT
-  // inlining disabled. JVM capture uses the same offset for IET_MAIN.
+  // inlining disabled.
   acc->backend_user_data3 = is_aot ? m->aot_rip : 0;
 #endif
   if (air_aot_modules) {

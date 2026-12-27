@@ -34,7 +34,6 @@
 #endif
 #include "aiwn_backend.h"
 #include "backend/aot_inline_bridge.h"
-#include "backend/jvm_bridge.h"
 #include "hc_ir_mirror.h" // Stage 0 IR handoff descriptor
 extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #include "isocline.h"
@@ -65,11 +64,6 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #endif
 #include <time.h>
 #include <unistd.h>
-#ifdef AIWN_JVM_EMBED
-#include <asm/prctl.h>
-#include <pthread.h>
-#include <sys/syscall.h>
-#endif
 #ifndef _WIN64
 #  include <sys/resource.h>
 #endif
@@ -105,7 +99,6 @@ typedef union {
 } dbl2u64;
 
 int64_t sdl_window_grab_enable = 0;
-static _Thread_local int embedded_compiler;
 struct arg_lit *arg_help, *arg_asan_enable,
     *sixty_fps, *arg_cmd_line, *arg_cmd_line2 = NULL, *arg_fork, *arg_no_debug,
                                *arg_grab, *arg_fast_fail, *arg_s,
@@ -810,12 +803,11 @@ static void STK_PutS(int64_t *stk) {
 }
 #define STK_PutS2 STK_PutS
 static void STK_SpawnCore(int64_t *stk) {
-  if (!embedded_compiler)
-    SpawnCore((void *)stk[0], (void *)stk[1], stk[2]);
+  SpawnCore((void *)stk[0], (void *)stk[1], stk[2]);
 }
 static int64_t STK_mp_cnt(int64_t *stk) {
   (void)stk;
-  return embedded_compiler ? 1 : mp_cnt();
+  return mp_cnt();
 }
 static void STK___Sleep(int64_t *stk) {
 #if AIWN_ARCH_WASM
@@ -1157,13 +1149,7 @@ static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
   return (int64_t)(uintptr_t)ret;
 }
 
-static int64_t STK_AiwnIsEmbeddedCompiler(int64_t *unused) {
-  (void)unused;
-  return embedded_compiler;
-}
-
 int64_t IsCmdLineMode(void) {
-  if (embedded_compiler) return 1;
   return arg_bootstrap_bin->count != 0 || arg_cmd_line->count != 0;
 }
 int64_t IsCmdLineMode2(void) {
@@ -1332,9 +1318,6 @@ static void RegisterBootSymbolsOnce(void) {
 #endif
       {"CL_AotSetFunName", STK_CL_AotSetFunName, 2, 0},
       {"CL_AirInlineScope", AiwnAotInlineScope, 2, 0},
-      {"CL_JvmModuleScope", AiwnJvmModuleScope, 2, 0},
-      {"CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4, 0},
-      {"AiwnIsEmbeddedCompiler", STK_AiwnIsEmbeddedCompiler, 0, 0},
       {"CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0, 0},
       {"CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5, 0},
       {"__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2, 0},
@@ -1517,7 +1500,7 @@ static void RegisterBootSymbolsOnce(void) {
 }
 
 static void BootAiwnios(char *bootstrap_text) {
-  char *override = embedded_compiler ? NULL : getenv("AIWN_BOOT_OVERRIDE");
+  char *override = getenv("AIWN_BOOT_OVERRIDE");
   if (override)
     bootstrap_text = override;
   if (AiwnDumpIRCached())
@@ -1601,7 +1584,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
     quit_code = 1;
     exit(1);
   }
-  if (!embedded_compiler) InstallDbgSignalsForThread();
+  InstallDbgSignalsForThread();
   VFsMountDrive('T', (char *)t_drive);
   if (arg_host_dir && arg_host_dir->count)
     VFsMountDrive('U', (char *)arg_host_dir->filename[0]);
@@ -1711,13 +1694,6 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #endif
   glbl_table = Fs->hash_table;
   if (hcrt) {
-#ifdef AIWN_JVM_EMBED
-    extern char *AiwnLoadEmbeddedHcrt(char *, int64_t);
-    if (embedded_compiler) {
-      loaded_hcrt = AiwnLoadEmbeddedHcrt(hcrt, hcrt_size);
-      return;
-    }
-#endif
     loaded_hcrt = AiwnLoadHcrt(hcrt, hcrt_size);
     (void)loaded_hcrt;
   }
@@ -1748,7 +1724,6 @@ static void AiwniosBye(void) {
   }
 }
 static void ExitAiwnios(int64_t *stk) {
-  if (embedded_compiler) return;
   quit = 1, quit_code = stk[0];
   if (arg_cmd_line->count || arg_bootstrap_bin->count) {
     if (arg_bootstrap_bin->count && !stk[0]) {
@@ -1776,58 +1751,6 @@ static void ExitAiwnios(int64_t *stk) {
   }
 }
 
-#ifdef AIWN_JVM_EMBED
-// Native compiler use is intentionally confined to a single host OS thread.
-// Avoid the executable's main(), signal handlers, scheduler and process exit.
-// The caller supplies a private T drive and trusted, matching HCRT2.BIN.
-__attribute__((visibility("default")))
-int AiwnCompileJvmInProcess(const char *boot, const char *methods,
-                           const char *class_name, const char *output, int unsafe_memory) {
-  static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-  static pthread_t owner;
-  static int started;
-  static struct arg_lit not_bootstrap;
-  static _Thread_local unsigned char holy_segment[256];
-  if (!boot || !methods || !class_name || !output || boot[0] != '/' || output[0] != '/' ||
-      (unsafe_memory != 0 && unsafe_memory != 1))
-    return -1;
-  pthread_mutex_lock(&lock);
-  int result = -2;
-  if (started && (!pthread_equal(owner, pthread_self()) || strcmp(boot, t_drive)))
-    goto done;
-  uintptr_t old_gs;
-  if (syscall(SYS_arch_prctl, ARCH_GET_GS, &old_gs) ||
-      syscall(SYS_arch_prctl, ARCH_SET_GS, holy_segment))
-    goto done;
-  embedded_compiler = 1;
-  if (!started) {
-    t_drive = strdup(boot);
-    if (!t_drive) goto restore;
-    started = 1;
-    owner = pthread_self();
-    arg_bootstrap_bin = &not_bootstrap;
-    is_fast_fail = 1;
-    Boot(NULL);
-  }
-  result = -3;
-  if (loaded_hcrt) {
-    void *cmp = CL_SymValByName("Cmp");
-    if (cmp) {
-      AiwnJvmEmbeddedRequest(methods, class_name, output, unsafe_memory);
-      result = (int)FFI_CALL_TOS_4(cmp, (intptr_t)"T:/Module.HC",
-                                 0, (intptr_t)"T:/Module.BIN", 0);
-      AiwnJvmEmbeddedRequest(NULL, NULL, NULL, 0);
-      if (!result && access(output, R_OK)) result = -4;
-    }
-  }
-restore:
-  embedded_compiler = 0;
-  if (syscall(SYS_arch_prctl, ARCH_SET_GS, old_gs)) result = -5;
-done:
-  pthread_mutex_unlock(&lock);
-  return result;
-}
-#endif
 #if AIWN_ARCH_WASM
 extern void EMInputLoopRun(void *);
 extern char *LoadMainsWasm(char *, char *);

@@ -5,7 +5,7 @@ Start with the [README](../README.MD) or
 
 ## Build, run and change the compiler
 
-- [Builds and tests](BUILD_AND_TEST.md): Bazel, CMake, native, Wasm and JVM.
+- [Builds and tests](BUILD_AND_TEST.md): Bazel, CMake, native and Wasm64.
 - [Developer manual](../DEVMAN.md): CIR layout, calling conventions and adding an opcode.
 - [WebAssembly](WASM_ARCHITECTURE.md): native Wasm64 JIT/AOT, JSPI, `exnref`, V8 codegen, and Binaryen optimization.
 - [Model checking and formal verification](MODEL_CHECKING.md): TLA+ specs, C11 state-space verifiers, and [verification report](MODEL_CHECKING_REPORT.md).

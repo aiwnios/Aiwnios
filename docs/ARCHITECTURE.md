@@ -4,7 +4,7 @@
 
 If you crack open a TempleOS `HCRT2.BIN` image or type `SquarePlus(7);` at the Aiwnios prompt, a small miracle of modern compiler plumbing happens in a few dozen microseconds—without LLVM, without Rust, without a single line of C++, and without emulating x86 instructions.
 
-Aiwnios is a self-hosting HolyC compiler and TempleOS runtime written in strict GNU C11 (with minimal target assembly for stack-frame switches and thread-local storage), powered by [**AIR**](../vendor/air/docs/ARCHITECTURE.md) (*Aiwnios Intermediate Representation*). During build time, a C seed compiles `Src/` into a target-specific `HCRT2.BIN` kernel image (with an optional AIR→LLVM IR Full-LTO build route for native ELF targets). At runtime, the resident self-hosted HolyC compiler compiles every prompt expression, `#include`, DolDoc script, and game on demand against that live image—targeting five native ISAs (`x86-64`, `AArch64`, `RV64GC`, `Elbrus E2K`, `IBM Z s390x`), WebAssembly (`wasm64`), and the JVM.
+Aiwnios is a self-hosting HolyC compiler and TempleOS runtime written in strict GNU C11 (with minimal target assembly for stack-frame switches and thread-local storage), powered by [**AIR**](../vendor/air/docs/ARCHITECTURE.md) (*Aiwnios Intermediate Representation*). During build time, a C seed compiles `Src/` into a target-specific `HCRT2.BIN` kernel image (with an optional AIR→LLVM IR Full-LTO build route for native ELF targets). At runtime, the resident self-hosted HolyC compiler compiles every prompt expression, `#include`, DolDoc script, and game on demand against that live image—targeting five native ISAs (`x86-64`, `AArch64`, `RV64GC`, `Elbrus E2K`, `IBM Z s390x`), and WebAssembly (`wasm64`).
 
 ---
 
@@ -38,7 +38,7 @@ Every compiler is fundamentally a particle accelerator for syntax: you inject ra
                             ▼
   ┌──────────────────────────────────────────────────────────┐
   │ AIR Code Generators (vendor/air)                         │
-  │  x86-64 │ AArch64 │ RV64GC │ E2K VLIW │ s390x │ Wasm64 │ JVM
+  │  x86-64 │ AArch64 │ RV64GC │ E2K VLIW │ s390x │ Wasm64
   └─────────────────────────┬────────────────────────────────┘
                             ▼
   ┌──────────────────────────────────────────────────────────┐
@@ -138,7 +138,7 @@ Measured result (Dec 23 GUI training, `AIWN_PGO_GUI=1`): **`1,315/1,736` AOT fun
 
 ### Universal Tail-Call Optimization (`block_tco.h`)
 
-Recursion is elegant until it overflows a 64 KiB task stack. AIR handles TCO at two levels: universal IR self-tail-recursion rewrites tail calls into parameter reassignments + entry backedges (turning recursion into a flat register loop across native, Wasm64, and JVM alike), while native emitters emit sibling tail jumps (`x86-64` SysV/Win64, `AArch64`, `RV64`, `s390x`) and E2K restores the register window to branch via `ct %ctpr1`.
+Recursion is elegant until it overflows a 64 KiB task stack. AIR handles TCO at two levels: universal IR self-tail-recursion rewrites tail calls into parameter reassignments + entry backedges (turning recursion into a flat register loop across native and Wasm64 alike), while native emitters emit sibling tail jumps (`x86-64` SysV/Win64, `AArch64`, `RV64`, `s390x`) and E2K restores the register window to branch via `ct %ctpr1`.
 
 ---
 
@@ -204,7 +204,7 @@ TempleOS code routinely slices integers through built-in union windows (`x.u8[0]
 
 Aiwnios treats concurrency, memory safety, and compiler soundness like high-energy interlocks—checked mathematically and against the actual C sources via `./scripts/verify-models.sh` (see [docs/MODEL_CHECKING.md](MODEL_CHECKING.md) and [docs/MODEL_CHECKING_REPORT.md](MODEL_CHECKING_REPORT.md)):
 
-- **`specs/check_constants.py`:** Cross-checks bit indices, layouts, and `BC_POISON_FREED` across `Src/KernelA.HH`, `Src/Sched.HC`, `c/cir.h`, `c/mem.c`, all 4 Aiwnios `.tla` specs, and `tests/mc/mc_holyc_real.c` so specs and code can never silently drift apart.
+- **`tests/specs/check_constants.py`:** Cross-checks bit indices, layouts, and `BC_POISON_FREED` across `Src/KernelA.HH`, `Src/Sched.HC`, `c/cir.h`, `c/mem.c`, all 4 Aiwnios `.tla` specs, and `tests/mc/mc_holyc_real.c` so specs and code can never silently drift apart.
 - **TLA+ TLC2 (`tla2tools.jar v1.8.0`, SHA-256 verified):** Exhaustively model-checks `AiwnSchedWasm.tla`, `AiwnSrcFull.tla`, `AiwnMemCir.tla`, `AirInvariants.tla`, and `vendor/air/specs/AirTierPgo.tla`.
 - **Real-Code Verifiers (`tests/mc/` & `vendor/air/tests/mc/`) under ASan+UBSan AND TSan:** Directly `#include`/link production `vendor/air/src/wasm.c` (`2.62M` CFGs + `33.66M` `memarg.offset` pairs), `c/{cir,hash,cque,mem,wasm_state}.c`, `c/platform/{multic_posix,mem_bsd_wx}.inc`, `Src/*.HC` (translated on the fly by `hc_to_c.py`), `vendor/air/src/{tier,pgo,...}.c`, plus exhaustive real-header permutation/0-1 checks for `air/sort.h`, `c/aiwn_sort.h` and `Src/QSort.HC`.
 
@@ -216,8 +216,7 @@ Aiwnios treats concurrency, memory safety, and compiler soundness like high-ener
 |---|---|---|
 | **Native** | C seed compiles `STAGE1.HC` + `Src/` into target-specific machine code (`HCRT2.BIN` + `HCRT2.DBG.Z`). | AIR emits machine code into W^X-safe code heaps; 3-tier JIT promotes hot functions. |
 | **WebAssembly (`wasm64`)** | Native emitter produces single-module Wasm64 `HCRT2.BIN`, tightened by safe Binaryen passes. | AIR emits Wasm64 bytes; `aiwnLateLink` instantiates them into worker-local tables ([Wasm64 guide](WASM_ARCHITECTURE.md)). |
-| **JVM (`ports/jvm/`)** | Native build emits JVM classes packaged into `AiwniosGraphics.jar` with the Java host. | Resident compiler lowers CIR to Java AIR records and links new classes in memory ([JVM guide](../ports/jvm/README.md)). |
 
 - **Wrong expression semantics on every target:** inspect `c/parser.c`, `c/optpass.c`, and `Src/AIWNIOS_CodeGen.HC`. See [DEVMAN.md](../DEVMAN.md) for CIR layout and direct handoff rules.
 - **Target-specific codegen bug or optimization:** inspect `c/backend/block_lower.inc` and [AIR](../vendor/air/docs/ARCHITECTURE.md).
-- **Platform I/O, threading, W^X memory, or graphics:** inspect `c/platform/`, [Wasm64 Architecture](WASM_ARCHITECTURE.md), or `ports/jvm/runtime/aiwnios/runtime/`.
+- **Platform I/O, threading, W^X memory, or graphics:** inspect `c/platform/`, or [Wasm64 Architecture](WASM_ARCHITECTURE.md).

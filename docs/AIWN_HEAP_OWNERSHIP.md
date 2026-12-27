@@ -7,7 +7,7 @@ platform-specific addressability checks.
 
 ## Abstraction: per-arena small free lists
 
-`specs/AiwnHeapOwnership.tla` starts after arena selection and abstracts
+`tests/specs/AiwnHeapOwnership.tla` starts after arena selection and abstracts
 allocation, release and a legal transfer of a live allocation between two
 actors as atomic actions. It checks that an unused/live block never
 appears in a free list; every free block appears exactly once in the
@@ -23,7 +23,7 @@ large allocation behavior.
 
 ```sh
 tmp=$(mktemp -d)
-cp specs/AiwnHeapOwnership.{tla,cfg} "$tmp/"
+cp tests/specs/AiwnHeapOwnership.{tla,cfg} "$tmp/"
 (cd "$tmp" && java -cp "$TLA2TOOLS_JAR" tlc2.TLC \
   -workers 2 AiwnHeapOwnership.tla)
 ```

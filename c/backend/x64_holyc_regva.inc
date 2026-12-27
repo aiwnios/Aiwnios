@@ -380,7 +380,7 @@ static void holyc_regva_emit(HolyRegvaPeer *out, const AirLower *al,
       holyc_regva_count==REGVA_ROWS ||
       !fun || !al->f.is_vararg || al->is_aot ||
       al->f.nv>REGVA_VALUES || al->f.nb>32 || al->f.ncalls || al->f.nasms ||
-      al->jvm_image || al->ndata || !al->has_argv_var ||
+      al->ndata || !al->has_argv_var ||
       (fun->base.base.base.type&(HC_HTT_FUN|HC_HTF_IMPORT))!=HC_HTT_FUN ||
       (fun->base.flags&0x3f00u) || fun->base.ptr_stars_cnt)
     return;

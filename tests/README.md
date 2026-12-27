@@ -6,8 +6,7 @@ The [native checks](../scripts/test-native.sh) include the
 [Tinkwanios compiler fixtures](compat/tinkwanios/README.md).
 Run them alone with `bazel test //tests:tinkwanios_tests`. They use
 the current HCRT and a temporary drive, not a second stock checkout.
-For the Wasm demos run `scripts/test-wasm.sh tinkwanios`; for the JVM
-language probe run `scripts/test-jvm.sh tinkwanios`.
+For the Wasm demos run `scripts/test-wasm.sh tinkwanios`.
 
 ## Behaviour suite (A/B against stock)
 
@@ -120,10 +119,7 @@ and terrain pixel sample count.
 
 ## GUI suites (headless Xvfb)
 
-`scripts/ci-local.sh gui` runs the native targets and the JVM desktop. For
-just the JAR, use `scripts/test-jvm.sh` (builds with Bazel if needed). Set
-`AIWN_JVM_JAR=/path/to/AiwniosGraphics.jar` to test an existing build.
-`scripts/ci-local.sh gui-jvm` calls the same script.
+`scripts/ci-local.sh gui` runs the native GUI targets.
 The JAR driver needs JDK 24+, ImageMagick, Xvfb/xauth, a C compiler and
 X11/XTest development libraries. It creates its own display and T: drive,
 types into the real desktop, checks rendered frames and verifies a prompt
@@ -131,8 +127,6 @@ answer after Escape. The default cases are shell, Collision, Talons and Varoom.
 To select just one case:
 
 ```sh
-scripts/test-jvm.sh varoom
-tests/gui/gui_harness.sh "$AIWN_JVM_JAR" '#include "T:/Demo/Games/Collision.HC";' collision
 ```
 
 Use a fresh output directory for each run. Each case saves PPM frames and

@@ -1,8 +1,8 @@
 # Aiwnios
 
-Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR** (Aiwnios Intermediate Representation). It bootstraps `HCRT2.BIN` directly from `Src/`, JIT-compiles HolyC on demand through a multi-tier optimizer (Tier 1 → Tier 2 → Tier 3 with atomic single-instruction stub patching on `x86_64`, `aarch64`, and `riscv64`), ships **DolNet v2** (a pure-HolyC web framework serving DolDoc HTML5 + alpha-transparent PNG sprites, HolyC struct reflection, WebSockets, SSE, Post-Quantum `X25519MLKEM768` TLS 1.3, and QUIC v1 / HTTP/3), and runs the TempleOS desktop, games, and DolDoc environment natively across five CPU architectures (`x86_64`, `aarch64`, `riscv64`, `e2k`, `s390x`), in WebAssembly (`wasm64`) with zero x86 emulation, or on the JVM (JDK 24+/25).
+Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR** (Aiwnios Intermediate Representation). It bootstraps `HCRT2.BIN` directly from `Src/`, JIT-compiles HolyC on demand through a multi-tier optimizer (Tier 1 → Tier 2 → Tier 3 with atomic single-instruction stub patching on `x86_64`, `aarch64`, and `riscv64`), supports ternaries (`?:`), Elvis (`?:`), block-scoped statement expressions (`({...})`), and `__branchless_choice` across both bootstrap C and self-hosted HolyC compilers, ships **DolNet v2** (a pure-HolyC web framework serving DolDoc HTML5 + alpha-transparent PNG sprites, HolyC struct reflection, WebSockets, SSE, Post-Quantum `X25519MLKEM768` TLS 1.3, and QUIC v1 / HTTP/3), and runs the TempleOS desktop, games, and DolDoc environment natively across five CPU architectures (`x86_64`, `aarch64`, `riscv64`, `e2k`, `s390x`) and in WebAssembly (`wasm64`) with zero x86 emulation.
 
-[Documentation Index](docs/INDEX.md) · [Build & Test Guide](docs/BUILD_AND_TEST.md) · [Architecture](docs/ARCHITECTURE.md) · [DolNet v2](DolNet/README.md) · [Wasm64 Architecture](docs/WASM_ARCHITECTURE.md) · [Model Checking](docs/MODEL_CHECKING.md) · [JVM Port](ports/jvm/README.md)
+[Documentation Index](docs/INDEX.md) · [Build & Test Guide](docs/BUILD_AND_TEST.md) · [Architecture](docs/ARCHITECTURE.md) · [DolNet v2](DolNet/README.md) · [Wasm64 Architecture](docs/WASM_ARCHITECTURE.md) · [Model Checking](docs/MODEL_CHECKING.md)
 
 <div align="center">
     <img src="img/scrot.png" alt="Aiwnios Desktop Screenshot" width="80%">
@@ -30,7 +30,6 @@ All builds stay out-of-tree (`bazel-bin/`, `build-native/`, `build-wasm/`), keep
 | `e2k` | Elbrus Linux (v5+/8SV E8C2) | AIR | 6-wide VLIW packet scheduler with cluster-balancing, nested PLS0 hyperblock if-conversion, counted-loop unrolling/packed ops, `%lsr1` hardware loops, native CMake/lcc build verification ([E2K guide](docs/E2K_PORT.md), [pipeline notes](docs/E2K_PIPELINE_OPTIMIZATIONS.md)) |
 | `s390x` | Linux on Z (`z10+`) | AIR | Big-endian ELF ABI, transparent `.u8[0]` sub-word windows ([s390x guide](docs/S390X_PORT.md)) |
 | `wasm64` | Chromium 137+, Firefox 153+, Node.js 26 | AIR | Native `memory64` JIT+AOT, zero x86 emulation, JSPI, `exnref`, SIMD128 ([Wasm64 guide](docs/WASM_ARCHITECTURE.md)) |
-| JVM | JDK 24+ / 25 (desktop JAR) | AIR | Standalone architecture-independent port under [`ports/jvm/`](ports/jvm/README.md) |
 
 ---
 
@@ -251,34 +250,9 @@ Aiwnios compiles HolyC directly to native `wasm64` (`memory64`, both the AOT `HC
 
 ---
 
-## JVM Desktop (`ports/jvm/`, JDK 24+/25)
-
-A standalone, architecture- and endianness-independent JVM port lives under [`ports/jvm/`](ports/jvm/README.md). Native AIR lowers typed CIR into `.class` files via AIR's JVM emitter; live prompt definitions compile on demand in memory using the JDK 24+ Class-File API with zero `javac` subprocesses.
-
-> **JDK note:** The desktop JAR targets **JDK 24+ / 25**. Bazel 9 itself runs on JDK 21 (due to `-Xverify:none`); `scripts/` auto-selects JDK 21 for Bazel when `java` on `PATH` is JDK 25+, or pass `JAVA_HOME=/usr/lib/jvm/java-21-openjdk` directly while keeping JDK 24+/25 on `PATH` (or `--action_env=AIWN_JDK=/path/to/jdk25`).
-
-```sh
-# Build desktop JAR (mounts T: from working directory or -t <dir>)
-bazel build //:aiwnios_jvm_jar
-
-# Build self-contained JAR bundling T: runtime assets
-bazel build --config=jvm-bundled //:aiwnios_jvm_jar
-
-# Run desktop JAR (GUI or --self-test)
-java -Xverify:all --illegal-native-access=deny -jar bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar --self-test
-java -jar bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar -t .
-
-# Run export audit, Bazel JVM suite, and Xvfb GUI suite
-bazel run //:aiwnios_jvm_audit
-bazel test //ports/jvm/tests:all_tests
-./scripts/test-jvm.sh
-```
-
----
-
 ## Model Checking & Formal Verification
 
-Aiwnios verifies its concurrency, memory, sorting, and compiler invariants out-of-tree under `/tmp` using TLA+ (TLC2 pinned `v1.8.0` with SHA-256 verification), Z3 SMT proofs, and real-code C11 harnesses compiled directly against production sources under **both** ASan+UBSan and ThreadSanitizer (`-fsanitize=thread`). See [docs/MODEL_CHECKING.md](docs/MODEL_CHECKING.md) and [docs/MODEL_CHECKING_REPORT.md](docs/MODEL_CHECKING_REPORT.md).
+Aiwnios verifies its concurrency, memory, sorting, and compiler invariants out-of-tree under `/tmp` using TLA+ (specs under [`tests/specs/`](tests/specs/), TLC2 pinned `v1.7.4` with SHA-256 verification), Z3 SMT proofs, and real-code C11 harnesses compiled directly against production sources under **both** ASan+UBSan and ThreadSanitizer (`-fsanitize=thread`). See [docs/MODEL_CHECKING.md](docs/MODEL_CHECKING.md) and [docs/MODEL_CHECKING_REPORT.md](docs/MODEL_CHECKING_REPORT.md).
 
 ```sh
 # Full verification: constant cross-check, 4 Aiwnios TLA+ TLC2 specs, exhaustive

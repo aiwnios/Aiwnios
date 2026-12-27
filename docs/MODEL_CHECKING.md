@@ -25,18 +25,18 @@ Both `scripts/verify-models.sh` and `vendor/air/scripts/verify-models.sh` verify
 
 Keep the default `parallel` collector for TLC. `AIWN_TLA_GC=zgc` (also honored by the Win32 and BSD/POSIX helper scripts) is available for experiments, but on the i9 it was **slower** for `AiwnSchedWasm` (196.6 s, 11.3 GB RSS) than `parallel` (134.8 s, 2.8 GB RSS). `serial` and `g1` are also accepted.
 
-GitHub CI runs the fast real-code/model-checking gate (`verify-models.sh --real-only`) on ordinary pushes that touch `tests/mc/` or the verification scripts. Full TLA+ TLC is expensive (dominated by `AiwnSchedWasm` and `AiwnSrcFull`) and runs on `workflow_dispatch suite=mc` or on pushes that change `specs/*.tla`, `specs/*.cfg`, or `vendor/air/specs/`. Run the full suite locally on a many-core host for pre-push verification.
+GitHub CI runs the fast real-code/model-checking gate (`verify-models.sh --real-only`) on ordinary pushes that touch `tests/mc/` or the verification scripts. Full TLA+ TLC is expensive (dominated by `AiwnSchedWasm` and `AiwnSrcFull`) and runs on `workflow_dispatch suite=mc` or on pushes that change `tests/specs/*.tla`, `tests/specs/*.cfg`, or `vendor/air/specs/`. Run the full suite locally on a many-core host for pre-push verification.
 
 ## What `scripts/verify-models.sh` Runs
 
-0. **`python3 specs/check_constants.py`**:
+0. **`python3 tests/specs/check_constants.py`**:
    Cross-checks bit-index, layout, and shadow-poison constants across `Src/KernelA.HH`, `Src/Sched.HC`, `c/cir.h`, `c/aiwn_mem.h`, `c/mem.c`, ALL 4 TLA+ specs (`AiwnSchedWasm.tla`, `AiwnSrcFull.tla`, `AiwnMemCir.tla`, `AirInvariants.tla`), and `tests/mc/mc_holyc_real.c` (plus checks for `TASKf_*` bit collisions), failing loudly on any drift.
 1. **TLA+ Model Checking (TLC2)**:
-   Runs TLC2 on all 4 `.tla`/`.cfg` pairs in `specs/`:
-   - `specs/AiwnSchedWasm.tla` — Multicore `JobQue`/`CoreAPSethTask`, 3-state futex sleep/wake, `BreakLock`/`BreakUnlock`, and WASM JSPI worker ownership + `WAKE_KILL`.
-   - `specs/AiwnSrcFull.tla` — Full `Src/WinMgr.HC`, `Src/GrScrn.HC`, `Src/Job.HC`, `Src/MultiProc.HC`, `Src/KTask.HC`, `Src/Sched.HC` interaction invariants (`Inv_NoLeakedJobLock`, `Inv_RefreshSemaConsistent`, `Inv_ScrnUpdatedValid`, `Inv_NoZombieParkedStack`, and liveness properties).
-   - `specs/AiwnMemCir.tla` — Buddy slab coalescing, 32-byte SWAR `CHashTable` linear-probe/rehash/tombstones, and `CIRArray` chunk/order invariants.
-   - `specs/AirInvariants.tla` — AIR `structured_loops()` CFG/WASM-stack soundness and `wasm_match_mem_offset` + `-a` shadow bounds soundness.
+   Runs TLC2 on all 4 `.tla`/`.cfg` pairs in `tests/specs/`:
+   - `tests/specs/AiwnSchedWasm.tla` — Multicore `JobQue`/`CoreAPSethTask`, 3-state futex sleep/wake, `BreakLock`/`BreakUnlock`, and WASM JSPI worker ownership + `WAKE_KILL`.
+   - `tests/specs/AiwnSrcFull.tla` — Full `Src/WinMgr.HC`, `Src/GrScrn.HC`, `Src/Job.HC`, `Src/MultiProc.HC`, `Src/KTask.HC`, `Src/Sched.HC` interaction invariants (`Inv_NoLeakedJobLock`, `Inv_RefreshSemaConsistent`, `Inv_ScrnUpdatedValid`, `Inv_NoZombieParkedStack`, and liveness properties).
+   - `tests/specs/AiwnMemCir.tla` — Buddy slab coalescing, 32-byte SWAR `CHashTable` linear-probe/rehash/tombstones, and `CIRArray` chunk/order invariants.
+   - `tests/specs/AirInvariants.tla` — AIR `structured_loops()` CFG/WASM-stack soundness and `wasm_match_mem_offset` + `-a` shadow bounds soundness.
 2. **Exhaustive C11 State-Space Verifiers (ASan + UBSan)**:
    - `tests/mc/mc_air_exhaustive.c` — Exhaustive CFG/WASM-stack & 64-bit memory-offset state explorer.
    - `tests/mc/mc_c_invariants.c` — Standalone and real-linked (`c/cir.c` + `c/hash.c`) state-space invariant checker.
@@ -51,7 +51,7 @@ GitHub CI runs the fast real-code/model-checking gate (`verify-models.sh --real-
 4. **Decoupled AIR Formal Verification (`vendor/air/scripts/verify-models.sh`)**:
    - `vendor/air/specs/AirTierPgo.tla` (TLC2) — Wait-free CAS state machine (`T0 -> COMPILING_T1 -> T1 -> COMPILING_T2 -> T2`), OOM fallbacks, `pgo_counters` lifetime, and `AirPgoProfile` locking invariants.
    - `vendor/air/tests/mc/verify_sort.c` (ASan+UBSan) — Exhaustive real-header verification of `air/sort.h` (Powersort `node_power()`, `N <= 5` branchless sorting networks, `med3()`, branchless Fluxsort partition, forward/backward stable merge, all `N=1..8` permutations, `N=1..16` 0-1 principle, and OOM `inplace_merge`). The separate hand-written Z3 transcription is a design model, not a proof of the C; its AIR-side removal is tracked in the AIR repo.
-   - `vendor/air/tests/mc/mc_air_tier_pgo.c` (**ASan+UBSan AND TSan**) — Links `vendor/air/src/{air,tier,pgo,sched,text,x64_sysv,x64_win64,risc,s390x,wasm,jvm}.c` directly, hammering multi-arch `air_tier_compile`, live multi-thread `T0->T1->T2` promotion with live PGO counters, concurrent `AirPgoProfile` `add_ex`/`load`/`merge_save`, and `air_tier_entry_free` teardown.
+   - `vendor/air/tests/mc/mc_air_tier_pgo.c` (**ASan+UBSan AND TSan**) — Links `vendor/air/src/{air,tier,pgo,sched,text,x64_sysv,x64_win64,risc,s390x,wasm}.c` directly, hammering multi-arch `air_tier_compile`, live multi-thread `T0->T1->T2` promotion with live PGO counters, concurrent `AirPgoProfile` `add_ex`/`load`/`merge_save`, and `air_tier_entry_free` teardown.
    - Optional `--frama-c`: runs Frama-C WP (`qed,z3`, `-wp-rte`) on `vendor/air/tests/proof.c`.
 
 ## Legacy Shims & Verified Protocols

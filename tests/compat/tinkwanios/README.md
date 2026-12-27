@@ -8,7 +8,6 @@ access is needed to run them.
 bazel test //tests:tinkwanios_tests
 bazel test --config=cranelift //tests:tinkwanios_tests
 ./scripts/test-wasm.sh tinkwanios
-./scripts/test-jvm.sh tinkwanios
 ```
 
 [The native harness](../../../scripts/test-native.sh) runs the same cases
@@ -34,21 +33,18 @@ The Wasm harness mounts the original `Bitfield.HC` and `FirstSize.HC`
 in one guest. It requires all 65 bitfield checks plus the copied and
 zeroed records before the guest can write its pass marker.
 
-The JVM harness [loads](../TinkPrompt.HC) the original `FirstSize.HC`,
 `Bitfield.HC` and `CompilerFix.HC` in the headless prompt. It checks all
 65 assertions and the copied records. It also checks the packed members
 in two stock `ClassRep` dumps: first in the upstream demo, then after
 the original compiler context was freed. Reflective layouts are owned
 by the terminal; they do not retain pointers to compiler allocations.
 
-A writable test drive runs the unchanged `RmParTest.HC`. The JVM uses
 stock HolyC `VirtFilesDel` to replace files and the managed HolyC lexer
 with operator tables initialized by `CmpFillTables`. CI compares all
 2,255 resulting bytes to `RmParExpected.HC`. A separate
 [alias check](../FrameAlias.HC) rejects an escaping local pointer but
 accepts one used in the same frame.
 
-The JVM prompt spells the internal signed word type `I64`; the native
 `FirstSizeEdge.HC` probe expects `I64i`.
 
 ### Language scope
@@ -75,7 +71,6 @@ The exact suite stops before its first demo on native Aiwnios:
 `FindTaskByTitle` is missing, its fallback
 `/Adam/Opt/Utils/MakeUtils.HC` is absent from the pinned tree, and line
 167 fails to compile at `IsFileZorNotZ`. These APIs come from
-Tinkwanios's Adam and kernel layers. The Aiwnios JVM headless prompt
 also fails before the tour begins: it cannot use the suite's first
 `adam_task->hash_table` lookup without the expected desktop state.
 The vendored desktop driver is reference only. CI checks the compiler

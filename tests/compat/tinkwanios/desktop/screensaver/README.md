@@ -1,6 +1,5 @@
 # Screen saver
 
-Aiwnios runs the screen saver in HolyC on native, Wasm, and the JVM. It
 is off at startup. Set an idle timeout with `SetScreenSaverTimeout(60)`,
 or turn it off with `SetScreenSaverTimeout(0)`. Keyboard and mouse events
 reset the idle timer. The window manager presents a separate device
@@ -12,7 +11,6 @@ restores the original palette, and resumes the desktop at its prior zoom.
 frame number starting at zero. A draw callback that spawns a worker
 records its task in `gr.scrn_saver_task` so it can be reaped on wake.
 The saver uses the same guest scheduler and renderer as the desktop.
-There is no Java screen saver implementation: the JVM image projects
 `Src/GrScreenSaver.HC` and uses its existing scheduler call for `Kill`.
 
 The timeout and six-frame activation delay are adapted from
@@ -34,16 +32,13 @@ node wasm/node_harness.js --site /path/to/wasm_site \
   --cmd '#include "/ScreenSaver.HC";' --expect-file '/ScreenSaverResult:PASS' \
   --wait 14 --timeout 28
 xvfb-run -a -s '-screen 0 640x480x24' \
-  python3 tests/compat/tinkwanios/desktop/screensaver/run_jvm.py --jar /path/to/AiwniosGraphics.jar
 ```
 
 The native and Wasm fixture checks the presented guest frame, deferred
 start, keyboard/mouse wake events, worker retirement, palette and zoom
-restoration, repeat activation, and disabling. The JVM test observes
 the actual desktop via X11. For the unmodified upstream
 `OSTestSuite.HC`, both native backends compile past
 `SetScreenSaverTimeout` (line 391). Compilation still stops at the
 upstream `ms_hard.timestamp = GetTSC` (line 396). Aiwnios tracks input
 time in guest jiffies; a hardware cycle counter would be the wrong unit
-here. Full upstream desktop completion and the older headless JVM
 `adam_task` problem are separate from this regression.

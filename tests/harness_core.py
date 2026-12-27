@@ -1,4 +1,4 @@
-"""Shared POSIX host support for native, qemu-user, Wine and JVM guest tests."""
+"""Shared POSIX host support for native, qemu-user, and Wine guest tests."""
 from contextlib import contextmanager
 import fcntl
 import os

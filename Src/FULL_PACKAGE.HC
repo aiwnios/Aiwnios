@@ -553,11 +553,9 @@ U0 CmdLine(I64) {
 }
 I64 AiwnEmbeddedHcrtV1() { return 1; }
 if(IsCmdLineMode) {
-  if(!AiwnIsEmbeddedCompiler) {
-    fp_getstr2=&_CmdLineGetStr;
-    Spawn(&CmdLine);
-    CoreAPSethTask;
-  }
+  fp_getstr2=&_CmdLineGetStr;
+  Spawn(&CmdLine);
+  CoreAPSethTask;
 } else
   WinMax(User);
 if(!IsCmdLineMode) {
@@ -571,6 +569,5 @@ if(!IsCmdLineMode) {
   if(FileFind("~/HomeKeyPlugIns.HC"))
     ExeFile("~/HomeKeyPlugIns.HC");
 }
-if(!AiwnIsEmbeddedCompiler)
-  CoreAPSethTask;
+CoreAPSethTask;
 #endif;

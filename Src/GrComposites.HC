@@ -353,7 +353,6 @@ public I64 GRScrnCaptureWrite(U8 *filename,Bool include_zoom=TRUE)
 }
 
 // Tinkwanios Adam/Gr/GrComposites.HC & Adam/Opt/Gfx/Png.HC at bbdf1b8c; see LICENSE.Tinkwanios.
-// Appended at the end so JVM mesh_start/sprite_start/drawing_start slices stay untouched.
 #define GRFANCY_DEFAULT_SCALE 1.0
 
 U0 GrFancyPutSBitwise(CDC *dc,I64 x,I64 y,U8 *s,I64 color,I64 cell)

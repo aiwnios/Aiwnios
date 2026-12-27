@@ -12,17 +12,17 @@ This report summarizes the formal TLA+ model checking (real TLC2 via Java) and e
 
 ## 1. Summary of Verification Runs
 
-### 1.1 TLA+ Model Checking (`specs/*.tla` + `specs/*.cfg`)
+### 1.1 TLA+ Model Checking (`tests/specs/*.tla` + `tests/specs/*.cfg`)
 
 | Spec | Config | Outcome | States Generated | Distinct States | Max Depth |
 |---|---|---|---|---|---|
-| `specs/AirInvariants.tla` | `specs/AirInvariants.cfg` (`NB = 4`) | **PASS (0 errors)** | `94,482` | `49,426` | `6` |
-| `specs/AiwnMemCir.tla` | `specs/AiwnMemCir.cfg` (`SLAB_PAGS=8, MAX_ORDER=3, MAX_IDS=3, MAX_CIR=4`) | **PASS (0 errors)** | `296,026` | `94,575` | `17` |
-| `specs/AiwnSrcFull.tla` | `specs/AiwnSrcFull.cfg` (`MAX_JOBS=1, MAX_OWNER_SLOTS=5`, `-workers 1`) | **COUNTEREXAMPLE (`rc=12`)** | `113` | `59` | `3` |
+| `tests/specs/AirInvariants.tla` | `tests/specs/AirInvariants.cfg` (`NB = 4`) | **PASS (0 errors)** | `94,482` | `49,426` | `6` |
+| `tests/specs/AiwnMemCir.tla` | `tests/specs/AiwnMemCir.cfg` (`SLAB_PAGS=8, MAX_ORDER=3, MAX_IDS=3, MAX_CIR=4`) | **PASS (0 errors)** | `296,026` | `94,575` | `17` |
+| `tests/specs/AiwnSrcFull.tla` | `tests/specs/AiwnSrcFull.cfg` (`MAX_JOBS=1, MAX_OWNER_SLOTS=5`, `-workers 1`) | **COUNTEREXAMPLE (`rc=12`)** | `113` | `59` | `3` |
 
-### 1.2 Per-Property TLC Audit of `specs/AiwnSrcFull.tla` (Unmodified `Src/` + `wasm/`, `-workers 1`)
+### 1.2 Per-Property TLC Audit of `tests/specs/AiwnSrcFull.tla` (Unmodified `Src/` + `wasm/`, `-workers 1`)
 
-Because TLC stops at the first violated invariant in `AiwnSrcFull.cfg`, each property in `specs/AiwnSrcFull.tla` was also checked individually under TLC:
+Because TLC stops at the first violated invariant in `AiwnSrcFull.cfg`, each property in `tests/specs/AiwnSrcFull.tla` was also checked individually under TLC:
 
 | Property | Outcome | States Generated | Distinct States | Max Depth | Witness Summary |
 |---|---|---|---|---|---|

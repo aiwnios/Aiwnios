@@ -1,7 +1,7 @@
 /* Native STK_ imports with a bounded, synchronous guest implementation.
  * Keep registration and checked import prototypes together. Each type is
  * the compiler's canonical base name, pointer depth and raw type, not a
- * JVM carrier (a pointer and an ordinary I64 would both look like J). */
+ * carrier. */
 AIWN_MEMORY(MemCpy,    3, "U8i:1:2", "U8i:1:2", "U8i:1:2", "I64i:0:7")
 AIWN_MEMORY(MemSet,    3, "U8i:1:2", "U8i:1:2", "U8i:0:2", "I64i:0:7")
 AIWN_MEMORY(MemSetU16, 3, "U8i:1:2", "U16:1:9", "U16i:0:4", "I64i:0:7")

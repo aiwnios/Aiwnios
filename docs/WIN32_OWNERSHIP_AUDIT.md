@@ -66,7 +66,7 @@ compile against both the Win64 API and Linux waitable-object shims.
   them as process lifetime until explicit retirement can synchronize competing
   users. Do not close a published pair in just one reader or thread-exit path.
 - `c/platform/multic_win32.inc` (`__ShutdownCore`): forced termination has no
-  protocol drain guarantee. The separate model at `specs/AiwnWinMt.md`
+  protocol drain guarantee. The separate model at `tests/specs/AiwnWinMt.md`
   describes the quiescence assumption, not a confirmed native-Windows failure.
 
 ## Verification limits

@@ -187,8 +187,8 @@ run_tlc_suite_script() {
   sh "$script" "$TLC_JAR" "$out_dir"
   local rc=$?
   set -e
-  rm -f "$ROOT_DIR"/specs/*_TTrace_*.tla "$ROOT_DIR"/specs/*_TTrace_*.bin
-  rm -rf "$ROOT_DIR"/specs/states
+  rm -f "$ROOT_DIR"/tests/specs/*_TTrace_*.tla "$ROOT_DIR"/tests/specs/*_TTrace_*.bin
+  rm -rf "$ROOT_DIR"/tests/specs/states
   if [[ $rc -ne 0 ]]; then
     echo "[FAIL] $label failed (rc=$rc)" >&2
     for log in "$out_dir"/*.log; do
@@ -304,9 +304,9 @@ fi
 overall_fail=0
 
 echo "================================================================"
-echo " 0. Cross-Checking Constants (Src/ + c/ + specs/*.tla + tests/mc/)"
+echo " 0. Cross-Checking Constants (Src/ + c/ + tests/specs/*.tla + tests/mc/)"
 echo "================================================================"
-python3 "$ROOT_DIR/specs/check_constants.py"
+python3 "$ROOT_DIR/tests/specs/check_constants.py"
 
 if (( ! REAL_ONLY )); then
   ensure_tlc_jar
@@ -316,7 +316,7 @@ if (( ! REAL_ONLY )); then
   echo " 1. TLA+ Model Checking (Real TLC)"
   echo "================================================================"
 
-  for cfg in "$ROOT_DIR"/specs/*.cfg; do
+  for cfg in "$ROOT_DIR"/tests/specs/*.cfg; do
     [[ -e "$cfg" ]] || continue
     base="$(basename "$cfg" .cfg)"
     # Multi-config / adverse-control TLA+ suites are checked by their dedicated
@@ -326,7 +326,7 @@ if (( ! REAL_ONLY )); then
         continue
         ;;
     esac
-    tla="$ROOT_DIR/specs/${base}.tla"
+    tla="$ROOT_DIR/tests/tests/specs/${base}.tla"
     if [[ ! -f "$tla" ]]; then
       echo "[ERROR] Missing TLA+ module for config: $cfg" >&2
       overall_fail=1
@@ -338,7 +338,7 @@ if (( ! REAL_ONLY )); then
     mkdir -p "$metadir"
     log="$TOOLS_DIR/tlc_${base}.log"
 
-    echo "--- Running TLC on specs/${base}.tla (config: ${base}.cfg) ---"
+    echo "--- Running TLC on tests/specs/${base}.tla (config: ${base}.cfg) ---"
     workers="auto"
     set +e
     java "$TLA_GC_FLAG" -cp "$TLC_JAR" tlc2.TLC \
@@ -348,8 +348,8 @@ if (( ! REAL_ONLY )); then
     set -e
 
     # Ensure no stray TTrace specs or states dirs remain inside the repo.
-    rm -f "$ROOT_DIR"/specs/*_TTrace_*.tla "$ROOT_DIR"/specs/*_TTrace_*.bin
-    rm -rf "$ROOT_DIR"/specs/states
+    rm -f "$ROOT_DIR"/tests/specs/*_TTrace_*.tla "$ROOT_DIR"/tests/specs/*_TTrace_*.bin
+    rm -rf "$ROOT_DIR"/tests/specs/states
 
     grep -E "Model checking completed|Error: Invariant|Error: Temporal|Error: Deadlock|Error: Parsing|Semantic errors|states generated|distinct states|The depth of" "$log" || true
 
@@ -362,10 +362,10 @@ if (( ! REAL_ONLY )); then
     fi
   done
 
-  run_tlc_suite_script "specs/aiwn-bsd-posix-ownership-check.sh" \
-    "$ROOT_DIR/specs/aiwn-bsd-posix-ownership-check.sh" "tlc_bsd_posix_ownership"
-  run_tlc_suite_script "specs/aiwn-winmt-check.sh" \
-    "$ROOT_DIR/specs/aiwn-winmt-check.sh" "tlc_winmt"
+  run_tlc_suite_script "tests/specs/aiwn-bsd-posix-ownership-check.sh" \
+    "$ROOT_DIR/tests/specs/aiwn-bsd-posix-ownership-check.sh" "tlc_bsd_posix_ownership"
+  run_tlc_suite_script "tests/specs/aiwn-winmt-check.sh" \
+    "$ROOT_DIR/tests/specs/aiwn-winmt-check.sh" "tlc_winmt"
 
   echo ""
   echo "================================================================"

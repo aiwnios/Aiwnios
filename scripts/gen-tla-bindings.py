@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Generate specs/GeneratedBindings.tla: TLA+ definitions for source constants.
+"""Generate tests/specs/GeneratedBindings.tla: TLA+ definitions for source constants.
 
 Every value is extracted mechanically from the Aiwnios/AIR sources listed in
 SOURCES below; nothing is hand-copied.  Specs that `EXTENDS GeneratedBindings`
 therefore cannot drift from a source constant without
-specs/check_constants.py noticing.
+tests/specs/check_constants.py noticing.
 
 Usage:
-  python3 scripts/gen-tla-bindings.py            # (re)write specs/GeneratedBindings.tla
+  python3 scripts/gen-tla-bindings.py            # (re)write tests/specs/GeneratedBindings.tla
   python3 scripts/gen-tla-bindings.py --check    # exit 1 if the checked-in file is stale
 """
 
@@ -23,7 +23,7 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-OUT = ROOT / "specs" / "GeneratedBindings.tla"
+OUT = ROOT / "tests" / "specs" / "GeneratedBindings.tla"
 
 KERNEL_HH = ROOT / "Src" / "KernelA.HH"
 SCHED_HC = ROOT / "Src" / "Sched.HC"
@@ -464,7 +464,7 @@ def render(groups: dict[str, list[tuple[str, int]]] | None = None) -> str:
         "     vendor/air/include/air/*.h, vendor/air/src/wasm.c",
         "",
         "   Specs consume these by `EXTENDS GeneratedBindings`;",
-        "   specs/check_constants.py fails on drift or on a spec that is neither",
+        "   tests/specs/check_constants.py fails on drift or on a spec that is neither",
         "   bound nor explicitly allowlisted. Regenerate with:",
         "     python3 scripts/gen-tla-bindings.py",
         "*)",

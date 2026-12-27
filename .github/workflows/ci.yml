@@ -2,14 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [master, main, feature/jvm-aot-guest]
+    branches: [master, main]
     paths-ignore:
       - 'docs/**'
       - 'img/**'
       - '*.md'
       - '*.MD'
   pull_request:
-    branches: [main, master, feature/jvm-aot-guest]
+    branches: [main, master]
   workflow_dispatch:
     inputs:
       suite:
@@ -32,7 +32,6 @@ on:
           - mc
           - mc-fast
           - lint
-          - jvm
           - e2k
 
 concurrency:
@@ -63,7 +62,6 @@ jobs:
       mc: ${{ steps.filter.outputs.mc }}
       mc_tla: ${{ steps.filter.outputs.mc_tla }}
       lint: ${{ steps.filter.outputs.lint }}
-      jvm: ${{ steps.filter.outputs.jvm }}
       e2k: ${{ steps.filter.outputs.e2k }}
     steps:
       - uses: actions/checkout@v4
@@ -82,14 +80,14 @@ jobs:
         run: |
           set -euo pipefail
           emit() {
-            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc mc_tla lint jvm e2k; do
+            for k in linux arm64 riscv64 s390x win64 macos bsd haiku wasm mc mc_tla lint e2k; do
               printf '%s=%s\n' "$k" "${!k}" >> "$GITHUB_OUTPUT"
             done
           }
-          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false mc_tla=false lint=false jvm=false e2k=false
+          linux=false arm64=false riscv64=false s390x=false win64=false macos=false bsd=false haiku=false wasm=false mc=false mc_tla=false lint=false e2k=false
           case "$CI_SUITE" in
             all)
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true e2k=true
               emit; exit 0 ;;
             mc)
               mc=true mc_tla=true
@@ -97,7 +95,7 @@ jobs:
             mc-fast)
               mc=true
               emit; exit 0 ;;
-            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|lint|jvm|e2k)
+            linux|arm64|riscv64|s390x|win64|macos|bsd|haiku|wasm|lint|e2k)
               printf -v "$CI_SUITE" '%s' true
               emit; exit 0 ;;
             auto) ;;
@@ -106,7 +104,7 @@ jobs:
 
           # Compare the PR merge result against its base, or a push against
           # its previous head. Preserve automatic JVM checks on pull requests.
-          if [ "$CI_EVENT" = "pull_request" ]; then jvm=true; fi
+          if [ "$CI_EVENT" = "pull_request" ]; then; fi
           before="$BASE_SHA"
           if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
             files=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
@@ -118,13 +116,13 @@ jobs:
 
           # Ignore doc/workflow/local-only metadata when other code files are present so
           # a targeted change bundled with docs or a ci.yml tweak still runs only its targets.
-          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.gitignore$|LICENSE|COPYING|scripts/(bench-native|clean|serve-wasm)\.sh$|\.github/workflows/(ci|jvm)\.yml$)' || true)
+          non_meta=$(printf '%s\n' "$files" | grep -Ev '^(docs/|img/|[^/]+\.(md|MD)$|\.gitignore$|LICENSE|COPYING|scripts/(bench-native|clean|serve-wasm)\.sh$|\.github/workflows/(ci)\.yml$)' || true)
           if printf '%s\n' "$files" | grep -qx '\.github/workflows/jvm\.yml'; then
-            jvm=true
+           
           fi
           if [ -z "$non_meta" ]; then
             if printf '%s\n' "$files" | grep -qx '\.github/workflows/ci\.yml'; then
-              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true
+              linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true e2k=true
             fi
             emit; exit 0
           fi
@@ -145,11 +143,11 @@ jobs:
                 linux=true; arm64=true; bsd=true ;;
               # Architecture- or target-specific backend includes
               c/backend/jvm_image.inc)
-                jvm=true; lint=true ;;
+               ; lint=true ;;
               c/backend/x64_holyc_regva.inc)
                 linux=true; bsd=true; haiku=true; win64=true; lint=true ;;
               c/backend/options.inc)
-                linux=true; arm64=true; riscv64=true; s390x=true; win64=true; macos=true; bsd=true; haiku=true; wasm=true; jvm=true; e2k=true; lint=true ;;
+                linux=true; arm64=true; riscv64=true; s390x=true; win64=true; macos=true; bsd=true; haiku=true; wasm=true;; e2k=true; lint=true ;;
               # Platform-specific host layers
               c/platform/mem_bsd_wx.inc)
                 bsd=true; linux=true; mc=true; lint=true ;;
@@ -181,7 +179,7 @@ jobs:
               asm/swapctxAARCH64.s|asm/miscAARCH64.s)
                 arm64=true; macos=true ;;
               ports/jvm/*|scripts/test-jvm.sh)
-                jvm=true ;;
+                ;;
               # Test-suite-only changes
               tests/compat/*)
                 linux=true; arm64=true; bsd=true; macos=true; haiku=true; win64=true; e2k=true ;;
@@ -191,7 +189,7 @@ jobs:
                 linux=true; arm64=true; bsd=true; macos=true; haiku=true; win64=true ;;
               tests/gui/*|tests/workload/*)
                 linux=true; arm64=true ;;
-              specs/*|vendor/air/specs/*)
+              tests/specs/*|vendor/air/specs/*)
                 mc=true mc_tla=true ;;
               c/aiwn_sort.h|Src/QSort.HC)
                 mc=true; linux=true ;;
@@ -202,15 +200,10 @@ jobs:
               scripts/lint.sh|.clang-tidy)
                 lint=true ;;
               *)
-                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true jvm=true e2k=true ;;
+                linux=true arm64=true riscv64=true s390x=true win64=true macos=true bsd=true haiku=true wasm=true mc=true mc_tla=true lint=true e2k=true ;;
             esac
           done <<< "$non_meta"
           emit
-
-  jvm:
-    needs: changes
-    if: needs.changes.outputs.jvm == 'true'
-    uses: ./.github/workflows/jvm.yml
 
   linux-x86_64:
     needs: changes
@@ -1126,7 +1119,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/aiwn-mc
-          key: aiwn-mc-v2-${{ runner.os }}-${{ hashFiles('specs/*.tla', 'specs/*.cfg', 'tests/mc/**', 'vendor/air/specs/**', 'vendor/air/tests/mc/**') }}
+          key: aiwn-mc-v2-${{ runner.os }}-${{ hashFiles('tests/specs/*.tla', 'tests/specs/*.cfg', 'tests/mc/**', 'vendor/air/specs/**', 'vendor/air/tests/mc/**') }}
           restore-keys: |
             aiwn-mc-v2-${{ runner.os }}-
 

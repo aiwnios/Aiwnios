@@ -178,7 +178,7 @@ When a compiler bug hides inside a Wasm structured control-flow pass or a `memor
 
 - **`2.62 million` CFGs (`N = 1..5` blocks):** Exhaustively enumerates control-flow topologies—including all ordered `AIR_SWITCH` `(t1 != t2)` pairs covering forward (`case < default`) and backward (`default < case`) targets and empty forwarding blocks exercising `air_switch_case_body()`—verifying zero crossing loop intervals, zero side entries, exact `branch_depth()` nesting, and constructive Wasm `block`/`loop` label-stack equivalence.
 - **`33.66 million` `(base, imm)` `memory64` pairs:** Exercises the real `wasm_match_mem_offset()` across boundary 64-bit addresses (`[0..2048]`, `[2^32-2048..2^32+2048]`, `[UINT64_MAX-2048..UINT64_MAX]`) in both `base + imm` and `imm + base` operand orders, confirming zero wrap-around bugs for all folded pairs and confirming the exact counterexample at `imm = 1025, base = UINT64_MAX`.
-- **JSPI worker ownership (`specs/AiwnSchedWasm.tla` + `tests/mc/mc_c_real_wasm_owner.c`):** Model-checked with TLC2, ASan+UBSan, and TSan to guarantee single-worker task ownership and deadlock-free `WAKE_KILL` / `coreWake` handoffs.
+- **JSPI worker ownership (`tests/specs/AiwnSchedWasm.tla` + `tests/mc/mc_c_real_wasm_owner.c`):** Model-checked with TLC2, ASan+UBSan, and TSan to guarantee single-worker task ownership and deadlock-free `WAKE_KILL` / `coreWake` handoffs.
 
 ---
 

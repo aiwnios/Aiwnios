@@ -45,18 +45,6 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
       cc->flags=CCF_NO_ABSS | cc->flags &
 	    ~(CCF_AOT_COMPILE|CCF_HAS_MISC_DATA|CCF_NOT_CONST);
       machine_code=LexExpression2BinEx(cc,&type,&constant);
-      if ((old_flags&CCF_AOT_COMPILE) && (cc->flags&CCF_JVM_MODULE) &&
-          pass==2 && lex_fold_hit && to && (to->type&HTT_GLBL_VAR) &&
-          !tmpc->ptr_stars_cnt &&
-          ((RT_I8<=tmpc->raw_type<=RT_U64 && RT_I8<=type<=RT_U64) ||
-           (tmpc->raw_type==RT_F64 && type==RT_F64))) {
-        if (dst==*_base && to(CHashGlblVar *)->size==tmpc->size &&
-            !(to(CHashGlblVar *)->flags&GVF_ARRAY))
-          CL_JvmModuleGlobal(cc->htc.glbl_hash_table(U8 *),to,JVM_GLOBAL_CONSTANT,constant);
-        else
-          CL_JvmModuleGlobal(cc->htc.glbl_hash_table(U8 *),to,
-              JVM_GLOBAL_ELEMENT+16*(dst-*_base)+tmpc->size,constant);
-      }
 // Pure constant initializers need no Cranelift JIT.  Generated tables such
 // as X64Opcodes.HC have tens of thousands of these, and compiling each one
 // dominates their parse time.  AOT mode needs the full compile path because

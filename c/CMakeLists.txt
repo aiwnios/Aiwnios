@@ -50,13 +50,7 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
 
-if (AIWN_JVM_EMBED)
-  add_library(aiwnios SHARED ${C_SOURCES})
-  target_compile_definitions(aiwnios PRIVATE AIWN_JVM_EMBED=1)
-  target_link_options(aiwnios PRIVATE "-Wl,-Bsymbolic")
-else ()
-  add_executable(aiwnios ${C_SOURCES})
-endif ()
+add_executable(aiwnios ${C_SOURCES})
 target_compile_options(aiwnios PRIVATE -Wstrict-prototypes -Werror-implicit-function-declaration -fno-exceptions)
 set(COMP_OPTS
   -Wno-pointer-sign
@@ -132,10 +126,6 @@ if (NOT AIWN_BACKEND_UPPER STREQUAL "AIR")
 endif ()
 message(STATUS "AIWN backend: ${AIWN_BACKEND_UPPER}")
 
-option(AIWN_JVM_HCRT_PROBE "Enable the x64 HCRT capture hooks used to build JVM images" OFF)
-if (AIWN_JVM_HCRT_PROBE)
-  add_compile_definitions(AIWN_JVM_HCRT_PROBE=1)
-endif ()
 if (AIWN_LTO AND AIWN_ARCH_E2K)
   set(_aiwn_backend_lib_type OBJECT)
 else ()
@@ -158,7 +148,6 @@ if (AIWN_WASM)
 elseif (NOT AIWN_ARCH_E2K)
   target_sources(backend_c PRIVATE
     "${AIWN_AIR_DIR}/src/tier.c"
-    "${AIWN_AIR_DIR}/src/jvm.c"
     "${AIWN_AIR_DIR}/src/llvm_emit.c")
   if (AIWN_WASM_HCRT)
     target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/wasm.c")

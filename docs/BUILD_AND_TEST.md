@@ -23,7 +23,6 @@ submodule](#air-submodule) initialized. For a first run see the
 | `scripts/test-riscv64.sh [--talons] [--workloads]` | Cross-build RV64GC and run `qemu-riscv64` 2× bootstrap, ABI/AOT/atomics/multicore, and optional Talons/workload suites. |
 | `scripts/bench-native.sh [REPEATS]` | Run `perf stat` (or wall-clock timing) on native AIR bootstrap (`-db`). |
 | `scripts/build-wasm.sh [BUILD_DIR]` | Build native WASM-HCRT emitter, bootstrap `HCRT2.BIN.zst`, compile slim `aiwnios.wasm`, and pack `assets.pack.zst` into `build-wasm/site/`. |
-| `scripts/test-jvm.sh [shell collision talons varoom tinkwanios]` | Build or reuse the desktop JAR and run prompt or GUI workloads. |
 | `scripts/test-wasm.sh [CASE ...]` | Run the headless Node.js regression suite (default acceptance suite or named subsets). |
 | `scripts/serve-wasm.sh [PORT] [SITE]` | Serve `build-wasm/site/` with COOP/COEP + `Document-Policy: js-profiling` headers. |
 | `scripts/ci-local.sh` | Run local multi-target CI checks (Linux GNU/Clang, Win64, RV64, WASM, GUI/Browser). |
@@ -31,54 +30,7 @@ submodule](#air-submodule) initialized. For a first run see the
 
 ---
 
-## JVM desktop
-
-On Linux x86-64, use a C/C++ toolchain, SDL2 and NUMA development
-headers, Python 3, Bazel 9.3.3 and a JDK 24+ with `java`, `javac` and
-`javap` on `PATH`. Use the same JDK to run the image as to build it.
-See [how it boots](../ports/jvm/README.md) for what the native compiler contributes.
-
-```sh
-bazel build //:aiwnios_jvm_jar
-jar=bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar
-java -Xverify:all --illegal-native-access=deny -jar "$jar" --self-test
-java -jar "$jar"
-```
-
-Bazel's own server can run on a different JDK. If it rejects
-`-Xverify:none`, use JDK 21 for the server and keep a newer JDK on
-`PATH` for the desktop. [The build wrapper](../ports/jvm/tools/bazel_jvm.sh)
-looks for JDK 24+ in standard locations. For example, with JDK 21 and a second JDK 24+ installed:
-
-```sh
-JAVA_HOME=/usr/lib/jvm/java-21-openjdk bazel build //:aiwnios_jvm_jar
-# For a nonstandard image JDK, pass its directory to build actions:
-# bazel build --action_env=AIWN_JDK=/path/to/jdk27 //:aiwnios_jvm_jar
-```
-
-The JAR accepts the same core CLI flags as native `aiwnios`:
-`-t <dir>` selects drive `T:` (default: current working directory),
-`-c` starts the command-line HolyC prompt, `-h` / `--help` prints usage,
-a positional `.DD` file opens it in the DolDoc viewer, and parity flags
-(`-d`, `-F`, `-6`, `-s`, `-g`, `-V`) are accepted without error.
-The registry normally lives under `$XDG_STATE_HOME/aiwnios-jvm/`
-(default: `~/.local/state/aiwnios-jvm/`). To disable persistence,
-pass `-Dhcrt.registryFile=` before `-jar`.
-
-By default, `AiwniosGraphics.jar` does not pack `Src/`, `Doc/`, `God/`,
-`Demo/`, `Apps/`, or `Community/` (matching native `aiwnios`). To build a
-single portable JAR that bundles all `T:` runtime assets (and auto-mounts
-them when launched outside a checkout without `-t`), pass `--config=jvm-bundled`:
-
-```sh
-bazel build --config=jvm-bundled //:aiwnios_jvm_jar
-# Or equivalently: bazel build --//bazel:jvm_bundle_assets=true //:aiwnios_jvm_jar
-```
-
-The produced JAR targets JDK 24+ bytecode and runs on any architecture or
-endianness (including little-endian x86-64/ARM64/RISC-V and big-endian s390x).
-
-### CMake seed and manual packaging
+## CMake seed and manual packaging
 
 Set `AIWN_JDK` to the directory containing `bin/javac`. Use a fresh
 output path. The Python step compiles the image, so skip the ordinary

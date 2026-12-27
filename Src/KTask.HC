@@ -210,7 +210,6 @@ CTask *Spawn(U0 (*fp_start_addr)(U8 *data),U8 *data=NULL,U8 *task_name=NULL,
   TaskInit(task,stk_size);
   // Assign monotonic task_num in Spawn() (not TaskInit()) so BirthWait(&t, prev)
   // distinguishes consecutive popups without adding a sys_num_spawned_tasks
-  // data import to JVM's TaskInit slice or an IET_MAIN record before TaskInit.
   while (LBts(&spawn_task_num_mtx,0))
     PAUSE
   task->task_num=++sys_num_spawned_tasks;

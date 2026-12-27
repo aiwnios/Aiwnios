@@ -127,7 +127,6 @@ typedef struct {
   int has_argv_var;
   int has_reg_spec;
   int has_mem_asm;
-  int jvm_image;
   const char *err;
 } AirLower;
 
@@ -186,7 +185,6 @@ static void air_reset_ctx(AirLower *al) {
   al->dbg_min = 0;
   al->dbg_max = 0;
   al->has_argv_var = 0;
-  al->jvm_image = 0;
   al->err = NULL;
 }
 
@@ -500,16 +498,10 @@ static inline AirVal av_pin(int reg, int slot, int raw, uint32_t origin) {
 
 /* Spill any block-local SSA values sitting on the expression stack into AirVars
  * before closing a basic block mid-expression (e.g. short-circuit && / ||). */
-static void air_spill_stack(AirLower *al, AirVal *stack, int sp, int jvm) {
+static void air_spill_stack(AirLower *al, AirVal *stack, int sp) {
   for (int i = 0; i < sp; i++) {
     AirVal *v = &stack[i];
     if (v->kind == AVK_RVALUE) {
-      // The postfix stack can retain discarded U0 call results when a
-      // later statement opens a block. JVM void calls have no value to
-      // preserve. Keep the original SSA id: any real use still fails AIR
-      // validation (a cross-block operand) or the JVM's void-use check.
-      if (jvm && v->raw == RT_U0 && v->val < al->f.nv &&
-          al->f.v[v->val].op == AIR_CALL) continue;
       unsigned var = air_new_var(al, v->is_f64_ssa ? AIR_F64 : AIR_I64);
       air_vset(al, var, v->val);
       v->kind = AVK_VAR;
@@ -682,7 +674,7 @@ static unsigned air_narrow_int(AirLower *al, unsigned val, int raw) {
   int w = raw_bytes(raw);
   if ((w != 1 && w != 2 && w != 4) || is_f64(raw)) return val;
   /* Fold compile-time integer immediates directly so narrow static/table
-   * initializers remain plain AIR_IMM constants (preserving JVM boot-table
+   * initializers remain plain AIR_IMM constants (preserving boot-table
    * literal matching and avoiding redundant runtime ZEXT/SEXT ops). */
   if (val < al->f.nv && al->f.v[val].op == AIR_IMM) {
     uint64_t imm = al->f.v[val].imm;
@@ -950,6 +942,22 @@ static unsigned air_alloc_extra_frame(AirLower *al, int bytes) {
 }
 
 #if AIWN_BLOCK_NATIVE
+static int air_holyc_result(CCmpCtrl *cc) {
+  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
+  const HcCHashClass *type = fun->return_class;
+  if (!type) return RT_UNDEF;
+  if (type->ptr_stars_cnt) return RT_PTR;
+  int64_t size = type->size;
+  for (int i = 0; type->fwd_class && i < 128; ++i) type = type->fwd_class;
+  switch (type->raw_type) {
+  case RT_U0: return !size ? RT_U0 : RT_UNDEF;
+  case RT_I8i: case RT_U8i: return size == 1 ? type->raw_type : RT_UNDEF;
+  case RT_I16i: case RT_U16i: return size == 2 ? type->raw_type : RT_UNDEF;
+  case RT_I32i: case RT_U32i: return size == 4 ? type->raw_type : RT_UNDEF;
+  case RT_I64i: case RT_U64i: case RT_F64: return size == 8 ? type->raw_type : RT_UNDEF;
+  default: return RT_UNDEF;
+  }
+}
 int64_t CL_TierOwnerGeneration(const void *entry, const void *heap);
 #endif
 #include "x64_holyc_regva.inc"
@@ -987,7 +995,7 @@ static unsigned air_load_lval_or_bits(AirLower *al, AirVal *lhs, int raw) {
 static void air_extract_vargc(AirLower *al, const CLIrArray *ir, uint32_t n,
                               const AirVal *pv, const unsigned *ba,
                               int orig_nargs, int *has_val, int *imm,
-                              unsigned *val, int allow_unclamped_jvm) {
+                              unsigned *val) {
   *has_val = 0; *imm = 0; *val = 0;
   int ai = orig_nargs - 2;
   const CLFlatNode *an = (ai >= 0 && ai < orig_nargs && pv[ai].origin < n)
@@ -998,18 +1006,9 @@ static void air_extract_vargc(AirLower *al, const CLIrArray *ir, uint32_t n,
     return;
   }
   unsigned vr = ba[ai];
-#if AIWN_BLOCK_NATIVE
-  if (allow_unclamped_jvm && al->jvm_image) {
-    *val = vr;
-  } else
-#else
-  (void)allow_unclamped_jvm;
-#endif
-  {
-    unsigned lim = air_imm(al, 256, AIR_I64);
-    unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
-    *val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
-  }
+  unsigned lim = air_imm(al, 256, AIR_I64);
+  unsigned gt = air_emit(al, AIR_ICMP, AIR_I64, vr, lim, 0, AIR_CC_SGT, 0);
+  *val = air_emit(al, AIR_SELECT, AIR_I64, gt, lim, vr, 0, 0);
   *has_val = 1;
 }
 
@@ -1048,16 +1047,12 @@ static int air_op_is_pure_select_arm(int op) {
 }
 
 static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
-                          const CLFuncInfo *info, int jvm_return_raw) {
+                          const CLFuncInfo *info) {
 #define FLAT_AT(i) CL_IrNode(ir, (uint32_t)(i))
 #define FLAT_PREV(i) CL_IrNode(ir, CL_IrPrevExec(ir, (uint32_t)(i)))
   int n = ir->n_order;
   int saw_frame_escape = 0;
-  uint64_t value_args =
-#if AIWN_BLOCK_NATIVE
-      al->jvm_image ? 0 :
-#endif
-      CL_PrepareValueArgs(cc, info);
+  uint64_t value_args = CL_PrepareValueArgs(cc, info);
   int struct_addr_mode = (aiwn_env_snapshot().cir_struct_addr && !AiwnCirLegacyOpt()) ? 1 : -1;
   al->is_aot = info->is_aot != 0;
   al->strings_on_heap = info->strings_on_heap != 0;
@@ -1075,7 +1070,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   int is_void_ret = decl_fun && decl_fun->return_class &&
                     decl_fun->return_class->raw_type == RT_U0;
   al->f.has_setjmp = 0;
-  al->ret_f64 = jvm_return_raw == RT_F64 || fun_ret_f64(decl_fun);
+  al->ret_f64 = fun_ret_f64(decl_fun);
 #if AIWN_BLOCK_NATIVE
   /* The borrowed HolyC JIT body has prologue IR but no C cur_fun.
    * Classify returns from its declared type, not the last expression;
@@ -1410,7 +1405,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 
   /* ---- Entry block & prologue parameter stores ---- */
 #if AIWN_BLOCK_NATIVE
-  AirCallArg argv_pair[2] = {0};
 #endif
   al->cur_block = air_new_block(al);
   al->sealed = 0;
@@ -1425,10 +1419,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int64_t off = poff[i];
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
-#if AIWN_BLOCK_NATIVE
-      if (al->jvm_image && info->is_vargs && argc >= 2 && i >= argc-2)
-        argv_pair[i-(argc-2)].val = av;
-#endif
       AirVal dest;
       if (kind == 0) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1463,10 +1453,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int raw = dn->raw;
       int isf = praw[i] == RT_F64;
       unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
-#if AIWN_BLOCK_NATIVE
-      if (al->jvm_image && info->is_vargs && argc >= 2 && i >= argc-2)
-        argv_pair[i-(argc-2)].val = av;
-#endif
       AirVal dest;
       if (dn->op == IC_BASE_PTR) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1500,13 +1486,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
   }
 
-#if AIWN_BLOCK_NATIVE
-  // Check the *original* pair even for a count-only callee. Do not rely on
-  // a later vector load happening to detect a stale or mismatched argument.
-  if (al->jvm_image && info->is_vargs && argc >= 2)
-    air_emit_call(al, 0, 1, JVM_REQUIRE_ARGV, argv_pair, 2, 0, 0, 0, 0, 0);
-#endif
-
   /* ---- Main CIR lowering walk ---- */
   AirVal stack_stk[256];
   AirVal *stack = (nnodes + 16 <= 256) ? stack_stk : (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
@@ -1518,11 +1497,10 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   unsigned scope_phi[64];
 #ifdef AIWN_HAVE_HOLYC_REGVA
   const int regva = holyc_regva_enabled() && holyc_regva_profile_active() &&
-                    !al->is_aot && !al->jvm_image;
+                    !al->is_aot;
   HolyRegvaBinding regva_pending = {0};
   unsigned regva_words[REGVA_WORDS] = {0};
 #endif
-  int native_try_setup = 0;
 
   for (int k = 0; k < nnodes; k++) {
     if (al->err) goto fail_stack;
@@ -1530,18 +1508,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     const CLFlatNode *nd = FLAT_AT(r);
     int ty = nd->op;
     al->line = nd->line;
-    if (al->jvm_image) {
-      CCodeMisc *m = ty == IC_LABEL ? (CCodeMisc *)CL_NODE_MISC(nd) : NULL;
-      if (m && (m->hi == JVM_TRY_NATIVE_BEGIN || m->hi == JVM_TRY_END))
-        native_try_setup = 1;
-      if (m && (m->hi == JVM_TRY_BEGIN || m->hi == JVM_TRY_NATIVE_END ||
-                m->hi == JVM_TRY_RETURN))
-        native_try_setup = 0;
-      // Preserve the end label for the table; omit native exception plumbing.
-      if (native_try_setup && !(m && m->hi == JVM_TRY_END))
-        continue;
-    }
-
     /* Short-circuit merge (&& / ||) */
     if (sc_op_at && sc_op_at[k]) {
       int rhs = sc_op_at[k] - 1;
@@ -1550,7 +1516,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned rbool = air_boolify(al, &rv);
       unsigned phi = sc_phi[rhs];
       air_vset(al, phi, rbool);
-      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
+      air_spill_stack(al, stack, sp);
       if (sc_kind[rhs] == IC_OR_OR) {
         unsigned rhs_end_blk = al->cur_block;
         air_seal_exit(al, AIR_JMP, 0, 0);
@@ -1574,7 +1540,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned c = air_boolify(al, &lhs);
       unsigned phi = air_new_var(al, AIR_I64);
       sc_phi[k] = phi;
-      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
+      air_spill_stack(al, stack, sp);
       if (sc_kind[k] == IC_AND_AND) {
         unsigned br_blk = al->cur_block;
         air_seal_exit(al, AIR_JNZ, c, 0); /* target = rhs_blk */
@@ -1618,7 +1584,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           int is_st = (nd->flags & ICF_SCOPE_STMT) != 0;
           int bmode = 0, sk0 = -1, sk1 = -1, sk2 = -1, sk3 = -1, sk4 = -1, sk5 = -1;
           /* Auto-lower pure, non-trapping ternaries & Elvis straight to branchless AIR_SELECT! */
-          if (!is_st && !al->jvm_image && (!sc_kind || !sc_kind[k])) {
+          if (!is_st && (!sc_kind || !sc_kind[k])) {
             int lim = k + 40 < nnodes ? k + 40 : nnodes;
             int kend = -1, nest = 0;
             for (int j = k + 1; j < lim; j++) {
@@ -1695,7 +1661,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
               /* kyf is sk5; kle is kyf+1, handled by checking k == sk5 + 1 below */
             }
           } else {
-            air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
+            air_spill_stack(al, stack, sp);
             unsigned phi = air_new_var(al, AIR_I64);
             air_vset(al, phi, air_imm(al, 0, AIR_I64));
             scope_phi[scope_d] = phi;
@@ -2428,19 +2394,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
        * thunks like `sys_os_version=5.03;`, so AIR dual-returns in both FPR
        * (xmm0/d0/fa0/f0) and GPR. */
       if (!ret_as_f64 && al->is_aot && (info->has_cur_fun || cc->backend_user_data4) &&
-          !decl_fun && !al_wasm_mode(al) &&
-          jvm_return_raw == RT_UNDEF && is_f64(v.raw)) {
+          !decl_fun && !al_wasm_mode(al) && is_f64(v.raw)) {
         ret_as_f64 = 1;
         al->ret_f64 = 1;
         al->f.ret_f64 = 1;
       }
       unsigned rv = ret_as_f64 ? air_ensure_f64(al, &v)
                                : air_ensure_bits(al, &v);
-      if (jvm_return_raw == RT_F64 && !is_f64(v.raw))
-        rv = air_int_to_f64(al, rv, v.raw);
-      else if (RT_I8i <= jvm_return_raw && jvm_return_raw <= RT_U32i)
-        rv = air_emit(al, raw_unsigned(jvm_return_raw) ? AIR_ZEXT : AIR_SEXT,
-                      AIR_I64, rv, 0, 0, raw_bytes(jvm_return_raw), 0);
       air_seal_exit(al, AIR_RET, rv, 0);
       break;
     }
@@ -2850,7 +2810,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
          * (Sin, ASin, ACos, ATan, Exp, Ln, Log2, Log10, Round, Floor, Ceil,
          * ...) receives its raw IEEE-754 bits in GPRs on every ABI. */
         int is_ffi_thunk = 0;
-        if (jvm_return_raw == RT_UNDEF) {
+        {
           if ((call_addr != 0 && CL_IsFFIThunk(call_addr)) ||
               (hf && (CL_FunNodeFlags(hf) & CLSF_CIMPORT) &&
                      !(CL_FunNodeFlags(hf) & CLSF_CIMPORT_NAKED))) {
@@ -2884,7 +2844,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             fnode->op != IC_SHORT_ADDR &&
             !(fnode->op == IC_RELOC && (!al_wasm_mode(al) && cname && *cname)) &&
             !(fnode->op == IC_I64 && call_addr != 0) &&
-            jvm_return_raw == RT_UNDEF && !al_wasm_mode(al);
+            !al_wasm_mode(al);
         int has_dyn_f64 = 0;
         if (is_unknown_indirect) {
           for (int i = 0; i < nargs; i++) {
@@ -2896,7 +2856,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
         }
         int want_f64_ret =
-            !al_wasm_mode(al) && jvm_return_raw == RT_UNDEF && is_f64(nd->raw);
+            !al_wasm_mode(al) && is_f64(nd->raw);
         if (is_unknown_indirect && has_dyn_f64) {
           /* Unknown indirect callee with F64 args may point to either a
            * HolyC/naked function (FPR args) or a CL_MakeFFIThunk wrapper (GPR
@@ -2909,7 +2869,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           unsigned vargc_val = 0;
           if (is_vargs && orig_nargs >= 2)
             air_extract_vargc(al, ir, (uint32_t)n, pv, ba, orig_nargs,
-                              &has_vargc_val, &vargc_imm, &vargc_val, 0);
+                              &has_vargc_val, &vargc_imm, &vargc_val);
           unsigned callee_val = callee.known_addr
               ? air_imm(al, (uint64_t)callee.known_addr, AIR_I64)
               : air_ensure_bits(al, &callee);
@@ -2939,7 +2899,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           unsigned is_thunk = air_emit_call(al, chk_fn, 0, 0, chk_arg, 1, 0,
                                             0, 0, 0, 0);
           unsigned ret_var = air_new_var(al, want_f64_ret ? AIR_F64 : AIR_I64);
-          air_spill_stack(al, stack, sp, 0);
+          air_spill_stack(al, stack, sp);
           unsigned br_blk = al->cur_block;
           air_seal_exit(al, AIR_JNZ, is_thunk, 0);
 
@@ -2992,8 +2952,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           else if (sig)
             isf[i] = i < 64 && ((sig->f64mask >> i) & 1);
           else if (fnode->op == IC_SHORT_ADDR ||
-                   ((jvm_return_raw != RT_UNDEF ||
-                     (!al_wasm_mode(al) && cname && *cname)) &&
+                   ((!al_wasm_mode(al) && cname && *cname) &&
                     fnode->op == IC_RELOC) ||
                    (fnode->op == IC_I64 && call_addr != 0 &&
                     !CL_MemBuiltinName(call_addr)))
@@ -3019,7 +2978,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned vargc_val = 0;
         if (is_vargs && orig_nargs >= 2)
           air_extract_vargc(al, ir, (uint32_t)n, pv, ba, orig_nargs,
-                            &has_vargc_val, &vargc_imm, &vargc_val, 1);
+                            &has_vargc_val, &vargc_imm, &vargc_val);
         int is_short = !al_wasm_mode(al) && al->is_aot && fnode->op == IC_SHORT_ADDR;
         int short_idx = 0;
         unsigned callee_val = 0;
@@ -3099,18 +3058,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           if (is_self_call)
             al->f.calls[al->f.v[ret].aux].is_self_tail = 1;
         }
-        /* Keep the native integer-return ABI intact. Materialize the CIR's
-         * declared F64 as a bitcast so that the JVM module binder can adapt
-         * this exact call/result pair after verifying its linked target. */
-        if (jvm_return_raw != RT_UNDEF && is_f64(nd->raw) &&
-            (fnode->op == IC_SHORT_ADDR || fnode->op == IC_RELOC)) {
-          ret = air_emit(al, AIR_BITCAST_I2F, AIR_F64, ret, 0, 0, 0, 0);
-          ret_is_f64 = 1;
-        }
-#if AIWN_BLOCK_NATIVE
-        if (al->jvm_image && has_vargs_node && nargs == orig_nargs)
-          air_emit_call(al, 0, 1, JVM_END_ARGV, &ca[nargs-1], 1, 0, 0, 0, 0, 0);
-#endif
         /* Only imported relocations are eligible, never an internal direct
          * branch or an indirect call. Bootstrap imports are resolved by the
          * same fixed host ABI when this image is loaded. */
@@ -3177,17 +3124,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
       }
 #endif
-      unsigned slot;
-#if AIWN_BLOCK_NATIVE
-      /* Only the checked JVM image needs a guest-call vector. The native
-       * path keeps its original outgoing stack layout. No private AIR
-       * frame address crosses an invocation boundary. */
-      if (al->jvm_image) {
-        AirCallArg count = {.val=air_imm(al, (uint64_t)cnt, AIR_I64)};
-        slot = air_emit_call(al, 0, 1, JVM_BEGIN_ARGV, &count, 1, 0, 0, 0, 0, 0);
-      } else
-#endif
-        slot = air_alloc_extra_frame(al, cnt * 8);
+      unsigned slot = air_alloc_extra_frame(al, cnt * 8);
       for (int i = 0; i < cnt; i++) {
         unsigned a = i ? air_emit(al, AIR_ADD, AIR_I64, slot, air_imm(al, (uint64_t)(i * 8), AIR_I64), 0, 0, 0)
                        : slot;
@@ -3226,7 +3163,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
       int li = air_find_label(al, m);
       if (li < 0) { al->err = "goto_if target missing"; goto fail_stack; }
-      air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
+      air_spill_stack(al, stack, sp);
       ADD_LBL_PATCH(al->cur_block, li);
       air_seal_exit(al, AIR_JNZ, cv, 0);
       air_start_block(al);
@@ -3533,7 +3470,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   }
 
   /* Universal IR-level self-tail-recursion -> loop TCO. Runs unconditionally
-   * across all tiers and backends (native, WASM, JVM) so deep tail recursion
+   * across all tiers and backends (native, WASM) so deep tail recursion
    * is guaranteed O(1) stack space on the very first invocation. */
   if (!al->f.has_setjmp && al->f.ncalls)
     (void)air_optimize_tail_recursion_ex(&al->f, 0, is_void_ret);
@@ -3646,6 +3583,42 @@ static void air_wasm_patch_data(AirMachineCode *code,const AirReloc *r,uint64_t 
   code->bytes[r->site+9]=address?127:0;
 }
 
+static AirLower *air_wasm_prepare(CCmpCtrl *cc, const CLIrArray *ir,
+                                  CLFuncInfo *info, const char **reason) {
+  AirLower *al = air_get_ctx();
+  P(!al, (*reason = "out of memory", (AirLower *)NULL));
+  air_reset_ctx(al);
+  P(!air_lower_full(al, cc, ir, info),
+    (*reason = al->err ? al->err : "CIR lowering", (AirLower *)NULL));
+  P(al->f.npins || al->f.nasms,
+    (*reason = "requires pins or assembly", (AirLower *)NULL));
+  P(!air_wasm_frame(al, reason), (AirLower *)NULL);
+  P(!air_lower_integers_owned(AIR_TARGET_WASM64_AUX, &al->f),
+    (*reason = "AIR integer lowering failed", (AirLower *)NULL));
+  /* V8 Turboshaft does not autovectorize scalar Wasm loops. Enable SIMD128 +
+   * relaxed_simd + VPlan + frame SLP, and let AIR's Wasm compiler run VPlan
+   * BEFORE air_optimize_target + air_global_ssa_policy so AIR_VGET/AIR_VSET
+   * induction slots stay intact for counted-loop recognition. */
+  al->f.target_features |= AIR_FEATURE_SIMD128 | AIR_FEATURE_RELAXED_SIMD;
+  al->f.use_cfg_analysis = 1;
+  al->f.loop_vectorize = 1;
+  air_slp_pack_frame(AIR_TARGET_WASM64, &al->f,
+                     AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH | AIR_SLP_FMA_NONTRAPPING);
+  return al;
+}
+
+static char *air_wasm_finish(AirLower *al, CCmpCtrl *cc, uint64_t index,
+                             int64_t out_size, int64_t *size, char **dbg) {
+  if (size) *size = out_size;
+  if (dbg) dbg[0] = (char *)(uintptr_t)index;
+  uint64_t f64mask = 0;
+  DOi(i, al->f.argc, if (al->f.param_f64[i]) f64mask |= UINT64_C(1) << i);
+  fnsig_add(index, (int)al->f.argc, f64mask, al->f.is_vararg);
+  free((void *)(uintptr_t)cc->backend_user_data0);
+  cc->backend_user_data0 = 0;
+  return (char *)(uintptr_t)index;
+}
+
 static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
                               int64_t *size,char **dbg,const char **reason) {
   const char *name=CL_AotFunName(cc);
@@ -3655,40 +3628,16 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
     snprintf(anonymous,sizeof anonymous,"__air_stmt_%u",(unsigned)AiwnWasmAotBundleCount());
     name=anonymous;
   }
-  AirLower *al=air_get_ctx();
-  if (!al) { *reason="out of memory"; return NULL; }
-  air_reset_ctx(al);
-  if (!air_lower_full(al,cc,ir,info,RT_UNDEF)) {
-    *reason=al->err?al->err:"CIR lowering";
-    return NULL;
-  }
-  if (al->f.npins || al->f.nasms) {
-    *reason="requires pins or assembly";
-    return NULL;
-  }
-  if (!air_wasm_frame(al,reason)) return NULL;
-  if (!air_lower_integers_owned(AIR_TARGET_WASM64_AUX,&al->f)) {
-    *reason="AIR integer lowering failed";
-    return NULL;
-  }
-  /* V8 Turboshaft does not autovectorize scalar Wasm loops. Enable SIMD128 +
-   * relaxed_simd + VPlan + frame SLP, and let AIR's Wasm compiler run VPlan
-   * BEFORE air_optimize_target + air_global_ssa_policy so AIR_VGET/AIR_VSET
-   * induction slots stay intact for counted-loop recognition. */
-  al->f.target_features |= AIR_FEATURE_SIMD128 | AIR_FEATURE_RELAXED_SIMD;
-  al->f.use_cfg_analysis=1;
-  al->f.loop_vectorize=1;
-  air_slp_pack_frame(AIR_TARGET_WASM64, &al->f,
-                     AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH | AIR_SLP_FMA_NONTRAPPING);
-  for (unsigned i=0;i<al->f.nv;i++) if (al->f.v[i].op==AIR_CALL) {
-    const AirValue *callee=&al->f.v[al->f.v[i].a];
-    if (callee->op==AIR_IMM && callee->imm &&
-        (callee->imm<CL_AotBundleBase() ||
-         callee->imm>=CL_AotBundleBase()+(unsigned)AiwnWasmAotBundleCount())) {
-      *reason="non-relocatable AOT call target";
-      return NULL;
-    }
-  }
+  AirLower *al=air_wasm_prepare(cc,ir,info,reason);
+  P(!al, NULL);
+  DOi(i, al->f.nv, {
+    if (al->f.v[i].op != AIR_CALL) continue;
+    const AirValue *callee = &al->f.v[al->f.v[i].a];
+    P(callee->op == AIR_IMM && callee->imm &&
+      (callee->imm < CL_AotBundleBase() ||
+       callee->imm >= CL_AotBundleBase() + (unsigned)AiwnWasmAotBundleCount()),
+      (*reason = "non-relocatable AOT call target", (char *)NULL));
+  });
   AirCompileError diagnostic={0};
   AirMachineCode body={0};
   AirRelocs refs={0};
@@ -3706,52 +3655,43 @@ static char *air_try_wasm_aot(CCmpCtrl *cc,const CLIrArray *ir,CLFuncInfo *info,
   *reason="unsupported AOT data layout";
   /* Allocate only referenced data, and publish its symbol slots only after
    * the code has a real table index. A fallback leaves no live AIR imports. */
-  for (int i=0;i<al->ndata;i++) al->data[i].off=SIZE_MAX;
+  DOi(i, al->ndata, al->data[i].off = SIZE_MAX);
   size_t bytes=0;
-  for (size_t j=0;j<refs.count;j++) {
-    const AirReloc *r=&refs.items[j];
-    if (!air_wasm_data_ref(al,&body,r,1)) goto fail;
-    DataItem *d=&al->data[r->id];
-    if (d->off!=SIZE_MAX) continue;
-    bytes=align_up(bytes,d->align);
-    if (!d->len || bytes>1024*1024 || d->len>1024*1024-bytes) goto fail;
-    d->off=bytes;
-    bytes+=d->len;
-  }
+  DOi(j, refs.count, {
+    const AirReloc *r = &refs.items[j];
+    PG(!air_wasm_data_ref(al, &body, r, 1), fail);
+    DataItem *d = &al->data[r->id];
+    if (d->off != SIZE_MAX) continue;
+    bytes = align_up(bytes, d->align);
+    PG(!d->len || bytes > 1024*1024 || d->len > 1024*1024 - bytes, fail);
+    d->off = bytes;
+    bytes += d->len;
+  });
   unsigned char *data=bytes?AiwnWasmDataAlloc(bytes):NULL;
-  if (bytes && !data) goto fail;
-  for (size_t j=0;j<refs.count;j++) {
-    const AirReloc *r=&refs.items[j];
-    const DataItem *d=&al->data[r->id];
-    air_wasm_patch_data(&body,r,(uint64_t)(uintptr_t)(data+d->off));
-  }
+  PG(bytes && !data, fail);
+  DOi(j, refs.count, {
+    const AirReloc *r = &refs.items[j];
+    air_wasm_patch_data(&body, r, (uint64_t)(uintptr_t)(data + al->data[r->id].off));
+  });
   uint64_t index=AiwnWasmAotBundleAppend(name,body.bytes,body.size);
   if (!index) { *reason="bundle linker rejected AIR body"; goto fail; }
   free(refs.items);
-  for (int i=0;i<al->ndata;i++) {
-    const DataItem *d=&al->data[i];
-    if (d->off==SIZE_MAX) continue;
-    if (d->kind==DK_BYTES) memcpy(data+d->off,d->bytes,d->len);
+  DOi(i, al->ndata, {
+    const DataItem *d = &al->data[i];
+    if (d->off == SIZE_MAX) continue;
+    if (d->kind == DK_BYTES) memcpy(data + d->off, d->bytes, d->len);
     else {
-      if (d->kind==DK_SHORT) CL_FinalizeShortReloc(d->misc,data+d->off);
-      else CL_FinalizeRelocEx(d->misc,data+d->off,0);
-      CL_AotSlotAdd(CL_RelocName(d->misc),data+d->off);
+      if (d->kind == DK_SHORT) CL_FinalizeShortReloc(d->misc, data + d->off);
+      else CL_FinalizeRelocEx(d->misc, data + d->off, 0);
+      CL_AotSlotAdd(CL_RelocName(d->misc), data + d->off);
     }
-  }
+  });
   if (named) CL_AotFuncAdd(name,index);
   static int wasm_aot_trace = -1;
   if (aiwn_env_once_set(&wasm_aot_trace, "AIWN_AIR_WASM_AOT_TRACE"))
     fprintf(stderr,"air-wasm-aot owned %s index=%llu bytes=%zu\n",
             name,(unsigned long long)index,body.size);
-  if (size) *size=0;
-  if (dbg) dbg[0]=(char *)(uintptr_t)index;
-  uint64_t f64mask=0;
-  for (unsigned i=0;i<al->f.argc;i++)
-    if (al->f.param_f64[i]) f64mask|=UINT64_C(1)<<i;
-  fnsig_add(index,(int)al->f.argc,f64mask,al->f.is_vararg);
-  free((void *)(uintptr_t)cc->backend_user_data0);
-  cc->backend_user_data0=0;
-  return (char *)(uintptr_t)index;
+  return air_wasm_finish(al, cc, index, 0, size, dbg);
 fail:
   free(refs.items);
   free(body.bytes);
@@ -3767,55 +3707,32 @@ static int air_wasm_static_slot(const DataItem *d) {
  * also recognizes early generated functions at low Emscripten indices. */
 static _Thread_local AirWasmJitOptions air_wasm_options;
 static AirWasmCallee air_wasm_callee(uint64_t index) {
-  if (index && index>=air_wasm_options.guest_base) return AIR_WASM_GUEST;
-  for (unsigned j=0;j<AIR_ARRAY_COUNT(air_wasm_options.suspend);j++)
-    if (index && index==air_wasm_options.suspend[j]) return AIR_WASM_SUSPEND;
-  if (index && AiwnWasmIsCodePtr((void *)(uintptr_t)index)) return AIR_WASM_GUEST;
+  P(index && index>=air_wasm_options.guest_base, AIR_WASM_GUEST);
+  DOi(j, AIR_ARRAY_COUNT(air_wasm_options.suspend),
+      P(index && index==air_wasm_options.suspend[j], AIR_WASM_SUSPEND));
+  P(index && AiwnWasmIsCodePtr((void *)(uintptr_t)index), AIR_WASM_GUEST);
   return AIR_WASM_HOST;
 }
 
 static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                           int64_t *size, char **dbg, const char **reason) {
-  AirLower *al = air_get_ctx();
-  if (!al) { *reason = "out of memory"; return NULL; }
-  air_reset_ctx(al);
-  if (!air_lower_full(al, cc, ir, info, RT_UNDEF)) {
-    *reason = al->err ? al->err : "CIR lowering";
-    return NULL;
-  }
-  if (al->f.npins || al->f.nasms) {
-    *reason = "requires pins or assembly";
-    return NULL;
-  }
-  if (!air_wasm_frame(al,reason)) return NULL;
+  AirLower *al = air_wasm_prepare(cc, ir, info, reason);
+  P(!al, NULL);
   size_t data_size=0;
-  for (int i=0;i<al->ndata;i++) {
-    DataItem *d=&al->data[i];
+  DOi(i, al->ndata, {
+    DataItem *d = &al->data[i];
     /* CIR's pre-scan may reserve a reloc slot that lowering resolved
      * directly. Reject only symbolic slots emitted as live references. */
-    if (d->kind!=DK_BYTES && !air_wasm_reloc_slot(d)) continue;
-    data_size=align_up(data_size,d->align);
-    if (!d->len || data_size>1024*1024 || d->len>1024*1024-data_size) {
-      *reason="unsupported JIT data size";
-      return NULL;
-    }
-    d->off=data_size;
-    data_size+=d->len;
-  }
+    if (d->kind != DK_BYTES && !air_wasm_reloc_slot(d)) continue;
+    data_size = align_up(data_size, d->align);
+    P(!d->len || data_size > 1024*1024 || d->len > 1024*1024 - data_size,
+      (*reason = "unsupported JIT data size", (char *)NULL));
+    d->off = data_size;
+    data_size += d->len;
+  });
   AirMachineCode code={0};
   AirRelocs relocs={0};
   AirCompileError error={0};
-  if (!air_lower_integers_owned(AIR_TARGET_WASM64_AUX,&al->f)) {
-    *reason="AIR integer lowering failed";
-    return NULL;
-  }
-  /* Enable SIMD128 + relaxed_simd + pre-SSA VPlan & frame SLP on WASM JIT too,
-   * matching Native Tier 1/2 so hot JIT-compiled game loops vectorize under V8. */
-  al->f.target_features |= AIR_FEATURE_SIMD128 | AIR_FEATURE_RELAXED_SIMD;
-  al->f.use_cfg_analysis=1;
-  al->f.loop_vectorize=1;
-  air_slp_pack_frame(AIR_TARGET_WASM64, &al->f,
-                     AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH | AIR_SLP_FMA_NONTRAPPING);
   if (!air_wasm_options.yield) {
     air_wasm_options=(AirWasmJitOptions){
       .flag=AiwnWasmPollFlagAddr(), .guest_base=UINT64_C(1048576), .classify=air_wasm_callee,
@@ -3829,10 +3746,7 @@ static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   }
   int emitted=air_compile_wasm_jit_runtime(&al->f,&code,al->ndata?&relocs:NULL,&error,
                                            &air_wasm_options);
-  if (!emitted) {
-    *reason=error.message ? error.message : "Wasm emission failed";
-    return NULL;
-  }
+  P(!emitted, (*reason = error.message ? error.message : "Wasm emission failed", (char *)NULL));
   /* Same code-lifetime, shared linear storage as the MIR Wasm JIT.
    * Do not publish the module until all absolute references are resolved. */
   unsigned char *data=data_size?calloc(1,data_size):NULL;
@@ -3840,61 +3754,54 @@ static char *air_try_wasm(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     *reason="cannot allocate Wasm JIT data";
     goto fail_link;
   }
-  for (int i=0;i<al->ndata;i++) {
-    const DataItem *d=&al->data[i];
-    if (d->kind==DK_BYTES) memcpy(data+d->off,d->bytes,d->len);
-  }
-  for (size_t i=0;i<relocs.count;i++) {
-    const AirReloc *r=&relocs.items[i];
-    if (!air_wasm_data_ref(al,&code,r,0)) {
-      *reason="invalid Wasm JIT data reference";
+  DOi(i, al->ndata, {
+    const DataItem *d = &al->data[i];
+    if (d->kind == DK_BYTES) memcpy(data + d->off, d->bytes, d->len);
+  });
+  DOi(i, relocs.count, {
+    const AirReloc *r = &relocs.items[i];
+    if (!air_wasm_data_ref(al, &code, r, 0)) {
+      *reason = "invalid Wasm JIT data reference";
       goto fail_link;
     }
-    const DataItem *d=&al->data[r->id];
-    unsigned char *slot=data+d->off;
-    if (air_wasm_reloc_slot(d) && d->misc->addr && d->misc->addr!=INVALID_PTR)
-      slot=d->misc->addr;
-    air_wasm_patch_data(&code,r,(uint64_t)(uintptr_t)slot);
-  }
+    const DataItem *d = &al->data[r->id];
+    unsigned char *slot = data + d->off;
+    if (air_wasm_reloc_slot(d) && d->misc->addr && d->misc->addr != INVALID_PTR)
+      slot = d->misc->addr;
+    air_wasm_patch_data(&code, r, (uint64_t)(uintptr_t)slot);
+  });
   int index=AiwnWasmAirLateLink(code.bytes,code.size);
   if (index<=0) {
     *reason="Wasm linker rejected the module";
     goto fail_link;
   }
-  for (size_t i=0;i<relocs.count;i++) {
-    DataItem *d=&al->data[relocs.items[i].id];
-    if (air_wasm_reloc_slot(d) && (!d->misc->addr || d->misc->addr==INVALID_PTR)) {
+  DOi(i, relocs.count, {
+    DataItem *d = &al->data[relocs.items[i].id];
+    if (air_wasm_reloc_slot(d) && (!d->misc->addr || d->misc->addr == INVALID_PTR)) {
       if (!air_wasm_static_slot(d)) {
-        const char *name=CL_RelocName(d->misc);
-        uintptr_t initial=(uintptr_t)(name && *name ? CL_SymValByName(name) : NULL);
+        const char *name = CL_RelocName(d->misc);
+        uintptr_t initial = (uintptr_t)(name && *name ? CL_SymValByName(name) : NULL);
         /* Unresolved callable imports use the trampoline's null-callee path. */
-        memcpy(data+d->off,&initial,sizeof initial);
+        AIWN_STORE_AS(uintptr_t, data + d->off, initial);
       }
-      CL_FinalizeRelocEx(d->misc,data+d->off,0);
+      CL_FinalizeRelocEx(d->misc, data + d->off, 0);
     }
-  }
+  });
   free(relocs.items);
   /* On fallback, MIR still owns the original lexer strings. */
   if (al->strings_on_heap)
-    for (uint32_t i=1;i<(uint32_t)ir->n_order;i++)
+    DOr(i, 1, ir->n_order, {
       if (ir->order[i]) {
-        const CLFlatNode *nd=CL_IrNode(ir,i);
-        if (nd->op==IC_STR && CL_NODE_MISC(nd)) CL_MiscStealStr(CL_NODE_MISC(nd));
+        const CLFlatNode *nd = CL_IrNode(ir, (uint32_t)i);
+        if (nd->op == IC_STR && CL_NODE_MISC(nd)) CL_MiscStealStr(CL_NODE_MISC(nd));
       }
+    });
   static _Thread_local uint8_t *last_air_module;
   free(last_air_module);
   last_air_module=code.bytes;
   aiwn_wasm_last_module=last_air_module;
   aiwn_wasm_last_module_len=code.size;
-  if (size) *size=(int64_t)code.size;
-  if (dbg) dbg[0]=(char *)(uintptr_t)index;
-  uint64_t f64mask=0;
-  for (unsigned i=0;i<al->f.argc;i++)
-    if (al->f.param_f64[i]) f64mask|=UINT64_C(1)<<i;
-  fnsig_add((uint64_t)(unsigned)index, (int)al->f.argc, f64mask, al->f.is_vararg);
-  free((void *)(uintptr_t)cc->backend_user_data0);
-  cc->backend_user_data0=0;
-  return (char *)(uintptr_t)index;
+  return air_wasm_finish(al, cc, (uint64_t)(unsigned)index, (int64_t)code.size, size, dbg);
 
 fail_link:
   free(data);
@@ -4010,432 +3917,6 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
   return inlined;
 }
 
-#if AIWN_BLOCK_NATIVE && defined(AIWN_JVM_HCRT_PROBE)
-/* Development probe only, built with -DAIWN_JVM_HCRT_PROBE=ON. HCRT still
- * builds normally. The driver matches these live AIR bodies to the native
- * image's first IET_MAIN records by code offset + relocation name + addend. */
-/* IET_MAIN returns are ignored by the native loader. Preserve the actual
- * TaskInit call (and its return type) but expose this thunk as Java void.
- * Nothing here defines or emulates the imported TaskInit body. */
-static int hcrt_jvm_write_class(const char *path, unsigned long long rip,
-                                const AirMachineCode *code) {
-  char file[4096];
-  if (snprintf(file, sizeof file, "%s/HcrtInit%llx.class", path, rip) >= (int)sizeof file)
-    return 0;
-  FILE *out = fopen(file, "wbx");
-  if (!out) {
-    fprintf(stderr, "hcrt-jvm: duplicate or unwritable class at %llx\n", rip);
-    return 0;
-  }
-  int ok = fwrite(code->bytes, 1, code->size, out) == code->size;
-  if (fclose(out) || !ok) { remove(file); return 0; }
-  return 1;
-}
-
-static void hcrt_jvm_emit_task_record(const char *path, unsigned long long rip,
-                                      const AirLower *al) {
-  const AirFunction *f = &al->f;
-  const AirValue *v = f->v;
-  const AirCall *call = &f->calls[0];
-  if (!call->is_short || call->is_vararg || call->ret_f64 ||
-      call->has_vargc_val || call->vargc_imm ||
-      call->nargs != 2 || call->arg_start != 0 || f->ncall_args != 2 ||
-      f->call_args[0].val != 4 || f->call_args[1].val != 3 ||
-      f->call_args[0].is_f64 || f->call_args[1].is_f64 ||
-      v[0].imm || call->short_data_idx != v[0].aux || v[1].op != AIR_DATA_ADDR ||
-      v[1].imm || (unsigned)v[1].aux >= (unsigned)al->ndata ||
-      v[2].op != AIR_LOAD || v[2].a != 1 || v[2].aux != 24 ||
-      v[3].op != AIR_IMM || v[3].imm ||
-      v[4].op != AIR_LOAD || v[4].a != 2 || v[4].aux != 8 ||
-      v[5].op != AIR_CALL || v[5].aux != 0 || v[5].a != 0 ||
-      f->block[0].result == 0) return;
-  const DataItem *d = al->data + v[1].aux;
-  if (d->kind != DK_RELOC || !d->misc || strcmp(CL_RelocName(d->misc), "adam_task") ||
-      CL_RelocAddend(d->misc)) return;
-
-  AirValue values[6];
-  memcpy(values, v, sizeof values);
-  // A short call carries its target in AirCall and then the AIR binding;
-  // the companion address value is dead and must not become a host address.
-  values[0] = (AirValue){.op=AIR_NOP, .type=AIR_I64, .line=v[0].line};
-  // Embedding supplies the existing live relocation cell, not a copied
-  // task pointer. Keep both original loads, the zero and the original call.
-  values[1] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .line=v[1].line};
-  uint8_t param = 0;
-  AirFunction linked = *f;
-  linked.v = values; linked.vcap = linked.nv;
-  linked.argc = linked.param_cap = 1; linked.param_f64 = &param;
-  const AirJvmImport import = {"aiwnios/runtime/HcrtTaskRuntime", "taskInit", "(JJ)J"};
-  const AirJvmBinding binding = {5, 1};
-  const AirJvmMethod method = {.name="run", .function=&linked,
-                               .calls=&binding, .ncalls=1, .returns_void=1};
-  char cls[64];
-  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
-  AirMachineCode code = {0};
-  AirCompileError err = {0};
-  if (!air_compile_jvm_module_linked(cls, &method, 1, NULL, 0, NULL, 0,
-                                    &import, 1, 1, &code, &err)) {
-    fprintf(stderr, "hcrt-jvm: task-record failed %llx: %s\n", rip,
-            err.message ? err.message : "cannot emit");
-    return;
-  }
-  if (hcrt_jvm_write_class(path, rip, &code))
-    fprintf(stderr, "hcrt-jvm: task-record %llx adam_task 0 TaskInit (JJ)J\n", rip);
-  free(code.bytes);
-}
-
-
-/* Link the actual nullary short startup thunk, not a synthetic Java call. */
-static void hcrt_jvm_emit_boot_call(const char *path, unsigned long long rip,
-                                    const AirFunction *f, const char *name, const char *method) {
-  AirValue vals[2] = {{.op=AIR_NOP, .type=AIR_I64}, f->v[1]};
-  AirFunction linked = *f;
-  linked.v = vals; linked.vcap = linked.nv;
-  const AirJvmImport imp = {"aiwnios/runtime/HcrtCompilerStartup", method, "()J"};
-  const AirJvmBinding binding = {1,1};
-  const AirJvmMethod thunk = {.name="run", .function=&linked, .calls=&binding, .ncalls=1, .returns_void=1};
-  char cls[64];
-  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
-  AirMachineCode code = {0};
-  AirCompileError err = {0};
-  if (!air_compile_jvm_module_linked(cls, &thunk, 1, NULL, 0, NULL, 0, &imp, 1, 1, &code, &err)) return;
-  if (hcrt_jvm_write_class(path, rip, &code))
-    fprintf(stderr, "hcrt-jvm: boot-call %llx %s\n", rip, name);
-  free(code.bytes);
-}
-
-#include "../aiwn_sort.h"
-
-#define HCRT_RIP_LESS(a, b) ((a) < (b))
-AIWN_DEFINE_SORT(hcrt_rip_sort, uint64_t, HCRT_RIP_LESS)
-
-static int hcrt_rip_compare(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-  return (x > y) - (x < y);
-}
-
-static void hcrt_jvm_probe(CCmpCtrl *cc, const CLFuncInfo *info,
-                           const AirLower *al) {
-  static _Thread_local int checked;
-  static _Thread_local const char *path;
-  static _Thread_local uint64_t offsets[32768];
-  static _Thread_local unsigned count;
-  if (!info->is_aot || cc->backend_user_data4) return;
-  if (!checked) {
-    checked = 1;
-    path = getenv("AIWN_HCRT_JVM_PROBE_DIR");
-    if (path && *path) {
-      char file[4096];
-      if (snprintf(file, sizeof file, "%s/request.txt", path) >= (int)sizeof file) return;
-      FILE *in = fopen(file, "r");
-      if (!in) return;
-      unsigned long long rip;
-      while (count < sizeof offsets / sizeof offsets[0] && fscanf(in, "%llx", &rip) == 1)
-        offsets[count++] = rip;
-      fclose(in);
-      hcrt_rip_sort(offsets, count);
-    }
-  }
-  if (!count) return;
-  unsigned long long rip = (uint64_t)cc->backend_user_data3;
-  uint64_t key = rip;
-  if (!bsearch(&key, offsets, count, sizeof *offsets, hcrt_rip_compare)) return;
-
-  // Closed patterns for the isolated startup test. No arbitrary calls,
-  // native Aiwnios process addresses or changing ordinary compilation.
-  const AirFunction *f = &al->f;
-  if (f->argc || f->nb != 1 || f->nvars || f->nasms || f->npins ||
-      f->block[0].exit != AIR_RET || f->block[0].start ||
-      f->block[0].end != f->nv || f->is_vararg) return;
-  const AirValue *v = f->v;
-  unsigned indexes[2] = {0, 0}, argc = 1;
-  unsigned literal_width = 0;
-  unsigned long long literal_bits = 0;
-  const DataItem *blob = NULL;
-  const char *want0 = NULL, *want1 = NULL;
-  if (f->nv == 2 && f->ncalls == 1 && f->calls[0].is_short && !f->calls[0].nargs &&
-      v[0].op == AIR_SHORT_ADDR && v[1].op == AIR_CALL && !v[1].aux &&
-      (unsigned)v[0].aux < (unsigned)al->ndata) {
-    const DataItem *d = al->data + v[0].aux;
-    if (d->kind == DK_SHORT && d->misc) {
-      const char *name = CL_RelocName(d->misc);
-      if (!name) return;
-      static int compiler_records = -1;
-      const char *method = !strcmp(name, "CmpLoadDefines") ? "loadDefines" :
-                           !strcmp(name, "CmpFillTables") ? "fillTables" :
-                           !strcmp(name, "CMiscInit") ? "initMisc" : NULL;
-      if (method && aiwn_env_once_set(&compiler_records, "AIWN_HCRT_COMPILER_RECORDS") && !v[0].imm && !v[1].a &&
-          !f->calls[0].is_vararg && !f->calls[0].has_vargc_val && !f->calls[0].vargc_imm &&
-          !f->calls[0].ret_f64 && !f->ncall_args && f->calls[0].short_data_idx==v[0].aux)
-        hcrt_jvm_emit_boot_call(path, rip, f, name, method);
-      else fprintf(stderr, "hcrt-jvm: unresolved-startup-call %llx %s\n", rip, name);
-    }
-    return;
-  }
-  enum { MAX_VALUES = 64 };
-  if (f->nv == 4 && f->ncalls == 1 && f->calls[0].nargs == 1 &&
-      !f->calls[0].is_short && !f->calls[0].is_vararg && !f->calls[0].has_vargc_val &&
-      !f->calls[0].vargc_imm && !f->calls[0].ret_f64 && !f->calls[0].arg_start &&
-      f->ncall_args == 1 && !f->call_args[0].is_f64 &&
-      v[0].op == AIR_DATA_ADDR && !v[0].imm && (unsigned)v[0].aux < (unsigned)al->ndata &&
-      v[1].op == AIR_LOAD && v[1].a == 0 && v[1].aux == 24 &&
-      v[2].op == AIR_SHORT_ADDR && !v[2].imm && (unsigned)v[2].aux < (unsigned)al->ndata &&
-      v[3].op == AIR_CALL && v[3].a == 1 && !v[3].aux && f->call_args[0].val == 2) {
-    const DataItem *d = al->data + v[0].aux, *target = al->data + v[2].aux;
-    if (d->kind != DK_RELOC || !d->misc || target->kind != DK_SHORT || !target->misc ||
-        CL_RelocAddend(d->misc) || CL_MiscLo(target->misc)) return;
-    const char *service = CL_RelocName(d->misc), *guest = CL_RelocName(target->misc);
-    if (!service || !guest) return;
-    static int kb_record = -1, ms_record = -1;
-    if ((!strcmp(service, "SetKBCallback") && !strcmp(guest, "KBCb") &&
-         aiwn_env_once_set(&kb_record, "AIWN_HCRT_KEYBOARD_RECORD")) ||
-        (!strcmp(service, "SetMSCallback") && !strcmp(guest, "HMSSet4") &&
-         aiwn_env_once_set(&ms_record, "AIWN_HCRT_MOUSE_RECORD"))) {
-      // Preserve the relocation load and original indirect call. Only the
-      // external service and symbolic guest address become managed handles.
-      indexes[1] = 2;
-      argc = 2;
-      want0 = service; want1 = guest;
-    } else {
-      fprintf(stderr, "hcrt-jvm: unresolved-callback %llx %s %s\n", rip, service, guest);
-      return;
-    }
-  } else if (f->nv == 9 && f->ncalls) {
-    // SetGs(&cpu_structs[0]): raw AIR has a long-carrier indirect call.
-    if (f->ncalls != 1 || f->ncall_args != 1 || f->call_args[0].val != 7 ||
-        f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
-        f->calls[0].nargs != 1 || f->calls[0].arg_start != 0 ||
-        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
-        v[4].op != AIR_IMM || v[4].imm || v[5].op != AIR_IMM || v[5].imm != 272 ||
-        v[6].op != AIR_MUL || v[6].a != 4 || v[6].b != 5 ||
-        v[7].op != AIR_ADD || v[7].a != 3 || v[7].b != 6 ||
-        v[8].op != AIR_CALL || v[8].a != 1 || v[8].aux != 0) return;
-    indexes[1] = 2;
-    argc = 2;
-    want0 = "SetGs"; want1 = "cpu_structs";
-  } else if (f->nv == 8 && f->ncalls) {
-    // aiwnios_boot_task=__CAlloc(sizeof CTask), with the default heap (0).
-    // Only the two relocation cells may change. In particular do not replace
-    // the real size, the AIR_CALL, or the store of its result.
-    if (f->ncalls != 1 || f->ncall_args != 2 || f->calls[0].is_short ||
-        f->calls[0].is_vararg || f->calls[0].ret_f64 || f->calls[0].nargs != 2 ||
-        f->calls[0].arg_start != 0 || f->call_args[0].val != 4 ||
-        f->call_args[1].val != 5 || f->call_args[0].is_f64 || f->call_args[1].is_f64 ||
-        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
-        v[4].op != AIR_IMM || v[4].imm != 3126 || v[5].op != AIR_IMM || v[5].imm ||
-        v[6].op != AIR_CALL || v[6].a != 3 || v[6].aux != 0 ||
-        v[7].op != AIR_STORE || v[7].a != 1 || v[7].b != 6 || v[7].aux != 8) return;
-    indexes[1] = 2;
-    argc = 2;
-    want0 = "aiwnios_boot_task"; want1 = "__CAlloc";
-  } else if (f->nv == 6 && !f->ncalls && v[0].op == AIR_DATA_ADDR &&
-             v[2].op == AIR_DATA_ADDR && v[3].op == AIR_LOAD && v[3].a == 2 &&
-             v[4].op == AIR_LOAD && v[4].a == 3 && v[5].op == AIR_STORE &&
-             v[5].a == 1 && v[5].b == 4) {
-    if (v[3].aux != 24 || v[4].aux != 8 || v[5].aux != 8) return;
-    indexes[1] = 2;
-    argc = 2;
-    want0 = "adam_task"; want1 = "aiwnios_boot_task";
-  } else if (f->nv == 6 && f->ncalls == 1) {
-    if (f->calls[0].is_short && v[0].op == AIR_SHORT_ADDR &&
-        v[0].aux >= 0 && v[0].aux < al->ndata && al->data[v[0].aux].kind == DK_SHORT &&
-        al->data[v[0].aux].misc && CL_RelocName(al->data[v[0].aux].misc) &&
-        !strcmp(CL_RelocName(al->data[v[0].aux].misc), "TaskInit")) {
-      fprintf(stderr, "hcrt-jvm: task-init %llx\n", rip);
-      if (aiwn_env_flag("AIWN_HCRT_TASK_RECORD", 1))
-        hcrt_jvm_emit_task_record(path, rip, al);
-      return;
-    }
-    if (f->ncall_args != 1 || f->call_args[0].val != 4 ||
-        f->call_args[0].is_f64 || f->calls[0].is_short || f->calls[0].is_vararg ||
-        f->calls[0].nargs != 1 || f->calls[0].arg_start != 0 ||
-        v[3].op != AIR_LOAD || v[3].a != 2 || v[3].aux != 24 ||
-        v[4].op != AIR_LOAD || v[4].a != 3 || v[4].aux != 8 ||
-        v[5].op != AIR_CALL || v[5].a != 1 || v[5].aux != 0) return;
-    indexes[1] = 2;
-    argc = 2;
-    want0 = "SetFs"; want1 = "adam_task";
-  } else {
-    // One store containing a closed expression, possibly a pointer to a literal.
-    if (f->nv < 4 || f->nv > MAX_VALUES || f->ncalls) return;
-    unsigned store_idx = f->nv - 1;
-    if (f->nv >= 5 && v[f->nv - 1].op == AIR_BITCAST_F2I &&
-        v[f->nv - 2].op == AIR_STORE && v[f->nv - 1].a == v[f->nv - 2].b)
-      store_idx = f->nv - 2;
-    const AirValue *store = v + store_idx;
-    if (store->op != AIR_STORE || store->a != 1 || store->b != store_idx - 1) return;
-    if (store_idx == 3 && f->nv == 4 && store->aux == 8 && v[2].op == AIR_DATA_ADDR && !v[2].imm &&
-        v[2].aux >= 0 && v[2].aux < al->ndata && al->data[v[2].aux].kind == DK_BYTES) {
-      blob = al->data + v[2].aux;
-      if (!blob->bytes || !blob->len || blob->len > 4096 ||
-          blob->align != 1 || blob->bytes[blob->len-1]) return;
-      indexes[1] = 2;
-      argc = 2;
-    } else {
-      unsigned raw_aux = (unsigned)store->aux;
-      literal_width = raw_aux & 15u;
-      if ((raw_aux & ~47u) ||
-          (literal_width != 1 && literal_width != 2 && literal_width != 4 && literal_width != 8))
-        return;
-      // This computes diagnostic bits ONLY. The emitted body retains every
-      // operator, and the JVM store is checked against an independent source oracle.
-      uint64_t bits[MAX_VALUES];
-      for (unsigned i = 2; i < store_idx; ++i) {
-        const AirValue *t = v+i;
-        if (t->op == AIR_IMM) bits[i] = (uint64_t)t->imm;
-        else {
-          if (t->a < 2 || t->a >= i) return;
-          if (t->op == AIR_NEG && t->type == AIR_I64) bits[i] = 0-bits[t->a];
-          else if (t->op == AIR_BITCAST_F2I && t->type == AIR_I64) bits[i] = bits[t->a];
-          else if (t->op == AIR_BITCAST_I2F && t->type == AIR_F64) bits[i] = bits[t->a];
-          else if ((t->op == AIR_ZEXT || t->op == AIR_SEXT) && t->type == AIR_I64 && !t->b) {
-            uint64_t x = bits[t->a];
-            if (t->aux == 1)
-              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint8_t)x : (uint64_t)(int64_t)(int8_t)x;
-            else if (t->aux == 2)
-              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint16_t)x : (uint64_t)(int64_t)(int16_t)x;
-            else if (t->aux == 4)
-              bits[i] = t->op == AIR_ZEXT ? (uint64_t)(uint32_t)x : (uint64_t)(int64_t)(int32_t)x;
-            else return;
-          } else {
-            if (t->b < 2 || t->b >= i || t->type != AIR_I64) return;
-            if (t->op == AIR_ADD) bits[i] = bits[t->a]+bits[t->b];
-            else if (t->op == AIR_OR) bits[i] = bits[t->a]|bits[t->b];
-            else if (t->op == AIR_SHL && bits[t->b] < 64) bits[i] = bits[t->a] << bits[t->b];
-            else return;
-          }
-        }
-      }
-      literal_bits = bits[store_idx - 1];
-      if (literal_width < 8) literal_bits &= (1ULL << (literal_width*8)) - 1;
-    }
-  }
-  if (v[1].op != AIR_LOAD || v[1].a || (v[1].aux != 8 && v[1].aux != 24)) return;
-  const char *names[2];
-  long long adds[2];
-  AirValue vals[MAX_VALUES];
-  memcpy(vals, v, f->nv * sizeof *v);
-  for (unsigned i = 0; i < argc; ++i) {
-    unsigned id = indexes[i];
-    int callback = want1 && (!strcmp(want1, "KBCb") || !strcmp(want1, "HMSSet4")) && i == 1;
-    AirOp addr = callback ? AIR_SHORT_ADDR : AIR_DATA_ADDR;
-    if (v[id].op != addr || v[id].imm || v[id].aux < 0 ||
-        v[id].aux >= al->ndata) return;
-    const DataItem *d = al->data + v[id].aux;
-    if (blob && i == 1) {
-      if (blob != d) return;
-      names[i] = NULL;
-      adds[i] = 0;
-    } else {
-      if (d->kind != (callback ? DK_SHORT : DK_RELOC) || !d->misc) return;
-      names[i] = CL_RelocName(d->misc);
-      if (!names[i] || !*names[i]) return;
-      adds[i] = (long long)(callback ? CL_MiscLo(d->misc) : CL_RelocAddend(d->misc));
-    }
-    // Only the relocation cell changes to a Java-owned argument. The
-    // original load, address expressions, calls and stores remain intact.
-    vals[id] = (AirValue){.op=AIR_ARG, .type=AIR_I64, .imm=i, .line=v[id].line};
-  }
-  // The driver validates every symbol, addend and exact blob bytes against
-  // both the native patch stream and the original source declarations.
-  if (blob && adds[0] < 0) return;
-  if (argc == 2 && !blob) {
-    if (!want0 || !want1 || strcmp(names[0], want0) || strcmp(names[1], want1) || adds[0] || adds[1]) return;
-  }
-  uint8_t param[2] = {0};
-  AirFunction linked = *f;
-  linked.v = vals; linked.vcap = linked.nv;
-  linked.argc = linked.param_cap = argc; linked.param_f64 = param;
-  char cls[64];
-  snprintf(cls, sizeof cls, "HcrtInit%llx", rip);
-  AirMachineCode code = {0};
-  AirCompileError err = {0};
-  if (!air_compile_jvm_unsafe(&linked, cls, "run", &code, &err)) {
-    fprintf(stderr, "hcrt-jvm: %s: %s\n", cls, err.message ? err.message : "cannot emit");
-    return;
-  }
-  if (hcrt_jvm_write_class(path, rip, &code)) {
-    fprintf(stderr, "hcrt-jvm: emitted %llx %s %lld", rip, names[0], adds[0]);
-    if (argc == 2 && !blob) fprintf(stderr, " %s %lld", names[1], adds[1]);
-    fputc('\n', stderr);
-    if (literal_width)
-      fprintf(stderr, "hcrt-jvm: literal %llx %u %016llx\n", rip, literal_width, literal_bits);
-    if (blob) {
-      fprintf(stderr, "hcrt-jvm: static-data %llx ", rip);
-      for (size_t i = 0; i < blob->len; ++i) fprintf(stderr, "%02x", blob->bytes[i]);
-      fputc('\n', stderr);
-    }
-  }
-  free(code.bytes);
-}
-
-/* Developer-only census of actual AIR bodies emitted by the self-hosted HCRT
- * AOT compiler. Report symbolic edges; never serialize host pointers. */
-static const DataItem *hcrt_call_data(const AirLower *al, const AirValue *call) {
-  const AirFunction *f = &al->f;
-  const AirCall *sig = &f->calls[call->aux];
-  unsigned idx;
-  if (sig->is_short) {
-    idx = (unsigned)sig->short_data_idx;
-  } else {
-    const AirValue *v = &f->v[call->a];
-    // Native AOT calls through an eight-byte relocation slot.
-    if (v->op == AIR_LOAD && (v->aux & ~16) == 8) v = &f->v[v->a];
-    if ((v->op != AIR_SHORT_ADDR && v->op != AIR_DATA_ADDR) || v->imm) return NULL;
-    idx = (unsigned)v->aux;
-  }
-  return idx < (unsigned)al->ndata ? &al->data[idx] : NULL;
-}
-
-static void hcrt_task_census(CCmpCtrl *cc, const CLIrArray *ir,
-                             const CLFuncInfo *info, const AirLower *al) {
-  static _Thread_local int enabled = -1;
-  if (enabled < 0) enabled = aiwn_env_flag("AIWN_HCRT_TASK_CENSUS", 1);
-  if (!enabled || !info->is_aot || !cc->backend_user_data4) return;
-  const HcCHashFun *fun = (const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
-  const char *name = (const char *)fun->base.base.base.str;
-  if (!name || !*name) return;
-  unsigned long long rip = (uint64_t)cc->backend_user_data3;
-  const AirFunction *f = &al->f;
-  unsigned cir = 0;
-  for (int i = 1; i < ir->n_order; ++i) if (ir->order[i]) ++cir;
-  unsigned char *call_slots = al->ndata ? calloc((size_t)al->ndata, 1) : NULL;
-  if (al->ndata && !call_slots) abort();
-  fprintf(stderr, "hcrt-deps: fn %llx %s %u %u %u %u %d %d %u %d\n", rip, name,
-          cir, f->nv, f->nb, f->argc, f->frame_size, f->npins, f->nasms, f->is_vararg);
-  for (unsigned i = 0; i < f->nv; ++i) {
-    const AirValue *v = &f->v[i];
-    if (v->op != AIR_CALL) continue;
-    const AirCall *sig = &f->calls[v->aux];
-    const DataItem *d = hcrt_call_data(al, v);
-    const char *symbol = d && d->misc ? CL_RelocName(d->misc) : "";
-    if (d) call_slots[d-al->data] = 1;
-    fprintf(stderr, "hcrt-deps: call %u %u %s %s\n", i, sig->nargs,
-            *symbol ? (d->kind == DK_SHORT ? "short" : "relocation") : "indirect",
-            *symbol ? symbol : "-");
-  }
-  for (int i = 0; i < al->ndata; ++i) {
-    const DataItem *d = &al->data[i];
-    if (call_slots[i]) continue;
-    if (d->kind == DK_BYTES)
-      fprintf(stderr, "hcrt-deps: blob %zu %zu\n", d->len, d->align);
-    else if (d->misc && (d->kind == DK_RELOC || d->kind == DK_SHORT) &&
-             CL_RelocName(d->misc) && *CL_RelocName(d->misc))
-      fprintf(stderr, "hcrt-deps: address %s\n", CL_RelocName(d->misc));
-  }
-  free(call_slots);
-  if (!strcmp(name, "TaskInit")) {
-    AirMachineCode code = {0};
-    AirCompileError diagnostic = {0};
-    int ok = air_compile_jvm_unsafe(f, "HcrtTaskDryRun", name, &code, &diagnostic);
-    fprintf(stderr, "hcrt-deps: emit %s\n", ok ? "ok" :
-            diagnostic.message ? diagnostic.message : "unknown failure");
-    free(code.bytes);
-  }
-  fprintf(stderr, "hcrt-deps: end\n");
-}
-
-#endif
 #if AIWN_BLOCK_NATIVE
 static void air_dump_failure(const AirLower *al, CCmpCtrl *cc,
                              const CLFuncInfo *info, const char *stage,
@@ -4585,21 +4066,12 @@ static int air_verify_reopt(AirLower *al, CCmpCtrl *cc, const CLFuncInfo *info,
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
                              const char **reason_out) {
-  int jvm_return_raw = RT_UNDEF;
-#if AIWN_BLOCK_NATIVE
-  const AirJvmRequest *jvm = air_jvm_request(cc, info);
-  if (jvm) jvm_return_raw = air_holyc_result(cc);
-#endif
   /* Empty function fast path (single IC_NOP). JIT-only and only for
-   * zero-parameter, non-vararg, non-JVM functions: AOT bodies need symbol,
-   * signature and inline registration, JVM requests need an export, and a
-   * function with parameters must pop them (callee cleanup) and publish its
-   * f64 mask, all of which the full lowering path does. */
-  if (!info->is_aot && !info->is_vargs && info->param_count == 0
-#if AIWN_BLOCK_NATIVE
-      && !jvm
-#endif
-  ) {
+   * zero-parameter, non-vararg functions: AOT bodies need symbol, signature
+   * and inline registration, and a function with parameters must pop them
+   * (callee cleanup) and publish its f64 mask, all of which the full
+   * lowering path does. */
+  if (!info->is_aot && !info->is_vargs && info->param_count == 0) {
     int nn = 0, only_nop = 1;
     for (int i = 1; i < ir->n_order; i++) {
       if (!ir->order[i]) continue;
@@ -4665,67 +4137,12 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   // Preserve the existing validated AIR leaf inliner when its registry is active.
   al->use_known_entries = CL_KnownCallsEnabled() && !AiwnJitInlineCount();
   al->bootstrap_licm = bootstrap ? aiwn_env_snapshot().block_licm : 0;
-#if AIWN_BLOCK_NATIVE
-  AirJvmImageNode *image = air_jvm_image_begin(cc, info);
-  if (image) {
-    /* The native ABI returns floating-point bits as integers. Lower the
-     * very same typed CIR for the JVM ABI before using native scratch. */
-    al->jvm_image = 1;
-    if (!air_lower_full(al, cc, ir, info, air_holyc_result(cc)))
-      image->why = "cannot lower CIR for JVM";
-    else {
-      AirJvmExceptionRegion *regions = NULL;
-      size_t nr = 0;
-      for (int i = al->nlabels; i-- > 0;) {
-        if (al->labels[i].m->hi != JVM_TRY_BEGIN) continue;
-        CCodeMisc *catcher = (CCodeMisc *)(intptr_t)al->labels[i].m->lo;
-        int target = air_find_label(al, catcher), end = -1;
-        for (int j = i + 1; j < al->nlabels; j++)
-          if (al->labels[j].m->hi == JVM_TRY_END && al->labels[j].m->lo == (intptr_t)catcher) {
-            end = j;
-            break;
-          }
-        if (target < 0 || end < 0) { image->why = "incomplete JVM try region"; break; }
-        unsigned from = al->labels[i].block;
-        unsigned to = al->labels[end].block;
-        for (int j = i + 1; j <= end; ++j) {
-          if (j != end && al->labels[j].m->hi != JVM_TRY_RETURN) continue;
-          unsigned stop = al->labels[j].block;
-          if (from < stop && stop <= to) {
-            void *grown = realloc(regions, (nr + 1) * sizeof *regions);
-            if (!grown) { image->why = "cannot allocate JVM try regions"; break; }
-            regions = grown;
-            regions[nr++] = (AirJvmExceptionRegion){from, stop,
-                al->labels[target].block, "aiwnios/runtime/GuestExceptions$Thrown"};
-          }
-          if (j == end) break;
-          // The source parser has already unwound before the return expression.
-          // Its short-circuit branches all converge on the first AIR return.
-          while (stop < al->f.nb && al->f.block[stop].exit != AIR_RET) ++stop;
-          from = stop + 1;
-        }
-        if (image->why) break;
-      }
-      if (!image->why)
-        air_jvm_image_capture(image, info, &al->f, al->data, (unsigned)al->ndata, regions, nr);
-      free(regions);
-    }
-    air_reset_ctx(al);
-  }
-#endif
-  if (!air_lower_full(al, cc, ir, info, jvm_return_raw)) {
+  if (!air_lower_full(al, cc, ir, info)) {
     const char *why = al->err ? al->err : "lower failed";
     air_dump_failure(al, cc, info, "lower", why);
     if (reason_out) *reason_out = why;
     return NULL;
   }
-#if AIWN_BLOCK_NATIVE
-#ifdef AIWN_JVM_HCRT_PROBE
-  hcrt_jvm_probe(cc, info, al);
-  hcrt_task_census(cc, ir, info, al);
-#endif
-  if (jvm) air_jvm_export(jvm, cc, info, &al->f, al->data, (unsigned)al->ndata);
-#endif
 #if AIWN_BLOCK_RISC
   const AirTarget target = AIWN_ARCH_RISCV64 ? AIR_TARGET_RV64 : AIR_TARGET_AARCH64;
 #elif AIWN_BLOCK_S390X
