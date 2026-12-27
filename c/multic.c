@@ -321,9 +321,14 @@ static int cb(struct dl_phdr_info *data, size_t len, void *user) {
 void __bootstrap_tls(void) {
 #    ifdef __OpenBSD__
   struct tib *old = TCB_TO_TIB(__get_tcb());
+  /* The initial thread's TIB is allocated with extra=0, so reading past
+   * sizeof(struct tib) faults into OpenBSD's guard page whenever `old` lands
+   * at page offset 0xfc0 (~1/64 runs). Copy only `struct tib` and zero the
+   * extra area holding HolyFs/HolyGs at %fs:0xf0/%fs:0xf8. */
   struct tib *new =
       _dl_allocate_tib(TIB_EXTRA_ALIGN + 0x100); // Fs x Gs pointers end at 0xf8
-  memcpy(new, old, sizeof(struct tib) + TIB_EXTRA_ALIGN);
+  memcpy(new, old, sizeof(struct tib));
+  memset((char *)new + sizeof(struct tib), 0, TIB_EXTRA_ALIGN + 0x100);
   new->__tib_self = (void *)new;
   __set_tcb(TIB_TO_TCB(new));
 #    elif defined(__NetBSD__)
@@ -671,8 +676,10 @@ static void aiwn_pin_thread_affinity(int core) {
 
 static void *threadrt(void *_pair) {
   CorePair *pair = _pair;
-  core_num = pair->num;
+  /* Bootstrap TLS before touching _Thread_local core_num so OpenBSD's
+   * _dl_allocate_tib() switch does not reset core_num back to 0. */
   __bootstrap_tls();
+  core_num = pair->num;
   aiwn_raise_thread_priority(1);
   aiwn_pin_thread_affinity((int)core_num);
 #  ifndef _WIN64
