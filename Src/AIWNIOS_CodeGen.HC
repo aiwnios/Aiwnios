@@ -320,31 +320,52 @@ Bool Globalify(U8 *addr,CAddShortRelocData *data) {
   return FALSE;
 }
 U0 AddShortReloc(U8 *addr,CAddShortRelocData *data) {
-  CAOTImportExport *tmpaie=CAlloc(sizeof(CAOTImportExport));
   #ifdef TARGET_RISCV
-  tmpaie->type=IET_REL_RISCV;
+  I64 ie_type=IET_REL_RISCV;
   #else
    #ifdef TARGET_AARCH64
   // AArch64 short addresses are materialized by ADR to an 8-byte slot plus
   // LDR from that slot (the ADR range of +/-1 MiB cannot encode arbitrary
   // function addresses).  Patch the SLOT with the absolute symbol address,
   // just like a DK_RELOC slot; IET_IMM_I64 does exactly that.
-  tmpaie->type=IET_IMM_I64;
+  I64 ie_type=IET_IMM_I64;
    #else
-  tmpaie->type=IET_REL_I32;
+  I64 ie_type=IET_REL_I32;
    #endif
   #endif
-  tmpaie->str=StrNew(data->cm->h->str);
-  tmpaie->rip=data->cc->aotc->rip+(addr-data->machine_code);
-  
-  tmpaie->offset=data->cm->offset;
-  tmpaie->short_jmp=TRUE;
-  QueIns(tmpaie,data->cc->aot->last_ie);
+  AOTAddIE(data->cc,ie_type,data->cm->h->str,
+           data->cc->aotc->rip+(addr-data->machine_code),
+           data->cm->offset,TRUE);
 }
 static Bool IsTLSReloc(CCodeMisc *misc) {
-  if(misc->h&&(!StrCmp(misc->h->str,"__Fs")||!StrCmp(misc->h->str,"__Gs")))
-	return TRUE;
-  return FALSE;
+  return misc->h && (!StrCmp(misc->h->str,"__Fs") || !StrCmp(misc->h->str,"__Gs"));
+}
+static U0 CopyStaticData(U8 *dst,CMemberLst *mlst,I64 member_cnt) {
+  I64 idx;
+  for(idx=0;idx!=member_cnt&&mlst;idx++,mlst=mlst->next) {
+    if((mlst->flags&MLF_STATIC)&&mlst->static_data)
+      MemCpy(dst+mlst->offset,mlst->static_data,mlst->member_class->size*mlst->dim.total_cnt);
+  }
+}
+static I64 AlignUp8(I64 n) {
+  return (n+7)&~7;
+}
+static U8 *DbgGetStr(U8 **_ptr) {
+  U8 *s=*_ptr;
+  *_ptr=s+StrLen(s)+1;
+  return s;
+}
+static U32 DbgGetU32(U8 **_ptr) {
+  U32 v=(*_ptr)(U32*)[0];
+  *_ptr+=sizeof(U32);
+  return v;
+}
+static U0 EmitAbsAddr(CCmpCtrl *cc,U8 *addr,U8 *machine_code) {
+  CAOTAbsAddr *tmpabs=CAlloc(sizeof(CAOTAbsAddr));
+  tmpabs->next=cc->aotc->abss;
+  tmpabs->type=AAT_ADD_U64;
+  tmpabs->rip=cc->aotc->rip+(addr-machine_code);
+  cc->aotc->abss=tmpabs;
 }
 // Return the argument index of lst in fun, or -1.  Doubles as the old
 // IsFunArg() test (>=0) so the member list is walked only once per local.
@@ -510,10 +531,7 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
 	    idx=0;
         }
 	//Physical next == previous execution node in order[] (guard the head).
-	if(oi>1)
-	  newn=arr->node[arr->order[oi-1]];
-	else
-	  newn=head;
+	newn = oi>1 ? arr->node[arr->order[oi-1]] : head;
 	switch(cur->type) {
 	  case IC_CALL:
 	  case IC_CALL_INDIRECT:
@@ -558,15 +576,10 @@ skip_convert:;
     if(cur->type==HC_C_RAW_BYTES)
       has_raw_bytes=TRUE;
     if(cur->type==IC_FS||cur->type==IC_GS) {
-      if(cur->type==IC_GS)
-	fsh=HashFind("__Gs",Fs->hash_table,HTT_FUN);
-      else
-	fsh=HashFind("__Fs",Fs->hash_table,HTT_FUN);
+      fsh=HashFind(cur->type==IC_GS ? "__Gs" : "__Fs",Fs->hash_table,HTT_FUN);
       ci=CirNew(cc);
       ci->type=IC_IMM_I64;
-      ci->imm_i64=0;
-      if(fsh)
-	ci->imm_i64=fsh(CHashFun*)->exe_addr;
+      ci->imm_i64 = fsh ? fsh(CHashFun*)->exe_addr : 0;
       ci->ic_class=cmp.internal_types[RT_I64-RT_I0];
       ci->raw=RT_I64;
       CirInsAfter(cc,cur,ci);
@@ -692,9 +705,7 @@ skip_convert:;
         //grow toward the frame base, so naming the slot first made tmp_buf[256]
         //overlap _dst and formatted bytes overwrote the pointer.
         foff_lookup[idx].i32[0]=mlst->offset;
-        foff+=mlst->member_class->size*mlst->dim.total_cnt;
-        if(foff&(align-1))
-          foff+=align-(foff&(align-1)); //Align to 8
+        foff=AlignUp8(foff+mlst->member_class->size*mlst->dim.total_cnt); //Align to 8
         mlst->offset=foff;
         foff_lookup[idx].i32[1]=foff;
         #else 
@@ -719,24 +730,19 @@ skip_convert:;
           //x1
           //....
           //x8 <<=offset
-          foff+=mlst->member_class->size*mlst->dim.total_cnt;  
-          if(foff&(align-1))
-            foff+=align-(foff&(align-1)); //Align to 8
+          foff=AlignUp8(foff+mlst->member_class->size*mlst->dim.total_cnt); //Align to 8
           mlst->offset=foff;
           foff_lookup[idx].i32[1]=foff;
 	}
 #endif
       } else {
 //Assign  them a spot on the stack for debugging purposes
-	foff+=8;
-        if(foff&7)
-          foff+=8-(foff&7); //Align to 8
+	foff=AlignUp8(foff+8); //Align to 8
 	mlst->offset=foff;
 found_offset:;;
       }
     }
-    if(foff&7)
-      foff+=8-(foff&7); //Align to 8    
+    foff=AlignUp8(foff); //Align to 8
     cc->htc.fun->size=foff+16;
   }
 
@@ -821,8 +827,7 @@ next_raw:;
           statics_sz=send;
       }
     }
-    if(statics_sz&7)
-      statics_sz+=8-(statics_sz&7);
+    statics_sz=AlignUp8(statics_sz);
   }
   // Reinterpret the few HolyC-specific opcodes in place; no C IR graph is
   // built and no per-node FFI call is made.
@@ -846,9 +851,7 @@ next_raw:;
   hm.cache_fs_sym=&cg_fs_sym;
   hm.cache_gs_sym=&cg_gs_sym;
   hm.cc_flags=cc->flags;
-  hm.aot_rip=0;
-  if(cc->flags&CCF_AOT_COMPILE)
-    hm.aot_rip=cc->aotc->rip;
+  hm.aot_rip = cc->flags&CCF_AOT_COMPILE ? cc->aotc->rip : 0;
   hm.dbg_min_line=cc->min_line;
   hm.dbg_max_line=cc->max_line;
   hm.stat_nam=stat_nam;
@@ -884,11 +887,7 @@ next_raw:;
   hm.reported_min_ln=&reported_min_ln;
   hm.reported_max_ln=&reported_max_ln;
   hm.undef_label=&dumb_crap_apple;
-  hm.is_aot=0;
-  if(cc->flags&CCF_AOT_COMPILE)
-    hm.is_aot=1;
-  if(has_raw_bytes)
-    hm.is_aot|=2;
+  hm.is_aot = (cc->flags&CCF_AOT_COMPILE ? 1 : 0) | (has_raw_bytes ? 2 : 0);
   // The offset pass leaves mlst on the LAST member; the prologue always
   // starts from the head of the function's argument list.
   AiwniosPrologue(cc,hm.fun_size,hm.mlst,hm.argc);
@@ -917,12 +916,8 @@ next_raw:;
   // side keeps backend_user_data0 across compiles, so a stale function name
   // would let the Cranelift inliner register a 3-node initializer thunk as
   // that function's body and replace the real call with `return 1`.
-  if (cc->flags&CCF_AOT_COMPILE) {
-    if (cc->htc.fun)
-      CL_AotSetFunName(acc,cc->htc.fun->str);
-    else
-      CL_AotSetFunName(acc,NULL);
-  }
+  if (cc->flags&CCF_AOT_COMPILE)
+    CL_AotSetFunName(acc,cc->htc.fun ? cc->htc.fun->str : NULL);
 #ifdef TARGET_WASM
   if (cc->flags&CCF_AOT_COMPILE)
     CL_AotSlotReset();
@@ -936,13 +931,8 @@ next_raw:;
      addresses are process-local). */
   if (cc->flags&CCF_AOT_COMPILE) {
     I64 nslot=CL_AotSlotCount(),sk;
-    for(sk=0;sk<nslot;sk++) {
-      tmpaie=CAlloc(sizeof(CAOTImportExport));
-      tmpaie->type=IET_WASM_SYM;
-      tmpaie->rip=CL_AotSlotAddress(sk)(I64);
-      tmpaie->str=StrNew(CL_AotSlotName(sk));
-      QueIns(tmpaie,cc->aot->last_ie);
-    }
+    for(sk=0;sk<nslot;sk++)
+      AOTAddIE(cc,IET_WASM_SYM,CL_AotSlotName(sk),CL_AotSlotAddress(sk)(I64));
     if (res_sz)
       *res_sz=0;
   }
@@ -955,21 +945,12 @@ next_raw:;
       U8 *site,*nm;
       I64 aoff,typ;
       CL_AotAsmRelocAt(k,&site,&nm,&aoff,&typ);
-      tmpaie=CAlloc(sizeof(CAOTImportExport));
-      tmpaie->type=typ;
       //An ABS asm immediate naming a GLOBAL var must write the VALUE held at
       //the symbol's slot, not the slot address.  The slot is filled by an
       //IET_MAIN thunk in LoadPass2, so defer the deref to LoadPass3.
-      if(typ==IET_ASM_IMM32||typ==IET_ASM_IMM64) {
-        CHash *gh=HashFind(nm,cc->htc.glbl_hash_table,HTT_GLBL_VAR,1);
-        if(gh) {
-          if(typ==IET_ASM_IMM32) tmpaie->type=IET_ASM_IMM_DEREF32;
-          else tmpaie->type=IET_ASM_IMM_DEREF64;
-        }
-      }
-      tmpaie->str=StrNew(nm);
-      tmpaie->rip=cc->aotc->rip+(site-machine_code);
-      tmpaie->offset=aoff;
+      if((typ==IET_ASM_IMM32||typ==IET_ASM_IMM64)&&
+         HashFind(nm,cc->htc.glbl_hash_table,HTT_GLBL_VAR,1))
+        typ = typ==IET_ASM_IMM32 ? IET_ASM_IMM_DEREF32 : IET_ASM_IMM_DEREF64;
 #ifdef TARGET_RISCV
       //nested CmpJoin contexts each have their own CAOT, but only the
       //root CAOT's next_ie list is written into the module patch table by
@@ -978,9 +959,9 @@ next_raw:;
       CAOT *root_aot=cc->aot;
       while(root_aot->parent_aot)
 	root_aot=root_aot->parent_aot;
-      QueIns(tmpaie,root_aot->last_ie);
+      AOTAddIE(cc,typ,nm,cc->aotc->rip+(site-machine_code),aoff,FALSE,root_aot);
 #else
-      QueIns(tmpaie,cc->aot->last_ie);
+      AOTAddIE(cc,typ,nm,cc->aotc->rip+(site-machine_code),aoff);
 #endif
     }
   }
@@ -1033,15 +1014,7 @@ next_raw:;
   //
   if(statics_sz&&!(cc->flags&CCF_AOT_COMPILE)) {
      dumb_static=CAlloc(statics_sz);
-     mlst=cc->htc.fun->member_lst_and_root;
-     for(idx=0;idx!=member_cnt;idx++) {
-       if(mlst->flags&MLF_STATIC) {
-	     if(mlst->static_data) {
-		    MemCpy(dumb_static+mlst->offset,mlst->static_data,mlst->member_class->size*mlst->dim.total_cnt);
-	     }
-       }
-       mlst=mlst->next;
-     }
+     CopyStaticData(dumb_static,cc->htc.fun->member_lst_and_root,member_cnt);
   }
   tmpgh=NULL;
   for(misc=cc->coc.coc_next_misc;misc!=&cc->coc.coc_next_misc;misc=misc->next) {
@@ -1061,15 +1034,7 @@ next_raw:;
             tmpgh->data=CAlloc(statics_sz);
 #endif
             cc->aotc->heap_glbls=tmpgh;
-            mlst=cc->htc.fun->member_lst_and_root;
-			for(idx=0;idx!=member_cnt;idx++) {
-			   if(mlst->flags&MLF_STATIC) {
-				 if(mlst->static_data) {
-					MemCpy(tmpgh->data+mlst->offset,mlst->static_data,mlst->member_class->size*mlst->dim.total_cnt);
-				 }
-			   }
-			   mlst=mlst->next;
-			 }
+            CopyStaticData(tmpgh->data,cc->htc.fun->member_lst_and_root,member_cnt);
           }
 #ifndef TARGET_WASM
           tmpghr=CAlloc(sizeof CAOTHeapGlblRef);
@@ -1102,28 +1067,16 @@ next_raw:;
 	    fill_user_data.cm=misc;
 	    fill_user_data.machine_code=machine_code;
 	    __HC_CodeMiscInterateThroughRefs(misc->addr,&AddShortReloc,&fill_user_data);
-          }else if(IsTLSReloc(misc)) {
-            tmpaie=CAlloc(sizeof(CAOTImportExport));
-            tmpaie->type=IET_IMM_I64;
-            tmpaie->str=StrNew(misc->h->str);
-            tmpaie->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
-            tmpaie->offset=misc->offset;
-            QueIns(tmpaie,cc->aot->last_ie);
-          } else if(misc->h->type&HTT_GLBL_VAR){
-            fill_user_data.cc=cc;
-	    fill_user_data.cm=misc;
-	    fill_user_data.machine_code=machine_code;
-	    if(!Globalify(misc->addr,&fill_user_data))
-		  goto norm_reloc;
-	  } else {
-	  norm_reloc:
-	    tmpaie=CAlloc(sizeof(CAOTImportExport));
-            tmpaie->type=IET_IMM_I64;
-            tmpaie->str=StrNew(misc->h->str);
-            tmpaie->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
-            tmpaie->offset=misc->offset;
-            QueIns(tmpaie,cc->aot->last_ie);
-	  }
+          } else if(!(misc->h->type&HTT_GLBL_VAR)||IsTLSReloc(misc)||
+                    !Globalify(misc->addr,({
+                      fill_user_data.cc=cc;
+                      fill_user_data.cm=misc;
+                      fill_user_data.machine_code=machine_code;
+                      &fill_user_data;
+                    }))) {
+            AOTAddIE(cc,IET_IMM_I64,misc->h->str,
+                     cc->aotc->rip+(misc->addr(U8*)-machine_code),misc->offset);
+          }
         }
 #endif
       } else {
@@ -1151,26 +1104,18 @@ next_raw:;
 #endif
     } else if(misc->addr!=INVALID_PTR&&misc->type==CMT_LABEL&&misc->str&&!StrNCmp("0x",misc->str,2)) {
 #ifndef TARGET_WASM
-      tmpabs=CAlloc(sizeof(CAOTAbsAddr));
-      tmpabs->next=cc->aotc->abss;
-      tmpabs->type=AAT_ADD_U64;
-      tmpabs->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
-      cc->aotc->abss=tmpabs;
-#endif	
+      EmitAbsAddr(cc,misc->addr,machine_code);
+#endif
       //W^X: misc->addr is the exec alias on OpenBSD/NetBSD,so write the
       //absolute value through the runtime helper (maps to the RW alias).
       tmpimm=Str2I64(misc->str);
       WriteProtectMemCpy(misc->addr,&tmpimm,8);
     } else if(misc->addr!=INVALID_PTR&&misc->type==CMT_JMP_TABLE&&cc->flags&CCF_AOT_COMPILE) {
       for(idx=0;idx<misc->range;idx++) {
-        tmpabs=CAlloc(sizeof(CAOTAbsAddr));
-        tmpabs->next=cc->aotc->abss;
-        tmpabs->type=AAT_ADD_U64;
         table_ptr=misc->addr2(U8*)+8*idx;
         foff=cc->aotc->rip+(*table_ptr-machine_code(I64));
         WriteProtectMemCpy(table_ptr,&foff,8);
-        tmpabs->rip=cc->aotc->rip+((misc->addr2(U8*)+8*idx)-machine_code);
-        cc->aotc->abss=tmpabs;	
+        EmitAbsAddr(cc,table_ptr,machine_code);
       }
     }
   }
@@ -1231,98 +1176,69 @@ U8 *COCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
  *     HELP_IDX(U8[])
  * ...
  */
+static I64 DbgPutI64(U8 *to,I64 size,I64 v) {
+  if (to) (to+size)(I64*)[0]=v;
+  return size+sizeof(I64);
+}
+static I64 DbgPutU32(U8 *to,I64 size,U32 v) {
+  if (to) (to+size)(U32*)[0]=v;
+  return size+sizeof(U32);
+}
+static I64 DbgPutStr(U8 *to,I64 size,U8 *s) {
+  if (!s) s="";
+  if (to) StrCpy(to+size,s);
+  return size+StrLen(s)+1;
+}
+
 I64 __DbgInfoWrite(CHashTable *h,U8 *to) {
   I64 i,ln,size=0,min,max;
   CHashSrcSym *tmph;
-  CHashFun *,*pub_tmph;
+  CHashFun *pub_tmph;
   CHashClass *tmpc;
   CMemberLst *fun_mem;
   CDbgInfo *dbg_info;
-  U8 *start_ptr;
+  U8 *start_ptr,*help_idx,buffer[1024],*bptr=&buffer;
   U32 cnt;
-  U8 *src_link,buffer[1024],*bptr=&buffer;
   for (i=0;i<=h->mask;i++) {
     for(tmph=h->body[i];tmph;tmph=tmph->next) {
       if (tmph->src_link && !(tmph->type & (HTF_IMPORT | HTF_PRIVATE)) && (dbg_info=tmph->dbg_info)) {
         if((tmph->type&HTT_FUN)&&!(tmph(CHashFun*)->flags&(1<<Cf_EXTERN))) {
-	  if(to) (to+size)(I64*)[0]=tmph->type&(HTT_FUN|HTF_PUBLIC);
-	  size+=sizeof(I64);
-	  StrScan(tmph->src_link,"FL:%s,%d",&bptr,&ln);
-	  if(to) StrCpy(to+size,tmph->str);
-	  size+=StrLen(tmph->str)+1;
-	  if(to) StrCpy(to+size,buffer);
-	  size+=StrLen(buffer)+1;
-	  pub_tmph=HashFind(tmph->str,h,HTF_PUBLIC);
-          if(pub_tmph) {
-	    if(pub_tmph->idx) {
-	      if(to) StrCpy(to+size,pub_tmph->idx);
-	      size+=StrLen(pub_tmph->idx)+1;
-	      goto wrote_help_idx;
-	    }
-	  }
-	  if(tmph->idx) {
-	    if(to) StrCpy(to+size,tmph->idx);
-	    size+=StrLen(tmph->idx)+1;
-	  } else {
-	    if(to) StrCpy(to+size,"");
-	    size+=StrLen("")+1;
-	  }
-wrote_help_idx:
-	  min=dbg_info->min_line;
-	  max=dbg_info->max_line;
-	  if(to) (to+size)(U32*)[0]=min;
-	  if(to) (to+size)(U32*)[1]=max;
-	  size+=2*sizeof(U32);
-	  max-=min;
-	  min-=min;
-	  start_ptr=dbg_info->body[0];
-	  for(ln=0;ln<=max+1;ln++) {
-      if(dbg_info->body[ln]&&dbg_info->body[ln]>=start_ptr) {
-	      if(to) (to+size)(U32*)[0]=dbg_info->body[ln]-start_ptr;
-	  } else {
-	      if(to) (to+size)(U32*)[0]=0;
-	  }
-      size+=4;      
-	  }
-	  if(to) (to+size)(U32*)[0]=tmph(CHashFun*)->size;
-	  size+=4;
-	  fun_mem=tmph(CHashFun*)->member_lst_and_root;
-	  for(cnt=0;fun_mem;fun_mem=fun_mem->next)
-	    cnt++;
-	  if(to) (to+size)(U32*)[0]=cnt;
-	  size+=4;
-	  fun_mem=tmph(CHashFun*)->member_lst_and_root;
-	  for(;fun_mem;fun_mem=fun_mem->next) {
-	    if(to) StrCpy(to+size,fun_mem->str);
-	    size+=StrLen(fun_mem->str)+1;
-            tmpc=fun_mem->member_class;
-            tmpc-=tmpc->ptr_stars_cnt;
-            if(tmpc->str) {
-	      if(to) StrCpy(to+size,tmpc->str);
-	      size+=StrLen(tmpc->str)+1;
-            } else {
-              if(to) to[size]=0;
-              size++;
-            }
-	    if(to) (to+size)(U32*)[0]=fun_mem->reg;
-	    size+=4;
-	    if(to) (to+size)(U32*)[0]=fun_mem->offset;
-	    size+=4;
-            if(to) (to+size)(U32*)[0]=fun_mem->member_class->ptr_stars_cnt;
-            size+=4;
-            if(to) (to+size)(U32*)[0]=fun_mem->dim.total_cnt;
-            size+=4;
-	  }
+          size=DbgPutI64(to,size,tmph->type&(HTT_FUN|HTF_PUBLIC));
+          StrScan(tmph->src_link,"FL:%s,%d",&bptr,&ln);
+          size=DbgPutStr(to,size,tmph->str);
+          size=DbgPutStr(to,size,buffer);
+          pub_tmph=HashFind(tmph->str,h,HTF_PUBLIC);
+          help_idx = (pub_tmph && pub_tmph->idx) ? pub_tmph->idx : tmph->idx;
+          size=DbgPutStr(to,size,help_idx);
+          min=dbg_info->min_line;
+          max=dbg_info->max_line;
+          size=DbgPutU32(to,size,min);
+          size=DbgPutU32(to,size,max);
+          max-=min;
+          start_ptr=dbg_info->body[0];
+          for(ln=0;ln<=max+1;ln++)
+            size=DbgPutU32(to,size,(dbg_info->body[ln]&&dbg_info->body[ln]>=start_ptr) ?
+              dbg_info->body[ln]-start_ptr : 0);
+          size=DbgPutU32(to,size,tmph(CHashFun*)->size);
+          fun_mem=tmph(CHashFun*)->member_lst_and_root;
+          for(cnt=0;fun_mem;fun_mem=fun_mem->next) cnt++;
+          size=DbgPutU32(to,size,cnt);
+          for(fun_mem=tmph(CHashFun*)->member_lst_and_root;fun_mem;fun_mem=fun_mem->next) {
+            size=DbgPutStr(to,size,fun_mem->str);
+            tmpc=fun_mem->member_class-fun_mem->member_class->ptr_stars_cnt;
+            size=DbgPutStr(to,size,tmpc->str);
+            size=DbgPutU32(to,size,fun_mem->reg);
+            size=DbgPutU32(to,size,fun_mem->offset);
+            size=DbgPutU32(to,size,fun_mem->member_class->ptr_stars_cnt);
+            size=DbgPutU32(to,size,fun_mem->dim.total_cnt);
+          }
         }
       } else if(tmph->type&HTT_HELP_FILE){
-        if(to) (to+size)(I64*)[0]=HTT_HELP_FILE;
-        size+=sizeof(I64);
-        if(to) StrCpy(to+size,tmph->str);
-        size+=StrLen(tmph->str)+1;
-        if(to) StrCpy(to+size,tmph->idx);
-        size+=StrLen(tmph->idx)+1;
+        size=DbgPutI64(to,size,HTT_HELP_FILE);
+        size=DbgPutStr(to,size,tmph->str);
+        size=DbgPutStr(to,size,tmph->idx);
       }
-  }
+    }
   }
   return size;
 }
@@ -1345,85 +1261,63 @@ U0 DbgInfoRead(U8 *file) {
     type=ptr(I64*)[0];
     ptr+=8;
     if(type&HTT_FUN) {
-      tmph=HashFind(ptr,Fs->hash_table,HTT_FUN);
-      ptr+=StrLen(ptr)+1;
-      fn=ptr;
-      ptr+=StrLen(ptr)+1;
-      idx=ptr;
-      ptr+=StrLen(ptr)+1;
-      min=ptr(U32*)[0];
-      max=ptr(U32*)[1];
-      ptr+=2*sizeof(U32);
+      tmph=HashFind(DbgGetStr(&ptr),Fs->hash_table,HTT_FUN);
+      fn=DbgGetStr(&ptr);
+      idx=DbgGetStr(&ptr);
+      min=DbgGetU32(&ptr);
+      max=DbgGetU32(&ptr);
       if(max<min) break;
       if(tmph&&tmph->type&HTT_FUN) {
         tmph->type|=type; //type may include HTF_PUBLIC
         Free(tmph->src_link);
         Free(tmph->idx);
         Free(tmph->dbg_info);
-        if(StrLen(idx))
-	  tmph->idx=StrNew(idx);
-        else
-	  tmph->idx=NULL;
+        tmph->idx = *idx ? StrNew(idx) : NULL;
         tmph->src_link=MStrPrint("FL:%s,%d",fn,min);
         tmph->dbg_info=CAlloc(sizeof(CDbgInfo)+sizeof(I64)*(max-min+1));
         tmph->dbg_info->min_line=min;
         tmph->dbg_info->max_line=max;
         for(ln=min;ln<=max+1;ln++) {
-	  tmph->dbg_info->body[ln-min]=tmph(CHashFun*)->exe_addr(U8*)+ptr(U32*)[ln-min];
-	  if(ln-min&&tmph->dbg_info->body[ln-min]==tmph(CHashFun*)->exe_addr)
-	    tmph->dbg_info->body[ln-min]=NULL;
+          tmph->dbg_info->body[ln-min]=tmph(CHashFun*)->exe_addr(U8*)+ptr(U32*)[ln-min];
+          if(ln-min&&tmph->dbg_info->body[ln-min]==tmph(CHashFun*)->exe_addr)
+            tmph->dbg_info->body[ln-min]=NULL;
         }
       }
-      ptr+=sizeof(U32)*(max-min+1+1);
-      if(tmph) tmph(CHashFun*)->size=ptr(I32*)[0];
-      ptr+=sizeof(U32);
-      max=ptr(U32*)[0];
-      ptr+=sizeof(U32);
-      tmpm=NULL;
-      tmpm2=NULL;
-      tmpm_start=NULL;
+      ptr+=sizeof(U32)*(max-min+2);
+      I32 fsz=DbgGetU32(&ptr);
+      if(tmph) tmph(CHashFun*)->size=fsz;
+      max=DbgGetU32(&ptr);
+      tmpm=tmpm2=tmpm_start=NULL;
       for(min=0;min!=max;min++) {
-        if(tmph) tmpm=CAlloc(sizeof(CMemberLst));
-        if(tmph) tmpm->str=StrNew(ptr);
-        ptr+=StrLen(ptr)+1;
-        tmpc=HashFind(ptr,Fs->hash_table,HTT_CLASS|HTT_INTERNAL_TYPE);
-        if(tmph) tmpm->member_class=tmpc;
-        ptr+=StrLen(ptr)+1;
-        //If we couldn't find a class,continue
-        if(!tmpc) {
-          if(tmpm) Free(tmpm->str);
-          Free(tmpm);
-          ptr+=16;
-          goto next;
-        } 
-	if(tmph) tmpm->reg=ptr(U32*)[0];
-	ptr+=4;
-        if(tmph) tmpm->offset=ptr(I32*)[0];
-        ptr+=4;
-        if(tmpm) tmpm->member_class+=ptr(U32*)[0]; //In TempleOS,the next class is a "pointer star"
-        ptr+=4;
-        if(tmpm) tmpm->dim.total_cnt=tmpm->dim.cnt=ptr(U32*)[0];
-        ptr+=4;
-        if(!tmpm_start) tmpm_start=tmpm;
-        if(tmpm2) tmpm2->next=tmpm;
-        tmpm2=tmpm;
-        next:;
+        U8 *mname=DbgGetStr(&ptr);
+        tmpc=HashFind(DbgGetStr(&ptr),Fs->hash_table,HTT_CLASS|HTT_INTERNAL_TYPE);
+        U32 mreg=DbgGetU32(&ptr);
+        I32 moff=DbgGetU32(&ptr);
+        U32 mstars=DbgGetU32(&ptr);
+        U32 mdim=DbgGetU32(&ptr);
+        if(tmpc&&tmph) {
+          tmpm=CAlloc(sizeof(CMemberLst));
+          tmpm->str=StrNew(mname);
+          tmpm->member_class=tmpc+mstars; //In TempleOS,the next class is a "pointer star"
+          tmpm->reg=mreg;
+          tmpm->offset=moff;
+          tmpm->dim.total_cnt=tmpm->dim.cnt=mdim;
+          if(!tmpm_start) tmpm_start=tmpm;
+          if(tmpm2) tmpm2->next=tmpm;
+          tmpm2=tmpm;
+        }
       }
       if(tmph) {
         tmpm=tmph(CHashFun*)->member_lst_and_root;
         for(;tmpm&&tmpm->next;tmpm=tmpm->next);
-        if(tmpm)
-	  tmpm->next=tmpm_start;
-        else
-	  tmph(CHashFun*)->member_lst_and_root=tmpm_start;
+        if(tmpm) tmpm->next=tmpm_start;
+        else tmph(CHashFun*)->member_lst_and_root=tmpm_start;
       }
-    } else if(type&HTT_HELP_FILE) {
+    } else if(type&HTT_HELP_FILE){
       tmph=CAlloc(sizeof(CHashSrcSym));
       tmph->type=HTF_PUBLIC|HTT_HELP_FILE;
-      tmph->str=StrNew(ptr);
-      ptr+=StrLen(ptr)+1;
-      tmph->idx=StrNew(ptr);
-      ptr+=StrLen(ptr)+1;
+      tmph->str=StrNew(DbgGetStr(&ptr));
+      tmph->idx=StrNew(DbgGetStr(&ptr));
       HashAdd(tmph,Fs->hash_table);
     }
   }

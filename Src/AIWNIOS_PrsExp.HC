@@ -43,23 +43,11 @@ U0 CirFreeAll(CCmpCtrl *cc) {
 }
 
 //Parse-stack helpers.  The stacks store node indices (0 == no node).
-U0 CirPush2(CCmpCtrl *cc,CIRNode *n) {
-  I64 idx=0;
-  if(n) idx=n->idx;
-  PrsPush2(cc->ps,idx);
-}
-
-U0 CirPush3(CCmpCtrl *cc,CIRNode *n) {
-  I64 idx=0;
-  if(n) idx=n->idx;
-  PrsPush3(cc->ps,idx);
-}
-
+U0 CirPush2(CCmpCtrl *cc,CIRNode *n) { PrsPush2(cc->ps,n ? n->idx : 0); }
+U0 CirPush3(CCmpCtrl *cc,CIRNode *n) { PrsPush3(cc->ps,n ? n->idx : 0); }
 CIRNode *CirPop2(CCmpCtrl *cc) {
   I64 idx=PrsPop2(cc->ps);
-  if(!idx)
-    return NULL;
-  return cc->ir->node[idx];
+  return idx ? cc->ir->node[idx] : NULL;
 }
 
 //Thin compatibility wrappers: nodes come from the flat CirNew arena and the
@@ -68,24 +56,50 @@ CIRNode *RpnAlloc(CCmpCtrl *cc) {
   return CirNew(cc);
 }
 
-// Allocator for the I64-immediate nodes that pointer arithmetic emits.  Keeps
-// the lock flag and type initialization in one place.
-CIRNode *NewImmI64(CCmpCtrl *cc,I64 val,CHashClass *cls) {
+static CIRNode *CirTop(CCmpCtrl *cc) {
+  return cc->ir->node[cc->coc.coc_ir_head->next];
+}
+
+static CHashClass *RtCls(I64 rt) {
+  return cmp.internal_types[rt-RT_I0];
+}
+
+static CIRNode *RpnNewLocked(CCmpCtrl *cc,I64 type,CHashClass *cls=NULL) {
   CIRNode *n=RpnAlloc(cc);
   if(cc->lock_cnt) n->ic_flags|=ICF_LOCK;
-  n->type=IC_IMM_I64;
-  n->imm_i64=val;
+  n->type=type;
   n->ic_class=cls;
   return n;
 }
 
-// Variant whose class is assigned by the caller (pointer-scale immediates).
-CIRNode *NewImmI64Raw(CCmpCtrl *cc,I64 val) {
-  CIRNode *n=RpnAlloc(cc);
-  if(cc->lock_cnt) n->ic_flags|=ICF_LOCK;
-  n->type=IC_IMM_I64;
+// Allocator for the I64-immediate nodes that pointer arithmetic emits.  Keeps
+// the lock flag and type initialization in one place.
+CIRNode *NewImmI64(CCmpCtrl *cc,I64 val,CHashClass *cls=NULL) {
+  CIRNode *n=RpnNewLocked(cc,IC_IMM_I64,cls);
   n->imm_i64=val;
   return n;
+}
+
+static I64 PrsFunBeforeFlag(I64 flags,CHashClass *cls) {
+  return (cls && cls->type&HTT_FUN) ? flags|PEF_FUN_BEFORE : flags&~PEF_FUN_BEFORE;
+}
+
+static U0 CirJoinArmTypes(CHashClass *tcls,CArrayDim *tdim,I64 traw,
+                          CHashClass *fcls,CArrayDim *fdim,I64 fraw,
+                          CHashClass **_rcls,CArrayDim **_rdim,I64 *_rraw) {
+  if(traw==RT_F64||fraw==RT_F64) {
+    *_rraw=RT_F64;
+    *_rcls=cmp.internal_types[RT_F64-RT_I0];
+    *_rdim=NULL;
+  } else if(traw==RT_PTR||(tcls&&tcls->ptr_stars_cnt)||tdim) {
+    *_rraw=RT_PTR; *_rcls=tcls; *_rdim=tdim;
+  } else if(fraw==RT_PTR||(fcls&&fcls->ptr_stars_cnt)||fdim) {
+    *_rraw=RT_PTR; *_rcls=fcls; *_rdim=fdim;
+  } else {
+    *_rraw = (traw==RT_U64&&fraw==RT_U64) ? RT_U64 : RT_I64;
+    *_rcls = tcls ?: fcls;
+    *_rdim=NULL;
+  }
 }
 
 U0 RpnArenaFreeAll(CCmpCtrl *cc) {
@@ -155,204 +169,86 @@ CHashClass *AssignRawTypeToNode(CCmpCtrl *cc,CIRNode *r) {
   if(r->ic_class)
     return r->ic_class;
   switch(r->type) {
-    break;case IC_IMM_I64: return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_IMM_F64: return r->ic_class=cmp.internal_types[RT_F64-RT_I0];
-    break;case IC_STR_CONST: return r->ic_class=cmp.internal_types[RT_PTR-RT_I0];
-    break;case IC_ADDR_IMPORT:
-    if(r->glbl_var->type&HTT_FUN) {
-      return r->glbl_var;
-    } else if(r->glbl_var->type&HTT_GLBL_VAR) {
-      if(r->glbl_var->fun_ptr) {
-        return r->ic_class=cmp.internal_types[RT_PTR-RT_I0];
+    case IC_IMM_I64: case IC_SIZEOF: case IC_TO_I64: case IC_TO_BOOL:
+    case IC_NOT: case IC_MAX_I64: case IC_MIN_I64: case IC_FS: case IC_GS:
+    case IC_BT: case IC_BTS: case IC_BTR: case IC_BTC:
+    case IC_LBTS: case IC_LBTR: case IC_LBTC:
+    case IC_EQU_EQU: case IC_NOT_EQU: case IC_LESS: case IC_GREATER_EQU:
+    case IC_GREATER: case IC_LESS_EQU:
+    case IC_AND_AND: case IC_OR_OR: case IC_XOR_XOR:
+      return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
+    case IC_MAX_U64: case IC_MIN_U64:
+      return r->ic_class=cmp.internal_types[RT_U64-RT_I0];
+    case IC_IMM_F64: case IC_TO_F64: case IC_POWER: case IC_SQR:
+      return r->ic_class=cmp.internal_types[RT_F64-RT_I0];
+    case IC_STR_CONST:
+      return r->ic_class=cmp.internal_types[RT_PTR-RT_I0];
+    case IC_TOUPPER:
+      return r->ic_class=cmp.internal_types[RT_U8-RT_I0];
+    case IC_HOLYC_TYPECAST:
+      return r->ic_class;
+    case IC_ADDR_IMPORT:
+      if(r->glbl_var->type&HTT_FUN)
+        return r->glbl_var;
+      if(r->glbl_var->type&HTT_GLBL_VAR)
+        return r->glbl_var->fun_ptr ?
+          (r->ic_class=cmp.internal_types[RT_PTR-RT_I0]) :
+          (r->ic_class=AddrOfType(r->glbl_var->var_class));
+      throw('Compiler');
+    case IC_HEAP_GLBL:
+      r->ic_dim=r->glbl_var->dim.next;
+      return r->ic_class=r->glbl_var->var_class;
+    case IC_TYPE: case IC_GET_LABEL: case IC_REG: case IC_PUSH_CMP:
+      throw('Compiler');
+    case IC_COMMA: case IC_COM: case IC_UNARY_MINUS:
+      r->ic_class=AssignRawTypeToNode(cc,cc->ir->node[r->next]);
+      r->ic_dim=cc->ir->node[r->next]->ic_dim;
+      return r->ic_class;
+    case IC_ADDR:
+      //Address of array reduces to itself
+      if(cc->ir->node[r->arg1]->ic_dim) {
+        r->ic_dim=cc->ir->node[r->arg1]->ic_dim;
+        return r->ic_class=CirArg1Cls(cc,r);
       }
-      return r->ic_class=AddrOfType(r->glbl_var->var_class);
-    }
-    throw('Compiler');
-    break;case IC_HEAP_GLBL:
-    r->ic_dim=r->glbl_var->dim.next;
-    return r->ic_class=r->glbl_var->var_class;
-    break;case IC_SIZEOF:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_TYPE:
-    goto unimp;
-    break;case IC_GET_LABEL:
-    goto unimp;
-    break;case IC_REG:
-    goto unimp;
-    break;case IC_TO_I64: return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_TO_F64: return r->ic_class=cmp.internal_types[RT_F64-RT_I0];
-    break;case IC_TO_BOOL: return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_TOUPPER: return r->ic_class=cmp.internal_types[RT_U8-RT_I0];
-    break;case IC_HOLYC_TYPECAST: return r->ic_class;
-    break;case IC_COMMA:
-    r->ic_dim=cc->ir->node[r->next]->ic_dim;
-    return r->ic_class=AssignRawTypeToNode(cc,cc->ir->node[r->next]);
-    break;case IC_ADDR:
-    //Address of array reduces to itself
-    if(cc->ir->node[r->arg1]->ic_dim) {
+      return r->ic_class=AddrOfType(AssignRawTypeToNode(cc,cc->ir->node[r->next]));
+    case IC_DEREF: case IC_DEREF_PP:
       r->ic_class=CirArg1Cls(cc,r);
       r->ic_dim=cc->ir->node[r->arg1]->ic_dim;
-      return CirArg1Cls(cc,r);
-    }
-    return r->ic_class=AddrOfType(AssignRawTypeToNode(cc,cc->ir->node[r->next]));
-    break;case IC_COM: //bitwiase COMMPLEMENT
-    r->ic_class=AssignRawTypeToNode(cc,cc->ir->node[r->next]);
-    r->ic_dim=cc->ir->node[r->next]->ic_dim;
-    return r->ic_class;
-    break;case IC_NOT:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_UNARY_MINUS:
-    r->ic_class=AssignRawTypeToNode(cc,cc->ir->node[r->next]);
-    r->ic_dim=cc->ir->node[r->next]->ic_dim;
-    return r->ic_class;
-    break;case IC_DEREF:
-deref:
-    r->ic_class=CirArg1Cls(cc,r);
-    r->ic_dim=cc->ir->node[r->arg1]->ic_dim;
-    if(r->ic_dim)
-      r->ic_dim=r->ic_dim->next;
-    else
-      r->ic_class=DerefType(r->ic_class);
-    return r->ic_class;
-    break;case IC_DEREF_PP: goto deref;
-    break;case IC__PP:
-    return r->ic_class=CirArg1Cls(cc,r);
-    break;case IC__MM:
-    return r->ic_class=CirArg1Cls(cc,r);
-    break;case IC_PP_:
-    return r->ic_class=CirArg1Cls(cc,r);
-    break;case IC_MM_:
-    return r->ic_class=CirArg1Cls(cc,r);
-    break;case IC_SHL:
-binop:
-    switch(r->type) {
-      break;case IC_SUB:
+      if(r->ic_dim) r->ic_dim=r->ic_dim->next;
+      else r->ic_class=DerefType(r->ic_class);
+      return r->ic_class;
+    case IC__PP: case IC__MM: case IC_PP_: case IC_MM_:
+      return r->ic_class=CirArg1Cls(cc,r);
+    case IC_SHL: case IC_SHR: case IC_SHL_CONST: case IC_SHR_CONST:
+    case IC_MUL: case IC_DIV: case IC_MOD: case IC_AND: case IC_OR: case IC_XOR:
+    case IC_ADD: case IC_SUB: case IC_ADD_CONST: case IC_SUB_CONST:
+      if(r->type==IC_SUB && IsPtrNode(cc->ir->node[r->arg1]) && IsPtrNode(cc->ir->node[r->arg2]))
+        return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
+      if(r->type==IC_ADD) {
+        if(cc->ir->node[r->arg1]->ic_dim)
+          r->ic_dim=cc->ir->node[r->arg1]->ic_dim;
+        else if(cc->ir->node[r->arg2]->ic_dim)
+          r->ic_dim=cc->ir->node[r->arg2]->ic_dim;
+        else if(CirArg1Cls(cc,r)->ptr_stars_cnt)
+          return r->ic_class=CirArg1Cls(cc,r);
+        else if(CirArg2Cls(cc,r)->ptr_stars_cnt)
+          return r->ic_class=CirArg2Cls(cc,r);
+      }
       rt1=CirArg1Cls(cc,r)->raw_type;
       rt2=CirArg2Cls(cc,r)->raw_type;
-      if(IsPtrNode(cc->ir->node[r->arg1])&&IsPtrNode(cc->ir->node[r->arg2]))
-        return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-      default:
-binop_dft:
-      rt1=CirArg1Cls(cc,r)->raw_type;
-      rt2=CirArg2Cls(cc,r)->raw_type;  
-      if(rt1>rt2)
-        return r->ic_class=CirArg1Cls(cc,r);
-      return r->ic_class=CirArg2Cls(cc,r);    
-      break;case IC_ADD:
-      if(cc->ir->node[r->arg1]->ic_dim)
+      return r->ic_class = rt1>rt2 ? CirArg1Cls(cc,r) : CirArg2Cls(cc,r);
+    case IC_ASSIGN: case IC_ASSIGN_PP: case IC_ASSIGN_MM:
+    case IC_SHL_EQU: case IC_SHR_EQU: case IC_MUL_EQU: case IC_DIV_EQU:
+    case IC_MOD_EQU: case IC_AND_EQU: case IC_OR_EQU: case IC_XOR_EQU:
+    case IC_ADD_EQU: case IC_SUB_EQU:
+      if(cc->ir->node[r->arg1]->ic_dim) {
         r->ic_dim=cc->ir->node[r->arg1]->ic_dim;
-      else if(cc->ir->node[r->arg2]->ic_dim)
-        r->ic_dim=cc->ir->node[r->arg2]->ic_dim;
-      else if(CirArg1Cls(cc,r)->ptr_stars_cnt)
         return r->ic_class=CirArg1Cls(cc,r);
-      else if(CirArg2Cls(cc,r)->ptr_stars_cnt)
-        return r->ic_class=CirArg2Cls(cc,r);
-      goto binop_dft;
-    }
-    break;
-    case IC_MAX_I64:
-    case IC_MIN_I64:
-    case IC_FS:
-    case IC_GS:
-    case IC_BT:
-    case IC_BTS:
-    case IC_BTR:
-    case IC_BTC:
-    case IC_LBTS:
-    case IC_LBTR:
-    case IC_LBTC:
-    r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;
-    case IC_MAX_U64:
-    case IC_MIN_U64:
-    r->ic_class=cmp.internal_types[RT_U64-RT_I0];
-    break;
-    break;case IC_SHR:
-    goto binop;
-    break;case IC_SHL_CONST:
-    goto binop;
-    break;case IC_SHR_CONST:
-    goto binop;
-    break;case IC_POWER:
-    case IC_SQR:
-    return r->ic_class=cmp.internal_types[RT_F64-RT_I0];
-    break;case IC_MUL:
-    goto binop;
-    break;case IC_DIV:
-    goto binop;
-    break;case IC_MOD:
-    goto binop;
-    break;case IC_AND:
-    goto binop;
-    break;case IC_OR:
-    goto binop;
-    break;case IC_XOR:
-    goto binop;
-    break;case IC_ADD:
-    goto binop;
-    break;case IC_SUB:
-    goto binop;
-    break;case IC_ADD_CONST:
-    goto binop;
-    break;case IC_SUB_CONST:
-    goto binop;
-    break;case IC_EQU_EQU:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_NOT_EQU:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_LESS:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_GREATER_EQU:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_GREATER:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_LESS_EQU:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_PUSH_CMP: //???
-unimp:
-    throw('Compiler');
-    break;case IC_AND_AND:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_OR_OR:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_XOR_XOR:
-    return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    break;case IC_ASSIGN:
-assign:
-    if(cc->ir->node[r->arg1]->ic_dim) {
-      r->ic_dim=cc->ir->node[r->arg1]->ic_dim;
-      return r->ic_class=CirArg1Cls(cc,r);
-    }
-    if(CirArg1Cls(cc,r)->raw_type<RT_I64)
-      return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    return r->ic_class=CirArg1Cls(cc,r);
-    break;case IC_ASSIGN_PP:
-    goto assign;
-    break;case IC_ASSIGN_MM:
-    goto assign;
-    break;case IC_SHL_EQU:
-    goto assign;
-    break;case IC_SHR_EQU:
-    goto assign;
-    break;case IC_MUL_EQU:
-    goto assign;
-    break;case IC_DIV_EQU:
-    goto assign;
-    break;case IC_MOD_EQU:
-    goto assign;
-    break;case IC_AND_EQU:
-    goto assign;
-    break;case IC_OR_EQU:
-    goto assign;
-    break;case IC_XOR_EQU:
-    goto assign;
-    break;case IC_ADD_EQU:
-    goto assign;
-    break;case IC_SUB_EQU:
-    goto assign;
-    //TODO actually do something
-    break;default: 
-    return r->ic_class=cmp.internal_types[RT_U0-RT_I0];
+      }
+      return r->ic_class = CirArg1Cls(cc,r)->raw_type<RT_I64 ?
+        cmp.internal_types[RT_I64-RT_I0] : CirArg1Cls(cc,r);
+    default:
+      return r->ic_class=cmp.internal_types[RT_U0-RT_I0];
   }
 }
 
@@ -384,12 +280,7 @@ U0 PrsOffsetOf(CCmpCtrl *cc)
     i+=tmpm->offset;
     tmpc=tmpm->member_class;
   } while (Lex(cc)=='.');
-  RPNAddNew(
-    cc,
-    IC_IMM_I64,
-    i,
-    cmp.internal_types[RT_I64-RT_I0]
-  );
+  RPNAddNew(cc,IC_IMM_I64,i,RtCls(RT_I64));
 }
 U0 PrsSizeOf(CCmpCtrl *cc)
 {
@@ -439,12 +330,7 @@ pu_sizeof_member:
     while (Lex(cc)=='*');
     i=sizeof(U8 *);
   }
-  RPNAddNew(
-    cc,
-    IC_IMM_I64,
-    i,
-    cmp.internal_types[RT_I64-RT_I0],
-  );
+  RPNAddNew(cc,IC_IMM_I64,i,RtCls(RT_I64));
 }
 extern CIRNode *DumpRPN(CCmpCtrl *cc,CIRNode *rpn,I64 indent=0);
 CIRNode *ICNext(CCmpCtrl *cc,CIRNode *rpn) {
@@ -565,6 +451,40 @@ U0 BeTagScalarAddr(CIRNode *dst,CHashClass *cls) {
   }
 }
 #endif
+static CIRNode *CirEmitAddrScale(CCmpCtrl *cc,CIRNode *rpn,CIRNode *idx_node,
+                                 CIRNode *scale_node,Bool is_arg1) {
+  CIRNode *mul=RpnNewLocked(cc,IC_MUL,cmp.internal_types[RT_I64-RT_I0]);
+  mul->length=CIR_ADDR_SCALE;
+  mul->arg1=idx_node->idx;
+  mul->arg2=scale_node->idx;
+  CirSetArg1Cls(cc,mul,cmp.internal_types[RT_I64-RT_I0]);
+  CirSetArg2Cls(cc,mul,cmp.internal_types[RT_I64-RT_I0]);
+  mul->ic_line=rpn->ic_line;
+  if(is_arg1) {
+    rpn->arg1=mul->idx;
+    CirInsBefore(cc,idx_node,mul);
+  } else {
+    scale_node->ic_line=rpn->ic_line;
+    rpn->arg2=mul->idx;
+    CirInsAfter(cc,rpn,mul);
+  }
+  CirInsAfter(cc,mul,scale_node);
+  return mul;
+}
+
+static Bool CirFoldAotImportAdd(CCmpCtrl *cc,CIRNode *rpn,CIRNode *sym,CIRNode *imm) {
+  I64 width=1;
+  if(sym->type!=IC_ADDR_IMPORT||imm->type!=IC_IMM_I64)
+    return FALSE;
+  if(sym->ic_dim) width=sym->ic_class->size*sym->ic_dim->total_cnt;
+  else if(IsPtrNode(sym)) width=RPNPtrWidth(sym);
+  sym->ic_data(CCodeMisc*)->offset+=imm->imm_i64*width;
+  RPNDel(cc,rpn);
+  RPNDel(cc,imm);
+  CirPush3(cc,sym);
+  return TRUE;
+}
+
 U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
   CIRNode *rpn2,*a,*b,*rpn3;
   I64 width;
@@ -600,22 +520,16 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
         break;case IC_POWER:
 	a=ICNext(cc,rpn);
 	if(CirArg1Cls(cc,rpn)->raw_type!=RT_F64) {
-	  b=RpnAlloc(cc);
-	  if(cc->lock_cnt) b->ic_flags|=ICF_LOCK;
-	  b->type=IC_TO_F64;
-	  b->ic_class=cmp.internal_types[RT_F64-RT_I0];
+	  b=RpnNewLocked(cc,IC_TO_F64,cmp.internal_types[RT_F64-RT_I0]);
 	  CirInsBefore(cc,cc->ir->node[rpn->arg1],b);
 	  rpn->arg1=b->idx;
-	  CirSetArg1Cls(cc,rpn,cmp.internal_types[RT_F64-RT_I0]);
+	  CirSetArg1Cls(cc,rpn,b->ic_class);
 	}
 	if(CirArg2Cls(cc,rpn)->raw_type!=RT_F64) {
-	  b=RpnAlloc(cc);
-	  if(cc->lock_cnt) b->ic_flags|=ICF_LOCK;
-	  b->type=IC_TO_F64;
-	  b->ic_class=cmp.internal_types[RT_F64-RT_I0];
+	  b=RpnNewLocked(cc,IC_TO_F64,cmp.internal_types[RT_F64-RT_I0]);
 	  CirInsBefore(cc,cc->ir->node[rpn->arg2],b);
 	  rpn->arg2=b->idx;
-	  CirSetArg2Cls(cc,rpn,cmp.internal_types[RT_F64-RT_I0]);
+	  CirSetArg2Cls(cc,rpn,b->ic_class);
 	}
         rpn->type=IC_CALL_INDIRECT;
         rpn->ic_data=3;
@@ -626,18 +540,12 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
 	if(!powh)
 	  throw('Compiler');
         if(cc->flags&CCF_AOT_COMPILE||(powh->flags&(1<<Cf_EXTERN))) {
-	  b=RpnAlloc(cc);
-	  if(cc->lock_cnt) b->ic_flags|=ICF_LOCK;
-	  b->type=IC_ADDR_IMPORT;
+	  b=RpnNewLocked(cc,IC_ADDR_IMPORT,powh);
 	  b->ic_data=CodeMiscHashNew(cc,powh);
-	  b->ic_class=powh;
 	  AiwnAddrImportFinish(cc,b);
         } else {
-	  b=RpnAlloc(cc);
-	  if(cc->lock_cnt) b->ic_flags|=ICF_LOCK;
-	  b->type=IC_IMM_I64;
+	  b=RpnNewLocked(cc,IC_IMM_I64,powh);
 	  b->ic_data=powh->exe_addr;
-	  b->ic_class=powh;
           if(!(powh->type&HTF_IMPORT))
             b->length=0x4B43414C; // KCAL, as for an explicit Pow(x,y)
         }
@@ -705,47 +613,24 @@ U0 RPNAdd(CCmpCtrl *cc,CIRNode *rpn,Bool add_to_prs_stk=TRUE) {
         a=cc->ir->node[rpn->arg1];
         b=cc->ir->node[rpn->arg2];
         if(IsPtrNode(a)) {
-	  width=RPNPtrWidth(a);
-	  rpn2=NewImmI64(cc,width,cmp.internal_types[RT_I64-RT_I0]);
-	  if(IsPtrNode(b)) {
+	  rpn2=NewImmI64(cc,RPNPtrWidth(a),cmp.internal_types[RT_I64-RT_I0]);
+	  if(IsPtrNode(b))
 	    divide=TRUE;
-	  } else {
-//Use a's class for rpn
-	    rpn->ic_class=a->ic_class;          
-mul:
-	    rpn3=RpnAlloc(cc);
-	    if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
-	    rpn3->type=IC_MUL;
-	    rpn3->length=CIR_ADDR_SCALE;
-	    rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
-	    rpn3->arg2=rpn2->idx;
-	    CirSetArg1Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
-	    CirSetArg2Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
-	    rpn3->arg1=b->idx;
-	    rpn->arg2=rpn3->idx;
-	    rpn2->ic_line=rpn->ic_line;
-	    rpn3->ic_line=rpn->ic_line;
-	    CirInsAfter(cc,rpn,rpn3);
-	    CirInsAfter(cc,rpn3,rpn2);
+	  else {
+	    rpn->ic_class=a->ic_class;
+	    CirEmitAddrScale(cc,rpn,b,rpn2,FALSE);
 	  }
         }
         break;case IC_ADD_EQU:
       case IC_SUB_EQU:
         a=cc->ir->node[rpn->arg1];
         b=cc->ir->node[rpn->arg2];
-        if(a->ic_dim) {
-	  width=a->ic_class->size*a->ic_dim->total_cnt;
-	  rpn2=NewImmI64(cc,width,cmp.internal_types[RT_I64-RT_I0]);
-	  rpn->ic_dim=a->ic_dim;
-//Use a's class for rpn
+        if(a->ic_dim||IsPtrNode(a)) {
+	  width = a->ic_dim ? a->ic_class->size*a->ic_dim->total_cnt : RPNPtrWidth(a);
+	  rpn2=NewImmI64(cc,width,a->ic_dim ? cmp.internal_types[RT_I64-RT_I0] : NULL);
+	  if(a->ic_dim) rpn->ic_dim=a->ic_dim;
 	  rpn->ic_class=a->ic_class;
-	  goto mul;
-        } else if(IsPtrNode(a)) {
-	  width=RPNPtrWidth(a);
-	  rpn2=NewImmI64Raw(cc,width);
-//Use a's class for rpn
-	  rpn->ic_class=a->ic_class;
-	  goto mul;    
+	  CirEmitAddrScale(cc,rpn,b,rpn2,FALSE);
         }
         break;case IC_ADD:
         a=cc->ir->node[rpn->arg1];
@@ -758,72 +643,22 @@ mul:
 #endif
 #ifdef AIWN_AOT_IMPORT_FOLD
         //I will implement this later for ARM64
-        if(cc->flags&CCF_AOT_COMPILE) {
-	  if(a->type==IC_ADDR_IMPORT&&b->type==IC_IMM_I64) {
-	    width=1;
-	    if(a->ic_dim)
-	      width=a->ic_class->size*a->ic_dim->total_cnt;
-	    else if(IsPtrNode(a))
-	      width=RPNPtrWidth(a);
-	    a->ic_data(CCodeMisc*)->offset+=b->imm_i64*width;
-	    RPNDel(cc,rpn);
-	    RPNDel(cc,b);
-	    CirPush3(cc,a); //Put back on the stack
-	    return;
-	  }
-	  if(b->type==IC_ADDR_IMPORT&&a->type==IC_IMM_I64) {
-	    width=1;
-	    if(b->ic_dim)
-	      width=b->ic_class->size*b->ic_dim->total_cnt;
-	    else if(IsPtrNode(b))
-	      width=RPNPtrWidth(b);
-	    b->ic_data(CCodeMisc*)->offset+=a->imm_i64*width;
-	    RPNDel(cc,rpn);
-	    RPNDel(cc,a);
-	    CirPush3(cc,b); //Put back on the stack
-	    return;
-	  }
-        }
+        if((cc->flags&CCF_AOT_COMPILE)&&
+           (CirFoldAotImportAdd(cc,rpn,a,b)||CirFoldAotImportAdd(cc,rpn,b,a)))
+          return;
 #endif
-        if(a->ic_dim) {
-	  width=a->ic_class->size*a->ic_dim->total_cnt;
-	  rpn2=NewImmI64(cc,width,cmp.internal_types[RT_I64-RT_I0]);
-	  rpn->ic_dim=a->ic_dim;
-//Use a's class for rpn
+        if(a->ic_dim||IsPtrNode(a)) {
+	  width = a->ic_dim ? a->ic_class->size*a->ic_dim->total_cnt : RPNPtrWidth(a);
+	  rpn2=NewImmI64(cc,width,a->ic_dim ? cmp.internal_types[RT_I64-RT_I0] : NULL);
+	  if(a->ic_dim) rpn->ic_dim=a->ic_dim;
 	  rpn->ic_class=a->ic_class;
-	  goto mul;
-        } else if(IsPtrNode(a)) {
-	  width=RPNPtrWidth(a);
-	  rpn2=NewImmI64Raw(cc,width);
-//Use a's class for rpn
-	  rpn->ic_class=a->ic_class;
-	  goto mul;    
-        }
-        if(b->ic_dim) {
-	  width=b->ic_class->size*b->ic_dim->total_cnt;
-	  rpn2=NewImmI64(cc,width,cmp.internal_types[RT_PTR-RT_I0]);
-	  rpn->ic_dim=b->ic_dim;
+	  CirEmitAddrScale(cc,rpn,b,rpn2,FALSE);
+        } else if(b->ic_dim||IsPtrNode(b)) {
+	  width = b->ic_dim ? b->ic_class->size*b->ic_dim->total_cnt : RPNPtrWidth(b);
+	  rpn2=NewImmI64(cc,width,b->ic_dim ? cmp.internal_types[RT_PTR-RT_I0] : NULL);
+	  if(b->ic_dim) rpn->ic_dim=b->ic_dim;
 	  rpn->ic_class=b->ic_class;
-mul2:
-	  rpn3=RpnAlloc(cc);
-	  if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
-	  rpn3->type=IC_MUL;
-	  rpn3->length=CIR_ADDR_SCALE;
-	  rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
-	  rpn3->arg2=rpn2->idx;
-	  CirSetArg1Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
-	  CirSetArg2Cls(cc,rpn3,cmp.internal_types[RT_I64-RT_I0]);
-	  rpn3->arg1=a->idx;
-	  rpn->arg1=rpn3->idx;
-	  rpn3->ic_line=rpn->ic_line;
-	  CirInsBefore(cc,a,rpn3);
-	  CirInsAfter(cc,rpn3,rpn2);
-        } else if(IsPtrNode(b)) {
-	  width=RPNPtrWidth(b);
-	  rpn2=NewImmI64Raw(cc,width);
-//Use b's class for rpn
-	  rpn->ic_class=b->ic_class;
-	  goto mul2;    
+	  CirEmitAddrScale(cc,rpn,a,rpn2,TRUE);
         }
     } 
   }
@@ -942,17 +777,11 @@ cast_done:;
   }
   if(divide) {
     RPNAdd(cc,rpn2,add_to_prs_stk);
-    rpn3=RpnAlloc(cc);
-    if(cc->lock_cnt) rpn3->ic_flags|=ICF_LOCK;
-    rpn3->type=IC_DIV;
-    rpn3->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    RPNAdd(cc,rpn3,add_to_prs_stk);
+    RPNAdd(cc,RpnNewLocked(cc,IC_DIV,cmp.internal_types[RT_I64-RT_I0]),add_to_prs_stk);
   }
 } 
 CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool add_to_prs_stk=TRUE) {
-  CIRNode *rpn=RpnAlloc(cc);
-  if(cc->lock_cnt) rpn->ic_flags|=ICF_LOCK;
-  rpn->type=type;
+  CIRNode *rpn=RpnNewLocked(cc,type,cls);
   rpn->ic_data=data;
   // C __IC_CALL contract (c/aiwn_lexparser.h): arity lives in `length`;
   // HolyC historically kept arity+1 in ic_data.  Emit both fields here so
@@ -964,7 +793,6 @@ CIRNode *RPNAddNew(CCmpCtrl *cc,I64 type,I64 data=0,CHashClass *cls=NULL,Bool ad
   // vargs operand on the stack and mis-selects the varargs argc slot.
   if(type==IC_VARGS)
     rpn->length=data;
-  rpn->ic_class=cls;
   RPNAdd(cc,rpn,add_to_prs_stk);
   return rpn;
 }
@@ -990,14 +818,14 @@ pop:
         //
         //Address of array does nothing in terms of SYNTAX
         // But is used internaly so we check ONLY here.
-        r2=cc->ir->node[cc->coc.coc_ir_head->next];
+        r2=CirTop(cc);
 	if(!r2->idx) LexExcept(cc,"Can't get address of nothing at ");
         if(r2->ic_dim) {
           //rpn is arena-owned (RpnAlloc): leave it for RpnArenaFreeAll.
           goto next;
         }
       } else if(rpn->type==IC_DEREF) {
-         r2=cc->ir->node[cc->coc.coc_ir_head->next];
+         r2=CirTop(cc);
 	if(!r2->idx) LexExcept(cc,"Can't get derefernce nothing at ");
       }
       // Preserve the comparison boundary while there is still a parser
@@ -1038,55 +866,43 @@ CHashClass *PushFirstSize(CCmpCtrl *cc,CHashClass *first_c,CHashClass *param) {
   return cmp.internal_types[RT_I64-RT_I0];
 }
 
+static CHashClass *PrsEmitLastClass(CCmpCtrl *cc,CHashClass *last_c) {
+  while(last_c->ptr_stars_cnt)
+    last_c=DerefType(last_c);
+  CCodeMisc *cm=COCMiscNew(cc,CMT_STR_CONST);
+  cc->flags|=CCF_HAS_MISC_DATA;
+  cm->str=StrNew(last_c->str);
+  cm->st_len=StrLen(last_c->str)+1;
+  RPNAddNew(cc,IC_STR_CONST,cm,last_c=RtCls(RT_U8)+1);
+  return last_c;
+}
+
+static CHashClass *PrsEmitDftArg(CCmpCtrl *cc,CMemberLst *lst) {
+  Bool is_f64=lst->member_class->raw_type==RT_F64;
+  RPNAddNew(cc,is_f64 ? IC_IMM_F64 : IC_IMM_I64,lst->dft_val,
+            RtCls(is_f64 ? RT_F64 : RT_I64));
+  return lst->member_class;
+}
+
 //start_idx is the first argument not emitted yet.
 I64 ImplicitFunCall(CCmpCtrl *cc,CHashFun *fun,I64 start_idx=0,CHashClass *first_c=NULL) {
   I64 idx;
   CMemberLst *lst=fun->member_lst_and_root;
-  CHashClass *last_c=cc->ir->node[cc->coc.coc_ir_head->next]->ic_class;
-  CCodeMisc *cm;
-  for(idx=0;idx!=fun->arg_cnt;idx++) {
-    if(idx<start_idx)
-      goto next;
-    while(last_c->ptr_stars_cnt)
-      last_c=DerefType(last_c);
-    if(lst->flags&MLF_FIRSTSIZE) {
-      last_c=PushFirstSize(cc,first_c,lst->member_class);
-    } else if(lst->flags&MLF_LASTCLASS&&last_c) {
-      cm=COCMiscNew(cc,CMT_STR_CONST);
-      cc->flags|=CCF_HAS_MISC_DATA;
-      cm->str=StrNew(last_c->str);
-      cm->st_len=StrLen(last_c->str)+1;
-      RPNAddNew(
-          cc,
-          IC_STR_CONST,
-          cm,
-          last_c=cmp.internal_types[RT_U8-RT_I0]+1
-        );
-    } else if(lst->flags&(MLF_DFT_AVAILABLE|MLF_STR_DFT_AVAILABLE)) {
-      last_c=lst->member_class;
-      if(lst->member_class->raw_type==RT_F64) {
-        RPNAddNew(
-          cc,
-          IC_IMM_F64,
-          lst->dft_val,
-          cmp.internal_types[RT_F64-RT_I0]
-        );
-      } else {
-        RPNAddNew(
-          cc,
-          IC_IMM_I64,
-          lst->dft_val,
-          cmp.internal_types[RT_I64-RT_I0]
-        );
-      }
-    } else if(lst->flags&MLF_DOT_DOT_DOT) {
-      //Do nothing ,argc/argv are implicit
-    } else {
-      LexExcept(cc,"Missing dft value for argument at: ");
+  CHashClass *last_c=CirTop(cc)->ic_class;
+  for(idx=0;idx!=fun->arg_cnt;idx++,lst=lst->next) {
+    if(idx>=start_idx) {
+      while(last_c->ptr_stars_cnt)
+        last_c=DerefType(last_c);
+      if(lst->flags&MLF_FIRSTSIZE)
+        last_c=PushFirstSize(cc,first_c,lst->member_class);
+      else if(lst->flags&MLF_LASTCLASS&&last_c)
+        last_c=PrsEmitLastClass(cc,last_c);
+      else if(lst->flags&(MLF_DFT_AVAILABLE|MLF_STR_DFT_AVAILABLE))
+        last_c=PrsEmitDftArg(cc,lst);
+      else if(!(lst->flags&MLF_DOT_DOT_DOT))
+        LexExcept(cc,"Missing dft value for argument at: ");
     }
-next:
     if(!idx && !start_idx) first_c=last_c;
-    lst=lst->next;
   }
   return idx;
 }
@@ -1205,7 +1021,7 @@ U0 PrsBitMember(CCmpCtrl *cc,CMemberLst *m) {
     Lex(cc);
     if (!PrsExpression(cc,NULL,PEF_NO_COMMA))
       LexExcept(cc,"Expected a bitfield value at ");
-    CIRNode *rhs=cc->ir->node[cc->coc.coc_ir_head->next];
+    CIRNode *rhs=CirTop(cc);
     PrsPush3(cc->ps,rhs->idx);
     if (rhs->ic_class->raw_type==RT_F64)
       RPNAddNew(cc,IC_TO_I64,0,word,TRUE);
@@ -1240,8 +1056,16 @@ I64 BeSubwordElemCount(CHashClass *parent,CMemberLst *mlst) {
 }
 #endif
 
+static U0 PrsEmitFieldOff(CCmpCtrl *cc,I64 off) {
+  if(!off) return;
+  //Prevent from expanding ptr arith.
+  CirTop(cc)->ic_class=cmp.internal_types[RT_I64-RT_I0];
+  RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
+  RPNAddNew(cc,IC_ADD,off,,TRUE)->length=CIR_ADDR_FIELD;
+}
+
 I64 PrsMembers(CCmpCtrl *cc) {
-  CIRNode *head=cc->ir->node[cc->coc.coc_ir_head->next],*added,*new;
+  CIRNode *head=CirTop(cc),*added,*new;
   if(!head)
     LexExcept(cc,"Expected to get the member of something!");
   CHashClass *cls=head->ic_class,*parent_cls=NULL;
@@ -1263,7 +1087,7 @@ I64 PrsMembers(CCmpCtrl *cc) {
       //    &a[1]==a+1 //a has ic_dim
       //  So I will remove the ic_dim and make it a pointer as it will be "a pointer"
       //
-      added=cc->ir->node[cc->coc.coc_ir_head->next];
+      added=CirTop(cc);
       if(added->ic_dim) {
         added->ic_dim=NULL;
         cls=added->ic_class;
@@ -1281,13 +1105,7 @@ I64 PrsMembers(CCmpCtrl *cc) {
       needs_flush=TRUE;
     } else if(cc->token==TK_DEREFERENCE) {
       if(needs_flush) {
-        if(off) {
-          //Prevent from expading ptr airth.
-          cc->ir->node[cc->coc.coc_ir_head->next]->ic_class=cmp.internal_types[RT_I64-RT_I0];
-          RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
-          added=RPNAddNew(cc,IC_ADD,,,TRUE);
-          added->length=CIR_ADDR_FIELD;
-        }
+        PrsEmitFieldOff(cc,off);
         RPNAddNew(cc,IC_DEREF,off,cmp.internal_types[RT_I64-RT_I0],TRUE);
       }
       needs_flush=TRUE;
@@ -1315,13 +1133,7 @@ I64 PrsMembers(CCmpCtrl *cc) {
     } else
       break;
   }
-  if(off) {
-    //Prevent from expading ptr airth.
-    cc->ir->node[cc->coc.coc_ir_head->next]->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    RPNAddNew(cc,IC_IMM_I64,off,,TRUE);
-    added=RPNAddNew(cc,IC_ADD,off,,TRUE);
-    added->length=CIR_ADDR_FIELD;
-  }
+  PrsEmitFieldOff(cc,off);
   if(mlst->flags&MLF_BITFIELD) {
     PrsBitMember(cc,mlst);
     return 0;
@@ -1335,7 +1147,7 @@ I64 PrsMembers(CCmpCtrl *cc) {
     new=RPNAddNew(cc,IC_DEREF,off,cls,TRUE);
     return 0;
   }
-  added=cc->ir->node[cc->coc.coc_ir_head->next];
+  added=CirTop(cc);
   //Here's the deal
   // IC_DEREF's act on their ic_class,so if our last item is a IC_DEFEF
   //  Derefernece as usual,THEN use our dim
@@ -1421,13 +1233,10 @@ I64 PrsStmtExpr(CCmpCtrl *cc,I64 flags) {
     }
   }
   if(!prev_se) cc->flags&=~CCF_IN_STMT_EXPR;
-  if(cc->token!='}') LexExcept(cc,"Missing '}' in statement expression at ");
-  Lex(cc);
-  if(cc->token!=')') LexExcept(cc,"Missing ')' after statement expression at ");
-  Lex(cc);
+  LexExpectEat(cc,'}',"Missing '}' in statement expression at ");
+  LexExpectEat(cc,')',"Missing ')' after statement expression at ");
   if(cc->htc.fun) {
-    if(saved_last) mcur=saved_last->next;
-    else mcur=cc->htc.fun->member_lst_and_root;
+    mcur = saved_last ? saved_last->next : cc->htc.fun->member_lst_and_root;
     while(mcur) {
       mcur->flags|=MLF_HIDDEN;
       mcur=mcur->next;
@@ -1435,9 +1244,7 @@ I64 PrsStmtExpr(CCmpCtrl *cc,I64 flags) {
   }
   se=CirAddScopeNode(cc,HC_C_SCOPE_END,ICF_SCOPE_END,sb->idx,res_raw,res_cls,res_dim);
   CirPush3(cc,se);
-  if(res_cls&&res_cls->type&HTT_FUN) flags|=PEF_FUN_BEFORE;
-  else flags&=~PEF_FUN_BEFORE;
-  return flags;
+  return PrsFunBeforeFlag(flags,res_cls);
 }
 
 I64 PrsTernary(CCmpCtrl *cc,I64 flags) {
@@ -1468,7 +1275,7 @@ I64 PrsTernary(CCmpCtrl *cc,I64 flags) {
     RPNAddNew(cc,HC_C_GOTO_IF,lb_end,,FALSE);
     if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
       LexExcept(cc,"Expected expression after '?:' at ");
-    fr=cc->ir->node[cc->coc.coc_ir_head->next];
+    fr=CirTop(cc);
     fcls=AssignRawTypeToNode(cc,fr);
     fdim=fr->ic_dim;
     fraw=CirNodeRawType(fr,fcls);
@@ -1483,7 +1290,7 @@ I64 PrsTernary(CCmpCtrl *cc,I64 flags) {
     if(cc->token!=':')
       LexExcept(cc,"Missing ':' in ternary expression at ");
     Lex(cc);
-    tr=cc->ir->node[cc->coc.coc_ir_head->next];
+    tr=CirTop(cc);
     tcls=AssignRawTypeToNode(cc,tr);
     tdim=tr->ic_dim;
     traw=CirNodeRawType(tr,tcls);
@@ -1492,34 +1299,21 @@ I64 PrsTernary(CCmpCtrl *cc,I64 flags) {
     RPNAddNew(cc,IC_LABEL,lb_fls,,FALSE);
     if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
       LexExcept(cc,"Expected false expression after ':' at ");
-    fr=cc->ir->node[cc->coc.coc_ir_head->next];
+    fr=CirTop(cc);
     fcls=AssignRawTypeToNode(cc,fr);
     fdim=fr->ic_dim;
     fraw=CirNodeRawType(fr,fcls);
     yf=CirAddScopeNode(cc,HC_C_NOP,ICF_SCOPE_YIELD,0,fraw,NULL,NULL);
     RPNAddNew(cc,IC_LABEL,lb_end,,FALSE);
   }
-  if(traw==RT_F64||fraw==RT_F64) {
-    rraw=RT_F64;
-    rcls=cmp.internal_types[RT_F64-RT_I0];
+  CirJoinArmTypes(tcls,tdim,traw,fcls,fdim,fraw,&rcls,&rdim,&rraw);
+  if(rraw==RT_F64) {
     yt->raw=RT_F64; yf->raw=RT_F64;
     if(ld) ld->raw=RT_F64;
-  } else if(traw==RT_PTR||(tcls&&tcls->ptr_stars_cnt)||tdim) {
-    rraw=RT_PTR; rcls=tcls; rdim=tdim;
-  } else if(fraw==RT_PTR||(fcls&&fcls->ptr_stars_cnt)||fdim) {
-    rraw=RT_PTR; rcls=fcls; rdim=fdim;
-  } else {
-    if(traw==RT_U64&&fraw==RT_U64) rraw=RT_U64;
-    else rraw=RT_I64;
-    if(tcls) rcls=tcls;
-    else rcls=fcls;
   }
   se=CirAddScopeNode(cc,HC_C_SCOPE_END,ICF_SCOPE_END,sb->idx,rraw,rcls,rdim);
   CirPush3(cc,se);
-  if(rcls&&rcls->type&HTT_FUN) flags|=PEF_FUN_BEFORE;
-  else flags&=~PEF_FUN_BEFORE;
-  flags&=~PEF_ADDR_OF;
-  return flags;
+  return PrsFunBeforeFlag(flags,rcls)&~PEF_ADDR_OF;
 }
 
 I64 PrsBranchlessChoice(CCmpCtrl *cc,I64 flags) {
@@ -1528,28 +1322,24 @@ I64 PrsBranchlessChoice(CCmpCtrl *cc,I64 flags) {
   CArrayDim *tdim=NULL,*fdim=NULL,*rdim=NULL;
   I64 traw,fraw,rraw;
   Lex(cc);
-  if(cc->token!='(') LexExcept(cc,"Expected '(' after __branchless_choice at ");
-  Lex(cc);
+  LexExpectEat(cc,'(',"Expected '(' after __branchless_choice at ");
   if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
     LexExcept(cc,"Expected condition in __branchless_choice at ");
-  if(cc->token!=',') LexExcept(cc,"Expected ',' in __branchless_choice at ");
-  Lex(cc);
+  LexExpectEat(cc,',',"Expected ',' in __branchless_choice at ");
   if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
     LexExcept(cc,"Expected true arm in __branchless_choice at ");
-  tr=cc->ir->node[cc->coc.coc_ir_head->next];
+  tr=CirTop(cc);
   tcls=AssignRawTypeToNode(cc,tr);
   tdim=tr->ic_dim;
   traw=CirNodeRawType(tr,tcls);
-  if(cc->token!=',') LexExcept(cc,"Expected ',' in __branchless_choice at ");
-  Lex(cc);
+  LexExpectEat(cc,',',"Expected ',' in __branchless_choice at ");
   if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
     LexExcept(cc,"Expected false arm in __branchless_choice at ");
-  fr=cc->ir->node[cc->coc.coc_ir_head->next];
+  fr=CirTop(cc);
   fcls=AssignRawTypeToNode(cc,fr);
   fdim=fr->ic_dim;
   fraw=CirNodeRawType(fr,fcls);
-  if(cc->token!=')') LexExcept(cc,"Expected ')' after __branchless_choice at ");
-  Lex(cc);
+  LexExpectEat(cc,')',"Expected ')' after __branchless_choice at ");
   if(tcls&&!tcls->ptr_stars_cnt&&!tdim) {
     tbase=OptClassFwd(tcls);
     if(!(tbase->type&HTT_INTERNAL_TYPE)||tbase->raw_type==RT_U0)
@@ -1560,24 +1350,10 @@ I64 PrsBranchlessChoice(CCmpCtrl *cc,I64 flags) {
     if(!(fbase->type&HTT_INTERNAL_TYPE)||fbase->raw_type==RT_U0)
       LexExcept(cc,"__branchless_choice requires scalar or pointer operands at ");
   }
-  if(traw==RT_F64||fraw==RT_F64) {
-    rraw=RT_F64; rcls=cmp.internal_types[RT_F64-RT_I0];
-  } else if(traw==RT_PTR||(tcls&&tcls->ptr_stars_cnt)||tdim) {
-    rraw=RT_PTR; rcls=tcls; rdim=tdim;
-  } else if(fraw==RT_PTR||(fcls&&fcls->ptr_stars_cnt)||fdim) {
-    rraw=RT_PTR; rcls=fcls; rdim=fdim;
-  } else {
-    if(traw==RT_U64&&fraw==RT_U64) rraw=RT_U64;
-    else rraw=RT_I64;
-    if(tcls) rcls=tcls;
-    else rcls=fcls;
-  }
+  CirJoinArmTypes(tcls,tdim,traw,fcls,fdim,fraw,&rcls,&rdim,&rraw);
   sel=CirAddScopeNode(cc,HC_C_SELECT,0,0,rraw,rcls,rdim);
   CirPush3(cc,sel);
-  if(rcls&&rcls->type&HTT_FUN) flags|=PEF_FUN_BEFORE;
-  else flags&=~PEF_FUN_BEFORE;
-  flags&=~PEF_ADDR_OF;
-  return flags;
+  return PrsFunBeforeFlag(flags,rcls)&~PEF_ADDR_OF;
 }
 
 // Free-list of CPrsStk scratch stacks: stk[0] holds the next pointer while
@@ -1585,9 +1361,44 @@ I64 PrsBranchlessChoice(CCmpCtrl *cc,I64 flags) {
 // can be recycled between calls instead of malloc/free each time.
 CPrsStk *prs_stk_free;
 
+static CIRNode *CirEmitStaticLocal(CCmpCtrl *cc,CMemberLst *smem) {
+  // A static local is C's IC_RELOC (the per-function statics slot)
+  // plus the member's offset, dereferenced unless `&` consumes it.
+  CCodeMisc *misc=COCMiscNew(cc,CMT_HASH_ENTRY);
+  misc->addr=NULL;
+  misc->patch_addr=&misc->addr;
+  misc->flags|=CMF_STATIC;
+  if(!cc->aiwn_stat_nam)
+    cc->aiwn_stat_nam=MStrPrint(".STATIC_%d",aiwn_static_cnt++);
+  misc->str=StrNew(cc->aiwn_stat_nam);
+  CIRNode *rpn=RPNAddNew(cc,HC_C_RELOC,misc,smem->member_class);
+  rpn->raw=RT_PTR;
+  CIRNode *offnode=CirNew(cc);
+  offnode->type=IC_IMM_I64;
+  offnode->imm_i64=smem->offset;
+  offnode->ic_class=RtCls(RT_I64);
+  offnode->raw=RT_I64;
+  CirInsBefore(cc,rpn,offnode);
+  CIRNode *addnode=CirNew(cc);
+  addnode->type=IC_ADD;
+  addnode->arg1=rpn->idx;
+  addnode->arg2=offnode->idx;
+  addnode->ic_class=rpn->ic_class;
+  addnode->length=CIR_ADDR_INDEX;
+  addnode->raw=RT_PTR;
+  CirInsBefore(cc,offnode,addnode);
+  CIRNode *dn=CirNew(cc);
+  dn->type=IC_DEREF;
+  dn->arg1=addnode->idx;
+  dn->ic_class=rpn->ic_class;
+  dn->raw = rpn->ic_class ? rpn->ic_class->raw_type : RT_I64;
+  CirInsBefore(cc,addnode,dn);
+  return rpn;
+}
+
 Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //TODO REMOVE Ul
   I64 cur_prec,stk_ptr,tok=cc->token,idx,arity,v,mode,str_len;
-  CIRNode *orig_next=cc->ir->node[cc->coc.coc_ir_head->next],*argc,*argv,*next;
+  CIRNode *orig_next=CirTop(cc),*argc,*argv,*next;
   CCodeMisc *misc;
   I64 intern_code;
   Bool finish=FALSE;
@@ -1628,79 +1439,44 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
     switch(tok) {
         break;start:
         case TK_PLUS_PLUS:
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_PP_);
-	    last_consumes_right=1;
-	  } else {
-	    cur_prec=(PREC_UNARY_POST<<32|IC__PP);
-	    last_consumes_right=0;
-	  }
-	  break;case TK_MINUS_MINUS:
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_MM_);
-	    last_consumes_right=1;
-	  } else {
-	    cur_prec=(PREC_UNARY_POST<<32|IC__MM);
-	    last_consumes_right=0;
-	  }
-	  break;case '&':
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_ADDR);
-	  } else {
-	    cur_prec=(PREC_AND<<32|IC_AND);
-	  }
+	  cur_prec = last_consumes_right ? ((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_PP_) : (PREC_UNARY_POST<<32|IC__PP);
+	  break;
+        case TK_MINUS_MINUS:
+	  cur_prec = last_consumes_right ? ((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_MM_) : (PREC_UNARY_POST<<32|IC__MM);
+	  break;
+        case '&':
+	  cur_prec = last_consumes_right ? ((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_ADDR) : (PREC_AND<<32|IC_AND);
 	  last_consumes_right=1;
-	  break;case '*':
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_DEREF);
-	    last_consumes_right=1;
-	  } else {
-	    cur_prec=(PREC_MUL<<32|IC_MUL);
-	    last_consumes_right=1;
-	  }
-	  break;case ',':
-	  if(last_consumes_right)
-	    LexExcept(cc,"Unexpected ',' at ");
+	  break;
+        case '*':
+	  cur_prec = last_consumes_right ? ((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_DEREF) : (PREC_MUL<<32|IC_MUL);
+	  last_consumes_right=1;
+	  break;
+        case ',':
+	  if(last_consumes_right) LexExcept(cc,"Unexpected ',' at ");
 	  cur_prec=(PREC_MAX<<32|IC_COMMA);
 	  last_consumes_right=1;
-	  break;case '+':
-	  if(last_consumes_right) {
-//Positive does nothing
-	    cur_prec=-1;
-	  } else {
-	    cur_prec=(PREC_ADD<<32|IC_ADD);
-	    last_consumes_right=1;
-	  }
-	  break;case '-':
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_UNARY_MINUS);
-	    last_consumes_right=1;
-	  } else {
-	    cur_prec=(PREC_ADD<<32|IC_SUB);
-	    last_consumes_right=1;
-	  }
-	  break;case '~':
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_COM);
-	    last_consumes_right=1;
-	  } else
-	    LexExcept(cc,"Expected '~'.");
-	  break;case '!':
-	  if(last_consumes_right) {
-	    cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_NOT);
-	    last_consumes_right=1;
-	  } else
-	    LexExcept(cc,"Expected '!'.");
+	  break;
+        case '+':
+	  if(last_consumes_right) cur_prec=-1; //Positive does nothing
+	  else { cur_prec=(PREC_ADD<<32|IC_ADD); last_consumes_right=1; }
+	  break;
+        case '-':
+	  cur_prec = last_consumes_right ? ((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_UNARY_MINUS) : (PREC_ADD<<32|IC_SUB);
+	  last_consumes_right=1;
+	  break;
+        case '~':
+	  if(!last_consumes_right) LexExcept(cc,"Expected '~'.");
+	  cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_COM);
+	  break;
+        case '!':
+	  if(!last_consumes_right) LexExcept(cc,"Expected '!'.");
+	  cur_prec=((PREC_UNARY_PRE|ASSOCF_RIGHT)<<32|IC_NOT);
 	  break;end:
         if(cur_prec!=-1) { //See above '+' operator
-	  if(cur_prec.u32[0]==IC_ADDR) {
-	    flags|=PEF_ADDR_OF;
-	  } else
-	    flags&=~PEF_ADDR_OF;
+	  flags = cur_prec.u32[0]==IC_ADDR ? flags|PEF_ADDR_OF : flags&~PEF_ADDR_OF;
 	  PushOpers(cc,cur_prec);
-	  rpn=RpnAlloc(cc);
-	  if(cc->lock_cnt) rpn->ic_flags|=ICF_LOCK;
-	  rpn->type=cur_prec.u32[0];
+	  rpn=RpnNewLocked(cc,cur_prec.u32[0]);
 	  PrsPush(cc->ps,cur_prec);
 	  CirPush2(cc,rpn);
 	  rpn->prev=rpn->idx; rpn->next=rpn->idx;
@@ -1711,93 +1487,38 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
         break;start:
         if(last_consumes_right)
 	  LexExcept(cc,"Unexpected operator.");
-        case '`':
-	  cur_prec=(PREC_EXP<<32|IC_POWER);
-	  last_consumes_right=1;
-	  break;case TK_SHL:
-	  cur_prec=(PREC_EXP<<32|IC_SHL);
-	  last_consumes_right=1;
-	  break;case TK_SHR:
-	  cur_prec=(PREC_EXP<<32|IC_SHR);
-	  last_consumes_right=1;
-	  break;case '/':
-	  cur_prec=(PREC_MUL<<32|IC_DIV);
-	  last_consumes_right=1;
-	  break;case '%':
-	  cur_prec=(PREC_MUL<<32|IC_MOD);
-	  last_consumes_right=1;
-	  break;case '|':
-	  cur_prec=(PREC_OR<<32|IC_OR);
-	  last_consumes_right=1;
-	  break;case '^':
-	  cur_prec=(PREC_XOR<<32|IC_XOR);
-	  last_consumes_right=1;
-	  break;case '<':
-	  cur_prec=(PREC_CMP<<32|IC_LESS);
-	  last_consumes_right=1;
-	  break;case '>':
-	  cur_prec=(PREC_CMP<<32|IC_GREATER);
-	  last_consumes_right=1;
-	  break;case TK_GREATER_EQU:
-	  cur_prec=(PREC_CMP<<32|IC_GREATER_EQU);
-	  last_consumes_right=1;      
-	  break;case TK_LESS_EQU:
-	  cur_prec=(PREC_CMP<<32|IC_LESS_EQU);
-	  last_consumes_right=1;
-	  break;case TK_EQU_EQU:
-	  cur_prec=(PREC_CMP2<<32|IC_EQU_EQU);
-	  last_consumes_right=1;      
-	  break;case TK_NOT_EQU:
-	  cur_prec=(PREC_CMP2<<32|IC_NOT_EQU);
-	  last_consumes_right=1;
-	  break;case TK_AND_AND:
-	  cur_prec=(PREC_AND_AND<<32|IC_AND_AND);
-	  last_consumes_right=1;
-	  break;case TK_XOR_XOR:
-	  cur_prec=(PREC_XOR_XOR<<32|IC_XOR_XOR);
-	  last_consumes_right=1;
-	  break;case TK_OR_OR:
-	  cur_prec=(PREC_OR_OR<<32|IC_OR_OR);
-	  last_consumes_right=1;
-	  break;case TK_SUB_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_SUB_EQU);
-	  last_consumes_right=1;
-	  break;case TK_ADD_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_ADD_EQU);
-	  last_consumes_right=1;
-	  break;case TK_XOR_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_XOR_EQU);
-	  last_consumes_right=1;
-	  break;case TK_OR_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_OR_EQU);
-	  last_consumes_right=1;
-	  break;case TK_AND_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_AND_EQU);
-	  last_consumes_right=1;
-	  break;case TK_DIV_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_DIV_EQU);
-	  last_consumes_right=1;
-	  break;case TK_MOD_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_MOD_EQU);
-	  last_consumes_right=1;
-	  break;case TK_MUL_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_MUL_EQU);
-	  last_consumes_right=1;
-	  break;case TK_SHL_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_SHL_EQU);
-	  last_consumes_right=1;
-	  break;case TK_SHR_EQU:
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_SHR_EQU);
-	  last_consumes_right=1;
-	  break;case '=':
-	  cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_ASSIGN);
-	  last_consumes_right=1;
+        case '`':            cur_prec=(PREC_EXP<<32|IC_POWER); break;
+        case TK_SHL:         cur_prec=(PREC_EXP<<32|IC_SHL); break;
+        case TK_SHR:         cur_prec=(PREC_EXP<<32|IC_SHR); break;
+        case '/':            cur_prec=(PREC_MUL<<32|IC_DIV); break;
+        case '%':            cur_prec=(PREC_MUL<<32|IC_MOD); break;
+        case '|':            cur_prec=(PREC_OR<<32|IC_OR); break;
+        case '^':            cur_prec=(PREC_XOR<<32|IC_XOR); break;
+        case '<':            cur_prec=(PREC_CMP<<32|IC_LESS); break;
+        case '>':            cur_prec=(PREC_CMP<<32|IC_GREATER); break;
+        case TK_GREATER_EQU: cur_prec=(PREC_CMP<<32|IC_GREATER_EQU); break;
+        case TK_LESS_EQU:    cur_prec=(PREC_CMP<<32|IC_LESS_EQU); break;
+        case TK_EQU_EQU:     cur_prec=(PREC_CMP2<<32|IC_EQU_EQU); break;
+        case TK_NOT_EQU:     cur_prec=(PREC_CMP2<<32|IC_NOT_EQU); break;
+        case TK_AND_AND:     cur_prec=(PREC_AND_AND<<32|IC_AND_AND); break;
+        case TK_XOR_XOR:     cur_prec=(PREC_XOR_XOR<<32|IC_XOR_XOR); break;
+        case TK_OR_OR:       cur_prec=(PREC_OR_OR<<32|IC_OR_OR); break;
+        case TK_SUB_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_SUB_EQU); break;
+        case TK_ADD_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_ADD_EQU); break;
+        case TK_XOR_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_XOR_EQU); break;
+        case TK_OR_EQU:      cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_OR_EQU); break;
+        case TK_AND_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_AND_EQU); break;
+        case TK_DIV_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_DIV_EQU); break;
+        case TK_MOD_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_MOD_EQU); break;
+        case TK_MUL_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_MUL_EQU); break;
+        case TK_SHL_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_SHL_EQU); break;
+        case TK_SHR_EQU:     cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_SHR_EQU); break;
+        case '=':            cur_prec=((PREC_ASSIGN|ASSOCF_RIGHT)<<32|IC_ASSIGN); break;
       end:
+        last_consumes_right=1;
         PushOpers(cc,cur_prec);
         flags&=~PEF_ADDR_OF;
-        rpn=RpnAlloc(cc);
-        if(cc->lock_cnt) rpn->ic_flags|=ICF_LOCK;
-        rpn->type=cur_prec.u32[0];
+        rpn=RpnNewLocked(cc,cur_prec.u32[0]);
         PrsPush(cc->ps,cur_prec);
         CirPush2(cc,rpn);
         Lex(cc);
@@ -1811,18 +1532,12 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
         break;case TK_DEREFERENCE: //->,not *
       case '.':
         pending_subword_cnt=PrsMembers(cc);
-        next=cc->ir->node[cc->coc.coc_ir_head->next];
-        if(pending_subword_cnt>1)
-          pending_subword_node=next;
-        else
-          pending_subword_node=NULL;
-        if(next->ic_class->type&HTT_FUN) {
-	  flags|=PEF_FUN_BEFORE;
-        } else
-	  flags&=~PEF_FUN_BEFORE;
+        next=CirTop(cc);
+        pending_subword_node = pending_subword_cnt>1 ? next : NULL;
+        flags=PrsFunBeforeFlag(flags,next->ic_class);
         break;case '(':
         tok=Lex(cc);
-        next=cc->ir->node[cc->coc.coc_ir_head->next];
+        next=CirTop(cc);
         if((flags&PEF_FUN_BEFORE)&&next->ic_class->type&HTT_FUN) {
 	  last_consumes_right=0;
 	  if(tok==TK_IDENT&&cc->hash_entry) {
@@ -1834,13 +1549,8 @@ Bool PrsExpression(CCmpCtrl *cc,U8 **ul=NULL,I64 flags=0,CPrsStk *_ps=NULL) { //
 	      //
 	      ic_fun=cc->ir->node[cc->ps->stk3[cc->ps->ptr3]]->ic_class;
 	      if(!ic_fun->ptr_stars_cnt) {
-	        arity=ImplicitFunCall(cc,cc->ir->node[cc->coc.coc_ir_head->next]->ic_class);
-	        RPNAddNew(
-		      cc,
-		      IC_CALL_INDIRECT,
-		      arity+1,
-		      ic_fun->return_class
-		      );
+	        arity=ImplicitFunCall(cc,CirTop(cc)->ic_class);
+	        RPNAddNew(cc,IC_CALL_INDIRECT,arity+1,ic_fun->return_class);
 	      }
 typecast:
 	      tmpc=cc->hash_entry;
@@ -1859,7 +1569,7 @@ typecast:
 	      goto end_paren;
 	    }
 	  }
-	  ic_fun=AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]);
+	  ic_fun=AssignRawTypeToNode(cc,CirTop(cc));
 	  if(ic_fun->ptr_stars_cnt)
 	    ic_fun=DerefType(ic_fun);
 	  if(!(ic_fun->type&HTT_FUN)) {
@@ -1871,52 +1581,23 @@ typecast:
 	  for(idx=0;idx!=ic_fun->arg_cnt;idx++) {
 	    if(mlst->flags&MLF_DOT_DOT_DOT) goto vargs;
 	    if(cc->token==',') {
-	      if(mlst->flags&MLF_FIRSTSIZE) {
+	      if(mlst->flags&MLF_FIRSTSIZE)
 	        last_c=PushFirstSize(cc,first_c,mlst->member_class);
-	        arity++;
-	      } else if(mlst->flags&MLF_LASTCLASS) {
-	        while(last_c->ptr_stars_cnt)
-		  last_c=DerefType(last_c);
-	        misc=COCMiscNew(cc,CMT_STR_CONST);
-	        cc->flags|=CCF_HAS_MISC_DATA;
-	        misc->str=StrNew(last_c->str);
-	        misc->st_len=StrLen(last_c->str)+1;
-	        RPNAddNew(
-		      cc,
-		      IC_STR_CONST,
-		      misc,
-		      last_c=cmp.internal_types[RT_U8-RT_I0]+1
-		      );
-	        arity++;
-	      } else if(mlst->flags&(MLF_DFT_AVAILABLE|MLF_STR_DFT_AVAILABLE)) {
-	        last_c=mlst->member_class;
-	        if(mlst->member_class->raw_type==RT_F64) {
-		  RPNAddNew(
-		        cc,
-		        IC_IMM_F64,
-		        mlst->dft_val,
-		        cmp.internal_types[RT_F64-RT_I0]
-		        );
-		  arity++;
-	        } else {
-		  RPNAddNew(
-		        cc,
-		        IC_IMM_I64,
-		        mlst->dft_val,
-		        cmp.internal_types[RT_I64-RT_I0]
-		        );
-		  arity++;
-	        }
-	      } else
+	      else if(mlst->flags&MLF_LASTCLASS)
+	        last_c=PrsEmitLastClass(cc,last_c);
+	      else if(mlst->flags&(MLF_DFT_AVAILABLE|MLF_STR_DFT_AVAILABLE))
+	        last_c=PrsEmitDftArg(cc,mlst);
+	      else
 	        LexExcept(cc,"Missing dft argument at:");
+	      arity++;
 	      if(!idx) first_c=last_c;
 	      Lex(cc);
 	    } else if(cc->token!=')') {
 	      if(!PrsExpression(cc,,PEF_NO_COMMA))
 	        LexExcept(cc,"Expected a function argument at:");
-	      PrsPush3(cc->ps,cc->ir->node[cc->coc.coc_ir_head->next]->idx);
+	      PrsPush3(cc->ps,CirTop(cc)->idx);
 	      arity++;
-	      rpn=cc->ir->node[cc->coc.coc_ir_head->next];
+	      rpn=CirTop(cc);
 	      last_c=rpn->ic_class;
 	      if(!idx) first_c=last_c;
 	      if(rpn->ic_class->raw_type==RT_F64&&mlst->member_class->raw_type!=RT_F64) {
@@ -1951,7 +1632,7 @@ vargs:
 	    idx=0;
 	    while(cc->token!=')') {
 	      if(PrsExpression(cc,NULL,PEF_NO_COMMA)) {
-	        PrsPush3(cc->ps,cc->ir->node[cc->coc.coc_ir_head->next]->idx);
+	        PrsPush3(cc->ps,CirTop(cc)->idx);
 	        idx++;
 	      }
 	      if(cc->token==',')
@@ -1970,22 +1651,12 @@ vargs:
 	  arity++; //Include the function in the arity
 //Check for _intern functions 
 	  if(!(ic_fun->flags&(1<<Ff_INTERNAL))) {
-	    rpn=RPNAddNew(
-		  cc,
-		  IC_CALL_INDIRECT,
-		  arity,
-		  ic_fun->return_class
-		  );
+	    rpn=RPNAddNew(cc,IC_CALL_INDIRECT,arity,ic_fun->return_class);
 	  } else {
 use_intern:
-	    rpn=RPNAddNew(
-		  cc,
-		  IC_CALL_INDIRECT,
-		  arity,
-		  ic_fun->return_class
-		  );
+	    rpn=RPNAddNew(cc,IC_CALL_INDIRECT,arity,ic_fun->return_class);
 //"SWAP" out the new rpn type with the desired one
-	    rpn->type=ic_fun->exe_addr; 		  
+	    rpn->type=ic_fun->exe_addr;
 	    rpn->ic_data=0;
 //next is the old dummy function,not needed as we are using an intermendiate
 	    RPNDel(cc,next);
@@ -2028,11 +1699,8 @@ found_end_paren:;
 //PushOpers doesnt POP parens
         PrsPop(cc->ps);
         PrsPop2(cc->ps);
-        next=cc->ir->node[cc->coc.coc_ir_head->next];
-        if(next->idx&&next->ic_class->type&HTT_FUN) {
-	  flags|=PEF_FUN_BEFORE;
-        } else
-	  flags&=~PEF_FUN_BEFORE;
+        next=CirTop(cc);
+        flags=PrsFunBeforeFlag(flags,next->idx ? next->ic_class : NULL);
 paren_unexp:;
         break;case '[':
         if(cc->flags&CCF_ASM_EXPRESSIONS) {
@@ -2041,7 +1709,7 @@ paren_unexp:;
         }
         I64 sw_cnt=0;
         if(pending_subword_cnt>1&&
-           cc->ir->node[cc->coc.coc_ir_head->next]==pending_subword_node)
+           CirTop(cc)==pending_subword_node)
           sw_cnt=pending_subword_cnt;
         pending_subword_cnt=0;
         pending_subword_node=NULL;
@@ -2064,14 +1732,14 @@ found_end_square:
         PrsPop(cc->ps);
         I64 pop_sw_cnt=PrsPop2(cc->ps);
         Lex(cc);
-        next=cc->ir->node[cc->coc.coc_ir_head->next];
+        next=CirTop(cc);
         if(!next->idx)
 	  LexExcept(cc,"Expected not empty '[]' at ");
         if(next->ic_class->raw_type==RT_F64)
 	  RPNAddNew(cc,IC_TO_I64);
 #ifdef TARGET_BIG_ENDIAN
         if(pop_sw_cnt>1) {
-          next=cc->ir->node[cc->coc.coc_ir_head->next];
+          next=CirTop(cc);
           if(next->type==IC_IMM_I64) {
             next->imm_i64=(pop_sw_cnt-1)-next->imm_i64;
           } else {
@@ -2087,11 +1755,8 @@ found_end_square:
         RPNAddNew(cc,IC_ADD)->length=CIR_ADDR_INDEX;
         RPNAddNew(cc,IC_DEREF);
         last_consumes_right=0;
-        next=cc->ir->node[cc->coc.coc_ir_head->next];
-        if(next->ic_class->type&HTT_FUN) {
-	  flags|=PEF_FUN_BEFORE;
-        } else
-	  flags&=~PEF_FUN_BEFORE;
+        next=CirTop(cc);
+        flags=PrsFunBeforeFlag(flags,next->ic_class);
         break;start:
         if(!last_consumes_right)
 	  finish=TRUE;
@@ -2183,12 +1848,7 @@ ins_label:
 		  HashAdd(tmpex,cc->htc.glbl_hash_table);
 	      }
 	      cc->flags|=CCF_UNRESOLVED;
-	      rpn=RPNAddNew(
-		    cc,
-		    IC_ADDR_IMPORT,
-		    CodeMiscHashNew(cc,tmpex),
-		    cmp.internal_types[RT_I64-RT_I0],
-		    );
+	      rpn=RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,tmpex),RtCls(RT_I64));
 	      Lex(cc);
 	      tmpauh=CAlloc(sizeof CAsmUndefHash);
 	      tmpauh->hash=tmpex;
@@ -2202,12 +1862,7 @@ ins_label:
 	      if(cc->flags&CCF_ASM_EXPRESSIONS && cc->flags&CCF_AOT_COMPILE)
 	        rpn=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0]);
 	      else
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_ADDR_IMPORT,
-		      CodeMiscHashNew(cc,cc->hash_entry),
-		      cmp.internal_types[RT_I64-RT_I0],
-		      );
+	        rpn=RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,cc->hash_entry),RtCls(RT_I64));
 	      Lex(cc);
 	      goto fin_ident;
 	    } else if(cc->hash_entry->type&HTT_EXPORT_SYS_SYM) {
@@ -2225,41 +1880,7 @@ ins_label:
 	  }
 	  if(cc->local_var_entry) {
 	    if(cc->local_var_entry->flags&MLF_STATIC) {
-	      // A static local is C's IC_RELOC (the per-function statics slot)
-	      // plus the member's offset, dereferenced unless `&` consumes it.
-	      CMemberLst *smem=cc->local_var_entry;
-	      CIRNode *offnode,*addnode,*dn;
-	      misc=COCMiscNew(cc,CMT_HASH_ENTRY);
-	      misc->addr=NULL;
-	      misc->patch_addr=&misc->addr;
-	      misc->flags|=CMF_STATIC;
-	      if(!cc->aiwn_stat_nam)
-		cc->aiwn_stat_nam=MStrPrint(".STATIC_%d",aiwn_static_cnt++);
-	      misc->str=StrNew(cc->aiwn_stat_nam);
-	      rpn=RPNAddNew(cc,HC_C_RELOC,misc,smem->member_class);
-	      rpn->raw=RT_PTR;
-	      offnode=CirNew(cc);
-	      offnode->type=IC_IMM_I64;
-	      offnode->imm_i64=smem->offset;
-	      offnode->ic_class=cmp.internal_types[RT_I64-RT_I0];
-	      offnode->raw=RT_I64;
-	      CirInsBefore(cc,rpn,offnode);
-	      addnode=CirNew(cc);
-	      addnode->type=IC_ADD;
-	      addnode->arg1=rpn->idx;
-	      addnode->arg2=offnode->idx;
-	      addnode->ic_class=rpn->ic_class;
-	      addnode->length=CIR_ADDR_INDEX;
-	      addnode->raw=RT_PTR;
-	      CirInsBefore(cc,offnode,addnode);
-	      dn=CirNew(cc);
-	      dn->type=IC_DEREF;
-	      dn->arg1=addnode->idx;
-	      dn->ic_class=rpn->ic_class;
-	      dn->raw=RT_I64;
-      if(rpn->ic_class)
-	dn->raw=rpn->ic_class->raw_type;
-	      CirInsBefore(cc,addnode,dn);
+	      rpn=CirEmitStaticLocal(cc,cc->local_var_entry);
 	    } else if(0<=cc->local_var_entry->reg<REG_NONE) {
 	      // Named hardware reg (reg R15): R15 is Cranelift's pinned register.
 	      I64 pin_id=cc->local_var_entry->reg;
@@ -2316,55 +1937,28 @@ ins_label:
 	    }
 	    if(cc->hash_entry->type&HTT_FUN) {
 	      ic_fun=cc->hash_entry;
-	      if(ic_fun->flags&(1<<Ff_INTERNAL)) {
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_IMM_I64,
-		      cc->hash_entry(CHashFun*)->exe_addr,
-		      cc->hash_entry,
-		      );
-	      } else if((cc->hash_entry(CHashFun*)->flags&(1<<Cf_EXTERN))||cc->flags&CCF_AOT_COMPILE) {
+	      if(ic_fun->flags&(1<<Ff_INTERNAL))
+	        rpn=RPNAddNew(cc,IC_IMM_I64,ic_fun->exe_addr,ic_fun);
+	      else if((ic_fun->flags&(1<<Cf_EXTERN))||cc->flags&CCF_AOT_COMPILE) {
 		if(cc->flags&CCF_AOT_COMPILE) {
-		  if(cc->flags&CCF_ASM_EXPRESSIONS)
-		    rpn=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0]);
-		  else
-	            rpn=RPNAddNew(
-		        cc,
-		        IC_ADDR_IMPORT,
-		        CodeMiscHashNew(cc,cc->hash_entry),
-		        cc->hash_entry,
-		        );
-		      // C imports are relocated through CL_FinalizeRelocEx;
-		      // only AOT-local symbols can use a short E8-style reference,
-		      // and CodeMiscHashNew() already tags those.  Marking an import
-		      // CMF_SHORT_ADDR left ->addr pointing at the relocation slot,
-		      // which the post-compile walk then mistook for a CCodeMisc.
-		      #ifdef TARGET_RISCV
-		      if(!(cc->hash_entry->type&HTF_IMPORT)&&
-			    (cc->hash_entry->type&(HTF_EXPORT|HTF_RESOLVE)))
-			rpn->ic_data(CCodeMisc*)->flags|=CMF_SHORT_ADDR;
-		      #endif
+		  rpn = cc->flags&CCF_ASM_EXPRESSIONS ?
+		    RPNAddNew(cc,IC_IMM_I64,0,RtCls(RT_I64)) :
+		    RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,ic_fun),ic_fun);
+		  // C imports are relocated through CL_FinalizeRelocEx;
+		  // only AOT-local symbols can use a short E8-style reference,
+		  // and CodeMiscHashNew() already tags those.  Marking an import
+		  // CMF_SHORT_ADDR left ->addr pointing at the relocation slot,
+		  // which the post-compile walk then mistook for a CCodeMisc.
+		  #ifdef TARGET_RISCV
+		  if(!(ic_fun->type&HTF_IMPORT)&&(ic_fun->type&(HTF_EXPORT|HTF_RESOLVE)))
+		    rpn->ic_data(CCodeMisc*)->flags|=CMF_SHORT_ADDR;
+		  #endif
 		} else {
-		  rpn=RPNAddNew(
-		      cc,
-		      IC_IMM_I64,
-		      &cc->hash_entry(CHashFun*)->exe_addr,
-		      cmp.internal_types[RT_I64-RT_I0]
-		  );
-	          rpn=RPNAddNew(
-		      cc,
-		      IC_DEREF,
-		      0,
-		      cc->hash_entry,
-		      );
+		  RPNAddNew(cc,IC_IMM_I64,&ic_fun->exe_addr,RtCls(RT_I64));
+		  rpn=RPNAddNew(cc,IC_DEREF,0,ic_fun);
 		}
 	      } else {
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_IMM_I64,
-		      cc->hash_entry(CHashFun*)->exe_addr,
-		      cc->hash_entry,
-		      );
+	        rpn=RPNAddNew(cc,IC_IMM_I64,ic_fun->exe_addr,ic_fun);
                 // This expression captured the executable entry, not a mutable
                 // extern slot. No CHashFun lifetime extends beyond the parse.
                 if(!(ic_fun->type&HTF_IMPORT))
@@ -2412,117 +2006,54 @@ ins_label:
 #endif
 	        }
 	        arity++;//Include function
-	        if(ic_fun->flags&(1<<Ff_INTERNAL)) {
+	        if(ic_fun->flags&(1<<Ff_INTERNAL))
 		  goto use_intern;
-	        } else
-		  RPNAddNew(
-		        cc,
-		        IC_CALL_INDIRECT,
-		        arity,
-		        ic_fun->return_class
-		        );
+	        RPNAddNew(cc,IC_CALL_INDIRECT,arity,ic_fun->return_class);
 	        goto fin_ident;
 	      }
 	    } else if(cc->hash_entry->type&HTT_GLBL_VAR) {
-	      if(cc->hash_entry(CHashGlblVar*)->data_addr&&!(cc->flags&CCF_AOT_COMPILE)) {
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_IMM_I64,
-		      cc->hash_entry(CHashGlblVar*)->data_addr,
-		      cmp.internal_types[RT_I64-RT_I0],
-		      );
-	      } else if(cc->flags&CCF_AOT_COMPILE) {
-	        if(cc->flags&CCF_ASM_EXPRESSIONS)
-	          rpn=RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0]);
-	        else
-	          rpn=RPNAddNew(
-		        cc,
-		        IC_ADDR_IMPORT,
-		        CodeMiscHashNew(cc,cc->hash_entry),
-		        cc->hash_entry(CHashGlblVar*)->var_class,
-		        );
-	      } else {
-		  rpn=RPNAddNew(
-		      cc,
-		      IC_IMM_I64,
-		      &cc->hash_entry(CHashGlblVar*)->data_addr,
-		      cmp.internal_types[RT_I64-RT_I0]
-		  );
-	          rpn=RPNAddNew(
-		      cc,
-		      IC_DEREF,
-		      0,
-		      cmp.internal_types[RT_I64-RT_I0],
-		      );
+	      CHashGlblVar *gv=cc->hash_entry;
+	      if(gv->data_addr&&!(cc->flags&CCF_AOT_COMPILE))
+	        rpn=RPNAddNew(cc,IC_IMM_I64,gv->data_addr,RtCls(RT_I64));
+	      else if(cc->flags&CCF_AOT_COMPILE)
+	        rpn = cc->flags&CCF_ASM_EXPRESSIONS ?
+	          RPNAddNew(cc,IC_IMM_I64,0,RtCls(RT_I64)) :
+	          RPNAddNew(cc,IC_ADDR_IMPORT,CodeMiscHashNew(cc,gv),gv->var_class);
+	      else {
+	        RPNAddNew(cc,IC_IMM_I64,&gv->data_addr,RtCls(RT_I64));
+	        RPNAddNew(cc,IC_DEREF,0,RtCls(RT_I64));
 	      }
-	      if(cc->hash_entry(CHashGlblVar*)->fun_ptr) {
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_DEREF,
-		      0,
-		      cc->hash_entry(CHashGlblVar*)->fun_ptr,
-		      );
-	      } else {
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_DEREF,
-		      0,
-		      cc->hash_entry(CHashGlblVar*)->var_class,
-		      );
-	      }
-	      rpn->ic_dim=cc->hash_entry(CHashGlblVar*)->dim.next;
+	      rpn=RPNAddNew(cc,IC_DEREF,0,gv->fun_ptr ?: gv->var_class);
+	      rpn->ic_dim=gv->dim.next;
 	      Lex(cc);
 	    } else if(cc->hash_entry->type&HTT_EXPORT_SYS_SYM) {
-	        rpn=RPNAddNew(
-		      cc,
-		      IC_IMM_I64,
-		      cc->hash_entry(CHashExport*)->val,
-		      cmp.internal_types[RT_I64-RT_I0],
-		      );
+	      rpn=RPNAddNew(cc,IC_IMM_I64,cc->hash_entry(CHashExport*)->val,RtCls(RT_I64));
 	      Lex(cc);
 	    } else if(cc->hash_entry->type&HTT_KEYWORD) {
-	      switch(cc->hash_entry(CHashGeneric *)->user_data0) {
-		  break;case KW_SIZEOF:
-		  idx=0;
-		  while (Lex(cc)=='(')
-		    idx++;
-		  PrsSizeOf(cc);
-		  while (idx--) {
-		    if (cc->token!=')')
-		      LexExcept(cc,"Missing ')' at ");
-		    Lex(cc);
-		  }
-		  break;case KW_OFFSET:
-		  idx=0;
-		  while (Lex(cc)=='(')
-		    idx++;
-		  PrsOffsetOf(cc);
-		  while (idx--) {
-		    if (cc->token!=')')
-		      LexExcept(cc,"Missing ')' at ");
-		    Lex(cc);
-		  }
-		  break;default:
-		  LexExcept(cc,"Unexpected keyword at: ");
-	      }
+	      v=cc->hash_entry(CHashGeneric *)->user_data0;
+	      if(v!=KW_SIZEOF && v!=KW_OFFSET)
+		LexExcept(cc,"Unexpected keyword at: ");
+	      idx=0;
+	      while (Lex(cc)=='(') idx++;
+	      if(v==KW_SIZEOF) PrsSizeOf(cc);
+	      else PrsOffsetOf(cc);
+	      while (idx--)
+		LexExpectEat(cc,')',"Missing ')' at ");
 	    } else {
 	      LexExcept(cc,"Unknown symbol at ");
 	    }
 	  } else
 	    LexExcept(cc,"Unknown symbol at ");
-	  rpn=cc->ir->node[cc->coc.coc_ir_head->next];
+	  rpn=CirTop(cc);
 	  if(ic_dim=rpn->ic_dim) {
 	    RPNAddNew(cc,IC_ADDR,,,TRUE);
 //IC_ADDR of IC_DEREF will cancel each other out,so re-assign the dim
-	    rpn=cc->ir->node[cc->coc.coc_ir_head->next];
+	    rpn=CirTop(cc);
 	    rpn->ic_dim=ic_dim;
 	  }
 fin_ident:
-	  next=cc->ir->node[cc->coc.coc_ir_head->next];
-	  if(next->idx&&next->ic_class->type&HTT_FUN) {
-	    flags|=PEF_FUN_BEFORE;
-	  } else
-	    flags&=~PEF_FUN_BEFORE;
+	  next=CirTop(cc);
+	  flags=PrsFunBeforeFlag(flags,next->idx ? next->ic_class : NULL);
 fin_ident_final:;
 	  break;end:
         flags&=~PEF_ADDR_OF;
@@ -2537,34 +2068,22 @@ fin:
     prs_stk_free=cc->ps;
   }
   cc->ps=old;
-  return cc->ir->node[cc->coc.coc_ir_head->next]!=orig_next;
+  return CirTop(cc)!=orig_next;
 }
 
 U0 ParserTest() {
-  CCmpCtrl *cctrl=CmpCtrlNew(
-    "1+3/4+5 ",
-    CCF_DONT_FREE_BUF,
-    "TEST.HC"
-  );
+  CCmpCtrl *cctrl=CmpCtrlNew("1+3/4+5 ",CCF_DONT_FREE_BUF,"TEST.HC");
   Lex(cctrl);
   cctrl->coc.coc_ir_head=CirNewHead(cctrl);
   PrsExpression(cctrl,NULL,0);
-  DumpRPN(cctrl,cctrl->ir->node[cctrl->coc.coc_ir_head->next]);
-  cctrl=CmpCtrlNew(
-    "(1+(3))/(4+5) ",
-    CCF_DONT_FREE_BUF,
-    "TEST.HC"
-  );
+  DumpRPN(cctrl,CirTop(cctrl));
+  cctrl=CmpCtrlNew("(1+(3))/(4+5) ",CCF_DONT_FREE_BUF,"TEST.HC");
   Lex(cctrl);
   cctrl->coc.coc_ir_head=CirNewHead(cctrl);
   PrsExpression(cctrl,NULL,0);
   "FIN2\n";
-  DumpRPN(cctrl,cctrl->ir->node[cctrl->coc.coc_ir_head->next]);
-  cctrl=CmpCtrlNew(
-    "(1+2)(I64i*)[3+4] ",
-    CCF_DONT_FREE_BUF,
-    "TEST.HC"
-  );
+  DumpRPN(cctrl,CirTop(cctrl));
+  cctrl=CmpCtrlNew("(1+2)(I64i*)[3+4] ",CCF_DONT_FREE_BUF,"TEST.HC");
   Lex(cctrl);
   cctrl->coc.coc_ir_head=CirNewHead(cctrl);
   PrsExpression(cctrl,NULL,0);
@@ -2655,10 +2174,7 @@ Bool LexConstFold(CCmpCtrl *cc,I64 *_val,I64 *_type)
   }
   if(sp!=1) return FALSE;
   *_val=stk[0];
-  if(_type) {
-    if(ty[0]) *_type=RT_F64;
-    else *_type=RT_I64;
-  }
+  if(_type) *_type = ty[0] ? RT_F64 : RT_I64;
   return TRUE;
 }
 
@@ -2680,7 +2196,7 @@ U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL)
   COCPush(cc);
   COCInit(cc);
   if (PrsExpression(cc,NULL,PEF_NO_COMMA)) {
-    RPNAddNew(cc,IC_RET,0,AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
+    RPNAddNew(cc,IC_RET,0,AssignRawTypeToNode(cc,CirTop(cc)),FALSE);
     lex_fold_hit=FALSE;
     if (_const_val && LexConstFold(cc,_const_val,_type)) {
       lex_fold_hit=TRUE;
@@ -2701,7 +2217,7 @@ U8 *LexExpression2BinEx(CCmpCtrl *cc,I64 *_type=NULL,I64 *_const_val=NULL)
     cc->flags=old_flags;
 #endif
     cc->htc.fun=old_fun;
-    if(_type) *_type=AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next])->raw_type; 
+    if(_type) *_type=AssignRawTypeToNode(cc,CirTop(cc))->raw_type; 
   } else
     res=NULL;
 lex_fold_done:
@@ -2723,53 +2239,11 @@ Bool IsLexExpression2Bin(CCmpCtrl *cc,U8 **_machine_code)
   return !!(*_machine_code=LexExpression2Bin(cc));
 }
 
-I64 LexExpressionI64(CCmpCtrl *cc)
-{//Compile cc expression, forcing to I64 and eval.
+static I64 LexEvalRaw(CCmpCtrl *cc,I64 *_type=NULL)
+{
   I64 (*machine_code)();
-  I64 res,type,constant;
-  machine_code=LexExpression2BinEx(cc,&type,&constant);
-  if (lex_fold_hit) {
-    if (type==RT_F64) return ToI64(constant(F64));
-    return constant;
-  }
-  if (machine_code) {
-    res=(*machine_code)();
-#ifndef TARGET_WASM
-    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
-#endif
-    if (type==RT_F64)
-      res=ToI64(res(F64));
-  } else
-    res=0;
-  return res;
-}
-
-F64 LexExpressionF64(CCmpCtrl *cc)
-{//Compile cc expression, forcing to F64 and eval.
-  I64 (*machine_code)();
-  I64 res,type,constant;
-  machine_code=LexExpression2BinEx(cc,&type,&constant);
-  if (lex_fold_hit) {
-    if (type==RT_F64) return constant(F64);
-    return ToF64(constant);
-  }
-  if (machine_code) {
-    res=(*machine_code)();
-#ifndef TARGET_WASM
-    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
-#endif
-    if (type!=RT_F64)
-      res(F64)=ToF64(res);
-  } else
-    res=0;
-  return res(F64);
-}
-
-I64 LexExpression(CCmpCtrl *cc)
-{//Compile cc expression and eval.  Might be I64 or F64: return raw bits.
-  I64 (*machine_code)();
-  I64 res,constant;
-  machine_code=LexExpression2BinEx(cc,NULL,&constant);
+  I64 res=0,constant;
+  machine_code=LexExpression2BinEx(cc,_type,&constant);
   if (lex_fold_hit)
     return constant;
   if (machine_code) {
@@ -2777,31 +2251,29 @@ I64 LexExpression(CCmpCtrl *cc)
 #ifndef TARGET_WASM
     Free(machine_code); /* wasm machine_code is a table index, not a heap block */
 #endif
-  } else
-    res=0;
+  }
   return res;
 }
 
+I64 LexExpressionI64(CCmpCtrl *cc)
+{//Compile cc expression, forcing to I64 and eval.
+  I64 type=0,res=LexEvalRaw(cc,&type);
+  return type==RT_F64 ? ToI64(res(F64)) : res;
+}
+
+F64 LexExpressionF64(CCmpCtrl *cc)
+{//Compile cc expression, forcing to F64 and eval.
+  I64 type=0,res=LexEvalRaw(cc,&type);
+  return type==RT_F64 ? res(F64) : ToF64(res);
+}
+
+I64 LexExpression(CCmpCtrl *cc)
+{//Compile cc expression and eval.  Might be I64 or F64: return raw bits.
+  return LexEvalRaw(cc,NULL);
+}
+
 CIRNode *RPNNext(CCmpCtrl *cc,CIRNode *rpn) {
-  I64 i,to;
-  if(rpn->type==HC_C_SCOPE_END&&rpn->arg1)
-    return cc->ir->node[cc->ir->node[rpn->arg1]->next];
-  if(rpn->type==HC_C_SELECT)
-    return RPNNext(cc,RPNNext(cc,RPNNext(cc,cc->ir->node[rpn->next])));
-  switch(intermediate_code_table[rpn->type].arg_cnt) {
-    break;case IS_0_ARG:
-      return cc->ir->node[rpn->next];
-    break;case IS_1_ARG:
-      return RPNNext(cc,cc->ir->node[rpn->next]);
-    break;case IS_2_ARG:
-      return RPNNext(cc,RPNNext(cc,cc->ir->node[rpn->next]));
-    break;case IS_V_ARG:
-    to=rpn->ic_data;
-    rpn=cc->ir->node[rpn->next];
-    for(i=0;i!=to;i++)
-      rpn=RPNNext(cc,rpn);
-    return rpn;
-  }
+  return CirRPNNext(cc,rpn);
 }
 CIRNode *RPNArgN(CCmpCtrl *cc,CIRNode *rpn,I64 arg) {
   I64 i;

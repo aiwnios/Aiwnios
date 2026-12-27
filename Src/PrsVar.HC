@@ -1,3 +1,40 @@
+static I64 PrsCastScalarBits(I64 r,I64 src_rt,I64 dst_rt)
+{
+  if (src_rt==RT_F64 && dst_rt!=RT_F64)
+    return r(F64);
+  if (src_rt!=RT_F64 && dst_rt==RT_F64) {
+    F64 f=r;
+    return f(I64);
+  }
+  return r;
+}
+
+static U0 PrsEmitInitThunk(CCmpCtrl *cc,I64 (*machine_code)(),I64 size)
+{
+  if (!machine_code) return;
+#ifdef TARGET_WASM
+  AOTAddIE(cc,IET_MAIN,NULL,machine_code(I64)); /* table index; blob already queued */
+#else
+  AOTAddIE(cc,IET_MAIN,NULL,cc->aotc->rip);
+  AOTStoreCodeBuf(cc,machine_code(U8 *),size);
+  Free(machine_code);
+#endif
+}
+
+static Bool PrsCanCirLocal(CCmpCtrl *cc,CHashClass *tmpc,CMemberLst *tmpm,I64 limit)
+{
+  CHashClass *mc=tmpm->member_class;
+  I64 rt;
+  if (tmpc->member_cnt>limit || tmpm->reg==REG_NONE ||
+      (0<=tmpm->reg<REG_NONE) || tmpm->dim.next ||
+      (cc->opts&(1<<OPTf_NO_REG_VAR)))
+    return FALSE;
+  if (tmpm->fun_ptr || mc->ptr_stars_cnt)
+    return TRUE;
+  rt=OptClassFwd(mc)->raw_type;
+  return mc->size==8 && (RT_I64<=rt<=RT_U64 || rt==RT_F64);
+}
+
 U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
 	U8 *data_addr_rip,U8 **_base,Bool data_heap,I64 pass,CHash *to)
 {
@@ -15,8 +52,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
   	
   tmpc=OptClassFwd(tmpc);
   if (tmpm=tmpc->member_lst_and_root) {
-    if (cc->token!='{')
-      LexExcept(cc,"Expecting '{' at ");
+    LexExpect(cc,'{',"Expecting '{' at ");
     LexPopNoRestore(cc);
     LexPush(cc);
     Lex(cc);
@@ -30,108 +66,71 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
       tmpm=tmpm->next;
     }
     LexPopNoRestore(cc);
-    if (cc->token!='}')
-      LexExcept(cc,"Missing '}' at ");
-    Lex(cc);
+    LexExpectEat(cc,'}',"Missing '}' at ");
   } else {
-    if (tmpc->ptr_stars_cnt==1 &&
-	  ((tmpc-1)->raw_type==RT_I8 || (tmpc-1)->raw_type==RT_U8) &&
-	  !tmpad && cc->token==TK_STR)
-      is_str=TRUE;
-    else
-      is_str=FALSE;
-      {
-      old_flags=cc->flags;
-      cc->flags=CCF_NO_ABSS | cc->flags &
-	    ~(CCF_AOT_COMPILE|CCF_HAS_MISC_DATA|CCF_NOT_CONST);
-      machine_code=LexExpression2BinEx(cc,&type,&constant);
+    is_str = tmpc->ptr_stars_cnt==1 &&
+      ((tmpc-1)->raw_type==RT_I8 || (tmpc-1)->raw_type==RT_U8) &&
+      !tmpad && cc->token==TK_STR;
+    old_flags=cc->flags;
+    cc->flags=CCF_NO_ABSS | cc->flags &
+      ~(CCF_AOT_COMPILE|CCF_HAS_MISC_DATA|CCF_NOT_CONST);
+    machine_code=LexExpression2BinEx(cc,&type,&constant);
 // Pure constant initializers need no Cranelift JIT.  Generated tables such
 // as X64Opcodes.HC have tens of thousands of these, and compiling each one
 // dominates their parse time.  AOT mode needs the full compile path because
 // it emits an assignment thunk instead of storing the constant directly.
-      if (lex_fold_hit && !(old_flags&CCF_AOT_COMPILE)) {
+    if (lex_fold_hit && !(old_flags&CCF_AOT_COMPILE)) {
+      LexPopNoRestore(cc);
+      r=PrsCastScalarBits(constant,type,tmpc->raw_type);
+      EMemCpy(dst,&r,tmpc->size);
+      dst+=tmpc->size;
+      cc->flags=cc->flags&~CCF_NO_ABSS|old_flags&
+        (CCF_HAS_MISC_DATA|CCF_AOT_COMPILE);
+      *_dst=dst;
+      return;
+    }
+    if (old_flags&CCF_AOT_COMPILE) {
+      cc->flags=cc->flags&~CCF_NO_ABSS|CCF_AOT_COMPILE;
+#ifndef TARGET_WASM
+      Free(machine_code);
+#endif
+      if (pass==2) {
+        MemSet(dst,0,tmpc->size);
+        LexPopRestore(cc);
+        Lex(cc);
+        COCPush(cc);
+        COCInit(cc);
+        if (to) {
+          cm=CodeMiscHashNew(cc,to);
+          cm->offset=dst-*_base;
+          RPNAddNew(cc,IC_ADDR_IMPORT,cm,tmpc+1,FALSE);
+          RPNAddNew(cc,IC_DEREF,0,tmpc,FALSE);
+        }
+        if (cc->token==',') //DUMB FIX by nroot
+          Lex(cc);
+        if (!PrsExpression(cc,NULL,PEF_NO_COMMA)) //Changed by nroot
+          throw('Compiler');
+        if (to) {
+          RPNAddNew(cc,IC_ASSIGN,,tmpc,FALSE);
+          RPNAddNew(cc,IC_RET,0,tmpc,FALSE);
+          PrsAlignAOTCode4(cc);
+          machine_code=COCCompile(cc,&size,NULL,NULL);
+          PrsEmitInitThunk(cc,machine_code,size);
+        }
+        COCPop(cc);
+      } else
         LexPopNoRestore(cc);
-        r=constant;
-        if (type==RT_F64 && tmpc->raw_type!=RT_F64)
-          r=r(F64);
-        else if (type!=RT_F64 && tmpc->raw_type==RT_F64)
-          r(F64)=r;
-        EMemCpy(dst,&r,tmpc->size);
-        dst+=tmpc->size;
-        cc->flags=cc->flags&~CCF_NO_ABSS|old_flags&
-          (CCF_HAS_MISC_DATA|CCF_AOT_COMPILE);
-        *_dst=dst;
-        return;
-      }
-      if (old_flags&CCF_AOT_COMPILE
-	    /*cc->flags&CCF_NOT_CONST && */ //Const-folding is done in the C end
-	//Nroot forces all AOT globals to go on the heap for Apple hardedned runtime
-	    /*!Bt(&cc->opts,OPTf_GLBLS_ON_DATA_HEAP)*/
-	) {
-	cc->flags=cc->flags&~CCF_NO_ABSS|CCF_AOT_COMPILE;
+    } else {
+      LexPopNoRestore(cc);
+      if (!machine_code)
+        throw('Compiler');
+      r=(*machine_code)();
 #ifndef TARGET_WASM
-	Free(machine_code);
+      if ((!(cc->flags & CCF_HAS_MISC_DATA)||pass==1) && !is_str)
+        Free(machine_code); /* wasm machine_code is a table index, not a heap block */
 #endif
-	if (pass==2) {
-	   MemSet(dst,0,tmpc->size);
-	   LexPopRestore(cc);
-	   Lex(cc);
-	   COCPush(cc);
-	   COCInit(cc);
-	   if(to) {
-	     cm=CodeMiscHashNew(cc,to);
-	     cm->offset=dst-*_base;
-	     RPNAddNew(cc,IC_ADDR_IMPORT,cm,tmpc+1,FALSE);
-	     RPNAddNew(cc,IC_DEREF,0,tmpc,FALSE);
-           }
-          if(cc->token==',') //DUMB FIX by nroot
-            Lex(cc);
-	  if (!PrsExpression(cc,NULL,PEF_NO_COMMA)) //Changed by nroot
-	    throw('Compiler');
-	  if(to) {RPNAddNew(cc,IC_ASSIGN,,tmpc,FALSE);
-	  RPNAddNew(cc,IC_RET,0,tmpc,FALSE);
-	  AOTSwitchSection(cc,1);
-	  while(cc->aotc->rip&3)
-	    AOTStoreCodeU8(cc,0);
-
-	  machine_code=COCCompile(cc,&size,NULL,NULL);
-	  if (machine_code) {
-	    tmpie=CAlloc(sizeof(CAOTImportExport));
-	    tmpie->type=IET_MAIN;
-	    QueIns(tmpie,cc->aot->last_ie);
-#ifdef TARGET_WASM
-	    tmpie->rip=machine_code(I64); /* table index; blob already queued */
-#else
-      tmpie->rip=cc->aotc->rip;
-	    AOTStoreCodeBuf(cc,machine_code(U8 *),size);
-	    Free(machine_code);
-#endif
-	    }
-	  }
-	  COCPop(cc);
-	} else
-	  LexPopNoRestore(cc);
-      } else {
-	LexPopNoRestore(cc);
-	if (!machine_code)
-	  throw('Compiler');
-	r=(*machine_code)();
-	if (!(cc->flags & CCF_HAS_MISC_DATA)||pass==1)
-	  if(!is_str)
-#ifndef TARGET_WASM
-	    Free(machine_code); /* wasm machine_code is a table index, not a heap block */
-#else
-	    ;
-#endif
-
-	if (type==RT_F64 &&
-	      tmpc->raw_type!=RT_F64)
-	  r=r(F64);
-	else if (type!=RT_F64 &&
-	      tmpc->raw_type==RT_F64)
-	  r(F64)=r;
-	EMemCpy(dst,&r,tmpc->size);
-      }
+      r=PrsCastScalarBits(r,type,tmpc->raw_type);
+      EMemCpy(dst,&r,tmpc->size);
     }
     dst+=tmpc->size;
     cc->flags=cc->flags&
@@ -164,10 +163,7 @@ U0 PrsVarInit2(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,
 	tmpad1->cnt=i;
 	tmpad->total_cnt=i*tmpad1->total_cnt;
 	Free(*_base);
-	if (data_heap)
-	  *_base=MAlloc(i);
-	else
-	  *_base=MAlloc(i /*,Fs->code_heap*/ );
+	*_base=MAlloc(i);
       MemCpy(*_base,st,i);
 	*_dst=*_base+i;
       } else {
@@ -200,10 +196,7 @@ U0 PrsVarInit2(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,
 	j=tmpad1->total_cnt*tmpc->size;
 	i=cnt*j;
 	Free(*_base);
-	if (data_heap)
-	  *_base=_b=MAlloc(i);
-	else
-	  *_base=_b=MAlloc(i /*,Fs->code_heap*/);
+	*_base=_b=MAlloc(i);
 	tmpvi=head.next;
 	while (tmpvi!=&head) {
 	  tmpvi1=tmpvi->next;
@@ -258,31 +251,9 @@ U0 PrsStaticInit(CCmpCtrl *cc,CMemberLst *tmpm,I64 pass)
   if (cc->flags&CCF_AOT_COMPILE && pass==2) {
     if (cc->coc.coc_ir_head->next!=cc->coc.coc_ir_head->idx) {
       RPNAddNew(cc,IC_RET,,AssignRawTypeToNode(cc,cc->ir->node[cc->coc.coc_ir_head->next]),FALSE);
-      AOTSwitchSection(cc,1);
-//ARM likes 4byte align for instrcutions
-      while(cc->aotc->rip%4)
-        AOTStoreCodeU8(cc,0);
+      PrsAlignAOTCode4(cc);
       machine_code=COCCompile(cc,&size,NULL,NULL);
-      if (machine_code) {
-#ifdef TARGET_WASM
-        if (pass==2) {
-	  tmpie=CAlloc(sizeof(CAOTImportExport));
-	  tmpie->type=IET_MAIN;
-	  tmpie->rip=machine_code(I64); /* table index; blob already queued */
-	  QueIns(tmpie,cc->aot->last_ie);
-        }
-#else
-        if (pass==2) {
-	  tmpie=CAlloc(sizeof(CAOTImportExport));
-	  tmpie->type=IET_MAIN;
-	  tmpie->rip=cc->aotc->rip;
-	  QueIns(tmpie,cc->aot->last_ie);
-	  for (i=0;i<size;i++)
-	    AOTStoreCodeU8(cc,machine_code(U8*)[i]);
-        }
-        Free(machine_code);
-#endif
-      }
+      PrsEmitInitThunk(cc,machine_code,size);
     } //TODO: else del misc?
     COCPop(cc);
   }
@@ -328,8 +299,7 @@ U0 PrsArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim)
       tmpad1=tmpad;
       tmpad->cnt=j;
       tmpad->total_cnt=1;
-      if (cc->token!=']')
-	LexExcept(cc,"Missing ']' at ");
+      LexExpect(cc,']',"Missing ']' at ");
     } while (Lex(cc)=='[');
   }
 }
@@ -400,10 +370,8 @@ CHashClass *PrsType(CCmpCtrl *cc,CHashClass **_tmpc1,
   }
 
   if (ptr_stars_cnt>=0) { //fun_ptr
-    if (cc->token!=')')
-      LexExcept(cc,"Missing ')' at ");
-    if (Lex(cc)!='(')
-      LexExcept(cc,"Expecting '(' at ");
+    LexExpectEat(cc,')',"Missing ')' at ");
+    LexExpect(cc,'(',"Expecting '(' at ");
     fun_ptr=PrsFunJoin(cc,tmpc1,NULL,fsp_flags)+ptr_stars_cnt;
     tmpc1=cmp.internal_types[RT_PTR-RT_I0]+ptr_stars_cnt;
   }
@@ -422,34 +390,26 @@ CHashClass *PrsType(CCmpCtrl *cc,CHashClass **_tmpc1,
   return tmpc1;
 }
 
+static U0 PrsAddDotArg(CCmpCtrl *cc,CHashFun *tmpf,I64 _reg,U8 *name,CHashClass *cls,I64 sz)
+{
+  CMemberLst *tmpm=MemberLstNew(_reg);
+  tmpm->flags=MLF_DOT_DOT_DOT;
+  tmpm->member_class=cls;
+  tmpm->str=StrNew(name);
+  tmpm->offset=tmpf->size;
+  tmpm->size=sz;
+  tmpf->size+=8;
+  tmpm->dim.total_cnt=1;
+  MemberAdd(cc,tmpm,tmpf,PRS1B_FUN_ARG);
+}
+
 U0 PrsDotDotDot(CCmpCtrl *cc,CHashFun *tmpf,I64 _reg)
 {
-  CMemberLst *tmpm;
-
+  CHashClass *i64_cls=cmp.internal_types[RT_I64-RT_I0];
   LBts(&tmpf->flags,Ff_DOT_DOT_DOT);
-
   Lex(cc);
-  tmpm=MemberLstNew(_reg);
-  tmpm->flags=MLF_DOT_DOT_DOT;
-  tmpm->member_class=cmp.internal_types[RT_I64-RT_I0];
-  tmpm->str=StrNew("argc");
-  tmpm->offset=tmpf->size;
-  tmpm->size=8;
-  tmpf->size+=8;
-  tmpm->dim.total_cnt=1; //Added by nroot
-  MemberAdd(cc,tmpm,tmpf,PRS1B_FUN_ARG);
-
-  tmpm=MemberLstNew(_reg);
-  tmpm->flags=MLF_DOT_DOT_DOT;
-  tmpm->member_class=cmp.internal_types[RT_I64-RT_I0]; //Changed by nroot,argv is a pointer,not an array
-  tmpm->member_class++;
-  tmpm->str=StrNew("argv");
-  tmpm->offset=tmpf->size;
-  tmpm->size=1; //Close enough(1 count of an I8* ???)
-  tmpf->size+=8;//Close enough
-  tmpm->dim.total_cnt=1; //Added by nroot
-  MemberAdd(cc,tmpm,tmpf,PRS1B_FUN_ARG);
-
+  PrsAddDotArg(cc,tmpf,_reg,"argc",i64_cls,8);
+  PrsAddDotArg(cc,tmpf,_reg,"argv",i64_cls+1,1);
   if (cc->token==')')
     Lex(cc);
 }
@@ -471,10 +431,7 @@ U0 PrsVarLst(CCmpCtrl *cc,CHashClass *tmpc,I64 mode,I64 union_base=0)
 	mode&PRSF_UNION) && (cc->token=='(' || cc->token=='{'))
     Lex(cc);
   while (TRUE) {
-    if (mode&PRSF_UNION)
-      cc->class_dol_offset=union_base;
-    else
-      cc->class_dol_offset=tmpc->size;
+    cc->class_dol_offset = mode&PRSF_UNION ? union_base : tmpc->size;
     while (cc->token==';')
       Lex(cc);
     while (cc->token=='\d') {
@@ -489,9 +446,7 @@ U0 PrsVarLst(CCmpCtrl *cc,CHashClass *tmpc,I64 mode,I64 union_base=0)
 	union_base=cc->class_dol_offset;
       else
 	tmpc->size=cc->class_dol_offset;
-      if (cc->token!=';')
-	LexExcept(cc,"Missing ';' at");
-      Lex(cc); //skip ;
+      LexExpectEat(cc,';',"Missing ';' at");
     }
     if (cc->token==')' || cc->token=='}') {
       Lex(cc);
@@ -531,20 +486,14 @@ pvl_restart1:
       PrsDotDotDot(cc,tmpc,_reg);
       goto pvl_done;
     }
-    if (cc->token==TK_IDENT)
-      tmph=cc->hash_entry;
-    else
-      tmph=NULL;
+    tmph = cc->token==TK_IDENT ? cc->hash_entry : NULL;
     if (!tmph)
       LexExcept(cc,"Expecting type at ");
     k=PrsKeyWord(cc);
     if (k==KW_UNION) {
       bf_used=bf_size=0;
       Lex(cc);
-      if (mode&PRSF_UNION)
-        PrsVarLst(cc,tmpc,mode|PRSF_UNION,union_base);
-      else
-        PrsVarLst(cc,tmpc,mode|PRSF_UNION,tmpc->size);
+      PrsVarLst(cc,tmpc,mode|PRSF_UNION,mode&PRSF_UNION ? union_base : tmpc->size);
     } else if (k==KW_CLASS && mode.u8[1]==PRS1B_CLASS) {
       // Anonymous nested class inside a union/class (e.g., big-endian padding
       // so CDocEntryBase.type_u8 aliases the LSB of U32 type).
@@ -554,8 +503,7 @@ pvl_restart1:
         i=tmpc->size;
         tmpc->size=union_base;
         PrsVarLst(cc,tmpc,mode&~PRSF_UNION,union_base);
-        if (tmpc->size<i)
-          tmpc->size=i;
+        if (tmpc->size<i) tmpc->size=i;
       } else
         PrsVarLst(cc,tmpc,mode&~PRSF_UNION,tmpc->size);
     } else {
@@ -610,33 +558,19 @@ pvl_restart3:
 	    &tmpm->fun_ptr,NULL,&tmpm->dim,0);
       if (tmpm->fun_ptr)
 	tmpm->flags|=MLF_FUN;
-      if (first)
-	MemberAdd(cc,tmpm,tmpc,mode.u8[1]);
-      else
-	MemberAdd(cc,tmpm,tmpc,PRS1B_NULL);
+      MemberAdd(cc,tmpm,tmpc,first ? mode.u8[1] : PRS1B_NULL);
       tmpc->member_cnt++;
       if(mode.u8[1]==PRS1B_LOCAL_VAR &&
          (tmpm->dim.next || (tmpm->member_class && tmpm->member_class->member_cnt)))
         Bts(&tmpc->flags,Cf_FRAME_ADDR_TAKEN);
       // Source identity only; no allocation, sorting or register scoring.
-      if(mode.u8[1]==PRS1B_LOCAL_VAR && !(mode&PRSF_UNION) &&
-         tmpc->member_cnt<=127 && tmpm->reg!=REG_NONE &&
-         !(0<=tmpm->reg<REG_NONE) && !tmpm->dim.next &&
-         !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
-         (tmpm->fun_ptr || tmpm->member_class->ptr_stars_cnt ||
-          (tmpm->member_class->size==8 &&
-           (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||
-            OptClassFwd(tmpm->member_class)->raw_type==RT_F64))))
-        tmpm->cir_local_id=tmpc->member_cnt;
-      if(mode.u8[1]==PRS1B_FUN_ARG && !(mode&PRSF_UNION) &&
-         tmpc->member_cnt<=CIR_VALUE_ARG_LIMIT && cc->token!='=' &&
-         tmpm->reg!=REG_NONE && !(0<=tmpm->reg<REG_NONE) &&
-         !tmpm->dim.next && !(cc->opts&(1<<OPTf_NO_REG_VAR)) &&
-         (tmpm->fun_ptr || tmpm->member_class->ptr_stars_cnt ||
-          (tmpm->member_class->size==8 &&
-           (RT_I64<=OptClassFwd(tmpm->member_class)->raw_type<=RT_U64 ||
-            OptClassFwd(tmpm->member_class)->raw_type==RT_F64))))
-        tmpm->cir_local_id=CIR_VALUE_ARG_BIAS+tmpc->member_cnt-1;
+      if (!(mode&PRSF_UNION)) {
+        if (mode.u8[1]==PRS1B_LOCAL_VAR && PrsCanCirLocal(cc,tmpc,tmpm,127))
+          tmpm->cir_local_id=tmpc->member_cnt;
+        else if (mode.u8[1]==PRS1B_FUN_ARG && cc->token!='=' &&
+                 PrsCanCirLocal(cc,tmpc,tmpm,CIR_VALUE_ARG_LIMIT))
+          tmpm->cir_local_id=CIR_VALUE_ARG_BIAS+tmpc->member_cnt-1;
+      }
       if (mode.u8[1]==PRS1B_STATIC_LOCAL_VAR) {
 	// The statics census happens at declaration time so the IR emitter can
 	// bake the member's slot offset into its ADD immediate.  Walk the
@@ -670,10 +604,7 @@ pvl_restart3:
 	  if (mode&PRSF_UNION)
 	    LexExcept(cc,"Static unions are not implemented ");
 	  k=(i+7)&~7;
-	  if (cc->flags&CCF_AOT_COMPILE)
-	    tmpm->static_data=MAlloc(k);
-	  else
-	    tmpm->static_data=MAlloc(k /*,Fs->code_heap*/);
+	  tmpm->static_data=MAlloc(k);
 	  if (cc->flags&CCF_AOT_COMPILE)	{ //TODO gutted by nroot
 	    AOTSwitchSection(cc,2);
 	    tmpm->static_data_rip=cc->aotc->rip;
@@ -729,14 +660,7 @@ pvl_restart3:
 	    else
 	      i=0;
 	  }
-	  if (i>=8)
-	    tmpc->size=(tmpc->size-i)&~7;
-	  else if (i>=4)
-	    tmpc->size=(tmpc->size-i)&~3;
-	  else if (i>=2)
-	    tmpc->size=(tmpc->size-i)&~1;
-	  else
-	    tmpc->size-=i;
+	  tmpc->size=(tmpc->size-i)&~(i>=8 ? 7 : i>=4 ? 3 : i>=2 ? 1 : 0);
 	  tmpm->offset=tmpc->size;
 	  tmpm->size=i;
 	  if (cc->token=='=') {
@@ -776,14 +700,7 @@ pvl_restart3:
 	      if (!machine_code)
 		throw('Compiler');
 	      tmpm->dft_val=(*machine_code)();
-	      tmpc2=OptClassFwd(tmpc2);
-	      if (tmpc2->raw_type==RT_F64) {
-		if (type!=RT_F64)
-		  tmpm->dft_val(F64)=tmpm->dft_val;
-	      } else {
-		if (type==RT_F64)
-		  tmpm->dft_val=tmpm->dft_val(F64);
-	      }
+	      tmpm->dft_val=PrsCastScalarBits(tmpm->dft_val,type,OptClassFwd(tmpc2)->raw_type);
 	//Aiwnios LexEcpression doesnt preserve flags
 	      /*
 	      if (cc->flags & CCF_HAS_MISC_DATA) {
@@ -839,10 +756,7 @@ pvl_restart3:
           } else if (!(mode&PRSF_UNION))
             bf_used=bf_size=0;
 	  tmpm->size=i;
-	  if (mode&PRSF_UNION)
-	    cc->class_dol_offset=union_base;
-	  else
-	    cc->class_dol_offset=tmpc->size;
+	  cc->class_dol_offset = mode&PRSF_UNION ? union_base : tmpc->size;
 
 	  while (cc->token==TK_IDENT) {
 	    tmp_meta=MAlloc(sizeof(CMemberLstMeta));

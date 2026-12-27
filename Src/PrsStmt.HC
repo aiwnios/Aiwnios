@@ -1,8 +1,35 @@
+static CHashExport *PrsRequireType(CCmpCtrl *cc)
+{
+  CHashExport *tmpex=cc->hash_entry;
+  if (cc->token!=TK_IDENT || !tmpex || !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
+    LexExcept(cc,"Expecting type at ");
+  return tmpex;
+}
+
+static CHash *PrsResolveBuiltin(CCmpCtrl *cc,U8 *name,Bool required=TRUE,U8 *err=NULL)
+{
+  CHash *h=HashFind(name,cc->htc.hash_table_lst,HTT_FUN);
+  if (!h && !(cc->flags&CCF_AOT_COMPILE))
+    h=HashFind(name,cc->htc.hash_table_lst,HTT_EXPORT_SYS_SYM) ?:
+      HashFind(name,cc->htc.hash_table_lst,HTT_GLBL_VAR);
+#ifdef TARGET_WASM
+  if (!h && !(cc->flags&CCF_AOT_COMPILE)) {
+    CHashExport *newex=CAlloc(sizeof(CHashExport));
+    newex->str=StrNew(name);
+    newex->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
+    HashAdd(newex,cc->htc.glbl_hash_table);
+    h=newex;
+  }
+#endif
+  if (!h && required)
+    LexExcept(cc,err ?: "Missing header for builtin at ");
+  return h;
+}
+
 CHashClass *PrsClass(CCmpCtrl *cc,I64 keyword,I64 fsp_flags,Bool is_extern)
 {
   CHashClass *tmpc,*base_class;
-  if (cc->token!=TK_IDENT)
-    LexExcept(cc,"Expecting identifier at ");
+  LexExpect(cc,TK_IDENT,"Expecting identifier at ");
   if (is_extern) {
     tmpc=PrsClassNew;
     tmpc->str=cc->cur_str;
@@ -37,10 +64,7 @@ CHashClass *PrsClass(CCmpCtrl *cc,I64 keyword,I64 fsp_flags,Bool is_extern)
     if (fsp_flags&FSF_PUBLIC)
       tmpc->type|=HTF_PUBLIC;
     tmpc->use_cnt=0;
-    if (cc->last_U16=='\n')
-      HashSrcFileSet(cc,tmpc,-1);
-    else
-      HashSrcFileSet(cc,tmpc,0);
+    HashSrcFileSet(cc,tmpc,cc->last_U16=='\n' ? -1 : 0);
     if (Lex(cc)==':') {
       if (Lex(cc)!=TK_IDENT || !(base_class=cc->hash_entry) ||
 	    !(base_class->type&HTT_CLASS))
@@ -50,10 +74,7 @@ CHashClass *PrsClass(CCmpCtrl *cc,I64 keyword,I64 fsp_flags,Bool is_extern)
       tmpc->base_class=base_class;
       tmpc->size+=base_class->size;
     }
-    if (keyword==KW_UNION)
-      PrsVarLst(cc,tmpc,PRS0_NULL|PRS1_CLASS|PRSF_UNION);
-    else
-      PrsVarLst(cc,tmpc,PRS0_NULL|PRS1_CLASS);
+    PrsVarLst(cc,tmpc,PRS0_NULL|PRS1_CLASS|(keyword==KW_UNION ? PRSF_UNION : 0));
     tmpc->size+=tmpc->neg_offset;
   }
   return tmpc;
@@ -103,10 +124,7 @@ CHashFun *PrsFunJoin(CCmpCtrl *cc,CHashClass *tmp_return,
        table index, and the running compiler must never call exe_addr. */
     tmpf->exe_addr=&UndefinedExtern;
 #else
-    if (cc->flags&CCF_AOT_COMPILE)
-      tmpf->exe_addr=aotc->rip;
-    else
-      tmpf->exe_addr=&UndefinedExtern;
+    tmpf->exe_addr = cc->flags&CCF_AOT_COMPILE ? aotc->rip : &UndefinedExtern;
 #endif
     LBts(&tmpf->flags,Cf_EXTERN);
     tmpf->flags|=fsp_flags&FSG_FUN_FLAGS1;
@@ -186,10 +204,7 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
   cc->lb_leave=saved_leave_label;
   cc->htc.fun->size&=~7;
   if (cc->flags&CCF_AOT_COMPILE) {
-    AOTSwitchSection(cc,1);
-//ARM likes 4byte align for instrcutions
-    while(cc->aotc->rip%4)
-      AOTStoreCodeU8(cc,0);
+    PrsAlignAOTCode4(cc);
 #ifndef TARGET_WASM
     /* The bundle records each function's table index separately.  exe_addr is
        shared with the compiler that is still running: overwriting it with a
@@ -231,18 +246,20 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
   COCPop(cc);
   tmpm=cc->htc.fun->member_lst_and_root;
   while (tmpm) {
+    U8 *wlbl=NULL;
     if (tmpm->flags & MLF_NO_UNUSED_WARN) {
-      if (tmpm->use_cnt>1&&StrCmp(tmpm->str,"_anon_")) {
-        if (!IsCmdLineMode) PrintWarn("Unneeded no_warn\n $$LK,\"FL:%s,%d\"$$ '%s' in '%s'\n",
-	        cc->lex_include_stk->full_name,cc->lex_include_stk->line_num,
-	        tmpm->str,cc->htc.fun->str);
-        else PrintWarn("Unneeded no_warn '%s' in '%s' at %s\n",tmpm->str,cc->htc.fun->str,cc->lex_include_stk->full_name);
-      }
-    } else if (!tmpm->use_cnt && GetOption(OPTf_WARN_UNUSED_VAR)) {
-      if (!IsCmdLineMode) PrintWarn("Unused var $$LK,\"FL:%s,%d\"$$ '%s' in '%s'\n",
-	      cc->lex_include_stk->full_name,cc->lex_include_stk->line_num,
-	      tmpm->str,cc->htc.fun->str);
-      else PrintWarn("Unused var '%s' in '%s' at %s\n",tmpm->str,cc->htc.fun->str,cc->lex_include_stk->full_name);
+      if (tmpm->use_cnt>1&&StrCmp(tmpm->str,"_anon_"))
+        wlbl="Unneeded no_warn";
+    } else if (!tmpm->use_cnt && GetOption(OPTf_WARN_UNUSED_VAR))
+      wlbl="Unused var";
+    if (wlbl) {
+      if (!IsCmdLineMode)
+        PrintWarn("%s $$LK,\"FL:%s,%d\"$$ '%s' in '%s'\n",wlbl,
+                  cc->lex_include_stk->full_name,cc->lex_include_stk->line_num,
+                  tmpm->str,cc->htc.fun->str);
+      else
+        PrintWarn("%s '%s' in '%s' at %s\n",wlbl,
+                  tmpm->str,cc->htc.fun->str,cc->lex_include_stk->full_name);
     }
     tmpm=tmpm->next;
   }
@@ -396,15 +413,9 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
 	      tmpg=CAlloc(sizeof(CHashGlblVar));
 	      if (cc->token=='=')
 		tmpg->data_addr=CAlloc(j);
-	      if (tmpc->size>=8) //align
-		while (aotc->rip&7)
-		  AOTStoreCodeU8(cc,0);
-	      else if (tmpc->size==4)
-		while (aotc->rip&3)
-		  AOTStoreCodeU8(cc,0);
-	      else if (tmpc->size==2)
-		while (aotc->rip&1)
-		  AOTStoreCodeU8(cc,0);
+	      I64 amask = tmpc->size>=8 ? 7 : tmpc->size==4 ? 3 : tmpc->size==2 ? 1 : 0;
+	      while (aotc->rip&amask)
+		AOTStoreCodeU8(cc,0);
 	      tmpg->data_addr_rip=aotc->rip;
 	      tmpg->type=HTT_GLBL_VAR | HTF_EXPORT;
         tmpg->data_addr=CAlloc(j);
@@ -438,10 +449,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       tmpg->size=j;
       tmpg->dim.total_cnt=i;
       tmpg->use_cnt=0;
-      if (cc->last_U16=='\n')
-	HashSrcFileSet(cc,tmpg,-1);
-      else
-	HashSrcFileSet(cc,tmpg,0);
+      HashSrcFileSet(cc,tmpg,cc->last_U16=='\n' ? -1 : 0);
       if (mode&255==PRS0_IMPORT || mode&255==PRS0__IMPORT)
 	tmpg->flags|=GVF_IMPORT;
       if (mode&255==PRS0_EXTERN)
@@ -496,9 +504,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       if (cc->token==',')
 	Lex(cc);
       else {
-	if (cc->token!=';')
-	  LexExcept(cc,"Missing ';' at");
-	Lex(cc);
+	LexExpectEat(cc,';',"Missing ';' at");
 	return;
       }
     }
@@ -511,14 +517,10 @@ U0 PrsIf(CCmpCtrl *cc,I64 try_cnt,CCodeMisc *lb_break)
   CPrsStk stk,*old; //IC_BR_ZERO consumes an item
   stk.ptr=0,stk.ptr2=0,stk.ptr3=0;
   I64 k;
-  if (cc->token!='(')
-    LexExcept(cc,"Expecting '(' at ");
-  Lex(cc);
+  LexExpectEat(cc,'(',"Expecting '(' at ");
   if (!PrsExpression(cc,NULL,FALSE,&stk))
     throw('Compiler');
-  if (cc->token!=')')
-    LexExcept(cc,"Missing ')' at ");
-  Lex(cc);
+  LexExpectEat(cc,')',"Missing ')' at ");
   old=cc->ps;
   lb=COCMiscNew(cc,CMT_LABEL);
   cc->ps=&stk;
@@ -542,16 +544,12 @@ U0 PrsIf(CCmpCtrl *cc,I64 try_cnt,CCodeMisc *lb_break)
 U0 PrsWhile(CCmpCtrl *cc,I64 try_cnt)
 {
   CCodeMisc *lb,*lb_done;
-  if (cc->token!='(')
-    LexExcept(cc,"Expecting '(' at ");
-  Lex(cc);
+  LexExpectEat(cc,'(',"Expecting '(' at ");
   lb=COCMiscNew(cc,CMT_LABEL);
   RPNAddNew(cc,IC_LABEL,lb,,FALSE);
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  if (cc->token!=')')
-    LexExcept(cc,"Missing ')' at ");
-  Lex(cc);
+  LexExpectEat(cc,')',"Missing ')' at ");
   lb_done=COCMiscNew(cc,CMT_LABEL);
   RPNAddNew(cc,IC_NOT,lb_done,,FALSE);
   RPNAddNew(cc,HC_C_GOTO_IF,lb_done,,FALSE);
@@ -574,13 +572,10 @@ U0 PrsDoWhile(CCmpCtrl *cc,I64 try_cnt)
   Lex(cc);
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  if (cc->token!=')')
-    LexExcept(cc,"Missing ')' at ");
+  LexExpectEat(cc,')',"Missing ')' at ");
   RPNAddNew(cc,HC_C_GOTO_IF,lb,,FALSE);
   RPNAddNew(cc,IC_LABEL,lb_done,,FALSE);
-  if (Lex(cc)!=';')
-    LexExcept(cc,"Missing ';' at");
-  Lex(cc);
+  LexExpectEat(cc,';',"Missing ';' at");
 }
 
 U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
@@ -588,9 +583,7 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   CCodeCtrl *tmpcbh;
   CCodeMisc *lb,*lb_done;
 
-  if (cc->token!='(')
-    LexExcept(cc,"Expecting '(' at ");
-  Lex(cc);
+  LexExpectEat(cc,'(',"Expecting '(' at ");
   PrsStmt(cc,try_cnt);
 
   lb=COCMiscNew(cc,CMT_LABEL);
@@ -600,10 +593,7 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   lb_done=COCMiscNew(cc,CMT_LABEL);
   RPNAddNew(cc,IC_NOT,lb_done,,FALSE);
   RPNAddNew(cc,HC_C_GOTO_IF,lb_done,,FALSE);
-
-  if (cc->token!=';')
-    LexExcept(cc,"Missing ';' at");
-  Lex(cc);
+  LexExpectEat(cc,';',"Missing ';' at");
 
   COCPush(cc);
   COCInit(cc);
@@ -612,9 +602,7 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   COCPush(cc);
   tmpcbh=COCPopNoFree(cc);
   COCPop(cc);
-  if (cc->token!=')')
-    LexExcept(cc,"Missing ')' at ");
-  Lex(cc);
+  LexExpectEat(cc,')',"Missing ')' at ");
 
   PrsStmt(cc,try_cnt,lb_done);
   COCAppend(cc,tmpcbh);
@@ -662,11 +650,19 @@ CSwitchCase *PrsSwitchSort(CSwitchCase *head,I64 count)
     }
     tail=tail->next;
   }
-  if (left)
-    tail->next=left;
-  else
-    tail->next=right;
+  tail->next = left ?: right;
   return anchor.next;
+}
+
+static U0 PrsEmitSubCalls(CCmpCtrl *cc,CSubSwitch *head,CCodeMisc *lb_fwd)
+{
+  CSubSwitch *tmpss=head->next;
+  while (tmpss!=head) {
+    if (tmpss->lb_start)
+      RPNAddNew(cc,IC_SUB_CALL,tmpss->lb_start,0,FALSE);
+    tmpss=tmpss->next;
+  }
+  RPNAddNew(cc,IC_LABEL,lb_fwd,0,FALSE);
 }
 
 U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
@@ -698,18 +694,9 @@ U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
   mc_jt->begin->use_cnt++;
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  if (nobound) {
-    RPNAddNew(cc,IC_NOBOUND_SWITCH,mc_jt,,FALSE);
-    if (cc->token!=']')
-      LexExcept(cc,"Missing ']' at ");
-  } else {
-    RPNAddNew(cc,IC_SWITCH,mc_jt,,FALSE);
-    if (cc->token!=')')
-      LexExcept(cc,"Missing ')' at ");
-  }
-  if (Lex(cc)!='{')
-    LexExcept(cc,"Expecting '{' at ");
-  Lex(cc);
+  RPNAddNew(cc,nobound ? IC_NOBOUND_SWITCH : IC_SWITCH,mc_jt,,FALSE);
+  LexExpectEat(cc,nobound ? ']' : ')',nobound ? "Missing ']' at " : "Missing ')' at ");
+  LexExpectEat(cc,'{',"Expecting '{' at ");
   RPNAddNew(cc,IC_LABEL,mc_jt->begin,,FALSE);
   while (TRUE) {
     while (cc->token && cc->token!='}') {
@@ -718,10 +705,8 @@ sw_cont:
 	case KW_END:
 	  goto sw_sub_end;
 	case KW_START:
-	  if (Lex(cc)==':')
-	    Lex(cc);
-	  else
-	    LexExcept(cc,"Expecting ':' at ");
+	  Lex(cc);
+	  LexExpectEat(cc,':',"Expecting ':' at ");
 	  tmpss=MAlloc(sizeof(CSubSwitch));
 	  QueIns(tmpss,head.last);
 	  head.last->lb_break=COCMiscNew(cc,CMT_LABEL);
@@ -763,15 +748,8 @@ sw_cont:
 	  lb_entry=COCMiscNew(cc,CMT_LABEL);
 	  RPNAddNew(cc,IC_LABEL,lb_entry,0,FALSE);
 	  lb_entry->use_cnt++;
-	  if (head.next!=&head) {
-	    tmpss=head.next;
-	    while (tmpss!=&head) {
-	      if (tmpss->lb_start)
-		RPNAddNew(cc,IC_SUB_CALL,tmpss->lb_start,0,FALSE);
-	      tmpss=tmpss->next;
-	    }
-	    RPNAddNew(cc,IC_LABEL,lb_fwd_case,0,FALSE);
-	  }
+	  if (head.next!=&head)
+	    PrsEmitSubCalls(cc,&head,lb_fwd_case);
 	  if (cc->token==':') {
 	    if (exhausted)
 	      LexExcept(cc,"Implicit switch case overflows I64 at ");
@@ -785,9 +763,7 @@ sw_cont:
 		SwapI64(&k_start,&k_end);
 	    }
 	  }
-	  if (cc->token!=':')
-	    LexExcept(cc,"Expecting ':' at ");
-	  Lex(cc);
+	  LexExpectEat(cc,':',"Expecting ':' at ");
 	  exhausted=k_end==I64_MAX;
 	  if (!exhausted)
 	    next_key=k_end+1;
@@ -806,19 +782,9 @@ sw_cont:
 	  }
 	  Lex(cc);
 	  RPNAddNew(cc,IC_LABEL,lb_dft,0,FALSE);
-	  if (cc->token==':')
-	    Lex(cc);
-	  else
-	    LexExcept(cc,"Expecting ':' at ");
-	  if (head.next!=&head) {
-	    tmpss=head.next;
-	    while (tmpss!=&head) {
-	      if (tmpss->lb_start)
-		RPNAddNew(cc,IC_SUB_CALL,tmpss->lb_start,0,FALSE);
-	      tmpss=tmpss->next;
-	    }
-	    RPNAddNew(cc,IC_LABEL,lb_fwd_case,0,FALSE);
-	  }
+	  LexExpectEat(cc,':',"Expecting ':' at ");
+	  if (head.next!=&head)
+	    PrsEmitSubCalls(cc,&head,lb_fwd_case);
 	  dft_found=TRUE;
 	  break;
 	default:
@@ -829,19 +795,15 @@ sw_sub_end:
     tmpss=head.last;
     RPNAddNew(cc,IC_LABEL,tmpss->lb_break,0,FALSE);
     if (tmpss==&head) {
-      if (cc->token!='}')
-	LexExcept(cc,"Missing '}' at ");
-      Lex(cc);
+      LexExpectEat(cc,'}',"Missing '}' at ");
       break;
     } else {
       QueRem(tmpss);
       Free(tmpss);
       if (PrsKeyWord(cc)!=KW_END)
 	LexExcept(cc,"Missing 'end' at ");
-      if (Lex(cc)==':')
-	Lex(cc);
-      else
-	LexExcept(cc,"Expecting ':' at ");
+      Lex(cc);
+      LexExpectEat(cc,':',"Expecting ':' at ");
     }
   }
   if (!dft_found)
@@ -890,11 +852,9 @@ U0 PrsPutStr(CCmpCtrl *cc)
 {
   I64 argc_cnt;
   CIRNode *argc;
-  Bool is_print,is_putchars,needs_var=FALSE;
+  Bool is_print = cc->token!=TK_CHAR_CONST;
+  Bool needs_var=FALSE;
   CHashFun *tmpf;
-#ifdef TARGET_WASM
-  CHashExport *newex;
-#endif
   CCodeMisc *cm;
   I64 st_len;
 
@@ -905,53 +865,12 @@ U0 PrsPutStr(CCmpCtrl *cc)
 //fall back to an image export or a global alias installed by
 //ImportSymbolsCB().  AiwnAddrImportFinish() turns a resolved export into an
 //immediate table index in JIT mode, so the indirect call works.
-    if (cc->token==TK_CHAR_CONST) {
-      if (!(tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_FUN)) &&
-	  !(cc->flags&CCF_AOT_COMPILE)) {
-	if (!(tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_EXPORT_SYS_SYM)))
-	  tmpf=HashFind("PutChars",cc->htc.hash_table_lst,HTT_GLBL_VAR);
-      }
-#ifdef TARGET_WASM
-      if (!tmpf) {
-	newex=CAlloc(sizeof(CHashExport));
-	newex->str=StrNew("PutChars");
-	newex->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
-	HashAdd(newex,cc->htc.glbl_hash_table);
-	tmpf=newex;
-      }
-#endif
-      if (!tmpf)
-	LexExcept(cc,"Missing header for Print() and PutChars() at ");
-      if (!cc->cur_i64) {//empty char signals PutChars with variable
-  needs_var=TRUE;
-	Lex(cc);
-      }
-      is_print=FALSE;
-      is_putchars=TRUE;
-    } else {
-      if (!(tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_FUN)) &&
-	  !(cc->flags&CCF_AOT_COMPILE)) {
-	if (!(tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_EXPORT_SYS_SYM)))
-	  tmpf=HashFind("Print",cc->htc.hash_table_lst,HTT_GLBL_VAR);
-      }
-#ifdef TARGET_WASM
-      if (!tmpf) {
-	newex=CAlloc(sizeof(CHashExport));
-	newex->str=StrNew("Print");
-	newex->type=HTT_EXPORT_SYS_SYM|HTF_UNRESOLVED;
-	HashAdd(newex,cc->htc.glbl_hash_table);
-	tmpf=newex;
-      }
-#endif
-      if (!tmpf)
-	LexExcept(cc,"Missing header for Print() and PutChars() at ");
-      if (!*cc->cur_str) { //empty string signals Print with variable fmt_str
-	Lex(cc);
-  needs_var=TRUE;
-      }
-      is_putchars=FALSE;
-      is_print=TRUE;
-    }
+  tmpf=PrsResolveBuiltin(cc,is_print ? "Print" : "PutChars",TRUE,
+                         "Missing header for Print() and PutChars() at ");
+  if (is_print ? !*cc->cur_str : !cc->cur_i64) {
+    needs_var=TRUE;
+    Lex(cc);
+  }
   
   tmpf=CodeMiscHashNew(cc,tmpf);
   
@@ -976,26 +895,20 @@ U0 PrsPutStr(CCmpCtrl *cc)
       if(!PrsExpression(cc,,PEF_NO_COMMA))
         LexExcept(cc,"Expected an expression at ");
     }
-    if(cc->token!=';')
-      LexExcept(cc,"Expected an ';' at ");
+    LexExpect(cc,';',"Expected an ';' at ");
     //Fill in argc RPN
     argc->ic_data=argc_cnt-1; //-1 ignores fmt string
     argc=RPNAddNew(cc,IC_VARGS,argc_cnt-1,,FALSE); //-1 ignores fmt string
     //3 is for func,str,argc,argv
     RPNAddNew(cc,IC_CALL_INDIRECT,4,cmp.internal_types[RT_PTR-RT_I0],FALSE);
-  } else if(is_putchars) {
+  } else {
     RPNAddNew(cc,IC_ADDR_IMPORT,tmpf,cmp.internal_types[RT_PTR-RT_I0],FALSE);
     if(!needs_var) {
       RPNAddNew(cc,IC_IMM_I64,cc->cur_i64,cmp.internal_types[RT_PTR-RT_I0],FALSE);
       Lex(cc);
-    } else {
-      if(!PrsExpression(cc,,PEF_NO_COMMA))
-        LexExcept(cc,"Expected an expression at ");
-    }
-    argc_cnt++;
-    RPNAddNew(cc,IC_CALL_INDIRECT,argc_cnt+1,cmp.internal_types[RT_PTR-RT_I0],FALSE); //+1 for function
-  } else {
-    LexExcept(cc,"Poodles: Internal compiler error,ask nroot ");
+    } else if(!PrsExpression(cc,,PEF_NO_COMMA))
+      LexExcept(cc,"Expected an expression at ");
+    RPNAddNew(cc,IC_CALL_INDIRECT,2,cmp.internal_types[RT_PTR-RT_I0],FALSE);
   }
 }
 
@@ -1015,10 +928,7 @@ U0 PrsStreamBlk(CCmpCtrl *cc)
   cc->htc.define_hash_table=cc->htc.hash_table_lst=
 	cc->htc.glbl_hash_table=cc->htc.local_hash_table=Fs->hash_table;
   cc->flags=cc->flags & ~(CCF_ASM_EXPRESSIONS|CCF_AOT_COMPILE) | CCF_EXE_BLK;
-  if (cc->token=='{')
-    Lex(cc);
-  else
-    LexExcept(cc,"Missing '}' at ");
+  LexExpectEat(cc,'{',"Missing '}' at ");
   while (cc->token && cc->token!='}')
     ExeCmdLine(cc);
 
@@ -1065,23 +975,11 @@ U0 PrsTryBlk(CCmpCtrl *cc,I64 try_cnt)
 {
   CCodeMisc	*lb_catch,*lb_done,*lb_untry;
   CHashClass	*tmpc=cmp.internal_types[RT_PTR-RT_I0];
-  CHashFun	*tmp_try=HashFind("SysTry",cc->htc.hash_table_lst,HTT_FUN),
-	*tmp_untry=HashFind("SysUntry",cc->htc.hash_table_lst,HTT_FUN),
-  *tmp_a_ent=HashFind("AIWNIOS_SetJmp",cc->htc.hash_table_lst,HTT_FUN),
-  *tmp_end_catch=HashFind("EndCatch",cc->htc.hash_table_lst,HTT_FUN);
-#ifdef TARGET_WASM
-  if(!tmp_try)
-    tmp_try=AiwnTrySym(cc,"SysTry");
-  if(!tmp_untry)
-    tmp_untry=AiwnTrySym(cc,"SysUntry");
-  if(!tmp_a_ent)
-    tmp_a_ent=AiwnTrySym(cc,"AIWNIOS_SetJmp");
-  if(!tmp_end_catch)
-    tmp_end_catch=AiwnTrySym(cc,"EndCatch");
-#endif
-
-  if (!tmp_try || !tmp_untry || !tmp_a_ent)
-    LexExcept(cc,"Missing header for SysTry(),EndCatch(),AIWNIOS_SetJmp() and SysUntry() at ");
+  U8 *try_err="Missing header for SysTry(),EndCatch(),AIWNIOS_SetJmp() and SysUntry() at ";
+  CHashFun *tmp_try=PrsResolveBuiltin(cc,"SysTry",TRUE,try_err),
+    *tmp_untry=PrsResolveBuiltin(cc,"SysUntry",TRUE,try_err),
+    *tmp_a_ent=PrsResolveBuiltin(cc,"AIWNIOS_SetJmp",TRUE,try_err),
+    *tmp_end_catch=PrsResolveBuiltin(cc,"EndCatch",FALSE);
 
   tmp_try=CodeMiscHashNew(cc,tmp_try);
   tmp_untry=CodeMiscHashNew(cc,tmp_untry);
@@ -1278,32 +1176,26 @@ fsp_flags=FSF_ASM;
 		      fsp_flags|=FSF__;
 		    i=tmpex->val;
 		    Lex(cc);
-		    if (cc->token!=TK_IDENT || !(tmpex=cc->hash_entry) ||
-			  !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
-		      LexExcept(cc,"Expecting type at ");
+		    tmpex=PrsRequireType(cc);
 		    Lex(cc);
 		    PrsGlblVarLst(cc,PRS0__EXTERN|PRS1_NULL,tmpex,i,fsp_flags);
 		    break;
 		  case KW__IMPORT:
 sm_underscore_import:
-		    if (cc->token!=TK_IDENT)
-		      LexExcept(cc,"Expecting system sym at ");
+		    LexExpect(cc,TK_IDENT,"Expecting system sym at ");
 		    if (*cc->cur_str=='_')
 		      fsp_flags|=FSF__;
 		    import_name=cc->cur_str;
 		    cc->cur_str=0;
-		    if (Lex(cc)!=TK_IDENT || !(tmpex=cc->hash_entry) ||
-			  !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
-		      LexExcept(cc,"Expecting type at ");
+		    Lex(cc);
+		    tmpex=PrsRequireType(cc);
 		    Lex(cc);
 		    PrsGlblVarLst(cc,PRS0__IMPORT|PRS1_NULL,tmpex,
 			  import_name,fsp_flags);
 		    Free(import_name);
 		    break;
 		  case KW_EXTERN:
-		    if (cc->token!=TK_IDENT)
-		      LexExcept(cc,"Expecting type at ");
-		    tmpex=cc->hash_entry;
+		    LexExpect(cc,TK_IDENT,"Expecting type at ");
 		    i=PrsKeyWord(cc);
 		    if (i==KW_CLASS||i==KW_UNION) {
 		      Lex(cc);
@@ -1311,27 +1203,21 @@ sm_underscore_import:
 		      fsp_flags&=FSF_ASM;
 		      goto sm_semicolon;
 		    }
-		    if (!tmpex ||
-			  !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
-		      LexExcept(cc,"Expecting type at ");
+		    tmpex=PrsRequireType(cc);
 		    if (cc->opts&(1<<OPTf_EXTERNS_TO_IMPORTS))
 		      goto sm_import;
 		    Lex(cc);
 		    PrsGlblVarLst(cc,PRS0_EXTERN|PRS1_NULL,tmpex,0,fsp_flags);
 		    break;
 		  case KW_IMPORT:
-		    if (cc->token!=TK_IDENT || !(tmpex=cc->hash_entry) ||
-			  !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
-		      LexExcept(cc,"Expecting type at ");
+		    tmpex=PrsRequireType(cc);
 sm_import:
 		    Lex(cc);
 		    PrsGlblVarLst(cc,PRS0_IMPORT|PRS1_NULL,tmpex,0,fsp_flags);
 		    break;
 		  case KW__INTERN:
 		    i=LexExpressionI64(cc);
-		    if (cc->token!=TK_IDENT || !(tmpex=cc->hash_entry) ||
-			  !(tmpex->type & (HTT_CLASS|HTT_INTERNAL_TYPE)))
-		      LexExcept(cc,"Expecting type at ");
+		    tmpex=PrsRequireType(cc);
 		    Lex(cc);
 		    PrsGlblVarLst(cc,PRS0__INTERN|PRS1_NULL,tmpex,i,fsp_flags);
 		    break;
@@ -1395,21 +1281,11 @@ sm_import:
 		      LexWarn(cc,"Function should NOT return val ");
 		    if (!PrsExpression(cc,NULL,FALSE))
 		      LexExcept(cc,"Expected an expression at: ");
-//Lunk added by nroot,we will convert the result to the return type(F64 or not F64)
-		    if(cc->ir->node[cc->coc.coc_ir_head->next]->ic_class->raw_type==RT_F64) {
-		      if(cc->htc.fun->return_class->raw_type==RT_F64) {
-//No need to do anything
-		      } else {
-		        RPNAddNew(cc,IC_TO_I64,,cc->htc.fun->return_class,FALSE);
-		      }
-		    } else {
-//Here is not F64
-		      if(cc->htc.fun->return_class->raw_type==RT_F64) {
-		        RPNAddNew(cc,IC_TO_F64,,cc->htc.fun->return_class,FALSE);
-		      } else {
-//No need to do anything
-		      }
-		    }
+//Convert the result to the return type (F64 or not F64)
+		    Bool expr_f64 = cc->ir->node[cc->coc.coc_ir_head->next]->ic_class->raw_type==RT_F64;
+		    Bool ret_f64 = cc->htc.fun->return_class->raw_type==RT_F64;
+		    if (expr_f64!=ret_f64)
+		      RPNAddNew(cc,ret_f64 ? IC_TO_F64 : IC_TO_I64,,cc->htc.fun->return_class,FALSE);
 		    RPNAddNew(cc,IC_RET,,cc->htc.fun->return_class,FALSE);
 		    cc->flags|=CCF_HAS_RETURN;
 		  } else {

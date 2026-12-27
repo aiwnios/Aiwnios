@@ -30,52 +30,60 @@ I64 PrsPop3(CPrsStk *ps)
 
 I64 PrsKeyWord(CCmpCtrl *cc)
 {//Cvt cur token to $LK,"KEYWORD",A="FF:::/Compiler/OpCodes.DD,KEYWORD"$ or -1.
-  CHashGeneric *tmph;
-  if (cc->token!=TK_IDENT||!cc->hash_entry)
-    return -1;
-  if ((tmph=cc->hash_entry) && tmph->type&HTT_KEYWORD)
-    return tmph->user_data0;
-  else
-    return -1;
+  CHashGeneric *tmph=cc->hash_entry;
+  return (cc->token==TK_IDENT && tmph && (tmph->type&HTT_KEYWORD)) ?
+    tmph->user_data0 : -1;
+}
+
+static CHashClass *PrsPtrFamilyNew(I64 elem_sz,I64 type)
+{/*Ptrs to classes/funs are handled by
+allocating 5 structures for each new class and representing a pointer
+by advancing 1 struct fwd for one * and two fwd for two **.
+*/
+  I64 i;
+  U8 *raw=CAlloc(elem_sz*(PTR_STARS_NUM+1),Fs);
+  CHashClass *cur=raw;
+  for (i=0;i<=PTR_STARS_NUM;i++) {
+    cur->type=type;
+    cur->raw_type=RT_PTR;
+    cur->size=sizeof(U8 *);
+    cur->ptr_stars_cnt=i;
+    cur=cur(U8 *)+elem_sz;
+  }
+  cur=raw;
+  cur->last_in_member_lst=&cur->member_lst_and_root;
+  cur->size=0;
+  return cur;
 }
 
 CHashClass *PrsClassNew()
-{/*Ptrs to classes are handled by
-allocating 5 structures for each
-new class and representing a pointer
-to a class by advancing 1 struct fwd
-for one * and two fwd for two **.
-*/
-  I64 i;
-  CHashClass *res=CAlloc(sizeof(CHashClass)*(PTR_STARS_NUM+1),Fs),
-	*tmpc=res;
-  for (i=0;i<=PTR_STARS_NUM;i++) {
-    tmpc->type=HTT_CLASS;
-    tmpc->raw_type=RT_PTR;
-    tmpc->size=sizeof(U8 *);
-    tmpc->ptr_stars_cnt=i;
-    tmpc++;
-  }
-  res->last_in_member_lst=&res->member_lst_and_root;
-  res->size=0;
-  return res;
+{
+  return PrsPtrFamilyNew(sizeof(CHashClass),HTT_CLASS);
 }
 
 CHashFun *PrsFunNew()
 {
-  I64 i;
-  CHashFun *res=CAlloc(sizeof(CHashFun)*(PTR_STARS_NUM+1),Fs),
-	*tmpf=res;
-  for (i=0;i<=PTR_STARS_NUM;i++) {
-    tmpf->type=HTT_FUN;
-    tmpf->raw_type=RT_PTR;
-    tmpf->size=sizeof(U8 *);
-    tmpf->ptr_stars_cnt=i;
-    tmpf++;
-  }
-  res->last_in_member_lst=&res->member_lst_and_root;
-  res->size=0;
-  return res;
+  return PrsPtrFamilyNew(sizeof(CHashFun),HTT_FUN);
+}
+
+U0 PrsAlignAOTCode4(CCmpCtrl *cc)
+{//ARM likes 4-byte alignment for instructions.
+  AOTSwitchSection(cc,1);
+  while (cc->aotc->rip&3)
+    AOTStoreCodeU8(cc,0);
+}
+
+CAOTImportExport *AOTAddIE(CCmpCtrl *cc,I64 type,U8 *str=NULL,
+  I64 rip=0,I64 off=0,Bool short_jmp=FALSE,CAOT *target_aot=NULL)
+{
+  CAOTImportExport *ie=CAlloc(sizeof(CAOTImportExport));
+  ie->type=type;
+  if (str) ie->str=StrNew(str);
+  ie->rip=rip;
+  ie->offset=off;
+  ie->short_jmp=short_jmp;
+  QueIns(ie,(target_aot ?: cc->aot)->last_ie);
+  return ie;
 }
 
 U0 COCInit(CCmpCtrl *cc)
@@ -126,15 +134,13 @@ U0 COCAppend(CCmpCtrl *cc, CCodeCtrl *tmpcbh)
     l1=h1->prev;
     f2=h2->next;
     l2=h2->prev;
+    a->node[h1i]->next=f2;
+    a->node[f2]->prev=h1i;
     if(f1==h1i) {
       //Current segment is empty: adopt tmpcbh's whole circle.
-      a->node[h1i]->next=f2;
-      a->node[f2]->prev=h1i;
       a->node[l2]->next=h1i;
       a->node[h1i]->prev=l2;
     } else {
-      a->node[h1i]->next=f2;
-      a->node[f2]->prev=h1i;
       a->node[l2]->next=f1;
       a->node[f1]->prev=l2;
       a->node[l1]->next=h1i;

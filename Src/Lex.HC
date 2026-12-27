@@ -28,10 +28,7 @@ U0 LexCtInit() {
 CLexFile *LexFilePush(CCmpCtrl *cc)
 {//#include file push.
   CLexFile *res=CAlloc(sizeof(CLexFile));
-  if (res->next=cc->lex_include_stk)
-    res->depth=res->next->depth+1;
-  else
-    res->depth=-1; //Include depth starts with -1.
+  res->depth = (res->next=cc->lex_include_stk) ? res->next->depth+1 : -1; //Include depth starts with -1.
   return cc->lex_include_stk=res;
 }
 
@@ -66,16 +63,11 @@ CCmpCtrl *CmpCtrlNew(U8 *buf=NULL,I64 flags=0,U8 *filename=NULL)
   cc->htc.define_hash_table=cc->htc.hash_table_lst=
 	cc->htc.glbl_hash_table=cc->htc.local_hash_table=Fs->hash_table;
   if (!lex_ct_inited) LexCtInit;
-  if (flags&CCF_KEEP_AT_SIGN)
-    cc->char_bmp_alpha_numeric=char_bmp_alpha_numeric_no_at;
-  else
-    cc->char_bmp_alpha_numeric=char_bmp_alpha_numeric;
+  cc->char_bmp_alpha_numeric = flags&CCF_KEEP_AT_SIGN ?
+    char_bmp_alpha_numeric_no_at : char_bmp_alpha_numeric;
   tmpf=LexFilePush(cc);
   QueInit(&cc->next_stream_blk);
-  if (filename)
-    tmpf->full_name=FileNameAbs(filename); 
-  else
-    tmpf->full_name=StrNew(blkdev.tmp_filename);
+  tmpf->full_name = filename ? FileNameAbs(filename) : StrNew(blkdev.tmp_filename);
   if (flags & CCF_PMT)
     buf=CAlloc(8);
   tmpf->buf=tmpf->buf_ptr=tmpf->line_start=cc->cur_buf_ptr=buf;
@@ -124,6 +116,12 @@ I64 CmpCtrlSize(CCmpCtrl *cc)
 }
 
 U32 lex_zeros=0;
+
+static U0 LexSetDocPos(CCmpCtrl *cc,CLexFile *tmpf,CDocEntry *doc_e,U8 *src)
+{
+  tmpf->line_num=doc_e->y+1;
+  tmpf->buf_ptr=cc->cur_buf_ptr=src;
+}
 
 Bool LexDollar(CCmpCtrl *cc,CDoc *doc,CDocEntry *doc_e)
 {
@@ -186,8 +184,7 @@ lgc_start2:
 		      DOCG_BL_IV_UL|DOCEF_WORD_WRAP|DOCEF_HIGHLIGHT|
 		      DOCEF_SKIP|DOCEF_FILTER_SKIP) &&
 		      LexDollar(cc,doc,doc_e) && *(src=cc->dollar_buf)) {
-		  tmpf->line_num=doc_e->y+1;
-		  tmpf->buf_ptr=cc->cur_buf_ptr=src;
+		  LexSetDocPos(cc,tmpf,doc_e,src);
 		} else if (*(src=doc_e->tag))
 		  tmpf->buf_ptr=cc->cur_buf_ptr=src;
 		else {
@@ -204,13 +201,11 @@ lgc_start2:
 		cc->last_U16='\n';
 		goto lgc_done;
 	      case DOCT_TAB:
-		tmpf->buf_ptr=cc->cur_buf_ptr=&lex_zeros;
-		tmpf->line_num=doc_e->y+1;
+		LexSetDocPos(cc,tmpf,doc_e,&lex_zeros);
 		cc->last_U16='\t';
 		goto lgc_done;
 	      case DOCT_INS_BIN:
-		tmpf->buf_ptr=cc->cur_buf_ptr=&lex_zeros;
-		tmpf->line_num=doc_e->y+1;
+		LexSetDocPos(cc,tmpf,doc_e,&lex_zeros);
 		Free(cc->cur_str);
 		cc->cur_str=NULL;
 		cc->cur_str_len=0;
@@ -225,26 +220,17 @@ lgc_start2:
 		goto lgc_done;
 	      case DOCT_INS_BIN_SIZE:
 		tmpf->buf_ptr=cc->cur_buf_ptr=&lex_zeros;
-		if (doc_e->bin_data)
-		  cc->cur_i64=doc_e->bin_data->size;
-		else
-		  cc->cur_i64=0;
+		cc->cur_i64 = doc_e->bin_data ? doc_e->bin_data->size : 0;
 		tmpf->line_num=doc_e->y+1;
 		cc->last_U16=TK_INS_BIN_SIZE;
 		goto lgc_done;
 	      case DOCT_SHIFTED_Y:
 		if (LexDollar(cc,doc,doc_e) && *(src=cc->dollar_buf)) {
-		  tmpf->line_num=doc_e->y+1;
-		  tmpf->buf_ptr=cc->cur_buf_ptr=src;
+		  LexSetDocPos(cc,tmpf,doc_e,src);
 		} else {
-		  tmpf->buf_ptr=cc->cur_buf_ptr=&lex_zeros;
-		  tmpf->line_num=doc_e->y+1;
-		  if (doc_e->attr<0)
-		    cc->last_U16=TK_SUPERSCRIPT;
-		  else if (doc_e->attr>0)
-		    cc->last_U16=TK_SUBSCRIPT;
-		  else
-		    cc->last_U16=TK_NORMALSCRIPT;
+		  LexSetDocPos(cc,tmpf,doc_e,&lex_zeros);
+		  cc->last_U16 = doc_e->attr<0 ? TK_SUPERSCRIPT :
+		    doc_e->attr>0 ? TK_SUBSCRIPT : TK_NORMALSCRIPT;
 		  goto lgc_done;
 		}
 		break;
@@ -255,8 +241,7 @@ lgc_start2:
 	      case 0xFF: //nobound switch
 	      default:
 		if (LexDollar(cc,doc,doc_e) && *(src=cc->dollar_buf)) {
-		  tmpf->line_num=doc_e->y+1;
-		  tmpf->buf_ptr=cc->cur_buf_ptr=src;
+		  LexSetDocPos(cc,tmpf,doc_e,src);
 		} else {
 		  doc_e=doc_e->next;
 		  goto lgc_start2;
@@ -375,10 +360,7 @@ U0 LexIncludeStr(CCmpCtrl *cc,U8 *abs_filename,U8 *src,Bool actual_file)
 {
   LexBackupLastChar(cc);
   CLexFile *tmpf=LexFilePush(cc);
-  if (actual_file)
-    tmpf->full_name=StrNew(abs_filename);
-  else
-    tmpf->full_name=StrNew(blkdev.tmp_filename);
+  tmpf->full_name=StrNew(actual_file ? abs_filename : blkdev.tmp_filename);
   tmpf->line_num=1;
   tmpf->buf=tmpf->buf_ptr=tmpf->line_start=cc->cur_buf_ptr=src;
 }
@@ -451,72 +433,67 @@ U0 LexAttachDoc(CCmpCtrl *cc,CLexFile *tmpf=NULL,
   tmpf->last_U16=0;
 }
 
+static I64 LexEscapeChar(CCmpCtrl *cc)
+{
+  I64 j,k,ch=LexGetChar(cc);
+  switch (ch) {
+    case '0':  return 0;
+    case '\'': return '\'';
+    case '`':  return '`';
+    case '\\': return '\\';
+    case '"':  return '"';
+    case 'd':  return '\d';
+    case 'n':  return '\n';
+    case 'r':  return '\r';
+    case 't':  return '\t';
+    case 'x':
+    case 'X':
+      j=0;
+      for (k=0;k<2;k++) {
+        ch=ToUpper(LexGetChar(cc));
+        if (ch<256 && (lex_ct[ch]&LEX_CT_HEX))
+          j=j<<4+(ch<='9' ? ch-'0' : ch-'A'+10);
+        else {
+          cc->flags|=CCF_USE_LAST_U16;
+          break;
+        }
+      }
+      return j;
+    default:
+      cc->flags|=CCF_USE_LAST_U16;
+      return '\\';
+  }
+}
+
+static U8 *LexBufAppend(U8 *dst,I64 dst_len,U8 *src,I64 src_len)
+{
+  U8 *out=MAlloc(dst_len+src_len);
+  if (dst) {
+    MemCpy(out,dst,dst_len);
+    Free(dst);
+  }
+  MemCpy(out+dst_len,src,src_len);
+  return out;
+}
+
 I64 LexInStr(CCmpCtrl *cc,U8 *buf,I64 size,Bool *done)
 {
-  I64 i=0,j,k,ch;
+  I64 i=0,ch;
   *done=TRUE;
   while (i<size-1) {
     ch=LexGetChar(cc);
     if (!ch || ch=='"') {
       buf[i++]=0;
       return i;
-    } else if (ch=='\\') {
-      switch (ch=LexGetChar(cc)) {
-	case '0':
-	  buf[i++]=0;
-	  break;
-	case '\'':
-	  buf[i++]='\'';
-	  break;
-	case '`': //TODO restore to '\`'
-	  buf[i++]='`';
-	  break;
-	case '\\':
-	  buf[i++]='\\';
-	  break;
-	case '"':
-	  buf[i++]='"';
-	  break;
-	case 'd':
-	  buf[i++]='\d';
-	  break;
-	case 'n':
-	  buf[i++]='\n';
-	  break;
-	case 'r':
-	  buf[i++]='\r';
-	  break;
-	case 't':
-	  buf[i++]='\t';
-	  break;
-	case 'x':
-	case 'X':
-	  j=0;
-	  for (k=0;k<2;k++) {
-	    ch=ToUpper(LexGetChar(cc));
-	    if (ch<256 && (lex_ct[ch]&LEX_CT_HEX)) {
-	      if (ch<='9')
-		j=j<<4+ch-'0';
-	      else
-		j=j<<4+ch-'A'+10;
-	    } else {
-	      cc->flags|=CCF_USE_LAST_U16;
-	      break;
-	    }
-	  }
-	  buf[i++]=j;
-	  break;
-	default:
-	  cc->flags|=CCF_USE_LAST_U16;
-	  buf[i++]='\\';
-      }
-    } else if (ch=='\d') {
+    } else if (ch=='\\')
+      buf[i++]=LexEscapeChar(cc);
+    else if (ch=='\d') {
       buf[i++]='\d';
       if (cc->dollar_cnt)
-	cc->dollar_cnt--;
+        cc->dollar_cnt--;
       else if (LexGetChar(cc)!='\d') {
-	cc->dollar_cnt=1;
-	cc->flags|=CCF_USE_LAST_U16;
+        cc->dollar_cnt=1;
+        cc->flags|=CCF_USE_LAST_U16;
       }
     } else
       buf[i++]=ch;
@@ -535,14 +512,14 @@ I64 LexWithScratch(CCmpCtrl *cc,U8 *buf,Bool *done_slot)
 I64 Lex(CCmpCtrl *cc)
 #endif
 {//Fetch next token.
-  I64 i,j,k,l,ch;
+  I64 i,j,k,ch;
   CHash *tmph;
 #ifdef LEX_CALLER_SCRATCH
   Bool in_str,neg_e;
-  U8 *fbuf,*buf2,*buf3;
+  U8 *fbuf,*buf2;
 #else
   Bool str_done,in_str,neg_e;
-  U8 *fbuf,*buf2,*buf3,buf[STR_LEN];
+  U8 *fbuf,*buf2,buf[STR_LEN];
 #endif
   cc->last_line_num=cc->lex_include_stk->line_num;
   while (TRUE) {
@@ -573,9 +550,7 @@ lex_ident:
 	i=0;
 	buf[i++]=ch;
 	{
-	  U8 alnum_mask=LEX_CT_ALNUM;
-	  if (cc->flags&CCF_KEEP_AT_SIGN)
-	    alnum_mask=LEX_CT_ALNUM_NO_AT;
+	  U8 alnum_mask=cc->flags&CCF_KEEP_AT_SIGN ? LEX_CT_ALNUM_NO_AT : LEX_CT_ALNUM;
 	  if (!(cc->opts&OPTF_ECHO) && !(cc->flags&CCF_USE_LAST_U16) && cc->cur_buf_ptr) {
 	    U8 *ip=cc->cur_buf_ptr;
 	    U8 ic;
@@ -618,16 +593,11 @@ lex_ident:
 lex_ident_done:
 	buf[i++]=0;
 	tmph=NULL;
-	if (cc->htc.local_var_lst)
-	  cc->local_var_entry=MemberFind(buf,cc->htc.local_var_lst);
-	else
-	  cc->local_var_entry=NULL;
+	cc->local_var_entry = cc->htc.local_var_lst ?
+	  MemberFind(buf,cc->htc.local_var_lst) : NULL;
 	if (!cc->local_var_entry && cc->htc.hash_table_lst)
 	  tmph=HashFind(buf,cc->htc.hash_table_lst,cc->htc.hash_mask);
-  if (tmph)
-	  j=tmph->type;
-	else
-	  j=0;
+	j = tmph ? tmph->type : 0;
   if (j & HTT_DEFINE_STR && !(cc->flags & CCF_NO_DEFINES)) {
 	  LexIncludeStr(cc,
 		tmph->str,StrNew(tmph(CHashDefineStr *)->data),FALSE);
@@ -647,12 +617,9 @@ lex_ident_done:
 	if (ch=='X') {
 	  while (TRUE) {
 	    ch=ToUpper(LexGetChar(cc));
-	    if (ch<256 && (lex_ct[ch]&LEX_CT_HEX)) {
-	      if (ch<='9')
-		i=i<<4+ch-'0';
-	      else
-		i=i<<4+ch-'A'+10;
-	    } else {
+	    if (ch<256 && (lex_ct[ch]&LEX_CT_HEX))
+	      i=i<<4+(ch<='9' ? ch-'0' : ch-'A'+10);
+	    else {
 	      cc->cur_i64=i;
 	      cc->flags|=CCF_USE_LAST_U16;
 	      cc->token=TK_I64;
@@ -721,10 +688,7 @@ lex_float_start:
 	  if (ch<256 && (lex_ct[ch]&LEX_CT_DEC))
 	    j=j*10+ch-'0';
 	  else {
-	    if (neg_e)
-	      cc->cur_f64=i*Pow10I64(-j-k);
-	    else
-	      cc->cur_f64=i*Pow10I64(j-k);
+	    cc->cur_f64=i*Pow10I64(neg_e ? -j-k : j-k);
 	    cc->flags|=CCF_USE_LAST_U16;
 	    cc->token=TK_F64;
 	    goto lex_end;
@@ -738,16 +702,7 @@ lex_float_start:
 	i=0;
 	do {
 	  j=LexInStr(cc,buf,STR_LEN,&LEX_STR_DONE);
-	  buf3=MAlloc(i+j);
-	  if (buf2) {
-	    MemCpy(buf3,buf2,i);
-	    Free(buf2);
-	    buf2=buf3;
-	    MemCpy(buf2+i,buf,j);
-	  } else {
-	    buf2=buf3;
-	    MemCpy(buf2,buf,j);
-	  }
+	  buf2=LexBufAppend(buf2,i,buf,j);
 	  i+=j;
 	} while (!LEX_STR_DONE);
 	Free(cc->cur_str);
@@ -765,39 +720,8 @@ lex_float_start:
 	for (j=0;j<8;j++) {
 	  if (!(ch=LexGetChar(cc)) || ch=='\'')
 	    break;
-	  if (ch=='\\') {
-	    switch (ch=LexGetChar(cc)) {
-	      case '0':		k.u8[j]=0;	break;
-	      case '\'':	k.u8[j]='\'';	break;
-	      case '\`':	k.u8[j]='\`';	break;
-	      case '"':		k.u8[j]='"';	break;
-	      case '\\':	k.u8[j]='\\';	break;
-	      case 'd':		k.u8[j]='\d';	break;
-	      case 'n':		k.u8[j]='\n';	break;
-	      case 'r':		k.u8[j]='\r';	break;
-	      case 't':		k.u8[j]='\t';	break;
-	      case 'x':
-	      case 'X':
-		i=0;
-		for (l=0;l<2;l++) {
-		  ch=ToUpper(LexGetChar(cc));
-		  if (Bt(char_bmp_hex_numeric,ch)) {
-		    if (ch<='9')
-		      i=i<<4+ch-'0';
-		    else
-		      i=i<<4+ch-'A'+10;
-		  } else {
-		    cc->flags|=CCF_USE_LAST_U16;
-		    break;
-		  }
-		}
-		k.u8[j]=i;
-		break;
-	      default:
-		k.u8[j]='\\';
-		cc->flags|=CCF_USE_LAST_U16;
-	    }
-	  } else if (ch=='\d') {
+	  if (ch=='\\')
+	    k.u8[j]=LexEscapeChar(cc); else if (ch=='\d') {
 	    ch=LexGetChar(cc);
 	    k.u8[j]='\d';
 	    if (ch!='\d')
@@ -898,16 +822,7 @@ lex_float_start:
 		      break;
 		    if (j>=STR_LEN-4) {//Spot for ['\'][ch],[ch],[0]
 		      buf[j++]=0;
-		      buf3=MAlloc(i+j);
-		      if (buf2) {
-			MemCpy(buf3,buf2,i);
-			Free(buf2);
-			buf2=buf3;
-			MemCpy(buf2+i,buf,j);
-		      } else {
-			buf2=buf3;
-			MemCpy(buf2,buf,j);
-		      }
+		      buf2=LexBufAppend(buf2,i,buf,j);
 		      i+=j-1;
 		      j=0;
 		    }
@@ -915,16 +830,7 @@ lex_float_start:
 		} while (ch=='\\');
 	      }
 	      buf[j++]=0;
-	      buf3=MAlloc(i+j);
-	      if (buf2) {
-		MemCpy(buf3,buf2,i);
-		Free(buf2);
-		buf2=buf3;
-		MemCpy(buf2+i,buf,j);
-	      } else {
-		buf2=buf3;
-		MemCpy(buf2,buf,j);
-	      }
+	      buf2=LexBufAppend(buf2,i,buf,j);
 	      tmph(CHashDefineStr *)->data=buf2;
 	      tmph(CHashDefineStr *)->cnt=-1;
 	      HashAdd(tmph,cc->htc.define_hash_table);
@@ -966,69 +872,47 @@ lex_if:
 	    } else {
 	      cc->flags&=~CCF_IN_IF;
 	      if (cc->token!=TK_ENDIF && cc->token!=TK_ELSE) {
-		if (cc->token==TK_IF || cc->token==TK_IFDEF ||
-		      cc->token==TK_IFNDEF || cc->token==TK_IFAOT ||
-		      cc->token==TK_IFJIT)
-		  j=2;
-		else
-		  j=1;
+		j = (cc->token==TK_IF || cc->token==TK_IFDEF ||
+		     cc->token==TK_IFNDEF || cc->token==TK_IFAOT ||
+		     cc->token==TK_IFJIT) ? 2 : 1;
 		if (LexSkipIfBody(cc,j,TRUE)) goto lex_end;
 	      }
 	    }
 	    break;
 	  case KW_IFDEF:
+	  case KW_IFNDEF:
 	    if (cc->flags & CCF_IN_IF) {
-	      cc->token=TK_IFDEF;
+	      cc->token = i==KW_IFDEF ? TK_IFDEF : TK_IFNDEF;
 	      goto lex_end;
 	    }
 lex_ifdef:
-	    cc->flags|=CCF_NO_DEFINES;
-	    if (!Lex(cc)) {
-	      cc->flags&=~CCF_NO_DEFINES;
-	      goto lex_end;
-	    }
-	    cc->flags&=~CCF_NO_DEFINES;
-	    if (cc->token!=TK_IDENT)
-	      goto lex_end;
-	    if (cc->hash_entry)
-	      goto lex_cont;
-	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
-	    break;
-	  case KW_IFNDEF:
-	    if (cc->flags & CCF_IN_IF) {
-	      cc->token=TK_IFNDEF;
-	      goto lex_end;
-	    }
+	    j=(i==KW_IFDEF);
+	    goto lex_ifdef_do;
 lex_ifndef:
+	    j=FALSE;
+lex_ifdef_do:
 	    cc->flags|=CCF_NO_DEFINES;
-	    if (!Lex(cc)) {
-	      cc->flags&=~CCF_NO_DEFINES;
-	      goto lex_end;
-	    }
+	    k=Lex(cc);
 	    cc->flags&=~CCF_NO_DEFINES;
-	    if (cc->token!=TK_IDENT)
+	    if (!k || cc->token!=TK_IDENT)
 	      goto lex_end;
-	    if (!cc->hash_entry)
+	    if ((cc->hash_entry!=NULL)==j)
 	      goto lex_cont;
 	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
 	    break;
 	  case KW_IFAOT:
-	    if (cc->flags & CCF_IN_IF) {
-	      cc->token=TK_IFAOT;
-	      goto lex_end;
-	    }
-lex_ifaot:
-	    if (cc->flags & CCF_AOT_COMPILE)
-	      goto lex_cont;
-	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
-	    break;
 	  case KW_IFJIT:
 	    if (cc->flags & CCF_IN_IF) {
 	      cc->token=TK_IFAOT;
 	      goto lex_end;
 	    }
+lex_ifaot:
+	    j=(i==KW_IFAOT);
+	    goto lex_ifmode_do;
 lex_ifjit:
-	    if (!(cc->flags & CCF_AOT_COMPILE))
+	    j=FALSE;
+lex_ifmode_do:
+	    if ((!(cc->flags&CCF_AOT_COMPILE))!=j)
 	      goto lex_cont;
 	    if (LexSkipIfBody(cc,1,TRUE)) goto lex_end;
 	    break;
@@ -1177,12 +1061,9 @@ lex_check_comment:
 	      } else {
 		if (i==TK_SHL || i==TK_SHR) {
 		  j=LexGetChar(cc);
-		  if (j=='=') {
-		    if (i==TK_SHL)
-		      i=TK_SHL_EQU;
-		    else
-		      i=TK_SHR_EQU;
-		  } else
+		  if (j=='=')
+		    i = i==TK_SHL ? TK_SHL_EQU : TK_SHR_EQU;
+		  else
 		    cc->flags|=CCF_USE_LAST_U16;
 		}
 		cc->token=i;

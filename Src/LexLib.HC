@@ -1,62 +1,69 @@
 // Skip a false #if body up to its matching #else/#endif.  `j` is the initial
 // nesting depth (2 when the skipped token itself opened a nested #if);
 // break_on_else distinguishes the plain #else skip from conditional bodies.
+Bool LexExpect(CCmpCtrl *cc,I64 tok,U8 *msg)
+{
+  if (cc->token!=tok)
+    LexExcept(cc,msg);
+  return TRUE;
+}
+
+U0 LexExpectEat(CCmpCtrl *cc,I64 tok,U8 *msg)
+{
+  LexExpect(cc,tok,msg);
+  Lex(cc);
+}
+
+static Bool LexSetEof(CCmpCtrl *cc)
+{
+  cc->token=TK_EOF;
+  return TRUE;
+}
+
 // Returns TRUE when input ended (cc->token set to TK_EOF): caller goes lex_end.
 Bool LexSkipIfBody(CCmpCtrl *cc,I64 j,Bool break_on_else)
 {
   I64 ch,ch2,i;
   do {
-    if (ch=LexGetChar(cc)) {
-      if (ch=='\'' || ch=='"') {
-        while (ch2=LexGetChar(cc)) {
-          if (ch2=='\\') {
-            if (!LexGetChar(cc)) {
-              cc->token=TK_EOF;
-              return TRUE;
-            }
-          } else if (ch2==ch)
-            break;
-        }
-        if (!ch2) {
-          cc->token=TK_EOF;
-          return TRUE;
-        }
-      } else if (ch=='/') {
-        ch2=LexGetChar(cc);
-        if (ch2=='/') {
-          while ((ch2=LexGetChar(cc)) && ch2!='\n');
-          if (!ch2) {
-            cc->token=TK_EOF;
-            return TRUE;
-          }
-        } else if (ch2=='*') {
-          ch2=LexGetChar(cc);
-          while (ch2) {
-            if (ch2=='*') {
-              ch2=LexGetChar(cc);
-              if (ch2=='/') break;
-            } else
-              ch2=LexGetChar(cc);
-          }
-          if (!ch2) {
-            cc->token=TK_EOF;
-            return TRUE;
-          }
-        }
-      } else if (ch=='#') {
-        if (!Lex(cc)) return TRUE;
-        i=PrsKeyWord(cc);
-        if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
-            i==KW_IFAOT || i==KW_IFJIT)
-          j++;
-        else if (i==KW_ENDIF)
-          j--;
-        else if (break_on_else && i==KW_ELSE && j==1)
-          return FALSE;
+    if (!(ch=LexGetChar(cc)))
+      return LexSetEof(cc);
+    if (ch=='\'' || ch=='"') {
+      while (ch2=LexGetChar(cc)) {
+        if (ch2=='\\') {
+          if (!LexGetChar(cc))
+            return LexSetEof(cc);
+        } else if (ch2==ch)
+          break;
       }
-    } else {
-      cc->token=TK_EOF;
-      return TRUE;
+      if (!ch2)
+        return LexSetEof(cc);
+    } else if (ch=='/') {
+      ch2=LexGetChar(cc);
+      if (ch2=='/') {
+        while ((ch2=LexGetChar(cc)) && ch2!='\n');
+        if (!ch2)
+          return LexSetEof(cc);
+      } else if (ch2=='*') {
+        ch2=LexGetChar(cc);
+        while (ch2) {
+          if (ch2=='*' && (ch2=LexGetChar(cc))=='/')
+            break;
+          else if (ch2!='*')
+            ch2=LexGetChar(cc);
+        }
+        if (!ch2)
+          return LexSetEof(cc);
+      }
+    } else if (ch=='#') {
+      if (!Lex(cc)) return TRUE;
+      i=PrsKeyWord(cc);
+      if (i==KW_IF || i==KW_IFDEF || i==KW_IFNDEF ||
+          i==KW_IFAOT || i==KW_IFJIT)
+        j++;
+      else if (i==KW_ENDIF)
+        j--;
+      else if (break_on_else && i==KW_ELSE && j==1)
+        return FALSE;
     }
   } while (j);
   return FALSE;
@@ -89,10 +96,8 @@ U0 LexPopRestore(CCmpCtrl *cc)
 //Bad things can happen if you cross an #include file boundary.
   CLexFile *tmpf=cc->lex_prs_stk;
   cc->cur_buf_ptr=tmpf->buf_ptr;
-  if (cc->last_U16=tmpf->last_U16)
-    cc->flags|=CCF_USE_LAST_U16;
-  else
-    cc->flags&=~CCF_USE_LAST_U16;
+  cc->flags = (cc->last_U16=tmpf->last_U16) ?
+    cc->flags|CCF_USE_LAST_U16 : cc->flags&~CCF_USE_LAST_U16;
   MemCpy(cc->lex_include_stk(U8 *)+sizeof(U8 *),tmpf(U8 *)+sizeof(U8 *),
 	sizeof(CLexFile)-sizeof(U8 *));
   cc->lex_prs_stk=tmpf->next;
@@ -106,17 +111,6 @@ U0 LexPopNoRestore(CCmpCtrl *cc)
   Free(tmpf);
 }
 
-I64 MemberMetaData(U8 *needle_str,CMemberLst *haystack_member_lst)
-{//Find meta data name, return meta data val. See $LK,"::/Demo/ClassMeta.HC"$.
-  CMemberLstMeta *meta=haystack_member_lst->meta;
-  while (meta) {
-    if (!StrCmp(meta->str,needle_str))
-      return meta->user_data;
-    meta=meta->next;
-  }
-  return 0;
-}
-
 CMemberLstMeta *MemberMetaFind(U8 *needle_str,CMemberLst *haystack_member_lst)
 {//Find meta data name, return meta data struct. See $LK,"::/Demo/ClassMeta.HC"$.
   CMemberLstMeta *meta=haystack_member_lst->meta;
@@ -126,6 +120,12 @@ CMemberLstMeta *MemberMetaFind(U8 *needle_str,CMemberLst *haystack_member_lst)
     meta=meta->next;
   }
   return NULL;
+}
+
+I64 MemberMetaData(U8 *needle_str,CMemberLst *haystack_member_lst)
+{//Find meta data name, return meta data val. See $LK,"::/Demo/ClassMeta.HC"$.
+  CMemberLstMeta *meta=MemberMetaFind(needle_str,haystack_member_lst);
+  return meta ? meta->user_data : 0;
 }
 
 CMemberLst *MemberFind(U8 *needle_str,CHashClass *haystack_class)
@@ -139,10 +139,7 @@ CMemberLst *MemberFind(U8 *needle_str,CHashClass *haystack_class)
 	tmpm->use_cnt++;
 	return tmpm;
       }
-      if (i<=0)
-	tmpm=tmpm->left;
-      else
-	tmpm=tmpm->right;
+      tmpm = i<=0 ? tmpm->left : tmpm->right;
     }
   } while (haystack_class=haystack_class->base_class);
   return NULL;
@@ -156,10 +153,8 @@ CMemberLst *MemberClassBaseFind(CHashClass *needle_class,
   while (tmpm) {
     if (needle_class==tmpm->member_class_base)
       return tmpm;
-    if (needle_class<tmpm->member_class_base)
-      tmpm=tmpm->left_class_base;
-    else
-      tmpm=tmpm->right_class_base;
+    tmpm = needle_class<tmpm->member_class_base ?
+      tmpm->left_class_base : tmpm->right_class_base;
   }
   return NULL;
 }
@@ -173,12 +168,8 @@ U0 MemberAdd(CCmpCtrl *cc,CMemberLst *tmpm,CHashClass *tmpc,I64 mode)
 	StrCmp(st,"reserved") && StrCmp(st,"_anon_"))
     LexExcept(cc,"Duplicate member at ");
   tmpm1=&tmpc->member_lst_and_root;
-  while (tmpm2=*tmpm1) {
-    if (StrCmp(tmpm2->str,st)<=0)
-      tmpm1=&tmpm2->left;
-    else
-      tmpm1=&tmpm2->right;
-  }
+  while (tmpm2=*tmpm1)
+    tmpm1 = StrCmp(tmpm2->str,st)<=0 ? &tmpm2->left : &tmpm2->right;
   *tmpm1=tmpm;
 
   if (mode==PRS1B_LOCAL_VAR) {
@@ -246,10 +237,7 @@ Bool  MemberLstCmp(CMemberLst *tmpm1,CMemberLst *tmpm2,I64 cnt=I64_MAX)
     tmpm2=tmpm2->next;
     cnt--;
   }
-  if (!cnt || !tmpm1 && !tmpm2)
-    return TRUE;
-  else
-    return FALSE;
+  return !cnt || (!tmpm1 && !tmpm2);
 }
 
 U0 MemberLstDel(CMemberLst *tmpm)
