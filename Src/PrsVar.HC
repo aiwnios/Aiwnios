@@ -52,7 +52,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
   	
   tmpc=OptClassFwd(tmpc);
   if (tmpm=tmpc->member_lst_and_root) {
-    LexExpect(cc,'{',"Expecting '{' at ");
+    LexExpectTok(cc,'{',"Expecting '{' at ");
     LexPopNoRestore(cc);
     LexPush(cc);
     Lex(cc);
@@ -66,7 +66,7 @@ U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,
       tmpm=tmpm->next;
     }
     LexPopNoRestore(cc);
-    LexExpectEat(cc,'}',"Missing '}' at ");
+    LexExpectTokEat(cc,'}',"Missing '}' at ");
   } else {
     is_str = tmpc->ptr_stars_cnt==1 &&
       ((tmpc-1)->raw_type==RT_I8 || (tmpc-1)->raw_type==RT_U8) &&
@@ -299,7 +299,7 @@ U0 PrsArrayDims(CCmpCtrl *cc,I64 mode,CArrayDim *dim)
       tmpad1=tmpad;
       tmpad->cnt=j;
       tmpad->total_cnt=1;
-      LexExpect(cc,']',"Missing ']' at ");
+      LexExpectTok(cc,']',"Missing ']' at ");
     } while (Lex(cc)=='[');
   }
 }
@@ -370,8 +370,8 @@ CHashClass *PrsType(CCmpCtrl *cc,CHashClass **_tmpc1,
   }
 
   if (ptr_stars_cnt>=0) { //fun_ptr
-    LexExpectEat(cc,')',"Missing ')' at ");
-    LexExpect(cc,'(',"Expecting '(' at ");
+    LexExpectTokEat(cc,')',"Missing ')' at ");
+    LexExpectTok(cc,'(',"Expecting '(' at ");
     fun_ptr=PrsFunJoin(cc,tmpc1,NULL,fsp_flags)+ptr_stars_cnt;
     tmpc1=cmp.internal_types[RT_PTR-RT_I0]+ptr_stars_cnt;
   }
@@ -446,7 +446,7 @@ U0 PrsVarLst(CCmpCtrl *cc,CHashClass *tmpc,I64 mode,I64 union_base=0)
 	union_base=cc->class_dol_offset;
       else
 	tmpc->size=cc->class_dol_offset;
-      LexExpectEat(cc,';',"Missing ';' at");
+      LexExpectTokEat(cc,';',"Missing ';' at");
     }
     if (cc->token==')' || cc->token=='}') {
       Lex(cc);

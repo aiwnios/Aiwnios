@@ -29,7 +29,7 @@ static CHash *PrsResolveBuiltin(CCmpCtrl *cc,U8 *name,Bool required=TRUE,U8 *err
 CHashClass *PrsClass(CCmpCtrl *cc,I64 keyword,I64 fsp_flags,Bool is_extern)
 {
   CHashClass *tmpc,*base_class;
-  LexExpect(cc,TK_IDENT,"Expecting identifier at ");
+  LexExpectTok(cc,TK_IDENT,"Expecting identifier at ");
   if (is_extern) {
     tmpc=PrsClassNew;
     tmpc->str=cc->cur_str;
@@ -504,7 +504,7 @@ U0 PrsGlblVarLst(CCmpCtrl *cc,I64 saved_mode,CHashClass *saved_tmpc,
       if (cc->token==',')
 	Lex(cc);
       else {
-	LexExpectEat(cc,';',"Missing ';' at");
+	LexExpectTokEat(cc,';',"Missing ';' at");
 	return;
       }
     }
@@ -517,10 +517,10 @@ U0 PrsIf(CCmpCtrl *cc,I64 try_cnt,CCodeMisc *lb_break)
   CPrsStk stk,*old; //IC_BR_ZERO consumes an item
   stk.ptr=0,stk.ptr2=0,stk.ptr3=0;
   I64 k;
-  LexExpectEat(cc,'(',"Expecting '(' at ");
+  LexExpectTokEat(cc,'(',"Expecting '(' at ");
   if (!PrsExpression(cc,NULL,FALSE,&stk))
     throw('Compiler');
-  LexExpectEat(cc,')',"Missing ')' at ");
+  LexExpectTokEat(cc,')',"Missing ')' at ");
   old=cc->ps;
   lb=COCMiscNew(cc,CMT_LABEL);
   cc->ps=&stk;
@@ -544,12 +544,12 @@ U0 PrsIf(CCmpCtrl *cc,I64 try_cnt,CCodeMisc *lb_break)
 U0 PrsWhile(CCmpCtrl *cc,I64 try_cnt)
 {
   CCodeMisc *lb,*lb_done;
-  LexExpectEat(cc,'(',"Expecting '(' at ");
+  LexExpectTokEat(cc,'(',"Expecting '(' at ");
   lb=COCMiscNew(cc,CMT_LABEL);
   RPNAddNew(cc,IC_LABEL,lb,,FALSE);
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  LexExpectEat(cc,')',"Missing ')' at ");
+  LexExpectTokEat(cc,')',"Missing ')' at ");
   lb_done=COCMiscNew(cc,CMT_LABEL);
   RPNAddNew(cc,IC_NOT,lb_done,,FALSE);
   RPNAddNew(cc,HC_C_GOTO_IF,lb_done,,FALSE);
@@ -572,10 +572,10 @@ U0 PrsDoWhile(CCmpCtrl *cc,I64 try_cnt)
   Lex(cc);
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
-  LexExpectEat(cc,')',"Missing ')' at ");
+  LexExpectTokEat(cc,')',"Missing ')' at ");
   RPNAddNew(cc,HC_C_GOTO_IF,lb,,FALSE);
   RPNAddNew(cc,IC_LABEL,lb_done,,FALSE);
-  LexExpectEat(cc,';',"Missing ';' at");
+  LexExpectTokEat(cc,';',"Missing ';' at");
 }
 
 U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
@@ -583,7 +583,7 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   CCodeCtrl *tmpcbh;
   CCodeMisc *lb,*lb_done;
 
-  LexExpectEat(cc,'(',"Expecting '(' at ");
+  LexExpectTokEat(cc,'(',"Expecting '(' at ");
   PrsStmt(cc,try_cnt);
 
   lb=COCMiscNew(cc,CMT_LABEL);
@@ -593,7 +593,7 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   lb_done=COCMiscNew(cc,CMT_LABEL);
   RPNAddNew(cc,IC_NOT,lb_done,,FALSE);
   RPNAddNew(cc,HC_C_GOTO_IF,lb_done,,FALSE);
-  LexExpectEat(cc,';',"Missing ';' at");
+  LexExpectTokEat(cc,';',"Missing ';' at");
 
   COCPush(cc);
   COCInit(cc);
@@ -602,7 +602,7 @@ U0 PrsFor(CCmpCtrl *cc,I64 try_cnt)
   COCPush(cc);
   tmpcbh=COCPopNoFree(cc);
   COCPop(cc);
-  LexExpectEat(cc,')',"Missing ')' at ");
+  LexExpectTokEat(cc,')',"Missing ')' at ");
 
   PrsStmt(cc,try_cnt,lb_done);
   COCAppend(cc,tmpcbh);
@@ -695,8 +695,8 @@ U0 PrsSwitch(CCmpCtrl *cc,I64 try_cnt)
   if (!PrsExpression(cc,NULL,FALSE))
     throw('Compiler');
   RPNAddNew(cc,nobound ? IC_NOBOUND_SWITCH : IC_SWITCH,mc_jt,,FALSE);
-  LexExpectEat(cc,nobound ? ']' : ')',nobound ? "Missing ']' at " : "Missing ')' at ");
-  LexExpectEat(cc,'{',"Expecting '{' at ");
+  LexExpectTokEat(cc,nobound ? ']' : ')',nobound ? "Missing ']' at " : "Missing ')' at ");
+  LexExpectTokEat(cc,'{',"Expecting '{' at ");
   RPNAddNew(cc,IC_LABEL,mc_jt->begin,,FALSE);
   while (TRUE) {
     while (cc->token && cc->token!='}') {
@@ -706,7 +706,7 @@ sw_cont:
 	  goto sw_sub_end;
 	case KW_START:
 	  Lex(cc);
-	  LexExpectEat(cc,':',"Expecting ':' at ");
+	  LexExpectTokEat(cc,':',"Expecting ':' at ");
 	  tmpss=MAlloc(sizeof(CSubSwitch));
 	  QueIns(tmpss,head.last);
 	  head.last->lb_break=COCMiscNew(cc,CMT_LABEL);
@@ -763,7 +763,7 @@ sw_cont:
 		SwapI64(&k_start,&k_end);
 	    }
 	  }
-	  LexExpectEat(cc,':',"Expecting ':' at ");
+	  LexExpectTokEat(cc,':',"Expecting ':' at ");
 	  exhausted=k_end==I64_MAX;
 	  if (!exhausted)
 	    next_key=k_end+1;
@@ -782,7 +782,7 @@ sw_cont:
 	  }
 	  Lex(cc);
 	  RPNAddNew(cc,IC_LABEL,lb_dft,0,FALSE);
-	  LexExpectEat(cc,':',"Expecting ':' at ");
+	  LexExpectTokEat(cc,':',"Expecting ':' at ");
 	  if (head.next!=&head)
 	    PrsEmitSubCalls(cc,&head,lb_fwd_case);
 	  dft_found=TRUE;
@@ -795,7 +795,7 @@ sw_sub_end:
     tmpss=head.last;
     RPNAddNew(cc,IC_LABEL,tmpss->lb_break,0,FALSE);
     if (tmpss==&head) {
-      LexExpectEat(cc,'}',"Missing '}' at ");
+      LexExpectTokEat(cc,'}',"Missing '}' at ");
       break;
     } else {
       QueRem(tmpss);
@@ -803,7 +803,7 @@ sw_sub_end:
       if (PrsKeyWord(cc)!=KW_END)
 	LexExcept(cc,"Missing 'end' at ");
       Lex(cc);
-      LexExpectEat(cc,':',"Expecting ':' at ");
+      LexExpectTokEat(cc,':',"Expecting ':' at ");
     }
   }
   if (!dft_found)
@@ -895,7 +895,7 @@ U0 PrsPutStr(CCmpCtrl *cc)
       if(!PrsExpression(cc,,PEF_NO_COMMA))
         LexExcept(cc,"Expected an expression at ");
     }
-    LexExpect(cc,';',"Expected an ';' at ");
+    LexExpectTok(cc,';',"Expected an ';' at ");
     //Fill in argc RPN
     argc->ic_data=argc_cnt-1; //-1 ignores fmt string
     argc=RPNAddNew(cc,IC_VARGS,argc_cnt-1,,FALSE); //-1 ignores fmt string
@@ -928,7 +928,7 @@ U0 PrsStreamBlk(CCmpCtrl *cc)
   cc->htc.define_hash_table=cc->htc.hash_table_lst=
 	cc->htc.glbl_hash_table=cc->htc.local_hash_table=Fs->hash_table;
   cc->flags=cc->flags & ~(CCF_ASM_EXPRESSIONS|CCF_AOT_COMPILE) | CCF_EXE_BLK;
-  LexExpectEat(cc,'{',"Missing '}' at ");
+  LexExpectTokEat(cc,'{',"Missing '}' at ");
   while (cc->token && cc->token!='}')
     ExeCmdLine(cc);
 
@@ -1182,7 +1182,7 @@ fsp_flags=FSF_ASM;
 		    break;
 		  case KW__IMPORT:
 sm_underscore_import:
-		    LexExpect(cc,TK_IDENT,"Expecting system sym at ");
+		    LexExpectTok(cc,TK_IDENT,"Expecting system sym at ");
 		    if (*cc->cur_str=='_')
 		      fsp_flags|=FSF__;
 		    import_name=cc->cur_str;
@@ -1195,7 +1195,7 @@ sm_underscore_import:
 		    Free(import_name);
 		    break;
 		  case KW_EXTERN:
-		    LexExpect(cc,TK_IDENT,"Expecting type at ");
+		    LexExpectTok(cc,TK_IDENT,"Expecting type at ");
 		    i=PrsKeyWord(cc);
 		    if (i==KW_CLASS||i==KW_UNION) {
 		      Lex(cc);

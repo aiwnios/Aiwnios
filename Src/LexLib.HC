@@ -1,16 +1,16 @@
 // Skip a false #if body up to its matching #else/#endif.  `j` is the initial
 // nesting depth (2 when the skipped token itself opened a nested #if);
 // break_on_else distinguishes the plain #else skip from conditional bodies.
-Bool LexExpect(CCmpCtrl *cc,I64 tok,U8 *msg)
+Bool LexExpectTok(CCmpCtrl *cc,I64 tok,U8 *msg)
 {
   if (cc->token!=tok)
     LexExcept(cc,msg);
   return TRUE;
 }
 
-U0 LexExpectEat(CCmpCtrl *cc,I64 tok,U8 *msg)
+U0 LexExpectTokEat(CCmpCtrl *cc,I64 tok,U8 *msg)
 {
-  LexExpect(cc,tok,msg);
+  LexExpectTok(cc,tok,msg);
   Lex(cc);
 }
 

@@ -1233,8 +1233,8 @@ I64 PrsStmtExpr(CCmpCtrl *cc,I64 flags) {
     }
   }
   if(!prev_se) cc->flags&=~CCF_IN_STMT_EXPR;
-  LexExpectEat(cc,'}',"Missing '}' in statement expression at ");
-  LexExpectEat(cc,')',"Missing ')' after statement expression at ");
+  LexExpectTokEat(cc,'}',"Missing '}' in statement expression at ");
+  LexExpectTokEat(cc,')',"Missing ')' after statement expression at ");
   if(cc->htc.fun) {
     mcur = saved_last ? saved_last->next : cc->htc.fun->member_lst_and_root;
     while(mcur) {
@@ -1322,24 +1322,24 @@ I64 PrsBranchlessChoice(CCmpCtrl *cc,I64 flags) {
   CArrayDim *tdim=NULL,*fdim=NULL,*rdim=NULL;
   I64 traw,fraw,rraw;
   Lex(cc);
-  LexExpectEat(cc,'(',"Expected '(' after __branchless_choice at ");
+  LexExpectTokEat(cc,'(',"Expected '(' after __branchless_choice at ");
   if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
     LexExcept(cc,"Expected condition in __branchless_choice at ");
-  LexExpectEat(cc,',',"Expected ',' in __branchless_choice at ");
+  LexExpectTokEat(cc,',',"Expected ',' in __branchless_choice at ");
   if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
     LexExcept(cc,"Expected true arm in __branchless_choice at ");
   tr=CirTop(cc);
   tcls=AssignRawTypeToNode(cc,tr);
   tdim=tr->ic_dim;
   traw=CirNodeRawType(tr,tcls);
-  LexExpectEat(cc,',',"Expected ',' in __branchless_choice at ");
+  LexExpectTokEat(cc,',',"Expected ',' in __branchless_choice at ");
   if(!PrsExpression(cc,NULL,PEF_NO_COMMA))
     LexExcept(cc,"Expected false arm in __branchless_choice at ");
   fr=CirTop(cc);
   fcls=AssignRawTypeToNode(cc,fr);
   fdim=fr->ic_dim;
   fraw=CirNodeRawType(fr,fcls);
-  LexExpectEat(cc,')',"Expected ')' after __branchless_choice at ");
+  LexExpectTokEat(cc,')',"Expected ')' after __branchless_choice at ");
   if(tcls&&!tcls->ptr_stars_cnt&&!tdim) {
     tbase=OptClassFwd(tcls);
     if(!(tbase->type&HTT_INTERNAL_TYPE)||tbase->raw_type==RT_U0)
@@ -2038,7 +2038,7 @@ ins_label:
 	      if(v==KW_SIZEOF) PrsSizeOf(cc);
 	      else PrsOffsetOf(cc);
 	      while (idx--)
-		LexExpectEat(cc,')',"Missing ')' at ");
+		LexExpectTokEat(cc,')',"Missing ')' at ");
 	    } else {
 	      LexExcept(cc,"Unknown symbol at ");
 	    }
