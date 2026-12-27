@@ -8,9 +8,9 @@ $TR,"Core Superpowers"$$ID,2$
 * $FG,1$HolyC-Native Struct Reflection$FG$ ($LK,"DolNet/Json.HC",A="FI:::/DolNet/Json.HC"$):
   Uses $FG,2$lastclass$FG$ + $FG,2$CHashClass$FG$ + $FG,2$CMemberLst$FG$ metadata ($FG,4$format$FG$, $FG,4$json$FG$, $FG,4$html$FG$, $FG,4$label$FG$, $FG,4$placeholder$FG$) to marshal/unmarshal any HolyC class to/from JSON ($FG,2$ResJsonClass$FG$ / $FG,2$ReqJsonClass$FG$) and auto-generate + bind HTML5 forms ($FG,2$ResFormClass$FG$ / $FG,2$ReqFormClass$FG$).
 * $FG,1$Pure-HolyC Post-Quantum Crypto & Modern Transports$FG$:
-  - $LK,"DolNet/Crypto.HC",A="FI:::/DolNet/Crypto.HC"$: SHA-1/256/512, HMAC, HKDF, AES-128 ECB/GCM, ChaCha20-Poly1305, X25519, Ed25519, NIST P-256 (secp256r1) ECDSA, Base64, CRC32, Adler32, self-signed X.509v3 Ed25519 + P-256 DER certs.
+  - $LK,"DolNet/Crypto.HC",A="FI:::/DolNet/Crypto.HC"$: SHA-1/256/384/512, HMAC, HKDF, AES-128 ECB/GCM, ChaCha20-Poly1305, X25519, Ed25519, NIST P-256 (secp256r1) & P-384 (secp384r1) RFC 6979 ECDSA, Base64, CRC32, Adler32, self-signed X.509v3 Ed25519/P-256/P-384 DER certs.
   - $LK,"DolNet/MlKem.HC",A="FI:::/DolNet/MlKem.HC"$: FIPS 202 Keccak-f[1600] (SHA3-256/512, SHAKE128/256) and FIPS 203 ML-KEM-768 (Kyber-768) for Post-Quantum Hybrid $FG,2$X25519MLKEM768$FG$ (0x11EC, RFC 10024).
-  - $LK,"DolNet/Tls13.HC",A="FI:::/DolNet/Tls13.HC"$: RFC 8446 TLS 1.3 server (AES-128-GCM, ChaCha20-Poly1305, X25519MLKEM768 + X25519, Ed25519 + ECDSA P-256 for OpenSSL/LibreSSL, HelloRetryRequest, SNI, ALPN).
+  - $LK,"DolNet/Tls13.HC",A="FI:::/DolNet/Tls13.HC"$: RFC 8446 TLS 1.3 server (AES-128-GCM, ChaCha20-Poly1305, X25519MLKEM768 + X25519, Ed25519 + ECDSA P-256/P-384 for OpenSSL/LibreSSL, HelloRetryRequest, SNI, ALPN).
   - $LK,"DolNet/Quic.HC",A="FI:::/DolNet/Quic.HC"$: RFC 9000/9001 QUIC v1 + RFC 9114 HTTP/3 + RFC 9204 QPACK (static table + RFC 7541 Huffman decoder) with PQ X25519MLKEM768.
 * $FG,1$Full Web Framework$FG$ ($LK,"DolNet/DolNet.HC",A="FI:::/DolNet/DolNet.HC"$, $LK,"DolNet/Ws.HC",A="FI:::/DolNet/Ws.HC"$):
   Segment/param router (:id, *path, 405 Allow), composable middleware (MwLogger, MwCors, MwSecurityHeaders), HTTP/1.1 Keep-Alive + chunked + cookies + ETag/304 + Range/206, RFC 6455 WebSockets (ws:// and wss://), SSE, and unified NetMux serving HTTP/1.1 + HTTPS TLS 1.3 (Alt-Svc h3) + HTTP/3 QUIC v1 simultaneously.

@@ -489,6 +489,55 @@ U0 Sha512(U8 *data, I64 len, U8 *out64) {
   Sha512Final(&s, out64);
 }
 
+// ---- SHA-384 & HMAC-SHA-384 (FIPS 180-4, for NIST P-384 / RFC 6979 / TLS 1.3) ----
+
+U0 Sha384Init(CSha512 *s) {
+  s->h[0] = 0xcbbb9d5dc1059ed8; s->h[1] = 0x629a292a367cd507;
+  s->h[2] = 0x9159015a3070dd17; s->h[3] = 0x152fecd8f70e5939;
+  s->h[4] = 0x67332667ffc00b31; s->h[5] = 0x8eb44a8768581511;
+  s->h[6] = 0xdb0c2e0d64f98fa7; s->h[7] = 0x47b5481dbefa4fa4;
+  s->total = 0;
+  s->used = 0;
+}
+
+U0 Sha384Final(CSha512 *s, U8 *out48) {
+  U8 full[64];
+  Sha512Final(s, full);
+  MemCpy(out48, full, 48);
+}
+
+U0 Sha384(U8 *data, I64 len, U8 *out48) {
+  CSha512 s;
+  Sha384Init(&s);
+  Sha512Update(&s, data, len);
+  Sha384Final(&s, out48);
+}
+
+U0 HmacSha384(U8 *key, I64 klen, U8 *msg, I64 mlen, U8 *out48) {
+  U8 kblk[128], ipad[128], opad[128], inner[48];
+  CSha512 s;
+  I64 i;
+  MemSet(kblk, 0, 128);
+  if (klen > 128) Sha384(key, klen, kblk);
+  else if (klen > 0) MemCpy(kblk, key, klen);
+  for (i = 0; i < 128; i++) {
+    ipad[i] = kblk[i] ^ 0x36;
+    opad[i] = kblk[i] ^ 0x5C;
+  }
+  Sha384Init(&s);
+  Sha512Update(&s, ipad, 128);
+  if (mlen > 0) Sha512Update(&s, msg, mlen);
+  Sha384Final(&s, inner);
+  Sha384Init(&s);
+  Sha512Update(&s, opad, 128);
+  Sha512Update(&s, inner, 48);
+  Sha384Final(&s, out48);
+  CtMemZero(kblk, 128);
+  CtMemZero(ipad, 128);
+  CtMemZero(opad, 128);
+  CtMemZero(inner, 48);
+}
+
 // ---- AES-128 & AES-128-GCM (FIPS 197 + NIST SP 800-38D) ----
 
 U8 g_aes_sbox[256] = {
@@ -1613,6 +1662,402 @@ I64 X509GenSelfSignedP256(U8 *priv32, U8 *pub65, U8 *der_out, I64 cap) {
 
   MemCpy(b2 + p1, tbs, tbs_len);         p1 += tbs_len;
   MemCpy(b2 + p1, g_x509_ecdsa_alg, 12); p1 += 12;
+  bitstr[0] = 0x00;
+  MemCpy(bitstr + 1, sig, sig_len);
+  p2 = DerWrap(0x03, bitstr, 1 + sig_len, b2 + p1);
+  p1 += p2;
+  return DerWrap(0x30, b2, p1, der_out);
+}
+
+// ---- NIST P-384 (secp384r1) ECDSA Signing & X.509v3 Certificate Builder ----
+// Uses 24x16-bit limbs (U64[24]) for overflow-free 64-bit arithmetic in HolyC,
+// RFC 6979 deterministic HMAC-SHA384 nonces, low-S normalization, and zeroization.
+
+U8 g_p384_p_be[48] = {
+  0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+  0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFE,
+  0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF
+};
+U8 g_p384_n_be[48] = {
+  0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+  0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xC7,0x63,0x4D,0x81,0xF4,0x37,0x2D,0xDF,
+  0x58,0x1A,0x0D,0xB2,0x48,0xB0,0xA7,0x7A,0xEC,0xEC,0x19,0x6A,0xCC,0xC5,0x29,0x73
+};
+U8 g_p384_half_n_be[48] = {
+  0x7F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+  0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xE3,0xB1,0xA6,0xC0,0xFA,0x1B,0x96,0xEF,
+  0xAC,0x0D,0x06,0xD9,0x24,0x58,0x53,0xBD,0x76,0x76,0x0C,0xB5,0x66,0x62,0x94,0xB9
+};
+U8 g_p384_gx_be[48] = {
+  0xAA,0x87,0xCA,0x22,0xBE,0x8B,0x05,0x37,0x8E,0xB1,0xC7,0x1E,0xF3,0x20,0xAD,0x74,
+  0x6E,0x1D,0x3B,0x62,0x8B,0xA7,0x9B,0x98,0x59,0xF7,0x41,0xE0,0x82,0x54,0x2A,0x38,
+  0x55,0x02,0xF2,0x5D,0xBF,0x55,0x29,0x6C,0x3A,0x54,0x5E,0x38,0x72,0x76,0x0A,0xB7
+};
+U8 g_p384_gy_be[48] = {
+  0x36,0x17,0xDE,0x4A,0x96,0x26,0x2C,0x6F,0x5D,0x9E,0x98,0xBF,0x92,0x92,0xDC,0x29,
+  0xF8,0xF4,0x1D,0xBD,0x28,0x9A,0x14,0x7C,0xE9,0xDA,0x31,0x13,0xB5,0xF0,0xB8,0xC0,
+  0x0A,0x60,0xB1,0xCE,0x1D,0x7E,0x81,0x9D,0x7A,0x43,0x1D,0x7C,0x90,0xEA,0x0E,0x5F
+};
+
+U64 g_p384_p[24], g_p384_n[24], g_p384_gx[24], g_p384_gy[24];
+Bool g_p384_ready = FALSE;
+
+U0 P384FromBe(U64 *o, U8 *b48) {
+  I64 i;
+  U64 hi, lo;
+  for (i = 0; i < 24; i++) {
+    hi = b48[46 - 2 * i];
+    lo = b48[47 - 2 * i];
+    o[i] = (hi << 8) | lo;
+  }
+}
+
+U0 P384ToBe(U8 *b48, U64 *a) {
+  I64 i;
+  for (i = 0; i < 24; i++) {
+    b48[46 - 2 * i] = (a[i] >> 8) & 0xFF;
+    b48[47 - 2 * i] = a[i] & 0xFF;
+  }
+}
+
+U0 P384Init() {
+  if (g_p384_ready) return;
+  P384FromBe(g_p384_p, g_p384_p_be);
+  P384FromBe(g_p384_n, g_p384_n_be);
+  P384FromBe(g_p384_gx, g_p384_gx_be);
+  P384FromBe(g_p384_gy, g_p384_gy_be);
+  g_p384_ready = TRUE;
+}
+
+Bool P384IsZero(U64 *a) {
+  I64 i;
+  for (i = 0; i < 24; i++) if (a[i]) return FALSE;
+  return TRUE;
+}
+
+I64 P384Cmp(U64 *a, U64 *b) {
+  I64 i;
+  for (i = 23; i >= 0; i--) {
+    if (a[i] < b[i]) return -1;
+    if (a[i] > b[i]) return 1;
+  }
+  return 0;
+}
+
+U0 P384SubRaw(U64 *o, U64 *a, U64 *b) {
+  I64 i, borrow = 0, d;
+  for (i = 0; i < 24; i++) {
+    d = a[i] - b[i] - borrow;
+    if (d < 0) { d += 65536; borrow = 1; }
+    else borrow = 0;
+    o[i] = d;
+  }
+}
+
+U0 P384AddMod(U64 *o, U64 *a, U64 *b, U64 *m) {
+  I64 i;
+  U64 c = 0, s;
+  for (i = 0; i < 24; i++) {
+    s = a[i] + b[i] + c;
+    o[i] = s & 0xFFFF;
+    c = s >> 16;
+  }
+  if (c || P384Cmp(o, m) >= 0) P384SubRaw(o, o, m);
+}
+
+U0 P384SubMod(U64 *o, U64 *a, U64 *b, U64 *m) {
+  I64 i, borrow = 0, d;
+  U64 c = 0, s;
+  for (i = 0; i < 24; i++) {
+    d = a[i] - b[i] - borrow;
+    if (d < 0) { d += 65536; borrow = 1; }
+    else borrow = 0;
+    o[i] = d;
+  }
+  if (borrow) {
+    for (i = 0; i < 24; i++) {
+      s = o[i] + m[i] + c;
+      o[i] = s & 0xFFFF;
+      c = s >> 16;
+    }
+  }
+}
+
+U0 P384MulMod(U64 *o, U64 *a, U64 *b, U64 *m) {
+  U64 t[48], r[24], c, s;
+  I64 i, j, bit;
+  MemSet(t, 0, 48 * sizeof(U64));
+  for (i = 0; i < 24; i++) {
+    for (j = 0; j < 24; j++)
+      t[i + j] += a[i] * b[j];
+  }
+  c = 0;
+  for (i = 0; i < 48; i++) {
+    s = t[i] + c;
+    t[i] = s & 0xFFFF;
+    c = s >> 16;
+  }
+  MemSet(r, 0, 24 * sizeof(U64));
+  for (i = 47; i >= 0; i--) {
+    for (bit = 15; bit >= 0; bit--) {
+      c = (t[i] >> bit) & 1;
+      for (j = 0; j < 24; j++) {
+        s = (r[j] << 1) | c;
+        r[j] = s & 0xFFFF;
+        c = s >> 16;
+      }
+      if (c || P384Cmp(r, m) >= 0) P384SubRaw(r, r, m);
+    }
+  }
+  MemCpy(o, r, 24 * sizeof(U64));
+}
+
+U0 P384InvMod(U64 *o, U64 *a, U64 *m) {
+  U64 exp[24], two[24], base[24], res[24];
+  I64 i, bit;
+  MemSet(two, 0, 24 * sizeof(U64));
+  two[0] = 2;
+  P384SubRaw(exp, m, two);
+  MemCpy(base, a, 24 * sizeof(U64));
+  MemSet(res, 0, 24 * sizeof(U64));
+  res[0] = 1;
+  for (i = 0; i < 24; i++) {
+    for (bit = 0; bit < 16; bit++) {
+      if ((exp[i] >> bit) & 1) P384MulMod(res, res, base, m);
+      P384MulMod(base, base, base, m);
+    }
+  }
+  MemCpy(o, res, 24 * sizeof(U64));
+}
+
+class CP384Pt {
+  U64 x[24], y[24], z[24];
+  Bool is_inf;
+};
+
+U0 P384Double(CP384Pt *r, CP384Pt *p) {
+  U64 delta[24], gamma[24], beta[24], alpha[24], t1[24], t2[24], t3[24];
+  if (p->is_inf || P384IsZero(p->y)) { r->is_inf = TRUE; return; }
+  P384MulMod(delta, p->z, p->z, g_p384_p);
+  P384MulMod(gamma, p->y, p->y, g_p384_p);
+  P384MulMod(beta, p->x, gamma, g_p384_p);
+  P384SubMod(t1, p->x, delta, g_p384_p);
+  P384AddMod(t2, p->x, delta, g_p384_p);
+  P384MulMod(t3, t1, t2, g_p384_p);
+  P384AddMod(alpha, t3, t3, g_p384_p);
+  P384AddMod(alpha, alpha, t3, g_p384_p);
+  P384MulMod(t1, alpha, alpha, g_p384_p);
+  P384AddMod(t2, beta, beta, g_p384_p);
+  P384AddMod(t2, t2, t2, g_p384_p);
+  P384AddMod(t3, t2, t2, g_p384_p);
+  P384SubMod(r->x, t1, t3, g_p384_p);
+  P384AddMod(t1, p->y, p->z, g_p384_p);
+  P384MulMod(t1, t1, t1, g_p384_p);
+  P384SubMod(t1, t1, gamma, g_p384_p);
+  P384SubMod(r->z, t1, delta, g_p384_p);
+  P384SubMod(t1, t2, r->x, g_p384_p);
+  P384MulMod(t1, alpha, t1, g_p384_p);
+  P384MulMod(t3, gamma, gamma, g_p384_p);
+  P384AddMod(t3, t3, t3, g_p384_p);
+  P384AddMod(t3, t3, t3, g_p384_p);
+  P384AddMod(t3, t3, t3, g_p384_p);
+  P384SubMod(r->y, t1, t3, g_p384_p);
+  r->is_inf = FALSE;
+}
+
+U0 P384Add(CP384Pt *r, CP384Pt *p, CP384Pt *q) {
+  U64 z1z1[24], z2z2[24], u1[24], u2[24], s1[24], s2[24];
+  U64 h[24], hh[24], hhh[24], rr[24], v[24], t1[24], t2[24];
+  if (p->is_inf) { MemCpy(r, q, sizeof(CP384Pt)); return; }
+  if (q->is_inf) { MemCpy(r, p, sizeof(CP384Pt)); return; }
+  P384MulMod(z1z1, p->z, p->z, g_p384_p);
+  P384MulMod(z2z2, q->z, q->z, g_p384_p);
+  P384MulMod(u1, p->x, z2z2, g_p384_p);
+  P384MulMod(u2, q->x, z1z1, g_p384_p);
+  P384MulMod(t1, q->z, z2z2, g_p384_p);
+  P384MulMod(s1, p->y, t1, g_p384_p);
+  P384MulMod(t2, p->z, z1z1, g_p384_p);
+  P384MulMod(s2, q->y, t2, g_p384_p);
+  if (P384Cmp(u1, u2) == 0) {
+    if (P384Cmp(s1, s2) == 0) { P384Double(r, p); return; }
+    r->is_inf = TRUE;
+    return;
+  }
+  P384SubMod(h, u2, u1, g_p384_p);
+  P384SubMod(rr, s2, s1, g_p384_p);
+  P384MulMod(hh, h, h, g_p384_p);
+  P384MulMod(hhh, h, hh, g_p384_p);
+  P384MulMod(v, u1, hh, g_p384_p);
+  P384MulMod(t1, rr, rr, g_p384_p);
+  P384SubMod(t1, t1, hhh, g_p384_p);
+  P384AddMod(t2, v, v, g_p384_p);
+  P384SubMod(r->x, t1, t2, g_p384_p);
+  P384SubMod(t1, v, r->x, g_p384_p);
+  P384MulMod(t1, rr, t1, g_p384_p);
+  P384MulMod(t2, s1, hhh, g_p384_p);
+  P384SubMod(r->y, t1, t2, g_p384_p);
+  P384MulMod(t1, p->z, q->z, g_p384_p);
+  P384MulMod(r->z, t1, h, g_p384_p);
+  r->is_inf = FALSE;
+}
+
+U0 P384ScalarBase(U64 *ax, U64 *ay, U64 *k) {
+  CP384Pt acc, g, tmp;
+  U64 zinv[24], zinv2[24], zinv3[24];
+  I64 i, bit;
+  P384Init;
+  MemSet(&acc, 0, sizeof(CP384Pt)); acc.is_inf = TRUE;
+  MemSet(&g, 0, sizeof(CP384Pt));
+  MemCpy(g.x, g_p384_gx, 24 * sizeof(U64));
+  MemCpy(g.y, g_p384_gy, 24 * sizeof(U64));
+  g.z[0] = 1;
+  for (i = 23; i >= 0; i--) {
+    for (bit = 15; bit >= 0; bit--) {
+      P384Double(&tmp, &acc);
+      MemCpy(&acc, &tmp, sizeof(CP384Pt));
+      if ((k[i] >> bit) & 1) {
+        P384Add(&tmp, &acc, &g);
+        MemCpy(&acc, &tmp, sizeof(CP384Pt));
+      }
+    }
+  }
+  P384InvMod(zinv, acc.z, g_p384_p);
+  P384MulMod(zinv2, zinv, zinv, g_p384_p);
+  P384MulMod(zinv3, zinv2, zinv, g_p384_p);
+  P384MulMod(ax, acc.x, zinv2, g_p384_p);
+  P384MulMod(ay, acc.y, zinv3, g_p384_p);
+}
+
+U0 EcdsaP384KeyGen(U8 *priv48, U8 *pub97) {
+  U64 d[24], px[24], py[24];
+  P384Init;
+  while (TRUE) {
+    CSPRNG(priv48, 48);
+    P384FromBe(d, priv48);
+    if (!P384IsZero(d) && P384Cmp(d, g_p384_n) < 0) break;
+  }
+  P384ScalarBase(px, py, d);
+  pub97[0] = 0x04;
+  P384ToBe(pub97 + 1, px);
+  P384ToBe(pub97 + 49, py);
+  CtMemZero(d, 24 * sizeof(U64));
+}
+
+I64 DerIntEncodeN(U8 *out, U8 *be, I64 n) {
+  I64 s = 0, p = 0, len;
+  while (s < n - 1 && be[s] == 0) s++;
+  len = n - s;
+  out[p++] = 0x02;
+  if (be[s] & 0x80) {
+    out[p++] = len + 1;
+    out[p++] = 0x00;
+  } else {
+    out[p++] = len;
+  }
+  MemCpy(out + p, be + s, len);
+  return p + len;
+}
+
+// Sign 48-byte SHA-384 hash with P-384 private key -> ASN.1 DER signature (~102..104B).
+// Uses RFC 6979 deterministic HMAC-SHA384 nonces + low-S normalization + zeroization.
+I64 EcdsaP384SignDer(U8 *priv48, U8 *hash48, U8 *der_out) {
+  U64 d[24], z[24], k[24], rx[24], ry[24], r[24], kinv[24], rd[24], s[24], half_n[24];
+  U8 drbg_v[48], drbg_k[48], msg[145], rbe[48], sbe[48], body[112];
+  I64 bp;
+  P384Init;
+  P384FromBe(d, priv48);
+  P384FromBe(z, hash48);
+  P384FromBe(half_n, g_p384_half_n_be);
+  if (P384Cmp(z, g_p384_n) >= 0) P384SubRaw(z, z, g_p384_n);
+
+  MemSet(drbg_v, 0x01, 48);
+  MemSet(drbg_k, 0x00, 48);
+  MemCpy(msg, drbg_v, 48);
+  msg[48] = 0x00;
+  MemCpy(msg + 49, priv48, 48);
+  P384ToBe(msg + 97, z);
+  HmacSha384(drbg_k, 48, msg, 145, drbg_k);
+  HmacSha384(drbg_k, 48, drbg_v, 48, drbg_v);
+  MemCpy(msg, drbg_v, 48);
+  msg[48] = 0x01;
+  HmacSha384(drbg_k, 48, msg, 145, drbg_k);
+  HmacSha384(drbg_k, 48, drbg_v, 48, drbg_v);
+
+  while (TRUE) {
+    HmacSha384(drbg_k, 48, drbg_v, 48, drbg_v);
+    P384FromBe(k, drbg_v);
+    if (!P384IsZero(k) && P384Cmp(k, g_p384_n) < 0) {
+      P384ScalarBase(rx, ry, k);
+      MemCpy(r, rx, 24 * sizeof(U64));
+      if (P384Cmp(r, g_p384_n) >= 0) P384SubRaw(r, r, g_p384_n);
+      if (!P384IsZero(r)) {
+        P384InvMod(kinv, k, g_p384_n);
+        P384MulMod(rd, r, d, g_p384_n);
+        P384AddMod(s, z, rd, g_p384_n);
+        P384MulMod(s, kinv, s, g_p384_n);
+        if (!P384IsZero(s)) break;
+      }
+    }
+    MemCpy(msg, drbg_v, 48);
+    msg[48] = 0x00;
+    HmacSha384(drbg_k, 48, msg, 49, drbg_k);
+    HmacSha384(drbg_k, 48, drbg_v, 48, drbg_v);
+  }
+  if (P384Cmp(s, half_n) > 0) P384SubRaw(s, g_p384_n, s);
+
+  P384ToBe(rbe, r);
+  P384ToBe(sbe, s);
+  bp = DerIntEncodeN(body, rbe, 48);
+  bp += DerIntEncodeN(body + bp, sbe, 48);
+
+  CtMemZero(d, 24 * sizeof(U64));
+  CtMemZero(k, 24 * sizeof(U64));
+  CtMemZero(kinv, 24 * sizeof(U64));
+  CtMemZero(rd, 24 * sizeof(U64));
+  CtMemZero(drbg_v, 48);
+  CtMemZero(drbg_k, 48);
+  CtMemZero(msg, 145);
+  return DerWrap(0x30, body, bp, der_out);
+}
+
+// sigAlg: SEQUENCE { OID 1.2.840.10045.4.3.3 (ecdsa-with-SHA384) } (12B)
+U8 g_x509_ecdsa384_alg[12] = {0x30,0x0A, 0x06,0x08, 0x2A,0x86,0x48,0xCE,0x3D,0x04,0x03,0x03};
+// SPKI alg: SEQUENCE { OID id-ecPublicKey (1.2.840.10045.2.1), OID secp384r1 (1.3.132.0.34) } (18B)
+U8 g_x509_p384_spki_alg[18] = {
+  0x30,0x10,
+    0x06,0x07, 0x2A,0x86,0x48,0xCE,0x3D,0x02,0x01,
+    0x06,0x05, 0x2B,0x81,0x04,0x00,0x22
+};
+
+I64 X509GenSelfSignedP384(U8 *priv48, U8 *pub97, U8 *der_out, I64 cap) {
+  U8 tbs[640], b1[640], b2[640], hash[48], sig[120], bitstr[128], ser[10], spki[128];
+  I64 tp = 0, p1 = 0, p2, tbs_len, sig_len;
+  if (cap < 640) return -1;
+  ser[0] = 0x02; ser[1] = 0x08;
+  CSPRNG(ser + 2, 8);
+  ser[2] = (ser[2] & 0x7F) | 0x01;
+
+  // SPKI: SEQUENCE(118B = 0x76) { alg(18B), BIT STRING(100B: 03 62 00 + pub97) }
+  spki[0] = 0x30; spki[1] = 0x76;
+  MemCpy(spki + 2, g_x509_p384_spki_alg, 18);
+  spki[20] = 0x03; spki[21] = 0x62; spki[22] = 0x00;
+  MemCpy(spki + 23, pub97, 97); // total 120 bytes
+
+  MemCpy(b1 + tp, g_x509_ver, 5);           tp += 5;
+  MemCpy(b1 + tp, ser, 10);                 tp += 10;
+  MemCpy(b1 + tp, g_x509_ecdsa384_alg, 12); tp += 12;
+  MemCpy(b1 + tp, g_x509_name, 22);         tp += 22;
+  MemCpy(b1 + tp, g_x509_valid, 32);        tp += 32;
+  MemCpy(b1 + tp, g_x509_name, 22);         tp += 22;
+  MemCpy(b1 + tp, spki, 120);               tp += 120;
+  MemCpy(b1 + tp, g_x509_exts, 64);         tp += 64;
+
+  tbs_len = DerWrap(0x30, b1, tp, tbs);
+  Sha384(tbs, tbs_len, hash);
+  sig_len = EcdsaP384SignDer(priv48, hash, sig);
+
+  MemCpy(b2 + p1, tbs, tbs_len);            p1 += tbs_len;
+  MemCpy(b2 + p1, g_x509_ecdsa384_alg, 12); p1 += 12;
   bitstr[0] = 0x00;
   MemCpy(bitstr + 1, sig, sig_len);
   p2 = DerWrap(0x03, bitstr, 1 + sig_len, b2 + p1);

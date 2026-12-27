@@ -27,6 +27,7 @@
 #define TLS_GROUP_X25519          0x001D
 #define TLS_GROUP_X25519MLKEM768  0x11EC
 #define TLS_SIG_ECDSA_P256        0x0403
+#define TLS_SIG_ECDSA_P384        0x0503
 #define TLS_SIG_ED25519           0x0807
 
 #define TLS_EXT_SNI        0x0000
@@ -50,8 +51,8 @@ U8 g_tls_hrr_random[32] = {
 U8 *g_tls_cv_ctx = "TLS 1.3, server CertificateVerify";
 
 // Server TLS configuration (shared across all accepted TCP & QUIC connections)
-// Holds both Ed25519 (0x0807) and ECDSA P-256 (0x0403) self-signed identities so
-// OpenSSL, LibreSSL (OpenBSD), BoringSSL, Schannel, and SecureTransport all interop.
+// Holds Ed25519 (0x0807), ECDSA P-256 (0x0403), and lazy ECDSA P-384 (0x0503)
+// self-signed identities for universal TLS 1.3 interop (OpenSSL/LibreSSL/FIPS).
 class CTlsCtx {
   U8 ed_seed[32];
   U8 ed_pub[32];
@@ -61,8 +62,21 @@ class CTlsCtx {
   U8 p256_pub[65];
   U8 p256_cert_der[1024];
   I64 p256_cert_len;
+  Bool p384_ready;
+  U8 p384_priv[48];
+  U8 p384_pub[97];
+  U8 p384_cert_der[1024];
+  I64 p384_cert_len;
   U8 alpn[32];      // Preferred ALPN to negotiate (e.g. "http/1.1" or "h3")
 };
+
+U0 TlsCtxEnsureP384(CTlsCtx *ctx) {
+  if (ctx->p384_ready) return;
+  EcdsaP384KeyGen(ctx->p384_priv, ctx->p384_pub);
+  ctx->p384_cert_len = X509GenSelfSignedP384(ctx->p384_priv, ctx->p384_pub,
+                                             ctx->p384_cert_der, 1024);
+  ctx->p384_ready = TRUE;
+}
 
 U0 TlsCtxInitSelfSigned(CTlsCtx *ctx, U8 *alpn="http/1.1") {
   MemSet(ctx, 0, sizeof(CTlsCtx));
@@ -153,7 +167,7 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
   I64 vlen, vpos, alpn_len, alpn_end, plen, slen;
   U16 cs;
   Bool has_tls13 = FALSE, has_aes = FALSE, has_chacha = FALSE;
-  Bool has_x25519_grp = FALSE, has_ed25519 = FALSE, has_p256 = FALSE;
+  Bool has_x25519_grp = FALSE, has_ed25519 = FALSE, has_p256 = FALSE, has_p384 = FALSE;
   U8 ch1_hash[32], mh[36];
 
   if (mlen < 42 || msg[0] != TLS_HS_CLIENT_HELLO) return -1;
@@ -266,6 +280,7 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
       while (vpos + 2 <= epos + 2 + vlen && vpos + 2 <= p + elen) {
         cs = Be16R(msg + vpos);
         if (cs == TLS_SIG_ED25519) has_ed25519 = TRUE;
+        else if (cs == TLS_SIG_ECDSA_P384) has_p384 = TRUE;
         else if (cs == TLS_SIG_ECDSA_P256) has_p256 = TRUE;
         vpos += 2;
       }
@@ -279,6 +294,7 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
   if (!has_tls13) return -9;
   if (has_ed25519) hs->sig_alg = TLS_SIG_ED25519;
   else if (has_p256) hs->sig_alg = TLS_SIG_ECDSA_P256;
+  else if (has_p384) hs->sig_alg = TLS_SIG_ECDSA_P384;
   else hs->sig_alg = TLS_SIG_ECDSA_P256;
 
   if (!hs->got_x25519) {
@@ -439,10 +455,14 @@ I64 TlsHsBuildServerEncFlight(CTlsHs *hs, U8 *out, I64 cap) {
   I64 p = 0, msg_start, ext_pos, ext_len, blen, alen;
   I64 cert_list_len, clen, sig_len;
   U8 *cder;
-  U8 th[32], cv_in[130], cv_hash[32], sig[80], fin_key[32], verify[32];
+  U8 th[32], cv_in[130], cv_hash[48], sig[120], fin_key[32], verify[32];
   U8 zeros[32], empty_hash[32], derived[32], master[32], c_fin_key[32];
 
-  if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
+  if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
+    TlsCtxEnsureP384(hs->ctx);
+    cder = hs->ctx->p384_cert_der;
+    clen = hs->ctx->p384_cert_len;
+  } else if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
     cder = hs->ctx->p256_cert_der;
     clen = hs->ctx->p256_cert_len;
   } else {
@@ -504,7 +524,10 @@ I64 TlsHsBuildServerEncFlight(CTlsHs *hs, U8 *out, I64 cap) {
   MemCpy(cv_in + 64, g_tls_cv_ctx, 33);
   cv_in[97] = 0x00;
   MemCpy(cv_in + 98, th, 32);
-  if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
+  if (hs->sig_alg == TLS_SIG_ECDSA_P384) {
+    Sha384(cv_in, 130, cv_hash);
+    sig_len = EcdsaP384SignDer(hs->ctx->p384_priv, cv_hash, sig);
+  } else if (hs->sig_alg == TLS_SIG_ECDSA_P256) {
     Sha256(cv_in, 130, cv_hash);
     sig_len = EcdsaP256SignDer(hs->ctx->p256_priv, cv_hash, sig);
   } else {
