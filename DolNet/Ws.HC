@@ -22,20 +22,25 @@ class CDolIo {
   U8 *peek_buf;
   I64 peek_pos;
   I64 peek_len;
+  // Reusable header read scratch buffer (avoids 32KB MAlloc/Free per keep-alive req)
+  U8 *hdr_buf;
 };
 
-// Cooperative wait until socket is readable (yields to sibling HolyC tasks while idle)
+// Event-driven wait until socket is readable (wakes in microseconds on data,
+// yields to sibling HolyC tasks only on idle poll ticks so keep-alive stays fast)
 Bool DolIoWaitReadable(I64 sock, I64 timeout_ms=15000) {
-  I64 fds[1], evs[1], revs[1], rc;
+  I64 fds[1], evs[1], revs[1], rc, slice_ms;
   F64 deadline = tS + timeout_ms / 1000.0;
   fds[0] = sock;
   evs[0] = NET_POLLIN;
+  slice_ms = 5;
+  if (mp_cnt <= 1) slice_ms = 1;
   while (tS < deadline) {
     revs[0] = 0;
-    rc = NetPoll(fds, evs, revs, 1, 0);
+    rc = NetPoll(fds, evs, revs, 1, slice_ms);
     if (rc > 0) return TRUE;
     if (rc < 0) return FALSE;
-    Sleep(2);
+    Yield;
   }
   return FALSE;
 }
@@ -56,6 +61,9 @@ I64 DolIoRead(CDolIo *io, U8 *buf, I64 len) {
     }
     return TlsRead(io->tls, buf, len);
   }
+  // On multi-core hosts each worker has its own OS thread, so NetRead directly
+  // (with RCVTIMEO already set) avoids an extra poll() syscall per HTTP request!
+  if (mp_cnt > 1) return NetRead(io->sock, buf, len);
   if (!DolIoWaitReadable(io->sock, 15000)) return -1;
   return NetRead(io->sock, buf, len);
 }

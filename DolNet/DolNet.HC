@@ -50,6 +50,10 @@ class CDolReq {
   Bool is_tls;
   Bool is_h3;
   Bool keep_alive;
+  // Fast zero-copy header slices pointing into io->hdr_buf (0 MAlloc/req!)
+  U8 *hdr_k[32];
+  U8 *hdr_v[32];
+  I64 hdr_cnt;
   CDolKv *headers;
   CDolKv *query;
   CDolKv *params;
@@ -64,9 +68,13 @@ class CDolReq {
 
 class CDolRes {
   I64 status;
+  U8 *content_type;     // Fast-path Content-Type (avoids KV MAlloc on every response)
+  Bool ct_owned;
   CDolKv *headers;
   U8 *body;
   I64 body_len;
+  Bool body_owned;
+  U8 inline_body[512];  // Inline buffer for <=511B responses (0 MAlloc/req!)
   Bool sent;
   Bool hijacked;
 };
@@ -282,6 +290,10 @@ Bool DolIsDolDocPath(U8 *path) {
 // ---- Request & Response Ergonomic API ----
 
 U8 *ReqHeader(CDolCtx *ctx, U8 *name, U8 *dft=NULL) {
+  I64 i;
+  for (i = 0; i < ctx->req.hdr_cnt; i++) {
+    if (!StrICmp(ctx->req.hdr_k[i], name)) return ctx->req.hdr_v[i];
+  }
   return DolKvGet(ctx->req.headers, name, dft, TRUE);
 }
 U8 *ReqParam(CDolCtx *ctx, U8 *name, U8 *dft="") {
@@ -328,26 +340,40 @@ U0 ResSetCookie(CDolCtx *ctx, U8 *name, U8 *val, U8 *path="/", I64 max_age=-1,
 }
 
 U0 ResBytes(CDolCtx *ctx, U8 *data, I64 len, U8 *content_type, I64 status=200) {
-  if (ctx->res.body) Free(ctx->res.body);
+  if (ctx->res.body && ctx->res.body_owned) Free(ctx->res.body);
   ctx->res.status = status;
   ctx->res.body_len = len;
   if (len > 0 && data) {
-    ctx->res.body = MAlloc(len + 1);
-    MemCpy(ctx->res.body, data, len);
-    ctx->res.body[len] = 0;
+    if (len < 512) {
+      MemCpy(ctx->res.inline_body, data, len);
+      ctx->res.inline_body[len] = 0;
+      ctx->res.body = ctx->res.inline_body;
+      ctx->res.body_owned = FALSE;
+    } else {
+      ctx->res.body = MAlloc(len + 1);
+      MemCpy(ctx->res.body, data, len);
+      ctx->res.body[len] = 0;
+      ctx->res.body_owned = TRUE;
+    }
   } else {
     ctx->res.body = NULL;
+    ctx->res.body_owned = FALSE;
   }
-  ResSetHeader(ctx, "Content-Type", content_type);
+  if (ctx->res.ct_owned && ctx->res.content_type) Free(ctx->res.content_type);
+  ctx->res.content_type = content_type;
+  ctx->res.ct_owned = FALSE;
 }
 
 // Take ownership of an already-heap-allocated buffer without copying
 U0 ResBytesOwn(CDolCtx *ctx, U8 *owned_buf, I64 len, U8 *content_type, I64 status=200) {
-  if (ctx->res.body) Free(ctx->res.body);
+  if (ctx->res.body && ctx->res.body_owned) Free(ctx->res.body);
   ctx->res.status = status;
   ctx->res.body = owned_buf;
   ctx->res.body_len = len;
-  ResSetHeader(ctx, "Content-Type", content_type);
+  ctx->res.body_owned = TRUE;
+  if (ctx->res.ct_owned && ctx->res.content_type) Free(ctx->res.content_type);
+  ctx->res.content_type = content_type;
+  ctx->res.ct_owned = FALSE;
 }
 
 U0 ResText(CDolCtx *ctx, U8 *text, I64 status=200) {
@@ -811,15 +837,16 @@ U0 DolDispatch(CDolCtx *ctx) {
 }
 
 U0 DolCtxCleanup(CDolCtx *ctx) {
-  DolKvFree(ctx->req.headers);
-  DolKvFree(ctx->req.query);
-  DolKvFree(ctx->req.params);
-  DolKvFree(ctx->req.cookies);
-  DolKvFree(ctx->req.form);
-  if (ctx->req.body) Free(ctx->req.body);
-  if (ctx->req.json) JsonFree(ctx->req.json);
-  DolKvFree(ctx->res.headers);
-  if (ctx->res.body) Free(ctx->res.body);
+  if (ctx->req.headers) DolKvFree(ctx->req.headers);
+  if (ctx->req.query)   DolKvFree(ctx->req.query);
+  if (ctx->req.params)  DolKvFree(ctx->req.params);
+  if (ctx->req.cookies) DolKvFree(ctx->req.cookies);
+  if (ctx->req.form)    DolKvFree(ctx->req.form);
+  if (ctx->req.body)    Free(ctx->req.body);
+  if (ctx->req.json)    JsonFree(ctx->req.json);
+  if (ctx->res.headers) DolKvFree(ctx->res.headers);
+  if (ctx->res.ct_owned && ctx->res.content_type) Free(ctx->res.content_type);
+  if (ctx->res.body && ctx->res.body_owned) Free(ctx->res.body);
 }
 
 // ---- HTTP/1.1 Parser, Chunked Decoder & Keep-Alive Connection Loop ----
@@ -865,14 +892,17 @@ U8 *DolReadChunkedBody(CDolIo *io, I64 *len_out) {
 
 // Read & parse one HTTP/1.1 request. Returns TRUE on valid request, FALSE on EOF/error.
 Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
-  U8 *hbuf = MAlloc(DOL_MAX_HDR_SIZE + 1);
-  I64 hlen = 0, hdr_end = -1, r, i, clen = 0, plen, kl, vl;
+  U8 *hbuf;
+  I64 hlen = 0, hdr_end = -1, r, i, clen = 0, plen;
   U8 *p, *line_end, *sp1, *sp2, *colon, *qmark, *te, *cl_h, *conn_h, *ck_h, *vp;
-  U8 hk[128], hv[1024], raw_p[1024];
+  U8 raw_p[1024];
+
+  if (!io->hdr_buf) io->hdr_buf = MAlloc(DOL_MAX_HDR_SIZE + 1);
+  hbuf = io->hdr_buf;
 
   while (hdr_end < 0 && hlen < DOL_MAX_HDR_SIZE) {
     r = DolIoRead(io, hbuf + hlen, DOL_MAX_HDR_SIZE - hlen);
-    if (r <= 0) { Free(hbuf); return FALSE; }
+    if (r <= 0) return FALSE;
     hlen += r;
     hbuf[hlen] = 0;
     for (i = 0; i + 3 < hlen; i++) {
@@ -883,7 +913,7 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
       }
     }
   }
-  if (hdr_end < 0) { Free(hbuf); return FALSE; }
+  if (hdr_end < 0) return FALSE;
 
   // Stash leftover bytes beyond header end back into io->peek_buf (for body or pipelining!)
   if (hlen > hdr_end) {
@@ -898,18 +928,18 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
   // Parse request line: METHOD SP REQUEST-TARGET SP HTTP/1.x CRLF
   p = hbuf;
   line_end = StrMatch("\r\n", p);
-  if (!line_end) { Free(hbuf); return FALSE; }
+  if (!line_end) return FALSE;
   *line_end = 0;
   sp1 = StrFirstOcc(p, " ");
-  if (!sp1) { Free(hbuf); return FALSE; }
+  if (!sp1) return FALSE;
   *sp1 = 0;
   sp2 = StrFirstOcc(sp1 + 1, " ");
-  if (!sp2) { Free(hbuf); return FALSE; }
+  if (!sp2) return FALSE;
   *sp2 = 0;
 
-  if (StrLen(p) > 15) { Free(hbuf); return FALSE; }
+  if (StrLen(p) > 15) return FALSE;
   StrCpy(ctx->req.method, p);
-  if (StrLen(sp1 + 1) > 1023) { Free(hbuf); return FALSE; }
+  if (StrLen(sp1 + 1) > 1023) return FALSE;
   StrCpy(ctx->req.raw_url, sp1 + 1);
   if (StrLen(sp2 + 1) > 15) StrCpy(ctx->req.proto, "HTTP/1.1");
   else StrCpy(ctx->req.proto, sp2 + 1);
@@ -930,27 +960,28 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
     ctx->req.query_str[0] = 0;
   }
 
-  // Parse headers
+  // Parse headers zero-copy into ctx->req.hdr_k / hdr_v (pointing straight into io->hdr_buf)
   p = line_end + 2;
+  ctx->req.hdr_cnt = 0;
   while (*p && !(p[0] == '\r' && p[1] == '\n')) {
     line_end = StrMatch("\r\n", p);
     if (!line_end) break;
     *line_end = 0;
     colon = StrFirstOcc(p, ":");
     if (colon) {
-      kl = colon - p;
+      *colon = 0;
       vp = colon + 1;
-      if (kl > 126) kl = 126;
-      MemCpy(hk, p, kl); hk[kl] = 0;
       while (*vp == ' ' || *vp == '\t') vp++;
-      vl = StrLen(vp);
-      if (vl > 1022) vl = 1022;
-      MemCpy(hv, vp, vl); hv[vl] = 0;
-      DolKvAdd(&ctx->req.headers, hk, hv);
+      if (ctx->req.hdr_cnt < 32) {
+        ctx->req.hdr_k[ctx->req.hdr_cnt] = p;
+        ctx->req.hdr_v[ctx->req.hdr_cnt] = vp;
+        ctx->req.hdr_cnt++;
+      } else {
+        DolKvAdd(&ctx->req.headers, p, vp);
+      }
     }
     p = line_end + 2;
   }
-  Free(hbuf);
 
   // Keep-Alive policy (RFC 9112 §9.3: HTTP/1.1 defaults keep-alive unless Connection: close)
   conn_h = ReqHeader(ctx, "Connection");
@@ -983,42 +1014,90 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
   return TRUE;
 }
 
+I64 DolPutDec(U8 *out, I64 v) {
+  U8 rev[24];
+  I64 n = 0, i;
+  if (v <= 0) { out[0] = '0'; return 1; }
+  while (v > 0) { rev[n++] = '0' + (v % 10); v /= 10; }
+  for (i = 0; i < n; i++) out[i] = rev[n - 1 - i];
+  return n;
+}
+
 U0 DolWriteHttp1Res(CDolIo *io, CDolCtx *ctx) {
+  // Fast-path stack header buffer (zero heap alloc for responses with <= 1KB headers!)
+  U8 sbuf[1024], line[256];
+  I64 sp = 0, kl, vl, ll;
   CDolStrBuf sb;
   CDolKv *kv;
-  U8 line[256];
   Bool is_head = !StrCmp(ctx->req.method, "HEAD");
   Bool no_body = (ctx->res.status == 204 || ctx->res.status == 304);
+  Bool use_heap = FALSE;
 
   if (ctx->res.sent || ctx->res.hijacked) return;
-  SbInit(&sb, 1024);
-  StrPrint(line, "HTTP/1.1 %d %s\r\n", ctx->res.status, DolStatusText(ctx->res.status));
-  SbPut(&sb, line);
-  SbPut(&sb, "Server: DolNet/2.0 (HolyC)\r\n");
-  if (ctx->req.keep_alive) SbPut(&sb, "Connection: keep-alive\r\n");
-  else SbPut(&sb, "Connection: close\r\n");
-
-  if (!no_body) {
-    StrPrint(line, "Content-Length: %d\r\n", ctx->res.body_len);
-    SbPut(&sb, line);
+  if (ctx->res.status == 200 && ctx->req.keep_alive) {
+    MemCpy(sbuf, "HTTP/1.1 200 OK\r\nServer: DolNet/2.0\r\nConnection: keep-alive\r\nContent-Length: ", 77);
+    sp = 77;
+    sp += DolPutDec(sbuf + sp, ctx->res.body_len);
+    sbuf[sp++] = '\r'; sbuf[sp++] = '\n';
+  } else {
+    StrPrint(line, "HTTP/1.1 %d %s\r\nServer: DolNet/2.0\r\n",
+             ctx->res.status, DolStatusText(ctx->res.status));
+    ll = StrLen(line);
+    MemCpy(sbuf + sp, line, ll); sp += ll;
+    if (ctx->req.keep_alive) { MemCpy(sbuf + sp, "Connection: keep-alive\r\n", 24); sp += 24; }
+    else { MemCpy(sbuf + sp, "Connection: close\r\n", 19); sp += 19; }
+    if (!no_body) {
+      MemCpy(sbuf + sp, "Content-Length: ", 16); sp += 16;
+      sp += DolPutDec(sbuf + sp, ctx->res.body_len);
+      sbuf[sp++] = '\r'; sbuf[sp++] = '\n';
+    }
+  }
+  if (ctx->res.content_type && ctx->res.content_type[0]) {
+    vl = StrLen(ctx->res.content_type);
+    if (sp + 16 + vl < 1020) {
+      MemCpy(sbuf + sp, "Content-Type: ", 14); sp += 14;
+      MemCpy(sbuf + sp, ctx->res.content_type, vl); sp += vl;
+      sbuf[sp++] = '\r'; sbuf[sp++] = '\n';
+    }
   }
 
   kv = ctx->res.headers;
   while (kv) {
-    SbPut(&sb, kv->k);
-    SbPut(&sb, ": ", 2);
-    SbPut(&sb, kv->v);
-    SbPut(&sb, "\r\n", 2);
+    kl = StrLen(kv->k);
+    vl = StrLen(kv->v);
+    if (!use_heap && sp + kl + vl + 8 < 1020) {
+      MemCpy(sbuf + sp, kv->k, kl); sp += kl;
+      sbuf[sp++] = ':'; sbuf[sp++] = ' ';
+      MemCpy(sbuf + sp, kv->v, vl); sp += vl;
+      sbuf[sp++] = '\r'; sbuf[sp++] = '\n';
+    } else {
+      if (!use_heap) {
+        SbInit(&sb, 2048);
+        SbPut(&sb, sbuf, sp);
+        use_heap = TRUE;
+      }
+      SbPut(&sb, kv->k, kl);
+      SbPut(&sb, ": ", 2);
+      SbPut(&sb, kv->v, vl);
+      SbPut(&sb, "\r\n", 2);
+    }
     kv = kv->next;
   }
-  SbPut(&sb, "\r\n", 2);
 
-  if (is_head || no_body || !ctx->res.body || ctx->res.body_len <= 0)
-    DolIoWriteAll(io, sb.buf, sb.len);
-  else
-    DolIoWritePair(io, sb.buf, sb.len, ctx->res.body, ctx->res.body_len);
-
-  Free(sb.buf);
+  if (!use_heap) {
+    sbuf[sp++] = '\r'; sbuf[sp++] = '\n';
+    if (is_head || no_body || !ctx->res.body || ctx->res.body_len <= 0)
+      DolIoWriteAll(io, sbuf, sp);
+    else
+      DolIoWritePair(io, sbuf, sp, ctx->res.body, ctx->res.body_len);
+  } else {
+    SbPut(&sb, "\r\n", 2);
+    if (is_head || no_body || !ctx->res.body || ctx->res.body_len <= 0)
+      DolIoWriteAll(io, sb.buf, sb.len);
+    else
+      DolIoWritePair(io, sb.buf, sb.len, ctx->res.body, ctx->res.body_len);
+    Free(sb.buf);
+  }
   ctx->res.sent = TRUE;
 }
 
@@ -1046,7 +1125,7 @@ U0 DolConnWorker(CDolConnArg *arg) {
     if (!io.tls) { NetClose(sock); return; }
   }
 
-  while (req_cnt < 100 && !io.closed) {
+  while (!io.closed && app->running) {
     MemSet(&ctx, 0, sizeof(CDolCtx));
     ctx.app = app;
     ctx.io = &io;
@@ -1063,6 +1142,7 @@ U0 DolConnWorker(CDolConnArg *arg) {
   }
 
   if (io.peek_buf) Free(io.peek_buf);
+  if (io.hdr_buf) Free(io.hdr_buf);
   if (io.tls) TlsClose(io.tls);
   NetClose(sock);
 }
@@ -1118,6 +1198,11 @@ U0 DolQuicBridgeHandler(CH3Req *h3req, CH3Res *h3res, I64 user_data) {
   h3res->status = ctx.res.status;
   h3res->content_type[0] = 0;
   h3res->extra_hdrs[0] = 0;
+  if (ctx.res.content_type && ctx.res.content_type[0]) {
+    plen = StrLen(ctx.res.content_type); if (plen > 127) plen = 127;
+    MemCpy(h3res->content_type, ctx.res.content_type, plen);
+    h3res->content_type[plen] = 0;
+  }
   kv = ctx.res.headers;
   while (kv) {
     if (!StrICmp(kv->k, "Content-Type")) {
@@ -1132,12 +1217,21 @@ U0 DolQuicBridgeHandler(CH3Req *h3req, CH3Res *h3res, I64 user_data) {
     }
     kv = kv->next;
   }
-  // Transfer ownership of body buffer directly to QUIC response (zero copy!)
+  // Transfer ownership of body buffer directly to QUIC response (or copy inline_body!)
   if (ctx.res.body && ctx.res.body_len > 0 && StrCmp(ctx.req.method, "HEAD")) {
-    h3res->body = ctx.res.body;
-    h3res->body_len = ctx.res.body_len;
-    h3res->own_body = TRUE;
-    ctx.res.body = NULL;
+    if (ctx.res.body_owned) {
+      h3res->body = ctx.res.body;
+      h3res->body_len = ctx.res.body_len;
+      h3res->own_body = TRUE;
+      ctx.res.body = NULL;
+      ctx.res.body_owned = FALSE;
+    } else {
+      h3res->body = MAlloc(ctx.res.body_len + 1);
+      MemCpy(h3res->body, ctx.res.body, ctx.res.body_len);
+      h3res->body[ctx.res.body_len] = 0;
+      h3res->body_len = ctx.res.body_len;
+      h3res->own_body = TRUE;
+    }
   }
   DolCtxCleanup(&ctx);
 }
