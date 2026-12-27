@@ -1602,18 +1602,28 @@ public final class PromptHost {
                 KernelExports.target("PolyFillFs",
                         lookup.findStatic(
                                 PromptHost.class, "currentTask", MethodType.methodType(long.class))));
-        // Net* TCP/UDP/DNS/Poll sockets backed by java.net / java.nio.channels (GuestNet).
+        // Net* TCP/UDP/DNS/Poll/Mux sockets backed by java.net / java.nio.channels (GuestNet).
         for (var pair :
-                Map.ofEntries(Map.entry("NetIP4ByHost", "ip4ByHost"), Map.entry("NetAddrNew", "addrNew"),
+                Map.ofEntries(Map.entry("NetLastError", "lastError"),
+                           Map.entry("NetIP4ByHost", "ip4ByHost"), Map.entry("NetAddrNew", "addrNew"),
                            Map.entry("NetAddrDel", "addrDel"), Map.entry("NetSocketNew", "socketNew"),
                            Map.entry("NetBindIn", "bindIn"), Map.entry("NetListen", "listen"),
-                           Map.entry("NetAccept", "accept"), Map.entry("NetConnect", "connect"),
+                           Map.entry("NetAccept", "accept"), Map.entry("NetAcceptPeer", "acceptPeer"),
+                           Map.entry("NetConnect", "connect"), Map.entry("NetConnectTimeout", "connectTimeout"),
                            Map.entry("NetRead", "read"), Map.entry("NetWrite", "write"),
+                           Map.entry("NetSendVec", "sendVec"),
                            Map.entry("NetShutdown", "shutdown"), Map.entry("NetClose", "close"),
+                           Map.entry("NetSetOpt", "setOpt"), Map.entry("NetGetOpt", "getOpt"),
+                           Map.entry("NetLocalAddr", "localAddr"), Map.entry("NetPeerAddr", "peerAddr"),
                            Map.entry("NetPollForRead", "pollForRead"),
                            Map.entry("NetPollForWrite", "pollForWrite"),
                            Map.entry("NetPollForHangup", "pollForHangup"),
+                           Map.entry("NetPoll", "netPoll"),
+                           Map.entry("NetMuxNew", "muxNew"), Map.entry("NetMuxAdd", "muxAdd"),
+                           Map.entry("NetMuxMod", "muxMod"), Map.entry("NetMuxDel", "muxDel"),
+                           Map.entry("NetMuxWait", "muxWait"), Map.entry("NetMuxFree", "muxFree"),
                            Map.entry("NetUDPSocketNew", "udpSocketNew"),
+                           Map.entry("NetUDPBind", "udpBind"),
                            Map.entry("NetUDPAddrNew", "udpAddrNew"), Map.entry("NetUDPAddrDel", "udpAddrDel"),
                            Map.entry("NetUDPSendTo", "udpSendTo"), Map.entry("NetUDPRecvFrom", "udpRecvFrom"))
                         .entrySet()) {
