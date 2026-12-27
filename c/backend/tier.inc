@@ -389,37 +389,90 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
   return res;
 }
 
-static void aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
+static atomic_flag aiwn_tier_patch_lock = ATOMIC_FLAG_INIT;
+
+/* Atomically overwrite the leading patch slot of AIR's entry stub with a single
+ * PC-relative direct branch to `exec` (T2/T3) while leaving the indirect
+ * trampoline untouched for any concurrent core already past offset 0:
+ *   - x86-64: 8-byte aligned [0..7] `EB 06 66 0F 1F 44 00 00` -> `E9 rel32 90 90 90`
+ *   - AArch64: 4-byte aligned [0..3] `NOP` (0xD503201F) -> `b imm26` (ARMv8-A B2.2.5)
+ *   - RV64:    4-byte aligned [0..3] `NOP` (0x00000013) -> `jal x0, imm20`
+ * Returns 1 if a patch was installed, 0 otherwise. */
+static int aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 #if AIWN_ARCH_X86_64
-  if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return;
-  /* AIR's x86-64 entry trampoline is a 10-byte `mov r11, &te->target` (49 BB
-   * imm64) followed by `jmp [r11]`. Overwriting bytes 0..7 with `jmp rel32`
-   * while sibling cores execute the stub is unsynchronized cross-modifying code
-   * (Intel SDM Vol. 3A §8.1.3 / AMD64 APM Vol. 2 §7.6.1) and can tear the
-   * 10-byte fetch into a corrupted r11 load. Keep the immutable atomic
-   * te->target dispatch whenever multithreading is active. */
-  if (AiwnMemIsMultithreaded()) return;
+  if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return 0;
 #if AIWN_OS_HAIKU
-  /* Single-area Haiku W^X keeps rx==rw and toggles every code area to RW/NX
-   * through SetWriteNP(); patching while another thread executes would fault.
-   * Keep the already-published atomic indirect target dispatch in that mode. */
-  if (!AiwnCodePatchSafeInPlace(stub)) return;
+  if (!AiwnCodePatchSafeInPlace(stub)) return 0;
 #endif
+  /* Verify AIR emitted the 32B stub with the 8-byte `jmp +6; nop6` slot before
+   * patching so linking an older 16B stub can never tear `mov r11, imm64`. */
+  static const uint64_t expected_slot = UINT64_C(0x0000441F0F6606EB);
+  if (__atomic_load_n((const uint64_t *)stub, __ATOMIC_RELAXED) != expected_slot)
+    return 0;
   int64_t disp = (int64_t)((uintptr_t)exec - ((uintptr_t)stub + 5u));
-  if (disp < INT32_MIN || disp > INT32_MAX) return;
+  if (disp < INT32_MIN || disp > INT32_MAX) return 0;
   uint8_t patch[8] = {0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u};
   int32_t d32 = (int32_t)disp;
   memcpy(patch + 1, &d32, sizeof d32);
   uint64_t word64;
   memcpy(&word64, patch, sizeof word64);
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_patch_lock,
+                                           memory_order_acquire))
+    PAUSE;
   int old = SetWriteNP(0);
   uint8_t *rw_stub = (uint8_t *)CL_CodeWritePtr(stub);
   __atomic_store_n((uint64_t *)rw_stub, word64, __ATOMIC_RELEASE);
   aiwn_flush_code(rw_stub, sizeof word64);
   SetWriteNP(old);
+  atomic_flag_clear_explicit(&aiwn_tier_patch_lock, memory_order_release);
+  return 1;
+#elif AIWN_ARCH_AARCH64
+  if (!stub || !exec || ((uintptr_t)stub & 3u) != 0) return 0;
+  if (__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0xD503201Fu)
+    return 0;
+  int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
+  if ((disp & 3) != 0 || disp < -(1LL << 27) || disp > ((1LL << 27) - 4))
+    return 0;
+  uint32_t insn = 0x14000000u | (((uint32_t)(disp >> 2)) & 0x03FFFFFFu);
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_patch_lock,
+                                           memory_order_acquire))
+    PAUSE;
+  int old = SetWriteNP(0);
+  uint32_t *rw_stub = (uint32_t *)CL_CodeWritePtr(stub);
+  __atomic_store_n(rw_stub, insn, __ATOMIC_RELEASE);
+  aiwn_flush_code(rw_stub, sizeof insn);
+  AIWN_CLEAR_CACHE(stub, (char *)stub + sizeof insn);
+  SetWriteNP(old);
+  atomic_flag_clear_explicit(&aiwn_tier_patch_lock, memory_order_release);
+  return 1;
+#elif AIWN_ARCH_RISCV64
+  if (!stub || !exec || ((uintptr_t)stub & 3u) != 0) return 0;
+  if (__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0x00000013u)
+    return 0;
+  int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
+  if ((disp & 1) != 0 || disp < -(1LL << 20) || disp > ((1LL << 20) - 2))
+    return 0;
+  uint32_t u = (uint32_t)disp;
+  uint32_t insn = 0x6Fu |
+                  (((u >> 20) & 0x1u) << 31) |
+                  (((u >> 1) & 0x3FFu) << 21) |
+                  (((u >> 11) & 0x1u) << 20) |
+                  (((u >> 12) & 0xFFu) << 12);
+  while (atomic_flag_test_and_set_explicit(&aiwn_tier_patch_lock,
+                                           memory_order_acquire))
+    PAUSE;
+  int old = SetWriteNP(0);
+  uint32_t *rw_stub = (uint32_t *)CL_CodeWritePtr(stub);
+  __atomic_store_n(rw_stub, insn, __ATOMIC_RELEASE);
+  aiwn_flush_code(rw_stub, sizeof insn);
+  AIWN_CLEAR_CACHE(stub, (char *)stub + sizeof insn);
+  SetWriteNP(old);
+  atomic_flag_clear_explicit(&aiwn_tier_patch_lock, memory_order_release);
+  return 1;
 #else
   (void)stub;
   (void)exec;
+  return 0;
 #endif
 }
 
@@ -635,8 +688,7 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
       }
     }
     atomic_flag_clear_explicit(&aiwn_tier_table_lock, memory_order_release);
-    if (patch_stub) {
-      aiwn_tier_patch_stub_to_t2(patch_stub, exec);
+    if (patch_stub && aiwn_tier_patch_stub_to_t2(patch_stub, exec)) {
       __atomic_fetch_add(&aiwn_stat_stub_t2_patches, 1, __ATOMIC_RELAXED);
     }
   }
