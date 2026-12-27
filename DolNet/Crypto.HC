@@ -1193,3 +1193,376 @@ I64 X509GenSelfSignedEd25519(U8 *seed32, U8 *pub32, U8 *der_out, I64 cap) {
   full_len = DerWrap(0x30, b2, p1, der_out);
   return full_len;
 }
+
+// ---- NIST P-256 (secp256r1) ECDSA Signing & X.509v3 Certificate Builder ----
+// Uses 16x16-bit limbs (U64[16]) for overflow-free 64-bit arithmetic in HolyC.
+// Provides universal TLS 1.3 compatibility (OpenSSL, LibreSSL/OpenBSD, Schannel, etc.).
+
+// Curve constants in big-endian 32-byte form (converted to 16-bit LE limbs at init)
+U8 g_p256_p_be[32] = {
+  0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
+  0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF
+};
+U8 g_p256_n_be[32] = {
+  0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+  0xBC,0xE6,0xFA,0xAD,0xA7,0x17,0x9E,0x84,0xF3,0xB9,0xCA,0xC2,0xFC,0x63,0x25,0x51
+};
+U8 g_p256_gx_be[32] = {
+  0x6B,0x17,0xD1,0xF2,0xE1,0x2C,0x42,0x47,0xF8,0xBC,0xE6,0xE5,0x63,0xA4,0x40,0xF2,
+  0x77,0x03,0x7D,0x81,0x2D,0xEB,0x33,0xA0,0xF4,0xA1,0x39,0x45,0xD8,0x98,0xC2,0x96
+};
+U8 g_p256_gy_be[32] = {
+  0x4F,0xE3,0x42,0xE2,0xFE,0x1A,0x7F,0x9B,0x8E,0xE7,0xEB,0x4A,0x7C,0x0F,0x9E,0x16,
+  0x2B,0xCE,0x33,0x57,0x6B,0x31,0x5E,0xCE,0xCB,0xB6,0x40,0x68,0x37,0xBF,0x51,0xF5
+};
+
+U64 g_p256_p[16], g_p256_n[16], g_p256_gx[16], g_p256_gy[16];
+Bool g_p256_ready = FALSE;
+
+U0 P256FromBe(U64 *o, U8 *b32) {
+  I64 i;
+  U64 hi, lo;
+  for (i = 0; i < 16; i++) {
+    hi = b32[30 - 2 * i];
+    lo = b32[31 - 2 * i];
+    o[i] = (hi << 8) | lo;
+  }
+}
+
+U0 P256ToBe(U8 *b32, U64 *a) {
+  I64 i;
+  for (i = 0; i < 16; i++) {
+    b32[30 - 2 * i] = (a[i] >> 8) & 0xFF;
+    b32[31 - 2 * i] = a[i] & 0xFF;
+  }
+}
+
+U0 P256Init() {
+  if (g_p256_ready) return;
+  P256FromBe(g_p256_p, g_p256_p_be);
+  P256FromBe(g_p256_n, g_p256_n_be);
+  P256FromBe(g_p256_gx, g_p256_gx_be);
+  P256FromBe(g_p256_gy, g_p256_gy_be);
+  g_p256_ready = TRUE;
+}
+
+Bool P256IsZero(U64 *a) {
+  I64 i;
+  for (i = 0; i < 16; i++) if (a[i]) return FALSE;
+  return TRUE;
+}
+
+I64 P256Cmp(U64 *a, U64 *b) {
+  I64 i;
+  for (i = 15; i >= 0; i--) {
+    if (a[i] < b[i]) return -1;
+    if (a[i] > b[i]) return 1;
+  }
+  return 0;
+}
+
+U0 P256SubRaw(U64 *o, U64 *a, U64 *b) {
+  I64 i;
+  I64 borrow = 0, d;
+  for (i = 0; i < 16; i++) {
+    d = a[i] - b[i] - borrow;
+    if (d < 0) { d += 65536; borrow = 1; }
+    else borrow = 0;
+    o[i] = d;
+  }
+}
+
+U0 P256AddMod(U64 *o, U64 *a, U64 *b, U64 *m) {
+  I64 i;
+  U64 c = 0, s;
+  for (i = 0; i < 16; i++) {
+    s = a[i] + b[i] + c;
+    o[i] = s & 0xFFFF;
+    c = s >> 16;
+  }
+  if (c || P256Cmp(o, m) >= 0) P256SubRaw(o, o, m);
+}
+
+U0 P256SubMod(U64 *o, U64 *a, U64 *b, U64 *m) {
+  I64 i;
+  I64 borrow = 0, d;
+  U64 c = 0, s;
+  for (i = 0; i < 16; i++) {
+    d = a[i] - b[i] - borrow;
+    if (d < 0) { d += 65536; borrow = 1; }
+    else borrow = 0;
+    o[i] = d;
+  }
+  if (borrow) {
+    for (i = 0; i < 16; i++) {
+      s = o[i] + m[i] + c;
+      o[i] = s & 0xFFFF;
+      c = s >> 16;
+    }
+  }
+}
+
+// General 256-bit modular multiplication mod m (works for both p and n)
+U0 P256MulMod(U64 *o, U64 *a, U64 *b, U64 *m) {
+  U64 t[32], r[16], c, s;
+  I64 i, j, bit;
+  MemSet(t, 0, 32 * sizeof(U64));
+  for (i = 0; i < 16; i++) {
+    for (j = 0; j < 16; j++)
+      t[i + j] += a[i] * b[j];
+  }
+  c = 0;
+  for (i = 0; i < 32; i++) {
+    s = t[i] + c;
+    t[i] = s & 0xFFFF;
+    c = s >> 16;
+  }
+  // Exact 512-bit -> 256-bit reduction mod m
+  MemSet(r, 0, 16 * sizeof(U64));
+  for (i = 31; i >= 0; i--) {
+    for (bit = 15; bit >= 0; bit--) {
+      c = (t[i] >> bit) & 1;
+      for (j = 0; j < 16; j++) {
+        s = (r[j] << 1) | c;
+        r[j] = s & 0xFFFF;
+        c = s >> 16;
+      }
+      if (c || P256Cmp(r, m) >= 0) P256SubRaw(r, r, m);
+    }
+  }
+  MemCpy(o, r, 16 * sizeof(U64));
+}
+
+// Modular inverse via Fermat's Little Theorem: a^(m - 2) mod m (m prime)
+U0 P256InvMod(U64 *o, U64 *a, U64 *m) {
+  U64 exp[16], two[16], base[16], res[16];
+  I64 i, bit;
+  MemSet(two, 0, 16 * sizeof(U64));
+  two[0] = 2;
+  P256SubRaw(exp, m, two);
+  MemCpy(base, a, 16 * sizeof(U64));
+  MemSet(res, 0, 16 * sizeof(U64));
+  res[0] = 1;
+  for (i = 0; i < 16; i++) {
+    for (bit = 0; bit < 16; bit++) {
+      if ((exp[i] >> bit) & 1) P256MulMod(res, res, base, m);
+      P256MulMod(base, base, base, m);
+    }
+  }
+  MemCpy(o, res, 16 * sizeof(U64));
+}
+
+class CP256Pt {
+  U64 x[16], y[16], z[16];
+  Bool is_inf;
+};
+
+// Jacobian point doubling for a = -3 (EFD dbl-2001-b)
+U0 P256Double(CP256Pt *r, CP256Pt *p) {
+  U64 delta[16], gamma[16], beta[16], alpha[16], t1[16], t2[16], t3[16];
+  if (p->is_inf || P256IsZero(p->y)) { r->is_inf = TRUE; return; }
+  P256MulMod(delta, p->z, p->z, g_p256_p);
+  P256MulMod(gamma, p->y, p->y, g_p256_p);
+  P256MulMod(beta, p->x, gamma, g_p256_p);
+  // alpha = 3 * (X - delta) * (X + delta)
+  P256SubMod(t1, p->x, delta, g_p256_p);
+  P256AddMod(t2, p->x, delta, g_p256_p);
+  P256MulMod(t3, t1, t2, g_p256_p);
+  P256AddMod(alpha, t3, t3, g_p256_p);
+  P256AddMod(alpha, alpha, t3, g_p256_p);
+  // X3 = alpha^2 - 8*beta
+  P256MulMod(t1, alpha, alpha, g_p256_p);
+  P256AddMod(t2, beta, beta, g_p256_p);
+  P256AddMod(t2, t2, t2, g_p256_p); // 4*beta
+  P256AddMod(t3, t2, t2, g_p256_p); // 8*beta
+  P256SubMod(r->x, t1, t3, g_p256_p);
+  // Z3 = (Y + Z)^2 - gamma - delta
+  P256AddMod(t1, p->y, p->z, g_p256_p);
+  P256MulMod(t1, t1, t1, g_p256_p);
+  P256SubMod(t1, t1, gamma, g_p256_p);
+  P256SubMod(r->z, t1, delta, g_p256_p);
+  // Y3 = alpha * (4*beta - X3) - 8*gamma^2
+  P256SubMod(t1, t2, r->x, g_p256_p);
+  P256MulMod(t1, alpha, t1, g_p256_p);
+  P256MulMod(t3, gamma, gamma, g_p256_p);
+  P256AddMod(t3, t3, t3, g_p256_p);
+  P256AddMod(t3, t3, t3, g_p256_p);
+  P256AddMod(t3, t3, t3, g_p256_p);
+  P256SubMod(r->y, t1, t3, g_p256_p);
+  r->is_inf = FALSE;
+}
+
+// Jacobian point addition (handles infinity and P == Q)
+U0 P256Add(CP256Pt *r, CP256Pt *p, CP256Pt *q) {
+  U64 z1z1[16], z2z2[16], u1[16], u2[16], s1[16], s2[16];
+  U64 h[16], hh[16], hhh[16], rr[16], v[16], t1[16], t2[16];
+  if (p->is_inf) { MemCpy(r, q, sizeof(CP256Pt)); return; }
+  if (q->is_inf) { MemCpy(r, p, sizeof(CP256Pt)); return; }
+  P256MulMod(z1z1, p->z, p->z, g_p256_p);
+  P256MulMod(z2z2, q->z, q->z, g_p256_p);
+  P256MulMod(u1, p->x, z2z2, g_p256_p);
+  P256MulMod(u2, q->x, z1z1, g_p256_p);
+  P256MulMod(t1, q->z, z2z2, g_p256_p);
+  P256MulMod(s1, p->y, t1, g_p256_p);
+  P256MulMod(t2, p->z, z1z1, g_p256_p);
+  P256MulMod(s2, q->y, t2, g_p256_p);
+  if (P256Cmp(u1, u2) == 0) {
+    if (P256Cmp(s1, s2) == 0) { P256Double(r, p); return; }
+    r->is_inf = TRUE;
+    return;
+  }
+  P256SubMod(h, u2, u1, g_p256_p);
+  P256SubMod(rr, s2, s1, g_p256_p);
+  P256MulMod(hh, h, h, g_p256_p);
+  P256MulMod(hhh, h, hh, g_p256_p);
+  P256MulMod(v, u1, hh, g_p256_p);
+  // X3 = rr^2 - hhh - 2*v
+  P256MulMod(t1, rr, rr, g_p256_p);
+  P256SubMod(t1, t1, hhh, g_p256_p);
+  P256AddMod(t2, v, v, g_p256_p);
+  P256SubMod(r->x, t1, t2, g_p256_p);
+  // Y3 = rr*(v - X3) - s1*hhh
+  P256SubMod(t1, v, r->x, g_p256_p);
+  P256MulMod(t1, rr, t1, g_p256_p);
+  P256MulMod(t2, s1, hhh, g_p256_p);
+  P256SubMod(r->y, t1, t2, g_p256_p);
+  // Z3 = h * Z1 * Z2
+  P256MulMod(t1, p->z, q->z, g_p256_p);
+  P256MulMod(r->z, t1, h, g_p256_p);
+  r->is_inf = FALSE;
+}
+
+U0 P256ScalarBase(U64 *ax, U64 *ay, U64 *k) {
+  CP256Pt acc, g, tmp;
+  U64 zinv[16], zinv2[16], zinv3[16];
+  I64 i, bit;
+  P256Init;
+  MemSet(&acc, 0, sizeof(CP256Pt)); acc.is_inf = TRUE;
+  MemSet(&g, 0, sizeof(CP256Pt));
+  MemCpy(g.x, g_p256_gx, 16 * sizeof(U64));
+  MemCpy(g.y, g_p256_gy, 16 * sizeof(U64));
+  g.z[0] = 1;
+  for (i = 15; i >= 0; i--) {
+    for (bit = 15; bit >= 0; bit--) {
+      P256Double(&tmp, &acc);
+      MemCpy(&acc, &tmp, sizeof(CP256Pt));
+      if ((k[i] >> bit) & 1) {
+        P256Add(&tmp, &acc, &g);
+        MemCpy(&acc, &tmp, sizeof(CP256Pt));
+      }
+    }
+  }
+  P256InvMod(zinv, acc.z, g_p256_p);
+  P256MulMod(zinv2, zinv, zinv, g_p256_p);
+  P256MulMod(zinv3, zinv2, zinv, g_p256_p);
+  P256MulMod(ax, acc.x, zinv2, g_p256_p);
+  P256MulMod(ay, acc.y, zinv3, g_p256_p);
+}
+
+U0 EcdsaP256KeyGen(U8 *priv32, U8 *pub65) {
+  U64 d[16], px[16], py[16];
+  P256Init;
+  while (TRUE) {
+    CSPRNG(priv32, 32);
+    P256FromBe(d, priv32);
+    if (!P256IsZero(d) && P256Cmp(d, g_p256_n) < 0) break;
+  }
+  P256ScalarBase(px, py, d);
+  pub65[0] = 0x04;
+  P256ToBe(pub65 + 1, px);
+  P256ToBe(pub65 + 33, py);
+}
+
+I64 DerIntEncode(U8 *out, U8 *be32) {
+  I64 s = 0, p = 0, len;
+  while (s < 31 && be32[s] == 0) s++;
+  len = 32 - s;
+  out[p++] = 0x02;
+  if (be32[s] & 0x80) {
+    out[p++] = len + 1;
+    out[p++] = 0x00;
+  } else {
+    out[p++] = len;
+  }
+  MemCpy(out + p, be32 + s, len);
+  return p + len;
+}
+
+// Sign 32-byte SHA-256 hash with P-256 private key -> ASN.1 DER signature (70..72B).
+I64 EcdsaP256SignDer(U8 *priv32, U8 *hash32, U8 *der_out) {
+  U64 d[16], z[16], k[16], rx[16], ry[16], r[16], kinv[16], rd[16], s[16];
+  U8 kbytes[32], rbe[32], sbe[32], body[80];
+  I64 bp;
+  P256Init;
+  P256FromBe(d, priv32);
+  P256FromBe(z, hash32);
+  if (P256Cmp(z, g_p256_n) >= 0) P256SubRaw(z, z, g_p256_n);
+
+  while (TRUE) {
+    CSPRNG(kbytes, 32);
+    P256FromBe(k, kbytes);
+    if (!P256IsZero(k) && P256Cmp(k, g_p256_n) < 0) {
+      P256ScalarBase(rx, ry, k);
+      MemCpy(r, rx, 16 * sizeof(U64));
+      if (P256Cmp(r, g_p256_n) >= 0) P256SubRaw(r, r, g_p256_n);
+      if (!P256IsZero(r)) {
+        P256InvMod(kinv, k, g_p256_n);
+        P256MulMod(rd, r, d, g_p256_n);
+        P256AddMod(s, z, rd, g_p256_n);
+        P256MulMod(s, kinv, s, g_p256_n);
+        if (!P256IsZero(s)) break;
+      }
+    }
+  }
+  P256ToBe(rbe, r);
+  P256ToBe(sbe, s);
+  bp = DerIntEncode(body, rbe);
+  bp += DerIntEncode(body + bp, sbe);
+  return DerWrap(0x30, body, bp, der_out);
+}
+
+// Static DER fragments for X509GenSelfSignedP256:
+// sigAlg: SEQUENCE { OID 1.2.840.10045.4.3.2 (ecdsa-with-SHA256) } (12B)
+U8 g_x509_ecdsa_alg[12] = {0x30,0x0A, 0x06,0x08, 0x2A,0x86,0x48,0xCE,0x3D,0x04,0x03,0x02};
+// SPKI alg: SEQUENCE { OID id-ecPublicKey (1.2.840.10045.2.1), OID prime256v1 (1.2.840.10045.3.1.7) } (21B)
+U8 g_x509_p256_spki_alg[21] = {
+  0x30,0x13,
+    0x06,0x07, 0x2A,0x86,0x48,0xCE,0x3D,0x02,0x01,
+    0x06,0x08, 0x2A,0x86,0x48,0xCE,0x3D,0x03,0x01,0x07
+};
+
+I64 X509GenSelfSignedP256(U8 *priv32, U8 *pub65, U8 *der_out, I64 cap) {
+  U8 tbs[512], b1[512], b2[512], hash[32], sig[80], bitstr[84], ser[10], spki[96];
+  I64 tp = 0, p1 = 0, p2, tbs_len, sig_len;
+  if (cap < 512) return -1;
+  ser[0] = 0x02; ser[1] = 0x08;
+  CSPRNG(ser + 2, 8);
+  ser[2] = (ser[2] & 0x7F) | 0x01;
+
+  // Build SPKI: SEQUENCE(89B = 0x59) { alg(21B), BIT STRING(68B: 03 42 00 + pub65) }
+  spki[0] = 0x30; spki[1] = 0x59;
+  MemCpy(spki + 2, g_x509_p256_spki_alg, 21);
+  spki[23] = 0x03; spki[24] = 0x42; spki[25] = 0x00;
+  MemCpy(spki + 26, pub65, 65); // total 91 bytes
+
+  MemCpy(b1 + tp, g_x509_ver, 5);         tp += 5;
+  MemCpy(b1 + tp, ser, 10);               tp += 10;
+  MemCpy(b1 + tp, g_x509_ecdsa_alg, 12);  tp += 12;
+  MemCpy(b1 + tp, g_x509_name, 22);       tp += 22;
+  MemCpy(b1 + tp, g_x509_valid, 32);      tp += 32;
+  MemCpy(b1 + tp, g_x509_name, 22);       tp += 22;
+  MemCpy(b1 + tp, spki, 91);              tp += 91;
+  MemCpy(b1 + tp, g_x509_exts, 64);       tp += 64;
+
+  tbs_len = DerWrap(0x30, b1, tp, tbs);
+  Sha256(tbs, tbs_len, hash);
+  sig_len = EcdsaP256SignDer(priv32, hash, sig);
+
+  MemCpy(b2 + p1, tbs, tbs_len);         p1 += tbs_len;
+  MemCpy(b2 + p1, g_x509_ecdsa_alg, 12); p1 += 12;
+  bitstr[0] = 0x00;
+  MemCpy(bitstr + 1, sig, sig_len);
+  p2 = DerWrap(0x03, bitstr, 1 + sig_len, b2 + p1);
+  p1 += p2;
+  return DerWrap(0x30, b2, p1, der_out);
+}
