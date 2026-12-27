@@ -7549,29 +7549,79 @@ class CNetAddr {
   U8 *hostname;
   I64 port;
 };
+#define NET_OK           0
+#define NET_ERR          -1
+#define NET_EAGAIN       -2
+#define NET_EINPROGRESS  -3
+#define NET_ECONNRESET   -4
+#define NET_EPIPE        -5
+#define NET_ETIMEDOUT    -6
+#define NET_EADDRINUSE   -7
+#define NET_ECONNREFUSED -8
+#define NET_EINVAL       -9
+#define NET_EMSGSIZE     -10
+#define NET_ENOTCONN     -11
+#define NET_POLLIN       1
+#define NET_POLLOUT      2
+#define NET_POLLERR      4
+#define NET_POLLHUP      8
+#define NET_POLLNVAL     16
+#define NET_OPT_NODELAY     1
+#define NET_OPT_REUSEADDR   2
+#define NET_OPT_REUSEPORT   3
+#define NET_OPT_KEEPALIVE   4
+#define NET_OPT_NONBLOCK    5
+#define NET_OPT_RCVTIMEO_MS 6
+#define NET_OPT_SNDTIMEO_MS 7
+#define NET_OPT_RCVBUF      8
+#define NET_OPT_SNDBUF      9
+#define NET_OPT_V6ONLY      10
+#define NET_OPT_ERROR       11
+#define NET_SHUT_RD         0
+#define NET_SHUT_WR         1
+#define NET_SHUT_RDWR       2
+class CUDPAddr {
+  U8 *host;
+  I64 port;
+  U8 dont_use[0];
+};
+class CNetMux {
+  U8 opaque[0];
+};
+extern I64 NetLastError();
 extern U32 NetIP4ByHost(U8 *);
 extern CNetAddr *NetAddrNew(U8 *hn=NULL,I64,I64 ipv=4);
 extern U0 NetAddrDel(CNetAddr *);
 extern I64 NetPollForHangup(I64 argc,I64 *argv);
 extern I64 NetPollForWrite(I64 argc,I64 *argv);
 extern I64 NetPollForRead(I64 argc,I64 *argv);
+extern I64 NetPoll(I64 *fds,I64 *events,I64 *revents,I64 count,I64 timeout_ms);
+extern CNetMux *NetMuxNew();
+extern I64 NetMuxAdd(CNetMux *m,I64 fd,I64 events,I64 udata=0);
+extern I64 NetMuxMod(CNetMux *m,I64 fd,I64 events,I64 udata=0);
+extern I64 NetMuxDel(CNetMux *m,I64 fd);
+extern I64 NetMuxWait(CNetMux *m,I64 *fds_out,I64 *ev_out,I64 *ud_out,I64 max_ev,I64 timeout_ms);
+extern U0 NetMuxFree(CNetMux *m);
 extern I64 NetWrite(I64 s,U8 *data,I64 len);
 extern I64 NetRead(I64 s,U8 *data,I64 len);
+extern I64 NetSendVec(I64 s,U8 **bufs,I64 *lens,I64 count);
+extern I64 NetShutdown(I64 s,I64 how=NET_SHUT_RDWR);
 extern U0 NetClose(I64 s);
-extern I64 NetAccept(I64 socket,CNetAddr **addr);
-extern U0 NetListen(I64 socket,I64 max);
-extern U0 NetBindIn(I64 socket,CNetAddr *);
-extern U0 NetConnect(I64 socket,CNetAddr *);
-extern I64 NetSocketNew(I64 ipv=4); 
-extern U0 NetShutdown(I64); 
-class CUDPAddr {
-  U8 *host;
-  I64 port;
-  U8 dont_use[0];
-};
+extern I64 NetAccept(I64 socket,CNetAddr **addr=NULL);
+extern I64 NetAcceptPeer(I64 socket,CUDPAddr **peer_out=NULL);
+extern I64 NetListen(I64 socket,I64 max);
+extern I64 NetBindIn(I64 socket,CNetAddr *);
+extern I64 NetConnect(I64 socket,CNetAddr *);
+extern I64 NetConnectTimeout(I64 socket,CNetAddr *,I64 timeout_ms);
+extern I64 NetSetOpt(I64 s,I64 opt,I64 val);
+extern I64 NetGetOpt(I64 s,I64 opt);
+extern CUDPAddr *NetLocalAddr(I64 s);
+extern CUDPAddr *NetPeerAddr(I64 s);
+extern I64 NetSocketNew(I64 ipv=4);
 extern I64 NetUDPSocketNew(I64 ipv=4);
-extern I64 NetUDPRecvFrom(I64,U8*,I64,CUDPAddr*);
-extern U0 NetUDPSendTo(I64,U8*,I64,CUDPAddr*);
+extern I64 NetUDPBind(I64 s,CUDPAddr *addr);
+extern I64 NetUDPRecvFrom(I64,U8*,I64,CUDPAddr**);
+extern I64 NetUDPSendTo(I64,U8*,I64,CUDPAddr*);
 extern U0 NetUDPAddrDel(CUDPAddr*);
 extern CUDPAddr *NetUDPAddrNew(U8 *,I64,I64 ipv=4);
 extern Bool Man(U8 *st,I64 edf_dof_flags=0);

@@ -1308,8 +1308,43 @@ static int64_t STK_CLTierLookup(int64_t *stk) {
   return tier;
 }
 
+static int64_t STK_NetLastError(int64_t *dummy __attribute__((unused))) {
+  return NetLastError();
+}
+
 static int64_t STK_NetPollForHangup(int64_t *stk) {
   return NetPollForHangup(stk[0], (int64_t *)(uintptr_t)stk[1]);
+}
+
+static int64_t STK_NetPoll(int64_t *stk) {
+  return NetPoll((int64_t *)(uintptr_t)stk[0], (int64_t *)(uintptr_t)stk[1],
+                 (int64_t *)(uintptr_t)stk[2], stk[3], stk[4]);
+}
+
+static int64_t STK_NetMuxNew(int64_t *dummy __attribute__((unused))) {
+  return (int64_t)(uintptr_t)NetMuxNew();
+}
+
+static int64_t STK_NetMuxAdd(int64_t *stk) {
+  return NetMuxAdd((struct CNetMux *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
+}
+
+static int64_t STK_NetMuxMod(int64_t *stk) {
+  return NetMuxMod((struct CNetMux *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
+}
+
+static int64_t STK_NetMuxDel(int64_t *stk) {
+  return NetMuxDel((struct CNetMux *)(uintptr_t)stk[0], stk[1]);
+}
+
+static int64_t STK_NetMuxWait(int64_t *stk) {
+  return NetMuxWait((struct CNetMux *)(uintptr_t)stk[0],
+                    (int64_t *)(uintptr_t)stk[1], (int64_t *)(uintptr_t)stk[2],
+                    (int64_t *)(uintptr_t)stk[3], stk[4], stk[5]);
+}
+
+static void STK_NetMuxFree(int64_t *stk) {
+  NetMuxFree((struct CNetMux *)(uintptr_t)stk[0]);
 }
 
 static int64_t STK_NetIP4ByHost(int64_t *stk) {
@@ -1332,6 +1367,15 @@ static int64_t STK_NetRead(int64_t *stk) {
   return NetRead(stk[0], (char *)(uintptr_t)stk[1], stk[2]);
 }
 
+static int64_t STK_NetSendVec(int64_t *stk) {
+  return NetSendVec(stk[0], (char **)(uintptr_t)stk[1],
+                    (int64_t *)(uintptr_t)stk[2], stk[3]);
+}
+
+static int64_t STK_NetShutdown(int64_t *stk) {
+  return NetShutdown(stk[0], stk[1]);
+}
+
 static void STK_NetClose(int64_t *stk) {
   NetClose(stk[0]);
 }
@@ -1340,12 +1384,36 @@ static int64_t STK_NetAccept(int64_t *stk) {
   return NetAccept(stk[0], (struct CNetAddr **)(uintptr_t)stk[1]);
 }
 
-static void STK_NetListen(int64_t *stk) {
-  NetListen(stk[0], stk[1]);
+static int64_t STK_NetAcceptPeer(int64_t *stk) {
+  return NetAcceptPeer(stk[0], (struct CInAddr **)(uintptr_t)stk[1]);
 }
 
-static void STK_NetBindIn(int64_t *stk) {
-  NetBindIn(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
+static int64_t STK_NetListen(int64_t *stk) {
+  return NetListen(stk[0], stk[1]);
+}
+
+static int64_t STK_NetBindIn(int64_t *stk) {
+  return NetBindIn(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
+}
+
+static int64_t STK_NetSetOpt(int64_t *stk) {
+  return NetSetOpt(stk[0], stk[1], stk[2]);
+}
+
+static int64_t STK_NetGetOpt(int64_t *stk) {
+  return NetGetOpt(stk[0], stk[1]);
+}
+
+static int64_t STK_NetLocalAddr(int64_t *stk) {
+  return (int64_t)(uintptr_t)NetLocalAddr(stk[0]);
+}
+
+static int64_t STK_NetPeerAddr(int64_t *stk) {
+  return (int64_t)(uintptr_t)NetPeerAddr(stk[0]);
+}
+
+static int64_t STK_NetUDPBind(int64_t *stk) {
+  return NetUDPBind(stk[0], (struct CInAddr *)(uintptr_t)stk[1]);
 }
 
 static int64_t STK_DebuggerClientSetGreg(int64_t *stk) {
@@ -1377,8 +1445,11 @@ static int64_t STK_NetUDPAddrNew(int64_t *stk) {
 static void STK_NetAddrDel(int64_t *stk) {
   NetAddrDel((struct CNetAddr *)(uintptr_t)stk[0]);
 }
-static void STK_NetConnect(int64_t *stk) {
-  NetConnect(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
+static int64_t STK_NetConnect(int64_t *stk) {
+  return NetConnect(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
+}
+static int64_t STK_NetConnectTimeout(int64_t *stk) {
+  return NetConnectTimeout(stk[0], (struct CNetAddr *)(uintptr_t)stk[1], stk[2]);
 }
 static void STK_MPSetProfilerInt(int64_t *stk) {
   MPSetProfilerInt((void *)(uintptr_t)stk[0], stk[1], stk[2]);
@@ -1763,9 +1834,11 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("SetMSCallback", STK_SetMSCallback, 1);
   PrsAddSymbol("InteruptCore", STK_InteruptCore, 1);
   PrsAddSymbol("ExitAiwnios", ExitAiwnios, 1);
+  PrsAddSymbol("NetLastError", STK_NetLastError, 0);
   PrsAddSymbol("NetSocketNew", STK_NetSocketNew, 1);
   PrsAddSymbol("NetUDPAddrNew", STK_NetUDPAddrNew, 3);
   PrsAddSymbol("NetUDPSocketNew", STK_NetUDPSocketNew, 1);
+  PrsAddSymbol("NetUDPBind", STK_NetUDPBind, 2);
   PrsAddSymbol("NetUDPRecvFrom", STK_NetUDPRecvFrom, 4);
   PrsAddSymbol("NetUDPSendTo", STK_NetUDPSendTo, 4);
   PrsAddSymbol("NetUDPAddrDel", STK_NetUDPAddrDel, 1);
@@ -1773,15 +1846,30 @@ static void RegisterBootSymbolsOnce(void) {
   PrsAddSymbol("NetBindIn", STK_NetBindIn, 2);
   PrsAddSymbol("NetListen", STK_NetListen, 2);
   PrsAddSymbol("NetAccept", STK_NetAccept, 2);
+  PrsAddSymbol("NetAcceptPeer", STK_NetAcceptPeer, 2);
+  PrsAddSymbol("NetShutdown", STK_NetShutdown, 2);
   PrsAddSymbol("NetClose", STK_NetClose, 1);
   PrsAddSymbol("NetRead", STK_NetRead, 3);
   PrsAddSymbol("NetWrite", STK_NetWrite, 3);
+  PrsAddSymbol("NetSendVec", STK_NetSendVec, 4);
+  PrsAddSymbol("NetSetOpt", STK_NetSetOpt, 3);
+  PrsAddSymbol("NetGetOpt", STK_NetGetOpt, 2);
+  PrsAddSymbol("NetLocalAddr", STK_NetLocalAddr, 1);
+  PrsAddSymbol("NetPeerAddr", STK_NetPeerAddr, 1);
   PrsAddSymbol("NetPollForHangup", STK_NetPollForHangup, 2);
   PrsAddSymbol("NetPollForRead", STK_NetPollForRead, 2);
   PrsAddSymbol("NetPollForWrite", STK_NetPollForWrite, 2);
+  PrsAddSymbol("NetPoll", STK_NetPoll, 5);
+  PrsAddSymbol("NetMuxNew", STK_NetMuxNew, 0);
+  PrsAddSymbol("NetMuxAdd", STK_NetMuxAdd, 4);
+  PrsAddSymbol("NetMuxMod", STK_NetMuxMod, 4);
+  PrsAddSymbol("NetMuxDel", STK_NetMuxDel, 2);
+  PrsAddSymbol("NetMuxWait", STK_NetMuxWait, 6);
+  PrsAddSymbol("NetMuxFree", STK_NetMuxFree, 1);
   PrsAddSymbol("NetAddrDel", STK_NetAddrDel, 1);
   PrsAddSymbol("NetAddrNew", STK_NetAddrNew, 3);
   PrsAddSymbol("NetConnect", STK_NetConnect, 2);
+  PrsAddSymbol("NetConnectTimeout", STK_NetConnectTimeout, 3);
   PrsAddSymbol("_SixtyFPS", STK_60fps, 0);
   PrsAddSymbol("IsCmdLineMode", STK_IsCmdLineMode, 0);
   PrsAddSymbol("AiwniosTUIEnable", STK_AiwniosTUIEnable, 0);
