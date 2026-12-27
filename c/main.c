@@ -557,7 +557,7 @@ static int aiwn_csprng_fill_os(char *dst, int64_t len) {
 #else
   int64_t done = 0;
 #  if defined(__linux__) && !defined(__EMSCRIPTEN__) && defined(SYS_getrandom)
-  static _Atomic int getrandom_ok = 1;
+  static int getrandom_ok = 1;
   if (__atomic_load_n(&getrandom_ok, __ATOMIC_RELAXED)) {
     while (done < len) {
       ssize_t r = syscall(SYS_getrandom, dst + done, (size_t)(len - done), 0);
