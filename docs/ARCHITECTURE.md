@@ -17,7 +17,7 @@ Every compiler is fundamentally a particle accelerator for syntax: you inject ra
   │ C Seed Parser      │      │ Self-Hosted HolyC Compiler   │
   │ (c/parser.c)       │      │ (Src/AIWNIOS_CodeGen.HC)     │
   └─────────┬──────────┘      └──────────────┬───────────────┘
-            │                                │ c/direct_handoff.c (zero copy)
+            │                                │ c/cir.c (zero-copy handoff)
             └───────────────┬────────────────┘
                             ▼
   ┌──────────────────────────────────────────────────────────┐
@@ -48,7 +48,7 @@ Every compiler is fundamentally a particle accelerator for syntax: you inject ra
   └──────────────────────────────────────────────────────────┘
 ```
 
-Notice the symmetry at the top: whether the input is parsed by the bootstrap C seed (`c/parser.c`) or by HolyC's own self-hosted compiler (`Src/AIWNIOS_CodeGen.HC` via `__HC_DirectHandoff` in `c/direct_handoff.c`), both frontends speak the exact same memory-layout-verified intermediate representation (**CIR**, enforced by `_Static_assert`s in `c/hc_ir_mirror.h` and `c/aiwn_backend.h`). No per-node FFI calls, no serialization round-trip.
+Notice the symmetry at the top: whether the input is parsed by the bootstrap C seed (`c/parser.c`) or by HolyC's own self-hosted compiler (`Src/AIWNIOS_CodeGen.HC` via `__HC_DirectHandoff` in `c/cir.c`), both frontends speak the exact same memory-layout-verified intermediate representation (**CIR**, enforced by `_Static_assert`s in `c/hc_ir_mirror.h` and `c/aiwn_backend.h`). No per-node FFI calls, no serialization round-trip.
 
 ---
 
@@ -69,7 +69,7 @@ Inspired by Arthur Whitney / Stevan Apter's cache-conscious array designs, **CIR
 
 Interactive TempleOS sessions pose a classic split-personality workload. At the prompt, you compile thousands of tiny one-line expressions that run once and vanish; spending 5 milliseconds optimizing a line that executes in 20 nanoseconds is pure theater. Meanwhile, inside *Talons*, *Varoom*, or a software 3D rasterizer, a handful of hot loops run millions of iterations at 60 FPS; running unoptimized baseline code there burns frame budget.
 
-Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ optional Tier 3)** (`vendor/air/include/air/tier.h`, wired through `c/backend/tier.inc` across `x86-64` SysV/Win64, `AArch64`, `RV64GC`, and `s390x`; E2K uses `c/backend/e2k_publish.inc` with its own AOT/JIT policy):
+Aiwnios resolves this tension with AIR's multi-architecture **three-tier JIT (+ optional Tier 3)** (`vendor/air/include/air/tier.h`, wired through `c/backend/tier.inc` across `x86-64` SysV/Win64, `AArch64`, `RV64GC`, and `s390x`; E2K uses `c/backend/targets.inc` with its own AOT/JIT policy):
 
 ```text
   Caller ──▶ Immutable RX Entry Stub (tail-jumps via te->target)
@@ -128,7 +128,7 @@ First prevent register spills (spilling to memory is the thermal runaway of a JI
 
 ### Portable 3-Phase Profile-Guided Optimization (`AIWN_PGO`)
 
-Because a full `-db` bootstrap finishes in fractions of a second, a 1 kHz timer sampler (`SIGPROF`) is blind—it barely catches 300 ticks across the entire run. Instead, Aiwnios instruments the IR directly (`c/aiwn_pgo.h`, `c/pgo.c`, `vendor/air/include/air/pgo.h`):
+Because a full `-db` bootstrap finishes in fractions of a second, a 1 kHz timer sampler (`SIGPROF`) is blind—it barely catches 300 ticks across the entire run. Instead, Aiwnios instruments the IR directly (`c/aiwn_pgo.h`, `c/runtime.c`, `vendor/air/include/air/pgo.h`):
 
 1. **Phase 1 (`AIWN_PGO_INSTRUMENT=1`):** Splices an 8-value AIR counter increment into each basic block of eligible AOT functions (`~1,457` functions, `~27,151` basic blocks), targeting a 2 MiB BSS `__aiwn_pgo_counters` array via `IET_IMM_I64` relocations, and appends a temporary `AIRPGO02` block-map trailer to the instrumented `HCRT2.BIN`.
 2. **Phase 2 (`AIWN_PGO_GEN=<path>`):** Trains math/raster, document and symbol-table workloads, then runs the self-hosted compiler and loader on a small HolyC module. The headless run must call the loaded function and return the expected checksum before training continues, since a failed compile can still leave a profile. Optional Xvfb GUI/game workloads (`Talons` + `tests/workload/run.py`, enabled via `AIWN_PGO_GUI=1`) add coverage. Training merges exact `uint64_t` block counts into a deterministic `AIPGO001` v2 profile on exit (`AiwnPgoFlushProfile`).
@@ -181,7 +181,7 @@ The C-side `CHashTable` is engineered around L1 data cache geometry:
 
 ### Linux `io_uring`, Native NT VFS, and `NtCreateTimer2`
 
-- **Linux 5.6+ (`c/platform/fs_uring.inc`):** Uses raw `<linux/io_uring.h>` UAPI syscalls (`io_uring_setup` / `io_uring_enter`) with zero `liburing` dependency and zero `SQPOLL` privileges, including E2K-specific syscall numbers. `AiwnIoDirectEx(..., bool trunc)` controls `O_TRUNC` explicitly: `AiwnHostWriteFile()` passes `trunc=true` while `VFsFileWrite()` passes `trunc=false` to preserve TempleOS non-truncating write semantics.
+- **Linux 5.6+ (`c/platform/fs_async.inc`):** Uses raw `<linux/io_uring.h>` UAPI syscalls (`io_uring_setup` / `io_uring_enter`) with zero `liburing` dependency and zero `SQPOLL` privileges, including E2K-specific syscall numbers. `AiwnIoDirectEx(..., bool trunc)` controls `O_TRUNC` explicitly: `AiwnHostWriteFile()` passes `trunc=true` while `VFsFileWrite()` passes `trunc=false` to preserve TempleOS non-truncating write semantics.
 - **Windows (`c/fs.c`, `c/platform/multic_win32.inc`):** Calls `NtCreateFile`, `NtReadFile`, `NtQueryInformationFile`, and `NtQueryDirectoryFile` directly from `ntdll.dll` (bypassing Win32 path/enum thunks), and uses `NtCreateTimer2` with `EX_TIMER_HIGH_RESOLUTION` (`0x4`) + `NoWakeTolerance = 0` (`100 ns` relative due-time resolution) for sub-millisecond waits without linking `winmm` or perturbing the system-wide timer tick.
 
 ### NUMA + `mimalloc` + 128 MiB Shadow Bounds Checking (`c/mem.c`)
@@ -192,7 +192,7 @@ The C-side `CHashTable` is engineered around L1 data cache geometry:
 ### Strict W^X Twin-Alias Slabs on OpenBSD, NetBSD & Haiku
 
 - **OpenBSD & NetBSD (`c/platform/mem_bsd_wx.inc`):** `PROT_WRITE` and `PROT_EXEC` never coexist on any virtual page. Code heaps receive twin RX and RW virtual aliases over the same physical pages, looked up through an 8-entry (256-byte) seqlock-guarded MRU L1 cache (with thread-local slot hint for zero shared writes on hits) backed by dual order-8 (fanout-16) flat-pool B-trees with pre-reserved capacity (`O(log N)`, zero per-insert heap allocations).
-- **Haiku OS (`c/platform/mem_haiku.inc`, [docs/HAIKU_PORT.md](HAIKU_PORT.md)):** Maps strict W^X twin areas below `2 GiB` via `<OS.h>` `create_area`/`clone_area` (with lazy fallback to `/dev/misc/aiwn_low2g` from `ports/haiku/low2g_driver/`), `%fs` TLS slots 30/31, and 3-state semaphore sleep/wake (`c/platform/multic_haiku.inc`).
+- **Haiku OS (`c/platform/mem_unix.inc`, [docs/HAIKU_PORT.md](HAIKU_PORT.md)):** Maps strict W^X twin areas below `2 GiB` via `<OS.h>` `create_area`/`clone_area` (with lazy fallback to `/dev/misc/aiwn_low2g` from `ports/haiku/low2g_driver/`), `%fs` TLS slots 30/31, and 3-state semaphore sleep/wake (`c/platform/multic_other.inc`).
 
 ### Big-Endian `s390x` Transparent Sub-Word Windows ([docs/S390X_PORT.md](S390X_PORT.md))
 

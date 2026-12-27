@@ -16,7 +16,7 @@ The legacy per-architecture `*_backend.c` emitters, RPN register-spilling passes
 2. **Zero-copy backend view (`c/aiwn_backend.h`)**:
    - `CLFlatNode` is a byte-identical mirror of `CIRNode` enforced by `_Static_assert`s on `sizeof` and field offsets (`op`, `integer`, `misc3`, `misc4`).
    - `CL_IrNode(a, exec)` and `CL_IrPrevExec(a, exec)` walk the live execution order directly without copying node data.
-3. **Stage 3 direct IR handoff (`c/direct_handoff.c`, `c/hc_ir_mirror.h`)**:
+3. **Stage 3 direct IR handoff (`c/cir.c`, `c/hc_ir_mirror.h`)**:
    - The old per-node `__HC_ICAdd_*` FFI builders are gone.
    - HolyC's self-hosted compiler (`Src/AIWNIOS_CodeGen.HC:AiwniosCompile()`) builds the exact same `CIRArray` / `CIRNode` layout directly in HolyC (layout-checked against `c/hc_ir_mirror.h`), fills a `CHandoffMeta` (`HcHandoffMeta`), and crosses into C once via `__HC_DirectHandoff(&meta)`.
    - `__HC_DirectHandoff()` adopts the HolyC `CIRArray` as `cc2->ir` (marking it borrowed so `CIR_Del()` never frees HolyC-owned chunks), attaches inline-asm relocations (`asm_reloc_take()`) to `IC_RAW_BYTES` nodes, and hands straight off to `__HC_Compile()` → `OptPassFinal()`.
@@ -29,14 +29,12 @@ The legacy per-architecture `*_backend.c` emitters, RPN register-spilling passes
 
 [The C bridge](c/backend.c) forms one translation unit from the private helper fragments in `c/backend/` (`c/aiwn_backend.h`):
 
-- [`core.inc`](c/backend/core.inc) & [`bridge.inc`](c/backend/bridge.inc): shared state, options, symbols, inline-asm relocs, runtime hooks, AOT/JIT bridge, and `OptPassFinal` publication.
-- [`block_lower.inc`](c/backend/block_lower.inc): lowers typed `CIRArray` nodes into AIR blocks, values, loops, switches, branchless `AIR_SELECT` ternaries/Elvis, and exits (`vendor/air/include/air/block_ir.h`).
-- [`calls.inc`](c/backend/calls.inc) & [`ffi_thunks.inc`](c/backend/ffi_thunks.inc): handle native/variadic call lowering, AOT imports, and W^X-safe C-import thunks.
+- [`core.inc`](c/backend/core.inc), [`bridge.inc`](c/backend/bridge.inc), & [`targets.inc`](c/backend/targets.inc): shared state, options, symbols, inline-asm relocs, runtime hooks, AOT/JIT bridge, x64 vararg specialization, HCRT LLVM LTO emission, E2K publishing, and `OptPassFinal` publication.
+- [`block_lower.inc`](c/backend/block_lower.inc): lowers typed `CIRArray` nodes into AIR blocks, values, loops, switches, branchless `AIR_SELECT` ternaries/Elvis, and exits (`vendor/air/include/air/block_ir.h`), using compact `air_dsl.h`-style `AE_*` lowering macros.
 - [`tier.inc`](c/backend/tier.inc) & `vendor/air/include/air/tier.h`: multi-arch multi-tier JIT (`T0` baseline → `T1` lean flags + certified SLP + `FAST` list schedule + live PGO instrumentation → `T2` adds PGO/unroll-gated `CFG_THREAD | VECTOR_SSA | VAR_HOME_REUSE | ICACHE_LAYOUT`, LICM, and `EGRAPH` on non-x86; opt-in `T3` adds remat, graph regalloc, and jump-threading) across `x86_64` SysV/Win64, `aarch64`, `riscv64`, `s390x`, and `e2k`.
-- `c/aiwn_pgo.h`, `c/pgo.c`, [`e2k_publish.inc`](c/backend/e2k_publish.inc), and `vendor/air/include/air/pgo.h`: 3-phase `AIPGO001` basic-block count + Q16 branch probability PGO pipeline for both AOT (`AIWN_PGO=1`) and live Tier-1→Tier-2 JIT promotion.
+- `c/aiwn_pgo.h`, `c/runtime.c` (merged PGO/sound/dbg), [`targets.inc`](c/backend/targets.inc), and `vendor/air/include/air/pgo.h`: 3-phase `AIPGO001` basic-block count + Q16 branch probability PGO pipeline for both AOT (`AIWN_PGO=1`) and live Tier-1→Tier-2 JIT promotion.
 - `c/aiwn_sort.h` & `vendor/air/include/air/sort.h`: zero-dependency, deterministic, stable hybrid **Powersort + Driftsort run detection + E2K-prioritized branchless Fluxsort/Quadsort** replacing `libc qsort` across compiler and runtime hot paths.
-- [`wasm.inc`](c/backend/wasm.inc): manages Wasm64 bundle state.
-- `c/aiwn_dsl.h`: clean, readable Whitney-style C11 / GNU-C helpers (`DO`, `DOi`, `DOr`, `FOREACH_QUE`, `P`, `PV`, `AIWN_MIN`/`MAX`/`CLAMP`/`BETWEEN`/`SWAP`, `AIWN_LOAD_AS`/`STORE_AS`).
+- `c/aiwn_dsl.h`: clean, readable Whitney-style C11 / GNU-C DSL (modeled on `vendor/air/apl/{apl,air}_dsl.h`): `P`/`PV`/`PG`, variadic `DO`/`DOi`/`DOr`/`DO_REV`/`FOREACH_QUE`, `SW`/`CS`/`CD`, `AIWN_MIN`/`MAX`/`CLAMP`/`BETWEEN`/`IN`/`SWAP`, `AIWN_LOAD_AS`/`STORE_AS`, `AIWN_VEC_GROW`/`AIWN_VEC_GROW_MIN`, and `AIWN_AUTO_FREE`.
 
 The target code generators themselves live in [the pinned `vendor/air` submodule](docs/BUILD_AND_TEST.md#air-submodule).
 
@@ -48,10 +46,10 @@ Target capabilities are centralized in pure GNU C headers rather than generated 
 
 - **Target/OS predicates**: `c/aiwn_arch.h` derives `AIWN_ARCH_*`, `AIWN_OS_*`, `AIWN_CAP_*`, `AIWN_CLEAR_CACHE`, and `aiwn_regvar_valid()` directly from compiler-predefined macros (zero generated headers).
 - **Platform runtime**: `c/platform/` isolates OS-specific memory, VFS, multicore, and debugger implementations:
-  - Memory/W^X: `mem_posix.inc`, `mem_bsd_wx.inc` (OpenBSD/NetBSD seqlock L1 + dual B-trees), `mem_haiku.inc` (`<OS.h>` areas + `low2g_driver`), `mem_win32.inc`, `mem_wasm.inc`.
-  - Multicore/Timing: `multic_posix.inc` (3-state futex), `multic_e2k.inc`, `multic_haiku.inc`, `multic_win32.inc` (`NtCreateTimer2`), `multic_wasm.inc`.
-  - VFS/I/O: `c/fs.c` + `c/platform/fs_uring.inc` (Linux `io_uring`) + native `ntdll.dll` (`NtCreateFile` / `NtQueryDirectoryFile`) fast path on Windows.
-  - Debuggers: `dbg_posix.inc`, `dbg_haiku.inc`, `dbg_win32.inc`, `dbg_wasm.inc`.
+  - Memory/W^X: `mem_unix.inc` (POSIX/Haiku/Wasm), `mem_bsd_wx.inc` (OpenBSD/NetBSD seqlock L1 + dual B-trees), `mem_win32.inc`.
+  - Multicore/Timing: `multic_posix.inc` (3-state futex), `multic_other.inc` (E2K/Haiku/Wasm), `multic_win32.inc` (`NtCreateTimer2`).
+  - VFS/I/O: `c/fs.c` + `c/platform/fs_async.inc` (Linux `io_uring` + Windows 11 `IoRing`) + native `ntdll.dll` (`NtCreateFile` / `NtQueryDirectoryFile`) fast path on Windows.
+  - Debuggers: `dbg_unix.inc` (POSIX/Haiku/Wasm), `dbg_win32.inc`.
 - **Calling conventions & TLS**:
   - `x86_64`: SysV on Linux/FreeBSD/OpenBSD/NetBSD (`%gs:0xF0`/`0xF8`, or `%fs` on OpenBSD/NetBSD/Haiku W^X); Microsoft x64 fastcall on Win64.
   - `aarch64`: AAPCS64 on Linux, `AppleAarch64` on Darwin; `x28` is globally reserved (`-ffixed-x28`) for HolyC `__fsgs[2]` TLS (`x18` is additionally reserved on Darwin).

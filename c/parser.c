@@ -1244,7 +1244,8 @@ next:
             mcur->flags |= MLF_HIDDEN;
         }
         se = EMIT_NODE(ccmp, .op = IC_SCOPE_END, .flags = ICF_SCOPE_END,
-                       .arg1 = sb->idx, .raw = res_raw);
+                       .raw = res_raw);
+        se->arg1 = sb->idx;
         CIR_SetClass(se, res_cls);
         CIR_SetDim(se, res_dim);
         CIR_SetFun(se, res_fun);
