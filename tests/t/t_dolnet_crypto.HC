@@ -31,6 +31,114 @@ U0 DnCheckHex(U8 *name, U8 *got, U8 *exp_hex, I64 n) {
   }
 }
 
+// 6c. CSPRNG & All-Algo Key/Cert Entropy Validation (runs on all arches/OSes)
+U0 VerifyEntropyAndCerts() {
+  U8 *ebuf, seen[256], r1[32], r2[32], h384[48];
+  U8 ed_s1[32], ed_p1[32], ed_s2[32], ed_p2[32], d1[1024], d2[1024];
+  U8 p_k1[32], p_u1[65], p_k2[32], p_u2[65], sig1[120], sig2[120], sig3[120], h1[48], h2[48];
+  U8 p3_k1[48], p3_u1[97], p3_k2[48], p3_u2[97];
+  U8 x_a[32], x_pa[32], x_b[32], x_pb[32], x_sa[32], x_sb[32];
+  U8 *ek, *ct1, *ct2, ss1[32], ss2[32];
+  I64 i, b, ones = 0, uniq = 0, dl1, dl2, sl1, sl2, sl3, c0, c1;
+
+  // SHA-384("abc") (FIPS 180-4)
+  Sha384("abc", 3, h384);
+  DnCheckHex("SHA384(abc)", h384,
+    "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+    "8086072ba1e7cc2358baeca134c825a7", 48);
+
+  // 4096-byte CSPRNG sample (spans full thread-local pool refill)
+  ebuf = MAlloc(4096);
+  if (!CSPRNG(ebuf, 4096)) { "FAIL CSPRNG-RC\n"; g_dn_fails++; }
+  MemSet(seen, 0, 256);
+  for (i = 0; i < 4096; i++) {
+    seen[ebuf[i]] = 1;
+    for (b = 0; b < 8; b++) if ((ebuf[i] >> b) & 1) ones++;
+  }
+  for (i = 0; i < 256; i++) if (seen[i]) uniq++;
+  // 32768 bits: expected 16384 +/- ~90.5; [15500..17268] is >9.7 sigma
+  if (ones < 15500 || ones > 17268 || uniq < 245) {
+    "FAIL CSPRNG-ENTROPY ones=%d uniq=%d\n", ones, uniq; g_dn_fails++;
+  }
+  Free(ebuf);
+  if (!CSPRNG(r1, 32) || !CSPRNG(r2, 32) || !MemCmp(r1, r2, 32)) {
+    "FAIL CSPRNG-DISTINCT\n"; g_dn_fails++;
+  }
+
+  // Ed25519 keygen + self-signed cert uniqueness
+  CSPRNG(ed_s1, 32); Ed25519KeyPair(ed_s1, ed_p1);
+  CSPRNG(ed_s2, 32); Ed25519KeyPair(ed_s2, ed_p2);
+  dl1 = X509GenSelfSignedEd25519(ed_s1, ed_p1, d1, 1024);
+  dl2 = X509GenSelfSignedEd25519(ed_s2, ed_p2, d2, 1024);
+  if (dl1 < 200 || dl2 < 200 || !MemCmp(ed_p1, ed_p2, 32) ||
+      (dl1 == dl2 && !MemCmp(d1, d2, dl1))) {
+    "FAIL CERT-ED25519-ENTROPY\n"; g_dn_fails++;
+  }
+
+  // ECDSA P-256 keygen + cert uniqueness + RFC 6979 determinism
+  EcdsaP256KeyGen(p_k1, p_u1);
+  EcdsaP256KeyGen(p_k2, p_u2);
+  dl1 = X509GenSelfSignedP256(p_k1, p_u1, d1, 1024);
+  dl2 = X509GenSelfSignedP256(p_k2, p_u2, d2, 1024);
+  if (dl1 < 250 || dl2 < 250 || !MemCmp(p_u1, p_u2, 65) ||
+      (dl1 == dl2 && !MemCmp(d1, d2, dl1))) {
+    "FAIL CERT-P256-ENTROPY\n"; g_dn_fails++;
+  }
+  Sha256("msg-one", 7, h1);
+  Sha256("msg-two", 7, h2);
+  sl1 = EcdsaP256SignDer(p_k1, h1, sig1);
+  sl2 = EcdsaP256SignDer(p_k1, h1, sig2);
+  sl3 = EcdsaP256SignDer(p_k1, h2, sig3);
+  if (sl1 != sl2 || MemCmp(sig1, sig2, sl1) || (sl1 == sl3 && !MemCmp(sig1, sig3, sl1))) {
+    "FAIL P256-RFC6979-DET\n"; g_dn_fails++;
+  }
+
+  // ECDSA P-384 keygen + cert uniqueness + RFC 6979 determinism
+  EcdsaP384KeyGen(p3_k1, p3_u1);
+  EcdsaP384KeyGen(p3_k2, p3_u2);
+  dl1 = X509GenSelfSignedP384(p3_k1, p3_u1, d1, 1024);
+  dl2 = X509GenSelfSignedP384(p3_k2, p3_u2, d2, 1024);
+  if (dl1 < 300 || dl2 < 300 || !MemCmp(p3_u1, p3_u2, 97) ||
+      (dl1 == dl2 && !MemCmp(d1, d2, dl1))) {
+    "FAIL CERT-P384-ENTROPY\n"; g_dn_fails++;
+  }
+  Sha384("msg-one", 7, h1);
+  Sha384("msg-two", 7, h2);
+  sl1 = EcdsaP384SignDer(p3_k1, h1, sig1);
+  sl2 = EcdsaP384SignDer(p3_k1, h1, sig2);
+  sl3 = EcdsaP384SignDer(p3_k1, h2, sig3);
+  if (sl1 != sl2 || MemCmp(sig1, sig2, sl1) || (sl1 == sl3 && !MemCmp(sig1, sig3, sl1))) {
+    "FAIL P384-RFC6979-DET\n"; g_dn_fails++;
+  }
+
+  // X25519 ephemeral DH entropy + symmetry + non-zero check
+  CSPRNG(x_a, 32); CSPRNG(x_b, 32);
+  X25519Base(x_pa, x_a); X25519Base(x_pb, x_b);
+  X25519(x_sa, x_a, x_pb); X25519(x_sb, x_b, x_pa);
+  if (!MemCmp(x_pa, x_pb, 32) || MemCmp(x_sa, x_sb, 32) || CtIsAllZero(x_sa, 32)) {
+    "FAIL X25519-ENTROPY\n"; g_dn_fails++;
+  }
+
+  // ML-KEM-768 encapsulation entropy (two encaps on same valid ek -> distinct ct & ss)
+  ek = MAlloc(MLKEM768_EK);
+  ct1 = MAlloc(MLKEM768_CT);
+  ct2 = MAlloc(MLKEM768_CT);
+  CSPRNG(ek, MLKEM768_EK);
+  for (i = 0; i < 3 * 128; i++) {
+    c0 = (ek[3 * i] | ((ek[3 * i + 1] & 0x0F) << 8)) % MLKEM_Q;
+    c1 = ((ek[3 * i + 1] >> 4) | (ek[3 * i + 2] << 4)) % MLKEM_Q;
+    ek[3 * i]     = c0 & 0xFF;
+    ek[3 * i + 1] = ((c0 >> 8) & 0x0F) | ((c1 & 0x0F) << 4);
+    ek[3 * i + 2] = (c1 >> 4) & 0xFF;
+  }
+  if (!MlKem768Encaps(ek, ct1, ss1) || !MlKem768Encaps(ek, ct2, ss2) ||
+      !MemCmp(ct1, ct2, MLKEM768_CT) || !MemCmp(ss1, ss2, 32) ||
+      CtIsAllZero(ss1, 32)) {
+    "FAIL MLKEM768-ENTROPY\n"; g_dn_fails++;
+  }
+  Free(ek); Free(ct1); Free(ct2);
+}
+
 U0 RunDolNetUnitTests() {
   U8 out[128], out2[128], tag[16], key[64], iv[16], aad[64], pt[128], ct[128];
   U8 seed[32], pub[32], priv1[32], pub1[32], priv2[32], pub2[32], sh1[32], sh2[32];
@@ -139,6 +247,8 @@ U0 RunDolNetUnitTests() {
   DnCheckHex("SHA3-512(abc)", out,
     "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
     "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", 64);
+
+  VerifyEntropyAndCerts;
 
   // 7. JSON Builder + Parser roundtrip
   JbInit(&jb, 256);

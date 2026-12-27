@@ -30,6 +30,11 @@ filegroup(
 )
 
 filegroup(
+    name = "holyirc_files",
+    srcs = glob(["Community/HolyIRC/**"]),
+)
+
+filegroup(
     name = "apps_files",
     srcs = glob(["Apps/**"]),
 )

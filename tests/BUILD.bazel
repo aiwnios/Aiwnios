@@ -316,6 +316,43 @@ sh_test(
 )
 
 sh_test(
+    name = "native_dolnet_fuzz_parsers_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "dolnet_fuzz_parsers",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath //tests/fuzz:fuzz_dolnet_parsers.HC)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:dolnet_files",
+        "//tests/fuzz:fuzz_dolnet_parsers.HC",
+    ],
+    timeout = "short",
+)
+
+sh_test(
+    name = "native_dolnet_fuzz_net_test",
+    size = "medium",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "dolnet_fuzz_net",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath //tests/fuzz:fuzz_dolnet_net.py)",
+    ],
+    data = _NATIVE_DATA + [
+        "//:dolnet_files",
+        "//:holyirc_files",
+        "//tests/fuzz:fuzz_dolnet_net.py",
+    ],
+    timeout = "moderate",
+)
+
+sh_test(
     name = "native_vfs_model_test",
     size = "small",
     srcs = ["bazel_native_test.sh"],

@@ -143,6 +143,8 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_sockets_v2_test
     //tests:native_dolnet_crypto_test
     //tests:native_dolnet_e2e_test
+    //tests:native_dolnet_fuzz_parsers_test
+    //tests:native_dolnet_fuzz_net_test
     //tests:native_talons_dummy_test
     //tests:tinkwanios_tests
     //tests:asm_sf_arg_warn_test
@@ -204,7 +206,7 @@ smoke=$(mktemp -d)
 trap 'rm -rf -- "$smoke"' EXIT
 cp "$BUILD_DIR/HCRT2.BIN" "$BUILD_DIR/HCRT2.DBG.Z" "$smoke/"
 # UserStartUp and DocTermNew also look for Doc/Start.DD and Doc/EdPullDown.DD.
-ln -s "$ROOT/Src" "$ROOT/God" "$ROOT/Doc" "$ROOT/DolNet" "$smoke/"
+ln -s "$ROOT/Src" "$ROOT/God" "$ROOT/Doc" "$ROOT/DolNet" "$ROOT/Community" "$smoke/"
 cat > "$smoke/smoke.HC" <<'EOF'
 I64 Add(I64 a, I64 b) { return a + b; }
 "SMOKE_OK:%d\n", Add(20, 22);
@@ -254,6 +256,26 @@ run_gate "Native DolNet Crypto/JSON/PNG ($BACKEND)" 30s '^DOLNET_CRYPTO_ALL_PASS
 
 if command -v python3 >/dev/null 2>&1; then
   run_with_timeout 45s python3 -B "$ROOT/tests/test_dolnet_e2e.py" "$BIN" "$smoke"
+fi
+
+# Run DolNet/HolyCGI/HolyIRC parser & live network fuzzers under -a ASan.
+cp "$ROOT/tests/fuzz/fuzz_dolnet_parsers.HC" "$smoke/fuzz_dolnet_parsers.HC"
+cat > "$smoke/run_fuzz_parsers.HC" <<'EOF'
+#include "fuzz_dolnet_parsers.HC";
+ExitAiwnios;
+EOF
+fp_out=$(run_with_timeout 60s "$BIN" -a -c -t "$smoke" run_fuzz_parsers.HC 2>&1) || {
+  printf '%s\n' "$fp_out" >&2
+  exit 1
+}
+if grep -q 'AIWN BOUNDS' <<< "$fp_out" || ! grep -Eq '^FUZZ_DOLNET_PARSERS_PASS([[:space:]]|$)' <<< "$fp_out"; then
+  printf 'DolNet parser fuzz (%s) failed:\n%s\n' "$BACKEND" "$fp_out" >&2
+  exit 1
+fi
+grep -E '^FUZZ_DOLNET_PARSERS_PASS' <<< "$fp_out"
+
+if command -v python3 >/dev/null 2>&1; then
+  run_with_timeout 90s python3 -B "$ROOT/tests/fuzz/fuzz_dolnet_net.py" "$BIN" "$smoke" --iters 100
 fi
 
 # Reuse the same fixtures and output oracles as the Bazel CI jobs.

@@ -1,8 +1,8 @@
 # Aiwnios
 
-Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR** (Aiwnios Intermediate Representation). It bootstraps `HCRT2.BIN` directly from `Src/`, JIT-compiles HolyC on demand through a multi-tier optimizer (Tier 0 → Tier 1 → Tier 2, plus Tier 3 when `AIWN_TIER3=1`), and runs the TempleOS desktop, games, and DolDoc environment natively across five CPU architectures (`x86_64`, `aarch64`, `riscv64`, `e2k`, `s390x`), in WebAssembly (`wasm64`) with zero x86 emulation, or on the JVM (JDK 24+/25).
+Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR** (Aiwnios Intermediate Representation). It bootstraps `HCRT2.BIN` directly from `Src/`, JIT-compiles HolyC on demand through a multi-tier optimizer (Tier 1 → Tier 2 → Tier 3 with atomic single-instruction stub patching on `x86_64`, `aarch64`, and `riscv64`), ships **DolNet v2** (a pure-HolyC web framework serving DolDoc HTML5 + alpha-transparent PNG sprites, HolyC struct reflection, WebSockets, SSE, Post-Quantum `X25519MLKEM768` TLS 1.3, and QUIC v1 / HTTP/3), and runs the TempleOS desktop, games, and DolDoc environment natively across five CPU architectures (`x86_64`, `aarch64`, `riscv64`, `e2k`, `s390x`), in WebAssembly (`wasm64`) with zero x86 emulation, or on the JVM (JDK 24+/25).
 
-[Documentation Index](docs/INDEX.md) · [Build & Test Guide](docs/BUILD_AND_TEST.md) · [Architecture](docs/ARCHITECTURE.md) · [Wasm64 Architecture](docs/WASM_ARCHITECTURE.md) · [Model Checking](docs/MODEL_CHECKING.md) · [JVM Port](ports/jvm/README.md)
+[Documentation Index](docs/INDEX.md) · [Build & Test Guide](docs/BUILD_AND_TEST.md) · [Architecture](docs/ARCHITECTURE.md) · [DolNet v2](DolNet/README.md) · [Wasm64 Architecture](docs/WASM_ARCHITECTURE.md) · [Model Checking](docs/MODEL_CHECKING.md) · [JVM Port](ports/jvm/README.md)
 
 <div align="center">
     <img src="img/scrot.png" alt="Aiwnios Desktop Screenshot" width="80%">
@@ -24,7 +24,7 @@ All builds stay out-of-tree (`bazel-bin/`, `build-native/`, `build-wasm/`), keep
 
 | Target | OS / Environment | Codegen | Highlights |
 |---|---|---|---|
-| `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | AIR | Full LTO on both `aiwnios` and 100% of `HCRT2.BIN` (`clang` + `mold`/`lld` + `cmake/hcrt_bin.ld`), frame-relative LLVM GEP emission, Agner Fog x64 opcode/i-cache v2 scheduling, 100% `UAsmX64` disassembly parity (`264,290/264,290` via `tools/audit_uasm_parity.py`), Linux `io_uring` (`SINGLE_ISSUER`/`DEFER_TASKRUN`), Win32 `NtCreateTimer2` & `NtCreateFile`, BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
+| `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | AIR | Full LTO on both `aiwnios` and 100% of `HCRT2.BIN` (`clang` + `mold`/`lld` + `cmake/hcrt_bin.ld`), frame-relative LLVM GEP emission, Agner Fog x64 opcode/i-cache v2 scheduling, 100% `UAsmX64` disassembly parity (`264,290/264,290` via `tools/audit_uasm_parity.py`), Linux `io_uring` (`SINGLE_ISSUER`/`DEFER_TASKRUN`), Windows 11 `IoRing` + Win32 `NtCreateTimer2` & `NtCreateFile`, Sockets API v2 (`epoll`/`kqueue`), BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
 | `aarch64` | Linux, macOS (Apple Silicon) | AIR | Reserved `x28` TLS on Linux/macOS, 100% Full-LTO `HCRT2.BIN` on Linux Clang, `MAP_JIT` W^X on macOS |
 | `riscv64` | Linux (`RV64IMAFDC` / `LP64D`) | AIR | Native or `qemu-riscv64` |
 | `e2k` | Elbrus Linux (v5+/8SV E8C2) | AIR | 6-wide VLIW packet scheduler with cluster-balancing, nested PLS0 hyperblock if-conversion, counted-loop unrolling/packed ops, `%lsr1` hardware loops, native CMake/lcc build verification ([E2K guide](docs/E2K_PORT.md), [pipeline notes](docs/E2K_PIPELINE_OPTIMIZATIONS.md)) |

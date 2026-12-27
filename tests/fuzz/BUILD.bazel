@@ -2,6 +2,11 @@ load("@rules_cc//cc:defs.bzl", "cc_binary")
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files([
+    "fuzz_dolnet_parsers.HC",
+    "fuzz_dolnet_net.py",
+])
+
 _FUZZ_LINKOPTS = ["-fsanitize=fuzzer"]
 
 _RUNTIME_LINKOPTS = [

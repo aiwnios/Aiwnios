@@ -17,6 +17,7 @@ ln -s "$PWD/God" "$STAGE/God"
 ln -s "$PWD/Doc" "$STAGE/Doc"
 if [[ -d "$PWD/Demo" ]]; then ln -s "$PWD/Demo" "$STAGE/Demo"; fi
 if [[ -d "$PWD/DolNet" ]]; then ln -s "$PWD/DolNet" "$STAGE/DolNet"; fi
+if [[ -d "$PWD/Community" ]]; then ln -s "$PWD/Community" "$STAGE/Community"; fi
 
 case "$MODE" in
   smoke)
@@ -128,6 +129,20 @@ EOF
     ;;
   dolnet_e2e)
     python3 -B "$PWD/${EXTRA:?missing test_dolnet_e2e.py}" "$BIN" "$STAGE"
+    ;;
+  dolnet_fuzz_parsers)
+    cp "$PWD/$EXTRA" "$STAGE/fuzz_dolnet_parsers.HC"
+    cat > "$STAGE/run_fuzz_parsers.HC" <<'EOF'
+#include "fuzz_dolnet_parsers.HC";
+ExitAiwnios;
+EOF
+    out=$("$BIN" -a -dc -t "$STAGE" run_fuzz_parsers.HC 2>&1)
+    printf '%s\n' "$out"
+    ! grep -q 'AIWN BOUNDS' <<< "$out"
+    grep -Eq '^FUZZ_DOLNET_PARSERS_PASS([[:space:]]|$)' <<< "$out"
+    ;;
+  dolnet_fuzz_net)
+    python3 -B "$PWD/${EXTRA:?missing fuzz_dolnet_net.py}" "$BIN" "$STAGE" --iters 120
     ;;
   vfs_model)
     cp "$PWD/$EXTRA" "$STAGE/model.HC"
