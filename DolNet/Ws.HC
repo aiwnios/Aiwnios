@@ -1,0 +1,257 @@
+// DolNet/Ws.HC — Pure-HolyC RFC 6455 WebSockets & Server-Sent Events (SSE)
+// Works transparently over both plain TCP (ws://) and TLS 1.3 (wss://) via CDolIo.
+
+#ifndef DOLNET_WS_HC
+#define DOLNET_WS_HC
+
+#include "DolNet/Tls13.HC"
+
+#define WS_OP_CONT   0x0
+#define WS_OP_TEXT   0x1
+#define WS_OP_BIN    0x2
+#define WS_OP_CLOSE  0x8
+#define WS_OP_PING   0x9
+#define WS_OP_PONG   0xA
+
+// Unified byte-stream transport shared by HTTP/1.1, WebSocket, and SSE
+class CDolIo {
+  I64 sock;
+  CTlsConn *tls;
+  Bool closed;
+  // Optional read-ahead buffer (leftover bytes after HTTP headers)
+  U8 *peek_buf;
+  I64 peek_pos;
+  I64 peek_len;
+};
+
+// Cooperative wait until socket is readable (yields to sibling HolyC tasks while idle)
+Bool DolIoWaitReadable(I64 sock, I64 timeout_ms=15000) {
+  I64 fds[1], evs[1], revs[1], rc;
+  F64 deadline = tS + timeout_ms / 1000.0;
+  fds[0] = sock;
+  evs[0] = NET_POLLIN;
+  while (tS < deadline) {
+    revs[0] = 0;
+    rc = NetPoll(fds, evs, revs, 1, 0);
+    if (rc > 0) return TRUE;
+    if (rc < 0) return FALSE;
+    Sleep(2);
+  }
+  return FALSE;
+}
+
+I64 DolIoRead(CDolIo *io, U8 *buf, I64 len) {
+  I64 take;
+  if (!io || io->closed || len <= 0) return -1;
+  if (io->peek_buf && io->peek_pos < io->peek_len) {
+    take = io->peek_len - io->peek_pos;
+    if (take > len) take = len;
+    MemCpy(buf, io->peek_buf + io->peek_pos, take);
+    io->peek_pos += take;
+    return take;
+  }
+  if (io->tls) {
+    if (io->tls->app_pos >= io->tls->app_len) {
+      if (!DolIoWaitReadable(io->sock, 15000)) return -1;
+    }
+    return TlsRead(io->tls, buf, len);
+  }
+  if (!DolIoWaitReadable(io->sock, 15000)) return -1;
+  return NetRead(io->sock, buf, len);
+}
+
+I64 DolIoReadExact(CDolIo *io, U8 *buf, I64 n) {
+  I64 got = 0, r;
+  while (got < n) {
+    r = DolIoRead(io, buf + got, n - got);
+    if (r <= 0) return -1;
+    got += r;
+  }
+  return got;
+}
+
+I64 DolIoWriteAll(CDolIo *io, U8 *buf, I64 len) {
+  I64 sent = 0, w;
+  if (!io || io->closed) return -1;
+  if (len <= 0) return 0;
+  if (io->tls) return TlsWrite(io->tls, buf, len);
+  while (sent < len) {
+    w = NetWrite(io->sock, buf + sent, len - sent);
+    if (w <= 0) { io->closed = TRUE; return -1; }
+    sent += w;
+  }
+  return sent;
+}
+
+// Coalesced two-buffer write (headers + body in 1 syscall via NetSendVec on TCP)
+I64 DolIoWritePair(CDolIo *io, U8 *a, I64 alen, U8 *b, I64 blen) {
+  U8 *bufs[2], *comb;
+  I64 lens[2], rc;
+  if (!io || io->closed) return -1;
+  if (blen <= 0 || !b) return DolIoWriteAll(io, a, alen);
+  if (alen <= 0 || !a) return DolIoWriteAll(io, b, blen);
+  if (!io->tls) {
+    bufs[0] = a; lens[0] = alen;
+    bufs[1] = b; lens[1] = blen;
+    rc = NetSendVec(io->sock, bufs, lens, 2);
+    if (rc == alen + blen) return rc;
+    if (rc < 0) { io->closed = TRUE; return -1; }
+    if (rc < alen) {
+      if (DolIoWriteAll(io, a + rc, alen - rc) < 0) return -1;
+      if (DolIoWriteAll(io, b, blen) < 0) return -1;
+    } else {
+      if (DolIoWriteAll(io, b + (rc - alen), blen - (rc - alen)) < 0) return -1;
+    }
+    return alen + blen;
+  }
+  // Over TLS, combine small responses into 1 single encrypted TLS record
+  if (alen + blen <= TLS_MAX_REC_PT) {
+    comb = MAlloc(alen + blen);
+    MemCpy(comb, a, alen);
+    MemCpy(comb + alen, b, blen);
+    rc = TlsWrite(io->tls, comb, alen + blen);
+    Free(comb);
+    return rc;
+  }
+  if (TlsWrite(io->tls, a, alen) < 0) return -1;
+  return TlsWrite(io->tls, b, blen);
+}
+
+// ---- RFC 6455 WebSocket Handshake & Framing ----
+
+U8 *g_ws_guid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+U0 WsComputeAccept(U8 *client_key, U8 *accept_out) {
+  U8 cat[128], sha[20], *b64;
+  I64 klen = StrLen(client_key);
+  if (klen > 80) klen = 80;
+  MemCpy(cat, client_key, klen);
+  MemCpy(cat + klen, g_ws_guid, 36);
+  Sha1(cat, klen + 36, sha);
+  b64 = Base64Encode(sha, 20);
+  StrCpy(accept_out, b64);
+  Free(b64);
+}
+
+class CWsConn {
+  CDolIo *io;
+  Bool closed;
+};
+
+I64 WsSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
+  U8 hdr[10];
+  I64 hlen = 0;
+  if (!ws || ws->closed) return -1;
+  hdr[hlen++] = 0x80 | (opcode & 0x0F); // FIN=1
+  if (len < 126) {
+    hdr[hlen++] = len;
+  } else if (len < 65536) {
+    hdr[hlen++] = 126;
+    Be16W(hdr + hlen, len); hlen += 2;
+  } else {
+    hdr[hlen++] = 127;
+    Be64W(hdr + hlen, len); hlen += 8;
+  }
+  return DolIoWritePair(ws->io, hdr, hlen, data, len);
+}
+
+I64 WsSendText(CWsConn *ws, U8 *text, I64 len=-1) {
+  if (len < 0) len = StrLen(text);
+  return WsSendFrame(ws, WS_OP_TEXT, text, len);
+}
+
+I64 WsSendBin(CWsConn *ws, U8 *data, I64 len) {
+  return WsSendFrame(ws, WS_OP_BIN, data, len);
+}
+
+U0 WsSendClose(CWsConn *ws, U16 code=1000) {
+  U8 body[2];
+  if (!ws || ws->closed) return;
+  Be16W(body, code);
+  WsSendFrame(ws, WS_OP_CLOSE, body, 2);
+  ws->closed = TRUE;
+}
+
+// Read next application frame (TEXT or BIN); automatically replies PONG to PING.
+// Allocates payload buffer (*data_out, NUL-terminated; caller frees) and returns length (>=0),
+// or -1 on CLOSE / EOF / error.
+I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576) {
+  U8 h[2], ext[8], mask[4], *buf;
+  I64 op, plen, i;
+  Bool masked;
+
+  if (!ws || ws->closed) return -1;
+  while (TRUE) {
+    if (DolIoReadExact(ws->io, h, 2) < 0) { ws->closed = TRUE; return -1; }
+    op = h[0] & 0x0F;
+    masked = (h[1] & 0x80) != 0;
+    plen = h[1] & 0x7F;
+    if (plen == 126) {
+      if (DolIoReadExact(ws->io, ext, 2) < 0) { ws->closed = TRUE; return -1; }
+      plen = Be16R(ext);
+    } else if (plen == 127) {
+      if (DolIoReadExact(ws->io, ext, 8) < 0) { ws->closed = TRUE; return -1; }
+      plen = Be64R(ext);
+    }
+    if (plen < 0 || plen > max_len) { WsSendClose(ws, 1009); return -1; }
+    if (masked && DolIoReadExact(ws->io, mask, 4) < 0) { ws->closed = TRUE; return -1; }
+
+    buf = MAlloc(plen + 1);
+    if (plen > 0 && DolIoReadExact(ws->io, buf, plen) < 0) {
+      Free(buf); ws->closed = TRUE; return -1;
+    }
+    if (masked) {
+      for (i = 0; i < plen; i++) buf[i] ^= mask[i & 3];
+    }
+    buf[plen] = 0;
+
+    if (op == WS_OP_PING) {
+      WsSendFrame(ws, WS_OP_PONG, buf, plen);
+      Free(buf);
+    } else if (op == WS_OP_PONG) {
+      Free(buf);
+    } else if (op == WS_OP_CLOSE) {
+      Free(buf);
+      WsSendClose(ws, 1000);
+      return -1;
+    } else {
+      if (opcode_out) *opcode_out = op;
+      if (data_out) *data_out = buf;
+      else Free(buf);
+      return plen;
+    }
+  }
+}
+
+// ---- Server-Sent Events (SSE) Helpers ----
+
+I64 SseStart(CDolIo *io, U8 *extra_hdrs="") {
+  U8 hdr[512];
+  StrPrint(hdr,
+    "HTTP/1.1 200 OK\r\n"
+    "Content-Type: text/event-stream; charset=utf-8\r\n"
+    "Cache-Control: no-cache\r\n"
+    "Connection: keep-alive\r\n"
+    "X-Accel-Buffering: no\r\n%s\r\n", extra_hdrs);
+  return DolIoWriteAll(io, hdr, StrLen(hdr));
+}
+
+I64 SseSendEvent(CDolIo *io, U8 *event_name, U8 *data, U8 *id=NULL) {
+  U8 *buf = MAlloc(StrLen(data) + 256);
+  I64 p = 0, rc;
+  if (id && id[0]) {
+    StrPrint(buf + p, "id: %s\n", id);
+    p += StrLen(buf + p);
+  }
+  if (event_name && event_name[0]) {
+    StrPrint(buf + p, "event: %s\n", event_name);
+    p += StrLen(buf + p);
+  }
+  StrPrint(buf + p, "data: %s\n\n", data);
+  p += StrLen(buf + p);
+  rc = DolIoWriteAll(io, buf, p);
+  Free(buf);
+  return rc;
+}
+
+#endif
