@@ -1,112 +1,35 @@
-Cd(__DIR__);;
+// DolNet/run.HC — Unified DolNet v2 Entrypoint
+// Replaces legacy v1 http.HC / ToHtml.HC / gen_html.HC / FileBMP.HC with the
+// modern pure-HolyC DolNet v2 stack: DolDoc HTML5 + RGBA PNG sprites,
+// TLS 1.3 (Ed25519 / P-256 / P-384 / PEM chains + PQ X25519MLKEM768),
+// QUIC v1 / HTTP/3, WebSockets, SSE, Argon2id (salt+pepper), and DolNet/DB.HC.
 
-//if (IsCmdLineMode) Silent(ON);
-#define SERVER_HTML "/HTML"
-#define SERVER_META "/WWW_Meta"
-#define SERVER_WWW "/WWW"
-#define SERVER_PORT 8080
-#define SERVER_RAW_PREFIX "/raw/"
-#define SERVER_ISOC_PREFIX "/raw_dir/"
-#define MAX_UPLOAD 100*1024*1024
+#include "/DolNet/Demo.HC"
 
-U0 ServerYield() {
-  I64 to=FramePtr("TIMEOUT");
-  if(to) {
-    if(to(F64)<=tS)
-      Exit;
-  }
-  Yield;
+U0 DolNetRun(I64 http_port=8080, I64 tls_port=8443, U8 *doc_root="DolNet",
+             U8 *cert_pem="/cert.pem", U8 *key_pem="/key.pem",
+             U8 *db_wal="/dolnet_demo.wal", U8 *pepper=NULL) {
+  CDolApp *app;
+  I64 hp, sp, qp;
+  Bool used_pem;
+
+  app = DemoBuildApp(doc_root, db_wal, pepper);
+  used_pem = DemoInitTls(app, cert_pem, key_pem, "http/1.1");
+  hp = AppBindHttp(app, "0.0.0.0", http_port);
+  sp = AppBindHttps(app, "0.0.0.0", tls_port);
+  qp = AppBindQuic(app, "0.0.0.0", tls_port);
+
+  Print("[DolNet v2] HTTP/1.1  -> http://127.0.0.1:%d/\n", hp);
+  Print("[DolNet v2] HTTPS 1.3 -> https://127.0.0.1:%d/\n", sp);
+  if (used_pem) Print("[DolNet v2] TLS cert  -> PEM (%s)\n", cert_pem);
+  else          Print("[DolNet v2] TLS cert  -> CSPRNG self-signed (Ed25519/P-256/P-384 + PQ)\n");
+  Print("[DolNet v2] HTTP/3    -> https://127.0.0.1:%d/ (QUIC v1 UDP)\n", qp);
+
+  AppServe(app);
+  AppStop(app);
+  DemoStateShutdown;
 }
 
-class CURL {
-  U8 *hostname;
-  U8 *abs_path;
-  U8 *query;
-  I64 port;
-};
-class CHTTPRequest {
-#define HTTP_UNDEF 0
-#define HTTP_GET 1
-#define HTTP_POST 2
-  I64 method;
-};
-class CServer {
-  CTask *task; 
-  I64 port;
-  I64 s_sock;
-  U0 (*get)(CServer*,I64,CURL*,CHTTPRequest*);
-  U0 (*post)(CServer*,I64,CURL*,CHTTPRequest*,CHashTable *);
-  CQue connects;
-};
-
-U0 EnsurePathExists(U8 *path) {
-  U8 *tmp=StrNew(path),*opath=DirCur,*sl;
-  if(sl=StrLastOcc(tmp,"/")) {
-    *sl=0;
-    Cd(tmp,TRUE);
-    Cd(opath);
-  }
-  Free(tmp),Free(opath);
-}
-
-//Im too lazy to make a new file
-U8 *ChrootFile(U8 *fn,U8 *prefix=SERVER_WWW) {
-  U8 *t1,*t2;
-  if(fn[1]==':')
-    fn=StrNew(fn+2);
-  else
-    fn=StrNew(fn);
-  //Check for "." , ".." and "//"(root dir)
-  t1=fn;
-  while (t2=StrFirstOcc(t1,"/")) {
-    if(!StrNCmp(t2,"/./",3)||!StrCmp(t2,"/.")) { //The regular StrCmp checks for end of string
-      StrCpy(t2,t2+2);
-    } else if(!StrNCmp(t2,"/../",4)||!StrCmp(t2,"/..")) {  //See above note
-      t1=t2;
-      if(t2-1<=fn) {
-	StrCpy(fn,t2+3); //Include the last '/'
-	t1=fn;
-      } else {
-       t2--; //Ignore current '/'
-      while(t2>fn&&*t2!='/')
-        t2--;
-      StrCpy(t2,t1+3); //Include the last '/'
-      t1=t2;
-      }
-    } else if(!StrNCmp(t2,"//",2)) {
-      StrCpy(fn,t2+1);
-      t1=fn;
-    } else
-      t1=t2+1;
-  }
-  t1=fn;
-  if(*fn=='/') fn++;
-  U8 *virt=MStrPrint("%s/%s",prefix,fn);
-  U8 *abs=FileNameAbs(virt),*abs2=FileNameAbs(prefix);
-  if(!StrNCmp(abs,abs2,StrLen(abs2))) {
-    goto fin;
-  }
-  if(StrLastOcc(fn,"/")) {
-    Free(virt);
-    virt=MStrPrint("%s/%s",prefix,StrLastOcc(fn,"/")+1);
-    goto fin;
-  }
-  Free(virt);
-  virt=MStrPrint("%s/%s",prefix,fn);
-fin:
-  //t1 has the start of fn
-  Free(abs),Free(abs2),Free(t1);
-  return virt;
-}
-
-#include "http.HC";
-#include "FileBMP";
-#include "ToHtml.HC";
-#include "gen_html.HC";
 #if __CMD_LINE__
-Cd("T:/");; //We are not serving from RootFS
-CServer *srv=CreateServer(SERVER_PORT);
-srv->get=&Get;
-srv->post=&Post;
-Serve(srv);
-#endif 
+DolNetRun;
+#endif
