@@ -112,27 +112,14 @@ static size_t HaikuRoundUpPage(size_t len) {
   ((a).start < (b).start || ((a).start == (b).start && (a).end < (b).end))
 AIWN_DEFINE_SORT(HaikuRangeSort, CHaikuRange, HAIKU_RANGE_LESS)
 
-static void HaikuInsertPairRX(CHaikuMemPair *arr, size_t n,
-                              const CHaikuMemPair *mp) {
+static void HaikuInsertPair(CHaikuMemPair *arr, size_t n,
+                            const CHaikuMemPair *mp, int by_rw) {
+  const char *key = by_rw ? mp->rw : mp->rx;
   size_t lo = 0, hi = n;
   while (lo < hi) {
     size_t mid = lo + ((hi - lo) >> 1);
-    if (arr[mid].rx < mp->rx)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  if (lo < n)
-    memmove(&arr[lo + 1], &arr[lo], (n - lo) * sizeof(*arr));
-  arr[lo] = *mp;
-}
-
-static void HaikuInsertPairRW(CHaikuMemPair *arr, size_t n,
-                              const CHaikuMemPair *mp) {
-  size_t lo = 0, hi = n;
-  while (lo < hi) {
-    size_t mid = lo + ((hi - lo) >> 1);
-    if (arr[mid].rw < mp->rw)
+    const char *cur = by_rw ? arr[mid].rw : arr[mid].rx;
+    if (cur < key)
       lo = mid + 1;
     else
       hi = mid;
@@ -238,8 +225,8 @@ static int HaikuAddMemPair(const CHaikuMemPair *mp) {
     haiku_pairs_rw = nrw;
     haiku_pairs_cap = next_cap;
   }
-  HaikuInsertPairRX(haiku_pairs_rx, haiku_pairs_count, mp);
-  HaikuInsertPairRW(haiku_pairs_rw, haiku_pairs_count, mp);
+  HaikuInsertPair(haiku_pairs_rx, haiku_pairs_count, mp, 0);
+  HaikuInsertPair(haiku_pairs_rw, haiku_pairs_count, mp, 1);
   haiku_pairs_count++;
   if (mp->single_wx)
     __atomic_fetch_add(&haiku_single_wx_count, 1, __ATOMIC_RELAXED);

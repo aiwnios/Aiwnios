@@ -248,6 +248,39 @@ static void bc_arena_free(CMemBlk *blk, CHeapCtrl *hc) {
 }
 #endif
 
+static void mem_dump_frames(int skip_top) {
+  extern char *WhichFun(char *fptr);
+#if defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64) || \
+    defined(__riscv) || defined(__riscv__)
+  void **fp = (void **)__builtin_frame_address(0);
+  int is_rv = 0;
+#  if defined(__riscv) || defined(__riscv__)
+  is_rv = 1;
+#  endif
+  (void)skip_top;
+  for (int d = 0; d < 8 && fp && ((uintptr_t)fp & 7) == 0 &&
+                  IsValidPtr((char *)(is_rv ? (fp - 2) : fp));
+       d++) {
+    void *pc = is_rv ? fp[-1] : fp[1];
+    void **next_fp = (void **)(is_rv ? fp[-2] : fp[0]);
+    if (!pc) break;
+    char *fn = WhichFun((char *)pc);
+    fprintf(stderr, "  frame[%d] pc=%p (%s)\n", d, pc, fn ? fn : "?");
+    if (next_fp <= fp || (uintptr_t)next_fp - (uintptr_t)fp > 0x100000) break;
+    fp = next_fp;
+  }
+#elif AIWN_ARCH_E2K || defined(__e2k__) || defined(__e2k)
+  for (int d = 0; d < 8; d++) {
+    void *pc = Misc_Caller(d);
+    if (!pc) break;
+    char *fn = WhichFun((char *)pc);
+    fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
+  }
+#else
+  (void)skip_top;
+#endif
+}
+
 void AiwnBoundsFail(void *ptr, int64_t width) {
   if (!bc_in_arena(ptr))
     return;
@@ -293,43 +326,7 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
             "AIWN BOUNDS: %s at %p (width=%lld, bad_off=+%lld, shadow=0x%02x) in %s (%p)\n",
             kind, ptr, (long long)width, (long long)bad_byte, (unsigned)bad_shadow,
             caller ? caller : "?", ra);
-#if defined(__aarch64__) || defined(__x86_64__) || defined(_M_X64) || defined(_M_ARM64)
-    void **fp = (void **)__builtin_frame_address(0);
-    for (int d = 0; d < 8 && fp && ((uintptr_t)fp & 7) == 0 && IsValidPtr((char *)fp); d++) {
-      void *pc = fp[1];
-      void **next_fp = (void **)fp[0];
-      if (!pc)
-        break;
-      char *fn = WhichFun((char *)pc);
-      fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
-      if (next_fp <= fp || (uintptr_t)next_fp - (uintptr_t)fp > 0x100000)
-        break;
-      fp = next_fp;
-    }
-#elif defined(__riscv) || defined(__riscv__)
-    void **fp = (void **)__builtin_frame_address(0);
-    for (int d = 0; d < 8 && fp && ((uintptr_t)fp & 7) == 0 && IsValidPtr((char *)(fp - 2)); d++) {
-      void *pc = fp[-1];
-      void **next_fp = (void **)fp[-2];
-      if (!pc)
-        break;
-      char *fn = WhichFun((char *)pc);
-      fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
-      if (next_fp <= fp || (uintptr_t)next_fp - (uintptr_t)fp > 0x100000)
-        break;
-      fp = next_fp;
-    }
-#elif AIWN_ARCH_E2K || defined(__e2k__) || defined(__e2k)
-    // E2K guest frames live on the software stack rather than the Linux chain
-    // stack; walk up to 8 return PCs via Misc_Caller(0..7).
-    for (int d = 0; d < 8; d++) {
-      void *pc = Misc_Caller(d);
-      if (!pc)
-        break;
-      char *fn = WhichFun((char *)pc);
-      fprintf(stderr, "  #%d %p (%s)\n", d, pc, fn ? fn : "?");
-    }
-#endif
+    mem_dump_frames(0);
   }
   if (bc_abort_on_error)
     abort();
@@ -1207,18 +1204,7 @@ void __AIWNIOS_Free(void *ptr) {
       fprintf(stderr, "  *ptr=[%llx %llx %llx %llx]\n",
               (unsigned long long)q[0], (unsigned long long)q[1],
               (unsigned long long)q[2], (unsigned long long)q[3]);
-      void **fp = (void **)__builtin_frame_address(0);
-      for (int d = 0; d < 8 && fp && ((uintptr_t)fp & 7) == 0; d++) {
-        void *pc = fp[1];
-        void **next_fp = (void **)fp[0];
-        if (!pc)
-          break;
-        char *fn = WhichFun((char *)pc);
-        fprintf(stderr, "  frame[%d] pc=%p (%s)\n", d, pc, fn ? fn : "?");
-        if (next_fp <= fp || (uintptr_t)next_fp - (uintptr_t)fp > 0x100000)
-          break;
-        fp = next_fp;
-      }
+      mem_dump_frames(0);
 #endif
     }
     throw(*(int64_t *)"BadFree");

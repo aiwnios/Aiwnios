@@ -294,10 +294,27 @@ static void DumpRPNDim(CArrayDim *dim) {
     DumpRPNDim(dim->next);
   printf("[%ld]", dim->cnt);
 }
+static const char *RawTypeTag(int64_t raw) {
+  switch (raw) {
+  case RT_F64:  return "(RT_F64)";
+  case RT_FUNC: return "(RT_FUNC)";
+  case RT_U0:   return "(RT_U0)";
+  case RT_I8i:  return "(RT_I8i)";
+  case RT_I16i: return "(RT_I16i)";
+  case RT_I32i: return "(RT_I32i)";
+  case RT_I64i: return "(RT_I64i)";
+  case RT_U8i:  return "(RT_U8i)";
+  case RT_U16i: return "(RT_U16i)";
+  case RT_U32i: return "(RT_U32i)";
+  case RT_U64i: return "(RT_U64i)";
+  case RT_PTR:  return "(RT_PTR)";
+  default:      return NULL;
+  }
+}
+
 static void DumpRPNType(CCodeCtrl *cc, CIRNode *rpn) {
-  int64_t stars;
   if (CIR_Class(rpn)) {
-    stars = CIR_ClassStars(cc, rpn);
+    int64_t stars = CIR_ClassStars(cc, rpn);
     if (CIR_ClassRaw(cc, rpn) != RT_FUNC)
       printf("%s", CIR_Class(rpn)[-stars].base.str);
     while (--stars >= 0)
@@ -305,503 +322,283 @@ static void DumpRPNType(CCodeCtrl *cc, CIRNode *rpn) {
   }
   if (CIR_Dim(rpn))
     DumpRPNDim(CIR_Dim(rpn));
-  switch (rpn->raw) {
-    break;
-  case RT_UNDEF:
-    break;
-  case RT_F64:
-    printf("(RT_F64)");
-    break;
-  case RT_FUNC:
-    printf("(RT_FUNC)");
-    break;
-  case RT_U0:
-    printf("(RT_U0)");
-    break;
-  case RT_I8i:
-    printf("(RT_I8i)");
-    break;
-  case RT_I16i:
-    printf("(RT_I16i)");
-    break;
-  case RT_I32i:
-    printf("(RT_I32i)");
-    break;
-  case RT_I64i:
-    printf("(RT_I64i)");
-    break;
-  case RT_U8i:
-    printf("(RT_U8i)");
-    break;
-  case RT_U16i:
-    printf("(RT_U16i)");
-    break;
-  case RT_U32i:
-    printf("(RT_U32i)");
-    break;
-  case RT_U64i:
-    printf("(RT_U64i)");
-    break;
-  case RT_PTR:
-    printf("(RT_PTR)");
+  const char *tag = RawTypeTag(rpn->raw);
+  if (tag)
+    printf("%s", tag);
+}
+
+typedef enum {
+  IRF_LEAF = 0,
+  IRF_UNOP = 1,
+  IRF_BINOP = 2,
+  IRF_SWIT = 3,
+} IrDumpKind;
+
+typedef struct {
+  int64_t op;
+  const char *name;
+  const char *dd_name;
+  uint8_t kind;
+} IrDumpDesc;
+
+static CCodeMisc *InternStringMisc(CCmpCtrl *ccmp, char *string, int64_t str_len) {
+  for (CCodeMisc *misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
+       ccmp->code_ctrl->code_misc != &misc->base;
+       misc = (CCodeMisc *)misc->base.next) {
+    if (misc->type == CMT_STRING && misc->str_len == str_len &&
+        !memcmp(misc->str, string, (size_t)str_len)) {
+      A_FREE(string);
+      return misc;
+    }
   }
+  CCodeMisc *misc = CodeMiscNew(ccmp, CMT_STRING);
+  misc->str_len = str_len;
+  misc->str = string;
+  return misc;
+}
+
+static const IrDumpDesc kIrDumpOps[] = {
+    {IC_MAX_F64, "MAX_F64:", "MAX_F64\"", IRF_BINOP},
+    {IC_MAX_I64, "MAX_I64:", "MAX_I64:", IRF_BINOP},
+    {IC_MAX_U64, "MAX_U64:", "MAX_U64:", IRF_BINOP},
+    {IC_MIN_F64, "MIN_F64:", "MIN_F64:", IRF_BINOP},
+    {IC_MIN_I64, "MIN_I64:", "MIN_I64:", IRF_BINOP},
+    {IC_MIN_U64, "MIN_U64:", "MIN_I64:", IRF_BINOP},
+    {IC_TO_BOOL, "TO_BOOL", "TO_BOOL", IRF_UNOP},
+    {IC_TO_I64, "TOI64", "TO_I64", IRF_UNOP},
+    {IC_TO_F64, "TOF64", "TO_F64", IRF_UNOP},
+    {IC_UNBOUNDED_SWITCH, "SWITCH[]", "Switch[]", IRF_SWIT},
+    {IC_BOUNDED_SWITCH, "SWITCH()", "SWITCH", IRF_SWIT},
+    {IC_SUB_RET, "IC_SUB_RET", "SUB_RET", IRF_LEAF},
+    {IC_SUB_PROLOG, "IC_SUB_PROLOG", "SUB_PROLOG", IRF_LEAF},
+    {IC_SUB_CALL, "IC_SUB_CALL", "SUB_CALL", IRF_LEAF},
+    {IC_COMMA, ",", ",", IRF_BINOP},
+    {IC_BT, "BT", "BT", IRF_BINOP},
+    {IC_BTR, "BTR", "BTR", IRF_BINOP},
+    {IC_BTS, "BTS", "BTS", IRF_BINOP},
+    {IC_BTC, "BTC", "BTC", IRF_BINOP},
+    {IC_LBTR, "LBTR", "LBTR", IRF_BINOP},
+    {IC_LBTS, "LBTS", "LBTS", IRF_BINOP},
+    {IC_LBTC, "LBTC", "LBTC", IRF_BINOP},
+    {IC_POW, "`", "`", IRF_BINOP},
+    {IC_ADD, "+", "+", IRF_BINOP},
+    {IC_EQ, "=", "=", IRF_BINOP},
+    {IC_SUB, "-", "-", IRF_BINOP},
+    {IC_DIV, "/", "/", IRF_BINOP},
+    {IC_MUL, "*", "*", IRF_BINOP},
+    {IC_DEREF, "DEREF", "*ptr", IRF_UNOP},
+    {IC_AND, "&", "&", IRF_BINOP},
+    {IC_ADDR_OF, "ADDR_OF", "&addr", IRF_UNOP},
+    {IC_XOR, "^", "%", IRF_BINOP},
+    {IC_MOD, "%", "%%", IRF_BINOP},
+    {IC_OR, "|", "|", IRF_BINOP},
+    {IC_LT, "<", "<", IRF_BINOP},
+    {IC_GT, ">", ">", IRF_BINOP},
+    {IC_LNOT, "!", "!", IRF_UNOP},
+    {IC_BNOT, "~", "~", IRF_UNOP},
+    {IC_POST_INC, "x++", "x++", IRF_UNOP},
+    {IC_POST_DEC, "x--", "x--", IRF_UNOP},
+    {IC_PRE_INC, "++x", "++x", IRF_UNOP},
+    {IC_PRE_DEC, "--x", "--x", IRF_UNOP},
+    {IC_AND_AND, "&&", "&&", IRF_BINOP},
+    {IC_OR_OR, "||", "||", IRF_BINOP},
+    {IC_XOR_XOR, "^^", "^^", IRF_BINOP},
+    {IC_EQ_EQ, "==", "==", IRF_BINOP},
+    {IC_NE, "!=", "!=", IRF_BINOP},
+    {IC_LE, "<=", "<=", IRF_BINOP},
+    {IC_GE, ">=", ">=", IRF_BINOP},
+    {IC_LSH, "<<", "<<", IRF_BINOP},
+    {IC_RSH, ">>", ">>", IRF_BINOP},
+    {IC_ADD_EQ, "+=", "+=", IRF_BINOP},
+    {IC_SUB_EQ, "-=", "-=", IRF_BINOP},
+    {IC_MUL_EQ, "*=", "*=", IRF_BINOP},
+    {IC_DIV_EQ, "/=", "/=", IRF_BINOP},
+    {IC_LSH_EQ, "<<=", "<<=", IRF_BINOP},
+    {IC_RSH_EQ, ">>=", ">>=", IRF_BINOP},
+    {IC_AND_EQ, "&=", "&=", IRF_BINOP},
+    {IC_OR_EQ, "|=", "|=", IRF_BINOP},
+    {IC_XOR_EQ, "^=", "^=", IRF_BINOP},
+    {IC_MOD_EQ, "%=", "%%=", IRF_BINOP},
+    {IC_ARRAY_ACC, "[]", NULL, IRF_BINOP},
+    {IC_SQRT, "SQRT", "SQRT", IRF_UNOP},
+    {IC_SQR, NULL, "SQR", IRF_UNOP},
+    {IC_NEG, "-", "-a", IRF_UNOP},
+    {IC_POS, "+", "+a", IRF_UNOP},
+};
+
+static const IrDumpDesc *FindIrDumpDesc(int64_t op) {
+  for (size_t i = 0; i < sizeof(kIrDumpOps) / sizeof(kIrDumpOps[0]); i++)
+    if (kIrDumpOps[i].op == op)
+      return &kIrDumpOps[i];
+  return NULL;
+}
+
+static inline CIRNode *CIRFirstChild(CCodeCtrl *cc, CIRNode *rpn) {
+  return CIR_AT(cc->ir, CIR_AT(cc->ir, rpn->idx)->next);
 }
 
 CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
-  int64_t idx;
-  CIRNode *orig_rpn = rpn;
-#define INDENT                                                                 \
-  for (idx = 0; idx != indent; idx++)                                          \
+  CIRNode *orig_rpn = rpn, *child;
+  for (int64_t i = 0; i != indent; i++)
     printf("  ");
-  INDENT;
   switch (rpn->op) {
-  case IC_MAX_F64:
-    printf("MAX_F64:\n");
-    goto binop;
-  case IC_MAX_I64:
-    printf("MAX_I64:\n");
-    goto binop;
-  case IC_MAX_U64:
-    printf("MAX_U64:\n");
-    goto binop;
-  case IC_MIN_F64:
-    printf("MIN_F64:\n");
-    goto binop;
-  case IC_MIN_I64:
-    printf("MIN_I64:\n");
-    goto binop;
-  case IC_MIN_U64:
-    printf("MIN_U64:\n");
-    goto binop;
   case IC_LOCK:
-    printf("IC_LOCK:\n");
-    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-                 indent + 1);
-    goto ret;
+  case IC_LOAD:
+  case IC_STORE:
+  case IC_RET:
+  case IC_TYPECAST: {
+    const char *lbl = rpn->op == IC_LOCK     ? "IC_LOCK:"
+                      : rpn->op == IC_LOAD   ? "IC_LOAD"
+                      : rpn->op == IC_STORE  ? "IC_STORE"
+                      : rpn->op == IC_RET    ? "RETURN"
+                                             : "TYPECAST";
+    printf("%s", lbl);
+    if (rpn->op == IC_TYPECAST)
+      DumpRPNType(cc, rpn);
+    printf("\n");
+    child = ParserDumpIR(cc, CIRFirstChild(cc, rpn), indent + 1);
+    if (rpn->op == IC_LOAD || rpn->op == IC_STORE)
+      ParserDumpIR(cc, child, indent + 1);
+    return ICFwd(cc, orig_rpn);
+  }
   case IC_RAW_BYTES:
     printf("RAW_BYTES:%lld\n", (long long)rpn->length);
-    goto ret;
+    return ICFwd(cc, orig_rpn);
   case __IC_STATICS_SIZE:
     printf("STATICS_SZ:%ld\n", rpn->integer);
-    goto ret;
-    break;
+    return ICFwd(cc, orig_rpn);
   case __IC_SET_STATIC_DATA:
-    printf("SET_STATIC_DATA:%ld(%ld)\n", rpn->misc->integer,
-           rpn->misc->str_len);
-    goto ret;
-    break;
+    printf("SET_STATIC_DATA:%ld(%ld)\n", rpn->misc->integer, rpn->misc->str_len);
+    return ICFwd(cc, orig_rpn);
   case __IC_STATIC_REF:
     printf("SET_STATIC_REF:(%ld)", rpn->integer);
     DumpRPNType(cc, rpn);
     printf("\n");
-    goto ret;
+    return ICFwd(cc, orig_rpn);
   case IC_SHORT_ADDR:
-    printf("SHORT_ADDR:%s\n", rpn->misc->str);
-    return ICFwd(cc, rpn);
   case IC_RELOC:
-    printf("RELOC:%s\n", rpn->misc->str);
-    return ICFwd(cc, rpn);
-  case IC_TO_BOOL:
-    printf("TO_BOOL\n");
-    goto unop;
+  case IC_STR:
+    printf("%s:%s\n",
+           rpn->op == IC_SHORT_ADDR ? "SHORT_ADDR"
+                                    : (rpn->op == IC_RELOC ? "RELOC" : "STR"),
+           rpn->misc->str);
+    return ICFwd(cc, orig_rpn);
   case IC_GET_VARGS_PTR:
     printf("GET_VARGS_PTR:\n");
-    return ParserDumpIR(cc, 
-        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-        indent + 1);
+    return ParserDumpIR(cc, CIRFirstChild(cc, rpn), indent + 1);
   case __IC_VARGS:
     printf("VARGS:%d\n", rpn->length);
-    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-    for (idx = 0; idx != orig_rpn->length; idx++) {
-      ParserDumpIR(cc, rpn, indent + 1);
-      rpn = ICFwd(cc, rpn);
-    }
+    rpn = CIRFirstChild(cc, rpn);
+    for (int64_t i = 0; i != orig_rpn->length; i++)
+      rpn = ParserDumpIR(cc, rpn, indent + 1);
     return rpn;
   case IC_GOTO_IF:
-    printf("GOTO_IF:%p\n", rpn->misc);
-    goto unop;
-    break;
+  case IC_LABEL:
+    printf("%s:%p\n", rpn->op == IC_GOTO_IF ? "GOTO_IF" : "LABEL", rpn->misc);
+    if (rpn->op == IC_GOTO_IF)
+      ParserDumpIR(cc, CIRFirstChild(cc, rpn), indent + 1);
+    return ICFwd(cc, orig_rpn);
   case __IC_SET_FRAME_SIZE:
     printf("SET_FRAME_SIZE: %p\n", (void *)(uintptr_t)rpn->integer);
-    return CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
+    return CIRFirstChild(cc, rpn);
   case __IC_ARG:
-    printf("ARG %p\n", (void *)(uintptr_t)rpn->integer);
-    goto unop;
+  case IC_GS:
+  case IC_FS:
+    printf("%s%p\n",
+           rpn->op == __IC_ARG ? "ARG " : (rpn->op == IC_GS ? "GS:" : "FS:"),
+           (void *)(uintptr_t)rpn->integer);
+    ParserDumpIR(cc, CIRFirstChild(cc, rpn), indent + 1);
+    return ICFwd(cc, orig_rpn);
   case IC_STATIC:
     printf("STATIC %p ", (void *)(uintptr_t)rpn->integer);
     DumpRPNType(cc, rpn);
     printf("\n");
-    goto ret;
-  case IC_TYPECAST:
-    printf("TYPECAST");
-    DumpRPNType(cc, rpn);
+    return ICFwd(cc, orig_rpn);
+  case IC_BASE_PTR:
+  case IC_IREG:
+  case IC_FREG:
+    printf("%s(%ld)",
+           rpn->op == IC_BASE_PTR ? "FRAME"
+                                  : (rpn->op == IC_IREG ? "IREG" : "FREG"),
+           rpn->integer);
+    DumpRPNType(cc, orig_rpn);
     printf("\n");
-    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-                 indent + 1);
-    goto ret;
-    break;
-  case IC_SUB_RET:
-    printf("IC_SUB_RET\n");
-    goto ret;
-    break;
-  case IC_SUB_PROLOG:
-    printf("IC_SUB_PROLOG\n");
-    goto ret;
-    break;
-  case IC_SUB_CALL:
-    printf("IC_SUB_CALL\n");
-    goto ret;
-    break;
-  case IC_UNBOUNDED_SWITCH:
-    printf("SWITCH[]");
-  swit:
-    ParserDumpIR(cc, ICArgN(cc, rpn, 0), indent + 1);
-    goto ret;
-    break;
-  case IC_TO_I64:
-    printf("TOI64");
-    goto unop;
-  case IC_TO_F64:
-    printf("TOF64");
-    goto unop;
-    break;
-  case IC_BOUNDED_SWITCH:
-    printf("SWITCH()\n");
-    goto swit;
-    break;
-  case IC_GS:
-    printf("GS:%p\n", (void *)(uintptr_t)rpn->integer);
-    goto unop;
-  case IC_FS:
-    printf("FS:%p\n", (void *)(uintptr_t)rpn->integer);
-    goto unop;
+    return ICFwd(cc, orig_rpn);
   case __IC_CALL:
   case IC_CALL:
-    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
+    rpn = CIRFirstChild(cc, rpn);
     printf("CALL");
     DumpRPNType(cc, orig_rpn);
     printf("\n");
-    for (idx = 0; idx != orig_rpn->length; idx++) {
-      ParserDumpIR(cc, rpn, indent + 1);
-      rpn = ICFwd(cc, rpn);
-    }
+    for (int64_t i = 0; i != orig_rpn->length; i++)
+      rpn = ParserDumpIR(cc, rpn, indent + 1);
     ParserDumpIR(cc, rpn, indent + 1);
-    goto ret;
-    break;
-  case IC_COMMA:
-    printf(",");
-    DumpRPNType(cc, orig_rpn);
-    goto binop;
-    break;
-  case IC_BT:
-    printf("BT");
-    goto binop;
-  case IC_BTR:
-    printf("BTR");
-    goto binop;
-  case IC_BTS:
-    printf("BTS");
-    goto binop;
-  case IC_BTC:
-    printf("BTC");
-    goto binop;
-  case IC_LBTR:
-    printf("LBTR");
-    goto binop;
-  case IC_LBTS:
-    printf("LBTS");
-    goto binop;
-  case IC_LBTC:
-    printf("LBTC");
-    goto binop;
-  case IC_BASE_PTR:
-    printf("FRAME(%ld)", rpn->integer);
-    DumpRPNType(cc, orig_rpn);
-    printf("\n");
-    goto ret;
-    break;
-  case IC_IREG:
-    printf("IREG(%ld)", rpn->integer);
-    DumpRPNType(cc, orig_rpn);
-    printf("\n");
-    goto ret;
-    break;
-  case IC_FREG:
-    printf("FREG(%ld)", rpn->integer);
-    DumpRPNType(cc, orig_rpn);
-    printf("\n");
-    goto ret;
-    break;
-  case IC_LOAD:
-    printf("IC_LOAD\n");
-    goto binop;
-    break;
-  case IC_STORE:
-    printf("IC_STORE\n");
-    goto binop;
-    break;
-  case IC_RET:
-    printf("RETURN\n");
-    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-                 indent + 1);
-    goto ret;
-    break;
+    return ICFwd(cc, orig_rpn);
   case IC_GOTO:
     if (rpn->misc)
       printf("GOTO:%s\n", rpn->misc->str);
     else
       printf("GOTO??\n");
-    goto ret;
-    break;
-  case IC_LABEL:
-    printf("LABEL:%p\n", rpn->misc);
-    goto ret;
-    break;
+    return ICFwd(cc, orig_rpn);
   case IC_GLOBAL:
-    printf("GLOBAL:%s", rpn->global->base.str);
-    DumpRPNType(cc, rpn);
-    printf("\n");
-    goto ret;
-    break;
   case IC_LOCAL:
-    printf("LOCAL:%s", rpn->local_mem->str);
+    printf("%s:%s", rpn->op == IC_GLOBAL ? "GLOBAL" : "LOCAL",
+           rpn->op == IC_GLOBAL ? rpn->global->base.str : rpn->local_mem->str);
     DumpRPNType(cc, rpn);
     printf("\n");
-    goto ret;
-    break;
+    return ICFwd(cc, orig_rpn);
   case IC_NOP:
-    printf("NOP\n");
-    goto ret;
-    break;
   case IC_SCOPE_END:
-    printf("SCOPE_END\n");
-    goto ret;
-    break;
   case IC_SELECT:
-    printf("SELECT\n");
-    goto ret;
-    break;
+    printf("%s\n",
+           rpn->op == IC_NOP ? "NOP"
+                             : (rpn->op == IC_SCOPE_END ? "SCOPE_END" : "SELECT"));
+    return ICFwd(cc, orig_rpn);
   case IC_NAME:
     printf("NAME:%s\n", rpn->str);
-    goto ret;
-    break;
-  case IC_POW:
-    printf("`");
-    goto binop;
-    break;
-  case IC_ADD:
-    printf("+");
-    goto binop;
-    break;
-  case IC_EQ:
-    printf("=");
-    goto binop;
-    break;
-  case IC_SUB:
-    printf("-");
-    goto binop;
-    break;
-  case IC_DIV:
-    printf("/");
-    goto binop;
-    break;
-  case IC_MUL:
-    printf("*");
-    goto binop;
-    break;
-  case IC_DEREF:
-    printf("DEREF");
-    goto unop;
-    break;
-  case IC_AND:
-    printf("&");
-    goto binop;
-    break;
-  case IC_ADDR_OF:
-    printf("ADDR_OF");
-    goto unop;
-    break;
-  case IC_XOR:
-    printf("^");
-    goto binop;
-    break;
-  case IC_MOD:
-    printf("%%");
-    goto binop;
-    break;
-  case IC_OR:
-    printf("|");
-    goto binop;
-    break;
-  case IC_LT:
-    printf("<");
-    goto binop;
-    break;
-  case IC_GT:
-    printf(">");
-    goto binop;
-    break;
-  case IC_LNOT:
-    printf("!");
-    goto unop;
-    break;
-  case IC_BNOT:
-    printf("~");
-    goto unop;
-    break;
-  case IC_POST_INC:
-    printf("x++");
-    goto unop;
-    break;
-  case IC_POST_DEC:
-    printf("x--");
-    goto unop;
-    break;
-  case IC_PRE_INC:
-    printf("++x");
-    goto unop;
-    break;
-  case IC_PRE_DEC:
-    printf("--x");
-    goto unop;
-    break;
-  case IC_AND_AND:
-    printf("&&");
-    goto binop;
-    break;
-  case IC_OR_OR:
-    printf("||");
-    goto binop;
-    break;
-  case IC_XOR_XOR:
-    printf("^^");
-    goto binop;
-    break;
-  case IC_EQ_EQ:
-    printf("==");
-    goto binop;
-    break;
-  case IC_NE:
-    printf("!=");
-    goto binop;
-    break;
-  case IC_LE:
-    printf("<=");
-    goto binop;
-    break;
-  case IC_GE:
-    printf(">=");
-    goto binop;
-    break;
-  case IC_LSH:
-    printf("<<");
-    goto binop;
-    break;
-  case IC_RSH:
-    printf(">>");
-    goto binop;
-    break;
-  case IC_ADD_EQ:
-    printf("+=");
-    goto binop;
-    break;
-  case IC_SUB_EQ:
-    printf("-=");
-    goto binop;
-    break;
-  case IC_MUL_EQ:
-    printf("*=");
-    goto binop;
-    break;
-  case IC_DIV_EQ:
-    printf("/=");
-    goto binop;
-    break;
-  case IC_LSH_EQ:
-    printf("<<=");
-    goto binop;
-    break;
-  case IC_RSH_EQ:
-    printf(">>=");
-    goto binop;
-    break;
-  case IC_AND_EQ:
-    printf("&=");
-    goto binop;
-    break;
-  case IC_OR_EQ:
-    printf("|=");
-    goto binop;
-    break;
-  case IC_XOR_EQ:
-    printf("^=");
-    goto binop;
-    break;
+    return ICFwd(cc, orig_rpn);
   case IC_DOT:
-    printf(".%s", rpn->local_mem->str);
-  member:
-    printf(" ");
-    DumpRPNType(cc, rpn);
-    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-                 indent + 1);
-    goto ret;
   case IC_ARROW:
-    printf("->%s", rpn->local_mem->str);
-    goto member;
-  case IC_MOD_EQ:
-    printf("%%=");
-    goto binop;
+    printf("%s%s ", rpn->op == IC_DOT ? "." : "->", rpn->local_mem->str);
+    DumpRPNType(cc, rpn);
+    ParserDumpIR(cc, CIRFirstChild(cc, rpn), indent + 1);
+    return ICFwd(cc, orig_rpn);
   case IC_I64:
     printf("I64:%lld\n", (long long)rpn->integer);
-    goto ret;
-  case IC_STR:
-    printf("STR:%s\n", rpn->misc->str);
-    goto ret;
+    return ICFwd(cc, orig_rpn);
   case IC_CHR: {
     char chs[8];
     for (int i = 0; i < 8; i++)
       chs[i] = (char)(((uint64_t)rpn->integer >> (i * 8)) & 0xffu);
     printf("CHR:%.8s\n", chs);
-    goto ret;
+    return ICFwd(cc, orig_rpn);
   }
   case IC_F64:
     printf("F64:%lf\n", rpn->flt);
-    goto ret;
-  case IC_ARRAY_ACC:
-    printf("[]");
-  binop:
-    printf(" ");
-    DumpRPNType(cc, rpn);
-    printf("\n");
-    rpn = ParserDumpIR(cc, 
-        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-        indent + 1);
-    rpn = ParserDumpIR(cc, rpn, indent + 1);
-    goto ret;
-    break;
-  case IC_SQRT:
-    printf("SQRT");
-    goto unop;
-    break;
-  case IC_NEG:
-    printf("-");
-    goto unop;
-  case IC_POS:
-    printf("+");
-  unop:
-    DumpRPNType(cc, rpn);
-    printf("\n");
-    ParserDumpIR(cc, CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next),
-                 indent + 1);
-    goto ret;
-  default:
-    printf("%lld\n", (long long)rpn->op);
-    abort();
+    return ICFwd(cc, orig_rpn);
+  default: {
+    const IrDumpDesc *d = FindIrDumpDesc(rpn->op);
+    if (!d || !d->name) {
+      printf("%lld\n", (long long)rpn->op);
+      abort();
+    }
+    printf("%s", d->name);
+    if (d->kind != IRF_LEAF) {
+      if (d->kind == IRF_BINOP)
+        printf(" ");
+      if (d->kind != IRF_SWIT) {
+        DumpRPNType(cc, rpn);
+        printf("\n");
+      }
+      child = ParserDumpIR(cc, CIRFirstChild(cc, rpn), indent + 1);
+      if (d->kind == IRF_BINOP)
+        ParserDumpIR(cc, child, indent + 1);
+    } else {
+      printf("\n");
+    }
+    return ICFwd(cc, orig_rpn);
   }
-  //???
-  __builtin_unreachable();
-ret:
-  return ICFwd(cc, orig_rpn);
+  }
 }
 static int64_t AddBytes(char *to, int64_t len, char *fmt, ...) {
   va_list va;
@@ -821,10 +618,9 @@ static int64_t DolDocDumpDim(char *to, int64_t len, CArrayDim *dim) {
 }
 
 static int64_t DolDocDumpType(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
-  int64_t stars;
   len = AddBytes(to, len, "$LTBLUE$");
   if (CIR_Class(rpn)) {
-    stars = CIR_ClassStars(cc, rpn);
+    int64_t stars = CIR_ClassStars(cc, rpn);
     if (CIR_ClassRaw(cc, rpn) != RT_FUNC)
       len = AddBytes(to, len, "%s", CIR_Class(rpn)[-stars].base.str);
     while (--stars >= 0)
@@ -832,497 +628,149 @@ static int64_t DolDocDumpType(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn
   }
   if (CIR_Dim(rpn))
     len = DolDocDumpDim(to, len, CIR_Dim(rpn));
-  switch (rpn->raw) {
-    break;
-  case RT_UNDEF:
-    break;
-  case RT_F64:
-    len = AddBytes(to, len, "(RT_F64)");
-    break;
-  case RT_FUNC:
-    len = AddBytes(to, len, "(RT_FUNC)");
-    break;
-  case RT_U0:
-    len = AddBytes(to, len, "(RT_U0)");
-    break;
-  case RT_I8i:
-    len = AddBytes(to, len, "(RT_I8i)");
-    break;
-  case RT_I16i:
-    len = AddBytes(to, len, "(RT_I16i)");
-    break;
-  case RT_I32i:
-    len = AddBytes(to, len, "(RT_I32i)");
-    break;
-  case RT_I64i:
-    len = AddBytes(to, len, "(RT_I64i)");
-    break;
-  case RT_U8i:
-    len = AddBytes(to, len, "(RT_U8i)");
-    break;
-  case RT_U16i:
-    len = AddBytes(to, len, "(RT_U16i)");
-    break;
-  case RT_U32i:
-    len = AddBytes(to, len, "(RT_U32i)");
-    break;
-  case RT_U64i:
-    len = AddBytes(to, len, "(RT_U64i)");
-    break;
-  case RT_PTR:
-    len = AddBytes(to, len, "(RT_PTR)");
-  }
-  len = AddBytes(to, len, "$FD$\n");
-  return len;
+  const char *tag = RawTypeTag(rpn->raw);
+  if (tag)
+    len = AddBytes(to, len, "%s", tag);
+  return AddBytes(to, len, "$FD$\n");
 }
-static int64_t DolDocUnMacro(char *to, int64_t len, CIRNode *rpn) {
-  // start_ptr/end_ptr were vestigial and never assigned.
-  (void)rpn;
-  return len;
-}
-
 int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
-  int64_t idx;
-  CIRNode *orig_rpn = rpn;
+  CIRNode *orig_rpn = rpn, *child;
   switch (rpn->op) {
-  case IC_MAX_F64:
-    len = AddBytes(to, len, "$PURPLE$MAX_F64\"$\n");
-    goto binop;
-  case IC_MAX_I64:
-    len = AddBytes(to, len, "$PURPLE$MAX_I64:$FD$\n");
-    goto binop;
-  case IC_MAX_U64:
-    len = AddBytes(to, len, "$PURPLE$MAX_U64:$FD$\n");
-    goto binop;
-  case IC_MIN_F64:
-    len = AddBytes(to, len, "$PURPLE$MIN_F64:$FD$\n");
-    goto binop;
-  case IC_MIN_I64:
-    len = AddBytes(to, len, "$PURPLE$MIN_I64:$FD$\n");
-    goto binop;
-  case IC_MIN_U64:
-    len = AddBytes(to, len, "$PURPLE$MIN_I64:$FD$\n");
-    goto binop;
   case IC_LOCK:
     len = AddBytes(to, len, "$PURPLE$LOCK:$FD$\t");
     goto unop;
   case IC_RAW_BYTES:
     len = AddBytes(to, len, "$PURPLE$RAW_BYTES:(%p)$FD$\n", rpn->length);
-    len = DolDocUnMacro(to, len, rpn);
   bytes:
     len = AddBytes(to, len, "$ID,2$\n");
-    for (idx = 0; idx != rpn->length; idx++) {
-      len = AddBytes(to, len, "%02X,", ((unsigned char *)rpn->ptr)[idx]);
-    }
-    len = AddBytes(to, len, "$ID,-2$");
-    goto ret;
+    for (int64_t i = 0; i != rpn->length; i++)
+      len = AddBytes(to, len, "%02X,", ((unsigned char *)rpn->ptr)[i]);
+    return AddBytes(to, len, "$ID,-2$");
   case __IC_STATICS_SIZE:
-    len = AddBytes(to, len, "$PURPLE$STATICS_SIZE(%p)$FD$\n", rpn->integer);
-    goto ret;
-    break;
+    return AddBytes(to, len, "$PURPLE$STATICS_SIZE(%p)$FD$\n", rpn->integer);
   case __IC_SET_STATIC_DATA:
     len = AddBytes(to, len, "$PURPLE$SET_STATIC_DATA(%p) at %p:$FD$\n",
                    rpn->misc->str_len, rpn->misc->integer);
     goto bytes;
-    break;
   case __IC_STATIC_REF:
-    len = AddBytes(to, len, "$PURPLE$STATIC_REF:$FD$\n");
-    goto ret;
+    return AddBytes(to, len, "$PURPLE$STATIC_REF:$FD$\n");
   case IC_SHORT_ADDR:
-    len = AddBytes(to, len, "$PURPLE$SHORT_ADDR(%s):$FD$\n", rpn->misc->str);
-    len = DolDocUnMacro(to, len, rpn);
-    return len;
   case IC_RELOC:
-    len = AddBytes(to, len, "$PURPLE$RELOC(%s):$FD$\n", rpn->misc->str);
-    len = DolDocUnMacro(to, len, rpn);
-    return len;
-  case IC_TO_BOOL:
-    len = AddBytes(to, len, "$PURPLE$TO_BOOL$FD$\n");
-    goto unop;
+    return AddBytes(to, len, "$PURPLE$%s(%s):$FD$\n",
+                    rpn->op == IC_SHORT_ADDR ? "SHORT_ADDR" : "RELOC",
+                    rpn->misc->str);
   case IC_GET_VARGS_PTR:
-    len = AddBytes(to, len, "$PURPLE$GET_VARGS_PTR$FD$\n");
-    return len;
+    return AddBytes(to, len, "$PURPLE$GET_VARGS_PTR$FD$\n");
   case __IC_VARGS:
-    len = AddBytes(to, len, "$PURPLE$VARGS$FD$\n");
-    len = DolDocUnMacro(to, len, rpn);
-    len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-    for (idx = 0; idx != orig_rpn->length; idx++) {
+    len = AddBytes(to, len, "$PURPLE$VARGS$FD$\n$ID,2$");
+    rpn = CIRFirstChild(cc, rpn);
+    for (int64_t i = 0; i != orig_rpn->length; i++) {
       len = DolDocDumpIR(cc, to, len, rpn);
       rpn = ICFwd(cc, rpn);
     }
-    len = AddBytes(to, len, "$ID,-2$");
-    return len;
+    return AddBytes(to, len, "$ID,-2$");
   case IC_GOTO_IF:
-    len = AddBytes(to, len, "$PURPLE$GOTO_IF:(%p)$FD$\n", rpn->misc);
+  case IC_RET:
+  case IC_GS:
+  case IC_FS:
+    len = AddBytes(to, len,
+                   rpn->op == IC_GOTO_IF ? "$PURPLE$GOTO_IF:(%p)$FD$\n"
+                   : rpn->op == IC_RET   ? "$PURPLE$RETURN$FD$\n"
+                   : rpn->op == IC_GS    ? "$PURPLE$GS:$FD$\n"
+                                         : "$PURPLE$FS:$FD$\n",
+                   rpn->misc);
     goto unop;
-    break;
   case __IC_SET_FRAME_SIZE:
-    len = AddBytes(to, len, "$PURPLE$FRAME_SIZE(%p)$FD$\n", rpn->integer);
-    return len;
-    break;
+    return AddBytes(to, len, "$PURPLE$FRAME_SIZE(%p)$FD$\n", rpn->integer);
   case __IC_ARG:
-    len = AddBytes(to, len, "$PURPLE$ARG(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(cc, to, len, rpn);
-    return len;
-    break;
   case IC_STATIC:
-    len = AddBytes(to, len, "$PURPLE$STATIC(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(cc, to, len, rpn);
-    return len;
+  case IC_BASE_PTR:
+  case IC_IREG:
+  case IC_FREG:
+    len = AddBytes(to, len, "$PURPLE$%s(%p)$FD$\n",
+                   rpn->op == __IC_ARG    ? "ARG"
+                   : rpn->op == IC_STATIC ? "STATIC"
+                   : rpn->op == IC_BASE_PTR ? "FRAME"
+                   : rpn->op == IC_IREG   ? "IREG"
+                                          : "FREG",
+                   rpn->integer);
+    return DolDocDumpType(cc, to, len, rpn);
   case IC_TYPECAST:
     len = AddBytes(to, len, "$PURPLE$TYPECAST$FD$\n", rpn->integer);
-    len = DolDocDumpType(cc, to, len, rpn);
-    len = DolDocUnMacro(to, len, rpn);
-    len = AddBytes(to, len, "$ID,2$");
-    len = DolDocDumpIR(cc, 
-        to, len,
-        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next));
-    len = AddBytes(to, len, "$ID,-2$");
-    goto ret;
-    break;
-  case IC_SUB_RET:
-    len = AddBytes(to, len, "$PURPLE$SUB_RET$FD$\n", rpn->integer);
-    len = DolDocUnMacro(to, len, rpn);
-    goto ret;
-    break;
-  case IC_SUB_PROLOG:
-    len = AddBytes(to, len, "$PURPLE$SUB_PROLOG$FD$\n", rpn->integer);
-    len = DolDocUnMacro(to, len, rpn);
-    goto ret;
-    break;
-  case IC_SUB_CALL:
-    len = AddBytes(to, len, "$PURPLE$SUB_CALL$FD$\n", rpn->integer);
-    len = DolDocUnMacro(to, len, rpn);
-    goto ret;
-    break;
-  case IC_UNBOUNDED_SWITCH:
-    len = AddBytes(to, len, "$PURPLE$Switch[]$FD$\n", rpn->integer);
-  swit:
-    len = DolDocUnMacro(to, len, rpn);
-    len = AddBytes(to, len, "$ID,2$");
-    len = DolDocDumpIR(cc, 
-        to, len,
-        CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next));
-    len = AddBytes(to, len, "$ID,-2$");
-    goto ret;
-    break;
-  case IC_TO_I64:
-    len = AddBytes(to, len, "$PURPLE$TO_I64$FD$\n");
-    goto unop;
-  case IC_TO_F64:
-    len = AddBytes(to, len, "$PURPLE$TO_F64$FD$\n");
-    goto unop;
-    break;
-  case IC_BOUNDED_SWITCH:
-    len = AddBytes(to, len, "$PURPLE$SWITCH$FD$\n");
-    goto swit;
-    break;
-  case IC_GS:
-    len = AddBytes(to, len, "$PURPLE$GS:$FD$\n");
-    goto unop;
-  case IC_FS:
-    len = AddBytes(to, len, "$PURPLE$FS:$FD$\n");
     goto unop;
   case __IC_CALL:
   case IC_CALL:
     len = AddBytes(to, len, "$PURPLE$CALL:$FD$\n");
-    len = DolDocUnMacro(to, len, rpn);
     len = DolDocDumpType(cc, to, len, rpn);
     len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-    for (idx = 0; idx != orig_rpn->length; idx++) {
+    rpn = CIRFirstChild(cc, rpn);
+    for (int64_t i = 0; i != orig_rpn->length + 1; i++) {
       len = DolDocDumpIR(cc, to, len, rpn);
       rpn = ICFwd(cc, rpn);
     }
-    len = DolDocDumpIR(cc, to, len, rpn);
-    len = AddBytes(to, len, "$ID,-2$");
-    goto ret;
-    break;
-  case IC_COMMA:
-    len = AddBytes(to, len, "$PURPLE$,$FD$\n");
-    goto binop;
-    break;
-  case IC_BT:
-    len = AddBytes(to, len, "$PURPLE$BT$FD$\n");
-    goto binop;
-  case IC_BTR:
-    len = AddBytes(to, len, "$PURPLE$BTR$FD$\n");
-    goto binop;
-  case IC_BTS:
-    len = AddBytes(to, len, "$PURPLE$BTS$FD$\n");
-    goto binop;
-  case IC_BTC:
-    len = AddBytes(to, len, "$PURPLE$BTC$FD$\n");
-    goto binop;
-  case IC_LBTR:
-    len = AddBytes(to, len, "$PURPLE$LBTR$FD$\n");
-    goto binop;
-  case IC_LBTS:
-    len = AddBytes(to, len, "$PURPLE$LBTS$FD$\n");
-    goto binop;
-  case IC_LBTC:
-    len = AddBytes(to, len, "$PURPLE$LBTC$FD$\n");
-    goto binop;
-  case IC_BASE_PTR:
-    len = AddBytes(to, len, "$PURPLE$FRAME(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(cc, to, len, rpn);
-    goto ret;
-    break;
-  case IC_IREG:
-    len = AddBytes(to, len, "$PURPLE$IREG(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(cc, to, len, rpn);
-    goto ret;
-    break;
-  case IC_FREG:
-    len = AddBytes(to, len, "$PURPLE$FREG(%p)$FD$\n", rpn->integer);
-    len = DolDocDumpType(cc, to, len, rpn);
-    goto ret;
-    break;
-  case IC_RET:
-    len = AddBytes(to, len, "$PURPLE$RETURN$FD$\n");
-    goto unop;
-    break;
+    return AddBytes(to, len, "$ID,-2$");
   case IC_GOTO:
-    len = AddBytes(to, len, "$PURPLE$GOTO(%p):$FD$\n", rpn->misc);
-    len = DolDocUnMacro(to, len, rpn);
-    goto ret;
-    break;
   case IC_LABEL:
-    len = AddBytes(to, len, "$PURPLE$LABEL(%p):$FD$\n", rpn->misc);
-    goto ret;
-    break;
   case IC_GLOBAL:
-    len = AddBytes(to, len, "$PURPLE$GLOBAL(%p):$FD$\n", rpn->global->base.str);
-    len = DolDocUnMacro(to, len, rpn);
-    goto ret;
-    break;
   case IC_LOCAL:
-    len = AddBytes(to, len, "$PURPLE$LOCAL(%p):$FD$\n", rpn->local_mem->str);
-    len = DolDocUnMacro(to, len, rpn);
-    goto ret;
-    break;
+    return AddBytes(to, len, "$PURPLE$%s(%p):$FD$\n",
+                    rpn->op == IC_GOTO     ? "GOTO"
+                    : rpn->op == IC_LABEL  ? "LABEL"
+                    : rpn->op == IC_GLOBAL ? "GLOBAL"
+                                           : "LOCAL",
+                    rpn->op == IC_GLOBAL   ? (void *)rpn->global->base.str
+                    : rpn->op == IC_LOCAL  ? (void *)rpn->local_mem->str
+                                           : (void *)rpn->misc);
   case IC_NOP:
   case IC_SCOPE_END:
   case IC_SELECT:
-    goto ret;
-    break;
   case IC_NAME:
-    goto ret;
-    break;
-  case IC_POW:
-    len = AddBytes(to, len, "$PURPLE$`$FD$\n");
-    goto binop;
-    break;
-  case IC_ADD:
-    len = AddBytes(to, len, "$PURPLE$+$FD$\n");
-    goto binop;
-    break;
-  case IC_EQ:
-    len = AddBytes(to, len, "$PURPLE$=$FD$\n");
-    goto binop;
-    break;
-  case IC_SUB:
-    len = AddBytes(to, len, "$PURPLE$-$FD$\n");
-    goto binop;
-    break;
-  case IC_DIV:
-    len = AddBytes(to, len, "$PURPLE$/$FD$\n");
-    goto binop;
-    break;
-  case IC_MUL:
-    len = AddBytes(to, len, "$PURPLE$*$FD$\n");
-    goto binop;
-    break;
-  case IC_DEREF:
-    len = AddBytes(to, len, "$PURPLE$*ptr$FD$\n");
-    goto unop;
-    break;
-  case IC_AND:
-    len = AddBytes(to, len, "$PURPLE$&$FD$\n");
-    goto binop;
-    break;
-  case IC_ADDR_OF:
-    len = AddBytes(to, len, "$PURPLE$&addr$FD$\n");
-    goto unop;
-    break;
-  case IC_XOR:
-    len = AddBytes(to, len, "$PURPLE$%$FD$\n");
-    goto binop;
-    break;
-  case IC_MOD:
-    len = AddBytes(to, len, "$PURPLE$%%$FD$\n");
-    goto binop;
-    break;
-  case IC_OR:
-    len = AddBytes(to, len, "$PURPLE$|$FD$\n");
-    goto binop;
-    break;
-  case IC_LT:
-    len = AddBytes(to, len, "$PURPLE$<$FD$\n");
-    goto binop;
-    break;
-  case IC_GT:
-    len = AddBytes(to, len, "$PURPLE$>$FD$\n");
-    goto binop;
-    break;
-  case IC_LNOT:
-    len = AddBytes(to, len, "$PURPLE$!$FD$\n");
-    goto unop;
-    break;
-  case IC_BNOT:
-    len = AddBytes(to, len, "$PURPLE$~$FD$\n");
-    goto unop;
-    break;
-  case IC_POST_INC:
-    len = AddBytes(to, len, "$PURPLE$x++$FD$\n");
-    goto unop;
-    break;
-  case IC_POST_DEC:
-    len = AddBytes(to, len, "$PURPLE$x--$FD$\n");
-    goto unop;
-    break;
-  case IC_PRE_INC:
-    len = AddBytes(to, len, "$PURPLE$++x$FD$\n");
-    goto unop;
-    break;
-  case IC_PRE_DEC:
-    len = AddBytes(to, len, "$PURPLE$--x$FD$\n");
-    goto unop;
-    break;
-  case IC_AND_AND:
-    len = AddBytes(to, len, "$PURPLE$&&$FD$\n");
-    goto binop;
-    break;
-  case IC_OR_OR:
-    len = AddBytes(to, len, "$PURPLE$||$FD$\n");
-    goto binop;
-    break;
-  case IC_XOR_XOR:
-    len = AddBytes(to, len, "$PURPLE$^^$FD$\n");
-    goto binop;
-    break;
-  case IC_EQ_EQ:
-    len = AddBytes(to, len, "$PURPLE$==$FD$\n");
-    goto binop;
-    break;
-  case IC_NE:
-    len = AddBytes(to, len, "$PURPLE$!=$FD$\n");
-    goto binop;
-    break;
-  case IC_LE:
-    len = AddBytes(to, len, "$PURPLE$<=$FD$\n");
-    goto binop;
-    break;
-  case IC_GE:
-    len = AddBytes(to, len, "$PURPLE$>=$FD$\n");
-    goto binop;
-    break;
-  case IC_LSH:
-    len = AddBytes(to, len, "$PURPLE$<<$FD$\n");
-    goto binop;
-    break;
-  case IC_RSH:
-    len = AddBytes(to, len, "$PURPLE$>>$FD$\n");
-    goto binop;
-    break;
-  case IC_ADD_EQ:
-    len = AddBytes(to, len, "$PURPLE$+=$FD$\n");
-    goto binop;
-    break;
-  case IC_SUB_EQ:
-    len = AddBytes(to, len, "$PURPLE$-=$FD$\n");
-    goto binop;
-    break;
-  case IC_MUL_EQ:
-    len = AddBytes(to, len, "$PURPLE$*=$FD$\n");
-    goto binop;
-    break;
-  case IC_DIV_EQ:
-    len = AddBytes(to, len, "$PURPLE$/=$FD$\n");
-    goto binop;
-    break;
-  case IC_LSH_EQ:
-    len = AddBytes(to, len, "$PURPLE$<<=$FD$\n");
-    goto binop;
-    break;
-  case IC_RSH_EQ:
-    len = AddBytes(to, len, "$PURPLE$>>=$FD$\n");
-    goto binop;
-    break;
-  case IC_AND_EQ:
-    len = AddBytes(to, len, "$PURPLE$&=$FD$\n");
-    goto binop;
-    break;
-  case IC_OR_EQ:
-    len = AddBytes(to, len, "$PURPLE$|=$FD$\n");
-    goto binop;
-    break;
-  case IC_XOR_EQ:
-    len = AddBytes(to, len, "$PURPLE$^=$FD$\n");
-    goto binop;
-    break;
   case IC_DOT:
-    goto ret;
   case IC_ARROW:
-    goto ret;
-  case IC_MOD_EQ:
-    len = AddBytes(to, len, "$PURPLE$%%=$FD$\n");
-    goto binop;
+    return len;
   case IC_I64:
-    len = AddBytes(to, len, "$PURPLE$INT($LK,\"0x%llx\",A=\"AD:%lld\"$)$FD$\n",
-                   rpn->integer, rpn->integer);
-    goto ret;
+    return AddBytes(to, len, "$PURPLE$INT($LK,\"0x%llx\",A=\"AD:%lld\"$)$FD$\n",
+                    rpn->integer, rpn->integer);
   case IC_STR:
     len = AddBytes(to, len, "$PURPLE$STRING(%p)$FD$\n", rpn->misc->str);
     goto bytes;
   case IC_CHR:
-    len = AddBytes(to, len, "$PURPLE$CHAR(%02x)$FD$\n", rpn->integer);
-    goto ret;
+    return AddBytes(to, len, "$PURPLE$CHAR(%02x)$FD$\n", rpn->integer);
   case IC_F64:
-    len = AddBytes(to, len, "$PURPLE$FLOAT(%lf)$FD$\n", rpn->flt);
-    goto ret;
+    return AddBytes(to, len, "$PURPLE$FLOAT(%lf)$FD$\n", rpn->flt);
   case IC_ARRAY_ACC:
-  binop:
-    len = DolDocUnMacro(to, len, rpn);
-    len = DolDocDumpType(cc, to, len, rpn);
-    len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-    for (idx = 0; idx != 2; idx++) {
-      len = DolDocDumpIR(cc, to, len, rpn);
-      rpn = ICFwd(cc, rpn);
+    goto binop;
+  default: {
+    const IrDumpDesc *d = FindIrDumpDesc(rpn->op);
+    if (!d || !d->dd_name) {
+      printf("%lld\n", (long long)rpn->op);
+      abort();
     }
-    len = AddBytes(to, len, "$ID,-2$");
-    goto ret;
-  case IC_SQRT:
-    len = AddBytes(to, len, "$PURPLE$SQRT$FD$\n");
+    len = AddBytes(to, len, "$PURPLE$%s$FD$\n", d->dd_name);
+    if (d->kind == IRF_LEAF)
+      return len;
+    if (d->kind == IRF_SWIT) {
+      len = AddBytes(to, len, "$ID,2$");
+      len = DolDocDumpIR(cc, to, len, CIRFirstChild(cc, rpn));
+      return AddBytes(to, len, "$ID,-2$");
+    }
+    if (d->kind == IRF_BINOP)
+      goto binop;
     goto unop;
-    break;
-  case IC_SQR:
-    len = AddBytes(to, len, "$PURPLE$SQR$FD$\n");
-    goto unop;
-    break;
-  case IC_NEG:
-    len = AddBytes(to, len, "$PURPLE$-a$FD$\n");
-    goto unop;
-  case IC_POS:
-    len = AddBytes(to, len, "$PURPLE$+a$FD$\n");
-  unop:
-    len = DolDocUnMacro(to, len, rpn);
-    len = DolDocDumpType(cc, to, len, rpn);
-    len = AddBytes(to, len, "$ID,2$");
-    rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, (rpn)->idx)->next);
-    len = DolDocDumpIR(cc, to, len, rpn);
-    len = AddBytes(to, len, "$ID,-2$");
-    goto ret;
-  default:
-    printf("%lld\n", (long long)rpn->op);
-    abort();
   }
-  //???
-  __builtin_unreachable();
-ret:
-  return len;
+  }
+binop:
+  len = DolDocDumpType(cc, to, len, rpn);
+  len = AddBytes(to, len, "$ID,2$");
+  child = CIRFirstChild(cc, rpn);
+  len = DolDocDumpIR(cc, to, len, child);
+  len = DolDocDumpIR(cc, to, len, ICFwd(cc, child));
+  return AddBytes(to, len, "$ID,-2$");
+unop:
+  len = DolDocDumpType(cc, to, len, rpn);
+  len = AddBytes(to, len, "$ID,2$");
+  len = DolDocDumpIR(cc, to, len, CIRFirstChild(cc, rpn));
+  return AddBytes(to, len, "$ID,-2$");
 }
 
 static int64_t IsRightAssoc(int64_t ic) {
@@ -1478,7 +926,6 @@ int64_t ParseExpr(CCmpCtrl *ccmp, int64_t flags) {
   char *string;
   CMemberLst *local;
   CHashGlblVar *global_var;
-  CCodeMisc *misc;
   CHashClass *tc_class;
   CArrayDim dummy_dim;
 next:
@@ -2079,25 +1526,9 @@ next:
       string = PrsString(ccmp, &str_len);
       ic = CirNew(ccmp->code_ctrl);
       ic->op = IC_STR;
-      for (misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
-           ccmp->code_ctrl->code_misc != &misc->base;
-           misc = (CCodeMisc *)misc->base.next) {
-        if (misc->type == CMT_STRING)
-          if (misc->str_len == str_len)
-            if (0 == memcmp(misc->str, string, (size_t)str_len)) {
-              ic->misc = misc;
-              A_FREE(string);
-              goto found_str;
-            }
-      }
-      misc = CodeMiscNew(ccmp, CMT_STRING);
-      misc->str_len = str_len;
-      misc->str = string;
-      ic->misc = misc;
-    found_str:
+      ic->misc = InternStringMisc(ccmp, string, str_len);
       CirInsTail(ccmp->code_ctrl, ic);
       goto next;
-      break;
     case TK_CHR:
       binop_before = 0;
       ic = CirNew(ccmp->code_ctrl);
@@ -2110,125 +1541,29 @@ next:
     case TK_ERR: // TODO
       return 0;
       break;
-    case TK_INC_INC:
+    case TK_INC_INC:  type = IC_PRE_INC;  prec = 0;  goto emit_tok_op;
+    case TK_DEC_DEC:  type = IC_PRE_DEC;  prec = 0;  goto emit_tok_op;
+    case TK_LSH:      type = IC_LSH;      prec = 1;  goto emit_tok_op;
+    case TK_RSH:      type = IC_RSH;      prec = 1;  goto emit_tok_op;
+    case TK_LE:       type = IC_LE;       prec = 7;  goto emit_tok_op;
+    case TK_GE:       type = IC_GE;       prec = 7;  goto emit_tok_op;
+    case TK_EQ_EQ:    type = IC_EQ_EQ;    prec = 8;  goto emit_tok_op;
+    case TK_NE:       type = IC_NE;       prec = 8;  goto emit_tok_op;
+    case TK_AND_AND:  type = IC_AND_AND;  prec = 9;  goto emit_tok_op;
+    case TK_XOR_XOR:  type = IC_XOR_XOR;  prec = 10; goto emit_tok_op;
+    case TK_OR_OR:    type = IC_OR_OR;    prec = 11; goto emit_tok_op;
+    case TK_ADD_EQ:   type = IC_ADD_EQ;   prec = 12; goto emit_tok_op;
+    case TK_SUB_EQ:   type = IC_SUB_EQ;   prec = 12; goto emit_tok_op;
+    case TK_MUL_EQ:   type = IC_MUL_EQ;   prec = 12; goto emit_tok_op;
+    case TK_DIV_EQ:   type = IC_DIV_EQ;   prec = 12; goto emit_tok_op;
+    case TK_LSH_EQ:   type = IC_LSH_EQ;   prec = 12; goto emit_tok_op;
+    case TK_RSH_EQ:   type = IC_RSH_EQ;   prec = 12; goto emit_tok_op;
+    case TK_AND_EQ:   type = IC_AND_EQ;   prec = 12; goto emit_tok_op;
+    case TK_OR_EQ:    type = IC_OR_EQ;    prec = 12; goto emit_tok_op;
+    case TK_XOR_EQ:   type = IC_XOR_EQ;   prec = 12;
+    emit_tok_op:
       Lex(ccmp->lex);
-      binop_before = 1; // Consumes next arg like a binop
-      type = IC_PRE_INC;
-      prec = 0;
-      break;
-    case TK_DEC_DEC:
-      Lex(ccmp->lex);
-      binop_before = 1; // Consumes next arg like a binop
-      type = IC_PRE_DEC;
-      prec = 0;
-      break;
-    case TK_AND_AND:
-      Lex(ccmp->lex);
-      prec = 9;
       binop_before = 1;
-      type = IC_AND_AND;
-      break;
-    case TK_XOR_XOR:
-      Lex(ccmp->lex);
-      prec = 10;
-      binop_before = 1;
-      type = IC_XOR_XOR;
-      break;
-    case TK_OR_OR:
-      Lex(ccmp->lex);
-      prec = 11;
-      binop_before = 1;
-      type = IC_OR_OR;
-      break;
-    case TK_EQ_EQ:
-      Lex(ccmp->lex);
-      prec = 8;
-      binop_before = 1;
-      type = IC_EQ_EQ;
-      break;
-    case TK_NE:
-      Lex(ccmp->lex);
-      prec = 8;
-      binop_before = 1;
-      type = IC_NE;
-      break;
-    case TK_LE:
-      Lex(ccmp->lex);
-      prec = 7;
-      binop_before = 1;
-      type = IC_LE;
-      break;
-    case TK_GE:
-      Lex(ccmp->lex);
-      prec = 7;
-      binop_before = 1;
-      type = IC_GE;
-      break;
-    case TK_LSH:
-      Lex(ccmp->lex);
-      prec = 1;
-      binop_before = 1;
-      type = IC_LSH;
-      break;
-    case TK_RSH:
-      Lex(ccmp->lex);
-      prec = 1;
-      binop_before = 1;
-      type = IC_RSH;
-      break;
-    case TK_ADD_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_ADD_EQ;
-      break;
-    case TK_SUB_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_SUB_EQ;
-      break;
-    case TK_MUL_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_MUL_EQ;
-      break;
-    case TK_DIV_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_DIV_EQ;
-      break;
-    case TK_LSH_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_LSH_EQ;
-      break;
-    case TK_RSH_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_RSH_EQ;
-      break;
-    case TK_AND_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_AND_EQ;
-      break;
-    case TK_OR_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_OR_EQ;
-      break;
-    case TK_XOR_EQ:
-      Lex(ccmp->lex);
-      prec = 12;
-      binop_before = 1;
-      type = IC_XOR_EQ;
       break;
     case '?': {
       // Ternary (c ? a : b) and GNU Elvis (a ?: b)
@@ -2772,21 +2107,7 @@ not_label:
       ParseErr(ccmp, "'Print' function doesnt exist yet.");
     CirInsTail(ccmp->code_ctrl, rpn);
     (rpn = CirNew(ccmp->code_ctrl))->op = IC_STR;
-    for (misc = (CCodeMisc *)ccmp->code_ctrl->code_misc->next;
-         ccmp->code_ctrl->code_misc != &misc->base;
-         misc = (CCodeMisc *)misc->base.next) {
-      if (misc->type == CMT_STRING)
-        if (misc->str_len == str_len)
-          if (0 == memcmp(misc->str, string, (size_t)str_len)) {
-            A_FREE(string);
-            goto found_str;
-          }
-    }
-    misc = CodeMiscNew(ccmp, CMT_STRING);
-    misc->str_len = str_len;
-    misc->str = string;
-  found_str:
-    rpn->misc = misc;
+    rpn->misc = InternStringMisc(ccmp, string, str_len);
     argc = 1;
     CirInsTail(ccmp->code_ctrl, rpn);
     for (;;) {
@@ -2925,89 +2246,40 @@ static bool PrsTryConstEval(CCmpCtrl *ccmp, int64_t *out_i, double *out_f,
   return false;
 }
 
-int64_t PrsI64(CCmpCtrl *ccmp) {
-  int64_t res;
-  int64_t (*bin)(void);
-  union {
-    int64_t i;
-    double f;
-  } _if;
-  CIRNode *ret;
+static int64_t PrsConstEvalNum(CCmpCtrl *ccmp, int want_f64, double *out_f) {
+  int64_t res = 0;
+  double fres = 0.0;
   CHashFun *fun = ccmp->cur_fun;
   ccmp->cur_fun = NULL;
   CodeCtrlPush(ccmp);
   ParseExpr(ccmp, PEF_NO_COMMA);
-  ret = CirNewTail(ccmp->code_ctrl);
+  CIRNode *ret = CirNewTail(ccmp->code_ctrl);
   ret->op = IC_RET;
   CirInsTail(ccmp->code_ctrl, ret);
-  {
-    int64_t ci = 0;
-    double cf = 0;
-    bool isf = false;
-    if (PrsTryConstEval(ccmp, &ci, &cf, &isf)) {
-      CodeCtrlPop(ccmp);
-      ccmp->cur_fun = fun;
-      return isf ? (int64_t)cf : ci;
-    }
-  }
-  bin = (int64_t (*)(void))Compile(ccmp, NULL, NULL, ccmp->final_hc);
-  int old = SetWriteNP(1);
-  if (AssignRawTypeToNode(
-          ccmp, CIR_AT(ccmp->code_ctrl->ir,
-                       CIR_AT(ccmp->code_ctrl->ir, (CIR_HEAD_NODE(ccmp->code_ctrl))->idx)
-                           ->next)) != RT_F64) {
-    res = FFI_CALL_TOS_0(bin);
+  int64_t ci = 0;
+  double cf = 0.0;
+  bool isf = false;
+  if (PrsTryConstEval(ccmp, &ci, &cf, &isf)) {
+    res = isf ? (int64_t)cf : ci;
+    fres = isf ? cf : (double)ci;
   } else {
-    _if.i = FFI_CALL_TOS_0(bin);
-    res = _if.f;
+    int64_t (*bin)(void) = (int64_t (*)(void))Compile(ccmp, NULL, NULL, ccmp->final_hc);
+    int old = SetWriteNP(1);
+    int64_t raw = AssignRawTypeToNode(ccmp, CIRFirstChild(ccmp->code_ctrl, CIR_HEAD_NODE(ccmp->code_ctrl)));
+    union { int64_t i; double f; } u = {.i = FFI_CALL_TOS_0(bin)};
+    SetWriteNP(old);
+    res = (raw == RT_F64) ? (int64_t)u.f : u.i;
+    fres = (raw == RT_F64) ? u.f : (double)u.i;
   }
-  SetWriteNP(old);
   CodeCtrlPop(ccmp);
-  ccmp->cur_fun = fun; // Restore
+  ccmp->cur_fun = fun;
+  if (want_f64 && out_f)
+    *out_f = fres;
   return res;
 }
 
-double PrsF64(CCmpCtrl *ccmp) {
-  double res;
-  int64_t (*bin)(void);
-  union {
-    int64_t i;
-    double f;
-  } _if;
-  CIRNode *ret;
-  CHashFun *fun = ccmp->cur_fun;
-  ccmp->cur_fun = NULL;
-  CodeCtrlPush(ccmp);
-  ParseExpr(ccmp, PEF_NO_COMMA);
-  ret = CirNewTail(ccmp->code_ctrl);
-  ret->op = IC_RET;
-  CirInsTail(ccmp->code_ctrl, ret);
-  {
-    int64_t ci = 0;
-    double cf = 0;
-    bool isf = false;
-    if (PrsTryConstEval(ccmp, &ci, &cf, &isf)) {
-      CodeCtrlPop(ccmp);
-      ccmp->cur_fun = fun;
-      return isf ? cf : (double)ci;
-    }
-  }
-  bin = (int64_t (*)(void))Compile(ccmp, NULL, NULL, ccmp->final_hc);
-  int old = SetWriteNP(1);
-  if (AssignRawTypeToNode(
-          ccmp, CIR_AT(ccmp->code_ctrl->ir,
-                       CIR_AT(ccmp->code_ctrl->ir, (CIR_HEAD_NODE(ccmp->code_ctrl))->idx)
-                           ->next)) != RT_F64) {
-    res = FFI_CALL_TOS_0(bin);
-  } else {
-    _if.i = FFI_CALL_TOS_0(bin);
-    res = _if.f;
-  }
-  SetWriteNP(old);
-  CodeCtrlPop(ccmp);
-  ccmp->cur_fun = fun;
-  return res;
-}
+int64_t PrsI64(CCmpCtrl *ccmp) { return PrsConstEvalNum(ccmp, 0, NULL); }
+double PrsF64(CCmpCtrl *ccmp) { double f = 0.0; PrsConstEvalNum(ccmp, 1, &f); return f; }
 
 int64_t PrsArrayDim(CCmpCtrl *ccmp, CArrayDim *to) {
   int64_t dim;
@@ -3541,205 +2813,119 @@ ret:
   return 1;
 }
 
-int64_t PrsWhile(CCmpCtrl *ccmp) { // YES
-  CIRNode *ic;
-  CCodeMisc *old_break_to, *break_to, *enter_label;
-  if (PrsKw(ccmp, TK_KW_WHILE)) {
-    old_break_to = ccmp->code_ctrl->break_to; // Restored
-    break_to = ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
-    enter_label = CodeMiscNew(ccmp, CMT_LABEL);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_LABEL,
-                              .misc = enter_label,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    if (ccmp->lex->cur_tok != '(')
-      ParseErr(ccmp, "Expected a '('.");
-    Lex(ccmp->lex);
-    if (!ParseExpr(ccmp, 0))
-      ParseErr(ccmp, "Expected expression.");
-    (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
-    CirInsTail(ccmp->code_ctrl, ic);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_GOTO_IF,
-                              .misc = break_to,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    if (ccmp->lex->cur_tok != ')')
-      ParseErr(ccmp, "Expected a ')'.");
-    Lex(ccmp->lex);
-    if (!PrsStmt(ccmp)) {
-      ParseErr(ccmp, "Expected expression.");
-    }
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_GOTO,
-                              .misc = enter_label,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_LABEL,
-                              .misc = break_to,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    ccmp->code_ctrl->break_to = old_break_to;
-    return 1;
-  }
-  return 0;
+static inline void EmitOp(CCmpCtrl *ccmp, int64_t op) {
+  CIRNode *ic = CirNew(ccmp->code_ctrl);
+  ic->op = op;
+  CirInsTail(ccmp->code_ctrl, ic);
+}
+
+static inline void EmitBranch(CCmpCtrl *ccmp, int64_t op, CCodeMisc *lbl) {
+  CIRNode *ic = CirNew(ccmp->code_ctrl);
+  CirSet(ic, (CIRNode){.op = op, .misc = lbl});
+  CirInsTail(ccmp->code_ctrl, ic);
+}
+
+static inline void ExpectTok(CCmpCtrl *ccmp, int64_t tok, const char *msg) {
+  if (ccmp->lex->cur_tok != tok)
+    ParseErr(ccmp, "%s", msg);
+  Lex(ccmp->lex);
+}
+
+int64_t PrsWhile(CCmpCtrl *ccmp) {
+  if (!PrsKw(ccmp, TK_KW_WHILE))
+    return 0;
+  CCodeMisc *old_break = ccmp->code_ctrl->break_to;
+  CCodeMisc *break_to = ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
+  CCodeMisc *enter = CodeMiscNew(ccmp, CMT_LABEL);
+  EmitBranch(ccmp, IC_LABEL, enter);
+  ExpectTok(ccmp, '(', "Expected a '('.");
+  if (!ParseExpr(ccmp, 0))
+    ParseErr(ccmp, "Expected expression.");
+  EmitOp(ccmp, IC_LNOT);
+  EmitBranch(ccmp, IC_GOTO_IF, break_to);
+  ExpectTok(ccmp, ')', "Expected a ')'.");
+  if (!PrsStmt(ccmp))
+    ParseErr(ccmp, "Expected expression.");
+  EmitBranch(ccmp, IC_GOTO, enter);
+  EmitBranch(ccmp, IC_LABEL, break_to);
+  ccmp->code_ctrl->break_to = old_break;
+  return 1;
 }
 
 int64_t PrsDo(CCmpCtrl *ccmp) {
-  CIRNode *ic;
-  CCodeMisc *old_break_to, *enter_label;
-  if (PrsKw(ccmp, TK_KW_DO)) {
-    enter_label = CodeMiscNew(ccmp, CMT_LABEL);
-    old_break_to = ccmp->code_ctrl->break_to; // Restored
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_LABEL,
-                              .misc = enter_label,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
-    PrsStmt(ccmp);
-    if (!PrsKw(ccmp, TK_KW_WHILE))
-      ParseErr(ccmp, "Expected a 'while'.");
-    if (ccmp->lex->cur_tok != '(')
-      ParseErr(ccmp, "Expected a '('.");
-    Lex(ccmp->lex);
-    if (!ParseExpr(ccmp, 0))
-      ParseErr(ccmp, "Expected expression.");
-    if (ccmp->lex->cur_tok != ')')
-      ParseErr(ccmp, "Expected a ')'.");
-    Lex(ccmp->lex);
-    if (ccmp->lex->cur_tok != ';')
-      ParseErr(ccmp, "Expected a ';'.");
-    Lex(ccmp->lex);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_GOTO_IF,
-                              .misc = enter_label,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_LABEL,
-                              .misc = ccmp->code_ctrl->break_to,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    ccmp->code_ctrl->break_to = old_break_to;
-    return 1;
-  }
-  return 0;
+  if (!PrsKw(ccmp, TK_KW_DO))
+    return 0;
+  CCodeMisc *enter = CodeMiscNew(ccmp, CMT_LABEL);
+  CCodeMisc *old_break = ccmp->code_ctrl->break_to;
+  EmitBranch(ccmp, IC_LABEL, enter);
+  ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
+  PrsStmt(ccmp);
+  if (!PrsKw(ccmp, TK_KW_WHILE))
+    ParseErr(ccmp, "Expected a 'while'.");
+  ExpectTok(ccmp, '(', "Expected a '('.");
+  if (!ParseExpr(ccmp, 0))
+    ParseErr(ccmp, "Expected expression.");
+  ExpectTok(ccmp, ')', "Expected a ')'.");
+  ExpectTok(ccmp, ';', "Expected a ';'.");
+  EmitBranch(ccmp, IC_GOTO_IF, enter);
+  EmitBranch(ccmp, IC_LABEL, ccmp->code_ctrl->break_to);
+  ccmp->code_ctrl->break_to = old_break;
+  return 1;
 }
 
-int64_t PrsFor(CCmpCtrl *ccmp) { // YES
-  CIRNode *ic;
-  CCodeMisc *break_to, *old_break_to, *enter_label;
-  CCodeCtrl *cctrl = NULL;
-  if (PrsKw(ccmp, TK_KW_FOR)) {
-    old_break_to = ccmp->code_ctrl->break_to; //.Restored
-    break_to = CodeMiscNew(ccmp, CMT_LABEL);
-    ccmp->code_ctrl->break_to = break_to;
-    if (ccmp->lex->cur_tok != '(')
-      ParseErr(ccmp, "Expected a '('.");
-    Lex(ccmp->lex);
-    if (!ParseExpr(ccmp, 0)) {
-      // Do nothing
-    }
-    if (ccmp->lex->cur_tok != ';')
-      ParseErr(ccmp, "Expected a ';'.");
-    Lex(ccmp->lex);
-    enter_label = CodeMiscNew(ccmp, CMT_LABEL);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_LABEL,
-                              .misc = enter_label,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    if (!ParseExpr(ccmp, 0)) {
-      ParseErr(ccmp, "Expected a condition.");
-    }
-    (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
-    CirInsTail(ccmp->code_ctrl, ic);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_GOTO_IF,
-                              .misc = break_to,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    if (ccmp->lex->cur_tok != ';')
-      ParseErr(ccmp, "Expected a ';'.");
-    Lex(ccmp->lex);
-    if (ccmp->lex->cur_tok != ')') {
-      CodeCtrlPush(ccmp);
-      ParseExpr(ccmp, 0);
-      cctrl = CodeCtrlPopNoFree(ccmp);
-    }
-    if (ccmp->lex->cur_tok != ')')
-      ParseErr(ccmp, "Expected a ')'.");
-    Lex(ccmp->lex);
-    PrsStmt(ccmp);
-    if (cctrl) {
-      CodeCtrlAppend(ccmp, cctrl);
-      CodeCtrlDel(cctrl);
-    }
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_GOTO,
-                              .misc = enter_label,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                              .op = IC_LABEL,
-                              .misc = break_to,
-                          });
-    CirInsTail(ccmp->code_ctrl, ic);
-    ccmp->code_ctrl->break_to = old_break_to;
-    return 1;
+int64_t PrsFor(CCmpCtrl *ccmp) {
+  if (!PrsKw(ccmp, TK_KW_FOR))
+    return 0;
+  CCodeMisc *old_break = ccmp->code_ctrl->break_to;
+  CCodeMisc *break_to = ccmp->code_ctrl->break_to = CodeMiscNew(ccmp, CMT_LABEL);
+  CCodeMisc *enter = CodeMiscNew(ccmp, CMT_LABEL);
+  CCodeCtrl *step = NULL;
+  ExpectTok(ccmp, '(', "Expected a '('.");
+  ParseExpr(ccmp, 0);
+  ExpectTok(ccmp, ';', "Expected a ';'.");
+  EmitBranch(ccmp, IC_LABEL, enter);
+  if (!ParseExpr(ccmp, 0))
+    ParseErr(ccmp, "Expected a condition.");
+  EmitOp(ccmp, IC_LNOT);
+  EmitBranch(ccmp, IC_GOTO_IF, break_to);
+  ExpectTok(ccmp, ';', "Expected a ';'.");
+  if (ccmp->lex->cur_tok != ')') {
+    CodeCtrlPush(ccmp);
+    ParseExpr(ccmp, 0);
+    step = CodeCtrlPopNoFree(ccmp);
   }
-  return 0;
+  ExpectTok(ccmp, ')', "Expected a ')'.");
+  PrsStmt(ccmp);
+  if (step) {
+    CodeCtrlAppend(ccmp, step);
+    CodeCtrlDel(step);
+  }
+  EmitBranch(ccmp, IC_GOTO, enter);
+  EmitBranch(ccmp, IC_LABEL, break_to);
+  ccmp->code_ctrl->break_to = old_break;
+  return 1;
 }
 
 int64_t PrsIf(CCmpCtrl *ccmp) {
-  CIRNode *ic;
-  CCodeMisc *misc, *misc2;
-  if (PrsKw(ccmp, TK_KW_IF)) {
-    if (ccmp->lex->cur_tok != '(')
-      ParseErr(ccmp, "Expected a '('.");
-    Lex(ccmp->lex);
-    ParseExpr(ccmp, 0);
-    (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
-    CirInsTail(ccmp->code_ctrl, ic);
-    (ic = CirNew(ccmp->code_ctrl))->op = IC_GOTO_IF;
-    CirInsTail(ccmp->code_ctrl, ic);
-    misc = CodeMiscNew(ccmp, CMT_LABEL);
-    ic->misc = misc;
-    if (ccmp->lex->cur_tok != ')')
-      ParseErr(ccmp, "Expected a ')'.");
-    Lex(ccmp->lex);
+  if (!PrsKw(ccmp, TK_KW_IF))
+    return 0;
+  CCodeMisc *lbl_else = CodeMiscNew(ccmp, CMT_LABEL);
+  ExpectTok(ccmp, '(', "Expected a '('.");
+  ParseExpr(ccmp, 0);
+  EmitOp(ccmp, IC_LNOT);
+  EmitBranch(ccmp, IC_GOTO_IF, lbl_else);
+  ExpectTok(ccmp, ')', "Expected a ')'.");
+  PrsStmt(ccmp);
+  if (PrsKw(ccmp, TK_KW_ELSE)) {
+    CCodeMisc *lbl_end = CodeMiscNew(ccmp, CMT_LABEL);
+    EmitBranch(ccmp, IC_GOTO, lbl_end);
+    EmitBranch(ccmp, IC_LABEL, lbl_else);
     PrsStmt(ccmp);
-    if (PrsKw(ccmp, TK_KW_ELSE)) {
-      misc2 = CodeMiscNew(ccmp, CMT_LABEL);
-      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                                .op = IC_GOTO,
-                                .misc = misc2,
-                            });
-      CirInsTail(ccmp->code_ctrl, ic);
-      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                                .op = IC_LABEL,
-                                .misc = misc,
-                            });
-      CirInsTail(ccmp->code_ctrl, ic);
-      PrsStmt(ccmp);
-      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                                .op = IC_LABEL,
-                                .misc = misc2,
-                            });
-      CirInsTail(ccmp->code_ctrl, ic);
-    } else {
-      CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){
-                                .op = IC_LABEL,
-                                .misc = misc,
-                            });
-      CirInsTail(ccmp->code_ctrl, ic);
-    }
-    return 1;
+    EmitBranch(ccmp, IC_LABEL, lbl_end);
+  } else {
+    EmitBranch(ccmp, IC_LABEL, lbl_else);
   }
-  return 0;
+  return 1;
 }
 
 #define BETWEEN(a, min, max)                                                   \
@@ -4252,46 +3438,23 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);
   }
   }
-ret:
-  switch (rpn->raw) {
-    break;
-  case RT_U0:
+ret:;
+  static const char *const rt_names[] = {
+      [RT_I8i] = "I8i",   [RT_U8i] = "U8i",   [RT_I16i] = "I16i",
+      [RT_U16i] = "U16i", [RT_I32i] = "I32i", [RT_U32i] = "U32i",
+      [RT_I64i] = "I64i", [RT_U64i] = "U64i", [RT_F64] = "F64",
+  };
+  if (rpn->raw == RT_U0) {
     name = "U0";
-    break;
-  case RT_I8i:
-    name = "I8i";
-    break;
-  case RT_U8i:
-    name = "U8i";
-    break;
-  case RT_I16i:
-    name = "I16i";
-    break;
-  case RT_U16i:
-    name = "U16i";
-    break;
-  case RT_I32i:
-    name = "I32i";
-    break;
-  case RT_U32i:
-    name = "U32i";
-    break;
-  case RT_I64i:
-    name = "I64i";
-    break;
-  case RT_U64i:
-    name = "U64i";
-    break;
-  case RT_F64:
-    name = "F64";
-    break;
-  case RT_PTR:
+  } else if (rpn->raw == RT_PTR) {
     if (CIR_Class(rpn))
       return rpn->raw;
-    else
-      name = "U8i";
-    break;
-  default:
+    name = "U8i";
+  } else if (rpn->raw >= 0 &&
+             (size_t)rpn->raw < sizeof(rt_names) / sizeof(rt_names[0]) &&
+             rt_names[rpn->raw]) {
+    name = (char *)rt_names[rpn->raw];
+  } else {
     return 0;
   }
   CIR_SetClass(rpn, (CHashClass *)HashFind(name, Fs->hash_table, HTT_CLASS, 1));
@@ -4330,21 +3493,13 @@ static void PrsMembers(CCmpCtrl *cctrl, CHashClass *bungis, int64_t flags,
     while (cctrl->lex->cur_tok != '}') {
       if (cctrl->lex->cur_tok == ';') {
         Lex(cctrl->lex);
-      } else if (PrsKw(cctrl, TK_KW_UNION)) {
+      } else if (PeekKw(cctrl, TK_KW_UNION) || PeekKw(cctrl, TK_KW_CLASS)) {
+        // Anonymous nested union or class (e.g., big-endian sub-byte padding).
+        int64_t is_union = PeekKw(cctrl, TK_KW_UNION);
+        Lex(cctrl->lex);
         if (cctrl->lex->cur_tok == '{') {
           int64_t sub_off = *off;
-          PrsMembers(cctrl, bungis, flags | PRSF_UNION, &sub_off);
-          if (!(flags & PRSF_UNION))
-            *off = sub_off;
-          else if (union_end < sub_off)
-            union_end = sub_off;
-        }
-      } else if (PrsKw(cctrl, TK_KW_CLASS)) {
-        /* Anonymous nested class inside a union (e.g., big-endian sub-byte
-         * padding so CDocEntryBase.type_u8 aliases the LSB of U32 type). */
-        if (cctrl->lex->cur_tok == '{') {
-          int64_t sub_off = *off;
-          PrsMembers(cctrl, bungis, flags & ~PRSF_UNION, &sub_off);
+          PrsMembers(cctrl, bungis, is_union ? (flags | PRSF_UNION) : (flags & ~PRSF_UNION), &sub_off);
           if (!(flags & PRSF_UNION))
             *off = sub_off;
           else if (union_end < sub_off)
@@ -4739,21 +3894,11 @@ int64_t PrsSwitch(CCmpCtrl *cctrl) {
     }
   }
   if (!(lb_dft->flags & CMF_DEFINED)) {
-    // Make a end label
-    CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
-                                 .op = IC_LABEL,
-                                 .misc = lb_dft = CodeMiscNew(cctrl, CMT_LABEL),
-                             });
-    CirInsTail(cctrl->code_ctrl, label);
+    lb_dft = CodeMiscNew(cctrl, CMT_LABEL);
+    EmitBranch(cctrl, IC_LABEL, lb_dft);
     ++switch_ir->length;
   }
-  // Define lb_exit
-  // Make a end label
-  CirSet(label = CirNew(cctrl->code_ctrl), (CIRNode){
-                               .op = IC_LABEL,
-                               .misc = lb_exit,
-                           });
-  CirInsTail(cctrl->code_ctrl, label);
+  EmitBranch(cctrl, IC_LABEL, lb_exit);
   ++switch_ir->length;
 
   Lex(cctrl->lex);

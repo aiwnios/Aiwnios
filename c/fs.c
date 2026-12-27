@@ -201,37 +201,23 @@ static int win_nt_fs_init(void) {
   st = win_nt_fs.state;
   if (st == 0) {
     HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    int ok = 0;
     if (ntdll) {
-      win_nt_fs.query_attrs = (AiwnNtQueryAttributesFileFn)(void *)GetProcAddress(
-          ntdll, "NtQueryAttributesFile");
-      win_nt_fs.query_full_attrs =
-          (AiwnNtQueryFullAttributesFileFn)(void *)GetProcAddress(
-              ntdll, "NtQueryFullAttributesFile");
-      win_nt_fs.open_file =
-          (AiwnNtOpenFileFn)(void *)GetProcAddress(ntdll, "NtOpenFile");
-      win_nt_fs.create_file =
-          (AiwnNtCreateFileFn)(void *)GetProcAddress(ntdll, "NtCreateFile");
-      win_nt_fs.query_dir = (AiwnNtQueryDirectoryFileFn)(void *)GetProcAddress(
-          ntdll, "NtQueryDirectoryFile");
-      win_nt_fs.query_info = (AiwnNtQueryInformationFileFn)(void *)GetProcAddress(
-          ntdll, "NtQueryInformationFile");
-      win_nt_fs.read_file =
-          (AiwnNtReadFileFn)(void *)GetProcAddress(ntdll, "NtReadFile");
-      win_nt_fs.write_file =
-          (AiwnNtWriteFileFn)(void *)GetProcAddress(ntdll, "NtWriteFile");
-      win_nt_fs.close_handle =
-          (AiwnNtCloseFn)(void *)GetProcAddress(ntdll, "NtClose");
-      win_nt_fs.dos_to_nt = (AiwnRtlDosPathToNtPathFn)(void *)GetProcAddress(
-          ntdll, "RtlDosPathNameToNtPathName_U_WithStatus");
-      win_nt_fs.free_ustr = (AiwnRtlFreeUnicodeStringFn)(void *)GetProcAddress(
-          ntdll, "RtlFreeUnicodeString");
+#define LOAD_NT(field, type, name)                                             \
+  ((win_nt_fs.field = (type)(void *)GetProcAddress(ntdll, (name))) != NULL)
+      ok = LOAD_NT(query_attrs, AiwnNtQueryAttributesFileFn, "NtQueryAttributesFile") &
+           LOAD_NT(query_full_attrs, AiwnNtQueryFullAttributesFileFn, "NtQueryFullAttributesFile") &
+           LOAD_NT(open_file, AiwnNtOpenFileFn, "NtOpenFile") &
+           LOAD_NT(create_file, AiwnNtCreateFileFn, "NtCreateFile") &
+           LOAD_NT(query_dir, AiwnNtQueryDirectoryFileFn, "NtQueryDirectoryFile") &
+           LOAD_NT(query_info, AiwnNtQueryInformationFileFn, "NtQueryInformationFile") &
+           LOAD_NT(read_file, AiwnNtReadFileFn, "NtReadFile") &
+           LOAD_NT(write_file, AiwnNtWriteFileFn, "NtWriteFile") &
+           LOAD_NT(close_handle, AiwnNtCloseFn, "NtClose") &
+           LOAD_NT(dos_to_nt, AiwnRtlDosPathToNtPathFn, "RtlDosPathNameToNtPathName_U_WithStatus") &
+           LOAD_NT(free_ustr, AiwnRtlFreeUnicodeStringFn, "RtlFreeUnicodeString");
+#undef LOAD_NT
     }
-    int ok = win_nt_fs.query_attrs && win_nt_fs.query_full_attrs &&
-             win_nt_fs.open_file && win_nt_fs.create_file &&
-             win_nt_fs.query_dir && win_nt_fs.query_info &&
-             win_nt_fs.read_file && win_nt_fs.write_file &&
-             win_nt_fs.close_handle && win_nt_fs.dos_to_nt &&
-             win_nt_fs.free_ustr;
     st = ok ? 1 : -1;
     __atomic_store_n(&win_nt_fs.state, st, __ATOMIC_RELEASE);
   }
@@ -354,28 +340,6 @@ static char *aiwn_stpcpy_ch(char *p, char *end, char ch) {
   *p++ = ch;
   *p = '\0';
   return p;
-}
-
-static char *aiwn_stpcpy_u64(char *p, char *end, uint64_t val) {
-  if (p >= end)
-    return p;
-  char tmp[24];
-  size_t n = 0;
-  do {
-    tmp[n++] = (char)('0' + (val % 10u));
-    val /= 10u;
-  } while (val);
-  size_t avail = (size_t)(end - p);
-  if (n >= avail) {
-    for (size_t i = 0; i + 1 < avail; i++)
-      p[i] = tmp[n - 1u - i];
-    end[-1] = '\0';
-    return end;
-  }
-  for (size_t i = 0; i < n; i++)
-    p[i] = tmp[n - 1u - i];
-  p[n] = '\0';
-  return p + n;
 }
 
 /* Assemble `<mount><pwd>[/<name>]` directly into caller storage so synchronous
@@ -1551,201 +1515,6 @@ int64_t VFsDirMk(char *f) {
 #else
   return VFsCd(f, 1);
 #endif
-}
-
-// Creates a virtual drive by a template
-#ifdef AIWN_FS_TEST_HOOKS
-int (*aiwn_fs_test_fail_copy_alloc)(void) = NULL;
-#endif
-
-static char *fs_join_path(const char *a, char sep, const char *b) {
-  if (!a || !b)
-    return NULL;
-  size_t len_a = strlen(a);
-  size_t len_b = strlen(b);
-  size_t need_sep =
-      (sep != '\0' && len_a > 0 && a[len_a - 1] != '/' && a[len_a - 1] != '\\')
-          ? 1u
-          : 0u;
-  if (len_a > SIZE_MAX - need_sep - 1u ||
-      len_b > SIZE_MAX - (len_a + need_sep + 1u))
-    return NULL;
-  size_t cap = len_a + need_sep + len_b + 1u;
-  char *out = (char *)malloc(cap);
-  if (!out)
-    return NULL;
-  char *end = out + cap;
-  char *p = aiwn_stpcpy(out, end, a);
-  if (need_sep)
-    p = aiwn_stpcpy_ch(p, end, sep);
-  p = aiwn_stpcpy(p, end, b);
-  if (p == end) {
-    free(out);
-    return NULL;
-  }
-  return out;
-}
-
-static char *fs_format_suffix_u64(const char *base, const char *tag,
-                                  uint64_t num) {
-  if (!base || !tag)
-    return NULL;
-  size_t len_base = strlen(base);
-  size_t len_tag = strlen(tag);
-  if (len_base > SIZE_MAX - 21u || len_tag > SIZE_MAX - len_base - 21u)
-    return NULL;
-  size_t cap = len_base + len_tag + 21u;
-  char *out = (char *)malloc(cap);
-  if (!out)
-    return NULL;
-  char *end = out + cap;
-  char *p = aiwn_stpcpy(out, end, base);
-  p = aiwn_stpcpy(p, end, tag);
-  p = aiwn_stpcpy_u64(p, end, num);
-  if (p == end) {
-    free(out);
-    return NULL;
-  }
-  return out;
-}
-
-static char *fs_strip_trailing_seps(const char *path) {
-  if (!path || !*path)
-    return NULL;
-  size_t len = strlen(path);
-  while (len > 1 && (path[len - 1] == '/' || path[len - 1] == '\\')) {
-#ifdef _WIN64
-    if (len == 3 && path[1] == ':')
-      break;
-#endif
-    len--;
-  }
-  char *out = (char *)malloc(len + 1u);
-  if (!out)
-    return NULL;
-  memcpy(out, path, len);
-  out[len] = '\0';
-  return out;
-}
-
-static int fs_mkdir_parents(const char *path) {
-  if (!path || !*path)
-    return -1;
-  size_t len = strlen(path);
-  char *buf = (char *)malloc(len + 1u);
-  if (!buf)
-    return -1;
-  char *end = buf + len + 1u;
-  if (aiwn_stpcpy(buf, end, path) == end) {
-    free(buf);
-    return -1;
-  }
-  for (size_t i = 1; i < len; i++) {
-#ifdef _WIN64
-    int is_sep = (buf[i] == '\\' || buf[i] == '/');
-#else
-    int is_sep = (buf[i] == '/');
-#endif
-    if (!is_sep)
-      continue;
-#ifdef _WIN64
-    if (i == 2 && buf[1] == ':')
-      continue;
-#endif
-    char saved = buf[i];
-    buf[i] = '\0';
-    if (!__FExists(buf)) {
-      if (mkdir(buf, 0700) != 0 && !(errno == EEXIST && __FIsDir(buf))) {
-        free(buf);
-        return -1;
-      }
-    } else if (!__FIsDir(buf)) {
-      free(buf);
-      return -1;
-    }
-    buf[i] = saved;
-  }
-  free(buf);
-  return 0;
-}
-
-static int RemoveDirHost(const char *path) {
-  if (!path || !__FExists(path))
-    return 0;
-#ifdef _WIN64
-  const char delim = '\\';
-  DWORD attr = GetFileAttributesA(path);
-  int is_dir = (attr != INVALID_FILE_ATTRIBUTES) &&
-               (attr & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
-               (attr & FILE_ATTRIBUTE_REPARSE_POINT) == 0;
-#else
-  const char delim = '/';
-  struct stat st;
-  int is_dir = (lstat(path, &st) == 0) && S_ISDIR(st.st_mode);
-#endif
-  if (!is_dir)
-    return remove(path) == 0 ? 0 : -1;
-
-  DIR *d = opendir(path);
-  if (!d)
-    return -1;
-  int rc = 0;
-  struct dirent *ent;
-  while (1) {
-    errno = 0;
-    ent = readdir(d);
-    if (!ent) {
-      if (errno != 0)
-        rc = -1;
-      break;
-    }
-    if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
-      continue;
-    char *child = fs_join_path(path, delim, ent->d_name);
-    if (!child) {
-      rc = -1;
-      continue;
-    }
-    if (RemoveDirHost(child) != 0)
-      rc = -1;
-    free(child);
-  }
-  if (closedir(d) != 0)
-    rc = -1;
-  if (rmdir(path) != 0)
-    rc = -1;
-  return rc;
-}
-
-static int CopyFileHost(const char *dst, const char *src, char *io_buf,
-                        size_t io_buf_sz) {
-  FILE *read_f = fopen(src, "rb");
-  if (!read_f)
-    return -1;
-  FILE *write_f = fopen(dst, "wb");
-  if (!write_f) {
-    fclose(read_f);
-    return -1;
-  }
-
-  int rc = 0;
-  size_t r;
-  while ((r = fread(io_buf, 1, io_buf_sz, read_f)) > 0) {
-    size_t w = fwrite(io_buf, 1, r, write_f);
-    if (w != r || ferror(write_f)) {
-      rc = -1;
-      break;
-    }
-    if (r < io_buf_sz)
-      break;
-  }
-  if (ferror(read_f) || ferror(write_f))
-    rc = -1;
-  if (fclose(read_f) != 0)
-    rc = -1;
-  if (fclose(write_f) != 0)
-    rc = -1;
-  return rc;
 }
 
 /* Pick the boot drive (the directory holding HCRT2.BIN). There is no

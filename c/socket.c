@@ -466,73 +466,39 @@ void NetClose(int64_t s) {
 #endif
 }
 
-int64_t NetWrite(int64_t s, char *data, int64_t len) {
+static inline int64_t net_finish(int64_t r) {
+  if (r < 0)
+    return record_sys_err();
+  tls_last_net_err = NET_OK;
+  return r;
+}
+
+static int64_t net_stream_io(int64_t s, char *data, int64_t len, int is_write) {
   if (len < 0 || !data)
     return record_err_code(NET_ERR);
   if (len == 0)
     return 0;
 #ifdef _WIN32
   int chunk = len > INT_MAX ? INT_MAX : (int)len;
-  int r = send((SOCKET)s, data, chunk, 0);
-  if (r < 0)
-    return record_sys_err();
-  tls_last_net_err = NET_OK;
-  return r;
-#elif AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  return net_finish(is_write ? send((SOCKET)s, data, chunk, 0)
+                             : recv((SOCKET)s, data, chunk, 0));
+#else
+#  if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
   int ring_res;
-  if (AiwnRingStreamIO((int)s, data, len, true, &ring_res)) {
+  if (AiwnRingStreamIO((int)s, data, len, is_write, &ring_res)) {
     if (ring_res < 0)
       return record_err_code(map_sys_err(-ring_res));
     tls_last_net_err = NET_OK;
     return ring_res;
   }
-  ssize_t r = send((int)s, data, (size_t)len, MSG_NOSIGNAL);
-  if (r < 0)
-    return record_sys_err();
-  tls_last_net_err = NET_OK;
-  return (int64_t)r;
-#else
-  ssize_t r = send((int)s, data, (size_t)len, MSG_NOSIGNAL);
-  if (r < 0)
-    return record_sys_err();
-  tls_last_net_err = NET_OK;
-  return (int64_t)r;
+#  endif
+  return net_finish(is_write ? send((int)s, data, (size_t)len, MSG_NOSIGNAL)
+                             : recv((int)s, data, (size_t)len, 0));
 #endif
 }
 
-int64_t NetRead(int64_t s, char *data, int64_t len) {
-  if (len < 0 || !data)
-    return record_err_code(NET_ERR);
-  if (len == 0)
-    return 0;
-#ifdef _WIN32
-  int chunk = len > INT_MAX ? INT_MAX : (int)len;
-  int r = recv((SOCKET)s, data, chunk, 0);
-  if (r < 0)
-    return record_sys_err();
-  tls_last_net_err = NET_OK;
-  return r;
-#elif AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
-  int ring_res;
-  if (AiwnRingStreamIO((int)s, data, len, false, &ring_res)) {
-    if (ring_res < 0)
-      return record_err_code(map_sys_err(-ring_res));
-    tls_last_net_err = NET_OK;
-    return ring_res;
-  }
-  ssize_t r = recv((int)s, data, (size_t)len, 0);
-  if (r < 0)
-    return record_sys_err();
-  tls_last_net_err = NET_OK;
-  return (int64_t)r;
-#else
-  ssize_t r = recv((int)s, data, (size_t)len, 0);
-  if (r < 0)
-    return record_sys_err();
-  tls_last_net_err = NET_OK;
-  return (int64_t)r;
-#endif
-}
+int64_t NetWrite(int64_t s, char *data, int64_t len) { return net_stream_io(s, data, len, 1); }
+int64_t NetRead(int64_t s, char *data, int64_t len)  { return net_stream_io(s, data, len, 0); }
 
 int64_t NetSendVec(int64_t s, char **bufs, int64_t *lens, int64_t count) {
   if (!bufs || !lens || count <= 0)
@@ -610,39 +576,58 @@ int64_t NetSendVec(int64_t s, char **bufs, int64_t *lens, int64_t count) {
 #endif
 }
 
-int64_t NetSetOpt(int64_t s, int64_t opt, int64_t val) {
-  int v = (int)val;
-  int rc = 0;
+static int64_t net_sockopt_int(int64_t s, int level, int name, int val, int is_set) {
+  int v = val;
+  socklen_t len = sizeof v;
+  int rc = is_set ? setsockopt((int)s, level, name, (const char *)&v, len)
+                  : getsockopt((int)s, level, name, (char *)&v, &len);
+  if (rc != 0)
+    return record_sys_err();
+  tls_last_net_err = NET_OK;
+  return is_set ? NET_OK : v;
+}
+
+static int net_opt_level_name(int64_t opt, int *lvl, int *name, int is_set) {
   switch (opt) {
-  case NET_OPT_NODELAY:
-    rc = setsockopt((int)s, IPPROTO_TCP, TCP_NODELAY, (const char *)&v, sizeof v);
-    break;
-  case NET_OPT_REUSEADDR:
-    rc = setsockopt((int)s, SOL_SOCKET, SO_REUSEADDR, (const char *)&v, sizeof v);
-    break;
+  case NET_OPT_NODELAY:   *lvl = IPPROTO_TCP; *name = TCP_NODELAY;  return 1;
+  case NET_OPT_REUSEADDR: *lvl = SOL_SOCKET;  *name = SO_REUSEADDR; return 1;
+  case NET_OPT_KEEPALIVE: *lvl = SOL_SOCKET;  *name = SO_KEEPALIVE; return 1;
+  case NET_OPT_RCVBUF:    *lvl = SOL_SOCKET;  *name = SO_RCVBUF;    return 1;
+  case NET_OPT_SNDBUF:    *lvl = SOL_SOCKET;  *name = SO_SNDBUF;    return 1;
+  case NET_OPT_ERROR:
+    if (is_set) return 0;
+    *lvl = SOL_SOCKET; *name = SO_ERROR; return 1;
+  default: return 0;
+  }
+}
+
+int64_t NetSetOpt(int64_t s, int64_t opt, int64_t val) {
+  int lvl, name, rc = 0;
+  if (net_opt_level_name(opt, &lvl, &name, 1))
+    return net_sockopt_int(s, lvl, name, (int)val, 1);
+  switch (opt) {
   case NET_OPT_REUSEPORT:
 #if defined(SO_REUSEPORT) && !defined(_WIN32)
-    rc = setsockopt((int)s, SOL_SOCKET, SO_REUSEPORT, (const char *)&v, sizeof v);
+    return net_sockopt_int(s, SOL_SOCKET, SO_REUSEPORT, (int)val, 1);
 #else
-    rc = 0;
+    tls_last_net_err = NET_OK;
+    return NET_OK;
 #endif
-    break;
-  case NET_OPT_KEEPALIVE:
-    rc = setsockopt((int)s, SOL_SOCKET, SO_KEEPALIVE, (const char *)&v, sizeof v);
-    break;
+  case NET_OPT_V6ONLY:
+#ifdef IPV6_V6ONLY
+    return net_sockopt_int(s, IPPROTO_IPV6, IPV6_V6ONLY, (int)val, 1);
+#else
+    tls_last_net_err = NET_OK;
+    return NET_OK;
+#endif
   case NET_OPT_NONBLOCK:
 #ifdef _WIN32
-    {
-      u_long mode = val ? 1 : 0;
-      rc = ioctlsocket((SOCKET)s, FIONBIO, &mode);
-    }
+    { u_long mode = val ? 1 : 0; rc = ioctlsocket((SOCKET)s, FIONBIO, &mode); }
 #else
     {
       int fl = fcntl((int)s, F_GETFL, 0);
-      if (fl < 0)
-        return record_sys_err();
-      fl = val ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK);
-      rc = fcntl((int)s, F_SETFL, fl);
+      if (fl < 0) return record_sys_err();
+      rc = fcntl((int)s, F_SETFL, val ? (fl | O_NONBLOCK) : (fl & ~O_NONBLOCK));
     }
 #endif
     break;
@@ -654,26 +639,12 @@ int64_t NetSetOpt(int64_t s, int64_t opt, int64_t val) {
     DWORD ms = (DWORD)val;
     rc = setsockopt((SOCKET)s, SOL_SOCKET, so, (const char *)&ms, sizeof ms);
 #else
-    struct timeval tv;
-    tv.tv_sec = (time_t)(val / 1000);
-    tv.tv_usec = (suseconds_t)((val % 1000) * 1000);
+    struct timeval tv = {.tv_sec = (time_t)(val / 1000),
+                         .tv_usec = (suseconds_t)((val % 1000) * 1000)};
     rc = setsockopt((int)s, SOL_SOCKET, so, &tv, sizeof tv);
 #endif
     break;
   }
-  case NET_OPT_RCVBUF:
-    rc = setsockopt((int)s, SOL_SOCKET, SO_RCVBUF, (const char *)&v, sizeof v);
-    break;
-  case NET_OPT_SNDBUF:
-    rc = setsockopt((int)s, SOL_SOCKET, SO_SNDBUF, (const char *)&v, sizeof v);
-    break;
-  case NET_OPT_V6ONLY:
-#ifdef IPV6_V6ONLY
-    rc = setsockopt((int)s, IPPROTO_IPV6, IPV6_V6ONLY, (const char *)&v, sizeof v);
-#else
-    rc = 0;
-#endif
-    break;
   default:
     return record_err_code(NET_EINVAL);
   }
@@ -684,47 +655,18 @@ int64_t NetSetOpt(int64_t s, int64_t opt, int64_t val) {
 }
 
 int64_t NetGetOpt(int64_t s, int64_t opt) {
-  int v = 0;
-  socklen_t len = sizeof v;
-  switch (opt) {
-  case NET_OPT_NODELAY:
-    if (getsockopt((int)s, IPPROTO_TCP, TCP_NODELAY, (char *)&v, &len) != 0)
-      return record_sys_err();
-    return v;
-  case NET_OPT_REUSEADDR:
-    if (getsockopt((int)s, SOL_SOCKET, SO_REUSEADDR, (char *)&v, &len) != 0)
-      return record_sys_err();
-    return v;
-  case NET_OPT_KEEPALIVE:
-    if (getsockopt((int)s, SOL_SOCKET, SO_KEEPALIVE, (char *)&v, &len) != 0)
-      return record_sys_err();
-    return v;
-  case NET_OPT_NONBLOCK:
+  int lvl, name;
+  if (net_opt_level_name(opt, &lvl, &name, 0))
+    return net_sockopt_int(s, lvl, name, 0, 0);
+  if (opt == NET_OPT_NONBLOCK) {
 #ifdef _WIN32
     return 0;
 #else
-    {
-      int fl = fcntl((int)s, F_GETFL, 0);
-      if (fl < 0)
-        return record_sys_err();
-      return (fl & O_NONBLOCK) ? 1 : 0;
-    }
+    int fl = fcntl((int)s, F_GETFL, 0);
+    return fl < 0 ? record_sys_err() : ((fl & O_NONBLOCK) ? 1 : 0);
 #endif
-  case NET_OPT_RCVBUF:
-    if (getsockopt((int)s, SOL_SOCKET, SO_RCVBUF, (char *)&v, &len) != 0)
-      return record_sys_err();
-    return v;
-  case NET_OPT_SNDBUF:
-    if (getsockopt((int)s, SOL_SOCKET, SO_SNDBUF, (char *)&v, &len) != 0)
-      return record_sys_err();
-    return v;
-  case NET_OPT_ERROR:
-    if (getsockopt((int)s, SOL_SOCKET, SO_ERROR, (char *)&v, &len) != 0)
-      return record_sys_err();
-    return v;
-  default:
-    return record_err_code(NET_EINVAL);
   }
+  return record_err_code(NET_EINVAL);
 }
 
 static CInAddr *query_sock_addr(int64_t s, bool peer) {
@@ -769,90 +711,62 @@ static int64_t poll_to_net_ev(short re) {
   return ev;
 }
 
+#ifdef _WIN32
+typedef WSAPOLLFD aiwn_pollfd;
+typedef SOCKET aiwn_sock_t;
+static inline int aiwn_sys_poll(aiwn_pollfd *pf, int64_t n, int to) {
+  return WSAPoll(pf, (ULONG)n, to);
+}
+#else
+typedef struct pollfd aiwn_pollfd;
+typedef int aiwn_sock_t;
+static inline int aiwn_sys_poll(aiwn_pollfd *pf, int64_t n, int to) {
+  int r;
+  do { r = poll(pf, (nfds_t)n, to); } while (r < 0 && errno == EINTR);
+  return r;
+}
+#endif
+
 int64_t NetPoll(int64_t *fds, int64_t *events, int64_t *revents,
                 int64_t count, int64_t timeout_ms) {
   if (count <= 0 || !fds || !events || !revents)
     return record_err_code(NET_EINVAL);
   enum { POLL_STACK = 64 };
   int to = (timeout_ms < 0) ? -1 : (timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
-#ifdef _WIN32
-  WSAPOLLFD stack_p[POLL_STACK];
-  WSAPOLLFD *pf = count <= POLL_STACK ? stack_p : malloc(sizeof *pf * (size_t)count);
+  aiwn_pollfd stack_p[POLL_STACK];
+  aiwn_pollfd *pf = count <= POLL_STACK ? stack_p : malloc(sizeof *pf * (size_t)count);
   if (!pf) return record_err_code(NET_ERR);
-  for (int64_t i = 0; i < count; i++) {
-    pf[i].fd = (SOCKET)fds[i];
-    pf[i].events = net_ev_to_poll(events[i]);
-    pf[i].revents = 0;
-  }
-  int r = WSAPoll(pf, (ULONG)count, to);
-#else
-  struct pollfd stack_p[POLL_STACK];
-  struct pollfd *pf = count <= POLL_STACK ? stack_p : malloc(sizeof *pf * (size_t)count);
-  if (!pf) return record_err_code(NET_ERR);
-  for (int64_t i = 0; i < count; i++) {
-    pf[i].fd = (int)fds[i];
-    pf[i].events = net_ev_to_poll(events[i]);
-    pf[i].revents = 0;
-  }
-  int r;
-  do {
-    r = poll(pf, (nfds_t)count, to);
-  } while (r < 0 && errno == EINTR);
-#endif
-  if (r < 0) {
-    if (pf != stack_p) free(pf);
-    return record_sys_err();
-  }
   for (int64_t i = 0; i < count; i++)
-    revents[i] = poll_to_net_ev(pf[i].revents);
+    pf[i] = (aiwn_pollfd){.fd = (aiwn_sock_t)fds[i], .events = net_ev_to_poll(events[i])};
+  int r = aiwn_sys_poll(pf, count, to);
+  if (r >= 0) {
+    for (int64_t i = 0; i < count; i++)
+      revents[i] = poll_to_net_ev(pf[i].revents);
+  }
   if (pf != stack_p) free(pf);
-  tls_last_net_err = NET_OK;
-  return r;
+  return net_finish(r);
 }
 
 static int64_t _PollFor(int64_t _for, int64_t argc, int64_t *argv) {
-  int64_t idx, found = -1;
+  int64_t found = -1;
   if (argc <= 0 || !argv)
     return -1;
   enum { POLL_STACK = 64 };
-#ifdef _WIN32
-  WSAPOLLFD poll_stack[POLL_STACK];
-  WSAPOLLFD *poll_for = argc <= POLL_STACK ? poll_stack
-                                            : malloc(sizeof *poll_for * (size_t)argc);
-  if (!poll_for) return -1;
-  for (idx = 0; idx != argc; idx++) {
-    poll_for[idx].fd = (SOCKET)argv[idx];
-    poll_for[idx].events = (short)_for;
-    poll_for[idx].revents = 0;
-  }
-  WSAPoll(poll_for, (ULONG)argc, 0);
-#else
-  struct pollfd poll_stack[POLL_STACK];
-  struct pollfd *poll_for = argc <= POLL_STACK ? poll_stack
-                                                : malloc(sizeof *poll_for * (size_t)argc);
-  if (!poll_for) return -1;
-  for (idx = 0; idx != argc; idx++) {
-    poll_for[idx].fd = (int)argv[idx];
-    poll_for[idx].events = (short)_for;
-    poll_for[idx].revents = 0;
-  }
-  poll(poll_for, (nfds_t)argc, 0);
-#endif
-  for (idx = 0; idx != argc; idx++) {
-    if (poll_for[idx].revents & POLLHUP) {
-      if (_for & POLLHUP) {
-        found = idx;
-        break;
-      }
+  aiwn_pollfd stack_p[POLL_STACK];
+  aiwn_pollfd *pf = argc <= POLL_STACK ? stack_p : malloc(sizeof *pf * (size_t)argc);
+  if (!pf) return -1;
+  for (int64_t i = 0; i < argc; i++)
+    pf[i] = (aiwn_pollfd){.fd = (aiwn_sock_t)argv[i], .events = (short)_for};
+  aiwn_sys_poll(pf, argc, 0);
+  for (int64_t i = 0; i < argc; i++) {
+    if ((pf[i].revents & POLLHUP) && !(_for & POLLHUP))
       continue;
-    }
-    if (poll_for[idx].revents & _for) {
-      found = idx;
+    if (pf[i].revents & _for) {
+      found = i;
       break;
     }
   }
-  if (poll_for != poll_stack)
-    free(poll_for);
+  if (pf != stack_p) free(pf);
   return found;
 }
 int64_t NetPollForRead(int64_t argc, int64_t *argv) { return _PollFor(POLLIN, argc, argv); }
@@ -923,68 +837,46 @@ CNetMux *NetMuxNew(void) {
   return m;
 }
 
-int64_t NetMuxAdd(CNetMux *m, int64_t fd, int64_t events, int64_t udata) {
+static int64_t mux_set(CNetMux *m, int64_t fd, int64_t events, int64_t udata,
+                       int is_add) {
   if (!m || fd < 0)
     return record_err_code(NET_EINVAL);
   if (mux_upsert(m, fd, events, udata) < 0)
     return record_err_code(NET_ERR);
 #if defined(AIWN_MUX_EPOLL)
-  struct epoll_event ev;
-  memset(&ev, 0, sizeof ev);
-  if (events & NET_POLLIN)  ev.events |= EPOLLIN;
-  if (events & NET_POLLOUT) ev.events |= EPOLLOUT;
-  ev.data.fd = (int)fd;
-  if (epoll_ctl(m->kfd, EPOLL_CTL_ADD, (int)fd, &ev) < 0) {
-    if (errno == EEXIST) {
-      if (epoll_ctl(m->kfd, EPOLL_CTL_MOD, (int)fd, &ev) < 0)
-        return record_sys_err();
-    } else {
-      return record_sys_err();
-    }
-  }
+  struct epoll_event ev = {
+      .events = ((events & NET_POLLIN) ? EPOLLIN : 0) |
+                ((events & NET_POLLOUT) ? EPOLLOUT : 0),
+      .data.fd = (int)fd,
+  };
+  int op = is_add ? EPOLL_CTL_ADD : EPOLL_CTL_MOD;
+  if (epoll_ctl(m->kfd, op, (int)fd, &ev) < 0 &&
+      !(is_add && errno == EEXIST &&
+        epoll_ctl(m->kfd, EPOLL_CTL_MOD, (int)fd, &ev) == 0))
+    return record_sys_err();
 #elif defined(AIWN_MUX_KQUEUE)
   struct kevent kev[2];
-  int n = 0;
-  EV_SET(&kev[n++], (uintptr_t)fd, EVFILT_READ,
+  EV_SET(&kev[0], (uintptr_t)fd, EVFILT_READ,
          (events & NET_POLLIN) ? (EV_ADD | EV_ENABLE) : (EV_ADD | EV_DISABLE),
          0, 0, (void *)(intptr_t)udata);
-  EV_SET(&kev[n++], (uintptr_t)fd, EVFILT_WRITE,
+  EV_SET(&kev[1], (uintptr_t)fd, EVFILT_WRITE,
          (events & NET_POLLOUT) ? (EV_ADD | EV_ENABLE) : (EV_ADD | EV_DISABLE),
          0, 0, (void *)(intptr_t)udata);
-  if (kevent(m->kfd, kev, n, NULL, 0, NULL) < 0)
+  if (kevent(m->kfd, kev, 2, NULL, 0, NULL) < 0)
     return record_sys_err();
+#else
+  (void)is_add;
 #endif
   tls_last_net_err = NET_OK;
   return NET_OK;
 }
 
+int64_t NetMuxAdd(CNetMux *m, int64_t fd, int64_t events, int64_t udata) {
+  return mux_set(m, fd, events, udata, 1);
+}
+
 int64_t NetMuxMod(CNetMux *m, int64_t fd, int64_t events, int64_t udata) {
-  if (!m || fd < 0)
-    return record_err_code(NET_EINVAL);
-  if (mux_upsert(m, fd, events, udata) < 0)
-    return record_err_code(NET_ERR);
-#if defined(AIWN_MUX_EPOLL)
-  struct epoll_event ev;
-  memset(&ev, 0, sizeof ev);
-  if (events & NET_POLLIN)  ev.events |= EPOLLIN;
-  if (events & NET_POLLOUT) ev.events |= EPOLLOUT;
-  ev.data.fd = (int)fd;
-  if (epoll_ctl(m->kfd, EPOLL_CTL_MOD, (int)fd, &ev) < 0)
-    return record_sys_err();
-#elif defined(AIWN_MUX_KQUEUE)
-  struct kevent kev[2];
-  int n = 0;
-  EV_SET(&kev[n++], (uintptr_t)fd, EVFILT_READ,
-         (events & NET_POLLIN) ? (EV_ADD | EV_ENABLE) : (EV_ADD | EV_DISABLE),
-         0, 0, (void *)(intptr_t)udata);
-  EV_SET(&kev[n++], (uintptr_t)fd, EVFILT_WRITE,
-         (events & NET_POLLOUT) ? (EV_ADD | EV_ENABLE) : (EV_ADD | EV_DISABLE),
-         0, 0, (void *)(intptr_t)udata);
-  if (kevent(m->kfd, kev, n, NULL, 0, NULL) < 0)
-    return record_sys_err();
-#endif
-  tls_last_net_err = NET_OK;
-  return NET_OK;
+  return mux_set(m, fd, events, udata, 0);
 }
 
 int64_t NetMuxDel(CNetMux *m, int64_t fd) {

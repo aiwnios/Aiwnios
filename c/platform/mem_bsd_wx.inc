@@ -207,46 +207,24 @@ static inline int wx_l1_lookup(uintptr_t addr, int is_rw, CMemPair *out) {
     uint32_t slot_epoch = 0;
     CMemPair cand;
 
-    {
+    for (uint8_t k = 0; k < WX_L1_CAP; k++) {
+      uint8_t i = (uint8_t)((hint + k) & (WX_L1_CAP - 1));
       uintptr_t key = is_rw
-          ? __atomic_load_n(&wx_l1.slots[hint].rw, __ATOMIC_RELAXED)
-          : __atomic_load_n(&wx_l1.slots[hint].rx, __ATOMIC_RELAXED);
-      uintptr_t len = __atomic_load_n(&wx_l1.slots[hint].len, __ATOMIC_RELAXED);
+          ? __atomic_load_n(&wx_l1.slots[i].rw, __ATOMIC_RELAXED)
+          : __atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED);
+      uintptr_t len = __atomic_load_n(&wx_l1.slots[i].len, __ATOMIC_RELAXED);
       if (len && (addr - key) < len) {
         uintptr_t other = is_rw
-            ? __atomic_load_n(&wx_l1.slots[hint].rx, __ATOMIC_RELAXED)
-            : __atomic_load_n(&wx_l1.slots[hint].rw, __ATOMIC_RELAXED);
+            ? __atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED)
+            : __atomic_load_n(&wx_l1.slots[i].rw, __ATOMIC_RELAXED);
         cand.rx = (char *)(is_rw ? other : key);
         cand.rw = (char *)(is_rw ? key : other);
         cand.len = (int64_t)len;
-        cand.fd = (int)__atomic_load_n(&wx_l1.slots[hint].fd, __ATOMIC_RELAXED);
-        slot_epoch = __atomic_load_n(&wx_l1.slots[hint].used_epoch, __ATOMIC_RELAXED);
+        cand.fd = (int)__atomic_load_n(&wx_l1.slots[i].fd, __ATOMIC_RELAXED);
+        slot_epoch = __atomic_load_n(&wx_l1.slots[i].used_epoch, __ATOMIC_RELAXED);
         hit = 1;
-        hit_idx = hint;
-      }
-    }
-
-    if (!hit) {
-      for (uint8_t i = 0; i < WX_L1_CAP; i++) {
-        if (i == hint)
-          continue;
-        uintptr_t key = is_rw
-            ? __atomic_load_n(&wx_l1.slots[i].rw, __ATOMIC_RELAXED)
-            : __atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED);
-        uintptr_t len = __atomic_load_n(&wx_l1.slots[i].len, __ATOMIC_RELAXED);
-        if (len && (addr - key) < len) {
-          uintptr_t other = is_rw
-              ? __atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED)
-              : __atomic_load_n(&wx_l1.slots[i].rw, __ATOMIC_RELAXED);
-          cand.rx = (char *)(is_rw ? other : key);
-          cand.rw = (char *)(is_rw ? key : other);
-          cand.len = (int64_t)len;
-          cand.fd = (int)__atomic_load_n(&wx_l1.slots[i].fd, __ATOMIC_RELAXED);
-          slot_epoch = __atomic_load_n(&wx_l1.slots[i].used_epoch, __ATOMIC_RELAXED);
-          hit = 1;
-          hit_idx = i;
-          break;
-        }
+        hit_idx = i;
+        break;
       }
     }
 
@@ -358,25 +336,37 @@ static void wx_bt_free_node(WxBTree *t, int32_t idx) {
   t->free_count++;
 }
 
-static inline int wx_bt_upper_bound(const WxBTreeNode *n, uintptr_t addr) {
-  int lo = 0;
-  int hi = (int)n->count;
-  while (lo < hi) {
-    int mid = lo + ((hi - lo) >> 1);
-    if (n->start[mid] <= addr)
-      lo = mid + 1;
-    else
-      hi = mid;
-  }
-  return lo;
+static inline void wx_bt_copy_kv(WxBTreeNode *dst, int di,
+                                 const WxBTreeNode *src, int si) {
+  dst->start[di] = src->start[si];
+  dst->len[di] = src->len[si];
+  dst->pair_idx[di] = src->pair_idx[si];
 }
 
-static inline int wx_bt_lower_bound(const WxBTreeNode *n, uintptr_t addr) {
-  int lo = 0;
-  int hi = (int)n->count;
+static inline void wx_bt_shift_kv(WxBTreeNode *n, int dst, int src, int count) {
+  if (count <= 0)
+    return;
+  memmove(&n->start[dst], &n->start[src], (size_t)count * sizeof(n->start[0]));
+  memmove(&n->len[dst], &n->len[src], (size_t)count * sizeof(n->len[0]));
+  memmove(&n->pair_idx[dst], &n->pair_idx[src],
+          (size_t)count * sizeof(n->pair_idx[0]));
+}
+
+static inline void wx_bt_copy_kv_n(WxBTreeNode *dst, int di,
+                                   const WxBTreeNode *src, int si, int count) {
+  if (count <= 0)
+    return;
+  memcpy(&dst->start[di], &src->start[si], (size_t)count * sizeof(dst->start[0]));
+  memcpy(&dst->len[di], &src->len[si], (size_t)count * sizeof(dst->len[0]));
+  memcpy(&dst->pair_idx[di], &src->pair_idx[si],
+         (size_t)count * sizeof(dst->pair_idx[0]));
+}
+
+static inline int wx_bt_bound(const WxBTreeNode *n, uintptr_t addr, int upper) {
+  int lo = 0, hi = (int)n->count;
   while (lo < hi) {
     int mid = lo + ((hi - lo) >> 1);
-    if (n->start[mid] < addr)
+    if (upper ? (n->start[mid] <= addr) : (n->start[mid] < addr))
       lo = mid + 1;
     else
       hi = mid;
@@ -390,13 +380,9 @@ static int32_t wx_bt_find(const WxBTree *t, uintptr_t addr) {
   int32_t cur = t->root;
   while (cur >= 0) {
     const WxBTreeNode *n = &t->nodes[cur];
-    int i = wx_bt_upper_bound(n, addr);
-    if (i > 0) {
-      uintptr_t s = n->start[i - 1];
-      uintptr_t l = n->len[i - 1];
-      if ((addr - s) < l)
-        return (int32_t)n->pair_idx[i - 1];
-    }
+    int i = wx_bt_bound(n, addr, 1);
+    if (i > 0 && (addr - n->start[i - 1]) < n->len[i - 1])
+      return (int32_t)n->pair_idx[i - 1];
     if (n->is_leaf)
       return -1;
     cur = n->child[i];
@@ -407,34 +393,19 @@ static int32_t wx_bt_find(const WxBTree *t, uintptr_t addr) {
 static void wx_bt_split_child(WxBTree *t, int32_t parent_idx, int c_pos) {
   int32_t y_idx = t->nodes[parent_idx].child[c_pos];
   int32_t z_idx = wx_bt_alloc_node(t, t->nodes[y_idx].is_leaf);
-  WxBTreeNode *parent = &t->nodes[parent_idx];
-  WxBTreeNode *y = &t->nodes[y_idx];
-  WxBTreeNode *z = &t->nodes[z_idx];
+  WxBTreeNode *parent = &t->nodes[parent_idx], *y = &t->nodes[y_idx], *z = &t->nodes[z_idx];
 
   z->count = WX_BT_MIN_KEYS;
-  for (int j = 0; j < WX_BT_MIN_KEYS; j++) {
-    z->start[j] = y->start[j + WX_BT_T];
-    z->len[j] = y->len[j + WX_BT_T];
-    z->pair_idx[j] = y->pair_idx[j + WX_BT_T];
-  }
-  if (!y->is_leaf) {
-    for (int j = 0; j < WX_BT_T; j++)
-      z->child[j] = y->child[j + WX_BT_T];
-  }
+  wx_bt_copy_kv_n(z, 0, y, WX_BT_T, WX_BT_MIN_KEYS);
+  if (!y->is_leaf)
+    memcpy(z->child, &y->child[WX_BT_T], WX_BT_T * sizeof(z->child[0]));
   y->count = WX_BT_MIN_KEYS;
 
-  for (int j = (int)parent->count; j >= c_pos + 1; j--)
-    parent->child[j + 1] = parent->child[j];
+  memmove(&parent->child[c_pos + 2], &parent->child[c_pos + 1],
+          (size_t)((int)parent->count - c_pos) * sizeof(parent->child[0]));
   parent->child[c_pos + 1] = z_idx;
-
-  for (int j = (int)parent->count - 1; j >= c_pos; j--) {
-    parent->start[j + 1] = parent->start[j];
-    parent->len[j + 1] = parent->len[j];
-    parent->pair_idx[j + 1] = parent->pair_idx[j];
-  }
-  parent->start[c_pos] = y->start[WX_BT_T - 1];
-  parent->len[c_pos] = y->len[WX_BT_T - 1];
-  parent->pair_idx[c_pos] = y->pair_idx[WX_BT_T - 1];
+  wx_bt_shift_kv(parent, c_pos + 1, c_pos, (int)parent->count - c_pos);
+  wx_bt_copy_kv(parent, c_pos, y, WX_BT_T - 1);
   parent->count++;
 }
 
@@ -442,18 +413,14 @@ static void wx_bt_insert_nonfull(WxBTree *t, int32_t x_idx, uintptr_t start,
                                  uintptr_t len, uint32_t pair_idx) {
   while (1) {
     WxBTreeNode *x = &t->nodes[x_idx];
-    int i = wx_bt_lower_bound(x, start);
+    int i = wx_bt_bound(x, start, 0);
     if (i < (int)x->count && x->start[i] == start) {
       x->len[i] = len;
       x->pair_idx[i] = pair_idx;
       return;
     }
     if (x->is_leaf) {
-      for (int j = (int)x->count - 1; j >= i; j--) {
-        x->start[j + 1] = x->start[j];
-        x->len[j + 1] = x->len[j];
-        x->pair_idx[j + 1] = x->pair_idx[j];
-      }
+      wx_bt_shift_kv(x, i + 1, i, (int)x->count - i);
       x->start[i] = start;
       x->len[i] = len;
       x->pair_idx[i] = pair_idx;
@@ -503,87 +470,42 @@ static void wx_bt_insert(WxBTree *t, uintptr_t start, uintptr_t len,
 
 static void wx_bt_merge(WxBTree *t, int32_t x_idx, int idx) {
   WxBTreeNode *x = &t->nodes[x_idx];
-  int32_t y_idx = x->child[idx];
-  int32_t z_idx = x->child[idx + 1];
-  WxBTreeNode *y = &t->nodes[y_idx];
-  WxBTreeNode *z = &t->nodes[z_idx];
+  int32_t y_idx = x->child[idx], z_idx = x->child[idx + 1];
+  WxBTreeNode *y = &t->nodes[y_idx], *z = &t->nodes[z_idx];
 
-  y->start[WX_BT_T - 1] = x->start[idx];
-  y->len[WX_BT_T - 1] = x->len[idx];
-  y->pair_idx[WX_BT_T - 1] = x->pair_idx[idx];
-
-  for (int j = 0; j < (int)z->count; j++) {
-    y->start[j + WX_BT_T] = z->start[j];
-    y->len[j + WX_BT_T] = z->len[j];
-    y->pair_idx[j + WX_BT_T] = z->pair_idx[j];
-  }
-  if (!y->is_leaf) {
-    for (int j = 0; j <= (int)z->count; j++)
-      y->child[j + WX_BT_T] = z->child[j];
-  }
+  wx_bt_copy_kv(y, WX_BT_T - 1, x, idx);
+  wx_bt_copy_kv_n(y, WX_BT_T, z, 0, (int)z->count);
+  if (!y->is_leaf)
+    memcpy(&y->child[WX_BT_T], z->child, (size_t)(z->count + 1) * sizeof(y->child[0]));
   y->count += (uint16_t)(1 + z->count);
 
-  for (int j = idx + 1; j < (int)x->count; j++) {
-    x->start[j - 1] = x->start[j];
-    x->len[j - 1] = x->len[j];
-    x->pair_idx[j - 1] = x->pair_idx[j];
-  }
-  for (int j = idx + 2; j <= (int)x->count; j++)
-    x->child[j - 1] = x->child[j];
+  wx_bt_shift_kv(x, idx, idx + 1, (int)x->count - idx - 1);
+  memmove(&x->child[idx + 1], &x->child[idx + 2],
+          (size_t)((int)x->count - idx - 1) * sizeof(x->child[0]));
   x->count--;
   wx_bt_free_node(t, z_idx);
 }
 
-static void wx_bt_borrow_from_prev(WxBTree *t, int32_t x_idx, int idx) {
+static void wx_bt_borrow(WxBTree *t, int32_t x_idx, int idx, int from_prev) {
   WxBTreeNode *x = &t->nodes[x_idx];
   WxBTreeNode *c = &t->nodes[x->child[idx]];
-  WxBTreeNode *sib = &t->nodes[x->child[idx - 1]];
-
-  for (int j = (int)c->count - 1; j >= 0; j--) {
-    c->start[j + 1] = c->start[j];
-    c->len[j + 1] = c->len[j];
-    c->pair_idx[j + 1] = c->pair_idx[j];
-  }
-  if (!c->is_leaf) {
-    for (int j = (int)c->count; j >= 0; j--)
-      c->child[j + 1] = c->child[j];
-  }
-  c->start[0] = x->start[idx - 1];
-  c->len[0] = x->len[idx - 1];
-  c->pair_idx[0] = x->pair_idx[idx - 1];
-  if (!c->is_leaf)
-    c->child[0] = sib->child[sib->count];
-
-  x->start[idx - 1] = sib->start[sib->count - 1];
-  x->len[idx - 1] = sib->len[sib->count - 1];
-  x->pair_idx[idx - 1] = sib->pair_idx[sib->count - 1];
-  c->count++;
-  sib->count--;
-}
-
-static void wx_bt_borrow_from_next(WxBTree *t, int32_t x_idx, int idx) {
-  WxBTreeNode *x = &t->nodes[x_idx];
-  WxBTreeNode *c = &t->nodes[x->child[idx]];
-  WxBTreeNode *sib = &t->nodes[x->child[idx + 1]];
-
-  c->start[c->count] = x->start[idx];
-  c->len[c->count] = x->len[idx];
-  c->pair_idx[c->count] = x->pair_idx[idx];
-  if (!c->is_leaf)
-    c->child[c->count + 1] = sib->child[0];
-
-  x->start[idx] = sib->start[0];
-  x->len[idx] = sib->len[0];
-  x->pair_idx[idx] = sib->pair_idx[0];
-
-  for (int j = 1; j < (int)sib->count; j++) {
-    sib->start[j - 1] = sib->start[j];
-    sib->len[j - 1] = sib->len[j];
-    sib->pair_idx[j - 1] = sib->pair_idx[j];
-  }
-  if (!sib->is_leaf) {
-    for (int j = 1; j <= (int)sib->count; j++)
-      sib->child[j - 1] = sib->child[j];
+  WxBTreeNode *sib = &t->nodes[x->child[from_prev ? idx - 1 : idx + 1]];
+  if (from_prev) {
+    wx_bt_shift_kv(c, 1, 0, (int)c->count);
+    if (!c->is_leaf) {
+      memmove(&c->child[1], c->child, (size_t)(c->count + 1) * sizeof(c->child[0]));
+      c->child[0] = sib->child[sib->count];
+    }
+    wx_bt_copy_kv(c, 0, x, idx - 1);
+    wx_bt_copy_kv(x, idx - 1, sib, (int)sib->count - 1);
+  } else {
+    wx_bt_copy_kv(c, (int)c->count, x, idx);
+    if (!c->is_leaf)
+      c->child[c->count + 1] = sib->child[0];
+    wx_bt_copy_kv(x, idx, sib, 0);
+    wx_bt_shift_kv(sib, 0, 1, (int)sib->count - 1);
+    if (!sib->is_leaf)
+      memmove(sib->child, &sib->child[1], (size_t)sib->count * sizeof(sib->child[0]));
   }
   c->count++;
   sib->count--;
@@ -592,52 +514,35 @@ static void wx_bt_borrow_from_next(WxBTree *t, int32_t x_idx, int idx) {
 static void wx_bt_fill(WxBTree *t, int32_t x_idx, int idx) {
   WxBTreeNode *x = &t->nodes[x_idx];
   if (idx != 0 && t->nodes[x->child[idx - 1]].count >= WX_BT_T)
-    wx_bt_borrow_from_prev(t, x_idx, idx);
+    wx_bt_borrow(t, x_idx, idx, 1);
   else if (idx != (int)x->count && t->nodes[x->child[idx + 1]].count >= WX_BT_T)
-    wx_bt_borrow_from_next(t, x_idx, idx);
-  else if (idx != (int)x->count)
-    wx_bt_merge(t, x_idx, idx);
+    wx_bt_borrow(t, x_idx, idx, 0);
   else
-    wx_bt_merge(t, x_idx, idx - 1);
+    wx_bt_merge(t, x_idx, idx != (int)x->count ? idx : idx - 1);
 }
 
 static void wx_bt_remove_from_node(WxBTree *t, int32_t x_idx, uintptr_t key) {
   WxBTreeNode *x = &t->nodes[x_idx];
-  int idx = wx_bt_lower_bound(x, key);
+  int idx = wx_bt_bound(x, key, 0);
 
   if (idx < (int)x->count && x->start[idx] == key) {
     if (x->is_leaf) {
-      for (int j = idx + 1; j < (int)x->count; j++) {
-        x->start[j - 1] = x->start[j];
-        x->len[j - 1] = x->len[j];
-        x->pair_idx[j - 1] = x->pair_idx[j];
-      }
+      wx_bt_shift_kv(x, idx, idx + 1, (int)x->count - idx - 1);
       x->count--;
       return;
     }
-    int32_t y_idx = x->child[idx];
-    int32_t z_idx = x->child[idx + 1];
-    if (t->nodes[y_idx].count >= WX_BT_T) {
-      int32_t cur = y_idx;
+    int32_t y_idx = x->child[idx], z_idx = x->child[idx + 1];
+    int use_pred = (t->nodes[y_idx].count >= WX_BT_T);
+    if (use_pred || t->nodes[z_idx].count >= WX_BT_T) {
+      int32_t sub = use_pred ? y_idx : z_idx;
+      int32_t cur = sub;
       while (!t->nodes[cur].is_leaf)
-        cur = t->nodes[cur].child[t->nodes[cur].count];
-      WxBTreeNode *pred_node = &t->nodes[cur];
-      int p = (int)pred_node->count - 1;
-      uintptr_t ps = pred_node->start[p];
-      x->start[idx] = ps;
-      x->len[idx] = pred_node->len[p];
-      x->pair_idx[idx] = pred_node->pair_idx[p];
-      wx_bt_remove_from_node(t, y_idx, ps);
-    } else if (t->nodes[z_idx].count >= WX_BT_T) {
-      int32_t cur = z_idx;
-      while (!t->nodes[cur].is_leaf)
-        cur = t->nodes[cur].child[0];
-      WxBTreeNode *succ_node = &t->nodes[cur];
-      uintptr_t ss = succ_node->start[0];
-      x->start[idx] = ss;
-      x->len[idx] = succ_node->len[0];
-      x->pair_idx[idx] = succ_node->pair_idx[0];
-      wx_bt_remove_from_node(t, z_idx, ss);
+        cur = t->nodes[cur].child[use_pred ? t->nodes[cur].count : 0];
+      WxBTreeNode *src = &t->nodes[cur];
+      int si = use_pred ? (int)src->count - 1 : 0;
+      uintptr_t rep_key = src->start[si];
+      wx_bt_copy_kv(x, idx, src, si);
+      wx_bt_remove_from_node(t, sub, rep_key);
     } else {
       wx_bt_merge(t, x_idx, idx);
       wx_bt_remove_from_node(t, y_idx, key);
@@ -648,13 +553,9 @@ static void wx_bt_remove_from_node(WxBTree *t, int32_t x_idx, uintptr_t key) {
   if (x->is_leaf)
     return;
   int at_end = (idx == (int)x->count);
-  int32_t c_idx = x->child[idx];
-  if (t->nodes[c_idx].count < WX_BT_T)
+  if (t->nodes[x->child[idx]].count < WX_BT_T)
     wx_bt_fill(t, x_idx, idx);
-  if (at_end && idx > (int)x->count)
-    wx_bt_remove_from_node(t, x->child[idx - 1], key);
-  else
-    wx_bt_remove_from_node(t, x->child[idx], key);
+  wx_bt_remove_from_node(t, x->child[(at_end && idx > (int)x->count) ? idx - 1 : idx], key);
 }
 
 static void wx_bt_remove(WxBTree *t, uintptr_t key) {
@@ -713,53 +614,27 @@ static inline void wx_rec_to_pair(const WxPairRec *r, CMemPair *out) {
   out->rx = (char *)r->rx;
 }
 
-static int FindMemPairForPtrRX(void *rx, CMemPair *out) {
-  if (!rx)
+static int FindMemPairForPtr(void *ptr, int is_rw, CMemPair *out) {
+  if (!ptr)
     return 0;
-  uintptr_t addr = (uintptr_t)rx;
-  int l1 = wx_l1_lookup(addr, 0, out);
-  if (l1 > 0)
-    return 1;
-  if (l1 < 0)
-    return 0;
-
+  uintptr_t addr = (uintptr_t)ptr;
+  int l1 = wx_l1_lookup(addr, is_rw, out);
+  if (l1 != 0)
+    return l1 > 0;
   wx_pair_lock_acquire();
-  int32_t pidx = wx_bt_find(&wx_rx_tree, addr);
+  int32_t pidx = wx_bt_find(is_rw ? &wx_rw_tree : &wx_rx_tree, addr);
   if (pidx >= 0) {
     const WxPairRec *rec = &wx_pairs[pidx];
     if (out)
       wx_rec_to_pair(rec, out);
     wx_l1_publish(rec, wx_active_count);
-    wx_pair_lock_release();
-    return 1;
   }
   wx_pair_lock_release();
-  return 0;
+  return pidx >= 0;
 }
 
-static int FindMemPairForPtrRW(void *rw, CMemPair *out) {
-  if (!rw)
-    return 0;
-  uintptr_t addr = (uintptr_t)rw;
-  int l1 = wx_l1_lookup(addr, 1, out);
-  if (l1 > 0)
-    return 1;
-  if (l1 < 0)
-    return 0;
-
-  wx_pair_lock_acquire();
-  int32_t pidx = wx_bt_find(&wx_rw_tree, addr);
-  if (pidx >= 0) {
-    const WxPairRec *rec = &wx_pairs[pidx];
-    if (out)
-      wx_rec_to_pair(rec, out);
-    wx_l1_publish(rec, wx_active_count);
-    wx_pair_lock_release();
-    return 1;
-  }
-  wx_pair_lock_release();
-  return 0;
-}
+static int FindMemPairForPtrRX(void *rx, CMemPair *out) { return FindMemPairForPtr(rx, 0, out); }
+static int FindMemPairForPtrRW(void *rw, CMemPair *out) { return FindMemPairForPtr(rw, 1, out); }
 
 static int RemoveMemPairByRX(void *rx, CMemPair *out) {
   if (!rx)

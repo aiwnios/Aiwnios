@@ -317,30 +317,28 @@ re_enter:;
   // sign-extends a signed char, hence the cast before the range test.
   switch (chr1) {
   case '`':
-    return lex->cur_tok = '`';
-    break;
   case ';':
-    return lex->cur_tok = ';';
-    break;
   case ':':
-    return lex->cur_tok = ':';
-    break;
   case '?':
-    return lex->cur_tok = '?';
-    break;
   case ',':
-    return lex->cur_tok = ',';
-    break;
+  case '(':
+  case ')':
+  case '{':
+  case '}':
+  case '[':
+  case ']':
+  case '~':
+    return lex->cur_tok = chr1;
   case '\n':
     if (lex->flags & LEXF_UNTIL_NEWLINE) {
       lex->flags &= ~LEXF_UNTIL_NEWLINE;
       return lex->cur_tok = '\n';
     }
+    /* fallthrough */
   case 0x1f /*^_*/:
   case ' ':
   case '\t':
     goto re_enter;
-    break;
   case '0' ... '9':
     if (chr1 == '0') {
       chr2 = LexAdvChr(lex);
@@ -456,172 +454,73 @@ re_enter:;
     return lex->cur_tok = TK_I64;
     break;
   case '+':
-    switch (chr1 = LexAdvChr(lex)) {
-      break;
-    case '+':
-      return lex->cur_tok = TK_INC_INC;
-      break;
-    case '=':
-      return lex->cur_tok = TK_ADD_EQ;
-      break;
-    default:
-      lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = '+';
-    }
-    break;
-  case '-':
-    switch (chr1 = LexAdvChr(lex)) {
-      break;
-    case '-':
-      return lex->cur_tok = TK_DEC_DEC;
-      break;
-    case '>':
-      return lex->cur_tok = TK_ARROW;
-      break;
-    case '=':
-      return lex->cur_tok = TK_SUB_EQ;
-      break;
-    default:
-      lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = '-';
-    }
-    break;
-  case '=':
-    if ('=' == LexAdvChr(lex))
-      return lex->cur_tok = TK_EQ_EQ;
+    chr1 = LexAdvChr(lex);
+    if (chr1 == '+') return lex->cur_tok = TK_INC_INC;
+    if (chr1 == '=') return lex->cur_tok = TK_ADD_EQ;
     lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '=';
-    break;
-  case '(':
-    return lex->cur_tok = '(';
-    break;
-  case ')':
-    return lex->cur_tok = ')';
-    break;
-  case '{':
-    return lex->cur_tok = '{';
-    break;
-  case '}':
-    return lex->cur_tok = '}';
-    break;
-  case '[':
-    return lex->cur_tok = '[';
-    break;
-  case ']':
-    return lex->cur_tok = ']';
-    break;
+    return lex->cur_tok = '+';
+  case '-':
+    chr1 = LexAdvChr(lex);
+    if (chr1 == '-') return lex->cur_tok = TK_DEC_DEC;
+    if (chr1 == '>') return lex->cur_tok = TK_ARROW;
+    if (chr1 == '=') return lex->cur_tok = TK_SUB_EQ;
+    lex->flags |= LEXF_USE_LAST_CHAR;
+    return lex->cur_tok = '-';
+  case '=':
+  case '!':
+  case '*':
+  case '%':
+    if (LexAdvChr(lex) == '=') {
+      return lex->cur_tok = chr1 == '=' ? TK_EQ_EQ
+                            : chr1 == '!' ? TK_NE
+                            : chr1 == '*' ? TK_MUL_EQ
+                                          : TK_MOD_EQ;
+    }
+    lex->flags |= LEXF_USE_LAST_CHAR;
+    return lex->cur_tok = chr1;
   case '.':
-    switch (chr1 = LexAdvChr(lex)) {
-    case '.':
-      if ('.' != LexAdvChr(lex)) {
+    if (LexAdvChr(lex) == '.') {
+      if (LexAdvChr(lex) != '.') {
         LexErr(lex, "Expected 3 dots.");
         return ERR;
       }
       return lex->cur_tok = TK_DOT_DOT_DOT;
-      break;
-    default:
-      lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = '.';
     }
-    break;
-  case '!':
-    if ('=' == LexAdvChr(lex))
-      return lex->cur_tok = TK_NE;
     lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '!';
-    break;
-  case '~':
-    return lex->cur_tok = '~';
-    break;
-  case '*':
-    if ('=' == LexAdvChr(lex))
-      return lex->cur_tok = TK_MUL_EQ;
-    lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '*';
-    break;
+    return lex->cur_tok = '.';
   case '/':
-    if ('=' == (chr1 = LexAdvChr(lex)))
-      return lex->cur_tok = TK_DIV_EQ;
-    else if (chr1 == '/') {
-      LexSkipTillNewLine(lex);
-      goto re_enter;
-    } else if (chr1 == '*') {
-      LexSkipMultlineComment(lex);
-      goto re_enter;
-    }
+    chr1 = LexAdvChr(lex);
+    if (chr1 == '=') return lex->cur_tok = TK_DIV_EQ;
+    if (chr1 == '/') { LexSkipTillNewLine(lex); goto re_enter; }
+    if (chr1 == '*') { LexSkipMultlineComment(lex); goto re_enter; }
     lex->flags |= LEXF_USE_LAST_CHAR;
     return lex->cur_tok = '/';
-    break;
-  case '%':
-    if ('=' == LexAdvChr(lex))
-      return lex->cur_tok = TK_MOD_EQ;
-    lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '%';
-    break;
   case '<':
-    switch (chr1 = LexAdvChr(lex)) {
-      break;
-    case '=':
-      return lex->cur_tok = TK_LE;
-      break;
-    case '<':
-      if ('=' == LexAdvChr(lex))
-        return lex->cur_tok = TK_LSH_EQ;
-      lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = TK_LSH;
-      break;
-    default:
-      lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = '<';
-    }
-    break;
   case '>':
-    switch (chr1 = LexAdvChr(lex)) {
-      break;
-    case '=':
-      return lex->cur_tok = TK_GE;
-      break;
-    case '>':
-      if ('=' == LexAdvChr(lex))
-        return lex->cur_tok = TK_RSH_EQ;
+    chr2 = LexAdvChr(lex);
+    if (chr2 == '=') return lex->cur_tok = chr1 == '<' ? TK_LE : TK_GE;
+    if (chr2 == chr1) {
+      if (LexAdvChr(lex) == '=')
+        return lex->cur_tok = chr1 == '<' ? TK_LSH_EQ : TK_RSH_EQ;
       lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = TK_RSH;
-      break;
-    default:
-      lex->flags |= LEXF_USE_LAST_CHAR;
-      return lex->cur_tok = '>';
+      return lex->cur_tok = chr1 == '<' ? TK_LSH : TK_RSH;
     }
-    break;
+    lex->flags |= LEXF_USE_LAST_CHAR;
+    return lex->cur_tok = chr1;
   case '&':
-    switch (LexAdvChr(lex)) {
-    case '=':
-      return lex->cur_tok = TK_AND_EQ;
-    case '&':
-      return lex->cur_tok = TK_AND_AND;
-    }
-    lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '&';
-    break;
   case '|':
-    switch (LexAdvChr(lex)) {
-    case '=':
-      return lex->cur_tok = TK_OR_EQ;
-    case '|':
-      return lex->cur_tok = TK_OR_OR;
-    }
-    lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '|';
-    break;
   case '^':
-    switch (LexAdvChr(lex)) {
-    case '=':
-      return lex->cur_tok = TK_XOR_EQ;
-    case '^':
-      return lex->cur_tok = TK_XOR_XOR;
-    }
+    chr2 = LexAdvChr(lex);
+    if (chr2 == '=')
+      return lex->cur_tok = chr1 == '&' ? TK_AND_EQ
+                            : chr1 == '|' ? TK_OR_EQ
+                                          : TK_XOR_EQ;
+    if (chr2 == chr1)
+      return lex->cur_tok = chr1 == '&' ? TK_AND_AND
+                            : chr1 == '|' ? TK_OR_OR
+                                          : TK_XOR_XOR;
     lex->flags |= LEXF_USE_LAST_CHAR;
-    return lex->cur_tok = '^';
-    break;
+    return lex->cur_tok = chr1;
   case '"':
     if (ERR == LexString(lex, '"'))
       return lex->cur_tok = ERR;
@@ -672,23 +571,7 @@ re_enter:;
       fl->pos = pos;
       if (__builtin_expect(text[pos] != 0 && text[pos] != 5 && text[pos] != '\r', 1)) {
         lex->string[idx++] = 0;
-        if (!(lex->flags & LEXF_NO_EXPAND)) {
-          define = (CHashDefineStr *)HashFind(lex->string, Fs->hash_table,
-                                              HTT_DEFINE_STR, 1);
-          if (define) {
-            new_file = A_MALLOC(sizeof(CLexFile), NULL);
-            new_file->dir = NULL;
-            new_file->is_file = 0;
-            new_file->last = lex->file;
-            new_file->filename = A_STRDUP(define->base.str, NULL);
-            new_file->pos = new_file->col = new_file->ln = 0;
-            new_file->text = A_STRDUP(define->data, NULL);
-            lex->file = new_file;
-            goto re_enter;
-          }
-        }
-        lex->str_len = idx;
-        return lex->cur_tok = TK_NAME;
+        goto finish_ident;
       }
     }
     for (;;) {
@@ -702,29 +585,30 @@ re_enter:;
       } else {
         lex->flags |= LEXF_USE_LAST_CHAR;
         lex->string[idx++] = 0;
-        if (!(lex->flags & LEXF_NO_EXPAND)) {
-          define = (CHashDefineStr *)HashFind(lex->string, Fs->hash_table,
-                                              HTT_DEFINE_STR, 1);
-          if (define) {
-            if (lex->file && lex->file->pos > 0)
-              lex->file->pos--;
-            lex->flags &= ~LEXF_USE_LAST_CHAR;
-            new_file = A_MALLOC(sizeof(CLexFile), NULL);
-            new_file->dir = NULL;
-            new_file->is_file = 0;
-            new_file->last = lex->file;
-            new_file->filename = A_STRDUP(define->base.str, NULL);
-            new_file->pos = new_file->col = new_file->ln = 0;
-            new_file->text = A_STRDUP(define->data, NULL);
-            lex->file = new_file;
-            goto re_enter;
-          }
-        }
-        lex->str_len = idx;
-        return lex->cur_tok = TK_NAME;
+        break;
       }
     }
-    break;
+  finish_ident:
+    if (!(lex->flags & LEXF_NO_EXPAND)) {
+      define = (CHashDefineStr *)HashFind(lex->string, Fs->hash_table,
+                                          HTT_DEFINE_STR, 1);
+      if (define) {
+        if ((lex->flags & LEXF_USE_LAST_CHAR) && lex->file && lex->file->pos > 0) {
+          lex->file->pos--;
+          lex->flags &= ~LEXF_USE_LAST_CHAR;
+        }
+        new_file = A_MALLOC(sizeof(CLexFile), NULL);
+        *new_file = (CLexFile){
+            .last = lex->file,
+            .filename = A_STRDUP(define->base.str, NULL),
+            .text = A_STRDUP(define->data, NULL),
+        };
+        lex->file = new_file;
+        goto re_enter;
+      }
+    }
+    lex->str_len = idx;
+    return lex->cur_tok = TK_NAME;
   case '#':
     old_flags = lex->flags;
     if (TK_NAME == Lex(lex)) {

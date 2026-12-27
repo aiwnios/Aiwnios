@@ -344,37 +344,18 @@ static void LoadOneImport(char **_src, char *module_base, int64_t ld_flags,
 
 #endif
     if (tmpex) {
-      size_t patch_sz = 0;
-      switch (etype) {
-      case IET_REL_I8:
-      case IET_IMM_U8:
-        patch_sz = 1;
-        break;
-      case IET_REL_I16:
-      case IET_IMM_U16:
-        patch_sz = 2;
-        break;
-      case IET_REL_I32:
-      case IET_IMM_U32:
-      case 13:
-      case IET_ASM_IMM_DEREF32:
-      case IET_REL_AARCH64_CALL:
-        patch_sz = 4;
-        break;
-      case IET_REL_I64:
-      case IET_IMM_I64:
+      size_t patch_sz =
+          (etype == IET_REL_I8 || etype == IET_IMM_U8) ? 1
+          : (etype == IET_REL_I16 || etype == IET_IMM_U16) ? 2
+          : (etype == IET_REL_I32 || etype == IET_IMM_U32 || etype == 13 ||
+             etype == IET_ASM_IMM_DEREF32 || etype == IET_REL_AARCH64_CALL) ? 4
+          : (etype == IET_REL_I64 || etype == IET_IMM_I64 ||
 #if AIWN_ARCH_E2K
-      case AIWN_IET_E2K_LITERAL64:
+             etype == AIWN_IET_E2K_LITERAL64 ||
 #endif
-      case 14:
-      case IET_ASM_IMM_DEREF64:
-      case IET_REL_RISCV:
-        patch_sz = 8;
-        break;
-      default:
-        patch_sz = 0;
-        break;
-      }
+             etype == 14 || etype == IET_ASM_IMM_DEREF64 ||
+             etype == IET_REL_RISCV) ? 8
+                                     : 0;
       if (buf_end && patch_sz > 0) {
         size_t mod_len = (size_t)(buf_end - module_base);
         if (i < 0 || (uint64_t)i > mod_len || mod_len - (uint64_t)i < patch_sz) {

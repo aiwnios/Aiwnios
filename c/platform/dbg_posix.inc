@@ -226,6 +226,27 @@ void DebuggerClientWatchThisTID(void) {
   int64_t tid = gettid();
   WriteMsg(DBG_MSG_WATCH_TID, tid);
 }
+static void PtraceSyncRegs(pid_t tid, CFuckup *fu, int is_set) {
+#    if defined(__x86_64__)
+  // Linux takes the register buffer in data (arg 4); BSD takes it in addr (arg 3).
+#      if defined(__linux__)
+  ptrace(is_set ? PTRACE_SETREGS : PTRACE_GETREGS, tid, 0, &fu->regs);
+  ptrace(is_set ? PTRACE_SETFPREGS : PTRACE_GETFPREGS, tid, 0, &fu->fp);
+#      else
+  ptrace(is_set ? PTRACE_SETREGS : PTRACE_GETREGS, tid, (caddr_t)&fu->regs, 0);
+  ptrace(is_set ? PTRACE_SETFPREGS : PTRACE_GETFPREGS, tid, (caddr_t)&fu->fp, 0);
+#      endif
+#    elif defined(PTRACE_GETREGSET) && !AIWN_ARCH_E2K
+  int op = is_set ? PTRACE_SETREGSET : PTRACE_GETREGSET;
+  struct iovec iov = {.iov_len = sizeof(fu->regs), .iov_base = &fu->regs};
+  ptrace(op, tid, NT_PRSTATUS, &iov);
+  iov = (struct iovec){.iov_len = sizeof(fu->fp), .iov_base = &fu->fp};
+  ptrace(op, tid, NT_PRFPREG, &iov);
+#    else
+  (void)tid; (void)fu; (void)is_set;
+#    endif
+}
+
 static int64_t DebuggerWait(CQue *head, pid_t *got) {
   int code, sig;
   pid_t pid = waitpid(-1, &code, WNOHANG | WUNTRACED | WCONTINUED);
@@ -264,27 +285,9 @@ static int64_t DebuggerWait(CQue *head, pid_t *got) {
     case SIGCONT:
     case SIGSTOP:
       break;
-    default: {
-#    if defined(__x86_64__)
-      // Linux takes the register buffer in data (arg 4); BSD takes it in addr (arg 3).
-#      if defined(__linux__)
-      ptrace(PTRACE_GETREGS, pid, 0, &fu->regs);
-      ptrace(PTRACE_GETFPREGS, pid, 0, &fu->fp);
-#      else
-      ptrace(PTRACE_GETREGS, pid, (caddr_t)&fu->regs, 0);
-      ptrace(PTRACE_GETFPREGS, pid, (caddr_t)&fu->fp, 0);
-#      endif
-#    elif defined(PTRACE_GETREGSET) && !AIWN_ARCH_E2K
-      struct iovec poop;
-      poop.iov_len = sizeof(fu->regs);
-      poop.iov_base = &fu->regs;
-      ptrace(PTRACE_GETREGSET, pid, NT_PRSTATUS, &poop);
-      poop.iov_len = sizeof(fu->fp);
-      poop.iov_base = &fu->fp;
-      ptrace(PTRACE_GETREGSET, pid, NT_PRFPREG, &poop);
-#    endif
+    default:
+      PtraceSyncRegs(pid, fu, 0);
       break;
-    }
     }
     if (got)
       *got = pid;
@@ -313,6 +316,17 @@ static void PTWriteAPtr(int64_t tid, void *to, uint64_t v) {
            (v >> (s * 32ul)) & 0xffffFFFFul);
 #  endif
 }
+static CFuckup *WaitSigCont(pid_t tid) {
+  for (;;) {
+    DebuggerWait(&fuckups, NULL);
+    CFuckup *fu = GetFuckupByPid(&fuckups, tid);
+    if (fu && fu->signal == SIGCONT) {
+      fu->signal = 0;
+      return fu;
+    }
+  }
+}
+
 void DebuggerBegin(void) {
 #  if AIWN_ARCH_E2K
   // E2K does not fork an x86-style ptrace daemon because host ptrace register
@@ -376,132 +390,45 @@ void DebuggerBegin(void) {
               which = (int64_t)(uintptr_t)which_p;
               value = (int64_t)(uintptr_t)value_p;
 
-              while (1) {
-                DebuggerWait(&fuckups, NULL);
-                if ((fu = GetFuckupByPid(&fuckups, tid)) != NULL) {
-                  if (fu->signal == SIGCONT) {
-                    fu->signal = 0;
-                    break;
-                  }
-                }
-              }
+              fu = WaitSigCont(tid);
               // SEE swapctxX86.s
 #  if defined(__FreeBSD__) && defined(__x86_64__)
-              switch (which) {
-              case 0:
-                fu->regs.r_rip = value;
-                break;
-              case 1:
-                fu->regs.r_rsp = value;
-                break;
-              case 2:
-                fu->regs.r_rbp = value;
-                break;
-                // DONT RELY ON CHANGING GPs
-              }
+              if (which == 0) fu->regs.r_rip = value;
+              else if (which == 1) fu->regs.r_rsp = value;
+              else if (which == 2) fu->regs.r_rbp = value;
               ptrace(PT_CONTINUE, tid, (caddr_t)1, 0);
-#  endif
-#  if defined(__linux__) && defined(__s390x__)
-              switch (which) {
-              case 0:
-                fu->regs.psw.addr = (unsigned long)value;
-                break;
-              case 1:
-                fu->regs.gprs[15] = (unsigned long)value;
-                break;
-              case 2:
-                fu->regs.gprs[11] = (unsigned long)value;
-                break;
-              case 3: case 4: case 5: case 6: case 7:
-                fu->regs.gprs[6 + (which - 3)] = (unsigned long)value;
-                break;
-              case 8:
-                fu->regs.gprs[12] = (unsigned long)value;
-                break;
-              case 9:
-                fu->regs.gprs[13] = (unsigned long)value;
-                break;
-              }
+#  elif defined(__linux__) && defined(__s390x__)
+              if (which == 0) fu->regs.psw.addr = (unsigned long)value;
+              else if (which == 1) fu->regs.gprs[15] = (unsigned long)value;
+              else if (which == 2) fu->regs.gprs[11] = (unsigned long)value;
+              else if (which >= 3 && which <= 7) fu->regs.gprs[6 + (which - 3)] = (unsigned long)value;
+              else if (which == 8 || which == 9) fu->regs.gprs[12 + (which - 8)] = (unsigned long)value;
               poop.iov_len = sizeof(fu->regs);
               poop.iov_base = &fu->regs;
               ptrace(PTRACE_SETREGSET, tid, NT_PRSTATUS, &poop);
               ptrace(PTRACE_CONT, tid, 0, 0);
-#  endif
-#  if defined(__linux__) && defined(__x86_64__)
-              switch (which) {
-              case 0:
-                fu->regs.rip = value;
-                break;
-              case 1:
-                fu->regs.rsp = value;
-                break;
-              case 2:
-                fu->regs.rbp = value;
-                break;
-                // DONT RELY ON CHANGING GPs
-              }
+#  elif defined(__linux__) && defined(__x86_64__)
+              if (which == 0) fu->regs.rip = value;
+              else if (which == 1) fu->regs.rsp = value;
+              else if (which == 2) fu->regs.rbp = value;
               ptrace(PT_CONTINUE, tid, 0, 0);
-#  endif
-#  if defined(__linux__) && (defined(_M_ARM64) || defined(__aarch64__))
-              switch (which) {
-              case 22:
-                fu->regs.pc = value;
-                break;
-              case 21:
-                fu->regs.sp = value;
-                break;
-              case 11:
-                fu->regs.regs[29] = value;
-                break;
-                // DONT RELY ON CHANGING GPs
-              }
+#  elif defined(__linux__) && (defined(_M_ARM64) || defined(__aarch64__))
+              if (which == 22) fu->regs.pc = value;
+              else if (which == 21) fu->regs.sp = value;
+              else if (which == 11) fu->regs.regs[29] = value;
               ptrace(PT_CONTINUE, tid, 0, 0);
-#  endif
-#  if (defined(__riscv) || defined(__riscv__)) && defined(__linux__)
-              switch (which) {
-              case 0:
-                fu->regs.pc = value;
-                break;
-              case 1:
-                fu->regs.sp = value;
-                break;
-              case 2:
-                fu->regs.s0 = value;
-                break;
-              case 3:
-                fu->regs.s1 = value;
-                break;
-              case 4:
-                fu->regs.s2 = value;
-                break;
-              case 5:
-                fu->regs.s3 = value;
-                break;
-              case 6:
-                fu->regs.s4 = value;
-                break;
-              case 7:
-                fu->regs.s5 = value;
-                break;
-              case 8:
-                fu->regs.s6 = value;
-                break;
-              case 9:
-                fu->regs.s7 = value;
-                break;
-              case 10:
-                fu->regs.s8 = value;
-                break;
-              case 11:
-                fu->regs.s9 = value;
-                break;
-              case 12:
-                fu->regs.s10 = value;
-                break;
-              case 13:
-                fu->regs.s11 = value;
-                break;
-              }
+#  elif (defined(__riscv) || defined(__riscv__)) && defined(__linux__)
+              static const size_t rv_offs[14] = {
+                  offsetof(struct user_regs_struct, pc),  offsetof(struct user_regs_struct, sp),
+                  offsetof(struct user_regs_struct, s0),  offsetof(struct user_regs_struct, s1),
+                  offsetof(struct user_regs_struct, s2),  offsetof(struct user_regs_struct, s3),
+                  offsetof(struct user_regs_struct, s4),  offsetof(struct user_regs_struct, s5),
+                  offsetof(struct user_regs_struct, s6),  offsetof(struct user_regs_struct, s7),
+                  offsetof(struct user_regs_struct, s8),  offsetof(struct user_regs_struct, s9),
+                  offsetof(struct user_regs_struct, s10), offsetof(struct user_regs_struct, s11),
+              };
+              if (which >= 0 && which < 14)
+                *(unsigned long *)((char *)&fu->regs + rv_offs[which]) = value;
               ptrace(PT_CONTINUE, tid, 0, 0);
 #  endif
               break;
@@ -519,127 +446,68 @@ void DebuggerBegin(void) {
               void *task;
               int gott;
               sscanf(buf, DBG_MSG_START, &task, &gott, &write_regs_to);
-              while (1) {
-                DebuggerWait(&fuckups, NULL);
-                if ((fu = GetFuckupByPid(&fuckups, tid)) != NULL) {
-                  if (fu->signal == SIGCONT) {
-                    fu->signal = 0;
-                    fu->task = task;
-                    break;
-                  }
-                }
-              }
-              if (!fu)
-                puts("undef Fu");
-              else {
+              fu = WaitSigCont(tid);
+              fu->task = task;
 // See your swapctx for your arch(swapctxAARCH64/swapctxX86)
-#  if defined(__x86_64__)
-#    if defined(__linux__)
-                PTWriteAPtr(tid, &write_regs_to[0], fu->regs.rip);
-                PTWriteAPtr(tid, &write_regs_to[1], fu->regs.rsp);
-                PTWriteAPtr(tid, &write_regs_to[2], fu->regs.rbp);
-#    elif defined(__FreeBSD__)
-                PTWriteAPtr(tid, &write_regs_to[0], fu->regs.r_rip);
-                PTWriteAPtr(tid, &write_regs_to[1], fu->regs.r_rsp);
-                PTWriteAPtr(tid, &write_regs_to[2], fu->regs.r_rbp);
-#    elif defined(_WIN32) || defined(WIN32)
-                PTWriteAPtr(tid, &write_regs_to[0], fu->_regs->Rip);
-                PTWriteAPtr(tid, &write_regs_to[1], fu->_regs->Rsp);
-                PTWriteAPtr(tid, &write_regs_to[2], fu->_regs->Rbp);
-#    endif
+#  if defined(__x86_64__) && defined(__linux__)
+              PTWriteAPtr(tid, &write_regs_to[0], fu->regs.rip);
+              PTWriteAPtr(tid, &write_regs_to[1], fu->regs.rsp);
+              PTWriteAPtr(tid, &write_regs_to[2], fu->regs.rbp);
+#  elif defined(__x86_64__) && defined(__FreeBSD__)
+              PTWriteAPtr(tid, &write_regs_to[0], fu->regs.r_rip);
+              PTWriteAPtr(tid, &write_regs_to[1], fu->regs.r_rsp);
+              PTWriteAPtr(tid, &write_regs_to[2], fu->regs.r_rbp);
+#  elif (defined(__riscv) || defined(__riscv__)) && defined(__linux__)
+              static const size_t rv_offs[14] = {
+                  offsetof(struct user_regs_struct, pc),  offsetof(struct user_regs_struct, sp),
+                  offsetof(struct user_regs_struct, s0),  offsetof(struct user_regs_struct, s1),
+                  offsetof(struct user_regs_struct, s2),  offsetof(struct user_regs_struct, s3),
+                  offsetof(struct user_regs_struct, s4),  offsetof(struct user_regs_struct, s5),
+                  offsetof(struct user_regs_struct, s6),  offsetof(struct user_regs_struct, s7),
+                  offsetof(struct user_regs_struct, s8),  offsetof(struct user_regs_struct, s9),
+                  offsetof(struct user_regs_struct, s10), offsetof(struct user_regs_struct, s11),
+              };
+              for (int r = 0; r < 14; r++)
+                PTWriteAPtr(tid, &write_regs_to[r],
+                            *(unsigned long *)((char *)&fu->regs + rv_offs[r]));
+#  elif defined(__s390x__) && defined(__linux__)
+              PTWriteAPtr(tid, &write_regs_to[0], fu->regs.psw.addr);
+              PTWriteAPtr(tid, &write_regs_to[1], fu->regs.gprs[15]);
+              PTWriteAPtr(tid, &write_regs_to[2], fu->regs.gprs[11]);
+              for (int r = 0; r < 5; r++)
+                PTWriteAPtr(tid, &write_regs_to[3 + r], fu->regs.gprs[6 + r]);
+              PTWriteAPtr(tid, &write_regs_to[8], fu->regs.gprs[12]);
+              PTWriteAPtr(tid, &write_regs_to[9], fu->regs.gprs[13]);
 #  endif
-
-#  if defined(_M_ARM64) || defined(__aarch64__)
-#    if defined(__linux__)
-                //???
-#    elif defined(__FreeBSD__)
-#    endif
-#  endif
-#  if (defined(__riscv) || defined(__riscv__)) && defined(__linux__)
-                PTWriteAPtr(tid, &write_regs_to[0], fu->regs.pc);
-                PTWriteAPtr(tid, &write_regs_to[1], fu->regs.sp);
-                PTWriteAPtr(tid, &write_regs_to[2], fu->regs.s0);
-                PTWriteAPtr(tid, &write_regs_to[3], fu->regs.s1);
-                PTWriteAPtr(tid, &write_regs_to[4], fu->regs.s2);
-                PTWriteAPtr(tid, &write_regs_to[5], fu->regs.s3);
-                PTWriteAPtr(tid, &write_regs_to[6], fu->regs.s4);
-                PTWriteAPtr(tid, &write_regs_to[7], fu->regs.s5);
-                PTWriteAPtr(tid, &write_regs_to[8], fu->regs.s6);
-                PTWriteAPtr(tid, &write_regs_to[9], fu->regs.s7);
-                PTWriteAPtr(tid, &write_regs_to[10], fu->regs.s8);
-                PTWriteAPtr(tid, &write_regs_to[11], fu->regs.s9);
-                PTWriteAPtr(tid, &write_regs_to[12], fu->regs.s10);
-                PTWriteAPtr(tid, &write_regs_to[13], fu->regs.s11);
-#  endif
-#  if defined(__s390x__) && defined(__linux__)
-                PTWriteAPtr(tid, &write_regs_to[0], fu->regs.psw.addr);
-                PTWriteAPtr(tid, &write_regs_to[1], fu->regs.gprs[15]);
-                PTWriteAPtr(tid, &write_regs_to[2], fu->regs.gprs[11]);
-                for (int r = 0; r < 5; r++)
-                  PTWriteAPtr(tid, &write_regs_to[3 + r], fu->regs.gprs[6 + r]);
-                PTWriteAPtr(tid, &write_regs_to[8], fu->regs.gprs[12]);
-                PTWriteAPtr(tid, &write_regs_to[9], fu->regs.gprs[13]);
-#  endif
-              }
               ptrace(PT_CONTINUE, tid, (void *)1, 0);
               break;
             } else if (!strncmp(name, "RESUME", strlen("RESUME"))) {
               void *task, *ss_p = NULL;
               int gott;
-              int64_t ss;
               sscanf(buf, DBG_MSG_RESUME, &task, &gott, &ss_p);
-              ss = (int64_t)(uintptr_t)ss_p;
-              while (1) {
-                DebuggerWait(&fuckups, NULL);
-                if ((fu = GetFuckupByPid(&fuckups, tid)) != NULL) {
-                  if (fu->signal == SIGCONT) {
-                    fu->signal = 0;
-                    break;
-                  }
-                }
-              }
+              int64_t ss = (int64_t)(uintptr_t)ss_p;
+              (void)WaitSigCont(tid);
               fu = GetFuckupByTask(&fuckups, task);
               if (!fu) {
                 ptrace(PT_CONTINUE, tid, (void *)1, 0);
                 break;
               }
-#    if defined(__x86_64__)
-              // Linux takes the register buffer in data (arg 4); BSD takes it in addr (arg 3).
-#      if defined(__linux__)
-              ptrace(PTRACE_SETREGS, tid, 0, &fu->regs);
-              ptrace(PTRACE_SETFPREGS, tid, 0, &fu->fp);
-#      else
-              ptrace(PTRACE_SETREGS, tid, (caddr_t)&fu->regs, 0);
-              ptrace(PTRACE_SETFPREGS, tid, (caddr_t)&fu->fp, 0);
-#      endif
-#    elif defined(__linux__) && !AIWN_ARCH_E2K
-              poop.iov_len = sizeof(fu->regs);
-              poop.iov_base = &fu->regs;
-              ptrace(PTRACE_SETREGSET, tid, NT_PRSTATUS, &poop);
-              poop.iov_len = sizeof(fu->fp);
-              poop.iov_base = &fu->fp;
-              ptrace(PTRACE_SETREGSET, tid, NT_PRFPREG, &poop);
-#    endif
+              PtraceSyncRegs(tid, fu, 1);
               if (ss) {
 #  if defined(__FreeBSD__)
                 ptrace(PT_STEP, tid, (void *)1, 0);
-#  elif defined(_WIN32) || defined(WIN32)
-                fu->_regs->EFlags |= 1 << 8; // Trap flag
-                AllowNext(tid);
 #  elif defined(__linux__)
                 ptrace(PTRACE_SINGLESTEP, tid, 0, 0);
 #  endif
-                QueRem(&fu->base);
-                free(fu);
               } else {
 #    if defined(__x86_64__)
                 ptrace(PT_CONTINUE, tid, (void *)1, 0);
 #    else
                 ptrace(PT_CONTINUE, tid, 0, 0);
 #    endif
-                QueRem(&fu->base);
-                free(fu);
               }
+              QueRem(&fu->base);
+              free(fu);
             } else
               abort();
             break;
@@ -765,12 +633,60 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #      include <arm/_mcontext.h>
 #      include <mach/arm/thread_status.h>
 #    endif
+static int DbgCallGuestCB(int sig, int64_t *actx, int call_exit_direct,
+                          void **redirect_pc_out) {
+  CHashExport *exp;
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
+    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
+    return 1;
+  }
+  if (Fs && Fs->hash_table &&
+      (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
+                                     HTT_EXPORT_SYS_SYM, 1))) {
+    if (call_exit_direct)
+      FFI_CALL_TOS_0(exp->val);
+    else if (redirect_pc_out)
+      *redirect_pc_out = exp->val;
+    return 1;
+  }
+  return 0;
+}
+
+#  if defined(__APPLE__) || defined(__OpenBSD__)
+static void DbgTraceFrames(uintptr_t bp, const char *(*sym_fn)(uintptr_t)) {
+  void **walk = (void **)bp;
+  for (int d = 0; d < 8 && walk && (((uintptr_t)walk & 7) == 0) &&
+                  IsValidPtr((char *)walk);
+       d++) {
+    void *fpc = walk[1];
+    void **next = (void **)walk[0];
+    if (!fpc)
+      break;
+    fprintf(stderr, "  frame[%d] pc=%p (%s)\n", d, fpc, sym_fn((uintptr_t)fpc));
+    if (next <= walk || (uintptr_t)next - (uintptr_t)walk > 0x100000)
+      break;
+    walk = next;
+  }
+}
+
+static const char *DbgLookupSym(uintptr_t pc) {
+  extern char *WhichFun(char *fptr);
+  char *fn = pc ? WhichFun((char *)pc) : NULL;
+  if (fn)
+    return fn;
+  Dl_info dli = {0};
+  return (pc && dladdr((void *)pc, &dli) && dli.dli_sname) ? dli.dli_sname : "?";
+}
+#  endif
+
 static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   ucontext_t *_ctx = __ctx;
   UnblockSignals();
-  if (sig == SIGWINCH) {
+  if (sig == SIGWINCH)
     return;
-  } else if (sig == SIGFPE) {
+  if (sig == SIGFPE) {
 #    if !AIWN_ARCH_E2K && !defined(__e2k__) && !defined(__e2k)
     int64_t c;
     memcpy(&c, "DivZero", 8);
@@ -781,100 +697,48 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #      if defined(__linux__)
   // See /usr/include/x86_64-linux-gnu/sys/ucontext.h
   enum {
-    REG_R8 = 0,
-    REG_R9,
-    REG_R10,
-    REG_R11,
-    REG_R12,
-    REG_R13,
-    REG_R14,
-    REG_R15,
-    REG_RDI,
-    REG_RSI,
-    REG_RBP,
-    REG_RBX,
-    REG_RDX,
-    REG_RAX,
-    REG_RCX,
-    REG_RSP,
-    REG_RIP,
+    REG_R8 = 0, REG_R9, REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
+    REG_RDI, REG_RSI, REG_RBP, REG_RBX, REG_RDX, REG_RAX, REG_RCX, REG_RSP, REG_RIP,
   };
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
-  actx[0] = ctx->gregs[REG_RIP];
-  actx[1] = ctx->gregs[REG_RSP];
-  actx[2] = ctx->gregs[REG_RBP];
-  actx[3] = ctx->gregs[REG_RBX];
-  actx[4] = ctx->gregs[REG_R10];
-  actx[5] = ctx->gregs[REG_R11];
-  actx[6] = ctx->gregs[REG_R12];
-  actx[7] = ctx->gregs[REG_R13];
-  actx[8] = ctx->gregs[REG_R14];
-  actx[9] = ctx->gregs[REG_R15];
-  CHashExport *exp;
-  if (Fs && Fs->hash_table &&
-      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
-                                     HTT_EXPORT_SYS_SYM, 1)) != NULL) {
-    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
-  } else if (Fs && Fs->hash_table &&
-             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
-                                            HTT_EXPORT_SYS_SYM, 1)) != NULL) {
-    // gregs[0] is REG_R8 on Linux; redirect RIP or the fault repeats forever.
-    ctx->gregs[REG_RIP] = (unsigned long)(uintptr_t)exp->val;
-  } else
+  int64_t actx[33] = {
+      ctx->gregs[REG_RIP], ctx->gregs[REG_RSP], ctx->gregs[REG_RBP],
+      ctx->gregs[REG_RBX], ctx->gregs[REG_R10], ctx->gregs[REG_R11],
+      ctx->gregs[REG_R12], ctx->gregs[REG_R13], ctx->gregs[REG_R14],
+      ctx->gregs[REG_R15],
+  }; /* AiwniosDbgCB copies 33 * 8 bytes */
+  void *exit_pc = NULL;
+  if (!DbgCallGuestCB(sig, actx, 0, &exit_pc))
     abort();
+  if (exit_pc) // redirect RIP or the fault repeats forever.
+    ctx->gregs[REG_RIP] = (unsigned long)(uintptr_t)exit_pc;
   return; // returning calls setcontext
 #      elif defined(__NetBSD__)
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
-  actx[0] = ctx->__gregs[_REG_RIP];
-  actx[1] = ctx->__gregs[_REG_RSP];
-  actx[2] = ctx->__gregs[_REG_RBP];
-  actx[3] = ctx->__gregs[_REG_RBX];
-  actx[4] = ctx->__gregs[_REG_R10];
-  actx[5] = ctx->__gregs[_REG_R11];
-  actx[6] = ctx->__gregs[_REG_R12];
-  actx[7] = ctx->__gregs[_REG_R13];
-  actx[8] = ctx->__gregs[_REG_R14];
-  actx[9] = ctx->__gregs[_REG_R15];
-  CHashExport *exp;
-  if (Fs && Fs->hash_table &&
-      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
-                                     HTT_EXPORT_SYS_SYM, 1)) != NULL) {
-    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
-  } else if (Fs && Fs->hash_table &&
-             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
-                                            HTT_EXPORT_SYS_SYM, 1)) != NULL) {
-    ctx->__gregs[_REG_RIP] = (__greg_t)(uintptr_t)exp->val;
-  } else
+  int64_t actx[33] = {
+      ctx->__gregs[_REG_RIP], ctx->__gregs[_REG_RSP], ctx->__gregs[_REG_RBP],
+      ctx->__gregs[_REG_RBX], ctx->__gregs[_REG_R10], ctx->__gregs[_REG_R11],
+      ctx->__gregs[_REG_R12], ctx->__gregs[_REG_R13], ctx->__gregs[_REG_R14],
+      ctx->__gregs[_REG_R15],
+  };
+  void *exit_pc = NULL;
+  if (!DbgCallGuestCB(sig, actx, 0, &exit_pc))
     abort();
+  if (exit_pc)
+    ctx->__gregs[_REG_RIP] = (__greg_t)(uintptr_t)exit_pc;
   return;
 #      elif defined(__FreeBSD__)
   mcontext_t *ctx = &_ctx->uc_mcontext;
-  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
-  actx[0] = ctx->mc_rip;
-  actx[1] = ctx->mc_rsp;
-  actx[2] = ctx->mc_rbp;
-  actx[3] = ctx->mc_rbx;
-  actx[4] = ctx->mc_r10;
-  actx[5] = ctx->mc_r11;
-  actx[6] = ctx->mc_r12;
-  actx[7] = ctx->mc_r13;
-  actx[8] = ctx->mc_r14;
-  actx[9] = ctx->mc_r15;
-  CHashExport *exp;
-  if (Fs && Fs->hash_table &&
-      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
-                                     HTT_EXPORT_SYS_SYM, 1)) != NULL) {
-    FFI_CALL_TOS_2(exp->val, sig, (int64_t)(uintptr_t)actx);
-  } else if (Fs && Fs->hash_table &&
-             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
-                                            HTT_EXPORT_SYS_SYM, 1)) != NULL) {
-    ctx->mc_rip = (__register_t)(uintptr_t)exp->val;
-  } else
+  int64_t actx[33] = {
+      ctx->mc_rip, ctx->mc_rsp, ctx->mc_rbp, ctx->mc_rbx, ctx->mc_r10,
+      ctx->mc_r11, ctx->mc_r12, ctx->mc_r13, ctx->mc_r14, ctx->mc_r15,
+  };
+  void *exit_pc = NULL;
+  if (!DbgCallGuestCB(sig, actx, 0, &exit_pc))
     abort();
+  if (exit_pc)
+    ctx->mc_rip = (__register_t)(uintptr_t)exit_pc;
   return;
-
 #      endif
 #    elif defined(__aarch64__) || defined(_M_ARM64)
 #      if defined(__APPLE__)
@@ -882,7 +746,6 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
 #      else
   mcontext_t *ctx = &_ctx->uc_mcontext;
 #      endif
-  CHashExport *exp;
   // bounded Linux aarch64 fault trace for port debugging.
 #      if defined(__linux__)
   if (dbg_fault_trace > 0) {
@@ -897,32 +760,20 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   }
 #      elif defined(__APPLE__)
   if (dbg_fault_trace > 0) {
-    extern char *WhichFun(char *fptr);
     uintptr_t pc = (uintptr_t)arm_thread_state64_get_pc(ctx->__ss);
     uintptr_t lr = (uintptr_t)arm_thread_state64_get_lr(ctx->__ss);
     uintptr_t sp = (uintptr_t)arm_thread_state64_get_sp(ctx->__ss);
     uintptr_t fpreg = (uintptr_t)arm_thread_state64_get_fp(ctx->__ss);
-    uint64_t x28 = ctx->__ss.__x[28];
-    uint64_t far = ctx->__es.__far;
-    uint32_t esr = ctx->__es.__esr;
-    uint32_t word = 0;
+    uint64_t x28 = ctx->__ss.__x[28], far = ctx->__es.__far;
+    uint32_t esr = ctx->__es.__esr, word = 0;
     if (pc && ((pc & 3) == 0) && IsValidPtr((char *)pc))
       memcpy(&word, (void *)pc, sizeof word);
-    char *fn_pc = pc ? WhichFun((char *)pc) : NULL;
-    char *fn_lr = lr ? WhichFun((char *)lr) : NULL;
-    Dl_info dli_pc = {0}, dli_lr = {0};
-    const char *sym_pc = fn_pc;
-    const char *sym_lr = fn_lr;
-    if (!sym_pc && pc && dladdr((void *)pc, &dli_pc) && dli_pc.dli_sname)
-      sym_pc = dli_pc.dli_sname;
-    if (!sym_lr && lr && dladdr((void *)lr, &dli_lr) && dli_lr.dli_sname)
-      sym_lr = dli_lr.dli_sname;
     fprintf(stderr,
             "AIWN_A64_FAULT sig=%d code=%d pc=%p (%s) word=%08x lr=%p (%s) "
             "addr=%p far=%p esr=%08x (ec=%02x) x28=%p sp=%p fp=%p Fs=%p Gs=%p "
             "x0=%llx x1=%llx x2=%llx x3=%llx\n",
-            sig, info ? info->si_code : 0, (void *)pc, sym_pc ? sym_pc : "?",
-            word, (void *)lr, sym_lr ? sym_lr : "?",
+            sig, info ? info->si_code : 0, (void *)pc, DbgLookupSym(pc),
+            word, (void *)lr, DbgLookupSym(lr),
             (info && (sig == SIGSEGV || sig == SIGBUS)) ? info->si_addr : NULL,
             (void *)(uintptr_t)far, esr, (esr >> 26) & 0x3fu,
             (void *)(uintptr_t)x28, (void *)sp, (void *)fpreg, (void *)Fs,
@@ -930,30 +781,12 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
             (unsigned long long)ctx->__ss.__x[1],
             (unsigned long long)ctx->__ss.__x[2],
             (unsigned long long)ctx->__ss.__x[3]);
-    void **walk = (void **)fpreg;
-    for (int d = 0; d < 8 && walk && (((uintptr_t)walk & 7) == 0) &&
-                    IsValidPtr((char *)walk);
-         d++) {
-      void *fpc = walk[1];
-      void **next = (void **)walk[0];
-      if (!fpc)
-        break;
-      char *ffn = WhichFun((char *)fpc);
-      Dl_info fdli = {0};
-      const char *fsym = ffn;
-      if (!fsym && dladdr(fpc, &fdli) && fdli.dli_sname)
-        fsym = fdli.dli_sname;
-      fprintf(stderr, "  frame[%d] pc=%p (%s)\n", d, fpc, fsym ? fsym : "?");
-      if (next <= walk || (uintptr_t)next - (uintptr_t)walk > 0x100000)
-        break;
-      walk = next;
-    }
+    DbgTraceFrames(fpreg, DbgLookupSym);
     fflush(stderr);
   }
   SetWriteNP(1);
 #      endif
   // Match the saved-register layout in swapctxAARCH64.s.
-  void *fp;
   /* AiwniosDbgCB copies 33 * 8 bytes; keep >=33 slots on every arch. */
   int64_t actx[33] = {0};
   for (int i = 18; i <= 29; i++) {
@@ -978,24 +811,11 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   actx[21] = arm_thread_state64_get_sp(ctx->__ss);
   actx[22] = arm_thread_state64_get_pc(ctx->__ss);
 #      endif
-  // AiwniosDbgCB will return 1 for singlestep
-  if (Fs && Fs->hash_table &&
-      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
-                                     HTT_EXPORT_SYS_SYM, 1))) {
-    fp = exp->val;
-    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if (Fs && Fs->hash_table &&
-             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
-                                            HTT_EXPORT_SYS_SYM, 1))) {
-    fp = exp->val;
-    FFI_CALL_TOS_0(fp);
-  } else {
+  if (!DbgCallGuestCB(sig, actx, 1, NULL)) {
     extern char *WhichFun(char *fptr);
-    void *pc = (void *)(uintptr_t)actx[22];
-    void *sp = (void *)(uintptr_t)actx[21];
+    void *pc = (void *)(uintptr_t)actx[22], *sp = (void *)(uintptr_t)actx[21];
     char *fn = pc ? WhichFun((char *)pc) : NULL;
-    fprintf(stderr,
-            "AIWN FATAL SIGNAL sig=%d pc=%p (%s) addr=%p sp=%p\n",
+    fprintf(stderr, "AIWN FATAL SIGNAL sig=%d pc=%p (%s) addr=%p sp=%p\n",
             sig, pc, fn ? fn : "?",
             (sig == SIGSEGV || sig == SIGBUS) ? info->si_addr : NULL, sp);
     fflush(stderr);
@@ -1003,8 +823,6 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   }
 #    endif
 #    if (defined(__riscv__) || defined(__riscv)) && defined(__linux__)
-  CHashExport *exp;
-  void *fp;
   int64_t actx[64] = {0};
   ucontext_t *uc = (ucontext_t *)_ctx;
   if (uc) {
@@ -1016,18 +834,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     for (int i = 0; i < 10; i++)
       actx[4 + i] = (int64_t)g[18 + i]; /* s2..s11 */
   }
-  // AiwniosDbgCB will return 1 for singlestep
-  if (Fs && Fs->hash_table &&
-      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
-                                     HTT_EXPORT_SYS_SYM, 1))) {
-    fp = exp->val;
-    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if (Fs && Fs->hash_table &&
-             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
-                                            HTT_EXPORT_SYS_SYM, 1))) {
-    fp = exp->val;
-    FFI_CALL_TOS_0(fp);
-  } else
+  if (!DbgCallGuestCB(sig, actx, 1, NULL))
     abort();
 #    endif
 #    if (defined(__e2k__) || defined(__e2k)) && defined(__linux__)
@@ -1048,30 +855,18 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   // cr0_hi carries the 8-byte aligned faulting/trapping VLIW bundle IP.
   // When inside an AIR guest activation, ent->sp and ent->fp point into the
   // guest software stack on Fs->stk; fall back to usd_lo for host-only faults.
-  uint64_t ip = cr0_hi & ~(uint64_t)7;
-  if (!ip && ent)
-    ip = ent->pc;
-  uint64_t sp = ent ? ent->sp : usd_lo;
-  uint64_t fp = ent ? ent->fp : 0;
+  uint64_t ip = (cr0_hi & ~(uint64_t)7) ? (cr0_hi & ~(uint64_t)7) : (ent ? ent->pc : 0);
+  uint64_t sp = ent ? ent->sp : usd_lo, fp = ent ? ent->fp : 0;
   // Slot layout [0..22] copied by AiwniosDbgCB into Fs->context_save_area:
   // [0..2] = (ip, sp, fp) matching AirE2kContext / TaskContextGet*,
   // [3..13] = Linux E2K sigcontext descriptors, [14..19] = saved %g26..%g31,
   // [20] = 'E2KS' tag so Dr() distinguishes signal snapshots from TaskSave.
-  int64_t actx[33] = {0};
-  actx[0] = (int64_t)ip;
-  actx[1] = (int64_t)sp;
-  actx[2] = (int64_t)fp;
-  actx[3] = (int64_t)cr0_lo;
-  actx[4] = (int64_t)cr0_hi;
-  actx[5] = (int64_t)cr1_lo;
-  actx[6] = (int64_t)cr1_hi;
-  actx[7] = (int64_t)sbr;
-  actx[8] = (int64_t)usd_lo;
-  actx[9] = (int64_t)usd_hi;
-  actx[10] = (int64_t)psp_lo;
-  actx[11] = (int64_t)psp_hi;
-  actx[12] = (int64_t)pcsp_lo;
-  actx[13] = (int64_t)pcsp_hi;
+  int64_t actx[33] = {
+      (int64_t)ip, (int64_t)sp, (int64_t)fp,
+      (int64_t)cr0_lo, (int64_t)cr0_hi, (int64_t)cr1_lo, (int64_t)cr1_hi,
+      (int64_t)sbr, (int64_t)usd_lo, (int64_t)usd_hi,
+      (int64_t)psp_lo, (int64_t)psp_hi, (int64_t)pcsp_lo, (int64_t)pcsp_hi,
+  };
   if (ent) {
     for (int i = 0; i < 6; i++)
       actx[14 + i] = (int64_t)ent->saved_g[i];
@@ -1102,8 +897,6 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   abort();
 #    endif
 #    if defined(__s390x__) && defined(__linux__)
-  CHashExport *exp;
-  void *fp;
   int64_t actx[64] = {0};
   ucontext_t *uc = (ucontext_t *)_ctx;
   if (uc) {
@@ -1115,17 +908,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     actx[8] = (int64_t)uc->uc_mcontext.gregs[12];
     actx[9] = (int64_t)uc->uc_mcontext.gregs[13];
   }
-  if (Fs && Fs->hash_table &&
-      (exp = (CHashExport *)HashFind("AiwniosDbgCB", Fs->hash_table,
-                                     HTT_EXPORT_SYS_SYM, 1))) {
-    fp = exp->val;
-    FFI_CALL_TOS_2(fp, sig, (int64_t)(uintptr_t)actx);
-  } else if (Fs && Fs->hash_table &&
-             (exp = (CHashExport *)HashFind("Exit", Fs->hash_table,
-                                            HTT_EXPORT_SYS_SYM, 1))) {
-    fp = exp->val;
-    FFI_CALL_TOS_0(fp);
-  } else {
+  if (!DbgCallGuestCB(sig, actx, 1, NULL)) {
     extern char *WhichFun(char *fptr);
     uintptr_t ip = (uintptr_t)actx[0];
     Dl_info dli = {0};

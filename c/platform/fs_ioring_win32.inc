@@ -109,34 +109,20 @@ static int win_ioring_init(void) {
     } else {
       HMODULE kb = GetModuleHandleW(L"kernelbase.dll");
       if (kb) {
-        win_ioring_api.query_caps =
-            (AiwnQueryIoRingCapsFn)(void *)GetProcAddress(
-                kb, "QueryIoRingCapabilities");
-        win_ioring_api.create_ring =
-            (AiwnCreateIoRingFn)(void *)GetProcAddress(kb, "CreateIoRing");
-        win_ioring_api.close_ring =
-            (AiwnCloseIoRingFn)(void *)GetProcAddress(kb, "CloseIoRing");
-        win_ioring_api.build_read =
-            (AiwnBuildIoRingReadFileFn)(void *)GetProcAddress(
-                kb, "BuildIoRingReadFile");
-        win_ioring_api.build_write =
-            (AiwnBuildIoRingWriteFileFn)(void *)GetProcAddress(
-                kb, "BuildIoRingWriteFile");
-        win_ioring_api.submit =
-            (AiwnSubmitIoRingFn)(void *)GetProcAddress(kb, "SubmitIoRing");
-        win_ioring_api.pop_cqe =
-            (AiwnPopIoRingCqeFn)(void *)GetProcAddress(kb,
-                                                       "PopIoRingCompletion");
-      }
-      if (win_ioring_api.query_caps && win_ioring_api.create_ring &&
-          win_ioring_api.close_ring && win_ioring_api.build_read &&
-          win_ioring_api.submit && win_ioring_api.pop_cqe) {
-        AIWN_IORING_CAPABILITIES caps;
-        memset(&caps, 0, sizeof(caps));
-        if (SUCCEEDED(win_ioring_api.query_caps(&caps)) &&
+#define LOAD_KB(field, type, name)                                             \
+  ((win_ioring_api.field = (type)(void *)GetProcAddress(kb, (name))) != NULL)
+        int ok = LOAD_KB(query_caps, AiwnQueryIoRingCapsFn, "QueryIoRingCapabilities") &
+                 LOAD_KB(create_ring, AiwnCreateIoRingFn, "CreateIoRing") &
+                 LOAD_KB(close_ring, AiwnCloseIoRingFn, "CloseIoRing") &
+                 LOAD_KB(build_read, AiwnBuildIoRingReadFileFn, "BuildIoRingReadFile") &
+                 LOAD_KB(submit, AiwnSubmitIoRingFn, "SubmitIoRing") &
+                 LOAD_KB(pop_cqe, AiwnPopIoRingCqeFn, "PopIoRingCompletion");
+        (void)LOAD_KB(build_write, AiwnBuildIoRingWriteFileFn, "BuildIoRingWriteFile");
+#undef LOAD_KB
+        AIWN_IORING_CAPABILITIES caps = {0};
+        if (ok && SUCCEEDED(win_ioring_api.query_caps(&caps)) &&
             caps.MaxVersion >= AIWN_IORING_VERSION_1) {
-          if (caps.MaxVersion >= AIWN_IORING_VERSION_3 &&
-              win_ioring_api.build_write) {
+          if (caps.MaxVersion >= AIWN_IORING_VERSION_3 && win_ioring_api.build_write) {
             win_ioring_api.ver = AIWN_IORING_VERSION_3;
             st = 2;
           } else {
@@ -194,31 +180,31 @@ static void win_ioring_discard_ring(void) {
   }
 }
 
-/* Read `total` bytes from `fh` starting at offset 0 using Windows IoRing.
- * Returns bytes read (>=0) on success, or -1 to fall back to NtReadFile. */
-static int64_t win_ioring_read_all(HANDLE fh, char *buf, int64_t total) {
-  if (total <= 0)
+/* Batched whole-file read/write over Windows IoRing (up to 8 x 1 MiB SQEs
+ * per SubmitIoRing). Returns bytes transferred (>=0), or -1 on fallback. */
+static int64_t win_ioring_xfer(HANDLE fh, char *buf, size_t len, int is_write) {
+  if (!len)
     return 0;
+  if (is_write && win_ioring_init() < 2)
+    return -1;
   AIWN_HIORING ring = win_ioring_thread_ring();
   if (!ring)
     return -1;
-  AIWN_IORING_HANDLE_REF fref;
-  fref.Kind = AIWN_IORING_REF_RAW;
-  fref.Handle.Handle = fh;
-  int64_t got = 0;
-  while (got < total) {
-    /* Batch up to 8 x 1 MiB SQEs per SubmitIoRing on large files. */
+  AIWN_IORING_HANDLE_REF fref = {.Kind = AIWN_IORING_REF_RAW, .Handle.Handle = fh};
+  size_t done = 0;
+  while (done < len) {
     UINT32 queued = 0;
-    int64_t batch_off = got;
-    while (batch_off < total && queued < 8) {
-      int64_t rem = total - batch_off;
-      UINT32 chunk = rem > (1LL << 20) ? (UINT32)(1U << 20) : (UINT32)rem;
-      AIWN_IORING_BUFFER_REF bref;
-      bref.Kind = AIWN_IORING_REF_RAW;
-      bref.Buffer.Address = buf + batch_off;
-      HRESULT hr = win_ioring_api.build_read(ring, fref, bref, chunk,
-                                             (UINT64)batch_off, (UINT_PTR)queued,
-                                             0);
+    size_t batch_off = done;
+    while (batch_off < len && queued < 8) {
+      size_t rem = len - batch_off;
+      UINT32 chunk = rem > (1ULL << 20) ? (UINT32)(1U << 20) : (UINT32)rem;
+      AIWN_IORING_BUFFER_REF bref = {.Kind = AIWN_IORING_REF_RAW,
+                                     .Buffer.Address = buf + batch_off};
+      HRESULT hr = is_write
+          ? win_ioring_api.build_write(ring, fref, bref, chunk,
+                                       (UINT64)batch_off, 0, (UINT_PTR)queued, 0)
+          : win_ioring_api.build_read(ring, fref, bref, chunk,
+                                      (UINT64)batch_off, (UINT_PTR)queued, 0);
       if (FAILED(hr)) {
         win_ioring_discard_ring();
         return -1;
@@ -227,66 +213,10 @@ static int64_t win_ioring_read_all(HANDLE fh, char *buf, int64_t total) {
       queued++;
     }
     UINT32 submitted = 0;
-    HRESULT hr = win_ioring_api.submit(ring, queued, INFINITE, &submitted);
-    if (FAILED(hr) || submitted != queued) {
+    if (FAILED(win_ioring_api.submit(ring, queued, INFINITE, &submitted)) ||
+        submitted != queued) {
       win_ioring_discard_ring();
       return -1;
-    }
-    int err = 0;
-    for (UINT32 i = 0; i < queued; i++) {
-      AIWN_IORING_CQE cqe;
-      if (win_ioring_api.pop_cqe(ring, &cqe) != S_OK || FAILED(cqe.ResultCode))
-        err = 1;
-      else
-        got += (int64_t)cqe.Information;
-    }
-    if (err) {
-      win_ioring_discard_ring();
-      return -1;
-    }
-    if (got < batch_off)
-      break; /* Short read / EOF */
-  }
-  return got;
-}
-
-/* Write `len` bytes to `fh` starting at offset 0 using Windows 11 22H2+ IoRing.
- * Returns 1 on complete write, 0 to fall back to NtWriteFile. */
-static int win_ioring_write_all(HANDLE fh, const char *buf, size_t len) {
-  if (len == 0)
-    return 1;
-  if (win_ioring_init() < 2)
-    return 0;
-  AIWN_HIORING ring = win_ioring_thread_ring();
-  if (!ring)
-    return 0;
-  AIWN_IORING_HANDLE_REF fref;
-  fref.Kind = AIWN_IORING_REF_RAW;
-  fref.Handle.Handle = fh;
-  size_t done = 0;
-  while (done < len) {
-    UINT32 queued = 0;
-    size_t batch_off = done;
-    while (batch_off < len && queued < 8) {
-      size_t rem = len - batch_off;
-      UINT32 chunk = rem > (1ULL << 20) ? (UINT32)(1U << 20) : (UINT32)rem;
-      AIWN_IORING_BUFFER_REF bref;
-      bref.Kind = AIWN_IORING_REF_RAW;
-      bref.Buffer.Address = (void *)(buf + batch_off);
-      HRESULT hr = win_ioring_api.build_write(
-          ring, fref, bref, chunk, (UINT64)batch_off, 0, (UINT_PTR)queued, 0);
-      if (FAILED(hr)) {
-        win_ioring_discard_ring();
-        return 0;
-      }
-      batch_off += chunk;
-      queued++;
-    }
-    UINT32 submitted = 0;
-    HRESULT hr = win_ioring_api.submit(ring, queued, INFINITE, &submitted);
-    if (FAILED(hr) || submitted != queued) {
-      win_ioring_discard_ring();
-      return 0;
     }
     int err = 0;
     for (UINT32 i = 0; i < queued; i++) {
@@ -298,12 +228,23 @@ static int win_ioring_write_all(HANDLE fh, const char *buf, size_t len) {
     }
     if (err) {
       win_ioring_discard_ring();
-      return 0;
+      return -1;
     }
-    if (done < batch_off)
-      return 0;
+    if (done < batch_off) {
+      if (is_write)
+        return -1;
+      break; /* Short read / EOF */
+    }
   }
-  return done == len;
+  return (int64_t)done;
+}
+
+static int64_t win_ioring_read_all(HANDLE fh, char *buf, int64_t total) {
+  return total <= 0 ? 0 : win_ioring_xfer(fh, buf, (size_t)total, 0);
+}
+
+static int win_ioring_write_all(HANDLE fh, const char *buf, size_t len) {
+  return !len || win_ioring_xfer(fh, (char *)buf, len, 1) == (int64_t)len;
 }
 
 #endif

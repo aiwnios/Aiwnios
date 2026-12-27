@@ -189,32 +189,22 @@ static double Pow10(double d) {
   return pow(10, d);
 }
 
-static void *MemSetU16(int16_t *dst, int16_t with, int64_t cnt) {
-  for (int64_t i = 0; i < cnt; i++)
-    dst[i] = with;
-  return dst;
-}
-static void *MemSetU32(int32_t *dst, int32_t with, int64_t cnt) {
-  for (int64_t i = 0; i < cnt; i++)
-    dst[i] = with;
-  return dst;
-}
-static void STK_AiwniosSetVolume(int64_t *stk) {
-  AiwniosSetVolume(*(double *)stk);
-}
+#define DEFINE_MEMSET_U(name, T)                                               \
+  static void *name(T *dst, T with, int64_t cnt) {                             \
+    for (int64_t i = 0; i < cnt; i++) dst[i] = with;                           \
+    return dst;                                                                \
+  }
+DEFINE_MEMSET_U(MemSetU16, int16_t)
+DEFINE_MEMSET_U(MemSetU32, int32_t)
+DEFINE_MEMSET_U(MemSetU64, int64_t)
+#undef DEFINE_MEMSET_U
+static void STK_AiwniosSetVolume(int64_t *stk) { AiwniosSetVolume(*(double *)stk); }
 static int64_t STK_AiwniosGetVolume(int64_t *stk) {
-  dbl2u64 un;
-  un.d = AiwniosGetVolume();
+  (void)stk;
+  dbl2u64 un = {.d = AiwniosGetVolume()};
   return un.i;
 }
-static void *MemSetU64(int64_t *dst, int64_t with, int64_t cnt) {
-  for (int64_t i = 0; i < cnt; i++)
-    dst[i] = with;
-  return dst;
-}
-static int64_t STK_60fps(int64_t *stk) {
-  return sixty_fps->count != 0;
-}
+static int64_t STK_60fps(int64_t *stk) { (void)stk; return sixty_fps->count != 0; }
 #if AIWN_ARCH_WASM
 #  include <pthread.h>
 /* the WASM threads proposal gives us a real worker to act as the
@@ -481,24 +471,13 @@ static uint64_t __aiwn_in(uint64_t ul1, uint64_t ul2) {
 }
 #  endif
 #  if !AIWN_OS_BSD_WX
-static void STK_OutU8(uint64_t *stk) {
-  __aiwn_out(stk[1], stk[0], 1);
-}
-static void STK_OutU16(uint64_t *stk) {
-  __aiwn_out(stk[1], stk[0], 2);
-}
-static void STK_OutU32(uint64_t *stk) {
-  __aiwn_out(stk[1], stk[0], 4);
-}
-static uint64_t STK_InU8(uint64_t *stk) {
-  return __aiwn_in(stk[0], 1);
-}
-static uint64_t STK_InU16(uint64_t *stk) {
-  return __aiwn_in(stk[0], 2);
-}
-static uint64_t STK_InU32(uint64_t *stk) {
-  return __aiwn_in(stk[0], 4);
-}
+#    define IO_PORT_OP(n, bytes)                                               \
+      static void STK_OutU##n(uint64_t *stk) { __aiwn_out(stk[1], stk[0], bytes); } \
+      static uint64_t STK_InU##n(uint64_t *stk) { return __aiwn_in(stk[0], bytes); }
+IO_PORT_OP(8, 1)
+IO_PORT_OP(16, 2)
+IO_PORT_OP(32, 4)
+#    undef IO_PORT_OP
 #  endif
 #  ifdef _WIN32
 #    define RepIn(n)                                                           \
@@ -750,96 +729,107 @@ static void STK___AIWNIOS_Free(int64_t *stk) {
   __AIWNIOS_Free((void *)stk[0]);
 }
 
-static int64_t STK_MSize(int64_t *stk) {
-  return MSize((void *)stk[0]);
-}
-
-static void STK___SleepHP(int64_t *stk) {
-  MPSleepHP(stk[0]);
-}
-
-static int64_t STK___GetTicksHP(int64_t *stk) {
-  return __GetTicksHP();
-}
-
-static int64_t STK___AIWNIOS_StrDup(int64_t *stk) {
-  return (int64_t)__AIWNIOS_StrDup((char *)stk[0], (void *)stk[1]);
-}
+#define STK_R0(n, f)            static int64_t STK_##n(int64_t *s) { (void)s; return (int64_t)(uintptr_t)(f()); }
+#define STK_R1(n, f, a)         static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0])); }
+#define STK_R2(n, f, a,b)       static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1])); }
+#define STK_R3(n, f, a,b,c)     static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2])); }
+#define STK_R4(n, f, a,b,c,d)   static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3])); }
+#define STK_R5(n, f, a,b,c,d,e) static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4])); }
+#define STK_R6(n, f, a,b,c,d,e,g) static int64_t STK_##n(int64_t *s) { return (int64_t)(uintptr_t)(f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4], (g)(uintptr_t)s[5])); }
+#define STK_V0(n, f)            static int64_t STK_##n(int64_t *s) { (void)s; f(); return 0; }
+#define STK_V1(n, f, a)         static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0]); return 0; }
+#define STK_V2(n, f, a,b)       static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1]); return 0; }
+#define STK_V3(n, f, a,b,c)     static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2]); return 0; }
+#define STK_V5(n, f, a,b,c,d,e) static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4]); return 0; }
 
 static int64_t STK_MemCpy(int64_t *stk) {
-  if (stk[2] <= 0)
-    return stk[0];
-  return (int64_t)(uintptr_t)memmove((void *)(uintptr_t)stk[0],
-                                     (const void *)(uintptr_t)stk[1],
-                                     (size_t)stk[2]);
+  return stk[2] <= 0 ? stk[0]
+                     : (int64_t)(uintptr_t)memmove((void *)(uintptr_t)stk[0],
+                                                   (const void *)(uintptr_t)stk[1],
+                                                   (size_t)stk[2]);
 }
-
 static int64_t STK_MemSet(int64_t *stk) {
-  if (stk[2] <= 0)
-    return stk[0];
-  return (int64_t)(uintptr_t)memset((void *)(uintptr_t)stk[0], (int)stk[1],
-                                    (size_t)stk[2]);
+  return stk[2] <= 0 ? stk[0]
+                     : (int64_t)(uintptr_t)memset((void *)(uintptr_t)stk[0],
+                                                  (int)stk[1], (size_t)stk[2]);
 }
-
-static int64_t STK_MemSetU16(int64_t *stk) {
-  return (int64_t)MemSetU16((void *)stk[0], stk[1], stk[2]);
-}
-
-static int64_t STK_MemSetU32(int64_t *stk) {
-  return (int64_t)MemSetU32((void *)stk[0], stk[1], stk[2]);
-}
-
-static int64_t STK_MemSetU64(int64_t *stk) {
-  return (int64_t)MemSetU64((void *)stk[0], stk[1], stk[2]);
-}
-
-static int64_t STK_MemSetI64(int64_t *stk) {
-  return (int64_t)MemSetU64((void *)stk[0], stk[1], stk[2]);
-}
-
-static int64_t STK_StrLen(int64_t *stk) {
-  return strlen((char *)stk[0]);
-}
-
-static int64_t STK_StrCmp(int64_t *stk) {
-  // dont cast, sign extend
-  return strcmp((char *)stk[0], (char *)stk[1]);
-}
-
 static int64_t STK_StrCpy(int64_t *stk) {
   return (int64_t)memmove((char *)stk[0], (char *)stk[1],
                           strlen((char *)stk[1]) + 1);
 }
-
-static int64_t STK_StrNCmp(int64_t *stk) {
-  return __builtin_strncmp((char *)stk[0], (char *)stk[1], (size_t)stk[2]);
-}
-
-static int64_t STK_StrICmp(int64_t *stk) {
-  return __builtin_strcasecmp((char *)stk[0], (char *)stk[1]);
-}
-
-static int64_t STK_StrNICmp(int64_t *stk) {
-  return __builtin_strncasecmp((char *)stk[0], (char *)stk[1], (size_t)stk[2]);
-}
-
 static int64_t STK_StrMatch(int64_t *stk) {
   return (int64_t)__builtin_strstr((char *)stk[1], (char *)stk[0]);
 }
-
 static int64_t STK_StrIMatch(int64_t *stk) {
 #ifndef _WIN64
   return (int64_t)(uintptr_t)strcasestr((char *)stk[1], (char *)stk[0]);
 #else
-  // SDL forces UTF8,so roll our own
-  char *heystack = (char *)stk[1], *needle = (char *)stk[0];
-  int64_t i = 0, len = strlen(needle), len2 = strlen(heystack);
-  if (len > len2)
-    return 0;
-  for (i = 0; i <= len2 - len; i++)
-    if (!__builtin_strncasecmp(needle, heystack + i, len))
-      return (int64_t)(uintptr_t)(heystack + i);
+  // SDL forces UTF8, so roll our own.
+  char *haystack = (char *)stk[1], *needle = (char *)stk[0];
+  int64_t len = strlen(needle), len2 = strlen(haystack);
+  for (int64_t i = 0; i + len <= len2; i++)
+    if (!__builtin_strncasecmp(needle, haystack + i, len))
+      return (int64_t)(uintptr_t)(haystack + i);
   return 0;
+#endif
+}
+
+STK_R1(MSize, MSize, void *)
+STK_V1(__SleepHP, MPSleepHP, int64_t)
+STK_R0(__GetTicksHP, __GetTicksHP)
+STK_R2(__AIWNIOS_StrDup, __AIWNIOS_StrDup, char *, void *)
+STK_R3(MemSetU16, MemSetU16, void *, int16_t, int64_t)
+STK_R3(MemSetU32, MemSetU32, void *, int32_t, int64_t)
+STK_R3(MemSetU64, MemSetU64, void *, int64_t, int64_t)
+#define STK_MemSetI64 STK_MemSetU64
+STK_R1(StrLen, strlen, char *)
+STK_R2(StrCmp, strcmp, char *, char *)
+STK_R3(StrNCmp, __builtin_strncmp, char *, char *, size_t)
+STK_R2(StrICmp, __builtin_strcasecmp, char *, char *)
+STK_R3(StrNICmp, __builtin_strncasecmp, char *, char *, size_t)
+STK_R3(memcmp, memcmp, void *, void *, size_t)
+STK_R1(Bsf, Bsf, int64_t)
+STK_R1(Bsr, Bsr, int64_t)
+STK_V2(DebuggerClientStart, DebuggerClientStart, void *, void **)
+STK_V2(DebuggerClientEnd, DebuggerClientEnd, void *, int64_t)
+STK_V1(SetHolyFs, SetHolyFs, void *)
+STK_R0(GetHolyFs, GetHolyFs)
+STK_V1(SetHolyGs, SetHolyGs, void *)
+STK_R0(GetHolyGs, GetHolyGs)
+STK_V1(MPSleepHP, MPSleepHP, int64_t)
+STK_V1(MPAwake, MPAwake, int64_t)
+STK_R0(__GetTicks, __GetTicks)
+STK_V1(ImportSymbolsToHolyC, ImportSymbolsToHolyC, void *)
+STK_V2(ImportSymbolsToHolyCDirect, ImportSymbolsToHolyCDirect, void *, void *)
+STK_V1(__HC_CmpCtrl_SetAOT, __HC_CmpCtrl_SetAOT, CCmpCtrl *)
+STK_V1(__HC_CmpCtrl_ClearAOT, __HC_CmpCtrl_ClearAOT, CCmpCtrl *)
+
+static void STK_PutS(int64_t *stk) {
+  fprintf(stdout, "%s", (char *)stk[0]);
+  fflush(stdout);
+}
+#define STK_PutS2 STK_PutS
+static void STK_SpawnCore(int64_t *stk) {
+  if (!embedded_compiler)
+    SpawnCore((void *)stk[0], (void *)stk[1], stk[2]);
+}
+static int64_t STK_mp_cnt(int64_t *stk) {
+  (void)stk;
+  return embedded_compiler ? 1 : mp_cnt();
+}
+static void STK___Sleep(int64_t *stk) {
+#if AIWN_ARCH_WASM
+  AiwnWasmAwake();
+#else
+  MPSleepHP(stk[0] * 1e3);
+#endif
+}
+static int64_t STK_IsValidPtr(int64_t *stk) {
+#if AIWN_ARCH_WASM
+  (void)stk;
+  return 1; // Whoops
+#else
+  return IsValidPtr((char *)stk[0]);
 #endif
 }
 /* Bootstrap can rely on the runtime's fixed host string-import ABI, but
@@ -892,82 +882,6 @@ char *setstkptr(char *ret) {
   return ret;
 }
 #endif
-
-static int64_t STK_memcmp(int64_t *stk) {
-  return (int64_t)memcmp((void *)stk[0], (void *)stk[1], stk[2]);
-}
-
-static int64_t STK_Bsf(int64_t *stk) {
-  return Bsf(stk[0]);
-}
-static int64_t STK_Bsr(int64_t *stk) {
-  return Bsr(stk[0]);
-}
-
-static int64_t STK_DebuggerClientStart(int64_t *s) {
-  DebuggerClientStart((void *)(uintptr_t)s[0], (void **)(uintptr_t)s[1]);
-  return 0;
-}
-
-static int64_t STK_DebuggerClientEnd(int64_t *s) {
-  DebuggerClientEnd((void *)(uintptr_t)s[0], s[1]);
-  return 0;
-}
-
-static void STK_PutS(int64_t *stk) {
-  fprintf(stdout, "%s", (char *)stk[0]);
-  fflush(stdout);
-}
-
-static void STK_PutS2(int64_t *stk) {
-  fprintf(stdout, "%s", (char *)stk[0]);
-  fflush(stdout);
-}
-
-static void STK_SetHolyFs(int64_t *stk) {
-  SetHolyFs((void *)stk[0]);
-}
-
-static int64_t STK_GetHolyFs(int64_t *stk) {
-
-  return (int64_t)GetHolyFs();
-}
-static int64_t STK_GetHolyGs(int64_t *stk) {
-  return (int64_t)GetHolyGs();
-}
-
-static void STK_SpawnCore(int64_t *stk) {
-  if (embedded_compiler) return;
-  SpawnCore((void *)stk[0], (void *)stk[1], stk[2]);
-}
-
-static void STK_MPSleepHP(int64_t *stk) {
-  MPSleepHP(stk[0]);
-}
-
-static void STK_MPAwake(int64_t *stk) {
-  MPAwake(stk[0]);
-}
-
-static int64_t STK_mp_cnt(int64_t *stk) {
-  if (embedded_compiler) return 1;
-  return mp_cnt();
-}
-
-static void STK_SetHolyGs(int64_t *stk) {
-  SetHolyGs((void *)stk[0]);
-}
-static int64_t STK___GetTicks(int64_t *stk) {
-  return __GetTicks();
-}
-
-static void STK___Sleep(int64_t *stk) {
-#if AIWN_ARCH_WASM
-  AiwnWasmAwake();
-#else
-  MPSleepHP(stk[0] * 1e3);
-#endif
-}
 
 #if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
 /* HolyC-visible wrapper for a JSPI task switch (see c/wasm_state.c). */
@@ -1075,33 +989,91 @@ static int64_t STK_CL_AotSlotAddress(int64_t *stk) {
 }
 #endif
 
-static void STK_ImportSymbolsToHolyC(int64_t *stk) {
-  ImportSymbolsToHolyC((void *)stk[0]);
-}
-static void STK_ImportSymbolsToHolyCDirect(int64_t *stk) {
-  ImportSymbolsToHolyCDirect((void *)stk[0], (void *)stk[1]);
-}
 
-static int64_t STK_IsValidPtr(int64_t *stk) {
-#if AIWN_ARCH_WASM
-  return 1; // Whoops
-#else
-  return IsValidPtr((char *)stk[0]);
+
+STK_V3(_HC_AsmRelocRegister, __HC_AsmRelocRegister, char *, CAsmReloc *, int64_t)
+STK_R0(CL_AotAsmRelocCount, CL_AotAsmRelocCount)
+STK_V5(CL_AotAsmRelocAt, CL_AotAsmRelocAt, int64_t, void **, char **, int64_t *, int64_t *)
+STK_V1(SetCaptureMouse, SetCaptureMouse, int64_t)
+STK_R3(__HC_CodeMiscStrNew, __HC_CodeMiscStrNew, CCmpCtrl *, char *, int64_t)
+STK_R2(__HC_CodeMiscLabelNew, __HC_CodeMiscLabelNew, CCmpCtrl *, void **)
+STK_R0(__HC_CmpCtrlNew, __HC_CmpCtrlNew)
+STK_R1(CL_BackendOwnsOptimizations, CL_BackendOwnsOptimizations, int64_t)
+STK_R1(__HC_CodeCtrlPush, __HC_CodeCtrlPush, CCmpCtrl *)
+STK_R1(__HC_CodeCtrlPop, __HC_CodeCtrlPop, CCmpCtrl *)
+STK_R4(__HC_Compile, __HC_Compile, CCmpCtrl *, int64_t *, char **, CHeapCtrl *)
+STK_V2(__HC_ICSetLine, __HC_ICSetLine, CIRNode *, int64_t)
+STK_R1(Misc_Caller, Misc_Caller, int64_t)
+STK_V1(VFsSetPwd, VFsSetPwd, char *)
+STK_R1(VFsFileExists, VFsFileExists, char *)
+STK_R1(VFsIsDir, VFsIsDir, char *)
+STK_R2(VFsFileRead, VFsFileRead, char *, int64_t *)
+STK_R3(VFsFileWrite, VFsFileWrite, char *, char *, int64_t)
+STK_R1(VFsDel, VFsDel, char *)
+STK_R1(VFsDirMk, VFsDirMk, char *)
+STK_R2(VFsFOpen, VFsFOpen, char *, int64_t)
+STK_V1(VFsFClose, VFsFClose, int64_t)
+STK_R2(VFsFSeek, VFsFSeek, int64_t, int64_t)
+STK_V1(VFsSetDrv, VFsSetDrv, int64_t)
+STK_R1(VFsDriveMounted, VFsDriveMounted, char)
+STK_R1(VFsUnixTime, VFsUnixTime, char *)
+STK_R2(VFsTrunc, VFsTrunc, char *, int64_t)
+STK_R1(VFsFSize, VFsFSize, char *)
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
+STK_R2(VFsFileInfo, VFsFileInfo, char *, int64_t *)
+STK_R1(VFsDirInfo, VFsDirInfo, int64_t **)
+STK_R3(VFsFReadSized, VFsFileReadSized, char *, int64_t *, int64_t)
 #endif
-}
-static void STK___HC_CmpCtrl_SetAOT(int64_t *stk) {
-  __HC_CmpCtrl_SetAOT((CCmpCtrl *)stk[0]);
-}
-static void STK___HC_CmpCtrl_ClearAOT(int64_t *stk) {
-  __HC_CmpCtrl_ClearAOT((CCmpCtrl *)stk[0]);
-}
-
-
-
-static int64_t STK__HC_AsmRelocRegister(int64_t *stk) {
-  __HC_AsmRelocRegister((char *)stk[0], (CAsmReloc *)stk[1], stk[2]);
-  return 0;
-}
+STK_R0(UnixNow, UnixNow)
+STK_V2(GrPaletteColorSet, GrPaletteColorSet, int64_t, uint64_t)
+STK_V1(SetKBCallback, SetKBCallback, void *)
+STK_V1(SndFreq, SndFreq, int64_t)
+STK_V1(SetMSCallback, SetMSCallback, void *)
+STK_V1(InteruptCore, InteruptCore, int64_t)
+STK_V3(__HC_CodeMiscInterateThroughRefs, __HC_CodeMiscInterateThroughRefs, CCodeMisc *, void (*)(void *, void *), void *)
+STK_R4(__HC_CodeMiscJmpTableNew, __HC_CodeMiscJmpTableNew, CCmpCtrl *, CCodeMisc *, void **, int64_t)
+STK_R2(BoundsCheck, BoundsCheck, void *, int64_t *)
+STK_R1(CLGetOptLevel, CL_GetOptLevel, int)
+STK_R1(CLTierGetStats, CL_TierGetStats, int64_t)
+STK_R0(NetLastError, NetLastError)
+STK_R2(NetPollForHangup, NetPollForHangup, int64_t, int64_t *)
+STK_R5(NetPoll, NetPoll, int64_t *, int64_t *, int64_t *, int64_t, int64_t)
+STK_R0(NetMuxNew, NetMuxNew)
+STK_R4(NetMuxAdd, NetMuxAdd, struct CNetMux *, int64_t, int64_t, int64_t)
+STK_R4(NetMuxMod, NetMuxMod, struct CNetMux *, int64_t, int64_t, int64_t)
+STK_R2(NetMuxDel, NetMuxDel, struct CNetMux *, int64_t)
+STK_R6(NetMuxWait, NetMuxWait, struct CNetMux *, int64_t *, int64_t *, int64_t *, int64_t, int64_t)
+STK_V1(NetMuxFree, NetMuxFree, struct CNetMux *)
+STK_R1(NetIP4ByHost, NetIP4ByHost, char *)
+STK_R2(NetPollForWrite, NetPollForWrite, int64_t, int64_t *)
+STK_R2(NetPollForRead, NetPollForRead, int64_t, int64_t *)
+STK_R3(NetWrite, NetWrite, int64_t, char *, int64_t)
+STK_R3(NetRead, NetRead, int64_t, char *, int64_t)
+STK_R4(NetSendVec, NetSendVec, int64_t, char **, int64_t *, int64_t)
+STK_R2(NetShutdown, NetShutdown, int64_t, int64_t)
+STK_V1(NetClose, NetClose, int64_t)
+STK_R2(NetAccept, NetAccept, int64_t, struct CNetAddr **)
+STK_R2(NetAcceptPeer, NetAcceptPeer, int64_t, struct CInAddr **)
+STK_R2(NetListen, NetListen, int64_t, int64_t)
+STK_R2(NetBindIn, NetBindIn, int64_t, struct CNetAddr *)
+STK_R3(NetSetOpt, NetSetOpt, int64_t, int64_t, int64_t)
+STK_R2(NetGetOpt, NetGetOpt, int64_t, int64_t)
+STK_R1(NetLocalAddr, NetLocalAddr, int64_t)
+STK_R1(NetPeerAddr, NetPeerAddr, int64_t)
+STK_R2(NetUDPBind, NetUDPBind, int64_t, struct CInAddr *)
+STK_V3(DebuggerClientSetGreg, DebuggerClientSetGreg, void *, int64_t, int64_t)
+STK_R1(NetSocketNew, NetSocketNew, int64_t)
+STK_R1(NetUDPSocketNew, NetUDPSocketNew, int64_t)
+STK_R3(NetAddrNew, NetAddrNew, char *, int64_t, int64_t)
+STK_V0(AiwniosTUIEnable, AiwniosTUIEnable)
+STK_R3(NetUDPAddrNew, NetUDPAddrNew, char *, int64_t, int64_t)
+STK_V1(NetAddrDel, NetAddrDel, struct CNetAddr *)
+STK_R2(NetConnect, NetConnect, int64_t, struct CNetAddr *)
+STK_R3(NetConnectTimeout, NetConnectTimeout, int64_t, struct CNetAddr *, int64_t)
+STK_V3(MPSetProfilerInt, MPSetProfilerInt, void *, int64_t, int64_t)
+STK_R4(NetUDPRecvFrom, NetUDPRecvFrom, int64_t, char *, int64_t, struct CInAddr **)
+STK_R4(NetUDPSendTo, NetUDPSendTo, int64_t, char *, int64_t, struct CInAddr *)
+STK_V1(NetUDPAddrDel, NetUDPAddrDel, struct CInAddr *)
 
 // the self-hosted compiler tags each AOT statement compile with its
 // enclosing HolyC function name.  Cranelift builds do not link c/backend.c,
@@ -1118,126 +1090,11 @@ static int64_t STK_CL_AotSetFunName(int64_t *stk) {
   return 0;
 }
 
-static int64_t STK_CL_AotAsmRelocCount(int64_t *stk) {
-  return CL_AotAsmRelocCount();
-}
-static int64_t STK_CL_AotAsmRelocAt(int64_t *stk) {
-  CL_AotAsmRelocAt(stk[0], (void **)stk[1], (char **)stk[2], (int64_t *)stk[3],
-                   (int64_t *)stk[4]);
-  return 0;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-static int64_t STK_SetCaptureMouse(int64_t *stk) {
-  SetCaptureMouse(stk[0]);
-  return 0;
-}
-
-
-
-
-
-
-
-
-
-
-
-
-static int64_t STK___HC_CodeMiscStrNew(int64_t *stk) {
-  return (int64_t)__HC_CodeMiscStrNew((CCmpCtrl *)stk[0], (char *)stk[1],
-                                      stk[2]);
-}
-static int64_t STK___HC_CodeMiscLabelNew(int64_t *stk) {
-  return (int64_t)__HC_CodeMiscLabelNew((CCmpCtrl *)stk[0], (void **)stk[1]);
-}
-static int64_t STK___HC_CmpCtrlNew(int64_t *stk) {
-  return (int64_t)__HC_CmpCtrlNew();
-}
-static int64_t STK_CL_BackendOwnsOptimizations(int64_t *stk) {
-  return CL_BackendOwnsOptimizations(stk[0]);
-}
-static int64_t STK___HC_CodeCtrlPush(int64_t *stk) {
-  return (int64_t)(uintptr_t)__HC_CodeCtrlPush((CCmpCtrl *)(uintptr_t)stk[0]);
-}
-static int64_t STK___HC_CodeCtrlPop(int64_t *stk) {
-  return (int64_t)(uintptr_t)__HC_CodeCtrlPop((CCmpCtrl *)(uintptr_t)stk[0]);
-}
-static int64_t STK___HC_Compile(int64_t *stk) {
-  return (int64_t)(uintptr_t)__HC_Compile(
-      (CCmpCtrl *)(uintptr_t)stk[0], (int64_t *)(uintptr_t)stk[1],
-      (char **)(uintptr_t)stk[2], (CHeapCtrl *)(uintptr_t)stk[3]);
-}
-
-static void STK___HC_ICSetLine(int64_t *stk) {
-  __HC_ICSetLine((CIRNode *)(uintptr_t)stk[0], stk[1]);
-}
-
-static int64_t STK_Misc_Caller(int64_t *stk) {
-  return (int64_t)(uintptr_t)Misc_Caller(stk[0]);
-}
-static void STK_VFsSetPwd(int64_t *stk) {
-  VFsSetPwd((char *)(uintptr_t)stk[0]);
-}
-static int64_t STK_VFsFileExists(int64_t *stk) {
-  return VFsFileExists((char *)(uintptr_t)stk[0]);
-}
-static int64_t STK_VFsIsDir(int64_t *stk) {
-  return VFsIsDir((char *)(uintptr_t)stk[0]);
-}
-static int64_t STK_VFsFileRead(int64_t *stk) {
-  return (int64_t)(uintptr_t)VFsFileRead((char *)(uintptr_t)stk[0],
-                                         (int64_t *)(uintptr_t)stk[1]);
-}
-static int64_t STK_VFsFileWrite(int64_t *stk) {
-  return VFsFileWrite((char *)(uintptr_t)stk[0], (char *)(uintptr_t)stk[1],
-                      stk[2]);
-}
-static int64_t STK_VFsDel(int64_t *stk) {
-  return VFsDel((char *)(uintptr_t)stk[0]);
-}
-static int64_t STK_VFsDirMk(int64_t *stk) {
-  return VFsDirMk((char *)(uintptr_t)stk[0]);
-}
 static int64_t STK_VFsBlkRead(int64_t *stk) {
   return VFsFBlkRead((void *)(uintptr_t)stk[0], stk[1] * stk[2], stk[3]);
 }
 static int64_t STK_VFsBlkWrite(int64_t *stk) {
   return VFsFBlkWrite((void *)(uintptr_t)stk[0], stk[1] * stk[2], stk[3]);
-}
-static int64_t STK_VFsFOpen(int64_t *stk) {
-  return VFsFOpen((char *)(uintptr_t)stk[0], stk[1]);
-}
-static void STK_VFsFClose(int64_t *stk) {
-  VFsFClose(stk[0]);
-}
-static int64_t STK_VFsFSeek(int64_t *stk) {
-  return VFsFSeek(stk[0], stk[1]);
-}
-static void STK_VFsSetDrv(int64_t *stk) {
-  VFsSetDrv(stk[0]);
-}
-static int64_t STK_VFsDriveMounted(int64_t *stk) {
-  return VFsDriveMounted((char)stk[0]);
-}
-static int64_t STK_VFsUnixTime(int64_t *stk) {
-  return VFsUnixTime((char *)(uintptr_t)stk[0]);
-}
-static int64_t STK_VFsTrunc(int64_t *stk) {
-  return VFsTrunc((char *)(uintptr_t)stk[0], stk[1]);
 }
 static void STK_UpdateScreen(int64_t *stk) {
   UpdateScreen((char *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
@@ -1245,53 +1102,10 @@ static void STK_UpdateScreen(int64_t *stk) {
   AiwnWasmAwake();
 #endif
 }
-static int64_t STK_VFsFSize(int64_t *stk) {
-  return VFsFSize((char *)(uintptr_t)stk[0]);
-}
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
-static int64_t STK_VFsFileInfo(int64_t *stk) {
-  return VFsFileInfo((char *)stk[0], (int64_t *)stk[1]);
-}
-static int64_t STK_VFsDirInfo(int64_t *stk) {
-  return (int64_t)VFsDirInfo((int64_t **)stk[0]);
-}
-static int64_t STK_VFsFReadSized(int64_t *stk) {
-  return VFsFileReadSized((char *)stk[0], (int64_t *)stk[1], stk[2]);
-}
-#endif
-static int64_t STK_UnixNow(int64_t *stk) {
-  return UnixNow();
-}
-static void STK_GrPaletteColorSet(int64_t *stk) {
-  GrPaletteColorSet(stk[0], stk[1]);
-}
 static void STK_DrawWindowNew(int64_t *stk) {
 #if !AIWN_ARCH_WASM
   DrawWindowNew();
 #endif
-}
-static void STK_SetKBCallback(int64_t *stk) {
-  SetKBCallback((void *)(uintptr_t)stk[0]);
-}
-static void STK_SndFreq(int64_t *stk) {
-  SndFreq(stk[0]);
-}
-static void STK_SetMSCallback(int64_t *stk) {
-  SetMSCallback((void *)(uintptr_t)stk[0]);
-}
-static void STK_InteruptCore(int64_t *stk) {
-  InteruptCore(stk[0]);
-}
-static void STK___HC_CodeMiscInterateThroughRefs(int64_t *stk) {
-  __HC_CodeMiscInterateThroughRefs(
-      (CCodeMisc *)(uintptr_t)stk[0],
-      (void (*)(void *, void *))(uintptr_t)stk[1],
-      (void *)(uintptr_t)stk[2]);
-}
-static int64_t STK___HC_CodeMiscJmpTableNew(int64_t *stk) {
-  return (int64_t)(uintptr_t)__HC_CodeMiscJmpTableNew(
-      (CCmpCtrl *)(uintptr_t)stk[0], (CCodeMisc *)(uintptr_t)stk[1],
-      (void **)(uintptr_t)stk[2], stk[3]);
 }
 
 #if AIWN_ARCH_E2K
@@ -1302,19 +1116,12 @@ static int64_t STK_E2kDecode(int64_t *stk) {
   return (int64_t)air_e2k_decode((const uint8_t *)(uintptr_t)stk[0],
                                 (size_t)stk[1], (uint64_t *)(uintptr_t)stk[2]);
 }
-
 extern int64_t STK_AiwnE2kSlotName(int64_t *stk);
 extern int64_t STK_AiwnE2kTextInfo(int64_t *stk);
-
 static void STK_E2kBoundsFail(int64_t *stk) {
   AiwnBoundsFail((void *)(uintptr_t)stk[0], stk[1]);
 }
 #endif
-
-static int64_t STK_BoundsCheck(int64_t *stk) {
-  return (int64_t)(uintptr_t)BoundsCheck((void *)(uintptr_t)stk[0],
-                                         (int64_t *)(uintptr_t)stk[1]);
-}
 
 // HolyC FFI: CL_SetOptLevel(which, level).  which 0=bootstrap/AOT, 1=runtime
 // JIT; level 0=none, 1=speed, 2=speed_and_size.  Returns the previous level.
@@ -1322,12 +1129,6 @@ static int64_t STK_CLSetOptLevel(int64_t *stk) {
   int64_t prev = CL_GetOptLevel((int)stk[0]);
   CL_SetOptLevel((int)stk[0], (int)stk[1]);
   return prev;
-}
-static int64_t STK_CLGetOptLevel(int64_t *stk) {
-  return CL_GetOptLevel((int)stk[0]);
-}
-static int64_t STK_CLTierGetStats(int64_t *stk) {
-  return CL_TierGetStats(stk[0]);
 }
 static int64_t STK_CLTierLookup(int64_t *stk) {
   void *code = NULL;
@@ -1339,166 +1140,6 @@ static int64_t STK_CLTierLookup(int64_t *stk) {
   if (stk[2]) *(int64_t *)(uintptr_t)stk[2] = size;
   if (stk[3]) *(int64_t *)(uintptr_t)stk[3] = pgo;
   return tier;
-}
-
-static int64_t STK_NetLastError(int64_t *dummy __attribute__((unused))) {
-  return NetLastError();
-}
-
-static int64_t STK_NetPollForHangup(int64_t *stk) {
-  return NetPollForHangup(stk[0], (int64_t *)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_NetPoll(int64_t *stk) {
-  return NetPoll((int64_t *)(uintptr_t)stk[0], (int64_t *)(uintptr_t)stk[1],
-                 (int64_t *)(uintptr_t)stk[2], stk[3], stk[4]);
-}
-
-static int64_t STK_NetMuxNew(int64_t *dummy __attribute__((unused))) {
-  return (int64_t)(uintptr_t)NetMuxNew();
-}
-
-static int64_t STK_NetMuxAdd(int64_t *stk) {
-  return NetMuxAdd((struct CNetMux *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
-}
-
-static int64_t STK_NetMuxMod(int64_t *stk) {
-  return NetMuxMod((struct CNetMux *)(uintptr_t)stk[0], stk[1], stk[2], stk[3]);
-}
-
-static int64_t STK_NetMuxDel(int64_t *stk) {
-  return NetMuxDel((struct CNetMux *)(uintptr_t)stk[0], stk[1]);
-}
-
-static int64_t STK_NetMuxWait(int64_t *stk) {
-  return NetMuxWait((struct CNetMux *)(uintptr_t)stk[0],
-                    (int64_t *)(uintptr_t)stk[1], (int64_t *)(uintptr_t)stk[2],
-                    (int64_t *)(uintptr_t)stk[3], stk[4], stk[5]);
-}
-
-static void STK_NetMuxFree(int64_t *stk) {
-  NetMuxFree((struct CNetMux *)(uintptr_t)stk[0]);
-}
-
-static int64_t STK_NetIP4ByHost(int64_t *stk) {
-  return NetIP4ByHost((char *)(uintptr_t)stk[0]);
-}
-
-static int64_t STK_NetPollForWrite(int64_t *stk) {
-  return NetPollForWrite(stk[0], (int64_t *)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_NetPollForRead(int64_t *stk) {
-  return NetPollForRead(stk[0], (int64_t *)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_NetWrite(int64_t *stk) {
-  return NetWrite(stk[0], (char *)(uintptr_t)stk[1], stk[2]);
-}
-
-static int64_t STK_NetRead(int64_t *stk) {
-  return NetRead(stk[0], (char *)(uintptr_t)stk[1], stk[2]);
-}
-
-static int64_t STK_NetSendVec(int64_t *stk) {
-  return NetSendVec(stk[0], (char **)(uintptr_t)stk[1],
-                    (int64_t *)(uintptr_t)stk[2], stk[3]);
-}
-
-static int64_t STK_NetShutdown(int64_t *stk) {
-  return NetShutdown(stk[0], stk[1]);
-}
-
-static void STK_NetClose(int64_t *stk) {
-  NetClose(stk[0]);
-}
-
-static int64_t STK_NetAccept(int64_t *stk) {
-  return NetAccept(stk[0], (struct CNetAddr **)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_NetAcceptPeer(int64_t *stk) {
-  return NetAcceptPeer(stk[0], (struct CInAddr **)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_NetListen(int64_t *stk) {
-  return NetListen(stk[0], stk[1]);
-}
-
-static int64_t STK_NetBindIn(int64_t *stk) {
-  return NetBindIn(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_NetSetOpt(int64_t *stk) {
-  return NetSetOpt(stk[0], stk[1], stk[2]);
-}
-
-static int64_t STK_NetGetOpt(int64_t *stk) {
-  return NetGetOpt(stk[0], stk[1]);
-}
-
-static int64_t STK_NetLocalAddr(int64_t *stk) {
-  return (int64_t)(uintptr_t)NetLocalAddr(stk[0]);
-}
-
-static int64_t STK_NetPeerAddr(int64_t *stk) {
-  return (int64_t)(uintptr_t)NetPeerAddr(stk[0]);
-}
-
-static int64_t STK_NetUDPBind(int64_t *stk) {
-  return NetUDPBind(stk[0], (struct CInAddr *)(uintptr_t)stk[1]);
-}
-
-static int64_t STK_DebuggerClientSetGreg(int64_t *stk) {
-  DebuggerClientSetGreg((void *)(uintptr_t)stk[0], stk[1], stk[2]);
-  return 0;
-}
-
-static int64_t STK_NetSocketNew(int64_t *stk) {
-  return NetSocketNew(stk[0]);
-}
-static int64_t STK_NetUDPSocketNew(int64_t *stk) {
-  return NetUDPSocketNew(stk[0]);
-}
-
-static int64_t STK_NetAddrNew(int64_t *stk) {
-  return (int64_t)(uintptr_t)NetAddrNew((char *)(uintptr_t)stk[0], stk[1],
-                                        stk[2]);
-}
-
-static int64_t STK_AiwniosTUIEnable(int64_t *dummy __attribute__((unused))) {
-  AiwniosTUIEnable();
-  return 0;
-}
-static int64_t STK_NetUDPAddrNew(int64_t *stk) {
-  return (int64_t)(uintptr_t)NetUDPAddrNew((char *)(uintptr_t)stk[0], stk[1],
-                                           stk[2]);
-}
-
-static void STK_NetAddrDel(int64_t *stk) {
-  NetAddrDel((struct CNetAddr *)(uintptr_t)stk[0]);
-}
-static int64_t STK_NetConnect(int64_t *stk) {
-  return NetConnect(stk[0], (struct CNetAddr *)(uintptr_t)stk[1]);
-}
-static int64_t STK_NetConnectTimeout(int64_t *stk) {
-  return NetConnectTimeout(stk[0], (struct CNetAddr *)(uintptr_t)stk[1], stk[2]);
-}
-static void STK_MPSetProfilerInt(int64_t *stk) {
-  MPSetProfilerInt((void *)(uintptr_t)stk[0], stk[1], stk[2]);
-}
-
-static int64_t STK_NetUDPRecvFrom(int64_t *stk) {
-  return NetUDPRecvFrom(stk[0], (char *)(uintptr_t)stk[1], stk[2],
-                        (struct CInAddr **)(uintptr_t)stk[3]);
-}
-
-static int64_t STK_NetUDPSendTo(int64_t *stk) {
-  return NetUDPSendTo(stk[0], (char *)(uintptr_t)stk[1], stk[2],
-                      (struct CInAddr *)(uintptr_t)stk[3]);
-}
-static void STK_NetUDPAddrDel(int64_t *stk) {
-  NetUDPAddrDel((struct CInAddr *)(uintptr_t)stk[0]);
 }
 
 static int64_t STK_VFsDir(int64_t *dummy __attribute__((unused))) {
@@ -1610,103 +1251,248 @@ int64_t STK_IsFastFail(int64_t *dummy __attribute__((unused))) {
   return IsFastFail();
 }
 
+typedef struct {
+  const char *name;
+  void *fn;
+  uint8_t arity;
+  uint8_t naked;
+} BootSym;
+
 static void RegisterBootSymbolsOnce(void) {
-  PrsAddSymbol("DolDocDumpIR", STK_DolDocDumpIR, 3);
-  PrsAddSymbol("ScreenUpdateInProgress", ScreenUpdateInProgress, 0);
-  PrsAddSymbol("SetVolume", STK_AiwniosSetVolume, 1);
-  PrsAddSymbol("GetVolume", STK_AiwniosGetVolume, 0);
-  PrsAddSymbol("CmdLineBootFiles", CmdLineBootFiles, 0);
-  PrsAddSymbol("CmdLineBootFileCnt", CmdLineBootFileCnt, 0);
-  PrsAddSymbol("CmdLineGetStr", CmdLineGetStr, 1);
-  PrsAddSymbol("MPSetProfilerInt", STK_MPSetProfilerInt, 3);
-  PrsAddSymbol("BoundsCheck", STK_BoundsCheck, 2);
-  PrsAddSymbol("CL_SetOptLevel", STK_CLSetOptLevel, 2);
-  PrsAddSymbol("CL_GetOptLevel", STK_CLGetOptLevel, 1);
-  PrsAddSymbol("CL_TierGetStats", STK_CLTierGetStats, 1);
-  PrsAddSymbol("CL_TierLookup", STK_CLTierLookup, 4);
+  static const BootSym syms[] = {
+      {"DolDocDumpIR", STK_DolDocDumpIR, 3, 0},
+      {"ScreenUpdateInProgress", ScreenUpdateInProgress, 0, 0},
+      {"SetVolume", STK_AiwniosSetVolume, 1, 0},
+      {"GetVolume", STK_AiwniosGetVolume, 0, 0},
+      {"CmdLineBootFiles", CmdLineBootFiles, 0, 0},
+      {"CmdLineBootFileCnt", CmdLineBootFileCnt, 0, 0},
+      {"CmdLineGetStr", CmdLineGetStr, 1, 0},
+      {"MPSetProfilerInt", STK_MPSetProfilerInt, 3, 0},
+      {"BoundsCheck", STK_BoundsCheck, 2, 0},
+      {"CL_SetOptLevel", STK_CLSetOptLevel, 2, 0},
+      {"CL_GetOptLevel", STK_CLGetOptLevel, 1, 0},
+      {"CL_TierGetStats", STK_CLTierGetStats, 1, 0},
+      {"CL_TierLookup", STK_CLTierLookup, 4, 0},
 #if AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
-  PrsAddSymbol("TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2);
-  PrsAddSymbol("TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1);
-  PrsAddSymbol("TaskContextGetRBP", AiwnWasmTaskContextGetRBP, 1);
-  PrsAddSymbol("MakeContext", STK_AiwnWasmMakeContext, 3);
-  PrsAddSymbol("AiwnWasmYield", STK_AiwnWasmYield, 2);
-  PrsAddSymbol("AiwnWasmPause", STK_AiwnWasmPause, 0);
-  PrsAddSymbol("AiwnWasmLastModuleBytes", STK_AiwnWasmLastModuleBytes, 0);
-  PrsAddSymbol("AiwnWasmBundleBytes", STK_AiwnWasmBundleBytes, 1);
-  PrsAddSymbol("AiwnWasmDataAlloc", STK_AiwnWasmDataAlloc, 1);
-  PrsAddSymbol("AiwnWasmDataBase", STK_AiwnWasmDataBase, 0);
-  PrsAddSymbol("AiwnWasmDataUsed", STK_AiwnWasmDataUsed, 0);
-  PrsAddSymbol("AiwnWasmDataMark", STK_AiwnWasmDataMark, 0);
-  PrsAddSymbol("AiwnWasmDataStart", STK_AiwnWasmDataStart, 0);
+      {"TaskContextSetRIP", STK_AiwnWasmTaskContextSetRIP, 2, 0},
+      {"TaskContextGetRIP", AiwnWasmTaskContextGetRIP, 1, 0},
+      {"TaskContextGetRBP", AiwnWasmTaskContextGetRBP, 1, 0},
+      {"MakeContext", STK_AiwnWasmMakeContext, 3, 0},
+      {"AiwnWasmYield", STK_AiwnWasmYield, 2, 0},
+      {"AiwnWasmPause", STK_AiwnWasmPause, 0, 0},
+      {"AiwnWasmLastModuleBytes", STK_AiwnWasmLastModuleBytes, 0, 0},
+      {"AiwnWasmBundleBytes", STK_AiwnWasmBundleBytes, 1, 0},
+      {"AiwnWasmDataAlloc", STK_AiwnWasmDataAlloc, 1, 0},
+      {"AiwnWasmDataBase", STK_AiwnWasmDataBase, 0, 0},
+      {"AiwnWasmDataUsed", STK_AiwnWasmDataUsed, 0, 0},
+      {"AiwnWasmDataMark", STK_AiwnWasmDataMark, 0, 0},
+      {"AiwnWasmDataStart", STK_AiwnWasmDataStart, 0, 0},
 #if AIWN_ARCH_WASM
-  /* JS self-profiling: EM_ASYNC_JS wrappers exist only in the browser
-     build; the native HCRT builder must not bind these symbols. */
-  PrsAddSymbol("AiwnWasmProfStart", STK_AiwnWasmProfStart, 2);
-  PrsAddSymbol("AiwnWasmProfStop", STK_AiwnWasmProfStop, 3);
-  PrsAddSymbol("AiwnWasmCallStack", STK_AiwnWasmCallStack, 2);
-  PrsAddSymbol("AiwnWasmBreakCheck", STK_AiwnWasmBreakCheck, 0);
-  PrsAddSymbol("AiwnWasmSymVal", STK_AiwnWasmSymVal, 1);
-  PrsAddSymbol("AiwnWasmUfIndex", STK_AiwnWasmUfIndex, 1);
+      // JS self-profiling: EM_ASYNC_JS wrappers exist only in the browser build.
+      {"AiwnWasmProfStart", STK_AiwnWasmProfStart, 2, 0},
+      {"AiwnWasmProfStop", STK_AiwnWasmProfStop, 3, 0},
+      {"AiwnWasmCallStack", STK_AiwnWasmCallStack, 2, 0},
+      {"AiwnWasmBreakCheck", STK_AiwnWasmBreakCheck, 0, 0},
+      {"AiwnWasmSymVal", STK_AiwnWasmSymVal, 1, 0},
+      {"AiwnWasmUfIndex", STK_AiwnWasmUfIndex, 1, 0},
 #endif
-  PrsAddSymbol("CL_AotBundleBegin", STK_CL_AotBundleBegin, 0);
-  PrsAddSymbol("CL_AotBundleFinish", STK_CL_AotBundleFinish, 2);
-  PrsAddSymbol("CL_AotBundleBase", STK_CL_AotBundleBase, 0);
-  PrsAddSymbol("CL_AotFuncCount", STK_CL_AotFuncCount, 0);
-  PrsAddSymbol("CL_AotFuncName", STK_CL_AotFuncName, 1);
-  PrsAddSymbol("CL_AotFuncIndex", STK_CL_AotFuncIndex, 1);
-  PrsAddSymbol("CL_AotSlotReset", STK_CL_AotSlotReset, 0);
-  PrsAddSymbol("CL_AotSlotCount", STK_CL_AotSlotCount, 0);
-  PrsAddSymbol("CL_AotSlotName", STK_CL_AotSlotName, 1);
-  PrsAddSymbol("CL_AotSlotAddress", STK_CL_AotSlotAddress, 1);
+      {"CL_AotBundleBegin", STK_CL_AotBundleBegin, 0, 0},
+      {"CL_AotBundleFinish", STK_CL_AotBundleFinish, 2, 0},
+      {"CL_AotBundleBase", STK_CL_AotBundleBase, 0, 0},
+      {"CL_AotFuncCount", STK_CL_AotFuncCount, 0, 0},
+      {"CL_AotFuncName", STK_CL_AotFuncName, 1, 0},
+      {"CL_AotFuncIndex", STK_CL_AotFuncIndex, 1, 0},
+      {"CL_AotSlotReset", STK_CL_AotSlotReset, 0, 0},
+      {"CL_AotSlotCount", STK_CL_AotSlotCount, 0, 0},
+      {"CL_AotSlotName", STK_CL_AotSlotName, 1, 0},
+      {"CL_AotSlotAddress", STK_CL_AotSlotAddress, 1, 0},
 #else
-  PrsAddSymbol("TaskContextSetRIP", STK_TaskContextSetRIP, 2);
-  PrsAddSymbol("MakeContext", STK_AIWNIOS_makecontext, 3);
+      {"TaskContextSetRIP", STK_TaskContextSetRIP, 2, 0},
+      {"MakeContext", STK_AIWNIOS_makecontext, 3, 0},
 #  if AIWN_ARCH_E2K
-  PrsAddSymbolNaked("AiwnE2kTaskSave", AiwnE2kTaskSave, 1);
-  PrsAddSymbol("AiwnE2kTaskRestore", AiwnE2kTaskRestore, 3);
-  PrsAddSymbol("AiwnE2kNativeName", STK_AiwnE2kNativeName, 2);
+      {"AiwnE2kTaskSave", AiwnE2kTaskSave, 1, 1},
+      {"AiwnE2kTaskRestore", AiwnE2kTaskRestore, 3, 0},
+      {"AiwnE2kNativeName", STK_AiwnE2kNativeName, 2, 0},
+      {"AiwnE2kDecode", STK_E2kDecode, 3, 0},
+      {"__air_e2k_memmove", (void *)memmove, 3, 1},
+      {"__air_e2k_memset", (void *)memset, 3, 1},
+      {"__air_e2k_memcmp", (void *)memcmp, 3, 1},
+      {"AiwnE2kSlotName", STK_AiwnE2kSlotName, 1, 0},
+      {"AiwnE2kTextInfo", STK_AiwnE2kTextInfo, 4, 0},
 #  endif
 #endif
-  PrsAddSymbol("__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3);
+      {"__HC_AsmRelocRegister", STK__HC_AsmRelocRegister, 3, 0},
 #ifdef AIWN_HAVE_ASSEMBLAIR
-  PrsAddSymbol("__HC_AsmEncodeNative", STK_AsmEncodeNative, 6);
-  PrsAddSymbol("__HC_AsmVerifyNative", STK_AsmVerifyNative, 3);
-  PrsAddSymbol("__HC_AsmVerifyNativeFpr", STK_AsmVerifyNativeFpr, 4);
-  PrsAddSymbol("__HC_AsmContractRegister", STK_AsmContractRegister, 3);
-  PrsAddSymbol("__HC_AsmCheckInline", STK_AsmCheckInline, 4);
-  PrsAddSymbol("__HC_AsmInlineEmit", STK_AsmInlineEmit, 8);
+      {"__HC_AsmEncodeNative", STK_AsmEncodeNative, 6, 0},
+      {"__HC_AsmVerifyNative", STK_AsmVerifyNative, 3, 0},
+      {"__HC_AsmVerifyNativeFpr", STK_AsmVerifyNativeFpr, 4, 0},
+      {"__HC_AsmContractRegister", STK_AsmContractRegister, 3, 0},
+      {"__HC_AsmCheckInline", STK_AsmCheckInline, 4, 0},
+      {"__HC_AsmInlineEmit", STK_AsmInlineEmit, 8, 0},
 #endif
-  PrsAddSymbol("CL_AotSetFunName", STK_CL_AotSetFunName, 2);
-  PrsAddSymbol("CL_AirInlineScope", AiwnAotInlineScope, 2);
-  PrsAddSymbol("CL_JvmModuleScope", AiwnJvmModuleScope, 2);
-  PrsAddSymbol("CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4);
-  PrsAddSymbol("AiwnIsEmbeddedCompiler", STK_AiwnIsEmbeddedCompiler, 0);
-  PrsAddSymbol("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0);
-  PrsAddSymbol("CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5);
-  PrsAddSymbol("__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2);
-  PrsAddSymbol("__HC_CodeMiscIsUsed", STK___HC_CodeMiscIsUsed, 1);
-  PrsAddSymbol("AiwniosSetClipboard", STK_AiwniosSetClipboard, 1);
-  PrsAddSymbol("AiwniosGetClipboard", STK_AiwniosGetClipboard, 0);
-  PrsAddSymbol("__HC_CmpCtrlDel", STK_CmpCtrlDel, 1);
-  // Direct native C ABI registration for all 17 F64 math imports: zero STK_*
-  // wrapper or CL_MakeFFIThunk trampoline overhead on direct or indirect calls.
-  PrsAddSymbolNaked("Cos", (void *)(double (*)(double))cos, 1);
-  PrsAddSymbolNaked("Sin", (void *)(double (*)(double))sin, 1);
-  PrsAddSymbolNaked("Tan", (void *)(double (*)(double))tan, 1);
-  PrsAddSymbolNaked("Arg", (void *)(double (*)(double, double))Arg, 2);
-  PrsAddSymbolNaked("ACos", (void *)(double (*)(double))acos, 1);
-  PrsAddSymbol("IsFastFail", STK_IsFastFail, 0);
-  PrsAddSymbolNaked("ASin", (void *)(double (*)(double))asin, 1);
-  PrsAddSymbolNaked("ATan", (void *)(double (*)(double))atan, 1);
-  PrsAddSymbolNaked("Exp", (void *)(double (*)(double))exp, 1);
-  PrsAddSymbol("Btc", STK_Btc, 2);
-  PrsAddSymbol("HeapCtrlInit", STK_HeapCtrlInit, 3);
-  PrsAddSymbol("HeapCtrlDel", STK_HeapCtrlDel, 1);
-  PrsAddSymbol("__MAlloc", STK___AIWNIOS_MAlloc, 2);
-  PrsAddSymbol("__CAlloc", STK___AIWNIOS_CAlloc, 2);
-  PrsAddSymbol("Free", STK___AIWNIOS_Free, 1);
-  PrsAddSymbol("__HC_ICSetLock", STK___HC_ICSetLock, 1);
-  PrsAddSymbol("__HC_DirectHandoff", STK___HC_DirectHandoff, 1);
+      {"CL_AotSetFunName", STK_CL_AotSetFunName, 2, 0},
+      {"CL_AirInlineScope", AiwnAotInlineScope, 2, 0},
+      {"CL_JvmModuleScope", AiwnJvmModuleScope, 2, 0},
+      {"CL_JvmModuleGlobal", AiwnJvmModuleGlobal, 4, 0},
+      {"AiwnIsEmbeddedCompiler", STK_AiwnIsEmbeddedCompiler, 0, 0},
+      {"CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0, 0},
+      {"CL_AotAsmRelocAt", STK_CL_AotAsmRelocAt, 5, 0},
+      {"__HC_SetAOTRelocBeforeRIP", STK___HC_SetAOTRelocBeforeRIP, 2, 0},
+      {"__HC_CodeMiscIsUsed", STK___HC_CodeMiscIsUsed, 1, 0},
+      {"AiwniosSetClipboard", STK_AiwniosSetClipboard, 1, 0},
+      {"AiwniosGetClipboard", STK_AiwniosGetClipboard, 0, 0},
+      {"__HC_CmpCtrlDel", STK_CmpCtrlDel, 1, 0},
+      {"IsFastFail", STK_IsFastFail, 0, 0},
+      {"Btc", STK_Btc, 2, 0},
+      {"HeapCtrlInit", STK_HeapCtrlInit, 3, 0},
+      {"HeapCtrlDel", STK_HeapCtrlDel, 1, 0},
+      {"__MAlloc", STK___AIWNIOS_MAlloc, 2, 0},
+      {"__CAlloc", STK___AIWNIOS_CAlloc, 2, 0},
+      {"Free", STK___AIWNIOS_Free, 1, 0},
+      {"__HC_ICSetLock", STK___HC_ICSetLock, 1, 0},
+      {"__HC_DirectHandoff", STK___HC_DirectHandoff, 1, 0},
+      {"MSize", STK_MSize, 1, 0},
+      {"__SleepHP", STK___SleepHP, 1, 0},
+      {"__GetTicksHP", STK___GetTicksHP, 0, 0},
+      {"__StrNew", STK___AIWNIOS_StrDup, 2, 0},
+#define AIWN_MEMORY(name, arity, ...) {#name, STK_##name, arity, 0},
+#include "guest_memory.inc"
+#undef AIWN_MEMORY
+#if defined(__x86_64__) && !AIWN_OS_BSD_WX
+      {"OutU8", STK_OutU8, 2, 0}, {"OutU16", STK_OutU16, 2, 0},
+      {"OutU32", STK_OutU32, 2, 0}, {"RepOutU8", STK_RepOutU8, 3, 0},
+      {"RepOutU16", STK_RepOutU16, 3, 0}, {"RepOutU32", STK_RepOutU32, 3, 0},
+      {"InU8", STK_InU8, 1, 0}, {"InU16", STK_InU16, 1, 0},
+      {"InU32", STK_InU32, 1, 0}, {"RepInU8", STK_RepInU8, 3, 0},
+      {"RepInU16", STK_RepInU16, 3, 0}, {"RepInU32", STK_RepInU32, 3, 0},
+#endif
+      // Direct native C ABI registration for all 17 F64 math imports: zero STK_*
+      // wrapper or CL_MakeFFIThunk trampoline overhead on direct or indirect calls.
+      {"Cos", (void *)(double (*)(double))cos, 1, 1},
+      {"Sin", (void *)(double (*)(double))sin, 1, 1},
+      {"Tan", (void *)(double (*)(double))tan, 1, 1},
+      {"Arg", (void *)(double (*)(double, double))Arg, 2, 1},
+      {"ACos", (void *)(double (*)(double))acos, 1, 1},
+      {"ASin", (void *)(double (*)(double))asin, 1, 1},
+      {"ATan", (void *)(double (*)(double))atan, 1, 1},
+      {"Exp", (void *)(double (*)(double))exp, 1, 1},
+      {"Log10", (void *)(double (*)(double))log10, 1, 1},
+      {"Log2", (void *)(double (*)(double))log2, 1, 1},
+      {"Pow10", (void *)(double (*)(double))Pow10, 1, 1},
+      {"Pow", (void *)(double (*)(double, double))pow, 2, 1},
+      {"Round", (void *)(double (*)(double))round, 1, 1},
+      {"Ln", (void *)(double (*)(double))log, 1, 1},
+      {"Floor", (void *)(double (*)(double))floor, 1, 1},
+      {"Ceil", (void *)(double (*)(double))ceil, 1, 1},
+      {"Sqrt", (void *)(double (*)(double))sqrt, 1, 1},
+      // Raw SysV helpers used by AIR-generated AOT code.
+      {"CL_Sin", (void *)CL_Sin, 1, 1}, {"CL_Cos", (void *)CL_Cos, 1, 1},
+      {"CL_Tan", (void *)CL_Tan, 1, 1}, {"CL_Atan", (void *)CL_Atan, 1, 1},
+      {"CL_Pow", (void *)CL_Pow, 2, 1}, {"CL_IsFFIThunk", (void *)CL_IsFFIThunk, 1, 1},
+      {"PrintI", STK_PrintI, 2, 0}, {"PrintF", STK_PrintF, 2, 0},
+      {"MemCmp", STK_memcmp, 3, 0}, {"Bt", STK_Bt, 2, 0},
+      {"LBtc", STK_LBtc, 2, 0}, {"LBts", STK_LBts, 2, 0},
+      {"LBtr", STK_LBtr, 2, 0}, {"Bts", STK_Bts, 2, 0},
+      {"Btr", STK_Btr, 2, 0}, {"Bsf", STK_Bsf, 1, 0}, {"Bsr", STK_Bsr, 1, 0},
+      {"DbgPutS", STK_PutS, 1, 0}, {"PutS", STK_PutS, 1, 0}, {"PutS2", STK_PutS2, 1, 0},
+      {"SetFs", STK_SetHolyFs, 1, 0}, {"Fs", STK_GetHolyFs, 0, 0},
+      {"WriteProtectMemCpy", STK_WriteProtectMemCpy, 3, 0},
+#if AIWN_ARCH_WASM
+      {"GetRBP", &AiwnWasmTaskContextGetFP, 0, 1},
+      {"AIWNIOS_SetJmp", NULL, 1, 1}, {"AIWNIOS_LongJmp", NULL, 1, 1},
+      {"Call", AiwnWasmCall, 1, 1}, {"CallArgs", AiwnWasmCallArgs, 3, 1},
+#else
+      {"GetRBP", &Misc_BP, 0, 1},
+      {"AIWNIOS_SetJmp", AIWNIOS_getcontext, 1, 1},
+      {"AIWNIOS_LongJmp", AIWNIOS_setcontext, 1, 1},
+      {"Call", TempleOS_Call, 1, 1}, {"CallArgs", TempleOS_CallN, 3, 1},
+#endif
+      {"DebuggerClientSetGreg", STK_DebuggerClientSetGreg, 3, 0},
+      {"DebuggerClientStart", STK_DebuggerClientStart, 2, 0},
+      {"DebuggerClientEnd", STK_DebuggerClientEnd, 2, 0},
+      {"SpawnCore", STK_SpawnCore, 3, 0}, {"MPSleepHP", STK_MPSleepHP, 1, 0},
+      {"MPAwake", STK_MPAwake, 1, 0}, {"mp_cnt", STK_mp_cnt, 0, 0},
+      {"Gs", STK_GetHolyGs, 0, 0}, {"SetGs", STK_SetHolyGs, 1, 0},
+      {"__GetTicks", STK___GetTicks, 0, 0}, {"__Sleep", STK___Sleep, 1, 0},
+      {"ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1, 0},
+      {"ImportSymbolsToHolyCDirect", STK_ImportSymbolsToHolyCDirect, 2, 0},
+      {"IsValidPtr", STK_IsValidPtr, 1, 0},
+      {"__HC_CmpCtrl_SetAOT", STK___HC_CmpCtrl_SetAOT, 1, 0},
+      {"__HC_CmpCtrl_ClearAOT", STK___HC_CmpCtrl_ClearAOT, 1, 0},
+      {"__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3, 0},
+      {"__HC_CodeMiscLabelNew", STK___HC_CodeMiscLabelNew, 2, 0},
+      {"__HC_CmpCtrlNew", STK___HC_CmpCtrlNew, 0, 0},
+      {"CL_BackendOwnsOptimizations", STK_CL_BackendOwnsOptimizations, 1, 0},
+      {"__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1, 0},
+      {"__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1, 0},
+      {"__HC_Compile", STK___HC_Compile, 4, 0},
+      {"__HC_CodeMiscJmpTableNew", STK___HC_CodeMiscJmpTableNew, 4, 0},
+      {"__HC_ICSetLine", STK___HC_ICSetLine, 2, 0},
+      {"__HC_CodeMiscInterateThroughRefs", STK___HC_CodeMiscInterateThroughRefs, 3, 0},
+      {"Caller", STK_Misc_Caller, 1, 0},
+      {"VFsSetPwd", STK_VFsSetPwd, 1, 0}, {"VFsExists", STK_VFsFileExists, 1, 0},
+      {"VFsIsDir", STK_VFsIsDir, 1, 0}, {"VFsFSize", STK_VFsFSize, 1, 0},
+      {"FSize", STK_VFsFSize, 1, 0},
+#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
+      {"VFsFileInfo", STK_VFsFileInfo, 2, 0},
+      {"VFsDirInfo", STK_VFsDirInfo, 1, 0},
+      {"VFsFReadSized", STK_VFsFReadSized, 3, 0},
+#endif
+      {"VFsFRead", STK_VFsFileRead, 2, 0}, {"VFsFWrite", STK_VFsFileWrite, 3, 0},
+      {"VFsDel", STK_VFsDel, 1, 0}, {"VFsDir", STK_VFsDir, 0, 0},
+      {"VFsDirMk", STK_VFsDirMk, 1, 0}, {"VFsFBlkRead", STK_VFsBlkRead, 4, 0},
+      {"VFsFBlkWrite", STK_VFsBlkWrite, 4, 0}, {"VFsFOpen", STK_VFsFOpen, 2, 0},
+      {"VFsFClose", STK_VFsFClose, 1, 0}, {"VFsFSeek", STK_VFsFSeek, 2, 0},
+      {"VFsSetDrv", STK_VFsSetDrv, 1, 0}, {"VFsDriveMounted", STK_VFsDriveMounted, 1, 0},
+      {"FUnixTime", STK_VFsUnixTime, 1, 0}, {"VFsFTrunc", STK_VFsTrunc, 2, 0},
+      {"UnixNow", STK_UnixNow, 0, 0},
+      {"__GrPaletteColorSet", STK_GrPaletteColorSet, 2, 0},
+      {"DrawWindowNew", STK_DrawWindowNew, 0, 0},
+      {"UpdateScreen", STK_UpdateScreen, 4, 0},
+      {"SetKBCallback", STK_SetKBCallback, 1, 0}, {"SndFreq", STK_SndFreq, 1, 0},
+      {"SetMSCallback", STK_SetMSCallback, 1, 0},
+      {"InteruptCore", STK_InteruptCore, 1, 0},
+      {"ExitAiwnios", ExitAiwnios, 1, 0},
+      {"NetLastError", STK_NetLastError, 0, 0},
+      {"NetSocketNew", STK_NetSocketNew, 1, 0},
+      {"NetUDPAddrNew", STK_NetUDPAddrNew, 3, 0},
+      {"NetUDPSocketNew", STK_NetUDPSocketNew, 1, 0},
+      {"NetUDPBind", STK_NetUDPBind, 2, 0},
+      {"NetUDPRecvFrom", STK_NetUDPRecvFrom, 4, 0},
+      {"NetUDPSendTo", STK_NetUDPSendTo, 4, 0},
+      {"NetUDPAddrDel", STK_NetUDPAddrDel, 1, 0},
+      {"NetIP4ByHost", STK_NetIP4ByHost, 1, 0},
+      {"NetBindIn", STK_NetBindIn, 2, 0}, {"NetListen", STK_NetListen, 2, 0},
+      {"NetAccept", STK_NetAccept, 2, 0}, {"NetAcceptPeer", STK_NetAcceptPeer, 2, 0},
+      {"NetShutdown", STK_NetShutdown, 2, 0}, {"NetClose", STK_NetClose, 1, 0},
+      {"NetRead", STK_NetRead, 3, 0}, {"NetWrite", STK_NetWrite, 3, 0},
+      {"NetSendVec", STK_NetSendVec, 4, 0},
+      {"NetSetOpt", STK_NetSetOpt, 3, 0}, {"NetGetOpt", STK_NetGetOpt, 2, 0},
+      {"NetLocalAddr", STK_NetLocalAddr, 1, 0}, {"NetPeerAddr", STK_NetPeerAddr, 1, 0},
+      {"NetPollForHangup", STK_NetPollForHangup, 2, 0},
+      {"NetPollForRead", STK_NetPollForRead, 2, 0},
+      {"NetPollForWrite", STK_NetPollForWrite, 2, 0},
+      {"NetPoll", STK_NetPoll, 5, 0},
+      {"NetMuxNew", STK_NetMuxNew, 0, 0}, {"NetMuxAdd", STK_NetMuxAdd, 4, 0},
+      {"NetMuxMod", STK_NetMuxMod, 4, 0}, {"NetMuxDel", STK_NetMuxDel, 2, 0},
+      {"NetMuxWait", STK_NetMuxWait, 6, 0}, {"NetMuxFree", STK_NetMuxFree, 1, 0},
+      {"NetAddrDel", STK_NetAddrDel, 1, 0}, {"NetAddrNew", STK_NetAddrNew, 3, 0},
+      {"NetConnect", STK_NetConnect, 2, 0},
+      {"NetConnectTimeout", STK_NetConnectTimeout, 3, 0},
+      {"_SixtyFPS", STK_60fps, 0, 0},
+      {"IsCmdLineMode", STK_IsCmdLineMode, 0, 0},
+      {"AiwniosTUIEnable", STK_AiwniosTUIEnable, 0, 0},
+      {"IsCmdLineMode2", STK_IsCmdLineMode2, 0, 0},
+      {"TermSize", STK_TermSize, 2, 0},
+      {"AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1, 0},
+      {"CSPRNG", STK_CSPRNG, 2, 0},
+  };
+  for (size_t i = 0; i < sizeof(syms) / sizeof(syms[0]); i++) {
+    if (syms[i].naked)
+      PrsAddSymbolNaked((char *)syms[i].name, syms[i].fn, syms[i].arity);
+    else
+      PrsAddSymbol((char *)syms[i].name, syms[i].fn, syms[i].arity);
+  }
   if (!arg_bootstrap_bin->count) {
     PrsAddSymbol("AirAbiSet", STK_AirAbiSet, 1);
     PrsAddSymbol("AirAbiPush", STK_AirAbiPush, 1);
@@ -1714,80 +1500,7 @@ static void RegisterBootSymbolsOnce(void) {
     PrsAddSymbol("AirAbiCurrent", STK_AirAbiCurrent, 0);
     PrsAddSymbol("AirAbiReset", STK_AirAbiReset, 0);
   }
-  PrsAddSymbol("MSize", STK_MSize, 1);
-  PrsAddSymbol("__SleepHP", STK___SleepHP, 1);
-  PrsAddSymbol("__GetTicksHP", STK___GetTicksHP, 0);
-  PrsAddSymbol("__StrNew", STK___AIWNIOS_StrDup, 2);
-#define X(a, b) PrsAddSymbol(#a, STK_##a, b)
-#define AIWN_MEMORY(name, arity, ...) X(name, arity);
-#include "guest_memory.inc"
-#undef AIWN_MEMORY
-#if defined(__x86_64__) && !AIWN_OS_BSD_WX
-  X(OutU8, 2);
-  X(OutU16, 2);
-  X(OutU32, 2);
-  X(RepOutU8, 3);
-  X(RepOutU16, 3);
-  X(RepOutU32, 3);
-  X(InU8, 1);
-  X(InU16, 1);
-  X(InU32, 1);
-  X(RepInU8, 3);
-  X(RepInU16, 3);
-  X(RepInU32, 3);
-#endif
-#undef X
-  PrsAddSymbolNaked("Log10", (void *)(double (*)(double))log10, 1);
-  PrsAddSymbolNaked("Log2", (void *)(double (*)(double))log2, 1);
-  PrsAddSymbolNaked("Pow10", (void *)(double (*)(double))Pow10, 1);
-  PrsAddSymbolNaked("Pow", (void *)(double (*)(double, double))pow, 2);
-  PrsAddSymbol("PrintI", STK_PrintI, 2);
-  PrsAddSymbol("PrintF", STK_PrintF, 2);
-  PrsAddSymbolNaked("Round", (void *)(double (*)(double))round, 1);
-  PrsAddSymbolNaked("Ln", (void *)(double (*)(double))log, 1);
-  PrsAddSymbolNaked("Floor", (void *)(double (*)(double))floor, 1);
-  PrsAddSymbolNaked("Ceil", (void *)(double (*)(double))ceil, 1);
-  PrsAddSymbolNaked("Sqrt", (void *)(double (*)(double))sqrt, 1);
-  // Raw SysV helpers used by AIR-generated AOT code. These are named
-  // explicitly so the HCRT module loader can relocate them.
-  PrsAddSymbolNaked("CL_Sin", (void *)CL_Sin, 1);
-  PrsAddSymbolNaked("CL_Cos", (void *)CL_Cos, 1);
-  PrsAddSymbolNaked("CL_Tan", (void *)CL_Tan, 1);
-  PrsAddSymbolNaked("CL_Atan", (void *)CL_Atan, 1);
-  PrsAddSymbolNaked("CL_Pow", (void *)CL_Pow, 2);
-  PrsAddSymbolNaked("CL_IsFFIThunk", (void *)CL_IsFFIThunk, 1);
-#if AIWN_ARCH_E2K
-  PrsAddSymbol("AiwnE2kDecode", STK_E2kDecode, 3);
-  // AIR emits symbolic references to these libc operations in AOT code.
-  PrsAddSymbolNaked("__air_e2k_memmove", (void *)memmove, 3);
-  PrsAddSymbolNaked("__air_e2k_memset", (void *)memset, 3);
-  PrsAddSymbolNaked("__air_e2k_memcmp", (void *)memcmp, 3);
-#endif
-#if AIWN_ARCH_E2K
-  PrsAddSymbol("AiwnE2kSlotName", STK_AiwnE2kSlotName, 1);
-  PrsAddSymbol("AiwnE2kTextInfo", STK_AiwnE2kTextInfo, 4);
-#endif
-  PrsAddSymbol("MemCmp", STK_memcmp, 3);
-  PrsAddSymbol("Bt", STK_Bt, 2);
-  PrsAddSymbol("LBtc", STK_LBtc, 2);
-  PrsAddSymbol("LBts", STK_LBts, 2);
-  PrsAddSymbol("LBtr", STK_LBtr, 2);
-  PrsAddSymbol("Bts", STK_Bts, 2);
-  PrsAddSymbol("Btr", STK_Btr, 2);
-  PrsAddSymbol("Bsf", STK_Bsf, 1);
-  PrsAddSymbol("Bsr", STK_Bsr, 1);
-  PrsAddSymbol("DbgPutS", STK_PutS, 1);
-  PrsAddSymbol("PutS", STK_PutS, 1);
-  PrsAddSymbol("PutS2", STK_PutS2, 1);
-  PrsAddSymbol("SetFs", STK_SetHolyFs, 1);
-  PrsAddSymbol("Fs", STK_GetHolyFs, 0);
-  PrsAddSymbol("WriteProtectMemCpy", STK_WriteProtectMemCpy, 3);
-#if AIWN_ARCH_WASM
-  PrsAddSymbolNaked("GetRBP", &AiwnWasmTaskContextGetFP, 0);
-#else
-  PrsAddSymbolNaked("GetRBP", &Misc_BP, 0);
-#endif
-  // __Fs and __Gs are special: store the address of the TLS slot directly.
+  // __Fs and __Gs store the address of the TLS slot directly.
   PrsAddSymbolNaked("__Fs", NULL, 0);
 #if !AIWN_ARCH_WASM
   ((CHashExport *)HashFind("__Fs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
@@ -1796,128 +1509,11 @@ static void RegisterBootSymbolsOnce(void) {
   ((CHashExport *)HashFind("__Gs", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
       ->val = GetHolyGsPtr();
 #endif
-  PrsAddSymbol("DebuggerClientSetGreg", STK_DebuggerClientSetGreg, 3);
-  PrsAddSymbol("DebuggerClientStart", STK_DebuggerClientStart, 2);
-  PrsAddSymbol("DebuggerClientEnd", STK_DebuggerClientEnd, 2);
-  PrsAddSymbol("SpawnCore", STK_SpawnCore, 3);
-  PrsAddSymbol("MPSleepHP", STK_MPSleepHP, 1);
-  PrsAddSymbol("MPAwake", STK_MPAwake, 1);
-  PrsAddSymbol("mp_cnt", STK_mp_cnt, 0);
-  PrsAddSymbol("Gs", STK_GetHolyGs, 0);
-  PrsAddSymbol("SetGs", STK_SetHolyGs, 1);
-  PrsAddSymbol("__GetTicks", STK___GetTicks, 0);
-  PrsAddSymbol("__Sleep", STK___Sleep, 1);
-  PrsAddSymbol("ImportSymbolsToHolyC", STK_ImportSymbolsToHolyC, 1);
-  PrsAddSymbol("ImportSymbolsToHolyCDirect", STK_ImportSymbolsToHolyCDirect, 2);
-#if AIWN_ARCH_WASM
-  PrsAddSymbolNaked("AIWNIOS_SetJmp", NULL, 1);
-  PrsAddSymbolNaked("AIWNIOS_LongJmp", NULL, 1);
-  PrsAddSymbolNaked("Call", AiwnWasmCall, 1);
-  PrsAddSymbolNaked("CallArgs", AiwnWasmCallArgs, 3);
-#else
-  PrsAddSymbolNaked("AIWNIOS_SetJmp", AIWNIOS_getcontext, 1);
-  PrsAddSymbolNaked("AIWNIOS_LongJmp", AIWNIOS_setcontext, 1);
-  PrsAddSymbolNaked("Call", TempleOS_Call, 1);
-  PrsAddSymbolNaked("CallArgs", TempleOS_CallN, 3);
-#endif
-  PrsAddSymbol("IsValidPtr", STK_IsValidPtr, 1);
-  PrsAddSymbol("__HC_CmpCtrl_SetAOT", STK___HC_CmpCtrl_SetAOT, 1);
-  PrsAddSymbol("__HC_CmpCtrl_ClearAOT", STK___HC_CmpCtrl_ClearAOT, 1);
-  PrsAddSymbol("__HC_CodeMiscStrNew", STK___HC_CodeMiscStrNew, 3);
-  PrsAddSymbol("__HC_CodeMiscLabelNew", STK___HC_CodeMiscLabelNew, 2);
-  PrsAddSymbol("__HC_CmpCtrlNew", STK___HC_CmpCtrlNew, 0);
-  PrsAddSymbol("CL_BackendOwnsOptimizations", STK_CL_BackendOwnsOptimizations, 1);
-  PrsAddSymbol("__HC_CodeCtrlPush", STK___HC_CodeCtrlPush, 1);
-  PrsAddSymbol("__HC_CodeCtrlPop", STK___HC_CodeCtrlPop, 1);
-  PrsAddSymbol("__HC_Compile", STK___HC_Compile, 4);
-  PrsAddSymbol("__HC_CodeMiscJmpTableNew", STK___HC_CodeMiscJmpTableNew, 4);
-  PrsAddSymbol("__HC_ICSetLine", STK___HC_ICSetLine, 2);
-  PrsAddSymbol("__HC_CodeMiscInterateThroughRefs",
-               STK___HC_CodeMiscInterateThroughRefs, 3);
-  PrsAddSymbol("Caller", STK_Misc_Caller, 1);
-  PrsAddSymbol("VFsSetPwd", STK_VFsSetPwd, 1);
-  PrsAddSymbol("VFsExists", STK_VFsFileExists, 1);
-  PrsAddSymbol("VFsIsDir", STK_VFsIsDir, 1);
-  PrsAddSymbol("VFsFSize", STK_VFsFSize, 1);
-#if AIWN_ARCH_E2K || AIWN_USE_IO_URING || defined(_WIN64)
-  PrsAddSymbol("VFsFileInfo", STK_VFsFileInfo, 2);
-  PrsAddSymbol("VFsDirInfo", STK_VFsDirInfo, 1);
-  PrsAddSymbol("VFsFReadSized", STK_VFsFReadSized, 3);
-#endif
-  PrsAddSymbol("VFsFRead", STK_VFsFileRead, 2);
-  PrsAddSymbol("VFsFWrite", STK_VFsFileWrite, 3);
-  PrsAddSymbol("VFsDel", STK_VFsDel, 1);
-  PrsAddSymbol("VFsDir", STK_VFsDir, 0);
-  PrsAddSymbol("VFsDirMk", STK_VFsDirMk, 1);
-  PrsAddSymbol("VFsFBlkRead", STK_VFsBlkRead, 4);
-  PrsAddSymbol("VFsFBlkWrite", STK_VFsBlkWrite, 4);
-  PrsAddSymbol("VFsFOpen", STK_VFsFOpen, 2);
-  PrsAddSymbol("VFsFClose", STK_VFsFClose, 1);
-  PrsAddSymbol("VFsFSeek", STK_VFsFSeek, 2);
-  PrsAddSymbol("VFsSetDrv", STK_VFsSetDrv, 1);
-  PrsAddSymbol("VFsDriveMounted", STK_VFsDriveMounted, 1);
-  PrsAddSymbol("FUnixTime", STK_VFsUnixTime, 1);
-  PrsAddSymbol("FSize", STK_VFsFSize, 1);
-  PrsAddSymbol("VFsFTrunc", STK_VFsTrunc, 2);
-  PrsAddSymbol("UnixNow", STK_UnixNow, 0);
-  PrsAddSymbol("__GrPaletteColorSet", STK_GrPaletteColorSet, 2);
-  PrsAddSymbol("DrawWindowNew", STK_DrawWindowNew, 0);
-  PrsAddSymbol("UpdateScreen", STK_UpdateScreen, 4);
-  PrsAddSymbol("SetKBCallback", STK_SetKBCallback, 1);
-  PrsAddSymbol("SndFreq", STK_SndFreq, 1);
-  PrsAddSymbol("SetMSCallback", STK_SetMSCallback, 1);
-  PrsAddSymbol("InteruptCore", STK_InteruptCore, 1);
-  PrsAddSymbol("ExitAiwnios", ExitAiwnios, 1);
-  PrsAddSymbol("NetLastError", STK_NetLastError, 0);
-  PrsAddSymbol("NetSocketNew", STK_NetSocketNew, 1);
-  PrsAddSymbol("NetUDPAddrNew", STK_NetUDPAddrNew, 3);
-  PrsAddSymbol("NetUDPSocketNew", STK_NetUDPSocketNew, 1);
-  PrsAddSymbol("NetUDPBind", STK_NetUDPBind, 2);
-  PrsAddSymbol("NetUDPRecvFrom", STK_NetUDPRecvFrom, 4);
-  PrsAddSymbol("NetUDPSendTo", STK_NetUDPSendTo, 4);
-  PrsAddSymbol("NetUDPAddrDel", STK_NetUDPAddrDel, 1);
-  PrsAddSymbol("NetIP4ByHost", STK_NetIP4ByHost, 1);
-  PrsAddSymbol("NetBindIn", STK_NetBindIn, 2);
-  PrsAddSymbol("NetListen", STK_NetListen, 2);
-  PrsAddSymbol("NetAccept", STK_NetAccept, 2);
-  PrsAddSymbol("NetAcceptPeer", STK_NetAcceptPeer, 2);
-  PrsAddSymbol("NetShutdown", STK_NetShutdown, 2);
-  PrsAddSymbol("NetClose", STK_NetClose, 1);
-  PrsAddSymbol("NetRead", STK_NetRead, 3);
-  PrsAddSymbol("NetWrite", STK_NetWrite, 3);
-  PrsAddSymbol("NetSendVec", STK_NetSendVec, 4);
-  PrsAddSymbol("NetSetOpt", STK_NetSetOpt, 3);
-  PrsAddSymbol("NetGetOpt", STK_NetGetOpt, 2);
-  PrsAddSymbol("NetLocalAddr", STK_NetLocalAddr, 1);
-  PrsAddSymbol("NetPeerAddr", STK_NetPeerAddr, 1);
-  PrsAddSymbol("NetPollForHangup", STK_NetPollForHangup, 2);
-  PrsAddSymbol("NetPollForRead", STK_NetPollForRead, 2);
-  PrsAddSymbol("NetPollForWrite", STK_NetPollForWrite, 2);
-  PrsAddSymbol("NetPoll", STK_NetPoll, 5);
-  PrsAddSymbol("NetMuxNew", STK_NetMuxNew, 0);
-  PrsAddSymbol("NetMuxAdd", STK_NetMuxAdd, 4);
-  PrsAddSymbol("NetMuxMod", STK_NetMuxMod, 4);
-  PrsAddSymbol("NetMuxDel", STK_NetMuxDel, 2);
-  PrsAddSymbol("NetMuxWait", STK_NetMuxWait, 6);
-  PrsAddSymbol("NetMuxFree", STK_NetMuxFree, 1);
-  PrsAddSymbol("NetAddrDel", STK_NetAddrDel, 1);
-  PrsAddSymbol("NetAddrNew", STK_NetAddrNew, 3);
-  PrsAddSymbol("NetConnect", STK_NetConnect, 2);
-  PrsAddSymbol("NetConnectTimeout", STK_NetConnectTimeout, 3);
-  PrsAddSymbol("_SixtyFPS", STK_60fps, 0);
-  PrsAddSymbol("IsCmdLineMode", STK_IsCmdLineMode, 0);
-  PrsAddSymbol("AiwniosTUIEnable", STK_AiwniosTUIEnable, 0);
-  PrsAddSymbol("IsCmdLineMode2", STK_IsCmdLineMode2, 0);
-  PrsAddSymbol("TermSize", STK_TermSize, 2);
-  PrsAddSymbol("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1);
-  PrsAddSymbol("CSPRNG", STK_CSPRNG, 2);
-  {
-    CHashGlblVar *pgo_sym = A_CALLOC(sizeof(CHashGlblVar), NULL);
-    pgo_sym->base.str = A_STRDUP("__aiwn_pgo_counters", NULL);
-    pgo_sym->base.type = HTT_GLBL_VAR;
-    pgo_sym->data_addr = AiwnPgoCounterArray();
-    HashAdd(&pgo_sym->base, Fs->hash_table);
-  }
+  CHashGlblVar *pgo_sym = A_CALLOC(sizeof(CHashGlblVar), NULL);
+  pgo_sym->base.str = A_STRDUP("__aiwn_pgo_counters", NULL);
+  pgo_sym->base.type = HTT_GLBL_VAR;
+  pgo_sym->data_addr = AiwnPgoCounterArray();
+  HashAdd(&pgo_sym->base, Fs->hash_table);
 }
 
 static void BootAiwnios(char *bootstrap_text) {
@@ -2060,12 +1656,12 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   "#define HOST_ABI '%s'\n"                                                    \
   "%s\n"                                                                       \
   "#include \"Src/FULL_PACKAGE.HC\";;\n"
+    const char *boot_target, *boot_pause = ";";
 #if AIWN_ARCH_E2K
+    boot_target = "E2K";
     host_abi = "E2K";
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "E2K", ";", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "E2K", ";", host_abi, extra);
 #elif defined(__aarch64__) || defined(_M_ARM64)
+    boot_target = "AARCH64";
 #  if defined(__APPLE__)
     host_abi = "Apple";
     // Apple Silicon needs globals on the data heap (W^X); Linux aarch64 has
@@ -2074,40 +1670,34 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 #  else
     host_abi = "SysV";
 #  endif
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "AARCH64", ";", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "AARCH64", ";", host_abi, extra);
 #elif AIWN_ARCH_WASM || (defined(AIWN_WASM_HCRT) && AIWN_WASM_HCRT)
+    boot_target = "WASM";
+    boot_pause = "AiwnWasmPause;";
     host_abi = "WASM";
     extra = "";
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "WASM", "AiwnWasmPause;", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "WASM", "AiwnWasmPause;", host_abi, extra);
 #elif defined(__x86_64__)
+    boot_target = "X86";
+    host_abi =
 #  ifdef _WIN32
-    host_abi = "Win";
+        "Win";
 #  elif AIWN_CAP_TLS_FS_SEGMENT
-    host_abi = "OpenBSD";
+        "OpenBSD";
 #  else
-    host_abi = "SysV";
+        "SysV";
 #  endif
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "X86", ";", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "X86", ";", host_abi, extra);
 #elif defined(__riscv) || defined(__riscv__)
+    boot_target = "RISCV";
     host_abi = "SysV";
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "RISCV", ";", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "RISCV", ";", host_abi, extra);
 #elif defined(__s390x__)
+    boot_target = "S390X";
     host_abi = "SysV";
     extra = "#define TARGET_BIG_ENDIAN 1\n";
-    len = snprintf(NULL, 0, BOOTSTRAP_FMT, "S390X", ";", host_abi, extra);
-    char buf[len + 1];
-    sprintf(buf, BOOTSTRAP_FMT, "S390X", ";", host_abi, extra);
 #else
 #  error "Arch not supported"
 #endif
+    len = snprintf(NULL, 0, BOOTSTRAP_FMT, boot_target, boot_pause, host_abi, extra);
+    char buf[len + 1];
+    sprintf(buf, BOOTSTRAP_FMT, boot_target, boot_pause, host_abi, extra);
     AiwnSetBootstrapCompiler(bootstrap_read_only_import);
     BootAiwnios(buf);
     AiwnSetBootstrapCompiler(NULL);

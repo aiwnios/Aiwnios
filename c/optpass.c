@@ -195,6 +195,25 @@ static inline int IsPtrExpandOp(int64_t op, int is_borrowed) {
 //
 // THIS WILL ALSO REMOVE "derefencing function pointers"
 //
+static CIRNode *EmitScaleOp(CCmpCtrl *cctrl, int64_t op, CIRNode *before,
+                            CIRNode *ptr_node, int after) {
+  CCodeCtrl *cc = cctrl->code_ctrl;
+  CIRNode *n = CirNew(cc);
+  n->op = op;
+  if (op == IC_MUL)
+    n->length = CIR_ADDR_SCALE;
+  if (after)
+    CirInsAfter(cc, n, before);
+  else
+    CirInsBefore(cc, n, before);
+  CIRNode *lit = CirNew(cc);
+  lit->op = IC_I64;
+  lit->integer = PtrWidthOfRPN(cc, ptr_node);
+  CirInsAfter(cc, lit, n);
+  AssignRawTypeToNode(cctrl, n);
+  return n;
+}
+
 static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
   CCodeCtrl *cc = cctrl->code_ctrl;
   CIRArray *ir = cc->ir;
@@ -250,26 +269,10 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
       b = CIR_AT(ir, rpn->next);
       a = ICFwd(cc, b);
       if (CIR_ClassStars(cc, a) || CIR_Dim(a)) {
-        if (CIR_ClassStars(cc, b) || CIR_Dim(b)) {
-          new = CirNew(cc);
-          new->op = IC_DIV;
-          CirInsBefore(cc, new, rpn);
-          lit = CirNew(cc);
-          lit->op = IC_I64;
-          lit->integer = PtrWidthOfRPN(cc, a);
-          CirInsAfter(cc, lit, new);
-          AssignRawTypeToNode(cctrl, new);
-        } else {
-          new = CirNew(cc);
-          new->op = IC_MUL;
-          new->length = CIR_ADDR_SCALE;
-          CirInsBefore(cc, new, b);
-          lit = CirNew(cc);
-          lit->op = IC_I64;
-          lit->integer = PtrWidthOfRPN(cc, a);
-          CirInsAfter(cc, lit, new);
-          AssignRawTypeToNode(cctrl, new);
-        }
+        if (CIR_ClassStars(cc, b) || CIR_Dim(b))
+          EmitScaleOp(cctrl, IC_DIV, rpn, a, 0);
+        else
+          EmitScaleOp(cctrl, IC_MUL, b, a, 0);
       }
       break;
     case IC_ADD_EQ:
@@ -278,28 +281,10 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
         break;
       b = CIR_AT(ir, rpn->next);
       a = ICFwd(cc, b);
-      if (CIR_ClassStars(cc, a) || CIR_Dim(a)) {
-        new = CirNew(cc);
-        new->op = IC_MUL;
-        new->length = CIR_ADDR_SCALE;
-        CirInsBefore(cc, new, b);
-        lit = CirNew(cc);
-        lit->op = IC_I64;
-        lit->integer = PtrWidthOfRPN(cc, a);
-        CirInsAfter(cc, lit, new);
-        AssignRawTypeToNode(cctrl, new);
-      } else if ((CIR_ClassStars(cc, b) || CIR_Dim(b)) &&
-                 rpn->op != IC_ADD_EQ) {
-        new = CirNew(cc);
-        new->op = IC_MUL;
-        new->length = CIR_ADDR_SCALE;
-        CirInsBefore(cc, new, a);
-        lit = CirNew(cc);
-        lit->op = IC_I64;
-        lit->integer = PtrWidthOfRPN(cc, b);
-        CirInsAfter(cc, lit, new);
-        AssignRawTypeToNode(cctrl, new);
-      }
+      if (CIR_ClassStars(cc, a) || CIR_Dim(a))
+        EmitScaleOp(cctrl, IC_MUL, b, a, 0);
+      else if ((CIR_ClassStars(cc, b) || CIR_Dim(b)) && rpn->op != IC_ADD_EQ)
+        EmitScaleOp(cctrl, IC_MUL, a, b, 0);
       break;
     case IC_ARRAY_ACC:
       if (is_borrowed)
@@ -553,559 +538,182 @@ void OptPassMergeCommunitives(CCmpCtrl *cctrl) {
   }
 }
 
+static inline int64_t ConstI64(CIRNode *n) {
+  return n->op == IC_F64 ? (int64_t)n->flt : n->integer;
+}
+
+static inline double ConstF64(CIRNode *n) {
+  return n->op == IC_F64 ? n->flt : (double)n->integer;
+}
+
+static inline int64_t ConstBool(CIRNode *n) {
+  return n->op == IC_F64 ? (n->flt != 0.0) : n->integer;
+}
+
 void OptPassConstFold(CCmpCtrl *cctrl) {
-#define SET_AB                                                                 \
-  if (next->op == IC_F64)                                                      \
-    b = next->flt;                                                             \
-  else                                                                         \
-    b = next->integer;                                                         \
-  next = ICFwd(cctrl->code_ctrl, next);                                                          \
-  if (next->op == IC_F64)                                                      \
-    a = next->flt;                                                             \
-  else                                                                         \
-    a = next->integer;
-#define SET_A2B2                                                               \
-  if (next->op == IC_F64)                                                      \
-    b2 = next->flt;                                                            \
-  else                                                                         \
-    b2 = next->integer;                                                        \
-  next = ICFwd(cctrl->code_ctrl, next);                                                          \
-  if (next->op == IC_F64)                                                      \
-    a2 = next->flt;                                                            \
-  else                                                                         \
-    a2 = next->integer;
-// Both operands of a binary RPN node are compile-time constants.  Sets `next`
-// to the first operand for the SET_AB/SET_A2B2 macros that follow.
-#define BOTH_CONST                                                             \
-  (IsConst(next = CIR_AT(cctrl->code_ctrl->ir,                                        \
-                         CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) &&          \
-   IsConst(                                                                    \
-       ICFwd(cctrl->code_ctrl, CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next))))
-  CIRNode *rpn, *next;
-  double a, b;
-  int64_t a2, b2, changed;
-loop:
-  changed = 0;
-  for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       CIR_HEAD_NODE(cctrl->code_ctrl) != rpn;) {
-    switch (rpn->op) {
-      break;
-    case IC_TO_BOOL:
-      next = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      if (IsConst(next)) {
-        if (next->op == IC_F64)
-          rpn->integer = next->flt != 0.0;
-        else
-          rpn->integer = !!next->integer;
+  CCodeCtrl *cc = cctrl->code_ctrl;
+  CIRNode *rpn, *a_n, *b_n;
+  int64_t changed;
+  do {
+    changed = 0;
+    for (rpn = CIR_AT(cc->ir, CIR_HEAD_NODE(cc)->next); rpn != CIR_HEAD_NODE(cc);) {
+      b_n = CIR_AT(cc->ir, CIR_AT(cc->ir, rpn->idx)->next);
+      switch (rpn->op) {
+      case IC_GOTO:
+        rpn = ICFwd(cc, rpn);
+        continue;
+      case IC_PAREN:
+        abort();
+      case IC_TO_BOOL:
+        if (!IsConst(b_n))
+          break;
+        rpn->integer = !!ConstBool(b_n);
         rpn->raw = RT_I64i;
         rpn->op = IC_I64;
-        ICFree(cctrl->code_ctrl, next);
+        ICFree(cc, b_n);
         changed = 1;
-      } else
-        goto next1;
-      break;
-    case IC_GOTO:
-      rpn = ICFwd(cctrl->code_ctrl, rpn);
-      break;
-    case IC_LABEL:
-      goto next1;
-      break;
-    next1:
-      rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      break;
-    case IC_STATIC:
-    case IC_LOCAL:
-    case IC_GLOBAL:
-    case IC_NOP:
-    case IC_SCOPE_END:
-    case IC_SELECT:
-      goto next1;
-      break;
-    case IC_PAREN:
-      abort();
-      break;
-    case IC_TYPECAST:
-      if (IsConst(next = CIR_AT(cctrl->code_ctrl->ir,
-                                CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next))) {
+        continue;
+      case IC_TYPECAST:
+        if (!IsConst(b_n))
+          break;
         if (rpn->raw == RT_F64) {
-          switch (rpn->op) {
-          default:
-            __builtin_memcpy(&rpn->flt, &next->integer, sizeof(double));
-            break;
-          case IC_F64:
-            rpn->flt = next->flt;
-          }
+          __builtin_memcpy(&rpn->flt, &b_n->integer, sizeof(double));
           rpn->op = IC_F64;
         } else {
-          switch (rpn->op) {
-          case IC_F64:
-            __builtin_memcpy(&rpn->integer, &next->flt, sizeof(double));
-            break;
-          default:
-            rpn->integer = next->integer;
-          }
+          rpn->integer = b_n->integer;
           rpn->op = IC_I64;
         }
+        ICFree(cc, b_n);
         changed = 1;
-        ICFree(cctrl->code_ctrl, next);
+        continue;
+      case IC_NEG:
+      case IC_POS:
+        if (IsConst(b_n)) {
+          int64_t neg = (rpn->op == IC_NEG);
+          rpn->raw = b_n->raw;
+          CIR_SetClass(rpn, CIR_Class(b_n));
+          rpn->op = b_n->op;
+          if (b_n->op == IC_F64)
+            rpn->flt = neg ? -b_n->flt : +b_n->flt;
+          else
+            rpn->integer = neg ? (int64_t)(0ULL - (uint64_t)b_n->integer)
+                               : +b_n->integer;
+          ICFree(cc, b_n);
+          changed = 1;
+        }
         break;
-      } else
-        goto next1;
-    case IC_NEG:
-      if (IsConst(next = CIR_AT(cctrl->code_ctrl->ir,
-                                CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next))) {
-        rpn->raw = next->raw;
-        CIR_SetClass(rpn, CIR_Class(next));
-        if (next->op == IC_F64) {
-          rpn->op = IC_F64;
-          rpn->flt = -next->flt;
-          ICFree(cctrl->code_ctrl, next);
-          changed = 1;
-        } else {
-          rpn->op = next->op;
-          rpn->integer = (int64_t)(0ULL - (uint64_t)next->integer);
-          ICFree(cctrl->code_ctrl, next);
-          changed = 1;
-        }
-      }
-      rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      break;
-    case IC_POS:
-      if (IsConst(next = CIR_AT(cctrl->code_ctrl->ir,
-                                CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next))) {
-        rpn->raw = next->raw;
-        CIR_SetClass(rpn, CIR_Class(next));
-        if (next->op == IC_F64) {
-          rpn->op = IC_F64;
-          rpn->flt = +next->flt;
-          ICFree(cctrl->code_ctrl, next);
-          changed = 1;
-        } else {
-          rpn->op = next->op;
-          rpn->integer = +next->integer;
-          ICFree(cctrl->code_ctrl, next);
-          changed = 1;
-        }
-        rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      } else
-        goto next1;
-      break;
-    case IC_NAME:
-    case IC_STR:
-    case IC_CHR:
-      goto next1;
-      break;
-    case IC_POW:
-      if (BOTH_CONST) {
-        SET_AB;
-        rpn->op = IC_F64;
-        rpn->flt = pow(a, b);
-      } else
-        goto next1;
-    binop_next:
-      ICFree(cctrl->code_ctrl, ICFwd(cctrl->code_ctrl, 
-          CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)));
-      ICFree(cctrl->code_ctrl, CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next));
-      changed = 1;
-      rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next);
-      break;
-    case IC_ADD:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a + b;
-        } else {
-          SET_A2B2;
+      case IC_LNOT:
+      case IC_BNOT:
+        if (IsConst(b_n)) {
+          rpn->integer = rpn->op == IC_LNOT ? !ConstBool(b_n) : ~b_n->integer;
           rpn->op = IC_I64;
-          rpn->integer = (int64_t)((uint64_t)a2 + (uint64_t)b2);
+          ICFree(cc, b_n);
+          changed = 1;
         }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_EQ:
-      goto next1;
-      break;
-    case IC_SUB:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a - b;
-        } else {
-          SET_A2B2;
+        break;
+      case IC_POW:
+      case IC_ADD:
+      case IC_SUB:
+      case IC_DIV:
+      case IC_MUL:
+      case IC_MOD:
+      case IC_AND:
+      case IC_XOR:
+      case IC_OR:
+      case IC_LT:
+      case IC_GT:
+      case IC_EQ_EQ:
+      case IC_NE:
+      case IC_LE:
+      case IC_GE:
+      case IC_LSH:
+      case IC_RSH:
+      case IC_AND_AND:
+      case IC_OR_OR:
+      case IC_XOR_XOR: {
+        if (!IsConst(b_n))
+          break;
+        a_n = ICFwd(cc, b_n);
+        if (!IsConst(a_n))
+          break;
+        int64_t op = rpn->op;
+        if (op == IC_AND_AND || op == IC_OR_OR || op == IC_XOR_XOR) {
+          int64_t a2 = ConstBool(a_n), b2 = ConstBool(b_n);
           rpn->op = IC_I64;
-          rpn->integer = (int64_t)((uint64_t)a2 - (uint64_t)b2);
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_DIV:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
+          rpn->integer = op == IC_AND_AND ? (a2 && b2)
+                         : op == IC_OR_OR ? (a2 || b2)
+                                          : (!!a2 ^ !!b2);
+        } else if (op == IC_POW || rpn->raw == RT_F64) {
+          double a = ConstF64(a_n), b = ConstF64(b_n);
           rpn->op = IC_F64;
-          // Stock folds 1.0/0.0 silently to inf (no trap), so plain IEEE
-          // divide.
-          rpn->flt = a / b;
+          switch (op) {
+          case IC_POW: rpn->flt = pow(a, b); break;
+          case IC_ADD: rpn->flt = a + b; break;
+          case IC_SUB: rpn->flt = a - b; break;
+          // Stock folds 1.0/0.0 silently to inf (no trap), so plain IEEE divide.
+          case IC_DIV: rpn->flt = a / b; break;
+          case IC_MUL: rpn->flt = a * b; break;
+          case IC_MOD:
+            if (!b)
+              goto skip;
+            rpn->flt = fmod(a, b);
+            break;
+          // Type-punned bitwise/shift operations match historical HolyC folding.
+          case IC_AND: rpn->integer = F64Bits(a) & F64Bits(b); break;
+          case IC_XOR: rpn->integer = F64Bits(a) ^ F64Bits(b); break;
+          case IC_OR:  rpn->integer = F64Bits(a) | F64Bits(b); break;
+          case IC_LSH:
+            rpn->integer = (int64_t)((uint64_t)F64Bits(a) << ((uint64_t)F64Bits(b) & 63u));
+            break;
+          case IC_RSH:
+            rpn->integer = F64Bits(a) >> ((uint64_t)F64Bits(b) & 63u);
+            break;
+          case IC_LT:    rpn->flt = a < b; break;
+          case IC_GT:    rpn->flt = a > b; break;
+          case IC_EQ_EQ: rpn->flt = a == b; break;
+          case IC_NE:    rpn->flt = a != b; break;
+          case IC_LE:    rpn->flt = a <= b; break;
+          case IC_GE:    rpn->flt = a >= b; break;
+          }
         } else {
-          SET_A2B2;
+          int64_t a2 = ConstI64(a_n), b2 = ConstI64(b_n);
           // DivZero / INT64_MIN / -1 are runtime faults on every target;
           // never invoke host signed-division UB during constant folding.
-          if (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1))
-            goto next1;
+          if ((op == IC_DIV || op == IC_MOD) &&
+              (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1)))
+            break;
           rpn->op = IC_I64;
-          rpn->integer = a2 / b2;
+          switch (op) {
+          case IC_ADD: rpn->integer = (int64_t)((uint64_t)a2 + (uint64_t)b2); break;
+          case IC_SUB: rpn->integer = (int64_t)((uint64_t)a2 - (uint64_t)b2); break;
+          case IC_DIV: rpn->integer = a2 / b2; break;
+          case IC_MUL: rpn->integer = (int64_t)((uint64_t)a2 * (uint64_t)b2); break;
+          case IC_MOD: rpn->integer = a2 % b2; break;
+          case IC_AND: rpn->integer = a2 & b2; break;
+          case IC_XOR: rpn->integer = a2 ^ b2; break;
+          case IC_OR:  rpn->integer = a2 | b2; break;
+          case IC_LSH: rpn->integer = (int64_t)((uint64_t)a2 << ((uint64_t)b2 & 63u)); break;
+          case IC_RSH: rpn->integer = a2 >> ((uint64_t)b2 & 63u); break;
+          case IC_LT:    rpn->integer = a2 < b2; break;
+          case IC_GT:    rpn->integer = a2 > b2; break;
+          case IC_EQ_EQ: rpn->integer = a2 == b2; break;
+          case IC_NE:    rpn->integer = a2 != b2; break;
+          case IC_LE:    rpn->integer = a2 <= b2; break;
+          case IC_GE:    rpn->integer = a2 >= b2; break;
+          }
         }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_MUL:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a * b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = (int64_t)((uint64_t)a2 * (uint64_t)b2);
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_DEREF:
-      goto next1;
-      break;
-    case IC_AND:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          // type punned
-          rpn->integer = F64Bits(a) & F64Bits(b);
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 & b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_ADDR_OF:
-      goto next1;
-      break;
-    case IC_XOR:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->integer = F64Bits(a) ^ F64Bits(b);
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 ^ b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_MOD:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          if (!b)
-            goto next1;
-          rpn->op = IC_F64;
-          rpn->flt = fmod(a, b);
-        } else {
-          SET_A2B2;
-          // Same all-arch guard as IC_DIV.
-          if (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1))
-            goto next1;
-          rpn->op = IC_I64;
-          rpn->integer = a2 % b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_OR:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          // same as IC_AND
-          rpn->integer = F64Bits(a) | F64Bits(b);
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 | b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_LT:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a < b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 < b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_GT:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a > b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 > b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_LNOT:
-      if (IsConst(next = CIR_AT(cctrl->code_ctrl->ir,
-                                CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next))) {
-        rpn->op = IC_I64;
-        if (next->op == IC_F64)
-          rpn->integer = !next->flt;
-        else
-          rpn->integer = !next->integer;
-        ICFree(cctrl->code_ctrl, next);
+        ICFree(cc, a_n);
+        ICFree(cc, b_n);
         changed = 1;
+        break;
       }
-      goto next1;
-      break;
-    case IC_BNOT:
-      if (IsConst(next = CIR_AT(cctrl->code_ctrl->ir,
-                                CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next))) {
-        rpn->op = IC_I64;
-        if (next->op == IC_F64)
-          rpn->integer = ~next->integer; // Type punning
-        else
-          rpn->integer = ~next->integer;
-        ICFree(cctrl->code_ctrl, next);
-        changed = 1;
+      default:
+        break;
       }
-      goto next1;
-      break;
-    case IC_POST_INC:
-    case IC_POST_DEC:
-    case IC_PRE_INC:
-    case IC_PRE_DEC:
-      goto next1;
-      break;
-    case IC_AND_AND:
-      if (BOTH_CONST) {
-        if (next->op == IC_F64)
-          b2 = !!next->flt;
-        else
-          b2 = next->integer;
-        next = ICFwd(cctrl->code_ctrl, next);
-        if (next->op == IC_F64)
-          a2 = !!next->flt;
-        else
-          a2 = next->integer;
-        rpn->op = IC_I64;
-        rpn->integer = a2 && b2;
-        goto binop_next;
-      } else
-        goto next1;
-      break;
-    case IC_OR_OR:
-      if (BOTH_CONST) {
-        if (next->op == IC_F64)
-          b2 = !!next->flt;
-        else
-          b2 = next->integer;
-        next = ICFwd(cctrl->code_ctrl, next);
-        if (next->op == IC_F64)
-          a2 = !!next->flt;
-        else
-          a2 = next->integer;
-        rpn->op = IC_I64;
-        rpn->integer = a2 || b2;
-        goto binop_next;
-      } else
-        goto next1;
-      break;
-    case IC_XOR_XOR:
-      if (BOTH_CONST) {
-        if (next->op == IC_F64)
-          b2 = !!next->flt;
-        else
-          b2 = next->integer;
-        next = ICFwd(cctrl->code_ctrl, next);
-        if (next->op == IC_F64)
-          a2 = !!next->flt;
-        else
-          a2 = next->integer;
-        rpn->op = IC_I64;
-        rpn->integer = !!a2 ^ !!b2;
-        goto binop_next;
-      } else
-        goto next1;
-      break;
-    case IC_EQ_EQ:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a == b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 == b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_NE:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a != b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 != b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_LE:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a <= b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 <= b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_GE:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          rpn->op = IC_F64;
-          rpn->flt = a >= b;
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 >= b2;
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_LSH:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          uint64_t ua = (uint64_t)F64Bits(a);
-          uint64_t ub = (uint64_t)F64Bits(b);
-          rpn->op = IC_F64;
-          rpn->integer = (int64_t)(ua << (ub & 63u)); // Type punning
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = (int64_t)((uint64_t)a2 << ((uint64_t)b2 & 63u));
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_RSH:
-      if (BOTH_CONST) {
-        if (rpn->raw == RT_F64) {
-          SET_AB;
-          int64_t sa = F64Bits(a);
-          uint64_t ub = (uint64_t)F64Bits(b);
-          rpn->op = IC_F64;
-          rpn->integer = sa >> (ub & 63u); // Type punning
-        } else {
-          SET_A2B2;
-          rpn->op = IC_I64;
-          rpn->integer = a2 >> ((uint64_t)b2 & 63u);
-        }
-      } else
-        goto next1;
-      goto binop_next;
-      break;
-    case IC_ADD_EQ:
-      goto next1;
-      break;
-    case IC_SUB_EQ:
-      goto next1;
-      break;
-    case IC_MUL_EQ:
-      goto next1;
-      break;
-    case IC_DIV_EQ:
-      goto next1;
-      break;
-    case IC_LSH_EQ:
-      goto next1;
-      break;
-    case IC_RSH_EQ:
-      goto next1;
-      break;
-    case IC_AND_EQ:
-      goto next1;
-      break;
-    case IC_OR_EQ:
-      goto next1;
-      break;
-    case IC_XOR_EQ:
-      goto next1;
-      break;
-    case IC_ARROW:
-      goto next1;
-      break;
-    case IC_MOD_EQ:
-      goto next1;
-      break;
-    case IC_I64:
-      goto next1;
-      break;
-    case IC_F64:
-      goto next1;
-      break;
-    case IC_ARRAY_ACC:
-      goto next1;
-      break;
-    default:
-      goto next1;
+    skip:
+      rpn = CIR_AT(cc->ir, CIR_AT(cc->ir, rpn->idx)->next);
     }
-  }
-  if (changed)
-    goto loop;
+  } while (changed);
 }
 
 typedef struct {
@@ -1311,79 +919,35 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
   if (mv)
     A_FREE(mv);
 }
+static inline int RpnIsVal(CIRNode *r, int64_t v) {
+  return r->op == IC_I64 ? (r->integer == v)
+       : r->op == IC_F64 ? (r->flt == (double)v)
+                         : 0;
+}
+
 void OptPassRemoveUselessArith(CCmpCtrl *cctrl) {
-  CIRNode *r, *next, *next2;
-  int64_t is_value;
-#define RPN_IS_VALUE(RPN, v)                                                   \
-  is_value = 0;                                                                \
-  switch (RPN->op) {                                                           \
-    break;                                                                     \
-  case IC_I64:                                                                 \
-    is_value = RPN->integer == v;                                              \
-    break;                                                                     \
-  case IC_F64:                                                                 \
-    is_value = RPN->flt == v;                                                  \
-  }
-  for (r = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
-       r != CIR_HEAD_NODE(cctrl->code_ctrl); r = next2) {
-    next2 = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (r)->idx)->next);
+  CCodeCtrl *cc = cctrl->code_ctrl;
+  CIRNode *head = CIR_HEAD_NODE(cc), *r, *next2;
+  for (r = CIR_AT(cc->ir, head->next); r != head; r = next2) {
+    next2 = CIR_AT(cc->ir, CIR_AT(cc->ir, r->idx)->next);
+    int64_t id;
+    int both_sides;
     switch (r->op) {
-      break;
-    case IC_ADD:
-      next = ICArgN(cctrl->code_ctrl, r, 0);
-      RPN_IS_VALUE(next, 0);
-      if (is_value) {
-        next2 = ICArgN(cctrl->code_ctrl, r, 1);
-        ICFree(cctrl->code_ctrl, next);
-        ICFree(cctrl->code_ctrl, r);
-        continue;
-      }
-      next = ICArgN(cctrl->code_ctrl, r, 1);
-      RPN_IS_VALUE(next, 0);
-      if (is_value) {
-        next2 = ICArgN(cctrl->code_ctrl, r, 0);
-        ICFree(cctrl->code_ctrl, next);
-        ICFree(cctrl->code_ctrl, r);
-        continue;
-      }
-      break;
-    case IC_SUB:
-      next = ICArgN(cctrl->code_ctrl, r, 0);
-      RPN_IS_VALUE(next, 0);
-      if (is_value) {
-        next2 = ICArgN(cctrl->code_ctrl, r, 1);
-        ICFree(cctrl->code_ctrl, next);
-        ICFree(cctrl->code_ctrl, r);
-        continue;
-      }
-      break;
-    case IC_MUL:
-      next = ICArgN(cctrl->code_ctrl, r, 0);
-      RPN_IS_VALUE(next, 1);
-      if (is_value) {
-        next2 = ICArgN(cctrl->code_ctrl, r, 1);
-        ICFree(cctrl->code_ctrl, next);
-        ICFree(cctrl->code_ctrl, r);
-        continue;
-      }
-      next = ICArgN(cctrl->code_ctrl, r, 1);
-      RPN_IS_VALUE(next, 1);
-      if (is_value) {
-        next2 = ICArgN(cctrl->code_ctrl, r, 0);
-        ICFree(cctrl->code_ctrl, next);
-        ICFree(cctrl->code_ctrl, r);
-        continue;
-      }
-      break;
-    case IC_DIV:
-      next = ICArgN(cctrl->code_ctrl, r, 0);
-      RPN_IS_VALUE(next, 1);
-      if (is_value) {
-        next2 = ICArgN(cctrl->code_ctrl, r, 1);
-        ICFree(cctrl->code_ctrl, next);
-        ICFree(cctrl->code_ctrl, r);
-        continue;
-      }
+    case IC_ADD: id = 0; both_sides = 1; break;
+    case IC_SUB: id = 0; both_sides = 0; break;
+    case IC_MUL: id = 1; both_sides = 1; break;
+    case IC_DIV: id = 1; both_sides = 0; break;
+    default: continue;
+    }
+    CIRNode *a0 = ICArgN(cc, r, 0), *a1 = ICArgN(cc, r, 1);
+    if (RpnIsVal(a0, id)) {
+      next2 = a1;
+      ICFree(cc, a0);
+      ICFree(cc, r);
+    } else if (both_sides && RpnIsVal(a1, id)) {
+      next2 = a0;
+      ICFree(cc, a1);
+      ICFree(cc, r);
     }
   }
 }

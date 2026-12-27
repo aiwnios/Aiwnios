@@ -94,6 +94,42 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
     (Y) = _aiwn_sw ? _aiwn_a : _aiwn_b;                                        \
   } while (0)
 
+/* Local helpers for AIWN_SORT_IMPL (avoid repeating scratch-grow & merge). */
+#define AIWN_SORT_GROW(T, need)                                                \
+  do {                                                                         \
+    if ((need) > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {           \
+      heap_buf = (T *)malloc(n * sizeof(T));                                   \
+      if (heap_buf) {                                                          \
+        scratch = heap_buf;                                                    \
+        scratch_cap = n;                                                       \
+      } else {                                                                 \
+        oom = 1;                                                               \
+      }                                                                        \
+    }                                                                          \
+  } while (0)
+#define AIWN_SORT_MERGE_STEP(NAME, T)                                          \
+  do {                                                                         \
+    size_t _mneed = run_len[sp - 2] < run_len[sp - 1] ? run_len[sp - 2]        \
+                                                      : run_len[sp - 1];       \
+    AIWN_SORT_GROW(T, _mneed);                                                 \
+    NAME##__merge_runs(a + run_start[sp - 2], run_len[sp - 2],                 \
+                       run_len[sp - 1], scratch, scratch_cap);                 \
+    run_len[sp - 2] += run_len[sp - 1];                                        \
+    --sp;                                                                      \
+  } while (0)
+#define AIWN_SORT_PUSH_RUN(NAME, T, rstart, rlen)                              \
+  do {                                                                         \
+    unsigned _p = sp ? aiwn_sort_node_power(n, run_start[sp - 1],              \
+                                            run_len[sp - 1], (rlen))           \
+                     : 0u;                                                     \
+    while (sp > 1 && run_pow[sp - 1] > _p)                                     \
+      AIWN_SORT_MERGE_STEP(NAME, T);                                           \
+    run_start[sp] = (rstart);                                                  \
+    run_len[sp] = (rlen);                                                      \
+    run_pow[sp] = _p;                                                          \
+    ++sp;                                                                      \
+  } while (0)
+
 #define AIWN_SORT_IMPL(NAME, T, LESS)                                          \
   static inline void NAME##__reverse(T *a, size_t n) {                         \
     size_t i = 0, j = n;                                                       \
@@ -680,33 +716,26 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
       size_t start = pos;                                                      \
       size_t end = start + 1;                                                  \
       if (end < n) {                                                           \
-        if (LESS(a[end], a[start])) {                                          \
+        int desc = LESS(a[end], a[start]);                                     \
+        ++end;                                                                 \
+        if (desc) {                                                            \
           /* Strictly descending run: safe to reverse stably in-place. */      \
-          ++end;                                                               \
           while (end < n && LESS(a[end], a[end - 1]))                          \
             ++end;                                                             \
-          if (end - start >= 24 || (start == 0 && end == n)) {                 \
-            NAME##__reverse(a + start, end - start);                           \
-          } else {                                                             \
-            if (!has_unsorted) {                                               \
-              unsorted_start = start;                                          \
-              has_unsorted = 1;                                                \
-            }                                                                  \
-            pos = end;                                                         \
-            continue;                                                          \
-          }                                                                    \
         } else {                                                               \
-          ++end;                                                               \
           while (end < n && !LESS(a[end], a[end - 1]))                         \
             ++end;                                                             \
-          if (end - start < 24 && !(start == 0 && end == n)) {                 \
-            if (!has_unsorted) {                                               \
-              unsorted_start = start;                                          \
-              has_unsorted = 1;                                                \
-            }                                                                  \
-            pos = end;                                                         \
-            continue;                                                          \
+        }                                                                      \
+        if (end - start >= 24 || (start == 0 && end == n)) {                   \
+          if (desc)                                                            \
+            NAME##__reverse(a + start, end - start);                           \
+        } else {                                                               \
+          if (!has_unsorted) {                                                 \
+            unsorted_start = start;                                            \
+            has_unsorted = 1;                                                  \
           }                                                                    \
+          pos = end;                                                           \
+          continue;                                                            \
         }                                                                      \
       } else if (has_unsorted) {                                               \
         pos = end;                                                             \
@@ -718,126 +747,24 @@ static inline unsigned aiwn_sort_log2_floor(size_t n) {
       /* Flush accumulated unsorted span before pushing this natural run. */   \
       if (has_unsorted) {                                                      \
         size_t ulen = start - unsorted_start;                                  \
-        if (ulen > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {         \
-          heap_buf = (T *)malloc(n * sizeof(T));                               \
-          if (heap_buf) {                                                      \
-            scratch = heap_buf;                                                \
-            scratch_cap = n;                                                   \
-          } else {                                                             \
-            oom = 1;                                                           \
-          }                                                                    \
-        }                                                                      \
-        unsigned limit = aiwn_sort_log2_floor(ulen) + 2u;                      \
+        AIWN_SORT_GROW(T, ulen);                                               \
         NAME##__flux_sort(a + unsorted_start, ulen, scratch, scratch_cap,      \
-                          limit);                                              \
+                          aiwn_sort_log2_floor(ulen) + 2u);                    \
         has_unsorted = 0;                                                      \
-        unsigned p = sp ? aiwn_sort_node_power(n, run_start[sp - 1],           \
-                                               run_len[sp - 1], ulen)          \
-                        : 0u;                                                  \
-        while (sp > 1 && run_pow[sp - 1] > p) {                                \
-          size_t mneed = run_len[sp - 2] < run_len[sp - 1] ? run_len[sp - 2]   \
-                                                           : run_len[sp - 1];  \
-          if (mneed > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {      \
-            heap_buf = (T *)malloc(n * sizeof(T));                             \
-            if (heap_buf) {                                                    \
-              scratch = heap_buf;                                              \
-              scratch_cap = n;                                                 \
-            } else {                                                           \
-              oom = 1;                                                         \
-            }                                                                  \
-          }                                                                    \
-          NAME##__merge_runs(a + run_start[sp - 2], run_len[sp - 2],           \
-                             run_len[sp - 1], scratch, scratch_cap);           \
-          run_len[sp - 2] += run_len[sp - 1];                                  \
-          --sp;                                                                \
-        }                                                                      \
-        run_start[sp] = unsorted_start;                                        \
-        run_len[sp] = ulen;                                                    \
-        run_pow[sp] = p;                                                       \
-        ++sp;                                                                  \
+        AIWN_SORT_PUSH_RUN(NAME, T, unsorted_start, ulen);                     \
       }                                                                        \
-      size_t rlen = end - start;                                               \
-      unsigned p = sp ? aiwn_sort_node_power(n, run_start[sp - 1],             \
-                                             run_len[sp - 1], rlen)            \
-                      : 0u;                                                    \
-      while (sp > 1 && run_pow[sp - 1] > p) {                                  \
-        size_t mneed = run_len[sp - 2] < run_len[sp - 1] ? run_len[sp - 2]     \
-                                                         : run_len[sp - 1];    \
-        if (mneed > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {        \
-          heap_buf = (T *)malloc(n * sizeof(T));                               \
-          if (heap_buf) {                                                      \
-            scratch = heap_buf;                                                \
-            scratch_cap = n;                                                   \
-          } else {                                                             \
-            oom = 1;                                                           \
-          }                                                                    \
-        }                                                                      \
-        NAME##__merge_runs(a + run_start[sp - 2], run_len[sp - 2],             \
-                           run_len[sp - 1], scratch, scratch_cap);             \
-        run_len[sp - 2] += run_len[sp - 1];                                    \
-        --sp;                                                                  \
-      }                                                                        \
-      run_start[sp] = start;                                                   \
-      run_len[sp] = rlen;                                                      \
-      run_pow[sp] = p;                                                         \
-      ++sp;                                                                    \
+      AIWN_SORT_PUSH_RUN(NAME, T, start, end - start);                         \
       pos = end;                                                               \
     }                                                                          \
     if (has_unsorted) {                                                        \
       size_t ulen = n - unsorted_start;                                        \
-      if (ulen > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {           \
-        heap_buf = (T *)malloc(n * sizeof(T));                                 \
-        if (heap_buf) {                                                        \
-          scratch = heap_buf;                                                  \
-          scratch_cap = n;                                                     \
-        } else {                                                               \
-          oom = 1;                                                             \
-        }                                                                      \
-      }                                                                        \
-      unsigned limit = aiwn_sort_log2_floor(ulen) + 2u;                        \
-      NAME##__flux_sort(a + unsorted_start, ulen, scratch, scratch_cap, limit);\
-      unsigned p = sp ? aiwn_sort_node_power(n, run_start[sp - 1],             \
-                                             run_len[sp - 1], ulen)            \
-                      : 0u;                                                    \
-      while (sp > 1 && run_pow[sp - 1] > p) {                                  \
-        size_t mneed = run_len[sp - 2] < run_len[sp - 1] ? run_len[sp - 2]     \
-                                                         : run_len[sp - 1];    \
-        if (mneed > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {        \
-          heap_buf = (T *)malloc(n * sizeof(T));                               \
-          if (heap_buf) {                                                      \
-            scratch = heap_buf;                                                \
-            scratch_cap = n;                                                   \
-          } else {                                                             \
-            oom = 1;                                                           \
-          }                                                                    \
-        }                                                                      \
-        NAME##__merge_runs(a + run_start[sp - 2], run_len[sp - 2],             \
-                           run_len[sp - 1], scratch, scratch_cap);             \
-        run_len[sp - 2] += run_len[sp - 1];                                    \
-        --sp;                                                                  \
-      }                                                                        \
-      run_start[sp] = unsorted_start;                                          \
-      run_len[sp] = ulen;                                                      \
-      run_pow[sp] = p;                                                         \
-      ++sp;                                                                    \
+      AIWN_SORT_GROW(T, ulen);                                                 \
+      NAME##__flux_sort(a + unsorted_start, ulen, scratch, scratch_cap,        \
+                        aiwn_sort_log2_floor(ulen) + 2u);                      \
+      AIWN_SORT_PUSH_RUN(NAME, T, unsorted_start, ulen);                       \
     }                                                                          \
-    while (sp > 1) {                                                           \
-      size_t mneed = run_len[sp - 2] < run_len[sp - 1] ? run_len[sp - 2]       \
-                                                       : run_len[sp - 1];      \
-      if (mneed > scratch_cap && !oom && n <= SIZE_MAX / sizeof(T)) {          \
-        heap_buf = (T *)malloc(n * sizeof(T));                                 \
-        if (heap_buf) {                                                        \
-          scratch = heap_buf;                                                  \
-          scratch_cap = n;                                                     \
-        } else {                                                               \
-          oom = 1;                                                             \
-        }                                                                      \
-      }                                                                        \
-      NAME##__merge_runs(a + run_start[sp - 2], run_len[sp - 2],               \
-                         run_len[sp - 1], scratch, scratch_cap);               \
-      run_len[sp - 2] += run_len[sp - 1];                                      \
-      --sp;                                                                    \
-    }                                                                          \
+    while (sp > 1)                                                             \
+      AIWN_SORT_MERGE_STEP(NAME, T);                                           \
     free(heap_buf);                                                            \
   }
 #define AIWN_DEFINE_SORT(NAME, T, LESS)                                        \

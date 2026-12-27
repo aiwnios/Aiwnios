@@ -37,99 +37,12 @@ static void SendOut(int64_t c, int64_t sc) {
   if (kb_cb)
     FFI_CALL_TOS_2(kb_cb, c, sc);
 }
-#  define CH_CTRLA        0x01
-#  define CH_BACKSPACE    0x08
-#  define CH_ESC          0x1B
-
-// Scan code flags
-#  define SCf_E0_PREFIX   7
-#  define SCf_KEY_UP      8
-#  define SCf_SHIFT       9
-#  define SCf_CTRL        10
-#  define SCf_ALT         11
-#  define SCf_CAPS        12
-#  define SCf_NUM         13
-#  define SCf_SCROLL      14
-#  define SCf_NEW_KEY     15
-#  define SCf_MS_L_DOWN   16
-#  define SCf_MS_R_DOWN   17
-#  define SCf_DELETE      18
-#  define SCf_INS         19
-#  define SCf_NO_SHIFT    30
-#  define SCf_KEY_DESC    31
-#  define SCF_E0_PREFIX   (1 << SCf_E0_PREFIX)
-#  define SCF_KEY_UP      (1 << SCf_KEY_UP)
-#  define SCF_SHIFT       (1 << SCf_SHIFT)
-#  define SCF_CTRL        (1 << SCf_CTRL)
-#  define SCF_ALT         (1 << SCf_ALT)
-#  define SCF_CAPS        (1 << SCf_CAPS)
-#  define SCF_NUM         (1 << SCf_NUM)
-#  define SCF_SCROLL      (1 << SCf_SCROLL)
-#  define SCF_NEW_KEY     (1 << SCf_NEW_KEY)
-#  define SCF_MS_L_DOWN   (1 << SCf_MS_L_DOWN)
-#  define SCF_MS_R_DOWN   (1 << SCf_MS_R_DOWN)
-#  define SCF_DELETE      (1 << SCf_DELETE)
-#  define SCF_INS         (1 << SCf_INS)
-#  define SCF_NO_SHIFT    (1 << SCf_NO_SHIFT)
-#  define SCF_KEY_DESC    (1 << SCf_KEY_DESC)
-
-// TempleOS scan codes
-#  define SC_ESC          0x01
-#  define SC_BACKSPACE    0x0E
-#  define SC_TAB          0x0F
-#  define SC_ENTER        0x1C
-#  define SC_SHIFT        0x2A
-#  define SC_CTRL         0x1D
-#  define SC_ALT          0x38
-#  define SC_CAPS         0x3A
-#  define SC_NUM          0x45
-#  define SC_SCROLL       0x46
-#  define SC_CURSOR_UP    0x48
-#  define SC_CURSOR_DOWN  0x50
-#  define SC_CURSOR_LEFT  0x4B
-#  define SC_CURSOR_RIGHT 0x4D
-#  define SC_PAGE_UP      0x49
-#  define SC_PAGE_DOWN    0x51
-#  define SC_HOME         0x47
-#  define SC_END          0x4F
-#  define SC_INS          0x52
-#  define SC_DELETE       0x53
-#  define SC_F1           0x3B
-#  define SC_F2           0x3C
-#  define SC_F3           0x3D
-#  define SC_F4           0x3E
-#  define SC_F5           0x3F
-#  define SC_F6           0x40
-#  define SC_F7           0x41
-#  define SC_F8           0x42
-#  define SC_F9           0x43
-#  define SC_F10          0x44
-#  define SC_F11          0x57
-#  define SC_F12          0x58
-
-// http://www.rohitab.com/discuss/topic/39438-keyboard-driver/
-static const char keys[] = {
-    0,   CH_ESC, '1',  '2', '3',  '4', '5', '6', '7', '8', '9', '0', '-',
-    '=', '\b',   '\t', 'q', 'w',  'e', 'r', 't', 'y', 'u', 'i', 'o', 'p',
-    '[', ']',    '\n', 0,   'a',  's', 'd', 'f', 'g', 'h', 'j', 'k', 'l',
-    ';', '\'',   '`',  0,   '\\', 'z', 'x', 'c', 'v', 'b', 'n', 'm', ',',
-    '.', '/',    0,    '*', 0,    ' ', 0,   0,   0,   0,   0,   0,   0,
-    0,   0,      0,    0,   0,    0,   0,   0,   0,   '-', 0,   '5', 0,
-    '+', 0,      0,    0,   0,    0,   0,   0,   0,   0,   0,   0};
-
 static int64_t K2SC(unsigned char ch) {
   const char *shift = "~!@#$%^&*()_+{}|:\"<>?";
   const char *unshift = "`1234567890-=[]\\;',./";
   const char *ptr = ch ? strchr(shift, ch) : NULL;
-  if (ptr)
-    ch = (unsigned char)unshift[ptr - shift];
-  else
-    ch = (unsigned char)tolower(ch);
-  for (size_t i = 0; i < sizeof(keys) / sizeof(*keys); i++) {
-    if ((unsigned char)keys[i] == ch)
-      return (int64_t)i;
-  }
-  return -1;
+  ch = ptr ? (unsigned char)unshift[ptr - shift] : (unsigned char)tolower(ch);
+  return AiwnCharToSC(ch);
 }
 
 #  if defined(__linux__) || defined(__FreeBSD__) || defined(__APPLE__) ||      \
@@ -295,122 +208,35 @@ static void InputThread(void *ul) {
             sscanf(buf, "%d%c", &a, &final_ch);
         }
         flags = DecodeCsiMod(mod);
-        switch (final_ch) {
-        case 'A':
-          SendOut(0, SC_CURSOR_UP | flags);
-          break;
-        case 'B':
-          SendOut(0, SC_CURSOR_DOWN | flags);
-          break;
-        case 'C':
-          SendOut(0, SC_CURSOR_RIGHT | flags);
-          break;
-        case 'D':
-          SendOut(0, SC_CURSOR_LEFT | flags);
-          break;
-        case 'F':
-          SendOut(0, SC_END | flags);
-          break;
-        case 'H':
-          SendOut(0, SC_HOME | flags);
-          break;
-        case 'P':
-          SendOut(0, SC_F1 | flags);
-          break;
-        case 'Q':
-          SendOut(0, SC_F2 | flags);
-          break;
-        case 'R':
-          SendOut(0, SC_F3 | flags);
-          break;
-        case 'S':
-          SendOut(0, SC_F4 | flags);
-          break;
-        case '~':
-          switch (a) {
-          case 1:
-          case 7:
-            SendOut(0, SC_HOME | flags);
-            break;
-          case 2:
-            SendOut(0, SC_INS | flags);
-            break;
-          case 3:
-            SendOut(0, SC_DELETE | flags);
-            break;
-          case 4:
-          case 8:
-            SendOut(0, SC_END | flags);
-            break;
-          case 5:
-            SendOut(0, SC_PAGE_UP | flags);
-            break;
-          case 6:
-            SendOut(0, SC_PAGE_DOWN | flags);
-            break;
-          case 11:
-            SendOut(0, SC_F1 | flags);
-            break;
-          case 12:
-            SendOut(0, SC_F2 | flags);
-            break;
-          case 13:
-            SendOut(0, SC_F3 | flags);
-            break;
-          case 14:
-            SendOut(0, SC_F4 | flags);
-            break;
-          case 15:
-            SendOut(0, SC_F5 | flags);
-            break;
-          case 17:
-            SendOut(0, SC_F6 | flags);
-            break;
-          case 18:
-            SendOut(0, SC_F7 | flags);
-            break;
-          case 19:
-            SendOut(0, SC_F8 | flags);
-            break;
-          case 20:
-            SendOut(0, SC_F9 | flags);
-            break;
-          case 21:
-            SendOut(0, SC_F10 | flags);
-            break;
-          case 23:
-            SendOut(0, SC_F11 | flags);
-            break;
-          case 24:
-            SendOut(0, SC_F12 | flags);
-            break;
-          }
-          break;
+        static const struct { char ch; int64_t sc; } csi_map[] = {
+            {'A', SC_CURSOR_UP}, {'B', SC_CURSOR_DOWN}, {'C', SC_CURSOR_RIGHT},
+            {'D', SC_CURSOR_LEFT}, {'F', SC_END}, {'H', SC_HOME},
+            {'P', SC_F1}, {'Q', SC_F2}, {'R', SC_F3}, {'S', SC_F4},
+        };
+        static const struct { int n; int64_t sc; } tilde_map[] = {
+            {1, SC_HOME}, {7, SC_HOME}, {2, SC_INS}, {3, SC_DELETE},
+            {4, SC_END}, {8, SC_END}, {5, SC_PAGE_UP}, {6, SC_PAGE_DOWN},
+            {11, SC_F1}, {12, SC_F2}, {13, SC_F3}, {14, SC_F4},
+            {15, SC_F5}, {17, SC_F6}, {18, SC_F7}, {19, SC_F8},
+            {20, SC_F9}, {21, SC_F10}, {23, SC_F11}, {24, SC_F12},
+        };
+        if (final_ch == '~') {
+          for (size_t i = 0; i < sizeof(tilde_map) / sizeof(tilde_map[0]); i++)
+            if (tilde_map[i].n == a) { SendOut(0, tilde_map[i].sc | flags); break; }
+        } else {
+          for (size_t i = 0; i < sizeof(csi_map) / sizeof(csi_map[0]); i++)
+            if (csi_map[i].ch == final_ch) { SendOut(0, csi_map[i].sc | flags); break; }
         }
       } else if (next < 0) {
         SendOut(CH_ESC, SC_ESC);
       } else if (next == 'O') {
         int ss3 = ReadChr();
-        switch (ss3) {
-        case 'P':
-          SendOut(0, SC_F1);
-          break;
-        case 'Q':
-          SendOut(0, SC_F2);
-          break;
-        case 'R':
-          SendOut(0, SC_F3);
-          break;
-        case 'S':
-          SendOut(0, SC_F4);
-          break;
-        case 'H':
-          SendOut(0, SC_HOME);
-          break;
-        case 'F':
-          SendOut(0, SC_END);
-          break;
-        }
+        static const struct { char ch; int64_t sc; } ss3_map[] = {
+            {'P', SC_F1}, {'Q', SC_F2}, {'R', SC_F3}, {'S', SC_F4},
+            {'H', SC_HOME}, {'F', SC_END},
+        };
+        for (size_t i = 0; i < sizeof(ss3_map) / sizeof(ss3_map[0]); i++)
+          if (ss3_map[i].ch == ss3) { SendOut(0, ss3_map[i].sc); break; }
       } else {
         if (1 <= next && next <= 26) {
           unsigned char letter = (unsigned char)('a' + next - 1);
