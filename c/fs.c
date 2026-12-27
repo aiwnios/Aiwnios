@@ -39,6 +39,7 @@
 #  include <libloaderapi.h>
 #  include <processthreadsapi.h>
 #  include <synchapi.h>
+#  include "platform/fs_ioring_win32.inc"
 #  define open(a...)  _open(a)
 #  define close(a...) _close(a)
 #  define write(a...) _write(a)
@@ -471,21 +472,24 @@ static char *win_read_file_raw(const char *fn, int64_t *sz, int null_on_fail) {
       win_nt_fs.close_handle(fh);
       return null_on_fail ? NULL : A_CALLOC(8, 0);
     }
-    int64_t got = 0;
-    while (got < total) {
-      int64_t rem = total - got;
-      ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
-      iosb.Status = 0;
-      iosb.Information = 0;
-      st = win_nt_fs.read_file(fh, NULL, NULL, NULL, &iosb, ret + got, chunk,
-                               NULL, NULL);
-      if (st == AIWN_STATUS_PENDING) {
-        WaitForSingleObject(fh, INFINITE);
-        st = iosb.Status;
+    int64_t got = win_ioring_read_all(fh, ret, total);
+    if (got < 0) {
+      got = 0;
+      while (got < total) {
+        int64_t rem = total - got;
+        ULONG chunk = rem > 0x40000000LL ? 0x40000000UL : (ULONG)rem;
+        iosb.Status = 0;
+        iosb.Information = 0;
+        st = win_nt_fs.read_file(fh, NULL, NULL, NULL, &iosb, ret + got, chunk,
+                                 NULL, NULL);
+        if (st == AIWN_STATUS_PENDING) {
+          WaitForSingleObject(fh, INFINITE);
+          st = iosb.Status;
+        }
+        if (st == AIWN_STATUS_END_OF_FILE || st < 0 || iosb.Information == 0)
+          break;
+        got += (int64_t)iosb.Information;
       }
-      if (st == AIWN_STATUS_END_OF_FILE || st < 0 || iosb.Information == 0)
-        break;
-      got += (int64_t)iosb.Information;
     }
     win_nt_fs.close_handle(fh);
     ret[got] = 0;
@@ -1359,20 +1363,24 @@ static bool aiwn_host_write_file_impl(const char *path, const void *data,
       return false;
     size_t written = 0;
     const char *p = (const char *)data;
-    while (written < len) {
-      size_t rem = len - written;
-      ULONG chunk = rem > 0x40000000ULL ? 0x40000000UL : (ULONG)rem;
-      iosb.Status = 0;
-      iosb.Information = 0;
-      st = win_nt_fs.write_file(fh, NULL, NULL, NULL, &iosb, (void *)(p + written),
-                                chunk, NULL, NULL);
-      if (st == AIWN_STATUS_PENDING) {
-        WaitForSingleObject(fh, INFINITE);
-        st = iosb.Status;
+    if (win_ioring_write_all(fh, p, len)) {
+      written = len;
+    } else {
+      while (written < len) {
+        size_t rem = len - written;
+        ULONG chunk = rem > 0x40000000ULL ? 0x40000000UL : (ULONG)rem;
+        iosb.Status = 0;
+        iosb.Information = 0;
+        st = win_nt_fs.write_file(fh, NULL, NULL, NULL, &iosb, (void *)(p + written),
+                                  chunk, NULL, NULL);
+        if (st == AIWN_STATUS_PENDING) {
+          WaitForSingleObject(fh, INFINITE);
+          st = iosb.Status;
+        }
+        if (st < 0 || iosb.Information == 0)
+          break;
+        written += (size_t)iosb.Information;
       }
-      if (st < 0 || iosb.Information == 0)
-        break;
-      written += (size_t)iosb.Information;
     }
     win_nt_fs.close_handle(fh);
     return written == len;

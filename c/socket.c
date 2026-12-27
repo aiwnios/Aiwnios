@@ -407,6 +407,17 @@ int64_t NetShutdown(int64_t s, int64_t how) {
 #else
   sh = (how == NET_SHUT_RD) ? SHUT_RD
        : (how == NET_SHUT_WR ? SHUT_WR : SHUT_RDWR);
+#  if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS && defined(IORING_SETUP_SINGLE_ISSUER)
+  struct io_uring_sqe op = {.opcode = IORING_OP_SHUTDOWN, .fd = (int)s,
+                            .len = (unsigned)sh};
+  int result;
+  if (AiwnRingOne(&op, &result)) {
+    if (result < 0)
+      return record_err_code(map_sys_err(-result));
+    tls_last_net_err = NET_OK;
+    return NET_OK;
+  }
+#  endif
   if (shutdown((int)s, sh) < 0)
     return record_sys_err();
 #endif
@@ -549,7 +560,21 @@ int64_t NetSendVec(int64_t s, char **bufs, int64_t *lens, int64_t count) {
   memset(&msg, 0, sizeof msg);
   msg.msg_iov = v;
   msg.msg_iovlen = (int)n;
-  ssize_t r = sendmsg((int)s, &msg, MSG_NOSIGNAL);
+  ssize_t r;
+#  if AIWN_USE_IO_URING && AIWN_USE_RING_SOCKETS
+  struct io_uring_sqe op = {.opcode = IORING_OP_SENDMSG, .fd = (int)s,
+                            .addr = (uintptr_t)&msg,
+                            .msg_flags = MSG_NOSIGNAL};
+  int res;
+  if (AiwnRingOne(&op, &res)) {
+    if (v != stack_v) free(v);
+    if (res < 0)
+      return record_err_code(map_sys_err(-res));
+    tls_last_net_err = NET_OK;
+    return res;
+  }
+#  endif
+  r = sendmsg((int)s, &msg, MSG_NOSIGNAL);
   if (v != stack_v) free(v);
   if (r < 0)
     return record_sys_err();
@@ -960,8 +985,8 @@ int64_t NetMuxWait(CNetMux *m, int64_t *fds_out, int64_t *events_out,
   if (!m || !fds_out || !events_out || max_events <= 0)
     return record_err_code(NET_EINVAL);
   int cap = max_events > 256 ? 256 : (int)max_events;
-  int to = (timeout_ms < 0) ? -1 : (timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
 #if defined(AIWN_MUX_EPOLL)
+  int to = (timeout_ms < 0) ? -1 : (timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
   struct epoll_event evs[256];
   int n;
   do {
@@ -986,6 +1011,7 @@ int64_t NetMuxWait(CNetMux *m, int64_t *fds_out, int64_t *events_out,
   tls_last_net_err = NET_OK;
   return n;
 #elif defined(AIWN_MUX_KQUEUE)
+  int to = (timeout_ms < 0) ? -1 : (timeout_ms > INT_MAX ? INT_MAX : (int)timeout_ms);
   struct kevent evs[256];
   struct timespec ts, *tsp = NULL;
   if (to >= 0) {
