@@ -1403,7 +1403,7 @@ public final class PromptHost {
                                 KernelExports.signature("FUnixTime").descriptor())),
                 true);
         for (var pair :
-                Map.ofEntries(Map.entry("VFsSetDrv", "setDrive"), Map.entry("VFsSetPwd", "setPwd"),
+                Map.ofEntries(Map.entry("VFsSetDrv", "setDrive"), Map.entry("VFsDriveMounted", "driveMounted"), Map.entry("VFsSetPwd", "setPwd"),
                            Map.entry("VFsExists", "exists"), Map.entry("VFsIsDir", "isDir"),
                            Map.entry("VFsFSize", "fileSize"), Map.entry("VFsDirMk", "mkdir"),
                            Map.entry("VFsFRead", "read"), Map.entry("VFsFWrite", "write"),

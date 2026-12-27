@@ -658,6 +658,16 @@ public final class GuestHostIO implements AutoCloseable {
         }
     }
 
+    public static long driveMounted(long name) {
+        if (name < 'A' || (name > 'Z' && name < 'a') || name > 'z')
+            return 0;
+        Task task = active();
+        synchronized (task.host) {
+            char drive = Character.toUpperCase((char) name);
+            return task.host.drives.containsKey(drive) ? 1 : 0;
+        }
+    }
+
     public static void setPwd(long ptr) {
         Task task = active();
         String path = ptr == 0 ? "/" : pathString(task, ptr);

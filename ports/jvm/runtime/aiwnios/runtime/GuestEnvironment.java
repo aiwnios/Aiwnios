@@ -278,6 +278,7 @@ public final class GuestEnvironment implements AutoCloseable {
         add(table, "__GetTicks", io, "ticksMillis", 0, true);
         add(table, "UnixNow", io, "unixNow", 0, true);
         add(table, "VFsSetDrv", io, "setDrive", 1, false);
+        add(table, "VFsDriveMounted", io, "driveMounted", 1, true);
         add(table, "VFsSetPwd", io, "setPwd", 1, false);
         add(table, "VFsExists", io, "exists", 1, true);
         add(table, "VFsIsDir", io, "isDir", 1, true);

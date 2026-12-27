@@ -586,9 +586,14 @@ void VFsThrdInit(void) {
 }
 
 void VFsSetDrv(char d) {
-  if (!isalpha(d))
+  if (!isalpha((unsigned char)d))
     return;
-  thrd_drv = toupper(d);
+  thrd_drv = toupper((unsigned char)d);
+}
+
+int VFsDriveMounted(char d) {
+  int idx = toupper((unsigned char)d) - 'A';
+  return idx >= 0 && idx < 26 && mount_points[idx][0] != 0;
 }
 
 #if !AIWN_USE_IO_URING

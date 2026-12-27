@@ -58,6 +58,7 @@ VFsFSize	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat
 VFsFTrunc	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
 VFsFWrite	host-required	GuestHostIO: bounded virtual file bytes and handle operations; not host path or OS fd passthrough
 VFsIsDir	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
+VFsDriveMounted	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
 VFsSetDrv	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
 VFsSetPwd	host-required	GuestHostIO: virtual mounts, per-task cwd, directory/stat/delete
 Yield	host-provided	GuestScheduler: scheduler handoff
