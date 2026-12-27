@@ -168,7 +168,7 @@ class CWsConn {
 I64 WsSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
   U8 hdr[10];
   I64 hlen = 0;
-  if (!ws || ws->closed) return -1;
+  if (!ws || ws->closed || len < 0) return -1;
   hdr[hlen++] = 0x80 | (opcode & 0x0F); // FIN=1
   if (len < 126) {
     hdr[hlen++] = len;
@@ -210,9 +210,12 @@ I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576
   if (!ws || ws->closed) return -1;
   while (TRUE) {
     if (DolIoReadExact(ws->io, h, 2) < 0) { ws->closed = TRUE; return -1; }
+    // RFC 6455 §5.2: reject non-zero RSV bits and control frames > 125 bytes
+    if (h[0] & 0x70) { WsSendClose(ws, 1002); return -1; }
     op = h[0] & 0x0F;
     masked = (h[1] & 0x80) != 0;
     plen = h[1] & 0x7F;
+    if ((op & 0x08) && (plen > 125 || !(h[0] & 0x80))) { WsSendClose(ws, 1002); return -1; }
     if (plen == 126) {
       if (DolIoReadExact(ws->io, ext, 2) < 0) { ws->closed = TRUE; return -1; }
       plen = Be16R(ext);
@@ -255,7 +258,7 @@ I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576
 I64 WsClientSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
   U8 hdr[14], mask[4], *masked;
   I64 hlen = 0, i, rc;
-  if (!ws || ws->closed) return -1;
+  if (!ws || ws->closed || len < 0) return -1;
   hdr[hlen++] = 0x80 | (opcode & 0x0F); // FIN=1
   if (len < 126) {
     hdr[hlen++] = 0x80 | len; // MASK=1 (required for RFC 6455 clients)
@@ -281,15 +284,31 @@ I64 WsClientSendText(CWsConn *ws, U8 *text, I64 len=-1) {
   return WsClientSendFrame(ws, WS_OP_TEXT, text, len);
 }
 
+Bool WsHasCrlf(U8 *s) {
+  if (!s) return FALSE;
+  while (*s) {
+    if (*s == '\r' || *s == '\n') return TRUE;
+    s++;
+  }
+  return FALSE;
+}
+
 // Perform client-side RFC 6455 HTTP/1.1 Upgrade on an already-connected CDolIo.
 Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subproto=NULL) {
-  U8 rnd[16], *key_b64, exp_acc[64], req[512], resp[1024];
-  I64 got = 0, r, i, hdr_end = -1;
+  U8 rnd[16], *key_b64, exp_acc[64], *req, resp[1024], *acc_hdr;
+  I64 got = 0, r, i, hdr_end = -1, rcap;
   ws->io = io;
   ws->closed = FALSE;
+  if (!host || !path || WsHasCrlf(host) || WsHasCrlf(path) || WsHasCrlf(subproto)) {
+    ws->closed = TRUE;
+    return FALSE;
+  }
   CSPRNG(rnd, 16);
   key_b64 = Base64Encode(rnd, 16);
   WsComputeAccept(key_b64, exp_acc);
+  rcap = StrLen(host) + StrLen(path) + 256;
+  if (subproto) rcap += StrLen(subproto) + 32;
+  req = MAlloc(rcap);
   if (subproto && subproto[0]) {
     StrPrint(req,
       "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n"
@@ -304,7 +323,9 @@ Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subp
       path, host, key_b64);
   }
   Free(key_b64);
-  if (DolIoWriteAll(io, req, StrLen(req)) < 0) { ws->closed = TRUE; return FALSE; }
+  r = DolIoWriteAll(io, req, StrLen(req));
+  Free(req);
+  if (r < 0) { ws->closed = TRUE; return FALSE; }
   while (hdr_end < 0 && got < 1020) {
     r = DolIoRead(io, resp + got, 1020 - got);
     if (r <= 0) { ws->closed = TRUE; return FALSE; }
@@ -318,10 +339,15 @@ Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subp
       }
     }
   }
-  if (hdr_end < 0 || !StrMatch("101", resp) || !StrMatch(exp_acc, resp)) {
+  if (hdr_end < 0 || StrNCmp(resp, "HTTP/1.1 101 ", 13)) {
     ws->closed = TRUE;
     return FALSE;
   }
+  acc_hdr = StrIMatch("Sec-WebSocket-Accept:", resp);
+  if (!acc_hdr || acc_hdr >= resp + hdr_end) { ws->closed = TRUE; return FALSE; }
+  acc_hdr += 21;
+  while (*acc_hdr == ' ' || *acc_hdr == '\t') acc_hdr++;
+  if (StrNCmp(acc_hdr, exp_acc, StrLen(exp_acc))) { ws->closed = TRUE; return FALSE; }
   if (got > hdr_end) {
     io->peek_len = got - hdr_end;
     io->peek_pos = 0;
@@ -334,19 +360,29 @@ Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subp
 // ---- Server-Sent Events (SSE) Helpers ----
 
 I64 SseStart(CDolIo *io, U8 *extra_hdrs="") {
-  U8 hdr[512];
+  U8 *hdr, *eh = "";
+  I64 rc, cap = 256;
+  if (extra_hdrs) { eh = extra_hdrs; cap += StrLen(eh); }
+  hdr = MAlloc(cap);
   StrPrint(hdr,
     "HTTP/1.1 200 OK\r\n"
     "Content-Type: text/event-stream; charset=utf-8\r\n"
     "Cache-Control: no-cache\r\n"
     "Connection: keep-alive\r\n"
-    "X-Accel-Buffering: no\r\n%s\r\n", extra_hdrs);
-  return DolIoWriteAll(io, hdr, StrLen(hdr));
+    "X-Accel-Buffering: no\r\n%s\r\n", eh);
+  rc = DolIoWriteAll(io, hdr, StrLen(hdr));
+  Free(hdr);
+  return rc;
 }
 
 I64 SseSendEvent(CDolIo *io, U8 *event_name, U8 *data, U8 *id=NULL) {
-  U8 *buf = MAlloc(StrLen(data) + 256);
-  I64 p = 0, rc;
+  U8 *buf, *dp = "";
+  I64 p = 0, rc, cap = 64;
+  if (WsHasCrlf(id) || WsHasCrlf(event_name) || WsHasCrlf(data)) return -1;
+  if (id) cap += StrLen(id) + 8;
+  if (event_name) cap += StrLen(event_name) + 12;
+  if (data) { dp = data; cap += StrLen(dp) + 12; }
+  buf = MAlloc(cap);
   if (id && id[0]) {
     StrPrint(buf + p, "id: %s\n", id);
     p += StrLen(buf + p);
@@ -355,7 +391,7 @@ I64 SseSendEvent(CDolIo *io, U8 *event_name, U8 *data, U8 *id=NULL) {
     StrPrint(buf + p, "event: %s\n", event_name);
     p += StrLen(buf + p);
   }
-  StrPrint(buf + p, "data: %s\n\n", data);
+  StrPrint(buf + p, "data: %s\n\n", dp);
   p += StrLen(buf + p);
   rc = DolIoWriteAll(io, buf, p);
   Free(buf);

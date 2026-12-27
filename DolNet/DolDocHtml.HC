@@ -485,10 +485,14 @@ U8 *DolDocToHtmlMem(CDoc *doc_in, I64 *len_out=NULL, Bool line_nums=TRUE,
         col = 0;
       }
 
-      // Resolve link (HTML link or DolDoc $LK$ link)
+      // Resolve link (HTML link or DolDoc $LK$ link); block unsafe schemes (javascript:/data:)
       href = NULL;
       if (de->de_flags & DOCEF_HTML_LINK) {
-        href = StrNew(de->html_link);
+        if (de->html_link &&
+            (!StrNCmp(de->html_link, "http://", 7) ||
+             !StrNCmp(de->html_link, "https://", 8) ||
+             de->html_link[0] == '/' || de->html_link[0] == '#'))
+          href = StrNew(de->html_link);
       } else {
         link_st = DocEntryLink(doc_in, de);
         if (link_st) {
@@ -681,10 +685,19 @@ U8 *HtmlFormFromClass(U8 *obj, U8 *class_name=lastclass, U8 *action="",
       if (!html_meta) html_meta = MemberMetaData("html_input_type", ml);
       ph_meta = MemberMetaData("placeholder", ml);
 
-      if (lbl_meta && lbl_meta[0]) StrCpy(lbl, lbl_meta);
-      else {
+      if (lbl_meta && lbl_meta[0]) {
+        ival = StrLen(lbl_meta);
+        if (ival > 127) ival = 127;
+        MemCpy(lbl, lbl_meta, ival);
+        lbl[ival] = 0;
+      } else {
         DolExtractFormatLabel(fmt, lbl, 128);
-        if (!lbl[0]) StrCpy(lbl, ml->str);
+        if (!lbl[0]) {
+          ival = StrLen(ml->str);
+          if (ival > 127) ival = 127;
+          MemCpy(lbl, ml->str, ival);
+          lbl[ival] = 0;
+        }
       }
 
       mc = ml->member_class;

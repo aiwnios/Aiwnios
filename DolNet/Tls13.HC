@@ -353,14 +353,26 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
     if (MlKem768Encaps(hs->client_mlkem_ek, kem_ct, shared)) {
       // RFC 10024: shared_secret = ML-KEM-768 ss(32B) || X25519 ss(32B)
       X25519(shared + 32, hs->server_x25519_priv, hs->client_x25519);
+      // RFC 7748 §6.1 / RFC 8446 §7.4.2: reject all-zero X25519 low-order point
+      if (CtIsAllZero(shared + 32, 32)) {
+        CtMemZero(shared, 64);
+        CtMemZero(hs->server_x25519_priv, 32);
+        return -3;
+      }
       sh_len = 64;
       hs->key_group = TLS_GROUP_X25519MLKEM768;
       use_pq = TRUE;
     } else {
+      CtMemZero(hs->server_x25519_priv, 32);
       return -2;
     }
   } else {
     X25519(shared, hs->server_x25519_priv, hs->client_x25519);
+    if (CtIsAllZero(shared, 32)) {
+      CtMemZero(shared, 32);
+      CtMemZero(hs->server_x25519_priv, 32);
+      return -3;
+    }
     sh_len = 32;
     hs->key_group = TLS_GROUP_X25519;
   }
@@ -414,6 +426,10 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
   HkdfExtract(derived, 32, shared, sh_len, hs->hs_secret);
   HkdfExpandLabel(hs->hs_secret, "c hs traffic", th_sh, 32, hs->c_hs_secret, 32);
   HkdfExpandLabel(hs->hs_secret, "s hs traffic", th_sh, 32, hs->s_hs_secret, 32);
+  CtMemZero(shared, 64);
+  CtMemZero(early, 32);
+  CtMemZero(derived, 32);
+  CtMemZero(hs->server_x25519_priv, 32);
   return p;
 }
 
@@ -528,6 +544,11 @@ I64 TlsHsBuildServerEncFlight(CTlsHs *hs, U8 *out, I64 cap) {
 
   HkdfExpandLabel(hs->c_hs_secret, "finished", NULL, 0, c_fin_key, 32);
   HmacSha256(c_fin_key, 32, th, 32, hs->c_fin_expected);
+  CtMemZero(fin_key, 32);
+  CtMemZero(c_fin_key, 32);
+  CtMemZero(derived, 32);
+  CtMemZero(master, 32);
+  CtMemZero(hs->hs_secret, 32);
   return p;
 }
 
@@ -546,7 +567,9 @@ class CTlsConn {
   CTlsHs hs;
   CTlsKeyState rx_key;
   CTlsKeyState tx_key;
+  Bool hs_done;
   Bool closed;
+  I64 ccs_seen;
   // Decrypted application-data read buffer
   U8 *app_buf;
   I64 app_pos;
@@ -627,18 +650,25 @@ I64 TlsReadRecord(CTlsConn *c, U8 *ct_out) {
   while (TRUE) {
     if (TlsSockReadExact(c->sock, hdr, 5) < 0) return -1;
     rlen = Be16R(hdr + 3);
-    if (rlen > TLS_MAX_REC_WIRE) return -2;
+    if (rlen > TLS_MAX_REC_PT + 256) return -2;
     if (rlen > 0 && TlsSockReadExact(c->sock, c->rx_raw, rlen) < 0) return -3;
 
-    // Ignore middlebox ChangeCipherSpec records (RFC 8446 §5)
+    // RFC 8446 §5: allow bounded middlebox ChangeCipherSpec only during handshake
     if (hdr[0] == TLS_CT_CCS) {
-      // Loop for next record
-    } else if (!c->rx_key.active || hdr[0] != TLS_CT_APPDATA) {
+      if (c->hs_done || rlen != 1 || c->rx_raw[0] != 0x01 || c->ccs_seen >= 2)
+        return -7;
+      c->ccs_seen++;
+    } else if (!c->rx_key.active) {
+      // Cleartext records are only permitted before encryption keys activate
+      if (hdr[0] != TLS_CT_HANDSHAKE && hdr[0] != TLS_CT_ALERT) return -8;
       if (rlen > 0) MemCpy(c->rx_pt, c->rx_raw, rlen);
       *ct_out = hdr[0];
       return rlen;
     } else {
+      // Once rx_key is active, strictly reject unencrypted non-APPDATA records
+      if (hdr[0] != TLS_CT_APPDATA) return -9;
       if (rlen < 17) return -4;
+      if (c->rx_key.seq >= 0xFFFFFFFFFFFFFFF0) return -10;
       pt_len = rlen - 16;
       TlsMakeNonce(c->rx_key.iv, c->rx_key.seq, nonce);
       c->rx_key.seq++;
@@ -742,13 +772,20 @@ CTlsConn *TlsAccept(I64 sock, CTlsCtx *ctx) {
   if (!TlsHsVerifyClientFinished(&c->hs, hs_buf, mlen)) goto fail;
 
   // 5. Switch TX & RX to Application Traffic Keys
+  c->hs_done = TRUE;
   TlsDeriveTrafficKeys(&c->tx_key, c->hs.cipher, c->hs.s_ap_secret);
   TlsDeriveTrafficKeys(&c->rx_key, c->hs.cipher, c->hs.c_ap_secret);
+  CtMemZero(c->hs.c_hs_secret, 32);
+  CtMemZero(c->hs.s_hs_secret, 32);
+  CtMemZero(c->hs.c_ap_secret, 32);
+  CtMemZero(c->hs.s_ap_secret, 32);
   Free(hs_buf);
   return c;
 
 fail:
   Free(hs_buf);
+  CtMemZero(&c->rx_key, sizeof(CTlsKeyState));
+  CtMemZero(&c->tx_key, sizeof(CTlsKeyState));
   Free(c->app_buf);
   Free(c->rx_raw);
   Free(c->rx_pt);
@@ -808,6 +845,8 @@ U0 TlsClose(CTlsConn *c) {
     TlsWriteRecord(c, TLS_CT_ALERT, alert, 2);
     c->closed = TRUE;
   }
+  CtMemZero(&c->rx_key, sizeof(CTlsKeyState));
+  CtMemZero(&c->tx_key, sizeof(CTlsKeyState));
   Free(c->app_buf);
   Free(c->rx_raw);
   Free(c->rx_pt);

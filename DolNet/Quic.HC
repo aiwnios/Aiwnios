@@ -88,6 +88,7 @@ U0 QpackHuffInit() {
 I64 QpackHuffDecode(U8 *in, I64 ilen, U8 *out, I64 cap) {
   I64 i, b, node = 0, olen = 0;
   U8 ch;
+  if (cap <= 0) return -1;
   if (!g_qpack_huff_ready) QpackHuffInit;
   for (i = 0; i < ilen; i++) {
     ch = in[i];
@@ -530,9 +531,11 @@ Bool QpackDecodeBlock(U8 *blk, I64 blen, CH3Req *req) {
   return TRUE;
 }
 
-I64 QpackWriteLiteral(U8 *out, U8 *name, U8 *val) {
+I64 QpackWriteLiteralCap(U8 *out, I64 cap, U8 *name, U8 *val) {
   I64 p = 0, nlen = StrLen(name), vlen = StrLen(val), i;
   U8 ch;
+  // Worst-case prefix int size is 4B each -> require 8 + nlen + vlen <= cap
+  if (8 + nlen + vlen > cap) return -1;
   // 0 0 1 N(0) H(0) nlen(3) + lowercase name + H(0) vlen(7) + val
   p += QpackPrefIntEnc(out + p, 0x20, 3, nlen);
   for (i = 0; i < nlen; i++) {
@@ -547,7 +550,7 @@ I64 QpackWriteLiteral(U8 *out, U8 *name, U8 *val) {
 
 I64 H3EncodeResponse(CH3Res *res, U8 *out, I64 cap) {
   U8 hdr_blk[2048], sbuf[16], lbuf[32], line_n[128], line_v[512];
-  I64 hp = 0, p = 0, i, j;
+  I64 hp = 0, p = 0, i, j, w;
   U8 *eh;
 
   // QPACK prefix: RIC=0, DeltaBase=0
@@ -560,17 +563,26 @@ I64 H3EncodeResponse(CH3Res *res, U8 *out, I64 cap) {
   else if (res->status == 404) hdr_blk[hp++] = 0xC0 | 27;
   else {
     StrPrint(sbuf, "%d", res->status);
-    hp += QpackWriteLiteral(hdr_blk + hp, ":status", sbuf);
+    w = QpackWriteLiteralCap(hdr_blk + hp, 2048 - hp, ":status", sbuf);
+    if (w < 0) return -1;
+    hp += w;
   }
-  if (res->content_type[0])
-    hp += QpackWriteLiteral(hdr_blk + hp, "content-type", res->content_type);
+  if (res->content_type[0]) {
+    w = QpackWriteLiteralCap(hdr_blk + hp, 2048 - hp, "content-type", res->content_type);
+    if (w < 0) return -1;
+    hp += w;
+  }
   StrPrint(lbuf, "%d", res->body_len);
-  hp += QpackWriteLiteral(hdr_blk + hp, "content-length", lbuf);
-  hp += QpackWriteLiteral(hdr_blk + hp, "server", "DolNet/2.0 (HolyC HTTP/3)");
+  w = QpackWriteLiteralCap(hdr_blk + hp, 2048 - hp, "content-length", lbuf);
+  if (w < 0) return -1;
+  hp += w;
+  w = QpackWriteLiteralCap(hdr_blk + hp, 2048 - hp, "server", "DolNet/2.0 (HolyC HTTP/3)");
+  if (w < 0) return -1;
+  hp += w;
 
-  // Optional extra_hdrs ("Name: Value\r\n" pairs)
+  // Optional extra_hdrs ("Name: Value\r\n" pairs), strictly bounds-checked against hdr_blk[2048]
   eh = res->extra_hdrs;
-  while (*eh && hp < 1800) {
+  while (*eh && hp < 2040) {
     i = 0;
     while (*eh && *eh != ':' && *eh != '\r' && *eh != '\n' && i < 126)
       line_n[i++] = *eh++;
@@ -582,7 +594,11 @@ I64 H3EncodeResponse(CH3Res *res, U8 *out, I64 cap) {
       line_v[j++] = *eh++;
     line_v[j] = 0;
     while (*eh == '\r' || *eh == '\n') eh++;
-    if (line_n[0]) hp += QpackWriteLiteral(hdr_blk + hp, line_n, line_v);
+    if (line_n[0]) {
+      w = QpackWriteLiteralCap(hdr_blk + hp, 2048 - hp, line_n, line_v);
+      if (w < 0) break;
+      hp += w;
+    }
   }
 
   // HTTP/3 HEADERS frame (type 0x01)
@@ -661,7 +677,7 @@ U0 QuicConnReset(CQuicConn *c) {
   for (i = 0; i < QUIC_MAX_STREAMS; i++) {
     if (c->streams[i].buf) Free(c->streams[i].buf);
   }
-  MemSet(c, 0, sizeof(CQuicConn));
+  CtMemZero(c, sizeof(CQuicConn));
 }
 
 CQuicConn *QuicFindOrAllocConn(CQuicServer *srv, CUDPAddr *peer,
@@ -979,6 +995,7 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
       if (rc == 2) {
         // Client offered PQ-only key_share -> send HelloRetryRequest in Initial CRYPTO
         sh_len = TlsHsBuildHelloRetryRequest(&c->hs, hs_out, 8192);
+        if (sh_len < 0) { QuicConnReset(c); Free(hs_out); Free(fbuf); Free(pkt_out); return; }
         fpos = QuicWriteAckFrame(fbuf, pkt_pn);
         fpos += QuicWriteCryptoFrame(fbuf + fpos, c->init_tx_off, hs_out, sh_len);
         c->init_tx_off += sh_len;
@@ -991,6 +1008,7 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
         c->hs.local_quic_tp_len = QuicBuildServerTp(c->orig_dcid, c->orig_dcid_len,
                                                     c->scid, 8, c->hs.local_quic_tp);
         sh_len = TlsHsBuildServerHello(&c->hs, hs_out, 8192);
+        if (sh_len < 0) { QuicConnReset(c); Free(hs_out); Free(fbuf); Free(pkt_out); return; }
         // 1. Send Server Initial packet(s) (ACK + ServerHello, chunked for PQ X25519MLKEM768!)
         off = 0;
         while (off < sh_len) {
@@ -1011,8 +1029,9 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
         QuicDeriveKeys(&c->hs_rx, c->hs.cipher, c->hs.c_hs_secret);
         QuicDeriveKeys(&c->hs_tx, c->hs.cipher, c->hs.s_hs_secret);
         fl_len = TlsHsBuildServerEncFlight(&c->hs, hs_out, 8192);
+        if (fl_len < 0) { QuicConnReset(c); Free(hs_out); Free(fbuf); Free(pkt_out); return; }
 
-        // Derive 1-RTT Application keys right away so we can decrypt coalesced 1-RTT!
+        // Derive 1-RTT Application keys (streams are only dispatched after Client Finished!)
         QuicDeriveKeys(&c->app_rx, c->hs.cipher, c->hs.c_ap_secret);
         QuicDeriveKeys(&c->app_tx, c->hs.cipher, c->hs.s_ap_secret);
 
@@ -1030,6 +1049,8 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
         }
         // Also send server HTTP/3 control stream (uni sid 3) right away
         QuicSendH3Control(srv, c);
+      } else {
+        QuicConnReset(c);
       }
       Free(hs_out); Free(fbuf); Free(pkt_out);
       return;
@@ -1058,14 +1079,23 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
         plen = QuicBuildShortPacket(&c->app_tx, c->peer_cid, c->peer_cid_len, fbuf, 2, pkt_out);
         NetUDPSendTo(srv->udp_sock, pkt_out, plen, c->peer);
         QuicSendH3Control(srv, c);
+        // RFC 9001 §4.1.4: dispatch any buffered 1-RTT streams once Client Finished verifies
+        for (i = 0; i < QUIC_MAX_STREAMS; i++) {
+          if (c->streams[i].active && c->streams[i].fin_rx && !c->streams[i].handled) {
+            QuicDispatchH3Stream(srv, c, &c->streams[i]);
+          }
+        }
         Free(fbuf); Free(pkt_out);
         ack_eliciting = FALSE;
+      } else {
+        QuicConnReset(c);
+        return;
       }
       c->hs_crypto_parsed += hs_len;
     }
   }
 
-  // ---- Dispatch any completed HTTP/3 bidirectional streams ----
+  // ---- Dispatch any completed HTTP/3 bidirectional streams (ONLY after Client Finished!) ----
   if (level == 2) {
     if (ack_eliciting && c->app_tx.active) {
       fbuf = MAlloc(64);
@@ -1075,9 +1105,11 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
       NetUDPSendTo(srv->udp_sock, pkt_out, plen, c->peer);
       Free(fbuf); Free(pkt_out);
     }
-    for (i = 0; i < QUIC_MAX_STREAMS; i++) {
-      if (c->streams[i].active && c->streams[i].fin_rx && !c->streams[i].handled) {
-        QuicDispatchH3Stream(srv, c, &c->streams[i]);
+    if (c->hs_done) {
+      for (i = 0; i < QUIC_MAX_STREAMS; i++) {
+        if (c->streams[i].active && c->streams[i].fin_rx && !c->streams[i].handled) {
+          QuicDispatchH3Stream(srv, c, &c->streams[i]);
+        }
       }
     }
   } else if (ack_eliciting) {
@@ -1123,6 +1155,8 @@ U0 QuicHandleDatagram(CQuicServer *srv, U8 *dgram, I64 dlen, CUDPAddr *peer) {
       if (scid_len > 20 || p + scid_len > dlen) break;
       scid = dgram + p; p += scid_len;
       if (pkt_type == QUIC_PKT_INITIAL) {
+        // RFC 9000 §14.1: drop undersized Initial datagrams (anti-amplification) and dcid < 8B
+        if (off == 0 && (dlen < 1200 || dcid_len < 8)) break;
         n = QuicVarDec(dgram + p, dlen - p, &tok_len); if (n < 0) break; p += n;
         if (p + tok_len > dlen) break;
         p += tok_len;

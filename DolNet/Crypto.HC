@@ -82,6 +82,15 @@ Bool CtMemEq(U8 *a, U8 *b, I64 n) {
     diff |= (a[i] ^ b[i]);
   return diff == 0;
 }
+Bool CtIsAllZero(U8 *p, I64 n) {
+  I64 i;
+  U64 acc = 0;
+  for (i = 0; i < n; i++) acc |= p[i];
+  return acc == 0;
+}
+U0 CtMemZero(U8 *p, I64 n) {
+  if (p && n > 0) MemSet(p, 0, n);
+}
 
 // ---- CRC32, Adler32 & Base64 ----
 
@@ -338,9 +347,10 @@ U0 HkdfExtract(U8 *salt, I64 slen, U8 *ikm, I64 ilen, U8 *prk32) {
   }
 }
 
-U0 HkdfExpand(U8 *prk32, U8 *info, I64 ilen, U8 *out, I64 olen) {
+Bool HkdfExpand(U8 *prk32, U8 *info, I64 ilen, U8 *out, I64 olen) {
   U8 t[32], buf[512];
   I64 pos = 0, step = 1, tlen = 0, take;
+  if (ilen < 0 || ilen > 479 || olen < 0 || olen > 255 * 32) return FALSE;
   while (pos < olen) {
     if (tlen > 0) MemCpy(buf, t, tlen);
     if (ilen > 0) MemCpy(buf + tlen, info, ilen);
@@ -353,18 +363,23 @@ U0 HkdfExpand(U8 *prk32, U8 *info, I64 ilen, U8 *out, I64 olen) {
     pos += take;
     step++;
   }
+  CtMemZero(t, 32);
+  CtMemZero(buf, 512);
+  return TRUE;
 }
 
-U0 HkdfExpandLabel(U8 *secret32, U8 *label, U8 *ctx, I64 clen, U8 *out, I64 olen) {
+Bool HkdfExpandLabel(U8 *secret32, U8 *label, U8 *ctx, I64 clen, U8 *out, I64 olen) {
   U8 info[256];
   I64 llen = StrLen(label), flen = 6 + llen, p = 0;
+  if (llen < 0 || flen > 255 || clen < 0 || clen > 255 || 4 + flen + clen > 256)
+    return FALSE;
   Be16W(info + p, olen); p += 2;
   info[p++] = flen;
   MemCpy(info + p, "tls13 ", 6); p += 6;
   MemCpy(info + p, label, llen); p += llen;
   info[p++] = clen;
   if (clen > 0) { MemCpy(info + p, ctx, clen); p += clen; }
-  HkdfExpand(secret32, info, p, out, olen);
+  return HkdfExpand(secret32, info, p, out, olen);
 }
 
 // ---- SHA-512 (RFC 6234, for Ed25519 RFC 8032) ----
@@ -1488,19 +1503,41 @@ I64 DerIntEncode(U8 *out, U8 *be32) {
   return p + len;
 }
 
+// Half of P-256 curve order n/2 (for low-S canonical ECDSA normalization)
+U8 g_p256_half_n_be[32] = {
+  0x7F,0xFF,0xFF,0xFF,0x80,0x00,0x00,0x00,0x7F,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+  0xDE,0x73,0x7D,0x56,0xD3,0x8B,0xCF,0x42,0x79,0xDC,0xE5,0x61,0x7E,0x31,0x92,0xA8
+};
+
 // Sign 32-byte SHA-256 hash with P-256 private key -> ASN.1 DER signature (70..72B).
+// Uses RFC 6979 deterministic HMAC-SHA256 DRBG nonces + low-S normalization + secret zeroization.
 I64 EcdsaP256SignDer(U8 *priv32, U8 *hash32, U8 *der_out) {
-  U64 d[16], z[16], k[16], rx[16], ry[16], r[16], kinv[16], rd[16], s[16];
-  U8 kbytes[32], rbe[32], sbe[32], body[80];
+  U64 d[16], z[16], k[16], rx[16], ry[16], r[16], kinv[16], rd[16], s[16], half_n[16];
+  U8 drbg_v[32], drbg_k[32], msg[97], rbe[32], sbe[32], body[80];
   I64 bp;
   P256Init;
   P256FromBe(d, priv32);
   P256FromBe(z, hash32);
+  P256FromBe(half_n, g_p256_half_n_be);
   if (P256Cmp(z, g_p256_n) >= 0) P256SubRaw(z, z, g_p256_n);
 
+  // RFC 6979 §3.2 HMAC-SHA256 DRBG initialization
+  MemSet(drbg_v, 0x01, 32);
+  MemSet(drbg_k, 0x00, 32);
+  MemCpy(msg, drbg_v, 32);
+  msg[32] = 0x00;
+  MemCpy(msg + 33, priv32, 32);
+  P256ToBe(msg + 65, z);
+  HmacSha256(drbg_k, 32, msg, 97, drbg_k);
+  HmacSha256(drbg_k, 32, drbg_v, 32, drbg_v);
+  MemCpy(msg, drbg_v, 32);
+  msg[32] = 0x01;
+  HmacSha256(drbg_k, 32, msg, 97, drbg_k);
+  HmacSha256(drbg_k, 32, drbg_v, 32, drbg_v);
+
   while (TRUE) {
-    CSPRNG(kbytes, 32);
-    P256FromBe(k, kbytes);
+    HmacSha256(drbg_k, 32, drbg_v, 32, drbg_v);
+    P256FromBe(k, drbg_v);
     if (!P256IsZero(k) && P256Cmp(k, g_p256_n) < 0) {
       P256ScalarBase(rx, ry, k);
       MemCpy(r, rx, 16 * sizeof(U64));
@@ -1513,11 +1550,27 @@ I64 EcdsaP256SignDer(U8 *priv32, U8 *hash32, U8 *der_out) {
         if (!P256IsZero(s)) break;
       }
     }
+    MemCpy(msg, drbg_v, 32);
+    msg[32] = 0x00;
+    HmacSha256(drbg_k, 32, msg, 33, drbg_k);
+    HmacSha256(drbg_k, 32, drbg_v, 32, drbg_v);
   }
+  // Low-S canonical normalization (prevents ECDSA signature malleability)
+  if (P256Cmp(s, half_n) > 0) P256SubRaw(s, g_p256_n, s);
+
   P256ToBe(rbe, r);
   P256ToBe(sbe, s);
   bp = DerIntEncode(body, rbe);
   bp += DerIntEncode(body + bp, sbe);
+
+  // Zeroize secret intermediates
+  CtMemZero(d, 16 * sizeof(U64));
+  CtMemZero(k, 16 * sizeof(U64));
+  CtMemZero(kinv, 16 * sizeof(U64));
+  CtMemZero(rd, 16 * sizeof(U64));
+  CtMemZero(drbg_v, 32);
+  CtMemZero(drbg_k, 32);
+  CtMemZero(msg, 97);
   return DerWrap(0x30, body, bp, der_out);
 }
 

@@ -355,6 +355,12 @@ Bool MlKem768Encaps(U8 *ek1184, U8 *ct1088, U8 *ss32) {
     }
   }
   MlKemEncode4(v, ct1088 + 960);
+  // Zeroize secret randomness and noise polynomials
+  CtMemZero(m, 32);
+  CtMemZero(mh, 64);
+  CtMemZero(kr, 64);
+  CtMemZero(y_hat, 3 * 256 * sizeof(I64));
+  CtMemZero(e, 256 * sizeof(I64));
   return TRUE;
 }
 

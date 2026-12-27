@@ -174,7 +174,8 @@ U0 DolUrlDecode(U8 *src, U8 *dst, I64 cap, Bool plus_as_space=TRUE) {
       hi = DolHexVal(src[i + 1]);
       lo = DolHexVal(src[i + 2]);
       if (hi >= 0 && lo >= 0) {
-        dst[o++] = (hi << 4) | lo;
+        if ((hi | lo) == 0) { dst[o++] = '_'; } // Reject NUL byte truncation (%00)
+        else dst[o++] = (hi << 4) | lo;
         i += 3;
       } else {
         dst[o++] = src[i++];
@@ -323,20 +324,30 @@ CJsonVal *ReqJson(CDolCtx *ctx) {
 }
 
 U0 ResStatus(CDolCtx *ctx, I64 status) { ctx->res.status = status; }
-U0 ResHeader(CDolCtx *ctx, U8 *name, U8 *val) { DolKvAdd(&ctx->res.headers, name, val); }
-U0 ResSetHeader(CDolCtx *ctx, U8 *name, U8 *val) { DolKvSet(&ctx->res.headers, name, val, TRUE); }
+U0 ResHeader(CDolCtx *ctx, U8 *name, U8 *val) {
+  if (!name || !val || WsHasCrlf(name) || WsHasCrlf(val)) return;
+  DolKvAdd(&ctx->res.headers, name, val);
+}
+U0 ResSetHeader(CDolCtx *ctx, U8 *name, U8 *val) {
+  if (!name || !val || WsHasCrlf(name) || WsHasCrlf(val)) return;
+  DolKvSet(&ctx->res.headers, name, val, TRUE);
+}
 
 U0 ResSetCookie(CDolCtx *ctx, U8 *name, U8 *val, U8 *path="/", I64 max_age=-1,
                 Bool http_only=TRUE, Bool secure=FALSE, U8 *same_site="Lax") {
-  U8 buf[512];
-  I64 p = 0;
-  StrPrint(buf, "%s=%s; Path=%s", name, val, path);
-  p = StrLen(buf);
-  if (max_age >= 0) { StrPrint(buf + p, "; Max-Age=%d", max_age); p = StrLen(buf); }
-  if (http_only)    { StrCpy(buf + p, "; HttpOnly"); p = StrLen(buf); }
-  if (secure)       { StrCpy(buf + p, "; Secure"); p = StrLen(buf); }
-  if (same_site && same_site[0]) { StrPrint(buf + p, "; SameSite=%s", same_site); }
-  ResHeader(ctx, "Set-Cookie", buf);
+  CDolStrBuf sb;
+  U8 abuf[32];
+  if (!name || !val || WsHasCrlf(name) || WsHasCrlf(val) || WsHasCrlf(path) || WsHasCrlf(same_site))
+    return;
+  SbInit(&sb, 256);
+  SbPut(&sb, name); SbPut(&sb, "=", 1); SbPut(&sb, val);
+  if (path && path[0]) { SbPut(&sb, "; Path=", 7); SbPut(&sb, path); }
+  if (max_age >= 0) { StrPrint(abuf, "; Max-Age=%d", max_age); SbPut(&sb, abuf); }
+  if (http_only)    SbPut(&sb, "; HttpOnly", 10);
+  if (secure)       SbPut(&sb, "; Secure", 8);
+  if (same_site && same_site[0]) { SbPut(&sb, "; SameSite=", 11); SbPut(&sb, same_site); }
+  ResHeader(ctx, "Set-Cookie", sb.buf);
+  Free(sb.buf);
 }
 
 U0 ResBytes(CDolCtx *ctx, U8 *data, I64 len, U8 *content_type, I64 status=200) {
@@ -851,32 +862,58 @@ U0 DolCtxCleanup(CDolCtx *ctx) {
 
 // ---- HTTP/1.1 Parser, Chunked Decoder & Keep-Alive Connection Loop ----
 
-// Read HTTP/1.1 Transfer-Encoding: chunked body into newly allocated buffer
+// Strict ASCII non-negative decimal integer parser for Content-Length (RFC 9110 §8.6)
+I64 DolParseStrictLen(U8 *s) {
+  I64 v = 0, digits = 0;
+  if (!s) return -1;
+  while (*s == ' ' || *s == '\t') s++;
+  while (*s >= '0' && *s <= '9') {
+    if (v > (DOL_MAX_BODY / 10)) return -1;
+    v = v * 10 + (*s - '0');
+    if (v > DOL_MAX_BODY) return -1;
+    digits++;
+    s++;
+  }
+  while (*s == ' ' || *s == '\t') s++;
+  if (digits == 0 || *s != 0) return -1;
+  return v;
+}
+
+// Read HTTP/1.1 Transfer-Encoding: chunked body with strict overflow & framing checks
 U8 *DolReadChunkedBody(CDolIo *io, I64 *len_out) {
   CDolStrBuf sb;
   U8 line[64], ch, crlf[2];
-  I64 li, csz, h;
+  I64 li, csz, h, digits;
   U8 *tmp;
   SbInit(&sb, 1024);
   while (TRUE) {
     li = 0;
-    while (li < 62) {
+    while (TRUE) {
       if (DolIoRead(io, &ch, 1) <= 0) { Free(sb.buf); return NULL; }
       if (ch == '\n') break;
-      if (ch != '\r') line[li++] = ch;
+      if (ch != '\r') {
+        if (li >= 62) { Free(sb.buf); return NULL; }
+        line[li++] = ch;
+      }
     }
     line[li] = 0;
     csz = 0;
+    digits = 0;
     li = 0;
-    while (line[li] && line[li] != ';') {
+    while (line[li] && line[li] != ';' && line[li] != ' ' && line[li] != '\t') {
       h = DolHexVal(line[li]);
-      if (h < 0) break;
+      if (h < 0) { Free(sb.buf); return NULL; }
+      if (csz > ((DOL_MAX_BODY - sb.len) >> 4)) { Free(sb.buf); return NULL; }
       csz = (csz << 4) | h;
+      digits++;
       li++;
     }
+    if (digits == 0 || csz < 0) { Free(sb.buf); return NULL; }
     if (csz == 0) {
-      // Consume trailing CRLF
-      DolIoReadExact(io, crlf, 2);
+      if (DolIoReadExact(io, crlf, 2) < 0 || crlf[0] != '\r' || crlf[1] != '\n') {
+        Free(sb.buf);
+        return NULL;
+      }
       break;
     }
     if (sb.len + csz > DOL_MAX_BODY) { Free(sb.buf); return NULL; }
@@ -884,7 +921,10 @@ U8 *DolReadChunkedBody(CDolIo *io, I64 *len_out) {
     if (DolIoReadExact(io, tmp, csz) < 0) { Free(tmp); Free(sb.buf); return NULL; }
     SbPut(&sb, tmp, csz);
     Free(tmp);
-    DolIoReadExact(io, crlf, 2);
+    if (DolIoReadExact(io, crlf, 2) < 0 || crlf[0] != '\r' || crlf[1] != '\n') {
+      Free(sb.buf);
+      return NULL;
+    }
   }
   *len_out = sb.len;
   return sb.buf;
@@ -995,15 +1035,23 @@ Bool DolReadHttp1Req(CDolIo *io, CDolCtx *ctx, Bool is_tls) {
   ck_h = ReqHeader(ctx, "Cookie");
   if (ck_h) DolParseCookies(ck_h, &ctx->req.cookies);
 
-  // Read Body (Transfer-Encoding: chunked OR Content-Length)
+  // Read Body (RFC 9112 §6.3: reject TE+CL smuggling and conflicting duplicate CL headers)
   te = ReqHeader(ctx, "Transfer-Encoding");
   cl_h = ReqHeader(ctx, "Content-Length");
+  if (te && cl_h) return FALSE;
+  if (cl_h) {
+    clen = DolParseStrictLen(cl_h);
+    if (clen < 0) return FALSE;
+    for (i = 0; i < ctx->req.hdr_cnt; i++) {
+      if (!StrICmp(ctx->req.hdr_k[i], "Content-Length")) {
+        if (DolParseStrictLen(ctx->req.hdr_v[i]) != clen) return FALSE;
+      }
+    }
+  }
   if (te && StrIMatch("chunked", te)) {
     ctx->req.body = DolReadChunkedBody(io, &ctx->req.body_len);
     if (!ctx->req.body) return FALSE;
   } else if (cl_h) {
-    clen = Str2I64(cl_h);
-    if (clen < 0 || clen > DOL_MAX_BODY) return FALSE;
     if (clen > 0) {
       ctx->req.body = MAlloc(clen + 1);
       if (DolIoReadExact(io, ctx->req.body, clen) < 0) return FALSE;

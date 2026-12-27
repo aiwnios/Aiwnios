@@ -81,6 +81,7 @@ U8 *JsonParseStrRaw(U8 **pp) {
       else if (*p == 't')  { out[len++] = '\t'; p++; }
       else if (*p == 'u') {
         p++;
+        if (!p[0] || !p[1] || !p[2] || !p[3]) { Free(out); return NULL; }
         h0 = JsonHexNib(p[0]); h1 = JsonHexNib(p[1]);
         h2 = JsonHexNib(p[2]); h3 = JsonHexNib(p[3]);
         if (h0 < 0 || h1 < 0 || h2 < 0 || h3 < 0) { Free(out); return NULL; }
@@ -428,8 +429,8 @@ extern U0 JbMarshalClass(CJsonBuf *jb, U8 *obj, U8 *class_name=lastclass);
 U0 JbMarshalClass(CJsonBuf *jb, U8 *obj, U8 *class_name=lastclass) {
   CHashClass *cls, *mc, *base;
   CMemberLst *ml;
-  U8 *jname, *fptr, *sptr;
-  I64 ival;
+  U8 *jname, *fptr, *sptr, *tmp_s;
+  I64 ival, sl;
   F64 fval;
   Bool is_bool;
 
@@ -448,10 +449,15 @@ U0 JbMarshalClass(CJsonBuf *jb, U8 *obj, U8 *class_name=lastclass) {
       fptr = obj + ml->offset;
 
       if (ml->dim.next) {
-        // Fixed-size array: U8 arr[N] -> JSON string
-        if (base->raw_type == RT_U8 && !mc->ptr_stars_cnt) {
+        // Fixed-size array: U8 arr[N] -> bounded JSON string (never over-reads non-NUL buf)
+        if (base->raw_type == RT_U8 && !mc->ptr_stars_cnt && ml->dim.total_cnt > 0) {
+          tmp_s = MAlloc(ml->dim.total_cnt + 1);
+          sl = 0;
+          while (sl < ml->dim.total_cnt && fptr[sl]) { tmp_s[sl] = fptr[sl]; sl++; }
+          tmp_s[sl] = 0;
           JbKey(jb, jname);
-          JbStr(jb, fptr);
+          JbStr(jb, tmp_s);
+          Free(tmp_s);
         }
       } else if (mc->ptr_stars_cnt == 1 && base->raw_type == RT_U8) {
         // U8 * string pointer
