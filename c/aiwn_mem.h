@@ -95,6 +95,7 @@ extern void (*aiwn_tier_release_heap_hook)(CHeapCtrl *ct);
 CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t code_heap);
 int64_t MSize(void *ptr);
 void AiwnMemEnableMultithreaded(void);
+int AiwnMemIsMultithreaded(void);
 
 int SetWriteNP(int);
 #if AIWN_OS_HAIKU

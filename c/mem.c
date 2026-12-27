@@ -892,6 +892,10 @@ void AiwnMemEnableMultithreaded(void) {
   __atomic_store_n(&aiwn_mem_multithreaded, 1, __ATOMIC_RELEASE);
 }
 
+int AiwnMemIsMultithreaded(void) {
+  return __atomic_load_n(&aiwn_mem_multithreaded, __ATOMIC_ACQUIRE);
+}
+
 #if defined(__APPLE__) || AIWN_OS_HAIKU
 static inline int mem_set_wnp(int st) {
   return SetWriteNP(st);

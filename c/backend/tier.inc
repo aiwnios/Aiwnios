@@ -392,6 +392,13 @@ static void *aiwn_tier_resolve_t2(const void *addr) {
 static void aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 #if AIWN_ARCH_X86_64
   if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return;
+  /* AIR's x86-64 entry trampoline is a 10-byte `mov r11, &te->target` (49 BB
+   * imm64) followed by `jmp [r11]`. Overwriting bytes 0..7 with `jmp rel32`
+   * while sibling cores execute the stub is unsynchronized cross-modifying code
+   * (Intel SDM Vol. 3A §8.1.3 / AMD64 APM Vol. 2 §7.6.1) and can tear the
+   * 10-byte fetch into a corrupted r11 load. Keep the immutable atomic
+   * te->target dispatch whenever multithreading is active. */
+  if (AiwnMemIsMultithreaded()) return;
 #if AIWN_OS_HAIKU
   /* Single-area Haiku W^X keeps rx==rw and toggles every code area to RW/NX
    * through SetWriteNP(); patching while another thread executes would fault.
