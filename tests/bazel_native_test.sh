@@ -107,6 +107,14 @@ EOF
     printf '%s\n' "$out"
     grep -Eq '^QSORT_PASS([[:space:]]|$)' <<< "$out"
     ;;
+  ternary_stmtexpr)
+    cp "$PWD/$EXTRA" "$STAGE/t_ternary_stmtexpr.HC"
+    printf '#include "t_ternary_stmtexpr.HC";\nExitAiwnios;\n' > "$STAGE/run_ternary.HC"
+    out=$("$BIN" -a -dc -t "$STAGE" run_ternary.HC 2>&1)
+    printf '%s\n' "$out"
+    ! grep -q 'AIWN BOUNDS' <<< "$out"
+    grep -Eq '^TERNARY_STMTEXPR_ALL_PASS([[:space:]]|$)' <<< "$out"
+    ;;
   fat32_write)
     cp "$PWD/$EXTRA" "$STAGE/t_fat32_write.HC"
     printf '#include "t_fat32_write.HC";\nExitAiwnios;\n' > "$STAGE/run_fat32.HC"

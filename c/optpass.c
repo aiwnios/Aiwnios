@@ -617,6 +617,7 @@ loop:
     case IC_LOCAL:
     case IC_GLOBAL:
     case IC_NOP:
+    case IC_SCOPE_END:
       goto next1;
       break;
     case IC_PAREN:

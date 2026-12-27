@@ -140,6 +140,7 @@ if [[ "$BUILD_SYSTEM" == "bazel" ]]; then
     //tests:native_tier_sched_test
     //tests:native_abi_regva_test
     //tests:native_tco_test
+    //tests:native_ternary_stmtexpr_test
     //tests:native_fat32_write_test
     //tests:native_host_drives_test
     //tests:native_sockets_v2_test
@@ -240,6 +241,11 @@ cat > "$smoke/run_math_f64.HC" <<'EOF'
 ExitAiwnios;
 EOF
 run_gate "Native math F64 ($BACKEND)" 30s '^MATH_F64_PASS([[:space:]]|$)' run_math_f64.HC
+
+# Run ternary (?:), Elvis, and statement-expression ({...}) regression test.
+cp "$ROOT/tests/t/t_ternary_stmtexpr.HC" "$smoke/t_ternary_stmtexpr.HC"
+printf '#include "t_ternary_stmtexpr.HC";\nExitAiwnios;\n' > "$smoke/run_ternary.HC"
+run_gate "Native Ternary/Elvis/StmtExpr ($BACKEND)" 30s '^TERNARY_STMTEXPR_ALL_PASS([[:space:]]|$)' run_ternary.HC
 
 # Run FAT32 write (#33) and host-drive mount (#27) regression tests.
 cp "$ROOT/tests/t/t_fat32_write.HC" "$smoke/t_fat32_write.HC"

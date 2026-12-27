@@ -400,6 +400,7 @@ enum {
   IC_GS,
   IC_TO_BOOL,
   IC_SQRT,
+  IC_SCOPE_END,
   IC_CNT, // MUST BE THE LAST ITEM
 };
 typedef struct CICArg {
@@ -463,6 +464,13 @@ enum {
   ICF_SPILLS_TMP_REGS = 1024,
   ICF_DOESNT_SPILL_TMP_REGS = 2048,
   ICF_PUSH_CMP = 0x40000, // Src/KernelA.HH: next ungrouped equality consumes this RHS.
+  ICF_SCOPE_BEGIN = 0x00400000, // Begin nested expression control-flow scope (?: / ({...}))
+  ICF_SCOPE_END   = 0x00800000, // End scope (also marked on IC_SCOPE_END)
+  ICF_SCOPE_YIELD = 0x01000000, // Store top-of-stack expression value into scope phi
+  ICF_SCOPE_LOAD  = 0x02000000, // Push current scope phi value (Elvis ?: single-eval)
+  ICF_SCOPE_DROP  = 0x04000000, // Reset operand stack to scope base_sp
+  ICF_SCOPE_MASK  = ICF_SCOPE_BEGIN | ICF_SCOPE_END | ICF_SCOPE_YIELD |
+                    ICF_SCOPE_LOAD | ICF_SCOPE_DROP,
 };
 // The IR node type is CIRNode (see cir.h).  Extra type-analysis pointers that
 // used to live as separate CIRNode fields are kept in the node's misc2/3/4

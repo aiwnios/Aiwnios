@@ -171,6 +171,7 @@ U8 *LexStmt2Bin(CCmpCtrl *cc,I64 *_type,I64 cmp_flags=0)
         case IC_CALL_EXTERN:
         case IC_SQR:
         case IC_COMMA:
+        case HC_C_SCOPE_END:
 	  RPNAddNew(cc,IC_RET,0,AssignRawTypeToNode(cc,rpn),FALSE);
 	  break;default:
 	  RPNAddNew(cc,IC_IMM_I64,0,cmp.internal_types[RT_I64-RT_I0],FALSE);

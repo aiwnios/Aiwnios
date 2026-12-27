@@ -116,6 +116,7 @@ static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
   case IC_GLOBAL:
   case IC_RELOC:
   case IC_SHORT_ADDR:
+  case IC_SCOPE_END:
     *push = 1;
     return;
   case IC_NOP:

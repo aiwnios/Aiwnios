@@ -358,7 +358,7 @@ void cir_init_arity_lut(void) {
       __IC_STATIC_REF, IC_SHORT_ADDR, IC_RELOC, IC_STATIC, IC_BASE_PTR,
       IC_IREG, IC_FREG, IC_LABEL, IC_GOTO, IC_GLOBAL, IC_LOCAL, IC_NOP,
       IC_SUB_CALL, IC_SUB_PROLOG, IC_SUB_RET, IC_NAME, IC_STR, IC_CHR,
-      IC_I64, __IC_SET_FRAME_SIZE, IC_F64,
+      IC_I64, __IC_SET_FRAME_SIZE, IC_F64, IC_SCOPE_END,
   };
   for (size_t i = 0; i < sizeof(leaf_ops); ++i)
     cir_arity_lut[leaf_ops[i]] = -1;

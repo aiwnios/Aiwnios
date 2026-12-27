@@ -242,6 +242,11 @@ CIRNode *ICFwd(CCodeCtrl *cc, CIRNode *rpn) {
   while (pending != 0) {
     if (!rpn || rpn == head)
       return head;
+    if (rpn->op == IC_SCOPE_END && rpn->arg1) {
+      pending--;
+      rpn = cir_node(a, cir_node(a, rpn->arg1)->next);
+      continue;
+    }
     pending += CIR_OpArityDelta(rpn);
     rpn = cir_node(a, rpn->next);
   }
@@ -566,6 +571,10 @@ CIRNode *ParserDumpIR(CCodeCtrl *cc, CIRNode *rpn, int64_t indent) {
     break;
   case IC_NOP:
     printf("NOP\n");
+    goto ret;
+    break;
+  case IC_SCOPE_END:
+    printf("SCOPE_END\n");
     goto ret;
     break;
   case IC_NAME:
@@ -1090,6 +1099,7 @@ int64_t DolDocDumpIR(CCodeCtrl *cc, char *to, int64_t len, CIRNode *rpn) {
     goto ret;
     break;
   case IC_NOP:
+  case IC_SCOPE_END:
     goto ret;
     break;
   case IC_NAME:
@@ -1342,7 +1352,7 @@ CMemberLst *MemberFind(char *needle, CHashClass *cls) {
   if (!cls)
     return NULL;
   for (lst = cls->members_lst; lst; lst = lst->next)
-    if (lst->str)
+    if (lst->str && !(lst->flags & MLF_HIDDEN))
       if (!strcmp(needle, lst->str))
         return lst;
   if (cls->base_class)
@@ -1751,6 +1761,85 @@ next:
           goto next;
         }
       }
+      if (ccmp->lex->cur_tok == '{') {
+        // GNU C statement expression: ({ stmt1; stmt2; expr; })
+        CIRNode *sb, *se, *yn, *before_st, *after_st;
+        CMemberLst *saved_tail = NULL, *mcur;
+        CHashClass *res_cls = (CHashClass *)HashFind("I64i", Fs->hash_table, HTT_CLASS, 1);
+        CArrayDim *res_dim = NULL;
+        CHashFun *res_fun = NULL;
+        int64_t res_raw = RT_I64i;
+        if (ccmp->cur_fun && ccmp->cur_fun->base.members_lst) {
+          saved_tail = ccmp->cur_fun->base.members_lst;
+          while (saved_tail->next) saved_tail = saved_tail->next;
+        }
+        Lex(ccmp->lex); // consume '{'
+        sb = CirNew(ccmp->code_ctrl);
+        sb->op = IC_NOP;
+        sb->flags = ICF_SCOPE_BEGIN;
+        CirInsTail(ccmp->code_ctrl, sb);
+        while (ccmp->lex->cur_tok && ccmp->lex->cur_tok != '}') {
+          int is_decl = (ccmp->lex->cur_tok == TK_NAME &&
+                         HashFind(ccmp->lex->string, Fs->hash_table, HTT_CLASS, 1) != NULL);
+          int is_stmt_kw = (ccmp->lex->cur_tok == '{' || ccmp->lex->cur_tok == ';' ||
+                            (ccmp->lex->cur_tok == TK_NAME &&
+                             HashFind(ccmp->lex->string, Fs->hash_table, HTT_KEYWORD, 1) != NULL));
+          before_st = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+          if (!PrsStmt(ccmp))
+            ParseErr(ccmp, "Expected statement inside '({...})'.");
+          after_st = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+          if (ccmp->lex->cur_tok == '}') {
+            if (!is_decl && !is_stmt_kw && after_st != before_st &&
+                after_st->op != IC_NOP && after_st->op != IC_LABEL &&
+                after_st->op != IC_GOTO && after_st->op != IC_GOTO_IF &&
+                after_st->op != IC_RET && after_st->op != IC_BOUNDED_SWITCH &&
+                after_st->op != IC_UNBOUNDED_SWITCH) {
+              res_raw = AssignRawTypeToNode(ccmp, after_st);
+              res_cls = CIR_Class(after_st);
+              res_dim = CIR_Dim(after_st);
+              res_fun = CIR_Fun(after_st);
+              yn = CirNew(ccmp->code_ctrl);
+              yn->op = IC_NOP;
+              yn->flags = ICF_SCOPE_YIELD;
+              yn->raw = res_raw;
+              CirInsTail(ccmp->code_ctrl, yn);
+            } else {
+              yn = CirNew(ccmp->code_ctrl);
+              yn->op = IC_NOP;
+              yn->flags = ICF_SCOPE_DROP;
+              CirInsTail(ccmp->code_ctrl, yn);
+            }
+          } else {
+            yn = CirNew(ccmp->code_ctrl);
+            yn->op = IC_NOP;
+            yn->flags = ICF_SCOPE_DROP;
+            CirInsTail(ccmp->code_ctrl, yn);
+          }
+        }
+        if (ccmp->lex->cur_tok != '}')
+          ParseErr(ccmp, "Expected '}' to close statement expression.");
+        Lex(ccmp->lex); // consume '}'
+        if (ccmp->lex->cur_tok != ')')
+          ParseErr(ccmp, "Expected ')' after '}' in statement expression.");
+        Lex(ccmp->lex); // consume ')'
+        if (ccmp->cur_fun && ccmp->cur_fun->base.members_lst) {
+          mcur = saved_tail ? saved_tail->next : ccmp->cur_fun->base.members_lst;
+          for (; mcur; mcur = mcur->next)
+            mcur->flags |= MLF_HIDDEN;
+        }
+        se = CirNew(ccmp->code_ctrl);
+        se->op = IC_SCOPE_END;
+        se->flags = ICF_SCOPE_END;
+        se->arg1 = sb->idx;
+        se->raw = res_raw;
+        CIR_SetClass(se, res_cls);
+        CIR_SetDim(se, res_dim);
+        CIR_SetFun(se, res_fun);
+        CirInsTail(ccmp->code_ctrl, se);
+        binop_before = 0;
+        POST_XXX_CHECK;
+        goto next;
+      }
       prec = -1;
       type = IC_PAREN;
       binop_before = 1; // We consume the next thing like a binop
@@ -2083,6 +2172,121 @@ next:
       binop_before = 1;
       type = IC_XOR_EQ;
       break;
+    case '?': {
+      // Ternary (c ? a : b) and GNU Elvis (a ?: b)
+      if (binop_before)
+        ParseErr(ccmp, "Unexpected '?'.");
+      while (stk_ptr > 0) {
+        if (ic_stk[stk_ptr - 1] == IC_PAREN || ic_stk[stk_ptr - 1] == IC_ARRAY_ACC)
+          break;
+        if (prec_stk[stk_ptr - 1] > 11)
+          break;
+        (ic = CirNew(ccmp->code_ctrl))->op = ic_stk[--stk_ptr];
+        CirInsTail(ccmp->code_ctrl, ic);
+        AssignRawTypeToNode(ccmp, ic);
+        if (ic->op == IC_PRE_DEC || ic->op == IC_PRE_INC)
+          SetIncAmt(ccmp, ic);
+      }
+      CIRNode *cond_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+      int64_t c_raw = AssignRawTypeToNode(ccmp, cond_root);
+      CHashClass *c_cls = CIR_Class(cond_root);
+      CArrayDim *c_dim = CIR_Dim(cond_root);
+      CHashFun *c_fun = CIR_Fun(cond_root);
+      CIRNode *before_cond = ICFwd(ccmp->code_ctrl, cond_root);
+      CIRNode *sb = CirNew(ccmp->code_ctrl);
+      sb->op = IC_NOP;
+      sb->flags = ICF_SCOPE_BEGIN;
+      CirInsBefore(ccmp->code_ctrl, sb, before_cond);
+      Lex(ccmp->lex); // consume '?'
+      CCodeMisc *lbl_end = CodeMiscNew(ccmp, CMT_LABEL);
+      CIRNode *yt, *yf, *ld = NULL, *se;
+      int64_t t_raw, f_raw, res_raw;
+      CHashClass *t_cls, *f_cls, *res_cls;
+      CArrayDim *t_dim = NULL, *f_dim = NULL, *res_dim = NULL;
+      CHashFun *t_fun = NULL, *f_fun = NULL, *res_fun = NULL;
+      if (ccmp->lex->cur_tok == ':') {
+        // Elvis: a ?: b (single evaluation of a)
+        Lex(ccmp->lex);
+        t_raw = c_raw; t_cls = c_cls; t_dim = c_dim; t_fun = c_fun;
+        yt = CirNew(ccmp->code_ctrl);
+        yt->op = IC_NOP; yt->flags = ICF_SCOPE_YIELD; yt->raw = t_raw;
+        CirInsTail(ccmp->code_ctrl, yt);
+        ld = CirNew(ccmp->code_ctrl);
+        ld->op = IC_NOP; ld->flags = ICF_SCOPE_LOAD; ld->raw = t_raw;
+        CirInsTail(ccmp->code_ctrl, ld);
+        (ic = CirNew(ccmp->code_ctrl))->op = IC_TO_BOOL;
+        CirInsTail(ccmp->code_ctrl, ic);
+        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_GOTO_IF, .misc = lbl_end});
+        CirInsTail(ccmp->code_ctrl, ic);
+        if (!ParseExpr(ccmp, PEF_NO_COMMA))
+          ParseErr(ccmp, "Expected expression after '?:'.");
+        CIRNode *f_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+        f_raw = AssignRawTypeToNode(ccmp, f_root);
+        f_cls = CIR_Class(f_root); f_dim = CIR_Dim(f_root); f_fun = CIR_Fun(f_root);
+        yf = CirNew(ccmp->code_ctrl);
+        yf->op = IC_NOP; yf->flags = ICF_SCOPE_YIELD; yf->raw = f_raw;
+        CirInsTail(ccmp->code_ctrl, yf);
+        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_LABEL, .misc = lbl_end});
+        CirInsTail(ccmp->code_ctrl, ic);
+      } else {
+        // Standard ternary: c ? a : b
+        CCodeMisc *lbl_false = CodeMiscNew(ccmp, CMT_LABEL);
+        (ic = CirNew(ccmp->code_ctrl))->op = IC_LNOT;
+        CirInsTail(ccmp->code_ctrl, ic);
+        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_GOTO_IF, .misc = lbl_false});
+        CirInsTail(ccmp->code_ctrl, ic);
+        if (!ParseExpr(ccmp, 0))
+          ParseErr(ccmp, "Expected true expression after '?'.");
+        if (ccmp->lex->cur_tok != ':')
+          ParseErr(ccmp, "Expected ':' in ternary expression.");
+        Lex(ccmp->lex);
+        CIRNode *t_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+        t_raw = AssignRawTypeToNode(ccmp, t_root);
+        t_cls = CIR_Class(t_root); t_dim = CIR_Dim(t_root); t_fun = CIR_Fun(t_root);
+        yt = CirNew(ccmp->code_ctrl);
+        yt->op = IC_NOP; yt->flags = ICF_SCOPE_YIELD; yt->raw = t_raw;
+        CirInsTail(ccmp->code_ctrl, yt);
+        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_GOTO, .misc = lbl_end});
+        CirInsTail(ccmp->code_ctrl, ic);
+        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_LABEL, .misc = lbl_false});
+        CirInsTail(ccmp->code_ctrl, ic);
+        if (!ParseExpr(ccmp, PEF_NO_COMMA))
+          ParseErr(ccmp, "Expected false expression after ':'.");
+        CIRNode *f_root = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+        f_raw = AssignRawTypeToNode(ccmp, f_root);
+        f_cls = CIR_Class(f_root); f_dim = CIR_Dim(f_root); f_fun = CIR_Fun(f_root);
+        yf = CirNew(ccmp->code_ctrl);
+        yf->op = IC_NOP; yf->flags = ICF_SCOPE_YIELD; yf->raw = f_raw;
+        CirInsTail(ccmp->code_ctrl, yf);
+        CirSet(ic = CirNew(ccmp->code_ctrl), (CIRNode){.op = IC_LABEL, .misc = lbl_end});
+        CirInsTail(ccmp->code_ctrl, ic);
+      }
+      if (t_raw == RT_F64 || f_raw == RT_F64) {
+        res_raw = RT_F64;
+        res_cls = (CHashClass *)HashFind("F64", Fs->hash_table, HTT_CLASS, 1);
+        yt->raw = RT_F64; yf->raw = RT_F64;
+        if (ld) ld->raw = RT_F64;
+      } else if (t_raw == RT_PTR || (t_cls && t_cls->ptr_star_cnt) || t_dim) {
+        res_raw = RT_PTR; res_cls = t_cls; res_dim = t_dim; res_fun = t_fun;
+      } else if (f_raw == RT_PTR || (f_cls && f_cls->ptr_star_cnt) || f_dim) {
+        res_raw = RT_PTR; res_cls = f_cls; res_dim = f_dim; res_fun = f_fun;
+      } else {
+        res_raw = (t_raw == RT_U64i && f_raw == RT_U64i) ? RT_U64i : RT_I64i;
+        res_cls = t_cls ? t_cls : f_cls;
+        res_fun = t_fun ? t_fun : f_fun;
+      }
+      se = CirNew(ccmp->code_ctrl);
+      se->op = IC_SCOPE_END;
+      se->flags = ICF_SCOPE_END;
+      se->arg1 = sb->idx;
+      se->raw = res_raw;
+      CIR_SetClass(se, res_cls);
+      CIR_SetDim(se, res_dim);
+      CIR_SetFun(se, res_fun);
+      CirInsTail(ccmp->code_ctrl, se);
+      binop_before = 0;
+      goto next;
+    }
     case ',':
       if (flags & PEF_NO_COMMA)
         goto fin;
@@ -3587,6 +3791,9 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
   case IC_TO_F64:
     CIR_SetClass(rpn, pc->f64);
     return rpn->raw = RT_F64;
+    break;
+  case IC_SCOPE_END:
+    return rpn->raw;
     break;
   case IC_TYPECAST:
     return rpn->raw = CIR_ClassRaw(ccmp->code_ctrl, rpn);

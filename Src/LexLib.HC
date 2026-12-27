@@ -135,7 +135,7 @@ CMemberLst *MemberFind(U8 *needle_str,CHashClass *haystack_class)
   do {
     tmpm=haystack_class->member_lst_and_root;
     while (tmpm) {
-      if (!(i=StrCmp(tmpm->str,needle_str))) {
+      if (!(i=StrCmp(tmpm->str,needle_str)) && !(tmpm->flags&MLF_HIDDEN)) {
 	tmpm->use_cnt++;
 	return tmpm;
       }

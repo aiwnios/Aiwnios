@@ -15,6 +15,7 @@ typedef struct CMemberLst {
   char *str;
 #define MLF_STATIC        1
 #define MLF_DFT_AVAILABLE 2
+#define MLF_HIDDEN        512
   int64_t off, reg, use_cnt, flags;
   // C-side only: index into OptPassRegAlloc's mv[] scratch array, set once
   // when the array is built so the hot IC_LOCAL/IC_ADDR_OF scans are O(1).

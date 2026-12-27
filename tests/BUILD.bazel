@@ -265,6 +265,21 @@ sh_test(
 )
 
 sh_test(
+    name = "native_ternary_stmtexpr_test",
+    size = "small",
+    srcs = ["bazel_native_test.sh"],
+    args = [
+        "ternary_stmtexpr",
+        "$(rootpath //:aiwnios)",
+        "$(rootpath //:HCRT2.BIN)",
+        "$(rootpath //:HCRT2.DBG.Z)",
+        "$(rootpath t/t_ternary_stmtexpr.HC)",
+    ],
+    data = _NATIVE_DATA + ["t/t_ternary_stmtexpr.HC"],
+    timeout = "short",
+)
+
+sh_test(
     name = "native_fat32_write_test",
     size = "small",
     srcs = ["bazel_native_test.sh"],

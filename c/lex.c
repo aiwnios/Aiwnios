@@ -325,6 +325,9 @@ re_enter:;
   case ':':
     return lex->cur_tok = ':';
     break;
+  case '?':
+    return lex->cur_tok = '?';
+    break;
   case ',':
     return lex->cur_tok = ',';
     break;

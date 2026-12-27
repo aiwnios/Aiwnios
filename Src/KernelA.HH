@@ -794,6 +794,7 @@ public class CHashImport:CHashSrcSym
 #define MLF_STATIC		64
 #define MLF_FIRSTSIZE		128
 #define MLF_BITFIELD		256
+#define MLF_HIDDEN		512
 
 public class CArrayDim
 {
@@ -1662,6 +1663,12 @@ public class CAutoCompleteDictGlbls
 #define ICF_FUNC_CALL 0x000200000 //Added by Nroot,calling a function will dirty the tmp regs
 #define ICf_DONT_PUSH_FLOAT0		21 // 3bits
 #define ICf_DONT_POP_FLOAT0		24 // 3bits
+#define ICF_SCOPE_BEGIN		0x000400000
+#define ICF_SCOPE_END		0x000800000
+#define ICF_SCOPE_YIELD		0x001000000
+#define ICF_SCOPE_LOAD		0x002000000
+#define ICF_SCOPE_DROP		0x004000000
+#define ICF_SCOPE_MASK		(ICF_SCOPE_BEGIN|ICF_SCOPE_END|ICF_SCOPE_YIELD|ICF_SCOPE_LOAD|ICF_SCOPE_DROP)
 #define ICF_ALT_TEMPLATE		0x008000000
 #define ICF_LOCK			128 //C: ICF_LOCK_EXPR
 #define ICF_LOCK_EXPR		128
@@ -7191,6 +7198,7 @@ extern I64 sprite_elem_base_sizes[SPT_TYPES_NUM];
 #define HC_C_RAW_BYTES      104
 #define HC_C_GET_VARGS_PTR  105
 #define HC_C_NOP            9
+#define HC_C_SCOPE_END      111
 
 
 #ifndef BOOTSTRAP

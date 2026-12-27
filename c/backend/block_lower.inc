@@ -1219,9 +1219,29 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   unsigned *sc_skip_fix = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_skip_fix);
   {
     int *sim = (int *)malloc((size_t)(nnodes > 0 ? nnodes : 1) * sizeof *sim);
-    int top = 0;
+    int top = 0, sim_base[64], sim_beg[64], sim_d = 0;
     for (int k = 0; k < nnodes; k++) {
       const CLFlatNode *nd = FLAT_AT(nodes[k]);
+      if (nd->op == IC_NOP && (nd->flags & ICF_SCOPE_MASK)) {
+        if ((nd->flags & ICF_SCOPE_BEGIN) && sim_d < 64) {
+          sim_base[sim_d] = top; sim_beg[sim_d] = k; sim_d++;
+        } else if (nd->flags & (ICF_SCOPE_YIELD | ICF_SCOPE_DROP)) {
+          top = sim_d > 0 ? sim_base[sim_d - 1] : 0;
+        } else if (nd->flags & ICF_SCOPE_LOAD) {
+          sim[top++] = k;
+        }
+        continue;
+      }
+      if (nd->op == IC_SCOPE_END) {
+        int beg = k;
+        if (sim_d > 0) { sim_d--; top = sim_base[sim_d]; beg = sim_beg[sim_d]; }
+        sim[top++] = beg;
+        continue;
+      }
+      if (nd->op == IC_LABEL) {
+        top = sim_d > 0 ? sim_base[sim_d - 1] : 0;
+        continue;
+      }
       int pop, push;
       rpn_arity(nd->op, nd->length, &pop, &push);
       if ((nd->op == IC_AND_AND || nd->op == IC_OR_OR) && top >= 2) {
@@ -1390,7 +1410,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   /* ---- Main CIR lowering walk ---- */
   AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
   if (!stack) { al->err = "oom stack"; goto fail; }
-  int sp = 0;
+  int sp = 0, base_sp = 0, scope_sp[64], scope_d = 0;
+  unsigned scope_phi[64];
 #ifdef AIWN_HAVE_HOLYC_REGVA
   const int regva = holyc_regva_enabled() && holyc_regva_profile_active() &&
                     !al->is_aot && !al->jvm_image;
@@ -1474,12 +1495,66 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned blk = air_start_block(al);
         al->labels[li].block = blk;
       }
-      sp = 0;
+      sp = base_sp;
       continue;
     }
 
     switch (ty) {
     case IC_NOP:
+      if (nd->flags & ICF_SCOPE_MASK) {
+        if (nd->flags & ICF_SCOPE_BEGIN) {
+          if (scope_d >= 64) { al->err = "scope depth overflow"; goto fail_stack; }
+          air_spill_stack(al, stack, sp, jvm_return_raw != RT_UNDEF);
+          unsigned phi = air_new_var(al, AIR_I64);
+          air_vset(al, phi, air_imm(al, 0, AIR_I64));
+          scope_sp[scope_d] = base_sp;
+          scope_phi[scope_d] = phi;
+          scope_d++;
+          base_sp = sp;
+        } else if (nd->flags & ICF_SCOPE_YIELD) {
+          if (scope_d > 0) {
+            if (sp > base_sp) {
+              AirVal v = stack[--sp];
+              unsigned bits;
+              if (is_f64(nd->raw)) {
+                unsigned fv = air_ensure_f64(al, &v);
+                bits = air_emit(al, AIR_BITCAST_F2I, AIR_I64, fv, 0, 0, 0, 0);
+              } else {
+                bits = air_ensure_bits(al, &v);
+              }
+              air_vset(al, scope_phi[scope_d - 1], bits);
+            }
+            sp = base_sp;
+          }
+        } else if (nd->flags & ICF_SCOPE_LOAD) {
+          if (scope_d > 0) {
+            unsigned bits = air_vget(al, scope_phi[scope_d - 1]);
+            if (is_f64(nd->raw)) {
+              unsigned fv = air_emit(al, AIR_BITCAST_I2F, AIR_F64, bits, 0, 0, 0, 0);
+              stack[sp++] = av_r(fv, RT_F64, 1, (uint32_t)r);
+            } else {
+              stack[sp++] = av_r(bits, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+            }
+          }
+        } else if (nd->flags & ICF_SCOPE_DROP) {
+          sp = base_sp;
+        }
+      }
+      break;
+    case IC_SCOPE_END:
+      if (scope_d > 0) {
+        unsigned phi = scope_phi[--scope_d];
+        sp = base_sp;
+        base_sp = scope_sp[scope_d];
+        unsigned bits = air_vget(al, phi);
+        if (is_f64(nd->raw)) {
+          unsigned fv = air_emit(al, AIR_BITCAST_I2F, AIR_F64, bits, 0, 0, 0, 0);
+          stack[sp++] = av_r(fv, RT_F64, 1, (uint32_t)r);
+        } else {
+          stack[sp++] = av_r(bits, nd->raw ? nd->raw : RT_I64i, 0, (uint32_t)r);
+        }
+      }
+      break;
     case __IC_SET_FRAME_SIZE:
     case __IC_ARG:
     case IC_SUB_PROLOG:
