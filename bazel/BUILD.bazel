@@ -232,6 +232,33 @@ config_setting(
     ],
 )
 
+config_setting(
+    name = "windows_x86_64_wasm_hcrt",
+    constraint_values = [
+        "@platforms//os:windows",
+        "@platforms//cpu:x86_64",
+    ],
+    flag_values = {":wasm_hcrt": "true"},
+)
+
+config_setting(
+    name = "x86_64_wasm_hcrt",
+    constraint_values = ["@platforms//cpu:x86_64"],
+    flag_values = {":wasm_hcrt": "true"},
+)
+
+config_setting(
+    name = "aarch64_wasm_hcrt",
+    constraint_values = ["@platforms//cpu:aarch64"],
+    flag_values = {":wasm_hcrt": "true"},
+)
+
+config_setting(
+    name = "riscv64_wasm_hcrt",
+    constraint_values = ["@platforms//cpu:riscv64"],
+    flag_values = {":wasm_hcrt": "true"},
+)
+
 selects.config_setting_group(
     name = "skip_mimalloc",
     match_any = [

@@ -150,23 +150,51 @@ add_library(backend_c ${_aiwn_backend_lib_type}
   "${AIWN_AIR_DIR}/src/sched.c"
   "${AIWN_AIR_DIR}/src/slp.c"
   "${AIWN_AIR_DIR}/src/text.c")
-# air.c dispatches to all non-E2K backends unless AIR_E2K_ONLY=1, so non-LTO
-# builds (OpenBSD, NetBSD, Haiku, s390x, Debug) need wasm.c linked whenever non-E2K.
-if (AIWN_WASM OR AIWN_WASM_HCRT OR NOT AIWN_ARCH_E2K)
+# Compile only the AIR backend(s) needed by the active target ISA/OS.
+if (AIWN_WASM)
   target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/wasm.c")
-endif ()
-if (NOT AIWN_WASM)
-  target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/tier.c")
+  target_compile_definitions(backend_c PRIVATE
+    AIR_NO_X64_SYSV=1 AIR_NO_X64_WIN64=1 AIR_NO_RISC=1 AIR_NO_S390X=1)
+elseif (NOT AIWN_ARCH_E2K)
+  target_sources(backend_c PRIVATE
+    "${AIWN_AIR_DIR}/src/tier.c"
+    "${AIWN_AIR_DIR}/src/jvm.c"
+    "${AIWN_AIR_DIR}/src/llvm_emit.c")
+  if (AIWN_WASM_HCRT)
+    target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/wasm.c")
+  else ()
+    target_compile_definitions(backend_c PRIVATE AIR_NO_WASM=1)
+  endif ()
+  if (AIWN_ARCH_X86_64 AND WIN32)
+    target_sources(backend_c PRIVATE
+      "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
+      "${AIWN_AIR_DIR}/src/x64_win64.c")
+    target_compile_definitions(backend_c PRIVATE
+      AIR_NO_X64_SYSV=1 AIR_NO_RISC=1 AIR_NO_S390X=1)
+  elseif (AIWN_ARCH_X86_64)
+    target_sources(backend_c PRIVATE
+      "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
+      "${AIWN_AIR_DIR}/src/x64_sysv.c")
+    target_compile_definitions(backend_c PRIVATE
+      AIR_NO_X64_WIN64=1 AIR_NO_RISC=1 AIR_NO_S390X=1)
+  elseif (AIWN_ARCH_AARCH64 OR AIWN_ARCH_RISCV64)
+    target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/risc.c")
+    target_compile_definitions(backend_c PRIVATE
+      AIR_NO_X64_SYSV=1 AIR_NO_X64_WIN64=1 AIR_NO_S390X=1)
+  elseif (AIWN_ARCH_S390X)
+    target_sources(backend_c PRIVATE "${AIWN_AIR_DIR}/src/s390x.c")
+    target_compile_definitions(backend_c PRIVATE
+      AIR_NO_X64_SYSV=1 AIR_NO_X64_WIN64=1 AIR_NO_RISC=1)
+  else ()
+    target_sources(backend_c PRIVATE
+      "${AIWN_AIR_DIR}/src/risc.c"
+      "${AIWN_AIR_DIR}/src/s390x.c"
+      "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
+      "${AIWN_AIR_DIR}/src/x64_sysv.c"
+      "${AIWN_AIR_DIR}/src/x64_win64.c")
+  endif ()
 endif ()
 if (NOT AIWN_WASM AND NOT AIWN_ARCH_E2K)
-  target_sources(backend_c PRIVATE
-    "${AIWN_AIR_DIR}/src/jvm.c"
-    "${AIWN_AIR_DIR}/src/llvm_emit.c"
-    "${AIWN_AIR_DIR}/src/risc.c"
-    "${AIWN_AIR_DIR}/src/s390x.c"
-    "${AIWN_AIR_DIR}/src/x64_opcode_rows.c"
-    "${AIWN_AIR_DIR}/src/x64_sysv.c"
-    "${AIWN_AIR_DIR}/src/x64_win64.c")
   # Assemblair is a required AIR component (Bazel: @air//:assemblair_holyc_host).
   include("${AIWN_AIR_DIR}/tools/assemblair/AssemblairSources.cmake")
   if (EXISTS "${AIWN_AIR_DIR}/tools/assemblair/ias_x64.c")
