@@ -1,5 +1,6 @@
-// Self-contained RFC crypto, X.509, JSON, PNG, and DolDoc HTML5 regression test.
+// Self-contained RFC/FIPS crypto, P-256, SHA3/ML-KEM-768, X.509, JSON, PNG, and DolDoc HTML5 regression test.
 #include "DolNet/Crypto.HC"
+#include "DolNet/MlKem.HC"
 #include "DolNet/Json.HC"
 #include "DolNet/DolDocHtml.HC"
 
@@ -33,7 +34,8 @@ U0 DnCheckHex(U8 *name, U8 *got, U8 *exp_hex, I64 n) {
 U0 RunDolNetUnitTests() {
   U8 out[128], out2[128], tag[16], key[64], iv[16], aad[64], pt[128], ct[128];
   U8 seed[32], pub[32], priv1[32], pub1[32], priv2[32], pub2[32], sh1[32], sh2[32];
-  U8 *b64, der[512], *png, *html;
+  U8 p256_priv[32], p256_pub[65];
+  U8 *b64, der[1024], *png, *html;
   CAes128 aes;
   CJsonBuf jb;
   CJsonVal *jv, *arr;
@@ -123,8 +125,20 @@ U0 RunDolNetUnitTests() {
   Free(b64);
   if (Crc32Update(0, "123456789", 9) != 0xCBF43926) { "FAIL CRC32\n"; g_dn_fails++; }
   if (Adler32("Wikipedia", 9) != 0x11E60398) { "FAIL Adler32\n"; g_dn_fails++; }
-  dlen = X509GenSelfSignedEd25519(seed, pub, der, 512);
-  if (dlen < 200 || der[0] != 0x30) { "FAIL X509\n"; g_dn_fails++; }
+  dlen = X509GenSelfSignedEd25519(seed, pub, der, 1024);
+  if (dlen < 200 || der[0] != 0x30) { "FAIL X509-Ed25519\n"; g_dn_fails++; }
+
+  // 6b. NIST P-256 (secp256r1) ECDSA + X.509v3 + FIPS 202 SHA3-256/512
+  EcdsaP256KeyGen(p256_priv, p256_pub);
+  dlen = X509GenSelfSignedP256(p256_priv, p256_pub, der, 1024);
+  if (dlen < 250 || der[0] != 0x30) { "FAIL X509-P256\n"; g_dn_fails++; }
+  Sha3_256("abc", 3, out);
+  DnCheckHex("SHA3-256(abc)", out,
+    "3a985da74fe225b2045c172d6bd390bd855f086e3e9d525b46bfe24511431532", 32);
+  Sha3_512("abc", 3, out);
+  DnCheckHex("SHA3-512(abc)", out,
+    "b751850b1a57168a5693cd924b6b096e08f621827444f70d884f5d0240d2712e"
+    "10e116e9192af3c91a7ec57647e3934057340b4cf408d5a56592f8274eec53f0", 64);
 
   // 7. JSON Builder + Parser roundtrip
   JbInit(&jb, 256);

@@ -7,6 +7,7 @@
 #define DOLNET_TLS13_HC
 
 #include "DolNet/Crypto.HC"
+#include "DolNet/MlKem.HC"
 
 #define TLS_CT_CCS       20
 #define TLS_CT_ALERT     21
@@ -23,9 +24,10 @@
 #define TLS_CS_AES_128_GCM 0x1301
 #define TLS_CS_CHACHA20    0x1303
 
-#define TLS_GROUP_X25519   0x001D
-#define TLS_SIG_ECDSA_P256 0x0403
-#define TLS_SIG_ED25519    0x0807
+#define TLS_GROUP_X25519          0x001D
+#define TLS_GROUP_X25519MLKEM768  0x11EC
+#define TLS_SIG_ECDSA_P256        0x0403
+#define TLS_SIG_ED25519           0x0807
 
 #define TLS_EXT_SNI        0x0000
 #define TLS_EXT_SIG_ALGS   0x000D
@@ -114,6 +116,9 @@ class CTlsHs {
   I64 legacy_sid_len;
   U8 client_x25519[32];
   Bool got_x25519;
+  U8 client_mlkem_ek[MLKEM768_EK];
+  Bool got_pq_hybrid;
+  U16 key_group;
   U8 server_x25519_priv[32];
   U8 server_x25519_pub[32];
   U8 sni[128];
@@ -186,6 +191,7 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
   if (p + ext_len > mlen) return -7;
   ext_end = p + ext_len;
   hs->got_x25519 = FALSE;
+  hs->got_pq_hybrid = FALSE;
 
   while (p + 4 <= ext_end) {
     etype = Be16R(msg + p);
@@ -218,7 +224,13 @@ I64 TlsHsConsumeClientHello(CTlsHs *hs, U8 *msg, I64 mlen) {
         klen = Be16R(msg + vpos + 2);
         vpos += 4;
         if (vpos + klen > ks_end) break;
-        if (grp == TLS_GROUP_X25519 && klen == 32) {
+        if (grp == TLS_GROUP_X25519MLKEM768 && klen == MLKEM768_EK + 32) {
+          // RFC 10024: client key_share = ML-KEM-768 ek(1184B) || X25519 pub(32B)
+          MemCpy(hs->client_mlkem_ek, msg + vpos, MLKEM768_EK);
+          MemCpy(hs->client_x25519, msg + vpos + MLKEM768_EK, 32);
+          hs->got_pq_hybrid = TRUE;
+          hs->got_x25519 = TRUE;
+        } else if (grp == TLS_GROUP_X25519 && klen == 32 && !hs->got_pq_hybrid) {
           MemCpy(hs->client_x25519, msg + vpos, 32);
           hs->got_x25519 = TRUE;
         }
@@ -326,15 +338,32 @@ I64 TlsHsBuildHelloRetryRequest(CTlsHs *hs, U8 *out, I64 cap) {
 }
 
 // Build ServerHello, update transcript, and derive handshake traffic secrets.
+// Automatically negotiates Post-Quantum X25519MLKEM768 (0x11EC) when offered!
 I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
-  I64 p = 4, bstart, blen, ext_pos, ext_len;
-  U8 shared[32], zeros[32], empty_hash[32], early[32], derived[32], th_sh[32];
-  if (cap < 256) return -1;
+  I64 p = 4, bstart, blen, ext_pos, ext_len, sh_len;
+  U8 shared[64], kem_ct[MLKEM768_CT], zeros[32], empty_hash[32], early[32], derived[32], th_sh[32];
+  Bool use_pq = FALSE;
+  if (cap < 1536) return -1;
 
-  // Ephemeral X25519 key pair
+  // Ephemeral X25519 key pair (+ optional FIPS 203 ML-KEM-768 encapsulation)
   CSPRNG(hs->server_x25519_priv, 32);
   X25519Base(hs->server_x25519_pub, hs->server_x25519_priv);
-  X25519(shared, hs->server_x25519_priv, hs->client_x25519);
+
+  if (hs->got_pq_hybrid) {
+    if (MlKem768Encaps(hs->client_mlkem_ek, kem_ct, shared)) {
+      // RFC 10024: shared_secret = ML-KEM-768 ss(32B) || X25519 ss(32B)
+      X25519(shared + 32, hs->server_x25519_priv, hs->client_x25519);
+      sh_len = 64;
+      hs->key_group = TLS_GROUP_X25519MLKEM768;
+      use_pq = TRUE;
+    } else {
+      return -2;
+    }
+  } else {
+    X25519(shared, hs->server_x25519_priv, hs->client_x25519);
+    sh_len = 32;
+    hs->key_group = TLS_GROUP_X25519;
+  }
 
   out[0] = TLS_HS_SERVER_HELLO;
   bstart = p;
@@ -348,16 +377,25 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
   Be16W(out + p, hs->cipher); p += 2;
   out[p++] = 0x00;
 
-  // Extensions: supported_versions (0x0304) + key_share (X25519 pub)
+  // Extensions: supported_versions (0x0304) + key_share (X25519MLKEM768 or X25519)
   ext_pos = p; p += 2;
   Be16W(out + p, TLS_EXT_SUP_VERS); p += 2;
   Be16W(out + p, 2); p += 2;
   Be16W(out + p, 0x0304); p += 2;
   Be16W(out + p, TLS_EXT_KEY_SHARE); p += 2;
-  Be16W(out + p, 36); p += 2;
-  Be16W(out + p, TLS_GROUP_X25519); p += 2;
-  Be16W(out + p, 32); p += 2;
-  MemCpy(out + p, hs->server_x25519_pub, 32); p += 32;
+  if (use_pq) {
+    // RFC 10024: server key_share = ML-KEM-768 ct(1088B) || X25519 pub(32B) = 1120B
+    Be16W(out + p, 4 + MLKEM768_CT + 32); p += 2;
+    Be16W(out + p, TLS_GROUP_X25519MLKEM768); p += 2;
+    Be16W(out + p, MLKEM768_CT + 32); p += 2;
+    MemCpy(out + p, kem_ct, MLKEM768_CT); p += MLKEM768_CT;
+    MemCpy(out + p, hs->server_x25519_pub, 32); p += 32;
+  } else {
+    Be16W(out + p, 36); p += 2;
+    Be16W(out + p, TLS_GROUP_X25519); p += 2;
+    Be16W(out + p, 32); p += 2;
+    MemCpy(out + p, hs->server_x25519_pub, 32); p += 32;
+  }
   ext_len = p - ext_pos - 2;
   Be16W(out + ext_pos, ext_len);
 
@@ -373,7 +411,7 @@ I64 TlsHsBuildServerHello(CTlsHs *hs, U8 *out, I64 cap) {
   Sha256("", 0, empty_hash);
   HkdfExtract(zeros, 32, zeros, 32, early);
   HkdfExpandLabel(early, "derived", empty_hash, 32, derived, 32);
-  HkdfExtract(derived, 32, shared, 32, hs->hs_secret);
+  HkdfExtract(derived, 32, shared, sh_len, hs->hs_secret);
   HkdfExpandLabel(hs->hs_secret, "c hs traffic", th_sh, 32, hs->c_hs_secret, 32);
   HkdfExpandLabel(hs->hs_secret, "s hs traffic", th_sh, 32, hs->s_hs_secret, 32);
   return p;

@@ -991,14 +991,21 @@ U0 QuicProcessFrames(CQuicServer *srv, CQuicConn *c, I64 level, U64 pkt_pn,
         c->hs.local_quic_tp_len = QuicBuildServerTp(c->orig_dcid, c->orig_dcid_len,
                                                     c->scid, 8, c->hs.local_quic_tp);
         sh_len = TlsHsBuildServerHello(&c->hs, hs_out, 8192);
-        // 1. Send Server Initial packet (ACK + ServerHello)
-        fpos = QuicWriteAckFrame(fbuf, pkt_pn);
-        fpos += QuicWriteCryptoFrame(fbuf + fpos, c->init_tx_off, hs_out, sh_len);
-        c->init_tx_off += sh_len;
-        plen = QuicBuildLongPacket(&c->init_tx, QUIC_PKT_INITIAL,
-                                   c->peer_cid, c->peer_cid_len,
-                                   c->scid, 8, fbuf, fpos, pkt_out);
-        NetUDPSendTo(srv->udp_sock, pkt_out, plen, c->peer);
+        // 1. Send Server Initial packet(s) (ACK + ServerHello, chunked for PQ X25519MLKEM768!)
+        off = 0;
+        while (off < sh_len) {
+          dlen = sh_len - off;
+          if (dlen > QUIC_MTU_PAYLOAD) dlen = QUIC_MTU_PAYLOAD;
+          fpos = 0;
+          if (off == 0) fpos = QuicWriteAckFrame(fbuf, pkt_pn);
+          fpos += QuicWriteCryptoFrame(fbuf + fpos, c->init_tx_off, hs_out + off, dlen);
+          c->init_tx_off += dlen;
+          plen = QuicBuildLongPacket(&c->init_tx, QUIC_PKT_INITIAL,
+                                     c->peer_cid, c->peer_cid_len,
+                                     c->scid, 8, fbuf, fpos, pkt_out);
+          NetUDPSendTo(srv->udp_sock, pkt_out, plen, c->peer);
+          off += dlen;
+        }
 
         // 2. Derive Handshake keys & build Server Encrypted Flight (EE+Cert+CV+Fin)
         QuicDeriveKeys(&c->hs_rx, c->hs.cipher, c->hs.c_hs_secret);
