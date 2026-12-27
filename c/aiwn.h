@@ -1,6 +1,8 @@
 #pragma once
 #include "aiwn_arch.h"
-#include <SDL2/SDL.h>
+#ifndef AIWN_BACKEND_NO_SDL
+#  include <SDL2/SDL.h>
+#endif
 
 #if AIWN_ARCH_E2K && defined(SDL_VIDEO_DRIVER_X11_DYNAMIC)
 /* SDL's X11 symbol probes invoke the MCST loader's context syscalls on

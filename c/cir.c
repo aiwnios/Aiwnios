@@ -408,6 +408,7 @@ done:
   cc->ir = NULL;
 }
 
+#ifndef AIWN_CIR_STANDALONE
 /* ==== direct_handoff.c ==== */
 // Stage 3 direct IR handoff.  No conversion, no builder calls: HolyC's
 // CIRArray and CCodeMisc graph already use the C contract (Stage 1+2+3).
@@ -777,3 +778,5 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   }
   return 0;
 }
+
+#endif /* AIWN_CIR_STANDALONE */

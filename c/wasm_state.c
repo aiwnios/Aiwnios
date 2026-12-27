@@ -192,9 +192,9 @@ EM_JS(void, AiwnWasmSetClipboard, (const char *text), {
 });
 
 EM_JS(int64_t, AiwnWasmGetClipboard, (char *dst, int64_t cap), {
-  P(typeof Module.aiwnClipboardText !== 'string', -1n);
+  if (typeof Module.aiwnClipboardText !== 'string') return -1n;
   const bytes = new TextEncoder().encode(Module.aiwnClipboardText);
-  P(!dst || cap <= 0n, BigInt(bytes.length));
+  if (!dst || cap <= 0n) return BigInt(bytes.length);
   const maxCopy = Math.min(bytes.length, Number(cap) - 1);
   const out = Number(dst);
   Module.HEAPU8.set(bytes.subarray(0, maxCopy), out);
@@ -1164,7 +1164,7 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmAdamTask(void) {
  * functions through WebAssembly.promising (Asyncify.makeAsyncFunction), so
  * the HolyC seth task can suspend in AiwnWasmYield on this worker too. */
 EM_JS(void, AiwnWasmCoreSetup, (void *fp, int64_t core, void *fs), {
-  PV(!ENVIRONMENT_IS_PTHREAD);
+  if (!ENVIRONMENT_IS_PTHREAD) return;
   Module.aiwnSetupCoreWorker(Number(core), BigInt(fs));
 });
 

@@ -122,7 +122,7 @@ run_c_real_suite() {
 
   local c_cflags=(-std=gnu11 -D_GNU_SOURCE -O1 -Wall -Wextra -Werror "$san_flag" -pthread -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -I"$build_dir/gen")
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/hash.c" -o "$out_dir/hash.o"
-  "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cir.c" -o "$out_dir/cir.o"
+  "$CC" "${c_cflags[@]}" -DAIWN_CIR_STANDALONE -c "$ROOT_DIR/c/cir.c" -o "$out_dir/cir.o"
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/c/cque.c" -o "$out_dir/cque.o"
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real_mem.c" -o "$out_dir/mem.o"
   "$CC" "${c_cflags[@]}" -c "$ROOT_DIR/tests/mc/mc_c_real_multic.c" -o "$out_dir/multic.o"
@@ -326,7 +326,7 @@ if (( ! REAL_ONLY )); then
         continue
         ;;
     esac
-    tla="$ROOT_DIR/tests/tests/specs/${base}.tla"
+    tla="$ROOT_DIR/tests/specs/${base}.tla"
     if [[ ! -f "$tla" ]]; then
       echo "[ERROR] Missing TLA+ module for config: $cfg" >&2
       overall_fail=1
@@ -384,7 +384,7 @@ if (( ! REAL_ONLY )); then
 
   echo "--- Compiling & running tests/mc/mc_c_invariants.c + real c/cir.c + real c/hash.c ---"
   "$CC" "${BASE_CFLAGS[@]}" \
-    -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
+    -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -DAIWN_CIR_STANDALONE -c "$ROOT_DIR/c/cir.c" -o "$TOOLS_DIR/cir.o"
   "$CC" "${BASE_CFLAGS[@]}" \
     -I"$ROOT_DIR/c" -I"$ROOT_DIR/vendor/air/include" -c "$ROOT_DIR/c/hash.c" -o "$TOOLS_DIR/hash.o"
   "$CC" "${BASE_CFLAGS[@]}" \
