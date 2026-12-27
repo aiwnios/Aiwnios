@@ -4,8 +4,8 @@
 
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
-#include "aiwn_env.h"
-#include "aiwn_except.h"
+#include "aiwn.h"
+#include "aiwn.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
@@ -208,7 +208,7 @@ void *GetHolyGs(void) {
 #endif
 
 #if AIWN_ARCH_WASM
-#  include "platform/multic_wasm.inc"
+#  include "platform/multic_other.inc"
 #else
 
 #  if AIWN_ARCH_E2K
@@ -494,7 +494,7 @@ CHashTable *glbl_table;
 #    define pthread_setname_np(a, b) pthread_setname_np(a, b, 0)
 #  endif
 #  if AIWN_ARCH_E2K
-#    include "platform/multic_e2k.inc"
+#    include "platform/multic_other.inc"
 #  else
 /* Best-effort thread priority boost for guest worker cores. Unprivileged
  * POSIX callers ignore EPERM/EACCES silently without affecting errno. */
@@ -683,7 +683,7 @@ static void *threadrt(void *_pair) {
 }
 #  endif
 #  if AIWN_OS_HAIKU
-#    include "platform/multic_haiku.inc"
+#    include "platform/multic_other.inc"
 #  elif !defined(_WIN32)
 #    include "platform/multic_posix.inc"
 #  else

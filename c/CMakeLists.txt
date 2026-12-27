@@ -29,8 +29,6 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/aiwn.h"
   "${CMAKE_CURRENT_SOURCE_DIR}/cir.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/cque.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/dbg.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/direct_handoff.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/ffi_gen.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/fs.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/hash.c"
@@ -43,10 +41,8 @@ set(C_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/multic.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/optpass.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/parser.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/pgo.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/runtime.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/socket.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/sound.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/tui.c"
   "${CMAKE_CURRENT_SOURCE_DIR}/windows.c")
 
@@ -112,7 +108,7 @@ if (AIWN_WASM)
                  aiwn_wasm_bundle.c wasm_disasm.c)
 endif ()
 if (AIWN_WASM_HCRT)
-  target_sources(${PROJECT_NAME} PRIVATE wasm_hcrt_native.c aiwn_wasm_bundle.c)
+  target_sources(${PROJECT_NAME} PRIVATE aiwn_wasm_bundle.c)
   target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_WASM_HCRT=1)
 endif ()
 target_compile_options(${PROJECT_NAME} PRIVATE ${COMP_OPTS})

@@ -1,6 +1,6 @@
 #include "aiwn_arch.h"
-#include "aiwn_except.h"
-#include "aiwn_env.h"
+#include "aiwn.h"
+#include "aiwn.h"
 #include "aiwn_fs.h"
 #include "aiwn_mem.h"
 #if AIWN_ARCH_E2K
@@ -25,7 +25,7 @@
 #include <unistd.h>
 
 #if AIWN_USE_IO_URING
-#  include "platform/fs_uring.inc"
+#  include "platform/fs_async.inc"
 #endif
 
 #ifndef _WIN64
@@ -39,7 +39,7 @@
 #  include <libloaderapi.h>
 #  include <processthreadsapi.h>
 #  include <synchapi.h>
-#  include "platform/fs_ioring_win32.inc"
+#  include "platform/fs_async.inc"
 #  define open(a...)  _open(a)
 #  define close(a...) _close(a)
 #  define write(a...) _write(a)

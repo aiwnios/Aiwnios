@@ -1,42 +1,15 @@
 #pragma once
-/* Clean, readable Whitney-inspired C11 / GNU-C helpers for Aiwnios.
- * Keeps control flow, bounds guards, and loops compact without obfuscation
- * or deleting comments. Compatible with GCC, Clang, and MCST LCC (E2K). */
+/* Clean, readable Whitney-inspired C11 / GNU-C DSL for Aiwnios.
+ *
+ * Modeled after vendor/air/apl/apl_dsl.h and air_dsl.h: lifts repeated
+ * loops, early-exit guards, membership checks, unaligned scalar loads/stores,
+ * and dynamic buffer growth into concise, zero-overhead primitives without
+ * obfuscation, minifying, or deleting comments.
+ * Compatible with GCC, Clang, and MCST LCC (E2K). */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
-
-/* ---- Loop combinators ---------------------------------------------------- */
-#define DO(n, body)                                                            \
-  do {                                                                         \
-    for (int64_t _i = 0, _n = (int64_t)(n); _i < _n; _i++) {                   \
-      body;                                                                    \
-    }                                                                          \
-  } while (0)
-
-#define DOi(idx, n, body)                                                      \
-  do {                                                                         \
-    for (int64_t idx = 0, _n_##idx = (int64_t)(n); idx < _n_##idx; idx++) {    \
-      body;                                                                    \
-    }                                                                          \
-  } while (0)
-
-#define DOr(idx, lo, hi, body)                                                 \
-  do {                                                                         \
-    for (int64_t idx = (int64_t)(lo), _hi_##idx = (int64_t)(hi);               \
-         idx < _hi_##idx; idx++) {                                             \
-      body;                                                                    \
-    }                                                                          \
-  } while (0)
-
-#define FOREACH_QUE(T, var, head, body)                                        \
-  do {                                                                         \
-    CQue *_qh = (head);                                                        \
-    for (T *var = (T *)_qh->next; (CQue *)var != _qh;                          \
-         var = (T *)((CQue *)var)->next) {                                     \
-      body;                                                                    \
-    }                                                                          \
-  } while (0)
 
 /* ---- Early-exit guards (Whitney P(cond, val)) ---------------------------- */
 #define P(cond, ret)                                                           \
@@ -57,41 +30,60 @@
       goto lbl;                                                                \
   } while (0)
 
-/* Membership test: AIWN_IN(op, IC_ADD, IC_SUB, IC_MUL) */
-#define AIWN_IN(x, ...)                                                        \
-  ({                                                                           \
-    __typeof__(x) _iv = (x);                                                   \
-    const __typeof__(x) _set[] = {__VA_ARGS__};                                \
-    int _hit = 0;                                                              \
-    for (size_t _k = 0; _k < sizeof(_set) / sizeof(_set[0]); _k++)             \
-      if (_iv == _set[_k]) {                                                   \
-        _hit = 1;                                                              \
-        break;                                                                 \
-      }                                                                        \
-    _hit;                                                                      \
-  })
-
-/* ---- Dynamic buffer growth (libc realloc; NOT for __AIWNIOS_MAlloc) ------- */
-#define AIWN_VEC_GROW(arr, cap, need, fail_stmt)                               \
+/* ---- Counted & intrusive-queue loops (variadic bodies preserve commas) --- */
+#define DO(n, ...)                                                             \
   do {                                                                         \
-    if ((need) > (cap)) {                                                      \
-      int _nc = (cap) ? (cap) * 2 : 16;                                        \
-      while (_nc < (need))                                                     \
-        _nc *= 2;                                                              \
-      void *_np = realloc((arr), (size_t)_nc * sizeof(*(arr)));                \
-      if (!_np) {                                                              \
-        fail_stmt;                                                             \
-      }                                                                        \
-      (arr) = _np;                                                             \
-      (cap) = _nc;                                                             \
+    for (int64_t i = 0, _do_n = (int64_t)(n); i < _do_n; i++) {                \
+      __VA_ARGS__;                                                             \
     }                                                                          \
   } while (0)
 
-/* ---- Branch hints & value helpers --------------------------------------- */
-#define LIKELY(x)       __builtin_expect(!!(x), 1)
-#define UNLIKELY(x)     __builtin_expect(!!(x), 0)
-#define ARRAY_LEN(a)    (sizeof(a) / sizeof((a)[0]))
-#define ZERO_OBJ(x)     memset(&(x), 0, sizeof(x))
+#define DOi(idx, n, ...)                                                       \
+  do {                                                                         \
+    for (int64_t idx = 0, _do_n_##idx = (int64_t)(n); idx < _do_n_##idx;       \
+         idx++) {                                                              \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
+#define DOr(idx, lo, hi, ...)                                                  \
+  do {                                                                         \
+    for (int64_t idx = (int64_t)(lo), _dr_hi_##idx = (int64_t)(hi);            \
+         idx < _dr_hi_##idx; idx++) {                                          \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
+#define DO_REV(n, ...)                                                         \
+  do {                                                                         \
+    for (int64_t i = (int64_t)(n); i-- > 0;) {                                 \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
+#define FOREACH_QUE(T, var, head, ...)                                         \
+  do {                                                                         \
+    CQue *_qh = (head);                                                        \
+    for (T *var = (T *)_qh->next; (CQue *)var != _qh;                          \
+         var = (T *)((CQue *)var)->next) {                                     \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
+/* ---- Readable switch helpers (matching apl_dsl.h) ------------------------ */
+#define SW(x) switch (x)
+#define CS(n, ...)                                                             \
+  case n: {                                                                    \
+    __VA_ARGS__;                                                               \
+  } break
+#define CD default:
+
+/* ---- Branch hints, bounds & membership ---------------------------------- */
+#define LIKELY(x)    __builtin_expect(!!(x), 1)
+#define RARE(x)      __builtin_expect(!!(x), 0)
+#define UNLIKELY(x)  RARE(x)
+#define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
+#define ZERO_OBJ(x)  memset(&(x), 0, sizeof(x))
 
 #define AIWN_MIN(a, b)                                                         \
   ({                                                                           \
@@ -121,6 +113,19 @@
     _bv >= (lo) && _bv <= (hi);                                                \
   })
 
+#define AIWN_IN(x, ...)                                                        \
+  ({                                                                           \
+    __typeof__(x) _iv = (x);                                                   \
+    const __typeof__(x) _set[] = {__VA_ARGS__};                                \
+    int _hit = 0;                                                              \
+    for (size_t _k = 0; _k < sizeof(_set) / sizeof(_set[0]); _k++)             \
+      if (_iv == _set[_k]) {                                                   \
+        _hit = 1;                                                              \
+        break;                                                                 \
+      }                                                                        \
+    _hit;                                                                      \
+  })
+
 #define AIWN_SWAP(a, b)                                                        \
   do {                                                                         \
     __typeof__(a) _tmp = (a);                                                  \
@@ -128,7 +133,7 @@
     (b) = _tmp;                                                                \
   } while (0)
 
-/* ---- Safe unaligned scalar read/write ----------------------------------- */
+/* ---- Strict-aliasing-safe unaligned scalar access ------------------------ */
 #define AIWN_LOAD_AS(T, ptr)                                                   \
   ({                                                                           \
     T _v;                                                                      \
@@ -140,4 +145,35 @@
   do {                                                                         \
     T _v = (val);                                                              \
     memcpy((ptr), &_v, sizeof(T));                                             \
+  } while (0)
+
+/* ---- Dynamic buffer growth (libc realloc; NOT for __AIWNIOS_MAlloc) ------ */
+#define AIWN_VEC_GROW(arr, cap, need, fail_stmt)                               \
+  do {                                                                         \
+    if ((need) > (cap)) {                                                      \
+      __typeof__(cap) _nc = (cap) ? (cap) * 2 : 16;                            \
+      while (_nc < (need))                                                     \
+        _nc *= 2;                                                              \
+      void *_np = realloc((arr), (size_t)_nc * sizeof(*(arr)));                \
+      if (!_np) {                                                              \
+        fail_stmt;                                                             \
+      }                                                                        \
+      (arr) = _np;                                                             \
+      (cap) = _nc;                                                             \
+    }                                                                          \
+  } while (0)
+
+#define AIWN_VEC_GROW_MIN(arr, cap, need, init_cap, fail_stmt)                 \
+  do {                                                                         \
+    if ((need) > (cap)) {                                                      \
+      __typeof__(cap) _nc = (cap) ? (cap) * 2 : (init_cap);                    \
+      while (_nc < (need))                                                     \
+        _nc *= 2;                                                              \
+      void *_np = realloc((arr), (size_t)_nc * sizeof(*(arr)));                \
+      if (!_np) {                                                              \
+        fail_stmt;                                                             \
+      }                                                                        \
+      (arr) = _np;                                                             \
+      (cap) = _nc;                                                             \
+    }                                                                          \
   } while (0)

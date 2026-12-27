@@ -1,6 +1,6 @@
 #include "aiwn_arch.h"
 #include "aiwn_asm.h"
-#include "aiwn_except.h"
+#include "aiwn.h"
 #include "aiwn_mem.h"
 #if AIWN_ARCH_E2K
 #  include "e2k_encode.h"
@@ -333,19 +333,19 @@ void AiwnBoundsFail(void *ptr, int64_t width) {
 }
 
 #if AIWN_ARCH_WASM
-#  include "platform/mem_wasm.inc"
+#  include "platform/mem_unix.inc"
 #else
 #  if defined(_WIN64) || defined(_WIN32)
 #    include "platform/mem_win32.inc"
 #    define AIWN_MEM_WIN32 1
 int SetWriteNP(int st) { return st; }
 #  elif AIWN_OS_HAIKU
-#    include "platform/mem_haiku.inc"
+#    include "platform/mem_unix.inc"
 #  else
 #    if AIWN_ARCH_E2K
 static int slab_contains(const void *p);
 #    endif
-#    include "platform/mem_posix.inc"
+#    include "platform/mem_unix.inc"
 #  endif
 #  if AIWN_OS_BSD_WX
 #    define AIWN_IN_MEM_C 1

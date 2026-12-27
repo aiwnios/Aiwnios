@@ -36,7 +36,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "aiwn_env.h"
+#include "aiwn.h"
 #include "backend/core.inc"
 
 /* ---- Inline assembly relocation helpers --------------------------------- */
@@ -108,7 +108,9 @@ int64_t CL_BackendOwnsOptimizations(int64_t is_aot) {
 #  include "backend/block_lower.inc"
 #endif
 #if AIWN_BLOCK_E2K
-#  include "backend/e2k_publish.inc"
+#  define AIWN_TARGET_E2K_PUBLISH_ONLY
+#  include "backend/targets.inc"
+#  undef AIWN_TARGET_E2K_PUBLISH_ONLY
 #endif
 #if !AIWN_BLOCK_NATIVE
 int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,

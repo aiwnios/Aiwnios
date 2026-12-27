@@ -32,7 +32,6 @@
 #include "air/slp.h"
 #include "air/block_tco.h"
 #include "air/text.h"
-#include "aot_inline_bridge.h"
 #include "aiwn_pgo.h"
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
@@ -960,8 +959,12 @@ static int air_holyc_result(CCmpCtrl *cc) {
 }
 int64_t CL_TierOwnerGeneration(const void *entry, const void *heap);
 #endif
-#include "x64_holyc_regva.inc"
-#include "hcrt_llvm_lto.inc"
+#define AIWN_TARGET_X64_REGVA_ONLY
+#include "targets.inc"
+#undef AIWN_TARGET_X64_REGVA_ONLY
+#define AIWN_TARGET_LLVM_LTO_ONLY
+#include "targets.inc"
+#undef AIWN_TARGET_LLVM_LTO_ONLY
 
 
 static int air_pin_slot_for(const AirLower *al, int target) {

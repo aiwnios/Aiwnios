@@ -4,7 +4,7 @@
 #include <sys/syscall.h>
 #include "e2k_numa_plan.h"
 #include "../e2kconfig.h"
-#include "../aiwn_env.h"
+#include "../aiwn.h"
 
 /* Bind a pinned worker thread's future anonymous mmap / MAlloc / NewVirtualChunk
  * first-touches to its local NUMA node via Linux MPOL_PREFERRED (gracefully

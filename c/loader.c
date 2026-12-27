@@ -4,7 +4,7 @@
 #endif
 #include "aiwn_asm.h"
 #include "aiwn_lexparser.h"
-#include "aiwn_except.h"
+#include "aiwn.h"
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
