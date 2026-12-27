@@ -739,7 +739,7 @@ I64 FAT32FilesDel(CDrv *dv,U8 *cur_dir,U8 *files_find_mask,I64 fuf_flags,
 	    if (xsum!=FATNameXSum(buf[cur_dir_entry].name))
 	      MemSet(&long_name,0,sizeof(CDirEntry));
 	    if (!long_name.name[0])
-	      FATFromName(long_name.name,buf[cur_dir_entry].name[0]);
+	      FATFromName(long_name.name,buf[cur_dir_entry].name);
 	    if (FilesFindMatch(long_name.name,files_find_mask,fuf_flags)) {
 	      if (!(attr & RS_ATTR_DIR)) res++;
 	      if (print_msg)
