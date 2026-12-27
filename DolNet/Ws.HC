@@ -4,7 +4,7 @@
 #ifndef DOLNET_WS_HC
 #define DOLNET_WS_HC
 
-#include "DolNet/Tls13.HC"
+#include "/DolNet/Tls13.HC"
 
 #define WS_OP_CONT   0x0
 #define WS_OP_TEXT   0x1
@@ -248,6 +248,87 @@ I64 WsReadFrame(CWsConn *ws, I64 *opcode_out, U8 **data_out, I64 max_len=1048576
       return plen;
     }
   }
+}
+
+// ---- Client-Side RFC 6455 WebSocket Handshake & Masked Framing (e.g. HolyIRC) ----
+
+I64 WsClientSendFrame(CWsConn *ws, I64 opcode, U8 *data, I64 len) {
+  U8 hdr[14], mask[4], *masked;
+  I64 hlen = 0, i, rc;
+  if (!ws || ws->closed) return -1;
+  hdr[hlen++] = 0x80 | (opcode & 0x0F); // FIN=1
+  if (len < 126) {
+    hdr[hlen++] = 0x80 | len; // MASK=1 (required for RFC 6455 clients)
+  } else if (len < 65536) {
+    hdr[hlen++] = 0x80 | 126;
+    Be16W(hdr + hlen, len); hlen += 2;
+  } else {
+    hdr[hlen++] = 0x80 | 127;
+    Be64W(hdr + hlen, len); hlen += 8;
+  }
+  CSPRNG(mask, 4);
+  MemCpy(hdr + hlen, mask, 4); hlen += 4;
+  if (len <= 0) return DolIoWriteAll(ws->io, hdr, hlen);
+  masked = MAlloc(len);
+  for (i = 0; i < len; i++) masked[i] = data[i] ^ mask[i & 3];
+  rc = DolIoWritePair(ws->io, hdr, hlen, masked, len);
+  Free(masked);
+  return rc;
+}
+
+I64 WsClientSendText(CWsConn *ws, U8 *text, I64 len=-1) {
+  if (len < 0) len = StrLen(text);
+  return WsClientSendFrame(ws, WS_OP_TEXT, text, len);
+}
+
+// Perform client-side RFC 6455 HTTP/1.1 Upgrade on an already-connected CDolIo.
+Bool WsClientHandshake(CWsConn *ws, CDolIo *io, U8 *host, U8 *path="/", U8 *subproto=NULL) {
+  U8 rnd[16], *key_b64, exp_acc[64], req[512], resp[1024];
+  I64 got = 0, r, i, hdr_end = -1;
+  ws->io = io;
+  ws->closed = FALSE;
+  CSPRNG(rnd, 16);
+  key_b64 = Base64Encode(rnd, 16);
+  WsComputeAccept(key_b64, exp_acc);
+  if (subproto && subproto[0]) {
+    StrPrint(req,
+      "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n"
+      "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+      "Sec-WebSocket-Protocol: %s\r\nSec-WebSocket-Version: 13\r\n\r\n",
+      path, host, key_b64, subproto);
+  } else {
+    StrPrint(req,
+      "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\n"
+      "Connection: Upgrade\r\nSec-WebSocket-Key: %s\r\n"
+      "Sec-WebSocket-Version: 13\r\n\r\n",
+      path, host, key_b64);
+  }
+  Free(key_b64);
+  if (DolIoWriteAll(io, req, StrLen(req)) < 0) { ws->closed = TRUE; return FALSE; }
+  while (hdr_end < 0 && got < 1020) {
+    r = DolIoRead(io, resp + got, 1020 - got);
+    if (r <= 0) { ws->closed = TRUE; return FALSE; }
+    got += r;
+    resp[got] = 0;
+    for (i = 0; i + 3 < got; i++) {
+      if (resp[i] == '\r' && resp[i + 1] == '\n' &&
+          resp[i + 2] == '\r' && resp[i + 3] == '\n') {
+        hdr_end = i + 4;
+        break;
+      }
+    }
+  }
+  if (hdr_end < 0 || !StrMatch("101", resp) || !StrMatch(exp_acc, resp)) {
+    ws->closed = TRUE;
+    return FALSE;
+  }
+  if (got > hdr_end) {
+    io->peek_len = got - hdr_end;
+    io->peek_pos = 0;
+    io->peek_buf = MAlloc(io->peek_len);
+    MemCpy(io->peek_buf, resp + hdr_end, io->peek_len);
+  }
+  return TRUE;
 }
 
 // ---- Server-Sent Events (SSE) Helpers ----

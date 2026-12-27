@@ -7,7 +7,7 @@
 #ifndef DOLNET_DOLDOC_HTML_HC
 #define DOLNET_DOLDOC_HTML_HC
 
-#include "DolNet/Crypto.HC"
+#include "/DolNet/Crypto.HC"
 
 // Standard TempleOS 16-color VGA palette fallback (used when running headless)
 U32 g_tos_vga_rgb[16] = {
@@ -678,6 +678,7 @@ U8 *HtmlFormFromClass(U8 *obj, U8 *class_name=lastclass, U8 *action="",
       fmt = MemberMetaData("format", ml);
       lbl_meta = MemberMetaData("label", ml);
       html_meta = MemberMetaData("html", ml);
+      if (!html_meta) html_meta = MemberMetaData("html_input_type", ml);
       ph_meta = MemberMetaData("placeholder", ml);
 
       if (lbl_meta && lbl_meta[0]) StrCpy(lbl, lbl_meta);
@@ -731,7 +732,7 @@ U8 *HtmlFormFromClass(U8 *obj, U8 *class_name=lastclass, U8 *action="",
         SbPut(&sb, "\">");
         SbPutEscHtml(&sb, lbl);
         SbPut(&sb, "</label>");
-        if (html_meta && !StrICmp(html_meta, "textarea")) {
+        if (html_meta && (!StrICmp(html_meta, "textarea") || !StrICmp(html_meta, "textbox"))) {
           SbPut(&sb, "<textarea id=\"f_");
           SbPutEscHtml(&sb, ml->str);
           SbPut(&sb, "\" name=\"");

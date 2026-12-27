@@ -5,12 +5,12 @@
 #ifndef DOLNET_FRAMEWORK_HC
 #define DOLNET_FRAMEWORK_HC
 
-#include "DolNet/Crypto.HC"
-#include "DolNet/Tls13.HC"
-#include "DolNet/Quic.HC"
-#include "DolNet/Json.HC"
-#include "DolNet/DolDocHtml.HC"
-#include "DolNet/Ws.HC"
+#include "/DolNet/Crypto.HC"
+#include "/DolNet/Tls13.HC"
+#include "/DolNet/Quic.HC"
+#include "/DolNet/Json.HC"
+#include "/DolNet/DolDocHtml.HC"
+#include "/DolNet/Ws.HC"
 
 #define DOL_MAX_ROUTES   128
 #define DOL_MAX_MW       32

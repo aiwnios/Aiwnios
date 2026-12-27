@@ -8,7 +8,7 @@
 //  - Server-Sent Events (/sse/ticks)
 //  - Simultaneous HTTP/1.1 + HTTPS (TLS 1.3) + HTTP/3 (QUIC v1)!
 
-#include "DolNet/DolNet.HC"
+#include "/DolNet/DolNet.HC"
 
 // Build a crisp procedural TempleOS CDC sprite (a golden-ring TempleOS emblem with transparent bg)
 CDC *DemoMakeEmblemDC() {

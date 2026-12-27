@@ -5,7 +5,7 @@
 #ifndef DOLNET_MLKEM_HC
 #define DOLNET_MLKEM_HC
 
-#include "DolNet/Crypto.HC"
+#include "/DolNet/Crypto.HC"
 
 // ---- FIPS 202 Keccak-f[1600] (SHA3-256, SHA3-512, SHAKE128, SHAKE256) ----
 

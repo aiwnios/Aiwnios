@@ -1,8 +1,12 @@
 #exe {Cd(__DIR__);;};;
 #include "Generic.HC";
+#include "/DolNet/Ws.HC";
 
 class CAiwniosSock:CSocket {
   I64 os_sock;
+  CDolIo io;
+  CWsConn ws;
+  Bool use_ws;
 };
 
 I64 AiwniosGetAddrInfo(U8 *node,U8*ul,addrinfo *hints=NULL,addrinfo **res) {
@@ -41,6 +45,9 @@ I64 AiwniosAccept(CAiwniosSock *_s,sockaddr *src_addr,I64 addr_len) {
 }
 I64 AiwniosClose(CAiwniosSock *_s) {
   I64 s=_s->os_sock;
+  if (_s->use_ws && !_s->ws.closed) WsSendClose(&_s->ws,1000);
+  if (_s->io.peek_buf) Free(_s->io.peek_buf);
+  if (_s->io.hdr_buf) Free(_s->io.hdr_buf);
   NetShutdown(s,NET_SHUT_RDWR);
   NetClose(s);
   Free(_s);
@@ -64,30 +71,51 @@ I64 AiwniosConnect(CAiwniosSock *_s,sockaddr_in *src_addr,I64 addr_len) {
   if (rc>=0) {
     NetSetOpt(s,NET_OPT_NODELAY,1);
     NetSetOpt(s,NET_OPT_KEEPALIVE,1);
+    NetSetOpt(s,NET_OPT_NONBLOCK,1);
+    MemSet(&_s->io,0,sizeof(CDolIo));
+    _s->io.sock=s;
   }
   return rc;
+}
+Bool AiwniosUpgradeWs(CAiwniosSock *_s,U8 *host,U8 *path="/",U8 *subproto="text.ircv3.net") {
+  if (!_s || _s->os_sock<0) return FALSE;
+  if (_s->io.sock!=_s->os_sock) {
+    MemSet(&_s->io,0,sizeof(CDolIo));
+    _s->io.sock=_s->os_sock;
+  }
+  if (!WsClientHandshake(&_s->ws,&_s->io,host,path,subproto)) return FALSE;
+  _s->use_ws=TRUE;
+  return TRUE;
 }
 I64 AiwniosListen(CAiwniosSock *_s,I64 backlog) {
   I64 s=_s->os_sock;
   return NetListen(s,backlog);
 }
 I64 AiwniosRecvFrom(CAiwniosSock *_s,U8 *buf,I64 len,I64 flags,sockaddr *ul,I64 addrlen) {
-  I64 s=_s->os_sock,fds[1],evs[1],revs[1],rc;
-  fds[0]=s; evs[0]=NET_POLLIN;
-  while(TRUE) {
-    revs[0]=0;
-    rc=NetPoll(fds,evs,revs,1,0);
-    if (rc<0) return -1;
-    if (rc>0) {
-      if (revs[0]&NET_POLLIN) return NetRead(s,buf,len);
-      if (revs[0]&(NET_POLLHUP|NET_POLLERR|NET_POLLNVAL)) return -1;
-    }
-    Sleep(3);
+  I64 op,n,cp;
+  U8 *msg;
+  if (_s->io.sock!=_s->os_sock) {
+    MemSet(&_s->io,0,sizeof(CDolIo));
+    _s->io.sock=_s->os_sock;
   }
+  if (_s->use_ws) {
+    n=WsReadFrame(&_s->ws,&op,&msg);
+    if (n<0) return -1;
+    cp=n;
+    if (cp>len) cp=len;
+    if (cp>0) MemCpy(buf,msg,cp);
+    Free(msg);
+    return cp;
+  }
+  return DolIoRead(&_s->io,buf,len);
 }
 I64 AiwniosSendTo(CAiwniosSock* _s, U8* buf, I64 len, I64 flags, sockaddr* dest_addr, I64 addrlen) {
-  I64 s=_s->os_sock;
-  return NetWrite(s,buf,len);
+  if (_s->io.sock!=_s->os_sock) {
+    MemSet(&_s->io,0,sizeof(CDolIo));
+    _s->io.sock=_s->os_sock;
+  }
+  if (_s->use_ws) return WsClientSendText(&_s->ws,buf,len);
+  return DolIoWriteAll(&_s->io,buf,len);
 }
 I64 AiwniosSockOpt(CAiwniosSock* _s, I64 level, I64 optname, U8* optval, I64 optlen) {
   I64 s=_s->os_sock,val=1;
