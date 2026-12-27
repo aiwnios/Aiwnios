@@ -244,6 +244,7 @@ def run(args, folder, case, seed, fault=None):
     phase, last, last_move = "boot", None, 0
     start = phase_start = time.monotonic()
     x11_stats = None
+    last_x11_capture = 0.0
     has_capture = args.video == "x11" and fault is None and bool(shutil.which("import") or shutil.which("magick"))
     log_path = folder / "run.log"
     with guest(args.command, drive, log_path, video=args.video) as proc:
@@ -252,7 +253,11 @@ def run(args, folder, case, seed, fault=None):
             stage = read(drive / "TalonsProgress")
             if stage and stage != phase:
                 phase, phase_start = stage, now
-            if has_capture and x11_stats is None and (drive / "TalonsProbe0").exists():
+            if (has_capture
+                    and (x11_stats is None or x11_stats[0] < 4 or x11_stats[1] < 500)
+                    and (drive / "TalonsProbe0").exists()
+                    and now - last_x11_capture >= 0.2):
+                last_x11_capture = now
                 x11_stats = capture_x11_stats()
             current = state(drive / "TalonsState")
             if current is not None and (last is None or current[0] != last[0]):
