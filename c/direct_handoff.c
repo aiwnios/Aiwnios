@@ -354,8 +354,10 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   // Borrow the declared signature for both JIT return ABI selection and
   // JVM AOT export. Top-level thunks have no function signature.
   acc->backend_user_data4 = (intptr_t)m->fun;
-  acc->backend_user_data5 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
-  if (m->is_aot) {
+  int is_aot = (m->is_aot & 1) != 0;
+  int has_raw_bytes = (m->is_aot & 2) != 0;
+  acc->backend_user_data5 = is_aot ? (intptr_t)m->glbl_ht : 0;
+  if (is_aot) {
     const AirAbiProfile *target = air_abi_target_current_profile();
     if (target) {
       cc2->target_abi = *target;
@@ -365,20 +367,21 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
 #if AIWN_ARCH_E2K || defined(AIWN_JVM_HCRT_PROBE)
   // e2k packet placement needs the published entry residue even with AOT
   // inlining disabled. JVM capture uses the same offset for IET_MAIN.
-  acc->backend_user_data3 = m->is_aot ? m->aot_rip : 0;
+  acc->backend_user_data3 = is_aot ? m->aot_rip : 0;
 #endif
   if (air_aot_modules) {
-    acc->backend_user_data1 = m->is_aot ? (intptr_t)m->glbl_ht : 0;
-    acc->backend_user_data2 = m->is_aot ? (intptr_t)m->fun : 0;
-    acc->backend_user_data3 = m->is_aot ? m->aot_rip : 0;
+    acc->backend_user_data1 = is_aot ? (intptr_t)m->glbl_ht : 0;
+    acc->backend_user_data2 = is_aot ? (intptr_t)m->fun : 0;
+    acc->backend_user_data3 = is_aot ? m->aot_rip : 0;
   }
-  // The old __HC_ICAdd_RawBytesEx consumed the assembler's relocation array
-  // when it built the IC_RAW_BYTES node.  Do the same here, still inside the
-  // single handoff crossing, so the backend sees misc4 exactly as before.
-  for (int32_t e = 1; e < cc2->ir->n_order; e++) {
-    CIRNode *nd = CIR_AT(cc2->ir, cc2->ir->order[e]);
-    if (nd->op == IC_RAW_BYTES && nd->integer)
-      nd->misc4 = asm_reloc_take((char *)(uintptr_t)nd->integer);
+  // Only walk for inline-asm relocation tables when IC_RAW_BYTES was emitted;
+  // 99.9% of compiles pay O(1) absolute zero-copy handoff.
+  if (has_raw_bytes) {
+    for (int32_t e = 1; e < cc2->ir->n_order; e++) {
+      CIRNode *nd = CIR_AT(cc2->ir, cc2->ir->order[e]);
+      if (nd->op == IC_RAW_BYTES && nd->integer)
+        nd->misc4 = asm_reloc_take((char *)(uintptr_t)nd->integer);
+    }
   }
   return 0;
 }

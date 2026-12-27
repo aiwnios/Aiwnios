@@ -492,15 +492,6 @@ U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_
   //Code contexts share one CIRArray per CCmpCtrl: restrict order[] to the
   //active context before any of the walks below use it.
   CirOrderRebuild(cc,head);
-#ifndef TARGET_E2K
-  // Collect only the inline-asm blobs present in this compile's IR.  The
-  // emission site attached each blob to its IC_LABEL node's HolyC-only misc4.
-  for(oi=arr->n_order-1;oi>=1;oi--) {
-    cur=arr->node[arr->order[oi]];
-    if(cur->type==IC_LABEL&&cur->ic_dim)
-      AiwnAsmBlobAdd(cur->ic_dim(CAiwniosAOTBlob *));
-  }
-#endif
   // Preserve the legacy literal rewrite only for backends that need it.
   // AIR and Cranelift lower typed integer-to-float conversion themselves.
   if(!backend_owns_opt)
@@ -557,11 +548,19 @@ skip_convert:;
   //the parser instead let that pass rewrite the offset of an Fs/Gs load
   //nested in a floating-point expression into an F64 literal, which the
   //backend correctly rejects.  Build it here in the compile's context.
+  // Single forward pass for inline-asm blobs + IC_FS/IC_GS segment offsets.
   Bool order_dirty=FALSE;
-  for(oi=arr->n_order-1;oi>=1;oi--) {
+  Bool has_raw_bytes=FALSE;
+  for(oi=1;oi<arr->n_order;oi++) {
     CIRNode *ci;
     CHash *fsh;
     cur=arr->node[arr->order[oi]];
+#ifndef TARGET_E2K
+    if(cur->type==IC_LABEL&&cur->ic_dim)
+      AiwnAsmBlobAdd(cur->ic_dim(CAiwniosAOTBlob *));
+#endif
+    if(cur->type==HC_C_RAW_BYTES)
+      has_raw_bytes=TRUE;
     if(cur->type==IC_FS||cur->type==IC_GS) {
       if(cur->type==IC_GS)
 	fsh=HashFind("__Gs",Fs->hash_table,HTT_FUN);
@@ -892,6 +891,8 @@ next_raw:;
   hm.is_aot=0;
   if(cc->flags&CCF_AOT_COMPILE)
     hm.is_aot=1;
+  if(has_raw_bytes)
+    hm.is_aot|=2;
   // The offset pass leaves mlst on the LAST member; the prologue always
   // starts from the head of the function's argument list.
   AiwniosPrologue(cc,hm.fun_size,hm.mlst,hm.argc);
@@ -1204,8 +1205,8 @@ next_raw:;
 U8 *COCCompile(CCmpCtrl *cc,I64 *_code_size,CDbgInfo **_dbg,I64 *_type) {
   CIRArray *arr=cc->ir;
   CIRNode *rpn;
-  CirOrderRebuild(cc,cc->coc.coc_ir_head);
-  rpn=arr->node[arr->order[arr->n_order-1]]; //last in execution order
+  // Last node in execution order is head->next in O(1); AiwniosCompile owns CirOrderRebuild.
+  rpn=arr->node[cc->coc.coc_ir_head->next];
   if(rpn->type==IC_RET&&_type)
     *_type=AssignRawTypeToNode(cc,cc->ir->node[rpn->next])->raw_type;
   U8 *mc=AiwniosCompile(cc,_code_size,_dbg,FALSE);

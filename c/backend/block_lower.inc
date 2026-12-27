@@ -1019,10 +1019,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #endif
 
   /* ---- Pass 1: compact execution order + pre-scan metadata ---- */
-  int *nodes = (int *)malloc((size_t)n * sizeof *nodes);
+  int nodes_stk[256];
+  int *nodes = n <= 256 ? nodes_stk : (int *)malloc((size_t)n * sizeof *nodes);
   if (!nodes) { al->err = "oom nodes"; return 0; }
   int nnodes = 0;
   int has_pinned = 0, regvar_regs[AIWN_MAX_REG_VAR + 1] = {0}, label_nodes = 0;
+  int has_data_nodes = 0, has_sub_call = 0, has_sc = 0, has_relcmp = 0;
   int64_t statics_size = 0, min_off = 0;
   int dbg_min = 0, dbg_max = 0;
   unsigned argc = info->param_count > 0 ? (unsigned)info->param_count : 0;
@@ -1030,7 +1032,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   uint32_t *pro_args = (!info->has_cur_fun && argc > 32)
       ? (uint32_t *)malloc((size_t)argc * sizeof *pro_args)
       : pro_args_stk;
-  if (!pro_args) { free(nodes); al->err = "oom pro_args"; return 0; }
+  if (!pro_args) { if (nodes != nodes_stk) free(nodes); al->err = "oom pro_args"; return 0; }
   unsigned npro_args = 0;
   for (uint32_t w = 1; w < (uint32_t)n; w++) {
     if (!ir->order[w]) continue;
@@ -1046,6 +1048,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       if (nd->line > dbg_max) dbg_max = nd->line;
     }
     if (nd->op == IC_LABEL && CL_NODE_MISC(nd)) label_nodes++;
+    else if (nd->op == IC_STR || nd->op == IC_RELOC || nd->op == IC_GLOBAL ||
+             nd->op == IC_BOUNDED_SWITCH || nd->op == IC_UNBOUNDED_SWITCH)
+      has_data_nodes = 1;
+    else if (nd->op == IC_SUB_CALL) has_sub_call = 1;
+    else if (nd->op == IC_AND_AND || nd->op == IC_OR_OR) has_sc = 1;
+    else if (is_relcmp(nd->op)) has_relcmp = 1;
     if (nd->op == IC_RAW_BYTES) {
       uint64_t cregs = 0, cmeta = 0;
       int valid = AirAsmContractFind((const void *)(uintptr_t)nd->integer,
@@ -1102,6 +1110,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     air_data_push(al, d, NULL, (size_t)statics_size);
     al->statics_idx = (size_t)(al->ndata - 1);
   }
+  if (has_data_nodes)
   for (int k = 0; k < nnodes; k++) {
     const CLFlatNode *nd = FLAT_AT(nodes[k]);
     if (nd->op == IC_STR && !al->strings_on_heap && CL_NODE_MISC(nd) &&
@@ -1148,11 +1157,12 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   if (argc > al->f.param_cap) {
     unsigned nc = argc < 16 ? 16 : argc * 2;
     uint8_t *p = (uint8_t *)realloc(al->f.param_f64, nc);
-    if (!p) { if (pro_args != pro_args_stk) free(pro_args); free(nodes); al->err = "oom params"; return 0; }
+    if (!p) { if (pro_args != pro_args_stk) free(pro_args); if (nodes != nodes_stk) free(nodes); al->err = "oom params"; return 0; }
     al->f.param_f64 = p;
     al->f.param_cap = nc;
   }
-  int *praw = (int *)calloc(argc ? argc : 1, sizeof *praw);
+  int praw_stk[32] = {0};
+  int *praw = argc > 32 ? (int *)calloc(argc, sizeof *praw) : praw_stk;
   int pkind_stk[32], *pkind = argc > 32 ? (int *)calloc(argc, sizeof *pkind) : pkind_stk;
   int64_t poff_stk[32], *poff = argc > 32 ? (int64_t *)calloc(argc, sizeof *poff) : poff_stk;
   if (info->has_cur_fun) {
@@ -1179,6 +1189,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       memset(al->label_map, 0, (size_t)al->label_map_cap * sizeof *al->label_map);
     }
   }
+  if (label_nodes > 0)
   for (int k = 0; k < nnodes; k++) {
     const CLFlatNode *nd = FLAT_AT(nodes[k]);
     if (nd->op != IC_LABEL || !CL_NODE_MISC(nd)) continue;
@@ -1192,7 +1203,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           if (pro_args != pro_args_stk) free(pro_args);
           if (pkind != pkind_stk) free(pkind);
           if (poff != poff_stk) free(poff);
-          free(nodes); free(praw); al->err = "oom labels"; return 0;
+          if (nodes != nodes_stk) free(nodes); if (praw != praw_stk) free(praw); al->err = "oom labels"; return 0;
         }
         al->labels = p;
         al->labelcap = nc;
@@ -1205,19 +1216,25 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     al->labels[found].last_k = k;
   }
 
-  int *sub_ids = (int *)calloc((size_t)nnodes + 1, sizeof *sub_ids);
-  unsigned *sub_cont_blk = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sub_cont_blk);
+  int *sub_ids = NULL;
+  unsigned *sub_cont_blk = NULL;
   int nsub = 0;
-  for (int k = 0; k < nnodes; k++)
-    if (FLAT_AT(nodes[k])->op == IC_SUB_CALL) sub_ids[k] = ++nsub;
+  if (has_sub_call) {
+    sub_ids = (int *)calloc((size_t)nnodes + 1, sizeof *sub_ids);
+    sub_cont_blk = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sub_cont_blk);
+    for (int k = 0; k < nnodes; k++)
+      if (FLAT_AT(nodes[k])->op == IC_SUB_CALL) sub_ids[k] = ++nsub;
+  }
 
-  int *sc_kind = (int *)calloc((size_t)nnodes + 1, sizeof *sc_kind);
-  int *sc_op_at = (int *)calloc((size_t)nnodes + 1, sizeof *sc_op_at);
-  int *sc_op_for_rhs = (int *)calloc((size_t)nnodes + 1, sizeof *sc_op_for_rhs);
-  unsigned *sc_phi = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_phi);
-  unsigned *sc_after_fix = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_after_fix);
-  unsigned *sc_skip_fix = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_skip_fix);
-  {
+  int *sc_kind = NULL, *sc_op_at = NULL;
+  unsigned *sc_phi = NULL, *sc_after_fix = NULL, *sc_skip_fix = NULL;
+  if (has_sc) {
+    sc_kind = (int *)calloc((size_t)nnodes + 1, sizeof *sc_kind);
+    sc_op_at = (int *)calloc((size_t)nnodes + 1, sizeof *sc_op_at);
+    int *sc_op_for_rhs = (int *)calloc((size_t)nnodes + 1, sizeof *sc_op_for_rhs);
+    sc_phi = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_phi);
+    sc_after_fix = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_after_fix);
+    sc_skip_fix = (unsigned *)calloc((size_t)nnodes + 1, sizeof *sc_skip_fix);
     int *sim = (int *)malloc((size_t)(nnodes > 0 ? nnodes : 1) * sizeof *sim);
     int top = 0, sim_base[64], sim_beg[64], sim_d = 0;
     for (int k = 0; k < nnodes; k++) {
@@ -1263,15 +1280,18 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     free(sc_op_for_rhs);
   }
 
-  unsigned char *chain = (unsigned char *)calloc((size_t)n + 1, 1);
-  for (int k = 0; k < nnodes; k++) {
-    int r = nodes[k];
-    if (!is_relcmp(FLAT_AT(r)->op) || r <= 1) continue;
-    uint32_t nx = CL_IrPrevExec(ir, (uint32_t)r);
-    uint32_t nxt = nx == CL_NODE_NONE ? CL_NODE_NONE : CL_IrLink(ir, FLAT_AT(nx)->fwd);
-    if (nxt == CL_NODE_NONE || nxt >= (uint32_t)n || !is_relcmp(FLAT_AT(nxt)->op)) continue;
-    uint32_t a1 = CL_IrLink(ir, FLAT_AT(r)->arg1);
-    if (a1 != CL_NODE_NONE && a1 < (uint32_t)n) chain[a1] = 1;
+  unsigned char *chain = NULL;
+  if (has_relcmp) {
+    chain = (unsigned char *)calloc((size_t)n + 1, 1);
+    for (int k = 0; k < nnodes; k++) {
+      int r = nodes[k];
+      if (!is_relcmp(FLAT_AT(r)->op) || r <= 1) continue;
+      uint32_t nx = CL_IrPrevExec(ir, (uint32_t)r);
+      uint32_t nxt = nx == CL_NODE_NONE ? CL_NODE_NONE : CL_IrLink(ir, FLAT_AT(nx)->fwd);
+      if (nxt == CL_NODE_NONE || nxt >= (uint32_t)n || !is_relcmp(FLAT_AT(nxt)->op)) continue;
+      uint32_t a1 = CL_IrLink(ir, FLAT_AT(r)->arg1);
+      if (a1 != CL_NODE_NONE && a1 < (uint32_t)n) chain[a1] = 1;
+    }
   }
 
   /* Patch list for forward jumps to CIR labels (label_idx -> block patched after loop) */
@@ -1408,7 +1428,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #endif
 
   /* ---- Main CIR lowering walk ---- */
-  AirVal *stack = (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
+  AirVal stack_stk[256];
+  AirVal *stack = (nnodes + 16 <= 256) ? stack_stk : (AirVal *)malloc(((size_t)nnodes + 16) * sizeof *stack);
   if (!stack) { al->err = "oom stack"; goto fail; }
   int sp = 0, base_sp = 0, scope_sp[64], scope_d = 0;
   unsigned scope_phi[64];
@@ -1439,7 +1460,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     /* Short-circuit merge (&& / ||) */
-    if (sc_op_at[k]) {
+    if (sc_op_at && sc_op_at[k]) {
       int rhs = sc_op_at[k] - 1;
       if (sp < 1) { al->err = "sc rhs underflow"; goto fail_stack; }
       AirVal rv = stack[--sp];
@@ -1464,7 +1485,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     /* Short-circuit begin (&& / ||) */
-    if (sc_kind[k]) {
+    if (sc_kind && sc_kind[k]) {
       if (sp < 1) { al->err = "sc lhs underflow"; goto fail_stack; }
       AirVal lhs = stack[--sp];
       unsigned c = air_boolify(al, &lhs);
@@ -2073,7 +2094,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       AirVal right = stack[--sp], left = stack[--sp];
       int rr = right.raw;
       // Grouped equality consumes the Boolean, not a stale chain operand.
-      int keep = chain[r] || (nd->flags & ICF_PUSH_CMP);
+      int keep = (chain && chain[r]) || (nd->flags & ICF_PUSH_CMP);
       int link = keep || left.chain_hi != 0;
       if (!link && (is_f64(left.raw) || is_f64(rr))) {
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
@@ -3000,7 +3021,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
 #ifdef AIWN_HAVE_HOLYC_REGVA
       if (regva && cnt <= REGVA_WORDS && k + 1 < nnodes &&
-          !sc_op_at[k + 1] && !sc_kind[k + 1]) {
+          (!sc_op_at || !sc_op_at[k + 1]) && (!sc_kind || !sc_kind[k + 1])) {
         const CLFlatNode *call = FLAT_AT(nodes[k + 1]);
         if ((call->op == IC_CALL || call->op == __IC_CALL) &&
             call->length >= 2 && sp >= call->length) {
@@ -3385,7 +3406,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   if (!al->f.has_setjmp && al->f.ncalls)
     (void)air_optimize_tail_recursion_ex(&al->f, 0, is_void_ret);
 
-  free(stack);
+  if (stack != stack_stk) free(stack);
   free(lbl_patches);
   free(laddr_patches);
   free(sub_patches);
@@ -3400,8 +3421,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   if (pro_args != pro_args_stk) free(pro_args);
   if (pkind != pkind_stk) free(pkind);
   if (poff != poff_stk) free(poff);
-  free(praw);
-  free(nodes);
+  if (praw != praw_stk) free(praw);
+  if (nodes != nodes_stk) free(nodes);
   if (!al->f.skip_verify && !air_valid(&al->f)) { al->err = "air_valid failed"; return 0; }
   unsigned narrowed=air_narrow_store_values(&al->f);
   if (narrowed && aiwn_env_snapshot().block_trace) {
@@ -3412,7 +3433,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
   return 1;
 
 fail_stack:
-  free(stack);
+  if (stack != stack_stk) free(stack);
 fail:
   free(lbl_patches);
   free(laddr_patches);
@@ -3428,8 +3449,8 @@ fail:
   if (pro_args != pro_args_stk) free(pro_args);
   if (pkind != pkind_stk) free(pkind);
   if (poff != poff_stk) free(poff);
-  free(praw);
-  free(nodes);
+  if (praw != praw_stk) free(praw);
+  if (nodes != nodes_stk) free(nodes);
   return 0;
 #undef FLAT_AT
 #undef FLAT_PREV
