@@ -1167,8 +1167,7 @@ typedef struct {
   uint8_t ret_void;
 } BootSym;
 #define BS_IS_VOID(fn)                                                         \
-  (__builtin_types_compatible_p(__typeof__(fn), void(int64_t *)) ||            \
-   __builtin_types_compatible_p(__typeof__(fn), void(uint64_t *)))
+  _Generic((fn), void (*)(int64_t *): 1, void (*)(uint64_t *): 1, default: 0)
 #define BS(name, fn, arity) {name, (void *)(fn), arity, 0, (uint8_t)BS_IS_VOID(fn)}
 #define BSN(name, fn, arity) {name, (void *)(fn), arity, 1, 0}
 

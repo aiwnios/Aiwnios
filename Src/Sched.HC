@@ -110,7 +110,7 @@ static U0 SchedPatchBpts(CTask *task, Bool enable) {
       WriteProtectMemCpy(bp->addr, enable ? &op : &bp->val, SCHED_BPT_SZ);
 }
 #else
-#  define SchedPatchBpts(task, enable)
+static U0 SchedPatchBpts(CTask *, Bool) {}
 #endif
 
 U0 TaskContextRestore(CTask *task) {

@@ -1160,7 +1160,7 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
 
   air_reset_ctx(al);
   al->e2k_heap = heap;
-  if (!air_lower_full(al, cc, ir, info, RT_UNDEF)) {
+  if (!air_lower_full(al, cc, ir, info)) {
     why = al->err ? al->err : "e2k CIR lowering failed";
     goto fail;
   }

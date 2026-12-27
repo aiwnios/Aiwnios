@@ -10,7 +10,7 @@ Aiwnios is a self-hosting HolyC compiler and TempleOS runtime powered by **AIR**
 
 ## Quick Start
 
-Requires a C11 compiler (`gcc`, `clang`, or `lcc` on E2K), SDL2 development headers, `python3`, and `bazelisk` (Bazel `9.3.3` via [`.bazelversion`](.bazelversion); pass `--cmake` to use CMake instead, or run `nix develop` for a preconfigured shell):
+Requires a C23 compiler (`gcc`, `clang`, or `lcc` on E2K — `-std=gnu23`), SDL2 development headers, `python3`, and `bazelisk` (Bazel `9.3.3` via [`.bazelversion`](.bazelversion); pass `--cmake` to use CMake instead, or run `nix develop` for a preconfigured shell):
 
 ```sh
 git clone --recurse-submodules https://github.com/aiwnios/Aiwnios.git && cd Aiwnios

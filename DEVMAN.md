@@ -33,8 +33,8 @@ The legacy per-architecture `*_backend.c` emitters, RPN register-spilling passes
 - [`block_lower.inc`](c/backend/block_lower.inc): lowers typed `CIRArray` nodes into AIR blocks, values, loops, switches, branchless `AIR_SELECT` ternaries/Elvis, and exits (`vendor/air/include/air/block_ir.h`), using compact `air_dsl.h`-style `AE_*` lowering macros.
 - [`tier.inc`](c/backend/tier.inc) & `vendor/air/include/air/tier.h`: multi-arch multi-tier JIT (`T0` baseline → `T1` lean flags + certified SLP + `FAST` list schedule + live PGO instrumentation → `T2` adds PGO/unroll-gated `CFG_THREAD | VECTOR_SSA | VAR_HOME_REUSE | ICACHE_LAYOUT`, LICM, and `EGRAPH` on non-x86; opt-in `T3` adds remat, graph regalloc, and jump-threading) across `x86_64` SysV/Win64, `aarch64`, `riscv64`, `s390x`, and `e2k`.
 - `c/aiwn_pgo.h`, `c/runtime.c` (merged PGO/sound/dbg), [`targets.inc`](c/backend/targets.inc), and `vendor/air/include/air/pgo.h`: 3-phase `AIPGO001` basic-block count + Q16 branch probability PGO pipeline for both AOT (`AIWN_PGO=1`) and live Tier-1→Tier-2 JIT promotion.
-- `c/aiwn_sort.h` & `vendor/air/include/air/sort.h`: zero-dependency, deterministic, stable hybrid **Powersort + Driftsort run detection + E2K-prioritized branchless Fluxsort/Quadsort** replacing `libc qsort` across compiler and runtime hot paths.
-- `c/aiwn_dsl.h`: clean, readable Whitney-style C11 / GNU-C DSL (modeled on `vendor/air/apl/{apl,air}_dsl.h`): `P`/`PV`/`PG`, variadic `DO`/`DOi`/`DOr`/`DO_REV`/`FOREACH_QUE`, `SW`/`CS`/`CD`, `AIWN_MIN`/`MAX`/`CLAMP`/`BETWEEN`/`IN`/`SWAP`, `AIWN_LOAD_AS`/`STORE_AS`, `AIWN_VEC_GROW`/`AIWN_VEC_GROW_MIN`, and `AIWN_AUTO_FREE`.
+- `c/aiwn_sort.h` → `vendor/air/include/air/sort.h`: thin alias delegating to AIR's single-source-of-truth stable branchless **Fluxsort + Powersort + Quadsort** (`AIR_DEFINE_SORT`).
+- `c/aiwn_dsl.h`: clean, readable Whitney-style C23 / GNU-C DSL (modeled on `vendor/air/apl/{apl,air}_dsl.h`): `P`/`PV`/`PG`, variadic `DO`/`DOi`/`DOr`/`DO_REV`/`FOREACH_QUE`, `SW`/`CS`/`CD`, `AIWN_MIN`/`MAX`/`CLAMP`/`BETWEEN`/`IN`/`SWAP`, `AIWN_LOAD_AS`/`STORE_AS`, `AIWN_VEC_GROW`/`AIWN_VEC_GROW_MIN`, and `AIWN_AUTO_FREE`.
 
 The target code generators themselves live in [the pinned `vendor/air` submodule](docs/BUILD_AND_TEST.md#air-submodule).
 
@@ -42,7 +42,7 @@ The target code generators themselves live in [the pinned `vendor/air` submodule
 
 ## 4. Architecture & OS Abstractions
 
-Target capabilities are centralized in pure GNU C headers rather than generated config files:
+Target capabilities are centralized in pure GNU C23 (`-std=gnu23`) headers rather than generated config files (and the window icon uses `img/aiwnios_logo.bmp` via C23 `#embed` with a `.incbin` fallback for E2K LCC 1.29.16, loaded directly by `SDL_LoadBMP_RW`; `<SDL2/SDL.h>` is decoupled from `c/aiwn.h` into only the 4 files that call SDL):
 
 - **Target/OS predicates**: `c/aiwn_arch.h` derives `AIWN_ARCH_*`, `AIWN_OS_*`, `AIWN_CAP_*`, `AIWN_CLEAR_CACHE`, and `aiwn_regvar_valid()` directly from compiler-predefined macros (zero generated headers).
 - **Platform runtime**: `c/platform/` isolates OS-specific memory, VFS, multicore, and debugger implementations:
