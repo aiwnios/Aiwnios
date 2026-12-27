@@ -131,7 +131,9 @@ U0 RunTernaryStmtExprTests() {
 
   // Verify locals declared inside ({ ... }) cannot leak outside (must fail compile)
   g_ts_leak_reached = 0;
+  Silent(ON);
   ExePrint("I64 _BadLeak() { ({ I64 leaked_x = 1; leaked_x; }); return leaked_x; }\ng_ts_leak_reached = 1;\n");
+  Silent(OFF);
   if (g_ts_leak_reached != 0) {
     "FAIL STMTEXPR_LOCAL_LEAKED\n";
     ExitAiwnios(1);
