@@ -59,7 +59,8 @@ set(COMP_OPTS
   -Wnull-dereference
 )
 target_compile_definitions(aiwnios PRIVATE
-  _GNU_SOURCE=1)
+  _GNU_SOURCE=1
+  AIWN_LOGO_BMP_PATH="${CMAKE_SOURCE_DIR}/img/aiwnios_logo.bmp")
 if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
   list(APPEND COMP_OPTS
     -fno-signaling-nans
@@ -197,7 +198,10 @@ if (AIWN_ARCH_E2K)
   set(_air_root "${AIWN_AIR_DIR}")
   include("${_air_root}/cmake/E2kBackend.cmake")
   air_attach_e2k_backend(backend_c)
-  target_compile_definitions(backend_c PRIVATE AIR_E2K_ONLY=1)
+  target_sources(backend_c PRIVATE "${_air_root}/src/tier.c")
+  target_compile_definitions(backend_c PRIVATE
+    AIR_E2K_ONLY=1
+    AIR_NO_X64_SYSV=1 AIR_NO_X64_WIN64=1 AIR_NO_RISC=1 AIR_NO_S390X=1 AIR_NO_WASM=1)
   # Only the native host needs the Linux entry gate. Keep it separate
   # from C-only warning/ABI flags and from cross-host AIR code emission.
   add_library(aiwn_e2k_gateway OBJECT "${_air_root}/src/e2k_gateway.S")

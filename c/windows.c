@@ -91,11 +91,14 @@ static void _DrawWindowNew(void) {
   const int logo_len = (int)sizeof aiwnios_logo_bmp;
 #  else
   /* E2K LCC 1.29.16 supports -std=gnu23 and .incbin, not #embed. */
+#  ifndef AIWN_LOGO_BMP_PATH
+#    define AIWN_LOGO_BMP_PATH "img/aiwnios_logo.bmp"
+#  endif
   extern const unsigned char aiwnios_logo_bmp[];
   extern const unsigned char aiwnios_logo_bmp_end[];
-  __asm__(".section .rodata\n.globl aiwnios_logo_bmp, aiwnios_logo_bmp_end\n"
-          "aiwnios_logo_bmp:\n.incbin \"img/aiwnios_logo.bmp\"\n"
-          "aiwnios_logo_bmp_end:\n");
+  __asm__(".pushsection .rodata\n.globl aiwnios_logo_bmp, aiwnios_logo_bmp_end\n"
+          "aiwnios_logo_bmp:\n.incbin \"" AIWN_LOGO_BMP_PATH "\"\n"
+          "aiwnios_logo_bmp_end:\n.popsection\n");
   const int logo_len = (int)(aiwnios_logo_bmp_end - aiwnios_logo_bmp);
 #  endif
   SDL_RWops *rw = SDL_RWFromConstMem(aiwnios_logo_bmp, logo_len);
