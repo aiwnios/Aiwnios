@@ -49,6 +49,7 @@
 #    include <pthread_np.h>
 #    include <sys/param.h>
 #    include <sys/cpuset.h>
+#    include <sys/resource.h>
 #    include <sys/types.h>
 #    include <sys/umtx.h>
 #  elif defined(__linux__)
@@ -58,6 +59,7 @@
 #    include <sys/resource.h>
 #  elif defined(__NetBSD__)
 #    include <sched.h>
+#    include <sys/futex.h>
 #    include <sys/resource.h>
 #  elif AIWN_OS_BSD_WX
 #    include <sys/futex.h>
