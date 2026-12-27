@@ -103,8 +103,7 @@ jobs:
           esac
 
           # Compare the PR merge result against its base, or a push against
-          # its previous head. Preserve automatic JVM checks on pull requests.
-          if [ "$CI_EVENT" = "pull_request" ]; then; fi
+          # its previous head.
           before="$BASE_SHA"
           if [ -z "$before" ] || [ "$before" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null; then
             files=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
