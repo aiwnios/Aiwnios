@@ -35,6 +35,9 @@
   - Hooked wide-op AA (`AIWN_AIR_VECTOR_AA`, default ON in AOT + T1/T2/T3) and opt-in declared-scalar HolyC TBAA (`AIWN_AIR_TBAA`, default OFF for HolyC bit-punning compatibility) into `c/backend/{options.inc,ir.inc,tier.inc,block_lower.inc}`, automatically disabling TBAA on lvalue/pointer `IC_TYPECAST`, explicit `reg`/`noreg` functions (`CLSF_EXPLICIT_REG` in `c/parser.c` and `Cf_EXPLICIT_REG` / `HC_CF_EXPLICIT_REG` in `Src/PrsVar.HC` + `c/hc_ir_mirror.h`), and inline `asm {}` without a memory-transparent Assemblair contract (`memory == 0`).
   - Eliminated quadratic/repeated backend lowering walks in `c/`: frontend-populated `CHashFun.param_slots[]` (`c/optpass.c`) & `f64_arg_mask` (`c/parser.c`), single-`HashFind` `CL_FunNamedLookup()` + `CL_FunArgDefaults()` (`c/backend/symbols.inc`), Pass-1 `__IC_ARG` capture (removing `CL_ProArgCount`/`CL_ProArgIndex` rescans), and O(1) `air_data_map` in `c/backend/block_lower.inc`.
   - Eliminated OpenBSD 8.0 `mquery`→`mmap(MAP_FIXED)` TOCTOU via single-threaded `obsd_reserve_low_code_arena()` constructor (`c/platform/mem_bsd_wx.inc`), landed 1-slab wide SSA + per-tier `AirSsaCaps` (zero-alloc T1 bitset SSA), and enabled `T1 REMAT | VAR_HOME_REUSE`.
+- [x] **Multi-arch runtime ISA probing, vector codegen, call-threading, and Linux glibc enforcement:**
+  - AIR: runtime CPU feature probing (`AT_HWCAP`/`stfle`/`riscv_hwprobe`/macOS `sysctlbyname`), `AirTargetSimdCaps` + VPlan autovectorization wiring, and native codegen for AArch64 ARMv8.1+ LSE (`LDADDAL`/`LDCLRAL`/`LDSETAL`/`LDEORAL`/`CASAL`), RV64 `Zba` (`sh1/2/3add`)/`Zbb` (`sext.b/h`, `zext.h`)/`RVV 1.0`, and s390x `z196` (3-op `AGRK`/`SGRK`/`NGRK`/`OGRK`/`XGRK`, branchless `LOCGR`) + `z13`/`z14` (`LOCGHI`, 128-bit `VX`/`VXE` SIMD); plus `air_cfg_thread_calls()` CFG return-var tail-call threading and standalone multi-arch AIR CI (`vendor/air/.github/workflows/air-isa-ext.yml`).
+  - Aiwnios: enabled `air_isa_features()` runtime ISA probing across x86-64/AArch64/RV64/s390x (`c/backend/block_lower.inc`), switched native AArch64 `HCRT2.BIN` LTO to `-march=native -ffixed-x28`, fixed `<SDL.h>` include consistency (`c/main.c`, `c/fs.c`) for E8C2/custom SDK builds, and enforced real GNU libc (`glibc`) on Linux with 3-layer musl/`gcompat` rejection (`c/aiwn_arch.h`, `CMakeLists.txt`, `scripts/build-native.sh --glibc-toolchain`).
 - [ ] **Next real-C `aircc` hillclimb targets:** (1) `stbir__resample_horizontal_downsample` `case 4:` 4×F32 SLP + `stb` decode/encode SIMD; (2) `2×F64` SLP `AIR_V128_LANE_MEM` `imm=8` pointer/arg matching & `kissfft` `kf_bfly4` F32 complex SIMD.
 
 ## Backend JIT tests
@@ -49,7 +52,7 @@
 
 ## Native sorting
 
-- [x] Measure typed Aiwnios/AIR and HolyC sorts against maintained and textbook baselines on the full x86-64 input grid. See [measurements and remaining tuning candidates](SORT_BENCHMARK.md).
+- [x] Replaced libc `qsort` with `vendor/air/include/air/sort.h` (direct include, no wrapper) and hardened `Src/QSort.HC` + `Demo/MultiCore/MPRadix.HC` (`probe8` run recovery, Z3 sort proofs in `docs/AIWN_SORT_CORRECTNESS.md`).
 
 ## Tinkwanios compatibility
 

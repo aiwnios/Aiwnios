@@ -7,17 +7,22 @@ Platform-specific notes, cross-compilation targets, and common CLI flags for Aiw
 | Target | OS / Environment | Highlights |
 |---|---|---|
 | `x86_64` | Linux, Windows 8+/10+/11, FreeBSD, OpenBSD, NetBSD, Haiku | Full LTO on both `aiwnios` and 100% of `HCRT2.BIN` (`clang` + `mold`/`lld` + `cmake/hcrt_bin.ld`), frame-relative LLVM GEP emission, Agner Fog x64 opcode/i-cache v2 scheduling, 100% `UAsmX64` disassembly parity (`264,290/264,290` via `tools/audit_uasm_parity.py`), Linux `io_uring` (`SINGLE_ISSUER`/`DEFER_TASKRUN`), Windows 11 `IoRing` + Win32 `NtCreateTimer2` & `NtCreateFile`, Sockets API v2 (`epoll`/`kqueue`), BSD twin-mapping W^X B-trees, Haiku `<OS.h>` areas |
-| `aarch64` | Linux, macOS (Apple Silicon) | Reserved `x28` TLS (`-ffixed-x28`) on Linux/macOS, 100% Full-LTO `HCRT2.BIN` on Linux Clang, `MAP_JIT` W^X (`pthread_jit_write_protect_np`) on macOS |
-| `riscv64` | Linux (`RV64IMAFDC` / `LP64D`) | `-fno-omit-frame-pointer` for `Caller()`/`CallerRep`, native or `qemu-riscv64` |
+| `aarch64` | Linux, macOS (Apple Silicon) | Reserved `x28` TLS (`-ffixed-x28`) on Linux/macOS, runtime ARMv8.1+ LSE atomic probing (`AT_HWCAP` / macOS `FEAT_LSE`), 100% Full-LTO `HCRT2.BIN` on Linux Clang (`-march=native`), `MAP_JIT` W^X (`pthread_jit_write_protect_np`) on macOS |
+| `riscv64` | Linux (`RV64IMAFDC` / `LP64D`) | `-fno-omit-frame-pointer` for `Caller()`/`CallerRep`, runtime `Zba`/`Zbb`/`RVV 1.0` probing (`riscv_hwprobe` / `AT_HWCAP`) wired to VPlan autovectorization, native or `qemu-riscv64` |
 | `e2k` | Elbrus Linux (v5+ / E8C2) | 6-wide VLIW packet scheduler with cluster-balancing, nested PLS0 hyperblock if-conversion, counted-loop unrolling/packed ops, `%lsr1` hardware loops, native CMake/`lcc` build verification ([E2K guide](E2K_PORT.md), [pipeline notes](E2K_PIPELINE_OPTIMIZATIONS.md)) |
-| `s390x` | Linux on Z (`z10+`) | Big-endian ELF ABI, transparent `.u8[0]` sub-word windows ([s390x guide](S390X_PORT.md)) |
+| `s390x` | Linux on Z (`z10+`) | Big-endian ELF ABI, transparent `.u8[0]` sub-word windows, runtime `z196`/`z13`/`z14` (`STFLE` + `AT_HWCAP`) probing for 3-op distinct ops, branchless `LOCGR`/`LOCGHI`, and 128-bit `VX`/`VXE` VPlan autovectorization ([s390x guide](S390X_PORT.md)) |
 | `wasm64` | Chromium 137+, Firefox 153+, Node.js 26 | Native `memory64` JIT+AOT, zero x86 emulation, JSPI, `exnref`, SIMD128 ([Wasm64 guide](WASM_ARCHITECTURE.md)) |
 
 ## Native Platform Build Notes
 
 ### Linux (`x86_64`, `aarch64`, `riscv64`)
 
-Requires a C23 compiler (`gcc` or `clang`), `libsdl2-dev`, `libnuma-dev` (for the NUMA `IsValidPtr()` fast path on `x86_64`), `python3`, and `bazelisk` (or `cmake` + `ninja`):
+Requires **GNU libc (`glibc`)**, a C23 compiler (`gcc` or `clang`), `libsdl2-dev`, `libnuma-dev` (for the NUMA `IsValidPtr()` fast path on `x86_64`), `python3`, and `bazelisk` (or `cmake` + `ninja`).
+
+> **musl libc (Alpine, Void-musl, etc.) is NOT supported** (nor are `gcompat` runtime shims). Builds targeting musl are rejected at configure and compile time. On Alpine/musl hosts, install a standalone glibc toolchain/sysroot (e.g. a Bootlin `<arch>-glibc` toolchain) or build inside a glibc container/chroot, and pass `--glibc-toolchain <dir>` (or `AIWN_GLIBC_TOOLCHAIN=<dir>`):
+> ```sh
+> ./scripts/build-native.sh --cmake --glibc-toolchain /opt/glibc-toolchain --bootstrap
+> ```
 
 ```sh
 # Bazel (default) + HCRT2.BIN bootstrap -> build-native/aiwnios

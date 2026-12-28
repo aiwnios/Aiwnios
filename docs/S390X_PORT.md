@@ -1,6 +1,6 @@
 # Linux-on-Z (`s390x`) Port Architecture & Notes
 
-This document describes the 64-bit big-endian Linux-on-Z (`s390x`, z10+ ISA) port of AIR (`vendor/air`) and Aiwnios.
+This document describes the 64-bit big-endian Linux-on-Z (`s390x`, `z10` baseline with runtime `z196`/`z13`/`z14`/`z15`/`z16` feature probing) port of AIR (`vendor/air`) and Aiwnios.
 
 ## 1. z/Architecture ELF ABI & Register Assignment
 
@@ -24,6 +24,21 @@ This document describes the 64-bit big-endian Linux-on-Z (`s390x`, z10+ ISA) por
 - **Even-alignment requirement of `larl`**: z/Architecture `larl` always zeroes bit 0 of the target address. `AIR_DATA_ADDR` rounds odd byte addends down to an even `AIR_RELOC_S390X_REL` addend and emits `lay` for the odd 1-byte fixup.
 - **64-bit constants**: Full 64-bit immediates materialize via `iihf` + `iilf`, while 32-bit signed/unsigned ranges compact to `lghi`, `lgfi`, or `llilf`.
 - **Subword atomics**: 1-byte and 2-byte `AIR_ATOMIC_RMW` and `AIR_ATOMIC_CAS` align down to a 4-byte word and compute the big-endian lane shift `((4 - width) - (addr & 3)) * 8` around `csy`. `AIR_BITOP` addresses byte-indexed bitstrings directly (`bit >> 3`, `1 << (bit & 7)`), matching C `Bt`/`LBts` in `c/aiwn_asm.h`.
+
+## 2.5 Runtime ISA Probing & Modern z/Architecture Codegen (`z196`–`z16`)
+
+Both the host binary and AOT baseline remain `z10`-safe so binaries boot on any 64-bit Linux-on-Z system, while `vendor/air/src/cpu.c` probes host facilities at runtime (`getauxval(AT_HWCAP)` + userspace `stfle`) and `c/backend/block_lower.inc` feeds `air_isa_features(AIWN_MARCH, air_cpu_features(), ...)` into JIT/AOT compilation:
+
+| Generation / Flag | Probe Mechanism | AIR Feature Bit | Instructions / Passes Unlocked |
+|---|---|---|---|
+| `z10` (baseline) | Always | `0` | Classic 2-op ALU, branch-based select/setcc, scalar loops |
+| `z196` / `zEC12` | `HWCAP_S390_STFLE` (`1<<2`) + `stfle` bit 45 | `AIR_FEATURE_S390_Z196` | Distinct-operand 3-op ALU (`AGRK`, `SGRK`, `NGRK`, `OGRK`, `XGRK`) and branchless `LOCGR` (`AIR_SELECT` & fused `ICMP+SELECT`) |
+| `z13` (`LOC2`) | `stfle` bit 53 | `AIR_FEATURE_S390_LOC2` | Branchless `LOCGHI` for boolean materialization (`setcc`) |
+| `z13` (`VX`) | `HWCAP_S390_VX` (`1<<11`) | `AIR_FEATURE_S390_VX` | 128-bit Vector Facility (`v16..v19` scratch regs; `VL`, `VST`, `VLREP`, `VN`, `VNC`, `VO`, `VX`, `VA`, `VS`, `VML`, `VMN`, `VMX`, `VMNL`, `VMXL`, `VESL`, `VESRL`, `VESRA`, `VFA`/`VFS`/`VFM`/`VFD`/`VFMA` f64) + **VPlan counted-loop autovectorization** via `air/simd.h` |
+| `z14` (`VXE`) | `HWCAP_S390_VXE` (`1<<13`, gated on `VX`) | `AIR_FEATURE_S390_VXE` | Single-precision (`f32`) 128-bit vector arithmetic & `VFMASB` |
+| `z15` / `z16` (`VXE2`) | `HWCAP_S390_VXRS_EXT2` (`1<<15`, gated on `VX`) | `AIR_FEATURE_S390_VXE2` | Vector Enhancements Facility 2 (`-march=z15` / `-march=z16`) |
+
+Named `AIWN_MARCH` / `-march=` presets accepted by `air_isa_features()`: `native`, `z10`, `z196`, `zEC12`, `z13`, `z14`, `z15`, `z16`.
 
 ## 3. Transparent Little-Endian Sub-Word Windows
 
@@ -65,6 +80,12 @@ ctest --test-dir /tmp/build-air-s390x -V -R "air_s390x|air_api|air_text_api|air_
 # 2. Verify s390x runtime assembly & encoding:
 clang --target=s390x-linux-gnu -march=z10 -x assembler-with-cpp -c asm/swapctxS390X.s -o /tmp/swapctxS390X.o
 llvm-objdump -d /tmp/swapctxS390X.o
+
+# 3. Verify runtime ISA probing + z196/z13/z14 VX/VXE + VPlan autovectorization across QEMU CPU models:
+#    (using s390x-linux-gnu-gcc or Bootlin s390x-z13-glibc-bleeding-edge-toolchain)
+qemu-s390x -cpu max,vx=off /path/to/test_air_isa_ext                # z196 + LOC2 only
+qemu-s390x -cpu max,vxeh=off,vxeh2=off /path/to/test_air_isa_ext    # z13: + VX + VPlan autovec
+qemu-s390x -cpu max /path/to/test_air_isa_ext                       # z15/z16: + VXE + VXE2
 ```
 
-CI builds and tests the runtime once in an s390x container; the host step uses `tests/check_s390x.sh --gating-only` for source-level HolyC contracts, avoiding a second backend build.
+CI builds and tests the Aiwnios runtime once in an s390x container (and runs `tests/check_s390x.sh --gating-only` on the host); AIR's own multi-arch ISA matrix (`vendor/air/.github/workflows/air-isa-ext.yml`) independently verifies `test_air_isa_ext` across all three `qemu-s390x` CPU tiers.
