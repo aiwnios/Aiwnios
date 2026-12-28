@@ -4010,9 +4010,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   if (!al) { if (reason_out) *reason_out = "oom ctx"; return NULL; }
   air_reset_ctx(al);
 
-#if AIWN_ARCH_X86_64
-  /* Detect host x86-64 ISA features once via AIR's XGETBV-checked CPUID probe
-   * (or honor an explicit AIWN_MARCH override), respecting AIWN_NO_AVX. */
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64 || AIWN_ARCH_S390X
+  /* Detect host ISA features once via AIR's runtime probe (CPUID/XGETBV on
+   * x86-64, HWCAP/sysctl on AArch64, HWCAP/riscv_hwprobe on RV64,
+   * HWCAP/STFLE on s390x), or honor an explicit AIWN_MARCH override. */
   static int air_isa_inited = 0;
   static AirIsaFeatures air_isa = {0};
   if (!air_isa_inited) {
@@ -4021,11 +4022,13 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     const char *march = (isa_env.march && *isa_env.march) ? isa_env.march : "native";
     if (!air_isa_features(march, air_cpu_features(), &air_isa))
       air_isa_features("native", air_cpu_features(), &air_isa);
+#if AIWN_ARCH_X86_64
     if (aiwn_env_no_avx()) {
       air_isa.use_avx = 0;
-      air_isa.target_features &= (uint16_t)~(AIR_FEATURE_AVX2 | AIR_FEATURE_FMA3 |
+      air_isa.target_features &= ~(uint32_t)(AIR_FEATURE_AVX2 | AIR_FEATURE_FMA3 |
                                              AIR_FEATURE_X64_FMA3_AOT | AIR_FEATURE_AVX512F);
     }
+#endif
   }
   al->f.use_avx = air_isa.use_avx;
   al->f.target_features |= air_isa.target_features;
