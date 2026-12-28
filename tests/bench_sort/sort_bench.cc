@@ -16,7 +16,7 @@
 #include <type_traits>
 #include <vector>
 
-#include "c/aiwn_sort.h"
+#include "air/sort.h"
 #include "vendor/air/include/air/sort.h"
 #include "pdqsort.h"
 
@@ -54,9 +54,9 @@ template<class T> int compare_indirect(const void *a, const void *b) {
 }
 using R16 = Record<16>;
 using R64 = Record<64>;
-AIWN_DEFINE_SORT(aiwn8, int64_t, less_key)
-AIWN_DEFINE_SORT(aiwn16, R16, less_key)
-AIWN_DEFINE_SORT(aiwn64, R64, less_key)
+AIR_DEFINE_SORT(aiwn8, int64_t, less_key)
+AIR_DEFINE_SORT(aiwn16, R16, less_key)
+AIR_DEFINE_SORT(aiwn64, R64, less_key)
 AIR_DEFINE_SORT(air8, int64_t, less_key)
 AIR_DEFINE_SORT(air16, R16, less_key)
 AIR_DEFINE_SORT(air64, R64, less_key)

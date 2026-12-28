@@ -14,7 +14,7 @@ extern int64_t DoNothing(void);
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
-#include "aiwn_sort.h"
+#include "air/sort.h"
 #if AIWN_ARCH_E2K
 #include "e2k_runtime.h"
 #endif
@@ -3590,7 +3590,7 @@ typedef struct CSwitchCase {
 } CSwitchCase;
 
 #define SWITCH_RANGE_LESS(a, b) ((a).lo < (b).lo)
-AIWN_DEFINE_SORT(SortSwitchRanges, CSwitchRange, SWITCH_RANGE_LESS)
+AIR_DEFINE_SORT(SortSwitchRanges, CSwitchRange, SWITCH_RANGE_LESS)
 
 int64_t PrsSwitch(CCmpCtrl *cctrl) {
   P(!PrsKw(cctrl, TK_KW_SWITCH), 0);

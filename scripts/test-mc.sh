@@ -23,7 +23,10 @@ for src in genmc_multic_posix.c genmc_mem_arenas.c genmc_wasm_owners.c; do
   echo "  $src (native pthread+ASan+UBSan): PASS"
 done
 
-echo "  real-code sort harnesses (c/aiwn_sort.h + Src/QSort.HC)..."
+echo "  real-code sort harnesses (air/sort.h + Src/QSort.HC)..."
+"$CC" "${CFLAGS[@]}" -I"$ROOT" -I"$ROOT/vendor/air/include" \
+  "$ROOT/tests/mc/mc_aiwn_sort_real.c" -o "$TMP_DIR/mc_aiwn_sort_real"
+"$TMP_DIR/mc_aiwn_sort_real"
 python3 "$ROOT/tests/mc/hc_to_c.py" --root "$ROOT" \
   --qsort --out "$TMP_DIR/qsort_translated.h"
 "$CC" "${CFLAGS[@]}" -Wno-incompatible-pointer-types \

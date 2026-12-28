@@ -143,11 +143,11 @@ static size_t HaikuRoundUpPage(size_t len) {
   return (len + ps - 1) & ~(ps - 1);
 }
 
-#include "../aiwn_sort.h"
+#include "air/sort.h"
 
 #define HAIKU_RANGE_LESS(a, b)                                                 \
   ((a).start < (b).start || ((a).start == (b).start && (a).end < (b).end))
-AIWN_DEFINE_SORT(HaikuRangeSort, CHaikuRange, HAIKU_RANGE_LESS)
+AIR_DEFINE_SORT(HaikuRangeSort, CHaikuRange, HAIKU_RANGE_LESS)
 
 static void HaikuInsertPair(CHaikuMemPair *arr, size_t n,
                             const CHaikuMemPair *mp, int by_rw) {
@@ -756,9 +756,9 @@ typedef struct CRange {
   uint64_t s;
   uint64_t e;
 } CRange;
-#include "../aiwn_sort.h"
+#include "air/sort.h"
 #define AIWN_CRANGE_LESS(a, b) ((a).s < (b).s)
-AIWN_DEFINE_SORT(RangeSort, CRange, AIWN_CRANGE_LESS)
+AIR_DEFINE_SORT(RangeSort, CRange, AIWN_CRANGE_LESS)
 static void *GetAvailRegion32(int64_t len) {
   int64_t poop_ant;
   // https://forums.freebsd.org/threads/how-to-get-virtual-memory-size-of-current-process-in-c-c.87022/

@@ -263,8 +263,13 @@ EOF
     "$ROOT_DIR/tests/mc/mc_holyc_real.c" -o "$build_dir/mc_holyc_real"
   "$build_dir/mc_holyc_real"
 
-  echo "--- 3.6 Real c/aiwn_sort.h Verification (ASan+UBSan, default and -U__SIZEOF_INT128__) ---"
-  echo "  (c/aiwn_sort.h delegates to vendor/air/include/air/sort.h, verified in AIR-MC below.)"
+  echo "--- 3.6 Real air/sort.h Verification (ASan+UBSan, default and -U__SIZEOF_INT128__) ---"
+  "$CC" -std=c11 "${BASE_CFLAGS[@]}" -I"$ROOT_DIR" -I"$ROOT_DIR/vendor/air/include" \
+    "$ROOT_DIR/tests/mc/mc_aiwn_sort_real.c" -o "$build_dir/mc_aiwn_sort_real"
+  "$build_dir/mc_aiwn_sort_real"
+  "$CC" -std=c11 "${BASE_CFLAGS[@]}" -U__SIZEOF_INT128__ -I"$ROOT_DIR" -I"$ROOT_DIR/vendor/air/include" \
+    "$ROOT_DIR/tests/mc/mc_aiwn_sort_real.c" -o "$build_dir/mc_aiwn_sort_real_p"
+  "$build_dir/mc_aiwn_sort_real_p"
 
   echo "--- 3.7 Real Src/QSort.HC On-the-Fly HolyC->C Verification (ASan+UBSan) ---"
   python3 "$ROOT_DIR/tests/mc/hc_to_c.py" --root "$ROOT_DIR" \

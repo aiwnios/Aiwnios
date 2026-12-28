@@ -3,7 +3,7 @@
 #include "aiwn_lexparser.h"
 #include "aiwn_dsl.h"
 #include "aiwn_mem.h"
-#include "aiwn_sort.h"
+#include "air/sort.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -721,12 +721,12 @@ typedef struct {
 } COptMemberVar;
 
 #define OPT_MV_SCORE_LESS(a, b) ((a).score < (b).score)
-AIWN_DEFINE_SORT(OptMemberVarSortScore, COptMemberVar, OPT_MV_SCORE_LESS)
+AIR_DEFINE_SORT(OptMemberVarSortScore, COptMemberVar, OPT_MV_SCORE_LESS)
 
 #define OPT_MV_SZ_LESS(a, b)                                                   \
   (((a).m->member_class->sz * (a).m->dim.total_cnt) <                          \
    ((b).m->member_class->sz * (b).m->dim.total_cnt))
-AIWN_DEFINE_SORT(OptMemberVarSortSize, COptMemberVar, OPT_MV_SZ_LESS)
+AIR_DEFINE_SORT(OptMemberVarSortSize, COptMemberVar, OPT_MV_SZ_LESS)
 
 static int64_t place_frame_slot(CMemberLst *m, int64_t off) {
   P(m->reg != REG_NONE || (m->flags & MLF_STATIC), off);

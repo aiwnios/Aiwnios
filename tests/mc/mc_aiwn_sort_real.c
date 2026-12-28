@@ -11,7 +11,7 @@
  *   2. Exhaustive 0-1 principle N=1..16 (131,070 binary arrays) with tags,
  *      exercising the N<=5 networks, insertion sort, 4-way Quadsort merge,
  *      Fluxsort partitioning, Powersort run detection and the merge tree.
- *   3. aiwn_sort_node_power() fast 32-bit path vs the portable shift loop AND
+ *   3. air_sort_node_power() fast 32-bit path vs the portable shift loop AND
  *      an independent 128-bit bit-position reference, exhaustively for
  *      N=2..64 (720,720 intervals), around the 2^30 fast-path boundary, and
  *      on random intervals up to 2^62; plus the <=64-entry stack invariant.
@@ -53,7 +53,7 @@ static void mc_free(void *p) {
 
 #define malloc(n) mc_malloc(n)
 #define free(p)   mc_free(p)
-#include "c/aiwn_sort.h"
+#include "air/sort.h"
 
 /* ---- Tagged element with a payload the sort must carry intact ---- */
 typedef struct {
@@ -63,25 +63,25 @@ typedef struct {
 } TaggedItem;
 
 #define TAGGED_LESS(a, b) ((a).key < (b).key)
-AIWN_DEFINE_SORT(sort_tagged, TaggedItem, TAGGED_LESS)
+AIR_DEFINE_SORT(sort_tagged, TaggedItem, TAGGED_LESS)
 
-/* ---- 64-byte record: stack scratch is 256 elements (16 KiB cap) ---- */
+/* ---- 64-byte record: byte-bounded stack scratch (~4 KiB cap) ---- */
 typedef struct {
   int64_t key;
   uint32_t orig_idx;
   uint8_t pad[52];
 } Wide64;
 #define WIDE64_LESS(a, b) ((a).key < (b).key)
-AIWN_DEFINE_SORT(sort_wide64, Wide64, WIDE64_LESS)
+AIR_DEFINE_SORT(sort_wide64, Wide64, WIDE64_LESS)
 
-/* ---- 128-byte record: stack scratch is 16 KiB / 128 == 128 elements ---- */
+/* ---- 128-byte record: byte-bounded stack scratch (~4 KiB cap) ---- */
 typedef struct {
   int64_t key;
   uint32_t orig_idx;
   uint8_t pad[116];
 } Wide128;
 #define WIDE128_LESS(a, b) ((a).key < (b).key)
-AIWN_DEFINE_SORT(sort_wide128, Wide128, WIDE128_LESS)
+AIR_DEFINE_SORT(sort_wide128, Wide128, WIDE128_LESS)
 
 /* The header has now been fully instantiated with the fault-injection
  * allocator in scope; the harness itself goes back to the real allocator. */
@@ -224,7 +224,7 @@ static void verify_node_power(void) {
     for (size_t s1 = 0; s1 < n; s1++) {
       for (size_t n1 = 1; s1 + n1 < n; n1++) {
         for (size_t n2 = 1; s1 + n1 + n2 <= n; n2++) {
-          unsigned p = aiwn_sort_node_power(n, s1, n1, n2);
+          unsigned p = air_sort_node_power(n, s1, n1, n2);
           assert(p == ref_node_power_loop(n, s1, n1, n2));
           assert(p == ref_node_power_bits(n, s1, n1, n2));
           assert(p >= 1u && p <= 64u);
@@ -254,7 +254,7 @@ static void verify_node_power(void) {
       continue;
     size_t n1 = 1 + (size_t)((rng >> 17) % (n - s1 - 1));
     size_t n2 = 1 + (size_t)((rng >> 33) % (n - s1 - n1));
-    unsigned p = aiwn_sort_node_power(n, s1, n1, n2);
+    unsigned p = air_sort_node_power(n, s1, n1, n2);
     assert(p == ref_node_power_loop(n, s1, n1, n2));
     assert(p == ref_node_power_bits(n, s1, n1, n2));
     assert(p >= 1u && p <= 64u);
@@ -277,7 +277,7 @@ static void verify_node_power(void) {
     if (top == 0u) {
       stk[top++] = (SimRun){pos, len, 0u};
     } else {
-      unsigned p = aiwn_sort_node_power(N_VIRT, stk[top - 1u].start,
+      unsigned p = air_sort_node_power(N_VIRT, stk[top - 1u].start,
                                         stk[top - 1u].len, len);
       assert(p >= 1u && p <= 64u);
       while (top > 1u && stk[top - 1u].power >= p) {
@@ -359,16 +359,16 @@ static void verify_adversarial_and_fallbacks(void) {
       sort_tagged(work, n);
       check_tagged(work, orig, n);
 
-      /* Direct Fluxsort with a tiny scratch capacity forces the guaranteed
+      /* Direct Fluxsort with small depth limit forces the guaranteed
        * O(n log n) mergesort fallback. */
       memcpy(work, orig, n * sizeof *work);
-      sort_tagged__flux_sort(work, n, scratch, 2u, 10u);
+      sort_tagged_fluxsort(work, n, scratch, 2u);
       check_tagged(work, orig, n);
 
-      /* NULL scratch + zero bad-limit forces the same fallback and the
+      /* NULL scratch + zero depth forces the same fallback and the
        * in-place stable merge path. */
       memcpy(work, orig, n * sizeof *work);
-      sort_tagged__flux_sort(work, n, NULL, 0u, 0u);
+      sort_tagged_fluxsort(work, n, NULL, 0u);
       check_tagged(work, orig, n);
 
       /* Direct in-place merge on two adjacent sorted runs. */
@@ -380,16 +380,15 @@ static void verify_adversarial_and_fallbacks(void) {
         for (size_t i = 0; i < n; i++)
           orig[i].orig_idx = (uint32_t)i;
         memcpy(work, orig, n * sizeof *work);
-        sort_tagged__merge_runs(work, mid, n - mid, NULL, 0u);
+        sort_tagged_merge(work, mid, n - mid, NULL);
         check_tagged(work, orig, n);
       }
 
-      /* Natural-run merge with no scratch: every merge rotates in place. */
+      /* Direct mergesort with no scratch: every merge rotates in place. */
       if (n >= 2) {
-        TaggedItem tmp[8];
         fill_pattern(orig, n, pat, &rng);
         memcpy(work, orig, n * sizeof *work);
-        sort_tagged__natural(work, n, tmp, 0u);
+        sort_tagged_mergesort(work, n, NULL);
         check_tagged(work, orig, n);
       }
     }
@@ -467,15 +466,12 @@ static void verify_wide_records(void) {
   mc_fail_after = -1;
   check_wide128(w128, o128, N128);
 
-  /* Wide-record index gather: unique keys make the sampling heuristic take
-   * the path; rc==1 means the gather ran, rc==-1 its allocation failed. */
+  /* Large 64-byte record sort (heap + forced-OOM fallback). */
   enum { NW = 32768 };
   Wide64 *big = mc_real_malloc(NW * sizeof *big);
   Wide64 *big_orig = mc_real_malloc(NW * sizeof *big_orig);
   assert(big && big_orig);
   {
-    /* Random permutation of unique keys: the half-sampling heuristic sees
-     * roughly 50% descents per half with no equals and takes the path. */
     uint64_t rs = UINT64_C(0x123456789abcdef);
     for (size_t i = 0; i < NW; i++)
       big[i].key = (int64_t)i;
@@ -491,19 +487,18 @@ static void verify_wide_records(void) {
     }
   }
   memcpy(big_orig, big, NW * sizeof *big);
-  assert(sort_wide64__try_wide(big, NW) == 1);
+  sort_wide64(big, NW);
   check_wide64(big, big_orig, NW);
 
   memcpy(big, big_orig, NW * sizeof *big);
   mc_fail_after = 0;
-  assert(sort_wide64__try_wide(big, NW) == -1);
+  sort_wide64(big, NW);
   mc_fail_after = -1;
-  assert(memcmp(big, big_orig, NW * sizeof *big) == 0);
+  check_wide64(big, big_orig, NW);
 
   mc_real_free(big);
   mc_real_free(big_orig);
-  printf("[AIWN-SORT] 64/128-byte records (heap + forced-OOM in-place) + "
-         "wide gather (N=32768, success and allocation failure): PASS.\n");
+  printf("[AIWN-SORT] 64/128-byte records (heap + forced-OOM in-place, N<=32768): PASS.\n");
 }
 
 int main(void) {

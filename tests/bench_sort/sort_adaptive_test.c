@@ -17,7 +17,7 @@ static void *sort_malloc(size_t n) {
   return deny_alloc ? NULL : malloc(n);
 }
 #define malloc sort_malloc
-#include "c/aiwn_sort.h"
+#include "air/sort.h"
 
 typedef struct {
   int32_t key;
@@ -29,9 +29,9 @@ typedef struct {
   uint64_t payload[6];
 } Wide;
 _Static_assert(sizeof(Small)==8 && sizeof(Wide)==64,"fixture widths");
-#define KEY_LESS(a,b) (a.key < b.key)
-AIWN_DEFINE_SORT(sort_small, Small, KEY_LESS)
-AIWN_DEFINE_SORT(sort_wide, Wide, KEY_LESS)
+#define KEY_LESS(a,b) ((a).key < (b).key)
+AIR_DEFINE_SORT(sort_small, Small, KEY_LESS)
+AIR_DEFINE_SORT(sort_wide, Wide, KEY_LESS)
 #undef malloc
 
 static uint64_t rng=0x9e3779b97f4a7c15ull;
@@ -55,13 +55,13 @@ static int ref_wide(const void *p, const void *q) {
 static void exhaustive_merge(void) {
   Small items[8],ref[8],tmp[4];
   for (unsigned word=0;word<256;word++) for (size_t split=1;split<8;split++)
-    for (size_t cap=0;cap<=4;cap++) {
+    for (unsigned buffered=0;buffered<=1;buffered++) {
       for (size_t i=0;i<8;i++) items[i]=(Small){(word>>i)&1,i};
       qsort(items,split,sizeof(*items),ref_small);
       qsort(items+split,8-split,sizeof(*items),ref_small);
       memcpy(ref,items,sizeof(ref));
       qsort(ref,8,sizeof(*ref),ref_small);
-      sort_small__merge_natural(items,split,8-split,tmp,cap);
+      sort_small_merge(items,split,8-split,buffered ? tmp : NULL);
       assert(!memcmp(ref,items,sizeof(ref)));
     }
 }
@@ -121,7 +121,6 @@ static void wide_sort(void) {
     sort_wide(a,n);
     assert(!memcmp(ref,a,n*sizeof(*a)));
     assert(alloc_calls<=1 && alloc_bytes<=n*sizeof(*a));
-    if (t==2) assert(alloc_calls==1 && alloc_bytes==2*n*sizeof(Wide *));
   }
   for (unsigned down=0;down<2;down++) {
     for (size_t i=0;i<MAX;i++) a[i]=(Wide){.key=down ? -(int64_t)i:(int64_t)i,.seq=i};

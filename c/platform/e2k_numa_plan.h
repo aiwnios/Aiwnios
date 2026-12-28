@@ -66,16 +66,16 @@ static inline int aiwn_numa_cpulist(const char *s, int node,
   return !*s;
 }
 
-#include "../aiwn_sort.h"
+#include "air/sort.h"
 
 #define AIWN_NUMA_NODE_CPU_LESS(a, b)                                          \
   ((a).node != (b).node ? ((a).node < (b).node) : ((a).cpu < (b).cpu))
-AIWN_DEFINE_SORT(aiwn_numa_sort_node_cpu, AiwnNumaCpu, AIWN_NUMA_NODE_CPU_LESS)
+AIR_DEFINE_SORT(aiwn_numa_sort_node_cpu, AiwnNumaCpu, AIWN_NUMA_NODE_CPU_LESS)
 
 #define AIWN_NUMA_SPREAD_LESS(a, b)                                            \
   ((a).rank != (b).rank ? ((a).rank < (b).rank)                                \
                         : AIWN_NUMA_NODE_CPU_LESS(a, b))
-AIWN_DEFINE_SORT(aiwn_numa_sort_spread, AiwnNumaCpu, AIWN_NUMA_SPREAD_LESS)
+AIR_DEFINE_SORT(aiwn_numa_sort_spread, AiwnNumaCpu, AIWN_NUMA_SPREAD_LESS)
 
 static inline int aiwn_numa_order(enum AiwnNumaPolicy policy,
                                  const cpu_set_t *allowed, size_t size,

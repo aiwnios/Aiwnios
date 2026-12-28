@@ -416,7 +416,7 @@ done:
 #include "cir.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_arch.h"
-#include "aiwn_sort.h"
+#include "air/sort.h"
 #include "aiwn_backend.h"
 #include "air/abi_profile.h"
 #include "air/block_inline.h"
@@ -525,7 +525,7 @@ static uint64_t air_jit_fingerprint(const void *code, unsigned n) {
 }
 
 #define AIR_JIT_LEAF_LESS(a, b) ((a).rip < (b).rip)
-AIWN_DEFINE_SORT(air_jit_leaf_sort, AirJitLeaf, AIR_JIT_LEAF_LESS)
+AIR_DEFINE_SORT(air_jit_leaf_sort, AirJitLeaf, AIR_JIT_LEAF_LESS)
 
 static int air_jit_leaf_cmp(const void *a, const void *b) {
   const AirJitLeaf *x = a, *y = b;

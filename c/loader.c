@@ -9,7 +9,7 @@
 #include "aiwn_fs.h"
 #include "aiwn_hash.h"
 #include "aiwn_mem.h"
-#include "aiwn_sort.h"
+#include "air/sort.h"
 #include "hc_ir_mirror.h"
 #include "aiwn_que.h"
 #include "aiwn_wasm.h"
@@ -110,7 +110,7 @@ static void E2kSlotAdd(E2kSlotBuild *b, uintptr_t site, const char *name) {
 }
 
 #define E2K_SLOT_LESS(a, b) ((a).site < (b).site)
-AIWN_DEFINE_SORT(E2kSlotSort, E2kSlot, E2K_SLOT_LESS)
+AIR_DEFINE_SORT(E2kSlotSort, E2kSlot, E2K_SLOT_LESS)
 
 static void E2kSlotsPublish(E2kSlotBuild *b) {
   if (b->failed || !b->count ||

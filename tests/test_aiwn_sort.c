@@ -1,6 +1,6 @@
 /*
  * tests/test_aiwn_sort.c — Exhaustive correctness, stability, adversarial,
- * and OOM-fallback tests for c/aiwn_sort.h.
+ * and OOM-fallback tests for air/sort.h.
  */
 
 #include <assert.h>
@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c/aiwn_sort.h"
+#include "air/sort.h"
 
 typedef struct {
   int64_t key;
@@ -17,10 +17,10 @@ typedef struct {
 } StableItem;
 
 #define ITEM_LESS(a, b) ((a).key < (b).key)
-AIWN_DEFINE_SORT(sort_items, StableItem, ITEM_LESS)
+AIR_DEFINE_SORT(sort_items, StableItem, ITEM_LESS)
 
 #define U64_LESS(a, b) ((a) < (b))
-AIWN_DEFINE_SORT(sort_u64, uint64_t, U64_LESS)
+AIR_DEFINE_SORT(sort_u64, uint64_t, U64_LESS)
 
 typedef struct {
   uint64_t key;
@@ -29,7 +29,7 @@ typedef struct {
 } BigStruct;
 
 #define BIG_LESS(a, b) ((a).key < (b).key)
-AIWN_DEFINE_SORT(sort_big, BigStruct, BIG_LESS)
+AIR_DEFINE_SORT(sort_big, BigStruct, BIG_LESS)
 
 static uint64_t rng_state = UINT64_C(0x9e3779b97f4a7c15);
 static uint64_t next_u64(void) {

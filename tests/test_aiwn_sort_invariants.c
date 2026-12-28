@@ -9,7 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "c/aiwn_sort.h"
+#include "air/sort.h"
 
 #define CHECK(expr) do {                                                       \
   if (!(expr)) {                                                               \
@@ -29,11 +29,11 @@ static const int64_t keys[KEYS] = {INT64_MIN, 0, INT64_MAX};
 
 #define ASC(a, b) ((a).key < (b).key)
 #define DESC(a, b) ((a).key > (b).key)
-AIWN_DEFINE_SORT(sort_asc, Record, ASC)
-AIWN_DEFINE_SORT(sort_desc, Record, DESC)
+AIR_DEFINE_SORT(sort_asc, Record, ASC)
+AIR_DEFINE_SORT(sort_desc, Record, DESC)
 
 typedef void (*Sort)(Record *, size_t);
-typedef void (*Merge)(Record *, size_t, size_t, Record *, size_t);
+typedef void (*Merge)(Record *, size_t, size_t, Record *);
 
 static Record record(int64_t key, uint32_t seq) {
   Record r = {.key = key, .seq = seq};
@@ -132,7 +132,7 @@ static size_t test_merge_pairs(Merge merge, bool reverse, size_t *branches) {
     for (size_t r = 0; r < count; ++r) {
       const size_t nl = runs[l].n, nr = runs[r].n, n = nl + nr;
       const size_t shortest = nl < nr ? nl : nr;
-      const size_t capacities[] = {0, shortest ? shortest - 1 : 0, shortest};
+      const size_t capacities[] = {0, shortest};
       Record original[2 * MAX_RUN], expected[2 * MAX_RUN];
       append_run(original, 0, &runs[l], reverse);
       append_run(original, nl, &runs[r], reverse);
@@ -144,7 +144,7 @@ static size_t test_merge_pairs(Merge merge, bool reverse, size_t *branches) {
         for (size_t j = 0; j < 2 * MAX_RUN + 2; ++j) actual[j] = guard;
         for (size_t j = 0; j < MAX_RUN + 2; ++j) scratch[j] = guard;
         memcpy(actual + 1, original, n * sizeof(*actual));
-        merge(actual + 1, nl, nr, cap ? scratch + 1 : NULL, cap);
+        merge(actual + 1, nl, nr, cap ? scratch + 1 : NULL);
         check_record_span(expected, actual + 1, n, nl, cap, reverse);
         CHECK(same_record(actual, &guard));
         CHECK(same_record(scratch, &guard));
@@ -155,7 +155,7 @@ static size_t test_merge_pairs(Merge merge, bool reverse, size_t *branches) {
         const bool crosses = nl && nr &&
             (reverse ? DESC(original[nl], original[nl - 1])
                      : ASC(original[nl], original[nl - 1]));
-        if (crosses && shortest <= cap) {
+        if (crosses && cap) {
           CHECK(!same_record(&scratch[1], &guard)); /* Buffered path ran. */
           ++branches[nl <= nr ? 1 : 2];
         } else {
@@ -204,7 +204,7 @@ static void sort_free(void *ptr) {
  * scratch request is an ordinary error return, not a process memory limit. */
 #define malloc sort_malloc
 #define free sort_free
-AIWN_DEFINE_SORT(sort_owned, WideRecord, WIDE_ASC)
+AIR_DEFINE_SORT(sort_owned, WideRecord, WIDE_ASC)
 #undef malloc
 #undef free
 
@@ -251,8 +251,8 @@ int main(void) {
   size_t branches[3] = {0};
   size_t words = test_short_words(sort_asc, false);
   words += test_short_words(sort_desc, true);
-  size_t merges = test_merge_pairs(sort_asc__merge_runs, false, branches);
-  merges += test_merge_pairs(sort_desc__merge_runs, true, branches);
+  size_t merges = test_merge_pairs(sort_asc_merge, false, branches);
+  merges += test_merge_pairs(sort_desc_merge, true, branches);
   for (size_t i = 0; i < sizeof(branches) / sizeof(*branches); ++i) CHECK(branches[i] > 0);
   test_owned_scratch();
   printf("sort invariants: %zu exhaustive words, %zu guarded merges "
