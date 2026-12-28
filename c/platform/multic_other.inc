@@ -1,4 +1,6 @@
 
+#include "../aiwn_dsl.h"
+
 /* ==== c/platform/multic_wasm.inc ==== */
 #if AIWN_ARCH_WASM
 #  include <emscripten.h>
@@ -10,17 +12,10 @@ CHashTable *glbl_table;
  * Emscripten pthreads sized to the host PC's logical core count.
  * The clock pthread is detached and invisible to HolyC. */
 int64_t mp_cnt() {
-  if (!AiwnWasmThreadsEnabled())
-    return 1;
+  P(!AiwnWasmThreadsEnabled(), 1);
   static int64_t cached = 0;
-  if (!cached) {
-    int64_t n = AiwnWasmHostCores();
-    if (n < 1)
-      n = 1;
-    if (n > AIWN_WASM_MAX_CORES)
-      n = AIWN_WASM_MAX_CORES;
-    cached = n;
-  }
+  if (!cached)
+    cached = AIWN_CLAMP(AiwnWasmHostCores(), 1, AIWN_WASM_MAX_CORES);
   return cached;
 }
 void MPSetProfilerInt(void *fp, int c, int64_t feq) {
@@ -42,13 +37,11 @@ static void *aiwn_core_thread(void *p) {
   SetHolyGs(pair->gs);
   /* InitCPUs runs while the main thread links the image bundle.  Wait until
    * the shared-memory pointer is published before installing our copy. */
-  for (int i = 0; i < 30000; i++) {
-    size_t len = 0;
-    if (AiwnWasmBundleBytes(&len) && len)
-      break;
-    struct timespec nap = {0, 1000000};
-    nanosleep(&nap, NULL);
-  }
+  DO(30000,
+     size_t len = 0;
+     if (AiwnWasmBundleBytes(&len) && len) break;
+     struct timespec nap = {0, 1000000};
+     nanosleep(&nap, NULL));
   /* Emscripten pthreads share linear memory but not the wasm table or the
    * JS parked-task map.  Install this worker's copy of the AOT bundle before
    * its HolyC seth task makes its first indirect call. */
@@ -72,15 +65,13 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     FFI_CALL_TOS_0(fp);
     return;
   }
-  if (aiwn_wasm_core_spawned[core])
-    return;
+  PV(aiwn_wasm_core_spawned[core]);
   aiwn_wasm_core_spawned[core] = 1;
   /* The image's InitCPUs() spins on CCPU.ready after this call.  Publish it
    * here so the main thread keeps booting while the worker starts up. */
   aiwn_wasm_cpu_ready(gs);
   CThreadPair *pair = calloc(1, sizeof *pair);
-  if (!pair)
-    return;
+  PV(!pair);
   pair->fp = fp, pair->gs = gs, pair->core = core;
   /* InitCPUs installs the new core's private HolyC task around SpawnCore.
    * Capture it here; the worker must never use Adam's live continuation. */
@@ -101,8 +92,7 @@ void __bootstrap_tls() {
 void MPSleepHP(int64_t ns) {
   /* Blocking the browser main thread would freeze the GUI; a worker may
    * sleep normally (Emscripten turns nanosleep into Atomics.wait there). */
-  if (emscripten_is_main_runtime_thread() || ns <= 0)
-    return;
+  PV(emscripten_is_main_runtime_thread() || ns <= 0);
   struct timespec ts = {0};
   ts.tv_nsec = (ns % 1000000) * 1000L;
   ts.tv_sec = ns / 1000000;
@@ -247,15 +237,13 @@ void AiwnE2kBoot(void (*boot)(int64_t *), int background) {
 }
 
 void SpawnCore(void *fp, void *gs, int64_t core) {
-  if (core < 0 || core >= GUEST_CPU_LIMIT)
-    return;
+  PV(!AIWN_BETWEEN(core, 0, GUEST_CPU_LIMIT - 1));
   e2k_launch((CorePair){.fp = fp, .gs = gs, .num = core,
                         .parent_table = Fs ? Fs->hash_table : NULL}, 1);
 }
 
 void InteruptCore(int64_t core) {
-  if (core < 0 || core >= GUEST_CPU_LIMIT)
-    return;
+  PV(!AIWN_BETWEEN(core, 0, GUEST_CPU_LIMIT - 1));
   CCPU *c = &cores[core];
   pthread_mutex_lock(&e2k_cores_lock);
   if (!c->joining && (c->guest || c->joinable)) {
@@ -271,8 +259,7 @@ void InteruptCore(int64_t core) {
 }
 
 void __ShutdownCore(int core) {
-  if (core < 0 || core >= GUEST_CPU_LIMIT)
-    return;
+  PV(!AIWN_BETWEEN(core, 0, GUEST_CPU_LIMIT - 1));
   CCPU *c = &cores[core];
   pthread_mutex_lock(&e2k_cores_lock);
   if (!c->joinable || c->joining) {
@@ -302,8 +289,7 @@ void __ShutdownCore(int core) {
 // 0 = idle; 1 = waiting; 2 = a pending wake. These are scheduling waits,
 // never context or hardware stack operations.
 void MPSleepHP(int64_t us) {
-  if (us <= 0)
-    return;
+  PV(us <= 0);
   int *state = &cores[core_num].wake_futex;
   if (__atomic_exchange_n(state, 1, __ATOMIC_ACQ_REL) != 2) {
     struct timespec ts = {us / 1000000, us % 1000000 * 1000};
@@ -313,8 +299,7 @@ void MPSleepHP(int64_t us) {
 }
 
 void MPAwake(int64_t core) {
-  if (core < 0 || core >= GUEST_CPU_LIMIT)
-    return;
+  PV(!AIWN_BETWEEN(core, 0, GUEST_CPU_LIMIT - 1));
   int *state = &cores[core].wake_futex;
   if (__atomic_exchange_n(state, 2, __ATOMIC_ACQ_REL) == 1)
     syscall(SYS_futex, state, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
@@ -355,8 +340,7 @@ static void *e2k_profile_timer(void *unused) {
 }
 
 void MPSetProfilerInt(void *fp, int core, int64_t us) {
-  if (core < 0 || core >= GUEST_CPU_LIMIT)
-    return;
+  PV(!AIWN_BETWEEN(core, 0, GUEST_CPU_LIMIT - 1));
   CCPU *c = &cores[core];
   pthread_mutex_lock(&e2k_cores_lock);
   c->profiler_int = us > 0 && us <= INT32_MAX && c->guest ? fp : NULL;
@@ -412,7 +396,7 @@ typedef struct CHaikuCoreSync {
   int32_t sem_plus1; /* 0 = uninitialized; otherwise (sem_id)(sem_plus1 - 1) */
 } CHaikuCoreSync;
 
-static CHaikuCoreSync haiku_core_sync[sizeof cores / sizeof *cores];
+static CHaikuCoreSync haiku_core_sync[ARRAY_LEN(cores)];
 
 static sem_id HaikuEnsureCoreSem(int64_t core) {
   CHaikuCoreSync *ws = &haiku_core_sync[core];
@@ -472,8 +456,7 @@ static void *HaikuCoreTrampoline(void *_pair) {
 }
 
 void InteruptCore(int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   pthread_kill(cores[core].pt, SIGUSR1);
 }
 
@@ -541,11 +524,9 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
   CHashTable *parent_table = 0;
   if (Fs)
     parent_table = Fs->hash_table;
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   CorePair *ptr = (CorePair *)calloc(1, sizeof *ptr);
-  if (!ptr)
-    return;
+  PV(!ptr);
   ptr->fp = fp;
   ptr->gs = gs;
   ptr->num = core;
@@ -579,8 +560,7 @@ int64_t mp_cnt(void) {
 
 void MPSleepHP(int64_t us) {
   int64_t c = (int64_t)core_num;
-  if (c < 0 || c >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(c < 0 || c >= (int64_t)ARRAY_LEN(cores));
   CHaikuCoreSync *ws = &haiku_core_sync[c];
   sem_id sem = HaikuEnsureCoreSem(c);
   if (sem < B_OK) {
@@ -649,15 +629,13 @@ void MPSleepHP(int64_t us) {
 }
 
 void MPAwake(int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   CHaikuCoreSync *ws = &haiku_core_sync[core];
   sem_id sem = HaikuEnsureCoreSem(core);
 
   for (;;) {
     int32_t cur = __atomic_load_n(&ws->state, __ATOMIC_SEQ_CST);
-    if (cur == HAIKU_WAKE_WOKEN)
-      return;
+    PV(cur == HAIKU_WAKE_WOKEN);
     if (cur == HAIKU_WAKE_IDLE) {
       if (__atomic_compare_exchange_n(&ws->state, &cur, HAIKU_WAKE_WOKEN, 0,
                                       __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
@@ -676,16 +654,14 @@ void MPAwake(int64_t core) {
 }
 
 void __ShutdownCore(int core) {
-  if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int)ARRAY_LEN(cores));
   pthread_kill(cores[core].pt, SIGUSR2);
   pthread_join(cores[core].pt, NULL);
 }
 
 /* Freq in microseconds. */
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
-  if (c < 0 || c >= (int)(sizeof cores / sizeof *cores))
-    return;
+  PV(c < 0 || c >= (int)ARRAY_LEN(cores));
   if (!fp) {
     struct itimerval none = {0};
     setitimer(ITIMER_PROF, &none, NULL);

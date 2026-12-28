@@ -3,6 +3,7 @@
    free: the WASM port (and the native tests) can link it without the loader,
    backend or runtime.  Every read is bounded by the module and body lengths;
    malformed input returns NULL instead of trusting a declared size. */
+#include "aiwn_dsl.h"
 #include "wasm_disasm.h"
 
 #include <ctype.h>
@@ -52,15 +53,13 @@ typedef struct {
 /* ------------------------------------------------------------------ */
 
 static int rd_byte(Rd *r, uint8_t *out) {
-  if (r->pos >= r->len)
-    return 0;
+  P(r->pos >= r->len, 0);
   *out = r->p[r->pos++];
   return 1;
 }
 
 static int rd_bytes(Rd *r, const uint8_t **out, size_t n) {
-  if (n > r->len - r->pos)
-    return 0;
+  P(n > r->len - r->pos, 0);
   *out = r->p + r->pos;
   r->pos += n;
   return 1;
@@ -71,23 +70,17 @@ static int rd_uleb(Rd *r, unsigned bits, uint64_t *out) {
   unsigned max = (bits + 6) / 7;
   uint64_t v = 0;
   uint8_t top_mask = (uint8_t)(0x7fu & ~((1u << (bits - 7 * (max - 1))) - 1u));
-  for (unsigned i = 0; i < max; i++) {
-    uint8_t b;
-    if (!rd_byte(r, &b) || (i == max - 1 && (b & top_mask)))
-      return 0;
-    v |= (uint64_t)(b & 0x7f) << (7 * i);
-    if (!(b & 0x80)) {
-      *out = v;
-      return 1;
-    }
-  }
+  DO(max,
+     uint8_t b;
+     P(!rd_byte(r, &b) || (i == (int64_t)max - 1 && (b & top_mask)), 0);
+     v |= (uint64_t)(b & 0x7f) << (7 * i);
+     if (!(b & 0x80)) { *out = v; return 1; });
   return 0;
 }
 
 static int rd_u32(Rd *r, uint32_t *out) {
   uint64_t v;
-  if (!rd_uleb(r, 32, &v))
-    return 0;
+  P(!rd_uleb(r, 32, &v), 0);
   *out = (uint32_t)v;
   return 1;
 }
@@ -98,43 +91,37 @@ static int rd_u64(Rd *r, uint64_t *out) { return rd_uleb(r, 64, out); }
 static int rd_sleb(Rd *r, unsigned bits, int64_t *out) {
   unsigned max = (bits + 6) / 7, shift = 0;
   uint64_t v = 0;
-  for (unsigned i = 0; i < max; i++) {
-    uint8_t b;
-    if (!rd_byte(r, &b))
-      return 0;
-    if (i == max - 1) {
-      unsigned sign = 1u << (bits - shift - 1);
-      unsigned ext = 0x7fu & ~(sign - 1);
-      if ((b & ext) != ((b & sign) ? ext : 0))
-        return 0;
-    }
-    v |= (uint64_t)(b & 0x7f) << shift;
-    shift += 7;
-    if (!(b & 0x80)) {
-      if (shift < 64 && (b & 0x40))
-        v |= ~(uint64_t)0 << shift;
-      *out = (int64_t)v;
-      return 1;
-    }
-  }
+  DO(max,
+     uint8_t b;
+     P(!rd_byte(r, &b), 0);
+     if (i == (int64_t)max - 1) {
+       unsigned sign = 1u << (bits - shift - 1);
+       unsigned ext = 0x7fu & ~(sign - 1);
+       P((b & ext) != ((b & sign) ? ext : 0), 0);
+     }
+     v |= (uint64_t)(b & 0x7f) << shift;
+     shift += 7;
+     if (!(b & 0x80)) {
+       if (shift < 64 && (b & 0x40))
+         v |= ~(uint64_t)0 << shift;
+       *out = (int64_t)v;
+       return 1;
+     });
   return 0;
 }
 
 static int rd_le(Rd *r, unsigned nbytes, uint64_t *out) {
   const uint8_t *p;
-  if (!rd_bytes(r, &p, nbytes))
-    return 0;
+  P(!rd_bytes(r, &p, nbytes), 0);
   uint64_t v = 0;
-  for (unsigned i = 0; i < nbytes; i++)
-    v |= (uint64_t)p[i] << (8 * i);
+  DO(nbytes, v |= (uint64_t)p[i] << (8 * i));
   *out = v;
   return 1;
 }
 
 static int rd_name(Rd *r, const uint8_t **p, uint32_t *n) {
   uint32_t len;
-  if (!rd_u32(r, &len) || len > r->len - r->pos)
-    return 0;
+  P(!rd_u32(r, &len) || len > r->len - r->pos, 0);
   *p = r->p + r->pos;
   *n = len;
   r->pos += len;
@@ -150,8 +137,7 @@ static int skip_name(Rd *r) {
 /* limits: flags byte, min, optional max.  Bit 0x04 is the 64-bit form. */
 static int rd_limits(Rd *r) {
   uint8_t flags;
-  if (!rd_byte(r, &flags) || (flags & ~0x07))
-    return 0;
+  P(!rd_byte(r, &flags) || (flags & ~0x07), 0);
   uint64_t v;
   unsigned bits = (flags & 0x04) ? 64 : 32;
   return rd_uleb(r, bits, &v) && (!(flags & 0x01) || rd_uleb(r, bits, &v));
@@ -166,9 +152,9 @@ static const char *heaptype_name(int64_t v) {
       "func", "extern", "any", "eq", "i31", "struct", "array", "exn",
   };
   static const char *const nulls[] = {"none", "noextern", "nofunc", "noexn"};
-  if (v <= -16 && v >= -23)
+  if (AIWN_BETWEEN(v, -23, -16))
     return names[-16 - v];
-  if (v <= -12 && v >= -15)
+  if (AIWN_BETWEEN(v, -15, -12))
     return nulls[v + 15];
   return NULL;
 }
@@ -185,13 +171,12 @@ static const char *valtype_simple(uint8_t b) {
       [0x6b - 0x69] = "structref",    [0x6a - 0x69] = "arrayref",
       [0x69 - 0x69] = "exnref",
   };
-  return (b >= 0x69 && b <= 0x7f) ? map[b - 0x69] : NULL;
+  return AIWN_BETWEEN(b, 0x69, 0x7f) ? map[b - 0x69] : NULL;
 }
 
 static int read_heaptype(Rd *r, char *out, size_t n) {
   int64_t v;
-  if (!rd_sleb(r, 33, &v))
-    return 0;
+  P(!rd_sleb(r, 33, &v), 0);
   const char *s = heaptype_name(v);
   if (s)
     snprintf(out, n, "%s", s);
@@ -204,8 +189,7 @@ static int read_heaptype(Rd *r, char *out, size_t n) {
 
 static int read_valtype(Rd *r, char *out, size_t n) {
   uint8_t b;
-  if (!rd_byte(r, &b))
-    return 0;
+  P(!rd_byte(r, &b), 0);
   const char *s = valtype_simple(b);
   if (s) {
     snprintf(out, n, "%s", s);
@@ -213,8 +197,7 @@ static int read_valtype(Rd *r, char *out, size_t n) {
   }
   if (b == 0x63 || b == 0x64) {
     char ht[64];
-    if (!read_heaptype(r, ht, sizeof ht))
-      return 0;
+    P(!read_heaptype(r, ht, sizeof ht), 0);
     snprintf(out, n, b == 0x63 ? "(ref null %s)" : "(ref %s)", ht);
     return 1;
   }
@@ -243,13 +226,10 @@ static void buf_reset(Buf *b) {
 }
 
 static int buf_reserve(Buf *b, size_t extra) {
-  if (b->oom)
-    return 0;
-  if (extra > SIZE_MAX - b->n - 1)
-    goto oom;
+  P(b->oom, 0);
+  PG(extra > SIZE_MAX - b->n - 1, oom);
   size_t need = b->n + extra + 1;
-  if (need <= b->cap)
-    return 1;
+  P(need <= b->cap, 1);
   size_t cap = b->cap ? b->cap : 256;
   while (cap < need) {
     if (cap > SIZE_MAX / 2) {
@@ -259,8 +239,7 @@ static int buf_reserve(Buf *b, size_t extra) {
     cap *= 2;
   }
   char *p = realloc(b->s, cap);
-  if (!p)
-    goto oom;
+  PG(!p, oom);
   b->s = p;
   b->cap = cap;
   return 1;
@@ -287,8 +266,7 @@ static void bputs(Buf *b, const char *s) {
 
 static void bprintf(Buf *b, const char *fmt, ...) {
   va_list ap;
-  if (b->oom)
-    return;
+  PV(b->oom);
   va_start(ap, fmt);
   int need = vsnprintf(NULL, 0, fmt, ap);
   va_end(ap);
@@ -296,8 +274,7 @@ static void bprintf(Buf *b, const char *fmt, ...) {
     b->oom = 1;
     return;
   }
-  if (!buf_reserve(b, (size_t)need))
-    return;
+  PV(!buf_reserve(b, (size_t)need));
   va_start(ap, fmt);
   vsnprintf(b->s + b->n, b->cap - b->n, fmt, ap);
   va_end(ap);
@@ -316,14 +293,10 @@ static void emit_indent(Buf *b, unsigned level) {
 /* Names are module data and may contain anything: keep the s-expressions
    balanced and one line per instruction by replacing odd bytes. */
 static void put_sanitized(Buf *b, const uint8_t *p, uint32_t n) {
-  for (uint32_t i = 0; i < n && i < 128; i++) {
-    unsigned char c = p[i];
-    if (isalnum(c) || c == '_' || c == '.' || c == ':' || c == '/' ||
-        c == '-' || c == '@')
-      bputc(b, (char)c);
-    else
-      bputc(b, '_');
-  }
+  DO(AIWN_MIN(n, 128u),
+     unsigned char c = p[i];
+     bputc(b, (isalnum(c) || AIWN_IN(c, '_', '.', ':', '/', '-', '@'))
+                  ? (char)c : '_'));
 }
 
 static int format_sym_name(Buf *b, const Module *m, uint32_t idx,
@@ -342,13 +315,12 @@ static int format_sym_name(Buf *b, const Module *m, uint32_t idx,
     return 1;
   }
   uint8_t want_kind = is_global ? 3 : 0;
-  for (uint32_t i = 0; i < m->n_exports; i++) {
-    if (m->exports[i].kind == want_kind && m->exports[i].index == idx &&
-        m->exports[i].name_len) {
-      put_sanitized(b, m->exports[i].name, m->exports[i].name_len);
-      return 1;
-    }
-  }
+  DO(m->n_exports,
+     if (m->exports[i].kind == want_kind && m->exports[i].index == idx &&
+         m->exports[i].name_len) {
+       put_sanitized(b, m->exports[i].name, m->exports[i].name_len);
+       return 1;
+     });
   return 0;
 }
 
@@ -369,35 +341,24 @@ static void comment_func(Buf *b, const Module *m, uint32_t idx) {
 static int parse_type_section(Module *m) {
   Rd r = {m->type_sec, m->type_sec_len, 0};
   uint32_t n;
-  if (!rd_u32(&r, &n) || n > (1u << 20))
-    return 0;
-  if (!n)
-    return 1;
-  if (!(m->types = calloc(n, sizeof(WType))))
-    return 0;
-  for (uint32_t i = 0; i < n; i++) {
-    uint8_t form;
-    uint32_t np, nr;
-    char vt[64];
-    if (!rd_byte(&r, &form))
-      return 1;
-    if (form != 0x60) {
-      /* Non-functype GC/rec entry: stop collecting types gracefully. */
-      m->n_types = i;
-      return 1;
-    }
-    if (!rd_u32(&r, &np) || np > (1u << 16))
-      return 0;
-    for (uint32_t j = 0; j < np; j++)
-      if (!read_valtype(&r, vt, sizeof vt))
-        return 0;
-    if (!rd_u32(&r, &nr) || nr > (1u << 16))
-      return 0;
-    for (uint32_t j = 0; j < nr; j++)
-      if (!read_valtype(&r, vt, sizeof vt))
-        return 0;
-    m->types[i] = (WType){np, nr};
-  }
+  P(!rd_u32(&r, &n) || n > (1u << 20), 0);
+  P(!n, 1);
+  P(!(m->types = calloc(n, sizeof(WType))), 0);
+  DO(n,
+     uint8_t form;
+     uint32_t np, nr;
+     char vt[64];
+     P(!rd_byte(&r, &form), 1);
+     if (form != 0x60) {
+       /* Non-functype GC/rec entry: stop collecting types gracefully. */
+       m->n_types = (uint32_t)i;
+       return 1;
+     }
+     P(!rd_u32(&r, &np) || np > (1u << 16), 0);
+     DOi(j, np, P(!read_valtype(&r, vt, sizeof vt), 0));
+     P(!rd_u32(&r, &nr) || nr > (1u << 16), 0);
+     DOi(j, nr, P(!read_valtype(&r, vt, sizeof vt), 0));
+     m->types[i] = (WType){np, nr});
   m->n_types = n;
   return 1;
 }
@@ -406,58 +367,40 @@ static int parse_import_pass(Module *m, int store, uint32_t *nf, uint32_t *ng,
                              uint32_t *nt) {
   Rd r = {m->import_sec, m->import_sec_len, 0};
   uint32_t n, fi = 0, gi = 0, ti = 0;
-  if (!rd_u32(&r, &n) || n > (1u << 24))
-    return 0;
-  for (uint32_t i = 0; i < n; i++) {
-    const uint8_t *mn, *fn;
-    uint32_t mnl, fnl, t;
-    uint8_t kind, attr, vt, mut;
-    if (!rd_name(&r, &mn, &mnl) || !rd_name(&r, &fn, &fnl) ||
-        !rd_byte(&r, &kind))
-      return 0;
-    switch (kind) {
-    case 0:
-      if (!rd_u32(&r, &t) || (store && fi >= *nf))
-        return 0;
-      if (store) {
-        m->import_func_names[fi] = (WName){mn, fn, mnl, fnl};
-        m->import_func_types[fi] = t;
-      }
-      fi++;
-      break;
-    case 1:
-      if (!skip_table_type(&r))
-        return 0;
-      break;
-    case 2:
-      if (!rd_limits(&r))
-        return 0;
-      break;
-    case 3:
-      if (!rd_byte(&r, &vt))
-        return 0;
-      if (vt == 0x63 || vt == 0x64) {
-        int64_t ht;
-        if (!rd_sleb(&r, 33, &ht))
-          return 0;
-      }
-      if (!rd_byte(&r, &mut) || (store && gi >= *ng))
-        return 0;
-      if (store)
-        m->import_global_names[gi] = (WName){mn, fn, mnl, fnl};
-      gi++;
-      break;
-    case 4:
-      if (!rd_byte(&r, &attr) || !rd_u32(&r, &t) || (store && ti >= *nt))
-        return 0;
-      if (store)
-        m->tag_types[ti] = t;
-      ti++;
-      break;
-    default:
-      return 0;
-    }
-  }
+  P(!rd_u32(&r, &n) || n > (1u << 24), 0);
+  DO(n,
+     const uint8_t *mn, *fn;
+     uint32_t mnl, fnl, t;
+     uint8_t kind, attr, vt, mut;
+     P(!rd_name(&r, &mn, &mnl) || !rd_name(&r, &fn, &fnl) ||
+           !rd_byte(&r, &kind), 0);
+     SW(kind) {
+     CS(0,
+        P(!rd_u32(&r, &t) || (store && fi >= *nf), 0);
+        if (store) {
+          m->import_func_names[fi] = (WName){mn, fn, mnl, fnl};
+          m->import_func_types[fi] = t;
+        }
+        fi++);
+     CS(1, P(!skip_table_type(&r), 0));
+     CS(2, P(!rd_limits(&r), 0));
+     CS(3,
+        P(!rd_byte(&r, &vt), 0);
+        if (vt == 0x63 || vt == 0x64) {
+          int64_t ht;
+          P(!rd_sleb(&r, 33, &ht), 0);
+        }
+        P(!rd_byte(&r, &mut) || (store && gi >= *ng), 0);
+        if (store)
+          m->import_global_names[gi] = (WName){mn, fn, mnl, fnl};
+        gi++);
+     CS(4,
+        P(!rd_byte(&r, &attr) || !rd_u32(&r, &t) || (store && ti >= *nt), 0);
+        if (store)
+          m->tag_types[ti] = t;
+        ti++);
+     CD return 0;
+     });
   if (!store) {
     *nf = fi;
     *ng = gi;
@@ -468,40 +411,31 @@ static int parse_import_pass(Module *m, int store, uint32_t *nf, uint32_t *ng,
 
 static int parse_import_section(Module *m) {
   uint32_t nf = 0, ng = 0, nt = 0;
-  if (!parse_import_pass(m, 0, &nf, &ng, &nt))
-    return 0;
+  P(!parse_import_pass(m, 0, &nf, &ng, &nt), 0);
   m->n_import_funcs = nf;
   m->n_import_globals = ng;
   m->n_import_tags = m->n_tags = nt;
-  if (nf && (!(m->import_func_names = calloc(nf, sizeof(WName))) ||
-             !(m->import_func_types = calloc(nf, sizeof(uint32_t)))))
-    return 0;
-  if (ng && !(m->import_global_names = calloc(ng, sizeof(WName))))
-    return 0;
-  if (nt && !(m->tag_types = calloc(nt, sizeof(uint32_t))))
-    return 0;
+  P(nf && (!(m->import_func_names = calloc(nf, sizeof(WName))) ||
+           !(m->import_func_types = calloc(nf, sizeof(uint32_t)))), 0);
+  P(ng && !(m->import_global_names = calloc(ng, sizeof(WName))), 0);
+  P(nt && !(m->tag_types = calloc(nt, sizeof(uint32_t))), 0);
   return parse_import_pass(m, 1, &nf, &ng, &nt);
 }
 
 static int parse_tag_section(Module *m) {
   Rd r = {m->tag_sec, m->tag_sec_len, 0};
   uint32_t n;
-  if (!rd_u32(&r, &n) || n > (1u << 20))
-    return 0;
-  if (!n)
-    return r.pos == r.len;
+  P(!rd_u32(&r, &n) || n > (1u << 20), 0);
+  P(!n, r.pos == r.len);
   uint32_t *nt = realloc(m->tag_types,
                          (size_t)(m->n_import_tags + n) * sizeof(uint32_t));
-  if (!nt)
-    return 0;
+  P(!nt, 0);
   m->tag_types = nt;
-  for (uint32_t i = 0; i < n; i++) {
-    uint8_t attr;
-    uint32_t t;
-    if (!rd_byte(&r, &attr) || !rd_u32(&r, &t))
-      return 0;
-    m->tag_types[m->n_import_tags + i] = t;
-  }
+  DO(n,
+     uint8_t attr;
+     uint32_t t;
+     P(!rd_byte(&r, &attr) || !rd_u32(&r, &t), 0);
+     m->tag_types[m->n_import_tags + i] = t);
   m->n_tags = m->n_import_tags + n;
   return r.pos == r.len;
 }
@@ -509,50 +443,41 @@ static int parse_tag_section(Module *m) {
 static int parse_export_section(Module *m) {
   Rd r = {m->export_sec, m->export_sec_len, 0};
   uint32_t n;
-  if (!rd_u32(&r, &n) || n > (1u << 24))
-    return 0;
-  if (n && !(m->exports = calloc(n, sizeof(WExport))))
-    return 0;
-  for (uint32_t i = 0; i < n; i++) {
-    const uint8_t *nm;
-    uint32_t nl, idx;
-    uint8_t kind;
-    if (!rd_name(&r, &nm, &nl) || !rd_byte(&r, &kind) || !rd_u32(&r, &idx))
-      return 0;
-    m->exports[i] = (WExport){nm, nl, idx, kind};
-  }
+  P(!rd_u32(&r, &n) || n > (1u << 24), 0);
+  P(n && !(m->exports = calloc(n, sizeof(WExport))), 0);
+  DO(n,
+     const uint8_t *nm;
+     uint32_t nl, idx;
+     uint8_t kind;
+     P(!rd_name(&r, &nm, &nl) || !rd_byte(&r, &kind) || !rd_u32(&r, &idx), 0);
+     m->exports[i] = (WExport){nm, nl, idx, kind});
   m->n_exports = n;
   return r.pos == r.len;
 }
 
 static void parse_name_section(Module *m) {
   uint32_t total = m->n_import_funcs + m->n_defined_funcs;
-  if (!m->name_sec || !total || total > (1u << 22))
-    return;
+  PV(!m->name_sec || !total || total > (1u << 22));
   Rd r = {m->name_sec, m->name_sec_len, 0};
-  if (!skip_name(&r)) /* skip custom section name ("name") */
-    return;
+  PV(!skip_name(&r)); /* skip custom section name ("name") */
   while (r.pos < r.len) {
     uint8_t sub_id;
     uint32_t sub_sz;
-    if (!rd_byte(&r, &sub_id) || !rd_u32(&r, &sub_sz) || sub_sz > r.len - r.pos)
-      return;
+    PV(!rd_byte(&r, &sub_id) || !rd_u32(&r, &sub_sz) || sub_sz > r.len - r.pos);
     size_t sub_end = r.pos + sub_sz;
     if (sub_id == 1) { /* function name subsection */
       uint32_t count;
-      if (!rd_u32(&r, &count) || !(m->func_names = calloc(total, sizeof(WName))))
-        return;
+      PV(!rd_u32(&r, &count) || !(m->func_names = calloc(total, sizeof(WName))));
       m->n_func_names = total;
-      for (uint32_t i = 0; i < count && r.pos < sub_end; i++) {
-        uint32_t idx, nl;
-        const uint8_t *nm;
-        if (!rd_u32(&r, &idx) || !rd_name(&r, &nm, &nl))
-          break;
-        if (idx < total) {
-          m->func_names[idx].name = nm;
-          m->func_names[idx].name_len = nl;
-        }
-      }
+      DO(count,
+         if (r.pos >= sub_end) break;
+         uint32_t idx, nl;
+         const uint8_t *nm;
+         if (!rd_u32(&r, &idx) || !rd_name(&r, &nm, &nl)) break;
+         if (idx < total) {
+           m->func_names[idx].name = nm;
+           m->func_names[idx].name_len = nl;
+         });
       return;
     }
     r.pos = sub_end;
@@ -568,86 +493,70 @@ static void free_module(Module *m) {
   free(m->tag_types);
   free(m->func_names);
   free(m->exports);
-  memset(m, 0, sizeof(*m));
+  ZERO_OBJ(*m);
 }
 
 static int parse_module(const uint8_t *module, size_t len, Module *m) {
   uint8_t seen[14] = {0};
-  memset(m, 0, sizeof(*m));
+  ZERO_OBJ(*m);
   m->module = module;
   m->len = len;
-  if (!module || len < 8 || memcmp(module, "\0asm\x01\0\0\0", 8) != 0)
-    return 0;
+  P(!module || len < 8 || memcmp(module, "\0asm\x01\0\0\0", 8) != 0, 0);
   for (size_t pos = 8; pos < len;) {
     uint8_t id = module[pos++];
     Rd hdr = {module, len, pos};
     uint32_t sz;
-    if (id > 13 || !rd_u32(&hdr, &sz) || sz > len - hdr.pos)
-      goto fail;
+    PG(id > 13 || !rd_u32(&hdr, &sz) || sz > len - hdr.pos, fail);
     const uint8_t *sec = module + hdr.pos;
     if (id != 0) {
-      if (seen[id])
-        goto fail;
+      PG(seen[id], fail);
       seen[id] = 1;
     }
-    switch (id) {
-    case 0: {
-      /* Capture the "name" custom section for function symbol annotations. */
-      Rd nr = {sec, sz, 0};
-      const uint8_t *cn;
-      uint32_t cnl;
-      if (rd_name(&nr, &cn, &cnl) && cnl == 4 && memcmp(cn, "name", 4) == 0) {
-        m->name_sec = sec;
-        m->name_sec_len = sz;
-      }
-      break;
-    }
-    case 1: m->type_sec = sec; m->type_sec_len = sz; break;
-    case 2: m->import_sec = sec; m->import_sec_len = sz; break;
-    case 3: m->func_sec = sec; m->func_sec_len = sz; break;
-    case 7: m->export_sec = sec; m->export_sec_len = sz; break;
-    case 10: m->code_sec = sec; m->code_sec_len = sz; break;
-    case 13: m->tag_sec = sec; m->tag_sec_len = sz; break;
-    default: break;
+    SW(id) {
+    CS(0,
+       /* Capture the "name" custom section for function symbol annotations. */
+       Rd nr = {sec, sz, 0};
+       const uint8_t *cn;
+       uint32_t cnl;
+       if (rd_name(&nr, &cn, &cnl) && cnl == 4 && memcmp(cn, "name", 4) == 0) {
+         m->name_sec = sec;
+         m->name_sec_len = sz;
+       });
+    CS(1, m->type_sec = sec; m->type_sec_len = sz);
+    CS(2, m->import_sec = sec; m->import_sec_len = sz);
+    CS(3, m->func_sec = sec; m->func_sec_len = sz);
+    CS(7, m->export_sec = sec; m->export_sec_len = sz);
+    CS(10, m->code_sec = sec; m->code_sec_len = sz);
+    CS(13, m->tag_sec = sec; m->tag_sec_len = sz);
+    CD break;
     }
     pos = hdr.pos + sz;
   }
-  if ((m->type_sec && !parse_type_section(m)) ||
-      (m->import_sec && !parse_import_section(m)) ||
-      (m->tag_sec && !parse_tag_section(m)))
-    goto fail;
+  PG((m->type_sec && !parse_type_section(m)) ||
+         (m->import_sec && !parse_import_section(m)) ||
+         (m->tag_sec && !parse_tag_section(m)), fail);
   if (m->func_sec) {
     Rd r = {m->func_sec, m->func_sec_len, 0};
     uint32_t n;
-    if (!rd_u32(&r, &n) || n > (1u << 24))
-      goto fail;
-    if (n && !(m->defined_func_types = calloc(n, sizeof(uint32_t))))
-      goto fail;
-    for (uint32_t i = 0; i < n; i++)
-      if (!rd_u32(&r, &m->defined_func_types[i]))
-        goto fail;
-    if (r.pos != r.len)
-      goto fail;
+    PG(!rd_u32(&r, &n) || n > (1u << 24), fail);
+    PG(n && !(m->defined_func_types = calloc(n, sizeof(uint32_t))), fail);
+    DO(n, PG(!rd_u32(&r, &m->defined_func_types[i]), fail));
+    PG(r.pos != r.len, fail);
     m->n_defined_funcs = n;
   }
   if (m->code_sec) {
     Rd r = {m->code_sec, m->code_sec_len, 0};
     uint32_t n;
-    if (!rd_u32(&r, &n) || n != m->n_defined_funcs)
-      goto fail;
-    for (uint32_t i = 0; i < n; i++) {
-      uint32_t sz;
-      if (!rd_u32(&r, &sz) || sz > r.len - r.pos)
-        goto fail;
-      r.pos += sz;
-    }
-    if (r.pos != r.len)
-      goto fail;
+    PG(!rd_u32(&r, &n) || n != m->n_defined_funcs, fail);
+    DO(n,
+       uint32_t sz;
+       PG(!rd_u32(&r, &sz) || sz > r.len - r.pos, fail);
+       r.pos += sz);
+    PG(r.pos != r.len, fail);
   } else if (m->n_defined_funcs) {
     goto fail;
   }
-  if (m->export_sec && !parse_export_section(m))
-    goto fail;
+  PG(m->export_sec && !parse_export_section(m), fail);
   if (m->name_sec)
     parse_name_section(m);
   return 1;
@@ -880,8 +789,7 @@ static uint32_t lookup_tag_params(const Module *m, uint32_t tag_idx) {
 static int read_blocktype(const Module *m, Rd *r, char *out, size_t n,
                           uint32_t *n_params, uint32_t *n_results) {
   *n_params = *n_results = 0;
-  if (r->pos >= r->len)
-    return 0;
+  P(r->pos >= r->len, 0);
   uint8_t b = r->p[r->pos];
   if (b == 0x40) {
     r->pos++;
@@ -890,15 +798,13 @@ static int read_blocktype(const Module *m, Rd *r, char *out, size_t n,
   }
   if (valtype_simple(b) || b == 0x63 || b == 0x64) {
     char vt[64];
-    if (!read_valtype(r, vt, sizeof vt))
-      return 0;
+    P(!read_valtype(r, vt, sizeof vt), 0);
     snprintf(out, n, "(result %s)", vt);
     *n_results = 1;
     return 1;
   }
   int64_t v;
-  if (!rd_sleb(r, 33, &v) || v < 0)
-    return 0;
+  P(!rd_sleb(r, 33, &v) || v < 0, 0);
   snprintf(out, n, "(type %lld)", (long long)v);
   lookup_type_arity(m, (uint32_t)v, n_params, n_results);
   return 1;
@@ -909,17 +815,14 @@ static int read_blocktype(const Module *m, Rd *r, char *out, size_t n,
 static int read_memarg(Rd *r, uint32_t *align, uint64_t *offset, uint32_t *mem,
                        int *has_mem) {
   uint32_t a;
-  if (!rd_u32(r, &a))
-    return 0;
+  P(!rd_u32(r, &a), 0);
   *has_mem = (a & 0x40) != 0;
   *mem = 0;
   if (*has_mem) {
     a &= ~0x40u;
-    if (!rd_u32(r, mem))
-      return 0;
+    P(!rd_u32(r, mem), 0);
   }
-  if (!rd_u64(r, offset))
-    return 0;
+  P(!rd_u64(r, offset), 0);
   *align = a;
   return 1;
 }
@@ -957,14 +860,10 @@ static void put_fp(Buf *b, uint64_t bits, int is_f64) {
     return;
   }
   if (is_f64) {
-    double d;
-    memcpy(&d, &bits, sizeof d);
-    bprintf(b, "%.17g", d);
+    bprintf(b, "%.17g", AIWN_LOAD_AS(double, &bits));
   } else {
     uint32_t b32 = (uint32_t)bits;
-    float f;
-    memcpy(&f, &b32, sizeof f);
-    bprintf(b, "%.9g", (double)f);
+    bprintf(b, "%.9g", (double)AIWN_LOAD_AS(float, &b32));
   }
 }
 
@@ -997,25 +896,14 @@ typedef struct {
 } FoldCtx;
 
 static int push_ptr(Expr ***arr, uint32_t *n, uint32_t *cap, Expr *e, int *oom) {
-  if (*oom)
-    return 0;
-  if (*n == *cap) {
-    uint32_t nc = *cap ? *cap * 2 : 8;
-    Expr **p = realloc(*arr, (size_t)nc * sizeof(Expr *));
-    if (!p) {
-      *oom = 1;
-      return 0;
-    }
-    *arr = p;
-    *cap = nc;
-  }
+  P(*oom, 0);
+  AIWN_VEC_GROW_MIN(*arr, *cap, *n + 1, 8, *oom = 1; return 0);
   (*arr)[(*n)++] = e;
   return 1;
 }
 
 static char *dup_str(const char *s, int *oom) {
-  if (!s)
-    return NULL;
+  P(!s, NULL);
   size_t n = strlen(s) + 1;
   char *p = malloc(n);
   if (!p) {
@@ -1028,8 +916,7 @@ static char *dup_str(const char *s, int *oom) {
 
 static Expr *new_expr(FoldCtx *fc, uint8_t kind, const char *head,
                       const char *comment) {
-  if (fc->oom)
-    return NULL;
+  P(fc->oom, NULL);
   Expr *e = calloc(1, sizeof(Expr));
   if (!e) {
     fc->oom = 1;
@@ -1049,19 +936,17 @@ static Expr *new_expr(FoldCtx *fc, uint8_t kind, const char *head,
 }
 
 static void free_fold_ctx(FoldCtx *fc) {
-  for (uint32_t i = 0; i < fc->n_all; i++) {
-    Expr *e = fc->all[i];
-    free(e->head);
-    free(e->comment);
-    free(e->args);
-    free(e->body);
-    free(e->else_body);
-    free(e);
-  }
+  DO(fc->n_all,
+     Expr *e = fc->all[i];
+     free(e->head);
+     free(e->comment);
+     free(e->args);
+     free(e->body);
+     free(e->else_body);
+     free(e));
   free(fc->all);
   free(fc->root_stmts);
-  for (uint32_t i = 0; i < fc->n_frames; i++)
-    free(fc->frames[i].vstack);
+  DO(fc->n_frames, free(fc->frames[i].vstack));
   free(fc->frames);
 }
 
@@ -1071,20 +956,10 @@ static CtrlFrame *cur_frame(FoldCtx *fc) {
 
 static int push_frame(FoldCtx *fc, Expr *node, uint32_t label_arity,
                       uint32_t block_results) {
-  if (fc->oom)
-    return 0;
-  if (fc->n_frames == fc->cap_frames) {
-    uint32_t nc = fc->cap_frames ? fc->cap_frames * 2 : 16;
-    CtrlFrame *p = realloc(fc->frames, (size_t)nc * sizeof(CtrlFrame));
-    if (!p) {
-      fc->oom = 1;
-      return 0;
-    }
-    fc->frames = p;
-    fc->cap_frames = nc;
-  }
+  P(fc->oom, 0);
+  AIWN_VEC_GROW(fc->frames, fc->cap_frames, fc->n_frames + 1, fc->oom = 1; return 0);
   CtrlFrame *f = &fc->frames[fc->n_frames++];
-  memset(f, 0, sizeof(*f));
+  ZERO_OBJ(*f);
   f->node = node;
   f->label_arity = label_arity;
   f->block_results = block_results;
@@ -1092,8 +967,7 @@ static int push_frame(FoldCtx *fc, Expr *node, uint32_t label_arity,
 }
 
 static void append_stmt(FoldCtx *fc, CtrlFrame *f, Expr *e) {
-  if (!f || !e || fc->oom)
-    return;
+  PV(!f || !e || fc->oom);
   if (!f->node)
     push_ptr(&fc->root_stmts, &fc->n_root, &fc->cap_root, e, &fc->oom);
   else if (f->in_else)
@@ -1105,24 +979,20 @@ static void append_stmt(FoldCtx *fc, CtrlFrame *f, Expr *e) {
 }
 
 static void flush_vstack(FoldCtx *fc, CtrlFrame *f) {
-  if (!f)
-    return;
-  for (uint32_t i = 0; i < f->n_vstack; i++)
-    append_stmt(fc, f, f->vstack[i]);
+  PV(!f);
+  DO(f->n_vstack, append_stmt(fc, f, f->vstack[i]));
   f->n_vstack = 0;
 }
 
 static void close_frame(FoldCtx *fc, int push_single_result) {
   CtrlFrame *f = cur_frame(fc);
-  if (!f)
-    return;
+  PV(!f);
   flush_vstack(fc, f);
   Expr *closed = f->node;
   uint32_t bres = f->block_results;
   free(f->vstack);
   fc->n_frames--;
-  if (!fc->n_frames || !closed)
-    return;
+  PV(!fc->n_frames || !closed);
   CtrlFrame *parent = cur_frame(fc);
   if (push_single_result && bres == 1) {
     push_ptr(&parent->vstack, &parent->n_vstack, &parent->cap_vstack, closed,
@@ -1141,12 +1011,10 @@ static void close_frame(FoldCtx *fc, int push_single_result) {
 static void emit_folded(FoldCtx *fc, const char *head, const char *comment,
                         uint32_t n_pop, uint32_t n_push) {
   CtrlFrame *f = cur_frame(fc);
-  if (!f || fc->oom)
-    return;
+  PV(!f || fc->oom);
   Expr *e = new_expr(fc, EXPR_PLAIN, head, comment);
-  if (!e)
-    return;
-  uint32_t take = n_pop < f->n_vstack ? n_pop : f->n_vstack;
+  PV(!e);
+  uint32_t take = AIWN_MIN(n_pop, f->n_vstack);
   if (take) {
     if (!(e->args = malloc((size_t)take * sizeof(Expr *)))) {
       fc->oom = 1;
@@ -1171,24 +1039,18 @@ static uint32_t target_label_arity(const FoldCtx *fc, uint32_t depth) {
 }
 
 static size_t expr_inline_len(const Expr *e) {
-  if (!e || e->kind != EXPR_PLAIN || e->comment)
-    return 0;
+  P(!e || e->kind != EXPR_PLAIN || e->comment, 0);
   size_t len = 2 + strlen(e->head);
-  for (uint32_t i = 0; i < e->n_args; i++) {
-    size_t al = expr_inline_len(e->args[i]);
-    if (!al || (len += 1 + al) > 80)
-      return 0;
-  }
+  DO(e->n_args,
+     size_t al = expr_inline_len(e->args[i]);
+     P(!al || (len += 1 + al) > 80, 0));
   return len;
 }
 
 static void print_expr_inline(Buf *b, const Expr *e) {
   bputc(b, '(');
   bputs(b, e->head);
-  for (uint32_t i = 0; i < e->n_args; i++) {
-    bputc(b, ' ');
-    print_expr_inline(b, e->args[i]);
-  }
+  DO(e->n_args, bputc(b, ' '); print_expr_inline(b, e->args[i]));
   bputc(b, ')');
 }
 
@@ -1202,8 +1064,7 @@ static void print_if_branch(Buf *b, const char *tag, Expr **stmts, uint32_t n,
     return;
   }
   bprintf(b, "(%s\n", tag);
-  for (uint32_t i = 0; i < n; i++)
-    print_expr(b, stmts[i], level + 2);
+  DO(n, print_expr(b, stmts[i], level + 2));
   emit_indent(b, level + 1);
   bputs(b, ")\n");
 }
@@ -1320,13 +1181,13 @@ static void i64_const_comment(Buf *cb, const Module *m, int64_t v) {
 }
 
 static void default_op_arity(uint8_t op, uint32_t *np, uint32_t *nr) {
-  if (op == 0x00 || op == 0x01) { *np = 0; *nr = 0; return; }
-  if (op == 0x0a || op == 0x1a) { *np = 1; *nr = 0; return; }
+  if (AIWN_IN(op, 0x00, 0x01)) { *np = 0; *nr = 0; return; }
+  if (AIWN_IN(op, 0x0a, 0x1a)) { *np = 1; *nr = 0; return; }
   if (op == 0x1b) { *np = 3; *nr = 1; return; }
-  if (op == 0x45 || op == 0x50 || op == 0xd1 ||
-      (op >= 0x67 && op <= 0x69) || (op >= 0x79 && op <= 0x7b) ||
-      (op >= 0x8b && op <= 0x91) || (op >= 0x99 && op <= 0x9f) ||
-      (op >= 0xa7 && op <= 0xc4)) {
+  if (AIWN_IN(op, 0x45, 0x50, 0xd1) ||
+      AIWN_BETWEEN(op, 0x67, 0x69) || AIWN_BETWEEN(op, 0x79, 0x7b) ||
+      AIWN_BETWEEN(op, 0x8b, 0x91) || AIWN_BETWEEN(op, 0x99, 0x9f) ||
+      AIWN_BETWEEN(op, 0xa7, 0xc4)) {
     *np = 1; *nr = 1; return;
   }
   *np = 2; *nr = 1;
@@ -1335,14 +1196,13 @@ static void default_op_arity(uint8_t op, uint32_t *np, uint32_t *nr) {
 static void simd_op_arity(uint32_t sub, uint32_t *np, uint32_t *nr) {
   if (sub == 0x0c) { *np = 0; *nr = 1; return; }
   if (sub == 0x52) { *np = 3; *nr = 1; return; }
-  if (sub >= 0x58 && sub <= 0x5b) { *np = 2; *nr = 0; return; }
-  if (sub >= 0x15 && sub <= 0x22) {
+  if (AIWN_BETWEEN(sub, 0x58, 0x5b)) { *np = 2; *nr = 0; return; }
+  if (AIWN_BETWEEN(sub, 0x15, 0x22)) {
     /* extract_lane is (1->1), replace_lane is (2->1) */
-    int rep = sub == 0x17 || sub == 0x1a || sub == 0x1c ||
-              sub == 0x1e || sub == 0x20 || sub == 0x22;
+    int rep = AIWN_IN(sub, 0x17, 0x1a, 0x1c, 0x1e, 0x20, 0x22);
     *np = rep ? 2 : 1; *nr = 1; return;
   }
-  if (sub == 0x0d || (sub >= 0x54 && sub <= 0x57)) {
+  if (sub == 0x0d || AIWN_BETWEEN(sub, 0x54, 0x57)) {
     *np = 2; *nr = 1; return;
   }
   static const uint32_t unary_bits[8] = {
@@ -1361,9 +1221,9 @@ static void simd_op_arity(uint32_t sub, uint32_t *np, uint32_t *nr) {
 
 static void atomic_op_arity(uint32_t sub, uint32_t *np, uint32_t *nr) {
   if (sub == 0x03) { *np = 0; *nr = 0; return; }
-  if (sub >= 0x10 && sub <= 0x16) { *np = 1; *nr = 1; return; }
-  if (sub >= 0x17 && sub <= 0x1d) { *np = 2; *nr = 0; return; }
-  if (sub == 0x01 || sub == 0x02 || (sub >= 0x48 && sub <= 0x4e)) {
+  if (AIWN_BETWEEN(sub, 0x10, 0x16)) { *np = 1; *nr = 1; return; }
+  if (AIWN_BETWEEN(sub, 0x17, 0x1d)) { *np = 2; *nr = 0; return; }
+  if (AIWN_IN(sub, 0x01, 0x02) || AIWN_BETWEEN(sub, 0x48, 0x4e)) {
     *np = 3; *nr = 1; return;
   }
   *np = 2; *nr = 1;
@@ -1378,35 +1238,29 @@ static char *disas_body(const Module *m, uint32_t func_index,
   int terminated = 0;
 
   lookup_func_arity(m, func_index, &fn_params, &fn_results);
-  if (!rd_u32(&r, &n_groups))
-    goto bad;
+  PG(!rd_u32(&r, &n_groups), bad);
   bprintf(&b, "(func %u", func_index);
   comment_func(&b, m, func_index);
   bputc(&b, '\n');
 
-  for (uint32_t i = 0; i < n_groups; i++) {
-    uint32_t count;
-    char vt[64];
-    if (!rd_u32(&r, &count) || !read_valtype(&r, vt, sizeof vt))
-      goto bad;
-    if (!count)
-      continue;
-    /* A generated body can hold thousands of i64 locals; keep one line per
-       locals group and spell the repetition out in a comment. */
-    emit_indent(&b, 1);
-    bprintf(&b, "(local %s)", vt);
-    if (count > 1)
-      bprintf(&b, " ;; x%u", count);
-    bputc(&b, '\n');
-  }
+  DO(n_groups,
+     uint32_t count;
+     char vt[64];
+     PG(!rd_u32(&r, &count) || !read_valtype(&r, vt, sizeof vt), bad);
+     if (!count) continue;
+     /* A generated body can hold thousands of i64 locals; keep one line per
+        locals group and spell the repetition out in a comment. */
+     emit_indent(&b, 1);
+     bprintf(&b, "(local %s)", vt);
+     if (count > 1)
+       bprintf(&b, " ;; x%u", count);
+     bputc(&b, '\n'));
 
-  if (!push_frame(&fc, NULL, fn_results, fn_results))
-    goto bad;
+  PG(!push_frame(&fc, NULL, fn_results, fn_results), bad);
 
   while (r.pos < r.len) {
     uint8_t op;
-    if (!rd_byte(&r, &op))
-      goto bad;
+    PG(!rd_byte(&r, &op), bad);
     buf_reset(&tmp);
 
     switch (op) {
@@ -1732,8 +1586,7 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t sub, np = 0, nr = 0;
       if (!rd_u32(&r, &sub))
         goto bad;
-      const char *nm = sub < sizeof SIMD_OPS / sizeof *SIMD_OPS
-                           ? SIMD_OPS[sub] : NULL;
+      const char *nm = sub < ARRAY_LEN(SIMD_OPS) ? SIMD_OPS[sub] : NULL;
       if (!nm) {
         bprintf(&tmp, "unknown 0xfd 0x%x", sub);
         goto emit_unknown;
@@ -1759,16 +1612,14 @@ static char *disas_body(const Module *m, uint32_t func_index,
           goto bad;
         if (sub == 0x0c) {
           bputs(&tmp, "v128.const i32x4");
-          for (unsigned i = 0; i < 4; i++) {
-            uint32_t v = (uint32_t)p[4 * i] | (uint32_t)p[4 * i + 1] << 8 |
-                         (uint32_t)p[4 * i + 2] << 16 |
-                         (uint32_t)p[4 * i + 3] << 24;
-            bprintf(&tmp, " 0x%08x", v);
-          }
+          DO(4,
+             uint32_t v = (uint32_t)p[4 * i] | (uint32_t)p[4 * i + 1] << 8 |
+                          (uint32_t)p[4 * i + 2] << 16 |
+                          (uint32_t)p[4 * i + 3] << 24;
+             bprintf(&tmp, " 0x%08x", v));
         } else {
           bputs(&tmp, "i8x16.shuffle");
-          for (unsigned i = 0; i < 16; i++)
-            bprintf(&tmp, " %u", p[i]);
+          DO(16, bprintf(&tmp, " %u", p[i]));
         }
         emit_folded(&fc, tmp.s, NULL, sub == 0x0d ? 2 : 0, 1);
       } else if (sub >= 0x15 && sub <= 0x22) {
@@ -1786,8 +1637,7 @@ static char *disas_body(const Module *m, uint32_t func_index,
       uint32_t sub, np = 0, nr = 0;
       if (!rd_u32(&r, &sub))
         goto bad;
-      const char *nm = sub < sizeof ATOMIC_OPS / sizeof *ATOMIC_OPS
-                           ? ATOMIC_OPS[sub] : NULL;
+      const char *nm = sub < ARRAY_LEN(ATOMIC_OPS) ? ATOMIC_OPS[sub] : NULL;
       if (!nm) {
         bprintf(&tmp, "unknown 0xfe 0x%x", sub);
         goto emit_unknown;
@@ -1829,18 +1679,15 @@ static char *disas_body(const Module *m, uint32_t func_index,
   }
 
 out:
-  if (!terminated)
-    goto bad;
+  PG(!terminated, bad);
   while (fc.n_frames > 0)
     close_frame(&fc, 0);
-  for (uint32_t i = 0; i < fc.n_root; i++)
-    print_expr(&b, fc.root_stmts[i], 1);
+  DO(fc.n_root, print_expr(&b, fc.root_stmts[i], 1));
   bputs(&b, ")\n");
   free(tmp.s);
   free(cbuf.s);
   free_fold_ctx(&fc);
-  if (b.oom || fc.oom)
-    goto bad;
+  PG(b.oom || fc.oom, bad);
   return b.s;
 
 bad:
@@ -1857,25 +1704,20 @@ bad:
 
 static int get_body(const Module *m, uint32_t func_index, const uint8_t **body,
                     size_t *body_len) {
-  if (func_index < m->n_import_funcs || !m->code_sec)
-    return 0;
+  P(func_index < m->n_import_funcs || !m->code_sec, 0);
   uint32_t d = func_index - m->n_import_funcs, n;
-  if (d >= m->n_defined_funcs)
-    return 0;
+  P(d >= m->n_defined_funcs, 0);
   Rd r = {m->code_sec, m->code_sec_len, 0};
-  if (!rd_u32(&r, &n) || n != m->n_defined_funcs)
-    return 0;
-  for (uint32_t i = 0; i <= d; i++) {
-    uint32_t sz;
-    if (!rd_u32(&r, &sz) || sz > r.len - r.pos)
-      return 0;
-    if (i == d) {
-      *body = r.p + r.pos;
-      *body_len = sz;
-      return 1;
-    }
-    r.pos += sz;
-  }
+  P(!rd_u32(&r, &n) || n != m->n_defined_funcs, 0);
+  DO(d + 1,
+     uint32_t sz;
+     P(!rd_u32(&r, &sz) || sz > r.len - r.pos, 0);
+     if (i == (int64_t)d) {
+       *body = r.p + r.pos;
+       *body_len = sz;
+       return 1;
+     }
+     r.pos += sz);
   return 0;
 }
 
@@ -1885,8 +1727,7 @@ static char *disas_fn(const unsigned char *module, size_t len, unsigned index,
   const uint8_t *body;
   size_t body_len;
   char *out = NULL;
-  if (!parse_module(module, len, &m))
-    return NULL;
+  P(!parse_module(module, len, &m), NULL);
   if (by_ordinal) {
     if (index >= m.n_defined_funcs || index > UINT32_MAX - m.n_import_funcs)
       goto done;
@@ -1912,8 +1753,7 @@ char *AiwnWasmDisasOrdinal(const unsigned char *module, size_t len,
 static int module_func_count(const unsigned char *module, size_t len,
                              int imports) {
   Module m;
-  if (!parse_module(module, len, &m))
-    return -1;
+  P(!parse_module(module, len, &m), -1);
   uint32_t n = imports ? m.n_import_funcs : m.n_defined_funcs;
   free_module(&m);
   return n > INT_MAX ? -1 : (int)n;
@@ -1931,19 +1771,15 @@ const char *AiwnWasmExportNameOf(const unsigned char *module, size_t len,
                                  unsigned func_index) {
   static _Thread_local char name[256];
   Module m;
-  if (!parse_module(module, len, &m))
-    return NULL;
-  for (uint32_t i = 0; i < m.n_exports; i++) {
-    if (m.exports[i].kind == 0 && m.exports[i].index == func_index) {
-      size_t n = m.exports[i].name_len;
-      if (n > sizeof name - 1)
-        n = sizeof name - 1;
-      memcpy(name, m.exports[i].name, n);
-      name[n] = 0;
-      free_module(&m);
-      return name;
-    }
-  }
+  P(!parse_module(module, len, &m), NULL);
+  DO(m.n_exports,
+     if (m.exports[i].kind == 0 && m.exports[i].index == func_index) {
+       size_t n = AIWN_MIN(m.exports[i].name_len, sizeof name - 1);
+       memcpy(name, m.exports[i].name, n);
+       name[n] = 0;
+       free_module(&m);
+       return name;
+     });
   free_module(&m);
   return NULL;
 }

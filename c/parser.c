@@ -238,7 +238,7 @@ CCmpCtrl *CmpCtrlNew(CLexer *lex) {
       {"I32i", RT_I32i, 4}, {"U64i", RT_U64i, 8}, {"I64i", RT_I64i, 8},
       {"F64", RT_F64, 8},
   };
-  for (idx = 0; idx != sizeof(raw_types) / sizeof(*raw_types); idx++) {
+  for (idx = 0; idx != (int64_t)ARRAY_LEN(raw_types); idx++) {
     if (!HashFind(raw_types[idx].name, Fs->hash_table, HTT_CLASS, 1)) {
       // Two distinct entries per raw type are intentional (inst=2 reaches the
       // earlier declaration); build each with the same helper.
@@ -438,7 +438,7 @@ static const IrDumpDesc kIrDumpOps[] = {
 };
 
 static const IrDumpDesc *FindIrDumpDesc(int64_t op) {
-  for (size_t i = 0; i < sizeof(kIrDumpOps) / sizeof(kIrDumpOps[0]); i++)
+  for (size_t i = 0; i < ARRAY_LEN(kIrDumpOps); i++)
     P(kIrDumpOps[i].op == op, &kIrDumpOps[i]);
   return NULL;
 }
@@ -810,11 +810,10 @@ static int64_t IsRightAssoc(int64_t ic) {
 }
 
 CMemberLst *MemberFind(char *needle, CHashClass *cls) {
-  CMemberLst *lst;
   P(!cls, NULL);
-  for (lst = cls->members_lst; lst; lst = lst->next)
-    if (lst->str && !(lst->flags & MLF_HIDDEN))
-      P(!strcmp(needle, lst->str), lst);
+  LIST_WALK(CMemberLst, lst, cls->members_lst,
+            if (lst->str && !(lst->flags & MLF_HIDDEN))
+              P(!strcmp(needle, lst->str), lst));
   P(cls->base_class, MemberFind(needle, cls->base_class));
   P(cls->fwd_class, MemberFind(needle, cls->fwd_class));
   return NULL;
@@ -1682,7 +1681,7 @@ next:
       goto fin;
     }
     if (type == IC_PAREN || type == IC_ARRAY_ACC) {
-      if (stk_ptr >= (int64_t)(sizeof(prec_stk) / sizeof(prec_stk[0])))
+      if (stk_ptr >= (int64_t)ARRAY_LEN(prec_stk))
         ParseErr(ccmp, "Expression operator stack overflow.");
       prec_stk[stk_ptr] = prec;
       ic_stk[stk_ptr++] = type;
@@ -1705,7 +1704,7 @@ next:
         stk_ptr--;
       }
     fail:
-      if (stk_ptr >= (int64_t)(sizeof(prec_stk) / sizeof(prec_stk[0])))
+      if (stk_ptr >= (int64_t)ARRAY_LEN(prec_stk))
         ParseErr(ccmp, "Expression operator stack overflow.");
       prec_stk[stk_ptr] = prec;
       ic_stk[stk_ptr++] = type;
@@ -2306,7 +2305,7 @@ CHashClass *PrsType(CCmpCtrl *ccmp, CHashClass *base, char **name,
   if (fun)
     *fun = NULL;
   if (dim) {
-    memset(dim, 0, sizeof(CArrayDim));
+    ZERO_OBJ(*dim);
     dim->total_cnt = 1;
   }
   while (ccmp->lex->cur_tok == '*')
@@ -2376,31 +2375,14 @@ char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
       ParseErr(ccmp, "Expected a value for array.");
     }
     if (base->raw_type == RT_F64) {
-      double d = PrsF64(ccmp);
-      memcpy(write_to, &d, sizeof(d));
+      AIWN_STORE_AS(double, write_to, PrsF64(ccmp));
     } else {
       i = PrsI64(ccmp);
-      switch (ptr_width) {
-      case 1: {
-        int8_t v = (int8_t)i;
-        memcpy(write_to, &v, sizeof(v));
-        break;
-      }
-      case 2: {
-        int16_t v = (int16_t)i;
-        memcpy(write_to, &v, sizeof(v));
-        break;
-      }
-      case 4: {
-        int32_t v = (int32_t)i;
-        memcpy(write_to, &v, sizeof(v));
-        break;
-      }
-      case 8: {
-        int64_t v = i;
-        memcpy(write_to, &v, sizeof(v));
-        break;
-      }
+      SW(ptr_width) {
+      CS(1, AIWN_STORE_AS(int8_t, write_to, (int8_t)i));
+      CS(2, AIWN_STORE_AS(int16_t, write_to, (int16_t)i));
+      CS(4, AIWN_STORE_AS(int32_t, write_to, (int32_t)i));
+      CS(8, AIWN_STORE_AS(int64_t, write_to, i));
       }
     }
     return write_to + ptr_width;
@@ -2420,18 +2402,14 @@ char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
         Lex(ccmp->lex);
     }
   } else {
-    for (cur_mem = base->members_lst; cur_mem; cur_mem = cur_mem->next) {
-      PrsArray(ccmp, cur_mem->member_class, cur_mem->dim.next,
-               write_to + cur_mem->off);
-      if (ccmp->lex->cur_tok != ',') {
-        if (!cur_mem->next) {
-          // class {I64 a,b,c;}={1,2,3,};
-          // All is good,not expecting other item
-        } else
-          ParseErr(ccmp, "Expected another member element.");
-      } else
-        Lex(ccmp->lex);
-    }
+    (void)cur_mem;
+    LIST_WALK(CMemberLst, m, base->members_lst,
+              PrsArray(ccmp, m->member_class, m->dim.next, write_to + m->off);
+              if (ccmp->lex->cur_tok != ',') {
+                if (m->next) ParseErr(ccmp, "Expected another member element.");
+              } else {
+                Lex(ccmp->lex);
+              });
     write_to += base->sz;
   }
   EXPECT_TOK(ccmp, '}', "Expected a '}'.");
@@ -3353,7 +3331,7 @@ ret:;
     P(CIR_Class(rpn), rpn->raw);
     name = "U8i";
   } else if (rpn->raw >= 0 &&
-             (size_t)rpn->raw < sizeof(rt_names) / sizeof(rt_names[0]) &&
+             (size_t)rpn->raw < ARRAY_LEN(rt_names) &&
              rt_names[rpn->raw]) {
     name = (char *)rt_names[rpn->raw];
   } else {
@@ -3532,12 +3510,10 @@ CHashClass *PrsClass(CCmpCtrl *cctrl, int64_t _flags) {
     HashAdd(&bungis->base, Fs->hash_table);
   PrsMembers(cctrl, bungis, flags, &off); // This consumes '{'
   // Compute size
-  for (last_m = bungis->members_lst; last_m; last_m = last_m->next) {
-    if (bungis->sz < (off = last_m->off +
-                            last_m->member_class->sz * last_m->dim.total_cnt)) {
-      bungis->sz = off;
-    }
-  }
+  (void)last_m;
+  LIST_WALK(CMemberLst, m, bungis->members_lst,
+            if (bungis->sz < (off = m->off + m->member_class->sz * m->dim.total_cnt))
+              bungis->sz = off);
   return bungis;
 }
 
@@ -4007,13 +3983,7 @@ static _Thread_local int asm_reloc_reg_n, asm_reloc_reg_cap;
 
 void __HC_AsmRelocRegister(char *bytes, CAsmReloc *relocs, int64_t nreloc) {
   PV(!bytes || !relocs || nreloc <= 0);
-  if (asm_reloc_reg_n == asm_reloc_reg_cap) {
-    int cap = asm_reloc_reg_cap ? asm_reloc_reg_cap * 2 : 16;
-    CAsmRelocEntry *p = realloc(asm_reloc_reg, (size_t)cap * sizeof *p);
-    PV(!p);
-    asm_reloc_reg = p;
-    asm_reloc_reg_cap = cap;
-  }
+  AIWN_VEC_GROW(asm_reloc_reg, asm_reloc_reg_cap, asm_reloc_reg_n + 1, return);
   CAsmRelocArray *a =
       malloc(sizeof(CAsmRelocArray) + (size_t)nreloc * sizeof(CAsmReloc));
   PV(!a);

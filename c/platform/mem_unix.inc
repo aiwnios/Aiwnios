@@ -1,4 +1,6 @@
 
+#include "../aiwn_dsl.h"
+
 /* ==== c/platform/mem_wasm.inc ==== */
 #if AIWN_ARCH_WASM
 // Platform memory backing for Emscripten/WebAssembly (malloc-backed page blocks).
@@ -22,7 +24,7 @@ static CMemBlk *MemPagTaskAlloc(int64_t pags, CHeapCtrl *hc) {
               (size_t)__builtin_wasm_memory_size(0));
     return NULL;
   }
-  memset(ret, 0, sizeof(CMemBlk));
+  ZERO_OBJ(*ret);
   QueIns(&ret->base, hc->mem_blks.last);
   ret->pags = pags;
   hc->alloced_u8s += pags * MEM_PAG_SIZE;
@@ -173,7 +175,7 @@ static size_t HaikuCollectLow2gGaps(size_t len, CHaikuRange *gaps_out,
                                     size_t max_gaps) {
   CHaikuRange stack_used[256];
   CHaikuRange *used = stack_used;
-  size_t used_cap = sizeof(stack_used) / sizeof(stack_used[0]);
+  size_t used_cap = ARRAY_LEN(stack_used);
   size_t used_cnt = 0;
 
   ssize_t cookie = 0;
@@ -183,10 +185,8 @@ static size_t HaikuCollectLow2gGaps(size_t len, CHaikuRange *gaps_out,
     uintptr_t e = s + info.size;
     if (e <= AIWN_HAIKU_LOW2G_BASE || s >= AIWN_HAIKU_LOW2G_LIMIT)
       continue;
-    if (s < AIWN_HAIKU_LOW2G_BASE)
-      s = AIWN_HAIKU_LOW2G_BASE;
-    if (e > AIWN_HAIKU_LOW2G_LIMIT)
-      e = AIWN_HAIKU_LOW2G_LIMIT;
+    s = AIWN_MAX(s, AIWN_HAIKU_LOW2G_BASE);
+    e = AIWN_MIN(e, AIWN_HAIKU_LOW2G_LIMIT);
     if (used_cnt == used_cap) {
       size_t next_cap = used_cap * 2;
       CHaikuRange *next = (CHaikuRange *)malloc(next_cap * sizeof(*next));
@@ -233,12 +233,10 @@ static size_t HaikuCollectLow2gGaps(size_t len, CHaikuRange *gaps_out,
 }
 
 __attribute__((unused)) static void *GetAvailRegion32(int64_t len) {
-  if (len <= 0)
-    return NULL;
+  P(len <= 0, NULL);
   size_t want = HaikuRoundUpPage((size_t)len);
   CHaikuRange gap;
-  if (HaikuCollectLow2gGaps(want, &gap, 1) == 0)
-    return NULL;
+  P(HaikuCollectLow2gGaps(want, &gap, 1) == 0, NULL);
   return (void *)gap.start;
 }
 
@@ -275,8 +273,7 @@ static int HaikuAddMemPair(const CHaikuMemPair *mp) {
 
 static int HaikuLookupPair(const CHaikuMemPair *arr, size_t n, const char *ptr,
                            int by_rw, int64_t *cache_idx, CHaikuMemPair *out) {
-  if (n == 0)
-    return 0;
+  P(n == 0, 0);
   int64_t cached = *cache_idx;
   if (cached >= 0 && (size_t)cached < n) {
     const CHaikuMemPair *c = &arr[cached];
@@ -518,11 +515,10 @@ static int HaikuAllocViaDriver(size_t len, CHaikuMemPair *out) {
    a single low-2 GiB area whose protection toggles via SetWriteNP(). */
 __attribute__((unused)) static void *AiwnHaikuMapCodePair(size_t len,
                                                            void **rw_out) {
-  if (!len)
-    return NULL;
+  P(!len, NULL);
   len = HaikuRoundUpPage(len);
   CHaikuMemPair mp;
-  memset(&mp, 0, sizeof(mp));
+  ZERO_OBJ(mp);
   mp.rx_area = -1;
   mp.rw_area = -1;
   mp.drv_backing_area = -1;
@@ -624,8 +620,7 @@ __attribute__((unused)) static void AiwnHaikuUnmapCodePair(void *exec,
 }
 
 __attribute__((unused)) static void *AiwnHaikuAllocDataArea(size_t len) {
-  if (!len)
-    return NULL;
+  P(!len, NULL);
   len = HaikuRoundUpPage(len);
   void *addr = NULL;
   area_id id = create_area("aiwn_data", &addr, B_ANY_ADDRESS, len, B_NO_LOCK,
@@ -637,8 +632,7 @@ __attribute__((unused)) static void *AiwnHaikuAllocDataArea(size_t len) {
 
 __attribute__((unused)) static void AiwnHaikuFreeArea(void *addr, size_t len) {
   (void)len;
-  if (!addr)
-    return;
+  PV(!addr);
   area_id id = area_for(addr);
   if (id >= B_OK)
     delete_area(id);
@@ -646,22 +640,19 @@ __attribute__((unused)) static void AiwnHaikuFreeArea(void *addr, size_t len) {
 
 __attribute__((unused)) static void *AiwnHaikuGetWritePtr(void *ptr) {
   CHaikuMemPair mp;
-  if (!HaikuFindPairByRX(ptr, &mp))
-    return ptr;
+  P(!HaikuFindPairByRX(ptr, &mp), ptr);
   return mp.rw + ((char *)ptr - mp.rx);
 }
 
 __attribute__((unused)) static void *AiwnHaikuGetExecPtr(void *ptr) {
   CHaikuMemPair mp;
-  if (!HaikuFindPairByRW(ptr, &mp))
-    return ptr;
+  P(!HaikuFindPairByRW(ptr, &mp), ptr);
   return mp.rx + ((char *)ptr - mp.rw);
 }
 
 int AiwnCodePatchSafeInPlace(const void *rx) {
   CHaikuMemPair mp;
-  if (!HaikuFindPairByRX(rx, &mp))
-    return 0;
+  P(!HaikuFindPairByRX(rx, &mp), 0);
   /* Single-WX areas alias rx==rw and only become writable by removing execute
    * permission from every code area; concurrent execution would fault, so
    * live-code patching must not use that fallback. */
@@ -672,23 +663,20 @@ int SetWriteNP(int st) {
   int old = haiku_write_protected;
   int next = st ? 1 : 0;
   haiku_write_protected = next;
-  if (__atomic_load_n(&haiku_single_wx_count, __ATOMIC_RELAXED) == 0)
-    return old;
+  P(__atomic_load_n(&haiku_single_wx_count, __ATOMIC_RELAXED) == 0, old);
 
   uint32 prot =
       next ? (B_READ_AREA | B_EXECUTE_AREA) : (B_READ_AREA | B_WRITE_AREA);
   HaikuSpinLock(&haiku_pairs_lock);
-  for (size_t i = 0; i < haiku_pairs_count; i++) {
-    if (haiku_pairs_rx[i].single_wx && haiku_pairs_rx[i].rx_area >= B_OK)
-      set_area_protection(haiku_pairs_rx[i].rx_area, prot);
-  }
+  DO(haiku_pairs_count,
+     if (haiku_pairs_rx[i].single_wx && haiku_pairs_rx[i].rx_area >= B_OK)
+       set_area_protection(haiku_pairs_rx[i].rx_area, prot));
   HaikuSpinUnlock(&haiku_pairs_lock);
   return old;
 }
 
 int64_t IsValidPtr(char *chk) {
-  if ((uintptr_t)chk < 0x1000u)
-    return 0;
+  P((uintptr_t)chk < 0x1000u, 0);
   return area_for((void *)chk) >= B_OK;
 }
 
@@ -728,11 +716,11 @@ static void *Str2Ptr(char *ptr, char **end) {
   for (;; ptr++) {
     unsigned char c = (unsigned char)*ptr;
     unsigned digit;
-    if (c >= '0' && c <= '9')
+    if (AIWN_BETWEEN(c, '0', '9'))
       digit = (unsigned)(c - '0');
-    else if (c >= 'a' && c <= 'f')
+    else if (AIWN_BETWEEN(c, 'a', 'f'))
       digit = (unsigned)(c - 'a' + 10);
-    else if (c >= 'A' && c <= 'F')
+    else if (AIWN_BETWEEN(c, 'A', 'F'))
       digit = (unsigned)(c - 'A' + 10);
     else
       break;
@@ -799,13 +787,11 @@ static void *GetAvailRegion32(int64_t len) {
   static int64_t ps;
   if (!ps)
     ps = sysconf(_SC_PAGESIZE);
-  if (len <= 0)
-    return NULL;
+  P(len <= 0, NULL);
   uintptr_t last_gap_end = 0x10000;
   uintptr_t retv = 0;
   FILE *fp = fopen("/proc/self/maps", "r");
-  if (!fp)
-    return NULL;
+  P(!fp, NULL);
   char line[1024];
   int eof = 0;
   while (!eof && fgets(line, (int)sizeof(line), fp)) {
@@ -834,8 +820,7 @@ static void *GetAvailRegion32(int64_t len) {
     }
   }
   fclose(fp);
-  if (!retv)
-    return NULL;
+  P(!retv, NULL);
   return (void *)((retv + (uintptr_t)ps - 1) & ~((uintptr_t)ps - 1));
 }
 

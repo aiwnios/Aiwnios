@@ -70,6 +70,20 @@
     }                                                                          \
   } while (0)
 
+#define LIST_WALK(T, var, head, ...)                                           \
+  do {                                                                         \
+    for (T *var = (head); var; var = var->next) {                              \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
+#define LIST_WALK_BY(T, var, head, fld, ...)                                   \
+  do {                                                                         \
+    for (T *var = (head); var; var = var->fld) {                               \
+      __VA_ARGS__;                                                             \
+    }                                                                          \
+  } while (0)
+
 /* ---- Readable switch helpers (matching apl_dsl.h) ------------------------ */
 #define SW(x) switch (x)
 #define CS(n, ...)                                                             \
@@ -88,6 +102,7 @@
 #endif
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 #define ZERO_OBJ(x)  memset(&(x), 0, sizeof(x))
+#define ZERO_N(p, n) memset((p), 0, (size_t)(n) * sizeof(*(p)))
 
 #define AIWN_MIN(a, b)                                                         \
   ({                                                                           \

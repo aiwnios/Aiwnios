@@ -5,18 +5,19 @@
 #include "e2k_numa_plan.h"
 #include "../e2kconfig.h"
 #include "../aiwn.h"
+#include "../aiwn_dsl.h"
 
 /* Bind a pinned worker thread's future anonymous mmap / MAlloc / NewVirtualChunk
  * first-touches to its local NUMA node via Linux MPOL_PREFERRED (gracefully
  * falls back to remote nodes if local DRAM is full; zero libnuma dependency). */
 static void e2k_numa_bind_mempolicy(int node) {
-  if (node < 0 || node >= 64) return;
+  PV(!AIWN_BETWEEN(node, 0, 63));
   static const char *numa_mem_env = AIWN_ENV_UNREAD;
   const char *opt = aiwn_env_once_str(&numa_mem_env, "AIWN_E2K_NUMA_MEM");
   int on = AIWN_E2K_DEFAULT_NUMA_MEM;
   if (opt && *opt)
     on = (!strcmp(opt, "0") || !strcmp(opt, "off")) ? 0 : 1;
-  if (!on) return;
+  PV(!on);
 #ifdef SYS_set_mempolicy
   unsigned long mask = 1UL << (unsigned)node;
   /* MPOL_PREFERRED == 1 on Linux across all architectures including e2k. */
@@ -48,10 +49,10 @@ int AiwnE2kCurrentCore(void) { return e2k_numa_node < 0 ? -1 : (int)core_num; }
 static cpu_set_t *e2k_numa_snapshot(size_t *size) {
   for (int n = CPU_SETSIZE; n <= 65536; n *= 2) {
     cpu_set_t *mask = CPU_ALLOC(n);
-    if (!mask) return NULL;
+    P(!mask, NULL);
     *size = CPU_ALLOC_SIZE(n);
     CPU_ZERO_S(*size, mask);
-    if (!sched_getaffinity(0, *size, mask)) return mask;
+    P(!sched_getaffinity(0, *size, mask), mask);
     int err = errno;
     CPU_FREE(mask);
     if (err != EINVAL) break;
@@ -60,7 +61,7 @@ static cpu_set_t *e2k_numa_snapshot(size_t *size) {
 }
 
 static cpu_set_t *e2k_numa_mask(void) {
-  if (!e2k_numa.size) return NULL;
+  P(!e2k_numa.size, NULL);
   return CPU_ALLOC((int)(e2k_numa.size * CHAR_BIT));
 }
 
@@ -85,7 +86,7 @@ static void e2k_numa_prepare(void) {
 #if AIWN_E2K_DEFAULT_NUMA
   if (!option) e2k_numa.policy=(enum AiwnNumaPolicy)AIWN_E2K_DEFAULT_NUMA;
 #endif
-  if (!e2k_numa.policy) return;
+  PV(!e2k_numa.policy);
   cpu_set_t *initial = e2k_numa_snapshot(&e2k_numa.size);
   if (initial) {
     e2k_numa.count = (unsigned)aiwn_numa_scan("/sys/devices/system/node",
@@ -98,7 +99,7 @@ static void e2k_numa_prepare(void) {
 }
 
 static const AiwnNumaCpu *e2k_numa_place(int64_t core) {
-  if (core < 0 || (uint64_t)core >= e2k_numa.count) return NULL;
+  P(core < 0 || (uint64_t)core >= e2k_numa.count, NULL);
   return &e2k_numa.cpus[core];
 }
 
@@ -107,9 +108,9 @@ static const AiwnNumaCpu *e2k_numa_place(int64_t core) {
  * mask (including an operator's later taskset change). Linux still
  * validates the requested child affinity against its current cpuset. */
 static cpu_set_t *e2k_numa_request(const AiwnNumaCpu *place) {
-  if (!place) return NULL;
+  P(!place, NULL);
   cpu_set_t *mask = e2k_numa_mask();
-  if (!mask) return NULL;
+  P(!mask, NULL);
   if (e2k_numa_allowed(mask) &&
       (CPU_ISSET_S(place->cpu, e2k_numa.size, mask) ||
        e2k_numa_exact(mask, e2k_numa_cpu)))
@@ -172,7 +173,7 @@ static int e2k_numa_create(pthread_t *thread, void *(*start)(void *), CorePair *
 static cpu_set_t *e2k_numa_bind_here(CorePair *p) {
   const AiwnNumaCpu *place = e2k_numa_place(p->num);
   cpu_set_t *saved = e2k_numa_request(place);
-  if (!saved) return NULL;
+  P(!saved, NULL);
   cpu_set_t *mask = e2k_numa_mask();
   int err = ENOMEM;
   if (mask) {

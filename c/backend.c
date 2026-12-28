@@ -44,23 +44,21 @@ static int collect_asm_relocs(const CLFlatNode *nd, AsmReloc **out) {
   void *ptr = nd->misc4;
   int n = CL_AsmRelocCount(ptr);
   *out = NULL;
-  if (n <= 0)
-    return 0;
+  P(n <= 0, 0);
   AsmReloc *r = calloc((size_t)n, sizeof *r);
   if (!r)
     FAIL("out of memory");
-  for (int i = 0; i < n; i++) {
-    AsmRelocOut o;
-    memset(&o, 0, sizeof o);
-    CL_AsmRelocAt(ptr, i, &o);
-    r[i].off = o.off;
-    r[i].width = o.width;
-    r[i].kind = o.kind;
-    r[i].flags = o.flags;
-    r[i].addend = o.addend;
-    memcpy(r[i].name, o.name, sizeof r[i].name);
-    r[i].name[sizeof r[i].name - 1] = 0;
-  }
+  DO(n,
+     AsmRelocOut o;
+     ZERO_OBJ(o);
+     CL_AsmRelocAt(ptr, (int32_t)i, &o);
+     r[i].off = o.off;
+     r[i].width = o.width;
+     r[i].kind = o.kind;
+     r[i].flags = o.flags;
+     r[i].addend = o.addend;
+     memcpy(r[i].name, o.name, sizeof r[i].name);
+     r[i].name[sizeof r[i].name - 1] = 0);
   *out = r;
   return n;
 aiwn_fail:
@@ -69,8 +67,7 @@ aiwn_fail:
 
 static void asm_write_patch(unsigned char *site, int width, int64_t value) {
   uint64_t u = (uint64_t)value;
-  for (int i = 0; i < width; i++)
-    site[i] = (unsigned char)(u >> (8 * i));
+  DO(width, site[i] = (unsigned char)(u >> (8 * i)));
 }
 
 #if AIWN_ARCH_RISCV64 || AIWN_ARCH_AARCH64
@@ -118,7 +115,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   if (code_out) *code_out = NULL;
   if (size_out) *size_out = 0;
   if (pgo_out) *pgo_out = -1;
-  if (!addr) return -1;
+  P(!addr, -1);
 #  if AIWN_ARCH_WASM
   uint64_t idx = (uint64_t)(uintptr_t)addr;
   int64_t base = AiwnWasmBundleBase();
@@ -127,7 +124,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
       idx >= (uint64_t)base && idx < (uint64_t)base + (uint64_t)count)
     return 3;
 #  endif
-  if (AiwnIsHcrtAddr(addr)) return 3;
+  P(AiwnIsHcrtAddr(addr), 3);
   return -1;
 }
 #endif
@@ -224,7 +221,7 @@ char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   }
 #endif
   CCodeCtrl *code = cctrl ? cctrl->code_ctrl : NULL;
-  if (!code) return NULL;
+  P(!code, NULL);
   int target_pushed = -1;
   if (code->has_target_abi) {
     target_pushed = air_abi_push_profile(&code->target_abi);

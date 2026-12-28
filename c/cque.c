@@ -1,3 +1,4 @@
+#include "aiwn_dsl.h"
 #include "aiwn_mem.h"
 #include "aiwn_que.h"
 #include <stdint.h>
@@ -14,8 +15,7 @@ void QueIns(CQue *a, CQue *to) {
 }
 
 void QueRem(CQue *a) {
-  if (!a || !a->next || !a->last)
-    return;
+  PV(!a || !a->next || !a->last);
   CQue *next = a->next, *last = a->last;
   next->last = last;
   last->next = next;
@@ -24,9 +24,7 @@ void QueRem(CQue *a) {
 
 int64_t QueCnt(CQue *head) {
   int64_t r = 0;
-  CQue *q;
-  for (q = head->next; q != head; q = q->next)
-    r++;
+  FOREACH_QUE(CQue, q, head, (void)q; r++);
   return r;
 }
 

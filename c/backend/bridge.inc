@@ -24,8 +24,8 @@ int32_t CL_KnownCallsEnabled(void) {
 }
 
 int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
-  if (!addr || addr == UINTPTR_MAX ||
-      addr == (uintptr_t)CL_DoNothingAddr()) return 0;
+  P(!addr || addr == UINTPTR_MAX ||
+        addr == (uintptr_t)CL_DoNothingAddr(), 0);
   P(nd->op == IC_I64, nd->length == 0x4B43414C && nd->integer == (int64_t)addr);
   if (nd->op == IC_GLOBAL && CL_NODE_MISC(nd)) {
     CHashGlblVar *g = (CHashGlblVar *)CL_NODE_MISC(nd);
@@ -41,10 +41,9 @@ int32_t CL_IsKnownCallEntry(const CLFlatNode *nd, uintptr_t addr) {
 // Keep the prototype bounded and fail closed for frame observation / aliases.
 static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
   const AiwnEnv env = aiwn_env_snapshot();
-  if (!env.cir_typed_locals ||
-      !CL_BackendOwnsOptimizations(!!(cc->flags & CCF_AOT_COMPILE)) ||
-      a->n_order > 4096)
-    return;
+  PV(!env.cir_typed_locals ||
+     !CL_BackendOwnsOptimizations(!!(cc->flags & CCF_AOT_COMPILE)) ||
+     a->n_order > 4096);
   int any = 0, nbp = 0, max_off = 0;
   int32_t bp_idx[512];
   unsigned char bad[128] = {0};
@@ -87,7 +86,7 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
       else nbp = 513; // overflow sentinel: fall back to full scan
     }
   }
-  if (!any) return;
+  PV(!any);
   // Zero only the actually-used frame byte span [0..max_off] instead of 4 KiB.
   unsigned char bytes[4097];
   memset(bytes, 0, (size_t)max_off + 1);
@@ -146,8 +145,8 @@ static void finish_typed_locals(CCmpCtrl *cc, CIRArray *a) {
 // arena's lifetime size (it reaches ~500k slots over a bootstrap).
 CLIrArray CL_IrArrayBuild(CCmpCtrl *cc) {
   CIRArray *a = cc->code_ctrl->ir;
-  if (!a || !a->chunk || !a->order)
-    return (CLIrArray){NULL, NULL, 0, 0}; // let the backend report it loudly
+  P(!a || !a->chunk || !a->order,
+    ((CLIrArray){NULL, NULL, 0, 0})); // let the backend report it loudly
   finish_typed_locals(cc, a);
   return (CLIrArray){(const CLFlatNode *const *)a->chunk, a->order, a->n,
                      a->n_order};
@@ -156,22 +155,20 @@ CLIrArray CL_IrArrayBuild(CCmpCtrl *cc) {
 static int64_t CountProArgs(CCmpCtrl *cc) {
   CIRArray *a = cc->code_ctrl->ir;
   int64_t n = 0;
-  if (!a) return 0;
+  P(!a, 0);
   // Only nodes in the active code context's execution order are arguments;
   // HolyC shares one arena across nested compiles, so stale arena slots must
   // not be counted.
-  for (int32_t e = 1; e < a->n_order; e++) {
-    CIRNode *nd = CIR_AT(a, a->order[e]);
-    if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR)
-      n++;
-  }
+  DOr(e, 1, a->n_order,
+      CIRNode *nd = CIR_AT(a, a->order[e]);
+      if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR) n++);
   return n;
 }
 
 #include "hc_ir_mirror.h"
 
 void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
-  memset(out, 0, sizeof *out);
+  ZERO_OBJ(*out);
   out->has_cur_fun = !!cc->cur_fun;
   out->strings_on_heap = !!(cc->flags & CCF_STRINGS_ON_HEAP);
   out->is_aot = !!(cc->flags & CCF_AOT_COMPILE);
@@ -192,17 +189,16 @@ void CL_GetFuncInfo(CCmpCtrl *cc, CLFuncInfo *out) {
     out->has_frame_addr_taken = 1;
   }
   CIRArray *a = cc->code_ctrl->ir;
-  if (!a) return;
+  PV(!a);
   // One pass gathers frame size, argument count and vargs presence.
-  for (int32_t e = 1; e < a->n_order; e++) {
-    CIRNode *nd = CIR_AT(a, a->order[e]);
-    if (nd->op == __IC_SET_FRAME_SIZE && out->frame_size == 0)
-      out->frame_size = nd->integer;
-    if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR)
-      out->param_count++;
-    if (nd->op == IC_GET_VARGS_PTR)
-      out->is_vargs = 1;
-  }
+  DOr(e, 1, a->n_order,
+      CIRNode *nd = CIR_AT(a, a->order[e]);
+      if (nd->op == __IC_SET_FRAME_SIZE && out->frame_size == 0)
+        out->frame_size = nd->integer;
+      if (nd->op == __IC_ARG || nd->op == IC_GET_VARGS_PTR)
+        out->param_count++;
+      if (nd->op == IC_GET_VARGS_PTR)
+        out->is_vargs = 1);
 }
 
 static _Atomic uint64_t aiwn_census_params_total, aiwn_census_params_direct;
@@ -223,12 +219,11 @@ static void aiwn_dump_mem_origin_census(void) {
 // no frame offsets or declaration tags are rewritten by this check.
 uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
   const AiwnEnv env = aiwn_env_snapshot();
-  if (!env.cir_value_args || info->is_vargs || info->param_count <= 0 ||
-      info->param_count > CIR_VALUE_ARG_LIMIT ||
-      !CL_BackendOwnsOptimizations(info->is_aot))
-    return 0;
+  P(!env.cir_value_args || info->is_vargs || info->param_count <= 0 ||
+        info->param_count > CIR_VALUE_ARG_LIMIT ||
+        !CL_BackendOwnsOptimizations(info->is_aot), 0);
   CIRArray *a = cc->code_ctrl->ir;
-  if (!a || a->n_order > 4096) return 0;
+  P(!a || a->n_order > 4096, 0);
   struct ArgHome {
     int64_t end;
     int32_t raw, tag;
@@ -269,21 +264,20 @@ uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info) {
       prev = n;
     }
   }
-  if (i != count) return 0;
+  P(i != count, 0);
 
   uint64_t ok = 0;
-  for (i = 0; i < count; ++i) {
-    const struct ArgHome *h = &home[i];
-    if (!h->has_frame) continue;
-    if (h->end < -4096 || h->end > 4096) return 0;
-    const int decl_raw = -(int64_t)h->tag & 15;
-    if (h->raw >= RT_I64i && h->raw <= RT_F64 &&
-        decl_raw >= RT_I64i && decl_raw <= RT_F64 &&
-        CIR_ValueArgIndex(h->tag) == i &&
-        (h->prologue_dest || h->raw == decl_raw))
-      ok |= UINT64_C(1) << i;
-  }
-  if (!ok) return 0;
+  DOi(j, count,
+      const struct ArgHome *h = &home[j];
+      if (!h->has_frame) continue;
+      P(!AIWN_BETWEEN(h->end, -4096, 4096), 0);
+      const int decl_raw = -(int64_t)h->tag & 15;
+      if (AIWN_BETWEEN(h->raw, RT_I64i, RT_F64) &&
+          AIWN_BETWEEN(decl_raw, RT_I64i, RT_F64) &&
+          CIR_ValueArgIndex(h->tag) == j &&
+          (h->prologue_dest || h->raw == decl_raw))
+        ok |= UINT64_C(1) << j);
+  P(!ok, 0);
   // The C bootstrap holds its prologue homes in the member list rather
   // than the CIR, so also check those accesses, even for an unused arg.
   for (i = 0; cc->cur_fun && i < count; ++i) {
@@ -431,14 +425,13 @@ int32_t CL_FunMemberRaw(CCmpCtrl *cc, int64_t i) {
 }
 int32_t CL_FunMemberParams(CCmpCtrl *cc, unsigned argc, int *raw_out,
                            int *kind_out, int64_t *off_out) {
-  if (!cc->cur_fun) return 0;
+  P(!cc->cur_fun, 0);
   CHashFun *fun = cc->cur_fun;
   if (fun->param_slots_ready && argc <= 16) {
-    for (unsigned i = 0; i < argc; i++) {
-      if (raw_out) raw_out[i] = fun->param_slots[i].raw;
-      if (kind_out) kind_out[i] = fun->param_slots[i].kind;
-      if (off_out) off_out[i] = fun->param_slots[i].off;
-    }
+    DO(argc,
+       if (raw_out) raw_out[i] = fun->param_slots[i].raw;
+       if (kind_out) kind_out[i] = fun->param_slots[i].kind;
+       if (off_out) off_out[i] = fun->param_slots[i].off);
     return 1;
   }
   CMemberLst *m = fun->base.members_lst;
@@ -468,7 +461,7 @@ int64_t CL_ProArgCount(CCmpCtrl *cc) { return CountProArgs(cc); }
 uint32_t CL_ProArgIndex(CCmpCtrl *cc, int64_t i) {
   CIRArray *a = cc->code_ctrl->ir;
   int64_t n = CountProArgs(cc), k = 0;
-  if (i < 0 || i >= n || !a) return CL_NODE_NONE;
+  P(i < 0 || i >= n || !a, CL_NODE_NONE);
   // order[] is execution order; its slot index is the backend's node handle.
   // The i-th __IC_ARG node in that order is the i-th incoming argument.
   for (int32_t e = 1; e < a->n_order; e++) {
@@ -487,22 +480,22 @@ CCodeMisc *CL_MiscDft(CCodeMisc *m) { return m ? m->dft_lab : NULL; }
 /* Negative count denotes a legacy dense table (e.g. assembler clients).
  * New parsers store sorted intervals, including a zero-count default-only switch. */
 int64_t CL_MiscRangeCount(CCodeMisc *m) {
-  if (!m || !(m->flags & CMF_SWITCH_RANGES) || !m->jmp_tab) return -1;
+  P(!m || !(m->flags & CMF_SWITCH_RANGES) || !m->jmp_tab, -1);
   return ((const CSwitchRangeTable *)(const void *)m->jmp_tab)->count;
 }
 CCodeMisc *CL_MiscRangeAt(CCodeMisc *m, int64_t i, int64_t *lo, int64_t *hi) {
-  if (i < 0 || i >= CL_MiscRangeCount(m)) return NULL;
+  P(i < 0 || i >= CL_MiscRangeCount(m), NULL);
   const CSwitchRangeTable *t = (const void *)m->jmp_tab;
   *lo = t->ranges[i].lo;
   *hi = t->ranges[i].hi;
   return (CCodeMisc *)(uintptr_t)t->ranges[i].label;
 }
 int64_t CL_MiscJmpCount(CCodeMisc *m) {
-  if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES)) return 0;
+  P(!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES), 0);
   return m->hi - m->lo + 1;
 }
 CCodeMisc *CL_MiscJmpAt(CCodeMisc *m, int64_t i) {
-  if (!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES)) return NULL;
+  P(!m || !m->jmp_tab || (m->flags & CMF_SWITCH_RANGES), NULL);
   return (CCodeMisc *)(uintptr_t)m->jmp_tab[i];
 }
 void CL_MiscStealStr(CCodeMisc *m) {
@@ -512,7 +505,7 @@ void CL_MiscStealStr(CCodeMisc *m) {
   if (m) m->flags |= CMF_STR_STOLEN;
 }
 int32_t CL_GlobalKind(CHashGlblVar *g) {
-  if (!g) return 0;
+  P(!g, 0);
   return (g->base.type & HTT_FUN) ? 1 : (g->base.type & HTT_GLBL_VAR) ? 2 : 0;
 }
 void *CL_GlobalPtr(CHashGlblVar *g) {
@@ -530,7 +523,7 @@ int32_t CL_GlobalRawType(CHashGlblVar *g) {
   return g->var_class ? g->var_class->raw_type : RT_UNDEF;
 }
 int32_t CL_GlobalIsScalar(CHashGlblVar *g) {
-  if (!g || (g->base.type & HTT_FUN) || !g->var_class) return 0;
+  P(!g || (g->base.type & HTT_FUN) || !g->var_class, 0);
   return g->var_class->ptr_star_cnt == 0 && g->var_class->member_cnt == 0 &&
          g->dim.next == NULL && g->dim.total_cnt <= 1;
 }
@@ -541,21 +534,21 @@ int32_t CL_GlobalFunArity(CHashGlblVar *g) {
   return (g->base.type & HTT_FUN) ? (int32_t)((CHashFun *)g)->argc : 0;
 }
 int32_t CL_GlobalFunArgRaw(CHashGlblVar *g, int64_t i) {
-  if (!(g->base.type & HTT_FUN)) return RT_UNDEF;
+  P(!(g->base.type & HTT_FUN), RT_UNDEF);
   return member_raw(member_nth(((CHashFun *)g)->base.members_lst, i), RT_U0);
 }
 int32_t CL_GlobalFunArgIsF64(CHashGlblVar *g, int64_t i) {
-  if (!(g->base.type & HTT_FUN) || i < 0) return 0;
+  P(!(g->base.type & HTT_FUN) || i < 0, 0);
   P(i < 64, (((CHashFun *)g)->f64_arg_mask & (UINT64_C(1) << i)) != 0);
   return CL_GlobalFunArgRaw(g, i) == RT_F64;
 }
 int32_t CL_GlobalFunRetRaw(CHashGlblVar *g) {
-  if (!(g->base.type & HTT_FUN)) return RT_UNDEF;
+  P(!(g->base.type & HTT_FUN), RT_UNDEF);
   CHashClass *rc = ((CHashFun *)g)->return_class;
   return rc ? rc->raw_type : RT_U0;
 }
 const char *CL_GlobalName(CHashGlblVar *g) {
-  if (!g) return "";
+  P(!g, "");
   return (g->base.type & HTT_FUN) ? ((CHashFun *)g)->base.base.str : g->base.str;
 }
 CCodeMisc *CL_RelocMiscForName(CCmpCtrl *cc, const char *name) {
@@ -569,7 +562,7 @@ void *CL_RelocJitTarget(CCodeMisc *m) {
   // .STATIC_N is scoped to the creating compile/module. Its generated load
   // must use the slot the frontend patches, even if the loaded HCRT has a
   // globally visible symbol with the same spelling.
-  if (!m || (m->flags & CMF_STATIC) || !m->str || !*m->str) return NULL;
+  P(!m || (m->flags & CMF_STATIC) || !m->str || !*m->str, NULL);
   return CL_SymValByName(m->str);
 }
 /* HolyC-only tail of class CCodeMisc (KernelA.HH:1807): the self-hosted
@@ -590,17 +583,16 @@ int64_t CL_RelocAddend(CCodeMisc *m) {
 /* ---- Shared builtin/intrinsic classifier ------------------------------- */
 static const char *cl_builtin_by_addr(uint64_t addr, const char *const *names,
                                       size_t count) {
-  if (!addr) return NULL;
-  for (size_t i = 0; i < count; i++) {
-    void *p = CL_SymValByName(names[i]);
-    if (p && (uint64_t)(uintptr_t)p == addr) return names[i];
-  }
+  P(!addr, NULL);
+  DO(count,
+     void *p = CL_SymValByName(names[i]);
+     P(p && (uint64_t)(uintptr_t)p == addr, names[i]));
   return NULL;
 }
 
 const char *CL_MemBuiltinName(uint64_t addr) {
   static const char *const names[] = {"MemCpy", "MemMove", "MemSet", "MemCmp"};
-  return cl_builtin_by_addr(addr, names, sizeof names / sizeof names[0]);
+  return cl_builtin_by_addr(addr, names, ARRAY_LEN(names));
 }
 
 static int cl_is_mem_name(const char *nm) {
@@ -662,7 +654,7 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
     }
     return 1;
   }
-  if (nargs != 1 && nargs != 3) return 0;
+  P(nargs != 1 && nargs != 3, 0);
   static const char *const scalar_names[] = {
       "Floor", "Ceil", "Trunc", "Abs", "Sqrt", "Sqr", "Bsf", "Bsr", "BCnt",
       "Clamp"};
@@ -671,18 +663,13 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
       CL_BI_BSF, CL_BI_BSR, CL_BI_BCNT, CL_BI_CLAMP};
   if (!name && !is_aot && fnode && fnode->op == IC_I64)
     name = cl_builtin_by_addr((uint64_t)fnode->integer, scalar_names,
-                              sizeof scalar_names / sizeof scalar_names[0]);
-  if (!name) return 0;
+                              ARRAY_LEN(scalar_names));
+  P(!name, 0);
   if (nargs == 3) {
     if (!strcmp(name, "Clamp")) out->kind = CL_BI_CLAMP;
     return out->kind != CL_BI_NONE;
   }
-  for (size_t i = 0; i < 9; i++) {
-    if (!strcmp(name, scalar_names[i])) {
-      out->kind = scalar_kinds[i];
-      return 1;
-    }
-  }
+  DO(9, if (!strcmp(name, scalar_names[i])) { out->kind = scalar_kinds[i]; return 1; });
   return 0;
 }
 
@@ -690,13 +677,13 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
 // Symbol lookup and declared HolyC signature queries.
 // ---------------------------------------------------------------------------
 static CHashFun *FunByName(const char *name) {
-  if (!name || !*name || !Fs || !Fs->hash_table) return NULL;
+  P(!name || !*name || !Fs || !Fs->hash_table, NULL);
   CHash *h = HashFind((char *)name, Fs->hash_table, HTT_FUN, 1);
   return h ? (CHashFun *)h : NULL;
 }
 
 static int32_t chash_cimport_kind(const CHash *h) {
-  if (!h) return 0;
+  P(!h, 0);
   if (h->type & HTT_FUN) {
     const CHashFun *f = (const CHashFun *)h;
     return (f->base.flags & CLSF_CIMPORT_NAKED) ? 2
@@ -712,14 +699,14 @@ static int32_t chash_cimport_kind(const CHash *h) {
 /* Single-HashFind resolver for named call sites: avoids 4-15 redundant hash
  * lookups and repeated members_lst walks per call site in block_lower.inc. */
 void CL_FunNamedLookup(const char *name, CLFunNamedInfo *out) {
-  memset(out, 0, sizeof *out);
+  ZERO_OBJ(*out);
   out->arity = -1;
-  if (!name || !*name || !Fs || !Fs->hash_table) return;
+  PV(!name || !*name || !Fs || !Fs->hash_table);
   // Mirror the module loader's lookup: naked C imports (PrsAddSymbolNaked)
   // only create an HTT_EXPORT_SYS_SYM entry, so that mask must be included.
   CHash *h = HashFind((char *)name, Fs->hash_table,
                       HTT_FUN | HTT_GLBL_VAR | HTT_EXPORT_SYS_SYM, 1);
-  if (!h) return;
+  PV(!h);
   if (h->type & HTT_FUN) {
     CHashFun *fun = (CHashFun *)h;
     out->found = 1;
@@ -828,10 +815,10 @@ static void cl_addr_cache_grow(CL_AddrCache *c, size_t new_cap) {
 
 static void cl_addr_cache_put(CL_AddrCache *c, void *addr, CHash *h,
                               uint64_t miss_gen) {
-  if (!addr) return;
+  PV(!addr);
   if (!c->slots) cl_addr_cache_grow(c, 16384);
   else if (c->used * 2 >= c->cap) cl_addr_cache_grow(c, c->cap * 2);
-  if (!c->slots) return;
+  PV(!c->slots);
   size_t mask = c->cap - 1, idx = cl_mix_u64((uintptr_t)addr) & mask;
   while (c->slots[idx].addr) {
     if (c->slots[idx].addr == addr) {
@@ -872,7 +859,7 @@ static int cl_addr_entry_valid(CHash *h, void *addr) {
 }
 
 static CHash *CL_AddrLookup(void *addr) {
-  if (!addr || !Fs || !Fs->hash_table) return NULL;
+  P(!addr || !Fs || !Fs->hash_table, NULL);
   CL_AddrCache *c = &cl_addr_cache;
   CHashTable *ht = Fs->hash_table;
   uint64_t gen = HashTableGen(ht);
@@ -914,7 +901,7 @@ int32_t CL_FunCImportKindByAddr(void *addr) {
 }
 int32_t CL_FunArgRawByAddr(void *addr, int64_t i) {
   CHash *h = CL_AddrLookup(addr);
-  if (!h || !(h->type & HTT_FUN)) return RT_UNDEF;
+  P(!h || !(h->type & HTT_FUN), RT_UNDEF);
   return member_raw(member_nth(((CHashFun *)h)->base.members_lst, i), RT_UNDEF);
 }
 int32_t CL_FunVargsByAddr(void *addr) {
@@ -926,31 +913,30 @@ int32_t CL_FunVargsByAddr(void *addr) {
 
 /* Single linear walk to fill default argument values for indices [start, end). */
 int32_t CL_FunArgDefaults(CHashFun *f, int32_t start, int32_t end, int64_t *out) {
-  if (!f || start >= end) return 0;
+  P(!f || start >= end, 0);
   CMemberLst *m = member_nth(f->base.members_lst, start);
-  for (int32_t i = start; i < end; i++) {
-    int64_t val = 0;
-    if (m) {
-      if (m->flags & MLF_DFT_AVAILABLE) {
-        if (m->member_class && m->member_class->raw_type == RT_F64) {
-          double d = m->dft_val_flt;
-          memcpy(&val, &d, 8);
-        } else {
-          val = m->dft_val;
+  DOr(i, start, end,
+      int64_t val = 0;
+      if (m) {
+        if (m->flags & MLF_DFT_AVAILABLE) {
+          if (m->member_class && m->member_class->raw_type == RT_F64) {
+            double d = m->dft_val_flt;
+            val = AIWN_LOAD_AS(int64_t, &d);
+          } else {
+            val = m->dft_val;
+          }
         }
+        m = m->next;
       }
-      m = m->next;
-    }
-    out[i - start] = val;
-  }
+      out[i - start] = val);
   return 1;
 }
 
 int32_t CL_FunArgDefaultByName(const char *name, int64_t i, int64_t *out) {
   CHashFun *f = FunByName(name);
-  if (!f) return -1;
+  P(!f, -1);
   CMemberLst *m = member_nth(f->base.members_lst, i);
-  if (!m || !(m->flags & MLF_DFT_AVAILABLE)) return 0;
+  P(!m || !(m->flags & MLF_DFT_AVAILABLE), 0);
   return CL_FunArgDefaults(f, (int32_t)i, (int32_t)i + 1, out);
 }
 
@@ -969,14 +955,13 @@ int32_t CL_AsmRelocCount(void *relocs) {
 
 void CL_AsmRelocAt(void *relocs, int32_t i, AsmRelocOut *out) {
   CAsmRelocArray *a = (CAsmRelocArray *)relocs;
-  if (!a || i < 0 || i >= a->n || !out) return;
+  PV(!a || i < 0 || i >= a->n || !out);
   memcpy(out, &a->v[i], sizeof *out);
 }
 
 void CL_AsmAddExport(const char *name, uint64_t val, int32_t is_export) {
-  if (!name || !*name ||
-      HashFind((char *)name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1))
-    return;
+  PV(!name || !*name ||
+     HashFind((char *)name, Fs->hash_table, HTT_EXPORT_SYS_SYM, 1));
   CHashExport *e = calloc(1, sizeof *e);
   e->base.str = strdup(name);
   e->base.type = HTT_EXPORT_SYS_SYM | (uint32_t)is_export;
@@ -1020,7 +1005,7 @@ void CL_AotAsmRelocAdd(void *site, const char *name, int64_t offset,
             (long long)type, (long long)offset);
     abort();
   }
-  if (!name || (!*name && !module_literal)) return;
+  PV(!name || (!*name && !module_literal));
   CL_AotAsmReloc *p = calloc(1, sizeof *p);
   if (!p) {
     if (e2k_literal) abort(); // Never publish an e2k image with a missing relocation.
@@ -1052,7 +1037,7 @@ void CL_AotAsmRelocAt(int64_t i, void **site, char **name, int64_t *offset,
       p = p->next;
   aot_ar_cursor = p ? p->next : NULL;
   aot_ar_next_idx = i + 1;
-  if (!p) return;
+  PV(!p);
   if (site) *site = p->site;
   if (name) *name = p->name;
   if (offset) *offset = p->offset;
@@ -1073,7 +1058,7 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
   if (AiwnClDebugCached())
     fprintf(stderr, "reloc slot %s at %p (aot=%d)\n", m->str ? m->str : "?", e,
             is_aot);
-  if (!force && CL_IS_SET(m->addr)) return;
+  PV(!force && CL_IS_SET(m->addr));
   m->addr = e;
   if (m->patch_addr) *m->patch_addr = e;
   if (is_aot) {
@@ -1087,7 +1072,7 @@ static void finalize_reloc_ex(CCodeMisc *m, void *exec_slot, int32_t is_aot,
   }
   // JIT static locals are patched by their own frontend context, not global
   // import resolution.
-  if (m->flags & CMF_STATIC) return;
+  PV(m->flags & CMF_STATIC);
   CHashImport *imp = A_CALLOC(sizeof(CHashImport), NULL);
   // m->addr carries EXEC; SysSymImportsResolve writes through ->address (RW).
   *imp = (CHashImport){
@@ -1177,16 +1162,15 @@ static CLFfiThunkTable *cl_ffi_thunk_alloc_table(size_t cap) {
 
 static void cl_ffi_thunk_grow_locked(CLFfiThunkTable *old, size_t new_cap) {
   CLFfiThunkTable *nt = cl_ffi_thunk_alloc_table(new_cap);
-  if (!nt) return;
+  PV(!nt);
   size_t mask = nt->mask;
   if (old) {
-    for (size_t i = 0; i <= old->mask; i++) {
-      uint64_t a = old->addrs[i];
-      if (!a) continue;
-      size_t idx = cl_mix_u64(a) & mask;
-      while (nt->addrs[idx]) idx = (idx + 1) & mask;
-      nt->addrs[idx] = a;
-    }
+    DO(old->mask + 1,
+       uint64_t a = old->addrs[i];
+       if (!a) continue;
+       size_t idx = cl_mix_u64(a) & mask;
+       while (nt->addrs[idx]) idx = (idx + 1) & mask;
+       nt->addrs[idx] = a);
     /* Keep retired snapshots reachable (no reader UAF, LSan-clean). */
     old->retired_next = cl_ffi_thunk_retired;
     cl_ffi_thunk_retired = old;
@@ -1196,7 +1180,7 @@ static void cl_ffi_thunk_grow_locked(CLFfiThunkTable *old, size_t new_cap) {
 
 void CL_RegisterFFIThunk(void *addr) {
   uint64_t a = (uint64_t)(uintptr_t)addr;
-  if (!a) return;
+  PV(!a);
   while (atomic_flag_test_and_set_explicit(&cl_ffi_thunk_lock, memory_order_acquire))
     PAUSE;
   CLFfiThunkTable *tbl =
@@ -1217,15 +1201,15 @@ void CL_RegisterFFIThunk(void *addr) {
 }
 
 int64_t CL_IsFFIThunk(uint64_t addr) {
-  if (!addr) return 0;
+  P(!addr, 0);
   const CLFfiThunkTable *tbl =
       atomic_load_explicit(&cl_ffi_thunk_table, memory_order_acquire);
-  if (!tbl) return 0;
+  P(!tbl, 0);
   size_t mask = tbl->mask, idx = cl_mix_u64(addr) & mask;
   for (;;) {
     uint64_t v = __atomic_load_n(&tbl->addrs[idx], __ATOMIC_ACQUIRE);
-    if (v == addr) return 1;
-    if (!v) return 0;
+    P(v == addr, 1);
+    P(!v, 0);
     idx = (idx + 1) & mask;
   }
 }
@@ -1264,12 +1248,11 @@ static void cl_emit_movz_movk(uint32_t **q, unsigned reg, uint64_t v) {
 }
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   fptr = aiwn_publish_code_ptr(fptr);
-  int n = arity < 0 ? 0 : arity > 8 ? 8 : (int)arity;
-  int frame = (8 * n + 15) & ~15;
-  if (frame < 16) frame = 16;
+  int n = (int)AIWN_CLAMP(arity, 0, 8);
+  int frame = AIWN_MAX((8 * n + 15) & ~15, 16);
   size_t total = 128;
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
-  if (!exec) return NULL;
+  P(!exec, NULL);
 #  if defined(__APPLE__)
   int old = SetWriteNP(0);
 #  endif
@@ -1319,12 +1302,11 @@ static void rv_movi64(uint32_t **q, unsigned rd, uint64_t v) {
 }
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   fptr = aiwn_publish_code_ptr(fptr);
-  int n = arity < 0 ? 0 : arity > 8 ? 8 : (int)arity;
-  int frame = (8 * n + 15) & ~15;
-  if (frame < 16) frame = 16;
+  int n = (int)AIWN_CLAMP(arity, 0, 8);
+  int frame = AIWN_MAX((8 * n + 15) & ~15, 16);
   size_t total = 192;
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
-  if (!exec) return NULL;
+  P(!exec, NULL);
   uint8_t *base = (uint8_t *)CL_CodeWritePtr(exec);
   memset(base, 0, total);
   uint32_t *q = (uint32_t *)(void *)base;
@@ -1389,11 +1371,11 @@ static void s390_movi64(uint8_t **pp, unsigned reg, uint64_t v) {
 }
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   fptr = aiwn_publish_code_ptr(fptr);
-  int n = arity < 0 ? 0 : arity > 12 ? 12 : (int)arity;
+  int n = (int)AIWN_CLAMP(arity, 0, 12);
   int frame = 160 + ((8 * n + 15) & ~15);
   size_t total = 256;
   void *exec = CL_CodeAlloc(heap, (int64_t)total);
-  if (!exec) return NULL;
+  P(!exec, NULL);
   uint8_t *base = (uint8_t *)CL_CodeWritePtr(exec), *p = base;
   memset(base, 0, total);
   s390_rxy(&p, 0xebu, 0x24u, 6, 15, 15, 48);      /* stmg r6,r15,48(r15) */
@@ -1428,14 +1410,14 @@ void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
       memcpy(*(pp), _b, sizeof _b);                                            \
       *(pp) += sizeof _b;                                                      \
     } while (0)
-static void cl_emit32(uint8_t **pp, uint32_t v) { memcpy(*pp, &v, 4); *pp += 4; }
-static void cl_emit64(uint8_t **pp, uint64_t v) { memcpy(*pp, &v, 8); *pp += 8; }
+static void cl_emit32(uint8_t **pp, uint32_t v) { AIWN_STORE_AS(uint32_t, *pp, v); *pp += 4; }
+static void cl_emit64(uint8_t **pp, uint64_t v) { AIWN_STORE_AS(uint64_t, *pp, v); *pp += 8; }
 
 // x86-64 C-import thunk (two real rbp frames so Caller()/__CallerBP() walk
 // the backchain; callers maintain rsp%16==8 at call sites).
 void *CL_MakeFFIThunk(CHeapCtrl *heap, void *fptr, int64_t arity) {
   fptr = aiwn_publish_code_ptr(fptr);
-  int n = arity < 0 ? 0 : arity > 6 ? 6 : (int)arity;
+  int n = (int)AIWN_CLAMP(arity, 0, 6);
 #  if defined(_WIN32) || defined(WIN32)
   int nreg = n < 4 ? n : 4, nstack = n > 4 ? n - 4 : 0;
   int frame = (8 * n + 32 + 15) & ~15;
@@ -1510,12 +1492,12 @@ static size_t cl_near_stub_cnt = 0;
 static int cl_near_stub_lock = 0;
 
 void CL_InvalidateNearJumpStubs(CHeapCtrl *heap) {
-  if (!heap) return;
+  PV(!heap);
   while (__atomic_test_and_set(&cl_near_stub_lock, __ATOMIC_ACQUIRE)) PAUSE;
   size_t out = 0;
-  for (size_t i = 0; i < cl_near_stub_cnt; i++)
-    if (cl_near_stub_cache[i].heap != heap)
-      cl_near_stub_cache[out++] = cl_near_stub_cache[i];
+  DO(cl_near_stub_cnt,
+     if (cl_near_stub_cache[i].heap != heap)
+       cl_near_stub_cache[out++] = cl_near_stub_cache[i]);
   cl_near_stub_cnt = out;
   __atomic_clear(&cl_near_stub_lock, __ATOMIC_RELEASE);
 }
@@ -1523,7 +1505,7 @@ void CL_InvalidateNearJumpStubs(CHeapCtrl *heap) {
 void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
   /* Emit a 14-byte PLT-style `jmp qword ptr [rip+0]` stub for high targets
    * unreachable by 32-bit PC-relative calls from the low-2GiB code heap. */
-  if (!target || !heap || (uintptr_t)target < 0x70000000ULL) return target;
+  P(!target || !heap || (uintptr_t)target < 0x70000000ULL, target);
 #  if !AIWN_ARCH_WASM && !AIWN_ARCH_E2K
   __atomic_store_n(&aiwn_tier_release_heap_hook, aiwn_tier_release_heap,
                    __ATOMIC_RELEASE);
@@ -1543,14 +1525,12 @@ void *CL_MakeNearJumpStub(CHeapCtrl *heap, void *target) {
     return target;
   }
   uint8_t code[16] = {0xff, 0x25, 0, 0, 0, 0};
-  uint64_t addr = (uint64_t)(uintptr_t)target;
-  memcpy(code + 6, &addr, 8);
+  AIWN_STORE_AS(uint64_t, code + 6, (uint64_t)(uintptr_t)target);
   code[14] = code[15] = 0xcc;
   /* WriteProtectMemCpy handles single-mapping W^X regimes (e.g. Haiku). */
   WriteProtectMemCpy((char *)exec, (char *)code, 16);
   AIWN_CLEAR_CACHE(exec, exec + 16);
-  if (cl_near_stub_cnt <
-      sizeof(cl_near_stub_cache) / sizeof(cl_near_stub_cache[0]))
+  if (cl_near_stub_cnt < ARRAY_LEN(cl_near_stub_cache))
     cl_near_stub_cache[cl_near_stub_cnt++] = (CLNearStubEnt){heap, target, exec};
   __atomic_clear(&cl_near_stub_lock, __ATOMIC_RELEASE);
   return exec;

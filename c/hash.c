@@ -21,6 +21,7 @@
 //   - HashRemove removes EVERY record for this pointer from THIS table only.
 //   - HashTableForEach visits every entry once, newest-first within a name.
 
+#include "aiwn_dsl.h"
 #include "aiwn_hash.h"
 
 #include <stdbool.h>
@@ -61,8 +62,7 @@ static inline __attribute__((always_inline)) uint64_t hash_cstr(
   // Stay within the current 4 KiB page so an unaligned 8-byte read can never
   // cross into an unmapped guard page past the NUL terminator.
   while (((uintptr_t)p & 4095u) <= 4088u) {
-    uint64_t w;
-    memcpy(&w, p, 8);
+    uint64_t w = AIWN_LOAD_AS(uint64_t, p);
     uint64_t z = (w - 0x0101010101010101ULL) & ~w & 0x8080808080808080ULL;
     if (!z) {
       h = (h ^ w) * 0x9e3779b97f4a7c15ULL;
@@ -109,22 +109,15 @@ finish:
 
 static inline __attribute__((always_inline)) bool eq_inline(
     const char *a, const char *b, uint32_t len) {
-  if (len == 0)
-    return true;
-  if (a[0] != b[0])
-    return false;
+  P(len == 0, true);
+  P(a[0] != b[0], false);
   uint32_t i = 0;
   while (i + 8u <= len) {
-    uint64_t wa, wb;
-    memcpy(&wa, a + i, 8);
-    memcpy(&wb, b + i, 8);
-    if (wa != wb)
-      return false;
+    P(AIWN_LOAD_AS(uint64_t, a + i) != AIWN_LOAD_AS(uint64_t, b + i), false);
     i += 8u;
   }
   while (i < len) {
-    if (a[i] != b[i])
-      return false;
+    P(a[i] != b[i], false);
     ++i;
   }
   return true;
@@ -145,10 +138,9 @@ typedef struct KeyArena {
 static const char *key_arena_store(KeyArena *ka, const char *p, size_t n) {
   size_t need = n + 1;
   if (need > ka->avail) {
-    size_t sz = need > KEY_ARENA_BLOCK ? need : KEY_ARENA_BLOCK;
+    size_t sz = AIWN_MAX(need, KEY_ARENA_BLOCK);
     KeyArenaBlock *b = (KeyArenaBlock *)malloc(sizeof(KeyArenaBlock));
-    if (!b)
-      return NULL;
+    P(!b, NULL);
     b->data = (char *)malloc(sz);
     if (!b->data) {
       free(b);
@@ -258,19 +250,14 @@ static uint32_t node_alloc(CHashTable *t) {
 
 static void rehash(CHashTable *t, size_t new_cap) {
   Slot *ns = (Slot *)calloc(new_cap, sizeof(Slot));
-  if (!ns)
-    return;
+  PV(!ns);
   size_t nmask = new_cap - 1;
   if (t->slots) {
-    size_t old_cap = t->mask + 1;
-    for (size_t i = 0; i < old_cap; ++i) {
-      if (t->slots[i].hash < 2ULL)
-        continue;
-      size_t idx = t->slots[i].hash & nmask;
-      while (ns[idx].hash != 0)
-        idx = (idx + 1) & nmask;
-      ns[idx] = t->slots[i];
-    }
+    DO(t->mask + 1,
+       if (t->slots[i].hash < 2ULL) continue;
+       size_t idx = t->slots[i].hash & nmask;
+       while (ns[idx].hash != 0) idx = (idx + 1) & nmask;
+       ns[idx] = t->slots[i]);
     free(t->slots);
   }
   t->slots = ns;
@@ -326,8 +313,7 @@ void HashTableChain(CHashTable *child, CHashTable *parent) {
 }
 
 void HashAdd(CHash *h, CHashTable *table) {
-  if (!h || !table)
-    return;
+  PV(!h || !table);
   const char *s = h->str ? h->str : "";
   uint32_t len = 0;
   uint64_t hv = hash_cstr(s, &len);
@@ -337,8 +323,7 @@ void HashAdd(CHash *h, CHashTable *table) {
     table->define_bloom[(hv >> 6) & 31u] |= (1ULL << (hv & 63u));
   table->epoch++;
   ensure_space(table);
-  if (!table->slots)
-    return;
+  PV(!table->slots);
 
   size_t idx = hv & table->mask;
   size_t first_tomb = SIZE_MAX;
@@ -349,8 +334,7 @@ void HashAdd(CHash *h, CHashTable *table) {
       if (first_tomb != SIZE_MAX)
         table->tombs--;
       const char *stored = key_arena_store(&table->keys, s, len);
-      if (!stored)
-        return;
+      PV(!stored);
       Slot *out = &table->slots[dst];
       out->hash = hv;
       out->key = stored;
@@ -367,8 +351,7 @@ void HashAdd(CHash *h, CHashTable *table) {
     } else if (sl->hash == hv && sl->key_len == len &&
                eq_inline(sl->key, s, len)) {
       uint32_t ni = node_alloc(table);
-      if (!ni)
-        return;
+      PV(!ni);
       Node *nd = node_ptr(table, ni);
       nd->h = sl->h;
       nd->typ = sl->typ;
@@ -383,16 +366,14 @@ void HashAdd(CHash *h, CHashTable *table) {
 }
 
 void HashRemove(CHash *h, CHashTable *table) {
-  if (!h || !table || !table->count)
-    return;
+  PV(!h || !table || !table->count);
   const char *s = h->str ? h->str : "";
   uint32_t len = 0;
   uint64_t hv = hash_cstr(s, &len);
   size_t idx = hv & table->mask;
   for (;;) {
     Slot *sl = &table->slots[idx];
-    if (sl->hash == 0)
-      return;
+    PV(sl->hash == 0);
     if (sl->hash == hv && sl->key_len == len && eq_inline(sl->key, s, len)) {
       /* Invalidate address-lookup caches keyed on HashTableGen(). */
       table->epoch++;
@@ -440,11 +421,9 @@ void HashRemove(CHash *h, CHashTable *table) {
 static inline __attribute__((always_inline)) CHash *find_in_table(
     const CHashTable *t, const char *s, uint32_t len, uint64_t hv,
     uint32_t mask, int64_t *n) {
-  if (!t || !(t->type_mask & mask) || !t->count)
-    return NULL;
-  if (mask == HTT_DEFINE_STR &&
-      !(t->define_bloom[(hv >> 6) & 31u] & (1ULL << (hv & 63u))))
-    return NULL;
+  P(!t || !(t->type_mask & mask) || !t->count, NULL);
+  P(mask == HTT_DEFINE_STR &&
+        !(t->define_bloom[(hv >> 6) & 31u] & (1ULL << (hv & 63u))), NULL);
   const Slot *slots = t->slots;
   size_t tmask = t->mask;
   size_t idx = hv & tmask;
@@ -461,23 +440,19 @@ static inline __attribute__((always_inline)) CHash *find_in_table(
 }
 
 CHash *HashFind(char *str, CHashTable *table, int64_t type, int64_t inst) {
-  if (!table)
-    return NULL;
+  P(!table, NULL);
   uint32_t mask = (uint32_t)type;
   const CHashTable *t = table;
   while (t && (!(t->type_mask & mask) || !t->count))
     t = t->parent;
-  if (!t)
-    return NULL;
+  P(!t, NULL);
   const char *s = str ? str : "";
   uint32_t len = 0;
   uint64_t hv = hash_cstr(s, &len);
   int64_t n = inst;
-  for (; t; t = t->parent) {
-    CHash *h = find_in_table(t, s, len, hv, mask, &n);
-    if (h)
-      return h;
-  }
+  LIST_WALK_BY(const CHashTable, tp, t, parent,
+               CHash *h = find_in_table(tp, s, len, hv, mask, &n);
+               P(h, h));
   return NULL;
 }
 
@@ -488,8 +463,7 @@ CHashTable *HashTableParent(CHashTable *table) {
 CHash *HashSingleTableFind(char *str, CHashTable *table, int64_t type,
                            int64_t inst) {
   uint32_t mask = (uint32_t)type;
-  if (!table || !(table->type_mask & mask) || !table->count)
-    return NULL;
+  P(!table || !(table->type_mask & mask) || !table->count, NULL);
   const char *s = str ? str : "";
   uint32_t len = 0;
   uint64_t hv = hash_cstr(s, &len);
@@ -499,20 +473,14 @@ CHash *HashSingleTableFind(char *str, CHashTable *table, int64_t type,
 
 void HashTableForEach(CHashTable *table, void (*cb)(CHash *, void *),
                       void *ud) {
-  if (!table || !cb || !table->slots)
-    return;
-  size_t cap = table->mask + 1;
-  for (size_t i = 0; i < cap; ++i) {
-    const Slot *sl = &table->slots[i];
-    if (sl->hash < 2ULL)
-      continue;
-    if (sl->h)
-      cb(sl->h, ud);
-    uint32_t ni = sl->next;
-    while (ni) {
-      const Node *nd = node_ptr(table, ni);
-      cb(nd->h, ud);
-      ni = nd->next;
-    }
-  }
+  PV(!table || !cb || !table->slots);
+  DO(table->mask + 1,
+     const Slot *sl = &table->slots[i];
+     if (sl->hash < 2ULL) continue;
+     if (sl->h) cb(sl->h, ud);
+     for (uint32_t ni = sl->next; ni;) {
+       const Node *nd = node_ptr(table, ni);
+       cb(nd->h, ud);
+       ni = nd->next;
+     });
 }

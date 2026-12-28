@@ -911,13 +911,13 @@ CLexer *LexerNew(char *filename, char *text) {
     };
     int64_t i;
     CHashKeyword *kw;
-    for (i = 0; i != sizeof(kws) / sizeof(*kws); i++) {
-      kw = A_CALLOC(sizeof *kw, NULL);
-      kw->base.type = HTT_KEYWORD;
-      kw->base.str = A_STRDUP(kws[i].name, NULL);
-      kw->tk = kws[i].tok;
-      HashAdd(&kw->base, Fs->hash_table);
-    }
+    (void)i;
+    DO(ARRAY_LEN(kws),
+       kw = A_CALLOC(sizeof *kw, NULL);
+       kw->base.type = HTT_KEYWORD;
+       kw->base.str = A_STRDUP(kws[i].name, NULL);
+       kw->tk = kws[i].tok;
+       HashAdd(&kw->base, Fs->hash_table));
     init = 1;
   }
   CLexer *new = A_CALLOC(sizeof(CLexer), NULL);
@@ -955,8 +955,7 @@ void LexerDump(CLexer *lex) {
       break;
     case TK_CHR: {
       char chs[8];
-      for (int i = 0; i < 8; i++)
-        chs[i] = (char)(((uint64_t)lex->integer >> (i * 8)) & 0xffu);
+      DO(8, chs[i] = (char)(((uint64_t)lex->integer >> (i * 8)) & 0xffu));
       printf("CHR:%.8s", chs);
       break;
     }

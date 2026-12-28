@@ -100,16 +100,16 @@ static inline size_t aiwn_tier_addr_bucket(const void *addr) {
 static uint64_t aiwn_tier_now_ns(void) {
 #if defined(TIME_UTC)
   struct timespec ts;
-  if (timespec_get(&ts, TIME_UTC) != TIME_UTC) return 0;
+  P(timespec_get(&ts, TIME_UTC) != TIME_UTC, 0);
   return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
 #elif defined(_WIN32)
   LARGE_INTEGER freq, ctr;
-  if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) return 0;
+  P(!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0, 0);
   QueryPerformanceCounter(&ctr);
   return (uint64_t)((double)ctr.QuadPart * 1e9 / (double)freq.QuadPart);
 #else
   struct timespec ts;
-  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+  P(clock_gettime(CLOCK_MONOTONIC, &ts) != 0, 0);
   return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
 #endif
 }
@@ -122,13 +122,11 @@ static size_t aiwn_tier_prefix_bytes(uint8_t to_tier);
  * Check under the table lock so the callback cannot clear callback_active
  * between our observation and removal. */
 static int aiwn_tier_callback_pending(const AiwnTierNode *n) {
-  if (!n->te) return 0;
-  if (__atomic_load_n(&n->callback_active, __ATOMIC_RELAXED)) return 1;
+  P(!n->te, 0);
+  P(__atomic_load_n(&n->callback_active, __ATOMIC_RELAXED), 1);
   uint8_t st = air_tier_entry_state(n->te);
-  if (st == AIR_TIER_STATE_COMPILING_T1 ||
-      st == AIR_TIER_STATE_COMPILING_T2 ||
-      st == AIR_TIER_STATE_COMPILING_T3)
-    return 1;
+  P(AIWN_IN(st, AIR_TIER_STATE_COMPILING_T1, AIR_TIER_STATE_COMPILING_T2,
+            AIR_TIER_STATE_COMPILING_T3), 1);
   uint8_t lvl = air_tier_entry_level(n->te);
   /* active_tier reaches 2/3 before state/target, so level alone decides this:
    * entry_code is the published final body (or the stub until published). */
@@ -153,19 +151,18 @@ static int aiwn_tier_callback_pending(const AiwnTierNode *n) {
 }
 
 static void aiwn_tier_release_heap(CHeapCtrl *heap) {
-  if (!heap) return;
+  PV(!heap);
   CL_InvalidateNearJumpStubs(heap);
   size_t b = aiwn_tier_bucket(heap);
   AiwnTierNode *owned = NULL;
   for (;;) {
     aiwn_tier_lock();
     int pending = 0;
-    for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
-      if (n->heap == heap && aiwn_tier_callback_pending(n)) {
-        pending = 1;
-        break;
-      }
-    }
+    LIST_WALK(const AiwnTierNode, n, aiwn_tier_buckets[b],
+              if (n->heap == heap && aiwn_tier_callback_pending(n)) {
+                pending = 1;
+                break;
+              });
     if (pending) {
       aiwn_tier_unlock();
       PAUSE;
@@ -184,7 +181,7 @@ static void aiwn_tier_release_heap(CHeapCtrl *heap) {
     aiwn_tier_unlock();
     break;
   }
-  if (!owned) return;
+  PV(!owned);
   /* HeapCtrlDel is already reclaiming every CMemBlk in this code heap; skip
    * per-handle A_FREE inside air_tier_entry_free to avoid double-freeing a
    * stub that HolyC HashDel() already freed. */
@@ -230,18 +227,17 @@ static void aiwn_tier_insert_node(CHeapCtrl *heap, AiwnTierNode *node) {
 int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
   const void *task = GetHolyFs();
   uintptr_t native = aiwn_tier_native_owner_id();
-  if (!entry || !heap || !task) return 0;
+  P(!entry || !heap || !task, 0);
   /* Spin like every other table-lock site: a contended lock is not "no owner". */
   aiwn_tier_lock();
   uint64_t result = 0;
   size_t b = aiwn_tier_addr_bucket(entry);
-  for (const AiwnTierNode *node = aiwn_tier_addr_buckets[b]; node; node = node->addr_next) {
-    if (node->entry_addr == entry && node->heap == heap) {
-      if (node->owner_task == task && node->owner_native == native)
-        result = node->generation;
-      break;
-    }
-  }
+  LIST_WALK_BY(const AiwnTierNode, node, aiwn_tier_addr_buckets[b], addr_next,
+               if (node->entry_addr == entry && node->heap == heap) {
+                 if (node->owner_task == task && node->owner_native == native)
+                   result = node->generation;
+                 break;
+               });
   aiwn_tier_unlock();
   return (int64_t)result;
 }
@@ -249,9 +245,9 @@ int64_t CL_TierOwnerGeneration(const void *entry, const void *heap) {
 static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
                                   AirTierTelemetry *telemetry,
                                   const char *fn_name) {
-  if (!heap || !te) return;
+  PV(!heap || !te);
   AiwnTierNode *node = (AiwnTierNode *)calloc(1, sizeof(*node));
-  if (!node) return;
+  PV(!node);
   node->heap = heap;
   node->te = te;
   node->telemetry = telemetry;
@@ -264,9 +260,9 @@ static void aiwn_tier_track_entry(CHeapCtrl *heap, AirTierEntry *te,
 
 static void aiwn_tier_track_direct(CHeapCtrl *heap, void *entry_addr,
                                    uint8_t tier_level) {
-  if (!heap || !entry_addr) return;
+  PV(!heap || !entry_addr);
   AiwnTierNode *node = (AiwnTierNode *)calloc(1, sizeof(*node));
-  if (!node) return;
+  PV(!node);
   node->heap = heap;
   node->entry_addr = entry_addr;
   node->static_tier = tier_level;
@@ -305,7 +301,7 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
   if (code_out) *code_out = NULL;
   if (size_out) *size_out = 0;
   if (pgo_out) *pgo_out = -1;
-  if (!addr) return -1;
+  P(!addr, -1);
   int64_t tier = -1;
   size_t ab = aiwn_tier_addr_bucket(addr);
   aiwn_tier_lock();
@@ -314,68 +310,61 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
      * inside a promoted Tier 1/2/3 body back to its canonical entry_addr
      * (CHashFun.exe_addr) and byte offset within the active tier body. */
     uintptr_t pc = (uintptr_t)addr;
-    for (size_t b = 0; b < AIWN_TIER_BUCKETS && tier < 0; b++) {
-      for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
-        if (!n->is_tiered || !n->te || !n->active_code || !n->active_size)
-          continue;
-        uintptr_t lo = (uintptr_t)n->active_code;
-        if (pc >= lo && pc < lo + n->active_size) {
-          tier = (int64_t)air_tier_entry_level(n->te);
-          if (code_out) *code_out = n->entry_addr;
-          if (size_out) *size_out = (int64_t)(pc - lo);
-          break;
-        }
-      }
-    }
+    DOi(b, AIWN_TIER_BUCKETS, if (tier >= 0) break;
+        LIST_WALK(const AiwnTierNode, n, aiwn_tier_buckets[b],
+                  if (!n->is_tiered || !n->te || !n->active_code || !n->active_size)
+                    continue;
+                  uintptr_t lo = (uintptr_t)n->active_code;
+                  if (pc >= lo && pc < lo + n->active_size) {
+                    tier = (int64_t)air_tier_entry_level(n->te);
+                    if (code_out) *code_out = n->entry_addr;
+                    if (size_out) *size_out = (int64_t)(pc - lo);
+                    break;
+                  }));
     aiwn_tier_unlock();
     return tier;
   }
   /* O(1) fast path: most lookups pass fh->exe_addr (entry_addr). */
-  for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
-    if (n->entry_addr == addr) {
-      tier = aiwn_tier_fill_lookup(n, code_out, size_out, pgo_out);
-      break;
-    }
-  }
+  LIST_WALK_BY(const AiwnTierNode, n, aiwn_tier_addr_buckets[ab], addr_next,
+               if (n->entry_addr == addr) {
+                 tier = aiwn_tier_fill_lookup(n, code_out, size_out, pgo_out);
+                 break;
+               });
   if (tier < 0) {
-    for (size_t b = 0; b < AIWN_TIER_BUCKETS; b++) {
-      for (const AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
-        int match = (n->active_code == addr);
-        if (!match && n->te) {
-          match = (air_tier_entry_stub(n->te) == addr ||
-                   air_tier_entry_target(n->te) == addr);
-        }
-        if (!match) continue;
-        tier = aiwn_tier_fill_lookup(n, code_out, size_out, pgo_out);
-        break;
-      }
-      if (tier >= 0) break;
-    }
+    DOi(b, AIWN_TIER_BUCKETS,
+        LIST_WALK(const AiwnTierNode, n, aiwn_tier_buckets[b],
+                  int match = (n->active_code == addr);
+                  if (!match && n->te)
+                    match = (air_tier_entry_stub(n->te) == addr ||
+                             air_tier_entry_target(n->te) == addr);
+                  if (!match) continue;
+                  tier = aiwn_tier_fill_lookup(n, code_out, size_out, pgo_out);
+                  break);
+        if (tier >= 0) break);
   }
   aiwn_tier_unlock();
-  if (tier >= 0) return tier;
-  if (AiwnIsHcrtAddr(addr)) return 3;
+  P(tier >= 0, tier);
+  P(AiwnIsHcrtAddr(addr), 3);
   return -1;
 }
 
 static void *aiwn_tier_resolve_t2(const void *addr) {
-  if (!addr) return NULL;
+  P(!addr, NULL);
   void *res = NULL;
   size_t ab = aiwn_tier_addr_bucket(addr);
   aiwn_tier_lock();
-  for (const AiwnTierNode *n = aiwn_tier_addr_buckets[ab]; n; n = n->addr_next) {
-    if (n->entry_addr == addr && n->is_tiered && n->te) {
-      uint8_t lvl = air_tier_entry_level(n->te);
-      if (lvl >= 2) {
-        /* AIR publishes active_tier before on_promote updates active_code.
-         * direct_patch makes entry_code return the final T2/T3 body once
-         * stable, or the stub while T2 counts down to T3. */
-        void *c = air_tier_entry_code(n->te);
-        if (c && c != air_tier_entry_stub(n->te)) res = c;
-      }
-      break;
-    }
-  }
+  LIST_WALK_BY(const AiwnTierNode, n, aiwn_tier_addr_buckets[ab], addr_next,
+               if (n->entry_addr == addr && n->is_tiered && n->te) {
+                 uint8_t lvl = air_tier_entry_level(n->te);
+                 if (lvl >= 2) {
+                   /* AIR publishes active_tier before on_promote updates active_code.
+                    * direct_patch makes entry_code return the final T2/T3 body once
+                    * stable, or the stub while T2 counts down to T3. */
+                   void *c = air_tier_entry_code(n->te);
+                   if (c && c != air_tier_entry_stub(n->te)) res = c;
+                 }
+                 break;
+               });
   aiwn_tier_unlock();
   return res;
 }
@@ -391,24 +380,21 @@ static atomic_flag aiwn_tier_patch_lock = ATOMIC_FLAG_INIT;
  * Returns 1 if a patch was installed, 0 otherwise. */
 static int aiwn_tier_patch_stub_to_t2(void *stub, const void *exec) {
 #if AIWN_ARCH_X86_64
-  if (!stub || !exec || ((uintptr_t)stub & 7u) != 0) return 0;
+  P(!stub || !exec || ((uintptr_t)stub & 7u) != 0, 0);
 #  if AIWN_OS_HAIKU
-  if (!AiwnCodePatchSafeInPlace(stub)) return 0;
+  P(!AiwnCodePatchSafeInPlace(stub), 0);
 #  endif
   /* Verify AIR emitted the 32B stub with the 8-byte `jmp +6; nop6` slot before
    * patching so linking an older 16B stub can never tear `mov r11, imm64`. */
-  if (__atomic_load_n((const uint64_t *)stub, __ATOMIC_RELAXED) !=
-      UINT64_C(0x0000441F0F6606EB))
-    return 0;
+  P(__atomic_load_n((const uint64_t *)stub, __ATOMIC_RELAXED) !=
+        UINT64_C(0x0000441F0F6606EB), 0);
   int64_t disp = (int64_t)((uintptr_t)exec - ((uintptr_t)stub + 5u));
-  if (disp < INT32_MIN || disp > INT32_MAX) return 0;
+  P(!AIWN_BETWEEN(disp, INT32_MIN, INT32_MAX), 0);
   uint8_t patch[8] = {0xE9u, 0, 0, 0, 0, 0x90u, 0x90u, 0x90u};
-  int32_t d32 = (int32_t)disp;
-  memcpy(patch + 1, &d32, sizeof d32);
-  uint64_t word;
-  memcpy(&word, patch, sizeof word);
+  AIWN_STORE_AS(int32_t, patch + 1, (int32_t)disp);
+  uint64_t word = AIWN_LOAD_AS(uint64_t, patch);
 #elif AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
-  if (!stub || !exec || ((uintptr_t)stub & 3u) != 0) return 0;
+  P(!stub || !exec || ((uintptr_t)stub & 3u) != 0, 0);
 #  if AIWN_ARCH_AARCH64
   P(__atomic_load_n((const uint32_t *)stub, __ATOMIC_RELAXED) != 0xD503201Fu, 0);
   int64_t disp = (int64_t)((uintptr_t)exec - (uintptr_t)stub);
@@ -454,7 +440,7 @@ static int air_has_backedge(const AirFunction *f) {
 
 static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap,
                              char **dbg, const char *fn_name) {
-  if (!air_tier_supported(target)) return 0;
+  P(!air_tier_supported(target), 0);
   AiwnEnv env = aiwn_env_snapshot();
   P(!env.tier_enable || bootstrap || al->is_aot || CL_GetVerifyCode(), 0);
   /* Reusable HolyC functions have either a C-parser name, a non-NULL debug-info
@@ -488,13 +474,12 @@ static int air_tier_eligible(AirTarget target, const AirLower *al, int bootstrap
     AIWN_STAT_ADD(AIWN_STAT_BAIL_TINY_LEAF, 1);
     return 0;
   }
-  for (int i = 0; i < al->ndata; i++) {
-    int k = al->data[i].kind;
-    if (k != DK_BYTES && k != DK_JIT_ENTRY) {
-      AIWN_STAT_ADD(AIWN_STAT_BAIL_OTHER, 1);
-      return 0;
-    }
-  }
+  DO(al->ndata,
+     int k = al->data[i].kind;
+     if (k != DK_BYTES && k != DK_JIT_ENTRY) {
+       AIWN_STAT_ADD(AIWN_STAT_BAIL_OTHER, 1);
+       return 0;
+     });
   return 1;
 }
 
@@ -555,33 +540,31 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
   *extra_veneer_bytes = 0;
   *need_retry_out = 0;
 #if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64
-  for (size_t i = 0; i < nblobs; i++) {
-    if (blobs[i].kind == DK_JIT_ENTRY && blobs[i].user) {
-      void *t2 = aiwn_tier_resolve_t2(blobs[i].user);
-      if (t2) blobs[i].user = t2;
-    }
-  }
   size_t needed = 0, max_veneer = 0;
-  for (size_t i = 0; i < nblobs; i++)
-    if (blobs[i].kind == DK_JIT_ENTRY) max_veneer += 16u;
-  for (size_t i = 0; i < nrelocs; i++) {
-    const AirReloc *r = &relocs[i];
-    if (r->id >= nblobs) return 0;
-    if (r->kind == AIR_RELOC_X64_DATA || r->kind == AIR_RELOC_AARCH64_REL) {
-      if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
-    } else if (r->kind != AIR_RELOC_X64_SHORT_CALL ||
-               blobs[r->id].kind != DK_JIT_ENTRY) {
-      return 0;
-    }
-    if (!air_jit_entry_in_range(exec, code_off + r->site,
-                                (uintptr_t)blobs[r->id].user) &&
-        !blobs[r->id].off) {
-      blobs[r->id].off = 1;
-      needed += 16u;
-    }
-  }
-  for (size_t i = 0; i < nblobs; i++)
-    if (blobs[i].kind == DK_JIT_ENTRY) blobs[i].off = 0;
+  DO(nblobs,
+     if (blobs[i].kind == DK_JIT_ENTRY) {
+       max_veneer += 16u;
+       if (blobs[i].user) {
+         void *t2 = aiwn_tier_resolve_t2(blobs[i].user);
+         if (t2) blobs[i].user = t2;
+       }
+     });
+  DO(nrelocs,
+     const AirReloc *r = &relocs[i];
+     P(r->id >= nblobs, 0);
+     if (AIWN_IN(r->kind, AIR_RELOC_X64_DATA, AIR_RELOC_AARCH64_REL)) {
+       if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
+     } else if (r->kind != AIR_RELOC_X64_SHORT_CALL ||
+                blobs[r->id].kind != DK_JIT_ENTRY) {
+       return 0;
+     }
+     if (!air_jit_entry_in_range(exec, code_off + r->site,
+                                 (uintptr_t)blobs[r->id].user) &&
+         !blobs[r->id].off) {
+       blobs[r->id].off = 1;
+       needed += 16u;
+     });
+  DO(nblobs, if (blobs[i].kind == DK_JIT_ENTRY) blobs[i].off = 0);
   if (needed > data_off - veneer_off) {
     /* Reserve worst-case 16B per DK_JIT_ENTRY blob so retrying at a shifted
      * heap address cannot fail if additional borderline callees fall out of
@@ -591,27 +574,22 @@ static int aiwn_tier_patch_relocs(void *ctx, uint8_t *base_rw, const void *exec,
     return 0;
   }
   size_t vcur = veneer_off;
-  for (size_t i = 0; i < nrelocs; i++) {
-    const AirReloc *r = &relocs[i];
-    if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
-    size_t vbefore = vcur;
-    int had_veneer = (blobs[r->id].off != 0);
-    if (!air_patch_jit_entry_reloc(base_rw, exec, code_off + r->site,
-                                   (uintptr_t)blobs[r->id].user,
-                                   &blobs[r->id].off, &vcur, data_off))
-      return 0;
-    if (vcur != vbefore || had_veneer)
-      AIWN_STAT_ADD(AIWN_STAT_RELOC_VENEER_CALLS, 1);
-    else
-      AIWN_STAT_ADD(AIWN_STAT_RELOC_DIRECT_CALLS, 1);
-  }
+  DO(nrelocs,
+     const AirReloc *r = &relocs[i];
+     if (blobs[r->id].kind != DK_JIT_ENTRY) continue;
+     size_t vbefore = vcur;
+     int had_veneer = (blobs[r->id].off != 0);
+     P(!air_patch_jit_entry_reloc(base_rw, exec, code_off + r->site,
+                                  (uintptr_t)blobs[r->id].user,
+                                  &blobs[r->id].off, &vcur, data_off), 0);
+     AIWN_STAT_ADD((vcur != vbefore || had_veneer)
+                       ? AIWN_STAT_RELOC_VENEER_CALLS
+                       : AIWN_STAT_RELOC_DIRECT_CALLS, 1));
 #else
   (void)base_rw; (void)exec; (void)code_off; (void)veneer_off; (void)data_off;
-  for (size_t i = 0; i < nrelocs; i++) {
-    const AirReloc *r = &relocs[i];
-    if (r->id < nblobs && (blobs[r->id].bytes || blobs[r->id].len)) continue;
-    return 0;
-  }
+  DO(nrelocs,
+     const AirReloc *r = &relocs[i];
+     P(!(r->id < nblobs && (blobs[r->id].bytes || blobs[r->id].len)), 0));
 #endif
   return 1;
 }
@@ -638,19 +616,18 @@ static void aiwn_tier_on_promote(void *ctx, const char *name, uint8_t from_tier,
     size_t b = aiwn_tier_bucket((const CHeapCtrl *)ctx);
     size_t pfx = aiwn_tier_prefix_bytes(to_tier);
     aiwn_tier_lock();
-    for (AiwnTierNode *n = aiwn_tier_buckets[b]; n; n = n->next) {
-      if (n->heap == (CHeapCtrl *)ctx && n->te &&
-          air_tier_entry_target(n->te) == exec) {
-        __atomic_store_n(&n->callback_active, 1, __ATOMIC_RELAXED);
-        cb_node = n;
-        n->active_code = (void *)((uint8_t *)exec + pfx);
-        n->active_size = stats ? stats->code_bytes : 0;
-        n->pgo_source = stats ? stats->pgo_source : 0;
-        if ((to_tier == 2 && !aiwn_env_snapshot().tier3) || to_tier == 3)
-          patch_stub = air_tier_entry_stub(n->te);
-        break;
-      }
-    }
+    LIST_WALK(AiwnTierNode, n, aiwn_tier_buckets[b],
+              if (n->heap == (CHeapCtrl *)ctx && n->te &&
+                  air_tier_entry_target(n->te) == exec) {
+                __atomic_store_n(&n->callback_active, 1, __ATOMIC_RELAXED);
+                cb_node = n;
+                n->active_code = (void *)((uint8_t *)exec + pfx);
+                n->active_size = stats ? stats->code_bytes : 0;
+                n->pgo_source = stats ? stats->pgo_source : 0;
+                if ((to_tier == 2 && !aiwn_env_snapshot().tier3) || to_tier == 3)
+                  patch_stub = air_tier_entry_stub(n->te);
+                break;
+              });
     aiwn_tier_unlock();
     if (patch_stub && aiwn_tier_patch_stub_to_t2(patch_stub, exec))
       AIWN_STAT_ADD(AIWN_STAT_STUB_T2_PATCHES, 1);
@@ -736,9 +713,8 @@ static const AirSlpCertificate aiwn_slp_certs[] = {
 
 static const AirSlpCertificate *aiwn_slp_cert_for(AirTarget target) {
   size_t i = (size_t)target;
-  if (i >= sizeof aiwn_slp_certs / sizeof *aiwn_slp_certs ||
-      aiwn_slp_certs[i].magic != AIWN_SLP_CERT_MAGIC)
-    return NULL;
+  P(i >= ARRAY_LEN(aiwn_slp_certs) ||
+        aiwn_slp_certs[i].magic != AIWN_SLP_CERT_MAGIC, NULL);
   return &aiwn_slp_certs[i];
 }
 
@@ -785,10 +761,9 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
       f->x64_opt_flags |= AIR_OPT_FEATURES;
       if (f->x64_opt_flags & AIR_X64_OPT_VECTOR_SSA)
         air_features_set(&f->features, AIR_OPT_FEATURE_VECTOR_SSA, 1);
-      for (unsigned id = 0; id < AIR_OPT_FEATURE_COUNT && id < 64u; id++) {
-        if (fmask & (UINT64_C(1) << id))
-          air_features_set(&f->features, (AirOptFeatureId)id, 1);
-      }
+      DOi(id, AIWN_MIN(AIR_OPT_FEATURE_COUNT, 64u),
+          if (fmask & (UINT64_C(1) << id))
+            air_features_set(&f->features, (AirOptFeatureId)id, 1));
     }
   }
 #endif
@@ -808,7 +783,7 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
 static unsigned aiwn_tier_jump_thread(void *ctx, AirFunction *f) {
   (void)ctx;
   AiwnEnv env = aiwn_env_snapshot();
-  if (!env.air_t3_thread || !f) return 0;
+  P(!env.air_t3_thread || !f, 0);
   unsigned pruned = 0;
   unsigned rewrites = air_cfg_thread_jumps(f, 64, &pruned);
   return rewrites;
@@ -817,7 +792,7 @@ static unsigned aiwn_tier_jump_thread(void *ctx, AirFunction *f) {
 static unsigned aiwn_tier_remat(void *ctx, AirFunction *f) {
   (void)ctx;
   AiwnEnv env = aiwn_env_snapshot();
-  if (!f) return 0;
+  P(!f, 0);
   /* AIR's rematerialization lives in the x64 allocator, not in a standalone IR
    * pass: request it here (Tier 3 is the JIT's -O3 equivalent) and let the
    * allocator drop spills whose uses can be recomputed. The graph allocator is
@@ -835,16 +810,15 @@ static void *aiwn_tier_compile_entry(AirTarget target, const AirLower *al,
                                      CHeapCtrl *heap, const char *fn_name,
                                      int has_loop, size_t *total_bytes_out) {
   AirTierDataBlob blobs[128];
-  for (int i = 0; i < al->ndata; i++) {
-    const DataItem *d = &al->data[i];
-    blobs[i] = (AirTierDataBlob){
-        .kind = d->kind,
-        .len = d->kind == DK_BYTES ? d->len : 0,
-        .align = d->kind == DK_BYTES ? d->align : 1,
-        .bytes = d->kind == DK_BYTES ? d->bytes : NULL,
-        .user = d->kind == DK_JIT_ENTRY ? (void *)d->misc : NULL,
-    };
-  }
+  DO(al->ndata,
+     const DataItem *d = &al->data[i];
+     blobs[i] = (AirTierDataBlob){
+         .kind = d->kind,
+         .len = d->kind == DK_BYTES ? d->len : 0,
+         .align = d->kind == DK_BYTES ? d->align : 1,
+         .bytes = d->kind == DK_BYTES ? d->bytes : NULL,
+         .user = d->kind == DK_JIT_ENTRY ? (void *)d->misc : NULL,
+     });
   AiwnEnv env = aiwn_env_snapshot();
   uint32_t t0 = (uint32_t)env.tier_threshold;
   /* Cross-arch non-LTO profiling (x64 + GUI Talons, arm64, rv64) showed

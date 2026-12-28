@@ -1,4 +1,5 @@
 #include "aiwn_arch.h"
+#include "aiwn_dsl.h"
 #include "aiwn_asm.h"
 #include "aiwn_ui.h"
 #include "aiwn_mem.h"
@@ -162,7 +163,7 @@ void DrawWindowNew(void) {
 #else
   atomic_store_explicit(&video_shutting_down, 0, memory_order_relaxed);
   SDL_Event event;
-  memset(&event, 0, sizeof event);
+  ZERO_OBJ(event);
   event.user.code = USER_CODE_DRAW_WIN_NEW;
   event.type = user_ev_num;
   SDL_PushEvent(&event);
@@ -177,13 +178,12 @@ void UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
 #if AIWN_ARCH_WASM
   _UpdateScreen(px, w, h, w_internal);
 #else
-  if (!Bt(&screen_ready, 0) ||
-      atomic_load_explicit(&video_shutting_down, memory_order_relaxed))
-    return;
+  PV(!Bt(&screen_ready, 0) ||
+     atomic_load_explicit(&video_shutting_down, memory_order_relaxed));
 
   SDL_Event event;
   LBts(&screen_update_in_progress, 0);
-  memset(&event, 0, sizeof event);
+  ZERO_OBJ(event);
   event.user.code = USER_CODE_UPDATE;
   event.user.data1 = px;
   event.user.data2 = (void *)(intptr_t)w_internal;
@@ -205,10 +205,8 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   }
   // The exported entry point accepts arbitrary w/h; never overrun the
   // fixed 640x480 surface (the standard caller always passes 640,480).
-  if (w < 0 || w > screen->pitch)
-    w = screen->pitch;
-  if (h < 0 || h > screen->h)
-    h = screen->h;
+  w = AIWN_CLAMP(w, 0, screen->pitch);
+  h = AIWN_CLAMP(h, 0, screen->h);
   if (!px || w_internal < w) {
     LBtr(&screen_update_in_progress, 0);
     return;
@@ -236,7 +234,7 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   int pal_dirty = atomic_exchange_explicit(&palette_dirty, 0, memory_order_acq_rel);
   if (pal_dirty || !prev_frame_valid) {
     const SDL_Color *colors = screen->format->palette->colors;
-    for (int c = 0; c != 256; c++)
+    DOi(c, 256,
 #if AIWN_BIG_ENDIAN
       packed_palette[c] = ((uint32_t)colors[c].r << 24) |
                           ((uint32_t)colors[c].g << 16) |
@@ -246,6 +244,7 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
                           ((uint32_t)colors[c].b << 16) |
                           ((uint32_t)colors[c].g << 8) | (uint32_t)colors[c].r;
 #endif
+    );
   }
 #if AIWN_ARCH_WASM
   int any_dirty = !prev_frame_valid || pal_dirty;
@@ -375,8 +374,7 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
 }
 
 void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
-  if (!screen || i < 0 || i > 15)
-    return;
+  PV(!screen || !AIWN_BETWEEN(i, 0, 15));
 #if AIWN_BIG_ENDIAN
   uint16_t ub = (uint16_t)(bgr48 & 0xffffu);
   uint16_t ug = (uint16_t)((bgr48 >> 16) & 0xffffu);
@@ -396,9 +394,7 @@ void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
   SDL_Color c = {r, g, b, 0};
   SDL_LockSurface(screen);
   // I will repeat the color to simulate ignoring the upper 4 bits
-  for (int i2 = 0; i2 < 16; i2++) {
-    SDL_SetPaletteColors(screen->format->palette, &c, i2 * 16 + i, 1);
-  }
+  DOi(i2, 16, SDL_SetPaletteColors(screen->format->palette, &c, (int)(i2 * 16 + i), 1));
   SDL_UnlockSurface(screen);
   atomic_store_explicit(&palette_dirty, 1, memory_order_release);
 }
@@ -406,8 +402,7 @@ void GrPaletteColorSet(int64_t i, uint64_t bgr48) {
 #define IS_CAPS(x) (x & (KMOD_RSHIFT | KMOD_LSHIFT | KMOD_CAPS))
 static int64_t K2SC(char ch) {
   int64_t sc = AiwnCharToSC((unsigned char)ch);
-  if (sc >= 0)
-    return sc;
+  P(sc >= 0, sc);
   __builtin_unreachable();
 }
 static int32_t __ScanKey(int64_t *ch, int64_t *sc, SDL_Event *_e) {
@@ -441,50 +436,47 @@ static int32_t __ScanKey(int64_t *ch, int64_t *sc, SDL_Event *_e) {
       {SDL_SCANCODE_BACKSLASH, '\\'},   {SDL_SCANCODE_KP_MULTIPLY, '*'},
       {SDL_SCANCODE_KP_PLUS, '+'},
   };
-  if (code >= SDL_SCANCODE_A && code <= SDL_SCANCODE_Z)
-    return *sc = K2SC((char)('a' + (code - SDL_SCANCODE_A))) | mod;
-  if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_9)
-    return *sc = K2SC((char)('1' + (code - SDL_SCANCODE_1))) | mod;
-  if (code >= SDL_SCANCODE_KP_1 && code <= SDL_SCANCODE_KP_9)
-    return *sc = K2SC((char)('1' + (code - SDL_SCANCODE_KP_1))) | mod;
-  for (size_t i = 0; i < sizeof(kmap) / sizeof(kmap[0]); i++)
-    if (kmap[i].sdl == code)
-      return *sc = K2SC(kmap[i].ascii) | mod;
+  P(AIWN_BETWEEN(code, SDL_SCANCODE_A, SDL_SCANCODE_Z),
+    *sc = K2SC((char)('a' + (code - SDL_SCANCODE_A))) | mod);
+  P(AIWN_BETWEEN(code, SDL_SCANCODE_1, SDL_SCANCODE_9),
+    *sc = K2SC((char)('1' + (code - SDL_SCANCODE_1))) | mod);
+  P(AIWN_BETWEEN(code, SDL_SCANCODE_KP_1, SDL_SCANCODE_KP_9),
+    *sc = K2SC((char)('1' + (code - SDL_SCANCODE_KP_1))) | mod);
+  DO(ARRAY_LEN(kmap),
+     P(kmap[i].sdl == code, *sc = K2SC(kmap[i].ascii) | mod));
   // Non-ASCII control/navigation keys -> fixed TempleOS scan code.
-  switch (code) {
-  case SDL_SCANCODE_ESCAPE:       *sc = mod | SC_ESC; break;
-  case SDL_SCANCODE_BACKSPACE:    *sc = mod | SC_BACKSPACE; break;
-  case SDL_SCANCODE_TAB:          *sc = mod | SC_TAB; break;
+  SW(code) {
+  CS(SDL_SCANCODE_ESCAPE,       *sc = mod | SC_ESC);
+  CS(SDL_SCANCODE_BACKSPACE,    *sc = mod | SC_BACKSPACE);
+  CS(SDL_SCANCODE_TAB,          *sc = mod | SC_TAB);
   case SDL_SCANCODE_KP_ENTER:
-  case SDL_SCANCODE_RETURN:       *sc = mod | SC_ENTER; break;
+  CS(SDL_SCANCODE_RETURN,       *sc = mod | SC_ENTER);
   case SDL_SCANCODE_LSHIFT:
-  case SDL_SCANCODE_RSHIFT:       *sc = mod | SC_SHIFT; break;
+  CS(SDL_SCANCODE_RSHIFT,       *sc = mod | SC_SHIFT);
   case SDL_SCANCODE_LALT:
-  case SDL_SCANCODE_RALT:         *sc = mod | SC_ALT; break;
+  CS(SDL_SCANCODE_RALT,         *sc = mod | SC_ALT);
   case SDL_SCANCODE_LCTRL:
-  case SDL_SCANCODE_RCTRL:        *sc = mod | SC_CTRL; break;
-  case SDL_SCANCODE_CAPSLOCK:     *sc = mod | SC_CAPS; break;
-  case SDL_SCANCODE_NUMLOCKCLEAR: *sc = mod | SC_NUM; break;
-  case SDL_SCANCODE_SCROLLLOCK:   *sc = mod | SC_SCROLL; break;
-  case SDL_SCANCODE_DOWN:         *sc = mod | SC_CURSOR_DOWN; break;
-  case SDL_SCANCODE_UP:           *sc = mod | SC_CURSOR_UP; break;
-  case SDL_SCANCODE_RIGHT:        *sc = mod | SC_CURSOR_RIGHT; break;
-  case SDL_SCANCODE_LEFT:         *sc = mod | SC_CURSOR_LEFT; break;
-  case SDL_SCANCODE_PAGEDOWN:     *sc = mod | SC_PAGE_DOWN; break;
-  case SDL_SCANCODE_PAGEUP:       *sc = mod | SC_PAGE_UP; break;
-  case SDL_SCANCODE_HOME:         *sc = mod | SC_HOME; break;
-  case SDL_SCANCODE_END:          *sc = mod | SC_END; break;
-  case SDL_SCANCODE_INSERT:       *sc = mod | SC_INS; break;
-  case SDL_SCANCODE_DELETE:       *sc = mod | SC_DELETE; break;
+  CS(SDL_SCANCODE_RCTRL,        *sc = mod | SC_CTRL);
+  CS(SDL_SCANCODE_CAPSLOCK,     *sc = mod | SC_CAPS);
+  CS(SDL_SCANCODE_NUMLOCKCLEAR, *sc = mod | SC_NUM);
+  CS(SDL_SCANCODE_SCROLLLOCK,   *sc = mod | SC_SCROLL);
+  CS(SDL_SCANCODE_DOWN,         *sc = mod | SC_CURSOR_DOWN);
+  CS(SDL_SCANCODE_UP,           *sc = mod | SC_CURSOR_UP);
+  CS(SDL_SCANCODE_RIGHT,        *sc = mod | SC_CURSOR_RIGHT);
+  CS(SDL_SCANCODE_LEFT,         *sc = mod | SC_CURSOR_LEFT);
+  CS(SDL_SCANCODE_PAGEDOWN,     *sc = mod | SC_PAGE_DOWN);
+  CS(SDL_SCANCODE_PAGEUP,       *sc = mod | SC_PAGE_UP);
+  CS(SDL_SCANCODE_HOME,         *sc = mod | SC_HOME);
+  CS(SDL_SCANCODE_END,          *sc = mod | SC_END);
+  CS(SDL_SCANCODE_INSERT,       *sc = mod | SC_INS);
+  CS(SDL_SCANCODE_DELETE,       *sc = mod | SC_DELETE);
   case SDL_SCANCODE_LGUI:
-  case SDL_SCANCODE_RGUI:         *sc = mod | SC_GUI; break;
-  case SDL_SCANCODE_PRINTSCREEN:  *sc = mod | SC_PRTSCRN1; break;
-  case SDL_SCANCODE_PAUSE:        *sc = mod | SC_PAUSE; break;
-  case SDL_SCANCODE_F1 ... SDL_SCANCODE_F12:
-    *sc = mod | (SC_F1 + code - SDL_SCANCODE_F1);
-    break;
-  default:
-    break;
+  CS(SDL_SCANCODE_RGUI,         *sc = mod | SC_GUI);
+  CS(SDL_SCANCODE_PRINTSCREEN,  *sc = mod | SC_PRTSCRN1);
+  CS(SDL_SCANCODE_PAUSE,        *sc = mod | SC_PAUSE);
+  CS(SDL_SCANCODE_F1 ... SDL_SCANCODE_F12,
+     *sc = mod | (SC_F1 + code - SDL_SCANCODE_F1));
+  CD break;
   }
   return 1;
 }
@@ -551,18 +543,8 @@ static int SDLCALL MSCallback(void *d, SDL_Event *e) {
     case SDL_MOUSEMOTION:
       x = e->motion.x, y = e->motion.y;
     ent:;
-      if (x < view_port.x)
-        x2 = 0;
-      else if (x >= view_port.x + view_port.w)
-        x2 = 639;
-      else
-        x2 = (x - view_port.x) * 640. / view_port.w;
-      if (y < view_port.y)
-        y2 = 0;
-      else if (y >= view_port.y + view_port.h)
-        y2 = 479;
-      else
-        y2 = (y - view_port.y) * 480. / view_port.h;
+      x2 = AIWN_CLAMP((int)((x - view_port.x) * 640. / view_port.w), 0, 639);
+      y2 = AIWN_CLAMP((int)((y - view_port.y) * 480. / view_port.h), 0, 479);
       SetWriteNP(1);
       if (SDL_GetRelativeMouseMode()) {
         if (e->type != SDL_MOUSEMOTION) // Wierd stuff happens

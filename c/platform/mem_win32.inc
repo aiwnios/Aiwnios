@@ -1,4 +1,5 @@
 // Platform memory backing for Windows x86_64 (VirtualAlloc + ACG disable).
+#include "../aiwn_dsl.h"
 #ifndef AIWN_WIN32_CHUNK_ONLY
 typedef BOOL (*fp_GetProcessMitigationPolicy_t)(HANDLE,
                                                 PROCESS_MITIGATION_POLICY,
@@ -38,8 +39,7 @@ static uint64_t win_ag;
 static bool win_skip_slab;
 static void win_mem_init(void) {
   static bool init;
-  if (init)
-    return;
+  PV(init);
   SYSTEM_INFO si;
   GetSystemInfo(&si);
   win_ag = si.dwAllocationGranularity;
@@ -83,8 +83,7 @@ static void win_mem_init(void) {
 
 int64_t IsValidPtr(char *chk) {
   MEMORY_BASIC_INFORMATION mbi;
-  if (!VirtualQuery(chk, &mbi, sizeof mbi))
-    return 0;
+  P(!VirtualQuery(chk, &mbi, sizeof mbi), 0);
   // https://stackoverflow.com/questions/496034/most-efficient-replacement-for-isbadreadptr
   DWORD mask =
       (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
@@ -125,8 +124,7 @@ static void *NewVirtualChunk(uint64_t sz, bool low32, bool exec) {
   const uint64_t max = (1ull << 31) - 1;
   /* Publish the granularity and fallback policy together before any caller
    * reads them. The allocation lock below protects the low-address cursor. */
-  if (!InitOnceExecuteOnce(&win_chunk_once, WinInitChunkConfig, NULL, NULL))
-    return NULL;
+  P(!InitOnceExecuteOnce(&win_chunk_once, WinInitChunkConfig, NULL, NULL), NULL);
   DWORD flags = MEM_RESERVE | MEM_COMMIT;
   DWORD prot = exec ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE;
   void *ret;

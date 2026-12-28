@@ -1,4 +1,6 @@
 
+#include "../aiwn_dsl.h"
+
 /* ==== c/platform/fs_uring.inc ==== */
 #if AIWN_USE_IO_URING
 // Linux 5.6+ UAPI. No liburing build dependency and no SQPOLL privilege.
@@ -81,36 +83,32 @@ static void AiwnRingKeyInit(void) {
 static int AiwnRingInit(AiwnRing *r) {
   static const char *mode_env = AIWN_ENV_UNREAD;
   const char *mode = aiwn_env_once_str(&mode_env, "AIWN_IO_URING");
-  if (mode && !strcmp(mode, "off"))
-    return -ENOTSUP;
+  P(mode && !strcmp(mode, "off"), -ENOTSUP);
   pthread_once(&ring_once, AiwnRingKeyInit);
-  if (ring_key_error)
-    return -ring_key_error;
+  P(ring_key_error, -ring_key_error);
 
   struct io_uring_params p;
   r->fd = -1;
 #if defined(IORING_SETUP_SINGLE_ISSUER) && defined(IORING_SETUP_DEFER_TASKRUN)
-  memset(&p, 0, sizeof p);
+  ZERO_OBJ(p);
   p.flags = IORING_SETUP_SINGLE_ISSUER | IORING_SETUP_DEFER_TASKRUN;
   r->fd = syscall(__NR_io_uring_setup, AIWN_RING_DEPTH, &p);
 #endif
 #if defined(IORING_SETUP_COOP_TASKRUN)
   if (r->fd < 0 && errno == EINVAL) {
-    memset(&p, 0, sizeof p);
+    ZERO_OBJ(p);
     p.flags = IORING_SETUP_COOP_TASKRUN;
     r->fd = syscall(__NR_io_uring_setup, AIWN_RING_DEPTH, &p);
   }
 #endif
   if (r->fd < 0) {
-    memset(&p, 0, sizeof p);
+    ZERO_OBJ(p);
     r->fd = syscall(__NR_io_uring_setup, AIWN_RING_DEPTH, &p);
   }
-  if (r->fd < 0)
-    return -errno;
+  P(r->fd < 0, -errno);
   int err = ENOTSUP;
   const unsigned need = IORING_FEAT_SINGLE_MMAP | IORING_FEAT_RW_CUR_POS;
-  if ((p.features & need) != need || p.sq_entries < AIWN_RING_DEPTH)
-    goto fail;
+  PG((p.features & need) != need || p.sq_entries < AIWN_RING_DEPTH, fail);
 
   // IORING_REGISTER_PROBE returns a flexible array of operation descriptors.
   union {
@@ -118,7 +116,7 @@ static int AiwnRingInit(AiwnRing *r) {
     unsigned char raw[sizeof(struct io_uring_probe) +
                       IORING_OP_LAST * sizeof(struct io_uring_probe_op)];
   } probe_buf;
-  memset(&probe_buf, 0, sizeof probe_buf);
+  ZERO_OBJ(probe_buf);
   struct io_uring_probe *probe = &probe_buf.hdr;
   int rc = syscall(__NR_io_uring_register, r->fd, IORING_REGISTER_PROBE,
                    probe, IORING_OP_LAST);
@@ -126,19 +124,17 @@ static int AiwnRingInit(AiwnRing *r) {
     err = errno;
     goto fail;
   }
-  for (unsigned i = 0; i < probe->ops_len; ++i) {
-    unsigned op = probe->ops[i].op;
-    if (op < IORING_OP_LAST)
-      r->supported[op] = (probe->ops[i].flags & IO_URING_OP_SUPPORTED) != 0;
-  }
-  if (!r->supported[IORING_OP_OPENAT] || !r->supported[IORING_OP_STATX] ||
-      !r->supported[IORING_OP_READ] || !r->supported[IORING_OP_WRITE] ||
-      !r->supported[IORING_OP_CLOSE])
-    goto fail;
+  DO(probe->ops_len,
+     unsigned op = probe->ops[i].op;
+     if (op < IORING_OP_LAST)
+       r->supported[op] = (probe->ops[i].flags & IO_URING_OP_SUPPORTED) != 0);
+  PG(!r->supported[IORING_OP_OPENAT] || !r->supported[IORING_OP_STATX] ||
+         !r->supported[IORING_OP_READ] || !r->supported[IORING_OP_WRITE] ||
+         !r->supported[IORING_OP_CLOSE], fail);
 
   size_t sqsz = p.sq_off.array + p.sq_entries * sizeof(unsigned);
   size_t cqsz = p.cq_off.cqes + p.cq_entries * sizeof(*r->cqes);
-  r->mapsz = sqsz > cqsz ? sqsz : cqsz;
+  r->mapsz = AIWN_MAX(sqsz, cqsz);
   r->sqesz = p.sq_entries * sizeof(*r->sqes);
   char *base = mmap(NULL, r->mapsz, PROT_READ | PROT_WRITE, MAP_SHARED, r->fd,
                     IORING_OFF_SQ_RING);
@@ -164,8 +160,7 @@ static int AiwnRingInit(AiwnRing *r) {
   // One owner, no SQPOLL, never more than one batch outstanding. Slots
   // always use their own index, so the indirection table is immutable.
   unsigned *array = (unsigned *)(base + p.sq_off.array);
-  for (unsigned i = 0; i < p.sq_entries; ++i)
-    array[i] = i;
+  DO(p.sq_entries, array[i] = (unsigned)i);
 
   err = pthread_setspecific(ring_key, r);
   if (err)
@@ -205,8 +200,7 @@ static void AiwnRingFallback(int error) {
 bool AiwnRingRun(const struct io_uring_sqe *sqes, unsigned count,
                  int *result) {
   AiwnRing *r = &aiwn_ring;
-  if (!count || count > AIWN_RING_DEPTH || r->status < 0 || r->busy)
-    return false;
+  P(!count || count > AIWN_RING_DEPTH || r->status < 0 || r->busy, false);
   r->busy = 1;
   if (!r->status) {
     r->status = AiwnRingInit(r);
@@ -262,13 +256,14 @@ bool AiwnRingRun(const struct io_uring_sqe *sqes, unsigned count,
     }
   } while (!submitted ||
            __atomic_load_n(r->cq_tail, __ATOMIC_ACQUIRE) - head < count);
-  for (unsigned i = 0; i < count; ++i) {
-    const struct io_uring_cqe *cqe = &r->cqes[(head + i) & r->cq_mask];
-    result[cqe->user_data] = cqe->res;
+  DO(count,
+     const struct io_uring_cqe *cqe = &r->cqes[(head + i) & r->cq_mask];
+     result[cqe->user_data] = cqe->res;
+     if (0) {}
 #ifdef AIWN_IO_URING_METRICS
-    aiwn_ring_metrics.cancelled += cqe->res == -ECANCELED;
+     aiwn_ring_metrics.cancelled += cqe->res == -ECANCELED;
 #endif
-  }
+  );
 #ifdef AIWN_IO_URING_METRICS
   ++aiwn_ring_metrics.batches;
   aiwn_ring_metrics.completed += count;
@@ -281,8 +276,7 @@ bool AiwnRingRun(const struct io_uring_sqe *sqes, unsigned count,
 }
 
 bool AiwnRingOne(const struct io_uring_sqe *op, int *result) {
-  if (!AiwnRingRun(op, 1, result))
-    return false;
+  P(!AiwnRingRun(op, 1, result), false);
   if (*result < 0) {
     errno = -*result;
     *result = -1;
@@ -341,11 +335,9 @@ static int AiwnIoUnlinkAt(int fd, const char *path, int flags) {
 // buffer assembled from unchecked directory names.
 static int AiwnIoRemoveAt(int parent, const char *name) {
   int rc = AiwnIoUnlinkAt(parent, name, 0);
-  if (rc == 0 || errno != EISDIR)
-    return rc;
+  P(rc == 0 || errno != EISDIR, rc);
   int fd = AiwnIoOpenAt(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, 0);
-  if (fd < 0)
-    return -1;
+  P(fd < 0, -1);
   DIR *d = fdopendir(fd);
   if (!d) {
     AiwnIoClose(fd);
@@ -414,20 +406,18 @@ static void AiwnIoStatBatch(AiwnStatBatch *batch, int fd, char **names,
                              unsigned n, AiwnIoInfo *info) {
   bool queued = false;
   if (batch) {
-    for (unsigned i = 0; i < n; ++i)
-      batch->ops[i] = AiwnStatOp(fd, names[i], &batch->sx[i]);
+    DO(n, batch->ops[i] = AiwnStatOp(fd, names[i], &batch->sx[i]));
     queued = AiwnRingRun(batch->ops, n, batch->result);
   }
-  for (unsigned i = 0; i < n; ++i) {
-    if (!queued || batch->result[i] == -EINTR || batch->result[i] == -ECANCELED) {
-      // A lookup is read-only. Reissue only interrupted/unsubmitted entries.
-      if (AiwnIoStat(fd, names[i], &info[i]))
-        info[i].mode = 0;
-    } else if (batch->result[i] < 0)
-      info[i].mode = 0;
-    else
-      info[i] = AiwnStatInfo(&batch->sx[i]);
-  }
+  DO(n,
+     if (!queued || AIWN_IN(batch->result[i], -EINTR, -ECANCELED)) {
+       // A lookup is read-only. Reissue only interrupted/unsubmitted entries.
+       if (AiwnIoStat(fd, names[i], &info[i])) info[i].mode = 0;
+     } else if (batch->result[i] < 0) {
+       info[i].mode = 0;
+     } else {
+       info[i] = AiwnStatInfo(&batch->sx[i]);
+     });
 }
 
 typedef enum {
@@ -450,7 +440,7 @@ static ssize_t AiwnIoTransfer(int fd, void *data, size_t len, bool writing,
   // VFS block calls preserve the real descriptor's position across seeks.
   while (done < len) {
     size_t left = len - done;
-    unsigned n = left > (1u << 30) ? (1u << 30) : (unsigned)left;
+    unsigned n = (unsigned)AIWN_MIN(left, (size_t)(1u << 30));
     bool link = finish && n == left;
     char *ptr = (char *)data + done;
     struct io_uring_sqe ops[2] = {
@@ -527,8 +517,7 @@ static bool AiwnIoDirectEx(const char *path, char *data, unsigned len,
   AiwnRing *r = &aiwn_ring;
   if (r->status == 0)
     r->status = AiwnRingInit(r);
-  if (!r->direct || r->status != 1 || r->busy || r->slot_busy)
-    return false;
+  P(!r->direct || r->status != 1 || r->busy || r->slot_busy, false);
   r->slot_busy = 1;
   // OPENAT/CLOSE encode the slot as one-based; READ/WRITE are zero-based.
   // A short write keeps its file open for the remainder. Hinted reads
@@ -606,8 +595,7 @@ static char *AiwnIoReadFile(const char *path, int64_t *size, bool guest,
                             int64_t hint) {
   if (size)
     *size = 0;
-  if (!path)
-    return guest ? NULL : A_CALLOC(8, NULL);
+  P(!path, guest ? NULL : A_CALLOC(8, NULL));
 #ifdef IORING_FEAT_CQE_SKIP
   // Treat the previous directory lookup as an allocation hint only. The
   // extra byte detects growth. On shrink, short/error or growth, discard
@@ -764,8 +752,7 @@ static _Thread_local int thrd_win_ioring_failed = 0;
 
 static int win_ioring_init(void) {
   int st = __atomic_load_n(&win_ioring_api.state, __ATOMIC_ACQUIRE);
-  if (st != 0)
-    return st > 0 ? st : 0;
+  P(st != 0, st > 0 ? st : 0);
   static LONG lock = 0;
   while (InterlockedExchange(&lock, 1) != 0)
     YieldProcessor();
@@ -811,12 +798,10 @@ static int win_ioring_init(void) {
 }
 
 static AIWN_HIORING win_ioring_thread_ring(void) {
-  if (thrd_win_ioring)
-    return thrd_win_ioring;
-  if (thrd_win_ioring_failed || !win_ioring_init())
-    return NULL;
+  P(thrd_win_ioring, thrd_win_ioring);
+  P(thrd_win_ioring_failed || !win_ioring_init(), NULL);
   AIWN_IORING_CAPABILITIES caps;
-  memset(&caps, 0, sizeof(caps));
+  ZERO_OBJ(caps);
   UINT32 sq = 32, cq = 64;
   if (SUCCEEDED(win_ioring_api.query_caps(&caps))) {
     if (caps.MaxSubmissionQueueSize && sq > caps.MaxSubmissionQueueSize)
@@ -851,13 +836,10 @@ static void win_ioring_discard_ring(void) {
 /* Batched whole-file read/write over Windows IoRing (up to 8 x 1 MiB SQEs
  * per SubmitIoRing). Returns bytes transferred (>=0), or -1 on fallback. */
 static int64_t win_ioring_xfer(HANDLE fh, char *buf, size_t len, int is_write) {
-  if (!len)
-    return 0;
-  if (is_write && win_ioring_init() < 2)
-    return -1;
+  P(!len, 0);
+  P(is_write && win_ioring_init() < 2, -1);
   AIWN_HIORING ring = win_ioring_thread_ring();
-  if (!ring)
-    return -1;
+  P(!ring, -1);
   AIWN_IORING_HANDLE_REF fref = {.Kind = AIWN_IORING_REF_RAW, .Handle.Handle = fh};
   size_t done = 0;
   while (done < len) {
@@ -865,7 +847,7 @@ static int64_t win_ioring_xfer(HANDLE fh, char *buf, size_t len, int is_write) {
     size_t batch_off = done;
     while (batch_off < len && queued < 8) {
       size_t rem = len - batch_off;
-      UINT32 chunk = rem > (1ULL << 20) ? (UINT32)(1U << 20) : (UINT32)rem;
+      UINT32 chunk = (UINT32)AIWN_MIN(rem, (size_t)(1U << 20));
       AIWN_IORING_BUFFER_REF bref = {.Kind = AIWN_IORING_REF_RAW,
                                      .Buffer.Address = buf + batch_off};
       HRESULT hr = is_write

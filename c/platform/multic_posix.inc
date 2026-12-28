@@ -1,12 +1,13 @@
 
+#include "../aiwn_dsl.h"
+
 #    if !AIWN_ARCH_E2K
 #    ifdef __OpenBSD__
 static _Atomic(pid_t) which_interupt;
 #    endif
 
 void InteruptCore(int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
 #    if defined(__APPLE__)
   // Wake an idle core before interrupting it: the wait holds SIGUSR1
   // blocked until its condition mutex has been released.
@@ -140,7 +141,7 @@ void SpawnCore(void *fp, void *gs, int64_t core) {
     parent_table = Fs->hash_table;
   CorePair *ptr = calloc(1, sizeof *ptr);
   ptr->fp = fp, ptr->gs = gs, ptr->num = core, ptr->parent_table = parent_table;
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores)) {
+  if (core < 0 || core >= (int64_t)ARRAY_LEN(cores)) {
     free(ptr);
     return;
   }
@@ -260,10 +261,9 @@ int64_t mp_cnt(void) {
 static pthread_once_t apple_wake_once = PTHREAD_ONCE_INIT;
 
 static void AppleWakeInit(void) {
-  for (size_t i = 0; i < sizeof cores / sizeof *cores; i++) {
-    pthread_mutex_init(&cores[i].wake_mutex, NULL);
-    pthread_cond_init(&cores[i].wake_cond, NULL);
-  }
+  DO(ARRAY_LEN(cores),
+     pthread_mutex_init(&cores[i].wake_mutex, NULL);
+     pthread_cond_init(&cores[i].wake_cond, NULL));
 }
 
 static void AppleBlockBreak(sigset_t *old) {
@@ -298,8 +298,7 @@ void MPSleepHP(int64_t us) {
 }
 
 void MPAwake(int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   sigset_t old;
   AppleBlockBreak(&old);
   pthread_once(&apple_wake_once, AppleWakeInit);
@@ -348,8 +347,7 @@ static inline void mp_futex_wake(int *state) {
 }
 
 void MPSleepHP(int64_t ns) {
-  if (ns <= 0)
-    return;
+  PV(ns <= 0);
   int *state = &cores[core_num].wake_futex;
   if (__atomic_exchange_n(state, 1, __ATOMIC_ACQ_REL) != 2) {
     struct timespec ts = {0};
@@ -361,16 +359,14 @@ void MPSleepHP(int64_t ns) {
 }
 
 void MPAwake(int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   int *state = &cores[core].wake_futex;
   if (__atomic_exchange_n(state, 2, __ATOMIC_ACQ_REL) == 1)
     mp_futex_wake(state);
 }
 #    endif
 void __ShutdownCore(int core) {
-  if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int)ARRAY_LEN(cores));
 #    ifndef POOP_TLS
   pthread_kill(cores[core].pt, SIGUSR2);
 #    else
@@ -382,8 +378,7 @@ void __ShutdownCore(int core) {
 
 // Freq in microseconds
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
-  if (c < 0 || c >= (int)(sizeof cores / sizeof *cores))
-    return;
+  PV(c < 0 || c >= (int)ARRAY_LEN(cores));
   if (!fp) {
     /* Clear the hook first so an already-queued SIGPROF cannot call into a
      * profiler the guest just tore down. */

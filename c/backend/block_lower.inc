@@ -139,16 +139,16 @@ static AirLower *air_get_ctx(void) {
 }
 
 static void air_reset_ctx(AirLower *al) {
-  for (int i = 0; i < al->ndata; i++) free(al->data[i].bytes);
+  DO(al->ndata, free(al->data[i].bytes));
   al->ndata = 0;
   if (al->data_map && al->data_map_cap)
-    memset(al->data_map, 0, (size_t)al->data_map_cap * sizeof *al->data_map);
+    ZERO_N(al->data_map, al->data_map_cap);
   al->statics_idx = SIZE_MAX;
   al->nasm_relocs = 0;
   al->ninline_relocs = 0;
   al->nlabels = 0;
   if (al->label_map && al->label_map_cap)
-    memset(al->label_map, 0, (size_t)al->label_map_cap * sizeof *al->label_map);
+    ZERO_N(al->label_map, al->label_map_cap);
   al->niregs = 0;
   al->nfregs = 0;
   AirValue *v_buf = al->f.v; unsigned vcap = al->f.vcap;
@@ -160,7 +160,7 @@ static void air_reset_ctx(AirLower *al) {
   AirCallArg *ca_buf = al->f.call_args; unsigned cacap = al->f.call_argcap;
   AirRawAsm *asm_buf = al->f.asms; unsigned asmcap = al->f.asmcap;
   uint8_t *pf64_buf = al->f.param_f64; unsigned pcap = al->f.param_cap;
-  memset(&al->f, 0, sizeof al->f);
+  ZERO_OBJ(al->f);
   al->f.v = v_buf; al->f.vcap = vcap;
   al->f.block = b_buf; al->f.bcap = bcap;
   al->f.switches = sw_buf; al->f.switchcap = swcap;
@@ -204,7 +204,7 @@ static unsigned air_new_block(AirLower *al) {
   AIWN_VEC_GROW_MIN(f->block, f->bcap, f->nb + 1, 32u,
                     al->err = "oom blocks"; return 0);
   unsigned id = f->nb++;
-  memset(&f->block[id], 0, sizeof f->block[id]);
+  ZERO_OBJ(f->block[id]);
   f->block[id].start = f->nv;
   f->block[id].end = f->nv;
   f->block[id].exit = AIR_NEXT;
@@ -313,12 +313,11 @@ static void air_data_map_insert(AirLower *al, DataKind kind, const CCodeMisc *m,
 
 static void air_data_map_rebuild(AirLower *al, int new_cap) {
   int *nm = (int *)calloc((size_t)new_cap, sizeof *nm);
-  if (!nm) return;
+  PV(!nm);
   free(al->data_map);
   al->data_map = nm;
   al->data_map_cap = new_cap;
-  for (int i = 0; i < al->ndata; i++)
-    air_data_map_insert(al, al->data[i].kind, al->data[i].misc, i);
+  DO(al->ndata, air_data_map_insert(al, al->data[i].kind, al->data[i].misc, (int)i));
 }
 
 static DataItem *air_data_add(AirLower *al, DataKind kind, size_t align, CCodeMisc *misc) {
@@ -326,7 +325,7 @@ static DataItem *air_data_add(AirLower *al, DataKind kind, size_t align, CCodeMi
                     al->err = "oom data"; return NULL);
   int idx = al->ndata++;
   DataItem *d = &al->data[idx];
-  memset(d, 0, sizeof *d);
+  ZERO_OBJ(*d);
   d->kind = kind;
   d->align = align ? align : 1;
   d->misc = misc;
@@ -359,9 +358,9 @@ static int air_data_push(AirLower *al, DataItem *d, const void *src, size_t n) {
 static int air_find_data(AirLower *al, DataKind kind, CCodeMisc *m);
 static int air_ensure_zero_data(AirLower *al, DataKind kind, CCodeMisc *m, size_t nbytes) {
   int idx = air_find_data(al, kind, m);
-  if (idx >= 0) return idx;
+  P(idx >= 0, idx);
   DataItem *d = air_data_add(al, kind, 8, m);
-  if (!d) return -1;
+  P(!d, -1);
   air_data_push(al, d, NULL, nbytes);
   return al->ndata - 1;
 }
@@ -378,14 +377,13 @@ static int air_find_data(AirLower *al, DataKind kind, CCodeMisc *m) {
     }
     return -1;
   }
-  for (int i = 0; i < al->ndata; i++)
-    if (al->data[i].kind == kind && al->data[i].misc == m)
-      return i;
+  DO(al->ndata,
+     P(al->data[i].kind == kind && al->data[i].misc == m, (int)i));
   return -1;
 }
 
 static int air_find_label(AirLower *al, CCodeMisc *m) {
-  if (!m) return -1;
+  P(!m, -1);
   if (al->label_map && al->label_map_cap) {
     uintptr_t mask = (uintptr_t)(al->label_map_cap - 1);
     uintptr_t h = (((uintptr_t)m >> 4) * 2654435761u) & mask;
@@ -396,8 +394,7 @@ static int air_find_label(AirLower *al, CCodeMisc *m) {
     }
     return -1;
   }
-  for (int i = 0; i < al->nlabels; i++)
-    if (al->labels[i].m == m) return i;
+  DO(al->nlabels, P(al->labels[i].m == m, (int)i));
   return -1;
 }
 
@@ -412,15 +409,9 @@ static unsigned air_reg_var(AirLower *al, int is_freg, int64_t id) {
   __typeof__(al->iregs) *arr = is_freg ? &al->fregs : &al->iregs;
   int *cnt = is_freg ? &al->nfregs : &al->niregs;
   int *cap = is_freg ? &al->fregcap : &al->iregcap;
-  for (int i = 0; i < *cnt; i++)
-    if ((*arr)[i].id == id) return (*arr)[i].var;
-  if (*cnt == *cap) {
-    int nc = *cap ? *cap * 2 : 16;
-    void *p = realloc(*arr, (size_t)nc * sizeof **arr);
-    if (!p) { al->err = is_freg ? "oom fregs" : "oom iregs"; return 0; }
-    *arr = p;
-    *cap = nc;
-  }
+  DO(*cnt, P((*arr)[i].id == id, (*arr)[i].var));
+  AIWN_VEC_GROW(*arr, *cap, *cnt + 1,
+                al->err = is_freg ? "oom fregs" : "oom iregs"; return 0);
   unsigned v = air_new_var(al, is_freg ? AIR_F64 : AIR_I64);
   (*arr)[(*cnt)++] = (__typeof__(**arr)){id, v};
   return v;
@@ -458,7 +449,7 @@ typedef struct {
 
 static inline AirVal av_make(AirValKind k, int raw, uint32_t origin) {
   AirVal v;
-  memset(&v, 0, sizeof v);
+  ZERO_OBJ(v);
   v.kind = k;
   v.raw = raw;
   v.origin = origin;
@@ -1225,7 +1216,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       al->label_map = (int *)calloc((size_t)cap, sizeof *al->label_map);
       al->label_map_cap = cap;
     } else {
-      memset(al->label_map, 0, (size_t)al->label_map_cap * sizeof *al->label_map);
+      ZERO_N(al->label_map, al->label_map_cap);
     }
   }
   if (label_nodes > 0)
@@ -1235,21 +1226,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     CCodeMisc *m = (CCodeMisc *)CL_NODE_MISC(nd);
     int found = air_find_label(al, m);
     if (found < 0) {
-      if (al->nlabels == al->labelcap) {
-        int nc = al->labelcap ? al->labelcap * 2 : 16;
-        void *p = realloc(al->labels, (size_t)nc * sizeof *al->labels);
-        if (!p) {
-          if (pro_args != pro_args_stk) free(pro_args);
-          if (pkind != pkind_stk) free(pkind);
-          if (poff != poff_stk) free(poff);
-          if (nodes != nodes_stk) free(nodes);
-          if (praw != praw_stk) free(praw);
-          al->err = "oom labels";
-          return 0;
-        }
-        al->labels = p;
-        al->labelcap = nc;
-      }
+      AIWN_VEC_GROW(al->labels, al->labelcap, al->nlabels + 1,
+                    aiwn_free_if_heap(pro_args, pro_args_stk);
+                    aiwn_free_if_heap(pkind, pkind_stk);
+                    aiwn_free_if_heap(poff, poff_stk);
+                    aiwn_free_if_heap(nodes, nodes_stk);
+                    aiwn_free_if_heap(praw, praw_stk);
+                    al->err = "oom labels"; return 0);
       found = al->nlabels++;
       al->labels[found].m = m;
       al->labels[found].block = UINT32_MAX;
@@ -1917,7 +1900,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         if (src.origin < (uint32_t)n && FLAT_AT(src.origin)->op == IC_F64) {
           uint64_t bits = FLAT_AT(src.origin)->integer;
           double dv;
-          memcpy(&dv, &bits, sizeof dv);
+          dv = AIWN_LOAD_AS(double, &bits);
           if (isfinite(dv) && dv >= 65536.0 && dv < 140737488355328.0 && dv == trunc(dv)) {
             ptr = IMM_I((uint64_t)(int64_t)dv);
             has_ptr = 1;
@@ -2064,7 +2047,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned f = AE_I2F(old);
         double damt = (double)amt;
         uint64_t dbits;
-        memcpy(&dbits, &damt, sizeof dbits);
+        dbits = AIWN_LOAD_AS(uint64_t, &damt);
         unsigned dl = IMM_F(dbits);
         unsigned res = air_emit(al, inc ? AIR_FADD : AIR_FSUB, AIR_F64, f, dl, 0, 0, 0);
         nv = AE_F2I(res);
@@ -2497,8 +2480,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             {"SwapI64", RT_I64i}, {"SwapU64", RT_I64i},
         };
         int swap_raw = 0;
-        for (size_t i = 0; i < sizeof sw / sizeof sw[0]; i++)
-          if (!strcmp(cname, sw[i].n)) { swap_raw = sw[i].raw; break; }
+        DO(ARRAY_LEN(sw),
+           if (!strcmp(cname, sw[i].n)) { swap_raw = sw[i].raw; break; });
         if (swap_raw) {
           unsigned va = air_load_mem(al, ba[0], swap_raw);
           unsigned vb = air_load_mem(al, ba[1], swap_raw);
@@ -3217,13 +3200,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       uint16_t asm_fpr_pinned = (uint16_t)(contract_meta >> 48);
       if (inline_ok) {
         AirFunction *f = &al->f;
-        if (f->nasms == f->asmcap) {
-          unsigned nc = f->asmcap ? f->asmcap * 2 : 8;
-          AirRawAsm *p = (AirRawAsm *)realloc(f->asms, nc * sizeof *p);
-          if (!p) { free(relocs); al->err = "oom asms"; goto fail_stack; }
-          f->asms = p;
-          f->asmcap = nc;
-        }
+        AIWN_VEC_GROW_MIN(f->asms, f->asmcap, f->nasms + 1, 8u,
+                          free(relocs); al->err = "oom asms"; goto fail_stack);
         unsigned aid = f->nasms++;
         f->asms[aid] = (AirRawAsm){
           .bytes = body, .len = (unsigned)len,
@@ -3241,12 +3219,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                   asm_in, asm_out, asm_clobber, asm_fpr_clobber, asm_gpr_pinned,
                   asm_fpr_pinned, asm_flags_in, asm_flags_written, asm_memory);
         if (nreloc > 0) {
-          if (al->ninline_relocs + nreloc > al->inline_reloc_cap) {
-            int nc = al->inline_reloc_cap ? al->inline_reloc_cap * 2 : 16;
-            while (nc < al->ninline_relocs + nreloc) nc *= 2;
-            al->inline_relocs = (AsmReloc *)realloc(al->inline_relocs, (size_t)nc * sizeof *al->inline_relocs);
-            al->inline_reloc_cap = nc;
-          }
+          AIWN_VEC_GROW(al->inline_relocs, al->inline_reloc_cap,
+                        al->ninline_relocs + nreloc,
+                        free(relocs); al->err = "oom inline relocs"; goto fail_stack);
           memcpy(&al->inline_relocs[al->ninline_relocs], relocs, (size_t)nreloc * sizeof *relocs);
           al->ninline_relocs += nreloc;
         }
@@ -3297,18 +3272,15 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         air_data_push(al, d, prologue, sizeof prologue);
         air_data_push(al, d, body, body_len);
         air_data_push(al, d, epilogue, sizeof epilogue);
-        for (int i = 0; i < nreloc; i++) {
-          AsmReloc rr = relocs[i];
-          rr.off += (uint32_t)sizeof prologue;
-          if (al->nasm_relocs == al->asm_reloc_cap) {
-            int nc = al->asm_reloc_cap ? al->asm_reloc_cap * 2 : 8;
-            al->asm_relocs = realloc(al->asm_relocs, (size_t)nc * sizeof *al->asm_relocs);
-            al->asm_reloc_cap = nc;
-          }
-          al->asm_relocs[al->nasm_relocs].data_idx = idx;
-          al->asm_relocs[al->nasm_relocs].r = rr;
-          al->nasm_relocs++;
-        }
+        DO(nreloc,
+           AsmReloc rr = relocs[i];
+           rr.off += (uint32_t)sizeof prologue;
+           AIWN_VEC_GROW_MIN(al->asm_relocs, al->asm_reloc_cap,
+                             al->nasm_relocs + 1, 8,
+                             free(relocs); al->err = "oom asm relocs"; goto fail_stack);
+           al->asm_relocs[al->nasm_relocs].data_idx = idx;
+           al->asm_relocs[al->nasm_relocs].r = rr;
+           al->nasm_relocs++);
         unsigned addr = air_emit(al, AIR_DATA_ADDR, AIR_I64, 0, 0, 0, idx, 0);
         unsigned fb = air_emit(al, AIR_FRAME_ADDR, AIR_I64, 0, 0, 0, 0, 0);
         AirCallArg ca[1] = {{fb, 0}};
@@ -3911,39 +3883,37 @@ static int air_patch_jit_entry_reloc(uint8_t *base_rw, const void *exec,
       /* 16-byte veneer: ldr x17, #8; br x17; .quad target */
       static const uint32_t v_insns[2] = {0x58000051u, 0xd61f0220u};
       memcpy(base_rw + *vcur, v_insns, 8);
-      memcpy(base_rw + *vcur + 8, &target, 8);
+      AIWN_STORE_AS(uint64_t, base_rw + *vcur + 8, target);
       *veneer_slot = *vcur;
       *vcur += 16;
     }
     disp = (int64_t)*veneer_slot - (int64_t)site;
   }
-  uint32_t orig = 0;
-  memcpy(&orig, base_rw + site, sizeof orig);
+  uint32_t orig = AIWN_LOAD_AS(uint32_t, base_rw + site);
   /* Tail-jump relocations emit B; ordinary calls emit BL. Preserve the
    * opcode so a tail branch never becomes a call (which would clobber X30
    * and return into the torn-down epilogue). */
   uint32_t op = orig & UINT32_C(0xfc000000);
-  if (op != UINT32_C(0x14000000) && op != UINT32_C(0x94000000))
+  if (!AIWN_IN(op, UINT32_C(0x14000000), UINT32_C(0x94000000)))
     op = UINT32_C(0x94000000);
   uint32_t br = op | ((uint32_t)(disp >> 2) & UINT32_C(0x03ffffff));
-  memcpy(base_rw + site, &br, sizeof br);
+  AIWN_STORE_AS(uint32_t, base_rw + site, br);
   return 1;
 #else
   int64_t disp = (int64_t)target - (int64_t)(uintptr_t)((const uint8_t *)exec + site + 4);
-  if (disp < INT32_MIN || disp > INT32_MAX) {
+  if (!AIWN_BETWEEN(disp, INT32_MIN, INT32_MAX)) {
     if (!*veneer_slot) {
-      if (*vcur + 16 > data_off) return 0;
+      P(*vcur + 16 > data_off, 0);
       /* jmp [rip+0]; dq entry. Preserves all argument and return registers. */
       static const uint8_t jmp_rip0[6] = {0xff, 0x25, 0, 0, 0, 0};
       memcpy(base_rw + *vcur, jmp_rip0, sizeof jmp_rip0);
-      memcpy(base_rw + *vcur + 6, &target, 8);
+      AIWN_STORE_AS(uint64_t, base_rw + *vcur + 6, target);
       *veneer_slot = *vcur;
       *vcur += 16;
     }
     disp = (int64_t)*veneer_slot - (int64_t)site - 4;
   }
-  int32_t d32 = (int32_t)disp;
-  memcpy(base_rw + site, &d32, sizeof d32);
+  AIWN_STORE_AS(int32_t, base_rw + site, (int32_t)disp);
   return 1;
 #endif
 }
@@ -4599,7 +4569,7 @@ retry_placement:;
       int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
       int64_t disp = target - ((int64_t)site + 4);
       int32_t d32 = (int32_t)disp;
-      memcpy(base + site, &d32, 4);
+      AIWN_STORE_AS(int32_t, base + site, d32);
     }
   }
 #endif
@@ -4626,10 +4596,8 @@ retry_placement:;
                         d->sym_name, 0, 11 /* IET_IMM_I64 */, 8);
     }
     if (d->kind == DK_RELOC && d->misc) {
-      if (!al->is_aot) {
-        uint64_t dn = (uint64_t)(uintptr_t)CL_DoNothingAddr();
-        memcpy(data_blob + d->off, &dn, 8);
-      }
+      if (!al->is_aot)
+        AIWN_STORE_AS(uint64_t, data_blob + d->off, (uint64_t)(uintptr_t)CL_DoNothingAddr());
       CL_FinalizeRelocEx(d->misc, (void *)(uintptr_t)(data_blob + d->off), al->is_aot);
     } else if (d->kind == DK_JMPTAB && d->misc) {
       CL_FinalizeJmpTab(d->misc, (void *)(uintptr_t)(data_blob + d->off));

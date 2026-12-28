@@ -1,4 +1,6 @@
 
+#include "../aiwn_dsl.h"
+
 /* ==== c/platform/dbg_wasm.inc ==== */
 #if AIWN_ARCH_WASM
 #  include "aiwn_asm.h"
@@ -839,8 +841,7 @@ static void DbgTraceFrames(uintptr_t bp, const char *(*sym_fn)(uintptr_t)) {
 static const char *DbgLookupSym(uintptr_t pc) {
   extern char *WhichFun(char *fptr);
   char *fn = pc ? WhichFun((char *)pc) : NULL;
-  if (fn)
-    return fn;
+  P(fn, fn);
   Dl_info dli = {0};
   return (pc && dladdr((void *)pc, &dli) && dli.dli_sname) ? dli.dli_sname : "?";
 }
@@ -849,8 +850,7 @@ static const char *DbgLookupSym(uintptr_t pc) {
 static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   ucontext_t *_ctx = __ctx;
   UnblockSignals();
-  if (sig == SIGWINCH)
-    return;
+  PV(sig == SIGWINCH);
   if (sig == SIGFPE) {
 #    if !AIWN_ARCH_E2K && !defined(__e2k__) && !defined(__e2k)
     int64_t c;
@@ -914,9 +914,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
   // bounded Linux aarch64 fault trace for port debugging.
 #      if defined(__linux__)
   if (dbg_fault_trace > 0) {
-    uint32_t word = 0;
-    if (ctx->pc)
-      memcpy(&word, (void *)(uintptr_t)ctx->pc, sizeof word);
+    uint32_t word = ctx->pc ? AIWN_LOAD_AS(uint32_t, (void *)(uintptr_t)ctx->pc) : 0;
     fprintf(stderr,
             "AIWN_A64_FAULT sig=%d pc=%p word=%08x addr=%p x28=%p sp=%p\n",
             sig, (void *)(uintptr_t)ctx->pc, word,
@@ -932,7 +930,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     uint64_t x28 = ctx->__ss.__x[28], far = ctx->__es.__far;
     uint32_t esr = ctx->__es.__esr, word = 0;
     if (pc && ((pc & 3) == 0) && IsValidPtr((char *)pc))
-      memcpy(&word, (void *)pc, sizeof word);
+      word = AIWN_LOAD_AS(uint32_t, (void *)pc);
     fprintf(stderr,
             "AIWN_A64_FAULT sig=%d code=%d pc=%p (%s) word=%08x lr=%p (%s) "
             "addr=%p far=%p esr=%08x (ec=%02x) x28=%p sp=%p fp=%p Fs=%p Gs=%p "
@@ -996,8 +994,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     actx[1] = (int64_t)g[2]; /* sp */
     actx[2] = (int64_t)g[8]; /* s0 */
     actx[3] = (int64_t)g[9]; /* s1 */
-    for (int i = 0; i < 10; i++)
-      actx[4 + i] = (int64_t)g[18 + i]; /* s2..s11 */
+    DO(10, actx[4 + i] = (int64_t)g[18 + i]); /* s2..s11 */
   }
   if (!DbgCallGuestCB(sig, actx, 1, NULL))
     abort();
@@ -1033,8 +1030,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
       (int64_t)psp_lo, (int64_t)psp_hi, (int64_t)pcsp_lo, (int64_t)pcsp_hi,
   };
   if (ent) {
-    for (int i = 0; i < 6; i++)
-      actx[14 + i] = (int64_t)ent->saved_g[i];
+    DO(6, actx[14 + i] = (int64_t)ent->saved_g[i]);
   }
   actx[20] = 0x45324B53LL;
   CHashExport *exp = NULL;
@@ -1068,8 +1064,7 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
     actx[0] = (int64_t)uc->uc_mcontext.psw.addr;
     actx[1] = (int64_t)uc->uc_mcontext.gregs[15];
     actx[2] = (int64_t)uc->uc_mcontext.gregs[11];
-    for (int i = 0; i < 5; i++)
-      actx[3 + i] = (int64_t)uc->uc_mcontext.gregs[6 + i];
+    DO(5, actx[3 + i] = (int64_t)uc->uc_mcontext.gregs[6 + i]);
     actx[8] = (int64_t)uc->uc_mcontext.gregs[12];
     actx[9] = (int64_t)uc->uc_mcontext.gregs[13];
   }

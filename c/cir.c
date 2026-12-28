@@ -1,4 +1,5 @@
 // CIR chunked contiguous arena.  See cir.h.
+#include "aiwn_dsl.h"
 #include "cir.h"
 #include "aiwn_lexparser.h"
 #include "aiwn_mem.h"
@@ -32,33 +33,27 @@ static size_t borrowed_slot(CIRArray *a, size_t cap) {
 static void borrowed_grow(void) {
   size_t cap = borrowed_cap ? borrowed_cap * 2 : 64;
   CIRArray **p = calloc(cap, sizeof *p);
-  if (!p)
-    return;
-  for (size_t i = 0; i < borrowed_cap; i++) {
-    CIRArray *a = borrowed_set[i];
-    if (!a)
-      continue;
-    size_t k = borrowed_slot(a, cap);
-    while (p[k])
-      k = (k + 1) & (cap - 1);
-    p[k] = a;
-  }
+  PV(!p);
+  DO(borrowed_cap,
+     CIRArray *a = borrowed_set[i];
+     if (!a) continue;
+     size_t k = borrowed_slot(a, cap);
+     while (p[k]) k = (k + 1) & (cap - 1);
+     p[k] = a);
   free(borrowed_set);
   borrowed_set = p;
   borrowed_cap = cap;
 }
 
 void CIR_BorrowAdd(CIRArray *a) {
-  if (!a || CIR_IsBorrowed(a))
-    return;
+  PV(!a || CIR_IsBorrowed(a));
   if (borrowed_fast_n < CIR_BORROW_FAST_MAX) {
     borrowed_fast[borrowed_fast_n++] = a;
     return;
   }
   if (borrowed_count * 10 >= borrowed_cap * 7)
     borrowed_grow();
-  if (!borrowed_cap)
-    return;
+  PV(!borrowed_cap);
   size_t k = borrowed_slot(a, borrowed_cap);
   while (borrowed_set[k])
     k = (k + 1) & (borrowed_cap - 1);
@@ -67,17 +62,12 @@ void CIR_BorrowAdd(CIRArray *a) {
 }
 
 int CIR_IsBorrowed(CIRArray *a) {
-  if (!a)
-    return 0;
-  for (size_t i = 0; i < borrowed_fast_n; i++)
-    if (borrowed_fast[i] == a)
-      return 1;
-  if (!borrowed_cap)
-    return 0;
+  P(!a, 0);
+  DO(borrowed_fast_n, P(borrowed_fast[i] == a, 1));
+  P(!borrowed_cap, 0);
   size_t k = borrowed_slot(a, borrowed_cap);
   while (borrowed_set[k]) {
-    if (borrowed_set[k] == a)
-      return 1;
+    P(borrowed_set[k] == a, 1);
     k = (k + 1) & (borrowed_cap - 1);
   }
   return 0;
@@ -86,17 +76,14 @@ int CIR_IsBorrowed(CIRArray *a) {
 /* Remove a borrowed CIRArray when CIR_Del() detaches it so freed addresses
  * never linger (eliminating ABA pointer-reuse leaks and table bloat). */
 static void CIR_BorrowRemove(CIRArray *a) {
-  if (!a)
-    return;
-  for (size_t i = 0; i < borrowed_fast_n; i++) {
-    if (borrowed_fast[i] == a) {
-      borrowed_fast[i] = borrowed_fast[--borrowed_fast_n];
-      borrowed_fast[borrowed_fast_n] = NULL;
-      return;
-    }
-  }
-  if (!borrowed_cap)
-    return;
+  PV(!a);
+  DO(borrowed_fast_n,
+     if (borrowed_fast[i] == a) {
+       borrowed_fast[i] = borrowed_fast[--borrowed_fast_n];
+       borrowed_fast[borrowed_fast_n] = NULL;
+       return;
+     });
+  PV(!borrowed_cap);
   size_t mask = borrowed_cap - 1;
   size_t k = borrowed_slot(a, borrowed_cap);
   while (borrowed_set[k]) {
@@ -141,8 +128,7 @@ static CIRChunk *cir_chunk_get(void) {
 }
 
 static void cir_chunk_put(CIRChunk *ch) {
-  if (!ch)
-    return;
+  PV(!ch);
   if (cir_chunk_pool_n < CIR_CHUNK_POOL_MAX) {
     cir_chunk_pool[cir_chunk_pool_n++] = ch;
   } else {
@@ -176,7 +162,7 @@ CIRArray *CIR_Init(CCodeCtrl *cc) {
   }
   CIR_AddChunk(cc, a);
   CIRNode *sent = CIR_AT(a, CIR_HEAD);
-  memset(sent, 0, sizeof *sent);
+  ZERO_OBJ(*sent);
   sent->op = 0; // IC_END / IC_NOP
   sent->idx = CIR_HEAD;
   sent->order_pos = 0;
@@ -204,7 +190,7 @@ CIRNode *CIR_New(CCodeCtrl *cc) {
     CIR_AddChunk(cc, a);
   int32_t idx = ++a->n;
   CIRNode *n = CIR_AT(a, idx);
-  memset(n, 0, sizeof *n);
+  ZERO_OBJ(*n);
   n->idx = idx;
   n->order_pos = -1;
   int32_t front = CIR_AT(a, CIR_HEAD)->next;
@@ -230,7 +216,7 @@ CIRNode *CIR_NewTail(CCodeCtrl *cc) {
     CIR_AddChunk(cc, a);
   int32_t idx = ++a->n;
   CIRNode *n = CIR_AT(a, idx);
-  memset(n, 0, sizeof *n);
+  ZERO_OBJ(*n);
   n->idx = idx;
   n->order_pos = -1;
   int32_t tail = CIR_AT(a, CIR_HEAD)->prev;
@@ -243,8 +229,7 @@ CIRNode *CIR_NewTail(CCodeCtrl *cc) {
 
 void CIR_Remove(CCodeCtrl *cc, int32_t node) {
   CIRArray *a = cc->ir;
-  if (!a || node <= 0 || node > a->n)
-    return;
+  PV(!a || !AIWN_BETWEEN(node, 1, a->n));
   int32_t p = CIR_AT(a, node)->prev, nx = CIR_AT(a, node)->next;
   CIR_AT(a, p)->next = nx;
   CIR_AT(a, nx)->prev = p;
@@ -256,8 +241,7 @@ void CIR_Remove(CCodeCtrl *cc, int32_t node) {
 // CodeCtrlAppend).
 void CIR_OrderReserve(CCodeCtrl *cc, int32_t need) {
   CIRArray *a = cc->ir;
-  if (!a || need <= a->order_cap)
-    return;
+  PV(!a || need <= a->order_cap);
   int32_t cap = a->order_cap ? a->order_cap * 2 : 64;
   while (cap < need)
     cap *= 2;
@@ -290,8 +274,7 @@ void CIR_OrderRemove(CCodeCtrl *cc, CIRNode *n) {
  * NOTE: IC_GOTO == 0, so we must check order_pos >= 0 (not n->op != 0). */
 void CIR_RebuildOrder(CCodeCtrl *cc) {
   CIRArray *a = cc ? cc->ir : NULL;
-  if (!a || !a->chunk)
-    return;
+  PV(!a || !a->chunk);
   CIR_OrderReserve(cc, a->n + 2);
   a->order[0] = CIR_HEAD;
   CIR_AT(a, CIR_HEAD)->order_pos = 0;
@@ -341,8 +324,7 @@ void cir_init_arity_lut(void) {
       IC_PRE_INC, IC_PRE_DEC, IC_ARROW, IC_DOT, IC_RET, IC_BOUNDED_SWITCH,
       IC_UNBOUNDED_SWITCH,
   };
-  for (size_t i = 0; i < sizeof(unary_ops); ++i)
-    cir_arity_lut[unary_ops[i]] = 0;
+  DO(ARRAY_LEN(unary_ops), cir_arity_lut[unary_ops[i]] = 0);
   static const uint8_t binary_ops[] = {
       IC_COMMA, IC_MAX_F64, IC_MAX_U64, IC_MAX_I64, IC_MIN_F64, IC_MIN_U64,
       IC_MIN_I64, IC_LOAD, IC_STORE, IC_POW, IC_ADD, IC_BT, IC_BTR, IC_BTS,
@@ -352,8 +334,7 @@ void cir_init_arity_lut(void) {
       IC_SUB_EQ, IC_MUL_EQ, IC_DIV_EQ, IC_LSH_EQ, IC_RSH_EQ, IC_AND_EQ,
       IC_OR_EQ, IC_XOR_EQ, IC_MOD_EQ, IC_ARRAY_ACC,
   };
-  for (size_t i = 0; i < sizeof(binary_ops); ++i)
-    cir_arity_lut[binary_ops[i]] = 1;
+  DO(ARRAY_LEN(binary_ops), cir_arity_lut[binary_ops[i]] = 1);
   static const uint8_t leaf_ops[] = {
       IC_LOCK, IC_RAW_BYTES, __IC_STATICS_SIZE, __IC_SET_STATIC_DATA,
       __IC_STATIC_REF, IC_SHORT_ADDR, IC_RELOC, IC_STATIC, IC_BASE_PTR,
@@ -361,8 +342,7 @@ void cir_init_arity_lut(void) {
       IC_SUB_CALL, IC_SUB_PROLOG, IC_SUB_RET, IC_NAME, IC_STR, IC_CHR,
       IC_I64, __IC_SET_FRAME_SIZE, IC_F64, IC_SCOPE_END,
   };
-  for (size_t i = 0; i < sizeof(leaf_ops); ++i)
-    cir_arity_lut[leaf_ops[i]] = -1;
+  DO(ARRAY_LEN(leaf_ops), cir_arity_lut[leaf_ops[i]] = -1);
   __atomic_store_n(&cir_arity_inited, 2, __ATOMIC_RELEASE);
 }
 
@@ -382,8 +362,7 @@ int32_t CIR_OpArityDeltaSlow(const CIRNode *n) {
 
 void CIR_Del(CCodeCtrl *cc) {
   CIRArray *a = cc->ir;
-  if (!a)
-    return;
+  PV(!a);
   // Direct handoff: HolyC still owns this array; C only borrows it for the
   // duration of Compile().  CirFreeAll() releases it when the HolyC compiler
   // context dies, after the caller has read the result types.  Unregister on
@@ -392,8 +371,7 @@ void CIR_Del(CCodeCtrl *cc) {
     CIR_BorrowRemove(a);
     goto done;
   }
-  for (int32_t i = 0; i < a->nchunk; i++)
-    cir_chunk_put(a->chunk[i]);
+  DO(a->nchunk, cir_chunk_put(a->chunk[i]));
   a->nchunk = 0;
   a->n = 0;
   a->cap = 0;
@@ -504,13 +482,13 @@ int AiwnJitInlineEnabled(void) {
 }
 
 void AiwnJitInlineSaveHcrt(const char *drive) {
-  if (!jit_save_n || !drive) return;
+  PV(!jit_save_n || !drive);
   char *path = malloc(strlen(drive) + sizeof "/HCRT2.BIN");
-  if (!path) return;
+  PV(!path);
   sprintf(path, "%s/HCRT2.BIN", drive);
   FILE *fp = fopen(path, "ab");
   free(path);
-  if (!fp) return;
+  PV(!fp);
   const AirJitFooter footer = { AIR_JIT_FOOTER, jit_save_n, sizeof *jit_save };
   if (fwrite(jit_save, sizeof *jit_save, jit_save_n, fp) == jit_save_n)
     (void)fwrite(&footer, sizeof footer, 1, fp);
@@ -520,7 +498,7 @@ void AiwnJitInlineSaveHcrt(const char *drive) {
 static uint64_t air_jit_fingerprint(const void *code, unsigned n) {
   const unsigned char *p = code;
   uint64_t h = UINT64_C(14695981039346656037);
-  for (unsigned i = 0; i < n; i++) h = (h ^ p[i]) * UINT64_C(1099511628211);
+  DO(n, h = (h ^ p[i]) * UINT64_C(1099511628211));
   return h;
 }
 
@@ -534,31 +512,27 @@ static int air_jit_leaf_cmp(const void *a, const void *b) {
 
 void AiwnJitInlineBindHcrt(const void *image, size_t size, const void *base,
                           size_t code_size) {
-  if (!AiwnJitInlineEnabled() || size < sizeof(AirJitFooter)) return;
+  PV(!AiwnJitInlineEnabled() || size < sizeof(AirJitFooter));
   const unsigned char *end = (const unsigned char *)image + size;
-  AirJitFooter footer;
-  memcpy(&footer, end - sizeof footer, sizeof footer);
-  if (footer.magic != AIR_JIT_FOOTER || !footer.count || footer.count > AIR_AOT_LEAVES ||
-      footer.record_size != sizeof *jit_load) return;
+  AirJitFooter footer = AIWN_LOAD_AS(AirJitFooter, end - sizeof footer);
+  PV(footer.magic != AIR_JIT_FOOTER || !footer.count || footer.count > AIR_AOT_LEAVES ||
+     footer.record_size != sizeof *jit_load);
   size_t records = (size_t)footer.count * sizeof *jit_load;
-  if (records > size - sizeof footer || code_size > size - sizeof footer - records)
-    return;
-  if (atomic_load_explicit(&jit_load_n, memory_order_relaxed)) return;
+  PV(records > size - sizeof footer || code_size > size - sizeof footer - records);
+  PV(atomic_load_explicit(&jit_load_n, memory_order_relaxed));
   memcpy(jit_load, end - sizeof footer - records, records);
   unsigned n = 0;
-  for (unsigned i = 0; i < footer.count; i++) {
-    const AirJitLeaf *e = &jit_load[i];
-    if (e->rip >= code_size || !e->code_size || e->code_size > 512 ||
-        e->code_size > code_size - (size_t)e->rip ||
-        e->leaf.n > AIR_INLINE_VALUES || e->leaf.argc > AIR_INLINE_ARGS ||
-        e->leaf.result >= e->leaf.n) continue;
-    if (air_jit_fingerprint((const unsigned char *)base + e->rip, e->code_size) !=
-        e->fingerprint) continue;
-    jit_load[n++] = *e;
-  }
+  DO(footer.count,
+     const AirJitLeaf *e = &jit_load[i];
+     if (e->rip >= code_size || !e->code_size || e->code_size > 512 ||
+         e->code_size > code_size - (size_t)e->rip ||
+         e->leaf.n > AIR_INLINE_VALUES || e->leaf.argc > AIR_INLINE_ARGS ||
+         e->leaf.result >= e->leaf.n) continue;
+     if (air_jit_fingerprint((const unsigned char *)base + e->rip, e->code_size) !=
+         e->fingerprint) continue;
+     jit_load[n++] = *e);
   air_jit_leaf_sort(jit_load, n);
-  for (unsigned i = 1; i < n; i++)
-    if (jit_load[i-1].rip == jit_load[i].rip) return;
+  DOr(i, 1, n, PV(jit_load[i - 1].rip == jit_load[i].rip));
   jit_base = (uintptr_t)base;
   jit_size = code_size;
   atomic_store_explicit(&jit_load_n, n, memory_order_release);
@@ -570,7 +544,7 @@ unsigned AiwnJitInlineCount(void) {
 
 int AiwnJitInlineApply(AirFunction *f, unsigned block, unsigned value,
                        uintptr_t addr, unsigned count) {
-  if (!count || addr < jit_base || addr - jit_base >= jit_size) return 0;
+  P(!count || addr < jit_base || addr - jit_base >= jit_size, 0);
   AirJitLeaf key = {.rip = addr - jit_base};
   const AirJitLeaf *e = bsearch(&key, jit_load, count, sizeof *jit_load, air_jit_leaf_cmp);
   return e && air_jit_fingerprint((const void *)addr, e->code_size) == e->fingerprint &&
@@ -578,7 +552,7 @@ int AiwnJitInlineApply(AirFunction *f, unsigned block, unsigned value,
 }
 
 int AiwnAotInlineEnabled(void) {
-  if (!AiwnIsBootstrapBuild()) return 0;
+  P(!AiwnIsBootstrapBuild(), 0);
   /* No cached process-global mutation or repeated getenv per function. */
   static _Thread_local int enabled = -1;
   if (enabled < 0) {
@@ -593,21 +567,19 @@ int AiwnAotInlineEnabled(void) {
 }
 
 static HcCHashFun *air_aot_local_fun(HcCHashTable *table, const char *name) {
-  if (!table || !name || !*name) return NULL;
+  P(!table || !name || !*name, NULL);
   uint64_t idx = HcHashMix(HcHashStr((const uint8_t *)name)) & (uint64_t)table->mask;
-  for (HcCHash *h = table->body[idx]; h; h = h->next) {
-    if (!(h->type & (HC_HTT_FUN | HC_HTT_GLBL_VAR)) ||
-        strcmp((const char *)h->str, name)) continue;
-    if ((h->type & (HC_HTT_FUN | HC_HTF_RESOLVE | HC_HTF_IMPORT)) !=
-        (HC_HTT_FUN | HC_HTF_RESOLVE)) return NULL;
-    return (HcCHashFun *)h;
-  }
+  LIST_WALK(HcCHash, h, table->body[idx],
+            if (!(h->type & (HC_HTT_FUN | HC_HTT_GLBL_VAR)) ||
+                strcmp((const char *)h->str, name)) continue;
+            P((h->type & (HC_HTT_FUN | HC_HTF_RESOLVE | HC_HTF_IMPORT)) !=
+                  (HC_HTT_FUN | HC_HTF_RESOLVE), NULL);
+            return (HcCHashFun *)h);
   return NULL;
 }
 
 static AirAotModule *air_aot_find(HcCHashTable *table) {
-  for (AirAotModule *m = air_aot_modules; m; m = m->next)
-    if (m->table == table) return m;
+  LIST_WALK(AirAotModule, m, air_aot_modules, P(m->table == table, m));
   return NULL;
 }
 
@@ -615,16 +587,13 @@ static AirAotModule *air_aot_find(HcCHashTable *table) {
  * the short linker's local lookup before writing the module. Both symbol
  * identity and final code offset must still match each inlined call. */
 int64_t AiwnAotInlineScope(int64_t *args) {
-  if (!AiwnAotInlineEnabled() &&
-      !(AiwnIsBootstrapBuild() && AiwnJitInlineEnabled())) return 1;
+  P(!AiwnAotInlineEnabled() &&
+        !(AiwnIsBootstrapBuild() && AiwnJitInlineEnabled()), 1);
   HcCHashTable *table = (HcCHashTable *)(uintptr_t)args[0];
-  if (!table) return 1;
+  P(!table, 1);
   if (args[1] == 0) {
     unsigned depth = 0;
-    for (AirAotModule *m = air_aot_modules; m; m = m->next) {
-      if (m->table == table) return 1;
-      depth++;
-    }
+    LIST_WALK(AirAotModule, m, air_aot_modules, P(m->table == table, 1); depth++);
     if (depth >= AIR_AOT_DEPTH) return 1;
     AirAotModule *m = calloc(1, sizeof *m);
     if (!m) return 1; /* No registry means no inlining. */
@@ -685,13 +654,13 @@ void AiwnAotInlineRemember(CCmpCtrl *cc, const AirFunction *f,
   HcCHashFun *fun = (HcCHashFun *)(uintptr_t)cc->backend_user_data2;
   uintptr_t rip = (uintptr_t)cc->backend_user_data3;
   AirAotModule *m = air_aot_find(table);
-  if (!m || !fun || m->count == AIR_AOT_LEAVES ||
-      (uintptr_t)fun->exe_addr != rip) return;
+  PV(!m || !fun || m->count == AIR_AOT_LEAVES ||
+     (uintptr_t)fun->exe_addr != rip);
   const char *name = (const char *)fun->base.base.base.str;
-  if (!name || strlen(name) >= AIR_AOT_NAME ||
-      air_aot_local_fun(table, name) != fun) return;
+  PV(!name || strlen(name) >= AIR_AOT_NAME ||
+     air_aot_local_fun(table, name) != fun);
   AirInlineLeaf leaf;
-  if (!air_inline_extract(f, &leaf)) return;
+  PV(!air_inline_extract(f, &leaf));
   AirAotLeaf *e = &m->leaves[m->count++];
   e->symbol = fun;
   e->rip = rip;
@@ -707,11 +676,11 @@ int AiwnAotInlineApply(CCmpCtrl *cc, AirFunction *f, unsigned block,
                         unsigned value, const char *name, int trace) {
   HcCHashTable *table = (HcCHashTable *)(uintptr_t)cc->backend_user_data1;
   AirAotModule *m = air_aot_find(table);
-  if (!m || !cc->backend_user_data2 || !m->count) return 0;
+  P(!m || !cc->backend_user_data2 || !m->count, 0);
   HcCHashFun *fun = air_aot_local_fun(table, name);
-  if (!fun) return 0;
+  P(!fun, 0);
   uintptr_t rip = (uintptr_t)fun->exe_addr;
-  if (rip >= (uintptr_t)cc->backend_user_data3) return 0; /* Recursion/forward. */
+  P(rip >= (uintptr_t)cc->backend_user_data3, 0); /* Recursion/forward. */
   for (unsigned i = m->count; i;) {
     AirAotLeaf *e = &m->leaves[--i];
     if (e->symbol != fun || e->rip != rip || strcmp(e->name, name)) continue;
@@ -770,11 +739,10 @@ int64_t __HC_DirectHandoff(HcHandoffMeta *m) {
   // Only walk for inline-asm relocation tables when IC_RAW_BYTES was emitted;
   // 99.9% of compiles pay O(1) absolute zero-copy handoff.
   if (has_raw_bytes) {
-    for (int32_t e = 1; e < cc2->ir->n_order; e++) {
-      CIRNode *nd = CIR_AT(cc2->ir, cc2->ir->order[e]);
-      if (nd->op == IC_RAW_BYTES && nd->integer)
-        nd->misc4 = asm_reloc_take((char *)(uintptr_t)nd->integer);
-    }
+    DOr(e, 1, cc2->ir->n_order,
+        CIRNode *nd = CIR_AT(cc2->ir, cc2->ir->order[e]);
+        if (nd->op == IC_RAW_BYTES && nd->integer)
+          nd->misc4 = asm_reloc_take((char *)(uintptr_t)nd->integer));
   }
   return 0;
 }

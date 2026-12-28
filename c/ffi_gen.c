@@ -1,4 +1,5 @@
 #include "aiwn_arch.h"
+#include "aiwn_dsl.h"
 #include "aiwn_mem.h"
 #include "aiwn_multic.h"
 #include "aiwn_backend.h"
@@ -20,18 +21,12 @@ void *AiwnE2kBindImport(CHeapCtrl *heap, void *fptr, int64_t arity,
   }
   /* These functions manipulate the caller's guest frame. Inserting a
    * native call or another gateway here would save the wrong continuation. */
-  if (fptr == (void *)AiwnE2kTaskSave)
-    return (void *)air_e2k_guest_task_save;
-  if (fptr == (void *)AIWNIOS_getcontext)
-    return (void *)air_e2k_guest_setjmp;
-  if (fptr == (void *)AIWNIOS_setcontext)
-    return (void *)air_e2k_guest_longjmp;
-  if (fptr == (void *)TempleOS_Call)
-    return (void *)air_e2k_guest_call;
-  if (fptr == (void *)TempleOS_CallN)
-    return (void *)air_e2k_guest_call_args;
-  if (fptr == (void *)Misc_BP)
-    return (void *)air_e2k_guest_bp;
+  P(fptr == (void *)AiwnE2kTaskSave, (void *)air_e2k_guest_task_save);
+  P(fptr == (void *)AIWNIOS_getcontext, (void *)air_e2k_guest_setjmp);
+  P(fptr == (void *)AIWNIOS_setcontext, (void *)air_e2k_guest_longjmp);
+  P(fptr == (void *)TempleOS_Call, (void *)air_e2k_guest_call);
+  P(fptr == (void *)TempleOS_CallN, (void *)air_e2k_guest_call_args);
+  P(fptr == (void *)Misc_BP, (void *)air_e2k_guest_bp);
   return AiwnE2kMakeThunk(heap, fptr, arity, 1, text_bytes);
 }
 
@@ -54,19 +49,16 @@ static void e2k_native_symbol(CHash *h, void *user) {
   E2kNativeSymbol *s = user;
   const void *entry, *host;
   uint32_t bytes;
-  if (!h->str || !*h->str)
-    return;
+  PV(!h->str || !*h->str);
   if (h->type & HTT_EXPORT_SYS_SYM) {
     CHashExport *e = (CHashExport *)h;
-    if (!e->oval) // An AOT guest export is not a native import.
-      return;
+    PV(!e->oval); // An AOT guest export is not a native import.
     entry = e->val;
     host = e->oval;
     bytes = e->ffi_text_bytes;
   } else if (h->type & HTT_FUN) {
     CHashFun *f = (CHashFun *)h;
-    if (!(f->base.flags & CLSF_CIMPORT))
-      return;
+    PV(!(f->base.flags & CLSF_CIMPORT));
     entry = f->fun_ptr;
     host = f->orig_fun_ptr;
     bytes = f->ffi_text_bytes;
@@ -107,11 +99,11 @@ int64_t STK_AiwnE2kNativeName(int64_t *words) {
         E2K_ENTRY(air_e2k_guest_bp), E2K_ENTRY(air_e2k_guest_zero),
 #undef E2K_ENTRY
       };
-      for (size_t i = 0; i < sizeof(entries) / sizeof(*entries); ++i)
-        if (entries[i].address == best.address) {
-          best.name = entries[i].name;
-          break;
-        }
+      DO(ARRAY_LEN(entries),
+         if (entries[i].address == best.address) {
+           best.name = entries[i].name;
+           break;
+         });
     }
   }
   if (text_bytes)

@@ -1,6 +1,7 @@
 /* Remember the AOT bundle module bytes so the C-side debugger
    (AiwnWasmUfIndex) can disassemble HolyC functions, and assemble the shared
    WASM64 HCRT bundle container for the AIR backend. */
+#include "aiwn_dsl.h"
 #include "aiwn_wasm_bundle.h"
 #include <stdlib.h>
 #include <string.h>
@@ -27,23 +28,12 @@ typedef struct {
 } WBuf;
 
 static void wb_reserve(WBuf *b, size_t extra) {
-  if (b->failed || b->len + extra <= b->cap)
-    return;
-  size_t nc = b->cap ? b->cap * 2 : 256;
-  while (nc < b->len + extra)
-    nc *= 2;
-  uint8_t *p = (uint8_t *)realloc(b->data, nc);
-  if (!p) {
-    b->failed = 1;
-    return;
-  }
-  b->data = p;
-  b->cap = nc;
+  PV(b->failed);
+  AIWN_VEC_GROW_MIN(b->data, b->cap, b->len + extra, 256, b->failed = 1);
 }
 
 static void wb_write(WBuf *b, const void *src, size_t n) {
-  if (!n)
-    return;
+  PV(!n);
   wb_reserve(b, n);
   if (!b->failed) {
     memcpy(b->data + b->len, src, n);
@@ -103,11 +93,9 @@ static void wb_import_hdr(WBuf *imp, const char *name, uint8_t kind) {
 static void wb_functype_i64(WBuf *t, uint32_t nparams, uint32_t nresults) {
   wb_putc(t, 0x60);
   wb_u32(t, nparams);
-  for (uint32_t i = 0; i < nparams; i++)
-    wb_putc(t, 0x7e); /* i64 */
+  DO(nparams, wb_putc(t, 0x7e)); /* i64 */
   wb_u32(t, nresults);
-  for (uint32_t i = 0; i < nresults; i++)
-    wb_putc(t, 0x7e);
+  DO(nresults, wb_putc(t, 0x7e));
 }
 
 static void wb_append_code(WBuf *code, const WBuf *body) {
@@ -141,14 +129,12 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
       [9] = {3, 1}, [10] = {5, 1},
   };
   wb_u32(&s[S_TYPE], 11);
-  for (uint32_t i = 0; i < 11; i++) {
-    if (i == 4) {
-      /* 4: () -> (i64, i64, exnref) [catch_ref target] */
-      wb_emit(&s[S_TYPE], 0x60, 0, 3, W_I64, W_I64, W_EXNREF);
-    } else {
-      wb_functype_i64(&s[S_TYPE], i64_types[i].np, i64_types[i].nr);
-    }
-  }
+  DO(11,
+     if (i == 4)
+       /* 4: () -> (i64, i64, exnref) [catch_ref target] */
+       wb_emit(&s[S_TYPE], 0x60, 0, 3, W_I64, W_I64, W_EXNREF);
+     else
+       wb_functype_i64(&s[S_TYPE], i64_types[i].np, i64_types[i].nr));
 
   /* Section 2: 13 imports */
   static const struct { const char *name; uint8_t type; } fn_imps[5] = {
@@ -156,10 +142,9 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
       {"__aiwn_frame_cell", 7}, {"__aiwn_jit_call", 5},
   };
   wb_u32(&s[S_IMP], 13);
-  for (size_t i = 0; i < 5; i++) {
-    wb_import_hdr(&s[S_IMP], fn_imps[i].name, 0x00);
-    wb_u32(&s[S_IMP], fn_imps[i].type);
-  }
+  DO(ARRAY_LEN(fn_imps),
+     wb_import_hdr(&s[S_IMP], fn_imps[i].name, 0x00);
+     wb_u32(&s[S_IMP], fn_imps[i].type));
   wb_import_hdr(&s[S_IMP], "memory", 0x02);
   if (shared_memory) {
     wb_putc(&s[S_IMP], 0x07); /* memory64, shared, has max */
@@ -179,18 +164,15 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
       {"__aiwn_exn_tag", 0x04, 0x00, 3},
       {"__aiwn_yield_index", 0x03, W_I64, 0x00},
   };
-  for (size_t i = 0; i < 5; i++) {
-    wb_import_hdr(&s[S_IMP], tail_imps[i].name, tail_imps[i].kind);
-    wb_emit(&s[S_IMP], tail_imps[i].a, tail_imps[i].b);
-  }
+  DO(ARRAY_LEN(tail_imps),
+     wb_import_hdr(&s[S_IMP], tail_imps[i].name, tail_imps[i].kind);
+     wb_emit(&s[S_IMP], tail_imps[i].a, tail_imps[i].b));
 
   /* Section 3: Functions (6 call trampolines + nfuncs guest funcs + __aiwn_init_data) */
   static const uint32_t tramp_types[CALL_TRAMPOLINES] = {8, 6, 9, 2, 10, 5};
   wb_u32(&s[S_FNS], (uint32_t)(CALL_TRAMPOLINES + nfuncs + 1));
-  for (int i = 0; i < CALL_TRAMPOLINES; i++)
-    wb_u32(&s[S_FNS], tramp_types[i]);
-  for (size_t i = 0; i < nfuncs; i++)
-    wb_u32(&s[S_FNS], 1);
+  DO(CALL_TRAMPOLINES, wb_u32(&s[S_FNS], tramp_types[i]));
+  DO(nfuncs, wb_u32(&s[S_FNS], 1));
   wb_u32(&s[S_FNS], 0);
 
   wb_u32(&s[S_TAG], 0); /* Section 13: Tag 0 is imported */
@@ -211,8 +193,7 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
   wb_sleb(&s[S_ELEM], base);
   wb_putc(&s[S_ELEM], W_END);
   wb_u32(&s[S_ELEM], (uint32_t)nfuncs);
-  for (size_t i = 0; i < nfuncs; i++)
-    wb_u32(&s[S_ELEM], (uint32_t)(FIRST_GUEST_FUNC + i));
+  DO(nfuncs, wb_u32(&s[S_ELEM], (uint32_t)(FIRST_GUEST_FUNC + i)));
 
   /* Section 12: DataCount + Section 11: Passive Data */
   if (data_len > 0) {
@@ -231,10 +212,8 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
     WBuf tb = {0};
     wb_emit(&tb, 0, 0x20, 0, W_I64_CONST);
     wb_sleb(&tb, k);
-    for (int j = 0; j < k; j++)
-      wb_emit(&tb, 0x20, (uint8_t)(1 + j));
-    for (int j = k; j < GUEST_ARGS; j++)
-      wb_emit(&tb, W_I64_CONST, 0);
+    DOi(j, k, wb_emit(&tb, 0x20, (uint8_t)(1 + j)));
+    DOr(j, k, GUEST_ARGS, wb_emit(&tb, W_I64_CONST, 0));
     wb_emit(&tb, 0x10, 10, W_END);
     wb_append_code(&s[S_CODE], &tb);
     free(tb.data);
@@ -249,22 +228,18 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
             0x04, W_I32, 0x20, 0, 0x25, 0, 0xd1, 0x45, /* table.get 0 != null */
             0x05, W_I32_CONST, 0, W_END,
             0x04, W_I64);
-    for (int j = 0; j < GUEST_ARGS; j++)
-      wb_emit(&tb, 0x20, (uint8_t)(2 + j));
+    DOi(j, GUEST_ARGS, wb_emit(&tb, 0x20, (uint8_t)(2 + j)));
     wb_emit(&tb, 0x20, 0, 0x11, 1, 0, 0x05); /* call_indirect type 1; else */
-    for (int j = 0; j < GUEST_ARGS + 2; j++)
-      wb_emit(&tb, 0x20, (uint8_t)j);
+    DOi(j, GUEST_ARGS + 2, wb_emit(&tb, 0x20, (uint8_t)j));
     wb_emit(&tb, 0x10, 4, W_END, 0x05); /* call __aiwn_jit_call; else */
-    for (int j = 0; j < GUEST_ARGS + 2; j++)
-      wb_emit(&tb, 0x20, (uint8_t)j);
+    DOi(j, GUEST_ARGS + 2, wb_emit(&tb, 0x20, (uint8_t)j));
     wb_emit(&tb, 0x10, 0, W_END, W_END); /* call __aiwn_ffi */
     wb_append_code(&s[S_CODE], &tb);
     free(tb.data);
   }
-  for (size_t i = 0; i < nfuncs; i++) {
-    wb_u32(&s[S_CODE], (uint32_t)funcs[i].body_len);
-    wb_write(&s[S_CODE], funcs[i].body, funcs[i].body_len);
-  }
+  DO(nfuncs,
+     wb_u32(&s[S_CODE], (uint32_t)funcs[i].body_len);
+     wb_write(&s[S_CODE], funcs[i].body, funcs[i].body_len));
   {
     WBuf ib = {0};
     wb_putc(&ib, 0);
@@ -290,14 +265,12 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
       "__aiwn_call0", "__aiwn_call1", "__aiwn_call2",
       "__aiwn_call3", "__aiwn_call4", "__aiwn_calln"};
   wb_u32(&s[S_FNSUB], (uint32_t)(CALL_TRAMPOLINES + nfuncs + 1));
-  for (int i = 0; i < CALL_TRAMPOLINES; i++) {
-    wb_u32(&s[S_FNSUB], (uint32_t)(5 + i));
-    wb_str(&s[S_FNSUB], tramp_names[i]);
-  }
-  for (size_t i = 0; i < nfuncs; i++) {
-    wb_u32(&s[S_FNSUB], (uint32_t)(FIRST_GUEST_FUNC + i));
-    wb_str(&s[S_FNSUB], funcs[i].name ? funcs[i].name : "");
-  }
+  DO(CALL_TRAMPOLINES,
+     wb_u32(&s[S_FNSUB], (uint32_t)(5 + i));
+     wb_str(&s[S_FNSUB], tramp_names[i]));
+  DO(nfuncs,
+     wb_u32(&s[S_FNSUB], (uint32_t)(FIRST_GUEST_FUNC + i));
+     wb_str(&s[S_FNSUB], funcs[i].name ? funcs[i].name : ""));
   wb_u32(&s[S_FNSUB], (uint32_t)(FIRST_GUEST_FUNC + nfuncs));
   wb_str(&s[S_FNSUB], "__aiwn_init_data");
   wb_putc(&s[S_NAME], 1);
@@ -306,22 +279,17 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
 
   /* Optional custom "metadata.code.branch_hint" section (must appear before Code). */
   size_t bh_funcs = 0;
-  for (size_t i = 0; i < nfuncs; i++)
-    if (funcs[i].hints && funcs[i].nhints > 0)
-      bh_funcs++;
+  DO(nfuncs, if (funcs[i].hints && funcs[i].nhints > 0) bh_funcs++);
   if (bh_funcs > 0) {
     wb_str(&s[S_BHINT], "metadata.code.branch_hint");
     wb_u32(&s[S_BHINT], (uint32_t)bh_funcs);
-    for (size_t i = 0; i < nfuncs; i++) {
-      if (!funcs[i].hints || funcs[i].nhints == 0)
-        continue;
-      wb_u32(&s[S_BHINT], (uint32_t)(FIRST_GUEST_FUNC + i));
-      wb_u32(&s[S_BHINT], (uint32_t)funcs[i].nhints);
-      for (size_t j = 0; j < funcs[i].nhints; j++) {
-        wb_u32(&s[S_BHINT], funcs[i].hints[j].offset);
-        wb_emit(&s[S_BHINT], 1, funcs[i].hints[j].taken ? 1 : 0);
-      }
-    }
+    DO(nfuncs,
+       if (!funcs[i].hints || funcs[i].nhints == 0) continue;
+       wb_u32(&s[S_BHINT], (uint32_t)(FIRST_GUEST_FUNC + i));
+       wb_u32(&s[S_BHINT], (uint32_t)funcs[i].nhints);
+       DOi(j, funcs[i].nhints,
+           wb_u32(&s[S_BHINT], funcs[i].hints[j].offset);
+           wb_emit(&s[S_BHINT], 1, funcs[i].hints[j].taken ? 1 : 0)));
   }
 
   /* Final assembly */
@@ -331,17 +299,13 @@ uint8_t *AiwnWasmAssembleBundle(const AiwnWasmBundleFunc *funcs, size_t nfuncs,
       {0, S_BHINT, 1}, {10, S_CODE, 0}, {11, S_DATA, 0}, {0, S_NAME, 0},
   };
   wb_write(&out, "\0asm\1\0\0\0", 8);
-  for (size_t i = 0; i < sizeof layout / sizeof layout[0]; i++) {
-    const WBuf *sec = &s[layout[i].idx];
-    if (!layout[i].optional || sec->len > 0)
-      wb_section(&out, layout[i].id, sec);
-  }
+  DO(ARRAY_LEN(layout),
+     const WBuf *sec = &s[layout[i].idx];
+     if (!layout[i].optional || sec->len > 0)
+       wb_section(&out, layout[i].id, sec));
 
   int failed = out.failed;
-  for (int i = 0; i < S_COUNT; i++) {
-    failed |= s[i].failed;
-    free(s[i].data);
-  }
+  DO(S_COUNT, failed |= s[i].failed; free(s[i].data));
   if (failed) {
     free(out.data);
     return NULL;
@@ -367,12 +331,8 @@ typedef struct AiwnWasmBundleState {
 static AiwnWasmBundleState *aiwn_wasm_bundle_state;
 
 static void aiwn_wasm_bundle_free(AiwnWasmBundleState *bu) {
-  if (!bu)
-    return;
-  for (int i = 0; i < bu->n; i++) {
-    free(bu->entries[i].name);
-    free(bu->entries[i].body);
-  }
+  PV(!bu);
+  DO(bu->n, free(bu->entries[i].name); free(bu->entries[i].body));
   free(bu->entries);
   free(bu);
 }
@@ -381,8 +341,7 @@ void AiwnWasmAotBundleBegin(uint64_t base, int shared_memory) {
   aiwn_wasm_bundle_free(aiwn_wasm_bundle_state);
   aiwn_wasm_bundle_state = NULL;
   AiwnWasmBundleState *bu = (AiwnWasmBundleState *)calloc(1, sizeof *bu);
-  if (!bu)
-    return;
+  PV(!bu);
   bu->base = base;
   bu->shared_memory = shared_memory != 0;
   aiwn_wasm_bundle_state = bu;
@@ -390,22 +349,10 @@ void AiwnWasmAotBundleBegin(uint64_t base, int shared_memory) {
 
 uint64_t AiwnWasmAotBundleAppend(const char *name, uint8_t *body, size_t len) {
   AiwnWasmBundleState *bu = aiwn_wasm_bundle_state;
-  if (!bu || !body || !len || !name || !*name)
-    return 0;
+  P(!bu || !body || !len || !name || !*name, 0);
   char *copy = strdup(name);
-  if (!copy)
-    return 0;
-  if (bu->n == bu->cap) {
-    int nc = bu->cap ? bu->cap * 2 : 64;
-    AiwnWasmBundleEntry *ne =
-        (AiwnWasmBundleEntry *)realloc(bu->entries, (size_t)nc * sizeof *ne);
-    if (!ne) {
-      free(copy);
-      return 0;
-    }
-    bu->entries = ne;
-    bu->cap = nc;
-  }
+  P(!copy, 0);
+  AIWN_VEC_GROW_MIN(bu->entries, bu->cap, bu->n + 1, 64, free(copy); return 0);
   int i = bu->n++;
   bu->entries[i] = (AiwnWasmBundleEntry){copy, body, len};
   return bu->base + (uint64_t)i;
@@ -422,22 +369,20 @@ uint8_t *AiwnWasmAotBundleFinish(uint64_t data_base, const void *data,
   AiwnWasmBundleState *bu = aiwn_wasm_bundle_state;
   if (out_len)
     *out_len = 0;
-  if (!bu)
-    return NULL;
+  P(!bu, NULL);
   int nfuncs = bu->n;
   AiwnWasmBundleFunc *funcs = (AiwnWasmBundleFunc *)calloc(
       (size_t)(nfuncs ? nfuncs : 1), sizeof *funcs);
   uint8_t *result = NULL;
   if (funcs) {
     static const char aot_prefix[] = "aiwn$aot$";
-    for (int i = 0; i < nfuncs; i++) {
-      const char *name = bu->entries[i].name;
-      if (strncmp(name, aot_prefix, sizeof aot_prefix - 1) == 0)
-        name += sizeof aot_prefix - 1;
-      funcs[i] = (AiwnWasmBundleFunc){
-          .body = bu->entries[i].body, .body_len = bu->entries[i].len,
-          .name = name};
-    }
+    DO(nfuncs,
+       const char *name = bu->entries[i].name;
+       if (strncmp(name, aot_prefix, sizeof aot_prefix - 1) == 0)
+         name += sizeof aot_prefix - 1;
+       funcs[i] = (AiwnWasmBundleFunc){
+           .body = bu->entries[i].body, .body_len = bu->entries[i].len,
+           .name = name});
     result = AiwnWasmAssembleBundle(funcs, (size_t)nfuncs, (int64_t)bu->base,
                                     bu->shared_memory, data_base,
                                     (const uint8_t *)data, data_len, out_len);
@@ -465,8 +410,7 @@ static unsigned char *aiwn_wasm_native_arena;
 static size_t aiwn_wasm_native_used, aiwn_wasm_native_start;
 
 static void aiwn_wasm_native_init(void) {
-  if (aiwn_wasm_native_arena)
-    return;
+  PV(aiwn_wasm_native_arena);
   void *p = mmap((void *)(uintptr_t)AIWN_WASM_DATA_FIXED_BASE,
                  AIWN_WASM_DATA_ARENA_SIZE, PROT_READ | PROT_WRITE,
                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);

@@ -11,13 +11,7 @@
 #include <string.h>
 
 static int64_t IsConst(CIRNode *rpn) {
-  switch (rpn->op) {
-  case IC_CHR:
-  case IC_F64:
-  case IC_I64:
-    return 1;
-  }
-  return 0;
+  return AIWN_IN(rpn->op, IC_CHR, IC_F64, IC_I64);
 }
 
 // Constant-folded F64 bitwise/shift ops are type-punned: they combine the
@@ -25,9 +19,7 @@ static int64_t IsConst(CIRNode *rpn) {
 // pure bitcast on every target; an x86-only cvttsd2si-style clamp made folds
 // of large/NaN operands diverge between hosts.
 static int64_t F64Bits(double d) {
-  int64_t ret;
-  __builtin_memcpy(&ret, &d, sizeof d);
-  return ret;
+  return AIWN_LOAD_AS(int64_t, &d);
 }
 
 static int64_t PtrWidthOfRPN(CCodeCtrl *cc, CIRNode *rpn) {
@@ -65,8 +57,7 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
   CMemberLst *arg;
   CIRNode *arg_stack[16];
   CIRNode **arg_nodes = NULL;
-  if (rpn->length >= 0 &&
-      rpn->length <= (int64_t)(sizeof(arg_stack) / sizeof(arg_stack[0]))) {
+  if (AIWN_BETWEEN(rpn->length, 0, (int64_t)ARRAY_LEN(arg_stack))) {
     arg_nodes = arg_stack;
     for (cnt = 0; cnt != rpn->length; cnt++) {
       arg_nodes[rpn->length - 1 - cnt] = rpn2;
@@ -223,7 +214,7 @@ static void NormalizePointerOperations(CCmpCtrl *cctrl, int legacy_opt) {
   CArrayDim *dim;
   CIRNode *stack_list[256];
   CIRNode **list = stack_list;
-  int64_t cap = (int64_t)(sizeof(stack_list) / sizeof(stack_list[0]));
+  int64_t cap = (int64_t)ARRAY_LEN(stack_list);
   int64_t cnt = 0, cnt2, total_off, raw_type;
   int has_dot_arrow = 0;
 
@@ -576,7 +567,7 @@ void OptPassConstFold(CCmpCtrl *cctrl) {
         if (!IsConst(b_n))
           break;
         if (rpn->raw == RT_F64) {
-          __builtin_memcpy(&rpn->flt, &b_n->integer, sizeof(double));
+          rpn->flt = AIWN_LOAD_AS(double, &b_n->integer);
           rpn->op = IC_F64;
         } else {
           rpn->integer = b_n->integer;
@@ -636,7 +627,7 @@ void OptPassConstFold(CCmpCtrl *cctrl) {
         if (!IsConst(a_n))
           break;
         int64_t op = rpn->op;
-        if (op == IC_AND_AND || op == IC_OR_OR || op == IC_XOR_XOR) {
+        if (AIWN_IN(op, IC_AND_AND, IC_OR_OR, IC_XOR_XOR)) {
           int64_t a2 = ConstBool(a_n), b2 = ConstBool(b_n);
           rpn->op = IC_I64;
           rpn->integer = op == IC_AND_AND ? (a2 && b2)
@@ -645,34 +636,26 @@ void OptPassConstFold(CCmpCtrl *cctrl) {
         } else if (op == IC_POW || rpn->raw == RT_F64) {
           double a = ConstF64(a_n), b = ConstF64(b_n);
           rpn->op = IC_F64;
-          switch (op) {
-          case IC_POW: rpn->flt = pow(a, b); break;
-          case IC_ADD: rpn->flt = a + b; break;
-          case IC_SUB: rpn->flt = a - b; break;
+          SW(op) {
+          CS(IC_POW, rpn->flt = pow(a, b));
+          CS(IC_ADD, rpn->flt = a + b);
+          CS(IC_SUB, rpn->flt = a - b);
           // Stock folds 1.0/0.0 silently to inf (no trap), so plain IEEE divide.
-          case IC_DIV: rpn->flt = a / b; break;
-          case IC_MUL: rpn->flt = a * b; break;
-          case IC_MOD:
-            if (!b)
-              goto skip;
-            rpn->flt = fmod(a, b);
-            break;
+          CS(IC_DIV, rpn->flt = a / b);
+          CS(IC_MUL, rpn->flt = a * b);
+          CS(IC_MOD, PG(!b, skip); rpn->flt = fmod(a, b));
           // Type-punned bitwise/shift operations match historical HolyC folding.
-          case IC_AND: rpn->integer = F64Bits(a) & F64Bits(b); break;
-          case IC_XOR: rpn->integer = F64Bits(a) ^ F64Bits(b); break;
-          case IC_OR:  rpn->integer = F64Bits(a) | F64Bits(b); break;
-          case IC_LSH:
-            rpn->integer = (int64_t)((uint64_t)F64Bits(a) << ((uint64_t)F64Bits(b) & 63u));
-            break;
-          case IC_RSH:
-            rpn->integer = F64Bits(a) >> ((uint64_t)F64Bits(b) & 63u);
-            break;
-          case IC_LT:    rpn->flt = a < b; break;
-          case IC_GT:    rpn->flt = a > b; break;
-          case IC_EQ_EQ: rpn->flt = a == b; break;
-          case IC_NE:    rpn->flt = a != b; break;
-          case IC_LE:    rpn->flt = a <= b; break;
-          case IC_GE:    rpn->flt = a >= b; break;
+          CS(IC_AND, rpn->integer = F64Bits(a) & F64Bits(b));
+          CS(IC_XOR, rpn->integer = F64Bits(a) ^ F64Bits(b));
+          CS(IC_OR,  rpn->integer = F64Bits(a) | F64Bits(b));
+          CS(IC_LSH, rpn->integer = (int64_t)((uint64_t)F64Bits(a) << ((uint64_t)F64Bits(b) & 63u)));
+          CS(IC_RSH, rpn->integer = F64Bits(a) >> ((uint64_t)F64Bits(b) & 63u));
+          CS(IC_LT,    rpn->flt = a < b);
+          CS(IC_GT,    rpn->flt = a > b);
+          CS(IC_EQ_EQ, rpn->flt = a == b);
+          CS(IC_NE,    rpn->flt = a != b);
+          CS(IC_LE,    rpn->flt = a <= b);
+          CS(IC_GE,    rpn->flt = a >= b);
           }
         } else {
           int64_t a2 = ConstI64(a_n), b2 = ConstI64(b_n);
@@ -682,23 +665,23 @@ void OptPassConstFold(CCmpCtrl *cctrl) {
               (!b2 || (a2 == (int64_t)(1ull << 63) && b2 == -1)))
             break;
           rpn->op = IC_I64;
-          switch (op) {
-          case IC_ADD: rpn->integer = (int64_t)((uint64_t)a2 + (uint64_t)b2); break;
-          case IC_SUB: rpn->integer = (int64_t)((uint64_t)a2 - (uint64_t)b2); break;
-          case IC_DIV: rpn->integer = a2 / b2; break;
-          case IC_MUL: rpn->integer = (int64_t)((uint64_t)a2 * (uint64_t)b2); break;
-          case IC_MOD: rpn->integer = a2 % b2; break;
-          case IC_AND: rpn->integer = a2 & b2; break;
-          case IC_XOR: rpn->integer = a2 ^ b2; break;
-          case IC_OR:  rpn->integer = a2 | b2; break;
-          case IC_LSH: rpn->integer = (int64_t)((uint64_t)a2 << ((uint64_t)b2 & 63u)); break;
-          case IC_RSH: rpn->integer = a2 >> ((uint64_t)b2 & 63u); break;
-          case IC_LT:    rpn->integer = a2 < b2; break;
-          case IC_GT:    rpn->integer = a2 > b2; break;
-          case IC_EQ_EQ: rpn->integer = a2 == b2; break;
-          case IC_NE:    rpn->integer = a2 != b2; break;
-          case IC_LE:    rpn->integer = a2 <= b2; break;
-          case IC_GE:    rpn->integer = a2 >= b2; break;
+          SW(op) {
+          CS(IC_ADD, rpn->integer = (int64_t)((uint64_t)a2 + (uint64_t)b2));
+          CS(IC_SUB, rpn->integer = (int64_t)((uint64_t)a2 - (uint64_t)b2));
+          CS(IC_DIV, rpn->integer = a2 / b2);
+          CS(IC_MUL, rpn->integer = (int64_t)((uint64_t)a2 * (uint64_t)b2));
+          CS(IC_MOD, rpn->integer = a2 % b2);
+          CS(IC_AND, rpn->integer = a2 & b2);
+          CS(IC_XOR, rpn->integer = a2 ^ b2);
+          CS(IC_OR,  rpn->integer = a2 | b2);
+          CS(IC_LSH, rpn->integer = (int64_t)((uint64_t)a2 << ((uint64_t)b2 & 63u)));
+          CS(IC_RSH, rpn->integer = a2 >> ((uint64_t)b2 & 63u));
+          CS(IC_LT,    rpn->integer = a2 < b2);
+          CS(IC_GT,    rpn->integer = a2 > b2);
+          CS(IC_EQ_EQ, rpn->integer = a2 == b2);
+          CS(IC_NE,    rpn->integer = a2 != b2);
+          CS(IC_LE,    rpn->integer = a2 <= b2);
+          CS(IC_GE,    rpn->integer = a2 >= b2);
           }
         }
         ICFree(cc, a_n);
@@ -776,22 +759,21 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     // keep a register id, subject to the existing addressability rule.
     int has_explicit_register = 0;
     int ordinal = 0;
-    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
-      ++ordinal;
-      int raw = (m->member_class->ptr_star_cnt || m->fun_ptr) ? RT_PTR : m->member_class->raw_type;
-      int id = ordinal > cctrl->cur_fun->argc && ordinal <= 127 ? ordinal : 0;
-      if (ordinal <= cctrl->cur_fun->argc && ordinal <= CIR_VALUE_ARG_LIMIT &&
-          !(m->flags & MLF_DFT_AVAILABLE))
-        id = CIR_VALUE_ARG_BIAS + ordinal - 1;
-      m->opt_idx = id && (m->reg == REG_MAYBE || m->reg == REG_ALLOC) &&
-          !m->dim.next && !(m->flags & MLF_STATIC) &&
-          raw >= RT_I64i && raw <= RT_F64 &&
-          (raw == RT_PTR || (!m->member_class->members_lst && m->member_class->sz == 8)) ?
-          -((id << 4) | raw) : 0;
-      if (m->reg == REG_MAYBE || m->reg == REG_ALLOC || (m->flags & MLF_STATIC))
-        m->reg = REG_NONE;
-      has_explicit_register |= m->reg != REG_NONE;
-    }
+    LIST_WALK(CMemberLst, m, cctrl->cur_fun->base.members_lst,
+              ++ordinal;
+              int raw = (m->member_class->ptr_star_cnt || m->fun_ptr) ? RT_PTR : m->member_class->raw_type;
+              int id = ordinal > cctrl->cur_fun->argc && ordinal <= 127 ? ordinal : 0;
+              if (ordinal <= cctrl->cur_fun->argc && ordinal <= CIR_VALUE_ARG_LIMIT &&
+                  !(m->flags & MLF_DFT_AVAILABLE))
+                id = CIR_VALUE_ARG_BIAS + ordinal - 1;
+              m->opt_idx = id && (m->reg == REG_MAYBE || m->reg == REG_ALLOC) &&
+                  !m->dim.next && !(m->flags & MLF_STATIC) &&
+                  AIWN_BETWEEN(raw, RT_I64i, RT_F64) &&
+                  (raw == RT_PTR || (!m->member_class->members_lst && m->member_class->sz == 8)) ?
+                  -((id << 4) | raw) : 0;
+              if (m->reg == REG_MAYBE || m->reg == REG_ALLOC || (m->flags & MLF_STATIC))
+                m->reg = REG_NONE;
+              has_explicit_register |= m->reg != REG_NONE);
     if (has_explicit_register) {
       for (rpn = CIR_First(cctrl->code_ctrl); rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
            rpn = CIR_AT(cctrl->code_ctrl->ir, rpn->next)) {
@@ -805,11 +787,10 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
   } else {
     mv = A_CALLOC(sizeof(COptMemberVar) * cnt, NULL);
     i = 0;
-    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
-      m->opt_idx = i;
-      if (m->flags & MLF_STATIC) m->reg = REG_NONE;
-      mv[i++] = (COptMemberVar){.score = 1, .m = m};
-    }
+    LIST_WALK(CMemberLst, m, cctrl->cur_fun->base.members_lst,
+              m->opt_idx = i;
+              if (m->flags & MLF_STATIC) m->reg = REG_NONE;
+              mv[i++] = (COptMemberVar){.score = 1, .m = m});
     for (rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_HEAD_NODE(cctrl->code_ctrl)->next);
          rpn != CIR_HEAD_NODE(cctrl->code_ctrl);
          rpn = CIR_AT(cctrl->code_ctrl->ir, CIR_AT(cctrl->code_ctrl->ir, (rpn)->idx)->next)) {
@@ -871,18 +852,17 @@ static void PlaceLocals(CCmpCtrl *cctrl, int legacy_opt) {
     unsigned pi = 0;
     unsigned pargc = cctrl->cur_fun && cctrl->cur_fun->argc > 0
         ? (unsigned)cctrl->cur_fun->argc : 0;
-    for (CMemberLst *m = cctrl->cur_fun->base.members_lst; m; m = m->next) {
-      off = place_frame_slot(m, off);
-      if (pi < pargc && pi < 16) {
-        int32_t raw = m->member_class ? (int32_t)m->member_class->raw_type : RT_U0;
-        cctrl->cur_fun->param_slots[pi] = (CLParamSlot){
-            .raw = raw,
-            .kind = m->reg >= 0 ? (int8_t)(raw == RT_F64 ? 2 : 1) : 0,
-            .off = m->reg >= 0 ? (int64_t)m->reg : m->off,
-        };
-      }
-      pi++;
-    }
+    LIST_WALK(CMemberLst, m, cctrl->cur_fun->base.members_lst,
+              off = place_frame_slot(m, off);
+              if (pi < pargc && pi < 16) {
+                int32_t raw = m->member_class ? (int32_t)m->member_class->raw_type : RT_U0;
+                cctrl->cur_fun->param_slots[pi] = (CLParamSlot){
+                    .raw = raw,
+                    .kind = m->reg >= 0 ? (int8_t)(raw == RT_F64 ? 2 : 1) : 0,
+                    .off = m->reg >= 0 ? (int64_t)m->reg : m->off,
+                };
+              }
+              pi++);
     if (cctrl->cur_fun && pargc <= 16 && pi >= pargc)
       cctrl->cur_fun->param_slots_ready = 1;
   }
@@ -1067,7 +1047,7 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
   for (r = cir_node(ir, head->next); r != head; r = cir_node(ir, r->next)) {
     if ((r->op == IC_CALL || r->op == __IC_CALL) && !r->callee)
       r->callee = (ICArgN(cctrl->code_ctrl, r, r->length))->idx;
-    else if (r->op == IC_LT || r->op == IC_GT || r->op == IC_LE || r->op == IC_GE) {
+    else if (AIWN_IN(r->op, IC_LT, IC_GT, IC_LE, IC_GE)) {
       CIRNode *q = cir_node(ir, r->next);
       if (q && q != head) {
         int32_t f_idx = (ICFwd(cctrl->code_ctrl, q))->idx;
@@ -1083,10 +1063,8 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
       const char *cur_fn = cctrl->cur_fun && cctrl->cur_fun->base.base.str
                                ? cctrl->cur_fun->base.base.str
                                : "";
-      if (strcmp(dump_fn, "*") && strcmp(dump_fn, cur_fn))
-        goto skip_dump_ir;
-      if (!strcmp(dump_fn, "anon") && cur_fn[0])
-        goto skip_dump_ir;
+      PG(strcmp(dump_fn, "*") && strcmp(dump_fn, cur_fn), skip_dump_ir);
+      PG(!strcmp(dump_fn, "anon") && cur_fn[0], skip_dump_ir);
     }
     int64_t cnt = 0, cnt2 = 0, i;
     CIRNode *q;
@@ -1112,8 +1090,7 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
         fprintf(stderr, "[L%p]", (void *)q->misc);
     }
     fprintf(stderr, "\n");
-    for (i = 0; i < cnt; i++)
-      ParserDumpIR(cctrl->code_ctrl, fwd[i], 0);
+    DO(cnt, ParserDumpIR(cctrl->code_ctrl, fwd[i], 0));
     A_FREE(fwd);
   }
 skip_dump_ir:;

@@ -42,20 +42,19 @@ void CL_EnableHolyCRegva(void) {
 static _Thread_local unsigned holyc_regva_count;
 
 static const HolyRegvaBinding *holyc_regva_lookup(uintptr_t entry) {
-  for (unsigned i=holyc_regva_count;i--;) {
-    const HolyRegvaBinding *b=&holyc_regva_rows[i];
-    if (b->public_entry==entry && b->generation &&
-        b->generation==CL_TierOwnerGeneration((void *)entry,b->heap))
-      return b;
-  }
+  DO_REV(holyc_regva_count,
+         const HolyRegvaBinding *b=&holyc_regva_rows[i];
+         if (b->public_entry==entry && b->generation &&
+             b->generation==CL_TierOwnerGeneration((void *)entry,b->heap))
+           return b);
   return NULL;
 }
 
 static void holyc_regva_publish(HolyRegvaPeer *peer, void *pub, void *alternate,
                                 CHeapCtrl *heap, CCmpCtrl *cc) {
-  if (!peer->size || holyc_regva_count==REGVA_ROWS) return;
+  PV(!peer->size || holyc_regva_count==REGVA_ROWS);
   const int64_t gen=CL_TierOwnerGeneration(pub,heap);
-  if (!gen) return;
+  PV(!gen);
   peer->abi.public_entry=(uintptr_t)pub;
   peer->abi.private_entry=(uintptr_t)alternate;
   peer->abi.heap=heap;
@@ -101,10 +100,10 @@ static bool holyc_regva_const_offset(const AirFunction *f,unsigned id,uint64_t *
  * words and never speculates a read or a vector store across a branch. */
 static bool holyc_regva_masked_offset(const AirFunction *f,unsigned id) {
   const AirValue *v=&f->v[id];
-  if (v->op!=AIR_SHL || air_int_width(v->type)!=64) return false;
+  P(v->op!=AIR_SHL || air_int_width(v->type)!=64, false);
   const AirValue *shift=&f->v[v->b], *masked=&f->v[v->a];
-  if (shift->op!=AIR_IMM || shift->imm!=3 || masked->op!=AIR_AND ||
-      air_int_width(masked->type)!=64) return false;
+  P(shift->op!=AIR_IMM || shift->imm!=3 || masked->op!=AIR_AND ||
+        air_int_width(masked->type)!=64, false);
   const AirValue *a=&f->v[masked->a], *b=&f->v[masked->b];
   return (a->op==AIR_IMM && a->imm==REGVA_WORDS-1) ||
          (b->op==AIR_IMM && b->imm==REGVA_WORDS-1);
@@ -124,32 +123,30 @@ static bool holyc_regva_materialize(AirFunction *f,unsigned b,unsigned at,
    * original caller's vector or making it observable outside this block. */
   unsigned off=((unsigned)f->neg_span+16+15)&~15u;
   f->extra_frame=REGVA_WORDS*8;
-  for (unsigned w=0;w<REGVA_WORDS;++w) {
-    unsigned addr=at+n;
-    if (!w) base=addr;
-    inserted[n++]=(AirValue){.op=AIR_FRAME_ADDR,.type=AIR_I64,.imm=off+8*w};
-    unsigned word=at+n;
-    inserted[n++]=(AirValue){.op=AIR_ARG,.type=AIR_I64,.imm=first_word+w};
-    inserted[n++]=(AirValue){.op=AIR_STORE,.type=AIR_I64,.a=addr,.b=word,.aux=8};
-  }
+  DOi(w, REGVA_WORDS,
+      unsigned addr=at+n;
+      if (!w) base=addr;
+      inserted[n++]=(AirValue){.op=AIR_FRAME_ADDR,.type=AIR_I64,.imm=off+8*(unsigned)w};
+      unsigned word=at+n;
+      inserted[n++]=(AirValue){.op=AIR_ARG,.type=AIR_I64,.imm=first_word+(unsigned)w};
+      inserted[n++]=(AirValue){.op=AIR_STORE,.type=AIR_I64,.a=addr,.b=word,.aux=8});
   unsigned address=at+n;
   inserted[n++]=(AirValue){.op=AIR_ADD,.type=AIR_I64,.a=base,.b=scaled};
-  if (!air_inline_insert_values(f,b,at,inserted,n)) return false;
+  P(!air_inline_insert_values(f,b,at,inserted,n), false);
   f->v[at+n].a=address;
   return true;
 }
 
 static bool holyc_regva_plan(AirFunction *f, const AirLower *al,
                             HolyRegvaBinding *out) {
-  if (!f->nb || f->nb>32 || f->nv>REGVA_VALUES || !f->is_vararg ||
-      f->argc<2 || f->argc>REGVA_FIXED+2 || f->is_aot || !f->param_f64 ||
-      f->param_stack || f->sysv_ret_abi || f->nasms || f->npins || f->ncalls ||
-      f->nswitches || f->has_setjmp || f->bc_fail_fn || f->extra_frame ||
-      f->frame_size<0 || f->frame_size>65536 || f->neg_span<0 || f->neg_span>65536 ||
-      al->ndata || !al->has_argv_var || !air_valid(f))
-    return false;
+  P(!f->nb || f->nb>32 || f->nv>REGVA_VALUES || !f->is_vararg ||
+        f->argc<2 || f->argc>REGVA_FIXED+2 || f->is_aot || !f->param_f64 ||
+        f->param_stack || f->sysv_ret_abi || f->nasms || f->npins || f->ncalls ||
+        f->nswitches || f->has_setjmp || f->bc_fail_fn || f->extra_frame ||
+        f->frame_size<0 || f->frame_size>65536 || f->neg_span<0 || f->neg_span>65536 ||
+        al->ndata || !al->has_argv_var || !air_valid(f), false);
   const unsigned argv_idx=f->argc-1;
-  if (f->param_f64[argv_idx] || f->param_f64[argv_idx-1]) return false;
+  P(f->param_f64[argv_idx] || f->param_f64[argv_idx-1], false);
   unsigned root=UINT32_MAX, home_store=UINT32_MAX, var_store=UINT32_MAX;
   unsigned home_var=UINT32_MAX;
   int64_t home=0;
@@ -173,8 +170,7 @@ static bool holyc_regva_plan(AirFunction *f, const AirLower *al,
       home_var=(unsigned)v->imm;
     }
   }
-  if (root==UINT32_MAX || home_store==UINT32_MAX || var_store==UINT32_MAX)
-    return false;
+  P(root==UINT32_MAX || home_store==UINT32_MAX || var_store==UINT32_MAX, false);
 
   int8_t role[REGVA_VALUES], word[REGVA_VALUES];
   memset(role,RV_PLAIN,f->nv);
@@ -275,11 +271,10 @@ static bool holyc_regva_plan(AirFunction *f, const AirLower *al,
     }
     const unsigned args[]={v->a,v->b,v->c};
     int arity=air_arity(v->op);
-    if (arity<0 || arity>3) return false;
-    for (int j=0;j<arity;j++)
-      if (role[args[j]]!=RV_PLAIN) return false;
+    P(!AIWN_BETWEEN(arity, 0, 3), false);
+    DOi(j, arity, P(role[args[j]]!=RV_PLAIN, false));
   }
-  if ((dynamic_addr==UINT32_MAX)!=(dynamic_read==UINT32_MAX)) return false;
+  P((dynamic_addr==UINT32_MAX)!=(dynamic_read==UINT32_MAX), false);
   for (unsigned b=0;b<f->nb;++b) {
     const AirBlock *blk=&f->block[b];
     if (dynamic_read!=UINT32_MAX) {
@@ -335,7 +330,7 @@ static bool holyc_regva_plan(AirFunction *f, const AirLower *al,
   }
   *out=(HolyRegvaBinding){.fixed=fixed,.words=words,.ret_f64=f->ret_f64,
                          .late=dynamic_read!=UINT32_MAX};
-  for (unsigned i=0;i<fixed;++i) out->float_mask|=(unsigned)p[i]<<i;
+  DO(fixed, out->float_mask|=(unsigned)p[i]<<i);
   return air_valid(f);
 }
 
@@ -348,10 +343,9 @@ static bool holyc_regva_group_entry_args(AirFunction *f) {
   enum { MAX_SIG=REGVA_FIXED+1+REGVA_WORDS };
   unsigned values[MAX_SIG];
   AirValue incoming[MAX_SIG];
-  for (unsigned j=0;j<MAX_SIG;++j) values[j]=UINT32_MAX;
+  DOi(j, MAX_SIG, values[j]=UINT32_MAX);
   unsigned first=f->block[0].start,end=f->block[0].end,n=0;
-  if (first==end || air_arity(f->v[first].op)!=0 || f->argc>MAX_SIG)
-    return true;
+  P(first==end || air_arity(f->v[first].op)!=0 || f->argc>MAX_SIG, true);
   for (unsigned i=0;i<f->nv;++i) {
     const AirValue *v=&f->v[i];
     if (v->op!=AIR_ARG) continue;
@@ -362,8 +356,8 @@ static bool holyc_regva_group_entry_args(AirFunction *f) {
       incoming[n++]=*v;
     } else if (incoming[j].type!=v->type) return true;
   }
-  if (n<2) return true;
-  if (!air_inline_insert_values(f,0,first,incoming,n)) return false;
+  P(n<2, true);
+  P(!air_inline_insert_values(f,0,first,incoming,n), false);
   for (unsigned i=first+n;i<end+n;++i) {
     AirValue *v=&f->v[i];
     if (v->op!=AIR_ARG) continue;
@@ -379,21 +373,20 @@ static bool holyc_regva_group_entry_args(AirFunction *f) {
 static void holyc_regva_emit(HolyRegvaPeer *out, const AirLower *al,
                              CCmpCtrl *cc, int optimize) {
   const HcCHashFun *fun=(const HcCHashFun *)(uintptr_t)cc->backend_user_data4;
-  if (!holyc_regva_enabled() || !holyc_regva_profile_active() ||
-      holyc_regva_count==REGVA_ROWS ||
-      !fun || !al->f.is_vararg || al->is_aot ||
-      al->f.nv>REGVA_VALUES || al->f.nb>32 || al->f.ncalls || al->f.nasms ||
-      al->ndata || !al->has_argv_var ||
-      (fun->base.base.base.type&(HC_HTT_FUN|HC_HTF_IMPORT))!=HC_HTT_FUN ||
-      (fun->base.flags&0x3f00u) || fun->base.ptr_stars_cnt)
-    return;
+  PV(!holyc_regva_enabled() || !holyc_regva_profile_active() ||
+     holyc_regva_count==REGVA_ROWS ||
+     !fun || !al->f.is_vararg || al->is_aot ||
+     al->f.nv>REGVA_VALUES || al->f.nb>32 || al->f.ncalls || al->f.nasms ||
+     al->ndata || !al->has_argv_var ||
+     (fun->base.base.base.type&(HC_HTT_FUN|HC_HTF_IMPORT))!=HC_HTT_FUN ||
+     (fun->base.flags&0x3f00u) || fun->base.ptr_stars_cnt);
   /* The private lane doesn't inherit explicit arg-pop, interrupt, raw
    * register overrides, foreign metadata, or F32/posit fixed parameters. */
   int raw=air_holyc_result(cc);
-  if (raw!=RT_I64i && raw!=RT_U64i && raw!=RT_F64 && raw!=RT_U0) return;
+  PV(!AIWN_IN(raw, RT_I64i, RT_U64i, RT_F64, RT_U0));
   const HcCMemberLst *m=fun->base.member_lst_and_root;
-  if (fun->arg_cnt<0 || fun->arg_cnt>REGVA_FIXED ||
-      (uint64_t)fun->arg_cnt+2!=al->f.argc) return;
+  PV(!AIWN_BETWEEN(fun->arg_cnt, 0, REGVA_FIXED) ||
+     (uint64_t)fun->arg_cnt+2!=al->f.argc);
   for (int64_t i=0;i<fun->arg_cnt;++i,m=m->next) {
     if (!m || (m->flags&(HC_MLF_FUN|HC_MLF_DOT_DOT_DOT)) || m->dim.next) return;
     const HcCHashClass *c=m->member_class;
@@ -492,19 +485,13 @@ typedef struct {
 } HcrtStrBuf;
 
 static int hcrt_sb_reserve(HcrtStrBuf *b, size_t extra) {
-  if (b->oom) return 0;
-  if (b->len + extra + 1 <= b->cap) return 1;
-  size_t nc = b->cap ? b->cap * 2 : 65536;
-  while (nc < b->len + extra + 1) nc *= 2;
-  char *p = (char *)realloc(b->data, nc);
-  if (!p) { b->oom = 1; return 0; }
-  b->data = p;
-  b->cap = nc;
+  P(b->oom, 0);
+  AIWN_VEC_GROW_MIN(b->data, b->cap, b->len + extra + 1, 65536, b->oom = 1; return 0);
   return 1;
 }
 
 static void hcrt_sb_append(HcrtStrBuf *b, const char *s, size_t n) {
-  if (!n || !hcrt_sb_reserve(b, n)) return;
+  PV(!n || !hcrt_sb_reserve(b, n));
   memcpy(b->data + b->len, s, n);
   b->len += n;
   b->data[b->len] = '\0';
@@ -515,7 +502,7 @@ static void hcrt_sb_puts(HcrtStrBuf *b, const char *s) {
 }
 
 static void hcrt_sb_printf(HcrtStrBuf *b, const char *fmt, ...) {
-  if (b->oom) return;
+  PV(b->oom);
   va_list ap, ap2;
   va_start(ap, fmt);
   va_copy(ap2, ap);
@@ -583,43 +570,38 @@ static void hcrt_llvm_release(void) {
 /* Names longer than this would be truncated by the fixed llvm_name buffer. */
 #define HCRT_LLVM_MAX_NAME 160
 static int hcrt_llvm_valid_name(const char *s) {
-  if (!s || !*s || strlen(s) > HCRT_LLVM_MAX_NAME) return 0;
-  for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
-    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-          (*p >= '0' && *p <= '9') || *p == '_'))
-      return 0;
-  }
+  P(!s || !*s || strlen(s) > HCRT_LLVM_MAX_NAME, 0);
+  for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
+    P(!AIWN_BETWEEN(*p, 'a', 'z') && !AIWN_BETWEEN(*p, 'A', 'Z') &&
+          !AIWN_BETWEEN(*p, '0', '9') && *p != '_', 0);
   return 1;
 }
 
 static int hcrt_llvm_has_str(char **arr, size_t n, const char *s) {
-  for (size_t i = 0; i < n; ++i)
-    if (!strcmp(arr[i], s)) return 1;
+  DO(n, P(!strcmp(arr[i], s), 1));
   return 0;
 }
 
 static int hcrt_vec_grow(void **arr, size_t *cap, size_t n, size_t elem) {
-  if (n < *cap) return 1;
+  P(n < *cap, 1);
   size_t nc = *cap ? *cap * 2 : 256;
   void *p = realloc(*arr, nc * elem);
-  if (!p) return 0;
+  P(!p, 0);
   *arr = p;
   *cap = nc;
   return 1;
 }
 
 static void hcrt_llvm_push_str(char ***arr, size_t *n, size_t *cap, const char *s) {
-  if (hcrt_llvm_has_str(*arr, *n, s) ||
-      !hcrt_vec_grow((void **)arr, cap, *n, sizeof **arr))
-    return;
+  PV(hcrt_llvm_has_str(*arr, *n, s) ||
+     !hcrt_vec_grow((void **)arr, cap, *n, sizeof **arr));
   (*arr)[(*n)++] = strdup(s);
 }
 
 static int hcrt_llvm_valid_sym(const char *s) {
-  if (!s || !*s) return 0;
-  for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
-    if (*p < 0x21 || *p > 0x7e) return 0;
-  }
+  P(!s || !*s, 0);
+  for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
+    P(!AIWN_BETWEEN(*p, 0x21, 0x7e), 0);
   return 1;
 }
 
@@ -636,8 +618,8 @@ static void hcrt_llvm_format_slot_sym(char *out, size_t cap,
   size_t pos = 0;
   int truncated = 0;
   for (const unsigned char *p = (const unsigned char *)name; *p && pos + 6 < cap; ++p) {
-    if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-        (*p >= '0' && *p <= '9') || *p == '_') {
+    if (AIWN_BETWEEN(*p, 'a', 'z') || AIWN_BETWEEN(*p, 'A', 'Z') ||
+        AIWN_BETWEEN(*p, '0', '9') || *p == '_') {
       out[pos++] = (char)*p;
     } else {
       pos += (size_t)snprintf(out + pos, cap - pos, "_x%02x_", (unsigned)*p);
@@ -663,34 +645,31 @@ static void hcrt_llvm_format_slot_sym(char *out, size_t cap,
 static void hcrt_llvm_push_slot(const char *name, int64_t addend) {
   char sym[224];
   hcrt_llvm_format_slot_sym(sym, sizeof sym, name, addend);
-  for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
-    if (!strcmp(hcrt_llvm_state.slots[i].sym, sym)) return;
-  if (!hcrt_vec_grow((void **)&hcrt_llvm_state.slots, &hcrt_llvm_state.cap_slots,
-                     hcrt_llvm_state.n_slots, sizeof *hcrt_llvm_state.slots))
-    return;
+  DO(hcrt_llvm_state.n_slots,
+     PV(!strcmp(hcrt_llvm_state.slots[i].sym, sym)));
+  PV(!hcrt_vec_grow((void **)&hcrt_llvm_state.slots, &hcrt_llvm_state.cap_slots,
+                    hcrt_llvm_state.n_slots, sizeof *hcrt_llvm_state.slots));
   hcrt_llvm_state.slots[hcrt_llvm_state.n_slots++] =
       (HcrtLlvmSlot){strdup(sym), strdup(name), addend};
 }
 
 static void hcrt_llvm_push_call(const char *name, unsigned nargs, int ret_f64,
                                 uint64_t f64_mask) {
-  for (size_t i = 0; i < hcrt_llvm_state.n_calls; ++i)
-    if (!strcmp(hcrt_llvm_state.calls[i].name, name)) return;
-  if (!hcrt_vec_grow((void **)&hcrt_llvm_state.calls, &hcrt_llvm_state.cap_calls,
-                     hcrt_llvm_state.n_calls, sizeof *hcrt_llvm_state.calls))
-    return;
+  DO(hcrt_llvm_state.n_calls,
+     PV(!strcmp(hcrt_llvm_state.calls[i].name, name)));
+  PV(!hcrt_vec_grow((void **)&hcrt_llvm_state.calls, &hcrt_llvm_state.cap_calls,
+                    hcrt_llvm_state.n_calls, sizeof *hcrt_llvm_state.calls));
   hcrt_llvm_state.calls[hcrt_llvm_state.n_calls++] =
       (HcrtLlvmCallSig){strdup(name), nargs, ret_f64, f64_mask};
 }
 
 static void hcrt_llvm_note_decline(const char *why) {
-  if (!hcrt_llvm_state.trace || !why) return;
-  for (unsigned i = 0; i < hcrt_llvm_state.n_declines; ++i) {
-    if (!strcmp(hcrt_llvm_state.declines[i].reason, why)) {
-      hcrt_llvm_state.declines[i].count++;
-      return;
-    }
-  }
+  PV(!hcrt_llvm_state.trace || !why);
+  DO(hcrt_llvm_state.n_declines,
+     if (!strcmp(hcrt_llvm_state.declines[i].reason, why)) {
+       hcrt_llvm_state.declines[i].count++;
+       return;
+     });
   if (hcrt_llvm_state.n_declines < 64) {
     hcrt_llvm_state.declines[hcrt_llvm_state.n_declines].reason = why;
     hcrt_llvm_state.declines[hcrt_llvm_state.n_declines].count = 1;
@@ -699,10 +678,10 @@ static void hcrt_llvm_note_decline(const char *why) {
 }
 
 static int hcrt_llvm_ensure_init(void) {
-  if (hcrt_llvm_inited) return hcrt_llvm_state.active && !hcrt_llvm_state.ll.oom;
+  P(hcrt_llvm_inited, hcrt_llvm_state.active && !hcrt_llvm_state.ll.oom);
   hcrt_llvm_inited = 1;
   const char *dir = getenv("AIWN_HCRT_LLVM_LTO_DIR");
-  if (!dir || !*dir) return 0;
+  P(!dir || !*dir, 0);
   snprintf(hcrt_llvm_state.dir, sizeof hcrt_llvm_state.dir, "%s", dir);
   const char *tr = getenv("AIWN_HCRT_LLVM_LTO_TRACE");
   hcrt_llvm_state.trace = (tr && *tr && strcmp(tr, "0") != 0);
@@ -735,7 +714,7 @@ typedef struct {
 static AirLlvmSymKind hcrt_llvm_record_slot(HcrtLlvmFnCtx *c, const char *name,
                                             int64_t addend, int is_short,
                                             char *name_out, size_t cap) {
-  if (!hcrt_llvm_valid_sym(name)) return AIR_LLVM_SYM_NONE;
+  P(!hcrt_llvm_valid_sym(name), AIR_LLVM_SYM_NONE);
   if (c->nslots < 2048) {
     c->slots[c->nslots].name = name;
     c->slots[c->nslots].addend = addend;
@@ -753,7 +732,7 @@ static AirLlvmSymKind hcrt_llvm_resolve_data(void *vctx, int data_idx, int is_sh
                                              char *name_out, size_t cap) {
   HcrtLlvmFnCtx *c = (HcrtLlvmFnCtx *)vctx;
   const AirLower *al = c->al;
-  if (data_idx < 0 || data_idx >= al->ndata) return AIR_LLVM_SYM_NONE;
+  P(data_idx < 0 || data_idx >= al->ndata, AIR_LLVM_SYM_NONE);
   const DataItem *d = &al->data[data_idx];
   if (d->kind == DK_BYTES && !is_short && d->bytes && d->len > 0 && data_idx < 2048) {
     c->blob_used[data_idx] = 1;
@@ -783,17 +762,16 @@ static AirLlvmSymKind hcrt_llvm_resolve_call(void *vctx, const AirCall *call,
   HcrtLlvmFnCtx *c = (HcrtLlvmFnCtx *)vctx;
   const AirLower *al = c->al;
   int idx = call->short_data_idx;
-  if (idx < 0 || idx >= al->ndata) return AIR_LLVM_SYM_NONE;
+  P(idx < 0 || idx >= al->ndata, AIR_LLVM_SYM_NONE);
   const DataItem *d = &al->data[idx];
-  if ((d->kind != DK_SHORT && d->kind != DK_RELOC) || !d->misc)
-    return AIR_LLVM_SYM_NONE;
-  if (CL_RelocAddend(d->misc) != 0) return AIR_LLVM_SYM_NONE;
+  P((d->kind != DK_SHORT && d->kind != DK_RELOC) || !d->misc, AIR_LLVM_SYM_NONE);
+  P(CL_RelocAddend(d->misc) != 0, AIR_LLVM_SYM_NONE);
   const char *name = CL_RelocName(d->misc);
-  if (!hcrt_llvm_valid_name(name)) return AIR_LLVM_SYM_NONE;
+  P(!hcrt_llvm_valid_name(name), AIR_LLVM_SYM_NONE);
   uint64_t f64_mask = 0;
-  for (unsigned j = 0; j < call->nargs && j < 64; ++j)
-    if (al->f.call_args[call->arg_start + j].is_f64)
-      f64_mask |= UINT64_C(1) << j;
+  DOi(j, AIWN_MIN(call->nargs, 64u),
+      if (al->f.call_args[call->arg_start + j].is_f64)
+        f64_mask |= UINT64_C(1) << j);
   if (c->ncalls < 2048) {
     c->calls[c->ncalls].name = name;
     c->calls[c->ncalls].nargs = call->nargs;
@@ -809,8 +787,7 @@ static void hcrt_llvm_emit_blob(HcrtStrBuf *out, unsigned fn_id, int idx,
                                 const uint8_t *bytes, size_t len, size_t align) {
   hcrt_sb_printf(out, "@__hcrt_blob_%u_%d = private unnamed_addr constant [%zu x i8] c\"",
                  fn_id, idx, len);
-  for (size_t i = 0; i < len; ++i)
-    hcrt_sb_printf(out, "\\%02X", (unsigned)bytes[i]);
+  DO(len, hcrt_sb_printf(out, "\\%02X", (unsigned)bytes[i]));
   hcrt_sb_printf(out, "\", align %zu\n", align ? align : 1);
 }
 
@@ -822,15 +799,14 @@ static void hcrt_llvm_capture_aot(const AirLower *al, CCmpCtrl *cc) {
 }
 
 static void hcrt_llvm_capture_aot_locked(const AirLower *al, CCmpCtrl *cc) {
-  if (!hcrt_llvm_ensure_init()) return;
+  PV(!hcrt_llvm_ensure_init());
   const char *fname = CL_AotFunName(cc);
-  if (!fname || !*fname || !hcrt_llvm_valid_name(fname)) return;
+  PV(!fname || !*fname || !hcrt_llvm_valid_name(fname));
   hcrt_llvm_state.total++;
-  if (hcrt_llvm_has_str(hcrt_llvm_state.seen_fns, hcrt_llvm_state.n_seen, fname))
-    return;
+  PV(hcrt_llvm_has_str(hcrt_llvm_state.seen_fns, hcrt_llvm_state.n_seen, fname));
 
   HcrtLlvmFnCtx ctx;
-  memset(&ctx, 0, sizeof ctx);
+  ZERO_OBJ(ctx);
   ctx.al = al;
   ctx.fn_id = hcrt_llvm_state.fn_seq++;
 
@@ -874,21 +850,18 @@ static void hcrt_llvm_capture_aot_locked(const AirLower *al, CCmpCtrl *cc) {
     return;
   }
 
-  for (int i = 0; i < al->ndata && i < 2048; ++i) {
-    if (ctx.blob_used[i])
-      hcrt_llvm_emit_blob(&hcrt_llvm_state.ll, ctx.fn_id, i,
-                          al->data[i].bytes, al->data[i].len, al->data[i].align);
-  }
+  DO(AIWN_MIN(al->ndata, 2048),
+     if (ctx.blob_used[i])
+       hcrt_llvm_emit_blob(&hcrt_llvm_state.ll, ctx.fn_id, (int)i,
+                           al->data[i].bytes, al->data[i].len, al->data[i].align));
   hcrt_sb_append(&hcrt_llvm_state.ll, fn_ir, fn_ir_len);
   free(fn_ir);
 
   hcrt_llvm_push_str(&hcrt_llvm_state.seen_fns, &hcrt_llvm_state.n_seen,
                      &hcrt_llvm_state.cap_seen, fname);
-  for (unsigned i = 0; i < ctx.nslots; ++i)
-    hcrt_llvm_push_slot(ctx.slots[i].name, ctx.slots[i].addend);
-  for (unsigned i = 0; i < ctx.ncalls; ++i)
-    hcrt_llvm_push_call(ctx.calls[i].name, ctx.calls[i].nargs,
-                        ctx.calls[i].ret_f64, ctx.calls[i].f64_mask);
+  DO(ctx.nslots, hcrt_llvm_push_slot(ctx.slots[i].name, ctx.slots[i].addend));
+  DO(ctx.ncalls, hcrt_llvm_push_call(ctx.calls[i].name, ctx.calls[i].nargs,
+                                     ctx.calls[i].ret_f64, ctx.calls[i].f64_mask));
   hcrt_llvm_state.captured++;
 }
 
@@ -900,7 +873,7 @@ void AiwnHcrtLlvmLtoFinish(void) {
 }
 
 static void hcrt_llvm_finish_locked(void) {
-  if (!hcrt_llvm_inited || !hcrt_llvm_state.active) return;
+  PV(!hcrt_llvm_inited || !hcrt_llvm_state.active);
   hcrt_llvm_state.active = 0;
 
   HcrtStrBuf syms = {0};
@@ -924,17 +897,17 @@ static void hcrt_llvm_finish_locked(void) {
 #endif
     hcrt_sb_printf(&hcrt_llvm_state.ll, "define internal %s%s @__hcrt_fn_%s(",
                    cc_str, rt, cs->name);
-    for (unsigned j = 0; j < cs->nargs; ++j)
-      hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
-                     (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", j);
+    DOi(j, cs->nargs,
+        hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
+                       (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", (unsigned)j));
     hcrt_sb_printf(&hcrt_llvm_state.ll,
                    ") alwaysinline {\n"
                    "  %%fn = load ptr, ptr @__hcrt_slot_%s, align 8\n"
                    "  %%r = tail call %s%s %%fn(",
                    sym, cc_str, rt);
-    for (unsigned j = 0; j < cs->nargs; ++j)
-      hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
-                     (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", j);
+    DOi(j, cs->nargs,
+        hcrt_sb_printf(&hcrt_llvm_state.ll, "%s%s %%a%u", j ? ", " : "",
+                       (cs->f64_mask & (UINT64_C(1) << j)) ? "double" : "i64", (unsigned)j));
     hcrt_sb_printf(&hcrt_llvm_state.ll, ")\n  ret %s %%r\n}\n", rt);
   }
 
@@ -969,21 +942,21 @@ static void hcrt_llvm_finish_locked(void) {
                    extra_attr, extra_attr, extra_attr);
   }
 
-  for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
-    hcrt_sb_printf(&hcrt_llvm_state.ll,
-                   "@__hcrt_slot_%s = dso_local global i64 0, align 8\n",
-                   hcrt_llvm_state.slots[i].sym);
+  DO(hcrt_llvm_state.n_slots,
+     hcrt_sb_printf(&hcrt_llvm_state.ll,
+                    "@__hcrt_slot_%s = dso_local global i64 0, align 8\n",
+                    hcrt_llvm_state.slots[i].sym));
 
   size_t n_used = hcrt_llvm_state.n_seen + hcrt_llvm_state.n_slots;
   if (n_used > 0) {
     hcrt_sb_printf(&hcrt_llvm_state.ll, "@llvm.used = appending global [%zu x ptr] [\n", n_used);
     size_t idx = 0;
-    for (size_t i = 0; i < hcrt_llvm_state.n_seen; ++i)
-      hcrt_sb_printf(&hcrt_llvm_state.ll, "  ptr @__hcrt_fn_%s%s\n",
-                     hcrt_llvm_state.seen_fns[i], (++idx < n_used) ? "," : "");
-    for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
-      hcrt_sb_printf(&hcrt_llvm_state.ll, "  ptr @__hcrt_slot_%s%s\n",
-                     hcrt_llvm_state.slots[i].sym, (++idx < n_used) ? "," : "");
+    DO(hcrt_llvm_state.n_seen,
+       hcrt_sb_printf(&hcrt_llvm_state.ll, "  ptr @__hcrt_fn_%s%s\n",
+                      hcrt_llvm_state.seen_fns[i], (++idx < n_used) ? "," : ""));
+    DO(hcrt_llvm_state.n_slots,
+       hcrt_sb_printf(&hcrt_llvm_state.ll, "  ptr @__hcrt_slot_%s%s\n",
+                      hcrt_llvm_state.slots[i].sym, (++idx < n_used) ? "," : ""));
     hcrt_sb_puts(&hcrt_llvm_state.ll, "], section \"llvm.metadata\"\n");
   }
   /* Declare PIC Level = 2 explicitly so any downstream LTO plugin (including
@@ -995,13 +968,13 @@ static void hcrt_llvm_finish_locked(void) {
 
   hcrt_sb_printf(&syms, "meta\t%u\t%u\n",
                  hcrt_llvm_state.captured, hcrt_llvm_state.declined);
-  for (size_t i = 0; i < hcrt_llvm_state.n_seen; ++i)
-    hcrt_sb_printf(&syms, "fn\t%s\n", hcrt_llvm_state.seen_fns[i]);
-  for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i)
-    hcrt_sb_printf(&syms, "slot\t%s\t%s\t%lld\n",
-                   hcrt_llvm_state.slots[i].sym,
-                   hcrt_llvm_state.slots[i].name,
-                   (long long)hcrt_llvm_state.slots[i].addend);
+  DO(hcrt_llvm_state.n_seen,
+     hcrt_sb_printf(&syms, "fn\t%s\n", hcrt_llvm_state.seen_fns[i]));
+  DO(hcrt_llvm_state.n_slots,
+     hcrt_sb_printf(&syms, "slot\t%s\t%s\t%lld\n",
+                    hcrt_llvm_state.slots[i].sym,
+                    hcrt_llvm_state.slots[i].name,
+                    (long long)hcrt_llvm_state.slots[i].addend));
 
   char ll_path[512], syms_path[512];
   snprintf(ll_path, sizeof ll_path, "%s/hcrt_lto.ll", hcrt_llvm_state.dir);
@@ -1027,24 +1000,21 @@ static void hcrt_llvm_finish_locked(void) {
           hcrt_llvm_state.captured + hcrt_llvm_state.declined,
           hcrt_llvm_state.declined, hcrt_llvm_state.n_slots, hcrt_llvm_state.dir);
   if (hcrt_llvm_state.trace) {
-    for (unsigned i = 0; i < hcrt_llvm_state.n_declines; ++i)
-      fprintf(stderr, "  declined[%u]: %s\n",
-              hcrt_llvm_state.declines[i].count,
-              hcrt_llvm_state.declines[i].reason);
+    DO(hcrt_llvm_state.n_declines,
+       fprintf(stderr, "  declined[%u]: %s\n",
+               hcrt_llvm_state.declines[i].count,
+               hcrt_llvm_state.declines[i].reason));
   }
 
-  for (size_t i = 0; i < hcrt_llvm_state.n_seen; ++i)
-    free(hcrt_llvm_state.seen_fns[i]);
+  DO(hcrt_llvm_state.n_seen, free(hcrt_llvm_state.seen_fns[i]));
   free(hcrt_llvm_state.seen_fns);
-  for (size_t i = 0; i < hcrt_llvm_state.n_slots; ++i) {
-    free(hcrt_llvm_state.slots[i].sym);
-    free(hcrt_llvm_state.slots[i].name);
-  }
+  DO(hcrt_llvm_state.n_slots,
+     free(hcrt_llvm_state.slots[i].sym);
+     free(hcrt_llvm_state.slots[i].name));
   free(hcrt_llvm_state.slots);
-  for (size_t i = 0; i < hcrt_llvm_state.n_calls; ++i)
-    free(hcrt_llvm_state.calls[i].name);
+  DO(hcrt_llvm_state.n_calls, free(hcrt_llvm_state.calls[i].name));
   free(hcrt_llvm_state.calls);
-  memset(&hcrt_llvm_state, 0, sizeof hcrt_llvm_state);
+  ZERO_OBJ(hcrt_llvm_state);
 }
 /* Experiment selectors for the Clang .ll HCRT route. They only change which
  * AIR work feeds the captured module; the native path keeps its own copy. */
@@ -1305,10 +1275,8 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     why = "e2k RX placement does not match the emitter layout";
     goto fail;
   }
-  if (pad) {
-    int64_t marker = -(int64_t)pad;
-    memcpy(base - sizeof marker, &marker, sizeof marker);
-  }
+  if (pad)
+    AIWN_STORE_AS(int64_t, base - sizeof(int64_t), -(int64_t)pad);
   memcpy(base, code.bytes, code.size);
   memset(base + code.size, 0, end - code.size);
   for (int i = 0; i < al->ndata; ++i) {
@@ -1329,10 +1297,8 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                         0, 11 /* IET_IMM_I64 */, 8);
     }
     if (d->kind == DK_RELOC && d->misc) {
-      if (!info->is_aot) {
-        uint64_t fallback = (uintptr_t)CL_DoNothingAddr();
-        memcpy(base + d->off, &fallback, sizeof fallback);
-      }
+      if (!info->is_aot)
+        AIWN_STORE_AS(uint64_t, base + d->off, (uintptr_t)CL_DoNothingAddr());
       CL_FinalizeRelocEx(d->misc, base + d->off, info->is_aot);
     }
   }
@@ -1356,8 +1322,8 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   aiwn_flush_code(base, end);
 
   uint64_t f64mask = 0;
-  for (unsigned i = 0; i < al->f.argc && i < 64; ++i)
-    if (al->f.param_f64[i]) f64mask |= UINT64_C(1) << i;
+  DO(AIWN_MIN(al->f.argc, 64u),
+     if (al->f.param_f64[i]) f64mask |= UINT64_C(1) << i);
   fnsig_add((uintptr_t)entry, al->f.argc, f64mask, al->f.is_vararg);
   if (size) *size = (int64_t)end;
   if (report_stats) air_e2k_report_stats(cc, info->is_aot, &stats);

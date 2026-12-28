@@ -864,8 +864,7 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
     throw(BINM_TAG);
   }
   {
-    CBinFile hdr;
-    memcpy(&hdr, fbuf, sizeof(hdr));
+    CBinFile hdr = AIWN_LOAD_AS(CBinFile, fbuf);
 #if AIWN_ARCH_E2K
     if (hdr.module_align_bits != 12 || hdr.file_size != size ||
         memcmp(hdr.abi, "E2K", sizeof hdr.abi))
@@ -891,8 +890,8 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
 #  endif
     };
     int abi_ok = 0;
-    for (size_t i = 0; i < sizeof host_abis / sizeof *host_abis; i++)
-      abi_ok |= !memcmp(hdr.abi, host_abis[i], sizeof hdr.abi);
+    DO(ARRAY_LEN(host_abis),
+       abi_ok |= !memcmp(hdr.abi, host_abis[i], sizeof hdr.abi));
     if (!abi_ok || hdr.file_size < (int64_t)sizeof(CBinFile) ||
         hdr.file_size > size)
       throw(BINM_TAG);
@@ -1047,18 +1046,17 @@ static void import_syms_direct_one(ImportSymsDirectState *st, const char *name,
       // still hit the _intern HTT_FUN first (preserving Fs->..., etc.).
       uint64_t idx =
           HcHashMix(HcHashStr((const uint8_t *)name)) & (uint64_t)st->hc_ht->mask;
-      for (HcCHash *cur = st->hc_ht->body[idx]; cur; cur = cur->next) {
-        if (cur == find) {
-          HcCHashExport *ex =
-              (HcCHashExport *)A_CALLOC(sizeof(HcCHashExport), st->hc);
-          ex->base.base.str = (uint8_t *)A_STRDUP((char *)name, st->hc);
-          ex->base.base.type = (uint32_t)HC_HTT_EXPORT_SYS_SYM;
-          ex->val = (int64_t)(uintptr_t)addr;
-          ex->base.base.next = find->next;
-          find->next = &ex->base.base;
-          break;
-        }
-      }
+      LIST_WALK(HcCHash, cur, st->hc_ht->body[idx],
+                if (cur == find) {
+                  HcCHashExport *ex =
+                      (HcCHashExport *)A_CALLOC(sizeof(HcCHashExport), st->hc);
+                  ex->base.base.str = (uint8_t *)A_STRDUP((char *)name, st->hc);
+                  ex->base.base.type = (uint32_t)HC_HTT_EXPORT_SYS_SYM;
+                  ex->val = (int64_t)(uintptr_t)addr;
+                  ex->base.base.next = find->next;
+                  find->next = &ex->base.base;
+                  break;
+                });
     }
   } else {
     HcCHashExport *ex = (HcCHashExport *)A_CALLOC(sizeof(HcCHashExport), st->hc);

@@ -813,8 +813,7 @@ static uint8_t aiwn_classify_stk_op(const char *name) {
       {"StrCmp", AIWN_FAST_STRCMP},
 #endif
   };
-  for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
-    P(!strcmp(name, map[i].name), map[i].op);
+  DO(ARRAY_LEN(map), P(!strcmp(name, map[i].name), map[i].op));
   return AIWN_FAST_NONE;
 }
 
@@ -836,8 +835,7 @@ static uint8_t aiwn_classify_naked(const char *name) {
       {"GetRBP", AIWN_NAKED_I64_0}, {"Call", AIWN_NAKED_I64_1},
       {"CallArgs", AIWN_NAKED_I64_3},
   };
-  for (size_t i = 0; i < sizeof map / sizeof map[0]; i++)
-    P(!strcmp(name, map[i].name), map[i].sig);
+  DO(ARRAY_LEN(map), P(!strcmp(name, map[i].name), map[i].sig));
   return AIWN_NAKED_JS;
 }
 
@@ -991,28 +989,20 @@ EMSCRIPTEN_KEEPALIVE int64_t AiwnWasmFfiTrampoline(
         return ((int64_t (*)(int64_t))(uintptr_t)ucallee)(p);
       }
       if (nsig == AIWN_NAKED_F64_1) {
-        double d0;
-        memcpy(&d0, &a0, sizeof d0);
-        double r = ((double (*)(double))(uintptr_t)ucallee)(d0);
-        int64_t rv;
-        memcpy(&rv, &r, sizeof rv);
-        return rv;
+        double r = ((double (*)(double))(uintptr_t)ucallee)(AIWN_LOAD_AS(double, &a0));
+        return AIWN_LOAD_AS(int64_t, &r);
       }
       if (nsig == AIWN_NAKED_F64_2) {
-        double d0, d1;
-        memcpy(&d0, &a0, sizeof d0);
-        memcpy(&d1, &a1, sizeof d1);
-        double r = ((double (*)(double, double))(uintptr_t)ucallee)(d0, d1);
-        int64_t rv;
-        memcpy(&rv, &r, sizeof rv);
-        return rv;
+        double r = ((double (*)(double, double))(uintptr_t)ucallee)(
+            AIWN_LOAD_AS(double, &a0), AIWN_LOAD_AS(double, &a1));
+        return AIWN_LOAD_AS(int64_t, &r);
       }
       P(nsig == AIWN_NAKED_I64_0, ((int64_t (*)(void))(uintptr_t)ucallee)());
-      if (nsig == AIWN_NAKED_I64_1)
-        return ((int64_t (*)(void *))(uintptr_t)ucallee)((void *)(uintptr_t)a0);
-      if (nsig == AIWN_NAKED_I64_3)
-        return ((int64_t (*)(void *, int64_t, int64_t *))(uintptr_t)ucallee)(
-            (void *)(uintptr_t)a0, a1, (int64_t *)(uintptr_t)a2);
+      P(nsig == AIWN_NAKED_I64_1,
+        ((int64_t (*)(void *))(uintptr_t)ucallee)((void *)(uintptr_t)a0));
+      P(nsig == AIWN_NAKED_I64_3,
+        ((int64_t (*)(void *, int64_t, int64_t *))(uintptr_t)ucallee)(
+            (void *)(uintptr_t)a0, a1, (int64_t *)(uintptr_t)a2));
       return AiwnWasmFfiJs(callee, argc, a0, a1, a2, a3, a4, a5, a6, a7,
                            a8, a9, a10, a11, a12, a13, a14, a15);
     }

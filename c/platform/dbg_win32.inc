@@ -1,4 +1,5 @@
 // Windows debugger backend (Win64 SEH / VectoredExceptionHandler).
+#include "../aiwn_dsl.h"
 #ifndef AIWN_WIN32_PRIMITIVES_ONLY
 #include "aiwn_asm.h"
 #include "aiwn.h"
@@ -36,22 +37,12 @@ typedef struct CFuckup {
 } CFuckup;
 
 static CFuckup *GetFuckupByTask(CQue *head, void *t) {
-  CFuckup *fu;
-  for (fu = (CFuckup *)head->next; &fu->base != head;
-       fu = (CFuckup *)fu->base.next) {
-    if (fu->task == t)
-      return fu;
-  }
+  FOREACH_QUE(CFuckup, fu, head, P(fu->task == t, fu));
   return NULL;
 }
 
 static CFuckup *GetFuckupByPid(CQue *head, int64_t pid) {
-  CFuckup *fu;
-  for (fu = (CFuckup *)head->next; &fu->base != head;
-       fu = (CFuckup *)fu->base.next) {
-    if (fu->pid == pid)
-      return fu;
-  }
+  FOREACH_QUE(CFuckup, fu, head, P(fu->pid == pid, fu));
   return NULL;
 }
 
@@ -116,12 +107,9 @@ static DWORD active_tids[HARD_CORE_CNT];
 static HANDLE thread_resume_ev[HARD_CORE_CNT];
 
 static int64_t FindThreadSlotByTid(DWORD tid) {
-  for (int64_t tr = 0; tr < HARD_CORE_CNT; tr++) {
-    if (!__atomic_load_n(&active_threads[tr], __ATOMIC_ACQUIRE))
-      break;
-    if (active_tids[tr] == tid)
-      return tr;
-  }
+  DOi(tr, HARD_CORE_CNT,
+      if (!__atomic_load_n(&active_threads[tr], __ATOMIC_ACQUIRE)) break;
+      P(active_tids[tr] == tid, tr));
   return -1;
 }
 
@@ -183,21 +171,18 @@ static void AllowNext(int64_t pid) {
 }
 
 static int64_t DebuggerWait(CQue *head, int64_t *got) {
-  for (int64_t s = 0; s < HARD_CORE_CNT; s++) {
-    if (LBtr(&something_happened, s)) {
-      int64_t tid = (int64_t)active_tids[s];
-      CFuckup *fu = GetFuckupByPid(head, tid);
-      if (!fu)
-        abort();
-      while (__atomic_load_n(&fault_codes[s], __ATOMIC_ACQUIRE) == 0)
-        YieldProcessor();
-      fu->signal = fault_codes[s];
-      __atomic_store_n(&fault_codes[s], 0, __ATOMIC_RELEASE);
-      if (got)
-        *got = tid;
-      return 1;
-    }
-  }
+  DOi(s, HARD_CORE_CNT,
+      if (LBtr(&something_happened, s)) {
+        int64_t tid = (int64_t)active_tids[s];
+        CFuckup *fu = GetFuckupByPid(head, tid);
+        if (!fu) abort();
+        while (__atomic_load_n(&fault_codes[s], __ATOMIC_ACQUIRE) == 0)
+          YieldProcessor();
+        fu->signal = fault_codes[s];
+        __atomic_store_n(&fault_codes[s], 0, __ATOMIC_RELEASE);
+        if (got) *got = tid;
+        return 1;
+      });
   return 0;
 }
 
@@ -216,10 +201,10 @@ void DebuggerBegin(void) {
   static int64_t init = 0;
   int64_t is_worker = init;
   if (!init) {
-    memset(active_threads, 0, sizeof(active_threads));
-    memset(active_tids, 0, sizeof(active_tids));
-    memset(thread_resume_ev, 0, sizeof(thread_resume_ev));
-    memset(fault_codes, 0, sizeof(fault_codes));
+    ZERO_OBJ(active_threads);
+    ZERO_OBJ(active_tids);
+    ZERO_OBJ(thread_resume_ev);
+    ZERO_OBJ(fault_codes);
     debugger_mtx = CreateMutexA(NULL, FALSE, NULL);
     debugger_msg_ev = CreateEventA(NULL, FALSE, FALSE, NULL);
     QueInit(&debugger_msgs);
@@ -238,7 +223,7 @@ void DebuggerBegin(void) {
   QueInit(&fuckups);
   for (;;) {
     if (MsgPoll()) {
-      memset(buf, 0, sizeof(buf));
+      ZERO_OBJ(buf);
       ReadMsg(buf, sizeof(buf));
       void *task = NULL;
       int tid_i = 0;
@@ -265,16 +250,10 @@ void DebuggerBegin(void) {
           }
           YieldProcessor();
         }
-        switch (which) {
-        case 0:
-          fu->_regs->Rip = (DWORD64)value;
-          break;
-        case 1:
-          fu->_regs->Rsp = (DWORD64)value;
-          break;
-        case 2:
-          fu->_regs->Rbp = (DWORD64)value;
-          break;
+        SW(which) {
+        CS(0, fu->_regs->Rip = (DWORD64)value);
+        CS(1, fu->_regs->Rsp = (DWORD64)value);
+        CS(2, fu->_regs->Rbp = (DWORD64)value);
         }
         AllowNext(tid);
       } else if (!strncmp(name, "START", 5)) {
@@ -351,16 +330,15 @@ static LONG WINAPI VectorHandler(EXCEPTION_POINTERS *einfo) {
   default:
     return EXCEPTION_CONTINUE_SEARCH;
   }
-  if (!Fs || !Fs->hash_table)
-    return EXCEPTION_CONTINUE_SEARCH;
+  P(!Fs || !Fs->hash_table, EXCEPTION_CONTINUE_SEARCH);
   CONTEXT *ctx = einfo->ContextRecord;
   CFuckup *fu = (CFuckup *)calloc(1, sizeof *fu);
   int64_t sig = 0;
   QueIns(&fu->base, &fuckups);
   fu->pid = (int64_t)GetCurrentThreadId();
   fu->_regs = ctx;
-  int64_t actx[33] = {0}; /* AiwniosDbgCB copies 33 * 8 bytes */
-  memset(actx, 0, sizeof(actx));
+  int64_t actx[33]; /* AiwniosDbgCB copies 33 * 8 bytes */
+  ZERO_OBJ(actx);
   actx[0] = (int64_t)ctx->Rip;
   actx[1] = (int64_t)ctx->Rsp;
   actx[2] = (int64_t)ctx->Rbp;

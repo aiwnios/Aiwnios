@@ -1,3 +1,5 @@
+#include "../aiwn_dsl.h"
+
 #ifndef AIWN_WIN32_SKIP_TIMER_TYPES
 typedef LONG AIWN_NTSTATUS;
 #ifndef STATUS_SUCCESS
@@ -109,8 +111,7 @@ static bool WinTimerCreate(WinTimer *t) {
 
 static bool WinTimerSet(const WinTimer *t, int64_t due_100ns,
                         int64_t period_100ns) {
-  if (!t->handle)
-    return false;
+  P(!t->handle, false);
   LARGE_INTEGER due = {.QuadPart = due_100ns};
   if (t->is_timer2) {
     LARGE_INTEGER period = {.QuadPart = period_100ns};
@@ -127,8 +128,7 @@ static bool WinTimerSet(const WinTimer *t, int64_t due_100ns,
 }
 
 static void WinTimerCancel(const WinTimer *t) {
-  if (!t->handle)
-    return;
+  PV(!t->handle);
   if (t->is_timer2) {
     AIWN_T2_CANCEL_PARAMETERS params = {0};
     pNtCancelTimer2(t->handle, &params);
@@ -179,10 +179,7 @@ static bool EnsureCoreSleepHandles(CCPU *c) {
 
 void MPSleepHP(int64_t us) {
   CCPU *c = &cores[core_num];
-  if (LBtr(&c->no_sleep, 0))
-    return;
-  if (us <= 0)
-    return;
+  PV(LBtr(&c->no_sleep, 0) || us <= 0);
   if (!EnsureCoreSleepHandles(c)) {
     LARGE_INTEGER delay = {.QuadPart = -us * 10};
     NtDelayExecution(FALSE, &delay);
@@ -227,8 +224,7 @@ void MPSleepHP(int64_t us) {
 }
 
 void MPAwake(int64_t c) {
-  if (c < 0 || c >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(c < 0 || c >= (int64_t)ARRAY_LEN(cores));
   CCPU *core = &cores[c];
   LBts(&core->no_sleep, 0);
   int64_t expected = WIN_SLEEP_WAITING;
@@ -240,15 +236,14 @@ void MPAwake(int64_t c) {
 
 #ifndef AIWN_WIN32_PRIMITIVES_ONLY
 static void WinBoostThreadPriority(HANDLE thread) {
-  if (!thread)
-    return;
+  PV(!thread);
   if (!SetThreadPriority(thread, THREAD_PRIORITY_HIGHEST))
     SetThreadPriority(thread, THREAD_PRIORITY_ABOVE_NORMAL);
 }
 
 /* One bit per core; cores[] has 128 entries, so one int64_t was too small.
  * Written under pf_prof_lock, read lock-free by the sampler thread. */
-#define PF_PROF_WORDS ((sizeof cores / sizeof *cores + 63) / 64)
+#define PF_PROF_WORDS ((ARRAY_LEN(cores) + 63) / 64)
 static uint64_t pf_prof_active[PF_PROF_WORDS];
 static inline int pf_prof_is_active(int64_t c) {
   return (int)((__atomic_load_n(&pf_prof_active[c >> 6], __ATOMIC_ACQUIRE) >>
@@ -262,9 +257,7 @@ static inline void pf_prof_set(int64_t c, int on) {
     __atomic_fetch_and(&pf_prof_active[c >> 6], ~bit, __ATOMIC_RELEASE);
 }
 static inline int pf_prof_any(void) {
-  for (size_t w = 0; w < PF_PROF_WORDS; w++)
-    if (__atomic_load_n(&pf_prof_active[w], __ATOMIC_ACQUIRE))
-      return 1;
+  DO(PF_PROF_WORDS, P(__atomic_load_n(&pf_prof_active[i], __ATOMIC_ACQUIRE), 1));
   return 0;
 }
 static WinTimer pf_prof_timer;
@@ -290,8 +283,7 @@ int64_t GetTicksHP(void) {
   InitOnceExecuteOnce(&win_qpc_once, WinInitQpc, NULL, NULL);
   LARGE_INTEGER t;
   QueryPerformanceCounter(&t);
-  if (win_qpc_freq.QuadPart <= 0) /* QPC is documented never to fail on XP+. */
-    return 0;
+  P(win_qpc_freq.QuadPart <= 0, 0); /* QPC is documented never to fail on XP+. */
   return (t.QuadPart - win_qpc_start.QuadPart) * 1e6 / win_qpc_freq.QuadPart;
 }
 
@@ -301,8 +293,7 @@ static DWORD WINAPI WinCoreEntry(LPVOID arg) {
 }
 
 void SpawnCore(void *fp, void *gs, int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   CHashTable *parent_table = 0;
   if (Fs)
     parent_table = Fs->hash_table;
@@ -347,11 +338,9 @@ void ForceYield0(void) {
 }
 
 void InteruptCore(int64_t core) {
-  if (core < 0 || core >= (int64_t)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
   HANDLE thread = cores[core].thread;
-  if (!thread || SuspendThread(thread) == (DWORD)-1)
-    return;
+  PV(!thread || SuspendThread(thread) == (DWORD)-1);
 
   CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
   /* The saved stack and instruction pointers are valid only after retrieval
@@ -403,8 +392,7 @@ int64_t mp_cnt(void) {
 }
 
 void __ShutdownCore(int core) {
-  if (core < 0 || core >= (int)(sizeof cores / sizeof *cores))
-    return;
+  PV(core < 0 || core >= (int)ARRAY_LEN(cores));
   TerminateThread(cores[core].thread, 0);
 }
 
@@ -422,30 +410,22 @@ static void WinProfTramp(void) {
 }
 
 static void WinProfSampleAll(void) {
-  int64_t n = __atomic_load_n(&nproc, __ATOMIC_ACQUIRE);
-  if (n > (int64_t)(sizeof cores / sizeof *cores))
-    n = (int64_t)(sizeof cores / sizeof *cores);
-  for (int i = 0; i < n; ++i) {
-    if (!pf_prof_is_active(i))
-      continue;
-    CCPU *c = cores + i;
-    if (!c->thread || !c->alt_stack || !c->profiler_int)
-      continue;
-    if (GetTicksHP() < c->next_prof_int)
-      continue;
-    if (SuspendThread(c->thread) == (DWORD)-1)
-      continue;
-    CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
-    if (!GetThreadContext(c->thread, &ctx))
-      goto secular;
-    /* Win11 ASLR places executables and fallback heaps above 2 GiB
-     * (INT32_MAX); accept all canonical Win64 user-mode addresses and skip
-     * only null/kernel/re-entrant trampoline samples. */
-    if (!ctx.Rip || ctx.Rip >= 0x0000800000000000ULL)
-      goto secular;
-    if (ctx.Rsp >= (uint64_t)(uintptr_t)c->alt_stack &&
-        ctx.Rsp < (uint64_t)(uintptr_t)c->alt_stack + 65536ULL)
-      goto secular;
+  int64_t n = AIWN_MIN(__atomic_load_n(&nproc, __ATOMIC_ACQUIRE),
+                       (int64_t)ARRAY_LEN(cores));
+  DO(n,
+     if (!pf_prof_is_active(i)) continue;
+     CCPU *c = cores + i;
+     if (!c->thread || !c->alt_stack || !c->profiler_int) continue;
+     if (GetTicksHP() < c->next_prof_int) continue;
+     if (SuspendThread(c->thread) == (DWORD)-1) continue;
+     CONTEXT ctx = {.ContextFlags = CONTEXT_FULL};
+     PG(!GetThreadContext(c->thread, &ctx), secular);
+     /* Win11 ASLR places executables and fallback heaps above 2 GiB
+      * (INT32_MAX); accept all canonical Win64 user-mode addresses and skip
+      * only null/kernel/re-entrant trampoline samples. */
+     PG(!ctx.Rip || ctx.Rip >= 0x0000800000000000ULL, secular);
+     PG(ctx.Rsp >= (uint64_t)(uintptr_t)c->alt_stack &&
+            ctx.Rsp < (uint64_t)(uintptr_t)c->alt_stack + 65536ULL, secular);
     c->ctx = ctx;
     ctx.Rsp = (uint64_t)c->alt_stack + 65536;
     *(uint64_t *)(ctx.Rsp -= 8) = ctx.Rip;
@@ -454,7 +434,7 @@ static void WinProfSampleAll(void) {
   secular:
     ResumeThread(c->thread);
     c->next_prof_int = c->profiler_freq + GetTicksHP();
-  }
+  );
 }
 
 static DWORD WINAPI WinProfThread(LPVOID arg) {
@@ -471,8 +451,7 @@ static DWORD WINAPI WinProfThread(LPVOID arg) {
 }
 
 void MPSetProfilerInt(void *fp, int c, int64_t f) {
-  if (c < 0 || c >= GUEST_CPU_LIMIT)
-    return;
+  PV(!AIWN_BETWEEN(c, 0, GUEST_CPU_LIMIT - 1));
   CCPU *core = cores + c;
   AcquireSRWLockExclusive(&pf_prof_lock);
   if (fp) {

@@ -49,8 +49,7 @@ static int aiwn_env_flag(const char *name, int zero_is_false) {
 
 static int aiwn_env_bool(const char *name, int defval) {
   const char *v = getenv(name);
-  if (!v)
-    return defval;
+  P(!v, defval);
   return strcmp(v, "0") != 0 ? 1 : 0;
 }
 
@@ -62,18 +61,18 @@ static int aiwn_env_int(const char *name, int defval) {
 #if AIWN_ARCH_E2K
 static int aiwn_e2k_env_bool(const char *name, int defval) {
   const char *opt = getenv(name);
-  if (!opt || !*opt) return defval;
-  if (!strcmp(opt, "0") || !strcmp(opt, "off") || !strcmp(opt, "false")) return 0;
-  if (!strcmp(opt, "1") || !strcmp(opt, "on") || !strcmp(opt, "true")) return 1;
+  P(!opt || !*opt, defval);
+  P(!strcmp(opt, "0") || !strcmp(opt, "off") || !strcmp(opt, "false"), 0);
+  P(!strcmp(opt, "1") || !strcmp(opt, "on") || !strcmp(opt, "true"), 1);
   return defval;
 }
 static unsigned aiwn_e2k_hard_factor(const char *opt) {
-  if (!opt) return 0;
-  if (!strcmp(opt, "hard2")) return 2;
-  if (!strcmp(opt, "hard4")) return 4;
-  if (!strcmp(opt, "hard8")) return 8;
-  if (!strcmp(opt, "hard16")) return 16;
-  if (!strcmp(opt, "hard32")) return 32;
+  P(!opt, 0);
+  P(!strcmp(opt, "hard2"), 2);
+  P(!strcmp(opt, "hard4"), 4);
+  P(!strcmp(opt, "hard8"), 8);
+  P(!strcmp(opt, "hard16"), 16);
+  P(!strcmp(opt, "hard32"), 32);
   return 0;
 }
 #endif
@@ -136,9 +135,8 @@ static AiwnEnv aiwn_env_snapshot(void) {
         uint64_t m = 0;
         if (strcmp(af, "0") != 0 && strcmp(af, "none") != 0) {
           int all = strstr(af, "all") != NULL;
-          for (size_t i = 0; i < sizeof feats / sizeof feats[0]; i++)
-            if (all || strstr(af, feats[i].name))
-              m |= feats[i].mask;
+          DO(ARRAY_LEN(feats),
+             if (all || strstr(af, feats[i].name)) m |= feats[i].mask);
           if (strstr(af, "cross_all"))
             m |= UINT64_C(0x10000f); /* bits 0,1,2,3,20 */
         }
@@ -197,9 +195,9 @@ static AiwnEnv aiwn_env_snapshot(void) {
             {"AIWN_E2K_HW_LOOP", AIWN_E2K_DEFAULT_HW_LOOP, AIR_E2K_OPT_HW_LOOP},
         };
         uint32_t f = 0;
-        for (size_t i = 0; i < sizeof e2k_flags / sizeof e2k_flags[0]; i++)
-          if (aiwn_e2k_env_bool(e2k_flags[i].name, e2k_flags[i].def))
-            f |= e2k_flags[i].bit;
+        DO(ARRAY_LEN(e2k_flags),
+           if (aiwn_e2k_env_bool(e2k_flags[i].name, e2k_flags[i].def))
+             f |= e2k_flags[i].bit);
         const char *sched_opt = getenv("AIWN_E2K_SCHED_LEVEL");
         int lvl = AIWN_E2K_DEFAULT_SCHED_LEVEL;
         if (sched_opt && *sched_opt) {
@@ -367,14 +365,10 @@ static int aiwn_env_no_avx(void) { return aiwn_env_snapshot().no_avx; }
 static const char *aiwn_compile_dbg_name(const char *name,
                                          const CLIrArray *ir, uint32_t n) {
   static _Thread_local char buf[64];
-  if (name && *name)
-    return name;
+  P(name && *name, name);
   int64_t line = 0;
-  for (uint32_t i = 1; i < n; i++)
-    if (CL_IrNode(ir, i)->line) {
-      line = CL_IrNode(ir, i)->line;
-      break;
-    }
+  DOr(i, 1, n,
+      if (CL_IrNode(ir, i)->line) { line = CL_IrNode(ir, i)->line; break; });
   if (line)
     snprintf(buf, sizeof buf, "__stmt_%lld", (long long)line);
   else
@@ -387,8 +381,7 @@ static const char *aiwn_compile_dbg_name(const char *name,
 static int64_t aiwn_stk_set_aot_fun_name(int64_t *stk) {
   CCmpCtrl *cc = (CCmpCtrl *)(uintptr_t)stk[0];
   const char *name = (const char *)(uintptr_t)stk[1];
-  if (!cc)
-    return 0;
+  P(!cc, 0);
   free((void *)(uintptr_t)cc->backend_user_data0);
   cc->backend_user_data0 =
       (name && *name) ? (int64_t)(uintptr_t)strdup(name) : 0;
@@ -411,18 +404,17 @@ int32_t CL_GetOptLevel(int32_t which) {
   return (which >= 0 && which < 2) ? aiwn_opt_level[which] : -1;
 }
 int32_t CL_OptLevelFromName(const char *name) {
-  if (!name)
-    return -1;
+  P(!name, -1);
   char lower[16];
   size_t i = 0;
   for (; i < sizeof lower - 1 && name[i]; i++) {
     unsigned char ch = (unsigned char)name[i];
-    lower[i] = (char)((ch >= 'A' && ch <= 'Z') ? ch + ('a' - 'A') : ch);
+    lower[i] = (char)(AIWN_BETWEEN(ch, 'A', 'Z') ? ch + ('a' - 'A') : ch);
   }
   lower[i] = 0;
-  if (!strcmp(lower, "none")) return 0;
-  if (!strcmp(lower, "speed")) return 1;
-  if (!strcmp(lower, "speed_and_size")) return 2;
+  P(!strcmp(lower, "none"), 0);
+  P(!strcmp(lower, "speed"), 1);
+  P(!strcmp(lower, "speed_and_size"), 2);
   return -1;
 }
 
@@ -497,16 +489,14 @@ typedef struct {
 static int is_f64(int raw) { return raw == RT_F64; }
 
 static int64_t f64_byte_offset(uint64_t bits, int *ok) {
-  double d;
-  memcpy(&d, &bits, sizeof d);
+  double d = AIWN_LOAD_AS(double, &bits);
   *ok = isfinite(d) && d == floor(d) && d >= (double)INT64_MIN &&
         d < 9223372036854775808.0;
   return *ok ? (int64_t)d : 0;
 }
 
 static int raw_unsigned(int raw) {
-  return raw == RT_U8i || raw == RT_U16i || raw == RT_U32i || raw == RT_U64i ||
-         raw == RT_PTR;
+  return AIWN_IN(raw, RT_U8i, RT_U16i, RT_U32i, RT_U64i, RT_PTR);
 }
 
 static int atomic_width(int raw) {
@@ -523,7 +513,7 @@ static int raw_bytes(int raw) { return raw == RT_U0 ? 0 : atomic_width(raw); }
 static size_t align_up(size_t v, size_t a) { return (v + a - 1) & ~(a - 1); }
 
 static int is_relcmp(int ty) {
-  return ty == IC_LT || ty == IC_GT || ty == IC_LE || ty == IC_GE;
+  return AIWN_IN(ty, IC_LT, IC_GT, IC_LE, IC_GE);
 }
 
 static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
@@ -578,8 +568,7 @@ static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
 // Call target and signature resolution helpers.
 // ---------------------------------------------------------------------------
 static int aiwn_valid_call_target(void *p, int wasm_aot) {
-  if (!p || p == (void *)(uintptr_t)UINT64_MAX || p == CL_DoNothingAddr())
-    return 0;
+  P(!p || p == (void *)(uintptr_t)UINT64_MAX || p == CL_DoNothingAddr(), 0);
 #if AIWN_ARCH_WASM
   if (wasm_aot) {
     uint64_t ip = (uint64_t)(uintptr_t)p;
@@ -602,8 +591,7 @@ static int fun_is_vargs(CHashFun *fn) {
 }
 static int fun_arg_raws(CHashFun *fn, int *out, int max) {
   int n = 0;
-  if (!fn)
-    return 0;
+  P(!fn, 0);
   for (CMemberLst *m = fn->base.members_lst; m && n < max; m = m->next, n++)
     out[n] = m->member_class ? m->member_class->raw_type : RT_I64i;
   return n;
@@ -632,15 +620,12 @@ static void fnsig_grow(void) {
   FnSig *p = calloc(cap, sizeof *p);
   if (!p)
     FAIL("out of memory");
-  for (size_t i = 0; i < aiwn_fnsig_cap; i++) {
-    FnSig s = aiwn_fnsigs[i];
-    if (!s.addr)
-      continue;
-    size_t h = fnsig_hash(s.addr, cap - 1);
-    while (p[h].addr)
-      h = (h + 1) & (cap - 1);
-    p[h] = s;
-  }
+  DO(aiwn_fnsig_cap,
+     FnSig s = aiwn_fnsigs[i];
+     if (!s.addr) continue;
+     size_t h = fnsig_hash(s.addr, cap - 1);
+     while (p[h].addr) h = (h + 1) & (cap - 1);
+     p[h] = s);
   free(aiwn_fnsigs);
   aiwn_fnsigs = p;
   aiwn_fnsig_cap = cap;
@@ -649,8 +634,7 @@ aiwn_fail:
 }
 
 static void fnsig_add(uint64_t addr, int nargs, uint64_t f64mask, int vararg) {
-  if (!addr)
-    return;
+  PV(!addr);
   if ((aiwn_fnsig_n + 1) * 10 >= aiwn_fnsig_cap * 7)
     fnsig_grow();
   size_t mask = aiwn_fnsig_cap - 1, h = fnsig_hash(addr, mask);
@@ -663,8 +647,7 @@ static void fnsig_add(uint64_t addr, int nargs, uint64_t f64mask, int vararg) {
 }
 
 static const FnSig *fnsig_find(uint64_t addr) {
-  if (!addr || !aiwn_fnsig_cap)
-    return NULL;
+  P(!addr || !aiwn_fnsig_cap, NULL);
   size_t mask = aiwn_fnsig_cap - 1, h = fnsig_hash(addr, mask);
   while (aiwn_fnsigs[h].addr) {
     if (aiwn_fnsigs[h].addr == addr)
@@ -694,12 +677,10 @@ static AiwnWasmSlot *aiwn_slots;
 static int aiwn_slots_n, aiwn_slots_cap;
 
 static int aiwn_wasm_grow(void **ptr, int *cap, int n, size_t elem) {
-  if (n < *cap)
-    return 1;
+  P(n < *cap, 1);
   int nc = *cap ? *cap * 2 : 64;
   void *np = realloc(*ptr, (size_t)nc * elem);
-  if (!np)
-    return 0;
+  P(!np, 0);
   *ptr = np;
   *cap = nc;
   return 1;
@@ -714,16 +695,14 @@ void CL_AotBundleBegin(void) {
 int CL_AotBundleActive(void) { return aiwn_aot_bundle; }
 uint64_t CL_AotBundleBase(void) { return AIWN_WASM_BUNDLE_BASE; }
 void CL_AotFuncAdd(const char *name, uint64_t index) {
-  if (!name || !*name)
-    return;
-  for (int i = 0; i < aiwn_funcs_n; i++)
-    if (!strcmp(aiwn_funcs[i].name, name)) {
-      aiwn_funcs[i].index = index;
-      return;
-    }
-  if (!aiwn_wasm_grow((void **)&aiwn_funcs, &aiwn_funcs_cap, aiwn_funcs_n,
-                      sizeof *aiwn_funcs))
-    return;
+  PV(!name || !*name);
+  DO(aiwn_funcs_n,
+     if (!strcmp(aiwn_funcs[i].name, name)) {
+       aiwn_funcs[i].index = index;
+       return;
+     });
+  PV(!aiwn_wasm_grow((void **)&aiwn_funcs, &aiwn_funcs_cap, aiwn_funcs_n,
+                     sizeof *aiwn_funcs));
   aiwn_funcs[aiwn_funcs_n++] = (AiwnWasmFun){strdup(name), index};
 }
 int CL_AotFuncCount(void) { return aiwn_funcs_n; }
@@ -743,9 +722,8 @@ uint8_t *CL_AotBundleFinish(size_t *len, int *nfuncs) {
 
 void CL_AotSlotReset(void) { aiwn_slots_n = 0; }
 void CL_AotSlotAdd(const char *name, void *address) {
-  if (!address || !aiwn_wasm_grow((void **)&aiwn_slots, &aiwn_slots_cap,
-                                  aiwn_slots_n, sizeof *aiwn_slots))
-    return;
+  PV(!address || !aiwn_wasm_grow((void **)&aiwn_slots, &aiwn_slots_cap,
+                                 aiwn_slots_n, sizeof *aiwn_slots));
   aiwn_slots[aiwn_slots_n++] =
       (AiwnWasmSlot){name && *name ? strdup(name) : NULL, address};
 }

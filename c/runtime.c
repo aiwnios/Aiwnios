@@ -7,6 +7,7 @@
 /* Core C runtime helpers: task bootstrap, host exception pads, symbol lookup,
  * and cached environment toggles. */
 #include "aiwn_arch.h"
+#include "aiwn_dsl.h"
 #include "aiwn_asm.h"
 #include "aiwn.h"
 #include "aiwn_hash.h"
@@ -35,7 +36,7 @@ void TaskExit(void) {
 void TaskInit(CTask *task, void *addr, int64_t stk_sz) {
   if (!stk_sz)
     stk_sz = 512 * (1 << 9);
-  memset(task, 0, sizeof(CTask));
+  ZERO_OBJ(*task);
   task->heap = HeapCtrlInit(NULL, task, 0);
   task->code_heap = HeapCtrlInit(NULL, task, 1);
 #if AIWN_ARCH_WASM
@@ -97,14 +98,11 @@ int64_t AIWNIOS_enter_try(void) {
 #else
 int AiwnE2kTryThrow(uint64_t code) {
   AirE2kThread *t = air_e2k_thread();
-  if (!t->active || !Fs || !Fs->hash_table)
-    return 0;
-  if (t->pending.pc || t->stop)
-    return 1;
+  P(!t->active || !Fs || !Fs->hash_table, 0);
+  P(t->pending.pc || t->stop, 1);
   CHashExport *handler =
       (CHashExport *)HashFind("throw", Fs->hash_table, HTT_EXPORT_SYS_SYM, 1);
-  if (!handler || !handler->val)
-    return 0;
+  P(!handler || !handler->val, 0);
   /* HolyC throw() copies its pad before freeing the handler.  The inner
    * gateway retires first; the outer C import returns immediately so its own
    * gateway resumes the saved guest PC. */
@@ -295,7 +293,7 @@ static int pgo_session_inited;
 static atomic_int pgo_use_warned;
 
 static void pgo_session_ensure_init(void) {
-  if (__atomic_load_n(&pgo_session_inited, __ATOMIC_ACQUIRE)) return;
+  PV(__atomic_load_n(&pgo_session_inited, __ATOMIC_ACQUIRE));
   while (__atomic_exchange_n(&pgo_session_lock, 1u, __ATOMIC_ACQUIRE) != 0u) {
   }
   if (!pgo_session_inited) {
@@ -319,13 +317,13 @@ int AiwnPgoAllocCounters(const char *name, uint32_t nb, uint64_t cfg_hash,
 }
 
 void AiwnPgoSaveMap(const char *drive) {
-  if (!AiwnPgoInstrumentEnabled() || !drive) return;
+  PV(!AiwnPgoInstrumentEnabled() || !drive);
   pgo_session_ensure_init();
-  if (!pgo_session.map.count) return;
+  PV(!pgo_session.map.count);
 
   size_t plen = strlen(drive) + sizeof "/HCRT2.BIN";
   char *path = (char *)malloc(plen);
-  if (!path) return;
+  PV(!path);
   snprintf(path, plen, "%s/HCRT2.BIN", drive);
 
   size_t trailer_bytes = 0;
@@ -340,17 +338,17 @@ void AiwnPgoSaveMap(const char *drive) {
 }
 
 void AiwnPgoBindHcrt(const void *image, size_t size) {
-  if (!image || size < AIR_PGO_MAP_FOOTER_SIZE) return;
+  PV(!image || size < AIR_PGO_MAP_FOOTER_SIZE);
   pgo_session_ensure_init();
-  if (pgo_session.map.count != 0) return;
+  PV(pgo_session.map.count != 0);
   (void)air_pgo_map_deserialize(&pgo_session.map, image, size);
 }
 
 void AiwnPgoFlushProfile(void) {
   const char *path = pgo_env_get().gen_path;
-  if (!path) return;
+  PV(!path);
   pgo_session_ensure_init();
-  if (!pgo_session.map.count) return;
+  PV(!pgo_session.map.count);
 
   AirPgoFlushStats st = {0};
   int ok = air_pgo_session_flush(&pgo_session, path, &st);
@@ -374,19 +372,18 @@ static AirPgoProfile *pgo_use_ensure_loaded(void) {
 }
 
 int AiwnPgoAttach(AirFunction *f, const char *name, AirPgoHints *hints_out) {
-  if (!AiwnPgoUseEnabled() || !f || !name || !*name || !f->nb || !hints_out)
-    return 0;
+  P(!AiwnPgoUseEnabled() || !f || !name || !*name || !f->nb || !hints_out, 0);
   (void)pgo_use_ensure_loaded();
   return air_pgo_session_attach(&pgo_session, f, name, hints_out);
 }
 
 AirPgoProfile *AiwnPgoUseProfile(void) {
-  if (!AiwnPgoUseEnabled()) return NULL;
+  P(!AiwnPgoUseEnabled(), NULL);
   return pgo_use_ensure_loaded();
 }
 
 void AiwnPgoReportUseStats(void) {
-  if (!AiwnPgoUseEnabled() || !AiwnPgoTraceEnabled()) return;
+  PV(!AiwnPgoUseEnabled() || !AiwnPgoTraceEnabled());
   pgo_session_ensure_init();
   AirPgoUseStats st = {0};
   air_pgo_session_use_stats(&pgo_session, &st);
@@ -460,19 +457,10 @@ static uint8_t *WriteSample(uint8_t *out, int8_t v) {
     big = SDL_AUDIO_ISSIGNED(have.format) ? scaled : half + scaled;
   }
   if (SDL_AUDIO_ISBIGENDIAN(have.format))
-    switch (bitsz) {
-    case 2: {
-      uint16_t b = __builtin_bswap16(big);
-      __builtin_memcpy(&big, &b, 2);
-    } break;
-    case 4: {
-      uint32_t b = __builtin_bswap32(big);
-      __builtin_memcpy(&big, &b, 4);
-    } break;
-    case 8: {
-      uint64_t b = __builtin_bswap64(big);
-      __builtin_memcpy(&big, &b, 8);
-    } break;
+    SW(bitsz) {
+    CS(2, AIWN_STORE_AS(uint16_t, &big, __builtin_bswap16((uint16_t)big)));
+    CS(4, AIWN_STORE_AS(uint32_t, &big, __builtin_bswap32((uint32_t)big)));
+    CS(8, AIWN_STORE_AS(uint64_t, &big, __builtin_bswap64((uint64_t)big)));
     }
   __builtin_memcpy(out, &big, bitsz);
   out += bitsz;
@@ -481,19 +469,16 @@ static uint8_t *WriteSample(uint8_t *out, int8_t v) {
 static void AudioCB(void *ul, Uint8 *out, int len) {
   unsigned int i, i2;
   int bits = SDL_AUDIO_BITSIZE(have.format);
-  if (!have.channels || !have.freq || !bits)
-    return;
+  PV(!have.channels || !have.freq || !bits);
+  (void)i;
+  (void)i2;
   int64_t f = atomic_load_explicit(&freq, memory_order_relaxed);
   int64_t fpb = len / have.channels / (bits / 8);
-  for (i = 0; i < fpb; i++) {
-    double t = (double)++sample / have.freq;
-    double amp = sin(2.0 * M_PI * t * f);
-    int64_t maxed = copysign(127, amp);
-    if (!f)
-      maxed = 0;
-    for (i2 = 0; i2 != have.channels; i2++)
-      out = WriteSample(out, maxed);
-  }
+  DO(fpb,
+     double t = (double)++sample / have.freq;
+     double amp = sin(2.0 * M_PI * t * f);
+     int64_t maxed = f ? (int64_t)copysign(127, amp) : 0;
+     DOi(ch, have.channels, out = WriteSample(out, (int8_t)maxed)));
 }
 void SndFreq(int64_t f) {
   atomic_store_explicit(&freq, f, memory_order_relaxed);
@@ -505,8 +490,7 @@ void SndFreq(int64_t f) {
 static int audio_init = 0;
 void InitSound(void) {
   SDL_AudioSpec want;
-  if (0 > SDL_Init(SDL_INIT_AUDIO))
-    return;
+  PV(0 > SDL_Init(SDL_INIT_AUDIO));
   audio_init = 1;
   want = (SDL_AudioSpec){0};
   want.freq = 24000;
@@ -524,8 +508,7 @@ void InitSound(void) {
 }
 
 void DeinitSound(void) {
-  if (!audio_init)
-    return;
+  PV(!audio_init);
   SDL_PauseAudioDevice(output, 1);
   SDL_CloseAudioDevice(output);
 }

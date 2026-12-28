@@ -16,6 +16,8 @@
 //       trees and L1 completely unmodified, and inserts/erases/lookups are
 //       strictly O(log N) with zero per-insert heap allocations.
 
+#include "../aiwn_dsl.h"
+
 typedef struct CMemPair {
   int64_t len;
   int fd;
@@ -133,23 +135,21 @@ static void wx_l1_publish(const WxPairRec *rec, uint64_t active_cnt) {
   int empty_slot = -1;
   int lru_slot = 0;
   uint32_t min_epoch = UINT32_MAX;
-  for (int i = 0; i < WX_L1_CAP; i++) {
-    uintptr_t slen = __atomic_load_n(&wx_l1.slots[i].len, __ATOMIC_RELAXED);
-    if (slen == 0) {
-      if (empty_slot < 0)
-        empty_slot = i;
-      continue;
-    }
-    if (__atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED) == rec->rx) {
-      match_slot = i;
-      break;
-    }
-    uint32_t ue = __atomic_load_n(&wx_l1.slots[i].used_epoch, __ATOMIC_RELAXED);
-    if (ue < min_epoch) {
-      min_epoch = ue;
-      lru_slot = i;
-    }
-  }
+  DO(WX_L1_CAP,
+     uintptr_t slen = __atomic_load_n(&wx_l1.slots[i].len, __ATOMIC_RELAXED);
+     if (slen == 0) {
+       if (empty_slot < 0) empty_slot = (int)i;
+       continue;
+     }
+     if (__atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED) == rec->rx) {
+       match_slot = (int)i;
+       break;
+     }
+     uint32_t ue = __atomic_load_n(&wx_l1.slots[i].used_epoch, __ATOMIC_RELAXED);
+     if (ue < min_epoch) {
+       min_epoch = ue;
+       lru_slot = (int)i;
+     });
   int victim =
       match_slot >= 0 ? match_slot : (empty_slot >= 0 ? empty_slot : lru_slot);
 
@@ -173,16 +173,15 @@ static void wx_l1_invalidate_rx(uintptr_t rx, uint64_t active_cnt) {
   uint64_t next_epoch = __atomic_load_n(&wx_l1.miss_epoch, __ATOMIC_RELAXED) + 1;
   __atomic_store_n(&wx_l1.miss_epoch, next_epoch, __ATOMIC_RELAXED);
   __atomic_store_n(&wx_l1.active_count, active_cnt, __ATOMIC_RELAXED);
-  for (int i = 0; i < WX_L1_CAP; i++) {
-    if (__atomic_load_n(&wx_l1.slots[i].len, __ATOMIC_RELAXED) != 0 &&
-        __atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED) == rx) {
-      __atomic_store_n(&wx_l1.slots[i].len, 0, __ATOMIC_RELAXED);
-      __atomic_store_n(&wx_l1.slots[i].rx, 0, __ATOMIC_RELAXED);
-      __atomic_store_n(&wx_l1.slots[i].rw, 0, __ATOMIC_RELAXED);
-      __atomic_store_n(&wx_l1.slots[i].fd, 0, __ATOMIC_RELAXED);
-      __atomic_store_n(&wx_l1.slots[i].used_epoch, 0, __ATOMIC_RELAXED);
-    }
-  }
+  DO(WX_L1_CAP,
+     if (__atomic_load_n(&wx_l1.slots[i].len, __ATOMIC_RELAXED) != 0 &&
+         __atomic_load_n(&wx_l1.slots[i].rx, __ATOMIC_RELAXED) == rx) {
+       __atomic_store_n(&wx_l1.slots[i].len, 0, __ATOMIC_RELAXED);
+       __atomic_store_n(&wx_l1.slots[i].rx, 0, __ATOMIC_RELAXED);
+       __atomic_store_n(&wx_l1.slots[i].rw, 0, __ATOMIC_RELAXED);
+       __atomic_store_n(&wx_l1.slots[i].fd, 0, __ATOMIC_RELAXED);
+       __atomic_store_n(&wx_l1.slots[i].used_epoch, 0, __ATOMIC_RELAXED);
+     });
   wx_l1_seq_end(s);
 }
 
@@ -253,17 +252,14 @@ static inline int wx_l1_lookup(uintptr_t addr, int is_rw, CMemPair *out) {
 
 static int wx_pairs_ensure(int32_t need) {
   int32_t avail = wx_pairs_free_count + (wx_pairs_cap - wx_pairs_hi);
-  if (avail >= need)
-    return 1;
+  P(avail >= need, 1);
   int32_t new_cap = wx_pairs_cap ? wx_pairs_cap * 2 : 64;
   while (wx_pairs_free_count + (new_cap - wx_pairs_hi) < need) {
-    if (new_cap > INT32_MAX / 2)
-      return 0;
+    P(new_cap > INT32_MAX / 2, 0);
     new_cap *= 2;
   }
   WxPairRec *grown = (WxPairRec *)realloc(wx_pairs, (size_t)new_cap * sizeof(WxPairRec));
-  if (!grown)
-    return 0;
+  P(!grown, 0);
   wx_pairs = grown;
   wx_pairs_cap = new_cap;
   return 1;
@@ -299,17 +295,14 @@ static void wx_pairs_free(uint32_t idx) {
 
 static int wx_bt_ensure(WxBTree *t, int32_t need) {
   int32_t avail = t->free_count + (t->cap - t->alloc_hi);
-  if (avail >= need)
-    return 1;
+  P(avail >= need, 1);
   int32_t new_cap = t->cap ? t->cap * 2 : 32;
   while (t->free_count + (new_cap - t->alloc_hi) < need) {
-    if (new_cap > INT32_MAX / 2)
-      return 0;
+    P(new_cap > INT32_MAX / 2, 0);
     new_cap *= 2;
   }
   WxBTreeNode *grown = (WxBTreeNode *)realloc(t->nodes, (size_t)new_cap * sizeof(WxBTreeNode));
-  if (!grown)
-    return 0;
+  P(!grown, 0);
   t->nodes = grown;
   t->cap = new_cap;
   return 1;
@@ -344,8 +337,7 @@ static inline void wx_bt_copy_kv(WxBTreeNode *dst, int di,
 }
 
 static inline void wx_bt_shift_kv(WxBTreeNode *n, int dst, int src, int count) {
-  if (count <= 0)
-    return;
+  PV(count <= 0);
   memmove(&n->start[dst], &n->start[src], (size_t)count * sizeof(n->start[0]));
   memmove(&n->len[dst], &n->len[src], (size_t)count * sizeof(n->len[0]));
   memmove(&n->pair_idx[dst], &n->pair_idx[src],
@@ -354,8 +346,7 @@ static inline void wx_bt_shift_kv(WxBTreeNode *n, int dst, int src, int count) {
 
 static inline void wx_bt_copy_kv_n(WxBTreeNode *dst, int di,
                                    const WxBTreeNode *src, int si, int count) {
-  if (count <= 0)
-    return;
+  PV(count <= 0);
   memcpy(&dst->start[di], &src->start[si], (size_t)count * sizeof(dst->start[0]));
   memcpy(&dst->len[di], &src->len[si], (size_t)count * sizeof(dst->len[0]));
   memcpy(&dst->pair_idx[di], &src->pair_idx[si],
@@ -383,8 +374,7 @@ static int32_t wx_bt_find(const WxBTree *t, uintptr_t addr) {
     int i = wx_bt_bound(n, addr, 1);
     if (i > 0 && (addr - n->start[i - 1]) < n->len[i - 1])
       return (int32_t)n->pair_idx[i - 1];
-    if (n->is_leaf)
-      return -1;
+    P(n->is_leaf, -1);
     cur = n->child[i];
   }
   return -1;
@@ -550,8 +540,7 @@ static void wx_bt_remove_from_node(WxBTree *t, int32_t x_idx, uintptr_t key) {
     return;
   }
 
-  if (x->is_leaf)
-    return;
+  PV(x->is_leaf);
   int at_end = (idx == (int)x->count);
   if (t->nodes[x->child[idx]].count < WX_BT_T)
     wx_bt_fill(t, x_idx, idx);
@@ -559,8 +548,7 @@ static void wx_bt_remove_from_node(WxBTree *t, int32_t x_idx, uintptr_t key) {
 }
 
 static void wx_bt_remove(WxBTree *t, uintptr_t key) {
-  if (t->root < 0)
-    return;
+  PV(t->root < 0);
   wx_bt_remove_from_node(t, t->root, key);
   if (t->nodes[t->root].count == 0) {
     int32_t old_root = t->root;
@@ -578,8 +566,7 @@ static void wx_bt_remove(WxBTree *t, uintptr_t key) {
 /* ---- Pair store API ---- */
 
 static int wx_pair_insert_checked(void *rw, void *rx, int64_t mlen, int fd) {
-  if (!rw || !rx || mlen <= 0)
-    return 0;
+  P(!rw || !rx || mlen <= 0, 0);
   uintptr_t rx_u = (uintptr_t)rx;
   uintptr_t rw_u = (uintptr_t)rw;
   uintptr_t len_u = (uintptr_t)mlen;
@@ -615,12 +602,10 @@ static inline void wx_rec_to_pair(const WxPairRec *r, CMemPair *out) {
 }
 
 static int FindMemPairForPtr(void *ptr, int is_rw, CMemPair *out) {
-  if (!ptr)
-    return 0;
+  P(!ptr, 0);
   uintptr_t addr = (uintptr_t)ptr;
   int l1 = wx_l1_lookup(addr, is_rw, out);
-  if (l1 != 0)
-    return l1 > 0;
+  P(l1 != 0, l1 > 0);
   wx_pair_lock_acquire();
   int32_t pidx = wx_bt_find(is_rw ? &wx_rw_tree : &wx_rx_tree, addr);
   if (pidx >= 0) {
@@ -637,8 +622,7 @@ static int FindMemPairForPtrRX(void *rx, CMemPair *out) { return FindMemPairForP
 static int FindMemPairForPtrRW(void *rw, CMemPair *out) { return FindMemPairForPtr(rw, 1, out); }
 
 static int RemoveMemPairByRX(void *rx, CMemPair *out) {
-  if (!rx)
-    return 0;
+  P(!rx, 0);
   uintptr_t addr = (uintptr_t)rx;
 
   wx_pair_lock_acquire();
@@ -665,11 +649,9 @@ static int RemoveMemPairByRX(void *rx, CMemPair *out) {
 // aliases of the same pages, register them like the heap's own pairs, and
 // hand out the executable alias.  Writes go through MemGetWritePtr(rx).
 void *AiwnMapCodePair(size_t len, void **rw_out) {
-  if (!len || !rw_out)
-    return NULL;
+  P(!len || !rw_out, NULL);
   size_t ps = (size_t)sysconf(_SC_PAGESIZE);
-  if (!ps || len > SIZE_MAX - ps + 1)
-    return NULL;
+  P(!ps || len > SIZE_MAX - ps + 1, NULL);
   len = (len + ps - 1) & ~(ps - 1);
   void *rx = MAP_FAILED, *rw = MAP_FAILED;
 #if AIWN_OS_OPENBSD
@@ -718,8 +700,7 @@ void *AiwnMapCodePair(size_t len, void **rw_out) {
 
 void AiwnUnmapCodePair(void *exec, size_t len) {
   CMemPair mp;
-  if (!RemoveMemPairByRX(exec, &mp))
-    return;
+  PV(!RemoveMemPairByRX(exec, &mp));
   size_t unmap_len = mp.len > 0 ? (size_t)mp.len : len;
   if (mp.rw)
     munmap(mp.rw, unmap_len);
@@ -740,7 +721,7 @@ static uintptr_t obsd_low_arena_end;
 #if defined(__OpenBSD__)
 __attribute__((constructor)) static void obsd_reserve_low_code_arena(void) {
   static const size_t sizes[] = {256ull << 20, 128ull << 20, 64ull << 20};
-  for (size_t si = 0; si < sizeof(sizes) / sizeof(sizes[0]); si++) {
+  DOi(si, ARRAY_LEN(sizes),
     size_t want = sizes[si];
     for (uintptr_t probe = (256ull << 20); probe + want <= (1ull << 31);
          probe += (16ull << 20)) {
@@ -756,8 +737,7 @@ __attribute__((constructor)) static void obsd_reserve_low_code_arena(void) {
         if (r != MAP_FAILED)
           munmap(r, want);
       }
-    }
-  }
+    });
 }
 #endif
 
@@ -798,14 +778,12 @@ static void *OBSD_SexyGetLow32(int64_t len, int fd) {
 }
 #    include <sys/stat.h>
 static int64_t bsd_next_pow2(uint64_t v) {
-  if (v <= 1)
-    return 1;
+  P(v <= 1, 1);
   return (int64_t)(1ull << ((sizeof(v) << 3) - (unsigned)__builtin_clzll(v) -
                             (unsigned)!(v & (v - 1))));
 }
 static void OBSD_SexyBuddyDel0(CBuddyPair *bp) {
-  if (!bp)
-    return;
+  PV(!bp);
   OBSD_SexyBuddyDel0(bp->left);
   OBSD_SexyBuddyDel0(bp->right);
   free(bp);
@@ -816,10 +794,7 @@ static int64_t OBSD_SexyBuddyAlloc(int64_t use, int64_t want, int64_t order,
   want = bsd_next_pow2((uint64_t)want);
   int64_t pags = 1ll << order;
   CBuddyPair *new;
-  if (pags < want)
-    return -1;
-  if (root->occupied)
-    return -1;
+  P(pags < want || root->occupied, -1);
   if (pags == want) {
     if (root->left != NULL || root->right != NULL)
       return -1;
@@ -875,8 +850,7 @@ static int OBSD_SexyBuddyFree(int64_t off, int64_t pags, int64_t order,
 
 static void OBSD_SexyDelShm(CHeapCtrl *hc, void *rx) {
   CMemPair mp;
-  if (!RemoveMemPairByRX(rx, &mp))
-    return;
+  PV(!RemoveMemPairByRX(rx, &mp));
   CMemBlk *blk = rx;
   while (LBts(&obsd_shm_lock, 0))
     PAUSE;
@@ -963,11 +937,9 @@ static int64_t OBSD_SexyShmAlloc(void **low32_rx, void **rw, int64_t len,
    registered once in the pair tree.  Returns RX on success, NULL on failure. */
 __attribute__((unused)) static void *AiwnBsdMapCodeSlab(size_t len,
                                                           void **rw_out) {
-  if (!len || !rw_out)
-    return NULL;
+  P(!len || !rw_out, NULL);
   size_t ps = (size_t)sysconf(_SC_PAGESIZE);
-  if (!ps || len > SIZE_MAX - ps + 1)
-    return NULL;
+  P(!ps || len > SIZE_MAX - ps + 1, NULL);
   len = (len + ps - 1) & ~(ps - 1);
 
   char name[] = "/tmp/AiwnSlabXXXXXX";
@@ -1039,8 +1011,7 @@ static CMemBlk *BsdWxLegacyAlloc(int64_t pags, CHeapCtrl *hc) {
                MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
     rw = rx = ret;
   }
-  if (rw == MAP_FAILED || !rw)
-    return NULL;
+  P(rw == MAP_FAILED || !rw, NULL);
   QueIns(&rw->base, hc->mem_blks.last);
   rw->pags = pags;
   rw->slab = NULL;
@@ -1065,8 +1036,7 @@ static int nbsd_wx_alloc_lock = 0;
    on success, NULL on failure so slab_reserve() can bisect safely. */
 __attribute__((unused)) static void *AiwnBsdMapCodeSlab(size_t len,
                                                           void **rw_out) {
-  if (!len || !rw_out)
-    return NULL;
+  P(!len || !rw_out, NULL);
   static uintptr_t cur = 0, ps = 0;
   /* Use C11/GCC atomic spinlock instead of LBts/LBtr so standalone test
      harnesses that don't shim LBts/LBtr for NetBSD link cleanly. */
@@ -1170,8 +1140,7 @@ static CMemBlk *BsdWxLegacyAlloc(int64_t pags, CHeapCtrl *hc) {
     ret = mmap(NULL, b, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
     rw = rx = ret;
   }
-  if (rw == MAP_FAILED || !rw)
-    return NULL;
+  P(rw == MAP_FAILED || !rw, NULL);
   QueIns(&rw->base, hc->mem_blks.last);
   rw->pags = pags;
   rw->slab = NULL;

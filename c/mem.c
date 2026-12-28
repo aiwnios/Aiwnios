@@ -714,13 +714,11 @@ static int64_t slab_init_lock;
 // the page is mapped (as msync would), not that an allocation is live.
 static int slab_contains(const void *p) {
   uintptr_t a = (uintptr_t)p;
-  for (CSlab *s = __atomic_load_n(&slab_code, __ATOMIC_ACQUIRE); s; s = s->next)
-    P(a >= (uintptr_t)s->base && a < (uintptr_t)s->end, 1);
-  DO(AIWN_MAX_NUMA_NODES, {
-    for (CSlab *s = __atomic_load_n(&slab_data_node[i], __ATOMIC_ACQUIRE); s;
-         s = s->next)
-      P(a >= (uintptr_t)s->base && a < (uintptr_t)s->end, 1);
-  });
+  LIST_WALK(CSlab, s, __atomic_load_n(&slab_code, __ATOMIC_ACQUIRE),
+            P(a >= (uintptr_t)s->base && a < (uintptr_t)s->end, 1));
+  DO(AIWN_MAX_NUMA_NODES,
+     LIST_WALK(CSlab, s, __atomic_load_n(&slab_data_node[i], __ATOMIC_ACQUIRE),
+               P(a >= (uintptr_t)s->base && a < (uintptr_t)s->end, 1)));
   return 0;
 }
 #    endif

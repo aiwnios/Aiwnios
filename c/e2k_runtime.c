@@ -4,6 +4,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include "aiwn_dsl.h"
 #include "e2k_runtime.h"
 #include "aiwn_asm.h"
 #include "aiwn_mem.h"
@@ -44,8 +45,7 @@ void AiwnE2kReportProfile(void) {
   static _Thread_local uint64_t reported;
   AirE2kThread *t = air_e2k_thread();
   const AirE2kProfile *p = &t->stats;
-  if (reported == p->entries)
-    return;
+  PV(reported == p->entries);
   reported = p->entries;
   flockfile(stderr);
   fprintf(stderr, "e2k-bridge owner=%" PRIu64 " entries=%" PRIu64
@@ -61,10 +61,10 @@ void AiwnE2kReportProfile(void) {
           p->task_saves, p->jumps, p->transfers, p->polls, p->stops,
           p->switches, p->fresh, p->rebinds, p->rejected, p->propagated, p->stale);
   int comma = 0;
-  for (unsigned i = 0; i <= AIR_E2K_DEPTH_LAST; ++i)
-    if (p->depth[i])
-      fprintf(stderr, "%s%u%s:%" PRIu64, comma++ ? "," : "", i,
-              i == AIR_E2K_DEPTH_LAST ? "+" : "", p->depth[i]);
+  DO(AIR_E2K_DEPTH_LAST + 1,
+     if (p->depth[i])
+       fprintf(stderr, "%s%u%s:%" PRIu64, comma++ ? "," : "", (unsigned)i,
+               i == AIR_E2K_DEPTH_LAST ? "+" : "", p->depth[i]));
   fputc('\n', stderr);
   funlockfile(stderr);
 }
@@ -124,8 +124,7 @@ static int64_t enter_guest(void *pc, uint64_t fp, size_t n, const int64_t *args)
   AirE2kThread *t = air_e2k_thread();
   /* A previous callback requested an unwind through this native call.
    * Finish returning to the owning gateway before doing any more work. */
-  if (t->pending.pc || t->stop)
-    return 0;
+  P(t->pending.pc || t->stop, 0);
   AirE2kEntry e;
   GuestStack *parent = active_stack;
   active_stack = entry_stack();
@@ -180,8 +179,7 @@ void *Misc_BP(void) {
 }
 void *Misc_Caller(int64_t depth) {
   AirE2kEntry *e = air_e2k_thread()->active;
-  if (!e || depth < 0)
-    return NULL;
+  P(!e || depth < 0, NULL);
   return (void *)(uintptr_t)air_e2k_caller(e, (size_t)depth, e->sp, e->stack_hi);
 }
 
@@ -242,9 +240,8 @@ void *AiwnE2kMakeThunk(CHeapCtrl *heap, void *ptr, int64_t arity,
                        int native, uint32_t *text_bytes) {
   if (text_bytes)
     *text_bytes = 0;
-  if (!ptr)
-    return NULL;
-  if (arity < 0 || arity > AIR_E2K_ARG_WORDS)
+  P(!ptr, NULL);
+  if (!AIWN_BETWEEN(arity, 0, AIR_E2K_ARG_WORDS))
     bridge_error("native imports support zero through eight scalar words");
   unsigned flags = native ? 0 : AIR_E2K_THUNK_STK;
   if (!native && ptr == void_import)
