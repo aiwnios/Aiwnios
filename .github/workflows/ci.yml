@@ -225,6 +225,14 @@ jobs:
         with:
           bazelisk-cache: true
 
+      - name: Detect runner CPU ISA
+        id: cpu_isa
+        run: |
+          cc="${{ matrix.toolchain == 'clang' && 'clang' || 'gcc' }}"
+          isa=$("$cc" -march=native -dM -E - < /dev/null | grep -E '__AVX|__SSE|__FMA|__BMI|__POPCNT' | sort | sha256sum | cut -c1-12)
+          echo "isa=$isa" >> "$GITHUB_OUTPUT"
+          echo "Detected runner CPU ISA hash: $isa"
+
       - name: Restore Bazel cache
         id: bazel_cache
         continue-on-error: true
@@ -233,13 +241,13 @@ jobs:
           path: |
             ~/.cache/bazel-aiwnios-repo
             ~/.cache/bazel-aiwnios-disk
-          key: bazel-linux-x64-v3-${{ matrix.toolchain }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**') }}
+          key: bazel-linux-x64-v4-${{ matrix.toolchain }}-${{ steps.cpu_isa.outputs.isa }}-${{ hashFiles('MODULE.bazel', '.bazelrc', 'c/**', 'asm/**', 'vendor/**') }}
           restore-keys: |
-            bazel-linux-x64-v3-${{ matrix.toolchain }}-
+            bazel-linux-x64-v4-${{ matrix.toolchain }}-${{ steps.cpu_isa.outputs.isa }}-
 
       - name: Build & test native Linux x86_64 (Bazel)
         run: |
-          flags=()
+          flags=("--action_env=AIWN_HOST_CPU_ISA=${{ steps.cpu_isa.outputs.isa }}")
           if [ "${{ matrix.toolchain }}" = "clang" ]; then
             flags+=(--config=clang --config=release)
           else

@@ -316,6 +316,9 @@ genrule(
         "HCRT2.BIN",
         "HCRT2.DBG.Z",
     ],
+    # HCRT2.BIN is compiled with -march=native for the host CPU; never share or
+    # restore it via Bazel's disk/remote cache across heterogeneous runners.
+    tags = ["no-cache"],
     cmd = """
     set -euo pipefail
     STAGE="$$(mktemp -d)"
