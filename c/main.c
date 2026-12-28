@@ -43,7 +43,7 @@ extern int64_t __HC_DirectHandoff(HcHandoffMeta *);
 #  if !defined(_WIN32) && !defined(WIN32)
 #    define _IMMINTRIN_H_INCLUDED
 #  endif
-#  include <SDL2/SDL.h>
+#  include <SDL.h>
 #  if AIWN_ARCH_E2K && defined(SDL_VIDEO_DRIVER_X11_DYNAMIC)
 /* SDL's X11 symbol probes invoke the MCST loader's context syscalls on
  * ordinary misses. Use direct X11 linking in the target SDL build. */

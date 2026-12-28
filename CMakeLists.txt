@@ -88,6 +88,52 @@ if (CMAKE_SYSTEM_NAME STREQUAL "FreeBSD" AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
     "(e.g. -DCMAKE_C_COMPILER=cc).")
 endif ()
 
+# Linux builds require real GNU libc (glibc); reject musl outright instead of
+# failing later with subtle TLS, signal-stack, or dynamic-linker breakages.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT AIWN_WASM AND NOT ANDROID)
+  set(AIWN_GLIBC_SYSROOT "" CACHE PATH
+      "Optional glibc sysroot for building on musl hosts (wired via --sysroot and dynamic linker)")
+  set(AIWN_GLIBC_DYNAMIC_LINKER "" CACHE FILEPATH
+      "Optional glibc dynamic linker (ld-linux-*.so.*) for musl-host builds")
+  if (AIWN_GLIBC_SYSROOT)
+    add_compile_options("--sysroot=${AIWN_GLIBC_SYSROOT}")
+    add_link_options("--sysroot=${AIWN_GLIBC_SYSROOT}"
+                     "-Wl,-rpath,${AIWN_GLIBC_SYSROOT}/lib:${AIWN_GLIBC_SYSROOT}/usr/lib:${AIWN_GLIBC_SYSROOT}/lib64:${AIWN_GLIBC_SYSROOT}/usr/lib64")
+  endif ()
+  if (AIWN_GLIBC_DYNAMIC_LINKER)
+    add_link_options("-Wl,--dynamic-linker=${AIWN_GLIBC_DYNAMIC_LINKER}")
+  endif ()
+  execute_process(
+    COMMAND "${CMAKE_C_COMPILER}" -dumpmachine
+    OUTPUT_VARIABLE _aiwn_cc_machine
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+  )
+  include(CheckCSourceCompiles)
+  set(_aiwn_saved_req_flags "${CMAKE_REQUIRED_FLAGS}")
+  if (AIWN_GLIBC_SYSROOT)
+    set(CMAKE_REQUIRED_FLAGS "${CMAKE_REQUIRED_FLAGS} --sysroot=${AIWN_GLIBC_SYSROOT}")
+  endif ()
+  check_c_source_compiles(
+    "#include <features.h>\n#if !defined(__GLIBC__)\n#error not glibc\n#endif\nint main(void){return 0;}\n"
+    AIWN_LINUX_HAS_GLIBC)
+  set(CMAKE_REQUIRED_FLAGS "${_aiwn_saved_req_flags}")
+  if (_aiwn_cc_machine MATCHES "musl" OR NOT AIWN_LINUX_HAS_GLIBC)
+    message(FATAL_ERROR
+      "Aiwnios does not support musl libc (detected compiler target: '${_aiwn_cc_machine}').\n"
+      "musl is not ABI/behavior-compatible with glibc (TLS, signal stacks, pthreads, dl/malloc),\n"
+      "and gcompat runtime shims do not provide a glibc build toolchain.\n"
+      "On Alpine or other musl Linux hosts, install a real glibc toolchain/sysroot\n"
+      "(for example a Bootlin <arch>-glibc toolchain tarball or a glibc container/chroot)\n"
+      "and run:\n"
+      "  ./scripts/build-native.sh --cmake --glibc-toolchain /path/to/glibc-toolchain\n"
+      "or configure CMake directly with:\n"
+      "  cmake -S . -B build-native -DCMAKE_C_COMPILER=/path/to/<arch>-linux-gnu-gcc \\\n"
+      "        -DAIWN_GLIBC_SYSROOT=/path/to/sysroot \\\n"
+      "        -DAIWN_GLIBC_DYNAMIC_LINKER=/path/to/ld-linux-*.so.*")
+  endif ()
+endif ()
+
 include (DetectArch)
 target_architecture(ARCH)
 # MCST lcc's GCC compatibility level does not imply a GCC linker plugin.
@@ -505,7 +551,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
     if (ARCH STREQUAL "x86_64")
       list(APPEND _hcrt_arch_flags -march=native -mno-red-zone)
     elseif (ARCH STREQUAL "aarch64")
-      list(APPEND _hcrt_arch_flags -ffixed-x28)
+      list(APPEND _hcrt_arch_flags -march=native -ffixed-x28)
     endif ()
     set(_hcrt_target_flags)
     if (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")

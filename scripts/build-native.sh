@@ -2,7 +2,7 @@
 # Build the native Aiwnios binary using Bazel (default) or CMake (--cmake).
 #
 # Usage:
-#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--hcrt-lto|--no-hcrt-lto] [--pgo] [--build-dir DIR]
+#   scripts/build-native.sh [--bazel|--cmake] [--backend AIR] [--bootstrap] [--hcrt-lto|--no-hcrt-lto] [--pgo] [--glibc-toolchain DIR] [--build-dir DIR]
 #
 # Options:
 #   --bazel           Use Bazel (default, pinned in .bazelversion).
@@ -12,11 +12,13 @@
 #   --hcrt-lto        Full-LTO HCRT2.BIN via AIR LLVM IR + clang -flto + ld.lld (default with Clang).
 #   --no-hcrt-lto     Disable HCRT2.BIN LLVM LTO even when building with Clang.
 #   --pgo             Run 3-phase Profile-Guided Optimization (instrument -> train -> rebuild HCRT2.BIN).
+#   --glibc-toolchain DIR  Explicit real glibc toolchain/sysroot prefix (required on musl/Alpine hosts).
 #   --build-dir DIR   Override the output/build directory (default: build-native).
 #
 # Environment:
 #   AIWN_BUILD_SYSTEM Default build system: bazel (default) or cmake.
 #   AIWN_BACKEND      Default backend when --backend is not passed (AIR).
+#   AIWN_GLIBC_TOOLCHAIN  Path to a real glibc toolchain/sysroot (for musl/Alpine hosts).
 #   AIWN_HCRT_LLVM_LTO  1 to enable, 0 to disable, auto (default) to enable on Clang/LLVM builds.
 #   AIWN_PGO          Set to 1 to enable 3-phase PGO HCRT2.BIN generation (same as --pgo).
 #   AIWN_PGO_PROFILE  Path for the merged PGO profile (default: <build-dir>/hcrt.pgo).
@@ -47,6 +49,8 @@ BUILD_DIR=""
 DO_BOOTSTRAP=0
 DO_PGO=${AIWN_PGO:-0}
 DO_HCRT_LTO=${AIWN_HCRT_LLVM_LTO:-auto}
+GLIBC_TOOLCHAIN=${AIWN_GLIBC_TOOLCHAIN:-}
+GLIBC_CMAKE_ARGS=()
 JOBS=${AIWN_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 BUILD_TYPE=${AIWN_BUILD_TYPE:-Release}
 
@@ -59,6 +63,7 @@ while [[ $# -gt 0 ]]; do
     --hcrt-lto) DO_HCRT_LTO=1; DO_BOOTSTRAP=1; shift ;;
     --no-hcrt-lto) DO_HCRT_LTO=0; shift ;;
     --pgo) DO_PGO=1; DO_BOOTSTRAP=1; shift ;;
+    --glibc-toolchain) GLIBC_TOOLCHAIN="${2:?--glibc-toolchain requires a directory}"; shift 2 ;;
     --build-dir) BUILD_DIR="$2"; shift 2 ;;
     -h|--help)
       sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
@@ -72,6 +77,78 @@ while [[ $# -gt 0 ]]; do
 done
 
 BUILD_SYSTEM=$(aiwn_norm_build_system "$BUILD_SYSTEM")
+
+# Linux requires real GNU libc (glibc). Reject musl hosts/toolchains outright
+# and wire an explicit glibc toolchain/sysroot when building from musl hosts.
+if [[ "$BUILD_HOST" == "Linux" ]]; then
+  aiwn_cc_is_glibc() {
+    local cc_bin="$1"
+    local mach
+    mach=$("$cc_bin" -dumpmachine 2>/dev/null || true)
+    [[ "$mach" != *musl* ]] || return 1
+    printf '#include <features.h>\n' | "$cc_bin" -dM -E - 2>/dev/null | grep -q '^#define __GLIBC__ '
+  }
+  aiwn_host_is_musl() {
+    if ldd --version 2>&1 | grep -qi 'musl'; then return 0; fi
+    if [[ -f /etc/alpine-release ]]; then return 0; fi
+    local probe_cc="${CC:-$(command -v cc || command -v gcc || command -v clang || true)}"
+    if [[ -n "$probe_cc" ]] && ! aiwn_cc_is_glibc "$probe_cc"; then return 0; fi
+    return 1
+  }
+  if [[ -z "$GLIBC_TOOLCHAIN" ]] && aiwn_host_is_musl; then
+    for cand in /opt/glibc-toolchain /opt/*-glibc* "$HOME"/.local/glibc-toolchain; do
+      if [[ -d "$cand/bin" ]]; then
+        GLIBC_TOOLCHAIN="$cand"
+        break
+      fi
+    done
+  fi
+  if [[ -n "$GLIBC_TOOLCHAIN" ]]; then
+    GLIBC_TOOLCHAIN=$(cd "$GLIBC_TOOLCHAIN" 2>/dev/null && pwd || true)
+    if [[ -z "$GLIBC_TOOLCHAIN" || ! -d "$GLIBC_TOOLCHAIN" ]]; then
+      echo "ERROR: --glibc-toolchain directory not found." >&2
+      exit 1
+    fi
+    glibc_cc=""
+    for cand in "$GLIBC_TOOLCHAIN"/bin/*-linux-gnu-gcc "$GLIBC_TOOLCHAIN"/bin/gcc "$GLIBC_TOOLCHAIN"/usr/bin/gcc; do
+      if [[ -x "$cand" ]]; then glibc_cc="$cand"; break; fi
+    done
+    if [[ -z "$glibc_cc" ]] || ! aiwn_cc_is_glibc "$glibc_cc"; then
+      echo "ERROR: $GLIBC_TOOLCHAIN does not contain a working glibc C compiler." >&2
+      exit 1
+    fi
+    glibc_sysroot=""
+    for cand in "$GLIBC_TOOLCHAIN"/*-linux-gnu/sysroot "$GLIBC_TOOLCHAIN"/sysroot; do
+      if [[ -d "$cand/usr/include" ]]; then glibc_sysroot="$cand"; break; fi
+    done
+    glibc_ld=""
+    if [[ -n "$glibc_sysroot" ]]; then
+      glibc_ld=$(find "$glibc_sysroot" -maxdepth 3 \( -name 'ld-linux*.so.*' -o -name 'ld64.so.*' \) 2>/dev/null | head -n 1 || true)
+    fi
+    export CC="$glibc_cc"
+    export PATH="$GLIBC_TOOLCHAIN/bin:$PATH"
+    GLIBC_CMAKE_ARGS+=("-DCMAKE_C_COMPILER=$glibc_cc")
+    [[ -z "$glibc_sysroot" ]] || GLIBC_CMAKE_ARGS+=("-DAIWN_GLIBC_SYSROOT=$glibc_sysroot")
+    [[ -z "$glibc_ld" ]] || GLIBC_CMAKE_ARGS+=("-DAIWN_GLIBC_DYNAMIC_LINKER=$glibc_ld")
+    BUILD_SYSTEM=cmake
+    echo "[glibc] Using explicit glibc toolchain: $glibc_cc (sysroot=${glibc_sysroot:-builtin}, ld=${glibc_ld:-default})"
+  elif aiwn_host_is_musl; then
+    cat >&2 <<'EOF'
+ERROR: musl libc is NOT supported by Aiwnios.
+musl is not ABI- or behavior-compatible with glibc (TLS, signal stacks, pthreads,
+dynamic linker, allocator), and runtime shims such as gcompat are NOT supported.
+
+On Alpine or other musl Linux hosts, install a real glibc toolchain/sysroot (or
+build inside a glibc container/chroot/distrobox):
+  1. Download a standalone glibc toolchain (e.g. Bootlin <arch>-glibc-stable from
+     https://toolchains.bootlin.com/) and extract it to /opt/glibc-toolchain.
+  2. Re-run with explicit glibc wiring:
+       ./scripts/build-native.sh --cmake --glibc-toolchain /opt/glibc-toolchain
+EOF
+    exit 1
+  fi
+fi
+
 case "$BUILD_ARCH" in
   e2k*|elbrus*)
     if [[ "$BUILD_SYSTEM" != cmake ]]; then
@@ -349,6 +426,7 @@ cmake -S "$ROOT" -B "$BUILD_DIR" \
   -DAIWN_BACKEND="$BACKEND" \
   -DAIWN_SKIP_BOOTSTRAP=ON \
   -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$BUILD_DIR" \
+  ${GLIBC_CMAKE_ARGS[@]+"${GLIBC_CMAKE_ARGS[@]}"} \
   "${EXTRA_ARGS[@]}"
 
 cmake --build "$BUILD_DIR" --target aiwnios --parallel "$JOBS"
@@ -413,7 +491,7 @@ elif [[ "$DO_BOOTSTRAP" -eq 1 ]]; then
     arch_flags=()
     case "$BUILD_ARCH" in
       x86_64|amd64) arch_flags=(-march=native -mno-red-zone) ;;
-      aarch64|arm64) arch_flags=(-ffixed-x28) ;;
+      aarch64|arm64) arch_flags=(-march=native -ffixed-x28) ;;
     esac
     target_flags=()
     lto_triple_arch="$BUILD_ARCH"

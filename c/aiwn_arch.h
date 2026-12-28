@@ -6,6 +6,18 @@
  * config headers. */
 #include <stddef.h>
 
+/* Linux builds require GNU libc (glibc).  musl libc is explicitly unsupported
+ * (its pthread/TLS/signal-stack/dl/malloc semantics diverge from glibc while
+ * refusing to expose a __MUSL__ macro). */
+#if defined(__linux__) && !defined(__ANDROID__) && \
+    !defined(__wasm__) && !defined(__wasm32__) && !defined(__wasm64__) && \
+    !defined(__EMSCRIPTEN__)
+#  include <features.h>
+#  if !defined(__GLIBC__)
+#    error "Aiwnios on Linux requires GNU libc (glibc); musl libc (and gcompat) are NOT supported. On Alpine/musl hosts, install a real glibc toolchain/sysroot (e.g. Bootlin *-glibc tarball or a glibc container/chroot) and build with: ./scripts/build-native.sh --cmake --glibc-toolchain /path/to/glibc-toolchain"
+#  endif
+#endif
+
 
 /* ---- Target architecture (exactly one is 1) ----------------------------- */
 #ifndef AIWN_ARCH_WASM

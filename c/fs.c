@@ -1,7 +1,11 @@
 #include "aiwn_arch.h"
 #include "aiwn_dsl.h"
 #include "aiwn.h"
-#include <SDL2/SDL.h>
+#if !AIWN_ARCH_WASM
+#  include <SDL.h>
+#else
+#  include <SDL2/SDL.h>
+#endif
 #include "aiwn_fs.h"
 #include "aiwn_mem.h"
 #if AIWN_ARCH_E2K
