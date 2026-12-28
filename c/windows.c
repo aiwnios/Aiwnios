@@ -86,7 +86,7 @@ void DeinitVideo(void) {
 static void _DrawWindowNew(void) {
 #if !AIWN_ARCH_WASM
   static const unsigned char aiwnios_logo_bmp[] = {
-#  ifdef __has_embed
+#  if defined(__has_embed) && !defined(__APPLE__)
 #    embed "../img/aiwnios_logo.bmp"
 #  else
 #    include "aiwnios_logo_data.inc"
