@@ -115,16 +115,81 @@ Maybe, look at $LK,"::/Demo/MultiCore/MPRadix.HC"$.
 
   while (TRUE) {
     if (pos<num) {
-      // Unsorted region detected: sample 16 keys to pick 3-way branchless
-      // Fluxsort (when duplicates exist) vs ping-pong sort4 merge (distinct).
+      // Unsorted region detected: scan ahead with short-circuit 8-element
+      // aligned probes (probe8) so any long natural run (>=16) after a
+      // disordered patch is still caught, then Fluxsort only the unsorted gap.
       if (short_runs>=4 && num-cur_s>=48) {
 	while (top>0) {
 	  if (run_l[top-1]>=16) break;
 	  top--;
 	  cur_s=run_s[top];
 	}
-	fn=num-cur_s;
+	r=num;
+	next_s=num;
+	next_l=0;
+	q=base+pos;
+	pend=base+num;
+	while (q+8<=pend) {
+	  if ((*fp_compare)(q[1],q[0])<0) {
+	    if ((*fp_compare)(q[2],q[1])<0 && (*fp_compare)(q[3],q[2])<0 &&
+		(*fp_compare)(q[4],q[3])<0 && (*fp_compare)(q[5],q[4])<0 &&
+		(*fp_compare)(q[6],q[5])<0 && (*fp_compare)(q[7],q[6])<0) {
+	      p1=q;
+	      while (p1>base+cur_s && (*fp_compare)(p1[0],p1[-1])<0) p1--;
+	      p2=q+8;
+	      while (p2<pend && (*fp_compare)(p2[0],p2[-1])<0) p2++;
+	      if (p2-p1>=16) {
+		r=p1-base;
+		next_s=r;
+		next_l=p2-p1;
+		p=p1; q=p2-1;
+		while (p<q) { v=*p; *p=*q; *q=v; p++; q--; }
+		break;
+	      }
+	      q=p2;
+	    } else
+	      q+=8;
+	  } else {
+	    if ((*fp_compare)(q[2],q[1])>=0 && (*fp_compare)(q[3],q[2])>=0 &&
+		(*fp_compare)(q[4],q[3])>=0 && (*fp_compare)(q[5],q[4])>=0 &&
+		(*fp_compare)(q[6],q[5])>=0 && (*fp_compare)(q[7],q[6])>=0) {
+	      p1=q;
+	      while (p1>base+cur_s && (*fp_compare)(p1[0],p1[-1])>=0) p1--;
+	      p2=q+8;
+	      while (p2<pend && (*fp_compare)(p2[0],p2[-1])>=0) p2++;
+	      if (p2-p1>=16) {
+		r=p1-base;
+		next_s=r;
+		next_l=p2-p1;
+		break;
+	      }
+	      q=p2;
+	    } else
+	      q+=8;
+	  }
+	}
+	fn=r-cur_s;
+	if (!fn) {
+	  cur_l=next_l;
+	  pos=cur_s+cur_l;
+	  short_runs=0;
+	  goto qs_i64_next;
+	}
 	src=base+cur_s;
+	if (fn<=16) {
+	  pend=src+fn;
+	  for (p=src+1;p<pend;p++) {
+	    v=*p; q=p-1;
+	    if ((*fp_compare)(*q,v)>0) {
+	      q[1]=*q; q--;
+	      while (q>=src) {
+		if ((*fp_compare)(*q,v)<=0) break;
+		q[1]=*q; q--;
+	      }
+	      q[1]=v;
+	    }
+	  }
+	} else {
 	step=(fn-1)>>4;
 	if (step<1) step=1;
 	for (i=0;i<16;i++) buf[i]=src[i*step];
@@ -272,9 +337,26 @@ Maybe, look at $LK,"::/Demo/MultiCore/MPRadix.HC"$.
 	      }
 	    }
 	  }
-	cur_l=num-cur_s;
-	pos=num;
-	pwr=0;
+	}
+	cur_l=r-cur_s;
+	short_runs=0;
+	if (next_l>0) {
+	  pos=next_s+next_l;
+	  pa=(cur_s<<1)+cur_l;
+	  pb=(next_s<<1)+next_l;
+	  n2x=num<<1;
+	  pwr=0;
+	  while (TRUE) {
+	    pwr++;
+	    pa<<=1;
+	    pb<<=1;
+	    if (pa>=n2x) { pa-=n2x; pb-=n2x; }
+	    else if (pb>=n2x) break;
+	  }
+	} else {
+	  pos=num;
+	  pwr=0;
+	}
       } else {
 	// Detect next natural run (tight loop, no prev/cur spill across calls).
 	p=base+pos;
@@ -434,6 +516,7 @@ Maybe, look at $LK,"::/Demo/MultiCore/MPRadix.HC"$.
     top++;
     cur_s=next_s;
     cur_l=next_l;
+qs_i64_next: ;
   }
   Free(buf);
 }
@@ -534,8 +617,62 @@ U0 QSort2a(U8 **base,I64 num,I64 (*fp_compare)(U8 **_e1,U8 **_e2))
 	  top--;
 	  cur_s=run_s[top];
 	}
-	fn=num-cur_s;
+	r=num; next_s=num; next_l=0;
+	q=base+pos; pend=base+num;
+	while (q+8<=pend) {
+	  if ((*fp_compare)(q+1,q)<0) {
+	    if ((*fp_compare)(q+2,q+1)<0 && (*fp_compare)(q+3,q+2)<0 &&
+		(*fp_compare)(q+4,q+3)<0 && (*fp_compare)(q+5,q+4)<0 &&
+		(*fp_compare)(q+6,q+5)<0 && (*fp_compare)(q+7,q+6)<0) {
+	      p1=q;
+	      while (p1>base+cur_s && (*fp_compare)(p1,p1-1)<0) p1--;
+	      p2=q+8;
+	      while (p2<pend && (*fp_compare)(p2,p2-1)<0) p2++;
+	      if (p2-p1>=16) {
+		r=p1-base; next_s=r; next_l=p2-p1;
+		p=p1; q=p2-1;
+		while (p<q) { v=*p; *p=*q; *q=v; p++; q--; }
+		break;
+	      }
+	      q=p2;
+	    } else
+	      q+=8;
+	  } else {
+	    if ((*fp_compare)(q+2,q+1)>=0 && (*fp_compare)(q+3,q+2)>=0 &&
+		(*fp_compare)(q+4,q+3)>=0 && (*fp_compare)(q+5,q+4)>=0 &&
+		(*fp_compare)(q+6,q+5)>=0 && (*fp_compare)(q+7,q+6)>=0) {
+	      p1=q;
+	      while (p1>base+cur_s && (*fp_compare)(p1,p1-1)>=0) p1--;
+	      p2=q+8;
+	      while (p2<pend && (*fp_compare)(p2,p2-1)>=0) p2++;
+	      if (p2-p1>=16) {
+		r=p1-base; next_s=r; next_l=p2-p1;
+		break;
+	      }
+	      q=p2;
+	    } else
+	      q+=8;
+	  }
+	}
+	fn=r-cur_s;
+	if (!fn) {
+	  cur_l=next_l; pos=cur_s+cur_l; short_runs=0;
+	  goto qs_2a_next;
+	}
 	src=base+cur_s;
+	if (fn<=16) {
+	  pend=src+fn;
+	  for (p=src+1;p<pend;p++) {
+	    if ((*fp_compare)(p-1,p)>0) {
+	      *piv_ptr=*p; q=p-1; q[1]=*q; q--;
+	      while (q>=src) {
+		if ((*fp_compare)(q,piv_ptr)<=0) break;
+		q[1]=*q; q--;
+	      }
+	      q[1]=*piv_ptr;
+	    }
+	  }
+	} else {
 	step=(fn-1)>>4;
 	if (step<1) step=1;
 	for (i=0;i<16;i++) buf[i]=src[i*step];
@@ -652,9 +789,24 @@ U0 QSort2a(U8 **base,I64 num,I64 (*fp_compare)(U8 **_e1,U8 **_e2))
 	    }
 	  }
 	}
-	cur_l=num-cur_s;
-	pos=num;
-	pwr=0;
+	}
+	cur_l=r-cur_s;
+	short_runs=0;
+	if (next_l>0) {
+	  pos=next_s+next_l;
+	  pa=(cur_s<<1)+cur_l;
+	  pb=(next_s<<1)+next_l;
+	  n2x=num<<1;
+	  pwr=0;
+	  while (TRUE) {
+	    pwr++; pa<<=1; pb<<=1;
+	    if (pa>=n2x) { pa-=n2x; pb-=n2x; }
+	    else if (pb>=n2x) break;
+	  }
+	} else {
+	  pos=num;
+	  pwr=0;
+	}
       } else {
 	p=base+pos;
 	pend=base+num;
@@ -762,6 +914,7 @@ U0 QSort2a(U8 **base,I64 num,I64 (*fp_compare)(U8 **_e1,U8 **_e2))
     if (pos>=num && !pwr) break;
     run_s[top]=cur_s; run_l[top]=cur_l; run_p[top]=pwr; top++;
     cur_s=next_s; cur_l=next_l;
+qs_2a_next: ;
   }
   Free(buf);
 }

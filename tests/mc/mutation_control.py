@@ -19,18 +19,18 @@ import tempfile
 # (name, source file, old text, new text, replace_all)
 MUTATIONS = [
     (
-        "qsort-i64-backward-tie",
+        "qsort-i64-forward-tie",
         "Src/QSort.HC",
-        "if ((*fp_compare)(buf[j],base[i])<0)\n\t      base[k--]=base[i--];",
-        "if ((*fp_compare)(buf[j],base[i])<=0)\n\t      base[k--]=base[i--];",
+        "if ((*fp_compare)(*p2,*p1)<0) {\n\t\t*dst=*p2; dst++; p2++;",
+        "if ((*fp_compare)(*p2,*p1)<=0) {\n\t\t*dst=*p2; dst++; p2++;",
         False,
     ),
     (
-        "qsort2b-forward-tie",
+        "qsort2a-forward-tie",
         "Src/QSort.HC",
-        "if ((*fp_compare)(p2,p1)<0) {",
-        "if ((*fp_compare)(p2,p1)<=0) {",
-        True,
+        "if ((*fp_compare)(p2,p1)<0) {\n\t\t*dst=*p2; dst++; p2++;",
+        "if ((*fp_compare)(p2,p1)<=0) {\n\t\t*dst=*p2; dst++; p2++;",
+        False,
     ),
 ]
 

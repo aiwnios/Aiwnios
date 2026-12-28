@@ -50,7 +50,8 @@ static void Free(void *p) {
   free(p);
 }
 static void MemCpy(void *dst, const void *src, I64 n) {
-  memcpy(dst, src, (size_t)n);
+  if (n > 0)
+    memmove(dst, src, (size_t)n);
 }
 
 #if defined(__clang__)
@@ -86,12 +87,13 @@ static I64 cmp_i64_key(I64 a, I64 b) {
 }
 
 /* Works for both workers: U8* points at the 8-byte element slot in QSort2b
- * and at the slot holding it in QSort2a (whose base is U8**). */
+ * and at the slot holding it in QSort2a (whose base is U8**). Compare only
+ * the packed upper-32-bit key so stability on equal keys is genuinely tested! */
 static I64 cmp_i64_ref(U8 *a, U8 *b) {
-  I64 x = *(I64 *)a, y = *(I64 *)b;
-  if (x < y)
+  I64 ka = (*(I64 *)a) >> 32, kb = (*(I64 *)b) >> 32;
+  if (ka < kb)
     return -1;
-  if (x > y)
+  if (ka > kb)
     return 1;
   return 0;
 }
