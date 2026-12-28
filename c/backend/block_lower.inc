@@ -4029,7 +4029,8 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
   al->f.use_avx = air_isa.use_avx;
   al->f.target_features |= air_isa.target_features;
-  if (air_isa.target_features)
+  if (air_isa.target_features || aiwn_env_no_avx() ||
+      (aiwn_env_snapshot().march && *aiwn_env_snapshot().march))
     al->f.march_explicit = 1;
 #endif
 
