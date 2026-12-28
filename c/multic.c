@@ -56,6 +56,7 @@
 #    include <limits.h>
 #    include <linux/futex.h>
 #    include <sched.h>
+#    include <sys/auxv.h>
 #    include <sys/resource.h>
 #  elif defined(__NetBSD__)
 #    include <sched.h>
@@ -259,34 +260,52 @@ static int __setgs(void *gs) {
 }
 
 #    if !defined(__OpenBSD__) && !defined(__NetBSD__) && !defined(__HAIKU__)
-static jmp_buf jmpb;
 static pthread_once_t fsgsbase_once = PTHREAD_ONCE_INIT;
 static int fsgsbase_ok;
 
+#      ifndef __linux__
+static sigjmp_buf jmpb;
+
 static void __sigillhndlr(int sig) {
   (void)sig;
-  longjmp(jmpb, 1);
+  siglongjmp(jmpb, 1);
 }
+#      endif
 
 static void fsgsbase_probe(void) {
-  int ebx;
-  asm("cpuid"          // Structured Extended Feature Flags Enumeration Leaf
-      : "=b"(ebx)      //         (Initial EAX Value = 07H, ECX = 0)
-      : "a"(7), "c"(0) //       EBX - Bit 00: FSGSBASE. Supports if 1.
-      : "edx");
-  int ok = ebx & 1;
+  unsigned eax = 0, ebx = 0, ecx = 0, edx = 0;
+  asm("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx));
+  volatile int ok = 0;
+  if (eax >= 7u) {
+    eax = 7u;
+    ecx = 0u;
+    asm("cpuid" : "+a"(eax), "=b"(ebx), "+c"(ecx), "=d"(edx));
+    ok = (int)(ebx & 1u);
+  }
+#      ifdef __linux__
+  /* Linux exposes CR4.FSGSBASE via AT_HWCAP2 bit 1 (HWCAP2_FSGSBASE), avoiding
+   * SIGILL/setjmp entirely; still require CPUID leaf 7 above so QEMU user-mode
+   * emulating a pre-IvyBridge CPU (e.g. Opteron_G1) on a modern host won't use
+   * wrgsbase when the emulated CPU lacks FSGSBASE. */
+#        ifndef HWCAP2_FSGSBASE
+#          define HWCAP2_FSGSBASE (1UL << 1)
+#        endif
+  if (ok)
+    ok = (getauxval(AT_HWCAP2) & HWCAP2_FSGSBASE) != 0;
+#      else
   if (ok) {
     /* CPUID can advertise FSGSBASE while the kernel leaves CR4.FSGSBASE off;
      * the instruction then raises SIGILL. The base written here is replaced
      * by the caller's own block immediately afterwards. */
     struct sigaction sa = {.sa_handler = __sigillhndlr}, old_sa;
     sigaction(SIGILL, &sa, &old_sa);
-    if (!setjmp(jmpb))
+    if (!sigsetjmp(jmpb, 1))
       asm volatile("wrgsbase\t%0" : : "r"((void *)0) : "memory");
     else
       ok = 0;
     sigaction(SIGILL, &old_sa, NULL);
   }
+#      endif
   __atomic_store_n(&fsgsbase_ok, ok, __ATOMIC_RELEASE);
 }
 #    endif
