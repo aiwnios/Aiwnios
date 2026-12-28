@@ -35,7 +35,7 @@ U0 GrSetUpTables()
 	    gr.circle_hi[i][i-y]=x-1-i>>1;
 	}
 
-    dc=DCNew(i,i);
+    dc=DCNew(i,i,adam_task);
     gr.pen_brushes[i]=dc;
     dc->color=COLOR_MONO;
     rr=k*k;
@@ -44,7 +44,7 @@ U0 GrSetUpTables()
 	if (SqrI64(y*2-k)+SqrI64(x*2-k)<rr)
 	  GrPlot0(dc,x-1,y-1);
 
-    dc=DCNew(i,i);
+    dc=DCNew(i,i,adam_task);
     gr.collision_pen_brushes[i]=dc;
     dc->color=COLOR_INVALID;//Want color that never occurs.
     rr=k*k;
@@ -53,7 +53,7 @@ U0 GrSetUpTables()
 	if (SqrI64(y*2-k)+SqrI64(x*2-k)<rr)
 	  GrPlot0(dc,x-1,y-1);
 
-    dc=DCNew(i,i);
+    dc=DCNew(i,i,adam_task);
     gr.even_pen_brushes[i]=dc;
     dc->color=COLOR_MONO;
     rr=k*k;
@@ -62,7 +62,7 @@ U0 GrSetUpTables()
 	if (!(((x-1)^(y-1))&1) && SqrI64(y*2-k)+SqrI64(x*2-k)<rr)
 	  GrPlot0(dc,x-1,y-1);
 
-    dc=DCNew(i,i);
+    dc=DCNew(i,i,adam_task);
     gr.odd_pen_brushes[i]=dc;
     dc->color=COLOR_MONO;
     rr=k*k;
@@ -72,7 +72,7 @@ U0 GrSetUpTables()
 	  GrPlot0(dc,x-1,y-1);
   }
   for (i=1;i<=GR_SCRN_ZOOM_MAX;i++) {
-    dst=gr.scrn_zoom_tables[i]=MAlloc(256*i);
+    dst=gr.scrn_zoom_tables[i]=AMAlloc(256*i);
     for (j=0;j<256;j++) {
       m=0;
       for (k=0;k<8;k++) {
@@ -181,7 +181,7 @@ U0 GrInit2()
   
   //I wont change these at runtime to avoid chanigng ptr on Yield(while using GrSetTextBaseSize)
   gr.text_base=CAlloc(0x100*0x100*sizeof(U32)); //See GrSetTextBaseSize(Maximum size)
-  gr.win_z_buf=MAlloc(0x100*0x100*sizeof(U16)); //See GrSetTextBaseSize(Maximum size)
+  gr.win_z_buf=CAlloc(0x100*0x100*sizeof(U16)); //See GrSetTextBaseSize(Maximum size)
   
   gr.vga_text_cache=MAlloc(TEXT_ROWS*TEXT_COLS*sizeof(U16));
   gr.win_uncovered_bitmap=CAlloc(65536/8);

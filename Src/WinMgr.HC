@@ -10,6 +10,7 @@ public U0 Refresh(I64 cnt=1,Bool force=FALSE)
   Bool	old_full_refresh=FALSE,
 	old_idle;
   CDoc *old_doc;
+  CTask *wm;
   I64 update_cnt;
   if (Fs==sys_winmgr_task)
     return;
@@ -18,16 +19,18 @@ public U0 Refresh(I64 cnt=1,Bool force=FALSE)
   if (!cnt&&force)
     LBts(&sys_semas[SEMA_JUST_PUMP_MSGS],0);
   while (Bt(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0)) {
-    if (force && sys_winmgr_task)
-      sys_winmgr_task->wake_jiffy=__GetTicks;
+    wm=sys_winmgr_task;
+    if (force && TaskValidate(wm))
+      wm->wake_jiffy=__GetTicks;
     Yield;
   }
   if (cnt>1 && old_doc)
     old_full_refresh=LBts(&old_doc->flags,DOCf_DO_FULL_REFRESH);
   update_cnt=winmgr.updates+cnt;
   while (winmgr.updates<update_cnt) {
-    if (force && sys_winmgr_task)
-      sys_winmgr_task->wake_jiffy=__GetTicks;
+    wm=sys_winmgr_task;
+    if (force && TaskValidate(wm))
+      wm->wake_jiffy=__GetTicks;
     Sleep(1);
   }
   if (cnt>1 && old_doc)
@@ -44,7 +47,7 @@ I64 WinQueIPMsgs(Bool que)
   I64 msg_code=0,arg1,arg2,single_arg1,single_arg2;
   CTask *task_focus=sys_focus_task;
 
-  if (task_focus && !winmgr.grab_scroll) {
+  if (TaskValidate(task_focus) && !winmgr.grab_scroll) {
     arg1=ms.pos.x-task_focus->pix_left-task_focus->scroll_x;
     arg2=ms.pos.y-task_focus->pix_top-task_focus->scroll_y;
     single_arg1=single_ms.x-task_focus->pix_left-task_focus->scroll_x;
@@ -193,11 +196,13 @@ I64 WinQueIPMsgs(Bool que)
 U0 WinCalcIdles()
 {
   F64 calc_idle_time;
-  I64 i,k,total_jiffies,total_jiffies_delta,idle_pt_hits[MP_PROCESSORS_NUM];
+  I64 i,k,cnt,total_jiffies,total_jiffies_delta,idle_pt_hits[MP_PROCESSORS_NUM];
   CCPU *c;
   CWinMgrTimingGlbls *t=winmgr.t;
   Bool bl;
 
+  if (!t) return;
+  cnt=MinI64(mp_cnt,MP_PROCESSORS_NUM);
   if ((t->calc_idle_delta_time=
 	(calc_idle_time=tS)-t->last_calc_idle_time)>.25) {
     bl=BreakLock;
@@ -206,12 +211,12 @@ U0 WinCalcIdles()
     // update total_jiffies, pinning idle_factor to 0.01 (99% CPU) on all cores.
     total_jiffies=__GetTicks;
     cpu_structs[0].total_jiffies=total_jiffies;
-    for (i=0;i<mp_cnt;i++)
+    for (i=0;i<cnt;i++)
       idle_pt_hits[i]=cpu_structs[i].idle_pt_hits;
     if(bl) BreakUnlock;
 
     total_jiffies_delta=total_jiffies-t->last_total_jiffies;
-    for (i=0;i<mp_cnt;i++) {
+    for (i=0;i<cnt;i++) {
       c=&cpu_structs[i];
       if (total_jiffies_delta && (k=idle_pt_hits[i]-t->last_idle_pt_hits[i])>=0)
 	c->idle_factor=Clamp(ToF64(k)/total_jiffies_delta,0.01,0.99);
@@ -244,6 +249,7 @@ I64 WinMgrSleep(Bool flush_msgs=FALSE)
 {
   I64 timeout_val,msg_code=0;
   CCtrl *c;
+  CTask *focus;
   Bool que;
   F64 t,t_delta;
   U8 *st;
@@ -260,31 +266,39 @@ I64 WinMgrSleep(Bool flush_msgs=FALSE)
   winmgr.last_refresh_tS=t;
   WinCalcIdles;
 
+  focus=sys_focus_task;
   if (flush_msgs)
     FifoI64Flush(kbd.scan_code_fifo);
-  else if (TaskValidate(sys_focus_task)) {
+  else if (TaskValidate(focus)) {
     KbdMsgsQue;
 
     que=TRUE;
-    if (TaskValidate(sys_focus_task) &&
-	  !Bt(&sys_focus_task->win_inhibit,WIf_FOCUS_TASK_CTRLS)) {
-      c=sys_focus_task->next_ctrl;
-      while (c!=&sys_focus_task->next_ctrl) {
-	if (CtrlInside(c,ms.pos.x,ms.pos.y)) {
-	  que=FALSE;
-	  break;
+    focus=sys_focus_task;
+    if (TaskValidate(focus)) {
+      while (LBts(&focus->task_flags,TASKf_TASK_LOCK))
+	PAUSE
+      if (TaskValidate(focus) &&
+	    !Bt(&focus->win_inhibit,WIf_FOCUS_TASK_CTRLS)) {
+	c=focus->next_ctrl;
+	while (c && c!=&focus->next_ctrl) {
+	  if (CtrlInside(c,ms.pos.x,ms.pos.y)) {
+	    que=FALSE;
+	    break;
+	  }
+	  c=c->next;
 	}
-	c=c->next;
       }
+      LBtr(&focus->task_flags,TASKf_TASK_LOCK);
     }
     msg_code=WinQueIPMsgs(que);
   } else {
-    WinRefocus(sys_focus_task);
+    WinRefocus(focus);
     if (!TaskValidate(sys_focus_task))
       FifoI64Flush(kbd.scan_code_fifo);
   }
-  if (sys_focus_task)
-    LBtr(&sys_focus_task->task_flags,TASKf_HAS_SONG);
+  focus=sys_focus_task;
+  if (TaskValidate(focus))
+    LBtr(&focus->task_flags,TASKf_HAS_SONG);
   WinMsUpdate;
 
   if (!LBtr(&sys_semas[SEMA_JUST_PUMP_MSGS],0)) {
@@ -312,7 +326,8 @@ I64 WinMgrSleep(Bool flush_msgs=FALSE)
       DCDel(scrncast.dc); //TODO: $LK,"MemRep",A="MN:MemRep"$ can crash.
       scrncast.dc=NULL;
     }
-    if (sys_focus_task && !Bt(&sys_focus_task->task_flags,TASKf_HAS_SONG)) {
+    focus=sys_focus_task;
+    if (TaskValidate(focus) && !Bt(&focus->task_flags,TASKf_HAS_SONG)) {
       Free(music.cur_song);
       music.cur_song=NULL;
     }
@@ -456,15 +471,17 @@ Bool WinKeyNavMenu()
 }
 
 U0 WinMgrStart()
-{//Initialize the original window manager's task and drawing state.
+{//Initialize the window manager's task and drawing state (idempotent across restarts).
   WinHorz(0,TEXT_COLS-1);
   WinVert(0,TEXT_ROWS-1);
   LBts(&(Fs->display_flags),DISPLAYf_NO_BORDER);
   LBts(&(Fs->display_flags),DISPLAYf_SHOW);
   gr.dc->win_task=Fs;
   Fs->win_inhibit&=~WIF_SELF_CTRLS;
-  GrSetUpTables;
-  scrncast.dc2_alias=DCAlias(gr.dc2);
+  if (!gr.pen_brushes[0])
+    GrSetUpTables;
+  if (!scrncast.dc2_alias)
+    scrncast.dc2_alias=DCAlias(gr.dc2,adam_task);
   WinZBufUpdate;
 }
 
@@ -538,6 +555,9 @@ wmt_start:
 	  }
 	}
       }
+
+      if (!TaskValidate(task))
+	goto wmt_start;
 
       //grab scroll
       if (!Bt(&task->win_inhibit,WIf_SELF_GRAB_SCROLL) &&
@@ -891,6 +911,8 @@ wmt_start:
 	}
       }
     } catch {
+      sys_task_being_scrn_updated=NULL;
+      LBtr(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
       Beep;
       Fs->catch_except=TRUE;
       task=Fs;

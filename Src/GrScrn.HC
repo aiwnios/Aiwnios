@@ -19,6 +19,8 @@ U0 GrUpdateTaskWin(CTask *task)
 { //Draw a win.  Only Core0 tasks have a win.
   CDC *dc;
   CD3I64 saved_scroll;
+  U0 (*draw_it)(CTask *,CDC *);
+  U0 (*wall_paper)(CTask *);
   while (LBts(&task->task_flags,TASKf_TASK_LOCK))
     PAUSE
   if (!TaskValidate(task)) {
@@ -35,15 +37,14 @@ U0 GrUpdateTaskWin(CTask *task)
     TextRect(task->win_left,task->win_right,
 	  task->win_top,task->win_bottom,task->text_attr<<8);
     if (task==sys_winmgr_task) {
-      if (gr.fp_wall_paper) {
-	(*gr.fp_wall_paper)(task);
-	}
+      if (wall_paper=gr.fp_wall_paper)
+	(*wall_paper)(task);
     } else if (!(task->win_inhibit&WIF_SELF_DOC))
       DocUpdateTaskDocs(task);
     if (TaskValidate(task)) {
-      if (task->draw_it) {
+      if (draw_it=task->draw_it) {
 	dc=DCAlias(gr.dc2,task);
-	(*task->draw_it)(task,dc);
+	(*draw_it)(task,dc);
 	DCDel(dc);
       }
       if (TaskValidate(task)) {
@@ -419,6 +420,7 @@ U0 GrUpdateTextModeText()
 Bool GrUpdateScrn()
 {//Called by the Window Manager $LK,"HERE",A="FF:::/Adam/WinMgr.HC,GrUpdateScrn"$, 30 times a second.
   CDC *dc;
+  U0 (*final_cb)(CDC *);
   I64 oldc=TEXT_COLS,oldr=TEXT_ROWS;
   //Finish rendering previous frame
   if(ScreenUpdateInProgress) return FALSE;
@@ -438,8 +440,8 @@ Bool GrUpdateScrn()
 
   dc=DCAlias(gr.dc2,Fs);
   dc->flags|=DCF_ON_TOP;
-  if (gr.fp_final_scrn_update)
-    (*gr.fp_final_scrn_update)(dc);
+  if (final_cb=gr.fp_final_scrn_update)
+    (*final_cb)(dc);
   DCDel(dc);
 
   if (!IsCmdLineMode2 && GrScreenSaverUpdate)

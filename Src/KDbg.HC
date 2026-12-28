@@ -284,14 +284,18 @@ U0 DumbStackTrace(U8 **rbp,U8 *rip) {
 #endif
 #endif
 }
+static I64 winmgr_crash_cnt=0;
+static F64 winmgr_last_crash_tS=0;
+
 U0 AiwniosDbgCB(I64 sig,I64 *_gps) {
   AIWNIOS_SetCaptureMouse(FALSE); //If you freeze you are on your own
   I64 gps[2048/8];
   MemCpy(gps,_gps,8*33);
   DebuggerClientStart(Fs,gps);
   CBpt *bp;
-  CTask clone;
+  CTask clone,*bad;
   CHashTable *old;
+  F64 now;
   I64 idx;
   #ifdef TARGET_X86
   I64 oip=gps[0],rbp=gps[2]; 
@@ -322,13 +326,37 @@ U0 AiwniosDbgCB(I64 sig,I64 *_gps) {
   Fs->is_single_step=FALSE;
   if(Fs==sys_winmgr_task) {
     //Oh no,you crashed the window manager
-    DbgPutS("You crashed the window manager,Ill try to restart it\n");
+    bad=sys_task_being_scrn_updated;
+    now=tS;
+    DbgPrint("You crashed the window manager (sig=%d),Ill try to restart it\n",sig);
     old=Fs->hash_table;
-    Fs->hash_table=sys_task_being_scrn_updated->hash_table;
+    if (TaskValidate(bad) && bad->hash_table)
+      Fs->hash_table=bad->hash_table;
     DumbStackTrace(rbp,oip);
     Fs->hash_table=old;
-    sys_task_being_scrn_updated->draw_it=NULL;
-    LBts(&sys_task_being_scrn_updated->task_flags,TASKf_KILL_TASK);
+    //Always release refresh lock & clear in-flight task so Refresh() never deadlocks.
+    sys_task_being_scrn_updated=NULL;
+    LBtr(&sys_semas[SEMA_REFRESH_IN_PROGRESS],0);
+    if (TaskValidate(bad)) {
+      if (bad==Fs) {
+	gr.fp_wall_paper=NULL;
+	gr.fp_final_scrn_update=NULL;
+      } else {
+	bad->draw_it=NULL;
+	LBtr(&bad->display_flags,DISPLAYf_SHOW);
+	LBts(&bad->task_flags,TASKf_KILL_TASK);
+      }
+    }
+    if (now-winmgr_last_crash_tS>2.0)
+      winmgr_crash_cnt=0;
+    winmgr_last_crash_tS=now;
+    winmgr_crash_cnt++;
+    if (winmgr_crash_cnt>=5 || (sig==4 && !TaskValidate(bad))) {
+      DbgPrint("WinMgr crash loop detected (cnt=%d sig=%d)\n",winmgr_crash_cnt,sig);
+      if (IsFastFail)
+	ExitAiwnios(sig);
+      Sleep(250);
+    }
     sys_winmgr_task=Spawn(&WinMgrTask,NULL,"Window Mgr");
     Exit;
   }
