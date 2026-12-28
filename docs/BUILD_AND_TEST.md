@@ -30,71 +30,6 @@ submodule](#air-submodule) initialized. For a first run see the
 
 ---
 
-## CMake seed and manual packaging
-
-Set `AIWN_JDK` to the directory containing `bin/javac`. Use a fresh
-output path. The Python step compiles the image, so skip the ordinary
-CMake bootstrap.
-
-```sh
-cmake -S . -B build-jvm-native -DCMAKE_BUILD_TYPE=Release \
-  -DAIWN_SKIP_BOOTSTRAP=ON -DAIWN_BOOT_DEBUG=ON -DAIWN_JVM_HCRT_PROBE=ON \
-  -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$PWD/build-jvm-native"
-cmake --build build-jvm-native --target aiwnios -j4
-mkdir -p build-jvm
-python3 ports/jvm/tools/build-jvm-image.py --native "$PWD/build-jvm-native/aiwnios" \
-  --jdk "$AIWN_JDK" --output "$PWD/build-jvm/AiwniosGraphics.jar"
-```
-
-### Verify each layer
-
-Run these checks independently. Set `jar` to the image you want to test
-and `AIWN_JDK` to the JDK directory. Bazel builds its own test artifacts.
-
-```sh
-out=$(mktemp -d)
-python3 ports/jvm/tools/audit-jvm-exports.py "$jar" --jdk "$AIWN_JDK" \
-  --require SqrI64 --output "$out/exports.tsv"
-bazel test //ports/jvm/tests:all_tests --test_output=errors
-AIWN_JVM_JAR="$(realpath "$jar")" ./scripts/test-jvm.sh
-```
-
-The audit counts available symbols. [PromptOracle](../ports/jvm/README.md#check-the-result-without-a-window)
-checks a call. Bazel covers bootstrap, linkage and native comparisons.
-[The GUI script](../scripts/test-jvm.sh) exercises input, rendered frames
-and returning to the prompt. It needs Xvfb, xauth, ImageMagick, X11/XTest
-development files and fonts. Append `collision`, `talons`, `varoom` or
-`shell` to select cases. See the [verification snapshot](TASKS.md#jvm-verification-snapshot)
-for tested configurations and remaining failures.
-
-To run just the mixed-frame VFS and task lifecycle checks, select
-`shell`. The two-CPU variant requests two guest lanes; it does not pin
-JVM threads to physical cores.
-
-```sh
-jar=$(realpath bazel-bin/ports/jvm/runtime/AiwniosGraphics.jar)
-JAVA_TOOL_OPTIONS=-Daiwnios.mpCnt=1 AIWN_JVM_JAR="$jar" ./scripts/test-jvm.sh shell
-JAVA_TOOL_OPTIONS=-Daiwnios.mpCnt=2 AIWN_JVM_JAR="$jar" ./scripts/test-jvm.sh shell
-```
-
-The [sound fixture](../tests/workload/JvmSound.HC) must return 143 after
-the VFS fixture returns 139. A separate native smoke run checks the
-native assembly, bounds and scheduler paths:
-
-```sh
-bazel test //tests:asm_sf_arg_warn_test //tests:native_bounds_check_test \
-  //tests:native_mp_threads_test //tests:native_smoke_test
-```
-
-[The main CI workflow](../.github/workflows/ci.yml) calls the
-[reusable JVM job](../.github/workflows/jvm.yml). It checks the AIR
-checkout and the launcher, builds the desktop JAR from source, then runs
-the [Tinkwanios prompt fixtures](../tests/compat/tinkwanios/README.md)
-and the shell, Collision, Talons and Varoom in Xvfb. It uploads logs and
-screenshots, not the JAR. Use `suite=jvm` for a focused run in that
-workflow or `suite=all` for the whole matrix. The full JVM Bazel suite
-above is a separate, deeper check; the CI desktop job does not run it.
-
 ## WebAssembly Build Pipeline
 
 `scripts/build-wasm.sh` (wrapping `wasm/build.sh`) performs four stages:
@@ -179,10 +114,7 @@ git rev-parse HEAD:vendor/air
 git -C vendor/air rev-parse HEAD
 ```
 
-The hashes should match. For example, Aiwnios `9ca2ee7` records AIR
-`962e4e18`. Standalone AIR `c90714c` is a different snapshot: it lacks
-the `jvm_guest_runtime_src` target required by
-[the image build](../ports/jvm/runtime/BUILD.bazel). Use the pin rather than
+The hashes should match. Use the pinned submodule checkout rather than
 substituting a sibling checkout.
 
 ## Bazel Build & Caching (Coexists with CMake)
@@ -238,9 +170,8 @@ bazel test //...
 # Headless Node.js WASM64 boot test (or run full suite with AIWN_WASM_SITE=bazel-bin/wasm_site ./scripts/test-wasm.sh)
 bazel test --config=wasm //tests:wasm_boot_test
 
-# LibFuzzer + ASan/UBSan suite covering c/ (11 targets, incl. 4-thread MT fuzzers)
-./scripts/fuzz-c.sh 10                         # 10s per target across all 11 fuzzers
+# LibFuzzer + ASan/UBSan suite covering c/ (incl. 4-thread MT fuzzers)
+./scripts/fuzz-c.sh 10                         # 10s per target across all fuzzers
 ./scripts/fuzz-c.sh 60 fuzz_mem_mt fuzz_fs_vfs # targeted multithreaded fuzzing
 ./scripts/fuzz-c.sh --tsan 30 fuzz_mem_mt      # ThreadSanitizer build (--config=fuzz-tsan)
-bazel build --config=fuzz //tests/fuzz:fuzz_lzw
 ```

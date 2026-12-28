@@ -5,6 +5,7 @@ Start with the [README](../README.MD) or
 
 ## Build, run and change the compiler
 
+- [Platforms & CLI Reference](PLATFORMS.md): per-OS build notes, cross-compilation, and CLI flags.
 - [Builds and tests](BUILD_AND_TEST.md): Bazel, CMake, native and Wasm64.
 - [Developer manual](../DEVMAN.md): CIR layout, calling conventions and adding an opcode.
 - [WebAssembly](WASM_ARCHITECTURE.md): native Wasm64 JIT/AOT, JSPI, `exnref`, V8 codegen, and Binaryen optimization.
@@ -19,13 +20,6 @@ Start with the [README](../README.MD) or
 - [Native sorting benchmark](SORT_BENCHMARK.md): Aiwnios, AIR, Powersort, pdqsort, Fluxsort, libc and HolyC.
 - [Sort correctness proofs](AIWN_SORT_CORRECTNESS.md), [Win32 functional verifier](WIN32_FUNCTIONAL_VERIFIER.md), and [Win32 ownership audit](WIN32_OWNERSHIP_AUDIT.md).
 - [Roadmap and verification snapshots](TASKS.md): known gaps and historical results.
-
-## JVM
-
-[HolyC on the JVM](../ports/jvm/README.md) is the consolidated guide: offline image,
-live compilation, symbols, exceptions, host services and standalone
-export. [Build and test the desktop](BUILD_AND_TEST.md#jvm-desktop) or
-read the [dated verification results](TASKS.md#jvm-verification-snapshot).
 
 ## Performance notes
 
