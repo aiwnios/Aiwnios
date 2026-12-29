@@ -25,6 +25,7 @@ typedef struct AiwnEnv {
   int tier_t2_threshold, tier_telemetry, tier_diag;
   int air_graph_regalloc, air_global_regalloc, air_t3_thread, air_t3_remat;
   int air_vector_aa, air_tbaa;
+  int air_ssa_residency, air_icache_exact, air_pass_stats;
   uint64_t air_features_mask; /* bitmask of AIR_OPT_FEATURE_* IDs (0..63) */
   int air_features_set;       /* 1 if AIWN_AIR_FEATURES env was explicitly given */
   int air_features_tier;      /* 0=all, 1=T1+, 2=T2+, 3=T3 only */
@@ -116,6 +117,12 @@ static AiwnEnv aiwn_env_snapshot(void) {
       tmp.air_t3_remat = aiwn_env_bool("AIWN_AIR_T3_REMAT", 1);
       tmp.air_vector_aa = aiwn_env_bool("AIWN_AIR_VECTOR_AA", 1);
       tmp.air_tbaa = aiwn_env_flag("AIWN_AIR_TBAA", 1);
+      /* Unified sparse SSA residency + cached AirFlow/X64RegionFreq + narrow
+       * SSA LICM alongside legacy LICM (3) and exact incremental I-cache layout
+       * (selective 16B loop alignment) default ON for x86-64 SysV AOT/T2+. */
+      tmp.air_ssa_residency = aiwn_env_int("AIWN_AIR_SSA_RESIDENCY", 3);
+      tmp.air_icache_exact = aiwn_env_bool("AIWN_AIR_ICACHE_EXACT", 1);
+      tmp.air_pass_stats = aiwn_env_flag("AIWN_AIR_PASS_STATS", 1);
       tmp.air_features_tier = aiwn_env_int("AIWN_AIR_FEATURES_TIER", 2);
       const char *af = getenv("AIWN_AIR_FEATURES");
       if (af) {

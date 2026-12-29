@@ -745,6 +745,15 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
       f->x64_icache_entry_align = 16;
       f->x64_opt_flags |= AIR_X64_OPT_ICACHE_ELF_ENTRY | AIR_X64_OPT_ICACHE_SWITCH;
     }
+    if (tenv.air_icache_exact && f->nb >= 2 && !f->nasms &&
+        cert->target != AIR_TARGET_E2K && !f->x64_cfi && !f->x64_debug) {
+      f->x64_icache_entry_align = 16;
+      f->x64_opt_flags |= AIR_X64_OPT_ICACHE_LAYOUT |
+                          AIR_X64_OPT_ICACHE_ELF_ENTRY |
+                          AIR_X64_OPT_ICACHE_SWITCH |
+                          AIR_X64_OPT_ICACHE_SELECTIVE16 |
+                          AIR_X64_OPT_ICACHE_COLD16;
+    }
     if (tenv.air_global_regalloc && !f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }

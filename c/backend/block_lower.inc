@@ -31,8 +31,82 @@
 #include "air/block_slp_f32.h"
 #include "air/slp.h"
 #include "air/block_tco.h"
+#include <time.h>
 #include "air/text.h"
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+#include "air/block_cross_ssa.h"
+#include "air/x64_cross_alloc.h"
+#include "air/x64_ra_licm.h"
+#include "air/x64_ra_ssa.h"
+#endif
 #include "aiwn_pgo.h"
+
+/* Optional per-pass compile-time profiler (AIWN_AIR_PASS_STATS=1). */
+enum {
+  AP_PROMOTE = 0, AP_VPLAN, AP_UNROLL, AP_SCCP, AP_SLP, AP_OPT, AP_INLINE,
+  AP_GSSA, AP_LICM, AP_VSSA, AP_CFGTHREAD, AP_SCHED, AP_CODEGEN,
+  AP_RA_FLOW, AP_RA_SCHED, AP_RA_CROSS, AP_RA_LICM, AP_RA_PREP, AP_RA_EMIT,
+  AP_COUNT
+};
+static const char *const aiwn_ap_names[AP_COUNT] = {
+  "promote", "vplan", "unroll", "sccp", "slp", "air_opt", "aot_inline",
+  "global_ssa", "legacy_licm", "vssa", "cfg_thread", "sched", "x64_codegen",
+  "ra_flow_freq", "ra_sched", "ra_cross", "ra_licm", "ra_prepare", "ra_emit"
+};
+static uint64_t aiwn_ap_ns[AP_COUNT];
+static uint64_t aiwn_ap_cnt[AP_COUNT];
+static uint64_t aiwn_ap_ra_ok, aiwn_ap_ra_decline, aiwn_ap_ra_hoists, aiwn_ap_fns;
+
+static void aiwn_ap_dump(void) {
+  if (!aiwn_ap_fns) return;
+  uint64_t tot = 0;
+  for (int i = 0; i < AP_COUNT; i++) tot += aiwn_ap_ns[i];
+  fprintf(stderr, "\n=== AIWN_AIR_PASS_STATS (fns=%llu ra_ok=%llu ra_decline=%llu ra_licm_hoists=%llu total=%.2fms) ===\n",
+          (unsigned long long)aiwn_ap_fns, (unsigned long long)aiwn_ap_ra_ok,
+          (unsigned long long)aiwn_ap_ra_decline, (unsigned long long)aiwn_ap_ra_hoists,
+          (double)tot / 1e6);
+  for (int i = 0; i < AP_COUNT; i++) {
+    if (!aiwn_ap_cnt[i]) continue;
+    fprintf(stderr, "  %-14s : %8.2f ms  (%6llu calls, %6.2f%%)\n",
+            aiwn_ap_names[i], (double)aiwn_ap_ns[i] / 1e6,
+            (unsigned long long)aiwn_ap_cnt[i],
+            tot ? (100.0 * (double)aiwn_ap_ns[i] / (double)tot) : 0.0);
+  }
+  fflush(stderr);
+}
+
+static inline uint64_t aiwn_ap_now_ns(void) {
+  struct timespec ts;
+#if defined(TIME_UTC)
+  if (timespec_get(&ts, TIME_UTC) == TIME_UTC)
+    return (uint64_t)ts.tv_sec * UINT64_C(1000000000) + (uint64_t)ts.tv_nsec;
+#endif
+  return 0;
+}
+
+static int aiwn_ap_registered;
+static inline uint64_t aiwn_ap_t0(int on) {
+  if (!on) return 0;
+  if (!__atomic_exchange_n(&aiwn_ap_registered, 1, __ATOMIC_ACQ_REL))
+    AiwnAtExit(aiwn_ap_dump);
+  return aiwn_ap_now_ns();
+}
+static inline void aiwn_ap_end(int on, int id, uint64_t t0) {
+  if (!on) return;
+  uint64_t dt = aiwn_ap_now_ns() - t0;
+  __atomic_fetch_add(&aiwn_ap_ns[id], dt, __ATOMIC_RELAXED);
+  __atomic_fetch_add(&aiwn_ap_cnt[id], 1, __ATOMIC_RELAXED);
+}
+
+static inline void aiwn_free_air_alloc(AirAllocation *a) {
+  free(a->last);
+  free(a->reg);
+  free(a->spill);
+  free(a->var_reg);
+  free(a->var_slot);
+  air_allocation_segments_dispose(a);
+  *a = (AirAllocation){0};
+}
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
 #if AIWN_BLOCK_NATIVE
@@ -3963,6 +4037,220 @@ static int air_verify_reopt(AirLower *al, CCmpCtrl *cc, const CLFuncInfo *info,
   return 1;
 }
 
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
+                                  int pass_stats, const char *fn_name,
+                                  AirCrossLower *l_out, AirAllocation *a_out) {
+  AirFunction *f = &al->f;
+  AirAllocation *a = &al->alloc;
+  if (f->nv > 65536u || f->nb < 2u || f->nb > 4096u || !f->nvars || f->nvars > 4096u ||
+      f->nasms || f->npins || f->has_setjmp || f->is_vararg || f->x64_no_sse ||
+      f->x64_no_x87 || f->abi_profile || f->bc_fail_fn)
+    return 0;
+  for (unsigned j = 0; j < f->nvars; j++)
+    if (f->vars[j].type == AIR_SVEC) return 0;
+  for (unsigned k = 0; k < f->nb; k++)
+    if (f->block[k].exit == AIR_JMPI) return 0;
+  for (unsigned j = 0; j < f->nv; j++) {
+    if (!a->last[j]) continue;
+    if (f->v[j].type == AIR_SVEC) return 0;
+    AirOp op = f->v[j].op;
+    if (op == AIR_LADDR || op == AIR_ATOMIC_RMW || op == AIR_ATOMIC_CAS ||
+        op == AIR_MEMCMP_SMALL || op == AIR_STRLEN ||
+        op == AIR_V128_BIN_MEM || op == AIR_V128_LANE_MEM ||
+        op == AIR_V256_LANE_MEM || op == AIR_V128_FMA_ACCUM_MEM ||
+        (op >= AIR_X64_V128_CMP && op <= AIR_X64_V128_MOVNTDQ) ||
+        op == AIR_X64_V256_CMP || op == AIR_X64_V256_MOVEMASK)
+      return 0;
+  }
+
+  AirFlow g = {0};
+  X64RegionFreq rf = {0};
+  AirSchedResidency *pressure = NULL;
+  uint8_t *save = NULL;
+  AirCrossSource src_stack[64];
+  AirCrossSource *srcs = NULL;
+  AirCross x = {0};
+  AirCrossLower l = {.project_hints = 1, .reuse_snapshots = air_cross_snapshot_enabled(f)};
+  X64Ra plan = {0};
+  AirAllocation ra_a = {0};
+  X64Layout layout = {0};
+  int ok = 0, did_save = 0;
+  AirFunction prior = *f;
+  const uint32_t *saved_bc = f->block_counts;
+  const uint16_t *saved_bp = f->branch_prob;
+
+  uint64_t t0 = aiwn_ap_t0(pass_stats);
+  f->block_counts = NULL;
+  f->branch_prob = NULL;
+  int flow_ok = air_cross_prepare_flow_mode(f, &g, 0, 1);
+  f->block_counts = saved_bc;
+  f->branch_prob = saved_bp;
+  int rf_ok = flow_ok && x64_region_freq_build_mode(f, &g, &rf, 1);
+  f->block_counts = NULL;
+  f->branch_prob = NULL;
+  if (!rf_ok) {
+    f->block_counts = saved_bc;
+    f->branch_prob = saved_bp;
+    aiwn_ap_end(pass_stats, AP_RA_FLOW, t0);
+    goto done;
+  }
+  aiwn_ap_end(pass_stats, AP_RA_FLOW, t0);
+
+  if (sm != AIR_SCHED_MODE_OFF) {
+    typedef struct { void *ptr; size_t len; } RaSlice;
+    RaSlice slices[] = {
+      {f->v, f->v ? sizeof(*f->v) * (size_t)f->nv : 0},
+      {f->block, f->block ? sizeof(*f->block) * (size_t)f->nb : 0},
+      {f->calls, f->calls ? sizeof(*f->calls) * (size_t)f->ncalls : 0},
+      {f->call_args, f->call_args ? sizeof(*f->call_args) * (size_t)f->ncall_args : 0},
+      {f->vars, f->vars ? sizeof(*f->vars) * (size_t)f->nvars : 0},
+      {a->last, a->last ? sizeof(*a->last) * (size_t)f->nv : 0},
+      {a->uses, a->uses ? sizeof(*a->uses) * (size_t)f->nv : 0},
+      {a->block_flags, a->block_flags ? sizeof(*a->block_flags) * (size_t)f->nb : 0},
+    };
+    size_t bytes = 0;
+    for (unsigned i = 0; i < sizeof(slices) / sizeof(slices[0]); i++) bytes += slices[i].len;
+    save = (uint8_t *)malloc(bytes ? bytes : 1);
+    if (!save) goto done;
+    for (size_t i = 0, k = 0; i < sizeof(slices) / sizeof(slices[0]); i++)
+      if (slices[i].len) { memcpy(save + k, slices[i].ptr, slices[i].len); k += slices[i].len; }
+    did_save = 1;
+
+    uint64_t ts = aiwn_ap_t0(pass_stats);
+    pressure = x64ra_sched_pressure(f, a, &g, &rf);
+    AirSchedTarget target = air_sched_target_default(AIR_TARGET_X64_SYSV);
+    target.gpr_limit = 11;
+    target.fpr_limit = 14;
+    const uint8_t *mask = air_flow_schedule_mask(f, &g);
+    int sched_ok = air_schedule_with_residency(f, a, &target, sm, NULL, mask, pressure);
+    memset(g.queued, 0, g.n);
+    if (!sched_ok || !air_cross_refresh_flow(f, &g, prior.nv)) {
+      aiwn_ap_end(pass_stats, AP_RA_SCHED, ts);
+      *f = prior;
+      for (size_t i = 0, k = 0; i < sizeof(slices) / sizeof(slices[0]); i++)
+        if (slices[i].len) { memcpy(slices[i].ptr, save + k, slices[i].len); k += slices[i].len; }
+      did_save = 0;
+      goto done;
+    }
+    aiwn_ap_end(pass_stats, AP_RA_SCHED, ts);
+  }
+
+  srcs = f->nvars <= 64u ? src_stack : (AirCrossSource *)calloc(f->nvars, sizeof *srcs);
+  if (!srcs) goto rollback;
+  if (f->nvars <= 64u) memset(srcs, 0, f->nvars * sizeof *srcs);
+  for (unsigned v = 0; v < f->nvars; v++) {
+    AirType vt = f->vars[v].type;
+    if (vt == AIR_I64 || vt == AIR_U64 || vt == AIR_F64 || vt == AIR_BOOL) {
+      srcs[v] = (AirCrossSource){
+          .cir = v + 1u, .type = vt, .local = 1,
+          .bits = (vt == AIR_BOOL) ? 1u : 64u,
+          .is_unsigned = (vt == AIR_U64 || vt == AIR_BOOL) ? 1u : 0u};
+    }
+  }
+  AirCrossRequest req = {
+      .source = srcs, .count = f->nvars, .allocate = 1,
+      .native_scalar_residency = 1, .use_loop_invariants = use_licm,
+      .trace_name = fn_name};
+
+  x.graph = g; g = (AirFlow){0};
+  plan.freq = rf; rf = (X64RegionFreq){0};
+
+  uint64_t tc = aiwn_ap_t0(pass_stats);
+  if (!air_cross_build_mode(&x, f, &req, 0)) {
+    aiwn_ap_end(pass_stats, AP_RA_CROSS, tc);
+    goto rollback;
+  }
+  aiwn_ap_end(pass_stats, AP_RA_CROSS, tc);
+
+  if (use_licm) {
+    uint64_t tl = aiwn_ap_t0(pass_stats);
+    (void)air_cross_licm(&x, &plan.freq);
+    aiwn_ap_end(pass_stats, AP_RA_LICM, tl);
+    if (req.licm_hoists)
+      __atomic_fetch_add(&aiwn_ap_ra_hoists, req.licm_hoists, __ATOMIC_RELAXED);
+  }
+
+  uint64_t tp = aiwn_ap_t0(pass_stats);
+  if (!x64ra_prepare(&plan, &x, &l) || !air_cross_lower(&x, &l) ||
+      !air_reserve_values(&l.out, &ra_a)) {
+    aiwn_ap_end(pass_stats, AP_RA_PREP, tp);
+    goto rollback;
+  }
+  for (unsigned b = 0; b < l.out.nb; b++)
+    air_liveness_block(&l.out, &ra_a, l.out.block + b);
+  if (l.out.ncalls) (void)air_mark_sibling_tail_calls_mode(&l.out, 0);
+  aiwn_ap_end(pass_stats, AP_RA_PREP, tp);
+
+  uint64_t te = aiwn_ap_t0(pass_stats);
+  plan.bind.ctx = &plan;
+  plan.bind.assign = x64ra_assign;
+  plan.bind.trace = plan.trace;
+  X64Holes holes = {.residency = &plan.bind, .out = l.live_out, .loan_read = l.loan_read,
+                    .regional_splits = l.nsplits};
+  if (!x64_allocate_mode(&l.out, &ra_a, &layout, NULL, 0, l.regs, l.nlocations, &holes)) {
+    free(holes.tree);
+    free(layout.arg_is_reg);
+    free(layout.arg_loc);
+    x64_layout_free_plans(&layout);
+    aiwn_ap_end(pass_stats, AP_RA_EMIT, te);
+    goto rollback;
+  }
+  al->code.len = 0;
+  al->off.nblob_refs = 0;
+  int gen_ok = x64_generate_mode(&l.out, &ra_a, &layout, &al->off, &al->code, 0);
+  free(holes.tree);
+  free(layout.arg_is_reg);
+  free(layout.arg_loc);
+  x64_layout_free_plans(&layout);
+  aiwn_ap_end(pass_stats, AP_RA_EMIT, te);
+  if (!gen_ok) {
+    al->code.len = 0;
+    al->off.nblob_refs = 0;
+    goto rollback;
+  }
+  *l_out = l; l = (AirCrossLower){0};
+  *a_out = ra_a; ra_a = (AirAllocation){0};
+  f->block_counts = saved_bc;
+  f->branch_prob = saved_bp;
+  ok = 1;
+  goto done;
+
+rollback:
+  f->block_counts = saved_bc;
+  f->branch_prob = saved_bp;
+  if (did_save) {
+    typedef struct { void *ptr; size_t len; } RaSlice;
+    RaSlice slices[] = {
+      {prior.v, prior.v ? sizeof(*prior.v) * (size_t)prior.nv : 0},
+      {prior.block, prior.block ? sizeof(*prior.block) * (size_t)prior.nb : 0},
+      {prior.calls, prior.calls ? sizeof(*prior.calls) * (size_t)prior.ncalls : 0},
+      {prior.call_args, prior.call_args ? sizeof(*prior.call_args) * (size_t)prior.ncall_args : 0},
+      {prior.vars, prior.vars ? sizeof(*prior.vars) * (size_t)prior.nvars : 0},
+      {a->last, a->last ? sizeof(*a->last) * (size_t)prior.nv : 0},
+      {a->uses, a->uses ? sizeof(*a->uses) * (size_t)prior.nv : 0},
+      {a->block_flags, a->block_flags ? sizeof(*a->block_flags) * (size_t)prior.nb : 0},
+    };
+    *f = prior;
+    for (size_t i = 0, k = 0; i < sizeof(slices) / sizeof(slices[0]); i++)
+      if (slices[i].len) { memcpy(slices[i].ptr, save + k, slices[i].len); k += slices[i].len; }
+  }
+done:
+  if (srcs && srcs != src_stack) free(srcs);
+  free(save);
+  free(pressure);
+  x64ra_free(&plan);
+  aiwn_free_air_alloc(&ra_a);
+  air_cross_dispose(&l);
+  air_cross_free(&x);
+  air_flow_free(&g);
+  x64_region_freq_free(&rf);
+  if (pass_stats)
+    __atomic_fetch_add(ok ? &aiwn_ap_ra_ok : &aiwn_ap_ra_decline, 1, __ATOMIC_RELAXED);
+  return ok;
+}
+#endif
+
 static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                              int64_t *size, char **dbg, CHeapCtrl *heap,
                              const char **reason_out) {
@@ -4193,25 +4481,41 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
           al->f.x64_icache_entry_align = 16;
       }
     }
+    if (tier_env.air_icache_exact && al->f.nb >= 2 && !al->f.nasms &&
+        !al->f.x64_cfi && !al->f.x64_debug) {
+      al->f.x64_icache_entry_align = 16;
+      al->f.x64_opt_flags |= AIR_X64_OPT_ICACHE_LAYOUT |
+                             AIR_X64_OPT_ICACHE_ELF_ENTRY |
+                             AIR_X64_OPT_ICACHE_SWITCH |
+                             AIR_X64_OPT_ICACHE_SELECTIVE16 |
+                             AIR_X64_OPT_ICACHE_COLD16;
+    }
 #endif
     /* .ll-route experiment: skip AIR-only loop/frame transforms that LLVM
      * redoes when capturing IR for the LLVM backend. */
     if (!hcrt_llvm_lean()) {
+      int ps = tier_env.air_pass_stats;
+      uint64_t pt0;
       /* Promote disjoint local frame slots to AIR_VGET/AIR_VSET before VPlan
        * and unroll so HolyC loop IVs and array pointers are visible. */
+      pt0 = aiwn_ap_t0(ps);
       (void)air_promote_scalar_frame_slots(&al->f);
+      aiwn_ap_end(ps, AP_PROMOTE, pt0);
       /* Run counted-loop VPlan vectorization and bounded known-trip unroll
        * on canonical pre-SSA loop IR before local simplify reshapes IVs. */
       if (al->f.loop_vectorize &&
           !(al->is_aot && bootstrap && hcrt_llvm_route_requested())) {
+        pt0 = aiwn_ap_t0(ps);
         AirFunction widened = {0};
         int nvec = air_vectorize_counted_loop(&al->f, &widened, target);
         if (nvec > 0) {
           air_swap_fn_body(&al->f, &widened, 1);
           AIWN_STAT_ADD(AIWN_STAT_VECTORIZED_LOOPS, nvec);
         }
+        aiwn_ap_end(ps, AP_VPLAN, pt0);
       }
       {
+        pt0 = aiwn_ap_t0(ps);
         AirUnrollCaps ucaps = air_unroll_caps_default();
         AirUnrollStats ustats = {0};
         AirFunction unrolled = {0};
@@ -4219,9 +4523,13 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
           air_swap_fn_body(&al->f, &unrolled, 0);
           AIWN_STAT_ADD(AIWN_STAT_UNROLLED_LOOPS, ustats.loops);
         }
+        aiwn_ap_end(ps, AP_UNROLL, pt0);
       }
+      pt0 = aiwn_ap_t0(ps);
       (void)air_renumber_blocks_postorder(&al->f);
       (void)air_sccp(&al->f);
+      aiwn_ap_end(ps, AP_SCCP, pt0);
+      pt0 = aiwn_ap_t0(ps);
       unsigned slp_w = air_slp_pack_frame(target, &al->f,
                                           AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
                                               AIR_SLP_FMA_NONTRAPPING);
@@ -4236,12 +4544,20 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
           AIWN_STAT_ADD(AIWN_STAT_SLP_WIDENINGS, np);
         }
       }
+      aiwn_ap_end(ps, AP_SLP, pt0);
     }
   }
-  if (!air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch)) {
-    air_dump_failure(al, cc, info, "optimize", "optimize failed");
-    if (reason_out) *reason_out = "optimize failed";
-    return NULL;
+  const int pass_stats = tier_env.air_pass_stats;
+  if (pass_stats) __atomic_fetch_add(&aiwn_ap_fns, 1, __ATOMIC_RELAXED);
+  {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    int opt_ok = air_optimize_target_scratch(&al->f,&al->alloc,eff_opt>=1,&al->opt_scratch);
+    aiwn_ap_end(pass_stats, AP_OPT, pt0);
+    if (!opt_ok) {
+      air_dump_failure(al, cc, info, "optimize", "optimize failed");
+      if (reason_out) *reason_out = "optimize failed";
+      return NULL;
+    }
   }
   if (al->is_aot && bootstrap && !hcrt_early_captured)
     hcrt_llvm_capture_aot(al, cc);
@@ -4267,7 +4583,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     inline_mode = 1;
   if (inline_mode && !al->f.nasms && !al->f.npins && !al->f.bc_fail_fn &&
       al->f.nv <= AIR_INLINE_CALLER_VALUES && al->f.ncalls) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
     unsigned inlined = air_aot_inline_tiny_calls(al, cc, inline_mode);
+    aiwn_ap_end(pass_stats, AP_INLINE, pt0);
     if (inlined && !air_verify_reopt(al, cc, info, "aot-inline", "AOT inline optimize failed", reason_out))
       return NULL;
   }
@@ -4282,7 +4600,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                 (eff_opt >= 2 ||
                  (eff_opt >= 1 && aiwn_env_snapshot().block_ssa));
   if (run_ssa) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
     AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
+    aiwn_ap_end(pass_stats, AP_GSSA, pt0);
     if ((ssa.folds || ssa.dead) &&
         !air_verify_reopt(al, cc, info, "ssa", "global SSA optimize failed", reason_out))
       return NULL;
@@ -4292,6 +4612,12 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
               fn && *fn ? fn : "<anon>", ssa.slots, ssa.phis, ssa.folds, ssa.dead);
     }
   }
+  int want_ra_residency = 0;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  want_ra_residency = tier_env.air_ssa_residency > 0 && eff_opt >= 2 &&
+                      !al->f.nasms && !al->f.npins && !al->has_reg_spec &&
+                      !(al->is_aot && bootstrap && AiwnPgoInstrumentEnabled());
+#endif
   unsigned licm_level = 0;
   if (eff_opt == 1)
     licm_level = al->bootstrap_licm;
@@ -4299,7 +4625,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     licm_level = al->bootstrap_licm ? al->bootstrap_licm : (al->is_aot && bootstrap ? 3u : 2u);
   if (licm_level == 3 && !al->is_aot)
     licm_level = 2;
+  if (want_ra_residency && tier_env.air_ssa_residency == 2)
+    licm_level = 0;
   if (licm_level) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
     unsigned hoisted = 0, across_calls = 0, cap = licm_level >= 2 ? 4 : 1;
     int changed;
     while (hoisted < cap && (changed = air_licm(&al->f, &al->alloc, licm_level))) {
@@ -4308,6 +4637,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       if (!air_verify_reopt(al, cc, info, "licm", "LICM optimize failed", reason_out))
         return NULL;
     }
+    aiwn_ap_end(pass_stats, AP_LICM, pt0);
     if (hoisted && aiwn_env_snapshot().block_trace) {
       const char *fn = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
       fprintf(stderr, "block-licm fun='%s' hoists=%u frame_across_calls=%u\n",
@@ -4320,7 +4650,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
 #if AIWN_ARCH_X86_64
   if (!al->f.nasms && !al->f.npins && eff_opt >= 2) {
     if (al->f.x64_opt_flags & AIR_X64_OPT_VECTOR_SSA) {
+      uint64_t pt0 = aiwn_ap_t0(pass_stats);
       AirVSsaStats vs = air_vector_ssa_policy(&al->f, &al->alloc);
+      aiwn_ap_end(pass_stats, AP_VSSA, pt0);
       unsigned vtot = vs.forwards + vs.copies_dead + vs.reg_phis;
       if (vtot) {
         AIWN_STAT_ADD(AIWN_STAT_VSSA_REWRITES, vtot);
@@ -4330,8 +4662,10 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     }
     if ((al->f.x64_opt_flags & AIR_X64_OPT_CFG_THREAD) &&
         !(al->is_aot && bootstrap && AiwnPgoInstrumentEnabled())) {
+      uint64_t pt0 = aiwn_ap_t0(pass_stats);
       unsigned pruned = 0;
       unsigned threaded = air_cfg_thread_jumps(&al->f, 64, &pruned);
+      aiwn_ap_end(pass_stats, AP_CFGTHREAD, pt0);
       if (threaded) {
         AIWN_STAT_ADD(AIWN_STAT_CFG_THREADS, threaded);
         if (al->f.block_counts && al->f.nb != al->pgo_hints.nb) {
@@ -4360,6 +4694,11 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
    *     zero benefit over its native post-RA VLIW hyperblock scheduler).
    *   - x86-64 / AArch64 / RV64 use FAST (pressure-gated on OoO; latency on RV64).
    *   - Tier-0 stays OFF. */
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  AirCrossLower ra_l = {0};
+  AirAllocation ra_alloc = {0};
+  int used_residency = 0;
+#endif
   {
 #if AIWN_ARCH_E2K
     const AirSchedMode arch_default_sm = AIR_SCHED_MODE_OFF;
@@ -4375,13 +4714,24 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                         ? (AirSchedMode)tier_env.sched_mode
                         : (al->is_aot || eff_opt >= 2 ? arch_default_sm
                            : (eff_opt == 1 ? arch_t1_sm : AIR_SCHED_MODE_OFF));
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+    if (want_ra_residency) {
+      const char *rfn = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+      used_residency = aiwn_x64_try_residency(
+          al, sm, tier_env.air_ssa_residency >= 2, pass_stats, rfn,
+          &ra_l, &ra_alloc);
+    }
+    if (!used_residency)
+#endif
     if (sm != AIR_SCHED_MODE_OFF) {
+      uint64_t pt0 = aiwn_ap_t0(pass_stats);
       AirSchedStats sched_st = {0};
       if (!air_schedule(&al->f, &al->alloc, target, sm, &sched_st)) {
         air_dump_failure(al, cc, info, "schedule", "instruction scheduling failed");
         if (reason_out) *reason_out = "instruction scheduling failed";
         return NULL;
       }
+      aiwn_ap_end(pass_stats, AP_SCHED, pt0);
       if (sched_st.blocks_reordered)
         AIWN_STAT_ADD(AIWN_STAT_SCHED_REORDERED, sched_st.blocks_reordered);
       if (sched_st.egraph_rewrites)
@@ -4396,6 +4746,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     aiwn_pgo_instrument_fn(al, CL_AotFunName(cc));
   /* Mark eligible non-self tail calls for native tail-jump emission (jmp/br/jalr)
    * after scheduling and PGO instrumentation so nothing reorders past the call. */
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  if (!used_residency)
+#endif
   if (al->f.ncalls)
     (void)air_mark_sibling_tail_calls(&al->f);
 #if AIWN_BLOCK_RISC
@@ -4414,19 +4767,25 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
     return NULL;
   }
 #else
-  X64Layout layout;
-  if (!x64_allocate_with_args(&al->f,&al->alloc,&layout,&al->x64_args)) {
-    air_dump_failure(al, cc, info, "allocate", "allocate failed");
-    if (reason_out) *reason_out = "allocate failed";
-    return NULL;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  if (!used_residency)
+#endif
+  {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    X64Layout layout;
+    if (!x64_allocate_with_args(&al->f,&al->alloc,&layout,&al->x64_args)) {
+      air_dump_failure(al, cc, info, "allocate", "allocate failed");
+      if (reason_out) *reason_out = "allocate failed";
+      return NULL;
+    }
+    int gen_ok = x64_generate(&al->f, &al->alloc, &layout, &al->off, &al->code);
+    aiwn_ap_end(pass_stats, AP_CODEGEN, pt0);
+    if (!gen_ok) {
+      air_dump_failure(al, cc, info, "codegen", "codegen failed");
+      if (reason_out) *reason_out = "codegen failed";
+      return NULL;
+    }
   }
-  int gen_ok = x64_generate(&al->f, &al->alloc, &layout, &al->off, &al->code);
-  if (!gen_ok) {
-    air_dump_failure(al, cc, info, "codegen", "codegen failed");
-    if (reason_out) *reason_out = "codegen failed";
-    return NULL;
-  }
-
 #endif
   al->f.block_counts = NULL;
   al->f.branch_prob = NULL;
@@ -4623,15 +4982,26 @@ retry_placement:;
       int line = CL_IrNode(ir, (uint32_t)i)->line;
       if (line && line >= min_floor && min > line) min = line;
     }
-    for (unsigned k = 0; k < al->f.nb; k++) {
-      const AirBlock *b = &al->f.block[k];
+    const AirFunction *df = &al->f;
+    const AirAllocation *da = &al->alloc;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+    if (used_residency) { df = &ra_l.out; da = &ra_alloc; }
+#endif
+    for (unsigned k = 0; k < df->nb; k++) {
+      const AirBlock *b = &df->block[k];
       for (unsigned i = b->start; i < b->end; i++)
-        if (al->alloc.last[i])
-          air_location(dbg, slots, min, al->f.v[i].line, entry, (unsigned)al->off.value[i], (unsigned)al->code.len);
+        if (da->last[i])
+          air_location(dbg, slots, min, df->v[i].line, entry, (unsigned)al->off.value[i], (unsigned)al->code.len);
       air_location(dbg, slots, min, b->line, entry, (unsigned)al->off.end[k], (unsigned)al->code.len);
     }
     if (slots > 0 && !dbg[0]) dbg[0] = entry;
   }
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  if (used_residency) {
+    aiwn_free_air_alloc(&ra_alloc);
+    air_cross_dispose(&ra_l);
+  }
+#endif
 
   /* ---- Publish function signature & return ---- */
   uint64_t f64mask = 0;
