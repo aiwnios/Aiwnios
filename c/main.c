@@ -1646,6 +1646,24 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
 /* ============================================================================
  * 8. Shutdown, WASM entrypoints & main() platform helpers
  * ============================================================================ */
+enum { AIWN_ATEXIT_MAX = 32 };
+static void (*aiwn_atexit_fns[AIWN_ATEXIT_MAX])(void);
+static _Atomic int aiwn_atexit_cnt;
+
+void AiwnAtExit(void (*fn)(void)) {
+  PV(!fn);
+  int slot = atomic_fetch_add_explicit(&aiwn_atexit_cnt, 1, memory_order_acq_rel);
+  if (slot >= 0 && slot < AIWN_ATEXIT_MAX)
+    aiwn_atexit_fns[slot] = fn;
+}
+
+static void AiwnRunAtExit(void) {
+  int n = atomic_exchange_explicit(&aiwn_atexit_cnt, AIWN_ATEXIT_MAX, memory_order_acq_rel);
+  if (n > AIWN_ATEXIT_MAX) n = AIWN_ATEXIT_MAX;
+  for (int i = n; i-- > 0;)
+    if (aiwn_atexit_fns[i]) aiwn_atexit_fns[i]();
+}
+
 static void AiwniosBye(void) {
   static int64_t done = 0;
   PV(done);
@@ -1653,6 +1671,7 @@ static void AiwniosBye(void) {
 #if AIWN_ARCH_E2K && AIR_E2K_PROFILE
   AiwnE2kReportProfile(); // _Exit skips atexit and TLS destructors.
 #endif
+  AiwnRunAtExit();
   AiwnPgoFlushProfile(); // Flush/merge AIWN_PGO_GEN counts before _Exit().
   AiwniosTUIDisable();
   DeinitVideo();

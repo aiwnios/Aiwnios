@@ -108,3 +108,7 @@ void AIWNIOS_ExitCatch(void);
 jmp_buf *__throw(uint64_t code);
 int64_t AIWNIOS_enter_try(void);
 jmp_buf *__enter_try(void);
+/* Register an internal process-exit callback drained in LIFO order by
+ * AiwniosBye() right before _Exit(), bypassing shared-library .fini_array
+ * destructors (e.g. SDL/Mesa) that can deadlock on exit. */
+void AiwnAtExit(void (*fn)(void));
