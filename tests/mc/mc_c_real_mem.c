@@ -92,6 +92,21 @@ static void verify_real_buddy_slab(void) {
       free_bytes += (1LL << k) * MEM_PAG_SIZE;
     }
   }
+#ifdef AIWN_MEM_RSEQ_SLAB
+  /* Account for small blocks held in per-CPU rseq_cs slab caches (orders 0..3). */
+  for (uint32_t cpu = 0; cpu < AIWN_RSEQ_SLAB_MAX_CPUS; cpu++) {
+    for (int k = 0; k < AIWN_RSEQ_SLAB_ORDERS; k++) {
+      for (CMemBlk *b = rseq_slab_cpus[cpu].head[k]; b;
+           b = (CMemBlk *)b->base.next) {
+        if ((CSlab *)b->slab == s) {
+          assert(b->order == k);
+          assert(b->pags <= -101);
+          free_bytes += (1LL << k) * MEM_PAG_SIZE;
+        }
+      }
+    }
+  }
+#endif
   assert(free_bytes == (s->bump - s->base));
   printf("[C-REAL] c/mem.c buddy slab (slab_carve/slab_release): "
          "%llu allocs, %llu frees, 0 overlaps, exact buddy conservation "

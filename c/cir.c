@@ -564,6 +564,10 @@ int AiwnAotInlineEnabled(void) {
 #if defined(__e2k__) && AIWN_E2K_DEFAULT_AOT_INLINE
     if (!opt || !*opt) enabled = AIWN_E2K_DEFAULT_AOT_INLINE;
     else
+#elif defined(__s390x__)
+    /* IBM z15-z17: 128KB I-L1 (256B lines) + 36MB L2 + 6-wide pipeline (Primer v5 p. 59). */
+    if (!opt || !*opt) enabled = 2;
+    else
 #endif
     enabled = !opt || !*opt || !strcmp(opt, "0") ? 0 : !strcmp(opt, "2") ? 2 : 1;
   }

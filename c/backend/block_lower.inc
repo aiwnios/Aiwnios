@@ -4157,7 +4157,7 @@ static unsigned air_aot_inline_tiny_calls(AirLower *al, CCmpCtrl *cc, int mode) 
   }
   /* A small, pure leaf contains no calls. Walk original sites backwards so
    * insertion cannot renumber the unvisited sites or trigger recursion. */
-#ifdef __e2k__
+#if defined(__e2k__) || defined(__s390x__)
   enum { MAX_SITES = 32, MAX_GROWTH = 192 };
 #else
   enum { MAX_SITES = 16, MAX_GROWTH = 48 };
@@ -4188,7 +4188,7 @@ static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
       const AirValue *v = &f->v[i];
       if (v->op != AIR_CALL || f->calls[v->aux].is_short ||
           f->v[v->a].op != AIR_IMM) continue;
-#ifdef __e2k__
+#if defined(__e2k__) || defined(__s390x__)
       if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
           ++inlined == 16) return inlined;
 #else
