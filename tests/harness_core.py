@@ -80,7 +80,9 @@ def guest_process(command, drive, log_path, video, **environment):
             for sig in (signal.SIGTERM, signal.SIGKILL):
                 try:
                     os.killpg(proc.pid, sig)
-                except ProcessLookupError:
+                except (ProcessLookupError, PermissionError):
+                    # macOS returns EPERM when signaling a process group whose
+                    # leader has already exited/become a zombie.
                     break
                 time.sleep(0.05)
             proc.wait(timeout=5)
