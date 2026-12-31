@@ -533,4 +533,4 @@ void DeinitSound(void) {
 #endif
 
 #include "platform/s390x_nnpa.inc"
-#include "platform/s390x_hw.inc"
+#include "platform/hw_accel.inc"

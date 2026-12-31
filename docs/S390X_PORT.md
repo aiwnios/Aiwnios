@@ -13,7 +13,7 @@ This document describes the 64-bit big-endian Linux-on-Z (`s390x`, `z10` baselin
 | Return values | `r2` (int / ptr), `f0` (f64 / f32) | C-import FFI thunks dual-publish `r2` into `f0` via `ldgr`. |
 | Callee-saved | `r6..r13`, `f8..f15` | `AIWNIOS_getcontext`/`setcontext` preserve `r14, r15, r11, r6..r10, r12..r13, f8..f15`. |
 | Frame & SP | `r15` (SP), `r11` (FP), `r14` (LR) | Mandatory 160-byte outgoing register save area `[0..160)` at `sp`; `[sp+0] = caller_sp` backchain; saved `r14` at `112(caller_sp)`. |
-| AIR SSA pools | `r7..r10` (GPR), `f1, f3` (FPR) | Disjoint from ABI args (`r2..r6`), scratch (`r0, r1, r12, r13`; `f5, f7`), and frame regs. |
+| AIR SSA pools | 9 GPRs (`r7..r10` cross-call + `r6,r4,r5,r3,r2` pre-barrier), 6 FPRs (`f1,f3` call-local + `f2,f4,f6,f0` pre-barrier) | Zero save/restore overhead; shrinks `Mat4x4MulXYZ` frame `608B -> 288B` with zero inner spills. |
 | Scratch / pair | `r1` (addr tmp), `r12:r13` (even/odd pair) | Used directly by `mlgr`, `dsgr`, `dlgr`, and short-lived SSA lowering. |
 | Frameless leaf scratch | `r4, r5` | Leaves `r6..r13` untouched when `s390x_can_omit_frame` applies. |
 | TLS (`Fs` / `Gs`) | Access registers `a2:a3` (`Fs`), `a4:a5` (`Gs`) | `SetHolyFs`/`SetHolyGs` mirror into user ARs `a2:a3`/`a4:a5`; `AIR_SEG_LOAD(imm=0)` reads `ear`+`sllg 32`+`ear` with **zero memory loads** (standard `a0:a1` + offset retained for `imm!=0`). |
@@ -41,22 +41,23 @@ Both the host binary and AOT baseline remain `z10`-safe when cross-compiling, wh
 
 Named `AIWN_MARCH` / `-march=` presets accepted by `air_isa_features()`: `native`, `z10`, `z196`, `zEC12`, `z13`, `z14`, `z15`, `z16`, `z17`, `arch15`.
 
-## 2.6 IBM z15–z17 On-Chip Hardware Accelerators (Verified on IBM z17 Telum II `9175`)
+## 2.6 Cross-Architecture Hardware Accelerators (`c/platform/hw_accel.inc`, `s390x_nnpa.inc`)
 
-Aiwnios exposes IBM Z problem-state coprocessor instructions directly to HolyC and C runtime subsystems with **zero external runtime dependencies** (optional `libzdnn` resolved via `__attribute__((weak))`), **zero-malloc `_Thread_local` 4KB-aligned scratch buffers**, and transparent portable fallbacks on non-s390x hosts (`c/platform/s390x_nnpa.inc`, `c/platform/s390x_hw.inc`):
+Aiwnios exposes arch-agnostic `Hw*` primitives (auto-dispatched transparently inside `CSPRNG()`, `DolNet/Crypto.HC`, and `DolNet/MlKem.HC`, with **x86-64 SHA-NI + AES-NI/PCLMULQDQ** and **IBM z15–z17 CPACF/NNPA/DFLTCC/SORTL/VSTRS/VEVAL/MVPG/LPDG/PLO/STCKF**, zero-malloc `_Thread_local` buffers, weak `libzdnn`, and portable fallbacks):
 
 | Accelerator / Facility | Opcode / Subfunction | Aiwnios / HolyC API | Measured Live on IBM z17 (`9175`, 5.508 GHz) |
 |---|---|---|---|
-| **Telum II NNPA** (`stfle` 165) | `NNPA` (`0xB93B`) via weak `libzdnn` + `s390x_nnpa()` in AIR | `NNPAQuery`, `NNPAMatMulF32`, `NNPAMatMulF64`, `NNPAAddF32`, `NNPAReluF32`, `NNPAGeluF32`, `NNPASoftmaxF32` | `NNPAMatMulF32(512x512)`: **`1.51 TFLOPS`** (`0.18 ms`); `NNPAMatMulF64(256x256)`: **`340.5 GFLOPS`** (`828.7x` vs CPU) |
+| **Telum II NNPA** (`stfle` 165) | `NNPA` (`0xB93B`) via weak `libzdnn` + `s390x_nnpa()` in AIR | `NNPAQuery`, `NNPAMatMulF32`, `NNPAMatMulF64`, `NNPAAddF32`, `NNPAReluF32`, `NNPAGeluF32`, `NNPASoftmaxF32` | `NNPAMatMulF32(512x512)`: **`1.51 TFLOPS`** (`0.18 ms`); `NNPAMatMulF64(256x256)`: **`340.5 GFLOPS`** (`828.7x` vs CPU, `VLEDB`/`VLDEB` vector `f64<->f32`) |
 | **CPACF PRNO-TRNG** (`stfle` 57) | `PRNO` (`0xB93C`, fn 114) | Wired directly into `aiwn_csprng_fill_os()` / `CSPRNG()` | Hardware true-random entropy, zero syscalls |
-| **CPACF KLMD SHA-2** (`stfle` 17) | `KLMD` (`0xB93F`, fn 2 / 3) | `Z17Sha256`, `Z17Sha512` (auto-dispatched by `DolNet/Crypto.HC`) | **`4.21 GB/s`** SHA-256 (NIST vectors bit-exact) |
-| **CPACF KMA AES-GCM** (`stfle` 146) | `KMA` (`0xB929`, fn 18 / 20) | `Z17AesGcm` (auto-dispatched by `DolNet/Crypto.HC` TLS 1.3 & QUIC) | **`13.48 GB/s`** AES-128/256-GCM (NIST vectors bit-exact) |
-| **Integrated Deflate (`DFLTCC`)** (`stfle` 151) | `DFLTCC` (`0xB939`, fn 2 / 4) | `Z17Deflate`, `Z17Inflate` (RFC 1951 streams, zlib-compatible) | **`16.43 GB/s`** deflate, **`17.38 GB/s`** inflate |
-| **Integrated Sort (`SORTL`)** (`stfle` 150) | `SORTL-SFLR` (`0xB938`, fn 1, `NIS=128`, `MM=0` + `MM=1`) | `Z17SortU64`, `Z17SortI64`, `Z17SortPairs` | **`39.0M elem/s`** on 1M `U64` (`4.9x` faster than glibc `qsort`, bit-exact) |
-| **Vector String Search (`VSTRS`)** (`VXE2`) | `VSTRSZB` (`0xE78B`) + `VLBB`/`LCBB` | `Z17StrStr` | 16B page-safe hardware SIMD substring search |
-| **Vector Evaluate (`VEVAL`)** (`stfle` 198, z17 `arch15`) | `VEVAL` (`0xE788`, VRI-k) | `Z17Eval3` (`0xE8` MAJ, `0xCA` MUX, `0x96` XOR3, `0xD2` CHI, etc.) | 16B/iter single-instruction 3-input arbitrary boolean truth table |
-| **Move Page (`MVPG`)** + Vector FP Convert | `MVPG` (`0xB254`), `VLEDB`/`VLDEB` (`0xE7C5`/`0xE7C4`) | `Z17MovePage`, `NNPAMatMulF64` (4× `f64<->f32` SIMD) | **`12.01 GB/s`** hardware 4KB page move; vectorized `f64<->f32` staging |
-| **Interlocked Pair (`LPDG`) & TOD (`STCKF`)** | `LPDG` (`0xC85`), `STCKF` (`0xB27C`), `BPP` (`0xC7` emitter) | `Z17LoadPairDisjoint`, `Z17Stckf` | Hardware atomic disjoint 2-word snapshot (`CC=0`) & 244 ps zero-syscall TOD clock |
+| **CPACF KLMD SHA-2 & SHA-3/SHAKE** | `KLMD` (`0xB93F`, fn 2/3/33/35/36/37) + x86-64 SHA-NI | `HwSha256`, `HwSha512`, `HwSha3` (auto-dispatched in `DolNet/Crypto.HC` & `DolNet/MlKem.HC`) | **`4.21 GB/s`** SHA-256; SHA3-256/512 & SHAKE256 bit-exact for ML-KEM-768 |
+| **CPACF KMAC HMAC-SHA-2** (`MSA11`) | `KMAC` (`0xB91E`, fn 113/114/115) | `HwHmacSha2` (auto-dispatched in `DolNet/Crypto.HC` `HmacSha256`/`HmacSha384`) | Single-instruction RFC 4231 HMAC-SHA-256/384/512 |
+| **CPACF KMA AES-GCM** (`MSA8`) | `KMA` (`0xB929`, fn 18/20) + x86-64 AES-NI/PCLMULQDQ | `HwAesGcm` (auto-dispatched in `DolNet/Crypto.HC` TLS 1.3 & QUIC) | **`13.48 GB/s`** AES-128/256-GCM (NIST vectors bit-exact) |
+| **CPACF PCC X25519 & KDSA Ed25519** (`MSA9`) | `PCC` (`0xB92C`, fn 80) + `KDSA` (`0xB93A`, fn 32/40) | `HwX25519`, `HwEd25519Sign`, `HwEd25519Verify` (auto-dispatched in `DolNet/Crypto.HC`) | Single-instruction RFC 7748 X25519 & RFC 8032 Ed25519 sign/verify |
+| **Integrated Deflate (`DFLTCC`)** (`stfle` 151) | `DFLTCC` (`0xB939`, fn 2/4) | `HwDeflate`, `HwInflate` (RFC 1951 streams, zlib-compatible) | **`16.43 GB/s`** deflate, **`17.38 GB/s`** inflate |
+| **Integrated Sort (`SORTL`)** (`stfle` 150) | `SORTL-SFLR` (`0xB938`, fn 1, `NIS=128`, `MM=0` + `MM=1`) | `HwSortU64`, `HwSortI64`, `HwSortPairs` | **`39.0M elem/s`** on 1M `U64` (`4.9x` faster than glibc `qsort`, bit-exact) |
+| **Vector String Search (`VSTRS`)** (`VXE2`) | `VSTRSZB` (`0xE78B`) + `VLBB`/`LCBB` | `HwStrStr` | 16B page-safe hardware SIMD substring search |
+| **Vector Evaluate (`VEVAL`)** (`stfle` 198, z17 `arch15`) | `VEVAL` (`0xE788`, VRI-k) | `HwEval3` (`0xE8` MAJ, `0xCA` MUX, `0x96` XOR3, `0xD2` CHI, etc.) | 16B/iter single-instruction 3-input arbitrary boolean truth table |
+| **Move Page (`MVPG`), `LPDG`, `PLO`, `STCKF`** | `MVPG` (`0xB254`), `LPDG` (`0xC85`), `PLO` (`0xEE` fn 17), `STCKF` (`0xB27C`), `BPP` (`0xC7`) | `HwMovePage`, `HwLoadPairDisjoint`, `HwPloCasDoubleStore`, `HwTodClock` | **`12.01 GB/s`** 4KB page move; hardware atomic disjoint read & lock-free multi-store; 244 ps TOD clock |
 | **Linux `rseq` & `BEAR` Diagnostics** | glibc `<sys/rseq.h>` + `NT_S390_LAST_BREAK` (`0x306`) | `RseqArea`, `RseqCpuId`, `RseqNodeId`, `RseqMmCid`, `c/platform/dbg_unix.inc` | Zero-syscall CPU/NUMA/`mm_cid` across Linux arches; `BEAR` & `a2:a5` crash dumps |
 
 Note: IBM deprecated Transactional Execution (`TBEGIN`/`TEND`) on z16/z17 silicon (always aborts with CC=1), so Aiwnios does not use hardware transactional lock elision on s390x.

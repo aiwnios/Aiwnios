@@ -988,42 +988,58 @@ STK_R4(NNPAAddF32, NNPAAddF32, float *, const float *, const float *, int64_t)
 STK_R3(NNPAReluF32, NNPAReluF32, float *, const float *, int64_t)
 STK_R3(NNPAGeluF32, NNPAGeluF32, float *, const float *, int64_t)
 STK_R4(NNPASoftmaxF32, NNPASoftmaxF32, float *, const float *, int64_t, int64_t)
-extern uint64_t Z17HwCaps(void);
-extern int64_t Z17Sha256(uint8_t *, const uint8_t *, int64_t);
-extern int64_t Z17Sha512(uint8_t *, const uint8_t *, int64_t);
-extern int64_t Z17AesGcm(uint8_t *, uint8_t *, const uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t);
-extern int64_t Z17Deflate(uint8_t *, int64_t, const uint8_t *, int64_t);
-extern int64_t Z17Inflate(uint8_t *, int64_t, const uint8_t *, int64_t);
-extern int64_t Z17SortU64(uint64_t *, int64_t, int64_t);
-extern int64_t Z17SortI64(int64_t *, int64_t, int64_t);
-extern int64_t Z17SortPairs(uint64_t *, int64_t, int64_t);
-extern int64_t Z17MovePage(uint8_t *, const uint8_t *);
-extern const uint8_t *Z17StrStr(const uint8_t *, const uint8_t *);
-extern int64_t Z17Eval3(uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t);
-extern int64_t Z17LoadPairDisjoint(uint64_t *, const uint64_t *, const uint64_t *);
-extern uint64_t Z17Stckf(void);
+extern uint64_t HwCaps(void);
+extern int64_t HwSha256(uint8_t *, const uint8_t *, int64_t);
+extern int64_t HwSha512(uint8_t *, const uint8_t *, int64_t);
+extern int64_t HwSha3(uint8_t *, int64_t, const uint8_t *, int64_t, int64_t);
+extern int64_t HwHmacSha2(uint8_t *, const uint8_t *, int64_t, const uint8_t *, int64_t, int64_t);
+extern int64_t HwAesGcm(uint8_t *, uint8_t *, const uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t);
+extern int64_t HwX25519(uint8_t *, const uint8_t *, const uint8_t *);
+extern int64_t HwEd25519Sign(uint8_t *, const uint8_t *, const uint8_t *, int64_t);
+extern int64_t HwEd25519Verify(const uint8_t *, const uint8_t *, int64_t, const uint8_t *);
+extern int64_t HwDeflate(uint8_t *, int64_t, const uint8_t *, int64_t);
+extern int64_t HwInflate(uint8_t *, int64_t, const uint8_t *, int64_t);
+extern int64_t HwSortU64(uint64_t *, int64_t, int64_t);
+extern int64_t HwSortI64(int64_t *, int64_t, int64_t);
+extern int64_t HwSortPairs(uint64_t *, int64_t, int64_t);
+extern int64_t HwMovePage(uint8_t *, const uint8_t *);
+extern const uint8_t *HwStrStr(const uint8_t *, const uint8_t *);
+extern int64_t HwEval3(uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t);
+extern int64_t HwLoadPairDisjoint(uint64_t *, const uint64_t *, const uint64_t *);
+extern int64_t HwPloCasDoubleStore(void *, uint64_t *, uint64_t, uint64_t, uint64_t *, uint64_t, uint64_t *, uint64_t);
+extern uint64_t HwTodClock(void);
 extern void *RseqArea(void);
 extern int64_t RseqCpuId(void);
 extern int64_t RseqNodeId(void);
 extern int64_t RseqMmCid(void);
-STK_R0(Z17HwCaps, Z17HwCaps)
-STK_R3(Z17Sha256, Z17Sha256, uint8_t *, const uint8_t *, int64_t)
-STK_R3(Z17Sha512, Z17Sha512, uint8_t *, const uint8_t *, int64_t)
-static int64_t STK_Z17AesGcm(int64_t *stk) {
-  return Z17AesGcm((uint8_t *)stk[0], (uint8_t *)stk[1], (const uint8_t *)stk[2], stk[3],
-                   (const uint8_t *)stk[4], stk[5], (const uint8_t *)stk[6], stk[7],
-                   (const uint8_t *)stk[8], stk[9]);
+STK_R0(HwCaps, HwCaps)
+STK_R3(HwSha256, HwSha256, uint8_t *, const uint8_t *, int64_t)
+STK_R3(HwSha512, HwSha512, uint8_t *, const uint8_t *, int64_t)
+STK_R5(HwSha3, HwSha3, uint8_t *, int64_t, const uint8_t *, int64_t, int64_t)
+STK_R6(HwHmacSha2, HwHmacSha2, uint8_t *, const uint8_t *, int64_t, const uint8_t *, int64_t, int64_t)
+static int64_t STK_HwAesGcm(int64_t *stk) {
+  return HwAesGcm((uint8_t *)stk[0], (uint8_t *)stk[1], (const uint8_t *)stk[2], stk[3],
+                  (const uint8_t *)stk[4], stk[5], (const uint8_t *)stk[6], stk[7],
+                  (const uint8_t *)stk[8], stk[9]);
 }
-STK_R4(Z17Deflate, Z17Deflate, uint8_t *, int64_t, const uint8_t *, int64_t)
-STK_R4(Z17Inflate, Z17Inflate, uint8_t *, int64_t, const uint8_t *, int64_t)
-STK_R3(Z17SortU64, Z17SortU64, uint64_t *, int64_t, int64_t)
-STK_R3(Z17SortI64, Z17SortI64, int64_t *, int64_t, int64_t)
-STK_R3(Z17SortPairs, Z17SortPairs, uint64_t *, int64_t, int64_t)
-STK_R2(Z17MovePage, Z17MovePage, uint8_t *, const uint8_t *)
-STK_R2(Z17StrStr, Z17StrStr, const uint8_t *, const uint8_t *)
-STK_R6(Z17Eval3, Z17Eval3, uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t)
-STK_R3(Z17LoadPairDisjoint, Z17LoadPairDisjoint, uint64_t *, const uint64_t *, const uint64_t *)
-STK_R0(Z17Stckf, Z17Stckf)
+STK_R3(HwX25519, HwX25519, uint8_t *, const uint8_t *, const uint8_t *)
+STK_R4(HwEd25519Sign, HwEd25519Sign, uint8_t *, const uint8_t *, const uint8_t *, int64_t)
+STK_R4(HwEd25519Verify, HwEd25519Verify, const uint8_t *, const uint8_t *, int64_t, const uint8_t *)
+STK_R4(HwDeflate, HwDeflate, uint8_t *, int64_t, const uint8_t *, int64_t)
+STK_R4(HwInflate, HwInflate, uint8_t *, int64_t, const uint8_t *, int64_t)
+STK_R3(HwSortU64, HwSortU64, uint64_t *, int64_t, int64_t)
+STK_R3(HwSortI64, HwSortI64, int64_t *, int64_t, int64_t)
+STK_R3(HwSortPairs, HwSortPairs, uint64_t *, int64_t, int64_t)
+STK_R2(HwMovePage, HwMovePage, uint8_t *, const uint8_t *)
+STK_R2(HwStrStr, HwStrStr, const uint8_t *, const uint8_t *)
+STK_R6(HwEval3, HwEval3, uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t)
+STK_R3(HwLoadPairDisjoint, HwLoadPairDisjoint, uint64_t *, const uint64_t *, const uint64_t *)
+static int64_t STK_HwPloCasDoubleStore(int64_t *stk) {
+  return HwPloCasDoubleStore((void *)stk[0], (uint64_t *)stk[1], (uint64_t)stk[2],
+                             (uint64_t)stk[3], (uint64_t *)stk[4], (uint64_t)stk[5],
+                             (uint64_t *)stk[6], (uint64_t)stk[7]);
+}
+STK_R0(HwTodClock, HwTodClock)
 STK_R0(RseqArea, RseqArea)
 STK_R0(RseqCpuId, RseqCpuId)
 STK_R0(RseqNodeId, RseqNodeId)
@@ -1478,20 +1494,26 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("NNPAReluF32", STK_NNPAReluF32, 3),
       BS("NNPAGeluF32", STK_NNPAGeluF32, 3),
       BS("NNPASoftmaxF32", STK_NNPASoftmaxF32, 4),
-      BS("Z17HwCaps", STK_Z17HwCaps, 0),
-      BS("Z17Sha256", STK_Z17Sha256, 3),
-      BS("Z17Sha512", STK_Z17Sha512, 3),
-      BS("Z17AesGcm", STK_Z17AesGcm, 10),
-      BS("Z17Deflate", STK_Z17Deflate, 4),
-      BS("Z17Inflate", STK_Z17Inflate, 4),
-      BS("Z17SortU64", STK_Z17SortU64, 3),
-      BS("Z17SortI64", STK_Z17SortI64, 3),
-      BS("Z17SortPairs", STK_Z17SortPairs, 3),
-      BS("Z17MovePage", STK_Z17MovePage, 2),
-      BS("Z17StrStr", STK_Z17StrStr, 2),
-      BS("Z17Eval3", STK_Z17Eval3, 6),
-      BS("Z17LoadPairDisjoint", STK_Z17LoadPairDisjoint, 3),
-      BS("Z17Stckf", STK_Z17Stckf, 0),
+      BS("HwCaps", STK_HwCaps, 0),
+      BS("HwSha256", STK_HwSha256, 3),
+      BS("HwSha512", STK_HwSha512, 3),
+      BS("HwSha3", STK_HwSha3, 5),
+      BS("HwHmacSha2", STK_HwHmacSha2, 6),
+      BS("HwAesGcm", STK_HwAesGcm, 10),
+      BS("HwX25519", STK_HwX25519, 3),
+      BS("HwEd25519Sign", STK_HwEd25519Sign, 4),
+      BS("HwEd25519Verify", STK_HwEd25519Verify, 4),
+      BS("HwDeflate", STK_HwDeflate, 4),
+      BS("HwInflate", STK_HwInflate, 4),
+      BS("HwSortU64", STK_HwSortU64, 3),
+      BS("HwSortI64", STK_HwSortI64, 3),
+      BS("HwSortPairs", STK_HwSortPairs, 3),
+      BS("HwMovePage", STK_HwMovePage, 2),
+      BS("HwStrStr", STK_HwStrStr, 2),
+      BS("HwEval3", STK_HwEval3, 6),
+      BS("HwLoadPairDisjoint", STK_HwLoadPairDisjoint, 3),
+      BS("HwPloCasDoubleStore", STK_HwPloCasDoubleStore, 8),
+      BS("HwTodClock", STK_HwTodClock, 0),
       BS("RseqArea", STK_RseqArea, 0),
       BS("RseqCpuId", STK_RseqCpuId, 0),
       BS("RseqNodeId", STK_RseqNodeId, 0),

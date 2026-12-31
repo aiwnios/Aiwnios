@@ -108,6 +108,7 @@ U0 KeccakSqueeze(CKeccak *k, U8 *out, I64 olen) {
 }
 
 U0 Sha3_256(U8 *in, I64 ilen, U8 *out32) {
+  if (HwSha3(out32, 32, in, ilen, 0) == 1) return;
   CKeccak k;
   KeccakInit(&k, 136);
   KeccakAbsorb(&k, in, ilen);
@@ -116,6 +117,7 @@ U0 Sha3_256(U8 *in, I64 ilen, U8 *out32) {
 }
 
 U0 Sha3_512(U8 *in, I64 ilen, U8 *out64) {
+  if (HwSha3(out64, 64, in, ilen, 1) == 1) return;
   CKeccak k;
   KeccakInit(&k, 72);
   KeccakAbsorb(&k, in, ilen);
@@ -124,6 +126,7 @@ U0 Sha3_512(U8 *in, I64 ilen, U8 *out64) {
 }
 
 U0 Shake256(U8 *in, I64 ilen, U8 *out, I64 olen) {
+  if (HwSha3(out, olen, in, ilen, 3) == 1) return;
   CKeccak k;
   KeccakInit(&k, 136);
   KeccakAbsorb(&k, in, ilen);

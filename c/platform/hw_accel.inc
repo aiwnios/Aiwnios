@@ -1,0 +1,1277 @@
+/* Cross-architecture hardware silicon accelerators (zero external libraries,
+ * zero malloc on hot paths, runtime CPU-feature gated so older CPUs never fault):
+ *
+ *   x86-64 (runtime CPUID gated):
+ *     - SHA-NI (sha,sse4.1): hardware SHA-256 (HwSha256)
+ *     - AES-NI + PCLMULQDQ (aes,pclmul,ssse3): hardware AES-128/256-GCM (HwAesGcm)
+ *
+ *   IBM Z / s390x (runtime HWCAP + STFLE + QAF gated):
+ *     - PRNO-TRNG (0xB93C, fn 114): hardware true random bytes for CSPRNG
+ *     - KLMD (0xB93F): SHA-256 (2), SHA-512 (3), SHA3-256 (33), SHA3-512 (35),
+ *       SHAKE128 (36), SHAKE256 (37)
+ *     - KMAC (0xB91E): HMAC-SHA-256 (113), HMAC-SHA-384 (114), HMAC-SHA-512 (115)
+ *     - KMA (0xB929): AES-128/256-GCM (18/20)
+ *     - PCC (0xB92C): X25519 scalar multiply (80)
+ *     - KDSA (0xB93A): Ed25519 sign (40) & verify (32)
+ *     - DFLTCC (0xB939): RFC 1951 Deflate (2) & Inflate (4)
+ *     - SORTL-SFLR (0xB938, fn 1): NIS=128 hardware sort/merge
+ *     - VSTRS (0xE78B), VEVAL (0xE788), MVPG (0xB254), LPDG (0xC85),
+ *       STCKF (0xB27C), PLO-CSDSG (0xEE, fn 17)
+ *
+ *   Linux (all arches with glibc >= 2.35 <sys/rseq.h>):
+ *     - RseqArea / RseqCpuId / RseqNodeId / RseqMmCid
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum {
+  AIWN_HW_NNPA   = 1u << 0,
+  AIWN_HW_SHA256 = 1u << 1,
+  AIWN_HW_SHA512 = 1u << 2,
+  AIWN_HW_AESGCM = 1u << 3,
+  AIWN_HW_TRNG   = 1u << 4,
+  AIWN_HW_DFLTCC = 1u << 5,
+  AIWN_HW_SORTL  = 1u << 6,
+  AIWN_HW_VEF3   = 1u << 7,
+  AIWN_HW_VSTRS  = 1u << 8,
+  AIWN_HW_LPDG   = 1u << 9,
+  AIWN_HW_SHA3   = 1u << 10,
+  AIWN_HW_HMAC   = 1u << 11,
+  AIWN_HW_X25519 = 1u << 12,
+  AIWN_HW_ED25519= 1u << 13,
+  AIWN_HW_PLO    = 1u << 14,
+};
+
+/* ============================================================================
+ * 1. x86-64 Hardware Crypto: SHA-NI (SHA-256) + AES-NI/PCLMULQDQ (AES-GCM)
+ * ============================================================================ */
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#  include <cpuid.h>
+#  undef _IMMINTRIN_H_INCLUDED
+#  include <immintrin.h>
+
+uint64_t HwCaps(void) {
+  static uint64_t cached;
+  static int ready;
+  if (ready) return cached;
+  uint64_t caps = 0;
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  if (__get_cpuid(1, &a, &b, &c, &d)) {
+    /* SSSE3 (bit 9), PCLMULQDQ (bit 1), AES-NI (bit 25) */
+    if ((c & (1u << 9)) && (c & (1u << 1)) && (c & (1u << 25)))
+      caps |= AIWN_HW_AESGCM;
+    unsigned a7 = 0, b7 = 0, c7 = 0, d7 = 0;
+    if ((c & (1u << 19)) && __get_cpuid_count(7, 0, &a7, &b7, &c7, &d7)) {
+      /* SSE4.1 (ECX bit 19) + SHA-NI (EBX bit 29) */
+      if (b7 & (1u << 29)) caps |= AIWN_HW_SHA256;
+    }
+  }
+  cached = caps;
+  ready = 1;
+  return caps;
+}
+
+__attribute__((target("sha,sse4.1")))
+static void aiwn_x64_sha256_blocks(uint32_t state[8], const uint8_t *data, size_t nblocks) {
+  static const uint32_t K[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u
+  };
+  const __m128i shuf = _mm_set_epi64x(0x0c0d0e0f08090a0bLL, 0x0405060700010203LL);
+  __m128i tmp = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)&state[0]), 0xB1);
+  __m128i state1 = _mm_shuffle_epi32(_mm_loadu_si128((const __m128i *)&state[4]), 0x1B);
+  __m128i state0 = _mm_alignr_epi8(tmp, state1, 8);
+  state1 = _mm_blend_epi16(state1, tmp, 0xF0);
+
+  for (size_t b = 0; b < nblocks; b++, data += 64) {
+    __m128i abef_save = state0, cdgh_save = state1;
+    __m128i msg0 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(data + 0)), shuf);
+    __m128i msg1 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(data + 16)), shuf);
+    __m128i msg2 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(data + 32)), shuf);
+    __m128i msg3 = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(data + 48)), shuf);
+    __m128i msg;
+
+#define AIWN_SHA256_RND4(M, KIDX) do { \
+  msg = _mm_add_epi32((M), _mm_loadu_si128((const __m128i *)&K[KIDX])); \
+  state1 = _mm_sha256rnds2_epu32(state1, state0, msg); \
+  msg = _mm_shuffle_epi32(msg, 0x0E); \
+  state0 = _mm_sha256rnds2_epu32(state0, state1, msg); \
+} while (0)
+#define AIWN_SHA256_SCHED(M0, M1, M2, M3) do { \
+  M0 = _mm_sha256msg1_epu32(M0, M1); \
+  M0 = _mm_add_epi32(M0, _mm_alignr_epi8(M3, M2, 4)); \
+  M0 = _mm_sha256msg2_epu32(M0, M3); \
+} while (0)
+
+    AIWN_SHA256_RND4(msg0, 0);
+    AIWN_SHA256_RND4(msg1, 4);  AIWN_SHA256_SCHED(msg0, msg1, msg2, msg3);
+    AIWN_SHA256_RND4(msg2, 8);  AIWN_SHA256_SCHED(msg1, msg2, msg3, msg0);
+    AIWN_SHA256_RND4(msg3, 12); AIWN_SHA256_SCHED(msg2, msg3, msg0, msg1);
+    AIWN_SHA256_RND4(msg0, 16); AIWN_SHA256_SCHED(msg3, msg0, msg1, msg2);
+    AIWN_SHA256_RND4(msg1, 20); AIWN_SHA256_SCHED(msg0, msg1, msg2, msg3);
+    AIWN_SHA256_RND4(msg2, 24); AIWN_SHA256_SCHED(msg1, msg2, msg3, msg0);
+    AIWN_SHA256_RND4(msg3, 28); AIWN_SHA256_SCHED(msg2, msg3, msg0, msg1);
+    AIWN_SHA256_RND4(msg0, 32); AIWN_SHA256_SCHED(msg3, msg0, msg1, msg2);
+    AIWN_SHA256_RND4(msg1, 36); AIWN_SHA256_SCHED(msg0, msg1, msg2, msg3);
+    AIWN_SHA256_RND4(msg2, 40); AIWN_SHA256_SCHED(msg1, msg2, msg3, msg0);
+    AIWN_SHA256_RND4(msg3, 44); AIWN_SHA256_SCHED(msg2, msg3, msg0, msg1);
+    AIWN_SHA256_RND4(msg0, 48); AIWN_SHA256_SCHED(msg3, msg0, msg1, msg2);
+    AIWN_SHA256_RND4(msg1, 52);
+    AIWN_SHA256_RND4(msg2, 56);
+    AIWN_SHA256_RND4(msg3, 60);
+#undef AIWN_SHA256_RND4
+#undef AIWN_SHA256_SCHED
+    state0 = _mm_add_epi32(state0, abef_save);
+    state1 = _mm_add_epi32(state1, cdgh_save);
+  }
+  tmp = _mm_shuffle_epi32(state0, 0x1B);
+  state1 = _mm_shuffle_epi32(state1, 0xB1);
+  state0 = _mm_blend_epi16(tmp, state1, 0xF0);
+  state1 = _mm_alignr_epi8(state1, tmp, 8);
+  _mm_storeu_si128((__m128i *)&state[0], state0);
+  _mm_storeu_si128((__m128i *)&state[4], state1);
+}
+
+int64_t HwSha256(uint8_t *out32, const uint8_t *data, int64_t len) {
+  if (!out32 || (!data && len > 0) || len < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_SHA256)) return 0;
+  uint32_t h[8] = {
+    0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+    0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+  };
+  size_t ulen = (size_t)len, full = ulen >> 6;
+  if (full) aiwn_x64_sha256_blocks(h, data, full);
+  uint8_t tail[128];
+  size_t rem = ulen & 63u;
+  memset(tail, 0, sizeof tail);
+  if (rem) memcpy(tail, data + (full << 6), rem);
+  tail[rem] = 0x80u;
+  size_t pad_blks = (rem >= 56u) ? 2u : 1u;
+  uint64_t bits = (uint64_t)ulen << 3;
+  size_t len_off = pad_blks * 64u - 8u;
+  for (int i = 0; i < 8; i++) tail[len_off + (size_t)i] = (uint8_t)(bits >> (56 - i * 8));
+  aiwn_x64_sha256_blocks(h, tail, pad_blks);
+  for (int i = 0; i < 8; i++) {
+    out32[i * 4 + 0] = (uint8_t)(h[i] >> 24);
+    out32[i * 4 + 1] = (uint8_t)(h[i] >> 16);
+    out32[i * 4 + 2] = (uint8_t)(h[i] >> 8);
+    out32[i * 4 + 3] = (uint8_t)(h[i]);
+  }
+  return 1;
+}
+
+__attribute__((target("aes,pclmul,ssse3")))
+static inline __m128i aiwn_aes128_exp(__m128i k, __m128i kg) {
+  kg = _mm_shuffle_epi32(kg, 0xff);
+  k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
+  k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
+  k = _mm_xor_si128(k, _mm_slli_si128(k, 4));
+  return _mm_xor_si128(k, kg);
+}
+
+__attribute__((target("aes,pclmul,ssse3")))
+static void aiwn_aes_keyexp(__m128i rk[15], const uint8_t *key, int key_bits) {
+  rk[0] = _mm_loadu_si128((const __m128i *)key);
+  if (key_bits == 128) {
+    rk[1]  = aiwn_aes128_exp(rk[0], _mm_aeskeygenassist_si128(rk[0], 0x01));
+    rk[2]  = aiwn_aes128_exp(rk[1], _mm_aeskeygenassist_si128(rk[1], 0x02));
+    rk[3]  = aiwn_aes128_exp(rk[2], _mm_aeskeygenassist_si128(rk[2], 0x04));
+    rk[4]  = aiwn_aes128_exp(rk[3], _mm_aeskeygenassist_si128(rk[3], 0x08));
+    rk[5]  = aiwn_aes128_exp(rk[4], _mm_aeskeygenassist_si128(rk[4], 0x10));
+    rk[6]  = aiwn_aes128_exp(rk[5], _mm_aeskeygenassist_si128(rk[5], 0x20));
+    rk[7]  = aiwn_aes128_exp(rk[6], _mm_aeskeygenassist_si128(rk[6], 0x40));
+    rk[8]  = aiwn_aes128_exp(rk[7], _mm_aeskeygenassist_si128(rk[7], 0x80));
+    rk[9]  = aiwn_aes128_exp(rk[8], _mm_aeskeygenassist_si128(rk[8], 0x1B));
+    rk[10] = aiwn_aes128_exp(rk[9], _mm_aeskeygenassist_si128(rk[9], 0x36));
+  } else {
+    rk[1] = _mm_loadu_si128((const __m128i *)(key + 16));
+#define AIWN_AES256_STEP(I, RCON) do { \
+  __m128i t1 = rk[(I) - 2], t2 = _mm_shuffle_epi32(_mm_aeskeygenassist_si128(rk[(I) - 1], RCON), 0xff); \
+  t1 = _mm_xor_si128(t1, _mm_slli_si128(t1, 4)); \
+  t1 = _mm_xor_si128(t1, _mm_slli_si128(t1, 4)); \
+  t1 = _mm_xor_si128(t1, _mm_slli_si128(t1, 4)); \
+  rk[I] = _mm_xor_si128(t1, t2); \
+  if ((I) < 14) { \
+    __m128i t3 = rk[(I) - 1], t4 = _mm_shuffle_epi32(_mm_aeskeygenassist_si128(rk[I], 0), 0xaa); \
+    t3 = _mm_xor_si128(t3, _mm_slli_si128(t3, 4)); \
+    t3 = _mm_xor_si128(t3, _mm_slli_si128(t3, 4)); \
+    t3 = _mm_xor_si128(t3, _mm_slli_si128(t3, 4)); \
+    rk[(I) + 1] = _mm_xor_si128(t3, t4); \
+  } \
+} while (0)
+    AIWN_AES256_STEP(2, 0x01); AIWN_AES256_STEP(4, 0x02);
+    AIWN_AES256_STEP(6, 0x04); AIWN_AES256_STEP(8, 0x08);
+    AIWN_AES256_STEP(10, 0x10); AIWN_AES256_STEP(12, 0x20);
+    AIWN_AES256_STEP(14, 0x40);
+#undef AIWN_AES256_STEP
+  }
+}
+
+__attribute__((target("aes,pclmul,ssse3")))
+static inline __m128i aiwn_aes_enc_blk(const __m128i rk[15], int nr, __m128i b) {
+  b = _mm_xor_si128(b, rk[0]);
+  for (int i = 1; i < nr; i++) b = _mm_aesenc_si128(b, rk[i]);
+  return _mm_aesenclast_si128(b, rk[nr]);
+}
+
+/* Reflected GF(2^128) multiply (NIST SP 800-38D GHASH) via PCLMULQDQ. */
+__attribute__((target("aes,pclmul,ssse3")))
+static inline __m128i aiwn_ghash_mul(__m128i a, __m128i b) {
+  __m128i tmp3 = _mm_clmulepi64_si128(a, b, 0x00);
+  __m128i tmp4 = _mm_clmulepi64_si128(a, b, 0x10);
+  __m128i tmp5 = _mm_clmulepi64_si128(a, b, 0x01);
+  __m128i tmp6 = _mm_clmulepi64_si128(a, b, 0x11);
+  tmp4 = _mm_xor_si128(tmp4, tmp5);
+  tmp5 = _mm_slli_si128(tmp4, 8);
+  tmp4 = _mm_srli_si128(tmp4, 8);
+  tmp3 = _mm_xor_si128(tmp3, tmp5);
+  tmp6 = _mm_xor_si128(tmp6, tmp4);
+
+  __m128i tmp7 = _mm_srli_epi32(tmp3, 31);
+  __m128i tmp8 = _mm_srli_epi32(tmp6, 31);
+  tmp3 = _mm_slli_epi32(tmp3, 1);
+  tmp6 = _mm_slli_epi32(tmp6, 1);
+  __m128i tmp9 = _mm_srli_si128(tmp7, 12);
+  tmp8 = _mm_slli_si128(tmp8, 4);
+  tmp7 = _mm_slli_si128(tmp7, 4);
+  tmp3 = _mm_or_si128(tmp3, tmp7);
+  tmp6 = _mm_or_si128(tmp6, tmp8);
+  tmp6 = _mm_or_si128(tmp6, tmp9);
+
+  tmp7 = _mm_slli_epi32(tmp3, 31);
+  tmp8 = _mm_slli_epi32(tmp3, 30);
+  tmp9 = _mm_slli_epi32(tmp3, 25);
+  tmp7 = _mm_xor_si128(tmp7, tmp8);
+  tmp7 = _mm_xor_si128(tmp7, tmp9);
+  tmp8 = _mm_srli_si128(tmp7, 4);
+  tmp7 = _mm_slli_si128(tmp7, 12);
+  tmp3 = _mm_xor_si128(tmp3, tmp7);
+
+  __m128i tmp2 = _mm_srli_epi32(tmp3, 1);
+  tmp4 = _mm_srli_epi32(tmp3, 2);
+  tmp5 = _mm_srli_epi32(tmp3, 7);
+  tmp2 = _mm_xor_si128(tmp2, tmp4);
+  tmp2 = _mm_xor_si128(tmp2, tmp5);
+  tmp2 = _mm_xor_si128(tmp2, tmp8);
+  tmp3 = _mm_xor_si128(tmp3, tmp2);
+  return _mm_xor_si128(tmp6, tmp3);
+}
+
+__attribute__((target("aes,pclmul,ssse3")))
+static void aiwn_x64_aes_gcm(uint8_t *out, uint8_t *tag16, const uint8_t *in, size_t len,
+                             const uint8_t *aad, size_t aad_len, const uint8_t *key,
+                             int key_bits, const uint8_t *iv12, int decrypt) {
+  const __m128i bswap = _mm_set_epi8(0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15);
+  const __m128i one = _mm_set_epi32(0, 0, 0, 1);
+  __m128i rk[15];
+  int nr = (key_bits == 256) ? 14 : 10;
+  aiwn_aes_keyexp(rk, key, key_bits);
+
+  __m128i H = _mm_shuffle_epi8(aiwn_aes_enc_blk(rk, nr, _mm_setzero_si128()), bswap);
+  uint8_t j0_b[16];
+  memcpy(j0_b, iv12, 12);
+  j0_b[12] = 0; j0_b[13] = 0; j0_b[14] = 0; j0_b[15] = 1;
+  __m128i j0 = _mm_loadu_si128((const __m128i *)j0_b);
+  __m128i s_tag = aiwn_aes_enc_blk(rk, nr, j0);
+  __m128i ctr = _mm_add_epi32(_mm_shuffle_epi8(j0, bswap), one);
+  __m128i acc = _mm_setzero_si128();
+
+  size_t off = 0;
+  for (; off + 16 <= aad_len; off += 16) {
+    __m128i blk = _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)(aad + off)), bswap);
+    acc = aiwn_ghash_mul(_mm_xor_si128(acc, blk), H);
+  }
+  if (off < aad_len) {
+    uint8_t pad[16] = {0};
+    memcpy(pad, aad + off, aad_len - off);
+    acc = aiwn_ghash_mul(_mm_xor_si128(acc, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)pad), bswap)), H);
+  }
+
+  off = 0;
+  for (; off + 16 <= len; off += 16) {
+    __m128i ks = aiwn_aes_enc_blk(rk, nr, _mm_shuffle_epi8(ctr, bswap));
+    ctr = _mm_add_epi32(ctr, one);
+    __m128i ib = _mm_loadu_si128((const __m128i *)(in + off));
+    __m128i ob = _mm_xor_si128(ib, ks);
+    _mm_storeu_si128((__m128i *)(out + off), ob);
+    __m128i ct = decrypt ? ib : ob;
+    acc = aiwn_ghash_mul(_mm_xor_si128(acc, _mm_shuffle_epi8(ct, bswap)), H);
+  }
+  if (off < len) {
+    size_t rem = len - off;
+    __m128i ks = aiwn_aes_enc_blk(rk, nr, _mm_shuffle_epi8(ctr, bswap));
+    uint8_t ksb[16], ctb[16] = {0};
+    _mm_storeu_si128((__m128i *)ksb, ks);
+    for (size_t i = 0; i < rem; i++) {
+      uint8_t ib = in[off + i];
+      uint8_t ob = ib ^ ksb[i];
+      out[off + i] = ob;
+      ctb[i] = decrypt ? ib : ob;
+    }
+    acc = aiwn_ghash_mul(_mm_xor_si128(acc, _mm_shuffle_epi8(_mm_loadu_si128((const __m128i *)ctb), bswap)), H);
+  }
+
+  __m128i lenblk = _mm_set_epi64x((long long)((uint64_t)aad_len << 3), (long long)((uint64_t)len << 3));
+  acc = aiwn_ghash_mul(_mm_xor_si128(acc, lenblk), H);
+  _mm_storeu_si128((__m128i *)tag16, _mm_xor_si128(_mm_shuffle_epi8(acc, bswap), s_tag));
+}
+
+int64_t HwAesGcm(uint8_t *out, uint8_t *tag16, const uint8_t *in, int64_t len,
+                 const uint8_t *aad, int64_t aad_len, const uint8_t *key,
+                 int64_t key_bits, const uint8_t *iv12, int64_t decrypt) {
+  if (!tag16 || !key || !iv12 || len < 0 || aad_len < 0) return -1;
+  if (len > 0 && (!out || !in)) return -1;
+  if (aad_len > 0 && !aad) return -1;
+  if (key_bits != 128 && key_bits != 256) return -1;
+  if (!(HwCaps() & AIWN_HW_AESGCM)) return 0;
+  aiwn_x64_aes_gcm(out, tag16, in, (size_t)len, aad, (size_t)aad_len,
+                   key, (int)key_bits, iv12, decrypt != 0);
+  return 1;
+}
+
+int aiwn_s390x_trng_fill(void *dst, int64_t len) { (void)dst; (void)len; return 0; }
+int64_t HwSha512(uint8_t *out64, const uint8_t *data, int64_t len) { (void)out64; (void)data; (void)len; return 0; }
+int64_t HwSha3(uint8_t *out, int64_t olen, const uint8_t *data, int64_t len, int64_t mode) {
+  (void)out; (void)olen; (void)data; (void)len; (void)mode; return 0;
+}
+int64_t HwHmacSha2(uint8_t *out, const uint8_t *key, int64_t klen,
+                   const uint8_t *msg, int64_t mlen, int64_t bits) {
+  (void)out; (void)key; (void)klen; (void)msg; (void)mlen; (void)bits; return 0;
+}
+int64_t HwX25519(uint8_t *out32, const uint8_t *scalar32, const uint8_t *base32) {
+  (void)out32; (void)scalar32; (void)base32; return 0;
+}
+int64_t HwEd25519Sign(uint8_t *sig64, const uint8_t *seed32, const uint8_t *msg, int64_t len) {
+  (void)sig64; (void)seed32; (void)msg; (void)len; return 0;
+}
+int64_t HwEd25519Verify(const uint8_t *pub32, const uint8_t *msg, int64_t len, const uint8_t *sig64) {
+  (void)pub32; (void)msg; (void)len; (void)sig64; return 0;
+}
+int64_t HwDeflate(uint8_t *dst, int64_t dcap, const uint8_t *src, int64_t slen) {
+  (void)dst; (void)dcap; (void)src; (void)slen; return -2;
+}
+int64_t HwInflate(uint8_t *dst, int64_t dcap, const uint8_t *src, int64_t slen) {
+  (void)dst; (void)dcap; (void)src; (void)slen; return -2;
+}
+static int aiwn_sortl_records(void *arr, size_t n, uint16_t key_len, uint16_t payload_len, int desc) {
+  (void)arr; (void)n; (void)key_len; (void)payload_len; (void)desc; return 0;
+}
+int64_t HwMovePage(uint8_t *dst4k, const uint8_t *src4k) {
+  if (!dst4k || !src4k) return -1;
+  memcpy(dst4k, src4k, 4096);
+  return 0;
+}
+const uint8_t *HwStrStr(const uint8_t *hay, const uint8_t *needle) {
+  if (!hay || !needle) return NULL;
+  return (const uint8_t *)strstr((const char *)hay, (const char *)needle);
+}
+static int aiwn_veval_hw(uint8_t *dst, const uint8_t *a, const uint8_t *b,
+                         const uint8_t *c, size_t n, uint8_t lut8, size_t *done_out) {
+  (void)dst; (void)a; (void)b; (void)c; (void)n; (void)lut8; *done_out = 0; return 0;
+}
+int64_t HwLoadPairDisjoint(uint64_t *out2, const uint64_t *p1, const uint64_t *p2) {
+  if (!out2 || !p1 || !p2) return -1;
+  out2[0] = *p1; out2[1] = *p2;
+  return 0;
+}
+int64_t HwPloCasDoubleStore(void *lock_word, uint64_t *cmp_ptr, uint64_t expected,
+                            uint64_t rep_val, uint64_t *st1_ptr, uint64_t st1_val,
+                            uint64_t *st2_ptr, uint64_t st2_val) {
+  (void)lock_word; (void)cmp_ptr; (void)expected; (void)rep_val;
+  (void)st1_ptr; (void)st1_val; (void)st2_ptr; (void)st2_val;
+  return -2;
+}
+uint64_t HwTodClock(void) { return 0; }
+
+/* ============================================================================
+ * 2. IBM Z / s390x Hardware Silicon Accelerators (z13..z17 arch15)
+ * ============================================================================ */
+#elif defined(__s390x__) && defined(__linux__)
+
+static int aiwn_z_stfle_bit(const uint64_t fac[4], unsigned bit) {
+  return (fac[bit >> 6] & (UINT64_C(1) << (63u - (bit & 63u)))) != 0;
+}
+
+static int aiwn_z_qaf_bit(const uint8_t pb[16], unsigned fn) {
+  return (pb[fn >> 3] & (uint8_t)(0x80u >> (fn & 7u))) != 0;
+}
+
+uint64_t HwCaps(void) {
+  static uint64_t cached;
+  static int ready;
+  if (ready) return cached;
+  uint64_t caps = 0;
+  unsigned long hwcap = getauxval(AIWN_AT_HWCAP);
+  uint64_t fac[4] = {0, 0, 0, 0};
+  if (hwcap & (1ul << 2)) { /* STFLE */
+    register uint64_t r0 __asm__("0") = 3;
+    __asm__ __volatile__(".insn s,0xb2b00000,%0" : "=Q"(fac), "+d"(r0) : : "cc", "memory");
+  }
+  if (aiwn_z_stfle_bit(fac, 165) && NNPAQuery()) caps |= AIWN_HW_NNPA;
+  if (aiwn_z_stfle_bit(fac, 17)) { /* MSA: KLMD SHA-2 / SHA3 / SHAKE */
+    uint8_t pb[16] __attribute__((aligned(8))) = {0};
+    register uint64_t r0 __asm__("0") = 0;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    __asm__ __volatile__(".insn rre,0xb93f0000,0,2" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 2)) caps |= AIWN_HW_SHA256;
+    if (aiwn_z_qaf_bit(pb, 3)) caps |= AIWN_HW_SHA512;
+    if (aiwn_z_qaf_bit(pb, 33) && aiwn_z_qaf_bit(pb, 35) &&
+        aiwn_z_qaf_bit(pb, 36) && aiwn_z_qaf_bit(pb, 37))
+      caps |= AIWN_HW_SHA3;
+    /* KMAC: HMAC-SHA-256/384/512 (MSA11) */
+    memset(pb, 0, sizeof pb);
+    r0 = 0;
+    __asm__ __volatile__(".insn rre,0xb91e0000,0,2" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 113) && aiwn_z_qaf_bit(pb, 114) && aiwn_z_qaf_bit(pb, 115))
+      caps |= AIWN_HW_HMAC;
+  }
+  if (aiwn_z_stfle_bit(fac, 146)) { /* MSA8: KMA AES-GCM */
+    uint8_t pb[16] __attribute__((aligned(8))) = {0};
+    register uint64_t r0 __asm__("0") = 0;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    __asm__ __volatile__(".insn rrf,0xb9290000,2,4,6,0" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 18) && aiwn_z_qaf_bit(pb, 20)) caps |= AIWN_HW_AESGCM;
+  }
+  if (aiwn_z_stfle_bit(fac, 57)) { /* MSA5: PRNO-TRNG */
+    uint8_t pb[16] __attribute__((aligned(8))) = {0};
+    register uint64_t r0 __asm__("0") = 0;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    __asm__ __volatile__(".insn rre,0xb93c0000,2,4" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 114)) caps |= AIWN_HW_TRNG;
+  }
+  if (aiwn_z_stfle_bit(fac, 155)) { /* MSA9: PCC X25519 + KDSA Ed25519 */
+    uint8_t pb[16] __attribute__((aligned(8))) = {0};
+    register uint64_t r0 __asm__("0") = 0;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    __asm__ __volatile__(".insn rre,0xb92c0000,0,0" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 80)) caps |= AIWN_HW_X25519;
+    memset(pb, 0, sizeof pb);
+    r0 = 0;
+    __asm__ __volatile__(".insn rre,0xb93a0000,0,2" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 32) && aiwn_z_qaf_bit(pb, 40)) caps |= AIWN_HW_ED25519;
+  }
+  if (aiwn_z_stfle_bit(fac, 151)) { /* DFLTCC */
+    uint8_t pb[32] __attribute__((aligned(8))) = {0};
+    register uint64_t r0 __asm__("0") = 0;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    __asm__ __volatile__(".insn rrf,0xb9390000,2,4,6,0" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 2) && aiwn_z_qaf_bit(pb, 4)) caps |= AIWN_HW_DFLTCC;
+  }
+  if (aiwn_z_stfle_bit(fac, 150)) { /* SORTL */
+    uint8_t pb[32] __attribute__((aligned(8))) = {0};
+    register uint64_t r0 __asm__("0") = 0;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    __asm__ __volatile__(".insn rre,0xb9380000,2,4" : "+d"(r0) : "a"(r1) : "cc", "memory");
+    if (aiwn_z_qaf_bit(pb, 1)) caps |= AIWN_HW_SORTL;
+  }
+  if (hwcap & (1ul << 11)) {
+    if (hwcap & (1ul << 15)) caps |= AIWN_HW_VSTRS;
+    if (aiwn_z_stfle_bit(fac, 198)) caps |= AIWN_HW_VEF3;
+  }
+  if (aiwn_z_stfle_bit(fac, 45)) caps |= AIWN_HW_LPDG;
+  { /* PLO fn 17 (CSDSG) test-function probe */
+    register uint64_t r0 __asm__("0") = 17u | 0x100u;
+    int cc = 3;
+    __asm__ __volatile__("plo 0,0(%%r15),0,0(%%r15)\n\tipm %0\n\tsrl %0,28"
+                         : "=d"(cc) : "d"(r0) : "cc");
+    if (cc == 0) caps |= AIWN_HW_PLO;
+  }
+  cached = caps;
+  ready = 1;
+  return caps;
+}
+
+int aiwn_s390x_trng_fill(void *dst, int64_t len) {
+  if (!dst || len < 0 || !(HwCaps() & AIWN_HW_TRNG)) return 0;
+  if (!len) return 1;
+  register uint64_t r0 __asm__("0") = 114;
+  register uint64_t r1 __asm__("1") = 0;
+  register uint64_t r2 __asm__("2") = 0;
+  register uint64_t r3 __asm__("3") = 0;
+  register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)dst;
+  register uint64_t r5 __asm__("5") = (uint64_t)len;
+  __asm__ __volatile__("0: .insn rre,0xb93c0000,2,4\n\tbrc 1,0b"
+                       : "+d"(r4), "+d"(r5)
+                       : "d"(r0), "a"(r1), "d"(r2), "d"(r3)
+                       : "cc", "memory");
+  return 1;
+}
+
+int64_t HwSha256(uint8_t *out32, const uint8_t *data, int64_t len) {
+  if (!out32 || (!data && len > 0) || len < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_SHA256)) return 0;
+  static const uint32_t iv[8] = {
+    0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+    0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u
+  };
+  uint8_t pb[40] __attribute__((aligned(8)));
+  memcpy(pb, iv, 32);
+  uint64_t bits = (uint64_t)len << 3;
+  memcpy(pb + 32, &bits, 8);
+  register uint64_t r0 __asm__("0") = 2;
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(data ? data : pb);
+  register uint64_t r3 __asm__("3") = (uint64_t)len;
+  __asm__ __volatile__("0: .insn rre,0xb93f0000,0,2\n\tbrc 1,0b"
+                       : "+d"(r2), "+d"(r3) : "d"(r0), "a"(r1) : "cc", "memory");
+  memcpy(out32, pb, 32);
+  return 1;
+}
+
+int64_t HwSha512(uint8_t *out64, const uint8_t *data, int64_t len) {
+  if (!out64 || (!data && len > 0) || len < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_SHA512)) return 0;
+  static const uint64_t iv[8] = {
+    UINT64_C(0x6a09e667f3bcc908), UINT64_C(0xbb67ae8584caa73b),
+    UINT64_C(0x3c6ef372fe94f82b), UINT64_C(0xa54ff53a5f1d36f1),
+    UINT64_C(0x510e527fade682d1), UINT64_C(0x9b05688c2b3e6c1f),
+    UINT64_C(0x1f83d9abfb41bd6b), UINT64_C(0x5be0cd19137e2179)
+  };
+  uint8_t pb[80] __attribute__((aligned(8)));
+  memset(pb, 0, sizeof pb);
+  memcpy(pb, iv, 64);
+  uint64_t bits_lo = (uint64_t)len << 3, bits_hi = (uint64_t)len >> 61;
+  memcpy(pb + 64, &bits_hi, 8);
+  memcpy(pb + 72, &bits_lo, 8);
+  register uint64_t r0 __asm__("0") = 3;
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(data ? data : pb);
+  register uint64_t r3 __asm__("3") = (uint64_t)len;
+  __asm__ __volatile__("0: .insn rre,0xb93f0000,0,2\n\tbrc 1,0b"
+                       : "+d"(r2), "+d"(r3) : "d"(r0), "a"(r1) : "cc", "memory");
+  memcpy(out64, pb, 64);
+  return 1;
+}
+
+/* mode: 0=SHA3-256 (32B), 1=SHA3-512 (64B), 2=SHAKE128 (olen), 3=SHAKE256 (olen) */
+int64_t HwSha3(uint8_t *out, int64_t olen, const uint8_t *data, int64_t len, int64_t mode) {
+  if (!out || olen < 0 || (!data && len > 0) || len < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_SHA3)) return 0;
+  uint8_t pb[200] __attribute__((aligned(8)));
+  memset(pb, 0, sizeof pb);
+  if (mode == 0 || mode == 1) {
+    int64_t want = (mode == 0) ? 32 : 64;
+    if (olen < want) return -1;
+    register uint64_t r0 __asm__("0") = (mode == 0) ? 33u : 35u;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(data ? data : pb);
+    register uint64_t r3 __asm__("3") = (uint64_t)len;
+    __asm__ __volatile__("0: .insn rre,0xb93f0000,0,2\n\tbrc 1,0b"
+                         : "+d"(r2), "+d"(r3) : "d"(r0), "a"(r1) : "cc", "memory");
+    memcpy(out, pb, (size_t)want);
+    return 1;
+  }
+  if (mode == 2 || mode == 3) {
+    register uint64_t r0 __asm__("0") = (mode == 2) ? 36u : 37u;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)out;
+    register uint64_t r3 __asm__("3") = (uint64_t)olen;
+    register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)(data ? data : pb);
+    register uint64_t r5 __asm__("5") = (uint64_t)len;
+    __asm__ __volatile__("0: .insn rre,0xb93f0000,2,4\n\tbrc 1,0b"
+                         : "+d"(r0), "+d"(r2), "+d"(r3), "+d"(r4), "+d"(r5)
+                         : "a"(r1) : "cc", "memory");
+    return 1;
+  }
+  return -1;
+}
+
+/* Hardware HMAC-SHA-256/384/512 via KMAC (0xB91E, MSA11 fn 113/114/115). */
+int64_t HwHmacSha2(uint8_t *out, const uint8_t *key, int64_t klen,
+                   const uint8_t *msg, int64_t mlen, int64_t bits) {
+  if (!out || (!key && klen > 0) || klen < 0 || (!msg && mlen > 0) || mlen < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_HMAC)) return 0;
+  if (bits == 256) {
+    uint8_t pb[104] __attribute__((aligned(8)));
+    memset(pb, 0, sizeof pb);
+    uint64_t imbl = (uint64_t)mlen << 3;
+    memcpy(pb + 32, &imbl, 8);
+    if (klen > 64) {
+      if (HwSha256(pb + 40, key, klen) != 1) return 0;
+    } else if (klen > 0) {
+      memcpy(pb + 40, key, (size_t)klen);
+    }
+    register uint64_t r0 __asm__("0") = 113u; /* KMAC-HMAC-SHA-256 (IKP=0,IIMP=0) */
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(msg ? msg : pb);
+    register uint64_t r3 __asm__("3") = (uint64_t)mlen;
+    __asm__ __volatile__("0: .insn rre,0xb91e0000,0,2\n\tbrc 1,0b"
+                         : "+d"(r0), "+d"(r2), "+d"(r3) : "a"(r1) : "cc", "memory");
+    memcpy(out, pb, 32);
+    return 1;
+  }
+  if (bits == 384 || bits == 512) {
+    if (klen > 128) return 0; /* let caller hash >128B key via SHA-384/512 */
+    uint8_t pb[208] __attribute__((aligned(8)));
+    memset(pb, 0, sizeof pb);
+    uint64_t imbl_lo = (uint64_t)mlen << 3;
+    uint64_t imbl_hi = (uint64_t)mlen >> 61;
+    memcpy(pb + 64, &imbl_hi, 8);
+    memcpy(pb + 72, &imbl_lo, 8);
+    if (klen > 0) memcpy(pb + 80, key, (size_t)klen);
+    register uint64_t r0 __asm__("0") = (bits == 384) ? 114u : 115u;
+    register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+    register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(msg ? msg : pb);
+    register uint64_t r3 __asm__("3") = (uint64_t)mlen;
+    __asm__ __volatile__("0: .insn rre,0xb91e0000,0,2\n\tbrc 1,0b"
+                         : "+d"(r0), "+d"(r2), "+d"(r3) : "a"(r1) : "cc", "memory");
+    memcpy(out, pb, (bits == 384) ? 48u : 64u);
+    return 1;
+  }
+  return -1;
+}
+
+int64_t HwAesGcm(uint8_t *out, uint8_t *tag16, const uint8_t *in, int64_t len,
+                 const uint8_t *aad, int64_t aad_len, const uint8_t *key,
+                 int64_t key_bits, const uint8_t *iv12, int64_t decrypt) {
+  if (!tag16 || !key || !iv12 || len < 0 || aad_len < 0) return -1;
+  if (len > 0 && (!out || !in)) return -1;
+  if (aad_len > 0 && !aad) return -1;
+  if (key_bits != 128 && key_bits != 256) return -1;
+  if (!(HwCaps() & AIWN_HW_AESGCM)) return 0;
+  uint8_t pb[112] __attribute__((aligned(8)));
+  memset(pb, 0, sizeof pb);
+  uint32_t one = 1;
+  uint64_t aad_bits = (uint64_t)aad_len << 3, pt_bits = (uint64_t)len << 3;
+  memcpy(pb + 12, &one, 4);
+  memcpy(pb + 48, &aad_bits, 8);
+  memcpy(pb + 56, &pt_bits, 8);
+  memcpy(pb + 64, iv12, 12);
+  memcpy(pb + 76, &one, 4);
+  memcpy(pb + 80, key, (size_t)(key_bits >> 3));
+  uint64_t fn = (key_bits == 256) ? 20u : 18u;
+  register uint64_t r0 __asm__("0") = fn | 0x200u | 0x100u | (decrypt ? 0x80u : 0u);
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(out ? out : pb);
+  register uint64_t r3 __asm__("3") = (uint64_t)len;
+  register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)(in ? in : pb);
+  register uint64_t r5 __asm__("5") = (uint64_t)len;
+  register uint64_t r6 __asm__("6") = (uint64_t)(uintptr_t)(aad ? aad : pb);
+  register uint64_t r7 __asm__("7") = (uint64_t)aad_len;
+  __asm__ __volatile__("0: .insn rrf,0xb9290000,2,4,6,0\n\tbrc 1,0b"
+                       : "+d"(r2), "+d"(r3), "+d"(r4), "+d"(r5), "+d"(r6), "+d"(r7)
+                       : "d"(r0), "a"(r1) : "cc", "memory");
+  memcpy(tag16, pb + 16, 16);
+  return 1;
+}
+
+static _Thread_local uint8_t aiwn_ecc_pb[4096] __attribute__((aligned(8)));
+
+/* Hardware X25519 (RFC 7748) via PCC fn 80 (Scalar-Multiply-X25519). */
+int64_t HwX25519(uint8_t *out32, const uint8_t *scalar32, const uint8_t *base32) {
+  if (!out32 || !scalar32 || !base32) return -1;
+  if (!(HwCaps() & AIWN_HW_X25519)) return 0;
+  uint8_t *pb = aiwn_ecc_pb;
+  memset(pb, 0, 128);
+  /* RFC 7748 inputs are little-endian; PCC expects big-endian right-aligned. */
+  for (int i = 0; i < 32; i++) {
+    pb[32 + i] = base32[31 - i];
+    pb[64 + i] = scalar32[31 - i];
+  }
+  pb[32] &= 0x7fu; /* clear MSB of u-coordinate per RFC 7748 */
+  pb[64] = (uint8_t)((pb[64] & 0x7fu) | 0x40u); /* clamp scalar MSB */
+  pb[95] &= 0xf8u;                              /* clamp scalar LSB */
+  /* Check u >= p (2^255 - 19): if so, fall back to software modular reduction. */
+  int ge_p = 1;
+  for (int i = 0; i < 31; i++) if (pb[32 + i] != (i == 0 ? 0x7fu : 0xffu)) { ge_p = 0; break; }
+  if (ge_p && pb[63] >= 0xedu) return 0;
+  int all_zero = 1;
+  for (int i = 0; i < 32; i++) if (pb[32 + i]) { all_zero = 0; break; }
+  if (all_zero) { memset(out32, 0, 32); return 1; }
+
+  register uint64_t r0 __asm__("0") = 80u; /* PCC-Scalar-Multiply-X25519 */
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+  int cc = 3;
+  __asm__ __volatile__("0: .insn rre,0xb92c0000,0,0\n\tbrc 1,0b\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [cc] "=&d"(cc) : "d"(r0), "a"(r1) : "cc", "memory");
+  if (cc != 0) return 0;
+  for (int i = 0; i < 32; i++) out32[i] = pb[31 - i];
+  return 1;
+}
+
+/* Hardware Ed25519 Sign (KDSA fn 40) & Verify (KDSA fn 32).
+ * KDSA takes the 32-byte private seed K in raw RFC 8032 byte order, while
+ * R, S, and public key Q are big-endian (32-byte reversed from RFC 8032). */
+int64_t HwEd25519Sign(uint8_t *sig64, const uint8_t *seed32, const uint8_t *msg, int64_t len) {
+  if (!sig64 || !seed32 || (!msg && len > 0) || len < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_ED25519)) return 0;
+  uint8_t *pb = aiwn_ecc_pb;
+  memset(pb, 0, 128);
+  memcpy(pb + 64, seed32, 32);
+  register uint64_t r0 __asm__("0") = 40u; /* KDSA-EdDSA-Sign-Ed25519 */
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(msg ? msg : pb);
+  register uint64_t r3 __asm__("3") = (uint64_t)len;
+  int cc = 3;
+  __asm__ __volatile__("0: .insn rre,0xb93a0000,0,2\n\tbrc 1,0b\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [cc] "=&d"(cc), "+d"(r2), "+d"(r3) : "d"(r0), "a"(r1) : "cc", "memory");
+  if (cc != 0) return 0;
+  for (int i = 0; i < 32; i++) {
+    sig64[i]      = pb[31 - i];
+    sig64[32 + i] = pb[63 - i];
+  }
+  return 1;
+}
+
+/* Returns 1=valid, 0=invalid, -2=hw unavailable. */
+int64_t HwEd25519Verify(const uint8_t *pub32, const uint8_t *msg, int64_t len, const uint8_t *sig64) {
+  if (!pub32 || !sig64 || (!msg && len > 0) || len < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_ED25519)) return -2;
+  uint8_t *pb = aiwn_ecc_pb;
+  memset(pb, 0, 128);
+  for (int i = 0; i < 32; i++) {
+    pb[i]      = sig64[31 - i];
+    pb[32 + i] = sig64[63 - i];
+    pb[64 + i] = pub32[31 - i];
+  }
+  register uint64_t r0 __asm__("0") = 32u; /* KDSA-EdDSA-Verify-Ed25519 */
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)(msg ? msg : pb);
+  register uint64_t r3 __asm__("3") = (uint64_t)len;
+  int cc = 3;
+  __asm__ __volatile__("0: .insn rre,0xb93a0000,0,2\n\tbrc 1,0b\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [cc] "=&d"(cc), "+d"(r2), "+d"(r3) : "d"(r0), "a"(r1) : "cc", "memory");
+  return cc == 0 ? 1 : 0;
+}
+
+typedef struct {
+  uint16_t pbvn;
+  uint8_t mvn, ribm;
+  unsigned reserved32 : 31, cf : 1;
+  uint8_t reserved64[8];
+  unsigned nt : 1, res129 : 1, cvt : 1, res131 : 1, htt : 1, bcf : 1, bcc : 1, bhf : 1;
+  unsigned res136 : 2, dhtgc : 1, res139 : 5;
+  unsigned res144 : 5, sbb : 3;
+  uint8_t oesc;
+  unsigned res160 : 12, ifs : 4;
+  uint16_t ifl;
+  uint8_t res192[20];
+  uint16_t hl;
+  unsigned res368 : 1;
+  uint16_t ho : 15;
+  uint32_t cv;
+  unsigned eobs : 15, res431 : 1;
+  uint8_t eobl : 4;
+  unsigned res436 : 12;
+  unsigned res448 : 4;
+  uint16_t cdhtl : 12;
+  uint8_t res464[6];
+  uint8_t cdht[288];
+  uint8_t res_pad[32];
+  uint8_t csb[1152];
+} AiwnDfltccParam;
+
+static _Thread_local uint8_t aiwn_dfltcc_hist[32768] __attribute__((aligned(4096)));
+
+int64_t HwDeflate(uint8_t *dst, int64_t dcap, const uint8_t *src, int64_t slen) {
+  if (!dst || (!src && slen > 0) || dcap <= 0 || slen < 0) return -1;
+  if (!(HwCaps() & AIWN_HW_DFLTCC)) return -2;
+  AiwnDfltccParam pb;
+  memset(&pb, 0, sizeof pb);
+  pb.nt = 1; pb.bcc = 1; pb.bhf = 1;
+  register uint64_t r0 __asm__("0") = 2;
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)&pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)dst;
+  register uint64_t r3 __asm__("3") = (uint64_t)dcap;
+  register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)(src ? src : dst);
+  register uint64_t r5 __asm__("5") = (uint64_t)slen;
+  register uint64_t r6 __asm__("6") = (uint64_t)(uintptr_t)aiwn_dfltcc_hist;
+  int cc;
+  __asm__ __volatile__("0: .insn rrf,0xb9390000,2,4,6,0\n\tbrc 1,0b\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [cc] "=&d"(cc), "+d"(r2), "+d"(r3), "+d"(r4), "+d"(r5)
+                       : "d"(r0), "a"(r1), "a"(r6) : "cc", "memory");
+  if (cc != 0 || r5 != 0) return -1;
+  return (int64_t)((uint64_t)dcap - r3 + (pb.sbb ? 1u : 0u));
+}
+
+int64_t HwInflate(uint8_t *dst, int64_t dcap, const uint8_t *src, int64_t slen) {
+  if (!dst || !src || dcap <= 0 || slen <= 0) return -1;
+  if (!(HwCaps() & AIWN_HW_DFLTCC)) return -2;
+  AiwnDfltccParam pb;
+  memset(&pb, 0, sizeof pb);
+  pb.nt = 1;
+  register uint64_t r0 __asm__("0") = 4;
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)&pb;
+  register uint64_t r2 __asm__("2") = (uint64_t)(uintptr_t)dst;
+  register uint64_t r3 __asm__("3") = (uint64_t)dcap;
+  register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)src;
+  register uint64_t r5 __asm__("5") = (uint64_t)slen;
+  register uint64_t r6 __asm__("6") = (uint64_t)(uintptr_t)aiwn_dfltcc_hist;
+  int cc;
+  __asm__ __volatile__("0: .insn rrf,0xb9390000,2,4,6,0\n\tbrc 1,0b\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [cc] "=&d"(cc), "+d"(r2), "+d"(r3), "+d"(r4), "+d"(r5)
+                       : "d"(r0), "a"(r1), "a"(r6) : "cc", "memory");
+  if (cc != 0) return -1;
+  return (int64_t)((uint64_t)dcap - r3);
+}
+
+typedef struct { uint64_t addr, len; } AiwnSortlList;
+typedef struct __attribute__((aligned(8))) {
+  uint8_t pbvn_iis, pbvn_fmt, mvn, rsv0[4], so_cf;
+  uint8_t rsv1[2]; uint16_t key_len;
+  uint8_t rsv2[2]; uint16_t payload_len;
+  uint8_t rsv3[16];
+  uint8_t ribm, ailcc, rsv4[6];
+  uint8_t eilcl_f, eiln, rsv5[4], iilf, iiln, rsv6[8];
+  uint64_t crrb_origin;
+  uint8_t csb[512];
+  AiwnSortlList lists[128];
+} AiwnSortlPb;
+
+static _Thread_local uint8_t aiwn_sortl_crrb[4096] __attribute__((aligned(4096)));
+static _Thread_local struct {
+  uint8_t *tmp;
+  size_t tmp_cap;
+  AiwnSortlList *olds;
+  size_t olds_cap;
+} aiwn_sortl_tls;
+
+static inline int aiwn_sortl_exec(uint64_t fc_mm, void *pb,
+                                  uint64_t *o1a, uint64_t *o1l,
+                                  uint64_t *o2a, uint64_t *o2l) {
+  register uint64_t r0 __asm__("0") = fc_mm;
+  register void *r1 __asm__("1") = pb;
+  register uint64_t r2 __asm__("2") = o1a ? *o1a : 0;
+  register uint64_t r3 __asm__("3") = o1l ? *o1l : 0;
+  register uint64_t r4 __asm__("4") = o2a ? *o2a : 0;
+  register uint64_t r5 __asm__("5") = o2l ? *o2l : 0;
+  int cc;
+  __asm__ __volatile__("0: .insn rre,0xb9380000,%[o1],%[o2]\n\tbrc 1,0b\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [o1] "+r"(r2), "+r"(r3), [o2] "+r"(r4), "+r"(r5), [cc] "=&d"(cc)
+                       : "d"(r0), "a"(r1) : "cc", "memory");
+  if (o1a) *o1a = r2;
+  if (o1l) *o1l = r3;
+  if (o2a) *o2a = r4;
+  if (o2l) *o2l = r5;
+  return cc;
+}
+
+static int aiwn_sortl_ensure(size_t bytes, size_t max_runs) {
+  if (bytes > aiwn_sortl_tls.tmp_cap) {
+    size_t want = (bytes + 4095u) & ~(size_t)4095u;
+    void *p = NULL;
+    if (posix_memalign(&p, 4096, want) != 0) return 0;
+    free(aiwn_sortl_tls.tmp);
+    aiwn_sortl_tls.tmp = (uint8_t *)p;
+    aiwn_sortl_tls.tmp_cap = want;
+  }
+  if (max_runs > aiwn_sortl_tls.olds_cap) {
+    size_t want = (max_runs + 255u) & ~(size_t)255u;
+    void *p = NULL;
+    if (posix_memalign(&p, 4096, want * sizeof(AiwnSortlList)) != 0) return 0;
+    free(aiwn_sortl_tls.olds);
+    aiwn_sortl_tls.olds = (AiwnSortlList *)p;
+    aiwn_sortl_tls.olds_cap = want;
+  }
+  return 1;
+}
+
+static int aiwn_sortl_records(void *arr, size_t n, uint16_t key_len,
+                              uint16_t payload_len, int desc) {
+  if (!(HwCaps() & AIWN_HW_SORTL)) return 0;
+  size_t rec = (size_t)key_len + (size_t)payload_len;
+  size_t total_bytes = n * rec;
+  if (!aiwn_sortl_ensure(total_bytes, n + 16)) return 0;
+  static int cached_nis;
+  static uint8_t cached_iis;
+  if (!cached_nis) {
+    uint8_t qaf[32] __attribute__((aligned(8))) = {0};
+    aiwn_sortl_exec(0, qaf, NULL, NULL, NULL, NULL);
+    if (qaf[16] & 0x08u) { cached_nis = 128; cached_iis = 0x08u; }
+    else if (qaf[16] & 0x10u) { cached_nis = 64; cached_iis = 0x10u; }
+    else { cached_nis = 32; cached_iis = 0x20u; }
+  }
+  int nis = cached_nis;
+  uint8_t iis = cached_iis, so = desc ? 0x80u : 0x00u;
+  uint8_t *base_ptr = (uint8_t *)arr, *tmp = aiwn_sortl_tls.tmp;
+  AiwnSortlList *olds = aiwn_sortl_tls.olds;
+  AiwnSortlPb pb;
+  memset(&pb, 0, 576);
+  pb.pbvn_iis = iis; pb.so_cf = so; pb.key_len = key_len; pb.payload_len = payload_len;
+  pb.crrb_origin = (uint64_t)(uintptr_t)aiwn_sortl_crrb;
+  int active = (n < (size_t)nis) ? (int)n : nis;
+  pb.ailcc = (uint8_t)(active - 1);
+  size_t q = n / (size_t)active, r = n % (size_t)active, off = 0;
+  for (int i = 0; i < active; i++) {
+    size_t cnt = q + ((size_t)i < r ? 1u : 0u);
+    pb.lists[i].addr = (uint64_t)(uintptr_t)(base_ptr + off * rec);
+    pb.lists[i].len = cnt * rec;
+    off += cnt;
+  }
+  uint64_t o1a = (uint64_t)(uintptr_t)tmp, o1l = total_bytes;
+  uint64_t o2a = (uint64_t)(uintptr_t)olds, o2l = (n + 16) * sizeof(AiwnSortlList);
+  if (aiwn_sortl_exec(1, &pb, &o1a, &o1l, &o2a, &o2l) != 0) return 0;
+  size_t nruns = (size_t)((o2a - (uint64_t)(uintptr_t)olds) / sizeof(AiwnSortlList));
+  uint8_t *src = tmp, *dst = base_ptr;
+  while (nruns > 1) {
+    size_t out_runs = 0;
+    uint8_t *dp = dst;
+    for (size_t i = 0; i < nruns; i += (size_t)nis) {
+      size_t k = (nruns - i > (size_t)nis) ? (size_t)nis : (nruns - i);
+      if (k == 1) {
+        size_t bytes = olds[i].len;
+        memcpy(dp, (void *)(uintptr_t)olds[i].addr, bytes);
+        olds[out_runs].addr = (uint64_t)(uintptr_t)dp;
+        olds[out_runs].len = bytes;
+        dp += bytes;
+        out_runs++;
+        continue;
+      }
+      memset(&pb, 0, 576);
+      pb.pbvn_iis = iis; pb.so_cf = so; pb.key_len = key_len; pb.payload_len = payload_len;
+      pb.ailcc = (uint8_t)(k - 1);
+      size_t tb = 0;
+      for (size_t j = 0; j < k; j++) { pb.lists[j] = olds[i + j]; tb += olds[i + j].len; }
+      uint64_t a1 = (uint64_t)(uintptr_t)dp, l1 = tb, a2 = 0, l2 = 0;
+      if (aiwn_sortl_exec(0x81, &pb, &a1, &l1, &a2, &l2) != 0) return 0;
+      olds[out_runs].addr = (uint64_t)(uintptr_t)dp;
+      olds[out_runs].len = tb;
+      dp += tb;
+      out_runs++;
+    }
+    nruns = out_runs;
+    uint8_t *sw = src; src = dst; dst = sw;
+  }
+  if (src != base_ptr) memcpy(base_ptr, src, total_bytes);
+  return 1;
+}
+
+int64_t HwMovePage(uint8_t *dst4k, const uint8_t *src4k) {
+  if (!dst4k || !src4k) return -1;
+  if ((((uintptr_t)dst4k | (uintptr_t)src4k) & 4095u) == 0) {
+    register uint64_t r0 __asm__("0") = 0;
+    __asm__ __volatile__(".insn rre,0xb2540000,%0,%1"
+                         : : "a"(dst4k), "a"(src4k), "d"(r0) : "cc", "memory");
+    return 1;
+  }
+  memcpy(dst4k, src4k, 4096);
+  return 0;
+}
+
+const uint8_t *HwStrStr(const uint8_t *hay, const uint8_t *needle) {
+  if (!hay || !needle) return NULL;
+  size_t nlen = strlen((const char *)needle);
+  if (nlen == 0) return hay;
+  if (!(HwCaps() & AIWN_HW_VSTRS))
+    return (const uint8_t *)strstr((const char *)hay, (const char *)needle);
+  uint8_t nbuf[16] __attribute__((aligned(16))) = {0};
+  size_t k = nlen < 16 ? nlen : 16;
+  memcpy(nbuf, needle, k);
+  uint8_t lbuf[16] __attribute__((aligned(16))) = {0};
+  lbuf[7] = (uint8_t)k;
+  const uint8_t *cur = hay;
+  for (;;) {
+    uint64_t valid = 0, idx = 16;
+    int cc = 0;
+    __asm__ __volatile__(
+      "vlbb %%v16, 0(%[h]), 6\n\t"
+      "lcbb %[v], 0(%[h]), 6\n\t"
+      "vl %%v17, 0(%[nb])\n\t"
+      "vl %%v18, 0(%[lb])\n\t"
+      ".byte 0xe7, 0x30, 0x10, 0x20, 0x2f, 0x8b\n\t"
+      "ipm %[cc]\n\tsrl %[cc], 28\n\tvlgvb %[idx], %%v19, 7"
+      : [v] "=&d"(valid), [idx] "=&d"(idx), [cc] "=&d"(cc)
+      : [h] "a"(cur), [nb] "a"(nbuf), [lb] "a"(lbuf)
+      : "v16", "v17", "v18", "v19", "cc", "memory");
+    if (valid < 16) {
+      for (uint64_t j = 0; j < valid; j++) {
+        if (cur[j] == 0) return NULL;
+        if (cur[j] == needle[0] && strncmp((const char *)(cur + j), (const char *)needle, nlen) == 0)
+          return cur + j;
+      }
+      cur += valid;
+      continue;
+    }
+    if (cc == 1) return NULL;
+    if (cc == 0) { cur += 16; continue; }
+    if (cc == 2) {
+      if (nlen <= 16 || strncmp((const char *)(cur + idx), (const char *)needle, nlen) == 0)
+        return cur + idx;
+      cur += idx + 1;
+      continue;
+    }
+    if (idx > 0) cur += idx;
+    else {
+      if (strncmp((const char *)cur, (const char *)needle, nlen) == 0) return cur;
+      cur += 1;
+    }
+  }
+}
+
+#define AIWN_VEVAL_LOOP(I5_HEX) do { \
+  for (; i + 16 <= n; i += 16) { \
+    __asm__ __volatile__( \
+      "vl %%v17, 0(%[a])\n\tvl %%v18, 0(%[b])\n\tvl %%v19, 0(%[c])\n\t" \
+      ".byte 0xe7, 0x01, 0x20, " #I5_HEX ", 0x3f, 0x88\n\tvst %%v16, 0(%[d])" \
+      : : [a] "a"(a + i), [b] "a"(b + i), [c] "a"(c + i), [d] "a"(dst + i) \
+      : "v16", "v17", "v18", "v19", "memory"); \
+  } \
+} while (0)
+
+static int aiwn_veval_hw(uint8_t *dst, const uint8_t *a, const uint8_t *b,
+                         const uint8_t *c, size_t n, uint8_t lut8, size_t *done_out) {
+  if (!(HwCaps() & AIWN_HW_VEF3) || n < 16) return 0;
+  size_t i = 0;
+  switch (lut8) {
+  case 0xE8: AIWN_VEVAL_LOOP(0x17); break;
+  case 0xCA: AIWN_VEVAL_LOOP(0x53); break;
+  case 0x96: AIWN_VEVAL_LOOP(0x69); break;
+  case 0xD2: AIWN_VEVAL_LOOP(0x4B); break;
+  case 0x80: AIWN_VEVAL_LOOP(0x01); break;
+  case 0xFE: AIWN_VEVAL_LOOP(0x7F); break;
+  case 0xE2: AIWN_VEVAL_LOOP(0x47); break;
+  case 0x69: AIWN_VEVAL_LOOP(0x96); break;
+  default: return 0;
+  }
+  *done_out = i;
+  return 1;
+}
+#undef AIWN_VEVAL_LOOP
+
+int64_t HwLoadPairDisjoint(uint64_t *out2, const uint64_t *p1, const uint64_t *p2) {
+  if (!out2 || !p1 || !p2) return -1;
+  if ((HwCaps() & AIWN_HW_LPDG) && ((((uintptr_t)p1 | (uintptr_t)p2) & 7u) == 0)) {
+    register uint64_t r2 __asm__("2") = 0;
+    register uint64_t r3 __asm__("3") = 0;
+    int cc = 3;
+    __asm__ __volatile__(
+      ".insn ssf,0xc82500000000,0(%[a]),0(%[b]),2\n\tipm %[cc]\n\tsrl %[cc],28"
+      : "=d"(r2), "=d"(r3), [cc] "=&d"(cc)
+      : [a] "a"(p1), [b] "a"(p2) : "cc", "memory");
+    out2[0] = r2; out2[1] = r3;
+    return cc == 0 ? 1 : 0;
+  }
+  out2[0] = *p1; out2[1] = *p2;
+  return 0;
+}
+
+/* PLO fn 17 (Compare-and-Swap-and-Double-Store 64-bit): atomic lock-free
+ * multi-pointer update (e.g. doubly-linked CQue) serialized by lock_word.
+ * Returns 1 if swap+stores succeeded (CC=0), 0 if *cmp_ptr != expected (CC=1). */
+int64_t HwPloCasDoubleStore(void *lock_word, uint64_t *cmp_ptr, uint64_t expected,
+                            uint64_t rep_val, uint64_t *st1_ptr, uint64_t st1_val,
+                            uint64_t *st2_ptr, uint64_t st2_val) {
+  if (!lock_word || !cmp_ptr || !st1_ptr || !st2_ptr) return -1;
+  if (!(HwCaps() & AIWN_HW_PLO)) return -2;
+  struct __attribute__((aligned(8))) {
+    uint64_t rsv0, cmp_val, rsv1, rep_val;
+    uint64_t rsv2, rsv3, rsv4, op3_val;
+    uint32_t rsv5, op4_alet; uint64_t op4_addr;
+    uint64_t rsv6, op5_val;
+    uint32_t rsv7, op6_alet; uint64_t op6_addr;
+  } pl;
+  memset(&pl, 0, sizeof pl);
+  pl.cmp_val  = expected;
+  pl.rep_val  = rep_val;
+  pl.op3_val  = st1_val;
+  pl.op4_addr = (uint64_t)(uintptr_t)st1_ptr;
+  pl.op5_val  = st2_val;
+  pl.op6_addr = (uint64_t)(uintptr_t)st2_ptr;
+  register uint64_t r0 __asm__("0") = 17u; /* CSDSG */
+  register void *r1 __asm__("1") = lock_word;
+  int cc = 3;
+  __asm__ __volatile__(
+    "plo 0,0(%[cp]),0,0(%[pl])\n\tipm %[cc]\n\tsrl %[cc],28"
+    : [cc] "=&d"(cc)
+    : "d"(r0), "a"(r1), [cp] "a"(cmp_ptr), [pl] "a"(&pl)
+    : "cc", "memory");
+  return cc == 0 ? 1 : 0;
+}
+
+uint64_t HwTodClock(void) {
+  uint64_t tod = 0;
+  __asm__ __volatile__(".insn s,0xb27c0000,%0" : "=Q"(tod) : : "cc");
+  return tod;
+}
+
+/* ============================================================================
+ * 3. Portable Fallbacks (AArch64, RV64, E2K, WASM, BSD/macOS/Windows)
+ * ============================================================================ */
+#else
+uint64_t HwCaps(void) { return 0; }
+int aiwn_s390x_trng_fill(void *dst, int64_t len) { (void)dst; (void)len; return 0; }
+int64_t HwSha256(uint8_t *out32, const uint8_t *data, int64_t len) { (void)out32; (void)data; (void)len; return 0; }
+int64_t HwSha512(uint8_t *out64, const uint8_t *data, int64_t len) { (void)out64; (void)data; (void)len; return 0; }
+int64_t HwSha3(uint8_t *out, int64_t olen, const uint8_t *data, int64_t len, int64_t mode) {
+  (void)out; (void)olen; (void)data; (void)len; (void)mode; return 0;
+}
+int64_t HwHmacSha2(uint8_t *out, const uint8_t *key, int64_t klen,
+                   const uint8_t *msg, int64_t mlen, int64_t bits) {
+  (void)out; (void)key; (void)klen; (void)msg; (void)mlen; (void)bits; return 0;
+}
+int64_t HwAesGcm(uint8_t *out, uint8_t *tag16, const uint8_t *in, int64_t len,
+                 const uint8_t *aad, int64_t aad_len, const uint8_t *key,
+                 int64_t key_bits, const uint8_t *iv12, int64_t decrypt) {
+  (void)out; (void)tag16; (void)in; (void)len; (void)aad; (void)aad_len;
+  (void)key; (void)key_bits; (void)iv12; (void)decrypt; return 0;
+}
+int64_t HwX25519(uint8_t *out32, const uint8_t *scalar32, const uint8_t *base32) {
+  (void)out32; (void)scalar32; (void)base32; return 0;
+}
+int64_t HwEd25519Sign(uint8_t *sig64, const uint8_t *seed32, const uint8_t *msg, int64_t len) {
+  (void)sig64; (void)seed32; (void)msg; (void)len; return 0;
+}
+int64_t HwEd25519Verify(const uint8_t *pub32, const uint8_t *msg, int64_t len, const uint8_t *sig64) {
+  (void)pub32; (void)msg; (void)len; (void)sig64; return -2;
+}
+int64_t HwDeflate(uint8_t *dst, int64_t dcap, const uint8_t *src, int64_t slen) {
+  (void)dst; (void)dcap; (void)src; (void)slen; return -2;
+}
+int64_t HwInflate(uint8_t *dst, int64_t dcap, const uint8_t *src, int64_t slen) {
+  (void)dst; (void)dcap; (void)src; (void)slen; return -2;
+}
+static int aiwn_sortl_records(void *arr, size_t n, uint16_t key_len, uint16_t payload_len, int desc) {
+  (void)arr; (void)n; (void)key_len; (void)payload_len; (void)desc; return 0;
+}
+int64_t HwMovePage(uint8_t *dst4k, const uint8_t *src4k) {
+  if (!dst4k || !src4k) return -1;
+  memcpy(dst4k, src4k, 4096);
+  return 0;
+}
+const uint8_t *HwStrStr(const uint8_t *hay, const uint8_t *needle) {
+  if (!hay || !needle) return NULL;
+  return (const uint8_t *)strstr((const char *)hay, (const char *)needle);
+}
+static int aiwn_veval_hw(uint8_t *dst, const uint8_t *a, const uint8_t *b,
+                         const uint8_t *c, size_t n, uint8_t lut8, size_t *done_out) {
+  (void)dst; (void)a; (void)b; (void)c; (void)n; (void)lut8; *done_out = 0; return 0;
+}
+int64_t HwLoadPairDisjoint(uint64_t *out2, const uint64_t *p1, const uint64_t *p2) {
+  if (!out2 || !p1 || !p2) return -1;
+  out2[0] = *p1; out2[1] = *p2;
+  return 0;
+}
+int64_t HwPloCasDoubleStore(void *lock_word, uint64_t *cmp_ptr, uint64_t expected,
+                            uint64_t rep_val, uint64_t *st1_ptr, uint64_t st1_val,
+                            uint64_t *st2_ptr, uint64_t st2_val) {
+  (void)lock_word; (void)cmp_ptr; (void)expected; (void)rep_val;
+  (void)st1_ptr; (void)st1_val; (void)st2_ptr; (void)st2_val;
+  return -2;
+}
+uint64_t HwTodClock(void) { return 0; }
+#endif
+
+/* ============================================================================
+ * 4. Shared Portable Wrappers (HwEval3, HwSort*, Linux rseq)
+ * ============================================================================ */
+int64_t HwEval3(uint8_t *dst, const uint8_t *a, const uint8_t *b,
+                const uint8_t *c, int64_t len, int64_t lut8) {
+  if (!dst || !a || !b || !c || len < 0) return -1;
+  uint8_t lut = (uint8_t)(lut8 & 0xff);
+  size_t n = (size_t)len, i = 0;
+  int hw = aiwn_veval_hw(dst, a, b, c, n, lut, &i);
+  for (; i < n; i++) {
+    uint8_t va = a[i], vb = b[i], vc = c[i], r = 0;
+    if (lut & 0x01) r |= (uint8_t)(~va & ~vb & ~vc);
+    if (lut & 0x02) r |= (uint8_t)(~va & ~vb &  vc);
+    if (lut & 0x04) r |= (uint8_t)(~va &  vb & ~vc);
+    if (lut & 0x08) r |= (uint8_t)(~va &  vb &  vc);
+    if (lut & 0x10) r |= (uint8_t)( va & ~vb & ~vc);
+    if (lut & 0x20) r |= (uint8_t)( va & ~vb &  vc);
+    if (lut & 0x40) r |= (uint8_t)( va &  vb & ~vc);
+    if (lut & 0x80) r |= (uint8_t)( va &  vb &  vc);
+    dst[i] = r;
+  }
+  return hw;
+}
+
+static int aiwn_cmp_u64_asc(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return (x > y) - (x < y);
+}
+static int aiwn_cmp_u64_desc(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return (y > x) - (y < x);
+}
+static int aiwn_cmp_i64_asc(const void *a, const void *b) {
+  int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+  return (x > y) - (x < y);
+}
+static int aiwn_cmp_i64_desc(const void *a, const void *b) {
+  int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
+  return (y > x) - (y < x);
+}
+
+int64_t HwSortU64(uint64_t *arr, int64_t n, int64_t desc) {
+  if (n < 0 || (n > 0 && !arr)) return -1;
+  if (n <= 1) return 1;
+  if (n > 64 && (((uintptr_t)arr & 7u) == 0) &&
+      aiwn_sortl_records(arr, (size_t)n, 8, 0, desc != 0))
+    return 1;
+  qsort(arr, (size_t)n, sizeof(uint64_t), desc ? aiwn_cmp_u64_desc : aiwn_cmp_u64_asc);
+  return 0;
+}
+
+int64_t HwSortI64(int64_t *arr, int64_t n, int64_t desc) {
+  if (n < 0 || (n > 0 && !arr)) return -1;
+  if (n <= 1) return 1;
+  if (n > 64 && (((uintptr_t)arr & 7u) == 0) && (HwCaps() & AIWN_HW_SORTL)) {
+    uint64_t *u = (uint64_t *)arr;
+    for (int64_t i = 0; i < n; i++) u[i] ^= UINT64_C(0x8000000000000000);
+    int hw = aiwn_sortl_records(u, (size_t)n, 8, 0, desc != 0);
+    for (int64_t i = 0; i < n; i++) u[i] ^= UINT64_C(0x8000000000000000);
+    if (hw) return 1;
+  }
+  qsort(arr, (size_t)n, sizeof(int64_t), desc ? aiwn_cmp_i64_desc : aiwn_cmp_i64_asc);
+  return 0;
+}
+
+int64_t HwSortPairs(uint64_t *pairs, int64_t n, int64_t desc) {
+  if (n < 0 || (n > 0 && !pairs)) return -1;
+  if (n <= 1) return 1;
+  if (n > 32 && (((uintptr_t)pairs & 7u) == 0) &&
+      aiwn_sortl_records(pairs, (size_t)n, 8, 8, desc != 0))
+    return 1;
+  qsort(pairs, (size_t)n, 16, desc ? aiwn_cmp_u64_desc : aiwn_cmp_u64_asc);
+  return 0;
+}
+
+#if defined(__linux__) && defined(__GLIBC__) && defined(__has_include)
+#  if __has_include(<sys/rseq.h>)
+#    include <sys/rseq.h>
+#    define AIWN_HAVE_RSEQ 1
+#  endif
+#endif
+
+#if defined(AIWN_HAVE_RSEQ)
+static inline struct rseq *aiwn_rseq_ptr(void) {
+  if (__rseq_size < 32u) return NULL;
+#  if defined(__x86_64__)
+  char *tp;
+  __asm__("movq %%fs:0, %0" : "=r"(tp));
+#  else
+  char *tp = (char *)__builtin_thread_pointer();
+#  endif
+  return (struct rseq *)(tp + __rseq_offset);
+}
+void *RseqArea(void) { return (void *)aiwn_rseq_ptr(); }
+int64_t RseqCpuId(void) {
+  struct rseq *r = aiwn_rseq_ptr();
+  if (!r) return -1;
+  int32_t id = (int32_t)__atomic_load_n(&r->cpu_id, __ATOMIC_RELAXED);
+  return id >= 0 ? (int64_t)id : -1;
+}
+int64_t RseqNodeId(void) {
+  struct rseq *r = aiwn_rseq_ptr();
+  if (!r) return -1;
+  return (int64_t)__atomic_load_n(&r->node_id, __ATOMIC_RELAXED);
+}
+int64_t RseqMmCid(void) {
+  struct rseq *r = aiwn_rseq_ptr();
+  if (!r) return -1;
+  return (int64_t)__atomic_load_n(&r->mm_cid, __ATOMIC_RELAXED);
+}
+#else
+void *RseqArea(void) { return NULL; }
+int64_t RseqCpuId(void) { return -1; }
+int64_t RseqNodeId(void) { return -1; }
+int64_t RseqMmCid(void) { return -1; }
+#endif
