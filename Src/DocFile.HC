@@ -1,5 +1,176 @@
 #help_index "DolDoc/File"
 
+#ifdef TARGET_BIG_ENDIAN
+U32 LeF64BitsToNativeF32Bits(U64 d)
+{
+  U32 s=((d>>63)&1)<<31;
+  I64 e=((d>>52)&0x7FF)-1023+127;
+  U32 m=(d>>29)&0x7FFFFF;
+  if (((d>>52)&0x7FF)==0) return s;
+  if (((d>>52)&0x7FF)==0x7FF) return s|0x7F800000|m;
+  if (e<=0) return s;
+  if (e>=255) return s|0x7F800000;
+  return s|(e<<23)|m;
+}
+
+I64 DocBinSpriteFromLe(U8 *buf,I64 sz)
+{
+  U8 *s=buf,*d=buf,*end=buf+sz;
+  I64 k,n,w,h,vc,tc,slen;
+  U8 tp;
+  while (s<end) {
+    tp=*s;
+    *d++=*s++;
+    switch (tp&SPG_TYPE_MASK) {
+      case SPT_END:
+	return d-buf;
+      case SPT_TRANSFORM_ON:
+      case SPT_TRANSFORM_OFF:
+	break;
+      case SPT_COLOR:
+	if (s<end) *d++=*s++;
+	break;
+      case SPT_DITHER_COLOR:
+	if (s+2<=end) { d(U16 *)[0]=LeU16(s(U16 *)[0]); s+=2; d+=2; }
+	break;
+      case SPT_THICK:
+	if (s+4<=end) { d(U32 *)[0]=LeU32(s(U32 *)[0]); s+=4; d+=4; }
+	break;
+      case SPT_SHIFT:
+      case SPT_PT:
+      case SPT_FLOOD_FILL:
+      case SPT_FLOOD_FILL_NOT:
+	if (s+8<=end) {
+	  for (k=0;k<2;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  s+=8; d+=8;
+	}
+	break;
+      case SPT_CIRCLE:
+	if (s+12<=end) {
+	  for (k=0;k<3;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  s+=12; d+=12;
+	}
+	break;
+      case SPT_PLANAR_SYMMETRY:
+      case SPT_LINE:
+      case SPT_RECT:
+      case SPT_ARROW:
+	if (s+16<=end) {
+	  for (k=0;k<4;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  s+=16; d+=16;
+	}
+	break;
+      case SPT_ROTATED_RECT:
+      case SPT_ELLIPSE:
+      case SPT_POLYGON:
+	if (s+24<=end) {
+	  for (k=0;k<4;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  s+=16; d+=16;
+	  U64 dbits=LeI64(s(I64 *)[0]);
+	  s+=8;
+#ifdef TARGET_S390X
+	  d(U32 *)[0]=LeF64BitsToNativeF32Bits(dbits);
+	  d+=4;
+#else
+	  d(U64 *)[0]=dbits;
+	  d+=8;
+#endif
+	  if ((tp&SPG_TYPE_MASK)==SPT_POLYGON && s+4<=end) {
+	    d(U32 *)[0]=LeU32(s(U32 *)[0]);
+	    s+=4; d+=4;
+	  }
+	}
+	break;
+      case SPT_TEXT:
+      case SPT_TEXT_BOX:
+      case SPT_TEXT_DIAMOND:
+	if (s+8<=end) {
+	  d(U32 *)[0]=LeU32(s(U32 *)[0]);
+	  d(U32 *)[1]=LeU32(s(U32 *)[1]);
+	  s+=8; d+=8;
+	  slen=0;
+	  while (s+slen<end && s[slen]) slen++;
+	  if (s+slen<end) slen++;
+	  if (d!=s) MemCpy(d,s,slen);
+	  s+=slen; d+=slen;
+	}
+	break;
+      case SPT_BITMAP:
+	if (s+16<=end) {
+	  for (k=0;k<4;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  w=d(I32 *)[2]; h=d(I32 *)[3];
+	  s+=16; d+=16;
+	  n=((w+7)&~7)*h;
+	  if (n>0 && s+n<=end) {
+	    if (d!=s) MemCpy(d,s,n);
+	    s+=n; d+=n;
+	  }
+	}
+	break;
+      case SPT_POLYPT:
+	if (s+12<=end) {
+	  for (k=0;k<3;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  n=(d(I32 *)[0]*3+7)>>3;
+	  s+=12; d+=12;
+	  if (n>0 && s+n<=end) {
+	    if (d!=s) MemCpy(d,s,n);
+	    s+=n; d+=n;
+	  }
+	}
+	break;
+      case SPT_POLYLINE:
+	if (s+4<=end) {
+	  n=LeU32(s(U32 *)[0]);
+	  d(U32 *)[0]=n; s+=4; d+=4;
+	  if (n>0 && s+n*8<=end) {
+	    for (k=0;k<n*2;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	    s+=n*8; d+=n*8;
+	  }
+	}
+	break;
+      case SPT_BSPLINE2:
+      case SPT_BSPLINE2_CLOSED:
+      case SPT_BSPLINE3:
+      case SPT_BSPLINE3_CLOSED:
+	if (s+4<=end) {
+	  n=LeU32(s(U32 *)[0]);
+	  d(U32 *)[0]=n; s+=4; d+=4;
+	  if (n>0 && s+n*12<=end) {
+	    for (k=0;k<n*3;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	    s+=n*12; d+=n*12;
+	  }
+	}
+	break;
+      case SPT_MESH:
+	if (s+8<=end) {
+	  vc=LeU32(s(U32 *)[0]); tc=LeU32(s(U32 *)[1]);
+	  d(U32 *)[0]=vc; d(U32 *)[1]=tc; s+=8; d+=8;
+	  n=vc*3+tc*4;
+	  if (n>0 && s+n*4<=end) {
+	    for (k=0;k<n;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	    s+=n*4; d+=n*4;
+	  }
+	}
+	break;
+      case SPT_SHIFTABLE_MESH:
+	if (s+20<=end) {
+	  for (k=0;k<5;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	  vc=d(I32 *)[3]; tc=d(I32 *)[4]; s+=20; d+=20;
+	  n=vc*3+tc*4;
+	  if (n>0 && s+n*4<=end) {
+	    for (k=0;k<n;k++) d(U32 *)[k]=LeU32(s(U32 *)[k]);
+	    s+=n*4; d+=n*4;
+	  }
+	}
+	break;
+      default:
+	return sz;
+    }
+  }
+  return d-buf;
+}
+#endif
+
 public U0 DocLoad(CDoc *doc,U8 *src2,I64 size)
 {//Fetch doc from raw mem buf.
   I64 i;
@@ -15,10 +186,24 @@ public U0 DocLoad(CDoc *doc,U8 *src2,I64 size)
       tmpb=CAlloc(sizeof(CDocBin),doc->mem_task);
       MemCpy(&tmpb->start,src,offset(CDocBin.end)-offset(CDocBin.start));
       src+=offset(CDocBin.end)-offset(CDocBin.start);
+#ifdef TARGET_BIG_ENDIAN
+      Bool was_le=FALSE;
+      if (tmpb->size>(size-(src-src2)) || (tmpb->num&0xFFFF0000)) {
+	tmpb->num=LeU32(tmpb->num);
+	tmpb->flags=LeU32(tmpb->flags);
+	tmpb->size=LeU32(tmpb->size);
+	tmpb->use_cnt=LeU32(tmpb->use_cnt);
+	was_le=TRUE;
+      }
+#endif
       tmpb->data=MAlloc(tmpb->size,doc->mem_task);
       if (tmpb->size) {
 	MemCpy(tmpb->data,src,tmpb->size);
 	src+=tmpb->size;
+#ifdef TARGET_BIG_ENDIAN
+	if (was_le)
+	  tmpb->size=DocBinSpriteFromLe(tmpb->data,tmpb->size);
+#endif
       }
       QueIns(tmpb,doc->bin_head.last);
       if (tmpb->num>=doc->cur_bin_num)

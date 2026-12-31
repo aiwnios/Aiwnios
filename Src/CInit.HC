@@ -8,7 +8,11 @@ class CInternalType
   {RT_I16,2,"I16i"},{RT_U16,2,"U16i"},
   {RT_I32,4,"I32i"},{RT_U32,4,"U32i"},
   {RT_I64,8,"I64i"},{RT_U64,8,"U64i"},
+#ifdef TARGET_S390X
+  {RT_F64,4,"F64i"},{RT_F64,4,"F64"},
+#else
   {RT_F64,8,"F64i"},{RT_F64,8,"F64"},
+#endif
 };
 
 CIntermediateStruct intermediate_code_table[IC_ICS_NUM]={
@@ -240,6 +244,7 @@ CIntermediateStruct intermediate_code_table[IC_ICS_NUM]={
 {IS_V_ARG,1,IST_NULL,FALSE,TRUE,{0,0,0},"BYTE_XLAT"},
 {IS_2_ARG,1,IST_NULL,FALSE,FALSE,{0,0,0},"BYTE_SCAN_LUT"},
 {IS_V_ARG,1,IST_NULL,FALSE,FALSE,{0,0,0},"GF2P8AFFINE"},
+{IS_V_ARG,1,IST_NULL,FALSE,TRUE,{0,0,0},"BLIT_KEY8"},
 };
 
 //These come from Opcodes.DD in orthodox TempleOS

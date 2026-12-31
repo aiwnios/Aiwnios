@@ -351,7 +351,35 @@ static unsigned air_start_block(AirLower *al) {
 /* ---- Whitney / air_dsl.h-inspired AIR lowering shorthand (bound to `al`) --- */
 #define AE(op, ty, a, b, c, aux, imm) air_emit(al, (op), (ty), (a), (b), (c), (aux), (imm))
 #define IMM_I(v)       air_imm(al, (uint64_t)(v), AIR_I64)
-#define IMM_F(v)       air_imm(al, (uint64_t)(v), AIR_F64)
+#define AIWN_AIR_FLT   (AIWN_F64_IS_BF32 ? AIR_F32 : AIR_F64)
+#define AIWN_FLT_BYTES (AIWN_F64_IS_BF32 ? 4u : 8u)
+static inline uint64_t aiwn_f64_imm_bits(int64_t raw_int, int is_aot) {
+  (void)is_aot;
+#if AIWN_F64_IS_BF32
+  /* Stage 1 C parser stores IEEE-754 double (high 32 bits nonzero for any nonzero
+   * double); Stage 2 HolyC (both AOT and JIT) stores 32-bit BFP32 in low 32 bits. */
+  if (((uint64_t)raw_int >> 32) != 0) {
+    double d; memcpy(&d, &raw_int, 8);
+    float f = (float)d; uint32_t u; memcpy(&u, &f, 4);
+    return (uint64_t)u;
+  }
+  return (uint64_t)(uint32_t)raw_int;
+#else
+  return (uint64_t)raw_int;
+#endif
+}
+static inline double aiwn_f64_imm_val(int64_t raw_int, int is_aot) {
+  (void)is_aot;
+#if AIWN_F64_IS_BF32
+  if (((uint64_t)raw_int >> 32) != 0) {
+    double d; memcpy(&d, &raw_int, 8); return d;
+  }
+  uint32_t u = (uint32_t)raw_int; float f; memcpy(&f, &u, 4); return (double)f;
+#else
+  double d; memcpy(&d, &raw_int, 8); return d;
+#endif
+}
+#define IMM_F(v)       air_imm(al, (uint64_t)(v), AIWN_AIR_FLT)
 #define VG(v)          air_vget(al, (v))
 #define VS(v, x)       air_vset(al, (v), (x))
 #define AE_ADD(a, b)   AE(AIR_ADD, AIR_I64, (a), (b), 0, 0, 0)
@@ -365,12 +393,12 @@ static unsigned air_start_block(AirLower *al) {
 #define AE_XOR(a, b)   AE(AIR_XOR, AIR_I64, (a), (b), 0, 0, 0)
 #define AE_IC(cc,a,b)  AE(AIR_ICMP, AIR_I64, (a), (b), 0, (cc), 0)
 #define AE_FC(cc,a,b)  AE(AIR_FCMP, AIR_I64, (a), (b), 0, (cc), 0)
-#define AE_FADD(a,b)   AE(AIR_FADD, AIR_F64, (a), (b), 0, 0, 0)
-#define AE_FSUB(a,b)   AE(AIR_FSUB, AIR_F64, (a), (b), 0, 0, 0)
-#define AE_FMUL(a,b)   AE(AIR_FMUL, AIR_F64, (a), (b), 0, 0, 0)
-#define AE_FDIV(a,b)   AE(AIR_FDIV, AIR_F64, (a), (b), 0, 0, 0)
+#define AE_FADD(a,b)   AE(AIR_FADD, AIWN_AIR_FLT, (a), (b), 0, 0, 0)
+#define AE_FSUB(a,b)   AE(AIR_FSUB, AIWN_AIR_FLT, (a), (b), 0, 0, 0)
+#define AE_FMUL(a,b)   AE(AIR_FMUL, AIWN_AIR_FLT, (a), (b), 0, 0, 0)
+#define AE_FDIV(a,b)   AE(AIR_FDIV, AIWN_AIR_FLT, (a), (b), 0, 0, 0)
 #define AE_F2I(x)      AE(AIR_BITCAST_F2I, AIR_I64, (x), 0, 0, 0, 0)
-#define AE_I2F(x)      AE(AIR_BITCAST_I2F, AIR_F64, (x), 0, 0, 0, 0)
+#define AE_I2F(x)      AE(AIR_BITCAST_I2F, AIWN_AIR_FLT, (x), 0, 0, 0, 0)
 #define AE_SELI(c,a,b) AE(AIR_SELECT, AIR_I64, (c), (a), (b), 0, 0)
 
 /* ---- Data items & labels ---- */
@@ -488,7 +516,7 @@ static unsigned air_reg_var(AirLower *al, int is_freg, int64_t id) {
   DO(*cnt, P((*arr)[i].id == id, (*arr)[i].var));
   AIWN_VEC_GROW(*arr, *cap, *cnt + 1,
                 al->err = is_freg ? "oom fregs" : "oom iregs"; return 0);
-  unsigned v = air_new_var(al, is_freg ? AIR_F64 : AIR_I64);
+  unsigned v = air_new_var(al, is_freg ? AIWN_AIR_FLT : AIR_I64);
   (*arr)[(*cnt)++] = (__typeof__(**arr)){id, v};
   return v;
 }
@@ -567,7 +595,7 @@ static void air_spill_stack(AirLower *al, AirVal *stack, int sp) {
   for (int i = 0; i < sp; i++) {
     AirVal *v = &stack[i];
     if (v->kind == AVK_RVALUE) {
-      unsigned var = air_new_var(al, v->is_f64_ssa ? AIR_F64 : AIR_I64);
+      unsigned var = air_new_var(al, v->is_f64_ssa ? AIWN_AIR_FLT : AIR_I64);
       VS(var, v->val);
       v->kind = AVK_VAR;
       v->val = var;
@@ -631,14 +659,14 @@ static unsigned air_load_mem(AirLower *al, unsigned addr, int raw) {
 }
 
 static unsigned air_load_f64_tag(AirLower *al, unsigned addr, uint32_t tag) {
-  return air_emit(al, AIR_LOAD, AIR_F64, addr, 0, 0, 8 | (1 << 5), tag);
+  return air_emit(al, AIR_LOAD, AIWN_AIR_FLT, addr, 0, 0, (int)(AIWN_FLT_BYTES | (AIWN_F64_IS_BF32 ? 0u : (1u << 5))), tag);
 }
 
 static void air_store_mem_tag(AirLower *al, unsigned addr, int raw,
                               unsigned val, int val_is_f64, uint32_t tag) {
   if (raw == RT_U0) return;
   if (raw == RT_F64 && val_is_f64) {
-    air_emit(al, AIR_STORE, AIR_F64, addr, val, 0, 8 | (1 << 5), tag);
+    air_emit(al, AIR_STORE, AIWN_AIR_FLT, addr, val, 0, (int)(AIWN_FLT_BYTES | (AIWN_F64_IS_BF32 ? 0u : (1u << 5))), tag);
     return;
   }
   if (val_is_f64)
@@ -685,7 +713,7 @@ static unsigned air_ensure_bits(AirLower *al, AirVal *v) {
 }
 
 static unsigned air_int_to_f64(AirLower *al, unsigned bits, int raw) {
-  return air_emit(al, raw_unsigned(raw) ? AIR_U2F : AIR_I2F, AIR_F64, bits, 0, 0, 0, 0);
+  return air_emit(al, raw_unsigned(raw) ? AIR_U2F : AIR_I2F, AIWN_AIR_FLT, bits, 0, 0, 0, 0);
 }
 
 static unsigned air_f64_to_int(AirLower *al, unsigned fval, int raw) {
@@ -788,7 +816,7 @@ static unsigned air_boolify(AirLower *al, AirVal *v) {
 }
 
 static unsigned air_fmod_inline(AirLower *al, unsigned a, unsigned c, int dest_raw) {
-  unsigned qf = AE(AIR_I2F, AIR_F64, air_f64_to_int(al, AE_FDIV(a, c), RT_I64i), 0, 0, 0, 0);
+  unsigned qf = AE(AIR_I2F, AIWN_AIR_FLT, air_f64_to_int(al, AE_FDIV(a, c), RT_I64i), 0, 0, 0, 0);
   return air_box_float(al, AE_FSUB(a, AE_FMUL(qf, c)), dest_raw);
 }
 
@@ -841,7 +869,7 @@ static unsigned air_compound(AirLower *al, int ty, unsigned old, int lr,
     if (f) {
       AirOp op = ty == IC_ADD_EQ ? AIR_FADD : ty == IC_SUB_EQ ? AIR_FSUB
                : ty == IC_MUL_EQ ? AIR_FMUL : AIR_FDIV;
-      return air_box_float(al, AE(op, AIR_F64, air_as_f64(al, old, lr), air_as_f64(al, rhs, rr), 0, 0, 0), lr);
+      return air_box_float(al, AE(op, AIWN_AIR_FLT, air_as_f64(al, old, lr), air_as_f64(al, rhs, rr), 0, 0, 0), lr);
     }
     return AE(ty == IC_ADD_EQ ? AIR_ADD : ty == IC_SUB_EQ ? AIR_SUB
               : ty == IC_MUL_EQ ? AIR_MUL : (uns ? AIR_UDIV : AIR_SDIV),
@@ -929,7 +957,7 @@ static unsigned air_emit_call(AirLower *al, unsigned callee, int is_short,
     memcpy(&f->call_args[f->ncall_args], args, nargs * sizeof *args);
     f->ncall_args += nargs;
   }
-  return air_emit(al, AIR_CALL, ret_f64 ? AIR_F64 : AIR_I64,
+  return air_emit(al, AIR_CALL, ret_f64 ? AIWN_AIR_FLT : AIR_I64,
                   is_short ? 0 : callee, 0, 0, (int)cid, 0);
 }
 
@@ -983,7 +1011,8 @@ static int air_holyc_result(CCmpCtrl *cc) {
   case RT_I8i: case RT_U8i: return size == 1 ? type->raw_type : RT_UNDEF;
   case RT_I16i: case RT_U16i: return size == 2 ? type->raw_type : RT_UNDEF;
   case RT_I32i: case RT_U32i: return size == 4 ? type->raw_type : RT_UNDEF;
-  case RT_I64i: case RT_U64i: case RT_F64: return size == 8 ? type->raw_type : RT_UNDEF;
+  case RT_I64i: case RT_U64i: return size == 8 ? type->raw_type : RT_UNDEF;
+  case RT_F64: return size == (int)AIWN_FLT_BYTES ? RT_F64 : RT_UNDEF;
   default: return RT_UNDEF;
   }
 }
@@ -1008,7 +1037,7 @@ static AirVal air_select_val(AirLower *al, unsigned cond, AirVal *tv, AirVal *fv
                              int raw, uint32_t origin) {
   if (is_f64(raw)) {
     unsigned tf = air_ensure_f64(al, tv), ff = air_ensure_f64(al, fv);
-    return av_r(air_emit(al, AIR_SELECT, AIR_F64, cond, tf, ff, 1, 0),
+    return av_r(air_emit(al, AIR_SELECT, AIWN_AIR_FLT, cond, tf, ff, 1, 0),
                 RT_F64, 1, origin);
   }
   unsigned ti = air_ensure_bits(al, tv), fi = air_ensure_bits(al, fv);
@@ -1448,7 +1477,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int kind = pkind[i], raw = praw[i];
       int64_t off = poff[i];
       int isf = praw[i] == RT_F64;
-      unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
+      unsigned av = air_emit(al, AIR_ARG, isf ? AIWN_AIR_FLT : AIR_I64, 0, 0, 0, 0, i);
       AirVal dest;
       if (kind == 0) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1482,7 +1511,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       const CLFlatNode *dn = FLAT_PREV(argi);
       int raw = dn->raw;
       int isf = praw[i] == RT_F64;
-      unsigned av = air_emit(al, AIR_ARG, isf ? AIR_F64 : AIR_I64, 0, 0, 0, 0, i);
+      unsigned av = air_emit(al, AIR_ARG, isf ? AIWN_AIR_FLT : AIR_I64, 0, 0, 0, 0, i);
       AirVal dest;
       if (dn->op == IC_BASE_PTR) {
         dest = CIR_UsesValueArg(value_args, i)
@@ -1909,6 +1938,47 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
       break;
     }
+    case IC_BLIT_KEY8: {
+      if (sp < 4) { al->err = "blit_key8 underflow"; goto fail_stack; }
+      unsigned vkey = air_ensure_bits(al, &stack[--sp]);
+      unsigned vlen = air_ensure_bits(al, &stack[--sp]);
+      unsigned vsrc = air_ensure_bits(al, &stack[--sp]);
+      unsigned vdst = air_ensure_bits(al, &stack[--sp]);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K &&
+          vkey < al->f.nv && al->f.v[vkey].op == AIR_IMM && al->f.v[vkey].imm <= 255u) {
+        unsigned rr = air_emit(al, AIR_BLIT_KEY8, AIR_U64, vdst, vsrc, vlen, 0,
+                               al->f.v[vkey].imm & 0xffu);
+        stack[sp++] = av_r(rr, RT_PTR, 0, (uint32_t)r);
+      } else {
+        int v_d = air_new_var(al, AIR_U64), v_s = air_new_var(al, AIR_U64);
+        int v_n = air_new_var(al, AIR_U64), v_k = air_new_var(al, AIR_U64);
+        int v_r = air_new_var(al, AIR_U64);
+        VS(v_d, vdst); VS(v_s, vsrc); VS(v_n, vlen);
+        VS(v_k, air_emit(al, AIR_AND, AIR_U64, vkey, IMM_I(0xff), 0, 0, 0));
+        VS(v_r, vdst);
+        unsigned b_lp = air_start_block(al);
+        unsigned stop = air_emit(al, AIR_ICMP, AIR_U64, VG(v_n), IMM_I(0), 0, AIR_CC_SLE, 0);
+        air_seal_exit(al, AIR_JNZ, stop, 0);
+        air_start_block(al);
+        unsigned s = VG(v_s), d = VG(v_d);
+        unsigned b = air_emit(al, AIR_LOAD, AIR_U64, s, 0, 0, 1, 0);
+        unsigned eq = air_emit(al, AIR_ICMP, AIR_U64, b, VG(v_k), 0, AIR_CC_EQ, 0);
+        unsigned b_chk = al->f.nb - 1u;
+        air_seal_exit(al, AIR_JNZ, eq, 0);
+        air_start_block(al);
+        air_emit(al, AIR_STORE, AIR_U64, d, b, 0, 1, 0);
+        unsigned b_sk = air_start_block(al);
+        al->f.block[b_chk].target = b_sk;
+        VS(v_s, air_emit(al, AIR_ADD, AIR_U64, VG(v_s), IMM_I(1), 0, 0, 0));
+        VS(v_d, air_emit(al, AIR_ADD, AIR_U64, VG(v_d), IMM_I(1), 0, 0, 0));
+        VS(v_n, air_emit(al, AIR_SUB, AIR_U64, VG(v_n), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_lp);
+        unsigned b_end = air_start_block(al);
+        al->f.block[b_lp].target = b_end;
+        stack[sp++] = av_r(VG(v_r), RT_PTR, 0, (uint32_t)r);
+      }
+      break;
+    }
     case IC_CUSE: {
       if (sp < 4) { al->err = "cuse underflow"; goto fail_stack; }
       unsigned vneed = air_ensure_bits(al, &stack[--sp]);
@@ -2029,7 +2099,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     }
 
     case IC_F64: {
-      unsigned v = IMM_F((uint64_t)nd->integer);
+      unsigned v = IMM_F(aiwn_f64_imm_bits(nd->integer, al->is_aot));
       stack[sp++] = av_r(v, RT_F64, 1, (uint32_t)r);
       break;
     }
@@ -2194,9 +2264,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned ptr = 0;
         int has_ptr = 0;
         if (src.origin < (uint32_t)n && FLAT_AT(src.origin)->op == IC_F64) {
-          uint64_t bits = FLAT_AT(src.origin)->integer;
-          double dv;
-          dv = AIWN_LOAD_AS(double, &bits);
+          double dv = aiwn_f64_imm_val(FLAT_AT(src.origin)->integer, al->is_aot);
           if (isfinite(dv) && dv >= 65536.0 && dv < 140737488355328.0 && dv == trunc(dv)) {
             ptr = IMM_I((uint64_t)(int64_t)dv);
             has_ptr = 1;
@@ -2273,7 +2341,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           }
           AirOp fop = ty == IC_ADD_EQ ? AIR_FADD : ty == IC_SUB_EQ ? AIR_FSUB
                     : ty == IC_MUL_EQ ? AIR_FMUL : AIR_FDIV;
-          rf = air_emit(al, fop, AIR_F64, oldf, rf, 0, 0, 0);
+          rf = air_emit(al, fop, AIWN_AIR_FLT, oldf, rf, 0, 0, 0);
         }
         if (lhs.kind != AVK_RVALUE)
           air_store_lvalue(al, &lhs, lr, rf, 1);
@@ -2345,7 +2413,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         uint64_t dbits;
         dbits = AIWN_LOAD_AS(uint64_t, &damt);
         unsigned dl = IMM_F(dbits);
-        unsigned res = air_emit(al, inc ? AIR_FADD : AIR_FSUB, AIR_F64, f, dl, 0, 0, 0);
+        unsigned res = air_emit(al, inc ? AIR_FADD : AIR_FSUB, AIWN_AIR_FLT, f, dl, 0, 0, 0);
         nv = AE_F2I(res);
       } else {
         nv = air_emit(al, inc ? AIR_ADD : AIR_SUB, AIR_I64, old,
@@ -2405,7 +2473,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
         AirOp op = ty == IC_ADD ? AIR_FADD : ty == IC_SUB ? AIR_FSUB
                  : ty == IC_MUL ? AIR_FMUL : AIR_FDIV;
-        unsigned d = air_emit(al, op, AIR_F64, a, c, 0, 0, 0);
+        unsigned d = air_emit(al, op, AIWN_AIR_FLT, a, c, 0, 0, 0);
         if (is_f64(nd->raw)) stack[sp++] = av_r(d, nd->raw, 1, (uint32_t)r);
         else stack[sp++] = av_r(AE_F2I(d), nd->raw, 0, (uint32_t)r);
       } else if (ty == IC_MOD && fop) {
@@ -2416,7 +2484,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       } else if (ty == IC_MAX_F64 || ty == IC_MIN_F64) {
         unsigned a = air_ensure_f64(al, &left), c = air_ensure_f64(al, &right);
         unsigned cond = AE_FC(ty == IC_MAX_F64 ? AIR_CC_SGE : AIR_CC_SLE, a, c);
-        stack[sp++] = av_r(AE(AIR_SELECT, AIR_F64, cond, a, c, 0, 0), nd->raw, 1, (uint32_t)r);
+        stack[sp++] = av_r(AE(AIR_SELECT, AIWN_AIR_FLT, cond, a, c, 0, 0), nd->raw, 1, (uint32_t)r);
       } else if (AIWN_IN(ty, IC_MAX_I64, IC_MIN_I64, IC_MAX_U64, IC_MIN_U64)) {
         unsigned lb = air_ensure_bits(al, &left), rb = air_ensure_bits(al, &right);
         AirCc cc = ty == IC_MAX_I64 ? AIR_CC_SGE : ty == IC_MIN_I64 ? AIR_CC_SLE
@@ -2510,12 +2578,19 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       int sr = src.raw, tr = nd->raw;
       if (ty == IC_POS || ty == IC_TYPECAST) {
         if (src.kind == AVK_LVALUE) {
+#if AIWN_F64_IS_BF32
+          /* Widening a 4-byte BFP32 F64 lvalue to 8-byte I64/U64 (e.g. cur_f64(I64))
+           * must load 4 bytes zero-extended instead of reading 4 bytes past the slot. */
+          if (ty == IC_TYPECAST && is_f64(sr) && raw_bytes(tr) > 4) {
+            unsigned bits = air_ensure_bits(al, &src);
+            stack[sp++] = av_r(bits, tr, 0, (uint32_t)r);
+            break;
+          }
+#endif
 #if AIWN_BIG_ENDIAN
-          /* Narrowing an integer lvalue in-place (e.g. x(U8) or x(U32) on
-           * a wider integer slot) must shift the lvalue address by +(W - E)
-           * to address the least-significant bytes on big-endian. Skip F64
-           * bitcasts so IEEE-754 storage is reinterpreted in place. */
-          if (ty == IC_TYPECAST && !is_f64(sr) && !is_f64(tr)) {
+          /* Narrowing an integer lvalue in-place (e.g. x(U8), x(U32), or x(F64)
+           * when F64 is 4-byte BFP32) shifts the address by +(W - E) on big-endian. */
+          if (ty == IC_TYPECAST && !is_f64(sr) && (!is_f64(tr) || AIWN_F64_IS_BF32)) {
             int sw = raw_bytes(sr), tw = raw_bytes(tr);
             if (sw > tw && tw > 0) {
               int delta = sw - tw;
@@ -2543,7 +2618,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
       } else if (ty == IC_NEG) {
         if (is_f64(sr)) {
-          unsigned d = AE(AIR_FNEG, AIR_F64, air_ensure_f64(al, &src), 0, 0, 0, 0);
+          unsigned d = AE(AIR_FNEG, AIWN_AIR_FLT, air_ensure_f64(al, &src), 0, 0, 0, 0);
           stack[sp++] = av_r(d, tr, 1, (uint32_t)r);
         } else {
           stack[sp++] = av_r(AE(AIR_NEG, AIR_I64, air_ensure_bits(al, &src), 0, 0, 0, 0), tr, 0, (uint32_t)r);
@@ -2567,7 +2642,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           stack[sp++] = av_r(air_int_to_f64(al, air_ensure_bits(al, &src), sr), tr, 1, (uint32_t)r);
       } else if (ty == IC_SQRT) {
         unsigned f = air_ensure_f64(al, &src);
-        stack[sp++] = av_r(AE(AIR_FSQRT, AIR_F64, f, 0, 0, 0, 0), tr, 1, (uint32_t)r);
+        stack[sp++] = av_r(AE(AIR_FSQRT, AIWN_AIR_FLT, f, 0, 0, 0, 0), tr, 1, (uint32_t)r);
       } else if (ty == IC_SQR || ty == IC_SQR_I64 || ty == IC_SQR_U64) {
         if (is_f64(sr) || is_f64(tr)) {
           unsigned f = air_ensure_f64(al, &src);
@@ -2578,7 +2653,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
       } else if (ty == IC_ABS) {
         if (is_f64(sr)) {
-          stack[sp++] = av_r(AE(AIR_FABS, AIR_F64, air_ensure_f64(al, &src), 0, 0, 0, 0), tr, 1, (uint32_t)r);
+          stack[sp++] = av_r(AE(AIR_FABS, AIWN_AIR_FLT, air_ensure_f64(al, &src), 0, 0, 0, 0), tr, 1, (uint32_t)r);
         } else {
           unsigned v = air_ensure_bits(al, &src);
           unsigned nv = AE(AIR_NEG, AIR_I64, v, 0, 0, 0, 0);
@@ -3180,7 +3255,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
               unsigned fv = (i < orig_nargs)
                   ? air_ensure_f64(al, &pv[i])
                   : AE_I2F(ba[i]);
-              f64_vars[i] = air_new_var(al, AIR_F64);
+              f64_vars[i] = air_new_var(al, AIWN_AIR_FLT);
               VS(f64_vars[i], fv);
             }
           }
@@ -3194,7 +3269,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           AirCallArg chk_arg[1] = {{callee_val, 0}};
           unsigned is_thunk = air_emit_call(al, chk_fn, 0, 0, chk_arg, 1, 0,
                                             0, 0, 0, 0);
-          unsigned ret_var = air_new_var(al, want_f64_ret ? AIR_F64 : AIR_I64);
+          unsigned ret_var = air_new_var(al, want_f64_ret ? AIWN_AIR_FLT : AIR_I64);
           air_spill_stack(al, stack, sp);
           unsigned br_blk = al->cur_block;
           air_seal_exit(al, AIR_JNZ, is_thunk, 0);
@@ -3683,7 +3758,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 
   /* Implicit fallthrough return 0 */
   if (!al->sealed) {
-    unsigned z = air_imm(al, 0, al->ret_f64 ? AIR_F64 : AIR_I64);
+    unsigned z = air_imm(al, 0, al->ret_f64 ? AIWN_AIR_FLT : AIR_I64);
     air_seal_exit(al, AIR_RET, z, 0);
   }
   al->f.block[al->cur_block].end = al->f.nv;

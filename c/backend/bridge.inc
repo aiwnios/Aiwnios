@@ -992,8 +992,13 @@ int32_t CL_FunArgDefaults(CHashFun *f, int32_t start, int32_t end, int64_t *out)
       if (m) {
         if (m->flags & MLF_DFT_AVAILABLE) {
           if (m->member_class && m->member_class->raw_type == RT_F64) {
+#if AIWN_F64_IS_BF32
+            float f = (float)m->dft_val_flt;
+            val = (int64_t)(uint32_t)AIWN_LOAD_AS(uint32_t, &f);
+#else
             double d = m->dft_val_flt;
             val = AIWN_LOAD_AS(int64_t, &d);
+#endif
           } else {
             val = m->dft_val;
           }
@@ -1174,11 +1179,19 @@ void CL_FinalizeJmpTab(CCodeMisc *m, void *exec_addr) {
   m->addr = e;
   if (m->patch_addr) *m->patch_addr = e;
 }
-double CL_Sin(double x) { return sin(x); }
-double CL_Cos(double x) { return cos(x); }
-double CL_Tan(double x) { return tan(x); }
-double CL_Atan(double x) { return atan(x); }
-double CL_Pow(double x, double y) { return pow(x, y); }
+#if AIWN_F64_IS_BF32
+aiwn_f64_t CL_Sin(aiwn_f64_t x) { return sinf(x); }
+aiwn_f64_t CL_Cos(aiwn_f64_t x) { return cosf(x); }
+aiwn_f64_t CL_Tan(aiwn_f64_t x) { return tanf(x); }
+aiwn_f64_t CL_Atan(aiwn_f64_t x) { return atanf(x); }
+aiwn_f64_t CL_Pow(aiwn_f64_t x, aiwn_f64_t y) { return powf(x, y); }
+#else
+aiwn_f64_t CL_Sin(aiwn_f64_t x) { return sin(x); }
+aiwn_f64_t CL_Cos(aiwn_f64_t x) { return cos(x); }
+aiwn_f64_t CL_Tan(aiwn_f64_t x) { return tan(x); }
+aiwn_f64_t CL_Atan(aiwn_f64_t x) { return atan(x); }
+aiwn_f64_t CL_Pow(aiwn_f64_t x, aiwn_f64_t y) { return pow(x, y); }
+#endif
 
 // The sole code-generation entrypoint called by Compile().
 char *OptPassFinal(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,

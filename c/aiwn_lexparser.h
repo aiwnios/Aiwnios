@@ -404,6 +404,7 @@ enum {
   IC_BYTE_XLAT = 0xE1,
   IC_BYTE_SCAN_LUT = 0xE2,
   IC_GF2P8AFFINE = 0xE3,
+  IC_BLIT_KEY8 = 0xE4,
   IC_CNT = 0xE4, // MUST BE THE LAST ITEM
 };
 typedef struct CICArg {

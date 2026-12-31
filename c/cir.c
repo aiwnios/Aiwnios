@@ -319,6 +319,7 @@ void cir_init_arity_lut(void) {
   cir_arity_lut[IC_SELECT] = 2;
   cir_arity_lut[IC_BYTE_XLAT] = 2;
   cir_arity_lut[IC_GF2P8AFFINE] = 2;
+  cir_arity_lut[IC_BLIT_KEY8] = 3;
   cir_arity_lut[IC_CUSE] = 3;
   static const uint16_t unary_ops[] = {
       IC_GS, IC_FS, IC_GET_VARGS_PTR, IC_TO_F64, IC_TO_I64, IC_TO_BOOL,

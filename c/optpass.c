@@ -80,7 +80,7 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
     if (rpn2->op == IC_NOP) {
       if (arg->member_class->raw_type == RT_F64) {
         rpn2->op = IC_F64;
-        rpn2->flt = ((double *)&arg->dft_val)[0];
+        rpn2->flt = (double)arg->dft_val_flt;
         AssignRawTypeToNode(cctrl, rpn2);
       } else {
         rpn2->op = IC_I64;
@@ -112,7 +112,7 @@ static void FixFunArgs(CCmpCtrl *cctrl, CIRNode *rpn) {
     rpn->length++;
     if (arg->member_class->raw_type == RT_F64) {
       ic->op = IC_F64;
-      ic->flt = ((double *)&arg->dft_val)[0];
+      ic->flt = (double)arg->dft_val_flt;
       AssignRawTypeToNode(cctrl, ic);
     } else {
       ic->op = IC_I64;

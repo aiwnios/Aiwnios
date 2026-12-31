@@ -236,7 +236,7 @@ CCmpCtrl *CmpCtrlNew(CLexer *lex) {
       {"U0", RT_U0, 0},     {"U8i", RT_U8i, 1},   {"I8i", RT_I8i, 1},
       {"U16i", RT_U16i, 2}, {"I16i", RT_I16i, 2}, {"U32i", RT_U32i, 4},
       {"I32i", RT_I32i, 4}, {"U64i", RT_U64i, 8}, {"I64i", RT_I64i, 8},
-      {"F64", RT_F64, 8},
+      {"F64", RT_F64, AIWN_F64_IS_BF32 ? 4 : 8},
   };
   for (idx = 0; idx != (int64_t)ARRAY_LEN(raw_types); idx++) {
     if (!HashFind(raw_types[idx].name, Fs->hash_table, HTT_CLASS, 1)) {
@@ -2414,7 +2414,11 @@ char *PrsArray(CCmpCtrl *ccmp, CHashClass *base, CArrayDim *dim,
       ParseErr(ccmp, "Expected a value for array.");
     }
     if (base->raw_type == RT_F64) {
+#if AIWN_F64_IS_BF32
+      AIWN_STORE_AS(float, write_to, (float)PrsF64(ccmp));
+#else
       AIWN_STORE_AS(double, write_to, PrsF64(ccmp));
+#endif
     } else {
       i = PrsI64(ccmp);
       SW(ptr_width) {
@@ -2646,7 +2650,11 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
           tmpf = lst->dft_val_flt = PrsF64(ccmp);
           if (flags & PRSF_STATIC) {
             lst->static_bytes = A_CALLOC(lst->member_class->sz, NULL);
+#if AIWN_F64_IS_BF32
+            *(float *)lst->static_bytes = (float)tmpf;
+#else
             *(double *)lst->static_bytes = tmpf;
+#endif
           }
           break;
         default:
@@ -2931,6 +2939,13 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 2));
     CIR_SetClass(rpn, pc->u64i);
     return rpn->raw = RT_U64i;
+  case IC_BLIT_KEY8:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 2));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 3));
+    CIR_SetClass(rpn, pc->u8i + 1);
+    return rpn->raw = RT_PTR;
   case IC_CUSE:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));

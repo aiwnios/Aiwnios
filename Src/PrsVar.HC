@@ -32,7 +32,7 @@ static Bool PrsCanCirLocal(CCmpCtrl *cc,CHashClass *tmpc,CMemberLst *tmpm,I64 li
   if (tmpm->fun_ptr || mc->ptr_stars_cnt)
     return TRUE;
   rt=OptClassFwd(mc)->raw_type;
-  return mc->size==8 && (RT_I64<=rt<=RT_U64 || rt==RT_F64);
+  return (mc->size==8 && RT_I64<=rt<=RT_U64) || rt==RT_F64;
 }
 
 U0 PrsVarInit(CCmpCtrl *cc,U8 **_dst,CHashClass *tmpc,CArrayDim *tmpad,

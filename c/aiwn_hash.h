@@ -1,4 +1,5 @@
 #pragma once
+#include "aiwn_arch.h"
 #include "aiwn_que.h"
 #include <setjmp.h>
 #include <stdint.h>
@@ -22,7 +23,7 @@ typedef struct CMemberLst {
   int64_t opt_idx;
   union {
     int64_t dft_val;
-    double dft_val_flt;
+    aiwn_f64_t dft_val_flt;
     // USed for MLF_STATIC,this is a heap allocated "static" variable
     char *static_bytes;
   };

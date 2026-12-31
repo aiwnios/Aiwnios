@@ -508,6 +508,7 @@ static int atomic_width(int raw) {
   case RT_I8i: case RT_U8i:   return 1;
   case RT_I16i: case RT_U16i: return 2;
   case RT_I32i: case RT_U32i: return 4;
+  case RT_F64:                return AIWN_F64_IS_BF32 ? 4 : 8;
   default:                    return 8;
   }
 }
@@ -552,7 +553,7 @@ static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
     *pop = 3;
     *push = 1;
     return;
-  case IC_CUSE:
+  case IC_CUSE: case IC_BLIT_KEY8:
     *pop = 4;
     *push = 1;
     return;

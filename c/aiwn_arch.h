@@ -272,3 +272,13 @@ static inline int aiwn_regvar_valid(int n) {
       ;
 #endif
 }
+
+/* On IBM Z (s390x), HolyC F64 uses native 4-byte BFP32 (float, sizeof(F64)==4)
+ * for 2x FP32 throughput and 1-cycle VCRNF/VCLFNH conversion into NNPA DLF16. */
+#if defined(__s390x__)
+#  define AIWN_F64_IS_BF32 1
+typedef float aiwn_f64_t;
+#else
+#  define AIWN_F64_IS_BF32 0
+typedef double aiwn_f64_t;
+#endif

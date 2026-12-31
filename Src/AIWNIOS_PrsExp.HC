@@ -177,7 +177,7 @@ CHashClass *AssignRawTypeToNode(CCmpCtrl *cc,CIRNode *r) {
     case IC_GREATER: case IC_LESS_EQU:
     case IC_AND_AND: case IC_OR_OR: case IC_XOR_XOR:
       return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    case IC_MAX_U64: case IC_MIN_U64: case IC_CLMUL: case IC_CLMUL_HI: case IC_GF2P8AFFINE:
+    case IC_MAX_U64: case IC_MIN_U64: case IC_CLMUL: case IC_CLMUL_HI: case IC_GF2P8AFFINE: case IC_BLIT_KEY8:
       return r->ic_class=cmp.internal_types[RT_U64-RT_I0];
     case IC_CUSE: case IC_PREFETCH:
       return r->ic_class=cmp.internal_types[RT_I64-RT_I0];

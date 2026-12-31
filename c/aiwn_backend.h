@@ -4,6 +4,7 @@
 // IR nodes are exposed through the zero-copy CLFlatNode / CLIrArray view, and
 // remaining compiler metadata flows through the CL_* accessors declared here.
 #pragma once
+#include "aiwn_arch.h"
 #include <stdint.h>
 
 #define CL_NODE_NONE 4294967295u
@@ -165,11 +166,11 @@ int64_t CL_IsFFIThunk(uint64_t addr);
 int64_t CL_FFI_Dispatch(void *fptr, int64_t nargs, int64_t *args);
 void *CL_Addr_FFIDispatch(void);
 
-double CL_Sin(double x);
-double CL_Cos(double x);
-double CL_Tan(double x);
-double CL_Atan(double x);
-double CL_Pow(double x, double y);
+aiwn_f64_t CL_Sin(aiwn_f64_t x);
+aiwn_f64_t CL_Cos(aiwn_f64_t x);
+aiwn_f64_t CL_Tan(aiwn_f64_t x);
+aiwn_f64_t CL_Atan(aiwn_f64_t x);
+aiwn_f64_t CL_Pow(aiwn_f64_t x, aiwn_f64_t y);
 
 void CL_SetVerifyCode(int32_t on);
 int32_t CL_GetVerifyCode(void);
