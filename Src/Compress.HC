@@ -230,27 +230,38 @@ U0 ArcCtrlDel(CArcCtrl *c)
   Free(c);
 }
 
+#ifdef TARGET_BIG_ENDIAN
+U16 LeU16(U16 x) { return EndianU16(x); }
+U32 LeU32(U32 x) { return EndianU32(x); }
+I64 LeI64(I64 x) { return EndianI64(x); }
+#else
+U16 LeU16(U16 x) { return x; }
+U32 LeU32(U32 x) { return x; }
+I64 LeI64(I64 x) { return x; }
+#endif
+
 U8 *ExpandBuf(CArcCompress *arc,CTask *mem_task=NULL)
 {//See $LK,"::/Demo/Dsk/SerializeTree.HC"$.
   CArcCtrl *c;
   U8 *res;
+  I64 csz=LeI64(arc->compressed_size),esz=LeI64(arc->expanded_size);
 
   if (!(CT_NONE<=arc->compression_type<=CT_8_BIT))
     throw('Compress');
 
-  res=MAlloc(arc->expanded_size+1,mem_task);
-  res[arc->expanded_size]=0; //terminate
+  res=MAlloc(esz+1,mem_task);
+  res[esz]=0; //terminate
   switch (arc->compression_type) {
     case CT_NONE:
-      MemCpy(res,&arc->body,arc->expanded_size);
+      MemCpy(res,&arc->body,esz);
       break;
     case CT_7_BIT:
     case CT_8_BIT:
       c=ArcCtrlNew(TRUE,arc->compression_type);
-      c->src_size=arc->compressed_size<<3;
+      c->src_size=csz<<3;
       c->src_pos=sizeof(CArcCompress)<<3;
       c->src_buf=arc;
-      c->dst_size=arc->expanded_size;
+      c->dst_size=esz;
       c->dst_buf=res;
       c->dst_pos=0;
       ArcExpandBuf(c);
@@ -276,14 +287,14 @@ CArcCompress *CompressBuf(U8 *src,I64 size,CTask *mem_task=NULL)
     arc=MAlloc(size_out,mem_task);
     MemCpy(arc,c->dst_buf,size_out);
     arc->compression_type=compression_type;
-    arc->compressed_size=size_out;
+    arc->compressed_size=LeI64(size_out);
   } else {
     arc=MAlloc(size+sizeof(CArcCompress),mem_task);
     MemCpy(&arc->body,src,size);
     arc->compression_type=CT_NONE;
-    arc->compressed_size=size+sizeof(CArcCompress);
+    arc->compressed_size=LeI64(size+sizeof(CArcCompress));
   }
-  arc->expanded_size=size;
+  arc->expanded_size=LeI64(size);
   Free(c->dst_buf);
   ArcCtrlDel(c);
   return arc;

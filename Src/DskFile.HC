@@ -71,7 +71,7 @@ U8 *FileRead(U8 *filename,I64 *_size=NULL,I64 *_attr=NULL)
   }
   if (res && attr & RS_ATTR_COMPRESSED) {
     arc=res;
-    size=arc->expanded_size;
+    size=LeI64(arc->expanded_size);
     res=ExpandBuf(arc,Fs);
     Free(arc);
   }
@@ -92,7 +92,7 @@ I64 FileWrite(U8 *filename,U8 *fbuf,I64 size,CDate cdt=0,I64 attr=0)
     attr=FileAttr(dirc->mask,attr);
     if (attr&RS_ATTR_COMPRESSED) {
       fbuf=CompressBuf(fbuf,size);
-      size=fbuf(CArcCompress *)->compressed_size;
+      size=LeI64(fbuf(CArcCompress *)->compressed_size);
       fbuf2=fbuf;
     } else
       fbuf2=NULL;

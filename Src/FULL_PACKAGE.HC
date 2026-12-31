@@ -306,7 +306,7 @@ U0 ExeEmbedFile(U8 *fn) {
   comp=CompressBuf(ptr,len+1); //+1 for NULL terminator
   Free(ptr);
   ptr=comp;
-	len=comp->compressed_size;
+	len=LeI64(comp->compressed_size);
   ptr2=buf=MAlloc(4*len+1); //\xff(4 chars )
   StreamPrint("ExpandBuf(");
   while(len>0) {

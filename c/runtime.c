@@ -531,3 +531,5 @@ void DeinitSound(void) {
 #else
 #  include "platform/dbg_unix.inc"
 #endif
+
+#include "platform/s390x_nnpa.inc"

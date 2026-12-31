@@ -64,7 +64,7 @@ I64 SizeRep1(CDirEntry *tmpde,I64 *_fuf_flags)
 	  FileAttr(tmpde->name)&RS_ATTR_COMPRESSED) {
       dv=Let2Drv(*tmpde->full_name);
       BlkRead(dv,buf,Clus2Blk(dv,tmpde->clus),1);
-      i=(&buf)(CArcCompress *)->expanded_size;
+      i=LeI64((&buf)(CArcCompress *)->expanded_size);
     }
     tmpde->user_data=i;
     res+=i;

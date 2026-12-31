@@ -294,7 +294,7 @@ public U8 *DCSave(CDC *dc,I64 *_size=NULL,I64 dcsf_flags=DCSF_COMPRESSED)
 
   if (dcsf_flags&DCSF_COMPRESSED) {
     arc=CompressBuf(dc->body,body_size);
-    body_size=arc->compressed_size;
+    body_size=LeI64(arc->compressed_size);
     body=arc;
   } else {
     arc=NULL;
@@ -359,7 +359,7 @@ public CDC *DCLoad(U8 *src,I64 *_size=NULL,CTask *task=NULL)
     res->flags&=~DCF_COMPRESSED;
     arc=ptr;
     res->body=ExpandBuf(arc,task);
-    ptr+=arc->compressed_size;
+    ptr+=LeI64(arc->compressed_size);
   } else {
     res->body=MAlloc(body_size,task);
     MemCpy(res->body,ptr,body_size);

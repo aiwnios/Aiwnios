@@ -325,7 +325,7 @@ public U0 ZipRep(U8 *files_find_mask="/*",U8 *fu_flags=NULL,
       size=StrLen(buf);
     arc=CompressBuf(buf,size);
     Free(buf);
-    tmpde->user_data(F64)=100.0*arc->compressed_size/arc->expanded_size;
+    tmpde->user_data(F64)=100.0*LeI64(arc->compressed_size)/LeI64(arc->expanded_size);
     Free(arc);
     tmpde=tmpde->next;
   }

@@ -754,7 +754,7 @@ static unsigned aiwn_tier_slp(void *ctx, AirFunction *f, const AirSlpCaps *caps,
                           AIR_X64_OPT_ICACHE_SELECTIVE16 |
                           AIR_X64_OPT_ICACHE_COLD16;
     }
-    if (tenv.air_global_regalloc && !f->npins)
+    if (!f->npins)
       f->x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
   }
   P(f->nasms || f->npins, 0);
@@ -811,7 +811,6 @@ static unsigned aiwn_tier_remat(void *ctx, AirFunction *f) {
   f->heavy_opt = 1;
   f->x64_opt_flags |= AIR_X64_OPT_AGGRESSIVE_AOT;
   if (env.air_t3_remat) f->x64_opt_flags |= AIR_X64_OPT_REMAT;
-  if (env.air_graph_regalloc) f->x64_opt_flags |= AIR_X64_OPT_GRAPH_REGALLOC;
   return 0;
 }
 

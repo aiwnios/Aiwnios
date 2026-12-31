@@ -970,6 +970,20 @@ STK_R0(UnixNow, UnixNow)
 STK_V2(GrPaletteColorSet, GrPaletteColorSet, int64_t, uint64_t)
 STK_V1(SetKBCallback, SetKBCallback, void *)
 STK_V1(SndFreq, SndFreq, int64_t)
+extern uint64_t NNPAQuery(void);
+extern int64_t NNPAMatMulF32(float *, const float *, const float *, int64_t, int64_t, int64_t);
+extern int64_t NNPAMatMulF64(double *, const double *, const double *, int64_t, int64_t, int64_t);
+extern int64_t NNPAAddF32(float *, const float *, const float *, int64_t);
+extern int64_t NNPAReluF32(float *, const float *, int64_t);
+extern int64_t NNPAGeluF32(float *, const float *, int64_t);
+extern int64_t NNPASoftmaxF32(float *, const float *, int64_t, int64_t);
+STK_R0(NNPAQuery, NNPAQuery)
+STK_R6(NNPAMatMulF32, NNPAMatMulF32, float *, const float *, const float *, int64_t, int64_t, int64_t)
+STK_R6(NNPAMatMulF64, NNPAMatMulF64, double *, const double *, const double *, int64_t, int64_t, int64_t)
+STK_R4(NNPAAddF32, NNPAAddF32, float *, const float *, const float *, int64_t)
+STK_R3(NNPAReluF32, NNPAReluF32, float *, const float *, int64_t)
+STK_R3(NNPAGeluF32, NNPAGeluF32, float *, const float *, int64_t)
+STK_R4(NNPASoftmaxF32, NNPASoftmaxF32, float *, const float *, int64_t, int64_t)
 STK_V1(SetMSCallback, SetMSCallback, void *)
 STK_V1(InteruptCore, InteruptCore, int64_t)
 STK_V3(__HC_CodeMiscInterateThroughRefs, __HC_CodeMiscInterateThroughRefs, CCodeMisc *, void (*)(void *, void *), void *)
@@ -1413,6 +1427,13 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("TermSize", STK_TermSize, 2),
       BS("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1),
       BS("CSPRNG", STK_CSPRNG, 2),
+      BS("NNPAQuery", STK_NNPAQuery, 0),
+      BS("NNPAMatMulF32", STK_NNPAMatMulF32, 6),
+      BS("NNPAMatMulF64", STK_NNPAMatMulF64, 6),
+      BS("NNPAAddF32", STK_NNPAAddF32, 4),
+      BS("NNPAReluF32", STK_NNPAReluF32, 3),
+      BS("NNPAGeluF32", STK_NNPAGeluF32, 3),
+      BS("NNPASoftmaxF32", STK_NNPASoftmaxF32, 4),
   };
   DO(ARRAY_LEN(syms), {
     if (syms[i].naked)

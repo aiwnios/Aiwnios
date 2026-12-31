@@ -23,7 +23,7 @@ typedef struct AiwnEnv {
    * zero thresholds/caps mean "AIR default", and the Tier-3 hooks stay off
    * until an explicit environment request. */
   int tier_t2_threshold, tier_telemetry, tier_diag;
-  int air_graph_regalloc, air_global_regalloc, air_t3_thread, air_t3_remat;
+  int air_t3_thread, air_t3_remat;
   int air_vector_aa, air_tbaa;
   int air_ssa_residency, air_icache_exact, air_pass_stats;
   uint64_t air_features_mask; /* bitmask of AIR_OPT_FEATURE_* IDs (0..63) */
@@ -111,8 +111,6 @@ static AiwnEnv aiwn_env_snapshot(void) {
       if (tmp.tier_t2_threshold < 0) tmp.tier_t2_threshold = 0;
       tmp.tier_telemetry = aiwn_env_flag("AIWN_TIER_TELEMETRY", 1);
       tmp.tier_diag = aiwn_env_flag("AIWN_TIER_DIAG", 1);
-      tmp.air_graph_regalloc = aiwn_env_flag("AIWN_AIR_GRAPH_REGALLOC", 1);
-      tmp.air_global_regalloc = aiwn_env_bool("AIWN_AIR_GLOBAL_REGALLOC", 1);
       tmp.air_t3_thread = aiwn_env_bool("AIWN_AIR_T3_THREAD", 1);
       tmp.air_t3_remat = aiwn_env_bool("AIWN_AIR_T3_REMAT", 1);
       tmp.air_vector_aa = aiwn_env_bool("AIWN_AIR_VECTOR_AA", 1);
@@ -133,7 +131,6 @@ static AiwnEnv aiwn_env_snapshot(void) {
             {"cross_edge", UINT64_C(1) << 20},
             {"narrow_store_load", UINT64_C(1) << 24},
             {"unroll_jam", UINT64_C(1) << 25},
-            {"regional_split", UINT64_C(1) << 28},
             {"bucket_layout", UINT64_C(1) << 30},
             {"dominated_facts", UINT64_C(1) << 34},
             {"scalar_fp_mem", UINT64_C(1) << 37},

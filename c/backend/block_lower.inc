@@ -31,11 +31,13 @@
 #include "air/block_slp_f32.h"
 #include "air/slp.h"
 #include "air/block_tco.h"
+#include "air/block_ssa_opt.h"
+#include "air/block_iv_sr.h"
+#include "air/block_loop_unswitch.h"
 #include <time.h>
 #include "air/text.h"
 #if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
 #include "air/block_cross_ssa.h"
-#include "air/x64_cross_alloc.h"
 #include "air/x64_ra_licm.h"
 #include "air/x64_ra_ssa.h"
 #endif
@@ -1057,6 +1059,24 @@ static int air_swap_fn_body(AirFunction *dst, const AirFunction *src,
     dst->frame_size = src->frame_size;
     dst->target_features = src->target_features;
   }
+  return 1;
+}
+
+static int air_swap_canon_fn(AirFunction *dst, AirFunction *src) {
+  free(dst->v);
+  free(dst->block);
+  free(dst->vars);
+  free(dst->calls);
+  free(dst->call_args);
+  free(dst->switches);
+  free(dst->switch_cases);
+  dst->v = src->v; dst->nv = src->nv; dst->vcap = src->vcap;
+  dst->block = src->block; dst->nb = src->nb; dst->bcap = src->bcap;
+  dst->vars = src->vars; dst->nvars = src->nvars; dst->varcap = src->varcap;
+  dst->calls = src->calls; dst->ncalls = src->ncalls; dst->callcap = src->callcap;
+  dst->call_args = src->call_args; dst->ncall_args = src->ncall_args; dst->call_argcap = src->call_argcap;
+  dst->switches = src->switches; dst->nswitches = src->nswitches; dst->switchcap = src->switchcap;
+  dst->switch_cases = src->switch_cases; dst->nswitch_cases = src->nswitch_cases; dst->switch_casecap = src->switch_casecap;
   return 1;
 }
 
@@ -4043,7 +4063,7 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
                                   AirCrossLower *l_out, AirAllocation *a_out) {
   AirFunction *f = &al->f;
   AirAllocation *a = &al->alloc;
-  if (f->nv > 65536u || f->nb < 2u || f->nb > 4096u || !f->nvars || f->nvars > 4096u ||
+  if (f->nv > 262144u || f->nb < 2u || f->nb > 16384u || !f->nvars || f->nvars > 16384u ||
       f->nasms || f->npins || f->has_setjmp || f->is_vararg || f->x64_no_sse ||
       f->x64_no_x87 || f->abi_profile || f->bc_fail_fn)
     return 0;
@@ -4055,8 +4075,7 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
     if (!a->last[j]) continue;
     if (f->v[j].type == AIR_SVEC) return 0;
     AirOp op = f->v[j].op;
-    if (op == AIR_LADDR || op == AIR_ATOMIC_RMW || op == AIR_ATOMIC_CAS ||
-        op == AIR_MEMCMP_SMALL || op == AIR_STRLEN ||
+    if (op == AIR_LADDR ||
         op == AIR_V128_BIN_MEM || op == AIR_V128_LANE_MEM ||
         op == AIR_V256_LANE_MEM || op == AIR_V128_FMA_ACCUM_MEM ||
         (op >= AIR_X64_V128_CMP && op <= AIR_X64_V128_MOVNTDQ) ||
@@ -4141,11 +4160,12 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
   if (f->nvars <= 64u) memset(srcs, 0, f->nvars * sizeof *srcs);
   for (unsigned v = 0; v < f->nvars; v++) {
     AirType vt = f->vars[v].type;
-    if (vt == AIR_I64 || vt == AIR_U64 || vt == AIR_F64 || vt == AIR_BOOL) {
+    if (vt == AIR_I64 || vt == AIR_U64 || vt == AIR_I32 || vt == AIR_U32 ||
+        vt == AIR_F64 || vt == AIR_F32 || vt == AIR_BOOL) {
       srcs[v] = (AirCrossSource){
           .cir = v + 1u, .type = vt, .local = 1,
-          .bits = (vt == AIR_BOOL) ? 1u : 64u,
-          .is_unsigned = (vt == AIR_U64 || vt == AIR_BOOL) ? 1u : 0u};
+          .bits = (vt == AIR_BOOL) ? 1u : (vt == AIR_I32 || vt == AIR_U32 || vt == AIR_F32) ? 32u : 64u,
+          .is_unsigned = (vt == AIR_U64 || vt == AIR_U32 || vt == AIR_BOOL) ? 1u : 0u};
     }
   }
   AirCrossRequest req = {
@@ -4186,10 +4206,8 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
   plan.bind.ctx = &plan;
   plan.bind.assign = x64ra_assign;
   plan.bind.trace = plan.trace;
-  X64Holes holes = {.residency = &plan.bind, .out = l.live_out, .loan_read = l.loan_read,
-                    .regional_splits = l.nsplits};
+  X64Holes holes = {.residency = &plan.bind};
   if (!x64_allocate_mode(&l.out, &ra_a, &layout, NULL, 0, l.regs, l.nlocations, &holes)) {
-    free(holes.tree);
     free(layout.arg_is_reg);
     free(layout.arg_loc);
     x64_layout_free_plans(&layout);
@@ -4199,7 +4217,6 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
   al->code.len = 0;
   al->off.nblob_refs = 0;
   int gen_ok = x64_generate_mode(&l.out, &ra_a, &layout, &al->off, &al->code, 0);
-  free(holes.tree);
   free(layout.arg_is_reg);
   free(layout.arg_loc);
   x64_layout_free_plans(&layout);
@@ -4450,8 +4467,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
                            AIR_X64_OPT_STRICT_ALIAS;
     if (tier_env.air_vector_aa)
       al->f.x64_opt_flags |= AIR_X64_OPT_VECTOR_AA;
-    if (tier_env.air_global_regalloc)
-      al->f.x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
+    al->f.x64_opt_flags |= AIR_X64_OPT_GLOBAL_REGALLOC;
 #if AIWN_ARCH_X86_64 && !AIWN_WIN64
     {
       /* Proven zero-overhead x86-64 SysV AOT features from AIR@8bd14422
@@ -4461,7 +4477,6 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
           (UINT64_C(1) << AIR_OPT_FEATURE_KEEP_X) |
           (UINT64_C(1) << AIR_OPT_FEATURE_STRIPE_TILE) |
           (UINT64_C(1) << AIR_OPT_FEATURE_NARROW_STORE_LOAD) |
-          (UINT64_C(1) << AIR_OPT_FEATURE_REGIONAL_SPLIT) |
           (UINT64_C(1) << AIR_OPT_FEATURE_X64_SCALAR_FP_MEM);
       uint64_t fmask = tier_env.air_features_set
                            ? tier_env.air_features_mask
@@ -4528,6 +4543,20 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
       pt0 = aiwn_ap_t0(ps);
       (void)air_renumber_blocks_postorder(&al->f);
       (void)air_sccp(&al->f);
+      /* Target-independent loop unswitching, IV strength reduction, and
+       * canonical cross-block SSA (SCCP + GVN + SSA LICM + dominated load
+       * forwarding) from AIR@5d7898c9 — enabled across all native ISAs. */
+      if (!al->f.block_counts && !al->f.branch_prob) {
+        (void)air_loop_unswitch(&al->f, NULL);
+        (void)air_iv_sr(&al->f, NULL);
+        if (al->f.nb >= 2u && al->f.nb <= 4096u && al->f.nv <= 32768u &&
+            air_ssa_can_build(&al->f)) {
+          AirSsaOptConfig scfg = air_ssa_opt_config_default();
+          AirFunction canon_fn = {0};
+          if (air_ssa_run_canonical(&al->f, &scfg, &canon_fn, NULL))
+            air_swap_canon_fn(&al->f, &canon_fn);
+        }
+      }
       aiwn_ap_end(ps, AP_SCCP, pt0);
       pt0 = aiwn_ap_t0(ps);
       unsigned slp_w = air_slp_pack_frame(target, &al->f,
@@ -4772,7 +4801,7 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
 #endif
   {
     uint64_t pt0 = aiwn_ap_t0(pass_stats);
-    X64Layout layout;
+    X64Layout layout = {0};
     if (!x64_allocate_with_args(&al->f,&al->alloc,&layout,&al->x64_args)) {
       air_dump_failure(al, cc, info, "allocate", "allocate failed");
       if (reason_out) *reason_out = "allocate failed";

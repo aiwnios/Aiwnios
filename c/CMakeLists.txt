@@ -99,8 +99,17 @@ elseif (ARCH STREQUAL "riscv64")
 elseif (ARCH STREQUAL "s390x")
   # Linux s390x ELF: access registers a0:a1 hold the TLS thread pointer, so
   # Fs/Gs are TLS-relative slots (c/multic.c).  -fno-plt keeps PLT stubs out
-  # of direct JIT/AOT call paths.
-  list(APPEND COMP_OPTS -fno-plt)
+  # of direct JIT/AOT call paths (GCC only; Clang ignores -fno-plt on s390x).
+  if (NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+    list(APPEND COMP_OPTS -fno-plt)
+  endif ()
+  if (NOT CMAKE_CROSSCOMPILING)
+    list(APPEND COMP_OPTS -march=native)
+  endif ()
+  find_library(AIWN_ZDNN_LIB zdnn)
+  if (AIWN_ZDNN_LIB)
+    target_link_libraries(${PROJECT_NAME} PRIVATE ${AIWN_ZDNN_LIB})
+  endif ()
 endif()
 
 if (AIWN_WASM)
