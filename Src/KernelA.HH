@@ -5819,6 +5819,7 @@ extern U0 WinZBufFill(CTask *task);
 extern U0 GrInit2();
 extern I64 GR2MV(U8 *print_fmt="VID%03d.MV",	U8 *files_find_mask,U8 *fu_flags=NULL);
 extern Bool Line(U8 *aux_data,I64 x1,I64 y1,I64 z1,I64 x2,I64 y2,I64 z2,	Bool (*fp_plot)(U8 *aux,I64 x,I64 y,I64 z),I64 step=1,I64 start=0);
+extern U0 Mat4x4BatchI32(I64 *r,I64 ox,I64 oy,I64 oz,I64 n,CD3I32 *src,CD3I32 *dst);
 extern I64 *Mat4x4MulMat4x4Equ(I64 *dst,I64 *m1,I64 *m2);
 extern I64 *Mat4x4MulMat4x4New(I64 *m1,I64 *m2,CTask *mem_task=NULL);
 extern I64 *Mat4x4Equ(I64 *dst,I64 *src);
@@ -6391,9 +6392,7 @@ extern I64 LstMatch(U8 *needle, U8 *haystack_lst,I64 flags=0);
 extern I64 StrOcc(U8 *src, I64 ch);
 extern I64 Spaces2Tabs(U8 *dst,U8 *src);
 extern U8 *StrUtil(U8 *_src,I64 flags);
-extern U8 *ByteXlat(U8 *dst,I64 len,U8 *lut256);
-extern U8 *ByteScanLut(U8 *src,U8 *lut256);
-extern U64 Gf2p8Affine(U64 x,U64 mat,U8 imm8=0);
+// Hardware intrinsics declared via _intern IC_* below (lowered directly in AIR).
 extern U8 *StrFirstOcc(U8 *src,U8 *marker);
 extern U8 *StrFirstRem(U8 *src,U8 *marker,U8 *dst=NULL);
 extern U8 *StrLastOcc(U8 *src,U8 *marker);
@@ -7201,7 +7200,22 @@ extern I64 sprite_elem_base_sizes[SPT_TYPES_NUM];
 #define IC_VARGS            0x4A
 #define IC_STATIC           0x06
 #define IC_LOCK             0x6A
-#define IC_ICS_NUM		0xDD
+#define IC_PREFETCH         0xDD
+#define IC_CLMUL            0xDE
+#define IC_CLMUL_HI         0xDF
+#define IC_CUSE             0xE0
+#define IC_BYTE_XLAT        0xE1
+#define IC_BYTE_SCAN_LUT    0xE2
+#define IC_GF2P8AFFINE      0xE3
+#define IC_ICS_NUM		0xE4
+
+_intern IC_PREFETCH U0 Prefetch(U8 *addr);
+_intern IC_CLMUL U64 ClMul(U64 a,U64 b);
+_intern IC_CLMUL_HI U64 ClMulHi(U64 a,U64 b);
+_intern IC_CUSE I64 StrSubEq(U8 *s1,U8 *s2,I64 len,I64 min_len);
+_intern IC_BYTE_XLAT U8 *ByteXlat(U8 *dst,I64 len,U8 *lut256);
+_intern IC_BYTE_SCAN_LUT U8 *ByteScanLut(U8 *src,U8 *lut256);
+_intern IC_GF2P8AFFINE U64 Gf2p8Affine(U64 x,U64 mat,U8 imm8=0);
 
 //C-backend opcode numbers (c/aiwn_lexparser.h).  HolyC emits these
 //directly for nodes whose C contract differs from the historical IC_* number.
@@ -7277,7 +7291,9 @@ _intern IC_MIN_U64 U64 MinU64(U64,U64);
 #define AIWN_NATIVE_BIT_INTRINSICS 1
 #endif
 #ifdef AIWN_NATIVE_BIT_INTRINSICS
-// Keep bit operations, TLS and min/max as IC_* nodes, not FFI calls.
+// Keep bit operations, math, TLS and min/max as IC_* nodes, not FFI calls.
+_intern IC_SQRT F64 Sqrt(F64);
+_intern IC_SQR F64 Sqr(F64 a);
 _intern IC_BT Bool Bt(U8*,I64);
 _intern IC_BTS Bool Bts(U8*,I64);
 _intern IC_BTC Bool Btc(U8*,I64);

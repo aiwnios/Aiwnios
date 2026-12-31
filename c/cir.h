@@ -118,7 +118,7 @@ void CIR_Emit(struct CCodeCtrl *cc, CIRNode *n);
 void CIR_OrderInsert(struct CCodeCtrl *cc, int32_t pos, CIRNode *n);
 void CIR_OrderRemove(struct CCodeCtrl *cc, CIRNode *n);
 void CIR_RebuildOrder(struct CCodeCtrl *cc);
-extern int8_t cir_arity_lut[256];
+extern int8_t cir_arity_lut[512];
 extern int cir_arity_inited;
 void cir_init_arity_lut(void);
 int32_t CIR_OpArityDeltaSlow(const CIRNode *n);
@@ -129,7 +129,7 @@ static inline int32_t CIR_OpArityDelta(const CIRNode *n) {
   if (__builtin_expect(__atomic_load_n(&cir_arity_inited, __ATOMIC_ACQUIRE) != 2, 0))
     cir_init_arity_lut();
   uint32_t op = (uint32_t)n->op;
-  if (__builtin_expect(op < 256u, 1)) {
+  if (__builtin_expect(op < 512u, 1)) {
     int8_t d = cir_arity_lut[op];
     if (__builtin_expect(d >= -1, 1))
       return (int32_t)d;

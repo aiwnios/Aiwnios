@@ -77,6 +77,16 @@ public Bool Line(U8 *aux_data,I64 x1,I64 y1,I64 z1,I64 x2,I64 y2,I64 z2,
 }
 
 #help_index "Graphics/Math/3D Transformation"
+public U0 Mat4x4BatchI32(I64 *r,I64 ox,I64 oy,I64 oz,I64 n,CD3I32 *src,CD3I32 *dst)
+{//Batched 3D vertex transform (lowered directly to z17 NNPA 0xB93B / SIMD on native).
+  I64 i,x,y,z;
+  for (i=0;i<n;i++,src++,dst++) {
+    x=src->x; y=src->y; z=src->z;
+    Mat4x4MulXYZ(r,&x,&y,&z);
+    dst->x=x+ox; dst->y=y+oy; dst->z=z+oz;
+  }
+}
+
 public I64 *Mat4x4MulMat4x4Equ(I64 *dst,I64 *m1,I64 *m2)
 {//Multiply 4x4 matrices and store in dst. Uses $LK,"fixed-point",A="FI:::/Demo/Lectures/FixedPoint.HC"$.
 //Conceptually, the transform m1 is applied after m2

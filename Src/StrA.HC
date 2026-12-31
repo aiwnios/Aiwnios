@@ -306,36 +306,6 @@ I64 Spaces2Tabs(U8 *dst,U8 *src)
   return chged;
 }
 
-public U8 *ByteXlat(U8 *dst,I64 len,U8 *lut256)
-{//In-place 256-byte LUT translate (lowered inline to AIR_BYTE_XLAT / s390x TR).
-  I64 i;
-  for (i=0;i<len;i++)
-    dst[i]=lut256[dst[i]];
-  return dst;
-}
-
-public U8 *ByteScanLut(U8 *src,U8 *lut256)
-{//Scan until lut256[*src] != 0 (lowered inline to AIR_BYTE_SCAN_LUT / s390x TRT).
-  while (!lut256[*src])
-    src++;
-  return src;
-}
-
-public U64 Gf2p8Affine(U64 x,U64 mat,U8 imm8=0)
-{//8x8 GF(2) affine bit-matrix transform on 8 packed bytes (lowered inline to AIR_GF2P8AFFINE / x64 GFNI).
-  U64 out=0;
-  I64 k,j;
-  for (k=0;k<8;k++) {
-    U8 xk=(x>>(8*k))&0xFF,r=imm8;
-    for (j=0;j<8;j++) {
-      U8 p=xk&((mat>>(8*j))&0xFF);
-      p^=p>>4; p^=p>>2; p^=p>>1;
-      r^=(p&1)<<(7-j);
-    }
-    out|=(r(U64))<<(8*k);
-  }
-  return out;
-}
 
 U8 *StrFirstRem(U8 *src,U8 *marker,U8 *dst=NULL)
 {//Remove first str segment and place in dst buf or NULL.

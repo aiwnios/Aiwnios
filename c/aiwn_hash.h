@@ -95,6 +95,7 @@ typedef struct CHashClass {
 #define CLSF_CIMPORT       4 // bound to a C function
 #define CLSF_CIMPORT_NAKED 8 // bound to the raw C function (no STK_* wrapper)
 #define CLSF_EXPLICIT_REG  16 // function has explicit reg/noreg param or local
+#define CLSF_INTERN        32 // _intern compiler intrinsic (fun_ptr holds IC_* opcode)
 
   int64_t member_cnt, ptr_star_cnt, raw_type, flags, use_cnt, sz;
   struct CHashClass *base_class;

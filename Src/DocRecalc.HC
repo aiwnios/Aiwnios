@@ -427,6 +427,15 @@ public Bool DocRecalc(CDoc *doc,I64 recalc_flags=RECALCt_NORMAL)
     doc->max_x=I32_MIN; doc->max_y=I32_MIN;
   }
   while (doc_e!=doc) {
+    /* Primer v5 p. 81 FAQ #5: prefetch 3 nodes ahead (>40 insns lead on z13-z17). */
+    doc_e2=doc_e->next;
+    if (doc_e2!=doc) {
+      doc_e2=doc_e2->next;
+      if (doc_e2!=doc) {
+        Prefetch(doc_e2->next);
+        if (doc_e2->tag) Prefetch(doc_e2->tag);
+      }
+    }
     while (TRUE) {
       del_doc_e=FALSE;
       if (doc_e->de_flags & (DOCEF_SKIP|DOCEF_FILTER_SKIP)) {

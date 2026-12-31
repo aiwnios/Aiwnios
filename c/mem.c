@@ -71,6 +71,20 @@ static void *bc_os_reserve(size_t size, int is_arena) {
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
 #  if defined(__OpenBSD__)
   if (is_arena) flags |= MAP_STACK;
+#  elif defined(__s390x__) && defined(__linux__)
+  if (is_arena && (size & (size - 1u)) == 0u) {
+    /* Align the 1 GiB arena to 1 GiB so IBM Z Guarded Storage (GSC=30) can
+     * cover all 64 x 16 MiB sections directly with a single GSD/GSSM pair. */
+    void *raw = mmap(NULL, size * 2u, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (raw != MAP_FAILED) {
+      uintptr_t a = ((uintptr_t)raw + size - 1u) & ~(uintptr_t)(size - 1u);
+      size_t head = (size_t)(a - (uintptr_t)raw);
+      size_t tail = size - head;
+      if (head) munmap(raw, head);
+      if (tail) munmap((void *)(a + size), tail);
+      return (void *)a;
+    }
+  }
 #  else
   (void)is_arena;
 #  endif
@@ -390,6 +404,97 @@ static void bc_mark_freed(void *ptr, int64_t total_usable) {
   memset(aiwn_bc_shadow + s_off, BC_POISON_FREED, granules);
 }
 
+#if defined(__s390x__) && defined(__linux__) && !AIWN_ARCH_WASM
+#  include <asm/guarded_storage.h>
+#  include <sys/syscall.h>
+#  if defined(__NR_s390_guarded_storage)
+#    define AIWN_S390X_GS 1
+extern unsigned long getauxval(unsigned long);
+static struct gs_cb aiwn_gs_cb __attribute__((aligned(32)));
+static struct gs_epl aiwn_gs_epl __attribute__((aligned(64)));
+static int aiwn_gs_active = 0;
+
+_Static_assert(offsetof(struct gs_epl, gs_eia) == 16, "gs_epl.gs_eia offset");
+_Static_assert(offsetof(struct gs_epl, gs_eir) == 32, "gs_epl.gs_eir offset");
+
+/* Hardware Guarded-Storage Event Handler (gs_eha):
+ * IBM Z enters gs_eha with ALL 16 GPRs untouched. Save r0..r14 onto a fresh
+ * stack frame, report the exact guarded pointer (epl.gs_eir) via AiwnBoundsFail,
+ * and if non-aborting advance past the 6-byte LGG (gs_eia + 6) into %r1
+ * (LGG's scratch target register) before branching back. */
+__attribute__((naked, noinline, used)) static void aiwn_gs_tramp(void) {
+  __asm__ __volatile__(
+      "aghi %%r15, -320\n\t"
+      "stmg %%r0, %%r14, 160(%%r15)\n\t"
+      "larl %%r1, aiwn_gs_epl\n\t"
+      "lg   %%r2, 32(%%r1)\n\t"
+      "lghi %%r3, 8\n\t"
+      "brasl %%r14, AiwnBoundsFail\n\t"
+      "larl %%r1, aiwn_gs_epl\n\t"
+      "lg   %%r1, 16(%%r1)\n\t"
+      "aghi %%r1, 6\n\t"
+      "stg  %%r1, 288(%%r15)\n\t"
+      "lmg  %%r2, %%r14, 176(%%r15)\n\t"
+      "lg   %%r0, 160(%%r15)\n\t"
+      "lg   %%r1, 288(%%r15)\n\t"
+      "aghi %%r15, 320\n\t"
+      "br   %%r1\n\t"
+      : : : "memory");
+}
+
+static inline void aiwn_gs_load_cb(void) {
+  __asm__ __volatile__(".insn rxy,0xe3000000004d,0,%0" : : "Q"(aiwn_gs_cb) : "memory");
+}
+
+static void aiwn_gs_init_main(uintptr_t base) {
+  if (!(getauxval(16 /* AT_HWCAP */) & (1ul << 14))) return;
+  if ((base & ((UINT64_C(1) << 30) - 1u)) != 0u) return;
+  if (syscall(__NR_s390_guarded_storage, GS_ENABLE, NULL) != 0) return;
+  memset(&aiwn_gs_cb, 0, sizeof aiwn_gs_cb);
+  memset(&aiwn_gs_epl, 0, sizeof aiwn_gs_epl);
+  aiwn_gs_epl.gs_eha = (uint64_t)(uintptr_t)&aiwn_gs_tramp;
+  aiwn_gs_cb.gsd = (uint64_t)base | 30ULL; /* GSC=30 -> 1 GiB / 64 x 16 MiB */
+  aiwn_gs_cb.gssm = ~UINT64_C(0);          /* guard all 64 sections initially */
+  aiwn_gs_cb.gs_epl_a = (uint64_t)(uintptr_t)&aiwn_gs_epl;
+  aiwn_gs_load_cb();
+  (void)syscall(__NR_s390_guarded_storage, GS_SET_BC_CB, &aiwn_gs_cb);
+  (void)syscall(__NR_s390_guarded_storage, GS_BROADCAST, NULL);
+  aiwn_gs_active = 1;
+}
+
+static void aiwn_gs_unguard_range(uintptr_t base_off, size_t len) {
+  if (!aiwn_gs_active || !len) return;
+  unsigned s0 = (unsigned)(base_off >> 24);
+  unsigned s1 = (unsigned)((base_off + len - 1u) >> 24);
+  if (s1 > 63u) s1 = 63u;
+  uint64_t clr = 0;
+  for (unsigned s = s0; s <= s1; s++) clr |= UINT64_C(1) << (63u - s);
+  uint64_t prev = __atomic_fetch_and(&aiwn_gs_cb.gssm, ~clr, __ATOMIC_ACQ_REL);
+  if (prev & clr) {
+    aiwn_gs_load_cb();
+    (void)syscall(__NR_s390_guarded_storage, GS_SET_BC_CB, &aiwn_gs_cb);
+    (void)syscall(__NR_s390_guarded_storage, GS_BROADCAST, NULL);
+  }
+}
+#  endif
+#endif
+
+int AiwnGsEnabled(void) {
+#if defined(AIWN_S390X_GS)
+  return aiwn_gs_active;
+#else
+  return 0;
+#endif
+}
+
+void AiwnGsInitThread(void) {
+#if defined(AIWN_S390X_GS)
+  if (!aiwn_gs_active) return;
+  if (syscall(__NR_s390_guarded_storage, GS_ENABLE, NULL) == 0)
+    aiwn_gs_load_cb();
+#endif
+}
+
 void InitBoundsChecker(void) {
 #if AIWN_ARCH_WASM
   fprintf(stderr, "AIWN: -a bounds checker is not supported on WebAssembly; ignoring.\n");
@@ -410,6 +515,9 @@ void InitBoundsChecker(void) {
   aiwn_bc_shadow = (uint8_t *)shadow;
   bc_arena_bump = (char *)arena;
   bc_enable = 1;
+#if defined(AIWN_S390X_GS)
+  aiwn_gs_init_main(aiwn_bc_base);
+#endif
 #endif
 }
 
@@ -432,6 +540,9 @@ static CMemBlk *bc_arena_alloc(int64_t pags, CHeapCtrl *hc) {
   P(!bc_os_commit(p, stride, aiwn_bc_shadow,
                   ((uintptr_t)p - aiwn_bc_base) >> 3, stride >> 3),
     NULL);
+#  if defined(AIWN_S390X_GS)
+  aiwn_gs_unguard_range((uintptr_t)p - aiwn_bc_base, stride);
+#  endif
   CMemBlk *blk = (CMemBlk *)p;
   QueIns(&blk->base, hc->mem_blks.last);
   blk->pags = pags;
@@ -758,7 +869,6 @@ static int64_t slab_init_lock;
 #      define AIWN_RSEQ_SLAB_MAX_CPUS 256u
 #      define AIWN_RSEQ_SLAB_ORDERS   4
 #      define AIWN_RSEQ_SLAB_CAP      16
-extern void *RseqArea(void);
 _Static_assert(offsetof(CMemBlk, base) == 0, "rseq slab assumes base.next at off 0");
 _Static_assert(offsetof(struct rseq, cpu_id) == 4, "rseq cpu_id ABI offset");
 _Static_assert(offsetof(struct rseq, rseq_cs) == 8, "rseq rseq_cs ABI offset");
@@ -768,9 +878,69 @@ _Static_assert((uint32_t)RSEQ_SIG == 0xd428bc00u, "AArch64 RSEQ_SIG");
 _Static_assert((uint32_t)RSEQ_SIG == 0x53053053u, "x64/s390x RSEQ_SIG");
 #      endif
 
+#      if defined(__s390x__)
+/* IBM Z cache line is 256 bytes (Primer v5 p. 68/70): eliminate false sharing. */
+typedef struct __attribute__((aligned(256))) {
+  CMemBlk *head[AIWN_RSEQ_SLAB_ORDERS];
+} RseqSlabCpu;
+/* IBM PoP Appendix A-50 Free-Pool Manipulation (LUNLK/FUNLK via CDSG 0xEB..3E):
+ * 16-byte ABA-safe lock-free fallback when rseq is unavailable. */
+typedef struct __attribute__((aligned(16))) {
+  CMemBlk *head;
+  uint64_t aba;
+} S390xCdsgHead;
+static S390xCdsgHead s390x_cdsg_pool[AIWN_RSEQ_SLAB_ORDERS] __attribute__((aligned(256)));
+static inline CMemBlk *aiwn_s390x_cdsg_pop(int k, int64_t pags) {
+  S390xCdsgHead *pool = &s390x_cdsg_pool[k];
+  for (int tries = 0; tries < 8; tries++) {
+    uint64_t old_h = (uint64_t)(uintptr_t)__atomic_load_n(&pool->head, __ATOMIC_ACQUIRE);
+    uint64_t old_a = __atomic_load_n(&pool->aba, __ATOMIC_RELAXED);
+    if (!old_h) return NULL;
+    CMemBlk *b = (CMemBlk *)(uintptr_t)old_h;
+    uint64_t new_h = (uint64_t)(uintptr_t)b->base.next;
+    uint64_t new_a = old_a + 1u;
+    register uint64_t r2 __asm__("r2") = old_h;
+    register uint64_t r3 __asm__("r3") = old_a;
+    register uint64_t r4 __asm__("r4") = new_h;
+    register uint64_t r5 __asm__("r5") = new_a;
+    int cc;
+    __asm__ __volatile__("cdsg %%r2, %%r4, %[p]\n\tipm %[cc]\n\tsrl %[cc], 28"
+        : "+d"(r2), "+d"(r3), [cc] "=d"(cc), [p] "+Q"(*pool)
+        : "d"(r4), "d"(r5) : "cc", "memory");
+    if (cc == 0) { b->pags = pags; b->order = k; return b; }
+  }
+  return NULL;
+}
+static inline int aiwn_s390x_cdsg_push(CMemBlk *blk, int k) {
+  S390xCdsgHead *pool = &s390x_cdsg_pool[k];
+  for (int tries = 0; tries < 8; tries++) {
+    uint64_t old_h = (uint64_t)(uintptr_t)__atomic_load_n(&pool->head, __ATOMIC_ACQUIRE);
+    uint64_t old_a = __atomic_load_n(&pool->aba, __ATOMIC_RELAXED);
+    CMemBlk *cur = (CMemBlk *)(uintptr_t)old_h;
+    int64_t depth = cur ? -(cur->pags + 100) : 0;
+    if (depth >= AIWN_RSEQ_SLAB_CAP) return 0;
+    blk->pags = -(100 + depth + 1);
+    blk->order = k;
+    blk->base.next = (CQue *)cur;
+    uint64_t new_h = (uint64_t)(uintptr_t)blk;
+    uint64_t new_a = old_a + 1u;
+    register uint64_t r2 __asm__("r2") = old_h;
+    register uint64_t r3 __asm__("r3") = old_a;
+    register uint64_t r4 __asm__("r4") = new_h;
+    register uint64_t r5 __asm__("r5") = new_a;
+    int cc;
+    __asm__ __volatile__("cdsg %%r2, %%r4, %[p]\n\tipm %[cc]\n\tsrl %[cc], 28"
+        : "+d"(r2), "+d"(r3), [cc] "=d"(cc), [p] "+Q"(*pool)
+        : "d"(r4), "d"(r5) : "cc", "memory");
+    if (cc == 0) return 1;
+  }
+  return 0;
+}
+#      else
 typedef struct __attribute__((aligned(64))) {
   CMemBlk *head[AIWN_RSEQ_SLAB_ORDERS];
 } RseqSlabCpu;
+#      endif
 static RseqSlabCpu rseq_slab_cpus[AIWN_RSEQ_SLAB_MAX_CPUS];
 
 static inline CMemBlk *aiwn_rseq_slab_pop_once(CMemBlk **slot, struct rseq *rs,
@@ -968,8 +1138,12 @@ static inline int aiwn_rseq_slab_push_once(CMemBlk **slot, CMemBlk *blk,
 }
 
 static inline CMemBlk *aiwn_rseq_slab_pop(int k, int64_t pags) {
-  struct rseq *rs = (struct rseq *)RseqArea();
+  struct rseq *rs = (struct rseq *)(uintptr_t)mem_rseq_base();
+#      if defined(__s390x__)
+  if (!rs) return aiwn_s390x_cdsg_pop(k, pags);
+#      else
   if (!rs) return NULL;
+#      endif
   for (int tries = 0; tries < 4; tries++) {
     int32_t cid = (int32_t)__atomic_load_n(&rs->cpu_id, __ATOMIC_RELAXED);
     if (cid < 0 || (uint32_t)cid >= AIWN_RSEQ_SLAB_MAX_CPUS) return NULL;
@@ -986,8 +1160,12 @@ static inline CMemBlk *aiwn_rseq_slab_pop(int k, int64_t pags) {
 }
 
 static inline int aiwn_rseq_slab_push(CMemBlk *blk, int k) {
-  struct rseq *rs = (struct rseq *)RseqArea();
+  struct rseq *rs = (struct rseq *)(uintptr_t)mem_rseq_base();
+#      if defined(__s390x__)
+  if (!rs) return aiwn_s390x_cdsg_push(blk, k);
+#      else
   if (!rs) return 0;
+#      endif
   for (int tries = 0; tries < 4; tries++) {
     int32_t cid = (int32_t)__atomic_load_n(&rs->cpu_id, __ATOMIC_RELAXED);
     if (cid < 0 || (uint32_t)cid >= AIWN_RSEQ_SLAB_MAX_CPUS) return 0;
@@ -1305,8 +1483,9 @@ PickArenaMT(CHeapCtrl *hc, int64_t *out_idx) {
 __attribute__((always_inline)) static inline void
 mem_arena_lock(CHeapCtrl *hc, int64_t idx) {
   uint64_t mask = 1ull << (unsigned)idx;
-  while (__atomic_fetch_or((uint64_t *)&hc->arena_lock, mask, __ATOMIC_ACQUIRE) & mask)
-    PAUSE;
+  while (__atomic_fetch_or((uint64_t *)&hc->arena_lock, mask, __ATOMIC_ACQUIRE) & mask) {
+    do { PAUSE; } while (__atomic_load_n((uint64_t *)&hc->arena_lock, __ATOMIC_RELAXED) & mask);
+  }
 }
 __attribute__((always_inline)) static inline void
 mem_arena_unlock(CHeapCtrl *hc, int64_t idx) {
@@ -1514,7 +1693,7 @@ void *__AIWNIOS_CAlloc(int64_t cnt, void *t) {
 }
 
 CHeapCtrl *HeapCtrlInit(CHeapCtrl *ct, CTask *task, int64_t is_code_heap) {
-  if (!ct) ct = calloc(sizeof(CHeapCtrl), 1);
+  if (!ct) ct = calloc(1, sizeof(CHeapCtrl));
   if (!task) task = Fs;
   ct->is_code_heap = is_code_heap;
   ct->hc_signature = 'H';

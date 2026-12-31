@@ -272,6 +272,7 @@ typedef struct CCmpCtrl {
 #define PRSF_IMPORT   0x20
 #define PRSF__IMPORT  0x40
 #define PRSF_STATIC   0x80
+#define PRSF__INTERN  0x100
 enum {
   IC_GOTO,
   IC_SQR,
@@ -395,7 +396,15 @@ enum {
   IC_SQRT,
   IC_SCOPE_END,
   IC_SELECT,
-  IC_CNT, // MUST BE THE LAST ITEM
+  /* Hardware intrinsic _intern opcodes (shared numeric contract with Src/KernelA.HH). */
+  IC_PREFETCH = 0xDD,
+  IC_CLMUL = 0xDE,
+  IC_CLMUL_HI = 0xDF,
+  IC_CUSE = 0xE0,
+  IC_BYTE_XLAT = 0xE1,
+  IC_BYTE_SCAN_LUT = 0xE2,
+  IC_GF2P8AFFINE = 0xE3,
+  IC_CNT = 0xE4, // MUST BE THE LAST ITEM
 };
 typedef struct CICArg {
   // Feel free to define more in backend

@@ -1169,8 +1169,17 @@ next:
             goto is_func_call;
         } else {
           // Is func
-        is_func_call:
-          (ic = CirNewTail(ccmp->code_ctrl))->op = IC_CALL;
+        is_func_call: {
+          CHashFun *intern_fun = NULL;
+          CIRNode *callee_top = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
+          if (callee_top->op == IC_GLOBAL && callee_top->global &&
+              (callee_top->global->base.type & HTT_FUN) &&
+              (((CHashFun *)callee_top->global)->base.flags & CLSF_INTERN)) {
+            intern_fun = (CHashFun *)callee_top->global;
+            CIR_Remove(ccmp->code_ctrl, callee_top->idx);
+          }
+          (ic = CirNewTail(ccmp->code_ctrl))->op =
+              intern_fun ? (int32_t)(uintptr_t)intern_fun->fun_ptr : IC_CALL;
           for (arg = 0;;) {
             ic2 = CIR_AT(ccmp->code_ctrl->ir, CIR_HEAD_NODE(ccmp->code_ctrl)->next);
             ParseExpr(ccmp, PEF_NO_COMMA);
@@ -1191,10 +1200,31 @@ next:
             } else
               ParseErr(ccmp, "Expected a ')'.");
           }
-          ic->length = arg;
-          CirInsTail(ccmp->code_ctrl, ic);
-          AssignRawTypeToNode(ccmp, ic);
+          if (intern_fun) {
+            /* Fill default trailing scalar args for _intern functions (e.g. Gf2p8Affine imm8=0). */
+            int64_t want = intern_fun->argc;
+            CMemberLst *ml = intern_fun->base.members_lst;
+            for (int64_t ai = 0; ai < arg && ml; ai++) ml = ml->next;
+            while (arg < want && ml) {
+              CIRNode *df = CirNew(ccmp->code_ctrl);
+              df->op = IC_I64;
+              df->integer = ml->dft_val;
+              CirInsTail(ccmp->code_ctrl, df);
+              arg++;
+              ml = ml->next;
+            }
+            ic->length = arg;
+            CIR_SetClass(ic, intern_fun->return_class);
+            ic->raw = intern_fun->return_class ? intern_fun->return_class->raw_type : RT_I64i;
+            CirInsTail(ccmp->code_ctrl, ic);
+            AssignRawTypeToNode(ccmp, ic);
+          } else {
+            ic->length = arg;
+            CirInsTail(ccmp->code_ctrl, ic);
+            AssignRawTypeToNode(ccmp, ic);
+          }
           goto next;
+        }
         }
       }
       if (ccmp->lex->cur_tok == '{') {
@@ -1965,6 +1995,15 @@ not_label:
     }
     if (import_name)
       A_FREE(import_name);
+  } else if (PrsKw(ccmp, TK_KW__INTERN)) {
+    flags = PRSF__INTERN;
+    if (ccmp->lex->cur_tok != TK_I64)
+      ParseErr(ccmp, "Expected an integer _intern opcode.");
+    char num_buf[32];
+    snprintf(num_buf, sizeof num_buf, "%lld", (long long)ccmp->lex->integer);
+    Lex(ccmp->lex);
+    import_name = A_STRDUP(num_buf, NULL);
+    goto prs_global;
   } else if (PrsKw(ccmp, TK_KW__EXTERN)) {
     flags = PRSF__EXTERN;
     if (ccmp->lex->cur_tok != TK_NAME)
@@ -2477,7 +2516,10 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
                    .fun_ptr = DoNothing,
                    .return_class = cls};
     HashAdd(&fun->base.base, Fs->hash_table);
-    if (flags & (PRSF_EXTERN | PRSF__EXTERN)) {
+    if (flags & PRSF__INTERN) {
+      fun->base.flags |= CLSF_INTERN;
+      fun->fun_ptr = (void *)(uintptr_t)strtoll(import_name, NULL, 0);
+    } else if (flags & (PRSF_EXTERN | PRSF__EXTERN)) {
       fun->base.base.type |= HTF_EXTERN;
     } else if (flags & (PRSF_IMPORT | PRSF__IMPORT)) {
       fun->base.base.type |= HTF_IMPORT;
@@ -2489,6 +2531,12 @@ int64_t PrsDecl(CCmpCtrl *ccmp, CHashClass *base, CHashClass *add_to,
     PrsFunArgs(ccmp, fun);
   }
   if (is_fun) {
+    if (fun->base.flags & CLSF_INTERN) {
+      if (ccmp->lex->cur_tok == ';') Lex(ccmp->lex);
+      if (is_func_decl) *is_func_decl = 1;
+      ccmp->cur_fun = NULL;
+      goto ret;
+    }
     if (fun->base.base.type & (HTF_EXTERN | HTF_IMPORT)) {
       if (ccmp->lex->cur_tok == '{') {
         ParseErr(ccmp, "Function body on a extern/import.");
@@ -2856,6 +2904,40 @@ static int64_t AssignRawTypeToNodeDepth(CCmpCtrl *ccmp, CIRNode *rpn,
     CIR_SetClass(rpn, pc->f64);
     return rpn->raw = RT_F64;
     break;
+  case IC_PREFETCH:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    CIR_SetClass(rpn, pc->i64i);
+    return rpn->raw = RT_U0;
+  case IC_CLMUL:
+  case IC_CLMUL_HI:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    CIR_SetClass(rpn, pc->u64i);
+    return rpn->raw = RT_U64i;
+  case IC_BYTE_SCAN_LUT:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    CIR_SetClass(rpn, pc->u8i + 1);
+    return rpn->raw = RT_PTR;
+  case IC_BYTE_XLAT:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 2));
+    CIR_SetClass(rpn, pc->u8i + 1);
+    return rpn->raw = RT_PTR;
+  case IC_GF2P8AFFINE:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 2));
+    CIR_SetClass(rpn, pc->u64i);
+    return rpn->raw = RT_U64i;
+  case IC_CUSE:
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 1));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 2));
+    AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 3));
+    CIR_SetClass(rpn, pc->i64i);
+    return rpn->raw = RT_I64i;
   case IC_MAX_I64:
   case IC_MIN_I64:
     AssignRawTypeToNode(ccmp, ICArgN(ccmp->code_ctrl, rpn, 0));

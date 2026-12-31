@@ -680,6 +680,7 @@ static void *threadrt(void *_pair) {
   aiwn_raise_thread_priority(1);
   aiwn_pin_thread_affinity((int)core_num);
   aiwn_setup_worker_platform(pair);
+  { extern void AiwnGsInitThread(void); AiwnGsInitThread(); }
   InstallDbgSignalsForThread();
   DebuggerClientWatchThisTID();
   Fs = calloc(sizeof *Fs, 1);

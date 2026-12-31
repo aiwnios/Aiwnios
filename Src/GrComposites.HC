@@ -263,10 +263,14 @@ public I64 Gr3Mesh(CDC *dc=0,I64 vertex_cnt,CD3I32 *p,
   CMeshTri *tri_sym=tri;
   if (dc->flags&DCF_TRANSFORMATION) {
     dst=pt=MAlloc(sizeof(CD3I32)*vertex_cnt);
-    for (i=0;i<vertex_cnt;i++,p++,dst++) {
-      x=p->x; y=p->y; z=p->z;
-      (*dc->transform)(dc,&x,&y,&z);
-      dst->x=x; dst->y=y; dst->z=z;
+    if (vertex_cnt>=16 && dc->transform==&DCTransform) {
+      Mat4x4BatchI32(dc->r,dc->x,dc->y,dc->z,vertex_cnt,p,dst);
+    } else {
+      for (i=0;i<vertex_cnt;i++,p++,dst++) {
+        x=p->x; y=p->y; z=p->z;
+        (*dc->transform)(dc,&x,&y,&z);
+        dst->x=x; dst->y=y; dst->z=z;
+      }
     }
     p=pt;
   } else

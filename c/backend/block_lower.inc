@@ -1756,6 +1756,208 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         }
       }
       break;
+    case IC_PREFETCH: {
+      if (sp < 1) { al->err = "prefetch underflow"; goto fail_stack; }
+      unsigned addr = air_ensure_bits(al, &stack[--sp]);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K)
+        air_emit(al, AIR_PREFETCH, AIR_U64, addr, 0, 0, 0, 0);
+      stack[sp++] = av_r(IMM_I(0), RT_I64i, 0, (uint32_t)r);
+      break;
+    }
+    case IC_CLMUL:
+    case IC_CLMUL_HI: {
+      if (sp < 2) { al->err = "clmul underflow"; goto fail_stack; }
+      unsigned vb = air_ensure_bits(al, &stack[--sp]);
+      unsigned va = air_ensure_bits(al, &stack[--sp]);
+      int hi = (ty == IC_CLMUL_HI);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
+        unsigned rr = air_emit(al, AIR_CLMUL, AIR_U64, va, vb, 0, hi ? 1 : 0, 0);
+        stack[sp++] = av_r(rr, RT_U64i, 0, (uint32_t)r);
+      } else {
+        int v_a = air_new_var(al, AIR_U64), v_b = air_new_var(al, AIR_U64);
+        int v_o = air_new_var(al, AIR_U64), v_k = air_new_var(al, AIR_U64);
+        VS(v_a, va);
+        VS(v_b, hi ? air_emit(al, AIR_SHR, AIR_U64, vb, IMM_I(1), 0, 0, 0) : vb);
+        VS(v_o, IMM_I(0));
+        VS(v_k, IMM_I(hi ? 63 : 64));
+        unsigned b_hdr = air_start_block(al);
+        unsigned kc = air_emit(al, AIR_ICMP, AIR_U64, VG(v_k), IMM_I(0), 0, AIR_CC_EQ, 0);
+        air_seal_exit(al, AIR_JNZ, kc, 0);
+        air_start_block(al);
+        unsigned cb = VG(v_b), ca = VG(v_a), co = VG(v_o);
+        unsigned bit = air_emit(al, AIR_AND, AIR_U64, cb, IMM_I(1), 0, 0, 0);
+        unsigned xored = air_emit(al, AIR_XOR, AIR_U64, co, ca, 0, 0, 0);
+        unsigned no = air_emit(al, AIR_SELECT, AIR_U64, bit, xored, co, 0, 0);
+        if (hi) {
+          VS(v_o, air_emit(al, AIR_SHR, AIR_U64, no, IMM_I(1), 0, 0, 0));
+        } else {
+          VS(v_o, no);
+          VS(v_a, air_emit(al, AIR_SHL, AIR_U64, ca, IMM_I(1), 0, 0, 0));
+        }
+        VS(v_b, air_emit(al, AIR_SHR, AIR_U64, cb, IMM_I(1), 0, 0, 0));
+        VS(v_k, air_emit(al, AIR_SUB, AIR_U64, VG(v_k), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_hdr);
+        unsigned b_end = air_start_block(al);
+        al->f.block[b_hdr].target = b_end;
+        stack[sp++] = av_r(VG(v_o), RT_U64i, 0, (uint32_t)r);
+      }
+      break;
+    }
+    case IC_BYTE_SCAN_LUT: {
+      if (sp < 2) { al->err = "byte_scan_lut underflow"; goto fail_stack; }
+      unsigned vlut = air_ensure_bits(al, &stack[--sp]);
+      unsigned vsrc = air_ensure_bits(al, &stack[--sp]);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
+        unsigned rr = air_emit(al, AIR_BYTE_SCAN_LUT, AIR_U64, vsrc, vlut, 0, 0, 0);
+        stack[sp++] = av_r(rr, RT_PTR, 0, (uint32_t)r);
+      } else {
+        int v_p = air_new_var(al, AIR_U64), v_l = air_new_var(al, AIR_U64);
+        VS(v_p, vsrc); VS(v_l, vlut);
+        unsigned b_lp = air_start_block(al);
+        unsigned p = VG(v_p);
+        unsigned ch = air_emit(al, AIR_LOAD, AIR_U64, p, 0, 0, 1, 0);
+        unsigned lp = air_emit(al, AIR_ADD, AIR_U64, VG(v_l), ch, 0, 0, 0);
+        unsigned fl = air_emit(al, AIR_LOAD, AIR_U64, lp, 0, 0, 1, 0);
+        unsigned hit = air_emit(al, AIR_ICMP, AIR_U64, fl, IMM_I(0), 0, AIR_CC_NE, 0);
+        air_seal_exit(al, AIR_JNZ, hit, 0);
+        air_start_block(al);
+        VS(v_p, air_emit(al, AIR_ADD, AIR_U64, VG(v_p), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_lp);
+        unsigned b_end = air_start_block(al);
+        al->f.block[b_lp].target = b_end;
+        stack[sp++] = av_r(VG(v_p), RT_PTR, 0, (uint32_t)r);
+      }
+      break;
+    }
+    case IC_BYTE_XLAT: {
+      if (sp < 3) { al->err = "byte_xlat underflow"; goto fail_stack; }
+      unsigned vlut = air_ensure_bits(al, &stack[--sp]);
+      unsigned vlen = air_ensure_bits(al, &stack[--sp]);
+      unsigned vdst = air_ensure_bits(al, &stack[--sp]);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
+        unsigned rr = air_emit(al, AIR_BYTE_XLAT, AIR_U64, vdst, vlen, vlut, 0, 0);
+        stack[sp++] = av_r(rr, RT_PTR, 0, (uint32_t)r);
+      } else {
+        int v_d = air_new_var(al, AIR_U64), v_n = air_new_var(al, AIR_U64);
+        int v_l = air_new_var(al, AIR_U64), v_r = air_new_var(al, AIR_U64);
+        VS(v_d, vdst); VS(v_n, vlen); VS(v_l, vlut); VS(v_r, vdst);
+        unsigned b_lp = air_start_block(al);
+        unsigned stop = air_emit(al, AIR_ICMP, AIR_U64, VG(v_n), IMM_I(0), 0, AIR_CC_SLE, 0);
+        air_seal_exit(al, AIR_JNZ, stop, 0);
+        air_start_block(al);
+        unsigned d = VG(v_d);
+        unsigned b = air_emit(al, AIR_LOAD, AIR_U64, d, 0, 0, 1, 0);
+        unsigned lp = air_emit(al, AIR_ADD, AIR_U64, VG(v_l), b, 0, 0, 0);
+        unsigned nb = air_emit(al, AIR_LOAD, AIR_U64, lp, 0, 0, 1, 0);
+        air_emit(al, AIR_STORE, AIR_U64, d, nb, 0, 1, 0);
+        VS(v_d, air_emit(al, AIR_ADD, AIR_U64, d, IMM_I(1), 0, 0, 0));
+        VS(v_n, air_emit(al, AIR_SUB, AIR_U64, VG(v_n), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_lp);
+        unsigned b_end = air_start_block(al);
+        al->f.block[b_lp].target = b_end;
+        stack[sp++] = av_r(VG(v_r), RT_PTR, 0, (uint32_t)r);
+      }
+      break;
+    }
+    case IC_GF2P8AFFINE: {
+      if (sp < 3) { al->err = "gf2p8affine underflow"; goto fail_stack; }
+      unsigned vimm = air_ensure_bits(al, &stack[--sp]);
+      unsigned vmat = air_ensure_bits(al, &stack[--sp]);
+      unsigned vx = air_ensure_bits(al, &stack[--sp]);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K &&
+          vimm < al->f.nv && al->f.v[vimm].op == AIR_IMM && al->f.v[vimm].imm <= 255u) {
+        unsigned rr = air_emit(al, AIR_GF2P8AFFINE, AIR_U64, vx, vmat, 0, 0,
+                               al->f.v[vimm].imm & 0xffu);
+        stack[sp++] = av_r(rr, RT_U64i, 0, (uint32_t)r);
+      } else {
+        int v_x = air_new_var(al, AIR_U64), v_m = air_new_var(al, AIR_U64);
+        int v_im = air_new_var(al, AIR_U64), v_o = air_new_var(al, AIR_U64);
+        int v_k = air_new_var(al, AIR_U64), v_j = air_new_var(al, AIR_U64), v_b = air_new_var(al, AIR_U64);
+        VS(v_x, vx); VS(v_m, vmat); VS(v_im, air_emit(al, AIR_AND, AIR_U64, vimm, IMM_I(0xff), 0, 0, 0));
+        VS(v_o, IMM_I(0)); VS(v_k, IMM_I(8));
+        unsigned b_oh = air_start_block(al);
+        air_seal_exit(al, AIR_JNZ, air_emit(al, AIR_ICMP, AIR_U64, VG(v_k), IMM_I(0), 0, AIR_CC_EQ, 0), 0);
+        air_start_block(al);
+        VS(v_b, IMM_I(0)); VS(v_j, IMM_I(8));
+        unsigned b_ih = air_start_block(al);
+        air_seal_exit(al, AIR_JNZ, air_emit(al, AIR_ICMP, AIR_U64, VG(v_j), IMM_I(0), 0, AIR_CC_EQ, 0), 0);
+        air_start_block(al);
+        unsigned jj = air_emit(al, AIR_SUB, AIR_U64, IMM_I(8), VG(v_j), 0, 0, 0);
+        unsigned sh = air_emit(al, AIR_SHL, AIR_U64, jj, IMM_I(3), 0, 0, 0);
+        unsigned row = air_emit(al, AIR_SHR, AIR_U64, VG(v_m), sh, 0, 0, 0);
+        unsigned p = air_emit(al, AIR_AND, AIR_U64, air_emit(al, AIR_AND, AIR_U64, VG(v_x), row, 0, 0, 0), IMM_I(0xff), 0, 0, 0);
+        p = air_emit(al, AIR_XOR, AIR_U64, p, air_emit(al, AIR_SHR, AIR_U64, p, IMM_I(4), 0, 0, 0), 0, 0, 0);
+        p = air_emit(al, AIR_XOR, AIR_U64, p, air_emit(al, AIR_SHR, AIR_U64, p, IMM_I(2), 0, 0, 0), 0, 0, 0);
+        p = air_emit(al, AIR_XOR, AIR_U64, p, air_emit(al, AIR_SHR, AIR_U64, p, IMM_I(1), 0, 0, 0), 0, 0, 0);
+        p = air_emit(al, AIR_AND, AIR_U64, p, IMM_I(1), 0, 0, 0);
+        VS(v_b, air_emit(al, AIR_OR, AIR_U64, air_emit(al, AIR_SHL, AIR_U64, VG(v_b), IMM_I(1), 0, 0, 0), p, 0, 0, 0));
+        VS(v_j, air_emit(al, AIR_SUB, AIR_U64, VG(v_j), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_ih);
+        unsigned b_oe = air_start_block(al);
+        al->f.block[b_ih].target = b_oe;
+        unsigned fb = air_emit(al, AIR_XOR, AIR_U64, VG(v_b), VG(v_im), 0, 0, 0);
+        unsigned no = air_emit(al, AIR_OR, AIR_U64,
+                               air_emit(al, AIR_SHR, AIR_U64, VG(v_o), IMM_I(8), 0, 0, 0),
+                               air_emit(al, AIR_SHL, AIR_U64, fb, IMM_I(56), 0, 0, 0), 0, 0, 0);
+        VS(v_o, no);
+        VS(v_x, air_emit(al, AIR_SHR, AIR_U64, VG(v_x), IMM_I(8), 0, 0, 0));
+        VS(v_k, air_emit(al, AIR_SUB, AIR_U64, VG(v_k), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_oh);
+        unsigned b_end = air_start_block(al);
+        al->f.block[b_oh].target = b_end;
+        stack[sp++] = av_r(VG(v_o), RT_U64i, 0, (uint32_t)r);
+      }
+      break;
+    }
+    case IC_CUSE: {
+      if (sp < 4) { al->err = "cuse underflow"; goto fail_stack; }
+      unsigned vneed = air_ensure_bits(al, &stack[--sp]);
+      unsigned vlen = air_ensure_bits(al, &stack[--sp]);
+      unsigned vs2 = air_ensure_bits(al, &stack[--sp]);
+      unsigned vs1 = air_ensure_bits(al, &stack[--sp]);
+      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K &&
+          vneed < al->f.nv && al->f.v[vneed].op == AIR_IMM &&
+          al->f.v[vneed].imm >= 1u && al->f.v[vneed].imm <= 255u) {
+        unsigned rr = air_emit(al, AIR_CUSE, AIR_U64, vs1, vs2, vlen, 0,
+                               al->f.v[vneed].imm & 0xffu);
+        stack[sp++] = av_r(rr, RT_I64i, 0, (uint32_t)r);
+      } else {
+        int v_s1 = air_new_var(al, AIR_U64), v_s2 = air_new_var(al, AIR_U64);
+        int v_n = air_new_var(al, AIR_U64), v_nd = air_new_var(al, AIR_U64);
+        int v_i = air_new_var(al, AIR_U64), v_run = air_new_var(al, AIR_U64), v_res = air_new_var(al, AIR_U64);
+        VS(v_s1, vs1); VS(v_s2, vs2); VS(v_n, vlen); VS(v_nd, vneed);
+        VS(v_i, IMM_I(0)); VS(v_run, IMM_I(0));
+        unsigned zok = air_emit(al, AIR_ICMP, AIR_U64, vneed, IMM_I(0), 0, AIR_CC_SLE, 0);
+        VS(v_res, air_emit(al, AIR_SELECT, AIR_U64, zok, IMM_I(0), vlen, 0, 0));
+        unsigned b_entry = al->cur_block;
+        air_seal_exit(al, AIR_JNZ, zok, 0);
+        unsigned b_lp = air_start_block(al);
+        air_seal_exit(al, AIR_JNZ, air_emit(al, AIR_ICMP, AIR_U64, VG(v_i), VG(v_n), 0, AIR_CC_UGE, 0), 0);
+        air_start_block(al);
+        unsigned i0 = VG(v_i);
+        unsigned b1 = air_emit(al, AIR_LOAD, AIR_U64, air_emit(al, AIR_ADD, AIR_U64, VG(v_s1), i0, 0, 0, 0), 0, 0, 1, 0);
+        unsigned b2 = air_emit(al, AIR_LOAD, AIR_U64, air_emit(al, AIR_ADD, AIR_U64, VG(v_s2), i0, 0, 0, 0), 0, 0, 1, 0);
+        unsigned eq = air_emit(al, AIR_ICMP, AIR_U64, b1, b2, 0, AIR_CC_EQ, 0);
+        unsigned nr = air_emit(al, AIR_SELECT, AIR_U64, eq,
+                               air_emit(al, AIR_ADD, AIR_U64, VG(v_run), IMM_I(1), 0, 0, 0),
+                               IMM_I(0), 0, 0);
+        VS(v_run, nr);
+        unsigned hit = air_emit(al, AIR_ICMP, AIR_U64, nr, VG(v_nd), 0, AIR_CC_UGE, 0);
+        unsigned b_chk = al->cur_block;
+        air_seal_exit(al, AIR_JNZ, hit, 0);
+        air_start_block(al);
+        VS(v_i, air_emit(al, AIR_ADD, AIR_U64, VG(v_i), IMM_I(1), 0, 0, 0));
+        air_seal_exit(al, AIR_JMP, 0, b_lp);
+        unsigned b_fn = air_start_block(al);
+        VS(v_res, air_emit(al, AIR_SUB, AIR_U64, air_emit(al, AIR_ADD, AIR_U64, VG(v_i), IMM_I(1), 0, 0, 0), VG(v_nd), 0, 0, 0));
+        unsigned b_end = air_start_block(al);
+        al->f.block[b_entry].target = b_end;
+        al->f.block[b_lp].target = b_end;
+        al->f.block[b_chk].target = b_fn;
+        stack[sp++] = av_r(VG(v_res), RT_I64i, 0, (uint32_t)r);
+      }
+      break;
+    }
     case IC_SELECT: {
       if (sp < 3) { al->err = "select underflow"; goto fail_stack; }
       AirVal fv = stack[--sp], tv = stack[--sp], cv = stack[--sp];
@@ -2697,18 +2899,11 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         ret = air_emit(al, AIR_POPCNT, AIR_I64, ba[0], 0, 0, 0, 0);
         handled = 1;
       }
-      if (!handled && is_builtin && !al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
-        if (bi.kind == CL_BI_BYTE_XLAT) {
-          ret = air_emit(al, AIR_BYTE_XLAT, AIR_U64, ba[0], ba[1], ba[2], 0, 0);
-          handled = 1;
-        } else if (bi.kind == CL_BI_BYTE_SCAN_LUT) {
-          ret = air_emit(al, AIR_BYTE_SCAN_LUT, AIR_U64, ba[0], ba[1], 0, 0, 0);
-          handled = 1;
-        } else if (bi.kind == CL_BI_GF2P8AFFINE && bi.const_byte >= 0) {
-          ret = air_emit(al, AIR_GF2P8AFFINE, AIR_U64, ba[0], ba[1], 0, 0,
-                         (uint64_t)(bi.const_byte & 0xff));
-          handled = 1;
-        }
+      if (!handled && is_builtin && bi.kind == CL_BI_STRCPY && !al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
+        /* Direct AIR_STRCPY (IBM Z MVST 0xB255, zero libc FFI); StrCpy returns dst. */
+        air_emit(al, AIR_STRCPY, AIR_U64, ba[0], ba[1], 0, 0, 0);
+        ret = ba[0];
+        handled = 1;
       }
 
       if (!handled && is_builtin &&
@@ -2769,6 +2964,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
                                            const uint8_t *, int64_t, const uint8_t *, uint8_t *);
         extern void AiwnDolX25519(uint8_t *, const uint8_t *, const uint8_t *);
         extern void AiwnDolEd25519Sign(const uint8_t *, const uint8_t *, const uint8_t *, int64_t, uint8_t *);
+        extern int64_t NNPAMatMulF32(float *, const float *, const float *, int64_t, int64_t, int64_t);
+        extern int64_t NNPAMatMulF64(double *, const double *, const double *, int64_t, int64_t, int64_t);
+        extern int64_t NNPAAddF32(float *, const float *, const float *, int64_t);
+        extern int64_t NNPAReluF32(float *, const float *, int64_t);
+        extern int64_t NNPAGeluF32(float *, const float *, int64_t);
+        extern int64_t NNPASoftmaxF32(float *, const float *, int64_t, int64_t);
+        extern void AiwnMat4x4BatchI32(const int64_t *, int64_t, int64_t, int64_t, int64_t, const int32_t *, int32_t *);
         uint64_t hwc = HwCaps();
         void *hw_fn = NULL;
         int hw_void = 0;
@@ -2787,6 +2989,13 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         case CL_BI_AES128_GCM_DEC:  if (hwc & (1u << 3))  { hw_fn = (void *)&AiwnDolAes128GcmDec; } break;
         case CL_BI_X25519:          if (hwc & (1u << 12)) { hw_fn = (void *)&AiwnDolX25519; hw_void = 1; } break;
         case CL_BI_ED25519_SIGN:    if (hwc & (1u << 13)) { hw_fn = (void *)&AiwnDolEd25519Sign; hw_void = 1; } break;
+        case CL_BI_MATMUL_F32:      hw_fn = (void *)&NNPAMatMulF32; break;
+        case CL_BI_MATMUL_F64:      hw_fn = (void *)&NNPAMatMulF64; break;
+        case CL_BI_VEC_ADD_F32:     hw_fn = (void *)&NNPAAddF32; break;
+        case CL_BI_VEC_RELU_F32:    hw_fn = (void *)&NNPAReluF32; break;
+        case CL_BI_VEC_GELU_F32:    hw_fn = (void *)&NNPAGeluF32; break;
+        case CL_BI_SOFTMAX_F32:     hw_fn = (void *)&NNPASoftmaxF32; break;
+        case CL_BI_MAT4X4_BATCH_I32: hw_fn = (void *)&AiwnMat4x4BatchI32; hw_void = 1; break;
         default: break;
         }
         if (hw_fn && nargs <= 8) {
@@ -4415,6 +4624,9 @@ static char *air_try_compile(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info
   }
   al->f.use_avx = air_isa.use_avx;
   al->f.target_features |= air_isa.target_features;
+#if AIWN_BLOCK_S390X
+  { extern int AiwnGsEnabled(void); if (AiwnGsEnabled()) al->f.target_features |= AIR_FEATURE_S390_GS; }
+#endif
   if (air_isa.target_features || aiwn_env_no_avx() ||
       (aiwn_env_snapshot().march && *aiwn_env_snapshot().march))
     al->f.march_explicit = 1;

@@ -299,7 +299,7 @@ void CIR_RebuildOrder(CCodeCtrl *cc) {
 //   -2 = __IC_VARGS (arity = n->length, delta = length - 1)
 //   -3 = IC_CALL / __IC_CALL (arity = n->length + 1, delta = length)
 //   -4 = IC_PAREN (invalid / trap)
-int8_t cir_arity_lut[256];
+int8_t cir_arity_lut[512];
 int cir_arity_inited; /* 0 = untouched, 1 = being built, 2 = published. */
 
 void cir_init_arity_lut(void) {
@@ -317,15 +317,18 @@ void cir_init_arity_lut(void) {
   cir_arity_lut[IC_CALL] = -3;
   cir_arity_lut[IC_PAREN] = -4;
   cir_arity_lut[IC_SELECT] = 2;
-  static const uint8_t unary_ops[] = {
+  cir_arity_lut[IC_BYTE_XLAT] = 2;
+  cir_arity_lut[IC_GF2P8AFFINE] = 2;
+  cir_arity_lut[IC_CUSE] = 3;
+  static const uint16_t unary_ops[] = {
       IC_GS, IC_FS, IC_GET_VARGS_PTR, IC_TO_F64, IC_TO_I64, IC_TO_BOOL,
       IC_GOTO_IF, IC_TYPECAST, IC_NEG, IC_SQRT, IC_SQR, IC_POS, __IC_ARG,
       IC_DEREF, IC_ADDR_OF, IC_LNOT, IC_BNOT, IC_POST_INC, IC_POST_DEC,
       IC_PRE_INC, IC_PRE_DEC, IC_ARROW, IC_DOT, IC_RET, IC_BOUNDED_SWITCH,
-      IC_UNBOUNDED_SWITCH,
+      IC_UNBOUNDED_SWITCH, IC_PREFETCH,
   };
   DO(ARRAY_LEN(unary_ops), cir_arity_lut[unary_ops[i]] = 0);
-  static const uint8_t binary_ops[] = {
+  static const uint16_t binary_ops[] = {
       IC_COMMA, IC_MAX_F64, IC_MAX_U64, IC_MAX_I64, IC_MIN_F64, IC_MIN_U64,
       IC_MIN_I64, IC_LOAD, IC_STORE, IC_POW, IC_ADD, IC_BT, IC_BTR, IC_BTS,
       IC_BTC, IC_LBTR, IC_LBTS, IC_LBTC, IC_EQ, IC_SUB, IC_DIV, IC_MUL,
@@ -333,6 +336,7 @@ void cir_init_arity_lut(void) {
       IC_XOR_XOR, IC_EQ_EQ, IC_NE, IC_LE, IC_GE, IC_LSH, IC_RSH, IC_ADD_EQ,
       IC_SUB_EQ, IC_MUL_EQ, IC_DIV_EQ, IC_LSH_EQ, IC_RSH_EQ, IC_AND_EQ,
       IC_OR_EQ, IC_XOR_EQ, IC_MOD_EQ, IC_ARRAY_ACC,
+      IC_CLMUL, IC_CLMUL_HI, IC_BYTE_SCAN_LUT,
   };
   DO(ARRAY_LEN(binary_ops), cir_arity_lut[binary_ops[i]] = 1);
   static const uint8_t leaf_ops[] = {
@@ -348,7 +352,7 @@ void cir_init_arity_lut(void) {
 
 int32_t CIR_OpArityDeltaSlow(const CIRNode *n) {
   uint32_t op = (uint32_t)n->op;
-  if (op >= 256u)
+  if (op >= 512u)
     __builtin_trap();
   int8_t d = cir_arity_lut[op];
   if (d == -2)

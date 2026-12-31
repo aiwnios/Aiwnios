@@ -654,21 +654,23 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
     }
     return 1;
   }
-  P(nargs != 1 && nargs != 2 && nargs != 3 && nargs != 4 && nargs != 5 && nargs != 8, 0);
+  P(nargs != 1 && nargs != 2 && nargs != 3 && nargs != 4 && nargs != 5 && nargs != 6 && nargs != 7 && nargs != 8, 0);
   static const char *const scalar_names[] = {
       "Floor", "Ceil", "Trunc", "Abs", "Sqrt", "Sqr", "Bsf", "Bsr", "BCnt",
       "Clamp", "Mat4x4MulXYZ", "Mat4x4MulMat4x4Equ", "QSortI64",
       "QueIns", "QueRem", "Sha256", "Sha512", "Sha3_256", "Sha3_512",
       "Shake256", "HmacSha256", "Aes128GcmEncrypt", "Aes128GcmDecrypt",
-      "X25519", "Ed25519Sign", "ByteXlat", "ByteScanLut", "Gf2p8Affine"};
+      "X25519", "Ed25519Sign", "StrCpy",
+      "MatMulF32", "MatMulF64", "VecAddF32", "VecReluF32", "VecGeluF32", "SoftmaxF32", "Mat4x4BatchI32"};
   static const int scalar_kinds[] = {
       CL_BI_FLOOR, CL_BI_CEIL, CL_BI_TRUNC, CL_BI_ABS, CL_BI_SQRT, CL_BI_SQR,
       CL_BI_BSF, CL_BI_BSR, CL_BI_BCNT, CL_BI_CLAMP, CL_BI_MAT4X4_MUL_XYZ,
       CL_BI_MAT4X4_MUL_MAT4X4, CL_BI_QSORT_I64, CL_BI_QUE_INS, CL_BI_QUE_REM,
       CL_BI_SHA256, CL_BI_SHA512, CL_BI_SHA3_256, CL_BI_SHA3_512,
       CL_BI_SHAKE256, CL_BI_HMAC_SHA256, CL_BI_AES128_GCM_ENC,
-      CL_BI_AES128_GCM_DEC, CL_BI_X25519, CL_BI_ED25519_SIGN,
-      CL_BI_BYTE_XLAT, CL_BI_BYTE_SCAN_LUT, CL_BI_GF2P8AFFINE};
+      CL_BI_AES128_GCM_DEC, CL_BI_X25519, CL_BI_ED25519_SIGN, CL_BI_STRCPY,
+      CL_BI_MATMUL_F32, CL_BI_MATMUL_F64, CL_BI_VEC_ADD_F32,
+      CL_BI_VEC_RELU_F32, CL_BI_VEC_GELU_F32, CL_BI_SOFTMAX_F32, CL_BI_MAT4X4_BATCH_I32};
   if (!name && !is_aot && fnode && fnode->op == IC_I64)
     name = cl_builtin_by_addr((uint64_t)fnode->integer, scalar_names,
                               ARRAY_LEN(scalar_names));
@@ -679,13 +681,24 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
     return 0;
   }
   if (nargs == 2) {
-    if (!strcmp(name, "QueIns"))      { out->kind = CL_BI_QUE_INS; return 1; }
-    if (!strcmp(name, "ByteScanLut")) { out->kind = CL_BI_BYTE_SCAN_LUT; return 1; }
+    if (!strcmp(name, "QueIns")) { out->kind = CL_BI_QUE_INS; return 1; }
+    if (!strcmp(name, "StrCpy")) { out->kind = CL_BI_STRCPY; return 1; }
     return 0;
   }
   if (nargs == 4) {
     if (!strcmp(name, "Mat4x4MulXYZ")) { out->kind = CL_BI_MAT4X4_MUL_XYZ; return 1; }
     if (!strcmp(name, "Shake256"))     { out->kind = CL_BI_SHAKE256; return 1; }
+    if (!strcmp(name, "VecAddF32"))    { out->kind = CL_BI_VEC_ADD_F32; return 1; }
+    if (!strcmp(name, "SoftmaxF32"))   { out->kind = CL_BI_SOFTMAX_F32; return 1; }
+    return 0;
+  }
+  if (nargs == 6) {
+    if (!strcmp(name, "MatMulF32")) { out->kind = CL_BI_MATMUL_F32; return 1; }
+    if (!strcmp(name, "MatMulF64")) { out->kind = CL_BI_MATMUL_F64; return 1; }
+    return 0;
+  }
+  if (nargs == 7) {
+    if (!strcmp(name, "Mat4x4BatchI32")) { out->kind = CL_BI_MAT4X4_BATCH_I32; return 1; }
     return 0;
   }
   if (nargs == 5) {
@@ -706,16 +719,8 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
     if (!strcmp(name, "Sha3_256"))           { out->kind = CL_BI_SHA3_256; return 1; }
     if (!strcmp(name, "Sha3_512"))           { out->kind = CL_BI_SHA3_512; return 1; }
     if (!strcmp(name, "X25519"))             { out->kind = CL_BI_X25519; return 1; }
-    if (!strcmp(name, "ByteXlat"))           { out->kind = CL_BI_BYTE_XLAT; return 1; }
-    if (!strcmp(name, "Gf2p8Affine") && arg_origins &&
-        arg_origins[2] != CL_NODE_NONE && arg_origins[2] < (uint32_t)ir->n_order) {
-      const CLFlatNode *cn = CL_IrNode(ir, arg_origins[2]);
-      if (cn->op == IC_I64 && cn->integer >= 0 && cn->integer <= 255) {
-        out->kind = CL_BI_GF2P8AFFINE;
-        out->const_byte = (int)cn->integer;
-        return 1;
-      }
-    }
+    if (!strcmp(name, "VecReluF32"))         { out->kind = CL_BI_VEC_RELU_F32; return 1; }
+    if (!strcmp(name, "VecGeluF32"))         { out->kind = CL_BI_VEC_GELU_F32; return 1; }
     if (!strcmp(name, "QSortI64") && !is_aot && arg_origins &&
         arg_origins[2] != CL_NODE_NONE && arg_origins[2] < (uint32_t)ir->n_order) {
       const CLFlatNode *cn = CL_IrNode(ir, arg_origins[2]);

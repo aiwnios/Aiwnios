@@ -54,21 +54,82 @@ typedef struct {
 
 static _Thread_local AiwnNnpaScratch aiwn_nnpa_tls;
 
-uint64_t NNPAQuery(void) {
-  if (!(getauxval(AIWN_AT_HWCAP) & (1ul << 2))) return 0; /* STFLE required */
-  uint64_t fac[4] = {0, 0, 0, 0};
-  register uint64_t r0 __asm__("0") = 3;
-  __asm__ __volatile__(".insn s,0xb2b00000,%0" : "=Q"(fac), "+d"(r0) : : "cc", "memory");
-  if (!(fac[2] & (UINT64_C(1) << (63u - (165u - 128u))))) return 0; /* bit 165: NNPA */
-  uint8_t pb[256] __attribute__((aligned(4096)));
-  memset(pb, 0, sizeof pb);
-  register uint64_t q0 __asm__("0") = 0; /* QAF */
-  register uint64_t q1 __asm__("1") = (uint64_t)(uintptr_t)pb;
+static inline uint64_t aiwn_nnpa_exec(uint64_t fc, void *pb) {
+  register uint64_t r0 __asm__("0") = fc;
+  register uint64_t r1 __asm__("1") = (uint64_t)(uintptr_t)pb;
   __asm__ __volatile__("0: .insn rre,0xb93b0000,0,0\n\tbrc 1,0b"
-                       : "+d"(q0) : "a"(q1) : "cc", "memory");
-  uint64_t fns0 = 0;
-  memcpy(&fns0, pb, sizeof fns0);
-  return fns0;
+                       : "+d"(r0) : "a"(r1) : "cc", "memory");
+  return r0;
+}
+
+static uint64_t aiwn_nnpa_qaf_words[4];
+static int aiwn_nnpa_probed;
+
+uint64_t NNPAQuery(void) {
+  if (!aiwn_nnpa_probed) {
+    aiwn_nnpa_probed = 1;
+    if (getauxval(AIWN_AT_HWCAP) & (1ul << 2)) {
+      uint64_t fac[4] = {0, 0, 0, 0};
+      register uint64_t r0 __asm__("0") = 3;
+      __asm__ __volatile__(".insn s,0xb2b00000,%0" : "=Q"(fac), "+d"(r0) : : "cc", "memory");
+      if (fac[2] & (UINT64_C(1) << (63u - (165u - 128u)))) { /* bit 165: NNPA */
+        uint8_t pb[256] __attribute__((aligned(4096)));
+        memset(pb, 0, sizeof pb);
+        aiwn_nnpa_exec(0, pb); /* QAF */
+        memcpy(aiwn_nnpa_qaf_words, pb, sizeof aiwn_nnpa_qaf_words);
+      }
+    }
+  }
+  return aiwn_nnpa_qaf_words[0];
+}
+
+/* z17 (arch15) raw NNPA-TRANSFORM (fc=240 = 0xF0) installed check (bit 240 in QAF). */
+static inline int aiwn_nnpa_has_raw_z17(void) {
+  (void)NNPAQuery();
+  return ((aiwn_nnpa_qaf_words[3] >> (63u - (240u - 192u))) & 1u) != 0;
+}
+
+static inline size_t aiwn_nnpa_stick_bytes(uint32_t d4, uint32_t d3, uint32_t d2, uint32_t d1) {
+  size_t e1_sticks = ((size_t)d1 + 63u) >> 6;
+  size_t e2_pages  = ((size_t)d2 + 31u) >> 5;
+  return (size_t)d4 * e1_sticks * (size_t)d3 * e2_pages * 4096u;
+}
+
+static inline void aiwn_nnpa_set_td(uint8_t *pb, size_t off, uint8_t layout, uint8_t dtype,
+                                    uint32_t d4, uint32_t d3, uint32_t d2, uint32_t d1,
+                                    const void *addr) {
+  pb[off + 0] = layout;
+  pb[off + 1] = dtype;
+  *(uint32_t *)(pb + off + 0x08) = d4;
+  *(uint32_t *)(pb + off + 0x0C) = d3;
+  *(uint32_t *)(pb + off + 0x10) = d2;
+  *(uint32_t *)(pb + off + 0x14) = d1;
+  *(uint64_t *)(pb + off + 0x18) = (uint64_t)(uintptr_t)addr;
+}
+
+static _Thread_local uint8_t aiwn_nnpa_pb[4096] __attribute__((aligned(4096)));
+static _Thread_local uint8_t aiwn_nnpa_save[8192] __attribute__((aligned(4096)));
+
+/* Zero-branch raw NNPA-TRANSFORM (fc=0xF0, PBVN=1):
+ * to_stick=1 -> TOC=2 (BFP32 DLF=31 DT=6 -> DLF16 DLF=0 DT=0).
+ * to_stick=0 -> TOC=129 (DLF16 DLF=0 DT=0 -> BFP32 DLF=31 DT=6; requires save_area @ 0x38). */
+static inline int aiwn_nnpa_raw_xform(void *dst, const void *src,
+                                      uint32_t d4, uint32_t d3, uint32_t d2, uint32_t d1,
+                                      int to_stick) {
+  uint8_t *pb = aiwn_nnpa_pb;
+  memset(pb, 0, 0x190);
+  pb[1] = 1u; /* PBVN = 1 (required for NNPA-TRANSFORM) */
+  *(uint64_t *)(pb + 0x38) = (uint64_t)(uintptr_t)aiwn_nnpa_save;
+  if (to_stick) {
+    aiwn_nnpa_set_td(pb, 0x40, 0u,  0u, d4, d3, d2, d1, dst);
+    aiwn_nnpa_set_td(pb, 0xC0, 31u, 6u, d4, d3, d2, d1, src);
+    *(uint32_t *)(pb + 0x180) = 2u;   /* TOC=2: BFP32 -> DLF16 4D-feature */
+  } else {
+    aiwn_nnpa_set_td(pb, 0x40, 31u, 6u, d4, d3, d2, d1, dst);
+    aiwn_nnpa_set_td(pb, 0xC0, 0u,  0u, d4, d3, d2, d1, src);
+    *(uint32_t *)(pb + 0x180) = 129u; /* TOC=129: DLF16 4D-feature -> BFP32 */
+  }
+  return (aiwn_nnpa_exec(0xF0u, pb) >> 32) == 0;
 }
 
 static int aiwn_zdnn_ready(void) {
@@ -151,6 +212,28 @@ int64_t NNPAMatMulF32(float *c, const float *a, const float *b,
                       int64_t m, int64_t k, int64_t n) {
   if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
+  if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    /* Zero-branch raw IBM z17 NNPA (0xB93B): hardware NNPA-TRANSFORM + NNPA-MATMUL-OP (fc=0x71). */
+    void *sa = aiwn_nnpa_slot(0, aiwn_nnpa_stick_bytes(1, 1, (uint32_t)m, (uint32_t)k));
+    void *sb = aiwn_nnpa_slot(1, aiwn_nnpa_stick_bytes(1, 1, (uint32_t)k, (uint32_t)n));
+    void *sc = aiwn_nnpa_slot(2, aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n));
+    void *so = aiwn_nnpa_slot(3, aiwn_nnpa_stick_bytes(1, 1, (uint32_t)m, (uint32_t)n));
+    if (sa && sb && sc && so) {
+      memset(sc, 0, aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n));
+      if (aiwn_nnpa_raw_xform(sa, a, 1, 1, (uint32_t)m, (uint32_t)k, 1) &&
+          aiwn_nnpa_raw_xform(sb, b, 1, 1, (uint32_t)k, (uint32_t)n, 1)) {
+        uint8_t *pb = aiwn_nnpa_pb;
+        memset(pb, 0, 0x190);
+        aiwn_nnpa_set_td(pb, 0x40,  0u, 0u, 1, 1, (uint32_t)m, (uint32_t)n, so);
+        aiwn_nnpa_set_td(pb, 0xC0,  0u, 0u, 1, 1, (uint32_t)m, (uint32_t)k, sa);
+        aiwn_nnpa_set_td(pb, 0xE0,  0u, 0u, 1, 1, (uint32_t)k, (uint32_t)n, sb);
+        aiwn_nnpa_set_td(pb, 0x100, 0u, 0u, 1, 1, 1u, (uint32_t)n, sc);
+        if ((aiwn_nnpa_exec(0x71u, pb) >> 32) == 0 &&
+            aiwn_nnpa_raw_xform(c, so, 1, 1, (uint32_t)m, (uint32_t)n, 0))
+          return 1;
+      }
+    }
+  }
   if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_zdnn_ready() && zdnn_matmul_op) {
     float *zero_bias = aiwn_nnpa_zero_bias((size_t)n);
     if (zero_bias) {
@@ -243,6 +326,22 @@ int64_t NNPAMatMulF64(double *c, const double *a, const double *b,
 int64_t NNPAAddF32(float *out, const float *a, const float *b, int64_t n) {
   if (!out || !a || !b || n <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
+  if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
+    void *sa = aiwn_nnpa_slot(0, sb), *s2 = aiwn_nnpa_slot(1, sb), *so = aiwn_nnpa_slot(2, sb);
+    if (sa && s2 && so &&
+        aiwn_nnpa_raw_xform(sa, a, 1, 1, 1, (uint32_t)n, 1) &&
+        aiwn_nnpa_raw_xform(s2, b, 1, 1, 1, (uint32_t)n, 1)) {
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1, (uint32_t)n, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1, (uint32_t)n, sa);
+      aiwn_nnpa_set_td(pb, 0xE0, 0u, 0u, 1, 1, 1, (uint32_t)n, s2);
+      if ((aiwn_nnpa_exec(0x10u, pb) >> 32) == 0 &&
+          aiwn_nnpa_raw_xform(out, so, 1, 1, 1, (uint32_t)n, 0))
+        return 1;
+    }
+  }
   if (n <= 32768 && aiwn_zdnn_ready() && zdnn_add) {
     AiwnZdnnDesc pa, ta, pb, tb, po, to;
     AiwnZdnnTensor za, zb, zo;
@@ -261,6 +360,19 @@ int64_t NNPAAddF32(float *out, const float *a, const float *b, int64_t n) {
 int64_t NNPAReluF32(float *out, const float *in, int64_t n) {
   if (!out || !in || n <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
+  if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
+    void *si = aiwn_nnpa_slot(0, sb), *so = aiwn_nnpa_slot(1, sb);
+    if (si && so && aiwn_nnpa_raw_xform(si, in, 1, 1, 1, (uint32_t)n, 1)) {
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1, (uint32_t)n, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1, (uint32_t)n, si);
+      if ((aiwn_nnpa_exec(0x31u, pb) >> 32) == 0 &&
+          aiwn_nnpa_raw_xform(out, so, 1, 1, 1, (uint32_t)n, 0))
+        return 1;
+    }
+  }
   if (n <= 32768 && aiwn_zdnn_ready() && zdnn_relu) {
     AiwnZdnnDesc pi, ti, po, to;
     AiwnZdnnTensor zi, zo;
@@ -278,6 +390,20 @@ int64_t NNPAReluF32(float *out, const float *in, int64_t n) {
 int64_t NNPAGeluF32(float *out, const float *in, int64_t n) {
   if (!out || !in || n <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
+  if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
+    void *si = aiwn_nnpa_slot(0, sb), *so = aiwn_nnpa_slot(1, sb);
+    if (si && so && aiwn_nnpa_raw_xform(si, in, 1, 1, 1, (uint32_t)n, 1)) {
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      pb[1] = 1u; /* PBVN = 1 (z17 NNPA-GELU) */
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1, (uint32_t)n, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1, (uint32_t)n, si);
+      if ((aiwn_nnpa_exec(0x35u, pb) >> 32) == 0 &&
+          aiwn_nnpa_raw_xform(out, so, 1, 1, 1, (uint32_t)n, 0))
+        return 1;
+    }
+  }
   if (n <= 32768 && aiwn_zdnn_ready() && zdnn_gelu) {
     AiwnZdnnDesc pi, ti, po, to;
     AiwnZdnnTensor zi, zo;
@@ -323,4 +449,63 @@ int64_t NNPASoftmaxF32(float *out, const float *in, int64_t rows, int64_t cols) 
     for (int64_t c = 0; c < cols; c++) dst[c] = (float)((double)dst[c] * inv);
   }
   return 0;
+}
+
+/* Batched 3D mesh vertex transform for HolyC Gr3Mesh (Src/GrComposites.HC):
+ * Transforms N CD3I32 {int32_t x,y,z} vertices by Q32.32 4x4 matrix r[16] + (ox,oy,oz).
+ * Fires raw IBM z17 NNPA 0xB93B (NNPA-MATMUL-OP [N x 4] * [4 x 4]) for batches
+ * N >= 32 whose coords fit in DLF16 exact integer range [-512..512]; exact F64 FMA otherwise. */
+void AiwnMat4x4BatchI32(const int64_t *r, int64_t ox, int64_t oy, int64_t oz,
+                        int64_t n, const int32_t *src, int32_t *dst) {
+  if (!r || !src || !dst || n <= 0) return;
+  const double inv = 1.0 / 4294967296.0;
+#if defined(__s390x__) && defined(__linux__)
+  if (n >= 32 && n <= 8192 && aiwn_nnpa_has_raw_z17()) {
+    int in_range = 1;
+    for (int64_t i = 0; i < n; i++) {
+      int32_t vx = src[i * 3 + 0], vy = src[i * 3 + 1], vz = src[i * 3 + 2];
+      if (vx < -512 || vx > 512 || vy < -512 || vy > 512 || vz < -512 || vz > 512) {
+        in_range = 0;
+        break;
+      }
+    }
+    if (in_range) {
+      float *base = aiwn_nnpa_f64_scratch((size_t)n * 8u + 16u);
+      if (base) {
+        float *v_in = base;
+        float *m4   = v_in + (size_t)n * 4u;
+        float *v_out = m4 + 16u;
+        /* Transpose row-major r[row*4+col] into column-major B[col*4+row] for V[N,4] * B[4,4]. */
+        for (int row = 0; row < 4; row++)
+          for (int col = 0; col < 4; col++)
+            m4[col * 4 + row] = (float)((double)r[row * 4 + col] * inv);
+        for (int64_t i = 0; i < n; i++) {
+          v_in[i * 4 + 0] = (float)src[i * 3 + 0];
+          v_in[i * 4 + 1] = (float)src[i * 3 + 1];
+          v_in[i * 4 + 2] = (float)src[i * 3 + 2];
+          v_in[i * 4 + 3] = 1.0f;
+        }
+        if (NNPAMatMulF32(v_out, v_in, m4, n, 4, 4) == 1) {
+          for (int64_t i = 0; i < n; i++) {
+            dst[i * 3 + 0] = (int32_t)((int64_t)v_out[i * 4 + 0] + ox);
+            dst[i * 3 + 1] = (int32_t)((int64_t)v_out[i * 4 + 1] + oy);
+            dst[i * 3 + 2] = (int32_t)((int64_t)v_out[i * 4 + 2] + oz);
+          }
+          return;
+        }
+      }
+    }
+  }
+#endif
+  double m00 = r[0] * inv, m01 = r[1] * inv, m02 = r[2] * inv, m03 = r[3] * inv;
+  double m10 = r[4] * inv, m11 = r[5] * inv, m12 = r[6] * inv, m13 = r[7] * inv;
+  double m20 = r[8] * inv, m21 = r[9] * inv, m22 = r[10] * inv, m23 = r[11] * inv;
+  for (int64_t i = 0; i < n; i++) {
+    double x = (double)src[i * 3 + 0];
+    double y = (double)src[i * 3 + 1];
+    double z = (double)src[i * 3 + 2];
+    dst[i * 3 + 0] = (int32_t)((int64_t)(m00 * x + m01 * y + m02 * z + m03) + ox);
+    dst[i * 3 + 1] = (int32_t)((int64_t)(m10 * x + m11 * y + m12 * z + m13) + oy);
+    dst[i * 3 + 2] = (int32_t)((int64_t)(m20 * x + m21 * y + m22 * z + m23) + oz);
+  }
 }

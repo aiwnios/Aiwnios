@@ -165,7 +165,8 @@ void AiwnWasmPause(void);
 #elif defined(__x86_64__)
 #  define PAUSE asm("pause ");
 #elif defined(__s390x__)
-#  define PAUSE __atomic_signal_fence(__ATOMIC_ACQ_REL)
+/* IBM Z Primer v5 p. 46 / FAQ #2: BCR 14,0 fast 1-cycle serialization. */
+#  define PAUSE __asm__ __volatile__("bcr 14,0" ::: "memory")
 #else
 #  define PAUSE asm(".4byte 0x100000f");
 #endif

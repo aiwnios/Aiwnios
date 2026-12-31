@@ -548,8 +548,12 @@ static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
   case IC_STORE:
     *pop = 2;
     return;
-  case IC_SELECT:
+  case IC_SELECT: case IC_BYTE_XLAT: case IC_GF2P8AFFINE:
     *pop = 3;
+    *push = 1;
+    return;
+  case IC_CUSE:
+    *pop = 4;
     *push = 1;
     return;
   case IC_NEG: case IC_POS: case IC_LNOT: case IC_BNOT: case IC_TO_I64:
@@ -557,7 +561,7 @@ static void rpn_arity(int ty, int64_t len, int *pop, int *push) {
   case IC_SQR_I64: case IC_SQR_U64: case IC_ABS: case IC_SIGN_I64:
   case IC_SIN: case IC_COS: case IC_TAN: case IC_ATAN: case IC_DEREF:
   case IC_ADDR_OF: case IC_POST_INC: case IC_POST_DEC: case IC_PRE_INC:
-  case IC_PRE_DEC: case IC_LOAD: case IC_FS: case IC_GS:
+  case IC_PRE_DEC: case IC_LOAD: case IC_FS: case IC_GS: case IC_PREFETCH:
     *pop = 1;
     *push = 1;
     return;

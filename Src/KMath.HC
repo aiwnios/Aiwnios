@@ -141,9 +141,11 @@ F64 Sign(F64 a) {
 //with the code address, so later call sites would use that address (truncated
 //to 32 bits) as an IR opcode.  The intrinsic is a* a and needs no body.
 #ifndef TARGET_AARCH64
+#ifndef AIWN_NATIVE_BIT_INTRINSICS
 F64 Sqr(F64 a) {
   return a*a;
 }
+#endif
 #endif
 
 F64 Wrap(F64 a,F64 base=-pi)

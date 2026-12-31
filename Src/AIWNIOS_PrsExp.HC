@@ -177,8 +177,12 @@ CHashClass *AssignRawTypeToNode(CCmpCtrl *cc,CIRNode *r) {
     case IC_GREATER: case IC_LESS_EQU:
     case IC_AND_AND: case IC_OR_OR: case IC_XOR_XOR:
       return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
-    case IC_MAX_U64: case IC_MIN_U64:
+    case IC_MAX_U64: case IC_MIN_U64: case IC_CLMUL: case IC_CLMUL_HI: case IC_GF2P8AFFINE:
       return r->ic_class=cmp.internal_types[RT_U64-RT_I0];
+    case IC_CUSE: case IC_PREFETCH:
+      return r->ic_class=cmp.internal_types[RT_I64-RT_I0];
+    case IC_BYTE_XLAT: case IC_BYTE_SCAN_LUT:
+      return r->ic_class=cmp.internal_types[RT_PTR-RT_I0];
     case IC_IMM_F64: case IC_TO_F64: case IC_POWER: case IC_SQR:
       return r->ic_class=cmp.internal_types[RT_F64-RT_I0];
     case IC_STR_CONST:
@@ -1657,7 +1661,7 @@ use_intern:
 	    rpn=RPNAddNew(cc,IC_CALL_INDIRECT,arity,ic_fun->return_class);
 //"SWAP" out the new rpn type with the desired one
 	    rpn->type=ic_fun->exe_addr;
-	    rpn->ic_data=0;
+	    rpn->ic_data=(intermediate_code_table[rpn->type].arg_cnt==IS_V_ARG) ? (arity-1) : 0;
 //next is the old dummy function,not needed as we are using an intermendiate
 	    RPNDel(cc,next);
 	    //the IC_I64(__Fs/__Gs) offset operand is emitted by

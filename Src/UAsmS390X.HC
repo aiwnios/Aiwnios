@@ -215,7 +215,11 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0xB24E: DocPrint(doc,"SAR %%a%d,%%r%d\n",r1,r2); break;
         case 0xB24F: DocPrint(doc,"EAR %%r%d,%%a%d\n",r1,r2); break;
         case 0xB254: DocPrint(doc,"MVPG %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB255: DocPrint(doc,"MVST %%r%d,%%r%d\n",r1,r2); break;
         case 0xB257: DocPrint(doc,"CUSE %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB9C0: DocPrint(doc,"SELFHR %%r%d,%%r%d,%%r%d,%d\n",r1,r2,r3,(data[2])&15); break;
+        case 0xB9C8: DocPrint(doc,"AHHHR %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB9C9: DocPrint(doc,"SHHHR %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB25E: DocPrint(doc,"SRST %%r%d,%%r%d\n",r1,r2); break;
         case 0xB263: DocPrint(doc,"CMPSC %%r%d,%%r%d\n",r1,r2); break;
         case 0xB27C: DocPrint(doc,"STCKF %d(%%r%d)\n",S390XReadBE16(data+2)&0xFFF,(data[2]>>4)&15); break;
@@ -289,6 +293,9 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0x16: DocPrint(doc,"LLGF %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x24: DocPrint(doc,"STG %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x36: DocPrint(doc,"PFD %d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x49: DocPrint(doc,"STGSC %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x4C: DocPrint(doc,"LGG %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x4D: DocPrint(doc,"LGSC %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x50: DocPrint(doc,"STY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x58: DocPrint(doc,"LY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x60: DocPrint(doc,"LXAB %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
@@ -304,6 +311,8 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0x8F: DocPrint(doc,"LPQ %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x90: DocPrint(doc,"LLGC %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x91: DocPrint(doc,"LLGH %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0xCA: DocPrint(doc,"LFH %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0xCB: DocPrint(doc,"STFH %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         default:   DocPrint(doc,"DU16 0x%04X,0x%04X,0x%04X\n",
                             S390XReadBE16(data),S390XReadBE16(data+2),S390XReadBE16(data+4)); break;
       }
@@ -332,6 +341,15 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
       case 0x14: DocPrint(doc,"CSY %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
       case 0x24: DocPrint(doc,"STMG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
       case 0x30: DocPrint(doc,"CSG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0x3E: DocPrint(doc,"CDSG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xE4: DocPrint(doc,"LANG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xE6: DocPrint(doc,"LAOG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xE7: DocPrint(doc,"LAXG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xE8: DocPrint(doc,"LAAG %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xF4: DocPrint(doc,"LAN %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xF6: DocPrint(doc,"LAO %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xF7: DocPrint(doc,"LAX %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
+      case 0xF8: DocPrint(doc,"LAA %%r%d,%%r%d,",r1,r3); S390XPrintMem(doc,d20,0,b2); DocPrint(doc,"\n"); break;
       default:   DocPrint(doc,"DU16 0x%04X,0x%04X,0x%04X\n",
                           S390XReadBE16(data),S390XReadBE16(data+2),S390XReadBE16(data+4)); break;
     }
@@ -344,6 +362,14 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
   }
   if (b0==0xEC && op2==0x46) {
     DocPrint(doc,"LOCGHI %%r%d,%d,%d\n",r1,S390XSext(S390XReadBE16(data+2),16),r2);
+    return data+6;
+  }
+  if (b0==0xEC && op2==0x70) {
+    DocPrint(doc,"CGIT %%r%d,%d,%d\n",r1,S390XSext(S390XReadBE16(data+2),16),(data[4]>>4)&15);
+    return data+6;
+  }
+  if (b0==0xE5 && b1==0x0A) {
+    DocPrint(doc,"MVCRL %d(%%r%d),%d(%%r%d)\n",S390XReadBE16(data+2)&0xFFF,(data[2]>>4)&15,S390XReadBE16(data+4)&0xFFF,(data[4]>>4)&15);
     return data+6;
   }
   if (b0==0xC6 && r2==0x2) {
@@ -401,6 +427,7 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
       case 0x8B: DocPrint(doc,"VSTRS %%v%d,%%v%d,%%v%d,%%v%d,%d,%d\n",v1,v2,v3,v4,data[2]&15,(data[3]>>4)&15); break;
       case 0x8F: DocPrint(doc,"VFMA %%v%d,%%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,v4,data[3]&15); break;
       case 0xA2: DocPrint(doc,"VML %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;
+      case 0x44: DocPrint(doc,"VGBM %%v%d,0x%04X\n",v1,S390XReadBE16(data+2)); break;
       case 0xB4: DocPrint(doc,"VGFM %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;
       case 0xBC: DocPrint(doc,"VGFMA %%v%d,%%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,v4,data[2]&15); break;
       case 0xF3: DocPrint(doc,"VA %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;

@@ -1,5 +1,26 @@
 #help_index "DolDoc/Misc"
 
+U8 hl_stop_non_alnum[256];
+U8 hl_stop_alnum[256];
+Bool hl_luts_inited=FALSE;
+
+U0 DocHighlightLutsInit()
+{
+  I64 c;
+  for (c=0;c<256;c++) {
+    if (Bt(char_bmp_alpha_numeric,c)) {
+      hl_stop_non_alnum[c]=1;
+      hl_stop_alnum[c]=0;
+    } else {
+      hl_stop_non_alnum[c]=0;
+      hl_stop_alnum[c]=1;
+    }
+  }
+  hl_stop_non_alnum[0]=1;
+  hl_stop_alnum[0]=1;
+  hl_luts_inited=TRUE;
+}
+
 CColorROPU32 highlight_hash_type_colors[HTt_TYPES_NUM]=
 	DOC_COLOR_EXPORT_SYS_SYM,0,DOC_COLOR_DEFINE_STR,DOC_COLOR_GLBL_VAR,
 	DOC_COLOR_CLASS,DOC_COLOR_KEYWORD,DOC_COLOR_FUN,0,0,DOC_COLOR_KEYWORD,
@@ -13,6 +34,8 @@ U32 *DocHighlight(CDocEntry *doc_e,U8 *src,I64 len,I64 _tmp_u32_attr)
   I64 ch,ch1,last_ch,tmp_u32_attr,mask_tmp_u32_attr=_tmp_u32_attr&0xFFFFF000,
 	comment_depth,brace_depth=s->brace_depth,paren_depth=s->paren_depth;
   CHash *tmph;
+  if (!hl_luts_inited) DocHighlightLutsInit();
+  Bool nul_term=(len>0 && !src[len]);
   switch (s->state) {
     case DOCSS_NORMAL:
 hl_normal:
@@ -70,9 +93,17 @@ hl_normal:
 	  if (!--len) goto hl_normal_done;
 	}
 	ptr=src;
-	while (len && Bt(char_bmp_alpha_numeric,*src)) {
-	  src++;
-	  len--;
+	if (nul_term && len) {
+	  U8 *id_end=ByteScanLut(src,hl_stop_alnum);
+	  I64 id_run=id_end-src;
+	  if (id_run>len) id_run=len;
+	  src+=id_run;
+	  len-=id_run;
+	} else {
+	  while (len && Bt(char_bmp_alpha_numeric,*src)) {
+	    src++;
+	    len--;
+	  }
 	}
 	ch=*src;
 	*src=0;
