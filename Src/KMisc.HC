@@ -371,9 +371,13 @@ public I64 ArraySize(U8 *ptr,I64 s_elem=firstsize)
 }
 
 public U0 CPURep(Bool full=FALSE)
-{//Report number of cores and the tick frequency.
-  full;
+{//Report number of cores, tick frequency, and live host rseq CPU/NUMA/mm_cid.
   "%03X Cores %6h?nHz\n",mp_cnt,ToF64(cnts.time_stamp_freq);
+  if (full) {
+    I64 rcpu=RseqCpuId;
+    if (rcpu>=0)
+      "Host CPU:%d NUMA Node:%d mm_cid:%d\n",rcpu,RseqNodeId,RseqMmCid;
+  }
 }
 
 public I64 GetTSC()

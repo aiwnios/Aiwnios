@@ -161,15 +161,33 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0xB980: DocPrint(doc,"NGR %%r%d,%%r%d\n",r1,r2); break;
         case 0xB981: DocPrint(doc,"OGR %%r%d,%%r%d\n",r1,r2); break;
         case 0xB982: DocPrint(doc,"XGR %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB983: DocPrint(doc,"FLOGR %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB984: DocPrint(doc,"LLGCR %%r%d,%%r%d\n",r1,r2); break;
         case 0xB986: DocPrint(doc,"MLGR %%r%d,%%r%d\n",r1,r2); break;
         case 0xB987: DocPrint(doc,"DLGR %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB90F: DocPrint(doc,"LRVGR %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB91F: DocPrint(doc,"LRVR %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB964: DocPrint(doc,"NNGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB965: DocPrint(doc,"OCGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB966: DocPrint(doc,"NOGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB968: DocPrint(doc,"CLZG %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB969: DocPrint(doc,"CTZG %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB96C: DocPrint(doc,"BEXTG %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB96D: DocPrint(doc,"BDEPG %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB975: DocPrint(doc,"OCRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB976: DocPrint(doc,"NORK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB9E1: DocPrint(doc,"POPCNT %%r%d,%%r%d,%d\n",r1,r2,r3); break;
         case 0xB9E2: DocPrint(doc,"LOCGR %%r%d,%%r%d,%d\n",r1,r2,r3); break;
+        case 0xB9E3: DocPrint(doc,"SELGR %%r%d,%%r%d,%%r%d,%d\n",r1,r2,r3,data[2]&15); break;
         case 0xB9E4: DocPrint(doc,"NGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB9E5: DocPrint(doc,"NCGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB9E6: DocPrint(doc,"OGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB9E7: DocPrint(doc,"XGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB9E8: DocPrint(doc,"AGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB9E9: DocPrint(doc,"SGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB9EC: DocPrint(doc,"MGRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
+        case 0xB9F0: DocPrint(doc,"SELR %%r%d,%%r%d,%%r%d,%d\n",r1,r2,r3,data[2]&15); break;
+        case 0xB9F5: DocPrint(doc,"NCRK %%r%d,%%r%d,%%r%d\n",r1,r2,r3); break;
         case 0xB91E: DocPrint(doc,"KMAC %%r%d,%%r%d\n",r1,r2); break;
         case 0xB929: DocPrint(doc,"KMA %%r%d,%%r%d,%%r%d\n",r1,r3,r2); break;
         case 0xB92C: DocPrint(doc,"PCC\n"); break;
@@ -197,7 +215,9 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0xB24E: DocPrint(doc,"SAR %%a%d,%%r%d\n",r1,r2); break;
         case 0xB24F: DocPrint(doc,"EAR %%r%d,%%a%d\n",r1,r2); break;
         case 0xB254: DocPrint(doc,"MVPG %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB257: DocPrint(doc,"CUSE %%r%d,%%r%d\n",r1,r2); break;
         case 0xB25E: DocPrint(doc,"SRST %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB263: DocPrint(doc,"CMPSC %%r%d,%%r%d\n",r1,r2); break;
         case 0xB27C: DocPrint(doc,"STCKF %d(%%r%d)\n",S390XReadBE16(data+2)&0xFFF,(data[2]>>4)&15); break;
         case 0xB2FA: DocPrint(doc,"NIAI %d,%d\n",r1,r2); break;
         default:     DocPrint(doc,"DU32 0x%08X\n",S390XReadBE32(data)); break;
@@ -271,6 +291,11 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0x36: DocPrint(doc,"PFD %d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x50: DocPrint(doc,"STY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x58: DocPrint(doc,"LY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x60: DocPrint(doc,"LXAB %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x62: DocPrint(doc,"LXAH %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x64: DocPrint(doc,"LXAF %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x66: DocPrint(doc,"LXAG %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
+        case 0x68: DocPrint(doc,"LXAQ %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x70: DocPrint(doc,"STHY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x71: DocPrint(doc,"LAY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
         case 0x72: DocPrint(doc,"STCY %%r%d,",r1); S390XPrintMem(doc,d20,x2,b2); DocPrint(doc,"\n"); break;
@@ -310,6 +335,11 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
       default:   DocPrint(doc,"DU16 0x%04X,0x%04X,0x%04X\n",
                           S390XReadBE16(data),S390XReadBE16(data+2),S390XReadBE16(data+4)); break;
     }
+    return data+6;
+  }
+  if (b0==0xEC && (op2==0x55 || op2==0x59)) {
+    DocPrint(doc,"%s %%r%d,%%r%d,%d,%d,%d\n",
+             op2==0x59 ? "RISBGN" : "RISBG",r1,r2,data[2],data[3],data[4]);
     return data+6;
   }
   if (b0==0xEC && op2==0x46) {
@@ -367,9 +397,12 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
       case 0x80: DocPrint(doc,"VFEE %%v%d,%%v%d,%%v%d,%d,%d\n",v1,v2,v3,(data[4]>>4)&15,(data[3]>>4)&15); break;
       case 0x81: DocPrint(doc,"VFENE %%v%d,%%v%d,%%v%d,%d,%d\n",v1,v2,v3,(data[4]>>4)&15,(data[3]>>4)&15); break;
       case 0x88: DocPrint(doc,"VEVAL %%v%d,%%v%d,%%v%d,%%v%d,0x%02X\n",v1,v2,v3,v4,data[3]); break;
+      case 0x89: DocPrint(doc,"VBLEND %%v%d,%%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,v4,data[2]&15); break;
       case 0x8B: DocPrint(doc,"VSTRS %%v%d,%%v%d,%%v%d,%%v%d,%d,%d\n",v1,v2,v3,v4,data[2]&15,(data[3]>>4)&15); break;
       case 0x8F: DocPrint(doc,"VFMA %%v%d,%%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,v4,data[3]&15); break;
       case 0xA2: DocPrint(doc,"VML %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;
+      case 0xB4: DocPrint(doc,"VGFM %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;
+      case 0xBC: DocPrint(doc,"VGFMA %%v%d,%%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,v4,data[2]&15); break;
       case 0xF3: DocPrint(doc,"VA %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;
       case 0xF7: DocPrint(doc,"VS %%v%d,%%v%d,%%v%d,%d\n",v1,v2,v3,(data[4]>>4)&15); break;
       default:   DocPrint(doc,"VX_0x%02X %%v%d,%%v%d,%%v%d\n",op2,v1,v2,v3); break;

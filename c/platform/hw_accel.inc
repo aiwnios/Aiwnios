@@ -23,6 +23,27 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include "air/sort.h"
+
+typedef struct { uint64_t k, v; } AiwnU64Pair;
+#define AIWN_U64_LT(a, b) ((a) < (b))
+#define AIWN_U64_GT(a, b) ((a) > (b))
+#define AIWN_I64_LT(a, b) ((a) < (b))
+#define AIWN_I64_GT(a, b) ((a) > (b))
+#define AIWN_PAIR_LT(a, b) ((a).k < (b).k)
+#define AIWN_PAIR_GT(a, b) ((a).k > (b).k)
+AIR_DEFINE_SORT(aiwn_sort_u64_asc,  uint64_t,    AIWN_U64_LT)
+AIR_DEFINE_SORT(aiwn_sort_u64_desc, uint64_t,    AIWN_U64_GT)
+AIR_DEFINE_SORT(aiwn_sort_i64_asc,  int64_t,     AIWN_I64_LT)
+AIR_DEFINE_SORT(aiwn_sort_i64_desc, int64_t,     AIWN_I64_GT)
+AIR_DEFINE_SORT(aiwn_sort_pair_asc, AiwnU64Pair, AIWN_PAIR_LT)
+AIR_DEFINE_SORT(aiwn_sort_pair_desc,AiwnU64Pair, AIWN_PAIR_GT)
+#undef AIWN_U64_LT
+#undef AIWN_U64_GT
+#undef AIWN_I64_LT
+#undef AIWN_I64_GT
+#undef AIWN_PAIR_LT
+#undef AIWN_PAIR_GT
 #include <stdlib.h>
 #include <string.h>
 
@@ -1152,14 +1173,6 @@ int64_t HwUpdateTree(uint64_t *tree16, int64_t leaf_idx, uint64_t *io_kv2) {
 /* Transparent hardware UPT (0x0102) 16-way tournament-tree merge for QSortI64 /
  * HwSortU64 / HwSortI64 when SORTL is unavailable (z10..z14) and keys fit in
  * 63-bit unsigned space (0 .. 0x7ffffffffffffffd). */
-static int aiwn_upt_cmp_u64_asc(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-  return (x > y) - (x < y);
-}
-static int aiwn_upt_cmp_u64_desc(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-  return (y > x) - (y < x);
-}
 static inline void aiwn_upt_run(uint64_t *tree16, uint64_t leaf_idx,
                                 uint64_t *key_io, uint64_t *val_io) {
   register uint64_t r0 __asm__("0") = *key_io;
@@ -1187,8 +1200,8 @@ static int aiwn_upt_sort_u64(uint64_t *arr, size_t n, int desc) {
     size_t cnt = n / 16u + (r < (n & 15u) ? 1u : 0u);
     pos[r] = base;
     end[r] = base + cnt;
-    qsort(arr + base, cnt, sizeof(uint64_t),
-          desc ? aiwn_upt_cmp_u64_desc : aiwn_upt_cmp_u64_asc);
+    if (desc) aiwn_sort_u64_desc(arr + base, cnt);
+    else      aiwn_sort_u64_asc(arr + base, cnt);
     base += cnt;
   }
   uint64_t tree[32] __attribute__((aligned(16)));
@@ -1321,23 +1334,6 @@ int64_t HwEval3(uint8_t *dst, const uint8_t *a, const uint8_t *b,
     dst[i] = r;
   }
   return hw;
-}
-
-static int aiwn_cmp_u64_asc(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-  return (x > y) - (x < y);
-}
-static int aiwn_cmp_u64_desc(const void *a, const void *b) {
-  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
-  return (y > x) - (y < x);
-}
-static int aiwn_cmp_i64_asc(const void *a, const void *b) {
-  int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-  return (x > y) - (x < y);
-}
-static int aiwn_cmp_i64_desc(const void *a, const void *b) {
-  int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
-  return (y > x) - (y < x);
 }
 
 int64_t HwPopCnt(uint64_t x) {
@@ -1514,7 +1510,8 @@ int64_t HwSortU64(uint64_t *arr, int64_t n, int64_t desc) {
   if (n >= 256 && aiwn_upt_sort_u64(arr, (size_t)n, desc != 0))
     return 1;
 #endif
-  qsort(arr, (size_t)n, sizeof(uint64_t), desc ? aiwn_cmp_u64_desc : aiwn_cmp_u64_asc);
+  if (desc) aiwn_sort_u64_desc(arr, (size_t)n);
+  else      aiwn_sort_u64_asc(arr, (size_t)n);
   return 0;
 }
 
@@ -1538,7 +1535,8 @@ int64_t HwSortI64(int64_t *arr, int64_t n, int64_t desc) {
       return 1;
   }
 #endif
-  qsort(arr, (size_t)n, sizeof(int64_t), desc ? aiwn_cmp_i64_desc : aiwn_cmp_i64_asc);
+  if (desc) aiwn_sort_i64_desc(arr, (size_t)n);
+  else      aiwn_sort_i64_asc(arr, (size_t)n);
   return 0;
 }
 
@@ -1548,7 +1546,8 @@ int64_t HwSortPairs(uint64_t *pairs, int64_t n, int64_t desc) {
   if (n > 32 && (((uintptr_t)pairs & 7u) == 0) &&
       aiwn_sortl_records(pairs, (size_t)n, 8, 8, desc != 0))
     return 1;
-  qsort(pairs, (size_t)n, 16, desc ? aiwn_cmp_u64_desc : aiwn_cmp_u64_asc);
+  if (desc) aiwn_sort_pair_desc((AiwnU64Pair *)pairs, (size_t)n);
+  else      aiwn_sort_pair_asc((AiwnU64Pair *)pairs, (size_t)n);
   return 0;
 }
 

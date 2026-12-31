@@ -743,6 +743,266 @@ struct CSlab {
 static CSlab *slab_code, *slab_data_node[AIWN_MAX_NUMA_NODES];
 static int64_t slab_init_lock;
 
+/* ---- Linux rseq_cs lock-free per-CPU slab freelist cache ----
+ * Small data slab blocks (orders 0..3: 512B..4KiB) bounce through a per-CPU
+ * singly-linked cache using kernel-assisted restartable sequences (rseq_cs):
+ * ZERO spinlocks, ZERO atomic RMWs, ONE plain store to commit pop or push.
+ * Cached blocks carry pags = -(100 + depth) <= -101 so slab_release() buddy
+ * coalescing (which checks buddy->pags == -(k+1) in [-20..-1]) never touches
+ * them, and depth stays strictly bounded to <= 16 blocks per (CPU, order). */
+#    if defined(__linux__) && defined(__GLIBC__) && !AIWN_ARCH_WASM &&         \
+        (defined(__x86_64__) || defined(__s390x__) || defined(__aarch64__)) && \
+        __has_include(<sys/rseq.h>)
+#      include <sys/rseq.h>
+#      define AIWN_MEM_RSEQ_SLAB 1
+#      define AIWN_RSEQ_SLAB_MAX_CPUS 256u
+#      define AIWN_RSEQ_SLAB_ORDERS   4
+#      define AIWN_RSEQ_SLAB_CAP      16
+extern void *RseqArea(void);
+_Static_assert(offsetof(CMemBlk, base) == 0, "rseq slab assumes base.next at off 0");
+_Static_assert(offsetof(struct rseq, cpu_id) == 4, "rseq cpu_id ABI offset");
+_Static_assert(offsetof(struct rseq, rseq_cs) == 8, "rseq rseq_cs ABI offset");
+#      if defined(__aarch64__)
+_Static_assert((uint32_t)RSEQ_SIG == 0xd428bc00u, "AArch64 RSEQ_SIG");
+#      else
+_Static_assert((uint32_t)RSEQ_SIG == 0x53053053u, "x64/s390x RSEQ_SIG");
+#      endif
+
+typedef struct __attribute__((aligned(64))) {
+  CMemBlk *head[AIWN_RSEQ_SLAB_ORDERS];
+} RseqSlabCpu;
+static RseqSlabCpu rseq_slab_cpus[AIWN_RSEQ_SLAB_MAX_CPUS];
+
+static inline CMemBlk *aiwn_rseq_slab_pop_once(CMemBlk **slot, struct rseq *rs,
+                                               uint32_t cpu) {
+  CMemBlk *head;
+  uint64_t tmp;
+#      if defined(__x86_64__)
+  __asm__ __volatile__(
+      ".pushsection __rseq_cs, \"aw\"\n\t"
+      ".balign 32\n\t"
+      "1:\n\t"
+      ".long 0, 0\n\t"
+      ".quad 2f, 3f - 2f, 4f\n\t"
+      ".popsection\n\t"
+      "leaq 1b(%%rip), %[tmp]\n\t"
+      "movq %[tmp], 8(%[rs])\n\t"
+      "2:\n\t"
+      "cmpl %[cpu], 4(%[rs])\n\t"
+      "jne 4f\n\t"
+      "movq (%[slot]), %[head]\n\t"
+      "testq %[head], %[head]\n\t"
+      "jz 3f\n\t"
+      "movq (%[head]), %[tmp]\n\t"
+      "movq %[tmp], (%[slot])\n\t"
+      "3:\n\t"
+      ".pushsection .text.rseq_abort, \"ax\"\n\t"
+      ".balign 4\n\t"
+      ".long 0x53053053\n\t"
+      "4:\n\t"
+      "movq $-1, %[head]\n\t"
+      "jmp 3b\n\t"
+      ".popsection\n\t"
+      : [head] "=&r"(head), [tmp] "=&r"(tmp)
+      : [slot] "r"(slot), [rs] "r"(rs), [cpu] "r"(cpu)
+      : "memory", "cc");
+#      elif defined(__s390x__)
+  __asm__ __volatile__(
+      ".pushsection __rseq_cs, \"aw\"\n\t"
+      ".balign 32\n\t"
+      "1:\n\t"
+      ".long 0, 0\n\t"
+      ".quad 2f, 3f - 2f, 4f\n\t"
+      ".popsection\n\t"
+      "larl %[tmp], 1b\n\t"
+      "stg %[tmp], 8(%[rs])\n\t"
+      "2:\n\t"
+      "cl %[cpu], 4(%[rs])\n\t"
+      "jne 4f\n\t"
+      "lg %[head], 0(%[slot])\n\t"
+      "ltgr %[head], %[head]\n\t"
+      "jz 3f\n\t"
+      "lg %[tmp], 0(%[head])\n\t"
+      "stg %[tmp], 0(%[slot])\n\t"
+      "3:\n\t"
+      ".pushsection .text.rseq_abort, \"ax\"\n\t"
+      ".balign 4\n\t"
+      ".long 0x53053053\n\t"
+      "4:\n\t"
+      "lghi %[head], -1\n\t"
+      "jg 3b\n\t"
+      ".popsection\n\t"
+      : [head] "=&a"(head), [tmp] "=&d"(tmp)
+      : [slot] "a"(slot), [rs] "a"(rs), [cpu] "d"(cpu)
+      : "memory", "cc");
+#      elif defined(__aarch64__)
+  __asm__ __volatile__(
+      ".pushsection __rseq_cs, \"aw\"\n\t"
+      ".balign 32\n\t"
+      "1:\n\t"
+      ".long 0, 0\n\t"
+      ".quad 2f, 3f - 2f, 4f\n\t"
+      ".popsection\n\t"
+      "adrp %[tmp], 1b\n\t"
+      "add %[tmp], %[tmp], :lo12:1b\n\t"
+      "str %[tmp], [%[rs], #8]\n\t"
+      "2:\n\t"
+      "ldr %w[tmp], [%[rs], #4]\n\t"
+      "cmp %w[tmp], %w[cpu]\n\t"
+      "b.eq 5f\n\t"
+      "b 4f\n\t"
+      "5:\n\t"
+      "ldr %[head], [%[slot]]\n\t"
+      "cbz %[head], 3f\n\t"
+      "ldr %[tmp], [%[head]]\n\t"
+      "str %[tmp], [%[slot]]\n\t"
+      "3:\n\t"
+      ".pushsection .text.rseq_abort, \"ax\"\n\t"
+      ".balign 4\n\t"
+      ".long 0xd428bc00\n\t"
+      "4:\n\t"
+      "mov %[head], #-1\n\t"
+      "b 3b\n\t"
+      ".popsection\n\t"
+      : [head] "=&r"(head), [tmp] "=&r"(tmp)
+      : [slot] "r"(slot), [rs] "r"(rs), [cpu] "r"(cpu)
+      : "memory", "cc");
+#      endif
+  return head;
+}
+
+static inline int aiwn_rseq_slab_push_once(CMemBlk **slot, CMemBlk *blk,
+                                           struct rseq *rs, uint32_t cpu) {
+  int ok;
+  uint64_t tmp;
+#      if defined(__x86_64__)
+  __asm__ __volatile__(
+      ".pushsection __rseq_cs, \"aw\"\n\t"
+      ".balign 32\n\t"
+      "1:\n\t"
+      ".long 0, 0\n\t"
+      ".quad 2f, 3f - 2f, 4f\n\t"
+      ".popsection\n\t"
+      "leaq 1b(%%rip), %[tmp]\n\t"
+      "movq %[tmp], 8(%[rs])\n\t"
+      "2:\n\t"
+      "cmpl %[cpu], 4(%[rs])\n\t"
+      "jne 4f\n\t"
+      "movl $1, %[ok]\n\t"
+      "movq (%[slot]), %[tmp]\n\t"
+      "movq %[tmp], (%[blk])\n\t"
+      "movq %[blk], (%[slot])\n\t"
+      "3:\n\t"
+      ".pushsection .text.rseq_abort, \"ax\"\n\t"
+      ".balign 4\n\t"
+      ".long 0x53053053\n\t"
+      "4:\n\t"
+      "xorl %[ok], %[ok]\n\t"
+      "jmp 3b\n\t"
+      ".popsection\n\t"
+      : [ok] "=&r"(ok), [tmp] "=&r"(tmp)
+      : [slot] "r"(slot), [blk] "r"(blk), [rs] "r"(rs), [cpu] "r"(cpu)
+      : "memory", "cc");
+#      elif defined(__s390x__)
+  __asm__ __volatile__(
+      ".pushsection __rseq_cs, \"aw\"\n\t"
+      ".balign 32\n\t"
+      "1:\n\t"
+      ".long 0, 0\n\t"
+      ".quad 2f, 3f - 2f, 4f\n\t"
+      ".popsection\n\t"
+      "larl %[tmp], 1b\n\t"
+      "stg %[tmp], 8(%[rs])\n\t"
+      "2:\n\t"
+      "cl %[cpu], 4(%[rs])\n\t"
+      "jne 4f\n\t"
+      "lhi %[ok], 1\n\t"
+      "lg %[tmp], 0(%[slot])\n\t"
+      "stg %[tmp], 0(%[blk])\n\t"
+      "stg %[blk], 0(%[slot])\n\t"
+      "3:\n\t"
+      ".pushsection .text.rseq_abort, \"ax\"\n\t"
+      ".balign 4\n\t"
+      ".long 0x53053053\n\t"
+      "4:\n\t"
+      "lhi %[ok], 0\n\t"
+      "jg 3b\n\t"
+      ".popsection\n\t"
+      : [ok] "=&d"(ok), [tmp] "=&d"(tmp)
+      : [slot] "a"(slot), [blk] "a"(blk), [rs] "a"(rs), [cpu] "d"(cpu)
+      : "memory", "cc");
+#      elif defined(__aarch64__)
+  __asm__ __volatile__(
+      ".pushsection __rseq_cs, \"aw\"\n\t"
+      ".balign 32\n\t"
+      "1:\n\t"
+      ".long 0, 0\n\t"
+      ".quad 2f, 3f - 2f, 4f\n\t"
+      ".popsection\n\t"
+      "adrp %[tmp], 1b\n\t"
+      "add %[tmp], %[tmp], :lo12:1b\n\t"
+      "str %[tmp], [%[rs], #8]\n\t"
+      "2:\n\t"
+      "ldr %w[tmp], [%[rs], #4]\n\t"
+      "cmp %w[tmp], %w[cpu]\n\t"
+      "b.eq 5f\n\t"
+      "b 4f\n\t"
+      "5:\n\t"
+      "mov %w[ok], #1\n\t"
+      "ldr %[tmp], [%[slot]]\n\t"
+      "str %[tmp], [%[blk]]\n\t"
+      "str %[blk], [%[slot]]\n\t"
+      "3:\n\t"
+      ".pushsection .text.rseq_abort, \"ax\"\n\t"
+      ".balign 4\n\t"
+      ".long 0xd428bc00\n\t"
+      "4:\n\t"
+      "mov %w[ok], #0\n\t"
+      "b 3b\n\t"
+      ".popsection\n\t"
+      : [ok] "=&r"(ok), [tmp] "=&r"(tmp)
+      : [slot] "r"(slot), [blk] "r"(blk), [rs] "r"(rs), [cpu] "r"(cpu)
+      : "memory", "cc");
+#      endif
+  return ok;
+}
+
+static inline CMemBlk *aiwn_rseq_slab_pop(int k, int64_t pags) {
+  struct rseq *rs = (struct rseq *)RseqArea();
+  if (!rs) return NULL;
+  for (int tries = 0; tries < 4; tries++) {
+    int32_t cid = (int32_t)__atomic_load_n(&rs->cpu_id, __ATOMIC_RELAXED);
+    if (cid < 0 || (uint32_t)cid >= AIWN_RSEQ_SLAB_MAX_CPUS) return NULL;
+    CMemBlk *b = aiwn_rseq_slab_pop_once(&rseq_slab_cpus[cid].head[k], rs,
+                                         (uint32_t)cid);
+    if (b == (CMemBlk *)(intptr_t)-1) continue;
+    if (b) {
+      b->pags = pags;
+      b->order = k;
+    }
+    return b;
+  }
+  return NULL;
+}
+
+static inline int aiwn_rseq_slab_push(CMemBlk *blk, int k) {
+  struct rseq *rs = (struct rseq *)RseqArea();
+  if (!rs) return 0;
+  for (int tries = 0; tries < 4; tries++) {
+    int32_t cid = (int32_t)__atomic_load_n(&rs->cpu_id, __ATOMIC_RELAXED);
+    if (cid < 0 || (uint32_t)cid >= AIWN_RSEQ_SLAB_MAX_CPUS) return 0;
+    CMemBlk **slot = &rseq_slab_cpus[cid].head[k];
+    CMemBlk *cur = __atomic_load_n(slot, __ATOMIC_RELAXED);
+    int64_t depth = cur ? -(cur->pags + 100) : 0;
+    if (depth >= AIWN_RSEQ_SLAB_CAP) return 0;
+    blk->pags = -(100 + depth + 1);
+    blk->order = k;
+    if (aiwn_rseq_slab_push_once(slot, blk, rs, (uint32_t)cid)) return 1;
+  }
+  return 0;
+}
+#    endif /* AIWN_MEM_RSEQ_SLAB */
+
 #    if AIWN_ARCH_E2K
 // Slabs are never unmapped. A published address range proves only that
 // the page is mapped (as msync would), not that an allocation is live.
@@ -806,6 +1066,15 @@ static CMemBlk *slab_carve(int is_code, int64_t pags, CSlab **out_s) {
   // The bounds checker demands that every allocation live below 2GiB, but
   // the data slab is a full 64-bit mapping.  Let legacy handle that mode.
   P(bc_enable && !is_code, NULL);
+#    ifdef AIWN_MEM_RSEQ_SLAB
+  if (!is_code && k < AIWN_RSEQ_SLAB_ORDERS) {
+    CMemBlk *fast = aiwn_rseq_slab_pop(k, pags);
+    if (fast) {
+      *out_s = (CSlab *)fast->slab;
+      return fast;
+    }
+  }
+#    endif
 
   int node = is_code ? 0 : mem_current_numa_node();
   CMemBlk *r = NULL;
@@ -878,6 +1147,11 @@ static void slab_release(CMemBlk *blk) {
   CSlab *s = (CSlab *)blk->slab;
   int64_t k = blk->order, off = (char *)blk - s->base;
   PV(k < 0 || k >= 20);
+#    ifdef AIWN_MEM_RSEQ_SLAB
+  if (!s->is_code && k < AIWN_RSEQ_SLAB_ORDERS &&
+      aiwn_rseq_slab_push(blk, (int)k))
+    return;
+#    endif
   while (mem_lock_test_set(&s->lock, 0)) PAUSE;
   int64_t bumped = s->bump - s->base;
   /* Never merge past the top order (19): a merged order-20 run has no free

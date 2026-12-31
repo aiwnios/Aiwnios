@@ -255,85 +255,51 @@ int64_t mp_cnt(void) {
 #    if !AIWN_ARCH_E2K
 #    include <errno.h>
 #    if defined(__APPLE__)
-/* The old weak ulock fallback signalled with a different mutex from the
-   waiter, and initialized the condition after spawning the thread. Keep the
-   pending wake and wait predicate under one mutex; wakes before sleep count. */
-static pthread_once_t apple_wake_once = PTHREAD_ONCE_INIT;
-
-static void AppleWakeInit(void) {
-  DO(ARRAY_LEN(cores),
-     pthread_mutex_init(&cores[i].wake_mutex, NULL);
-     pthread_cond_init(&cores[i].wake_cond, NULL));
-}
-
-static void AppleBlockBreak(sigset_t *old) {
-  sigset_t set;
-  sigemptyset(&set);
-  sigaddset(&set, SIGUSR1);
-  pthread_sigmask(SIG_BLOCK, &set, old);
-}
-
-void MPSleepHP(int64_t us) {
-  sigset_t old;
-  AppleBlockBreak(&old);
-  pthread_once(&apple_wake_once, AppleWakeInit);
-  CCPU *c = &cores[core_num];
-  pthread_mutex_lock(&c->wake_mutex);
-  if (!c->wake_pending && us > 0) {
-    struct timespec until;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += us / 1000000;
-    until.tv_nsec += (us % 1000000) * 1000;
-    if (until.tv_nsec >= 1000000000) {
-      until.tv_sec++;
-      until.tv_nsec -= 1000000000;
-    }
-    while (!c->wake_pending &&
-           pthread_cond_timedwait(&c->wake_cond, &c->wake_mutex, &until) == 0) {
-    }
-  }
-  c->wake_pending = false;
-  pthread_mutex_unlock(&c->wake_mutex);
-  pthread_sigmask(SIG_SETMASK, &old, NULL);
-}
-
-void MPAwake(int64_t core) {
-  PV(core < 0 || core >= (int64_t)ARRAY_LEN(cores));
-  sigset_t old;
-  AppleBlockBreak(&old);
-  pthread_once(&apple_wake_once, AppleWakeInit);
-  CCPU *c = &cores[core];
-  pthread_mutex_lock(&c->wake_mutex);
-  c->wake_pending = true;
-  pthread_cond_signal(&c->wake_cond);
-  pthread_mutex_unlock(&c->wake_mutex);
-  pthread_sigmask(SIG_SETMASK, &old, NULL);
-}
-#    else
+/* XNU ulock futex syscall (macOS 10.12+, used by libc++/libdispatch/Go/Rust).
+ * Async-signal-safe and lock-free in the uncontended fast path; timeout is in
+ * microseconds (0 = infinite, so callers always pass >= 1). */
+#      define AIWN_UL_COMPARE_AND_WAIT 1u
+extern int __ulock_wait(uint32_t operation, void *addr, uint64_t value,
+                        uint32_t timeout);
+extern int __ulock_wake(uint32_t operation, void *addr, uint64_t wake_value);
+#    endif
 /* Single-word 3-state sleep/wake protocol (0 = idle/running, 1 = waiting in
- * futex, 2 = pending wake).  Replacing the two-flag dance eliminates the
+ * futex/ulock, 2 = pending wake).  Replacing the two-flag dance eliminates the
  * lost-wakeup window where a waker saw no waiter right before the sleeper
- * armed the futex and blocked.  Resetting to 0 with ACQ_REL synchronizes any
- * work published alongside a late wake before the caller re-polls its queue. */
-static inline void mp_futex_wait(int *state, int expected,
+ * armed the wait word and blocked.  Resetting to 0 with ACQ_REL synchronizes
+ * any work published alongside a late wake before the caller re-polls its queue. */
+static inline void mp_futex_wait(int *state, int expected, int64_t us,
                                  const struct timespec *ts) {
-#      if defined(__OpenBSD__)
+#      if defined(__APPLE__)
+  (void)ts;
+  uint32_t timeout_us = us > (int64_t)UINT32_MAX ? UINT32_MAX
+                                                 : (us > 0 ? (uint32_t)us : 1u);
+  (void)__ulock_wait(AIWN_UL_COMPARE_AND_WAIT, state,
+                     (uint64_t)(uint32_t)expected, timeout_us);
+#      elif defined(__OpenBSD__)
+  (void)us;
   futex((volatile uint32_t *)state, FUTEX_WAIT, expected, ts, NULL);
 #      elif defined(__linux__)
+  (void)us;
   syscall(SYS_futex, state, FUTEX_WAIT_PRIVATE, expected, ts, NULL, 0);
 #      elif defined(__NetBSD__)
+  (void)us;
   syscall(SYS___futex, state, FUTEX_WAIT, expected, ts, NULL, 0, 0);
 #      elif defined(__FreeBSD__)
+  (void)us;
   _umtx_op(state, UMTX_OP_WAIT, (unsigned long)expected, NULL, (void *)ts);
 #      else
   (void)state;
   (void)expected;
+  (void)us;
   nanosleep(ts, NULL);
 #      endif
 }
 
 static inline void mp_futex_wake(int *state) {
-#      if defined(__OpenBSD__)
+#      if defined(__APPLE__)
+  (void)__ulock_wake(AIWN_UL_COMPARE_AND_WAIT, state, 0);
+#      elif defined(__OpenBSD__)
   futex((volatile uint32_t *)state, FUTEX_WAKE, 1, NULL, NULL);
 #      elif defined(__linux__)
   syscall(SYS_futex, state, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
@@ -346,14 +312,14 @@ static inline void mp_futex_wake(int *state) {
 #      endif
 }
 
-void MPSleepHP(int64_t ns) {
-  PV(ns <= 0);
+void MPSleepHP(int64_t us) {
+  PV(us <= 0);
   int *state = &cores[core_num].wake_futex;
   if (__atomic_exchange_n(state, 1, __ATOMIC_ACQ_REL) != 2) {
     struct timespec ts = {0};
-    ts.tv_nsec = (ns % 1000000) * 1000U;
-    ts.tv_sec = ns / 1000000;
-    mp_futex_wait(state, 1, &ts);
+    ts.tv_nsec = (us % 1000000) * 1000U;
+    ts.tv_sec = us / 1000000;
+    mp_futex_wait(state, 1, us, &ts);
   }
   __atomic_exchange_n(state, 0, __ATOMIC_ACQ_REL);
 }
@@ -364,7 +330,6 @@ void MPAwake(int64_t core) {
   if (__atomic_exchange_n(state, 2, __ATOMIC_ACQ_REL) == 1)
     mp_futex_wake(state);
 }
-#    endif
 void __ShutdownCore(int core) {
   PV(core < 0 || core >= (int)ARRAY_LEN(cores));
 #    ifndef POOP_TLS

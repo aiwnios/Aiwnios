@@ -4159,6 +4159,10 @@ import I64 GrDepthHLineSpan(U8 *dst,I32 *depth,I64 count,I64 z,I64 dz,U64 color_
 import I64 GrDepthVLineSpan(U8 *dst,I32 *depth,I64 count,I64 z,I64 dz,U64 stride_color_flags);
 import U8 *StrFirstOcc(U8 *src,U8 *marker);
 import U8 *StrUtil(U8 *_src,I64 flags);
+import U8 *RseqArea();
+import I64 RseqCpuId();
+import I64 RseqNodeId();
+import I64 RseqMmCid();
 import U8 *StrIMatch(U8 *needle,U8 *heystack) ;
 import U0 WriteProtectMemCpy(U8*,U8*,I64);
 import I64 MSize(U8i *);

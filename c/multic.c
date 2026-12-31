@@ -443,11 +443,6 @@ typedef struct {
   struct tib *otib;
   pid_t tid;
 #    endif
-#    ifdef __APPLE__
-  pthread_mutex_t wake_mutex;
-  pthread_cond_t wake_cond;
-  bool wake_pending;
-#    endif
 } CCPU;
 
 #    if !AIWN_ARCH_E2K
