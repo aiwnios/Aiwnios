@@ -38,6 +38,14 @@ public I64 GrFillPoly3(CDC *dc=0,I64 n,CD3I32 *poly)
   }
   if (dc->flags&DCF_JUST_MIRROR)
     return res;
+  if (n>=16 && (dc->flags&DCF_TRANSFORMATION) && dc->transform==&DCTransform) {
+    CD3I32 *tpoly=MAlloc(sizeof(CD3I32)*n);
+    Mat4x4BatchI32(dc->r,dc->x,dc->y,dc->z,n,poly,tpoly);
+    for (i=1;i<n-1;i++)
+      res+=GrFillTri0(dc,&tpoly[0],&tpoly[i],&tpoly[i+1]);
+    Free(tpoly);
+    return res;
+  }
   for (i=1;i<n-1;i++) {
     j=i-1;
     if (i==1) {
@@ -261,6 +269,40 @@ public I64 Gr3Mesh(CDC *dc=0,I64 vertex_cnt,CD3I32 *p,
   I64 i,x,y,z,res=0;
   CD3I32 *pt,*pt_sym,*p_sym,*dst;
   CMeshTri *tri_sym=tri;
+  Bool fast_ok=!(dc->flags&(DCF_LOCATE_NEAREST|DCF_RECORD_EXTENTS|DCF_DONT_DRAW)) &&
+      dc->lighting==&DCLighting &&
+      dc->width<4096 && dc->height<4096 && dc->width_internal<4096;
+  U8 *fbody=dc->body;
+  I32 *fdepth=dc->depth_buf;
+  I64 fw=dc->width,fh=dc->height,fsx=0,fsy=0,fsz=0;
+  CTask *wt;
+  if (fast_ok && (dc->flags & DCF_SCRN_BITMAP)) {
+    wt=dc->win_task;
+    if (wt && (wt->next_task==sys_winmgr_task || (dc->flags&DCF_ON_TOP))) {
+      I64 cl=wt->pix_left,ct=wt->pix_top;
+      I64 cr=MinI64(wt->pix_right+1,dc->width);
+      I64 cb=MinI64(wt->pix_bottom+1,dc->height);
+      if (cl>=0 && ct>=0 && cr>cl && cb>ct) {
+        I64 off=ct*dc->width_internal+cl;
+        fbody=dc->body+off;
+        if (fdepth) fdepth+=off;
+        fw=cr-cl; fh=cb-ct;
+        fsx=wt->scroll_x; fsy=wt->scroll_y; fsz=wt->scroll_z;
+      } else
+        fast_ok=FALSE;
+    } else
+      fast_ok=FALSE;
+  }
+  if (fast_ok && GrBatchActive && (dc->flags&DCF_TRANSFORMATION) &&
+      !(dc->flags&DCF_SYMMETRY) && dc->transform==&DCTransform) {
+    I64 bdesc[11];
+    bdesc[0]=fbody; bdesc[1]=fdepth; bdesc[2]=dc->r;
+    bdesc[3]=dc->x+fsx; bdesc[4]=dc->y+fsy; bdesc[5]=dc->z+fsz;
+    bdesc[6]=p; bdesc[7]=tri; bdesc[8]=&dc->ls;
+    bdesc[9]=dc->width_internal|(fw<<12)|(fh<<24)|(tri_cnt<<36);
+    bdesc[10]=vertex_cnt;
+    if (GrBatchSubmitDesc(bdesc)>=0) return 0;
+  }
   if (dc->flags&DCF_TRANSFORMATION) {
     dst=pt=MAlloc(sizeof(CD3I32)*vertex_cnt);
     if (vertex_cnt>=16 && dc->transform==&DCTransform) {
@@ -295,10 +337,15 @@ public I64 Gr3Mesh(CDC *dc=0,I64 vertex_cnt,CD3I32 *p,
     if (dc->flags&DCF_JUST_MIRROR)
       goto mesh_done;
   }
-  for (i=0;i<tri_cnt;i++,tri++) {
-    (*dc->lighting)(dc,&p[tri->nums[0]],&p[tri->nums[1]],
-	  &p[tri->nums[2]],tri->color);
-    res+=GrFillTri0(dc,&p[tri->nums[0]],&p[tri->nums[1]],&p[tri->nums[2]]);
+  if (fast_ok && !fsx && !fsy && !fsz) {
+    U64 dims_tri=dc->width_internal|(fw<<12)|(fh<<24)|(tri_cnt<<36);
+    res+=Gr3MeshFast(fbody,fdepth,dims_tri,p,tri,&dc->ls);
+  } else {
+    for (i=0;i<tri_cnt;i++,tri++) {
+      (*dc->lighting)(dc,&p[tri->nums[0]],&p[tri->nums[1]],
+	    &p[tri->nums[2]],tri->color);
+      res+=GrFillTri0(dc,&p[tri->nums[0]],&p[tri->nums[1]],&p[tri->nums[2]]);
+    }
   }
 mesh_done:
   dc->color=old_color;

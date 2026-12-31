@@ -1431,6 +1431,41 @@ public I64 GrFillTri0(CDC *dc=0,CD3I32 *p1,CD3I32 *p2,CD3I32 *p4)
   I64 x1,x2,y1,y2,z1,z2,dx1,dy1,dz1,dx2,dy2,dz2,res=0,i,min,max;
   CTask *win_task;
   if(!dc) dc=gr.dc;
+  if (!(dc->flags&(DCF_LOCATE_NEAREST|DCF_RECORD_EXTENTS|DCF_DONT_DRAW)) &&
+      dc->width<2048 && dc->height<2048 && dc->width_internal<2048 &&
+      (dc->color.c0.rop==ROPB_EQU||dc->color.c0.rop==ROPB_MONO||dc->color.c0.rop==ROPB_XOR)) {
+    U8 *fbody=dc->body;
+    I32 *fdepth=dc->depth_buf;
+    I64 fw=dc->width,fh=dc->height;
+    Bool tri_fast=TRUE;
+    if (dc->flags & DCF_SCRN_BITMAP) {
+      win_task=dc->win_task;
+      if (win_task && (win_task->next_task==sys_winmgr_task || (dc->flags&DCF_ON_TOP)) &&
+          !win_task->scroll_x && !win_task->scroll_y && !win_task->scroll_z) {
+        I64 cl=win_task->pix_left,ct=win_task->pix_top;
+        I64 cr=MinI64(win_task->pix_right+1,dc->width);
+        I64 cb=MinI64(win_task->pix_bottom+1,dc->height);
+        if (cl>=0 && ct>=0 && cr>cl && cb>ct) {
+          I64 off=ct*dc->width_internal+cl;
+          fbody=dc->body+off;
+          if (fdepth) fdepth+=off;
+          fw=cr-cl; fh=cb-ct;
+        } else
+          tri_fast=FALSE;
+      } else
+        tri_fast=FALSE;
+    }
+    if (tri_fast) {
+      if (GrBatchActive) GrBatchFlush;
+      U64 dc_pk=dc->width_internal|(fw<<11)|(fh<<22)|
+                (dc->color.c0.color<<33)|(dc->color.c1.color<<41)|
+                (((dc->color.c1.rop&ROPBF_DITHER)!=0)<<49)|
+                ((dc->color.c0.rop==ROPB_XOR)<<50)|
+                (((dc->color.c1.rop&ROPBF_PROBABILITY_DITHER)!=0)<<51)|
+                ((dc->dither_probability_u16>>4)<<52);
+      return GrFillTri0Fast(fbody,fdepth,dc_pk,p1,p2,p4);
+    }
+  }
   if (AbsI64(p1->y-p2->y)+AbsI64(p1->y-p4->y)<=
 	AbsI64(p1->x-p2->x)+AbsI64(p1->x-p4->x)) {
 //p1 is min x

@@ -44,7 +44,9 @@ U0 GrUpdateTaskWin(CTask *task)
     if (TaskValidate(task)) {
       if (draw_it=task->draw_it) {
 	dc=DCAlias(gr.dc2,task);
+	GrBatchBegin;
 	(*draw_it)(task,dc);
+	GrBatchEnd;
 	DCDel(dc);
       }
       if (TaskValidate(task)) {
@@ -309,24 +311,8 @@ U0 GrUpdateTextFG()
 
 U0 DCBlotColor8(CDC *dc,CDC *img)
 {
-  U64  *src=img->body,*b0=dc->body;
-  U64 j,k,d0=img->width_internal*img->height/8;
-  U64 mask,mask2;
-  for (k=0;k<d0;k++) {
-    j=*src++;
-    //Transparent is 0xff,if we take the upper 4 bits and invert them we
-    //get a mask
-    mask=(j&0xf0f0f0f0F0F0F0F0)>>4;
-    //num^0 == num (upper 4 is 0 if regular COLOR)
-    //0xf^0xf == 0  (upper 4 is 0xf if TRANSPARENT)
-    j=j^mask;
-    //If both dst and src are TRANSPARENT,keep the upper 0xf
-    mask2=*b0&0xf0f0f0f0F0F0F0F0&j;
-    //Discard(&0) the things from our dest image
-    //Keep(&15) the items from our *img*
-    *b0=(((j&~mask)|(*b0&mask))&0x0f0f0f0f0F0F0F0F)|mask2;
-    b0++;
-  }
+  if (GrBatchActive) GrBatchFlush;
+  BlitKey8(dc->body,img->body,img->width_internal*img->height,TRANSPARENT);
 }
 
 U8 term_colors[16]={
@@ -432,8 +418,14 @@ Bool GrUpdateScrn()
   if (0) //if text mode
     ;//GrUpdateTasks; TODO RESTORE
   else {
-    GrUpdateTextBG;
-    GrUpdateTextFG;
+    if (!gr.pan_text_x && !gr.pan_text_y && !gr.hide_col && !gr.hide_row) {
+      GrUpdateTextLayerFast(gr.dc2->body,gr.dc2->width_internal,gr.text_base,
+                            text.font,gr.to_8_colors,
+                            TEXT_COLS|(TEXT_ROWS<<16)|(Blink(2.5)<<32));
+    } else {
+      GrUpdateTextBG;
+      GrUpdateTextFG;
+    }
     DCBlotColor8(gr.dc2,gr.dc);
     GrUpdateTasks;
   }

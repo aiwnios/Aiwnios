@@ -192,44 +192,66 @@ public U0 Sprite3(CDC *dc=0,I64 x,I64 y,I64 z,U8 *elems,
 	Free(p);
 	break;
       case SPT_MESH:
-	p2=p=MAlloc(tmpg->mu.vertex_cnt*sizeof(CD3I32));
-	MemCpy(p,&tmpg->mu.u,tmpg->mu.vertex_cnt*sizeof(CD3I32));
-	for (i=0;i<tmpg->mu.vertex_cnt;i++,p2++) {
-	  p2->x+=x;
-	  p2->y+=y;
-	  p2->z+=z;
+	if (!x && !y && !z) {
+	  Gr3Mesh(dc,tmpg->mu.vertex_cnt,&tmpg->mu.u,tmpg->mu.tri_cnt,
+	        (&tmpg->mu.u)(U8 *)+sizeof(CD3I32)*tmpg->mu.vertex_cnt);
+	} else if ((dc->flags&DCF_TRANSFORMATION) && dc->transform==&DCTransform) {
+	  I64 svx=dc->x,svy=dc->y,svz=dc->z;
+	  dc->x+=(dc->r[0]*x+dc->r[1]*y+dc->r[2]*z)>>32;
+	  dc->y+=(dc->r[4]*x+dc->r[5]*y+dc->r[6]*z)>>32;
+	  dc->z+=(dc->r[8]*x+dc->r[9]*y+dc->r[10]*z)>>32;
+	  Gr3Mesh(dc,tmpg->mu.vertex_cnt,&tmpg->mu.u,tmpg->mu.tri_cnt,
+	        (&tmpg->mu.u)(U8 *)+sizeof(CD3I32)*tmpg->mu.vertex_cnt);
+	  dc->x=svx; dc->y=svy; dc->z=svz;
+	} else {
+	  p2=p=MAlloc(tmpg->mu.vertex_cnt*sizeof(CD3I32));
+	  MemCpy(p,&tmpg->mu.u,tmpg->mu.vertex_cnt*sizeof(CD3I32));
+	  for (i=0;i<tmpg->mu.vertex_cnt;i++,p2++) {
+	    p2->x+=x; p2->y+=y; p2->z+=z;
+	  }
+	  Gr3Mesh(dc,tmpg->mu.vertex_cnt,p,tmpg->mu.tri_cnt,
+	        (&tmpg->mu.u)(U8 *)+sizeof(CD3I32)*tmpg->mu.vertex_cnt);
+	  if (GrBatchActive) GrBatchFlush;
+	  Free(p);
 	}
-	Gr3Mesh(dc,tmpg->mu.vertex_cnt,p,tmpg->mu.tri_cnt,
-	      (&tmpg->mu.u)(U8 *)+sizeof(CD3I32)*tmpg->mu.vertex_cnt);
-	Free(p);
 	break;
       case SPT_SHIFTABLE_MESH:
 	if (dc->flags&DCF_TRANSFORMATION) {
-	  dc->x+=tmpg->pmu.x;
-	  dc->y+=tmpg->pmu.y;
-	  dc->z+=tmpg->pmu.z;
-	  x1=x;
-	  y1=y;
-	  z1=z;
+	  I64 svx2=dc->x,svy2=dc->y,svz2=dc->z;
+	  dc->x+=tmpg->pmu.x; dc->y+=tmpg->pmu.y; dc->z+=tmpg->pmu.z;
+	  if (!x && !y && !z) {
+	    Gr3Mesh(dc,tmpg->pmu.vertex_cnt,&tmpg->pmu.u,tmpg->pmu.tri_cnt,
+	          (&tmpg->pmu.u)(U8 *)+sizeof(CD3I32)*tmpg->pmu.vertex_cnt);
+	  } else if (dc->transform==&DCTransform) {
+	    dc->x+=(dc->r[0]*x+dc->r[1]*y+dc->r[2]*z)>>32;
+	    dc->y+=(dc->r[4]*x+dc->r[5]*y+dc->r[6]*z)>>32;
+	    dc->z+=(dc->r[8]*x+dc->r[9]*y+dc->r[10]*z)>>32;
+	    Gr3Mesh(dc,tmpg->pmu.vertex_cnt,&tmpg->pmu.u,tmpg->pmu.tri_cnt,
+	          (&tmpg->pmu.u)(U8 *)+sizeof(CD3I32)*tmpg->pmu.vertex_cnt);
+	  } else {
+	    p2=p=MAlloc(tmpg->pmu.vertex_cnt*sizeof(CD3I32));
+	    MemCpy(p,&tmpg->pmu.u,tmpg->pmu.vertex_cnt*sizeof(CD3I32));
+	    for (i=0;i<tmpg->pmu.vertex_cnt;i++,p2++) { p2->x+=x; p2->y+=y; p2->z+=z; }
+	    Gr3Mesh(dc,tmpg->pmu.vertex_cnt,p,tmpg->pmu.tri_cnt,
+	          (&tmpg->pmu.u)(U8 *)+sizeof(CD3I32)*tmpg->pmu.vertex_cnt);
+	    if (GrBatchActive) GrBatchFlush;
+	    Free(p);
+	  }
+	  dc->x=svx2; dc->y=svy2; dc->z=svz2;
 	} else {
-	  x1=tmpg->pmu.x+x;
-	  y1=tmpg->pmu.y+y;
-	  z1=tmpg->pmu.z+z;
-	}
-	p2=p=MAlloc(tmpg->pmu.vertex_cnt*sizeof(CD3I32));
-	MemCpy(p,&tmpg->pmu.u,tmpg->pmu.vertex_cnt*sizeof(CD3I32));
-	for (i=0;i<tmpg->pmu.vertex_cnt;i++,p2++) {
-	  p2->x+=x1;
-	  p2->y+=y1;
-	  p2->z+=z1;
-	}
-	Gr3Mesh(dc,tmpg->pmu.vertex_cnt,p,tmpg->pmu.tri_cnt,
-	      (&tmpg->pmu.u)(U8 *)+sizeof(CD3I32)*tmpg->pmu.vertex_cnt);
-	Free(p);
-	if (dc->flags&DCF_TRANSFORMATION) {
-	  dc->x-=tmpg->pmu.x;
-	  dc->y-=tmpg->pmu.y;
-	  dc->z-=tmpg->pmu.z;
+	  x1=tmpg->pmu.x+x; y1=tmpg->pmu.y+y; z1=tmpg->pmu.z+z;
+	  if (!x1 && !y1 && !z1) {
+	    Gr3Mesh(dc,tmpg->pmu.vertex_cnt,&tmpg->pmu.u,tmpg->pmu.tri_cnt,
+	          (&tmpg->pmu.u)(U8 *)+sizeof(CD3I32)*tmpg->pmu.vertex_cnt);
+	  } else {
+	    p2=p=MAlloc(tmpg->pmu.vertex_cnt*sizeof(CD3I32));
+	    MemCpy(p,&tmpg->pmu.u,tmpg->pmu.vertex_cnt*sizeof(CD3I32));
+	    for (i=0;i<tmpg->pmu.vertex_cnt;i++,p2++) { p2->x+=x1; p2->y+=y1; p2->z+=z1; }
+	    Gr3Mesh(dc,tmpg->pmu.vertex_cnt,p,tmpg->pmu.tri_cnt,
+	          (&tmpg->pmu.u)(U8 *)+sizeof(CD3I32)*tmpg->pmu.vertex_cnt);
+	    if (GrBatchActive) GrBatchFlush;
+	    Free(p);
+	  }
 	}
 	break;
     }

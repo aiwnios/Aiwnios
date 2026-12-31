@@ -37,9 +37,90 @@ int64_t user_ev_num;
 static SDL_mutex *screen_mutex;
 static int64_t screen_ready = 0, screen_update_in_progress = 0;
 static uint32_t packed_palette[256];
+static int pal_is_16 = 0;
+#if defined(__SSSE3__) && defined(__x86_64__)
+#  include <tmmintrin.h>
+static __m128i x64_pal_r, x64_pal_g, x64_pal_b, x64_pal_a;
+static inline void aiwn_x64_expand_pal_row(uint32_t * restrict drow,
+                                           const uint8_t * restrict srow, int64_t w) {
+  int64_t x = 0;
+  const __m128i pr = x64_pal_r, pg = x64_pal_g, pb = x64_pal_b, pa = x64_pal_a;
+  if (LIKELY(pal_is_16)) {
+    const __m128i mask_lo = _mm_set1_epi8(0x0f);
+    for (; x + 16 <= w; x += 16) {
+      __m128i idx = _mm_and_si128(_mm_loadu_si128((const __m128i *)(srow + x)), mask_lo);
+      __m128i r = _mm_shuffle_epi8(pr, idx), g = _mm_shuffle_epi8(pg, idx);
+      __m128i b = _mm_shuffle_epi8(pb, idx), a = _mm_shuffle_epi8(pa, idx);
+      __m128i rg0 = _mm_unpacklo_epi8(r, g), rg1 = _mm_unpackhi_epi8(r, g);
+      __m128i ba0 = _mm_unpacklo_epi8(b, a), ba1 = _mm_unpackhi_epi8(b, a);
+      _mm_storeu_si128((__m128i *)(drow + x + 0),  _mm_unpacklo_epi16(rg0, ba0));
+      _mm_storeu_si128((__m128i *)(drow + x + 4),  _mm_unpackhi_epi16(rg0, ba0));
+      _mm_storeu_si128((__m128i *)(drow + x + 8),  _mm_unpacklo_epi16(rg1, ba1));
+      _mm_storeu_si128((__m128i *)(drow + x + 12), _mm_unpackhi_epi16(rg1, ba1));
+    }
+  }
+  for (; x < w; x++) drow[x] = packed_palette[srow[x]];
+}
+#elif defined(__aarch64__)
+#  include <arm_neon.h>
+static uint8x16_t arm_pal_r, arm_pal_g, arm_pal_b, arm_pal_a;
+static inline void aiwn_arm_expand_pal_row(uint32_t * restrict drow,
+                                           const uint8_t * restrict srow, int64_t w) {
+  int64_t x = 0;
+  const uint8x16_t pr = arm_pal_r, pg = arm_pal_g, pb = arm_pal_b, pa = arm_pal_a;
+  if (LIKELY(pal_is_16)) {
+    const uint8x16_t mask_lo = vdupq_n_u8(0x0f);
+    for (; x + 16 <= w; x += 16) {
+      uint8x16_t idx = vandq_u8(vld1q_u8(srow + x), mask_lo);
+      uint8x16x4_t rgba = {vqtbl1q_u8(pr, idx), vqtbl1q_u8(pg, idx),
+                           vqtbl1q_u8(pb, idx), vqtbl1q_u8(pa, idx)};
+      vst4q_u8((uint8_t *)(drow + x), rgba);
+    }
+  }
+  for (; x < w; x++) drow[x] = packed_palette[srow[x]];
+}
+#endif
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
+typedef uint8_t aiwn_win_v16u8 __attribute__((vector_size(16)));
+static aiwn_win_v16u8 s390x_pal_r, s390x_pal_g, s390x_pal_b, s390x_pal_a;
+static inline void aiwn_s390x_expand_pal_row(uint32_t * restrict drow,
+                                             const uint8_t * restrict srow, int64_t w) {
+  int64_t x = 0;
+  const aiwn_win_v16u8 pr = s390x_pal_r, pg = s390x_pal_g, pb = s390x_pal_b, pa = s390x_pal_a;
+  /* IBM Z VPERM uses bits 3..7 (idx & 31) across V2||V3; passing (p, p)
+   * natively indexes p[idx & 15] for ALL 256 byte values with ZERO mask/branch! */
+  if (LIKELY(pal_is_16)) {
+    for (; x + 16 <= w; x += 16) {
+      aiwn_win_v16u8 idx, r, g, b, a, rg0, rg1, ba0, ba1, o0, o1, o2, o3;
+      memcpy(&idx, srow + x, 16);
+      __asm__(
+          "vperm %[r], %[pr], %[pr], %[idx]\n\t"
+          "vperm %[g], %[pg], %[pg], %[idx]\n\t"
+          "vperm %[b], %[pb], %[pb], %[idx]\n\t"
+          "vperm %[a], %[pa], %[pa], %[idx]\n\t"
+          "vmrhb %[rg0], %[r], %[g]\n\t"
+          "vmrlb %[rg1], %[r], %[g]\n\t"
+          "vmrhb %[ba0], %[b], %[a]\n\t"
+          "vmrlb %[ba1], %[b], %[a]\n\t"
+          "vmrhh %[o0], %[rg0], %[ba0]\n\t"
+          "vmrlh %[o1], %[rg0], %[ba0]\n\t"
+          "vmrhh %[o2], %[rg1], %[ba1]\n\t"
+          "vmrlh %[o3], %[rg1], %[ba1]\n\t"
+          : [r] "=&v"(r), [g] "=&v"(g), [b] "=&v"(b), [a] "=&v"(a),
+            [rg0] "=&v"(rg0), [rg1] "=&v"(rg1), [ba0] "=&v"(ba0), [ba1] "=&v"(ba1),
+            [o0] "=v"(o0), [o1] "=v"(o1), [o2] "=v"(o2), [o3] "=v"(o3)
+          : [pr] "v"(pr), [pg] "v"(pg), [pb] "v"(pb), [pa] "v"(pa), [idx] "v"(idx));
+      memcpy(drow + x + 0,  &o0, 16);
+      memcpy(drow + x + 4,  &o1, 16);
+      memcpy(drow + x + 8,  &o2, 16);
+      memcpy(drow + x + 12, &o3, 16);
+    }
+  }
+  for (; x < w; x++) drow[x] = packed_palette[srow[x]];
+}
+#endif
 static _Atomic int palette_dirty = 1;
 static uint8_t prev_indexed[480][640];
-static uint32_t cached_rgba[480][640];
 static int prev_frame_valid = 0;
 // Set before tearing SDL down.  The worker core can still be inside
 // UpdateScreen()/SDL_PushEvent() when the main thread stops draining SDL
@@ -239,12 +320,30 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
       packed_palette[c] = ((uint32_t)colors[c].r << 24) |
                           ((uint32_t)colors[c].g << 16) |
                           ((uint32_t)colors[c].b << 8) | (uint32_t)colors[c].a;
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
+      if (c < 16) { s390x_pal_r[c] = colors[c].r; s390x_pal_g[c] = colors[c].g; s390x_pal_b[c] = colors[c].b; s390x_pal_a[c] = colors[c].a; }
+#endif
 #else
       packed_palette[c] = ((uint32_t)colors[c].a << 24) |
                           ((uint32_t)colors[c].b << 16) |
                           ((uint32_t)colors[c].g << 8) | (uint32_t)colors[c].r;
 #endif
     );
+#if defined(__SSSE3__) && defined(__x86_64__)
+    { uint8_t pr[16], pg[16], pb[16], pa[16];
+      for (int c = 0; c < 16; c++) { pr[c]=colors[c].r; pg[c]=colors[c].g; pb[c]=colors[c].b; pa[c]=colors[c].a; }
+      x64_pal_r = _mm_loadu_si128((const __m128i *)pr); x64_pal_g = _mm_loadu_si128((const __m128i *)pg);
+      x64_pal_b = _mm_loadu_si128((const __m128i *)pb); x64_pal_a = _mm_loadu_si128((const __m128i *)pa); }
+#elif defined(__aarch64__)
+    { uint8_t pr[16], pg[16], pb[16], pa[16];
+      for (int c = 0; c < 16; c++) { pr[c]=colors[c].r; pg[c]=colors[c].g; pb[c]=colors[c].b; pa[c]=colors[c].a; }
+      arm_pal_r = vld1q_u8(pr); arm_pal_g = vld1q_u8(pg); arm_pal_b = vld1q_u8(pb); arm_pal_a = vld1q_u8(pa); }
+#endif
+    int rep16 = 1;
+    for (int c = 16; c < 256; c++) {
+      if (packed_palette[c] != packed_palette[c & 15]) { rep16 = 0; break; }
+    }
+    pal_is_16 = rep16;
   }
 #if AIWN_ARCH_WASM
   int any_dirty = !prev_frame_valid || pal_dirty;
@@ -288,47 +387,62 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
   }
 #else
   if (screen->w == 640 && screen->h == 480 && w <= 640 && h <= 480) {
-    /* Track dirty scanlines against the last uploaded frame so unchanged frames
-     * skip both palette expansion and texture upload, and partial updates only
-     * expand & upload the changed row span [min_y..max_y]. */
+    /* Zero-copy dirty-span scan + direct SIMD expansion into streaming texture:
+     * skips dead screen->pixels copy, cached_rgba staging buffer, and SDL_UpdateTexture copy. */
     int64_t min_y = h;
     int64_t max_y = -1;
-    int surface_locked = 0;
-    for (int64_t y = 0; y < h; y++) {
-      const uint8_t *srow = (const uint8_t *)px + y * w_internal;
-      if (prev_frame_valid && !pal_dirty &&
-          memcmp(prev_indexed[y], srow, (size_t)w) == 0)
-        continue;
-      if (!surface_locked) {
-        SDL_LockSurface(screen);
-        surface_locked = 1;
+    if (!prev_frame_valid || pal_dirty) {
+      min_y = 0;
+      max_y = h - 1;
+    } else {
+      for (int64_t y = 0; y < h; y++) {
+        if (memcmp(prev_indexed[y], px + y * w_internal, (size_t)w) != 0) {
+          min_y = y;
+          break;
+        }
       }
-      memcpy(prev_indexed[y], srow, (size_t)w);
-      memcpy((uint8_t *)screen->pixels + y * screen->pitch, srow, (size_t)w);
-      uint32_t *drow = cached_rgba[y];
-      int64_t x = 0;
-      for (; x + 8 <= w; x += 8) {
-        drow[x + 0] = packed_palette[srow[x + 0]];
-        drow[x + 1] = packed_palette[srow[x + 1]];
-        drow[x + 2] = packed_palette[srow[x + 2]];
-        drow[x + 3] = packed_palette[srow[x + 3]];
-        drow[x + 4] = packed_palette[srow[x + 4]];
-        drow[x + 5] = packed_palette[srow[x + 5]];
-        drow[x + 6] = packed_palette[srow[x + 6]];
-        drow[x + 7] = packed_palette[srow[x + 7]];
+      if (min_y < h) {
+        for (int64_t y = h - 1; y >= min_y; y--) {
+          if (memcmp(prev_indexed[y], px + y * w_internal, (size_t)w) != 0) {
+            max_y = y;
+            break;
+          }
+        }
       }
-      for (; x < w; x++)
-        drow[x] = packed_palette[srow[x]];
-      if (y < min_y)
-        min_y = y;
-      max_y = y;
     }
-    if (surface_locked)
-      SDL_UnlockSurface(screen);
     if (min_y <= max_y && w > 0) {
       SDL_Rect dirty = {0, (int)min_y, (int)w, (int)(max_y - min_y + 1)};
-      SDL_UpdateTexture(screen_texture, &dirty, &cached_rgba[min_y][0],
-                        640 * (int)sizeof(uint32_t));
+      void *texels = NULL;
+      int pitch = 0;
+      if (SDL_LockTexture(screen_texture, &dirty, &texels, &pitch) == 0) {
+        for (int64_t y = min_y; y <= max_y; y++) {
+          const uint8_t *srow = (const uint8_t *)px + y * w_internal;
+          memcpy(prev_indexed[y], srow, (size_t)w);
+          uint32_t *drow = (uint32_t *)((uint8_t *)texels + (y - min_y) * pitch);
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
+          aiwn_s390x_expand_pal_row(drow, srow, w);
+#elif defined(__SSSE3__) && defined(__x86_64__)
+          aiwn_x64_expand_pal_row(drow, srow, w);
+#elif defined(__aarch64__)
+          aiwn_arm_expand_pal_row(drow, srow, w);
+#else
+          int64_t x = 0;
+          for (; x + 8 <= w; x += 8) {
+            drow[x + 0] = packed_palette[srow[x + 0]];
+            drow[x + 1] = packed_palette[srow[x + 1]];
+            drow[x + 2] = packed_palette[srow[x + 2]];
+            drow[x + 3] = packed_palette[srow[x + 3]];
+            drow[x + 4] = packed_palette[srow[x + 4]];
+            drow[x + 5] = packed_palette[srow[x + 5]];
+            drow[x + 6] = packed_palette[srow[x + 6]];
+            drow[x + 7] = packed_palette[srow[x + 7]];
+          }
+          for (; x < w; x++)
+            drow[x] = packed_palette[srow[x]];
+#endif
+        }
+        SDL_UnlockTexture(screen_texture);
+      }
     }
     if (w > 0 && h > 0)
       prev_frame_valid = 1;
@@ -366,8 +480,9 @@ static void _UpdateScreen(char *px, int64_t w, int64_t h, int64_t w_internal) {
     }
   }
 #endif
-  SDL_RenderClear(renderer);
   UpdateViewPort();
+  if (view_port.x != 0 || view_port.y != 0)
+    SDL_RenderClear(renderer);
   SDL_RenderCopy(renderer, screen_texture, NULL, &view_port);
   SDL_RenderPresent(renderer);
   LBtr(&screen_update_in_progress, 0);

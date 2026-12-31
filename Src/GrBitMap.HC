@@ -127,6 +127,7 @@ public I64 GrBlot(CDC *dc=0,I64 x,I64 y,CDC *img)
     }
     if (dc->flags & DCF_DONT_DRAW)
       return 1;
+    if (GrBatchActive) GrBatchFlush;
     old_color=dc->color;
     db=dc->depth_buf;
     dc->depth_buf=NULL;
@@ -314,7 +315,8 @@ public I64 GrBlot(CDC *dc=0,I64 x,I64 y,CDC *img)
 	break;
       case ROPB_EQU:
 	if (img->flags&DCF_NO_TRANSPARENTS) {
-	  if (!(dc->flags & DCF_SCRN_BITMAP) || dc->flags&DCF_ON_TOP)
+	  if (!(dc->flags & DCF_SCRN_BITMAP) || (dc->flags&DCF_ON_TOP) ||
+	      win_task->next_task==sys_winmgr_task)
 	    win_z_buf_ptr=NULL;
 	  else {
 	    win_z_num=win_task->win_z_num;
@@ -327,6 +329,20 @@ public I64 GrBlot(CDC *dc=0,I64 x,I64 y,CDC *img)
 	      win_z_buf_line_dec++;
 	    win_z_buf_line_dec*=sizeof(U16);
 	    win_z_buf_line_inc=TEXT_COLS*sizeof(U16)-win_z_buf_line_dec;
+	  }
+	  if (!win_z_buf_ptr) {
+	    k = h1   *img->width_internal+w1;
+	    kk1=(h1+y)*dc->width_internal+x+w1;
+	    if (w2-w1==dc->width_internal && w2-w1==img->width_internal) {
+	      MemCpy(dc->body+kk1,img->body+k,(h2-h1)*(w2-w1));
+	    } else {
+	      for (j=h2-h1;j;j--) {
+		MemCpy(dc->body+kk1,img->body+k,w2-w1);
+		k  +=img->width_internal;
+		kk1+=dc->width_internal;
+	      }
+	    }
+	    break;
 	  }
 	  kk = h1   *img ->width_internal+w1;
 	  kk1=(h1+y)*dc->width_internal+x+w1;
@@ -419,16 +435,27 @@ public I64 GrBlot(CDC *dc=0,I64 x,I64 y,CDC *img)
 	} else {
 here1a:
 	  k=h1*img->width_internal;
-	  if (!(dc->flags & DCF_SCRN_BITMAP) || dc->flags&DCF_ON_TOP) {
-	    for (j=h1;j<h2;j++) {
-	      for (i=w1;i<w2;i++) {
-		c=img->body[k+i];
-		if (c!=TRANSPARENT) {
-		  dc->color.c0.color=c;
-		  GrPlot0(dc,x+i,y+j);
-		}
+	  if (!(dc->flags & DCF_SCRN_BITMAP) || (dc->flags&DCF_ON_TOP) ||
+	      win_task->next_task==sys_winmgr_task) {
+	    if (!(dc->flags&(DCF_LOCATE_NEAREST|DCF_RECORD_EXTENTS|DCF_DONT_DRAW)) &&
+		!dc->depth_buf && !(color.c1.rop&(ROPBF_DITHER|ROPBF_PROBABILITY_DITHER))) {
+	      kk1=(y+h1)*dc->width_internal+x+w1;
+	      for (j=h1;j<h2;j++) {
+		BlitKey8(dc->body+kk1,img->body+k+w1,w2-w1,TRANSPARENT);
+		k+=img->width_internal;
+		kk1+=dc->width_internal;
 	      }
-	      k+=img->width_internal;
+	    } else {
+	      for (j=h1;j<h2;j++) {
+		for (i=w1;i<w2;i++) {
+		  c=img->body[k+i];
+		  if (c!=TRANSPARENT) {
+		    dc->color.c0.color=c;
+		    GrPlot0(dc,x+i,y+j);
+		  }
+		}
+		k+=img->width_internal;
+	      }
 	    }
 	  } else {
 	    win_z_num		=win_task->win_z_num;
@@ -748,6 +775,7 @@ public I64 GrPutChar(CDC *dc=0,I64 x,I64 y,U8 ch)
     }
     if (dc->flags & DCF_DONT_DRAW)
       return 1;
+    if (GrBatchActive) GrBatchFlush;
     color=dc->color;
     leading_pixels=-(w1+x)&7;
     if (!leading_pixels) leading_pixels=8;
@@ -1076,6 +1104,7 @@ public I64 GrRect(CDC *dc=0,I64 x,I64 y,I64 w,I64 h)
     }
     if (dc->flags & DCF_DONT_DRAW)
       return TRUE;
+    if (GrBatchActive) GrBatchFlush;
     color=dc->color;
     if (color.c1.rop&(ROPBF_DITHER|ROPBF_PROBABILITY_DITHER)) {
       dither=TRUE;
@@ -1114,7 +1143,8 @@ public I64 GrRect(CDC *dc=0,I64 x,I64 y,I64 w,I64 h)
       }
       res+=dc->collision_cnt;
     } else {
-      if (!(dc->flags & DCF_SCRN_BITMAP) || dc->flags&DCF_ON_TOP)
+      if (!(dc->flags & DCF_SCRN_BITMAP) || (dc->flags&DCF_ON_TOP) ||
+	  win_task->next_task==sys_winmgr_task)
 	win_z_buf_ptr=NULL;
       else {
 	win_z_num=win_task->win_z_num;
@@ -1391,20 +1421,13 @@ public I64 GrRect(CDC *dc=0,I64 x,I64 y,I64 w,I64 h)
 		kk1+=dc->width_internal;
 	      }
 	    } else {
-	      for (j=h2-h1;j;j--) {
-		dst(I64 *)=dc->body+kk1&~7;
-		if (leading_pixels) {
-		  *dst(I64 *) =*dst(I64 *)&leading_pixel_mask|
-			color_mask&~leading_pixel_mask;
-      dst+=8;
-    }
-    for (i=0;i<whole_I64s;i++,dst(I64 *)++) {
-		  *dst(I64 *)=color_mask;  
-    }
-		if (trailing_pixels)
-		  *dst(I64 *)=*dst(I64 *)&trailing_pixel_mask|
-			color_mask&~trailing_pixel_mask;
-		kk1+=dc->width_internal;
+	      if (w2-w1==dc->width_internal)
+		MemSet(dc->body+kk1,color.c0.color,(h2-h1)*(w2-w1));
+	      else {
+		for (j=h2-h1;j;j--) {
+		  MemSet(dc->body+kk1,color.c0.color,w2-w1);
+		  kk1+=dc->width_internal;
+		}
 	      }
 	      res=(h2-h1)*(w2-w1);
 	    }

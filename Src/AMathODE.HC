@@ -15,8 +15,10 @@ U0 ODERstPtrs(CMathODE *ode)
   F64 *ptr=ode->array_base;
   ode->state_internal=ptr;	ptr(I64)+=s;
   ode->state_scale=ptr;		ptr(I64)+=s;
-  ode->DstateDt=ptr;		ptr(I64)+=s;
   ode->initial_state=ptr;	ptr(I64)+=s;
+  /* Contiguous [6 x n] k1..k6 matrix (DstateDt..tmp4) + [2 x n] [out;err] (tmp6..tmp7)
+   * for zero-copy coprocessor NNPAMatMulF64 / NNPAReduceMaxF32 acceleration! */
+  ode->DstateDt=ptr;		ptr(I64)+=s;
   ode->tmp0=ptr;	ptr(I64)+=s;
   ode->tmp1=ptr;	ptr(I64)+=s;
   ode->tmp2=ptr;	ptr(I64)+=s;
@@ -519,12 +521,24 @@ U0 ODECashKarp(CMathODE *ode)
 	  ODEb62*ak2[i]+ODEb63*ak3[i]+ODEb64*ak4[i]+ODEb65*ak5[i]);
   ODECallDerivative(ode,ode->t+ODEa6*h,tmpstate,ak6);
 
-  for (i=0;i<n;i++)
-    outstate[i]=state[i]+h*(ODEc1*DstateDt[i]+
-	  ODEc3*ak3[i]+ODEc4*ak4[i]+ODEc6*ak6[i]);
-  for (i=0;i<n;i++)
-    stateerr[i]=h*(ODEdc1*DstateDt[i]+ODEdc3*ak3[i]+
-	  ODEdc4*ak4[i]+ODEdc5*ak5[i]+ODEdc6*ak6[i]);
+  if (n>=64 && h<1e4) {
+    /* Zero-copy [2 x 6] * [6 x n] coprocessor GEMM (IBM z17 NNPA / NVIDIA CUDA)
+     * computing both RK5 outstate delta and Cash-Karp stateerr in 1 launch! */
+    F64 w_fin[12];
+    w_fin[0]=h*ODEc1;  w_fin[1]=0.0; w_fin[2]=h*ODEc3;
+    w_fin[3]=h*ODEc4;  w_fin[4]=0.0; w_fin[5]=h*ODEc6;
+    w_fin[6]=h*ODEdc1; w_fin[7]=0.0; w_fin[8]=h*ODEdc3;
+    w_fin[9]=h*ODEdc4; w_fin[10]=h*ODEdc5; w_fin[11]=h*ODEdc6;
+    NNPAMatMulF64(outstate,w_fin,DstateDt,2,6,n);
+    for (i=0;i<n;i++) outstate[i]+=state[i];
+  } else {
+    for (i=0;i<n;i++)
+      outstate[i]=state[i]+h*(ODEc1*DstateDt[i]+
+	    ODEc3*ak3[i]+ODEc4*ak4[i]+ODEc6*ak6[i]);
+    for (i=0;i<n;i++)
+      stateerr[i]=h*(ODEdc1*DstateDt[i]+ODEdc3*ak3[i]+
+	    ODEdc4*ak4[i]+ODEdc5*ak5[i]+ODEdc6*ak6[i]);
+  }
 }
 
 #define SAFETY 0.9
@@ -540,6 +554,22 @@ U0 ODERK5OneStep(CMathODE *ode)
     ode->h=Clamp(ode->h,ode->h_min,ode->h_max);
     ODECashKarp(ode);
     errmax=0.0;
+#ifdef TARGET_S390X
+    if (ode->n_internal>=64 && ode->h<1e4) {
+      F64 *escr=ode->tmp5;
+      Bool in_dlf=TRUE;
+      for (i=0;i<ode->n_internal;i++) {
+	tmp=Abs(stateerr[i]/ode->state_scale[i]);
+	if (tmp>1e8) in_dlf=FALSE;
+	escr[i]=tmp;
+      }
+      if (in_dlf)
+	NNPAReduceMaxF32(&errmax,escr,1,ode->n_internal);
+      else
+	for (i=0;i<ode->n_internal;i++)
+	  if (escr[i]>errmax) errmax=escr[i];
+    } else
+#endif
     for (i=0;i<ode->n_internal;i++) {
       tmp=Abs(stateerr[i]/ode->state_scale[i]);
       if (tmp>errmax)
