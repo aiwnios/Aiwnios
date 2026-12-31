@@ -318,6 +318,7 @@ U0 Sha256Final(CSha256 *s, U8 *out32) {
 }
 
 U0 Sha256(U8 *data, I64 len, U8 *out32) {
+  if (Z17Sha256(out32, data, len) == 1) return;
   CSha256 s;
   Sha256Init(&s);
   Sha256Update(&s, data, len);
@@ -491,6 +492,7 @@ U0 Sha512Final(CSha512 *s, U8 *out64) {
 }
 
 U0 Sha512(U8 *data, I64 len, U8 *out64) {
+  if (Z17Sha512(out64, data, len) == 1) return;
   CSha512 s;
   Sha512Init(&s);
   Sha512Update(&s, data, len);
@@ -669,6 +671,7 @@ U0 GcmGhash(U8 *h16, U8 *aad, I64 alen, U8 *ct, I64 clen, U8 *out16) {
 
 U0 Aes128GcmEncrypt(U8 *key16, U8 *iv12, U8 *aad, I64 alen,
                     U8 *pt, I64 plen, U8 *ct, U8 *tag16) {
+  if (Z17AesGcm(ct, tag16, pt, plen, aad, alen, key16, 128, iv12, 0) == 1) return;
   CAes128 aes;
   U8 h[16], j0[16], ctr[16], ks[16], s[16];
   I64 off = 0, n, i;
@@ -699,6 +702,13 @@ Bool Aes128GcmDecrypt(U8 *key16, U8 *iv12, U8 *aad, I64 alen,
   U8 h[16], j0[16], ctr[16], ks[16], s[16], calc[16];
   I64 off = 0, n, i;
   U32 c = 2;
+  if (Z17AesGcm(pt, calc, ct, clen, aad, alen, key16, 128, iv12, 1) == 1) {
+    if (!CtMemEq(calc, tag16, 16)) {
+      if (clen > 0) CtMemZero(pt, clen);
+      return FALSE;
+    }
+    return TRUE;
+  }
   Aes128Init(&aes, key16);
   MemSet(h, 0, 16);
   Aes128EncryptBlock(&aes, h, h);

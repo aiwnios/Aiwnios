@@ -299,6 +299,7 @@ typedef struct CFuckup {
 #    elif defined(__s390x__)
   s390_regs regs;
   s390_fp_regs fp;
+  uint64_t bear; /* NT_S390_LAST_BREAK (Breaking-Event-Address Register) */
 #    endif
 } CFuckup;
 #  elif defined(_WIN64)
@@ -409,6 +410,13 @@ static void PtraceSyncRegs(pid_t tid, CFuckup *fu, int is_set) {
   ptrace(op, tid, NT_PRSTATUS, &iov);
   iov = (struct iovec){.iov_len = sizeof(fu->fp), .iov_base = &fu->fp};
   ptrace(op, tid, NT_PRFPREG, &iov);
+#      if defined(__s390x__) && defined(NT_S390_LAST_BREAK)
+  if (!is_set) {
+    fu->bear = 0;
+    iov = (struct iovec){.iov_len = sizeof(fu->bear), .iov_base = &fu->bear};
+    ptrace(PTRACE_GETREGSET, tid, NT_S390_LAST_BREAK, &iov);
+  }
+#      endif
 #    else
   (void)tid; (void)fu; (void)is_set;
 #    endif
@@ -1085,6 +1093,10 @@ static void SigHandler(int sig, siginfo_t *info, void *__ctx) {
             (void *)(uintptr_t)actx[1], (void *)(uintptr_t)actx[2],
             uc ? (void *)(uintptr_t)uc->uc_mcontext.gregs[14] : NULL);
     if (uc) {
+      uint64_t ar_fs = ((uint64_t)uc->uc_mcontext.aregs[2] << 32) | uc->uc_mcontext.aregs[3];
+      uint64_t ar_gs = ((uint64_t)uc->uc_mcontext.aregs[4] << 32) | uc->uc_mcontext.aregs[5];
+      fprintf(stderr, "  ar_fs(a2:a3)=%016llx ar_gs(a4:a5)=%016llx\n",
+              (unsigned long long)ar_fs, (unsigned long long)ar_gs);
       for (int r = 0; r < 16; r += 4)
         fprintf(stderr, "  r%02d=%016llx r%02d=%016llx r%02d=%016llx r%02d=%016llx\n",
                 r, (unsigned long long)uc->uc_mcontext.gregs[r],

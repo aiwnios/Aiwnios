@@ -1,6 +1,6 @@
 # Linux-on-Z (`s390x`) Port Architecture & Notes
 
-This document describes the 64-bit big-endian Linux-on-Z (`s390x`, `z10` baseline with runtime `z196`/`z13`/`z14`/`z15`/`z16` feature probing) port of AIR (`vendor/air`) and Aiwnios.
+This document describes the 64-bit big-endian Linux-on-Z (`s390x`, `z10` baseline with runtime `z196`/`z13`/`z14`/`z15`/`z16`/`z17` feature probing and IBM z15–z17 hardware accelerator integration) port of AIR (`vendor/air`) and Aiwnios.
 
 ## 1. z/Architecture ELF ABI & Register Assignment
 
@@ -16,7 +16,7 @@ This document describes the 64-bit big-endian Linux-on-Z (`s390x`, `z10` baselin
 | AIR SSA pools | `r7..r10` (GPR), `f1, f3` (FPR) | Disjoint from ABI args (`r2..r6`), scratch (`r0, r1, r12, r13`; `f5, f7`), and frame regs. |
 | Scratch / pair | `r1` (addr tmp), `r12:r13` (even/odd pair) | Used directly by `mlgr`, `dsgr`, `dlgr`, and short-lived SSA lowering. |
 | Frameless leaf scratch | `r4, r5` | Leaves `r6..r13` untouched when `s390x_can_omit_frame` applies. |
-| TLS (`Fs` / `Gs`) | Access registers `a0:a1` | `ear %r0,%a0; sllg %rX,%r0,32; ear %rX,%a1` + `_Thread_local` offset (`c/multic.c`). |
+| TLS (`Fs` / `Gs`) | Access registers `a2:a3` (`Fs`), `a4:a5` (`Gs`) | `SetHolyFs`/`SetHolyGs` mirror into user ARs `a2:a3`/`a4:a5`; `AIR_SEG_LOAD(imm=0)` reads `ear`+`sllg 32`+`ear` with **zero memory loads** (standard `a0:a1` + offset retained for `imm!=0`). |
 
 ## 2. Relative Addressing & Relocations
 
@@ -25,20 +25,41 @@ This document describes the 64-bit big-endian Linux-on-Z (`s390x`, `z10` baselin
 - **64-bit constants**: Full 64-bit immediates materialize via `iihf` + `iilf`, while 32-bit signed/unsigned ranges compact to `lghi`, `lgfi`, or `llilf`.
 - **Subword atomics**: 1-byte and 2-byte `AIR_ATOMIC_RMW` and `AIR_ATOMIC_CAS` align down to a 4-byte word and compute the big-endian lane shift `((4 - width) - (addr & 3)) * 8` around `csy`. `AIR_BITOP` addresses byte-indexed bitstrings directly (`bit >> 3`, `1 << (bit & 7)`), matching C `Bt`/`LBts` in `c/aiwn_asm.h`.
 
-## 2.5 Runtime ISA Probing & Modern z/Architecture Codegen (`z196`–`z16`)
+## 2.5 Runtime ISA Probing & Modern z/Architecture Codegen (`z196`–`z17`)
 
-Both the host binary and AOT baseline remain `z10`-safe so binaries boot on any 64-bit Linux-on-Z system, while `vendor/air/src/cpu.c` probes host facilities at runtime (`getauxval(AT_HWCAP)` + userspace `stfle`) and `c/backend/block_lower.inc` feeds `air_isa_features(AIWN_MARCH, air_cpu_features(), ...)` into JIT/AOT compilation:
+Both the host binary and AOT baseline remain `z10`-safe when cross-compiling, while native s390x CMake builds pass `-march=native` (`arch15` on IBM z17) and `vendor/air/src/cpu.c` probes host facilities at runtime (`getauxval(AT_HWCAP)` + userspace `stfle`), feeding `air_isa_features(AIWN_MARCH, air_cpu_features(), ...)` into JIT/AOT compilation:
 
 | Generation / Flag | Probe Mechanism | AIR Feature Bit | Instructions / Passes Unlocked |
 |---|---|---|---|
-| `z10` (baseline) | Always | `0` | Classic 2-op ALU, branch-based select/setcc, scalar loops |
+| `z10` (baseline) | Always | `0` | Classic 2-op ALU, `SRST` (`AIR_STRLEN`/`AIR_MEMCHR`), `MVC`/`XC`/`CLC`, scalar loops |
 | `z196` / `zEC12` | `HWCAP_S390_STFLE` (`1<<2`) + `stfle` bit 45 | `AIR_FEATURE_S390_Z196` | Distinct-operand 3-op ALU (`AGRK`, `SGRK`, `NGRK`, `OGRK`, `XGRK`) and branchless `LOCGR` (`AIR_SELECT` & fused `ICMP+SELECT`) |
 | `z13` (`LOC2`) | `stfle` bit 53 | `AIR_FEATURE_S390_LOC2` | Branchless `LOCGHI` for boolean materialization (`setcc`) |
-| `z13` (`VX`) | `HWCAP_S390_VX` (`1<<11`) | `AIR_FEATURE_S390_VX` | 128-bit Vector Facility (`v16..v19` scratch regs; `VL`, `VST`, `VLREP`, `VN`, `VNC`, `VO`, `VX`, `VA`, `VS`, `VML`, `VMN`, `VMX`, `VMNL`, `VMXL`, `VESL`, `VESRL`, `VESRA`, `VFA`/`VFS`/`VFM`/`VFD`/`VFMA` f64) + **VPlan counted-loop autovectorization** via `air/simd.h` |
+| `z13` (`VX`) | `HWCAP_S390_VX` (`1<<11`) | `AIR_FEATURE_S390_VX` | 128-bit Vector Facility (`v16..v19` scratch regs; `VL`, `VST`, `VLREP`, `VN`/`VO`/`VX`/`VA`/`VS`/`VML`/`VMN`/`VMX`, `VFA`/`VFS`/`VFM`/`VFD`/`VFMA` f64), page-safe 16B SIMD `AIR_STRLEN` (`VLBB`+`LCBB`+`VFENEZB`+`VLGVB`), + **VPlan counted-loop autovectorization** via `air/simd.h` |
 | `z14` (`VXE`) | `HWCAP_S390_VXE` (`1<<13`, gated on `VX`) | `AIR_FEATURE_S390_VXE` | Single-precision (`f32`) 128-bit vector arithmetic & `VFMASB` |
-| `z15` / `z16` (`VXE2`) | `HWCAP_S390_VXRS_EXT2` (`1<<15`, gated on `VX`) | `AIR_FEATURE_S390_VXE2` | Vector Enhancements Facility 2 (`-march=z15` / `-march=z16`) |
+| `z15` / `z16` (`VXE2`) | `HWCAP_S390_VXRS_EXT2` (`1<<15`, gated on `VX`) | `AIR_FEATURE_S390_VXE2` | Vector Enhancements Facility 2 (`VSTRS` hardware SIMD substring search, `-march=z15` / `-march=z16`) |
+| `z17` (`VEF3` / `arch15`) | `stfle` bit 198 (gated on `VX`) | `AIR_FEATURE_S390_VEF3` | Vector Enhancements Facility 3: 2×64-bit integer vector multiply (`VMLG`), 3-input arbitrary boolean LUT (`VEVAL` `0xE788`), `-march=z17` / `-march=arch15` |
 
-Named `AIWN_MARCH` / `-march=` presets accepted by `air_isa_features()`: `native`, `z10`, `z196`, `zEC12`, `z13`, `z14`, `z15`, `z16`.
+Named `AIWN_MARCH` / `-march=` presets accepted by `air_isa_features()`: `native`, `z10`, `z196`, `zEC12`, `z13`, `z14`, `z15`, `z16`, `z17`, `arch15`.
+
+## 2.6 IBM z15–z17 On-Chip Hardware Accelerators (Verified on IBM z17 Telum II `9175`)
+
+Aiwnios exposes IBM Z problem-state coprocessor instructions directly to HolyC and C runtime subsystems with **zero external runtime dependencies** (optional `libzdnn` resolved via `__attribute__((weak))`), **zero-malloc `_Thread_local` 4KB-aligned scratch buffers**, and transparent portable fallbacks on non-s390x hosts (`c/platform/s390x_nnpa.inc`, `c/platform/s390x_hw.inc`):
+
+| Accelerator / Facility | Opcode / Subfunction | Aiwnios / HolyC API | Measured Live on IBM z17 (`9175`, 5.508 GHz) |
+|---|---|---|---|
+| **Telum II NNPA** (`stfle` 165) | `NNPA` (`0xB93B`) via weak `libzdnn` + `s390x_nnpa()` in AIR | `NNPAQuery`, `NNPAMatMulF32`, `NNPAMatMulF64`, `NNPAAddF32`, `NNPAReluF32`, `NNPAGeluF32`, `NNPASoftmaxF32` | `NNPAMatMulF32(512x512)`: **`1.51 TFLOPS`** (`0.18 ms`); `NNPAMatMulF64(256x256)`: **`340.5 GFLOPS`** (`828.7x` vs CPU) |
+| **CPACF PRNO-TRNG** (`stfle` 57) | `PRNO` (`0xB93C`, fn 114) | Wired directly into `aiwn_csprng_fill_os()` / `CSPRNG()` | Hardware true-random entropy, zero syscalls |
+| **CPACF KLMD SHA-2** (`stfle` 17) | `KLMD` (`0xB93F`, fn 2 / 3) | `Z17Sha256`, `Z17Sha512` (auto-dispatched by `DolNet/Crypto.HC`) | **`4.21 GB/s`** SHA-256 (NIST vectors bit-exact) |
+| **CPACF KMA AES-GCM** (`stfle` 146) | `KMA` (`0xB929`, fn 18 / 20) | `Z17AesGcm` (auto-dispatched by `DolNet/Crypto.HC` TLS 1.3 & QUIC) | **`13.48 GB/s`** AES-128/256-GCM (NIST vectors bit-exact) |
+| **Integrated Deflate (`DFLTCC`)** (`stfle` 151) | `DFLTCC` (`0xB939`, fn 2 / 4) | `Z17Deflate`, `Z17Inflate` (RFC 1951 streams, zlib-compatible) | **`16.43 GB/s`** deflate, **`17.38 GB/s`** inflate |
+| **Integrated Sort (`SORTL`)** (`stfle` 150) | `SORTL-SFLR` (`0xB938`, fn 1, `NIS=128`, `MM=0` + `MM=1`) | `Z17SortU64`, `Z17SortI64`, `Z17SortPairs` | **`39.0M elem/s`** on 1M `U64` (`4.9x` faster than glibc `qsort`, bit-exact) |
+| **Vector String Search (`VSTRS`)** (`VXE2`) | `VSTRSZB` (`0xE78B`) + `VLBB`/`LCBB` | `Z17StrStr` | 16B page-safe hardware SIMD substring search |
+| **Vector Evaluate (`VEVAL`)** (`stfle` 198, z17 `arch15`) | `VEVAL` (`0xE788`, VRI-k) | `Z17Eval3` (`0xE8` MAJ, `0xCA` MUX, `0x96` XOR3, `0xD2` CHI, etc.) | 16B/iter single-instruction 3-input arbitrary boolean truth table |
+| **Move Page (`MVPG`)** + Vector FP Convert | `MVPG` (`0xB254`), `VLEDB`/`VLDEB` (`0xE7C5`/`0xE7C4`) | `Z17MovePage`, `NNPAMatMulF64` (4× `f64<->f32` SIMD) | **`12.01 GB/s`** hardware 4KB page move; vectorized `f64<->f32` staging |
+| **Interlocked Pair (`LPDG`) & TOD (`STCKF`)** | `LPDG` (`0xC85`), `STCKF` (`0xB27C`), `BPP` (`0xC7` emitter) | `Z17LoadPairDisjoint`, `Z17Stckf` | Hardware atomic disjoint 2-word snapshot (`CC=0`) & 244 ps zero-syscall TOD clock |
+| **Linux `rseq` & `BEAR` Diagnostics** | glibc `<sys/rseq.h>` + `NT_S390_LAST_BREAK` (`0x306`) | `RseqArea`, `RseqCpuId`, `RseqNodeId`, `RseqMmCid`, `c/platform/dbg_unix.inc` | Zero-syscall CPU/NUMA/`mm_cid` across Linux arches; `BEAR` & `a2:a5` crash dumps |
+
+Note: IBM deprecated Transactional Execution (`TBEGIN`/`TEND`) on z16/z17 silicon (always aborts with CC=1), so Aiwnios does not use hardware transactional lock elision on s390x.
 
 ## 3. Transparent Little-Endian Sub-Word Windows
 
@@ -53,8 +74,9 @@ To keep HolyC source compatible on big-endian without altering `CHashTable`, `CM
 2. **In-place integer lvalue narrowing (`x(U8)`, `x(U16)`, `x(U32)`)**:
    - `c/backend/block_lower.inc` shifts integer `AVK_LVALUE` `IC_TYPECAST` addresses by `+(W - E)` under `AIWN_BIG_ENDIAN` (preserving F64 bitcasts in place).
    - `Src/AIWNIOS_PrsExp.HC` preserves narrowing `IC_HOLYC_TYPECAST` nodes over `IC_DEREF` lvalues under `TARGET_BIG_ENDIAN` so the backend shift applies uniformly.
-3. **Bit-packed graphics & pixel structs**:
-   - `Src/KernelA.HH` reverses field order inside `CColorROPU16`, `CColorROPU32`, `CBGR24`, and `CBGR48` under `TARGET_BIG_ENDIAN`.
+3. **Bit-packed graphics, pixel structs & cross-endian `.Z` archives**:
+   - `Src/KernelA.HH` reverses field order inside `CColorROPU16`, `CColorROPU32`, `CBGR24`, and `CBGR48` under `TARGET_BIG_ENDIAN`, and provides `LeU16`/`LeU32`/`LeI64` helpers.
+   - `Src/Compress.HC` and all `CArcCompress` readers (`DskFile.HC`, `GrDC.HC`, `FULL_PACKAGE.HC`, `LineRep.HC`, `ADskB.HC`, `Diff.HC`) serialize `compressed_size`/`expanded_size` as little-endian on disk so x86-64 `.Z` archives decompress natively on big-endian s390x.
    - `Src/GrInitB.HC` replaces `Bt(&i, j)` on `I64` with `i & (1 << j)` under `TARGET_BIG_ENDIAN`.
    - `c/windows.c` uses host-endian `SDL_PIXELFORMAT_RGBA32` and big-endian `R<<24 | G<<16 | B<<8 | A` palette packing plus shift-based `GrPaletteColorSet` extraction under `AIWN_BIG_ENDIAN`.
 

@@ -175,6 +175,57 @@ int64_t NNPAMatMulF32(float *c, const float *a, const float *b,
   return 0;
 }
 
+static void aiwn_nnpa_f64_to_f32(float * restrict dst, const double * restrict src, size_t n) {
+  size_t i = 0;
+#if defined(__s390x__) && defined(__VEC__)
+  /* z13+ VX vector f64->f32 conversion: 4 elements/iter via VLEDB (VFLR) + VPERM. */
+  static const uint8_t pack4[16] __attribute__((aligned(16))) = {
+    0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27
+  };
+  for (; i + 4 <= n; i += 4) {
+    __asm__ __volatile__(
+      "vl %%v16, 0(%[s])\n\t"
+      "vl %%v17, 16(%[s])\n\t"
+      "vl %%v18, 0(%[m])\n\t"
+      "vledb %%v16, %%v16, 0, 0\n\t"
+      "vledb %%v17, %%v17, 0, 0\n\t"
+      "vperm %%v16, %%v16, %%v17, %%v18\n\t"
+      "vst %%v16, 0(%[d])"
+      : : [s] "a"(src + i), [d] "a"(dst + i), [m] "a"(pack4)
+      : "v16", "v17", "v18", "memory");
+  }
+#endif
+  for (; i < n; i++) dst[i] = (float)src[i];
+}
+
+static void aiwn_nnpa_f32_to_f64(double * restrict dst, const float * restrict src, size_t n) {
+  size_t i = 0;
+#if defined(__s390x__) && defined(__VEC__)
+  /* z13+ VX vector f32->f64 conversion: 4 elements/iter via VPERM + VLDEB (VFLL). */
+  static const uint8_t unp_lo[16] __attribute__((aligned(16))) = {
+    0, 1, 2, 3, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0, 0
+  };
+  static const uint8_t unp_hi[16] __attribute__((aligned(16))) = {
+    8, 9, 10, 11, 0, 0, 0, 0, 12, 13, 14, 15, 0, 0, 0, 0
+  };
+  for (; i + 4 <= n; i += 4) {
+    __asm__ __volatile__(
+      "vl %%v16, 0(%[s])\n\t"
+      "vl %%v18, 0(%[lo])\n\t"
+      "vl %%v19, 0(%[hi])\n\t"
+      "vperm %%v17, %%v16, %%v16, %%v19\n\t"
+      "vperm %%v16, %%v16, %%v16, %%v18\n\t"
+      "vldeb %%v16, %%v16\n\t"
+      "vldeb %%v17, %%v17\n\t"
+      "vst %%v16, 0(%[d])\n\t"
+      "vst %%v17, 16(%[d])"
+      : : [s] "a"(src + i), [d] "a"(dst + i), [lo] "a"(unp_lo), [hi] "a"(unp_hi)
+      : "v16", "v17", "v18", "v19", "memory");
+  }
+#endif
+  for (; i < n; i++) dst[i] = (double)src[i];
+}
+
 int64_t NNPAMatMulF64(double *c, const double *a, const double *b,
                       int64_t m, int64_t k, int64_t n) {
   if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
@@ -182,10 +233,10 @@ int64_t NNPAMatMulF64(double *c, const double *a, const double *b,
   float *base = aiwn_nnpa_f64_scratch(na + nb + nc);
   if (!base) return -1;
   float *fa = base, *fb = fa + na, *fc = fb + nb;
-  for (size_t i = 0; i < na; i++) fa[i] = (float)a[i];
-  for (size_t i = 0; i < nb; i++) fb[i] = (float)b[i];
+  aiwn_nnpa_f64_to_f32(fa, a, na);
+  aiwn_nnpa_f64_to_f32(fb, b, nb);
   int64_t hw = NNPAMatMulF32(fc, fa, fb, m, k, n);
-  for (size_t i = 0; i < nc; i++) c[i] = (double)fc[i];
+  aiwn_nnpa_f32_to_f64(c, fc, nc);
   return hw;
 }
 

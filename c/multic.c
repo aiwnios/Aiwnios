@@ -205,12 +205,12 @@ void *GetHolyFsPtr(void) {
   return (void *)(uintptr_t)(fs - tls);
 }
 #  elif defined(__s390x__)
-void *GetHolyGsPtr(void) {
-  return (void *)((char *)&ThreadGs - (char *)__builtin_thread_pointer());
-}
-void *GetHolyFsPtr(void) {
-  return (void *)((char *)&ThreadFs - (char *)__builtin_thread_pointer());
-}
+/* Keep Fs in user Access Registers a2:a3 and Gs in a4:a5 (Linux s390x
+ * preserves all 16 ARs per thread and reserves only a0:a1 for ELF TLS).
+ * Returning 0 from GetHolyFsPtr/GetHolyGsPtr directs AIR_SEG_LOAD to read
+ * a2:a3 / a4:a5 directly with zero memory loads. */
+void *GetHolyGsPtr(void) { return (void *)0; }
+void *GetHolyFsPtr(void) { return (void *)0; }
 #  elif defined(__x86_64__) || defined(__aarch64__)
 void *GetHolyGsPtr(void) { return (void *)GS_OFF; }
 void *GetHolyFsPtr(void) { return (void *)FS_OFF; }
@@ -218,10 +218,35 @@ void *GetHolyFsPtr(void) { return (void *)FS_OFF; }
 #    error This isn't an architecture that's supported yet. Check again later.
 #  endif
 
+#  if defined(__s390x__)
+void SetHolyFs(void *new) {
+  ThreadFs = new;
+  uint64_t v = (uint64_t)(uintptr_t)new;
+  uint32_t hi = (uint32_t)(v >> 32), lo = (uint32_t)v;
+  __asm__ __volatile__("sar %%a2,%0\n\tsar %%a3,%1" : : "d"(hi), "d"(lo));
+}
+void SetHolyGs(void *new) {
+  ThreadGs = new;
+  uint64_t v = (uint64_t)(uintptr_t)new;
+  uint32_t hi = (uint32_t)(v >> 32), lo = (uint32_t)v;
+  __asm__ __volatile__("sar %%a4,%0\n\tsar %%a5,%1" : : "d"(hi), "d"(lo));
+}
+void *GetHolyFs(void) {
+  uint64_t v;
+  __asm__ __volatile__("ear %0,%%a2\n\tsllg %0,%0,32\n\tear %0,%%a3" : "=d"(v));
+  return (void *)(uintptr_t)v;
+}
+void *GetHolyGs(void) {
+  uint64_t v;
+  __asm__ __volatile__("ear %0,%%a4\n\tsllg %0,%0,32\n\tear %0,%%a5" : "=d"(v));
+  return (void *)(uintptr_t)v;
+}
+#  else
 void SetHolyFs(void *new) { ThreadFs = new; }
 void SetHolyGs(void *new) { ThreadGs = new; }
 void *GetHolyFs(void) { return ThreadFs; }
 void *GetHolyGs(void) { return ThreadGs; }
+#  endif
 #endif
 
 /* ============================================================================

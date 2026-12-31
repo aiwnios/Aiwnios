@@ -607,6 +607,10 @@ static int aiwn_csprng_fill_os(char *dst, int64_t len) {
   return 1;
 #else
   int64_t done = 0;
+#  if defined(__s390x__) && defined(__linux__)
+  extern int aiwn_s390x_trng_fill(void *dst, int64_t len);
+  if (aiwn_s390x_trng_fill(dst, len)) return 1;
+#  endif
 #  if defined(__linux__) && !defined(__EMSCRIPTEN__) && defined(SYS_getrandom)
   static int getrandom_ok = 1;
   if (__atomic_load_n(&getrandom_ok, __ATOMIC_RELAXED)) {
@@ -984,6 +988,46 @@ STK_R4(NNPAAddF32, NNPAAddF32, float *, const float *, const float *, int64_t)
 STK_R3(NNPAReluF32, NNPAReluF32, float *, const float *, int64_t)
 STK_R3(NNPAGeluF32, NNPAGeluF32, float *, const float *, int64_t)
 STK_R4(NNPASoftmaxF32, NNPASoftmaxF32, float *, const float *, int64_t, int64_t)
+extern uint64_t Z17HwCaps(void);
+extern int64_t Z17Sha256(uint8_t *, const uint8_t *, int64_t);
+extern int64_t Z17Sha512(uint8_t *, const uint8_t *, int64_t);
+extern int64_t Z17AesGcm(uint8_t *, uint8_t *, const uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t, const uint8_t *, int64_t);
+extern int64_t Z17Deflate(uint8_t *, int64_t, const uint8_t *, int64_t);
+extern int64_t Z17Inflate(uint8_t *, int64_t, const uint8_t *, int64_t);
+extern int64_t Z17SortU64(uint64_t *, int64_t, int64_t);
+extern int64_t Z17SortI64(int64_t *, int64_t, int64_t);
+extern int64_t Z17SortPairs(uint64_t *, int64_t, int64_t);
+extern int64_t Z17MovePage(uint8_t *, const uint8_t *);
+extern const uint8_t *Z17StrStr(const uint8_t *, const uint8_t *);
+extern int64_t Z17Eval3(uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t);
+extern int64_t Z17LoadPairDisjoint(uint64_t *, const uint64_t *, const uint64_t *);
+extern uint64_t Z17Stckf(void);
+extern void *RseqArea(void);
+extern int64_t RseqCpuId(void);
+extern int64_t RseqNodeId(void);
+extern int64_t RseqMmCid(void);
+STK_R0(Z17HwCaps, Z17HwCaps)
+STK_R3(Z17Sha256, Z17Sha256, uint8_t *, const uint8_t *, int64_t)
+STK_R3(Z17Sha512, Z17Sha512, uint8_t *, const uint8_t *, int64_t)
+static int64_t STK_Z17AesGcm(int64_t *stk) {
+  return Z17AesGcm((uint8_t *)stk[0], (uint8_t *)stk[1], (const uint8_t *)stk[2], stk[3],
+                   (const uint8_t *)stk[4], stk[5], (const uint8_t *)stk[6], stk[7],
+                   (const uint8_t *)stk[8], stk[9]);
+}
+STK_R4(Z17Deflate, Z17Deflate, uint8_t *, int64_t, const uint8_t *, int64_t)
+STK_R4(Z17Inflate, Z17Inflate, uint8_t *, int64_t, const uint8_t *, int64_t)
+STK_R3(Z17SortU64, Z17SortU64, uint64_t *, int64_t, int64_t)
+STK_R3(Z17SortI64, Z17SortI64, int64_t *, int64_t, int64_t)
+STK_R3(Z17SortPairs, Z17SortPairs, uint64_t *, int64_t, int64_t)
+STK_R2(Z17MovePage, Z17MovePage, uint8_t *, const uint8_t *)
+STK_R2(Z17StrStr, Z17StrStr, const uint8_t *, const uint8_t *)
+STK_R6(Z17Eval3, Z17Eval3, uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t)
+STK_R3(Z17LoadPairDisjoint, Z17LoadPairDisjoint, uint64_t *, const uint64_t *, const uint64_t *)
+STK_R0(Z17Stckf, Z17Stckf)
+STK_R0(RseqArea, RseqArea)
+STK_R0(RseqCpuId, RseqCpuId)
+STK_R0(RseqNodeId, RseqNodeId)
+STK_R0(RseqMmCid, RseqMmCid)
 STK_V1(SetMSCallback, SetMSCallback, void *)
 STK_V1(InteruptCore, InteruptCore, int64_t)
 STK_V3(__HC_CodeMiscInterateThroughRefs, __HC_CodeMiscInterateThroughRefs, CCodeMisc *, void (*)(void *, void *), void *)
@@ -1434,6 +1478,24 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("NNPAReluF32", STK_NNPAReluF32, 3),
       BS("NNPAGeluF32", STK_NNPAGeluF32, 3),
       BS("NNPASoftmaxF32", STK_NNPASoftmaxF32, 4),
+      BS("Z17HwCaps", STK_Z17HwCaps, 0),
+      BS("Z17Sha256", STK_Z17Sha256, 3),
+      BS("Z17Sha512", STK_Z17Sha512, 3),
+      BS("Z17AesGcm", STK_Z17AesGcm, 10),
+      BS("Z17Deflate", STK_Z17Deflate, 4),
+      BS("Z17Inflate", STK_Z17Inflate, 4),
+      BS("Z17SortU64", STK_Z17SortU64, 3),
+      BS("Z17SortI64", STK_Z17SortI64, 3),
+      BS("Z17SortPairs", STK_Z17SortPairs, 3),
+      BS("Z17MovePage", STK_Z17MovePage, 2),
+      BS("Z17StrStr", STK_Z17StrStr, 2),
+      BS("Z17Eval3", STK_Z17Eval3, 6),
+      BS("Z17LoadPairDisjoint", STK_Z17LoadPairDisjoint, 3),
+      BS("Z17Stckf", STK_Z17Stckf, 0),
+      BS("RseqArea", STK_RseqArea, 0),
+      BS("RseqCpuId", STK_RseqCpuId, 0),
+      BS("RseqNodeId", STK_RseqNodeId, 0),
+      BS("RseqMmCid", STK_RseqMmCid, 0),
   };
   DO(ARRAY_LEN(syms), {
     if (syms[i].naked)
