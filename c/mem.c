@@ -207,10 +207,44 @@ static inline void mem_wasm_oom_log(const char *tag, int64_t orig, int64_t pags)
  * shared read-only instruction fetch). */
 #if AIWN_CAP_SLAB && defined(__linux__)
 #  define AIWN_MAX_NUMA_NODES 16
+#  if defined(__GLIBC__) && defined(__has_include)
+#    if __has_include(<sys/rseq.h>)
+#      include <sys/rseq.h>
+#      define AIWN_MEM_HAVE_RSEQ 1
+#    endif
+#  endif
 static _Thread_local int mem_numa_node = -1;
 static _Thread_local uint32_t mem_numa_cpu = 0;
 
+#  if defined(AIWN_MEM_HAVE_RSEQ)
+static inline const char *mem_rseq_base(void) {
+  if (__rseq_size < 32u) return NULL;
+#    if defined(__x86_64__)
+  char *tp;
+  __asm__("movq %%fs:0, %0" : "=r"(tp));
+#    else
+  char *tp = (char *)__builtin_thread_pointer();
+#    endif
+  return tp + __rseq_offset;
+}
+#  endif
+
 static inline int mem_current_numa_node(void) {
+#  if defined(AIWN_MEM_HAVE_RSEQ)
+  /* Zero-syscall live kernel rseq node_id (offset 24) & cpu_id (offset 4). */
+  const char *rs = mem_rseq_base();
+  if (LIKELY(rs != NULL)) {
+    uint32_t rnode = 0, rcpu = 0;
+    memcpy(&rcpu, rs + 4, sizeof rcpu);
+    memcpy(&rnode, rs + 24, sizeof rnode);
+    if ((int32_t)rcpu >= 0) {
+      int node = (int)(rnode % AIWN_MAX_NUMA_NODES);
+      mem_numa_cpu = rcpu;
+      mem_numa_node = node;
+      return node;
+    }
+  }
+#  endif
   P(LIKELY(mem_numa_node >= 0), mem_numa_node);
   int node = 0;
   unsigned cpu = 0;
@@ -956,8 +990,21 @@ static inline uint32_t mem_init_arena_hint(void) {
  * and partitioning initial hints by NUMA node to avoid cross-socket ping-pong). */
 __attribute__((always_inline)) static inline CHeapCtrlArena *
 PickArenaMT(CHeapCtrl *hc, int64_t *out_idx) {
-  uint32_t h = (LIKELY(mem_arena_hint_inited) ? mem_arena_hint
-                                              : mem_init_arena_hint()) & 15u;
+  uint32_t h;
+#if defined(AIWN_MEM_HAVE_RSEQ)
+  /* Linux 6.3+ rseq mm_cid (offset 28): dense, collision-free per-CPU ID for
+   * active threads in this mm; zero syscalls and auto-tracks CPU migration. */
+  const char *rs = mem_rseq_base();
+  if (LIKELY(rs != NULL)) {
+    uint32_t cid = 0;
+    memcpy(&cid, rs + 28, sizeof cid);
+    h = cid & 15u;
+  } else
+#endif
+  {
+    h = (LIKELY(mem_arena_hint_inited) ? mem_arena_hint
+                                       : mem_init_arena_hint()) & 15u;
+  }
   uint64_t bit = 1ull << h;
   if (!(__atomic_fetch_or((uint64_t *)&hc->arena_lock, bit, __ATOMIC_ACQUIRE) & bit)) {
     *out_idx = (int64_t)h;
