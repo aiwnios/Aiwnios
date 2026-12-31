@@ -44,10 +44,28 @@ extern class CTask;
 
 //(Int to F64 conversion is signed)
 //Turn off 80-bit float constants with $LK,"OPTf_NO_BUILTIN_CONST",A="MN:OPTf_NO_BUILTIN_CONST"$.
+#ifdef TARGET_S390X
+#define U64_F64_MAX (0x5F800000(F64))
+#define F64_MAX (0x7F7FFFFF(F64))
+#define F64_MIN (0xFF7FFFFF(F64))
+#define inf	(0x7F800000(F64))
+#else
 #define U64_F64_MAX (0x43F0000000000000(F64))
 #define F64_MAX (0x7FEFFFFFFFFFFFFF(F64))
 #define F64_MIN (0xFFEFFFFFFFFFFFFF(F64))
 #define inf	(0x7FF0000000000000(F64))
+#endif
+#ifdef TARGET_S390X
+#define ã	(0x40490FDB(F64))
+#define pi	(0x40490FDB(F64))
+#define exp_1	(0x402DF854(F64)) //The number "e"
+#define log2_10 (0x40549A78(F64))
+#define log2_e	(0x3FB8AA3B(F64))
+#define log10_2	(0x3E9A209B(F64))
+#define loge_2	(0x3F317218(F64))
+#define sqrt2	(0x3FB504F3(F64))
+#define eps	(0x34000000(F64))
+#else
 #define ã	(0x400921FB54442D18(F64))
 #define pi	(0x400921FB54442D18(F64))
 #define exp_1	(0x4005BF0A8B145769(F64)) //The number "e"
@@ -57,6 +75,7 @@ extern class CTask;
 #define loge_2	(0x3FE62E42FEFA39EF(F64))
 #define sqrt2	(0x3FF6A09E667F3BCD(F64))
 #define eps	(0x3CB0000000000000(F64))
+#endif
 
 /*HolyC union structure is treated as a
 whole if no member is specified,
@@ -4157,6 +4176,26 @@ import I64 StrNICmp(U8*,U8*,I64);
 import U8 *StrMatch(U8 *needle,U8 *heystack) ;
 import I64 GrDepthHLineSpan(U8 *dst,I32 *depth,I64 count,I64 z,I64 dz,U64 color_flags);
 import I64 GrDepthVLineSpan(U8 *dst,I32 *depth,I64 count,I64 z,I64 dz,U64 stride_color_flags);
+import I64 GrFillTri0Fast(U8 *body,I32 *depth,U64 dims_color,CD3I32 *p1,CD3I32 *p2,CD3I32 *p4);
+import I64 Gr3MeshFast(U8 *body,I32 *depth,U64 dims_tri,CD3I32 *verts,I32 *tris,CD3I32 *ls);
+import U0 GrUpdateTextLayerFast(U8 *body,I64 w_int,U32 *text_base,U64 *font,U64 *to_8_colors,U64 flags_cols_rows);
+import U0 GrBatchBegin();
+import I64 GrBatchFlush();
+import U0 GrBatchEnd();
+import I64 GrBatchActive();
+import I64 GrBatchSubmitDesc(U8 *desc);
+import U0 Mat4x4BatchI32(I64 *r,I64 ox,I64 oy,I64 oz,I64 n,CD3I32 *src,CD3I32 *dst);
+import U64 NNPAQuery();
+import I64 NNPAMatMulF32(U32 *c,U32 *a,U32 *b,I64 m,I64 k,I64 n);
+import I64 NNPAMatMulF64(F64 *c,F64 *a,F64 *b,I64 m,I64 k,I64 n);
+import I64 NNPAMatMulI8(U32 *c,I8 *a,I8 *b,I64 m,I64 k,I64 n);
+import I64 NNPAAddF32(U32 *out,U32 *a,U32 *b,I64 n);
+import I64 NNPAReluF32(U32 *out,U32 *in,I64 n);
+import I64 NNPAGeluF32(U32 *out,U32 *in,I64 n);
+import I64 NNPASoftmaxF32(U32 *out,U32 *in,I64 rows,I64 cols);
+import I64 NNPAReduceMaxF32(U32 *out,U32 *in,I64 rows,I64 cols);
+import I64 NNPAArgMaxF32(U32 *idx_out,U32 *in,I64 rows,I64 cols);
+import I64 NNPAInvSqrtF32(U32 *out,U32 *in,I64 n);
 import U8 *StrFirstOcc(U8 *src,U8 *marker);
 import U8 *StrUtil(U8 *_src,I64 flags);
 import U8 *RseqArea();
@@ -5819,7 +5858,6 @@ extern U0 WinZBufFill(CTask *task);
 extern U0 GrInit2();
 extern I64 GR2MV(U8 *print_fmt="VID%03d.MV",	U8 *files_find_mask,U8 *fu_flags=NULL);
 extern Bool Line(U8 *aux_data,I64 x1,I64 y1,I64 z1,I64 x2,I64 y2,I64 z2,	Bool (*fp_plot)(U8 *aux,I64 x,I64 y,I64 z),I64 step=1,I64 start=0);
-extern U0 Mat4x4BatchI32(I64 *r,I64 ox,I64 oy,I64 oz,I64 n,CD3I32 *src,CD3I32 *dst);
 extern I64 *Mat4x4MulMat4x4Equ(I64 *dst,I64 *m1,I64 *m2);
 extern I64 *Mat4x4MulMat4x4New(I64 *m1,I64 *m2,CTask *mem_task=NULL);
 extern I64 *Mat4x4Equ(I64 *dst,I64 *src);
@@ -6076,8 +6114,21 @@ extern I64 NNPAAddF32(U32 *out,U32 *a,U32 *b,I64 n);
 extern I64 NNPAReluF32(U32 *out,U32 *in,I64 n);
 extern I64 NNPAGeluF32(U32 *out,U32 *in,I64 n);
 extern I64 NNPASoftmaxF32(U32 *out,U32 *in,I64 rows,I64 cols);
+extern I64 NNPAMatMulI8(U32 *c,I8 *a,I8 *b,I64 m,I64 k,I64 n);
+extern I64 NNPAReduceMaxF32(U32 *out,U32 *in,I64 rows,I64 cols);
+extern I64 NNPAArgMaxF32(U32 *idx_out,U32 *in,I64 rows,I64 cols);
+extern I64 NNPAInvSqrtF32(U32 *out,U32 *in,I64 n);
 extern I64 GrDepthHLineSpan(U8 *dst,I32 *depth,I64 count,I64 z,I64 dz,U64 color_flags);
 extern I64 GrDepthVLineSpan(U8 *dst,I32 *depth,I64 count,I64 z,I64 dz,U64 stride_color_flags);
+extern I64 GrFillTri0Fast(U8 *body,I32 *depth,U64 dims_color,CD3I32 *p1,CD3I32 *p2,CD3I32 *p4);
+extern I64 Gr3MeshFast(U8 *body,I32 *depth,U64 dims_tri,CD3I32 *verts,I32 *tris,CD3I32 *ls);
+extern U0 GrUpdateTextLayerFast(U8 *body,I64 w_int,U32 *text_base,U64 *font,U64 *to_8_colors,U64 flags_cols_rows);
+extern U0 GrBatchBegin();
+extern I64 GrBatchFlush();
+extern U0 GrBatchEnd();
+extern I64 GrBatchActive();
+extern I64 GrBatchSubmitDesc(U8 *desc);
+extern U0 Mat4x4BatchI32(I64 *r,I64 ox,I64 oy,I64 oz,I64 n,CD3I32 *src,CD3I32 *dst);
 extern U8 *RseqArea();
 extern I64 RseqCpuId();
 extern I64 RseqNodeId();
@@ -7207,7 +7258,8 @@ extern I64 sprite_elem_base_sizes[SPT_TYPES_NUM];
 #define IC_BYTE_XLAT        0xE1
 #define IC_BYTE_SCAN_LUT    0xE2
 #define IC_GF2P8AFFINE      0xE3
-#define IC_ICS_NUM		0xE4
+#define IC_BLIT_KEY8        0xE4
+#define IC_ICS_NUM		0xE5
 
 _intern IC_PREFETCH U0 Prefetch(U8 *addr);
 _intern IC_CLMUL U64 ClMul(U64 a,U64 b);
@@ -7216,6 +7268,7 @@ _intern IC_CUSE I64 StrSubEq(U8 *s1,U8 *s2,I64 len,I64 min_len);
 _intern IC_BYTE_XLAT U8 *ByteXlat(U8 *dst,I64 len,U8 *lut256);
 _intern IC_BYTE_SCAN_LUT U8 *ByteScanLut(U8 *src,U8 *lut256);
 _intern IC_GF2P8AFFINE U64 Gf2p8Affine(U64 x,U64 mat,U8 imm8=0);
+_intern IC_BLIT_KEY8 U8 *BlitKey8(U8 *dst,U8 *src,I64 len,U8 key=0xFF);
 
 //C-backend opcode numbers (c/aiwn_lexparser.h).  HolyC emits these
 //directly for nodes whose C contract differs from the historical IC_* number.

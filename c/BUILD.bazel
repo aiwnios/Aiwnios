@@ -39,6 +39,7 @@ cc_library(
         "**/*.h",
         "**/*.inc",
     ]) + ["//:logo_bmp", ":aiwnios_logo_data_inc"],
+    textual_hdrs = glob(["**/*.ptx"]),
     includes = ["."],
     deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],

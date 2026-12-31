@@ -534,3 +534,5 @@ void DeinitSound(void) {
 
 #include "platform/s390x_nnpa.inc"
 #include "platform/hw_accel.inc"
+#include "platform/gr_batch.inc"
+#include "platform/cuda_coproc.inc"

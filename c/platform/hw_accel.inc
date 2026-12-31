@@ -1474,8 +1474,23 @@ void AiwnDolEd25519Sign(const uint8_t *seed32, const uint8_t *pub32,
   (void)HwEd25519Sign(sig64, seed32, msg, mlen);
 }
 
-/* Native C/SIMD fast paths for compiler-lowered Mat4x4MulXYZ & Mat4x4MulMat4x4Equ. */
+/* Native C/SIMD fast paths for compiler-lowered Mat4x4MulXYZ & Mat4x4MulMat4x4Equ.
+ * On IBM z15/z16/z17 (s390x), uses native 4-wide BFP32 (float) VX SIMD (VFMASB,
+ * 2x FP32 throughput + 1-cycle shorter pipeline per IBM Z Primer v5 p. 11). */
 void AiwnMat4x4MulXYZ(const int64_t *r, int64_t *_x, int64_t *_y, int64_t *_z) {
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
+  typedef float aiwn_v4f __attribute__((vector_size(16)));
+  const float inv = 1.0f / 4294967296.0f;
+  float xx = (float)*_x, yy = (float)*_y, zz = (float)*_z;
+  aiwn_v4f c0 = {(float)r[0], (float)r[4], (float)r[8],  0.0f};
+  aiwn_v4f c1 = {(float)r[1], (float)r[5], (float)r[9],  0.0f};
+  aiwn_v4f c2 = {(float)r[2], (float)r[6], (float)r[10], 0.0f};
+  aiwn_v4f c3 = {(float)r[3], (float)r[7], (float)r[11], 0.0f};
+  aiwn_v4f res = (c0 * xx + c1 * yy + c2 * zz + c3) * inv;
+  *_x = (int64_t)res[0];
+  *_y = (int64_t)res[1];
+  *_z = (int64_t)res[2];
+#else
   const double inv_scale = 1.0 / 4294967296.0;
   double xx = (double)*_x, yy = (double)*_y, zz = (double)*_z;
   double x1 = ((double)r[0] * xx + (double)r[1] * yy + (double)r[2] * zz + (double)r[3]) * inv_scale;
@@ -1484,9 +1499,27 @@ void AiwnMat4x4MulXYZ(const int64_t *r, int64_t *_x, int64_t *_y, int64_t *_z) {
   *_x = (int64_t)x1;
   *_y = (int64_t)y1;
   *_z = (int64_t)z1;
+#endif
 }
 
 int64_t *AiwnMat4x4MulMat4x4Equ(int64_t *dst, const int64_t *m1, const int64_t *m2) {
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
+  typedef float aiwn_v4f __attribute__((vector_size(16)));
+  const float inv = 1.0f / 4294967296.0f;
+  aiwn_v4f b0 = {(float)m2[0],  (float)m2[1],  (float)m2[2],  (float)m2[3]};
+  aiwn_v4f b1 = {(float)m2[4],  (float)m2[5],  (float)m2[6],  (float)m2[7]};
+  aiwn_v4f b2 = {(float)m2[8],  (float)m2[9],  (float)m2[10], (float)m2[11]};
+  aiwn_v4f b3 = {(float)m2[12], (float)m2[13], (float)m2[14], (float)m2[15]};
+  for (int j = 0; j < 4; j++) {
+    aiwn_v4f row = (b0 * (float)m1[4 * j + 0] + b1 * (float)m1[4 * j + 1] +
+                    b2 * (float)m1[4 * j + 2] + b3 * (float)m1[4 * j + 3]) * inv;
+    dst[4 * j + 0] = (int64_t)row[0];
+    dst[4 * j + 1] = (int64_t)row[1];
+    dst[4 * j + 2] = (int64_t)row[2];
+    dst[4 * j + 3] = (int64_t)row[3];
+  }
+  return dst;
+#else
   const double inv_scale = 1.0 / 4294967296.0;
   double a[16], b[16];
   for (int i = 0; i < 16; i++) { a[i] = (double)m1[i]; b[i] = (double)m2[i]; }
@@ -1498,6 +1531,7 @@ int64_t *AiwnMat4x4MulMat4x4Equ(int64_t *dst, const int64_t *m1, const int64_t *
     }
   }
   return dst;
+#endif
 }
 
 int64_t HwSortU64(uint64_t *arr, int64_t n, int64_t desc) {
@@ -1555,116 +1589,662 @@ int64_t HwSortPairs(uint64_t *pairs, int64_t n, int64_t desc) {
  * Handles solid (c0==c1), checkerboard dither (c0!=c1), ROPB_EQU/ROPB_MONO, and ROPB_XOR
  * across x86-64 (SSE2/AVX2), AArch64 (NEON), s390x (VX), RV64, E2K, and WASM SIMD128. */
 #if (defined(__GNUC__) || defined(__clang__)) && !defined(__e2k__)
-typedef int32_t aiwn_gr_v4i32 __attribute__((vector_size(16)));
+typedef int32_t  aiwn_gr_v4i32 __attribute__((vector_size(16)));
+typedef uint32_t aiwn_gr_v4u32 __attribute__((vector_size(16)));
+typedef uint64_t aiwn_gr_v2u64 __attribute__((vector_size(16)));
+typedef uint8_t  aiwn_gr_v16u8 __attribute__((vector_size(16)));
 #  define AIWN_GR_HAVE_V4I32 1
 #endif
 
-int64_t GrDepthHLineSpan(uint8_t *dst, int32_t *depth, int64_t count,
-                         int64_t z, int64_t dz, uint64_t color_flags) {
-  if (count <= 0 || !dst || !depth) return 0;
-  uint64_t uz = (uint64_t)z, udz = (uint64_t)dz;
-  uint8_t b0 = (uint8_t)(color_flags & 0xffu);
-  uint8_t b1 = (uint8_t)((color_flags >> 8) & 0xffu);
-  int64_t is_xor = (int64_t)((color_flags >> 16) & 1u);
-  if (udz == 0u) {
-    int32_t d = (int32_t)(uz >> 32);
-    if (d < 0) return 0;
-    int64_t res = 0, i = 0;
-#ifdef AIWN_GR_HAVE_V4I32
-    const aiwn_gr_v4i32 dv = {d, d, d, d};
-    uint8_t pat[4] = {b0, b1, b0, b1};
-    uint32_t pix4;
-    memcpy(&pix4, pat, 4);
-    for (; i + 4 <= count; i += 4) {
-      aiwn_gr_v4i32 cur;
-      memcpy(&cur, depth + i, 16);
-      aiwn_gr_v4i32 pass = (dv <= cur);
-      uint32_t m0 = (uint32_t)pass[0], m1 = (uint32_t)pass[1],
-               m2 = (uint32_t)pass[2], m3 = (uint32_t)pass[3];
-      if (!(m0 | m1 | m2 | m3)) continue;
-      if (m0 & m1 & m2 & m3) {
-        memcpy(depth + i, &dv, 16);
-        if (!is_xor) {
-          memcpy(dst + i, &pix4, 4);
-        } else {
-          uint32_t px;
-          memcpy(&px, dst + i, 4);
-          px ^= pix4;
-          memcpy(dst + i, &px, 4);
-        }
-        res += 4;
-      } else {
-        aiwn_gr_v4i32 upd = (pass & dv) | (~pass & cur);
-        memcpy(depth + i, &upd, 16);
-        if (m0) { dst[i + 0] = is_xor ? (uint8_t)(dst[i + 0] ^ b0) : b0; res++; }
-        if (m1) { dst[i + 1] = is_xor ? (uint8_t)(dst[i + 1] ^ b1) : b1; res++; }
-        if (m2) { dst[i + 2] = is_xor ? (uint8_t)(dst[i + 2] ^ b0) : b0; res++; }
-        if (m3) { dst[i + 3] = is_xor ? (uint8_t)(dst[i + 3] ^ b1) : b1; res++; }
-      }
-    }
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
+#  define AIWN_GR_S390X_VX 1
+#else
+#  define AIWN_GR_S390X_VX 0
 #endif
-    uint8_t cur_c = b0, cxor = (uint8_t)(b0 ^ b1);
-    for (; i < count; i++) {
-      if (d <= depth[i]) {
-        depth[i] = d;
-        dst[i] = is_xor ? (uint8_t)(dst[i] ^ cur_c) : cur_c;
-        res++;
-      }
-      cur_c ^= cxor;
-    }
-    return res;
+
+/* Branchless 16-pixel-wide depth-tested span rasterizer (shared by GrDepthHLineSpan & GrFillTri0Fast).
+ * Handles solid (b0==b1), checkerboard dither (b0!=b1), probability dither (prob_u16 >= 0 via
+ * 16-lane vectorized LCG PRNG, eliminating millions of per-pixel RandU16 calls!), ROPB_EQU/MONO, and XOR. */
+/* Pre-rolled 4 KiB L1D-resident random threshold table for 3-instruction SIMD
+ * probability dithering (VL + VCHLB + VSEL on s390x VX; MOVDQU + PCMPGTB + VSEL
+ * on x86-64/NEON): eliminates 30+ LCG/pack/TLS ops per scanline! */
+static uint8_t aiwn_gr_rand_tbl[4096 + 32] __attribute__((aligned(64)));
+static int aiwn_gr_rand_ready;
+static _Thread_local uint32_t aiwn_gr_rand_off;
+
+static void aiwn_gr_init_rand_tbl(void) {
+  if (LIKELY(aiwn_gr_rand_ready)) return;
+  uint32_t x = 0x9e3779b9u;
+  for (size_t i = 0; i < sizeof(aiwn_gr_rand_tbl); i++) {
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    aiwn_gr_rand_tbl[i] = (uint8_t)(x >> 24);
   }
+  aiwn_gr_rand_ready = 1;
+}
+
+#ifdef AIWN_GR_HAVE_V4I32
+/* Pack 4 x v4i32 (0 / -1 masks) into 1 x v16u8 byte mask with ZERO scalar extracts. */
+static inline aiwn_gr_v16u8 aiwn_gr_pack_mask16(aiwn_gr_v4i32 p0, aiwn_gr_v4i32 p1,
+                                                aiwn_gr_v4i32 p2, aiwn_gr_v4i32 p3) {
+#if AIWN_GR_S390X_VX
+  aiwn_gr_v16u8 t0, t1, out;
+  __asm__("vpkf %[t0], %[p0], %[p1]\n\t"
+          "vpkf %[t1], %[p2], %[p3]\n\t"
+          "vpkh %[out], %[t0], %[t1]"
+          : [t0] "=&v"(t0), [t1] "=&v"(t1), [out] "=v"(out)
+          : [p0] "v"(p0), [p1] "v"(p1), [p2] "v"(p2), [p3] "v"(p3));
+  return out;
+#else
+  return (aiwn_gr_v16u8){
+    (uint8_t)p0[0], (uint8_t)p0[1], (uint8_t)p0[2], (uint8_t)p0[3],
+    (uint8_t)p1[0], (uint8_t)p1[1], (uint8_t)p1[2], (uint8_t)p1[3],
+    (uint8_t)p2[0], (uint8_t)p2[1], (uint8_t)p2[2], (uint8_t)p2[3],
+    (uint8_t)p3[0], (uint8_t)p3[1], (uint8_t)p3[2], (uint8_t)p3[3]
+  };
+#endif
+}
+
+/* Extract high 32-bit signed depths from 2 x v2u64 fixed-point Z vectors in 1 cycle. */
+static inline aiwn_gr_v4i32 aiwn_gr_hi32_pack(aiwn_gr_v2u64 a, aiwn_gr_v2u64 b) {
+#if AIWN_GR_S390X_VX
+  static const aiwn_gr_v16u8 perm_hi = {
+    0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27
+  };
+  aiwn_gr_v4i32 out;
+  __asm__("vperm %[out], %[a], %[b], %[pm]"
+          : [out] "=v"(out)
+          : [a] "v"(a), [b] "v"(b), [pm] "v"(perm_hi));
+  return out;
+#elif defined(__clang__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  aiwn_gr_v4i32 va = (aiwn_gr_v4i32)a, vb = (aiwn_gr_v4i32)b;
+  return __builtin_shufflevector(va, vb, 1, 3, 5, 7);
+#else
+  return (aiwn_gr_v4i32){
+    (int32_t)(a[0] >> 32), (int32_t)(a[1] >> 32),
+    (int32_t)(b[0] >> 32), (int32_t)(b[1] >> 32)
+  };
+#endif
+}
+#endif
+
+/* Specialized zero-branch 16-wide + 4-wide SIMD depth-tested span for lit 3D triangles
+ * (ROPB_EQU + probability dither): 3-insn VL+VCHLB+VSEL dithering, 1-insn VPERM Z-extract! */
+static inline int64_t aiwn_depth_hline_prob(uint8_t * restrict dst, int32_t * restrict depth,
+                                            int64_t count, uint64_t uz, uint64_t udz,
+                                            uint8_t b0, uint8_t b1, uint32_t prob_u16) {
+  if (count <= 0) return 0;
+  if (UNLIKELY(!aiwn_gr_rand_ready)) aiwn_gr_init_rand_tbl();
+  uint8_t prob8 = (uint8_t)(prob_u16 >> 8);
+  int is_solid = (b0 == b1) || (prob8 == 0u) || (prob_u16 >= 0xff00u);
+  uint8_t solid_c = (prob_u16 >= 0xff00u) ? b1 : b0;
+  uint32_t roff = aiwn_gr_rand_off;
+  int64_t res = 0, i = 0;
+
+#ifdef AIWN_GR_HAVE_V4I32
+  const aiwn_gr_v4i32 zero = {0, 0, 0, 0};
+  const aiwn_gr_v16u8 vc0 = {b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0};
+  const aiwn_gr_v16u8 vc1 = {b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1};
+  const aiwn_gr_v16u8 vsol = {solid_c,solid_c,solid_c,solid_c,solid_c,solid_c,solid_c,solid_c,
+                              solid_c,solid_c,solid_c,solid_c,solid_c,solid_c,solid_c,solid_c};
+  const aiwn_gr_v16u8 vprob8 = {prob8,prob8,prob8,prob8,prob8,prob8,prob8,prob8,
+                                prob8,prob8,prob8,prob8,prob8,prob8,prob8,prob8};
+  aiwn_gr_v4i32 cnt_acc = {0, 0, 0, 0};
+
+  if (count >= 4) {
+    /* Only 2 v2u64 registers (3 adds, ZERO multiplies!) for BOTH 16-wide and 4-wide loops! */
+    uint64_t u1 = uz + udz, u2 = u1 + udz, u3 = u2 + udz;
+    aiwn_gr_v2u64 z0 = {uz, u1};
+    aiwn_gr_v2u64 z1 = {u2, u3};
+    const aiwn_gr_v2u64 step4 = {udz * 4u, udz * 4u};
+
+    if (is_solid) {
+      for (; i + 16 <= count; i += 16) {
+        aiwn_gr_v4i32 dv0 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 dv1 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 dv2 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 dv3 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 c0, c1, c2, c3;
+        memcpy(&c0, depth + i + 0,  16); memcpy(&c1, depth + i + 4,  16);
+        memcpy(&c2, depth + i + 8,  16); memcpy(&c3, depth + i + 12, 16);
+        aiwn_gr_v4i32 p0 = (dv0 >= zero) & (dv0 <= c0);
+        aiwn_gr_v4i32 p1 = (dv1 >= zero) & (dv1 <= c1);
+        aiwn_gr_v4i32 p2 = (dv2 >= zero) & (dv2 <= c2);
+        aiwn_gr_v4i32 p3 = (dv3 >= zero) & (dv3 <= c3);
+        aiwn_gr_v4i32 u0 = (p0 & dv0) | (~p0 & c0);
+        aiwn_gr_v4i32 u1v = (p1 & dv1) | (~p1 & c1);
+        aiwn_gr_v4i32 u2v = (p2 & dv2) | (~p2 & c2);
+        aiwn_gr_v4i32 u3v = (p3 & dv3) | (~p3 & c3);
+        memcpy(depth + i + 0,  &u0, 16); memcpy(depth + i + 4,  &u1v, 16);
+        memcpy(depth + i + 8,  &u2v, 16); memcpy(depth + i + 12, &u3v, 16);
+        aiwn_gr_v16u8 m16 = aiwn_gr_pack_mask16(p0, p1, p2, p3);
+        aiwn_gr_v16u8 dp;
+        memcpy(&dp, dst + i, 16);
+        dp = (m16 & vsol) | (~m16 & dp);
+        memcpy(dst + i, &dp, 16);
+        cnt_acc -= (p0 + p1 + p2 + p3);
+      }
+      for (; i + 4 <= count; i += 4) {
+        aiwn_gr_v4i32 dv0 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 c0; memcpy(&c0, depth + i, 16);
+        aiwn_gr_v4i32 p0 = (dv0 >= zero) & (dv0 <= c0);
+        aiwn_gr_v4i32 u0 = (p0 & dv0) | (~p0 & c0);
+        memcpy(depth + i, &u0, 16);
+        if (p0[0]) dst[i + 0] = solid_c;
+        if (p0[1]) dst[i + 1] = solid_c;
+        if (p0[2]) dst[i + 2] = solid_c;
+        if (p0[3]) dst[i + 3] = solid_c;
+        cnt_acc -= p0;
+      }
+    } else {
+      for (; i + 16 <= count; i += 16) {
+        aiwn_gr_v4i32 dv0 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 dv1 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 dv2 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 dv3 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 c0, c1, c2, c3;
+        memcpy(&c0, depth + i + 0,  16); memcpy(&c1, depth + i + 4,  16);
+        memcpy(&c2, depth + i + 8,  16); memcpy(&c3, depth + i + 12, 16);
+        aiwn_gr_v4i32 p0 = (dv0 >= zero) & (dv0 <= c0);
+        aiwn_gr_v4i32 p1 = (dv1 >= zero) & (dv1 <= c1);
+        aiwn_gr_v4i32 p2 = (dv2 >= zero) & (dv2 <= c2);
+        aiwn_gr_v4i32 p3 = (dv3 >= zero) & (dv3 <= c3);
+        aiwn_gr_v4i32 u0 = (p0 & dv0) | (~p0 & c0);
+        aiwn_gr_v4i32 u1v = (p1 & dv1) | (~p1 & c1);
+        aiwn_gr_v4i32 u2v = (p2 & dv2) | (~p2 & c2);
+        aiwn_gr_v4i32 u3v = (p3 & dv3) | (~p3 & c3);
+        memcpy(depth + i + 0,  &u0, 16); memcpy(depth + i + 4,  &u1v, 16);
+        memcpy(depth + i + 8,  &u2v, 16); memcpy(depth + i + 12, &u3v, 16);
+        aiwn_gr_v16u8 m16 = aiwn_gr_pack_mask16(p0, p1, p2, p3);
+        aiwn_gr_v16u8 rv;
+        memcpy(&rv, aiwn_gr_rand_tbl + (roff & 4095u), 16);
+        roff += 16u;
+        aiwn_gr_v16u8 dm = (aiwn_gr_v16u8)(rv < vprob8);
+        aiwn_gr_v16u8 pat = (dm & vc1) | (~dm & vc0);
+        aiwn_gr_v16u8 dp;
+        memcpy(&dp, dst + i, 16);
+        dp = (m16 & pat) | (~m16 & dp);
+        memcpy(dst + i, &dp, 16);
+        cnt_acc -= (p0 + p1 + p2 + p3);
+      }
+      for (; i + 4 <= count; i += 4) {
+        aiwn_gr_v4i32 dv0 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+        aiwn_gr_v4i32 c0; memcpy(&c0, depth + i, 16);
+        aiwn_gr_v4i32 p0 = (dv0 >= zero) & (dv0 <= c0);
+        aiwn_gr_v4i32 u0 = (p0 & dv0) | (~p0 & c0);
+        memcpy(depth + i, &u0, 16);
+        const uint8_t *rt = aiwn_gr_rand_tbl + (roff & 4095u);
+        roff += 4u;
+        if (p0[0]) dst[i + 0] = (rt[0] < prob8) ? b1 : b0;
+        if (p0[1]) dst[i + 1] = (rt[1] < prob8) ? b1 : b0;
+        if (p0[2]) dst[i + 2] = (rt[2] < prob8) ? b1 : b0;
+        if (p0[3]) dst[i + 3] = (rt[3] < prob8) ? b1 : b0;
+        cnt_acc -= p0;
+      }
+    }
+    uz = z0[0];
+    res += (int64_t)cnt_acc[0] + (int64_t)cnt_acc[1] + (int64_t)cnt_acc[2] + (int64_t)cnt_acc[3];
+  }
+#endif
+  for (; i < count; i++) {
+    int32_t d = (int32_t)(uz >> 32);
+    uint8_t col = is_solid ? solid_c : ((aiwn_gr_rand_tbl[roff++ & 4095u] < prob8) ? b1 : b0);
+    if (d >= 0 && d <= depth[i]) {
+      depth[i] = d;
+      dst[i] = col;
+      res++;
+    }
+    uz += udz;
+  }
+  aiwn_gr_rand_off = roff + 13u; /* decorrelate across scanlines */
+  return res;
+}
+
+static inline int64_t aiwn_depth_hline_fast(uint8_t * restrict dst, int32_t * restrict depth,
+                                            int64_t count, uint64_t uz, uint64_t udz,
+                                            uint8_t b0, uint8_t b1, int is_xor,
+                                            int prob_dither, uint32_t prob_u16) {
+  if (count <= 0) return 0;
+  if (!is_xor && (prob_dither || b0 == b1))
+    return aiwn_depth_hline_prob(dst, depth, count, uz, udz, b0, b1,
+                                 prob_dither ? prob_u16 : 0u);
+  if (UNLIKELY(!aiwn_gr_rand_ready)) aiwn_gr_init_rand_tbl();
+  uint8_t prob8 = (uint8_t)(prob_u16 >> 8);
+  uint32_t roff = aiwn_gr_rand_off;
   int64_t res = 0, i = 0;
 #ifdef AIWN_GR_HAVE_V4I32
   const aiwn_gr_v4i32 zero = {0, 0, 0, 0};
-  uint8_t pat[4] = {b0, b1, b0, b1};
-  uint32_t pix4;
-  memcpy(&pix4, pat, 4);
-  for (; i + 4 <= count; i += 4) {
-    int32_t d0 = (int32_t)(uz >> 32); uz += udz;
-    int32_t d1 = (int32_t)(uz >> 32); uz += udz;
-    int32_t d2 = (int32_t)(uz >> 32); uz += udz;
-    int32_t d3 = (int32_t)(uz >> 32); uz += udz;
-    aiwn_gr_v4i32 dv = {d0, d1, d2, d3};
-    aiwn_gr_v4i32 cur;
-    memcpy(&cur, depth + i, 16);
-    aiwn_gr_v4i32 pass = (dv >= zero) & (dv <= cur);
-    uint32_t m0 = (uint32_t)pass[0], m1 = (uint32_t)pass[1],
-             m2 = (uint32_t)pass[2], m3 = (uint32_t)pass[3];
-    if (!(m0 | m1 | m2 | m3)) continue;
-    if (m0 & m1 & m2 & m3) {
-      memcpy(depth + i, &dv, 16);
-      if (!is_xor) {
-        memcpy(dst + i, &pix4, 4);
-      } else {
-        uint32_t px;
-        memcpy(&px, dst + i, 4);
-        px ^= pix4;
-        memcpy(dst + i, &px, 4);
+  const aiwn_gr_v16u8 vc0 = {b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0};
+  const aiwn_gr_v16u8 vc1 = {b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1};
+  const aiwn_gr_v16u8 pat16_chk = {b0,b1,b0,b1,b0,b1,b0,b1,b0,b1,b0,b1,b0,b1,b0,b1};
+  const aiwn_gr_v16u8 vprob8 = {prob8,prob8,prob8,prob8,prob8,prob8,prob8,prob8,
+                                prob8,prob8,prob8,prob8,prob8,prob8,prob8,prob8};
+  aiwn_gr_v4i32 cnt_acc = {0, 0, 0, 0};
+  if (count >= 16) {
+    uint64_t u1 = uz + udz, u2 = u1 + udz, u3 = u2 + udz;
+    aiwn_gr_v2u64 z0 = {uz, u1}, z1 = {u2, u3};
+    const aiwn_gr_v2u64 step4 = {udz * 4u, udz * 4u};
+    for (; i + 16 <= count; i += 16) {
+      aiwn_gr_v4i32 dv0 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+      aiwn_gr_v4i32 dv1 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+      aiwn_gr_v4i32 dv2 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+      aiwn_gr_v4i32 dv3 = aiwn_gr_hi32_pack(z0, z1); z0 += step4; z1 += step4;
+      aiwn_gr_v4i32 c0, c1, c2, c3;
+      memcpy(&c0, depth + i + 0,  16); memcpy(&c1, depth + i + 4,  16);
+      memcpy(&c2, depth + i + 8,  16); memcpy(&c3, depth + i + 12, 16);
+      aiwn_gr_v4i32 p0 = (dv0 >= zero) & (dv0 <= c0);
+      aiwn_gr_v4i32 p1 = (dv1 >= zero) & (dv1 <= c1);
+      aiwn_gr_v4i32 p2 = (dv2 >= zero) & (dv2 <= c2);
+      aiwn_gr_v4i32 p3 = (dv3 >= zero) & (dv3 <= c3);
+      aiwn_gr_v4i32 u0 = (p0 & dv0) | (~p0 & c0);
+      aiwn_gr_v4i32 u1v = (p1 & dv1) | (~p1 & c1);
+      aiwn_gr_v4i32 u2v = (p2 & dv2) | (~p2 & c2);
+      aiwn_gr_v4i32 u3v = (p3 & dv3) | (~p3 & c3);
+      memcpy(depth + i + 0,  &u0, 16); memcpy(depth + i + 4,  &u1v, 16);
+      memcpy(depth + i + 8,  &u2v, 16); memcpy(depth + i + 12, &u3v, 16);
+      aiwn_gr_v16u8 m16 = aiwn_gr_pack_mask16(p0, p1, p2, p3);
+      aiwn_gr_v16u8 pat = pat16_chk;
+      if (prob_dither) {
+        aiwn_gr_v16u8 rv; memcpy(&rv, aiwn_gr_rand_tbl + (roff & 4095u), 16); roff += 16u;
+        aiwn_gr_v16u8 dm = (aiwn_gr_v16u8)(rv < vprob8);
+        pat = (dm & vc1) | (~dm & vc0);
       }
-      res += 4;
+      aiwn_gr_v16u8 dp; memcpy(&dp, dst + i, 16);
+      aiwn_gr_v16u8 np = is_xor ? (dp ^ pat) : pat;
+      dp = (m16 & np) | (~m16 & dp);
+      memcpy(dst + i, &dp, 16);
+      cnt_acc -= (p0 + p1 + p2 + p3);
+    }
+    uz = z0[0];
+    res += (int64_t)cnt_acc[0] + (int64_t)cnt_acc[1] + (int64_t)cnt_acc[2] + (int64_t)cnt_acc[3];
+  }
+#endif
+  uint8_t cur_c = b0, cxor = (uint8_t)(b0 ^ b1);
+  for (; i < count; i++) {
+    uint8_t col = prob_dither ? ((aiwn_gr_rand_tbl[roff++ & 4095u] < prob8) ? b1 : b0) : cur_c;
+    if (!prob_dither) cur_c ^= cxor;
+    int32_t d = (int32_t)(uz >> 32);
+    if (d >= 0 && d <= depth[i]) {
+      depth[i] = d;
+      dst[i] = is_xor ? (uint8_t)(dst[i] ^ col) : col;
+      res++;
+    }
+    uz += udz;
+  }
+  if (prob_dither) aiwn_gr_rand_off = roff + 13u;
+  return res;
+}
+
+static inline int64_t aiwn_solid_hline_fast(uint8_t * restrict dst, int64_t count,
+                                            uint8_t b0, uint8_t b1, int is_xor,
+                                            int prob_dither, uint32_t prob_u16) {
+  if (count <= 0) return 0;
+  if (prob_dither) {
+    if (prob_u16 == 0u) { b1 = b0; prob_dither = 0; }
+    else if (prob_u16 >= 0xff00u) { b0 = b1; prob_dither = 0; }
+  }
+  if (!is_xor && !prob_dither && b0 == b1) {
+    memset(dst, b0, (size_t)count);
+    return count;
+  }
+  if (prob_dither && UNLIKELY(!aiwn_gr_rand_ready)) aiwn_gr_init_rand_tbl();
+  uint8_t prob8 = (uint8_t)(prob_u16 >> 8);
+  uint32_t roff = aiwn_gr_rand_off;
+  int64_t i = 0;
+#ifdef AIWN_GR_HAVE_V4I32
+  const aiwn_gr_v16u8 pat16_chk = {b0,b1,b0,b1,b0,b1,b0,b1,b0,b1,b0,b1,b0,b1,b0,b1};
+  if (prob_dither && count >= 16) {
+    const aiwn_gr_v16u8 vc0 = {b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0,b0};
+    const aiwn_gr_v16u8 vc1 = {b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1,b1};
+    const aiwn_gr_v16u8 vprob8 = {prob8,prob8,prob8,prob8,prob8,prob8,prob8,prob8,
+                                  prob8,prob8,prob8,prob8,prob8,prob8,prob8,prob8};
+    for (; i + 16 <= count; i += 16) {
+      aiwn_gr_v16u8 rv; memcpy(&rv, aiwn_gr_rand_tbl + (roff & 4095u), 16); roff += 16u;
+      aiwn_gr_v16u8 dm = (aiwn_gr_v16u8)(rv < vprob8);
+      aiwn_gr_v16u8 pat = (dm & vc1) | (~dm & vc0);
+      if (is_xor) { aiwn_gr_v16u8 dp; memcpy(&dp, dst + i, 16); pat ^= dp; }
+      memcpy(dst + i, &pat, 16);
+    }
+  } else if (!prob_dither) {
+    if (!is_xor) {
+      for (; i + 16 <= count; i += 16) memcpy(dst + i, &pat16_chk, 16);
     } else {
-      aiwn_gr_v4i32 upd = (pass & dv) | (~pass & cur);
-      memcpy(depth + i, &upd, 16);
-      if (m0) { dst[i + 0] = is_xor ? (uint8_t)(dst[i + 0] ^ b0) : b0; res++; }
-      if (m1) { dst[i + 1] = is_xor ? (uint8_t)(dst[i + 1] ^ b1) : b1; res++; }
-      if (m2) { dst[i + 2] = is_xor ? (uint8_t)(dst[i + 2] ^ b0) : b0; res++; }
-      if (m3) { dst[i + 3] = is_xor ? (uint8_t)(dst[i + 3] ^ b1) : b1; res++; }
+      for (; i + 16 <= count; i += 16) {
+        aiwn_gr_v16u8 dp; memcpy(&dp, dst + i, 16); dp ^= pat16_chk; memcpy(dst + i, &dp, 16);
+      }
     }
   }
 #endif
   uint8_t cur_c = b0, cxor = (uint8_t)(b0 ^ b1);
   for (; i < count; i++) {
-    int32_t d = (int32_t)(uz >> 32);
-    if (d >= 0 && d <= depth[i]) {
-      depth[i] = d;
-      dst[i] = is_xor ? (uint8_t)(dst[i] ^ cur_c) : cur_c;
-      res++;
+    uint8_t col = prob_dither ? ((aiwn_gr_rand_tbl[roff++ & 4095u] < prob8) ? b1 : b0) : cur_c;
+    if (!prob_dither) cur_c ^= cxor;
+    dst[i] = is_xor ? (uint8_t)(dst[i] ^ col) : col;
+  }
+  if (prob_dither) aiwn_gr_rand_off = roff + 13u;
+  return count;
+}
+
+int64_t GrDepthHLineSpan(uint8_t *dst, int32_t *depth, int64_t count,
+                         int64_t z, int64_t dz, uint64_t color_flags) {
+  if (count <= 0 || !dst || !depth) return 0;
+  return aiwn_depth_hline_fast(dst, depth, count, (uint64_t)z, (uint64_t)dz,
+                               (uint8_t)(color_flags & 0xffu),
+                               (uint8_t)((color_flags >> 8) & 0xffu),
+                               (int)((color_flags >> 16) & 1u),
+                               (int)((color_flags >> 17) & 1u),
+                               (uint32_t)((color_flags >> 24) & 0xffffu));
+}
+
+static inline int64_t aiwn_fill_tri0_core(uint8_t * restrict body, int32_t * restrict depth,
+                                          int64_t w_int, int64_t width, int64_t height,
+                                          uint8_t c0, uint8_t c1, int dither, int is_xor,
+                                          int prob_dither, uint32_t prob16,
+                                          const int32_t *p1, const int32_t *p2, const int32_t *p4) {
+  int64_t ax = p1[0], ay = p1[1], az = p1[2];
+  int64_t bx = p2[0], by = p2[1], bz = p2[2];
+  int64_t cx = p4[0], cy = p4[1], cz = p4[2];
+  if (by < ay) { int64_t t; t=ax;ax=bx;bx=t; t=ay;ay=by;by=t; t=az;az=bz;bz=t; }
+  if (cy < ay) { int64_t t; t=ax;ax=cx;cx=t; t=ay;ay=cy;cy=t; t=az;az=cz;cz=t; }
+  if (cy < by) { int64_t t; t=bx;bx=cx;cx=t; t=by;by=cy;cy=t; t=bz;bz=cz;cz=t; }
+  if (cy < 0 || ay >= height) return 0;
+  int64_t minx = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+  int64_t maxx = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+  if (maxx < 0 || minx >= width) return 0;
+
+  int64_t area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+  int64_t dz_dx = 0;
+  if (depth && area != 0) {
+    int64_t num = (bz - az) * (cy - ay) - (cz - az) * (by - ay);
+#if defined(__SIZEOF_INT128__)
+    dz_dx = (int64_t)(((__int128)num << 32) / (__int128)area);
+#else
+    dz_dx = (int64_t)(((uint64_t)num << 32) / (int64_t)area);
+#endif
+  }
+
+  int64_t dy_total = cy - ay;
+  int64_t res = 0;
+  if (dy_total == 0) {
+    if (ay < 0 || ay >= height) return 0;
+    int64_t xL = minx, xR = maxx;
+    int64_t zL = (ax == minx) ? az : (bx == minx ? bz : cz);
+    int64_t zR = (ax == maxx) ? az : (bx == maxx ? bz : cz);
+    int64_t dx = xR - xL;
+    int64_t dz = (depth && dx > 0) ? (((zR - zL) << 32) / dx) : 0;
+    int64_t z0 = (int64_t)((uint64_t)zL << 32);
+    if (xL < 0) { z0 += (-xL) * dz; xL = 0; }
+    if (xR >= width) xR = width - 1;
+    if (xL <= xR) {
+      int64_t off = ay * w_int + xL;
+      uint8_t s0 = c0, s1 = (dither || prob_dither) ? c1 : c0;
+      if (dither && !prob_dither && ((xL ^ ay) & 1)) { s0 = c1; s1 = c0; }
+      res += depth ? aiwn_depth_hline_fast(body + off, depth + off, xR - xL + 1, (uint64_t)z0, (uint64_t)dz, s0, s1, is_xor, prob_dither, prob16)
+                   : aiwn_solid_hline_fast(body + off, xR - xL + 1, s0, s1, is_xor, prob_dither, prob16);
     }
-    uz += udz;
-    cur_c ^= cxor;
+    return res;
+  }
+
+  int64_t dx_ac = ((cx - ax) << 32) / dy_total;
+  int64_t dz_ac = depth ? (((cz - az) << 32) / dy_total) : 0;
+  int64_t x_ac = (int64_t)((uint64_t)ax << 32);
+  int64_t z_ac = (int64_t)((uint64_t)az << 32);
+
+#define AIWN_TRI_SCANLINE(Y, X1, X2, Z1, Z2) do {                              \
+    int64_t xl_ = (X1) >> 32, xr_ = (X2) >> 32;                                \
+    int64_t zl_ = (Z1), zr_ = (Z2);                                            \
+    if (xr_ < xl_) { int64_t t_; t_=xl_;xl_=xr_;xr_=t_; t_=zl_;zl_=zr_;zr_=t_; }\
+    if (xr_ >= 0 && xl_ < width) {                                             \
+      int64_t dz_ = dz_dx;                                                     \
+      int64_t zs_ = zl_;                                                       \
+      if (xl_ < 0) { zs_ += (-xl_) * dz_; xl_ = 0; }                           \
+      if (xr_ >= width) xr_ = width - 1;                                       \
+      int64_t off_ = (Y) * w_int + xl_;                                        \
+      uint8_t s0_ = c0, s1_ = (dither || prob_dither) ? c1 : c0;               \
+      if (dither && !prob_dither && ((xl_ ^ (Y)) & 1)) { s0_ = c1; s1_ = c0; } \
+      res += depth ? aiwn_depth_hline_fast(body + off_, depth + off_,          \
+                                           xr_ - xl_ + 1, (uint64_t)zs_,       \
+                                           (uint64_t)dz_, s0_, s1_, is_xor,    \
+                                           prob_dither, prob16)                \
+                   : aiwn_solid_hline_fast(body + off_, xr_ - xl_ + 1,         \
+                                           s0_, s1_, is_xor,                   \
+                                           prob_dither, prob16);               \
+    }                                                                          \
+  } while (0)
+
+  int64_t dy1 = by - ay;
+  if (dy1 > 0) {
+    int64_t dx_ab = ((bx - ax) << 32) / dy1;
+    int64_t dz_ab = depth ? (((bz - az) << 32) / dy1) : 0;
+    int64_t x_ab = x_ac, z_ab = z_ac;
+    int64_t y_start = ay, y_end = by;
+    if (y_start < 0) {
+      int64_t skip = -y_start;
+      if (skip > dy1) skip = dy1;
+      y_start += skip;
+      x_ac += dx_ac * skip; z_ac += dz_ac * skip;
+      x_ab += dx_ab * skip; z_ab += dz_ab * skip;
+    }
+    if (y_end > height) y_end = height;
+    for (int64_t y = y_start; y < y_end; y++) {
+      AIWN_TRI_SCANLINE(y, x_ac, x_ab, z_ac, z_ab);
+      x_ac += dx_ac; z_ac += dz_ac;
+      x_ab += dx_ab; z_ab += dz_ab;
+    }
+    if (y_end < by) {
+      int64_t rem = by - y_end;
+      x_ac += dx_ac * rem; z_ac += dz_ac * rem;
+    }
+  }
+
+  int64_t dy2 = cy - by;
+  if (dy2 > 0) {
+    int64_t dx_bc = ((cx - bx) << 32) / dy2;
+    int64_t dz_bc = depth ? (((cz - bz) << 32) / dy2) : 0;
+    int64_t x_bc = (int64_t)((uint64_t)bx << 32);
+    int64_t z_bc = (int64_t)((uint64_t)bz << 32);
+    int64_t y_start = by, y_end = cy;
+    if (y_start < 0) {
+      int64_t skip = -y_start;
+      if (skip > dy2) return res;
+      y_start += skip;
+      x_ac += dx_ac * skip; z_ac += dz_ac * skip;
+      x_bc += dx_bc * skip; z_bc += dz_bc * skip;
+    }
+    if (y_end >= height) y_end = height - 1;
+    for (int64_t y = y_start; y <= y_end; y++) {
+      AIWN_TRI_SCANLINE(y, x_ac, x_bc, z_ac, z_bc);
+      x_ac += dx_ac; z_ac += dz_ac;
+      x_bc += dx_bc; z_bc += dz_bc;
+    }
+  } else if (by >= 0 && by < height) {
+    int64_t x_b = (int64_t)((uint64_t)bx << 32);
+    int64_t z_b = (int64_t)((uint64_t)bz << 32);
+    AIWN_TRI_SCANLINE(by, x_ac, x_b, z_ac, z_b);
+  }
+#undef AIWN_TRI_SCANLINE
+  return res;
+}
+
+int64_t GrFillTri0Fast(uint8_t *body, int32_t *depth, uint64_t dims_color,
+                       const int32_t *p1, const int32_t *p2, const int32_t *p4) {
+  if (!body || !p1 || !p2 || !p4) return 0;
+  int64_t w_int   = (int64_t)(dims_color & 0x7ffu);
+  int64_t width   = (int64_t)((dims_color >> 11) & 0x7ffu);
+  int64_t height  = (int64_t)((dims_color >> 22) & 0x7ffu);
+  uint8_t c0      = (uint8_t)((dims_color >> 33) & 0xffu);
+  uint8_t c1      = (uint8_t)((dims_color >> 41) & 0xffu);
+  int dither      = (int)((dims_color >> 49) & 1u);
+  int is_xor      = (int)((dims_color >> 50) & 1u);
+  int prob_dither = (int)((dims_color >> 51) & 1u);
+  uint32_t p12    = (uint32_t)((dims_color >> 52) & 0xfffu);
+  uint32_t prob16 = (p12 << 4) | (p12 >> 8);
+  if (width <= 0 || height <= 0 || w_int < width) return 0;
+  return aiwn_fill_tri0_core(body, depth, w_int, width, height, c0, c1,
+                             dither, is_xor, prob_dither, prob16, p1, p2, p4);
+}
+
+/* Fused whole-mesh lighting + 16-wide SIMD rasterizer for Gr3Mesh:
+ * Eliminates all per-triangle HolyC DCLighting + GrFillTri0 call overhead across all arches.
+ * dims_tri: bits 0..11=w_int, 12..23=width, 24..35=height, 36..63=tri_cnt.
+ * ls points to dc->ls (CD3I32 {int32_t x,y,z}). */
+int64_t Gr3MeshFast(uint8_t *body, int32_t *depth, uint64_t dims_tri,
+                    const int32_t *verts, const int32_t *tris, const int32_t *ls) {
+  if (!body || !verts || !tris || !ls) return 0;
+  int64_t w_int   = (int64_t)(dims_tri & 0xfffu);
+  int64_t width   = (int64_t)((dims_tri >> 12) & 0xfffu);
+  int64_t height  = (int64_t)((dims_tri >> 24) & 0xfffu);
+  int64_t tri_cnt = (int64_t)(dims_tri >> 36);
+  if (width <= 0 || height <= 0 || w_int < width || tri_cnt <= 0) return 0;
+  int64_t lsx = ls[0], lsy = ls[1], lsz = ls[2];
+  int64_t res = 0;
+  for (int64_t ti = 0; ti < tri_cnt; ti++) {
+    uint32_t col_rop = (uint32_t)tris[ti * 4 + 0];
+    const int32_t *p1 = verts + (size_t)tris[ti * 4 + 1] * 3u;
+    const int32_t *p2 = verts + (size_t)tris[ti * 4 + 2] * 3u;
+    const int32_t *p3 = verts + (size_t)tris[ti * 4 + 3] * 3u;
+    /* Exact DCLighting (Src/GrDC.HC:56): */
+    int64_t v1x = (int64_t)p1[0] - p2[0], v1y = (int64_t)p1[1] - p2[1], v1z = (int64_t)p1[2] - p2[2];
+    int64_t v2x = (int64_t)p3[0] - p2[0], v2y = (int64_t)p3[1] - p2[1], v2z = (int64_t)p3[2] - p2[2];
+    float vnx = (float)(v1y * v2z - v1z * v2y);
+    float vny = (float)(v1z * v2x - v1x * v2z);
+    float vnz = (float)(v1x * v2y - v1y * v2x);
+    float n2 = vnx * vnx + vny * vny + vnz * vnz;
+    int64_t lum = 0;
+    if (n2 > 0.0f) {
+      float inv_d = 65536.0f / sqrtf(n2);
+      int64_t nx = (int64_t)(vnx * inv_d);
+      int64_t ny = (int64_t)(vny * inv_d);
+      int64_t nz = (int64_t)(vnz * inv_d);
+      lum = (nx * lsx + ny * lsy + nz * lsz) >> 16;
+    }
+    uint32_t rop = (col_rop >> 8) & 0xffu;
+    uint32_t base_c = col_rop & 0xffu;
+    if (rop & 0x20u /* ROPBF_TWO_SIDED */) {
+      lum = (lum >= 0) ? (lum << 1) : ((-lum) << 1);
+    } else {
+      lum += 65536;
+    }
+    if (rop & 0x10u /* ROPBF_HALF_RANGE_COLOR */) {
+      lum >>= 1;
+      if (base_c >= 8u) { base_c -= 8u; lum += 65536; }
+    }
+    uint8_t c0, c1;
+    uint32_t prob16;
+    if (lum < 65536) {
+      c0 = 0u; /* BLACK */
+      c1 = (uint8_t)base_c;
+      prob16 = lum <= 0 ? 0u : (uint32_t)lum;
+    } else {
+      c0 = (uint8_t)base_c;
+      c1 = (uint8_t)(base_c ^ 8u);
+      int64_t rem = lum - 65536;
+      prob16 = rem >= 65535 ? 65535u : (uint32_t)rem;
+    }
+    res += aiwn_fill_tri0_core(body, depth, w_int, width, height, c0, c1,
+                               0, 0, 1, prob16, p1, p2, p3);
   }
   return res;
+}
+
+/* Fused 80x60 text layer (GrUpdateTextBG + GrUpdateTextFG) in 1 C/SIMD pass:
+ * Eliminates 4,800 HolyC GrRopEquU8NoClipping calls & 38,400 table loads/frame.
+ * On IBM z17 (arch15 MI4), uses 1-insn BDEPG (0xB96D) to expand 8 glyph bits into
+ * 8 byte-masks with ZERO lookup table memory traffic! */
+static inline uint64_t aiwn_expand_8bits_mask(uint8_t bits) {
+  uint64_t mask;
+#if defined(__s390x__) && defined(__ARCH__) && __ARCH__ >= 15
+  /* IBM z17 MI4 BDEPG (0xB96D) + LRVG byte-swap for big-endian pixel order! */
+  uint64_t dep = 0, pat = UINT64_C(0x0101010101010101);
+  __asm__(".insn rrf,0xb96d0000,%[o],%[v],%[m],0"
+          : [o] "=d"(dep) : [v] "d"((uint64_t)bits), [m] "d"(pat));
+  mask = __builtin_bswap64((dep << 8) - dep);
+#elif defined(__BMI2__) && defined(__x86_64__)
+  uint64_t dep = __builtin_ia32_pdep_di((uint64_t)bits, UINT64_C(0x0101010101010101));
+  mask = (dep << 8) - dep;
+#else
+  uint64_t x = (uint64_t)bits;
+  x = (x | (x << 28)) & UINT64_C(0x0000000f0000000f);
+  x = (x | (x << 14)) & UINT64_C(0x0003000300030003);
+  x = (x | (x << 7))  & UINT64_C(0x0101010101010101);
+  mask = (x << 8) - x;
+#  if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+  mask = __builtin_bswap64(mask);
+#  endif
+#endif
+  return mask;
+}
+
+void GrUpdateTextLayerFast(uint8_t *body, int64_t w_int, const uint32_t *text_base,
+                           const uint64_t *font, const uint64_t *to_8_colors,
+                           uint64_t flags_cols_rows) {
+  if (!body || !text_base || !font || !to_8_colors) return;
+  int64_t num_cols = (int64_t)(flags_cols_rows & 0xffffu);
+  int64_t num_rows = (int64_t)((flags_cols_rows >> 16) & 0xffffu);
+  int blink_flag   = (int)((flags_cols_rows >> 32) & 1u);
+  uint8_t *dst_end = body + w_int * (num_rows * 8) - 7 * w_int - 8;
+  int has_shifted = 0;
+  for (int64_t row = 0; row < num_rows; row++) {
+    const uint32_t *srow = text_base + row * num_cols;
+    uint8_t *drow = body + row * 8 * w_int;
+    for (int64_t col = 0; col < num_cols; col++) {
+      uint32_t cur = srow[col];
+      uint32_t attr = (cur >> 8) & 0xffu;
+      if (cur & 0x70000000u) { /* ATTRF_SEL | ATTRF_INVERT | ATTRF_BLINK */
+        if (cur & 0x40000000u) attr ^= 0xffu;
+        if (cur & 0x20000000u) attr = ((attr << 4) | (attr >> 4)) & 0xffu;
+        if ((cur & 0x10000000u) && blink_flag) attr = ((attr << 4) | (attr >> 4)) & 0xffu;
+      }
+      uint64_t bg = to_8_colors[attr >> 4];
+      uint8_t *cell = drow + col * 8;
+      if (UNLIKELY((cur >> 16) & 0x3ffu)) {
+        has_shifted = 1;
+        for (int y = 0; y < 8; y++) memcpy(cell + y * w_int, &bg, 8);
+        continue;
+      }
+      uint64_t fg = to_8_colors[attr & 15u];
+      uint64_t glyph = font[cur & 0xffu];
+      if (cur & 0x80000000u) glyph |= UINT64_C(0xff00000000000000); /* ATTRF_UNDERLINE */
+      if (glyph == 0u) {
+        for (int y = 0; y < 8; y++) memcpy(cell + y * w_int, &bg, 8);
+      } else {
+        for (int y = 0; y < 8; y++) {
+          uint64_t mask = aiwn_expand_8bits_mask((uint8_t)(glyph >> (y * 8)));
+          uint64_t px8 = (bg & ~mask) | (fg & mask);
+          memcpy(cell + y * w_int, &px8, 8);
+        }
+      }
+    }
+  }
+  if (UNLIKELY(has_shifted)) {
+    for (int64_t row = 0; row < num_rows; row++) {
+      const uint32_t *srow = text_base + row * num_cols;
+      uint8_t *drow = body + row * 8 * w_int;
+      for (int64_t col = 0; col < num_cols; col++) {
+        uint32_t cur = srow[col];
+        int64_t sh = (int64_t)((cur >> 16) & 0x3ffu);
+        if (!sh) continue;
+        int64_t sx = sh & 0x1f; if (sx & 0x10) sx |= ~0x1f;
+        int64_t sy = sh >> 5;   if (sy & 0x10) sy |= ~0x1f;
+        uint8_t *cell = drow + col * 8 + sy * w_int + sx;
+        if (cell < body || cell >= dst_end) continue;
+        uint32_t attr = (cur >> 8) & 0xffu;
+        if (cur & 0x70000000u) {
+          if (cur & 0x40000000u) attr ^= 0xffu;
+          if (cur & 0x20000000u) attr = ((attr << 4) | (attr >> 4)) & 0xffu;
+          if ((cur & 0x10000000u) && blink_flag) attr = ((attr << 4) | (attr >> 4)) & 0xffu;
+        }
+        uint64_t fg = to_8_colors[attr & 15u];
+        uint64_t glyph = font[cur & 0xffu];
+        if (cur & 0x80000000u) glyph |= UINT64_C(0xff00000000000000);
+        for (int y = 0; y < 8; y++) {
+          uint64_t mask = aiwn_expand_8bits_mask((uint8_t)(glyph >> (y * 8)));
+          uint64_t cur8; memcpy(&cur8, cell + y * w_int, 8);
+          cur8 = (cur8 & ~mask) | (fg & mask);
+          memcpy(cell + y * w_int, &cur8, 8);
+        }
+      }
+    }
+  }
 }
 
 int64_t GrDepthVLineSpan(uint8_t *dst, int32_t *depth, int64_t count,

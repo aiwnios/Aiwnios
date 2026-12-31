@@ -122,6 +122,14 @@ elseif (ARCH STREQUAL "s390x")
   endif ()
 endif()
 
+if (UNIX AND NOT APPLE AND NOT AIWN_WASM AND NOT AIWN_WASM_HCRT)
+  find_library(AIWN_CUDA_LIB cuda PATHS /usr/lib/wsl/lib /usr/local/cuda/lib64)
+  if (AIWN_CUDA_LIB)
+    get_filename_component(_aiwn_cuda_dir "${AIWN_CUDA_LIB}" DIRECTORY)
+    target_link_libraries(${PROJECT_NAME} PRIVATE "${AIWN_CUDA_LIB}" "-Wl,-rpath,${_aiwn_cuda_dir}")
+  endif ()
+endif()
+
 if (AIWN_WASM)
   target_sources(${PROJECT_NAME} PRIVATE wasm_state.c
                  aiwn_wasm_bundle.c wasm_disasm.c)

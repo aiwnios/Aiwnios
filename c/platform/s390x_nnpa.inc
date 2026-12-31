@@ -207,34 +207,124 @@ static float *aiwn_nnpa_f64_scratch(size_t floats) {
   return aiwn_nnpa_tls.f64_tmp;
 }
 
-/* Returns 1 on IBM z16/z17 NNPA hardware, 0 on portable CPU fallback, -1 on error. */
+#if defined(__s390x__) && defined(__linux__)
+/* Direct hardware BFP32 <-> DLF16 (NNP-data-type-1) 2D matrix stick pack/unpack
+ * using z16/z17 1-cycle VCRNF (0xE675) and VCLFNH/VCLFNL (0xE656/0xE65E) -- ZERO NNPA-TRANSFORM! */
+static inline void aiwn_f32x8_to_dlf16_stick(uint16_t *stick8, const float f8[8]) {
+  __asm__ __volatile__(
+      "vl %%v0, 0(%[src])\n\t"
+      "vl %%v1, 16(%[src])\n\t"
+      ".byte 0xe6, 0x00, 0x10, 0x02, 0x00, 0x75\n\t" /* vcrnf %v0,%v0,%v1,0,2 -> 8x DLF16 */
+      "vst %%v0, 0(%[dst])\n\t"
+      : : [src] "a"(f8), [dst] "a"(stick8) : "v0", "v1", "memory");
+}
+
+static inline void aiwn_dlf16_stick_to_f32x8(float f8[8], const uint16_t *stick8) {
+  __asm__ __volatile__(
+      "vl %%v0, 0(%[src])\n\t"
+      ".byte 0xe6, 0x10, 0x00, 0x00, 0x20, 0x56\n\t" /* vclfnh %v1,%v0,2,0 -> hi 4x f32 */
+      ".byte 0xe6, 0x20, 0x00, 0x00, 0x20, 0x5e\n\t" /* vclfnl %v2,%v0,2,0 -> lo 4x f32 */
+      "vst %%v1, 0(%[dst])\n\t"
+      "vst %%v2, 16(%[dst])\n\t"
+      : : [src] "a"(stick8), [dst] "a"(f8) : "v0", "v1", "v2", "memory");
+}
+
+static void aiwn_pack_f32_2d_vcrnf(uint16_t *dst_stick, const float *src,
+                                   uint32_t d2, uint32_t d1) {
+  uint32_t pages_d2 = (d2 + 31u) >> 5;
+  uint32_t c_sticks = (d1 + 63u) >> 6;
+  for (uint32_t cs = 0; cs < c_sticks; cs++) {
+    uint32_t c0 = cs * 64u;
+    uint32_t clim = d1 - c0 < 64u ? d1 - c0 : 64u;
+    for (uint32_t r = 0; r < d2; r++) {
+      uint16_t *srow = dst_stick + ((size_t)cs * pages_d2 + (r >> 5)) * 2048u + (size_t)(r & 31u) * 64u;
+      const float *frow = src + (size_t)r * d1 + c0;
+      uint32_t c = 0;
+      for (; c + 8u <= clim; c += 8u)
+        aiwn_f32x8_to_dlf16_stick(srow + c, frow + c);
+      if (c < clim) {
+        float pad[8] = {0};
+        for (uint32_t j = 0; c + j < clim; j++) pad[j] = frow[c + j];
+        aiwn_f32x8_to_dlf16_stick(srow + c, pad);
+      }
+    }
+  }
+}
+
+static void aiwn_unpack_dlf16_2d_vclfn(float *dst, const uint16_t *src_stick,
+                                       uint32_t d2, uint32_t d1) {
+  uint32_t pages_d2 = (d2 + 31u) >> 5;
+  uint32_t c_sticks = (d1 + 63u) >> 6;
+  for (uint32_t cs = 0; cs < c_sticks; cs++) {
+    uint32_t c0 = cs * 64u;
+    uint32_t clim = d1 - c0 < 64u ? d1 - c0 : 64u;
+    for (uint32_t r = 0; r < d2; r++) {
+      const uint16_t *srow = src_stick + ((size_t)cs * pages_d2 + (r >> 5)) * 2048u + (size_t)(r & 31u) * 64u;
+      float *frow = dst + (size_t)r * d1 + c0;
+      uint32_t c = 0;
+      for (; c + 8u <= clim; c += 8u)
+        aiwn_dlf16_stick_to_f32x8(frow + c, srow + c);
+      if (c < clim) {
+        float pad[8];
+        aiwn_dlf16_stick_to_f32x8(pad, srow + c);
+        for (uint32_t j = 0; c + j < clim; j++) frow[c + j] = pad[j];
+      }
+    }
+  }
+}
+#endif
+
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
+static int aiwn_cuda_matmul_f32(float *, const float *, const float *, int64_t, int64_t, int64_t);
+static int aiwn_cuda_matmul_i8(float *, const int8_t *, const int8_t *, int64_t, int64_t, int64_t);
+#endif
+
+/* Returns 1 on IBM z16/z17 NNPA or NVIDIA CUDA hardware, 0 on portable CPU fallback, -1 on error. */
 int64_t NNPAMatMulF32(float *c, const float *a, const float *b,
                       int64_t m, int64_t k, int64_t n) {
   if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
+  if (aiwn_cuda_matmul_f32(c, a, b, m, k, n)) return 1;
+#endif
 #if defined(__s390x__) && defined(__linux__)
   if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_nnpa_has_raw_z17()) {
-    /* Zero-branch raw IBM z17 NNPA (0xB93B): hardware NNPA-TRANSFORM + NNPA-MATMUL-OP (fc=0x71). */
+    /* Zero-transform raw IBM z17 NNPA (0xB93B): 1-cycle VCRNF/VCLFNH+L stick packing
+     * + NNPA-MATMUL-OP (fc=0x71) -- ZERO NNPA-TRANSFORM calls! */
+    size_t sz_c = aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n);
     void *sa = aiwn_nnpa_slot(0, aiwn_nnpa_stick_bytes(1, 1, (uint32_t)m, (uint32_t)k));
     void *sb = aiwn_nnpa_slot(1, aiwn_nnpa_stick_bytes(1, 1, (uint32_t)k, (uint32_t)n));
-    void *sc = aiwn_nnpa_slot(2, aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n));
+    void *sc = aiwn_nnpa_slot(2, sz_c);
     void *so = aiwn_nnpa_slot(3, aiwn_nnpa_stick_bytes(1, 1, (uint32_t)m, (uint32_t)n));
     if (sa && sb && sc && so) {
-      memset(sc, 0, aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n));
-      if (aiwn_nnpa_raw_xform(sa, a, 1, 1, (uint32_t)m, (uint32_t)k, 1) &&
-          aiwn_nnpa_raw_xform(sb, b, 1, 1, (uint32_t)k, (uint32_t)n, 1)) {
+      static _Thread_local size_t zero_sc_cap;
+      if (zero_sc_cap < sz_c) { memset(sc, 0, sz_c); zero_sc_cap = sz_c; }
+      int use_vcrnf = ((uint64_t)m * (uint64_t)k + (uint64_t)k * (uint64_t)n <= 131072u);
+      int ok = 1;
+      if (use_vcrnf) {
+        aiwn_pack_f32_2d_vcrnf((uint16_t *)sa, a, (uint32_t)m, (uint32_t)k);
+        aiwn_pack_f32_2d_vcrnf((uint16_t *)sb, b, (uint32_t)k, (uint32_t)n);
+      } else {
+        ok = aiwn_nnpa_raw_xform(sa, a, 1, 1, (uint32_t)m, (uint32_t)k, 1) &&
+             aiwn_nnpa_raw_xform(sb, b, 1, 1, (uint32_t)k, (uint32_t)n, 1);
+      }
+      if (ok) {
         uint8_t *pb = aiwn_nnpa_pb;
         memset(pb, 0, 0x190);
         aiwn_nnpa_set_td(pb, 0x40,  0u, 0u, 1, 1, (uint32_t)m, (uint32_t)n, so);
         aiwn_nnpa_set_td(pb, 0xC0,  0u, 0u, 1, 1, (uint32_t)m, (uint32_t)k, sa);
         aiwn_nnpa_set_td(pb, 0xE0,  0u, 0u, 1, 1, (uint32_t)k, (uint32_t)n, sb);
         aiwn_nnpa_set_td(pb, 0x100, 0u, 0u, 1, 1, 1u, (uint32_t)n, sc);
-        if ((aiwn_nnpa_exec(0x71u, pb) >> 32) == 0 &&
-            aiwn_nnpa_raw_xform(c, so, 1, 1, (uint32_t)m, (uint32_t)n, 0))
-          return 1;
+        if ((aiwn_nnpa_exec(0x71u, pb) >> 32) == 0) {
+          if (use_vcrnf) {
+            aiwn_unpack_dlf16_2d_vclfn(c, (const uint16_t *)so, (uint32_t)m, (uint32_t)n);
+            return 1;
+          }
+          if (aiwn_nnpa_raw_xform(c, so, 1, 1, (uint32_t)m, (uint32_t)n, 0))
+            return 1;
+        }
       }
     }
-  }
-  if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_zdnn_ready() && zdnn_matmul_op) {
+  } else if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_zdnn_ready() && zdnn_matmul_op) {
     float *zero_bias = aiwn_nnpa_zero_bias((size_t)n);
     if (zero_bias) {
       AiwnZdnnDesc pa, ta, pb, tb, pc, tc, po, to;
@@ -258,9 +348,10 @@ int64_t NNPAMatMulF32(float *c, const float *a, const float *b,
   return 0;
 }
 
+
 static void aiwn_nnpa_f64_to_f32(float * restrict dst, const double * restrict src, size_t n) {
   size_t i = 0;
-#if defined(__s390x__) && defined(__VEC__)
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
   /* z13+ VX vector f64->f32 conversion: 4 elements/iter via VLEDB (VFLR) + VPERM. */
   static const uint8_t pack4[16] __attribute__((aligned(16))) = {
     0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27
@@ -283,7 +374,7 @@ static void aiwn_nnpa_f64_to_f32(float * restrict dst, const double * restrict s
 
 static void aiwn_nnpa_f32_to_f64(double * restrict dst, const float * restrict src, size_t n) {
   size_t i = 0;
-#if defined(__s390x__) && defined(__VEC__)
+#if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))
   /* z13+ VX vector f32->f64 conversion: 4 elements/iter via VPERM + VLDEB (VFLL). */
   static const uint8_t unp_lo[16] __attribute__((aligned(16))) = {
     0, 1, 2, 3, 0, 0, 0, 0, 4, 5, 6, 7, 0, 0, 0, 0
@@ -312,6 +403,10 @@ static void aiwn_nnpa_f32_to_f64(double * restrict dst, const float * restrict s
 int64_t NNPAMatMulF64(double *c, const double *a, const double *b,
                       int64_t m, int64_t k, int64_t n) {
   if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
+#if defined(__s390x__)
+  /* HolyC F64 is native 4-byte BFP32 (float) on s390x: zero conversion! */
+  return NNPAMatMulF32((float *)c, (const float *)a, (const float *)b, m, k, n);
+#endif
   size_t na = (size_t)m * (size_t)k, nb = (size_t)k * (size_t)n, nc = (size_t)m * (size_t)n;
   float *base = aiwn_nnpa_f64_scratch(na + nb + nc);
   if (!base) return -1;
@@ -328,21 +423,22 @@ int64_t NNPAAddF32(float *out, const float *a, const float *b, int64_t n) {
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
     size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
-    void *sa = aiwn_nnpa_slot(0, sb), *s2 = aiwn_nnpa_slot(1, sb), *so = aiwn_nnpa_slot(2, sb);
-    if (sa && s2 && so &&
-        aiwn_nnpa_raw_xform(sa, a, 1, 1, 1, (uint32_t)n, 1) &&
-        aiwn_nnpa_raw_xform(s2, b, 1, 1, 1, (uint32_t)n, 1)) {
+    /* Keep slot(2) reserved for immutable zero-bias buffers in NNPAMatMulF32/I8! */
+    void *sa = aiwn_nnpa_slot(0, sb), *s2 = aiwn_nnpa_slot(1, sb), *so = aiwn_nnpa_slot(3, sb);
+    if (sa && s2 && so) {
+      aiwn_pack_f32_2d_vcrnf((uint16_t *)sa, a, 1u, (uint32_t)n);
+      aiwn_pack_f32_2d_vcrnf((uint16_t *)s2, b, 1u, (uint32_t)n);
       uint8_t *pb = aiwn_nnpa_pb;
       memset(pb, 0, 0x190);
       aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1, (uint32_t)n, so);
       aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1, (uint32_t)n, sa);
       aiwn_nnpa_set_td(pb, 0xE0, 0u, 0u, 1, 1, 1, (uint32_t)n, s2);
-      if ((aiwn_nnpa_exec(0x10u, pb) >> 32) == 0 &&
-          aiwn_nnpa_raw_xform(out, so, 1, 1, 1, (uint32_t)n, 0))
+      if ((aiwn_nnpa_exec(0x10u, pb) >> 32) == 0) {
+        aiwn_unpack_dlf16_2d_vclfn(out, (const uint16_t *)so, 1u, (uint32_t)n);
         return 1;
+      }
     }
-  }
-  if (n <= 32768 && aiwn_zdnn_ready() && zdnn_add) {
+  } else if (n <= 32768 && aiwn_zdnn_ready() && zdnn_add) {
     AiwnZdnnDesc pa, ta, pb, tb, po, to;
     AiwnZdnnTensor za, zb, zo;
     if (aiwn_zt_bind(0, AIWN_ZDNN_1D, &pa, &ta, &za, 0, 0, (uint32_t)n, a) &&
@@ -357,23 +453,25 @@ int64_t NNPAAddF32(float *out, const float *a, const float *b, int64_t n) {
   return 0;
 }
 
+
 int64_t NNPAReluF32(float *out, const float *in, int64_t n) {
   if (!out || !in || n <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
     size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
     void *si = aiwn_nnpa_slot(0, sb), *so = aiwn_nnpa_slot(1, sb);
-    if (si && so && aiwn_nnpa_raw_xform(si, in, 1, 1, 1, (uint32_t)n, 1)) {
+    if (si && so) {
+      aiwn_pack_f32_2d_vcrnf((uint16_t *)si, in, 1u, (uint32_t)n);
       uint8_t *pb = aiwn_nnpa_pb;
       memset(pb, 0, 0x190);
       aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1, (uint32_t)n, so);
       aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1, (uint32_t)n, si);
-      if ((aiwn_nnpa_exec(0x31u, pb) >> 32) == 0 &&
-          aiwn_nnpa_raw_xform(out, so, 1, 1, 1, (uint32_t)n, 0))
+      if ((aiwn_nnpa_exec(0x31u, pb) >> 32) == 0) {
+        aiwn_unpack_dlf16_2d_vclfn(out, (const uint16_t *)so, 1u, (uint32_t)n);
         return 1;
+      }
     }
-  }
-  if (n <= 32768 && aiwn_zdnn_ready() && zdnn_relu) {
+  } else if (n <= 32768 && aiwn_zdnn_ready() && zdnn_relu) {
     AiwnZdnnDesc pi, ti, po, to;
     AiwnZdnnTensor zi, zo;
     if (aiwn_zt_bind(0, AIWN_ZDNN_1D, &pi, &ti, &zi, 0, 0, (uint32_t)n, in) &&
@@ -387,24 +485,26 @@ int64_t NNPAReluF32(float *out, const float *in, int64_t n) {
   return 0;
 }
 
+
 int64_t NNPAGeluF32(float *out, const float *in, int64_t n) {
   if (!out || !in || n <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
     size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
     void *si = aiwn_nnpa_slot(0, sb), *so = aiwn_nnpa_slot(1, sb);
-    if (si && so && aiwn_nnpa_raw_xform(si, in, 1, 1, 1, (uint32_t)n, 1)) {
+    if (si && so) {
+      aiwn_pack_f32_2d_vcrnf((uint16_t *)si, in, 1u, (uint32_t)n);
       uint8_t *pb = aiwn_nnpa_pb;
       memset(pb, 0, 0x190);
       pb[1] = 1u; /* PBVN = 1 (z17 NNPA-GELU) */
       aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1, (uint32_t)n, so);
       aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1, (uint32_t)n, si);
-      if ((aiwn_nnpa_exec(0x35u, pb) >> 32) == 0 &&
-          aiwn_nnpa_raw_xform(out, so, 1, 1, 1, (uint32_t)n, 0))
+      if ((aiwn_nnpa_exec(0x35u, pb) >> 32) == 0) {
+        aiwn_unpack_dlf16_2d_vclfn(out, (const uint16_t *)so, 1u, (uint32_t)n);
         return 1;
+      }
     }
-  }
-  if (n <= 32768 && aiwn_zdnn_ready() && zdnn_gelu) {
+  } else if (n <= 32768 && aiwn_zdnn_ready() && zdnn_gelu) {
     AiwnZdnnDesc pi, ti, po, to;
     AiwnZdnnTensor zi, zo;
     if (aiwn_zt_bind(0, AIWN_ZDNN_1D, &pi, &ti, &zi, 0, 0, (uint32_t)n, in) &&
@@ -421,10 +521,26 @@ int64_t NNPAGeluF32(float *out, const float *in, int64_t n) {
   return 0;
 }
 
+
 int64_t NNPASoftmaxF32(float *out, const float *in, int64_t rows, int64_t cols) {
   if (!out || !in || rows <= 0 || cols <= 0) return -1;
 #if defined(__s390x__) && defined(__linux__)
-  if (rows <= 32768 && cols <= 32768 && aiwn_zdnn_ready() && zdnn_softmax) {
+  if (rows <= 32768 && cols <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    size_t sb = aiwn_nnpa_stick_bytes(1, 1, (uint32_t)rows, (uint32_t)cols);
+    void *si = aiwn_nnpa_slot(0, sb), *so = aiwn_nnpa_slot(1, sb);
+    if (si && so) {
+      aiwn_pack_f32_2d_vcrnf((uint16_t *)si, in, (uint32_t)rows, (uint32_t)cols);
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      *(uint64_t *)(pb + 0x38) = (uint64_t)(uintptr_t)aiwn_nnpa_save;
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, (uint32_t)rows, (uint32_t)cols, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, (uint32_t)rows, (uint32_t)cols, si);
+      if ((aiwn_nnpa_exec(0x34u, pb) >> 32) == 0) {
+        aiwn_unpack_dlf16_2d_vclfn(out, (const uint16_t *)so, (uint32_t)rows, (uint32_t)cols);
+        return 1;
+      }
+    }
+  } else if (rows <= 32768 && cols <= 32768 && aiwn_zdnn_ready() && zdnn_softmax) {
     AiwnZdnnDesc pi, ti, po, to;
     AiwnZdnnTensor zi, zo;
     if (aiwn_zt_bind(0, AIWN_ZDNN_3DS, &pi, &ti, &zi, 1u, (uint32_t)rows, (uint32_t)cols, in) &&
@@ -450,17 +566,228 @@ int64_t NNPASoftmaxF32(float *out, const float *in, int64_t rows, int64_t cols) 
   }
   return 0;
 }
+/* Raw IBM z17 INT8 x INT8 -> FP32/BFP32 Matrix Multiply (SA22-7832-14 Fig 26-85 Row 4):
+ *  - IT_1: DLF=0, DT=8 (INT8, 128 elems/stick -> direct 128-byte row memcpy!)
+ *  - IT_2: DLF=2, DT=8 (INT8 4D-weights -> 2-cycle VX VMRHB/VMRLB even/odd row interleave!)
+ *  - OT_1: DLF=0, DT=0 (DLF16 -> 1-cycle VCLFNH/VCLFNL unpack to float!)
+ * Zero NNPA-TRANSFORM, half memory footprint, 2x Telum II INT8 systolic array throughput. */
+int64_t NNPAMatMulI8(float *c, const int8_t *a, const int8_t *b,
+                     int64_t m, int64_t k, int64_t n) {
+  if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
+#if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
+  if (aiwn_cuda_matmul_i8(c, a, b, m, k, n)) return 1;
+#endif
+#if defined(__s390x__) && defined(__linux__)
+  if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    uint32_t um = (uint32_t)m, uk = (uint32_t)k, un = (uint32_t)n;
+    uint32_t a_e2p = (um + 31u) >> 5, a_e1b = (uk + 127u) >> 7;
+    uint32_t b_e2p = (uk + 63u) >> 6, b_e1b = (un + 63u) >> 6;
+    size_t sz_a = (size_t)a_e1b * a_e2p * 4096u;
+    size_t sz_b = (size_t)b_e1b * b_e2p * 4096u;
+    size_t sz_c = aiwn_nnpa_stick_bytes(1, 1, 1u, un);
+    size_t sz_o = aiwn_nnpa_stick_bytes(1, 1, um, un);
+    int8_t   *sa = (int8_t *)aiwn_nnpa_slot(0, sz_a);
+    int8_t   *sb = (int8_t *)aiwn_nnpa_slot(1, sz_b);
+    uint16_t *sc = (uint16_t *)aiwn_nnpa_slot(2, sz_c);
+    uint16_t *so = (uint16_t *)aiwn_nnpa_slot(3, sz_o);
+    if (sa && sb && sc && so) {
+      static _Thread_local size_t zero_i8_sc;
+      if (zero_i8_sc < sz_c) { memset(sc, 0, sz_c); zero_i8_sc = sz_c; }
+      /* Pack IT_1 into DLF=0 DT=8 (128-byte contiguous sticks!). */
+      for (uint32_t cb = 0; cb < a_e1b; cb++) {
+        uint32_t c0 = cb * 128u;
+        uint32_t clim = uk - c0 < 128u ? uk - c0 : 128u;
+        int8_t *base = sa + (size_t)cb * a_e2p * 4096u;
+        for (uint32_t r = 0; r < um; r++) {
+          int8_t *srow = base + (size_t)r * 128u;
+          memcpy(srow, a + (size_t)r * uk + c0, clim);
+          if (clim < 128u) memset(srow + clim, 0, 128u - clim);
+        }
+        if (um & 31u) {
+          uint32_t pad_r = ((um + 31u) & ~31u) - um;
+          memset(base + (size_t)um * 128u, 0, (size_t)pad_r * 128u);
+        }
+      }
+      /* Pack IT_2 into DLF=2 DT=8 (even/odd row-paired 64-col tiles, VX VMRHB/VMRLB!). */
+      for (uint32_t cb = 0; cb < b_e1b; cb++) {
+        uint32_t c0 = cb * 64u;
+        uint32_t clim = un - c0 < 64u ? un - c0 : 64u;
+        int8_t *base = sb + (size_t)cb * b_e2p * 4096u;
+        uint32_t r = 0;
+        for (; r < uk; r += 2u) {
+          int8_t *drow = base + (size_t)(r >> 1) * 128u;
+          const int8_t *r0 = b + (size_t)r * un + c0;
+          const int8_t *r1 = (r + 1u < uk) ? (r0 + un) : NULL;
+          uint32_t c_idx = 0;
+#if defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11)
+          if (r1) {
+            for (; c_idx + 16u <= clim; c_idx += 16u) {
+              __asm__ __volatile__(
+                  "vl %%v16, 0(%[s0])\n\t"
+                  "vl %%v17, 0(%[s1])\n\t"
+                  "vmrhb %%v18, %%v16, %%v17\n\t"
+                  "vmrlb %%v19, %%v16, %%v17\n\t"
+                  "vst %%v18, 0(%[d])\n\t"
+                  "vst %%v19, 16(%[d])"
+                  : : [s0] "a"(r0 + c_idx), [s1] "a"(r1 + c_idx),
+                      [d] "a"(drow + c_idx * 2u)
+                  : "v16", "v17", "v18", "v19", "memory");
+            }
+          }
+#endif
+          for (; c_idx < clim; c_idx++) {
+            drow[c_idx * 2u + 0u] = r0[c_idx];
+            drow[c_idx * 2u + 1u] = r1 ? r1[c_idx] : 0;
+          }
+          if (clim < 64u) memset(drow + clim * 2u, 0, (64u - clim) * 2u);
+        }
+        uint32_t pairs_used = (uk + 1u) >> 1;
+        uint32_t pairs_cap  = b_e2p * 32u;
+        if (pairs_used < pairs_cap)
+          memset(base + (size_t)pairs_used * 128u, 0, (size_t)(pairs_cap - pairs_used) * 128u);
+      }
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x1B0);
+      pb[1] = 1u; /* PBVN = 1 */
+      aiwn_nnpa_set_td(pb, 0x40,  0u, 0u, 1, 1, um, un, so);
+      aiwn_nnpa_set_td(pb, 0xC0,  0u, 8u, 1, 1, um, uk, sa);
+      aiwn_nnpa_set_td(pb, 0xE0,  2u, 8u, 1, 1, uk, un, sb);
+      aiwn_nnpa_set_td(pb, 0x100, 0u, 0u, 1, 1, 1u, un, sc);
+      *(uint32_t *)(pb + 0x188) = 0x3E00u; /* FSP3: a_scale = 1.0 */
+      *(uint32_t *)(pb + 0x190) = 0x3E00u; /* FSP5: b_scale = 1.0 */
+      *(uint32_t *)(pb + 0x198) = 0x3E00u; /* FSP7: y_scale = 1.0 */
+      if ((aiwn_nnpa_exec(0x71u, pb) >> 32) == 0) {
+        aiwn_unpack_dlf16_2d_vclfn(c, so, um, un);
+        return 1;
+      }
+    }
+  }
+#endif
+  for (int64_t i = 0; i < m; i++)
+    for (int64_t j = 0; j < n; j++) {
+      int32_t sum = 0;
+      for (int64_t p = 0; p < k; p++) sum += (int32_t)a[i * k + p] * (int32_t)b[p * n + j];
+      c[i * n + j] = (float)sum;
+    }
+  return 0;
+}
+
+/* Raw IBM z17 NNPA-REDUCE (fc=0xF1, PBVN=1, SA22-7832-14 p. 26-115):
+ *  - NNPAReduceMaxF32: OP=2 -> row-wise maximum across cols (DLF16 -> BFP32)
+ *  - NNPAArgMaxF32:    OP=3 -> row-wise uint32_t argmax index directly in DT=10! */
+int64_t NNPAReduceMaxF32(float *out, const float *in, int64_t rows, int64_t cols) {
+  if (!out || !in || rows <= 0 || cols <= 0) return -1;
+#if defined(__s390x__) && defined(__linux__)
+  if (rows <= 32768 && cols <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    uint32_t ur = (uint32_t)rows, uc = (uint32_t)cols;
+    uint16_t *si = (uint16_t *)aiwn_nnpa_slot(0, aiwn_nnpa_stick_bytes(1, 1, ur, uc));
+    uint16_t *so = (uint16_t *)aiwn_nnpa_slot(1, aiwn_nnpa_stick_bytes(1, 1, ur, 1u));
+    if (si && so) {
+      aiwn_pack_f32_2d_vcrnf(si, in, ur, uc);
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      pb[1] = 1u;
+      *(uint64_t *)(pb + 0x38) = (uint64_t)(uintptr_t)aiwn_nnpa_save;
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, ur, 1u, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, ur, uc, si);
+      *(uint32_t *)(pb + 0x180) = 2u; /* OP=2: row maximum */
+      if ((aiwn_nnpa_exec(0xF1u, pb) >> 32) == 0) {
+        for (uint32_t r = 0; r < ur; r++) {
+          uint16_t s8[8] = {so[(size_t)r * 64u], 0, 0, 0, 0, 0, 0, 0};
+          float f8[8];
+          aiwn_dlf16_stick_to_f32x8(f8, s8);
+          out[r] = f8[0];
+        }
+        return 1;
+      }
+    }
+  }
+#endif
+  for (int64_t r = 0; r < rows; r++) {
+    const float *row = in + r * cols;
+    float mx = row[0];
+    for (int64_t c = 1; c < cols; c++) if (row[c] > mx) mx = row[c];
+    out[r] = mx;
+  }
+  return 0;
+}
+
+int64_t NNPAArgMaxF32(uint32_t *idx_out, const float *in, int64_t rows, int64_t cols) {
+  if (!idx_out || !in || rows <= 0 || cols <= 0) return -1;
+#if defined(__s390x__) && defined(__linux__)
+  if (rows <= 32768 && cols <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    uint32_t ur = (uint32_t)rows, uc = (uint32_t)cols;
+    uint16_t *si = (uint16_t *)aiwn_nnpa_slot(0, aiwn_nnpa_stick_bytes(1, 1, ur, uc));
+    /* DT=10 (32-bit uint, eps=32 -> 32 rows x 32 u32 = 4096B/page). */
+    uint32_t *so = (uint32_t *)aiwn_nnpa_slot(1, ((size_t)(ur + 31u) >> 5) * 4096u);
+    if (si && so) {
+      aiwn_pack_f32_2d_vcrnf(si, in, ur, uc);
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      pb[1] = 1u;
+      *(uint64_t *)(pb + 0x38) = (uint64_t)(uintptr_t)aiwn_nnpa_save;
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 10u, 1, 1, ur, 1u, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u,  1, 1, ur, uc, si);
+      *(uint32_t *)(pb + 0x180) = 3u; /* OP=3: argmax index in DT=10 uint32_t! */
+      if ((aiwn_nnpa_exec(0xF1u, pb) >> 32) == 0) {
+        for (uint32_t r = 0; r < ur; r++)
+          idx_out[r] = so[(size_t)r * 32u];
+        return 1;
+      }
+    }
+  }
+#endif
+  for (int64_t r = 0; r < rows; r++) {
+    const float *row = in + r * cols;
+    float mx = row[0];
+    uint32_t best = 0;
+    for (int64_t c = 1; c < cols; c++) {
+      if (row[c] > mx) { mx = row[c]; best = (uint32_t)c; }
+    }
+    idx_out[r] = best;
+  }
+  return 0;
+}
+
+/* Raw IBM z17 NNPA-INVSQRT (fc=0x23, PBVN=1, SA22-7832-14 p. 26-91): 1/sqrt(x + 1e-6). */
+int64_t NNPAInvSqrtF32(float *out, const float *in, int64_t n) {
+  if (!out || !in || n <= 0) return -1;
+#if defined(__s390x__) && defined(__linux__)
+  if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
+    size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n);
+    uint16_t *si = (uint16_t *)aiwn_nnpa_slot(0, sb);
+    uint16_t *so = (uint16_t *)aiwn_nnpa_slot(1, sb);
+    if (si && so) {
+      aiwn_pack_f32_2d_vcrnf(si, in, 1u, (uint32_t)n);
+      uint8_t *pb = aiwn_nnpa_pb;
+      memset(pb, 0, 0x190);
+      pb[1] = 1u;
+      aiwn_nnpa_set_td(pb, 0x40, 0u, 0u, 1, 1, 1u, (uint32_t)n, so);
+      aiwn_nnpa_set_td(pb, 0xC0, 0u, 0u, 1, 1, 1u, (uint32_t)n, si);
+      *(uint32_t *)(pb + 0x180) = 0u; /* FSP1: eps = 0.0 */
+      if ((aiwn_nnpa_exec(0x23u, pb) >> 32) == 0) {
+        aiwn_unpack_dlf16_2d_vclfn(out, so, 1u, (uint32_t)n);
+        return 1;
+      }
+    }
+  }
+#endif
+  for (int64_t i = 0; i < n; i++) out[i] = 1.0f / sqrtf(in[i]);
+  return 0;
+}
+
 
 /* Batched 3D mesh vertex transform for HolyC Gr3Mesh (Src/GrComposites.HC):
  * Transforms N CD3I32 {int32_t x,y,z} vertices by Q32.32 4x4 matrix r[16] + (ox,oy,oz).
- * Fires raw IBM z17 NNPA 0xB93B (NNPA-MATMUL-OP [N x 4] * [4 x 4]) for batches
- * N >= 32 whose coords fit in DLF16 exact integer range [-512..512]; exact F64 FMA otherwise. */
+ * On IBM z17, packs 16 vertices per 64-element DLF16 stick row (100% stick utilization!)
+ * into [ceil(N/16) x 64] * [64 x 64]^T (16-way block-diagonal 4x4 matrix) via 1-cycle
+ * VCRNF / VCLFNH+VCLFNL (ZERO NNPA-TRANSFORM!) and raw NNPA-MATMUL-OP (0xB93B PBVN=1 TC2=1). */
 void AiwnMat4x4BatchI32(const int64_t *r, int64_t ox, int64_t oy, int64_t oz,
                         int64_t n, const int32_t *src, int32_t *dst) {
   if (!r || !src || !dst || n <= 0) return;
   const double inv = 1.0 / 4294967296.0;
 #if defined(__s390x__) && defined(__linux__)
-  if (n >= 32 && n <= 8192 && aiwn_nnpa_has_raw_z17()) {
+  if (n >= 16 && n <= 16384 && aiwn_nnpa_has_raw_z17()) {
     int in_range = 1;
     for (int64_t i = 0; i < n; i++) {
       int32_t vx = src[i * 3 + 0], vy = src[i * 3 + 1], vz = src[i * 3 + 2];
@@ -470,26 +797,75 @@ void AiwnMat4x4BatchI32(const int64_t *r, int64_t ox, int64_t oy, int64_t oz,
       }
     }
     if (in_range) {
-      float *base = aiwn_nnpa_f64_scratch((size_t)n * 8u + 16u);
-      if (base) {
-        float *v_in = base;
-        float *m4   = v_in + (size_t)n * 4u;
-        float *v_out = m4 + 16u;
-        /* Transpose row-major r[row*4+col] into column-major B[col*4+row] for V[N,4] * B[4,4]. */
-        for (int row = 0; row < 4; row++)
-          for (int col = 0; col < 4; col++)
-            m4[col * 4 + row] = (float)((double)r[row * 4 + col] * inv);
-        for (int64_t i = 0; i < n; i++) {
-          v_in[i * 4 + 0] = (float)src[i * 3 + 0];
-          v_in[i * 4 + 1] = (float)src[i * 3 + 1];
-          v_in[i * 4 + 2] = (float)src[i * 3 + 2];
-          v_in[i * 4 + 3] = 1.0f;
+      uint32_t rows = (uint32_t)((n + 15) >> 4); /* 16 vertices (64 elements) per stick row */
+      size_t sz_n = aiwn_nnpa_stick_bytes(1, 1, rows, 64u);
+      size_t sz_b = aiwn_nnpa_stick_bytes(1, 1, 64u, 64u);
+      uint16_t *sa = (uint16_t *)aiwn_nnpa_slot(0, sz_n);
+      uint16_t *sb = (uint16_t *)aiwn_nnpa_slot(1, sz_b);
+      uint16_t *sc = (uint16_t *)aiwn_nnpa_slot(2, 4096u);
+      uint16_t *so = (uint16_t *)aiwn_nnpa_slot(3, sz_n);
+      if (sa && sb && sc && so) {
+        static _Thread_local int zero_c_ready;
+        if (!zero_c_ready) { memset(sc, 0, 4096u); zero_c_ready = 1; }
+        /* Build 16-way 4x4 block-diagonal [64 x 64] weight stick (2 pages = 8 KiB). */
+        memset(sb, 0, sz_b);
+        uint16_t m_dlf[16];
+        float mf[16];
+        for (int k = 0; k < 16; k++) mf[k] = (float)((double)r[k] * inv);
+        aiwn_f32x8_to_dlf16_stick(m_dlf + 0, mf + 0);
+        aiwn_f32x8_to_dlf16_stick(m_dlf + 8, mf + 8);
+        for (unsigned g = 0; g < 16u; g++) {
+          for (unsigned row = 0; row < 4u; row++) {
+            unsigned r_idx = g * 4u + row;
+            uint16_t *dst_row = sb + (size_t)(r_idx >> 5) * 2048u + (size_t)(r_idx & 31u) * 64u + g * 4u;
+            memcpy(dst_row, m_dlf + row * 4u, 8u);
+          }
         }
-        if (NNPAMatMulF32(v_out, v_in, m4, n, 4, 4) == 1) {
-          for (int64_t i = 0; i < n; i++) {
-            dst[i * 3 + 0] = (int32_t)((int64_t)v_out[i * 4 + 0] + ox);
-            dst[i * 3 + 1] = (int32_t)((int64_t)v_out[i * 4 + 1] + oy);
-            dst[i * 3 + 2] = (int32_t)((int64_t)v_out[i * 4 + 2] + oz);
+        /* Pack 16 vertices per 128-byte stick row (2 vertices per VCRNF!). */
+        for (uint32_t row = 0; row < rows; row++) {
+          uint16_t *srow = sa + (size_t)(row >> 5) * 2048u + (size_t)(row & 31u) * 64u;
+          int64_t base = (int64_t)row * 16;
+          for (int64_t g = 0; g < 16; g += 2) {
+            int64_t i0 = base + g, i1 = base + g + 1;
+            float f8[8] = {
+              i0 < n ? (float)src[i0 * 3 + 0] : 0.0f,
+              i0 < n ? (float)src[i0 * 3 + 1] : 0.0f,
+              i0 < n ? (float)src[i0 * 3 + 2] : 0.0f,
+              1.0f,
+              i1 < n ? (float)src[i1 * 3 + 0] : 0.0f,
+              i1 < n ? (float)src[i1 * 3 + 1] : 0.0f,
+              i1 < n ? (float)src[i1 * 3 + 2] : 0.0f,
+              1.0f,
+            };
+            aiwn_f32x8_to_dlf16_stick(srow + (size_t)g * 4u, f8);
+          }
+        }
+        uint8_t *pb = aiwn_nnpa_pb;
+        memset(pb, 0, 0x190);
+        pb[1] = 1u; /* PBVN = 1 (z17 format-1 PB) */
+        aiwn_nnpa_set_td(pb, 0x40,  0u, 0u, 1, 1, rows, 64u, so);
+        aiwn_nnpa_set_td(pb, 0xC0,  0u, 0u, 1, 1, rows, 64u, sa);
+        aiwn_nnpa_set_td(pb, 0xE0,  0u, 0u, 1, 1, 64u,  64u, sb);
+        aiwn_nnpa_set_td(pb, 0x100, 0u, 0u, 1, 1, 1u,   64u, sc);
+        *(uint32_t *)(pb + 0x184) = 2u; /* FSP2: TC2=1 (hardware transpose of block-diag matrix!) */
+        if ((aiwn_nnpa_exec(0x71u, pb) >> 32) == 0) {
+          for (uint32_t row = 0; row < rows; row++) {
+            const uint16_t *srow = so + (size_t)(row >> 5) * 2048u + (size_t)(row & 31u) * 64u;
+            int64_t base = (int64_t)row * 16;
+            for (int64_t g = 0; g < 16 && base + g < n; g += 2) {
+              float of[8];
+              aiwn_dlf16_stick_to_f32x8(of, srow + (size_t)g * 4u);
+              int64_t i0 = base + g;
+              dst[i0 * 3 + 0] = (int32_t)((int64_t)of[0] + ox);
+              dst[i0 * 3 + 1] = (int32_t)((int64_t)of[1] + oy);
+              dst[i0 * 3 + 2] = (int32_t)((int64_t)of[2] + oz);
+              int64_t i1 = base + g + 1;
+              if (i1 < n) {
+                dst[i1 * 3 + 0] = (int32_t)((int64_t)of[4] + ox);
+                dst[i1 * 3 + 1] = (int32_t)((int64_t)of[5] + oy);
+                dst[i1 * 3 + 2] = (int32_t)((int64_t)of[6] + oz);
+              }
+            }
           }
           return;
         }

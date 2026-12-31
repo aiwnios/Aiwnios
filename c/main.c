@@ -208,7 +208,12 @@ static void PrintF(char *str, double f) {
 }
 static void STK_PrintI(int64_t *stk) { PrintI((char *)stk[0], stk[1]); }
 static int64_t STK_PrintF(int64_t *stk) {
+#if AIWN_F64_IS_BF32
+  uint32_t u = (uint32_t)stk[1]; float f; memcpy(&f, &u, 4);
+  PrintF(((char **)stk)[0], (double)f);
+#else
   PrintF(((char **)stk)[0], ((double *)stk)[1]);
+#endif
   return 0;
 }
 
@@ -264,22 +269,63 @@ static void PrsAddSymbolNaked(char *name, void *ptr, int64_t arity) {
 #endif
 
 static double Pow10(double d) { return pow(10, d); }
+#if AIWN_F64_IS_BF32
+static float Pow10F(float d) { return powf(10.0f, d); }
+static float ArgF(float x, float y) { return atan2f(y, x); }
+#endif
 
-#define DEFINE_MEMSET_U(name, T)                                               \
-  static void *name(T *dst, T with, int64_t cnt) {                             \
-    DO(cnt, dst[i] = with);                                                    \
-    return dst;                                                                \
+static void *MemSetU16(int16_t *dst, int16_t with, int64_t cnt) {
+  int64_t i = 0;
+  uint64_t w64 = (uint16_t)with; w64 |= w64 << 16; w64 |= w64 << 32;
+  for (; i + 16 <= cnt; i += 16) {
+    memcpy(dst + i + 0,  &w64, 8); memcpy(dst + i + 4,  &w64, 8);
+    memcpy(dst + i + 8,  &w64, 8); memcpy(dst + i + 12, &w64, 8);
   }
-DEFINE_MEMSET_U(MemSetU16, int16_t)
-DEFINE_MEMSET_U(MemSetU32, int32_t)
-DEFINE_MEMSET_U(MemSetU64, int64_t)
-#undef DEFINE_MEMSET_U
+  for (; i < cnt; i++) dst[i] = with;
+  return dst;
+}
+static void *MemSetU32(int32_t *dst, int32_t with, int64_t cnt) {
+  int64_t i = 0;
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__e2k__)
+  typedef int32_t v4i32_ms __attribute__((vector_size(16)));
+  const v4i32_ms v = {with, with, with, with};
+  for (; i + 16 <= cnt; i += 16) {
+    memcpy(dst + i + 0,  &v, 16); memcpy(dst + i + 4,  &v, 16);
+    memcpy(dst + i + 8,  &v, 16); memcpy(dst + i + 12, &v, 16);
+  }
+#endif
+  for (; i < cnt; i++) dst[i] = with;
+  return dst;
+}
+static void *MemSetU64(int64_t *dst, int64_t with, int64_t cnt) {
+  int64_t i = 0;
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__e2k__)
+  typedef int64_t v2i64_ms __attribute__((vector_size(16)));
+  const v2i64_ms v = {with, with};
+  for (; i + 8 <= cnt; i += 8) {
+    memcpy(dst + i + 0, &v, 16); memcpy(dst + i + 2, &v, 16);
+    memcpy(dst + i + 4, &v, 16); memcpy(dst + i + 6, &v, 16);
+  }
+#endif
+  for (; i < cnt; i++) dst[i] = with;
+  return dst;
+}
 
-static void STK_AiwniosSetVolume(int64_t *stk) { AiwniosSetVolume(*(double *)stk); }
+static void STK_AiwniosSetVolume(int64_t *stk) {
+#if AIWN_F64_IS_BF32
+  uint32_t u = (uint32_t)stk[0]; float f; memcpy(&f, &u, 4); AiwniosSetVolume((double)f);
+#else
+  AiwniosSetVolume(*(double *)stk);
+#endif
+}
 static int64_t STK_AiwniosGetVolume(int64_t *stk) {
   (void)stk;
+#if AIWN_F64_IS_BF32
+  float f = (float)AiwniosGetVolume(); uint32_t u; memcpy(&u, &f, 4); return (int64_t)u;
+#else
   dbl2u64 un = {.d = AiwniosGetVolume()};
   return un.i;
+#endif
 }
 static int64_t STK_60fps(int64_t *stk) { (void)stk; return sixty_fps->count != 0; }
 
@@ -729,6 +775,8 @@ _Static_assert(sizeof(double) == sizeof(uint64_t), "wut");
 #define STK_V2(n, f, a,b)          static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1]); return 0; }
 #define STK_V3(n, f, a,b,c)        static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2]); return 0; }
 #define STK_V5(n, f, a,b,c,d,e)    static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4]); return 0; }
+#define STK_V6(n, f, a,b,c,d,e,g)  static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4], (g)(uintptr_t)s[5]); return 0; }
+#define STK_V7(n, f, a,b,c,d,e,g,h) static int64_t STK_##n(int64_t *s) { f((a)(uintptr_t)s[0], (b)(uintptr_t)s[1], (c)(uintptr_t)s[2], (d)(uintptr_t)s[3], (e)(uintptr_t)s[4], (g)(uintptr_t)s[5], (h)(uintptr_t)s[6]); return 0; }
 
 static void STK_TaskContextSetRIP(int64_t *stk) { TaskContextSetRIP((int64_t *)(stk[0]), (void *)stk[1]); }
 static int64_t STK_AIWNIOS_makecontext(int64_t *stk) { return AIWNIOS_makecontext((void *)stk[0], (void *)stk[1], (void *)stk[2]); }
@@ -979,27 +1027,57 @@ STK_V1(SndFreq, SndFreq, int64_t)
 extern uint64_t NNPAQuery(void);
 extern int64_t NNPAMatMulF32(float *, const float *, const float *, int64_t, int64_t, int64_t);
 extern int64_t NNPAMatMulF64(double *, const double *, const double *, int64_t, int64_t, int64_t);
+extern int64_t NNPAMatMulI8(float *, const int8_t *, const int8_t *, int64_t, int64_t, int64_t);
 extern int64_t NNPAAddF32(float *, const float *, const float *, int64_t);
 extern int64_t NNPAReluF32(float *, const float *, int64_t);
 extern int64_t NNPAGeluF32(float *, const float *, int64_t);
 extern int64_t NNPASoftmaxF32(float *, const float *, int64_t, int64_t);
+extern int64_t NNPAReduceMaxF32(float *, const float *, int64_t, int64_t);
+extern int64_t NNPAArgMaxF32(uint32_t *, const float *, int64_t, int64_t);
+extern int64_t NNPAInvSqrtF32(float *, const float *, int64_t);
+#if AIWN_ARCH_WASM
 STK_R0(NNPAQuery, NNPAQuery)
 STK_R6(NNPAMatMulF32, NNPAMatMulF32, float *, const float *, const float *, int64_t, int64_t, int64_t)
 STK_R6(NNPAMatMulF64, NNPAMatMulF64, double *, const double *, const double *, int64_t, int64_t, int64_t)
+STK_R6(NNPAMatMulI8, NNPAMatMulI8, float *, const int8_t *, const int8_t *, int64_t, int64_t, int64_t)
 STK_R4(NNPAAddF32, NNPAAddF32, float *, const float *, const float *, int64_t)
 STK_R3(NNPAReluF32, NNPAReluF32, float *, const float *, int64_t)
 STK_R3(NNPAGeluF32, NNPAGeluF32, float *, const float *, int64_t)
 STK_R4(NNPASoftmaxF32, NNPASoftmaxF32, float *, const float *, int64_t, int64_t)
+STK_R4(NNPAReduceMaxF32, NNPAReduceMaxF32, float *, const float *, int64_t, int64_t)
+STK_R4(NNPAArgMaxF32, NNPAArgMaxF32, uint32_t *, const float *, int64_t, int64_t)
+STK_R3(NNPAInvSqrtF32, NNPAInvSqrtF32, float *, const float *, int64_t)
+#endif
 extern int64_t GrDepthHLineSpan(uint8_t *, int32_t *, int64_t, int64_t, int64_t, uint64_t);
 extern int64_t GrDepthVLineSpan(uint8_t *, int32_t *, int64_t, int64_t, int64_t, uint64_t);
+extern int64_t GrFillTri0Fast(uint8_t *, int32_t *, uint64_t, const int32_t *, const int32_t *, const int32_t *);
+extern int64_t Gr3MeshFast(uint8_t *, int32_t *, uint64_t, const int32_t *, const int32_t *, const int32_t *);
+extern void GrUpdateTextLayerFast(uint8_t *, int64_t, const uint32_t *, const uint64_t *, const uint64_t *, uint64_t);
+extern void GrBatchBegin(void);
+extern int64_t GrBatchFlush(void);
+extern void GrBatchEnd(void);
+extern int64_t GrBatchActive(void);
+extern int64_t GrBatchSubmitDesc(const void *);
+extern void AiwnMat4x4BatchI32(const int64_t *, int64_t, int64_t, int64_t, int64_t, const int32_t *, int32_t *);
 extern uint8_t *AiwnStrFirstOcc(const uint8_t *, const uint8_t *);
 extern uint8_t *AiwnStrUtil(uint8_t *, int64_t);
 extern void *RseqArea(void);
 extern int64_t RseqCpuId(void);
 extern int64_t RseqNodeId(void);
 extern int64_t RseqMmCid(void);
+#if AIWN_ARCH_WASM
 STK_R6(GrDepthHLineSpan, GrDepthHLineSpan, uint8_t *, int32_t *, int64_t, int64_t, int64_t, uint64_t)
 STK_R6(GrDepthVLineSpan, GrDepthVLineSpan, uint8_t *, int32_t *, int64_t, int64_t, int64_t, uint64_t)
+STK_R6(GrFillTri0Fast, GrFillTri0Fast, uint8_t *, int32_t *, uint64_t, const int32_t *, const int32_t *, const int32_t *)
+STK_R6(Gr3MeshFast, Gr3MeshFast, uint8_t *, int32_t *, uint64_t, const int32_t *, const int32_t *, const int32_t *)
+STK_V6(GrUpdateTextLayerFast, GrUpdateTextLayerFast, uint8_t *, int64_t, const uint32_t *, const uint64_t *, const uint64_t *, uint64_t)
+STK_V0(GrBatchBegin, GrBatchBegin)
+STK_R0(GrBatchFlush, GrBatchFlush)
+STK_V0(GrBatchEnd, GrBatchEnd)
+STK_R0(GrBatchActive, GrBatchActive)
+STK_R1(GrBatchSubmitDesc, GrBatchSubmitDesc, const void *)
+STK_V7(Mat4x4BatchI32, AiwnMat4x4BatchI32, const int64_t *, int64_t, int64_t, int64_t, int64_t, const int32_t *, int32_t *)
+#endif
 STK_R2(AiwnStrFirstOcc, AiwnStrFirstOcc, const uint8_t *, const uint8_t *)
 STK_R2(AiwnStrUtil, AiwnStrUtil, uint8_t *, int64_t)
 STK_R0(RseqArea, RseqArea)
@@ -1331,6 +1409,25 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
 #endif
       // Direct native C ABI registration for all 17 F64 math imports: zero STK_*
       // wrapper or CL_MakeFFIThunk trampoline overhead on direct or indirect calls.
+#if AIWN_F64_IS_BF32
+      BSN("Cos", (void *)(float (*)(float))cosf, 1),
+      BSN("Sin", (void *)(float (*)(float))sinf, 1),
+      BSN("Tan", (void *)(float (*)(float))tanf, 1),
+      {"Arg", (void *)(float (*)(float, float))ArgF, 2, 1},
+      BSN("ACos", (void *)(float (*)(float))acosf, 1),
+      BSN("ASin", (void *)(float (*)(float))asinf, 1),
+      BSN("ATan", (void *)(float (*)(float))atanf, 1),
+      BSN("Exp", (void *)(float (*)(float))expf, 1),
+      BSN("Log10", (void *)(float (*)(float))log10f, 1),
+      BSN("Log2", (void *)(float (*)(float))log2f, 1),
+      BSN("Pow10", (void *)(float (*)(float))Pow10F, 1),
+      {"Pow", (void *)(float (*)(float, float))powf, 2, 1},
+      BSN("Round", (void *)(float (*)(float))roundf, 1),
+      BSN("Ln", (void *)(float (*)(float))logf, 1),
+      BSN("Floor", (void *)(float (*)(float))floorf, 1),
+      BSN("Ceil", (void *)(float (*)(float))ceilf, 1),
+      BSN("Sqrt", (void *)(float (*)(float))sqrtf, 1),
+#else
       BSN("Cos", (void *)(double (*)(double))cos, 1),
       BSN("Sin", (void *)(double (*)(double))sin, 1),
       BSN("Tan", (void *)(double (*)(double))tan, 1),
@@ -1348,6 +1445,7 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BSN("Floor", (void *)(double (*)(double))floor, 1),
       BSN("Ceil", (void *)(double (*)(double))ceil, 1),
       BSN("Sqrt", (void *)(double (*)(double))sqrt, 1),
+#endif
       // Raw SysV helpers used by AIR-generated AOT code.
       BSN("CL_Sin", (void *)CL_Sin, 1), BSN("CL_Cos", (void *)CL_Cos, 1),
       BSN("CL_Tan", (void *)CL_Tan, 1), BSN("CL_Atan", (void *)CL_Atan, 1),
@@ -1449,15 +1547,53 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("TermSize", STK_TermSize, 2),
       BS("AIWNIOS_SetCaptureMouse", STK_SetCaptureMouse, 1),
       BS("CSPRNG", STK_CSPRNG, 2),
+#if AIWN_ARCH_WASM
       BS("NNPAQuery", STK_NNPAQuery, 0),
       BS("NNPAMatMulF32", STK_NNPAMatMulF32, 6),
       BS("NNPAMatMulF64", STK_NNPAMatMulF64, 6),
+      BS("NNPAMatMulI8", STK_NNPAMatMulI8, 6),
       BS("NNPAAddF32", STK_NNPAAddF32, 4),
       BS("NNPAReluF32", STK_NNPAReluF32, 3),
       BS("NNPAGeluF32", STK_NNPAGeluF32, 3),
       BS("NNPASoftmaxF32", STK_NNPASoftmaxF32, 4),
+      BS("NNPAReduceMaxF32", STK_NNPAReduceMaxF32, 4),
+      BS("NNPAArgMaxF32", STK_NNPAArgMaxF32, 4),
+      BS("NNPAInvSqrtF32", STK_NNPAInvSqrtF32, 3),
       BS("GrDepthHLineSpan", STK_GrDepthHLineSpan, 6),
       BS("GrDepthVLineSpan", STK_GrDepthVLineSpan, 6),
+      BS("GrFillTri0Fast", STK_GrFillTri0Fast, 6),
+      BS("Gr3MeshFast", STK_Gr3MeshFast, 6),
+      BS("GrUpdateTextLayerFast", STK_GrUpdateTextLayerFast, 6),
+      BS("GrBatchBegin", STK_GrBatchBegin, 0),
+      BS("GrBatchFlush", STK_GrBatchFlush, 0),
+      BS("GrBatchEnd", STK_GrBatchEnd, 0),
+      BS("GrBatchActive", STK_GrBatchActive, 0),
+      BS("GrBatchSubmitDesc", STK_GrBatchSubmitDesc, 1),
+      BS("Mat4x4BatchI32", STK_Mat4x4BatchI32, 7),
+#else
+      BSN("NNPAQuery", NNPAQuery, 0),
+      BSN("NNPAMatMulF32", NNPAMatMulF32, 6),
+      BSN("NNPAMatMulF64", NNPAMatMulF64, 6),
+      BSN("NNPAMatMulI8", NNPAMatMulI8, 6),
+      BSN("NNPAAddF32", NNPAAddF32, 4),
+      BSN("NNPAReluF32", NNPAReluF32, 3),
+      BSN("NNPAGeluF32", NNPAGeluF32, 3),
+      BSN("NNPASoftmaxF32", NNPASoftmaxF32, 4),
+      BSN("NNPAReduceMaxF32", NNPAReduceMaxF32, 4),
+      BSN("NNPAArgMaxF32", NNPAArgMaxF32, 4),
+      BSN("NNPAInvSqrtF32", NNPAInvSqrtF32, 3),
+      BSN("GrDepthHLineSpan", GrDepthHLineSpan, 6),
+      BSN("GrDepthVLineSpan", GrDepthVLineSpan, 6),
+      BSN("GrFillTri0Fast", GrFillTri0Fast, 6),
+      BSN("Gr3MeshFast", Gr3MeshFast, 6),
+      BSN("GrUpdateTextLayerFast", GrUpdateTextLayerFast, 6),
+      BSN("GrBatchBegin", GrBatchBegin, 0),
+      BSN("GrBatchFlush", GrBatchFlush, 0),
+      BSN("GrBatchEnd", GrBatchEnd, 0),
+      BSN("GrBatchActive", GrBatchActive, 0),
+      BSN("GrBatchSubmitDesc", GrBatchSubmitDesc, 1),
+      BSN("Mat4x4BatchI32", AiwnMat4x4BatchI32, 7),
+#endif
       BS("StrFirstOcc", STK_AiwnStrFirstOcc, 2),
       BS("StrUtil", STK_AiwnStrUtil, 2),
       BS("RseqArea", STK_RseqArea, 0),
