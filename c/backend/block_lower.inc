@@ -2693,6 +2693,24 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
 #endif
 
+      if (!handled && is_builtin && bi.kind == CL_BI_BCNT && !AIWN_BLOCK_E2K) {
+        ret = air_emit(al, AIR_POPCNT, AIR_I64, ba[0], 0, 0, 0, 0);
+        handled = 1;
+      }
+      if (!handled && is_builtin && !al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
+        if (bi.kind == CL_BI_BYTE_XLAT) {
+          ret = air_emit(al, AIR_BYTE_XLAT, AIR_U64, ba[0], ba[1], ba[2], 0, 0);
+          handled = 1;
+        } else if (bi.kind == CL_BI_BYTE_SCAN_LUT) {
+          ret = air_emit(al, AIR_BYTE_SCAN_LUT, AIR_U64, ba[0], ba[1], 0, 0, 0);
+          handled = 1;
+        } else if (bi.kind == CL_BI_GF2P8AFFINE && bi.const_byte >= 0) {
+          ret = air_emit(al, AIR_GF2P8AFFINE, AIR_U64, ba[0], ba[1], 0, 0,
+                         (uint64_t)(bi.const_byte & 0xff));
+          handled = 1;
+        }
+      }
+
       if (!handled && is_builtin &&
           (bi.kind == CL_BI_MEMCPY || bi.kind == CL_BI_MEMSET || bi.kind == CL_BI_MEMCMP)) {
         int cmp = bi.kind == CL_BI_MEMCMP;
@@ -2733,7 +2751,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
 #if !AIWN_BLOCK_E2K
       if (!handled && is_builtin && !al->is_aot && !al_wasm_mode(al)) {
         extern uint64_t HwCaps(void);
-        extern int64_t HwPopCnt(uint64_t);
         extern int64_t HwSortI64(int64_t *, int64_t, int64_t);
         extern int64_t HwSortU64(uint64_t *, int64_t, int64_t);
         extern void AiwnMat4x4MulXYZ(const int64_t *, int64_t *, int64_t *, int64_t *);
@@ -2756,7 +2773,6 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
         void *hw_fn = NULL;
         int hw_void = 0;
         switch (bi.kind) {
-        case CL_BI_BCNT:            hw_fn = (void *)&HwPopCnt; break;
         case CL_BI_MAT4X4_MUL_XYZ:  hw_fn = (void *)&AiwnMat4x4MulXYZ; hw_void = 1; break;
         case CL_BI_MAT4X4_MUL_MAT4X4: hw_fn = (void *)&AiwnMat4x4MulMat4x4Equ; break;
         case CL_BI_QUE_INS:         if (hwc & (1u << 14)) { hw_fn = (void *)&AiwnHolyQueIns; hw_void = 1; } break;

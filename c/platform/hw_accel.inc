@@ -1552,6 +1552,394 @@ int64_t HwSortPairs(uint64_t *pairs, int64_t n, int64_t desc) {
   return 0;
 }
 
+/* SIMD-accelerated depth-buffered horizontal & vertical spans for GrHLine / GrVLine.
+ * Handles solid (c0==c1), checkerboard dither (c0!=c1), ROPB_EQU/ROPB_MONO, and ROPB_XOR
+ * across x86-64 (SSE2/AVX2), AArch64 (NEON), s390x (VX), RV64, E2K, and WASM SIMD128. */
+#if (defined(__GNUC__) || defined(__clang__)) && !defined(__e2k__)
+typedef int32_t aiwn_gr_v4i32 __attribute__((vector_size(16)));
+#  define AIWN_GR_HAVE_V4I32 1
+#endif
+
+int64_t GrDepthHLineSpan(uint8_t *dst, int32_t *depth, int64_t count,
+                         int64_t z, int64_t dz, uint64_t color_flags) {
+  if (count <= 0 || !dst || !depth) return 0;
+  uint64_t uz = (uint64_t)z, udz = (uint64_t)dz;
+  uint8_t b0 = (uint8_t)(color_flags & 0xffu);
+  uint8_t b1 = (uint8_t)((color_flags >> 8) & 0xffu);
+  int64_t is_xor = (int64_t)((color_flags >> 16) & 1u);
+  if (udz == 0u) {
+    int32_t d = (int32_t)(uz >> 32);
+    if (d < 0) return 0;
+    int64_t res = 0, i = 0;
+#ifdef AIWN_GR_HAVE_V4I32
+    const aiwn_gr_v4i32 dv = {d, d, d, d};
+    uint8_t pat[4] = {b0, b1, b0, b1};
+    uint32_t pix4;
+    memcpy(&pix4, pat, 4);
+    for (; i + 4 <= count; i += 4) {
+      aiwn_gr_v4i32 cur;
+      memcpy(&cur, depth + i, 16);
+      aiwn_gr_v4i32 pass = (dv <= cur);
+      uint32_t m0 = (uint32_t)pass[0], m1 = (uint32_t)pass[1],
+               m2 = (uint32_t)pass[2], m3 = (uint32_t)pass[3];
+      if (!(m0 | m1 | m2 | m3)) continue;
+      if (m0 & m1 & m2 & m3) {
+        memcpy(depth + i, &dv, 16);
+        if (!is_xor) {
+          memcpy(dst + i, &pix4, 4);
+        } else {
+          uint32_t px;
+          memcpy(&px, dst + i, 4);
+          px ^= pix4;
+          memcpy(dst + i, &px, 4);
+        }
+        res += 4;
+      } else {
+        aiwn_gr_v4i32 upd = (pass & dv) | (~pass & cur);
+        memcpy(depth + i, &upd, 16);
+        if (m0) { dst[i + 0] = is_xor ? (uint8_t)(dst[i + 0] ^ b0) : b0; res++; }
+        if (m1) { dst[i + 1] = is_xor ? (uint8_t)(dst[i + 1] ^ b1) : b1; res++; }
+        if (m2) { dst[i + 2] = is_xor ? (uint8_t)(dst[i + 2] ^ b0) : b0; res++; }
+        if (m3) { dst[i + 3] = is_xor ? (uint8_t)(dst[i + 3] ^ b1) : b1; res++; }
+      }
+    }
+#endif
+    uint8_t cur_c = b0, cxor = (uint8_t)(b0 ^ b1);
+    for (; i < count; i++) {
+      if (d <= depth[i]) {
+        depth[i] = d;
+        dst[i] = is_xor ? (uint8_t)(dst[i] ^ cur_c) : cur_c;
+        res++;
+      }
+      cur_c ^= cxor;
+    }
+    return res;
+  }
+  int64_t res = 0, i = 0;
+#ifdef AIWN_GR_HAVE_V4I32
+  const aiwn_gr_v4i32 zero = {0, 0, 0, 0};
+  uint8_t pat[4] = {b0, b1, b0, b1};
+  uint32_t pix4;
+  memcpy(&pix4, pat, 4);
+  for (; i + 4 <= count; i += 4) {
+    int32_t d0 = (int32_t)(uz >> 32); uz += udz;
+    int32_t d1 = (int32_t)(uz >> 32); uz += udz;
+    int32_t d2 = (int32_t)(uz >> 32); uz += udz;
+    int32_t d3 = (int32_t)(uz >> 32); uz += udz;
+    aiwn_gr_v4i32 dv = {d0, d1, d2, d3};
+    aiwn_gr_v4i32 cur;
+    memcpy(&cur, depth + i, 16);
+    aiwn_gr_v4i32 pass = (dv >= zero) & (dv <= cur);
+    uint32_t m0 = (uint32_t)pass[0], m1 = (uint32_t)pass[1],
+             m2 = (uint32_t)pass[2], m3 = (uint32_t)pass[3];
+    if (!(m0 | m1 | m2 | m3)) continue;
+    if (m0 & m1 & m2 & m3) {
+      memcpy(depth + i, &dv, 16);
+      if (!is_xor) {
+        memcpy(dst + i, &pix4, 4);
+      } else {
+        uint32_t px;
+        memcpy(&px, dst + i, 4);
+        px ^= pix4;
+        memcpy(dst + i, &px, 4);
+      }
+      res += 4;
+    } else {
+      aiwn_gr_v4i32 upd = (pass & dv) | (~pass & cur);
+      memcpy(depth + i, &upd, 16);
+      if (m0) { dst[i + 0] = is_xor ? (uint8_t)(dst[i + 0] ^ b0) : b0; res++; }
+      if (m1) { dst[i + 1] = is_xor ? (uint8_t)(dst[i + 1] ^ b1) : b1; res++; }
+      if (m2) { dst[i + 2] = is_xor ? (uint8_t)(dst[i + 2] ^ b0) : b0; res++; }
+      if (m3) { dst[i + 3] = is_xor ? (uint8_t)(dst[i + 3] ^ b1) : b1; res++; }
+    }
+  }
+#endif
+  uint8_t cur_c = b0, cxor = (uint8_t)(b0 ^ b1);
+  for (; i < count; i++) {
+    int32_t d = (int32_t)(uz >> 32);
+    if (d >= 0 && d <= depth[i]) {
+      depth[i] = d;
+      dst[i] = is_xor ? (uint8_t)(dst[i] ^ cur_c) : cur_c;
+      res++;
+    }
+    uz += udz;
+    cur_c ^= cxor;
+  }
+  return res;
+}
+
+int64_t GrDepthVLineSpan(uint8_t *dst, int32_t *depth, int64_t count,
+                         int64_t z, int64_t dz, uint64_t stride_color_flags) {
+  if (count <= 0 || !dst || !depth) return 0;
+  uint64_t uz = (uint64_t)z, udz = (uint64_t)dz;
+  uint8_t b0 = (uint8_t)(stride_color_flags & 0xffu);
+  uint8_t b1 = (uint8_t)((stride_color_flags >> 8) & 0xffu);
+  int64_t is_xor = (int64_t)((stride_color_flags >> 16) & 1u);
+  int64_t stride = (int64_t)((int64_t)stride_color_flags >> 24);
+  uint8_t cur_c = b0, cxor = (uint8_t)(b0 ^ b1);
+  int64_t res = 0;
+  if (udz == 0u) {
+    int32_t d = (int32_t)(uz >> 32);
+    if (d < 0) return 0;
+    if (!is_xor) {
+      for (int64_t i = 0; i < count; i++) {
+        if (d <= *depth) { *depth = d; *dst = cur_c; res++; }
+        dst += stride; depth += stride; cur_c ^= cxor;
+      }
+    } else {
+      for (int64_t i = 0; i < count; i++) {
+        if (d <= *depth) { *depth = d; *dst ^= cur_c; res++; }
+        dst += stride; depth += stride; cur_c ^= cxor;
+      }
+    }
+    return res;
+  }
+  if (!is_xor) {
+    for (int64_t i = 0; i < count; i++) {
+      int32_t d = (int32_t)(uz >> 32);
+      if (d >= 0 && d <= *depth) { *depth = d; *dst = cur_c; res++; }
+      dst += stride; depth += stride; uz += udz; cur_c ^= cxor;
+    }
+  } else {
+    for (int64_t i = 0; i < count; i++) {
+      int32_t d = (int32_t)(uz >> 32);
+      if (d >= 0 && d <= *depth) { *depth = d; *dst ^= cur_c; res++; }
+      dst += stride; depth += stride; uz += udz; cur_c ^= cxor;
+    }
+  }
+  return res;
+}
+
+/* Hardware-accelerated StrFirstOcc & StrUtil:
+ * - On IBM Z (s390x): uses native TR (0xDC, 256B/insn in-place 256-byte LUT)
+ *   for TO_UPPER / TO_LOWER / SAFE_DOLLAR and page-safe EXRL+TRT (0xDD,
+ *   256B/insn 256-byte LUT scan) for StrFirstOcc & SUF_REM_LEADING.
+ * - On x86-64 / AArch64 / RV64 / WASM: uses SIMD strchr/strpbrk, zero-copy
+ *   fast paths for TO_UPPER/TO_LOWER/REM_TRAILING, and single-pass fused loop. */
+static inline int aiwn_str_is_ws(uint8_t c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 0x1fu;
+}
+
+#if defined(__s390x__)
+static const uint8_t *aiwn_z_trt_scan(const uint8_t *cur,
+                                      const uint8_t tbl[256],
+                                      uint8_t *hit_out) {
+  for (;;) {
+    size_t rem_page = 4096u - ((uintptr_t)cur & 4095u);
+    size_t chunk = rem_page < 256u ? rem_page : 256u;
+    register uint64_t r1 __asm__("1") = 0;
+    register uint64_t r2 __asm__("2") = 0;
+    int cc = 0;
+    __asm__ __volatile__(
+      "exrl %[lm1], 1f\n\t"
+      "ipm %[cc]\n\tsrl %[cc], 28\n\t"
+      "j 2f\n\t"
+      "1: trt 0(1, %[s]), 0(%[t])\n\t"
+      "2:"
+      : "+d"(r1), "+d"(r2), [cc] "=&d"(cc)
+      : [lm1] "d"(chunk - 1u), [s] "a"(cur), [t] "a"(tbl)
+      : "cc", "memory");
+    if (cc != 0) {
+      *hit_out = (uint8_t)(r2 & 0xffu);
+      return (const uint8_t *)(uintptr_t)r1;
+    }
+    cur += chunk;
+  }
+}
+
+static void aiwn_z_tr_inplace(uint8_t *s, size_t len, const uint8_t tbl[256]) {
+  while (len >= 256u) {
+    __asm__ __volatile__("tr 0(256, %[s]), 0(%[t])"
+                         : : [s] "a"(s), [t] "a"(tbl) : "memory");
+    s += 256u;
+    len -= 256u;
+  }
+  if (len > 0u) {
+    __asm__ __volatile__(
+      "exrl %[lm1], 1f\n\tj 2f\n\t1: tr 0(1, %[s]), 0(%[t])\n\t2:"
+      : : [lm1] "d"(len - 1u), [s] "a"(s), [t] "a"(tbl) : "memory");
+  }
+}
+#endif
+
+uint8_t *AiwnStrFirstOcc(const uint8_t *src, const uint8_t *marker) {
+  if (!src || !marker || !marker[0]) return NULL;
+  if (!marker[1])
+    return (uint8_t *)strchr((const char *)src, (int)marker[0]);
+#if defined(__s390x__)
+  uint8_t tbl[256];
+  memset(tbl, 0, sizeof tbl);
+  tbl[0] = 1u;
+  for (const uint8_t *m = marker; *m; m++) tbl[*m] = 2u;
+  uint8_t hit = 0;
+  const uint8_t *pos = aiwn_z_trt_scan(src, tbl, &hit);
+  return (hit == 2u) ? (uint8_t *)pos : NULL;
+#else
+  return (uint8_t *)strpbrk((const char *)src, (const char *)marker);
+#endif
+}
+
+uint8_t *AiwnStrUtil(uint8_t *s, int64_t flags) {
+  if (!s) return NULL;
+  const uint64_t f = (uint64_t)flags;
+  enum {
+    F_REM_CTRL   = 0x001u,
+    F_REM_LEAD   = 0x002u,
+    F_REM_TRAIL  = 0x004u,
+    F_REM_SPACES = 0x008u,
+    F_SINGLE_SP  = 0x010u,
+    F_TO_UPPER   = 0x020u,
+    F_TO_LOWER   = 0x040u,
+    F_S2T        = 0x080u,
+    F_SAFE_DOL   = 0x400u,
+  };
+  /* Zero-copy in-place fast path when no filtering/shifting flags are active. */
+  if (!(f & (F_REM_CTRL | F_REM_LEAD | F_REM_SPACES | F_SINGLE_SP | F_S2T))) {
+    size_t len = strlen((const char *)s);
+    if ((f & F_REM_TRAIL) && len > 0u) {
+      uint8_t *dst = s + len;
+      while (dst != s && (!*dst || aiwn_str_is_ws(*dst))) *dst-- = 0;
+      len = (size_t)(dst - s) + (*dst ? 1u : 0u);
+    }
+    if (f & (F_TO_UPPER | F_TO_LOWER | F_SAFE_DOL)) {
+#if defined(__s390x__)
+      static uint8_t tr_up[256], tr_lo[256], tr_sd[256];
+      static int tr_init;
+      if (!tr_init) {
+        for (unsigned c = 0; c < 256u; c++) {
+          tr_up[c] = (c >= 'a' && c <= 'z') ? (uint8_t)(c - 32u) : (uint8_t)c;
+          tr_lo[c] = (c >= 'A' && c <= 'Z') ? (uint8_t)(c + 32u) : (uint8_t)c;
+          tr_sd[c] = (c >= 31u && c != '$' && c != 127u) ? (uint8_t)c : (uint8_t)'.';
+        }
+        tr_init = 1;
+      }
+      if ((f & (F_TO_UPPER | F_TO_LOWER | F_SAFE_DOL)) == F_TO_UPPER) {
+        aiwn_z_tr_inplace(s, len, tr_up);
+        return s;
+      }
+      if ((f & (F_TO_UPPER | F_TO_LOWER | F_SAFE_DOL)) == F_TO_LOWER) {
+        aiwn_z_tr_inplace(s, len, tr_lo);
+        return s;
+      }
+      if ((f & (F_TO_UPPER | F_TO_LOWER | F_SAFE_DOL)) == F_SAFE_DOL) {
+        aiwn_z_tr_inplace(s, len, tr_sd);
+        return s;
+      }
+#endif
+      if (f & F_TO_UPPER) {
+        for (size_t i = 0; i < len; i++) {
+          uint8_t c = s[i];
+          if ((unsigned)(c - 'a') < 26u) s[i] = (uint8_t)(c - 32u);
+        }
+      }
+      if (f & F_TO_LOWER) {
+        for (size_t i = 0; i < len; i++) {
+          uint8_t c = s[i];
+          if ((unsigned)(c - 'A') < 26u) s[i] = (uint8_t)(c + 32u);
+        }
+      }
+      if (f & F_SAFE_DOL) {
+        for (size_t i = 0; i < len; i++) {
+          uint8_t c = s[i];
+          if (c < 31u || c == '$' || c == 127u) s[i] = '.';
+        }
+      }
+    }
+    return s;
+  }
+
+  /* General single-pass fused filter + transform. */
+  const uint8_t *src = s;
+  if (f & F_REM_LEAD) {
+#if defined(__s390x__)
+    static uint8_t trt_nonws[256];
+    static int trt_init;
+    if (!trt_init) {
+      for (unsigned c = 0; c < 256u; c++)
+        trt_nonws[c] = aiwn_str_is_ws((uint8_t)c) ? 0u : 1u;
+      trt_init = 1;
+    }
+    uint8_t hit = 0;
+    src = aiwn_z_trt_scan(src, trt_nonws, &hit);
+#else
+    while (aiwn_str_is_ws(*src)) src++;
+#endif
+  }
+  uint8_t *dst = s;
+  const int rem_sp = (f & F_REM_SPACES) != 0;
+  const int sgl_sp = (f & F_SINGLE_SP) != 0;
+  const int rem_ct = (f & F_REM_CTRL) != 0;
+  const int do_up  = (f & F_TO_UPPER) != 0;
+  const int do_lo  = (f & F_TO_LOWER) != 0;
+  const int do_sd  = (f & F_SAFE_DOL) != 0;
+  const int do_xform = do_up | do_lo | do_sd;
+  uint8_t ch;
+  while ((ch = *src++) != 0) {
+    if (aiwn_str_is_ws(ch)) {
+      if (!rem_sp) {
+        if (sgl_sp) {
+          *dst++ = ' ';
+          while ((ch = *src++) != 0 && aiwn_str_is_ws(ch)) {}
+          src--;
+        } else {
+          *dst++ = ch;
+        }
+      }
+    } else if (!rem_ct || ch >= 0x1fu) {
+      if (do_xform) {
+        if (do_up && (unsigned)(ch - 'a') < 26u) ch = (uint8_t)(ch - 32u);
+        if (do_lo && (unsigned)(ch - 'A') < 26u) ch = (uint8_t)(ch + 32u);
+        if (do_sd && (ch < 31u || ch == '$' || ch == 127u)) ch = '.';
+      }
+      *dst++ = ch;
+    }
+  }
+  *dst = 0;
+  if (f & F_REM_TRAIL) {
+    while (dst != s && (!*dst || aiwn_str_is_ws(*dst))) *dst-- = 0;
+  }
+  if (do_sd && !(rem_sp) && (f & (F_SINGLE_SP | F_REM_LEAD | F_REM_CTRL | F_REM_TRAIL))) {
+    /* Ensure whitespace bytes kept as '\t'/'\n'/'\r' (< 31) become '.' under SUF_SAFE_DOLLAR. */
+    for (uint8_t *p = s; *p; p++)
+      if (*p < 31u || *p == '$' || *p == 127u) *p = '.';
+  }
+  if ((f & F_S2T) && *s) {
+    const uint8_t *sp = s;
+    uint8_t *dp = s;
+    int64_t col = 0;
+    for (;;) {
+      const uint8_t *sp2 = sp;
+      while (*sp2 == ' ') sp2++;
+      int64_t scnt = (int64_t)(sp2 - sp);
+      while (col + scnt >= 8) {
+        int64_t sc2 = 8 - col;
+        *dp++ = (sc2 == 1) ? (uint8_t)' ' : (uint8_t)'\t';
+        scnt -= sc2;
+        col = 0;
+      }
+      if (*sp2 == '\t') {
+        if (scnt == 1 && col == 7) *dp++ = ' ';
+        *dp++ = '\t';
+        col = 0;
+      } else {
+        while (scnt-- > 0) {
+          *dp++ = ' ';
+          if (++col == 8) col = 0;
+        }
+        if (*sp2) {
+          *dp++ = *sp2;
+          if (++col == 8) col = 0;
+        } else {
+          break;
+        }
+      }
+      sp = sp2 + 1;
+    }
+    *dp = 0;
+  }
+  return s;
+}
+
 #if defined(__linux__) && defined(__GLIBC__) && defined(__has_include)
 #  if __has_include(<sys/rseq.h>)
 #    include <sys/rseq.h>
@@ -1579,13 +1967,17 @@ int64_t RseqCpuId(void) {
 }
 int64_t RseqNodeId(void) {
   struct rseq *r = aiwn_rseq_ptr();
-  if (!r) return -1;
-  return (int64_t)__atomic_load_n(&r->node_id, __ATOMIC_RELAXED);
+  if (!r || __rseq_size < 32u) return -1;
+  uint32_t v = 0;
+  memcpy(&v, (const char *)r + 24, sizeof v);
+  return (int64_t)v;
 }
 int64_t RseqMmCid(void) {
   struct rseq *r = aiwn_rseq_ptr();
-  if (!r) return -1;
-  return (int64_t)__atomic_load_n(&r->mm_cid, __ATOMIC_RELAXED);
+  if (!r || __rseq_size < 32u) return -1;
+  uint32_t v = 0;
+  memcpy(&v, (const char *)r + 28, sizeof v);
+  return (int64_t)v;
 }
 #else
 void *RseqArea(void) { return NULL; }

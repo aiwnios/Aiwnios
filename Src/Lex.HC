@@ -7,6 +7,9 @@ extern U0 RpnArenaFreeAll(CCmpCtrl *cc); //Defined in AIWNIOS_PrsExp.HC
 #define LEX_CT_NON_EOL     16
 #define LEX_CT_NON_EOL_WS  32
 U8 lex_ct[256];
+U8 lex_stop_alnum[256];
+U8 lex_stop_alnum_no_at[256];
+U8 lex_stop_eol[256];
 Bool lex_ct_inited;
 U0 LexCtInit() {
   I64 c;
@@ -21,6 +24,9 @@ U0 LexCtInit() {
     if (Bt(char_bmp_non_eol,c)) m|=LEX_CT_NON_EOL;
     if (Bt(char_bmp_non_eol_white_space,c)) m|=LEX_CT_NON_EOL_WS;
     lex_ct[c]=m;
+    lex_stop_alnum[c]=(!c || c==CH_SHIFT_SPACE || c=='\n' || c==CH_CURSOR || !(m&LEX_CT_ALNUM));
+    lex_stop_alnum_no_at[c]=(!c || c==CH_SHIFT_SPACE || c=='\n' || c==CH_CURSOR || !(m&LEX_CT_ALNUM_NO_AT));
+    lex_stop_eol[c]=(!c || c==CH_SHIFT_SPACE || c==CH_CURSOR || !(m&LEX_CT_NON_EOL));
   }
   lex_ct_inited=TRUE;
 }
@@ -301,6 +307,8 @@ lgc_done:
 
 U0 LexSkipEol(CCmpCtrl *cc)
 {//$LK,"LexGetChar",A="MN:LexGetChar"$ to NULL until end-of-line.
+  if (!(cc->opts&OPTF_ECHO) && !(cc->flags&CCF_USE_LAST_U16) && cc->cur_buf_ptr)
+    cc->cur_buf_ptr=ByteScanLut(cc->cur_buf_ptr,lex_stop_eol);
   I64 ch;
   do ch=LexGetChar(cc);
   while (ch<256 && (lex_ct[ch]&LEX_CT_NON_EOL));
@@ -553,16 +561,14 @@ lex_ident:
 	  U8 alnum_mask=cc->flags&CCF_KEEP_AT_SIGN ? LEX_CT_ALNUM_NO_AT : LEX_CT_ALNUM;
 	  if (!(cc->opts&OPTF_ECHO) && !(cc->flags&CCF_USE_LAST_U16) && cc->cur_buf_ptr) {
 	    U8 *ip=cc->cur_buf_ptr;
-	    U8 ic;
-	    while (i<STR_LEN) {
-	      ic=*ip;
-	      if (!ic || ic==CH_SHIFT_SPACE || ic=='\n' || ic==CH_CURSOR)
-	        break;
-	      if (lex_ct[ic]&alnum_mask) {
-	        buf[i++]=ic;
-	        ip++;
-	      } else
-	        break;
+	    U8 *stop_lut=cc->flags&CCF_KEEP_AT_SIGN ? lex_stop_alnum_no_at : lex_stop_alnum;
+	    U8 *end=ByteScanLut(ip,stop_lut);
+	    I64 run=end-ip;
+	    if (run>STR_LEN-i) run=STR_LEN-i;
+	    if (run>0) {
+	      MemCpy(buf+i,ip,run);
+	      i+=run;
+	      ip+=run;
 	    }
 	    cc->cur_buf_ptr=ip;
 	    if (i<STR_LEN && *ip && *ip!=CH_SHIFT_SPACE && *ip!='\n' && *ip!=CH_CURSOR &&

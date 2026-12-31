@@ -179,6 +179,7 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
         case 0xB93B: DocPrint(doc,"NNPA\n"); break;
         case 0xB93C: DocPrint(doc,"PRNO %%r%d,%%r%d\n",r1,r2); break;
         case 0xB93F: DocPrint(doc,"KLMD %%r%d,%%r%d\n",r1,r2); break;
+        case 0xB9BF: DocPrint(doc,"TRTE %%r%d,%%r%d,%d\n",r1,r2,r3); break;
         case 0xB315: DocPrint(doc,"SQDBR %%f%d,%%f%d\n",r1,r2); break;
         case 0xB319: DocPrint(doc,"CDBR %%f%d,%%f%d\n",r1,r2); break;
         case 0xB31A: DocPrint(doc,"ADBR %%f%d,%%f%d\n",r1,r2); break;
@@ -330,10 +331,12 @@ U8 *DisasOpc(CDoc *doc,U8 *data,U8 *sym_name=NULL,U8 *sym_base=NULL) {
              S390XReadBE16(data+4)&0xFFF,(data[4]>>4)&15);
     return data+6;
   }
-  if (b0==0xD2 || b0==0xD5 || b0==0xD7) {
+  if (b0==0xD2 || b0==0xD5 || b0==0xD7 || b0==0xDC || b0==0xDD) {
     U8 *mn="XC";
     if (b0==0xD2) mn="MVC";
     else if (b0==0xD5) mn="CLC";
+    else if (b0==0xDC) mn="TR";
+    else if (b0==0xDD) mn="TRT";
     DocPrint(doc,"%s %d(%d,%%r%d),%d(%%r%d)\n",
              mn,
              S390XReadBE16(data+2)&0xFFF,b1+1,(data[2]>>4)&15,

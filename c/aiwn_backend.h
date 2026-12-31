@@ -273,6 +273,9 @@ typedef enum CLBuiltinKind {
   CL_BI_AES128_GCM_DEC,
   CL_BI_X25519,
   CL_BI_ED25519_SIGN,
+  CL_BI_BYTE_XLAT,
+  CL_BI_BYTE_SCAN_LUT,
+  CL_BI_GF2P8AFFINE,
 } CLBuiltinKind;
 
 typedef struct CLBuiltinInfo {

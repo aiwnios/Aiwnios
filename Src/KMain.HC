@@ -1,6 +1,6 @@
 U0 SysGlblsInit()
 {
-  I64 i,j;
+  I64 i;
 
   sys_focus_task=Fs;
   QueInit(&sys_macro_head);
@@ -13,11 +13,10 @@ U0 SysGlblsInit()
   
   rev_bits_table=CAlloc(256);
   set_bits_table=CAlloc(256);
-  for (i=0;i<256;i++)
-    for (j=0;j<8;j++) {
-      if (Bt(&i,7-j))	LBts(rev_bits_table+i,j);
-      if (Bt(&i,j))	set_bits_table[i]++;
-    }
+  for (i=0;i<256;i++) {
+    rev_bits_table[i]=Gf2p8Affine(i,0x8040201008040201,0);
+    set_bits_table[i]=BCnt(i);
+  }
 
   //fp_getstr2=&SysGetStr2; TODO RESTORE
   KeyDevInit;

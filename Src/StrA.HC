@@ -306,61 +306,35 @@ I64 Spaces2Tabs(U8 *dst,U8 *src)
   return chged;
 }
 
-U8 *StrUtil(U8 *_src,I64 flags)
-{//Modifies in place. See $LK,"flags",A="MN:SUF_REM_SPACES"$ for all the options.
-  U8 *src=_src,*dst=_src;
-  I64 ch;
-  if (flags & SUF_REM_LEADING)
-    while (Bt(char_bmp_white_space,*src))
-      src++;
-  while (ch=*src++)
-    if (Bt(char_bmp_white_space,ch)) {
-      if (!(flags & SUF_REM_SPACES)) {
-	if (flags & SUF_SINGLE_SPACE) {
-	  *dst++ = CH_SPACE;
-	  while ((ch=*src++) && Bt(char_bmp_white_space,ch));
-	  src--;
-	} else
-	  *dst++ = ch;
-      }
-    } else if (!(flags & SUF_REM_CTRL_CHARS) || ch>=CH_SHIFT_SPACE)
-      *dst++=ch;
-  *dst=0;
-  
-  
-  if (flags & SUF_REM_TRAILING)
-    while (dst!=_src && (!*dst || Bt(char_bmp_white_space,*dst)))
-      *dst-- =0;
-  if (flags & SUF_TO_UPPER)
-    for (dst=_src;*dst;dst++) {
-      ch=*dst;
-      if ('a'<=ch<='z')
-	*dst=ch-0x20;
-    }
-  if (flags & SUF_TO_LOWER)
-    for (dst=_src;*dst;dst++) {
-      ch=*dst;
-      if ('A'<=ch<='Z')
-	*dst=ch+0x20;
-    }
-  if (flags & SUF_SAFE_DOLLAR)
-    for (dst=_src;*dst;dst++) {
-      ch=*dst;
-      if (!Bt(char_bmp_safe_dollar,*dst))
-	*dst='.';
-    }
-  if (flags & SUF_S2T)
-    Spaces2Tabs(_src,_src);
-  return _src;
+public U8 *ByteXlat(U8 *dst,I64 len,U8 *lut256)
+{//In-place 256-byte LUT translate (lowered inline to AIR_BYTE_XLAT / s390x TR).
+  I64 i;
+  for (i=0;i<len;i++)
+    dst[i]=lut256[dst[i]];
+  return dst;
 }
-U8 *StrFirstOcc(U8 *src,U8 *marker)
-{//Point to 1st occurrence of marker set in str.
-  I64 ch;
-  while ((ch=*src++) && !StrOcc(marker,ch));
-  if (ch)
-    return src-1;
-  else
-    return NULL;
+
+public U8 *ByteScanLut(U8 *src,U8 *lut256)
+{//Scan until lut256[*src] != 0 (lowered inline to AIR_BYTE_SCAN_LUT / s390x TRT).
+  while (!lut256[*src])
+    src++;
+  return src;
+}
+
+public U64 Gf2p8Affine(U64 x,U64 mat,U8 imm8=0)
+{//8x8 GF(2) affine bit-matrix transform on 8 packed bytes (lowered inline to AIR_GF2P8AFFINE / x64 GFNI).
+  U64 out=0;
+  I64 k,j;
+  for (k=0;k<8;k++) {
+    U8 xk=(x>>(8*k))&0xFF,r=imm8;
+    for (j=0;j<8;j++) {
+      U8 p=xk&((mat>>(8*j))&0xFF);
+      p^=p>>4; p^=p>>2; p^=p>>1;
+      r^=(p&1)<<(7-j);
+    }
+    out|=(r(U64))<<(8*k);
+  }
+  return out;
 }
 
 U8 *StrFirstRem(U8 *src,U8 *marker,U8 *dst=NULL)
