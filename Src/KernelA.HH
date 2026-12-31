@@ -6082,7 +6082,6 @@ extern I64 HwSortU64(U64 *arr,I64 n,I64 desc=0);
 extern I64 HwSortI64(I64 *arr,I64 n,I64 desc=0);
 extern I64 HwSortPairs(U64 *pairs,I64 n,I64 desc=0);
 extern I64 HwMovePage(U8 *dst4k,U8 *src4k);
-extern U8 *HwStrStr(U8 *hay,U8 *needle);
 extern I64 HwEval3(U8 *dst,U8 *a,U8 *b,U8 *c,I64 len,I64 lut8);
 extern I64 HwLoadPairDisjoint(U64 *out2,U64 *p1,U64 *p2);
 extern I64 HwPloCasDoubleStore(U8 *lock_word,U64 *cmp_ptr,U64 expected,U64 rep_val,U64 *st1_ptr,U64 st1_val,U64 *st2_ptr,U64 st2_val);

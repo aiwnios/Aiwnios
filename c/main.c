@@ -767,8 +767,10 @@ static int64_t STK_StrCpy(int64_t *stk) {
   return (int64_t)memmove((char *)stk[0], (char *)stk[1],
                           strlen((char *)stk[1]) + 1);
 }
+extern const uint8_t *HwStrStr(const uint8_t *, const uint8_t *);
 static int64_t STK_StrMatch(int64_t *stk) {
-  return (int64_t)__builtin_strstr((char *)stk[1], (char *)stk[0]);
+  return (int64_t)(uintptr_t)HwStrStr((const uint8_t *)stk[1],
+                                      (const uint8_t *)stk[0]);
 }
 static int64_t STK_StrIMatch(int64_t *stk) {
 #ifndef _WIN64
@@ -1003,7 +1005,6 @@ extern int64_t HwSortU64(uint64_t *, int64_t, int64_t);
 extern int64_t HwSortI64(int64_t *, int64_t, int64_t);
 extern int64_t HwSortPairs(uint64_t *, int64_t, int64_t);
 extern int64_t HwMovePage(uint8_t *, const uint8_t *);
-extern const uint8_t *HwStrStr(const uint8_t *, const uint8_t *);
 extern int64_t HwEval3(uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t);
 extern int64_t HwLoadPairDisjoint(uint64_t *, const uint64_t *, const uint64_t *);
 extern int64_t HwPloCasDoubleStore(void *, uint64_t *, uint64_t, uint64_t, uint64_t *, uint64_t, uint64_t *, uint64_t);
@@ -1034,7 +1035,6 @@ STK_R3(HwSortU64, HwSortU64, uint64_t *, int64_t, int64_t)
 STK_R3(HwSortI64, HwSortI64, int64_t *, int64_t, int64_t)
 STK_R3(HwSortPairs, HwSortPairs, uint64_t *, int64_t, int64_t)
 STK_R2(HwMovePage, HwMovePage, uint8_t *, const uint8_t *)
-STK_R2(HwStrStr, HwStrStr, const uint8_t *, const uint8_t *)
 STK_R6(HwEval3, HwEval3, uint8_t *, const uint8_t *, const uint8_t *, const uint8_t *, int64_t, int64_t)
 STK_R3(HwLoadPairDisjoint, HwLoadPairDisjoint, uint64_t *, const uint64_t *, const uint64_t *)
 static int64_t STK_HwPloCasDoubleStore(int64_t *stk) {
@@ -1515,7 +1515,6 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("HwSortI64", STK_HwSortI64, 3),
       BS("HwSortPairs", STK_HwSortPairs, 3),
       BS("HwMovePage", STK_HwMovePage, 2),
-      BS("HwStrStr", STK_HwStrStr, 2),
       BS("HwEval3", STK_HwEval3, 6),
       BS("HwLoadPairDisjoint", STK_HwLoadPairDisjoint, 3),
       BS("HwPloCasDoubleStore", STK_HwPloCasDoubleStore, 8),

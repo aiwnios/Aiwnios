@@ -1015,6 +1015,7 @@ jobs:
         run: |
           mkdir -p "$HOME/.cache/s390x-apt" "$HOME/.cache/s390x-ccache"
           docker run --rm --platform linux/s390x \
+            -e QEMU_CPU=max \
             -v "$PWD:/work" \
             -v "$HOME/.cache/s390x-apt:/var/cache/apt/archives" \
             -v "$HOME/.cache/s390x-ccache:/ccache" \

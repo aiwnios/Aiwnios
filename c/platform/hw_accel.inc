@@ -1149,6 +1149,77 @@ int64_t HwUpdateTree(uint64_t *tree16, int64_t leaf_idx, uint64_t *io_kv2) {
   return 0;
 }
 
+/* Transparent hardware UPT (0x0102) 16-way tournament-tree merge for QSortI64 /
+ * HwSortU64 / HwSortI64 when SORTL is unavailable (z10..z14) and keys fit in
+ * 63-bit unsigned space (0 .. 0x7ffffffffffffffd). */
+static int aiwn_upt_cmp_u64_asc(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return (x > y) - (x < y);
+}
+static int aiwn_upt_cmp_u64_desc(const void *a, const void *b) {
+  uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+  return (y > x) - (y < x);
+}
+static inline void aiwn_upt_run(uint64_t *tree16, uint64_t leaf_idx,
+                                uint64_t *key_io, uint64_t *val_io) {
+  register uint64_t r0 __asm__("0") = *key_io;
+  register uint64_t r1 __asm__("1") = *val_io;
+  register uint64_t r2 __asm__("2") = 0;
+  register uint64_t r3 __asm__("3") = 0;
+  register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)tree16;
+  register uint64_t r5 __asm__("5") = leaf_idx << 4;
+  __asm__ __volatile__(
+    "0: .insn e,0x0102\n\t"
+    "   jz 0b"
+    : "+d"(r0), "+d"(r1), "=d"(r2), "=d"(r3), "+d"(r5)
+    : "a"(r4) : "cc", "memory");
+  *key_io = r0;
+  *val_io = r1;
+}
+static int aiwn_upt_sort_u64(uint64_t *arr, size_t n, int desc) {
+  const uint64_t k_max = UINT64_C(0x7fffffffffffffff);
+  for (size_t i = 0; i < n; i++)
+    if (arr[i] >= k_max - 1u) return 0;
+  uint64_t *tmp = (uint64_t *)malloc(n * sizeof(uint64_t));
+  if (!tmp) return 0;
+  size_t pos[16], end[16], base = 0;
+  for (unsigned r = 0; r < 16u; r++) {
+    size_t cnt = n / 16u + (r < (n & 15u) ? 1u : 0u);
+    pos[r] = base;
+    end[r] = base + cnt;
+    qsort(arr + base, cnt, sizeof(uint64_t),
+          desc ? aiwn_upt_cmp_u64_desc : aiwn_upt_cmp_u64_asc);
+    base += cnt;
+  }
+  uint64_t tree[32] __attribute__((aligned(16)));
+  for (unsigned i = 0; i < 16u; i++) {
+    tree[i * 2u] = k_max;
+    tree[i * 2u + 1u] = 0;
+  }
+  uint64_t win_k = 0, win_r = 0;
+  for (unsigned r = 0; r < 16u; r++) {
+    uint64_t v = arr[pos[r]++];
+    win_k = desc ? (v + 1u) : ((k_max - 1u) - v);
+    win_r = r;
+    aiwn_upt_run(tree, 16u + r, &win_k, &win_r);
+  }
+  for (size_t out = 0; out < n; out++) {
+    tmp[out] = desc ? (win_k - 1u) : ((k_max - 1u) - win_k);
+    uint64_t r = win_r;
+    uint64_t nk = 0, nr = r;
+    if (pos[r] < end[r]) {
+      uint64_t v = arr[pos[r]++];
+      nk = desc ? (v + 1u) : ((k_max - 1u) - v);
+    }
+    aiwn_upt_run(tree, 16u + r, &nk, &nr);
+    win_k = nk;
+    win_r = nr;
+  }
+  memcpy(arr, tmp, n * sizeof(uint64_t));
+  free(tmp);
+  return 1;
+}
+
 /* ============================================================================
  * 3. Portable Fallbacks (AArch64, RV64, E2K, WASM, BSD/macOS/Windows)
  * ============================================================================ */
@@ -1439,6 +1510,10 @@ int64_t HwSortU64(uint64_t *arr, int64_t n, int64_t desc) {
   if (n > 64 && (((uintptr_t)arr & 7u) == 0) &&
       aiwn_sortl_records(arr, (size_t)n, 8, 0, desc != 0))
     return 1;
+#if defined(__s390x__) && defined(__linux__)
+  if (n >= 256 && aiwn_upt_sort_u64(arr, (size_t)n, desc != 0))
+    return 1;
+#endif
   qsort(arr, (size_t)n, sizeof(uint64_t), desc ? aiwn_cmp_u64_desc : aiwn_cmp_u64_asc);
   return 0;
 }
@@ -1453,6 +1528,16 @@ int64_t HwSortI64(int64_t *arr, int64_t n, int64_t desc) {
     for (int64_t i = 0; i < n; i++) u[i] ^= UINT64_C(0x8000000000000000);
     if (hw) return 1;
   }
+#if defined(__s390x__) && defined(__linux__)
+  if (n >= 256) {
+    /* Non-negative 63-bit signed values fit directly in UPT's 63-bit key space. */
+    int nonneg = 1;
+    for (int64_t i = 0; i < n; i++)
+      if (arr[i] < 0) { nonneg = 0; break; }
+    if (nonneg && aiwn_upt_sort_u64((uint64_t *)arr, (size_t)n, desc != 0))
+      return 1;
+  }
+#endif
   qsort(arr, (size_t)n, sizeof(int64_t), desc ? aiwn_cmp_i64_desc : aiwn_cmp_i64_asc);
   return 0;
 }

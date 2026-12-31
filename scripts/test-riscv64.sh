@@ -26,6 +26,13 @@ mkdir -p "$build"
 build=$(cd "$build" && pwd)
 [[ "$build" != "$root" ]] || { echo "Use a separate build directory" >&2; exit 2; }
 runner=(qemu-riscv64)
+if [[ -z "${QEMU_CPU:-}" ]]; then
+  if qemu-riscv64 -cpu help 2>&1 | grep -q 'rva23u64'; then
+    runner+=(-cpu rva23u64)
+  else
+    runner+=(-cpu max)
+  fi
+fi
 [[ ! ${QEMU_LD_PREFIX:-} ]] || runner+=(-L "$QEMU_LD_PREFIX")
 [[ ! ${RV64_GUEST_LIBS:-} ]] || runner+=(-E "LD_LIBRARY_PATH=$RV64_GUEST_LIBS")
 if [[ -n "${AIWN_PREBUILT_BIN:-}" ]]; then
