@@ -1008,6 +1008,9 @@ extern int64_t HwEval3(uint8_t *, const uint8_t *, const uint8_t *, const uint8_
 extern int64_t HwLoadPairDisjoint(uint64_t *, const uint64_t *, const uint64_t *);
 extern int64_t HwPloCasDoubleStore(void *, uint64_t *, uint64_t, uint64_t, uint64_t *, uint64_t, uint64_t *, uint64_t);
 extern uint64_t HwTodClock(void);
+extern int64_t HwUpdateTree(uint64_t *, int64_t, uint64_t *);
+extern int64_t HwPopCnt(uint64_t);
+extern int64_t HwBitCount(const uint8_t *, int64_t);
 extern void *RseqArea(void);
 extern int64_t RseqCpuId(void);
 extern int64_t RseqNodeId(void);
@@ -1040,6 +1043,9 @@ static int64_t STK_HwPloCasDoubleStore(int64_t *stk) {
                              (uint64_t *)stk[6], (uint64_t)stk[7]);
 }
 STK_R0(HwTodClock, HwTodClock)
+STK_R3(HwUpdateTree, HwUpdateTree, uint64_t *, int64_t, uint64_t *)
+STK_R1(HwPopCnt, HwPopCnt, uint64_t)
+STK_R2(HwBitCount, HwBitCount, const uint8_t *, int64_t)
 STK_R0(RseqArea, RseqArea)
 STK_R0(RseqCpuId, RseqCpuId)
 STK_R0(RseqNodeId, RseqNodeId)
@@ -1514,6 +1520,9 @@ AIWN_MEMORY(StrNICmp,  3, "I64i:0:7", "U8i:1:2", "U8i:1:2", "I64i:0:7")
       BS("HwLoadPairDisjoint", STK_HwLoadPairDisjoint, 3),
       BS("HwPloCasDoubleStore", STK_HwPloCasDoubleStore, 8),
       BS("HwTodClock", STK_HwTodClock, 0),
+      BS("HwUpdateTree", STK_HwUpdateTree, 3),
+      BS("HwPopCnt", STK_HwPopCnt, 1),
+      BS("HwBitCount", STK_HwBitCount, 2),
       BS("RseqArea", STK_RseqArea, 0),
       BS("RseqCpuId", STK_RseqCpuId, 0),
       BS("RseqNodeId", STK_RseqNodeId, 0),

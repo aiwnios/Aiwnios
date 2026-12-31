@@ -41,23 +41,23 @@ Both the host binary and AOT baseline remain `z10`-safe when cross-compiling, wh
 
 Named `AIWN_MARCH` / `-march=` presets accepted by `air_isa_features()`: `native`, `z10`, `z196`, `zEC12`, `z13`, `z14`, `z15`, `z16`, `z17`, `arch15`.
 
-## 2.6 Cross-Architecture Hardware Accelerators (`c/platform/hw_accel.inc`, `s390x_nnpa.inc`)
+## 2.6 Transparent Compiler-Lowered Hardware Acceleration (`c/backend/bridge.inc`, `block_lower.inc`, `c/platform/hw_accel.inc`, `c/cque.c`)
 
-Aiwnios exposes arch-agnostic `Hw*` primitives (auto-dispatched transparently inside `CSPRNG()`, `DolNet/Crypto.HC`, and `DolNet/MlKem.HC`, with **x86-64 SHA-NI + AES-NI/PCLMULQDQ** and **IBM z15–z17 CPACF/NNPA/DFLTCC/SORTL/VSTRS/VEVAL/MVPG/LPDG/PLO/STCKF**, zero-malloc `_Thread_local` buffers, weak `libzdnn`, and portable fallbacks):
+Standard pure-HolyC functions (`DolNet/Crypto.HC`, `DolNet/MlKem.HC`, `Src/CQue.HC`, `Src/QSort.HC`, `Src/GrDC.HC`, `Src/GrMath.HC`, `Src/KMisc.HC`) stay 100% arch-agnostic with **zero `HwCaps()` checks in HolyC**; the compiler lowering layer transparently dispatches them at JIT time to **x86-64** (runtime CPUID-gated SHA-NI + AES-NI/PCLMULQDQ) or **IBM z15–z17** silicon accelerators (zero-malloc `_Thread_local` buffers, weak `libzdnn`, portable fallbacks):
 
-| Accelerator / Facility | Opcode / Subfunction | Aiwnios / HolyC API | Measured Live on IBM z17 (`9175`, 5.508 GHz) |
+| Accelerator / Facility | Opcode / Subfunction | Transparent HolyC Target / API | Measured Live on IBM z17 (`9175`, 5.508 GHz) |
 |---|---|---|---|
 | **Telum II NNPA** (`stfle` 165) | `NNPA` (`0xB93B`) via weak `libzdnn` + `s390x_nnpa()` in AIR | `NNPAQuery`, `NNPAMatMulF32`, `NNPAMatMulF64`, `NNPAAddF32`, `NNPAReluF32`, `NNPAGeluF32`, `NNPASoftmaxF32` | `NNPAMatMulF32(512x512)`: **`1.51 TFLOPS`** (`0.18 ms`); `NNPAMatMulF64(256x256)`: **`340.5 GFLOPS`** (`828.7x` vs CPU, `VLEDB`/`VLDEB` vector `f64<->f32`) |
-| **CPACF PRNO-TRNG** (`stfle` 57) | `PRNO` (`0xB93C`, fn 114) | Wired directly into `aiwn_csprng_fill_os()` / `CSPRNG()` | Hardware true-random entropy, zero syscalls |
-| **CPACF KLMD SHA-2 & SHA-3/SHAKE** | `KLMD` (`0xB93F`, fn 2/3/33/35/36/37) + x86-64 SHA-NI | `HwSha256`, `HwSha512`, `HwSha3` (auto-dispatched in `DolNet/Crypto.HC` & `DolNet/MlKem.HC`) | **`4.21 GB/s`** SHA-256; SHA3-256/512 & SHAKE256 bit-exact for ML-KEM-768 |
-| **CPACF KMAC HMAC-SHA-2** (`MSA11`) | `KMAC` (`0xB91E`, fn 113/114/115) | `HwHmacSha2` (auto-dispatched in `DolNet/Crypto.HC` `HmacSha256`/`HmacSha384`) | Single-instruction RFC 4231 HMAC-SHA-256/384/512 |
-| **CPACF KMA AES-GCM** (`MSA8`) | `KMA` (`0xB929`, fn 18/20) + x86-64 AES-NI/PCLMULQDQ | `HwAesGcm` (auto-dispatched in `DolNet/Crypto.HC` TLS 1.3 & QUIC) | **`13.48 GB/s`** AES-128/256-GCM (NIST vectors bit-exact) |
-| **CPACF PCC X25519 & KDSA Ed25519** (`MSA9`) | `PCC` (`0xB92C`, fn 80) + `KDSA` (`0xB93A`, fn 32/40) | `HwX25519`, `HwEd25519Sign`, `HwEd25519Verify` (auto-dispatched in `DolNet/Crypto.HC`) | Single-instruction RFC 7748 X25519 & RFC 8032 Ed25519 sign/verify |
+| **CPACF PRNO-TRNG** (`stfle` 57) | `PRNO` (`0xB93C`, fn 114) | `CSPRNG()` (`aiwn_csprng_fill_os`) | Hardware true-random entropy, zero syscalls |
+| **CPACF KLMD SHA-2 & SHA-3/SHAKE** | `KLMD` (`0xB93F`, fn 2/3/33/35/36/37) + x86-64 SHA-NI | `Sha256`, `Sha512`, `Sha3_256`, `Sha3_512`, `Shake256` (`DolNet/Crypto.HC` & `DolNet/MlKem.HC`) | **`4.21 GB/s`** SHA-256; SHA3-256/512 & SHAKE256 bit-exact for ML-KEM-768 |
+| **CPACF KMAC HMAC-SHA-2** (`MSA11`) | `KMAC` (`0xB91E`, fn 113/114/115) | `HmacSha256` (`DolNet/Crypto.HC`), `HwHmacSha2` | Single-instruction RFC 4231 HMAC-SHA-256/384/512 |
+| **CPACF KMA AES-GCM** (`MSA8`) | `KMA` (`0xB929`, fn 18/20) + x86-64 AES-NI/PCLMULQDQ | `Aes128GcmEncrypt`, `Aes128GcmDecrypt` (`DolNet/Crypto.HC` TLS 1.3 & QUIC) | **`13.48 GB/s`** AES-128/256-GCM (NIST vectors bit-exact) |
+| **CPACF PCC X25519 & KDSA Ed25519** (`MSA9`) | `PCC` (`0xB92C`, fn 80) + `KDSA` (`0xB93A`, fn 32/40) | `X25519`, `Ed25519Sign` (`DolNet/Crypto.HC`), `HwEd25519Verify` | Single-instruction RFC 7748 X25519 & RFC 8032 Ed25519 sign/verify |
 | **Integrated Deflate (`DFLTCC`)** (`stfle` 151) | `DFLTCC` (`0xB939`, fn 2/4) | `HwDeflate`, `HwInflate` (RFC 1951 streams, zlib-compatible) | **`16.43 GB/s`** deflate, **`17.38 GB/s`** inflate |
-| **Integrated Sort (`SORTL`)** (`stfle` 150) | `SORTL-SFLR` (`0xB938`, fn 1, `NIS=128`, `MM=0` + `MM=1`) | `HwSortU64`, `HwSortI64`, `HwSortPairs` | **`39.0M elem/s`** on 1M `U64` (`4.9x` faster than glibc `qsort`, bit-exact) |
-| **Vector String Search (`VSTRS`)** (`VXE2`) | `VSTRSZB` (`0xE78B`) + `VLBB`/`LCBB` | `HwStrStr` | 16B page-safe hardware SIMD substring search |
-| **Vector Evaluate (`VEVAL`)** (`stfle` 198, z17 `arch15`) | `VEVAL` (`0xE788`, VRI-k) | `HwEval3` (`0xE8` MAJ, `0xCA` MUX, `0x96` XOR3, `0xD2` CHI, etc.) | 16B/iter single-instruction 3-input arbitrary boolean truth table |
-| **Move Page (`MVPG`), `LPDG`, `PLO`, `STCKF`** | `MVPG` (`0xB254`), `LPDG` (`0xC85`), `PLO` (`0xEE` fn 17), `STCKF` (`0xB27C`), `BPP` (`0xC7`) | `HwMovePage`, `HwLoadPairDisjoint`, `HwPloCasDoubleStore`, `HwTodClock` | **`12.01 GB/s`** 4KB page move; hardware atomic disjoint read & lock-free multi-store; 244 ps TOD clock |
+| **Integrated Sort (`SORTL`)** (`stfle` 150) | `SORTL-SFLR` (`0xB938`, fn 1, `NIS=128`, `MM=0` + `MM=1`) | `QSortI64` (`&CmpI64*`/`&CmpU64*`/`&ProfCompare`), `HwSortU64`/`I64`/`Pairs` | **`44.8M elem/s`** (`2.23 ms` for 100k `I64` via `QSortI64`), **`39.0M elem/s`** on 1M `U64` (`4.9x` glibc `qsort`) |
+| **Lock-Free Queues (`PLO`)** | `PLO` (`0xEE`, fn 13 `CSSG` & fn 17 `CSDSG`) | `QueIns`, `QueRem` (directly in `c/cque.c` + compiler-lowered from `Src/CQue.HC`), `HwPloCasDoubleStore` | Hardware atomic multi-pointer circular queue updates (8B-aligned fast path, unaligned fallback) |
+| **Tournament Tree (`UPT`) & Bitstrings** | `UPT` (`0x0102`), `POPCNT`, `VSTRS` (`0xE78B`), `VEVAL` (`0xE788`) | `HwUpdateTree`, `BCnt`, `HwBitCount`, `HwStrStr`, `HwEval3`, `Mat4x4MulXYZ`, `Mat4x4MulMat4x4Equ` | 64-bit hardware tournament-tree walk (`UPT`), 1-insn `BCnt`, native FMA/SIMD 4×4 transforms |
+| **Move Page (`MVPG`), `LPDG`, `STCKF`, `BPP`** | `MVPG` (`0xB254`), `LPDG` (`0xC85`), `STCKF` (`0xB27C`), `BPP` (`0xC7` in AIR switches & tail calls) | `HwMovePage`, `HwLoadPairDisjoint`, `HwTodClock` | **`12.01 GB/s`** 4KB page move; hardware atomic disjoint read; 244 ps TOD clock; BTB branch preload |
 | **Linux `rseq` & `BEAR` Diagnostics** | glibc `<sys/rseq.h>` + `NT_S390_LAST_BREAK` (`0x306`) | `RseqArea`, `RseqCpuId`, `RseqNodeId`, `RseqMmCid`, `c/platform/dbg_unix.inc` | Zero-syscall CPU/NUMA/`mm_cid` across Linux arches; `BEAR` & `a2:a5` crash dumps |
 
 Note: IBM deprecated Transactional Execution (`TBEGIN`/`TEND`) on z16/z17 silicon (always aborts with CC=1), so Aiwnios does not use hardware transactional lock elision on s390x.

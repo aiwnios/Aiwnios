@@ -1,3 +1,8 @@
+I64 CmpI64Asc(I64 e1,I64 e2) { return (e1>e2)-(e1<e2); }
+I64 CmpI64Desc(I64 e1,I64 e2) { return (e2>e1)-(e2<e1); }
+I64 CmpU64Asc(I64 e1,I64 e2) { return (e1(U64)>e2(U64))-(e1(U64)<e2(U64)); }
+I64 CmpU64Desc(I64 e1,I64 e2) { return (e2(U64)>e1(U64))-(e2(U64)<e1(U64)); }
+
 U0 QSortI64(I64 *base,I64 num, I64 (*fp_compare)(I64 e1,I64 e2))
 {/*Iterative stable Hybrid Driftsort + 16-sample 3-way branchless Fluxsort +
 ping-pong sort4 merge + galloping Powersort for width==8.

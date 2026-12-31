@@ -2730,6 +2730,68 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           handled = 1;
         }
       }
+#if !AIWN_BLOCK_E2K
+      if (!handled && is_builtin && !al->is_aot && !al_wasm_mode(al)) {
+        extern uint64_t HwCaps(void);
+        extern int64_t HwPopCnt(uint64_t);
+        extern int64_t HwSortI64(int64_t *, int64_t, int64_t);
+        extern int64_t HwSortU64(uint64_t *, int64_t, int64_t);
+        extern void AiwnMat4x4MulXYZ(const int64_t *, int64_t *, int64_t *, int64_t *);
+        extern int64_t *AiwnMat4x4MulMat4x4Equ(int64_t *, const int64_t *, const int64_t *);
+        extern void AiwnHolyQueIns(void *, void *);
+        extern void AiwnHolyQueRem(void *);
+        extern void AiwnDolSha256(const uint8_t *, int64_t, uint8_t *);
+        extern void AiwnDolSha512(const uint8_t *, int64_t, uint8_t *);
+        extern void AiwnDolSha3_256(const uint8_t *, int64_t, uint8_t *);
+        extern void AiwnDolSha3_512(const uint8_t *, int64_t, uint8_t *);
+        extern void AiwnDolShake256(const uint8_t *, int64_t, uint8_t *, int64_t);
+        extern void AiwnDolHmacSha256(const uint8_t *, int64_t, const uint8_t *, int64_t, uint8_t *);
+        extern void AiwnDolAes128GcmEnc(const uint8_t *, const uint8_t *, const uint8_t *, int64_t,
+                                        const uint8_t *, int64_t, uint8_t *, uint8_t *);
+        extern int64_t AiwnDolAes128GcmDec(const uint8_t *, const uint8_t *, const uint8_t *, int64_t,
+                                           const uint8_t *, int64_t, const uint8_t *, uint8_t *);
+        extern void AiwnDolX25519(uint8_t *, const uint8_t *, const uint8_t *);
+        extern void AiwnDolEd25519Sign(const uint8_t *, const uint8_t *, const uint8_t *, int64_t, uint8_t *);
+        uint64_t hwc = HwCaps();
+        void *hw_fn = NULL;
+        int hw_void = 0;
+        switch (bi.kind) {
+        case CL_BI_BCNT:            hw_fn = (void *)&HwPopCnt; break;
+        case CL_BI_MAT4X4_MUL_XYZ:  hw_fn = (void *)&AiwnMat4x4MulXYZ; hw_void = 1; break;
+        case CL_BI_MAT4X4_MUL_MAT4X4: hw_fn = (void *)&AiwnMat4x4MulMat4x4Equ; break;
+        case CL_BI_QUE_INS:         if (hwc & (1u << 14)) { hw_fn = (void *)&AiwnHolyQueIns; hw_void = 1; } break;
+        case CL_BI_QUE_REM:         if (hwc & (1u << 14)) { hw_fn = (void *)&AiwnHolyQueRem; hw_void = 1; } break;
+        case CL_BI_SHA256:          if (hwc & (1u << 1))  { hw_fn = (void *)&AiwnDolSha256; hw_void = 1; } break;
+        case CL_BI_SHA512:          if (hwc & (1u << 2))  { hw_fn = (void *)&AiwnDolSha512; hw_void = 1; } break;
+        case CL_BI_SHA3_256:        if (hwc & (1u << 10)) { hw_fn = (void *)&AiwnDolSha3_256; hw_void = 1; } break;
+        case CL_BI_SHA3_512:        if (hwc & (1u << 10)) { hw_fn = (void *)&AiwnDolSha3_512; hw_void = 1; } break;
+        case CL_BI_SHAKE256:        if (hwc & (1u << 10)) { hw_fn = (void *)&AiwnDolShake256; hw_void = 1; } break;
+        case CL_BI_HMAC_SHA256:     if (hwc & (1u << 11)) { hw_fn = (void *)&AiwnDolHmacSha256; hw_void = 1; } break;
+        case CL_BI_AES128_GCM_ENC:  if (hwc & (1u << 3))  { hw_fn = (void *)&AiwnDolAes128GcmEnc; hw_void = 1; } break;
+        case CL_BI_AES128_GCM_DEC:  if (hwc & (1u << 3))  { hw_fn = (void *)&AiwnDolAes128GcmDec; } break;
+        case CL_BI_X25519:          if (hwc & (1u << 12)) { hw_fn = (void *)&AiwnDolX25519; hw_void = 1; } break;
+        case CL_BI_ED25519_SIGN:    if (hwc & (1u << 13)) { hw_fn = (void *)&AiwnDolEd25519Sign; hw_void = 1; } break;
+        default: break;
+        }
+        if (hw_fn && nargs <= 8) {
+          AirCallArg ca[8];
+          for (int i = 0; i < nargs; i++) ca[i] = (AirCallArg){ba[i], 0};
+          unsigned rr = air_emit_call(al, IMM_I((uint64_t)(uintptr_t)hw_fn), 0, 0,
+                                      ca, (unsigned)nargs, 0, 0, 0, 0, 0);
+          ret = hw_void ? IMM_I(0) : rr;
+          handled = 1;
+        } else if (bi.kind == CL_BI_QSORT_I64 && nargs == 3 && bi.const_byte >= 0 &&
+                   (hwc & (1u << 6))) {
+          /* Transparently lower plain I64/U64 QSortI64 calls to hardware SORTL. */
+          void *sfn = (bi.const_byte >= 2) ? (void *)&HwSortU64 : (void *)&HwSortI64;
+          unsigned desc = IMM_I((uint64_t)(bi.const_byte & 1));
+          AirCallArg ca[3] = {{ba[0], 0}, {ba[1], 0}, {desc, 0}};
+          air_emit_call(al, IMM_I((uint64_t)(uintptr_t)sfn), 0, 0, ca, 3, 0, 0, 0, 0, 0);
+          ret = IMM_I(0);
+          handled = 1;
+        }
+      }
+#endif
       if (!handled && is_cimport) {
         void *orig = CL_GlobalOrigPtr(fg);
         if (!orig) { al->err = "cimport null ptr"; goto fail_stack; }

@@ -318,7 +318,6 @@ U0 Sha256Final(CSha256 *s, U8 *out32) {
 }
 
 U0 Sha256(U8 *data, I64 len, U8 *out32) {
-  if (HwSha256(out32, data, len) == 1) return;
   CSha256 s;
   Sha256Init(&s);
   Sha256Update(&s, data, len);
@@ -326,7 +325,6 @@ U0 Sha256(U8 *data, I64 len, U8 *out32) {
 }
 
 U0 HmacSha256(U8 *key, I64 klen, U8 *msg, I64 mlen, U8 *out32) {
-  if (HwHmacSha2(out32, key, klen, msg, mlen, 256) == 1) return;
   U8 kblk[64], ipad[64], opad[64], inner[32];
   CSha256 s;
   I64 i;
@@ -493,7 +491,6 @@ U0 Sha512Final(CSha512 *s, U8 *out64) {
 }
 
 U0 Sha512(U8 *data, I64 len, U8 *out64) {
-  if (HwSha512(out64, data, len) == 1) return;
   CSha512 s;
   Sha512Init(&s);
   Sha512Update(&s, data, len);
@@ -525,7 +522,6 @@ U0 Sha384(U8 *data, I64 len, U8 *out48) {
 }
 
 U0 HmacSha384(U8 *key, I64 klen, U8 *msg, I64 mlen, U8 *out48) {
-  if (klen <= 128 && HwHmacSha2(out48, key, klen, msg, mlen, 384) == 1) return;
   U8 kblk[128], ipad[128], opad[128], inner[48];
   CSha512 s;
   I64 i;
@@ -673,7 +669,6 @@ U0 GcmGhash(U8 *h16, U8 *aad, I64 alen, U8 *ct, I64 clen, U8 *out16) {
 
 U0 Aes128GcmEncrypt(U8 *key16, U8 *iv12, U8 *aad, I64 alen,
                     U8 *pt, I64 plen, U8 *ct, U8 *tag16) {
-  if (HwAesGcm(ct, tag16, pt, plen, aad, alen, key16, 128, iv12, 0) == 1) return;
   CAes128 aes;
   U8 h[16], j0[16], ctr[16], ks[16], s[16];
   I64 off = 0, n, i;
@@ -704,13 +699,6 @@ Bool Aes128GcmDecrypt(U8 *key16, U8 *iv12, U8 *aad, I64 alen,
   U8 h[16], j0[16], ctr[16], ks[16], s[16], calc[16];
   I64 off = 0, n, i;
   U32 c = 2;
-  if (HwAesGcm(pt, calc, ct, clen, aad, alen, key16, 128, iv12, 1) == 1) {
-    if (!CtMemEq(calc, tag16, 16)) {
-      if (clen > 0) CtMemZero(pt, clen);
-      return FALSE;
-    }
-    return TRUE;
-  }
   Aes128Init(&aes, key16);
   MemSet(h, 0, 16);
   Aes128EncryptBlock(&aes, h, h);
@@ -993,7 +981,6 @@ U0 GfInv(I64 *o, I64 *in) {
 // ---- X25519 (RFC 7748) ----
 
 U0 X25519(U8 *out32, U8 *scalar32, U8 *point32) {
-  if (HwX25519(out32, scalar32, point32) == 1) return;
   U8 z[32];
   I64 x[80], a[16], b[16], c[16], d[16], e[16], f[16], t121665[16];
   I64 i, r;
@@ -1167,7 +1154,6 @@ U0 Ed25519KeyPair(U8 *seed32, U8 *pub32) {
 }
 
 U0 Ed25519Sign(U8 *seed32, U8 *pub32, U8 *msg, I64 mlen, U8 *sig64) {
-  if (HwEd25519Sign(sig64, seed32, msg, mlen) == 1) return;
   U8 d[64], r[64], hram[64];
   I64 p[64], x[64], i, j;
   CSha512 sh;

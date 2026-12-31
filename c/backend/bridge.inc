@@ -654,22 +654,77 @@ int CL_ClassifyBuiltinCall(const CLIrArray *ir, uint32_t call_node,
     }
     return 1;
   }
-  P(nargs != 1 && nargs != 3, 0);
+  P(nargs != 1 && nargs != 2 && nargs != 3 && nargs != 4 && nargs != 5 && nargs != 8, 0);
   static const char *const scalar_names[] = {
       "Floor", "Ceil", "Trunc", "Abs", "Sqrt", "Sqr", "Bsf", "Bsr", "BCnt",
-      "Clamp"};
+      "Clamp", "Mat4x4MulXYZ", "Mat4x4MulMat4x4Equ", "QSortI64",
+      "QueIns", "QueRem", "Sha256", "Sha512", "Sha3_256", "Sha3_512",
+      "Shake256", "HmacSha256", "Aes128GcmEncrypt", "Aes128GcmDecrypt",
+      "X25519", "Ed25519Sign"};
   static const int scalar_kinds[] = {
       CL_BI_FLOOR, CL_BI_CEIL, CL_BI_TRUNC, CL_BI_ABS, CL_BI_SQRT, CL_BI_SQR,
-      CL_BI_BSF, CL_BI_BSR, CL_BI_BCNT, CL_BI_CLAMP};
+      CL_BI_BSF, CL_BI_BSR, CL_BI_BCNT, CL_BI_CLAMP, CL_BI_MAT4X4_MUL_XYZ,
+      CL_BI_MAT4X4_MUL_MAT4X4, CL_BI_QSORT_I64, CL_BI_QUE_INS, CL_BI_QUE_REM,
+      CL_BI_SHA256, CL_BI_SHA512, CL_BI_SHA3_256, CL_BI_SHA3_512,
+      CL_BI_SHAKE256, CL_BI_HMAC_SHA256, CL_BI_AES128_GCM_ENC,
+      CL_BI_AES128_GCM_DEC, CL_BI_X25519, CL_BI_ED25519_SIGN};
   if (!name && !is_aot && fnode && fnode->op == IC_I64)
     name = cl_builtin_by_addr((uint64_t)fnode->integer, scalar_names,
                               ARRAY_LEN(scalar_names));
   P(!name, 0);
-  if (nargs == 3) {
-    if (!strcmp(name, "Clamp")) out->kind = CL_BI_CLAMP;
-    return out->kind != CL_BI_NONE;
+  if (nargs == 1) {
+    if (!strcmp(name, "QueRem")) { out->kind = CL_BI_QUE_REM; return 1; }
+    DO(9, if (!strcmp(name, scalar_names[i])) { out->kind = scalar_kinds[i]; return 1; });
+    return 0;
   }
-  DO(9, if (!strcmp(name, scalar_names[i])) { out->kind = scalar_kinds[i]; return 1; });
+  if (nargs == 2) {
+    if (!strcmp(name, "QueIns")) { out->kind = CL_BI_QUE_INS; return 1; }
+    return 0;
+  }
+  if (nargs == 4) {
+    if (!strcmp(name, "Mat4x4MulXYZ")) { out->kind = CL_BI_MAT4X4_MUL_XYZ; return 1; }
+    if (!strcmp(name, "Shake256"))     { out->kind = CL_BI_SHAKE256; return 1; }
+    return 0;
+  }
+  if (nargs == 5) {
+    if (!strcmp(name, "HmacSha256"))  { out->kind = CL_BI_HMAC_SHA256; return 1; }
+    if (!strcmp(name, "Ed25519Sign")) { out->kind = CL_BI_ED25519_SIGN; return 1; }
+    return 0;
+  }
+  if (nargs == 8) {
+    if (!strcmp(name, "Aes128GcmEncrypt")) { out->kind = CL_BI_AES128_GCM_ENC; return 1; }
+    if (!strcmp(name, "Aes128GcmDecrypt")) { out->kind = CL_BI_AES128_GCM_DEC; return 1; }
+    return 0;
+  }
+  if (nargs == 3) {
+    if (!strcmp(name, "Clamp"))              { out->kind = CL_BI_CLAMP; return 1; }
+    if (!strcmp(name, "Mat4x4MulMat4x4Equ")) { out->kind = CL_BI_MAT4X4_MUL_MAT4X4; return 1; }
+    if (!strcmp(name, "Sha256"))             { out->kind = CL_BI_SHA256; return 1; }
+    if (!strcmp(name, "Sha512"))             { out->kind = CL_BI_SHA512; return 1; }
+    if (!strcmp(name, "Sha3_256"))           { out->kind = CL_BI_SHA3_256; return 1; }
+    if (!strcmp(name, "Sha3_512"))           { out->kind = CL_BI_SHA3_512; return 1; }
+    if (!strcmp(name, "X25519"))             { out->kind = CL_BI_X25519; return 1; }
+    if (!strcmp(name, "QSortI64") && !is_aot && arg_origins &&
+        arg_origins[2] != CL_NODE_NONE && arg_origins[2] < (uint32_t)ir->n_order) {
+      const CLFlatNode *cn = CL_IrNode(ir, arg_origins[2]);
+      const char *cmp_name = NULL;
+      static const char *const cmp_names[] = {
+          "CmpI64Asc", "ProfCompare", "CmpI64Desc", "CmpU64Asc", "CmpU64Desc"};
+      if (cn->op == IC_I64)
+        cmp_name = cl_builtin_by_addr((uint64_t)cn->integer, cmp_names, ARRAY_LEN(cmp_names));
+      else if (cn->op == IC_GLOBAL && cn->misc2)
+        cmp_name = ((CHash *)cn->misc2)->str;
+      if (cmp_name) {
+        if (!strcmp(cmp_name, "CmpI64Asc") || !strcmp(cmp_name, "ProfCompare"))
+          out->const_byte = 0;
+        else if (!strcmp(cmp_name, "CmpI64Desc")) out->const_byte = 1;
+        else if (!strcmp(cmp_name, "CmpU64Asc"))  out->const_byte = 2;
+        else if (!strcmp(cmp_name, "CmpU64Desc")) out->const_byte = 3;
+        if (out->const_byte >= 0) { out->kind = CL_BI_QSORT_I64; return 1; }
+      }
+    }
+    return 0;
+  }
   return 0;
 }
 

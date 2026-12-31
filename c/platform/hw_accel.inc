@@ -390,6 +390,18 @@ int64_t HwPloCasDoubleStore(void *lock_word, uint64_t *cmp_ptr, uint64_t expecte
   return -2;
 }
 uint64_t HwTodClock(void) { return 0; }
+int64_t HwUpdateTree(uint64_t *tree16, int64_t leaf_idx, uint64_t *io_kv2) {
+  if (!tree16 || !io_kv2 || leaf_idx <= 0) return -1;
+  uint64_t k = io_kv2[0], v = io_kv2[1], idx = (uint64_t)leaf_idx >> 1;
+  while (idx > 0) {
+    uint64_t *node = tree16 + idx * 2;
+    if (k < node[0]) { uint64_t tk = node[0], tv = node[1]; node[0] = k; node[1] = v; k = tk; v = tv; }
+    else if (k == node[0]) { io_kv2[0] = k; io_kv2[1] = v; return 2; }
+    idx >>= 1;
+  }
+  io_kv2[0] = k; io_kv2[1] = v;
+  return 0;
+}
 
 /* ============================================================================
  * 2. IBM Z / s390x Hardware Silicon Accelerators (z13..z17 arch15)
@@ -679,10 +691,14 @@ int64_t HwX25519(uint8_t *out32, const uint8_t *scalar32, const uint8_t *base32)
   pb[32] &= 0x7fu; /* clear MSB of u-coordinate per RFC 7748 */
   pb[64] = (uint8_t)((pb[64] & 0x7fu) | 0x40u); /* clamp scalar MSB */
   pb[95] &= 0xf8u;                              /* clamp scalar LSB */
-  /* Check u >= p (2^255 - 19): if so, fall back to software modular reduction. */
+  /* Reduce u >= p (2^255 - 19): since MSB was cleared, u < 2^255 so at most 1 subtraction. */
   int ge_p = 1;
   for (int i = 0; i < 31; i++) if (pb[32 + i] != (i == 0 ? 0x7fu : 0xffu)) { ge_p = 0; break; }
-  if (ge_p && pb[63] >= 0xedu) return 0;
+  if (ge_p && pb[63] >= 0xedu) {
+    uint8_t low = (uint8_t)(pb[63] - 0xedu);
+    memset(pb + 32, 0, 31);
+    pb[63] = low;
+  }
   int all_zero = 1;
   for (int i = 0; i < 32; i++) if (pb[32 + i]) { all_zero = 0; break; }
   if (all_zero) { memset(out32, 0, 32); return 1; }
@@ -1092,6 +1108,47 @@ uint64_t HwTodClock(void) {
   return tod;
 }
 
+/* UPDATE TREE (UPT, 0x0102): 64-bit hardware tournament-tree walk from
+ * leaf_idx toward root (nodes[1], tree16 aligned to 16B, 16B {key,val} nodes,
+ * 63-bit unsigned keys). Updates io_kv2[0..1] to the unique max winner.
+ * Returns 1 if hardware UPT ran (CC=1), 2 if equal key hit (CC=0), 0 if sw. */
+int64_t HwUpdateTree(uint64_t *tree16, int64_t leaf_idx, uint64_t *io_kv2) {
+  if (!tree16 || !io_kv2 || leaf_idx <= 0) return -1;
+  if ((((uintptr_t)tree16 & 15u) == 0) && ((io_kv2[0] >> 63) == 0)) {
+    register uint64_t r0 __asm__("0") = io_kv2[0];
+    register uint64_t r1 __asm__("1") = io_kv2[1];
+    register uint64_t r2 __asm__("2") = 0;
+    register uint64_t r3 __asm__("3") = 0;
+    register uint64_t r4 __asm__("4") = (uint64_t)(uintptr_t)tree16;
+    register uint64_t r5 __asm__("5") = (uint64_t)leaf_idx << 4;
+    int cc = 3;
+    __asm__ __volatile__(
+      "0: .insn e,0x0102\n\t"
+      "   ipm %[cc]\n\tsrl %[cc],28"
+      : "+d"(r0), "+d"(r1), "=d"(r2), "=d"(r3), "+d"(r5), [cc] "=&d"(cc)
+      : "a"(r4) : "cc", "memory");
+    io_kv2[0] = r0;
+    io_kv2[1] = r1;
+    return (cc == 0) ? 2 : 1;
+  }
+  uint64_t k = io_kv2[0], v = io_kv2[1];
+  uint64_t idx = (uint64_t)leaf_idx >> 1;
+  while (idx > 0) {
+    uint64_t *node = tree16 + idx * 2;
+    if (k < node[0]) {
+      uint64_t tk = node[0], tv = node[1];
+      node[0] = k; node[1] = v;
+      k = tk; v = tv;
+    } else if (k == node[0]) {
+      io_kv2[0] = k; io_kv2[1] = v;
+      return 2;
+    }
+    idx >>= 1;
+  }
+  io_kv2[0] = k; io_kv2[1] = v;
+  return 0;
+}
+
 /* ============================================================================
  * 3. Portable Fallbacks (AArch64, RV64, E2K, WASM, BSD/macOS/Windows)
  * ============================================================================ */
@@ -1157,6 +1214,18 @@ int64_t HwPloCasDoubleStore(void *lock_word, uint64_t *cmp_ptr, uint64_t expecte
   return -2;
 }
 uint64_t HwTodClock(void) { return 0; }
+int64_t HwUpdateTree(uint64_t *tree16, int64_t leaf_idx, uint64_t *io_kv2) {
+  if (!tree16 || !io_kv2 || leaf_idx <= 0) return -1;
+  uint64_t k = io_kv2[0], v = io_kv2[1], idx = (uint64_t)leaf_idx >> 1;
+  while (idx > 0) {
+    uint64_t *node = tree16 + idx * 2;
+    if (k < node[0]) { uint64_t tk = node[0], tv = node[1]; node[0] = k; node[1] = v; k = tk; v = tv; }
+    else if (k == node[0]) { io_kv2[0] = k; io_kv2[1] = v; return 2; }
+    idx >>= 1;
+  }
+  io_kv2[0] = k; io_kv2[1] = v;
+  return 0;
+}
 #endif
 
 /* ============================================================================
@@ -1198,6 +1267,170 @@ static int aiwn_cmp_i64_asc(const void *a, const void *b) {
 static int aiwn_cmp_i64_desc(const void *a, const void *b) {
   int64_t x = *(const int64_t *)a, y = *(const int64_t *)b;
   return (y > x) - (y < x);
+}
+
+int64_t HwPopCnt(uint64_t x) {
+  return (int64_t)__builtin_popcountll(x);
+}
+
+int64_t HwBitCount(const uint8_t *bits, int64_t nbytes) {
+  if ((!bits && nbytes > 0) || nbytes < 0) return -1;
+  uint64_t total = 0;
+  size_t i = 0, n = (size_t)nbytes;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t w;
+    memcpy(&w, bits + i, 8);
+    total += (uint64_t)__builtin_popcountll(w);
+  }
+  for (; i < n; i++) total += (uint64_t)__builtin_popcount((unsigned)bits[i]);
+  return (int64_t)total;
+}
+
+typedef struct AiwnQueNode {
+  struct AiwnQueNode *next, *last;
+} AiwnQueNode;
+
+#if defined(__s390x__)
+static uint64_t aiwn_holy_que_plo_token;
+static inline int aiwn_holy_plo_cssg(uint64_t *cmp_ptr, uint64_t expected,
+                                     uint64_t rep_val, uint64_t *st_ptr,
+                                     uint64_t st_val) {
+  struct __attribute__((aligned(8))) {
+    uint64_t rsv0, cmp_val, rsv1, rep_val;
+    uint64_t rsv2, rsv3, rsv4, op3_val;
+    uint32_t rsv5, op4_alet;
+    uint64_t op4_addr;
+  } pl = {0};
+  pl.cmp_val  = expected;
+  pl.rep_val  = rep_val;
+  pl.op3_val  = st_val;
+  pl.op4_addr = (uint64_t)(uintptr_t)st_ptr;
+  register uint64_t r0 __asm__("0") = 13u; /* PLO CSSG */
+  register void *r1 __asm__("1") = &aiwn_holy_que_plo_token;
+  int cc = 3;
+  __asm__ __volatile__("plo 0,0(%[cp]),0,0(%[pl])\n\tipm %[cc]\n\tsrl %[cc],28"
+                       : [cc] "=&d"(cc)
+                       : "d"(r0), "a"(r1), [cp] "a"(cmp_ptr), [pl] "a"(&pl)
+                       : "cc", "memory");
+  return cc == 0;
+}
+#endif
+
+/* Compiler-lowered standard HolyC QueIns/QueRem (PLO CSSG on s390x; preserves
+ * Src/CQue.HC semantics without overwriting entry->next/last on QueRem). */
+void AiwnHolyQueIns(void *entry_p, void *pred_p) {
+  AiwnQueNode *entry = (AiwnQueNode *)entry_p, *pred = (AiwnQueNode *)pred_p;
+#if defined(__s390x__)
+  if (((uintptr_t)pred & 7u) == 0) {
+    for (;;) {
+      AiwnQueNode *n = pred->next;
+      if (((uintptr_t)n & 7u) != 0) break;
+      entry->last = pred;
+      entry->next = n;
+      if (aiwn_holy_plo_cssg((uint64_t *)&pred->next, (uint64_t)(uintptr_t)n,
+                             (uint64_t)(uintptr_t)entry, (uint64_t *)&n->last,
+                             (uint64_t)(uintptr_t)entry))
+        return;
+    }
+  }
+#endif
+  AiwnQueNode *n = pred->next;
+  entry->last = pred;
+  entry->next = n;
+  pred->next = entry;
+  n->last = entry;
+}
+
+void AiwnHolyQueRem(void *entry_p) {
+  AiwnQueNode *entry = (AiwnQueNode *)entry_p;
+#if defined(__s390x__)
+  for (;;) {
+    AiwnQueNode *n = entry->next, *l = entry->last;
+    if ((((uintptr_t)n | (uintptr_t)l) & 7u) != 0) break;
+    if (aiwn_holy_plo_cssg((uint64_t *)&l->next, (uint64_t)(uintptr_t)entry,
+                           (uint64_t)(uintptr_t)n, (uint64_t *)&n->last,
+                           (uint64_t)(uintptr_t)l))
+      return;
+  }
+#endif
+  AiwnQueNode *n = entry->next, *l = entry->last;
+  l->next = n;
+  n->last = l;
+}
+
+/* Exact-signature DolNet/Crypto.HC & DolNet/MlKem.HC compiler-lowered wrappers
+ * (only invoked when block_lower.inc verifies HwCaps() has the matching ISA). */
+void AiwnDolSha256(const uint8_t *data, int64_t len, uint8_t *out32) {
+  (void)HwSha256(out32, data, len);
+}
+void AiwnDolSha512(const uint8_t *data, int64_t len, uint8_t *out64) {
+  (void)HwSha512(out64, data, len);
+}
+void AiwnDolSha3_256(const uint8_t *in, int64_t ilen, uint8_t *out32) {
+  (void)HwSha3(out32, 32, in, ilen, 0);
+}
+void AiwnDolSha3_512(const uint8_t *in, int64_t ilen, uint8_t *out64) {
+  (void)HwSha3(out64, 64, in, ilen, 1);
+}
+void AiwnDolShake256(const uint8_t *in, int64_t ilen, uint8_t *out, int64_t olen) {
+  (void)HwSha3(out, olen, in, ilen, 3);
+}
+void AiwnDolHmacSha256(const uint8_t *key, int64_t klen, const uint8_t *msg,
+                       int64_t mlen, uint8_t *out32) {
+  (void)HwHmacSha2(out32, key, klen, msg, mlen, 256);
+}
+void AiwnDolAes128GcmEnc(const uint8_t *key16, const uint8_t *iv12,
+                         const uint8_t *aad, int64_t alen, const uint8_t *pt,
+                         int64_t plen, uint8_t *ct, uint8_t *tag16) {
+  (void)HwAesGcm(ct, tag16, pt, plen, aad, alen, key16, 128, iv12, 0);
+}
+int64_t AiwnDolAes128GcmDec(const uint8_t *key16, const uint8_t *iv12,
+                            const uint8_t *aad, int64_t alen, const uint8_t *ct,
+                            int64_t clen, const uint8_t *tag16, uint8_t *pt) {
+  uint8_t calc[16];
+  if (HwAesGcm(pt, calc, ct, clen, aad, alen, key16, 128, iv12, 1) != 1)
+    return 0;
+  uint8_t diff = 0;
+  for (int i = 0; i < 16; i++) diff |= (uint8_t)(calc[i] ^ tag16[i]);
+  if (diff) {
+    if (clen > 0) memset(pt, 0, (size_t)clen);
+    return 0;
+  }
+  return 1;
+}
+void AiwnDolX25519(uint8_t *out32, const uint8_t *scalar32, const uint8_t *point32) {
+  (void)HwX25519(out32, scalar32, point32);
+}
+void AiwnDolEd25519Sign(const uint8_t *seed32, const uint8_t *pub32,
+                        const uint8_t *msg, int64_t mlen, uint8_t *sig64) {
+  (void)pub32;
+  (void)HwEd25519Sign(sig64, seed32, msg, mlen);
+}
+
+/* Native C/SIMD fast paths for compiler-lowered Mat4x4MulXYZ & Mat4x4MulMat4x4Equ. */
+void AiwnMat4x4MulXYZ(const int64_t *r, int64_t *_x, int64_t *_y, int64_t *_z) {
+  const double inv_scale = 1.0 / 4294967296.0;
+  double xx = (double)*_x, yy = (double)*_y, zz = (double)*_z;
+  double x1 = ((double)r[0] * xx + (double)r[1] * yy + (double)r[2] * zz + (double)r[3]) * inv_scale;
+  double y1 = ((double)r[4] * xx + (double)r[5] * yy + (double)r[6] * zz + (double)r[7]) * inv_scale;
+  double z1 = ((double)r[8] * xx + (double)r[9] * yy + (double)r[10] * zz + (double)r[11]) * inv_scale;
+  *_x = (int64_t)x1;
+  *_y = (int64_t)y1;
+  *_z = (int64_t)z1;
+}
+
+int64_t *AiwnMat4x4MulMat4x4Equ(int64_t *dst, const int64_t *m1, const int64_t *m2) {
+  const double inv_scale = 1.0 / 4294967296.0;
+  double a[16], b[16];
+  for (int i = 0; i < 16; i++) { a[i] = (double)m1[i]; b[i] = (double)m2[i]; }
+  for (int j = 0; j < 4; j++) {
+    for (int i = 0; i < 4; i++) {
+      double s = a[4 * j + 0] * b[i + 0] + a[4 * j + 1] * b[i + 4] +
+                 a[4 * j + 2] * b[i + 8] + a[4 * j + 3] * b[i + 12];
+      dst[i + 4 * j] = (int64_t)(s * inv_scale);
+    }
+  }
+  return dst;
 }
 
 int64_t HwSortU64(uint64_t *arr, int64_t n, int64_t desc) {
