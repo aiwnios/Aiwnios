@@ -437,10 +437,36 @@ static int aiwn_z_qaf_bit(const uint8_t pb[16], unsigned fn) {
   return (pb[fn >> 3] & (uint8_t)(0x80u >> (fn & 7u))) != 0;
 }
 
+static int aiwn_s390x_real_silicon(void) {
+  static int cached = -1;
+  int c = __atomic_load_n(&cached, __ATOMIC_ACQUIRE);
+  if (__builtin_expect(c >= 0, 1)) return c;
+  c = 0;
+  /* Real IBM Z Linux s390x kernels (LPAR, z/VM, KVM) expose STSI hardware data
+   * in /proc/sysinfo ("Manufacturer: IBM"), whereas qemu-s390x user-mode has no
+   * /proc/sysinfo (while synthesizing a fake /proc/cpuinfo) and qemu-system-s390x
+   * TCG reports "Manufacturer: QEMU". */
+  FILE *fp = fopen("/proc/sysinfo", "rb");
+  if (fp) {
+    char buf[256];
+    size_t n = fread(buf, 1, sizeof(buf) - 1u, fp);
+    fclose(fp);
+    buf[n] = '\0';
+    if (strstr(buf, "IBM") != NULL && strstr(buf, "QEMU") == NULL) c = 1;
+  }
+  __atomic_store_n(&cached, c, __ATOMIC_RELEASE);
+  return c;
+}
+
 uint64_t HwCaps(void) {
   static uint64_t cached;
   static int ready;
   if (ready) return cached;
+  if (!aiwn_s390x_real_silicon()) {
+    cached = 0;
+    ready = 1;
+    return 0;
+  }
   uint64_t caps = 0;
   unsigned long hwcap = getauxval(AIWN_AT_HWCAP);
   uint64_t fac[4] = {0, 0, 0, 0};
@@ -459,12 +485,14 @@ uint64_t HwCaps(void) {
     if (aiwn_z_qaf_bit(pb, 33) && aiwn_z_qaf_bit(pb, 35) &&
         aiwn_z_qaf_bit(pb, 36) && aiwn_z_qaf_bit(pb, 37))
       caps |= AIWN_HW_SHA3;
-    /* KMAC: HMAC-SHA-256/384/512 (MSA11) */
-    memset(pb, 0, sizeof pb);
-    r0 = 0;
-    __asm__ __volatile__(".insn rre,0xb91e0000,0,2" : "+d"(r0) : "a"(r1) : "cc", "memory");
-    if (aiwn_z_qaf_bit(pb, 113) && aiwn_z_qaf_bit(pb, 114) && aiwn_z_qaf_bit(pb, 115))
-      caps |= AIWN_HW_HMAC;
+    /* KMAC: HMAC-SHA-256/384/512 (MSA4 bit 77 + MSA11) */
+    if (aiwn_z_stfle_bit(fac, 77)) {
+      memset(pb, 0, sizeof pb);
+      r0 = 0;
+      __asm__ __volatile__(".insn rre,0xb91e0000,0,2" : "+d"(r0) : "a"(r1) : "cc", "memory");
+      if (aiwn_z_qaf_bit(pb, 113) && aiwn_z_qaf_bit(pb, 114) && aiwn_z_qaf_bit(pb, 115))
+        caps |= AIWN_HW_HMAC;
+    }
   }
   if (aiwn_z_stfle_bit(fac, 146)) { /* MSA8: KMA AES-GCM */
     uint8_t pb[16] __attribute__((aligned(8))) = {0};
@@ -983,7 +1011,7 @@ static int aiwn_sortl_records(void *arr, size_t n, uint16_t key_len,
 
 int64_t HwMovePage(uint8_t *dst4k, const uint8_t *src4k) {
   if (!dst4k || !src4k) return -1;
-  if ((((uintptr_t)dst4k | (uintptr_t)src4k) & 4095u) == 0) {
+  if (aiwn_s390x_real_silicon() && (((uintptr_t)dst4k | (uintptr_t)src4k) & 4095u) == 0) {
     register uint64_t r0 __asm__("0") = 0;
     __asm__ __volatile__(".insn rre,0xb2540000,%0,%1"
                          : : "a"(dst4k), "a"(src4k), "d"(r0) : "cc", "memory");
@@ -1135,7 +1163,7 @@ uint64_t HwTodClock(void) {
  * Returns 1 if hardware UPT ran (CC=1), 2 if equal key hit (CC=0), 0 if sw. */
 int64_t HwUpdateTree(uint64_t *tree16, int64_t leaf_idx, uint64_t *io_kv2) {
   if (!tree16 || !io_kv2 || leaf_idx <= 0) return -1;
-  if ((((uintptr_t)tree16 & 15u) == 0) && ((io_kv2[0] >> 63) == 0)) {
+  if (aiwn_s390x_real_silicon() && (((uintptr_t)tree16 & 15u) == 0) && ((io_kv2[0] >> 63) == 0)) {
     register uint64_t r0 __asm__("0") = io_kv2[0];
     register uint64_t r1 __asm__("1") = io_kv2[1];
     register uint64_t r2 __asm__("2") = 0;
@@ -1190,6 +1218,7 @@ static inline void aiwn_upt_run(uint64_t *tree16, uint64_t leaf_idx,
   *val_io = r1;
 }
 static int aiwn_upt_sort_u64(uint64_t *arr, size_t n, int desc) {
+  if (!aiwn_s390x_real_silicon()) return 0;
   const uint64_t k_max = UINT64_C(0x7fffffffffffffff);
   for (size_t i = 0; i < n; i++)
     if (arr[i] >= k_max - 1u) return 0;
