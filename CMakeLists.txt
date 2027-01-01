@@ -528,6 +528,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
       NOT AIWN_WASM_HCRT AND
       NOT USE_WINE AND
       NOT ARCH STREQUAL "e2k" AND
+      NOT ARCH STREQUAL "s390x" AND
       AIWN_HCRT_LLD_EXECUTABLE AND
       AIWN_HCRT_PYTHON3)
     set(_aiwn_hcrt_llvm_lto_default ON)
@@ -577,7 +578,7 @@ if (BUILD_HCRT AND NOT DEFINED EMSCRIPTEN AND NOT AIWN_SKIP_BOOTSTRAP)
     add_custom_target(HCRT2.BIN
       ALL
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${_lto}"
-      COMMAND "${CMAKE_COMMAND}" -E env "AIWN_HCRT_LLVM_LTO_DIR=${_lto}" $<TARGET_FILE:aiwnios> ${AIWN_BOOT_FLAG}
+      COMMAND "${CMAKE_COMMAND}" -E env "AIWN_HCRT_LLVM_LTO_DIR=${_lto}" $<TARGET_FILE:aiwnios> ${BOOT_FLAGS}
       COMMAND "${AIWN_HCRT_PYTHON3}" "${_pt}" split "${CMAKE_CURRENT_SOURCE_DIR}/HCRT2.BIN" "${_lto}/hdr_prefix.bin" "${_lto}/base_code.bin"
       COMMAND ${_hcrt_compile_cmd}
       COMMAND ${_hcrt_lto_cmd}

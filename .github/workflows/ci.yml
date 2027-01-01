@@ -1110,6 +1110,7 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=clang \
             -DAIWN_LTO=OFF \
+            -DAIWN_HCRT_LLVM_LTO=OFF \
             -DBUILD_HCRT=ON \
             -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$BDIR"
           cmake --build "$BDIR" --parallel "$(nproc)"
