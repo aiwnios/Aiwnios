@@ -18,7 +18,6 @@
  *     all streaming outputs directly to pinned host RAM (`dtoh = 0.000 ms`!)
  *     with GA104 4 MB L2 residency direct-pin bypass and `.release.sys` doorbell! */
 #pragma once
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,6 +25,7 @@
 #include <time.h>
 
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
+#include <pthread.h>
 
 typedef int AiwnCUresult;
 typedef int AiwnCUdevice;

@@ -5447,7 +5447,7 @@ retry_placement:;
  * ========================================================================= */
 #if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K && !defined(AIWN_WASM_HCRT)
 #include <pthread.h>
-#include <unistd.h>
+extern int64_t mp_cnt(void);
 
 static int aiwn_aot_batch_enabled(void) {
   static int en = -1;
@@ -5996,7 +5996,7 @@ static void aiwn_aot_batch_run_phase(AiwnAotNativeBatch *b, int phase) {
   unsigned n = b->count;
   if (!n) return;
   unsigned ncpus = 1u;
-  long sc = sysconf(_SC_NPROCESSORS_ONLN);
+  int64_t sc = mp_cnt();
   if (sc > 1) ncpus = (unsigned)(sc > 16 ? 16 : sc);
   if (n < 8u || ncpus <= 1u) {
     for (unsigned i = 0; i < n; i++)
