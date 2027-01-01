@@ -33,13 +33,37 @@ genrule(
     cmd = "python3 -c 'import sys; d=open(sys.argv[1],\"rb\").read(); open(sys.argv[2],\"w\").write(\",\".join(map(str,d))+\"\\n\")' $< $@",
 )
 
+genrule(
+    name = "cuda_runtime_sass_inc",
+    srcs = ["platform/cuda_runtime.ptx"],
+    outs = ["cuda_runtime_sass.inc"],
+    cmd = """
+    set -euo pipefail
+    if PTXAS="$$(PATH=/opt/cuda/bin:/usr/local/cuda/bin:$$PATH command -v ptxas 2>/dev/null)"; then
+      TMP="$$(mktemp)"
+      trap 'rm -f -- "$$TMP"' EXIT
+      "$$PTXAS" --gpu-name sm_86 --opt-level 3 --register-usage-level 10 \
+          --allow-expensive-optimizations true --fmad true \
+          --device-stack-protector false --warn-on-spills \
+          --warn-on-local-memory-usage "$<" -o "$$TMP"
+      python3 -c 'import sys; d=open(sys.argv[1],"rb").read(); q=chr(34); bs=chr(92); lines=[q + "".join(f"{bs}{b:03o}" for b in d[i:i+64]) + q for i in range(0,len(d),64)] or [q+q]; open(sys.argv[2],"w").write(chr(10).join(lines)+chr(10))' "$$TMP" "$@"
+    else
+      printf '""\\n' > "$@"
+    fi
+    """,
+)
+
 cc_library(
     name = "hdrs",
     hdrs = glob([
         "**/*.h",
         "**/*.inc",
     ]) + ["//:logo_bmp", ":aiwnios_logo_data_inc"],
-    textual_hdrs = glob(["**/*.ptx"]),
+    textual_hdrs = glob(["**/*.ptx"]) + [":cuda_runtime_sass_inc"],
+    defines = select({
+        "//bazel:os_linux": ["AIWN_CUDA_HAS_SASS_CUBIN=1"],
+        "//conditions:default": [],
+    }),
     includes = ["."],
     deps = ["@air//:headers"] + select({
         "//bazel:is_wasm": ["//bazel:emsdk_sysroot_headers"],

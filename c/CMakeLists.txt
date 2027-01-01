@@ -123,10 +123,39 @@ elseif (ARCH STREQUAL "s390x")
 endif()
 
 if (UNIX AND NOT APPLE AND NOT AIWN_WASM AND NOT AIWN_WASM_HCRT)
-  find_library(AIWN_CUDA_LIB cuda PATHS /usr/lib/wsl/lib /usr/local/cuda/lib64)
+  find_library(AIWN_CUDA_LIB cuda PATHS /usr/lib/wsl/lib /opt/cuda/lib64 /usr/local/cuda/lib64)
   if (AIWN_CUDA_LIB)
     get_filename_component(_aiwn_cuda_dir "${AIWN_CUDA_LIB}" DIRECTORY)
     target_link_libraries(${PROJECT_NAME} PRIVATE "${AIWN_CUDA_LIB}" "-Wl,-rpath,${_aiwn_cuda_dir}")
+  endif ()
+  find_program(AIWN_PTXAS_BIN ptxas PATHS /opt/cuda/bin /usr/local/cuda/bin)
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  set(_aiwn_rt_cubin "${CMAKE_CURRENT_BINARY_DIR}/cuda_runtime_sass.cubin")
+  set(_aiwn_rt_inc   "${CMAKE_CURRENT_BINARY_DIR}/cuda_runtime_sass.inc")
+  if (AIWN_PTXAS_BIN AND Python3_Interpreter_FOUND AND
+      (CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$"))
+    add_custom_command(
+      OUTPUT "${_aiwn_rt_inc}"
+      COMMAND "${AIWN_PTXAS_BIN}"
+              --gpu-name sm_86
+              --opt-level 3
+              --register-usage-level 10
+              --allow-expensive-optimizations true
+              --fmad true
+              --device-stack-protector false
+              --warn-on-spills
+              --warn-on-local-memory-usage
+              "${CMAKE_CURRENT_SOURCE_DIR}/platform/cuda_runtime.ptx"
+              -o "${_aiwn_rt_cubin}"
+      COMMAND "${Python3_EXECUTABLE}" -c
+              "import sys; d=open(sys.argv[1],'rb').read(); q=chr(34); bs=chr(92); lines=[q+''.join(f'{bs}{b:03o}' for b in d[i:i+64])+q for i in range(0,len(d),64)] or [q+q]; open(sys.argv[2],'w').write(chr(10).join(lines)+chr(10))"
+              "${_aiwn_rt_cubin}" "${_aiwn_rt_inc}"
+      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/cuda_runtime.ptx"
+      COMMENT "Compiling cuda_runtime.ptx -> native sm_86 SASS cubin (ptxas -O3 --register-usage-level=10)"
+      VERBATIM)
+    add_custom_target(aiwn_cuda_runtime_sass DEPENDS "${_aiwn_rt_inc}")
+    add_dependencies(${PROJECT_NAME} aiwn_cuda_runtime_sass)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE AIWN_CUDA_HAS_SASS_CUBIN=1)
   endif ()
 endif()
 
