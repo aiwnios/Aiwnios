@@ -2561,6 +2561,9 @@ static inline struct rseq *aiwn_rseq_ptr(void) {
 #  if defined(__x86_64__)
   char *tp;
   __asm__("movq %%fs:0, %0" : "=r"(tp));
+#  elif defined(__e2k__)
+  char *tp;
+  __asm__("addd 0, %%g13, %0" : "=r"(tp));
 #  else
   char *tp = (char *)__builtin_thread_pointer();
 #  endif

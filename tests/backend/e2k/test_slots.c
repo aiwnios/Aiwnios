@@ -150,9 +150,9 @@ int main(void) {
   memcpy(original, image, sizeof(image));
 
   assert(LoadPass1(patch, image, 0, p, &build, original));
-  assert(READ_NUM(image + 8, uintptr_t) == (uintptr_t)target.val);
-  assert(READ_NUM(image + 16, uintptr_t) == (uintptr_t)target.val);
-  assert(READ_NUM(image + 32, uintptr_t) == (uintptr_t)target.val + 17);
+  assert(AIWN_LOAD_AS(uintptr_t, image + 8) == (uintptr_t)target.val);
+  assert(AIWN_LOAD_AS(uintptr_t, image + 16) == (uintptr_t)target.val);
+  assert(AIWN_LOAD_AS(uintptr_t, image + 32) == (uintptr_t)target.val + 17);
   E2kSlotsPublish(&build);
   free(build.slots);
   // Neither the incoming BIN nor the relocated words are the name store.

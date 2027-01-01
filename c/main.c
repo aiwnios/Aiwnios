@@ -1847,7 +1847,7 @@ static void Boot(int64_t *dummy __attribute__((unused))) {
   PV(arg_bootstrap_bin->count);
 #endif
   glbl_table = Fs->hash_table;
-  if (hcrt) {
+  if (hcrt && hcrt_size > 0) {
     loaded_hcrt = AiwnLoadHcrt(hcrt, hcrt_size);
     (void)loaded_hcrt;
   }

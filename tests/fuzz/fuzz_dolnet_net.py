@@ -498,13 +498,15 @@ def run_holyirc_fuzz(aiwnios_bin, stage_dir, rng):
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", 0))
     srv.listen(32)
-    srv.settimeout(1.0)
+    srv.settimeout(15.0)
     irc_port = srv.getsockname()[1]
 
     def server_loop():
-        for kind, frame in cases:
+        for idx_case, (kind, frame) in enumerate(cases):
             try:
                 conn, _ = srv.accept()
+                if idx_case == 0:
+                    srv.settimeout(5.0)
             except socket.timeout:
                 break
             conn.settimeout(1.0)

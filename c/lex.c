@@ -634,6 +634,7 @@ re_enter:;
         CmpCtrlDel(cc);
         if (ret)
           goto re_enter;
+        in_else = 0;
         goto if_fail;
       } else if (!strcmp(lex->string, "ifaot")) {
         // AIWN will only AOT compile for you,the JIT will be
@@ -642,6 +643,7 @@ re_enter:;
       } else if (!strcmp(lex->string, "ifjit")) {
         // AIWN will only AOT compile for you,the JIT will be
         // handled by the newly compiled compiler
+        in_else = 0;
         goto if_fail;
       } else if (!strcmp(lex->string, "endif")) {
         goto re_enter;
@@ -697,7 +699,7 @@ re_enter:;
             return lex->cur_tok = ERR;
           }
           if (!in_else && !strcmp(lex->string, "else")) {
-            if (!--idx)
+            if (idx == 1)
               goto if_pass;
           } else if (!strcmp(lex->string, "endif")) {
             if (!--idx)
