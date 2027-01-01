@@ -164,9 +164,9 @@ void DeinitVideo(void) {
   }
   screen_ready = 0;
 }
-extern void AiwnCudaWarmupAsync(void) __attribute__((weak));
+extern void AiwnCudaWarmupAsync(void);
 static void _DrawWindowNew(void) {
-  if (AiwnCudaWarmupAsync) AiwnCudaWarmupAsync();
+  AiwnCudaWarmupAsync();
 #if !AIWN_ARCH_WASM
   static const unsigned char aiwnios_logo_bmp[] = {
 #  if defined(__has_embed) && !defined(__APPLE__)

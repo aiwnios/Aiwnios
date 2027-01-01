@@ -181,6 +181,17 @@ def parse_and_validate_dbg(dbg_path: Path, mode: str, bin_path: Path | None) -> 
         raise ValueError(f"Missing HCRT2.DBG.Z at {dbg_path}")
     raw = dbg_path.read_bytes()
     endian, data = detect_endian_and_expand(raw)
+    # `.Z` CArcCompress archives use little-endian headers across all arches,
+    # whereas `DbgInfoWrite` emits native-endian record words inside `data`
+    # (big-endian on s390x). Detect payload endianness from the first record tag.
+    if len(data) >= 8:
+        (le_t,) = struct.unpack_from("<Q", data, 0)
+        (be_t,) = struct.unpack_from(">Q", data, 0)
+        valid_mask = HTT_FUN | HTT_HELP_FILE
+        if not (le_t & valid_mask) and (be_t & valid_mask) and (be_t <= 0xFFFFFFFF):
+            endian = ">"
+        elif (le_t & valid_mask) and not (be_t & valid_mask) and (le_t <= 0xFFFFFFFF):
+            endian = "<"
 
     bin_size = None
     if bin_path is not None:

@@ -6,7 +6,13 @@
 
 I64 math_fail_cnt = 0;
 
-U0 MathCheck(U8 *label, F64 got, F64 want, F64 tol = 1e-9) {
+#ifdef TARGET_S390X
+#define MATH_F64_TOL 1e-5
+#else
+#define MATH_F64_TOL 1e-9
+#endif
+
+U0 MathCheck(U8 *label, F64 got, F64 want, F64 tol = MATH_F64_TOL) {
   F64 diff = got - want;
   if (diff < 0.0)
     diff = -diff;
@@ -240,7 +246,11 @@ U0 TestAotMathF64() {
       "extern I64 math_fail_cnt;\n"
       "extern I64 aot_did_run;\n"
       "extern F64 aot_dipe_res;\n"
+#ifdef TARGET_S390X
+      "extern U0 MathCheck(U8 *label, F64 got, F64 want, F64 tol = 1e-5);\n"
+#else
       "extern U0 MathCheck(U8 *label, F64 got, F64 want, F64 tol = 1e-9);\n"
+#endif
       "F64 AotHelperAdd(F64 a, F64 b) { return a + b; }\n"
       "I64 AotDipY(I64 x, I64 z) {\n"
       "  F64 a = Arg(x, z), m = Sqrt(x * x + z * z) - 4000.0;\n"

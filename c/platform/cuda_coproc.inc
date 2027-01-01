@@ -950,5 +950,5 @@ static int aiwn_cuda_row_f32(void *out, const float *in,
   return 1;
 }
 #else
-static inline void AiwnCudaWarmupAsync(void) {}
+void AiwnCudaWarmupAsync(void) {}
 #endif
