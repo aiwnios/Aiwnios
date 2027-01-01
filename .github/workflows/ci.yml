@@ -1124,10 +1124,10 @@ jobs:
           mv "$WORK/HCRT2.BIN" "$WORK/HCRT2.DBG.Z" "$stage/"
           rm -f "$WORK/Registry.HC.Z" "$WORK/Src/STAGE1.HC"
 
-          printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d HWCAPS:0x%%X\\n\", Add(20, 22), HwCaps;\nExitAiwnios;\n" > "$stage/smoke.HC"
+          printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d NNPA:0x%%X\\n\", Add(20, 22), NNPAQuery;\nExitAiwnios;\n" > "$stage/smoke.HC"
           out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" smoke.HC 2>&1)
           printf "%s\n" "$out"
-          grep -Eq "^SMOKE_OK:42 HWCAPS:0x[0-9A-F]+[[:space:]]*$" <<< "$out"
+          grep -Eq "^SMOKE_OK:42 NNPA:0x[1-9A-F][0-9A-F]*[[:space:]]*$" <<< "$out"
 
           cp "$WORK/tests/t/t_math_f64.HC" "$stage/"
           out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" t_math_f64.HC 2>&1)
