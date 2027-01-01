@@ -132,6 +132,11 @@ void CodeCtrlDel(CCodeCtrl *ctrl) {
   CCodeMisc *misc;
   for (misc = (CCodeMisc *)ctrl->code_misc->next;
        &misc->base != ctrl->code_misc; misc = (CCodeMisc *)misc->base.next) {
+    for (CCodeMiscRef *r = misc->refs, *rn; r; r = rn) {
+      rn = r->next;
+      A_FREE(r);
+    }
+    misc->refs = NULL;
     switch (misc->type) {
     case CMT_STRING:
       if (!(misc->flags & CMF_STR_STOLEN))

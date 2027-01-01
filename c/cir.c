@@ -657,14 +657,15 @@ int64_t AiwnAotInlineScope(int64_t *args) {
   return okay;
 }
 
-void AiwnAotInlineRemember(CCmpCtrl *cc, const AirFunction *f,
-                           const void *code, size_t code_size) {
+void AiwnAotInlineRememberAt(CCmpCtrl *cc, const AirFunction *f,
+                             const void *code, size_t code_size,
+                             uintptr_t rip_override) {
   HcCHashTable *table = (HcCHashTable *)(uintptr_t)cc->backend_user_data1;
   HcCHashFun *fun = (HcCHashFun *)(uintptr_t)cc->backend_user_data2;
-  uintptr_t rip = (uintptr_t)cc->backend_user_data3;
+  uintptr_t rip = rip_override ? rip_override : (uintptr_t)cc->backend_user_data3;
   AirAotModule *m = air_aot_find(table);
   PV(!m || !fun || m->count == AIR_AOT_LEAVES ||
-     (uintptr_t)fun->exe_addr != rip);
+     (!rip_override && (uintptr_t)fun->exe_addr != rip));
   const char *name = (const char *)fun->base.base.base.str;
   PV(!name || strlen(name) >= AIR_AOT_NAME ||
      air_aot_local_fun(table, name) != fun);
@@ -679,6 +680,31 @@ void AiwnAotInlineRemember(CCmpCtrl *cc, const AirFunction *f,
     e->code_fingerprint = air_jit_fingerprint(code, e->code_size);
   }
   strcpy(e->name, name);
+}
+
+void AiwnAotInlineRemember(CCmpCtrl *cc, const AirFunction *f,
+                           const void *code, size_t code_size) {
+  AiwnAotInlineRememberAt(cc, f, code, code_size, 0);
+}
+
+void AiwnAotInlineFinalizeRip(CCmpCtrl *cc, uintptr_t old_rip,
+                              uintptr_t new_rip, const void *code,
+                              size_t code_size) {
+  HcCHashTable *table = (HcCHashTable *)(uintptr_t)cc->backend_user_data1;
+  HcCHashFun *fun = (HcCHashFun *)(uintptr_t)cc->backend_user_data2;
+  AirAotModule *m = air_aot_find(table);
+  if (!m || !fun) return;
+  for (unsigned i = m->count; i;) {
+    AirAotLeaf *e = &m->leaves[--i];
+    if (e->symbol == fun && e->rip == old_rip) {
+      e->rip = new_rip;
+      if (code && code_size && code_size <= 512 && AiwnJitInlineEnabled()) {
+        e->code_size = (unsigned)code_size;
+        e->code_fingerprint = air_jit_fingerprint(code, e->code_size);
+      }
+      break;
+    }
+  }
 }
 
 int AiwnAotInlineApply(CCmpCtrl *cc, AirFunction *f, unsigned block,

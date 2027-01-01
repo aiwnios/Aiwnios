@@ -183,6 +183,14 @@ int64_t CL_TierLookup(const void *addr, void **code_out, int64_t *size_out,
                       int64_t *pgo_out);
 char *CL_Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                  CHeapCtrl *heap);
+void CL_AotNativeBatchBegin(void);
+int64_t CL_AotNativeBatchActive(void);
+void CL_AotNativeBatchDiscard(void);
+int64_t CL_AotNativeBatchStage(CCmpCtrl *cc, int64_t min_ln, int64_t max_ln);
+void CL_AotNativeBatchCompileAll(void);
+void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
+                               int64_t *size, char **dbg, CHeapCtrl *heap);
+void CL_AotNativeBatchResetIfDrained(void);
 
 // Shared argument-home proof, used only by the value-aware lowerers.
 uint64_t CL_PrepareValueArgs(CCmpCtrl *cc, const CLFuncInfo *info);

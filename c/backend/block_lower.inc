@@ -1,9 +1,9 @@
 /* HolyC CIR -> AirFunction lowering, native code generation, data-blob
  * finalization, relocation patching, and runtime registration.
  * Lowers HolyC CIR directly into AIR SSA IR across all targets. */
-#if AIWN_BLOCK_E2K || (AIWN_BLOCK_WASM && !AIWN_BLOCK_NATIVE)
 #include "air/air.h"
 #include "air/block_ir.h"
+#if AIWN_BLOCK_E2K || (AIWN_BLOCK_WASM && !AIWN_BLOCK_NATIVE)
 #elif AIWN_BLOCK_RISC
 #ifdef AIWN_AIR_RV_SSA_REGS
 #define AIR_RV64_SSA_REGS AIWN_AIR_RV_SSA_REGS
@@ -110,6 +110,8 @@ static inline void aiwn_free_air_alloc(AirAllocation *a) {
   *a = (AirAllocation){0};
 }
 void AiwnAotInlineRemember(CCmpCtrl *, const AirFunction *, const void *, size_t);
+void AiwnAotInlineRememberAt(CCmpCtrl *, const AirFunction *, const void *, size_t, uintptr_t);
+void AiwnAotInlineFinalizeRip(CCmpCtrl *, uintptr_t, uintptr_t, const void *, size_t);
 unsigned AiwnJitInlineCount(void);
 #if AIWN_BLOCK_NATIVE
 /* Defined by the native tier bridge (tier.inc), which is included only when
@@ -4578,7 +4580,7 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
   }
   al->code.len = 0;
   al->off.nblob_refs = 0;
-  int gen_ok = x64_generate_mode(&l.out, &ra_a, &layout, &al->off, &al->code, 0);
+  int gen_ok = x64_generate_mode(&l.out, &ra_a, &layout, &al->off, &al->code, 1);
   free(layout.arg_is_reg);
   free(layout.arg_loc);
   x64_layout_free_plans(&layout);
@@ -5420,5 +5422,1010 @@ retry_placement:;
   cc->backend_user_data0 = 0;
   return entry;
 }
-
 #endif /* native/AIR Wasm publication */
+
+/* ===========================================================================
+ * Batched Native AOT Compilation Pipeline (`CL_AotNativeBatch*`)
+ *
+ * Mirrors WASM's `CL_AotBundleBegin`/`Finish` architecture for native targets
+ * (x86-64, AArch64, RISC-V 64, IBM z17 s390x):
+ *  1) Stage:   lowers each AOT function body CIR -> owned `AirLower *al` on the
+ *              main HolyC thread (capturing `dbg_min_ln`, `fn_name`, `main_abi`,
+ *              inline templates with synthetic pre-flush RIP).
+ *  2) Compile: (a) `air_compile_batch_ssa_precompute` (1 persistent GPU
+ *                  `air_ptx_ssa_mega_batch` launch when `AIR_CUDA_COPROC>=1`);
+ *              (b) parallel pre-RA opt + scheduling across worker threads
+ *                  (with `air_abi_set_fallback_profile(&main_abi)` per worker!);
+ *              (c) `air_compile_batch_precompute` (1 persistent `BMMA` GPU
+ *                  launch on CUDA or `E4=32` 4D `NNPA-MATMUL-OP` waves on z17!);
+ *              (d) parallel RA + machine-code emission across worker threads;
+ *              (e) `air_compile_batch_clear`.
+ *  3) Publish: runs sequentially on the main thread to allocate `CL_CodeAlloc`,
+ *              finalize `DK_SHORT`/`DK_RELOC`/`DK_JMPTAB`/`CL_AotAsmRelocAdd`,
+ *              populate `dbg_info`, register `fnsig_add`, and finalize
+ *              `AiwnAotInlineFinalizeRip` -> real `rip` + code fingerprint!
+ * ========================================================================= */
+#if AIWN_BLOCK_NATIVE && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K && !defined(AIWN_WASM_HCRT)
+#include <pthread.h>
+#include <unistd.h>
+
+static int aiwn_aot_batch_enabled(void) {
+  static int en = -1;
+  int v = __atomic_load_n(&en, __ATOMIC_ACQUIRE);
+  if (__builtin_expect(v >= 0, 1)) return v;
+  const char *e = getenv("AIWN_AOT_BATCH");
+  v = (e && e[0] == '0') ? 0 : 1;
+  __atomic_store_n(&en, v, __ATOMIC_RELEASE);
+  return v;
+}
+
+typedef struct {
+  AirLower *al;
+  CCodeCtrl *saved_cc2;
+  AirTarget target;
+  int eff_opt;
+  int bootstrap;
+  int inline_mode;
+  int want_ra_residency;
+  int used_residency;
+  AirSchedMode sched_mode;
+  int64_t dbg_min_ln;
+  uintptr_t synth_rip;
+  int remembered_inline;
+  int ok;
+  const char *err;
+  char fn_name[128];
+  uintptr_t udata1, udata2, udata3, udata4, udata5;
+  int has_slot_abi;
+  AirAbiProfile slot_abi;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  AirCrossLower ra_l;
+  AirAllocation ra_alloc;
+#endif
+} AiwnAotBatchSlot;
+
+typedef struct {
+  int active;
+  int compiled;
+  AiwnAotBatchSlot *slots;
+  unsigned count, cap;
+  AirLower **pool;
+  unsigned pool_len, pool_cap;
+  AirFunction **fn_ptrs;
+  const AirAllocation **alloc_ptrs;
+  unsigned ptrs_cap;
+  AirTarget target;
+  AiwnEnv env;
+  AirAbiProfile main_abi;
+  int has_main_abi;
+  void *ssa_slab;
+  void *interf_slab;
+} AiwnAotNativeBatch;
+
+static AiwnAotNativeBatch g_aot_nb;
+
+static AirLower *aiwn_aot_batch_acquire_lower(void) {
+  if (g_aot_nb.pool_len > 0) {
+    AirLower *al = g_aot_nb.pool[--g_aot_nb.pool_len];
+    free(al->f.obj_facts);
+    al->f.obj_facts = NULL;
+    al->f.obj_fact_cap = 0;
+    al->f.nobj_facts = 0;
+    free(al->f.call_effects);
+    al->f.call_effects = NULL;
+    al->f.call_effect_cap = 0;
+    al->f.ncall_effects = 0;
+    air_reset_ctx(al);
+    al->code.len = 0;
+    al->off.nblob_refs = 0;
+    return al;
+  }
+  AirLower *al = (AirLower *)calloc(1, sizeof *al);
+  if (!al) return NULL;
+  al->statics_idx = SIZE_MAX;
+  al->f.skip_verify = !CL_GetVerifyCode();
+  return al;
+}
+
+static void aiwn_aot_batch_release_lower(AirLower *al) {
+  if (!al) return;
+  if (g_aot_nb.pool_len >= g_aot_nb.pool_cap) {
+    unsigned nc = g_aot_nb.pool_cap ? g_aot_nb.pool_cap * 2u : 256u;
+    AirLower **np = (AirLower **)realloc(g_aot_nb.pool, (size_t)nc * sizeof *np);
+    if (np) {
+      g_aot_nb.pool = np;
+      g_aot_nb.pool_cap = nc;
+    }
+  }
+  if (g_aot_nb.pool_len < g_aot_nb.pool_cap) {
+    g_aot_nb.pool[g_aot_nb.pool_len++] = al;
+    return;
+  }
+  DO(al->ndata, free(al->data[i].bytes));
+  free(al->data);
+  free(al->data_map);
+  free(al->asm_relocs);
+  free(al->inline_relocs);
+  free(al->labels);
+  free(al->label_map);
+  free(al->iregs);
+  free(al->fregs);
+  free(al->f.v);
+  free(al->f.block);
+  free(al->f.switches);
+  free(al->f.switch_cases);
+  free(al->f.vars);
+  free(al->f.calls);
+  free(al->f.call_args);
+  free(al->f.call_effects);
+  free(al->f.asms);
+  free(al->f.param_f64);
+  free(al->f.obj_facts);
+  air_pgo_hints_free(&al->pgo_hints);
+  aiwn_free_air_alloc(&al->alloc);
+  air_optimizer_scratch_dispose(&al->opt_scratch);
+  free(al->off.value);
+  free(al->off.block);
+  free(al->off.end);
+  free(al->off.blob_refs);
+  free(al->code.bytes);
+#if !AIWN_BLOCK_S390X && !AIWN_BLOCK_RISC
+  x64_arg_scratch_dispose(&al->x64_args);
+#endif
+  free(al);
+}
+
+static void aiwn_aot_batch_free_slot(AiwnAotBatchSlot *sl) {
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  if (sl->used_residency) {
+    aiwn_free_air_alloc(&sl->ra_alloc);
+    air_cross_dispose(&sl->ra_l);
+    sl->used_residency = 0;
+  }
+#endif
+  aiwn_aot_batch_release_lower(sl->al);
+  sl->al = NULL;
+}
+
+static void aiwn_aot_batch_free_slot_cc2(AiwnAotBatchSlot *sl) {
+  if (sl->saved_cc2) {
+    CodeCtrlDel(sl->saved_cc2);
+    sl->saved_cc2 = NULL;
+  }
+}
+
+static void aiwn_aot_batch_load_isa(AirFunction *f) {
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64 || AIWN_ARCH_S390X
+  static int inited = 0;
+  static AirIsaFeatures isa = {0};
+  if (!inited) {
+    inited = 1;
+    AiwnEnv env = aiwn_env_snapshot();
+    const char *march = (env.march && *env.march) ? env.march : "native";
+    if (!air_isa_features(march, air_cpu_features(), &isa))
+      air_isa_features("native", air_cpu_features(), &isa);
+#if AIWN_ARCH_X86_64
+    if (aiwn_env_no_avx()) {
+      isa.use_avx = 0;
+      isa.target_features &= ~(uint32_t)(AIR_FEATURE_AVX2 | AIR_FEATURE_FMA3 |
+                                         AIR_FEATURE_X64_FMA3_AOT | AIR_FEATURE_AVX512F);
+    }
+#endif
+  }
+  f->use_avx = isa.use_avx;
+  f->target_features |= isa.target_features;
+#if AIWN_BLOCK_S390X
+  { extern int AiwnGsEnabled(void); if (AiwnGsEnabled()) f->target_features |= AIR_FEATURE_S390_GS; }
+#endif
+  if (isa.target_features || aiwn_env_no_avx() ||
+      (aiwn_env_snapshot().march && *aiwn_env_snapshot().march))
+    f->march_explicit = 1;
+#else
+  (void)f;
+#endif
+}
+
+static void aiwn_aot_batch_setup_features(AirLower *al, int eff_opt,
+                                          int bootstrap, const AiwnEnv *tier_env) {
+  al->f.use_cfg_analysis = (uint8_t)(eff_opt >= 2 || (eff_opt >= 1 && bootstrap));
+  if (eff_opt >= 2 && !al->f.nasms && !al->f.npins && !al->has_reg_spec) {
+    al->f.enable_unroll = 1;
+    al->f.loop_vectorize = (uint8_t)(tier_env->vectorize_loops >= 0 ? 1 : 0);
+    if (tier_env->vectorize_unroll > 0)
+      al->f.loop_vectorize_unroll = (uint8_t)tier_env->vectorize_unroll;
+    if (tier_env->vectorize_max_values > 0)
+      al->f.loop_vectorize_max_values = (uint16_t)tier_env->vectorize_max_values;
+    al->f.x64_opt_flags |= AIR_X64_OPT_REMAT | AIR_X64_OPT_CFG_THREAD |
+                           AIR_X64_OPT_CMOV_COST | AIR_X64_OPT_SHARED_EPILOGUE |
+                           AIR_X64_OPT_VECTOR_SSA | AIR_X64_OPT_CALL_AFFINITY |
+                           AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_ICACHE_LAYOUT |
+                           AIR_X64_OPT_STRICT_ALIAS | AIR_X64_OPT_GLOBAL_REGALLOC;
+    if (tier_env->air_vector_aa)
+      al->f.x64_opt_flags |= AIR_X64_OPT_VECTOR_AA;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64
+    {
+      static const uint64_t k_default_aot_features =
+          (UINT64_C(1) << AIR_OPT_FEATURE_VECTOR_SSA) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_KEEP_X) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_STRIPE_TILE) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_NARROW_STORE_LOAD) |
+          (UINT64_C(1) << AIR_OPT_FEATURE_X64_SCALAR_FP_MEM);
+      uint64_t fmask = tier_env->air_features_set
+                           ? tier_env->air_features_mask
+                           : (al->f.is_aot ? k_default_aot_features : 0);
+      if (fmask && eff_opt >= tier_env->air_features_tier) {
+        al->f.x64_opt_flags |= AIR_OPT_FEATURES;
+        if (al->f.is_aot)
+          al->f.x64_opt_flags |= AIR_X64_OPT_AGGRESSIVE_AOT;
+        if (al->f.x64_opt_flags & AIR_X64_OPT_VECTOR_SSA)
+          air_features_set(&al->f.features, AIR_OPT_FEATURE_VECTOR_SSA, 1);
+        for (unsigned id = 0; id < AIR_OPT_FEATURE_COUNT && id < 64u; id++)
+          if (fmask & (UINT64_C(1) << id))
+            air_features_set(&al->f.features, (AirOptFeatureId)id, 1);
+        if ((fmask & (UINT64_C(1) << AIR_OPT_FEATURE_X64_BUCKET_LAYOUT)) &&
+            !al->f.x64_icache_entry_align)
+          al->f.x64_icache_entry_align = 16;
+      }
+    }
+    if (tier_env->air_icache_exact && al->f.nb >= 2 && !al->f.nasms &&
+        !al->f.x64_cfi && !al->f.x64_debug) {
+      al->f.x64_icache_entry_align = 16;
+      al->f.x64_opt_flags |= AIR_X64_OPT_ICACHE_LAYOUT |
+                             AIR_X64_OPT_ICACHE_ELF_ENTRY |
+                             AIR_X64_OPT_ICACHE_SWITCH |
+                             AIR_X64_OPT_ICACHE_SELECTIVE16 |
+                             AIR_X64_OPT_ICACHE_COLD16;
+    }
+#endif
+  }
+}
+
+static void aiwn_aot_batch_slot_pre_ssa(AiwnAotBatchSlot *sl, const AiwnEnv *tier_env) {
+  AirLower *al = sl->al;
+  AirTarget target = sl->target;
+  int eff_opt = sl->eff_opt;
+  int bootstrap = sl->bootstrap;
+  const int pass_stats = tier_env->air_pass_stats;
+
+  if (eff_opt >= 2 && !al->f.nasms && !al->f.npins && !al->has_reg_spec && !hcrt_llvm_lean()) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    (void)air_promote_scalar_frame_slots(&al->f);
+    aiwn_ap_end(pass_stats, AP_PROMOTE, pt0);
+    if (al->f.loop_vectorize && !(al->is_aot && bootstrap && hcrt_llvm_route_requested())) {
+      pt0 = aiwn_ap_t0(pass_stats);
+      AirFunction widened = {0};
+      int nvec = air_vectorize_counted_loop(&al->f, &widened, target);
+      if (nvec > 0) {
+        air_swap_fn_body(&al->f, &widened, 1);
+        AIWN_STAT_ADD(AIWN_STAT_VECTORIZED_LOOPS, nvec);
+      }
+      aiwn_ap_end(pass_stats, AP_VPLAN, pt0);
+    }
+    pt0 = aiwn_ap_t0(pass_stats);
+    AirUnrollCaps ucaps = air_unroll_caps_default();
+    AirUnrollStats ustats = {0};
+    AirFunction unrolled = {0};
+    if (air_unroll_loop(&al->f, &unrolled, &ucaps, &ustats)) {
+      air_swap_fn_body(&al->f, &unrolled, 0);
+      AIWN_STAT_ADD(AIWN_STAT_UNROLLED_LOOPS, ustats.loops);
+    }
+    aiwn_ap_end(pass_stats, AP_UNROLL, pt0);
+    pt0 = aiwn_ap_t0(pass_stats);
+    (void)air_renumber_blocks_postorder(&al->f);
+    (void)air_sccp(&al->f);
+    if (!al->f.block_counts && !al->f.branch_prob) {
+      (void)air_loop_unswitch(&al->f, NULL);
+      (void)air_iv_sr(&al->f, NULL);
+    }
+    aiwn_ap_end(pass_stats, AP_SCCP, pt0);
+  }
+}
+
+static void aiwn_aot_batch_slot_post_ssa(AiwnAotBatchSlot *sl, const AiwnEnv *tier_env) {
+  AirLower *al = sl->al;
+  AirTarget target = sl->target;
+  int eff_opt = sl->eff_opt;
+  int bootstrap = sl->bootstrap;
+  const int pass_stats = tier_env->air_pass_stats;
+
+  if (eff_opt >= 2 && !al->f.nasms && !al->f.npins && !al->has_reg_spec && !hcrt_llvm_lean()) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    if (!al->f.block_counts && !al->f.branch_prob &&
+        al->f.nb >= 2u && al->f.nb <= 4096u && al->f.nv <= 32768u &&
+        air_ssa_can_build(&al->f)) {
+      AirSsaOptConfig scfg = air_ssa_opt_config_default();
+      AirFunction canon_fn = {0};
+      if (air_ssa_run_canonical(&al->f, &scfg, &canon_fn, NULL))
+        air_swap_canon_fn(&al->f, &canon_fn);
+    }
+    /* Clear `precomputed_ssa` immediately after canonical SSA consumes it so
+     * reshaped CFG/vars in subsequent passes never read stale block counts. */
+    al->f.precomputed_ssa = NULL;
+    al->f.precomputed_ssa_nb = 0;
+    al->f.precomputed_ssa_nv = 0;
+    aiwn_ap_end(pass_stats, AP_SCCP, pt0);
+    pt0 = aiwn_ap_t0(pass_stats);
+    unsigned slp_w = air_slp_pack_frame(target, &al->f,
+                                        AIR_SLP_PLAIN_FRAME | AIR_SLP_LANE_ARITH |
+                                            AIR_SLP_FMA_NONTRAPPING);
+    if (slp_w) AIWN_STAT_ADD(AIWN_STAT_SLP_WIDENINGS, slp_w);
+    if (al->f.loop_vectorize && !(al->is_aot && bootstrap && hcrt_llvm_route_requested())) {
+      AirFunction packed = {0};
+      int np = air_slp_f32_pack(&al->f, &packed, target);
+      if (np > 0) {
+        air_swap_fn_body(&al->f, &packed, 1);
+        AIWN_STAT_ADD(AIWN_STAT_SLP_WIDENINGS, np);
+      }
+    }
+    aiwn_ap_end(pass_stats, AP_SLP, pt0);
+  } else {
+    al->f.precomputed_ssa = NULL;
+    al->f.precomputed_ssa_nb = 0;
+    al->f.precomputed_ssa_nv = 0;
+  }
+  if (pass_stats) __atomic_fetch_add(&aiwn_ap_fns, 1, __ATOMIC_RELAXED);
+  {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    int opt_ok = air_optimize_target_scratch(&al->f, &al->alloc, eff_opt >= 1, &al->opt_scratch);
+    aiwn_ap_end(pass_stats, AP_OPT, pt0);
+    if (!opt_ok) { sl->err = "optimize failed"; return; }
+  }
+  if (!al->f.nasms && !al->f.npins &&
+      (eff_opt >= 2 || (eff_opt >= 1 && tier_env->block_ssa))) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    AirSsaStats ssa = air_global_ssa(&al->f, &al->alloc);
+    aiwn_ap_end(pass_stats, AP_GSSA, pt0);
+    if ((ssa.folds || ssa.dead) &&
+        !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+      sl->err = "global SSA optimize failed";
+      return;
+    }
+  }
+  int want_ra_residency = 0;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  want_ra_residency = tier_env->air_ssa_residency > 0 && eff_opt >= 2 &&
+                      !al->f.nasms && !al->f.npins && !al->has_reg_spec;
+#endif
+  sl->want_ra_residency = want_ra_residency;
+  unsigned licm_level = 0;
+  if (eff_opt == 1) licm_level = al->bootstrap_licm;
+  else if (eff_opt >= 2)
+    licm_level = al->bootstrap_licm ? al->bootstrap_licm : (al->is_aot && bootstrap ? 3u : 2u);
+  if (want_ra_residency && tier_env->air_ssa_residency == 2)
+    licm_level = 0;
+  if (licm_level) {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    unsigned hoisted = 0, cap = licm_level >= 2 ? 4 : 1;
+    while (hoisted < cap && air_licm(&al->f, &al->alloc, licm_level)) {
+      hoisted++;
+      if (!air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+        sl->err = "LICM optimize failed";
+        return;
+      }
+    }
+    aiwn_ap_end(pass_stats, AP_LICM, pt0);
+  }
+#if AIWN_ARCH_X86_64
+  if (!al->f.nasms && !al->f.npins && eff_opt >= 2) {
+    if (al->f.x64_opt_flags & AIR_X64_OPT_VECTOR_SSA) {
+      uint64_t pt0 = aiwn_ap_t0(pass_stats);
+      AirVSsaStats vs = air_vector_ssa_policy(&al->f, &al->alloc);
+      aiwn_ap_end(pass_stats, AP_VSSA, pt0);
+      unsigned vtot = vs.forwards + vs.copies_dead + vs.reg_phis;
+      if (vtot) {
+        AIWN_STAT_ADD(AIWN_STAT_VSSA_REWRITES, vtot);
+        if (!air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+          sl->err = "vector SSA optimize failed";
+          return;
+        }
+      }
+    }
+    if (al->f.x64_opt_flags & AIR_X64_OPT_CFG_THREAD) {
+      uint64_t pt0 = aiwn_ap_t0(pass_stats);
+      unsigned pruned = 0;
+      unsigned threaded = air_cfg_thread_jumps(&al->f, 64, &pruned);
+      aiwn_ap_end(pass_stats, AP_CFGTHREAD, pt0);
+      if (threaded) {
+        AIWN_STAT_ADD(AIWN_STAT_CFG_THREADS, threaded);
+        if (!air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+          sl->err = "CFG threading optimize failed";
+          return;
+        }
+      }
+    }
+  }
+#endif
+  if (sl->inline_mode == 2 && al->f.nv <= AIR_INLINE_CALLER_VALUES) {
+    int rewritten;
+    if (!air_lower_integers_owned_report(target, &al->f, &rewritten) ||
+        (rewritten && !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch))) {
+      sl->err = "late AOT integer optimization failed";
+      return;
+    }
+  }
+#if AIWN_ARCH_X86_64 || AIWN_ARCH_AARCH64 || AIWN_ARCH_RISCV64
+  const AirSchedMode arch_default_sm = AIR_SCHED_MODE_FAST;
+  const AirSchedMode arch_t1_sm = AIR_SCHED_MODE_FAST;
+#else
+  const AirSchedMode arch_default_sm = AIR_SCHED_MODE_EGRAPH;
+  const AirSchedMode arch_t1_sm = AIR_SCHED_MODE_FAST;
+#endif
+  AirSchedMode sm = tier_env->sched_mode >= 0
+                        ? (AirSchedMode)tier_env->sched_mode
+                        : (al->is_aot || eff_opt >= 2 ? arch_default_sm
+                           : (eff_opt == 1 ? arch_t1_sm : AIR_SCHED_MODE_OFF));
+  sl->sched_mode = sm;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  if (want_ra_residency) {
+    sl->used_residency = aiwn_x64_try_residency(
+        al, sm, tier_env->air_ssa_residency >= 2, pass_stats,
+        sl->fn_name[0] ? sl->fn_name : NULL, &sl->ra_l, &sl->ra_alloc);
+  }
+  if (!sl->used_residency)
+#endif
+  {
+    if (sm != AIR_SCHED_MODE_OFF) {
+      uint64_t pt0 = aiwn_ap_t0(pass_stats);
+      AirSchedStats sched_st = {0};
+      if (!air_schedule(&al->f, &al->alloc, target, sm, &sched_st)) {
+        sl->err = "instruction scheduling failed";
+        return;
+      }
+      aiwn_ap_end(pass_stats, AP_SCHED, pt0);
+      if (sched_st.blocks_reordered)
+        AIWN_STAT_ADD(AIWN_STAT_SCHED_REORDERED, sched_st.blocks_reordered);
+      if (sched_st.egraph_rewrites)
+        AIWN_STAT_ADD(AIWN_STAT_EGRAPH_REWRITES, sched_st.egraph_rewrites);
+      if (sched_st.apter64_regions)
+        AIWN_STAT_ADD(AIWN_STAT_APTER64_REGIONS, sched_st.apter64_regions);
+      if (sched_st.csr_regions)
+        AIWN_STAT_ADD(AIWN_STAT_CSR_REGIONS, sched_st.csr_regions);
+    }
+    if (al->f.ncalls)
+      (void)air_mark_sibling_tail_calls(&al->f);
+  }
+  sl->ok = 1;
+}
+
+static void aiwn_aot_batch_slot_ra_emit(AiwnAotBatchSlot *sl, const AiwnEnv *tier_env) {
+  if (!sl->ok) return;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+  if (sl->used_residency) return;
+#endif
+  AirLower *al = sl->al;
+  const int pass_stats = tier_env->air_pass_stats;
+  sl->ok = 0;
+#if AIWN_BLOCK_RISC
+  al->code.rv = AIWN_ARCH_RISCV64;
+  const char *target_reason = "target code generation failed";
+  if (!risc_generate(&al->f, &al->alloc, &al->off, &al->code, &target_reason)) {
+    sl->err = target_reason;
+    return;
+  }
+#elif AIWN_BLOCK_S390X
+  const char *target_reason = "s390x code generation failed";
+  if (!s390x_generate(&al->f, &al->alloc, &al->off, &al->code, &target_reason)) {
+    sl->err = target_reason;
+    return;
+  }
+#else
+  {
+    uint64_t pt0 = aiwn_ap_t0(pass_stats);
+    X64Layout layout = {0};
+    if (!x64_allocate_with_args(&al->f, &al->alloc, &layout, &al->x64_args)) {
+      sl->err = "allocate failed";
+      return;
+    }
+    int gen_ok = x64_generate(&al->f, &al->alloc, &layout, &al->off, &al->code);
+    aiwn_ap_end(pass_stats, AP_CODEGEN, pt0);
+    if (!gen_ok) {
+      sl->err = "codegen failed";
+      return;
+    }
+  }
+#endif
+  sl->ok = 1;
+}
+
+typedef struct {
+  pthread_mutex_t mtx;
+  pthread_cond_t cv_work;
+  pthread_cond_t cv_done;
+  unsigned nworkers; /* extra background threads (1 .. ncpus-1) */
+  int inited;
+  uint64_t epoch;
+  unsigned active_workers;
+  unsigned next_idx;
+  unsigned total_items;
+  int phase;
+  AiwnAotNativeBatch *batch;
+} AiwnAotPersistentPool;
+
+static AiwnAotPersistentPool g_aot_pool = {
+  .mtx = PTHREAD_MUTEX_INITIALIZER,
+  .cv_work = PTHREAD_COND_INITIALIZER,
+  .cv_done = PTHREAD_COND_INITIALIZER,
+};
+
+static inline void aiwn_aot_dispatch_slot(AiwnAotBatchSlot *sl,
+                                          const AiwnEnv *env, int phase) {
+  int pushed = -1;
+  if (sl->has_slot_abi) pushed = air_abi_push_profile(&sl->slot_abi);
+  if (phase == 0)      aiwn_aot_batch_slot_pre_ssa(sl, env);
+  else if (phase == 1) aiwn_aot_batch_slot_post_ssa(sl, env);
+  else                 aiwn_aot_batch_slot_ra_emit(sl, env);
+  if (pushed == 0) air_abi_pop_profile();
+}
+
+static void aiwn_aot_pool_drain_items(AiwnAotNativeBatch *b, int phase) {
+  if (b->has_main_abi)
+    (void)air_abi_set_fallback_profile(&b->main_abi);
+  for (;;) {
+    unsigned idx = __atomic_fetch_add(&g_aot_pool.next_idx, 4u, __ATOMIC_RELAXED);
+    if (idx >= g_aot_pool.total_items) break;
+    unsigned end = idx + 4u;
+    if (end > g_aot_pool.total_items) end = g_aot_pool.total_items;
+    for (unsigned i = idx; i < end; i++)
+      aiwn_aot_dispatch_slot(&b->slots[i], &b->env, phase);
+  }
+}
+
+static void *aiwn_aot_persistent_worker(void *arg) {
+  (void)arg;
+  uint64_t seen_epoch = 0;
+  for (;;) {
+    pthread_mutex_lock(&g_aot_pool.mtx);
+    while (g_aot_pool.epoch == seen_epoch)
+      pthread_cond_wait(&g_aot_pool.cv_work, &g_aot_pool.mtx);
+    seen_epoch = g_aot_pool.epoch;
+    AiwnAotNativeBatch *b = g_aot_pool.batch;
+    int phase = g_aot_pool.phase;
+    pthread_mutex_unlock(&g_aot_pool.mtx);
+
+    aiwn_aot_pool_drain_items(b, phase);
+
+    pthread_mutex_lock(&g_aot_pool.mtx);
+    if (--g_aot_pool.active_workers == 0u)
+      pthread_cond_signal(&g_aot_pool.cv_done);
+    pthread_mutex_unlock(&g_aot_pool.mtx);
+  }
+  return NULL;
+}
+
+static void aiwn_aot_batch_run_phase(AiwnAotNativeBatch *b, int phase) {
+  unsigned n = b->count;
+  if (!n) return;
+  unsigned ncpus = 1u;
+  long sc = sysconf(_SC_NPROCESSORS_ONLN);
+  if (sc > 1) ncpus = (unsigned)(sc > 16 ? 16 : sc);
+  if (n < 8u || ncpus <= 1u) {
+    for (unsigned i = 0; i < n; i++)
+      aiwn_aot_dispatch_slot(&b->slots[i], &b->env, phase);
+    return;
+  }
+  if (!g_aot_pool.inited) {
+    pthread_mutex_lock(&g_aot_pool.mtx);
+    if (!g_aot_pool.inited) {
+      unsigned want = ncpus - 1u;
+      for (unsigned w = 0; w < want; w++) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, aiwn_aot_persistent_worker, NULL) == 0) {
+          pthread_detach(th);
+          g_aot_pool.nworkers++;
+        }
+      }
+      g_aot_pool.inited = 1;
+    }
+    pthread_mutex_unlock(&g_aot_pool.mtx);
+  }
+  if (!g_aot_pool.nworkers) {
+    for (unsigned i = 0; i < n; i++)
+      aiwn_aot_dispatch_slot(&b->slots[i], &b->env, phase);
+    return;
+  }
+  pthread_mutex_lock(&g_aot_pool.mtx);
+  g_aot_pool.batch = b;
+  g_aot_pool.phase = phase;
+  g_aot_pool.total_items = n;
+  __atomic_store_n(&g_aot_pool.next_idx, 0u, __ATOMIC_RELEASE);
+  g_aot_pool.active_workers = g_aot_pool.nworkers;
+  g_aot_pool.epoch++;
+  pthread_cond_broadcast(&g_aot_pool.cv_work);
+  pthread_mutex_unlock(&g_aot_pool.mtx);
+
+  /* Calling thread participates in dynamic work-stealing chunks of 4! */
+  aiwn_aot_pool_drain_items(b, phase);
+
+  pthread_mutex_lock(&g_aot_pool.mtx);
+  while (g_aot_pool.active_workers > 0u)
+    pthread_cond_wait(&g_aot_pool.cv_done, &g_aot_pool.mtx);
+  pthread_mutex_unlock(&g_aot_pool.mtx);
+}
+
+void CL_AotNativeBatchBegin(void) {
+  if (!aiwn_aot_batch_enabled() || AiwnPgoInstrumentEnabled() || AiwnPgoUseEnabled())
+    return;
+  if (g_aot_nb.active) CL_AotNativeBatchDiscard();
+  g_aot_nb.active = 1;
+  g_aot_nb.compiled = 0;
+  g_aot_nb.count = 0;
+  g_aot_nb.env = aiwn_env_snapshot();
+  g_aot_nb.ssa_slab = NULL;
+  g_aot_nb.interf_slab = NULL;
+#if AIWN_BLOCK_RISC
+  g_aot_nb.target = AIWN_ARCH_RISCV64 ? AIR_TARGET_RV64 : AIR_TARGET_AARCH64;
+#elif AIWN_BLOCK_S390X
+  g_aot_nb.target = AIR_TARGET_S390X;
+#else
+  g_aot_nb.target = AIWN_WIN64 ? AIR_TARGET_X64_WIN64 : AIR_TARGET_X64_SYSV;
+#endif
+  const AirAbiProfile *cur_abi = air_abi_current_profile();
+  if (cur_abi) {
+    g_aot_nb.main_abi = *cur_abi;
+    g_aot_nb.has_main_abi = 1;
+  } else {
+#if AIWN_ARCH_X86_64 && !defined(_WIN32)
+    air_abi_profile_init_preset(AIR_ABI_AIWNIOS_SYSV, &g_aot_nb.main_abi);
+    g_aot_nb.has_main_abi = 1;
+#else
+    g_aot_nb.has_main_abi = 0;
+#endif
+  }
+}
+
+int64_t CL_AotNativeBatchActive(void) {
+  return g_aot_nb.active ? 1 : 0;
+}
+
+void CL_AotNativeBatchDiscard(void) {
+  for (unsigned i = 0; i < g_aot_nb.count; i++) {
+    aiwn_aot_batch_free_slot(&g_aot_nb.slots[i]);
+    aiwn_aot_batch_free_slot_cc2(&g_aot_nb.slots[i]);
+  }
+  g_aot_nb.count = 0;
+  g_aot_nb.active = 0;
+  g_aot_nb.compiled = 0;
+  free(g_aot_nb.ssa_slab);
+  g_aot_nb.ssa_slab = NULL;
+  free(g_aot_nb.interf_slab);
+  g_aot_nb.interf_slab = NULL;
+}
+
+int64_t CL_AotNativeBatchStage(CCmpCtrl *cc, int64_t min_ln, int64_t max_ln) {
+  (void)max_ln;
+  if (!g_aot_nb.active || !cc || !cc->code_ctrl || g_aot_nb.compiled) return -1;
+  if (hcrt_llvm_route_requested() && !hcrt_llvm_early_capture()) return -1;
+  if (AiwnPgoInstrumentEnabled() || AiwnPgoUseEnabled()) return -1;
+  AiwnPrepareCIRForCompile(cc);
+  CLFuncInfo info;
+  CL_GetFuncInfo(cc, &info);
+  if (!info.is_aot) return -1;
+  CLIrArray arr = CL_IrArrayBuild(cc);
+  if (!arr.order || !arr.chunks || arr.n_order <= 0) return -1;
+  if (g_aot_nb.count >= g_aot_nb.cap) {
+    unsigned nc = g_aot_nb.cap ? g_aot_nb.cap * 2u : 128u;
+    AiwnAotBatchSlot *ns = (AiwnAotBatchSlot *)realloc(g_aot_nb.slots, (size_t)nc * sizeof *ns);
+    if (!ns) return -1;
+    g_aot_nb.slots = ns;
+    g_aot_nb.cap = nc;
+  }
+  AirLower *al = aiwn_aot_batch_acquire_lower();
+  if (!al) return -1;
+  int has_t_abi = cc->code_ctrl->has_target_abi ? 1 : 0;
+  AirAbiProfile t_abi;
+  int pushed_abi = -1;
+  if (has_t_abi) {
+    t_abi = cc->code_ctrl->target_abi;
+    pushed_abi = air_abi_push_profile(&t_abi);
+  }
+  al->f.skip_verify = !CL_GetVerifyCode();
+  aiwn_aot_batch_load_isa(&al->f);
+  const int bootstrap = AiwnIsBootstrapBuild();
+  al->use_known_entries = CL_KnownCallsEnabled() && !AiwnJitInlineCount();
+  al->bootstrap_licm = bootstrap ? g_aot_nb.env.block_licm : 0;
+  if (!air_lower_full(al, cc, &arr, &info) ||
+      al->f.nasms > 0 || al->has_reg_spec ||
+      !air_lower_integers_owned(g_aot_nb.target, &al->f)) {
+    if (pushed_abi == 0) air_abi_pop_profile();
+    aiwn_aot_batch_release_lower(al);
+    return -1;
+  }
+  int opt_level = CL_GetOptLevel(0);
+  if (opt_level < 0) opt_level = 2;
+  int eff_opt = opt_level;
+  aiwn_aot_batch_setup_features(al, eff_opt, bootstrap, &g_aot_nb.env);
+  if (al->is_aot && bootstrap && hcrt_llvm_route_requested() && hcrt_llvm_early_capture())
+    hcrt_llvm_capture_aot(al, cc);
+
+  int inline_mode = (eff_opt >= 1 && bootstrap && al->is_aot) ? AiwnAotInlineEnabled() : 0;
+  if (eff_opt == 1 && inline_mode > 1) inline_mode = 1;
+  if (inline_mode && !al->f.nasms && !al->f.npins && !al->f.bc_fail_fn &&
+      al->f.nv <= AIR_INLINE_CALLER_VALUES && al->f.ncalls) {
+    unsigned inlined = air_aot_inline_tiny_calls(al, cc, inline_mode);
+    if (inlined && !air_optimize_target_scratch(&al->f, &al->alloc, 1, &al->opt_scratch)) {
+      if (pushed_abi == 0) air_abi_pop_profile();
+      aiwn_aot_batch_release_lower(al);
+      return -1;
+    }
+  }
+  if (pushed_abi == 0) air_abi_pop_profile();
+
+  int64_t dbg_min_ln = INT64_MAX;
+  for (int i = 1; i < arr.n_order; i++) {
+    if (!arr.order[i]) continue;
+    int line = CL_IrNode(&arr, (uint32_t)i)->line;
+    if (line && line >= min_ln && dbg_min_ln > line) dbg_min_ln = line;
+  }
+
+  unsigned slot_id = g_aot_nb.count++;
+  AiwnAotBatchSlot *sl = &g_aot_nb.slots[slot_id];
+  memset(sl, 0, sizeof *sl);
+  sl->al = al;
+  sl->target = g_aot_nb.target;
+  sl->eff_opt = eff_opt;
+  sl->bootstrap = bootstrap;
+  sl->inline_mode = inline_mode;
+  sl->dbg_min_ln = dbg_min_ln;
+  sl->synth_rip = UINT64_C(0x40000000) + ((uintptr_t)slot_id << 12);
+  sl->udata1 = (uintptr_t)cc->backend_user_data1;
+  sl->udata2 = (uintptr_t)cc->backend_user_data2;
+  sl->udata3 = (uintptr_t)cc->backend_user_data3;
+  sl->udata4 = (uintptr_t)cc->backend_user_data4;
+  sl->udata5 = (uintptr_t)cc->backend_user_data5;
+  sl->has_slot_abi = has_t_abi;
+  if (has_t_abi) sl->slot_abi = t_abi;
+  const char *fn = CL_AotFunName(cc);
+  if (fn && *fn) {
+    strncpy(sl->fn_name, fn, sizeof(sl->fn_name) - 1);
+    sl->fn_name[sizeof(sl->fn_name) - 1] = '\0';
+  }
+  if (bootstrap && al->is_aot && (AiwnAotInlineEnabled() || AiwnJitInlineEnabled())) {
+    AiwnAotInlineRememberAt(cc, &al->f, NULL, 0, sl->synth_rip);
+    sl->remembered_inline = 1;
+  }
+  cc->backend_user_data1 = 0;
+  cc->backend_user_data2 = 0;
+  cc->backend_user_data3 = 0;
+  cc->backend_user_data4 = 0;
+  cc->backend_user_data5 = 0;
+  free((void *)(uintptr_t)cc->backend_user_data0);
+  cc->backend_user_data0 = 0;
+  /* Detach `cc2` (`cc->code_ctrl`) WITHOUT freeing its `code_misc` list yet:
+   * `DataItem.misc` and HolyC `misc->addr` reference `cc2->code_misc` until
+   * `AOTNativeBatchFlush` finishes `__HC_CodeMiscInterateThroughRefs`! */
+  sl->saved_cc2 = cc->code_ctrl;
+  cc->code_ctrl = sl->saved_cc2->next;
+  sl->saved_cc2->next = NULL;
+  CIR_Del(sl->saved_cc2);
+  return (int64_t)slot_id;
+}
+
+void CL_AotNativeBatchCompileAll(void) {
+  if (!g_aot_nb.active || g_aot_nb.compiled || !g_aot_nb.count) return;
+  unsigned n = g_aot_nb.count;
+  if (g_aot_nb.ptrs_cap < n) {
+    unsigned nc = g_aot_nb.ptrs_cap ? g_aot_nb.ptrs_cap * 2u : 256u;
+    while (nc < n) nc *= 2u;
+    AirFunction **nf = (AirFunction **)realloc(g_aot_nb.fn_ptrs, (size_t)nc * sizeof *nf);
+    const AirAllocation **na = (const AirAllocation **)realloc((void *)g_aot_nb.alloc_ptrs, (size_t)nc * sizeof *na);
+    if (nf) g_aot_nb.fn_ptrs = nf;
+    if (na) g_aot_nb.alloc_ptrs = na;
+    if (nf && na) g_aot_nb.ptrs_cap = nc;
+  }
+  AirFunction **fns = g_aot_nb.ptrs_cap >= n ? g_aot_nb.fn_ptrs : NULL;
+  const AirAllocation **alloc_ptrs = g_aot_nb.ptrs_cap >= n ? g_aot_nb.alloc_ptrs : NULL;
+  if (fns && alloc_ptrs) {
+    /* Phase 0: Parallel frame-slot promotion + VPlan/unroll/SCCP/IV-SR so
+     * `f->nvars` and `f->nb` match canonical SSA! */
+    aiwn_aot_batch_run_phase(&g_aot_nb, 0);
+    /* Phase 1: ONE persistent 4-stage Global SSA mega-batch launch (CUDA)! */
+    for (unsigned i = 0; i < n; i++) fns[i] = &g_aot_nb.slots[i].al->f;
+    air_compile_batch_ssa_precompute(fns, n, &g_aot_nb.ssa_slab);
+    /* Phase 2: Parallel canonical SSA (consuming `precomputed_ssa`) + LICM +
+     * residency/sched! */
+    aiwn_aot_batch_run_phase(&g_aot_nb, 1);
+    /* Phase 3: Exact post-sched batched interference (BMMA CUDA / E4=32 z17 NNPA)
+     * across every slot needing standard graph-coloring RA! */
+    for (unsigned i = 0; i < n; i++) {
+      int done_res = 0;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+      done_res = g_aot_nb.slots[i].used_residency;
+#endif
+      if (g_aot_nb.slots[i].ok && !done_res) {
+        fns[i] = &g_aot_nb.slots[i].al->f;
+        alloc_ptrs[i] = &g_aot_nb.slots[i].al->alloc;
+      } else {
+        fns[i] = NULL;
+        alloc_ptrs[i] = NULL;
+      }
+    }
+    air_compile_batch_precompute(g_aot_nb.target, fns, (const void *const *)alloc_ptrs, n, 1, &g_aot_nb.interf_slab);
+    /* Phase 4: Parallel RA + native machine-code emission! */
+    aiwn_aot_batch_run_phase(&g_aot_nb, 2);
+    for (unsigned i = 0; i < n; i++) fns[i] = &g_aot_nb.slots[i].al->f;
+    air_compile_batch_clear(fns, n, g_aot_nb.interf_slab);
+    g_aot_nb.interf_slab = NULL;
+    free(g_aot_nb.ssa_slab);
+    g_aot_nb.ssa_slab = NULL;
+  } else {
+    aiwn_aot_batch_run_phase(&g_aot_nb, 0);
+    aiwn_aot_batch_run_phase(&g_aot_nb, 1);
+    aiwn_aot_batch_run_phase(&g_aot_nb, 2);
+  }
+  g_aot_nb.compiled = 1;
+}
+
+void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
+                               int64_t *size, char **dbg, CHeapCtrl *heap) {
+  CL_AotAsmRelocClear();
+  if (!g_aot_nb.active || !g_aot_nb.compiled ||
+      slot_id < 0 || (unsigned)slot_id >= g_aot_nb.count)
+    return NULL;
+  AiwnAotBatchSlot *sl = &g_aot_nb.slots[slot_id];
+  if (!sl->ok || !sl->al) {
+    if (sl->err) fprintf(stderr, "AIR batch backend ('%s'): %s\n", sl->fn_name, sl->err);
+    aiwn_aot_batch_free_slot(sl);
+    return NULL;
+  }
+  AirLower *al = sl->al;
+  size_t cur = 0;
+  for (int i = 0; i < al->ndata; i++) {
+    size_t dalign = al->data[i].align;
+#if AIWN_BLOCK_S390X
+    if (dalign < 2) dalign = 2;
+#endif
+    cur = align_up(cur, dalign);
+    al->data[i].off = cur;
+    cur += al->data[i].len;
+  }
+  size_t data_total = align_up(cur, 16);
+  size_t data_off = align_up(al->code.len, 16);
+  size_t total = data_off + data_total;
+#if AIWN_BLOCK_S390X
+  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
+    const AirS390xBlobRef *br = &al->off.blob_refs[i];
+    const DataItem *d = &al->data[br->data_idx];
+    int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
+    if (!s390x_patch_relative(al->code.bytes + br->site, target - (int64_t)br->site)) {
+      fprintf(stderr, "AIR batch backend: s390x data displacement overflow\n");
+      aiwn_aot_batch_free_slot(sl);
+      return NULL;
+    }
+  }
+#endif
+#if defined(__APPLE__) && AIWN_ARCH_AARCH64
+  int old_wnp = SetWriteNP(0);
+#endif
+  void *raw_exec = CL_CodeAlloc(heap, (int64_t)(total + 24));
+  if (!raw_exec) {
+#if defined(__APPLE__) && AIWN_ARCH_AARCH64
+    SetWriteNP(old_wnp);
+#endif
+    aiwn_aot_batch_free_slot(sl);
+    return NULL;
+  }
+  unsigned char *raw_rw = (unsigned char *)CL_CodeWritePtr(raw_exec);
+  size_t pad = (16 - ((uintptr_t)raw_rw & 15)) & 15;
+  if (pad && pad < sizeof(int64_t)) pad += 16;
+  unsigned char *base = raw_rw + pad;
+  char *entry = (char *)aiwn_publish_code_ptr(base);
+  if (pad) ((int64_t *)base)[-1] = -(int64_t)pad;
+  if (total > 0) memset(base, 0, total);
+  memcpy(base, al->code.bytes, al->code.len);
+  unsigned char *data_blob = base + data_off;
+  for (int i = 0; i < al->ndata; i++) {
+    DataItem *d = &al->data[i];
+    if (d->bytes && d->len) memcpy(data_blob + d->off, d->bytes, d->len);
+  }
+  int64_t blob_exec_base = (int64_t)(uintptr_t)entry + (int64_t)data_off;
+  for (int i = 0; i < al->nasm_relocs; i++) {
+    const AsmReloc *rr = &al->asm_relocs[i].r;
+    const DataItem *d = &al->data[al->asm_relocs[i].data_idx];
+    if (rr->off + rr->width <= d->len)
+      air_asm_resolve_reloc(al->is_aot, rr, data_blob + d->off + rr->off, blob_exec_base);
+  }
+#if AIWN_BLOCK_RISC
+  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
+    const AirRiscBlobRef *br = &al->off.blob_refs[i];
+    const DataItem *d = &al->data[br->data_idx];
+    if (d->kind == DK_JIT_ENTRY) continue;
+    int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
+    (void)risc_patch_relative(al->code.bytes + br->site, al->code.rv, target - br->site);
+    memcpy(base + br->site, al->code.bytes + br->site, 8);
+  }
+#elif !AIWN_BLOCK_S390X
+  for (unsigned i = 0; i < al->off.nblob_refs; i++) {
+    const X64BlobRef *br = &al->off.blob_refs[i];
+    DataItem *d = &al->data[br->data_idx];
+    size_t site = br->site;
+    if (br->is_short) {
+      if (d->misc) CL_AddShortRef(d->misc, (void *)(uintptr_t)(base + site));
+    } else {
+      int64_t target = (int64_t)data_off + (int64_t)d->off + br->extra;
+      int32_t d32 = (int32_t)(target - ((int64_t)site + 4));
+      AIWN_STORE_AS(int32_t, base + site, d32);
+    }
+  }
+#endif
+  for (int i = 0; i < al->ndata; i++) {
+    DataItem *d = &al->data[i];
+#if AIWN_BLOCK_RISC || AIWN_BLOCK_S390X
+    if (d->kind == DK_SHORT && d->misc)
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(data_blob + d->off),
+                        CL_RelocName(d->misc), CL_MiscLo(d->misc),
+                        11 /* IET_IMM_I64 */, 8);
+#endif
+    if (d->kind == DK_AOT_SYM && d->sym_name)
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(data_blob + d->off),
+                        d->sym_name, 0, 11 /* IET_IMM_I64 */, 8);
+    if (d->kind == DK_RELOC && d->misc)
+      CL_FinalizeRelocEx(d->misc, (void *)(uintptr_t)(data_blob + d->off), al->is_aot);
+    else if (d->kind == DK_JMPTAB && d->misc)
+      CL_FinalizeJmpTab(d->misc, (void *)(uintptr_t)(data_blob + d->off));
+  }
+  aiwn_flush_code(base, total);
+#if !AIWN_ARCH_WASM
+  if (total > 0) AIWN_CLEAR_CACHE(entry, entry + total);
+#endif
+#if defined(__APPLE__) && AIWN_ARCH_AARCH64
+  SetWriteNP(old_wnp);
+#endif
+  if (dbg) {
+    int64_t slots = CL_DbgInfoSlots(dbg);
+    const AirFunction *df = &al->f;
+    const AirAllocation *da = &al->alloc;
+#if AIWN_ARCH_X86_64 && !AIWN_WIN64 && !AIWN_BLOCK_WASM && !AIWN_BLOCK_E2K
+    if (sl->used_residency) { df = &sl->ra_l.out; da = &sl->ra_alloc; }
+#endif
+    if (al->off.value && al->off.end) {
+      for (unsigned k = 0; k < df->nb; k++) {
+        const AirBlock *b = &df->block[k];
+        for (unsigned i = b->start; i < b->end; i++)
+          if (da->last[i])
+            air_location(dbg, slots, sl->dbg_min_ln, df->v[i].line, entry, (unsigned)al->off.value[i], (unsigned)al->code.len);
+        air_location(dbg, slots, sl->dbg_min_ln, b->line, entry, (unsigned)al->off.end[k], (unsigned)al->code.len);
+      }
+    }
+    if (slots > 0 && !dbg[0]) dbg[0] = entry;
+  }
+  uint64_t f64mask = 0;
+  for (unsigned i = 0; i < al->f.argc && i < 64; i++)
+    if (al->f.param_f64[i]) f64mask |= 1ULL << i;
+  fnsig_add((uint64_t)(uintptr_t)entry, (int)al->f.argc, f64mask, al->f.is_vararg);
+  if (sl->remembered_inline && cc) {
+    cc->backend_user_data1 = (int64_t)sl->udata1;
+    cc->backend_user_data2 = (int64_t)sl->udata2;
+    AiwnAotInlineFinalizeRip(cc, sl->synth_rip, (uintptr_t)final_rip,
+                             al->code.bytes, al->code.len);
+    cc->backend_user_data1 = 0;
+    cc->backend_user_data2 = 0;
+  }
+  if (size) *size = (int64_t)total;
+  aiwn_aot_batch_free_slot(sl);
+  return entry;
+}
+
+void CL_AotNativeBatchResetIfDrained(void) {
+  if (g_aot_nb.compiled) {
+    for (unsigned i = 0; i < g_aot_nb.count; i++) {
+      aiwn_aot_batch_free_slot(&g_aot_nb.slots[i]);
+      aiwn_aot_batch_free_slot_cc2(&g_aot_nb.slots[i]);
+    }
+    g_aot_nb.count = 0;
+    g_aot_nb.compiled = 0;
+  }
+}
+#else
+void CL_AotNativeBatchBegin(void) {}
+int64_t CL_AotNativeBatchActive(void) { return 0; }
+void CL_AotNativeBatchDiscard(void) {}
+int64_t CL_AotNativeBatchStage(CCmpCtrl *cc, int64_t min_ln, int64_t max_ln) {
+  (void)cc; (void)min_ln; (void)max_ln; return -1;
+}
+void CL_AotNativeBatchCompileAll(void) {}
+void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
+                               int64_t *size, char **dbg, CHeapCtrl *heap) {
+  (void)cc; (void)slot_id; (void)final_rip; (void)size; (void)dbg; (void)heap; return NULL;
+}
+void CL_AotNativeBatchResetIfDrained(void) {}
+#endif

@@ -146,6 +146,7 @@ typedef struct CCodeCtrl {
   int64_t statics_offset;
   struct CHeapCtrl *hc;
   bool has_target_abi;
+  bool cir_prepared;
   AirAbiProfile target_abi;
 } CCodeCtrl;
 typedef struct CCodeMiscRef {
@@ -696,6 +697,7 @@ void TaskExit(void);
 extern _Thread_local struct CTask *HolyFs;
 extern _Thread_local struct CTask *Fs;
 
+void AiwnPrepareCIRForCompile(CCmpCtrl *cctrl);
 char *OptPassFinal(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
                    struct CHeapCtrl *heap);
 

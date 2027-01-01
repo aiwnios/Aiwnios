@@ -116,6 +116,8 @@ U0 AOTStoreCodeU64(CCmpCtrl *cc,U64 q)
 // bytes per short call, so this was the dominant bootstrap hotspot.
 CAOTBinBlk *AOTBlkForRip(CCmpCtrl *cc,I64 rip)
 {
+  if (rip<0)
+    throw('Compiler');
   CAOTCtrl *aotc=cc->aotc;
   CAOTBinBlk *tmpbin;
   I64 i,idx=rip>>AOT_BIN_BLK_BITS;

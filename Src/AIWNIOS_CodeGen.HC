@@ -480,6 +480,171 @@ U0 E2kSaveLabels(CCmpCtrl *cc,CDbgInfo **info,U8 *start,U8 *end,I64 bytes)
 }
 #endif
 
+//
+// Batched Native AOT Compilation Queue (matches WASM CL_AotBundle* model).
+//
+#ifndef TARGET_WASM
+#ifndef TARGET_E2K
+class CAOTNativeBatchItem {
+  CAOTNativeBatchItem *next;
+  CHashFun *fun;
+  U8 *acc;
+  I64 slot;
+  I64 statics_sz,member_cnt;
+  U8 *stat_nam;
+  I64 reported_min_ln,reported_max_ln,min_ln,max_ln;
+  CDbgInfo **info;
+  U8 *dbg_buf;
+  CQue misc_head;
+};
+CAOTNativeBatchItem *g_aot_nb_head=NULL,*g_aot_nb_tail=NULL;
+Bool g_aot_nb_staged=FALSE;
+
+U0 AOTNativeBatchDiscard() {
+  CAOTNativeBatchItem *it,*nxt;
+  it=g_aot_nb_head;
+  while (it) {
+    nxt=it->next;
+    Free(it->stat_nam);
+    Free(it->dbg_buf);
+    Free(it);
+    it=nxt;
+  }
+  g_aot_nb_head=NULL;
+  g_aot_nb_tail=NULL;
+  g_aot_nb_staged=FALSE;
+  CL_AotNativeBatchDiscard();
+}
+
+U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
+  CAOTNativeBatchItem *it,*nxt;
+  CHashFun *saved_fun;
+  CCodeCtrl tmp_coc;
+  CCodeMisc *misc;
+  CAOTHeapGlbl *tmpgh;
+  CAOTHeapGlblRef *tmpghr;
+  I64 idx,foff,tmpimm,*table_ptr,nasm,k,aoff,typ;
+  U8 *machine_code,*site,*nm;
+  CAddShortRelocData fill_user_data;
+
+  if (!g_aot_nb_head)
+    return;
+  CL_AotNativeBatchCompileAll();
+  saved_fun=cc->htc.fun;
+  it=g_aot_nb_head;
+  g_aot_nb_head=NULL;
+  g_aot_nb_tail=NULL;
+  while (it) {
+    nxt=it->next;
+    cc->htc.fun=it->fun;
+    PrsAlignAOTCode4(cc);
+    it->fun->exe_addr=cc->aotc->rip;
+    idx=0;
+    machine_code=CL_AotNativeBatchPublish(it->acc,it->slot,cc->aotc->rip,&idx,it->dbg_buf,Fs->code_heap);
+    if (machine_code) {
+      nasm=CL_AotAsmRelocCount();
+      for (k=0;k<nasm;k++) {
+        CL_AotAsmRelocAt(k,&site,&nm,&aoff,&typ);
+        if ((typ==IET_ASM_IMM32||typ==IET_ASM_IMM64)&&
+            HashFind(nm,cc->htc.glbl_hash_table,HTT_GLBL_VAR,1)) {
+          if (typ==IET_ASM_IMM32)
+            typ=IET_ASM_IMM_DEREF32;
+          else
+            typ=IET_ASM_IMM_DEREF64;
+        }
+#ifdef TARGET_RISCV
+        CAOT *root_aot=cc->aot;
+        while (root_aot->parent_aot)
+          root_aot=root_aot->parent_aot;
+        AOTAddIE(cc,typ,nm,cc->aotc->rip+(site-machine_code),aoff,FALSE,root_aot);
+#else
+        AOTAddIE(cc,typ,nm,cc->aotc->rip+(site-machine_code),aoff);
+#endif
+      }
+      if (it->info) {
+        if (it->dbg_buf && it->reported_min_ln!=I64_MAX && it->reported_min_ln>=it->min_ln) {
+          foff=it->reported_min_ln-it->min_ln;
+          I64 dbg_src_cnt=it->reported_max_ln-it->reported_min_ln+1;
+          I64 dbg_dst_avail=(it->max_ln-it->min_ln+1)-foff;
+          I64 dbg_copy_cnt=ClampI64(dbg_src_cnt,0,MaxI64(dbg_dst_avail,0));
+          if (dbg_copy_cnt>0)
+            MemCpy(it->info[0]->body+foff,it->dbg_buf,8*dbg_copy_cnt);
+        }
+        it->info[0]->body[0]=machine_code;
+        it->info[0]->body[it->max_ln-it->min_ln+1]=idx+machine_code;
+      }
+      tmpgh=NULL;
+      for (misc=it->misc_head.next;misc!=&it->misc_head;misc=misc->next) {
+        if (misc->flags&CMF_STATIC) {
+          if (misc->addr!=INVALID_PTR) {
+            if (!tmpgh) {
+              tmpgh=CAlloc(sizeof CAOTHeapGlbl);
+              tmpgh->size=it->statics_sz;
+              tmpgh->str=StrNew(it->stat_nam);
+              tmpgh->next=cc->aotc->heap_glbls;
+              tmpgh->data=CAlloc(it->statics_sz);
+              cc->aotc->heap_glbls=tmpgh;
+              CopyStaticData(tmpgh->data,it->fun->member_lst_and_root,it->member_cnt);
+            }
+            tmpghr=CAlloc(sizeof CAOTHeapGlblRef);
+            tmpghr->next=tmpgh->references;
+            tmpgh->references=tmpghr;
+            tmpghr->rip=cc->aotc->rip+(misc->addr(U8*)-machine_code);
+          }
+        } else if (misc->type==CMT_HASH_ENTRY) {
+          misc->type=CMT_LABEL;
+          if (misc->addr!=INVALID_PTR) {
+            if (misc->flags&CMF_SHORT_ADDR) {
+              fill_user_data.cc=cc;
+              fill_user_data.cm=misc;
+              fill_user_data.machine_code=machine_code;
+              __HC_CodeMiscInterateThroughRefs(misc->addr,&AddShortReloc,&fill_user_data);
+            } else if (!(misc->h->type&HTT_GLBL_VAR)||IsTLSReloc(misc)||
+                       !Globalify(misc->addr,({
+                         fill_user_data.cc=cc;
+                         fill_user_data.cm=misc;
+                         fill_user_data.machine_code=machine_code;
+                         &fill_user_data;
+                       }))) {
+              AOTAddIE(cc,IET_IMM_I64,misc->h->str,
+                       cc->aotc->rip+(misc->addr(U8*)-machine_code),misc->offset);
+            }
+          }
+        } else if (misc->addr!=INVALID_PTR && misc->type==CMT_LABEL && misc->str && !StrNCmp("0x",misc->str,2)) {
+          EmitAbsAddr(cc,misc->addr,machine_code);
+          tmpimm=Str2I64(misc->str);
+          WriteProtectMemCpy(misc->addr,&tmpimm,8);
+        } else if (misc->addr!=INVALID_PTR && misc->type==CMT_JMP_TABLE) {
+          for (k=0;k<misc->range;k++) {
+            table_ptr=misc->addr2(U8*)+8*k;
+            foff=cc->aotc->rip+(*table_ptr-machine_code(I64));
+            WriteProtectMemCpy(table_ptr,&foff,8);
+            EmitAbsAddr(cc,table_ptr,machine_code);
+          }
+        }
+      }
+      AOTStoreCodeBuf(cc,machine_code,idx);
+      Free(machine_code);
+    }
+    Free(it->dbg_buf);
+    Free(it->stat_nam);
+    QueInit(&tmp_coc.coc_next_misc);
+    if (it->misc_head.next!=&it->misc_head) {
+      tmp_coc.coc_next_misc=it->misc_head.next;
+      tmp_coc.coc_last_misc=it->misc_head.last;
+      it->misc_head.next->last=&tmp_coc.coc_next_misc;
+      it->misc_head.last->next=&tmp_coc.coc_next_misc;
+    }
+    COCDel(cc,&tmp_coc);
+    Free(it);
+    it=nxt;
+  }
+  cc->htc.fun=saved_fun;
+  CL_AotNativeBatchBegin();
+}
+#endif
+#endif
+
 U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_code=FALSE) {
   CIRNode *head=cc->coc.coc_ir_head,*cur,*newn;
   CIRArray *arr=cc->ir;
@@ -921,6 +1086,48 @@ next_raw:;
 #ifdef TARGET_WASM
   if (cc->flags&CCF_AOT_COMPILE)
     CL_AotSlotReset();
+#endif
+#ifndef TARGET_WASM
+#ifndef TARGET_E2K
+  if ((cc->flags&CCF_AOT_COMPILE) && cc->htc.fun && cc->aot_depth==1 &&
+      !aiwn_asm_blobs_n && !cc->pass_trace && !byte_code &&
+      CL_AotNativeBatchActive()) {
+    I64 nb_slot=CL_AotNativeBatchStage(acc,cc->min_line,cc->max_line);
+    if (nb_slot>=0) {
+      CAOTNativeBatchItem *nbi=CAlloc(sizeof(CAOTNativeBatchItem));
+      nbi->fun=cc->htc.fun;
+      nbi->acc=acc;
+      nbi->slot=nb_slot;
+      nbi->statics_sz=statics_sz;
+      nbi->member_cnt=member_cnt;
+      if (stat_nam)
+        nbi->stat_nam=StrNew(stat_nam);
+      nbi->reported_min_ln=reported_min_ln;
+      nbi->reported_max_ln=reported_max_ln;
+      nbi->min_ln=cc->min_line;
+      nbi->max_ln=cc->max_line;
+      nbi->info=info;
+      nbi->dbg_buf=aiwnios_dbg_info;
+      QueInit(&nbi->misc_head);
+      if (cc->coc.coc_next_misc!=&cc->coc.coc_next_misc) {
+        nbi->misc_head.next=cc->coc.coc_next_misc;
+        nbi->misc_head.last=cc->coc.coc_last_misc;
+        cc->coc.coc_next_misc->last=&nbi->misc_head;
+        cc->coc.coc_last_misc->next=&nbi->misc_head;
+        QueInit(&cc->coc.coc_next_misc);
+      }
+      if (g_aot_nb_tail)
+        g_aot_nb_tail->next=nbi;
+      else
+        g_aot_nb_head=nbi;
+      g_aot_nb_tail=nbi;
+      g_aot_nb_staged=TRUE;
+      COCDel(cc,&cc->coc);
+      if (res_sz) *res_sz=0;
+      return NULL;
+    }
+  }
+#endif
 #endif
     machine_code=__HC_Compile(acc,&idx,aiwnios_dbg_info,Fs->code_heap);
 

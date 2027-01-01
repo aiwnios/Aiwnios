@@ -1032,16 +1032,13 @@ static void PrepareCIR(CCmpCtrl *cctrl, int backend_owns_optimization) {
   }
 }
 
-char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
-              CHeapCtrl *heap) {
+void AiwnPrepareCIRForCompile(CCmpCtrl *cctrl) {
+  if (!cctrl || !cctrl->code_ctrl || !cctrl->code_ctrl->ir ||
+      cctrl->code_ctrl->cir_prepared)
+    return;
   CIRNode *r;
   int64_t old_flags = cctrl->flags;
   PrepareCIR(cctrl, CL_BackendOwnsOptimizations(!!(cctrl->flags & CCF_AOT_COMPILE)));
-  // Populate only the index links the Rust backend actually reads:
-  //  - `callee` for CALL nodes (function name/arity lookup);
-  //  - `arg1` of a relational operator and `fwd` of its physical successor,
-  //    used together to detect C-style chained comparisons.
-  // Computing every link for every node cost ~20% of bootstrap time.
   CIRArray *ir = cctrl->code_ctrl->ir;
   CIRNode *head = CIR_HEAD_NODE(cctrl->code_ctrl);
   for (r = cir_node(ir, head->next); r != head; r = cir_node(ir, r->next)) {
@@ -1057,6 +1054,12 @@ char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
     }
   }
   cctrl->flags = old_flags;
+  cctrl->code_ctrl->cir_prepared = true;
+}
+
+char *Compile(CCmpCtrl *cctrl, int64_t *res_sz, char **dbg_info,
+              CHeapCtrl *heap) {
+  AiwnPrepareCIRForCompile(cctrl);
   if (AiwnDumpIRCached()) {
     const char *dump_fn = AiwnDumpIRFnCached();
     if (dump_fn) {
