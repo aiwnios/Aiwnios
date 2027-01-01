@@ -26,6 +26,9 @@ class CE2kPacket {
 #define E2KD_LDISP    8192
 #define E2KD_WAIT     16384
 #define E2KD_PLS      32768
+#define E2KD_APB      65536
+#define E2KD_BAP      131072
+#define E2KD_MOVA     262144
 
 #define E2KA_LOAD     1
 #define E2KA_STORE    2
@@ -345,6 +348,18 @@ U0 E2kPrintPacket(CE2kListing *ls,CE2kPacket *p,U8 *pc,I64 n)
       DocPrint(doc,"%s:\n",r->name);
     DocPrint(doc,".L%04X:\n",pc-ls->base);
   }
+  if (f&E2KD_APB) {
+    DocPrint(doc,"  +0x%04X 0x%X { ; 16 bytes APB program\n",pc-ls->base,pc);
+    DocPrint(doc,"    fapb ct=%d, fmt=%d, mrng=%d, d=%d, incr=%d, ind=%d, asz=%d, abs=%d, disp=0x%X\n",
+             (p->hs>>31)&1,(p->hs>>25)&7,(p->hs>>20)&31,(p->hs>>15)&31,
+             (p->hs>>12)&7,(p->hs>>8)&15,(p->hs>>5)&7,p->hs&31,p->cs0);
+    if (p->cs1)
+      DocPrint(doc,"    fapb dpl=%d, fmt=%d, mrng=%d, d=%d, incr=%d, ind=%d, asz=%d, abs=%d, disp=0x%X\n",
+               (p->cs1>>31)&1,(p->cs1>>25)&7,(p->cs1>>20)&31,(p->cs1>>15)&31,
+               (p->cs1>>12)&7,(p->cs1>>8)&15,(p->cs1>>5)&7,p->cs1&31,p->wd);
+    DocPrint(doc,"  }\n");
+    return;
+  }
   DocPrint(doc,"  +0x%04X 0x%X { ; %d bytes HS=%08X ALS=%02X",
            pc-ls->base,pc,n,p->hs,p->channels);
   if (p->hs&0x400)
@@ -368,8 +383,12 @@ U0 E2kPrintPacket(CE2kListing *ls,CE2kPacket *p,U8 *pc,I64 n)
     DocPrint(doc,"    nop\n");
   if (f&E2KD_SS) {
     DocPrint(doc,"    ipd %d\n",p->ipd);
+    if (f&E2KD_BAP)
+      DocPrint(doc,"    bap\n");
     if (p->ss&0x30000)
       DocPrint(doc,"    alc alcf=%d, alct=%d\n",(p->ss>>17)&1,(p->ss>>16)&1);
+    if (f&E2KD_MOVA)
+      DocPrint(doc,"    mova mask=0x%X\n",(p->ss>>12)&15);
   }
   if (f&E2KD_WD)
     DocPrint(doc,"    setwd wsz=%d, nfx=%d, dbl=%d\n",

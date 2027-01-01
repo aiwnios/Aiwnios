@@ -274,6 +274,12 @@ if (AIWN_ARCH_E2K)
     "${_air_root}/src/e2k_bridge.c"
     "${_air_root}/src/e2k_thunk.c"
     $<TARGET_OBJECTS:aiwn_e2k_gateway>)
+  foreach (_eml_lib eml_algebra_mt eml_vector_mt eml_tensor_mt)
+    find_library(_aiwn_${_eml_lib} ${_eml_lib})
+    if (_aiwn_${_eml_lib})
+      target_link_libraries(aiwnios PRIVATE "${_aiwn_${_eml_lib}}")
+    endif ()
+  endforeach ()
 endif ()
 target_include_directories(backend_c PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"

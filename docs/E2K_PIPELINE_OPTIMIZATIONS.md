@@ -125,8 +125,11 @@ All six optimizations are enabled by default in `c/e2kconfig.h` and can be toggl
 | `AIWN_E2K_DEFAULT_NUMA_MEM` | `AIWN_E2K_NUMA_MEM` | `1` | `MPOL_PREFERRED` local-node binding |
 | `AIWN_E2K_DEFAULT_TYPED_LOCALS` | `AIWN_CIR_TYPED_LOCALS` | `1` | CIR typed locals (+`F64`, per-var escape) |
 | `AIWN_E2K_DEFAULT_VALUE_ARGS` | `AIWN_CIR_VALUE_ARGS` | `1` | CIR value args (+`F64`) |
-| `AIWN_E2K_DEFAULT_AOT_INLINE` | `AIWN_BLOCK_AOT_INLINE` | `2` | Multi-site AOT leaf inlining |
-| `AIWN_E2K_DEFAULT_JIT_INLINE` | `AIWN_BLOCK_JIT_INLINE` | `1` | JIT HCRT leaf inlining |
+| `AIWN_E2K_DEFAULT_AOT_INLINE` | `AIWN_BLOCK_AOT_INLINE` | `2` | Multi-site AOT leaf inlining (`48` sites / `320` growth) |
+| `AIWN_E2K_DEFAULT_JIT_INLINE` | `AIWN_BLOCK_JIT_INLINE` | `1` | JIT HCRT leaf inlining (`32` sites / `512` leaves) |
+| `AIWN_E2K_DEFAULT_DAM` | `AIWN_E2K_DAM` | `1` (on `__iset__ >= 5`) | `AIR_E2K_OPT_DAM` (hardware DAM alias speculation) |
+| `AIWN_E2K_DEFAULT_AAU` | `AIWN_E2K_AAU` | `1` (on `__iset__ >= 5`) | `AIR_E2K_OPT_AAU` (autonomous AAU/APB array streaming) |
+| `AIWN_E2K_DEFAULT_EML` | `AIWN_E2K_EML` | `1` | MCST `libeml_*` BLAS/vector/tensor coprocessor dispatch |
 
 ---
 
@@ -222,3 +225,23 @@ Measured on E8C2 rev 3, pinned to CPU 31 (`taskset -c 31`), alternating `stock -
   * **1,643-fn `test_aot_text.sh` PASS**: `236,528` packets, `289,374` ALU slots, `21,335` local targets, `167` source labels in 93 functions (`HCRT2.BIN = 5,975,731 B`).
   * **`ssa_oracle.HC` PASS**: `digest=6EFB5E488CC9F285`.
   * **Kernels**: `BENCH_MAT4X4` **`0.12579s`** (`-1086309778`), `BENCH_RASTER` **`3.68225s`** (`14420`), `BENCH_DIAMOND` **`0.16041s`** (`5590367486719143120`), `BENCH_CALLS` **`0.27071s`** (`5418865582298589705`).
+
+---
+
+## Wave 9: Hardware `AAU`/`APB`, `DAM` Alias Speculation, MCST `libeml_*`, `relcc2` YAML Timings & Dual-Polarity Predicated `AIR_SELECT` + Wired Leaf Inlining
+
+* **On-Chip Autonomous Array Access Unit (`AAU` / `APB`, `AIR_E2K_OPT_AAU`, `AIWN_E2K_DEFAULT_AAU`)**:
+  * Lowers up to 2 read-only affine streams in counted `%lsr1` loops (`e2k.c`, `e2k_encode.{h,c}`, `e2k_decode.{h,inc}`, `e2k_sched.{h,c}`, `Src/UAsmE2K.HC`) into 16-byte `.Lapb` `fapb` descriptors (`asz=5` 2 KiB per APB half `APS0`/`APS1`), `aaurws`/`aaurwd` 64-bit v5 stream setup, `%lsr`/`%lsr1` written strictly before `bap` (preserving signal/trap APB recomputation), 22-cycle prefill lead, 0-ALC `AAS` `mova{b,h,w,d}` half-syllable unpacking (5-cycle consumer latency), and post-loop `{ disp %ctpr2, 0; aaurws,2 %zero, %aabf0 }` teardown.
+  * Live E8C2 CPU 31 `BENCH_AAU_DRAM_128MB` (2 × 64 MiB DRAM dot product): **`206.41 ms (0.65 GB/s) → 67.98 ms (1.97 GB/s)` = `3.04× speedup`**, bit-exact.
+* **On-Chip `DAM` (Dynamic Access Disambiguation Memory, `AIR_E2K_OPT_DAM`, `AIWN_E2K_DEFAULT_DAM`)**:
+  * Hoists loads across preceding may-alias stores within VLIW regions into a speculative lock load (`ld*,sm mas=0x4` in `ALC0/3`) and an in-place store-separated check load (`ld* mas=0x3` in `ALC2/5`, avoiding 12-bit 4 KiB false `DAM_BELL_STORE_CONFLICT`, 1c/2c intact latency), plus epilogue `mmurw,2 %zero, %dam_inv` (`std,2 0,0,%zero, mas=0x1f`).
+  * Hoists **`4,567` loads** across may-alias stores in `HCRT2.BIN`; live E8C2 CPU 31 `BENCH_DAM` (20M iters): **`254.01 → 240.62 ms` (`1.06×`)**, bit-exact on exact & 4-byte partial overlap.
+* **Preinstalled MCST `libeml_*` Tensor / BLAS Acceleration (`c/platform/e2k_eml.inc`, `AIWN_E2K_EML=1`)**:
+  * Lazy `dlopen` dispatch to `libeml_algebra.so` (`< 64³` single-threaded GEMM) and 32-core NUMA-tuned `libeml_algebra_mt.so` (`>= 64³` GEMM), `libeml_vector_mt.so`, and `libeml_tensor_mt.so` while keeping `3×3` `GrBatch` on the 1-pass inline AAU+QPF path (**`116.3 µs/frame` = `8,598 FPS`** for 16K verts):
+  * Live 32-core E8C2 results: `NNPAMatMulF32` (`1024²`) **`2,934.80 → 9.93 ms` (`216.3 GFLOPS`, `295.5×`)**; native IEEE-754 FP64 `NNPAMatMulF64` (`1024²` `cblas_dgemm`) **`2,941.69 → 9.23 ms` (`232.8 GFLOPS` = 81% of 8SV peak, `318.7×`, `err=0.00e0`)**; `NNPASoftmaxF32` (`1024²`) **`65.69 → 1.26 ms` (`52.1×`)**; `NNPAGeluF32` (1M) **`78.62 → 2.80 ms` (`28.1×`)**.
+* **`OpenE2K/relcc2` YAML Timing & ALC5 Divider Tables (`vendor/air/tools/gen_e2k_timings.py` → `src/e2k_timings.inc`)**:
+  * Script-generated 118-opcode × `[v3, v5, v6]` exact own/cross-cluster latencies (to int, FP/packed, store-data, predicate/PLS/CT) and 8-cycle shift-register ALC5 divider gap conflict masks from `OpenE2K/relcc2` YAML tables.
+* **Dual-Polarity `AIR_JNZ` Predication, Diagnostic-Safe `merged,sm`, & Wired AOT/JIT Leaf Inlining**:
+  * Admitted `AIR_ARG`, `AIR_SELECT` (`merged,sm`/`merges,sm` into non-coalesced SSA temps under `active_guard`), `AIR_FSQRT`, and `AIR_U2F(u32)` into `ifconv_arm_ok()` (36 ops, `HYPER_MAX_BLOCKS=14`, `HYPER_MAX_LANDP=10`); added dual-polarity explicit 2-target `AIR_JNZ` matching across diamonds, nested hyperblocks, and `%lsr1` loops; widened rotating-predicate forwarding across intervening `AIR_SELECT`s (`16` entries, `48` ops). Live E8C2 CPU 31 `BENCH_PRED_CLAMP_20M`: **`388.56 → 239.69 ms` (`1.62×`)**.
+  * Wired `air_aot_inline_tiny_calls`, `air_jit_inline_leaves`, and `AiwnAotInlineRemember` (`36` values, `12` blocks, `4` branches, `512` leaves, `1024B` code cap) into `air_try_e2k()` (`c/backend/targets.inc`) with validated `AIRJTLF1` trailer support in `c/loader.c`, `test_aot_text.c`, and `check_frontend.py`.
+* **Live E8C2 Verification**: 12/12 native AIR E2K CTests, full native `test-native.sh` (32-core `MP_THREADS_PASS`, 39/39 `DOLNET_E2E`, `FUZZ_DOLNET_NET_PASS`, Tinkwanios, `check_frontend.py`, `check_uf.py`, `check_bounds.py`, `test_uring.sh --require`), `ssa_oracle.HC` (`6EFB5E488CC9F285`), and **1,744-fn `test_aot_text.sh` PASS** (`246,675` named packets vs `260,904` in D12 despite `+102` functions, `320,329` occupied slots = **`21.64%` VLIW slot utilization**).

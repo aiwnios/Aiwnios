@@ -866,11 +866,15 @@ static char *load_module(char *fbuf, int64_t size, int boot_hcrt) {
   {
     CBinFile hdr = AIWN_LOAD_AS(CBinFile, fbuf);
 #if AIWN_ARCH_E2K
-    if (hdr.module_align_bits != 12 || hdr.file_size != size ||
+    if (hdr.module_align_bits != 12 ||
+        hdr.file_size < (int64_t)sizeof(CBinFile) || hdr.file_size > size ||
+        (!boot_hcrt && hdr.file_size != size) ||
         memcmp(hdr.abi, "E2K", sizeof hdr.abi))
       throw(BINM_TAG);
 #elif AIWN_BIG_ENDIAN
-    if (hdr.file_size != size || memcmp(hdr.abi, "S390", sizeof hdr.abi))
+    if (hdr.file_size < (int64_t)sizeof(CBinFile) || hdr.file_size > size ||
+        (!boot_hcrt && hdr.file_size != size) ||
+        memcmp(hdr.abi, "S390", sizeof hdr.abi))
       throw(BINM_TAG);
 #else
     /* Accept only this host's little-endian ABI tags (see CMain.HC). The

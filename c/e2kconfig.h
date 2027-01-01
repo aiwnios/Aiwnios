@@ -111,6 +111,20 @@
 #define AIWN_E2K_DEFAULT_HW_LOOP 0
 #endif
 #endif
+#ifndef AIWN_E2K_DEFAULT_DAM
+#if defined(__iset__) && __iset__ >= 5
+#define AIWN_E2K_DEFAULT_DAM 1
+#else
+#define AIWN_E2K_DEFAULT_DAM 0
+#endif
+#endif
+#ifndef AIWN_E2K_DEFAULT_AAU
+#if defined(__iset__) && __iset__ >= 5
+#define AIWN_E2K_DEFAULT_AAU 1
+#else
+#define AIWN_E2K_DEFAULT_AAU 0
+#endif
+#endif
 #ifndef AIWN_E2K_DEFAULT_AOT_INLINE
 #define AIWN_E2K_DEFAULT_AOT_INLINE 2 /* 0=off, 1=single-site, 2=multi-site */
 #endif
@@ -176,6 +190,12 @@
 #endif
 #if AIWN_E2K_DEFAULT_TCO != 0 && AIWN_E2K_DEFAULT_TCO != 1
 #error "AIWN_E2K_DEFAULT_TCO must be 0 or 1"
+#endif
+#if AIWN_E2K_DEFAULT_DAM != 0 && AIWN_E2K_DEFAULT_DAM != 1
+#error "AIWN_E2K_DEFAULT_DAM must be 0 or 1"
+#endif
+#if AIWN_E2K_DEFAULT_AAU != 0 && AIWN_E2K_DEFAULT_AAU != 1
+#error "AIWN_E2K_DEFAULT_AAU must be 0 or 1"
 #endif
 #if AIWN_E2K_DEFAULT_AOT_INLINE < 0 || AIWN_E2K_DEFAULT_AOT_INLINE > 2
 #error "AIWN_E2K_DEFAULT_AOT_INLINE must be 0, 1 or 2"

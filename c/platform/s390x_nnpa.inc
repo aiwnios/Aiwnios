@@ -282,13 +282,25 @@ static int aiwn_cuda_row_f32(void *, const float *, int64_t, int64_t, uint32_t);
 static int aiwn_cuda_gr_batch_one(const float *, int64_t, int64_t, int64_t,
                                   uint32_t, const int32_t *, int32_t *);
 #endif
+#if defined(__e2k__) && defined(__linux__)
+static int aiwn_e2k_eml_matmul_f32(float *, const float *, const float *, int64_t, int64_t, int64_t);
+static int aiwn_e2k_eml_matmul_f64(double *, const double *, const double *, int64_t, int64_t, int64_t);
+static int aiwn_e2k_eml_matmul_i8(float *, const int8_t *, const int8_t *, int64_t, int64_t, int64_t);
+static int aiwn_e2k_eml_vec_f32(float *, const float *, const float *, int64_t, uint32_t);
+static int aiwn_e2k_eml_row_f32(void *, const float *, int64_t, int64_t, uint32_t);
+static int aiwn_e2k_eml_gr_batch_one(const float *, int64_t, int64_t, int64_t,
+                                     uint32_t, const int32_t *, int32_t *);
+#endif
 
-/* Returns 1 on IBM z16/z17 NNPA or NVIDIA CUDA hardware, 0 on portable CPU fallback, -1 on error. */
+/* Returns 1 on IBM z16/z17 NNPA, NVIDIA CUDA, or MCST Elbrus EML, 0 on portable CPU fallback, -1 on error. */
 int64_t NNPAMatMulF32(float *c, const float *a, const float *b,
                       int64_t m, int64_t k, int64_t n) {
   if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_matmul_f32(c, a, b, m, k, n)) return 1;
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_matmul_f32(c, a, b, m, k, n)) return 1;
 #endif
 #if defined(__s390x__) && defined(__linux__)
   if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_nnpa_has_raw_z17()) {
@@ -411,6 +423,9 @@ int64_t NNPAMatMulF64(double *c, const double *a, const double *b,
   /* HolyC F64 is native 4-byte BFP32 (float) on s390x: zero conversion! */
   return NNPAMatMulF32((float *)c, (const float *)a, (const float *)b, m, k, n);
 #endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_matmul_f64(c, a, b, m, k, n)) return 1;
+#endif
   size_t na = (size_t)m * (size_t)k, nb = (size_t)k * (size_t)n, nc = (size_t)m * (size_t)n;
   float *base = aiwn_nnpa_f64_scratch(na + nb + nc);
   if (!base) return -1;
@@ -426,6 +441,9 @@ int64_t NNPAAddF32(float *out, const float *a, const float *b, int64_t n) {
   if (!out || !a || !b || n <= 0) return -1;
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_vec_f32(out, a, b, n, 0u)) return 1;
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_vec_f32(out, a, b, n, 0u)) return 1;
 #endif
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
@@ -466,6 +484,9 @@ int64_t NNPAReluF32(float *out, const float *in, int64_t n) {
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_vec_f32(out, in, NULL, n, 1u)) return 1;
 #endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_vec_f32(out, in, NULL, n, 1u)) return 1;
+#endif
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
     size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1, (uint32_t)n);
@@ -500,6 +521,9 @@ int64_t NNPAGeluF32(float *out, const float *in, int64_t n) {
   if (!out || !in || n <= 0) return -1;
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_vec_f32(out, in, NULL, n, 2u)) return 1;
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_vec_f32(out, in, NULL, n, 2u)) return 1;
 #endif
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
@@ -539,6 +563,9 @@ int64_t NNPASoftmaxF32(float *out, const float *in, int64_t rows, int64_t cols) 
   if (!out || !in || rows <= 0 || cols <= 0) return -1;
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_row_f32(out, in, rows, cols, 2u)) return 1;
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_row_f32(out, in, rows, cols, 2u)) return 1;
 #endif
 #if defined(__s390x__) && defined(__linux__)
   if (rows <= 32768 && cols <= 32768 && aiwn_nnpa_has_raw_z17()) {
@@ -592,6 +619,9 @@ int64_t NNPAMatMulI8(float *c, const int8_t *a, const int8_t *b,
   if (!c || !a || !b || m <= 0 || k <= 0 || n <= 0) return -1;
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_matmul_i8(c, a, b, m, k, n)) return 1;
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_matmul_i8(c, a, b, m, k, n)) return 1;
 #endif
 #if defined(__s390x__) && defined(__linux__)
   if (m <= 32768 && k <= 32768 && n <= 32768 && aiwn_nnpa_has_raw_z17()) {
@@ -696,6 +726,9 @@ int64_t NNPAReduceMaxF32(float *out, const float *in, int64_t rows, int64_t cols
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_row_f32(out, in, rows, cols, 0u)) return 1;
 #endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_row_f32(out, in, rows, cols, 0u)) return 1;
+#endif
 #if defined(__s390x__) && defined(__linux__)
   if (rows <= 32768 && cols <= 32768 && aiwn_nnpa_has_raw_z17()) {
     uint32_t ur = (uint32_t)rows, uc = (uint32_t)cols;
@@ -735,6 +768,9 @@ int64_t NNPAArgMaxF32(uint32_t *idx_out, const float *in, int64_t rows, int64_t 
   if (!idx_out || !in || rows <= 0 || cols <= 0) return -1;
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_row_f32(idx_out, in, rows, cols, 1u)) return 1;
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_row_f32(idx_out, in, rows, cols, 1u)) return 1;
 #endif
 #if defined(__s390x__) && defined(__linux__)
   if (rows <= 32768 && cols <= 32768 && aiwn_nnpa_has_raw_z17()) {
@@ -777,6 +813,9 @@ int64_t NNPAInvSqrtF32(float *out, const float *in, int64_t n) {
 #if (defined(__x86_64__) || defined(__aarch64__)) && defined(__linux__) && !defined(__s390x__) && !AIWN_ARCH_WASM
   if (aiwn_cuda_vec_f32(out, in, NULL, n, 3u)) return 1;
 #endif
+#if defined(__e2k__) && defined(__linux__)
+  if (aiwn_e2k_eml_vec_f32(out, in, NULL, n, 3u)) return 1;
+#endif
 #if defined(__s390x__) && defined(__linux__)
   if (n <= 32768 && aiwn_nnpa_has_raw_z17()) {
     size_t sb = aiwn_nnpa_stick_bytes(1, 1, 1u, (uint32_t)n);
@@ -816,6 +855,13 @@ void AiwnMat4x4BatchI32(const int64_t *r, int64_t ox, int64_t oy, int64_t oz,
     float mf[12];
     for (int k = 0; k < 12; k++) mf[k] = (float)((double)r[k] * inv);
     if (aiwn_cuda_gr_batch_one(mf, ox, oy, oz, (uint32_t)n, src, dst)) return;
+  }
+#endif
+#if defined(__e2k__) && defined(__linux__)
+  if (n >= 64 && n <= 16384) {
+    float mf[12];
+    for (int k = 0; k < 12; k++) mf[k] = (float)((double)r[k] * inv);
+    if (aiwn_e2k_eml_gr_batch_one(mf, ox, oy, oz, (uint32_t)n, src, dst)) return;
   }
 #endif
 #if defined(__s390x__) && defined(__linux__)

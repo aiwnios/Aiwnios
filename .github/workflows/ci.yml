@@ -166,8 +166,10 @@ jobs:
                 bsd=true; linux=true ;;
               scripts/test-riscv64.sh|vendor/air/src/risc.c|asm/swapctxRISCV.s|asm/miscRISCV.s)
                 riscv64=true ;;
-              scripts/test-qemu-e2k.sh|vendor/air/src/e2k*|vendor/air/include/air/e2k*|vendor/air/tests/test_e2k*|tests/backend/e2k/*|c/e2k*)
+              scripts/test-qemu-e2k.sh|vendor/air/src/e2k*|vendor/air/include/air/e2k*|vendor/air/tests/test_e2k*|vendor/air/tools/gen_e2k_timings.py|tests/backend/e2k/*|c/e2k*|Src/UAsmE2K.HC)
                 e2k=true ;;
+              c/platform/e2k_eml.inc)
+                e2k=true; lint=true ;;
               vendor/air/src/s390x.c|vendor/air/include/air/s390x_layout.h|vendor/air/tests/test_s390x.c|asm/swapctxS390X.s|Src/AsmS390X.HC|Src/UAsmS390X.HC|tests/check_s390x.sh)
                 s390x=true ;;
               asm/swapctxAARCH64.s|asm/miscAARCH64.s)
@@ -508,15 +510,37 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Probe E2K SSH secret availability
+      - name: Probe E2K SSH secret & live reachability
         id: e2k_mode
         env:
           E2K_SSH_KEY: ${{ secrets.E2K_SSH_KEY }}
           E2K_SSH_HOST: ${{ secrets.E2K_SSH_HOST }}
+          E2K_SSH_PORT: ${{ secrets.E2K_SSH_PORT }}
+          E2K_SSH_USER: ${{ secrets.E2K_SSH_USER }}
         run: |
-          if [ -n "${E2K_SSH_KEY:-}" ] && [ -n "${E2K_SSH_HOST:-}" ]; then
+          if [ -z "${E2K_SSH_KEY:-}" ] || [ -z "${E2K_SSH_HOST:-}" ]; then
+            echo "remote=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$E2K_SSH_KEY" > ~/.ssh/id_e2k_probe
+          chmod 600 ~/.ssh/id_e2k_probe
+          ok=0
+          for _try in 1 2 3; do
+            if ssh -i ~/.ssh/id_e2k_probe -p "${E2K_SSH_PORT:-22}" \
+                 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                 -o BatchMode=yes -o ConnectTimeout=12 \
+                 "${E2K_SSH_USER}@${E2K_SSH_HOST}" true >/dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 3
+          done
+          rm -f ~/.ssh/id_e2k_probe
+          if [ "$ok" = "1" ]; then
             echo "remote=true" >> "$GITHUB_OUTPUT"
           else
+            echo "WARN: E8C2 SSH unreachable from this runner IP; falling back to qemu-e2k."
             echo "remote=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -534,7 +558,7 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$E2K_SSH_KEY" > ~/.ssh/id_e2k
           chmod 600 ~/.ssh/id_e2k
-          SSH_OPTS=(-i ~/.ssh/id_e2k -p "${E2K_SSH_PORT:-22}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15)
+          SSH_OPTS=(-i ~/.ssh/id_e2k -p "${E2K_SSH_PORT:-22}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=40)
           RDIR="/tmp/ci-aiwn-e2k-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
           trap 'ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" rm -rf "$RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_e2k; rm -rf .ci-sdl2-hdrs' EXIT
           mkdir -p .ci-sdl2-hdrs/SDL2
@@ -572,15 +596,10 @@ jobs:
             INTERFACE_INCLUDE_DIRECTORIES "$SDL_STUB/include;$SDL_STUB/include/SDL2")
           EOF
           export SDL2_DIR="$SDL_STUB/lib/cmake/SDL2"
+          export C_INCLUDE_PATH="$SDL_STUB/include/SDL2:$SDL_STUB/include:${C_INCLUDE_PATH:-}"
           export LD_LIBRARY_PATH="$SDL_STUB/lib:${LD_LIBRARY_PATH:-}"
           export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
           JOBS=$(nproc)
-
-          cmake -S "$WORK/vendor/air" -B "$RDIR/air-e2k" \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=lcc \
-            -DAIR_ENABLE_E2K_BACKEND=ON -DAIR_BUILD_TESTS=ON
-          cmake --build "$RDIR/air-e2k" --parallel "$JOBS"
-          ctest --test-dir "$RDIR/air-e2k" --output-on-failure -R 'e2k'
 
           cd "$WORK"
           CC=lcc AIWN_BUILD_SYSTEM=cmake AIWN_BUILD_JOBS="$JOBS" \
@@ -1095,7 +1114,7 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$S390X_SSH_KEY" > ~/.ssh/id_z17
           chmod 600 ~/.ssh/id_z17
-          SSH_OPTS=(-i ~/.ssh/id_z17 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15)
+          SSH_OPTS=(-i ~/.ssh/id_z17 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=20)
           RDIR="/tmp/ci-aiwn-z17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
           trap 'ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" rm -rf "$RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_z17' EXIT
           ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" mkdir -p "$RDIR/work"

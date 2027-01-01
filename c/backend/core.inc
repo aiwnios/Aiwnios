@@ -197,6 +197,8 @@ static AiwnEnv aiwn_env_snapshot(void) {
             {"AIWN_E2K_TCO", AIWN_E2K_DEFAULT_TCO, AIR_E2K_OPT_TCO},
             {"AIWN_E2K_PLS_PRED", AIWN_E2K_DEFAULT_PLS_PRED, AIR_E2K_OPT_PLS_PRED},
             {"AIWN_E2K_HW_LOOP", AIWN_E2K_DEFAULT_HW_LOOP, AIR_E2K_OPT_HW_LOOP},
+            {"AIWN_E2K_DAM", AIWN_E2K_DEFAULT_DAM, AIR_E2K_OPT_DAM},
+            {"AIWN_E2K_AAU", AIWN_E2K_DEFAULT_AAU, AIR_E2K_OPT_AAU},
         };
         uint32_t f = 0;
         DO(ARRAY_LEN(e2k_flags),

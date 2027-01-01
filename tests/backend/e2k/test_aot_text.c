@@ -133,7 +133,17 @@ static size_t text(const uint8_t *base, size_t entry, size_t length,
 
 static void scan(const uint8_t *b, size_t size) {
   CHECK(size > HEADER && b[2] == 12 && !memcmp(b + 4, "E2K", 4));
-  CHECK(number(b + 24, 8) == size);
+  uint64_t module_size = number(b + 24, 8);
+  if (module_size != size) {
+    /* HCRT2.BIN may carry an appended AIRJTLF1 JIT-inline trailer: validate
+     * its exact magic and record byte count so trailing garbage still fails. */
+    CHECK(module_size > HEADER && size >= module_size + 24);
+    CHECK(number(b + size - 24, 8) == UINT64_C(0x31464c544a524941));
+    uint64_t jcnt = number(b + size - 16, 8), jrec = number(b + size - 8, 8);
+    CHECK(jcnt > 0 && jcnt <= 1024 && jrec > 0 && jrec <= 4096);
+    CHECK(module_size + jcnt * jrec + 24 == size);
+    size = (size_t)module_size;
+  }
   uint64_t patch = number(b + 16, 8);
   CHECK(patch > HEADER && patch < size);
   size_t end = (size_t)patch - HEADER;

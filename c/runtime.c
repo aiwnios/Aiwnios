@@ -536,3 +536,4 @@ void DeinitSound(void) {
 #include "platform/hw_accel.inc"
 #include "platform/gr_batch.inc"
 #include "platform/cuda_coproc.inc"
+#include "platform/e2k_eml.inc"

@@ -4172,6 +4172,78 @@ fail_link:
 #endif /* AIWN_ARCH_WASM */
 #endif /* AIWN_BLOCK_WASM */
 
+#if AIWN_BLOCK_NATIVE || AIWN_BLOCK_E2K
+static int air_aot_inline_at(AirLower *al, CCmpCtrl *cc, unsigned k,
+                             unsigned i, int trace) {
+  const AirValue *v = &al->f.v[i];
+  if (v->op != AIR_CALL) return 0;
+  const AirCall *call = &al->f.calls[v->aux];
+  if (!call->is_short || (int)call->short_data_idx < 0 || (int)call->short_data_idx >= al->ndata) return 0;
+  const DataItem *d = &al->data[call->short_data_idx];
+  if (d->kind != DK_SHORT || !d->misc || CL_MiscLo(d->misc)) return 0;
+  const char *name = CL_RelocName(d->misc);
+  return AiwnAotInlineApply(cc, &al->f, k, i, name, trace);
+}
+
+static unsigned air_aot_inline_tiny_calls(AirLower *al, CCmpCtrl *cc, int mode) {
+  int trace = aiwn_env_snapshot().block_trace;
+  if (mode == 1) {
+    for (unsigned k = 0; k < al->f.nb; k++)
+      for (unsigned i = al->f.block[k].start; i < al->f.block[k].end; i++)
+        if (air_aot_inline_at(al, cc, k, i, trace)) return 1;
+    return 0;
+  }
+  /* A small, pure leaf contains no calls. Walk original sites backwards so
+   * insertion cannot renumber the unvisited sites or trigger recursion. */
+#if defined(__e2k__)
+  enum { MAX_SITES = 48, MAX_GROWTH = 320 };
+#elif defined(__s390x__)
+  enum { MAX_SITES = 32, MAX_GROWTH = 192 };
+#else
+  enum { MAX_SITES = 16, MAX_GROWTH = 48 };
+#endif
+  const unsigned initial = al->f.nv;
+  unsigned inlined = 0;
+  for (unsigned k = al->f.nb; k--;) {
+    unsigned start = al->f.block[k].start;
+    for (unsigned i = al->f.block[k].end; i-- > start;) {
+      if (inlined == MAX_SITES || al->f.nv > AIR_INLINE_CALLER_VALUES ||
+          al->f.nv - initial > MAX_GROWTH - AIR_INLINE_VALUES)
+        return inlined;
+      inlined += air_aot_inline_at(al, cc, k, i, trace);
+    }
+  }
+  return inlined;
+}
+
+static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
+  /* No indirect targets, raw-asm bindings, bounds-check callbacks or
+   * long caller walks. Reverse order keeps unvisited AIR IDs stable. */
+  if (!count || !f->ncalls || f->nv > AIWN_JIT_INLINE_CALLER_VALUES ||
+      f->nasms || f->npins || f->bc_fail_fn) return 0;
+  unsigned inlined = 0;
+  for (unsigned k = f->nb; k--;) {
+    unsigned start = f->block[k].start;
+    for (unsigned i = f->block[k].end; i-- > start;) {
+      const AirValue *v = &f->v[i];
+      if (v->op != AIR_CALL || f->calls[v->aux].is_short ||
+          f->v[v->a].op != AIR_IMM) continue;
+#if defined(__e2k__)
+      if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
+          ++inlined == 32) return inlined;
+#elif defined(__s390x__)
+      if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
+          ++inlined == 16) return inlined;
+#else
+      if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
+          ++inlined == 4) return inlined;
+#endif
+    }
+  }
+  return inlined;
+}
+#endif
+
 #if AIWN_BLOCK_NATIVE
 static void air_location(char **dbg, int64_t slots, int64_t min, int line,
                          char *entry, unsigned off, unsigned len) {
@@ -4210,71 +4282,6 @@ static void air_asm_resolve_reloc(int is_aot, const AsmReloc *r,
   }
   asm_write_patch(site, w, s);
   aiwn_flush_code(site, (size_t)w);
-}
-
-static int air_aot_inline_at(AirLower *al, CCmpCtrl *cc, unsigned k,
-                             unsigned i, int trace) {
-  const AirValue *v = &al->f.v[i];
-  if (v->op != AIR_CALL) return 0;
-  const AirCall *call = &al->f.calls[v->aux];
-  if (!call->is_short || (int)call->short_data_idx < 0 || (int)call->short_data_idx >= al->ndata) return 0;
-  const DataItem *d = &al->data[call->short_data_idx];
-  if (d->kind != DK_SHORT || !d->misc || CL_MiscLo(d->misc)) return 0;
-  const char *name = CL_RelocName(d->misc);
-  return AiwnAotInlineApply(cc, &al->f, k, i, name, trace);
-}
-
-static unsigned air_aot_inline_tiny_calls(AirLower *al, CCmpCtrl *cc, int mode) {
-  int trace = aiwn_env_snapshot().block_trace;
-  if (mode == 1) {
-    for (unsigned k = 0; k < al->f.nb; k++)
-      for (unsigned i = al->f.block[k].start; i < al->f.block[k].end; i++)
-        if (air_aot_inline_at(al, cc, k, i, trace)) return 1;
-    return 0;
-  }
-  /* A small, pure leaf contains no calls. Walk original sites backwards so
-   * insertion cannot renumber the unvisited sites or trigger recursion. */
-#if defined(__e2k__) || defined(__s390x__)
-  enum { MAX_SITES = 32, MAX_GROWTH = 192 };
-#else
-  enum { MAX_SITES = 16, MAX_GROWTH = 48 };
-#endif
-  const unsigned initial = al->f.nv;
-  unsigned inlined = 0;
-  for (unsigned k = al->f.nb; k--;) {
-    unsigned start = al->f.block[k].start;
-    for (unsigned i = al->f.block[k].end; i-- > start;) {
-      if (inlined == MAX_SITES || al->f.nv > AIR_INLINE_CALLER_VALUES ||
-          al->f.nv - initial > MAX_GROWTH - AIR_INLINE_VALUES)
-        return inlined;
-      inlined += air_aot_inline_at(al, cc, k, i, trace);
-    }
-  }
-  return inlined;
-}
-
-static unsigned air_jit_inline_leaves(AirFunction *f, unsigned count) {
-  /* No indirect targets, raw-asm bindings, bounds-check callbacks or
-   * long caller walks. Reverse order keeps unvisited AIR IDs stable. */
-  if (!count || !f->ncalls || f->nv > AIWN_JIT_INLINE_CALLER_VALUES ||
-      f->nasms || f->npins || f->bc_fail_fn) return 0;
-  unsigned inlined = 0;
-  for (unsigned k = f->nb; k--;) {
-    unsigned start = f->block[k].start;
-    for (unsigned i = f->block[k].end; i-- > start;) {
-      const AirValue *v = &f->v[i];
-      if (v->op != AIR_CALL || f->calls[v->aux].is_short ||
-          f->v[v->a].op != AIR_IMM) continue;
-#if defined(__e2k__) || defined(__s390x__)
-      if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
-          ++inlined == 16) return inlined;
-#else
-      if (AiwnJitInlineApply(f, k, i, (uintptr_t)f->v[v->a].imm, count) &&
-          ++inlined == 4) return inlined;
-#endif
-    }
-  }
-  return inlined;
 }
 
 #if AIWN_BLOCK_NATIVE

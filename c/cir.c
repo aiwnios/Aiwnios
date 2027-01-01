@@ -423,7 +423,13 @@ int AiwnBootstrapReadOnlyImport(const char *name) {
 
 /* Each root AOT hash table owns one bounded leaf registry. Nothing is
  * keyed by a native code address, and nothing survives module teardown. */
-enum { AIR_AOT_LEAVES = 256, AIR_AOT_NAME = 96, AIR_AOT_DEPTH = 4 };
+#if defined(__e2k__)
+enum { AIR_AOT_LEAVES = 512, AIR_AOT_NAME = 96, AIR_AOT_DEPTH = 4,
+       AIR_JIT_MAX_CODE_SIZE = 1024 };
+#else
+enum { AIR_AOT_LEAVES = 256, AIR_AOT_NAME = 96, AIR_AOT_DEPTH = 4,
+       AIR_JIT_MAX_CODE_SIZE = 512 };
+#endif
 typedef struct {
   HcCHashFun *symbol;
   uintptr_t rip;
@@ -529,7 +535,7 @@ void AiwnJitInlineBindHcrt(const void *image, size_t size, const void *base,
   unsigned n = 0;
   DO(footer.count,
      const AirJitLeaf *e = &jit_load[i];
-     if (e->rip >= code_size || !e->code_size || e->code_size > 512 ||
+     if (e->rip >= code_size || !e->code_size || e->code_size > AIR_JIT_MAX_CODE_SIZE ||
          e->code_size > code_size - (size_t)e->rip ||
          e->leaf.n > AIR_INLINE_VALUES || e->leaf.argc > AIR_INLINE_ARGS ||
          e->leaf.result >= e->leaf.n) continue;
@@ -675,7 +681,7 @@ void AiwnAotInlineRememberAt(CCmpCtrl *cc, const AirFunction *f,
   e->symbol = fun;
   e->rip = rip;
   e->leaf = leaf;
-  if (code_size && code_size <= 512 && AiwnJitInlineEnabled()) {
+  if (code_size && code_size <= AIR_JIT_MAX_CODE_SIZE && AiwnJitInlineEnabled()) {
     e->code_size = (unsigned)code_size;
     e->code_fingerprint = air_jit_fingerprint(code, e->code_size);
   }
@@ -698,7 +704,7 @@ void AiwnAotInlineFinalizeRip(CCmpCtrl *cc, uintptr_t old_rip,
     AirAotLeaf *e = &m->leaves[--i];
     if (e->symbol == fun && e->rip == old_rip) {
       e->rip = new_rip;
-      if (code && code_size && code_size <= 512 && AiwnJitInlineEnabled()) {
+      if (code && code_size && code_size <= AIR_JIT_MAX_CODE_SIZE && AiwnJitInlineEnabled()) {
         e->code_size = (unsigned)code_size;
         e->code_fingerprint = air_jit_fingerprint(code, e->code_size);
       }

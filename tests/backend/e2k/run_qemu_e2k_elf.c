@@ -1068,7 +1068,7 @@ static void run_v5_opt_suite(const char *qemu_bin, const char *work_dir) {
     AIR_E2K_OPT_SCHED_L1 | AIR_E2K_OPT_SCHED_L2 | AIR_E2K_OPT_IFCONV |
     AIR_E2K_OPT_IPD_POLICY | AIR_E2K_OPT_ADDR_FOLD | AIR_E2K_OPT_FP_OPT |
     AIR_E2K_OPT_CALLEE_SAVED | AIR_E2K_OPT_TCO | AIR_E2K_OPT_PLS_PRED |
-    AIR_E2K_OPT_HW_LOOP;
+    AIR_E2K_OPT_HW_LOOP | AIR_E2K_OPT_DAM | AIR_E2K_OPT_AAU;
 
   /* 1. Counted sum loop 0..N-1 with full v5 opts (triggers HW loop %lsr1 via AIR_CC_SLT) */
   {
@@ -1207,6 +1207,114 @@ static void run_v5_opt_suite(const char *qemu_bin, const char *work_dir) {
     image_add_call(&img, fn_va, 2, (uint64_t[]){40, 1}, 142, "v5 ifconv frame (40,1)");
     image_add_call(&img, fn_va, 2, (uint64_t[]){40, 2}, 201, "v5 ifconv frame (40,2)");
     image_add_call(&img, fn_va, 2, (uint64_t[]){40, 3}, 242, "v5 ifconv frame (40,3)");
+  }
+
+  /* 6. E2K-v5 DAM speculative load hoisting (non-aliasing + exact & partial collision recovery) */
+  {
+    AirE2kStats st = {0};
+    AirValue v[] = {
+      ARG(0), ARG(1), ARG(2),
+      {.op = AIR_STORE, .a = 0, .b = 2, .aux = 8},
+      {.op = AIR_LOAD,  .a = 1, .aux = 8},
+      IMM(1), BIN(ADD, 4, 5),
+    };
+    AirBlock b[] = {RET(0, COUNT(v), 6)};
+    AirFunction f = FN(v, b, 3);
+    f.e2k_opt_flags = all_v5_opts;
+    f.e2k_stats = &st;
+    uint64_t fn_va = image_compile_fn(&img, &f, NULL, 0, "v5 dam exact");
+    CHECK(st.dam_spec_loads == 1);
+    uint64_t init_cells[3] = {10, 41, 10};
+    uint64_t cells_va = image_alloc_data(&img, init_cells, sizeof(init_cells), 8);
+    image_add_call(&img, fn_va, 3, (uint64_t[]){cells_va, cells_va + 8, 99}, 42, "v5 dam noalias");
+    image_add_call(&img, fn_va, 3, (uint64_t[]){cells_va + 16, cells_va + 16, 99}, 100, "v5 dam exact alias");
+  }
+
+  /* 7. E2K-v5 AAU/APB 2-stream counted %lsr1 dot-product loop */
+  {
+    AirE2kStats st = {0};
+    AirVar vars[] = {
+      {.type = AIR_I64}, {.type = AIR_I64}, {.type = AIR_I64},
+      {.type = AIR_I64}, {.type = AIR_I64}
+    };
+    AirValue v[] = {
+      IMM(0), {.op = AIR_VSET, .a = 0, .imm = 0},
+      IMM(0), {.op = AIR_VSET, .a = 2, .imm = 1},
+      ARG(0), {.op = AIR_VSET, .a = 4, .imm = 2},
+      ARG(1), {.op = AIR_VSET, .a = 6, .imm = 3},
+      ARG(2), {.op = AIR_VSET, .a = 8, .imm = 4},
+      {.op = AIR_VGET, .imm = 1},
+      {.op = AIR_VGET, .imm = 4},
+      {.op = AIR_ICMP, .a = 10, .b = 11, .aux = AIR_CC_SGE},
+      {.op = AIR_VGET, .imm = 1},
+      IMM(3), BIN(SHL, 13, 14),
+      {.op = AIR_VGET, .imm = 2}, BIN(ADD, 16, 15), {.op = AIR_LOAD, .a = 17, .aux = 8},
+      {.op = AIR_VGET, .imm = 3}, BIN(ADD, 19, 15), {.op = AIR_LOAD, .a = 20, .aux = 8},
+      BIN(MUL, 18, 21),
+      {.op = AIR_VGET, .imm = 0}, BIN(ADD, 23, 22), {.op = AIR_VSET, .a = 24, .imm = 0},
+      IMM(1), BIN(ADD, 13, 26), {.op = AIR_VSET, .a = 27, .imm = 1},
+      {.op = AIR_VGET, .imm = 0},
+    };
+    AirBlock b[] = {
+      {.start = 0,  .end = 10, .exit = AIR_NEXT},
+      {.start = 10, .end = 13, .exit = AIR_JNZ, .result = 12, .target = 3},
+      {.start = 13, .end = 29, .exit = AIR_JMP, .target = 1},
+      RET(29, 30, 29),
+    };
+    AirFunction f = FN(v, b, 3);
+    f.vars = vars;
+    f.nvars = COUNT(vars);
+    f.e2k_opt_flags = all_v5_opts;
+    f.e2k_stats = &st;
+    uint64_t fn_va = image_compile_fn(&img, &f, NULL, 0, "v5 aau dot");
+    CHECK(st.aau_streams == 2);
+    int64_t arr_a[64], arr_b[64], ref64 = 0;
+    for (int i = 0; i < 64; ++i) {
+      arr_a[i] = i + 3;
+      arr_b[i] = 2 * i + 1;
+      ref64 += arr_a[i] * arr_b[i];
+    }
+    uint64_t va_a = image_alloc_data(&img, arr_a, sizeof(arr_a), 16);
+    uint64_t va_b = image_alloc_data(&img, arr_b, sizeof(arr_b), 16);
+    image_add_call(&img, fn_va, 3, (uint64_t[]){va_a, va_b, 64}, (uint64_t)ref64, "v5 aau dot(64)");
+    image_add_call(&img, fn_va, 3, (uint64_t[]){va_a, va_b, 1},  3, "v5 aau dot(1)");
+    image_add_call(&img, fn_va, 3, (uint64_t[]){va_a, va_b, 0},  0, "v5 aau dot(0)");
+  }
+
+  /* 8. Inverted-polarity 2-target AIR_JNZ if-conversion over chained AIR_SELECT + NULL spec load */
+  {
+    AirVar vars[] = {{.type = AIR_I64}};
+    AirValue v[] = {
+      ARG(0),
+      IMM(999), {.op = AIR_VSET, .a = 1, .imm = 0},
+      IMM(0), {.op = AIR_ICMP, .a = 0, .b = 3, .aux = AIR_CC_NE},
+      ARG(0), {.op = AIR_LOAD, .a = 5, .aux = 8},
+      ARG(1), BIN(ADD, 6, 7),
+      ARG(2), ARG(3),
+      {.op = AIR_ICMP, .a = 8, .b = 9,  .aux = AIR_CC_SLT},
+      {.op = AIR_ICMP, .a = 8, .b = 10, .aux = AIR_CC_SGT},
+      {.op = AIR_SELECT, .type = AIR_I64, .a = 12, .b = 10, .c = 8},
+      {.op = AIR_SELECT, .type = AIR_I64, .a = 11, .b = 9,  .c = 13},
+      {.op = AIR_VSET, .a = 14, .imm = 0},
+      {.op = AIR_VGET, .imm = 0},
+    };
+    AirBlock b[] = {
+      {.start = 0,  .end = 5,  .exit = AIR_JNZ, .result = 4, .target = 1,
+       .target_false = 2, .flags = AIR_BLOCK_EXPLICIT_FALSE},
+      {.start = 5,  .end = 16, .exit = AIR_NEXT},
+      RET(16, 17, 16),
+    };
+    AirFunction f = FN(v, b, 4);
+    f.vars = vars;
+    f.nvars = COUNT(vars);
+    f.e2k_opt_flags = all_v5_opts;
+    uint64_t fn_va = image_compile_fn(&img, &f, NULL, 0, "v5 ifconv select dual jnz");
+    int64_t cell = 50;
+    uint64_t cell_va = image_alloc_data(&img, &cell, sizeof(cell), 8);
+    image_add_call(&img, fn_va, 4, (uint64_t[]){0, (uint64_t)-100, 10, 80}, 999, "v5 ifconv select NULL");
+    image_add_call(&img, fn_va, 4, (uint64_t[]){cell_va, (uint64_t)-100, 10, 80}, 10, "v5 ifconv select lo");
+    image_add_call(&img, fn_va, 4, (uint64_t[]){cell_va, 50, 10, 80}, 80, "v5 ifconv select hi");
+    image_add_call(&img, fn_va, 4, (uint64_t[]){cell_va, 5, 10, 80}, 55, "v5 ifconv select mid");
   }
 
   char elf_path[512];

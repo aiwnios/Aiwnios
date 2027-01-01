@@ -1096,14 +1096,14 @@ static void air_e2k_report_stats(CCmpCtrl *cc, int aot, const AirE2kStats *s) {
           "air-e2k-static mode=%s fn=%s bytes=%u packets=%u slots=%u pad=%u "
           "leaf=%u calls=%u returns=%u frame=%u gprs=%u window=%u "
           "spills=%u/%u live_calls=%u/%u return_pc=%u/%u caller_fp=%u/%u "
-          "memory=%u/%u occupancy=%u,%u,%u,%u,%u,%u,%u\n",
+          "memory=%u/%u dam=%u aau=%u occupancy=%u,%u,%u,%u,%u,%u,%u\n",
           aot ? "aot" : "jit", name && *name ? name : "<anon>",
           s->code_bytes, s->packet_count, s->alu_slots, s->padding_bytes,
           s->is_leaf, s->call_sites, s->return_sites, s->frame_bytes,
           s->gpr_high_water, s->window_gprs, s->spills.loads, s->spills.stores,
           s->caller_saves.loads, s->caller_saves.stores,
           s->return_pc.loads, s->return_pc.stores, s->caller_fp.loads, s->caller_fp.stores,
-          s->memory.loads, s->memory.stores,
+          s->memory.loads, s->memory.stores, s->dam_spec_loads, s->aau_streams,
           s->occupancy[0], s->occupancy[1], s->occupancy[2], s->occupancy[3],
           s->occupancy[4], s->occupancy[5], s->occupancy[6]);
 }
@@ -1129,6 +1129,7 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   }
 
   air_reset_ctx(al);
+  al->f.skip_verify = !CL_GetVerifyCode();
   al->e2k_heap = heap;
   if (!air_lower_full(al, cc, ir, info)) {
     why = al->err ? al->err : "e2k CIR lowering failed";
@@ -1140,6 +1141,19 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
     void *reporter = CL_SymValByName("__air_e2k_bounds_fail");
     if (!reporter) { why = "missing e2k bounds reporter"; goto fail; }
     al->f.bc_fail_fn = (uintptr_t)reporter;
+  }
+  const int bootstrap = AiwnIsBootstrapBuild();
+  if (!al->f.nasms && !al->f.npins && !al->f.bc_fail_fn && al->f.ncalls) {
+    if (!bootstrap && !info->is_aot && CL_GetOptLevel(1) != 0) {
+      unsigned inlined = air_jit_inline_leaves(&al->f, AiwnJitInlineCount());
+      if (inlined && aiwn_env_snapshot().block_trace)
+        fprintf(stderr, "block-jit-inline fun='%s' count=%u\n",
+                CL_CurFuncName(cc), inlined);
+    } else if (bootstrap && info->is_aot && CL_GetOptLevel(0) != 0 &&
+               al->f.nv <= AIR_INLINE_CALLER_VALUES) {
+      int inline_mode = AiwnAotInlineEnabled();
+      if (inline_mode) (void)air_aot_inline_tiny_calls(al, cc, inline_mode);
+    }
   }
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
   al->f.e2k_opt_flags = air_e2k_opt_flags(info->is_aot);
@@ -1185,6 +1199,9 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   al->f.block_counts = NULL;
   al->f.branch_prob = NULL;
   air_pgo_hints_free(&al->pgo_hints);
+  if (bootstrap && info->is_aot && !relocs.count && !al->ndata &&
+      (AiwnAotInlineEnabled() || AiwnJitInlineEnabled()))
+    AiwnAotInlineRemember(cc, &al->f, code.bytes, code.size);
 #if AIR_EXPERIMENTAL_E2K_PACKED
   if (report_stats && stats.packed_alu) {
     const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);

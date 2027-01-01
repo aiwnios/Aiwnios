@@ -105,6 +105,10 @@ def check_thin(where):
 def extend_module(image, name):
     """Add data records only. Leave machine code and initializer offsets intact."""
     patch, size = struct.unpack_from("<QQ", image, 16)
+    if size < len(image) and len(image) >= size + 24:
+        magic, jcnt, jrec = struct.unpack_from("<QQQ", image, len(image) - 24)
+        if magic == 0x31464C544A524941 and size + jcnt * jrec + 24 == len(image):
+            image = image[:size]
     if image[2:8] != b"\x0c\x00E2K\x00" or size != len(image) or not 32 <= patch < size:
         raise SystemExit("not a page-aligned E2K image")
     pad = (-patch) & 7
