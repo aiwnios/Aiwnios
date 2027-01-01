@@ -536,13 +536,14 @@ jobs:
           chmod 600 ~/.ssh/id_e2k
           SSH_OPTS=(-i ~/.ssh/id_e2k -p "${E2K_SSH_PORT:-22}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15)
           RDIR="/tmp/ci-aiwn-e2k-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
-          trap 'ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" "bash -c \"rm -rf $RDIR\"" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_e2k; rm -rf .ci-sdl2-hdrs' EXIT
+          trap 'ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" rm -rf "$RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_e2k; rm -rf .ci-sdl2-hdrs' EXIT
           mkdir -p .ci-sdl2-hdrs/SDL2
           cp -RL /usr/include/SDL2/. .ci-sdl2-hdrs/SDL2/
+          ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" mkdir -p "$RDIR/work"
           tar --exclude='./.git' --exclude='./vendor/air/.git' --exclude='./build-*' --exclude='./bazel-*' -czf - . | \
-            ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" "bash -c 'mkdir -p \"$RDIR/work\" && tar -xzf - -C \"$RDIR/work\"'"
+            ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" tar -xzf - -C "$RDIR/work"
           rm -rf .ci-sdl2-hdrs
-          ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" "RDIR='$RDIR' bash -euo pipefail -s" <<'E2K'
+          { printf 'set -euo pipefail\nRDIR=%s\n' "$RDIR"; cat <<'E2K'; } | ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" bash -s
           uname -a
           WORK="$RDIR/work"
           SDL_STUB="$RDIR/sdl2-stub"
@@ -1096,10 +1097,11 @@ jobs:
           chmod 600 ~/.ssh/id_z17
           SSH_OPTS=(-i ~/.ssh/id_z17 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15)
           RDIR="/tmp/ci-aiwn-z17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
-          trap 'ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" "rm -rf $RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_z17' EXIT
+          trap 'ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" rm -rf "$RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_z17' EXIT
+          ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" mkdir -p "$RDIR/work"
           tar --exclude='./.git' --exclude='./vendor/air/.git' --exclude='./build-*' --exclude='./bazel-*' -czf - . | \
-            ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" "mkdir -p '$RDIR/work' && tar -xzf - -C '$RDIR/work'"
-          ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" "RDIR='$RDIR' bash -euo pipefail -s" <<'Z17'
+            ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" tar -xzf - -C "$RDIR/work"
+          { printf 'set -euo pipefail\nRDIR=%s\n' "$RDIR"; cat <<'Z17'; } | ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" bash -s
           uname -a
           export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
           WORK="$RDIR/work"
