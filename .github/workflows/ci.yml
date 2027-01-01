@@ -500,21 +500,103 @@ jobs:
   linux-e2k-qemu:
     needs: changes
     if: needs.changes.outputs.e2k == 'true'
-    name: Linux E2K (AIR + qemu-e2k)
+    name: Linux E2K (Live Elbrus-8SV E8C2 SSH / qemu-e2k fallback)
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
 
-      - name: Cache built qemu-e2k binary
+      - name: Probe E2K SSH secret availability
+        id: e2k_mode
+        env:
+          E2K_SSH_KEY: ${{ secrets.E2K_SSH_KEY }}
+          E2K_SSH_HOST: ${{ secrets.E2K_SSH_HOST }}
+        run: |
+          if [ -n "${E2K_SSH_KEY:-}" ] && [ -n "${E2K_SSH_HOST:-}" ]; then
+            echo "remote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "remote=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, -db bootstrap, and test directly on live Elbrus-8SV E8C2 via SSH
+        if: steps.e2k_mode.outputs.remote == 'true'
+        env:
+          E2K_SSH_KEY: ${{ secrets.E2K_SSH_KEY }}
+          E2K_SSH_HOST: ${{ secrets.E2K_SSH_HOST }}
+          E2K_SSH_PORT: ${{ secrets.E2K_SSH_PORT }}
+          E2K_SSH_USER: ${{ secrets.E2K_SSH_USER }}
+        run: |
+          if [ ! -d /usr/include/SDL2 ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$E2K_SSH_KEY" > ~/.ssh/id_e2k
+          chmod 600 ~/.ssh/id_e2k
+          SSH_OPTS=(-i ~/.ssh/id_e2k -p "${E2K_SSH_PORT:-22}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15)
+          RDIR="/tmp/ci-aiwn-e2k-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
+          trap 'ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" "bash -c \"rm -rf $RDIR\"" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_e2k; rm -rf .ci-sdl2-hdrs' EXIT
+          mkdir -p .ci-sdl2-hdrs/SDL2
+          cp -RL /usr/include/SDL2/. .ci-sdl2-hdrs/SDL2/
+          tar --exclude='./.git' --exclude='./vendor/air/.git' --exclude='./build-*' --exclude='./bazel-*' -czf - . | \
+            ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" "bash -c 'mkdir -p \"$RDIR/work\" && tar -xzf - -C \"$RDIR/work\"'"
+          rm -rf .ci-sdl2-hdrs
+          ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" "RDIR='$RDIR' bash -euo pipefail -s" <<'E2K'
+          uname -a
+          WORK="$RDIR/work"
+          SDL_STUB="$RDIR/sdl2-stub"
+          mkdir -p "$SDL_STUB/lib/cmake/SDL2" "$SDL_STUB/include/SDL2"
+          cp -R "$WORK/.ci-sdl2-hdrs/SDL2/." "$SDL_STUB/include/SDL2/"
+          python3 - "$WORK" "$SDL_STUB" <<'PY'
+          import os, re, subprocess, sys
+          root, out = sys.argv[1], sys.argv[2]
+          syms = set()
+          for r, _, files in os.walk(os.path.join(root, "c")):
+              for fn in files:
+                  if fn.endswith((".c", ".h", ".inc")):
+                      syms.update(re.findall(r"\bSDL_[A-Za-z0-9_]+\b", open(os.path.join(r, fn)).read()))
+          stub = os.path.join(out, "stub.c")
+          with open(stub, "w") as f:
+              for s in sorted(x for x in syms if not x.isupper()):
+                  f.write(f"long {s}(void) {{ return 0; }}\n")
+          subprocess.check_call(["lcc", "-shared", "-fPIC", "-o", os.path.join(out, "lib/libSDL2.so"), stub])
+          PY
+          cat > "$SDL_STUB/lib/cmake/SDL2/SDL2Config.cmake" <<EOF
+          set(SDL2_FOUND TRUE)
+          set(SDL2_INCLUDE_DIRS "$SDL_STUB/include;$SDL_STUB/include/SDL2")
+          add_library(SDL2::SDL2 SHARED IMPORTED)
+          set_target_properties(SDL2::SDL2 PROPERTIES
+            IMPORTED_LOCATION "$SDL_STUB/lib/libSDL2.so"
+            INTERFACE_INCLUDE_DIRECTORIES "$SDL_STUB/include;$SDL_STUB/include/SDL2")
+          EOF
+          export SDL2_DIR="$SDL_STUB/lib/cmake/SDL2"
+          export LD_LIBRARY_PATH="$SDL_STUB/lib:${LD_LIBRARY_PATH:-}"
+          export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+          JOBS=$(nproc)
+
+          cmake -S "$WORK/vendor/air" -B "$RDIR/air-e2k" \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=lcc \
+            -DAIR_ENABLE_E2K_BACKEND=ON -DAIR_BUILD_TESTS=ON
+          cmake --build "$RDIR/air-e2k" --parallel "$JOBS"
+          ctest --test-dir "$RDIR/air-e2k" --output-on-failure -R 'e2k'
+
+          cd "$WORK"
+          CC=lcc AIWN_BUILD_SYSTEM=cmake AIWN_BUILD_JOBS="$JOBS" \
+            AIWN_CMAKE_ARGS="-DSDL2_DIR=$SDL2_DIR -DAIWN_LTO=OFF" \
+            ./scripts/test-native.sh --cmake --build-dir "$RDIR/aiwn-e2k"
+          E2K
+
+      - name: Cache built qemu-e2k binary (fork PR fallback)
+        if: steps.e2k_mode.outputs.remote != 'true'
         id: qemu_e2k_cache
         uses: actions/cache@v4
         with:
           path: /tmp/aiwn-local-ci/qemu-e2k
           key: qemu-e2k-${{ runner.os }}-ebc4bbdbe5d74bbf5a59784f697a6df64a9aa299-v1
 
-      - name: Install dependencies
+      - name: Install dependencies (fork PR fallback)
+        if: steps.e2k_mode.outputs.remote != 'true'
         run: |
           sudo apt-get update
           pkgs="build-essential cmake libglib2.0-0 python3"
@@ -523,7 +605,8 @@ jobs:
           fi
           sudo apt-get install -y --no-install-recommends $pkgs
 
-      - name: Run AIR E2K backend & live qemu-e2k execution tests
+      - name: Run AIR E2K backend & live qemu-e2k execution tests (fork PR fallback)
+        if: steps.e2k_mode.outputs.remote != 'true'
         run: ./scripts/ci-local.sh e2k
 
   windows-x86_64-mingw:
@@ -978,7 +1061,7 @@ jobs:
   linux-s390x:
     needs: changes
     if: needs.changes.outputs.s390x == 'true'
-    name: Linux s390x (Container Build + -db Bootstrap + Tests / qemu-s390x)
+    name: Linux s390x (Live IBM z17 SSH + NNPA / qemu-s390x fallback)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -986,18 +1069,111 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Set up QEMU (s390x binfmt)
+      - name: Verify s390x HolyC asm/disasm and gating contracts
+        run: ./tests/check_s390x.sh --gating-only
+
+      - name: Probe s390x SSH secret availability
+        id: s390x_mode
+        env:
+          S390X_SSH_KEY: ${{ secrets.S390X_SSH_KEY }}
+          S390X_SSH_HOST: ${{ secrets.S390X_SSH_HOST }}
+        run: |
+          if [ -n "${S390X_SSH_KEY:-}" ] && [ -n "${S390X_SSH_HOST:-}" ]; then
+            echo "remote=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "remote=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build, -db bootstrap (E4=32 NNPA), and test directly on live IBM z17 via SSH
+        if: steps.s390x_mode.outputs.remote == 'true'
+        env:
+          S390X_SSH_KEY: ${{ secrets.S390X_SSH_KEY }}
+          S390X_SSH_HOST: ${{ secrets.S390X_SSH_HOST }}
+          S390X_SSH_USER: ${{ secrets.S390X_SSH_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$S390X_SSH_KEY" > ~/.ssh/id_z17
+          chmod 600 ~/.ssh/id_z17
+          SSH_OPTS=(-i ~/.ssh/id_z17 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15)
+          RDIR="/tmp/ci-aiwn-z17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
+          trap 'ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" "rm -rf $RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_z17' EXIT
+          tar --exclude='./.git' --exclude='./vendor/air/.git' --exclude='./build-*' --exclude='./bazel-*' -czf - . | \
+            ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" "mkdir -p '$RDIR/work' && tar -xzf - -C '$RDIR/work'"
+          ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" "RDIR='$RDIR' bash -euo pipefail -s" <<'Z17'
+          uname -a
+          export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+          WORK="$RDIR/work"
+          BDIR="$RDIR/build-z17"
+          cmake -S "$WORK" -B "$BDIR" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=clang \
+            -DAIWN_LTO=OFF \
+            -DBUILD_HCRT=ON \
+            -DAIWN_RUNTIME_OUTPUT_DIRECTORY="$BDIR"
+          cmake --build "$BDIR" --parallel "$(nproc)"
+          test -x "$BDIR/aiwnios"
+          test -s "$WORK/HCRT2.BIN"
+          test -s "$WORK/HCRT2.DBG.Z"
+
+          stage="$RDIR/stage"
+          mkdir -p "$stage/Tmp"
+          ln -s "$WORK/Src" "$WORK/Doc" "$WORK/God" "$WORK/Demo" "$stage/"
+          mv "$WORK/HCRT2.BIN" "$WORK/HCRT2.DBG.Z" "$stage/"
+          rm -f "$WORK/Registry.HC.Z" "$WORK/Src/STAGE1.HC"
+
+          printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d HWCAPS:0x%%X\\n\", Add(20, 22), HwCaps;\nExitAiwnios;\n" > "$stage/smoke.HC"
+          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" smoke.HC 2>&1)
+          printf "%s\n" "$out"
+          grep -Eq "^SMOKE_OK:42 HWCAPS:0x[0-9A-F]+[[:space:]]*$" <<< "$out"
+
+          cp "$WORK/tests/t/t_math_f64.HC" "$stage/"
+          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" t_math_f64.HC 2>&1)
+          printf "%s\n" "$out"
+          grep -Eq "^MATH_F64_PASS[[:space:]]*$" <<< "$out"
+
+          cp "$WORK/tests/t/t_tco.HC" "$stage/"
+          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" t_tco.HC 2>&1)
+          printf "%s\n" "$out"
+          grep -Eq "^TCO_PASS " <<< "$out"
+
+          cp "$WORK/tests/t/t_mp_threads.HC" "$stage/"
+          printf "#include \"t_mp_threads.HC\";\nExitAiwnios;\n" > "$stage/run_mp.HC"
+          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" run_mp.HC 2>&1)
+          printf "%s\n" "$out"
+          grep -Eq "^MP_THREADS_PASS([[:space:]]|$)" <<< "$out"
+
+          python3 "$WORK/tests/check_dbg_info.py" \
+            --dbg "$stage/HCRT2.DBG.Z" \
+            --bin "$stage/HCRT2.BIN" \
+            --exe "$BDIR/aiwnios" \
+            --root "$stage"
+
+          for fix in \
+            "$WORK/tests/compat/tinkwanios/Bitfield.HC" \
+            "$WORK/tests/compat/BitfieldEdges.HC" \
+            "$WORK/tests/compat/tinkwanios/FirstSize.HC" \
+            "$WORK/tests/compat/FirstSizeEdge.HC" \
+            "$WORK/tests/compat/tinkwanios/CompilerFix.HC" \
+            "$WORK/tests/compat/tinkwanios/RmParTest.HC"; do
+            bash "$WORK/tests/compat/run-tinkwanios.sh" "$BDIR/aiwnios" "$stage" "$fix"
+          done
+          Z17
+
+      - name: Set up QEMU (s390x binfmt, fork PR fallback)
+        if: steps.s390x_mode.outputs.remote != 'true'
         uses: docker/setup-qemu-action@v3
         with:
           platforms: s390x
 
-      - name: Install host s390x unit-check dependencies
+      - name: Install host s390x unit-check dependencies (fork PR fallback)
+        if: steps.s390x_mode.outputs.remote != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake clang lld libc6-dev-s390x-cross qemu-user python3
 
-      - name: Cache s390x container apt & ccache
+      - name: Cache s390x container apt & ccache (fork PR fallback)
+        if: steps.s390x_mode.outputs.remote != 'true'
         uses: actions/cache@v4
         with:
           path: |
@@ -1007,11 +1183,8 @@ jobs:
           restore-keys: |
             s390x-bookworm-v1-
 
-      - name: Verify s390x HolyC asm/disasm and gating contracts
-        # The container step builds the AIR backend and swapctx once; here only source contracts.
-        run: ./tests/check_s390x.sh --gating-only
-
-      - name: Build, -db bootstrap, and test inside real linux/s390x Debian Bookworm container
+      - name: Build, -db bootstrap, and test inside real linux/s390x Debian Bookworm container (fork PR fallback)
+        if: steps.s390x_mode.outputs.remote != 'true'
         run: |
           mkdir -p "$HOME/.cache/s390x-apt" "$HOME/.cache/s390x-ccache"
           docker run --rm --platform linux/s390x \
