@@ -530,6 +530,7 @@ jobs:
             if ssh -i ~/.ssh/id_e2k_probe -p "${E2K_SSH_PORT:-22}" \
                  -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                  -o BatchMode=yes -o ConnectTimeout=12 \
+                 -o ServerAliveInterval=15 -o ServerAliveCountMax=40 \
                  "${E2K_SSH_USER}@${E2K_SSH_HOST}" true >/dev/null 2>&1; then
               ok=1
               break
@@ -1114,7 +1115,7 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "$S390X_SSH_KEY" > ~/.ssh/id_z17
           chmod 600 ~/.ssh/id_z17
-          SSH_OPTS=(-i ~/.ssh/id_z17 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=20)
+          SSH_OPTS=(-i ~/.ssh/id_z17 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=40)
           RDIR="/tmp/ci-aiwn-z17-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-$$"
           trap 'ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" rm -rf "$RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_z17' EXIT
           ssh "${SSH_OPTS[@]}" "${S390X_SSH_USER}@${S390X_SSH_HOST}" mkdir -p "$RDIR/work"

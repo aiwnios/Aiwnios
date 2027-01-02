@@ -519,7 +519,7 @@ run_bsd_vm() {
     accel="kvm"
     cpu_arg="host,kvm=on${cpu_extra}"
   fi
-  local ssh_opts=(-i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes)
+  local ssh_opts=(-i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=40)
   qemu-system-x86_64 \
     -name "$os" -m 4096 -smp 4 \
     -machine "pc,accel=$accel" -cpu "$cpu_arg" \
@@ -596,7 +596,7 @@ run_haiku_vm() {
     cpu_arg="host,kvm=on,l3-cache=on,+hypervisor,migratable=no,+invtsc,pmu=off"
     extra_qemu+=(-global kvm-pit.lost_tick_policy=delay)
   fi
-  local ssh_opts=(-i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes)
+  local ssh_opts=(-i "$key" -p "$port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 -o BatchMode=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=40)
   qemu-system-x86_64 \
     -name haiku -m 4096 -smp 4 \
     -rtc base=utc,clock=host,driftfix=slew \
