@@ -190,6 +190,7 @@ int64_t CL_AotNativeBatchStage(CCmpCtrl *cc, int64_t min_ln, int64_t max_ln);
 void CL_AotNativeBatchCompileAll(void);
 void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
                                int64_t *size, char **dbg, CHeapCtrl *heap);
+int64_t CL_AotNativeBatchPad(int64_t slot_id, int64_t rip);
 void CL_AotNativeBatchResetIfDrained(void);
 
 // Shared argument-home proof, used only by the value-aware lowerers.

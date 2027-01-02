@@ -453,12 +453,13 @@ U0 AiwniosPrologue(CCmpCtrl *cc,I64 fun_size,CMemberLst *mlst,I64 argc) {
 #ifdef TARGET_E2K
 // Copy only labels that survived optimization, before the compiler frees
 // its misc queue. Keep the payload in the debug allocation, never in text.
-U0 E2kSaveLabels(CCmpCtrl *cc,CDbgInfo **info,U8 *start,U8 *end,I64 bytes)
+U0 E2kSaveLabels(CCmpCtrl *cc,CDbgInfo **info,U8 *start,U8 *end,I64 bytes,CQue *head=NULL)
 {
   CCodeMisc *m;
   CDbgInfo *dbg=*info,*larger;
   I64 old_size,n;
   U8 *p;
+  if (!head) head=&cc->coc.coc_next_misc;
   if (bytes>I32_MAX)
     LexExcept(cc,"E2K label table too large");
   old_size=sizeof(CDbgInfo)+8*(dbg->max_line-dbg->min_line+1);
@@ -469,7 +470,7 @@ U0 E2kSaveLabels(CCmpCtrl *cc,CDbgInfo **info,U8 *start,U8 *end,I64 bytes)
   p=larger(U8 *)+old_size;
   larger->e2k_labels=p;
   larger->e2k_label_bytes=bytes;
-  for (m=cc->coc.coc_next_misc;m!=&cc->coc.coc_next_misc;m=m->next)
+  for (m=head->next;m!=head;m=m->next)
     if (m->type==CMT_GOTO_LABEL && m->str && *m->str &&
         m->addr>=start && m->addr<end) {
       *p(U32 *)++=m->addr-start;
@@ -484,7 +485,6 @@ U0 E2kSaveLabels(CCmpCtrl *cc,CDbgInfo **info,U8 *start,U8 *end,I64 bytes)
 // Batched Native AOT Compilation Queue (matches WASM CL_AotBundle* model).
 //
 #ifndef TARGET_WASM
-#ifndef TARGET_E2K
 class CAOTNativeBatchItem {
   CAOTNativeBatchItem *next;
   CHashFun *fun;
@@ -538,9 +538,23 @@ U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
     nxt=it->next;
     cc->htc.fun=it->fun;
     PrsAlignAOTCode4(cc);
+#ifdef TARGET_E2K
+    I64 e2k_pad=CL_AotNativeBatchPad(it->slot,cc->aotc->rip);
+    while (e2k_pad>=8) {
+      AOTStoreCodeU64(cc,0);
+      e2k_pad-=8;
+    }
+#endif
     it->fun->exe_addr=cc->aotc->rip;
     idx=0;
+#ifdef TARGET_E2K
+    U8 *e2k_text_end=NULL;
+    I64 e2k_label_bytes=0;
+    machine_code=CL_AotNativeBatchPublish(it->acc,it->slot,cc->aotc->rip,&idx,
+                                          it->info ? (&e2k_text_end)(U8 *) : NULL,Fs->code_heap);
+#else
     machine_code=CL_AotNativeBatchPublish(it->acc,it->slot,cc->aotc->rip,&idx,it->dbg_buf,Fs->code_heap);
+#endif
     if (machine_code) {
       nasm=CL_AotAsmRelocCount();
       for (k=0;k<nasm;k++) {
@@ -562,6 +576,13 @@ U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
 #endif
       }
       if (it->info) {
+#ifdef TARGET_E2K
+        if (e2k_text_end<=machine_code || e2k_text_end>machine_code+idx ||
+            ((e2k_text_end-machine_code)&7))
+          LexExcept(cc,"Missing e2k text extent; rebuild the native backend");
+        it->info[0]->body[0]=machine_code;
+        it->info[0]->body[it->max_ln-it->min_ln+1]=e2k_text_end;
+#else
         if (it->dbg_buf && it->reported_min_ln!=I64_MAX && it->reported_min_ln>=it->min_ln) {
           foff=it->reported_min_ln-it->min_ln;
           I64 dbg_src_cnt=it->reported_max_ln-it->reported_min_ln+1;
@@ -572,6 +593,7 @@ U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
         }
         it->info[0]->body[0]=machine_code;
         it->info[0]->body[it->max_ln-it->min_ln+1]=idx+machine_code;
+#endif
       }
       tmpgh=NULL;
       for (misc=it->misc_head.next;misc!=&it->misc_head;misc=misc->next) {
@@ -610,6 +632,11 @@ U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
                        cc->aotc->rip+(misc->addr(U8*)-machine_code),misc->offset);
             }
           }
+#ifdef TARGET_E2K
+        } else if (misc->type==CMT_GOTO_LABEL && it->info && misc->str && *misc->str &&
+                   misc->addr>=machine_code && misc->addr<e2k_text_end) {
+          e2k_label_bytes+=5+StrLen(misc->str);
+#endif
         } else if (misc->addr!=INVALID_PTR && misc->type==CMT_LABEL && misc->str && !StrNCmp("0x",misc->str,2)) {
           EmitAbsAddr(cc,misc->addr,machine_code);
           tmpimm=Str2I64(misc->str);
@@ -623,10 +650,16 @@ U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
           }
         }
       }
+#ifdef TARGET_E2K
+      if (e2k_label_bytes)
+        E2kSaveLabels(cc,it->info,machine_code,e2k_text_end,e2k_label_bytes,&it->misc_head);
+#endif
       AOTStoreCodeBuf(cc,machine_code,idx);
       Free(machine_code);
     }
+#ifndef TARGET_E2K
     Free(it->dbg_buf);
+#endif
     Free(it->stat_nam);
     QueInit(&tmp_coc.coc_next_misc);
     if (it->misc_head.next!=&it->misc_head) {
@@ -642,7 +675,6 @@ U0 AOTNativeBatchFlush(CCmpCtrl *cc) {
   cc->htc.fun=saved_fun;
   CL_AotNativeBatchBegin();
 }
-#endif
 #endif
 
 U8 *AiwniosCompile(CCmpCtrl *cc,I64 *res_sz=NULL,CDbgInfo **info=NULL,Bool byte_code=FALSE) {
@@ -1088,7 +1120,6 @@ next_raw:;
     CL_AotSlotReset();
 #endif
 #ifndef TARGET_WASM
-#ifndef TARGET_E2K
   if ((cc->flags&CCF_AOT_COMPILE) && cc->htc.fun && cc->aot_depth==1 &&
       !aiwn_asm_blobs_n && !cc->pass_trace && !byte_code &&
       CL_AotNativeBatchActive()) {
@@ -1107,7 +1138,9 @@ next_raw:;
       nbi->min_ln=cc->min_line;
       nbi->max_ln=cc->max_line;
       nbi->info=info;
+#ifndef TARGET_E2K
       nbi->dbg_buf=aiwnios_dbg_info;
+#endif
       QueInit(&nbi->misc_head);
       if (cc->coc.coc_next_misc!=&cc->coc.coc_next_misc) {
         nbi->misc_head.next=cc->coc.coc_next_misc;
@@ -1127,7 +1160,6 @@ next_raw:;
       return NULL;
     }
   }
-#endif
 #endif
     machine_code=__HC_Compile(acc,&idx,aiwnios_dbg_info,Fs->code_heap);
 

@@ -1617,12 +1617,14 @@ int64_t HwSortPairs(uint64_t *pairs, int64_t n, int64_t desc) {
 /* SIMD-accelerated depth-buffered horizontal & vertical spans for GrHLine / GrVLine.
  * Handles solid (c0==c1), checkerboard dither (c0!=c1), ROPB_EQU/ROPB_MONO, and ROPB_XOR
  * across x86-64 (SSE2/AVX2), AArch64 (NEON), s390x (VX), RV64, E2K, and WASM SIMD128. */
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(__e2k__)
+#if defined(__GNUC__) || defined(__clang__)
+#  if !defined(__e2k__) || (defined(__iset__) && __iset__ >= 5)
 typedef int32_t  aiwn_gr_v4i32 __attribute__((vector_size(16)));
 typedef uint32_t aiwn_gr_v4u32 __attribute__((vector_size(16)));
 typedef uint64_t aiwn_gr_v2u64 __attribute__((vector_size(16)));
 typedef uint8_t  aiwn_gr_v16u8 __attribute__((vector_size(16)));
-#  define AIWN_GR_HAVE_V4I32 1
+#    define AIWN_GR_HAVE_V4I32 1
+#  endif
 #endif
 
 #if defined(__s390x__) && (defined(__VX__) || defined(__VEC__) || (defined(__ARCH__) && __ARCH__ >= 11))

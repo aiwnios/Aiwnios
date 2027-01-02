@@ -20,14 +20,14 @@
  * whole-app timing do not justify promoting this profile to stock. The
  * proof and scalar fallback are mandatory in both profiles. */
 #ifndef AIWN_E2K_DEFAULT_PACKED
-#if AIWN_E2K_CONFIG_PROFILE == AIWN_E2K_CFG_ALIGNED_AOT_TRIAL
+#if AIWN_E2K_CONFIG_PROFILE == AIWN_E2K_CFG_ALIGNED_AOT_TRIAL || (defined(__iset__) && __iset__ >= 5)
 #define AIWN_E2K_DEFAULT_PACKED 32
 #else
 #define AIWN_E2K_DEFAULT_PACKED 0
 #endif
 #endif
 #ifndef AIWN_E2K_DEFAULT_PACKED_BANKS
-#if AIWN_E2K_CONFIG_PROFILE == AIWN_E2K_CFG_ALIGNED_AOT_TRIAL
+#if AIWN_E2K_CONFIG_PROFILE == AIWN_E2K_CFG_ALIGNED_AOT_TRIAL || (defined(__iset__) && __iset__ >= 5)
 #define AIWN_E2K_DEFAULT_PACKED_BANKS 4
 #else
 #define AIWN_E2K_DEFAULT_PACKED_BANKS 0
@@ -123,6 +123,13 @@
 #define AIWN_E2K_DEFAULT_AAU 1
 #else
 #define AIWN_E2K_DEFAULT_AAU 0
+#endif
+#endif
+#ifndef AIWN_E2K_DEFAULT_T9_BRANCH
+#if defined(__iset__) && __iset__ >= 5
+#define AIWN_E2K_DEFAULT_T9_BRANCH 1
+#else
+#define AIWN_E2K_DEFAULT_T9_BRANCH 0
 #endif
 #endif
 #ifndef AIWN_E2K_DEFAULT_AOT_INLINE

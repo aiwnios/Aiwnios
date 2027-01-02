@@ -260,7 +260,10 @@ U0 E2kCondition(CDoc *doc,I64 cond,Bool merge=FALSE)
     DocPrint(doc,"%%NOT_LOOP_END");
   else if (cond==0x100)
     DocPrint(doc,"%%MLOCK");
-  else
+  else if (cond>=0x120 && cond<0x128) {
+    I64 ci=(cond>>1)&3, ch=ci+(ci>=2);
+    DocPrint(doc,"%%MLOCK || %s%%cmp%d",(cond&1)?"~":"",ch);
+  } else
     DocPrint(doc,"<cond=0x%X>",cond);
 }
 

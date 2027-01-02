@@ -219,9 +219,7 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
       CL_AotSetFunName(cc->aiwn_acc,cc->htc.fun->str);
 #endif
 #ifndef TARGET_WASM
-#ifndef TARGET_E2K
       g_aot_nb_staged=FALSE;
-#endif
 #endif
       r=COCCompile(cc,&size,&cc->htc.fun->dbg_info,NULL);
 #ifdef TARGET_WASM
@@ -229,18 +227,11 @@ U0 PrsFun(CCmpCtrl *cc,CHashClass *tmp_return,U8 *name,I64 fsp_flags)
        (bundle base + ordinal).  Do NOT store it in exe_addr: the compiler
        itself reads exe_addr through HashVal() while it is still running. */
 #else
-#ifdef TARGET_E2K
-    if (r) {
-      AOTStoreCodeBuf(cc,r(U8 *),size);
-      Free(r);
-    }
-#else
     if (!g_aot_nb_staged && r) {
       AOTStoreCodeBuf(cc,r(U8 *),size);
       Free(r);
     }
     g_aot_nb_staged=FALSE;
-#endif
 #endif
 // Short calls are resolved once at the end of CmpBuf (FillInShortCalls
     // there), not after every function: the per-function call rescanned the
@@ -1116,10 +1107,8 @@ CmpFixUpJITAsm(cc,tmpaot);
 #endif
 #ifdef PRS_ASM_BLK
 #ifndef TARGET_WASM
-#ifndef TARGET_E2K
 		    if ((cc->flags&CCF_AOT_COMPILE) && cc->aot_depth==1)
 		      AOTNativeBatchFlush(cc);
-#endif
 #endif
 		    if (tmpaot=PrsAsmBlk(cc)) {
 		      //If we are not in a function,we will jump past the assembly block

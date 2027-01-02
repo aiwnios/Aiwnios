@@ -986,7 +986,7 @@ static int64_t STK_CL_AotSlotCount(int64_t *stk) { (void)stk; return (int64_t)CL
 static int64_t STK_CL_AotSlotName(int64_t *stk) { return (int64_t)(uintptr_t)CL_AotSlotName((int)stk[0]); }
 static int64_t STK_CL_AotSlotAddress(int64_t *stk) { return (int64_t)(uintptr_t)CL_AotSlotAddress((int)stk[0]); }
 #endif
-#if !AIWN_ARCH_WASM && !defined(AIWN_WASM_HCRT) && !AIWN_ARCH_E2K
+#if !AIWN_ARCH_WASM && !defined(AIWN_WASM_HCRT)
 static int64_t STK_CL_AotNativeBatchBegin(int64_t *stk) { (void)stk; CL_AotNativeBatchBegin(); return 0; }
 static int64_t STK_CL_AotNativeBatchActive(int64_t *stk) { (void)stk; return CL_AotNativeBatchActive(); }
 static int64_t STK_CL_AotNativeBatchStage(int64_t *stk) {
@@ -998,6 +998,9 @@ static int64_t STK_CL_AotNativeBatchPublish(int64_t *stk) {
       (CCmpCtrl *)(uintptr_t)stk[0], stk[1], stk[2],
       (int64_t *)(uintptr_t)stk[3], (char **)(uintptr_t)stk[4],
       (CHeapCtrl *)(uintptr_t)stk[5]);
+}
+static int64_t STK_CL_AotNativeBatchPad(int64_t *stk) {
+  return CL_AotNativeBatchPad(stk[0], stk[1]);
 }
 static int64_t STK_CL_AotNativeBatchDiscard(int64_t *stk) { (void)stk; CL_AotNativeBatchDiscard(); return 0; }
 #endif
@@ -1374,12 +1377,13 @@ static void RegisterBootSymbolsOnce(void) {
 #endif
       BS("CL_AotSetFunName", STK_CL_AotSetFunName, 2),
       BS("CL_AirInlineScope", AiwnAotInlineScope, 2),
-#if !AIWN_ARCH_WASM && !defined(AIWN_WASM_HCRT) && !AIWN_ARCH_E2K
+#if !AIWN_ARCH_WASM && !defined(AIWN_WASM_HCRT)
       BS("CL_AotNativeBatchBegin", STK_CL_AotNativeBatchBegin, 0),
       BS("CL_AotNativeBatchActive", STK_CL_AotNativeBatchActive, 0),
       BS("CL_AotNativeBatchStage", STK_CL_AotNativeBatchStage, 3),
       BS("CL_AotNativeBatchCompileAll", STK_CL_AotNativeBatchCompileAll, 0),
       BS("CL_AotNativeBatchPublish", STK_CL_AotNativeBatchPublish, 6),
+      BS("CL_AotNativeBatchPad", STK_CL_AotNativeBatchPad, 2),
       BS("CL_AotNativeBatchDiscard", STK_CL_AotNativeBatchDiscard, 0),
 #endif
       BS("CL_AotAsmRelocCount", STK_CL_AotAsmRelocCount, 0),

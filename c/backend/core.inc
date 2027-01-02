@@ -204,6 +204,26 @@ static AiwnEnv aiwn_env_snapshot(void) {
         DO(ARRAY_LEN(e2k_flags),
            if (aiwn_e2k_env_bool(e2k_flags[i].name, e2k_flags[i].def))
              f |= e2k_flags[i].bit);
+        /* Type-9 ctcond (%MLOCK || [~]%cmpN) runs natively on real Elbrus
+         * silicon (v3..v6, relcc2 predicates.md:433) but hits a TCG crash in
+         * community qemu-e2k (translate.c:6032). Auto-detect real silicon via
+         * /proc/cpuinfo; explicit AIWN_E2K_T9_BRANCH=0/1 always overrides. */
+        int t9_def = 0;
+        if (AIWN_E2K_DEFAULT_T9_BRANCH) {
+          FILE *ci = fopen("/proc/cpuinfo", "rb");
+          if (ci) {
+            char buf[512];
+            size_t nr = fread(buf, 1, sizeof(buf) - 1, ci);
+            fclose(ci);
+            buf[nr] = '\0';
+            if (strstr(buf, "Elbrus") || strstr(buf, "E8C") ||
+                strstr(buf, "E16C") || strstr(buf, "E2C") ||
+                strstr(buf, "E12C") || strstr(buf, "MCST"))
+              t9_def = 1;
+          }
+        }
+        if (aiwn_e2k_env_bool("AIWN_E2K_T9_BRANCH", t9_def))
+          f |= AIR_E2K_OPT_T9_BRANCH;
         const char *sched_opt = getenv("AIWN_E2K_SCHED_LEVEL");
         int lvl = AIWN_E2K_DEFAULT_SCHED_LEVEL;
         if (sched_opt && *sched_opt) {

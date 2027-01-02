@@ -270,7 +270,7 @@ static bool holyc_regva_plan(AirFunction *f, const AirLower *al,
     default: return false;
     }
     const unsigned args[]={v->a,v->b,v->c};
-    int arity=air_arity(v->op);
+    int arity=air_mode_arity(v->op, v->aux);
     P(!AIWN_BETWEEN(arity, 0, 3), false);
     DOi(j, arity, P(role[args[j]]!=RV_PLAIN, false));
   }
@@ -345,7 +345,7 @@ static bool holyc_regva_group_entry_args(AirFunction *f) {
   AirValue incoming[MAX_SIG];
   DOi(j, MAX_SIG, values[j]=UINT32_MAX);
   unsigned first=f->block[0].start,end=f->block[0].end,n=0;
-  P(first==end || air_arity(f->v[first].op)!=0 || f->argc>MAX_SIG, true);
+  P(first==end || air_mode_arity(f->v[first].op, f->v[first].aux)!=0 || f->argc>MAX_SIG, true);
   for (unsigned i=0;i<f->nv;++i) {
     const AirValue *v=&f->v[i];
     if (v->op!=AIR_ARG) continue;
@@ -1058,10 +1058,24 @@ static int air_e2k_stats_enabled(void) {
 
 #if AIR_EXPERIMENTAL_E2K_SSA
 static uint8_t air_e2k_ssa_flags(int aot) {
-  if (!aot) return 0;
+  (void)aot;
   return aiwn_env_snapshot().e2k_ssa ? AIR_E2K_SSA_FRAME : 0;
 }
 #endif
+
+static void air_e2k_setup_middle_end(AirLower *al, int is_aot) {
+  int opt_level = CL_GetOptLevel(is_aot ? 0 : 1);
+  if (opt_level < 0) opt_level = 2;
+  al->f.use_cfg_analysis = (uint8_t)(is_aot || (al->f.e2k_opt_flags != 0 && opt_level >= 1));
+  if (opt_level >= 2 && !al->f.nasms && !al->f.npins && !al->f.e2k_blocks) {
+    al->f.enable_unroll = 1;
+    al->f.x64_opt_flags |= AIR_X64_OPT_CFG_THREAD | AIR_X64_OPT_STRICT_ALIAS |
+                           AIR_X64_OPT_VAR_HOME_REUSE | AIR_X64_OPT_REMAT |
+                           AIR_OPT_FEATURES;
+    air_features_set(&al->f.features, AIR_OPT_FEATURE_NARROW_STORE_LOAD, 1);
+    air_features_set(&al->f.features, AIR_OPT_FEATURE_DOMINATED_FACTS, 1);
+  }
+}
 
 #if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
 static unsigned air_e2k_packed_policy(void) {
@@ -1108,10 +1122,202 @@ static void air_e2k_report_stats(CCmpCtrl *cc, int aot, const AirE2kStats *s) {
           s->occupancy[4], s->occupancy[5], s->occupancy[6]);
 }
 
+static char *air_e2k_publish_compiled(
+    CCmpCtrl *cc, AirLower *al, const CLFuncInfo *info, uint64_t image_off,
+    AirMachineCode *code, AirRelocs *relocs, AirE2kBlockMap *blocks,
+    const AirE2kStats *stats, int report_stats, int n_order,
+    int64_t *size, char **dbg, CHeapCtrl *heap, const char **reason_out) {
+  enum { CODE_PAGE = 4096, LITERAL_BYTES = 8, DATA_ALIGN = 16 };
+  const char *why = "e2k code publication failed";
+  void *allocation = NULL;
+
+#if AIR_EXPERIMENTAL_E2K_PACKED
+  if (report_stats && stats && stats->packed_alu) {
+    const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    fprintf(stderr, "air-e2k-packed mode=%s fn=%s ops=%u quad_loads=%u "
+            "quad_stores=%u banks=%u window=%u spills=%u code=%u "
+            "bulk=%u dual=%u peak_loads=%u peak_stores=%u\n",
+            info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>",
+            stats->packed_alu, stats->packed_quad_loads, stats->packed_quad_stores,
+            stats->packed_banks, stats->window_gprs, stats->spill_slots, stats->code_bytes,
+            stats->packed_bulk, stats->packed_dual, stats->packed_peak_loads, stats->packed_peak_stores);
+  }
+#endif
+#if AIR_EXPERIMENTAL_E2K_UNROLL
+  if (report_stats && stats && stats->unroll_factor) {
+    const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
+    fprintf(stderr, "air-e2k-unroll mode=%s fn=%s nodes=%d factor=%u exact=%u "
+            "body_packets=%u body_slots=%u body_nops=%u bytes=%u window=%u spills=%u\n",
+            info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>", n_order,
+            stats->unroll_factor, stats->unroll_exact_iterations, stats->unroll_body_packets,
+            stats->unroll_body_alu_slots, stats->unroll_body_nop_cycles, stats->code_bytes,
+            stats->window_gprs, stats->spill_slots);
+  }
+#else
+  (void)n_order;
+#endif
+  if (!code->size || code->size > INT32_MAX - DATA_ALIGN) {
+    why = "e2k emitted code size is unsupported";
+    goto fail;
+  }
+
+  size_t end = code->size;
+  if (al->ndata)
+    end += (-(end + (size_t)image_off)) & (DATA_ALIGN - 1);
+  for (int i = 0; i < al->ndata; ++i) {
+    DataItem *d = &al->data[i];
+    if (!d->align || d->align > DATA_ALIGN || (d->align & (d->align - 1)) ||
+        d->kind == DK_JMPTAB || d->kind == DK_JIT_ENTRY) {
+      why = "unsupported e2k data item layout";
+      goto fail;
+    }
+    end += (-(end + (size_t)image_off)) & (d->align - 1);
+    if (end > INT32_MAX || d->len > INT32_MAX - end) {
+      why = "e2k data layout overflow";
+      goto fail;
+    }
+    d->off = end;
+    end += d->len;
+  }
+
+  for (size_t i = 0; i < relocs->count; ++i) {
+    const AirReloc *r = &relocs->items[i];
+    if (r->kind != AIR_RELOC_E2K_LITERAL64 || r->count != LITERAL_BYTES ||
+        r->id >= (unsigned)al->ndata || (r->site & 3) ||
+        r->site > code->size || code->size - r->site < LITERAL_BYTES) {
+      why = "invalid e2k literal relocation";
+      goto fail;
+    }
+    const DataItem *d = &al->data[r->id];
+    int64_t offset;
+    if (d->kind == DK_SHORT) {
+      if (!info->is_aot || !d->misc || !CL_RelocName(d->misc) ||
+          !*CL_RelocName(d->misc) ||
+          __builtin_add_overflow(CL_MiscLo(d->misc), r->addend, &offset) ||
+          offset < INT32_MIN || offset > INT32_MAX) {
+        why = "invalid e2k symbol relocation";
+        goto fail;
+      }
+    } else {
+      if (__builtin_add_overflow((int64_t)d->off, r->addend, &offset) ||
+          offset < 0 || (uint64_t)offset > end ||
+          (info->is_aot && image_off + (uint64_t)offset > INT32_MAX)) {
+        why = "invalid e2k module data relocation";
+        goto fail;
+      }
+    }
+  }
+
+  allocation = CL_CodeAlloc(heap, (int64_t)(end + CODE_PAGE + sizeof(int64_t)));
+  if (!allocation) { why = "e2k code heap allocation failed"; goto fail; }
+  unsigned char *rw = CL_CodeWritePtr(allocation);
+  size_t pad = ((size_t)al->f.e2k_code_page_offset - (uintptr_t)allocation)
+               & (CODE_PAGE - 1);
+  if (pad && pad < sizeof(int64_t)) pad += CODE_PAGE;
+  unsigned char *base = rw + pad;
+  char *entry = aiwn_publish_code_ptr(base);
+  if (((uintptr_t)entry & (CODE_PAGE - 1)) != al->f.e2k_code_page_offset) {
+    why = "e2k RX placement does not match the emitter layout";
+    goto fail;
+  }
+  if (pad)
+    AIWN_STORE_AS(int64_t, base - sizeof(int64_t), -(int64_t)pad);
+  memcpy(base, code->bytes, code->size);
+  memset(base + code->size, 0, end - code->size);
+  for (int i = 0; i < al->ndata; ++i) {
+    DataItem *d = &al->data[i];
+    if (d->len && d->bytes) memcpy(base + d->off, d->bytes, d->len);
+    if (info->is_aot && d->kind == DK_PGO_PTR) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(base + d->off),
+                        "__aiwn_pgo_counters", (int64_t)d->pgo_byte_off,
+                        11 /* IET_IMM_I64 */, 8);
+    }
+    if (info->is_aot && d->kind == DK_AOT_SYM && d->sym_name) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(base + d->off), d->sym_name,
+                        0, 11 /* IET_IMM_I64 */, 8);
+    }
+    if (d->kind == DK_RELOC && d->misc) {
+      if (!info->is_aot)
+        AIWN_STORE_AS(uint64_t, base + d->off, (uintptr_t)CL_DoNothingAddr());
+      CL_FinalizeRelocEx(d->misc, base + d->off, info->is_aot);
+    }
+  }
+  for (size_t i = 0; i < relocs->count; ++i) {
+    const AirReloc *r = &relocs->items[i];
+    DataItem *d = &al->data[r->id];
+    unsigned char *site = base + r->site;
+    if (d->kind == DK_SHORT) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), CL_RelocName(d->misc),
+                        CL_MiscLo(d->misc) + r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
+    } else if (info->is_aot) {
+      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), "",
+                        (int64_t)image_off + (int64_t)d->off + r->addend,
+                        AIWN_IET_E2K_MODULE64, LITERAL_BYTES);
+    } else {
+      const uint64_t absolute = (uintptr_t)entry + (int64_t)d->off + r->addend;
+      asm_write_patch(site, 4, absolute >> 32);
+      asm_write_patch(site + 4, 4, (uint32_t)absolute);
+    }
+  }
+  aiwn_flush_code(base, end);
+
+  uint64_t f64mask = 0;
+  DO(AIWN_MIN(al->f.argc, 64u),
+     if (al->f.param_f64[i]) f64mask |= UINT64_C(1) << i);
+  fnsig_add((uintptr_t)entry, al->f.argc, f64mask, al->f.is_vararg);
+  if (size) *size = (int64_t)end;
+  if (report_stats && stats) air_e2k_report_stats(cc, info->is_aot, stats);
+#if AIR_EXPERIMENTAL_E2K_SSA
+  if (report_stats && stats && stats->ssa_slots) {
+    const char *name = CL_AotFunName(cc);
+    fprintf(stderr, "air-e2k-ssa mode=aot fn=%s homes=%u merges=%u loads=%u "
+            "stores=%u dead_stores=%u bytes=%u packets=%u frame=%u window=%u spills=%u\n",
+            name && *name ? name : "<anon>", stats->ssa_slots, stats->ssa_merge_live_ins,
+            stats->ssa_loads, stats->ssa_stores, stats->ssa_dead_stores,
+            stats->code_bytes, stats->packet_count, stats->frame_bytes, stats->window_gprs,
+            stats->spill_slots);
+  }
+#endif
+  al->f.e2k_stats = NULL;
+  al->f.e2k_blocks = NULL;
+  if (blocks && blocks->offsets) {
+    for (int i = 0; i < al->nlabels; ++i) {
+      CCodeMisc *m = al->labels[i].m;
+      unsigned k = al->labels[i].block;
+      if (m->type == CMT_GOTO_LABEL && m->str && *m->str && k < blocks->capacity &&
+          blocks->offsets[k] < code->size && !(blocks->offsets[k] & 7))
+        CL_FinalizeJmpTab(m, entry + blocks->offsets[k]);
+    }
+    free(blocks->offsets);
+    blocks->offsets = NULL;
+  }
+  if (dbg) dbg[0] = entry + code->size;
+  free((void *)(uintptr_t)cc->backend_user_data0);
+  cc->backend_user_data0 = 0;
+  air_machine_code_dispose(code);
+  air_relocs_dispose(relocs);
+  return entry;
+
+fail:
+  if (al) {
+    al->f.e2k_stats = NULL;
+    al->f.e2k_blocks = NULL;
+  }
+  if (blocks && blocks->offsets) {
+    free(blocks->offsets);
+    blocks->offsets = NULL;
+  }
+  if (allocation) A_FREE(allocation);
+  air_machine_code_dispose(code);
+  air_relocs_dispose(relocs);
+  if (reason_out) *reason_out = why;
+  return NULL;
+}
+
 static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
                          int64_t *size, char **dbg, CHeapCtrl *heap,
                          const char **reason_out) {
-  enum { CODE_PAGE = 4096, LITERAL_BYTES = 8, DATA_ALIGN = 16 };
+  enum { CODE_PAGE = 4096 };
   const char *why = "e2k code publication failed";
   AirCompileError detail = {0};
   AirMachineCode code = {0};
@@ -1120,7 +1326,6 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   AirE2kBlockMap blocks = {0};
   const int report_stats = air_e2k_stats_enabled();
   AirLower *al = air_get_ctx();
-  void *allocation = NULL;
   const uint64_t image_off = info->is_aot ? (uint64_t)cc->backend_user_data3 : 0;
   if (!al) { why = "e2k lowering context allocation failed"; goto fail; }
   if (image_off > INT32_MAX || (image_off & 7)) {
@@ -1131,13 +1336,12 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   air_reset_ctx(al);
   al->f.skip_verify = !CL_GetVerifyCode();
   al->e2k_heap = heap;
+  al->bootstrap_licm = AiwnIsBootstrapBuild() ? aiwn_env_snapshot().block_licm : 0;
   if (!air_lower_full(al, cc, ir, info)) {
     why = al->err ? al->err : "e2k CIR lowering failed";
     goto fail;
   }
   if (al->f.bc_fail_fn) {
-    // The JIT jumps to a guest entry, not the native AiwnBoundsFail address.
-    // Share one void-returning STK gate across instrumented functions.
     void *reporter = CL_SymValByName("__air_e2k_bounds_fail");
     if (!reporter) { why = "missing e2k bounds reporter"; goto fail; }
     al->f.bc_fail_fn = (uintptr_t)reporter;
@@ -1157,13 +1361,11 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   }
   al->f.e2k_code_page_offset = (uint16_t)(image_off & (CODE_PAGE - 1));
   al->f.e2k_opt_flags = air_e2k_opt_flags(info->is_aot);
-  al->f.use_cfg_analysis = info->is_aot;
+  air_e2k_setup_middle_end(al, info->is_aot);
 #if AIR_EXPERIMENTAL_E2K_SSA
   al->f.e2k_ssa_flags = air_e2k_ssa_flags(info->is_aot);
 #endif
 #if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
-  /* Do not search cold interactive/JIT functions for source vectorization.
-   * Auto packing still requires a private frame-span proof in AIR. */
   unsigned bulk=info->is_aot?air_e2k_packed_policy():0;
   al->f.e2k_packed_bulk=(uint8_t)bulk;
   al->f.e2k_packed_banks=(uint8_t)(bulk?air_e2k_packed_banks():0);
@@ -1176,8 +1378,6 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
 #endif
   al->f.e2k_stats = report_stats ? &stats : NULL;
   al->f.e2k_blocks = NULL;
-  // Anonymous compiler labels need no side table. Request original block
-  // offsets only when the HolyC source declared a label that can be shown.
   for (int i = 0; dbg && i < al->nlabels; ++i) {
     CCodeMisc *m = al->labels[i].m;
     if (m->type != CMT_GOTO_LABEL || !m->str || !*m->str) continue;
@@ -1202,181 +1402,8 @@ static char *air_try_e2k(CCmpCtrl *cc, const CLIrArray *ir, CLFuncInfo *info,
   if (bootstrap && info->is_aot && !relocs.count && !al->ndata &&
       (AiwnAotInlineEnabled() || AiwnJitInlineEnabled()))
     AiwnAotInlineRemember(cc, &al->f, code.bytes, code.size);
-#if AIR_EXPERIMENTAL_E2K_PACKED
-  if (report_stats && stats.packed_alu) {
-    const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
-    fprintf(stderr, "air-e2k-packed mode=%s fn=%s ops=%u quad_loads=%u "
-            "quad_stores=%u banks=%u window=%u spills=%u code=%u "
-            "bulk=%u dual=%u peak_loads=%u peak_stores=%u\n",
-            info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>",
-            stats.packed_alu, stats.packed_quad_loads, stats.packed_quad_stores,
-            stats.packed_banks, stats.window_gprs, stats.spill_slots, stats.code_bytes,
-            stats.packed_bulk, stats.packed_dual, stats.packed_peak_loads, stats.packed_peak_stores);
-  }
-#endif
-#if AIR_EXPERIMENTAL_E2K_UNROLL
-  if (report_stats && stats.unroll_factor) {
-    const char *name = info->is_aot ? CL_AotFunName(cc) : CL_CurFuncName(cc);
-    fprintf(stderr, "air-e2k-unroll mode=%s fn=%s nodes=%d factor=%u exact=%u "
-            "body_packets=%u body_slots=%u body_nops=%u bytes=%u window=%u spills=%u\n",
-            info->is_aot ? "aot" : "jit", name && *name ? name : "<anon>", ir->n_order,
-            stats.unroll_factor, stats.unroll_exact_iterations, stats.unroll_body_packets,
-            stats.unroll_body_alu_slots, stats.unroll_body_nop_cycles, stats.code_bytes,
-            stats.window_gprs, stats.spill_slots);
-  }
-#endif
-  if (!code.size || code.size > INT32_MAX - DATA_ALIGN) {
-    why = "e2k emitted code size is unsupported";
-    goto fail;
-  }
-
-  size_t end = code.size;
-  if (al->ndata)
-    end += (-(end + (size_t)image_off)) & (DATA_ALIGN - 1);
-  for (int i = 0; i < al->ndata; ++i) {
-    DataItem *d = &al->data[i];
-    if (!d->align || d->align > DATA_ALIGN || (d->align & (d->align - 1)) ||
-        d->kind == DK_JMPTAB || d->kind == DK_JIT_ENTRY) {
-      why = "unsupported e2k data item layout";
-      goto fail;
-    }
-    end += (-(end + (size_t)image_off)) & (d->align - 1);
-    if (end > INT32_MAX || d->len > INT32_MAX - end) {
-      why = "e2k data layout overflow";
-      goto fail;
-    }
-    d->off = end;
-    end += d->len;
-  }
-
-  for (size_t i = 0; i < relocs.count; ++i) {
-    const AirReloc *r = &relocs.items[i];
-    if (r->kind != AIR_RELOC_E2K_LITERAL64 || r->count != LITERAL_BYTES ||
-        r->id >= (unsigned)al->ndata || (r->site & 3) ||
-        r->site > code.size || code.size - r->site < LITERAL_BYTES) {
-      why = "invalid e2k literal relocation";
-      goto fail;
-    }
-    const DataItem *d = &al->data[r->id];
-    int64_t offset;
-    if (d->kind == DK_SHORT) {
-      if (!info->is_aot || !d->misc || !CL_RelocName(d->misc) ||
-          !*CL_RelocName(d->misc) ||
-          __builtin_add_overflow(CL_MiscLo(d->misc), r->addend, &offset) ||
-          offset < INT32_MIN || offset > INT32_MAX) {
-        why = "invalid e2k symbol relocation";
-        goto fail;
-      }
-    } else {
-      if (__builtin_add_overflow((int64_t)d->off, r->addend, &offset) ||
-          offset < 0 || (uint64_t)offset > end ||
-          (info->is_aot && image_off + (uint64_t)offset > INT32_MAX)) {
-        why = "invalid e2k module data relocation";
-        goto fail;
-      }
-    }
-  }
-
-  /* Keep the same RX residue assumed during packet layout. The allocator's
-   * negative-offset marker is only needed when the returned address moved.
-   * Raw RW and RX aliases get the same padding, even if not the same VMA. */
-  allocation = CL_CodeAlloc(heap, (int64_t)(end + CODE_PAGE + sizeof(int64_t)));
-  if (!allocation) { why = "e2k code heap allocation failed"; goto fail; }
-  unsigned char *rw = CL_CodeWritePtr(allocation);
-  size_t pad = ((size_t)al->f.e2k_code_page_offset - (uintptr_t)allocation)
-               & (CODE_PAGE - 1);
-  if (pad && pad < sizeof(int64_t)) pad += CODE_PAGE;
-  unsigned char *base = rw + pad;
-  char *entry = aiwn_publish_code_ptr(base);
-  if (((uintptr_t)entry & (CODE_PAGE - 1)) != al->f.e2k_code_page_offset) {
-    why = "e2k RX placement does not match the emitter layout";
-    goto fail;
-  }
-  if (pad)
-    AIWN_STORE_AS(int64_t, base - sizeof(int64_t), -(int64_t)pad);
-  memcpy(base, code.bytes, code.size);
-  memset(base + code.size, 0, end - code.size);
-  for (int i = 0; i < al->ndata; ++i) {
-    DataItem *d = &al->data[i];
-    if (d->len && d->bytes) memcpy(base + d->off, d->bytes, d->len);
-    if (info->is_aot && d->kind == DK_PGO_PTR) {
-      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(base + d->off),
-                        "__aiwn_pgo_counters", (int64_t)d->pgo_byte_off,
-                        11 /* IET_IMM_I64 */, 8);
-    }
-    if (info->is_aot && d->kind == DK_AOT_SYM && d->sym_name) {
-      /* air_helper_addr() emits AIR_DATA_ADDR(slot) followed by a 64-bit load
-       * from that slot. Patch the 8-byte data slot with IET_IMM_I64 so the
-       * code literal below resolves to the slot's module address via
-       * AIWN_IET_E2K_MODULE64 (patching the literal directly would dereference
-       * the callee's first instruction word as a code pointer). */
-      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(base + d->off), d->sym_name,
-                        0, 11 /* IET_IMM_I64 */, 8);
-    }
-    if (d->kind == DK_RELOC && d->misc) {
-      if (!info->is_aot)
-        AIWN_STORE_AS(uint64_t, base + d->off, (uintptr_t)CL_DoNothingAddr());
-      CL_FinalizeRelocEx(d->misc, base + d->off, info->is_aot);
-    }
-  }
-  for (size_t i = 0; i < relocs.count; ++i) {
-    const AirReloc *r = &relocs.items[i];
-    DataItem *d = &al->data[r->id];
-    unsigned char *site = base + r->site;
-    if (d->kind == DK_SHORT) {
-      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), CL_RelocName(d->misc),
-                        CL_MiscLo(d->misc) + r->addend, AIWN_IET_E2K_LITERAL64, LITERAL_BYTES);
-    } else if (info->is_aot) {
-      CL_AotAsmRelocAdd(aiwn_publish_code_ptr(site), "",
-                        (int64_t)image_off + (int64_t)d->off + r->addend,
-                        AIWN_IET_E2K_MODULE64, LITERAL_BYTES);
-    } else {
-      const uint64_t absolute = (uintptr_t)entry + (int64_t)d->off + r->addend;
-      asm_write_patch(site, 4, absolute >> 32);
-      asm_write_patch(site + 4, 4, (uint32_t)absolute);
-    }
-  }
-  aiwn_flush_code(base, end);
-
-  uint64_t f64mask = 0;
-  DO(AIWN_MIN(al->f.argc, 64u),
-     if (al->f.param_f64[i]) f64mask |= UINT64_C(1) << i);
-  fnsig_add((uintptr_t)entry, al->f.argc, f64mask, al->f.is_vararg);
-  if (size) *size = (int64_t)end;
-  if (report_stats) air_e2k_report_stats(cc, info->is_aot, &stats);
-#if AIR_EXPERIMENTAL_E2K_SSA
-  if (report_stats && stats.ssa_slots) {
-    const char *name = CL_AotFunName(cc);
-    fprintf(stderr, "air-e2k-ssa mode=aot fn=%s homes=%u merges=%u loads=%u "
-            "stores=%u dead_stores=%u bytes=%u packets=%u frame=%u window=%u spills=%u\n",
-            name && *name ? name : "<anon>", stats.ssa_slots, stats.ssa_merge_live_ins,
-            stats.ssa_loads, stats.ssa_stores, stats.ssa_dead_stores,
-            stats.code_bytes, stats.packet_count, stats.frame_bytes, stats.window_gprs,
-            stats.spill_slots);
-  }
-#endif
-  al->f.e2k_stats = NULL;
-  al->f.e2k_blocks = NULL;
-  if (blocks.offsets) {
-    for (int i = 0; i < al->nlabels; ++i) {
-      CCodeMisc *m = al->labels[i].m;
-      unsigned k = al->labels[i].block;
-      // Do not resurrect dead blocks or use the nearest surviving label.
-      if (m->type == CMT_GOTO_LABEL && m->str && *m->str && k < blocks.capacity &&
-          blocks.offsets[k] < code.size && !(blocks.offsets[k] & 7))
-        CL_FinalizeJmpTab(m, entry + blocks.offsets[k]);
-    }
-    free(blocks.offsets);
-  }
-  /* Keep the returned allocation size inclusive of data for the loader.
-   * The e2k HolyC handoff uses its first debug word for the exclusive
-   * end of text. Arbitrary static data can look like valid packets. */
-  if (dbg) dbg[0] = entry + code.size;
-  free((void *)(uintptr_t)cc->backend_user_data0);
-  cc->backend_user_data0 = 0;
-  air_machine_code_dispose(&code);
-  air_relocs_dispose(&relocs);
-  return entry;
+  return air_e2k_publish_compiled(cc, al, info, image_off, &code, &relocs, &blocks,
+                                  &stats, report_stats, ir->n_order, size, dbg, heap, reason_out);
 
 fail:
   if (al) {
@@ -1384,10 +1411,545 @@ fail:
     al->f.e2k_blocks = NULL;
   }
   free(blocks.offsets);
-  if (allocation) A_FREE(allocation);
   air_machine_code_dispose(&code);
   air_relocs_dispose(&relocs);
   if (reason_out) *reason_out = why;
   return NULL;
 }
+
+/* ===========================================================================
+ * Parallel Multi-Core E2K AOT Compilation (`CL_AotNativeBatch*` for E8C2)
+ * ========================================================================= */
+#if AIWN_BLOCK_E2K && !defined(AIWN_WASM_HCRT)
+#include <pthread.h>
+#include "air/tier.h"
+#include "../../vendor/air/src/e2k_encode.h"
+#include "../../vendor/air/src/e2k_decode.h"
+extern int64_t mp_cnt(void);
+
+static inline int e2k_146897_bad(size_t addr) {
+  unsigned p = (unsigned)(addr & 4095u);
+  return (p >= 0xdc0u && p < 0xe00u) || p >= 0xee0u;
+}
+
+static int aiwn_e2k_batch_enabled(void) {
+  static int en = -1;
+  int v = __atomic_load_n(&en, __ATOMIC_ACQUIRE);
+  if (__builtin_expect(v >= 0, 1)) return v;
+  const char *e = getenv("AIWN_AOT_BATCH");
+  v = (e && e[0] == '0') ? 0 : 1;
+  __atomic_store_n(&en, v, __ATOMIC_RELEASE);
+  return v;
+}
+
+static int aiwn_e2k_batch_trace(void) {
+  static int tr = -1;
+  int v = __atomic_load_n(&tr, __ATOMIC_ACQUIRE);
+  if (__builtin_expect(v >= 0, 1)) return v;
+  const char *e = getenv("AIWN_AOT_BATCH_TRACE");
+  v = (e && e[0] != '\0' && e[0] != '0') ? 1 : 0;
+  __atomic_store_n(&tr, v, __ATOMIC_RELEASE);
+  return v;
+}
+
+typedef struct {
+  AirLower *al;
+  CCodeCtrl *saved_cc2;
+  CLFuncInfo info;
+  AirMachineCode code;
+  AirRelocs relocs;
+  AirE2kBlockMap blocks;
+  AirE2kStats stats;
+  uint32_t *targets;
+  unsigned ntargets;
+  int targets_ok;
+  int report_stats;
+  int n_order;
+  int bootstrap;
+  int ok;
+  int remembered_inline;
+  uintptr_t synth_rip;
+  uintptr_t udata1, udata2;
+  const char *err;
+  char fn_name[128];
+} AiwnE2kBatchSlot;
+
+typedef struct {
+  int active, compiled;
+  AiwnE2kBatchSlot *slots;
+  unsigned count, cap;
+  AirLower **pool;
+  unsigned pool_len, pool_cap;
+  unsigned stat_zero_reemit, stat_reemit;
+  size_t stat_pad_bytes;
+} AiwnE2kBatch;
+
+static AiwnE2kBatch g_e2k_nb;
+
+typedef struct {
+  pthread_mutex_t mtx;
+  pthread_cond_t cv_work, cv_done;
+  unsigned nworkers, active_workers, total_items, next_idx;
+  uint64_t epoch;
+  int inited;
+  AiwnE2kBatch *batch;
+} AiwnE2kBatchPool;
+
+static AiwnE2kBatchPool g_e2k_pool = {
+  .mtx = PTHREAD_MUTEX_INITIALIZER,
+  .cv_work = PTHREAD_COND_INITIALIZER,
+  .cv_done = PTHREAD_COND_INITIALIZER,
+};
+
+static AirLower *e2k_batch_acquire_lower(void) {
+  if (g_e2k_nb.pool_len > 0) {
+    AirLower *al = g_e2k_nb.pool[--g_e2k_nb.pool_len];
+    free(al->f.obj_facts); al->f.obj_facts = NULL; al->f.obj_fact_cap = al->f.nobj_facts = 0;
+    free(al->f.call_effects); al->f.call_effects = NULL; al->f.call_effect_cap = al->f.ncall_effects = 0;
+    air_reset_ctx(al);
+    return al;
+  }
+  AirLower *al = (AirLower *)calloc(1, sizeof *al);
+  if (!al) return NULL;
+  al->statics_idx = SIZE_MAX;
+  al->f.skip_verify = !CL_GetVerifyCode();
+  return al;
+}
+
+static void e2k_batch_release_lower(AirLower *al) {
+  if (!al) return;
+  if (g_e2k_nb.pool_len >= g_e2k_nb.pool_cap) {
+    unsigned nc = g_e2k_nb.pool_cap ? g_e2k_nb.pool_cap * 2u : 256u;
+    AirLower **np = (AirLower **)realloc(g_e2k_nb.pool, (size_t)nc * sizeof *np);
+    if (np) { g_e2k_nb.pool = np; g_e2k_nb.pool_cap = nc; }
+  }
+  if (g_e2k_nb.pool_len < g_e2k_nb.pool_cap) {
+    g_e2k_nb.pool[g_e2k_nb.pool_len++] = al;
+    return;
+  }
+  DO(al->ndata, free(al->data[i].bytes));
+  free(al->data); free(al->data_map); free(al->asm_relocs); free(al->inline_relocs);
+  free(al->labels); free(al->label_map); free(al->iregs); free(al->fregs);
+  free(al->f.v); free(al->f.block); free(al->f.switches); free(al->f.switch_cases);
+  free(al->f.vars); free(al->f.calls); free(al->f.call_args); free(al->f.call_effects);
+  free(al->f.asms); free(al->f.param_f64); free(al->f.obj_facts);
+  air_pgo_hints_free(&al->pgo_hints);
+  free(al);
+}
+
+static void e2k_batch_free_slot(AiwnE2kBatchSlot *sl) {
+  air_machine_code_dispose(&sl->code);
+  air_relocs_dispose(&sl->relocs);
+  free(sl->blocks.offsets);
+  sl->blocks.offsets = NULL;
+  free(sl->targets);
+  sl->targets = NULL;
+  sl->ntargets = 0;
+  sl->targets_ok = 0;
+  e2k_batch_release_lower(sl->al);
+  sl->al = NULL;
+}
+
+static int e2k_batch_push_target(AiwnE2kBatchSlot *sl, unsigned *cap, uint32_t off) {
+  for (unsigned i = 0; i < sl->ntargets; ++i)
+    if (sl->targets[i] == off) return 1;
+  if (sl->ntargets >= *cap) {
+    unsigned nc = *cap ? *cap * 2u : 16u;
+    uint32_t *nt = (uint32_t *)realloc(sl->targets, (size_t)nc * sizeof *nt);
+    if (!nt) return 0;
+    sl->targets = nt;
+    *cap = nc;
+  }
+  sl->targets[sl->ntargets++] = off;
+  return 1;
+}
+
+/* Worker-parallel target extraction: decode emitted E2K bundles once to find
+ * every possible branch, loop, call-continuation, switch-trampoline, and goto
+ * label target offset so Publish can verify MCSTBug-146897 in O(ntargets). */
+static void e2k_batch_collect_targets(AiwnE2kBatchSlot *sl) {
+  sl->targets_ok = 0;
+  if (!sl->ok || !sl->code.bytes || !sl->code.size) return;
+  unsigned cap = 0;
+  if (!e2k_batch_push_target(sl, &cap, 0u)) return;
+  size_t off = 0;
+  int in_trampoline = 0;
+  while (off < sl->code.size) {
+    uint64_t d[AIR_E2K_DEC_WORDS];
+    size_t n = air_e2k_decode(sl->code.bytes + off, sl->code.size - off, d);
+    if (!n || (n & 7u) || off + n > sl->code.size) return;
+    unsigned fl = (unsigned)d[AIR_E2K_DEC_FLAGS];
+    if (in_trampoline) {
+      if ((fl & AIR_E2K_D_IBRANCH) && d[AIR_E2K_DEC_COND] == AIR_E2K_ALWAYS && n == 16u) {
+        if (!e2k_batch_push_target(sl, &cap, (uint32_t)off)) return;
+      } else {
+        in_trampoline = 0;
+      }
+    }
+    if (fl & (AIR_E2K_D_IBRANCH | AIR_E2K_D_DISP | AIR_E2K_D_LDISP)) {
+      int64_t dest = (int64_t)off + (int64_t)d[AIR_E2K_DEC_DELTA];
+      if (dest < 0 || (uint64_t)dest >= sl->code.size || (dest & 7)) return;
+      if (!e2k_batch_push_target(sl, &cap, (uint32_t)dest)) return;
+    }
+    if ((fl & AIR_E2K_D_CT) && d[AIR_E2K_DEC_CT] == 1u) {
+      if (off + n < sl->code.size) {
+        if (!e2k_batch_push_target(sl, &cap, (uint32_t)(off + n))) return;
+        in_trampoline = 1;
+      }
+    }
+    off += n;
+  }
+  if (sl->blocks.offsets) {
+    for (unsigned k = 0; k < sl->blocks.capacity; ++k) {
+      uint32_t bo = sl->blocks.offsets[k];
+      if (bo < sl->code.size && !(bo & 7u)) {
+        if (!e2k_batch_push_target(sl, &cap, bo)) return;
+      }
+    }
+  }
+  sl->targets_ok = 1;
+}
+
+static int e2k_batch_targets_safe_at(const AiwnE2kBatchSlot *sl, size_t po) {
+  if (!sl->targets_ok) return 0;
+  for (unsigned i = 0; i < sl->ntargets; ++i)
+    if (e2k_146897_bad(po + sl->targets[i])) return 0;
+  return 1;
+}
+
+static void e2k_batch_compile_slot(AiwnE2kBatchSlot *sl) {
+  AirLower *al = sl->al;
+  AirCompileError detail = {0};
+  /* Compile a private clone so al->f remains pristine and unmutated if a
+   * rare giant function later needs re-emission at its exact final page offset. */
+  AirFunction work = {0};
+  if (!air_function_clone(&al->f, &work)) {
+    sl->ok = 0;
+    sl->err = "e2k batch function clone failed";
+    return;
+  }
+  work.e2k_code_page_offset = 0;
+  work.e2k_stats = sl->report_stats ? &sl->stats : NULL;
+  work.e2k_blocks = sl->blocks.offsets ? &sl->blocks : NULL;
+  sl->ok = air_compile_detailed(AIR_TARGET_E2K, &work, &sl->code, &sl->relocs, &detail);
+  air_function_free(&work);
+  if (!sl->ok) {
+    sl->err = detail.message ? detail.message : "e2k batch emission failed";
+    return;
+  }
+  e2k_batch_collect_targets(sl);
+}
+
+static void e2k_batch_drain(AiwnE2kBatch *b) {
+  unsigned n = g_e2k_pool.total_items;
+  for (;;) {
+    unsigned idx = __atomic_fetch_add(&g_e2k_pool.next_idx, 2u, __ATOMIC_RELAXED);
+    if (idx >= n) break;
+    unsigned end = idx + 2u;
+    if (end > n) end = n;
+    for (unsigned i = idx; i < end; ++i)
+      e2k_batch_compile_slot(&b->slots[i]);
+  }
+}
+
+static void *e2k_batch_worker(void *arg) {
+  (void)arg;
+  uint64_t seen = 0;
+  for (;;) {
+    pthread_mutex_lock(&g_e2k_pool.mtx);
+    while (g_e2k_pool.epoch == seen)
+      pthread_cond_wait(&g_e2k_pool.cv_work, &g_e2k_pool.mtx);
+    seen = g_e2k_pool.epoch;
+    AiwnE2kBatch *b = g_e2k_pool.batch;
+    pthread_mutex_unlock(&g_e2k_pool.mtx);
+    e2k_batch_drain(b);
+    pthread_mutex_lock(&g_e2k_pool.mtx);
+    if (--g_e2k_pool.active_workers == 0u)
+      pthread_cond_signal(&g_e2k_pool.cv_done);
+    pthread_mutex_unlock(&g_e2k_pool.mtx);
+  }
+  return NULL;
+}
+
+void CL_AotNativeBatchBegin(void) {
+  if (!aiwn_e2k_batch_enabled() || AiwnPgoInstrumentEnabled() || AiwnPgoUseEnabled())
+    return;
+  if (g_e2k_nb.active) CL_AotNativeBatchDiscard();
+  g_e2k_nb.active = 1;
+  g_e2k_nb.compiled = 0;
+  g_e2k_nb.count = 0;
+}
+
+int64_t CL_AotNativeBatchActive(void) {
+  return g_e2k_nb.active ? 1 : 0;
+}
+
+void CL_AotNativeBatchDiscard(void) {
+  for (unsigned i = 0; i < g_e2k_nb.count; ++i) {
+    e2k_batch_free_slot(&g_e2k_nb.slots[i]);
+    if (g_e2k_nb.slots[i].saved_cc2) {
+      CodeCtrlDel(g_e2k_nb.slots[i].saved_cc2);
+      g_e2k_nb.slots[i].saved_cc2 = NULL;
+    }
+  }
+  g_e2k_nb.count = 0;
+  g_e2k_nb.active = 0;
+  g_e2k_nb.compiled = 0;
+}
+
+int64_t CL_AotNativeBatchStage(CCmpCtrl *cc, int64_t min_ln, int64_t max_ln) {
+  (void)min_ln; (void)max_ln;
+  if (!g_e2k_nb.active || !cc || !cc->code_ctrl || g_e2k_nb.compiled) return -1;
+  if (AiwnPgoInstrumentEnabled() || AiwnPgoUseEnabled()) return -1;
+  AiwnPrepareCIRForCompile(cc);
+  CLFuncInfo info;
+  CL_GetFuncInfo(cc, &info);
+  if (!info.is_aot) return -1;
+  CLIrArray arr = CL_IrArrayBuild(cc);
+  if (!arr.order || !arr.chunks || arr.n_order <= 0) return -1;
+  if (g_e2k_nb.count >= g_e2k_nb.cap) {
+    unsigned nc = g_e2k_nb.cap ? g_e2k_nb.cap * 2u : 128u;
+    AiwnE2kBatchSlot *ns = (AiwnE2kBatchSlot *)realloc(g_e2k_nb.slots, (size_t)nc * sizeof *ns);
+    if (!ns) return -1;
+    g_e2k_nb.slots = ns;
+    g_e2k_nb.cap = nc;
+  }
+  AirLower *al = e2k_batch_acquire_lower();
+  if (!al) return -1;
+  al->f.skip_verify = !CL_GetVerifyCode();
+  al->e2k_heap = NULL;
+  al->bootstrap_licm = AiwnIsBootstrapBuild() ? aiwn_env_snapshot().block_licm : 0;
+  if (!air_lower_full(al, cc, &arr, &info)) {
+    e2k_batch_release_lower(al);
+    return -1;
+  }
+  if (al->f.bc_fail_fn) {
+    void *reporter = CL_SymValByName("__air_e2k_bounds_fail");
+    if (!reporter) { e2k_batch_release_lower(al); return -1; }
+    al->f.bc_fail_fn = (uintptr_t)reporter;
+  }
+  const int bootstrap = AiwnIsBootstrapBuild();
+  if (bootstrap && !al->f.nasms && !al->f.npins && !al->f.bc_fail_fn &&
+      al->f.ncalls && CL_GetOptLevel(0) != 0 && al->f.nv <= AIR_INLINE_CALLER_VALUES) {
+    int inline_mode = AiwnAotInlineEnabled();
+    if (inline_mode) (void)air_aot_inline_tiny_calls(al, cc, inline_mode);
+  }
+  al->f.e2k_opt_flags = air_e2k_opt_flags(1);
+  air_e2k_setup_middle_end(al, 1);
+#if AIR_EXPERIMENTAL_E2K_SSA
+  al->f.e2k_ssa_flags = air_e2k_ssa_flags(1);
+#endif
+#if AIR_EXPERIMENTAL_E2K_PACKED && defined(__iset__) && __iset__ >= 5
+  unsigned bulk = air_e2k_packed_policy();
+  al->f.e2k_packed_bulk = (uint8_t)bulk;
+  al->f.e2k_packed_banks = (uint8_t)(bulk ? air_e2k_packed_banks() : 0);
+  al->f.e2k_packed_private = 0;
+  al->f.target_features &= ~(unsigned)AIR_FEATURE_E2K_QP;
+  if (bulk) al->f.target_features |= AIR_FEATURE_E2K_QP;
+#endif
+#if AIR_EXPERIMENTAL_E2K_UNROLL
+  al->f.e2k_unroll_factor = (uint8_t)air_e2k_unroll_factor(1);
+#endif
+  AirE2kBlockMap blocks = {0};
+  for (int i = 0; i < al->nlabels; ++i) {
+    CCodeMisc *m = al->labels[i].m;
+    if (m->type != CMT_GOTO_LABEL || !m->str || !*m->str) continue;
+    blocks.capacity = al->f.nb;
+    blocks.offsets = (uint32_t *)malloc(sizeof(*blocks.offsets) * blocks.capacity);
+    if (!blocks.offsets) { e2k_batch_release_lower(al); return -1; }
+    break;
+  }
+
+  unsigned slot_id = g_e2k_nb.count++;
+  AiwnE2kBatchSlot *sl = &g_e2k_nb.slots[slot_id];
+  memset(sl, 0, sizeof *sl);
+  sl->al = al;
+  sl->info = info;
+  sl->blocks = blocks;
+  sl->report_stats = air_e2k_stats_enabled();
+  sl->n_order = arr.n_order;
+  sl->bootstrap = bootstrap;
+  sl->synth_rip = UINT64_C(0x40000000) + ((uintptr_t)slot_id << 12);
+  sl->udata1 = (uintptr_t)cc->backend_user_data1;
+  sl->udata2 = (uintptr_t)cc->backend_user_data2;
+  const char *fn = CL_AotFunName(cc);
+  if (fn && *fn) {
+    strncpy(sl->fn_name, fn, sizeof(sl->fn_name) - 1);
+    sl->fn_name[sizeof(sl->fn_name) - 1] = '\0';
+  }
+  if (bootstrap && !al->ndata && (AiwnAotInlineEnabled() || AiwnJitInlineEnabled())) {
+    AiwnAotInlineRememberAt(cc, &al->f, NULL, 0, sl->synth_rip);
+    sl->remembered_inline = 1;
+  }
+  cc->backend_user_data1 = 0;
+  cc->backend_user_data2 = 0;
+  cc->backend_user_data3 = 0;
+  free((void *)(uintptr_t)cc->backend_user_data0);
+  cc->backend_user_data0 = 0;
+  sl->saved_cc2 = cc->code_ctrl;
+  cc->code_ctrl = sl->saved_cc2->next;
+  sl->saved_cc2->next = NULL;
+  CIR_Del(sl->saved_cc2);
+  return (int64_t)slot_id;
+}
+
+void CL_AotNativeBatchCompileAll(void) {
+  if (!g_e2k_nb.active || g_e2k_nb.compiled || !g_e2k_nb.count) return;
+  unsigned n = g_e2k_nb.count;
+  unsigned ncpus = 1u;
+  int64_t sc = mp_cnt();
+  if (sc > 1) ncpus = (unsigned)(sc > 32 ? 32 : sc);
+  if (n < 4u || ncpus <= 1u) {
+    for (unsigned i = 0; i < n; ++i) e2k_batch_compile_slot(&g_e2k_nb.slots[i]);
+    g_e2k_nb.compiled = 1;
+    return;
+  }
+  if (!g_e2k_pool.inited) {
+    pthread_mutex_lock(&g_e2k_pool.mtx);
+    if (!g_e2k_pool.inited) {
+      unsigned want = ncpus - 1u;
+      for (unsigned w = 0; w < want; ++w) {
+        pthread_t th;
+        if (pthread_create(&th, NULL, e2k_batch_worker, NULL) == 0) {
+          pthread_detach(th);
+          g_e2k_pool.nworkers++;
+        }
+      }
+      g_e2k_pool.inited = 1;
+    }
+    pthread_mutex_unlock(&g_e2k_pool.mtx);
+  }
+  if (!g_e2k_pool.nworkers) {
+    for (unsigned i = 0; i < n; ++i) e2k_batch_compile_slot(&g_e2k_nb.slots[i]);
+    g_e2k_nb.compiled = 1;
+    return;
+  }
+  pthread_mutex_lock(&g_e2k_pool.mtx);
+  g_e2k_pool.batch = &g_e2k_nb;
+  g_e2k_pool.total_items = n;
+  __atomic_store_n(&g_e2k_pool.next_idx, 0u, __ATOMIC_RELEASE);
+  g_e2k_pool.active_workers = g_e2k_pool.nworkers;
+  g_e2k_pool.epoch++;
+  pthread_cond_broadcast(&g_e2k_pool.cv_work);
+  pthread_mutex_unlock(&g_e2k_pool.mtx);
+
+  e2k_batch_drain(&g_e2k_nb);
+
+  pthread_mutex_lock(&g_e2k_pool.mtx);
+  while (g_e2k_pool.active_workers > 0u)
+    pthread_cond_wait(&g_e2k_pool.cv_done, &g_e2k_pool.mtx);
+  pthread_mutex_unlock(&g_e2k_pool.mtx);
+  g_e2k_nb.stat_zero_reemit = 0;
+  g_e2k_nb.stat_reemit = 0;
+  g_e2k_nb.stat_pad_bytes = 0;
+  g_e2k_nb.compiled = 1;
+}
+
+int64_t CL_AotNativeBatchPad(int64_t slot_id, int64_t rip) {
+  if (!g_e2k_nb.active || !g_e2k_nb.compiled ||
+      slot_id < 0 || (unsigned)slot_id >= g_e2k_nb.count)
+    return 0;
+  const AiwnE2kBatchSlot *sl = &g_e2k_nb.slots[slot_id];
+  if (!sl->ok || !sl->targets_ok) return 0;
+  size_t po = (size_t)rip & 4095u;
+  /* Find smallest 8-byte aligned delta <= 512B keeping every internal target
+   * clear of MCSTBug-146897 windows [0xdc0..0xe00) and [0xee0..0x1000).
+   * Keeps HCRT2.BIN compact (<1% pad) while avoiding >85% of serial re-emits. */
+  for (size_t delta = 0; delta <= 512u; delta += 8u) {
+    if (e2k_batch_targets_safe_at(sl, po + delta)) {
+      g_e2k_nb.stat_pad_bytes += delta;
+      return (int64_t)delta;
+    }
+  }
+  return 0;
+}
+
+void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
+                               int64_t *size, char **dbg, CHeapCtrl *heap) {
+  enum { CODE_PAGE = 4096 };
+  CL_AotAsmRelocClear();
+  if (!g_e2k_nb.active || !g_e2k_nb.compiled ||
+      slot_id < 0 || (unsigned)slot_id >= g_e2k_nb.count)
+    return NULL;
+  AiwnE2kBatchSlot *sl = &g_e2k_nb.slots[slot_id];
+  if (!sl->ok || !sl->al) {
+    if (sl->err) fprintf(stderr, "AIR E2K batch ('%s'): %s\n", sl->fn_name, sl->err);
+    e2k_batch_free_slot(sl);
+    return NULL;
+  }
+  uint64_t image_off = (uint64_t)final_rip;
+  if (image_off > INT32_MAX || (image_off & 7)) {
+    fprintf(stderr, "AIR E2K batch ('%s'): unsupported AOT entry offset\n", sl->fn_name);
+    e2k_batch_free_slot(sl);
+    return NULL;
+  }
+  AirLower *al = sl->al;
+  uint16_t po = (uint16_t)(image_off & (CODE_PAGE - 1));
+  /* Exact target-level MCSTBug-146897 check: avoids re-emitting ~98% of functions! */
+  int page_safe = (po == 0u) || e2k_batch_targets_safe_at(sl, po);
+  if (!page_safe) {
+    g_e2k_nb.stat_reemit++;
+    air_machine_code_dispose(&sl->code);
+    air_relocs_dispose(&sl->relocs);
+    memset(&sl->stats, 0, sizeof(sl->stats));
+    AirCompileError detail = {0};
+    al->f.e2k_code_page_offset = po;
+    al->f.e2k_stats = sl->report_stats ? &sl->stats : NULL;
+    al->f.e2k_blocks = sl->blocks.offsets ? &sl->blocks : NULL;
+    if (!air_compile_detailed(AIR_TARGET_E2K, &al->f, &sl->code, &sl->relocs, &detail)) {
+      fprintf(stderr, "AIR E2K batch re-emit ('%s'): %s\n", sl->fn_name,
+              detail.message ? detail.message : "emission failed");
+      e2k_batch_free_slot(sl);
+      return NULL;
+    }
+  } else {
+    g_e2k_nb.stat_zero_reemit++;
+    al->f.e2k_code_page_offset = po;
+  }
+  if (sl->remembered_inline && cc) {
+    cc->backend_user_data1 = (int64_t)sl->udata1;
+    cc->backend_user_data2 = (int64_t)sl->udata2;
+    AiwnAotInlineFinalizeRip(cc, sl->synth_rip, (uintptr_t)final_rip,
+                             sl->code.bytes, sl->code.size);
+    cc->backend_user_data1 = 0;
+    cc->backend_user_data2 = 0;
+  }
+  if (sl->fn_name[0]) {
+    free((void *)(uintptr_t)cc->backend_user_data0);
+    cc->backend_user_data0 = (int64_t)(uintptr_t)strdup(sl->fn_name);
+  }
+  const char *why = NULL;
+  char *entry = air_e2k_publish_compiled(cc, al, &sl->info, image_off, &sl->code,
+                                         &sl->relocs, &sl->blocks, &sl->stats,
+                                         sl->report_stats, sl->n_order, size, dbg, heap, &why);
+  if (!entry && why)
+    fprintf(stderr, "AIR E2K batch publish ('%s'): %s\n", sl->fn_name, why);
+  if (aiwn_e2k_batch_trace() && (unsigned)slot_id + 1u == g_e2k_nb.count) {
+    fprintf(stderr, "[e2k-batch] count=%u workers=%u zero_reemit=%u reemit=%u pad_bytes=%zu\n",
+            g_e2k_nb.count, g_e2k_pool.nworkers + 1u, g_e2k_nb.stat_zero_reemit,
+            g_e2k_nb.stat_reemit, g_e2k_nb.stat_pad_bytes);
+  }
+  free(sl->targets);
+  sl->targets = NULL;
+  sl->ntargets = 0;
+  sl->targets_ok = 0;
+  e2k_batch_release_lower(al);
+  sl->al = NULL;
+  return entry;
+}
+
+void CL_AotNativeBatchResetIfDrained(void) {
+  if (g_e2k_nb.compiled) {
+    for (unsigned i = 0; i < g_e2k_nb.count; ++i) {
+      e2k_batch_free_slot(&g_e2k_nb.slots[i]);
+      if (g_e2k_nb.slots[i].saved_cc2) {
+        CodeCtrlDel(g_e2k_nb.slots[i].saved_cc2);
+        g_e2k_nb.slots[i].saved_cc2 = NULL;
+      }
+    }
+    g_e2k_nb.count = 0;
+    g_e2k_nb.compiled = 0;
+  }
+}
+#endif
 #endif

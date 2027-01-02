@@ -255,12 +255,10 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
   cc->htc.fun=NULL;
 #ifndef TARGET_WASM
   Bool air_inline_root=(cc->flags&CCF_AOT_COMPILE)&&cc->aot_depth==1;
-  if(air_inline_root)
+  if(air_inline_root) {
     CL_AirInlineScope(cc->htc.glbl_hash_table(U8 *),0);
-#ifndef TARGET_E2K
-  if(air_inline_root)
     CL_AotNativeBatchBegin();
-#endif
+  }
 #endif
   try {
     if (cmp_flags&CMPF_LEX_FIRST)
@@ -282,18 +280,14 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
     } else
       PrsStmt(cc,,,cmp_flags);
 #ifndef TARGET_WASM
-#ifndef TARGET_E2K
     if (air_inline_root)
       AOTNativeBatchFlush(cc);
-#endif
 #endif
     AOTGlblsResolve(cc,res);
   } catch {
 #ifndef TARGET_WASM
-#ifndef TARGET_E2K
     if (air_inline_root)
       AOTNativeBatchDiscard();
-#endif
 #endif
     if (Fs->except_ch=='Compiler' && !(cmp_flags&CMPF_ASM_BLK)) {
       PutExcept; //Added by nroot
@@ -304,13 +298,11 @@ CAOT *CmpJoin(CCmpCtrl *cc,I64 cmp_flags,U8 *map_name=NULL,U8 mapfile_drv_let=0)
   }
 #ifndef TARGET_WASM
   if(air_inline_root) {
-#ifndef TARGET_E2K
     if (okay)
       AOTNativeBatchFlush(cc);
     else
       AOTNativeBatchDiscard();
     CL_AotNativeBatchDiscard();
-#endif
     I64 air_inline_op=-1;
     if(okay) air_inline_op=1;
     if(!CL_AirInlineScope(cc->htc.glbl_hash_table(U8 *),air_inline_op)) {
