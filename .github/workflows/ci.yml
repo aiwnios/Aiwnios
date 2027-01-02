@@ -564,6 +564,9 @@ jobs:
           trap 'ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" rm -rf "$RDIR" >/dev/null 2>&1 || true; rm -f ~/.ssh/id_e2k; rm -rf .ci-sdl2-hdrs' EXIT
           mkdir -p .ci-sdl2-hdrs/SDL2
           cp -RL /usr/include/SDL2/. .ci-sdl2-hdrs/SDL2/
+          if [ -d /usr/include/x86_64-linux-gnu/SDL2 ]; then
+            cp -RL /usr/include/x86_64-linux-gnu/SDL2/. .ci-sdl2-hdrs/SDL2/
+          fi
           ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" mkdir -p "$RDIR/work"
           tar --exclude='./.git' --exclude='./vendor/air/.git' --exclude='./build-*' --exclude='./bazel-*' -czf - . | \
             ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" tar -xzf - -C "$RDIR/work"
@@ -571,10 +574,16 @@ jobs:
           { printf 'set -euo pipefail\nRDIR=%s\n' "$RDIR"; cat <<'E2K'; } | ssh "${SSH_OPTS[@]}" "${E2K_SSH_USER}@${E2K_SSH_HOST}" bash -s
           uname -a
           WORK="$RDIR/work"
-          SDL_STUB="$RDIR/sdl2-stub"
-          mkdir -p "$SDL_STUB/lib/cmake/SDL2" "$SDL_STUB/include/SDL2"
-          cp -R "$WORK/.ci-sdl2-hdrs/SDL2/." "$SDL_STUB/include/SDL2/"
-          python3 - "$WORK" "$SDL_STUB" <<'PY'
+          NATIVE_SDL2="/tmp/aiwnios-e2k-native.Y5ea1mCf/sdk-e8c2/sdl2"
+          if [ -f "$NATIVE_SDL2/lib/cmake/SDL2/SDL2Config.cmake" ]; then
+            export SDL2_DIR="$NATIVE_SDL2/lib/cmake/SDL2"
+            export C_INCLUDE_PATH="$NATIVE_SDL2/include/SDL2:$NATIVE_SDL2/include:${C_INCLUDE_PATH:-}"
+            export LD_LIBRARY_PATH="$NATIVE_SDL2/lib:${LD_LIBRARY_PATH:-}"
+          else
+            SDL_STUB="$RDIR/sdl2-stub"
+            mkdir -p "$SDL_STUB/lib/cmake/SDL2" "$SDL_STUB/include/SDL2"
+            cp -R "$WORK/.ci-sdl2-hdrs/SDL2/." "$SDL_STUB/include/SDL2/"
+            python3 - "$WORK" "$SDL_STUB" <<'PY'
           import os, re, subprocess, sys
           root, out = sys.argv[1], sys.argv[2]
           syms = set()
@@ -588,7 +597,7 @@ jobs:
                   f.write(f"long {s}(void) {{ return 0; }}\n")
           subprocess.check_call(["lcc", "-shared", "-fPIC", "-o", os.path.join(out, "lib/libSDL2.so"), stub])
           PY
-          cat > "$SDL_STUB/lib/cmake/SDL2/SDL2Config.cmake" <<EOF
+            cat > "$SDL_STUB/lib/cmake/SDL2/SDL2Config.cmake" <<EOF
           set(SDL2_FOUND TRUE)
           set(SDL2_INCLUDE_DIRS "$SDL_STUB/include;$SDL_STUB/include/SDL2")
           add_library(SDL2::SDL2 SHARED IMPORTED)
@@ -596,9 +605,10 @@ jobs:
             IMPORTED_LOCATION "$SDL_STUB/lib/libSDL2.so"
             INTERFACE_INCLUDE_DIRECTORIES "$SDL_STUB/include;$SDL_STUB/include/SDL2")
           EOF
-          export SDL2_DIR="$SDL_STUB/lib/cmake/SDL2"
-          export C_INCLUDE_PATH="$SDL_STUB/include/SDL2:$SDL_STUB/include:${C_INCLUDE_PATH:-}"
-          export LD_LIBRARY_PATH="$SDL_STUB/lib:${LD_LIBRARY_PATH:-}"
+            export SDL2_DIR="$SDL_STUB/lib/cmake/SDL2"
+            export C_INCLUDE_PATH="$SDL_STUB/include/SDL2:$SDL_STUB/include:${C_INCLUDE_PATH:-}"
+            export LD_LIBRARY_PATH="$SDL_STUB/lib:${LD_LIBRARY_PATH:-}"
+          fi
           export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
           JOBS=$(nproc)
 
@@ -1093,15 +1103,37 @@ jobs:
       - name: Verify s390x HolyC asm/disasm and gating contracts
         run: ./tests/check_s390x.sh --gating-only
 
-      - name: Probe s390x SSH secret availability
+      - name: Probe s390x SSH secret & live reachability
         id: s390x_mode
         env:
           S390X_SSH_KEY: ${{ secrets.S390X_SSH_KEY }}
           S390X_SSH_HOST: ${{ secrets.S390X_SSH_HOST }}
+          S390X_SSH_USER: ${{ secrets.S390X_SSH_USER }}
         run: |
-          if [ -n "${S390X_SSH_KEY:-}" ] && [ -n "${S390X_SSH_HOST:-}" ]; then
+          if [ -z "${S390X_SSH_KEY:-}" ] || [ -z "${S390X_SSH_HOST:-}" ]; then
+            echo "remote=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$S390X_SSH_KEY" > ~/.ssh/id_z17_probe
+          chmod 600 ~/.ssh/id_z17_probe
+          ok=0
+          for _try in 1 2 3; do
+            if ssh -i ~/.ssh/id_z17_probe \
+                 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+                 -o BatchMode=yes -o ConnectTimeout=12 \
+                 -o ServerAliveInterval=15 -o ServerAliveCountMax=40 \
+                 "${S390X_SSH_USER}@${S390X_SSH_HOST}" true >/dev/null 2>&1; then
+              ok=1
+              break
+            fi
+            sleep 3
+          done
+          rm -f ~/.ssh/id_z17_probe
+          if [ "$ok" = "1" ]; then
             echo "remote=true" >> "$GITHUB_OUTPUT"
           else
+            echo "WARN: IBM z17 SSH unreachable from this runner IP; falling back to qemu-s390x."
             echo "remote=false" >> "$GITHUB_OUTPUT"
           fi
 
@@ -1184,9 +1216,7 @@ jobs:
 
       - name: Set up QEMU (s390x binfmt, fork PR fallback)
         if: steps.s390x_mode.outputs.remote != 'true'
-        uses: docker/setup-qemu-action@v3
-        with:
-          platforms: s390x
+        run: docker run --privileged --rm tonistiigi/binfmt --install s390x
 
       - name: Install host s390x unit-check dependencies (fork PR fallback)
         if: steps.s390x_mode.outputs.remote != 'true'
