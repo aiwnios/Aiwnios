@@ -1176,26 +1176,26 @@ jobs:
           mv "$WORK/HCRT2.BIN" "$WORK/HCRT2.DBG.Z" "$stage/"
           rm -f "$WORK/Registry.HC.Z" "$WORK/Src/STAGE1.HC"
 
+          run_hc_expect() {
+            local script="$1" pattern="$2" secs="$3" rc=0 out
+            out=$(cd "$stage" && timeout "${secs}s" "$BDIR/aiwnios" -dFc -t "$stage" "$script" 2>&1) || rc=$?
+            printf "%s\n" "$out"
+            test "$rc" -eq 0
+            grep -Eq "$pattern" <<< "$out"
+          }
+
           printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d NNPA:0x%%X\\n\", Add(20, 22), NNPAQuery;\nExitAiwnios;\n" > "$stage/smoke.HC"
-          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" smoke.HC 2>&1)
-          printf "%s\n" "$out"
-          grep -Eq "^SMOKE_OK:42 NNPA:0x[1-9A-F][0-9A-F]*[[:space:]]*$" <<< "$out"
+          run_hc_expect smoke.HC "^SMOKE_OK:42 NNPA:0x[1-9A-F][0-9A-F]*[[:space:]]*$" 60
 
           cp "$WORK/tests/t/t_math_f64.HC" "$stage/"
-          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" t_math_f64.HC 2>&1)
-          printf "%s\n" "$out"
-          grep -Eq "^MATH_F64_PASS[[:space:]]*$" <<< "$out"
+          run_hc_expect t_math_f64.HC "^MATH_F64_PASS[[:space:]]*$" 60
 
           cp "$WORK/tests/t/t_tco.HC" "$stage/"
-          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" t_tco.HC 2>&1)
-          printf "%s\n" "$out"
-          grep -Eq "^TCO_PASS " <<< "$out"
+          run_hc_expect t_tco.HC "^TCO_PASS " 60
 
           cp "$WORK/tests/t/t_mp_threads.HC" "$stage/"
           printf "#include \"t_mp_threads.HC\";\nExitAiwnios;\n" > "$stage/run_mp.HC"
-          out=$(cd "$stage" && timeout 60s "$BDIR/aiwnios" -dFc -t "$stage" run_mp.HC 2>&1)
-          printf "%s\n" "$out"
-          grep -Eq "^MP_THREADS_PASS([[:space:]]|$)" <<< "$out"
+          run_hc_expect run_mp.HC "^MP_THREADS_PASS([[:space:]]|$)" 60
 
           python3 "$WORK/tests/check_dbg_info.py" \
             --dbg "$stage/HCRT2.DBG.Z" \
@@ -1276,30 +1276,30 @@ jobs:
               mv /work/HCRT2.BIN /work/HCRT2.DBG.Z "$stage/"
               rm -f /work/Registry.HC.Z /work/Src/STAGE1.HC
 
+              run_hc_expect() {
+                local script="$1" pattern="$2" secs="$3" rc=0 out
+                out=$(cd "$stage" && timeout "${secs}s" /tmp/build-s390x/aiwnios -dFc -t "$stage" "$script" 2>&1) || rc=$?
+                printf "%s\n" "$out"
+                test "$rc" -eq 0
+                grep -Eq "$pattern" <<< "$out"
+              }
+
               # 1. Smoke test
               printf "I64 Add(I64 a, I64 b) { return a + b; }\n\"SMOKE_OK:%%d\\n\", Add(20, 22);\nExitAiwnios;\n" > "$stage/smoke.HC"
-              out=$(cd "$stage" && timeout 60s /tmp/build-s390x/aiwnios -dFc -t "$stage" smoke.HC 2>&1)
-              printf "%s\n" "$out"
-              grep -Eq "^SMOKE_OK:42[[:space:]]*$" <<< "$out"
+              run_hc_expect smoke.HC "^SMOKE_OK:42[[:space:]]*$" 60
 
               # 2. F64 math (JIT + AOT)
               cp /work/tests/t/t_math_f64.HC "$stage/"
-              out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" t_math_f64.HC 2>&1)
-              printf "%s\n" "$out"
-              grep -Eq "^MATH_F64_PASS[[:space:]]*$" <<< "$out"
+              run_hc_expect t_math_f64.HC "^MATH_F64_PASS[[:space:]]*$" 120
 
               # 3. Tail-call optimization
               cp /work/tests/t/t_tco.HC "$stage/"
-              out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" t_tco.HC 2>&1)
-              printf "%s\n" "$out"
-              grep -Eq "^TCO_PASS " <<< "$out"
+              run_hc_expect t_tco.HC "^TCO_PASS " 120
 
               # 4. Multicore threading
               cp /work/tests/t/t_mp_threads.HC "$stage/"
               printf "#include \"t_mp_threads.HC\";\nExitAiwnios;\n" > "$stage/run_mp.HC"
-              out=$(cd "$stage" && timeout 120s /tmp/build-s390x/aiwnios -dFc -t "$stage" run_mp.HC 2>&1)
-              printf "%s\n" "$out"
-              grep -Eq "^MP_THREADS_PASS([[:space:]]|$)" <<< "$out"
+              run_hc_expect run_mp.HC "^MP_THREADS_PASS([[:space:]]|$)" 120
 
               # 5. Debug info (static + live Uf/Man/CallerRep/SrcLineNum/PutExcept)
               python3 /work/tests/check_dbg_info.py \
