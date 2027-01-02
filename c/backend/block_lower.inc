@@ -1790,7 +1790,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
     case IC_PREFETCH: {
       if (sp < 1) { al->err = "prefetch underflow"; goto fail_stack; }
       unsigned addr = air_ensure_bits(al, &stack[--sp]);
-      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K)
+      if (!al_wasm_mode(al))
         air_emit(al, AIR_PREFETCH, AIR_U64, addr, 0, 0, 0, 0);
       stack[sp++] = av_r(IMM_I(0), RT_I64i, 0, (uint32_t)r);
       break;
@@ -1946,7 +1946,7 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       unsigned vlen = air_ensure_bits(al, &stack[--sp]);
       unsigned vsrc = air_ensure_bits(al, &stack[--sp]);
       unsigned vdst = air_ensure_bits(al, &stack[--sp]);
-      if (!al_wasm_mode(al) && !AIWN_BLOCK_E2K &&
+      if (!al_wasm_mode(al) &&
           vkey < al->f.nv && al->f.v[vkey].op == AIR_IMM && al->f.v[vkey].imm <= 255u) {
         unsigned rr = air_emit(al, AIR_BLIT_KEY8, AIR_U64, vdst, vsrc, vlen, 0,
                                al->f.v[vkey].imm & 0xffu);
@@ -2886,7 +2886,8 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
             ret = ba[0];
             handled = 1;
           } else if (has_cv && v32 == (uint32_t)b0 * 0x01010101U) {
-            air_emit(al, AIR_MEMSET_SMALL, AIR_I64, ba[0], 0, 0, (int)b0,
+            air_emit(al, AIR_MEMORY, AIR_I64, ba[0], 0, 0,
+                     air_memory_aux(AIR_MEM_FILL_BYTE, b0),
                      (uint64_t)cnt * 4u);
             ret = ba[0];
             handled = 1;
@@ -2972,8 +2973,9 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
       }
 #endif
 
-      if (!handled && is_builtin && bi.kind == CL_BI_BCNT && !AIWN_BLOCK_E2K) {
-        ret = air_emit(al, AIR_POPCNT, AIR_I64, ba[0], 0, 0, 0, 0);
+      if (!handled && is_builtin && bi.kind == CL_BI_BCNT) {
+        ret = air_emit(al, AIR_WORD_BUILTIN, AIR_I64, ba[0], 0, 0,
+                       air_word_builtin_mode(AIR_WORD_OP_POPCNT, 8, 0), 0);
         handled = 1;
       }
       if (!handled && is_builtin && bi.kind == CL_BI_STRCPY && !al_wasm_mode(al) && !AIWN_BLOCK_E2K) {
@@ -2993,12 +2995,15 @@ static int air_lower_full(AirLower *al, CCmpCtrl *cc, const CLIrArray *ir,
           if (sz == 0) {
             ret = cmp ? IMM_I(0) : ba[0];
           } else if (cmp) {
-            ret = air_emit(al, AIR_MEMCMP_SMALL, AIR_I64, ba[0], ba[1], 0, 0, (uint64_t)sz);
+            ret = air_emit(al, AIR_MEMORY, AIR_I64, ba[0], ba[1], 0,
+                           air_memory_aux(AIR_MEM_COMPARE_DIFFERENT, 0), (uint64_t)sz);
           } else if (isset) {
-            air_emit(al, AIR_MEMSET_SMALL, AIR_I64, ba[0], 0, 0, (int)(ch & 0xff), (uint64_t)sz);
+            air_emit(al, AIR_MEMORY, AIR_I64, ba[0], 0, 0,
+                     air_memory_aux(AIR_MEM_FILL_BYTE, (unsigned)(ch & 0xff)), (uint64_t)sz);
             ret = ba[0];
           } else {
-            air_emit(al, AIR_MEMCPY_SMALL, AIR_I64, ba[0], ba[1], 0, 0, (uint64_t)sz);
+            air_emit(al, AIR_MEMORY, AIR_I64, ba[0], ba[1], 0,
+                     air_memory_aux(AIR_MEM_COPY_SNAPSHOT, 0), (uint64_t)sz);
             ret = ba[0];
           }
           handled = 1;
@@ -4449,8 +4454,8 @@ static int aiwn_x64_try_residency(AirLower *al, AirSchedMode sm, int use_licm,
     if (op == AIR_LADDR ||
         op == AIR_V128_BIN_MEM || op == AIR_V128_LANE_MEM ||
         op == AIR_V256_LANE_MEM || op == AIR_V128_FMA_ACCUM_MEM ||
-        (op >= AIR_X64_V128_CMP && op <= AIR_X64_V128_MOVNTDQ) ||
-        op == AIR_X64_V256_CMP || op == AIR_X64_V256_MOVEMASK)
+        (op >= AIR_X64_V128_MOVEMASK && op <= AIR_X64_V128_MOVNTDQ) ||
+        op == AIR_X64_V256_MOVEMASK)
       return 0;
   }
 
@@ -6412,6 +6417,10 @@ void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
   return entry;
 }
 
+int64_t CL_AotNativeBatchPad(int64_t slot_id, int64_t rip) {
+  (void)slot_id; (void)rip; return 0;
+}
+
 void CL_AotNativeBatchResetIfDrained(void) {
   if (g_aot_nb.compiled) {
     for (unsigned i = 0; i < g_aot_nb.count; i++) {
@@ -6422,7 +6431,7 @@ void CL_AotNativeBatchResetIfDrained(void) {
     g_aot_nb.compiled = 0;
   }
 }
-#else
+#elif !AIWN_BLOCK_E2K || defined(AIWN_WASM_HCRT)
 void CL_AotNativeBatchBegin(void) {}
 int64_t CL_AotNativeBatchActive(void) { return 0; }
 void CL_AotNativeBatchDiscard(void) {}
@@ -6433,6 +6442,9 @@ void CL_AotNativeBatchCompileAll(void) {}
 void *CL_AotNativeBatchPublish(CCmpCtrl *cc, int64_t slot_id, int64_t final_rip,
                                int64_t *size, char **dbg, CHeapCtrl *heap) {
   (void)cc; (void)slot_id; (void)final_rip; (void)size; (void)dbg; (void)heap; return NULL;
+}
+int64_t CL_AotNativeBatchPad(int64_t slot_id, int64_t rip) {
+  (void)slot_id; (void)rip; return 0;
 }
 void CL_AotNativeBatchResetIfDrained(void) {}
 #endif

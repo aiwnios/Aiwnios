@@ -12,6 +12,7 @@
 
 #include "air/air.h"
 #include "air/e2k.h"
+#include "air/memory_ops.h"
 #include "e2k_bridge.h"
 #include "e2k_decode.h"
 #include "e2k_encode.h"
@@ -689,7 +690,9 @@ static void run_core_suite(const char *qemu_bin, const char *work_dir) {
 
   /* 10a. Small memory intrinsics & vector XOR */
   {
-    AirValue copy[] = {ARG(0), ARG(1), {.op = AIR_MEMCPY_SMALL, .a = 0, .b = 1, .imm = 127}, IMM(1)};
+    AirValue copy[] = {ARG(0), ARG(1),
+                       {.op = AIR_MEMORY, .a = 0, .b = 1,
+                        .aux = (AIR_MEM_COPY_SNAPSHOT << 8), .imm = 127}, IMM(1)};
     AirBlock b_copy[] = {RET(0, 4, 3)};
     AirFunction f = FN(copy, b_copy, 2);
     uint64_t fn = image_compile_fn(&img, &f, NULL, 0, "memcpy_small");
@@ -699,8 +702,11 @@ static void run_core_suite(const char *qemu_bin, const char *work_dir) {
     /* Fill guest bytes[200..222] with 202 before comparing against bytes[0..22]. */
     memset(img.data + (post_va - E2K_DATA_VADDR) + 200, 202, 23);
     memset(post_expected + 200, 202, 23);
-    AirValue fill[] = {ARG(0), ARG(1), {.op = AIR_MEMSET_SMALL, .a = 0, .aux = 202, .imm = 23},
-                       {.op = AIR_MEMCMP_SMALL, .a = 0, .b = 1, .imm = 23}};
+    AirValue fill[] = {ARG(0), ARG(1),
+                       {.op = AIR_MEMORY, .a = 0,
+                        .aux = (AIR_MEM_FILL_BYTE << 8) | 202, .imm = 23},
+                       {.op = AIR_MEMORY, .a = 0, .b = 1,
+                        .aux = (AIR_MEM_COMPARE_DIFFERENT << 8), .imm = 23}};
     AirBlock b_fill[] = {RET(0, 4, 3)};
     AirFunction ff = FN(fill, b_fill, 2);
     uint64_t fn_fill = image_compile_fn(&img, &ff, NULL, 0, "memset+memcmp");
@@ -1315,6 +1321,221 @@ static void run_v5_opt_suite(const char *qemu_bin, const char *work_dir) {
     image_add_call(&img, fn_va, 4, (uint64_t[]){cell_va, (uint64_t)-100, 10, 80}, 10, "v5 ifconv select lo");
     image_add_call(&img, fn_va, 4, (uint64_t[]){cell_va, 50, 10, 80}, 80, "v5 ifconv select hi");
     image_add_call(&img, fn_va, 4, (uint64_t[]){cell_va, 5, 10, 80}, 55, "v5 ifconv select mid");
+  }
+
+  /* 9. E2K-v5 AIR_WORD_BUILTIN (POPCNT/CTZ/BSR/ROR) + AIR_PREFETCH + 2c FMIND/FMAXD */
+  {
+    uint64_t pref_buf[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    uint64_t pref_va = image_alloc_data(&img, pref_buf, sizeof(pref_buf), 16);
+    AirValue v[] = {
+      ARG(0), ARG(1),
+      {.op = AIR_PREFETCH, .type = AIR_U64, .a = 1},
+      {.op = AIR_WORD_BUILTIN, .type = AIR_U64, .a = 0,
+       .aux = air_word_builtin_mode(AIR_WORD_OP_POPCNT, 8, 0)},
+      {.op = AIR_WORD_BUILTIN, .type = AIR_U64, .a = 0,
+       .aux = air_word_builtin_mode(AIR_WORD_OP_CTZ, 8, 0)},
+      {.op = AIR_WORD_BUILTIN, .type = AIR_U64, .a = 0,
+       .aux = air_word_builtin_mode(AIR_WORD_OP_BSR, 8, 0)},
+      {.op = AIR_WORD_BUILTIN, .type = AIR_U64, .a = 0,
+       .aux = air_word_builtin_mode(AIR_WORD_OP_ROR, 8, 4)},
+      BIN(ADD, 3, 4), BIN(ADD, 7, 5), BIN(XOR, 8, 6),
+    };
+    AirBlock b[] = {RET(0, COUNT(v), 9)};
+    AirFunction f = FN(v, b, 2);
+    f.e2k_opt_flags = all_v5_opts;
+    uint64_t fn_va = image_compile_fn(&img, &f, NULL, 0, "v5 word builtin + prefetch");
+    uint64_t x = UINT64_C(0x0000000000123400);
+    uint64_t pop = (uint64_t)__builtin_popcountll(x);
+    uint64_t ctz = (uint64_t)__builtin_ctzll(x);
+    uint64_t bsr = 63u - (uint64_t)__builtin_clzll(x);
+    uint64_t ror = (x >> 4) | (x << 60);
+    image_add_call(&img, fn_va, 2, (uint64_t[]){x, pref_va}, (pop + ctz + bsr) ^ ror,
+                   "v5 word_builtin + prefetch");
+    /* Verify CTZ(0) == 64 (AIR_WORD_ZERO_WIDTH) */
+    AirValue zv[] = {
+      ARG(0),
+      {.op = AIR_WORD_BUILTIN, .type = AIR_U64, .a = 0,
+       .aux = air_word_builtin_mode(AIR_WORD_OP_CTZ, 8, 0)},
+    };
+    AirBlock zb[] = {RET(0, COUNT(zv), 1)};
+    AirFunction zf = FN(zv, zb, 1);
+    zf.e2k_opt_flags = all_v5_opts;
+    uint64_t zfn_va = image_compile_fn(&img, &zf, NULL, 0, "v5 ctz zero");
+    image_add_call(&img, zfn_va, 1, (uint64_t[]){0}, 64, "v5 ctz(0)==64");
+
+    /* 2-cycle FMIND / FMAXD from AIR_FCMP + AIR_SELECT */
+    AirValue fv[] = {
+      {.op = AIR_ARG, .type = AIR_F64, .imm = 0},
+      {.op = AIR_ARG, .type = AIR_F64, .imm = 1},
+      {.op = AIR_FCMP, .type = AIR_U64, .a = 0, .b = 1, .aux = AIR_CC_SLT},
+      {.op = AIR_SELECT, .type = AIR_F64, .a = 2, .b = 0, .c = 1},
+      {.op = AIR_FCMP, .type = AIR_U64, .a = 0, .b = 1, .aux = AIR_CC_SGT},
+      {.op = AIR_SELECT, .type = AIR_F64, .a = 4, .b = 0, .c = 1},
+      {.op = AIR_FSUB, .type = AIR_F64, .a = 5, .b = 3},
+    };
+    AirBlock fb[] = {RET(0, COUNT(fv), 6)};
+    AirFunction ff = FN(fv, fb, 2);
+    ff.param_f64[0] = 1;
+    ff.param_f64[1] = 1;
+    ff.ret_f64 = 1;
+    ff.e2k_opt_flags = all_v5_opts;
+    uint64_t ffn_va = image_compile_fn(&img, &ff, NULL, 0, "v5 fmind/fmaxd");
+    double da = 3.5, db = 11.25, want = 11.25 - 3.5;
+    uint64_t ba_bits = 0, bb_bits = 0, bw_bits = 0;
+    memcpy(&ba_bits, &da, 8);
+    memcpy(&bb_bits, &db, 8);
+    memcpy(&bw_bits, &want, 8);
+    image_add_call(&img, ffn_va, 2, (uint64_t[]){ba_bits, bb_bits}, bw_bits, "v5 fmaxd-fmind(3.5,11.25)");
+    image_add_call(&img, ffn_va, 2, (uint64_t[]){bb_bits, ba_bits}, bw_bits, "v5 fmaxd-fmind(11.25,3.5)");
+
+    /* 10. AIR_BLIT_KEY8 32B/iter QPF SIMD + predicated tail (key=0xff).
+     * Guest function: blit(dst, src, len) then return sum_{i=0..total-1} dst[i]*(i+1) + (ret == dst). */
+    uint8_t bk_src[128], bk_dst_init[128];
+    for (unsigned i = 0; i < 128; ++i) {
+      bk_src[i] = (i % 5 == 0 || i == 15 || i == 31 || i == 32) ? 0xffu : (uint8_t)(0x10u + (i * 7u) % 200u);
+      bk_dst_init[i] = (uint8_t)(0xa0u + (i * 3u) % 64u);
+    }
+    AirVar bk_vars[] = {{.type = AIR_U64}, {.type = AIR_U64}, {.type = AIR_U64}, {.type = AIR_U64}};
+    AirValue bkv[] = {
+      ARG(0), ARG(1), ARG(2), ARG(3), /* 0..3: dst, src, len, total */
+      {.op = AIR_BLIT_KEY8, .type = AIR_U64, .a = 0, .b = 1, .c = 2, .imm = 0xffu}, /* 4 */
+      {.op = AIR_ICMP, .type = AIR_U64, .a = 4, .b = 0, .aux = AIR_CC_EQ}, /* 5: ret == dst */
+      IMM(0), /* 6 */
+      {.op = AIR_VSET, .a = 6, .imm = 0}, /* 7: var0 = i = 0 */
+      {.op = AIR_VSET, .a = 5, .imm = 1}, /* 8: var1 = acc = (ret == dst) */
+      {.op = AIR_VSET, .a = 0, .imm = 2}, /* 9: var2 = dst */
+      {.op = AIR_VSET, .a = 3, .imm = 3}, /* 10: var3 = total */
+      /* block 1: loop i < total */
+      {.op = AIR_VGET, .imm = 0}, /* 11 */
+      {.op = AIR_VGET, .imm = 3}, /* 12 */
+      {.op = AIR_ICMP, .type = AIR_U64, .a = 11, .b = 12, .aux = AIR_CC_ULT}, /* 13 */
+      /* block 2: body */
+      {.op = AIR_VGET, .imm = 0}, /* 14 */
+      {.op = AIR_VGET, .imm = 2}, /* 15 */
+      BIN(ADD, 15, 14), /* 16 */
+      {.op = AIR_LOAD, .type = AIR_U64, .a = 16, .aux = 1}, /* 17 */
+      IMM(1), /* 18 */
+      BIN(ADD, 14, 18), /* 19 */
+      BIN(MUL, 17, 19), /* 20 */
+      {.op = AIR_VGET, .imm = 1}, /* 21 */
+      BIN(ADD, 21, 20), /* 22 */
+      {.op = AIR_VSET, .a = 22, .imm = 1}, /* 23 */
+      {.op = AIR_VSET, .a = 19, .imm = 0}, /* 24 */
+      /* block 3: ret var1 */
+      {.op = AIR_VGET, .imm = 1}, /* 25 */
+    };
+    AirBlock bkb[] = {
+      {.start = 0,  .end = 11, .exit = AIR_NEXT},
+      {.start = 11, .end = 14, .exit = AIR_JNZ, .result = 13, .target = 2,
+       .target_false = 3, .flags = AIR_BLOCK_EXPLICIT_FALSE},
+      {.start = 14, .end = 25, .exit = AIR_JMP, .target = 1},
+      RET(25, 26, 25),
+    };
+    AirFunction bkf = FN(bkv, bkb, 4);
+    bkf.vars = bk_vars;
+    bkf.nvars = COUNT(bk_vars);
+    bkf.e2k_opt_flags = all_v5_opts;
+    uint64_t bk_fn_va = image_compile_fn(&img, &bkf, NULL, 0, "v5 blit_key8");
+    static const unsigned bk_lens[] = {0, 7, 16, 32, 37, 100};
+    static const unsigned bk_offs[] = {0, 3, 5, 1, 7, 3};
+    for (unsigned tc = 0; tc < COUNT(bk_lens); ++tc) {
+      unsigned len = bk_lens[tc], doff = bk_offs[tc], soff = (tc & 1) ? 5u : 2u;
+      uint64_t src_va = image_alloc_data(&img, bk_src, 128, 16);
+      uint64_t dst_va = image_alloc_data(&img, bk_dst_init, 128, 16);
+      uint8_t ref[128];
+      memcpy(ref, bk_dst_init, 128);
+      for (unsigned j = 0; j < len; ++j)
+        if (bk_src[soff + j] != 0xffu) ref[doff + j] = bk_src[soff + j];
+      uint64_t acc = 1;
+      for (unsigned j = 0; j < 112; ++j) acc += (uint64_t)ref[doff + j] * (uint64_t)(j + 1);
+      image_add_call(&img, bk_fn_va, 4,
+                     (uint64_t[]){dst_va + doff, src_va + soff, len, 112},
+                     acc, "v5 blit_key8");
+    }
+    /* Forward overlap test: dst == src + 5, len == 64 (must match sequential byte order). */
+    {
+      uint8_t ovl[128];
+      memcpy(ovl, bk_src, 128);
+      uint64_t ovl_va = image_alloc_data(&img, ovl, 128, 16);
+      for (unsigned j = 0; j < 64; ++j)
+        if (ovl[j] != 0xffu) ovl[5 + j] = ovl[j];
+      uint64_t acc = 1;
+      for (unsigned j = 0; j < 80; ++j) acc += (uint64_t)ovl[5 + j] * (uint64_t)(j + 1);
+      image_add_call(&img, bk_fn_va, 4,
+                     (uint64_t[]){ovl_va + 5, ovl_va, 64, 80},
+                     acc, "v5 blit_key8 forward-overlap");
+    }
+
+    /* 11. Wave 10B-2: Dense O(1) PIC switch trampoline table + small 4-way parallel switch +
+     * GETFD/GETFZD bitfield extract & shifted masks + 3/4-way PLS0..PLS2 trees. */
+    {
+      /* Dense switch: keys 10..18 with a hole at 14 -> default(999) */
+      AirSwitchCase swc[] = {
+        {.key = 10, .span = 0, .block = 1},
+        {.key = 11, .span = 0, .block = 2},
+        {.key = 12, .span = 0, .block = 3},
+        {.key = 13, .span = 0, .block = 4},
+        {.key = 15, .span = 1, .block = 5}, /* 15..16 */
+        {.key = 17, .span = 0, .block = 6},
+        {.key = 18, .span = 0, .block = 7},
+      };
+      AirSwitch sw = {.start = 0, .count = COUNT(swc), .default_block = 8};
+      AirValue swv[] = {
+        ARG(0),
+        IMM(100), IMM(111), IMM(122), IMM(133), IMM(155), IMM(177), IMM(188), IMM(999),
+      };
+      AirBlock swb[] = {
+        {.start = 0, .end = 1, .result = 0, .exit = AIR_SWITCH, .target = 0},
+        RET(1, 2, 1), RET(2, 3, 2), RET(3, 4, 3), RET(4, 5, 4),
+        RET(5, 6, 5), RET(6, 7, 6), RET(7, 8, 7), RET(8, 9, 8),
+      };
+      AirFunction swf = FN(swv, swb, 1);
+      swf.switches = &sw; swf.nswitches = 1;
+      swf.switch_cases = swc; swf.nswitch_cases = COUNT(swc);
+      swf.e2k_opt_flags = all_v5_opts;
+      uint64_t sw_va = image_compile_fn(&img, &swf, NULL, 0, "v5 dense switch");
+      static const uint64_t sw_in[]  = {9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, (uint64_t)-5};
+      static const uint64_t sw_exp[] = {999, 100, 111, 122, 133, 999, 155, 155, 177, 188, 999, 999};
+      for (unsigned i = 0; i < COUNT(sw_in); ++i)
+        image_add_call(&img, sw_va, 1, (uint64_t[]){sw_in[i]}, sw_exp[i], "v5 dense switch");
+
+      /* GETFD ((x >> 13) & 0x3ff) + GETFZD ((x & 0xff) << 3) + shifted mask (x & 0x3fc0) */
+      AirValue gfv[] = {
+        ARG(0),
+        IMM(13), BIN(SHR, 0, 1), IMM(0x3ff), BIN(AND, 2, 3),          /* 4: GETFD */
+        IMM(0xff), BIN(AND, 0, 5), IMM(3), BIN(SHL, 6, 7),            /* 8: GETFZD shl */
+        IMM(0x3fc0), BIN(AND, 0, 9),                                  /* 10: GETFZD mask */
+        BIN(ADD, 4, 8), BIN(XOR, 11, 10),
+      };
+      AirBlock gfb[] = {RET(0, COUNT(gfv), 12)};
+      AirFunction gff = FN(gfv, gfb, 1);
+      gff.e2k_opt_flags = all_v5_opts;
+      uint64_t gf_va = image_compile_fn(&img, &gff, NULL, 0, "v5 getfd/getfzd");
+      uint64_t gx = UINT64_C(0x123456789abcdef5);
+      uint64_t gwant = (((gx >> 13) & 0x3ffu) + ((gx & 0xffu) << 3)) ^ (gx & 0x3fc0u);
+      image_add_call(&img, gf_va, 1, (uint64_t[]){gx}, gwant, "v5 getfd/getfzd");
+
+      /* 4-way PLS0..PLS2 tree: (a<10 && b<20) && (c<30 && d<40) */
+      AirValue pv[] = {
+        ARG(0), ARG(1), ARG(2), ARG(3),
+        IMM(10), IMM(20), IMM(30), IMM(40),
+        {.op = AIR_ICMP, .type = AIR_U64, .a = 0, .b = 4, .aux = AIR_CC_ULT}, /* 8 */
+        {.op = AIR_ICMP, .type = AIR_U64, .a = 1, .b = 5, .aux = AIR_CC_ULT}, /* 9 */
+        {.op = AIR_ICMP, .type = AIR_U64, .a = 2, .b = 6, .aux = AIR_CC_ULT}, /* 10 */
+        {.op = AIR_ICMP, .type = AIR_U64, .a = 3, .b = 7, .aux = AIR_CC_ULT}, /* 11 */
+        BIN(AND, 8, 9),   /* 12 */
+        BIN(AND, 10, 11), /* 13 */
+        BIN(AND, 12, 13), /* 14: PLS0+PLS1+PLS2 4-way landp4! */
+      };
+      AirBlock pb[] = {RET(0, COUNT(pv), 14)};
+      AirFunction pf = FN(pv, pb, 4);
+      pf.e2k_opt_flags = all_v5_opts;
+      uint64_t p_va = image_compile_fn(&img, &pf, NULL, 0, "v5 pls0..2 tree");
+      image_add_call(&img, p_va, 4, (uint64_t[]){5, 10, 15, 20}, 1, "v5 pls4 all-true");
+      image_add_call(&img, p_va, 4, (uint64_t[]){5, 10, 15, 40}, 0, "v5 pls4 d-false");
+      image_add_call(&img, p_va, 4, (uint64_t[]){10, 10, 15, 20}, 0, "v5 pls4 a-false");
+      image_add_call(&img, p_va, 4, (uint64_t[]){5, 20, 30, 20}, 0, "v5 pls4 bc-false");
+    }
   }
 
   char elf_path[512];
